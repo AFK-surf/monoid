@@ -1214,7 +1214,7 @@ fn Mesh::renew_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> 
                   k(effect::Exit::Succeeded(()))
                 }
                 effect::Exit::Succeeded(Some(presented)) =>
-                link.exchange_k(presented.credential, fn(eex : effect::Exit[base_codec::Json]) -> Unit {
+                link.exchange_if_gen_k(gen, presented.credential, fn(eex : effect::Exit[base_codec::Json]) -> Unit {
                   if link.renew_gen != gen {
                     self.renew_k(link, k)
                     return

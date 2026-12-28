@@ -1026,6 +1026,7 @@ pub fn MeshStationTransport::refresh_credential_k(
         return
       }
       let target_uid = link.uid
+      link.begin_external_renew()
       link.exchange_k(credential, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
         match ex {
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)

@@ -409,6 +409,15 @@ pub fn Link::admitted_k(self : Link, k : (effect::Exit[base_codec::Json]) -> Uni
   })
 }
 
+/// Marks that an external credential exchange (such as a push refresh) is starting,
+/// superseding any in-flight `Mesh::renew_k` attempt before the station replies.
+pub fn Link::begin_external_renew(self : Link) -> Unit {
+  self.renew_gen += 1L
+  let prev = self.renew_wake
+  self.renew_wake = effect::Deferred::new()
+  let _ = prev.succeed(())
+}
+
 /// Updates the link's current credential and renewal hint after an external control-stream exchange
 /// (such as a push-triggered credential refresh), and wakes the renewal timer so a shorter TTL
 /// reschedules immediately instead of waiting out the previous interval.
@@ -419,6 +428,40 @@ pub fn Link::note_renewed(self : Link, credential : String, renew_in_ms : Int = 
   let prev = self.renew_wake
   self.renew_wake = effect::Deferred::new()
   let _ = prev.succeed(())
+}
+
+fn Link::exchange_if_gen_k(
+  self : Link,
+  gen : Int64,
+  credential : String,
+  k : (effect::Exit[base_codec::Json]) -> Unit,
+) -> Unit {
+  self.lock.with_permit_k(
+    fn(pk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+      if self.renew_gen != gen {
+        pk(effect::Exit::Succeeded(base_codec::json_null()))
+        return
+      }
+      self.control.send_k(credential, fn(sex : effect::Exit[Unit]) -> Unit {
+        match sex {
+          effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(_) =>
+          self.control.answer_k(fn(aex : effect::Exit[base_codec::Json]) -> Unit {
+            match aex {
+              effect::Exit::Succeeded(ans) => {
+                self.control.noted()
+                pk(effect::Exit::Succeeded(ans))
+              }
+              effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
+              effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
+            }
+          })
+        }
+      })
+    },
+    k,
+  )
 }
 
 pub fn Link::exchange_k(self : Link, credential : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
