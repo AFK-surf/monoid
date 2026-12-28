@@ -194,6 +194,6 @@ test "a thread said again writes nothing; one moved sets what moved, its digest 
 }
 
 test "a thread's update names only the columns that moved" {
-  gw_must(sql_thread_put(["last"]).ends_with(" ON CONFLICT (station, id) DO UPDATE SET last = excluded.last"), "one column")
-  gw_must(sql_thread_put(["listed", "json"]).ends_with("DO UPDATE SET listed = excluded.listed, json = excluded.json"), "two columns")
+  gw_must(sql_thread_put(["last"]).ends_with(" ON CONFLICT (station, id) DO UPDATE SET last = excluded.last WHERE thread.last IS NOT excluded.last"), "one column")
+  gw_must(sql_thread_put(["listed", "json"]).ends_with("DO UPDATE SET listed = excluded.listed, json = excluded.json WHERE thread.listed IS NOT excluded.listed OR thread.json IS NOT excluded.json"), "two columns")
 }

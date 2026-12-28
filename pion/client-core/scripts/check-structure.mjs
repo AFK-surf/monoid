@@ -356,9 +356,6 @@ const R20_REPLACE_MOST = {
   "packages/sync/src/local_outbox_first.pion#first": 1,
   "packages/sync/src/local_outbox_writes.pion#changing": 1,
   "packages/sync/src/overview_fit.pion#station_fit": 2,
-  "packages/sync/src/station_events.pion#thread": 1,
-  "packages/sync/src/station_thread_list.pion#thread": 1,
-  "packages/views/src/kept_profiles.pion#profile_row": 1,
 };
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
 const R21_WIDE_WITHOUT_ROWID = new Set([
@@ -530,8 +527,6 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/transcript_room.pion#log_bytes": 3,
   "packages/sync/src/cc_jobs_kept.pion#list": 1,
   "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
-  "packages/sync/src/station_events.pion#thread": 1,
-  "packages/sync/src/station_session_hot.pion#session": 1,
 };
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.

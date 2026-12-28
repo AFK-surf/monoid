@@ -151,9 +151,10 @@ fn profiled_meta_of(src : String) -> String {
   "json_object(" + fields.join(",") + ")"
 }
 
-let PROFILE_ROW_INSERT : String = "INSERT OR REPLACE INTO profile_row(address,key,profiled,profiled_rev,meta,rows) "
+let PROFILE_ROW_INSERT : String = "INSERT INTO profile_row(address,key,profiled,profiled_rev,meta,rows) "
+let PROFILE_ROW_UPSERT_TAIL : String = " ON CONFLICT(address) DO UPDATE SET key = excluded.key, profiled = excluded.profiled, profiled_rev = excluded.profiled_rev, meta = excluded.meta, rows = excluded.rows WHERE profile_row.key IS NOT excluded.key OR profile_row.profiled IS NOT excluded.profiled OR profile_row.profiled_rev IS NOT excluded.profiled_rev OR profile_row.meta IS NOT excluded.meta OR profile_row.rows IS NOT excluded.rows"
 let SQL_UPSERT_PROFILE_ROW : String = PROFILE_ROW_INSERT + "SELECT address,?,?,profiled_rev," +
-profiled_meta_of("profiled") + ",? FROM station_part_profiles WHERE address=? AND profiled_rev=?"
+profiled_meta_of("profiled") + ",? FROM station_part_profiles WHERE address=? AND profiled_rev=?" + PROFILE_ROW_UPSERT_TAIL
 
 // SQLite -> reads the first duplicate key. The parser keeps the last. After a
 // successful parse, require each present key to occur only once, literally, and
@@ -192,7 +193,7 @@ fn profile_row_write(address : String, key : String, digest : String, revision :
   let d = sql::SqlParam::Text(digest)
   let r = sql::SqlParam::Text(rows)
   match meta {
-    Some(m) => (PROFILE_ROW_INSERT + "SELECT address,?1,?2,profiled_rev,?3,?4 FROM station_part_profiles WHERE address=?5 AND profiled_rev=?6", [k,d,sql::SqlParam::Text(m),r,a,revision])
+    Some(m) => (PROFILE_ROW_INSERT + "SELECT address,?1,?2,profiled_rev,?3,?4 FROM station_part_profiles WHERE address=?5 AND profiled_rev=?6" + PROFILE_ROW_UPSERT_TAIL, [k,d,sql::SqlParam::Text(m),r,a,revision])
     None => (SQL_UPSERT_PROFILE_ROW, [k,d,r,a,revision])
   }
 }
@@ -921,18 +922,27 @@ fn kept_stations_for_profiles(
       for i in 0..<pending_inserts.length() {
         let (address, rows_json, digest, rev, items, meta, digests) = pending_inserts[i]
         let (stmt, args) = profile_row_write(address, key, digest, sql::param_of_json(rev), rows_json, meta)
-        match run(stmt, args) {
+        let kept = match run(stmt, args) {
           // (kept as written, at the revision it was made of: held by the memo as a read of it would hold it; its
-          // slots' rows not kept written beside it, only where it was, so none of another revision is)
-          sql::SqlResult::Ok(n) if n > 0 => {
-            for put in match itemized.get(address) { Some(it) => it.puts; None => [] } { puts.push((address, put.0, put.1, put.2)) }
-            match ppm_rows_key(rev, Some(digest)) {
-              Some(k) => committed_digests.push((address, k, items, digests))
-              None => ()
-            }
+          // slots' rows not kept written beside it, only where it was, so none of another revision is. When the
+          // guarded upsert reports 0 changes because profile_row already matches, verify the revision still matches
+          // before repairing missing profile_item slots.)
+          sql::SqlResult::Ok(n) if n > 0 => true
+          sql::SqlResult::Ok(_) => match db.all(
+            "SELECT 1 FROM profile_row r JOIN station_part_profiles s ON s.address = r.address AND s.profiled_rev = r.profiled_rev WHERE r.address = ? AND r.key = ? AND r.profiled = ? AND r.profiled_rev = ?",
+            params=[base_codec::json_str(address), base_codec::json_str(key), base_codec::json_str(digest), rev],
+          ) {
+            sql::SqlResult::Ok(rs) => rs.length() > 0
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           }
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
+        }
+        if kept {
+          for put in match itemized.get(address) { Some(it) => it.puts; None => [] } { puts.push((address, put.0, put.1, put.2)) }
+          match ppm_rows_key(rev, Some(digest)) {
+            Some(k) => committed_digests.push((address, k, items, digests))
+            None => ()
+          }
         }
       }
       profile_items_put(run, key, puts)

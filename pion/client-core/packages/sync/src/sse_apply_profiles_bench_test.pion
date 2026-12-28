@@ -178,7 +178,7 @@ fn sab_update_profiles(s : String) -> Bool {
 }
 
 fn sab_profile_row_write(s : String) -> Bool {
-  s.starts_with("INSERT OR REPLACE INTO profile_row")
+  s.starts_with("INSERT INTO profile_row")
 }
 
 fn sab_slot_writes(sh : sqlite_shell::SqliteShell, start : Int, updates : Int, deletes : Int, whole : Int) -> Unit {
