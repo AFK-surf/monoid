@@ -407,6 +407,55 @@ pub fn thread_project_write_gen() -> Int { SHARED_THREAD_PROJECT_GEN.load() }
 /// Whether a commit of this process that may change `threads.project` is under way.
 pub fn thread_project_committing() -> Bool { SHARED_THREAD_PROJECT_COMMITTING.load() > 0 }
 
+// Chat search readers parked while a commit holds back its generations. The end of the last such commit closes the
+// gate (key 0). A reader counts itself first and looks at the commits again once it has the gate, so no end is missed.
+let CHAT_SEARCH_PARKED : AtomicInt = AtomicInt::new(0)
+
+let CHAT_SEARCH_GATE : Mutex[Map[Int, Channel[Bool]]] = Mutex::new(Map::new())
+
+/// Whether a commit of this process that may change the chat search corpus is under way.
+pub fn chat_search_committing() -> Bool {
+  outflow_chats_committing() || opened_view_committing() || thread_project_committing()
+}
+
+/// Waits at most `ms` for the commits that may change the chat search corpus to end: whether none is under way.
+/// It does not wait inside a transaction or on a stopped connection. Never call it under a lock.
+pub fn Db::wait_chat_search_commits(self : Db, ms : Int64) -> Bool {
+  if !chat_search_committing() { return true }
+  if self.closed || self.stop_said() || !self.raw.autocommit() { return false }
+  let end = host_shim::now_ms() + ms
+  let _ = CHAT_SEARCH_PARKED.fetch_add(1)
+  let mut settled = false
+  while true {
+    let mut gate : Channel[Bool] = Channel::new(1)
+    CHAT_SEARCH_GATE.with_lock(fn(m : Map[Int, Channel[Bool]]) -> Unit {
+      match m.get(0) {
+        Some(g) => gate = g
+        None => m.set(0, gate)
+      }
+    })
+    if !chat_search_committing() {
+      settled = true
+      break
+    }
+    let left = end - host_shim::now_ms()
+    if left <= 0L { break }
+    let _ = gate.recv_timeout(left)
+  }
+  let _ = CHAT_SEARCH_PARKED.fetch_add(-1)
+  settled
+}
+
+fn wake_chat_search_readers() -> Unit {
+  if CHAT_SEARCH_PARKED.load() == 0 || chat_search_committing() { return }
+  let mut gate : Option[Channel[Bool]] = None
+  CHAT_SEARCH_GATE.with_lock(fn(m : Map[Int, Channel[Bool]]) -> Unit {
+    gate = m.get(0)
+    let _ = m.remove(0)
+  })
+  if let Some(g) = gate { g.close() }
+}
+
 let THREAD_PROJECT_RING_MOST : Int = 2048
 
 struct ThreadProjectRing {
@@ -2600,6 +2649,7 @@ fn Db::end_thread_project_commit(self : Db) -> Unit {
     let _ = SHARED_THREAD_PROJECT_GEN.fetch_add(1)
     let _ = SHARED_THREAD_PROJECT_COMMITTING.fetch_add(-1)
     self.committing_thread_project = false
+    wake_chat_search_readers()
   }
 }
 
@@ -2619,6 +2669,7 @@ fn Db::end_opened_view_commit(self : Db) -> Unit {
     let _ = SHARED_OPENED_VIEW_GEN.fetch_add(1)
     let _ = SHARED_OPENED_VIEW_COMMITTING.fetch_add(-1)
     self.committing_opened_view = false
+    wake_chat_search_readers()
   }
 }
 
@@ -2954,6 +3005,7 @@ fn Db::end_outflow_commit(self : Db) -> Unit {
   if self.committing_outflow {
     let _ = SHARED_OUTFLOW_CHATS_COMMITTING.fetch_add(-1)
     self.committing_outflow = false
+    wake_chat_search_readers()
   }
 }
 

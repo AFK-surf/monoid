@@ -738,8 +738,12 @@ pub fn search_chat_list_at(
     readops_core::json_val_or_null(args, "ws"),
     readops_core::json_val_or_null(args, "home"),
   ]
+  // A commit under way hides the generations. Every reader arriving then would scan the whole store by itself.
+  let uses_corpus = SEARCH_CORPUS_OFF.load() == 0 && !(query == "" && page_args(args, limit, offset))
+  let commits_until = host_shim::now_ms() + SEARCH_COMMIT_WAIT_MS
   for snap_try in 0..<3 {
     let can_retry_snap = snap_try < 2
+    if uses_corpus { search_corpus_await_commits(db, commits_until) }
     // Capture cache generations before `savepoint_swallow_err` opens an implicit transaction (where `autocommit()` is false).
     let cache_snap = if SEARCH_CORPUS_OFF.load() == 0 {
       match (db.outflow_chats_cache_gen(), db.opened_view_cache_gens(), db.thread_project_cache_gens()) {
