@@ -67,6 +67,11 @@ pub fn rail_items(src : sfbase::Source, ws : String) -> Array[String] {
   for p in sfbase::plugin_rail_places(src, ws) {
     places.push(p.0)
   }
+  for p in sfbase::plugin_chat_lists(src, ws) {
+    if !places.contains(p.0) {
+      places.push(p.0)
+    }
+  }
   if sfbase::monoid_link_available() && !places.contains("monoid-link") {
     places.push("monoid-link")
   }
@@ -146,12 +151,17 @@ fn rail_label(src : sfbase::Source, place : String) -> String {
   if place == "attention" && sfbase::inbox_on(src) {
     return sf::t("web-main.attention.inboxTitle")
   }
-  // (a plugin's sidebar applet: the plugin's name)
+  // (a plugin's sidebar applet, main page, or chat-list view: the view's title or plugin's name)
   if place.starts_with("plugin:") {
     let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
     let applets = sfbase::plugin_rail_places(src, ws)
-    return match collections::arr_search_by(applets, fn(p) { p.0 == place }) {
-      Some(i) => applets[i].1
+    match collections::arr_search_by(applets, fn(p) { p.0 == place }) {
+      Some(i) => return applets[i].1
+      None => ()
+    }
+    let chat_lists = sfbase::plugin_chat_lists(src, ws)
+    return match collections::arr_search_by(chat_lists, fn(p) { p.0 == place }) {
+      Some(i) => chat_lists[i].1
       None => place
     }
   }
@@ -172,7 +182,13 @@ pub fn place_bare(place : String) -> Bool {
     match board_frame_src.v {
       Some(src) =>
       match sfbase::workspace_in_view(src).0 {
-        Some(w) => return sfbase::plugin_place_is_main_page(src, w.id, place)
+        Some(w) => {
+          if sfbase::plugin_place_is_main_page(src, w.id, place) {
+            return true
+          }
+          let chat_lists = sfbase::plugin_chat_lists(src, w.id)
+          return collections::arr_search_by(chat_lists, fn(p) { p.0 == place }) is Some(_)
+        }
         Option::None => ()
       }
       Option::None => ()
@@ -211,9 +227,16 @@ pub fn lit_place() -> String {
       sfbase::Page::Place(p) => return p
       // (连接远程: 远程's own, its page over its list)
       sfbase::Page::RemoteConnect => return "remote"
-      // (Home as the board: 看板's, board.mbt)
-      // (Home as the board: 看板's, board.mbt)
-      sfbase::Page::Home if k == 0 && board_bare() => return "board"
+      // (Home as the board or a views.chat_list plugin: board.pion)
+      sfbase::Page::Home if k == 0 && board_bare() => {
+        match board_frame_src.v {
+          Some(src) => {
+            let cur = sfbase::chat_list_view_now(src)
+            return if cur != "" { cur } else { "board" }
+          }
+          Option::None => return "board"
+        }
+      }
       // 已归档: one of the chats' lists
       // 已归档: one of the chats' lists
       sfbase::Page::Home | .Chat(_) | .NewChat | sfbase::Page::Archived => return "chats"
@@ -640,8 +663,8 @@ fn rail_go_told(src : sfbase::Source, w : sfbase::Workspace, place : String, tel
     }
     "board" => board_go(src, w)
     "chats" | "all" | "mine" | "watching" | "hidden" => {
-      // (from the board: the list again, the chat open as 看板 was gone to put back beside it: board_kept_chat)
-      let from_board = sfbase::board_on_of(src, w.id)
+      // (from the board or a chat-list plugin: the list again, the chat open before put back beside it)
+      let from_board = sfbase::chat_view_of(src, w.id) != ""
       if from_board {
         sfbase::board_set(src, false)
       }
@@ -689,7 +712,12 @@ fn rail_go_told(src : sfbase::Source, w : sfbase::Workspace, place : String, tel
       archive_side.landed = false
       sfbase::app.nav.replace_above(1, [.Archived])
     })
-    p => sfbase::go_place(p, kept=true) |> ignore
+    p =>
+    if p.starts_with("plugin:") && collections::arr_search_by(sfbase::plugin_chat_lists(src, w.id), fn(c) { c.0 == p }) is Some(_) {
+      chat_list_plugin_go(src, w, p)
+    } else {
+      sfbase::go_place(p, kept=true) |> ignore
+    }
   }
   let top = sfbase::app.nav.top()
   // Archived auto-lands the newest archived chat (changing top_stay serial from Archived to Chat), so leave

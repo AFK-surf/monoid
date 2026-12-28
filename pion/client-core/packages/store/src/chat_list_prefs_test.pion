@@ -1,0 +1,35 @@
+import "base_codec"
+
+test "prefs: boardViews accepts board, chat_list plugin views, and rejects malformed values" {
+  if !is_chat_list_plugin_view("plugin:monoid.example.chat-list/priority") {
+    panic("valid chat_list plugin view should be accepted")
+  }
+  if !is_chat_list_plugin_view("plugin:a.b_c-1/v_2") {
+    panic("valid plugin id with dots, dashes, underscores should be accepted")
+  }
+  for bad in ["board", "", "plugin:", "plugin:/v", "plugin:a/", "plugin:a/b/c", "plugin:a/Upper", "plugin:a/1bad", "plugin:BAD/ok"] {
+    if is_chat_list_plugin_view(bad) {
+      panic("expected invalid chat_list plugin view: " + bad)
+    }
+  }
+  let cur = base_codec::json_obj([])
+  let ok = base_codec::json_obj([
+    ("boardViews", base_codec::json_obj([
+      ("ws1", base_codec::json_str("board")),
+      ("ws2", base_codec::json_str("plugin:monoid.example.chat-list/priority")),
+    ])),
+  ])
+  let next = match apply_prefs_patch(cur, ok, false, 1000L) {
+    Ok(v) => v
+    Err(e) => panic("valid boardViews patch failed: " + e)
+  }
+  let bad = base_codec::json_obj([
+    ("boardViews", base_codec::json_obj([
+      ("ws1", base_codec::json_str("plugin:bad/UPPER")),
+    ])),
+  ])
+  match apply_prefs_patch(next, bad, false, 2000L) {
+    Err(e) => if !e.contains("invalid:boardViews.ws1") { panic("unexpected error: " + e) }
+    Ok(_) => panic("malformed boardViews value should fail")
+  }
+}

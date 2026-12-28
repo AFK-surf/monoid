@@ -21,11 +21,11 @@ import "view"
 // moved to 00_init_order.pion: board_frame_src
 
 ///|
-/// Whether Home shows as the board in the wide frame: the board chosen in the workspace in view, Home alone on the
-/// stack.
+/// Whether Home shows as the board or a `views.chat_list` plugin in the wide frame: chosen in the workspace in view,
+/// Home alone on the stack.
 fn board_bare() -> Bool {
   match board_frame_src.v {
-    Some(src) => sfbase::board_on_now(src) && sfbase::app.nav.depth() == 1 && sfbase::app.nav.top() is sfbase::Page::Home
+    Some(src) => (sfbase::board_on_now(src) || sfbase::chat_list_plugin_now(src) is Some(_)) && sfbase::app.nav.depth() == 1 && sfbase::app.nav.top() is sfbase::Page::Home
     Option::None => false
   }
 }
@@ -96,27 +96,47 @@ fn board_home_made(src : sfbase::Source, tips : sf::TipLayer) -> (String, (view:
     board_listed_back()
     // (once made, put by as it was while the list is chosen (View::each's `keeps`), taken in again at once as the
     // board is: not made anew at each switch)
-    v.each(fn() { if sfbase::board_on_now(src) { [0] } else { [] } }, fn(k) { k }, keeps=fn() { [0] }, at_once=true, fn(b, _) {
+    v.each(fn() {
+      let cur = sfbase::chat_list_view_now(src)
+      if cur != "" { [cur] } else { [] }
+    }, fn(k) { k }, keeps=fn() { ["board"] }, at_once=true, fn(b, cur) {
+      let mode = signals::untracked(fn() { cur.get() })
       b.grow(.Is(1.0), loc="src/sfdesk/board.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/board.pion@stillfail") |> ignore
-      // (laid out as wide as the pane is where the block's move goes, as every page made in the pane is (pane_made's
-      // `width`): moved with the pane as the sidebar closes beside it, its columns' words never wrapped anew on the
-      // way, each frame's width another)
-      let width = fn() {
-        let ww = b.window_w()
-        match sfbase::workspace_in_view(src).0 {
-          Some(w) => board_width(src, w, ww)
-          Option::None => ww
+      if mode == "board" {
+        // (laid out as wide as the pane is where the block's move goes, as every page made in the pane is (pane_made's
+        // `width`): moved with the pane as the sidebar closes beside it, its columns' words never wrapped anew on the
+        // way, each frame's width another)
+        let width = fn() {
+          let ww = b.window_w()
+          match sfbase::workspace_in_view(src).0 {
+            Some(w) => board_width(src, w, ww)
+            Option::None => ww
+          }
         }
+        // The window offers ⌘W to what is in use before closing; the chat beside the board closes as its × does.
+        b.on_action("window.close_panel", fn(_) {
+          sfbase::board_pick.set(Option::None)
+          true
+        }, can=fn() { width() >= sfpages::board_beside_from && sfbase::board_pick.get() is Option::Some(_) })
+        |> ignore
+        sfpages::board_node(b, src, tips, fn() { sfbase::workspace_in_view(src).0 }, width, beside=fn(s, r) {
+          board_beside(s, src, r, tips, k)
+        }, bar_frame=fn(parent, make) { board_pane_bar(parent, src, make) }, archive=fn() { board_archive_go(src) }, stint=stint)
+      } else if sfbase::plugin_place_of(mode) is Some((pid, vid)) {
+        sfbase::chat_list_plugin_node(
+          b,
+          src,
+          fn() {
+            match sfbase::workspace_in_view(src).0 {
+              Some(w) => w.id
+              Option::None => ""
+            }
+          },
+          pid,
+          vid,
+          layout=fn() { "wide" },
+        )
       }
-      // The window offers ⌘W to what is in use before closing; the chat beside the board closes as its × does.
-      b.on_action("window.close_panel", fn(_) {
-        sfbase::board_pick.set(Option::None)
-        true
-      }, can=fn() { width() >= sfpages::board_beside_from && sfbase::board_pick.get() is Option::Some(_) })
-      |> ignore
-      sfpages::board_node(b, src, tips, fn() { sfbase::workspace_in_view(src).0 }, width, beside=fn(s, r) {
-        board_beside(s, src, r, tips, k)
-      }, bar_frame=fn(parent, make) { board_pane_bar(parent, src, make) }, archive=fn() { board_archive_go(src) }, stint=stint)
     }, loc="src/sfdesk/board.pion@stillfail")
   })
 }
@@ -135,11 +155,31 @@ fn board_tape_made(src : sfbase::Source, tips : sf::TipLayer, width : () -> Doub
     context_node(v)
     board_listed_back()
     // (once made, put by while the list is chosen and taken in again, as board_home_made's)
-    v.each(fn() { if sfbase::board_on_now(src) { [0] } else { [] } }, fn(k) { k }, keeps=fn() { [0] }, at_once=true, fn(b, _) {
+    v.each(fn() {
+      let cur = sfbase::chat_list_view_now(src)
+      if cur != "" { [cur] } else { [] }
+    }, fn(k) { k }, keeps=fn() { ["board"] }, at_once=true, fn(b, cur) {
+      let mode = signals::untracked(fn() { cur.get() })
       b.grow(.Is(1.0), loc="src/sfdesk/board.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/board.pion@stillfail") |> ignore
-      sfpages::board_node(b, src, tips, fn() { sfbase::workspace_in_view(src).0 }, width, ground=fn() {
-        tape_page_ground(b)
-      }, columns=true, bar_frame=fn(parent, make) { board_tape_bar(parent, make) }, archive=fn() { board_archive_go(src) }, stint=stint)
+      if mode == "board" {
+        sfpages::board_node(b, src, tips, fn() { sfbase::workspace_in_view(src).0 }, width, ground=fn() {
+          tape_page_ground(b)
+        }, columns=true, bar_frame=fn(parent, make) { board_tape_bar(parent, make) }, archive=fn() { board_archive_go(src) }, stint=stint)
+      } else if sfbase::plugin_place_of(mode) is Some((pid, vid)) {
+        sfbase::chat_list_plugin_node(
+          b,
+          src,
+          fn() {
+            match sfbase::workspace_in_view(src).0 {
+              Some(w) => w.id
+              Option::None => ""
+            }
+          },
+          pid,
+          vid,
+          layout=fn() { "medium" },
+        )
+      }
     }, loc="src/sfdesk/board.pion@stillfail")
   })
 }
@@ -354,6 +394,36 @@ fn board_go(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
     }
   }
   sfbase::board_set(src, true)
+  if wide.tape.get() {
+    bring_page()
+  }
+}
+
+///|
+/// Switches workspace `w` to a `views.chat_list` plugin (`plugin:<id>/<view>`), mirroring `board_go`: keeps any open
+/// chat to restore when returning to 对话, stores the view preference, and navigates to Home.
+fn chat_list_plugin_go(src : sfbase::Source, w : sfbase::Workspace, place : String) -> Unit {
+  if lit_place() == place {
+    if wide.tape.get() {
+      bring_page()
+    }
+    return
+  }
+  if lit_place() == "chats" && !sfbase::app.nav.pages().contains(.Archived) {
+    let mut open : Option[sfbase::Page] = Option::None
+    for p in sfbase::app.nav.pages() {
+      match p {
+        .Chat(_) | .NewChat => open = Some(p)
+        _ => ()
+      }
+    }
+    match open {
+      Some(p) => board_kept_chat.set(w.id, p)
+      Option::None => board_kept_chat.remove(w.id)
+    }
+  }
+  sfbase::set_chat_view(src, w.id, place)
+  sfbase::app.nav.replace(sfbase::Page::Home)
   if wide.tape.get() {
     bring_page()
   }

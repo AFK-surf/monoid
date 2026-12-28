@@ -3179,6 +3179,9 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
         "link" => viz_render_link(parent, store, obj, in_row)
         "rows" => viz_render_rows(parent, store, hears, obj, path, depth, chat, in_row, in_card)
         "patch" => viz_render_patch(parent, obj, in_row)
+        "lanes" => viz_render_scroll_columns(parent, store, hears, obj, path, depth, chat, in_row, in_card)
+        "scroll" => viz_render_scroll(parent, store, hears, obj, path, depth, chat, in_row, in_card)
+        "chat_section" => viz_render_chat_section(parent, store, hears, obj, path, chat, in_row)
         // (a plugin's page has its two at its tree's root, plugin_view_pages.pion; anywhere else, the first alone)
         "pages" =>
         match plugin_pages_of(codec::Json::Object(obj))[0].root {

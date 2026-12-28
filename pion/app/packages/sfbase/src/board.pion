@@ -228,27 +228,54 @@ fn board_of_ws(ws : String, v : codec::Json) -> codec::Json {
 }
 
 ///|
-/// Whether workspace `ws` shows its chats as the board on this device (else its list).
-pub fn board_on_of(src : Source, ws : String) -> Bool {
-  // (its org hiding the board from the person shows the list, whatever this device chose)
-  guard board_feature.get() && workspace_feature_allowed(ws, "board") else { return false }
+/// The chat-list view chosen for workspace `ws` on this device (`""` for the default list, `"board"` for the built-in
+/// board, or `"plugin:<id>/<view>"` for a `views.chat_list` plugin view), kept in the prefs' `boardViews`.
+pub fn chat_view_of(src : Source, ws : String) -> String {
   board_rev.get() |> ignore
-  match collections::ordered_map_get_mapkey(board_views_here, ws) {
-    Some(on) => on
-    Option::None => board_kept(src, "boardViews", ws) is Some(codec::Json::String("board"))
+  let chosen = match collections::ordered_map_get_mapkey(board_views_here, ws) {
+    Some(v) => v
+    Option::None =>
+    match board_kept(src, "boardViews", ws) {
+      Some(codec::Json::String(s)) => s
+      _ => ""
+    }
   }
+  if chosen == "board" {
+    if board_feature.get() && workspace_feature_allowed(ws, "board") { "board" } else { "" }
+  } else if plugin_place_of(chosen) is Some(_) {
+    if plugins_on(ws) && workspace_feature_allowed(ws, "plugins") { chosen } else { "" }
+  } else {
+    ""
+  }
+}
+
+///|
+/// Sets workspace `ws`'s chat-list view on this device (`""` for list, `"board"` for board, or `"plugin:<id>/<view>"`).
+pub fn set_chat_view(src : Source, ws : String, view : String) -> Unit {
+  let stored = if view == "board" || plugin_place_of(view) is Some(_) { view } else { "" }
+  board_views_here.set(ws, stored)
+  board_rev.set(board_rev.untracked() + 1)
+  (src.call)(
+    "prefs.set",
+    codec::Json::Object(
+      collections::ordered_map_from_array([
+        ("boardViews", board_of_ws(ws, if stored != "" { codec::Json::String(stored) } else { codec::Json::Null })),
+      ]),
+    ),
+    answer_unread,
+  )
+}
+
+///|
+/// Whether workspace `ws` shows its chats as the board on this device (else its list or a chat-list plugin).
+pub fn board_on_of(src : Source, ws : String) -> Bool {
+  chat_view_of(src, ws) == "board"
 }
 
 ///|
 /// Workspace `ws` shown as the board, or as its list, on this device (the prefs' `boardViews`).
 pub fn set_board_on(src : Source, ws : String, on : Bool) -> Unit {
-  board_views_here.set(ws, on)
-  board_rev.set(board_rev.untracked() + 1)
-  (src.call)(
-    "prefs.set",
-    codec::Json::Object(collections::ordered_map_from_array([("boardViews", board_of_ws(ws, if on { codec::Json::String("board") } else { codec::Json::Null }))])),
-    answer_unread,
-  )
+  set_chat_view(src, ws, if on { "board" } else { "" })
 }
 
 ///|
@@ -257,6 +284,25 @@ pub fn board_on_now(src : Source) -> Bool {
   match workspace_in_view(src).0 {
     Some(w) => board_on_of(src, w.id)
     Option::None => false
+  }
+}
+
+///|
+/// The `views.chat_list` plugin `(plugin_id, view_id)` active for the workspace in view, or `None` when showing the
+/// default list or built-in board.
+pub fn chat_list_plugin_now(src : Source) -> Option[(String, String)] {
+  match workspace_in_view(src).0 {
+    Some(w) => plugin_place_of(chat_view_of(src, w.id))
+    Option::None => Option::None
+  }
+}
+
+///|
+/// The chat-list view active for the workspace in view (`""` for list, `"board"`, or `"plugin:<id>/<view>"`).
+pub fn chat_list_view_now(src : Source) -> String {
+  match workspace_in_view(src).0 {
+    Some(w) => chat_view_of(src, w.id)
+    Option::None => ""
   }
 }
 

@@ -112,10 +112,13 @@ test "widget contract: views.sidebar_applet v1alpha1's node types and their keys
     "stepper: bind disabled key label max min state_key step unit value",
     "segmented: bind items items[].id items[].label items[].value key label options options[].id options[].label options[].value state_key value",
     "diff: after before items items[].kind items[].text items[].type label legend segments segments[].kind segments[].text segments[].type title",
-    "range_bar|timeline: highlight_overlap items label lanes lanes[].color lanes[].detail lanes[].end lanes[].label lanes[].start lanes[].tone lanes[].value_text max min overlap rows ticks title unit",
+    "range_bar|timeline: highlight_overlap items label lanes lanes[].chatKey lanes[].color lanes[].detail lanes[].end lanes[].label lanes[].start lanes[].tone lanes[].value_text max min overlap rows ticks title unit",
     "link: detail href label subtitle title url",
     "rows: items items[].children items[].detail items[].icon items[].id items[].meta items[].meta[].icon items[].meta[].text items[].meta[].tone items[].note items[].open items[].openUrl items[].stats items[].stats[].text items[].stats[].tone items[].title items[].tone",
     "patch: patch", "pages: items items[].children items[].title items[].width",
+    "lanes|scroll_columns: columns columns[].children columns[].count columns[].id columns[].title columns[].tone gap min_width",
+    "scroll: axis children",
+    "chat_section: count items items[].action items[].badge items[].badge_tone items[].id items[].key items[].station items[].subtitle items[].title items[].tone items[].unread keys title tone variant",
   ]
   let said = viz_widget_vocabulary()
   pvt_must(said.length() == golden.length(), "the types' count")
@@ -191,6 +194,9 @@ test "widget contract: every type of the vocabulary, by each of its names, is dr
   samples.set("rows", "\"items\":[{\"id\":\"a\",\"title\":\"T\"}],")
   samples.set("patch", "\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",")
   samples.set("pages", "\"items\":[{\"title\":\"P\",\"children\":[\"a\"]}],")
+  samples.set("lanes", "\"columns\":[{\"id\":\"c1\",\"title\":\"Col 1\",\"count\":1,\"children\":[\"a\"]}],")
+  samples.set("scroll", "\"axis\":\"x\",\"children\":[{\"type\":\"text\",\"text\":\"wide\"}],")
+  samples.set("chat_section", "\"variant\":\"card\",\"keys\":[\"st1/c1\"],")
   samples.set("link", "\"url\":\"https://example.com\",\"label\":\"Docs\",")
   for t in viz_widget_vocabulary() {
     let names = t.0.split("|")

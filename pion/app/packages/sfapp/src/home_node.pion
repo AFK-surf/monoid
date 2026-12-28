@@ -129,16 +129,32 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
   } else {
     v.alpha(.By(fn() { if sfbase::first_page_waits.get() { 0.0 } else { 1.0 } }), loc="src/sfapp/home_node.pion@stillfail") |> ignore
   }
-  // (the chats as a board where it is chosen: sfpages' board_node, under the bar, over the bottom bar; the one not
-  // chosen, once made, put by as it was (View::each's `keeps`), taken in again at once as it is chosen again: the
-  // board's cards and the lists' rows not made anew at each switch)
-  v.each(fn() { [sfbase::board_on_now(src)] }, fn(k) { k }, keeps=fn() { [true, false] }, at_once=true, fn(l, on) {
-    let board = signals::untracked(fn() { on.get() })
+  // (the chats as a board or chat-list plugin where chosen: sfpages' board_node or sfbase's chat_list_plugin_node,
+  // under the bar, over the bottom bar; list and board stay warm in View::each's `keeps` so switching does not
+  // rebuild their cards or rows)
+  v.each(fn() { [sfbase::chat_list_view_now(src)] }, fn(k) { k }, keeps=fn() { ["", "board"] }, at_once=true, fn(l, cur) {
+    let mode = signals::untracked(fn() { cur.get() })
     l.grow(.Is(1.0), loc="src/sfapp/home_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/home_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/home_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/home_node.pion@stillfail") |> ignore
-    if board {
+    if mode == "board" {
       // (the window's whole height, as the list: what its columns scroll passing under the top bar, the board's chips
       // under it on the same glass, and under the bottom bar)
       sfpages::board_node(l, src, tips, workspace, fn() { l.window_w() }, top=fn() { (frame.under)() + sfpages::board_chips_h(l) }, foot=fn() { (frame.foot)() }, stint=stint)
+    } else if sfbase::plugin_place_of(mode) is Some((pid, vid)) {
+      sfbase::chat_list_plugin_node(
+        l,
+        src,
+        fn() {
+          match workspace() {
+            Some(w) => w.id
+            Option::None => ""
+          }
+        },
+        pid,
+        vid,
+        layout=fn() { "narrow" },
+        top=fn() { (frame.under)() },
+        foot=fn() { (frame.foot)() },
+      )
     } else {
       sfpages::chats_lists_node(l, src, workspace, frame, tips, stint, keep_rows=fn() {
         sfbase::app.nav.top() is .Chat(_) && shown() && !sfbase::app.nav.takes(serial)

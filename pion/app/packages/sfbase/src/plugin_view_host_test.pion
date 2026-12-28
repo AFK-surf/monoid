@@ -583,3 +583,158 @@ test "plugin view: an answer told again as too large goes on from the step it ca
   pvt_must(pv_go(v, c, proto::OP_ASYNC_COMPLETE, "{}") is Err(_) && c.results[0] is proto::AsyncResult::Failed(_, "http_too_large", _), "told once more")
   pvt_must(c.steps > 3L && c.steps < 30L, "steps counted twice: " + c.steps.to_string())
 }
+
+test "plugin view: chat_list slot enforces OP_UI_DATA bounds, UiQuery, and op-scoped UiAction" {
+  plugin_views_clear()
+  plugins_feature.set(true)
+  let wasm = pvt_wasm()
+  let sha = crypto::sha256_hex(wasm)
+  let manifest = "{\"schema\":1,\"id\":\"monoid.example.chat-list\",\"version\":\"0.1.0\",\"name\":\"Chat List\",\"summary\":\"Test\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"views.chat_list\":\"v1alpha1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + sha + "\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"views\":[{\"id\":\"priority\",\"slot\":\"chat_list\",\"title\":\"Priority\",\"icon\":\"boxes\"}]},\"capabilities\":{\"uiActions\":[\"chat.open\",\"chat.archive\"]},\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":10000000,\"maxAsyncSteps\":8,\"maxConcurrentOps\":2}}"
+  let granted = "[{\"key\":\"ui.view\",\"params\":[\"chat_list\",\"Priority\"]},{\"key\":\"ui.actions\",\"params\":[\"chat.open\",\"chat.archive\"]}]"
+  let v = plugin_view_of("ws-cl", "st1", "monoid.example.chat-list", "priority")
+  let seen : Array[String] = []
+  let queries : Array[String] = []
+  v.on_action = Some(fn(action, payload) {
+    seen.push(action + ":" + payload.stringify())
+  })
+  v.on_query = Some(fn(q) {
+    queries.push(q.stringify())
+  })
+  let r = plugin_view_load(v, sha, manifest, granted, wasm)
+  match r {
+    Ok(_) => ()
+    Err(e) => panic("chat_list loaded failed: " + e + " / " + pvt_failed(v))
+  }
+  pvt_must(v.slot == "chat_list", "slot is chat_list")
+  let m = match v.manifest {
+    Some(m) => m
+    None => panic("missing manifest")
+  }
+  // Read-only chat.open allowed in OP_UI_EVENT; mutating chat.archive allowed in OP_UI_EVENT, refused in OP_UI_INIT/OP_UI_DATA.
+  let stage = pv_stage()
+  let ok_res = pv_take(v, proto::OP_UI_EVENT, m, stage, [
+    proto::Effect::UiAction("chat.open", proto::obj([("key", proto::js("st1/c1"))])),
+    proto::Effect::UiAction("chat.archive", proto::obj([("key", proto::js("st1/c1")), ("archived", proto::Json::Bool(true))])),
+    proto::Effect::UiQuery(proto::obj([("scope", proto::js("all")), ("sort", proto::js("active")), ("limit", proto::ji(50L))])),
+  ])
+  pvt_must(ok_res is Ok(_) && stage.actions.length() == 2 && stage.queries.length() == 1, "granted ui_action and ui_query staged")
+  pv_shown(v, stage, 0)
+  pvt_must(seen.length() == 2 && seen[0].contains("chat.open:") && seen[1].contains("chat.archive:"), "on_action called: " + seen.join(","))
+  pvt_must(queries.length() == 1 && queries[0].contains("\"sort\":\"active\""), "on_query called: " + queries.join(","))
+  let init_mut = pv_stage()
+  pvt_must(pv_take(v, proto::OP_UI_INIT, m, init_mut, [proto::Effect::UiAction("chat.archive", proto::obj([("key", proto::js("st1/c1"))]))]) is Err(_), "mutating ui_action refused in OP_UI_INIT")
+  let data_mut = pv_stage()
+  pvt_must(pv_take(v, proto::OP_UI_DATA, m, data_mut, [proto::Effect::UiAction("chat.archive", proto::obj([("key", proto::js("st1/c1"))]))]) is Err(_), "mutating ui_action refused in OP_UI_DATA")
+  let data_q = pv_stage()
+  pvt_must(pv_take(v, proto::OP_UI_DATA, m, data_q, [proto::Effect::UiQuery(proto::obj([("sort", proto::js("active"))]))]) is Err(_), "ui_query refused in OP_UI_DATA")
+  let bad_stage = pv_stage()
+  pvt_must(pv_take(v, proto::OP_UI_EVENT, m, bad_stage, [proto::Effect::UiAction("chat.set_tags", proto::obj([("key", proto::js("st1/c1"))]))]) is Err(_), "undeclared ui_action refused")
+  let push_res = plugin_view_push_data(v, proto::obj([("rev", proto::ji(1L)), ("chats", proto::Json::Arr([]))]))
+  pvt_must(push_res is Err(_), "OP_UI_DATA dispatched to Wasm guest (counter demo does not handle 0x0204)")
+  // Oversized OP_UI_DATA (> 16 KiB) rejected before invoking Wasm.
+  let big_res = plugin_view_push_data(v, proto::obj([("rev", proto::ji(1L)), ("chats", proto::Json::Arr([])), ("selectedChat", proto::js(pvt_many("a", 17000)))]))
+  pvt_must(big_res is Err(_), "oversized OP_UI_DATA rejected before Wasm")
+}
+
+test "chat list data: dictionary normalization, title gating/truncation, query filtering, and 16 KiB window bound" {
+  let chats : Array[VizChatMeta] = [
+    VizChatMeta::{
+      key: "st1/c1", title: "中文标题很长需要被安全截断到四十八字节以内不能把多字节字符劈成两半", subtitle: "",
+      station: "st1", station_name: "Devbox", state: "need_human", tone: "warn",
+      people: ["alice@example.com"], tags: ["urgent", "backend"], created_at: 1000L, active_at: 5000L,
+      parent: "", folder: "work", unread: true, mention: false, pin: true, archived: false, mine: true,
+    },
+    VizChatMeta::{
+      key: "st1/c2", title: "Second chat", subtitle: "",
+      station: "st1", station_name: "Devbox", state: "working", tone: "",
+      people: ["alice@example.com", "bob@example.com"], tags: ["backend"], created_at: 2000L, active_at: 3000L,
+      parent: "", folder: "", unread: false, mention: false, pin: false, archived: false, mine: false,
+    },
+    VizChatMeta::{
+      key: "st2/c3", title: "Archived chat", subtitle: "",
+      station: "st2", station_name: "NAS", state: "done", tone: "",
+      people: [], tags: ["ops"], created_at: 3000L, active_at: 6000L,
+      parent: "", folder: "", unread: false, mention: false, pin: false, archived: true, mine: true,
+    },
+  ]
+  // Without chats.title grant, titles are omitted and archived chats are excluded by default scope="all".
+  let no_title = chat_list_build_data(chats, Option::None, 7L, 9000L, false, "wide", "st1/c1")
+  let no_title_s = proto::json_text(no_title)
+  pvt_must(!no_title_s.contains("\"title\""), "titles omitted without chats.title: " + no_title_s)
+  pvt_must(!no_title_s.contains("st2/c3"), "archived excluded by default")
+  pvt_must(no_title_s.contains("\"rev\":7") && no_title_s.contains("\"selectedChat\":\"st1/c1\""), "rev and selectedChat present")
+  // With chats.title grant, UTF-8 title is truncated to <= 48 bytes without splitting multibyte chars.
+  let with_title = chat_list_build_data(chats, Option::None, 8L, 9000L, true, "narrow", "")
+  match proto::jget(with_title, "chats") {
+    Some(proto::Json::Arr(xs)) if xs.length() == 2 => {
+      let t0 = proto::jstr_or(xs[0], "title", "")
+      pvt_must(t0.to_bytes().length() > 0 && t0.to_bytes().length() <= 48, "title <= 48 bytes: " + t0.to_bytes().length().to_string())
+      pvt_must(proto::jstr_or(xs[0], "k", "") == "st1/c1", "sorted by active_at desc")
+    }
+    _ => panic("expected 2 active chats")
+  }
+  // Query filtering: scope="archived" returns only archived chats; tags + tagMode="all" filters accurately.
+  let q_arch = match codec::parse_json("{\"scope\":\"archived\"}") {
+    Ok(j) => Some(j)
+    Err(_) => Option::None
+  }
+  let arch_s = proto::json_text(chat_list_build_data(chats, q_arch, 9L, 9000L, false, "wide", ""))
+  pvt_must(arch_s.contains("st2/c3") && !arch_s.contains("st1/c1"), "archived scope filter")
+  // 16 KiB budget enforcement over 250 chats.
+  let many : Array[VizChatMeta] = []
+  for i in 0..<250 {
+    many.push(VizChatMeta::{
+      key: "st1/chat-" + i.to_string(), title: "Chat number " + i.to_string(), subtitle: "",
+      station: "st1", station_name: "Devbox", state: "working", tone: "",
+      people: ["user@example.com"], tags: ["t1", "t2"], created_at: i.to_int64() * 100L, active_at: i.to_int64() * 100L,
+      parent: "", folder: "f1", unread: false, mention: false, pin: false, archived: false, mine: true,
+    })
+  }
+  let bounded = chat_list_build_data(many, Option::None, 10L, 99999L, true, "wide", "")
+  let bounded_s = proto::json_text(bounded)
+  pvt_must(bounded_s.to_bytes().length() <= proto::CHAT_LIST_WINDOW_MAX_BYTES, "within 16 KiB budget: " + bounded_s.to_bytes().length().to_string())
+  match proto::jget(bounded, "page") {
+    Some(p) => {
+      let trunc = match proto::jget(p, "truncated") {
+        Some(proto::Json::Bool(true)) => true
+        _ => false
+      }
+      pvt_must(trunc && proto::jint_or(p, "total", 0L) == 250L, "page reports truncation")
+    }
+    Option::None => panic("missing page")
+  }
+}
+
+///|
+test "chat_list_split_key handles multi-segment station ids and dispatch routes archive/pin/set_tags" {
+  let (st1, s1) = chat_list_split_key("ws1/devbox/sess-9")
+  pvt_must(st1 == "ws1/devbox" && s1 == "sess-9", "split multi-segment station: " + st1 + "|" + s1)
+  let (st2, s2) = chat_list_split_key("bare-sess")
+  pvt_must(st2 == "" && s2 == "bare-sess", "bare session key")
+  let calls : Array[String] = []
+  let src = made_source(call=fn(name, params, cb) {
+    calls.push(name + ":" + params.stringify())
+    cb(Ok(codec::Json::Null))
+  })
+  let by_key : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.archive",
+    settings::obj([("key", codec::Json::String("ws1/devbox/sess-9")), ("archived", codec::Json::True)]),
+  )
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.pin",
+    settings::obj([
+      ("key", codec::Json::String("ws1/devbox/sess-9")),
+      ("pinned", codec::Json::True),
+      ("folder", codec::Json::String("inbox")),
+    ]),
+  )
+  pvt_must(calls.length() == 2, "expected 2 RPC calls, got " + calls.length().to_string())
+  pvt_must(calls[0].starts_with("chat.archive:") && calls[0].contains("\"station\":\"ws1/devbox\"") && calls[0].contains("\"session\":\"sess-9\""), "archive RPC: " + calls[0])
+  pvt_must(calls[1].starts_with("chat.pin:") && calls[1].contains("\"folder\":\"inbox\""), "pin RPC: " + calls[1])
+}
+

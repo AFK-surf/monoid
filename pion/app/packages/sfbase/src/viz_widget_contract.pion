@@ -115,8 +115,9 @@ pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
     (
       "range_bar|timeline",
       [
-        "highlight_overlap", "items", "label", "lanes", "lanes[].color", "lanes[].detail", "lanes[].end", "lanes[].label",
-        "lanes[].start", "lanes[].tone", "lanes[].value_text", "max", "min", "overlap", "rows", "ticks", "title", "unit",
+        "highlight_overlap", "items", "label", "lanes", "lanes[].chatKey", "lanes[].color", "lanes[].detail",
+        "lanes[].end", "lanes[].label", "lanes[].start", "lanes[].tone", "lanes[].value_text", "max", "min", "overlap",
+        "rows", "ticks", "title", "unit",
       ],
     ),
     ("link", ["detail", "href", "label", "subtitle", "title", "url"]),
@@ -130,6 +131,22 @@ pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
     ),
     ("patch", ["patch"]),
     ("pages", ["items", "items[].children", "items[].title", "items[].width"]),
+    (
+      "lanes|scroll_columns",
+      [
+        "columns", "columns[].children", "columns[].count", "columns[].id", "columns[].title", "columns[].tone", "gap",
+        "min_width",
+      ],
+    ),
+    ("scroll", ["axis", "children"]),
+    (
+      "chat_section",
+      [
+        "count", "items", "items[].action", "items[].badge", "items[].badge_tone", "items[].id", "items[].key",
+        "items[].station", "items[].subtitle", "items[].title", "items[].tone", "items[].unread", "keys", "title",
+        "tone", "variant",
+      ],
+    ),
   ]
 }
 

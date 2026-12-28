@@ -1,0 +1,45 @@
+import "base_codec"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+
+test "plugins_view: ui.actions maps read-only to Tier1PureWorkspace, mutating to Tier2Networked, and chatLists projects granted views" {
+  if plugin_tier_of_grant("ui.actions", ["chat.open"]) != "Tier1PureWorkspace" {
+    panic("expected Tier1PureWorkspace for read-only ui.actions")
+  }
+  if plugin_tier_of_grant("ui.actions", ["chat.open", "chat.archive"]) != "Tier2Networked" {
+    panic("expected Tier2Networked for mutating ui.actions")
+  }
+  if plugin_tier_of_grant("ui.actions", ["chat.set_tags"]) != "Tier2Networked" {
+    panic("expected Tier2Networked for chat.set_tags")
+  }
+  let manifest = "{\"schema\":1,\"id\":\"monoid.example.chat-list\",\"version\":\"0.1.0\",\"name\":\"Priority List\",\"summary\":\"Priority chat list\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"views.chat_list\":\"v1alpha1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"views\":[{\"id\":\"priority\",\"slot\":\"chat_list\",\"title\":\"Priority\",\"icon\":\"boxes\"}]},\"capabilities\":{\"uiActions\":[\"chat.open\"]},\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":10000000,\"maxAsyncSteps\":8,\"maxConcurrentOps\":2}}"
+  let granted = "[{\"key\":\"ui.view\",\"params\":[\"chat_list\",\"Priority\"]},{\"key\":\"ui.actions\",\"params\":[\"chat.open\"]}]"
+  let e = reg::InstalledPlugin::{
+    id: "monoid.example.chat-list",
+    version: "0.1.0",
+    tier: proto::Tier::Tier1PureWorkspace,
+    enabled: true,
+    manifest_json: manifest,
+    granted_caps: granted,
+    wasm_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    manifest_sha256: "",
+    approval_sig: None,
+    wasm_size: 1024L,
+    installed_by: "u-test",
+    installed_epoch: 1L,
+  }
+  let cls = pv_chat_lists_json(e)
+  if cls.length() != 1 {
+    panic("expected 1 chat_list view, got " + cls.length().to_string())
+  }
+  let v = cls[0]
+  if pv_str(base_codec::json_get(v, "id")) != "priority" {
+    panic("expected id=priority")
+  }
+  if pv_str(base_codec::json_get(v, "title")) != "Priority" {
+    panic("expected title=Priority")
+  }
+  if pv_str(base_codec::json_get(v, "icon")) != "boxes" {
+    panic("expected icon=boxes")
+  }
+}
