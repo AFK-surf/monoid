@@ -901,3 +901,25 @@ test "invar_backend: a session's scene is let go when it is disposed, half made 
   target.destroy()
   page.dispose()
 }
+
+test "year view: a wide window shows the tree left of the middle, clear of the card on the right" {
+  let fake = FakeGpu3d::new()
+  let page = setup_fake_page(fake)
+  let target = ui::ShaderTarget::new(1440, 900)
+  let r = DirectRecap::new_session(true)
+  // Where the foot and the top of the tree are across the window: -1 is its left edge, 1 its right.
+  let across = fn(year_view : Double) -> (Double, Double) {
+    recap_check(drive_direct_ready(page, r, target, 1440, 900, 1.0, 45.0, test_frame(false, year_view, 1.0)) is .DirectDrawn(1440, 900), "drawn")
+    match r.scene {
+      Some(s) => (cam_of(s.camera).project(ge(0.0, 0.0, 0.0)).x, cam_of(s.camera).project(ge(0.0, 4.0, 0.0)).x)
+      None => panic("no scene")
+    }
+  }
+  let (foot, top) = across(0.0)
+  recap_check(foot.abs() < 0.2 && top.abs() < 0.2, "the film: in the middle, \{foot} \{top}")
+  let (foot, top) = across(1.0)
+  recap_check(foot < -0.3 && foot > -0.7 && top < -0.3 && top > -0.7, "the year view: on the left, \{foot} \{top}")
+  r.dispose()
+  target.destroy()
+  page.dispose()
+}

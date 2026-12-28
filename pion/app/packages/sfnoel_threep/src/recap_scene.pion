@@ -571,7 +571,8 @@ pub fn RecapScene::draw(self : RecapScene, ee : Double, opts : RecapDrawOptions)
     cam.projection_matrix = with_elements(cam.projection_matrix, fn(e) {
       e[0] = e[0] * re
       e[5] = e[5] * re
-      e[8] = e[8] - ne * (if zz { 0.0 } else { 0.46 })
+      // (`e[8]` moves the picture against its sign: up moves the tree left, away from the year's card on the right)
+      e[8] = e[8] + ne * (if zz { 0.0 } else { 0.46 })
       e[9] = e[9] - ne * (if zz { 0.316 + 0.081 * kk(0.6, 1.1, he) } else { -0.111 })
     })
     cam.projection_matrix_inverse = cam.projection_matrix.invert()
