@@ -1121,7 +1121,7 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
     Err(err) => return Err(RetryFailedErr::RetryTransient(500, err))
   }
   // (held as its turn was given up on: handed in the turn that takes it up again, as its prompt is written,
-  // `should_deliver_after_turn_ack`)
+  // `takes_words_again`)
   if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
     return Err(RetryFailedErr::RetryStale(409, "session has pending messages"))
   }

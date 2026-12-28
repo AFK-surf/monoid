@@ -34,8 +34,20 @@ fn lta_compacts(rig : HubTestRig, t : FakeTurn) -> Unit {
 }
 
 // `t` is compacted for the `times`th time, and told then to ask for a new conversation. It goes on meanwhile.
-fn lta_told(rig : HubTestRig, t : FakeTurn, times : Int) -> Unit {
+// `busy`: the chat it was said something in during that, so that it is told once it read what was said.
+fn lta_told(rig : HubTestRig, t : FakeTurn, times : Int, busy~ : String = "") -> Unit {
+  if busy != "" {
+    rig_assert(rig.send_message(busy, "said meanwhile").status == 200, "send")
+    rig.list_barrier()
+    rig_assert(t.inbox.receive() is Some(said) && said.contains("said meanwhile"), "said to it")
+    t.mark_written()
+  }
   lta_compacts(rig, t)
+  if busy != "" {
+    rig_assert(t.inbox.receive().is_none(), "told nothing before it read that")
+    t.mark_read()
+    rig.list_barrier()
+  }
   let told = match t.inbox.receive() { Some(v) => v; None => panic("told nothing at compaction " + times.to_string()) }
   rig_assert(told.contains("This conversation has been compacted " + times.to_string() + " times,") && told.contains("in a new one after 2, as soon as you ask for it."), "told to ask: " + told)
   rig_assert(!t.is_stopped() && rig.is_running(t.key), "never stopped for it")
@@ -158,7 +170,7 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
   let t4 = lta_waits(rig, t3)
 
   // What it reads after it asked comes first, as with every state. What it has not read as it ends begins the new conversation.
-  lta_told(rig, t4, 3)
+  lta_told(rig, t4, 3, busy=tid)
   lta_taken(rig, t4)
   rig_assert(rig.send_message(tid, "one more thing").status == 200, "send")
   rig.list_barrier()

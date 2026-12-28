@@ -45,12 +45,14 @@ struct SteerQueue {
   // The runner whose connection broke under the turn, or that was not seen to end with it ("" none): it may read what it
   // was written still (written_held.pion `written_steers_ended`).
   mut lost : String
+  // Its turn was compacted, and has yet to be told to ask for a new conversation, or that none is due (`tell_to_ask`).
+  mut ask_due : Bool
 }
 
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, read_seq: None, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "" }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, read_seq: None, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "", ask_due: false }
 }
 
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
@@ -244,7 +246,7 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
     Echo => if !q.was_read(seq) { q.echoes.set(seq, true); q.heard_read() }
   }
   steers_read(db, owner, key, r, at)?
-  Ok(should_deliver_after_turn_ack(db, owner, key, r))
+  Ok(takes_words_again(db, owner, key, r, at))
 }
 
 // What the agent read delivered, and what the turn declared before it did let go of.

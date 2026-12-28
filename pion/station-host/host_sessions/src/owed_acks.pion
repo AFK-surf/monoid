@@ -175,7 +175,7 @@ fn write_owed_ack(db : sql_db::Db, owner : TurnOwner, o : OwedAck, r : Running) 
     }
     SteerPrefix => {
       steers_read(db, owner, o.key, r, o.at_ms)?
-      Ok(should_deliver_after_turn_ack(db, owner, o.key, r))
+      Ok(takes_words_again(db, owner, o.key, r, o.at_ms))
     }
   }
 }
