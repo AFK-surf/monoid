@@ -286,7 +286,7 @@ test "a schedule's command's real stillfail-job notify reaches its agent by its 
       }
       _ => ()
     }
-    for e in jobs.take_once_exited() { schedule_once_exited(db, jobs, notices, e); ended = true }
+    for e in jobs.take_once_exited() { let _ = schedule_once_exited(db, jobs, notices, e); ended = true }
   }
   js_must(ended, "its command ended")
   match db.first("SELECT outcome, exit_code FROM job_runs WHERE id = ?1", [base_codec::json_str(f.run_id)]) {

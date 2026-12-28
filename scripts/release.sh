@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds the still.fail station's releases (the Pion station, laid out by scripts/station-bundle.sh) and puts
 # them in the cloud's releases bucket, where install.sh (cloud/src/install.ts) gets them: darwin-arm64, linux-x64 and
-# linux-arm64, each with its Node and its native parts (prebuilt for that platform: scripts/native.ts); and win32-x64 and
-# win32-arm64, each a zip, which install.ps1 gets (cloud/src/install-windows.ts), its Node nodejs.org's zip.
+# linux-arm64 (tar.gz) and win32-x64 and win32-arm64 (zip, which install.ps1 gets, cloud/src/install-windows.ts),
+# with their native parts (prebuilt for that platform: scripts/native.ts) and no bundled Node runtime or NODE_VERSION.
 # The apps too, for their updaters: `desktop` (the Mac app: pion/app's in the Electron app's place, scripts/beta.sh mac
 # STILLFAIL_VARIANT=stable: its zip in desktop/, its feeds mac/latest.json and stillfail-mac.yml, below),
 # `desktop-win` (the Windows app: pion/app's in the Electron app's place, built on Windows, scripts/win.sh
@@ -26,8 +26,8 @@
 # promote: the test channel's station release becomes the stable one: its tarballs and station.json copied to the
 # stable names, nothing built (the signed words name no channel: they hold for both). (The beta apps are other apps: a released app is released by release.sh desktop/android.
 # The web app is promoted by cloud/deploy.py promote-web.)
-# A station's release names the Node its agents' scripts run on (its NODE_VERSION, scripts/station-bundle.sh), and has
-# that Node put beside the releases, once per version
+# Current station releases carry no NODE_VERSION and publish no bundled Node. Legacy archives that still contain
+# stillfail/NODE_VERSION have that Node put beside the releases, once per version
 # (node/node-v<version>-<platform>.tar.gz and its .sha256: scripts/node-dist.sh), when they lack it.
 # RELEASE_DIR=dir: into that directory instead of the bucket (the dev cloud serves them from dist/releases: cloud/test/dev.ts).
 # RELEASES=<url>: where the releases are read from, to see whether a Node is there already (still.fail cloud's; "" with
@@ -698,9 +698,20 @@ for platform in $platforms; do
             [ -z "${RELEASE_DIR:-}" ] || { put "$out/$file" "${beta:+beta/}$file" application/gzip; put "$out/$xz_file" "${beta:+beta/}$xz_file" application/x-xz; }
           fi
         fi
-        # The merge job gets all five Node distributions and signs their binary hashes.
+        # Only publish and sign Node distributions when the release actually carries stillfail/NODE_VERSION.
         case "$split" in --station-mac|--station-mac-sign|--station-mac-pack|--station-other) exit 0 ;; esac
-        if [ "$split" = --station-merge ] || [ -f "$out/$platform/stillfail/NODE_VERSION" ]; then
+        has_node_version=
+        if [ "$split" = --station-merge ]; then
+          case "$file" in
+            *.zip) unzip -Z1 "$out/$file" > "$out/entries-$platform" || exit 1 ;;
+            *) tar -tzf "$out/$file" > "$out/entries-$platform" || exit 1 ;;
+          esac
+          ! grep -Eq '^(\./)?stillfail/NODE_VERSION$' "$out/entries-$platform" || has_node_version=yes
+          rm -f "$out/entries-$platform"
+        elif [ -f "$out/$platform/stillfail/NODE_VERSION" ]; then
+          has_node_version=yes
+        fi
+        if [ -n "$has_node_version" ]; then
           # Its Node (cached by node-dist.sh; nodejs.org's own zip on Windows): its binary's hash is in the signed words;
           # put unless the releases have that version already.
           case $platform in

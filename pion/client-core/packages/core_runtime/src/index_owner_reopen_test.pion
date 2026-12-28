@@ -1,0 +1,318 @@
+// Real `close() -> open_checked_account_db` regression tests for managed chat index ownership,
+// replica-table shadowing, `chat_session_order` retirement, unregistered `ON <table>` lexer forms
+// (including non-ASCII tables), and `TEMP` schema shadowing.
+
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ior_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("index_owner_reopen_test: " + msg)
+  }
+}
+
+fn ior_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("index_owner_reopen_test: sql error: " + e.message)
+  }
+}
+
+fn ior_reopen(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match open_checked_account_db(sh.sh, name) {
+    Ok((db, false)) => db
+    Ok((_, true)) => panic("index_owner_reopen_test: opened read-only: " + name)
+    Err(e) => panic("index_owner_reopen_test: reopen failed: " + e)
+  }
+}
+
+fn ior_mk_wal(name : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
+  let tmp = unsafe { wc_getenv("TMPDIR".as_cstr()) }
+  let root = if ptr_is_null(tmp) || (unsafe { wc_strlen(tmp) }) == 0L { "/tmp" } else { unsafe { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()) }.to_string() }
+  let template = (root + "/core-ior-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { wc_mkdtemp(bytes_data_ptr(template)) }) {
+    panic("index_owner_reopen_test: cannot make temp dir")
+  }
+  let dir = unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
+  let path = dir + "/account.db"
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(name, path)
+  let db = ior_reopen(sh, name)
+  (rt, sh, db, dir)
+}
+
+fn ior_index_tbl(db : sql::Sql, schema : String, name : String) -> Option[String] {
+  let rows = ior_ok(db.all("SELECT tbl_name FROM " + schema + ".sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]))
+  if rows.length() == 0 { None } else { Some(sql::col_text(rows[0], 0)) }
+}
+
+fn ior_index_sql(db : sql::Sql, schema : String, name : String) -> String {
+  let rows = ior_ok(db.all("SELECT sql FROM " + schema + ".sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]))
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+test "reopen: empty chat with chat_session / ChAt_sEsSiOn on other_tbl or chat_tag preserves indexes and falls back cleanly" {
+  let cases : Array[(String, String)] = [
+    ("chat_session", "other_tbl"),
+    ("ChAt_sEsSiOn", "other_tbl"),
+    ("chat_session", "chat_tag"),
+  ]
+  for case_item in cases {
+    let (conflict_name, owner_tbl) = case_item
+    let label = conflict_name + "@" + owner_tbl
+    let (_rt, sh, db0, dir) = ior_mk_wal("ior-sess-" + label)
+    let _ = ior_ok(db0.exec("CREATE TABLE other_tbl (a TEXT)"))
+    let _ = ior_ok(db0.exec("DROP INDEX IF EXISTS main.chat_session"))
+    let col = if owner_tbl == "chat_tag" { "tag" } else { "a" }
+    let _ = ior_ok(db0.exec("CREATE INDEX " + conflict_name + " ON " + owner_tbl + " (" + col + ")"))
+    let _ = ior_ok(db0.exec("DROP INDEX IF EXISTS main.chat_session_order"))
+    let _ = ior_ok(db0.exec("CREATE INDEX chat_session_order ON chat (station, session, archived, ord, id)"))
+    db0.close()
+
+    let db = ior_reopen(sh, "ior-sess-" + label)
+    ior_must(ior_index_tbl(db, "main", conflict_name) == Some(owner_tbl), label + ": conflicting index preserved")
+    ior_must(ior_index_tbl(db, "main", "chat_session_order") == Some("chat"), label + ": chat_session_order preserved")
+    ior_must(db.indexes_later.contains("chat_session"), label + ": chat_session deferred in indexes_later")
+    ior_must(!db.verified_tables.contains("chat_session"), label + ": chat_session not marked verified")
+    let _ = ior_ok(db.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}')"))
+    let rows = ior_ok(store::get_chats_by_sessions(db, [("st-a", "sess-1")]))
+    ior_must(rows.length() == 1 && (match rows.get("st-a\u{1}sess-1") { Some(r) => r.id == "c-1"; None => false }), label + ": get_chats_by_sessions returns 1 row")
+
+    let _ = ior_ok(db.exec("DROP INDEX main.\"" + conflict_name + "\""))
+    db.verified_tables.set("chat_counts", true)
+    ior_must(store::maint_chat_index(db, None, "chat_session") is store::MaintStepped::More(false), label + ": rebuild succeeds once cleared")
+    ior_must(ior_index_tbl(db, "main", "chat_session") == Some("chat"), label + ": chat_session built on chat")
+    ior_must(ior_index_tbl(db, "main", "chat_session_order").is_none(), label + ": chat_session_order retired")
+    let rows2 = ior_ok(store::get_chats_by_sessions(db, [("st-a", "sess-1")]))
+    ior_must(rows2.length() == 1, label + ": read still returns 1 row after rebuild")
+    db.close()
+    sh.dispose()
+    wc_remove_file(dir)
+  }
+}
+
+test "reopen: chat_agent_row stolen by other_tbl (empty chat) or chat (populated chat) defers cleanly" {
+  // Case 1: empty chat, other_tbl owns chat_agent_row.
+  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal("ior-agent-empty")
+  let _ = ior_ok(db1_0.exec("CREATE TABLE other_tbl (a TEXT)"))
+  let _ = ior_ok(db1_0.exec("DROP INDEX IF EXISTS main.chat_agent_row"))
+  let _ = ior_ok(db1_0.exec("CREATE INDEX chat_agent_row ON other_tbl (a)"))
+  db1_0.close()
+
+  let db1 = ior_reopen(sh1, "ior-agent-empty")
+  ior_must(ior_index_tbl(db1, "main", "chat_agent_row") == Some("other_tbl"), "empty: other_tbl chat_agent_row preserved")
+  ior_must(db1.indexes_later.contains("chat_agent_row"), "empty: chat_agent_row deferred")
+  let _ = ior_ok(db1.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}')"))
+  let _ = ior_ok(db1.exec("INSERT INTO chat_agent VALUES ('st-a','agent-1',0,'c-1')"))
+  let k1 = match ior_ok(store::chat_gpus_session_keys(db1, "st-a", None, Some("sess-1"))) { Some(k) => k; None => panic("expected keys 1") }
+  ior_must(k1.contains("c-1") && k1.contains("sess-1") && k1.contains("agent-1"), "empty: chat_gpus_session_keys ok")
+  db1.close()
+  sh1.dispose()
+  wc_remove_file(dir1)
+
+  // Case 2: populated chat, managed table `chat` owns chat_agent_row.
+  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal("ior-agent-chat")
+  let _ = ior_ok(db2_0.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}')"))
+  let _ = ior_ok(db2_0.exec("INSERT INTO chat_agent VALUES ('st-a','agent-1',0,'c-1')"))
+  let _ = ior_ok(db2_0.exec("DROP INDEX IF EXISTS main.chat_agent_row"))
+  let _ = ior_ok(db2_0.exec("CREATE INDEX chat_agent_row ON chat (station, archived, id)"))
+  db2_0.close()
+
+  let db2 = ior_reopen(sh2, "ior-agent-chat")
+  ior_must(ior_index_tbl(db2, "main", "chat_agent_row") == Some("chat"), "populated: chat's chat_agent_row preserved")
+  ior_must(db2.indexes_later.contains("chat_agent_row"), "populated: chat_agent_row deferred")
+  let k2 = match ior_ok(store::chat_gpus_session_keys(db2, "st-a", None, Some("sess-1"))) { Some(k) => k; None => panic("expected keys 2") }
+  ior_must(k2.contains("c-1") && k2.contains("sess-1") && k2.contains("agent-1"), "populated: chat_gpus_session_keys ok")
+  db2.close()
+  sh2.dispose()
+  wc_remove_file(dir2)
+}
+
+test "reopen: replica table indexes for chat_recent/chat_marks/chat_client and foreign chat_marked/chat_session_order are never trusted or dropped" {
+  let (_rt, sh, db0, dir) = ior_mk_wal("ior-replica")
+  let _ = ior_ok(db0.exec(
+    "CREATE TABLE chat_copy (station TEXT, archived INTEGER, id TEXT, tone TEXT, asks INTEGER, led INTEGER, client_key TEXT);" +
+    "CREATE TABLE other_tbl (a TEXT);" +
+    "DROP INDEX IF EXISTS main.chat_recent;" +
+    "CREATE INDEX chat_recent ON chat_copy (archived, id) WHERE archived = 0;" +
+    "DROP INDEX IF EXISTS main.chat_marks;" +
+    "CREATE INDEX chat_marks ON chat_copy (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);" +
+    "DROP INDEX IF EXISTS main.chat_client;" +
+    "CREATE INDEX chat_client ON chat_copy (station, client_key) WHERE client_key IS NOT NULL;" +
+    "DROP INDEX IF EXISTS main.chat_marked;" +
+    "CREATE INDEX chat_marked ON other_tbl (a);" +
+    "DROP INDEX IF EXISTS main.chat_session_order;" +
+    "CREATE INDEX chat_session_order ON other_tbl (a);"
+  ))
+  db0.close()
+
+  let db = ior_reopen(sh, "ior-replica")
+  ior_must(ior_index_tbl(db, "main", "chat_recent") == Some("chat_copy"), "replica chat_recent preserved")
+  ior_must(ior_index_tbl(db, "main", "chat_marks") == Some("chat_copy"), "replica chat_marks preserved")
+  ior_must(ior_index_tbl(db, "main", "chat_client") == Some("chat_copy"), "replica chat_client preserved")
+  ior_must(ior_index_tbl(db, "main", "chat_marked") == Some("other_tbl"), "other_tbl chat_marked preserved")
+  ior_must(ior_index_tbl(db, "main", "chat_session_order") == Some("other_tbl"), "other_tbl chat_session_order preserved")
+  ior_must(!db.verified_tables.contains("chat_marks"), "chat_marks not falsely verified")
+  ior_must(!db.verified_tables.contains("chat_client"), "chat_client not falsely verified")
+  ior_must(db.indexes_later.contains("chat_recent") && db.indexes_later.contains("chat_marks") && db.indexes_later.contains("chat_client"), "all 3 deferred in indexes_later")
+  db.close()
+  sh.dispose()
+  wc_remove_file(dir)
+}
+
+test "unregistered index lexer forms and non-ASCII table names refuse cross-table drops" {
+  let (_rt, sh, db, dir) = ior_mk_wal("ior-lexer")
+  let _ = ior_ok(db.exec(
+    "CREATE TABLE other_tbl (id TEXT);" +
+    "CREATE TABLE \"chat log\" (id TEXT);" +
+    "CREATE TABLE \"甲\" (id TEXT);" +
+    "CREATE TABLE \"乙\" (id TEXT);"
+  ))
+  let cases : Array[(String, String, String)] = [
+    ("u_space", "CREATE INDEX IF NOT EXISTS u_space ON \"chat log\"(id)", "chat log"),
+    ("u_nospace", "CREATE INDEX IF NOT EXISTS u_nospace ON\"other_tbl\"(id)", "other_tbl"),
+    ("u_comment", "CREATE INDEX IF NOT EXISTS u_comment ON/*t*/other_tbl(id)", "other_tbl"),
+    ("u_bracket", "CREATE INDEX IF NOT EXISTS u_bracket ON [other_tbl](id)", "other_tbl"),
+    ("u_backtick", "CREATE INDEX IF NOT EXISTS u_backtick ON `other_tbl`(id)", "other_tbl"),
+    ("u_squote", "CREATE INDEX IF NOT EXISTS u_squote ON 'other_tbl'(id)", "other_tbl"),
+    ("u_cjk", "CREATE INDEX IF NOT EXISTS u_cjk ON 乙(id)", "乙"),
+  ]
+  for c in cases {
+    let (idx_name, stmt, target_tbl) = c
+    let wrong_tbl = if idx_name == "u_cjk" { "甲" } else { "chat" }
+    let _ = ior_ok(db.exec("CREATE INDEX " + idx_name + " ON \"" + wrong_tbl + "\" (id)"))
+    let refused = store::replace_chat_index_with(db, fn(q : String) -> sql::SqlResult[Unit] { db.exec(q) }, idx_name, stmt)
+    ior_must(refused is sql::SqlResult::Err(_), idx_name + ": must refuse cross-table drop from " + wrong_tbl)
+    ior_must(ior_index_tbl(db, "main", idx_name) == Some(wrong_tbl), idx_name + ": original owner preserved")
+    let _ = ior_ok(db.exec("DROP INDEX main.\"" + idx_name + "\""))
+    let _ = ior_ok(db.exec("CREATE INDEX " + idx_name + " ON \"" + target_tbl + "\" (id)"))
+    let _ = ior_ok(store::replace_chat_index_with(db, fn(q : String) -> sql::SqlResult[Unit] { db.exec(q) }, idx_name, stmt))
+    ior_must(ior_index_tbl(db, "main", idx_name) == Some(target_tbl), idx_name + ": rebuilt on parsed target table")
+  }
+  db.close()
+  sh.dispose()
+  wc_remove_file(dir)
+}
+
+test "TEMP same-name index shadows neither lookup nor DROP INDEX on main" {
+  let (_rt, sh, db, dir) = ior_mk_wal("ior-temp")
+  let _ = ior_ok(db.exec("DROP INDEX IF EXISTS main.chat_session"))
+  let _ = ior_ok(db.exec("CREATE INDEX ChAt_Session ON chat (station, session, archived, id)"))
+  let _ = ior_ok(db.exec("CREATE TEMP TABLE tmp_t (a TEXT)"))
+  let _ = ior_ok(db.exec("CREATE INDEX temp.ChAt_Session ON tmp_t (a)"))
+  db.indexes_later.set("chat_session", true)
+  db.verified_tables.set("chat_counts", true)
+  ior_must(store::maint_chat_index(db, None, "chat_session") is store::MaintStepped::More(false), "maint rebuilds main.ChAt_Session")
+  ior_must(ior_index_tbl(db, "temp", "ChAt_Session") == Some("tmp_t"), "TEMP ChAt_Session survived")
+  ior_must(ior_index_sql(db, "temp", "ChAt_Session").contains("(a)"), "TEMP ChAt_Session definition unchanged")
+  ior_must(ior_index_tbl(db, "main", "chat_session") == Some("chat"), "main chat_session rebuilt on chat")
+  ior_must(ior_index_sql(db, "main", "chat_session").contains("creator"), "main chat_session updated to new covering definition")
+  ior_must(ior_index_tbl(db, "main", "ChAt_Session").is_none(), "old main ChAt_Session replaced")
+  db.close()
+  sh.dispose()
+  wc_remove_file(dir)
+}
+
+test "reopen: other_tbl UNIQUE chat_running / ChAt_DeSk survive rebuild while chat legacy indexes retire" {
+  // Empty and populated `chat` with missing `chat_agent_row` forcing `ensure_chat_tag_from` into its tx.
+  for populated in [false, true] {
+    let label = if populated { "populated" } else { "empty" }
+    let (_rt, sh, db0, dir) = ior_mk_wal("ior-leg-other-" + label)
+    if populated {
+      let _ = ior_ok(db0.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}')"))
+    }
+    let _ = ior_ok(db0.exec(
+      "CREATE TABLE other_tbl (a TEXT, b TEXT);" +
+      "CREATE UNIQUE INDEX chat_running ON other_tbl (a);" +
+      "CREATE UNIQUE INDEX ChAt_DeSk ON other_tbl (b);" +
+      "INSERT INTO other_tbl VALUES ('dup-a', 'dup-b');" +
+      "DROP INDEX IF EXISTS main.chat_agent_row;"
+    ))
+    db0.close()
+
+    let db = ior_reopen(sh, "ior-leg-other-" + label)
+    ior_must(ior_index_tbl(db, "main", "chat_running") == Some("other_tbl"), label + ": other_tbl chat_running preserved")
+    ior_must(ior_index_tbl(db, "main", "ChAt_DeSk") == Some("other_tbl"), label + ": other_tbl ChAt_DeSk preserved")
+    let dup_a = db.exec("INSERT INTO other_tbl VALUES ('dup-a', 'uniq-b')")
+    let dup_b = db.exec("INSERT INTO other_tbl VALUES ('uniq-a', 'dup-b')")
+    ior_must(dup_a is sql::SqlResult::Err(_), label + ": chat_running UNIQUE still enforced")
+    ior_must(dup_b is sql::SqlResult::Err(_), label + ": ChAt_DeSk UNIQUE still enforced")
+    db.close()
+    sh.dispose()
+    wc_remove_file(dir)
+  }
+
+  // Positive control: legacy `chat_running` and `ChAt_DeSk` owned by `chat` ARE retired on rebuild reopen.
+  let (_rt_c, sh_c, db_c0, dir_c) = ior_mk_wal("ior-leg-chat")
+  let _ = ior_ok(db_c0.exec(
+    "CREATE INDEX chat_running ON chat (station) WHERE archived = 0;" +
+    "CREATE INDEX ChAt_DeSk ON chat (station) WHERE archived = 0;" +
+    "DROP INDEX IF EXISTS main.chat_agent_row;"
+  ))
+  db_c0.close()
+  let db_c = ior_reopen(sh_c, "ior-leg-chat")
+  ior_must(ior_index_tbl(db_c, "main", "chat_running").is_none(), "chat's legacy chat_running retired")
+  ior_must(ior_index_tbl(db_c, "main", "ChAt_DeSk").is_none(), "chat's legacy ChAt_DeSk retired")
+  db_c.close()
+  sh_c.dispose()
+  wc_remove_file(dir_c)
+}
+
+test "TEMP TABLE chat does not capture CREATE INDEX main.chat_session" {
+  let (_rt, sh, db, dir) = ior_mk_wal("ior-temp-tbl")
+  let _ = ior_ok(db.exec(
+    "INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}');" +
+    "DROP INDEX IF EXISTS main.chat_session;" +
+    "CREATE TEMP TABLE chat (station TEXT, session TEXT, archived INTEGER, ord REAL, id TEXT, title TEXT, thread INTEGER, mine INTEGER, archived_mark INTEGER, creator TEXT);"
+  ))
+  db.indexes_later.set("chat_session", true)
+  db.verified_tables.set("chat_counts", true)
+  ior_must(store::maint_chat_index(db, None, "chat_session") is store::MaintStepped::More(false), "maint builds main.chat_session")
+  ior_must(ior_index_tbl(db, "main", "chat_session") == Some("chat"), "chat_session created on main.chat")
+  ior_must(ior_index_tbl(db, "temp", "chat_session").is_none(), "no chat_session created on temp.chat")
+  let _ = ior_ok(db.exec("DROP TABLE temp.chat"))
+  let rows = ior_ok(store::get_chats_by_sessions(db, [("st-a", "sess-1")]))
+  ior_must(rows.length() == 1 && (match rows.get("st-a\u{1}sess-1") { Some(r) => r.id == "c-1"; None => false }), "get_chats_by_sessions reads 1 row after dropping TEMP TABLE chat")
+  // Also verify direct `replace_chat_index_with` with a fresh `TEMP TABLE chat`.
+  let _ = ior_ok(db.exec("CREATE TEMP TABLE chat (station TEXT, session TEXT, archived INTEGER, ord REAL, id TEXT, title TEXT, thread INTEGER, mine INTEGER, archived_mark INTEGER, creator TEXT)"))
+  let sess_stmt = "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark, creator)"
+  let _ = ior_ok(store::replace_chat_index_with(db, fn(q : String) -> sql::SqlResult[Unit] { db.exec(q) }, "chat_session", sess_stmt))
+  ior_must(ior_index_tbl(db, "main", "chat_session") == Some("chat"), "direct replace keeps chat_session on main.chat")
+  ior_must(ior_index_tbl(db, "temp", "chat_session").is_none(), "direct replace does not create temp.chat_session")
+  let _ = ior_ok(db.exec("DROP TABLE temp.chat"))
+  let rows2 = ior_ok(store::get_chats_by_sessions(db, [("st-a", "sess-1")]))
+  ior_must(rows2.length() == 1, "read still returns 1 row after direct replace")
+  db.close()
+  sh.dispose()
+  wc_remove_file(dir)
+}
+
+test "unregistered index with empty quoted table or unparseable ON refuses dropping chat index" {
+  let (_rt, sh, db, dir) = ior_mk_wal("ior-empty-on")
+  let _ = ior_ok(db.exec(
+    "INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}');" +
+    "CREATE UNIQUE INDEX br_empty ON chat (id);"
+  ))
+  let bad_stmts : Array[String] = [
+    "CREATE INDEX IF NOT EXISTS br_empty ON \"\"(id)",
+    "CREATE INDEX IF NOT EXISTS br_empty ON main.\"\"(id)",
+    "CREATE INDEX IF NOT EXISTS br_empty ON (id)",
+    "CREATE INDEX IF NOT EXISTS br_empty ON main.(id)",
+    "CREATE INDEX IF NOT EXISTS br_empty",
+    "CREATE INDEX IF NOT EXISTS br_empty ON \"unclosed",
+  ]
+  for stmt in bad_stmts {
+    let refused = store::replace_chat_index_with(db, fn(q : String) -> sql::SqlResult[Unit] { db.exec(q) }, "br_empty", stmt)
+    ior_must(refused is sql::SqlResult::Err(_), "must refuse: " + stmt)
+    ior_must(ior_index_tbl(db, "main", "br_empty") == Some("chat"), "chat br_empty preserved for: " + stmt)
+  }
+  let dup = db.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',2,'sess-2',1,'{}')")
+  ior_must(dup is sql::SqlResult::Err(_), "chat UNIQUE index br_empty still enforced")
+  db.close()
+  sh.dispose()
+  wc_remove_file(dir)
+}

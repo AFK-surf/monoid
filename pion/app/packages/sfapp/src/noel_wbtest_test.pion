@@ -42,7 +42,7 @@ fn noel_skill_at_reply(params : codec::Json) -> Option[codec::Json] {
 }
 
 ///|
-fn noel_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int, newcomer? : Option[signals::Signal[Bool]]) -> (ui::Tester, sfbase::Source) {
+fn noel_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int, newcomer? : Option[signals::Signal[Bool]], env? : Array[(String, String)]) -> (ui::Tester, sfbase::Source) {
   new_run()
   sfnoel::noel_reset()
   let base = sffixture::fixture("chat")
@@ -70,9 +70,25 @@ fn noel_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int, 
     }
   } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/noel_wbtest_test.pion:26@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, env=env.unwrap_or([]), loc="src/sfapp/noel_wbtest_test.pion:26@stillfail")
   t.run_for(ui::move_most_ms)
   (t, src)
+}
+
+///|
+fn noel_open_settings_about(t : ui::Tester) -> Unit {
+  tap_said(t, sf::t("web-pages.settings.title"))
+  t.run_for(ui::move_most_ms)
+  t.wheel(200.0, 400.0, 3000.0)
+  t.run_for(ui::move_most_ms)
+  let about = sf::t("web-pages.settings.nav.about")
+  match side_row_at(t, about, 400.0) {
+    Some((x, y, w, rh)) => {
+      t.tap(x + w / 2.0, y + rh / 2.0)
+      t.run_for(ui::move_most_ms * 2.0)
+    }
+    Option::None => panic("expected \{about} row in settings sidebar")
+  }
 }
 
 ///|
@@ -81,9 +97,9 @@ fn noel_mounted_writing() -> sfbase::Writing {
 }
 
 ///|
-test "real chat composer: typing /noel and pressing Enter once triggers locally without sending" {
+test "real chat composer: typing /noel with STILLFAIL_NOEL=1 and pressing Enter once triggers locally without sending" {
   let calls : Array[Made] = []
-  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0, env=[("STILLFAIL_NOEL", "1")])
   desk_field_tap(t)
   t.type_text("/noel")
   t.draw()
@@ -109,9 +125,9 @@ test "real chat composer: typing /noel and pressing Enter once triggers locally 
 }
 
 ///|
-test "real chat composer: typing /noel and clicking Send triggers locally without sending" {
+test "real chat composer: typing /noel with STILLFAIL_NOEL=1 and clicking Send triggers locally without sending" {
   let calls : Array[Made] = []
-  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0, env=[("STILLFAIL_NOEL", "1")])
   desk_field_tap(t)
   t.type_text("/NOEL")
   t.draw()
@@ -137,7 +153,7 @@ test "real chat composer: typing /noel and clicking Send triggers locally withou
 ///|
 test "real chat composer: pure /noel with attachment does not trigger, send, or clear draft" {
   let calls : Array[Made] = []
-  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0, env=[("STILLFAIL_NOEL", "1")])
   let w = noel_mounted_writing()
   sfbase::writing_add(src, w, "ws1/st1", "report.pdf", utf16::encode_utf8("report"))
   t.run_for(ui::move_most_ms)
@@ -173,7 +189,7 @@ test "real chat composer: pure /noel with attachment does not trigger, send, or 
 ///|
 test "real chat composer: pure /noel with quote does not trigger, send, or clear draft" {
   let calls : Array[Made] = []
-  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0, env=[("STILLFAIL_NOEL", "1")])
   let w = noel_mounted_writing()
   sfbase::writing_quote(
     src,
@@ -217,7 +233,7 @@ test "real chat composer: pure /noel with quote does not trigger, send, or clear
 ///|
 test "real chat composer: IME composing /noel neither triggers nor sends, while normal IME sends" {
   let calls : Array[Made] = []
-  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 2)
+  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 2, env=[("STILLFAIL_NOEL", "1")])
   let w = noel_mounted_writing()
   desk_field_tap(t)
   if !t.ime().0 {
@@ -279,7 +295,7 @@ test "real chat composer: normal messages and /noel with arguments still send no
 ///|
 test "real chat composer: U+00A0 and U+3000 pasted /noel triggers locally, and with attachment does not send" {
   let calls : Array[Made] = []
-  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 0, env=[("STILLFAIL_NOEL", "1")])
   let w = noel_mounted_writing()
   desk_field_tap(t)
   t.paste("\u{00a0}/noel\u{3000}")
@@ -300,7 +316,7 @@ test "real chat composer: U+00A0 and U+3000 pasted /noel triggers locally, and w
 
   // With attachment, U+00A0/U+3000 padded /noel must neither trigger nor send nor clear.
   let calls2 : Array[Made] = []
-  let (t2, src2) = noel_app_tester(calls2, 1280.0, 800.0, 0)
+  let (t2, src2) = noel_app_tester(calls2, 1280.0, 800.0, 0, env=[("STILLFAIL_NOEL", "1")])
   let w2 = noel_mounted_writing()
   sfbase::writing_add(src2, w2, "ws1/st1", "report.pdf", utf16::encode_utf8("report"))
   t2.run_for(ui::move_most_ms)
@@ -334,7 +350,7 @@ test "real new chat composer: Enter on /noel triggers locally with 0 newChat.cre
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
   } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/noel_wbtest_test.pion:245@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_NOEL", "1")], loc="src/sfapp/noel_wbtest_test.pion:245@stillfail")
   open_mode("newchat")
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -381,7 +397,7 @@ test "real new chat composer: Enter on /noel triggers locally with 0 newChat.cre
 ///|
 test "real chat composer: leading-space /noel hides skill menu and triggers locally without sending" {
   let calls : Array[Made] = []
-  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 0, env=[("STILLFAIL_NOEL", "1")])
   desk_field_tap(t)
   t.type_text("  /noel")
   t.run_for(ui::move_most_ms)
@@ -438,7 +454,7 @@ test "real chat composer: recalling history edited to /noel shows refusal toast 
     (base.call)(name, params, done)
   } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/noel_wbtest_test.pion:375@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("STILLFAIL_NOEL", "1")], loc="src/sfapp/noel_wbtest_test.pion:375@stillfail")
   t.run_for(ui::move_most_ms)
   t.draw()
   t.tap_text("发消息")
@@ -524,45 +540,83 @@ fn recap_max_blur(t : ui::Tester) -> Double {
 }
 
 ///|
-test "christmasRecap: on for everyone, auto-onboarding once while unseen, Escape persists christmasRecapSeen, replay in the desktop rail" {
+test "real chat composer: by default /noel sends as ordinary words on Enter and Send click" {
+  let calls : Array[Made] = []
+  let (t, _src) = noel_app_tester(calls, 1280.0, 800.0, 0)
+  desk_field_tap(t)
+  t.type_text("/noel")
+  t.draw()
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms)
+
+  let sent1 = named(calls, "chat.send")
+  if sent1.length() != 1 || settings::text(Some(sent1[0].params), "text") != "/noel" {
+    panic("expected /noel Enter to send as ordinary message, got \{sent1.length()}")
+  }
+  if sfnoel::noel_open() || sfnoel::noel_star_shown("ws1/st1:s-c1") {
+    panic("/noel Enter must not trigger retired Easter egg")
+  }
+
+  desk_field_tap(t)
+  t.type_text("/NOEL")
+  t.draw()
+  tap_send(t)
+  t.run_for(ui::move_most_ms)
+
+  let sent2 = named(calls, "chat.send")
+  if sent2.length() != 2 || settings::text(Some(sent2[1].params), "text") != "/NOEL" {
+    panic("expected /NOEL Send click to send as ordinary message, got \{sent2.length()}")
+  }
+  if sfnoel::noel_open() || sfnoel::noel_star_shown("ws1/st1:s-c1") {
+    panic("/NOEL Send click must not trigger retired Easter egg")
+  }
+  sfnoel::noel_reset()
+}
+
+///|
+test "christmasRecap: retired daily snow, rail hat, and auto-popup; Settings About replay remains with recap frost" {
   sfnoel::recap_reset()
   let calls : Array[Made] = []
   let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0)
-  // Seen on this device: the overlay stays closed, the rail offers it again
-  if sfnoel::recap_open() {
-    panic("recap must stay closed once seen")
+  if sfnoel::winter_snow_on() || sfnoel::winter_snow_hat_room() != 0.0 {
+    panic("daily snow and hat room must stay off by default")
   }
-  if t.query(.Button, label="重播 2026 圣诞回顾") is Option::None {
-    panic("expected rail replay button with no switch turned on")
+  if t.query(.Button, label="重播 2026 圣诞回顾") is Some(_) {
+    panic("desktop rail must not show replay button")
   }
-  // Its own mark, not 一键整理's sparks
   let tree = collections::opt_unwrap(ui::view_tree())
-  if !collections::arr_iter(tree.drawn()).any(fn(d) { tree.drawn_name(d.id) == "/invar-icon/santa-hat/" }) {
-    panic("the rail's replay button must draw the santa hat")
+  if collections::arr_iter(tree.drawn()).any(fn(d) { tree.drawn_name(d.id) == "/invar-icon/santa-hat/" }) {
+    panic("desktop rail must not draw the santa hat icon")
   }
-  // Unseen: auto-opens onboarding overlay once in main window
+  // Unseen: production still does not auto-open the overlay
   (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("christmasRecapSeen", codec::Json::False)])), fn(_) { })
   t.run_for(ui::move_most_ms)
+  if sfnoel::recap_open() {
+    panic("production must not auto-open recap overlay even when christmasRecapSeen is false")
+  }
+  // Manual replay in Settings › About stays available with recap frost enabled
+  noel_open_settings_about(t)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::About)) {
+    panic("expected Settings › About page to open")
+  }
+  if t.find("重播 2026 圣诞回顾") is Option::None {
+    panic("expected replay row in Settings › About")
+  }
+  if !sfnoel::recap_frost_on() {
+    panic("expected recap_frost_on() to be true for manual recap replay")
+  }
+  t.tap_text("重播 2026 圣诞回顾")
+  t.run_for(ui::move_most_ms)
   if !sfnoel::recap_open() {
-    panic("expected recap overlay to auto-open while unseen")
+    panic("clicking Settings › About replay row must open recap overlay")
   }
   if recap_max_blur(t) != 0.0 {
     panic("expected backdrop blur 0.0 on opaque fallback summary card, got \{recap_max_blur(t)}")
   }
-  // Escape closes overlay and persists christmasRecapSeen
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   if sfnoel::recap_open() {
     panic("Escape must close recap overlay")
-  }
-  let seen_persisted = settings::flag(src.topic("prefs", collections::ordered_map_new()).get().value, "christmasRecapSeen")
-  if !seen_persisted {
-    panic("expected christmasRecapSeen to be persisted after closing onboarding")
-  }
-  t.click(.Button, label="重播 2026 圣诞回顾")
-  t.run_for(ui::move_most_ms)
-  if !sfnoel::recap_open() {
-    panic("clicking rail replay button must open recap overlay")
   }
   sfnoel::recap_reset()
 }
@@ -623,6 +677,7 @@ test "christmasRecap: Windows app_tree Skip button clears window controls in wid
       fn(_) { },
     )
     t.draw()
+    sfnoel::recap_open_manual(src=Some(src))
     t.draw()
     t.run_for(ui::move_most_ms)
     if !sfnoel::recap_open() {
@@ -717,15 +772,15 @@ test "christmasRecap: Windows app_tree Skip button clears window controls in wid
 }
 
 ///|
-test "a newcomer sees nothing of Christmas: no recap by itself, no replay in the rail, no snow, /noel sent as words" {
+test "a newcomer sees nothing of Christmas: no recap by itself, no replay in Settings About, no snow, /noel sent as words" {
   sfnoel::recap_reset()
   let newcomer : signals::Signal[Bool] = signals::signal(true, same=fn(a, b) { a == b })
   let calls : Array[Made] = []
   let (t, src) = noel_app_tester(calls, 1280.0, 800.0, 0, newcomer=Some(newcomer))
   (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("christmasRecapSeen", codec::Json::False)])), fn(_) { })
   t.run_for(ui::move_most_ms)
-  if sfnoel::recap_open() || sfnoel::winter_snow_on() {
-    panic("a newcomer must see neither the recap nor the snow")
+  if sfnoel::recap_open() || sfnoel::winter_snow_on() || sfnoel::recap_frost_on() {
+    panic("a newcomer must see neither the recap nor any snow/frost")
   }
   if t.query(.Button, label="重播 2026 圣诞回顾") is Some(_) {
     panic("a newcomer must have no replay button")
@@ -738,11 +793,24 @@ test "a newcomer sees nothing of Christmas: no recap by itself, no replay in the
   if sfnoel::noel_star_shown("ws1/st1:s-c1") || sfnoel::noel_open() {
     panic("a newcomer's /noel must not trigger the Easter egg")
   }
-  // Known to be here longer: all of it, with no restart
+  noel_open_settings_about(t)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::About)) {
+    panic("expected Settings › About page to open")
+  }
+  if t.find("重播 2026 圣诞回顾") is Some(_) {
+    panic("a newcomer must not see the replay row in Settings › About")
+  }
+  // Known to be here longer: manual replay and its frost turn on, while daily snow/auto-popup/rail stay retired
   newcomer.set(false)
   t.run_for(ui::move_most_ms)
-  if !sfnoel::recap_open() || !sfnoel::winter_snow_on() {
-    panic("Christmas must come once the account is no newcomer's")
+  if sfnoel::recap_open() || sfnoel::winter_snow_on() {
+    panic("non-newcomer must still get neither auto-popup nor daily snow")
+  }
+  if !sfnoel::recap_frost_on() {
+    panic("non-newcomer must have recap frost available for manual replay")
+  }
+  if t.find("重播 2026 圣诞回顾") is Option::None {
+    panic("non-newcomer must see the replay row in Settings › About")
   }
   sfnoel::recap_reset()
   sfnoel::noel_reset()
@@ -805,7 +873,46 @@ test "christmasRecap: the frames drawn while it is open are counted as Recap, no
 }
 
 ///|
-test "christmasRecap: signing in to an account with no workspace never opens it, not while the workspaces are still read; the first workspace does" {
+test "christmasRecap: signing in to an account with no workspace never opens it, not while the workspaces are still read; STILLFAIL_RECAP=1 opens over the first workspace" {
+  // Without STILLFAIL_RECAP, even once a workspace arrives, production never auto-opens the recap.
+  new_run()
+  sfnoel::recap_reset()
+  let base0 = sffixture::fixture("chat")
+  let none0 = sffixture::fixture("landing")
+  let step0 = signals::signal(0)
+  let src0 : sfbase::Source = sfbase::Source::{ ..base0, topic_read: fn(name, params) {
+    let tp = (base0.topic_read)(name, params)
+    match (name, tp.value) {
+      ("workspaces", _) => {
+        let at = step0.get()
+        if at == 0 {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        } else if at == 1 {
+          sfbase::Topic::{ ..(none0.topic_read)(name, params), version: 1 }
+        } else {
+          sfbase::Topic::{ ..tp, version: 2 }
+        }
+      }
+      ("prefs", Some(codec::Json::Object(m))) => {
+        let out = m.copy()
+        out.set("christmasRecapSeen", codec::Json::False)
+        sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(out)) }
+      }
+      _ => tp
+    }
+  } }
+  let t0 = ui::Tester::new(fn(c) { view(c, src0) }, tree=app_tree(src0), w=1280.0, h=800.0, platform=0, loc="src/sfapp/noel_wbtest_test.pion:26@stillfail")
+  t0.run_for(ui::move_most_ms)
+  step0.set(1)
+  t0.run_for(ui::move_most_ms)
+  step0.set(2)
+  t0.run_for(ui::move_most_ms)
+  if landing_now(src0) || sfnoel::recap_open() || sfnoel::recap_asked() {
+    panic("production must not auto-open recap over the first workspace")
+  }
+  sfnoel::recap_reset()
+
+  // With STILLFAIL_RECAP=1, the debug auto-open path still waits for a workspace.
   new_run()
   sfnoel::recap_reset()
   let base = sffixture::fixture("chat")
@@ -833,7 +940,7 @@ test "christmasRecap: signing in to an account with no workspace never opens it,
       _ => tp
     }
   } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/noel_wbtest_test.pion:26@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_RECAP", "1")], loc="src/sfapp/noel_wbtest_test.pion:26@stillfail")
   t.run_for(ui::move_most_ms)
   if !(app_is(src) is .SignedIn) || landing_now(src) {
     panic("setup: signed in, the workspaces not read yet")
@@ -850,7 +957,7 @@ test "christmasRecap: signing in to an account with no workspace never opens it,
   step.set(2)
   t.run_for(ui::move_most_ms)
   if landing_now(src) || !sfnoel::recap_open() {
-    panic("expected the recap over the first workspace")
+    panic("expected the recap over the first workspace with STILLFAIL_RECAP=1")
   }
   sfnoel::recap_reset()
 }

@@ -190,6 +190,32 @@ fn valid_rescue_row(table : String, values : Array[base_codec::Json]) -> Bool {
   }
 }
 
+let RESCUED_OUTBOX_PUT : String = store::sql_guarded_upsert("outbox", ["station", "thread"], ["json"])
+let RESCUED_PENDING_PUT : String = store::sql_guarded_upsert("pending", ["key"], ["station", "json"])
+let RESCUED_FIRST_PUT : String = store::sql_guarded_upsert("first", ["station", "session"], ["json"])
+let RESCUED_CHANGING_PUT : String = store::sql_guarded_upsert("changing", ["station", "id"], ["json"])
+let RESCUED_DRAFT_PUT : String = store::sql_guarded_upsert("draft", ["station", "chat"], ["json"])
+let RESCUED_WORKSPACE_PREF_PUT : String = store::sql_guarded_upsert("workspace_pref", ["workspace", "key"], ["json"])
+let RESCUED_WS_CHAT_REF_PUT : String = store::sql_guarded_upsert(store::WS_CHAT_REF_TABLE, ["ws", "station", "chat"], ["opened_ord", "freq_count", "freq_at"])
+let RESCUED_INBOX_ITEM_PUT : String = store::sql_guarded_upsert(store::INBOX_ITEM_TABLE, ["ws", "sub", "kind", "key"], ["json"])
+let RESCUED_NOTICE_ITEM_PUT : String = store::sql_guarded_upsert(store::NOTICE_ITEM_TABLE, ["ws", "slot"], ["n", "json"])
+
+fn rescued_put_sql(name : String) -> Option[String] {
+  match name {
+    "meta" => Some(store::sql_meta_put())
+    "outbox" => Some(RESCUED_OUTBOX_PUT)
+    "pending" => Some(RESCUED_PENDING_PUT)
+    "first" => Some(RESCUED_FIRST_PUT)
+    "changing" => Some(RESCUED_CHANGING_PUT)
+    "draft" => Some(RESCUED_DRAFT_PUT)
+    "workspace_pref" => Some(RESCUED_WORKSPACE_PREF_PUT)
+    _ if name == store::WS_CHAT_REF_TABLE => Some(RESCUED_WS_CHAT_REF_PUT)
+    _ if name == store::INBOX_ITEM_TABLE => Some(RESCUED_INBOX_ITEM_PUT)
+    _ if name == store::NOTICE_ITEM_TABLE => Some(RESCUED_NOTICE_ITEM_PUT)
+    _ => None
+  }
+}
+
 fn restore_rescued(db : sql::Sql, tables : Array[RescuedTable]) -> Result[Unit, String] {
   for table in tables {
     // (made by a write alone: a database made again has none yet)
@@ -200,7 +226,7 @@ fn restore_rescued(db : sql::Sql, tables : Array[RescuedTable]) -> Result[Unit, 
     if table.name == store::NOTICE_ITEM_TABLE && !table.rows.is_empty() {
       match db.exec(store::NOTICE_ITEM_DDL) { sql::SqlResult::Err(e) => return Err(e.message); _ => () }
     }
-    let insert = "INSERT OR REPLACE INTO " + table.name + " (" + table.columns + ") VALUES (" + (if table.name == "meta" { "?, ?" } else if table.name == store::WS_CHAT_REF_TABLE { "?, ?, ?, ?, ?, ?" } else if table.name == store::INBOX_ITEM_TABLE { "?, ?, ?, ?, ?" } else if table.name == store::NOTICE_ITEM_TABLE { "?, ?, ?, ?" } else { "?, ?, ?" }) + ")"
+    let insert = rescued_put_sql(table.name)
     for row in table.rows {
       if !valid_rescue_row(table.name, row) {
         log_runtime_warn("skipped unreadable rescued row of " + table.name)
@@ -208,7 +234,11 @@ fn restore_rescued(db : sql::Sql, tables : Array[RescuedTable]) -> Result[Unit, 
       }
       // (where the device was in a station's events counts for what it had read of it, gone with the old database)
       if table.name == "workspace_pref" && row[1] is base_codec::Json::Str(key) && key.starts_with("heard:") { continue }
-      match db.run(insert, params=row) {
+      let stmt = match insert {
+        Some(s) => s
+        None => return Err("no such table: " + table.name)
+      }
+      match db.run(stmt, params=row) {
         sql::SqlResult::Ok(_) => ()
         sql::SqlResult::Err(e) if sqlite_code(e.message, "SQLITE_CONSTRAINT") || e.message.contains("constraint failed") =>
         log_runtime_warn("skipped conflicting rescued row of " + table.name)

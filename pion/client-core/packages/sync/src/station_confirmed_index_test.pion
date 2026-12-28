@@ -167,8 +167,20 @@ test "a new account makes station_kind_addr_confirmed at once, and the stations'
   }
   let briefs = sci_ran(s, from, "json_remove(p.brief")
   sci_must(briefs.length() == 1, "one read of the briefs: " + briefs.length().to_string())
-  let plan = sci_plan(db, briefs[0], [])
-  sci_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)") && !plan.contains("SCAN"), "briefs' plan " + plan)
+  let plan = sci_plan(db, briefs[0], [base_codec::json_str("w1"), base_codec::json_str("w1/"), base_codec::json_str("w10")])
+  sci_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)") && !plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), "briefs' w1 plan " + plan)
+  // (all workspaces: still covering index on kind=?)
+  db.row_caches.remove("station_brief")
+  db.row_caches.remove("station_enforcing")
+  let from_all = s.ran.length()
+  match store::station_page_documents(db, "", "") {
+    sql::SqlResult::Ok(rows) => sci_must(rows.length() == 4, "four briefs: " + rows.length().to_string())
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let briefs_all = sci_ran(s, from_all, "json_remove(p.brief")
+  sci_must(briefs_all.length() == 1, "one read of all briefs: " + briefs_all.length().to_string())
+  let plan_all = sci_plan(db, briefs_all[0], [])
+  sci_must(plan_all.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)") && !plan_all.contains("SCAN") && !plan_all.contains("TEMP B-TREE"), "briefs' all plan " + plan_all)
   db.close()
   s.dispose()
 }

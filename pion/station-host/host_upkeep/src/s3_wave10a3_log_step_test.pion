@@ -1,0 +1,406 @@
+// Regression tests for Wave 10A-3:
+// 1. Log stepping without a newer head reuses the single planned snapshot and inventory (open_catalog and verify_log_keys called once).
+// 2. Log stepping with a newer head retains uploaded batches and yields LIVE_STEP_YIELDED; resume uploads only the remaining batches.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn w10a3_add_chunks(rig : W8hRig, label : String, n : Int, size : Int) -> (Map[String, Int64], Map[String, String], Map[String, Bytes]) {
+  let chunks : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let raw : Map[String, Bytes] = Map::new()
+  for i in 0..<n {
+    let bytes = w8h_bytes(label + "-" + i.to_string(), size)
+    let hash = crypto::sha256_hex(bytes)
+    let path = rig.root + "/chunk-" + hash
+    debug_assert(station_sys::write_file_atomic(path, bytes), "write chunk " + i.to_string())
+    chunks.set(hash, bytes.length().to_int64())
+    paths.set(hash, path)
+    raw.set(hash, bytes)
+  }
+  (chunks, paths, raw)
+}
+
+fn w10a3_is_log_list(method : String, url : String) -> Bool {
+  method == "GET" && url.contains("list-type=2") && !url.contains("continuation-token=") && ca_unquote(url).contains("/objects/log/")
+}
+
+test "s3_wave10a3: log stepping without newer head reuses one plan and one verify_log_keys" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10a3-reuse")
+  let old_gen = "mx6n7cag-7d340bd1"
+  let old_log_dir = rig.root + "/replica/own/w1/" + old_gen + "/log"
+  debug_assert(station_sys::mkdir_p(old_log_dir), "mkdir old_log_dir")
+  let ob0 = w8h_bytes("w10a3-old-0", 512)
+  let ob1 = w8h_bytes("w10a3-old-1", 512)
+  let old0 = w8h_batch(1L, 1L, ob0)
+  let old1 = w8h_batch(2L, 2L, ob1)
+  debug_assert(station_sys::write_file_atomic(old_log_dir + "/" + old0, ob0), "write old0")
+  debug_assert(station_sys::write_file_atomic(old_log_dir + "/" + old1, ob1), "write old1")
+  let old_head = station_replica::Head::{ ..test_head(2L, [old0, old1], Map::new()), gen: old_gen }
+  debug_assert(live_ok(live_publish(
+    rig.level, rig.root, old_head, fn() { Ok(rig.open()) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+  )) == 0, "seed retained old gen with 2 batches")
+  // Seed a partial head on GEN so pass 0 has current.is_some() (plan.partial=false, runs chunks in pass 0)
+  // AND old.partial=true (live_append=false, plan.base=None so verify_log_keys runs LIST for old_gen).
+  let seed0 = rig.write_batch(1L, 1L, "w10a3-gen-seed", 512)
+  let seed_head = station_replica::Head::{ ..test_head(1L, [seed0], Map::new()), partial: true }
+  debug_assert(live_ok(live_publish(
+    rig.level, rig.root, seed_head, fn() { Ok(rig.open()) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+  )) == 0, "seed partial head on GEN")
+
+  let log_lists = AtomicInt::new(0)
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, fn(method, url, headers, body) {
+    if w10a3_is_log_list(method, url) { let _ = log_lists.fetch_add(1) }
+    let clean = ca_unquote(url.split("?")[0])
+    if method == "PUT" {
+      if clean.contains("/objects/log/") { rig.total_log_puts += 1 }
+      else if clean.contains("/objects/head/") { rig.head_puts.push(clean) }
+    }
+    raw_send(method, url, headers, body)
+  })
+  let level = S3Level::{ ..rig.level, client: client }
+
+  // 5 compacted batches (each 2048 B > step_staged=1000 B so every batch hits the log step check)
+  // plus 2 small transcript chunks (200 B each, total 400 B < step_staged so both finish in the same pass).
+  let batches : Array[String] = []
+  let batch_bytes : Map[String, Bytes] = Map::new()
+  for i in 0..<5 {
+    let bytes = w8h_bytes("w10a3-new-" + i.to_string(), 2048)
+    let n = (i + 1).to_int64()
+    let name = w8h_batch(n, n, bytes)
+    debug_assert(station_sys::write_file_atomic(rig.log_dir + "/" + name, bytes), "write new batch " + i.to_string())
+    batches.push(name)
+    batch_bytes.set(name, bytes)
+  }
+  let (chunks, paths, chunk_bytes) = w10a3_add_chunks(rig, "w10a3-c", 2, 200)
+  let head = station_replica::Head::{ ..test_head(5L, batches, Map::new()), transcript_files: Some(chunks) }
+  let open_cat = fn() -> Result[Catalog, String] {
+    let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(client, "w1", ORIGIN, Some(access))
+  }
+  let mut opened = 0
+  let puts_before = rig.total_log_puts
+  let res = live_publish(
+    level, rig.root, head,
+    fn() { opened += 1; open_cat() },
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if paths.contains(h) { out.set(h, paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=1000L,
+    has_newer_head=fn() { false },
+  )
+  debug_assert(live_ok(res) == 0, "publish succeeds")
+  debug_assert(opened == 1, "expected open_catalog once, got " + opened.to_string())
+  debug_assert(log_lists.load() == 1, "expected verify_log_keys LIST once, got " + log_lists.load().to_string())
+  debug_assert(rig.total_log_puts - puts_before == 5, "each batch PUT once")
+  let (view, held) = live_ok(live_restore(client, "w1", ORIGIN, GEN))
+  debug_assert(!held.head.partial && held.head.batches == batches, "final head complete")
+  for b in batches {
+    debug_assert(live_ok(view.read(held, GEN, b)) == Some(batch_bytes[b]), "batch exact bytes: " + b)
+  }
+  for h in chunks.keys() {
+    debug_assert(live_ok(view.read(held, "", h)) == Some(chunk_bytes[h]), "chunk exact bytes: " + h)
+  }
+  rig.close()
+}
+
+test "s3_wave10a3: log stepping yields on newer head after batch 2 and resumes with zero re-PUTs" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10a3-yield")
+  let batches : Array[String] = []
+  let batch_bytes : Map[String, Bytes] = Map::new()
+  for i in 0..<5 {
+    let bytes = w8h_bytes("w10a3-y-" + i.to_string(), 2048)
+    let n = (i + 1).to_int64()
+    let name = w8h_batch(n, n, bytes)
+    debug_assert(station_sys::write_file_atomic(rig.log_dir + "/" + name, bytes), "write yield batch " + i.to_string())
+    batches.push(name)
+    batch_bytes.set(name, bytes)
+  }
+  let head = test_head(5L, batches, Map::new())
+  let retained : Map[String, LiveStagedLog] = Map::new()
+  let mut newer = false
+  rig.on_put = fn(clean, _) {
+    if clean.contains("/objects/log/") && rig.total_log_puts == 2 { newer = true }
+  }
+  let mut opened1 = 0
+  let res1 = live_publish(
+    rig.level, rig.root, head,
+    fn() { opened1 += 1; Ok(rig.open()) },
+    fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=1000L,
+    retained_logs=Some(retained),
+    has_newer_head=fn() { newer },
+  )
+  debug_assert(res1 == Err(LIVE_STEP_YIELDED), "expected LIVE_STEP_YIELDED after batch 2")
+  debug_assert(opened1 == 1, "expected 1 plan open before yield, got " + opened1.to_string())
+  debug_assert(rig.total_log_puts == 2, "expected 2 log PUTs before yield, got " + rig.total_log_puts.to_string())
+  debug_assert(retained.length() == 2, "expected 2 retained logs, got " + retained.length().to_string())
+  debug_assert(retained.contains(GEN + "\n" + batches[0]) && retained.contains(GEN + "\n" + batches[1]), "first 2 batches retained")
+
+  // Remove first 2 batches locally to prove resume never re-reads or re-PUTs them.
+  debug_assert(station_sys::unlink(rig.log_dir + "/" + batches[0]), "unlink b0")
+  debug_assert(station_sys::unlink(rig.log_dir + "/" + batches[1]), "unlink b1")
+  newer = false
+  let puts_before_resume = rig.total_log_puts
+  let mut opened2 = 0
+  let res2 = live_publish(
+    rig.level, rig.root, head,
+    fn() { opened2 += 1; Ok(rig.open()) },
+    fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=1000L,
+    retained_logs=Some(retained),
+    has_newer_head=fn() { newer },
+  )
+  debug_assert(live_ok(res2) == 0, "resume succeeds")
+  debug_assert(opened2 == 1, "expected 1 plan open on resume, got " + opened2.to_string())
+  debug_assert(rig.total_log_puts - puts_before_resume == 3, "expected only 3 remaining batches PUT, got " + (rig.total_log_puts - puts_before_resume).to_string())
+  debug_assert(retained.length() == 0, "retained_logs cleared on commit")
+  let (view, held) = rig.held()
+  debug_assert(!held.head.partial && held.head.batches == batches, "final head complete")
+  for b in batches {
+    debug_assert(live_ok(view.read(held, GEN, b)) == Some(batch_bytes[b]), "resumed batch exact bytes: " + b)
+  }
+  rig.close()
+}
+
+test "s3_wave10a3: periodic stepped heartbeat throttles under 5m and emits every 5m with phase timings" (w : World) {
+  station_sys::set_world(w)
+  let ss = S3StepStats::new()
+  ss.plan_ms = 11L
+  ss.upload_ms = 22L
+  ss.commit_ms = 33L
+  ss.uploaded_logs = 4
+  ss.last_step_log_ms = 1000L
+  let direct : Array[String] = []
+  s3_log_stepped(fn(l) { direct.push(l) }, "target-hb", 1, 299999L, stats=Some(ss), now_mono_ms=300999L, heartbeat_only=true)
+  debug_assert(direct.length() == 0, "heartbeat_only under 5m must stay silent even when yields==1")
+  s3_log_stepped(fn(l) { direct.push(l) }, "target-hb", 1, 300000L, stats=Some(ss), now_mono_ms=301000L, heartbeat_only=true)
+  debug_assert(direct.length() == 1, "heartbeat_only at 5m emits 1 line")
+  debug_assert(direct[0].contains(" stepped yields=1 elapsed_ms=300000 ") && direct[0].contains("uploaded_logs=4") && direct[0].contains("plan_ms=11") && direct[0].contains("upload_ms=22") && direct[0].contains("commit_ms=33"), "heartbeat format: " + direct[0])
+  debug_assert(ss.last_step_log_ms == 301000L, "last_step_log_ms updated on emit")
+  s3_log_stepped(fn(l) { direct.push(l) }, "target-hb", 4, 360000L, stats=Some(ss), now_mono_ms=361000L, heartbeat_only=true)
+  debug_assert(direct.length() == 1, "heartbeat_only under 5m since last emit stays silent even when yields%4==0")
+  s3_log_stepped(fn(l) { direct.push(l) }, "target-hb", 2, 600000L, stats=Some(ss), now_mono_ms=601000L, heartbeat_only=false)
+  debug_assert(direct.length() == 2, "yields==2 at 5m emits heartbeat")
+  debug_assert(ss.last_step_log_ms == 601000L, "last_step_log_ms updated on non-heartbeat-only emit")
+
+  // End-to-end S3Backup::sync with 11 log batches where each log PUT advances monotonic clock by +60s.
+  let rig = W8hRig::new("w10a3-hb")
+  lpv_write_config(rig)
+  let batches : Array[String] = []
+  for i in 0..<11 {
+    let n = (i + 1).to_int64()
+    batches.push(rig.write_batch(n, n, "w10a3-hb-" + i.to_string(), 2048))
+  }
+  let head = test_head(11L, batches, Map::new())
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w10a3-hb", clock_now_ms(w), 1000L)
+  let stamp = rig.stamp()
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mut mono_ms = 1000L
+  let mut log_puts = 0
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(url.split("?")[0])
+    let r = raw_send(method, url, headers, body)
+    if method == "PUT" && clean.contains("/objects/log/") {
+      log_puts += 1
+      mono_ms += 60000L
+    }
+    r
+  }
+  let logs : Array[String] = []
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, Map::new())
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send), step_ms=3600000L, step_staged=1000L, now_mono_ms=fn() { mono_ms }, on_log=Some(fn(l) { logs.push(l) }))
+    exports.close()
+  })
+  debug_assert(state.tries == 0 && state.reason == "", "sync succeeded: " + logs.join(" | "))
+  debug_assert(log_puts == 11, "all 11 batches PUT once, got " + log_puts.to_string())
+  let stepped_lines : Array[String] = []
+  for l in logs { if l.contains(" stepped yields=") { stepped_lines.push(l) } }
+  debug_assert(stepped_lines.length() == 2, "expected exact 2 5m heartbeat lines across 11x60s batches, got " + stepped_lines.length().to_string() + ": " + logs.join(" | "))
+  debug_assert(stepped_lines[0].contains("elapsed_ms=300000") && stepped_lines[0].contains("uploaded_logs=5") && stepped_lines[0].contains("plan_ms=") && stepped_lines[0].contains("upload_ms=") && stepped_lines[0].contains("commit_ms="), "first heartbeat: " + stepped_lines[0])
+  debug_assert(stepped_lines[1].contains("elapsed_ms=600000") && stepped_lines[1].contains("uploaded_logs=10") && stepped_lines[1].contains("plan_ms=") && stepped_lines[1].contains("upload_ms=") && stepped_lines[1].contains("commit_ms="), "second heartbeat: " + stepped_lines[1])
+  rig.close()
+}
+
+test "s3_wave10a3: s3_error_clears_verified_packs clears catalog/fence/source errors and keeps transient errors" {
+  let clear_cases = [
+    "Invalid backup domain.",
+    "The backup target changed. Restore its settings before cleanup.",
+    "The backup endpoint changed. Restore its settings before cleanup.",
+    "The backup source changed. Open the catalog again.",
+    "The backup source changed. Retry backup replay.",
+    "The backup source or pin changed. Open the catalog again.",
+    "Invalid S3 fence or deletion log",
+    "S3 fence rollback or fork",
+    "Unexpected S3 probe marker",
+    "S3 fence owner changed",
+    "Invalid S3 origin",
+    "Invalid S3 bundle reference",
+    "Conflicting S3 copy head",
+    "S3 already holds a newer generation",
+    "The former Live catalog changed",
+    "The former Live head changed",
+    "Missing S3 copy head",
+    "Invalid S3 copy head",
+  ]
+  for why in clear_cases {
+    debug_assert(s3_error_clears_verified_packs(why), "expected clear for: " + why)
+  }
+  let keep_cases = [
+    "S3 request failed or timed out",
+    "S3 request cancelled",
+    "the S3/R2 target is not reached",
+    "S3 503: Service Unavailable",
+    "S3 500: Internal Server Error",
+    "S3 429: Too Many Requests",
+    "offline",
+  ]
+  for why in keep_cases {
+    debug_assert(!s3_error_clears_verified_packs(why), "expected keep for: " + why)
+  }
+}
+
+fn w10a3_obj_key(bucket : String, clean : String) -> String {
+  let prefix = "http://127.0.0.1:9000/" + bucket + "/"
+  if clean.starts_with(prefix) { clean.slice(prefix.length(), clean.length()) } else { clean }
+}
+
+test "s3_wave10a3: hot rollback keeps earlier completed log step without delete or local re-read" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10a3-hot-xstep-a")
+  let b0 = rig.write_batch(1L, 1L, "xstep-a-b0", 10240)
+  let stamp = rig.stamp()
+  let mut receipt : Option[LiveReceipt] = None
+  match live_sync_with(
+    rig.db, rig.root, rig.level, test_head(1L, [b0], Map::new()), stamp, w8h_backup_fn(rig.target),
+    fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(r) { receipt = Some(r) },
+  ) {
+    Ok(_) => ()
+    Err(f) => panic("seed h1 failed: " + f.why)
+  }
+  debug_assert(receipt.is_some(), "captured live receipt")
+
+  let b1_bytes = w8h_bytes("xstep-a-b1", 1048577)
+  let b1 = w8h_batch(2L, 2L, b1_bytes)
+  debug_assert(station_sys::write_file_atomic(rig.log_dir + "/" + b1, b1_bytes), "write b1")
+  let b2_bytes = w8h_bytes("xstep-a-b2", 10240)
+  let b2 = w8h_batch(3L, 3L, b2_bytes)
+  debug_assert(station_sys::write_file_atomic(rig.log_dir + "/" + b2, b2_bytes), "write b2")
+  let att_hash = crypto::sha256_hex("xstep-a-missing-att".to_bytes())
+  let files : Map[String, Int64] = Map::new()
+  files.set(att_hash, 19L)
+  let h2 = test_head(3L, [b0, b1, b2], files)
+  let retained : Map[String, LiveStagedLog] = Map::new()
+  let puts_before = rig.total_log_puts
+  let mut b1_key = ""
+  let mut b2_key = ""
+  let mut unlinked = false
+  rig.on_put = fn(clean, _) {
+    if clean.contains("/objects/log/") {
+      let n = rig.total_log_puts - puts_before
+      let obj_key = w10a3_obj_key(rig.target.bucket, clean)
+      if n == 1 {
+        b1_key = obj_key
+      } else if n == 2 {
+        b2_key = obj_key
+        if !unlinked {
+          unlinked = true
+          debug_assert(station_sys::unlink(rig.log_dir + "/" + b1), "unlink b1 when b2 uploads")
+        }
+      }
+    }
+  }
+  let open_pinned = fn() -> Result[Catalog, String] {
+    match catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target)) {
+      Ok(access) => Catalog::open(rig.client, "w1", ORIGIN, Some(access))
+      Err(e) => Err(e)
+    }
+  }
+  let res = live_publish(
+    rig.level, rig.root, h2, open_pinned, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, receipt, stamp, fn(_) {},
+    step_ms=0L, step_staged=16777216L, retained_logs=Some(retained), has_newer_head=fn() { false },
+  )
+  debug_assert(res == Ok(1), "expected Ok(1) after hot rollback preserving b1, got: " + (match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }))
+  debug_assert(unlinked && b1_key != "" && b2_key != "", "captured b1/b2 keys and unlinked b1")
+  debug_assert(rig.total_log_puts - puts_before == 3, "expected b1 once + b2 twice = 3, got " + (rig.total_log_puts - puts_before).to_string())
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  debug_assert(objs.contains(b1_key), "b1 key must never be deleted during hot rollback")
+  debug_assert(!objs.contains(b2_key), "first b2 key should be rolled back")
+  let (view, held) = rig.held()
+  debug_assert(!held.head.partial && held.head.batches == [b0, b1, b2], "final head complete")
+  debug_assert(live_ok(view.read(held, GEN, b1)) == Some(b1_bytes), "b1 exact bytes")
+  debug_assert(live_ok(view.read(held, GEN, b2)) == Some(b2_bytes), "b2 exact bytes")
+  rig.close()
+}
+
+test "s3_wave10a3: hot rollback with dropped DELETE response invalidates only current log step" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10a3-hot-xstep-b")
+  let b0 = rig.write_batch(1L, 1L, "xstep-b-b0", 10240)
+  let stamp = rig.stamp()
+  let mut receipt : Option[LiveReceipt] = None
+  match live_sync_with(
+    rig.db, rig.root, rig.level, test_head(1L, [b0], Map::new()), stamp, w8h_backup_fn(rig.target),
+    fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(r) { receipt = Some(r) },
+  ) {
+    Ok(_) => ()
+    Err(f) => panic("seed h1 failed: " + f.why)
+  }
+  debug_assert(receipt.is_some(), "captured live receipt")
+
+  let b1_bytes = w8h_bytes("xstep-b-b1", 1048577)
+  let b1 = w8h_batch(2L, 2L, b1_bytes)
+  debug_assert(station_sys::write_file_atomic(rig.log_dir + "/" + b1, b1_bytes), "write b1")
+  let b2_bytes = w8h_bytes("xstep-b-b2", 10240)
+  let b2 = w8h_batch(3L, 3L, b2_bytes)
+  debug_assert(station_sys::write_file_atomic(rig.log_dir + "/" + b2, b2_bytes), "write b2")
+  let att_hash = crypto::sha256_hex("xstep-b-missing-att".to_bytes())
+  let files : Map[String, Int64] = Map::new()
+  files.set(att_hash, 19L)
+  let h2 = test_head(3L, [b0, b1, b2], files)
+  let retained : Map[String, LiveStagedLog] = Map::new()
+  let puts_before = rig.total_log_puts
+  let mut b1_key = ""
+  let mut b2_key = ""
+  rig.on_put = fn(clean, _) {
+    if clean.contains("/objects/log/") {
+      let n = rig.total_log_puts - puts_before
+      let obj_key = w10a3_obj_key(rig.target.bucket, clean)
+      if n == 1 { b1_key = obj_key } else if n == 2 { b2_key = obj_key }
+    }
+  }
+  rig.drop_after_delete = true
+  let open_pinned = fn() -> Result[Catalog, String] {
+    match catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target)) {
+      Ok(access) => Catalog::open(rig.client, "w1", ORIGIN, Some(access))
+      Err(e) => Err(e)
+    }
+  }
+  let err = live_publish(
+    rig.level, rig.root, h2, open_pinned, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, receipt, stamp, fn(_) {},
+    step_ms=0L, step_staged=16777216L, retained_logs=Some(retained), has_newer_head=fn() { false },
+  )
+  debug_assert(rig.delete_dropped, "DELETE hook executed and dropped response")
+  debug_assert(err.is_err(), "expected DELETE failure to surface")
+  debug_assert(b1_key != "" && b2_key != "", "captured b1 and b2 keys")
+  debug_assert(!retained.contains(GEN + "\n" + b2), "current step b2 must be invalidated before DELETE")
+  debug_assert(retained.contains(GEN + "\n" + b1) && retained[GEN + "\n" + b1].path == b1_key, "earlier step b1 must stay in retained_logs")
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  debug_assert(objs.contains(b1_key), "earlier step b1 must remain in bucket")
+  debug_assert(!objs.contains(b2_key), "current step b2 deleted by server before response dropped")
+  rig.close()
+}

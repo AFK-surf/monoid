@@ -135,7 +135,7 @@ test "replace_chat_index_with skips DROP when missing and emits bare DROP INDEX 
     sql::SqlResult::Err(_) => chat_tag_must(false, "chat_recent replace ok")
   }
   chat_tag_must(ran.length() == 1, "missing index runs CREATE only")
-  chat_tag_must(ran[0].starts_with("CREATE INDEX IF NOT EXISTS chat_recent"), "created chat_recent")
+  chat_tag_must(ran[0].starts_with("CREATE INDEX IF NOT EXISTS main.chat_recent"), "created main.chat_recent")
 
   // Branch 2: existing old chat_session + redundant chat_session_order emits bare DROP INDEX (never IF EXISTS).
   ran.clear()
@@ -146,9 +146,9 @@ test "replace_chat_index_with skips DROP when missing and emits bare DROP INDEX 
     sql::SqlResult::Err(_) => chat_tag_must(false, "chat_session replace ok")
   }
   chat_tag_must(ran.length() == 3, "chat_session runs bare DROP + CREATE + bare DROP chat_session_order")
-  chat_tag_must(ran[0] == "DROP INDEX chat_session", "bare DROP INDEX chat_session")
-  chat_tag_must(ran[1].starts_with("CREATE INDEX IF NOT EXISTS chat_session"), "creates new chat_session")
-  chat_tag_must(ran[2] == "DROP INDEX chat_session_order", "bare DROP INDEX chat_session_order")
+  chat_tag_must(ran[0] == "DROP INDEX main.\"chat_session\"", "qualified DROP INDEX main.\"chat_session\"")
+  chat_tag_must(ran[1].starts_with("CREATE INDEX IF NOT EXISTS main.chat_session"), "creates new main.chat_session")
+  chat_tag_must(ran[2] == "DROP INDEX main.\"chat_session_order\"", "qualified DROP INDEX main.\"chat_session_order\"")
 
   // Branch 3: existing old chat_marks + redundant chat_marked emits bare DROP INDEX.
   ran.clear()
@@ -159,8 +159,8 @@ test "replace_chat_index_with skips DROP when missing and emits bare DROP INDEX 
     sql::SqlResult::Err(_) => chat_tag_must(false, "chat_marks replace ok")
   }
   chat_tag_must(ran.length() == 3, "chat_marks runs bare DROP + CREATE + bare DROP chat_marked")
-  chat_tag_must(ran[0] == "DROP INDEX chat_marks", "bare DROP INDEX chat_marks")
-  chat_tag_must(ran[2] == "DROP INDEX chat_marked", "bare DROP INDEX chat_marked")
+  chat_tag_must(ran[0] == "DROP INDEX main.\"chat_marks\"", "qualified DROP INDEX main.\"chat_marks\"")
+  chat_tag_must(ran[2] == "DROP INDEX main.\"chat_marked\"", "qualified DROP INDEX main.\"chat_marked\"")
 
   // Branch 4: chat_at_work lets go of the retired index there, once made.
   ran.clear()
@@ -169,8 +169,8 @@ test "replace_chat_index_with skips DROP when missing and emits bare DROP INDEX 
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(_) => chat_tag_must(false, "chat_at_work replace ok")
   }
-  chat_tag_must(ran.length() == 2 && ran[0].starts_with("CREATE INDEX IF NOT EXISTS chat_at_work"), "chat_at_work made first")
-  chat_tag_must(ran[1] == "DROP INDEX chat_listed", "the retired dropped after")
+  chat_tag_must(ran.length() == 2 && ran[0].starts_with("CREATE INDEX IF NOT EXISTS main.chat_at_work"), "main.chat_at_work made first")
+  chat_tag_must(ran[1] == "DROP INDEX main.\"chat_listed\"", "the retired dropped after")
 }
 
 /// A check kept in `--release` builds too.
@@ -182,6 +182,7 @@ fn chat_tag_must(cond : Bool, msg : String) -> Unit {
 
 test "an index left to later that cannot be made is let go of this run: the queue goes on, its reads stay without it" {
   let db = FakeDb::new()
+  db.refuse_chat_indexes = true
   let s = match sql::Sql::open(db.shell, "acct") {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => {

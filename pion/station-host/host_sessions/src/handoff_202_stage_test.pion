@@ -81,7 +81,7 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
     ok: true, to: "maple", to_name: "Maple",
     thread_a: tid_m, thread_b: 91L, target_link: "https://still.fail/o/ws-1/maple/chat:m202", handoff_id: "h-m202",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
-    resolved_runtime: "", error: "", turn: "", error_msg: "",
+    resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::MemberHandoff(ask)), subscription_only: false,
   }
   hrc_record(dir, "chat:m202", "h-m202")
@@ -187,7 +187,7 @@ test "handoff 202: ManualMove waits when pool+plane present, falls back to 202 a
     ok: true, to: "maple", to_name: "Maple",
     thread_a: tid_w, thread_b: 92L, target_link: "https://still.fail/t", handoff_id: "h-h202-wait",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
-    resolved_runtime: "", error: "", turn: "", error_msg: "",
+    resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::ManualMove(pend_wait)), subscription_only: false,
   }
   hrc_record(dir, "chat:h202-wait", "h-h202-wait")
@@ -233,7 +233,7 @@ test "handoff 202: ManualMove waits when pool+plane present, falls back to 202 a
     ok: true, to: "maple", to_name: "Maple",
     thread_a: tid_fb, thread_b: 93L, target_link: "", handoff_id: "h-h202-fb",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
-    resolved_runtime: "", error: "", turn: "", error_msg: "",
+    resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::ManualMove(pend_fb)), subscription_only: false,
   }
   hrc_record(dir, "chat:h202-fb", "h-h202-fb")

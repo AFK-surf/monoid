@@ -303,10 +303,24 @@ test "overview profiles held: readings moved after a profile patch in a batch ar
   sh.dispose()
 }
 
+fn oph_fit_shape_puts(sh : sqlite_shell::SqliteShell, at : Int, end : Int, shape : String) -> Int {
+  let sql = store::sql_station_page_clean_put()
+  let mut n = 0
+  for i in at..<end {
+    if sh.ran[i] == sql && i < sh.ran_params.length() && sh.ran_params[i].length() >= 2 {
+      match sh.ran_params[i][1] {
+        base_codec::Json::Str(s) if s == shape => n += 1
+        _ => ()
+      }
+    }
+  }
+  n
+}
+
 fn oph_fit_writes(sh : sqlite_shell::SqliteShell, at : Int, deletes : Int, puts : Int) -> Unit {
   let end = sh.ran.length()
   oph_must(pcs_asked(sh, at, end, "DELETE FROM station_fit ") == deletes, "other shapes removed " + deletes.to_string() + " times")
-  oph_must(pcs_asked(sh, at, end, "INSERT OR REPLACE INTO station_fit") == puts, "fit written " + puts.to_string() + " times")
+  oph_must(oph_fit_shape_puts(sh, at, end, store::OVERVIEW_FIT_KEY) == puts, "fit written " + puts.to_string() + " times")
 }
 
 fn oph_fit_patch(core : ClientCore, sh : sqlite_shell::SqliteShell, p : base_codec::Json, deletes : Int, puts : Int, readable : Bool = true) -> Unit {
@@ -315,7 +329,7 @@ fn oph_fit_patch(core : ClientCore, sh : sqlite_shell::SqliteShell, p : base_cod
   oph_must(oph_station_writes(sh, at) == 0, "companion only")
   oph_must(ocs_profile_updates(sh, at) == 1 && pcs_asked(sh, at, sh.ran.length(), "UPDATE station_profile SET json = ? WHERE address = ? AND ord = ?") == 1, "only the slot JSON")
   oph_fit_writes(sh, at, deletes, puts)
-  oph_must(pcs_asked(sh, at, sh.ran.length(), store::sql_station_page_clean_put()) == puts, "page clean written " + puts.to_string() + " times")
+  oph_must(oph_fit_shape_puts(sh, at, sh.ran.length(), store::PAGE_CLEAN_KEY) == puts, "page clean written " + puts.to_string() + " times")
   oph_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE address='ws/a' AND shapes='" + store::OVERVIEW_FIT_KEY + "'") == 1, "one overview fit shape")
   oph_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE address='ws/a' AND shapes='" + store::PAGE_CLEAN_KEY + "'") == 1, "one page clean shape")
   oph_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE address='ws/a'") == 2, "two shapes")

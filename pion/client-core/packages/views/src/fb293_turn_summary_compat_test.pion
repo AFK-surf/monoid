@@ -1,0 +1,41 @@
+// Compatibility tests for FB-293 PR 1 TurnSummary optional fields decoding on new & old stations.
+import "base_codec"
+import "core_bus"
+
+test "fb293 pr1: ca_turn_summary decodes new structured fields and stays compatible when old station omits them" {
+  let old_json = match base_codec::json_parse("{\"id\":\"t-old\",\"kind\":\"message\",\"ending\":null,\"need\":null,\"detail\":\"rate_limit: 429\"}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let old_ts = match ca_turn_summary(Some(old_json)) {
+    Some(v) => v
+    None => panic("expected TurnSummary for old station")
+  }
+  if old_ts.id != Some("t-old") || old_ts.detail != Some("rate_limit: 429") {
+    panic("old fields mismatch")
+  }
+  if old_ts.handoff_skip_reason.is_some() || old_ts.reset_at.is_some() || old_ts.reset_at_source.is_some() || old_ts.retry_at.is_some() || old_ts.active_jobs.is_some() {
+    panic("old station payload must decode new optional fields as None")
+  }
+
+  let new_json = match base_codec::json_parse("{\"id\":\"t-new\",\"kind\":\"message\",\"detail\":\"rate_limit: 429\",\"handoffSkipReason\":\"active_jobs\",\"resetAt\":1798479600000,\"resetAtSource\":\"quota\",\"retryAt\":1798474200000,\"activeJobs\":{\"total\":3,\"runningJobs\":1,\"portServices\":1,\"runningSchedules\":0,\"pausedSchedules\":1}}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let new_ts = match ca_turn_summary(Some(new_json)) {
+    Some(v) => v
+    None => panic("expected TurnSummary for new station")
+  }
+  if new_ts.handoff_skip_reason != Some("active_jobs") { panic("handoff_skip_reason mismatch") }
+  if new_ts.reset_at != Some(1798479600000L) { panic("reset_at mismatch") }
+  if new_ts.reset_at_source != Some("quota") { panic("reset_at_source mismatch") }
+  if new_ts.retry_at != Some(1798474200000L) { panic("retry_at mismatch") }
+  let want_jobs = core_bus::TypedTurnActiveJobs::{
+    total: 3L,
+    running_jobs: 1L,
+    port_services: 1L,
+    running_schedules: 0L,
+    paused_schedules: 1L,
+  }
+  if new_ts.active_jobs != Some(want_jobs) { panic("active_jobs mismatch") }
+}

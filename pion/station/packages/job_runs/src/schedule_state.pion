@@ -1,0 +1,380 @@
+// Verified index guards, per-session wake queries, and shared move-out/move-back schedule state helpers.
+// Used by both native chat handoff (`host_sessions`) and full-move handover (`host_upkeep`).
+
+import "base_codec"
+import "sql_db"
+
+pub let SCHEDULE_STALE_SUMMARY : String = "session moved or archived"
+
+pub fn is_indexed_by_err(msg : String) -> Bool {
+  msg.contains("no such index:") || msg.contains("cannot use index:")
+}
+
+// Normalizes CREATE INDEX DDL outside single-quoted literals; returns None when comments are present.
+fn normalize_index_ddl(raw : String) -> Option[String] {
+  let bytes = raw.to_bytes()
+  let n = bytes.length()
+  let sb = StringBuilder()
+  let mut i = 0
+  let mut in_quote = false
+  let mut pending_space = false
+  let mut wrote = false
+  let mut last = 0
+  while i < n {
+    let b = bytes[i].to_int()
+    if in_quote {
+      sb.write_byte(b.to_byte())
+      last = b
+      if b == 39 {
+        if i + 1 < n && bytes[i + 1].to_int() == 39 {
+          sb.write_byte((39).to_byte())
+          i = i + 2
+          continue
+        }
+        in_quote = false
+      }
+      i = i + 1
+      continue
+    }
+    if b == 45 && i + 1 < n && bytes[i + 1].to_int() == 45 { return None }
+    if b == 47 && i + 1 < n && bytes[i + 1].to_int() == 42 { return None }
+    if b == 39 {
+      if pending_space && wrote && last != 40 && last != 44 && last != 61 { sb.write_byte((32).to_byte()) }
+      pending_space = false
+      sb.write_byte((39).to_byte())
+      last = 39
+      wrote = true
+      in_quote = true
+      i = i + 1
+      continue
+    }
+    if b == 32 || b == 9 || b == 10 || b == 13 {
+      pending_space = true
+      i = i + 1
+      continue
+    }
+    if b == 34 || b == 96 {
+      i = i + 1
+      continue
+    }
+    if b == 40 || b == 41 || b == 44 || b == 61 {
+      pending_space = false
+      sb.write_byte(b.to_byte())
+      last = b
+      wrote = true
+      i = i + 1
+      continue
+    }
+    if pending_space && wrote && last != 40 && last != 44 && last != 61 {
+      sb.write_byte((32).to_byte())
+    }
+    pending_space = false
+    let ch = if b >= 65 && b <= 90 { b + 32 } else { b }
+    sb.write_byte(ch.to_byte())
+    last = ch
+    wrote = true
+    i = i + 1
+  }
+  if in_quote { return None }
+  let mut out = sb.to_string().trim()
+  while out.ends_with(";") { out = out.slice(0, out.length() - 1).trim() }
+  Some(out)
+}
+
+fn index_ddl_matches(raw : String, table : String, first_col : String, expected_where : String) -> Bool {
+  let norm = match normalize_index_ddl(raw) { Some(s) => s; None => return false }
+  if !norm.starts_with("create index ") && !norm.starts_with("create unique index ") { return false }
+  let on_pos = norm.index_of(" on ")
+  if on_pos < 0 { return false }
+  let after_on = norm.slice(on_pos + 4, norm.length())
+  let open_pos = after_on.index_of("(")
+  if open_pos < 0 { return false }
+  let mut tbl = after_on.slice(0, open_pos).trim()
+  if tbl.starts_with("main.") { tbl = tbl.slice(5, tbl.length()) }
+  if tbl != table { return false }
+  let ab = after_on.to_bytes()
+  let mut depth = 0
+  let mut close_pos = -1
+  let mut in_quote = false
+  let mut i = open_pos
+  while i < ab.length() {
+    let b = ab[i].to_int()
+    if in_quote {
+      if b == 39 {
+        if i + 1 < ab.length() && ab[i + 1].to_int() == 39 { i = i + 2; continue }
+        in_quote = false
+      }
+      i = i + 1
+      continue
+    }
+    if b == 39 { in_quote = true } else if b == 40 { depth = depth + 1 } else if b == 41 {
+      depth = depth - 1
+      if depth == 0 { close_pos = i; break }
+    }
+    i = i + 1
+  }
+  if close_pos < 0 { return false }
+  let cols = after_on.slice(open_pos + 1, close_pos).trim()
+  if cols == "" { return false }
+  let comma = cols.index_of(",")
+  let first_seg = if comma >= 0 { cols.slice(0, comma).trim() } else { cols }
+  let sp = first_seg.index_of(" ")
+  let col_tok = if sp >= 0 { first_seg.slice(0, sp) } else { first_seg }
+  if col_tok != first_col { return false }
+  let rest = after_on.slice(close_pos + 1, after_on.length()).trim()
+  if expected_where == "" {
+    rest == ""
+  } else {
+    rest.starts_with("where ") && rest.slice(6, rest.length()).trim() == expected_where
+  }
+}
+
+// SQLite pragma_index_xinfo(name) rows: (seqno, cid, name, desc, coll, key).
+// Rejects expression columns (cid < 0) and non-BINARY collations (e.g. COLLATE NOCASE).
+// Filters key = 1 without ORDER BY seqno to avoid sorter overhead on startup recovery.
+fn index_xinfo_matches(db : sql_db::Db, name : String, first_col : String, exact_single_key : Bool) -> Bool {
+  let rows = match db.all("SELECT seqno, cid, name, coll FROM pragma_index_xinfo(?1) WHERE key = 1", [base_codec::json_str(name)]) {
+    Ok(rs) => rs
+    Err(_) => return false
+  }
+  if exact_single_key && rows.length() != 1 { return false }
+  for r in rows {
+    if ss_i64(r, "seqno") == 0L {
+      return ss_i64(r, "cid") >= 0L && ss_str(r, "name") == first_col && ss_str(r, "coll") == "BINARY"
+    }
+  }
+  false
+}
+
+fn verified_index(db : sql_db::Db, name : String, table : String, first_col : String, expected_where : String, exact_single_key~ : Bool = false) -> Bool {
+  match db.sqlite_master_sql("index", name) {
+    Ok(Some(sql)) => index_ddl_matches(sql, table, first_col, expected_where) && index_xinfo_matches(db, name, first_col, exact_single_key)
+    _ => false
+  }
+}
+
+fn index_is_job_runs_unbound(db : sql_db::Db) -> Bool {
+  verified_index(db, "job_runs_unbound", "job_runs", "outcome", "outcome='running' and turn_id is null", exact_single_key=true)
+}
+
+fn index_is_jobs_schedule_by_session(db : sql_db::Db) -> Bool {
+  verified_index(db, "jobs_schedule_by_session", "jobs", "session_key", "kind='schedule'")
+}
+
+fn index_is_jobs_by_session(db : sql_db::Db) -> Bool {
+  verified_index(db, "jobs_by_session", "jobs", "session_key", "")
+}
+
+fn index_is_job_runs_by_job(db : sql_db::Db) -> Bool {
+  verified_index(db, "job_runs_by_job", "job_runs", "job_id", "")
+}
+
+// Confirms `jobs` has its single-column primary-key autoindex on `id` before forcing `INDEXED BY sqlite_autoindex_jobs_1`.
+pub fn index_is_jobs_pk(db : sql_db::Db) -> Bool {
+  if !(db.has_schema("index", "sqlite_autoindex_jobs_1").unwrap_or(false)) { return false }
+  index_xinfo_matches(db, "sqlite_autoindex_jobs_1", "id", true)
+}
+
+// Confirms `job_checks` has its single-column primary-key autoindex on `job_id` before forcing `INDEXED BY sqlite_autoindex_job_checks_1`.
+pub fn index_is_job_checks_pk(db : sql_db::Db) -> Bool {
+  if !(db.has_schema("index", "sqlite_autoindex_job_checks_1").unwrap_or(false)) { return false }
+  index_xinfo_matches(db, "sqlite_autoindex_job_checks_1", "job_id", true)
+}
+
+fn jobs_session_hint(db : sql_db::Db) -> String {
+  if index_is_jobs_schedule_by_session(db) {
+    " INDEXED BY jobs_schedule_by_session "
+  } else if index_is_jobs_by_session(db) {
+    " INDEXED BY jobs_by_session "
+  } else {
+    " "
+  }
+}
+
+fn job_runs_by_job_hint(db : sql_db::Db) -> String {
+  if index_is_job_runs_by_job(db) {
+    " INDEXED BY job_runs_by_job "
+  } else {
+    " "
+  }
+}
+
+fn has_all_columns(t : sql_db::Db, table : String, cols : Array[String]) -> Result[Bool, sql_db::SqlError] {
+  if !t.has_schema("table", table)? { return Ok(false) }
+  let qs : Array[(String, String)] = []
+  for c in cols { qs.push((table, c)) }
+  for present in t.has_columns(qs)? {
+    if !present { return Ok(false) }
+  }
+  Ok(true)
+}
+
+fn schedule_wakes_for_session_sql(j_hint : String, r_hint : String) -> String {
+  "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM jobs j" + j_hint + "CROSS JOIN job_runs r" + r_hint + "ON r.job_id = j.id WHERE j.session_key = ?1 AND j.kind = 'schedule' AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) AND r.rowid > 0 ORDER BY r.rowid"
+}
+
+fn wake_grace_sql(c_hint : String, j_hint : String, r_hint : String) -> String {
+  "UPDATE job_checks" + c_hint + "SET deadline = ?2 WHERE deadline IS NOT NULL AND deadline < ?2 AND job_id IN (SELECT j.id FROM jobs j" + j_hint + "WHERE j.session_key = ?1 AND j.kind = 'schedule' AND EXISTS (SELECT 1 FROM job_runs r" + r_hint + "WHERE r.job_id = j.id AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) AND r.rowid > 0))"
+}
+
+/// Unbound schedule wake runs belonging to `session`, sorted by `job_runs.rowid`.
+pub fn schedule_wakes_untold_for_session(
+  db : sql_db::Db,
+  session : String,
+  log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
+) -> Array[ScheduleFired] {
+  let out : Array[ScheduleFired] = []
+  if session == "" { return out }
+  let ready = match (
+    has_all_columns(db, "jobs", ["id", "session_key", "name", "kind", "command"]),
+    has_all_columns(db, "job_runs", ["id", "job_id", "outcome", "turn_id", "trigger_kind", "trigger_text", "exit_code"]),
+  ) {
+    (Ok(true), Ok(true)) => true
+    (Ok(_), Ok(_)) => false
+    (Err(e), _) | (_, Err(e)) => {
+      log_err("jobs: schedule wakes schema check failed: " + e.message)
+      return out
+    }
+  }
+  if !ready { return out }
+  let j_hint = jobs_session_hint(db)
+  let r_hint = job_runs_by_job_hint(db)
+  let params = [base_codec::json_str(session)]
+  let rows = match db.all(schedule_wakes_for_session_sql(j_hint, r_hint), params) {
+    Ok(rs) => rs
+    Err(e) if (j_hint != " " || r_hint != " ") && is_indexed_by_err(e.message) => match db.all(schedule_wakes_for_session_sql(" ", " "), params) {
+      Ok(rs) => rs
+      Err(e2) => {
+        log_err("jobs: session schedule wakes query failed: " + e2.message)
+        return out
+      }
+    }
+    Err(e) => {
+      log_err("jobs: session schedule wakes query failed: " + e.message)
+      return out
+    }
+  }
+  for r in rows { out.push(fired_of(r, ss_str(r, "run_id"), ss_str(r, "trigger_kind") == "manual")) }
+  out
+}
+
+/// Schedule job IDs belonging to `session` (verified index hint with unhinted fallback).
+pub fn schedule_ids_of_session(db : sql_db::Db, session : String) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  if session == "" || !has_all_columns(db, "jobs", ["id", "session_key", "kind"])? { return Ok(out) }
+  let j_hint = jobs_session_hint(db)
+  let params = [base_codec::json_str(session)]
+  let rows = match db.all("SELECT id FROM jobs" + j_hint + "WHERE session_key = ?1 AND kind = 'schedule'", params) {
+    Ok(rs) => rs
+    Err(e) if j_hint != " " && is_indexed_by_err(e.message) =>
+    db.all("SELECT id FROM jobs WHERE session_key = ?1 AND kind = 'schedule'", params)?
+    Err(e) => return Err(e)
+  }
+  for r in rows { out.push(ss_str(r, "id")) }
+  Ok(out)
+}
+
+/// Source-side move-out cleanup: suspends running schedules (`next_run_at = NULL`, keeping `state = 'running'` for move
+/// compatibility), clears `job_checks.deadline`, and settles ONLY unbound wake runs (`command == ''` or `exit_code = 0`).
+/// In-flight commands (`command <> '' AND exit_code IS NULL`) are left for `schedule_finish_command` / `schedule_runs_cut_off`.
+/// Skips only when required tables/columns are absent in stripped test DBs; propagates real SQL/trigger errors.
+pub fn suspend_handed_schedules_in_tx(t : sql_db::Db, key : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  if !has_all_columns(t, "jobs", ["id", "session_key", "kind", "state", "next_run_at"])? {
+    return Ok(())
+  }
+  let has_cmd = t.has_column("jobs", "command")?
+  let j_hint = jobs_session_hint(t)
+  let cmd_col = if has_cmd { "COALESCE(command, '') AS command" } else { "'' AS command" }
+  let sel_params = [base_codec::json_str(key)]
+  let rows = match t.all("SELECT id, " + cmd_col + " FROM jobs" + j_hint + "WHERE session_key = ?1 AND kind = 'schedule'", sel_params) {
+    Ok(rs) => rs
+    Err(e) if j_hint != " " && is_indexed_by_err(e.message) =>
+    t.all("SELECT id, " + cmd_col + " FROM jobs WHERE session_key = ?1 AND kind = 'schedule'", sel_params)?
+    Err(e) => return Err(e)
+  }
+  if rows.length() == 0 { return Ok(()) }
+  let _ = match t.run("UPDATE jobs" + j_hint + "SET next_run_at = NULL WHERE session_key = ?1 AND kind = 'schedule' AND state = 'running' AND next_run_at IS NOT NULL", sel_params) {
+    Ok(n) => n
+    Err(e) if j_hint != " " && is_indexed_by_err(e.message) =>
+    t.run("UPDATE jobs SET next_run_at = NULL WHERE session_key = ?1 AND kind = 'schedule' AND state = 'running' AND next_run_at IS NOT NULL", sel_params)?
+    Err(e) => return Err(e)
+  }
+  let has_checks = has_all_columns(t, "job_checks", ["job_id", "deadline"])?
+  let settle_runs = has_cmd && has_all_columns(t, "job_runs", ["job_id", "outcome", "turn_id", "trigger_kind", "trigger_text", "exit_code", "summary", "ended_at"])?
+  let r_hint = if settle_runs { job_runs_by_job_hint(t) } else { " " }
+  for r in rows {
+    let job_id = ss_str(r, "id")
+    if has_checks { clear_job_check_deadline(t, job_id)? }
+    if settle_runs {
+      let wake_filter = if ss_str(r, "command").trim() == "" {
+        ""
+      } else {
+        " AND exit_code = 0"
+      }
+      let run_params = [base_codec::json_str(job_id), sql_db::int64_to_json(now_ms), base_codec::json_str(SCHEDULE_STALE_SUMMARY)]
+      let run_tail = "SET outcome = 'noop', summary = ?3, ended_at = ?2 WHERE job_id = ?1 AND outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual') AND trigger_text <> ''" + wake_filter
+      let _ = match t.run("UPDATE job_runs" + r_hint + run_tail, run_params) {
+        Ok(n) => n
+        Err(e) if r_hint != " " && is_indexed_by_err(e.message) =>
+        t.run("UPDATE job_runs " + run_tail, run_params)?
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Restores `next_run_at` for suspended running schedules when a chat returns to its source station (shared by native
+/// chat handoff activation and full-move `handover_in`). Marks expired unfired `once` schedules `exited`, never revives
+/// stopped/paused schedules or touches already-fired `once` commands. Returns IDs of all restored or settled jobs.
+pub fn resume_suspended_schedules_in_tx(w : World, t : sql_db::Db, key : String, now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
+  let changed : Array[String] = []
+  if !has_all_columns(t, "jobs", ["id", "session_key", "kind", "state", "paused", "next_run_at", "schedule_json", "last_slot"])? {
+    return Ok(changed)
+  }
+  let j_hint = jobs_session_hint(t)
+  let sel_params = [base_codec::json_str(key)]
+  let sel_tail = "WHERE session_key = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NULL AND COALESCE(schedule_json, '') <> ''"
+  let rows = match t.all("SELECT id, COALESCE(schedule_json, '') AS schedule_json, COALESCE(last_slot, '') AS last_slot FROM jobs" + j_hint + sel_tail, sel_params) {
+    Ok(rs) => rs
+    Err(e) if j_hint != " " && is_indexed_by_err(e.message) =>
+    t.all("SELECT id, COALESCE(schedule_json, '') AS schedule_json, COALESCE(last_slot, '') AS last_slot FROM jobs " + sel_tail, sel_params)?
+    Err(e) => return Err(e)
+  }
+  for r in rows {
+    let id = ss_str(r, "id")
+    let last_slot = ss_str(r, "last_slot")
+    match schedule_of_json(ss_str(r, "schedule_json")) {
+      Some(spec) => {
+        if spec.kind == "once" && last_slot == spec.at_ms.to_string() { continue }
+        match next_run_after(w, spec, now_ms) {
+          Some(next) => {
+            let n = t.run(
+              "UPDATE jobs SET next_run_at = ?2 WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NULL",
+              [base_codec::json_str(id), sql_db::int64_to_json(next)],
+            )?
+            if n > 0 { changed.push(id) }
+          }
+          None => {
+            if spec.kind == "once" && schedule_over_in_tx(t, id, now_ms)? {
+              changed.push(id)
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if has_all_columns(t, "job_checks", ["job_id", "deadline"])? && has_all_columns(t, "jobs", ["id", "session_key", "kind", "command"])? && has_all_columns(t, "job_runs", ["job_id", "outcome", "turn_id", "trigger_kind", "trigger_text", "exit_code"])? {
+    let c_hint = if index_is_job_checks_pk(t) { " INDEXED BY sqlite_autoindex_job_checks_1 " } else { " " }
+    let r_hint = job_runs_by_job_hint(t)
+    let grace_params = [base_codec::json_str(key), sql_db::int64_to_json(now_ms + CHECK_GRACE_MS)]
+    let _ = match t.run(wake_grace_sql(c_hint, j_hint, r_hint), grace_params) {
+      Ok(n) => n
+      Err(e) if (c_hint != " " || j_hint != " " || r_hint != " ") && is_indexed_by_err(e.message) =>
+      t.run(wake_grace_sql(" ", " ", " "), grace_params)?
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(changed)
+}

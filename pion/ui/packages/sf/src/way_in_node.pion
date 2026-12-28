@@ -229,7 +229,7 @@ pub fn way_in_button_node(body : view::View, label : () -> String, press : () ->
           open.go(v, if on { 1.0 } else { 0.0 }, button_reshape, loc="src/controls/way_in_node.pion@ui")
         })
         lv.show(fn() { busy() || open.shown(v) > 0.0 }, fn(room) {
-          spin_room_node(room, words_size, fn() { sign_in_spin_gap }, fn() { open.shown(v) })
+          spin_room_node(room, fn() { (look.size, look.size) }, fn() { sign_in_spin_gap }, fn() { open.shown(v) })
           spinner_shown_node(room, words_size, ink, fn() { turning.shown(v) }, fn() { open.shown(v) }, view::Pivot::At(0.0, 0.5)) |> ignore
         }, loc="src/controls/way_in_node.pion@ui")
       }

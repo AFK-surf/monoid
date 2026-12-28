@@ -24,6 +24,25 @@ fn bar_blend_ink(a : Int64, b : Int64, t : Double) -> Int64 {
 }
 
 ///|
+/// The ink of a bottom bar's place that is not the one shown. On glass it is held to what the page may bring under it
+/// (`tab_bar_menu_glass`), so nearer the lit one's than Comma's, whose bar is opaque; the selection under the lit one
+/// tells the two apart.
+pub fn bar_idle_ink() -> Int64 {
+  match (theme().dark, comma_look()) {
+    (true, true) => 0xD1D5DBFFL
+    (false, true) => 0x6B7280FFL
+    (true, false) => 0xE5E7EBFFL
+    (false, false) => 0x4B5563FFL
+  }
+}
+
+///|
+/// The ink of the place a bottom bar shows.
+pub fn bar_lit_ink() -> Int64 {
+  if theme().dark { 0xFFFFFFFFL } else { 0x111827FFL }
+}
+
+///|
 /// Place `at` (a box its slot's size) of icon `icon` (the stations' glyph of `glance`, where it is given), lit as far as
 /// `lit` says as node `n` is drawn, its dot `dot` (0: none), read out as a tab called `said`. When `label` is provided
 /// and non-empty, draws a 22 pt icon stacked above a 10 pt medium caption label (matching iOS native `UITabBar`).
@@ -33,8 +52,6 @@ pub fn bar_place_node(at : view::View, icon : String, glance : Option[() -> Glyp
   let plays = plays.unwrap_or(fn() { false })
   let label = match label { Some(x) => x, None => fn() { "" } }
 
-  let idle_ink = fn() { if theme().dark { 0xD1D5DBFFL } else { 0x6B7280FFL } }
-  let lit_ink = fn() { if theme().dark { 0xFFFFFFFFL } else { 0x111827FFL } }
   let has_label = label() != ""
   let icon_size = if has_label { 22.0 } else { 28.0 }
   at
@@ -57,7 +74,7 @@ pub fn bar_place_node(at : view::View, icon : String, glance : Option[() -> Glyp
     host.box(fn(face) {
       face.over(.Is(true), loc="src/controls/bar_place_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/bar_place_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/bar_place_node.pion@ui") |> ignore
       face.alpha(.By(fn() { if lit(face) < 0.999 { 1.0 } else { 0.0 } }), loc="src/controls/bar_place_node.pion@ui") |> ignore
-      picture(face, idle_ink)
+      picture(face, bar_idle_ink)
     }, loc="src/controls/bar_place_node.pion@ui")
     |> ignore
     host.box(fn(over) {
@@ -71,7 +88,7 @@ pub fn bar_place_node(at : view::View, icon : String, glance : Option[() -> Glyp
         }
       }), loc="src/controls/bar_place_node.pion@ui")
       |> ignore
-      picture(over, lit_ink)
+      picture(over, bar_lit_ink)
     }, loc="src/controls/bar_place_node.pion@ui")
     |> ignore
   }
@@ -85,7 +102,7 @@ pub fn bar_place_node(at : view::View, icon : String, glance : Option[() -> Glyp
       w
       .words(.By(label), loc="src/controls/bar_place_node.pion@ui")
       .words_look(.Is(bar_place_label_look), loc="src/controls/bar_place_node.pion@ui")
-      .ink(.By(fn() { bar_blend_ink(idle_ink(), lit_ink(), lit(w)) }), loc="src/controls/bar_place_node.pion@ui")
+      .ink(.By(fn() { bar_blend_ink(bar_idle_ink(), bar_lit_ink(), lit(w)) }), loc="src/controls/bar_place_node.pion@ui")
       |> ignore
     }, loc="src/controls/bar_place_node.pion@ui")
     |> ignore

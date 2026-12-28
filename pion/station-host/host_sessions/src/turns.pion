@@ -1206,6 +1206,11 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   if owner.leaving() { return Err((503, STATION_STOPPING)) }
   // (one a restart cut off is left to a person where it cannot start as its chat is set up, 500, never for the store)
   let store_code = if fail_on_plan_err { 503 } else { 500 }
+  let thread = match go_on_thread(db, key, thread) {
+    Ok(Some(at)) => at
+    Ok(None) => return Ok(ResumeTurnOutcome::TerminalNotice)
+    Err(err) => return Err((store_code, err.message))
+  }
   let cmft_prep = match cmft_prepared {
     Some(_) => cmft_prepared
     None => match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((if err == "session is busy" { 409 } else { store_code }, err)); Ok(p) => p }

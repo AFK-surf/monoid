@@ -1,0 +1,32 @@
+#!/bin/sh
+# End what the Monoid station of this L4ES sandbox left running (monoid-station-cleanup.service): every process still
+# in monoid-station.service's cgroup, as the guest is about to unmount the volume they may hold. This script runs in
+# its own unit's cgroup, so it is never one of them.
+# SIGTERM first, so each can end its own work, then SIGKILL for what is left after 2 s. It ends within about 3 s and
+# always with 0: a process that outlives SIGKILL (stuck in the kernel) is named in the journal and left to the
+# power-off, which must not wait for it.
+cg=/sys/fs/cgroup/system.slice/monoid-station.service
+
+# The processes of the cgroup and of any below it. None when systemd took the empty cgroup away.
+left() { find "$cg" -name cgroup.procs -exec cat {} + 2>/dev/null; }
+named() { for p in $(left); do printf ' %s(%s)' "$p" "$(cat "/proc/$p/comm" 2>/dev/null)"; done; }
+signal() { for p in $(left); do kill "-$1" "$p" 2>/dev/null; done; }
+# gone <tenths of a second>: wait that long at most for the cgroup to empty.
+gone() {
+  n=$1
+  while [ -n "$(left)" ]; do
+    [ "$n" -gt 0 ] || return 1
+    sleep 0.1
+    n=$((n - 1))
+  done
+}
+
+[ -n "$(left)" ] || exit 0
+echo "monoid-station-cleanup: ending what the station left running:$(named)"
+signal TERM
+if ! gone 20; then
+  # cgroup.kill (Linux 5.14) also ends what forks meanwhile. A kernel without it gets a signal for each process.
+  { echo 1 > "$cg/cgroup.kill"; } 2>/dev/null || signal KILL
+  gone 10 || echo "monoid-station-cleanup: still running after SIGKILL:$(named)" >&2
+fi
+exit 0

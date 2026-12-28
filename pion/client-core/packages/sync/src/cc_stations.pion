@@ -1027,6 +1027,10 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (a session list, a session's detail or a history page asked before the stop answers nothing: what its station says
   // late is never written, nor left in a deferred batch the stop's own flush below no longer commits)
   self.transcripts.epoch += 1L
+  self.transcripts.running.clear()
+  self.transcripts.again.clear()
+  self.transcripts.waiting_again.clear()
+  self.transcripts.fail_all_anew_waiters()
   self.transcripts.sessions_reading.clear()
   self.transcripts.sessions_waiters.clear()
   self.history.epoch += 1L

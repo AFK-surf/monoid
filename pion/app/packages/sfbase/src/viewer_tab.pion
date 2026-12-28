@@ -847,7 +847,7 @@ fn tab_tools_node(row : view::View, src : Source, vw : Viewer, full : Option[() 
     .padding(.By(fn() {
       f.words_redone() |> ignore
       let th = ui::tree_theme()
-      let line = sf::node_sp(f, th.leading(.L5).unwrap_or(th.text_size(.Ui).1))
+      let line = sf::node_sp_line(f, th.text_size(.Ui).0, th.leading(.L5).unwrap_or(th.text_size(.Ui).1))
       (0.0, sf::dmax(0.0, (sf::tool_side - line) / 2.0), 0.0, 0.0)
     }), loc="src/sfbase/viewer_tab.pion@stillfail")
     |> ignore

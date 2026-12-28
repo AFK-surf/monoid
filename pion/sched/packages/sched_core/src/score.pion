@@ -2,9 +2,10 @@
 ///| score is the sum of weight × value over the rule's scorers, plus fixed penalties (untolerated
 ///| `PreferNoSchedule` taints, fair share) and, added batch by batch after (`hook_scores`), any plugin scores, every part
 ///| rounded to 4 decimals so it prints the same everywhere. Candidates rank by score (descending), then target id, then
-///| account profile id (bytewise); a `turn_account_route` using default scorers breaks remaining ties before ids by
-///| fewer `globalActiveSessions` (known before unknown). A rule with `strictScorerOrder` ranks them by its scorers' own
-///| unrounded keys one after another instead (`candidate_cmp_ordered`), its score shown as ever.
+///| account profile id (bytewise); a `turn_account_route` using default scorers (omitted, built-in, or compiled
+///| `default:turn` / `legacy:turn`) breaks remaining ties before ids by fewer `globalActiveSessions` (known before
+///| unknown). A rule with `strictScorerOrder` ranks them by its scorers' own unrounded keys one after another instead
+///| (`candidate_cmp_ordered`), its score shown as ever.
 
 import "form"
 
@@ -87,6 +88,38 @@ pub fn default_scorers(kind : String) -> Array[Scorer] {
       Scorer::{ name: "least_turns_per_core", weight: 10.0 },
     ]
   }
+}
+
+///| Scorers emitted by `compile_default_policy_json` (`default:turn`) and `compile_legacy_json` (`legacy:turn`).
+fn compiled_turn_scorers() -> Array[Scorer] {
+  [
+    Scorer::{ name: "prefer_prepaid_over_metered", weight: 200.0 },
+    Scorer::{ name: "account_locality", weight: 50.0 },
+    Scorer::{ name: "quota_urgency_pace", weight: 40.0 },
+    Scorer::{ name: "api_key_priority", weight: 10.0 },
+  ]
+}
+
+fn scorers_match(a : Array[Scorer], b : Array[Scorer]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < a.length() {
+    if a[i].name != b[i].name || a[i].weight != b[i].weight {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+///| Whether a `turn_account_route` rule uses the default scorer set: omitted `scorers`, the built-in
+///| `default_scorers("turn_account_route")`, or the compiled `default:turn` / `legacy:turn` list.
+fn uses_default_turn_scorers(rule : Rule) -> Bool {
+  rule.scorers.length() == 0 ||
+  scorers_match(rule.scorers, default_scorers("turn_account_route")) ||
+  scorers_match(rule.scorers, compiled_turn_scorers())
 }
 
 ///| What a chat placement's `prefer.stickyStation` is worth by default: more than one turn's difference in

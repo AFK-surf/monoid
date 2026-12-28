@@ -32,6 +32,8 @@ struct Catalog {
   // How many leaves each prefix of one has strictly under it (`set_page`, `remove_page`): `bucket` asks it at once.
   page_parents : Map[String,Int]
   loaded : Map[String,Map[String,String]]
+  // Read-only invariant: entries marked here may alias another Catalog's loaded/snap_base map; call `detach_leaf_for_write` before mutating.
+  shared_leaves : Map[String,Bool]
   mut loaded_limit : Int
   mut opened_limit : Int
   dirty : Map[String,Bool]
@@ -183,12 +185,14 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
   let mut batch_sync : (station_replica::FencePin,CatalogPending,Bool) -> Result[Unit,String] = fn(_,_,_){ Ok(()) }
   let mut stage_pending : (CatalogPending) -> Unit = fn(_){ () }
   let mut clear_deferred : (String,Int64,CatalogPending) -> Result[Bool,String] = fn(_,_,_){ Ok(true) }
+  let mut note_replayed : () -> Unit = fn() {}
   let mut state = match access {
     Some(a) => {
       let batch = (a.replay)(client.target,ws,origin)
       batch_sync = batch.sync
       stage_pending = batch.stage
       clear_deferred = batch.clear_deferred
+      note_replayed = batch.note_replayed
       let verified = catalog_s3(fence.read(pin,batch.observe))?
       (a.check)()?
       if let Some(s) = verified {
@@ -220,7 +224,10 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
         _ if a.owner != origin && a.formerly => catalog_s3(fence.claim_formerly(state,a.owner,origin))?
         _ => catalog_s3(fence.claim(a.owner))?
       }
-      if next.pin.hash != old { (a.save)(next.pin,true)? }
+      if next.pin.hash != old {
+        if replayed || state.is_some() { note_replayed() }
+        (a.save)(next.pin,true)?
+      }
       state = Some(next)
     }
     None => ()
@@ -235,7 +242,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
   let cat = Catalog::{
     client:client, sink:eff_sink, ws:ws, origin:origin, key:key_bytes, base:fence.base, fence:fence, state:state, access:access, read:read, round_leaves:round_leaves, stage_pending:stage_pending, sync_pending:batch_sync, clear_deferred:clear_deferred,
     owner:match state { Some(s) => s.pin.owner; None => "" }, present:state.is_some(), replayed:replayed,
-    committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
+    committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), shared_leaves:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, snapshot:false, snap_base:Map::new(), attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(), opened_used:Map::new(), opened_tick:0L, opened_seeded:false, opened_replay_slot:"",
     frame:"", plain:Bytes::new(0), deferred_delete:None, deferred_superseded:false, drained_previous_pin:"", forbid_remote_leaf_reads:false,
@@ -380,9 +387,10 @@ fn Catalog::page(self : Catalog, prefix : String) -> Result[Map[String,String],S
   }
   if self.loaded.length() >= self.loaded_limit {
     for p in self.loaded.keys() {
-      if !self.dirty.contains(p) { let _ = self.loaded.remove(p); break }
+      if !self.dirty.contains(p) { let _ = self.loaded.remove(p); let _ = self.shared_leaves.remove(p); break }
     }
   }
+  let _ = self.shared_leaves.remove(prefix)
   self.loaded.set(prefix,page)
   Ok(page)
 }
@@ -409,21 +417,11 @@ fn Catalog::set(self : Catalog, k : String, v : Option[String]) -> Result[Unit,S
   let any_write_mutates = k.starts_with("x:") || k.starts_with("u:") || k.starts_with("w:") || k.starts_with("d:") || k == "v:pending"
   let had_old = page.contains(k)
   match v {
-    Some(value) => {
-      match page.get(k) { Some(old) if old == value => return Ok(()); _ => () }
-      if self.snapshot && !root && !self.dirty.contains(p) && !self.snap_base.contains(p) {
-        self.snap_base.set(p, catalog_copy_row_map(page))
-      }
-      page.set(k,value)
-    }
-    None => {
-      if !had_old { return Ok(()) }
-      if self.snapshot && !root && !self.dirty.contains(p) && !self.snap_base.contains(p) {
-        self.snap_base.set(p, catalog_copy_row_map(page))
-      }
-      let _ = page.remove(k)
-    }
+    Some(value) => match page.get(k) { Some(old) if old == value => return Ok(()); _ => () }
+    None => if !had_old { return Ok(()) }
   }
+  let dst = if root { page } else { self.detach_leaf_for_write(p,page) }
+  match v { Some(value) => dst.set(k,value); None => { let _ = dst.remove(k) } }
   if any_write_mutates || (archive_key && had_old) { self.archive_mutated = true }
   if root { self.root_dirty = true } else { self.dirty.set(p,true) }
   Ok(())
@@ -539,6 +537,8 @@ fn Catalog::release_cas(self : Catalog, hash : String) -> Result[Unit,String] {
 }
 
 fn Catalog::split_page(self : Catalog, prefix : String, rows : Map[String,String], oversized : Bool = false) -> Result[Unit,String] {
+  let shared = self.shared_leaves.contains(prefix)
+  let _ = self.shared_leaves.remove(prefix)
   let _ = self.loaded.remove(prefix)
   if rows.length() == 0 { return Ok(()) }
   if !oversized && catalog_leaf_fits(rows) {
@@ -556,7 +556,7 @@ fn Catalog::split_page(self : Catalog, prefix : String, rows : Map[String,String
     m.set(k,rows.get(k).unwrap_or(""))
     children.set(child,m)
   }
-  rows.clear()
+  if !shared { rows.clear() }
   let unchanged = children.length() == 1
   for p in children.keys() {
     let child = children.get(p).unwrap_or(Map::new())
@@ -700,8 +700,9 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
           let adopted = match prewritten {
             Some(map) => match map.get(p) {
               Some(pw) if pw.base_page_id == cur_id && (rows.length() == 0 || pw.children.length() > 0) &&
-              catalog_rows_digest(rows) == pw.rows_sha256 => {
+              catalog_rows_equal(rows, pw.rows) => {
                 let _ = self.loaded.remove(p)
+                let _ = self.shared_leaves.remove(p)
                 for child in pw.children { self.set_page(child.0, child.1) }
                 for path in pw.paths { on_adopt_prewritten(path) }
                 true
@@ -785,6 +786,7 @@ fn Catalog::release_caches(self : Catalog) -> Unit {
   self.opened_seeded = false
   self.opened_replay_slot = ""
   self.loaded.clear()
+  self.shared_leaves.clear()
   self.snap_base.clear()
   self.pending.clear()
   self.plain = Bytes::new(0)

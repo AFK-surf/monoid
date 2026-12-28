@@ -458,6 +458,16 @@ test "default policy: a compute task and a turn decide as the built-in rules do"
   let turn = dp_decide(p, world, "{\"kind\":\"turn_account_route\",\"stationId\":\"edge-a\",\"runtime\":\"claude\",\"reason\":\"repick\"}")
   sched_must(path_str(turn, "trace.matchedRuleId") == "default:turn" && path_str(turn, "decision.selected.accountId") == "p1",
     "prepaid first: " + form::json_stringify(turn))
+  let tied_world = project_world_json(parse(
+    "{\"stations\":[{\"id\":\"edge-a\",\"here\":true}]," +
+    "\"accounts\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"hostStationId\":\"edge-a\",\"health\":{\"globalActiveSessions\":4,\"paceWeight\":1.2}}," +
+    "{\"id\":\"p2\",\"runtime\":\"claude\",\"hostStationId\":\"edge-a\",\"health\":{\"globalActiveSessions\":0,\"paceWeight\":2.4}}]}",
+  ))
+  let turn_tied = dp_decide(p, tied_world, "{\"kind\":\"turn_account_route\",\"stationId\":\"edge-a\",\"runtime\":\"claude\",\"reason\":\"repick\"}")
+  let turn_builtin = dp_decide(builtin, tied_world, "{\"kind\":\"turn_account_route\",\"stationId\":\"edge-a\",\"runtime\":\"claude\",\"reason\":\"repick\"}")
+  sched_must(path_str(turn_tied, "trace.matchedRuleId") == "default:turn" && path_str(turn_tied, "decision.selected.accountId") == "p2" &&
+    path_str(turn_builtin, "decision.selected.accountId") == "p2",
+    "tied turn breaks by active sessions as built in: " + form::json_stringify(turn_tied))
 }
 
 test "default policy: seeded worlds rank as #pickBest and a connect's candidate_cmp do" {

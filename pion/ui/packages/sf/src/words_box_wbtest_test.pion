@@ -54,7 +54,7 @@ test "a tag 18 high at the default size of words; at 1.3 as high as its words' l
   if !(h1 == tag_h) { panic("assert_eq failed at words_box_wbtest.mbt:54") }
   if !(f1 == []) { panic("assert_eq failed at words_box_wbtest.mbt:55") }
   let (h13, f13) = made(1.3)
-  if !(h13 == ui::sp_at(1.3, 16.0)) { panic("assert_eq failed at words_box_wbtest.mbt:57") }
+  if !(h13 == ui::sp_line_at(1.3, ui::style_words(tag_words).size, 16.0)) { panic("assert_eq failed at words_box_wbtest.mbt:57") }
   if !(h13 > tag_h) { panic("assertion failed at words_box_wbtest.mbt:58: expected true") }
   if !(f13 == []) { panic("assert_eq failed at words_box_wbtest.mbt:59") }
 }

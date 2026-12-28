@@ -184,14 +184,21 @@ pub fn ClientCore::with_station_contact(
   let clock = self.choose.wall_now
   let rt = self.rt
   let ready = self.station_contact_due
+  let inline_outbox = self.local_outbox
   let transport = transport.with_reported_replies(st, self.client_reports, self.db.shell)
   let transport = transport.with_client_trace(st, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(st) }))
   StationTransport::{
     request_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       let began = if on_request_done.is_some() { rt.now() } else { 0L }
+      let req_station_epoch = inline_outbox.station_epoch(st)
+      let req_inline_epoch = inline_outbox.inline_agy_epoch
+      let req_tr_gen = inline_outbox.transport_gen(st)
       (transport.request_k)(method, path, headers, body, fn(answer : effect::Exit[HttpReply]) -> Unit {
         match answer {
           effect::Exit::Succeeded(reply) => {
+            if contact.active && inline_outbox.station_epoch(st) == req_station_epoch && inline_outbox.inline_agy_epoch == req_inline_epoch && inline_outbox.transport_gen(st) == req_tr_gen {
+              note_inline_agy_headers(inline_outbox.inline_agy_stations, st, reply.headers)
+            }
             if reply.status >= 200 && reply.status < 400 {
               contact.heard(contact_clock(clock, rt), rt, ready)
             }

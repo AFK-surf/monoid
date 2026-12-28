@@ -724,13 +724,9 @@ fn bar_shadow() -> (Double, Double, Int64) {
 }
 
 ///|
-/// The ink of the action's icon: the bar's places' lit ink (@sf.bar_place_node's).
+/// The ink of the action's icon: the bar's places' lit ink (@sf.bar_lit_ink).
 fn bar_action_ink() -> Int64 {
-  if sf::theme().dark {
-    0xFFFFFFFFL
-  } else {
-    0x111827FFL
-  }
+  sf::bar_lit_ink()
 }
 
 ///|
@@ -1262,13 +1258,7 @@ fn bar_lens_active_at(t : Double) -> Bool {
 ///|
 /// Ink color for visual-only mirror glyphs (`lit = true` inside the lifted lens, `false` in the right outer half).
 fn bar_mirror_ink(lit : Bool) -> Int64 {
-  if lit {
-    if sf::theme().dark { 0xFFFFFFFFL } else { 0x111827FFL }
-  } else if sf::theme().dark {
-    0xD1D5DBFFL
-  } else {
-    0x6B7280FFL
-  }
+  if lit { sf::bar_lit_ink() } else { sf::bar_idle_ink() }
 }
 
 ///|

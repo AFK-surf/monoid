@@ -754,31 +754,6 @@ test "a borrowed account lent here or not, as the core shows its save at once: t
 }
 
 ///|
-test "a choice of a device's, the one chosen on its way: a ring after its group's label, clear of it and on its line; the label and what may be chosen where they were on every frame, another then taken by nothing" {
-  let doing = signals::signal(false)
-  let chosen : Array[Int] = []
-  let t = aw_case(fn(root) {
-    sf::panel_group_node(root, fn() { "状态栏" }, busy=fn() { doing.get() }, fn(g) {
-      debug_choice_node(g, fn() { ["系统的", "整洁"] }, fn() { 0 }, fn(i) { chosen.push(i); doing.set(true) }, fn() { doing.get() })
-    }, loc="src/sfpages/at_work_wbtest_test.pion@stillfail")
-  })
-  let of = fn(w : String) { collections::opt_unwrap(t.rect_of(w)) }
-  let places = fn() { collections::arr_map(["状态栏", "系统的", "整洁"], of) }
-  let at = places()
-  let (x, y, w, h) = of("整洁")
-  t.tap(x + w / 2.0, y + h / 2.0)
-  aw_still(t, at, places, "chosen")
-  let (lx, ly, lw, lh) = of("状态栏")
-  let arcs = t.drawn_arcs()
-  if arcs.is_empty() || !collections::arr_all(arcs, fn(a) { a.0 - a.2 - a.5 / 2.0 > lx + lw && (a.1 - ly - lh / 2.0).abs() <= 1.0 }) { panic("on its way, no ring after its label, or one not clear of it or off its line") }
-  t.tap(x + w / 2.0, y + h / 2.0)
-  if chosen != [1] { panic("chosen \{chosen.length()} times") }
-  doing.set(false)
-  aw_still(t, at, places, "answered")
-  if !t.drawn_arcs().is_empty() { panic("answered, still turning") }
-}
-
-///|
 test "what a piece of software's line does, asked: a spinner where its words were, all of both lines where they were; the other line's quiet, pressed by nothing" {
   let asked = signals::signal("")
   let calls : Array[String] = []

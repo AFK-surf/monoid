@@ -210,7 +210,8 @@ pub fn set_update_source(s : Option[UpdateSource]) -> Unit {
 
 ///|
 /// still.fail cloud's feed `feed` (the Android app's is `android`), asked through the core (`app.update`) of `src`;
-/// its files under `origin`/releases/.
+/// its files under `origin`/releases/. Only `https://` URLs are allowed; plaintext `http://` and other schemes are
+/// rejected (returning `""`, which `update_fetch_found` refuses to pass to the host).
 pub fn cloud_updates(src : Source, feed : String, origin : String) -> UpdateSource {
   UpdateSource::{
     check: fn(version, now, done) {
@@ -232,10 +233,18 @@ pub fn cloud_updates(src : Source, feed : String, origin : String) -> UpdateSour
       })
     },
     url: fn(file) {
-      if file.starts_with("https://") || file.starts_with("http://") {
-        file
+      let trimmed = file.trim()
+      let lower = utf16::to_lower(trimmed)
+      if trimmed == "" || trimmed.starts_with("//") {
+        ""
+      } else if lower.starts_with("https://") {
+        trimmed
+      } else if trimmed.contains("://") || lower.starts_with("http:") || lower.starts_with("javascript:") || lower.starts_with("data:") || lower.starts_with("file:") {
+        ""
+      } else if utf16::to_lower(origin.trim()).starts_with("https://") {
+        origin.trim() + "/releases/" + trimmed
       } else {
-        origin + "/releases/" + file
+        ""
       }
     },
   }
@@ -280,6 +289,17 @@ pub fn update_check(src : Source, now : Bool, done? : (String) -> Unit) -> Unit 
   (source.check)(version, now, fn(r) {
     match r {
       Ok(v) if (match v { .Object(_) => true, _ => false }) => {
+        if (source.url)(settings::text(Some(v), "file")) == "" {
+          hostapi::log("update: rejected non-https update url for \{update_file_name(v)}")
+          if now {
+            let why = "invalid update URL (HTTPS required)"
+            update.said.set(UpdateSaid::CouldNot(why))
+            done(sf::t("android-misc.updates.checkFailed", args=[("error", why)]))
+          } else {
+            done("")
+          }
+          return
+        }
         if now {
           update.said.set(UpdateSaid::Unsaid)
         }
@@ -367,24 +387,39 @@ fn update_fetch_found(v : codec::Json, now : Bool) -> Unit {
   match update.source {
     Some(source) => {
       let file = settings::text(Some(v), "file")
+      let url = (source.url)(file)
+      if url == "" {
+        hostapi::log("update: rejected non-https update url for \{update_file_name(v)}")
+        return
+      }
       let delta = match update_delta(v) {
-        Some(d) =>
-        codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("url", codec::Json::String((source.url)(settings::text(Some(d), "file")))), ("sha256", codec::Json::String(settings::text(Some(d), "sha256"))), ("size", codec::Json::Number(settings::number(Some(d), "size"), Option::None)), ("makes_sha256", codec::Json::String(settings::text(Some(d), "makesSha256"))), ("makes_size", codec::Json::Number(settings::number(Some(d), "makesSize"), Option::None))]; collections::ordered_map_from_array(pairs) })).stringify()
+        Some(d) => {
+          let delta_url = (source.url)(settings::text(Some(d), "file"))
+          if delta_url == "" {
+            ""
+          } else {
+            codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("url", codec::Json::String(delta_url)), ("sha256", codec::Json::String(settings::text(Some(d), "sha256"))), ("size", codec::Json::Number(settings::number(Some(d), "size"), Option::None)), ("makes_sha256", codec::Json::String(settings::text(Some(d), "makesSha256"))), ("makes_size", codec::Json::Number(settings::number(Some(d), "makesSize"), Option::None))]; collections::ordered_map_from_array(pairs) })).stringify()
+          }
+        }
         Option::None => ""
       }
-      ui::update_fetch((source.url)(file), settings::text(Some(v), "sha256"), settings::number(Some(v), "size"), update_file_name(v), now, delta)
+      ui::update_fetch(url, settings::text(Some(v), "sha256"), settings::number(Some(v), "size"), update_file_name(v), now, delta)
     }
     Option::None => ()
   }
 }
 
 ///|
-/// The delta from this build the build `v` (an AppRelease) comes with, none where it has none.
+/// The delta from this build the build `v` (an AppRelease) comes with, none where it has none or its URL is rejected.
 fn update_delta(v : codec::Json) -> Option[codec::Json] {
   match v {
     codec::Json::Object(o) =>
     match collections::ordered_map_get_mapkey(o, "delta") {
-      Option::Some(d) if (match d { .Object(_) => true, _ => false }) => Some(d)
+      Option::Some(d) if (match d { .Object(_) => true, _ => false }) =>
+      match update.source {
+        Some(source) => if (source.url)(settings::text(Some(d), "file")) == "" { Option::None } else { Some(d) }
+        Option::None => Some(d)
+      }
       _ => Option::None
     }
     _ => Option::None

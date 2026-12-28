@@ -924,7 +924,7 @@ pub fn fix_pick() -> codec::Json {
     _ => codec::Json::Null
   }), (// (how much context Claude Code can be kept to under the model's 1M)
     "contexts", if n.d_runtime == "claude" {
-      collections::arr_map([("", "完整 · 1M"), ("500000", "500K"), ("300000", "300K"), ("200000", "200K")], fn(c) {
+      collections::arr_map([("", sf::t("core-logic.choose.context.whole_of", args=[("window", "1M")])), ("500000", "500K"), ("300000", "300K"), ("200000", "200K")], fn(c) {
         codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(c.0)), ("text", codec::Json::String(c.1))]; collections::ordered_map_from_array(pairs) }))
       })
       |> codec::Json::array
@@ -941,7 +941,7 @@ pub fn fix_pick() -> codec::Json {
       "p2" => "团队 API key"
       "p3" => "Claude 备用订阅"
       "a1" => "Internal ACP"
-      "" => "全选"
+      "" => sf::t("core-logic.choose.account.all")
       s => s
     })
   }), ("whoLevel", if n.d_none { codec::Json::String("amber") } else { codec::Json::Null }), (// who runs it as the control says it: the station's pick (no profile kept to), the subset count, or the account pinned
@@ -1086,7 +1086,11 @@ fn fix_pick_options(all : Array[codec::Json]) -> codec::Json {
               m.set("usualText", codec::Json::String(parts.join(" · ")))
             }
           }
-          Option::None => ()
+          // As in the core, show what can run an unused model when runtimes differ.
+          None => if many || n.runtimes_shown {
+            let runtimes = collections::arr_map(settings::strings(Some(o), "runtimes"), fix_runtime_short)
+            if !runtimes.is_empty() { m.set("usualText", codec::Json::String(runtimes.join(" · "))) }
+          }
         }
         codec::Json::Object(m)
       }

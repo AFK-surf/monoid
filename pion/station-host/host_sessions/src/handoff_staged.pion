@@ -103,18 +103,32 @@ fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec:
   }, fn(e : sql_db::SqlError) -> String { e.message })
 }
 
-/// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says.
-fn handoff_chat_begin(db : sql_db::Db, owner : TurnOwner, data : String, meta : base_codec::Json, said : base_codec::Json) -> Result[Bool, String] {
+/// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says. `jobs`: who tells of the schedules that go on with
+/// it, and of their wakes that nobody heard yet.
+fn handoff_chat_begin(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  meta : base_codec::Json,
+  said : base_codec::Json,
+  jobs~ : Option[station_jobs::JobManager] = None,
+  now_ms~ : Int64 = -1L,
+  w_opt~ : Option[World] = None,
+) -> Result[Bool, String] {
   let key = field(meta, "session")
   let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
   let came = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole)
-  let cleared_moved = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), came, said)?
+  let (cleared_moved, changed_jobs) = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), came, said, now_ms~, w_opt~)?
   // (for a station from before, should this one go back to it: that takes the file's word that the chat began here, so none says so
   // before it did. This one asks it only who refused the chat, `refused_told`)
   let _ = handoff_write_json(handoff_in_path(data, key), came)
   handoff_settle_prepared(owner, key)
   // (here again, it is on its way from here no more, whatever became of that move's record, or of the job that asks for its answer)
   if owner.failover.handoff_in_flight.contains(key) { handoff_release(owner, key) }
+  if let Some(j) = jobs {
+    for id in changed_jobs { note_job_committed(j, id, prev_running=Some(true)) }
+    schedule_wakes_retold_for_session(db, j, owner.notices, key, now_ms~, log_err=fn(msg : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, msg); None => () } })
+  }
   Ok(cleared_moved)
 }
 

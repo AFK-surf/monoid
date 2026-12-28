@@ -204,13 +204,9 @@ fn center_node(v : view::View, s : ScreenSess, u : ScreenUi, from : sf::Anchor, 
     })
     // 4:4:4 chroma: independent toggle when Apple VideoToolbox can decode H.265 4:4:4 from an Apple host
     g.show(fn() {
-      if !screen_decodes_444() {
-        return false
-      }
-      let low = utf16::to_lower(screen_os(src, s.station))
-      low == "" || low.starts_with("mac") || low.starts_with("darwin")
+      screen_decodes_444() && screen_host_supports_444(src, s.station)
     }, fn(c) {
-      sf::panel_switch_row_node(c, fn() { sf::t("web-pages.screen.chroma444") }, fn() { screen_chroma444(src) }, fn(on) { prefs_chosen(s, "screenChroma444", if on { "on" } else { "" }) }, note=fn() { sf::t("web-pages.screen.chroma444Note") }, loc="src/sfpages/screen_center_node.pion@stillfail")
+      sf::panel_switch_row_node(c, fn() { sf::t("web-pages.screen.chroma444") }, fn() { screen_chroma444(src) }, fn(on) { prefs_chosen(s, "screenChroma444", if on { "on" } else { "off" }) }, note=fn() { sf::t("web-pages.screen.chroma444Note") }, loc="src/sfpages/screen_center_node.pion@stillfail")
     }, loc="src/sfpages/screen_center_node.pion@stillfail")
     // 桌面比例: on touch devices driving a remote browser tab, toggle between desktop viewport ratio and screen-fit
     g.show(fn() { state() |> ignore; sf::soft_keyboard() && s.is_browser() && s.driving() && s.resolution() is Option::None && s.scale() is Option::None }, fn(bv) {
@@ -453,8 +449,8 @@ fn gamepad_node(v : view::View, s : ScreenSess) -> Unit {
 /// A choice of 控制中心's in `parent` (串流分辨率, 码率, 帧率, 缩放, 分辨率): a panel's row, its name (`name`, a key of the words) at its
 /// start, what is chosen now (`value`) at its end before a chevron; pressed, its `choices` through the presenters
 /// (@sf.pick) beside it (a sheet on 小屏), the one `chosen` checked, each with what it means under it; `choose` given the
-/// key of the one chosen.
-fn center_choice_node(parent : view::View, name : String, value : () -> String, choices : () -> Array[sf::Choice], chosen : () -> String, choose : (String) -> Unit, last? : () -> Bool) -> Unit {
+/// key of the one chosen. `busy`: while the one chosen is on its way (panel_row_node's).
+fn center_choice_node(parent : view::View, name : String, value : () -> String, choices : () -> Array[sf::Choice], chosen : () -> String, choose : (String) -> Unit, last? : () -> Bool, busy? : () -> Bool) -> Unit {
   sf::panel_row_opens_node(parent, fn() { sf::t(name) }, fn(from) {
     let beside : sf::Beside = match from {
       sf::Anchor::Node(r) => .Node(r)
@@ -462,7 +458,7 @@ fn center_choice_node(parent : view::View, name : String, value : () -> String, 
       .Unanchored => return
     }
     sf::pick(sf::t(name), signals::untracked(choices), signals::untracked(chosen), choose, from=beside, search=false)
-  }, note=value, made=fn(row) { sf::menu_drag_button(row, count=fn() { choices().length() }) |> ignore }, last?=last, loc="src/sfpages/screen_center_node.pion@stillfail")
+  }, note=value, made=fn(row) { sf::menu_drag_button(row, count=fn() { choices().length() }) |> ignore }, last?=last, busy?=busy, loc="src/sfpages/screen_center_node.pion@stillfail")
 }
 
 ///|

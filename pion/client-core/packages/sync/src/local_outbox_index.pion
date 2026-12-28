@@ -195,6 +195,7 @@ fn LocalOutbox::index_message(self : LocalOutbox, slot : OutboxSlot[OutboxMessag
   self.threads.add(thread_flight_key(m.station, m.thread), slot)
   self.by_client.add(outbox_message_key(m.station, m.thread, m.client_key), slot)
   self.by_id.add(outbox_message_key(m.station, m.thread, m.id), slot)
+  self.attach_inline_text(slot)
 }
 
 fn LocalOutbox::unindex_message(self : LocalOutbox, slot : OutboxSlot[OutboxMessage]) -> Unit {
@@ -205,6 +206,7 @@ fn LocalOutbox::unindex_message(self : LocalOutbox, slot : OutboxSlot[OutboxMess
   self.threads.drop(thread_flight_key(m.station, m.thread), slot)
   self.by_client.drop(outbox_message_key(m.station, m.thread, m.client_key), slot)
   self.by_id.drop(outbox_message_key(m.station, m.thread, m.id), slot)
+  self.detach_inline_text(slot)
 }
 
 /// Counts `m`, held or let go of, among the messages failed (`failed_message_count`) by `by`, where it is `"failed"`.
@@ -244,6 +246,7 @@ fn LocalOutbox::attach_uploads(self : LocalOutbox, slot : OutboxSlot[OutboxMessa
     }
     if !rows.links.contains(slot.number) { rows.add("", slot) }
   }
+  self.attach_inline_text(slot)
 }
 
 fn LocalOutbox::detach_uploads(self : LocalOutbox, slot : OutboxSlot[OutboxMessage]) -> Unit {
@@ -253,6 +256,7 @@ fn LocalOutbox::detach_uploads(self : LocalOutbox, slot : OutboxSlot[OutboxMessa
       if rows.length() == 0 { self.upload_messages.remove(id) }
     }
   }
+  self.detach_inline_text(slot)
 }
 
 fn LocalOutbox::queue_message(self : LocalOutbox, m : OutboxMessage) -> OutboxSlot[OutboxMessage] {

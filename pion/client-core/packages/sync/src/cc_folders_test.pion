@@ -70,9 +70,42 @@ test "personal folders: stale marks, replay and dangling ids" {
   gp_must(marks.contains("pin:top") && !marks.contains("pin:in") && marks.contains("pinFolder:in"),"exclusive")
   let row = with_folder_mark(b::json_obj([]),match marks.get("pinFolder:in") { Some(m) => m.value; None => None })
   gp_must(j_str(row,"pinFolder") == "a" && j_opt_int64(row,"pinFolderAt") == Some(9L),"pair")
-  let trow = stv_item_from_json(b::json_obj([("id", b::json_str("x")), ("session", b::json_str("x")), ("title", b::json_str("t")), ("unread", b::json_bool(false)), ("agents", b::json_arr([])), ("station", b::json_str("s")), ("stationName", b::json_str("S")), ("pinFolder", b::json_str("a")), ("pinFolderAt", b::json_int(9))]))
-  gp_must(views::live_pin_row(trow, b::json_obj([])).pin_folder.is_none(), "dangling")
+  let trow = stv_item_from_json(b::json_obj([("id", b::json_str("x")), ("session", b::json_str("x")), ("title", b::json_str("t")), ("unread", b::json_bool(false)), ("agents", b::json_arr([])), ("station", b::json_str("s")), ("stationName", b::json_str("S")), ("pinned", b::json_bool(false)), ("pinFolder", b::json_str("a")), ("pinFolderAt", b::json_int(9))]))
+  let promoted = views::live_pin_row(trow, b::json_obj([]))
+  gp_must(promoted.pin_folder.is_none() && promoted.pin_folder_at.is_none() && promoted.pinned == Some(true), "dangling promotes to top-level pin")
+  let gone_doc = b::json_obj([("a", b::json_obj([("id", b::json_str("a")), ("name", b::json_str("A")), ("gone", b::json_bool(true))]))])
+  let promoted_gone = views::live_pin_row(trow, gone_doc)
+  gp_must(promoted_gone.pin_folder.is_none() && promoted_gone.pin_folder_at.is_none() && promoted_gone.pinned == Some(true), "gone folder promotes to top-level pin")
   gp_must(!j_has(with_folder_mark(row,None),"pinFolderAt"),"unpin")
+}
+
+test "personal folders: missing folder keeps chat pinned at top and restores into folder on sync" {
+  let rt = effect::Runtime::new()
+  let row = present::cj_with(
+    present::cj_with(gp_chat("filed1", 1, "", 1780000000000L), "pinFolder", b::json_str("blue")),
+    "pinFolderAt", b::json_int64(42L),
+  )
+  let (core, _) = ok_core(rt, [row])
+  let _ = rt.run_ready()
+  let before = arc_groups_of(core, 1, 20)
+  gp_must(arc_shape(before).starts_with(arc_k("filed1") + "=filed1"), "missing folder keeps top-level pin: " + arc_shape(before))
+  let chat_topic_json = "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"thread\":1}"
+  let _ = ch_topic(core, 2, chat_topic_json)
+  let _ = rt.run_ready()
+  let chat_topic = protocol::Topic::{ name: "chat", params: [("station", b::json_str(DL_ST)), ("thread", b::json_int(1))] }
+  guard core.answer_chat_topic(3L, chat_topic, core.own_topic_host()) is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(cv0))) else { panic("missing chat view") }
+  gp_must(cv0.pinned == Some(true) && cv0.pin_folder.is_none(), "chat view promotes missing folder to top-level pin")
+  core.pending_wire_events.clear()
+  let live_doc = b::json_obj([("folders", b::json_obj([("blue", b::json_obj([("id", b::json_str("blue")), ("name", b::json_str("Blue")), ("updatedAt", b::json_int64(10L)), ("rev", b::json_int64(1L))]))]))])
+  gp_must(core.folder_take(OPS_WS, live_doc).is_some(), "folder arrives")
+  let _ = rt.run_ready()
+  let after = arc_groups_of(core, 4, 20)
+  gp_must(fo_ids(after, "folder:blue") == ["filed1"], "folder sync restores chat into folder: " + arc_shape(after))
+  let mut restored = false
+  for ev in core.pending_wire_events {
+    if ev.json.contains("\"pinFolder\":\"blue\"") && ev.json.contains("\"pinFolderAt\":42") { restored = true }
+  }
+  gp_must(restored, "folder sync re-pushes open chat view with restored folder")
 }
 
 test "personal folders: a rejected pin restores both the optimistic row and its order" {

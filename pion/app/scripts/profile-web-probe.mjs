@@ -206,6 +206,12 @@ export function replies(data, scene) {
   return { seen, sent, received, titles, pending };
 }
 
+// Invar tells a disabled button by aria-disabled alone and leaves the native
+// property unset, so a disabled button can keep the focus.
+export function loginOpening(button) {
+  return button.getAttribute("aria-disabled") === "true" && button.innerText === "Opening";
+}
+
 export function loginReady(button) {
   return !button.disabled && button.getAttribute("aria-disabled") !== "true" && button.innerText === "Sign in or sign up";
 }
@@ -253,7 +259,7 @@ export function holdList(worker, seen, pending) {
   };
 }
 
-export function observePage(sample, data, replies, loginReady, holdLogin, holdList) {
+export function observePage(sample, data, replies, loginOpening, loginReady, holdLogin, holdList) {
   const scene = sample.split("-")[0];
   const { seen, sent, received, titles, pending } = replies(data, scene);
   globalThis.checkpoint = seen;
@@ -375,7 +381,7 @@ export function observePage(sample, data, replies, loginReady, holdLogin, holdLi
     if (scene === "login") {
       const buttons = [...document.querySelectorAll("button[data-a11y-id]")].filter(visible);
       if (!seen.declined) {
-        if (seen.signIn && buttons.some(e => e.disabled && e.innerText === "Opening")) seen.openingAt ??= performance.now();
+        if (seen.signIn && buttons.some(loginOpening)) seen.openingAt ??= performance.now();
         return;
       }
       const button = buttons.find(loginReady);

@@ -1558,7 +1558,7 @@ EOF
   # A PR runs none of station-tests (the queue's check-station does): of them, these read sources alone, in seconds
   # and with nothing installed, so a PR hears of them here. station/test/static-guards-reads.mjs holds static_guards to
   # what they read.
-  static_guards='^pion/(station|station-main)/packages/.*\.pion$|^pion/station-host/.*\.pion$|^station/test/(pion-static-guards\.test\.ts|pion-sqlite-tx-scanner\.ts|mb-reader-asked-coverage\.test\.ts|sessions-host-ops\.json|static-guards-reads\.mjs)$'
+  static_guards='^\.node-version$|^pion/(station|station-main)/packages/.*\.pion$|^pion/station-host/.*\.pion$|^station/test/(pion-static-guards\.test\.ts|pion-sqlite-tx-scanner\.ts|mb-reader-asked-coverage\.test\.ts|sessions-host-ops\.json|static-guards-reads\.mjs)$'
   static_guards_but='_test\.pion$|^pion/station-(main|host)/(.*/)?tests?/'
   if part station && ! part station-tests && [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && touches_but "$static_guards" "$static_guards_but"; then
     step --inline "station: static guards" env STILLFAIL_GUARD_READS="$static_guards" STILLFAIL_GUARD_READS_BUT="$static_guards_but" node --import ./station/test/static-guards-reads.mjs --test --test-timeout=60000 station/test/pion-static-guards.test.ts station/test/mb-reader-asked-coverage.test.ts

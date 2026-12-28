@@ -384,9 +384,47 @@ test "a row that says something at its end only once what it asked for is there:
 }
 
 ///|
-test "a panel's row, what it set going on its way: a ring in its icon's place, else in that of its end's icon, of what it is at now or in room kept for it at its end; nothing else in it moves on any frame, pressed by nothing meanwhile" {
+test "a panel's row with what tells it from another of its name under its label: all of it, on lines of its own from where the label begins, quieter, clear of what is at its end, read out after the label; none, as a row without" {
+  for c in [(false, 0, 1.0), (true, 0, 1.0), (true, 2, 1.3)] {
+    let (comma, platform, fs) = c
+    for which in ["app.example.calendar", "app.example.calendar.company.mobile.development.two", ""] {
+      let tag = "\{which} comma=\{comma} platform=\{platform} words at \{bw_n(fs)}"
+      let row = fn(under : Option[() -> String]) {
+        bw_case(comma, platform, fs, 320.0, fn(col) {
+          col.box(fn(panel) {
+            panel.width_share(.Is(1.0), loc="src/controls/row_work_wbtest_test.pion@ui") |> ignore
+            panel_in_lend(panel, Look::Wide, text_in, sides=panel_pad, small=true)
+            panel_row_node(panel, fn() { "Calendar" }, fn() { }, under?=under, note=fn() { "Running" }, loc="src/controls/row_work_wbtest_test.pion@ui")
+          }, loc="src/controls/row_work_wbtest_test.pion@ui")
+          |> ignore
+        })
+      }
+      let without = row(None)
+      let (drawn, tall) = (without.drawn_instances(), without.get(.Button, label="Calendar Running").rect.3)
+      let t = row(Some(fn() { which }))
+      if which == "" {
+        if t.drawn_instances() != drawn || t.get(.Button, label="Calendar Running").rect.3 != tall { panic("\{tag}: not as a row without") }
+        continue
+      }
+      let at = t.get(.Button, label="Calendar " + which + " Running").rect
+      let (label, note) = (rw_got(t.rect_of("Calendar"), tag + ", its label"), rw_got(t.rect_of("Running"), tag + ", its note"))
+      let (x, y, w, h) = rw_got(t.rect_of(which), tag + ", under it")
+      if (x - label.0).abs() > 0.5 || y < label.1 + label.3 - 0.5 || x + w > note.0 || y + h > at.1 + at.3 { panic("\{tag}: \{bw_at((x, y, w, h))}, its label \{bw_at(label)}, its note \{bw_at(note)}, the row \{bw_at(at)}") }
+      // (every letter of it, in the ink of what is said quietly)
+      let its = collections::arr_filter(t.glyphs_seen(), fn(g) { let (cx, cy) = ((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0); cx > x && cx < x + w && cy > y && cy < y + h })
+      if its.length() != which.length() { panic("\{tag}: \{its.length()} of its letters seen") }
+      let ink = fn(r : (Double, Double, Double, Double)) { collections::arr_filter(t.drawn_glyphs(), fn(g) { g.0 >= r.0 - 1.0 && g.0 <= r.0 + r.2 && g.1 >= r.1 - 1.0 && g.1 <= r.1 + r.3 })[0].2 }
+      if ink((x, y, w, h)) == ink(label) { panic("\{tag}: as strong as its label") }
+      if at.3 < tall { panic("\{tag}: its row \{at.3} tall, \{tall} without") }
+    }
+  }
+  bw_over()
+}
+
+///|
+test "a panel's row, what it set going on its way: a ring in its icon's place, else in that of its end's icon, of what it is at now or in room kept for it at its end; nothing else in it moves on any frame, pressed by nothing meanwhile, but where that was asked in what it opens" {
   let faults : Array[String] = []
-  let kinds = [("icon", "icon"), ("icon, noted", "icon"), ("icon, filled", "icon"), ("a menu's", "icon"), ("noted", "said"), ("noted, cut", "said"), ("noted, end", "end"), ("bare", "bare")]
+  let kinds = [("icon", "icon"), ("icon, noted", "icon"), ("icon, filled", "icon"), ("a menu's", "icon"), ("noted", "said"), ("noted, cut", "said"), ("noted, end", "end"), ("opens, noted, cut", "end"), ("opens still", "end"), ("opens still, icon", "icon"), ("bare", "bare")]
   for c in [(false, 0, 1.0), (true, 0, 1.0), (true, 2, 1.3)] {
     let (comma, platform, fs) = c
     for k in kinds {
@@ -409,6 +447,9 @@ test "a panel's row, what it set going on its way: a ring in its icon's place, e
               "noted" => panel_row_node(panel, title, press, note=fn() { "Fast" }, busy?=works, disabled?=refuses, loc="src/controls/row_work_wbtest_test.pion@ui")
               "noted, cut" => panel_row_node(panel, title, press, note=fn() { rw_long }, note_cut=true, busy?=works, disabled?=refuses, loc="src/controls/row_work_wbtest_test.pion@ui")
               "noted, end" => panel_row_node(panel, title, press, note=fn() { "Fast" }, end="chevron-right", busy?=works, disabled?=refuses, loc="src/controls/row_work_wbtest_test.pion@ui")
+              "opens, noted, cut" => panel_row_opens_node(panel, title, fn(_) { press() }, note=fn() { rw_long }, note_cut=true, busy?=works, loc="src/controls/row_work_wbtest_test.pion@ui")
+              "opens still" => panel_row_opens_node(panel, title, fn(_) { press() }, going?=works, loc="src/controls/row_work_wbtest_test.pion@ui")
+              "opens still, icon" => panel_row_opens_node(panel, title, fn(_) { press() }, icon=fn() { "plus" }, going?=works, loc="src/controls/row_work_wbtest_test.pion@ui")
               _ => panel_row_node(panel, title, press, busy?=works, disabled?=refuses, loc="src/controls/row_work_wbtest_test.pion@ui")
             }
             panel_row_node(panel, fn() { "Below" }, fn() { }, note=fn() { "End" }, loc="src/controls/row_work_wbtest_test.pion@ui")
@@ -428,7 +469,7 @@ test "a panel's row, what it set going on its way: a ring in its icon's place, e
       let words = rw_got(t.rect_of(name), "\{tag}, its label")
       let end = rw_got(t.rect_of("End"), "\{tag}, the row under it")
       let right = end.0 + end.2
-      let label = match kind { "icon, noted" | "noted" | "noted, end" => "Model Fast", "noted, cut" => "Model " + rw_long, _ => name }
+      let label = match kind { "icon, noted" | "noted" | "noted, end" => "Model Fast", "noted, cut" | "opens, noted, cut" => "Model " + rw_long, _ => name }
       let row = t.get(.Button, label=label).rect
       match place {
         "icon" | "end" => {
@@ -453,9 +494,11 @@ test "a panel's row, what it set going on its way: a ring in its icon's place, e
           rw_works(t, busy, None, (x - 7.0, y - 7.0, 14.0, 14.0), (x, y), None, tag, faults)
         }
       }
+      // (what was asked in what it opens on its way, no work of its own: opened meanwhile too)
+      let opens = if kind.starts_with("opens still") { 1 } else { 0 }
       busy.set(true)
       t.click(.Button, label=label)
-      if pressed.v != 0 { faults.push("\{tag}: at work, pressed") }
+      if pressed.v != opens { faults.push("\{tag}: at work, pressed \{pressed.v} times, not \{opens}") }
       busy.set(false)
       t.run_for(300.0)
       pressed.v = 0

@@ -825,7 +825,10 @@ const case3 = lane(async () => {
     hold = gate();
     const device = owner("POST", "/profiles/ak/check");
     await given("the device's probe started", () => listed() - after === 2, s.run().err);
+    // Pure name-only edits skip rechecks; an operational edit (`env`) starts the station's own probe apart.
     assert.equal((await owner("PUT", "/profiles/ak", { name: "Key" }))[0], 200);
+    assert.equal(listed() - after, 2, "pure name rename skips external provider check");
+    assert.equal((await owner("PUT", "/profiles/ak", { env: { EXTRA: "1" } }))[0], 200);
     await given("the station's own probe started apart", () => listed() - after === 3, s.run().err);
     const own = hold;
     hold = null;
@@ -1340,11 +1343,14 @@ const case6 = lane(async () => {
     assert.equal(profile("machine-claude").name, "b@x.com");
     assert.equal(profile("machine-claude").access.kind, "subscription");
     assert.equal((await owner("POST", "/profiles/machine", { runtime: "claude" }))[0], 409);
-    // Only its models are chosen here.
+    // Only its display name, models, and switches are chosen here (sensitive fields like access are ignored).
     assert.equal((await owner("PUT", "/profiles/machine-claude", { name: "renamed", models: ["claude-x"], access: { kind: "opencode-go", key: "k" } }))[0], 200);
     const mine = profile("machine-claude");
-    assert.deepEqual([mine.name, mine.models, mine.access.kind, mine.machine], ["b@x.com", ["claude-x"], "subscription", true]);
+    assert.deepEqual([mine.name, mine.models, mine.access.kind, mine.machine], ["renamed", ["claude-x"], "subscription", true]);
+    assert.equal((await view("machine-claude")).name, "renamed");
     assert.equal((await view("machine-claude")).machine, true);
+    assert.equal((await owner("PUT", "/profiles/machine-claude", { name: "   " }))[0], 400);
+    assert.equal(profile("machine-claude").name, "renamed");
     await owner("POST", "/profiles/machine-claude/check");
     assert.equal((await view("machine-claude")).check.plan, "pro", "the machine's login supplies a tier missing from the check");
     assert.equal((await view("machine-claude")).email, "b@x.com");
@@ -1395,7 +1401,7 @@ const case6 = lane(async () => {
     await anthropic.close();
   }
 });
-test("blackbox HTTP: a profile on the machine's own login: made from a login kept in a file, its models chosen, never renamed or signed in, its switches, stopped and made again", { skip, timeout: 120000 }, async () => { await case6; });
+test("blackbox HTTP: a profile on the machine's own login: made from a login kept in a file, its models chosen, renamed but never signed in, its switches, stopped and made again", { skip, timeout: 120000 }, async () => { await case6; });
 
 const case7 = lane(async () => {
   const anthropic = await upstream((req) => (req.url.startsWith("/v1/models") ? [200, { data: [{ id: "claude-opus-5-5" }] }] : [404, {}]));

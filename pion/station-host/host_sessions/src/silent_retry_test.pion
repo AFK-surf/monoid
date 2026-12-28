@@ -96,7 +96,7 @@ test "silent retry: retries 2 times (30 s, 60 s) waiting on no model, leaves on 
   debug_assert(sr_notices(db, "s1", "station.notice.silentRetrying") == 1, "retrying notice posted once")
 
   // Taken up again it waits on no model either.
-  net_waits_taken(db, owner)
+  net_waits_taken(db, owner, ["s1"])
   debug_assert(!net_model_waited_on(owner, "agy") && net_failures_of(owner, "s1") == 0, "net_waits_taken keeps a silent wait one")
 
   // Another session on the same runtime reaching its model does NOT wake s1's pure silent wait.
@@ -275,6 +275,37 @@ test "silent retry handover: preserves silentRetries and netWaiting=false across
   engine.close()
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "silent retry: a station that was handed no count goes by what its chat was told, how often it was silent too" (w : World) {
+  station_sys::set_world(w)
+  // (how its turns ended, one after the other, and how many of them were silent since its model was last reached)
+  for told in [(["silent"], 1), (["silent", "silent"], 2), (["silent", "not reached", "silent"], 2), (["silent", "silent", "not reached"], 2), (["not reached", "silent"], 1), (["silent", "well", "silent"], 1), (["silent", "well", "not reached"], 0)] {
+    let (ends, silent) = told
+    let of = ends.join(", ") + ": "
+    let (dir, db, owner, engine) = nr_setup("silent-told")
+    let now : Int64 = 1_800_000_000_000L
+    let ended = fn(o : TurnOwner, key : String, turn : String, how : String, at : Int64) -> Bool {
+      r2_seed_turn(db, key, turn, "cc1", "message", now + at)
+      o.active.set(key, r2_make_run("cc1", turn, ["cc1"]))
+      let (error, kind) = if how == "silent" { (Some("silent"), TurnFailKind::Silent) } else if how == "well" { (None, TurnFailKind::Other) } else { (Some("API Error: Can't reach the API server (EAI_AGAIN)"), TurnFailKind::Network) }
+      actor_handle_ended_with(None, None, engine, db, o, key, turn, error, dir, now + at, at, fail_kind=kind)
+    }
+    for k in ["s1", "s2"] { fo_seed_session(db, k, "agy", "cc1", 0, "NULL", "gemini-4-neon") }
+    for i in 0..<ends.length() { debug_assert(ended(owner, "s1", "t" + i.to_string(), ends[i], 100_000L * i.to_int64()) == (ends[i] != "well"), of + "tried again") }
+    let next = wt_test_owner(dir)
+    let at = 100_000L * ends.length().to_int64() - 60_000L
+    restore_waiting_timers(db, next, Map::new(), now + at, at)
+    let last = ends[ends.length() - 1] == "silent"
+    debug_assert(silent_retries_of(next, "s1") == silent && is_silent_wait(next, "s1") == last && net_failures_of(next, "s1") == (if last { 0 } else { 1 }), of + "silent " + silent_retries_of(next, "s1").to_string() + " times, not " + silent.to_string())
+    let due = next.waiting["s1"].due_mono_ms
+    let _ = ended(next, "s2", "u", "well", at)
+    debug_assert(!last || next.waiting["s1"].due_mono_ms == due, of + "by no other turn's word sooner")
+    debug_assert(ended(next, "s1", "next", "silent", at + 60_000L) == (silent < 2), of + "left for a person after two")
+    engine.close()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
 }
 
 test "silent retry: a silent chat is tried at the time it was told, 2 s from the others, by no other turn's word sooner" (w : World) {

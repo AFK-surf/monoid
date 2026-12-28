@@ -1,0 +1,666 @@
+// End-to-end `sync` tests for cooperative chunked `transcript_anew` draining (`cc_transcript_anew.pion`):
+// multi-turn yield with bounded per-turn SQL steps, `slack_said` / `grown` / `evicted` / `anew_held` parity,
+// disconnect / station drop abort, higher `anew' > at` preemption with `anew_waiters` convergence,
+// SQL error abort + retry, `transcript_session_removed` guard, and read-only DB guards.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_ffi"
+import "sqlite_shell"
+import "store"
+
+fn tads_seed_old(r : TanRig, count : Int) -> Unit {
+  let db = r.core.db
+  let _ = db.exec("BEGIN IMMEDIATE")
+  let _ = db.run(
+    "INSERT OR REPLACE INTO transcript (station, session, i, json) " +
+    "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ? - 1) " +
+    "SELECT ?, 'k1', i, json_object('kind','assistant','text','alder ' || i,'at','2026-11-30T23:50:00.000Z') FROM seq",
+    params=[base_codec::json_int(count), base_codec::json_str(tr_st())],
+  )
+  let _ = db.exec("COMMIT")
+  r.n = count
+  r.said = count
+}
+
+fn tads_count(db : sql::Sql) -> Int64 {
+  prb_count(db, "SELECT count(*) FROM transcript WHERE station = '" + tr_st() + "' AND session = 'k1'").to_int64()
+}
+
+fn tads_tick_one(r : TanRig) -> (Bool, Int64) {
+  let before = r.sh.ran_steps.length()
+  let drained = r.rt.tick_while(fn() -> Bool { false })
+  let mut steps = 0L
+  for i in before..<r.sh.ran_steps.length() {
+    steps += r.sh.ran_steps[i]
+  }
+  (drained, steps)
+}
+
+fn tads_drain_turns(r : TanRig) -> (Int, Int64) {
+  let mut turns = 0
+  let mut max_steps = 0L
+  while true {
+    tr_must(turns < 64, "drain ready queue must terminate")
+    let (drained, steps) = tads_tick_one(r)
+    if steps > max_steps { max_steps = steps }
+    turns += 1
+    if drained { break }
+  }
+  vs_tally(r.core)
+  (turns, max_steps)
+}
+
+test "transcript anew drain sync: 1,200 rows yields across turns, bounds per-turn steps, preserves slack/grown/anew_held parity" {
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  let db = r.core.db
+  prb_exec(db, "INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('transcript', '')")
+  prb_exec(db, "DELETE FROM log_bytes WHERE tbl = 'transcript'")
+  prb_exec(db, "INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', station, session, sum(length(json)) FROM transcript GROUP BY station, session")
+  prb_exec(db, "INSERT INTO slack_said (station,session,i,k,out,user,who,at,dest,text) VALUES ('" + tr_st() + "','k1',5,0,0,'U1','Lin',10,'C1','Hi')")
+  prb_exec(db, "INSERT INTO slack_who (station,user,first,who,at) VALUES ('" + tr_st() + "','U1',10,'Lin',10)")
+  r.says()
+  r.shows(1)
+  tr_must(r.waits().length() == 0, "initial shown 1,200-row session needs no fetch")
+  tr_must(r.core.slack_said_of(tr_st(), "k1").length() == 1, "slack_said seeded")
+
+  let tkey = tk(tr_st(), "k1")
+  let grown0 = r.core.transcript_grown(tr_st(), "k1")
+  r.written("birch", 200)
+  r.says()
+  let at = r.waits_one("anew 1,200 -> 200")
+
+  // Answer Latest without running all follow-up turns so we observe mid-drain state after chunk 1.
+  let old_strict = sqlite_ffi::meter_strict()
+  sqlite_ffi::set_meter_strict(100000000L)
+  r.sh.ran.clear()
+  r.sh.ran_steps.clear()
+  r.makes(at)
+  let body = r.made.get(at).unwrap_or("")
+  r.made.remove(at)
+  r.station.answer_at(at, 200, body)
+  let (drained0, steps0) = tads_tick_one(r)
+  tr_must(!drained0, "1,200-row anew must yield after chunk 1")
+  tr_must(r.core.transcripts.running.contains(tkey), "running stays held mid-drain")
+  tr_must(store::is_transcript_evicted(db, tr_st(), "k1"), "evicted=1 mid-drain")
+  tr_must(r.writing() == 0L, "anew_held stays < target mid-drain")
+  tr_must(tads_count(db) == 1200L - store::TRANSCRIPT_ANEW_CHUNK.to_int64(), "chunk 1 deleted exactly 256 rows")
+
+  // Concurrent transcript_bring does not start a second request while draining.
+  let reads_mid = r.reads()
+  r.core.transcript_bring(tr_st(), "k1", false)
+  tr_must(r.reads() == reads_mid, "no re-entrant bring mid-drain")
+
+  // Concurrent filter=true Range read defers onto anew_waiters and completes after drain.
+  let waiter_res : Array[Result[Int, protocol::CoreError]] = []
+  r.core.transcript_read_k(tr_st(), "k1", TRead::Range(10, 20, true), true, fn(res) {
+    waiter_res.push(res)
+  })
+  let (_, steps_w0) = tads_tick_one(r)
+  let waiter_at = r.waits_one("concurrent filtered range")
+  r.station.answer_at(waiter_at, 200, r.page(r.station.asked[waiter_at].1))
+  let (_, steps_w1) = tads_tick_one(r)
+  tr_must(waiter_res.length() == 0, "concurrent Range read deferred while draining")
+  tr_must(r.core.transcripts.anew_waiters.get(tkey).unwrap_or([]).length() == 1, "waiter queued on anew_waiters")
+
+  let (more_turns, max_more) = tads_drain_turns(r)
+  sqlite_ffi::set_meter_strict(old_strict)
+  let mut max_steps = if steps0 > max_more { steps0 } else { max_more }
+  if steps_w0 > max_steps { max_steps = steps_w0 }
+  if steps_w1 > max_steps { max_steps = steps_w1 }
+  tr_must(more_turns + 3 >= 5, "1,200 rows drains across multiple cooperative turns, got " + (more_turns + 3).to_string())
+  tr_must(max_steps > 0L && max_steps < 120000L, "per-turn SQL steps bounded: " + max_steps.to_string())
+
+  // Waiter re-dispatched after drain finishes.
+  if r.waits().length() > 0 {
+    tr_must(r.answers() == 1, "deferred Range waiter re-fetched once")
+  }
+  r.settles()
+  tr_must(waiter_res.length() == 1, "deferred waiter completed without hang")
+  tr_must(!r.core.transcripts.running.contains(tkey), "running released after drain")
+  tr_must(!store::is_transcript_evicted(db, tr_st(), "k1"), "evicted cleared after drain")
+  tr_must(r.writing() == r.anew, "anew_held updated after drain")
+  tr_must(r.core.slack_said_of(tr_st(), "k1").length() == 0, "old slack_said cleared")
+  tr_must(prb_count(db, "SELECT count(*) FROM slack_who") == 0, "old slack_who cleared")
+  tr_must(r.core.transcript_grown(tr_st(), "k1") == grown0 + (200 - 1200), "grown matches single-tx delta exactly: " + r.core.transcript_grown(tr_st(), "k1").to_string())
+  let expected_bytes = prb_count(db, "SELECT coalesce(sum(length(json)), 0) FROM transcript WHERE station = '" + tr_st() + "' AND session = 'k1'").to_int64()
+  tr_must(store::transcript_bytes(db, tr_st(), "k1") == expected_bytes, "log_bytes matches new 200 rows exactly")
+  r.stands("birch 0-199", "1,200 -> 200 converged")
+  r.over()
+}
+
+test "transcript anew drain sync: disconnect/drop_stations aborts cleanly and releases waiters without stale writes" {
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  r.says()
+  r.shows(1)
+  r.written("birch", 50)
+  r.says()
+  let at = r.waits_one("anew before disconnect")
+  let body = r.page(r.station.asked[at].1)
+  r.station.answer_at(at, 200, body)
+  let _ = tads_tick_one(r)
+  let tkey = tk(tr_st(), "k1")
+  let left_before = tads_count(r.core.db)
+  tr_must(left_before == 1200L - store::TRANSCRIPT_ANEW_CHUNK.to_int64(), "chunk 1 ran before drop_stations")
+
+  let waiter_res : Array[Result[Int, protocol::CoreError]] = []
+  r.core.transcripts.anew_waiters.set(tkey, [AnewWaiter::{ read: TRead::Range(0, 5, true), fence: r.core.tr_fence(tr_st()), k: fn(res) { waiter_res.push(res) } }])
+  r.core.transcripts.drop_stations([tr_st()])
+  let (_, _) = tads_drain_turns(r)
+
+  tr_must(waiter_res.length() == 1 && (match waiter_res[0] { Err(e) => e.code == "auth_stale"; _ => false }), "waiter failed with auth_stale")
+  tr_must(!r.core.transcripts.running.contains(tkey), "running cleared after drop_stations")
+  tr_must(tads_count(r.core.db) == left_before, "no further chunks deleted after drop_stations")
+  tr_must(r.writing() == 0L, "stale anew_held not written after drop_stations")
+  r.over()
+}
+
+test "transcript anew drain sync: higher anew' > at preempts drain and converges waiters to anew'" {
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  r.says()
+  r.shows(1)
+  r.written("birch", 80)
+  let first_anew = r.anew
+  r.says()
+  let at = r.waits_one("first anew 1000")
+  let body1 = r.page(r.station.asked[at].1)
+  r.station.answer_at(at, 200, body1)
+  let _ = tads_tick_one(r)
+  let tkey = tk(tr_st(), "k1")
+  tr_must(r.core.transcripts.running.contains(tkey), "first drain running")
+
+  let waiter_res : Array[Result[Int, protocol::CoreError]] = []
+  r.core.transcripts.anew_waiters.set(tkey, [AnewWaiter::{ read: TRead::Range(0, 5, true), fence: r.core.tr_fence(tr_st()), k: fn(res) { waiter_res.push(res) } }])
+
+  // Higher anew' arrives mid-drain!
+  r.written("cedar", 50)
+  let second_anew = r.anew
+  tr_must(second_anew > first_anew, "second anew > first anew")
+  r.core.note_transcript_anew(tr_st(), "k1", second_anew)
+  // Step drain turn -> must abort with stale, release old token, and immediately ask Latest for anew'.
+  let (_, _) = tads_tick_one(r)
+  let _ = tads_drain_turns(r)
+  let at2 = r.waits_one("second anew 2000 fetched immediately after preemption")
+  tr_must(r.station.asked[at2].1 == TR_LATEST, "re-fetches Latest for anew'")
+  tr_must(r.writing() == 0L, "first anew never committed")
+  tr_must(waiter_res.length() == 0, "waiter kept queued while anew' runs")
+
+  // Answer anew' and finish drain.
+  r.station.answer_at(at2, 200, r.page(r.station.asked[at2].1))
+  let (_, _) = tads_drain_turns(r)
+  if r.waits().length() > 0 {
+    tr_must(r.answers() == 1, "waiter re-fetched against anew'")
+  }
+  r.settles()
+  tr_must(waiter_res.length() == 1, "waiter completed after anew'")
+  tr_must(!r.core.transcripts.running.contains(tkey), "running released")
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted cleared after anew'")
+  tr_must(r.writing() == second_anew, "anew_held equals second anew'")
+  tr_must(r.core.transcript_grown(tr_st(), "k1") == 50 - 1200, "grown exact across preempted drain")
+  r.stands("cedar 0-49", "converged to anew'")
+  r.over()
+}
+
+test "transcript anew drain sync: SQL error mid-drain aborts without spinning and recovers on retry" {
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  r.says()
+  r.shows(1)
+  r.written("birch", 40)
+  r.says()
+  let at = r.waits_one("anew before sql fault")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let _ = tads_tick_one(r)
+  let tkey = tk(tr_st(), "k1")
+  let waiter_res : Array[Result[Int, protocol::CoreError]] = []
+  r.core.transcripts.anew_waiters.set(tkey, [AnewWaiter::{ read: TRead::Range(0, 5, true), fence: r.core.tr_fence(tr_st()), k: fn(res) { waiter_res.push(res) } }])
+
+  r.sh.refuse.set("sql.run", "disk I/O error")
+  let (_, _) = tads_drain_turns(r)
+  tr_must(!r.core.transcripts.running.contains(tkey), "running released on SQL error")
+  tr_must(r.core.transcripts.waiting_again.get(tkey) == Some(true), "transcript_failed scheduled retry backoff")
+  tr_must(waiter_res.length() == 1 && (match waiter_res[0] { Err(e) => e.code == "storage"; _ => false }), "waiter drained with storage error")
+  tr_must(store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted=1 remains after partial drain failure")
+  tr_must(r.writing() == 0L, "anew_held remains 0 after failure")
+
+  r.sh.refuse.remove("sql.run")
+  r.rt.advance(TRANSCRIPT_RETRY_MS + 1)
+  let (_, _) = tads_drain_turns(r)
+  tr_must(r.answers() >= 1, "retry requested after backoff")
+  let (_, _) = tads_drain_turns(r)
+  r.settles()
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted cleared after retry")
+  tr_must(r.writing() == r.anew, "anew_held updated after retry")
+  r.stands("birch 0-39", "recovered after mid-drain SQL error")
+  r.over()
+}
+
+test "transcript anew drain sync: read-only DB and session removal abort cleanly without deadlock" {
+  // 1) read-only before chunk 1
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  r.says()
+  r.shows(1)
+  r.written("birch", 10)
+  r.says()
+  let at = r.waits_one("anew read-only before")
+  r.core.db.set_read_only(true)
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let (_, _) = tads_drain_turns(r)
+  r.core.db.set_read_only(false)
+  tr_must(tads_count(r.core.db) == 1200L, "read-only DB leaves all 1,200 rows untouched")
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "read-only DB does not set evicted=1")
+  tr_must(r.writing() == 0L, "read-only DB does not advance anew_held")
+  tr_must(!r.core.transcripts.running.contains(tk(tr_st(), "k1")), "running released")
+  r.over()
+
+  // 2) read-only mid-drain + session removal guard
+  let r2 = tan_rig(n=1200)
+  tads_seed_old(r2, 1200)
+  r2.says()
+  r2.shows(1)
+  r2.written("birch", 10)
+  r2.says()
+  let at2 = r2.waits_one("anew read-only mid")
+  r2.station.answer_at(at2, 200, r2.page(r2.station.asked[at2].1))
+  let _ = tads_tick_one(r2)
+  r2.core.db.set_read_only(true)
+  let (_, _) = tads_drain_turns(r2)
+  r2.core.db.set_read_only(false)
+  tr_must(!r2.core.transcripts.running.contains(tk(tr_st(), "k1")), "running released on mid-drain read-only")
+  tr_must(r2.writing() == 0L, "anew_held stays 0 on mid-drain read-only")
+  r2.over()
+
+  // 3) transcript_session_removed mid-drain
+  let r3 = tan_rig(n=1200)
+  tads_seed_old(r3, 1200)
+  r3.says()
+  r3.shows(1)
+  r3.written("birch", 10)
+  r3.says()
+  let at3 = r3.waits_one("anew session removed mid")
+  r3.station.answer_at(at3, 200, r3.page(r3.station.asked[at3].1))
+  let _ = tads_tick_one(r3)
+  let left3 = tads_count(r3.core.db)
+  r3.core.transcript_session_removed(tr_st(), "k1")
+  let (_, _) = tads_drain_turns(r3)
+  tr_must(tads_count(r3.core.db) == left3, "removed session stops draining immediately")
+  tr_must(!r3.core.transcripts.running.contains(tk(tr_st(), "k1")), "running stays absent after removal")
+  r3.over()
+}
+
+fn tads_run_final_write_failure(use_commit_fail : Bool) -> Unit {
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  r.says()
+  r.shows(1)
+  r.written("birch", 40)
+  r.says()
+  let at = r.waits_one("anew before final failure")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let tkey = tk(tr_st(), "k1")
+  let mut steps_used = 0
+  while tads_count(r.core.db) > 0L {
+    tr_must(steps_used < 16, "drain reaches 0 rows before final turn")
+    let (drained, _) = tads_tick_one(r)
+    tr_must(!drained, "final turn still queued after deleting all rows")
+    steps_used += 1
+  }
+  let waiter_res : Array[Result[Int, protocol::CoreError]] = []
+  r.core.transcripts.anew_waiters.set(tkey, [AnewWaiter::{ read: TRead::Range(0, 5, true), fence: r.core.tr_fence(tr_st()), k: fn(res) { waiter_res.push(res) } }])
+  if use_commit_fail {
+    r.sh.fail_commits = 1
+  } else {
+    r.sh.refuse.set("sql.run", "disk I/O error")
+  }
+  let (_, _) = tads_drain_turns(r)
+  tr_must(r.writing() == 0L, "final failure must not advance anew_held")
+  tr_must(r.core.transcripts.misses.get(tkey).unwrap_or(0) > 0, "final failure records misses/failed")
+  tr_must(r.core.transcripts.waiting_again.get(tkey) == Some(true), "final failure schedules retry backoff")
+  tr_must(!r.core.transcripts.running.contains(tkey), "running released after final failure")
+  tr_must(waiter_res.length() == 1 && (match waiter_res[0] { Err(e) => e.code == "storage"; _ => false }), "waiter receives Err(storage), never Ok(0)")
+  tr_must(store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted stays 1 after final failure")
+  let pending = match store::transcript_anew_pending(r.core.db) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => panic("pending err: " + e.message)
+  }
+  tr_must(pending.length() == 1 && pending[0].2 == r.anew, "transcript-anew-drain kept after final failure")
+
+  r.sh.refuse.remove("sql.run")
+  r.sh.fail_commits = 0
+  r.rt.advance(TRANSCRIPT_RETRY_MS + 1)
+  let (_, _) = tads_drain_turns(r)
+  tr_must(r.answers() >= 1, "retry requested after final failure backoff")
+  r.settles()
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted cleared after retry")
+  let pending2 = match store::transcript_anew_pending(r.core.db) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => panic("pending2 err: " + e.message)
+  }
+  tr_must(pending2.length() == 0, "transcript-anew-drain cleared after retry")
+  tr_must(r.writing() == r.anew, "anew_held updated after retry")
+  r.stands("birch 0-39", "recovered after final write/commit failure")
+  r.over()
+}
+
+test "transcript anew drain sync: P1-1 final write and COMMIT failures surface Err(storage), set failed+retry, and keep drain marker" {
+  tads_run_final_write_failure(false)
+  tads_run_final_write_failure(true)
+}
+
+fn tads_run_reopen_before_summary(initial_rows : Int) -> Unit {
+  let r = tan_rig(n=initial_rows)
+  tads_seed_old(r, initial_rows)
+  r.says()
+  r.shows(1)
+  // Realtime timeline_anew arrives before summary (summary stays transcriptAnew=0).
+  r.word = "birch"
+  r.n = 40
+  r.said = 40
+  r.anew = 1000L
+  r.core.note_transcript_anew(tr_st(), "k1", 1000L)
+  r.core.transcript_bring(tr_st(), "k1", false)
+  r.settles()
+  let at = r.waits_one("realtime anew before summary")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let (drained, _) = tads_tick_one(r)
+  tr_must(!drained, "chunk 1 yielded with remaining rows")
+  let left = tads_count(r.core.db)
+  tr_must(left == (initial_rows - store::TRANSCRIPT_ANEW_CHUNK).to_int64(), "chunk 1 dropped 256 rows")
+
+  // Crash + reopen with summary carrying NO transcriptAnew (0), then open session (wipes kind='transcript' evicted).
+  let real_anew = r.anew
+  r.anew = 0L
+  r.starts_again()
+  r.core.transcript_room_opened(tr_st(), "k1", true)
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "transcript_room_opened cleared kind=transcript evicted")
+  let pending = match store::transcript_anew_pending(r.core.db) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => panic("pending err: " + e.message)
+  }
+  tr_must(pending.length() == 1 && pending[0].0 == tr_st() && pending[0].1 == "k1" && pending[0].2 == real_anew, "transcript-anew-drain survived reopen and transcript_room_opened")
+
+  // Reopen never exposes truncated old tail even when summary.transcriptAnew == 0.
+  r.says()
+  let win = r.core.transcript_latest_window(tr_st(), "k1")
+  match win {
+    Some((nums, _)) => tr_must(nums.length() == 0, "truncated old tail must not be shown after reopen, got " + nums.length().to_string())
+    None => ()
+  }
+  r.shows(1)
+  tr_must(r.waits().length() == 1, "reopen immediately requests Latest because transcript-anew-drain is owed")
+  r.anew = real_anew
+  tr_must(r.answers() == 1, "reopen Latest answered")
+  let _ = tads_drain_turns(r)
+  r.settles()
+  let pending2 = match store::transcript_anew_pending(r.core.db) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => panic("pending2 err: " + e.message)
+  }
+  tr_must(pending2.length() == 0, "transcript-anew-drain cleared after convergence")
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted cleared after convergence")
+  tr_must(r.writing() == real_anew, "anew_held updated after reopen convergence")
+  r.stands("birch 0-39", "converged after reopen before summary")
+  r.over()
+}
+
+test "transcript anew drain sync: P1-2 crash reopen before summary survives transcript_room_opened for 257 and 1,200 rows" {
+  tads_run_reopen_before_summary(257)
+  tads_run_reopen_before_summary(1200)
+}
+
+test "transcript anew drain sync: P1-3 stop/start clears running+waiters and db.close dispatches no Range request" {
+  // 1) Same core stop(); start(); bring() must not hang on stale running/anew_waiters.
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  r.says()
+  r.shows(1)
+  r.written("birch", 40)
+  r.says()
+  let at = r.waits_one("anew before stop")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let _ = tads_tick_one(r)
+  let tkey = tk(tr_st(), "k1")
+  let waiter_res : Array[Result[Int, protocol::CoreError]] = []
+  r.core.transcripts.anew_waiters.set(tkey, [AnewWaiter::{ read: TRead::Range(0, 5, true), fence: r.core.tr_fence(tr_st()), k: fn(res) { waiter_res.push(res) } }])
+  r.core.stop()
+  tr_must(!r.core.transcripts.running.contains(tkey), "stop clears running")
+  tr_must(r.core.transcripts.anew_waiters.get(tkey).unwrap_or([]).length() == 0, "stop clears anew_waiters")
+  tr_must(waiter_res.length() == 1 && (match waiter_res[0] { Err(e) => e.code == "auth_stale"; _ => false }), "stop fails waiters with auth_stale")
+  r.core.start()
+  let reads_before = r.reads()
+  r.core.transcript_bring(tr_st(), "k1", false)
+  let (_, _) = tads_drain_turns(r)
+  tr_must(r.reads() > reads_before, "bring after stop+start issues a fresh request")
+  tr_must(r.answers() == 1, "bring after stop+start answered")
+  let _ = tads_drain_turns(r)
+  r.settles()
+  r.stands("birch 0-39", "converged after stop+start")
+  r.over()
+
+  // 2) db.close() during drain must fail waiters without dispatching Range.
+  let r2 = tan_rig(n=1200)
+  tads_seed_old(r2, 1200)
+  r2.says()
+  r2.shows(1)
+  r2.written("birch", 40)
+  r2.says()
+  let at2 = r2.waits_one("anew before db.close")
+  r2.station.answer_at(at2, 200, r2.page(r2.station.asked[at2].1))
+  let _ = tads_tick_one(r2)
+  let waiter2 : Array[Result[Int, protocol::CoreError]] = []
+  r2.core.transcripts.anew_waiters.set(tkey, [AnewWaiter::{ read: TRead::Range(0, 5, true), fence: r2.core.tr_fence(tr_st()), k: fn(res) { waiter2.push(res) } }])
+  let reads_closed = r2.reads()
+  r2.core.db.close()
+  let (_, _) = tads_drain_turns(r2)
+  tr_must(r2.reads() == reads_closed, "db.close dispatches zero Range requests")
+  tr_must(waiter2.length() == 1 && (match waiter2[0] { Err(e) => e.code == "auth_stale"; _ => false }), "db.close fails waiter with auth_stale")
+  r2.core.stop()
+  r2.sh.dispose()
+}
+
+test "transcript anew drain sync: P1-5 session_removed+read_only skips transcript_failed, and short-path takeover clears RAM evicted" {
+  // 1) session_removed + read_only simultaneously mid-drain
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  r.says()
+  r.shows(1)
+  r.written("birch", 20)
+  r.says()
+  let at = r.waits_one("anew before remove+ro")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let _ = tads_tick_one(r)
+  let tkey = tk(tr_st(), "k1")
+  r.core.transcript_session_removed(tr_st(), "k1")
+  r.core.db.set_read_only(true)
+  let (_, _) = tads_drain_turns(r)
+  r.core.db.set_read_only(false)
+  tr_must(r.core.transcripts.misses.get(tkey).unwrap_or(0) == 0, "no transcript_failed misses after session_removed+read_only")
+  tr_must(r.core.transcripts.waiting_again.get(tkey) != Some(true), "no retry scheduled after session_removed+read_only")
+  tr_must(!r.core.transcripts.running.contains(tkey), "running stays cleared")
+  r.over()
+
+  // 2) First gen drains 1 chunk of 257 rows (leaving 1 row); newer anew' takes short path and clears RAM evicted.
+  let r2 = tan_rig(n=257)
+  tads_seed_old(r2, 257)
+  r2.says()
+  r2.shows(1)
+  r2.written("birch", 20)
+  r2.says()
+  let at2 = r2.waits_one("first anew 257")
+  r2.station.answer_at(at2, 200, r2.page(r2.station.asked[at2].1))
+  let _ = tads_tick_one(r2)
+  tr_must(tads_count(r2.core.db) == 1L, "chunk 1 left 1 row")
+  tr_must(r2.core.transcripts.room.evicted.get(tkey) == Some(true), "RAM evicted=true mid-drain")
+  r2.written("cedar", 15)
+  let anew2 = r2.anew
+  r2.core.note_transcript_anew(tr_st(), "k1", anew2)
+  let (_, _) = tads_drain_turns(r2)
+  let at3 = r2.waits_one("second anew short path")
+  r2.station.answer_at(at3, 200, r2.page(r2.station.asked[at3].1))
+  let (_, _) = tads_drain_turns(r2)
+  r2.settles()
+  tr_must(!store::is_transcript_evicted(r2.core.db, tr_st(), "k1"), "DB evicted cleared by short path")
+  tr_must(!r2.core.transcripts.room.evicted.contains(tkey), "RAM evicted cleared by short path")
+  tr_must(!r2.core.transcripts.room.evicted_checked.contains(tkey), "RAM evicted_checked cleared by short path")
+  tr_must(r2.writing() == anew2, "anew_held updated to second anew'")
+  r2.stands("cedar 0-14", "short-path takeover converged")
+  r2.over()
+}
+
+test "transcript anew drain sync: P1-6 real SSE session-removed mid-drain aborts without resurrecting session or dangling waiter" {
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  r.says()
+  r.shows(1)
+  r.written("birch", 40)
+  r.says()
+  let at = r.waits_one("anew before sse session-removed")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let _ = tads_tick_one(r)
+  let tkey = tk(tr_st(), "k1")
+  tr_must(r.core.transcripts.running.contains(tkey), "drain running after chunk 1")
+
+  let detail_res : Array[Result[Unit, protocol::CoreError]] = []
+  r.core.transcript_detail_k(tr_st(), "k1", 0, 5, fn(res) { detail_res.push(res) })
+  let (_, _) = tads_tick_one(r)
+  let d_at = r.waits_one("detail waiter request")
+  r.station.answer_at(d_at, 200, r.page(r.station.asked[d_at].1))
+  let (_, _) = tads_tick_one(r)
+  tr_must(detail_res.length() == 0 && r.core.transcripts.anew_waiters.get(tkey).unwrap_or([]).length() == 1, "detail waiter queued on anew_waiters")
+
+  let reads_before_rm = r.reads()
+  r.station.push("session-removed", "{\"key\":\"k1\"}")
+  r.settles()
+
+  tr_must(!store::session_known(r.core.db, tr_st(), "k1"), "session row deleted")
+  tr_must(tads_count(r.core.db) == 0L, "no transcript rows resurrected after session-removed")
+  tr_must(r.writing() == 0L, "anew_held not resurrected")
+  tr_must(!r.core.transcripts.running.contains(tkey), "running cleared")
+  tr_must(r.core.transcripts.anew_waiters.get(tkey).unwrap_or([]).length() == 0, "anew_waiters cleared")
+  tr_must(r.reads() == reads_before_rm, "no dangling Range request dispatched")
+  tr_must(detail_res.length() == 1 && (match detail_res[0] { Err(e) => e.code == "http_404"; _ => false }), "detail waiter failed with http_404")
+  let pending = match store::transcript_anew_pending(r.core.db) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => panic("pending err: " + e.message)
+  }
+  tr_must(pending.length() == 0, "no orphaned transcript-anew-drain marker")
+
+  r.rt.advance(TRANSCRIPT_RETRY_MS + 1)
+  r.settles()
+  tr_must(r.reads() == reads_before_rm, "no retry after session-removed")
+  r.over()
+}
+
+test "transcript anew drain sync: P1-6 SSE newer summary (2000) persisted before SessionChanged preempts 1000 without premature detail-ok" {
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  r.says()
+  r.shows(1)
+  r.written("birch", 40)
+  let first_anew = r.anew
+  r.says()
+  let at = r.waits_one("first anew 1000")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let _ = tads_tick_one(r)
+  let tkey = tk(tr_st(), "k1")
+  tr_must(r.core.transcripts.running.contains(tkey), "drain 1000 running after chunk 1")
+
+  let detail_res : Array[Result[Unit, protocol::CoreError]] = []
+  r.core.transcript_detail_k(tr_st(), "k1", 0, 5, fn(res) { detail_res.push(res) })
+  let (_, _) = tads_tick_one(r)
+  let d_at = r.waits_one("detail waiter request")
+  r.station.answer_at(d_at, 200, r.page(r.station.asked[d_at].1))
+  let (_, _) = tads_tick_one(r)
+  tr_must(detail_res.length() == 0 && r.core.transcripts.anew_waiters.get(tkey).unwrap_or([]).length() == 1, "detail waiter queued")
+
+  // Persist newer summary (anew=2000) directly into SQLite before SessionChanged / transcript_session_changed runs.
+  r.written("cedar", 30)
+  let second_anew = r.anew
+  tr_must(second_anew > first_anew, "second anew > first anew")
+  let sse_data = "{\"key\":\"k1\",\"process\":\"running\",\"turns\":2,\"transcriptLength\":30,\"transcriptAnew\":" + second_anew.to_string() + "}"
+  prb_exec(r.core.db, "UPDATE session SET summary = '" + sse_data + "' WHERE station = '" + tr_st() + "' AND key = 'k1'")
+  // Confirm anew_known has NOT yet been bumped by SessionChanged.
+  tr_must(r.core.transcripts.anew_known.get(tkey).unwrap_or(0L) == first_anew, "SessionChanged not yet dispatched")
+
+  // Step drain turn: must see newer summary in DB, abort 1000 as stale, NOT commit 1000, NOT answer detail-ok yet.
+  let (_, _) = tads_tick_one(r)
+  let _ = tads_drain_turns(r)
+  tr_must(r.writing() == 0L, "old gen 1000 must not commit")
+  tr_must(detail_res.length() == 0, "detail waiter must not get premature Ok from 1000")
+  let at2 = r.waits_one("gen 2000 fetched immediately after summary preemption")
+  tr_must(r.station.asked[at2].1 == TR_LATEST, "re-fetches Latest for 2000")
+
+  r.station.answer_at(at2, 200, r.page(r.station.asked[at2].1))
+  let (_, _) = tads_drain_turns(r)
+  if r.waits().length() > 0 {
+    tr_must(r.answers() == 1, "waiter re-fetched against 2000")
+  }
+  r.settles()
+  tr_must(r.writing() == second_anew, "converged to gen 2000")
+  tr_must(detail_res.length() == 1 && (match detail_res[0] { Ok(_) => true; Err(_) => false }), "detail waiter completed cleanly against 2000")
+  tr_must(store::transcript_anew_pending(r.core.db) is sql::SqlResult::Ok(ps) && ps.length() == 0, "drain marker cleared")
+  r.stands("cedar 0-29", "converged to 2000")
+  r.over()
+}
+
+test "transcript anew drain sync: drop_stations resets anew_pending_loaded_db so same-db reconnect reloads marker and converges" {
+  let r = tan_rig(n=1200)
+  tads_seed_old(r, 1200)
+  let db_id0 = r.core.db.id
+  r.says()
+  r.shows(1)
+  tr_must(r.core.transcripts.anew_pending_loaded_db == Some(db_id0), "ensure_anew_pending_loaded cached db.id before drain")
+
+  // Realtime anew (1000) before summary: summary stays at transcriptAnew=0.
+  r.word = "birch"
+  r.n = 40
+  r.said = 40
+  r.anew = 1000L
+  r.core.note_transcript_anew(tr_st(), "k1", 1000L)
+  r.core.transcript_bring(tr_st(), "k1", false)
+  r.settles()
+  let at = r.waits_one("realtime anew before drop_stations")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let (drained, _) = tads_tick_one(r)
+  tr_must(!drained, "chunk 1 yielded with 944 rows remaining")
+  let tkey = tk(tr_st(), "k1")
+
+  // Drop station on the same ClientCore / same db.id (no DB reopen).
+  r.core.transcripts.drop_stations([tr_st()])
+  let (_, _) = tads_drain_turns(r)
+  tr_must(r.core.db.id == db_id0, "same db handle retained")
+  tr_must(!r.core.transcripts.anew_known.contains(tkey), "drop_stations cleared anew_known")
+  tr_must(r.core.transcripts.anew_pending_loaded_db.is_none(), "drop_stations reset anew_pending_loaded_db")
+
+  // Reopen chat room (wipes kind='transcript' evicted=0) while old summary still has transcriptAnew=0.
+  r.core.transcript_room_opened(tr_st(), "k1", true)
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "kind='transcript' evicted cleared by room_opened")
+  r.anew = 0L
+  r.says()
+  let owed = r.core.transcript_anew_owed(tr_st(), "k1", store::session_summary(r.core.db, tr_st(), "k1"))
+  tr_must(owed == Some(1000L), "transcript_anew_owed reloaded persistent marker after drop_stations")
+  tr_must(r.core.transcripts.anew_pending_loaded_db == Some(db_id0), "anew_pending_loaded_db re-cached for same db.id")
+  match r.core.transcript_latest_window(tr_st(), "k1") {
+    Some((nums, _)) => tr_must(nums.length() == 0, "truncated old tail must not be shown after drop_stations reconnect")
+    None => ()
+  }
+  tr_must(r.core.transcript_behind(tr_st(), "k1"), "transcript_behind is true while marker is owed")
+  tr_must(r.waits().length() == 1, "reconnect automatically requested Latest")
+
+  // Answer with actual new writing (1000) and converge to completion.
+  r.anew = 1000L
+  tr_must(r.answers() == 1, "reconnect Latest answered")
+  let (_, _) = tads_drain_turns(r)
+  r.settles()
+  tr_must(store::transcript_anew_pending(r.core.db) is sql::SqlResult::Ok(ps) && ps.length() == 0, "drain marker cleared after convergence")
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted cleared after convergence")
+  tr_must(r.writing() == 1000L, "anew_held updated to 1000")
+  r.stands("birch 0-39", "converged after drop_stations reconnect on same db.id")
+  r.over()
+}

@@ -296,8 +296,7 @@ fn adopt_cut_off_turns_with(
   }
 }
 
-// The words a turn cut off goes on with, and what waits for its chat among them. None: not now, a command of it goes first
-// (`-stop` ends all of this), or what waits there was not read.
+// The words a turn cut off goes on with, and what waits for its chat among them. None: what waits there was not read.
 fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[(String, Option[PendingInput])] {
   let mut words = cut_off_words(db, owner, key)
   // (cut off before the agent said which session it is: it goes on in a new one, which holds nothing of what was asked.
@@ -314,7 +313,6 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> O
   }
   for b in batches {
     if text_column(b.session, "key") != key { continue }
-    if b.commands.length() > 0 { return None }
     if apart.contains(key) {
       // (what was left there before is not given back yet: neither goes now, but with the next look)
       look_failed(owner)

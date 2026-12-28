@@ -36,8 +36,7 @@ import "station_store"
 // What the next look at the inbox would find there for `key`, one made once the edits of an older store are indexed.
 fn waiting_batch(db : sql_db::Db, owner : TurnOwner, key : String, walked~ : Map[Int64, Map[Int64, String]] = Map::new()) -> Result[Option[InputBatch], sql_db::SqlError] {
   let (batches, _) = inbox_batches(db, owner.notices, None, Map::new(), Map::new(), "", None, owner.failover.held_runners, asked=key, walked~, given=owner.failover.owed.given_refs())?
-  for b in batches { if text_column(b.session, "key") == key { return Ok(Some(b)) } }
-  Ok(None)
+  Ok(if batches.length() > 0 { Some(batches[0]) } else { None })
 }
 
 // What waits for `key` held now, its last turn waiting for the station's own try: what was said before that turn ended, what
@@ -280,6 +279,8 @@ fn left_asked(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[Strin
 // due again.
 fn give_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, keys : Array[String], pressed~ : String = "", drain_queue~ : Bool = true) -> Unit {
   match deliver_pending(w, s, e, db, owner, only_keys=Some(keys), pressed~, drain_queue~) { Err(err) => io_eprintln(w, err); Ok(_) => () }
+  // (no account's limit holds what a press brings, though a round since that press held it anew)
+  owner.retries.set_team_hold(pressed, None)
   for key in keys { keep_own_try(db, owner, key) }
   if owner.waiting.contains(pressed) { owner.retries.entry_or_new(pressed).asked_now = true }
 }
@@ -304,7 +305,7 @@ fn restore_wait_of(db : sql_db::Db, owner : TurnOwner, key : String, now_wall_ms
     // (for room on its account, maybe: there already, nobody would tell of it. Or cut off, and not gone on with yet)
     _ => if !cap_place_back(db, owner, key, now_wall_ms, now_mono_ms) { goes_on_later(db, owner, key) }
   }
-  net_waits_taken(db, owner, only=Some(key))
+  net_waits_taken(db, owner, [key])
 }
 
 // The station's own try of a turn that waits, armed again where nothing will make it: it was let go of and no turn began,

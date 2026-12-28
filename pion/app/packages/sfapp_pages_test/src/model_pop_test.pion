@@ -866,7 +866,7 @@ test "wide, all models: the open panel makes room for a model and how it runs on
   let model = t.get(.Button, label="GPT-6 Astra").rect
   let name = sfapptest::words_whole(t, "GPT-6 Astra", model)
   let runtime = sfapptest::words_whole(t, "Codex · Medium · Ultrafast · 1.1M", model)
-  if !(name is Some(n) && runtime is Some(r) && (n.1 - r.1).abs() < 4.0) { panic("assertion failed at model_pop_test.mbt:573: \{{ let tup = (model, name, runtime); repr_tuple([{ let pair = tup.0; repr_tuple([dmath::format_double_shortest(pair.0), dmath::format_double_shortest(pair.1), dmath::format_double_shortest(pair.2), dmath::format_double_shortest(pair.3)]) }, match (tup.1) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }, match (tup.2) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }]) }}") }
+  if !(name is Some(n) && runtime is Some(r) && (n.1 + n.3 / 2.0 - r.1 - r.3 / 2.0).abs() < 4.0) { panic("assertion failed at model_pop_test.mbt:573: \{{ let tup = (model, name, runtime); repr_tuple([{ let pair = tup.0; repr_tuple([dmath::format_double_shortest(pair.0), dmath::format_double_shortest(pair.1), dmath::format_double_shortest(pair.2), dmath::format_double_shortest(pair.3)]) }, match (tup.1) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }, match (tup.2) { Some(v) => repr_some(repr_tuple([dmath::format_double_shortest(v.0), dmath::format_double_shortest(v.1), dmath::format_double_shortest(v.2), dmath::format_double_shortest(v.3)])), None => "None" }]) }}") }
   // (in the window, and no wider than the makers, a model's row and the column of how it runs need, its lines' longest
   // runtime at 1.5 times the words)
   if !(panel.0 >= 0.0 && panel.0 + panel.2 <= 1280.0 && panel.2 < 1000.0) { panic("assertion failed at model_pop_test.mbt:574: \{repr_tuple([dmath::format_double_shortest(panel.0), dmath::format_double_shortest(panel.1), dmath::format_double_shortest(panel.2), dmath::format_double_shortest(panel.3)])}") }
@@ -3148,10 +3148,22 @@ test "another station's ACP agent is picked as an agent's, its default by its ac
   sffixture::new_fix.agents_there = true
   t.click(.Radio, label=sf::t("web-main.model.everywhere"))
   t.run_for(ui::move_most_ms)
-  match (t.find("Maple"), t.find_last("Maple")) {
-    (Some(model), Some(agent)) => cl_must(agent.1 > model.1 && (agent.0 - model.0).abs() < 0.5, "the stations named at the rows' ends in one column, a row with no star too: \{model.0}, \{agent.0}")
-    _ => cl_must(false, "their station named")
+  // On the phone the station follows the configuration at the same distance, with or without a star.
+  let station_gap = fn(name : String, note : String) {
+    let row = t.get(.Button, has=name).rect
+    let words = fn(word : String) {
+      collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) {
+        r.text == word && r.top >= row.1 && r.bottom <= row.1 + row.3 + 0.5 && r.x0 >= row.0 && r.x1 <= row.0 + row.2 + 0.5
+      }))
+    }
+    let how = words(note)
+    let station = words("Maple")
+    cl_must((how.top - station.top).abs() < 0.5 && station.x0 > how.x1, "Maple follows \{note} in \{name}")
+    station.x0 - how.x1
   }
+  let model = station_gap("GPT-6", "Medium")
+  let agent = station_gap("Internal ACP", sf::t("core-views.choose.acp_default"))
+  cl_must((agent - model).abs() < 0.5, "the station follows each configuration by the same gap: \{model}, \{agent}")
   let last = fn() -> Option[codec::Json] {
     let cs = model_calls(calls, "pick.set")
     Some(cs[cs.length() - 1])

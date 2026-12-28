@@ -137,7 +137,7 @@ test "narrow: the configurations used most under their title nearest how hard it
     }
     // (seven models: all of them in the one list, no way to all of them a step further)
     if !(t.query(.Button, label="全部模型") is Option::None) { panic("assertion failed at newchat_crowded_wbtest.mbt:130: expected true") }
-    // how each last ran right after its name, on its line: SWE-2's 高, GPT-6 Astra's 中 (the models' words where they
+    // How each last ran under its name: SWE-2's 高, GPT-6 Astra's 中 (the models' words where they
     // are laid out, scrolled out of sight or not); the one picked as it runs now
     let words_of = fn(label : String) -> Array[String] {
       let (x, y, w, h) = t.get(.Button, label=label).rect
@@ -161,10 +161,10 @@ test "narrow: the configurations used most under their title nearest how hard it
     let deep = words_of("DeepSeek V4.1 Flash")
     if !(deep.contains("DeepSeek V4.1 Flash")) { panic("assertion failed at newchat_crowded_wbtest.mbt:154: \{repr_array(collections::arr_map(deep, fn(e) { utf16::debug_quote(e) }))}") }
     if !(collections::arr_iter(deep).all(fn(w) { w == "DeepSeek V4.1 Flash" || w == "DSH  High" })) { panic("assertion failed at newchat_crowded_wbtest.mbt:155: \{repr_array(collections::arr_map(deep, fn(e) { utf16::debug_quote(e) }))}") }
-    // a configuration: how it runs in its capsule after its name
+    // A configuration says how it runs under its name too.
     let (rx, ry, rw, rh) = rows[4].rect
     if !(collections::arr_iter(t.boxes_held()).any(fn(b) { b.kind == "text" && b.text == "DSH  High" && b.x >= rx && b.x < rx + rw && b.y >= ry && b.y < ry + rh })) { panic("assertion failed at newchat_crowded_wbtest.mbt:158: DeepSeek V4.1 Flash's DSH · High") }
-    if !(collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:162") }
+    if !(collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:162: model sheet audit: \{t.audit().join("\n")}") }
   })
 }
 
@@ -187,7 +187,7 @@ test "narrow, models starred: a starred model's configuration under 常用搭配
     }
     if !(weight("DeepSeek V4.1 Flash · DSH  High", "DeepSeek V4.1 Flash") > weight("GPT-6 Astra · High", "GPT-6 Astra")) { panic("assertion failed at newchat_crowded_wbtest.mbt:188: the picked one not drawn picked") }
     if !(weight("GPT-6 Astra · Medium", "GPT-6 Astra") == weight("GPT-6 Astra · High", "GPT-6 Astra")) { panic("assertion failed at newchat_crowded_wbtest.mbt:192: expected true") }
-    if !(collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:193") }
+    if !(collections::arr_filter(t.audit(), fn(f) { !held.contains(f) }) == []) { panic("assert_eq failed at newchat_crowded_wbtest.mbt:193: model sheet audit: \{t.audit().join("\n")}") }
     t.click(.Button, label="GPT-6 Astra · High")
     t.draw()
     t.click(.Button, label="确认")
@@ -636,7 +636,156 @@ test "narrow: the model's sheet holds how hard it thinks wholly in view under th
 }
 
 ///|
-test "narrow: stepped model sheet with 3-line footer and Android system_bars keeps 全部模型, effort, and bottom combo in view with no outer body scroll" {
+test "narrow: the model sheet gives the first list the room between its controls" {
+  let t = screen_in("newchat-station-models-many", ("phone", 351.0, 805.0, 2, "narrow"), "zh", comma=true)
+  run_to_sheet_rest(t)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":32,\"bottom\":12,\"left\":0,\"right\":0}}")
+  t.run_for(ui::move_most_ms)
+  run_to_sheet_rest(t)
+  let panel = t.get(.Dialog, label="模型").rect
+  if panel.1 < 32.0 + 44.0 { panic("the sheet covers the top bar at \{panel.1}") }
+  let stations = t.get(.Radio, label="所有 station").rect
+  let all = t.get(.Button, label="全部模型").rect
+  if !(all.1 >= panel.1 && all.1 < panel.1 + 40.0 && all.3 >= 44.0) {
+    panic("the first controls should sit just below the grabber with room to tap")
+  }
+  if !(stations.0 + stations.2 <= all.0 && (stations.1 + stations.3 / 2.0 - all.1 - all.3 / 2.0).abs() < 1.0) {
+    panic("the station choice and 全部模型 fit side by side")
+  }
+  // With the status and gesture bars in place the tenth row from the foot still clears the header.
+  let tenth = t.get(.Button, label="Kimi For Coding").rect
+  if !(tenth.1 >= all.1 + all.3 - 0.5 && wholly_in_view(t, tenth)) {
+    panic("the first control ends at \{all.1 + all.3}, cutting the tenth row at \{tenth.1}")
+  }
+  let sixth = t.get(.Button, label="GLM-5.3").rect
+  // A model without a saved configuration says it uses the default. Both lines start at the same inset.
+  let picked = t.get(.Button, label="Opus 5.5").rect
+  for entry in [(sixth, "GLM-5.3", "默认"), (picked, "Opus 5.5", "High")] {
+    let (r, model, note) = entry
+    let name = collections::opt_unwrap(words_whole(t, model, r))
+    let how = collections::opt_unwrap(words_whole(t, note, r))
+    if !(how.1 > name.1 && (how.0 - name.0).abs() < 1.0 && (r.3 - picked.3).abs() < 1.0) {
+      panic("\{model} and its configuration should line up with the selected model")
+    }
+  }
+  let star = t.get(.Button, label=sf::t("web-main.model.unstarModel", args=[("model", "GLM-5.3")])).rect
+  if !(star.2 >= 44.0 && star.3 >= 44.0 && star.1 >= sixth.1 - 0.5 && star.1 + star.3 <= sixth.1 + sixth.3 + 0.5) {
+    panic("the star needs a full tap target inside its model row")
+  }
+  if (star.0 + star.2 - sixth.0 - sixth.2).abs() > 0.5 {
+    panic("an unselected row should not reserve an empty check after the star")
+  }
+  let foot = t.get(.Button, label=sf::t("web-main.model.runSettings")).rect
+  let account = collections::opt_unwrap(words_whole(t, "账号", foot))
+  let context = collections::opt_unwrap(words_whole(t, "上下文", foot))
+  let speed = collections::opt_unwrap(words_whole(t, "速度", foot))
+  if !((account.1 - context.1).abs() < 1.0 && (speed.0 - context.0).abs() < 1.0) {
+    panic("account and context fit on the same line, context underneath speed")
+  }
+  for pair in [("Claude Code", "全部 2 个"), ("标准", "完整  1M")] {
+    let top = collections::opt_unwrap(words_whole(t, pair.0, foot))
+    let bottom = collections::opt_unwrap(words_whole(t, pair.1, foot))
+    if (top.0 - bottom.0).abs() > 1.0 { panic("values in the same column need a common left edge") }
+  }
+  t.click(.Button, label="全部模型")
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Dialog, label="全部模型") is Some(_)) { panic("the next step must keep its title") }
+  t.click(.Button, label="Anthropic")
+  t.run_for(ui::move_most_ms)
+  run_to_sheet_rest(t)
+  let opus = t.get(.Button, label="Opus 5.5").rect
+  let sonnet = t.get(.Button, label="Sonnet 5").rect
+  if (opus.3 - picked.3).abs() > 0.5 || ((sonnet.1 - opus.1).abs() - picked.3 - sf::lit_apart).abs() > 0.5 {
+    panic("a maker's rows should be as close as on the first page, got \{opus.3}, \{sonnet.1 - opus.1} for \{picked.3}")
+  }
+  t.click(.Button, label="返回")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="返回")
+  t.run_for(ui::move_most_ms)
+  let restored = t.get(.Button, label="全部模型").rect
+  if (restored.1 - all.1).abs() > 0.5 || (restored.0 - all.0).abs() > 0.5 {
+    panic("the first row moved on return from (\{all.0}, \{all.1}) to (\{restored.0}, \{restored.1})")
+  }
+}
+
+///|
+test "narrow: the model sheet gives long labels only the space their own column needs" {
+  let t = screen_in("newchat-station-models-many", ("phone", 351.0, 805.0, 2, "narrow"), "ja", comma=true)
+  run_to_sheet_rest(t)
+  let check_columns = fn() {
+    let foot = t.get(.Button, label="実行設定").rect
+    let label = fn(s : String) { collections::opt_unwrap(words_whole(t, s, foot)) }
+    for pair in [("ランタイム", "速度"), ("アカウント", "コンテキスト")] {
+      let left = label(pair.0)
+      let right = label(pair.1)
+      if (left.1 - right.1).abs() > 1.0 || right.0 <= left.0 + left.2 {
+        panic("the two fields should fit side by side: \{pair.0} and \{pair.1}")
+      }
+    }
+    if (label("速度").0 - label("コンテキスト").0).abs() > 1.0 { panic("the second column moved") }
+  }
+  check_columns()
+  // The account can be shortened. It should not push the other values onto separate rows.
+  sffixture::new_fix.d_profile = "lin@example.com"
+  t.click(.Radio, label="全 station")
+  t.run_for(ui::move_most_ms)
+  run_to_sheet_rest(t)
+  if !(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text.starts_with("lin") }) is Some(_)) {
+    panic("the name of the account should still be recognisable")
+  }
+  check_columns()
+}
+
+///|
+test "narrow: the model sheet gives a station name and a star separate targets" {
+  let t = screen_in("newchat-station-models-many", ("phone", 351.0, 805.0, 2, "narrow"), "zh", comma=true)
+  run_to_sheet_rest(t)
+  sffixture::new_fix.liked.push("gpt-6")
+  t.click(.Radio, label="所有 station")
+  t.run_for(ui::move_most_ms)
+  run_to_sheet_rest(t)
+  let station_edge = fn() {
+    for name in ["全部模型", "OpenAI"] {
+      t.click(.Button, label=name)
+      t.run_for(ui::move_most_ms)
+    }
+    run_to_sheet_rest(t)
+    let model = t.get(.Button, label="GPT-6").rect
+    let star = t.get(.Button, label=sf::t("web-main.model.unstarModel", args=[("model", "GPT-6")])).rect
+    if (star.1 - model.1).abs() > 0.5 || star.0 + star.2 > model.0 + model.2 + 0.5 {
+      panic("the star should sit inside its model row from the same top, not at \{star.1} beside \{model.1}")
+    }
+    let station = collections::opt_unwrap(words_whole(t, "Maple", model))
+    station.0 + station.2
+  }
+  let before = station_edge()
+  for _ in 0..<2 {
+    t.click(.Button, label="返回")
+    t.run_for(ui::move_most_ms)
+  }
+  run_to_sheet_rest(t)
+  let remote = t.get(.Button, label="GPT-6").rect
+  let source = collections::opt_unwrap(words_whole(t, "Maple", remote))
+  let note = collections::opt_unwrap(words_whole(t, "默认", remote))
+  let apart = source.0 - note.0 - note.2
+  if (source.1 - note.1).abs() > 0.5 || apart < 20.0 || apart > 32.0 {
+    panic("the station should follow the configuration on its line, gap \{apart}")
+  }
+  let unstar = t.get(.Button, label=sf::t("web-main.model.unstarModel", args=[("model", "GPT-6")])).rect
+  if source.0 + source.2 > unstar.0 {
+    panic("the star covers the station name at \{source.0 + source.2}, starting at \{unstar.0}")
+  }
+  t.tap(source.0 + source.2 - 1.0, source.1 + source.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !sffixture::new_fix.liked.contains("gpt-6") || sffixture::new_fix.d_model != "gpt-6" {
+    panic("pressing the station should pick the model and keep its star")
+  }
+  let after = station_edge()
+  if (before - after).abs() > 0.5 { panic("the station moved when selected, from \{before} to \{after}") }
+}
+
+///|
+test "narrow: stepped model sheet with enlarged text and Android system_bars keeps 全部模型, effort, and bottom combo in view with no outer body scroll" {
   new_run()
   let src = sffixture::fixture("chat-agent-unsaid")
   sffixture::new_fix.crowded = true
@@ -647,7 +796,8 @@ test "narrow: stepped model sheet with 3-line footer and Android system_bars kee
   sffixture::new_fix.d_model = "deepseek-v4-1-flash"
   sffixture::new_fix.d_runtime = "claude"
   sffixture::new_fix.d_effort = "high"
-  for m in ["claude-opus-5-5", "gpt-6-astra", "deepseek-v4-1-flash", "grok-4-7-build-fast", "gpt-6-1-sol", "claude-sonnet-5"] {
+  // Leave more than a row to scroll even with the shorter controls.
+  for m in ["claude-opus-5-5", "gpt-6-astra", "deepseek-v4-1-flash", "grok-4-7-build-fast", "gemini-3-pro", "swe-2", "claude-sonnet-5"] {
     sffixture::new_fix.liked.push(m)
   }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=360.0, h=826.0, platform=2, loc="src/sfapp/newchat_crowded_wbtest.mbt:640:11-640:90@stillfail")
@@ -667,10 +817,10 @@ test "narrow: stepped model sheet with 3-line footer and Android system_bars kee
     panic("全部模型 must sit under the sheet's title, over the models")
   }
   if !(wholly_in_view(t, effort)) {
-    panic("思考深度 must remain wholly unclipped above the 3-line footer + system bars: effort=\{repr_tuple([dmath::format_double_shortest(effort.0), dmath::format_double_shortest(effort.1), dmath::format_double_shortest(effort.2), dmath::format_double_shortest(effort.3)])}")
+    panic("思考深度 must remain wholly unclipped above the footer and system bars: effort=\{repr_tuple([dmath::format_double_shortest(effort.0), dmath::format_double_shortest(effort.1), dmath::format_double_shortest(effort.2), dmath::format_double_shortest(effort.3)])}")
   }
   if !(wholly_in_view(t, all_btn) && wholly_in_view(t, bottom_combo)) {
-    panic("全部模型 and bottom combo must remain wholly in view")
+    panic("全部模型 and bottom combo must remain wholly in view at \{all_btn.1} and \{bottom_combo.1} to \{bottom_combo.1 + bottom_combo.3} above effort at \{effort.1}")
   }
   // Dragging UP and DOWN on 全部模型 must NOT scroll an outer sheet body (no nested scroll container).
   t.touch(0, all_btn.0 + 40.0, all_btn.1 + all_btn.3 / 2.0)

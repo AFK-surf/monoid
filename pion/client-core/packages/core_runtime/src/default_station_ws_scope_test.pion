@@ -1,0 +1,172 @@
+// Real-SQLite (4 KiB WAL) regression test for `resolve_default_station_for_ws`:
+// - `""` and `"ws-default"` return `"st-local"`.
+// - Non-empty Cloud roster (`workspace.stations`) takes precedence.
+// - Empty Cloud roster returns the BINARY-order first `ws + "/"` overview station (ignoring
+//   slashless `ws`, `ws-10/a`, and non-`overview` kinds), or `"st-local"` when none matches.
+// - Bystander scale 5 -> 200 (32 KiB `overview` JSON each) keeps VM steps and cold page reads
+//   O(1) bounded vs the previous full-table `store::list_stations(db, kind="overview")` scan.
+
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn dsws_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("default_station_ws_scope_test: " + msg)
+  }
+}
+
+fn dsws_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("default_station_ws_scope_test: sql error: " + e.message)
+  }
+}
+
+fn dsws_pad3(n : Int) -> String {
+  if n < 10 {
+    "00" + n.to_string()
+  } else if n < 100 {
+    "0" + n.to_string()
+  } else {
+    n.to_string()
+  }
+}
+
+fn dsws_pad_kb(kb : Int) -> String {
+  let sb = StringBuilder::new()
+  let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  for _ in 0..<(kb * 16) {
+    sb.write_string(chunk)
+  }
+  sb.to_string()
+}
+
+fn dsws_overview_json(id : String, pad : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"Station " + id + "\",\"online\":true,\"pad\":\"" + pad + "\"}"
+}
+
+fn dsws_open_wal(name : String, bystanders : Int, pad : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
+  let tmp = unsafe { wc_getenv("TMPDIR".as_cstr()) }
+  let root = if ptr_is_null(tmp) || (unsafe { wc_strlen(tmp) }) == 0L { "/tmp" } else { unsafe { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()) }.to_string() }
+  let template = (root + "/core-dsws-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { wc_mkdtemp(bytes_data_ptr(template)) }) {
+    panic("default_station_ws_scope_test: cannot make temp dir")
+  }
+  let dir = unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
+  let path = dir + "/account.db"
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(name, path)
+  let db = dsws_ok(store::open_account_db(sh.sh, name)).db
+  let _ = dsws_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
+  let _ = dsws_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let stmt = "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)"
+    for i in 0..<bystanders {
+      let addr = "ws-" + dsws_pad3(i + 1) + "/st-00"
+      let _ = dsws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text(addr), sql::SqlParam::Text("overview"), sql::SqlParam::Text(dsws_overview_json("by-" + i.to_string(), pad)), sql::SqlParam::Int64(i.to_int64())]))
+    }
+    let _ = dsws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00"), sql::SqlParam::Text("overview"), sql::SqlParam::Text(dsws_overview_json("slashless", pad)), sql::SqlParam::Int64(900L)]))
+    let _ = dsws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-000/st-trap"), sql::SqlParam::Text("overview"), sql::SqlParam::Text(dsws_overview_json("trap", pad)), sql::SqlParam::Int64(901L)]))
+    let _ = dsws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-b"), sql::SqlParam::Text("overview"), sql::SqlParam::Text(dsws_overview_json("b", pad)), sql::SqlParam::Int64(902L)]))
+    let _ = dsws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-a"), sql::SqlParam::Text("overview"), sql::SqlParam::Text(dsws_overview_json("a", pad)), sql::SqlParam::Int64(903L)]))
+    sql::SqlResult::Ok(())
+  }))
+  let _ = dsws_ok(db.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+  (rt, sh, db, dir)
+}
+
+fn dsws_measure_cold(
+  sh : sqlite_shell::SqliteShell,
+  name : String,
+  op : (sql::Sql) -> Unit,
+) -> (Int64, Int64) {
+  let reader = dsws_ok(store::open_account_db(sh.sh, name)).db
+  let file = match sh.db_of(reader.id) {
+    Some(d) => d
+    None => panic("default_station_ws_scope_test: missing db_of")
+  }
+  let from = sh.ran.length()
+  let miss0 = file.cache_misses()
+  op(reader)
+  let misses = file.cache_misses() - miss0
+  let mut steps = 0L
+  for i in from..<sh.ran_steps.length() {
+    steps += sh.ran_steps[i]
+  }
+  reader.close()
+  (steps, misses)
+}
+
+test "resolve_default_station_for_ws: precedence, prefix boundaries, fallback, and 5 -> 200 O(1) scale" (world : World) {
+  let pad = dsws_pad_kb(32)
+  let (_rt5, sh5, db5, dir5) = dsws_open_wal("dsws-5", 5, pad)
+  let (_rt200, sh200, db200, dir200) = dsws_open_wal("dsws-200", 200, pad)
+
+  // Measure identical fixtures (only bystander count differs: 5 vs 200) and identical call boundary
+  // (`sync::list_workspace_stations` followed by station lookup) before mutating `db5` with boundary checks.
+  let (old_s5, old_m5) = dsws_measure_cold(sh5, "dsws-5", fn(d : sql::Sql) -> Unit {
+    let cloud_sts = sync::list_workspace_stations(d, "ws-00")
+    let mut found = if cloud_sts.length() > 0 { "ws-00/" + cloud_sts[0].id } else { "st-local" }
+    if cloud_sts.length() == 0 {
+      let rows = dsws_ok(store::list_stations(d, kind="overview"))
+      for r in rows {
+        if r.address.starts_with("ws-00/") { found = r.address; break }
+      }
+    }
+    dsws_must(found == "ws-00/st-a", "old 5 found ws-00/st-a")
+  })
+  let (old_s200, old_m200) = dsws_measure_cold(sh200, "dsws-200", fn(d : sql::Sql) -> Unit {
+    let cloud_sts = sync::list_workspace_stations(d, "ws-00")
+    let mut found = if cloud_sts.length() > 0 { "ws-00/" + cloud_sts[0].id } else { "st-local" }
+    if cloud_sts.length() == 0 {
+      let rows = dsws_ok(store::list_stations(d, kind="overview"))
+      for r in rows {
+        if r.address.starts_with("ws-00/") { found = r.address; break }
+      }
+    }
+    dsws_must(found == "ws-00/st-a", "old 200 found ws-00/st-a")
+  })
+  let (new_s5, new_m5) = dsws_measure_cold(sh5, "dsws-5", fn(d : sql::Sql) -> Unit {
+    dsws_must(resolve_default_station_for_ws(d, "ws-00") == "ws-00/st-a", "new 5 found ws-00/st-a")
+  })
+  let (new_s200, new_m200) = dsws_measure_cold(sh200, "dsws-200", fn(d : sql::Sql) -> Unit {
+    dsws_must(resolve_default_station_for_ws(d, "ws-00") == "ws-00/st-a", "new 200 found ws-00/st-a")
+  })
+  io_println(world, "WS_SCOPE_DEFAULT|old_s5=" + old_s5.to_string() + "|old_s200=" + old_s200.to_string() +
+    "|old_m5=" + old_m5.to_string() + "|old_m200=" + old_m200.to_string() +
+    "|new_s5=" + new_s5.to_string() + "|new_s200=" + new_s200.to_string() +
+    "|new_m5=" + new_m5.to_string() + "|new_m200=" + new_m200.to_string())
+  dsws_must(old_s200 > old_s5 * 10L && old_m200 > old_m5 * 10L, "old baseline must scale linearly")
+  dsws_must(new_s200 <= new_s5 + 20L, "new resolve_default_station_for_ws steps grew: 5=" + new_s5.to_string() + " 200=" + new_s200.to_string())
+  dsws_must(new_m200 <= new_m5 + 4L, "new resolve_default_station_for_ws misses grew: 5=" + new_m5.to_string() + " 200=" + new_m200.to_string())
+
+  // Boundary & precedence checks after the matched scale measurements.
+  dsws_must(resolve_default_station_for_ws(db5, "") == "st-local", "empty ws -> st-local")
+  dsws_must(resolve_default_station_for_ws(db5, "ws-default") == "st-local", "ws-default -> st-local")
+  dsws_must(resolve_default_station_for_ws(db5, "ws-00") == "ws-00/st-a", "returns BINARY-order first ws-00/ overview station")
+  dsws_must(resolve_default_station_for_ws(db5, "ws-none") == "st-local", "no match -> st-local")
+
+  // Prefix & kind boundary checks on a clean DB without ws-1/ overview stations.
+  let _ = dsws_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-1', 'overview', '{}', 1)", params=[]))
+  let _ = dsws_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-10', 'overview', '{}', 2)", params=[]))
+  let _ = dsws_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-10/a', 'overview', '{}', 3)", params=[]))
+  let _ = dsws_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-1/only-usage', 'usage', '{}', 4)", params=[]))
+  dsws_must(resolve_default_station_for_ws(db5, "ws-1") == "st-local", "slashless, ws-10, ws-10/a, and non-overview must not match ws-1")
+  let _ = dsws_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-1/z', 'overview', '{}', 5)", params=[]))
+  let _ = dsws_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-1/a', 'overview', '{}', 6)", params=[]))
+  dsws_must(resolve_default_station_for_ws(db5, "ws-1") == "ws-1/a", "ws-1 picks first overview station")
+
+  // Non-empty Cloud roster takes precedence over station rows.
+  let _ = dsws_ok(store::upsert_workspace(db5, "ws-1", "{\"id\":\"ws-1\",\"name\":\"W1\",\"stations\":[{\"id\":\"cloud-first\"}]}"))
+  dsws_must(resolve_default_station_for_ws(db5, "ws-1") == "ws-1/cloud-first", "cloud roster wins when non-empty")
+
+  db5.close()
+  sh5.dispose()
+  wc_remove_file(dir5)
+  db200.close()
+  sh200.dispose()
+  wc_remove_file(dir200)
+}

@@ -1,0 +1,157 @@
+import "base_codec"
+import "station_store"
+import "station_sys"
+
+fn wrapped_runner(id : String, runner : Int, pid : Int, program : String) -> LiveRunner {
+  live_runner_of(base_codec::json_obj([
+    ("runner", base_codec::json_int(runner)),
+    ("pid", base_codec::json_int(pid)),
+    ("id", base_codec::json_str(id)),
+    ("program", base_codec::json_str(program)),
+    ("args", base_codec::json_arr([base_codec::json_str("app-server")])),
+  ]))
+}
+
+test "process watch: wrapped Windows Codex runtime stays protected under critical memory pressure" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("watch-wrapped-codex")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  st.db.close()
+  let table = [
+    mp_proc(10, 1, 10, 2L, "C:\\Users\\3720\\.stillfail\\app\\stillfail-station-pion.exe"),
+    mp_proc(100, 1, 100, 0L, "C:\\Users\\3720\\.stillfail\\runner-copies\\stillfail-runner.exe"),
+    mp_proc(101, 100, 101, 0L, "C:\\Users\\3720\\AppData\\Local\\nvm\\v24.11.0\\node.exe"),
+    mp_proc(102, 101, 102, 0L, "C:\\Windows\\System32\\conhost.exe"),
+    mp_proc(
+      103,
+      101,
+      103,
+      20L,
+      "C:\\Users\\3720\\AppData\\Local\\nvm\\v24.11.0\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+    ),
+    mp_proc(104, 103, 104, 1L, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+    mp_proc(105, 104, 105, 35L, "C:\\Users\\3720\\Apps\\blender\\blender.exe"),
+  ]
+  let lr = wrapped_runner("codex-sh-acct1", 100, 101, "codex")
+  let seen = seen_of(w, data, table, [lr], fn() { Map::new() }, self_pid=10)
+  let _ = remove_tree_under_root(parent, data)
+
+  debug_assert(seen.runners.length() == 2 && seen.runners[0].pid == 101 && seen.runners[1].pid == 103, "codex.exe joins node.exe wrapper")
+  debug_assert(seen.runners[1].runner == 100 && seen.runners[1].session.is_none(), "shared codex account keeps None session")
+  debug_assert(seen.own.contains(100) && seen.own.contains(101) && seen.own.contains(103), "runner, wrapper, and runtime are own")
+  debug_assert(!seen.own.contains(104) && !seen.own.contains(105), "commands under codex.exe are not own")
+
+  let watch = MemoryPressureWatch::new()
+  // Even if codex.exe was remembered from a previous tick, protecting it keeps it out of stoppable units.
+  watch.remembered.set(103, (None, table[4].command, "command codex.exe (pid 103)"))
+  let units = pressure_units_of(table, [], seen.runners, 10, watch.remembered)
+  let mut cmd_unit : Option[PressureUnit] = None
+  for u in units {
+    debug_assert(!u.pids.contains(101) && !u.pids.contains(103), "wrapper and codex.exe never enter a pressure unit")
+    if u.key == "pid:104" { cmd_unit = Some(u) }
+  }
+  match cmd_unit {
+    Some(u) => {
+      debug_assert(mp_sort_ints(u.pids) == [104, 105], "command unit holds only powershell and blender")
+      debug_assert(u.label == "command blender.exe (pid 105)", u.label)
+    }
+    None => panic("expected command unit for powershell/blender under codex.exe")
+  }
+
+  let signals : Array[(Int, Int)] = []
+  let scored : Array[Array[Int]] = []
+  let signal = fn(pid : Int, sig : Int) -> Unit { signals.push((pid, sig)) }
+  watch.step(
+    1000L,
+    Some("critical"),
+    table,
+    32L * TEST_GIB,
+    [],
+    seen.runners,
+    10,
+    [],
+    fn(_) { Some(Map::new()) },
+    fn(_) { None },
+    fn() { None },
+    fn(pids) { scored.push(mp_sort_ints(pids)) },
+    signal,
+    None,
+    fn(_) { () },
+    fn(_) { () },
+    fn(_, _) { () },
+    fn(_) { () },
+    fn(_, _) { () },
+  )
+  watch.flush_due_kills(1000L + STOP_GRACE_MS, signal)
+  debug_assert(scored.length() == 1 && !scored[0].contains(101) && !scored[0].contains(103), "OOM_FIRST skips node.exe and codex.exe")
+  debug_assert(
+    signals == [(104, SIGTERM_NUM), (105, SIGTERM_NUM), (104, SIGKILL_NUM), (105, SIGKILL_NUM)],
+    "critical pressure stops only powershell and blender, never codex.exe",
+  )
+
+  // Once the command exits, codex.exe alone (even above TOLD_MIN) is never stopped under critical pressure.
+  let idle_table = [table[0], table[1], table[2], table[3], table[4]]
+  signals.clear()
+  watch.step(
+    20000L,
+    Some("critical"),
+    idle_table,
+    32L * TEST_GIB,
+    [],
+    seen.runners,
+    10,
+    [],
+    fn(_) { Some(Map::new()) },
+    fn(_) { None },
+    fn() { None },
+    fn(_) { () },
+    signal,
+    None,
+    fn(_) { () },
+    fn(_) { () },
+    fn(_, _) { () },
+    fn(_) { () },
+    fn(_, _) { () },
+  )
+  debug_assert(signals.length() == 0, "codex.exe is never stopped when no large child command runs")
+
+  let dc = detached_orphan_candidates(idle_table, seen.runners, 10, Map::new(), Map::new())
+  debug_assert(dc.protected_pids.contains(100) && dc.protected_pids.contains(101) && dc.protected_pids.contains(103), "orphan scan protects codex.exe")
+}
+
+test "process watch: wrapped_runtime_agents handles cmd->node->codex and ignores non-wrapper chains" {
+  // 1. Windows .cmd shim chain: cmd.exe -> node.exe -> CODEX.EXE -> powershell.exe -> python.exe.
+  let cmd_chain = [
+    mp_proc(200, 1, 200, 0L, "stillfail-runner.exe"),
+    mp_proc(201, 200, 201, 0L, "C:\\Windows\\System32\\CMD.EXE"),
+    mp_proc(202, 201, 202, 1L, "C:\\nvm4w\\nodejs\\node.exe"),
+    mp_proc(203, 202, 203, 15L, "C:\\Users\\3720\\bin\\CODEX.EXE"),
+    mp_proc(204, 203, 204, 1L, "powershell.exe"),
+    mp_proc(205, 204, 205, 30L, "python.exe"),
+  ]
+  let lr_cmd = wrapped_runner("codex-sh-cmd", 200, 201, "C:\\nvm4w\\nodejs\\CODEX.CMD")
+  let found_cmd = wrapped_runtime_agents(cmd_chain, [lr_cmd])
+  let pids_cmd : Array[Int] = []
+  for pair in found_cmd { pids_cmd.push(pair.1) }
+  debug_assert(mp_sort_ints(pids_cmd) == [202, 203], "cmd->node->codex protects both node.exe and codex.exe")
+
+  // 2. Direct native runtime running a subcommand of the same name (`codex` -> `bash` -> `codex`): never descends.
+  let direct_table = [
+    mp_proc(300, 1, 300, 0L, "stillfail-runner"),
+    mp_proc(301, 300, 301, 10L, "/opt/bin/codex"),
+    mp_proc(302, 301, 302, 1L, "/bin/bash"),
+    mp_proc(303, 302, 302, 15L, "/opt/bin/codex"),
+  ]
+  let lr_direct = wrapped_runner("codex-sh-direct", 300, 301, "codex")
+  debug_assert(wrapped_runtime_agents(direct_table, [lr_direct]).length() == 0, "native runtime never unwraps its child commands")
+
+  // 3. Node-based runtime (`node` running claude CLI directly) that runs `sh -c "claude ..."`: never descends node->sh.
+  let node_shell_table = [
+    mp_proc(400, 1, 400, 0L, "stillfail-runner"),
+    mp_proc(401, 400, 401, 10L, "/usr/bin/node"),
+    mp_proc(402, 401, 402, 1L, "/bin/sh"),
+    mp_proc(403, 402, 402, 15L, "/usr/local/bin/claude"),
+  ]
+  let lr_claude = wrapped_runner("claude-chat-1", 400, 401, "claude")
+  debug_assert(wrapped_runtime_agents(node_shell_table, [lr_claude]).length() == 0, "js wrapper never descends through a shell")
+}

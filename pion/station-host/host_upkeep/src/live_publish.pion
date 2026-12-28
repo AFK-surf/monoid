@@ -450,6 +450,7 @@ fn live_claimed(old : LiveHead, head : station_replica::Head, tf : Map[String,In
 }
 
 let LIVE_MAX_COMMIT_RETRIES : Int = 8
+let LIVE_PRECHECK_RETRY : String = "__live_precheck_retry__"
 
 // Unlocked `a:` archive reference precheck for CAS/chunk entries this pass expects to release.
 // Zero extra overhead when stepping on a whole head or when no stored entry is dropped.
@@ -507,29 +508,23 @@ fn live_precheck_releases(
   let mut check_seq = plan.mod_seq
   // If Phase 1B ran long enough for another writer to commit, refresh before prechecking
   // so we never return a stale `archive_pages_hash()` when old `A*` leaves stay readable.
+  let map_err = fn(e : String) -> Result[Option[ArchiveReleaseCheck],String] {
+    if e == S3_STOPPED || stop() { Err(S3_STOPPED) }
+    else if e == live_stale { Err(live_stale) }
+    else if live_is_stale_read_error(e) { Err(LIVE_PRECHECK_RETRY) }
+    else { Err(e) }
+  }
   if catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq {
-    match refresh() {
-      Ok((c, seq)) => { check_cat = c; check_seq = seq }
-      Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
-      Err(_) => return Ok(None)
-    }
+    match refresh() { Ok((c, seq)) => { check_cat = c; check_seq = seq }; Err(re) => return map_err(re) }
   }
   match check_cat.precheck_archive_releases(candidates,stop=stop) {
     Ok(chk) => Ok(Some(chk))
-    Err(e) if e == S3_STOPPED || stop() => Err(S3_STOPPED)
-    Err(e) if live_is_stale_read_error(e) && catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq => {
-      let (cat, _) = match refresh() {
-        Ok(pair) => pair
-        Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
-        Err(_) => return Ok(None)
-      }
-      match cat.precheck_archive_releases(candidates,stop=stop) {
-        Ok(chk) => Ok(Some(chk))
-        Err(re) if re == S3_STOPPED || stop() => Err(S3_STOPPED)
-        Err(_) => Ok(None)
-      }
+    Err(e) if e != S3_STOPPED && !stop() && live_is_stale_read_error(e) &&
+    catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq => {
+      let (cat, _) = match refresh() { Ok(pair) => pair; Err(re) => return map_err(re) }
+      match cat.precheck_archive_releases(candidates,stop=stop) { Ok(chk) => Ok(Some(chk)); Err(re) => map_err(re) }
     }
-    Err(_) => Ok(None)
+    Err(e) => map_err(e)
   }
 }
 
@@ -550,74 +545,86 @@ fn live_publish(
   on_oversized : (String) -> Unit = fn(_) {}, published_partial : Option[(Int64) -> Unit] = None,
   allow_inv_yield : Bool = true,
   open_plan : Option[() -> Result[LiveInit,String]] = None,
+  on_step_progress : () -> Unit = fn() {},
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
   let light = head.light()
   let gen = head.gen
+  if let Some(ss) = step_stats { ss.gen_short = s3_hash8(gen) }
   let ws = head.workspace
   let prefetched_logs = live_prefetch_tail_logs(data, head)
-  let tf = if level.client.target.include_transcripts { s3_step("manifest",fn() { own_transcripts(data,head,stopped=fn() { host_runtime::cancelled(level.stop) }) })?.unwrap_or(Map::new()) } else { Map::new() }
+  let tf = if level.client.target.include_transcripts { match s3_step("manifest",fn() { own_transcripts(data,head,stopped=fn() { host_runtime::cancelled(level.stop) }) }) { Ok(v) => v.unwrap_or(Map::new()); Err(e) => return Err(live_clear_step_on_err(verified_packs, e)) } } else { Map::new() }
   // (one file both an attachment and a chunk is one length, or it is not that chunk: one kept from before too)
   for hash in head.files.keys() {
-    if tf.contains(hash) && tf[hash] != head.files[hash] { return s3_missing_chunk_unit(on_chunk_miss, "size_mismatch", hash, "size_changed", "") }
+    if tf.contains(hash) && tf[hash] != head.files[hash] { return match s3_missing_chunk_unit(on_chunk_miss, "size_mismatch", hash, "size_changed", "") { Ok(v) => Ok(v); Err(e) => Err(live_clear_step_on_err(verified_packs, e)) } }
   }
   // What an earlier pass of this call sent or checked: while a head still claims it, it is not checked again.
   let proven : Map[String,Bool] = Map::new()
   let carry = LiveCarry::new()
   if let Some(rl) = retained_logs { live_retained_logs_load(rl, gen, head.batches, carry.logs) }
+  let emit_progress = fn() -> Unit { on_step_progress(); if let Some(ss) = step_stats { (ss.on_progress)(ss) } }
   let mut pass = -1
   let mut retries = 0
   // (each pass but the last sends something, or is the one that publishes the chats alone)
   while true {
     pass += 1
+    if let Some(ss) = step_stats { ss.remaining_known = false; ss.remaining_chunks = 0; ss.remaining_bytes = 0L }
     // Phase 1A: unlocked remote open (fence.read + C1 GET), then short pure-local lock verification.
-    let init = live_open_init(level,ws,head.origin,open_catalog,open_plan)?
+    let t_plan0 = clock_monotonic_us() / 1000L
+    let note_plan = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_plan0; ss.plan_ms += if dt > 0L { dt } else { 0L } } }
+    let init = match live_open_init(level,ws,head.origin,open_catalog,open_plan) { Ok(v) => v; Err(e) => { note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) } }
     if !host_runtime::cancelled(level.stop) {
-      if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() {
-        init.cat.release_caches()
-        return Err(e)
-      }
+      if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() { init.cat.release_caches(); note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) }
     }
     if let Some(vp) = verified_packs {
       if init.cat.replayed { vp.clear() } else { vp.prepare(init.sweep_seq) }
     }
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
-    let planned = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield)?
+    let planned_res = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield)
+    note_plan()
+    let planned = match planned_res { Ok(v) => v; Err(e) => return Err(live_clear_step_on_err(verified_packs, e)) }
     let passed = match planned {
       PlanRetry(clear_proven) => {
-        if clear_proven {
-          proven.clear()
-          if let Some(vp) = verified_packs { vp.clear() }
-        }
+        if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear() } }
         retries += 1
-        if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+        if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
         pass -= 1
         None
       }
       Planned(plan) => {
+        live_seed_step_reuse_from_plan(verified_packs, plan, now_mono_ms)
         // Phase 1B (cont.): unlocked log upload first (if incomplete, step without touching h:<gen> or write lock),
         // then file reads, compression, encryption, and immutable S3 PUTs (+ pacing).
         let mut retained_complete = true
-        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized) {
+        let mut log_yielded = false
+        let mut t_up_mark = clock_monotonic_us() / 1000L
+        let note_up = fn() -> Unit { let now_u = clock_monotonic_us() / 1000L; if let Some(ss) = step_stats { let dt = now_u - t_up_mark; ss.upload_ms += if dt > 0L { dt } else { 0L } }; t_up_mark = now_u }
+        let on_log_step = fn() -> Result[Bool, String] {
+          let rc = match retained_logs { Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs); None => carry.logs.length() == 0 }
+          retained_complete = rc; note_up()
+          if rc && has_newer_head() { on_step_progress(); log_yielded = true; Ok(true) } else { emit_progress(); Ok(false) }
+        }
+        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized,on_log_step=on_log_step) {
           Ok(s) => {
-            retained_complete = match retained_logs {
-              Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
-              None => carry.logs.length() == 0
-            }
+            note_up()
+            retained_complete = match retained_logs { Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs); None => carry.logs.length() == 0 }
             s
           }
           Err(e) => {
+            note_up()
             if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-            return Err(e)
+            return Err(live_clear_step_on_err(verified_packs, e))
           }
         }
         if stager.logs_left {
-          if retained_complete && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
+          if log_yielded || (retained_complete && has_newer_head()) { return Err(LIVE_STEP_YIELDED) }
           retries = 0
           pass -= 1
           None
         } else {
+          let t_com0 = clock_monotonic_us() / 1000L
+          let note_commit = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_com0; ss.commit_ms += if dt > 0L { dt } else { 0L } } }
           // Phase 1B (cont.): unlocked `p:` reuse verification before retiring any v1 legacy head.
           let stepped_on_whole = match plan.current {
             Some(old) => stager.stepped && !old.head.partial
@@ -627,34 +634,48 @@ fn live_publish(
             match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
-                proven.clear()
-                if let Some(vp) = verified_packs { vp.clear() }
+                note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear() }
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
                 retries += 1
-                if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+                if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
                 pass -= 1
                 continue
               }
               Err(e) => {
+                note_commit()
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-                return Err(e)
+                return Err(live_clear_step_on_err(verified_packs, e))
               }
             }
           } else {
             None
           }
           // Phase 1B (cont.): unlocked `a:` archive reference precheck for released stored entries.
-          let archive_releases = live_precheck_releases(level,head,tf,open_catalog,plan,stager)?
+          let archive_releases = match live_precheck_releases(level,head,tf,open_catalog,plan,stager) {
+            Ok(v) => v
+            Err(e) if e == LIVE_PRECHECK_RETRY && retries >= LIVE_MAX_COMMIT_RETRIES => None
+            Err(e) if e == LIVE_PRECHECK_RETRY => {
+              note_commit(); retries += 1
+              if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
+              pass -= 1; continue
+            }
+            Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
+          }
           // Phase 1B (cont.): unlocked batch verification of aged/swept/z:-marked staged objects.
-          if !live_verify_staged_unlocked(plan, stager, carry, plan.cat.client.catalog_time())? {
-            if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-            retries += 1
-            if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
-            pass -= 1
-            continue
+          match live_verify_staged_unlocked(plan, stager, carry, plan.cat.client.catalog_time()) {
+            Ok(true) => ()
+            Ok(false) => {
+              note_commit()
+              if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+              retries += 1
+              if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
+              pass -= 1
+              continue
+            }
+            Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
           }
           // Phase 1B (cont.): unlocked snapshot simulation + P1 leaf prewrite + bundle pack warm-up.
-          let prewrite = live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases)?
+          let prewrite = match live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases) { Ok(v) => v; Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) } }
           // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small/DELETE) and commit.
           let rollback_paths : Array[String] = []
           let cstats = LiveCommitStats::new()
@@ -665,17 +686,13 @@ fn live_publish(
             },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
-          let pw_committed = match outcome {
-            Ok(Retry(_)) => false
-            Ok(_) => true
-            Err(_) => false
-          }
-          live_finish_prewrite(level, prewrite, pw_committed, cstats.cat)
+          let pw_committed = match outcome { Ok(Retry(_)) | Err(_) => false; Ok(_) => true }
+          live_finish_prewrite(level, prewrite, pw_committed, cstats.cat); note_commit()
           let ok_outcome = match outcome {
             Ok(o) => o
             Err(e) => {
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-              return Err(e)
+              return Err(live_clear_step_on_err(verified_packs, e))
             }
           }
           match ok_outcome {
@@ -683,7 +700,7 @@ fn live_publish(
               retries = 0
               carry.clear()
               if let Some(rl) = retained_logs { rl.clear() }
-              del_res?
+              if let Err(e) = del_res { return Err(live_clear_step_on_err(verified_packs, e)) }
               Some(d)
             }
             Stepped => {
@@ -692,19 +709,17 @@ fn live_publish(
                 Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
                 None => carry.logs.length() == 0
               }
-              rb_res?
-              del_res?
-              if retained_complete && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
+              if let Err(e) = rb_res { return Err(live_clear_step_on_err(verified_packs, e)) }
+              if let Err(e) = del_res { return Err(live_clear_step_on_err(verified_packs, e)) }
+              if retained_complete && has_newer_head() { on_step_progress(); return Err(LIVE_STEP_YIELDED) }
+              emit_progress()
               None
             }
             Retry(clear_proven) => {
-              if clear_proven {
-                proven.clear()
-                if let Some(vp) = verified_packs { vp.clear() }
-              }
+              if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear() } }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1
-              if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+              if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
               pass -= 1
               None
             }
@@ -727,9 +742,10 @@ fn live_publish(
       if !done.wire_partial && missing == 0 { complete() }
       return Ok(missing)
     }
-    if has_newer_head() { return Err(LIVE_STEP_YIELDED) }
+    if has_newer_head() { on_step_progress(); return Err(LIVE_STEP_YIELDED) }
+    emit_progress()
   }
-  Err("Incomplete S3 publication")
+  Err(live_clear_step_on_err(verified_packs, "Incomplete S3 publication"))
 }
 
 /// What one pass of `live_publish` leaves once its catalog is let go.

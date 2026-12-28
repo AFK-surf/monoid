@@ -217,8 +217,8 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
           high() + wide_bar_past
         } else {
           let th = ui::tree_theme()
-          let (_, line) = th.text_size(.Title)
-          let title_h = sf::node_sp(v, th.leading(.L6).unwrap_or(line))
+          let (size, line) = th.text_size(.Title)
+          let title_h = sf::node_sp_line(v, size, th.leading(.L6).unwrap_or(line))
           let title_below = sf::dmax(0.0, (sf::wide_bar_h() - title_h) / 2.0)
           let below = if ui::window_keys_own_now() {
             sf::dmin(title_below, sf::window_keys_bar_below())
@@ -525,8 +525,8 @@ fn wide_crumb_drop(v : view::View) -> Double {
   let (t_sz, t_ln0) = th.text_size(.Title)
   let t_ln = th.leading(.L6).unwrap_or(t_ln0)
   let (c_sz, c_ln) = th.text_size(.Body)
-  let t_ln = sf::node_sp(v, t_ln)
-  let c_ln = sf::node_sp(v, c_ln)
+  let t_ln = sf::node_sp_line(v, t_sz, t_ln)
+  let c_ln = sf::node_sp_line(v, c_sz, c_ln)
   let below = fn(ln : Double, sz : Double, weight : Int) { ui::line_baseline(ln, size=sf::node_sp(v, sz), weight=weight) - ln / 2.0 }
   sf::dmax(0.0, below(t_ln, t_sz, 500) - below(c_ln, c_sz, 400))
 }

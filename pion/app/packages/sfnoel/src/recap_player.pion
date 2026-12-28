@@ -3,6 +3,8 @@
 // `stillfail_web` a step a frame over the page's WebGL2, `sffilm`). With none registered (`ui::Tester`) the recap shows
 // its summary card.
 
+import "ui"
+
 ///| One frame's options, the page's `draw(t, options)`.
 pub struct Recap3dFrame {
   pub cover : Bool
@@ -20,12 +22,25 @@ pub struct Recap3dFrame {
 pub enum Recap3dStep {
   ///| Frame is ready: top-down premultiplied RGBA8 `(width, height, pixels)`.
   Ready(Int, Int, Bytes)
+  ///| Frame was drawn directly into the bound `ui::ShaderTarget` at `(width, height)` with zero readback/upload.
+  DirectDrawn(Int, Int)
   ///| Worker is still preparing (cold compile or rendering in flight): keep waiting without failing.
   Pending
   ///| The 3D backend is unavailable on this host (no GPU / unsupported): fall back to the summary card (`"native"`).
   Unavailable
   ///| Rendering or GPU upload failed after startup: fall back to the summary card (`"webgl"`).
   Failed
+}
+
+///| A direct-draw 3D player rendering straight into the caller's `ui::ShaderTarget` via `ui::Gpu3d*`
+///| without CPU readback (`read_pixels_rgba`) or re-upload (`upload_rgba`).
+///| Kept outside `Recap3dPlayer` so the existing struct shape and tests remain unchanged.
+pub struct Recap3dDirectPlayer {
+  pub create : (Bool) -> Int
+  pub step : (Int, ui::ShaderTarget, Int, Int, Double, Double, Recap3dFrame) -> Recap3dStep
+  pub target_rev_sum : (Int, ui::ShaderTarget) -> Int
+  pub pause_wait : (Int, Double) -> Unit
+  pub dispose : (Int) -> Unit
 }
 
 ///| A native renderer of the recap scene: `create(dark) -> handle` (`<= 0`: unavailable),
@@ -44,24 +59,44 @@ pub struct Recap3dPlayer {
 
 let recap_players : Array[Recap3dPlayer] = []
 
+let recap_direct_players : Array[Recap3dDirectPlayer] = []
+
 ///| Whether the registered player leaves the app usable until its first frame (`recap_register_3d_player`).
 let recap_player_waits_unseen : Array[Bool] = [false]
 
-let recap_poll_slots : Array[(Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
+let recap_poll_seq : Array[Int] = [0]
+
+let recap_poll_slots : Array[(Int, Int, Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
+
+fn recap_poll_seq_now() -> Int {
+  recap_poll_seq[0]
+}
 
 ///| Registers the recap's player (every host, at start). `waits_unseen` where its first frame can be seconds away (a
 ///| page compiles the scene's shaders beside the app): until it comes, the app under the recap takes every press and key.
 pub fn recap_register_3d_player(p : Recap3dPlayer, waits_unseen~ : Bool = false) -> Unit {
   recap_player_waits_unseen[0] = waits_unseen
   recap_players.clear()
-  recap_poll_slots.clear()
   recap_players.push(p)
 }
 
-///| Removes the registered player (tests).
+///| Registers the direct-draw `ui::ShaderTarget` player used whenever `ui::gpu3d_supported()` is true.
+///| Hosts also register the fallback `Recap3dPlayer` so `!ui::gpu3d_supported()` (e.g. `ui::Tester`) stays seamless.
+pub fn recap_register_3d_direct_player(p : Recap3dDirectPlayer) -> Unit {
+  recap_direct_players.clear()
+  recap_direct_players.push(p)
+}
+
+///| Removes the registered direct-draw player (tests).
+pub fn recap_unregister_3d_direct_player() -> Unit {
+  recap_direct_players.clear()
+}
+
+///| Removes the registered player and any direct-draw player (tests).
 pub fn recap_unregister_3d_player() -> Unit {
   recap_player_waits_unseen[0] = false
   recap_players.clear()
+  recap_direct_players.clear()
   recap_poll_slots.clear()
 }
 
@@ -72,16 +107,18 @@ pub fn recap_register_3d_poll(
   handle : Int,
   poll : (Int) -> Recap3dStep,
   in_flight~ : (Int) -> Bool = fn(_) { false },
+  owner~ : Int = 0,
 ) -> Unit {
-  recap_unregister_3d_poll(handle)
-  recap_poll_slots.push((handle, poll, in_flight))
+  recap_unregister_3d_poll(handle, owner~)
+  recap_poll_seq[0] = recap_poll_seq[0] + 1
+  recap_poll_slots.push((owner, handle, recap_poll_seq[0], poll, in_flight))
 }
 
-///| Removes the poll hook paired with `handle`.
-pub fn recap_unregister_3d_poll(handle : Int) -> Unit {
-  let kept : Array[(Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
+///| Removes the poll hook paired with `(owner, handle)`.
+pub fn recap_unregister_3d_poll(handle : Int, owner~ : Int = 0) -> Unit {
+  let kept : Array[(Int, Int, Int, (Int) -> Recap3dStep, (Int) -> Bool)] = []
   for entry in recap_poll_slots {
-    if entry.0 != handle {
+    if !(entry.0 == owner && entry.1 == handle) {
       kept.push(entry)
     }
   }
@@ -94,18 +131,21 @@ pub fn recap_unregister_3d_poll(handle : Int) -> Unit {
 ///| Whether a production poll hook is currently registered for `handle` (tests).
 pub fn recap_has_3d_poll(handle : Int) -> Bool {
   for entry in recap_poll_slots {
-    if entry.0 == handle {
+    if entry.1 == handle {
       return true
     }
   }
   false
 }
 
-fn recap_3d_async_hooks(handle : Int) -> Option[((Int) -> Recap3dStep, (Int) -> Bool)] {
-  for entry in recap_poll_slots {
-    if entry.0 == handle {
-      return Some((entry.1, entry.2))
+fn recap_3d_async_hooks_since(handle : Int, after_seq : Int) -> Option[((Int) -> Recap3dStep, (Int) -> Bool)] {
+  let mut i = recap_poll_slots.length() - 1
+  while i >= 0 {
+    let entry = recap_poll_slots[i]
+    if entry.1 == handle && entry.2 > after_seq {
+      return Some((entry.3, entry.4))
     }
+    i = i - 1
   }
   None
 }
@@ -113,6 +153,14 @@ fn recap_3d_async_hooks(handle : Int) -> Option[((Int) -> Recap3dStep, (Int) -> 
 fn recap_3d_player() -> Option[Recap3dPlayer] {
   if recap_players.length() > 0 {
     Some(recap_players[0])
+  } else {
+    None
+  }
+}
+
+fn recap_3d_direct_player() -> Option[Recap3dDirectPlayer] {
+  if recap_direct_players.length() > 0 {
+    Some(recap_direct_players[0])
   } else {
     None
   }

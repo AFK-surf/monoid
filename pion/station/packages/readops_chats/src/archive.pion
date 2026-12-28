@@ -125,6 +125,112 @@ pub fn session_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
   base_codec::json_obj(out)
 }
 
+let SF_META_PREFIX : String = "\n[sf-meta:"
+let SF_UNREAD_SUFFIX : String = " (its prompt was not answered)"
+
+fn is_valid_active_jobs_meta(v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Obj(entries) => {
+      if entries.length() == 0 { return false }
+      for pair in entries {
+        let (k, jv) = pair
+        if k != "total" && k != "runningJobs" && k != "portServices" && k != "runningSchedules" && k != "pausedSchedules" {
+          return false
+        }
+        match jv {
+          base_codec::Json::Num(n, _) if n >= 0.0 => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn is_valid_turn_detail_meta(meta : base_codec::Json) -> Bool {
+  match meta {
+    base_codec::Json::Obj(entries) => {
+      if entries.length() == 0 { return false }
+      for pair in entries {
+        let (k, jv) = pair
+        match k {
+          "handoffSkipReason" | "resetAtSource" => match jv {
+            base_codec::Json::Str(s) if s != "" => ()
+            _ => return false
+          }
+          "resetAt" | "retryAt" => match jv {
+            base_codec::Json::Num(n, _) if n > 0.0 => ()
+            _ => return false
+          }
+          "activeJobs" => if !is_valid_active_jobs_meta(jv) { return false }
+          "noRetry" => match jv {
+            base_codec::Json::Bool(_) => ()
+            _ => return false
+          }
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// Extracts optional structured turn metadata encoded as the LAST `\n[sf-meta:{...}]` inside `turns.detail`
+/// (before any trailing `WORDS_UNREAD`), returning `(clean_detail, meta_obj_opt)`.
+/// Strictly validates the JSON keys and value types; invalid trailers are left untouched in `detail`.
+fn extract_turn_detail_meta(detail : base_codec::Json) -> (base_codec::Json, Option[base_codec::Json]) {
+  match detail {
+    base_codec::Json::Str(s) => {
+      let (body, tail) = if s.ends_with(SF_UNREAD_SUFFIX) {
+        (s.slice(0, s.length() - SF_UNREAD_SUFFIX.length()), SF_UNREAD_SUFFIX)
+      } else {
+        (s, "")
+      }
+      if !body.ends_with("]") { return (detail, None) }
+      let mut idx = -1
+      let mut pos = 0
+      while pos < body.length() {
+        let rel = body.slice(pos, body.length()).index_of(SF_META_PREFIX)
+        if rel < 0 { break }
+        idx = pos + rel
+        pos = idx + SF_META_PREFIX.length()
+      }
+      if idx < 0 || body.length() <= idx + SF_META_PREFIX.length() + 1 {
+        return (detail, None)
+      }
+      let json_str = body.slice(idx + SF_META_PREFIX.length(), body.length() - 1)
+      match base_codec::json_parse(json_str) {
+        Ok(meta) if is_valid_turn_detail_meta(meta) => (base_codec::json_str(body.slice(0, idx) + tail), Some(meta))
+        _ => (detail, None)
+      }
+    }
+    _ => (detail, None)
+  }
+}
+
+fn extract_rate_limit_detail_meta(outcome : base_codec::Json, detail : base_codec::Json) -> (base_codec::Json, Option[base_codec::Json]) {
+  match (outcome, detail) {
+    (base_codec::Json::Str("failed"), base_codec::Json::Str(s)) if s.starts_with("rate_limit:") => extract_turn_detail_meta(detail)
+    _ => (detail, None)
+  }
+}
+
+fn push_turn_detail_meta(out : Array[(String, base_codec::Json)], meta_opt : Option[base_codec::Json]) -> Unit {
+  match meta_opt {
+    Some(meta) => {
+      for k in ["handoffSkipReason", "resetAt", "resetAtSource", "retryAt", "activeJobs"] {
+        match base_codec::json_get(meta, k) {
+          Some(base_codec::Json::Null) | None => ()
+          Some(v) => out.push((k, v))
+        }
+      }
+    }
+    None => ()
+  }
+}
+
 /// `rows.ts` `toTurnSummary`.
 pub fn turn_summary_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
   let declared = readops_core::or_null(readops_core::col(r, "declared"))
@@ -163,7 +269,15 @@ pub fn turn_summary_json(r : Map[String, base_codec::Json]) -> base_codec::Json 
     w => base_codec::json_bool(is_one(w))
   }
   out.push(("waitWatch", ww))
-  readops_core::put_col(out, "detail", readops_core::col(r, "detail"))
+  let outcome_col = readops_core::or_null(readops_core::col(r, "outcome"))
+  let (clean_detail, meta_opt) = match readops_core::col(r, "detail") {
+    Some(d) => extract_rate_limit_detail_meta(outcome_col, d)
+    None => (base_codec::json_null(), None)
+  }
+  if readops_core::col(r, "detail").is_some() {
+    out.push(("detail", clean_detail))
+  }
+  push_turn_detail_meta(out, meta_opt)
   readops_core::put_col(out, "startedAt", readops_core::col(r, "started_at"))
   readops_core::put_col(out, "endedAt", readops_core::col(r, "ended_at"))
   base_codec::json_obj(out)

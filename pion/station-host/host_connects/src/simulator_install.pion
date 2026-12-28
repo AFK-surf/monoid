@@ -6,17 +6,28 @@ import "station_sys"
 
 let SIMULATOR_UPLOAD_MAX : Int64 = 1073741824L
 
-fn SimulatorScreen::install(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken, path : String) -> Result[Option[String],String] {
-  if self.install_folder == "" || !path.starts_with("/") || path.ends_with("/") || path.contains("\x00") { return Ok(None) }
+// The file at `path`, by its name, where it is one sent here to be installed.
+fn SimulatorScreen::upload_at(self : SimulatorScreen, path : String) -> Option[String] {
+  if self.install_folder == "" || !path.starts_with("/") || path.ends_with("/") || path.contains("\x00") { return None }
   let parent = station_sys::realpath(drive_parent_dir(path))
   let expected = station_sys::realpath(self.install_folder)
-  if expected.is_none() || parent != expected { return Ok(None) }
+  if expected.is_none() || parent != expected { return None }
   let name = drive_base_name(path)
   let lower = station_common::ascii_lower(name)
-  if name.starts_with("-") || !(lower.ends_with(".ipa") || lower.ends_with(".zip")) { return Ok(None) }
+  if !(lower.ends_with(".ipa") || lower.ends_with(".zip")) { return None }
+  Some(name)
+}
+
+// What is sent here is not kept, installed or not.
+fn SimulatorScreen::drop_upload(self : SimulatorScreen, path : String) -> Unit {
+  if let Some(name) = self.upload_at(path) { let _ = with_simulator_upload(self.install_folder,name,fn(_) { Ok(None) }) }
+}
+
+fn SimulatorScreen::install(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken, path : String, run : (Array[String],Int) -> Result[String,String]) -> Result[Option[String],String] {
+  let name = match self.upload_at(path) { Some(name) => name; None => return Ok(None) }
   with_simulator_upload(self.install_folder,name,fn(archive : station_sys::ReadOnlyFile) -> Result[Option[String],String] {
     let dir = simulator_temp(w)?
-    let result = unpack_simulator_app(w,stop,self,archive,dir)
+    let result = unpack_simulator_app(stop,self,archive,dir,run)
     let _ = host_upkeep::command(w,host_runtime::CancelToken::new(),["/bin/rm","-rf","--",dir],5000)
     result
   })
@@ -34,7 +45,7 @@ fn with_simulator_upload(folder : String, name : String, consume : (station_sys:
   result
 }
 
-fn unpack_simulator_app(w : World, stop : host_runtime::CancelToken, device : SimulatorScreen, input : station_sys::ReadOnlyFile, dir : String) -> Result[Option[String],String] {
+fn unpack_simulator_app(stop : host_runtime::CancelToken, device : SimulatorScreen, input : station_sys::ReadOnlyFile, dir : String, run : (Array[String],Int) -> Result[String,String]) -> Result[Option[String],String] {
   if input.size <= 0L || input.size > SIMULATOR_UPLOAD_MAX { return Ok(None) }
   let target = match station_sys::create_excl_open_under_nofollow(dir,"upload.zip") { Ok(fd) => fd; Err(_) => return Err("could not stage the simulator app") }
   let copied = copy_simulator_upload(stop,input,target)
@@ -43,15 +54,13 @@ fn unpack_simulator_app(w : World, stop : host_runtime::CancelToken, device : Si
   let unpacked = dir+"/unpacked"
   if !station_sys::mkdir_exclusive(unpacked) { return Err("could not unpack the simulator app") }
   // bsdtar's default extraction checks that archive entries stay below the destination.
-  if host_upkeep::command(w,stop,["/usr/bin/tar","-xf",dir+"/upload.zip","-C",unpacked],60000).is_err() { return Ok(None) }
+  if run(["/usr/bin/tar","-xf",dir+"/upload.zip","-C",unpacked],60000).is_err() { return Ok(None) }
   let app = match simulator_app_in(unpacked,"",5) { Some(path) => unpacked+"/"+path; None => return Ok(None) }
-  let plist = host_upkeep::command(w,stop,["/usr/bin/plutil","-convert","json","-o","-",app+"/Info.plist"],5000)?
+  let plist = run(["/usr/bin/plutil","-convert","json","-o","-",app+"/Info.plist"],5000)?
   let info = match base_codec::json_parse(plist) { Ok(info) => info; Err(_) => return Ok(None) }
   let app_id = tab_string(info,"CFBundleIdentifier")
   if !simulator_bundle_id(app_id) { return Ok(None) }
-  install_simulator_bundle(device.udid,app,app_id,fn(args : Array[String], timeout : Int) -> Result[String,String] {
-    host_upkeep::command(w,stop,args,timeout)
-  })
+  install_simulator_bundle(device.udid,app,app_id,run)
 }
 
 fn install_simulator_bundle(udid : String, app : String, app_id : String, run : (Array[String],Int)->Result[String,String]) -> Result[Option[String],String] {

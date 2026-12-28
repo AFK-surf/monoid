@@ -79,7 +79,7 @@ fn place_across(t : ui::Tester, key : String) -> Result[(Double, Double, Double)
   for s in t.drawn_shapes() {
     let (cx, cy) = (s.0 + s.2 / 2.0, s.1 + s.3 / 2.0)
     let ink = s.5 >> 8
-    if cx >= x && cx <= x + w && cy >= top && cy <= bottom + 2.0 && (ink == 0x6B7280L || ink == 0x111827L) {
+    if cx >= x && cx <= x + w && cy >= top && cy <= bottom + 2.0 && (ink == (sf::bar_idle_ink() >> 8) || ink == (sf::bar_lit_ink() >> 8)) {
       lo = sf::dmin(lo, s.0)
       hi = sf::dmax(hi, s.0 + s.2)
     }

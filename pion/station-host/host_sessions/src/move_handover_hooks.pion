@@ -6,6 +6,7 @@ import "host_passwords"
 import "host_runtime"
 import "host_upkeep"
 import "host_vault"
+import "job_runs"
 import "sql_db"
 
 // Handover/move actor hooks extracted from `move.pion` and `actor.pion`:
@@ -204,6 +205,11 @@ fn handle_moved_keys(
     remoting.events.invalidate_session_ws(key)
     if station_store::session_is_live_here(db, key) is Ok(false) {
       revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
+    } else if schedule_session_state(db, key) is Ok(job_runs::ScheduleSessionState::Live) {
+      if let Ok(jids) = job_runs::schedule_ids_of_session(db, key) {
+        for jid in jids { note_job_committed(remoting.jobs, jid) }
+      }
+      schedule_wakes_retold_for_session(db, remoting.jobs, remoting.notices, key, now_ms=owner.wall_ms(w), log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) })
     }
     // (before its row: a device is sent there, or back here, only once it is there to be read)
     if said_elsewhere.contains(key) { match chat_is_at(db, key) { Some(row) => told_rows(owner, [row]); None => () } }

@@ -234,7 +234,7 @@ fn run_repo_rules_hook_os() -> Int {
   let cwd = station_sys::getcwd().unwrap_or(".")
   let shell_dir = station_sys::tmpdir() + "/stillfail-repo-rules-shell-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let shell_started = host_shim::start(shell_dir, true)
-  if !shell_started { let _ = host_shim::start("", true) }
+  if !shell_started && !host_shim::start("", true) { return 1 }
   let env = station_hooks_tui::RepoRulesEnv::{
     sep: sep,
     windows: is_win,
@@ -279,7 +279,7 @@ fn run_repo_rules_hook_os() -> Int {
 fn run_subagent_hook_os(argv : Array[String]) -> Int {
   let io = station_hooks_tui::SubagentHookIo::{
     read_stdin: fn() -> String {
-      let _ = host_shim::start("", true)
+      if !host_shim::start("", true) { return "" }
       hooks_read_stdin_all_started()
     },
     write_stdout: fn(s : String) -> Unit { let _ = host_shim::write_stdout(s.to_bytes()) },

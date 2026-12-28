@@ -392,6 +392,14 @@ fn apply_own_node_path_to_launch(
   let found = launch_command_path(own, command, os, inherited && path_for_check == base_path, saved~)
   let effective_path = found.unwrap_or(own)
   let spec = match desktop { Some(resolve) if found.is_none() => desktop_launch(spec, own, os, resolve); _ => spec }
+  let spec = if found.is_none() && !spec.pty_mode && spec.program == "node" {
+    match host_upkeep::own_node_exec_in(data, os, arch) {
+      Some(p) => station_drivers::DriverLaunchSpec::{ ..spec, program: p }
+      None => spec
+    }
+  } else {
+    spec
+  }
   if (spec.pty_mode || found.is_none()) && !host_upkeep::program_on_path_for_os(effective_path, spec.program, os) {
     return Err(missing_runtime_error(data, words, runtime, spec.program, failure~))
   }

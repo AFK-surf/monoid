@@ -96,6 +96,7 @@ EXPECTED_VARS = {
     "MONOID_LINK_ALLOW_PASSWORD_AUTH": "false",
     "POP_SKEW_MS": "300000",
     "ALLOW_TEST_HOOKS": "false",
+    "AFK_ISSUER": "https://auth.afk.surf",
 }
 
 EXPECTED_ROUTES = [

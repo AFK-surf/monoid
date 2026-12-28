@@ -904,7 +904,7 @@ pub fn row_tile_side_node(parent : view::View, t : view::View) -> () -> Option[D
     match look {
       .Narrow => {
         let th = ui::tree_theme()
-        Some(dmax(identity_mark, node_sp(t, th.text_size(.Body).1) + node_sp(t, th.text_size(.Meta).1)))
+        Some(dmax(identity_mark, node_line(t, th.text_size(.Body)) + node_line(t, th.text_size(.Meta))))
       }
       Look::Wide => Some(identity_mark)
     }

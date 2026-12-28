@@ -5,7 +5,7 @@
 # 2. Its entrypoint keeps the station running: started again after it ends, not while an install holds its lock, and
 #    stopped with the container (a stand-in release that says what it was asked).
 # 3. The real release on the cloud installs and runs on it (a station joined by a stand-in cloud.json: the release
-#    fetched, the station started; its id said), with its Node.
+#    fetched, the station started; its id said).
 set -eu
 image=$1
 part=$2
@@ -66,7 +66,7 @@ docker run --rm -v "$vol:/home/stillfail" --entrypoint sh "$image" -c '
 docker run -d --name "$name" -v "$vol:/home/stillfail" -e STILLFAIL_CHANNEL="${STILLFAIL_CHANNEL:-beta}" "$image" >/dev/null
 until_in 240 '[ -f ~/.stillfail/run/station.json ]' || fail "the release did not install and start"
 docker exec "$name" sh -c '~/.stillfail/app/bin/stillfail station id' || fail "no station id"
-docker exec "$name" sh -c 'cat ~/.stillfail/app/VERSION; ~/.stillfail/app/node/bin/node -v'
+docker exec "$name" sh -c 'cat ~/.stillfail/app/VERSION'
 docker stop -t 30 "$name" >/dev/null
 fi
 echo "smoke: $part passed"

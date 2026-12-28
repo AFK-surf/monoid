@@ -2,6 +2,8 @@
 // stretches of work joined where they overlap (station/test/usage-workload.test.ts).
 
 import "js_json"
+import "jscase"
+import "readops_core"
 
 fn as_said(line : String) -> String {
   let r = match js_json::parse(line) { Ok(v) => v; Err(_) => panic("a line of the transcript") }
@@ -26,6 +28,69 @@ test "agy machine: a conversation is a database named by its id, its words in th
   assert(!agy_id("aaaaaaaa00000-4000-8000-000000000001.db") && !agy_id("aaaaaaaa-0000-4000-8000-00000000000g.db") && !agy_id("../aaaaa-0000-4000-8000-000000000001.db"))
   assert(agy_log("/", "/g/antigravity/conversations/" + id + ".db") == "/g/antigravity/brain/" + id + "/.system_generated/logs/transcript.jsonl")
   assert(agy_log("\\", "C:\\g\\conversations\\" + id + ".db") == "C:\\g\\brain\\" + id + "\\.system_generated\\logs\\transcript.jsonl")
+}
+
+test "fb292: agy_files discovers Windows sessions when fs.realpath returns forward-slash normalized paths and rejects escapes" {
+  let id_cli = "aaaaaaaa-0000-4000-8000-000000000001"
+  let id_app = "bbbbbbbb-0000-4000-8000-000000000002"
+  let id_esc_dir = "cccccccc-0000-4000-8000-000000000003"
+  let id_esc_name = "dddddddd-0000-4000-8000-000000000004"
+
+  let real_map : Map[String, String] = Map::new()
+  // Simulate host_shim::fs_realpath_local -> station_sys::realpath on Windows: returns forward slashes + canonical casing
+  real_map.set("c:\\users\\lin\\.gemini", "C:/Users/Lin/.gemini")
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\conversations", "C:/Users/Lin/.gemini/antigravity-cli/conversations")
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\conversations\\" + id_cli + ".db", "C:/Users/Lin/.gemini/antigravity-cli/conversations/" + id_cli + ".db")
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\conversations\\" + id_cli + ".db-wal", "C:/Users/Lin/.gemini/antigravity-cli/conversations/" + id_cli + ".db-wal")
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\brain\\" + id_cli + "\\.system_generated\\logs\\transcript.jsonl", "C:/Users/Lin/.gemini/antigravity-cli/brain/" + id_cli + "/.system_generated/logs/Transcript.jsonl")
+
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity\\conversations", "\\\\?\\C:\\Users\\Lin\\.gemini\\antigravity\\conversations")
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity\\conversations\\" + id_app + ".db", "C:/Users/Lin/.gemini/antigravity/conversations/" + id_app + ".db")
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity\\brain\\" + id_app + "\\.system_generated\\logs\\transcript.jsonl", "C:/Users/Lin/.gemini/antigravity/brain/" + id_app + "/.system_generated/logs/transcript.jsonl")
+
+  // Escaped symlink/junction pointing to another directory or filename must fail closed
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\conversations\\" + id_esc_dir + ".db", "C:/Users/Other/secret/" + id_esc_dir + ".db")
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\brain\\" + id_esc_dir + "\\.system_generated\\logs\\transcript.jsonl", "C:/Users/Lin/.gemini/antigravity-cli/brain/" + id_esc_dir + "/.system_generated/logs/transcript.jsonl")
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\conversations\\" + id_esc_name + ".db", "C:/Users/Lin/.gemini/antigravity-cli/conversations/other.db")
+  real_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\brain\\" + id_esc_name + "\\.system_generated\\logs\\transcript.jsonl", "C:/Users/Lin/.gemini/antigravity-cli/brain/" + id_esc_name + "/.system_generated/logs/transcript.jsonl")
+
+  let readdir_map : Map[String, Array[String]] = Map::new()
+  readdir_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\conversations", [id_cli + ".db", id_esc_dir + ".db", id_esc_name + ".db"])
+  readdir_map.set("c:\\users\\lin\\.gemini\\antigravity\\conversations", [id_app + ".db"])
+
+  let stamp_map : Map[String, (Double, Double)] = Map::new()
+  stamp_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\conversations\\" + id_cli + ".db", (100.0, 4096.0))
+  stamp_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\conversations\\" + id_cli + ".db-wal", (500.0, 1024.0))
+  stamp_map.set("c:\\users\\lin\\.gemini\\antigravity-cli\\brain\\" + id_cli + "\\.system_generated\\logs\\transcript.jsonl", (200.0, 512.0))
+  stamp_map.set("c:\\users\\lin\\.gemini\\antigravity\\conversations\\" + id_app + ".db", (300.0, 2048.0))
+  stamp_map.set("c:\\users\\lin\\.gemini\\antigravity\\brain\\" + id_app + "\\.system_generated\\logs\\transcript.jsonl", (350.0, 256.0))
+
+  let win_key = fn(p : String) -> String { jscase::lower(p.replace("/", "\\")) }
+  let realpath_fn = fn(p : String) -> Option[String] { real_map.get(win_key(p)) }
+  let readdir_fn = fn(p : String) -> Result[Option[Array[String]], readops_core::ReadError] { Ok(readdir_map.get(win_key(p))) }
+  let kind_fn = fn(p : String) -> Result[Option[String], readops_core::ReadError] {
+    if real_map.contains(win_key(p)) { Ok(Some("file")) } else { Ok(None) }
+  }
+  let stamp_fn = fn(p : String) -> Result[Option[(Double, Double)], readops_core::ReadError] { Ok(stamp_map.get(win_key(p))) }
+
+  let found = match agy_files_with("\\", Some("c:\\users\\lin/.gemini"), None, realpath_fn, readdir_fn, kind_fn, stamp_fn) {
+    Ok(xs) => xs
+    Err(_) => panic("agy_files_with failed")
+  }
+  debug_assert(found.length() == 2, "expected 2 valid Windows sessions, got " + found.length().to_string())
+  debug_assert(found[0].path == "C:\\Users\\Lin\\.gemini\\antigravity-cli\\conversations\\" + id_cli + ".db", "cli path: " + found[0].path)
+  debug_assert(found[0].at == 500.0 && found[0].size == 4096.0, "cli wal mtime must be observed")
+  debug_assert(found[1].path == "C:\\Users\\Lin\\.gemini\\antigravity\\conversations\\" + id_app + ".db", "app path: " + found[1].path)
+  debug_assert(found[1].at == 350.0 && found[1].size == 2048.0, "app log mtime observed")
+
+  // UNC verbatim prefix on Windows
+  debug_assert(agy_realpath_matches("\\", Some("\\\\?\\UNC\\srv\\share\\dir"), "\\\\srv\\share\\dir"), "unc match")
+  debug_assert(!agy_realpath_matches("\\", None, "C:\\Users\\Lin\\a.db"), "None rejected")
+
+  // POSIX sep == "/" preserves strict case sensitivity and literal backslash semantics
+  debug_assert(agy_realpath_matches("/", Some("/tmp/conv/a.db"), "/tmp/conv/a.db"), "posix exact match")
+  debug_assert(!agy_realpath_matches("/", Some("/tmp/conv/A.db"), "/tmp/conv/a.db"), "posix case mismatch rejected")
+  debug_assert(!agy_realpath_matches("/", Some("/tmp/conv/a/b.db"), "/tmp/conv/a\\b.db"), "posix backslash not normalized")
 }
 
 test "usage workload: stretches of work are joined where they touch, however many and in whatever order" {

@@ -655,7 +655,7 @@ pub fn project_chats(
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
   // (its filed chats made whole and those listed by their columns alone, chosen again below with what is changing: `filed_rows.pion`)
-  let mut pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: Map::new(), by_thread: Map::new(), moved: Map::new() }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
+  let mut pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: Map::new(), by_thread: Map::new(), moved: Map::new() }, stations) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
   if memo.stops() { return memo.stopped() }
   // A list without a tag filter can reuse its window and counts. Its finished body includes the displayed tags.
   if tag_changes.length() == 0 && list.filed_holds(pick) && list.same_arc_apart(arc_apart) && list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
@@ -766,7 +766,7 @@ pub fn project_chats(
     apart_sessions.push(changed_sessions[i])
   }
   arc_apart_in(arc_apart, station_addrs, apart_threads, apart_sessions, changed_sessions)
-  pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: changing_id_map, by_thread: changing_th_map, moved: moved_set }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
+  pick = match memo.filed_for(db, filed, reader, marks, FiledOver::{ made: made_here, failed: failed_sends, by_id: changing_id_map, by_thread: changing_th_map, moved: moved_set }, stations) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(p) => p }
   if memo.stops() { return memo.stopped() }
   let (arc_threads, arc_sessions) = arc_apart_sets(arc_apart)
 
@@ -1436,6 +1436,7 @@ pub fn project_chats(
   list.arc_sessions = arc_apart.1.copy()
   list.body = if tag_changes.length() == 0 { Some(body) } else { None }
   list.slim = match pick { Some(p) => p.slim; None => Map::new() }
+  list.slim_aliases = match pick { Some(p) => p.slim_aliases_map(); None => Map::new() }
   list.adv_gen_from = -1L
   list.made = if trusted && known.proved {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out, list.slim)

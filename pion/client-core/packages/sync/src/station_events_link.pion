@@ -10,6 +10,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "mesh"
 
 /// `link.ts` `MISSES`: tries not reached in a row after which a station is taken for down (reached before or not).
 let LINK_MISSES : Int = 3
@@ -242,6 +243,28 @@ pub fn StreamLink::message(self : StreamLink, lang : String, origin : String = "
     LinkWhy::Replaced => Some(i18n::tr(lang, "station.core.replaced"))
     LinkWhy::Failed(e) => Some(link_failure_words(e, lang, origin=origin))
   }
+}
+
+// Keep the original error code and words for retry policy, link status and trace classification.
+let EVENTS_HEAD_DETAIL : String = "events-head: "
+
+fn events_head_error(err : mesh::MeshError, path : String, uid : String, traceparent : String) -> effect::EffectError {
+  let details = EVENTS_HEAD_DETAIL + "path=" + path +
+  (if uid == "" { "" } else { " uid=" + uid }) +
+  (if traceparent == "" { "" } else { " traceparent=" + traceparent }) +
+  (if err.cause == "" { "" } else { " cause=" + err.cause.slice(0, if err.cause.length() < 256 { err.cause.length() } else { 256 }) })
+  mesh::MeshError::new(err.code, err.message, details).to_effect_error()
+}
+
+fn StreamLink::events_head_detail(self : StreamLink, lang : String, origin : String) -> Option[String] {
+  if self.why is LinkWhy::Failed(e) {
+    if let Some(err) = mesh::mesh_error_of(e) {
+      if err.cause.starts_with(EVENTS_HEAD_DETAIL) {
+        return Some(link_failure_words(e, lang, origin=origin) + " · " + err.cause)
+      }
+    }
+  }
+  None
 }
 
 /// A stream's failure in words: a station's refusal for its lock (`LockUnconfirmed`, `LockStation`'s

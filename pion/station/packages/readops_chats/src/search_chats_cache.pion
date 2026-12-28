@@ -23,6 +23,9 @@ let SEARCH_CORPUS_RECHECK_MS : Int64 = 15000L
 
 let SEARCH_CORPUS_MAX_DIRTY : Int = 256
 
+/// How long one search waits in all for commits under way, before it reads the store itself.
+let SEARCH_COMMIT_WAIT_MS : Int64 = 1000L
+
 struct CachedSearchThread {
   id : CachedAtom
   id_i64 : Int64
@@ -118,7 +121,7 @@ struct FillSlot {
   status : AtomicInt
 }
 
-// Closing a path's channel wakes all readers. Never wait under a lock.
+// Rebuilds by path, refreshes by path + "#refresh". Closing a slot's channel wakes its readers. Never wait under a lock.
 let SEARCH_CORPUS_FILLING : Mutex[Map[String, FillSlot]] = Mutex::new(Map::new())
 
 enum SearchCorpusLookup {
@@ -144,6 +147,9 @@ let SEARCH_CORPUS_FILLS : AtomicInt = AtomicInt::new(0)
 let SEARCH_CORPUS_HITS : AtomicInt = AtomicInt::new(0)
 
 let SEARCH_CORPUS_WAITING : AtomicInt = AtomicInt::new(0)
+
+// Told as each search begins to wait (key 0, tests alone).
+let SEARCH_CORPUS_WAIT_TOLD : Mutex[Map[Int, Channel[Bool]]] = Mutex::new(Map::new())
 
 let SEARCH_CORPUS_REBUILD_COLD : AtomicInt = AtomicInt::new(0)
 let SEARCH_CORPUS_REBUILD_EXT : AtomicInt = AtomicInt::new(0)
@@ -227,6 +233,33 @@ pub fn search_chats_cache_counts() -> (Int, Int, Int) {
 /// How many readers are currently waiting on an in-flight corpus fill (tests).
 pub fn search_chats_waiter_count() -> Int {
   SEARCH_CORPUS_WAITING.load()
+}
+
+/// Has `told` sent to as each search begins to wait for another's read or for a commit (tests).
+pub fn tell_search_chats_waits(told : Option[Channel[Bool]]) -> Unit {
+  SEARCH_CORPUS_WAIT_TOLD.with_lock(fn(m : Map[Int, Channel[Bool]]) -> Unit {
+    match told {
+      Some(c) => m.set(0, c)
+      None => {
+        let _ = m.remove(0)
+      }
+    }
+  })
+}
+
+fn search_corpus_wait_begins() -> Unit {
+  let _ = SEARCH_CORPUS_WAITING.fetch_add(1)
+  let mut told : Option[Channel[Bool]] = None
+  SEARCH_CORPUS_WAIT_TOLD.with_lock(fn(m : Map[Int, Channel[Bool]]) -> Unit { told = m.get(0) })
+  if let Some(c) = told { let _ = c.send(true) }
+}
+
+/// Waits, till `until`, for the commits under way that hide the generations.
+fn search_corpus_await_commits(db : sql_db::Db, until : Int64) -> Unit {
+  if !sql_db::chat_search_committing() { return }
+  search_corpus_wait_begins()
+  let _ = db.wait_chat_search_commits(until - host_shim::now_ms())
+  let _ = SEARCH_CORPUS_WAITING.fetch_add(-1)
 }
 
 /// How many stores' corpora are kept (tests).
@@ -849,7 +882,7 @@ fn search_corpus_drop(path : String, seq : Int) -> Unit {
 }
 
 /// Resolves a standing `SearchCorpusFile` for `sp_db` at `(og, oring, vg, vring, pg)`:
-/// pure hit (0 Map copy), incremental refresh (dirty threads/sessions), or single-flight rebuild.
+/// pure hit (0 Map copy), or a single-flight refresh (dirty threads/sessions) or rebuild.
 /// When a concurrent write invalidates an in-flight fill, waiters re-elect (or ask the caller to
 /// reopen its read snapshot via `RetrySnap`) instead of stampeding into concurrent SQLite scans.
 fn search_corpus_standing(
@@ -875,6 +908,7 @@ fn search_corpus_standing(
     })
     let mut dv_read : Option[Int64] = None
     let mut rebuild_reason = RebuildReason::Cold
+    let mut refresh : Option[CorpusRefresh] = None
     match hit {
       Some(f) => {
         let in_window = now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < SEARCH_CORPUS_RECHECK_MS
@@ -1011,18 +1045,7 @@ fn search_corpus_standing(
               return Ok(SearchCorpusLookup::Ready(updated))
             }
             let base = if ext_upgraded { SearchCorpusFile::{ ..f, ext_token: ext_tok_out } } else { f }
-            match search_corpus_refresh(sp_db, base, dirty_threads, dirty_sessions, og, oring, vg, vring, pg, pring, checked_ms) {
-              Ok(Some(refreshed)) => {
-                if refreshed.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
-                let _ = search_corpus_keep(path, refreshed, from_key)
-                return Ok(SearchCorpusLookup::Ready(refreshed))
-              }
-              Ok(None) => {
-                search_corpus_drop(path, f.seq)
-                return Ok(SearchCorpusLookup::Fallback)
-              }
-              Err(e) => return Err(e)
-            }
+            refresh = Some(CorpusRefresh::{ base, threads: dirty_threads, sessions: dirty_sessions, checked_ms })
           }
         } else {
           rebuild_reason = RebuildReason::ExtChanged
@@ -1030,11 +1053,13 @@ fn search_corpus_standing(
       }
       _ => ()
     }
+    // A refresh waits for another refresh only, never for a slower rebuild of an older snapshot.
+    let slot_key = if refresh is Some(_) { path + "#refresh" } else { path }
     let own_slot = FillSlot::{ done: Channel::new(1), status: AtomicInt::new(FILL_RUNNING) }
     let mut pending : Option[FillSlot] = None
     SEARCH_CORPUS_FILLING.with_lock(fn(active : Map[String, FillSlot]) -> Unit {
-      pending = active.get(path)
-      if pending is None { active.set(own_str(path), own_slot) }
+      pending = active.get(slot_key)
+      if pending is None { active.set(own_str(slot_key), own_slot) }
     })
     // A cancelled or stalled owner cannot hold a request indefinitely. Waiters share
     // the leader's result when it matches, re-elect when generations moved, and fall
@@ -1045,7 +1070,7 @@ fn search_corpus_standing(
       if rem <= 0L {
         return Ok(SearchCorpusLookup::Fallback)
       }
-      let _ = SEARCH_CORPUS_WAITING.fetch_add(1)
+      search_corpus_wait_begins()
       let wr = slot.done.recv_timeout(rem)
       let _ = SEARCH_CORPUS_WAITING.fetch_add(-1)
       waited_ok = wr.is_ok()
@@ -1083,16 +1108,47 @@ fn search_corpus_standing(
     }
     let (result, status) = match published {
       Some(fresh) => (Ok(SearchCorpusLookup::Ready(fresh)), FILL_PUBLISHED)
-      None => search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read, rebuild_reason)
+      None => match refresh {
+        Some(r) => search_corpus_refreshed(sp_db, path, r, og, oring, vg, vring, pg, pring)
+        None => search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read, rebuild_reason)
+      }
     }
     own_slot.status.store(status)
     SEARCH_CORPUS_FILLING.with_lock(fn(active : Map[String, FillSlot]) -> Unit {
-      let _ = active.remove(path)
+      let _ = active.remove(slot_key)
     })
     own_slot.done.close()
     return result
   }
   Ok(SearchCorpusLookup::Fallback)
+}
+
+/// Rows to read again on top of a kept corpus.
+struct CorpusRefresh {
+  base : SearchCorpusFile
+  threads : Array[Int64]
+  sessions : Array[String]
+  checked_ms : Int64
+}
+
+fn search_corpus_refreshed(
+  sp_db : sql_db::Db, path : String, r : CorpusRefresh,
+  og : Int, oring : Int, vg : Int, vring : Int, pg : Int, pring : Int,
+) -> (Result[SearchCorpusLookup, readops_core::ReadError], Int) {
+  let f = r.base
+  match search_corpus_refresh(sp_db, f, r.threads, r.sessions, og, oring, vg, vring, pg, pring, r.checked_ms) {
+    Ok(Some(refreshed)) => {
+      if refreshed.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
+      let from_key = Some((f.seq, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
+      let kept = search_corpus_keep(path, refreshed, from_key)
+      (Ok(SearchCorpusLookup::Ready(refreshed)), if kept { FILL_PUBLISHED } else { FILL_GEN_MOVED })
+    }
+    Ok(None) => {
+      search_corpus_drop(path, f.seq)
+      (Ok(SearchCorpusLookup::Fallback), FILL_GEN_MOVED)
+    }
+    Err(e) => (Err(e), FILL_UNCACHEABLE)
+  }
 }
 
 fn search_corpus_rebuild(

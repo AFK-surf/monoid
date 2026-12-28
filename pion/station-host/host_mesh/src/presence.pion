@@ -152,6 +152,8 @@ pub struct PlaneInbox {
   // What the sessions actor says of the station's accounts and sessions (`set_host_account_summary`): its JSON text,
   // "" until it has said any. Kept apart from the sampler's snapshot, which is written whole at each sample.
   account_summary : Mutex[String]
+  // Earliest deadline, last reported deadline, and whether this socket has received state.
+  schedule_due : Mutex[(Int64, Int64, Bool)]
   // The task CPU slots the station's queue holds and the tasks waiting there for slots (`set_host_task_slots`), as
   // the sessions actor last read its queue: none until it has.
   task_slots : Mutex[Array[Int]]
@@ -258,7 +260,7 @@ pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::over(host_runtime::BoundedC
 // first, so more than 256 asks by then once kept the station from ever starting.
 pub fn PlaneInbox::new_unopened() -> PlaneInbox { PlaneInbox::over(host_runtime::BoundedChan::new_unopened(256)) }
 
-fn PlaneInbox::over(input : host_runtime::BoundedChan[PlaneMessage]) -> PlaneInbox { PlaneInbox::{input,gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),drop_streams:Mutex::new(Map::new()),drop_streams_pending:AtomicInt::new(0),network_changed_gen:AtomicInt::new(0),network_changed_seen:AtomicInt::new(0),actor_answers:Channel::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),host_network:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),device_admit:Mutex::new(None),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new(),rig_unsent:Mutex::new(None),turn:None} }
+fn PlaneInbox::over(input : host_runtime::BoundedChan[PlaneMessage]) -> PlaneInbox { PlaneInbox::{input,gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),retired:AtomicInt::new(0),dark_wake:AtomicInt::new(0),probe_ask:Mutex::new(None),drop_streams:Mutex::new(Map::new()),drop_streams_pending:AtomicInt::new(0),network_changed_gen:AtomicInt::new(0),network_changed_seen:AtomicInt::new(0),actor_answers:Channel::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),host_software:Mutex::new(""),host_network:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),schedule_due:Mutex::new((-1L, -1L, false)),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),device_admit:Mutex::new(None),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new(),rig_unsent:Mutex::new(None),turn:None} }
 
 pub fn PlaneInbox::set_device_admit(self : PlaneInbox, ch : Option[host_runtime::BoundedChan[DeviceAdmitCheck]]) -> Unit {
   self.device_admit.set(ch)
@@ -823,6 +825,9 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
       Ok(id) => {
         self.opening=0L; self.tools.ws_gen = self.tools.ws_gen + 1L
         self.client.on_open(id,secs)
+        let (due, _, _) = self.inbox.schedule_due.lock()
+        self.inbox.schedule_due.set((due, -1L, false))
+        self.inbox.schedule_due.unlock()
         // (each workspace's record told anew on each socket, presence.ts `waysTeller`)
         self.ways_sync.told=Map::new(); self.tell_ways_cloud(secs)
         self.synced_person_roots=Map::new(); self.person_lock_retries.clear()
@@ -844,6 +849,9 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
   }
   let id=match self.client.ws_handle { Some(id) => id; None => return }
   if d.id==self.sending {
+    // A peer can send state and Close together. Keep sends blocked until the pending read
+    // delivers the close code used for replacement and removal.
+    if d.error == "the socket is closed" && self.reading != 0L { return }
     if d.error!="" { self.disconnect(None,d.error,now,secs); return }
     self.sending=0L
     self.send_next(id)
@@ -852,7 +860,12 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
       Err(e) => { self.disconnect(None,e.message,now,secs); return }
       Ok(Closed(code,why)) => { self.disconnect(code,why,now,secs); return }
       Ok(Text(frame)) => {
-        if frame != "pong" { update_rig_ips_from_json(self.net.rig_ips, decoded(frame)) }
+        let mut has_state = false
+        if frame != "pong" {
+          let body = decoded(frame)
+          update_rig_ips_from_json(self.net.rig_ips, body)
+          has_state = station_common::json_str_field(body, "type") == Some("state")
+        }
         let applied=self.client.on_text_frame(frame,secs)
         match applied.cloud_said {
           Some(station_cloud::CloudSaid::Release) => {
@@ -946,6 +959,12 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
         }
         for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
         if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
+        if has_state {
+          let (due, told, _) = self.inbox.schedule_due.lock()
+          self.inbox.schedule_due.set((due, told, true))
+          self.inbox.schedule_due.unlock()
+          self.tell_schedule_due(id)
+        }
         self.send_next(id)
       }
       _ => ()
@@ -1097,6 +1116,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.roster_grace_tick(now)
     p.rtt_tick(now)
     p.tick(now,secs)
+    if let Some(id) = p.client.ws_handle { p.tell_schedule_due(id) }
     p.hub_tick(clock_ms(),secs)
     p.rescue_tick(now,secs)
     match p.publish_presence(fs,path) { Err(e) => io_eprintln(w,e); Ok(_) => () }

@@ -3500,8 +3500,8 @@ pub fn fixture(mode : String) -> sfbase::Source {
           (sfbase::screen_made_input.v)(params)
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
-        // what a simulator's 日志 and 重启 App read (screen-simulator)
-        // what a simulator's 日志 and 重启 App read (screen-simulator)
+        // what a simulator's 调试 reads and asks (screen-simulator)
+        // what a simulator's 调试 reads and asks (screen-simulator)
         "screen.logs" => {
           let line = fn(at : String, level : String, words : String) -> codec::Json {
             codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::String("2026-11-02 " + at + ".000000+0800")), ("level", codec::Json::String(level)), ("app", codec::Json::String("Demo")), ("text", codec::Json::String(words))]))
@@ -3525,7 +3525,11 @@ pub fn fixture(mode : String) -> sfbase::Source {
           settings::fixture_remote_made_said(settings::text(p, "station"), "browser:" + settings::text(p, "id"))
           done(Ok(codec::Json::Object(collections::ordered_map_new())))
         }
-        "screen.settings" | "screen.setSetting" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("light")), ("textSize", codec::Json::String("large"))]))))
+        "screen.settings" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("light")), ("textSize", codec::Json::String("large")), ("enrolled", codec::Json::False)]))))
+        // (what it set, the rest as it was said)
+        "screen.setSetting" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([(settings::text(Some(params), "name"), codec::Json::String(settings::text(Some(params), "value")))]))))
+        "screen.statusBar" | "screen.biometrics" | "screen.recordStart" | "screen.recordStop" | "screen.openUrl" | "screen.push" | "screen.location" | "screen.uninstall" =>
+        done(Ok(codec::Json::Object(collections::ordered_map_new())))
         "chat.tabs.open" | "chat.tabs.close" | "chat.tabs.closeOthers" | "chat.tabs.closeRight" | "chat.tabs.move" | "chat.tabs.reopen" | "chat.tabs.front" | "chat.tabs.clear" | "chat.tabs.replace" =>
         done(fixture_tabs_call(f, name, params))
         "decision.show" => done(Ok(codec::Json::Null))

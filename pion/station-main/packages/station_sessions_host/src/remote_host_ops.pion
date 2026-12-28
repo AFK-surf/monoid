@@ -17,6 +17,10 @@ pub fn RemoteHost::cancel_relief(self : RemoteHost) -> Unit {
   let _ = self.call_remote("cancelRelief", [], fn(_) { () })
 }
 
+pub fn RemoteHost::cancel_round(self : RemoteHost) -> Unit {
+  let _ = self.call_remote("cancelRelief", [base_codec::json_str("round")], fn(_) { () })
+}
+
 /// `relieve(now, recentMs?, evictRooms?)`: evicts idle mirrors (and optionally idle session rooms) under low disk.
 pub fn RemoteHost::relieve(
   self : RemoteHost,

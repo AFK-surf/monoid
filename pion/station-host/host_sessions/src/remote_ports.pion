@@ -215,7 +215,7 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
       self.ask(ws,station,base_codec::json_obj(fields),None,answered(reply),no_bytes=on_no_bytes)
     },
     tree_bytes:fn(path : String, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      self.remote_tree("treeBytes", path, false, reply)
+      self.remote_tree("treeBytes", path, base_codec::json_bool(false), reply)
     },
     workspace_size:fn(path : String, limit : Int64, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       let pool = self.trees.pool
@@ -304,17 +304,27 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
     "load" => reply(Ok(self.host_load()))
     "tail" => reply(Ok(base_codec::json_str(log_tail(arg_str(args,0),arg_i64(args,1,50L).to_int()))))
     "jobJson" => reply(Ok(job_json(arg(args,0))))
-    "written" => reply(Ok(base_codec::json_null()))
+    "written" => {
+      self.invalidate_room_path(arg_str(args, 0))
+      reply(Ok(base_codec::json_null()))
+    }
     "seen" => reply(Ok(self.note_room_seen(arg_str(args,0),arg_str(args,1),arg_str(args,2))))
     "seenAt" => reply(Ok(match self.seen_at.get(arg_str(args,0)) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }))
     "forgetSeen" => { let _ = self.seen_at.remove(arg_str(args,0)); let _ = self.seen_written.remove(arg_str(args,0)); reply(Ok(base_codec::json_null())) }
     "closeRoom" => {
-      self.note_upkeep_progress()
+      match arg(args, 3) {
+        Str("relief") => self.note_upkeep_progress()
+        Str("round") => self.note_round_progress()
+        _ => {
+          self.note_upkeep_progress()
+          self.note_round_progress()
+        }
+      }
       reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
     }
     "removeTask" | "removeMirror" | "treeBytes" | "roomInfo" => {
-      let upkeep = arg(args, 1) is base_codec::Json::Bool(true)
-      self.remote_tree(op, arg_str(args, 0), upkeep, reply)
+      let cacheable = op == "roomInfo" && (arg(args, 2) is base_codec::Json::Bool(true))
+      self.remote_tree(op, arg_str(args, 0), arg(args, 1), reply, cacheable=cacheable)
     }
     "notify" => { self.notify(arg_str(args,0),arg_str(args,1)); reply(Ok(base_codec::json_null())) }
     "resolve" => {
@@ -336,6 +346,7 @@ fn Remoting::note_room_seen(self : Remoting, workspace : String, peer : String, 
   let room = self.root+"/sessions/"+crypto::sha256_hex(base_codec::json_stringify(parts).to_bytes())
   let now = remote_now()
   self.seen_at.set(room,now)
+  self.invalidate_room_path(room)
   let write = match self.seen_written.get(room) { Some(last) if now-last<60000L => false; _ => true }
   if write { let _ = station_sys::mkdir_p(room+"/work"); self.seen_written.set(room,now) }
   base_codec::json_obj([("work",base_codec::json_str(room+"/work")),("write",base_codec::json_bool(write)),("now",base_codec::json_int64(now))])
@@ -368,6 +379,11 @@ fn Remoting::close_room(self : Remoting, room : String, dirs : base_codec::Json,
   let gone = if station_sys::rename(room,room+suffix) { base_codec::json_str(room+suffix) } else { base_codec::json_null() }
   let _ = self.seen_at.remove(room)
   let _ = self.seen_written.remove(room)
+  if let Some(r) = room_of_path(self.root, room) {
+    let _ = self.room_size_cache.remove(r)
+    let _ = self.room_size_gen.remove(r)
+    self.room_close_epoch[0] = self.room_close_epoch[0] + 1L
+  }
   base_codec::json_obj([("aside",base_codec::json_arr(aside)),("room",gone)])
 }
 
@@ -402,6 +418,7 @@ fn Remoting::file_put(self : Remoting, path : String, req : base_codec::Json, re
             if station_sys::ensure_dir_mode_under_nofollow(real_root, parent_rel, 448).is_err() { reply(Err(rpc_err("cannot write the file"))); return }
           }
           if station_sys::publish_replace_under_nofollow(real_root, sp_rel, dst_rel).is_err() { reply(Err(rpc_err("cannot write the file"))); return }
+          self.invalidate_room_path(path)
           reply(Ok(base_codec::json_obj([("bytes",base_codec::json_int64(size)),("whole",base_codec::json_bool(true))])))
           return
         }
@@ -411,6 +428,7 @@ fn Remoting::file_put(self : Remoting, path : String, req : base_codec::Json, re
       if data.length().to_int64()!=size { reply(Err(rpc_err("the file did not all come"))); return }
       if is_link(path) { reply(Err(rpc_err("only regular files can be transferred"))); return }
       if !station_sys::write_file_atomic(path,data) { reply(Err(rpc_err("cannot write the file"))); return }
+      self.invalidate_room_path(path)
       reply(Ok(base_codec::json_obj([("bytes",base_codec::json_int64(size)),("whole",base_codec::json_bool(true))])))
     }
     _ => {
@@ -418,7 +436,10 @@ fn Remoting::file_put(self : Remoting, path : String, req : base_codec::Json, re
       let data = match base_codec::json_get(req,"data") { Some(Str(s)) => match base_codec::base64_decode(s) { Some(b) => b; None => { reply(Err(rpc_err("invalid file data"))); return } }; _ => Bytes::new(0) }
       let last = flag_of(req,"final")
       match put_chunk(self.root,path,offset,data,last) {
-        Ok(_) => reply(Ok(base_codec::json_obj([("bytes",base_codec::json_int(data.length())),("whole",base_codec::json_bool(last))])))
+        Ok(_) => {
+          self.invalidate_room_path(path)
+          reply(Ok(base_codec::json_obj([("bytes",base_codec::json_int(data.length())),("whole",base_codec::json_bool(last))])))
+        }
         Err(e) => reply(Err(rpc_err(e)))
       }
     }
@@ -805,7 +826,10 @@ fn Remoting::remote_store(self : Remoting, op : String, args : Array[base_codec:
       }
       reply(Ok(row))
     }
-    "jobsUp" => reply(Ok(self.jobs_up()))
+    "jobsUp" => {
+      self.note_round_progress()
+      reply(Ok(self.jobs_up()))
+    }
     "jobNotices" => {
       let out : Array[base_codec::Json] = []
       let notices = match station_store::list_job_notices(self.db,arg_str(args,0),newest=Some(arg_i64(args,1,20L).to_int())) {
@@ -815,7 +839,10 @@ fn Remoting::remote_store(self : Remoting, op : String, args : Array[base_codec:
       for n in notices { out.push(base_codec::json_obj([("at",base_codec::json_int64(n.at)),("text",base_codec::json_str(n.text))])) }
       reply(Ok(base_codec::json_arr(out)))
     }
-    "jobsEnds" => self.start_jobs_ends(args, reply)
+    "jobsEnds" => {
+      self.note_round_progress()
+      self.start_jobs_ends(args, reply)
+    }
     _ => self.jobs_store(op,args,reply)
   }
 }

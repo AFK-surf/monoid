@@ -5,7 +5,6 @@ import "paint"
 import "settings"
 import "sf"
 import "sfbase"
-import "sfnoel"
 import "sfpages"
 import "signals"
 import "ui"
@@ -353,15 +352,6 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         |> ignore
       })
     }
-    // 2026 Christmas Recap replay button (mounted once the prefs come, never for a newcomer)
-    r.show(at_once=true, fn() { sfbase::christmas_recap_feature.get() }, fn(recap) {
-      rail_key_node(recap, tips, at, fn() { sfnoel::recap_asked() }, fn() { sf::t("web-main.recap.replay") }, fn() { sfnoel::recap_open_manual() }, fn(k) {
-        // (never `sparks`: that is 一键整理's, in the sidebar beside it)
-        // (it nods as the recap opens, and as it is back here)
-        sfpages::santa_hat_node(k.sq, rail_icon_size, .By(k.ink), sfnoel::recap_open) |> ignore
-      })
-      |> ignore
-    }, loc="src/sfdesk/rail_node.pion@stillfail")
     // settings
     rail_key_node(r, tips, at, fn() { lit_place() == "settings" }, fn() { sf::t("web-pages.settings.title") }, rail_gear, fn(k) {
       sf::moving_icon_node(k.sq, fn() { "settings" }, rail_icon_size, k.ink, k.met, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore

@@ -699,6 +699,7 @@ fn Remoting::start_jobs_ends(
 }
 
 fn Remoting::finish_jobs_ends(self : Remoting, req_id : Int64, res : Result[String, String]) -> Unit {
+  self.note_round_progress()
   self.jobs_ends.finish(self.jobs, req_id, res)
 }
 

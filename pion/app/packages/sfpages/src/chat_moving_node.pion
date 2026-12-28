@@ -94,7 +94,7 @@ pub fn chat_moving_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
       line.box(fn(m) {
         m
         .width(.Is(Some(mark_w)), loc="src/sfpages/chat_moving_node.pion@stillfail")
-        .height(.By(fn() { Some(ui::sp_at(m.words_scale(), sf::theme().t.meta_line)) }), loc="src/sfpages/chat_moving_node.pion@stillfail")
+        .height(.By(fn() { Some(sf::node_sp_line(m, sf::theme().t.meta, sf::theme().t.meta_line)) }), loc="src/sfpages/chat_moving_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_moving_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/chat_moving_node.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfpages/chat_moving_node.pion@stillfail")

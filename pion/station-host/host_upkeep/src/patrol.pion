@@ -173,6 +173,7 @@ struct DedicatedCacheInner {
   mut last_cloud_kick_at : Option[Int64]
   mut last_external_caches_at : Option[Int64]
   mut last_pnpm_store_at : Option[Int64]
+  mut last_code_sign_clone_at : Option[Int64]
   external_no_gain_until : Array[Int64]
 }
 
@@ -190,6 +191,7 @@ pub fn DedicatedCacheState::new() -> DedicatedCacheState {
       last_cloud_kick_at: None,
       last_external_caches_at: None,
       last_pnpm_store_at: None,
+      last_code_sign_clone_at: None,
       external_no_gain_until: [0L],
     }),
   }
@@ -512,14 +514,14 @@ fn run_dedicated_caches_locked(
   let _ = lock.lock()
   let fields_res = state_fields_at(data)
   lock.unlock()
-  let (last_at, disk_pnpm_at) = match fields_res {
+  let (last_at, disk_pnpm_at, disk_csc_at) = match fields_res {
     Ok(fs) => {
       let doc = base_codec::json_obj(fs)
-      (dedicated.merge_last_external_caches_at(station_common::json_int64_field(doc, "lastExternalCachesAt")), station_common::json_int64_field(doc, "lastPnpmStoreAt"))
+      (dedicated.merge_last_external_caches_at(station_common::json_int64_field(doc, "lastExternalCachesAt")), station_common::json_int64_field(doc, "lastPnpmStoreAt"), station_common::json_int64_field(doc, "lastCodeSignCloneAt"))
     }
     Err(e) => {
       on_error("upkeep: " + e)
-      (dedicated.last_external_caches_at(), None)
+      (dedicated.last_external_caches_at(), None, None)
     }
   }
   if !due_ts(last_at, now, every_ms) {
@@ -555,7 +557,7 @@ fn run_dedicated_caches_locked(
     }
   })
   if let Some(pw) = post_w {
-    run_dedicated_post_mbc(pw, t, data, lock, dedicated, disk_pnpm_at, ports.homedir, hooks.ports.is_none(), now, is_dedicated, save, on_error)
+    run_dedicated_post_mbc(pw, t, data, lock, dedicated, disk_pnpm_at, disk_csc_at, ports.homedir, hooks.ports.is_none(), now, is_dedicated, save, on_error)
   }
   if !host_runtime::cancelled(t) {
     let _ = lock.lock()

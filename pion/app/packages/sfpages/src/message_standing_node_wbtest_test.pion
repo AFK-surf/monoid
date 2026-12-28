@@ -35,7 +35,7 @@ fn st_install(state : String, title : String, action : String, percent~ : Int = 
 fn st_switch(two~ : Bool = false) -> core_bus::TypedChatSwitchStation {
   let maple = core_bus::TypedChatSwitchStationTarget::{ id: "ws1/st2", name: "Maple", fit: "ready", profile: Some("Maple 团队号"), left: Some(84L) }
   let birch = core_bus::TypedChatSwitchStationTarget::{ id: "ws1/st3", name: "Birch", fit: "ready", profile: Some("Willow 个人号"), left: Some(40L) }
-  core_bus::TypedChatSwitchStation::{ session: "s-c1", reason: "limit", at: 9L, targets: core_bus::Rows::of(if two { [maple, birch] } else { [maple] }) }
+  core_bus::TypedChatSwitchStation::{ session: "s-c1", reason: "limit", at: 9L, targets: core_bus::Rows::of(if two { [maple, birch] } else { [maple] }), handoff_skip_reason: None, reset_at: None, reset_at_source: None, retry_at: None, active_jobs: None }
 }
 
 ///|

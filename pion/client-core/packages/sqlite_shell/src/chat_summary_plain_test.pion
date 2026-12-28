@@ -34,7 +34,7 @@ fn csp_answers(s : SqliteShell, db : sql::Sql, targets : Array[(String, String)]
   for i in at..<s.ran.length() { if s.ran[i].contains("INDEXED BY " + CSP_INDEX) { named = true } }
   let out : Array[String] = []
   for t in targets {
-    out.push(match rows.get(t.0 + "\u{1}" + t.1) {
+    out.push(match rows.get(store::listed_target_key(t.0, t.1)) {
       Some(c) => c.id + "\n" + c.record.unwrap_or("(none)")
       None => "(no row)"
     })

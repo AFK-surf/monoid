@@ -41,6 +41,7 @@ fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, kin
   let headers = told_headers(kind)
   base_codec::json_obj_set(headers, "stillfail-idempotent", base_codec::json_str("1"))
   base_codec::json_obj_set(headers, "stillfail-build", base_codec::json_str(self.version))
+  base_codec::json_obj_set(headers, "stillfail-inline-agy", base_codec::json_str("1"))
   let raw = body.to_bytes()
   if zstd && raw.length() >= 512 && !headers_has_ci(headers, "content-encoding") && is_zstd_compressible_type(headers_get_str_ci(headers, "content-type")) {
     let args = base_codec::json_obj([("level", base_codec::json_int(3)), ("window", base_codec::json_int(20))])

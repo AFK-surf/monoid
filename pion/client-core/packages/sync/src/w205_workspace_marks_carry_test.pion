@@ -107,27 +107,27 @@ test "w205 keep_opened_reply carries inbox_memo.kept with 0 marks_kept queries, 
 
   // Non-updating outcomes (Stale and Matched) leave inbox_memo.kept untouched and preserve cold parity.
   guard c.inbox_memo.kept.get(OPS_WS) is Some(held_nonupd) else { panic("missing kept memo") }
-  let g_nonupd = held_nonupd.chat_gen
+  let g_nonupd = opened_chat_gen(c.db)
   let read_stale = OpenedFetch::{ ..read, expected: "wrong-digest" }
   w205s_must(c.keep_opened_reply(read_stale, xs2, d2), "keep_opened_reply stale")
-  w205s_must(held_nonupd.chat_gen == g_nonupd, "stale leaves chat_gen unchanged")
+  w205s_must(held_nonupd.chat_guard.is_current(c.db) && opened_chat_gen(c.db) == g_nonupd, "stale leaves chat_gen unchanged")
   let (read_match, d_match) = w205s_seed_parent(c, st1, "p-match", 72, "m-1")
   let _ = ku_marks_cold(c)
   guard c.inbox_memo.kept.get(OPS_WS) is Some(held_match) else { panic("missing kept memo") }
-  let g_match = held_match.chat_gen
+  let g_match = opened_chat_gen(c.db)
   let xs_match = w205s_children("m-1", false)
   w205s_must(c.keep_opened_reply(read_match, xs_match, d_match), "keep_opened_reply matched")
-  w205s_must(held_match.chat_gen == g_match, "matched leaves chat_gen unchanged")
+  w205s_must(held_match.chat_guard.is_current(c.db) && opened_chat_gen(c.db) == g_match, "matched leaves chat_gen unchanged")
   w205s_must(kio_marks(c) == ku_marks_cold(c), "matched cold parity")
 
   // Fail-closed 1: stale generation (concurrent chat write) leaves inbox_memo.kept unadvanced.
   guard c.inbox_memo.kept.get(OPS_WS) is Some(held) else { panic("missing kept memo") }
-  let g_prev = held.chat_gen
+  let g_prev = opened_chat_gen(c.db)
   ikb_run(c, "UPDATE chat SET unread=0 WHERE station=? AND id='l1'", [base_codec::json_str(st1)])
   ikb_run(c, "UPDATE chat SET unread=0 WHERE station=? AND id='l2'", [base_codec::json_str(st1)])
-  // Calling with (g_prev, g_prev+1) when actual chat gen is g_prev+2 must NOT advance held.chat_gen.
+  // Calling with (g_prev, g_prev+1) when actual chat gen is g_prev+2 must NOT advance held.chat_guard.
   c.inbox_memo.advance_kept_over_chat_writes(c.db, st1, [], ArchivedTold::{ touched: false, keys: [], all: false }, g_prev, g_prev + 1L)
-  w205s_must(held.chat_gen == g_prev, "fail-closed on mismatched chat generation")
+  w205s_must(!held.chat_guard.is_current(c.db), "fail-closed on mismatched chat generation")
   c.workspace_marks.changed(st1, ["l1", "l2"])
   let at_reload = s.ran.length()
   let reloaded = kio_marks(c)
@@ -204,14 +204,14 @@ test "w205 keep_opened_reply does not advance inbox_memo.kept when cg_after - cg
   let (read, _) = w205s_seed_parent(c, st1, "p-span", 73, "s-1")
   let _ = ku_marks_cold(c)
   guard c.inbox_memo.kept.get(OPS_WS) is Some(held) else { panic("missing kept memo") }
-  let g_prev = held.chat_gen
+  let g_prev = opened_chat_gen(c.db)
   let xs2 = w205s_children("s-2", true)
   let d2 = protocol::digest(base_codec::json_arr(xs2))
   inject[0] = true
   w205s_must(c.keep_opened_reply(read, xs2, d2), "keep_opened_reply updated with extra write")
   w205s_must(!inject[0], "extra chat write injected")
   w205s_must(opened_chat_gen(c.db) - g_prev == 2L, "chat span is 2, got " + (opened_chat_gen(c.db) - g_prev).to_string())
-  w205s_must(held.chat_gen == g_prev, "fail-closed: did not advance over span > 1")
+  w205s_must(!held.chat_guard.is_current(c.db), "fail-closed: did not advance over span > 1")
   c.workspace_marks.changed(st1, ["l1"])
   let at = raw.ran.length()
   let reloaded = kio_marks(c)

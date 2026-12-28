@@ -74,7 +74,7 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
     let row_h = fn() {
       b.words_redone() |> ignore
       let base_h = if compact { button_height() } else { chooser_h }
-      dmax(base_h, node_sp(b, ui::tree_theme().leading(.L5).unwrap_or(18.0)).ceil() + 2.0 * 2.0)
+      node_control_h(b, base_h, (ui::style_words(chooser_words).size, ui::tree_theme().leading(.L5).unwrap_or(18.0)))
     }
     let x = if compact { 8.0 } else if capsule && at_foot { card_foot_words_in(chooser_h) } else { chooser_x }
     let comma_made = comma_look_set.untracked()

@@ -1,9 +1,11 @@
 // An account's database whose WAL the worker gives back (sql_native_wal_worker.c), as the driver opens, checkpoints,
 // closes and removes it. The SQLite a test links is the apps' in CI (`test/ci-sqlite.sh`), elsewhere the system's,
 // which may be older than what the worker asks (3.51.3): these force the worker on for it, and write no more than a checkpoint racing
-// a WAL reset leaves alone (one writer, the worker settled before the next commit past its threshold).
+// a WAL reset leaves alone (one writer, the worker settled before the next commit past its threshold). The concurrent
+// mixed-write stress test never forces the worker on older SQLite (< 3.51.3) and skips there instead.
 
 import "sql"
+import "store"
 
 extern "C" fn ww_settle(h : Int64, retries : Int) -> Int = "sqn_wal_settle"
 extern "C" fn ww_stats(h : Int64, out : Ptr) -> Int = "sqn_wal_stats"
@@ -361,4 +363,201 @@ test "high-water commits honor fg and bg wait caps, report walWorkerHwWaitMs, an
   let _ = ok(sql::delete_db(r.sh, "inhdst"))
   r.done()
   force_wal_worker(false)
+}
+
+fn ww_pad(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<n {
+    let ch = (97 + (i % 26)).to_byte().to_int()
+    sb.write_byte(ch.to_byte())
+  }
+  sb.to_string()
+}
+
+fn ww_letter_json(id : Int, pad : String) -> String {
+  "{\"id\":" + id.to_string() + ",\"body\":\"" + pad + "\"}"
+}
+
+fn ww_sort_i64(a : Array[Int64]) -> Unit {
+  for i in 1..<a.length() {
+    let v = a[i]
+    let mut j = i - 1
+    while j >= 0 && a[j] > v {
+      a[j + 1] = a[j]
+      j -= 1
+    }
+    a[j + 1] = v
+  }
+}
+
+fn ww_sample_wal(path : String, peak : Int64) -> Int64 {
+  let sz = file_size(path + "-wal")
+  if sz > peak { sz } else { peak }
+}
+
+test "real C WAL worker and letter.layout migration mixed writes stay bounded and complete" (world : World) {
+  if !wal_worker_usable() || sqlite_ffi::libversion_number() < 3051003 {
+    return
+  }
+  let r = rig("-ww-letter")
+  let path = r.dir + "/databases/acct.db"
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let h = wal_worker_of(db.id)
+  must(h > 0L, "the worker attached")
+
+  // Old schema: WITHOUT ROWID `letter` table + `letter_n` index + `meta` table + foreground `fg_notes` table.
+  let _ = ok(db.exec("CREATE TABLE letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID; CREATE INDEX letter_n ON letter (station, thread, n); CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE fg_notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)"))
+  let old_sql = sql::col_text(ok(db.all("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'letter'"))[0], 0)
+  must(old_sql.contains("WITHOUT ROWID"), "seed letter table is WITHOUT ROWID")
+
+  let pad = ww_pad(3450)
+  let seed_rows = 8000
+  let batch = 500
+  let mut wal_peak_bytes = 0L
+  for base in 0..<(seed_rows / batch) {
+    let _ = ok(db.exec("BEGIN IMMEDIATE"))
+    for j in 0..<batch {
+      let id = base * batch + j
+      let payload = ww_letter_json(id, pad)
+      let _ = ok(db.run_typed(
+        "INSERT INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)",
+        params=[sql::SqlParam::Text("st1"), sql::SqlParam::Int(1), sql::SqlParam::Int(id), sql::SqlParam::Text(payload)],
+      ))
+    }
+    let _ = ok(db.exec("COMMIT"))
+    wal_peak_bytes = ww_sample_wal(path, wal_peak_bytes)
+  }
+
+  db.set_wal_fg(true)
+  let t0 = clock_monotonic_us()
+  let fg_us : Array[Int64] = []
+  let mut maint_steps = 0
+  let mut wal_yields = 0
+  let mut fg_writes = 0
+  let mut fg_letter_inserts = 0
+  let mut done = false
+  let max_iters = 50000
+  let mut iter = 0
+  while !done && iter < max_iters {
+    iter += 1
+    let owed = db.wal_owed_frames()
+    if owed >= 2000 {
+      // Backpressure round: verify foreground remains readable/writable, kick worker, and deterministically settle.
+      let note_id = fg_writes
+      let note_body = "fg-" + note_id.to_string()
+      let ft0 = clock_monotonic_us()
+      let _ = ok(db.run_typed(
+        "INSERT INTO fg_notes (id, body) VALUES (?, ?)",
+        params=[sql::SqlParam::Int(note_id), sql::SqlParam::Text(note_body)],
+      ))
+      fg_us.push(clock_monotonic_us() - ft0)
+      fg_writes += 1
+      let got_rows = ok(db.all("SELECT body FROM fg_notes WHERE id = ?", params=[base_codec::json_int(note_id)]))
+      must(got_rows.length() == 1 && sql::col_text(got_rows[0], 0) == note_body, "fg_notes point read mismatch at " + note_id.to_string())
+      wal_peak_bytes = ww_sample_wal(path, wal_peak_bytes)
+      db.wal_kick()
+      must(unsafe { ww_settle(h, 1) } == 1, "worker settled whole on backpressure")
+      wal_yields += 1
+      wal_peak_bytes = ww_sample_wal(path, wal_peak_bytes)
+    } else {
+      maint_steps += 1
+      match store::maint_letter_layout(db, Some(sql::budget(ms=Some(50L), give_way=true)), 64) {
+        store::MaintStepped::More(false) => done = true
+        store::MaintStepped::More(true) => ()
+        store::MaintStepped::Out => ()
+        store::MaintStepped::Refused(m) => panic("maint_letter_layout refused: " + m)
+        store::MaintStepped::Failed(m) => panic("maint_letter_layout failed: " + m)
+      }
+      wal_peak_bytes = ww_sample_wal(path, wal_peak_bytes)
+
+      let note_id = fg_writes
+      let note_body = "fg-" + note_id.to_string()
+      let ft0 = clock_monotonic_us()
+      let _ = ok(db.run_typed(
+        "INSERT INTO fg_notes (id, body) VALUES (?, ?)",
+        params=[sql::SqlParam::Int(note_id), sql::SqlParam::Text(note_body)],
+      ))
+      fg_us.push(clock_monotonic_us() - ft0)
+      fg_writes += 1
+      let got_rows = ok(db.all("SELECT body FROM fg_notes WHERE id = ?", params=[base_codec::json_int(note_id)]))
+      must(got_rows.length() == 1 && sql::col_text(got_rows[0], 0) == note_body, "fg_notes point read mismatch at " + note_id.to_string())
+
+      if maint_steps % 5 == 0 {
+        let lid = seed_rows + fg_letter_inserts
+        let lbody = "{\"id\":" + lid.to_string() + ",\"fg\":true}"
+        let _ = ok(db.run_typed(
+          "INSERT INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)",
+          params=[sql::SqlParam::Text("st1"), sql::SqlParam::Int(1), sql::SqlParam::Int(lid), sql::SqlParam::Text(lbody)],
+        ))
+        fg_letter_inserts += 1
+        let lrows = ok(db.all(
+          "SELECT json FROM letter WHERE station = ? AND thread = ? AND n = ?",
+          params=[base_codec::json_str("st1"), base_codec::json_int(1), base_codec::json_int(lid)],
+        ))
+        must(lrows.length() == 1 && sql::col_text(lrows[0], 0) == lbody, "fg letter point read mismatch at " + lid.to_string())
+      }
+      wal_peak_bytes = ww_sample_wal(path, wal_peak_bytes)
+    }
+  }
+  let wall_ms = (clock_monotonic_us() - t0) / 1000L
+  must(done, "maint_letter_layout reached Done within " + max_iters.to_string() + " iters")
+  db.wal_kick()
+  must(unsafe { ww_settle(h, 1) } == 1, "worker settled at end")
+
+  let new_sql = sql::col_text(ok(db.all("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'letter'"))[0], 0)
+  must(!new_sql.contains("WITHOUT ROWID"), "letter table still WITHOUT ROWID: " + new_sql)
+  must(sql::col_int(ok(db.all("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'letter_was'"))[0], 0) == 0, "letter_was removed")
+  must(sql::col_int(ok(db.all("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'letter_n'"))[0], 0) == 0, "letter_n removed")
+  let want_letters = seed_rows + fg_letter_inserts
+  must(sql::col_int(ok(db.all("SELECT COUNT(*) FROM letter"))[0], 0) == want_letters, "letter count matches")
+  must(sql::col_int(ok(db.all("SELECT COUNT(*) FROM fg_notes"))[0], 0) == fg_writes, "fg_notes count matches")
+  // Sample original seed rows and foreground-inserted letter rows.
+  for s in [0, seed_rows / 2, seed_rows - 1] {
+    let expected = ww_letter_json(s, pad)
+    let rows = ok(db.all("SELECT json FROM letter WHERE station = 'st1' AND thread = 1 AND n = ?", params=[base_codec::json_int(s)]))
+    must(rows.length() == 1 && sql::col_text(rows[0], 0) == expected, "seed letter content mismatch at " + s.to_string())
+  }
+  if fg_letter_inserts > 0 {
+    let last_fg = seed_rows + fg_letter_inserts - 1
+    let expected = "{\"id\":" + last_fg.to_string() + ",\"fg\":true}"
+    let rows = ok(db.all("SELECT json FROM letter WHERE station = 'st1' AND thread = 1 AND n = ?", params=[base_codec::json_int(last_fg)]))
+    must(rows.length() == 1 && sql::col_text(rows[0], 0) == expected, "last fg letter mismatch")
+  }
+  must(sql::col_text(ok(db.all("PRAGMA integrity_check"))[0], 0) == "ok", "integrity_check ok")
+
+  let runs = ww_stat(h, 4)
+  let wholes = ww_stat(h, 5)
+  let fallback = ww_stat(h, 7)
+  let hw_waits = ww_stat(h, 10)
+  let wal_gen = ww_stat(h, 11)
+  let hw_wait_us = ww_stat(h, 12)
+  must(runs >= 1L && wholes >= 1L && fallback == 0L && wal_gen >= 1L, "worker stats invalid: runs=" + runs.to_string() + " wholes=" + wholes.to_string() + " fallback=" + fallback.to_string() + " wal_gen=" + wal_gen.to_string())
+  must(wal_peak_bytes > 0L && wal_peak_bytes <= 64L * 1024L * 1024L, "wal_peak_bytes out of bounds: " + wal_peak_bytes.to_string())
+
+  ww_sort_i64(fg_us)
+  let n_fg = fg_us.length()
+  let fg_p50_ms = if n_fg > 0 { fg_us[n_fg / 2] / 1000L } else { 0L }
+  let fg_p90_ms = if n_fg > 0 { fg_us[(n_fg * 9) / 10] / 1000L } else { 0L }
+  let fg_max_ms = if n_fg > 0 { fg_us[n_fg - 1] / 1000L } else { 0L }
+  io_println(
+    world,
+    "wal_worker_letter_mixed_stress: wal_peak_bytes=" + wal_peak_bytes.to_string() +
+    " runs=" + runs.to_string() +
+    " wholes=" + wholes.to_string() +
+    " wal_gen=" + wal_gen.to_string() +
+    " hw_waits=" + hw_waits.to_string() +
+    " hw_wait_us=" + hw_wait_us.to_string() +
+    " maint_steps=" + maint_steps.to_string() +
+    " wal_yields=" + wal_yields.to_string() +
+    " fg_writes=" + fg_writes.to_string() +
+    " fg_letter_inserts=" + fg_letter_inserts.to_string() +
+    " fg_p50_ms=" + fg_p50_ms.to_string() +
+    " fg_p90_ms=" + fg_p90_ms.to_string() +
+    " fg_max_ms=" + fg_max_ms.to_string() +
+    " wall_ms=" + wall_ms.to_string()
+  )
+
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
 }

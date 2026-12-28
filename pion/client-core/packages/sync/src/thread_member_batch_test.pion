@@ -27,10 +27,7 @@ fn tmb_insert(n : Int) -> String {
 }
 
 fn tmb_upsert(n : Int) -> String {
-  if n == 1 { return sql_thread_upsert() }
-  let groups : Array[String] = []
-  for _ in 0..<n { groups.push("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)") }
-  "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES " + groups.join(", ")
+  sql_thread_upsert_many(n)
 }
 
 fn tmb_delete(n : Int) -> String {

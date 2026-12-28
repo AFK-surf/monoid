@@ -8,21 +8,13 @@ import "station_sys"
 
 // What a sync the stop, or a change of the settings, cut short answers.
 let S3_STOPPED : String = "S3 backup cancelled"
-
 let live_stale : String = "The backup changed during export. Export it again."
-
 let LIVE_STEP_YIELDED : String = "Live publication yielded for newer head"
-
 let LIVE_VERIFIED_PACKS_TTL_MS : Int64 = 3600000L
-
 let LIVE_VERIFIED_PACKS_MAX : Int = 4096
-
 let LIVE_VERIFIED_PACKS_MAX_ENTRIES : Int = 65536
-
 let LIVE_INVENTORY_YIELD_MS : Int64 = 20000L
-
 let LIVE_PREFETCH_LOG_FILE_MAX : Int64 = 1048576L
-
 let LIVE_PREFETCH_LOG_TOTAL_MAX : Int64 = 8388608L
 
 fn live_prefetch_tail_logs(data : String, head : station_replica::Head) -> Map[String, Bytes] {
@@ -79,10 +71,11 @@ struct LiveVerifiedPacks {
   mut sweep_seq : Int
   mut total_entries : Int
   mut earliest_verified_at_mono_ms : Int64
+  step : LiveStepReuse
 }
 
 fn LiveVerifiedPacks::new() -> LiveVerifiedPacks {
-  LiveVerifiedPacks::{ packs: Map::new(), sweep_seq: -1, total_entries: 0, earliest_verified_at_mono_ms: 0L }
+  LiveVerifiedPacks::{ packs: Map::new(), sweep_seq: -1, total_entries: 0, earliest_verified_at_mono_ms: 0L, step: LiveStepReuse::new() }
 }
 
 fn LiveVerifiedPacks::clear(self : LiveVerifiedPacks) -> Unit {
@@ -90,11 +83,29 @@ fn LiveVerifiedPacks::clear(self : LiveVerifiedPacks) -> Unit {
   self.sweep_seq = -1
   self.total_entries = 0
   self.earliest_verified_at_mono_ms = 0L
+  self.step.clear()
+}
+
+fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit {
+  if let Some(vp) = self.packs.get(locator) {
+    let _ = self.packs.remove(locator)
+    if self.packs.length() == 0 { self.total_entries = 0; self.earliest_verified_at_mono_ms = 0L; return }
+    self.total_entries -= vp.entries.length()
+    if self.total_entries < 0 { self.total_entries = 0 }
+    if vp.verified_at_mono_ms == self.earliest_verified_at_mono_ms {
+      let mut earliest = 0L; let mut has_any = false
+      for k in self.packs.keys() {
+        let t = self.packs[k].verified_at_mono_ms
+        if !has_any || t < earliest { earliest = t; has_any = true }
+      }
+      self.earliest_verified_at_mono_ms = if has_any { earliest } else { 0L }
+    }
+  }
 }
 
 fn LiveVerifiedPacks::prepare(self : LiveVerifiedPacks, sweep_seq : Int) -> Unit {
-  if self.packs.length() > 0 && self.sweep_seq != sweep_seq { self.clear() }
-  if self.packs.length() == 0 { self.sweep_seq = sweep_seq }
+  if (self.packs.length() > 0 || self.step.pin != "") && self.sweep_seq != sweep_seq { self.clear() }
+  if self.packs.length() == 0 && self.step.pin == "" { self.sweep_seq = sweep_seq }
 }
 
 fn live_verified_pack_expired(vp : LiveVerifiedPack, now_mono_ms : Int64) -> Bool {
@@ -183,7 +194,15 @@ fn live_verify_pack_cached(
       return Ok(0)
     }
   }
-  let pack = snap.cat.open_pack(locator)?
+  let pack = match snap.cat.open_pack(locator) {
+    Ok(p) => p
+    Err(e) => {
+      if live_adopt_prior_pack_missing_or_corrupt(e) || e == "Invalid S3 object size" {
+        if let Some(vp) = verified_packs { vp.remove(locator) }
+      }
+      return Err(e)
+    }
+  }
   let verified_entries : Map[String, Bool] = Map::new()
   let missing : Map[String, Bool] = Map::new()
   for hash in hashes { missing.set("b:s:" + hash, true) }
@@ -192,7 +211,10 @@ fn live_verify_pack_cached(
     if k.starts_with("b:s:") { verified_entries.set(k, true) }
     let _ = missing.remove(k)
   }
-  if missing.length() != 0 { return Err(catalog_bad) }
+  if missing.length() != 0 {
+    if let Some(vp) = verified_packs { vp.remove(locator) }
+    return Err(catalog_bad)
+  }
   for hash in hashes { st.verified_small.set(hash, locator) }
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) == init_sweep_seq {
     if let Some(vp) = verified_packs {
@@ -661,11 +683,12 @@ fn live_sync_with(
   }
   let mut after = gen_made(head.gen)
   let mut keep_generation = false
+  let stamp_wm = if stamp == "" { -1L } else { let at = stamp.index_of(":"); base_codec::parse_int64_str(if at >= 0 { stamp.slice(0, at) } else { stamp }).unwrap_or(-1L) }
   // (the catalog keeps `check`: it holds the origin alone, never the whole head)
   let origin = head.origin
   let open_catalog = fn() -> Result[Catalog,String] {
+    keep_generation = false
     let access = s3_step("store",fn() { catalog_access(db,target,ws,origin,origin,[],backup) })?
-    keep_generation = stamp.ends_with(":") && (match access.pin { Some(p) => p.ledger.is_none(); None => true })
     let mut opened = false
     let check = fn() -> Result[Unit,String] {
       if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
@@ -675,10 +698,15 @@ fn live_sync_with(
         Ok(())
       })
     }
-    let guarded = CatalogAccess::{..access,check:check}
-    let cat = Catalog::open(level.client,ws,origin,Some(guarded),sink=eff_sink)?
+    let cat = Catalog::open(level.client,ws,origin,Some(CatalogAccess::{..access,check:check}),sink=eff_sink)?
     opened = true
-    if cat.replayed { keep_generation = false; return Err(live_stale) }
+    let pending_replay = catalog_live_replay_after(db, level.client.target, ws, origin, stamp_wm)
+    if cat.replayed || pending_replay {
+      keep_generation = false
+      if let Some(vp) = verified_packs { vp.clear() }
+      return Err(live_stale)
+    }
+    keep_generation = stamp != ""
     check()?
     Ok(cat)
   }
@@ -687,8 +715,14 @@ fn live_sync_with(
     let (cat, mod_seq, sweep_seq) = catalog_open_plan_unlocked(
       level.client, eff_sink, db, target, ws, origin, origin, [], backup, stop_now, stop_now, open_catalog,
       op="live_publish_plan", claim_op="live_publish_claim",
-      after_open_locked=fn(_ro_cat, access) {
-        keep_generation = stamp.ends_with(":") && (match access.pin { Some(p) => p.ledger.is_none(); None => true })
+      after_open_locked=fn(ro_cat, access) {
+        let pending_replay = catalog_live_replay_after(db, level.client.target, ws, origin, stamp_wm)
+        if ro_cat.replayed || pending_replay {
+          keep_generation = false
+          if let Some(vp) = verified_packs { vp.clear() }
+          return Err(live_stale)
+        }
+        keep_generation = stamp != ""
         let check = fn() -> Result[Unit,String] {
           if stop_now() { return Err(S3_STOPPED) }
           s3_step("store",fn() {

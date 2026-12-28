@@ -1,6 +1,7 @@
 import "base_codec"
 import "job_runs"
 import "sql_db"
+import "station_jobs"
 import "station_store"
 import "station_sys"
 
@@ -105,5 +106,199 @@ test "schedule restart settles only interrupted commands and pages wakes with or
     js_must(page.length() == 201, "second page")
     for i in 1..<200 { js_must(page[i + 1].run_id == "p" + i.to_string(), "rowid order") }
     db.close()
+  }
+}
+
+fn restart_jobs(db : sql_db::Db, dir : String) -> station_jobs::JobManager {
+  let notices = InboxNotices::new()
+  station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    jobs_tell(db, notices, fn(_ : String) -> Unit {}),
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+}
+
+fn restart_probe_plan(db : sql_db::Db, mode : String) -> String {
+  let sql = schedule_cut_off_probe_sql(db)
+  let expected = match mode {
+    "unbound" => SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL
+    "by_session" => SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL
+    _ => SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL
+  }
+  js_must(sql == expected, mode + " sql mismatch: " + sql)
+  let plan : Array[String] = []
+  for row in da_ok(db.all("EXPLAIN QUERY PLAN " + sql, []), "probe plan") {
+    let detail = jp_str(row, "detail")
+    plan.push(detail)
+    if mode != "fallback" {
+      js_must(!detail.contains("SCAN job_runs") && !detail.contains("SCAN r ") && !detail.contains("SCAN jobs"), mode + " bad scan: " + detail)
+    }
+    if mode == "unbound" {
+      js_must(!detail.contains("SCAN j "), mode + " bad j scan: " + detail)
+    } else if mode == "by_session" && detail.contains("SCAN j ") {
+      js_must(detail.contains("USING INDEX jobs_schedule_by_session"), mode + " bare j scan: " + detail)
+    }
+  }
+  let text = plan.join(" | ")
+  if mode == "unbound" {
+    js_must(text.contains("USING INDEX job_runs_unbound") && text.contains("SEARCH j ") && text.contains("(id=?)") && !text.contains("TEMP B-TREE"), text)
+  } else if mode == "by_session" {
+    js_must(text.contains("USING INDEX jobs_schedule_by_session") && text.contains("USING INDEX job_runs_by_job") && !text.contains("TEMP B-TREE"), text)
+  }
+  text
+}
+
+fn restart_cut_off_read_only(db : sql_db::Db, other : sql_db::Db, jobs : station_jobs::JobManager) -> Unit {
+  let mark = db.meter_mark()
+  da_ok(other.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    schedule_runs_cut_off(db, jobs, 9L)
+    Ok(())
+  }), "schedule_runs_cut_off while another connection holds the write lock")
+  let (ran, whole) = db.ran_since(mark)
+  js_must(whole, "complete meter")
+  let mut saw_probe = false
+  for r in ran {
+    js_must(!r.text.starts_with("BEGIN") && !r.text.starts_with("UPDATE") && !r.text.starts_with("CREATE") && !r.text.starts_with("ALTER"), r.text)
+    if r.text.contains("COALESCE(j.command, ?) <> ?") { saw_probe = true }
+  }
+  js_must(saw_probe, "probe did not execute")
+}
+
+test "schedule restart probe skips write lock for prompt runs and uses existing indexes" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["unbound", "by_session", "fallback"] {
+    let dir = scratch("schedule-restart-probe-" + mode)
+    let path = dir + "/stillfail.db"
+    let db = restart_db(path)
+    let other = da_ok(sql_db::Db::attach(path), "other")
+    occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+    occ_run(db, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
+    if mode == "by_session" {
+      occ_run(db, "DROP INDEX job_runs_unbound")
+    } else if mode == "fallback" {
+      occ_run(db, "DROP INDEX job_runs_unbound")
+      occ_run(db, "DROP INDEX jobs_schedule_by_session")
+    }
+    occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500) INSERT INTO jobs(id,state,kind,command) SELECT 'h'||i,'exited','schedule','run' FROM n")
+    occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'hr'||i,'h'||i,'schedule',1,'ok' FROM (WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500) SELECT i FROM n)")
+    occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<457) INSERT INTO jobs(id,state,kind,command) SELECT 'p'||i,'running','schedule',CASE i WHEN 1 THEN NULL ELSE '' END FROM n")
+    occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) SELECT 'pr'||id,id,'schedule',1,'running','prompt' FROM jobs WHERE id LIKE 'p%'")
+    occ_run(db, "INSERT INTO jobs(id,state,kind,command) VALUES ('nonsched','running',NULL,'run')")
+    occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES ('nsr','nonsched','schedule',1,'running','prompt')")
+    let jobs = restart_jobs(db, dir)
+    for analyze in [false, true] {
+      if analyze { occ_run(db, "ANALYZE") }
+      let _ = restart_probe_plan(db, mode)
+      let steps = plq_steps(db, fn() -> Unit {
+        restart_cut_off_read_only(db, other, jobs)
+      })
+      let cap = if mode == "fallback" { 25000 } else { 15000 }
+      js_must(steps > 0 && steps < cap, mode + " steps=" + steps.to_string() + " cap=" + cap.to_string())
+    }
+    let still_running = da_ok(db.all("SELECT COUNT(*) AS n FROM job_runs WHERE outcome='running'", []), "still running")
+    js_must(int_column(still_running[0], "n") == 458L, mode + " prompt and non-schedule runs untouched")
+    other.close()
+    db.close()
+    occ_rm(dir)
+  }
+}
+
+test "schedule_runs_cut_off cuts off only unbound running commands with or without job_runs_unbound" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["unbound", "by_session", "fallback"] {
+    for analyze in [false, true] {
+      let dir = scratch("schedule-restart-cut-" + mode)
+      let db = restart_db()
+      occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+      occ_run(db, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
+      if mode == "by_session" {
+        occ_run(db, "DROP INDEX job_runs_unbound")
+      } else if mode == "fallback" {
+        occ_run(db, "DROP INDEX job_runs_unbound")
+        occ_run(db, "DROP INDEX jobs_schedule_by_session")
+      }
+      occ_run(db, "INSERT INTO jobs(id,state,kind,command,schedule_json,last_slot) VALUES ('once','running','schedule','run','{\"type\":\"once\",\"atMs\":1}','1'),('manual','running','schedule','run','{\"type\":\"once\",\"atMs\":1}','1'),('repeat','running','schedule','run',NULL,NULL),('wake','running','schedule','',NULL,NULL),('nullcmd','running','schedule',NULL,NULL,NULL),('done','running','schedule','run',NULL,NULL),('other','running',NULL,'run',NULL,NULL)")
+      occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text,exit_code) SELECT id,id,CASE id WHEN 'manual' THEN 'manual' ELSE 'schedule' END,1,'running','prompt',CASE id WHEN 'done' THEN 0 END FROM jobs WHERE state='running' ORDER BY rowid")
+      occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,turn_id,exit_code) VALUES ('bound','once','schedule',1,'running','turn',NULL),('error','once','schedule',1,'running',NULL,1)")
+      if analyze { occ_run(db, "ANALYZE") }
+      let jobs = restart_jobs(db, dir)
+      let errs : Array[String] = []
+      schedule_runs_cut_off(db, jobs, 9L, log_err=fn(m : String) -> Unit { errs.push(m) })
+      js_must(errs.length() == 0, mode + " unexpected error: " + errs.join("|"))
+      let cut_rows : Array[String] = []
+      for row in da_ok(db.all("SELECT id FROM job_runs WHERE outcome='failed' AND summary='cut off by restart' AND ended_at=9 ORDER BY id", []), "cut rows") {
+        cut_rows.push(jp_str(row, "id"))
+      }
+      js_must(cut_rows.join(",") == "manual,once,repeat", mode + " cut rows: " + cut_rows.join(","))
+      let live : Array[String] = []
+      for row in da_ok(db.all("SELECT id FROM job_runs WHERE outcome='running' ORDER BY id", []), "live") {
+        live.push(jp_str(row, "id"))
+      }
+      js_must(live.join(",") == "bound,done,error,nullcmd,other,wake", mode + " live: " + live.join(","))
+      let over = da_ok(db.all("SELECT id FROM jobs WHERE state='exited' AND exit_code=-1", []), "settle")
+      js_must(over.length() == 1 && jp_str(over[0], "id") == "once", mode + " settled once")
+      db.close()
+      occ_rm(dir)
+    }
+  }
+}
+
+test "schedule_runs_cut_off falls back when by_session indexes mismatch and logs fallback errors" (w : World) {
+  station_sys::set_world(w)
+  for bad_idx in ["jobs_schedule_by_session", "job_runs_by_job"] {
+    let dir = scratch("schedule-restart-badidx-" + bad_idx)
+    let db = restart_db()
+    occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+    occ_run(db, "DROP INDEX job_runs_unbound")
+    if bad_idx == "jobs_schedule_by_session" {
+      occ_run(db, "CREATE INDEX jobs_schedule_by_session ON jobs (session_key, started_at DESC) WHERE kind IN ('schedule')")
+    } else {
+      occ_run(db, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
+      occ_run(db, "DROP INDEX job_runs_by_job")
+      occ_run(db, "CREATE INDEX job_runs_by_job ON job_runs (job_id, started_at DESC) WHERE outcome = 'ok'")
+    }
+    occ_run(db, "INSERT INTO jobs(id,state,kind,command,schedule_json,last_slot) VALUES ('once','running','schedule','run','{\"type\":\"once\",\"atMs\":1}','1')")
+    occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES ('r1','once','schedule',1,'running','')")
+    let jobs = restart_jobs(db, dir)
+    let errs : Array[String] = []
+    schedule_runs_cut_off(db, jobs, 9L, log_err=fn(m : String) -> Unit { errs.push(m) })
+    js_must(errs.length() == 0, bad_idx + " unexpected err: " + errs.join("|"))
+    let row = da_ok(db.all("SELECT outcome, summary, ended_at FROM job_runs WHERE id='r1'", []), "r1")
+    js_must(row.length() == 1 && jp_str(row[0], "outcome") == "failed" && jp_str(row[0], "summary") == "cut off by restart" && int_column(row[0], "ended_at") == 9L, bad_idx + " run not cut off")
+    let over = da_ok(db.all("SELECT state, exit_code FROM jobs WHERE id='once'", []), "once")
+    js_must(over.length() == 1 && jp_str(over[0], "state") == "exited" && int_column(over[0], "exit_code") == -1L, bad_idx + " job not settled")
+    db.close()
+    occ_rm(dir)
+  }
+  for mode in ["unbound", "by_session"] {
+    let dir = scratch("schedule-restart-err-" + mode)
+    let db = restart_db()
+    occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+    occ_run(db, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
+    if mode == "by_session" { occ_run(db, "DROP INDEX job_runs_unbound") }
+    let want_probe = if mode == "unbound" { SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL } else { SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL }
+    js_must(schedule_cut_off_probe_sql(db) == want_probe, mode + " unexpected probe selection")
+    occ_run(db, "ALTER TABLE jobs RENAME COLUMN command TO cmd_gone")
+    let jobs = restart_jobs(db, dir)
+    let errs : Array[String] = []
+    let seen : Array[String] = []
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql == SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL || sql == SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL || sql == SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL {
+        seen.push(sql)
+      }
+    }))
+    schedule_runs_cut_off(db, jobs, 9L, log_err=fn(m : String) -> Unit { errs.push(m) })
+    db.set_query_observer(None)
+    if mode == "unbound" {
+      js_must(seen.length() == 1 && seen[0] == SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL, "unbound seen=" + seen.length().to_string())
+    } else {
+      js_must(seen.length() == 2 && seen[0] == SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL && seen[1] == SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL, "by_session seen=" + seen.length().to_string())
+    }
+    js_must(errs.length() == 1 && errs[0].contains("jobs: schedule cut-off probe failed:"), mode + " expected log_err: " + errs.join("|"))
+    db.close()
+    occ_rm(dir)
   }
 }

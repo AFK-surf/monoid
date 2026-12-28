@@ -2300,7 +2300,7 @@ let md_split_cache : Array[MdArraySplit] = []
 
 let chat_tabs_empty : core_bus::TypedChatTabs = core_bus::TypedChatTabs::{ open: core_bus::Rows::of([]), shown: Option::None, auto: Option::None, can_reopen: Option::None }
 
-pub let chat_switch_none : core_bus::TypedChatSwitchStation = core_bus::TypedChatSwitchStation::{ session: "", reason: "", at: 0L, targets: core_bus::Rows::of([]) }
+pub let chat_switch_none : core_bus::TypedChatSwitchStation = core_bus::TypedChatSwitchStation::{ session: "", reason: "", at: 0L, targets: core_bus::Rows::of([]), handoff_skip_reason: Option::None, reset_at: Option::None, reset_at_source: Option::None, retry_at: Option::None, active_jobs: Option::None }
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")

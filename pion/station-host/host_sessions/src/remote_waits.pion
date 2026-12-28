@@ -31,7 +31,9 @@ fn DiskLowJob::run(self : DiskLowJob) -> Unit {
 }
 
 fn Remoting::drain_place_checks(self : Remoting) -> Unit {
-  if self.trees.drain() { self.note_upkeep_progress() }
+  let (relief_progressed, round_progressed) = self.trees.drain(self.upkeep_gen, self.round_gen)
+  if relief_progressed { self.note_upkeep_progress() }
+  if round_progressed { self.note_round_progress() }
   let items : Array[(Int64, String, String)] = []
   self.place_done.with_lock(fn(done) {
     for item in done { items.push(item) }

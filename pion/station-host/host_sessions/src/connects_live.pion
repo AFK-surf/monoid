@@ -1838,29 +1838,42 @@ fn resolve_feishu_post_connect_id(
   if want_ws == "" {
     return Err("this station has no Feishu bot in this chat's workspace")
   }
+  let own_feishu = ws_own_feishu_from_data(data, want_ws)
   let home_opt = home_ws_opt(home_ws)
   let bots : Array[(String, String, String, String)] = []
   let seen : Map[String, Bool] = Map::new()
-  for c in host_connects::read_connects_config_path(data) {
-    if c.enabled && c.kind == "feishu" && connect_effective_ws(c, home_opt) == want_ws && !seen.contains(c.id) {
-      seen.set(c.id, true)
-      bots.push((c.id, c.bind_profile, c.bind_runtime, field(c.bind_json, "model")))
-    }
-  }
-  match remote_connects_kept(data) {
-    Obj(records) => {
-      for kv in records {
-        let (local_key, rec) = kv
-        let station = field(rec, "station")
-        let desc = prop(rec, "described")
-        if station != "" && field(desc, "workspace") == want_ws && (field(desc, "kind") == "feishu" || field(desc, "platform") == "lark") && !seen.contains(local_key) {
-          seen.set(local_key, true)
-          let bind = prop(desc, "bind")
-          bots.push((local_key, field(bind, "profile"), field(bind, "runtime"), field(bind, "model")))
-        }
+  if own_feishu {
+    for c in starter_owned_feishu_connects(db, data, session, want_ws, home_ws) {
+      if !seen.contains(c.id) {
+        seen.set(c.id, true)
+        bots.push((c.id, c.bind_profile, c.bind_runtime, field(c.bind_json, "model")))
       }
     }
-    _ => ()
+    if bots.length() == 0 {
+      return Err(OWN_FEISHU_REFUSAL)
+    }
+  } else {
+    for c in host_connects::read_connects_config_path(data) {
+      if c.enabled && c.kind == "feishu" && connect_effective_ws(c, home_opt) == want_ws && !seen.contains(c.id) {
+        seen.set(c.id, true)
+        bots.push((c.id, c.bind_profile, c.bind_runtime, field(c.bind_json, "model")))
+      }
+    }
+    match remote_connects_kept(data) {
+      Obj(records) => {
+        for kv in records {
+          let (local_key, rec) = kv
+          let station = field(rec, "station")
+          let desc = prop(rec, "described")
+          if station != "" && field(desc, "workspace") == want_ws && (field(desc, "kind") == "feishu" || field(desc, "platform") == "lark") && !seen.contains(local_key) {
+            seen.set(local_key, true)
+            let bind = prop(desc, "bind")
+            bots.push((local_key, field(bind, "profile"), field(bind, "runtime"), field(bind, "model")))
+          }
+        }
+      }
+      _ => ()
+    }
   }
   if bots.length() == 0 {
     return Err("this station has no Feishu bot in this chat's workspace")

@@ -3,6 +3,8 @@
 // left, and that another chat finishing lays out nothing of the long chat being flung.
 
 import "codec"
+import "host"
+import "hostapi"
 import "ui"
 import "view"
 
@@ -324,4 +326,34 @@ test "B5_recv_during_drag is opt-in, records each mode and applies two pushes pe
     recording_check(name,r.fbuf_path,r.drawn_frames)
   }
   ignore(remove_dir(dir))
+}
+
+test "sfbench: patch_host_for_bench wires glyphs_ahead_able and shape_detached from native host" {
+  let prev_host = hostapi::host()
+  let prev_ext = hostapi::host_ext()
+  let prev_detached = hostapi::shape_detached_able()
+  let cur = hostapi::Host::noop()
+  hostapi::set_host(cur)
+  hostapi::set_host_ext(hostapi::HostExt::noop())
+  let before_ahead = hostapi::glyphs_ahead_able()
+  let before_detached = hostapi::shape_detached_able()
+  let rec = recorder_new("", 0.0, 0.0, 1.0)
+  patch_host_for_bench(cur, true, rec, 0.0, 0.0, 0.0)
+  let got_ahead = hostapi::glyphs_ahead_able()
+  let got_detached = hostapi::shape_detached_able()
+  let want_ahead = host::native_host().glyphs_ahead_able()
+  let want_detached = host::shape_detached_ptr() != ptr_null()
+  hostapi::set_host(prev_host)
+  hostapi::set_host_ext(prev_ext)
+  unsafe {
+    hostapi::set_native_shape(if prev_detached { host::shape_detached_ptr() } else { ptr_null() })
+  }
+  if before_ahead || before_detached {
+    panic("sfbench test: expected noop host to disable glyphs_ahead and detached shaping")
+  }
+  if got_ahead != want_ahead || got_detached != want_detached {
+    panic(
+      "sfbench test: native text patch mismatch glyphs_ahead_able=\{got_ahead} (want \{want_ahead}), shape_detached_able=\{got_detached} (want \{want_detached})",
+    )
+  }
 }

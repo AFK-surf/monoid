@@ -7,9 +7,10 @@ import "station_sys"
 // for again where what it goes by is not read now, and looked at till a turn of it begins, whatever let go of it. The
 // helpers are cap_look_test.pion's, cap_restart_test.pion's and hourly_cap_restart_test.pion's.
 
-// What is due in `chat`: its agent's wait ("a wait"), a turn cut off, looked at again ("cut off") or as its station starts
-// ("starting"), or a turn that has its place at its account's cap, where there is room now ("in its place").
-fn os_dues() -> Array[String] { ["a wait", "cut off", "starting", "in its place"] }
+// What is due in `chat`: its agent's wait ("a wait"), a turn cut off, looked at again ("cut off"), as its station starts
+// ("starting") or as its account's lender may serve it ("its lender"), or a turn that has its place at its account's cap, where
+// there is room now ("in its place").
+fn os_dues() -> Array[String] { ["a wait", "cut off", "starting", "its lender", "in its place"] }
 
 fn os_due(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, dir : String, clock : ActorClock, launches : Channel[ActorRunnerRequest], hourly : Bool, has : String, at : String) -> TurnOwner {
   if has == "in its place" {
@@ -25,7 +26,9 @@ fn os_due(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, dir : S
   }
   let owner = hcr_process(dir, clock, launches)
   let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
-  if has == "starting" { crash_resume_later(owner, "chat", "cut", 1L) } else { waits_back(w, db, owner) }
+  if has == "starting" { crash_resume_later(owner, "chat", "cut", 1L) } else if has == "its lender" {
+    owner.retries.borrow_queue_set(BorrowQueueKind::AutoResume, "chat", BorrowRetry::{ key: "chat", host: "h", cache: "c", turn: "cut", tid: 1L, due_mono_ms: clock.now_mono() + CAP_LOOK_MS, scheduled_at: 0L })
+  } else { waits_back(w, db, owner) }
   clock.advance(CAP_LOOK_MS)
   owner
 }
@@ -95,7 +98,7 @@ test "own start: whether one may begin is said in one place, where a command goe
     }
     says("may", "nothing said")
     hcr_says(db, "-compact")
-    says("may, and something waits", "a command not looked at yet")
+    says("in " + LOOK_AGAIN_FIRST_MS.to_string(), "a command only the store has")
     owner.rooms.schedule_thread_command("chat", Compact, 1L, 9L)
     says("in 0", "a command yet to be done")
     let _ = owner.rooms.take_pending_thread_command()

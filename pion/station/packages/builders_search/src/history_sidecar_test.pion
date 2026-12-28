@@ -463,3 +463,29 @@ test "history_sidecar: packer marks >4 MiB line and >16384 gram overflow as unin
   hsc_expect(p_huge.staged_blocks.length() == 1, "huge line occupies its own block")
   hsc_expect(p_huge.staged_blocks[0].unindexed && p_huge.staged_blocks[0].grams.length() == 0, ">4 MiB single line sets unindexed=1")
 }
+
+test "history_sidecar: urgent queue deduplicates and upgrades force_rebuild" {
+  clear_history_sidecar_urgent_queue()
+  enqueue_history_sidecar_path("/tmp/hsc_u1.jsonl", runtime="", force_rebuild=false)
+  enqueue_history_sidecar_path("/tmp/hsc_u1.jsonl", runtime="claude", force_rebuild=true)
+  enqueue_history_sidecar_path("/tmp/hsc_u2.jsonl", runtime="codex", force_rebuild=true)
+  enqueue_history_sidecar_path("/tmp/hsc_u2.jsonl", runtime="claude", force_rebuild=false)
+  hsc_expect(history_sidecar_urgent_pending() == 2, "dedup keeps 2 unique items")
+  match pop_history_sidecar_urgent_item() {
+    Some((p, rt, fr)) => hsc_expect(p == "/tmp/hsc_u1.jsonl" && rt == "claude" && fr, "u1 upgraded runtime and force_rebuild")
+    None => panic("expected u1")
+  }
+  match pop_history_sidecar_urgent_item() {
+    Some((p, rt, fr)) => hsc_expect(p == "/tmp/hsc_u2.jsonl" && rt == "codex" && fr, "u2 preserves runtime and force_rebuild")
+    None => panic("expected u2")
+  }
+  hsc_expect(pop_history_sidecar_urgent_item().is_none(), "queue empty after pops")
+  clear_history_sidecar_urgent_queue()
+}
+
+test "history_sidecar: reason codes preserved" {
+  clear_history_sidecar_urgent_queue()
+  hsc_expect(history_sidecar_reason_code("Invalid time value") == "invalid_entry_time", "reason code maps Invalid time value")
+  hsc_expect(history_sidecar_reason_code("file_stale") == "file_stale", "reason code keeps file_stale")
+  hsc_expect(history_sidecar_reason_code("file_not_indexed") == "file_not_indexed", "reason code keeps file_not_indexed")
+}

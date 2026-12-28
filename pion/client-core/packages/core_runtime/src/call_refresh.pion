@@ -1,6 +1,7 @@
 // The call's own frame identifies the destination the write used. Never infer it from a message id.
 import "base_codec"
 import "protocol"
+import "store"
 import "sync"
 
 struct ReadRefresh {
@@ -16,13 +17,12 @@ struct CallRefresh {
   mut lists : Option[OverlayLists]
   no_prior : Bool
   epoch : Int64
-  moved : Int64
+  moved_guard : store::DbGuard
   writes : Int64
   takes : Int
   watch : Option[(Option[sync::CoreEvent]) -> Option[(String, Int)]]
   mut empty : Bool
-  chat : Int64
-  agent : Int64
+  chat_guard : store::DbGuard
   single : Bool
   mut events : Int
   mut target : Option[(String, Int)]
@@ -38,13 +38,17 @@ fn chat_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Opti
         _ => return None
       }
       let box = sess.core.outbox
+      let moved_guard = store::DbGuard::new(["moved"], require_trusted=false)
+      let _ = moved_guard.settle(sess.db)
+      let chat_guard = store::DbGuard::new(["chat", "chat_agent"], require_trusted=false)
+      let _ = chat_guard.settle(sess.db)
       Some(CallRefresh::{
         read: if name == "chat.read" {
           Some(ReadRefresh::{ lists: sess.runtime_subs.named("chats"), unchanged: false })
         } else { None },
-        name, auth: sess.core.auth.aggregate_auth_gen(), sliced: None, lists: None, epoch: sess.core.account_epoch, moved: sess.db.table_generation("moved"),
+        name, auth: sess.core.auth.aggregate_auth_gen(), sliced: None, lists: None, epoch: sess.core.account_epoch, moved_guard,
         writes: sess.db.write_generation(), takes: box.takes(), watch: sess.core.watch_chat_call(name, p),
-        empty: box.waiting() == 0 && sess.refreshes.left() == 0, chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
+        empty: box.waiting() == 0 && sess.refreshes.left() == 0, chat_guard,
         no_prior: sess.refreshes.left() == 0,
         single: box.waiting() == 0 && !sess.db.is_read_only() && !opt_str_param(p, "session").unwrap_or("").starts_with("new:"),
         events: -1, target: None, outbox_queued: None, frame_clean_send: false,
@@ -56,7 +60,7 @@ fn chat_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Opti
 
 fn CallRefresh::current(self : CallRefresh, sess : RuntimeSession) -> Bool {
   !sess.stopped && !sess.core.membership.is_session_invalidated() && !sess.core.membership.is_unauthenticated() &&
-  self.epoch == sess.core.account_epoch && self.moved == sess.db.table_generation("moved") &&
+  self.epoch == sess.core.account_epoch && self.moved_guard.is_current(sess.db) &&
   sess.core.outbox.takes() == self.takes + 1 && sess.core.outbox.waiting() == 0
 }
 
@@ -77,17 +81,14 @@ struct OverlayLists {
   epoch : Int64
   ws : String
   auth : Int
-  moved : Int64
-  chat : Int64
-  agent : Int64
+  guard_ : store::DbGuard
   readers : Array[RuntimeSub]
   mut complete : Bool
 }
 
 fn OverlayLists::current(self : OverlayLists, sess : RuntimeSession) -> Bool {
   if self.epoch != sess.core.account_epoch || !sess.live_sync_enabled || sess.db.is_read_only() || !sess.core.attend_shown() || sess.stopped || slots_multi(sess) || !is_primary_slot(sess) ||
-  self.auth != sess.core.auth.aggregate_auth_gen() || self.moved != sess.db.table_generation("moved") ||
-  !chat_tables_current(sess, self.chat, self.agent) { return false }
+  self.auth != sess.core.auth.aggregate_auth_gen() || !self.guard_.is_current(sess.db) { return false }
   let now = sess.runtime_subs.named("chats")
   if now.length() != self.readers.length() { return false }
   for i in 0..<now.length() {
@@ -111,14 +112,15 @@ fn OverlayLists::filter(self : OverlayLists, sess : RuntimeSession) -> (protocol
 fn overlay_lists(sess : RuntimeSession, ws : String, ev : sync::CoreEvent, call : Option[CallRefresh]) -> Option[OverlayLists] {
   if !sess.live_sync_enabled || !is_primary_slot(sess) || slots_multi(sess) || sess.db.is_read_only() || sess.refreshes.own_from > 0 ||
   !sess.core.attend_shown() || sess.core.router.active_subs_named("chats").length() > 0 { return None }
+  let guard_ = store::DbGuard::new(["moved", "chat", "chat_agent"], require_trusted=false)
+  let _ = guard_.settle(sess.db)
   let lists = OverlayLists::{
     read_key: None, writes: 0L,
-    ws, epoch: sess.core.account_epoch, auth: sess.core.auth.aggregate_auth_gen(), moved: sess.db.table_generation("moved"),
-    chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
+    ws, epoch: sess.core.account_epoch, auth: sess.core.auth.aggregate_auth_gen(), guard_,
     readers: sess.runtime_subs.named("chats"), complete: false,
   }
   if call is Some(c) {
-    if !c.no_prior || !c.single || c.events != 1 || !c.current(sess) || c.auth != lists.auth || c.chat != lists.chat || c.agent != lists.agent ||
+    if !c.no_prior || !c.single || c.events != 1 || !c.current(sess) || c.auth != lists.auth || !c.chat_guard.is_current(sess.db) ||
     !(ev is sync::CoreEvent::OverlayApplied(_, _, kind) && kind == c.name) { return None }
     c.lists = Some(lists)
   }
@@ -146,10 +148,6 @@ fn CallRefresh::finish_overlay_lists(self : CallRefresh, sess : RuntimeSession) 
   false
 }
 
-fn chat_tables_current(sess : RuntimeSession, chat : Int64, agent : Int64) -> Bool {
-  chat == sess.db.table_generation("chat") && agent == sess.db.table_generation("chat_agent")
-}
-
 struct SlicedChats {
   readers : Array[RuntimeSub]
   mut complete : Bool
@@ -157,7 +155,7 @@ struct SlicedChats {
 
 fn CallRefresh::can_slice_chats(self : CallRefresh, sess : RuntimeSession) -> Bool {
   self.current(sess) && sess.live_sync_enabled && !sess.db.is_read_only() && sess.core.attend_shown() &&
-  self.auth == sess.core.auth.aggregate_auth_gen() && chat_tables_current(sess, self.chat, self.agent) &&
+  self.auth == sess.core.auth.aggregate_auth_gen() && self.chat_guard.is_current(sess.db) &&
   sess.core.router.active_subs_named("chats").length() == 0
 }
 
@@ -219,9 +217,10 @@ fn CallRefresh::unchanged_read(self : CallRefresh, sess : RuntimeSession) -> Boo
 fn CallRefresh::read_lists(self : CallRefresh, sess : RuntimeSession, key : (String, String)) -> Option[OverlayLists] {
   if self.read.is_none() || !self.no_prior || !self.single || self.events != 1 || !self.current(sess) ||
   self.auth != sess.core.auth.aggregate_auth_gen() || sess.refreshes.own_from > 0 || sess.core.router.active_subs_named("chats").length() > 0 { return None }
+  let guard_ = store::DbGuard::new(["moved", "chat", "chat_agent"], require_trusted=false)
+  let _ = guard_.settle(sess.db)
   let lists = OverlayLists::{
-    read_key: Some(key), writes: sess.db.write_generation(), ws: "", epoch: self.epoch, auth: self.auth, moved: self.moved,
-    chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
+    read_key: Some(key), writes: sess.db.write_generation(), ws: "", epoch: self.epoch, auth: self.auth, guard_,
     readers: sess.runtime_subs.named("chats"), complete: false,
   }
   if !lists.current(sess) { return None }
@@ -260,14 +259,12 @@ fn composer_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> 
   let vault = core.auth.vault_global_gen()
   let conn = core.auth.conn_seq()
   let takes = core.outbox.takes()
-  let moved = sess.db.table_generation("moved")
-  let pending = sess.db.table_generation("pending")
-  let chat = sess.db.table_generation("chat")
+  let guard_ = store::DbGuard::new(["moved", "pending", "chat"], require_trusted=false)
+  let _ = guard_.settle(sess.db)
   Some(fn(reply) {
     if !stable() || core.account_epoch != epoch || core.auth.aggregate_auth_gen() != auth ||
     core.auth.vault_global_gen() != vault || core.auth.conn_seq() != conn ||
-    core.outbox.takes() != takes + 1 || sess.db.table_generation("moved") != moved ||
-    sess.db.table_generation("pending") != pending || sess.db.table_generation("chat") != chat ||
+    core.outbox.takes() != takes + 1 || !guard_.is_current(sess.db) ||
     core.router.settled_subscriptions(names) != subs { return None }
     watched.remaining(core.composers, reply)
   })

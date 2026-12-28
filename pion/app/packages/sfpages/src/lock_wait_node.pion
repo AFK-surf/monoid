@@ -504,7 +504,7 @@ fn lock_note_node(parent : view::View, words : () -> String, turning? : Bool, in
       row.box(fn(g) {
         g
         .width(.Is(Some(lock_spin)), loc="src/sfpages/lock_wait_node.pion@stillfail")
-        .height(.By(fn() { Some(sf::node_sp(g, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/lock_wait_node.pion@stillfail")
+        .height(.By(fn() { Some(sf::node_line(g, ui::tree_theme().text_size(.Meta))) }), loc="src/sfpages/lock_wait_node.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfpages/lock_wait_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/lock_wait_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/lock_wait_node.pion@stillfail")

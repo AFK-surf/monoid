@@ -734,8 +734,13 @@ fn pause_for_alternative(w : Option[World], db : sql_db::Db, owner : TurnOwner, 
 fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], row : Map[String, base_codec::Json], key : String, pinned : Bool, now : Int64, intent : QueuedAutoTurn) -> Bool {
   let rt = text_column(row, "runtime")
   let profile = text_column(row, "profile")
-  // (a `-stop` of its chat yet to be done goes first, and lets go of the place this waits in)
-  if owner.rooms.thread_command_waits(key, stop=true) { keep_auto(db, owner, key, profile, intent); return false }
+  // (a command of its chat yet to be done goes first, and a `-stop` lets go of the place this waits in. Not read, whether there
+  // is one is asked with the next look)
+  match waiting_batch(db, owner, key) {
+    Ok(Some(b)) if b.commands.length() == 0 => ()
+    Ok(None) => ()
+    _ => { own_start_put_off(db, owner, key, profile, intent); return false }
+  }
   let model = optional(text_column(row, "model"))
   // An interrupted turn need not have a rate-limit timer. If failover
   // stayed on a spent account, check for a full but otherwise usable pool.

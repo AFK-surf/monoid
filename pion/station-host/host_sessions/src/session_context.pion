@@ -320,8 +320,9 @@ fn turn_waits(db : sql_db::Db, key : String, turn : String) -> Bool {
   }
 }
 
-// `notice`: what it is said as (none: as `cleared_notice` says). A clear ends its wait with its context, or neither: the
-// next process would go on with it. One gone on afresh (`read_back`) waits on: that and its jobs are the new conversation's.
+// `notice`: what it is said as (none: as `cleared_notice` says). A clear ends all that would go on by itself with its
+// context, or neither: the next process would go on with it. One gone on afresh (`read_back`) goes on: that and its jobs are
+// the new conversation's.
 fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String, read_back : Bool, said : String, empty : String, now_ms : Int64, notice~ : String = "") -> Result[Unit,(Int,String)] {
   let notice = if notice == "" { cleared_notice(read_back) } else { notice }
   // (what waited for the station's own try goes into the new conversation now)
@@ -330,13 +331,17 @@ fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String,
   let mut stopped = false
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     let cleared = clear_context_in_tx(t,key,left,notice,said,now_ms,read_back=read_back)?
-    if cleared && !read_back { stopped = stop_wait_in_db(t,key,held=if theirs { Some(owner) } else { None })? }
+    if cleared && !read_back {
+      stopped = stop_wait_in_db(t,key,held=if theirs { Some(owner) } else { None })?
+      tools_retry_over(t,owner,key)?
+    }
     Ok(cleared)
   }) {
     Ok(true) => {
       if !read_back {
         if stopped { wait_stopped(owner,key,held=theirs) }
-        wait_let_go(owner,key)
+        let _ = waits_let_go(owner,key)
+        if owner.failover.tools.cancel_retry(key) { told_session(owner,key) }
         if gives { clear_failed_input(owner,key) }
       }
       context_cleared(owner,key,read_back)

@@ -415,7 +415,7 @@ fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
     // (as tall as the row's first line, its marks across its middle: on that line, whatever is under it)
     box.height(.By(fn() {
       box.words_redone() |> ignore
-      Some(sf::node_sp(box, ui::tree_theme().text_size(.Ui).1))
+      Some(sf::node_line(box, ui::tree_theme().text_size(.Ui)))
     }), loc="src/sfpages/workspace.pion@stillfail")
     |> ignore
     box.says(.By(fn() { Some(view::said(view::Role::Text, label=settings::text(m(), "label"))) }), loc="src/sfpages/workspace.pion@stillfail") |> ignore
@@ -892,7 +892,7 @@ pub fn workspace_pill_node(ws_slot : view::View, src : sfbase::Source, workspace
           chat_mark_node(m, fn() { settings::text(marks(), "others") }, comma_side=12.0)
         }, loc="src/sfpages/workspace.pion@stillfail")
       } else {
-        sf::top_bar_title_node(s, name, look=sf::home_workspace_title_look, loc="src/sfpages/workspace.pion@stillfail")
+        sf::top_bar_title_node(s, name, look=sf::home_workspace_title_look, most=key_h, loc="src/sfpages/workspace.pion@stillfail")
         .shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail")
         .min_width(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail")
         |> sf::popover_morph_anchor_node

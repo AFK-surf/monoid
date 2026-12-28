@@ -94,7 +94,7 @@ fn fix_github_http(params : codec::Json, done : (Result[(codec::Json, Bytes), co
   } else if how == "lapsed" {
     say(400.0, 401, "{}")
   } else if list {
-    say(500.0, 200, if how == "none" { "{\"data\":{\"v\":{\"l\":\"lin\",\"p\":{\"c\":0,\"n\":[]}}}}" } else { fix_github_list() })
+    say(500.0, 200, if how == "none" { "{\"data\":{\"v\":{\"l\":\"lin\",\"p\":{\"c\":0,\"e\":{\"c\":\"\",\"m\":false},\"n\":[]}}}}" } else { fix_github_list() })
   } else if url.ends_with("/graphql") && how == "denied" {
     say(500.0, 200, "{\"data\":{\"r\":null},\"errors\":[{\"type\":\"FORBIDDEN\"}]}")
   } else if url.ends_with("/graphql") {
@@ -138,7 +138,7 @@ fn fix_github_list() -> String {
     fix_github_node("paperkite/kite-docs", 91, w("改写安装说明", "Rewrite the install guide"), "MERGED", false, "2026-12-22T11:00:00Z", 203, 176, ok, ""),
     fix_github_node("paperkite/kite-server", 1188, w("试试换一种缓存", "Try another cache"), "CLOSED", false, "2026-12-18T15:40:00Z", 19, 3, ok, ""),
   ]
-  "{\"data\":{\"v\":{\"l\":\"lin\",\"p\":{\"c\":7,\"n\":[" + xs.join(",") + "]}}}}"
+  "{\"data\":{\"v\":{\"l\":\"lin\",\"p\":{\"c\":7,\"e\":{\"c\":\"\",\"m\":false},\"n\":[" + xs.join(",") + "]}}}}"
 }
 
 ///|

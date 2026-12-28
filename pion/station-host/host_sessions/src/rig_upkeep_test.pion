@@ -60,23 +60,23 @@ test "rig upkeep: dispatch job notices off actor, wake the next waiter and answe
   ds_rm_rf(root)
 }
 
-test "rig upkeep: actor shutdown, superseded and pending requests all refuse relief" (w : World) {
+test "rig upkeep: actor shutdown, concurrent round, duplicate and pending requests handle relief" (w : World) {
   station_sys::set_world(w)
   let root = ds_tmp("rig-pending")
   let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
   let stopping = host_upkeep::ReliefDone::new()
   refuse_stopping(Request::RemoteUpkeep(rig_pressure(stopping)))
   ds_must(stopping.result() == Some(false), "station shutdown replies")
-  st.remoting.upkeep_active_since = clock_monotonic_us() / 1000L
-  st.remoting.upkeep_progress_at = st.remoting.upkeep_active_since
-  st.remoting.upkeep_active = Some(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
+  st.remoting.round_active_since = clock_monotonic_us() / 1000L
+  st.remoting.round_progress_at = st.remoting.round_active_since
+  st.remoting.round_active = Some(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
   let first = host_upkeep::ReliefDone::new()
-  let last = host_upkeep::ReliefDone::new()
+  let dup = host_upkeep::ReliefDone::new()
   st.remoting.remote_upkeep(rig_pressure(first))
-  st.remoting.remote_upkeep(rig_pressure(last))
-  ds_must(first.result() == Some(false) && last.result().is_none(), "only the newest relief waits")
+  st.remoting.remote_upkeep(rig_pressure(dup))
+  ds_must(first.result().is_none() && dup.result() == Some(false), "relief starts beside active round and refuses duplicate relief")
   st.close()
-  ds_must(last.result() == Some(false), "pending relief refused on close")
+  ds_must(first.result() == Some(false), "active relief refused on close")
   let late = host_upkeep::ReliefDone::new()
   st.remoting.remote_upkeep(rig_pressure(late))
   ds_must(late.result() == Some(false), "no request accepted after close")

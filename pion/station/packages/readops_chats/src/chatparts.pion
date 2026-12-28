@@ -365,7 +365,9 @@ pub fn latest_turn(r : Map[String, base_codec::Json]) -> base_codec::Json {
     base_codec::Json::Null => ()
     _ => out.push(("waitWatch", base_codec::json_bool(mb_json_eq(ww, base_codec::json_num(1.0)))))
   }
-  out.push(("detail", readops_core::field(r, "detail")))
+  let (clean_detail, meta_opt) = extract_rate_limit_detail_meta(readops_core::field(r, "outcome"), readops_core::field(r, "detail"))
+  out.push(("detail", clean_detail))
+  push_turn_detail_meta(out, meta_opt)
   out.push(("startedAt", readops_core::field(r, "started_at")))
   out.push(("endedAt", readops_core::field(r, "ended_at")))
   out.push(("id", readops_core::field(r, "turn_id")))

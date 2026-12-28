@@ -11,6 +11,15 @@
 // Neither drives the other round: the tab moves only as the app says `push` or `go`, which it says of the person's
 // acts in the app alone; the app is told only of a move the tab did not ask for (`go`'s own landing is awaited).
 
+/**
+ * Said to Invar's web host before it starts (`window.__invarBootConfig`, its web/BOOT.md): the tab's history is the
+ * page's own. Else, while something in the app goes back, the host lays an entry of its own over the one here, a copy of
+ * its state and so of its number: a back would be told twice or not at all, and the way forward lost.
+ */
+export function keepHistory(page: { __invarBootConfig?: object }): void {
+  page.__invarBootConfig = { ...page.__invarBootConfig, history: false };
+}
+
 export interface HistoryPort {
   /** The entry's state now (history.state). */
   state(): unknown;

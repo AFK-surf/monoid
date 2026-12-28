@@ -477,6 +477,33 @@ test "station-chats-batch: more chats than the panel has room for, the last one 
       }
       Option::None => panic("\{at}: no last chat")
     }
+    // (a chat ticked and unticked where the list stands, at its end and between: every row stays where it was, on the
+    // next frame and at rest)
+    let y_of = fn(name : String) -> Double {
+      match t.find(name) {
+        Some((_, y)) => y
+        Option::None => panic("\{at}: no \{name}")
+      }
+    }
+    for back in [0.0, -400.0] {
+      if back != 0.0 {
+        t.wheel(w / 2.0, h / 2.0, back)
+        t.run_for(ui::move_most_ms)
+      }
+      let name = "第 \{if back == 0.0 { 39 } else { 31 }} 个对话"
+      let (x, was) = collections::opt_unwrap(t.find(name))
+      let first = y_of("第 1 个对话")
+      if !(first < 0.0) { panic("\{at}: the list not scrolled, its first chat at \{first}") }
+      for _ in 0..<2 {
+        let picked = t.find("批量切换并解锁 (1)") is Some(_)
+        t.tap(x, was)
+        t.frame()
+        if y_of(name) != was || y_of("第 1 个对话") != first { panic("\{at}: \{name} at \{was} jumped to \{y_of(name)} as it was pressed") }
+        t.run_for(ui::move_most_ms)
+        if y_of(name) != was || y_of("第 1 个对话") != first { panic("\{at}: \{name} at \{was} went to \{y_of(name)} once pressed") }
+        if (t.find("批量切换并解锁 (1)") is Some(_)) == picked { panic("\{at}: \{name} not ticked or unticked") }
+      }
+    }
     let faults = t.audit().join("; ")
     if faults != "" { panic("\{at}: \{faults}") }
   }

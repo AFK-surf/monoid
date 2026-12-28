@@ -206,9 +206,11 @@ fn tail_says(tail : String) -> (Bool, Int64, Int64) {
 // As the station starts: each turn cut off whose writes were named is held till its process is over and its file was read
 // (written_held.pion). Before `written_steers_left`, which gives nothing of a session held so. Not one a person's stop
 // ended (`stopped`), nor one followed here, nor of a chat that is another station's now.
+let WRITTEN_IDS_LEFT_SQL : String = "WITH pairs AS MATERIALIZED (SELECT DISTINCT session, turn FROM written_ids) SELECT p.session, p.turn FROM pairs p CROSS JOIN sessions s ON unlikely(s.key=p.session) WHERE s.runtime='claude' AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND p.turn=(SELECT CASE WHEN u.ended_at IS NULL OR u.detail='other: cut off by restart' THEN u.id END FROM turns u WHERE u.session_key=p.session ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1)"
+
 fn written_ids_left(w : World, db : sql_db::Db, owner : TurnOwner, stopped : Map[String, String], log_err : (String) -> Unit) -> Unit {
   if !written_ids_kept(db).unwrap_or(false) { return }
-  let rows = match db.all("SELECT DISTINCT w.session, w.turn FROM written_ids w JOIN turns t ON t.id=w.turn AND t.session_key=w.session JOIN sessions s ON s.key=w.session WHERE s.runtime='claude' AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND (t.ended_at IS NULL OR t.detail='other: cut off by restart') AND w.turn=(SELECT u.id FROM turns u WHERE u.session_key=w.session ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1)", []) {
+  let rows = match db.all(WRITTEN_IDS_LEFT_SQL, []) {
     Ok(rows) => rows
     Err(e) => { log_err("names of messages written not looked at: " + e.message); return }
   }

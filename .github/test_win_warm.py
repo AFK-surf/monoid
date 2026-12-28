@@ -53,7 +53,45 @@ class WinWarm(unittest.TestCase):
                 f.write("v3\n2\nC:\\k\\windows.h\nC:\\k\\d3d11.h\nabsent:1\nC:\\x.h\nsha256:00\n")
             with open(os.path.join(d, "obj", "cstub_dep_" + "b" * 64 + ".deps"), "w") as f:
                 f.write("v3\n1\nC:\\k\\windows.h\nabsent:0\nsha256:00\n")
-            self.assertEqual(sorted(win_warm.headers(d)), ["C:\\k\\d3d11.h", "C:\\k\\windows.h"])
+            with open(os.path.join(d, "obj", "cstub_dep_" + "c" * 64 + ".deps"), "w") as f:
+                f.write("v4\n1\nC:\\k\\dxgi.h\nabsent:0\nsha256:00\n")
+            self.assertEqual(sorted(win_warm.headers(d)), ["C:\\k\\d3d11.h", "C:\\k\\dxgi.h", "C:\\k\\windows.h"])
+
+    def test_headers_parse_v5_deps_and_skip_tokens_and_bad_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            obj = os.path.join(d, "obj")
+            os.makedirs(obj)
+            cases = {
+                "a": (
+                    "v5\nscope:reloc\n4\n"
+                    "C:\\k\\windows.h\n"
+                    "./src/local.h\n"
+                    "__pion_rt_0__/rt.h\n"
+                    "C:\\k\\d3d11.h\n"
+                    "absent:1\nC:\\x.h\nsha256:00\n"
+                ),
+                "b": (
+                    "v5\nscope:C:\\src\\app\n3\n"
+                    "C:\\k\\windows.h\n"
+                    ".\\src\\other.h\n"
+                    "C:\\k\\ucrt.h\n"
+                    "absent:1\nC:\\y.h\nsha256:00\n"
+                ),
+                "c": "v5\nnotscope:foo\n1\nC:\\bad1.h\n",
+                "d": "v5\nscope:reloc\nnotanint\nC:\\bad2.h\n",
+                "e": "v5\nscope:reloc\n",
+                "f": "v5\nscope:reloc\n2\nC:\\truncated.h\n",
+                "g": "v5\nscope:reloc\n-1\nC:\\neg.h\n",
+                "h": "v2\n1\nC:\\old.h\n",
+                "i": "",
+            }
+            for ch, body in cases.items():
+                with open(os.path.join(obj, "cstub_dep_" + ch * 64 + ".deps"), "w") as f:
+                    f.write(body)
+            self.assertEqual(
+                sorted(win_warm.headers(d)),
+                ["C:\\k\\d3d11.h", "C:\\k\\ucrt.h", "C:\\k\\windows.h"],
+            )
 
 
 if __name__ == "__main__":

@@ -140,7 +140,7 @@ fn job_rail_node(line : view::View, dot : () -> Double, dot_ink : () -> Int64, s
       .width(.Is(Some(1.0)), loc="src/sfpages/job_timeline_node.pion@stillfail")
       .height(.By(fn() {
         t.words_redone() |> ignore
-        let line = sf::node_sp(t, ui::tree_theme().text_size(.Ui).1)
+        let line = sf::node_line(t, ui::tree_theme().text_size(.Ui))
         Some(sf::dmax(0.0, (line - dot()) / 2.0))
       }), loc="src/sfpages/job_timeline_node.pion@stillfail")
       .ground(.By(fn() { if starts() { 0L } else { ink() } }), loc="src/sfpages/job_timeline_node.pion@stillfail")
@@ -252,7 +252,7 @@ pub fn job_command_node(v : view::View, command : () -> String, tips? : sf::TipL
     // (its first line on the copy key's middle)
     b.margin(.By(fn() {
       b.words_redone() |> ignore
-      let line = sf::node_sp(b, ui::tree_theme().text_size(.Caption).1)
+      let line = sf::node_line(b, ui::tree_theme().text_size(.Caption))
       (0.0, sf::dmax(0.0, (job_copy_side - line) / 2.0), 0.0, 0.0)
     }), loc="src/sfpages/job_timeline_node.pion@stillfail")
     |> ignore

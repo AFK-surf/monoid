@@ -31,6 +31,7 @@ extern "C" fn sts_boot_id(out_len : Ptr) -> Ptr
 
 extern "C" fn sts_signal_watch(event_id : Int64) -> Int
 extern "C" fn sts_signal_unwatch() -> Int
+extern "C" fn sts_signal_last_term() -> Int
 
 extern "C" fn sts_symlink_err(target : Ptr, link_path : Ptr, kind : Int) -> Int
 
@@ -444,6 +445,15 @@ pub fn signal_watch(event_id : Int64) -> Bool {
 
 pub fn signal_unwatch() -> Bool {
   unsafe { sts_signal_unwatch() } != 0
+}
+
+pub fn signal_last_term_name() -> String {
+  match unsafe { sts_signal_last_term() } {
+    15 => "SIGTERM"
+    2 => "SIGINT"
+    1 => "SIGHUP"
+    _ => ""
+  }
 }
 
 pub struct FlockHandle {

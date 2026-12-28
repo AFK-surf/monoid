@@ -56,7 +56,7 @@ pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[
     row.row(.Is(true), loc="src/sfpages/agent_status_shared.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/agent_status_shared.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/agent_status_shared.pion@stillfail") |> ignore
     row.box(fn(d) {
       d
-      .height(.By(fn() { Some(sf::node_sp(d, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/agent_status_shared.pion@stillfail")
+      .height(.By(fn() { Some(sf::node_line(d, ui::tree_theme().text_size(.Meta))) }), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .row(.Is(true), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfpages/agent_status_shared.pion@stillfail")

@@ -1,0 +1,356 @@
+// Dormant org-only agent soft guardrails (`agent_limits`: `own_chats`, `own_feishu`).
+// Fast-path: when the workspace has no `agent_limits` (or the relevant flag is false),
+// callers short-circuit immediately with zero extra SQL queries and zero behavior change.
+
+import "base_codec"
+import "host_connects"
+import "jscase"
+import "sql_db"
+import "station_cloud"
+import "station_common"
+import "station_store"
+
+let OWN_CHATS_REFUSAL : String = "This organization restricts agents from reading, searching, or messaging other people's chats. Ask the other person to share the content, or contact a workspace admin. (Agent-tool soft guardrail; not OS/file-level isolation.)"
+
+let OWN_FEISHU_REFUSAL : String = "This organization restricts agents to this conversation's Feishu bot (or bots owned by its starter). Ask a workspace admin to bind the right Feishu connect, or use a separate workspace per department. (Agent-tool soft guardrail; not per-employee Feishu OAuth.)"
+
+let OWN_CHATS_ALLOWED_SEARCH_KINDS : ImmArray[String] = ["skill", "memory", "profile"]
+
+/// Fast-path read of `agent_limits` for `ws` from an already-loaded `cloud.json` object.
+/// Returns `None` for normal (non-org) workspaces with zero DB queries.
+fn workspace_agent_limits_json(cloud : base_codec::Json, ws : String) -> Option[station_cloud::AgentLimits] {
+  let home = field(cloud, "workspace")
+  if ws == "" || ws == home {
+    return station_cloud::parse_agent_limits(base_codec::json_get(cloud, "agent_limits"))
+  }
+  for item in values(prop(cloud, "joined")) {
+    if field(item, "workspace") == ws {
+      return station_cloud::parse_agent_limits(base_codec::json_get(item, "agent_limits"))
+    }
+  }
+  None
+}
+
+fn ws_own_chats_enabled(cloud : base_codec::Json, ws : String) -> Bool {
+  match workspace_agent_limits_json(cloud, ws) {
+    Some(l) => l.own_chats
+    None => false
+  }
+}
+
+fn ws_own_feishu_enabled(cloud : base_codec::Json, ws : String) -> Bool {
+  match workspace_agent_limits_json(cloud, ws) {
+    Some(l) => l.own_feishu
+    None => false
+  }
+}
+
+fn ws_own_feishu_from_data(data : String, ws : String) -> Bool {
+  ws_own_feishu_enabled(cloud_of(data), ws)
+}
+
+struct StarterIdentity {
+  sub : String
+  email : String
+  platform : String
+}
+
+fn normalize_starter_email(raw : String) -> String {
+  let e = jscase::lower(raw.trim())
+  if e != "" && e.contains("@") && !e.contains(":") { e } else { "" }
+}
+
+/// Resolve a session's starter identity reusing `session_creators`, `sessions.created_by`,
+/// first person entry author, and `platform_email_get` (mirroring `host_vault/src/listing.pion`).
+fn resolve_session_starter(db : sql_db::Db, session : String) -> StarterIdentity {
+  let args = [base_codec::json_str(session)]
+  let mut sub = ""
+  let mut email = ""
+  let mut platform = ""
+  match db.first("SELECT COALESCE(email_lower,'') AS email_lower, COALESCE(sub,'') AS sub FROM session_creators WHERE session_key=?1 LIMIT 1", args) {
+    Ok(Some(r)) => {
+      sub = text_column(r, "sub").trim()
+      email = normalize_starter_email(text_column(r, "email_lower"))
+    }
+    _ => ()
+  }
+  let raw_created_by = match db.first("SELECT COALESCE(created_by,'') AS created_by FROM sessions WHERE key=?1 LIMIT 1", args) {
+    Ok(Some(r)) => text_column(r, "created_by")
+    _ => ""
+  }
+  if email == "" {
+    email = normalize_starter_email(raw_created_by)
+  }
+  if email == "" {
+    match db.first(
+      "SELECT e.author FROM entries e JOIN thread_sessions ts ON ts.thread=e.thread JOIN threads t ON t.id=e.thread WHERE ts.session=?1 AND t.surface='chat' AND e.kind='message' AND e.author_kind='person' AND e.author IS NOT NULL AND e.author<>'' ORDER BY e.at,e.n LIMIT 1",
+      args,
+    ) {
+      Ok(Some(r)) => email = normalize_starter_email(text_column(r, "author"))
+      _ => ()
+    }
+  }
+  match station_store::session_platform_starter(db, session, raw_created_by) {
+    Some((cid, raw_user)) => {
+      if cid != "" && raw_user != "" {
+        platform = cid + ":" + raw_user
+      }
+      if email == "" {
+        match station_store::platform_email_get(cid, raw_user) {
+          Some(e) => email = normalize_starter_email(e)
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  StarterIdentity::{ sub, email, platform }
+}
+
+/// Compare two starter identities: prefer `sub`, then normalized `email`, then platform user id.
+/// Unknown identities never match other sessions (fail-closed).
+fn same_starter_identity(a : StarterIdentity, b : StarterIdentity) -> Bool {
+  if a.sub != "" && b.sub != "" {
+    return a.sub == b.sub
+  }
+  if a.email != "" && b.email != "" {
+    return a.email == b.email
+  }
+  if a.platform != "" && b.platform != "" {
+    return a.platform == b.platform
+  }
+  false
+}
+
+/// Direct local leader/sub-chat relationship (`opened_chats` with `led != 0`).
+fn is_direct_leader_or_subchat(db : sql_db::Db, a : String, b : String) -> Bool {
+  match db.first(
+    "SELECT 1 FROM opened_chats WHERE ((parent_station='' AND child_station='' AND parent=?1 AND child=?2) OR (parent_station='' AND child_station='' AND parent=?2 AND child=?1)) AND (led IS NULL OR led!=0) LIMIT 1",
+    [base_codec::json_str(a), base_codec::json_str(b)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+/// Whether `caller` (with pre-resolved `caller_id`) is permitted to read/list/message `target` when `own_chats == true`.
+/// Always allows self (even when starter is unrecognized), direct leader/sub-chat, or same starter.
+fn own_chats_session_allowed_with_caller(
+  db : sql_db::Db,
+  caller : String,
+  caller_id : StarterIdentity,
+  target : String,
+) -> Bool {
+  if target == "" { return false }
+  if caller == target { return true }
+  if is_direct_leader_or_subchat(db, caller, target) { return true }
+  let target_id = resolve_session_starter(db, target)
+  same_starter_identity(caller_id, target_id)
+}
+
+/// Whether `caller` is permitted to read/list/message `target` when `own_chats == true`.
+/// Always allows self (even when starter is unrecognized), direct leader/sub-chat, or same starter.
+fn own_chats_session_allowed(db : sql_db::Db, caller : String, target : String) -> Bool {
+  if target == "" { return false }
+  if caller == target { return true }
+  if is_direct_leader_or_subchat(db, caller, target) { return true }
+  let caller_id = resolve_session_starter(db, caller)
+  let target_id = resolve_session_starter(db, target)
+  same_starter_identity(caller_id, target_id)
+}
+
+fn thread_owner_sessions(db : sql_db::Db, tid : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match db.first("SELECT COALESCE(home,'') AS home FROM threads WHERE id=?1 LIMIT 1", [tid]) {
+    Ok(Some(r)) => {
+      let h = text_column(r, "home")
+      if h != "" && !out.contains(h) { out.push(h) }
+    }
+    _ => ()
+  }
+  match db.all("SELECT session FROM thread_sessions WHERE thread=?1 ORDER BY joined_at, rowid LIMIT 50", [tid]) {
+    Ok(rows) => {
+      for r in rows {
+        let s = text_column(r, "session")
+        if s != "" && !out.contains(s) { out.push(s) }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Resolve a `chat_read` / `session_history` / `session_send` target reference into local session keys,
+/// or refuse immediately if cross-station or cross-workspace.
+fn own_chats_target_sessions(
+  db : sql_db::Db,
+  caller : String,
+  raw_ref : String,
+  own_station : String,
+  caller_ws : String,
+  home_ws : String,
+) -> Result[Array[String], String] {
+  if remote_chat_reference(raw_ref, own_station).is_some() {
+    return Err(OWN_CHATS_REFUSAL)
+  }
+  match peer_chat_location(raw_ref) {
+    Some((there, _, key)) => {
+      if caller_ws != "" && there != caller_ws {
+        return Err(OWN_CHATS_REFUSAL)
+      }
+      if handed_to(db, caller, home_ws, key).is_some() {
+        return Err(OWN_CHATS_REFUSAL)
+      }
+      return Ok([key])
+    }
+    None => ()
+  }
+  let name = raw_ref.trim().split("?")[0].split("#")[0]
+  if name == "" { return Ok([]) }
+  if handed_to(db, caller, home_ws, name).is_some() {
+    return Err(OWN_CHATS_REFUSAL)
+  }
+  if name.contains("/") {
+    match addressed_thread(db, base_codec::json_str(caller), name, base_codec::json_str(home_ws)) {
+      Ok(Some(r)) => return Ok(thread_owner_sessions(db, sql_db::row_val(r, "id")))
+      _ => ()
+    }
+    match split_single_slash(name) {
+      Some((ch, ts)) => match db.first("SELECT id FROM threads WHERE channel=?1 AND thread_ts=?2 ORDER BY id DESC LIMIT 1", [base_codec::json_str(ch), base_codec::json_str(ts)]) {
+        Ok(Some(r)) => return Ok(thread_owner_sessions(db, sql_db::row_val(r, "id")))
+        _ => ()
+      }
+      None => match db.first("SELECT id FROM threads WHERE channel||'/'||thread_ts=?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(name)]) {
+        Ok(Some(r)) => return Ok(thread_owner_sessions(db, sql_db::row_val(r, "id")))
+        _ => ()
+      }
+    }
+  }
+  match db.first("SELECT key FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(name)]) {
+    Ok(Some(_)) => Ok([name])
+    _ => Ok([])
+  }
+}
+
+/// Guard for `chat_read`, `session_history`, and `session_send` when `own_chats == true`.
+/// Returns `Some(refusal)` if blocked, `None` if allowed (or nonexistent target for normal error).
+fn own_chats_check_target(
+  db : sql_db::Db,
+  caller : String,
+  raw_ref : String,
+  own_station : String,
+  caller_ws : String,
+  home_ws : String,
+  allow_empty : Bool = false,
+) -> Option[String] {
+  if raw_ref.trim() == "" {
+    if allow_empty { return None }
+    return None
+  }
+  let targets = match own_chats_target_sessions(db, caller, raw_ref, own_station, caller_ws, home_ws) {
+    Ok(ts) => ts
+    Err(e) => return Some(e)
+  }
+  if targets.length() == 0 { return None }
+  if targets.contains(caller) { return None }
+  for t in targets {
+    if own_chats_session_allowed(db, caller, t) { return None }
+  }
+  Some(OWN_CHATS_REFUSAL)
+}
+
+/// Filter `search` MCP args when `own_chats == true`:
+/// - refuse cross-station search
+/// - restrict `kinds` to non-chat kinds (`skill`, `memory`, `profile`), or refuse if caller asked only for chat kinds
+/// - pin `station` to `own_station` (when known) so `peer_search` never fans out remotely.
+fn own_chats_filter_search_args(args : base_codec::Json, own_station : String, own_name : String) -> Result[base_codec::Json, String] {
+  let named = field(args, "station").trim()
+  if named != "" && named != own_station && (own_name == "" || named != own_name) {
+    return Err(OWN_CHATS_REFUSAL)
+  }
+  let asked = string_items(prop(args, "kinds"))
+  let kept : Array[base_codec::Json] = []
+  if asked.length() == 0 {
+    for k in OWN_CHATS_ALLOWED_SEARCH_KINDS { kept.push(base_codec::json_str(k)) }
+  } else {
+    for k in asked {
+      if OWN_CHATS_ALLOWED_SEARCH_KINDS.contains(k) { kept.push(base_codec::json_str(k)) }
+    }
+    if kept.length() == 0 {
+      return Err(OWN_CHATS_REFUSAL)
+    }
+  }
+  let fields = match args { Obj(fs) => fs; _ => [] }
+  base_codec::json_obj_set(fields, "kinds", base_codec::json_arr(kept))
+  if own_station != "" {
+    base_codec::json_obj_set(fields, "station", base_codec::json_str(own_station))
+  }
+  Ok(base_codec::json_obj(fields))
+}
+
+// ── Hook 2: `own_feishu == true` helpers ──
+
+/// True if `session` is started on `connect_id` or has joined a Feishu/Lark thread on `connect_id`.
+fn feishu_connect_joined_by_session(db : sql_db::Db, session : String, session_connect : String, connect_id : String) -> Bool {
+  if connect_id == "" || connect_id == "chat" { return false }
+  if session_connect == connect_id { return true }
+  match db.first(
+    "SELECT 1 FROM thread_sessions m INDEXED BY thread_sessions_session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND m.connect=?2 AND (t.surface LIKE 'feishu%' OR t.surface LIKE 'lark%') LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(connect_id)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+/// True if `connect_id` is a local Feishu connect in `want_ws` whose `owner_email` (from `created_by.id`)
+/// matches the session starter's resolved email. Remote/Hub connects carry no owner and fail closed.
+fn feishu_connect_owned_by_starter(
+  db : sql_db::Db,
+  data : String,
+  session : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+) -> Bool {
+  if connect_id == "" || connect_id == "chat" { return false }
+  match local_connect_of_ws(data, connect_id, want_ws, home_ws) {
+    Some(c) if c.kind == "feishu" && c.owner_email != "" => {
+      let starter = resolve_session_starter(db, session)
+      starter.email != "" && starter.email == c.owner_email
+    }
+    _ => false
+  }
+}
+
+fn feishu_connect_allowed_for_own_feishu(
+  db : sql_db::Db,
+  data : String,
+  session : String,
+  session_connect : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+) -> Bool {
+  feishu_connect_joined_by_session(db, session, session_connect, connect_id) ||
+  feishu_connect_owned_by_starter(db, data, session, connect_id, want_ws, home_ws)
+}
+
+fn starter_owned_feishu_connects(
+  db : sql_db::Db,
+  data : String,
+  session : String,
+  want_ws : String,
+  home_ws : String,
+) -> Array[host_connects::LiveConnectConfig] {
+  let out : Array[host_connects::LiveConnectConfig] = []
+  let starter = resolve_session_starter(db, session)
+  if starter.email == "" { return out }
+  let home_opt = home_ws_opt(home_ws)
+  for c in host_connects::read_connects_config_path(data) {
+    if c.enabled && c.kind == "feishu" && connect_effective_ws(c, home_opt) == want_ws && c.owner_email != "" && c.owner_email == starter.email {
+      out.push(c)
+    }
+  }
+  out
+}

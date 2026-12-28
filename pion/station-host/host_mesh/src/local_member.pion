@@ -112,6 +112,7 @@ fn local_whole(reply : LocalReply, status : Int, kind : String, body : String, v
   if version != "" {
     base_codec::json_obj_set(headers, "stillfail-idempotent", base_codec::json_str("1"))
     base_codec::json_obj_set(headers, "stillfail-build", base_codec::json_str(version))
+    base_codec::json_obj_set(headers, "stillfail-inline-agy", base_codec::json_str("1"))
   }
   let _ = reply.notes.send(LocalNote::Head(status, base_codec::json_stringify(base_codec::json_obj(headers)), true))
   if body.length() > 0 { let _ = reply.notes.send(LocalNote::Part(body)) }

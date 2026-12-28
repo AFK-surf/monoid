@@ -1,0 +1,565 @@
+// Wave 10B-mini mechanical S3 catalog write-lock guards:
+// 1. PrewrittenLeaf / PrewrittenRoot use direct Map equality (surviving split rows.clear())
+//    and miss cleanly on key, value, or length differences with zero false adoption.
+// 2. live_publish performs 0 non-fence/C1 S3 requests under lock (uncontended with pre-probed
+//    conditions and open_plan=None permitting at most 1 exact C1 root GET under live_publish_plan;
+//    concurrent seal_batch race keeping 0 locked leaf/A* GETs; precheck stale-404 / 500 errors).
+// 3. delete_batch performs a single a: scan (precheck=hit, scan_a_ms=0, 0 locked /idx/ leaf GETs
+//    after warm-up) on both withdraw/delete and native rewrite paths while preserving surviving refs.
+// 4. compact skips redundant in-lock mark_archives when uncontended && !pending && !sweep && watermark
+//    matches, and fails closed to rerun mark_archives when mod_seq or cloud_archives changes.
+// 5. seal_batch_commit performs 0 leaf GET/PUT, HEAD, LIST, or DELETE requests under lock.
+import "base_codec"
+import "crypto"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn w10b_is_list(method : String, url : String) -> Bool {
+  method == "GET" && url.contains("list-type=2")
+}
+
+fn w10b_is_idx_leaf(key : String, root_id : String) -> Bool {
+  key.contains("/idx/") && key.ends_with(".enc") && (root_id == "" || dcu_idx_id(key) != root_id)
+}
+
+test "wave10b_lock_no_s3: PrewrittenLeaf and PrewrittenRoot direct Map equality survives split and rejects diffs" (w : World) {
+  station_sys::set_world(w)
+  let eq_a : Map[String, String] = Map::new()
+  eq_a.set("k1", "v1")
+  eq_a.set("k2", "")
+  let eq_b : Map[String, String] = Map::new()
+  eq_b.set("k2", "")
+  eq_b.set("k1", "v1")
+  let diff_val : Map[String, String] = Map::new()
+  diff_val.set("k1", "v2")
+  diff_val.set("k2", "")
+  let diff_key : Map[String, String] = Map::new()
+  diff_key.set("k1", "v1")
+  diff_key.set("k3", "")
+  let diff_len : Map[String, String] = Map::new()
+  diff_len.set("k1", "v1")
+  debug_assert(catalog_rows_equal(eq_a, eq_b), "identical maps must compare equal")
+  debug_assert(!catalog_rows_equal(eq_a, diff_val), "value mismatch must fail equality")
+  debug_assert(!catalog_rows_equal(eq_a, diff_key), "key mismatch (incl empty val vs missing) must fail equality")
+  debug_assert(!catalog_rows_equal(eq_a, diff_len), "length mismatch must fail equality")
+
+  let rig = LpuRig::new("w10b-pw-eq")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let lvl = lpu_level(rig.target, base_send)
+  let pin_ref : Array[String] = [""]
+  // Seed enough rows in "" to force catalog_prewrite_split_page to split (executing rows.clear()).
+  let seed = w6c_open(lvl.client, pin_ref)
+  let pad = StringBuilder::new()
+  for _ in 0..<44000 { pad.write_string("x") }
+  let pad_s = pad.to_string()
+  for i in 0..<40 {
+    let k = "f:" + crypto::sha256_hex(("w10b-split-" + i.to_string()).to_bytes())
+    live_ok(seed.set(k, Some(pad_s + i.to_string())))
+  }
+  live_ok(seed.commit([], 1700000000000L))
+
+  let c_hit = w6c_open(lvl.client, pin_ref)
+  for i in 40..<100 {
+    let k = "f:" + crypto::sha256_hex(("w10b-split-" + i.to_string()).to_bytes())
+    live_ok(c_hit.set(k, Some(pad_s + i.to_string())))
+  }
+  let uploaded : Array[String] = []
+  let snap_hit = c_hit.clone_readonly_snapshot()
+  let leaves_hit = live_ok(snap_hit.prewrite_dirty_leaves(fn(p) { uploaded.push(p) }, fn() { false }))
+  let mut saw_split = false
+  for p in leaves_hit.keys() {
+    let pw = leaves_hit[p]
+    debug_assert(pw.rows.length() > 0, "PrewrittenLeaf.rows must not be cleared by split_page")
+    if pw.children.length() >= 2 { saw_split = true }
+  }
+  debug_assert(saw_split, "expected prewrite_dirty_leaves to split page into >=2 children")
+  let root_hit = live_ok(snap_hit.prewrite_root(leaves_hit, fn(p) { uploaded.push(p) }, fn() { false }))
+  debug_assert(root_hit.is_some(), "expected prewritten root")
+  let adopted_hit : Array[String] = []
+  live_ok(c_hit.commit([], 1700000000001L, prewritten=Some(leaves_hit), on_adopt_prewritten=fn(p) { adopted_hit.push(p) }, prewritten_root=root_hit))
+  debug_assert(c_hit.last_stats.pw_hit >= 1 && c_hit.last_stats.pw_miss == 0 && c_hit.last_stats.pw_root == "hit",
+    "exact match must adopt leaf & root: " + c_hit.commit_detail())
+
+  // Value/key/length mutation before commit must miss without false adoption.
+  let c_miss = w6c_open(lvl.client, pin_ref)
+  let mk = "f:" + crypto::sha256_hex("w10b-miss-1".to_bytes())
+  live_ok(c_miss.set(mk, Some("v1")))
+  let snap_miss = c_miss.clone_readonly_snapshot()
+  let leaves_miss = live_ok(snap_miss.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
+  let root_miss = live_ok(snap_miss.prewrite_root(leaves_miss, fn(_) {}, fn() { false }))
+  live_ok(c_miss.set(mk, Some("v2")))
+  live_ok(c_miss.commit([], 1700000000002L, prewritten=Some(leaves_miss), prewritten_root=root_miss))
+  debug_assert(c_miss.last_stats.pw_hit == 0 && c_miss.last_stats.pw_miss >= 1 && c_miss.last_stats.pw_root == "miss",
+    "mutated value must miss leaf & root: " + c_miss.commit_detail())
+  debug_assert(live_ok(w6c_open(lvl.client, pin_ref).get(mk)) == Some("v2"), "mutated value preserved")
+
+  // Direct catalog_adopt_prewritten_root checks.
+  let c_rt = w6c_open(lvl.client, pin_ref)
+  let pw_rt = PrewrittenRoot::{ base_root_id: None, rows: eq_a, root_id: "r1", path: "p1", uploaded_at_ms: 0L }
+  debug_assert(catalog_adopt_prewritten_root(c_rt, None, eq_b, Some(pw_rt), fn(_) {}) == Some("r1"), "root adopt hit")
+  debug_assert(catalog_adopt_prewritten_root(c_rt, None, diff_val, Some(pw_rt), fn(_) {}).is_none(), "root diff value miss")
+  debug_assert(catalog_adopt_prewritten_root(c_rt, None, diff_key, Some(pw_rt), fn(_) {}).is_none(), "root diff key miss")
+  debug_assert(catalog_adopt_prewritten_root(c_rt, None, diff_len, Some(pw_rt), fn(_) {}).is_none(), "root diff len miss")
+  brd_rm_rf(rig.root)
+}
+
+test "wave10b_lock_no_s3: live_publish uncontended and race keep 0 non-fence/C1 S3 IO under lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10b-live-uncontended")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let pin_ref : Array[String] = [""]
+  let plain_level = lpu_level(target, base_send)
+
+  let old_chunks = rig.parts("w10b-u-old-", 1)
+  let mut old_hash = ""
+  for h in old_chunks.keys() { old_hash = h }
+  let head1 = lps_head(2L, Map::new(), old_chunks)
+  debug_assert(live_ok(w6c_publish(plain_level, rig, head1, pin_ref)) == 0, "seed head1")
+  let (a_paths, _) = w6c_seed_split_archives(plain_level.client, pin_ref, -1, "", 0L)
+
+  // 2a) Uncontended publish (with conditions pre-probed, matching live_sync):
+  //     only /fence.enc and (because w6c_publish passes open_plan=None) at most 1 C1 root GET
+  //     under live_publish_plan; 0 leaf GET/PUT, HEAD, LIST, DELETE, or /objects/ under lock.
+  let u_root_before = match w6c_open(plain_level.client, pin_ref).state { Some(s) => s.root.unwrap_or(""); None => "" }
+  let u_root_key = "/idx/" + u_root_before + ".enc"
+  let mut locked_c1_gets = 0
+  let mut locked_non_fence = 0
+  let locked_detail : Array[String] = []
+  let metered_u = lpu_level(target, fn(method, url, headers, body) {
+    let key = lpu_key_from_url(target.bucket, url)
+    if catalog_write_locks_held() > 0 && !key.ends_with("/fence.enc") {
+      if method == "GET" && u_root_before != "" && key.ends_with(u_root_key) {
+        locked_c1_gets += 1
+      } else {
+        locked_non_fence += 1
+        locked_detail.push(method + " " + key)
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let probe_u = w6c_open(metered_u.client, pin_ref)
+  let u_mod_before = catalog_mod_seq(target, "w1", ORIGIN)
+  live_ok(catalog_s3(probe_u.fence.ensure_conditions_probed()))
+  let new_chunks = rig.parts("w10b-u-new-", 1)
+  let head2 = lps_head(3L, Map::new(), new_chunks)
+  debug_assert(live_ok(w6c_publish(metered_u, rig, head2, pin_ref)) == 0, "uncontended head2")
+  let u_mod_after = catalog_mod_seq(target, "w1", ORIGIN)
+  debug_assert(locked_non_fence == 0 && locked_c1_gets <= 1,
+    "uncontended live_publish must issue 0 non-fence/C1 S3 requests under lock (root=" + u_root_before +
+    " c1_gets=" + locked_c1_gets.to_string() + " mod=" + u_mod_before.to_string() + "->" + u_mod_after.to_string() + "), got " +
+    locked_non_fence.to_string() + ": " + locked_detail.join(", "))
+  debug_assert(live_ok(w6c_open(plain_level.client, pin_ref).get("c:" + old_hash)).is_none(), "old c: released")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, head2)
+  brd_rm_rf(rig.root)
+
+  // 2b) Concurrent seal_batch changing archive_pages_hash: triggers CATALOG_COLD_LEAF_DEFERRED,
+  //     retries unlocked, 0 locked /idx/ leaf GETs, >=32 unlocked A* GETs, newly held chunk kept.
+  let rig_r = LpuRig::new("w10b-live-race")
+  let base_r = rig_r.bucket.send(rig_r.target.bucket)
+  let tr = rig_r.target
+  let pin_r : Array[String] = [""]
+  let plain_r = lpu_level(tr, base_r)
+  let r_old_chunks = rig_r.parts("w10b-r-old-", 1)
+  let mut r_old_hash = ""
+  let mut r_old_len = 0L
+  for h in r_old_chunks.keys() { r_old_hash = h; r_old_len = r_old_chunks[h] }
+  let r_head1 = lps_head(2L, Map::new(), r_old_chunks)
+  debug_assert(live_ok(w6c_publish(plain_r, rig_r, r_head1, pin_r)) == 0, "seed r_head1")
+  let r_old_cas = live_ok(w6c_open(plain_r.client, pin_r).get("c:" + r_old_hash)).unwrap_or("")
+  let (r_a_paths, _) = w6c_seed_split_archives(plain_r.client, pin_r, -1, "", 0L)
+  let extra_id = crypto::sha256_hex("w10b-concurrent-seal".to_bytes()).slice(0, 32)
+  let extra_manifest = w6c_manifest_json(extra_id, 77, r_old_hash, r_old_len)
+  let mut r_unlocked_a = 0
+  let mut r_locked_a = 0
+  let mut r_locked_leaf_gets = 0
+  let mut r_injected = false
+  let metered_r = lpu_level(tr, fn(method, url, headers, body) {
+    let key = lpu_key_from_url(tr.bucket, url)
+    let resp = base_r(method, url, headers, body)
+    if method == "GET" && key.contains("/idx/") && catalog_write_locks_held() > 0 {
+      if r_a_paths.contains(key) { r_locked_a += 1 }
+      let cur_root = match w6c_open(plain_r.client, pin_r).state { Some(s) => s.root.unwrap_or(""); None => "" }
+      if w10b_is_idx_leaf(key, cur_root) { r_locked_leaf_gets += 1 }
+    }
+    if method == "GET" && r_a_paths.contains(key) && catalog_write_locks_held() == 0 {
+      r_unlocked_a += 1
+      if r_unlocked_a == 16 && !r_injected {
+        r_injected = true
+        let sc_client = station_replica::S3Client::new(tr, fn() { 1700000001000L }, base_r)
+        let sc_pin : Array[String] = [""]
+        let side = with_catalog_write_lock(tr, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let sc = w6c_open(sc_client, sc_pin)
+          sc.set("a:" + extra_id, Some(extra_manifest))?
+          sc.commit([], 1700000001000L)?
+          w6c_record_a_pages(w6c_open(sc_client, sc_pin), r_a_paths)
+          Ok(())
+        }, try_only=true, op="seal_batch")
+        debug_assert(side.is_ok(), "concurrent seal_batch succeeded")
+      }
+    }
+    resp
+  })
+  let r_head2 = lps_head(3L, Map::new(), rig_r.parts("w10b-r-new-", 1))
+  debug_assert(live_ok(w6c_publish(metered_r, rig_r, r_head2, pin_r)) == 0, "race publish succeeded")
+  debug_assert(r_injected, "concurrent seal_batch ran")
+  debug_assert(r_locked_a == 0 && r_locked_leaf_gets == 0,
+    "race live_publish must keep 0 locked leaf/A* GETs, got locked_a=" + r_locked_a.to_string() +
+    " locked_leaf=" + r_locked_leaf_gets.to_string() + " unlocked_a=" + r_unlocked_a.to_string())
+  debug_assert(r_unlocked_a >= 32, "expected >=32 unlocked A* GETs after retry, got " + r_unlocked_a.to_string())
+  debug_assert(live_ok(w6c_open(plain_r.client, pin_r).get("c:" + r_old_hash)) == Some(r_old_cas), "held chunk kept")
+  debug_assert(rig_r.bucket.objects_in(tr.bucket).contains(r_old_cas), "held CAS object kept in S3")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_r.client, r_head2)
+  brd_rm_rf(rig_r.root)
+}
+
+test "wave10b_lock_no_s3: live_precheck_releases retries stale 404 and propagates 500 without entering lock" (w : World) {
+  station_sys::set_world(w)
+  // Part A: synthetic 404 without local mod_seq bump retries via LIVE_PRECHECK_RETRY (0 locked A* GETs).
+  let rig_a = LpuRig::new("w10b-precheck-404")
+  let base_a = rig_a.bucket.send(rig_a.target.bucket)
+  let ta = rig_a.target
+  let pin_a : Array[String] = [""]
+  let plain_a = lpu_level(ta, base_a)
+  let old_a = rig_a.parts("w10b-404-old-", 1)
+  debug_assert(live_ok(w6c_publish(plain_a, rig_a, lps_head(2L, Map::new(), old_a), pin_a)) == 0, "seed 404 head1")
+  let (a_paths, _) = w6c_seed_split_archives(plain_a.client, pin_a, -1, "", 0L)
+  let mut injected_404 = false
+  let mut locked_a_404 = 0
+  let mut unlocked_a_404 = 0
+  let lvl_404 = lpu_level(ta, fn(method, url, headers, body) {
+    let key = lpu_key_from_url(ta.bucket, url)
+    if method == "GET" && a_paths.contains(key) {
+      if catalog_write_locks_held() > 0 {
+        locked_a_404 += 1
+      } else {
+        unlocked_a_404 += 1
+        if !injected_404 {
+          injected_404 = true
+          return Ok(station_replica::S3HttpResponse::{ status: 404, headers: Map::new(), body: "NoSuchKey".to_bytes() })
+        }
+      }
+    }
+    base_a(method, url, headers, body)
+  })
+  let h2_a = lps_head(3L, Map::new(), rig_a.parts("w10b-404-new-", 1))
+  debug_assert(live_ok(w6c_publish(lvl_404, rig_a, h2_a, pin_a)) == 0, "404 precheck retries and succeeds")
+  debug_assert(injected_404 && locked_a_404 == 0 && unlocked_a_404 >= 17,
+    "stale 404 in precheck must retry unlocked, got locked=" + locked_a_404.to_string() +
+    " unlocked=" + unlocked_a_404.to_string())
+  lpu_verify_all(plain_a.client, h2_a)
+  brd_rm_rf(rig_a.root)
+
+  // Part B: synthetic 500 in precheck fails immediately without entering write lock (0 locked A* GETs).
+  let rig_b = LpuRig::new("w10b-precheck-500")
+  let base_b = rig_b.bucket.send(rig_b.target.bucket)
+  let tb = rig_b.target
+  let pin_b : Array[String] = [""]
+  let plain_b = lpu_level(tb, base_b)
+  let old_b = rig_b.parts("w10b-500-old-", 1)
+  debug_assert(live_ok(w6c_publish(plain_b, rig_b, lps_head(2L, Map::new(), old_b), pin_b)) == 0, "seed 500 head1")
+  let (b_paths, _) = w6c_seed_split_archives(plain_b.client, pin_b, -1, "", 0L)
+  let mut injected_500 = false
+  let mut locked_a_500 = 0
+  let lvl_500 = lpu_level(tb, fn(method, url, headers, body) {
+    let key = lpu_key_from_url(tb.bucket, url)
+    if method == "GET" && b_paths.contains(key) {
+      if catalog_write_locks_held() > 0 {
+        locked_a_500 += 1
+      } else {
+        injected_500 = true
+      }
+      return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "boom".to_bytes() })
+    }
+    base_b(method, url, headers, body)
+  })
+  let h2_b = lps_head(3L, Map::new(), rig_b.parts("w10b-500-new-", 1))
+  debug_assert(w6c_publish(lvl_500, rig_b, h2_b, pin_b).is_err(), "500 precheck must propagate error")
+  debug_assert(injected_500 && locked_a_500 == 0,
+    "500 precheck must not fall through to locked A* GETs, got locked=" + locked_a_500.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig_b.root)
+}
+
+test "wave10b_lock_no_s3: delete_batch single a: scan hits precheck with scan_a_ms=0 on withdraw and rewrite" (w : World) {
+  station_sys::set_world(w)
+  // Part A: withdraw/delete path with surviving archive holding shared attachment.
+  let rig_a = CaRig::new()
+  let db_a = rig_a.db
+  let (tr1, p1, _) = rig_a.add_archived("s1", 1L, 1000L, "rt-1")
+  let (tr2, p2, _) = rig_a.add_archived("s2", 2L, 1000L, "rt-2")
+  let shared = "w10b-shared-upload-bytes".to_bytes()
+  let only_s1 = "w10b-s1-only-upload-bytes".to_bytes()
+  let shared_sha = crypto::sha256_hex(shared)
+  let only_s1_sha = crypto::sha256_hex(only_s1)
+  debug_assert(station_sys::write_file_mode(tr1, "{\"type\":\"user\",\"text\":\"s1\"}\n".to_bytes()), "tr1")
+  debug_assert(station_sys::write_file_mode(tr2, "{\"type\":\"user\",\"text\":\"s2\"}\n".to_bytes()), "tr2")
+  debug_assert(station_sys::write_file_mode(p1, shared), "s1 shared")
+  debug_assert(station_sys::write_file_mode(p2, shared), "s2 shared")
+  let ws_s1 = rig_a.root + "/ws-s1"
+  debug_assert(station_sys::mkdir_p(ws_s1), "mkdir ws-s1")
+  let only_path = ws_s1 + "/only.bin"
+  debug_assert(station_sys::write_file_mode(only_path, only_s1), "s1 only")
+  cb_run(db_a, "UPDATE entries SET attachments='[{\"path\":\"" + p1 + "\",\"name\":\"shared.bin\"},{\"path\":\"" + only_path + "\",\"name\":\"only.bin\"}]' WHERE thread=1 AND n=2")
+  let now_a = 1000L + 2L * CLOUD_DAY_MS
+  rig_a.now_ref[0] = now_a
+  let cloud_a = rig_a.cloud()
+  let ta = cloud_a.targets(true)[0]
+  debug_assert(live_ok(cloud_a.upkeep(db_a, now_a)).sealed == 2, "seal s1 and s2")
+  let r1 = ca_receipt(rig_a, "s1")
+  let r2 = ca_receipt(rig_a, "s2")
+  cb_run(db_a, "DELETE FROM cloud_archives WHERE conversation_key='s1'")
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    db_a, ta.id, "ws", CA_ORIGIN, "s1", r1.archive_id, r1.manifest_key,
+    r1.manifest_sha256, "", "[]", now_a, target_scope=delete_target_scope(ta),
+  )))
+  let jobs_a = cs_queue(rig_a)
+  let base_a = rig_a.bucket.send("kept")
+  let mut locked_leaf_gets_a = 0
+  let mut root_id_a = match live_ok(cloud_a.catalog(db_a, ta, "ws", CA_ORIGIN)).state { Some(s) => s.root.unwrap_or(""); None => "" }
+  let metered_a = esu_cloud_with_hooks(rig_a, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() > 0 && method == "GET" && w10b_is_idx_leaf(key, root_id_a) {
+      locked_leaf_gets_a += 1
+    }
+    base_a(method, url, headers, body)
+  }, fn() {})
+  let warm_a = live_ok(dcu_warm_delete_batch(metered_a, db_a, ta, "ws", CA_ORIGIN, jobs_a, catalog_mod_seq(ta, "ws", CA_ORIGIN)))
+  let cat_a = live_ok(metered_a.catalog(db_a, ta, "ws", CA_ORIGIN))
+  cat_a.loaded_limit = DCU_LOADED_LIMIT
+  cat_a.ensure_warm_loaded_capacity()
+  cat_a.opened_limit = CATALOG_WARM_OPENED_LIMIT
+  if let Some(wc) = warm_a.cat { cat_a.seed_unchanged_leaves(wc); cat_a.seed_packs(wc); wc.release_caches() }
+  if let Some(sp) = warm_a.snap { cat_a.seed_unchanged_leaves(sp); cat_a.seed_packs(sp, prioritize=true); sp.release_caches() }
+  live_ok(with_catalog_write_lock(ta, "ws", CA_ORIGIN, fn() { false }, fn() {
+    let texts_a : Map[String, String] = Map::new()
+    let failed_a : Map[Int64, String] = Map::new()
+    let ready_a = cat_a.ready_deletes(jobs_a, failed_a, texts_a)?
+    metered_a.mark_archives(db_a, cat_a, ready_a, texts=texts_a, cached_heads=warm_a.cached_heads)
+  }, op="delete_batch"))
+  root_id_a = match cat_a.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  debug_assert(cat_a.last_stats.precheck == "hit",
+    "delete_batch withdraw must hit archive_releases precheck, got precheck=" + cat_a.last_stats.precheck +
+    " " + cat_a.commit_detail())
+  debug_assert(cat_a.last_stats.scan_a_ms == 0L && locked_leaf_gets_a == 0,
+    "delete_batch withdraw must have scan_a_ms=0 and 0 locked leaf GETs, got scan_a_ms=" +
+    cat_a.last_stats.scan_a_ms.to_string() + " locked_leaf_gets=" + locked_leaf_gets_a.to_string())
+  let after_a = live_ok(cloud_a.catalog(db_a, ta, "ws", CA_ORIGIN))
+  debug_assert(live_ok(after_a.get("a:" + r1.archive_id)).is_none(), "s1 manifest removed")
+  debug_assert(live_ok(after_a.get("a:" + r2.archive_id)).is_some(), "s2 manifest kept")
+  debug_assert(live_ok(after_a.get("c:" + shared_sha)).is_some(), "shared ref kept")
+  debug_assert(live_ok(after_a.get("c:" + only_s1_sha)).is_none(), "unreferenced s1-only ref released")
+  db_a.close()
+  ca_cleanup(rig_a.root)
+
+  // Part B: native rewrite path (shared thread where s1 leaves, s2 survives, unreferenced ref released).
+  let rig_b = CaRig::new()
+  let db_b = rig_b.db
+  let (rtr1, r_old_path, _) = rig_b.add_archived("s1", 1L, 1000L, "rt-1")
+  let (_, _, ws2) = rig_b.add_archived("s2", 2L, 1000L, "rt-2")
+  let drop_path = ws2 + "/drop-s1.bin"
+  debug_assert(station_sys::write_file_mode(rtr1, "{\"type\":\"user\",\"text\":\"shared\"}\n".to_bytes()), "rtr1")
+  debug_assert(station_sys::write_file_mode(drop_path, "w10b-dropped-by-rewrite".to_bytes()), "drop file")
+  let drop_sha = crypto::sha256_hex("w10b-dropped-by-rewrite".to_bytes())
+  cb_run(db_b, "UPDATE sessions SET conv='s1'")
+  cb_run(db_b, "UPDATE threads SET home='s1' WHERE id=1")
+  cb_run(db_b, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s2','cl',2)")
+  cb_run(db_b, "UPDATE entries SET attachments='[{\"path\":\"" + r_old_path + "\",\"name\":\"keep.png\"},{\"path\":\"" + drop_path + "\",\"name\":\"drop.bin\"}]' WHERE thread=1 AND n=2")
+  let now_b = 1000L + 6L * CLOUD_DAY_MS
+  rig_b.now_ref[0] = now_b
+  let cloud_b = rig_b.cloud()
+  let tb = cloud_b.targets(true)[0]
+  debug_assert(live_ok(cloud_b.upkeep(db_b, now_b)).sealed == 1, "sealed shared conv")
+  debug_assert(live_ok(cloud_b.evict_now(db_b, "s1")), "evict shared conv")
+  live_ok(cloud_bring_back(rig_b.root, CA_ORIGIN, db_b, cloud_b.targets(false), rig_b.bucket.send("kept"), now_b, "s1", true, true))
+  let receipt_b = ca_receipt(rig_b, "s1")
+  let next_keep = ws2 + "/uploads/keep.png"
+  let xfer = station_store::UploadTransfer::{ thread: 1L, from: r_old_path, to: next_keep, owner: "s2" }
+  let store_b = station_store::Store::{ db: db_b, path: rig_b.root + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: false }
+  let routes_b = delete_routes(CA_ORIGIN, "ws", [], ca_backup_cfg(true, true, 15, "kept"))
+  debug_assert(store_b.delete_session("s1", routes=Some(routes_b), transfers=[xfer], now=now_b).unwrap_or(false), "delete s1")
+  let jobs_b = cs_queue(rig_b)
+  let base_b = rig_b.bucket.send("kept")
+  let mut locked_leaf_gets_b = 0
+  let root_id_b = match live_ok(cloud_b.catalog(db_b, tb, "ws", CA_ORIGIN)).state { Some(s) => s.root.unwrap_or(""); None => "" }
+  let metered_b = esu_cloud_with_hooks(rig_b, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() > 0 && method == "GET" && w10b_is_idx_leaf(key, root_id_b) {
+      locked_leaf_gets_b += 1
+    }
+    base_b(method, url, headers, body)
+  }, fn() {})
+  let warm_b = live_ok(dcu_warm_delete_batch(metered_b, db_b, tb, "ws", CA_ORIGIN, jobs_b, catalog_mod_seq(tb, "ws", CA_ORIGIN)))
+  let cat_b = live_ok(metered_b.catalog(db_b, tb, "ws", CA_ORIGIN))
+  cat_b.loaded_limit = DCU_LOADED_LIMIT
+  cat_b.ensure_warm_loaded_capacity()
+  cat_b.opened_limit = CATALOG_WARM_OPENED_LIMIT
+  if let Some(wc) = warm_b.cat { cat_b.seed_unchanged_leaves(wc); cat_b.seed_packs(wc); wc.release_caches() }
+  if let Some(sp) = warm_b.snap { cat_b.seed_unchanged_leaves(sp); cat_b.seed_packs(sp, prioritize=true); sp.release_caches() }
+  live_ok(with_catalog_write_lock(tb, "ws", CA_ORIGIN, fn() { false }, fn() {
+    let texts_b : Map[String, String] = Map::new()
+    let failed_b : Map[Int64, String] = Map::new()
+    let ready_b = cat_b.ready_deletes(jobs_b, failed_b, texts_b)?
+    metered_b.mark_archives(db_b, cat_b, ready_b, texts=texts_b, cached_heads=warm_b.cached_heads)
+  }, op="delete_batch"))
+  debug_assert(cat_b.last_stats.precheck == "hit" && cat_b.last_stats.scan_a_ms == 0L && locked_leaf_gets_b == 0,
+    "delete_batch rewrite must hit precheck with scan_a_ms=0 and 0 locked leaf GETs, got precheck=" +
+    cat_b.last_stats.precheck + " scan_a_ms=" + cat_b.last_stats.scan_a_ms.to_string() +
+    " locked_leaf_gets=" + locked_leaf_gets_b.to_string())
+  let after_b = live_ok(cloud_b.catalog(db_b, tb, "ws", CA_ORIGIN))
+  let m_b = live_ok(after_b.manifest(receipt_b.manifest_key, ca_catalog_value(after_b, receipt_b.manifest_key)))
+  debug_assert(m_b.members == ["s2"], "rewrite kept survivor s2")
+  debug_assert(live_ok(after_b.get("c:" + crypto::sha256_hex("a picture".to_bytes()))).is_some(), "transferred ref kept")
+  debug_assert(live_ok(after_b.get("c:" + drop_sha)).is_none(), "dropped rewrite ref released")
+  db_b.close()
+  ca_cleanup(rig_b.root)
+}
+
+test "wave10b_lock_no_s3: compact skips redundant mark_archives when uncontended and reruns on contention or watermark change" (w : World) {
+  station_sys::set_world(w)
+  // Part A: uncontended compact (!pending && !sweep && compact_due) skips in-lock mark_archives
+  //         (0 cfg.stop calls under lock and 0 non-fence/C1 S3 requests under lock).
+  let rig = CaRig::new()
+  let (t_cmp, root_id_cmp, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let base_send = rig.bucket.send("kept")
+  let locked_stop_calls = AtomicInt::new(0)
+  let locked_non_fence = AtomicInt::new(0)
+  let locked_detail : Array[String] = []
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..rig.cloud().cfg,
+    is_stopping: fn() {
+      if catalog_write_locks_held() > 0 { let _ = locked_stop_calls.fetch_add(1) }
+      false
+    },
+    send: fn(method, url, headers, body) {
+      let key = dcu_url_key("kept", url)
+      let is_c1_get = method == "GET" && key.contains("/idx/") && dcu_idx_id(key) == root_id_cmp
+      if catalog_write_locks_held() > 0 && !key.ends_with("/fence.enc") && !is_c1_get {
+        let _ = locked_non_fence.fetch_add(1)
+        locked_detail.push(method + " " + key)
+      }
+      base_send(method, url, headers, body)
+    },
+  })
+  // Warm conditions_checked on the long-lived CloudArchive client outside lock (steady state).
+  let probe_cmp = live_ok(cloud.catalog(rig.db, t_cmp, "ws", CA_ORIGIN))
+  live_ok(catalog_s3(probe_cmp.fence.ensure_conditions_probed()))
+  let wm0 = live_ok(dcu_receipts_watermark(rig.db, t_cmp, "ws", CA_ORIGIN))
+  debug_assert(wm0 != "", "non-empty receipts watermark")
+  let warm_chk = live_ok(dcu_warm_compact(cloud, rig.db, t_cmp, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), catalog_mod_seq(t_cmp, "ws", CA_ORIGIN)))
+  debug_assert(warm_chk.mark_verified && warm_chk.receipts_watermark == wm0, "dcu_warm_compact must verify mark and capture watermark")
+  if let Some(wc) = warm_chk.cat { wc.release_caches() }
+  if let Some(sp) = warm_chk.snap { sp.release_caches() }
+  dcu_delete_paths_best_effort(cloud, rig.db, t_cmp, "ws", CA_ORIGIN, warm_chk.cat, warm_chk.all_uploaded)
+  locked_stop_calls.store(0)
+  locked_non_fence.store(0)
+  locked_detail.clear()
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(locked_stop_calls.load() <= 1,
+    "uncontended compact must skip in-lock mark_archives (<=1 outer is_stopping check under lock), got " +
+    locked_stop_calls.load().to_string())
+  debug_assert(locked_non_fence.load() == 0,
+    "uncontended compact must issue 0 non-fence S3 requests under lock, got " +
+    locked_non_fence.load().to_string() + ": " + locked_detail.join(", "))
+  rig.db.close()
+  ca_cleanup(rig.root)
+
+  // Part B (negative 1): concurrent mod_seq bump (cmp_contended=true) must rerun mark_archives
+  //                      fail-closed and reject a corrupt receipt.
+  let rig_c = CaRig::new()
+  let (tc, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_c, true, false)
+  let rc = ca_receipt(rig_c, "s1")
+  let base_c = rig_c.bucket.send("kept")
+  let mut c_injected = false
+  let mut c_in_side = false
+  let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    let resp = base_c(method, url, headers, body)
+    if !c_in_side && !c_injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      c_injected = true
+      c_in_side = true
+      let _ = cmcp_side_mutate_b0(rig_c, tc, "w10b-cmp-contend")
+      cb_run(rig_c.db, "UPDATE cloud_archives SET manifest_sha256='0000000000000000000000000000000000000000000000000000000000000000' WHERE archive_id='" + rc.archive_id + "'")
+      c_in_side = false
+    }
+    resp
+  }, fn() {})
+  let res_c = cloud_c.compact(rig_c.db, rig_c.now_ref[0], false, workspace="ws")
+  debug_assert(c_injected && res_c == Err(catalog_bad),
+    "contended compact must rerun mark_archives and catch bad receipt")
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+
+  // Part C (negative 2): cloud_archives modified with NO mod_seq bump breaks watermark and must
+  //                      rerun mark_archives fail-closed to catch the bad receipt.
+  let rig_w = CaRig::new()
+  let (tw, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_w, true, false)
+  let rw = ca_receipt(rig_w, "s1")
+  let base_w = rig_w.bucket.send("kept")
+  let mut w_injected = false
+  let cloud_w = esu_cloud_with_hooks(rig_w, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    let resp = base_w(method, url, headers, body)
+    if !w_injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      w_injected = true
+      cb_run(rig_w.db, "UPDATE cloud_archives SET manifest_sha256='ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff' WHERE archive_id='" + rw.archive_id + "'")
+    }
+    resp
+  }, fn() {})
+  let res_w = cloud_w.compact(rig_w.db, rig_w.now_ref[0], false, workspace="ws")
+  let _ = tw
+  debug_assert(w_injected && res_w == Err(catalog_bad),
+    "watermark change with unchanged mod_seq must rerun mark_archives and catch bad receipt")
+  rig_w.db.close()
+  ca_cleanup(rig_w.root)
+}
+
+test "wave10b_lock_no_s3: seal_batch_commit uncontended performs 0 leaf/HEAD/LIST/DELETE/object S3 IO under lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let _ = rig.add_archived("s1", 2L, 1000L, "rt-1")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let base_send = rig.bucket.send("kept")
+  let mut measuring = false
+  let mut locked_seen = 0
+  let locked_bad : Array[String] = []
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if measuring && catalog_write_locks_held() > 0 {
+      locked_seen += 1
+      let key = dcu_url_key("kept", url)
+      if !key.ends_with("/fence.enc") || w10b_is_list(method, url) || method == "HEAD" || clm_is_delete(method, url) {
+        locked_bad.push(method + " " + key)
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let t = cloud.targets(true)[0]
+  debug_assert(match cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+  let plan_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan = SealPlan::{ cat: plan_cat, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry = SealCarry::new()
+  let last_cat : Array[Option[Catalog]] = [None]
+  let stager = live_ok(seal_run_stage(cloud, plan, rig.db, t, "ws", ["s1"], carry, None, last_cat))
+  let stats_cat : Array[Option[Catalog]] = [None]
+  measuring = true
+  let out = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    seal_commit_pass(cloud, rig.db, t, "ws", plan, stager, carry, stats_cat=Some(stats_cat))
+  }, op="w10b_seal"))
+  measuring = false
+  match out {
+    SealCommitOutcome::SealCommitted(rs, _, _) => debug_assert(rs.length() == 1, "sealed s1")
+    SealCommitOutcome::SealRetry => panic("unexpected SealRetry")
+  }
+  let used = match stats_cat[0] { Some(c) => c; None => panic("missing stats_cat") }
+  debug_assert(locked_seen > 0, "seal_batch_commit guard must observe at least one locked S3 request")
+  debug_assert(used.last_stats.pw_root == "hit" && used.last_stats.write_puts == 0,
+    "seal_batch_commit must hit pw_root with write_puts=0: " + used.commit_detail())
+  debug_assert(locked_bad.length() == 0,
+    "seal_batch_commit must issue only /fence.enc under lock, got: " + locked_bad.join(", "))
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

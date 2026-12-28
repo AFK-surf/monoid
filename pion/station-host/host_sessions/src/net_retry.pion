@@ -56,6 +56,23 @@ fn silent_retries_of(owner : TurnOwner, key : String) -> Int {
   owner.retries.count_of(RetryCountKind::SilentRetries, key)
 }
 
+// What the chat of `key` was told of the tries it waits in, its model not reached or its turn silent in each since that
+// model was last reached: how many of them were silent, and whether the latest was.
+fn silent_tries_told(db : sql_db::Db, key : String) -> (Int, Bool) {
+  // (more there are not in a row: `transient_step`)
+  let most = sessions_actors::NET_RETRY_MOST + sessions_actors::SILENT_RETRY_MOST
+  let tries = match db.all("SELECT outcome,declared,detail,(SELECT notice FROM entries WHERE thread=about_thread AND n=about_n) AS notice FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT " + most.to_string(), [base_codec::json_str(key)]) { Ok(rows) => rows; Err(_) => [] }
+  let mut silent = 0
+  let mut latest = false
+  for i in 0..<tries.length() {
+    if !is_net_wait(tries[i]) { break }
+    if failure_notice_key(text_column(tries[i], "notice")) != "station.notice.silentRetrying" { continue }
+    silent += 1
+    if i == 0 { latest = true }
+  }
+  (silent, latest)
+}
+
 fn is_silent_wait(owner : TurnOwner, key : String) -> Bool {
   owner.retries.is_silent_waiting(key)
 }
@@ -406,15 +423,21 @@ fn retry_wait_now(owner : TurnOwner, key : String, srow : Map[String, base_codec
   }
 }
 
-// Waits on a model not reached taken up again, all of them or that of `only` (a restart, a move, a compaction over): each
-// is counted as tried once where no count is kept, and brought forward as any other.
-fn net_waits_taken(db : sql_db::Db, owner : TurnOwner, only~ : Option[String] = None) -> Unit {
-  for key in owner.waiting.keys() {
-    if only is Some(k) && k != key { continue }
+// The waits of `keys` on a model not reached, armed again just now (a restart, a move, a compaction over, their workspace
+// back): each is brought forward as any other. Where no count is kept, it was silent as often as its chat was told, and its
+// model not reached once.
+fn net_waits_taken(db : sql_db::Db, owner : TurnOwner, keys : Array[String]) -> Unit {
+  for key in keys {
+    if !owner.waiting.contains(key) { continue }
     let last = match before_pause(db, key) { Ok(Some(r)) if is_retrying_wait(r) => r; _ => continue }
     if is_borrow_retry_wait(last) { borrow_wait_taken(owner, key) }
     if !is_net_wait(last) { continue }
-    if !is_silent_wait(owner, key) && net_failures_of(owner, key) == 0 && owner.retries.count_of(RetryCountKind::NetStarts, key) == 0 { owner.retries.set_count(RetryCountKind::NetRetries, key, 1) }
+    if !is_silent_wait(owner, key) && net_failures_of(owner, key) == 0 && owner.retries.count_of(RetryCountKind::NetStarts, key) == 0 {
+      let (silent, latest) = silent_tries_told(db, key)
+      owner.retries.set_silent_waiting(key, latest)
+      owner.retries.set_count(RetryCountKind::SilentRetries, key, silent)
+      if !latest { owner.retries.set_count(RetryCountKind::NetRetries, key, 1) }
+    }
     owner.retries.set_net_wait(key, Some(net_runtime(db, owner, key)))
   }
 }

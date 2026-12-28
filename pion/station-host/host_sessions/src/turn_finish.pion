@@ -77,7 +77,7 @@ fn finish_compaction(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, 
 
 // `tells`: its leader is told of its end, in words of its own where given, kept in the write that ends it.
 // `said`: the words a failed turn is told with and their code, where whoever ends it knows better than its error does.
-fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, quiet~ : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other, ran : Bool = false, words : Option[host_upkeep::Words] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "", lengths~ : Option[TranscriptLengthsGatherer] = None, said~ : Option[(String, station_store::EntryNotice)] = None, unread~ : Bool = false, owe~ : Bool = false, tells~ : Option[Option[String]] = None) -> Result[Option[Map[String, base_codec::Json]], String] {
+fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, quiet~ : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other, ran : Bool = false, words : Option[host_upkeep::Words] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "", lengths~ : Option[TranscriptLengthsGatherer] = None, said~ : Option[(String, station_store::EntryNotice)] = None, unread~ : Bool = false, owe~ : Bool = false, tells~ : Option[Option[String]] = None, rate_limit_meta~ : Option[RateLimitFailureMeta] = None) -> Result[Option[Map[String, base_codec::Json]], String] {
   e.app.gen().counters.now = now_ms.to_double()
   let id = base_codec::json_str(turn)
   let row = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread,profile FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
@@ -101,14 +101,17 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
         Some(own) => own
         // (updated for this very turn, and refused again)
         None if text_column(row, "kind") == CODEX_RETRY && codex_too_old(msg) => failed_notice(words_or_station(said_in), "station.notice.codexStillOld", [], msg)
-        None => failed_turn_notice_payload(msg, words=said_in, kind=fail_kind, profile=profile_opt)
+        None => match rate_limit_meta {
+          Some(meta) if failure_detail(fail_kind, msg, ran=ran).starts_with("rate_limit:") && (model_limit_of(msg.trim()) is None || meta.retry_at.is_none()) => rate_limit_notice_payload(words_or_station(said_in), msg.trim(), meta, now_ms)
+          _ => failed_turn_notice_payload(msg, words=said_in, kind=fail_kind, profile=profile_opt)
+        }
       }
       if post_failure_notice_at(db, key, turn, row, text, coded, now_ms, owner, w_opt, data) is Err(_) { unsaid = Some((text, coded)) }
     }
     None => ()
   }
   let detail = match error {
-    Some(msg) => base_codec::json_str(failure_detail(fail_kind, msg, ran=ran) + (if unread { WORDS_UNREAD } else { "" }))
+    Some(msg) => base_codec::json_str(encode_rate_limit_detail(failure_detail(fail_kind, msg, ran=ran), rate_limit_meta, unread=unread))
     None => base_codec::json_null()
   }
   let stop_key = if keep_running { None } else { Some(key) }
@@ -133,7 +136,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
 }
 
 // `owe`: an end the store does not take is owed, and written later (owed_ends.pion); its caller lets the turn go.
-fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, ran : Bool = false, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, quiet~ : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = None, owner : Option[TurnOwner] = None, lengths~ : Option[TranscriptLengthsGatherer] = None, said~ : Option[(String, station_store::EntryNotice)] = None, unread~ : Bool = false, owe~ : Bool = false, opener_said~ : Option[String] = None) -> Result[Unit,String] {
+fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, ran : Bool = false, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, quiet~ : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = None, owner : Option[TurnOwner] = None, lengths~ : Option[TranscriptLengthsGatherer] = None, said~ : Option[(String, station_store::EntryNotice)] = None, unread~ : Bool = false, owe~ : Bool = false, opener_said~ : Option[String] = None, rate_limit_meta~ : Option[RateLimitFailureMeta] = None) -> Result[Unit,String] {
   match (error, w_opt, owner) {
     (Some(e_said), Some(w), Some(o)) if e_said == TURN_CUT_OFF => { end_cut_off(w, e, db, o, key, turn); return Ok(()) }
     _ => ()
@@ -142,7 +145,7 @@ fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : 
     Some(w) if data != "" => Some(host_upkeep::config_lang(w, data))
     _ => None
   }
-  let row = match finish_turn_core(e, db, key, turn, error, now_ms, keep_running=keep_running, quiet=quiet, fail_kind=fail_kind, ran=ran, words=words, owner=owner, w_opt=w_opt, data=data,lengths~,said~,unread~,owe~,tells=if opener.is_some() { Some(opener_said) } else { None })? {
+  let row = match finish_turn_core(e, db, key, turn, error, now_ms, keep_running=keep_running, quiet=quiet, fail_kind=fail_kind, ran=ran, words=words, owner=owner, w_opt=w_opt, data=data,lengths~,said~,unread~,owe~,tells=if opener.is_some() { Some(opener_said) } else { None }, rate_limit_meta=rate_limit_meta)? {
     Some(r) => r
     None => return Ok(())
   }

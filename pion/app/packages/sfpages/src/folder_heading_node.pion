@@ -137,7 +137,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         .gap(.By(fn() { compact_mark_gap(touch) }), loc="src/sfpages/folder_heading_node.pion@stillfail")
         .min_height(.By(fn() {
           if loose_inline_rule() {
-            Some(if finger() { folder_head_touch_least } else { sf::dmax(folder_head_least, 4.0 + sf::node_sp(row, ui::style_words(folder_loose_words).line)) })
+            Some(if finger() { folder_head_touch_least } else { sf::dmax(folder_head_least, 4.0 + sf::node_sp_line(row, ui::style_words(folder_loose_words).size, ui::style_words(folder_loose_words).line)) })
           } else if !loose() || loose_can_collapse() {
             Some(if finger() { folder_head_touch_least } else { folder_head_least })
           } else if loose_has_end() {
@@ -294,7 +294,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           row.pick(at_once=true, loose_inline_rule, fn(mid, inline_rule) {
             mid.grow(.Is(1.0), loc="src/sfpages/folder_heading_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail").gap(.Is(compact_mark_gap(touch)), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
             if inline_rule {
-              mid.height(.By(fn() { Some(if finger() { folder_head_touch_least } else { sf::dmax(folder_acts_h, sf::node_sp(mid, ui::style_words(folder_loose_words).line)) }) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+              mid.height(.By(fn() { Some(if finger() { folder_head_touch_least } else { sf::dmax(folder_acts_h, sf::node_sp_line(mid, ui::style_words(folder_loose_words).size, ui::style_words(folder_loose_words).line)) }) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
               mid.show(at_once=true, fn() { !loose_lit() && (!collapsed() || open_t.shown(mid) > 0.0) }, fn(hl) {
                 hl
                 .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")

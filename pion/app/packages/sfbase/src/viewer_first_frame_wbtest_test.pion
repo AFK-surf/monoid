@@ -121,6 +121,8 @@ test "viewer_tab_node pauses on ordinary park, stays paused on wake, and preserv
     ui::set_tree_theme(sf::ui_theme_now)
     root.pick_kept(at_once=true, fn() { mode.get() }, fn(slot, m) {
       if m == 0 || m == 2 {
+        // (the tab as tall as the panel it is in)
+        slot.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_height(.Is(Some(0.0))) |> ignore
         viewer_tab_node(slot, src, chat, tab, fn() { 400.0 }, Option::None)
       }
     }, loc="src/sfbase/viewer_first_frame_wbtest.mbt:127:7-131:9@stillfail")
@@ -198,6 +200,8 @@ test "tab_viewer revokes on workspace owner change and tab_full_close does not s
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     root.pick_kept(at_once=true, fn() { true }, fn(slot, _) {
+      // (the tab as tall as the panel it is in)
+      slot.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_height(.Is(Some(0.0))) |> ignore
       viewer_tab_node(slot, src, chat, tab, fn() { 400.0 }, Option::None)
     }, loc="src/sfbase/viewer_first_frame_wbtest.mbt:210:7-212:9@stillfail")
   }, w=800.0, h=600.0, platform=0, loc="src/sfbase/viewer_first_frame_wbtest.mbt:207:11-217:4@stillfail")

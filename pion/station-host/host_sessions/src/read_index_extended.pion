@@ -682,6 +682,36 @@ fn ReadIndexBuilder::run_worker_loop(
       }
       continue
     }
+    if self.handover_open.load() != 0 && self.fg_writes.load() == 0 {
+      match history_sidecar_state.next_racy_retry_wait_ms(host_shim::now_ms()) {
+        Some(0L) => {
+          self.enqueue_keys([KEY_HISTORY_SIDECAR])
+          continue
+        }
+        Some(wait_ms) => {
+          if !trimmed_idle && wait_ms >= 5000L {
+            match db_opt[0] { Some(d) => d.rest(); None => () }
+          }
+          // timer: wake once when the next skipped racy history_sidecar file exits its cooldown window
+          match self.wake.recv_timeout(wait_ms) {
+            Ok(Some(_)) => {
+              self.woken.store(0)
+              trimmed_idle = false
+              continue
+            }
+            Ok(None) => break
+            Err(_) => {
+              trimmed_idle = false
+              if !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) && self.handover_open.load() != 0 && self.fg_writes.load() == 0 {
+                self.enqueue_keys([KEY_HISTORY_SIDECAR])
+              }
+              continue
+            }
+          }
+        }
+        None => ()
+      }
+    }
     let (got, next_idle) = host_runtime::recv_trim_idle(
       trimmed_idle,
       fn() -> Option[Bool] { self.wake.recv() },

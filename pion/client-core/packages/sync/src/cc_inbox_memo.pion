@@ -24,11 +24,10 @@ import "sql"
 import "store"
 
 struct InboxShownHeld {
-  db_id : Int
+  guard_ : store::DbGuard
   sub : Option[String]
   /// The record's state it was made of.
   mut base : Option[InboxState]
-  mut doc_gen : Int64
   mut over : Option[base_codec::Json]
   gone : Option[base_codec::Json]
   state : InboxState
@@ -77,16 +76,15 @@ struct InboxKeptDeps {
 }
 
 struct InboxKeptHeld {
-  db_id : Int
+  chat_guard : store::DbGuard
+  moved_guard : store::DbGuard
+  changing_guard : store::DbGuard
   state : InboxState
   lang : String
   viewer_sub : String
   viewer_email : String
-  mut chat_gen : Int64
   dirty_keys : Map[String, Bool]
   mut deps : Option[InboxKeptDeps]
-  moved_gen : Int64
-  mut changing_gen : Int64
   mut archive_targets : Map[String, (Map[String, Bool], Map[Int, Bool])]
   station_names : Option[Map[String, String]]
   items : Array[base_codec::Json]
@@ -192,10 +190,10 @@ fn inbox_jsons_eq(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> B
   true
 }
 
-fn inbox_prefs_same(h : InboxShownHeld, over : Option[base_codec::Json], doc_gen : Int64) -> Bool {
+fn inbox_prefs_same(h : InboxShownHeld, db : sql::Sql, over : Option[base_codec::Json]) -> Bool {
   match (h.over, over) {
-    (Some(a), Some(b)) => physical_equal(a, b)
-    (None, None) => h.doc_gen == doc_gen
+    (Some(a), Some(b)) => h.guard_.same_db(db) && physical_equal(a, b)
+    (None, None) => h.guard_.is_current(db)
     _ => false
   }
 }
@@ -212,8 +210,7 @@ fn inbox_opt_state_same(a : Option[InboxState], b : Option[InboxState]) -> Bool 
 fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
   let db = self.db
   let who = self.progress_who(ws)
-  let mut keep = !db.is_read_only()
-  let doc_gen = db.table_generation("account_doc")
+  let mut keep = !db.is_read_only() && !db.is_closed()
   let over = self.prefs_override
   let base = match who {
     Some(sub) => match self.inbox_record(ws, sub) {
@@ -226,13 +223,15 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
     None => None
   }
   let held = match self.inbox_memo.shown.get(ws) {
-    Some(h) if keep && h.db_id == db.id && h.sub == who && inbox_opt_state_same(h.base, base) => Some(h)
+    Some(h) if keep && h.guard_.same_db(db) && h.sub == who && inbox_opt_state_same(h.base, base) => Some(h)
     _ => None
   }
   if held is Some(h) {
     h.base = base
-    if inbox_prefs_same(h, over, doc_gen) { return h.state }
+    if inbox_prefs_same(h, db, over) { return h.state }
   }
+  let guard_ = store::DbGuard::new(["account_doc"], require_trusted=false)
+  if keep { let _ = guard_.settle(db) }
   let gone : Option[base_codec::Json] = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => match base_codec::json_get(p, "failsGone") {
       Some(fg) => base_codec::json_get(fg, ws)
@@ -243,15 +242,15 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
       None
     }
   }
-  if keep && held is Some(h) && inbox_opt_json_eq(h.gone, gone) {
-    h.doc_gen = doc_gen
+  if keep && held is Some(h) && inbox_opt_json_eq(h.gone, gone) && (over.is_some() || guard_.is_current(db)) {
+    let _ = h.guard_.settle(db)
     h.over = over
     return h.state
   }
   // (what `failsGone` adds goes in a state of its own, never in the record's)
   let state = inbox_state_made(Some(inbox_state_copy(base)), gone)
-  if keep {
-    self.inbox_memo.shown.set(ws, InboxShownHeld::{ db_id: db.id, sub: who, base, doc_gen, over, gone, state, failures: None })
+  if keep && (over.is_some() || guard_.is_current(db)) {
+    self.inbox_memo.shown.set(ws, InboxShownHeld::{ guard_, sub: who, base, over, gone, state, failures: None })
   } else {
     // (what could not be read is shown as none, as ever, and held by nothing: read again the next time)
     self.inbox_memo.shown.remove(ws)
@@ -755,11 +754,10 @@ fn InboxKeptHeld::dirty(self : InboxKeptHeld, keys : Option[Array[String]]) -> U
 }
 
 fn InboxMemo::advance_kept_over_chat_writes(self : InboxMemo, db : sql::Sql, st : String, rows : Array[RowTold], archived : ArchivedTold, before : Int64, after : Int64, unread : Option[Map[Int, Bool]] = None) -> Unit {
-  if after <= before || db.table_generation("chat") != after { return }
+  if after <= before { return }
   for ws in self.kept.keys() {
     guard self.kept.get(ws) is Some(h) else { continue }
-    if h.db_id != db.id || h.chat_gen != before { continue }
-    h.chat_gen = after
+    if !h.chat_guard.advance(db, [before], [after]) { continue }
     if rows.length() == 0 && !archived.touched && unread is None { continue }
     let deps = h.dependencies(ws)
     if !deps.dep_all_by_station.contains(st) { continue }
@@ -798,10 +796,10 @@ fn InboxMemo::advance_kept_over_chat_writes(self : InboxMemo, db : sql::Sql, st 
 
 fn InboxMemo::advance_kept_over_unread(self : InboxMemo, db : sql::Sql, st : String, thread : Option[Int], c : store::ChatUnreadCleared) -> Unit {
   // Multi-station undo is handled separately with the restored row ids.
-  if st == "" || c.writes <= 0L || c.gen_after - c.gen_before != c.writes || db.table_generation("chat") != c.gen_after { return }
+  if st == "" || c.writes <= 0L || c.gen_after - c.gen_before != c.writes { return }
   for ws in self.kept.keys() {
     guard self.kept.get(ws) is Some(h) else { continue }
-    if h.db_id != db.id || h.chat_gen != c.gen_before { continue }
+    if !h.chat_guard.advance(db, [c.gen_before], [c.gen_after]) { continue }
     if c.changed > 0 || c.legacy > 0 {
       let deps = h.dependencies(ws)
       match thread {
@@ -812,7 +810,6 @@ fn InboxMemo::advance_kept_over_unread(self : InboxMemo, db : sql::Sql, st : Str
         None => h.dirty(deps.dep_all_by_station.get(st))
       }
     }
-    h.chat_gen = c.gen_after
   }
 }
 
@@ -826,10 +823,10 @@ fn ClientCore::advance_kept_over_untracked(self : ClientCore, st : String, span 
 }
 
 fn InboxMemo::advance_kept_over_undo(self : InboxMemo, db : sql::Sql, rows : Array[(String, String, Int)], before : Int64, after : Int64) -> Unit {
-  if after <= before || after - before != rows.length().to_int64() || opened_chat_gen(db) != after { return }
+  if after <= before || after - before != rows.length().to_int64() { return }
   for ws in self.kept.keys() {
     guard self.kept.get(ws) is Some(h) else { continue }
-    if h.db_id != db.id || h.chat_gen != before { continue }
+    if !h.chat_guard.advance(db, [before], [after]) { continue }
     let deps = h.dependencies(ws)
     for row in rows {
       let prefix = row.0 + "\u{1}"
@@ -837,6 +834,5 @@ fn InboxMemo::advance_kept_over_undo(self : InboxMemo, db : sql::Sql, rows : Arr
       h.dirty(deps.dep_threads.get(prefix))
       h.dirty(deps.dep_threads.get(prefix + row.2.to_string()))
     }
-    h.chat_gen = after
   }
 }

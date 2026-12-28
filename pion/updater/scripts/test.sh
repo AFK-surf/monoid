@@ -58,10 +58,10 @@ VER="$("$BIN" --version)"
 echo "built: $VER ($(wc -c < "$BIN" | tr -d ' ') bytes)"
 echo "$VER" | grep -q "stillfail-updater 0.1.0"
 echo "$VER" | grep -q "commands:.*station-apply"
-echo "$VER" | grep -q "station-apply-abi=2"
-echo "$VER" | grep -q "station-apply-abi=2 rev=1"
+echo "$VER" | grep -q "station-apply-abi=3"
+echo "$VER" | grep -q "station-apply-abi=3 rev=1"
 ABI_HITS="$(grep -aoE 'stillfail-station-apply-abi=[0-9]+;rev=[0-9]+;' "$BIN" | sort -u)"
-[ "$ABI_HITS" = "stillfail-station-apply-abi=2;rev=1;" ] || { echo "FAIL: unexpected ABI markers in binary: $ABI_HITS" >&2; exit 1; }
+[ "$ABI_HITS" = "stillfail-station-apply-abi=3;rev=1;" ] || { echo "FAIL: unexpected ABI markers in binary: $ABI_HITS" >&2; exit 1; }
 
 echo "=== [3/3] E2E fault-injection tests against real stillfail-updater binary ==="
 
@@ -2045,7 +2045,7 @@ EOF
       sa_assert_clean "$T27/data"
       echo "E2E 4n-6 PASS: station-apply service template rev mismatch exits 75 and preserves app/archive"
 
-      # 4n-7: Different-content staged updater with same abi=2 does NOT trigger pass-2 relay
+      # 4n-7: Different-content staged updater with same abi=3 does NOT trigger pass-2 relay
       T28="$sa_work/e2e-sa-same-abi"
       mkdir -p "$T28/data/app" "$T28/data/run"
       make_fake_rescue "$T28/data"
@@ -2055,7 +2055,7 @@ EOF
       printf '0.1.101\n' > "$T28/src/stillfail/VERSION"
       printf '#!/bin/sh\nexit 0\n' > "$T28/src/stillfail/station/stillfail-station-pion"
       chmod +x "$T28/src/stillfail/station/stillfail-station-pion"
-      printf '#!/bin/sh\n# stillfail-station-apply-abi=2;rev=1;\nexit 99\n' > "$T28/src/stillfail/station/stillfail-updater"
+      printf '#!/bin/sh\n# stillfail-station-apply-abi=3;rev=1;\nexit 99\n' > "$T28/src/stillfail/station/stillfail-updater"
       chmod +x "$T28/src/stillfail/station/stillfail-updater"
       tar -cf "$T28/release.tar" -C "$T28/src" stillfail
       SHA7="$(sa_sha256 "$T28/release.tar")"
@@ -2068,9 +2068,9 @@ EOF
       sa_cleanup
       [ "$(cat "$T28/data/run/update.exit")" = "0" ]
       [ "$(cat "$T28/data/app/VERSION")" = "0.1.101" ]
-      ! grep -q 'relaying to staged updater' "$T28/data/run/update.log" || { echo "FAIL 4n-7: same abi=2 must not relay" >&2; exit 1; }
+      ! grep -q 'relaying to staged updater' "$T28/data/run/update.log" || { echo "FAIL 4n-7: same abi=3 must not relay" >&2; exit 1; }
       sa_assert_clean "$T28/data"
-      echo "E2E 4n-7 PASS: different-content staged updater with same abi=2 skips pass-2 relay"
+      echo "E2E 4n-7 PASS: different-content staged updater with same abi=3 skips pass-2 relay"
 
       # 4n-8: Staged updater with higher abi=99 triggers pass-2 relay with --staged and STILLFAIL_UPDATER_HANDED=1
       T29="$sa_work/e2e-sa-relay-abi"
@@ -2109,6 +2109,156 @@ EOF
       [ ! -e "$T29/data/run/stillfail-apply-next" ] || { echo "FAIL 4n-8: stillfail-apply-next leaked" >&2; exit 1; }
       [ ! -e "$T29/data/run/install.lock" ] || { echo "FAIL 4n-8: install.lock leaked" >&2; exit 1; }
       echo "E2E 4n-8 PASS: staged updater with abi=99 relays to pass-2 and cleans up"
+
+      # 4n-9: No NODE_VERSION fresh install (no app/node) -> exit 0, no app/node, stale v* pruned
+      T30="$sa_work/e2e-sa-nonode-fresh"
+      mkdir -p "$T30/data/app" "$T30/data/run" "$T30/data/node/v20.11.0/bin"
+      make_fake_rescue "$T30/data"
+      printf '0.1.100\n' > "$T30/data/app/VERSION"
+      printf '#!/bin/sh\necho old\n' > "$T30/data/node/v20.11.0/bin/node"
+      chmod +x "$T30/data/node/v20.11.0/bin/node"
+      make_station_tar "$T30/src" "$T30/release.tar" "0.1.101"
+      SHA9="$(sa_sha256 "$T30/release.tar")"
+      start_fake_launcher "$T30/launcher.c" "$T30/data" "$T30/data/run" 9000 "ok"
+      "$BIN" station-apply \
+        --data "$T30/data" --app "$T30/data/app" --archive "$T30/release.tar" --sha256 "$SHA9" \
+        --channel stable --run 1009 --handoff-wait-ms 5000 --poll-ms 25 --write-exit
+      sa_cleanup
+      [ "$(cat "$T30/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T30/data/app/VERSION")" = "0.1.101" ]
+      [ ! -e "$T30/data/app/node" ] && [ ! -L "$T30/data/app/node" ] || { echo "FAIL 4n-9: fresh install created app/node" >&2; exit 1; }
+      [ ! -d "$T30/data/node/v20.11.0" ] || { echo "FAIL 4n-9: stale v20.11.0 not pruned" >&2; exit 1; }
+      sa_assert_clean "$T30/data"
+      echo "E2E 4n-9 PASS: no NODE_VERSION fresh install stays zero-Node and prunes stale v*"
+
+      # 4n-10: No NODE_VERSION upgrade #1 (app/NODE_VERSION + app/node symlink) -> preserves symlink & keeps v22.14.0, prunes v20.11.0
+      T31="$sa_work/e2e-sa-nonode-upg1"
+      mkdir -p "$T31/data/app" "$T31/data/run" "$T31/data/node/v22.14.0/bin" "$T31/data/node/v20.11.0/bin"
+      make_fake_rescue "$T31/data"
+      printf '0.1.100\n' > "$T31/data/app/VERSION"
+      printf '22.14.0\n' > "$T31/data/app/NODE_VERSION"
+      printf '#!/bin/sh\necho v22.14.0\n' > "$T31/data/node/v22.14.0/bin/node"
+      printf '#!/bin/sh\necho v20.11.0\n' > "$T31/data/node/v20.11.0/bin/node"
+      chmod +x "$T31/data/node/v22.14.0/bin/node" "$T31/data/node/v20.11.0/bin/node"
+      ln -s "$T31/data/node/v22.14.0" "$T31/data/app/node"
+      make_station_tar "$T31/src" "$T31/release.tar" "0.1.101"
+      SHA10="$(sa_sha256 "$T31/release.tar")"
+      start_fake_launcher "$T31/launcher.c" "$T31/data" "$T31/data/run" 9100 "ok"
+      "$BIN" station-apply \
+        --data "$T31/data" --app "$T31/data/app" --archive "$T31/release.tar" --sha256 "$SHA10" \
+        --channel stable --run 1010 --handoff-wait-ms 5000 --poll-ms 25 --write-exit
+      sa_cleanup
+      [ "$(cat "$T31/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T31/data/app/VERSION")" = "0.1.101" ]
+      [ ! -e "$T31/data/app/NODE_VERSION" ] || { echo "FAIL 4n-10: NODE_VERSION leaked" >&2; exit 1; }
+      [ -L "$T31/data/app/node" ] && [ "$(readlink "$T31/data/app/node")" = "$T31/data/node/v22.14.0" ] || { echo "FAIL 4n-10: app/node symlink not preserved" >&2; exit 1; }
+      [ -x "$T31/data/node/v22.14.0/bin/node" ] || { echo "FAIL 4n-10: v22.14.0 pruned" >&2; exit 1; }
+      [ ! -d "$T31/data/node/v20.11.0" ] || { echo "FAIL 4n-10: stale v20.11.0 not pruned" >&2; exit 1; }
+      sa_assert_clean "$T31/data"
+      echo "E2E 4n-10 PASS: no NODE_VERSION upgrade #1 preserves app/node symlink and keep_node_leaf"
+
+      # 4n-11: No NODE_VERSION upgrade #2 (no app/NODE_VERSION, app/node symlink -> v22.14.0) -> matches by size+sha256 & preserves
+      printf '0.1.102\n' > "$T31/src/stillfail/VERSION"
+      rm -rf "$T31/release2.tar"
+      tar -cf "$T31/release2.tar" -C "$T31/src" stillfail
+      mkdir -p "$T31/data/node/v20.11.0/bin"
+      printf '#!/bin/sh\necho v20.11.0\n' > "$T31/data/node/v20.11.0/bin/node"
+      chmod +x "$T31/data/node/v20.11.0/bin/node"
+      SHA11="$(sa_sha256 "$T31/release2.tar")"
+      start_fake_launcher "$T31/launcher.c" "$T31/data" "$T31/data/run" 9200 "ok"
+      "$BIN" station-apply \
+        --data "$T31/data" --app "$T31/data/app" --archive "$T31/release2.tar" --sha256 "$SHA11" \
+        --channel stable --run 1011 --handoff-wait-ms 5000 --poll-ms 25 --write-exit
+      sa_cleanup
+      [ "$(cat "$T31/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T31/data/app/VERSION")" = "0.1.102" ]
+      [ -L "$T31/data/app/node" ] && [ "$(readlink "$T31/data/app/node")" = "$T31/data/node/v22.14.0" ] || { echo "FAIL 4n-11: app/node symlink not preserved on upgrade #2" >&2; exit 1; }
+      [ -x "$T31/data/node/v22.14.0/bin/node" ] || { echo "FAIL 4n-11: v22.14.0 pruned on upgrade #2" >&2; exit 1; }
+      [ ! -d "$T31/data/node/v20.11.0" ] || { echo "FAIL 4n-11: stale v20.11.0 not pruned on upgrade #2" >&2; exit 1; }
+      sa_assert_clean "$T31/data"
+      echo "E2E 4n-11 PASS: no NODE_VERSION upgrade #2 matches v22.14.0 and preserves symlink"
+
+      # 4n-12: Real abi=2;rev=1 -> abi=3;rev=1 first upgrade relays to new updater and preserves <app>/node + <data>/node/v*;
+      # a second upgrade run directly by the new abi=3 updater keeps them and prunes stale v20.11.0.
+      T32="$sa_work/e2e-sa-abi2-to-abi3"
+      OLD_ROOT="$T32/old-root"
+      mkdir -p "$OLD_ROOT/pion/updater"
+      ln -s "$ROOT/pion/base" "$OLD_ROOT/pion/base"
+      ln -s "$ROOT/pion/station" "$OLD_ROOT/pion/station"
+      cp -R "$UPDATER_DIR/pion.toml" "$UPDATER_DIR/packages" "$UPDATER_DIR/scripts" "$OLD_ROOT/pion/updater/"
+      if [ -f "$UPDATER_DIR/pion.lock" ]; then cp "$UPDATER_DIR/pion.lock" "$OLD_ROOT/pion/updater/"; fi
+      python3 - "$OLD_ROOT/pion/updater/packages/updater_cli/src/station_apply.pion" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text()
+old = (
+    'pub let STATION_APPLY_ABI : Int = 3\n'
+    'pub let STATION_APPLY_REV : Int = 1\n'
+    'let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=3;rev=1;"'
+)
+new = (
+    'pub let STATION_APPLY_ABI : Int = 2\n'
+    'pub let STATION_APPLY_REV : Int = 1\n'
+    'let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=2;rev=1;"'
+)
+assert src.count(old) == 1, "expected single ABI=3 declaration"
+p.write_text(src.replace(old, new, 1))
+PY
+      OLD_BIN="$T32/stillfail-updater-abi2"
+      UPDATER_HOST_CC=1 bash "$OLD_ROOT/pion/updater/scripts/build.sh" "" "$OLD_BIN" >/dev/null
+      OLD_HITS="$(grep -aoE 'stillfail-station-apply-abi=[0-9]+;rev=[0-9]+;' "$OLD_BIN" | sort -u)"
+      [ "$OLD_HITS" = "stillfail-station-apply-abi=2;rev=1;" ] || { echo "FAIL 4n-12: unexpected old ABI marker: $OLD_HITS" >&2; exit 1; }
+      mkdir -p "$T32/data/app/station" "$T32/data/run" "$T32/data/node/v24.22.1/bin" "$T32/data/node/v20.11.0/bin"
+      make_fake_rescue "$T32/data"
+      printf '0.1.100\n' > "$T32/data/app/VERSION"
+      printf '24.22.1\n' > "$T32/data/app/NODE_VERSION"
+      printf '#!/bin/sh\necho v24.22.1\n' > "$T32/data/node/v24.22.1/bin/node"
+      printf '#!/bin/sh\necho v20.11.0\n' > "$T32/data/node/v20.11.0/bin/node"
+      chmod +x "$T32/data/node/v24.22.1/bin/node" "$T32/data/node/v20.11.0/bin/node"
+      ln -s "$T32/data/node/v24.22.1" "$T32/data/app/node"
+      cp "$OLD_BIN" "$T32/data/app/station/stillfail-updater"
+      cp "$OLD_BIN" "$T32/data/run/stillfail-apply"
+      mkdir -p "$T32/src/stillfail/station"
+      printf '0.1.101\n' > "$T32/src/stillfail/VERSION"
+      printf '#!/bin/sh\nexit 0\n' > "$T32/src/stillfail/station/stillfail-station-pion"
+      cp "$BIN" "$T32/src/stillfail/station/stillfail-updater"
+      chmod +x "$T32/src/stillfail/station/stillfail-station-pion" "$T32/src/stillfail/station/stillfail-updater"
+      tar -cf "$T32/release1.tar" -C "$T32/src" stillfail
+      SHA12A="$(sa_sha256 "$T32/release1.tar")"
+      start_fake_launcher "$T32/launcher.c" "$T32/data" "$T32/data/run" 9300 "ok"
+      "$T32/data/run/stillfail-apply" station-apply \
+        --data "$T32/data" --app "$T32/data/app" --archive "$T32/release1.tar" --sha256 "$SHA12A" \
+        --channel stable --run 1012 --handoff-wait-ms 5000 --poll-ms 25 \
+        --log "$T32/data/run/update.log" --write-exit
+      sa_cleanup
+      [ "$(cat "$T32/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T32/data/app/VERSION")" = "0.1.101" ]
+      grep -q 'relaying to staged updater' "$T32/data/run/update.log" || { echo "FAIL 4n-12: abi=2 did not relay to abi=3" >&2; exit 1; }
+      [ ! -e "$T32/data/app/NODE_VERSION" ] || { echo "FAIL 4n-12: NODE_VERSION leaked" >&2; exit 1; }
+      [ -L "$T32/data/app/node" ] && [ -x "$T32/data/app/node/bin/node" ] || { echo "FAIL 4n-12: app/node lost on abi=2->3 upgrade #1" >&2; exit 1; }
+      [ -x "$T32/data/node/v24.22.1/bin/node" ] || { echo "FAIL 4n-12: v24.22.1 pruned on abi=2->3 upgrade #1" >&2; exit 1; }
+      [ ! -d "$T32/data/node/v20.11.0" ] || { echo "FAIL 4n-12: stale v20.11.0 not pruned on upgrade #1" >&2; exit 1; }
+      # Second upgrade run by the newly installed abi=3 updater (no app/NODE_VERSION, stale v20.11.0 re-added).
+      printf '0.1.102\n' > "$T32/src/stillfail/VERSION"
+      tar -cf "$T32/release2.tar" -C "$T32/src" stillfail
+      mkdir -p "$T32/data/node/v20.11.0/bin"
+      printf '#!/bin/sh\necho v20.11.0\n' > "$T32/data/node/v20.11.0/bin/node"
+      chmod +x "$T32/data/node/v20.11.0/bin/node"
+      SHA12B="$(sa_sha256 "$T32/release2.tar")"
+      start_fake_launcher "$T32/launcher.c" "$T32/data" "$T32/data/run" 9400 "ok"
+      "$T32/data/app/station/stillfail-updater" station-apply \
+        --data "$T32/data" --app "$T32/data/app" --archive "$T32/release2.tar" --sha256 "$SHA12B" \
+        --channel stable --run 1013 --handoff-wait-ms 5000 --poll-ms 25 \
+        --log "$T32/data/run/update2.log" --write-exit
+      sa_cleanup
+      [ "$(cat "$T32/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T32/data/app/VERSION")" = "0.1.102" ]
+      ! grep -q 'relaying to staged updater' "$T32/data/run/update2.log" || { echo "FAIL 4n-12: abi=3->3 must not relay" >&2; exit 1; }
+      [ -L "$T32/data/app/node" ] && [ -x "$T32/data/app/node/bin/node" ] || { echo "FAIL 4n-12: app/node lost on abi=3 upgrade #2" >&2; exit 1; }
+      [ -x "$T32/data/node/v24.22.1/bin/node" ] || { echo "FAIL 4n-12: v24.22.1 pruned on abi=3 upgrade #2" >&2; exit 1; }
+      [ ! -d "$T32/data/node/v20.11.0" ] || { echo "FAIL 4n-12: stale v20.11.0 not pruned on upgrade #2" >&2; exit 1; }
+      sa_assert_clean "$T32/data"
+      echo "E2E 4n-12 PASS: real abi=2->abi=3 relay preserves app/node and data/node/v* across both upgrades"
     )
     ;;
 esac

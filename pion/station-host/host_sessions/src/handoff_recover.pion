@@ -286,10 +286,13 @@ fn handle_cross_station_handoff_recovered(
       handoff_finalize_recovered_chat_in_actor(db, owner, remoting, field(rec, "workspace"), home_ws, sk, now_ms)?
     } else {
       match handoff_ws_of(db, sk)? {
-        Some(at) if !handoff_ws_is_inactive(at) => handoff_connect_retire_in_actor(db, owner, sk, if at != "" { at } else { field(rec, "workspace") }, now_ms, w_opt=Some(w))
+        Some(at) if !handoff_ws_is_inactive(at) => {
+          let ws = if at != "" { at } else { field(rec, "workspace") }
+          if ws == "" { return Err("the workspace it was in is not known") }
+          handoff_connect_retire_in_actor(db, owner, sk, ws, now_ms, w_opt=Some(w))?
+        }
         _ => ()
       }
-      if !handoff_is_gone(db, sk)? { return Err("its session is not retired here yet") }
       true
     }
     // (a chat here again keeps what it was lent here)

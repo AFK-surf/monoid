@@ -321,40 +321,281 @@ test "码率 chosen in 控制中心 is kept on the device and asked of the open 
 }
 
 ///|
-test "4:4:4 色彩 switch shows for Apple H.265 -> macOS host, toggles chroma444 independently, and hides on Windows host" {
+test "4:4:4 色彩 switch shows for Apple H.265 -> macOS host, defaults on at high bandwidth, persists manual off, and hides on Windows host" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26")
   r.t.set_h265(true)
   r.live()
   open_center(r)
   let sw = tr("web-pages.screen.chroma444")
   if !(r.t.find(sw) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:341: expected true") }
-  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:342") }
+  // Unset pref on Apple H.265 with auto bitrate/quality defaults to ON.
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected 4:4:4 switch to default On on Apple H.265") }
+  // Manually turning it off persists "off" so auto logic cannot force it back on.
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
-  let set_on = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
-  if !(set_on.length() == 1) { panic("expected 1 prefs.set for screenChroma444 on") }
-  if !(settings::field(Some(set_on[0]), "screenChroma444") == Some(codec::Json::String("on"))) { panic("expected screenChroma444 prefs.set to be \"on\"") }
-  if !(r.chroma444.untracked() == true) { panic("assert_eq failed at screen_panel_wbtest.mbt:345") }
-  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:346") }
-  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:347") }
+  let set_off = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
+  if !(set_off.length() == 1) { panic("expected 1 prefs.set for screenChroma444 off") }
+  if !(settings::field(Some(set_off[0]), "screenChroma444") == Some(codec::Json::String("off"))) { panic("expected screenChroma444 prefs.set to be \"off\"") }
+  if !(r.chroma444.untracked() == "off") { panic("expected chroma444 pref to be \"off\"") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected 4:4:4 switch to be Off after manual toggle") }
+  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("expected screen.bounds to omit chroma444 after manual off") }
+  // Raising bitrate to 50 Mbps must not override the user's explicit "off".
+  r.bitrate.set(50)
+  r.t.run_for(ui::move_most_ms)
+  if !(collections::arr_filter(r.t.all(.Switch, checked=.Off), fn(s) { s.label == sw }).length() == 1) { panic("expected manual off to stay Off at 50 Mbps") }
+  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("expected screen.bounds to keep chroma444 off at 50 Mbps") }
+  // Tapping again persists "on" and re-enables chroma444.
   r.tap_label(sw)
   r.t.run_for(ui::move_most_ms)
   let set_all = collections::arr_filter(r.told("prefs.set"), fn(p) { settings::field(Some(p), "screenChroma444") is Some(_) })
   if !(set_all.length() == 2) { panic("expected 2 prefs.set for screenChroma444") }
-  if !(settings::field(Some(set_all[1]), "screenChroma444") == Some(codec::Json::Null)) { panic("expected screenChroma444 prefs.set to be null") }
-  if !(r.chroma444.untracked() == false) { panic("assert_eq failed at screen_panel_wbtest.mbt:350") }
-  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:351: expected true") }
+  if !(settings::field(Some(set_all[1]), "screenChroma444") == Some(codec::Json::String("on"))) { panic("expected screenChroma444 prefs.set to be \"on\"") }
+  if !(r.chroma444.untracked() == "on") { panic("expected chroma444 pref to be \"on\"") }
+  if !(collections::arr_filter(r.t.all(.Switch, checked=view::Check::On), fn(s) { s.label == sw }).length() == 1) { panic("expected 4:4:4 switch back On") }
+  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") == Some(codec::Json::True)) { panic("expected screen.bounds to send chroma444: true") }
   shut(r)
   screen_done(r.t)
 
-  // Windows host: 4:4:4 switch stays hidden
+  // Windows host: 4:4:4 switch stays hidden AND screen.view / screen.bounds never request chroma444
   let win = screen_rig(w=1280.0, h=800.0, platform=0, os="Windows 11 Pro")
   win.t.set_h265(true)
+  let ws = win.sess()
+  ws.pause(ws.src)
+  ws.open(ws.src)
+  if !(settings::field(collections::arr_last(win.told("screen.view")), "chroma444") is Option::None) { panic("expected Windows host screen.view to omit chroma444") }
   win.live()
   open_center(win)
   if !(win.t.find(sw) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:360: expected true") }
   shut(win)
   screen_done(win.t)
+}
+
+///|
+test "HEVC 4:2:0-only Apple decoder breaking on 4:4:4 falls back once to 4:2:0 without changing user pref" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26", h264=true)
+  r.t.set_h265(true)
+  let s = r.sess()
+  s.own_stream()
+  let st = collections::opt_unwrap(s.stream)
+  s.pause(s.src)
+  s.open(s.src)
+  // Server negotiates H.265 config; no frame has been decoded yet.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  if !(settings::field(collections::arr_last(r.told("screen.view")), "chroma444") == Some(codec::Json::True)) { panic("expected initial screen.view to ask chroma444: true") }
+  if !(s.asked_chroma444 && s.codec == Some("h265") && !s.decoded_for_config && !s.chroma444_fallback && !s.h265_fallback) { panic("expected active 4:4:4 + h265 before first frame") }
+  // Decoder reports broken before any frame is decoded -> falls back once to 4:2:0 via screen.bounds, keeping user pref intact.
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if !s.chroma444_fallback { panic("expected chroma444_fallback to latch true") }
+  if s.asked_chroma444 { panic("expected asked_chroma444 to clear after fallback") }
+  if s.h265_fallback { panic("expected h265_fallback to stay false on level-1 4:4:4 fallback") }
+  if !(r.told("prefs.set").length() == 0) { panic("expected fallback not to mutate user prefs") }
+  let bounds = r.told("screen.bounds")
+  if !(bounds.length() == 1) { panic("expected 1 screen.bounds renegotiation on 4:4:4 fallback") }
+  if !(settings::field(Some(bounds[0]), "chroma444") is Option::None) { panic("expected fallback screen.bounds to omit chroma444") }
+  if !(r.told("screen.keyframe").length() == 0) { panic("expected fallback to renegotiate instead of requesting keyframe") }
+  if !(collections::arr_last(r.t.stream_fed(st.id())) == Some("flush drain=false")) { panic("expected stream flush on 4:4:4 fallback") }
+  // 1st broken after level-1 fallback requests a normal keyframe (below level-2 threshold of 2).
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if !(r.told("screen.bounds").length() == 1) { panic("expected no second screen.bounds after fallback") }
+  if !(r.told("screen.keyframe").length() == 1) { panic("expected normal screen.keyframe after fallback") }
+  s.pause(s.src)
+  screen_done(r.t)
+}
+
+///|
+test "HEVC 4:4:4 pure drops (after prior 4:2:0 playback) request keyframes, pause direct route, ignore stale callbacks, and fall back to 4:2:0" {
+  // Simulates Apple VideoToolbox rejecting 4:4:4 by dropping frames without emitting `b`, even on a static desktop after 4:2:0 already showed frames.
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26", h264=true)
+  r.t.set_h265(true)
+  r.bitrate.set(5)
+  let h = hostapi::host()
+  let orig_layers = h.st_layers
+  let orig_direct = h.st_direct
+  let routed_video_true = signals::ref_new(0)
+  let routed_video_false = signals::ref_new(0)
+  h.st_layers = fn() { 1 }
+  h.st_direct = fn(id, route, after, what) {
+    if (what & 1) != 0 {
+      routed_video_true.v += 1
+    } else {
+      routed_video_false.v += 1
+    }
+    orig_direct(id, route, after, what)
+  }
+  let s = r.sess()
+  s.own_stream()
+  let st = collections::opt_unwrap(s.stream)
+  s.pause(s.src)
+  s.open(s.src)
+  r.state("live")
+  // 1) Initial 4:2:0 HEVC playback succeeds, mounts on the video layer, and enables direct video routing.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None)), ("n", codec::Json::Number(41.0, Option::None))])))] )), bytes="\x00\x00\x00\x01".to_bytes())
+  r.t.stream_shows(st.id(), 1000.0, 1920, 1080)
+  r.t.draw()
+  r.t.draw()
+  if !(s.shown_any && s.decoded_for_config && !s.asked_chroma444) { panic("expected 4:2:0 frame decoded") }
+  // 2) Raising bitrate to 10 Mbps auto-enables 4:4:4 and server sends same-size H.265 4:4:4 config + keyframe.
+  routed_video_true.v = 0
+  routed_video_false.v = 0
+  r.bitrate.set(10)
+  s.asked_again(s.src)
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(2000.0, Option::None)), ("n", codec::Json::Number(42.0, Option::None))])))] )), bytes="\x00\x00\x00\x01".to_bytes())
+  if !(s.asked_chroma444 && !s.decoded_for_config) { panic("expected decoded_for_config to reset on 4:4:4 config") }
+  // Direct video routing MUST stay paused while awaiting first real decoded frame for the new HEVC config.
+  if !(routed_video_true.v == 0) { panic("expected direct video routing paused before first real decoded 4:4:4 frame") }
+  let bounds_before = r.told("screen.bounds").length()
+  let kf_before = r.told("screen.keyframe").length()
+  // 3) Static desktop drops 1st & 2nd frames -> each drop requests a keyframe so retries keep flowing without stalling.
+  r.t.stream_drops(st.id(), 2000.0)
+  r.t.draw()
+  if !(r.told("screen.keyframe").length() == kf_before + 1) { panic("expected 1st undecoded drop to request a keyframe on static desktop") }
+  r.t.stream_drops(st.id(), 2016.0)
+  r.t.draw()
+  if !(r.told("screen.keyframe").length() == kf_before + 2) { panic("expected 2nd undecoded drop to request a keyframe on static desktop") }
+  if s.chroma444_fallback { panic("expected chroma444_fallback to wait for 3rd drop") }
+  // 3rd drop triggers level-1 fallback to 4:2:0 and sets waiting_fallback_config = true.
+  r.t.stream_drops(st.id(), 2032.0)
+  r.t.draw()
+  if !s.chroma444_fallback { panic("expected 3 undecoded drops to trigger 4:4:4 fallback") }
+  if !s.waiting_fallback_config { panic("expected waiting_fallback_config after level-1 fallback") }
+  if s.asked_chroma444 { panic("expected asked_chroma444 to clear after drop fallback") }
+  if !(r.told("screen.bounds").length() == bounds_before + 1) { panic("expected screen.bounds renegotiation on drop fallback") }
+  if !(settings::field(collections::arr_last(r.told("screen.bounds")), "chroma444") is Option::None) { panic("expected fallback screen.bounds to omit chroma444") }
+  if !(r.told("prefs.set").length() == 0) { panic("expected drop fallback not to mutate user prefs") }
+  // 4) Stale queued 4:4:4 drops / broken callbacks before the new 4:2:0 config arrives must NOT skip 4:2:0 into h265_fallback.
+  r.t.stream_drops(st.id(), 2048.0)
+  r.t.draw()
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if s.h265_fallback { panic("expected stale callbacks during waiting_fallback_config not to latch h265_fallback") }
+  // 5) Once the new 4:2:0 config arrives, waiting_fallback_config clears and decoding a frame restores direct video routing.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(3000.0, Option::None)), ("n", codec::Json::Number(43.0, Option::None))])))] )), bytes="\x00\x00\x00\x01".to_bytes())
+  if s.waiting_fallback_config { panic("expected new config to clear waiting_fallback_config") }
+  if !(routed_video_true.v == 0) { panic("expected direct video routing still paused before fallback frame decodes") }
+  r.t.stream_shows(st.id(), 3000.0, 1920, 1080)
+  r.t.draw()
+  if !s.decoded_for_config { panic("expected 4:2:0 fallback stream to decode successfully") }
+  if !(routed_video_true.v >= 1) { panic("expected direct video routing to resume once fallback frame decodes") }
+  h.st_layers = orig_layers
+  h.st_direct = orig_direct
+  s.pause(s.src)
+  screen_done(r.t)
+}
+
+///|
+test "HEVC part stream isolates stale whole-stream callbacks and falls back on part drops" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, os="macOS 26", h264=true)
+  r.t.set_h265(true)
+  let s = r.sess()
+  s.own_stream()
+  let st = collections::opt_unwrap(s.stream)
+  s.pause(s.src)
+  s.open(s.src)
+  // 1) Whole stream decodes a frame first.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  r.t.stream_shows(st.id(), 1000.0, 1920, 1080)
+  r.t.draw()
+  if !s.decoded_for_config { panic("expected whole stream frame decoded") }
+  // 2) Server switches to a zoomed part stream with HEVC 4:4:4 config.
+  let region = codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(0.0, Option::None)), ("y", codec::Json::Number(0.0, Option::None)), ("w", codec::Json::Number(0.5, Option::None)), ("h", codec::Json::Number(0.5, Option::None))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(960.0, Option::None)), ("height", codec::Json::Number(540.0, Option::None)), ("region", region)])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  let pst = collections::opt_unwrap(s.part)
+  if !(s.parting && !s.decoded_for_config) { panic("expected parting active and decoded_for_config reset") }
+  // 3) A late decoded frame from the inactive whole stream must NOT mark the active part config as decoded.
+  r.t.stream_shows(st.id(), 1016.0, 1920, 1080)
+  r.t.draw()
+  if s.decoded_for_config { panic("expected late whole-stream show not to set part decoded_for_config") }
+  // 4) Part stream drops 3 frames -> requests keyframes on drops 1-2 and falls back 4:4:4 -> 4:2:0 on drop 3.
+  let kf_before = r.told("screen.keyframe").length()
+  let bounds_before = r.told("screen.bounds").length()
+  r.t.stream_drops(pst.id(), 2000.0)
+  r.t.draw()
+  r.t.stream_drops(pst.id(), 2016.0)
+  r.t.draw()
+  if !(r.told("screen.keyframe").length() == kf_before + 2) { panic("expected part drops 1-2 to request keyframes") }
+  r.t.stream_drops(pst.id(), 2032.0)
+  r.t.draw()
+  if !s.chroma444_fallback { panic("expected 3 part drops to trigger 4:4:4 fallback") }
+  if !(r.told("screen.bounds").length() == bounds_before + 1) { panic("expected part fallback to send screen.bounds") }
+  s.pause(s.src)
+  screen_done(r.t)
+}
+
+///|
+test "HEVC Web decoder breaking or dropping with 0 frames excludes h265, reopens h264/jpeg, and ignores non-HEVC config" {
+  // Web platform (platform=4) where chroma444 is off and h265 is negotiated.
+  let r = screen_rig(w=1280.0, h=800.0, platform=4, os="macOS 26", h264=true)
+  r.t.set_h265(true)
+  let s = r.sess()
+  s.own_stream()
+  let st = collections::opt_unwrap(s.stream)
+  s.pause(s.src)
+  s.open(s.src)
+  let views_before = r.told("screen.view").length()
+  // Case A: Server actually chose H.264 despite client advertising h265 -> broken must NOT trigger h265_fallback.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h264")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x42\xc0\x1f\xff\xe1\x00\x06\x67\x42\xc0\x1f\xda\x01\x01\x00\x04\x68\xce\x3c\x80".to_bytes())
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if s.h265_fallback { panic("expected h264 config broken never to latch h265_fallback") }
+  if !(r.told("screen.view").length() == views_before) { panic("expected no reopen when active codec is h264") }
+
+  // Case B: Server sends H.265 config; 2 broken events with 0 decoded frames latch h265_fallback and reopen as [h264, jpeg].
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  let kf_before = r.told("screen.keyframe").length()
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if s.h265_fallback { panic("expected h265_fallback to stay false after 1st broken") }
+  if !(r.told("screen.keyframe").length() == kf_before + 1) { panic("expected 1st broken to request keyframe") }
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if !s.h265_fallback { panic("expected h265_fallback to latch true on 2nd broken") }
+  if !(r.told("prefs.set").length() == 0) { panic("expected h265 fallback not to mutate user prefs") }
+  if !(r.told("screen.view").length() == views_before + 1) { panic("expected screen.view reopen on h265 fallback") }
+  let codecs = settings::items(collections::arr_last(r.told("screen.view")), "codecs")
+  if !(codecs == [codec::Json::String("h264"), codec::Json::String("jpeg")]) { panic("expected fallback codecs to exclude h265 and keep [h264, jpeg]") }
+  // Fallback H.264 stream decodes successfully; further broken requests normal keyframe without reopening.
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h264")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x42\xc0\x1f\xff\xe1\x00\x06\x67\x42\xc0\x1f\xda\x01\x01\x00\x04\x68\xce\x3c\x80".to_bytes())
+  r.t.stream_shows(st.id(), 3000.0, 1920, 1080)
+  r.t.draw()
+  if !s.decoded_for_config { panic("expected fallback H.264 stream to decode successfully") }
+  r.t.stream_broken(st.id())
+  r.t.draw()
+  if !(r.told("screen.view").length() == views_before + 1) { panic("expected no second reopen after h265 fallback") }
+  s.pause(s.src)
+  screen_done(r.t)
+
+  // Case C: Mixed drop + broken (2 drops + 1 broken = 3) with 0 decoded frames triggers h265_fallback on Web.
+  let mix = screen_rig(w=1280.0, h=800.0, platform=4, os="macOS 26", h264=true)
+  mix.t.set_h265(true)
+  let ms = mix.sess()
+  ms.own_stream()
+  let mst = collections::opt_unwrap(ms.stream)
+  ms.pause(ms.src)
+  ms.open(ms.src)
+  mix.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("h265")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))] )), bytes="\x01\x01\x60\x00\x00\x03".to_bytes())
+  let mix_views = mix.told("screen.view").length()
+  mix.t.stream_drops(mst.id(), 100.0)
+  mix.t.draw()
+  mix.t.stream_drops(mst.id(), 116.0)
+  mix.t.draw()
+  if ms.h265_fallback || ms.shown_any { panic("expected 2 drops alone neither to set shown_any nor latch fallback") }
+  mix.t.stream_broken(mst.id())
+  mix.t.draw()
+  if !ms.h265_fallback { panic("expected 2 drops + 1 broken to latch h265_fallback") }
+  if !(mix.told("screen.view").length() == mix_views + 1) { panic("expected mixed drop+broken to reopen screen.view") }
+  let mix_codecs = settings::items(collections::arr_last(mix.told("screen.view")), "codecs")
+  if !(mix_codecs == [codec::Json::String("h264"), codec::Json::String("jpeg")]) { panic("expected mixed drop+broken fallback codecs [h264, jpeg]") }
+  ms.pause(ms.src)
+  screen_done(mix.t)
 }
 
 ///|
@@ -917,49 +1158,21 @@ test "a device's body has the corners of the panel its picture is of" {
 }
 
 ///|
-test "日志 asks for what came since while it shows; a member who may not debug has neither it nor 重启 App" {
+test "日志 asks for what came since while it shows; a member who may not debug has neither 调试 nor 重启 App" {
   let r = screen_rig()
   r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
   r.frame(1.0)
   r.t.draw()
-  if !(r.labelled(tr("web-pages.screen.debug.logs")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:862: expected true") }
+  if !(r.labelled(tr("web-pages.screen.debug.pane")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:862: expected true") }
   if !(r.labelled(tr("web-pages.screen.debug.relaunch")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:863: expected true") }
   simulator_live(r)
   if !(r.labelled(tr("web-pages.screen.debug.relaunch")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:865: expected true") }
-  r.ui().logs.tab.set(debug_tab_logs)
-  r.tap_label(tr("web-pages.screen.debug.logs"))
-  r.t.run_for(sf::later_ms)
-  to_sheet_rest(r.t)
-  r.t.draw()
+  rs_press(r, rs_word("pane"))
+  rs_press(r, rs_word("logs"))
   r.t.run_for(debug_logs_ms)
   if !(r.told("screen.logs").length() >= 1) { panic("assertion failed at screen_panel_wbtest.mbt:872: expected true") }
   if !(settings::text(Some(r.told("screen.logs")[0]), "screen") == r.sess().screen) { panic("assert_eq failed at screen_panel_wbtest.mbt:873") }
-  screen_done(r.t)
-}
-
-///|
-test "App and 设备: what Device Hub does there, each told with what it is given" {
-  let r = screen_rig()
-  simulator_live(r)
-  r.tap_label(tr("web-pages.screen.debug.logs"))
-  r.t.run_for(sf::later_ms)
-  to_sheet_rest(r.t)
-  r.t.draw()
-  for word in ["openUrlGo", "pushGo"] {
-    if !(r.t.find(tr("web-pages.screen.debug." + word)) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:886: expected true") }
-  }
-  r.tap_label(tr("web-pages.screen.debug.device"))
-  // (a choice's thumb gone to the one chosen: a cover's slide, @ui.cover_slide_ms)
-  r.t.run_for(ui::cover_slide_ms)
-  r.t.draw()
-  for word in ["locationSet", "locationClear", "statusTidy"] {
-    if !(r.t.find(tr("web-pages.screen.debug." + word)) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:893: expected true") }
-  }
-  let (s, d) = (r.sess(), r.ui().logs)
-  debug_act(s, d, "screen.statusBar", ({ let pairs : Array[(String, codec::Json)] = [("tidy", codec::Json::True)]; collections::ordered_map_from_array(pairs) }), "done")
-  if !(settings::flag(Some(r.told("screen.statusBar")[0]), "tidy") == true) { panic("assert_eq failed at screen_panel_wbtest.mbt:897") }
-  if !(settings::text(Some(r.told("screen.statusBar")[0]), "screen") == s.screen) { panic("assert_eq failed at screen_panel_wbtest.mbt:898") }
   screen_done(r.t)
 }
 
@@ -970,12 +1183,7 @@ test "安装 App: offered where the state says; a file gone up asked to be insta
   r.config()
   r.frame(1.0)
   r.t.draw()
-  r.tap_label(tr("web-pages.screen.debug.logs"))
-  r.t.run_for(sf::later_ms)
-  to_sheet_rest(r.t)
-  // (a choice's thumb gone to the one chosen: a cover's slide, @ui.cover_slide_ms)
-  r.t.run_for(ui::cover_slide_ms)
-  r.t.draw()
+  rs_more(r)
   if !(r.t.find(tr("web-pages.screen.debug.install")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:915: expected true") }
   let s = r.sess()
   let d : ScreenDropItem = ScreenDropItem::{
@@ -993,7 +1201,7 @@ test "安装 App: offered where the state says; a file gone up asked to be insta
 }
 
 ///|
-test "a device wider than tall: what it has itself in a row under it, App first; put away for it to have the room" {
+test "a device wider than tall: what it has itself in a row under it, 调试 beside it with its log; that put away for it to have the room" {
   let r = screen_rig()
   r.t.resize(1280.0, 600.0)
   simulator_live(r)
@@ -1027,9 +1235,9 @@ test "a device wider than tall: what it has itself in a row under it, App first;
   if !(by > shown.y + shown.h) { panic("assertion failed at screen_panel_wbtest.mbt:963: expected true") }
   // in the room kept for it, in the window
   if !(by + 44.0 <= 600.0) { panic("assertion failed at screen_panel_wbtest.mbt:965: expected true") }
-  // App first, its log asked for only once it is looked at
-  if !(r.told("screen.logs").is_empty()) { panic("assertion failed at screen_panel_wbtest.mbt:967: expected true") }
-  if !(r.t.rect_of(tr("web-pages.screen.debug.install")) is Some(_) || r.t.rect_of(tr("web-pages.screen.debug.relaunch")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:968: expected true") }
+  // 调试 beside it, its log asked for as it shows there
+  if !(r.told("screen.logs").length() == 1) { panic("assertion failed at screen_panel_wbtest.mbt:967: expected true") }
+  if !(r.t.rect_of(tr("web-pages.screen.debug.relaunch")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:968: expected true") }
   let wide = shown.w
   r.tap_label(tr("web-pages.screen.debug.paneHide"))
   r.t.draw()
@@ -1037,7 +1245,6 @@ test "a device wider than tall: what it has itself in a row under it, App first;
   if !(r.t.rect_of(tr("web-pages.screen.debug.relaunch")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:973: expected true") }
   if !(r.ui().shown(r.t.ctx()).w >= wide) { panic("assertion failed at screen_panel_wbtest.mbt:974: expected true") }
   r.t.resize(390.0, 844.0)
-  r.ui().logs.tab.set(0)
   r.t.run_for(sf::toast_ms)
   screen_done(r.t)
 }
@@ -1054,7 +1261,6 @@ test "旋转 by the device: told to the device, whose picture says what it did" 
   if !(settings::text(Some(ins[ins.length() - 1]), "t") == "device") { panic("assert_eq failed at screen_panel_wbtest.mbt:990") }
   if !(settings::text(Some(ins[ins.length() - 1]), "name") == "rotate") { panic("assert_eq failed at screen_panel_wbtest.mbt:991") }
   r.t.resize(390.0, 844.0)
-  r.ui().logs.tab.set(0)
   r.t.run_for(sf::toast_ms)
   screen_done(r.t)
 }
@@ -1182,17 +1388,17 @@ test "wide desktop simulator: unified top bar with model metadata, glass tool pi
     if !(by < stage_top) { panic("assertion failed at screen_panel_wbtest.mbt:1095: \{word} expected in top bar (\{dmath::format_double_shortest(by)} < \{dmath::format_double_shortest(stage_top)})") }
   }
   // pure canvas by default: right debug drawer starts collapsed
-  if !(r.t.rect_of(tr("web-pages.screen.debug.openUrlGo")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1098: expected true") }
+  if !(r.t.rect_of(tr("web-pages.screen.debug.darkMode")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1098: expected true") }
   let wide_h = shown.h
   // clicking 调试 opens the right debug drawer; clicking again collapses it back to pure canvas
   r.tap_label(tr("web-pages.screen.debug.paneShow"))
   r.t.draw()
   r.t.draw()
-  if !(r.t.rect_of(tr("web-pages.screen.debug.openUrlGo")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1104: expected true") }
+  if !(r.t.rect_of(tr("web-pages.screen.debug.darkMode")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1104: expected true") }
   r.tap_label(tr("web-pages.screen.debug.paneHide"))
   r.t.draw()
   r.t.draw()
-  if !(r.t.rect_of(tr("web-pages.screen.debug.openUrlGo")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1108: expected true") }
+  if !(r.t.rect_of(tr("web-pages.screen.debug.darkMode")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1108: expected true") }
   if !(r.ui().shown(r.t.ctx()).h >= wide_h - 1.0) { panic("assertion failed at screen_panel_wbtest.mbt:1109: expected true") }
   screen_done(r.t)
 }
@@ -1204,39 +1410,15 @@ test "录屏: started, with the panel in use, and ended" {
   r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(Double::from_bits(0x4096480000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x408F600000000000UL.reinterpret_as_int64()), Option::None))])))])))
   r.frame(1.0)
   r.t.draw()
-  r.tap_label(tr("web-pages.screen.debug.logs"))
-  r.t.run_for(sf::later_ms)
-  to_sheet_rest(r.t)
-  // (a choice's thumb gone to the one chosen: a cover's slide, @ui.cover_slide_ms)
-  r.t.run_for(ui::cover_slide_ms)
-  r.t.draw()
+  rs_press(r, rs_word("pane"))
   if !(r.t.find(tr("web-pages.screen.debug.recordStart")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1126: expected true") }
   let (sess, d) = (r.sess(), r.ui().logs)
-  debug_record_pressed(sess, d)
+  debug_record(sess, d, true)
   if !(settings::text(Some(r.told("screen.recordStart")[0]), "panel") == "inner") { panic("assert_eq failed at screen_panel_wbtest.mbt:1129") }
-  if !(d.recording.get()) { panic("assertion failed at screen_panel_wbtest.mbt:1130: expected true") }
-  debug_record_pressed(sess, d)
+  if !(debug_recording(d)) { panic("assertion failed at screen_panel_wbtest.mbt:1130: expected true") }
+  debug_record(sess, d, false)
   if !(r.told("screen.recordStop").length() == 1) { panic("assert_eq failed at screen_panel_wbtest.mbt:1132") }
-  if !(!d.recording.get()) { panic("assertion failed at screen_panel_wbtest.mbt:1133: expected true") }
-  screen_done(r.t)
-}
-
-///|
-test "设备: the rest of Device Hub's are there" {
-  let r = screen_rig()
-  simulator_live(r)
-  r.tap_label(tr("web-pages.screen.debug.logs"))
-  r.t.run_for(sf::later_ms)
-  to_sheet_rest(r.t)
-  r.t.draw()
-  if !(r.t.find(tr("web-pages.screen.debug.uninstall")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1145: expected true") }
-  r.tap_label(tr("web-pages.screen.debug.device"))
-  // (a choice's thumb gone to the one chosen: a cover's slide, @ui.cover_slide_ms)
-  r.t.run_for(ui::cover_slide_ms)
-  r.t.draw()
-  for word in ["notEnrolled", "volumeUp", "volumeDown", "memoryWarning"] {
-    if !(r.t.find(tr("web-pages.screen.debug." + word)) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:1151: expected true") }
-  }
+  if !(!debug_recording(d)) { panic("assertion failed at screen_panel_wbtest.mbt:1133: expected true") }
   screen_done(r.t)
 }
 
@@ -1245,10 +1427,10 @@ test "重启 App: the list the first time, and the app chosen at one press after
   let r = screen_rig()
   simulator_live(r)
   r.sess().src |> ignore
-  r.ui().logs.last_app.set(Some(("fail.still.demo", "Demo")))
+  r.ui().logs.last_app.set(Some(rs_app("Demo")))
   r.tap_label(tr("web-pages.screen.debug.relaunch"))
   r.t.draw()
-  if !(settings::text(Some(r.told("screen.relaunch")[0]), "app") == "fail.still.demo") { panic("assert_eq failed at screen_panel_wbtest.mbt:1164") }
+  if !(settings::text(Some(r.told("screen.relaunch")[0]), "app") == "app.Demo") { panic("assert_eq failed at screen_panel_wbtest.mbt:1164") }
   if !(r.told("screen.apps").is_empty()) { panic("assertion failed at screen_panel_wbtest.mbt:1165: expected true") }
   screen_done(r.t)
 }
@@ -1607,20 +1789,53 @@ test "a desktop without display ids keeps the whole screen and each window in on
 }
 
 ///|
-test "a Mac that decodes H.265 asks for 4:4:4 only when screenChroma444 is enabled" {
+test "screen_chroma444_effective auto-enables on high bandwidth and respects manual overrides" {
+  // Unsupported decoder never enables 4:4:4.
+  if screen_chroma444_effective(false, "", "", 0) { panic("expected false without 4:4:4 decoder") }
+  if screen_chroma444_effective(false, "on", "uhd", 50) { panic("expected false without 4:4:4 decoder even when on") }
+  // Unset pref: auto-enables on auto bitrate (except smooth) and explicit >= 6 Mbps, disables on low bitrate or smooth.
+  if !screen_chroma444_effective(true, "", "", 0) { panic("expected auto 4:4:4 on for auto quality/bitrate") }
+  if !screen_chroma444_effective(true, "", "qhd", 0) { panic("expected auto 4:4:4 on for qhd auto bitrate") }
+  if screen_chroma444_effective(true, "", "smooth", 0) { panic("expected auto 4:4:4 off for smooth auto bitrate") }
+  if screen_chroma444_effective(true, "", "", 5) { panic("expected auto 4:4:4 off at 5 Mbps") }
+  if !screen_chroma444_effective(true, "", "", 6) { panic("expected auto 4:4:4 on at 6 Mbps") }
+  if !screen_chroma444_effective(true, "", "smooth", 10) { panic("expected auto 4:4:4 on at 10 Mbps") }
+  // Explicit overrides always win when decoder supports 4:4:4.
+  if screen_chroma444_effective(true, "off", "uhd", 50) { panic("expected explicit off to stay off at 50 Mbps") }
+  if screen_chroma444_effective(true, "off", "", 0) { panic("expected explicit off to stay off in auto mode") }
+  if !screen_chroma444_effective(true, "on", "smooth", 5) { panic("expected explicit on to stay on at 5 Mbps") }
+}
+
+///|
+test "a Mac that decodes H.265 auto-enables 4:4:4 at high bandwidth and honors low-bitrate and manual off" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0)
   r.t.set_h265(true)
   let s = collections::opt_unwrap(collections::ordered_map_get_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")))
+  // Default unset pref + auto bitrate/quality -> auto-enables 4:4:4.
   s.pause(s.src)
   s.open(s.src)
   let asked = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
   if !(settings::items(Some(asked), "codecs") == [codec::Json::String("h265"), codec::Json::String("jpeg")]) { panic("assert_eq failed at screen_panel_wbtest.mbt:1606") }
-  if !(settings::field(Some(asked), "chroma444") is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:1607: expected true") }
-  r.chroma444.set(true)
+  if !(settings::field(Some(asked), "chroma444") == Some(codec::Json::True)) { panic("expected auto chroma444: true on Apple H.265") }
+  // Low bitrate cap (5 Mbps < 6 Mbps) with unset pref -> disables auto 4:4:4.
+  r.bitrate.set(5)
   s.pause(s.src)
   s.open(s.src)
-  let asked2 = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
-  if !(settings::field(Some(asked2), "chroma444") == Some(codec::Json::True)) { panic("assert_eq failed at screen_panel_wbtest.mbt:1612") }
+  let asked_low = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked_low), "chroma444") is Option::None) { panic("expected auto chroma444 off at 5 Mbps") }
+  // Explicit "on" overrides low bitrate cap.
+  r.chroma444.set("on")
+  s.pause(s.src)
+  s.open(s.src)
+  let asked_on = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked_on), "chroma444") == Some(codec::Json::True)) { panic("expected explicit on to override 5 Mbps") }
+  // Explicit "off" overrides high bitrate (20 Mbps).
+  r.bitrate.set(20)
+  r.chroma444.set("off")
+  s.pause(s.src)
+  s.open(s.src)
+  let asked_off = collections::opt_unwrap(collections::arr_last(r.told("screen.view")))
+  if !(settings::field(Some(asked_off), "chroma444") is Option::None) { panic("expected explicit off to stay off at 20 Mbps") }
   s.pause(s.src)
   screen_done(r.t)
 }

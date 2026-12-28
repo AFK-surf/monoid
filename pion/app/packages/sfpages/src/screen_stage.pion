@@ -300,7 +300,7 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
   stage.reacts(fn() {
     let sz = size()
     let cased = device_case_now(stage, s, sz)
-    (room.width(), room.height().unwrap_or(0.0), sz, over(), collections::opt_map(cased, fn(k) { k.around() }), debug_room(u, sz, cased), keyboard_under(stage, s, u))
+    (room.width(), room.height().unwrap_or(0.0), sz, over(), collections::opt_map(cased, fn(k) { k.around() }), debug_room(pg, sz, cased), keyboard_under(stage, s, u))
   }, fn(now) {
     // Once handed off to a standalone window, a departing stage must not overwrite the standalone window's zoom/box.
     guard !pg.handed_to_window() else { return }
@@ -829,7 +829,7 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
       n.box(fn(c) {
         sf::style_node(c, fn() { stage_foot_column() }, loc="src/sfpages/screen_stage.pion@stillfail")
         // (beside the device they are at the foot of what is done with it: nothing over the app being debugged)
-        c.show(at_once=true, fn() { !(u.logs.beside_now() && u.logs.shown.get()) }, fn(d) {
+        c.show(at_once=true, fn() { !pg.debug_beside() }, fn(d) {
           u.drops_card = Some(d)
           drops_node(d, s)
         }, loc="src/sfpages/screen_stage.pion@stillfail")

@@ -5,6 +5,7 @@ import "base_codec"
 import "host_http"
 import "host_runtime"
 import "host_upkeep"
+import "job_runs"
 import "sql_db"
 import "station_mesh"
 import "station_store"
@@ -216,6 +217,7 @@ fn handoff_chat_commit_source_db_deltas(
   now_ms : Int64,
   in_link_room~ : Bool = false,
   stopped~ : Bool = false,
+  jobs~ : Option[station_jobs::JobManager] = None,
 ) -> Result[base_codec::Json, String] {
   if handoff_id != "" && handoff_is_abandoned(data, handoff_id)? { return Err("handoff was already abandoned") }
   db.tx_err(fn(t : sql_db::Db) -> Result[base_codec::Json, String] {
@@ -238,6 +240,11 @@ fn handoff_chat_commit_source_db_deltas(
       Ok(Some(_)) => return Err("native chat has active relayed external thread(s) and cannot commit zero-file handoff")
       Err(e) => return Err(e.message)
       Ok(None) => ()
+    }
+    match session_active_jobs_summary(t, key, jobs=jobs) {
+      Ok(sum) if sum.has_any() => return Err("active_jobs: session has " + sum.total().to_string() + " active background jobs")
+      Err(e) => return Err("query_error: " + e)
+      Ok(_) => ()
     }
     let ws_col = sql_db::row_val(srow, "ws")
     let vault_owners = match station_store::session_vault_owners_json(t, key) {
@@ -297,6 +304,8 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
     }
     handoff_cleared(t.run(station_store::ASIDE_GONE_SQL, [base_codec::json_str(key), sql_db::int64_to_json(now_ms)]))?
     handoff_cleared(written_ids_forget(t, key))?
+    // (nor do its schedules run here meanwhile)
+    ix(job_runs::suspend_handed_schedules_in_tx(t, key, now_ms))?
     Ok(true)
   }, fn(e : sql_db::SqlError) -> String { e.message })?
   enqueue_usage_maintenance()
@@ -353,6 +362,7 @@ fn handle_native_chat_handoff_prepared(
   data : String,
   slack_live : Option[(String, String, String, String, SlackLiveAction) -> Unit],
   outcome : NativeChatHandoffOutcome,
+  jobs~ : Option[station_jobs::JobManager] = None,
 ) -> Unit {
   if owner.failover.handoff_in_flight.get(outcome.key) != Some(outcome.token) {
     if owner.failover.handoff_in_flight.get(outcome.key).is_none() {
@@ -371,7 +381,11 @@ fn handle_native_chat_handoff_prepared(
     }
     _ => false
   }
+  if owner.failover.handoff_probing.get(outcome.key) == Some(outcome.token) {
+    let _ = owner.failover.handoff_probing.remove(outcome.key)
+  }
   let parked = take_parked_rate_limit_run(owner, outcome.key, outcome.token)
+  let unread = take_handoff_unread(owner, outcome.key, outcome.token)
   let stopped = take_stopped_handoff(owner, outcome.key, outcome.token)
   let fail_cleanup = fn(s : Scope, err : String) -> Unit {
     // (it did not go: nothing but this handler commits it, and it did not)
@@ -394,24 +408,24 @@ fn handle_native_chat_handoff_prepared(
         complete_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,err,outcome.turn,outcome.deferred,outcome.to,outcome.to_name,outcome.resolved_runtime)
       }
       None => {
-        if (outcome.reason == "rate_limit" || outcome.reason == "auth") && outcome.turn != "" {
-          // (no station had a subscription free: the turn goes on here on a billed-per-use key, if one is left)
-          let settled = if outcome.reason == "auth" {
-            auth_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, false, now_ms)
-          } else {
-            rate_limit_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, false, outcome.error_msg, now_ms)
-          }
+        if outcome.reason == "rate_limit" && outcome.turn != "" {
+          settle_handoff_rate_limit_failure(
+            w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped,
+            outcome.subscription_only, false, outcome.error_msg, outcome.fail_kind,
+            outcome.failure_reason, err, slack_live, now_ms, unread=unread, jobs=jobs,
+          )
+        } else if outcome.reason == "auth" && outcome.turn != "" {
+          let settled = auth_handoff_failed_settle(w, s, engine, db, owner, data, outcome.key, outcome.turn, parked, stopped, outcome.subscription_only, false, now_ms)
           if settled {
             if stopped {
               match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
             }
             return
           }
-          if outcome.reason == "auth" {
-            match parked {
-              Some(p) => match p.run.pending { Some(pend) => fail_input(owner, outcome.key, pend.newest); None => () }
-              None => ()
-            }
+          ledger_clear(owner, outcome.key, turn=outcome.turn)
+          match parked {
+            Some(p) => match p.run.pending { Some(pend) => fail_input(owner, outcome.key, pend.newest); None => () }
+            None => ()
           }
           let _ = finish_with(
             Some(w), engine, db, outcome.key, outcome.turn, Some(outcome.error_msg), now_ms,
@@ -448,7 +462,7 @@ fn handle_native_chat_handoff_prepared(
     fail_cleanup(s, "session became busy before handoff commit")
     return
   }
-  let deltas = match handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key), stopped~) {
+  let deltas = match handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key), stopped~, jobs~) {
     Ok(d) => d
     Err(e) => { fail_cleanup(s, e); return }
   }
@@ -580,6 +594,9 @@ fn handle_native_chat_activate_done(
     // (one here again was held for that: what came for it meanwhile is looked at)
     owner.inbox_changed = true
   } else {
+    if ok && left is Err(e) {
+      handoff_emit_warn(owner.wall_ms(w), "source finalize failed", [("session", base_codec::json_str(key)), ("error", base_codec::json_str(e))])
+    }
     // (asked again: a target that took it already answers the same, and what could not be written here is tried again)
     handoff_schedule_recover_backoff(owner, owner.mono_ms())
   }
@@ -591,8 +608,8 @@ fn handle_native_chat_activate_done(
         ("session", base_codec::json_str(key)), ("link", base_codec::json_str(target_link)),
       ]
       if handoff_id != "" { fields.push(("handoffId", base_codec::json_str(handoff_id))) }
-      if !ok { fields.push(("activating", base_codec::json_bool(true))) }
-      let _ = done.send(reply(if ok { 200 } else { 202 }, base_codec::json_stringify(base_codec::json_obj(fields))))
+      if left.is_err() { fields.push(("activating", base_codec::json_bool(true))) }
+      let _ = done.send(reply(if left.is_ok() { 200 } else { 202 }, base_codec::json_stringify(base_codec::json_obj(fields))))
     }
     None => ()
   }

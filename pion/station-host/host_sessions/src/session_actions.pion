@@ -180,6 +180,14 @@ fn keeps_failed(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Bool
   match pending_newest_for(db, owner, key) { Ok(newest) => Ok(newest == Some(held)); Err((_, why)) => Err(sql_db::sql_error(-1, why)) }
 }
 
+fn running_notices_upto(run : Running) -> Int64 {
+  let mut upto = run.queue.notices_given()
+  if let Some(p) = run.pending {
+    if p.notices_upto > upto { upto = p.notices_upto }
+  }
+  upto
+}
+
 // What `run` failed without reading is held as it stands (`failed_input`), whether its prompt went or not. `all`: given
 // up on, it may be at work still (`TurnFailKind::Unanswered`), so whatever waits is held with it, notices too, until a
 // person presses 重试 (`retry_failed_checked`) or says more, having read that it stopped.
@@ -206,6 +214,19 @@ fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
   } else if let Some(p) = run.pending {
     fail_input(owner, key, p.newest)
   }
+  if owner.notices.failed.contains(key) {
+    owner.notices.mark_failed(key, running_notices_upto(run))
+  }
+}
+
+// A person's stop is a stop: a change of `key`'s run or an afresh asked before it, or its account's hour that its turn was
+// being stopped for, takes nothing up again (`stop_for_switch_now`, `stop_for_afresh`, hourly_calls.pion).
+fn goes_on_no_more(owner : TurnOwner, key : String) -> Unit {
+  cancel_model_switch(owner,key)
+  let _ = owner.switching.remove(key)
+  let _ = owner.failover.rate_cap_stops.remove(key)
+  match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
+  let _ = owner.afresh_pending.remove(key)
 }
 
 // The person's stop: the turn under way ends as stopped (told once it has: `Ended`), else a wait or what was yet to be
@@ -221,10 +242,13 @@ fn stop_session_at(
   upto~ : Option[station_store::HandedBound] = None,
   ended~ : Option[StoppedInStore] = None,
 ) -> Result[Unit, (Int, String)] {
-  match db.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-    Ok(Some(_)) => ()
-    Ok(None) => return Err((404, "unknown session " + key))
-    Err(e) => return Err((500, e.message))
+  // (nobody asks one that is over in the store again: nothing not read here keeps it from being let go of)
+  if ended is None {
+    match db.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(_)) => ()
+      Ok(None) => return Err((404, "unknown session " + key))
+      Err(e) => return Err((500, e.message))
+    }
   }
   owner.notices.forget_calls(key)
   let waited = match ended { Some(e) => Some(e.waited); None => None }
@@ -242,12 +266,7 @@ fn stop_session_at(
     post_notice()?
     return Ok(())
   }
-  // (a person's stop is a stop: a change of its run or an afresh asked before it takes nothing up again, `stop_for_switch_now`,
-  // `stop_for_afresh`)
-  cancel_model_switch(owner,key)
-  let _ = owner.switching.remove(key)
-  match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
-  let _ = owner.afresh_pending.remove(key)
+  goes_on_no_more(owner,key)
   // (a turn under way stops whatever the store takes of what waited beside it. A compaction keeps none, and a start kept for
   // its login or its folder has none yet: their chat stands by its wait still)
   let anyway = match owner.active.get(key) { Some(run) => !run.compact && !owner.failover.login_holds.contains(key); None => false }
@@ -272,9 +291,9 @@ fn stop_session_at(
       // (one on its way to another station: handoff_subscription.pion)
       stop_moving_turn(owner, key)
       // Stop waiting jobs BEFORE clearing the wait so a failed job query/stop can be retried without leaking jobs.
-      let waiting = waited == Some(true) || owner.waiting.contains(key) || (match is_waiting_in_db(db, key) {
-        Ok(b) => b
-        Err(e) => return Err((500, e.message))
+      let waiting = owner.waiting.contains(key) || (match waited {
+        Some(any) => any
+        None => match is_waiting_in_db(db, key) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
       })
       let left = if waiting { stop_waiting_jobs(db, jobs, key, now_ms) } else { Ok([]) }
       // (with that wait over already there is none to stand by: the rest stops all the same, and who asked is told then)
@@ -286,7 +305,7 @@ fn stop_session_at(
       if stopped_wait { told_session(owner, key) }
       let stopped_tools_retry = owner.failover.tools.cancel_retry(key)
       if stopped_tools_retry {
-        let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])
+        if ended is None { let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)]) }
         told_session(owner, key)
       }
       let keep_failed_retry = match ended {
@@ -313,6 +332,7 @@ fn stop_session_at(
 // `upto`: what waited let go only up to it (a thread's `-stop`); a person's stop from the pages lets all of it go.
 fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, jobs : station_jobs::JobManager, upto~ : Option[station_store::HandedBound] = None, ended~ : Option[StoppedInStore] = None) -> Result[Unit, (Int, String)] {
   stop_session_at(db, owner, key, jobs, clock_now_ms(w), fn() -> Result[Unit, (Int, String)] {
+    if ended is Some(e) && e.told { return Ok(()) }
     match post_session_notice(w, db, owner.data, key, "station.notice.stopped") {
       Err(e) => Err((500, e.message))
       Ok(_) => Ok(())
@@ -548,10 +568,7 @@ fn stop_remote_connect_sessions(
           if stopped_wait { told_session(owner, key) }
         }
         None => {
-          cancel_model_switch(owner, key)
-          let _ = owner.switching.remove(key)
-          match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
-          let _ = owner.afresh_pending.remove(key)
+          goes_on_no_more(owner, key)
           wait_let_go(owner, key)
           // (as `wait_stopped` does)
           if stopped_wait { cancel_in_flight_handoff(owner, key) }
@@ -709,43 +726,38 @@ fn stop_quietly(db : sql_db::Db, owner : TurnOwner, key : String, mark : (String
   true
 }
 
-// The turn `stop_for_switch_now` stopped, ended: the work goes on at once on the new run (GO_ON_AFTER_SWITCH), unless a message
-// waiting already started the next turn, or the chat was archived or handed over meanwhile.
+// The turn `stop_for_switch_now` stopped, ended: the work goes on at once on the new run (`go_on_with`).
 fn switched_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, unread~ : Bool = false) -> Unit {
-  if thread <= 0L || owner.active.contains(key) || begins_held(owner, key) || has_suspended_turn(owner, key) { return }
-  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => r
-    _ => return
-  }
-  match resume_turn(w, s, e, db, owner, srow, key, thread, with_unread_words(station_drivers::GO_ON_AFTER_SWITCH, unread)) {
-    Err((_, err)) => io_eprintln(w, "going on with " + key + " on its new run failed: " + err)
-    Ok(_) => ()
-  }
+  go_on_with(w, s, e, db, owner, key, thread, with_unread_words(station_drivers::GO_ON_AFTER_SWITCH, unread))
 }
 
 // The turn a person's afresh stopped before it said a state, ended and its context rotated: the work goes on at once in
-// the new conversation, which reads it back (GO_ON_AFTER_AFRESH), unless a message waiting already started the next
-// turn, or the chat was archived or handed over meanwhile (`switched_go_on`; sessions_actors `afresh_go_on_k`).
+// the new conversation, which reads it back (`go_on_with`; sessions_actors `afresh_go_on_k`).
 fn afresh_go_on(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, unread~ : Bool = false) -> Unit {
-  if owner.active.contains(key) || begins_held(owner, key) || has_suspended_turn(owner, key) { return }
-  // (a turn a notice or a letter began has no thread of its own: gone on with in the one it is told in)
-  let thread = afresh_thread(db, key, thread)
-  if thread <= 0L { return }
-  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=key)", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => r
-    _ => return
-  }
-  match resume_turn(w, s, e, db, owner, srow, key, thread, with_unread_words(station_drivers::GO_ON_AFTER_AFRESH, unread)) {
-    Err((_, err)) => io_eprintln(w, "going on with " + key + " in its new conversation failed: " + err)
-    Ok(_) => ()
-  }
+  go_on_with(w, s, e, db, owner, key, thread, with_unread_words(station_drivers::GO_ON_AFTER_AFRESH, unread))
 }
 
-// The thread a session gone on afresh goes on in: its turn's, else the one its notices go to (`session_notice_thread`:
-// its last turn's thread, else its home); 0 where it has none.
-fn afresh_thread(db : sql_db::Db, key : String, thread : Int64) -> Int64 {
-  if thread > 0L { return thread }
-  match session_notice_thread(db, key) { Ok(Some(t)) => t; _ => 0L }
+// The work of `key`, stopped for something else or kept till its login was read, goes on with `words`, unless a message waiting
+// started the next turn already, or its chat is no longer here. Not now (own_start.pion, its room held, its process may yet act
+// on what it holds, or its start was refused), it has a place, come to with the next look at the inbox: nothing in the store
+// need say that it goes on.
+fn go_on_with(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, words : String) -> Unit {
+  if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
+  match own_turn(db, owner, key) {
+    OwnTurn::Gone => return
+    OwnTurn::May(row, _) if !begins_held(owner, key) => match resume_turn(w, s, e, db, owner, row, key, thread, words) {
+      Err((_, err)) => io_eprintln(w, "going on with " + key + " failed: " + err)
+      Ok(_) => return
+    }
+    _ => ()
+  }
+  own_start_put_off(db, owner, key, "", ResumeWake(thread, words, false, None, ""))
+}
+
+// The thread a session goes on in: its turn's, else, as a notice or a letter began that one, where its notices go
+// (`session_notice_thread`: its last turn's thread, else its home).
+fn go_on_thread(db : sql_db::Db, key : String, thread : Int64) -> Result[Option[Int64], sql_db::SqlError] {
+  if thread > 0L { Ok(Some(thread)) } else { session_notice_thread(db, key) }
 }
 
 fn session_here(db : sql_db::Db, key : String) -> Bool {

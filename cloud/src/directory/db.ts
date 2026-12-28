@@ -1,4 +1,4 @@
-import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
+import { CAP_ORG_AGENT_LIMITS, CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
 import { NO_ENTERPRISE, type DirectoryEnterprise } from "../enterprise";
 import type { DirectoryCompute } from "./l4es";
 import type { StationGarden } from "./garden";
@@ -209,6 +209,23 @@ export class DirectoryDb {
     return this.one("SELECT COUNT(*) AS n FROM provision_keys WHERE workspace = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", workspace, now)!.n as number;
   }
 
+  nextSocketGeneration(): number {
+    const gen = (this.ctx.storage.kv.get<number>("opened") ?? 0) + 1;
+    this.ctx.storage.kv.put("opened", gen);
+    return gen;
+  }
+
+  invalidateStationSchedules(station: string): number {
+    const gen = this.nextSocketGeneration();
+    this.ctx.storage.kv.put(`schedule-cleared-gen:${station}`, gen);
+    return gen;
+  }
+
+  stationScheduleEpoch(station: string, gen: number): number | null {
+    const cleared = this.ctx.storage.kv.get<number>(`schedule-cleared-gen:${station}`) ?? 0;
+    return gen > cleared && this.memberships(station).length ? cleared : null;
+  }
+
   managedStation(station: string): boolean {
     return this.enterprise.managedStation(station);
   }
@@ -226,12 +243,13 @@ export class DirectoryDb {
   }
 
   recordStationCaps(station: string, caps: string, host: DirectoryHost): boolean {
-    const changed = this.stationHasOrgOneway(station) !== hasCap(caps, CAP_ORG_ONEWAY) ||
+    const onewayChanged = this.stationHasOrgOneway(station) !== hasCap(caps, CAP_ORG_ONEWAY) ||
       this.stationHasOrgOnewayCtrl(station) !== hasCap(caps, CAP_ORG_ONEWAY_CTRL);
+    const notifyEnterprise = onewayChanged ||
+      this.stationHasCap(station, CAP_ORG_AGENT_LIMITS) !== hasCap(caps, CAP_ORG_AGENT_LIMITS);
     this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
-    if (!changed) return false;
-    host.enterprise.onStationCapsChanged(station);
-    return true;
+    if (notifyEnterprise) host.enterprise.onStationCapsChanged(station);
+    return onewayChanged;
   }
 
   /** A workspace's rigs as its stations are told them (`rigs`); nothing said with none, as before there were any. */

@@ -67,9 +67,51 @@ fn is_retrying_wait(row : Map[String, base_codec::Json]) -> Bool {
   text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && (detail.starts_with("overloaded") || detail.starts_with("network:") || detail.starts_with("borrow_not_lent:"))
 }
 
+fn detail_sf_meta_json(detail : String) -> Option[base_codec::Json] {
+  let prefix = "\n[sf-meta:"
+  let mut idx = -1
+  let mut pos = 0
+  while pos < detail.length() {
+    let rel = detail.slice(pos, detail.length()).index_of(prefix)
+    if rel < 0 { break }
+    idx = pos + rel
+    pos = idx + prefix.length()
+  }
+  if idx < 0 { return None }
+  let body = if detail.ends_with(WORDS_UNREAD) {
+    detail.slice(0, detail.length() - WORDS_UNREAD.length())
+  } else {
+    detail
+  }
+  if !body.ends_with("]") || body.length() <= idx + prefix.length() + 1 { return None }
+  let raw = body.slice(idx + prefix.length(), body.length() - 1)
+  match base_codec::json_parse(raw) {
+    Ok(meta) => Some(meta)
+    Err(_) => None
+  }
+}
+
+fn detail_has_no_retry_meta(detail : String) -> Bool {
+  match detail_sf_meta_json(detail) {
+    Some(meta) => base_codec::json_get(meta, "noRetry") is Some(base_codec::Json::Bool(true))
+    None => false
+  }
+}
+
+fn detail_retry_at_meta(detail : String) -> Option[Int64] {
+  match detail_sf_meta_json(detail) {
+    Some(meta) => match base_codec::json_get(meta, "retryAt") {
+      Some(base_codec::Json::Num(n, _)) if n > 0.0 => Some(n.to_int64())
+      _ => None
+    }
+    None => None
+  }
+}
+
 // True when a failed turn hit a rate limit and should recover its refill check on restart (`hub.ts` `takeRefill`).
 fn is_rate_limit_refill(row : Map[String, base_codec::Json]) -> Bool {
-  text_column(row, "outcome") == "failed" && text_column(row, "detail").starts_with("rate_limit:")
+  let detail = text_column(row, "detail")
+  text_column(row, "outcome") == "failed" && detail.starts_with("rate_limit:") && !detail_has_no_retry_meta(detail)
 }
 
 // Only `completed` waiting turns, `overloaded` retrying waits, or `rate_limit:` refill failures may arm or recover

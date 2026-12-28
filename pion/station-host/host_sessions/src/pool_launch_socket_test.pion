@@ -1,5 +1,11 @@
+import "base_codec"
+import "host_upkeep"
 import "station_drivers"
+import "station_jobs"
+import "station_ops"
 import "station_sys"
+
+extern "C" fn host_unix_listen_0600(path : Ptr) -> Int
 
 test "launch_socket wraps non-PTY specs, gates PTY claude-tui via env, and fails closed" (w : World) {
   station_sys::set_world(w)
@@ -136,4 +142,376 @@ test "launch_socket wraps non-PTY specs, gates PTY claude-tui via env, and fails
   debug_assert(prep[0] == "/opt/stillfail/stillfail-station-pion" && prep[1] == "launch-socket" && prep[2] == sock && prep[3] == "prof-1" && prep[4] == "claude", "prepare_spawn wraps launch-socket")
   debug_assert(!env_map.contains(POOL_LAUNCH_SOCKET_ENV_KEY) && !env_map.contains(POOL_LAUNCH_KEY_ENV_KEY) && !env_map.contains(POOL_CGROUP_ENV_KEY) && !env_map.contains("HTTPS_PROXY"), "internal and proxy keys stripped")
   debug_assert(unset.contains(POOL_LAUNCH_SOCKET_ENV_KEY) && unset.contains(POOL_LAUNCH_KEY_ENV_KEY), "launch keys added to unset")
+}
+
+test "prepare_login_launch_socket wraps CLI login, strips all 8 proxy vars, resolves PATH, and fails closed" (w : World) {
+  station_sys::set_world(w)
+  let sock = "/run/monoid-launch/spawn.sock"
+  let key = "directive-slot-key-7"
+  let no_desktop = fn(_ : String) -> Option[String] { None }
+  let ok_sock = Some(fn(_ : String) -> Result[Unit, String] { Ok(()) })
+  let mock_path = Some(fn(_ : String, prog : String) -> Option[String] {
+    if prog == "claude" { Some("/usr/local/bin/claude") } else { None }
+  })
+
+  // Wraps relative CLI via PATH resolution, preserves explicit directive launch_key, strips all 8 proxy vars.
+  let env : Array[String] = [
+    "HOME=/tmp/login-home",
+    "TZ=Asia/Jakarta",
+    "BROWSER=/tmp/shims/browser",
+    "STILLFAIL_LOGIN_OPENED=/tmp/opened",
+    "HTTP_PROXY=http://127.0.0.1:8080",
+    "http_proxy=http://127.0.0.1:8080",
+    "HTTPS_PROXY=http://127.0.0.1:8080",
+    "https_proxy=http://127.0.0.1:8080",
+    "ALL_PROXY=http://127.0.0.1:8080",
+    "all_proxy=http://127.0.0.1:8080",
+    "NO_PROXY=localhost",
+    "no_proxy=localhost",
+  ]
+  let (prog, args, used) = match prepare_login_launch_socket(
+    "claude",
+    ["auth", "login"],
+    env,
+    "/usr/local/bin:/usr/bin",
+    "linux",
+    Some(sock),
+    Some(key),
+    desktop=no_desktop,
+    check_socket=ok_sock,
+    self_exe=Some("/opt/stillfail/stillfail-station-pion"),
+    resolve_on_path=mock_path,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("expected wrapped login launch_socket, got: " + e)
+  }
+  debug_assert(used, "launch_socket used on linux")
+  debug_assert(prog == "/opt/stillfail/stillfail-station-pion", "program is station self_exe")
+  debug_assert(
+    args.length() == 6 && args[0] == "launch-socket" && args[1] == sock && args[2] == key && args[3] == "/usr/local/bin/claude" && args[4] == "auth" && args[5] == "login",
+    "wrapped args carry explicit directive key and resolved absolute binary",
+  )
+  for k in POOL_ALL_PROXY_ENV_KEYS {
+    for entry in env {
+      debug_assert(!entry.starts_with(k + "="), "proxy env var must be stripped: " + k)
+    }
+  }
+  debug_assert(env.contains("TZ=Asia/Jakarta") && env.contains("BROWSER=/tmp/shims/browser") && env.contains("STILLFAIL_LOGIN_OPENED=/tmp/opened"), "non-proxy login env preserved")
+
+  // Unresolvable relative binary fails closed.
+  debug_assert(
+    prepare_login_launch_socket(
+      "missing-cli",
+      ["login"],
+      ["HOME=/tmp/h"],
+      "/usr/local/bin:/usr/bin",
+      "linux",
+      Some(sock),
+      Some(key),
+      desktop=no_desktop,
+      check_socket=ok_sock,
+      self_exe=Some("/opt/stillfail/stillfail-station-pion"),
+      resolve_on_path=mock_path,
+    ).is_err(),
+    "unresolvable relative program must fail closed",
+  )
+
+  // Missing/non-socket path fails closed (real check via pool_launch_socket_check).
+  debug_assert(
+    prepare_login_launch_socket(
+      "claude",
+      ["auth", "login"],
+      ["HOME=/tmp/h"],
+      "/usr/local/bin",
+      "linux",
+      Some("/tmp/nonexistent-launch-socket-test.sock"),
+      Some(key),
+      desktop=no_desktop,
+      self_exe=Some("/opt/stillfail/stillfail-station-pion"),
+      resolve_on_path=mock_path,
+    ).is_err(),
+    "non-existent socket must fail closed",
+  )
+
+  // Half-paired or empty key fails closed on Linux.
+  debug_assert(
+    prepare_login_launch_socket(
+      "claude",
+      ["login"],
+      ["HOME=/tmp/h"],
+      "/usr/local/bin",
+      "linux",
+      Some(sock),
+      None,
+      desktop=no_desktop,
+      check_socket=ok_sock,
+      self_exe=Some("/opt/stillfail/stillfail-station-pion"),
+      resolve_on_path=mock_path,
+    ).is_err(),
+    "missing launch_key must fail closed",
+  )
+  debug_assert(
+    prepare_login_launch_socket(
+      "claude",
+      ["login"],
+      ["HOME=/tmp/h"],
+      "/usr/local/bin",
+      "linux",
+      Some(sock),
+      Some(""),
+      desktop=no_desktop,
+      check_socket=ok_sock,
+      self_exe=Some("/opt/stillfail/stillfail-station-pion"),
+      resolve_on_path=mock_path,
+    ).is_err(),
+    "empty launch_key must fail closed",
+  )
+
+  // Non-Linux passes through unwrapped.
+  let mac_env = ["HTTPS_PROXY=http://127.0.0.1:8080"]
+  let (mac_prog, mac_args, mac_used) = match prepare_login_launch_socket(
+    "claude",
+    ["auth", "login"],
+    mac_env,
+    "/usr/local/bin",
+    "darwin",
+    Some(sock),
+    Some(key),
+    desktop=no_desktop,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("darwin passthrough failed: " + e)
+  }
+  debug_assert(!mac_used && mac_prog == "claude" && mac_args.length() == 2, "darwin leaves login unwrapped")
+  debug_assert(mac_env.contains("HTTPS_PROXY=http://127.0.0.1:8080"), "darwin keeps proxy env")
+}
+
+test "apply_login_egress_lang writes exact installed UTF-8 locale, strips override vars, and skips missing locales or win32" {
+  let installed = Some(["C", "POSIX", "en_US.utf8", "vi_VN.utf8", "id_ID.UTF-8"])
+
+  // Writes exact installed locale name (`vi_VN.utf8`), not a synthesized `.UTF-8` suffix.
+  let env1 = ["HOME=/tmp/h"]
+  debug_assert(apply_login_egress_lang(env1, Some("vi-VN"), available_locales=installed, os_name="linux") == Some("vi_VN.utf8"), "matches exact vi_VN.utf8")
+  debug_assert(env1.contains("LANG=vi_VN.utf8"), "sets LANG=vi_VN.utf8")
+
+  // Mixed-case input writes exact installed casing (`id_ID.UTF-8`) and strips higher-precedence locale overrides.
+  let env2 = [
+    "LANG=C.UTF-8",
+    "LC_ALL=C",
+    "LC_CTYPE=en_US.UTF-8",
+    "LC_MESSAGES=en_US.UTF-8",
+    "LANGUAGE=en_US:en",
+    "HOME=/tmp/h",
+    "TZ=Asia/Jakarta",
+    "LANG=en_US.UTF-8",
+  ]
+  debug_assert(apply_login_egress_lang(env2, Some("  ID-id  "), available_locales=installed, os_name="darwin") == Some("id_ID.UTF-8"), "matches exact id_ID.UTF-8 for mixed-case input")
+  let mut lang_count = 0
+  for e in env2 {
+    if e.starts_with("LANG=") { lang_count += 1 }
+    debug_assert(!e.starts_with("LC_ALL=") && !e.starts_with("LC_CTYPE=") && !e.starts_with("LC_MESSAGES=") && !e.starts_with("LANGUAGE="), "locale override stripped: " + e)
+  }
+  debug_assert(lang_count == 1 && env2.contains("LANG=id_ID.UTF-8"), "deduplicates LANG entries")
+  debug_assert(env2.contains("HOME=/tmp/h") && env2.contains("TZ=Asia/Jakarta"), "non-locale env preserved")
+
+  // Mixed-case input matching `.utf8` alias writes exact `.utf8` name.
+  let env2b = ["LC_ALL=POSIX"]
+  debug_assert(apply_login_egress_lang(env2b, Some("VI-vn"), available_locales=installed, os_name="linux") == Some("vi_VN.utf8"), "matches exact vi_VN.utf8 for VI-vn")
+  debug_assert(env2b.length() == 1 && env2b[0] == "LANG=vi_VN.utf8", "replaces LC_ALL with exact LANG")
+
+  // Uninstalled locale leaves env untouched (including existing overrides).
+  let env3 = ["LANG=en_US.UTF-8", "LC_ALL=en_US.UTF-8"]
+  debug_assert(apply_login_egress_lang(env3, Some("ja-JP"), available_locales=installed, os_name="linux").is_none(), "uninstalled locale returns None")
+  debug_assert(env3.length() == 2 && env3[0] == "LANG=en_US.UTF-8" && env3[1] == "LC_ALL=en_US.UTF-8", "uninstalled locale leaves env unchanged")
+
+  // Invalid tags, None, and win32 leave env untouched.
+  let env4 = ["HOME=/tmp/h"]
+  debug_assert(apply_login_egress_lang(env4, Some("bad_lang"), available_locales=installed, os_name="linux").is_none(), "invalid tag rejected")
+  debug_assert(apply_login_egress_lang(env4, None, available_locales=installed, os_name="linux").is_none(), "None leaves env unchanged")
+  debug_assert(apply_login_egress_lang(env4, Some("vi-VN"), available_locales=installed, os_name="win32").is_none(), "win32 skips LANG")
+  debug_assert(env4.length() == 1, "env4 unchanged")
+}
+
+test "launch_login with launch_socket wraps spawn spec, records login_egress_proxy_url without TCP proxy, and fails closed" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "linux" { return }
+  let root = station_sys::tmpdir() + "/sf-login-ls-int-" + station_sys::random_hex(6).unwrap_or("0")
+  let home = root + "/homes/login-ls-1"
+  let sock_path = root + "/spawn.sock"
+  let regular_file = root + "/not-a-socket"
+  let _ = station_sys::mkdir_p(root + "/homes")
+  let _ = station_sys::write_file_atomic(regular_file, "x".to_bytes())
+  let lfd = unsafe { host_unix_listen_0600(sock_path.as_cstr()) }
+  debug_assert(lfd >= 0, "expected temp unix listen socket at " + sock_path)
+
+  let door = plt_door(root)
+  let logins = door.logins
+  let proxy_url = "http://slot1:pw@127.0.0.1:12360"
+  let captured : Array[station_sys::SpawnOptions] = []
+  let mut proxy_url_at_spawn : Option[String] = None
+  let mut proxy_handle_at_spawn : Option[String] = None
+  let mock_path = Some(fn(_ : String, prog : String) -> Option[String] {
+    if prog == "claude" { Some("/usr/local/bin/claude") } else { None }
+  })
+  let hook = Some(fn(opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+    proxy_url_at_spawn = logins.login_egress_proxy_url.get("login-ls-1")
+    proxy_handle_at_spawn = logins.login_egress_proxy_handle.get("login-ls-1")
+    captured.push(opts)
+    Err("test-stop-after-capture")
+  })
+
+  let rep = logins.launch_login(
+    "login-ls-1",
+    "claude",
+    home,
+    true,
+    egress_proxy_url=Some(proxy_url),
+    egress_timezone=Some("Asia/Jakarta"),
+    launch_socket=Some(sock_path),
+    launch_key=Some("slot-key-99"),
+    resolve_on_path=mock_path,
+    spawn_hook=hook,
+  )
+  debug_assert(rep.status == 200, "launch_login reached spawn_hook, got " + rep.status.to_string() + ": " + rep.body)
+  debug_assert(captured.length() == 1, "spawn_hook must be called once")
+  debug_assert(proxy_url_at_spawn == Some(proxy_url), "login_egress_proxy_url must be recorded under launch_socket")
+  debug_assert(proxy_handle_at_spawn.is_none(), "login_egress_proxy_handle must NOT be opened under launch_socket")
+
+  let opts = captured[0]
+  let self_exe = host_self_executable().unwrap_or("")
+  debug_assert(self_exe != "" && opts.program == self_exe, "program must be station self_exe")
+  debug_assert(
+    opts.args.length() >= 4 && opts.args[0] == "launch-socket" && opts.args[1] == sock_path && opts.args[2] == "slot-key-99" && opts.args[3] == "/usr/local/bin/claude",
+    "spawn args must wrap launch-socket with directive key and resolved abs binary",
+  )
+  debug_assert(opts.pipe_stdin && opts.pipe_stdout && opts.pipe_stderr && opts.new_pgid, "spawn pipes and new_pgid preserved")
+  let env = opts.env.unwrap_or([])
+  let mut saw_tz = false
+  let mut saw_browser = false
+  let mut saw_opened = false
+  for entry in env {
+    for k in POOL_ALL_PROXY_ENV_KEYS {
+      debug_assert(!entry.starts_with(k + "="), "proxy env var must be stripped: " + entry)
+    }
+    if entry == "TZ=Asia/Jakarta" { saw_tz = true }
+    if entry.starts_with("BROWSER=") { saw_browser = true }
+    if entry.starts_with("STILLFAIL_LOGIN_OPENED=") { saw_opened = true }
+  }
+  debug_assert(saw_tz && saw_browser && saw_opened, "TZ, BROWSER, and STILLFAIL_LOGIN_OPENED must be preserved")
+
+  // Non-existent socket and non-socket regular file must fail closed without invoking spawn.
+  let mut bad_called = false
+  let bad_hook = Some(fn(_ : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+    bad_called = true
+    Err("must-not-run")
+  })
+  let rep_missing = logins.launch_login(
+    "login-ls-missing",
+    "claude",
+    root + "/homes/login-ls-missing",
+    true,
+    egress_proxy_url=Some(proxy_url),
+    launch_socket=Some(root + "/missing.sock"),
+    launch_key=Some("slot-key-99"),
+    resolve_on_path=mock_path,
+    spawn_hook=bad_hook,
+  )
+  debug_assert(rep_missing.status == 500 && !bad_called, "missing socket must fail closed before spawn")
+  debug_assert(logins.login_egress_proxy_url.get("login-ls-missing").is_none(), "failed launch leaves no proxy_url")
+
+  let rep_reg = logins.launch_login(
+    "login-ls-reg",
+    "claude",
+    root + "/homes/login-ls-reg",
+    true,
+    egress_proxy_url=Some(proxy_url),
+    launch_socket=Some(regular_file),
+    launch_key=Some("slot-key-99"),
+    resolve_on_path=mock_path,
+    spawn_hook=bad_hook,
+  )
+  debug_assert(rep_reg.status == 500 && !bad_called, "non-socket file must fail closed before spawn")
+
+  let _ = unsafe { close(lfd) }
+  let _ = station_sys::unlink(sock_path)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "copilot pool login rejects launch_socket on fresh and re-login paths and cannot bypass egress_strict" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-copilot-ls-reject-" + station_sys::random_hex(6).unwrap_or("0")
+  let prof_home = root + "/homes/prof-copilot-1"
+  let _ = station_sys::mkdir_p(root + "/share")
+  let _ = station_sys::mkdir_p(prof_home)
+  let cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("prof-copilot-1")),
+        ("runtime", base_codec::json_str("copilot")),
+        ("home", base_codec::json_str(prof_home)),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  let _ = station_sys::write_file_atomic(root + "/config.json", (base_codec::json_stringify(cfg) + "\n").to_bytes())
+  let _ = station_sys::write_file_atomic(root + "/share/pool.json", "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{}}\n".to_bytes())
+
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let sock = "/run/monoid-launch/spawn.sock"
+  let proxy_url = "http://slot1:pw@127.0.0.1:12360"
+
+  // 1. Fresh copilot login under egress_strict without egress_proxy_url cannot bypass strict mode via launch_socket.
+  let r1 = door.pool_login_route(
+    words,
+    q,
+    "start",
+    "",
+    "{\"id\":\"plg_cop_strict_fresh\",\"runtime\":\"copilot\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"slot-1\"}",
+    false,
+  )
+  debug_assert(r1.status == 409, "fresh copilot under strict mode without proxy must fail 409, got " + r1.status.to_string() + ": " + r1.body)
+
+  // 2. Re-login copilot under egress_strict without egress_proxy_url cannot bypass strict mode via launch_socket.
+  let r2 = door.pool_login_route(
+    words,
+    q,
+    "start",
+    "",
+    "{\"id\":\"plg_cop_strict_relogin\",\"profile_id\":\"prof-copilot-1\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"slot-1\"}",
+    false,
+  )
+  debug_assert(r2.status == 409, "relogin copilot under strict mode without proxy must fail 409, got " + r2.status.to_string() + ": " + r2.body)
+
+  // 3. Fresh copilot with egress_proxy_url + launch_socket is explicitly rejected 400.
+  let r3 = door.pool_login_route(
+    words,
+    q,
+    "start",
+    "",
+    "{\"id\":\"plg_cop_fresh_400\",\"runtime\":\"copilot\",\"egress_proxy_url\":\"" + proxy_url + "\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"slot-1\"}",
+    false,
+  )
+  debug_assert(r3.status == 400 && r3.body.contains("launch_socket is not supported"), "fresh copilot with launch_socket must fail 400, got " + r3.status.to_string() + ": " + r3.body)
+
+  // 4. Re-login copilot with egress_proxy_url + launch_socket is explicitly rejected 400.
+  let r4 = door.pool_login_route(
+    words,
+    q,
+    "start",
+    "",
+    "{\"id\":\"plg_cop_relogin_400\",\"profile_id\":\"prof-copilot-1\",\"egress_proxy_url\":\"" + proxy_url + "\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"slot-1\"}",
+    false,
+  )
+  debug_assert(r4.status == 400 && r4.body.contains("launch_socket is not supported"), "relogin copilot with launch_socket must fail 400, got " + r4.status.to_string() + ": " + r4.body)
+
+  // 5. Direct start_login and login_profile also reject launch_socket for copilot.
+  let r5 = door.logins.start_login("{\"runtime\":\"copilot\"}", words=Some(words), launch_socket=Some(sock), launch_key=Some("slot-1"))
+  debug_assert(r5.status == 400 && r5.body.contains("launch_socket is not supported"), "direct start_login copilot must fail 400, got " + r5.status.to_string() + ": " + r5.body)
+  let r6 = door.login_profile("prof-copilot-1", words, launch_socket=Some(sock), launch_key=Some("slot-1"))
+  debug_assert(r6.status == 400 && r6.body.contains("launch_socket is not supported"), "direct login_profile copilot must fail 400, got " + r6.status.to_string() + ": " + r6.body)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

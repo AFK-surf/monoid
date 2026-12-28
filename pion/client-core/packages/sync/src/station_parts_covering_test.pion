@@ -8,9 +8,9 @@ import "store"
 fn covering_check(db : sql::Sql, s : sqlite_shell::SqliteShell, at : Int) -> Unit {
   sci_must(s.ran.length() == at + 1, "one projection read")
   let stmt = s.ran[at]
-  let plan = sci_plan(db, stmt, [])
-  sci_must(plan.contains("SEARCH s USING COVERING INDEX") && !plan.contains("SCAN") &&
-    !plan.contains("SUBQUERY") && !stmt.contains("s.json"), plan)
+  let plan = sci_plan(db, stmt, [base_codec::json_str("w"), base_codec::json_str("w/"), base_codec::json_str("w0")])
+  sci_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)") && !plan.contains("SCAN") &&
+    !plan.contains("TEMP B-TREE") && !stmt.contains("s.json"), plan)
 }
 
 test "station parts covering reads use one index search for each cold projection" {

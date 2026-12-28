@@ -112,9 +112,8 @@ test "inbox_kept w161 archive pages keep live rows and counts only on commit" {
   let _ = mkst_flush(c, "archive")
   ikb_must(cms_count(c.db) == 4 && mkst_int(c.db, "SELECT count(*) FROM chat_marks_row WHERE station=?", [base_codec::json_str(msc_st(1))]) == 4, "pending sums and fills")
   let held = match c.inbox_memo.kept.get(OPS_WS) { Some(h) => h; None => panic("missing kept") }
-  let gen = held.chat_gen
   s.fail_commits = 1
-  ikb_must(w161_page(c, 2).failure.is_some() && held.chat_gen == gen, "failed commit never carried")
+  ikb_must(w161_page(c, 2).failure.is_some() && !held.chat_guard.is_current(c.db), "failed commit never carried")
   ikb_must(mkst_int(c.db, "SELECT count(*) FROM chat WHERE archived=1 AND id='a2'") == 0, "page rolled back")
   s.dispose()
 }

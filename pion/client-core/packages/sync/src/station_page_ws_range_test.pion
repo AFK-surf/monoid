@@ -1,0 +1,716 @@
+// Real-SQLite (4 KiB WAL) EQP, differential parity, cache isolation, rollback,
+// 256-workspace bound, and 5-vs-200 station O(1) scale tests for workspace-scoped
+// `store::station_page_documents` and `station_overview_flag`.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn spwr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("station_page_ws_range_test: " + msg)
+  }
+}
+
+fn spwr_pad2(n : Int) -> String {
+  if n < 10 { "0" + n.to_string() } else { n.to_string() }
+}
+
+fn spwr_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic("station_page_ws_range_test: invalid json: " + raw)
+  }
+}
+
+fn spwr_overview_json(id : String, name : String, enforced : Bool, auto_on : Bool, pad : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"online\":true,\"running\":1," +
+  "\"schedulingEnforced\":" + (if enforced { "true" } else { "false" }) + "," +
+  "\"autoChats\":{\"enabled\":" + (if auto_on { "true" } else { "false" }) + "}," +
+  "\"updates\":[{\"id\":\"station\",\"version\":\"1.0\",\"latest\":\"1.1\",\"newer\":true}]," +
+  "\"copies\":{\"formerly\":[\"old-" + id + "\"]}," +
+  "\"profiles\":[{\"id\":\"p-" + id + "\",\"name\":\"P\",\"runtime\":\"claude\",\"enabled\":true}]," +
+  "\"pad\":\"" + pad + "\"}"
+}
+
+fn spwr_seed_one(db : sql::Sql, addr : String, json : String, conf : Int64) -> Unit {
+  let v = spwr_parse(json)
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = sto_ok(store::upsert_overview_with_parts(b, addr, v, json, Map::new(), None, None, sql_station_overview_upsert()))
+    let _ = sto_ok(b.run_typed(
+      "UPDATE station SET confirmed = ? WHERE address = ? AND kind = 'overview'",
+      params=[sql::SqlParam::Int64(conf), sql::SqlParam::Text(addr)],
+    ))
+    let _ = sto_ok(store::write_station_page_clean_in_burst(b, addr, store::station_page_clean_mask(v)))
+    sql::SqlResult::Ok(())
+  }))
+}
+
+fn spwr_seed_ws(db : sql::Sql, ws : String, count : Int, pad : String, seed_clean : Bool) -> Unit {
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<count {
+      let id = ws + "-s" + spwr_pad2(i)
+      let addr = ws + "/st-" + spwr_pad2(i)
+      let json = spwr_overview_json(id, "Station " + id, i % 2 == 0, i % 3 == 0, pad)
+      let v = spwr_parse(json)
+      let _ = sto_ok(store::upsert_overview_with_parts(b, addr, v, json, Map::new(), None, None, sql_station_overview_upsert()))
+      let _ = sto_ok(b.run_typed(
+        "UPDATE station SET confirmed = ? WHERE address = ? AND kind = 'overview'",
+        params=[sql::SqlParam::Int64(100L + i.to_int64()), sql::SqlParam::Text(addr)],
+      ))
+      if seed_clean {
+        let _ = sto_ok(store::write_station_page_clean_in_burst(b, addr, store::station_page_clean_mask(v)))
+      }
+    }
+    sql::SqlResult::Ok(())
+  }))
+}
+
+fn spwr_baseline_sql(page : String) -> String {
+  let common = "'id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online'"
+  let cols = match page {
+    "software" => common + ",'software',coalesce(s.json->'$.software',s.json->'$.overview.software',json(p.software)),'dismissedUpdate',coalesce(s.json->'$.dismissedUpdate',s.json->'$.overview.dismissedUpdate')"
+    "profiles" => common + ",'profiles',s.json->'$.profiles','sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',s.json->'$.mesh','profileMode',s.json->'$.profileMode','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
+    "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
+    _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
+  }
+  "SELECT s.address,s.confirmed,json_object(" + cols + ") FROM station s LEFT JOIN station_part p ON p.address=s.address " +
+  "WHERE s.kind='overview' AND json_valid(s.json) AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
+}
+
+fn spwr_baseline_rows(db : sql::Sql, ws : String, page : String) -> Array[store::StationDocRow] {
+  sto_ok(store::rows_typed(
+    db,
+    spwr_baseline_sql(page),
+    [sql::SqlParam::Text(ws)],
+    fn(r : sql::SqlRow) -> store::StationDocRow {
+      store::StationDocRow::{ address: r.col_text(0), kind: "overview", json: r.col_text(2), confirmed: r.col_opt_int64(1) }
+    },
+  ))
+}
+
+fn spwr_baseline_flag(db : sql::Sql, addr : String, path : String) -> Bool {
+  let rows = sto_ok(db.all("SELECT json_type(json, ?) FROM station WHERE address=? AND kind='overview' AND json_valid(json)", params=[base_codec::json_str(path), base_codec::json_str(addr)]))
+  rows.length() == 1 && sql::col_opt_text(rows[0], 0) == Some("true")
+}
+
+fn spwr_find_sql(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> (String, Array[base_codec::Json]) {
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) {
+      return (sh.ran[i], sh.ran_params[i])
+    }
+  }
+  panic("station_page_ws_range_test: did not capture SQL containing " + needle)
+}
+
+fn spwr_has_real_scan(plan : String) -> Bool {
+  let parts = plan.split(" | ")
+  for p in parts {
+    if p.contains("SCAN") && !p.contains("SCAN (subquery-") {
+      return true
+    }
+  }
+  false
+}
+
+fn spwr_assert_eqp(db : sql::Sql, stmt : String, params : Array[base_codec::Json], wants : Array[String], forbids : Array[String], label : String, allow_subquery_scan : Bool = false) -> String {
+  let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, params)
+  let parts : Array[String] = []
+  for r in rows { parts.push(sql::col_text(r, 3)) }
+  let plan = parts.join(" | ")
+  let bad_scan = if allow_subquery_scan { spwr_has_real_scan(plan) } else { plan.contains("SCAN") }
+  spwr_must(!bad_scan && !plan.contains("TEMP B-TREE"), label + " bad scan/sort: " + plan)
+  for want in wants {
+    spwr_must(plan.contains(want), label + " missing '" + want + "': " + plan)
+  }
+  for forbid in forbids {
+    spwr_must(!plan.contains(forbid), label + " forbidden '" + forbid + "': " + plan)
+  }
+  plan
+}
+
+fn spwr_ws_station_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  sto_count_sql(sh, from, fn(q : String) -> Bool { q.contains("FROM station s") })
+}
+
+test "station_page_ws_range: EQP hard assertions for all pages and flags (scoped and unscoped)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/wpr-eqp-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "wpr-eqp", path)
+  spwr_seed_one(db, "ws-00", spwr_overview_json("leg-ws00", "Legacy WS00", true, true, spd_pad_kb(64)), 104L)
+  spwr_seed_ws(db, "ws-00", 3, "x", true)
+  spwr_seed_ws(db, "ws-01", 3, "x", true)
+  spwr_seed_one(db, "/root", spwr_overview_json("root", "Root", true, true, "x"), 50L)
+
+  for page in ["brief", "software", "formerly", "profiles"] {
+    for ws in ["ws-00", ""] {
+      db.invalidate_caches()
+      let from = sh.ran.length()
+      let rows = sto_ok(store::station_page_documents(db, ws, page))
+      spwr_must(rows.length() == (if ws == "" { 8 } else { 4 }), page + " ws=" + ws + " count=" + rows.length().to_string())
+      let (stmt, params) = spwr_find_sql(sh, from, "FROM station s")
+      let wants = if ws == "" {
+        if page == "profiles" {
+          ["SEARCH s USING INDEX station_kind_address (kind=?)"]
+        } else {
+          ["SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=?)"]
+        }
+      } else if page == "profiles" {
+        [
+          "SEARCH s USING INDEX station_kind_address (kind=? AND address>? AND address<?)",
+        ]
+      } else {
+        [
+          "SEARCH s USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)",
+        ]
+      }
+      let forbids = if ws == "" { [] } else { ["sqlite_autoindex_station_1"] }
+      let plan = spwr_assert_eqp(db, stmt, params, wants, forbids, page + " ws=" + ws, allow_subquery_scan=page == "profiles")
+      if ws != "" {
+        let lr = plan.split(" | ")
+        let mut idx_hits = 0
+        let needle = if page == "profiles" {
+          "USING INDEX station_kind_address (kind=? AND address>? AND address<?)"
+        } else {
+          "USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)"
+        }
+        for seg in lr {
+          if seg.contains(needle) { idx_hits += 1 }
+        }
+        spwr_must(idx_hits == 2, page + " ws=" + ws + " expected both UNION ALL branches on '" + needle + "', got " + idx_hits.to_string() + ": " + plan)
+      }
+      cw_say("WPR_EQP|page=" + page + "|ws=" + ws + "|plan=" + plan)
+    }
+  }
+
+  for flag in ["enforcing", "auto"] {
+    for target in [("ws-00", "ws-00/st-00"), ("ws-00", "ws-00"), ("", "/root")] {
+      db.invalidate_caches()
+      let from = sh.ran.length()
+      let got = if flag == "enforcing" {
+        store::station_scheduling_enforced(db, target.1)
+      } else {
+        store::station_accepts_auto(db, target.1)
+      }
+      spwr_must(got, flag + " target=" + target.1 + " expected true")
+      let (stmt, params) = spwr_find_sql(sh, from, "FROM station s")
+      let pred = if target.0 == "" { "(kind=?)" } else { "(kind=? AND address>? AND address<?)" }
+      let forbids = if target.0 == "" { [] } else { ["sqlite_autoindex_station_1"] }
+      let plan = spwr_assert_eqp(db, stmt, params, ["SEARCH s USING COVERING INDEX station_kind_addr_confirmed " + pred], forbids, flag + " target=" + target.1)
+      if target.0 != "" {
+        let mut idx_hits = 0
+        let needle = "USING COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)"
+        for seg in plan.split(" | ") {
+          if seg.contains(needle) { idx_hits += 1 }
+        }
+        spwr_must(idx_hits == 2, flag + " target=" + target.1 + " expected both UNION ALL branches on '" + needle + "', got " + idx_hits.to_string() + ": " + plan)
+      }
+      cw_say("WPR_EQP|flag=" + flag + "|ws=" + target.0 + "|target=" + target.1 + "|plan=" + plan)
+    }
+  }
+
+  // Empty address and control-char sentinel keys bypass cache and return false.
+  db.invalidate_caches()
+  let _ = sto_ok(store::station_page_documents(db, "", "brief"))
+  spwr_must(!store::station_scheduling_enforced(db, "\u{1}all"), "sentinel all enforcing blocked")
+  spwr_must(!store::station_accepts_auto(db, "\u{1}all"), "sentinel all auto blocked")
+  spwr_must(!store::station_scheduling_enforced(db, "\u{1}ws:ws-00"), "sentinel ws enforcing blocked")
+  db.invalidate_caches()
+  spwr_must(!store::station_scheduling_enforced(db, "") && !db.row_caches.contains("station_enforcing"), "empty addr enforcing bypass")
+  spwr_must(!store::station_accepts_auto(db, "") && !db.row_caches.contains("station_accepts_auto"), "empty addr auto bypass")
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "station_page_ws_range: prefix matrix, empty ws, cross-ws committed isolation, upgrade to all, DROP INDEX, read-only, rollbacks, and 256-ws cap" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/wpr-mat-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "wpr-mat", path)
+
+  // Close prefixes ("ws", "ws-2", "ws0", "ws/") plus legacy slashless addresses.
+  let seeds : Array[(String, String, Bool, Bool, Int64)] = [
+    ("ws", "leg-ws", true, false, 1L),
+    ("ws/a", "ws-a", false, true, 2L),
+    ("ws//deep", "ws-deep", true, true, 3L),
+    ("ws-2", "leg-ws2", true, true, 4L),
+    ("ws-2/a", "ws2-a", false, false, 5L),
+    ("ws0", "leg-ws0", true, false, 6L),
+    ("ws0/a", "ws0-a", false, true, 7L),
+    ("ws-1/s1", "ws1-s1", true, false, 8L),
+    ("ws-1/s2", "ws1-s2", false, true, 9L),
+    ("ws-2b/s1", "ws2b-s1", true, true, 10L),
+    ("ws-2b/s2", "ws2b-s2", false, false, 11L),
+  ]
+  for s in seeds {
+    spwr_seed_one(db, s.0, spwr_overview_json(s.1, "Name " + s.1, s.2, s.3, "p"), s.4)
+  }
+
+  let check_matrix = fn(label : String) -> Unit {
+    for ws in ["", "ws", "ws-2", "ws0", "ws/", "ws-empty"] {
+      for page in ["brief", "software", "formerly", "profiles"] {
+        db.invalidate_caches()
+        let got = sto_ok(store::station_page_documents(db, ws, page))
+        let want = spwr_baseline_rows(cold, ws, page)
+        sto_assert_rows_equal(got, want, label + " page=" + page + " ws=" + ws)
+      }
+    }
+    for s in seeds {
+      db.invalidate_caches()
+      spwr_must(store::station_scheduling_enforced(db, s.0) == spwr_baseline_flag(cold, s.0, "$.schedulingEnforced"), label + " enforcing " + s.0)
+      spwr_must(store::station_accepts_auto(db, s.0) == spwr_baseline_flag(cold, s.0, "$.autoChats.enabled"), label + " auto " + s.0)
+    }
+  }
+  check_matrix("indexed")
+
+  // Empty workspace caches 0 rows; station_brief_committed adds to it; raw SQL invalidates it.
+  db.invalidate_caches()
+  let e1 = sto_ok(store::station_page_documents(db, "ws-empty", "brief"))
+  spwr_must(e1.length() == 0, "empty ws initial 0")
+  let e_from = sh.ran.length()
+  let e2 = sto_ok(store::station_page_documents(db, "ws-empty", "brief"))
+  spwr_must(e2.length() == 0 && spwr_ws_station_reads(sh, e_from) == 0, "empty ws cached 0 SQL")
+  let emp_json = spwr_overview_json("emp1", "Emp One", true, false, "p")
+  let emp_v = spwr_parse(emp_json)
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let g = store::station_part_trig_gen_sync(b.db, "__spwr_empty_1")
+    let _ = sto_ok(store::upsert_overview_with_parts(b, "ws-empty/s1", emp_v, emp_json, Map::new(), None, None, sql_station_overview_upsert()))
+    store::station_brief_committed(b.db, "ws-empty/s1", emp_v, g)
+    sql::SqlResult::Ok(())
+  }))
+  let e3_from = sh.ran.length()
+  let e3 = sto_ok(store::station_page_documents(db, "ws-empty", "brief"))
+  spwr_must(e3.length() == 1 && e3[0].json.contains("Emp One") && spwr_ws_station_reads(sh, e3_from) == 0, "empty ws updated by committed with 0 SQL")
+  sto_assert_rows_equal(e3, spwr_baseline_rows(cold, "ws-empty", "brief"), "empty ws committed matches baseline confirmed=NULL")
+  sto_ok(db.run_typed("INSERT INTO station (address, kind, json, confirmed) VALUES ('ws-empty/s2', 'overview', ?, 21)", params=[sql::SqlParam::Text(spwr_overview_json("emp2", "Emp Two", false, true, "p"))]))
+  let e4 = sto_ok(store::station_page_documents(db, "ws-empty", "brief"))
+  spwr_must(e4.length() == 2 && e4[1].json.contains("Emp Two"), "raw SQL insert invalidated empty ws")
+
+  // Cross-workspace station_brief_committed isolation: warm ws-1, commit ws-2b/s1 -> ws-1 stays 0 SQL, ws-2b loads both s1 & s2.
+  db.invalidate_caches()
+  let _ = sto_ok(store::station_page_documents(db, "ws-1", "brief"))
+  let _ = sto_ok(store::station_page_documents(db, "ws-1", "software"))
+  let _ = sto_ok(store::station_page_documents(db, "ws-1", "formerly"))
+  let _ = store::station_accepts_auto(db, "ws-1/s1")
+  let upd_json = spwr_overview_json("ws2b-s1", "Ws2b Updated", false, false, "p")
+  let upd_v = spwr_parse(upd_json)
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let g = store::station_part_trig_gen_sync(b.db, "__spwr_iso_1")
+    let _ = sto_ok(store::upsert_overview_with_parts(b, "ws-2b/s1", upd_v, upd_json, Map::new(), None, None, sql_station_overview_upsert()))
+    store::station_brief_committed(b.db, "ws-2b/s1", upd_v, g)
+    sql::SqlResult::Ok(())
+  }))
+  let iso_from = sh.ran.length()
+  let ws1_b = sto_ok(store::station_page_documents(db, "ws-1", "brief"))
+  let ws1_s = sto_ok(store::station_page_documents(db, "ws-1", "software"))
+  let ws1_f = sto_ok(store::station_page_documents(db, "ws-1", "formerly"))
+  let ws1_e = store::station_scheduling_enforced(db, "ws-1/s1")
+  let ws1_a = store::station_accepts_auto(db, "ws-1/s1")
+  spwr_must(spwr_ws_station_reads(sh, iso_from) == 0, "ws-1 stayed 0 SQL after ws-2b commit")
+  spwr_must(ws1_b.length() == 2 && ws1_s.length() == 2 && ws1_f.length() == 2 && ws1_e && !ws1_a, "ws-1 cached values intact")
+  let ws2b = sto_ok(store::station_page_documents(db, "ws-2b", "brief"))
+  spwr_must(ws2b.length() == 2 && ws2b[0].json.contains("Ws2b Updated") && ws2b[1].address == "ws-2b/s2", "ws-2b returned full updated workspace")
+  spwr_must(!store::station_scheduling_enforced(db, "ws-2b/s1") && !store::station_accepts_auto(db, "ws-2b/s1"), "ws-2b flags updated")
+
+  // Upgrade from single-ws cache to "\u{1}all".
+  db.invalidate_caches()
+  let _ = sto_ok(store::station_page_documents(db, "ws-1", "brief"))
+  let all_rows = sto_ok(store::station_page_documents(db, "", "brief"))
+  spwr_must(all_rows.length() == 13, "all upgraded count=" + all_rows.length().to_string())
+  let upg_from = sh.ran.length()
+  let ws2_from_all = sto_ok(store::station_page_documents(db, "ws-2b", "brief"))
+  let ws1_from_all = sto_ok(store::station_page_documents(db, "ws-1", "brief"))
+  spwr_must(spwr_ws_station_reads(sh, upg_from) == 0 && ws2_from_all.length() == 2 && ws1_from_all.length() == 2, "upgraded all serves ws-1 and ws-2b with 0 SQL")
+
+  // Read-only handle parity and cache bypass.
+  db.set_read_only(true)
+  for page in ["brief", "software", "formerly", "profiles"] {
+    sto_assert_rows_equal(sto_ok(store::station_page_documents(db, "ws", page)), spwr_baseline_rows(cold, "ws", page), "ro " + page)
+  }
+  spwr_must(store::station_scheduling_enforced(db, "ws") && !store::station_accepts_auto(db, "ws"), "ro flags")
+  db.set_read_only(false)
+
+  // Rollback paths: outer ROLLBACK, nested savepoint rollback inside in_soon_tx, and soon rollback.
+  db.invalidate_caches()
+  let _ = sto_ok(store::station_page_documents(db, "ws-1", "brief"))
+  let rb_json = spwr_overview_json("ws1-s1", "RolledBack", false, true, "p")
+  let rb_v = spwr_parse(rb_json)
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let g = store::station_part_trig_gen_sync(b.db, "__spwr_rb_outer")
+    let _ = sto_ok(store::upsert_overview_with_parts(b, "ws-1/s1", rb_v, rb_json, Map::new(), None, None, sql_station_overview_upsert()))
+    store::station_brief_committed(b.db, "ws-1/s1", rb_v, g)
+    sql::SqlResult::Err(shell::ShellError::{ message: "force rollback" })
+  })
+  let after_rb = sto_ok(store::station_page_documents(db, "ws-1", "brief"))
+  sto_assert_rows_equal(after_rb, spwr_baseline_rows(cold, "ws-1", "brief"), "outer rollback parity")
+  spwr_must(store::station_scheduling_enforced(db, "ws-1/s1") && !store::station_accepts_auto(db, "ws-1/s1"), "outer rollback flags")
+
+  let noop_sched = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = sto_ok(db.in_soon_tx(noop_sched, fn(_ : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = sql::Burst::new(db).in_tx(fn(sp : sql::Burst) -> sql::SqlResult[Unit] {
+      let g = store::station_part_trig_gen_sync(sp.db, "__spwr_rb_sp")
+      let _ = sto_ok(store::upsert_overview_with_parts(sp, "ws-1/s1", rb_v, rb_json, Map::new(), None, None, sql_station_overview_upsert()))
+      store::station_brief_committed(sp.db, "ws-1/s1", rb_v, g)
+      sql::SqlResult::Err(shell::ShellError::{ message: "force sp rollback" })
+    })
+    sql::SqlResult::Ok(0)
+  }))
+  sto_ok(db.flush_soon())
+  sto_assert_rows_equal(sto_ok(store::station_page_documents(db, "ws-1", "brief")), spwr_baseline_rows(cold, "ws-1", "brief"), "savepoint rollback parity")
+
+  let _ = sql::Burst::new(db).in_soon_tx(noop_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let g = store::station_part_trig_gen_sync(b.db, "__spwr_rb_soon")
+    let _ = sto_ok(store::upsert_overview_with_parts(b, "ws-1/s1", rb_v, rb_json, Map::new(), None, None, sql_station_overview_upsert()))
+    store::station_brief_committed(b.db, "ws-1/s1", rb_v, g)
+    sql::SqlResult::Ok(())
+  })
+  db.rollback_soon()
+  sto_assert_rows_equal(sto_ok(store::station_page_documents(db, "ws-1", "brief")), spwr_baseline_rows(cold, "ws-1", "brief"), "soon rollback parity")
+
+  // DROP INDEX station_kind_addr_confirmed keeps exact differential parity.
+  sto_ok(db.exec("DROP INDEX station_kind_addr_confirmed"))
+  check_matrix("no-index")
+
+  // 256-workspace cache bound resets to only the 257th workspace.
+  db.invalidate_caches()
+  for i in 0..<256 {
+    let ws = "cap-" + spwr_pad2(i)
+    let _ = sto_ok(store::station_page_documents(db, ws, "brief"))
+  }
+  let cap_hit_from = sh.ran.length()
+  let _ = sto_ok(store::station_page_documents(db, "cap-00", "brief"))
+  spwr_must(spwr_ws_station_reads(sh, cap_hit_from) == 0, "cap-00 still warm at 256 workspaces")
+  let _ = sto_ok(store::station_page_documents(db, "cap-256", "brief"))
+  let cap256_from = sh.ran.length()
+  let _ = sto_ok(store::station_page_documents(db, "cap-256", "brief"))
+  spwr_must(spwr_ws_station_reads(sh, cap256_from) == 0, "cap-256 warm after reset")
+  let cap00_miss_from = sh.ran.length()
+  let _ = sto_ok(store::station_page_documents(db, "cap-00", "brief"))
+  spwr_must(spwr_ws_station_reads(sh, cap00_miss_from) == 1, "cap-00 evicted after 257th workspace")
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "station_page_ws_range: multi-slash ws/ and exact ws/st cache coverage without invalidate_caches, plus NULL part with non-NULL rev" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/wpr-ms-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (db, cold) = sto_open_disk_wal(rt, sh, "wpr-ms", path)
+
+  // Warm empty ws/ scope first, then insert ws//deep via upsert_overview_with_parts + station_brief_committed.
+  for page in ["brief", "software", "formerly"] {
+    spwr_must(sto_ok(store::station_page_documents(db, "ws/", page)).length() == 0, "initial empty ws/ " + page)
+  }
+  let deep1_json = spwr_overview_json("deep1", "Before", false, false, "p")
+  let deep1_v = spwr_parse(deep1_json)
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let g = store::station_part_trig_gen_sync(b.db, "__spwr_ms_ins")
+    let _ = sto_ok(store::upsert_overview_with_parts(b, "ws//deep", deep1_v, deep1_json, Map::new(), None, None, sql_station_overview_upsert()))
+    store::station_brief_committed(b.db, "ws//deep", deep1_v, g)
+    sql::SqlResult::Ok(())
+  }))
+  for page in ["brief", "software", "formerly"] {
+    let got = sto_ok(store::station_page_documents(db, "ws/", page))
+    let want = spwr_baseline_rows(cold, "ws/", page)
+    sto_assert_rows_equal(got, want, "ws/ insert ws//deep " + page)
+  }
+  spwr_must(!store::station_scheduling_enforced(db, "ws//deep") && !store::station_accepts_auto(db, "ws//deep"), "ws//deep initial flags false")
+
+  // Update existing ws//deep without invalidating caches.
+  let deep2_json = spwr_overview_json("deep1", "After", true, true, "p")
+  let deep2_v = spwr_parse(deep2_json)
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let g = store::station_part_trig_gen_sync(b.db, "__spwr_ms_upd")
+    let _ = sto_ok(store::upsert_overview_with_parts(b, "ws//deep", deep2_v, deep2_json, Map::new(), None, None, sql_station_overview_upsert()))
+    store::station_brief_committed(b.db, "ws//deep", deep2_v, g)
+    sql::SqlResult::Ok(())
+  }))
+  let ms_from = sh.ran.length()
+  let ms_b = sto_ok(store::station_page_documents(db, "ws/", "brief"))
+  let ms_s = sto_ok(store::station_page_documents(db, "ws/", "software"))
+  let ms_f = sto_ok(store::station_page_documents(db, "ws/", "formerly"))
+  let ms_e = store::station_scheduling_enforced(db, "ws//deep")
+  let ms_a = store::station_accepts_auto(db, "ws//deep")
+  spwr_must(spwr_ws_station_reads(sh, ms_from) == 0, "ws/ stayed warm with 0 SQL")
+  sto_assert_rows_equal(ms_b, spwr_baseline_rows(cold, "ws/", "brief"), "ws/ update ws//deep brief")
+  sto_assert_rows_equal(ms_s, spwr_baseline_rows(cold, "ws/", "software"), "ws/ update ws//deep software")
+  sto_assert_rows_equal(ms_f, spwr_baseline_rows(cold, "ws/", "formerly"), "ws/ update ws//deep formerly")
+  spwr_must(ms_e && ms_a, "ws//deep updated flags true")
+
+  // Exact-address scope ws/st warmed, then updated without invalidating caches.
+  spwr_seed_one(db, "ws/st", spwr_overview_json("st1", "St Before", false, false, "p"), 30L)
+  for page in ["brief", "software", "formerly"] {
+    sto_assert_rows_equal(sto_ok(store::station_page_documents(db, "ws/st", page)), spwr_baseline_rows(cold, "ws/st", page), "warm ws/st " + page)
+  }
+  let st2_json = spwr_overview_json("st1", "St After", true, true, "p")
+  let st2_v = spwr_parse(st2_json)
+  sto_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let g = store::station_part_trig_gen_sync(b.db, "__spwr_exact_upd")
+    let _ = sto_ok(store::upsert_overview_with_parts(b, "ws/st", st2_v, st2_json, Map::new(), None, None, sql_station_overview_upsert()))
+    store::station_brief_committed(b.db, "ws/st", st2_v, g)
+    sql::SqlResult::Ok(())
+  }))
+  let ex_from = sh.ran.length()
+  let ex_b = sto_ok(store::station_page_documents(db, "ws/st", "brief"))
+  let ex_s = sto_ok(store::station_page_documents(db, "ws/st", "software"))
+  let ex_f = sto_ok(store::station_page_documents(db, "ws/st", "formerly"))
+  spwr_must(spwr_ws_station_reads(sh, ex_from) == 0, "ws/st stayed warm with 0 SQL")
+  sto_assert_rows_equal(ex_b, spwr_baseline_rows(cold, "ws/st", "brief"), "updated ws/st brief")
+  sto_assert_rows_equal(ex_s, spwr_baseline_rows(cold, "ws/st", "software"), "updated ws/st software")
+  sto_assert_rows_equal(ex_f, spwr_baseline_rows(cold, "ws/st", "formerly"), "updated ws/st formerly")
+
+  // P2-1: NULL projected brief/row with non-NULL rev must fall back to s.json, matching brief page.
+  spwr_seed_one(db, "ws-null/s1", spwr_overview_json("ns1", "NullPart", true, true, "p"), 40L)
+  sto_ok(db.exec("UPDATE station_part SET brief = NULL, brief_rev = 7, row = NULL, row_rev = 7 WHERE address = 'ws-null/s1'"))
+  db.invalidate_caches()
+  spwr_must(store::station_scheduling_enforced(db, "ws-null/s1"), "NULL brief with rev=7 falls back to true")
+  spwr_must(store::station_accepts_auto(db, "ws-null/s1"), "NULL row with rev=7 falls back to true")
+  sto_assert_rows_equal(sto_ok(store::station_page_documents(db, "ws-null", "brief")), spwr_baseline_rows(cold, "ws-null", "brief"), "NULL brief brief-page parity")
+
+  // Round 3 P1: brief refresh must overwrite stale enforcing cache after single-table station_part typed writes (no invalidate_caches).
+  spwr_seed_one(db, "other/s1", spwr_overview_json("ot1", "Other", true, false, "p"), 50L)
+  for case in [("w", "w/s"), ("ws/", "ws//deep-r3"), ("leg", "leg")] {
+    let ws = case.0
+    let addr = case.1
+    spwr_seed_one(db, addr, spwr_overview_json("r3-" + ws, "R3 " + ws, true, false, "p"), 60L)
+    let _ = sto_ok(db.run_typed(
+      "UPDATE station_part SET brief = ?, brief_rev = 7 WHERE address = ?",
+      params=[sql::SqlParam::Text("{\"id\":\"r3\",\"name\":\"R3\",\"online\":true,\"schedulingEnforced\":false}"), sql::SqlParam::Text(addr)],
+    ))
+    db.row_caches.remove("station_brief")
+    db.row_caches.remove("station_enforcing")
+    spwr_must(!store::station_scheduling_enforced(db, addr), "r3 warm false " + addr)
+    spwr_must(store::station_scheduling_enforced(db, "other/s1"), "r3 warm bystander " + addr)
+    let _ = sto_ok(db.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text(addr)]))
+    let _ = sto_ok(store::station_page_documents(db, ws, "brief"))
+    spwr_must(store::station_scheduling_enforced(db, addr), "r3 brief refresh false->true " + addr)
+    let by_from = sh.ran.length()
+    spwr_must(store::station_scheduling_enforced(db, "other/s1"), "r3 bystander still true " + addr)
+    spwr_must(spwr_ws_station_reads(sh, by_from) == 0, "r3 bystander stayed warm 0 SQL " + addr)
+  }
+  // Reverse direction: true -> false via single-table UPDATE on station_part.
+  spwr_seed_one(db, "w/rev", spwr_overview_json("r3-rev", "R3 rev", true, false, "p"), 61L)
+  db.row_caches.remove("station_brief")
+  db.row_caches.remove("station_enforcing")
+  spwr_must(store::station_scheduling_enforced(db, "w/rev"), "r3 rev warm true w/rev")
+  spwr_must(store::station_scheduling_enforced(db, "other/s1"), "r3 rev warm bystander")
+  let _ = sto_ok(db.run_typed(
+    "UPDATE station_part SET brief = ?, brief_rev = 9 WHERE address = ?",
+    params=[sql::SqlParam::Text("{\"id\":\"r3-rev\",\"name\":\"R3 rev\",\"online\":true,\"running\":1,\"updating\":null,\"emoji\":null,\"icon\":null,\"offlineText\":null,\"reconnectingText\":null,\"schedulingEnforced\":false}"), sql::SqlParam::Text("w/rev")],
+  ))
+  let _ = sto_ok(store::station_page_documents(db, "w", "brief"))
+  spwr_must(!store::station_scheduling_enforced(db, "w/rev"), "r3 brief refresh true->false w/rev")
+  let by2_from = sh.ran.length()
+  spwr_must(store::station_scheduling_enforced(db, "other/s1") && spwr_ws_station_reads(sh, by2_from) == 0, "r3 bystander warm after reverse update")
+
+  // Round 3 P2-1: row-key namespace prevents raw SQL address "\u{1}all" from colliding with sentinel keys.
+  db.invalidate_caches()
+  spwr_seed_one(db, "\u{1}all", spwr_overview_json("ctrl", "CtrlAll", false, false, "p"), 70L)
+  spwr_seed_one(db, "sw/a", spwr_overview_json("swa", "SwA", true, false, "p"), 71L)
+  spwr_seed_one(db, "sw/b", spwr_overview_json("swb", "SwB", false, true, "p"), 72L)
+  let _ = sto_ok(store::station_page_documents(db, "\u{1}all", "brief"))
+  spwr_must(!store::station_scheduling_enforced(db, "\u{1}all"), "raw \\u{1}all row enforcing false")
+  let sw_rows = sto_ok(store::station_page_documents(db, "sw", "brief"))
+  sto_assert_rows_equal(sw_rows, spwr_baseline_rows(cold, "sw", "brief"), "sw after reading \\u{1}all returns 2 rows")
+  let all_with_ctrl = sto_ok(store::station_page_documents(db, "", "brief"))
+  sto_assert_rows_equal(all_with_ctrl, spwr_baseline_rows(cold, "", "brief"), "all includes \\u{1}all without collision")
+  spwr_must(!store::station_scheduling_enforced(db, "\u{1}all"), "all cache \\u{1}all enforcing false")
+
+  cold.close()
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+fn spwr_build_legacy_db(path : String, name : String, pad : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(name, path)
+  let db = sto_ok(store::open_account_db(sh.sh, name)).db
+  sto_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
+  spwr_seed_one(db, "ws-00", spwr_overview_json("leg-ws00", "Legacy WS00", true, true, pad), 104L)
+  spwr_seed_ws(db, "ws-00", 5, "", true)
+  spwr_seed_ws(db, "ws-01", 5, "", true)
+  sto_ok(db.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+  (rt, sh, db)
+}
+
+fn spwr_params_text(params : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for p in params {
+    match p {
+      base_codec::Json::Str(s) => out.push(s)
+      _ => panic("station_page_ws_range_test: expected string SQL param")
+    }
+  }
+  out
+}
+
+fn spwr_disk_misses(path : String, stmt : String, params : Array[String]) -> (Int64, Int) {
+  let conn = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("station_page_ws_range_test: open: " + e.message)
+  }
+  match conn.exec("SELECT count(*) FROM sqlite_master") { Ok(_) => (); Err(e) => panic(e.message) }
+  let st = match conn.prepare(stmt) { Ok(st) => st; Err(e) => panic("station_page_ws_range_test: prepare: " + e.message) }
+  for i in 0..<params.length() { let _ = st.bind_text(i + 1, params[i]) }
+  let before = conn.cache_misses()
+  let mut rows = 0
+  while st.step() == sqlite_ffi::SQLITE_ROW { rows += 1 }
+  let misses = conn.cache_misses() - before
+  let _ = st.finalize()
+  let _ = conn.close()
+  (misses, rows)
+}
+
+test "station_page_ws_range: slashless legacy ws-00 with 64 KiB JSON adds 0 cold page reads" {
+  let p0 = wci_tmpdir() + "/wpr-leg0-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let p64 = wci_tmpdir() + "/wpr-leg64-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (_rt0, sh0, db0) = spwr_build_legacy_db(p0, "wpr-leg0", "")
+  let (_rt64, sh64, db64) = spwr_build_legacy_db(p64, "wpr-leg64", spd_pad_kb(64))
+
+  let ops : Array[(String, (sql::Sql) -> Unit)] = [
+    ("brief", fn(d : sql::Sql) -> Unit { spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "brief")).length() == 6, "leg brief 6") }),
+    ("software", fn(d : sql::Sql) -> Unit { spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "software")).length() == 6, "leg sw 6") }),
+    ("formerly", fn(d : sql::Sql) -> Unit { spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "formerly")).length() == 6, "leg fm 6") }),
+    ("enforcing", fn(d : sql::Sql) -> Unit { spwr_must(store::station_scheduling_enforced(d, "ws-00"), "leg enf") }),
+    ("accepts_auto", fn(d : sql::Sql) -> Unit { spwr_must(store::station_accepts_auto(d, "ws-00"), "leg auto") }),
+  ]
+  for item in ops {
+    db0.invalidate_caches()
+    let from0 = sh0.ran.length()
+    (item.1)(db0)
+    let (stmt, raw_params) = spwr_find_sql(sh0, from0, "FROM station s")
+    let text_params = spwr_params_text(raw_params)
+    let (m0, r0) = spwr_disk_misses(p0, stmt, text_params)
+    let (m64, r64) = spwr_disk_misses(p64, stmt, text_params)
+    cw_say("WPR_LEGACY_PAGES|op=" + item.0 + "|p0=" + m0.to_string() + "|p64=" + m64.to_string() + "|rows0=" + r0.to_string() + "|rows64=" + r64.to_string())
+    spwr_must(m0 >= 1L && r0 == 6 && r64 == 6 && m64 == m0, "legacy ws-00 " + item.0 + " cold page reads: 0B=" + m0.to_string() + " 64KiB=" + m64.to_string() + " rows=" + r0.to_string() + "/" + r64.to_string())
+  }
+
+  // Positive control: without station_kind_addr_confirmed, queries still succeed and return 6 rows (reading overflow pages for confirmed).
+  sto_ok(db0.exec("DROP INDEX station_kind_addr_confirmed"))
+  sto_ok(db64.exec("DROP INDEX station_kind_addr_confirmed"))
+  sto_ok(db0.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+  sto_ok(db64.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+  db0.invalidate_caches()
+  let from_drop = sh0.ran.length()
+  spwr_must(sto_ok(store::station_page_documents(db0, "ws-00", "brief")).length() == 6, "drop idx brief 6")
+  let (drop_stmt, drop_params) = spwr_find_sql(sh0, from_drop, "FROM station s")
+  let drop_text = spwr_params_text(drop_params)
+  let (dm0, dr0) = spwr_disk_misses(p0, drop_stmt, drop_text)
+  let (dm64, dr64) = spwr_disk_misses(p64, drop_stmt, drop_text)
+  cw_say("WPR_LEGACY_PAGES|op=brief_no_index|p0=" + dm0.to_string() + "|p64=" + dm64.to_string() + "|rows0=" + dr0.to_string() + "|rows64=" + dr64.to_string())
+  spwr_must(dr0 == 6 && dr64 == 6 && dm64 > dm0 + 10L, "expected no-index overflow spike: 0B=" + dm0.to_string() + " 64KiB=" + dm64.to_string())
+
+  db0.close()
+  sh0.dispose()
+  sto_cleanup_disk_db(p0)
+  db64.close()
+  sh64.dispose()
+  sto_cleanup_disk_db(p64)
+}
+
+fn spwr_build_scale_db(path : String, name : String, bystanders : Int, seed_clean : Bool) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(name, path)
+  let db = sto_ok(store::open_account_db(sh.sh, name)).db
+  sto_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
+  let pad = spd_pad_kb(64)
+  spwr_seed_ws(db, "ws-00", 5, pad, seed_clean)
+  for w in 1..<(bystanders + 1) {
+    spwr_seed_ws(db, "ws-" + spwr_pad2(w), 5, pad, seed_clean)
+  }
+  sto_ok(db.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+  (rt, sh, db)
+}
+
+fn spwr_measure_cold(
+  sh : sqlite_shell::SqliteShell,
+  name : String,
+  read_only : Bool,
+  op : (sql::Sql) -> Unit,
+) -> (Int64, Int64) {
+  let reader = sto_ok(store::open_account_db(sh.sh, name)).db
+  if read_only { reader.set_read_only(true) }
+  let file = match sh.db_of(reader.id) { Some(d) => d; None => panic("missing db_of") }
+  let from = sh.ran.length()
+  let miss0 = file.cache_misses()
+  op(reader)
+  let misses = file.cache_misses() - miss0
+  let steps = sto_total_vm_steps(sh, from)
+  reader.close()
+  (steps, misses)
+}
+
+test "station_page_ws_range: 5 vs 200 stations (40 workspaces) stays O(1) in VM steps, page reads, and software fit backfill" {
+  let p5 = wci_tmpdir() + "/wpr-s5-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let p200 = wci_tmpdir() + "/wpr-s200-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (_rt5, sh5, db5) = spwr_build_scale_db(p5, "wpr-s5", 0, true)
+  let (_rt200, sh200, db200) = spwr_build_scale_db(p200, "wpr-s200", 39, true)
+
+  let ops : Array[(String, Bool, (sql::Sql) -> Unit)] = [
+    ("brief", false, fn(d : sql::Sql) -> Unit { spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "brief")).length() == 5, "brief 5") }),
+    ("software", false, fn(d : sql::Sql) -> Unit { spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "software")).length() == 5, "sw 5") }),
+    ("formerly", false, fn(d : sql::Sql) -> Unit { spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "formerly")).length() == 5, "fm 5") }),
+    ("profiles_rw", false, fn(d : sql::Sql) -> Unit { spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "profiles")).length() == 5, "prof rw 5") }),
+    ("profiles_ro", true, fn(d : sql::Sql) -> Unit { spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "profiles")).length() == 5, "prof ro 5") }),
+    ("enforcing", false, fn(d : sql::Sql) -> Unit { spwr_must(store::station_scheduling_enforced(d, "ws-00/st-00"), "enf") }),
+    ("accepts_auto", false, fn(d : sql::Sql) -> Unit { spwr_must(store::station_accepts_auto(d, "ws-00/st-00"), "auto") }),
+  ]
+  for item in ops {
+    let (s5, m5) = spwr_measure_cold(sh5, "wpr-s5", item.1, item.2)
+    let (s200, m200) = spwr_measure_cold(sh200, "wpr-s200", item.1, item.2)
+    cw_say("WPR_SCALE|op=" + item.0 + "|s5_steps=" + s5.to_string() + "|s200_steps=" + s200.to_string() +
+      "|s5_pages=" + m5.to_string() + "|s200_pages=" + m200.to_string())
+    spwr_must(s200 <= s5 + 60L, item.0 + " steps grew: 5=" + s5.to_string() + " 200=" + s200.to_string())
+    spwr_must(m200 <= m5 + 16L, item.0 + " pages grew: 5=" + m5.to_string() + " 200=" + m200.to_string())
+  }
+
+  db5.close()
+  sh5.dispose()
+  sto_cleanup_disk_db(p5)
+  db200.close()
+  sh200.dispose()
+  sto_cleanup_disk_db(p200)
+
+  // Software cold backfill on unclassified 200-station DB must only write ws-00's 5 station_fit rows.
+  let pb5 = wci_tmpdir() + "/wpr-bf5-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let pb200 = wci_tmpdir() + "/wpr-bf200-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (_rtb5, shb5, dbb5) = spwr_build_scale_db(pb5, "wpr-bf5", 0, false)
+  let (_rtb200, shb200, dbb200) = spwr_build_scale_db(pb200, "wpr-bf200", 39, false)
+  let (bs5, bm5) = spwr_measure_cold(shb5, "wpr-bf5", false, fn(d : sql::Sql) -> Unit {
+    spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "software")).length() == 5, "bf sw 5")
+  })
+  let (bs200, bm200) = spwr_measure_cold(shb200, "wpr-bf200", false, fn(d : sql::Sql) -> Unit {
+    spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "software")).length() == 5, "bf sw 200")
+  })
+  let fit_ws0 = sql::col_int(mt_rows(dbb200, "SELECT count(*) FROM station_fit WHERE shapes='" + store::PAGE_CLEAN_KEY + "' AND address LIKE 'ws-00/%'")[0], 0)
+  let fit_other = sql::col_int(mt_rows(dbb200, "SELECT count(*) FROM station_fit WHERE shapes='" + store::PAGE_CLEAN_KEY + "' AND address NOT LIKE 'ws-00/%'")[0], 0)
+  cw_say("WPR_SCALE|op=software_backfill|s5_steps=" + bs5.to_string() + "|s200_steps=" + bs200.to_string() +
+    "|s5_pages=" + bm5.to_string() + "|s200_pages=" + bm200.to_string() +
+    "|fit_ws0=" + fit_ws0.to_string() + "|fit_other=" + fit_other.to_string())
+  spwr_must(fit_ws0 == 5 && fit_other == 0, "software backfill must touch only ws-00: ws0=" + fit_ws0.to_string() + " other=" + fit_other.to_string())
+  spwr_must(bs200 <= bs5 + 120L, "software backfill steps grew: 5=" + bs5.to_string() + " 200=" + bs200.to_string())
+  spwr_must(bm200 <= bm5 + 24L, "software backfill pages grew: 5=" + bm5.to_string() + " 200=" + bm200.to_string())
+
+  dbb5.close()
+  shb5.dispose()
+  sto_cleanup_disk_db(pb5)
+  dbb200.close()
+  shb200.dispose()
+  sto_cleanup_disk_db(pb200)
+}

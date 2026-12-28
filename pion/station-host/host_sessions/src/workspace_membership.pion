@@ -311,6 +311,8 @@ fn suspend_sessions(owner : TurnOwner, matched : Array[String]) -> Unit {
 // was out of it (`fire_due_waiting`), armed again as it is back: from the store, each to its own deadline, as a station that
 // starts takes them up. What waits for one is held with it first, so what is given next is what came meanwhile alone.
 fn waits_back(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  // (those that waited all along stay as they are, what brings them forward too)
+  let stood = owner.waiting.keys()
   for row in waits_in_store(db) {
     let key = text_column(row, "key")
     if goes_on_here(owner, key) || session_out(db, owner.data, key) { continue }
@@ -320,7 +322,9 @@ fn waits_back(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
   // (those whose last turn is a pause at their account's cap, or one cut off that has not gone on yet)
   restore_cap_waits(db, owner, Map::new(), owner.wall_ms(w), owner.mono_ms())
   crash_waits_later(db, owner)
-  net_waits_taken(db, owner)
+  let armed : Array[String] = []
+  for key in owner.waiting.keys() { if !stood.contains(key) { armed.push(key) } }
+  net_waits_taken(db, owner, armed)
 }
 
 // Handles `Ended` for a turn suspended by `WorkspaceLeft` (`hub.ts` `leftWorkspace` / `mb-actor.ts` `suspend`):

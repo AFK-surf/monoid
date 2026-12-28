@@ -149,17 +149,20 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
   let (cx, cy, cw, ch) = composer.rect
   t.tap(cx + cw / 2.0, cy + ch / 2.0)
   t.run_for(ui::move_most_ms)
-  t.set_ime_inset(300.0)
-  t.resize(390.0, 544.0)
+  // Use a keyboard tall enough that this sheet cannot open at its full height above it.
+  let keyboard = 360.0
+  let room = 844.0 - keyboard
+  t.set_ime_inset(keyboard)
+  t.resize(390.0, room)
   if !(t.ime().0) { panic("assertion failed at sheet_focus_wbtest.mbt:143: composer has the soft keyboard") }
   t.tap_text("V4.1 Flash")
   t.draw()
   if t.ime().0 { panic("assertion failed at sheet_focus_wbtest.mbt:146: opening 模型 puts the composer's keyboard away") }
   let (_, y0, _, h0) = t.get(view::Role::Dialog).rect
-  if !(h0 > 550.0) { panic("assertion failed at sheet_focus_wbtest.mbt:148: 模型 sheet opens at full natural height \{dmath::format_double_shortest(h0)}, not squeezed above 544px keyboard room") }
+  if h0 <= room { panic("模型 sheet opened at \{dmath::format_double_shortest(h0)} within the space above the keyboard") }
   let mut prev_y = y0
   for i in 1..=6 {
-    let kb = 300.0 - i.to_double() * 50.0
+    let kb = keyboard * (6 - i).to_double() / 6.0
     t.set_ime_inset(kb)
     t.resize_next(390.0, 844.0 - kb)
     t.run_for(ui::frame_period_default)
@@ -169,6 +172,8 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
     prev_y = y
   }
   sheet_rested(t, "sf-present")
+  let (_, _, _, full) = t.get(view::Role::Dialog).rect
+  if (h0 - full).abs() >= 1.0 { panic("模型 sheet opened at \{dmath::format_double_shortest(h0)} and settled at \{dmath::format_double_shortest(full)}") }
   if !(t.find("常用") is Some(_)) { panic("assertion failed at sheet_focus_wbtest.mbt:161: 常用搭配 stays in view at top of 模型 sheet") }
   if t.ime().0 { panic("assertion failed at sheet_focus_wbtest.mbt:162: expected false") }
   // backdrop tap: 模型 sheet holds the composer's keyboard off until it has sunk completely away

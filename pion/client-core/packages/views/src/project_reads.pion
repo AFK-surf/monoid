@@ -2,6 +2,7 @@
 // Metadata and cross-station totals belong to the caller, never to a cached row.
 import "base_codec"
 import "sql"
+import "store"
 
 struct SummaryRows[T] {
   name : (T) -> String
@@ -47,10 +48,9 @@ fn SummaryRows::save[T](self : SummaryRows[T], station : String, rows : Array[T]
 }
 
 struct ProjectReads {
-  db_id : Int
+  chat_guard : store::DbGuard
+  tag_guard : store::DbGuard
   auth : Int
-  mut gen : Int64
-  mut tag_gen : Int64
   projects : SummaryRows[(String, ProjectCounts)]
   mut tags : SummaryRows[Array[base_codec::Json]]
 }
@@ -62,7 +62,7 @@ pub fn RowsMemo::forget_projects(self : RowsMemo) -> Unit {
 fn RowsMemo::commit_projects(self : RowsMemo, span : Option[(Int64, Int64)]) -> Unit {
   match self.projects {
     Some(cache) => match span {
-      Some((first, last)) if first == cache.gen && last >= first => cache.gen = last
+      Some((first, last)) if cache.chat_guard.expect_span(first, last) => ()
       _ => self.forget_projects()
     }
     None => ()
@@ -121,15 +121,16 @@ fn tag_rows() -> SummaryRows[Array[base_codec::Json]] {
 
 fn begin_summaries(db : sql::Sql, stations : Array[String], owner : Option[(RowsMemo, Int)], tags : Bool) -> Option[ProjectReads] {
   let (memo, auth) = match owner { Some(pair) => pair; None => return None }
-  if db.is_read_only() || !db.verified_tables.contains("station_fit") || stations.length() == 0 {
+  if db.is_closed() || db.is_read_only() || !db.verified_tables.contains("station_fit") || stations.length() == 0 {
     memo.forget_projects()
     return None
   }
-  let gen = db.table_generation("chat")
   let cache = match memo.projects {
-    Some(c) if c.db_id == db.id && c.auth == auth && c.gen == gen => c
+    Some(c) if c.auth == auth && c.chat_guard.is_current(db) => c
     _ => {
-      let c = ProjectReads::{ db_id: db.id, auth, gen, tag_gen: -1L, projects: SummaryRows::new(fn(row : (String, ProjectCounts)) -> String { let (name, _) = row; name }), tags: tag_rows() }
+      let chat_guard = store::DbGuard::new(["chat"])
+      let _ = chat_guard.settle(db)
+      let c = ProjectReads::{ chat_guard, tag_guard: store::DbGuard::new(["chat_tag"]), auth, projects: SummaryRows::new(fn(row : (String, ProjectCounts)) -> String { let (name, _) = row; name }), tags: tag_rows() }
       memo.projects = Some(c)
       c
     }
@@ -141,10 +142,9 @@ fn begin_summaries(db : sql::Sql, stations : Array[String], owner : Option[(Rows
   if !tags { return Some(cache) }
   // Trigger writes follow the chat commit. Explicit writes (including a
   // rebuild page) change the table generation independently.
-  let tag_gen = db.table_generation("chat_tag")
-  if cache.tag_gen != tag_gen {
+  if !cache.tag_guard.is_current(db) {
     cache.tags = tag_rows()
-    cache.tag_gen = tag_gen
+    let _ = cache.tag_guard.settle(db)
   }
   Some(cache)
 }

@@ -1041,9 +1041,9 @@ pub fn skydive_is_capsule_window(what : String) -> Bool {
 
 ///|
 /// Build the `invar` window spec JSON for the non-activating floating Skydive QCC capsule.
-/// Uses the full transparent panel size `skydive_quick_cua_size()` (480×440) so runtime layout changes
-/// never call `window_set_frame`, positions above Dock/taskbar when `work` is non-empty, enables
-/// hit-rect pass-through (`ignoresMouseEvents: false`), and sets `excludeFromOwnCapture` on macOS (0) /
+/// Uses the full transparent panel size `skydive_quick_cua_size()` (480×440); `desktop.pion` calls
+/// `window_set_frame` once on open to place it on the cursor's display, while runtime layout changes stay
+/// inside that fixed frame with hit-rect pass-through (`ignoresMouseEvents: false`). Sets
 /// `excludeFromCapture` on Windows (3).
 pub fn skydive_capsule_window_spec(
   platform : Int,

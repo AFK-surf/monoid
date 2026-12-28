@@ -302,3 +302,33 @@ test "settle_outbox: files with quotes and words stay keyed by their names alone
   ])
   assert_eq(files_named_key(with_file, "words"), "f:shot.png")
 }
+
+test "settle_outbox: single dispatched inlineUpload matches unique echo past after only" {
+  let name = "pasted-text-a9f10000-1111-4222-8333-444444444444.txt"
+  let path = "/srv/w/.stillfail/uploads/" + name
+  let inline_item = fn(extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
+    let base : Array[(String, base_codec::Json)] = [
+      ("inlineUpload", base_codec::json_str("agi-1")),
+      ("uploads", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("agi-1")), ("name", base_codec::json_str(name))])])),
+      ("afterKnown", base_codec::json_bool(true)),
+    ]
+    for e in extra { base.push(e) }
+    echo_item("ck-inline", "hi inline", 5, extra=base)
+  }
+  let paths : Map[Int, (String, String)] = Map::new()
+  paths.set(6, (path, "alice@example.com"))
+  let settled = settle_outbox([inline_item([])], echo_mine([("f:" + name, [6])]), Map::new(), 6, inline_echo_paths=Some(paths))
+  assert_eq(echo_arrived(settled), "ck-inline@6")
+  assert_eq(settled.kept.length(), 0)
+  assert_eq(settled.arrived_inline_paths[0], Some(path))
+
+  // queued, refused, non-empty attachments/quotes, or ambiguous echoes must stay in kept.
+  assert_eq(settle_outbox([inline_item([("queued", base_codec::json_bool(true))])], echo_mine([("f:" + name, [6])]), Map::new(), 6, inline_echo_paths=Some(paths)).kept.length(), 1)
+  assert_eq(settle_outbox([inline_item([("refused", base_codec::json_bool(true))])], echo_mine([("f:" + name, [6])]), Map::new(), 6, inline_echo_paths=Some(paths)).kept.length(), 1)
+  assert_eq(settle_outbox([inline_item([("quotes", base_codec::json_arr([echo_quote("q", "", "1700.1", "")]))])], echo_mine([("f:" + name, [6])]), Map::new(), 6, inline_echo_paths=Some(paths)).kept.length(), 1)
+  paths.set(7, (path, "alice@example.com"))
+  assert_eq(settle_outbox([inline_item([])], echo_mine([("f:" + name, [6, 7])]), Map::new(), 7, inline_echo_paths=Some(paths)).kept.length(), 1)
+  // Ordinary non-inline upload stays in kept even with a matching filename.
+  let plain_up = echo_item("ck-plain", "", 5, extra=[("uploads", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("u9")), ("name", base_codec::json_str(name))])]))])
+  assert_eq(settle_outbox([plain_up], echo_mine([("f:" + name, [6])]), Map::new(), 6, inline_echo_paths=Some(paths)).kept.length(), 1)
+}

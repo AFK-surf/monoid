@@ -7,7 +7,7 @@ import "sqlite_shell"
 import "sql"
 import "store"
 
-let TLB_UPSERT_MANY : String = "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?), "
+let TLB_UPSERT_MANY : String = "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?), "
 let TLB_UNLIST_MANY : String = "UPDATE thread SET listed = 0 WHERE station = ? AND id IN ("
 let TLB_UNLIST_ONE : String = "UPDATE thread SET listed = 0 WHERE station = ? AND id = ?"
 let TLB_READ_ONE : String = "SELECT listed, json, last, read, unread FROM thread"

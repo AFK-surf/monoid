@@ -276,7 +276,9 @@ test("blackbox HTTP: a member's GET /host says where the machine's traffic leave
       return "egress" in j ? j : null;
     }, station.err);
     assert.deepEqual(sample.egress, { country: "DE", colo: "FRA" });
-    assert.deepEqual(Object.keys(sample).slice(-2), ["gpus", "egress"], "said after the GPUs, as Host.sample says it");
+    // (A machine with sensors says their readings last, so the key before "egress" is looked at, not the last two.)
+    const said = Object.keys(sample);
+    assert.equal(said[said.indexOf("egress") - 1], "gpus", "said after the GPUs, as Host.sample says it");
     const page = await local(station.door, "/admin-api/host");
     assert.deepEqual(page.json.egress, { country: "DE", colo: "FRA" }, "the local page reads the same look");
     assert.equal(proxy.seen.asked.length, 1, "one look for both, every half hour");

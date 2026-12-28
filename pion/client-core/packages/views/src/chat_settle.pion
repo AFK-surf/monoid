@@ -8,6 +8,8 @@ pub struct SettledOutbox {
   pub arrived : Array[(String, Int)]
   /// The key each of `arrived` went with (its `idem`, else that key): what the sending queue holds it by.
   pub arrived_send_keys : Array[String]
+  /// Formal server attachment path for a single inline `agyFileInput` echo matched before HTTP 200, else `None`.
+  pub arrived_inline_paths : Array[Option[String]]
   pub changed : Bool
 }
 
@@ -68,16 +70,68 @@ fn settle_quote_ts(ts : String) -> Bool {
   point && digits_before > 0 && digits_after > 0
 }
 
+fn inline_agy_single_name(item : base_codec::Json) -> Option[String] {
+  let up = match j_opt_str(item, "inlineUpload") {
+    Some(u) if u.length() > 0 => u
+    _ => return None
+  }
+  if j_arr(item, "attachments").length() > 0 || j_arr(item, "quotes").length() > 0 {
+    return None
+  }
+  let uploads = j_arr(item, "uploads")
+  if uploads.length() != 1 { return None }
+  let id = j_str(uploads[0], "id")
+  let name = j_str(uploads[0], "name")
+  if id == up && is_agy_file_input_name(name) { Some(name) } else { None }
+}
+
+fn inline_echo_match(
+  item : base_codec::Json,
+  name : String,
+  mine : Map[String, Array[Int]],
+  after : Int,
+  inline_echo_paths : Option[Map[Int, (String, String)]],
+) -> Option[(Int, Option[String])] {
+  let seqs = match mine.get("f:" + name) {
+    Some(xs) => xs
+    None => return None
+  }
+  let mut lo = 0
+  let mut hi = seqs.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if seqs[mid] <= after { lo = mid + 1 } else { hi = mid }
+  }
+  let item_author = ascii_lower(j_str(item, "author"))
+  let mut hit : Option[(Int, Option[String])] = None
+  for i in lo..<seqs.length() {
+    let s = seqs[i]
+    let path_opt = match inline_echo_paths {
+      Some(paths) =>
+      match paths.get(s) {
+        Some((p, entry_author)) if p != "" && (item_author == "" || item_author == "me" || ascii_lower(entry_author) == item_author) => Some(p)
+        _ => continue
+      }
+      None => None
+    }
+    if hit.is_some() { return None }
+    hit = Some((s, path_opt))
+  }
+  hit
+}
+
 fn settle_outbox(
   items : Array[base_codec::Json],
   mine : Map[String, Array[Int]],
   exact : Map[String, Int],
   newest : Int,
   refused_keys~ : Option[Map[String, Bool]] = None,
+  inline_echo_paths~ : Option[Map[Int, (String, String)]] = None,
 ) -> SettledOutbox {
   let kept : Array[base_codec::Json] = []
   let arrived : Array[(String, Int)] = []
   let send_keys : Array[String] = []
+  let inline_paths : Array[Option[String]] = []
   let mut past = 0
   let mut changed = false
   for item in items {
@@ -90,9 +144,40 @@ fn settle_outbox(
     // (or one refused whose record could not be written yet: `refused_keys`, what the sending queue holds)
     let held_refused = match refused_keys { Some(rk) => rk.get(ck).is_some(); None => false }
     let refused = (j_bool(item, "refused") || held_refused) && found.is_none() && seq.is_none()
-    if queued || refused || j_arr(item, "uploads").length() > 0 {
+    if queued || refused {
       kept.push(item)
       continue
+    }
+    if j_arr(item, "uploads").length() > 0 {
+      let mut inline_hit : Option[(Int, Option[String])] = None
+      if found.is_none() && seq.is_none() {
+        match inline_agy_single_name(item) {
+          Some(iname) => {
+            let a = j_opt_int(item, "after").unwrap_or(0)
+            let trusted = j_opt_str(item, "clientKey").is_none() || j_bool(item, "afterKnown") || a > 0
+            if trusted {
+              let after = if a > past { a } else { past }
+              inline_hit = inline_echo_match(item, iname, mine, after, inline_echo_paths)
+            }
+          }
+          None => ()
+        }
+      }
+      match inline_hit {
+        Some((n, formal_path)) => {
+          if n > past { past = n }
+          arrived.push((ck, n))
+          let idem = j_str(item, "idem")
+          send_keys.push(if idem.length() > 0 { idem } else { ck })
+          inline_paths.push(formal_path)
+          changed = true
+          continue
+        }
+        None => {
+          kept.push(item)
+          continue
+        }
+      }
     }
     let mut next = item
     match seq {
@@ -136,10 +221,11 @@ fn settle_outbox(
         arrived.push((ck, n))
         let idem = j_str(item, "idem")
         send_keys.push(if idem.length() > 0 { idem } else { ck })
+        inline_paths.push(None)
         changed = true
       }
       None => kept.push(next)
     }
   }
-  SettledOutbox::{ kept: kept, arrived: arrived, arrived_send_keys: send_keys, changed: changed }
+  SettledOutbox::{ kept: kept, arrived: arrived, arrived_send_keys: send_keys, arrived_inline_paths: inline_paths, changed: changed }
 }

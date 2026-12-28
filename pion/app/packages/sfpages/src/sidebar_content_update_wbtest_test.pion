@@ -243,11 +243,11 @@ test "sidebar content-only update in grouped mode skips view::transition" {
 test "sidebar column keeps physical_equal and causes 0 folder_kids rebuilds on content-only update" {
   let raw_days : signals::Signal[Array[String]] = signals::signal(["top", "h/folder:a", "r/1", "r/2", "foot"])
   let tick : signals::Signal[Int] = signals::signal(0)
-  let column = signals::computed_by(fn(was : Option[(Array[String], Int, String)]) {
+  let column = signals::computed_by(fn(was : Option[(Array[String], Int, String, Bool)]) {
     tick.get() |> ignore
     let out = raw_days.get().copy()
-    sidebar_column_keep(was, out, 2, "")
-  }, same=fn(a, b) { a.1 == b.1 && a.2 == b.2 && (physical_equal(a.0, b.0) || a.0 == b.0) })
+    sidebar_column_keep(was, out, 2, "", true)
+  }, same=fn(a, b) { a.1 == b.1 && a.2 == b.2 && a.3 == b.3 && (physical_equal(a.0, b.0) || a.0 == b.0) })
   let folder_rebuilds = signals::ref_new(0)
   let stop = signals::effect(fn() {
     column.get().0 |> ignore
@@ -278,11 +278,16 @@ test "sidebar column keeps physical_equal and causes 0 folder_kids rebuilds on c
     stop()
     panic("expected folder_kids rebuild count 2 after row add, got \{folder_rebuilds.v}")
   }
-  // Detached change must not reuse prev tuple.
-  let kept_res = sidebar_column_keep(Some(column.get()), column.get().0.copy(), 2, "r/2")
+  // Detached or has_folder change must not reuse prev tuple.
+  let kept_res = sidebar_column_keep(Some(column.get()), column.get().0.copy(), 2, "r/2", true)
   if kept_res.2 != "r/2" || physical_equal(kept_res.0, column.get().0) {
     stop()
     panic("expected detached change to produce a new column tuple")
+  }
+  let folder_res = sidebar_column_keep(Some(column.get()), column.get().0.copy(), 2, "", false)
+  if folder_res.3 || physical_equal(folder_res.0, column.get().0) {
+    stop()
+    panic("expected has_folder change to produce a new column tuple")
   }
   stop()
 }
@@ -426,4 +431,348 @@ test "sidebar structural add and tone switch still trigger view::transition" {
     panic("expected real folder_kids reset count to increase after adding a chat row")
   }
   sffixture::fx_projects_reset()
+}
+
+///|
+fn scu_swap_first_two_items(j : codec::Json, list_key : String) -> (codec::Json, Bool) {
+  match j {
+    codec::Json::Object(o) => {
+      let out = o.copy()
+      match collections::ordered_map_get_mapkey(o, list_key) {
+        Some(.Array(groups)) if !groups.is_empty() => {
+          let next_groups = groups.copy()
+          match next_groups[0] {
+            .Object(go) =>
+            match collections::ordered_map_get_mapkey(go, "items") {
+              Some(.Array(items)) if items.length() >= 2 => {
+                let next_items = items.copy()
+                let a = next_items[0]
+                let b = next_items[1]
+                next_items[0] = b
+                next_items[1] = a
+                let g = go.copy()
+                g.set("items", codec::Json::Array(next_items))
+                next_groups[0] = codec::Json::Object(g)
+                out.set(list_key, codec::Json::Array(next_groups))
+                (codec::Json::Object(out), true)
+              }
+              _ => (j, false)
+            }
+            _ => (j, false)
+          }
+        }
+        _ => (j, false)
+      }
+    }
+    _ => (j, false)
+  }
+}
+
+///|
+fn scu_bare_arc_json(order_u2_first : Bool) -> codec::Json {
+  let row = fn(id : String, title : String) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(id)),
+      ("session", codec::Json::String(id)),
+      ("title", codec::Json::String(title)),
+      ("station", codec::Json::String("ws/s1")),
+      ("stationName", codec::Json::String("S1")),
+    ]))
+  }
+  let items = if order_u2_first {
+    [row("u2", "Bare Chat 2"), row("u1", "Bare Chat 1"), row("u3", "Bare Chat 3")]
+  } else {
+    [row("u1", "Bare Chat 1"), row("u2", "Bare Chat 2"), row("u3", "Bare Chat 3")]
+  }
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])),
+    ("leading", codec::Json::String("agents")),
+    ("folders", codec::Json::True),
+    ("projectsWritable", codec::Json::True),
+    ("days", codec::Json::Array([])),
+    ("groups", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("unclassified")),
+        ("kind", codec::Json::String("unclassified")),
+        ("label", codec::Json::String("")),
+        ("chatCount", codec::Json::Number(3.0, Option::None)),
+        ("runningCount", codec::Json::Number(0.0, Option::None)),
+        ("alertCount", codec::Json::Number(0.0, Option::None)),
+        ("askingCount", codec::Json::Number(0.0, Option::None)),
+        ("unreadCount", codec::Json::Number(0.0, Option::None)),
+        ("items", codec::Json::Array(items)),
+      ])),
+    ])),
+  ]))
+}
+
+///|
+fn scu_mount_grouped_with_hover(hovered : signals::Signal[Bool]) -> (ui::Tester, signals::Signal[Option[(codec::Json, Int)]], signals::Ref[Option[codec::Json]]) {
+  sfbase::reset()
+  reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sffixture::fx_projects_on.v = true
+  let base = sffixture::fixture("projects-arc")
+  let captured : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let override_chats : signals::Signal[Option[(codec::Json, Int)]] = signals::signal(Option::None)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chats" {
+        match override_chats.get() {
+          Some((j, ver)) => return sfbase::Topic::{ value: Some(j), error: Option::None, version: ver }
+          Option::None => {
+            let st = (base.topic_read)(name, params)
+            if st.value is Some(j) && captured.v is Option::None {
+              captured.v = Some(j)
+            }
+            return st
+          }
+        }
+      }
+      (base.topic_read)(name, params)
+    },
+  }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let frame : ListsNodeFrame = ListsNodeFrame::{
+      top: fn() { 0.0 },
+      under: fn() { 0.0 },
+      foot: fn() { 0.0 },
+      ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] },
+      after: fn(_, _) { [] },
+      others: [],
+      shown: fn() { 0 },
+      at: .Side,
+      watched: fn() { true },
+    }
+    root.box(fn(col) {
+      col.grow(.Is(1.0), loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail") |> ignore
+      chats_lists_node(col, src, fn() { Some(rig_workspace) }, frame, tips, fn() { 0 }, hovered=fn() { hovered.get() })
+    }, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail") |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail")
+  }, w=692.0, h=763.0, platform=0, scale=2.0, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  (t, override_chats, captured)
+}
+
+///|
+fn scu_first_folder_child_title(v : codec::Json) -> Option[String] {
+  match v {
+    codec::Json::Object(o) =>
+    match collections::ordered_map_get_mapkey(o, "groups") {
+      Some(.Array(groups)) => {
+        for g in groups {
+          if g is .Object(go) && collections::ordered_map_get_mapkey(go, "kind") == Some(codec::Json::String("folder")) {
+            if collections::ordered_map_get_mapkey(go, "items") is Some(.Array(items)) && !items.is_empty() {
+              if items[0] is .Object(it) && collections::ordered_map_get_mapkey(it, "title") is Some(codec::Json::String(title)) {
+                return Some(title)
+              }
+            }
+          }
+        }
+        Option::None
+      }
+      _ => Option::None
+    }
+    _ => Option::None
+  }
+}
+
+///|
+test "arc unclassified list without folder headings skips folder_kids resets on reorder" {
+  sfbase::reset()
+  reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  let ws_id = "ws-arc-bare-no-folder"
+  let ws_obj = sfbase::Workspace::{ id: ws_id, name: "Bare Arc WS", emoji: "", icon: "", email: "" }
+  let override_chats : signals::Signal[Option[(codec::Json, Int)]] = signals::signal(Option::None)
+  let base = sffixture::fixture("home")
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chats" {
+        let j = match override_chats.get() {
+          Some((next, ver)) => return sfbase::Topic::{ value: Some(next), error: Option::None, version: ver }
+          Option::None => scu_bare_arc_json(false)
+        }
+        return sfbase::Topic::{ value: Some(j), error: Option::None, version: 1 }
+      }
+      (base.topic_read)(name, params)
+    },
+  }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    let frame : ListsNodeFrame = ListsNodeFrame::{
+      top: fn() { 0.0 },
+      under: fn() { 0.0 },
+      foot: fn() { 0.0 },
+      ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] },
+      after: fn(_, _) { [] },
+      others: [],
+      shown: fn() { 0 },
+      at: .Side,
+      watched: fn() { true },
+    }
+    root.box(fn(col) {
+      col.grow(.Is(1.0), loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail") |> ignore
+      chats_lists_node(col, src, fn() { Some(ws_obj) }, frame, tips, fn() { 0 })
+    }, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail") |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail")
+  }, w=692.0, h=763.0, platform=0, scale=2.0, loc="src/sfpages/sidebar_content_update_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let mut err = ""
+  match (t.rect_of("Bare Chat 1"), t.rect_of("Bare Chat 2")) {
+    (Some((_, y1, _, _)), Some((_, y2, _, _))) if y1 < y2 => ()
+    _ => err = "expected Bare Chat 1 above Bare Chat 2 initially"
+  }
+  if err == "" {
+    let resets_before = sidebar_folder_kids_resets.v
+    scu_apply_and_probe_transition(t, override_chats, scu_bare_arc_json(true), 2) |> ignore
+    match (t.rect_of("Bare Chat 1"), t.rect_of("Bare Chat 2")) {
+      (Some((_, y1, _, _)), Some((_, y2, _, _))) if y2 < y1 => ()
+      _ => err = "expected Bare Chat 2 above Bare Chat 1 after reorder"
+    }
+    if err == "" && sidebar_folder_kids_resets.v != resets_before {
+      let delta = sidebar_folder_kids_resets.v - resets_before
+      err = "expected 0 folder_kids resets for arc unclassified list without h/folder:, got \{delta}"
+    }
+  }
+  t.dispose()
+  sffixture::fx_projects_reset()
+  if err != "" { panic(err) }
+}
+
+///|
+test "hovered format switch keeps folder_kids style until hover ends, clears once, then skips ungrouped resets" {
+  let hovered : signals::Signal[Bool] = signals::signal(false)
+  let (t, override_chats, captured) = scu_mount_grouped_with_hover(hovered)
+  let mut err = ""
+  match captured.v {
+    Option::None => err = "expected captured grouped chats JSON"
+    Some(initial) =>
+    match scu_first_folder_child_title(initial) {
+      Option::None => err = "expected at least one expanded folder child row in projects-arc fixture"
+      Some(child_title) => {
+        let initial_x = match t.rect_of(child_title) {
+          Some((x, _, _, _)) => x
+          Option::None => -1.0
+        }
+        if initial_x < 0.0 {
+          err = "expected folder child row '\{child_title}' visible initially"
+        }
+        if err == "" {
+          hovered.set(true)
+          t.draw()
+          t.run_for(ui::move_most_ms)
+          let ungrouped = match initial {
+            codec::Json::Object(o) => {
+              let out = o.copy()
+              let flat_items : Array[codec::Json] = []
+              match collections::ordered_map_get_mapkey(o, "groups") {
+                Some(.Array(groups)) => {
+                  for g in groups {
+                    if g is .Object(go) && collections::ordered_map_get_mapkey(go, "items") is Some(.Array(its)) {
+                      for it in its {
+                        flat_items.push(it)
+                      }
+                    }
+                  }
+                }
+                _ => ()
+              }
+              out.remove("groups")
+              out.set("days", codec::Json::Array([
+                codec::Json::Object(collections::ordered_map_from_array([
+                  ("key", codec::Json::String("today")),
+                  ("label", codec::Json::String("今天")),
+                  ("items", codec::Json::Array(flat_items)),
+                ])),
+              ]))
+              codec::Json::Object(out)
+            }
+            _ => initial
+          }
+          let resets_while_hovered = sidebar_folder_kids_resets.v
+          scu_apply_and_probe_transition(t, override_chats, ungrouped, 2) |> ignore
+          let held_x = match t.rect_of(child_title) {
+            Some((x, _, _, _)) => x
+            Option::None => -1.0
+          }
+          if sidebar_folder_kids_resets.v != resets_while_hovered {
+            let delta = sidebar_folder_kids_resets.v - resets_while_hovered
+            err = "expected folder_kids held while hovered over stale h/folder: lines, got \{delta} resets"
+          } else if held_x != initial_x {
+            err = "expected folder child row '\{child_title}' to keep indent while hovered (was \{initial_x}, got \{held_x})"
+          }
+          if err == "" {
+            let resets_before_release = sidebar_folder_kids_resets.v
+            hovered.set(false)
+            t.draw()
+            t.run_for(ui::move_most_ms)
+            let released_x = match t.rect_of(child_title) {
+              Some((x, _, _, _)) => x
+              Option::None => -1.0
+            }
+            if sidebar_folder_kids_resets.v - resets_before_release != 1 {
+              let delta = sidebar_folder_kids_resets.v - resets_before_release
+              err = "expected hover release after format switch to clear folder_kids once, got \{delta}"
+            } else if released_x >= initial_x {
+              err = "expected folder child row '\{child_title}' indent removed after hover release (initial \{initial_x}, released \{released_x})"
+            }
+          }
+          if err == "" {
+            let (swapped, ok_swap) = scu_swap_first_two_items(ungrouped, "days")
+            if !ok_swap {
+              err = "expected at least two items in ungrouped days"
+            } else {
+              let first_title = match swapped {
+                codec::Json::Object(o) =>
+                match collections::ordered_map_get_mapkey(o, "days") {
+                  Some(.Array(ds)) if !ds.is_empty() && ds[0] is .Object(d0) && collections::ordered_map_get_mapkey(d0, "items") is Some(.Array(its)) && its.length() >= 2 =>
+                  match (its[0], its[1]) {
+                    (.Object(i0), .Object(i1)) =>
+                    match (collections::ordered_map_get_mapkey(i0, "title"), collections::ordered_map_get_mapkey(i1, "title")) {
+                      (Some(.String(t0)), Some(.String(t1))) => (t0, t1)
+                      _ => ("", "")
+                    }
+                    _ => ("", "")
+                  }
+                  _ => ("", "")
+                }
+                _ => ("", "")
+              }
+              let resets_before_ungrouped = sidebar_folder_kids_resets.v
+              scu_apply_and_probe_transition(t, override_chats, swapped, 3) |> ignore
+              if first_title.0 != "" && first_title.1 != "" && first_title.0 != first_title.1 {
+                match (t.rect_of(first_title.0), t.rect_of(first_title.1)) {
+                  (Some((_, y0, _, _)), Some((_, y1, _, _))) if y0 < y1 => ()
+                  _ => err = "expected ungrouped reorder to swap rendered order ('\{first_title.0}' above '\{first_title.1}')"
+                }
+              }
+              if err == "" && sidebar_folder_kids_resets.v != resets_before_ungrouped {
+                let delta = sidebar_folder_kids_resets.v - resets_before_ungrouped
+                err = "expected 0 folder_kids resets on ungrouped reorder, got \{delta}"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  t.dispose()
+  sffixture::fx_projects_reset()
+  if err != "" { panic(err) }
 }

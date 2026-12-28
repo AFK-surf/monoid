@@ -13,6 +13,26 @@ pub fn node_sp(v : view::View, size : Double) -> Double {
 }
 
 ///|
+/// How high a line said `line` of words said at `size` is drawn in node `v`'s tree: it grows as its words do, by the same
+/// share, so by more than node_sp has a size as large as the line grow.
+pub fn node_sp_line(v : view::View, size : Double, line : Double) -> Double {
+  ui::sp_line_at(v.words_scale(), size, line)
+}
+
+///|
+/// node_sp_line of a text size of the theme's (its words' size, its line).
+pub fn node_line(v : view::View, said : (Double, Double)) -> Double {
+  node_sp_line(v, said.0, said.1)
+}
+
+///|
+/// How high a control of one line of words is in node `v`'s tree: `least`, as it is designed, till the line of its words
+/// (`said`: their size, their line) is higher, then that: the room over and under them gives way before it grows.
+pub fn node_control_h(v : view::View, least : Double, said : (Double, Double)) -> Double {
+  dmax(least, node_line(v, said).ceil())
+}
+
+///|
 /// The size words are said at to be drawn `px` in node `v`'s tree (node_sp's way back): an old view's Ctx::sp_of.
 pub fn node_sp_of(v : view::View, px : Double) -> Double {
   ui::sp_from(v.words_scale(), px)

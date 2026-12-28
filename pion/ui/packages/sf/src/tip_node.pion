@@ -581,17 +581,17 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
         Some(ts) => {
           let wl = ui::style_words(ts())
           if wl.line > 0.0 {
-            node_sp(t, wl.line)
+            node_sp_line(t, wl.size, wl.line)
           } else if wl.line < 0.0 {
             node_sp(t, wl.size) * (-wl.line)
           } else {
-            node_sp(t, theme().text_size(.Meta).1)
+            node_line(t, theme().text_size(.Meta))
           }
         }
-        Option::None => node_sp(t, theme().text_size(.Meta).1)
+        Option::None => node_line(t, theme().text_size(.Meta))
       }
     } else {
-      node_sp(t, theme().text_size(.Meta).1)
+      node_line(t, theme().text_size(.Meta))
     }
     (line + 2.0 * pad_y) / 2.0
   }
@@ -853,7 +853,7 @@ fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label :
 fn tip_cap_node(parent : view::View, cap : String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(k) {
     style_node(k, fn() { tip_cap_node_look() }, loc="src/controls/tip_node.mbt:592:5-592:46@ui")
-    let side = fn() { node_sp(k, ui::tree_theme().text_size(.Meta).1) + 2.0 * tip_cap_over }
+    let side = fn() { node_line(k, ui::tree_theme().text_size(.Meta)) + 2.0 * tip_cap_over }
     k
     .height(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-595:39@ui")
     .min_width(.By(fn() { Some(side()) }), loc="src/controls/tip_node.mbt:594:5-596:42@ui")

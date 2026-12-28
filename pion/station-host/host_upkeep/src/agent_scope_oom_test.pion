@@ -1,0 +1,320 @@
+// Tests for `agent_scope_oom.pion`: honest over-limit wording, neutral OOM wording, overflow-safe formatting,
+// strict leaf/ancestor limit reads, silent first-seen baseline (unobserved scopes dropped every round),
+// consecutive verified-instance + same-session alerting, bounded capacity, and single-round bidirectional dedup.
+
+import "base_codec"
+import "station_sys"
+
+let SO_UM : String = "/user.slice/user-1000.slice/user@1000.service"
+
+fn so_scope(name : String) -> String {
+  SO_UM + "/stillfail.slice/stillfail-agents.slice/" + name
+}
+
+test "agent scope oom: parsers, overflow-safe formatting, and honest neutral wording" {
+  let ev = "low 0\nhigh 0\nmax 3\noom 2\noom_kill 8\noom_group_kill 4\n"
+  debug_assert(parse_cgroup_oom_kill(ev) == Some(8L), "exact oom_kill match")
+  debug_assert(parse_cgroup_oom_kill("oom_group_kill 5\n") is None, "missing oom_kill")
+  debug_assert(parse_cgroup_oom_kill("oom_kill bad\n") is None, "malformed oom_kill")
+  debug_assert(parse_cgroup_memory_max("max\n") is None, "max ignored")
+  debug_assert(parse_cgroup_memory_max("0\n") is None, "zero ignored")
+  debug_assert(parse_cgroup_memory_max("1125899906842624\n") == Some(1125899906842624L), "16-digit valid memory.max")
+  debug_assert(parse_cgroup_memory_max("9223372036854775808\n") is None, "overflow rejected")
+  debug_assert(format_limit_text(134217728L) == "128 MiB", "sub-GiB formatted as MiB")
+  debug_assert(format_limit_text(7556628480L) == "7.0 GiB", "GiB formatted with gib_text")
+  debug_assert(format_limit_text(1L << 60) == "1073741824.0 GiB", "1 EiB without overflow")
+  debug_assert(format_limit_text(9223372036854775807L) == "8589934592.0 GiB", "INT64_MAX without overflow")
+
+  let notice = scope_oom_notice_text(2L, Some(134217728L))
+  debug_assert(notice.contains("2 processes") && notice.contains("128 MiB"), "notice carries delta and limit: " + notice)
+  debug_assert(notice.contains("ancestor slice limit") && notice.contains("machine-wide memory pressure"), "notice lists all causes: " + notice)
+  debug_assert(!notice.contains("Your session is still running"), "must not assert session is still running: " + notice)
+
+  let table = [
+    mp_proc(20, 1, 20, 1L, "claude"),
+    mp_proc(21, 20, 21, 50L, "pionc"),
+    mp_proc(30, 1, 30, 50L, "build"),
+  ]
+  let run_case = fn(cap : Option[Int64]) -> Array[(Option[String], String)] {
+    let told : Array[(Option[String], String)] = []
+    let w = MemoryPressureWatch::new()
+    w.step(
+      1000L, Some("normal"), table, 32L * TEST_GIB,
+      [("job_1", "s-job", 30, "Job \"build\" (job_1)")],
+      [RunnerSeen::{ runner: 0, pid: 20, session: Some("s-agent") }],
+      10, [],
+      fn(_ : Array[Int]) -> Option[Map[Int, String]] { Some(Map::new()) },
+      fn(_ : String) -> Option[String] { None },
+      fn() -> Option[CgroupMemory] { None },
+      fn(_ : Array[Int]) -> Unit { () },
+      fn(_ : Int, _ : Int) -> Unit { () },
+      None, fn(_ : Array[Int]) -> Unit { () }, fn(_ : String) -> Unit { () },
+      fn(u : PressureUnit, text : String) -> Unit { told.push((u.session, text)) },
+      fn(_ : Option[String]) -> Unit { () },
+      fn(_ : String, _ : base_codec::Json) -> Unit { () },
+      scope_limit_fn=Some(fn(_ : PressureUnit) -> Option[Int64] { cap }),
+    )
+    told
+  }
+  let capped = run_case(Some(7L * TEST_GIB))
+  let mut saw_agent = false
+  let mut saw_job = false
+  for item in capped {
+    if item.0 == Some("s-agent") {
+      debug_assert(item.1.contains("effective memory limit of 7.0 GiB") && item.1.contains("if memory reclaim fails, the kernel may stop processes in it (OOM kill)") && !item.1.contains("The station does not stop it for that"), "capped agent wording: " + item.1)
+      saw_agent = true
+    }
+    if item.0 == Some("s-job") {
+      debug_assert(item.1.contains("The station does not stop it for that"), "job keeps original wording")
+      saw_job = true
+    }
+  }
+  debug_assert(saw_agent && saw_job, "both notified")
+  for item in run_case(None) {
+    if item.0 == Some("s-agent") {
+      debug_assert(item.1.contains("The station does not stop it for that"), "uncapped keeps original wording")
+    }
+  }
+}
+
+test "agent scope oom: strict leaf/ancestor limit reads reject NotFound leaf, ancestor errors, and mixed PIDs" {
+  let sc = so_scope("run-1.scope")
+  let sl = SO_UM + "/stillfail.slice/stillfail-agents.slice"
+  let top = SO_UM + "/stillfail.slice"
+
+  let ok_files : Map[String, Result[String, station_sys::StrictReadErr]] = Map::new()
+  ok_files.set("/sys/fs/cgroup" + sc + "/memory.max", Ok("268435456\n"))
+  ok_files.set("/sys/fs/cgroup" + sl + "/memory.max", Ok("134217728\n"))
+  ok_files.set("/sys/fs/cgroup" + top + "/memory.max", Err(station_sys::StrictReadErr::NotFound))
+  let lim = read_scope_effective_memory_max_with(sc, fn(p : String) -> Result[String, station_sys::StrictReadErr] { ok_files.get(p).unwrap_or(Err(station_sys::StrictReadErr::NotFound)) })
+  debug_assert(lim == Some(134217728L), "tighter ancestor wins")
+
+  // Leaf NotFound returns None even when parent slice has a valid limit.
+  ok_files.set("/sys/fs/cgroup" + sc + "/memory.max", Err(station_sys::StrictReadErr::NotFound))
+  debug_assert(read_scope_effective_memory_max_with(sc, fn(p : String) -> Result[String, station_sys::StrictReadErr] { ok_files.get(p).unwrap_or(Err(station_sys::StrictReadErr::NotFound)) }) is None, "leaf NotFound must return None")
+
+  // Any read error (non-NotFound) or zero on an ancestor returns None instead of looser child limit.
+  ok_files.set("/sys/fs/cgroup" + sc + "/memory.max", Ok("268435456\n"))
+  ok_files.set("/sys/fs/cgroup" + top + "/memory.max", Err(station_sys::StrictReadErr::PermissionDenied))
+  debug_assert(read_scope_effective_memory_max_with(sc, fn(p : String) -> Result[String, station_sys::StrictReadErr] { ok_files.get(p).unwrap_or(Err(station_sys::StrictReadErr::NotFound)) }) is None, "ancestor read error returns None")
+  ok_files.set("/sys/fs/cgroup" + top + "/memory.max", Ok("0\n"))
+  debug_assert(read_scope_effective_memory_max_with(sc, fn(p : String) -> Result[String, station_sys::StrictReadErr] { ok_files.get(p).unwrap_or(Err(station_sys::StrictReadErr::NotFound)) }) is None, "zero ancestor returns None")
+
+  let u = PressureUnit::{ key: "pid:50", session: Some("s1"), job: None, label: "x", pids: [50, 51], bytes: 1L, orphan: false }
+  debug_assert(read_unit_scope_memory_max_with(u, fn(_ : Int) -> Result[String, station_sys::StrictReadErr] { Err(station_sys::StrictReadErr::NotFound) }, fn(_ : String) -> Option[Int64] { Some(999L) }) is None, "all exited returns None")
+  let sc2 = so_scope("run-2.scope")
+  debug_assert(read_unit_scope_memory_max_with(u, fn(pid : Int) -> Result[String, station_sys::StrictReadErr] {
+    if pid == 50 { Ok("0::" + sc + "\n") } else { Ok("0::" + sc2 + "\n") }
+  }, fn(_ : String) -> Option[Int64] { Some(134217728L) }) is None, "cross-scope unit returns None")
+  debug_assert(read_unit_scope_memory_max_with(u, fn(pid : Int) -> Result[String, station_sys::StrictReadErr] {
+    if pid == 50 { Ok("0::" + sc + "\n") } else { Ok("0::" + SO_UM + "/app.slice/stillfail-station.service\n") }
+  }, fn(_ : String) -> Option[Int64] { Some(134217728L) }) is None, "mixed non-scope PID returns None")
+  debug_assert(read_unit_scope_memory_max_with(u, fn(pid : Int) -> Result[String, station_sys::StrictReadErr] {
+    if pid == 50 { Err(station_sys::StrictReadErr::NotFound) } else { Ok("0::" + sc + "\n") }
+  }, fn(_ : String) -> Option[Int64] { Some(134217728L) }) == Some(134217728L), "single live scoped PID resolves")
+}
+
+test "agent scope oom: silent first-seen baseline, unobserved drop, consecutive ownership, and capacity bound" {
+  let s_runner = so_scope("run-r.scope")
+  let s_miss = so_scope("run-miss.scope")
+  let s_amb = so_scope("run-amb.scope")
+  let s_gap = so_scope("run-gap.scope")
+  let s_notick = so_scope("run-notick.scope")
+  let events : Map[Int, Option[(String, Int64)]] = Map::new()
+  let ticks : Map[Int, Option[Int64]] = Map::new()
+  let notices : Array[(String, String)] = []
+  let w = MemoryPressureWatch::new()
+  let step_oom = fn(runners : Array[RunnerSeen]) -> Unit {
+    w.step_scope_oom(
+      runners,
+      fn(pid : Int) -> Option[(String, Int64)] { events.get(pid).unwrap_or(None) },
+      fn(_ : String) -> Option[Int64] { Some(134217728L) },
+      fn(pid : Int) -> Option[Int64] { ticks.get(pid).unwrap_or(None) },
+      fn(sess : String, text : String) -> Bool { notices.push((sess, text)); true },
+      fn(_ : String, _ : base_codec::Json) -> Unit { () },
+    )
+  }
+
+  step_oom([])
+  debug_assert(w.scope_oom_seen.length() == 0, "empty fast path")
+
+  // Round 1:
+  // - 200: two-level runner alive, child 201 dead -> baseline s_runner at 0.
+  // - 400: read FAILS on round 1 -> unseen.
+  // - 300: ambiguous A+B at count=2 (same runner PID merged both).
+  // - 700: G at count=0 (will disappear for 1 round, then reappear at 1 -> must re-seed silently!).
+  // - 800: missing start_ticks (None) at count=2.
+  events.set(200, Some((s_runner, 0L)))
+  events.set(201, None)
+  ticks.set(200, Some(1200L))
+  events.set(400, None)
+  ticks.set(400, Some(1400L))
+  events.set(300, Some((s_amb, 2L)))
+  ticks.set(300, Some(1300L))
+  events.set(700, Some((s_gap, 0L)))
+  ticks.set(700, Some(500L))
+  events.set(800, Some((s_notick, 2L)))
+  ticks.set(800, None)
+
+  step_oom([
+    RunnerSeen::{ runner: 200, pid: 201, session: Some("s-two") },
+    RunnerSeen::{ runner: 400, pid: 401, session: None },
+    RunnerSeen::{ runner: 300, pid: 301, session: Some("A") },
+    RunnerSeen::{ runner: 300, pid: 302, session: Some("B") },
+    RunnerSeen::{ runner: 700, pid: 701, session: Some("G") },
+    RunnerSeen::{ runner: 800, pid: 801, session: Some("A") },
+  ])
+  debug_assert(notices.length() == 0, "first-seen never alerts")
+
+  // Round 2:
+  // - 200: 0->1 => notifies s-two (delta 1).
+  // - 400: first successful read at B/3 => MUST silently seed baseline (zero notice).
+  // - 300: A+B/2 -> B/3 => MUST suppress (prev.ambiguous).
+  // - 700: read FAILS => dropped immediately from scope_oom_seen (never retained!).
+  // - 800: A/2 -> A/3 with start_ticks=None => MUST suppress (unverified identity).
+  events.set(200, Some((s_runner, 1L)))
+  events.set(400, Some((s_miss, 3L)))
+  events.set(300, Some((s_amb, 3L)))
+  events.set(700, None)
+  events.set(800, Some((s_notick, 3L)))
+  step_oom([
+    RunnerSeen::{ runner: 200, pid: 201, session: Some("s-two") },
+    RunnerSeen::{ runner: 400, pid: 401, session: Some("B") },
+    RunnerSeen::{ runner: 300, pid: 301, session: Some("B") },
+    RunnerSeen::{ runner: 700, pid: 701, session: Some("G") },
+    RunnerSeen::{ runner: 800, pid: 801, session: Some("A") },
+  ])
+  debug_assert(notices.length() == 1 && notices[0].0 == "s-two" && notices[0].1.contains("1 process"), "only s-two notified on round 2: got " + notices.length().to_string())
+  debug_assert(!w.scope_oom_seen.contains(s_gap), "unobserved scope dropped immediately on round 2")
+
+  // Round 3:
+  // - 400: B/3 -> B/4 => notifies B (delta 1).
+  // - 300: B/3 -> B/4 => notifies B (delta 1).
+  // - 700: reappears at G/1 after unobserved round => re-seeds silently (zero notice).
+  // - 800 and 200 exit => dropped immediately without final read.
+  notices.clear()
+  events.set(400, Some((s_miss, 4L)))
+  events.set(300, Some((s_amb, 4L)))
+  events.set(700, Some((s_gap, 1L)))
+  step_oom([
+    RunnerSeen::{ runner: 400, pid: 401, session: Some("B") },
+    RunnerSeen::{ runner: 300, pid: 301, session: Some("B") },
+    RunnerSeen::{ runner: 700, pid: 701, session: Some("G") },
+  ])
+  debug_assert(notices.length() == 2 && notices[0].0 == "B" && notices[1].0 == "B", "only consecutive B scopes notify on round 3: got " + notices.length().to_string())
+  debug_assert(w.scope_oom_seen.length() == 3, "exited runners dropped without retention")
+
+  // Round 4: G/1 -> G/2 on consecutive observed rounds now notifies G (delta 1).
+  notices.clear()
+  events.set(700, Some((s_gap, 2L)))
+  step_oom([RunnerSeen::{ runner: 700, pid: 701, session: Some("G") }])
+  debug_assert(notices.length() == 1 && notices[0].0 == "G" && notices[0].1.contains("1 process"), "G alerts on consecutive G/1 -> G/2")
+
+  // Empty runners clears scope_oom_seen; subsequent S/3 re-seeds silently.
+  notices.clear()
+  step_oom([])
+  debug_assert(w.scope_oom_seen.length() == 0, "empty runners clears scope_oom_seen")
+  events.set(700, Some((s_gap, 3L)))
+  step_oom([RunnerSeen::{ runner: 700, pid: 701, session: Some("G") }])
+  debug_assert(notices.length() == 0, "reappearing after empty runners re-seeds silently")
+
+  // Capacity full: 3 live scopes with max_entries=2 across 3 rounds with constant counts -> zero re-alerts!
+  let wc = MemoryPressureWatch::new()
+  let ev_scopes = [so_scope("cap-1.scope"), so_scope("cap-2.scope"), so_scope("cap-3.scope")]
+  let cap_notices : Array[(String, String)] = []
+  let cap_run = [
+    RunnerSeen::{ runner: 901, pid: 901, session: Some("c1") },
+    RunnerSeen::{ runner: 902, pid: 902, session: Some("c2") },
+    RunnerSeen::{ runner: 903, pid: 903, session: Some("c3") },
+  ]
+  for _ in 0..<3 {
+    wc.step_scope_oom(
+      cap_run,
+      fn(pid : Int) -> Option[(String, Int64)] { Some((ev_scopes[pid - 901], 2L)) },
+      fn(_ : String) -> Option[Int64] { Some(134217728L) },
+      fn(_ : Int) -> Option[Int64] { Some(1500L) },
+      fn(sess : String, text : String) -> Bool { cap_notices.push((sess, text)); true },
+      fn(_ : String, _ : base_codec::Json) -> Unit { () },
+      max_entries=2,
+    )
+    debug_assert(wc.scope_oom_seen.length() <= 2, "bounded to max_entries=2")
+  }
+  debug_assert(cap_notices.length() == 0, "zero re-alerts for evicted live scopes with unchanged counts")
+}
+
+test "agent scope oom: single-round bidirectional credit dedup, empty chores clear, and enqueue-failure guard" {
+  let sc = so_scope("run-bi.scope")
+  let events : Map[Int, Option[(String, Int64)]] = Map::new()
+  let notices : Array[(String, String)] = []
+  let mut allow_enqueue = true
+  let w = MemoryPressureWatch::new()
+  let runners = [RunnerSeen::{ runner: 600, pid: 601, session: Some("s-bi") }]
+  let step_oom = fn() -> Unit {
+    w.step_scope_oom(
+      runners,
+      fn(pid : Int) -> Option[(String, Int64)] { events.get(pid).unwrap_or(None) },
+      fn(_ : String) -> Option[Int64] { Some(134217728L) },
+      fn(_ : Int) -> Option[Int64] { Some(1200L) },
+      fn(sess : String, text : String) -> Bool {
+        if allow_enqueue { notices.push((sess, text)); true } else { false }
+      },
+      fn(_ : String, _ : base_codec::Json) -> Unit { () },
+    )
+  }
+
+  // Seed at 0.
+  events.set(600, Some((sc, 0L)))
+  step_oom()
+
+  // 1. kmsg first (1 credit) vs 3 scope kills -> delivers remaining 2 processes!
+  w.record_kmsg_oom("s-bi")
+  events.set(600, Some((sc, 3L)))
+  step_oom()
+  debug_assert(notices.length() == 1 && notices[0].1.contains("2 processes"), "1 kmsg cancels 1 of 3 scope kills: " + notices[0].1)
+
+  // 2. Scope just delivered 2 -> 1st kmsg suppressed, 2nd kmsg suppressed, 3rd kmsg NOT suppressed.
+  debug_assert(w.try_suppress_kmsg_oom("s-bi"), "1st kmsg suppressed by scope credit")
+  debug_assert(w.try_suppress_kmsg_oom("s-bi"), "2nd kmsg suppressed by scope credit")
+  debug_assert(!w.try_suppress_kmsg_oom("s-bi"), "3rd kmsg passes once credits spent")
+
+  // 3. Enqueue failure on scope delivery does NOT add kmsg suppression credit.
+  allow_enqueue = false
+  events.set(600, Some((sc, 4L)))
+  step_oom()
+  debug_assert(!w.try_suppress_kmsg_oom("s-bi"), "failed scope enqueue leaves zero credit")
+
+  // 4. Unused kmsg credit at t10 is cleared at end of t11 step_scope_oom so t21 independent kill alerts.
+  allow_enqueue = true
+  notices.clear()
+  w.record_kmsg_oom("s-bi") // t10
+  step_oom() // t11: count unchanged (4), clears unused kmsg credit
+  events.set(600, Some((sc, 5L))) // t21: independent scope kill
+  step_oom()
+  debug_assert(notices.length() == 1 && notices[0].1.contains("1 process"), "unused kmsg credit cleared after one round")
+
+  // 5. Empty production_chores clears leftover scope_oom_credits immediately even when ooms queue is empty.
+  events.set(600, Some((sc, 6L)))
+  step_oom()
+  let h_empty = ProcessWatchHandle::new(8)
+  let pw = ProcessWatch::new()
+  production_chores(
+    h_empty,
+    pw,
+    1000L,
+    fn(_ : Array[Int]) -> Option[String] { None },
+    fn() -> (Option[Int64], Int64) { (None, 0L) },
+    fn(_ : String) -> Unit { () },
+    on_session_oom=fn(sess : String) -> Unit { w.record_kmsg_oom(sess) },
+    try_suppress_session_oom=fn(sess : String) -> Bool { w.try_suppress_kmsg_oom(sess) },
+    clear_scope_oom_credits=fn() -> Unit { w.clear_scope_oom_credits() },
+  )
+  debug_assert(!w.try_suppress_kmsg_oom("s-bi"), "empty production_chores clears scope credit")
+  h_empty.stop()
+
+  // 6. Stale scope credit is also cleared at start of next step_scope_oom.
+  events.set(600, Some((sc, 7L)))
+  step_oom()
+  events.set(600, Some((sc, 7L)))
+  step_oom()
+  debug_assert(!w.try_suppress_kmsg_oom("s-bi"), "stale scope credit cleared at start of next step_scope_oom")
+}

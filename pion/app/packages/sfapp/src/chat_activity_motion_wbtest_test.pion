@@ -390,6 +390,20 @@ test "Chat Activity Anti-Silent-Snap: ending message replacing linger activity l
 }
 
 ///|
+/// How far apart most of the frames drawn at `times` are (ms): their middle gap, those drawn at one moment none.
+fn cam_frame_ms(times : Array[Double]) -> Double {
+  let gaps : Array[Double] = []
+  for i, at in times {
+    if i > 0 && at - times[i - 1] > 0.01 {
+      gaps.push(at - times[i - 1])
+    }
+  }
+  if gaps.is_empty() { panic("no two frames drawn") }
+  collections::arr_sort_by(gaps, fn(a, b) { a.compare(b) })
+  gaps[gaps.length() / 2]
+}
+
+///|
 fn cam_avatar_discs(t : ui::Tester) -> Array[(Double, Double, Double, Double, Int64)] {
   let side = ui::Space::S4_5.px()
   collections::arr_filter(t
@@ -415,12 +429,16 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
   let mut saw_fold_phase = false
   let mut msg_appeared = false
   let float_ys : Array[(Double, Double)] = []
+  // (when each frame was drawn, the avatar in it or not, and which of them each of float_ys is)
+  let frames : Array[Double] = []
+  let float_at : Array[Int] = []
   let disc_samples : Array[(Double, Double, Int64)] = []
   let mut saw_soft_disc = false
   let neutral_bg = sf::theme().p.neutral_bg
   let neutral_rgb = neutral_bg & 0xFFFFFF00L
   let neutral_alpha = (neutral_bg & 0xFFL).to_int().to_double() / 255.0
   t.each_frame(Some(fn() {
+    frames.push(t.time())
     let ra = cam_ring_max_alpha(t, init_wy - 40.0, init_wy + 40.0)
     if !msg_appeared {
       if ra > 0.05 && ra < 0.95 {
@@ -448,6 +466,7 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
       }
       if best_y >= 0.0 {
         float_ys.push((t.time(), best_y))
+        float_at.push(frames.length() - 1)
         if disc_samples.length() < 16 {
           disc_samples.push((t.time(), best_y, best_c))
         }
@@ -463,6 +482,7 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
   // At low frame rates the first visible disc can already be close to its resting position.
   let middle = sfbase::Pose::Fold.ms() + sfbase::Pose::Float.ms() / 2.0
   t.run_for_exact(middle)
+  let resumed = t.time()
   let middle_y = match collections::arr_last(float_ys) {
     Some((at, y)) if at == t.time() => y
     _ => { panic("abort: fail at chat_activity_motion_wbtest.mbt:575: avatar disc missing halfway through Float") }
@@ -470,7 +490,7 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
   t.run_for(ui::move_most_ms * 5.0 - middle)
   t.each_frame(Option::None)
   if !(msg_appeared) { panic("assertion failed at chat_activity_motion_wbtest.mbt:579: progress message never appeared") }
-  let dt = if float_ys.length() >= 2 { p4_step_dt(float_ys) } else { 16.7 }
+  let dt = cam_frame_ms(frames)
   let need_fades = if dt <= 20.0 { 2 } else { 1 }
   if !(saw_fold_phase && fold_ring_fades >= need_fades) { panic("assertion failed at chat_activity_motion_wbtest.mbt:582: Fold ring snapped out without fade frames @dt=\{dmath::format_double_shortest(dt)}ms (got \{fold_ring_fades}, need \{need_fades})") }
   if !(float_ys.length() >= 2) { panic("assertion failed at chat_activity_motion_wbtest.mbt:586: expected >= 2 Float avatar samples, got \{float_ys.length()}") }
@@ -482,7 +502,12 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
   let mut max_step = 0.0
   for i, s in float_ys {
     if !(s.1 >= lo && s.1 <= hi) { panic("assertion failed at chat_activity_motion_wbtest.mbt:597: Float avatar y=\{dmath::format_double_shortest(s.1)} at t=\{dmath::format_double_shortest(s.0)} overshot bounds [\{dmath::format_double_shortest(lo)}, \{dmath::format_double_shortest(hi)}] (from=\{dmath::format_double_shortest(from_y)}, rest=\{dmath::format_double_shortest(rest_y)})") }
-    if i > 0 {
+    if i > 0 && float_at[i] - float_at[i - 1] > 1 {
+      panic("Float avatar gone for \{float_at[i] - float_at[i - 1] - 1} frames before t=\{dmath::format_double_shortest(s.0)}")
+    }
+    // (none across the clock put on to the middle where no frame at all was drawn, by the frames themselves: run_for_exact
+    // draws what is due and the end alone, unless run at a rate)
+    if i > 0 && !(s.0 == resumed && s.0 - frames[float_at[i] - 1] > dt * 1.5) {
       let step = (s.1 - float_ys[i - 1].1).abs()
       if step > max_step {
         max_step = step

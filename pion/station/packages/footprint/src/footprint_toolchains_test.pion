@@ -1,0 +1,178 @@
+// Rebuildable directory classification tests for Zig (`.zig-cache`) and Lean 4 (`.lake/build`).
+
+fn tc_fp_pack(names : Array[String]) -> Bytes {
+  let buf = StringBuilder::new()
+  for i in 0..<names.length() {
+    buf.write_string(names[i])
+    buf.write_byte(0 as Byte)
+  }
+  buf.to_string().to_bytes()
+}
+
+fn tc_fp_ops(stats : Map[String, StatInfo], dirs : Map[String, Array[String]]) -> FsOps {
+  FsOps::{
+    lstat: fn(p : String) -> StatInfo {
+      match stats.get(p) {
+        Some(s) => s
+        None => StatInfo::{ code: 1, kind: 0L, dev: 0L, ino: 0L, nlink: 0L, blocks: 0L }
+      }
+    },
+    readdir: fn(p : String) -> (Bytes, Int) {
+      match dirs.get(p) {
+        Some(names) => (tc_fp_pack(names), 0)
+        None => (Bytes::new(0), 1)
+      }
+    },
+    readdir_stat: None,
+    exists: fn(p : String) -> Bool { stats.contains(p) },
+    is_dir: fn(p : String) -> Bool {
+      match stats.get(p) {
+        Some(s) => s.kind == 2L
+        None => false
+      }
+    },
+    head: fn(_p : String, _most : Int) -> (Bytes, Int) { (Bytes::new(0), 1) },
+    now_ms: fn() -> Int64 { 0L },
+  }
+}
+
+fn tc_fp_rebuild_paths(res : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(res, "rebuild") {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        match item {
+          base_codec::Json::Arr(pair) if pair.length() >= 1 => {
+            if let base_codec::Json::Str(p) = pair[0] { out.push(p) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => panic("missing rebuild in " + base_codec::json_stringify(res))
+  }
+  out
+}
+
+test "footprint: classifies .zig-cache and .lake/build without touching .lake/packages or unmarked dirs" {
+  let stats : Map[String, StatInfo] = Map::new()
+  let dirs : Map[String, Array[String]] = Map::new()
+  let mut ino = 10L
+  let add_dir = fn(p : String, children : Array[String]) -> Unit {
+    ino += 1L
+    stats.set(p, StatInfo::{ code: 0, kind: 2L, dev: 1L, ino, nlink: 1L, blocks: 8L })
+    dirs.set(p, children)
+  }
+  let add_file = fn(p : String) -> Unit {
+    ino += 1L
+    stats.set(p, StatInfo::{ code: 0, kind: 1L, dev: 1L, ino, nlink: 1L, blocks: 8L })
+  }
+  let add_link = fn(p : String) -> Unit {
+    ino += 1L
+    stats.set(p, StatInfo::{ code: 0, kind: 3L, dev: 1L, ino, nlink: 1L, blocks: 0L })
+  }
+
+  add_dir("/w", ["bslash", "lean-a", "lean-b", "lean-dir", "lean-none", "lean-sym", "zig-a", "zig-b", "zig-dir", "zig-none", "zig-sym"])
+  add_dir("/w/zig-a", ["build.zig", ".zig-cache"])
+  add_file("/w/zig-a/build.zig")
+  add_dir("/w/zig-a/.zig-cache", ["o"])
+  add_file("/w/zig-a/.zig-cache/o")
+  add_dir("/w/zig-b", ["build.zig.zon", ".zig-cache"])
+  add_file("/w/zig-b/build.zig.zon")
+  add_dir("/w/zig-b/.zig-cache", ["h"])
+  add_file("/w/zig-b/.zig-cache/h")
+  add_dir("/w/zig-dir", ["build.zig", ".zig-cache"])
+  add_dir("/w/zig-dir/build.zig", [])
+  add_dir("/w/zig-dir/.zig-cache", ["keep"])
+  add_file("/w/zig-dir/.zig-cache/keep")
+  add_dir("/w/zig-none", [".zig-cache"])
+  add_dir("/w/zig-none/.zig-cache", ["keep"])
+  add_file("/w/zig-none/.zig-cache/keep")
+  add_dir("/w/zig-sym", ["build.zig", ".zig-cache"])
+  add_link("/w/zig-sym/build.zig")
+  add_dir("/w/zig-sym/.zig-cache", ["keep"])
+  add_file("/w/zig-sym/.zig-cache/keep")
+
+  add_dir("/w/lean-a", ["lakefile.lean", ".lake"])
+  add_file("/w/lean-a/lakefile.lean")
+  add_dir("/w/lean-a/.lake", ["build", "packages"])
+  add_dir("/w/lean-a/.lake/build", ["lib"])
+  add_file("/w/lean-a/.lake/build/lib")
+  add_dir("/w/lean-a/.lake/packages", ["mathlib"])
+  add_file("/w/lean-a/.lake/packages/mathlib")
+
+  add_dir("/w/lean-b", ["lakefile.toml", ".lake"])
+  add_file("/w/lean-b/lakefile.toml")
+  add_dir("/w/lean-b/.lake", ["build"])
+  add_dir("/w/lean-b/.lake/build", ["ir"])
+  add_file("/w/lean-b/.lake/build/ir")
+
+  add_dir("/w/lean-dir", ["lakefile.lean", ".lake"])
+  add_dir("/w/lean-dir/lakefile.lean", [])
+  add_dir("/w/lean-dir/.lake", ["build"])
+  add_dir("/w/lean-dir/.lake/build", ["keep"])
+  add_file("/w/lean-dir/.lake/build/keep")
+
+  add_dir("/w/bslash", ["lakefile.lean", "foo\\.lake"])
+  add_file("/w/bslash/lakefile.lean")
+  add_dir("/w/bslash/foo\\.lake", ["build"])
+  add_dir("/w/bslash/foo\\.lake/build", ["keep"])
+  add_file("/w/bslash/foo\\.lake/build/keep")
+
+  add_dir("/w/lean-none", [".lake"])
+  add_dir("/w/lean-none/.lake", ["build"])
+  add_dir("/w/lean-none/.lake/build", ["keep"])
+  add_file("/w/lean-none/.lake/build/keep")
+  add_dir("/w/lean-sym", ["lakefile.lean", ".lake"])
+  add_link("/w/lean-sym/lakefile.lean")
+  add_dir("/w/lean-sym/.lake", ["build"])
+  add_dir("/w/lean-sym/.lake/build", ["keep"])
+  add_file("/w/lean-sym/.lake/build/keep")
+
+  let res = answer_with_ops("{\"path\":\"/w\",\"finding\":true}", "/", tc_fp_ops(stats, dirs))
+  let paths = tc_fp_rebuild_paths(res)
+  debug_assert(paths.contains("/w/zig-a/.zig-cache"), "zig-a build.zig .zig-cache")
+  debug_assert(paths.contains("/w/zig-b/.zig-cache"), "zig-b build.zig.zon .zig-cache")
+  debug_assert(!paths.contains("/w/zig-dir/.zig-cache"), "directory build.zig rejected")
+  debug_assert(!paths.contains("/w/zig-none/.zig-cache"), "unmarked .zig-cache preserved")
+  debug_assert(!paths.contains("/w/zig-sym/.zig-cache"), "symlink build.zig rejected")
+  debug_assert(paths.contains("/w/lean-a/.lake/build"), "lean-a lakefile.lean .lake/build")
+  debug_assert(paths.contains("/w/lean-b/.lake/build"), "lean-b lakefile.toml .lake/build")
+  debug_assert(!paths.contains("/w/lean-a/.lake/packages"), ".lake/packages never rebuildable")
+  debug_assert(!paths.contains("/w/lean-dir/.lake/build"), "directory lakefile.lean rejected")
+  debug_assert(!paths.contains("/w/bslash/foo\\.lake/build"), "POSIX backslash lookalike rejected")
+  debug_assert(!paths.contains("/w/lean-none/.lake/build"), "unmarked .lake/build preserved")
+  debug_assert(!paths.contains("/w/lean-sym/.lake/build"), "symlink lakefile.lean rejected")
+}
+
+test "footprint: classifies Windows-separator .zig-cache and .lake\\build" {
+  let stats : Map[String, StatInfo] = Map::new()
+  let dirs : Map[String, Array[String]] = Map::new()
+  let mut ino = 100L
+  let add_dir = fn(p : String, children : Array[String]) -> Unit {
+    ino += 1L
+    stats.set(p, StatInfo::{ code: 0, kind: 2L, dev: 1L, ino, nlink: 1L, blocks: 8L })
+    dirs.set(p, children)
+  }
+  let add_file = fn(p : String) -> Unit {
+    ino += 1L
+    stats.set(p, StatInfo::{ code: 0, kind: 1L, dev: 1L, ino, nlink: 1L, blocks: 8L })
+  }
+
+  add_dir("C:\\proj", ["build.zig.zon", ".zig-cache", "lakefile.toml", ".lake"])
+  add_file("C:\\proj\\build.zig.zon")
+  add_dir("C:\\proj\\.zig-cache", ["o"])
+  add_file("C:\\proj\\.zig-cache\\o")
+  add_file("C:\\proj\\lakefile.toml")
+  add_dir("C:\\proj\\.lake", ["build", "packages"])
+  add_dir("C:\\proj\\.lake\\build", ["lib"])
+  add_file("C:\\proj\\.lake\\build\\lib")
+  add_dir("C:\\proj\\.lake\\packages", ["dep"])
+  add_file("C:\\proj\\.lake\\packages\\dep")
+
+  let res = answer_with_ops("{\"path\":\"C:\\\\proj\",\"finding\":true}", "\\", tc_fp_ops(stats, dirs))
+  let paths = tc_fp_rebuild_paths(res)
+  debug_assert(paths.contains("C:\\proj\\.zig-cache"), "win .zig-cache")
+  debug_assert(paths.contains("C:\\proj\\.lake\\build"), "win .lake\\build")
+  debug_assert(!paths.contains("C:\\proj\\.lake\\packages"), "win .lake\\packages preserved")
+}

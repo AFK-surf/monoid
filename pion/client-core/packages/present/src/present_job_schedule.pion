@@ -28,9 +28,13 @@ pub fn schedule_next_at(job : base_codec::Json) -> Option[Double] {
 
 /// How long until a countdown of `left` ms says another word (`job_span`'s steps, counted down).
 pub fn job_countdown_change(left : Double) -> Double {
-  let s = (left / 1000.0).floor()
+  let s = js_round(left / 1000.0)
   let unit = if s < 60.0 { 1.0 } else if s < 3600.0 { 60.0 } else if s < 86400.0 { 3600.0 } else { 86400.0 }
-  let wait = (left - (s / unit).floor() * unit * 1000.0) + 1.0
+  // Check at the whole unit as before. Just below it job_span still rounds up for half a second.
+  let step = (s / unit).floor() * unit * 1000.0
+  // Once the countdown shows seconds, go straight to the next change instead of waking twice a second.
+  let rounded = left < step || (s > 0.0 && s < 60.0)
+  let wait = left - step + (if rounded { 501.0 } else { 1.0 })
   if wait > 100.0 { wait } else { 100.0 }
 }
 

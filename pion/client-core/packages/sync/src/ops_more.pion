@@ -90,14 +90,7 @@ fn ops_more_request(op : String, params : base_codec::Json) -> OpResult {
       let screen = match p_at(params, "screen") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
       let panel = match p_u64(params, "panel") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
       let turn = match p_u64(params, "turn") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
-      OpResult::Ok(OpRequest::{
-        target: OpTarget::Station(station),
-        method: "GET",
-        path: "/screens/" + screen + "/chrome/" + panel.to_string() + "/" + turn.to_string(),
-        body: None,
-        fallback: None,
-        effect: OpEffect::None,
-      })
+      station_op(station, "GET", "/screens/" + screen + "/chrome/" + panel.to_string() + "/" + turn.to_string(), None, OpEffect::None)
     }
     "signin.fill" => {
       let login = match p_value(params, "login") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
@@ -130,29 +123,11 @@ fn ops_more_request(op : String, params : base_codec::Json) -> OpResult {
       } else {
         "/browser/sign-ins/" + id + "/fill"
       }
-      OpResult::Ok(OpRequest::{
-        target: OpTarget::Station(station),
-        method: "POST",
-        path: path,
-        body: Some(base_codec::json_obj(fields)),
-        fallback: None,
-        effect: OpEffect::None,
-      })
+      station_op(station, "POST", path, Some(base_codec::json_obj(fields)), OpEffect::None)
     }
     "software.uninstall" => make_station_op(params, "POST", "/updates/uninstall", Some(p_pick(params, ["id"])), OpEffect::Overview)
     "software.cancel" => make_station_op(params, "POST", "/updates/cancel", Some(p_pick(params, ["id"])), OpEffect::Overview)
-    "machineLogin.code" => {
-      let station = match op_str(params, "station") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
-      let id = match p_at(params, "id") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
-      OpResult::Ok(OpRequest::{
-        target: OpTarget::Station(station),
-        method: "POST",
-        path: "/machine-logins/" + id + "/code",
-        body: None,
-        fallback: None,
-        effect: OpEffect::MachineLogins,
-      })
-    }
+    "machineLogin.code" => make_station_op_at(params, "id", "POST", "/machine-logins/", "/code", None, OpEffect::MachineLogins)
     _ => OpResult::Unknown
   }
 }

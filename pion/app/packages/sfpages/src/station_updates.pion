@@ -445,7 +445,7 @@ fn su_end_slot(act : view::View) -> Unit {
   act
   .min_height(.By(fn() {
     let th = ui::tree_theme()
-    let line = sf::node_sp(act, th.leading(.L6).unwrap_or(th.text_size(.Ui).1))
+    let line = sf::node_sp_line(act, th.text_size(.Ui).0, th.leading(.L6).unwrap_or(th.text_size(.Ui).1))
     Some(sf::dmax(sf::button_height(), line + 4.0))
   }), loc="src/sfpages/station_updates.pion@stillfail")
   |> ignore
@@ -473,7 +473,7 @@ fn su_end_button_box(act : view::View) -> Unit {
     let th = ui::tree_theme()
     // (the line at the size its words are drawn at (sp_at's, not linear past 1.03×), and the button as tall as it
     // grows round its label at large sizes of words, not its least)
-    let line = sf::node_sp(act, th.leading(.L6).unwrap_or(th.text_size(.Ui).1))
+    let line = sf::node_sp_line(act, th.text_size(.Ui).0, th.leading(.L6).unwrap_or(th.text_size(.Ui).1))
     (0.0, (line - sf::dmax(sf::button_height(), line + 4.0)) / 2.0, 0.0, 0.0)
   }), loc="src/sfpages/station_updates.pion@stillfail")
   |> ignore

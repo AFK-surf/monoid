@@ -172,14 +172,8 @@ test "acquire_install_lock and release_install_lock enforce mutual exclusion and
 
   let lk = match acquire_install_lock(run_dir, is_win) {
     LockAcquire::Acquired(l) => l
-    LockAcquire::TimedOut => {
-      debug_assert(false, "unexpected lock timeout")
-      InstallLock::{ handle: -1L, pid_handle: -1L, lock_dir: "", lock_pid_file: "", self_pid: 0L, is_win }
-    }
-    LockAcquire::Failed(e) => {
-      debug_assert(false, "unexpected lock failure: " + e)
-      InstallLock::{ handle: -1L, pid_handle: -1L, lock_dir: "", lock_pid_file: "", self_pid: 0L, is_win }
-    }
+    LockAcquire::TimedOut => panic("unexpected lock timeout")
+    LockAcquire::Failed(e) => panic("unexpected lock failure: " + e)
   }
   let lock_dir = join_path(run_dir, "install.lock")
   let pid_file = join_path(lock_dir, "pid")
@@ -187,9 +181,12 @@ test "acquire_install_lock and release_install_lock enforce mutual exclusion and
   debug_assert(updater::trim_ascii(updater_sys::read_file_text(pid_file).unwrap_or("")) == updater_sys::pid().to_string(), "pid written")
   if is_win {
     let second = updater_sys::file_write_open(pid_file)
-    if second > 0L {
-      let _ = updater_sys::file_write_close(second)
-      debug_assert(false, "Windows install.lock/pid must reject concurrent write open while held")
+    match second {
+      Some(writer) => {
+        let _ = updater_sys::file_write_close(writer)
+        debug_assert(false, "Windows install.lock/pid must reject concurrent write open while held")
+      }
+      None => ()
     }
   }
   release_install_lock(lk)

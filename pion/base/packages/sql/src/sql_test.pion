@@ -987,7 +987,8 @@ test "only a single known index definition can carry row coverage" {
   for q in [
     create + ";", create + "; DELETE FROM t", create + "\u{0}", create + " -- tail",
     create + " /* tail */", create + " WHERE a /*x*/ = 2", create + " WHERE a = ';'",
-    "DROP INDEX by_v;", "DROP INDEX by_v -- tail", "DROP INDEX main.by_v",
+    "DROP INDEX by_v;", "DROP INDEX by_v -- tail", "DROP INDEX temp.by_v", "DROP INDEX \"by_v\"", "DROP INDEX main.\"by;v\"",
+    "CREATE INDEX IF NOT EXISTS temp.by_v ON t (v)",
     "DROP INDEX IF EXISTS ", "DROP INDEX IF EXISTS by_v; DELETE FROM t", "DROP INDEX IF EXISTS by_v -- c",
     "CREATE INDEX by_v ON t (v); DELETE FROM t", "CREATE INDEX IF EXISTS by_v ON t (v)",
     "CREATE INDEX IF NOT EXISTS by_v ON t", "CREATE INDEX IF NOT EXISTS by_v ON t ()",
@@ -1006,7 +1007,7 @@ test "bare CREATE INDEX and DROP INDEX IF EXISTS preserve unrelated watches on s
   let create = "CREATE INDEX by_v ON t (v)"
   let predicated = "CREATE INDEX by_v ON t (v) WHERE v > 0"
   let drop = "DROP INDEX IF EXISTS by_v"
-  for q in [create, predicated, drop] {
+  for q in [create, predicated, drop, "DROP INDEX main.by_v", "DROP INDEX main.\"by_v\"", "CREATE INDEX IF NOT EXISTS main.by_v ON t (v)"] {
     if !sql_index_definition(q) { panic("sql_index_definition rejected " + q) }
   }
   let st = Stand::new()

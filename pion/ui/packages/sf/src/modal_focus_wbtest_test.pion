@@ -8,7 +8,8 @@ import "view"
 // layer's (Escape closes it), what is typed goes into nothing under it, the field's input method is put away; as it goes,
 // the focus, the input method and what is typed are the field's again, what was written in it still there. The same
 // both ways (the field an old view's or a node's, the layer a panel of nodes), on 小屏 with a keyboard
-// and mouse and with a finger. A layer that is not modal (a list beside a field) leaves the field its focus and keys.
+// and mouse and with a finger. A layer that is not modal (a list beside a field) leaves the field its focus and keys. A
+// page put on a sheet that stands takes the focus for the field it opens on, and gives it back, as a sheet made with it.
 
 ///|
 /// A page holding one field ("页面输入框", an old view's `old_field`, else a node's), what is presented over it, at the
@@ -167,6 +168,99 @@ test "a layer that is not modal beside a field with the focus: the focus, what i
       t.type_text("一")
       t.draw()
       if !(f.text() == "一字") { panic("assert_eq failed at modal_focus_wbtest.mbt:163: \{msg}: typed and its keys the field's") }
+    }
+  }
+}
+
+///|
+/// A panel "第一页" over what is there, a field of its own in it ("第一页输入框", in `first`), opened on that where `keyed`;
+/// its row 进去 puts "第二页" in its place, whose field ("第二页输入框", in `second`) is what that one `opens` on, "a search"
+/// at hand there or, "nothing", one among what it holds.
+fn page_put_on(first : ui::Field, second : ui::Field, keyed : Bool, opens : String) -> Unit {
+  panel_nodes("第一页", from=.Unanchored, fn(v, done) {
+    let typed = input_node(v, first, placeholder="第一页输入框", label="第一页输入框")
+    if keyed { panel_opens_in_node(typed) }
+    panel_row_opens_node(v, fn() { "进去" }, fn(row) {
+      done()
+      panel_nodes("第二页", from=row, fn(k, _) {
+        let typed = input_node(k, second, placeholder="第二页输入框", label="第二页输入框")
+        match opens {
+          "its field" => panel_opens_in_node(typed)
+          "a search" => panel_search_at_hand_node(typed)
+          _ => ()
+        }
+      })
+    }, loc="src/controls/modal_focus_wbtest.pion:next")
+  })
+}
+
+///|
+test "a page put on a sheet that stands, opened on its field: that has the focus as it comes in, the input method up for it, what is typed at once its own, over the keyboard once that is up; a search at hand is left to be pressed, and where it opens on nothing no field has it, that of the page before neither; back, the focus on the row it was put on by, no field's, and as the sheet goes where it was under it" {
+  let back = default_words("common.back", [])
+  for at in [(0, 390.0, 844.0), phone] {
+    for keyed in [false, true] {
+      for opens in ["its field", "a search", "nothing"] {
+        let about = "platform \{at.0}, the page before opened on its field \{keyed}, this one on \{opens}"
+        let (under, first, second) = (ui::Field::new(), ui::Field::new(), ui::Field::new())
+        let t = field_page_tester(at, false, under)
+        // (which field has the focus, the input method up for one alone; what each holds)
+        let is_so = fn(when : String, want : String, held : (String, String, String)) {
+          let on = match t.focused() {
+            Some(s) if s.role == view::Role::TextField => s.label
+            _ => ""
+          }
+          if on != want || t.ime().0 != (want != "") { panic("\{about}, \{when}: the focus on \{on}, the input method up \{t.ime().0}, not on \{want}") }
+          let now = (under.text(), first.text(), second.text())
+          if now != held { panic("\{about}, \{when}: typed under it \{now.0}, on the page before \{now.1}, on the one put on \{now.2}; not \{held.0}, \{held.1}, \{held.2}") }
+        }
+        under.focus()
+        t.draw()
+        is_so("before", "页面输入框", ("", "", ""))
+        page_put_on(first, second, keyed, opens)
+        t.frame()
+        come_to_rest(t)
+        is_so("open", if keyed { "第一页输入框" } else { "" }, ("", "", ""))
+        t.tap_text("进去")
+        // (the input method asked for a frame after the focus moved)
+        t.frame()
+        if opens != "its field" {
+          t.type_text("字")
+          come_to_rest(t)
+          is_so("put on", "", ("", "", ""))
+          t.click(.Button, label=back)
+          come_to_rest(t)
+          t.type_text("回")
+          is_so("back", "", ("", "", ""))
+          t.tap_text("进去")
+          come_to_rest(t)
+        } else {
+          is_so("put on", "第二页输入框", ("", "", ""))
+          t.type_text("字")
+          come_to_rest(t)
+          is_so("typed", "第二页输入框", ("", "", "字"))
+          t.set_ime_inset(240.0)
+          t.resize(at.1, at.2 - 240.0)
+          t.run_for(ui::move_most_ms)
+          let (_, y, _, h) = t.get(.TextField, label="第二页输入框").rect
+          if y < 0.0 || y + h > at.2 - 240.0 { panic("\{about}: its field to \{y + h}, the keyboard from \{at.2 - 240.0}") }
+          t.click(.Button, label=back)
+          t.set_ime_inset(0.0)
+          t.resize(at.1, at.2)
+          come_to_rest(t)
+          t.type_text("回")
+          is_so("back", "", ("", "", "字"))
+          t.tap_text("进去")
+          come_to_rest(t)
+          is_so("put on again", "第二页输入框", ("", "", "字"))
+        }
+        // (pressed beside it: the sheet gone, whole)
+        let held = (first.text(), second.text())
+        t.tap(at.1 / 2.0, 300.0)
+        come_to_rest(t)
+        if presenting() { panic(about + ": still there, pressed beside it") }
+        t.type_text("底")
+        is_so("gone", "页面输入框", ("底", held.0, held.1))
+      }
     }
   }
 }

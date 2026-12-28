@@ -51,13 +51,20 @@ int main(int argc, char **argv) {
   await exec("/usr/bin/ditto", ["-c", "-k", "--keepParent", join(data, "Payload"), outside]);
   await request(address + "/install", "POST", { path: outside }, 400);
   const upload = join(folder, `parity4-${randomBytes(12).toString("hex")}.zip`);
-  await writeFile(upload, await readFile(outside), { flag: "wx", mode: 0o600 });
-  try {
+  const installed = async () => {
+    await writeFile(upload, await readFile(outside), { flag: "wx", mode: 0o600 });
     assert.deepEqual(await request(address + "/install", "POST", { path: upload }), { app });
     await assert.rejects(access(upload), { code: "ENOENT" });
-    assert.equal((await request(address + "/apps")).apps.some(item => item.id === app), true);
+    const { name, copy } = (await request(address + "/apps")).apps.find(item => item.id === app);
+    return { app, name, copy };
+  };
+  try {
+    const first = await installed();
     await request(address + "/relaunch", "POST", { app });
-    await request(address + "/uninstall", "POST", { app });
+    assert.equal((await request(address + "/apps")).apps[0].copy, first.copy, "started again, it is the same copy");
+    const second = await installed();
+    await request(address + "/uninstall", "POST", first, 409);
+    await request(address + "/uninstall", "POST", second);
     assert.deepEqual((await request(address + "/apps")).apps, []);
   } finally {
     await rm(upload, { force: true });

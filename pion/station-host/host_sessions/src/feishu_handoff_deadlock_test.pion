@@ -83,7 +83,7 @@ test "feishu_handoff_deadlock: external feishu session with auxiliary chat threa
     ).is_ok(),
     "seed feishu + aux chat threads",
   )
-  debug_assert(!handoff_session_is_native_chat(db, "feishu-1:oc_1:om_1"), "feishu session with aux chat threads must NOT be classified as native chat")
+  debug_assert(handoff_session_is_native_chat(db, "feishu-1:oc_1:om_1") is Ok(false), "feishu session with aux chat threads must NOT be classified as native chat")
   let elig = match handoff_check_eligibility(db, dir, "feishu-1:oc_1:om_1", "ws-1", here="st-a") {
     Ok(v) => v
     Err(e) => panic("feishu session with aux chat threads must pass Phase 1 eligibility: " + e)
@@ -101,7 +101,7 @@ test "feishu_handoff_deadlock: external feishu session with auxiliary chat threa
     ).is_ok(),
     "seed feishu with no active external thread",
   )
-  debug_assert(!handoff_session_is_native_chat(db, "feishu-1:oc_2:om_2"), "feishu session with only aux chat thread is still not native")
+  debug_assert(handoff_session_is_native_chat(db, "feishu-1:oc_2:om_2") is Ok(false), "feishu session with only aux chat thread is still not native")
   match handoff_check_eligibility(db, dir, "feishu-1:oc_2:om_2", "ws-1", here="st-a") {
     Err(e) => debug_assert(e.contains("no active external threads"), "expected no active external threads, got: " + e)
     Ok(_) => panic("feishu session without active external thread must be rejected")
@@ -119,8 +119,8 @@ test "feishu_handoff_deadlock: external feishu session with auxiliary chat threa
     ).is_ok(),
     "seed native and legacy native chats",
   )
-  debug_assert(handoff_session_is_native_chat(db, "chat:n1"), "true native chat must return true")
-  debug_assert(handoff_session_is_native_chat(db, "legacy:n2"), "legacy empty-connect native chat must return true")
+  debug_assert(handoff_session_is_native_chat(db, "chat:n1") is Ok(true), "true native chat must return true")
+  debug_assert(handoff_session_is_native_chat(db, "legacy:n2") is Ok(true), "legacy empty-connect native chat must return true")
   debug_assert(handoff_check_eligibility(db, dir, "chat:n1", "ws-1", here="st-a").is_err(), "native chat must fail Phase 1")
   debug_assert(handoff_check_eligibility(db, dir, "legacy:n2", "ws-1", here="st-a").is_err(), "legacy native chat must fail Phase 1")
 
@@ -493,7 +493,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
   let wt_outcome = CrossStationHandoffOutcome::{
     token: 99L, key: "s-wt", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
     to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
-    error: "no eligible peer station available for handoff",
+    error: "no eligible peer station available for handoff", failure_reason: "",
     threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 302L, surface: "feishu:feishu-1", channel: "oc_wt", thread_ts: "om_wt", title: "WT", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
     triggers: ImmArray::from_array([]),
     turn: "turn-wt", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
@@ -576,7 +576,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
     token: 101L, key: "chat:wt-native", ws: "ws-1", home_ws: "ws-1", reason: "pre_turn_exhausted",
     ok: false, to: "", to_name: "", thread_a: 303L, thread_b: 0L,
     target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
-    choice: None, deferred: false, resolved_runtime: "", error: "no eligible peer station available for handoff",
+    choice: None, deferred: false, resolved_runtime: "", error: "no eligible peer station available for handoff", failure_reason: "",
     turn: "turn-wtn", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
     pending_reply: None, subscription_only: true,
   }
@@ -656,10 +656,10 @@ test "feishu_handoff_deadlock: active jobs/watch/port-exited/paused-schedule blo
   mk_job("j-exited-noport", "s-term", "exited", "NULL", 0, "NULL")
   debug_assert(handoff_session_eligible(db, owner, r_term, false), "stopped/failed/portless-exited jobs must not block auto handoff")
 
-  // Empty key or DB without `jobs` table returns false safely.
+  // Empty key returns false; DB without `jobs` table fails closed (true).
   debug_assert(!handoff_session_has_active_jobs(db, ""), "empty key must return false")
   let min_db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(!handoff_session_has_active_jobs(min_db, "s-run"), "DB without jobs table must return false")
+  debug_assert(handoff_session_has_active_jobs(min_db, "s-run"), "DB without jobs table must fail closed")
   min_db.close()
 
   store.close()
@@ -794,7 +794,7 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
   let outcome = CrossStationHandoffOutcome::{
     token: 201L, key: "s-wt-api", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
     to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
-    error: "no eligible peer station available for handoff",
+    error: "no eligible peer station available for handoff", failure_reason: "",
     threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 601L, surface: "feishu:feishu-1", channel: "oc_wta", thread_ts: "om_wta", title: "WT API", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
     triggers: ImmArray::from_array([]),
     turn: "turn-wta", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,
@@ -830,7 +830,7 @@ test "feishu_handoff_deadlock: P1-2 waiting_timers async pre_turn_exhausted fail
   let outcome_t = CrossStationHandoffOutcome::{
     token: 202L, key: "s-wt-api-term", ws: "ws-1", reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
     to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
-    error: "no eligible peer station available for handoff",
+    error: "no eligible peer station available for handoff", failure_reason: "",
     threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 602L, surface: "feishu:feishu-1", channel: "oc_wtat", thread_ts: "om_wtat", title: "WT API Term", auto_title: "", connect: "feishu-1", captured_max_n: 0L }]),
     triggers: ImmArray::from_array([]),
     turn: "turn-wtat", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,

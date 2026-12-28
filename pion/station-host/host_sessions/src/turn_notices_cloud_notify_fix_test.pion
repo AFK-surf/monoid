@@ -603,7 +603,8 @@ test "F-26: Claude Too many requests (TurnFailKind::Model without 429) routes to
   debug_assert(!handled_pin, "pinned session does not switch on rate limit")
   debug_assert(owner.failover.model_unsupported.length() == 0, "pinned Too many requests must NOT mark model_unsupported")
   let j_rl = match base_codec::json_parse(text_column(ma_row(db, "SELECT e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-rl-pin'"), "notice")) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(field(j_rl, "key") == "station.notice.rateLimit", "Too many requests persists station.notice.rateLimit, got " + field(j_rl, "key"))
+  let rl_key = field(j_rl, "key")
+  debug_assert(rl_key == "station.notice.rateLimit" || rl_key == "station.notice.rateLimitWhen" || rl_key == "station.notice.rateLimitWithWhy", "Too many requests persists rate-limit notice, got " + rl_key)
 
   // 3) True ModelUnsupported still marks model_unsupported and switches cc1 -> cc2
   fo_seed_session(db, "s-mu-dual", "claude", "cc1", 0, "NULL", "opus")

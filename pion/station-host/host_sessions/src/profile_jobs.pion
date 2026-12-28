@@ -322,7 +322,7 @@ fn ProfileJob::run(
     }
     VerifyOutsideRestricted(id,home,machine,login_gen) => {
       let url = claude_token_url(w)
-      let ver = installed_claude_version(w,self.stop,home)
+      let ver = installed_claude_version(w,self.stop,home,data=self.data)
       let (kind,reason) = match claude_oauth_token_detailed(w,self.stop,url,home,machine,"",ver,data=self.data,profile_id=id) {
         Ok(token) => match claude_probe(w,self.stop,home,token,timeout_ms=OUTSIDE_RESTRICTED_PROBE_TIMEOUT_MS,data=self.data,profile_id=id) {
           ProbeRestricted(r) => ("restricted",r)

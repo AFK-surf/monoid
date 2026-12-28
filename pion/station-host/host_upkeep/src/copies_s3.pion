@@ -577,7 +577,10 @@ fn S3Backup::sync(
   let prior = state.live
   state.live = None
   let mut kept_step_pin = false
+  let start_mono_ms = now_mono_ms()
   let step_stats = S3StepStats::new()
+  step_stats.last_step_log_ms = start_mono_ms
+  step_stats.on_progress = fn(ss) { let m = now_mono_ms(); s3_log_stepped(log_err, target.id, state.step_yields, m - start_mono_ms, stats=Some(ss), now_mono_ms=m, heartbeat_only=true) }
   if state.landed_gen != head.gen { state.landed_chunks.clear(); state.landed_gen = head.gen }
   let on_he = fn(total : Int) -> Unit { s3_note_hard_evicts(state, log_err, target.id, total, stats=Some(step_stats)) }
   let window_expired = state.step_window_start_mono_ms >= 0L && now_mono_ms() - state.step_window_start_mono_ms >= step_yield_window_ms
@@ -729,7 +732,7 @@ fn S3Backup::sync(
   }
   match result {
     Ok(missing) => {
-      if missing > 0 { log_err("copies: S3 target=" + s3_target_tag(target.id) + " skipped " + missing.to_string() + " unavailable attachments") }
+      if missing > 0 { log_err(s3_skipped_attachments_line(target.id, missing, step_stats)) }
       if !s3_step("record", fn() { self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },true,(head.chats,head.messages,head.batches.length(),head.bytes),"",None) }) { log_err("copies: backup history not saved") }
       state.done = said
       state.tries = 0
@@ -743,13 +746,13 @@ fn S3Backup::sync(
       s3_step("record", fn() { self.retry_gate.note_success(head.workspace + "\ns3:" + target.id, now_ms()) })
       replica_level_s3_ok(on_trace, start_ms, now_ms(), missing)
     }
-    Err(e) if e.reason == "stepped" => s3_finish_stepped(self, state, log_err, target.id, now_ms() - start_ms, step_stats, on_yield, now_mono_ms=now_mono_ms())
+    Err(e) if e.reason == "stepped" => s3_finish_stepped(self, state, log_err, target.id, now_mono_ms() - start_mono_ms, step_stats, on_yield, now_mono_ms=now_mono_ms())
     Err(e) if e.reason == "refresh" => {
       s3_reset_step_state(state, reset_window=window_expired)
       s3_log_refresh(log_err, self.refresh_log_state, target.id, e.why, state.local_change_tries, state.local_change_streak, now_ms() - start_ms, now_mono_ms())
       replica_level_s3_stale(on_trace, start_ms, now_ms())
       if !is_local_copy_change(e.why) {
-        state.verified_packs.clear()
+        if e.why == "S3 already holds a newer generation" { state.verified_packs.clear() }
         state.local_change_head = ""
         state.local_change_tries = 0
         state.local_change_streak = 0
@@ -761,7 +764,7 @@ fn S3Backup::sync(
       state.again = -1L
     }
     Err(e) => {
-      state.verified_packs.clear()
+      if s3_error_clears_verified_packs(e.why) { state.verified_packs.clear() }
       s3_reset_step_state(state, reset_window=window_expired)
       replica_level_s3_failed(on_trace, start_ms, now_ms(), e.why, e.reason)
       if !is_local_copy_change(e.why) {

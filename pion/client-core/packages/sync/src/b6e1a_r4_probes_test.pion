@@ -86,7 +86,7 @@ test "r4_probe 2/6: check_restores positive row confirmation rolls back on SQLit
   b6e1a_cc_must(st.count("GET", "/chats?shared=1&session=k2&thread=8") == 1, "checkRestores issued scoped GET /chats?shared=1")
 
   let target = core.local_outbox.restores_of(station)[0]
-  sim.fail_sql_contains = "INSERT OR REPLACE INTO changing"
+  sim.fail_sql_contains = sql_changing_put()
   st.answer("GET", "/chats?shared=1&session=k2&thread=8", 200, "{\"rows\":[{\"id\":\"k2\"}]}")
   let _ = rt.run_ready()
   sim.fail_sql_contains = ""

@@ -108,16 +108,8 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
     }
     // (gone since it was asked for: what stood behind it is looked at)
     Ok(None) => { match owner { Some(o) => o.inbox_changed = true; None => () }; false }
-    // (a `-stop` after it would let go of it too; what is due behind it is so with that look, no sooner)
-    Err(_) => {
-      if let Some(o) = owner {
-        o.rooms.drop_thread_commands(key)
-        look_failed(o)
-        let now = o.mono_ms()
-        if o.waiting.get(key) is Some(due) && due.due_mono_ms <= now { o.waiting.set(key, WaitingTimer::{ due_mono_ms: now + o.failover.look_again.delay(now), seconds: due.seconds }) }
-      }
-      false
-    }
+    // (and those after it, each asked again with that look: a `-stop` among them lets go of it too)
+    Err(_) => { if let Some(o) = owner { o.rooms.drop_thread_commands(key); look_failed(o) }; false }
   }
 }
 
@@ -133,20 +125,24 @@ fn thread_command_asked(s : Scope, db : sql_db::Db, key : String, thread : Int64
 }
 
 // What a `-stop` of a session ended in the store as it was taken: its wait; what had come by then and it had yet to take; or
-// neither, where that is left as it is for a person's 重试 (`keeps_failed`).
+// neither, where that is left as it is for a person's 重试 (`keeps_failed`). `told`: its chat was told so before
+// (`TurnEnds::stops_told`).
 struct StoppedInStore {
   waited : Bool
   dropped : Bool
   kept : Bool
+  told : Bool
 }
 
 // What a `-stop`, message `(thread, n)`, ends of `key` in the store, written as it is taken: nobody asks it again, so a wait
 // that went on, or a message before it that began a turn, would do what was stopped, and nobody be told.
 fn stop_in_store(t : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, n : Int64, at : Int64) -> Result[StoppedInStore, sql_db::SqlError] {
   let waited = stop_wait_in_db(t, key)?
+  tools_retry_over(t, owner, key)?
   let kept = !waited && rests_here(owner, key) && keeps_failed(t, owner, key)?
   let dropped = if kept { false } else { drop_pending_in_tx(t, key, at, upto=Some(thread_command_came(t, thread, n)?))?.0 }
-  Ok(StoppedInStore::{ waited, dropped, kept })
+  let asked = input_mark_key(InputMark::{ letter: false, thread: sql_db::int64_to_json(thread), n: sql_db::int64_to_json(n) })
+  Ok(StoppedInStore::{ waited, dropped, kept, told: owner.failover.turn_ends.stops_told.get(key) == Some(asked) })
 }
 
 // `cmd`, message `(thread, n)`, asked of session `key`, done now.
@@ -156,6 +152,7 @@ fn run_thread_command(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
   let mut ended : Option[StoppedInStore] = None
   let end = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { ended = Some(stop_in_store(t, owner, key, thread, n, at)?); Ok(()) }
   thread_command_asked(s, db, key, thread, n, at, fn(s : Scope) -> Unit {
+    if cmd is Stop { let _ = owner.failover.turn_ends.stops_told.remove(key) }
     let upto = thread_command_bound(db, thread, n)
     do_thread_command(w, s, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, jobs, upto~, ended~) }, fn(s : Scope) -> Result[Unit, CompactRefusal] { compact_chat(w, s, e, db, owner, key) })
   }, fn(s : Scope) -> Unit {

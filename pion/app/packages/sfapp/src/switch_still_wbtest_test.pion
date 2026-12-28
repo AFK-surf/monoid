@@ -4,6 +4,7 @@ import "dmath"
 import "halt"
 import "sf"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
 import "sfpages"
 import "signals"
@@ -136,11 +137,27 @@ fn still_after(t : ui::Tester, act : () -> Unit, anims? : Array[String]) -> Arra
 }
 
 ///|
-/// A row of the sidebar's list named `title` pressed.
+/// A row of the sidebar's list named `title` pressed (a link in a message may say the same words: the row is the one
+/// that begins in the sidebar's column).
 fn still_pick(t : ui::Tester, title : String) -> Unit {
-  match t.try_click(.Link, label=title) {
-    Ok(_) => ()
-    Err(e) => halt::saying("no row 「\{title}」: \{e}", loc="src/sfapp/switch_still_wbtest.mbt:137:15-137:54@stillfail")
+  let side = sfdesk::wide.side_w.get()
+  let rows = collections::arr_filter(t.semantics(), fn(s) {
+    !s.hidden && (match s.role { .Link => true, _ => false }) && s.label == title && s.rect.0 < side
+  })
+  if rows.length() != 1 {
+    halt::saying("\{rows.length()} rows 「\{title}」", loc="src/sfapp/switch_still_wbtest.mbt:137:15-137:54@stillfail")
+  }
+  let r = rows[0].rect
+  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+}
+
+///|
+/// What is wrong where the chat in view is not the one `title` names (none, as it should be).
+fn still_not_at(title : String) -> Array[String] {
+  match sfbase::app.nav.top() {
+    .Chat(r) if r.title == title => []
+    .Chat(r) => ["「\{title}」 picked, 「\{r.title}」 in view"]
+    _ => ["「\{title}」 picked, no chat in view"]
   }
 }
 
@@ -192,6 +209,7 @@ test "switch: chats picked one after another in the sidebar, the composer's curs
       for line in still_after(t, fn() { still_pick(t, title) }) {
         out.push("「\{title}」 \{line}")
       }
+      collections::arr_push_iter(out, collections::arr_iter(still_not_at(title)))
       // (the cursor out of it again, long enough: as cold for the next as for the first)
       still_cold(t)
     }
@@ -217,6 +235,7 @@ test "switch: 新建对话 and a chat back and forth: the bar, the page and the 
     for line in still_after(t, fn() { still_pick(t, "首页的列表改成按天分组") }, anims=floats) {
       out.push("a chat: \{line}")
     }
+    collections::arr_push_iter(out, collections::arr_iter(still_not_at("首页的列表改成按天分组")))
     for line in still_after(t, fn() { still_new_chat(t) }, anims=floats) {
       out.push("新建对话 again: \{line}")
     }
@@ -318,6 +337,7 @@ test "switch: a chat come while the hand is on the sidebar, a chat picked there 
     t.run_for(still_late * 8.0 + ui::move_most_ms)
     still_pick(t, "首页的列表改成按天分组")
     t.run_for(still_late * 8.0 + ui::move_most_ms)
+    collections::arr_push_iter(out, collections::arr_iter(still_not_at("首页的列表改成按天分组")))
     for line in still_after(t, fn() { t.move_to(s.w - 200.0, s.h / 2.0) }) {
       out.push("the hand gone: \{line}")
     }

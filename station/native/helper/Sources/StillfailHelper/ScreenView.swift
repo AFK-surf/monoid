@@ -170,25 +170,95 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// Frames asked for and not given yet; how many are currently in flight in VideoToolbox (up to `maxInFlight`).
   var wanted = 0
   var inFlight = 0
-  static let maxInFlight = 2
+  static let defaultMaxInFlight = 1
+  /// Above 2560×1440 (> 3,686,400 px) at > 60 fps, Apple Silicon's `rtvc` low-latency encoder caps throughput at
+  /// ~68–76 fps; skipping `EnableLowLatencyRateControl` routes directly to `ave.hevc`/`ave.avc` with relaxed VBV
+  /// and allows 2 in-flight frames to keep the hardware pipeline fed.
+  static let highResPixelThreshold = 2560 * 1440
+  var sessionLowLatency = false
+  var sessionHardware = false
+  var sessionPreferAve = false
+  var sessionRelaxedVBV = false
+
+  struct EncoderAttempt: Equatable {
+    let kind: String
+    let name: String
+    let lowLatency: Bool
+    let hardware: Bool
+    let full444: Bool
+  }
+
+  /// Whether `(width, height, fps)` should prefer `ave` before low-latency `rtvc`.
+  static func prefersAvePath(width: Int, height: Int, fps: Int) -> Bool {
+    fps > 60 && width > 0 && height > 0 && Int64(width) * Int64(height) > Int64(highResPixelThreshold)
+  }
+
+  /// Effective in-flight frame limit: 1 on `rtvc`, software fallback, or ≤60 fps paths (avoiding +10.6–11.5 ms
+  /// queueing latency); 2 only on the hardware high-resolution high-refresh `ave` path.
+  static func effectiveMaxInFlight(width: Int, height: Int, fps: Int, lowLatency: Bool, hardware: Bool) -> Int {
+    (hardware && !lowLatency && prefersAvePath(width: width, height: height, fps: fps)) ? 2 : defaultMaxInFlight
+  }
+
+  var maxInFlight: Int {
+    ScreenView.effectiveMaxInFlight(
+      width: size.0, height: size.1, fps: fps, lowLatency: sessionLowLatency, hardware: sessionHardware)
+  }
+
+  /// Ordered encoder creation attempts for `makeSession`.
+  /// - When `preferAve` is true, hardware `ave` is tried before low-latency `rtvc` (which remains as a same-codec
+  ///   fallback rather than being dropped).
+  /// - When `lockedCodec` is non-nil (rebuilding an active session), only candidates matching that negotiated codec
+  ///   are returned so a resize never silently switches H.265 -> H.264 (`avcC` into an HEVC decoder).
+  static func encoderAttempts(h265: Bool, try444: Bool, preferAve: Bool, lockedCodec: String? = nil) -> [EncoderAttempt] {
+    var attempts: [EncoderAttempt] = []
+    let allowH265 = lockedCodec == nil ? h265 : (lockedCodec == "h265")
+    let allowH264 = lockedCodec == nil || lockedCodec == "h264"
+    func appendHardwarePair(kind: String, full444: Bool) {
+      let rtvc = EncoderAttempt(kind: kind, name: "hardware, low latency", lowLatency: true, hardware: true, full444: full444)
+      let ave = EncoderAttempt(kind: kind, name: "hardware", lowLatency: false, hardware: true, full444: full444)
+      if preferAve {
+        attempts.append(ave)
+        attempts.append(rtvc)
+      } else {
+        attempts.append(rtvc)
+        attempts.append(ave)
+      }
+    }
+    if allowH265 {
+      if try444 { appendHardwarePair(kind: "h265", full444: true) }
+      appendHardwarePair(kind: "h265", full444: false)
+    }
+    if allowH264 {
+      appendHardwarePair(kind: "h264", full444: false)
+      attempts.append(EncoderAttempt(kind: "h264", name: "software", lowLatency: false, hardware: false, full444: false))
+    }
+    return attempts
+  }
+
   var forceKey = true
   /// Its display's mode changes are followed (`followDisplay`), until it stops.
   var following = false
   /// The key frame asked is of the picture last encoded (the screen at rest, sent again sharper: docs/remote-screens.md
   /// "Still"), and whether the session encodes finer now: its QP tightened to `stillQP` (moving frames capped adaptively
-  /// by `maxQP(for:)`) with at most a gentle `finerRateFactor` rate bump, never blowing the VBV bucket.
+  /// by `maxQP(for:width:height:)`) with at most a gentle `finerRateFactor` rate bump, never blowing the VBV bucket.
   var still = false
   var finer = false
   let stillQP = 28
   static let finerRateFactor = 1.15
   let stillFrom = 4_000_000
 
-  /// Adaptive QP ceiling by target bitrate: prevents QP 48–51 mosaic at normal/high rates while still letting the
-  /// encoder stay within budget on genuinely narrow (< 1.5 Mbps) links.
-  static func maxQP(for bits: Int) -> Int {
-    if bits >= 3_000_000 { return 38 }
-    if bits >= 1_500_000 { return 42 }
-    return 48
+  /// Adaptive QP ceiling by pixel density (`bits / (width * height)`, in bits/sec per pixel):
+  /// - `>= 1.4` bpp (1080p >= ~2.9 Mbps, 1440p >= ~5.2 Mbps): 38
+  /// - `>= 0.7` bpp (1080p >= ~1.45 Mbps, 1440p >= ~2.6 Mbps, 3.5K >= ~4.9 Mbps): 42
+  /// - `>= 0.5` bpp (1440p 2 Mbps, 3.5K 4 Mbps): 48
+  /// - `< 0.5` bpp (3.5K 1.5–2 Mbps, 1440p 1.5 Mbps): 51 so VideoToolbox stays within target bitrate.
+  static func maxQP(for bits: Int, width: Int, height: Int) -> Int {
+    let pixels = (width > 0 && height > 0) ? Double(width) * Double(height) : Double(1920 * 1080)
+    let bpp = Double(max(0, bits)) / pixels
+    if bpp >= 1.4 { return 38 }
+    if bpp >= 0.7 { return 42 }
+    if bpp >= 0.5 { return 48 }
+    return 51
   }
   var lastTs: Int64 = 0
   var lastConfig = Data()
@@ -847,19 +917,20 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     // session made anew keeps the codec it had).
     let lowLatency: [CFString: Any] = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
     let hardware: [CFString: Any] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
-    let h265 = hevc && (encoder.isEmpty || codec == "h265")
+    let lockedCodec: String? = encoder.isEmpty ? nil : codec
+    let h265 = hevc && (lockedCodec == nil || lockedCodec == "h265")
     // Once 4:4:4 falls back to 4:2:0, keep 4:2:0 for subsequent resizes of this view, matching the h265 latch above.
     let try444 = h265 && chroma444 && (encoder.isEmpty || full)
-    var tries: [(String, String, [CFString: Any], [CFString: Any]?)] = []
-    if try444 {
-      // hevc.rtvc returns noErr for HEVC_Main444_AutoLevel when imageBufferAttributes is nil yet silently outputs 4:2:0;
-      // explicit 444v imageBufferAttributes is required for true 4:4:4 output.
-      let fullAttrs: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange]
-      tries += [("h265", "hardware, low latency", lowLatency, fullAttrs), ("h265", "hardware", hardware, fullAttrs)]
-    }
-    if h265 { tries += [("h265", "hardware, low latency", lowLatency, nil), ("h265", "hardware", hardware, nil)] }
-    tries += [("h264", "hardware, low latency", lowLatency, nil), ("h264", "hardware", hardware, nil), ("h264", "software", [:], nil)]
-    for (kind, name, specification, sourceAttributes) in tries {
+    let preferAve = ScreenView.prefersAvePath(width: width, height: height, fps: fps)
+    // hevc.rtvc returns noErr for HEVC_Main444_AutoLevel when imageBufferAttributes is nil yet silently outputs 4:2:0;
+    // explicit 444v imageBufferAttributes is required for true 4:4:4 output.
+    let fullAttrs: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange]
+    let tries = ScreenView.encoderAttempts(h265: h265, try444: try444, preferAve: preferAve, lockedCodec: lockedCodec)
+    for attempt in tries {
+      let kind = attempt.kind
+      let name = attempt.name
+      let specification: [CFString: Any] = attempt.lowLatency ? lowLatency : (attempt.hardware ? hardware : [:])
+      let sourceAttributes: [CFString: Any]? = attempt.full444 ? fullAttrs : nil
       var made: VTCompressionSession?
       let status = VTCompressionSessionCreate(
         allocator: nil, width: Int32(width), height: Int32(height), codecType: kind == "h265" ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
@@ -886,9 +957,10 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
         continue
       }
       let rate = bitrate ?? max(1_000_000, width * height * 3)
-      ScreenView.setRate(made, rate)
-      // Cap frame QP adaptively by bitrate so high/medium links avoid mosaic while narrow links stay within budget.
-      _ = set(kVTCompressionPropertyKey_MaxAllowedFrameQP, ScreenView.maxQP(for: rate))
+      let relaxedVBV = preferAve && !attempt.lowLatency && attempt.hardware
+      ScreenView.setRate(made, rate, relaxedVBV: relaxedVBV)
+      // Cap frame QP adaptively by pixel density (bpp) so high/medium links avoid mosaic while narrow links stay within budget.
+      _ = set(kVTCompressionPropertyKey_MaxAllowedFrameQP, ScreenView.maxQP(for: rate, width: width, height: height))
       // As many a second as asked (at 120 set for 60, each picture was sized for 60 and twice the rate went).
       _ = set(kVTCompressionPropertyKey_ExpectedFrameRate, fps)
       // Explicit large GOP (~1h / 999999 frames): on Apple Silicon VideoToolbox, leaving these unset or 0
@@ -898,14 +970,17 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       _ = set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 3600)
       // The pictures' colours in the stream's VUI (as each picture is tagged: `colors`).
       for (key, value) in colors { _ = set(key, value) }
-      let prepared = VTCompressionSessionPrepareToEncodeFrames(made)
-      if sourceAttributes != nil && prepared != noErr {
+      if VTCompressionSessionPrepareToEncodeFrames(made) != noErr {
         VTCompressionSessionInvalidate(made)
         continue
       }
       finer = false
       session = made
       size = (width, height)
+      sessionLowLatency = attempt.lowLatency
+      sessionHardware = attempt.hardware
+      sessionPreferAve = preferAve
+      sessionRelaxedVBV = relaxedVBV
       codec = kind
       full = profile == ScreenView.hevcMain444 as String
       encoder = "\(name), \(profile)\(full ? ", 4:4:4" : ""), \(rate) bps"
@@ -914,14 +989,30 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     return false
   }
 
+  private func failEncoder(_ reason: String) {
+    ended = true
+    channel.sendJSON(4, ["stopped": reason])
+    channel.end()
+  }
+
   /// Encodes the latest picture when one is wanted and it is new (or a key frame was asked for).
   func pump() {
     if jpeg { return pumpJPEG() }
-    guard !ended, wanted > 0, inFlight < ScreenView.maxInFlight, fresh, let source = latest, var current = session else { return }
+    guard !ended, wanted > 0, inFlight < maxInFlight, fresh, let source = latest else { return }
+    guard var current = session else {
+      if inFlight == 0 && !encoder.isEmpty {
+        failEncoder("encoder session unavailable for \(codec)")
+      }
+      return
+    }
     let frame = framing(source)
-    if frame.size != size {
-      // Drain the old encoder before copying pixels. Its replacement selects the format for the crop.
-      guard inFlight == 0, makeSession(frame.size.0, frame.size.1), let replacement = session else { return }
+    if frame.size != size || ScreenView.prefersAvePath(width: frame.size.0, height: frame.size.1, fps: fps) != sessionPreferAve {
+      // Drain the old encoder before copying pixels. Its replacement selects the format and encoder path for the frame.
+      guard inFlight == 0 else { return }
+      guard makeSession(frame.size.0, frame.size.1), let replacement = session else {
+        failEncoder("failed to recreate \(codec) encoder for \(frame.size.0)x\(frame.size.1)")
+        return
+      }
       current = replacement
       forceKey = true
     }
@@ -1326,36 +1417,50 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       self.bitrate = clamped
       if let session = self.session {
         let target = self.finer ? Int(Double(clamped) * ScreenView.finerRateFactor) : clamped
-        ScreenView.setRate(session, target)
+        ScreenView.setRate(session, target, relaxedVBV: self.sessionRelaxedVBV)
         VTSessionSetProperty(
           session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP,
-          value: (self.finer ? self.stillQP : ScreenView.maxQP(for: clamped)) as CFTypeRef)
+          value: (self.finer ? self.stillQP : ScreenView.maxQP(for: clamped, width: self.size.0, height: self.size.1)) as CFTypeRef)
       }
     }
   }
 
   /// The pictures from the next on encoded finer (a still one's key frame) or as the moving ones are. Keeps the VBV
-  /// bucket intact with an adaptive QP ceiling (`stillQP` vs `maxQP(for:)`) and at most a gentle `finerRateFactor` bump.
+  /// bucket intact with an adaptive QP ceiling (`stillQP` vs `maxQP(for:width:height:)`) and at most a gentle `finerRateFactor` bump.
   func setFiner(_ on: Bool, _ session: VTCompressionSession) {
     if on == finer { return }
     finer = on
     let base = bitrate ?? max(1_000_000, size.0 * size.1 * 3)
-    VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP, value: (on ? stillQP : ScreenView.maxQP(for: base)) as CFTypeRef)
+    VTSessionSetProperty(
+      session, key: kVTCompressionPropertyKey_MaxAllowedFrameQP,
+      value: (on ? stillQP : ScreenView.maxQP(for: base, width: size.0, height: size.1)) as CFTypeRef)
     if let bitrate {
-      ScreenView.setRate(session, on ? Int(Double(bitrate) * ScreenView.finerRateFactor) : bitrate)
+      ScreenView.setRate(session, on ? Int(Double(bitrate) * ScreenView.finerRateFactor) : bitrate, relaxedVBV: sessionRelaxedVBV)
     }
   }
 
-  /// Tight short-window VBV (`rateWindow` = 0.25s, `ratePeak` = 1.15×) so a single frame cannot burst 1 s of budget
-  /// and starve the next 30 frames into mosaic.
+  /// Tight short-window VBV (`rateWindow` = 0.25s, `ratePeak` = 1.15×) on `rtvc` so a single frame cannot burst 1 s of
+  /// budget and starve the next 30 frames into mosaic; relaxed VBV (`aveRateWindow` = 1.0s, `aveRatePeak` = 1.5×) on
+  /// high-resolution high-refresh `ave` so tight VBV does not cause ~30% bitrate undershoot.
   static let ratePeak = 1.15
   static let rateWindow = 0.25
   static let minVbvBytes = 64_000.0
-  static func setRate(_ session: VTCompressionSession, _ bits: Int) {
+  static let aveRatePeak = 1.5
+  static let aveRateWindow = 1.0
+  static let aveMinVbvBytes = 256_000.0
+
+  static func dataRateLimits(bits: Int, relaxedVBV: Bool) -> (bytes: Double, window: Double) {
+    let window = relaxedVBV ? aveRateWindow : rateWindow
+    let peak = relaxedVBV ? aveRatePeak : ratePeak
+    let floor = relaxedVBV ? aveMinVbvBytes : minVbvBytes
+    return (max(Double(bits) / 8.0 * window * peak, floor), window)
+  }
+
+  static func setRate(_ session: VTCompressionSession, _ bits: Int, relaxedVBV: Bool = false) {
     VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bits as CFTypeRef)
     // [bytes, seconds] (an encoder that takes no such limit keeps the average alone).
-    let vbvBytes = max(Double(bits) / 8.0 * rateWindow * ratePeak, minVbvBytes)
-    let limits = [NSNumber(value: vbvBytes), NSNumber(value: rateWindow)] as CFArray
+    let (vbvBytes, window) = dataRateLimits(bits: bits, relaxedVBV: relaxedVBV)
+    let limits = [NSNumber(value: vbvBytes), NSNumber(value: window)] as CFArray
     VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: limits)
   }
 

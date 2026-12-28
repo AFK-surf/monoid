@@ -299,7 +299,12 @@ fn run_quota_reset(w : World, stop : host_runtime::CancelToken, data : String, s
   let outcome_res : Result[String, (Int, String)] = match rt {
     "claude" => {
       let home = home_of_profile(data, profile)
-      let version = match run_status_cmd(w, stop, ["claude", "--version"], Map::new(), [], home) {
+      let ver_env : Map[String, String] = Map::new()
+      let ver_unset : Array[String] = []
+      if data != "" {
+        host_upkeep::apply_own_nodes_to_env_map(ver_env, ver_unset, station_environment(), data, station_sys::os_name(), station_sys::arch_name())
+      }
+      let version = match run_status_cmd(w, stop, ["claude", "--version"], ver_env, ver_unset, home) {
         Some((_, out, _)) => parse_claude_version(out)
         None => None
       }
@@ -389,8 +394,9 @@ pub fn codex_reset_launch(w : World, data : String, raw : base_codec::Json, stat
   // (config.json read here: every caller runs on a pool, never the actor)
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
   let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
   let sep = path_sep(os)
-  let set = codex_reset_env(profile, station_env, agent_env, sep, fn(p : String) -> Bool { fs_exists(w, p) })
+  let set = codex_reset_env(profile, station_env, agent_env, sep, fn(p : String) -> Bool { fs_exists(w, p) }, data=data, os=os, arch=arch)
   let pool_borrowed = match raw {
     Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw))
     _ => None
@@ -407,13 +413,36 @@ pub fn codex_reset_launch(w : World, data : String, raw : base_codec::Json, stat
 /// `build_codex_launch` alike): `station_env`, the station's, less `codex_scrubbed`, config.json's `agentEnv` over it
 /// (`cleanEnv`, so a proxy or certificate the station's owners set for what it starts is there), the profile's over that
 /// (its files named with `sep`), `CODEX_HOME` its home, the system's root certificates where none is named (`exists`),
-/// this machine kept out of a proxy.
-fn codex_reset_env(profile : station_drivers::Profile, station_env : Array[(String, String)], agent_env : Array[(String, String)], sep : String, exists : (String) -> Bool) -> Map[String, String] {
-  let env = station_drivers::keep_local(station_drivers::env_merge(
-    station_drivers::clean_env(station_env, agent_env, station_drivers::codex_scrubbed()),
+/// this machine kept out of a proxy, and station-owned Node bins appended to `PATH`.
+fn codex_reset_env(
+  profile : station_drivers::Profile,
+  station_env : Array[(String, String)],
+  agent_env : Array[(String, String)],
+  sep : String,
+  exists : (String) -> Bool,
+  data~ : String = "",
+  os~ : String = station_sys::os_name(),
+  arch~ : String = station_sys::arch_name(),
+  saved~ : () -> Option[Array[String]] = saved_windows_dirs,
+) -> Map[String, String] {
+  let ci = station_drivers::env_is_case_insensitive(os)
+  let env0 = station_drivers::keep_local(station_drivers::env_merge(
+    station_drivers::clean_env(station_env, agent_env, station_drivers::codex_scrubbed(), case_insensitive=ci),
     station_drivers::expand_route(station_drivers::profile_env(profile, station_drivers::RuntimeKind::Codex, sep), profile.id),
+    case_insensitive=ci,
   ))
+  let mut env = station_drivers::with_ca_bundle(station_drivers::env_set(env0, "CODEX_HOME", profile.home), exists)
+  let cur_path = spec_env_path(env.to_imm(), "", os)
+  let own = if data != "" { host_upkeep::path_with_own_nodes_for(cur_path, data, os, arch) } else { cur_path }
+  let effective_path = if inherits_windows_path(os, agent_env, profile.env) {
+    launch_command_path(own, "codex", os, true, saved~).unwrap_or(own)
+  } else {
+    own
+  }
+  if effective_path != cur_path {
+    env = station_drivers::env_set(env, "PATH", effective_path, case_insensitive=os == "win32")
+  }
   let set : Map[String, String] = Map::new()
-  for pair in station_drivers::with_ca_bundle(station_drivers::env_set(env, "CODEX_HOME", profile.home), exists) { set.set(pair.0, pair.1) }
+  for pair in env { set.set(pair.0, pair.1) }
   set
 }

@@ -1,0 +1,785 @@
+// Tests for `views::FILED_NAMED` covering index (`chat_client`), `views::FILED_NAMED_FALLBACK` bounded
+// rowid fallback, zero whole-row alias promotion (intra-folder and cross-folder causal chains),
+// `Updated`/`Status` boundary-tie short-circuiting, `Manual` prefix cutoff (including cross-row
+// `id == other clientKey` collisions), `by_hand` deduplication, `store::chat_client_index_ok`,
+// cooperative yield inside `FiledChoice::named`, invalidation across `UPDATE chat SET client_key` and
+// `run_soon` rollbacks, and 200 vs 2,000 stale archived keys.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn fn_row(id : String, thread : Int, folder : String, at : Int64, created : Int64, client_key~ : String = "", archived~ : Bool = false, status~ : Int = 0, unread~ : Bool = false, pinned~ : Option[Int64] = None) -> base_codec::Json {
+  let mut row = gp_chat(id, thread, folder, at, mine=true, running=status == 1, unread~, pinned~)
+  row = present::cj_with(row, "createdAt", base_codec::json_int64(created))
+  if client_key.length() > 0 { row = present::cj_with(row, "clientKey", base_codec::json_str(client_key)) }
+  if archived { row = present::cj_with(row, "archived", base_codec::json_int64(at)) }
+  personal_row(row)
+}
+
+fn fn_setup(rows_by_st : Array[Array[base_codec::Json]], folders : Array[String]) -> (ClientCore, sqlite_shell::SqliteShell, effect::Runtime) {
+  let rt = effect::Runtime::new()
+  let (core, shell) = ok_core(rt, [])
+  match store::ensure_chat_indexes_later(core.db, fn(n : String) -> Bool { n == "chat_client" }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ensure chat_client failed: " + e.message)
+  }
+  ok_snapshot(core, rows_by_st[0])
+  let st_defs : Array[String] = []
+  for k in 0..<rows_by_st.length() {
+    st_defs.push("{\"id\":\"st" + (k + 1).to_string() + "\",\"online\":true}")
+  }
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":2,\"members\":[],\"stations\":[" + st_defs.join(",") + "]}", confirmed=Some(2000L))
+  for k in 1..<rows_by_st.length() {
+    core.attach_station_transport(pa_station(k), FileStation::new().transport(), workspace=OPS_WS)
+    match core.station_events(pa_station(k)) {
+      Some(ev) => { let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(rows_by_st[k]))])) }
+      None => panic("no station " + k.to_string())
+    }
+  }
+  core.set_online(true)
+  for i in 0..<folders.length() {
+    let f = folders[i]
+    let _ = gp_call(core, 500 + i, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"" + f + "\",\"name\":\"" + f + "\"}")
+  }
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "setup flushed")
+  (core, shell, rt)
+}
+
+fn fn_plan(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + stmt, params~) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("explain failed: " + e.message)
+  }
+  let out : Array[String] = []
+  for r in rows { out.push(sql::col_text(r, 3)) }
+  out.join(" / ")
+}
+
+fn fn_assert_covering_plan(plan : String, label : String) -> Unit {
+  gp_must(plan.contains("SEARCH c USING COVERING INDEX chat_client"), label + ": expected covering index search, got: " + plan)
+  gp_must(plan.contains("station=?") && plan.contains("client_key=?"), label + ": expected station=? and client_key=?, got: " + plan)
+  gp_must(!plan.contains("SCAN chat"), label + ": unexpected table scan: " + plan)
+}
+
+fn fn_assert_fallback_plan(plan : String, label : String) -> Unit {
+  gp_must(plan.contains("INTEGER PRIMARY KEY (rowid=?)"), label + ": expected rowid lookup, got: " + plan)
+  gp_must(!plan.contains("SCAN chat"), label + ": unexpected table scan: " + plan)
+}
+
+fn fn_count_stmt(shell : sqlite_shell::SqliteShell, from : Int, target : String) -> (Int, Int64, String) {
+  let mut count = 0
+  let mut steps = 0L
+  let mut last_param = ""
+  for i in from..<shell.ran.length() {
+    if shell.ran[i] == target {
+      count += 1
+      steps += shell.ran_steps[i]
+      if shell.ran_params[i].length() > 0 {
+        last_param = match shell.ran_params[i][0] {
+          base_codec::Json::Str(s) => s
+          other => base_codec::json_stringify(other)
+        }
+      }
+    }
+  }
+  (count, steps, last_param)
+}
+
+fn fn_count_named(shell : sqlite_shell::SqliteShell, from : Int) -> (Int, Int64, String) {
+  fn_count_stmt(shell, from, views::FILED_NAMED)
+}
+
+fn fn_count_fallback(shell : sqlite_shell::SqliteShell, from : Int) -> (Int, Int64, String) {
+  fn_count_stmt(shell, from, views::FILED_NAMED_FALLBACK)
+}
+
+fn fn_ask(core : ClientCore, shell : sqlite_shell::SqliteShell, window : Int, whole : Bool, reset~ : Bool = true) -> (String, String, Int, Int, Int64, String) {
+  if reset {
+    core.rows_memo = views::RowsMemo::new()
+    core.chats_windows.forget_made()
+  }
+  core.chats_windows.filed_whole = whole
+  let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
+  let from = shell.ran.length()
+  let work = ChatListWork::new(fn() -> Int64 { 0L })
+  let value = match core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, core.own_topic_host(), window=Some(window), work=Some(work)) {
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+    _ => panic("no list")
+  }
+  let (named_n, named_steps, last_param) = fn_count_named(shell, from)
+  let reads = core.rows_memo.json_reads
+  core.chats_windows.filed_whole = false
+  (value, CHATS_PATHS[work.path], reads, named_n, named_steps, last_param)
+}
+
+fn fn_diff_check(core : ClientCore, shell : sqlite_shell::SqliteShell, window : Int, label : String, reset~ : Bool = true) -> (String, String, Int, Int, Int64, String) {
+  let (narrow, path, reads, named_n, named_steps, last_param) = fn_ask(core, shell, window, false, reset~)
+  let kept_memo = core.rows_memo
+  let (whole, _, _, _, _, _) = fn_ask(core, shell, window, true, reset=true)
+  core.rows_memo = kept_memo
+  core.chats_windows.forget_made()
+  gp_must(path == "narrow", label + ": expected narrow, got " + path + " reads=" + reads.to_string() + " narrow=" + narrow + "\n whole=" + whole)
+  gp_must(narrow == whole, label + ": " + fc_differ(narrow, whole))
+  (narrow, path, reads, named_n, named_steps, last_param)
+}
+
+fn fn_set_hand(core : ClientCore, id : Int, folder : String, keys : Array[String]) -> Unit {
+  let arr : Array[base_codec::Json] = []
+  for k in keys { arr.push(base_codec::json_str(k)) }
+  let body = "{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{\"" + folder + "\":" + base_codec::json_stringify(base_codec::json_arr(arr)) + "}}"
+  let v = gp_call(core, id, "folder.reorder", body)
+  gp_must(base_codec::json_get(v, "ok").is_some(), "reorder failed: " + base_codec::json_stringify(v))
+}
+
+fn fn_set_sort(core : ClientCore, id : Int, sort : String) -> Unit {
+  let encoded = if sort.length() == 0 { "null" } else { "\"" + sort + "\"" }
+  let v = gp_call(core, id, "prefs.set", "{\"folderSort\":" + encoded + "}")
+  gp_must(base_codec::json_get(v, "ok").is_some(), "prefs.set sort failed: " + base_codec::json_stringify(v))
+}
+
+fn fn_folder_ids(json_text : String, folder_key : String) -> Array[String] {
+  let out : Array[String] = []
+  for g in present::cj_arr(gp_parse(json_text), "groups") {
+    if present::cj_string(g, "key") != Some(folder_key) { continue }
+    for item in present::cj_arr(g, "items") {
+      out.push(present::cj_string(item, "station").unwrap_or("") + "/" + present::cj_string(item, "id").unwrap_or(""))
+    }
+  }
+  out
+}
+
+test "filed_rows named: EXPLAIN QUERY PLAN covers chat_client and fallback probes rowid; index DDL validation" {
+  gp_must(store::chat_client_index_ok("CREATE INDEX chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"), "canonical ddl ok")
+  gp_must(store::chat_client_index_ok("CREATE INDEX IF NOT EXISTS chat_client ON chat(station,client_key) where client_key is not null;"), "compact lowercase ddl ok")
+  gp_must(store::chat_client_index_ok("CREATE INDEX chat_client ON \"chat\" ( station , client_key ) WHERE client_key IS NOT NULL"), "quoted table spaced ddl ok")
+  gp_must(!store::chat_client_index_ok("CREATE INDEX chat_client ON other (station, client_key) WHERE client_key IS NOT NULL"), "other table rejected")
+  gp_must(!store::chat_client_index_ok(""), "empty ddl rejected")
+  gp_must(!store::chat_client_index_ok("CREATE INDEX chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL AND archived = 0"), "archived filter rejected")
+  gp_must(!store::chat_client_index_ok("CREATE INDEX chat_client ON chat (station, client_key) WHERE archived = 0 AND client_key IS NOT NULL"), "leading archived filter rejected")
+  gp_must(!store::chat_client_index_ok("CREATE INDEX chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL AND hidden = 0"), "extra hidden filter rejected")
+  gp_must(!store::chat_client_index_ok("CREATE INDEX chat_client ON chat (station, id) WHERE client_key IS NOT NULL"), "wrong column rejected")
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<12 {
+    rows.push(fn_row("c" + i.to_string(), i + 1, "f1", FC_NOW - i.to_int64() * 1000L, FC_NOW - i.to_int64() * 1000L, client_key="ck-" + i.to_string(), archived=i >= 8))
+  }
+  let (core, shell, _rt) = fn_setup([rows], ["f1"])
+  let idx_rows = match core.db.all("SELECT name, sql, type, tbl_name FROM sqlite_master WHERE type = 'index' AND name = 'chat_client'") {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  gp_must(idx_rows.length() == 1 && sql::col_text(idx_rows[0], 2) == "index" && sql::col_text(idx_rows[0], 3) == "chat" && store::chat_client_index_ok(sql::col_text(idx_rows[0], 1)), "chat_client index valid")
+  gp_must(core.db.verified_tables.contains("chat_client"), "chat_client marked verified")
+  let st0 = pa_station(0)
+  let probe = base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_arr([base_codec::json_str(st0), base_codec::json_str("ck-0")]),
+    base_codec::json_arr([base_codec::json_str(st0), base_codec::json_str("ck-9")]),
+  ]))
+  fn_assert_covering_plan(fn_plan(core.db, views::FILED_NAMED, [base_codec::json_str(probe)]), "static covering")
+  fn_assert_fallback_plan(fn_plan(core.db, views::FILED_NAMED_FALLBACK, [base_codec::json_str("[1,2]")]), "static fallback")
+  fn_set_hand(core, 700, "f1", [st0 + "/ck-9", st0 + "/ck-7"])
+  let (out, _, reads, named_n, _, last_param) = fn_diff_check(core, shell, 3, "covering live")
+  gp_must(named_n == 1 && reads == 3, "expected 1 FILED_NAMED and 3 reads, got " + named_n.to_string() + "/" + reads.to_string())
+  let shown = fn_folder_ids(out, "folder:f1")
+  gp_must(shown.length() == 3 && shown[0] == st0 + "/c7", "c7 promoted by client_key: " + shown.join(", "))
+  fn_assert_covering_plan(fn_plan(core.db, views::FILED_NAMED, [base_codec::json_str(last_param)]), "live covering")
+  shell.dispose()
+}
+
+test "filed_rows named: sequential alias chains stay bounded intra-folder and cross-folder" {
+  let st0 = pa_station(0)
+  // (1) Intra-folder chain: 2 expanded folders x 100 rows, strict descending last_active (no tie crossing left=5),
+  // clientKey = [seed, c0..c98], by_hand = [seed, c0..c99], updated:desc -> json_reads == 5 and 0 FILED_NAMED calls.
+  let intra_rows : Array[base_codec::Json] = []
+  let intra_hand : Array[String] = []
+  for f in 1..<3 {
+    let fid = "f" + f.to_string()
+    let keys : Array[String] = [st0 + "/ck-seed-" + fid]
+    for i in 0..<100 {
+      let id = fid + "c" + i.to_string()
+      let ck = if i == 0 { "ck-seed-" + fid } else { fid + "c" + (i - 1).to_string() }
+      let ts = FC_NOW - (f * 1000 + i).to_int64() * 1000L
+      intra_rows.push(fn_row(id, f * 1000 + i + 1, fid, ts, ts, client_key=ck))
+      keys.push(st0 + "/" + id)
+    }
+    let arr : Array[base_codec::Json] = []
+    for k in keys { arr.push(base_codec::json_str(k)) }
+    intra_hand.push("\"" + fid + "\":" + base_codec::json_stringify(base_codec::json_arr(arr)))
+  }
+  let (ic, is_, _irt) = fn_setup([intra_rows], ["f1", "f2"])
+  let ir = gp_call(ic, 704, "folder.reorder", "{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{" + intra_hand.join(",") + "}}")
+  gp_must(base_codec::json_get(ir, "ok").is_some(), "intra reorder ok")
+  fn_set_sort(ic, 705, "updated:desc")
+  let (_, _, reads_intra, n_intra, _, _) = fn_diff_check(ic, is_, 5, "intra-folder alias chain")
+  gp_must(reads_intra == 5 && n_intra == 0, "intra-folder chain expected reads=5 and 0 FILED_NAMED, got " + reads_intra.to_string() + "/" + n_intra.to_string())
+  is_.dispose()
+  // (2a) Minimal cross-folder chain: 2 folders x 2 rows, window=1 -> reads == 1 and 1 FILED_NAMED call.
+  let min_rows = [
+    fn_row("f1c0", 1, "f1", FC_NOW, FC_NOW, client_key="ck-seed-1"),
+    fn_row("f1c1", 2, "f1", FC_NOW - 1000L, FC_NOW - 1000L, client_key="f1c0"),
+    fn_row("f2c0", 3, "f2", FC_NOW - 2000L, FC_NOW - 2000L, client_key="ck-seed-2"),
+    fn_row("f2c1", 4, "f2", FC_NOW - 3000L, FC_NOW - 3000L, client_key="f2c0"),
+  ]
+  let (mc, ms, _mrt) = fn_setup([min_rows], ["f1", "f2"])
+  let mr = gp_call(mc, 706, "folder.reorder", "{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{\"f1\":[\"" + st0 + "/ck-seed-1\",\"" + st0 + "/f1c0\",\"" + st0 + "/f1c1\"],\"f2\":[\"" + st0 + "/ck-seed-2\",\"" + st0 + "/f2c0\",\"" + st0 + "/f2c1\"]}}")
+  gp_must(base_codec::json_get(mr, "ok").is_some(), "min cross reorder ok")
+  let (_, _, reads_min, n_min, _, _) = fn_diff_check(mc, ms, 1, "minimal cross-folder alias chain")
+  gp_must(reads_min == 1 && n_min == 1, "minimal cross-folder chain expected reads=1 and 1 FILED_NAMED, got " + reads_min.to_string() + "/" + n_min.to_string())
+  ms.dispose()
+  // (2b) Full cross-folder chain: 40 expanded folders x 6 rows, window=5 -> reads == 5 and 1 FILED_NAMED call.
+  let cross_folders : Array[String] = []
+  let cross_rows : Array[base_codec::Json] = []
+  let cross_hand : Array[String] = []
+  for f in 0..<40 {
+    let fid = "g" + (if f < 10 { "0" } else { "" }) + f.to_string()
+    cross_folders.push(fid)
+    let keys : Array[String] = [st0 + "/ck-seed-" + fid]
+    for i in 0..<6 {
+      let id = fid + "c" + i.to_string()
+      let ck = if i == 0 { "ck-seed-" + fid } else { fid + "c" + (i - 1).to_string() }
+      let ts = FC_NOW - (f * 10 + i).to_int64() * 1000L
+      cross_rows.push(fn_row(id, f * 10 + i + 1, fid, ts, ts, client_key=ck))
+      keys.push(st0 + "/" + id)
+    }
+    let arr : Array[base_codec::Json] = []
+    for k in keys { arr.push(base_codec::json_str(k)) }
+    cross_hand.push("\"" + fid + "\":" + base_codec::json_stringify(base_codec::json_arr(arr)))
+  }
+  let (cc, cs, _crt) = fn_setup([cross_rows], cross_folders)
+  let cr = gp_call(cc, 707, "folder.reorder", "{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{" + cross_hand.join(",") + "}}")
+  gp_must(base_codec::json_get(cr, "ok").is_some(), "cross reorder ok")
+  let (_, _, reads_cross, n_cross, _, _) = fn_diff_check(cc, cs, 5, "40-folder cross-folder alias chain")
+  gp_must(reads_cross == 5 && n_cross == 1, "40-folder chain expected reads=5 and 1 FILED_NAMED, got " + reads_cross.to_string() + "/" + n_cross.to_string())
+  cs.dispose()
+}
+
+test "filed_rows named: cross-row id==clientKey collision in Manual, Updated, and Status sorts" {
+  let st0 = pa_station(0)
+  // Exact 3-row counterexample: A=(a, x), B=(b, a), C=(c, y), by_hand=[st/a, st/c, st/x], window=2 -> [a, b], reads=2.
+  let rows = [
+    fn_row("a", 30, "f1", FC_NOW, FC_NOW, client_key="x", unread=true),
+    fn_row("b", 20, "f1", FC_NOW - 1000L, FC_NOW - 1000L, client_key="a", unread=true),
+    fn_row("c", 10, "f1", FC_NOW - 2000L, FC_NOW - 2000L, client_key="y", unread=true),
+  ]
+  let (core, shell, _rt) = fn_setup([rows], ["f1"])
+  fn_set_hand(core, 701, "f1", [st0 + "/a", st0 + "/c", st0 + "/x"])
+  let (out_m, _, reads_m, n_m, _, param_m) = fn_diff_check(core, shell, 2, "manual collision")
+  gp_must(n_m == 1 && reads_m == 2, "manual collision expected 1 query and 2 reads, got " + n_m.to_string() + "/" + reads_m.to_string())
+  gp_must(!param_m.contains("\"x\""), "manual cutoff excludes suffix x: " + param_m)
+  let shown_m = fn_folder_ids(out_m, "folder:f1")
+  gp_must(shown_m.length() == 2 && shown_m[0] == st0 + "/a" && shown_m[1] == st0 + "/b", "expected [a, b], got " + shown_m.join(", "))
+  shell.dispose()
+  // Updated/Status tie-break where clientKey == another row's id sits AFTER the left-th live id.
+  let tie_ts = FC_NOW - 5000L
+  let old_ts = FC_NOW - 20000L
+  let tie_rows = [
+    fn_row("a3", 50, "f1", old_ts, old_ts, unread=true),
+    fn_row("a4", 40, "f1", old_ts - 1000L, old_ts - 1000L, unread=true),
+    fn_row("a2", 30, "f1", old_ts - 2000L, old_ts - 2000L, unread=true),
+    fn_row("a1", 20, "f1", tie_ts, FC_NOW - 3000L, unread=true),
+    fn_row("a0", 15, "f1", tie_ts, FC_NOW - 2000L, unread=true),
+    fn_row("t_tie", 1, "f1", tie_ts, FC_NOW - 1000L, client_key="a2", unread=true),
+  ]
+  let (c2, s2, _rt2) = fn_setup([tie_rows], ["f1"])
+  fn_set_hand(c2, 702, "f1", [st0 + "/a3", st0 + "/a4", st0 + "/a2"])
+  for s in ["updated:desc", "updated:asc", "status"] {
+    fn_set_sort(c2, 703, s)
+    let (out_t, _, reads_t, n_t, _, param_t) = fn_diff_check(c2, s2, 2, "tie collision sort=" + s)
+    gp_must(reads_t == 2, "sort=" + s + " expected exactly 2 reads, got " + reads_t.to_string())
+    let ids_t = fn_folder_ids(out_t, "folder:f1")
+    if s == "updated:asc" {
+      // No tie crosses left=2 under updated:asc (a2, a4 strictly oldest), so 0 SQL!
+      gp_must(n_t == 0, "updated:asc without boundary tie must skip FILED_NAMED, got " + n_t.to_string())
+      gp_must(ids_t.length() == 2 && ids_t[0] == st0 + "/a2" && ids_t[1] == st0 + "/a4", "updated:asc order: " + ids_t.join(", "))
+    } else {
+      gp_must(n_t == 1 && param_t.contains("\"a2\""), "sort=" + s + " must query a2 after left ids: " + param_t)
+      gp_must(ids_t.length() == 2 && ids_t[0] == st0 + "/t_tie", "sort=" + s + " t_tie tie-break: " + ids_t.join(", "))
+    }
+  }
+  s2.dispose()
+}
+
+test "filed_rows named: differential equivalence across all sorts, cutoffs, duplicates, multi-station, and overlaps" {
+  let st0 = pa_station(0)
+  let st1 = pa_station(1)
+  let st2 = pa_station(2)
+  let r0 : Array[base_codec::Json] = []
+  let r1 : Array[base_codec::Json] = []
+  let r2 : Array[base_codec::Json] = []
+  for i in 0..<6 {
+    let ts = FC_NOW - (i / 2).to_int64() * 5000L
+    r0.push(fn_row("a" + i.to_string(), i + 1, "f1", ts, FC_NOW - i.to_int64() * 10000L, client_key="ck-a" + i.to_string(), unread=true))
+  }
+  r0.push(fn_row("arch0", 50, "f1", FC_NOW, FC_NOW, client_key="ck-arch0", archived=true))
+  r0.push(fn_row("other0", 51, "f2", FC_NOW, FC_NOW, client_key="ck-other0", unread=true))
+  for i in 0..<3 {
+    let ts = FC_NOW - 10000L
+    r1.push(fn_row("b" + i.to_string(), 10 + i, "f1", ts, FC_NOW - (i + 6).to_int64() * 10000L, client_key="ck-b" + i.to_string(), unread=true))
+  }
+  r2.push(fn_row("z0", 20, "f1", FC_NOW - 10000L, FC_NOW - 90000L, client_key="ck-z0", unread=true))
+  let (core, shell, _rt) = fn_setup([r0, r1, r2], ["f1", "f2"])
+  let mixed = [
+    st0 + "/ck-arch0", st0 + "/ck-arch0", st0 + "/ck-other0", st0 + "/ck-missing",
+    st2 + "/ck-z0", st2 + "/ck-z0", st1 + "/ck-b2", st0 + "/ck-a5",
+    st0 + "/a0", st0 + "/a1", st0 + "/a2",
+  ]
+  fn_set_hand(core, 701, "f1", mixed)
+  // Window=4 crosses the timestamp tie at FC_NOW - 10000L (a4, a5, b0, b1, b2, z0) for updated:asc;
+  // for updated:desc and status, top 4 are strictly >= FC_NOW - 5000L (no boundary tie at left=4 -> 0 SQL!).
+  for s in ["", "created:desc", "created:asc", "updated:desc", "updated:asc", "status"] {
+    fn_set_sort(core, 710, s)
+    let (_, _, reads_s, named_n, _, last_param) = fn_diff_check(core, shell, 4, "sort=" + s)
+    gp_must(reads_s == 4, "sort=" + s + " expected 4 reads, got " + reads_s.to_string())
+    if s == "created:desc" || s == "created:asc" || s == "updated:desc" || s == "status" {
+      gp_must(named_n == 0, "sort=" + s + " must skip FILED_NAMED, got " + named_n.to_string())
+    } else {
+      gp_must(named_n == 1, "sort=" + s + " expected 1 FILED_NAMED, got " + named_n.to_string())
+      gp_must(last_param.split("ck-arch0").length() == 2, "ck-arch0 not deduplicated: " + last_param)
+      gp_must(last_param.split("ck-z0").length() == 2, "ck-z0 not deduplicated: " + last_param)
+    }
+  }
+  fn_set_sort(core, 720, "")
+  fn_set_hand(core, 721, "f1", [st0 + "/a0", st0 + "/a1", st0 + "/a2", st0 + "/ck-a5"])
+  let (out_m1, _, _, n_m1, _, p_m1) = fn_diff_check(core, shell, 4, "left-1")
+  gp_must(n_m1 == 1 && p_m1.contains("ck-a5"), "left-1 must query ck-a5")
+  gp_must(fn_folder_ids(out_m1, "folder:f1")[3] == st0 + "/a5", "left-1 promoted a5")
+  fn_set_hand(core, 722, "f1", [st0 + "/a0", st0 + "/a0", st0 + "/a0", st0 + "/a1", st0 + "/ck-a5"])
+  let (out_dup, _, _, n_dup, _, p_dup) = fn_diff_check(core, shell, 4, "dup ids before ck")
+  gp_must(n_dup == 1 && p_dup.contains("ck-a5"), "dup ids must not trip cutoff")
+  gp_must(p_dup.split("\"a0\"").length() == 2, "dup id a0 must be deduplicated in asked: " + p_dup)
+  gp_must(fn_folder_ids(out_dup, "folder:f1")[2] == st0 + "/a5", "dup ids promoted a5")
+  fn_set_hand(core, 723, "f1", [st0 + "/a0", st0 + "/a1", st0 + "/a2", st1 + "/b0", st0 + "/ck-a5"])
+  let (_, _, _, n_eq, _, p_eq) = fn_diff_check(core, shell, 4, "left==4")
+  gp_must(n_eq == 1 && !p_eq.contains("ck-a5"), "left==4 must cut off ck-a5: " + p_eq)
+  fn_set_hand(core, 724, "f1", [st0 + "/a0", st0 + "/a1", st0 + "/a2", st1 + "/b0", st1 + "/b1", st0 + "/ck-a5"])
+  let (_, _, _, n_p1, _, p_p1) = fn_diff_check(core, shell, 4, "left+1")
+  gp_must(n_p1 == 1 && !p_p1.contains("\"b1\"") && !p_p1.contains("ck-a5"), "left+1 must cut off after 4th id: " + p_p1)
+  fn_set_hand(core, 725, "f1", [st0 + "/ck-a5", st0 + "/a0", st0 + "/a5", st1 + "/b0", st0 + "/ck-a4"])
+  let (out_both1, _, reads_b1, n_both1, _, _) = fn_diff_check(core, shell, 2, "ck before id inside cutoff")
+  gp_must(n_both1 == 1 && reads_b1 == 2, "ck before id must look up with 2 reads")
+  let ids_both1 = fn_folder_ids(out_both1, "folder:f1")
+  gp_must(ids_both1[0] == st0 + "/a5" && ids_both1[1] == st0 + "/a0", "ck before id order: " + ids_both1.join(", "))
+  fn_set_hand(core, 726, "f1", [st0 + "/ck-a5", st0 + "/a0", st0 + "/a1", st0 + "/a5", st0 + "/ck-a4"])
+  let (out_both2, _, reads_b2, n_both2, _, _) = fn_diff_check(core, shell, 2, "ck early, id past cutoff")
+  gp_must(n_both2 == 1 && reads_b2 == 2, "ck early must look up with 2 reads")
+  let ids_both2 = fn_folder_ids(out_both2, "folder:f1")
+  gp_must(ids_both2[0] == st0 + "/a5" && ids_both2[1] == st0 + "/a0", "ck early order: " + ids_both2.join(", "))
+  let (_, _, _, n_zero, _, _) = fn_diff_check(core, shell, 0, "window=0")
+  gp_must(n_zero == 0, "window=0 must skip FILED_NAMED")
+  shell.dispose()
+}
+
+test "filed_rows named: real DROP INDEX with live alias on one RowsMemo, same-conn rebuild, update, rollback, and targeted yield" {
+  let st0 = pa_station(0)
+  // Two folders of 100 rows each where row #90 carries a real alias promoting it to slot 0, window=5.
+  let big_rows : Array[base_codec::Json] = []
+  for f in 1..<3 {
+    for i in 0..<100 {
+      let id = "f" + f.to_string() + "c" + i.to_string()
+      let ck = if i == 90 { "ck-win-" + f.to_string() } else { "ck-" + id }
+      big_rows.push(fn_row(id, f * 1000 + i + 1, "f" + f.to_string(), FC_NOW - i.to_int64() * 1000L, FC_NOW - i.to_int64() * 1000L, client_key=ck))
+    }
+  }
+  let (big_core, big_shell, _big_rt) = fn_setup([big_rows], ["f1", "f2"])
+  let reorder_big = gp_call(big_core, 729, "folder.reorder", "{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{\"f1\":[\"" + st0 + "/ck-win-1\"],\"f2\":[\"" + st0 + "/ck-win-2\"]}}")
+  gp_must(base_codec::json_get(reorder_big, "ok").is_some(), "big reorder ok")
+  // Real DROP INDEX chat_client + deferred state on ONE shared RowsMemo (no reset across fallback -> rebuild).
+  match big_core.db.exec("DROP INDEX chat_client") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  big_core.db.verified_tables.remove("chat_client")
+  big_core.db.indexes_later.set("chat_client", true)
+  pa_collapse(big_core, 7291, "\\\"folder:f2\\\"")
+  big_core.chats_windows.bases.clear()
+  let from_fb1 = big_shell.ran.length()
+  let (out_fb1, path_fb1, reads_fb1, n_named_fb1, _, _) = fn_ask(big_core, big_shell, 5, false, reset=false)
+  let (n_fb1, _, fb_param1) = fn_count_fallback(big_shell, from_fb1)
+  gp_must(path_fb1 == "narrow" && n_named_fb1 == 0 && n_fb1 == 1 && reads_fb1 == 5, "f1 fallback expected narrow/0/1/5, got " + path_fb1 + "/" + n_named_fb1.to_string() + "/" + n_fb1.to_string() + "/" + reads_fb1.to_string())
+  gp_must(fn_folder_ids(out_fb1, "folder:f1")[0] == st0 + "/f1c90", "f1c90 promoted under fallback")
+  fn_assert_fallback_plan(fn_plan(big_core.db, views::FILED_NAMED_FALLBACK, [base_codec::json_str(fb_param1)]), "live dropped fallback")
+  // Same-folder warm call on the same RowsMemo reuses picked (0 SQL) before `fn_diff_check` replaces `arc_folders_snap`.
+  big_core.chats_windows.bases.clear()
+  let from_fb1_warm = big_shell.ran.length()
+  let (_, _, _, n_named_fb1w, _, _) = fn_ask(big_core, big_shell, 5, false, reset=false)
+  let (n_fb1w, _, _) = fn_count_fallback(big_shell, from_fb1_warm)
+  gp_must(n_named_fb1w == 0 && n_fb1w == 0, "f1 warm fallback (same basis) should issue 0 SQL, got " + n_named_fb1w.to_string() + "/" + n_fb1w.to_string())
+  let (_, _, _, _, _, _) = fn_ask(big_core, big_shell, 5, false, reset=false)
+  let from_fb1_steady = big_shell.ran.length()
+  let (_, _, _, n_named_fb1s, _, _) = fn_ask(big_core, big_shell, 5, false, reset=false)
+  let (n_fb1s, _, _) = fn_count_fallback(big_shell, from_fb1_steady)
+  gp_must(n_named_fb1s == 0 && n_fb1s == 0, "f1 steady-state warm fallback should issue 0 SQL, got " + n_named_fb1s.to_string() + "/" + n_fb1s.to_string())
+  let _ = fn_diff_check(big_core, big_shell, 5, "fallback f1 diff", reset=false)
+  // Cross-folder isolation: opening f2 runs its own fallback query (never reuses f1's rowid-scoped result).
+  pa_collapse(big_core, 7292, "\\\"folder:f1\\\"")
+  big_core.chats_windows.bases.clear()
+  let reads_before_fb2 = big_core.rows_memo.json_reads
+  let from_fb2 = big_shell.ran.length()
+  let (out_fb2, _, reads_fb2, n_named_fb2, _, _) = fn_diff_check(big_core, big_shell, 5, "fallback f2", reset=false)
+  let reads_fb2_delta = reads_fb2 - reads_before_fb2
+  let (n_fb2, _, _) = fn_count_fallback(big_shell, from_fb2)
+  gp_must(n_named_fb2 == 0 && n_fb2 == 1 && reads_fb2_delta == 5, "f2 fallback expected 0/1/+5, got " + n_named_fb2.to_string() + "/" + n_fb2.to_string() + "/+" + reads_fb2_delta.to_string())
+  gp_must(fn_folder_ids(out_fb2, "folder:f2")[0] == st0 + "/f2c90", "f2c90 promoted under fallback")
+  // Rebuild chat_client on the same connection via maintenance path (no RowsMemo reset!).
+  match store::ensure_chat_indexes_later(big_core.db, fn(n : String) -> Bool { n == "chat_client" }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  gp_must(big_core.db.indexes_later.contains("chat_client"), "populated table defers chat_client")
+  let mut slot = 0
+  let mut guard_steps = 0
+  while big_core.db.indexes_later.contains("chat_client") && guard_steps < 64 {
+    match store::ensure_chat_later_step(big_core.db, slot) {
+      Some((next, _)) => slot = next
+      None => break
+    }
+    guard_steps += 1
+  }
+  gp_must(!big_core.db.indexes_later.contains("chat_client") && big_core.db.verified_tables.contains("chat_client"), "rebuilt chat_client verified")
+  // Switch back to f1 on the SAME RowsMemo: switches cleanly back to FILED_NAMED covering index.
+  pa_collapse(big_core, 7293, "\\\"folder:f2\\\"")
+  big_core.chats_windows.bases.clear()
+  let reads_before_rebuilt = big_core.rows_memo.json_reads
+  let from_rebuilt = big_shell.ran.length()
+  let (out_rb1, _, reads_rebuilt, n_named_rebuilt, _, rebuilt_param) = fn_diff_check(big_core, big_shell, 5, "rebuilt f1 same memo", reset=false)
+  let reads_rebuilt_delta = reads_rebuilt - reads_before_rebuilt
+  let (n_fb_after, _, _) = fn_count_fallback(big_shell, from_rebuilt)
+  gp_must(n_named_rebuilt == 1 && n_fb_after == 0 && reads_rebuilt_delta <= 5, "rebuilt f1 expected 1/0/<=+5, got " + n_named_rebuilt.to_string() + "/" + n_fb_after.to_string() + "/+" + reads_rebuilt_delta.to_string())
+  gp_must(fn_folder_ids(out_rb1, "folder:f1")[0] == st0 + "/f1c90", "f1c90 promoted after rebuild")
+  fn_assert_covering_plan(fn_plan(big_core.db, views::FILED_NAMED, [base_codec::json_str(rebuilt_param)]), "rebuilt covering")
+  big_shell.dispose()
+  // Targeted cooperative pause strictly inside FiledChoice::named's by_hand loop (call #4 at idx=64),
+  // plus UPDATE chat SET client_key invalidation and uncommitted run_soon rollback.
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<10 {
+    rows.push(fn_row("c" + i.to_string(), i + 1, "f1", FC_NOW - i.to_int64() * 1000L, FC_NOW - i.to_int64() * 1000L, client_key="ck-c" + i.to_string()))
+  }
+  let (core, shell, _rt) = fn_setup([rows], ["f1"])
+  let padded_hand : Array[String] = []
+  for i in 0..<130 { padded_hand.push(st0 + "/ck-pad-" + i.to_string()) }
+  padded_hand.push(st0 + "/ck-special")
+  padded_hand.push(st0 + "/ck-c8")
+  fn_set_hand(core, 730, "f1", padded_hand)
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  let stop_calls = [0]
+  core.rows_memo.pause_begin(fn() -> Bool {
+    stop_calls[0] += 1
+    stop_calls[0] >= 4
+  })
+  let from_paused = shell.ran.length()
+  let paused_params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
+  let _ = core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params: paused_params }, core.own_topic_host(), window=Some(3))
+  let (n_paused_named, _, _) = fn_count_named(shell, from_paused)
+  gp_must(core.rows_memo.pause_end() && stop_calls[0] == 4 && n_paused_named == 0, "expected targeted yield at call #4 inside by_hand loop, calls=" + stop_calls[0].to_string() + " named=" + n_paused_named.to_string())
+  let (out_base, _, _, n_base, _, _) = fn_diff_check(core, shell, 3, "after targeted pause", reset=false)
+  gp_must(n_base == 1, "aborted lookup did not poison cache")
+  gp_must(fn_folder_ids(out_base, "folder:f1")[0] == st0 + "/c8", "c8 first initially")
+  let (_, _, _, n_warm, _, _) = fn_ask(core, shell, 3, false, reset=false)
+  gp_must(n_warm == 0, "warm cache skips FILED_NAMED")
+  match core.db.run("UPDATE chat SET client_key = 'ck-special', json = json_set(json, '$.clientKey', 'ck-special'), made = -made WHERE station = ?1 AND id = 'c9'", params=[base_codec::json_str(st0)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let (out_upd, _, _, n_upd, _, _) = fn_diff_check(core, shell, 3, "after client_key update", reset=false)
+  gp_must(n_upd == 1, "update invalidates FILED_NAMED cache")
+  gp_must(fn_folder_ids(out_upd, "folder:f1")[0] == st0 + "/c9", "c9 promoted after update: " + fn_folder_ids(out_upd, "folder:f1").join(", "))
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flushed before run_soon")
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  match core.db.run_soon("UPDATE chat SET client_key = 'ck-special', json = json_set(json, '$.clientKey', 'ck-special'), made = -made WHERE station = ?1 AND id = 'c7'", [base_codec::json_str(st0)], schedule) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let (out_uncommitted, _, _, _, _, _) = fn_ask(core, shell, 3, false, reset=false)
+  let ids_unc = fn_folder_ids(out_uncommitted, "folder:f1")
+  gp_must(ids_unc.contains(st0 + "/c7"), "uncommitted c7 visible: " + ids_unc.join(", "))
+  gp_must(core.db.has_soon_open(), "soon tx open")
+  let before_losses = core.db.soon_rollback_count()
+  core.db.rollback_soon()
+  gp_must(core.db.soon_rollback_count() == before_losses + 1L, "rollback bumped count")
+  let (out_rb, _, _, _, _, _) = fn_diff_check(core, shell, 3, "after rollback_soon", reset=false)
+  let ids_rb = fn_folder_ids(out_rb, "folder:f1")
+  gp_must(ids_rb[0] == st0 + "/c9" && !ids_rb.contains(st0 + "/c7"), "rollback restored c9 without c7: " + ids_rb.join(", "))
+  shell.dispose()
+}
+
+test "filed_rows named: 200 vs 2000 stale archived client_keys in by_hand" {
+  let st0 = pa_station(0)
+  let mut live_param_200 = ""
+  let mut live_steps_200 = 0L
+  let mut stale_steps_200 = 0L
+  for n_stale in [200, 2000] {
+    let rows : Array[base_codec::Json] = []
+    for i in 0..<20 {
+      rows.push(fn_row("live" + i.to_string(), i + 1, "f1", FC_NOW - i.to_int64() * 1000L, FC_NOW - i.to_int64() * 1000L))
+    }
+    let (core, shell, _rt) = fn_setup([rows], ["f1"])
+    let ins = "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?2) INSERT INTO chat (station, id, archived, ord, thread, session, last_active, mine, running, asks, tone, unread, hidden, led, made, created_at, pin_folder, client_key, json) SELECT ?1, 'old' || i, 1, 1000 + i, 10000 + i, 'old' || i, 1000 + i, 1, 0, 0, NULL, 0, 0, 0, 8, 1000 + i, NULL, 'ck-old-' || i, '{\"id\":\"old' || i || '\",\"clientKey\":\"ck-old-' || i || '\"}' FROM n"
+    match core.db.run(ins, params=[base_codec::json_str(st0), base_codec::json_int(n_stale)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let stale_keys : Array[String] = []
+    for i in 0..<n_stale { stale_keys.push(st0 + "/ck-old-" + i.to_string()) }
+    fn_set_hand(core, 740, "f1", stale_keys)
+    fn_set_sort(core, 741, "created:desc")
+    let (_, _, _, n_created_desc, _, _) = fn_diff_check(core, shell, 5, "created:desc n=" + n_stale.to_string())
+    gp_must(n_created_desc == 0, "created:desc ran FILED_NAMED " + n_created_desc.to_string() + " times")
+    fn_set_sort(core, 742, "created:asc")
+    let (_, _, _, n_created_asc, _, _) = fn_diff_check(core, shell, 5, "created:asc n=" + n_stale.to_string())
+    gp_must(n_created_asc == 0, "created:asc ran FILED_NAMED " + n_created_asc.to_string() + " times")
+    let live_first : Array[String] = []
+    for i in 0..<5 { live_first.push(st0 + "/live" + i.to_string()) }
+    for k in stale_keys { live_first.push(k) }
+    fn_set_sort(core, 743, "")
+    fn_set_hand(core, 744, "f1", live_first)
+    let (_, _, _, n_cutoff, steps_cutoff, param_cutoff) = fn_diff_check(core, shell, 5, "manual live-first n=" + n_stale.to_string())
+    gp_must(n_cutoff == 1, "manual live-first queries 5 prefix ids, got " + n_cutoff.to_string())
+    gp_must(!param_cutoff.contains("ck-old-"), "manual live-first leaked trailing stale key: " + param_cutoff)
+    if n_stale == 200 {
+      live_param_200 = param_cutoff
+      live_steps_200 = steps_cutoff
+    } else {
+      gp_must(param_cutoff == live_param_200, "prefix query changed at 2000: " + param_cutoff + " vs " + live_param_200)
+      gp_must(steps_cutoff <= live_steps_200 + 8L, "live-first steps grew: 200=" + live_steps_200.to_string() + ", 2000=" + steps_cutoff.to_string())
+    }
+    fn_set_hand(core, 745, "f1", stale_keys)
+    let (_, _, reads_stale, n_stale_ran, steps_stale, stale_param) = fn_diff_check(core, shell, 5, "manual stale-first n=" + n_stale.to_string())
+    gp_must(n_stale_ran == 1, "manual stale-first expected 1 FILED_NAMED, got " + n_stale_ran.to_string())
+    gp_must(reads_stale <= 5, "stale archived keys must not trigger chat record reads, got " + reads_stale.to_string())
+    fn_assert_covering_plan(fn_plan(core.db, views::FILED_NAMED, [base_codec::json_str(stale_param)]), "stale-first n=" + n_stale.to_string())
+    if n_stale == 200 {
+      stale_steps_200 = steps_stale
+    } else {
+      gp_must(steps_stale <= stale_steps_200 * 14L, "stale-first steps grew superlinearly: 200=" + stale_steps_200.to_string() + ", 2000=" + steps_stale.to_string())
+    }
+    let (_, _, _, n_warm, _, _) = fn_ask(core, shell, 5, false, reset=false)
+    gp_must(n_warm == 0, "warm stale-first must reuse cache, got " + n_warm.to_string())
+    shell.dispose()
+  }
+}
+
+test "filed_rows named: duplicate by_hand dedup, cross-folder cache reuse with archived match, and >4 folders" {
+  let st0 = pa_station(0)
+  let folders : Array[String] = []
+  let rows : Array[base_codec::Json] = []
+  for f in 0..<6 {
+    let fid = "f" + f.to_string()
+    folders.push(fid)
+    for i in 0..<4 {
+      rows.push(fn_row(fid + "r" + i.to_string(), f * 10 + i + 1, fid, FC_NOW - i.to_int64() * 1000L, FC_NOW - i.to_int64() * 1000L, client_key="ck-" + fid + "-" + i.to_string()))
+    }
+  }
+  let (core, shell, _rt) = fn_setup([rows], folders)
+  let by_folder : Array[String] = []
+  for f in 0..<6 {
+    let fid = "f" + f.to_string()
+    by_folder.push("\"" + fid + "\":[\"" + st0 + "/ck-" + fid + "-3\"]")
+  }
+  let v = gp_call(core, 750, "folder.reorder", "{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{" + by_folder.join(",") + "}}")
+  gp_must(base_codec::json_get(v, "ok").is_some(), "reorder 6 folders failed: " + base_codec::json_stringify(v))
+  let only_open = fn(call_id : Int, target : Int) -> Unit {
+    let closed : Array[String] = []
+    for k in 0..<6 { if k != target { closed.push("\\\"folder:f" + k.to_string() + "\\\"") } }
+    pa_collapse(core, call_id, closed.join(","))
+    core.chats_windows.bases.clear()
+  }
+  let mut cold_queries = 0
+  for f in 0..<6 {
+    only_open(760 + f, f)
+    let (_, _, _, n_q, _, _) = fn_ask(core, shell, 2, false, reset=false)
+    cold_queries += n_q
+  }
+  gp_must(cold_queries == 6, "expected 6 cold FILED_NAMED queries, got " + cold_queries.to_string())
+  let mut warm_queries = 0
+  for f in 0..<6 {
+    only_open(770 + f, f)
+    let (_, _, _, n_q, _, _) = fn_ask(core, shell, 2, false, reset=false)
+    warm_queries += n_q
+  }
+  gp_must(warm_queries == 0, "expected 0 warm FILED_NAMED queries with max_entries=16, got " + warm_queries.to_string())
+  shell.dispose()
+  let shared_rows = [
+    fn_row("arch_dup", 99, "f1", FC_NOW, FC_NOW, client_key="ck-shared", archived=true),
+    fn_row("f1a", 10, "f1", FC_NOW, FC_NOW),
+    fn_row("f1b", 9, "f1", FC_NOW - 1000L, FC_NOW - 1000L),
+    fn_row("f1c", 8, "f1", FC_NOW - 2000L, FC_NOW - 2000L, client_key="ck-shared"),
+    fn_row("f2a", 20, "f2", FC_NOW, FC_NOW),
+    fn_row("f2b", 19, "f2", FC_NOW - 1000L, FC_NOW - 1000L),
+    fn_row("f2c", 18, "f2", FC_NOW - 2000L, FC_NOW - 2000L, client_key="ck-shared"),
+  ]
+  let (sc, ss, _srt) = fn_setup([shared_rows], ["f1", "f2"])
+  let dup_list = "[\"" + st0 + "/ck-shared\",\"" + st0 + "/ck-shared\",\"" + st0 + "/ck-shared\"]"
+  let rv = gp_call(sc, 780, "folder.reorder", "{\"scope\":\"" + OPS_WS + "\",\"byFolder\":{\"f1\":" + dup_list + ",\"f2\":" + dup_list + "}}")
+  gp_must(base_codec::json_get(rv, "ok").is_some(), "shared reorder ok")
+  pa_collapse(sc, 781, "\\\"folder:f2\\\"")
+  sc.chats_windows.bases.clear()
+  let (out_f1, _, _, n_f1, _, p_f1) = fn_diff_check(sc, ss, 1, "shared f1", reset=false)
+  gp_must(n_f1 == 1 && p_f1.split("ck-shared").length() == 2, "f1 deduped query: " + p_f1)
+  gp_must(fn_folder_ids(out_f1, "folder:f1")[0] == st0 + "/f1c", "f1c promoted despite archived dup")
+  pa_collapse(sc, 782, "\\\"folder:f1\\\"")
+  sc.chats_windows.bases.clear()
+  let (out_f2, _, _, n_f2, _, _) = fn_diff_check(sc, ss, 1, "shared f2", reset=false)
+  gp_must(n_f2 == 0, "f2 must reuse held cache for same query key, got " + n_f2.to_string())
+  gp_must(fn_folder_ids(out_f2, "folder:f2")[0] == st0 + "/f2c", "f2c promoted from shared cache")
+  ss.dispose()
+}
+
+fn fn_ask_checked(core : ClientCore, shell : sqlite_shell::SqliteShell, window : Int, reset~ : Bool = false) -> (String, String, Bool, Int, Int) {
+  if reset {
+    core.rows_memo = views::RowsMemo::new()
+    core.chats_windows.forget_made()
+  }
+  core.chats_windows.filed_whole = false
+  let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
+  let from = shell.ran.length()
+  let work = ChatListWork::new(fn() -> Int64 { 0L })
+  let value = match core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, core.own_topic_host(), window=Some(window), work=Some(work)) {
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+    _ => panic("no list")
+  }
+  let (named_n, _, _) = fn_count_named(shell, from)
+  let fell_whole = core.chats_windows.filed_whole
+  core.chats_windows.filed_whole = false
+  (value, CHATS_PATHS[work.path], fell_whole, core.rows_memo.json_reads, named_n)
+}
+
+fn fn_sql_preempt_case(fallback : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let target = if fallback { views::FILED_NAMED_FALLBACK } else { views::FILED_NAMED }
+  let preempted = [false]
+  let saw_budget = [false]
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      let has_budget = base_codec::json_get(args, "budget").is_some()
+      if op == "sql.all" && has_budget && q == target {
+        saw_budget[0] = true
+        if !preempted[0] {
+          preempted[0] = true
+          return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"fn\"}" })
+        }
+      }
+      s.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  seed_empty_account(s, "acct-fn-preempt")
+  let db = match store::open_account_db(wrapped, "acct-fn-preempt") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open wrapped db failed: " + e.message)
+  }
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, OPS_WS + "/st1", rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = store::upsert_workspace(db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  core.drive_kept = KeptSim::new(rt).drive_kept(rt)
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  match store::ensure_chat_indexes_later(core.db, fn(n : String) -> Bool { n == "chat_client" }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("ensure chat_client failed: " + e.message)
+  }
+  let rows = [
+    fn_row("c0", 1, "f1", FC_NOW, FC_NOW, client_key="ck-0"),
+    fn_row("c1", 2, "f1", FC_NOW - 1000L, FC_NOW - 1000L, client_key="ck-1"),
+    fn_row("c2", 3, "f1", FC_NOW - 2000L, FC_NOW - 2000L, client_key="ck-2"),
+  ]
+  ok_snapshot(core, rows)
+  core.set_online(true)
+  let _ = gp_call(core, 800, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"f1\",\"name\":\"f1\"}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  fn_set_hand(core, 801, "f1", [pa_station(0) + "/ck-2"])
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "preempt setup flushed")
+  if fallback {
+    match core.db.exec("DROP INDEX chat_client") {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    core.db.verified_tables.remove("chat_client")
+    core.db.indexes_later.set("chat_client", true)
+  }
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  core.rows_memo.pause_begin(fn() -> Bool { false })
+  let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
+  let work_p = ChatListWork::new(fn() -> Int64 { 0L })
+  let _ = core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, core.own_topic_host(), window=Some(1), work=Some(work_p))
+  let stopped = core.rows_memo.pause_end()
+  gp_must(saw_budget[0] && preempted[0] && stopped, "expected SQL ASK_PREEMPTED fallback=" + fallback.to_string() + " saw=" + saw_budget[0].to_string() + " preempted=" + preempted[0].to_string() + " stopped=" + stopped.to_string())
+  let from_retry = s.ran.length()
+  let (out_r, path_r, fell_r, reads_r, _) = fn_ask_checked(core, s, 1, reset=false)
+  let (n_retry, _, _) = fn_count_stmt(s, from_retry, target)
+  gp_must(path_r == "narrow" && !fell_r && reads_r == 1 && n_retry == 1, "retry after ASK_PREEMPTED fallback=" + fallback.to_string() + " got " + path_r + "/" + fell_r.to_string() + "/" + reads_r.to_string() + "/" + n_retry.to_string())
+  gp_must(fn_folder_ids(out_r, "folder:f1")[0] == pa_station(0) + "/c2", "retry promoted c2")
+  let from_warm = s.ran.length()
+  let (_, path_w, fell_w, _, _) = fn_ask_checked(core, s, 1, reset=false)
+  let (n_warm, _, _) = fn_count_stmt(s, from_warm, target)
+  gp_must(path_w == "narrow" && !fell_w && n_warm == 0, "warm after retry should run 0 target SQL, got " + n_warm.to_string())
+  s.dispose()
+}
+
+test "filed_rows named: hot sort switch, pinned=0 tie, duplicate station, and SQL ASK_PREEMPTED" {
+  let st0 = pa_station(0)
+  // (1) Hot sort switch on one RowsMemo without reset: created:desc -> updated:asc with same last_active.
+  let hs_rows = [
+    fn_row("A", 1, "f1", FC_NOW, FC_NOW, client_key="ka"),
+    fn_row("B", 2, "f1", FC_NOW, FC_NOW - 1000L, client_key="kb"),
+  ]
+  let (hc, hs, _hrt) = fn_setup([hs_rows], ["f1"])
+  fn_set_hand(hc, 810, "f1", [st0 + "/kb"])
+  fn_set_sort(hc, 811, "created:desc")
+  let (out_c, path_c, fell_c, _, _) = fn_ask_checked(hc, hs, 1, reset=false)
+  gp_must(path_c == "narrow" && !fell_c && fn_folder_ids(out_c, "folder:f1")[0] == st0 + "/A", "created:desc expected narrow/[A]")
+  fn_set_sort(hc, 812, "updated:asc")
+  let (out_u, path_u, fell_u, _, _) = fn_ask_checked(hc, hs, 1, reset=false)
+  let (whole_u, _, _, _, _, _) = fn_ask(hc, hs, 1, true, reset=true)
+  gp_must(path_u == "narrow" && !fell_u && out_u == whole_u, "updated:asc hot switch expected narrow and match whole, path=" + path_u + " fell=" + fell_u.to_string() + " diff=" + fc_differ(out_u, whole_u))
+  gp_must(fn_folder_ids(out_u, "folder:f1")[0] == st0 + "/A", "updated:asc hot switch expected [A]")
+  hs.dispose()
+  // (2) pinned: 0 stored as Some(0L) must not outrank unpinned None in FiledChoice::past.
+  let p0_rows = [
+    fn_row("a", 1, "f1", FC_NOW, FC_NOW, pinned=None),
+    fn_row("b", 2, "f1", FC_NOW - 1000L, FC_NOW - 1000L, client_key="a", pinned=Some(0L)),
+  ]
+  let (pc, ps, _prt) = fn_setup([p0_rows], ["f1"])
+  let pin_check = match pc.db.all("SELECT pinned_at FROM chat WHERE id = 'b'") {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  gp_must(pin_check.length() == 1 && sql::col_opt_int64(pin_check[0], 0) == Some(0L), "expected pinned_at=0 on b")
+  fn_set_hand(pc, 813, "f1", [st0 + "/a"])
+  let (out_p0, path_p0, fell_p0, reads_p0, _) = fn_ask_checked(pc, ps, 1, reset=true)
+  let (whole_p0, _, _, _, _, _) = fn_ask(pc, ps, 1, true, reset=true)
+  gp_must(path_p0 == "narrow" && !fell_p0 && reads_p0 == 1 && out_p0 == whole_p0, "pinned=0 expected narrow/1 and match whole, got " + path_p0 + "/" + fell_p0.to_string() + "/" + reads_p0.to_string())
+  gp_must(fn_folder_ids(out_p0, "folder:f1")[0] == st0 + "/a", "pinned=0 expected [a]")
+  ps.dispose()
+  // (3) Duplicate station entry [st1, st1] must not duplicate rows in choice.by or slim.
+  let dup_rows = [
+    fn_row("d0", 1, "f1", FC_NOW, FC_NOW),
+    fn_row("d1", 2, "f1", FC_NOW - 1000L, FC_NOW - 1000L),
+    fn_row("d2", 3, "f1", FC_NOW - 2000L, FC_NOW - 2000L),
+  ]
+  let (dc, ds, _drt) = fn_setup([dup_rows], ["f1"])
+  let _ = store::upsert_workspace(dc.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":3,\"members\":[],\"stations\":[{\"id\":\"st1\",\"online\":true},{\"id\":\"st1\",\"online\":true}]}", confirmed=Some(3000L))
+  let (out_ds, path_ds, fell_ds, reads_ds, _) = fn_ask_checked(dc, ds, 1, reset=true)
+  let (whole_ds, _, _, _, _, _) = fn_ask(dc, ds, 1, true, reset=true)
+  gp_must(path_ds == "narrow" && !fell_ds && reads_ds == 1 && out_ds == whole_ds, "dup station expected narrow/1 and match whole, got " + path_ds + "/" + fell_ds.to_string() + "/" + reads_ds.to_string())
+  ds.dispose()
+  // (4) SQL-level ASK_PREEMPTED on both FILED_NAMED and FILED_NAMED_FALLBACK.
+  fn_sql_preempt_case(false)
+  fn_sql_preempt_case(true)
+}

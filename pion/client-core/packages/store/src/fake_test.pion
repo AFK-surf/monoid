@@ -59,9 +59,10 @@ struct FakeDb {
   triggers : Map[String, String]
   // `entry_preview`, `log_bytes` and `log_bytes_done` made, and the triggers counting the logs by name (`transcript_room.pion`).
   mut room_tables : Bool
-  present_indexes : Map[String, Bool]
+  mut present_indexes : Map[String, Bool]
   room_triggers : Map[String, String]
   mut chat_made : String
+  mut refuse_chat_indexes : Bool
 }
 
 // The columns migration 0 makes `chat` of.
@@ -118,6 +119,7 @@ fn FakeDb::new() -> FakeDb {
     present_indexes: Map::new(),
     room_triggers: Map::new(),
     chat_made: "",
+    refuse_chat_indexes: false,
   }
   holder.push(fake)
   fake
@@ -338,10 +340,10 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       self.chat_unread_idx = false
       return shell::AskResult::Ok(base_codec::json_null())
     }
-    if stmt == "DROP INDEX chat_tag_archive" || stmt.starts_with("DROP INDEX IF EXISTS ") {
+    if stmt == "DROP INDEX main.\"chat_tag_archive\"" || stmt.starts_with("DROP INDEX main.\"chat_") || stmt.starts_with("DROP INDEX IF EXISTS ") {
       return shell::AskResult::Ok(base_codec::json_null())
     }
-    if stmt == sql_chat_tag_ddl() {
+    if stmt == sql_chat_tag_ddl() || stmt == sql_chat_tag_tables() {
       if self.chat_tag_cols.length() == 0 {
         let cols = chat_tag_columns().split(", ")
         for i in 0..<cols.length() {
@@ -350,6 +352,13 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
       self.chat_unread_idx = true
       return shell::AskResult::Ok(base_codec::json_null())
+    }
+    if !self.refuse_chat_indexes {
+      for idx in chat_indexes() {
+        if stmt == idx.2 || stmt == qualify_main_create_index(idx.2) {
+          return shell::AskResult::Ok(base_codec::json_null())
+        }
+      }
     }
     if stmt.starts_with("DROP TRIGGER ") {
       self.triggers.remove(stmt.slice(13, stmt.length()))
@@ -453,7 +462,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     rows.push(base_codec::json_arr([base_codec::json_null(), base_codec::json_null(), base_codec::json_int(0)]))
   } else if stmt == "SELECT 1 FROM entry WHERE station >= '' LIMIT 1" {
     if self.entries.length() > 0 { rows.push(base_codec::json_arr([base_codec::json_int(1)])) }
-  } else if stmt == "SELECT 1 FROM chat WHERE station >= '' LIMIT 1" || stmt == "SELECT 1 FROM chat LIMIT 1" || stmt == "SELECT 1 FROM chat_tag WHERE tag >= '' LIMIT 1" {
+  } else if stmt == "SELECT 1 FROM chat WHERE station >= '' LIMIT 1" || stmt == "SELECT 1 FROM chat LIMIT 1" || stmt == "SELECT 1 FROM chat_agent LIMIT 1" || stmt == "SELECT 1 FROM chat_tag LIMIT 1" || stmt == "SELECT 1 FROM chat_tag WHERE tag >= '' LIMIT 1" {
     // (taken as empty: this fake makes `chat`'s indexes at once, never leaving them to later, `ensure_chat_tag`'s
     // `later` on real SQLite is held by `test/schema-chat-tag.test.mjs`)
     ()
@@ -516,6 +525,32 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
       i = i + 1
     }
+  } else if stmt.starts_with("SELECT name, tbl_name FROM main.sqlite_master WHERE type = 'index' AND name COLLATE NOCASE IN (?") {
+    let mut i = 0
+    while i < p.length() {
+      let name = param_str(p, i)
+      if self.present_indexes.contains(name) {
+        rows.push(base_codec::json_arr([base_codec::json_str(name), base_codec::json_str(chat_schema_index_owner(name).unwrap_or("chat"))]))
+      }
+      i = i + 1
+    }
+  } else if stmt == "SELECT name, sql, tbl_name FROM main.sqlite_master WHERE type = 'index' AND tbl_name COLLATE NOCASE IN ('chat', 'chat_agent', 'chat_tag')" {
+    let full_rows : Array[base_codec::Json] = []
+    self.chat_schema_rows(full_rows, true)
+    for item in full_rows {
+      match item {
+        base_codec::Json::Arr(cols) if cols.length() >= 4 => {
+          let typ = match cols[0] { base_codec::Json::Str(s) => s; _ => "" }
+          let tbl = match cols[1] { base_codec::Json::Str(s) => s; _ => "" }
+          if typ == "index" && (tbl == "chat" || tbl == "chat_agent" || tbl == "chat_tag") {
+            rows.push(base_codec::json_arr([cols[2], cols[3], cols[1]]))
+          }
+        }
+        _ => ()
+      }
+    }
+  } else if stmt == "SELECT name FROM main.sqlite_master WHERE type = 'index' AND tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE IN ('chat_running', 'chat_desk')" {
+    ()
   } else if stmt == "SELECT 1 FROM sqlite_master WHERE name = ?" || stmt == "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session' AND name GLOB 'session_detail_sync_*'" {
     // No legacy FTS5 said_index or pre-existing session triggers in fresh fake DB.
     ()
@@ -1009,7 +1044,7 @@ fn fake_push_obj(rows : Array[base_codec::Json], full : Bool, typ : String, tbl_
   if full {
     rows.push(base_codec::json_arr([base_codec::json_str(typ), base_codec::json_str(tbl_name), base_codec::json_str(name), ddl_val]))
   } else {
-    rows.push(base_codec::json_arr([base_codec::json_str(name), ddl_val]))
+    rows.push(base_codec::json_arr([base_codec::json_str(name), ddl_val, base_codec::json_str(tbl_name), base_codec::json_str(typ)]))
   }
 }
 
@@ -1028,8 +1063,13 @@ fn FakeDb::chat_schema_rows(self : FakeDb, rows : Array[base_codec::Json], full 
     fake_push_obj(rows, full, "index", "chat", "chat_project_active", base_codec::json_str("CREATE INDEX chat_project_active ON chat (archived, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1))"))
     fake_push_obj(rows, full, "index", "chat_tag", "chat_tag_active", base_codec::json_str("CREATE INDEX chat_tag_active ON chat_tag (archived, tag, coalesce(project, ''), pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, unread, state, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (pinned_at IS NOT NULL OR state IS NOT NULL OR coalesce(asks, 0) = 1 OR (mine = 1 AND unread = 1))"))
     fake_push_obj(rows, full, "index", "chat", "chat_unmade", base_codec::json_str("CREATE INDEX chat_unmade ON chat (made) WHERE " + sql_chat_unmade()))
+    fake_push_obj(rows, full, "index", "chat", "chat_project", present)
     fake_push_obj(rows, full, "index", "chat", "chat_unread", present)
+    fake_push_obj(rows, full, "index", "chat_tag", "chat_tag_window", present)
     fake_push_obj(rows, full, "index", "chat_tag", "chat_tag_unread", present)
+    fake_push_obj(rows, full, "index", "chat_tag", "chat_tag_station", present)
+    fake_push_obj(rows, full, "index", "chat_tag", "chat_tag_row", present)
+    fake_push_obj(rows, full, "index", "chat_agent", "chat_agent_row", present)
     fake_push_obj(rows, full, "index", "chat", "chat_watched", present)
     fake_push_obj(rows, full, "index", "chat", "chat_hidden", present)
     fake_push_obj(rows, full, "index", "chat", "chat_visible", present)

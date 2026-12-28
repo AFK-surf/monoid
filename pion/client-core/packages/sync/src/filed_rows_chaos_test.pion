@@ -81,7 +81,7 @@ enum FcCmd {
   Advance(Int)
 }
 
-let FC_SORTS : Array[String] = ["null", "\"created:asc\"", "\"created:desc\"", "\"active:asc\"", "\"active:desc\"", "\"status\""]
+let FC_SORTS : Array[String] = ["null", "\"created:asc\"", "\"created:desc\"", "\"updated:asc\"", "\"updated:desc\"", "\"status\""]
 
 let FC_FILTERS : Array[(String, base_codec::Json)] = [
   ("unread", base_codec::json_bool(true)), ("mine", base_codec::json_bool(true)), ("tag", base_codec::json_str("bug")),
@@ -273,6 +273,7 @@ struct FcSide {
 fn fc_side(whole : Bool) -> FcSide {
   let rt = effect::Runtime::new()
   let (core, shell) = ok_core(rt, [])
+  let _ = store::ensure_chat_indexes_later(core.db, fn(n : String) -> Bool { n == "chat_client" })
   core.chats_windows.filed_whole = whole
   let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":2,\"members\":[],\"stations\":[{\"id\":\"st1\",\"online\":true},{\"id\":\"st2\",\"online\":true},{\"id\":\"st3\",\"online\":true}]}", confirmed=Some(2000L))
   let stations : Array[FileStation] = []

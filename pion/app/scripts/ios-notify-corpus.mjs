@@ -119,7 +119,12 @@ function made() {
     () => ser({ ...c, key: "station." }),
     () => ser({ ...c, key: c.key + "." }),
     () => ser([c]),
-    () => ser(c).slice(0, int(ser(c).length)),
+    () => {
+      const s = ser(c);
+      let cut = int(s.length);
+      if (cut > 0 && (s.charCodeAt(cut - 1) & 0xfc00) === 0xd800) cut--;
+      return s.slice(0, cut);
+    },
     () => ser(c) + pick(["x", ",", " {}"]),
     () => " " + ser(c) + "\n",
     () => pick(["", "null", "[]", "{}", "1", '"x"', "true", "{not json", "{\"key\":}"]),

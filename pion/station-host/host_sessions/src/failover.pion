@@ -1188,7 +1188,14 @@ fn handle_turn_ended_failover_with(
         Switched(_from, _to, _next_rt, next_prof) => resume_rate_limit_switch(w_opt, group_opt, engine, db, owner, key, run, next_prof, leaving_id, committed, now_ms, on_start)
         // (a subscription's session that may not be handed off now ends as rate-limited: never to another station's key)
         SpentHere => {
-          log_handoff_refusal(w_opt, key, "rate_limit_spent_here", "subscription session cannot be handed off")
+          match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+            Ok(Some(r)) => {
+              let dec = handoff_auto_decision(db, owner, r, key, row_flag(r, "profile_pinned").unwrap_or(false), now_ms, inspect_jobs_always=true)
+              owner.failover.rate_limit_ctx.set(key, (run.turn, dec))
+              log_handoff_refusal(w_opt, key, "rate_limit_spent_here", if dec.primary != "" { dec.primary } else { "subscription session cannot be handed off" })
+            }
+            _ => log_handoff_refusal(w_opt, key, "rate_limit_spent_here", "subscription session cannot be handed off")
+          }
           false
         }
         Exhausted => {
@@ -1198,18 +1205,21 @@ fn handle_turn_ended_failover_with(
             Ok(Some(r)) => r
             _ => return false
           }
-          if !handoff_auto_eligible(db, owner, row, key, row_flag(row, "profile_pinned").unwrap_or(false), now_ms) {
-            if handoff_session_has_active_jobs(db, key) {
-              log_handoff_refusal(w_opt, key, "rate_limit", "active_jobs")
-            }
+          let dec = handoff_auto_decision(db, owner, row, key, row_flag(row, "profile_pinned").unwrap_or(false), now_ms, inspect_jobs_always=true)
+          if !dec.allowed {
+            owner.failover.rate_limit_ctx.set(key, (run.turn, dec))
+            log_handoff_refusal(w_opt, key, "rate_limit", if dec.primary != "" { dec.primary } else { "ineligible" })
             return false
           }
           match try_submit_cross_station_handoff(w_opt, db, owner, key, "rate_limit", "", now_ms, run.turn, error_msg, fail_kind, None) {
-            Ok(_) => {
+            Ok(token) => {
+              owner.failover.handoff_unread.set(key, (token, words_unread(owner, key, run)))
               owner.release_slot(key)
               true
             }
             Err(e) => {
+              let reason = handoff_submit_error_to_reason(e)
+              owner.failover.rate_limit_ctx.set(key, (run.turn, HandoffAutoDecision::{ allowed: false, primary: reason, active_jobs: None, query_error: "" }))
               log_handoff_refusal(w_opt, key, "rate_limit", e)
               false
             }
@@ -1219,13 +1229,20 @@ fn handle_turn_ended_failover_with(
           // (held here until the handoff ends: no station took it, it goes on on a billed-per-use key here)
           match try_submit_cross_station_handoff(w_opt, db, owner, key, "rate_limit", "", now_ms, run.turn, error_msg, fail_kind, None, subscription_only=true) {
             Ok(token) => {
+              owner.failover.handoff_unread.set(key, (token, words_unread(owner, key, run)))
               owner.failover.handoff_rate_limit_runs.set(key, HandoffParkedRun::{ token, run, leaving_id, tried: [], on_start })
               owner.release_slot(key)
               true
             }
             Err(e) => {
               log_handoff_refusal(w_opt, key, "rate_limit_subscription_only", e)
-              rate_limit_paid_fallback(w_opt, group_opt, engine, db, owner, key, run, leaving_id, error_msg, now_ms, on_start)
+              if rate_limit_paid_fallback(w_opt, group_opt, engine, db, owner, key, run, leaving_id, error_msg, now_ms, on_start) {
+                true
+              } else {
+                let reason = handoff_submit_error_to_reason(e)
+                owner.failover.rate_limit_ctx.set(key, (run.turn, HandoffAutoDecision::{ allowed: false, primary: reason, active_jobs: None, query_error: "" }))
+                false
+              }
             }
           }
         }

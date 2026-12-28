@@ -22,10 +22,15 @@ pub fn account_child_env(
   share_id~ : String = "",
   pool_borrowed~ : Option[Bool] = None,
   station_env~ : Array[(String, String)] = station_environment(),
+  os~ : String = station_sys::os_name(),
+  arch~ : String = station_sys::arch_name(),
 ) -> Result[Unit, String] {
   let cfg = if data == "" { base_codec::json_null() } else { disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()) }
   let entry = if data == "" || profile_id == "" { base_codec::json_null() } else { profile_entry_json(w, data, profile_id) }
-  host_upkeep::account_env_over(station_env, agent_env_of(cfg), host_upkeep::profile_proxy_vars(entry), env_set, env_unset, scrubbed=scrubbed)
+  host_upkeep::account_env_over(station_env, agent_env_of(cfg), host_upkeep::profile_proxy_vars(entry), env_set, env_unset, scrubbed=scrubbed, case_insensitive=station_drivers::env_is_case_insensitive(os))
+  if data != "" {
+    host_upkeep::apply_own_nodes_to_env_map(env_set, env_unset, station_env, data, os, arch)
+  }
   let share = if share_id != "" { share_id } else { field(prop(entry, "share"), "id") }
   let borrowed = match (pool_borrowed, entry) {
     (Some(b), _) => Some(b)
@@ -44,7 +49,15 @@ pub fn account_child_env(
 /// The whole environment a sign-in starts from (accounts/login.ts, logins/index.ts `startEnv(SCRUBBED)`): the
 /// station's variables, its `agentEnv` and `own_proxy` over them, less what `scrubbed` says. `proxied`: false where the
 /// sign-in goes out through a proxy of its own, which its caller sets: none of these names one then.
-fn sign_in_env(data : String, scrubbed : (String) -> Bool, own_proxy~ : Array[(String, String)] = [], proxied~ : Bool = true, station_env~ : Array[(String, String)] = station_environment()) -> Array[(String, String)] {
+fn sign_in_env(
+  data : String,
+  scrubbed : (String) -> Bool,
+  own_proxy~ : Array[(String, String)] = [],
+  proxied~ : Bool = true,
+  station_env~ : Array[(String, String)] = station_environment(),
+  os~ : String = station_sys::os_name(),
+  arch~ : String = station_sys::arch_name(),
+) -> Array[(String, String)] {
   let cfg = base_codec::json_obj(read_config_fields_local(data))
   let keep = fn(env : Array[(String, String)]) -> Array[(String, String)] {
     let out : Array[(String, String)] = []
@@ -54,8 +67,13 @@ fn sign_in_env(data : String, scrubbed : (String) -> Bool, own_proxy~ : Array[(S
   let station = keep(station_env)
   let set : Map[String, String] = Map::new()
   let unset : Array[String] = []
-  host_upkeep::account_env_over(station, keep(agent_env_of(cfg)), keep(own_proxy), set, unset)
-  host_upkeep::env_completed(station, set, unset)
+  let ci = station_drivers::env_is_case_insensitive(os)
+  host_upkeep::account_env_over(station, keep(agent_env_of(cfg)), keep(own_proxy), set, unset, case_insensitive=ci)
+  let out = host_upkeep::env_completed(station, set, unset, case_insensitive=ci)
+  if data != "" {
+    host_upkeep::apply_own_nodes_to_env(out, "", data, os, arch)
+  }
+  out
 }
 
 /// The proxy variables of the profile whose home is `home` (a sign-in to it again).
