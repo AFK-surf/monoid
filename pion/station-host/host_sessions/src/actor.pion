@@ -941,6 +941,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let live = ActorLive::new()
       let live_pools = [waits, grants, decisions, connect_pool, comma_rpc_pool, cmft_mcp_pool, cmft_mcp_call_pool, hooks_pool, suggests]
       let mut seen_console_only = is_console_only_mode(owner.borrow.share)
+      let mut written_ids_prune_cursor : Option[String] = None
       let mut written_ids_prune_left = true
       let mut written_ids_prune_errs = 0
       starting.say(w)
@@ -1281,9 +1282,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
         if serving && written_ids_prune_left && !owner.leaving() {
-          match written_ids_prune_stale(db, owner) {
-            Ok(more) => {
-              written_ids_prune_left = more
+          match written_ids_prune_stale(db, owner, written_ids_prune_cursor) {
+            Ok(Some(next)) => {
+              written_ids_prune_cursor = Some(next)
+              written_ids_prune_errs = 0
+            }
+            Ok(None) => {
+              written_ids_prune_left = false
               written_ids_prune_errs = 0
             }
             Err(_) => {
@@ -3015,14 +3020,8 @@ fn actor_handle_ended_with(
     if error is Some(e) && agent_gone(e, fail_kind) {
       match w_opt { Some(w) => written_gone(w, db, owner, key, turn, notices_upto=running_notices_upto(run)); None => () }
       // (none to look in: what the turn did says it)
-      if !owner.failover.held_runners.contains(key) {
-        owed_read_by(w_opt, db, owner, key, turn, UnreadGone(Map::new()))
-        let _ = written_ids_end(db, key, turn)
-      }
-    } else {
-      owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded })
-      if !owner.failover.held_runners.contains(key) { let _ = written_ids_end(db, key, turn) }
-    }
+      if !owner.failover.held_runners.contains(key) { owed_read_by(w_opt, db, owner, key, turn, UnreadGone(Map::new())) }
+    } else { owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded }) }
     if error.is_some() && owner.notices.failed.contains(key) {
       owner.notices.mark_failed(key, running_notices_upto(run))
     }
