@@ -403,6 +403,10 @@ fn live_prewrite_pass(
           Err(e) => {
             pw.aborted = true
             if pw.put_err.is_none() { pw.put_err = Some(e) }
+            if catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq {
+              flush_phase()
+              return Ok(())
+            }
           }
         }
       }

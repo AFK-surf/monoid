@@ -196,6 +196,8 @@ test "wave10j3: delete_batch 0-dirty-page enforces fail-closed guards" (w : Worl
   let ready_u = live_ok(cat_u0.ready_deletes(jobs_u, failed_u, texts_u))
   let empty_pw : Map[String, PrewrittenLeaf] = Map::new()
   let ms_u = ArchiveMarkStats::new()
+  // Baseline: untampered arguments with needs_root == false must be accepted.
+  debug_assert(live_ok(dcu_select_prepared_mark(rig_u.db, cat_u0, false, false, warm_u.prepared, ready_u, failed_u, empty_pw, None, fn() { rig_u.now_ref[0] }, ms_u)).is_some(), "unit guard baseline: untampered 0-dirty mark accepted")
   // (1) Receipt tamper with contended=false must return None.
   let orig_sha_u = ca_receipt(rig_u, "s1").manifest_sha256
   cb_run(rig_u.db, "UPDATE cloud_archives SET manifest_sha256='" + crypto::sha256_hex("unit-bad".to_bytes()) + "' WHERE archive_id='" + aids_u[0] + "'")
@@ -265,7 +267,8 @@ test "wave10j3: delete_batch 0-dirty-page enforces fail-closed guards" (w : Worl
   rig_b.db.close()
   ca_cleanup(rig_b.root)
 
-  // Part C: base_pin advanced between Phase 1 and Phase 2 forces reuse_pw=0 fallback.
+  // Part C: same-process side commit advances mod_seq so `contended` rejects reuse in delete_batch;
+  // the base_pin check itself with contended=false is covered by the unit assertion above.
   let rig_c = CaRig::new()
   let (t_c, _, _, _) = w10j3_seed_multipage_a_rig(rig_c)
   let jobs_c = w10j3_enqueue_absent_withdraw(rig_c, t_c, "33333333333333333333333333333333", "absent-guard-c")
@@ -327,9 +330,12 @@ fn w10j3_run_noncontended_put_fail(tag : String, fail_mode : String) -> Unit {
       fail_hits += 1
       return w10j3_http_500()
     }
+    if injected && fail_mode == "head_outage" && (method == "GET" || method == "PUT") {
+      return w10j3_http_500()
+    }
     if !injected && !locked && method == "PUT" {
       if key.contains("/objects/head/") {
-        if fail_mode == "head" {
+        if fail_mode == "head" || fail_mode == "head_outage" {
           injected = true
           fail_key = key
           fail_hits += 1
@@ -363,8 +369,8 @@ fn w10j3_run_noncontended_put_fail(tag : String, fail_mode : String) -> Unit {
     fail_mode + ": expected Err after exhausted 500 retries, hits=" + fail_hits.to_string())
   debug_assert(lock_entries_after == 0, fail_mode + ": write lock entries must be 0, got " + lock_entries_after.to_string())
   debug_assert(locked_puts_after == 0, fail_mode + ": locked PUTs must be 0, got " + locked_puts_after.to_string())
-  if fail_mode == "head" {
-    debug_assert(leaf_puts_after == 0, "head: expected 0 leaf PUTs after head fail, got " + leaf_puts_after.to_string())
+  if fail_mode == "head" || fail_mode == "head_outage" {
+    debug_assert(leaf_puts_after == 0, fail_mode + ": expected 0 leaf PUTs after head fail, got " + leaf_puts_after.to_string())
   } else {
     debug_assert(pw_head != "", fail_mode + ": expected unlocked head PUT recorded")
     let objs = rig.bucket.objects_in(rig.target.bucket)
@@ -386,6 +392,7 @@ test "wave10j3: non-contended live_publish prewrite PUT failures skip write lock
   w10j3_run_noncontended_put_fail("w10j3-nc-leaf2", "leaf2")
   w10j3_run_noncontended_put_fail("w10j3-nc-root", "root")
   w10j3_run_noncontended_put_fail("w10j3-nc-head", "head")
+  w10j3_run_noncontended_put_fail("w10j3-nc-head-outage", "head_outage")
 }
 
 test "wave10j3: contended live_publish prewrite dirty-leaf PUT 500 still retries unlocked" (w : World) {
