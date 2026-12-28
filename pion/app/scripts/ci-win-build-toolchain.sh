@@ -21,7 +21,7 @@ if [ -n "${PION_TOKEN:-}" ]; then
   export GIT_CONFIG_VALUE_0
 fi
 PREFIX="$HOME/.cache/pion-ui-toolchain-win/${PION_SHA}"
-if [ ! -x "$PREFIX/bin/pionc.exe" ]; then
+if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$PREFIX" --exe .exe; then
   T_B0="$(date +%s)"
   MINGW_GCC=""
   for g in /c/mingw64/bin/gcc.exe /c/msys64/ucrt64/bin/gcc.exe /c/msys64/mingw64/bin/gcc.exe; do

@@ -155,7 +155,8 @@ try_prebuilt() (
   pb_asset="pion-$PINNED_SHA-$pb_plat.$pb_ext"
   pb_base="https://github.com/$pb_repo/releases/download/$pb_tag"
   pb_dir="$(mktemp -d)" || return 1
-  trap 'rm -rf "$pb_dir"' EXIT
+  pb_tmp=""
+  trap 'rm -rf "$pb_dir" ${pb_tmp:+"$pb_tmp"}' EXIT
   # Overlap the two GitHub redirects. Reap both downloads before cleanup.
   prebuilt_get "$pb_asset" &
   pb_pid=$!
@@ -216,16 +217,18 @@ try_prebuilt() (
   done
   set -- "$@" "bin/pionc$EXE"
   for pb_file do
-    [ -f "$pb_root/$pb_file" ] && [ ! -L "$pb_root/$pb_file" ] || return 1
+    [ -f "$pb_root/$pb_file" ] && [ ! -L "$pb_root/$pb_file" ] && [ -s "$pb_root/$pb_file" ] || return 1
   done
   chmod +x "$pb_root/bin/pionc$EXE" "$pb_root/bin/qbe$EXE" || return 1
   "$pb_root/bin/pionc$EXE" --version >/dev/null 2>&1 || return 1
   mkdir -p "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/share/pion/runtime" || return 1
   if [ -d "$pb_root/share/pion/std/proc" ]; then
-    rm -rf "$PREFIX/share/pion/std.tmp.$$" || return 1
-    cp -Rp "$pb_root/share/pion/std" "$PREFIX/share/pion/std.tmp.$$" || return 1
-    rm -rf "$PREFIX/share/pion/std" || return 1
-    mv "$PREFIX/share/pion/std.tmp.$$" "$PREFIX/share/pion/std" || return 1
+    pb_tmp="$PREFIX/share/pion/std.tmp.$$"
+    rm -rf "$pb_tmp" || return 1
+    cp -Rp "$pb_root/share/pion/std" "$pb_tmp" || { rm -rf "$pb_tmp"; pb_tmp=""; return 1; }
+    rm -rf "$PREFIX/share/pion/std" || { rm -rf "$pb_tmp"; pb_tmp=""; return 1; }
+    mv "$pb_tmp" "$PREFIX/share/pion/std" || { rm -rf "$pb_tmp"; pb_tmp=""; return 1; }
+    pb_tmp=""
   fi
   if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
     for pb_file do
@@ -235,9 +238,14 @@ try_prebuilt() (
   else
     pb_repaired=""
     for pb_file do
-      if [ ! -s "$PREFIX/$pb_file" ]; then
-        cp -p "$pb_root/$pb_file" "$PREFIX/$pb_file.tmp.$$" || return 1
-        mv -f "$PREFIX/$pb_file.tmp.$$" "$PREFIX/$pb_file" || return 1
+      if [ ! -f "$PREFIX/$pb_file" ] || [ -L "$PREFIX/$pb_file" ] || [ ! -s "$PREFIX/$pb_file" ]; then
+        pb_tmp="$PREFIX/$pb_file.tmp.$$"
+        if ! cp -p "$pb_root/$pb_file" "$pb_tmp" || ! mv -f "$pb_tmp" "$PREFIX/$pb_file"; then
+          rm -f "$pb_tmp"
+          pb_tmp=""
+          return 1
+        fi
+        pb_tmp=""
         pb_repaired="${pb_repaired:+$pb_repaired, }$pb_file"
       fi
     done
@@ -252,11 +260,16 @@ try_prebuilt() (
 
 need_simd_install=0
 if [ -f "$PION_SRC/runtime/pion_simd.c" ]; then
-  if [ ! -s "$PREFIX/lib/libpionrt_simd.a" ] || [ ! -s "$PREFIX/share/pion/runtime/pion_simd.c" ]; then
-    need_simd_install=1
-  else
+  for _simd_req in lib/libpionrt_simd.a share/pion/runtime/pion_simd.c; do
+    if [ ! -f "$PREFIX/$_simd_req" ] || [ -L "$PREFIX/$_simd_req" ] || [ ! -s "$PREFIX/$_simd_req" ]; then
+      need_simd_install=1
+      break
+    fi
+  done
+  if [ "$need_simd_install" -eq 0 ]; then
     for _simd_src in pion_simd_strip.c pion_simd_f32.c pion_simd_bytes.c pion_simd_crc32.c pion_simd_crc32c.c; do
-      if [ -f "$PION_SRC/runtime/$_simd_src" ] && [ ! -s "$PREFIX/share/pion/runtime/$_simd_src" ]; then
+      _simd_dst="$PREFIX/share/pion/runtime/$_simd_src"
+      if [ -f "$PION_SRC/runtime/$_simd_src" ] && { [ ! -f "$_simd_dst" ] || [ -L "$_simd_dst" ] || [ ! -s "$_simd_dst" ]; }; then
         need_simd_install=1
         break
       fi
@@ -276,6 +289,43 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ] || [ ! -d "$PREFIX/share/pion/std/proc" ] ||
   mkdir -p "$OUT_DIR"
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR" ${_pion_tc_cc_dir:+"$_pion_tc_cc_dir"}' EXIT
+
+  # When bin/pionc and share/pion/std/proc already exist and only SIMD files are missing,
+  # build and backfill only the SIMD artifacts without touching bin/pionc, bin/qbe, or lib/libpionrt.a.
+  if [ -f "$PREFIX/bin/pionc$EXE" ] && [ ! -L "$PREFIX/bin/pionc$EXE" ] && \
+     [ -s "$PREFIX/bin/pionc$EXE" ] && [ -x "$PREFIX/bin/pionc$EXE" ] && \
+     [ -d "$PREFIX/share/pion/std/proc" ] && [ "$need_simd_install" -eq 1 ]; then
+    if [ ! -f "$PION_SRC/scripts/build-runtime.sh" ]; then
+      echo "FAIL: cannot repair SIMD artifacts without scripts/build-runtime.sh in $PION_SRC" >&2
+      exit 1
+    fi
+    if ! CC="$CC" sh "$PION_SRC/scripts/build-runtime.sh" --out-dir "$TMP_DIR/rt" --simd >"$TMP_DIR/rt.log" 2>&1; then
+      cat "$TMP_DIR/rt.log" >&2
+      echo "FAIL: SIMD-only runtime build failed" >&2
+      exit 1
+    fi
+    cat "$TMP_DIR/rt.log"
+    [ -s "$TMP_DIR/rt/libpionrt_simd.a" ] || { echo "FAIL: build-runtime.sh did not produce libpionrt_simd.a" >&2; exit 1; }
+    mkdir -p "$PREFIX/lib" "$PREFIX/share/pion/runtime"
+    repair_copy() {
+      _rc_src="$1"
+      _rc_dst="$PREFIX/$2"
+      if [ ! -f "$_rc_dst" ] || [ -L "$_rc_dst" ] || [ ! -s "$_rc_dst" ]; then
+        _rc_tmp="${_rc_dst}.tmp.$$"
+        if ! cp -p "$_rc_src" "$_rc_tmp" || ! mv -f "$_rc_tmp" "$_rc_dst"; then
+          rm -f "$_rc_tmp"
+          exit 1
+        fi
+      fi
+    }
+    repair_copy "$TMP_DIR/rt/libpionrt_simd.a" "lib/libpionrt_simd.a"
+    for _simd_src in pion_simd.c pion_simd_strip.c pion_simd_f32.c pion_simd_bytes.c pion_simd_crc32.c pion_simd_crc32c.c; do
+      [ ! -f "$RT_DIR/$_simd_src" ] || repair_copy "$RT_DIR/$_simd_src" "share/pion/runtime/$_simd_src"
+    done
+    echo "Repaired missing SIMD runtime artifacts from source without overwriting bin/pionc"
+    "$PREFIX/bin/pionc$EXE" doctor --json || true
+    exit 0
+  fi
 
   QBE="$OUT_DIR/qbe$EXE"
   RT_LIB="$OUT_DIR/libpionrt.a"
