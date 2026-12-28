@@ -284,7 +284,12 @@ def server_is_up() -> None:
 def address(rel: str) -> tuple[str, str]:
     """Where the site serves a file of its folder, and the encoding to ask for."""
     name, encoding = (rel.removesuffix(".br"), "br") if rel.endswith(".br") else (rel, "identity")
-    return {"index.html": "/", "join.html": "/join"}.get(name, f"/{name}"), encoding
+    # (a page is at the name of its file without the ending, and the front page at the root)
+    return "/" + ("" if name == "index.html" else name.removesuffix(".html")), encoding
+
+
+def is_page(rel: str) -> bool:
+    return rel.removesuffix(".br").endswith(".html")
 
 
 # (path, status): the first three are the server's own answers. The others exist on the server and not here.
@@ -320,7 +325,7 @@ def site_checks(files: dict[str, bytes]) -> list[Callable[[], None]]:
             got = headers.get("content-encoding") or "identity"
             if status != 200 or got != encoding or body != data:
                 raise Wrong(f"{path} ({encoding}) answered {status} with {len(body)} bytes ({got}) that are not {rel}")
-            if path in ("/", "/join"):
+            if is_page(rel):
                 for name, value in expected_headers.items():
                     if headers.get_all(name) != [value]:
                         raise Wrong(f"{path} has {name}: {headers.get_all(name)}, not {value}")
