@@ -353,7 +353,8 @@ fn dcu_warm_delete_batch(
         )?
       }
     }
-    if can_prepare && !prewrite_aborted && prewritten_root.is_some() {
+    let needs_root = snap.root_dirty || snap.dirty.length() > 0 || snap.retired.length() > 0
+    if can_prepare && !prewrite_aborted && (!needs_root || prewritten_root.is_some()) {
       prepared = dcu_capture_prepared_mark(snap, ready, sim_failed, cached_heads, mark_out)
     }
     Ok(())
