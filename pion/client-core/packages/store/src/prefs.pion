@@ -565,21 +565,19 @@ pub fn apply_prefs_patch_checked(
   if !validated {
     prefs.remove("chatPage")
     glass_frost_forward(prefs)
+    for old_k in ["onlyDecisions", "decisionsDeferred", "railUsage", "openLinks", "rateOverlay", "pokeModel"] { prefs.remove(old_k) }
+  }
+  if !validated || match prefs.get("experimental") { Some(base_codec::Json::Obj(_)) | None => false; _ => true } {
     match prefs.get("experimental") {
-      Some(raw) => {
-        let on = experimental_json(base_codec::json_obj([("experimental", raw)]))
-        match on {
-          base_codec::Json::Obj(fs) => if fs.length() > 0 { prefs.set("experimental", on) } else { prefs.remove("experimental") }
-          _ => prefs.remove("experimental")
-        }
+      Some(raw) => match experimental_json(base_codec::json_obj([("experimental", raw)])) {
+        base_codec::Json::Obj(fs) if fs.length() > 0 => prefs.set("experimental", base_codec::Json::Obj(fs))
+        _ => prefs.remove("experimental")
       }
       None => ()
     }
-    match classic_of(prefs.get("classic")) {
-      Some(c) => prefs.set("classic", c)
-      None => prefs.remove("classic")
-    }
-    for old_k in ["onlyDecisions", "decisionsDeferred", "railUsage", "openLinks", "rateOverlay", "pokeModel"] { prefs.remove(old_k) }
+  }
+  if !validated || match prefs.get("classic") { Some(base_codec::Json::Obj(_)) | None => false; _ => true } {
+    match classic_of(prefs.get("classic")) { Some(c) => prefs.set("classic", c); None => prefs.remove("classic") }
   }
 
   for pi in 0..<patch_keys.length() {
@@ -1261,8 +1259,8 @@ pub fn apply_prefs_patch_checked(
     None => ()
   }
   if validated {
-    for fk in patch_keys {
-      if is_kept_map_field(fk) && !fast_maps.contains(fk) && !check_kept_map_field(fk, prefs.get(fk)) {
+    for fk in ["saveTo", "webPartitions", "qcc", "remoteTabs", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone"] {
+      if patch_m.contains(fk) && !fast_maps.contains(fk) && !check_kept_map_field(fk, prefs.get(fk)) {
         return Err("invalid:" + fk)
       }
     }

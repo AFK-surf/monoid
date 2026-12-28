@@ -58,24 +58,30 @@ fn encode_device_prefs_cached(
           for j in 0..<dfs.length() {
             if j > 0 { sb.write_byte(44 as Byte) }
             let (dk, dv) = dfs[j]
+            let mut has_prev_top = false
             let reused = match cache_opt {
               Some(c) => match c.top.get(dk) {
-                Some((pv, frag)) if physical_equal(pv, dv) => {
-                  sb.write_string(frag)
-                  next_top.set(dk, (pv, frag))
-                  match c.maps.get(dk) {
-                    Some(mc) => next_maps.set(dk, mc)
-                    None => ()
+                Some((pv, frag)) => {
+                  has_prev_top = true
+                  if physical_equal(pv, dv) {
+                    sb.write_string(frag)
+                    next_top.set(dk, (pv, frag))
+                    match c.maps.get(dk) {
+                      Some(mc) => next_maps.set(dk, mc)
+                      None => next_maps.remove(dk)
+                    }
+                    true
+                  } else {
+                    false
                   }
-                  true
                 }
-                _ => false
+                None => false
               }
               None => false
             }
             if reused { continue }
             match dv {
-              base_codec::Json::Obj(mfs) if mfs.length() >= 8 => {
+              base_codec::Json::Obj(mfs) if has_prev_top && mfs.length() >= 8 => {
                 let prev_mc = match cache_opt { Some(c) => c.maps.get(dk); None => None }
                 let map_cap = match prev_mc { Some(mc) => clamp_device_prefs_cap(mc.prev_bytes); None => 256 }
                 let sub = StringBuilder::with_capacity(map_cap)
@@ -113,6 +119,7 @@ fn encode_device_prefs_cached(
                 let frag = encode_json_field_frag(dk, dv)
                 sb.write_string(frag)
                 next_top.set(dk, (dv, frag))
+                next_maps.remove(dk)
               }
             }
           }

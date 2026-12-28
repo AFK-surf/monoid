@@ -22,9 +22,10 @@ fn prefs_base_sig(raw : String) -> String {
 
 fn prefs_base_sig_cached(db : sql::Sql, read_gen : Int64, raw : String) -> (Int, String) {
   match row_cache_get_account_doc_json(db, PREFS_BASE_SIG_CACHE_NAME) {
-    Some(base_codec::Json::Obj(fs)) if fs.length() == 2 =>
-    match (fs[0], fs[1]) {
-      (("l", base_codec::Json::Num(ln, _)), ("h", base_codec::Json::Str(sig))) => return (ln.to_int(), sig)
+    Some(base_codec::Json::Obj(fs)) if fs.length() == 3 =>
+    match (fs[0], fs[1], fs[2]) {
+      (("r", base_codec::Json::Str(cached_raw)), ("l", base_codec::Json::Num(ln, _)), ("h", base_codec::Json::Str(sig))) if physical_equal(cached_raw, raw) =>
+      return (ln.to_int(), sig)
       _ => ()
     }
     _ => ()
@@ -34,13 +35,14 @@ fn prefs_base_sig_cached(db : sql::Sql, read_gen : Int64, raw : String) -> (Int,
     db,
     read_gen,
     PREFS_BASE_SIG_CACHE_NAME,
-    base_codec::json_obj([("l", base_codec::json_int(len)), ("h", base_codec::json_str(sig))]),
+    base_codec::json_obj([("r", base_codec::json_str(raw)), ("l", base_codec::json_int(len)), ("h", base_codec::json_str(sig))]),
   )
   (len, sig)
 }
 
-// Fast path when both objects have strictly ascending unique keys (no Map/seen allocation).
-// Returns None when unsorted/duplicate (caller uses map fallback), Some(None) on literal nested null, Some(Some(j)) otherwise.
+// Fast path when both objects have strictly ascending unique keys and no deletions (no Map/seen allocation).
+// Returns None when unsorted/duplicate or any key is deleted (caller uses map fallback to preserve old.keys() order),
+// Some(None) on literal nested null, Some(Some(j)) otherwise.
 fn prefs_edits_sorted(
   old_fs : Array[(String, base_codec::Json)],
   new_fs : Array[(String, base_codec::Json)],
@@ -53,8 +55,8 @@ fn prefs_edits_sorted(
   for i in 1..<on { if old_fs[i - 1].0 >= old_fs[i].0 { return None } }
   for j in 1..<nn { if new_fs[j - 1].0 >= new_fs[j].0 { return None } }
   let sets : Array[(String, base_codec::Json)] = []
-  let dels : Array[base_codec::Json] = []
   let maps : Array[(String, base_codec::Json)] = []
+  let child_scopes : Array[base_codec::Json] = []
   let mut i = 0
   let mut j = 0
   let mut saw_new = false
@@ -66,7 +68,7 @@ fn prefs_edits_sorted(
       if saw_new { reorder = true }
       if signature.is_none() && nv is base_codec::Json::Null { return Some(None) }
       if !(physical_equal(ov, nv) || base_codec::json_eq(ov, nv)) {
-        if signature.is_some() && (nk == "openChat" || is_map_pref_field(nk)) && prefs_edits(ov, nv, None, scopes, nk) is Some(edits) {
+        if signature.is_some() && (nk == "openChat" || is_map_pref_field(nk)) && prefs_edits(ov, nv, None, child_scopes, nk) is Some(edits) {
           maps.push((nk, edits))
         } else {
           sets.push(new_fs[j])
@@ -75,8 +77,7 @@ fn prefs_edits_sorted(
       i += 1
       j += 1
     } else if ok < nk {
-      if signature.is_none() { sets.push((ok, base_codec::Json::Null)) } else { dels.push(base_codec::json_str(ok)) }
-      i += 1
+      return None
     } else {
       if signature.is_none() && nv is base_codec::Json::Null { return Some(None) }
       saw_new = true
@@ -84,25 +85,21 @@ fn prefs_edits_sorted(
       j += 1
     }
   }
-  while i < on {
-    let ok = old_fs[i].0
-    if signature.is_none() { sets.push((ok, base_codec::Json::Null)) } else { dels.push(base_codec::json_str(ok)) }
-    i += 1
-  }
+  if i < on { return None }
   while j < nn {
     let nv = new_fs[j].1
     if signature.is_none() && nv is base_codec::Json::Null { return Some(None) }
     sets.push(new_fs[j])
     j += 1
   }
+  for sc in child_scopes { scopes.push(sc) }
   if reorder { scopes.push(base_codec::json_str(field)) }
   guard signature is Some(h) else { return Some(Some(base_codec::json_obj(sets))) }
-  if sets.length() + dels.length() + maps.length() + scopes.length() == 0 { return Some(Some(base_codec::json_obj([]))) }
+  if sets.length() + maps.length() + scopes.length() == 0 { return Some(Some(base_codec::json_obj([]))) }
   let ov = [("h", base_codec::json_str(h))]
   if scopes.length() > 0 { ov.push(("o", base_codec::json_arr(scopes))) }
   if sets.length() > 0 { ov.push(("s", base_codec::json_obj(sets))) }
   if maps.length() > 0 { ov.push(("m", base_codec::json_obj(maps))) }
-  if dels.length() > 0 { ov.push(("d", base_codec::json_arr(dels))) }
   Some(Some(base_codec::json_obj(ov)))
 }
 

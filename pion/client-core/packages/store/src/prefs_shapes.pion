@@ -450,13 +450,13 @@ fn prefs_single_map_update(
     }
   }
   if is_tabs {
+    if found < 0 && n >= TABS_KEPT { return None }
     match entry {
       base_codec::Json::Obj(efs) => {
         match base_codec::json_get(entry, "tabs") {
           Some(base_codec::Json::Arr(_)) => ()
           _ => return Some(Err("invalid:chatTabs." + sk + ":missing tabs"))
         }
-        if found < 0 && n >= TABS_KEPT { return None }
         let next_at = if now > last_at + 1L { now } else { last_at + 1L }
         let new_fs : Array[(String, base_codec::Json)] = Array::with_capacity(efs.length() + 1)
         for fi in 0..<efs.length() {
@@ -465,7 +465,7 @@ fn prefs_single_map_update(
         new_fs.push(("at", base_codec::json_int64(next_at)))
         entry = base_codec::json_obj(new_fs)
       }
-      _ => ()
+      _ => return None
     }
   } else if field == "jobsSeen" {
     match entry {
@@ -479,7 +479,7 @@ fn prefs_single_map_update(
     }
   }
   if validated && is_kept_map_field(field) && !check_kept_map_entry(field, sk, entry) {
-    return Some(Err("invalid:" + field))
+    return None
   }
   let out : Array[(String, base_codec::Json)] = Array::with_capacity(if found >= 0 { n } else { n + 1 })
   if found >= 0 {

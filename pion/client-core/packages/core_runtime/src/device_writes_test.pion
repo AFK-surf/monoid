@@ -184,8 +184,9 @@ test "encode_device_prefs_cached matches json_stringify byte-for-byte across mut
     ("reportsUndecided", base_codec::json_bool(true)),
   ])
   let c0 = check(None, doc0, "cold")
+  rat_must(c0.maps.length() == 0, "cold encode must not shard maps")
 
-  // Scalar change reuses large maps and siblings verbatim
+  // Scalar change reuses large maps and siblings verbatim without sharding
   let dev1 = base_codec::json_obj([
     ("appearance", base_codec::json_str("dark")),
     ("chatTabs", unchanged_big),
@@ -197,8 +198,9 @@ test "encode_device_prefs_cached matches json_stringify byte-for-byte across mut
     ("reportsUndecided", base_codec::json_bool(true)),
   ])
   let c1 = check(Some(c0), doc1, "scalar change")
+  rat_must(c1.maps.length() == 0, "scalar change must keep maps unsharded")
 
-  // Large map single-entry edit + reportsUndecided removed + sibling updated
+  // Large map single-entry edit shards only the changed map + reportsUndecided removed + sibling updated
   let tabs10_edit : Array[(String, base_codec::Json)] = []
   for i in 0..<10 {
     tabs10_edit.push(if i == 4 { ("ws-4", base_codec::json_str("updated")) } else { tabs10[i] })
@@ -214,6 +216,23 @@ test "encode_device_prefs_cached matches json_stringify byte-for-byte across mut
     ("device", dev2),
   ])
   let c2 = check(Some(c1), doc2, "map edit + sibling add")
+  rat_must(c2.maps.length() == 1 && c2.maps.contains("chatTabs") && !c2.maps.contains("sidebars"), "only edited map sharded")
+
+  // Duplicate key: large map overridden by scalar clears stale map cache (P2-5)
+  let dev_dup = base_codec::json_obj([
+    ("chatTabs", base_codec::json_obj(tabs10_edit)),
+    ("chatTabs", base_codec::json_str("scalar")),
+  ])
+  let c_dup = check(Some(c2), base_codec::json_obj([("device", dev_dup)]), "dup key map->scalar")
+  rat_must(!c_dup.maps.contains("chatTabs"), "dup key map->scalar clears stale map cache")
+
+  // Duplicate key: changed large map overridden by previous unsharded reference clears temp map cache
+  let dev_dup2 = base_codec::json_obj([
+    ("sidebars", base_codec::json_obj(tabs10_edit)),
+    ("sidebars", unchanged_big),
+  ])
+  let c_dup2 = check(Some(c1), base_codec::json_obj([("device", dev_dup2)]), "dup key changed->prev unsharded")
+  rat_must(!c_dup2.maps.contains("sidebars"), "dup key changed->prev unsharded clears map cache")
 
   // Shrink map below threshold (8) and drop sibling
   let small_tabs : Array[(String, base_codec::Json)] = [tabs10[0], tabs10[1]]
