@@ -43,14 +43,14 @@ fn ar_writes(w : World, db : sql_db::Db, owner : TurnOwner, n : Int, notice : Bo
   line
 }
 
-// Its runner tells that what was written last is written, or read, as the station hears it: whether the store took it. What it did not
-// take is owed, and tried again by `ar_again`.
-fn ar_says(db : sql_db::Db, owner : TurnOwner, read : Bool) -> Bool {
+// Its runner tells that what was written last, or `before` it, is written, or read, as the station hears it: whether the store took it.
+// What it did not take is owed, and tried again by `ar_again`.
+fn ar_says(db : sql_db::Db, owner : TurnOwner, read : Bool, before~ : Int = 0) -> Bool {
   let q = owner.active[CO_KEY].queue
   if q.numbered {
     let receipt = if !read { if q.exact { BatchReceipt::Wrote } else { BatchReceipt::Took("41") } } else if q.codex { BatchReceipt::Echo } else { BatchReceipt::Through }
-    let took = batch_receipt(db, owner, CO_KEY, "t1", q.seq, receipt, 1700L).is_ok()
-    if !took { note_owed_steer_receipt(owner, CO_KEY, "t1", q.seq, receipt, 1700L, 1700L) }
+    let took = batch_receipt(db, owner, CO_KEY, "t1", q.seq - before, receipt, 1700L).is_ok()
+    if !took { note_owed_steer_receipt(owner, CO_KEY, "t1", q.seq - before, receipt, 1700L, 1700L) }
     return took
   }
   let took = (if read { handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1700L) } else { handle_turn_written(db, owner, CO_KEY, "t1", 1700L) }).is_ok()
@@ -111,6 +111,28 @@ test "a read told before the write it read takes back what was asked till then, 
     cac_check(ar_says(db, owner, false) && co_leaves(db, owner) && ar_says(db, owner, true) && !co_leaves(db, owner), at + "the next read: " + co_stands(db))
     engine.close()
   } } }
+}
+
+test "a read told before the write it read takes back no more as another one is noted late" (w : World) {
+  for runtime in ["codex", "claude", "mar"] {
+    let at = runtime + ": "
+    let (engine, db, owner, _) = ar_asked(w, "two reads " + runtime, runtime)
+    let _ = ar_writes(w, db, owner, 1, false, at)
+    cac_check(ar_says(db, owner, false), at + "the first written")
+    let _ = ar_writes(w, db, owner, 2, false, at)
+    let takes = co_keeps(db, "need")
+    // (a Codex names each that it read, the others all up to one)
+    if runtime == "codex" { cac_check(!ar_says(db, owner, true, before=1), at + "the first read, refused") }
+    cac_check(!ar_says(db, owner, true) && !ar_noted(db, owner, 1, false) && co_leaves(db, owner), at + "both read, neither noted")
+    takes()
+    ar_asks(w, db, owner, at)
+    ar_again(db, owner)
+    cac_check(ar_noted(db, owner, 1, false) && !ar_noted(db, owner, 2, false) && co_leaves(db, owner), at + "the first noted: " + co_stands(db))
+    cac_check(ar_says(db, owner, false) && ar_noted(db, owner, 2, false) && co_leaves(db, owner), at + "the second written: " + co_stands(db))
+    let _ = ar_writes(w, db, owner, 3, false, at)
+    cac_check(ar_says(db, owner, false) && ar_says(db, owner, true) && !co_leaves(db, owner), at + "the next read: " + co_stands(db))
+    engine.close()
+  }
 }
 
 // The next station, the turn `t1` taken up on its runner, which says `marks` of what it was written.

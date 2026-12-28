@@ -273,14 +273,16 @@ fn read_not_taken(db : sql_db::Db, key : String, r : Running) -> Unit {
 // which was taken back as what was read was noted.
 fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, asked~ : Bool = false) -> Unit {
   let upto = r.queue.read_seq
-  if !r.queue.untold { r.queue.read_seq = None }
+  // (what is being written and was read already is yet to be noted, as far as was said by then)
+  let left = r.pending.is_some() && r.queue.was_read(r.queue.seq)
+  if !r.queue.untold && !left { r.queue.read_seq = None }
   let sql = "UPDATE turns SET declared=NULL, wait_seconds=NULL, need=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL"
   let args = [base_codec::json_str(r.turn), base_codec::json_str(key)]
   let updated = match upto {
     None => { cancel_mid_turn_wait(owner, key); db.run_outflow_session(sql, args, key) }
     Some(n) => { args.push(sql_db::int64_to_json(n)); db.run_outflow_session(sql + " AND COALESCE(state_seq,0)<=?3", args, key) }
   }
-  if r.pending.is_some() && r.queue.was_read(r.queue.seq) { read_not_taken(db, key, r) }
+  if left { read_not_taken(db, key, r) }
   let undeclared = updated is Ok(n) && n > 0
   if undeclared && upto.is_some() { cancel_mid_turn_wait(owner, key) }
   if undeclared || asked { told_rows(owner, [comma_session_row(key)]) }
