@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "motion"
 import "settings"
 import "sf"
@@ -1230,80 +1231,64 @@ fn screen_row_keys(mac : Bool) -> Array[RowKey] {
 /// modifiers (⌘ ⌃ ⌥ ⇧ on a Mac, Ctrl Win Alt Shift elsewhere: held, shown solid, for the next key or click, typed or
 /// here; pressed again, locked through all of them till pressed a third time: KeyPadMods), in a row in `parent` as wide
 /// as they are. Where it has not the room for them all it scrolls across, each in its place always: nothing turned,
-/// nothing put out by a key held. Modifier captions update in place without remounting the row, deferring layout changes
-/// while a pointer press is active and keeping tap bindings locked to the rendered layout (`laid_mac`) so same-frame
-/// rapid taps always match the hit-test geometry. A key pressed takes nothing from the keyboard.
+/// nothing put out by a key held. Modifier keys swap cleanly on the next real painted frame (`ui::on_before_frame`)
+/// when no pointer press is active, replacing their node IDs via `pick(contents=true)` while keeping the rest of the
+/// row mounted so painted keycaps, hit boxes, accessibility nodes, and tap bindings stay strictly coherent across
+/// dynamic OS switches and same-frame rapid taps. A key pressed takes nothing from the keyboard.
 fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
   let mouse = match mouse { Some(v) => v, None => true }
 
   let s = pg.s
   let u = pg.u
+  let src = s.src
+  let station = s.station
+  let held_mods = u.held
 
   // (the row gone, however it went (its button, the system's own back or swipe, another look of the page): no modifier
   // locked on where nothing shows it. One for the next click is kept: upright, 左键 is on the foot once the row has gone.)
-  parent.owns(fn() { u.held.unlock() }) |> ignore
-  let init_mac = signals::untracked(fn() { combos_mac(screen_os(s.src, s.station)) })
-  let os_mac = signals::signal(init_mac, same=fn(a, b) { a == b })
-  let laid_mac = signals::ref_new(init_mac)
+  parent.owns(fn() { held_mods.unlock() }) |> ignore
+  let init_mac = signals::untracked(fn() { combos_mac(screen_os(src, station)) })
+  let shown_mac = signals::signal(init_mac, same=fn(a, b) { a == b })
   parent.box(fn(host) {
     host.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-    // Defer visual/layout OS switches while any press is active so hit targets never shrink out from under a held
-    // finger; after a lift/cancel, commit on the next drawn frame (`drawn_t > lifted_at`) so same-frame rapid second
-    // taps before the screen repaints keep the rendered hit-test boxes and bindings locked in step (`laid_mac`).
-    let was_held = signals::ref_new(false)
-    let pending_os = signals::signal(false, same=fn(a, b) { a == b })
-    let lifted_at = signals::ref_new(-1.0)
-    host.reacts(fn() { (combos_mac(screen_os(s.src, s.station)), host.window_held()) }, fn(now) {
-      let (mac, held) = now
-      let lifted = was_held.v && !held
-      was_held.v = held
-      if !held && mac != os_mac.untracked() {
-        if lifted {
-          lifted_at.v = host.cause_at()
-          pending_os.set(true)
-        } else if !pending_os.untracked() {
-          os_mac.set(mac)
+    // Apply OS switches only at the start of a real painted frame (`on_before_frame`) while no press is active:
+    // between-frame input dispatch never mutates hit boxes or accessibility bindings ahead of what the user last saw.
+    let win_id = ui::current_window_id()
+    let hook = ui::on_before_frame(fn() {
+      if ui::current_window_id() == win_id && host.alive() && !signals::untracked(fn() { host.window_held() }) {
+        let latest = signals::untracked(fn() { combos_mac(screen_os(src, station)) })
+        if latest != shown_mac.untracked() {
+          shown_mac.set(latest)
         }
-      } else if mac == os_mac.untracked() {
-        pending_os.set(false)
       }
-    })
-    host.reacts(fn() {
-      if pending_os.get() && !host.window_held() {
-        // det-ok(layout-drawn-while): wait for the next drawn frame after lift before shrinking key hit boxes
-        Some(host.drawn_while(fn(_) { pending_os.untracked() && !signals::untracked(fn() { host.window_held() }) }))
-      } else {
-        Option::None
-      }
-    }, fn(t) {
-      match t {
-        Some(now_t) if now_t > lifted_at.v => {
-          pending_os.set(false)
-          let latest = signals::untracked(fn() { combos_mac(screen_os(s.src, s.station)) })
-          if latest != os_mac.untracked() {
-            os_mac.set(latest)
-          }
-        }
-        _ => ()
+    }, owner="screen.keys_row", loc="src/sfpages/screen_bars_node.pion@stillfail")
+    host.owns(fn() { ui::remove_before_frame(hook) }) |> ignore
+    host.reacts(fn() { (combos_mac(screen_os(src, station)), host.window_held()) }, fn(now) {
+      let (want_mac, held) = now
+      if !held && want_mac != shown_mac.untracked() {
+        hostapi::request_frame()
       }
     })
     host.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
       sf::style_node(row, fn() { keys_row_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-      row.lays_anew(.By(fn() { if os_mac.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-      row.on_layout(fn(_, _, _, _) { laid_mac.v = os_mac.untracked() }) |> ignore
       // (a finger slid off a key up or down: its press called off; across, the row scrolls)
       row.claims(fn(dx, dy) { dy.abs() > keys_row_h / 2.0 && dy.abs() > dx.abs() }).on_drag(fn(_) { }) |> ignore
       let keys = screen_row_keys(true)
-      let mut mod_idx = 0
+      let mut mods_added = false
       for k in keys {
         if k.mod_ != 0 {
-          let idx = mod_idx
-          mod_idx += 1
-          row.box(fn(slot) {
-            slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-            row_mod_key_node(slot, u, idx, os_mac, laid_mac)
-          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-          |> ignore
+          if !mods_added {
+            mods_added = true
+            row.pick(at_once=true, contents=true, fn() { shown_mac.get() }, fn(mods, is_mac) {
+              for idx in 0..<4 {
+                mods.box(fn(slot) {
+                  slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+                  row_mod_key_node(slot, held_mods, screen_row_mod(is_mac, idx))
+                }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+                |> ignore
+              }
+            }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          }
         } else if k.button == 0 || mouse {
           row.box(fn(slot) {
             slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
@@ -1319,19 +1304,17 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
 }
 
 ///|
-/// Reactive modifier slot `idx` (0..3) of the keys row in `slot`: caption, accessible name, and active visuals follow
-/// `os_mac`, while press dispatch reads `laid_mac` (updated atomically in `row.on_layout`) so rapid same-frame taps
-/// before the next layout always match the rendered hit-test boxes.
-fn row_mod_key_node(slot : view::View, u : ScreenUi, idx : Int, os_mac : signals::Signal[Bool], laid_mac : signals::Ref[Bool]) -> Unit {
-  let key_now = fn() { screen_row_mod(os_mac.get(), idx) }
+/// Immutable modifier key `k` of the keys row in `slot`: caption, accessible name, active visuals, and press dispatch
+/// all bind to the same `RowKey`, so swapping modifier sets via `pick` replaces node IDs cleanly without remapping an
+/// existing accessibility node ID to a different modifier.
+fn row_mod_key_node(slot : view::View, held_mods : sf::KeyPadMods, k : RowKey) -> Unit {
   sf::key_cap_node(
     slot,
-    "",
-    fn() { key_now().name },
-    fn() { u.held.press(screen_row_mod(laid_mac.v, idx).mod_) },
-    cap_by=fn() { key_now().label },
-    held=fn() { u.held.holds(key_now().mod_) },
-    locked=fn() { u.held.is_locked(key_now().mod_) },
+    k.label,
+    fn() { k.name },
+    fn() { held_mods.press(k.mod_) },
+    held=fn() { held_mods.holds(k.mod_) },
+    locked=fn() { held_mods.is_locked(k.mod_) },
     steals_focus=false,
     loc="src/sfpages/screen_bars_node.pion@stillfail",
   )
