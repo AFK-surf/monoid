@@ -344,16 +344,56 @@ fn agy_realpath(client : builders_core::ShellClient, path : String) -> Option[St
   }
 }
 
-fn agy_files(client : builders_core::ShellClient, sep : String, gemini : Option[String], wanted : Option[String]) -> Result[Array[FileCandidate], readops_core::ReadError] {
+fn agy_normalize_win_path(path : String) -> String {
+  if path.starts_with("\\\\?\\") {
+    let n = path.length()
+    if n > 8 {
+      let c4 = path.code_unit_at(4)
+      let c5 = path.code_unit_at(5)
+      let c6 = path.code_unit_at(6)
+      if (c4 == 85 || c4 == 117) && (c5 == 78 || c5 == 110) && (c6 == 67 || c6 == 99) && path.code_unit_at(7) == 92 {
+        return "//" + path.slice(8, n).replace("\\", "/")
+      }
+    }
+    if n >= 6 {
+      let c = path.code_unit_at(4)
+      let is_drive = ((65 <= c && c <= 90) || (97 <= c && c <= 122)) && path.code_unit_at(5) == 58
+      if is_drive && (n == 6 || path.code_unit_at(6) == 92 || path.code_unit_at(6) == 47) {
+        return path.slice(4, n).replace("\\", "/")
+      }
+    }
+    return path
+  }
+  if path.starts_with("\\\\.\\") { return path }
+  path.replace("\\", "/")
+}
+
+fn agy_realpath_matches(sep : String, real : Option[String], expected : String) -> Bool {
+  if sep != "\\" { return opt_str_is(real, expected) }
+  match real {
+    Some(r) => jscase::lower(agy_normalize_win_path(r)) == jscase::lower(agy_normalize_win_path(expected))
+    None => false
+  }
+}
+
+fn agy_files_with(
+  sep : String,
+  gemini : Option[String],
+  wanted : Option[String],
+  realpath_fn : (String) -> Option[String],
+  readdir_fn : (String) -> Result[Option[Array[String]], readops_core::ReadError],
+  kind_fn : (String) -> Result[Option[String], readops_core::ReadError],
+  stamp_fn : (String) -> Result[Option[(Double, Double)], readops_core::ReadError],
+) -> Result[Array[FileCandidate], readops_core::ReadError] {
   let root = match gemini { Some(s) => s; None => return Ok([]) }
-  let base = match agy_realpath(client, root) { Some(s) => s; None => return Ok([]) }
+  let base = match realpath_fn(root) { Some(s) => s; None => return Ok([]) }
   let files : Array[FileCandidate] = []
   for product in ["antigravity-cli", "antigravity"] {
     let dir = nodepath::join(sep, [base, product, "conversations"])
-    if !opt_str_is(agy_realpath(client, dir), dir) { continue }
+    if !agy_realpath_matches(sep, realpath_fn(dir), dir) { continue }
     let names = match wanted {
       Some(id) => [id + ".db"]
-      None => match readops_core::read_dir(client, dir, disk=true) {
+      None => match readdir_fn(dir) {
         Ok(Some(ns)) => ns
         Ok(None) => []
         Err(e) => return Err(e)
@@ -363,23 +403,23 @@ fn agy_files(client : builders_core::ShellClient, sep : String, gemini : Option[
       if !agy_id(name) { continue }
       let db = nodepath::join(sep, [dir, name])
       let log = agy_log(sep, db)
-      if !opt_str_is(agy_realpath(client, db), db) || !opt_str_is(agy_realpath(client, log), log) { continue }
+      if !agy_realpath_matches(sep, realpath_fn(db), db) || !agy_realpath_matches(sep, realpath_fn(log), log) { continue }
       let mut plain = true
       for path in [db, log] {
-        match readops_core::kind_of(client, path) {
+        match kind_fn(path) {
           Ok(Some("file")) => ()
           Ok(_) => plain = false
           Err(e) => return Err(e)
         }
       }
       if !plain { continue }
-      match stamp(client, db) {
+      match stamp_fn(db) {
         Ok(Some((db_at, size))) => {
           let mut at = db_at
           let wal = db + "-wal"
-          if opt_str_is(agy_realpath(client, wal), wal) {
-            match readops_core::kind_of(client, wal) {
-              Ok(Some("file")) => match stamp(client, wal) {
+          if agy_realpath_matches(sep, realpath_fn(wal), wal) {
+            match kind_fn(wal) {
+              Ok(Some("file")) => match stamp_fn(wal) {
                 Ok(Some((wal_at, _))) => if wal_at > at { at = wal_at }
                 Ok(None) => ()
                 Err(e) => return Err(e)
@@ -388,7 +428,7 @@ fn agy_files(client : builders_core::ShellClient, sep : String, gemini : Option[
               Err(e) => return Err(e)
             }
           }
-          match stamp(client, log) {
+          match stamp_fn(log) {
             Ok(Some((log_at, _))) => if log_at > at { at = log_at }
             Ok(None) => ()
             Err(e) => return Err(e)
@@ -401,6 +441,18 @@ fn agy_files(client : builders_core::ShellClient, sep : String, gemini : Option[
     }
   }
   Ok(files)
+}
+
+fn agy_files(client : builders_core::ShellClient, sep : String, gemini : Option[String], wanted : Option[String]) -> Result[Array[FileCandidate], readops_core::ReadError] {
+  agy_files_with(
+    sep,
+    gemini,
+    wanted,
+    fn(p) { agy_realpath(client, p) },
+    fn(p) { readops_core::read_dir(client, p, disk=true) },
+    fn(p) { readops_core::kind_of(client, p) },
+    fn(p) { stamp(client, p) },
+  )
 }
 
 fn said_in(runtime : String, events : Bool, r : js_json::JValue) -> Array[(Bool, String)] {
