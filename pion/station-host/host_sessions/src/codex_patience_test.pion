@@ -27,6 +27,8 @@ struct CpRig {
   told : Array[String]
   // Words told by their key: turn, key.
   coded : Array[(String, String)]
+  // What became of its steers, each by its number.
+  steers : Array[String]
   logs : Array[String]
   mut ms : Int64
 }
@@ -52,7 +54,7 @@ fn cp_rig() -> CpRig {
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
   let sessions = cns_mailbox()
   let state = CodexState::{ profile: "p", sessions: sessions, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false, waits: CodexWaits::new() }
-  CpRig::{ sessions, box, account: AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4)), state, out: [], asked: [], ended: [], worked: [], told: [], coded: [], logs: [], ms: 1000L }
+  CpRig::{ sessions, box, account: AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4)), state, out: [], asked: [], ended: [], worked: [], told: [], coded: [], steers: [], logs: [], ms: 1000L }
 }
 
 // The loop run on `rig` for `steps` idle reads, `tick(n)` at the n-th, each `step(n)` ms after the one before. `answer`
@@ -61,7 +63,7 @@ fn cp_run(rig : CpRig, steps : Int, answer : (String, String, base_codec::Json) 
   let mut n = 0
   let hear = fn() -> Unit {
     for r in rdl_drain_requests(rig.sessions) {
-      match r { Ended(_, turn, why, kind) => { rig.ended.push((turn, why, kind)); rig.told.push("ended " + turn) }; Written(_, turn) => rig.told.push("given " + turn); WordsOut(_, turn) => rig.told.push("out " + turn); TurnGone(_, turn) => rig.told.push("gone " + turn); Worked(_, turn) => rig.worked.push(turn); CodedNotice(_, turn, word) => rig.coded.push((turn, word)); _ => () }
+      match r { Ended(_, turn, why, kind) => { rig.ended.push((turn, why, kind)); rig.told.push("ended " + turn) }; Written(_, turn) => rig.told.push("given " + turn); WordsOut(_, turn) => rig.told.push("out " + turn); TurnGone(_, turn) => rig.told.push("gone " + turn); Worked(_, turn) => rig.worked.push(turn); CodedNotice(_, turn, word) => rig.coded.push((turn, word)); SteerReceipt(_, _, seq, receipt) => rig.steers.push(wo_receipt(seq, receipt)); Read(_, _) => rig.steers.push("0 echo"); _ => () }
     }
   }
   let io = AgentIo::{
