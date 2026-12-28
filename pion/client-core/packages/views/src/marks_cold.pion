@@ -264,16 +264,16 @@ fn marks_sum_of(ver : Int, text : String) -> Option[(MarksStationBase, Array[Str
 
 let MARKS_SUMS : String = "SELECT m.station,m.ver,m.base FROM json_each(?) AS s CROSS JOIN chat_marks_sum AS m ON m.station=s.value AND m.viewer=? AND m.ver IN (1,2)"
 
-/// Marked chats each named by its station and id (`[[station, id], ...]`): kept for external test compatibility;
-/// `read_sums` uses `MARKS_POINTS_ROW` first and `MARKS_POINTS_MISS` only for rows absent from `chat_marks_row`.
+/// Marked chats each named by its station and id (`[[station, id], ...]`): probes the narrow partial index
+/// `chat_marks` first so stale non-wait keys (read/archived snoozes or dismissals) never touch `chat_marks_row`.
 pub let MARKS_POINTS : String = "SELECT j.key, m.last_active, m.json, m.unread, CASE WHEN m.json IS NULL THEN c.last_active END, CASE WHEN m.json IS NULL THEN c.json END, CASE WHEN m.json IS NULL THEN c.unread END FROM json_each(?) AS j CROSS JOIN " +
-"chat AS c INDEXED BY chat_marks ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(j.value, '$[1]') AND " + MARKS_FILTER +
+"chat AS c INDEXED BY chat_marks ON c.station IS (j.value ->> 0) AND c.archived = 0 AND c.id IS (j.value ->> 1) AND " + MARKS_FILTER +
 " LEFT JOIN chat_marks_row AS m ON m.station = c.station AND m.id = c.id"
 
-/// Stage 1 of `read_sums`: point reads from the compact `WITHOUT ROWID` `chat_marks_row` table alone.
+/// Wait-only Stage 1 of `read_sums`: point reads from the compact `WITHOUT ROWID` `chat_marks_row` table alone.
 pub let MARKS_POINTS_ROW : String = "SELECT j.key, m.last_active, m.json, m.unread FROM json_each(?) AS j CROSS JOIN chat_marks_row AS m ON m.station IS (j.value ->> 0) AND m.id IS (j.value ->> 1)"
 
-/// Stage 2 of `read_sums`: fallback only for keys absent from `chat_marks_row`, probing `chat_marks` without `LEFT JOIN`.
+/// Wait-only Stage 2 of `read_sums`: fallback only for wait keys absent from `chat_marks_row`, probing `chat_marks` without `LEFT JOIN`.
 pub let MARKS_POINTS_MISS : String = "SELECT j.key, c.last_active, c.json, c.unread FROM json_each(?) AS j CROSS JOIN chat AS c INDEXED BY chat_marks ON c.station IS (j.value ->> 0) AND c.archived = 0 AND c.id IS (j.value ->> 1) AND " + MARKS_FILTER
 
 /// What a summary of a station kept as counts must read of its rows besides (`MarksMemo::sum_want`): the chats the
@@ -341,7 +341,6 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
   let waits_gens : Array[Array[(Int, Int64, Int64)]] = []
   let ok : Array[Bool] = []
   let points : Array[MarksSumPoint] = []
-  let keys : Array[base_codec::Json] = []
   let zero_nonwaits : Array[Bool] = []
   for i, hit in hits {
     waits_gens.push([])
@@ -365,22 +364,31 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
       }
     }
   }
-  for p in points {
-    if ok[p.hit] { keys.push(base_codec::json_arr([base_codec::json_str(hits[p.hit].0), base_codec::json_str(p.id)])) }
-  }
+  let wait_keys : Array[base_codec::Json] = []
+  let wait_slots : Array[Int] = []
+  let other_keys : Array[base_codec::Json] = []
+  let other_slots : Array[Int] = []
   // (each row read, and whether it was read of its record, `chat_marks_row` having none)
   let read : Array[Option[(ColdMarkRow, Bool)]] = []
-  for _ in points { read.push(None) }
-  // (each asked of a station kept, by its place among them)
-  let slots : Array[Int] = []
-  for k, p in points { if ok[p.hit] { slots.push(k) } }
-  if keys.length() > 0 {
+  for k, p in points {
+    read.push(None)
+    if !ok[p.hit] { continue }
+    let key_json = base_codec::json_arr([base_codec::json_str(hits[p.hit].0), base_codec::json_str(p.id)])
+    if p.waits {
+      wait_keys.push(key_json)
+      wait_slots.push(k)
+    } else {
+      other_keys.push(key_json)
+      other_slots.push(k)
+    }
+  }
+  if wait_keys.length() > 0 {
     let hit_row : Array[Bool] = []
-    for _ in keys { hit_row.push(false) }
-    match db.query_each(MARKS_POINTS_ROW, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
+    for _ in wait_keys { hit_row.push(false) }
+    match db.query_each(MARKS_POINTS_ROW, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(wait_keys)))], fn(r : sql::SqlRow) -> Bool {
       let key_idx = r.col_int(0)
       hit_row[key_idx] = true
-      let slot = slots[key_idx]
+      let slot = wait_slots[key_idx]
       let p = points[slot]
       let station = hits[p.hit].0
       read[slot] = Some((ColdMarkRow::{ station, id: p.id, last_active: r.col_int64(1), text: r.col_text(2), parsed: None, unread: r.col_opt_int64(3) }, false))
@@ -391,10 +399,10 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
     }
     let miss_keys : Array[base_codec::Json] = []
     let miss_slots : Array[Int] = []
-    for idx in 0..<keys.length() {
+    for idx in 0..<wait_keys.length() {
       if !hit_row[idx] {
-        miss_keys.push(keys[idx])
-        miss_slots.push(slots[idx])
+        miss_keys.push(wait_keys[idx])
+        miss_slots.push(wait_slots[idx])
       }
     }
     if miss_keys.length() > 0 {
@@ -417,8 +425,35 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
         _ => ()
       }
     }
-    if gen != db.table_generation("chat") || losses != db.soon_rollback_count() { return }
   }
+  // Non-wait inbox keys may refer to chats already read/archived; filter through `chat_marks` first
+  // so stale snoozes/dismissals touch `chat_marks_row` 0 times and never trigger Stage 2.
+  if other_keys.length() > 0 {
+    match db.query_each(MARKS_POINTS, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(other_keys)))], fn(r : sql::SqlRow) -> Bool {
+      let slot = other_slots[r.col_int(0)]
+      let p = points[slot]
+      let station = hits[p.hit].0
+      read[slot] = match r.col_opt_text(2) {
+        Some(raw) => Some((ColdMarkRow::{ station, id: p.id, last_active: r.col_int64(1), text: raw, parsed: None, unread: r.col_opt_int64(3) }, false))
+        None => {
+          let raw = r.col_text(5)
+          let parsed = if db.is_read_only() { None } else { store::chat_marks_slim_parsed(raw) }
+          let text = match parsed { Some(_) => ""; None => raw }
+          Some((ColdMarkRow::{ station, id: p.id, last_active: r.col_int64(4), text, parsed, unread: r.col_opt_int64(6) }, true))
+        }
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => {
+        if e.message.contains("no such index") || e.message.contains("cannot use index") || e.message.contains("no query solution") {
+          db.verified_tables.remove("chat_marks")
+        }
+        return
+      }
+      _ => ()
+    }
+  }
+  if (wait_keys.length() > 0 || other_keys.length() > 0) && (gen != db.table_generation("chat") || losses != db.soon_rollback_count()) { return }
   let rows : Array[(MarksSumPoint, MarkedRow, ColdMarkRow, Bool)] = []
   let asked : Array[(String, Int, Int)] = []
   // Points are grouped by hit. Only conversational asks depend on the thread.

@@ -1,0 +1,143 @@
+// R2 regression for PR #18267 (`liveui32` shape):
+// Ordinary unread chats snoozed via `inbox.snooze`, later cleared by `read` SSE (`ops.pion:36-40`: `tone=NULL, unread=0`,
+// trigger drops `chat_marks_row`) while peer unread chats keep the station non-silent (`zero_nonwait == false`).
+// Cold `own_workspace_marks(summary=true)` must probe `MARKS_POINTS` (`chat_marks` first) with 0 `MARKS_POINTS_ROW` /
+// `MARKS_POINTS_MISS` calls for pure non-wait snooze keys, backfill missing `chat_marks_row` entries cleanly, and split
+// wait vs non-wait keys when both are present.
+
+import "base_codec"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn wmr2_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("wmr2: " + what) }
+}
+
+fn wmr2_put_done_chat(db : sql::Sql, st : String, id : String, th : Int, title : String) -> Unit {
+  let at = 1795460000000L - (th * 1000).to_int64()
+  // Omit `$.unread` in JSON so `ops.pion` `sql_chat_set_unread` clears `unread=0, tone=NULL` on `read` SSE.
+  let j = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + th.to_string() + ",\"title\":\"" + title +
+  "\",\"mine\":true,\"lastActiveAt\":" + at.to_string() + ",\"last\":{\"seq\":4,\"authorKind\":\"agent\"},\"agents\":[]}"
+  mt_run(db,
+    "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, last_active, unread, tone, asks, led, json) VALUES (?, ?, 0, ?, ?, ?, ?, 1, 'done', 0, 0, ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(th), base_codec::json_int(th),
+      base_codec::json_str(id), base_codec::json_int64(at), base_codec::json_str(j)],
+  )
+}
+
+fn wmr2_cold_oracle(core : ClientCore, st : String) -> String {
+  // Read all stations whole (`summary_keys=None`) so no `chat_marks_sum` / `MARKS_POINTS*` path is used, then apply
+  // the real inbox phase-2 overlay against `core.workspace_marks`.
+  core.workspace_marks.clear()
+  core.inbox_memo.kept.clear()
+  let got = match views::project_workspace_marks(
+    core.db,
+    core.viewer_marks.me,
+    viewer_id=core.viewer_sub,
+    lang=core.lang,
+    allow_workspace=Some(fn(w : String) -> Bool { core.can_read_workspace(w) }),
+    allow_station=Some(fn(s : String) -> Bool { core.can_read_station_key(s, "chats:" + s) }),
+    memo=Some(core.workspace_marks),
+    summary=true,
+    muted=core.notify_muted,
+  ) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(core.apply_inbox_phase2_marks(v, None, true, sparse=true))
+    sql::SqlResult::Err(e) => panic("wmr2 oracle: " + e.message)
+  }
+  core.workspace_marks.clear()
+  core.inbox_memo.kept.clear()
+  let _ = st
+  got
+}
+
+test "wmr2 liveui32: snoozed chats cleared by read SSE route via MARKS_POINTS at 0/10/50/100% with backfill and mixed waits" {
+  let (core, sh) = w189_open("wmr2-liveui32", 1)
+  let st = w189_st(1)
+  let clock : Array[Int64] = [1000000L]
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { clock[0] })
+
+  // 32 snoozed ordinary unread chats + 4 peer unread chats keeping `zero_nonwait == false` even at 32/32 read.
+  for i in 0..<32 {
+    wmr2_put_done_chat(core.db, st, "sn" + i.to_string(), 100 + i, "Snooze-" + i.to_string())
+  }
+  for i in 0..<4 {
+    wmr2_put_done_chat(core.db, st, "keep" + i.to_string(), 200 + i, "Keep-" + i.to_string())
+  }
+  let _ = pcb_ok(store::derive_chat_step_in(core.db, 1024))
+  for i in 0..<32 {
+    let key = "chat:" + st + "/sn" + i.to_string()
+    let r = ch_call(core, 10 + i, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"until\":9999999999999}")
+    wmr2_must(r is Some(_), "inbox.snooze " + i.to_string())
+  }
+
+  let mut prev_read = 0
+  for read_n in [0, 3, 16, 32] {
+    let events : Array[wire::Event] = []
+    for i in prev_read..<read_n {
+      events.push(wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":" + (100 + i).to_string() + ",\"n\":100}" })
+    }
+    prev_read = read_n
+    if events.length() > 0 {
+      let _ = pcb_ok(core.events.apply_sse_batch(events))
+    }
+    // Verify `ops.pion` cleared tone/unread and trigger removed `chat_marks_row`.
+    if read_n > 0 {
+      let cleared = mt_rows_p(core.db, "SELECT count(*) FROM chat WHERE station=? AND id LIKE 'sn%' AND unread=0 AND tone IS NULL", [base_codec::json_str(st)])
+      wmr2_must(sql::col_int(cleared[0], 0) == read_n, "read SSE cleared " + read_n.to_string() + " chats")
+      let gone_rows = mt_rows_p(core.db, "SELECT count(*) FROM chat_marks_row WHERE station=? AND id LIKE 'sn%'", [base_codec::json_str(st)])
+      wmr2_must(sql::col_int(gone_rows[0], 0) <= 32 - read_n, "trigger dropped read chat_marks_row")
+    }
+    // Warm `chat_marks_sum` + `chat_marks_row`, then reopen cold summary.
+    let _ = w189_eval_summary(core)
+    let _ = pcb_ok(core.workspace_marks.flush_marks_rows(core.db))
+    core.workspace_marks.clear()
+    core.inbox_memo.kept.clear()
+
+    let at = sh.ran.length()
+    let got = w189_eval_summary(core)
+    let to = sh.ran.length()
+    let n_row = pcs_asked(sh, at, to, views::MARKS_POINTS_ROW)
+    let n_miss = pcs_asked(sh, at, to, views::MARKS_POINTS_MISS)
+    let n_pts = pcs_asked(sh, at, to, views::MARKS_POINTS)
+    wmr2_must(n_row == 0 && n_miss == 0 && n_pts == 1,
+      "read_n=" + read_n.to_string() + " expected ROW=0 MISS=0 POINTS=1, got ROW=" + n_row.to_string() +
+      " MISS=" + n_miss.to_string() + " POINTS=" + n_pts.to_string())
+    let oracle = wmr2_cold_oracle(core, st)
+    wmr2_must(got == oracle, "read_n=" + read_n.to_string() + " parity:\n" + got + "\n" + oracle)
+  }
+
+  // Companion table miss backfill on a still-unread snoozed chat (`sn0` restored unread -> delete from `chat_marks_row`).
+  wmr2_put_done_chat(core.db, st, "sn0", 100, "Snooze-0-again")
+  let _ = w189_eval_summary(core)
+  let _ = pcb_ok(core.workspace_marks.flush_marks_rows(core.db))
+  mt_run(core.db, "DELETE FROM chat_marks_row WHERE station=? AND id='sn0'", params=[base_codec::json_str(st)])
+  core.workspace_marks.clear()
+  core.inbox_memo.kept.clear()
+  let bf_at = sh.ran.length()
+  let bf_got = w189_eval_summary(core)
+  let bf_to = sh.ran.length()
+  wmr2_must(pcs_asked(sh, bf_at, bf_to, views::MARKS_POINTS_ROW) == 0 && pcs_asked(sh, bf_at, bf_to, views::MARKS_POINTS_MISS) == 0 &&
+    pcs_asked(sh, bf_at, bf_to, views::MARKS_POINTS) == 1, "non-wait backfill uses MARKS_POINTS alone")
+  // Flush before `wmr2_cold_oracle`, which clears `core.workspace_marks`.
+  let _ = pcb_ok(core.workspace_marks.flush_marks_rows(core.db))
+  wmr2_must(mt_rows_p(core.db, "SELECT 1 FROM chat_marks_row WHERE station=? AND id='sn0'", [base_codec::json_str(st)]).length() == 1, "sn0 backfilled")
+  wmr2_must(bf_got == wmr2_cold_oracle(core, st), "backfill parity")
+
+  // Mixed wait + non-wait: add 1 waiting chat (`w0`); wait runs MARKS_POINTS_ROW, non-wait runs MARKS_POINTS.
+  mbb_chat(core.db, st, 1, 300)
+  let _ = w189_eval_summary(core)
+  let _ = pcb_ok(core.workspace_marks.flush_marks_rows(core.db))
+  core.workspace_marks.clear()
+  core.inbox_memo.kept.clear()
+  let mx_at = sh.ran.length()
+  let mx_got = w189_eval_summary(core)
+  let mx_to = sh.ran.length()
+  wmr2_must(pcs_asked(sh, mx_at, mx_to, views::MARKS_POINTS_ROW) == 1 && pcs_asked(sh, mx_at, mx_to, views::MARKS_POINTS_MISS) == 0 &&
+    pcs_asked(sh, mx_at, mx_to, views::MARKS_POINTS) == 1, "mixed wait+snooze splits into MARKS_POINTS_ROW + MARKS_POINTS")
+  wmr2_must(mx_got == wmr2_cold_oracle(core, st), "mixed parity")
+
+  sh.dispose()
+}

@@ -126,8 +126,8 @@ test "marks counts keep waits apart, refresh sparse keys, and discard stale snap
     let _ = cms_project(db, memo)
     let at = s.ran.length()
     mt_must(cms_project(db, memo, keys=[key]) == expected && pcs_asked(s, at, s.ran.length(), views::MARKS_ONE) == 0 &&
-      pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS_ROW) == points &&
-      pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS_MISS) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == 0, key)
+      pcs_asked(s, at, s.ran.length(), views::MARKS_MANY) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS_ROW) == 0 &&
+      pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS_MISS) == 0 && pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == points, key)
     let whole = views::MarksMemo::new()
     let _ = mbb_marks(db, whole, true)
     let found = memo.summary_inbox_items(OPS_WS, None, [key], [])
