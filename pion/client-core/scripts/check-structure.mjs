@@ -273,7 +273,7 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/station_usage_store.pion": 2,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
   "packages/store/src/station_parts.pion": 2,
-  // (guarded `page/clean/1` `station_fit` upsert that never changes `station` or `OVERVIEW_FIT_KEY`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
+  // (guarded `station_fit` upsert shared by `PAGE_CLEAN_KEY` and `OVERVIEW_FIT_KEY`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
   "packages/store/src/station_page_docs.pion": 1,
   // The station upsert, both projections and deletion of stale fit shapes share the SSE transaction and OverviewChanged.
   "packages/store/src/station_parts_project.pion": 6,
@@ -285,9 +285,6 @@ const STATION_ROW_WRITERS = {
   "packages/sync/src/station_events_sse.pion": 1,
   // (what that write says)
   "packages/sync/src/station_events.pion": 1,
-  // (whether it fits, written with the overview above, or where none was kept: `station_rows_of` makes every row
-  // again where that wrote)
-  "packages/sync/src/overview_fit.pion": 2,
   // (a station's updates kept: `overview_changed` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/cc_calls_software.pion": 1,
   // (an overview a call answered with: `OverlayApplied(…, "overview", "overview")` told, its tally lets it go + `rows_account_step`)
@@ -321,22 +318,18 @@ const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_mem
 // Rule 20: the most `INSERT OR REPLACE` writes of each table each file may hold (`<file>#<table>`, `*` a table a value
 // names), which only fall.
 const R20_REPLACE_MOST = {
-  "packages/core_runtime/src/account_recovery.pion#*": 1,
   "packages/store/src/chat_held.pion#entry": 2,
   "packages/store/src/chat_held.pion#letter": 2,
   "packages/store/src/chat_tag.pion#chat_tag": 3,
   "packages/store/src/chat_tag.pion#meta": 3,
   "packages/store/src/connect_active.pion#session_connect_active_row": 1,
-  "packages/store/src/count_fill.pion#*": 1,
   "packages/store/src/job_open_text.pion#job": 1,
   "packages/store/src/jobs_kept.pion#job": 2,
-  "packages/store/src/kept_rows.pion#*": 1,
   "packages/store/src/md.pion#md_kept": 1,
   "packages/store/src/md_batch.pion#md_kept": 4,
   "packages/store/src/transcript.pion#transcript": 2,
   "packages/sync/src/drive_kept.pion#download": 1,
   "packages/sync/src/entry_preview.pion#entry_preview": 1,
-  "packages/sync/src/overview_fit.pion#station_fit": 2,
 };
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
 const R21_WIDE_WITHOUT_ROWID = new Set([

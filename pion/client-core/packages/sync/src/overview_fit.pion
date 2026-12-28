@@ -1088,7 +1088,7 @@ fn OverviewProfiledShown::part_view(self : OverviewProfiledShown, part : String)
 }
 
 fn keep_overview_fit_value_in_burst(b : sql::Burst, station : String, fit : Bool) -> sql::SqlResult[Int] {
-  b.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+  b.run_typed(store::sql_station_page_clean_put(),
     params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })])
 }
 
@@ -1249,7 +1249,7 @@ fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec
   let fit = present::overview_fits(value, fit_clock(lang), station)
   if kept_readable == Some(fit) { return sql::SqlResult::Ok((fit, prior != Some(fit))) }
   let fit_gen_before = db.table_generation("station_fit")
-  match db.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+  match db.run_typed(store::sql_station_page_clean_put(),
     params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {

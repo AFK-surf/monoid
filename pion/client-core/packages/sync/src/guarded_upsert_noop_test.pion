@@ -781,5 +781,158 @@ test "guarded upsert noop: same-ms slack_who tie-break uses max (at, session, i,
   put("sessB", 2, "New2", "1727000000.100999", 4)
   check_four_paths("New2", "scenario B after newer-key i=2 who edit")
 
+  put("sessA", 99, "LateArrival", "1727000000.100999", 5)
+  check_four_paths("New2", "scenario C lower session arrives last")
+
+  sh.dispose()
+}
+
+test "guarded upsert noop: batch 4 usage_rollup, count_fill, and overview_fit station_fit" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "gun-batch4", 0)
+  let db = core.db
+
+  // 1. usage_rollup and usage_rollup_30 (PK: address; cols: key, json)
+  let check_rollup = fn(table : String, key1 : String, key2 : String) -> Unit {
+    gun_must(db.verified_tables.contains(table), table + " verified")
+    let stmt = store::sql_usage_rollup_put(key1)
+    gun_must(!stmt.contains("INSERT OR REPLACE"), table + " guarded SQL")
+    gun_must(store::sql_usage_rollup_put(key2) == stmt, table + " key selects same table")
+    let put = fn(addr : String, k : String, j : String) -> Int {
+      pcb_ok(db.run_typed(stmt, [sql::SqlParam::Text(addr), sql::SqlParam::Text(k), sql::SqlParam::Text(j)]))
+    }
+    let assert_row = fn(addr : String, k : String, j : String, label : String) -> Unit {
+      let r = mt_rows(db, "SELECT key, json FROM " + table + " WHERE address = '" + addr + "'")[0]
+      gun_must(sql::col_text(r, 0) == k && sql::col_text(r, 1) == j, table + " " + label)
+    }
+    gun_must(put("ws/s1", key1, "{\"a\":1}") == 1, table + " insert")
+    gun_must(put("ws/s1", key1, "{\"a\":1}") == 0, table + " noop")
+    gun_must(put("ws/s1", key2, "{\"a\":1}") == 1, table + " key change")
+    assert_row("ws/s1", key2, "{\"a\":1}", "after key change")
+    gun_must(put("ws/s1", key2, "{\"a\":2}") == 1, table + " json change")
+    assert_row("ws/s1", key2, "{\"a\":2}", "after json change")
+    gun_must(put("ws/s1", key2, "{\"a\":2}") == 0, table + " second noop")
+    gun_must(store::put_usage_rollup(db, "ws/s1", key2, "{\"a\":2}") is sql::SqlResult::Ok(_), table + " put_usage_rollup noop")
+    match store::get_usage_rollup(db, "ws/s1", key2) {
+      sql::SqlResult::Ok(Some(v)) => gun_must(v == "{\"a\":2}", table + " get_usage_rollup read-back")
+      _ => gun_must(false, table + " get_usage_rollup missing")
+    }
+  }
+  check_rollup("usage_rollup", "7:0", "7:1")
+  check_rollup("usage_rollup_30", "30:0", "30:1")
+
+  // 2. count_fill: all 5 *_fill cursor tables (PK: k = 1 fixed)
+  let _ = pcb_ok(db.exec("CREATE TABLE IF NOT EXISTS session_connect_running_fill (k INTEGER PRIMARY KEY CHECK(k=1), station TEXT, key TEXT) WITHOUT ROWID"))
+  let _ = pcb_ok(db.exec("CREATE TABLE IF NOT EXISTS moved_listed_fill (k INTEGER PRIMARY KEY CHECK(k=1), station TEXT, session TEXT) WITHOUT ROWID"))
+  let _ = pcb_ok(db.exec("CREATE TABLE IF NOT EXISTS session_connect_active_fill (k INTEGER PRIMARY KEY CHECK(k=1), station TEXT, key TEXT) WITHOUT ROWID"))
+  let _ = pcb_ok(db.exec(store::RUN_FILL_TABLE))
+  let _ = pcb_ok(db.exec(store::TAG_FILL_TABLE))
+
+  let check_fill_2 = fn(cursor : String, c0 : String, c1 : String) -> Unit {
+    let stmt = match store::sql_count_fill_put(cursor) {
+      Some(s) => s
+      None => panic(cursor + " missing sql_count_fill_put")
+    }
+    gun_must(!stmt.contains("INSERT OR REPLACE"), cursor + " guarded SQL")
+    let put = fn(v0 : String, v1 : String) -> Int {
+      pcb_ok(db.run(stmt, params=[base_codec::json_str(v0), base_codec::json_str(v1)]))
+    }
+    let assert_row = fn(v0 : String, v1 : String, label : String) -> Unit {
+      let r = mt_rows(db, "SELECT " + c0 + ", " + c1 + " FROM " + cursor + " WHERE k = 1")[0]
+      gun_must(sql::col_text(r, 0) == v0 && sql::col_text(r, 1) == v1, cursor + " " + label)
+    }
+    gun_must(put("st1", "k1") == 1, cursor + " insert")
+    gun_must(put("st1", "k1") == 0, cursor + " noop")
+    gun_must(put("st2", "k1") == 1, cursor + " " + c0)
+    assert_row("st2", "k1", "after " + c0)
+    gun_must(put("st2", "k2") == 1, cursor + " " + c1)
+    assert_row("st2", "k2", "after " + c1)
+    gun_must(put("st2", "k2") == 0, cursor + " second noop")
+  }
+  check_fill_2("session_connect_running_fill", "station", "key")
+  check_fill_2("moved_listed_fill", "station", "session")
+  check_fill_2("session_connect_active_fill", "station", "key")
+
+  // chat_running_counts_fill (station, archived, id)
+  let run_fill_stmt = match store::sql_count_fill_put("chat_running_counts_fill") {
+    Some(s) => s
+    None => panic("chat_running_counts_fill missing sql_count_fill_put")
+  }
+  gun_must(!run_fill_stmt.contains("INSERT OR REPLACE"), "chat_running_counts_fill guarded SQL")
+  let put_run_fill = fn(st : String, arch : Int, id : String) -> Int {
+    pcb_ok(db.run(run_fill_stmt, params=[base_codec::json_str(st), base_codec::json_int(arch), base_codec::json_str(id)]))
+  }
+  let assert_run_fill = fn(st : String, arch : Int, id : String, label : String) -> Unit {
+    let r = mt_rows(db, "SELECT station, archived, id FROM chat_running_counts_fill WHERE k = 1")[0]
+    gun_must(sql::col_text(r, 0) == st && sql::col_int(r, 1) == arch && sql::col_text(r, 2) == id, "chat_running_counts_fill " + label)
+  }
+  gun_must(put_run_fill("s1", 0, "c1") == 1, "chat_running_counts_fill insert")
+  gun_must(put_run_fill("s1", 0, "c1") == 0, "chat_running_counts_fill noop")
+  gun_must(put_run_fill("s2", 0, "c1") == 1, "chat_running_counts_fill station")
+  assert_run_fill("s2", 0, "c1", "station")
+  gun_must(put_run_fill("s2", 1, "c1") == 1, "chat_running_counts_fill archived")
+  assert_run_fill("s2", 1, "c1", "archived")
+  gun_must(put_run_fill("s2", 1, "c2") == 1, "chat_running_counts_fill id")
+  assert_run_fill("s2", 1, "c2", "id")
+  gun_must(put_run_fill("s2", 1, "c2") == 0, "chat_running_counts_fill second noop")
+
+  // chat_tag_counts_fill (tag, archived, station, id)
+  let tag_fill_stmt = match store::sql_count_fill_put("chat_tag_counts_fill") {
+    Some(s) => s
+    None => panic("chat_tag_counts_fill missing sql_count_fill_put")
+  }
+  gun_must(!tag_fill_stmt.contains("INSERT OR REPLACE"), "chat_tag_counts_fill guarded SQL")
+  let put_tag_fill = fn(tag : String, arch : Int, st : String, id : String) -> Int {
+    pcb_ok(db.run(tag_fill_stmt, params=[base_codec::json_str(tag), base_codec::json_int(arch), base_codec::json_str(st), base_codec::json_str(id)]))
+  }
+  let assert_tag_fill = fn(tag : String, arch : Int, st : String, id : String, label : String) -> Unit {
+    let r = mt_rows(db, "SELECT tag, archived, station, id FROM chat_tag_counts_fill WHERE k = 1")[0]
+    gun_must(sql::col_text(r, 0) == tag && sql::col_int(r, 1) == arch && sql::col_text(r, 2) == st && sql::col_text(r, 3) == id, "chat_tag_counts_fill " + label)
+  }
+  gun_must(put_tag_fill("t1", 0, "s1", "c1") == 1, "chat_tag_counts_fill insert")
+  gun_must(put_tag_fill("t1", 0, "s1", "c1") == 0, "chat_tag_counts_fill noop")
+  gun_must(put_tag_fill("t2", 0, "s1", "c1") == 1, "chat_tag_counts_fill tag")
+  assert_tag_fill("t2", 0, "s1", "c1", "tag")
+  gun_must(put_tag_fill("t2", 1, "s1", "c1") == 1, "chat_tag_counts_fill archived")
+  assert_tag_fill("t2", 1, "s1", "c1", "archived")
+  gun_must(put_tag_fill("t2", 1, "s2", "c1") == 1, "chat_tag_counts_fill station")
+  assert_tag_fill("t2", 1, "s2", "c1", "station")
+  gun_must(put_tag_fill("t2", 1, "s2", "c2") == 1, "chat_tag_counts_fill id")
+  assert_tag_fill("t2", 1, "s2", "c2", "id")
+  gun_must(put_tag_fill("t2", 1, "s2", "c2") == 0, "chat_tag_counts_fill second noop")
+  gun_must(store::sql_count_fill_put("unknown_fill").is_none(), "unknown fill cursor returns None")
+
+  // 3. overview_fit station_fit (keep_overview_fit_value_in_burst & keep_overview_fit_checked)
+  let fit_st = "ws/fit1"
+  let fit_burst = fn(v : Bool) -> Int {
+    pcb_ok(keep_overview_fit_value_in_burst(sql::Burst::in_step(db), fit_st, v))
+  }
+  gun_must(fit_burst(true) == 1, "station_fit burst insert")
+  gun_must(read_overview_fit_db(db, fit_st) == Some(true), "station_fit burst read true")
+  gun_must(fit_burst(true) == 0, "station_fit burst noop true")
+  gun_must(fit_burst(false) == 1, "station_fit burst flip to false")
+  gun_must(read_overview_fit_db(db, fit_st) == Some(false), "station_fit burst read false")
+  gun_must(fit_burst(false) == 0, "station_fit burst noop false")
+
+  let fit_checked_st = "ws/fit2"
+  let good_ov = store::station_part_parsed(mm_overview(""))
+  let bad_ov = present::cj_with(good_ov, "counts", base_codec::json_int(7))
+  let tc = fn() -> Int { sql::col_int(mt_rows(db, "SELECT total_changes()")[0], 0) }
+  let c0 = tc()
+  let r1 = pcb_ok(keep_overview_fit_checked(db, fit_checked_st, bad_ov, None, core.lang))
+  let c1 = tc()
+  gun_must(!r1.0 && r1.1 && c1 - c0 == 1, "station_fit checked insert bad")
+  let r2 = pcb_ok(keep_overview_fit_checked(db, fit_checked_st, bad_ov, Some(false), core.lang))
+  let c2 = tc()
+  gun_must(!r2.0 && !r2.1 && c2 - c1 == 0, "station_fit checked noop bad")
+  let r3 = pcb_ok(keep_overview_fit_checked(db, fit_checked_st, good_ov, Some(false), core.lang))
+  let c3 = tc()
+  gun_must(r3.0 && r3.1 && c3 - c2 == 1, "station_fit checked flip to good")
+  gun_must(read_overview_fit_db(db, fit_checked_st) == Some(true), "station_fit checked read true")
+  let r4 = pcb_ok(keep_overview_fit_checked(db, fit_checked_st, good_ov, Some(true), core.lang))
+  let c4 = tc()
+  gun_must(r4.0 && !r4.1 && c4 - c3 == 0, "station_fit checked noop good")
+
   sh.dispose()
 }
