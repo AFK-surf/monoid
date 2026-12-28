@@ -152,7 +152,7 @@ fn owed_look(remoting : Remoting, db : sql_db::Db, owner : TurnOwner) -> Unit {
       Some(cur_owed) => { for oid in cur_owed.keys() { owed_ids.set(oid, true) } }
       None => ()
     }
-    if owner.notices.blocked_from(key).is_some() {
+    if owner.failover.held_runners.contains(key) || owner.notices.blocked_from(key).is_some() {
       owner.notices.mark_failed(key, upto)
       if owed_ids.length() > 0 { owner.notices.failed_owed.set(key, owed_ids) }
       any_deferred = true
