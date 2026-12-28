@@ -1297,6 +1297,57 @@ fn Gesture::mods_take(self : Gesture, held : sf::KeyPadMods, send : (codec::Json
 }
 
 ///|
+/// Cancels active gesture timers and releases any held remote touch drag on stage unmount or forced close.
+fn screen_gesture_let_go(s : ScreenSess, u : ScreenUi, at? : Double) -> Unit {
+  let at = at.unwrap_or(0.0)
+  let g = u.gesture
+  (g.hold_off)()
+  g.hold_off = fn() { }
+  (g.menu_off)()
+  g.menu_off = fn() { }
+  (g.second_off)()
+  g.second_off = fn() { }
+  (g.two_off)()
+  g.two_off = fn() { }
+  (g.tap_off)()
+  g.tap_off = fn() { }
+  u.edge_pan.stop()
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
+  if g.pad && g.mode == 2 {
+    send(pointer_input("up", u.pad.at(), btn_primary))
+  } else if !g.pad && g.drives && (g.mode == 1 || g.mode == 7) && !u.left_locked.untracked() {
+    let up_at = match g.moved_to {
+      Some(p) => Some(p)
+      Option::None => screen_frame_at(g.lx, g.ly, u.shown_at(at), true)
+    }
+    match up_at {
+      Some(p) => {
+        send(pointer_input("up", p, btn_primary))
+        u.tapped_at = Some(p)
+      }
+      Option::None => ()
+    }
+  }
+  g.mods_give(send)
+  grab_to(u, false, at)
+  g.fingers.clear()
+  g.drives = false
+  g.pad = false
+  g.mode = 0
+  g.second = Option::None
+  g.two = Option::None
+  g.two_moved = false
+  g.two_held = false
+  g.two_scrolls = false
+  g.two_v = Option::None
+  g.moved_to = Option::None
+  g.menu_moved = false
+  g.again = false
+  g.tap_open = false
+  g.direct_tap = Option::None
+}
+
+///|
 /// The press's last button up: the keys taken for it sent up after it.
 fn Gesture::mods_give(self : Gesture, send : (codec::Json) -> Unit) -> Unit {
   if !self.mods_down {
@@ -1323,19 +1374,61 @@ fn Gesture::mods_give(self : Gesture, send : (codec::Json) -> Unit) -> Unit {
 fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
+  u.stage_seq += 1
+  let my_stage = u.stage_seq
+  let my_win = ui::window_of_view(stage).unwrap_or(ui::reactive_window_id())
+  let drag_owner = signals::ref_new(0)
   stage
   .on_drag(fingers=2, whole=true, fn(d) {
-    if sf::pointer_rests() {
-      screen_mouse_drag(stage, pg, d)
+    let to_mouse = if d.finger == 0 {
+      match d.kind {
+        view::DragIs::Down => {
+          let m = sf::pointer_rests()
+          drag_owner.v = if m { 1 } else { 2 }
+          m
+        }
+        view::DragIs::Moved =>
+        if drag_owner.v == 1 {
+          true
+        } else if drag_owner.v == 2 {
+          if sf::pointer_rests() {
+            return
+          }
+          false
+        } else {
+          sf::pointer_rests()
+        }
+        view::DragIs::Up | view::DragIs::Off => {
+          let m = if drag_owner.v == 1 {
+            true
+          } else if drag_owner.v == 2 {
+            false
+          } else {
+            sf::pointer_rests()
+          }
+          drag_owner.v = 0
+          m
+        }
+      }
+    } else {
+      false
+    }
+    if to_mouse {
+      screen_mouse_drag(stage, pg, d, my_stage)
     } else {
       screen_finger(stage, s, u, d)
+      if d.kind is view::DragIs::Down {
+        u.gesture_stage = my_stage
+      }
     }
   })
   // a mouse's secondary button: a right click where it is, held as long as it is (a game's aim, a view turned by it),
   // and the middle one the same (screen_mouse_buttons); none taken whole (a finger's long press): a right click
   .on_buttons(fn(b) {
-    if sf::pointer_rests() {
-      screen_mouse_buttons(stage, pg, b)
+    let owned_cont = !(b.went is .ButtonDown) &&
+    (u.mouse.secondary_stage == my_stage || u.mouse.middle_stage == my_stage)
+    if sf::pointer_rests() || owned_cont {
+      screen_mouse_buttons(stage, pg, b, my_stage)
     }
   })
   .on_menu(fn(m) {
@@ -1351,8 +1444,8 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
   })
   // over the picture, nothing held: the screen's pointer goes where it is
   .on_pointer_moved(fn() {
-    if sf::pointer_rests() {
-      screen_mouse_moved(stage, pg)
+    if sf::pointer_rests() && drag_owner.v != 2 {
+      screen_mouse_moved(stage, pg, my_stage)
     }
   })
   // this device's mouse over the picture driving it: in the screen's pointer's shape; blocked while another operates it
@@ -1434,30 +1527,58 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
     }
   })
   stage.owns(fn() {
-    u.fling.stop()
-    u.edge_pan.stop()
-    left_let_go(s, u, Option::None)
-    screen_buttons_let_go(s, u.mouse)
-    screen_lock_give(u.mouse)
+    if u.fling.owner_win == my_win {
+      u.fling.stop()
+    }
+    if u.gesture_stage == my_stage {
+      screen_gesture_let_go(s, u, at=stage.logic_at())
+    }
+    if u.lock_win == my_win {
+      left_let_go(s, u, Option::None)
+    }
+    screen_buttons_let_go(s, u.mouse, owner=Some(my_stage))
+    if u.mouse.lock_stage == my_stage {
+      screen_lock_give(u.mouse)
+    }
   })
   |> ignore
   // (the pointer held for an app there: let go of as soon as it holds it no more, the view is no longer driven,
   // covered, out of focus, or the stage goes; the secondary and middle buttons held let go of with driving)
   stage.reacts(fn() { s.said.get() |> ignore; screen_lock_wanted(s, u) }, fn(wanted) {
-    if !wanted {
+    if !wanted && u.mouse.lock_stage == my_stage {
       screen_lock_give(u.mouse)
     }
   })
+  let was_driving = signals::ref_new(signals::untracked(fn() { s.driving() }))
   stage.reacts(fn() { s.driving_now() }, fn(driving) {
+    let prev = was_driving.v
+    was_driving.v = driving
     if !driving {
       screen_buttons_let_go(s, u.mouse)
+    } else if !prev && !pg.handed_to_window() && sf::pointer_rests() && signals::untracked(fn() { stage.pointed() }) {
+      let over = match stage.pointer_here() {
+        Some((x, y)) => screen_frame_at(x, y, u.shown_at(stage.logic_at()), false) is Some(_)
+        Option::None => false
+      }
+      u.mouse.over.set(over)
+      if over && !u.mouse.sent_down && u.mouse.extra == 0 {
+        u.mouse.over_stage = my_stage
+      }
     }
   })
   screen_pads_follow(stage, s)
   // (the pointer gone off the stage: this device's mouse over the picture no more)
   stage.reacts(fn() { stage.pointer_within() }, fn(within) {
-    if !within && !u.mouse.down && u.mouse.extra == 0 {
-      u.mouse.over.set(false)
+    if !within {
+      let keep = if s.driving() { mouse_held_stage(u.mouse) } else { 0 }
+      if keep != 0 {
+        if u.mouse.over_stage == my_stage || u.mouse.over_stage == 0 {
+          u.mouse.over_stage = keep
+        }
+      } else if !u.mouse.down && u.mouse.extra == 0 && (u.mouse.over_stage == my_stage || u.mouse.over_stage == 0) {
+        u.mouse.over.set(false)
+        u.mouse.over_stage = 0
+      }
     }
   })
 }
@@ -1473,6 +1594,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
   let shown = fn() { u.shown_at(at) }
   let fitted = fn() { u.fit().w > 0.0 }
   u.mouse.over.set(false)
+  u.mouse.over_stage = 0
   // (panned on at the stage's edge till this moment, as the finger was: the picture where it is now for what follows)
   edge_panned(u, at) |> ignore
   match d.kind {
@@ -2071,6 +2193,7 @@ fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, a
               if !locked {
                 g.mods_take(u.held, send)
                 send(pointer_input("down", p, btn_primary))
+                g.moved_to = Some(p)
               }
               g.mode = 1
               match screen_frame_at(x, y, shown, true) {
@@ -2195,6 +2318,12 @@ struct MouseDrive {
   over : signals::Signal[Bool]
   mut locked : Bool
   mut lock_key : String
+  mut down_stage : Int
+  mut primary_stage : Int
+  mut secondary_stage : Int
+  mut middle_stage : Int
+  mut over_stage : Int
+  mut lock_stage : Int
 }
 
 ///|
@@ -2212,6 +2341,12 @@ fn mouse_drive_new() -> MouseDrive {
     over: signals::signal(false, same=fn(a, b) { a == b }),
     locked: false,
     lock_key: "",
+    down_stage: 0,
+    primary_stage: 0,
+    secondary_stage: 0,
+    middle_stage: 0,
+    over_stage: 0,
+    lock_stage: 0,
   }
 }
 
@@ -2247,7 +2382,7 @@ fn screen_held_by_hint(s : ScreenSess, u : ScreenUi) -> Unit {
 /// The mouse's primary button on the stage (`d`, a drag of it): down where it is (a press on the stage, a picture's
 /// letterbox too, gives it the keyboard, this device's input method placed by it), moved held (past the picture's
 /// edge, at its edge) and up, with ⇧ ⌃ ⌥ ⌘ held as it goes down, their keys round it. Only while driving it.
-fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Unit {
+fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag, my_stage : Int) -> Unit {
   let s = pg.s
   let u = pg.u
   let m = u.mouse
@@ -2256,61 +2391,95 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
   let shown = u.shown_at(d.at)
   match d.kind {
     view::DragIs::Down => {
+      if !s.driving() {
+        if screen_frame_at(d.x, d.y, shown, false) is Some(_) {
+          screen_held_by_hint(s, u)
+        }
+        return
+      }
+      guard !m.sent_down else { return }
       u.fling.stop()
       m.down = true
-      m.sent_down = false
-      if s.driving() {
-        match u.catcher {
-          Some(k) => {
-            ui::key_catcher_focus_set(k, true)
-            // (where typing is likeliest to go: where it pressed, the screen's own caret not being known here)
-            let (sx, sy, _, _) = stage.rect()
-            ui::key_catcher_place(k, sx + d.x, sy + d.y, screen_ime_h)
-          }
-          Option::None => ()
+      m.down_stage = my_stage
+      match u.catcher {
+        Some(k) => {
+          ui::key_catcher_focus_set(k, true)
+          // (where typing is likeliest to go: where it pressed, the screen's own caret not being known here)
+          let (sx, sy, _, _) = stage.rect()
+          ui::key_catcher_place(k, sx + d.x, sy + d.y, screen_ime_h)
         }
-        match screen_frame_at(d.x, d.y, shown, false) {
-          Some(at) => {
-            // (the keys round the first button down, the others' going down with them already)
-            if m.extra == 0 {
-              m.mods = screen_remap_mods(s, mods_of_held(ui::mods_held()))
-              mods_round(send, m.mods, "down")
-            }
-            screen_lock_take(s, u)
-            m.at = Some(at)
-            m.sent_down = true
-            send(pointer_held("down", m, at, m.held()))
-            m.over.set(true)
+        Option::None => ()
+      }
+      match screen_frame_at(d.x, d.y, shown, false) {
+        Some(at) => {
+          // (the keys round the first button down, the others' going down with them already)
+          if m.extra == 0 && m.mods == 0 {
+            m.mods = screen_remap_mods(s, mods_of_held(ui::mods_held()))
+            mods_round(send, m.mods, "down")
           }
-          Option::None => ()
+          screen_lock_take(s, u, my_stage)
+          m.at = Some(at)
+          m.sent_down = true
+          m.primary_stage = my_stage
+          send(pointer_held("down", m, at, m.held()))
+          m.over.set(true)
+          m.over_stage = my_stage
         }
-      } else if screen_frame_at(d.x, d.y, shown, false) is Some(_) {
-        screen_held_by_hint(s, u)
+        Option::None => ()
       }
     }
     view::DragIs::Moved =>
-    if m.sent_down {
+    if m.sent_down && m.primary_stage == my_stage {
+      if m.over_stage != my_stage && screen_frame_at(d.x, d.y, shown, false) is Some(_) {
+        m.over.set(true)
+        m.over_stage = my_stage
+      }
       match screen_frame_at(d.x, d.y, shown, true) {
         Some(at) => m.move_to(s, at, m.held())
         Option::None => ()
       }
     }
-    view::DragIs::Up | view::DragIs::Off => {
+    view::DragIs::Up | view::DragIs::Off =>
+    if m.sent_down {
+      guard m.primary_stage == my_stage else { return }
       m.down = false
-      if m.sent_down {
-        m.sent_down = false
-        let at = match screen_frame_at(d.x, d.y, shown, true) {
+      m.down_stage = 0
+      m.sent_down = false
+      m.primary_stage = 0
+      let at = if d.kind is view::DragIs::Off {
+        m.at.unwrap_or((0.5, 0.5))
+      } else {
+        match screen_frame_at(d.x, d.y, shown, true) {
           Some(at) => at
           Option::None => m.at.unwrap_or((0.5, 0.5))
         }
-        if !m.locked_now() {
-          m.at = Some(at)
+      }
+      if !m.locked_now() {
+        m.at = Some(at)
+      }
+      send(pointer_held("up", m, at, m.extra))
+      if m.extra == 0 && m.mods != 0 {
+        let mods = m.mods
+        m.mods = 0
+        mods_round(send, mods, "up")
+      }
+      let keep = if s.driving() { mouse_held_stage(m) } else { 0 }
+      if keep != 0 {
+        if m.over_stage == my_stage || m.over_stage == 0 {
+          m.over_stage = keep
         }
-        send(pointer_held("up", m, at, m.extra))
-        if m.extra == 0 {
-          mods_round(send, m.mods, "up")
+      } else if m.over_stage == my_stage || m.over_stage == 0 {
+        let on_pic = !(d.kind is view::DragIs::Off) &&
+        signals::untracked(fn() { stage.pointer_within() }) &&
+        screen_frame_at(d.x, d.y, shown, false) is Some(_)
+        if !on_pic {
+          m.over.set(false)
+          m.over_stage = 0
         }
       }
+    } else if m.down && (m.down_stage == my_stage || m.down_stage == 0) {
+      m.down = false
+      m.down_stage = 0
     }
   }
 }
@@ -2318,7 +2487,7 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
 ///|
 /// The mouse moved over the stage (nothing held): the screen's pointer where it is over the picture, driving it; this
 /// device's mouse the screen's pointer there (the station's not drawn).
-fn screen_mouse_moved(stage : view::View, pg : ScreenPage) -> Unit {
+fn screen_mouse_moved(stage : view::View, pg : ScreenPage, my_stage : Int) -> Unit {
   let s = pg.s
   let u = pg.u
   let m = u.mouse
@@ -2327,7 +2496,22 @@ fn screen_mouse_moved(stage : view::View, pg : ScreenPage) -> Unit {
     Option::None => Option::None
   }
   let driving = s.driving()
-  m.over.set(driving && (over is Some(_) || m.sent_down))
+  let my_primary = m.sent_down && m.primary_stage == my_stage
+  let over_now = driving && (over is Some(_) || my_primary)
+  if over_now {
+    m.over.set(true)
+    m.over_stage = my_stage
+  } else {
+    let keep = if driving { mouse_held_stage(m, except=my_stage) } else { 0 }
+    if keep != 0 {
+      if m.over_stage == my_stage || m.over_stage == 0 {
+        m.over_stage = keep
+      }
+    } else if m.over_stage == my_stage || m.over_stage == 0 || m.held() == 0 {
+      m.over.set(false)
+      m.over_stage = 0
+    }
+  }
   match over {
     Some(at) if driving && !m.down && m.extra == 0 => m.move_to(s, at, 0)
     // (the pointer held: wherever it stays, a move how far it went)

@@ -981,6 +981,8 @@ struct DebugLogs {
   face_asked : signals::Signal[String]
   enrolled : signals::Signal[Option[Bool]]
   buttons_held : collections::OrderedMap[String, Bool]
+  mut button_tok : Int
+  buttons_release : collections::OrderedMap[String, (Int, () -> Unit)]
 }
 
 ///|
@@ -1036,6 +1038,7 @@ fn DebugLogs::reset_device(self : DebugLogs) -> Unit {
   self.recording.set(false)
   self.enrolled.set(Option::None)
   self.buttons_held.clear()
+  self.buttons_release.clear()
 }
 
 ///|
@@ -1142,6 +1145,8 @@ fn debug_logs_new() -> DebugLogs {
     face_asked: signals::signal("", same=fn(a, b) { a == b }),
     enrolled: signals::signal(Option::None, same=fn(a, b) { a == b }),
     buttons_held: collections::ordered_map_new(),
+    button_tok: 0,
+    buttons_release: collections::ordered_map_new(),
   }
 }
 
