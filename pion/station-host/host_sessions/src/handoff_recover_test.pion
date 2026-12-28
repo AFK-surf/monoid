@@ -554,22 +554,27 @@ test "handoff_recover: where a chat came from is in the store, whatever becomes 
 
 test "handoff_recover: what a station from before kept of a chat is not found later than the move that brings the chat back" (w : World) {
   station_sys::set_world(w)
-  // (its file of the move from station-a. "not listed": nobody can list that directory or write in it, and what is there is still
-  // read by its name. "not read": the file cannot be. "known": the store has what it says)
-  for how in ["listed", "not listed", "not read", "not read, known"] {
+  // (its file of the move from station-a. "not listed": nobody can list that directory just as the next move comes, and what is there
+  // is still read by its name, and written over then. "nor written": it cannot be written in either, for longer. "not read": the file
+  // cannot be. "known": the store has what it says)
+  for how in ["listed", "not listed", "not listed, nor written", "not read", "not read, known"] {
     let a = lr_first("rec-found")
     let b = lr_station("rec-found", "station-b")
     let c = lr_station("rec-found", "station-c")
     lr_move(w, a, b, 1000L)
     lr_move(w, b, c, 2000L)
     let path = handoff_in_path(b.dir, LR_KEY)
+    let first = match handoff_read_json(path) { Some(m) => field(m, "handoffId"); None => panic("no file of it") }
     if !how.ends_with("known") { hn_from_before(b, record=handoff_read_json(path).unwrap_or(base_codec::json_null())) }
     let files = fn(mode : Int) -> Unit { debug_assert(station_sys::chmod(handoff_dir(b.dir), mode), "its directory") }
     lr_turn(c, 2500)
     if how.starts_with("not read") { debug_assert(station_sys::chmod(path, 0) && handoff_record(path).is_err(), "its file") }
-    if how != "listed" {
+    if how == "not listed" {
+      files(64)
+      b.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { if sql.contains("state='staged'") { files(448) } }))
+    } else if how != "listed" {
       // (what is there could not be written over, and would be found again. Its last station is told so, and calls the move off)
-      files(if how == "not listed" { 64 } else { 320 })
+      files(if how.ends_with("nor written") { 64 } else { 320 })
       let was = hn_has(b)
       let stays = lr_ask(w, c, [b], 3000L)
       debug_assert(!stays.ok && stays.error.ends_with(": the handoff could not be kept on the target station") && lr_one(c, "SELECT ws AS v FROM sessions WHERE key=?1") == "ws-1", how + ": it stays: " + stays.error)
@@ -580,6 +585,9 @@ test "handoff_recover: what a station from before kept of a chat is not found la
     }
     // (station-c is from before: it says that the chat went, and what came for the chat since only as it asks this one to begin)
     let out = lr_stage(w, c, b, 4000L)
+    b.db.set_query_observer(None)
+    // (station-a may still ask about it)
+    debug_assert(hn_stands(b, first) == (if how == "not read" { "unknown" } else { "whole" }), how + ": the move from station-a: " + hn_stands(b, first))
     ha_said(c, 4)
     let said = match hrc_commits(c, b, out) { Ok(v) => v; Err(e) => panic(e) }
     host_runtime::cancel(b.owner.stop)
