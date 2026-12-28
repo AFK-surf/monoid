@@ -9,7 +9,7 @@ Narrower rules:
 
 ## Its shape
 
-- A release holds no TypeScript station (`scripts/station-bundle.sh` refuses a `main.js`): only its agents' scripts and skills (`station/assets`, `pnpm run build`) on Node (`NODE_VERSION`), the reader/builder (`stillfail-pion`, `pion/station`), the Pion station (`stillfail-station-pion`: `pion/station-host` on every platform; the one station the launcher starts, whatever `STILLFAIL_STATION_ENGINE` or `config.json` `"engine"` names; run once its `--version` probe passes, else `pion-last-good`, else none until the launcher heals itself), launcher, runner, Helper.
+- A release holds no TypeScript station (`scripts/station-bundle.sh` refuses `NODE_VERSION` and `main.js`): only its agents' scripts and skills (`station/assets`, `pnpm run build`), no bundled Node or `NODE_VERSION` (station-owned Node runtimes are installed on demand under `<data>/node/node-v*`), the reader/builder (`stillfail-pion`, `pion/station`), the Pion station (`stillfail-station-pion`: `pion/station-host` on every platform; the one station the launcher starts, whatever `STILLFAIL_STATION_ENGINE` or `config.json` `"engine"` names; run once its `--version` probe passes, else `pion-last-good`, else none until the launcher heals itself), launcher, runner, Helper.
 - Nothing goes back to the Node station's place, and no code names a path there (`scripts/station-support-apart.ts`); its comments may (the root `AGENTS.md`).
 - Processes:
   - Launcher (`pion/launcher`) owns the pid, data-dir lock, ports; it starts the next station, then stops the old.

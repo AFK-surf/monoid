@@ -27,7 +27,7 @@ test("beta station signs all five archives and preserves all eight markers for p
   const xz = execFileSync("sh", ["-c", "command -v xz"], { encoding: "utf8" }).trim();
   tool("xz", `echo "$1 $2" >> "$STORE/threads"; exec "${xz}" "$@"`);
   tool("uname", 'case "$1" in -s) echo "$SYSTEM" ;; -m) echo arm64 ;; esac');
-  tool("curl", '[ "$1" = -fs ] && [ "$2" = -r ]'); // All Node distributions already published.
+  tool("curl", 'echo "$*" >> "$STORE/curl-calls"; [ "$1" = -fs ] && [ "$2" = -r ]');
   tool("pnpm", `
 case "$1" in install|run) test "$RELEASE_DIR" != "$STORE/linux"; exit 0 ;; esac
 file="$STORE/$6"
@@ -45,7 +45,6 @@ for (const spec of cmd === "fetch" ? [args.join(":")] : args) appendFileSync("fe
   writeFileSync(path("scripts/station-bundle.sh"), `set -eu
 if [ "$2" = darwin-arm64 ]; then test "$STILLFAIL_SIGN_STATION" = 1; fi
 mkdir -p "$1/stillfail"
-cp .node-version "$1/stillfail/NODE_VERSION"
 echo "$2" > "$1/stillfail/platform"
 `);
   const env: NodeJS.ProcessEnv = { PATH: path("bin") + ":" + process.env.PATH, HOME: root, STORE: root,
@@ -143,24 +142,12 @@ echo "$2" > "$1/stillfail/platform"
     writeFileSync(file, saved);
   }
   restoreArchives();
-  const version = readFileSync(path(".node-version"), "utf8").trim();
-  for (const p of platforms) {
-    const dist = "node-v" + version + "-" + p.replace("win32-", "win-");
-    if (p.startsWith("win32")) {
-      mkdirSync(path(dist));
-      writeFileSync(path(dist + "/node.exe"), p);
-      run("zip", "-q", "node/" + dist + ".zip", dist + "/node.exe");
-    } else {
-      mkdirSync(path("node/" + dist + "/bin"), { recursive: true });
-      writeFileSync(path("node/" + dist + "/bin/node"), p, { mode: 0o755 });
-      writeFileSync(path("node/" + dist + "/LICENSE"), "fixture");
-    }
-  }
   const keys = ["keygen", "keygen-pq"].map(cmd => run("node", "scripts/release-sign.ts", cmd, cmd).split(" ")[0]);
   env.RELEASE_SIGNING_KEY = readFileSync(path("keygen"), "utf8");
   env.RELEASE_SIGNING_KEY_PQ = readFileSync(path("keygen-pq"), "utf8");
   run("sh", ...merge);
   assert.ok(!existsSync(path("fetches")));
+  assert.ok(!existsSync(path("curl-calls")), "merge without NODE_VERSION must not fetch or probe Node distributions");
   assert.deepEqual(readdirSync(path("linux/beta")).sort(), markers);
   put("--stage", path("linux"));
   const combined = put("--hand", "linux");
@@ -181,6 +168,7 @@ echo "$2" > "$1/stillfail/platform"
   assert.deepEqual(feed.signatures.map((s: { alg: string }) => s.alg), ["ed25519", "ml-dsa-87"]);
   assert.deepEqual(Object.keys(release.builds), platforms);
   assert.equal(release.build, 123);
+  assert.equal(release.node, "");
   assert.equal(release.commit, run("git", "rev-parse", "HEAD"));
   assert.ok(release.included);
   const included = read(release.included.file);
@@ -192,8 +180,100 @@ echo "$2" > "$1/stillfail/platform"
     const bytes = read("beta/stillfail-station-" + p + (win ? ".zip" : ".tar.gz"));
     const raw = win ? storedZip(bytes) : gunzipSync(bytes);
     assert.deepEqual(release.builds[p], { sha256: sha(bytes), size: bytes.length, rawSha256: sha(raw),
-      rawSize: raw.length, nodeSha256: sha(Buffer.from(p)) });
+      rawSize: raw.length, nodeSha256: "0".repeat(64) });
   }
+});
+
+test("release.sh skips Node without NODE_VERSION and still publishes Node for legacy archives with NODE_VERSION", { skip: process.platform !== "linux" }, t => {
+  const root = mkdtempSync(join(tmpdir(), "station-node-detect-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = (name: string) => join(root, name);
+  for (const dir of [".github", "scripts", "shared", "station", "cloud", "bin", "node", "out"]) mkdirSync(path(dir), { recursive: true });
+  for (const name of [".github/release.sh", ".node-version", "scripts/release.sh", "scripts/release-sign.ts",
+    "scripts/release-included.ts", "scripts/changelog.ts", "scripts/delta.ts", "scripts/node-dist.sh",
+    "shared/delta.ts", "shared/release-keys.ts", "shared/release-signed.ts"]) {
+    copyFileSync(new URL("../" + name, import.meta.url), path(name));
+  }
+  const version = readFileSync(path(".node-version"), "utf8").trim();
+  const tool = (name: string, body: string) => writeFileSync(path("bin/" + name), "#!/bin/sh\nset -eu\n" + body, { mode: 0o755 });
+  tool("uname", 'case "$1" in -s) echo "${SYSTEM:-Darwin}" ;; -m) echo arm64 ;; esac');
+  tool("pnpm", 'exit 0');
+  tool("curl", 'echo "$*" >> "$STORE/curl-calls"; [ "$1" = -fs ] && [ "$2" = -r ]');
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "test(station): node detect"], { cwd: root });
+  const keys = ["keygen", "keygen-pq"].map(cmd => execFileSync("node", ["scripts/release-sign.ts", cmd, cmd], { cwd: root, encoding: "utf8" }).trim().split(" ")[0]);
+  const trusted = trustedKeys({ STILLFAIL_RELEASE_KEYS: keys.join(",") });
+  const baseEnv: NodeJS.ProcessEnv = {
+    PATH: path("bin") + ":" + process.env.PATH,
+    HOME: root,
+    STORE: root,
+    STATION_TS_TARGET_DIR: root,
+    STILLFAIL_BUILD: "789",
+    RELEASE_SIGNING_KEY: readFileSync(path("keygen"), "utf8"),
+    RELEASE_SIGNING_KEY_PQ: readFileSync(path("keygen-pq"), "utf8"),
+  };
+
+  // 1. Single-job non---station-merge without NODE_VERSION skips Node and signs nodeSha256=0*64.
+  writeFileSync(path("scripts/station-bundle.sh"), `set -eu\nmkdir -p "$1/stillfail"\necho "$2" > "$1/stillfail/platform"\n`);
+  const singleDir = path("single");
+  mkdirSync(singleDir, { recursive: true });
+  const singleRes = spawnSync("sh", ["scripts/release.sh", "--beta", "linux-x64"], {
+    cwd: root, encoding: "utf8", env: { ...baseEnv, RELEASE_DIR: singleDir },
+  });
+  assert.equal(singleRes.status, 0, singleRes.stderr + singleRes.stdout);
+  assert.ok(!existsSync(path("curl-calls")), "single job without NODE_VERSION must not touch Node dist");
+  const singleFeed = verifyFeed(JSON.parse(readFileSync(join(singleDir, "station-beta.json"), "utf8")), trusted);
+  assert.equal(singleFeed.node, "");
+  assert.equal(singleFeed.builds["linux-x64"]!.nodeSha256, "0".repeat(64));
+
+  // 2. --station-merge with legacy archives carrying ./stillfail/NODE_VERSION (tar.gz) and stillfail/NODE_VERSION (zip) still publishes Node.
+  const mergeDir = path("merge");
+  mkdirSync(join(mergeDir, "beta"), { recursive: true });
+  for (const p of platforms) {
+    const stage = path("stage-" + p);
+    mkdirSync(join(stage, "stillfail"), { recursive: true });
+    writeFileSync(join(stage, "stillfail/platform"), p + "\n");
+    if (p === "linux-x64" || p === "win32-x64") {
+      writeFileSync(join(stage, "stillfail/NODE_VERSION"), version + "\n");
+    }
+    const win = p.startsWith("win32");
+    const archName = "stillfail-station-" + p + (win ? ".zip" : ".tar.gz");
+    if (win) {
+      execFileSync("zip", ["-qr", join(mergeDir, "beta", archName), "stillfail"], { cwd: stage });
+    } else {
+      const tarBytes = execFileSync("tar", ["-cf", "-", "-C", stage, p === "linux-x64" ? "./stillfail" : "stillfail"]);
+      writeFileSync(join(mergeDir, "beta", archName), execFileSync("gzip", ["-c"], { input: tarBytes }));
+      writeFileSync(join(mergeDir, "beta", archName.replace(/gz$/, "xz")), execFileSync("xz", ["-zc"], { input: tarBytes }));
+      writeFileSync(join(mergeDir, "beta", archName.replace(/gz$/, "xz") + ".staged"), "ok");
+    }
+    const archBytes = readFileSync(join(mergeDir, "beta", archName));
+    writeFileSync(join(mergeDir, "beta", archName + ".staged"), "ok");
+    const key = p === "darwin-arm64" ? "MAC" : p.toUpperCase().replace("-", "_");
+    baseEnv["STATION_" + key + "_SHA256"] = sha(archBytes);
+    if (p === "linux-x64" || p === "win32-x64") {
+      const dist = "node-v" + version + "-" + p.replace("win32-", "win-");
+      if (win) {
+        mkdirSync(path(dist), { recursive: true });
+        writeFileSync(path(dist + "/node.exe"), p);
+        execFileSync("zip", ["-q", "node/" + dist + ".zip", dist + "/node.exe"], { cwd: root });
+      } else {
+        mkdirSync(path("node/" + dist + "/bin"), { recursive: true });
+        writeFileSync(path("node/" + dist + "/bin/node"), p, { mode: 0o755 });
+        writeFileSync(path("node/" + dist + "/LICENSE"), "fixture");
+      }
+    }
+  }
+  const mergeRes = spawnSync("sh", [".github/release.sh", "station", "--station-merge"], {
+    cwd: root, encoding: "utf8", env: { ...baseEnv, RELEASE_DIR: mergeDir, SYSTEM: "Linux" },
+  });
+  assert.equal(mergeRes.status, 0, mergeRes.stderr + mergeRes.stdout);
+  const mergeFeed = verifyFeed(JSON.parse(readFileSync(join(mergeDir, "station-beta.json"), "utf8")), trusted);
+  assert.equal(mergeFeed.node, version);
+  assert.equal(mergeFeed.builds["linux-x64"]!.nodeSha256, sha(Buffer.from("linux-x64")));
+  assert.equal(mergeFeed.builds["win32-x64"]!.nodeSha256, sha(Buffer.from("win32-x64")));
+  assert.equal(mergeFeed.builds["darwin-arm64"]!.nodeSha256, "0".repeat(64));
+  assert.equal(mergeFeed.builds["linux-arm64"]!.nodeSha256, "0".repeat(64));
+  assert.equal(mergeFeed.builds["win32-arm64"]!.nodeSha256, "0".repeat(64));
 });
 
 test("wait-natives.sh marks platforms ready progressively and fails fast on dead publisher, timeout, or error", { skip: process.platform !== "linux" }, t => {
@@ -334,7 +414,6 @@ if [ "$2" = linux-x64 ] && [ -n "\${UNLOCK_WIN32:-}" ]; then
   : > "$STILLFAIL_NATIVE_READY_DIR/win32-x64.ready"
 fi
 mkdir -p "$1/stillfail"
-cp .node-version "$1/stillfail/NODE_VERSION"
 echo "$2" > "$1/stillfail/platform"
 `);
     execFileSync("git", ["init", "-q"], { cwd: root });

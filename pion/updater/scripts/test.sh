@@ -59,9 +59,9 @@ echo "built: $VER ($(wc -c < "$BIN" | tr -d ' ') bytes)"
 echo "$VER" | grep -q "stillfail-updater 0.1.0"
 echo "$VER" | grep -q "commands:.*station-apply"
 echo "$VER" | grep -q "station-apply-abi=2"
-echo "$VER" | grep -q "station-apply-abi=2 rev=1"
+echo "$VER" | grep -q "station-apply-abi=2 rev=2"
 ABI_HITS="$(grep -aoE 'stillfail-station-apply-abi=[0-9]+;rev=[0-9]+;' "$BIN" | sort -u)"
-[ "$ABI_HITS" = "stillfail-station-apply-abi=2;rev=1;" ] || { echo "FAIL: unexpected ABI markers in binary: $ABI_HITS" >&2; exit 1; }
+[ "$ABI_HITS" = "stillfail-station-apply-abi=2;rev=2;" ] || { echo "FAIL: unexpected ABI markers in binary: $ABI_HITS" >&2; exit 1; }
 
 echo "=== [3/3] E2E fault-injection tests against real stillfail-updater binary ==="
 
@@ -2109,6 +2109,74 @@ EOF
       [ ! -e "$T29/data/run/stillfail-apply-next" ] || { echo "FAIL 4n-8: stillfail-apply-next leaked" >&2; exit 1; }
       [ ! -e "$T29/data/run/install.lock" ] || { echo "FAIL 4n-8: install.lock leaked" >&2; exit 1; }
       echo "E2E 4n-8 PASS: staged updater with abi=99 relays to pass-2 and cleans up"
+
+      # 4n-9: No NODE_VERSION fresh install (no app/node) -> exit 0, no app/node, stale v* pruned
+      T30="$sa_work/e2e-sa-nonode-fresh"
+      mkdir -p "$T30/data/app" "$T30/data/run" "$T30/data/node/v20.11.0/bin"
+      make_fake_rescue "$T30/data"
+      printf '0.1.100\n' > "$T30/data/app/VERSION"
+      printf '#!/bin/sh\necho old\n' > "$T30/data/node/v20.11.0/bin/node"
+      chmod +x "$T30/data/node/v20.11.0/bin/node"
+      make_station_tar "$T30/src" "$T30/release.tar" "0.1.101"
+      SHA9="$(sa_sha256 "$T30/release.tar")"
+      start_fake_launcher "$T30/launcher.c" "$T30/data" "$T30/data/run" 9000 "ok"
+      "$BIN" station-apply \
+        --data "$T30/data" --app "$T30/data/app" --archive "$T30/release.tar" --sha256 "$SHA9" \
+        --channel stable --run 1009 --handoff-wait-ms 5000 --poll-ms 25 --write-exit
+      sa_cleanup
+      [ "$(cat "$T30/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T30/data/app/VERSION")" = "0.1.101" ]
+      [ ! -e "$T30/data/app/node" ] && [ ! -L "$T30/data/app/node" ] || { echo "FAIL 4n-9: fresh install created app/node" >&2; exit 1; }
+      [ ! -d "$T30/data/node/v20.11.0" ] || { echo "FAIL 4n-9: stale v20.11.0 not pruned" >&2; exit 1; }
+      sa_assert_clean "$T30/data"
+      echo "E2E 4n-9 PASS: no NODE_VERSION fresh install stays zero-Node and prunes stale v*"
+
+      # 4n-10: No NODE_VERSION upgrade #1 (app/NODE_VERSION + app/node symlink) -> preserves symlink & keeps v22.14.0, prunes v20.11.0
+      T31="$sa_work/e2e-sa-nonode-upg1"
+      mkdir -p "$T31/data/app" "$T31/data/run" "$T31/data/node/v22.14.0/bin" "$T31/data/node/v20.11.0/bin"
+      make_fake_rescue "$T31/data"
+      printf '0.1.100\n' > "$T31/data/app/VERSION"
+      printf '22.14.0\n' > "$T31/data/app/NODE_VERSION"
+      printf '#!/bin/sh\necho v22.14.0\n' > "$T31/data/node/v22.14.0/bin/node"
+      printf '#!/bin/sh\necho v20.11.0\n' > "$T31/data/node/v20.11.0/bin/node"
+      chmod +x "$T31/data/node/v22.14.0/bin/node" "$T31/data/node/v20.11.0/bin/node"
+      ln -s "$T31/data/node/v22.14.0" "$T31/data/app/node"
+      make_station_tar "$T31/src" "$T31/release.tar" "0.1.101"
+      SHA10="$(sa_sha256 "$T31/release.tar")"
+      start_fake_launcher "$T31/launcher.c" "$T31/data" "$T31/data/run" 9100 "ok"
+      "$BIN" station-apply \
+        --data "$T31/data" --app "$T31/data/app" --archive "$T31/release.tar" --sha256 "$SHA10" \
+        --channel stable --run 1010 --handoff-wait-ms 5000 --poll-ms 25 --write-exit
+      sa_cleanup
+      [ "$(cat "$T31/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T31/data/app/VERSION")" = "0.1.101" ]
+      [ ! -e "$T31/data/app/NODE_VERSION" ] || { echo "FAIL 4n-10: NODE_VERSION leaked" >&2; exit 1; }
+      [ -L "$T31/data/app/node" ] && [ "$(readlink "$T31/data/app/node")" = "$T31/data/node/v22.14.0" ] || { echo "FAIL 4n-10: app/node symlink not preserved" >&2; exit 1; }
+      [ -x "$T31/data/node/v22.14.0/bin/node" ] || { echo "FAIL 4n-10: v22.14.0 pruned" >&2; exit 1; }
+      [ ! -d "$T31/data/node/v20.11.0" ] || { echo "FAIL 4n-10: stale v20.11.0 not pruned" >&2; exit 1; }
+      sa_assert_clean "$T31/data"
+      echo "E2E 4n-10 PASS: no NODE_VERSION upgrade #1 preserves app/node symlink and keep_node_leaf"
+
+      # 4n-11: No NODE_VERSION upgrade #2 (no app/NODE_VERSION, app/node symlink -> v22.14.0) -> matches by size+sha256 & preserves
+      printf '0.1.102\n' > "$T31/src/stillfail/VERSION"
+      rm -rf "$T31/release2.tar"
+      tar -cf "$T31/release2.tar" -C "$T31/src" stillfail
+      mkdir -p "$T31/data/node/v20.11.0/bin"
+      printf '#!/bin/sh\necho v20.11.0\n' > "$T31/data/node/v20.11.0/bin/node"
+      chmod +x "$T31/data/node/v20.11.0/bin/node"
+      SHA11="$(sa_sha256 "$T31/release2.tar")"
+      start_fake_launcher "$T31/launcher.c" "$T31/data" "$T31/data/run" 9200 "ok"
+      "$BIN" station-apply \
+        --data "$T31/data" --app "$T31/data/app" --archive "$T31/release2.tar" --sha256 "$SHA11" \
+        --channel stable --run 1011 --handoff-wait-ms 5000 --poll-ms 25 --write-exit
+      sa_cleanup
+      [ "$(cat "$T31/data/run/update.exit")" = "0" ]
+      [ "$(cat "$T31/data/app/VERSION")" = "0.1.102" ]
+      [ -L "$T31/data/app/node" ] && [ "$(readlink "$T31/data/app/node")" = "$T31/data/node/v22.14.0" ] || { echo "FAIL 4n-11: app/node symlink not preserved on upgrade #2" >&2; exit 1; }
+      [ -x "$T31/data/node/v22.14.0/bin/node" ] || { echo "FAIL 4n-11: v22.14.0 pruned on upgrade #2" >&2; exit 1; }
+      [ ! -d "$T31/data/node/v20.11.0" ] || { echo "FAIL 4n-11: stale v20.11.0 not pruned on upgrade #2" >&2; exit 1; }
+      sa_assert_clean "$T31/data"
+      echo "E2E 4n-11 PASS: no NODE_VERSION upgrade #2 matches v22.14.0 and preserves symlink"
     )
     ;;
 esac

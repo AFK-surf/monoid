@@ -1208,7 +1208,7 @@ while :; do sleep 0.2; done
   return pid;
 }
 
-test("a Node release updated to the MoonBit station keeps its Node while that handover fails, prunes it once one took over, and a Node release installed again after it fetches and links its Node anew", () => {
+test("a Node release updated in place to a release without NODE_VERSION preserves its existing Node link with zero downloads across repeated upgrades", () => {
   const m = machine();
   const data = join(m.home, ".stillfail");
   const app = join(data, "app");
@@ -1225,7 +1225,7 @@ test("a Node release updated to the MoonBit station keeps its Node while that ha
     assert.ok(existsSync(nodeAt));
     assert.equal(realpathSync(join(app, "node")), realpathSync(join(data, "node", "v24.21.0")));
 
-    // the MoonBit station's release, whose handover fails: the release before back, on the Node it runs on
+    // a release without NODE_VERSION whose handover fails: rolls back cleanly with zero Node downloads
     pids.push(running(m, data, false));
     writeFileSync(join(m.home, "said"), "");
     const failed = m.run([], f.serve("mb-1", null), bundled);
@@ -1238,24 +1238,39 @@ test("a Node release updated to the MoonBit station keeps its Node while that ha
     assert.doesNotMatch(failed.said, /releases\/node\//, "no Node asked for");
     try { process.kill(pids.pop()!, "SIGKILL"); } catch {}
 
-    // the same release taken over: no Node left once the station runs on none
+    // upgrade #1 taken over: NODE_VERSION is removed, existing <app>/node symlink and v24.21.0 are preserved (zero downloads)
     pids.push(running(m, data, true));
     rmSync(join(data, "run", "handoff-failed"), { force: true });
+    writeFileSync(join(m.home, "said"), "");
     const taken = m.run([], f.serve("mb-2", null), bundled);
     assert.equal(taken.status, 0, taken.out);
     assert.equal(readFileSync(join(app, "VERSION"), "utf8"), "mb-2\n");
     assert.ok(existsSync(join(app, "station", "stillfail-reader")));
-    assert.throws(() => lstatSync(join(app, "node")), "no Node linked");
-    assert.equal(existsSync(join(data, "node", "v24.21.0")), false, "the Node pruned");
-    assert.deepEqual(readdirSync(join(data, "node")), [], "legacy runtime Node pruned");
+    assert.equal(existsSync(join(app, "NODE_VERSION")), false, "no NODE_VERSION in release");
+    assert.ok(lstatSync(join(app, "node")).isSymbolicLink(), "existing <app>/node symlink preserved");
+    assert.equal(realpathSync(join(app, "node")), realpathSync(join(data, "node", "v24.21.0")), "symlink still targets v24.21.0");
+    assert.ok(existsSync(nodeAt), "v24.21.0 kept unpruned");
+    assert.deepEqual(readdirSync(join(data, "node")), ["v24.21.0"], "legacy Node dir preserved");
+    assert.doesNotMatch(taken.said, /releases\/node\//, "zero Node downloads");
     assert.ok(!existsSync(join(app + ".old")));
 
-    // back to a Node release (a downgrade, the stable channel's of the day before): its Node fetched, checked and linked
+    // upgrade #2 (from mb-2, already without NODE_VERSION): still preserves symlink and v24.21.0 without pruning
+    writeFileSync(join(m.home, "said"), "");
+    const second = m.run([], f.serve("mb-3", null), bundled);
+    assert.equal(second.status, 0, second.out);
+    assert.equal(readFileSync(join(app, "VERSION"), "utf8"), "mb-3\n");
+    assert.equal(existsSync(join(app, "NODE_VERSION")), false, "still no NODE_VERSION");
+    assert.ok(lstatSync(join(app, "node")).isSymbolicLink(), "symlink preserved across repeated upgrades");
+    assert.equal(realpathSync(join(app, "node")), realpathSync(join(data, "node", "v24.21.0")));
+    assert.ok(existsSync(nodeAt), "v24.21.0 still unpruned");
+    assert.doesNotMatch(second.said, /releases\/node\//, "zero Node downloads");
+
+    // back to a legacy Node release: reuses preserved v24.21.0 without re-downloading
     writeFileSync(join(m.home, "said"), "");
     const back = m.run([], f.serve("node-2", "24.21.0"), bundled);
     assert.equal(back.status, 0, back.out);
     assert.equal(readFileSync(join(app, "VERSION"), "utf8"), "node-2\n");
-    assert.match(back.said, /curl .*\/releases\/node\/node-v24\.21\.0-darwin-arm64\.tar\.gz/);
+    assert.doesNotMatch(back.said, /releases\/node\//, "reuses preserved v24.21.0 without re-downloading");
     assert.ok(existsSync(nodeAt));
     assert.equal(realpathSync(join(app, "node")), realpathSync(join(data, "node", "v24.21.0")));
     assert.equal(execFileSync(join(app, "node", "bin", "node"), { encoding: "utf8" }), "v24.21.0\n");

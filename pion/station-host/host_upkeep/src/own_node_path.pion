@@ -180,6 +180,7 @@ fn own_node_exec_with(
   data : String,
   os : String,
   arch : String,
+  exact_arch : Bool,
   read_dir_fn : (String) -> Option[Array[String]],
   stat_fn : (String) -> Option[String],
   is_exec_fn : (String) -> Bool,
@@ -192,7 +193,7 @@ fn own_node_exec_with(
   let entries : Array[(String, String, String)] = []
   for n in raw {
     match parse_own_node_dir(n, os) {
-      Some((ver, dir_arch)) => entries.push((n, ver, dir_arch))
+      Some((ver, dir_arch)) => if !exact_arch || dir_arch == arch { entries.push((n, ver, dir_arch)) }
       None => ()
     }
   }
@@ -213,9 +214,10 @@ fn own_node_exec_with(
 
 /// Returns the newest installed station-owned Node executable under `<data>/node/node-v*`
 /// (`bin/node` on POSIX, requiring execute permission; `node.exe` on Windows) without requiring `npm`.
-/// Only exact `node-v<maj>.<min>.<pat>-<os_slug>-<x64|arm64>` directories are accepted, preferring `arch`.
-pub fn own_node_exec_in(data : String, os : String, arch : String) -> Option[String] {
-  own_node_exec_with(data, os, arch, station_sys::read_dir, station_sys::stat_raw, station_sys::is_executable)
+/// Only exact `node-v<maj>.<min>.<pat>-<os_slug>-<x64|arm64>` directories are accepted, preferring `arch`
+/// (or requiring `dir_arch == arch` when `exact_arch=true`).
+pub fn own_node_exec_in(data : String, os : String, arch : String, exact_arch~ : Bool = false) -> Option[String] {
+  own_node_exec_with(data, os, arch, exact_arch, station_sys::read_dir, station_sys::stat_raw, station_sys::is_executable)
 }
 
 fn merge_own_node_bins(path : String, data : String, bins : Array[String], os : String) -> String {

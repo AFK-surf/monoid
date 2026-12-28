@@ -58,7 +58,7 @@ fn browser_node_cmd_for(
   arch : String,
 ) -> String {
   let win = os == "win32"
-  match host_upkeep::own_node_exec_in(data, os, arch) {
+  match host_upkeep::own_node_exec_in(data, os, arch, exact_arch=true) {
     Some(p) => return shell_quote_cmd(p, win)
     None => ()
   }
@@ -68,6 +68,10 @@ fn browser_node_cmd_for(
       Some(st) if st.starts_with("file|") => return shell_quote_cmd(bundled_node, win)
       _ => ()
     }
+  }
+  match host_upkeep::own_node_exec_in(data, os, arch) {
+    Some(p) => return shell_quote_cmd(p, win)
+    None => ()
   }
   "node"
 }

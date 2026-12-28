@@ -21,8 +21,8 @@ let PIPE_WRITE_TIMEOUT_MS : Int64 = 5000L
 // Bump STATION_APPLY_REV on ANY behavior change in pion/updater so stations refresh run/stillfail-apply;
 // bump STATION_APPLY_ABI whenever the lock/swap/handoff protocol changes (also triggers pass-2 relay).
 pub let STATION_APPLY_ABI : Int = 2
-pub let STATION_APPLY_REV : Int = 1
-let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=2;rev=1;"
+pub let STATION_APPLY_REV : Int = 2
+let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=2;rev=2;"
 let INSTALL_MUTEX_PREFIX : String = "stillfail-install"
 let SERVICE_TEMPLATE_REV_FILE : String = "service-template-rev"
 let SERVICE_TEMPLATE_REV_PREFIX : String = "# STILLFAIL_SERVICE_TEMPLATE_REV="
@@ -1644,6 +1644,114 @@ fn cmd_station_apply(args : Array[String]) -> Int {
         let _ = updater_sys::rm_rf(staged_node)
         if !updater_sys::symlink(node_dir, staged_node) {
           return fallback_exit(opts, run_dir, stage_root, Some(lk), "failed symlinking cached node")
+        }
+      }
+    }
+  } else if !updater_sys::exists(join_path(staged, "node")) {
+    // 7-day in-place upgrade compatibility (until 2027-01-03): when NODE_VERSION is absent, fresh installs stay
+    // zero-Node and upgrades best-effort preserve an existing opts.app/node with zero downloads (never exit 75).
+    let node_root = join_path(opts.data, "node")
+    let staged_node = join_path(staged, "node")
+    if is_win {
+      let prev_node_exe = join_path(opts.app, "node/node.exe")
+      if updater_sys::exists(prev_node_exe) {
+        let st_exe = join_path(staged, "mesh/target/release/stillfail-station.exe")
+        let st_m = pe_machine(st_exe)
+        let n_m = pe_machine(prev_node_exe)
+        if st_m == 0 || n_m == st_m {
+          let dst_node = join_path(staged_node, "node.exe")
+          if updater_sys::mkdir_p(staged_node) {
+            let _ = updater_sys::rm_rf(dst_node)
+            if updater_sys::link_or_copy(prev_node_exe, dst_node) {
+              let prev_nv_path = join_path(opts.app, "NODE_VERSION")
+              if updater_sys::exists(prev_nv_path) {
+                let prev_ver = match updater_sys::read_file_text(prev_nv_path) {
+                  Some(s) => updater::trim_ascii(s)
+                  None => ""
+                }
+                if is_valid_node_version(prev_ver) {
+                  let cand_leaf = "v" + prev_ver
+                  if updater_sys::exists(join_path(join_path(node_root, cand_leaf), "node.exe")) {
+                    keep_node_leaf = cand_leaf
+                  }
+                }
+              }
+            } else {
+              sa_log(opts, "best-effort preserve legacy node.exe failed")
+            }
+          } else {
+            sa_log(opts, "best-effort preserve legacy node dir failed")
+          }
+        }
+      }
+    } else {
+      let mut preserved = false
+      let prev_nv_path = join_path(opts.app, "NODE_VERSION")
+      if updater_sys::exists(prev_nv_path) {
+        let prev_ver = match updater_sys::read_file_text(prev_nv_path) {
+          Some(s) => updater::trim_ascii(s)
+          None => ""
+        }
+        if is_valid_node_version(prev_ver) {
+          let cand_leaf = "v" + prev_ver
+          let cand_dir = join_path(node_root, cand_leaf)
+          if updater_sys::is_exec(join_path(cand_dir, "bin/node")) {
+            let _ = updater_sys::rm_rf(staged_node)
+            if updater_sys::symlink(cand_dir, staged_node) {
+              keep_node_leaf = cand_leaf
+              preserved = true
+            } else {
+              sa_log(opts, "best-effort symlink legacy node failed for " + cand_leaf)
+            }
+          }
+        }
+      }
+      if !preserved {
+        let prev_node_bin = join_path(opts.app, "node/bin/node")
+        if updater_sys::is_exec(prev_node_bin) {
+          // Without readlink/lstat in updater_sys, match <data>/node/v* by size then sha256 so repeated
+          // upgrades without NODE_VERSION keep the target directory out of prune_legacy_node_dirs.
+          let prev_size = updater_sys::file_size(prev_node_bin)
+          let mut prev_sha = ""
+          if prev_size > 0L && updater_sys::is_dir(node_root) {
+            let entries = updater_sys::list_entries(node_root)
+            for i in 0..<entries.length() {
+              let name = entries[i]
+              if is_legacy_node_dir_name(name) {
+                let cand_dir = join_path(node_root, name)
+                let cand_bin = join_path(cand_dir, "bin/node")
+                if updater_sys::is_exec(cand_bin) && updater_sys::file_size(cand_bin) == prev_size {
+                  if prev_sha.length() == 0 {
+                    prev_sha = updater_sys::file_sha256(prev_node_bin).unwrap_or("")
+                  }
+                  if prev_sha.length() > 0 && updater_sys::file_sha256(cand_bin).unwrap_or("") == prev_sha {
+                    let _ = updater_sys::rm_rf(staged_node)
+                    if updater_sys::symlink(cand_dir, staged_node) {
+                      keep_node_leaf = name
+                      preserved = true
+                    } else {
+                      sa_log(opts, "best-effort symlink matched legacy node failed for " + name)
+                    }
+                    break
+                  }
+                }
+              }
+            }
+          }
+          if !preserved {
+            let staged_node_bin_dir = join_path(staged_node, "bin")
+            if updater_sys::mkdir_p(staged_node_bin_dir) {
+              let dst_bin = join_path(staged_node_bin_dir, "node")
+              let _ = updater_sys::rm_rf(dst_bin)
+              if updater_sys::link_or_copy(prev_node_bin, dst_bin) {
+                let _ = updater_sys::set_exec(dst_bin)
+              } else {
+                sa_log(opts, "best-effort copy legacy node binary failed")
+              }
+            } else {
+              sa_log(opts, "best-effort create staged node/bin failed")
+            }
+          }
         }
       }
     }

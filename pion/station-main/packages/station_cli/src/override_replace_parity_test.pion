@@ -114,3 +114,108 @@ test "parity(override-replace): overrideBaseBuild floor blocks cloud downgrade, 
   let r_clr = dispatch_cli(["update", "--replace-wait", "--clear", "--direct", "--app", "/app", "--data", "/d"], env, ports)
   assert_eq(r_clr.exit_code, 0)
 }
+
+test "prepare_replace without NODE_VERSION: fresh zero-Node, upgrade #1/#2 symlink preservation, copy fallback, and invalid NODE_VERSION ignored" {
+  let no_http = fn(_req : CliHttpRequest) -> Result[CliHttpResponse, String] { Err("unexpected http") }
+  let clock = fn() -> Int64 { 1800000000000L }
+  let make_bundle = fn(mem : MemFs) -> Unit {
+    mem.put_dir("/src")
+    mem.put_dir("/src/bin")
+    mem.put_dir("/src/station")
+    let _ = mem.put_text("/src/bin/stillfail", "#!/bin/sh\n")
+    let _ = mem.put_text("/src/station/stillfail-station-pion", "bin")
+  }
+  let put_symlink = fn(mem : MemFs, path : String, target : String) -> Unit {
+    mem.next_ino = mem.next_ino + 1.to_int64()
+    mem.entries.push(MemEntry::{
+      path: path,
+      data: Bytes::new(0),
+      ino: mem.next_ino,
+      mtime_ms: mem.clock_ms,
+      mtime_exact: mem.clock_ms.to_string(),
+      mode: 493,
+      is_dir: false,
+      symlink_target: Some(target),
+    })
+  }
+
+  // 1. Fresh install: no app/node, no NODE_VERSION -> stage/node absent.
+  let mem1 = MemFs::new()
+  make_bundle(mem1)
+  mem1.put_dir("/app")
+  let _ = mem1.put_text("/app/BUILD", "100\n")
+  let links1 : Array[String] = []
+  let ports1 = make_test_ports(mem1, no_http, clock, symlink_dir_fn=Some(fn(target : String, dst : String) -> Result[Unit, String] {
+    links1.push(target + "->" + dst)
+    Ok(())
+  }))
+  match prepare_replace("/app", "/d", "/stage", Some("/src"), None, None, None, None, ports1) {
+    Ok(_) => ()
+    Err(e) => panic("fresh prepare_replace failed: " + e)
+  }
+  assert_eq(links1.length(), 0)
+  debug_assert(!ports1.fs.exists("/stage/node"), "fresh install must not create /stage/node")
+
+  // 2. Upgrade #1: app/NODE_VERSION=24.21.0 + app/node + data/node/v24.21.0 -> symlink_dir targets v24.21.0.
+  let mem2 = MemFs::new()
+  make_bundle(mem2)
+  mem2.put_dir("/app")
+  let _ = mem2.put_text("/app/BUILD", "100\n")
+  let _ = mem2.put_text("/app/NODE_VERSION", "24.21.0\n")
+  mem2.put_dir("/d")
+  mem2.put_dir("/d/node")
+  mem2.put_dir("/d/node/v24.21.0")
+  mem2.put_dir("/d/node/v24.21.0/bin")
+  let _ = mem2.put_text("/d/node/v24.21.0/bin/node", "node24")
+  put_symlink(mem2, "/app/node", "/d/node/v24.21.0")
+  let links2 : Array[String] = []
+  let ports2 = make_test_ports(mem2, no_http, clock, symlink_dir_fn=Some(fn(target : String, dst : String) -> Result[Unit, String] {
+    links2.push(target + "->" + dst)
+    Ok(())
+  }))
+  match prepare_replace("/app", "/d", "/stage", Some("/src"), None, None, None, None, ports2) {
+    Ok(_) => ()
+    Err(e) => panic("upgrade #1 prepare_replace failed: " + e)
+  }
+  assert_eq(links2.length(), 1)
+  assert_eq(links2[0], "/d/node/v24.21.0->/stage/node")
+
+  // 3. Upgrade #2: no app/NODE_VERSION, app/node symlink -> preserves link; invalid app/NODE_VERSION ignored.
+  let mem3 = MemFs::new()
+  make_bundle(mem3)
+  mem3.put_dir("/app")
+  let _ = mem3.put_text("/app/BUILD", "100\n")
+  let _ = mem3.put_text("/app/NODE_VERSION", "../evil\n")
+  mem3.put_dir("/d")
+  mem3.put_dir("/d/node")
+  mem3.put_dir("/d/node/v24.21.0")
+  mem3.put_dir("/d/node/v24.21.0/bin")
+  let _ = mem3.put_text("/d/node/v24.21.0/bin/node", "node24")
+  put_symlink(mem3, "/app/node", "/d/node/v24.21.0")
+  let links3 : Array[String] = []
+  let ports3 = make_test_ports(mem3, no_http, clock, symlink_dir_fn=Some(fn(target : String, dst : String) -> Result[Unit, String] {
+    links3.push(target + "->" + dst)
+    Ok(())
+  }))
+  match prepare_replace("/app", "/d", "/stage", Some("/src"), None, None, None, None, ports3) {
+    Ok(_) => ()
+    Err(e) => panic("upgrade #2 prepare_replace failed: " + e)
+  }
+  assert_eq(links3.length(), 1)
+  assert_eq(links3[0], "/d/node/v24.21.0->/stage/node")
+
+  // 4. Copy fallback when symlink_dir is unavailable (Windows / no-symlink host).
+  let mem4 = MemFs::new()
+  make_bundle(mem4)
+  mem4.put_dir("/app")
+  let _ = mem4.put_text("/app/BUILD", "100\n")
+  mem4.put_dir("/app/node")
+  mem4.put_dir("/app/node/bin")
+  let _ = mem4.put_text("/app/node/bin/node", "node24")
+  let ports4 = make_test_ports(mem4, no_http, clock)
+  match prepare_replace("/app", "/d", "/stage", Some("/src"), None, None, None, None, ports4) {
+    Ok(_) => ()
+    Err(e) => panic("copy fallback prepare_replace failed: " + e)
+  }
+  assert_eq(ports4.fs.read_text("/stage/node/bin/node").unwrap_or(""), "node24")
+}

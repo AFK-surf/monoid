@@ -73,6 +73,7 @@ fn make_test_ports(
   arch : String = "x64",
   default_app : String = "/app",
   self_pid : Int = 4242,
+  symlink_dir_fn : Option[(String, String) -> Result[Unit, String]] = None,
 ) -> CliPorts {
   let ops_fs = mem.ops()
   let cloud_fs = cloud_fs_from_ops(ops_fs)
@@ -116,7 +117,7 @@ fn make_test_ports(
     extract_archive: None,
     remove_tree: None,
     mkdir_exclusive: None,
-    symlink_dir: None,
+    symlink_dir: symlink_dir_fn,
     heap_stats: Some(fn() -> HeapDiagSnapshot {
       HeapDiagSnapshot::{
         pid: self_pid,

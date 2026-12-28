@@ -898,7 +898,8 @@ pub fn prepare_replace(
         Err(_) => ()
       }
     }
-    // Preserve node link/directory when NODE_VERSION is present and node is absent
+    // Preserve node link/directory when NODE_VERSION is present and node is absent;
+    // when NODE_VERSION is absent, best-effort preserve an existing app/node for 7-day hook-shim compatibility.
     let stage_nv = nodepath::join(ports.sep, [stage, "NODE_VERSION"])
     let stage_node = nodepath::join(ports.sep, [stage, "node"])
     if ports.fs.exists(stage_nv) && !ports.fs.exists(stage_node) {
@@ -925,6 +926,71 @@ pub fn prepare_replace(
             Ok(_) => ()
             Err(e) => return fail_clean(e)
           }
+        }
+      }
+    } else if !ports.fs.exists(stage_node) {
+      let app_node = nodepath::join(ports.sep, [app, "node"])
+      let app_nv = nodepath::join(ports.sep, [app, "NODE_VERSION"])
+      if ports.fs.exists(app_node) {
+        let mut preserved = false
+        if ports.fs.exists(app_nv) {
+          let prev_ver = match ports.fs.read_text(app_nv) {
+            Ok(t) => station_common::trim_ascii(t)
+            Err(_) => ""
+          }
+          let mut safe_ver = prev_ver != "" && !prev_ver.contains("..")
+          if safe_ver {
+            let vb = prev_ver.to_bytes()
+            let mut vi = 0
+            while vi < vb.length() {
+              let c = vb[vi].to_int() & 0xFF
+              if c <= 32 || c == 127 || c == 47 || c == 92 {
+                safe_ver = false
+                break
+              }
+              vi = vi + 1
+            }
+          }
+          if safe_ver {
+            let prev_dir = nodepath::join(ports.sep, [data, "node", "v" + prev_ver])
+            if ports.fs.exists(prev_dir) {
+              match ports.symlink_dir {
+                Some(sym) => match sym(prev_dir, stage_node) {
+                  Ok(_) => preserved = true
+                  Err(_) => ()
+                }
+                None => ()
+              }
+              if !preserved {
+                match copy_dir_via_ports(ports, prev_dir, stage_node) {
+                  Ok(_) => preserved = true
+                  Err(_) => ()
+                }
+              }
+            }
+          }
+        }
+        if !preserved {
+          match (ports.fs.lstat)(app_node) {
+            Ok(meta) if meta.is_link => {
+              match (ports.fs.readlink)(app_node) {
+                Ok(target) if target != "" => {
+                  match ports.symlink_dir {
+                    Some(sym) => match sym(target, stage_node) {
+                      Ok(_) => preserved = true
+                      Err(_) => ()
+                    }
+                    None => ()
+                  }
+                }
+                _ => ()
+              }
+            }
+            _ => ()
+          }
+        }
+        if !preserved {
+          let _ = copy_dir_via_ports(ports, app_node, stage_node)
         }
       }
     }

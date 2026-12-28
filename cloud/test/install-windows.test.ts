@@ -1652,21 +1652,22 @@ foreach ($there in @(), @('a.part', 'a')) { $script:tries = 0; $script:there = $
   }
 });
 
-test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node: no download, no node.exe, the old ones' cache taken away", () => {
+test("a Windows release with no NODE_VERSION stays zero-Node on fresh installs and preserves existing node.exe on in-place upgrades", () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
-  const from = script.indexOf("$nodeDir = $null\nif (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {\n");
+  const from = script.indexOf("$nodeDir = $null\n$nodeKept = $null\n$needSaveNode = $false\nif (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {\n");
   assert.ok(from > 0);
   const to = script.indexOf("\n}\n", from);
   const block = script.slice(from, to + 3);
-  // Every Node the installer asks for, and every node.exe it puts in the release, only inside that block; kept beside the
-  // data only where it is one of those.
-  const keeps = script.slice(script.indexOf("if ($nodeDir -and -not (& $nodeKept)) {\n"), script.indexOf("MoveNew $part $nodeDir\n}\n"));
+  // Every Node download only inside the NODE_VERSION block; cache writes guarded by $needSaveNode.
+  const keeps = script.slice(script.indexOf("if ($needSaveNode -and $nodeDir -and -not (& $nodeKept)) {\n"), script.indexOf("MoveNew $part $nodeDir\n}\n"));
   assert.ok(keeps.includes("node\\node.exe"));
   assert.ok(!block.includes("MoveNew"), "nothing kept before the lock is held");
+  assert.ok(block.includes("} elseif (-not (Test-Path -LiteralPath (Join-Path $new 'node\\node.exe'))) {"));
+  assert.ok(block.includes("(PeMachine $prevNode) -eq $wantMachine"));
   const outside = script.replace(block, "").replace(keeps, "");
   for (const what of ["releases/node/", "Join-Path $new 'node'", "FindProgram node.exe"]) {
     assert.ok(block.includes(what), what);
-    assert.ok(!outside.includes(what), `${what} outside the block for a release that names its Node`);
+    assert.ok(!outside.includes(what), `${what} outside the Node block`);
   }
   assert.ok(!outside.includes("node\\node.exe"));
   // Its cache beside the data: only legacy v[0-9]* runtime dirs are pruned (preserving station-owned node-v* and global).
@@ -1683,13 +1684,15 @@ test("the Windows installer's Node step, run on a release with no NODE_VERSION, 
     const block = script.slice(from, script.indexOf("\n}\n", from) + 3);
     const file = join(dir, "node-step.ps1");
     const asked = join(dir, "asked");
-    writeFileSync(file, "﻿" + [
+    writeFileSync(file, "\uFEFF" + [
       "$ErrorActionPreference = 'Stop'",
       "function Fail([string]$t) { throw $t }",
       "function Say([string]$t) { }",
       "function Download { Add-Content -LiteralPath $env:TEST_ASKED -Value ($args -join ' ') }",
-      "$new = Join-Path $env:TEST_DIR 'new'; $data = Join-Path $env:TEST_DIR 'data'; $tmp = Join-Path $env:TEST_DIR 'tmp'; $origin = 'https://ember.test'",
-      "New-Item -ItemType Directory -Force $new, $data, $tmp | Out-Null",
+      "function PeMachine([string]$p) { return 0x8664 }",
+      "$wantMachine = 0x8664",
+      "$new = Join-Path $env:TEST_DIR 'new'; $app = Join-Path $env:TEST_DIR 'app'; $data = Join-Path $env:TEST_DIR 'data'; $tmp = Join-Path $env:TEST_DIR 'tmp'; $origin = 'https://ember.test'",
+      "New-Item -ItemType Directory -Force $new, $app, $data, $tmp | Out-Null",
       block,
       "if ($nodeDir) { 'node ' + $nodeDir } else { 'no node' }",
     ].join("\n"));
@@ -1815,7 +1818,7 @@ test("the Windows installer keeps no program of the other machine: Node, the up-
   // A kept node.exe of the other machine (an x64 station's on ARM64, same version) is fetched again, not copied beside ARM64's mesh.node
   assert.match(script, /\$nodeKept = \{ \(Test-Path \(Join-Path \$nodeDir 'node\.exe'\)\) -and \(PeMachine \(Join-Path \$nodeDir 'node\.exe'\)\) -eq \$wantMachine \}/);
   assert.match(script, /if \(& \$nodeKept\) \{ try \{ Copy-Item /);
-  assert.match(script, /if \(\$nodeDir -and -not \(& \$nodeKept\)\) \{\n[^}]*\} \}\n[^}]*\n  MoveNew \$part \$nodeDir\n\}/);
+  assert.match(script, /if \(\$needSaveNode -and \$nodeDir -and -not \(& \$nodeKept\)\) \{\n[^}]*\} \}\n[^}]*\n  MoveNew \$part \$nodeDir\n\}/);
   // The machine's own node.exe on PATH only when it is this machine's build
   assert.match(script, /process\.arch === '\$nodeArch'/);
   assert.match(script, /if \(\$ownExe -and \(Test-Path -LiteralPath \$ownExe\) -and \(PeMachine \$ownExe\) -eq \$wantMachine -and/);

@@ -32,7 +32,7 @@ case "$1" in
     helper) name='still.fail Helper.app' ;; pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;; station-pion) name=stillfail-station-pion; case "$4" in win32-*) name=stillfail-station-pion.exe ;; esac ;; cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;; updater) name=stillfail-updater; case "$4" in win32-*) name=stillfail-updater.exe ;; esac ;; mar) name=mar; case "$4" in win32-*) name=mar.exe ;; esac ;; screen) name=stillfail-screen.exe ;; screen-linux) name=stillfail-screen-linux ;; agent-desktop) name=agent-desktop.exe ;;
     *) exit 1 ;;
   esac; printf '%s/natives/%s\\n' "$BUNDLE_TEST_ROOT" "$name" ;;
-  */installers.ts) : ;;
+  */installers.ts) [ "\${INJECT_NODE_VERSION:-}" != 1 ] || echo 24.22.1 > "$(dirname "$2")/NODE_VERSION" ;;
   *) exit 1 ;;
 esac
 `);
@@ -57,7 +57,7 @@ done
         assert.equal(readFileSync(join(station, worker), "utf8"), worker, `${platform}: ${worker}`);
       }
       assert.equal(existsSync(join(station, "stale/old-worker.js")), false, `${platform}: nothing left from an earlier build`);
-      assert.ok(existsSync(join(root, "out/stillfail/NODE_VERSION")), `${platform}: the Node its scripts run on`);
+      assert.equal(existsSync(join(root, "out/stillfail/NODE_VERSION")), false, `${platform}: release carries no NODE_VERSION`);
       for (const gone of ["main.js", "admin-cli.js", "pion-rules", "mesh.node"]) assert.equal(existsSync(join(station, gone)), false, `${platform}: no Node station (${gone})`);
       assert.equal(existsSync(join(station, "linux-portal.py")), platform.startsWith("linux-"));
       assert.equal(existsSync(join(station, "linux-gamepad.py")), platform.startsWith("linux-"));
@@ -105,7 +105,7 @@ case "$1" in
     launcher) name=stillfail-station ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; updater) name=stillfail-updater ;; mar) name=mar ;;
     screen-linux) name=stillfail-screen-linux ;; *) exit 1 ;;
   esac; printf '%s/natives/%s\\n' "$BUNDLE_TEST_ROOT" "$name" ;;
-  */installers.ts) : ;;
+  */installers.ts) [ "\${INJECT_NODE_VERSION:-}" != 1 ] || echo 24.22.1 > "$(dirname "$2")/NODE_VERSION" ;;
   *) exit 1 ;;
 esac
 `);
@@ -136,8 +136,15 @@ esac
     refused(/the release lacks station\/skills/);
     file("station/dist/skills/example.md");
     file(".node-version", "");
-    refused(/the release lacks NODE_VERSION/);
+    const emptyNv = bundle();
+    assert.equal(emptyNv.status, 0, emptyNv.stderr);
+    assert.equal(existsSync(join(root, "out/stillfail/NODE_VERSION")), false, "empty .node-version bundles cleanly without NODE_VERSION");
     file(".node-version");
+    const injected = spawnSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), "linux-x64"], {
+      env: { ...env, INJECT_NODE_VERSION: "1" }, encoding: "utf8",
+    });
+    assert.equal(injected.status, 1, injected.stdout);
+    assert.match(injected.stderr, /NODE_VERSION/);
     file("natives/stillfail-station-pion", "");
     refused(/the release lacks station\/stillfail-station-pion/);
     file("natives/stillfail-station-pion");
