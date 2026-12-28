@@ -481,12 +481,11 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
 
 // After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
 // running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
-// The turn is told then what it could not be told as it was compacted (`tell_to_ask`), but never before a message that
-// would have to wait until that was read.
+// The turn is told first what it could not be told as it was compacted (`tell_to_ask`), whatever waits: nothing that waits is
+// sure to be given now, so there may be no later receipt to tell it at.
 fn takes_words_again(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at_ms : Int64) -> Bool {
-  let more = run.can_send_batch() && has_pending_delivery(db, key, notices=Some(owner.notices))
-  if run.queue.apart || !more { let _ = tell_to_ask(db, owner, key, run, at_ms) }
-  more
+  let _ = tell_to_ask(db, owner, key, run, at_ms)
+  run.can_send_batch() && has_pending_delivery(db, key, notices=Some(owner.notices))
 }
 
 // Handles `Request::Written(key, turn)`: commits opening turns immediately, or pairs mid-turn steers with

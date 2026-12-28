@@ -226,21 +226,26 @@ test "a turn compacted with words it has yet to read is told to ask as soon as i
   } } } }
 }
 
-test "a message that waits is given before the word to ask where that would hold it back, else with it" (w : World) {
-  for runtime in ["claude", "codex", "mar", "vibe", "copilot", "agy"] {
-    let at = "beside, " + runtime + ": "
+test "a busy turn is told to ask whatever else waits: a message goes with that, or follows it as it is read where the two are not told apart" (w : World) {
+  for runtime in ["claude", "codex", "mar", "vibe", "copilot", "agy"] { for command in [false, true] {
+    let at = "beside, " + runtime + (if command { ", a command: " } else { ": " })
     let (engine, db, owner, run) = co_on(w, at, runtime, 3)
     let _ = ar_writes(w, db, owner, 1, false, at)
     cac_check(ar_says(db, owner, false), at + "written")
     co_deaf(db, owner, run, 3, at)
+    // (a command is the station's own to do: no receipt follows it)
+    if command { co_put(db, "UPDATE entries SET text='-compact' WHERE thread=5 AND n=2", []) }
     co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,2,?1)", [base_codec::json_str(CO_KEY)])
+    let gives = fn() -> String { cac_check(pt_deliver(w, db, owner, CO_KEY, [], [], 1750L).is_ok(), at + "looked at"); wm_taken(run) }
     cac_check(ar_says(db, owner, true), at + "read")
-    if run.queue.apart { co_hears_ask(owner, run, at) } else { cac_check(wm_taken(run) == "", at + "not before the message") }
-    cac_check(pt_deliver(w, db, owner, CO_KEY, [], [], 1750L).is_ok() && wm_taken(run).contains("msg"), at + "the message, as soon")
-    cac_check(ar_says(db, owner, false) && ar_says(db, owner, true) && ar_noted(db, owner, 2, false), at + "read as well")
-    if run.queue.apart { cac_check(wm_taken(run) == "", at + "told already") } else { co_hears_ask(owner, run, at) }
+    co_hears_ask(owner, run, at)
+    if !run.queue.apart {
+      cac_check(gives() == "", at + "one at a time")
+      cac_check(handle_turn_written(db, owner, CO_KEY, "t1", 1760L).is_ok() && handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1760L) is Ok(true), at + "the word to ask read")
+    }
+    cac_check(if command { gives() == "" } else { gives().contains("msg") }, at + "then the message, never the command")
     engine.close()
-  }
+  } }
 }
 
 test "a turn compacted while anything else keeps it from taking words is told to ask once it takes some" (w : World) {
