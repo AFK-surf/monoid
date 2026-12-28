@@ -23,6 +23,8 @@ struct AnewDrain {
   had_session : Bool
   fence : (Int64, Int64)
   running_token : Option[Int64]
+  mut chunk : Int
+  mut force_one : Bool
   k : (Result[Int, protocol::CoreError]) -> Unit
 }
 
@@ -597,9 +599,45 @@ fn ClientCore::transcript_anew_drain_step(self : ClientCore, d : AnewDrain) -> U
     return
   }
   let tkey = tk(d.st, d.key)
-  let (deleted, more) = match store::transcript_anew_drop_chunk(self.db, d.st, d.key, d.at) {
-    sql::SqlResult::Ok(res) => res
-    sql::SqlResult::Err(e) => {
+  let budget : Option[sql::Budget] = if d.force_one {
+    None
+  } else {
+    Some(store::transcript_anew_budget(self.maint_web()))
+  }
+  let step_start_us = self.spent_now_us()
+  let (deleted, more) = match store::transcript_anew_drop_chunk_step(self.db, budget, d.st, d.key, d.at, limit=d.chunk) {
+    sql::Within::Done(res) => {
+      d.force_one = false
+      res
+    }
+    sql::Within::Out(_) => {
+      if d.chunk > 1 {
+        d.chunk = d.chunk / 2
+      } else {
+        d.force_one = true
+      }
+      self.fork_after_message("transcript-anew-drain:" + d.st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        self.transcript_anew_drain_step(d)
+        fk(effect::Exit::Succeeded(()))
+      })
+      return
+    }
+    sql::Within::Refused(why) => {
+      self.transcript_anew_invalidate_caches(d.st, d.key)
+      self.transcripts.room.evicted.remove(tkey)
+      self.transcripts.room.evicted_checked.remove(tkey)
+      let err = if why == "read_only" {
+        terr("storage", "read_only")
+      } else {
+        terr("storage", "refused:" + why)
+      }
+      if !d.filter {
+        self.transcript_failed(d.st, d.key, err, d.nothing)
+      }
+      (d.k)(Err(err))
+      return
+    }
+    sql::Within::Failed(e) => {
       self.transcript_anew_invalidate_caches(d.st, d.key)
       self.transcripts.room.evicted.remove(tkey)
       self.transcripts.room.evicted_checked.remove(tkey)
@@ -610,6 +648,9 @@ fn ClientCore::transcript_anew_drain_step(self : ClientCore, d : AnewDrain) -> U
       (d.k)(Err(err))
       return
     }
+  }
+  if more && deleted >= d.chunk && d.chunk > 1 && self.spent_now_us() - step_start_us >= store::TRANSCRIPT_ANEW_STEP_MS * 2000L {
+    d.chunk = d.chunk / 2
   }
   if more && deleted == 0 {
     self.transcript_anew_invalidate_caches(d.st, d.key)
@@ -663,7 +704,21 @@ fn ClientCore::transcript_apply_answer(
     match store::transcript_anew_needs_drain(self.db, st, key) {
       sql::SqlResult::Ok(true) => {
         let had_session = store::session_known(self.db, st, key)
-        self.transcript_anew_drain_step(AnewDrain::{ st, key, at, items, body, filter, nothing, had_session, fence, running_token, k })
+        self.transcript_anew_drain_step(AnewDrain::{
+          st,
+          key,
+          at,
+          items,
+          body,
+          filter,
+          nothing,
+          had_session,
+          fence,
+          running_token,
+          chunk: store::TRANSCRIPT_ANEW_CHUNK,
+          force_one: false,
+          k,
+        })
         return
       }
       sql::SqlResult::Ok(false) => ()
