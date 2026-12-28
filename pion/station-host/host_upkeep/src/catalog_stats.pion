@@ -79,6 +79,7 @@ struct ArchiveMarkStats {
   mut cat_pages : Int
   mut mark_head_gets : Int
   mut pw_abort : String
+  mut reuse_pw : Bool
 }
 
 fn ArchiveMarkStats::new() -> ArchiveMarkStats {
@@ -91,6 +92,7 @@ fn ArchiveMarkStats::new() -> ArchiveMarkStats {
     cat_pages: 0,
     mark_head_gets: 0,
     pw_abort: "none",
+    reuse_pw: false,
   }
 }
 
@@ -102,5 +104,6 @@ fn ArchiveMarkStats::detail(self : ArchiveMarkStats) -> String {
   " legacy_ms=" + self.legacy_ms.to_string() +
   " cat_pages=" + self.cat_pages.to_string() +
   " mark_head_gets=" + self.mark_head_gets.to_string() +
-  " pw_abort=" + self.pw_abort
+  " pw_abort=" + self.pw_abort +
+  " reuse_pw=" + (if self.reuse_pw { "1" } else { "0" })
 }
