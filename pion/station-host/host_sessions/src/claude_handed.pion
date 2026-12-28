@@ -104,7 +104,7 @@ fn claude_handed_token(w : World, stop : host_runtime::CancelToken, data : Strin
     }
     Err(_) => ()
   }
-  let version = installed_claude_version(w, stop, if machine { match station_sys::env_homedir() { "" => dir; h => h } } else { dir })
+  let version = installed_claude_version(w, stop, if machine { match station_sys::env_homedir() { "" => dir; h => h } } else { dir }, data=data)
   match claude_oauth_token_detailed(w, stop, claude_token_url(w), dir, machine, "", version, data=data, margin=HANDED_MARGIN_MS, profile_id=profile_id) {
     Ok(t) => Ok(HandedToken::{ token: Some(t), renews: true, expires_at: expiry(), attempted: true })
     Err(e) => {

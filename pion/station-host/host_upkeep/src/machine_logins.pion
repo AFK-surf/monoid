@@ -563,24 +563,32 @@ pub fn windows_path_for_command(
 
 // The PATH `cli` is found on (shell-path.ts `withShellCommand`): the station's own where it is there; else on Windows
 // the registry's saved PATH appended behind it, or on Unix its user's shell's (`$SHELL`, else /bin/sh), interactive
-// first, then a login one, before the station's own; none: not found.
+// first, then a login one, before the station's own; finally station-owned `<data>/node/` bins; none: not found.
 fn MachineLogins::path_for(self : MachineLogins, w : World, cli : String) -> Option[String] {
   let own = env_of(w,"PATH").unwrap_or("")
   if found_on(w,own,cli) { return Some(own) }
   if windows() {
-    return self.path_for_windows_with(
+    match self.path_for_windows_with(
       own,
       cli,
       clock_monotonic_us() / 1000L,
       host_runtime::windows_saved_path_raw,
       fn(p : String, c : String) -> Bool { found_on(w, p, c) },
-    )
-  }
-  for login in [false,true] {
-    match self.shell_path(w,login) {
-      Some(dirs) => { let candidate = if own == "" { dirs } else { dirs + ":" + own }; if found_on(w,candidate,cli) { return Some(candidate) } }
+    ) {
+      Some(p) => return Some(p)
       None => ()
     }
+  } else {
+    for login in [false,true] {
+      match self.shell_path(w,login) {
+        Some(dirs) => { let candidate = if own == "" { dirs } else { dirs + ":" + own }; if found_on(w,candidate,cli) { return Some(candidate) } }
+        None => ()
+      }
+    }
+  }
+  if self.data != "" {
+    let with_own = path_with_own_nodes(own, self.data)
+    if with_own != own && found_on(w, with_own, cli) { return Some(with_own) }
   }
   None
 }

@@ -843,7 +843,7 @@ fn check_quota_read(w : World, stop : host_runtime::CancelToken, data : String, 
         let cred_dir = if is_machine { claude_machine_dir(w) } else { home }
         let tok_url = claude_token_url(w)
         // (the installed Claude Code's version, its User-Agent on the renewal and the usage read: quota.ts `claudeVersion`)
-        let ver = installed_claude_version(w, stop, home)
+        let ver = installed_claude_version(w, stop, home, data=data)
         let has_ver = ver != ""
         let usage_path = claude_usage_path(ver)
         let origin = anthropic_origin(w)
