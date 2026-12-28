@@ -6,10 +6,24 @@
 // everything held, shown till then. A station from before says none, and nothing here asks it for more than it did.
 
 import "base_codec"
+import "effect"
 import "present"
 import "protocol"
 import "sql"
 import "store"
+
+struct AnewDrain {
+  st : String
+  key : String
+  at : Int64
+  items : Array[(Int, base_codec::Json)]
+  body : base_codec::Json
+  filter : Bool
+  nothing : Bool
+  fence : (Int64, Int64)
+  running_token : Option[Int64]
+  k : (Result[Int, protocol::CoreError]) -> Unit
+}
 
 struct AnewWaiter {
   read : TRead
@@ -433,4 +447,162 @@ fn ClientCore::transcript_revision(self : ClientCore, st : String, key : String)
 
 fn ClientCore::transcript_revised(self : ClientCore, st : String, key : String) -> Unit {
   self.transcripts.skipped.set(tk(st, key), self.transcript_revision(st, key) + 1)
+}
+
+fn ClientCore::transcript_anew_invalidate_caches(self : ClientCore, st : String, key : String) -> Unit {
+  let cached = log_index_key(st, base_codec::json_stringify(base_codec::json_str(key)), false)
+  let k = tk(st, key)
+  self.log_indices.drop(cached)
+  self.transcripts.timelines.remove(k)
+  self.transcripts.spans.remove(k)
+  self.transcripts.ends.remove(k)
+  self.transcripts.unbroken.remove(k)
+  self.transcripts.probing.remove(k)
+  self.transcripts.drop_slack_said_cache(k)
+}
+
+fn ClientCore::transcript_finish_answer(
+  self : ClientCore,
+  st : String,
+  key : String,
+  items : Array[(Int, base_codec::Json)],
+  body : base_codec::Json,
+  filter : Bool,
+  whole : Option[Int64],
+  k : (Result[Int, protocol::CoreError]) -> Unit,
+  drained~ : Bool = false,
+) -> Unit {
+  // (a timeline put clearly and saying nothing new in Slack changes nothing a chat page reads of it)
+  let plain = self.transcript_put_db_plain(st, key, items, None, anew=whole)
+  if drained {
+    let tkey = tk(st, key)
+    self.transcripts.room.evicted.remove(tkey)
+    self.transcripts.room.evicted_checked.remove(tkey)
+  }
+  self.transcript_room_written()
+  if !filter {
+    if self.transcript_anew_owed(st, key, None).is_none() {
+      match transcript_last(body) {
+        Some(last) => if last > self.transcript_head(st, key) { self.transcript_raise(st, key, last) }
+        None => ()
+      }
+    }
+    self.transcript_known(st, key, tr_u64(base_codec::json_get(body, "end")), chat=!plain, anew=whole.is_some())
+  }
+  self.transcript_touch(st, key, chat=!plain)
+  k(Ok(items.length()))
+}
+
+fn ClientCore::transcript_anew_can_continue(self : ClientCore, d : AnewDrain) -> Bool {
+  if !self.tr_stands(d.st, d.fence) || self.db.is_closed() {
+    (d.k)(Err(terr("auth_stale", "")))
+    return false
+  }
+  let tkey = tk(d.st, d.key)
+  if self.db.is_read_only() {
+    self.transcript_anew_invalidate_caches(d.st, d.key)
+    let err = terr("storage", "read_only")
+    if !d.filter {
+      self.transcript_failed(d.st, d.key, err, d.nothing)
+    }
+    (d.k)(Err(err))
+    return false
+  }
+  match d.running_token {
+    Some(tok) if self.transcripts.running.get(tkey) != Some(tok) => {
+      (d.k)(Err(terr("stale", "")))
+      return false
+    }
+    _ => ()
+  }
+  if self.transcripts.anew_known.get(tkey).unwrap_or(0L) > d.at {
+    (d.k)(Err(terr("stale", "")))
+    return false
+  }
+  true
+}
+
+fn ClientCore::transcript_anew_finish_turn(self : ClientCore, d : AnewDrain) -> Unit {
+  if !self.transcript_anew_can_continue(d) {
+    return
+  }
+  self.transcript_finish_answer(d.st, d.key, d.items, d.body, d.filter, Some(d.at), d.k, drained=true)
+}
+
+fn ClientCore::transcript_anew_drain_step(self : ClientCore, d : AnewDrain) -> Unit {
+  if !self.transcript_anew_can_continue(d) {
+    return
+  }
+  let tkey = tk(d.st, d.key)
+  let (deleted, more) = match store::transcript_anew_drop_chunk(self.db, d.st, d.key) {
+    sql::SqlResult::Ok(res) => res
+    sql::SqlResult::Err(e) => {
+      self.transcript_anew_invalidate_caches(d.st, d.key)
+      self.transcripts.room.evicted.remove(tkey)
+      self.transcripts.room.evicted_checked.remove(tkey)
+      let err = terr("storage", e.message)
+      if !d.filter {
+        self.transcript_failed(d.st, d.key, err, d.nothing)
+      }
+      (d.k)(Err(err))
+      return
+    }
+  }
+  if deleted > 0 {
+    self.transcripts.grown.set(tkey, self.transcript_grown(d.st, d.key) - deleted)
+  }
+  self.transcript_anew_invalidate_caches(d.st, d.key)
+  self.transcripts.room.evicted.set(tkey, true)
+  self.transcripts.room.evicted_checked.set(tkey, true)
+  if more {
+    self.fork_after_message("transcript-anew-drain:" + d.st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.transcript_anew_drain_step(d)
+      fk(effect::Exit::Succeeded(()))
+    })
+  } else if deleted > 0 {
+    self.fork_after_message("transcript-anew-drain:" + d.st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.transcript_anew_finish_turn(d)
+      fk(effect::Exit::Succeeded(()))
+    })
+  } else {
+    self.transcript_finish_answer(d.st, d.key, d.items, d.body, d.filter, Some(d.at), d.k, drained=true)
+  }
+}
+
+/// Applies a transcript timeline answer, draining long `anew` replacements in bounded cooperative chunks while keeping
+/// short transcripts (`<= TRANSCRIPT_ANEW_CHUNK` rows) on the synchronous single-transaction fast path.
+fn ClientCore::transcript_apply_answer(
+  self : ClientCore,
+  st : String,
+  key : String,
+  items : Array[(Int, base_codec::Json)],
+  body : base_codec::Json,
+  filter : Bool,
+  nothing : Bool,
+  whole : Option[Int64],
+  fence : (Int64, Int64),
+  running_token : Option[Int64],
+  k : (Result[Int, protocol::CoreError]) -> Unit,
+) -> Unit {
+  match whole {
+    Some(at) if !self.db.is_read_only() =>
+    match store::transcript_anew_needs_drain(self.db, st, key) {
+      sql::SqlResult::Ok(true) => {
+        self.transcript_anew_drain_step(AnewDrain::{ st, key, at, items, body, filter, nothing, fence, running_token, k })
+        return
+      }
+      sql::SqlResult::Ok(false) => ()
+      sql::SqlResult::Err(e) => {
+        self.transcript_anew_invalidate_caches(st, key)
+        let err = terr("storage", e.message)
+        if !filter {
+          self.transcript_failed(st, key, err, nothing)
+        }
+        k(Err(err))
+        return
+      }
+    }
+    _ => ()
+  }
+  self.transcript_finish_answer(st, key, items, body, filter, whole, k)
 }

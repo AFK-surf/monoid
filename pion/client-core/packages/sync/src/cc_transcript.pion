@@ -641,7 +641,7 @@ pub fn transcript_last(answer : base_codec::Json) -> Option[Int] {
 /// `filter`: `history.older`, `history.detail`): only what was asked put, nothing said of the channel, and a read a
 /// rewrite overtook asked again (none while nothing shows it). `k` takes how many items came, or why it was not read.
 /// `anew`: what comes takes the place of everything held, as read of that writing of its record.
-fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, read : TRead, filter : Bool, k : (Result[Int, protocol::CoreError]) -> Unit, known_nothing : Option[Bool] = None, anew : Option[Int64] = None) -> Unit {
+fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, read : TRead, filter : Bool, k : (Result[Int, protocol::CoreError]) -> Unit, known_nothing : Option[Bool] = None, anew : Option[Int64] = None, running_token : Option[Int64] = None) -> Unit {
   let revision = self.transcript_revision(st, key)
   let fence = self.tr_fence(st)
   let nothing = match known_nothing {
@@ -689,20 +689,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
           }
           AnewReadPlan::Write(eff, _) => { self.transcript_stale_anew_clear(st, key); eff }
         }
-        // (a timeline put clearly and saying nothing new in Slack changes nothing a chat page reads of it)
-        let plain = self.transcript_put_db_plain(st, key, items, None, anew=whole)
-        self.transcript_room_written()
-        if !filter {
-          if self.transcript_anew_owed(st, key, None).is_none() {
-            match transcript_last(body) {
-              Some(last) => if last > self.transcript_head(st, key) { self.transcript_raise(st, key, last) }
-              None => ()
-            }
-          }
-          self.transcript_known(st, key, tr_u64(base_codec::json_get(body, "end")), chat=!plain, anew=whole.is_some())
-        }
-        self.transcript_touch(st, key, chat=!plain)
-        k(Ok(items.length()))
+        self.transcript_apply_answer(st, key, items, body, filter, nothing, whole, fence, running_token, k)
       } else {
         let e = self.station_refusal(status, body)
         if !filter {
@@ -835,7 +822,7 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
       }
     }
     self.drain_anew_waiters(st, key, r)
-  }, known_nothing=Some(latest.is_none()), anew~)
+  }, known_nothing=Some(latest.is_none()), anew~, running_token=Some(token))
 }
 
 /// `channels.ts` `goesTo`: something else says a transcript goes at least to `n` (its session's summary): read where
