@@ -519,8 +519,9 @@ fn InboxNotices::blocked_from(self : InboxNotices, key : String) -> Option[Int64
 }
 
 /// Every one of a turn looked at again, and those no turn has any more wait (true: some do): as the station starts, and as
-/// a chat came or went or a turn left some unread.
-fn InboxNotices::kept_look(self : InboxNotices, db : sql_db::Db) -> Bool {
+/// a chat came or went or a turn left some unread. One come back beside a turn under way (`active`) that began with others
+/// told after it goes behind them, or it would count as given with them, and never be told.
+fn InboxNotices::kept_look(self : InboxNotices, db : sql_db::Db, active~ : Map[String, Running] = Map::new()) -> Bool {
   let mut waits = false
   for key in self.given.keys() {
     self.kept_settle(key, fn(k : KeptNotice, _held : Bool) -> GivenOver { owed_given_over(db, self, key, base_codec::json_obj([(if k.written { "written" } else { "given" }, kept_given_json(k))])) })
@@ -536,6 +537,8 @@ fn InboxNotices::kept_look(self : InboxNotices, db : sql_db::Db) -> Bool {
     if had_err { self.look = true }
     if ready.length() > 0 {
       notes_less(self.given, key, ready)
+      let upto = match active.get(key) { Some(run) => running_notices_upto(run); None => 0L }
+      for n in ready { if n.id <= upto { self.serial += 1L; n.id = self.serial } }
       if self.restore_front(key, ready) > 0 { waits = true }
     }
   }

@@ -6,7 +6,8 @@ import "station_store"
 let INBOX_SESSION_LIVE : String = "s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)"
 
 struct InboxNotice {
-  id : Int64
+  // (its place among what its chat is told: a turn is given them up to one of these)
+  mut id : Int64
   at : Int64
   mut text : String
   // (the job run it woke, "" none: bound to the turn it is handed to, job_runs `job_runs_bind_turn`)

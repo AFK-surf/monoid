@@ -139,7 +139,7 @@ fn owed_look(remoting : Remoting, db : sql_db::Db, owner : TurnOwner) -> Unit {
   owner.notices.failed.clear()
   owner.notices.failed_owed.clear()
   let pre_notified = remoting.notified
-  remoting.tell_owed()
+  remoting.tell_owed(active=owner.active)
   let mut any_ready = false
   let mut any_deferred = false
   for key in prev_failed.keys() {

@@ -415,3 +415,46 @@ test "notices_kept: what a locked store refused is written as the station stops"
   engine.close()
   ws_close(dir, db)
 }
+
+test "notices_kept: one that comes back once a later turn began with others is told too, none twice" (w : World) {
+  station_sys::set_world(w)
+  // (what the later turn is at: its prompt not written yet, or written; what else it was given since, not read yet)
+  for at in ["begun", "given", "given, one more on its way", "given, one more written"] {
+    let a = nkl_station(w, "st-lazy-behind-" + at.length().to_string())
+    let (db, owner) = (a.db, a.owner)
+    let turns : Array[String] = ["p1"]
+    let began : Array[String] = []
+    let delivers = fn(now : Int64) -> Unit { debug_assert(pt_deliver(w, db, owner, "p", turns, began, now).is_ok(), at + ": delivers") }
+    // What the station before wrote into p1, whose end the store took only once the next turn was under way.
+    r2_seed_turn(db, "p", "p1", "cc", "input", WID_AT)
+    let _ = nkl_seed_given(db, "p", "p1", "u1", "the build ended", 1200L, written=true)
+    debug_assert(owner.notices.keep_in(db).is_ok(), at + ": kept")
+    debug_assert(owner.notices.push(db, "p", "the tests ended", 1300L) is Ok(true), at + ": told")
+    owed_look(a.remote, db, owner)
+    delivers(1400L)
+    debug_assert(began.length() == 1 && began[0].contains("the tests ended") && !began[0].contains("the build ended"), at + ": begun with what waits: " + began.join("|"))
+    r2_seed_turn(db, "p", turns[1], "cc", "input", 1400L)
+    let run = Running::{ ..owner.active["p"], queue: steer_queue("claude") }
+    owner.active.set("p", run)
+    if at != "begun" { debug_assert(handle_turn_written(db, owner, "p", turns[1], 1410L).is_ok(), at + ": given") }
+    let mut said = ""
+    if at.contains("one more") {
+      debug_assert(owner.notices.push(db, "p", "the deploy ended", 1420L) is Ok(true), at + ": told")
+      delivers(1430L)
+      said = wm_taken(run)
+      debug_assert(said.contains("the deploy ended"), at + ": on its way")
+    }
+    if at == "given, one more written" { debug_assert(batch_receipt(db, owner, "p", turns[1], 1, BatchReceipt::Wrote, 1435L).is_ok(), at + ": written") }
+    jno_must_run(db, "UPDATE turns SET ended_at=1440,declared='all_done' WHERE id='p1'", [])
+    owner.notices.look = true
+    a.remote.notified = false
+    owed_look(a.remote, db, owner)
+    debug_assert(a.remote.notified, at + ": waits")
+    if at == "begun" { debug_assert(handle_turn_written(db, owner, "p", turns[1], 1450L).is_ok(), at + ": given") }
+    if at == "given, one more on its way" { debug_assert(batch_receipt(db, owner, "p", turns[1], 1, BatchReceipt::Wrote, 1450L).is_ok(), at + ": written") }
+    delivers(1460L)
+    said = wm_taken(run)
+    debug_assert(count_occurrences(said, "the build ended") == 1 && !said.contains("the tests ended") && !said.contains("the deploy ended"), at + ": written into it: " + said)
+    a.close()
+  }
+}

@@ -540,10 +540,10 @@ fn Remoting::reads_here(self : Remoting, key : String) -> Bool {
 }
 
 // Every leader's, looked through once each time it is asked for.
-fn Remoting::tell_owed(self : Remoting) -> Unit {
+fn Remoting::tell_owed(self : Remoting, active~ : Map[String, Running] = Map::new()) -> Unit {
   if !self.notices.look { return }
   self.notices.look = false
-  if self.notices.kept_look(self.db) { self.notified = true }
+  if self.notices.kept_look(self.db, active~) { self.notified = true }
   let again = !self.owed_looked
   self.owed_looked = true
   for key in self.notices.pending.keys() { if !self.reads_here(key) { self.notices.let_go_owed(key) } }
