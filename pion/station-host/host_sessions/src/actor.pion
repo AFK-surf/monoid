@@ -223,6 +223,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let schedule = JobSchedule::new(Some(engine.hooks))
   let pending_move_stops : Array[PendingMoveStop] = []
   let notices = InboxNotices::new()
+  notices.defer_optional_ddl = true
   match notices.keep_in(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
   schedule.notices = Some(notices)
   let fence_probe = JobFenceProbeTask::new()
@@ -505,6 +506,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let account_emails = AccountEmails::new()
     if !host_runtime::cancelled(stop) { account_emails.take_seen(db, data) }
     let _ = db.stop_off()
+    notices.defer_optional_ddl = false
+    if !host_runtime::cancelled(stop) { notices.ensure_meta_index(db, wait_ms=0) }
     host_upkeep::sessions_threads().begin()
     scope(w,fn(s : Scope) -> Unit {
       let link_starts : Array[host_link::RoomLine] = []

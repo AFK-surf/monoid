@@ -58,10 +58,12 @@ struct InboxNotices {
   mut save_tries : Int
   mut save_due : Int64
   mut held_col_ready : Bool
+  mut meta_index_ready : Bool
+  mut defer_optional_ddl : Bool
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_tries:0,save_due:-1L,held_col_ready:false}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_tries:0,save_due:-1L,held_col_ready:false,meta_index_ready:false,defer_optional_ddl:false}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.

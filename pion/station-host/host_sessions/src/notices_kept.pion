@@ -14,6 +14,7 @@
 import "base_codec"
 import "host_shim"
 import "job_runs"
+import "sched_core"
 import "sql_db"
 import "station_common"
 import "station_store"
@@ -29,6 +30,25 @@ let KEPT_RUN : String = "kept:"
 
 // Max row IDs loaded per `SELECT ... WHERE id IN (...)` batch when lazily fetching notice text.
 let LOAD_TEXT_CHUNK : Int = 500
+
+// Covering index for startup metadata scan and per-session maintenance on `station_notices`.
+let STATION_NOTICES_META_INDEX : String = "station_notices_meta"
+let STATION_NOTICES_META_DDL : String = "CREATE INDEX IF NOT EXISTS main.station_notices_meta ON station_notices (session, id, at, run, turn, name, given_at, written, tries, again, pending_call, held_turn)"
+
+struct KeptMetaRow {
+  row : Int64
+  key : String
+  at : Int64
+  run : String
+  turn : String
+  name : String
+  given_at : Int64
+  written : Bool
+  tries : Int
+  again : Bool
+  unheard : Bool
+  held_turn : String
+}
 
 struct KeptNotice {
   id : Int64
@@ -77,55 +97,129 @@ fn InboxNotice::said(self : InboxNotice) -> String {
 
 /// From here on its notices are kept in `db`. What it had there is taken up: those that wait, and those handed to a turn,
 /// whose end says what came of them (`kept_look`).
+fn InboxNotices::ensure_meta_index(self : InboxNotices, db : sql_db::Db, wait_ms~ : Int = 0) -> Unit {
+  if !self.held_col_ready || self.meta_index_ready { return }
+  // Check schema cache before `try_now_db` so warm startups never touch `PRAGMA busy_timeout` or a `stop_on` handler.
+  match db.has_schema("index", STATION_NOTICES_META_INDEX) {
+    Ok(true) => { self.meta_index_ready = true; return }
+    Ok(false) => ()
+    Err(_) => return
+  }
+  let ensured = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+    db.exec(STATION_NOTICES_META_DDL)
+  }, wait_ms=wait_ms)
+  if ensured.is_ok() { self.meta_index_ready = true }
+}
+
 fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   // (a store locked as it was opened may lack it yet)
+  let mut held_ready = false
   if !db.has_schema("table", "station_notices")? {
     db.exec(station_store::STATION_NOTICES_DDL)?
-    self.held_col_ready = true
+    held_ready = true
   } else if db.has_column("station_notices", "held_turn")? {
-    self.held_col_ready = true
+    held_ready = true
   } else {
     match db.exec("ALTER TABLE station_notices ADD COLUMN held_turn TEXT") {
-      Ok(_) => self.held_col_ready = true
-      Err(e) if e.message.contains("duplicate column name") => self.held_col_ready = true
-      Err(e) if sql_db::is_busy(e) => self.held_col_ready = false
+      Ok(_) => held_ready = true
+      Err(e) if e.message.contains("duplicate column name") => held_ready = true
+      Err(e) if sql_db::is_busy(e) => held_ready = false
       Err(e) => return Err(e)
     }
   }
   let gone : Array[Int64] = []
+  let meta_rows : Array[KeptMetaRow] = []
   let tmp_pending : Map[String, Array[InboxNotice]] = Map::new()
   let tmp_given : Map[String, Array[InboxNotice]] = Map::new()
+  let need_text : Array[(String, KeptNotice, InboxNotice)] = []
   let mut tmp_serial = self.serial
   let mut tmp_kepts = self.kepts
   let gone_expr = "(s.key IS NULL OR s.archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=n.session))"
-  let held_expr = if self.held_col_ready { "n.held_turn" } else { "''" }
-  let sql = "SELECT n.id,n.session,n.at,n.run,CASE WHEN COALESCE(n.turn,'')='' AND NOT " + gone_expr + " THEN n.text ELSE '' END,n.turn,n.name,n.given_at,n.written,n.tries,n.again,n.pending_call," + held_expr + "," + gone_expr + " FROM station_notices n LEFT JOIN sessions s ON s.key=n.session ORDER BY n.id"
+  let held_expr = if held_ready { "n.held_turn" } else { "''" }
+  // Step 1: metadata scan without `n.text` so SQLite can satisfy it from `station_notices_meta`.
+  let sql = "SELECT n.id,n.session,n.at,n.run,n.turn,n.name,n.given_at,n.written,n.tries,n.again,n.pending_call," + held_expr + "," + gone_expr + " FROM station_notices n LEFT JOIN sessions s ON s.key=n.session ORDER BY n.session, n.id"
   db.each_row(sql, [], fn(r : sql_db::RowCursor) -> Unit {
     let row = r.i64(0, 0L)
-    if r.i64(13, 0L) != 0L { gone.push(row); return }
-    let key = r.opt_str(1).unwrap_or("")
-    let turn = r.opt_str(5).unwrap_or("")
-    // (the answer of a call that died with the station was never told)
-    let unheard = r.i64(11, 0L) != 0L
-    let text_loaded = turn == ""
+    if r.i64(12, 0L) != 0L { gone.push(row); return }
+    meta_rows.push(KeptMetaRow::{
+      row,
+      key: r.opt_str(1).unwrap_or(""),
+      at: r.i64(2, 0L),
+      run: r.opt_str(3).unwrap_or(""),
+      turn: r.opt_str(4).unwrap_or(""),
+      name: r.opt_str(5).unwrap_or(""),
+      given_at: r.i64(6, 0L),
+      written: r.i64(7, 0L) != 0L,
+      tries: r.i64(8, 0L).to_int(),
+      again: r.i64(9, 0L) != 0L,
+      // (the answer of a call that died with the station was never told)
+      unheard: r.i64(10, 0L) != 0L,
+      held_turn: r.opt_str(11).unwrap_or(""),
+    })
+  })?
+  // Restore global `n.id` order before assigning in-memory IDs (`serial`, `kepts`, `dropped`)
+  // so cross-session handover fields like `vibeWrittenInputs[].noticesUpto` stay exact.
+  gone.sort()
+  sched_core::stable_sort(meta_rows, fn(a : KeptMetaRow, b : KeptMetaRow) -> Int {
+    if a.row < b.row { -1 } else if a.row > b.row { 1 } else { 0 }
+  })
+  for m in meta_rows {
+    let is_pending = m.turn == ""
     tmp_kepts += 1L
     let kept = KeptNotice::{
-      id: tmp_kepts, row, call: false, tries: r.i64(9, 0L).to_int(), again: r.i64(10, 0L) != 0L || (turn == "" && !unheard),
-      turn, written: turn != "" && r.i64(8, 0L) != 0L, name: r.opt_str(6).unwrap_or(""), given_at: r.i64(7, 0L), text_loaded,
+      id: tmp_kepts, row: m.row, call: false, tries: m.tries, again: m.again || (is_pending && !m.unheard),
+      turn: m.turn, written: !is_pending && m.written, name: m.name, given_at: m.given_at, text_loaded: false,
     }
     tmp_serial += 1L
     let note = InboxNotice::{
       id: tmp_serial,
-      at: r.i64(2, 0L),
-      text: if text_loaded { r.opt_str(4).unwrap_or("") } else { "" },
-      run: r.opt_str(3).unwrap_or(""),
+      at: m.at,
+      text: "",
+      run: m.run,
       owes: None,
       kept: Some(kept),
-      held_turn: r.opt_str(12).unwrap_or(""),
+      held_turn: m.held_turn,
     }
-    notes_of(if turn == "" { tmp_pending } else { tmp_given }, key).push(note)
-  })?
-  // Commit staged rows only after the full streaming read succeeded (no partial state on SQL error).
+    if is_pending {
+      need_text.push((m.key, kept, note))
+    } else {
+      notes_of(tmp_given, m.key).push(note)
+    }
+  }
+  // Step 2: batch-fetch `text` only for non-gone pending rows before committing any staged state.
+  let mut offset = 0
+  while offset < need_text.length() {
+    let end = if offset + LOAD_TEXT_CHUNK < need_text.length() { offset + LOAD_TEXT_CHUNK } else { need_text.length() }
+    let ids : Array[Int64] = []
+    let seen : Map[Int64, Bool] = Map::new()
+    for i in offset..<end {
+      let row = need_text[i].1.row
+      if row > 0L && !seen.contains(row) {
+        seen.set(row, true)
+        ids.push(row)
+      }
+    }
+    let found : Map[Int64, String] = Map::new()
+    if ids.length() > 0 {
+      let text_sql = "SELECT id, text FROM station_notices WHERE id IN " + kept_ids(ids)
+      db.each_row(text_sql, [], fn(r : sql_db::RowCursor) -> Unit {
+        found.set(r.i64(0, 0L), r.opt_str(1).unwrap_or(""))
+      })?
+    }
+    for i in offset..<end {
+      let (key, kept, note) = need_text[i]
+      match found.get(kept.row) {
+        Some(text) => {
+          note.text = text
+          kept.text_loaded = true
+          notes_of(tmp_pending, key).push(note)
+        }
+        None => ()
+      }
+    }
+    offset = end
+  }
+  // Step 3: commit staged rows only after both metadata and pending-text reads succeeded.
   for key in tmp_pending.keys() {
     let dst = notes_of(self.pending, key)
     for n in tmp_pending[key] { dst.push(n) }
@@ -138,8 +232,16 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, s
   self.kepts = tmp_kepts
   self.store = Some(db)
   self.taken_up = self.serial
+  self.held_col_ready = held_ready
+  // Read-only schema check: never call `try_now_db` / `PRAGMA busy_timeout` inside `keep_in`,
+  // because startup still holds `db.stop_on(...)` until `actor.pion` calls `db.stop_off()`.
+  self.meta_index_ready = if held_ready {
+    match db.has_schema("index", STATION_NOTICES_META_INDEX) { Ok(v) => v; Err(_) => false }
+  } else {
+    false
+  }
   for row in gone { self.dropped.push(row) }
-  self.save_kept()
+  self.save_kept(ensure_index=false)
   Ok(())
 }
 
@@ -240,8 +342,11 @@ fn InboxNotices::drop_kept(self : InboxNotices, k : KeptNotice) -> Unit {
 
 /// What the store lacks of them, written to it: tried once, a lock waited for `wait_ms`. Refused, all of it is owed still.
 /// `due`: tried again after its wait (`save_delay`), which grows only then.
-fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : Int64 = 0L) -> Unit {
-  let db = match self.store { Some(db) if self.unsaved.length() + self.dropped.length() > 0 => db; _ => return }
+fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : Int64 = 0L, ensure_index~ : Bool = true) -> Unit {
+  let db = match self.store { Some(db) => db; None => return }
+  let has_pending = self.unsaved.length() + self.dropped.length() > 0
+  let allow_optional = ensure_index && !self.defer_optional_ddl
+  if !has_pending && (!allow_optional || (self.held_col_ready && self.meta_index_ready)) { return }
   if !self.held_col_ready {
     match db.has_column("station_notices", "held_turn") {
       Ok(true) => self.held_col_ready = true
@@ -252,30 +357,35 @@ fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : 
             Err(e) if e.message.contains("duplicate column name") => Ok(())
             Err(e) => Err(e)
           }
-        }, wait_ms=wait_ms.to_int())
+        }, wait_ms=if has_pending { wait_ms.to_int() } else { 0 })
         if added.is_ok() { self.held_col_ready = true }
       }
       Err(_) => ()
     }
   }
-  let rows : Array[Int64] = []
-  let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
-    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
-      for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
-      Ok(())
-    })
-  }, wait_ms=wait_ms.to_int())
-  if let Err(e) = done {
-    if self.save_tries == 0 { match host_shim::world() { Some(w) => io_eprintln(w, "station notices: the store took no change, tried again: " + e.message); None => () } }
-    if due || self.save_tries == 0 { self.save_tries += 1; self.save_due = -1L }
-    return
+  if has_pending {
+    let rows : Array[Int64] = []
+    let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
+        for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
+        Ok(())
+      })
+    }, wait_ms=wait_ms.to_int())
+    if let Err(e) = done {
+      if self.save_tries == 0 { match host_shim::world() { Some(w) => io_eprintln(w, "station notices: the store took no change, tried again: " + e.message); None => () } }
+      if due || self.save_tries == 0 { self.save_tries += 1; self.save_due = -1L }
+      return
+    }
+    for i, u in self.unsaved { if u.1.kept is Some(k) { k.row = rows[i] } }
+    self.unsaved = []
+    self.dropped = []
+    self.save_tries = 0
+    self.save_due = -1L
   }
-  for i, u in self.unsaved { if u.1.kept is Some(k) { k.row = rows[i] } }
-  self.unsaved = []
-  self.dropped = []
-  self.save_tries = 0
-  self.save_due = -1L
+  if allow_optional && self.held_col_ready && !self.meta_index_ready {
+    self.ensure_meta_index(db, wait_ms=0)
+  }
 }
 
 /// How long until what the store refused is tried again (-1: nothing is owed).

@@ -617,6 +617,7 @@ test "retry_wait_r10 9: startup write lock skipping held columns reconciles lazi
       jno_must_run(db, "ALTER TABLE deliveries DROP COLUMN held_turn", [])
       jno_must_run(db, "ALTER TABLE turns DROP COLUMN held_stamped", [])
       jno_must_run(db, "ALTER TABLE letter_deliveries DROP COLUMN held_turn", [])
+      jno_must_run(db, "DROP INDEX IF EXISTS station_notices_meta", [])
       jno_must_run(db, "ALTER TABLE station_notices DROP COLUMN held_turn", [])
       let lock = match sql_db::Db::attach(db_path, wait_ms=0) {
         Ok(d) => d

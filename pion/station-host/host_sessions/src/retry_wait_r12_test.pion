@@ -13,6 +13,7 @@ fn r12_drop_held_cols(db : sql_db::Db) -> Unit {
   jno_must_run(db, "ALTER TABLE deliveries DROP COLUMN held_turn", [])
   jno_must_run(db, "ALTER TABLE turns DROP COLUMN held_stamped", [])
   jno_must_run(db, "ALTER TABLE letter_deliveries DROP COLUMN held_turn", [])
+  jno_must_run(db, "DROP INDEX IF EXISTS station_notices_meta", [])
   jno_must_run(db, "ALTER TABLE station_notices DROP COLUMN held_turn", [])
 }
 

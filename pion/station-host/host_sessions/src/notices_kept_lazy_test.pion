@@ -158,6 +158,7 @@ test "notices_kept_lazy: metadata updates via kept_read_named, owe_save, kept_pu
   insert_turn(db2, "t1", 1100L)
   let row_id2 = nkl_seed_given(db2, "live", "t1", "u1", big2, 1200L, written=true)
   let n2 = nk_open(db2)
+  debug_assert(db2.run("DROP INDEX IF EXISTS station_notices_meta", []).is_ok(), "drop meta index")
   debug_assert(db2.run("ALTER TABLE station_notices DROP COLUMN held_turn", []).is_ok(), "drop held_turn")
   n2.held_col_ready = false
   debug_assert(db2.has_column("station_notices", "held_turn") is Ok(false), "precondition: held_turn must be absent before kept_put")
