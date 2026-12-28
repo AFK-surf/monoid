@@ -683,57 +683,85 @@ test "release_pinned: renewal_failed current and retiring links keep pin until P
 }
 
 test "release_pinned: dial_hedged_k and dial_all_cap_k leave zero orphan links on cancel" {
-  // (B1) Cancel dial_hedged_k across every microtask yield point around hedged sim_r2 completion.
+  // (B1) Cancel dial_hedged_k inside the real handoff window (live == 1 && dialing == 0) across microtask steps.
+  let mut saw_pre_handoff = false
   for cut_step in 0..<12 {
     let net = SimNet::new()
-    let tap = rpr_tap(net)
+    let hold_main_connect = [false]
+    let main_ep_id = [-1]
+    let hold_r2_hello = [true]
+    let held_main : Array[(Int64, String, base_codec::Json, Option[Bytes])] = []
+    let held_hello : Array[(Int64, String, base_codec::Json, Option[Bytes])] = []
+    let original = net.shells[0]
+    net.shells[0] = shell::Shell::stood_in(
+      net.rt,
+      fn(id, op, args, bytes) {
+        if op == "iroh.connect" && hold_main_connect[0] && sim_handle_id(args) == main_ep_id[0] {
+          held_main.push((id, op, args, bytes))
+          return
+        }
+        if op == "istream.write" && hold_r2_hello[0] {
+          hold_r2_hello[0] = false
+          held_hello.push((id, op, args, bytes))
+          return
+        }
+        net.call(0, id, op, args, bytes)
+      },
+      fn(op, args) { net.ask(0, op, args) },
+      fn(n) { original.random(n) },
+    )
     let _ = net.relay(sim_r1, 20)
     let _ = net.relay(sim_r2, 20)
     let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
     let peer = server.device_id()
 
-    tap.main_ep_id[0] = sim_handle_id(base_codec::json_obj([("id", client.endpoint)]))
-    tap.hold_main_connect[0] = true
+    main_ep_id[0] = sim_handle_id(base_codec::json_obj([("id", client.endpoint)]))
+    hold_main_connect[0] = true
 
     let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       client.link_k(peer, sim_creds("hedge-cancel"), fn(_ex : effect::Exit[Link]) -> Unit {
         k(effect::Exit::Succeeded(()))
       })
     })
-    net.rt.advance(hedge_dial_ms)
-    let mut r2_ep_opt : Option[String] = None
-    for _ in 0..<20 {
-      net.rt.advance(10)
-      match client.pinned.get(sim_r2) {
-        Some(p) =>
-        match p.endpoint {
-          Some(ep) => {
-            r2_ep_opt = Some(rpr_ep(ep))
-            break
-          }
-          None => ()
-        }
-        None => ()
-      }
-      if client.live.length() > 0 {
-        break
-      }
-    }
-    let steps = [0]
+    net.rt.advance(hedge_dial_ms + 200)
+    rpr_must(held_hello.length() == 1, "B1 cut_step=" + cut_step.to_string() + " captured hedged hello write")
+    let r2_ep = rpr_pinned_ep(client, sim_r2)
+
+    // Release hello write and stop as soon as the link enters live with dialing == 0, then step cut_step microtasks.
+    let h = held_hello[0]
+    held_hello.clear()
+    net.call(0, h.0, h.1, h.2, h.3)
+    let entered = [false]
+    let extra = [0]
     let _ = net.rt.run_ready_while(fn() -> Bool {
-      steps[0] += 1
-      steps[0] <= cut_step
+      if !entered[0] {
+        if client.live.length() == 1 && client.dialing == 0 {
+          entered[0] = true
+          return cut_step > 0
+        }
+        return true
+      }
+      extra[0] += 1
+      extra[0] < cut_step
     })
+    rpr_must(client.live.length() == 1 && client.dialing == 0, "B1 cut_step=" + cut_step.to_string() + " at handoff (live=" + client.live.length().to_string() + ", dialing=" + client.dialing.to_string() + ")")
+    if client.current(peer).is_none() {
+      saw_pre_handoff = true
+    }
     client.drop_link(peer)
     net.rt.advance(2000)
     rpr_must(client.live.length() == 0, "B1 cut_step=" + cut_step.to_string() + " leaked live=" + client.live.length().to_string())
     rpr_must(client.pinned.length() == 0, "B1 cut_step=" + cut_step.to_string() + " leaked pinned=" + client.pinned.length().to_string())
-    match r2_ep_opt {
-      Some(ep) => rpr_must(rpr_said_closed(net, ep), "B1 cut_step=" + cut_step.to_string() + " closed sim_r2 endpoint")
-      None => ()
+    rpr_must(rpr_said_closed(net, r2_ep), "B1 cut_step=" + cut_step.to_string() + " closed sim_r2 endpoint")
+    hold_main_connect[0] = false
+    let to_rel = held_main.copy()
+    held_main.clear()
+    for m in to_rel {
+      net.call(0, m.0, m.1, m.2, m.3)
     }
-    rpr_close(net, Some(tap), door, client, server)
+    rpr_close(net, None, door, client, server)
   }
+  rpr_must(saw_pre_handoff, "B1 exercised at least one pre-adoption handoff microtask")
 
   // (B2) dial_all_cap_k closes a link produced right as outer abort/interruption wins.
   {
@@ -943,5 +971,191 @@ test "release_pinned: deduplicates conn.closeReason across duplicate references 
   client.release_pinned()
   rpr_must(close_reason_calls[0] == 4, "D expected 1 closeReason per unique link uid (4), got " + close_reason_calls[0].to_string())
   rpr_must(client.pinned.length() == 0, "D pin reclaimed once all 4 ended")
+  rpr_close(net, None, door, client, server)
+}
+
+test "release_pinned: renewal_failed links retire cleanly on same-scope redial and drain in-flight POST" {
+  // (E1) Single scope on sim_r2 fails renewal and redials 3 times -> all old links retire and reclaim on expiry.
+  {
+    let net = SimNet::new()
+    let _ = net.relay(sim_r1, 20)
+    let _ = net.relay(sim_r2, 20)
+    let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+    let peer = server.device_id()
+
+    let open_failing = fn(tag : String) -> Link {
+      let calls = [0]
+      let creds = fn(_dev : String, _fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+        calls[0] += 1
+        if calls[0] == 1 {
+          k(effect::Exit::Succeeded(Presented::new(tag, renew_in_ms=1000)))
+        } else {
+          k(effect::Exit::Failed(failed("credential_refused")))
+        }
+      }
+      let box : Array[Option[Link]] = [None]
+      let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        client.link_k(peer, creds, fn(ex : effect::Exit[Link]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(l) => box[0] = Some(l)
+            _ => ()
+          }
+          k(effect::Exit::Succeeded(()))
+        }, off=Some([direct_name, sim_r1]))
+      })
+      net.rt.advance(400)
+      match box[0] {
+        Some(l) => l
+        None => panic("release_pinned_race_test: E1 failed to open " + tag)
+      }
+    }
+
+    let l1 = open_failing("e1-1")
+    net.rt.advance(1500)
+    rpr_must(l1.renewal_failed && !l1.usable(), "E1 l1 failed renewal")
+    let l2 = open_failing("e1-2")
+    rpr_must(l2.uid != l1.uid, "E1 redialed l2")
+    net.rt.advance(1500)
+    rpr_must(l2.renewal_failed && !l2.usable(), "E1 l2 failed renewal")
+    let l3 = open_failing("e1-3")
+    rpr_must(l3.uid != l2.uid, "E1 redialed l3")
+    net.rt.advance(1500)
+    rpr_must(l3.renewal_failed && !l3.usable(), "E1 l3 failed renewal")
+    let l4 = open_failing("e1-4")
+    rpr_must(l4.uid != l3.uid, "E1 redialed l4")
+
+    client.drop_link(peer)
+    net.rt.advance(retire_ms + 500)
+    rpr_must(l1.close_sent && l2.close_sent && l3.close_sent && l4.close_sent, "E1 all links closed")
+    rpr_must(client.retiring.length() == 0, "E1 retiring empty: " + client.retiring.length().to_string())
+    rpr_must(client.live.length() == 0, "E1 live empty: " + client.live.length().to_string())
+    rpr_must(client.pinned.length() == 0, "E1 pinned empty: " + client.pinned.length().to_string())
+    rpr_close(net, None, door, client, server)
+  }
+
+  // (E2) Single scope on sim_r2 (7 s RTT) with in-flight POST fails renewal, redials onto sim_r1, drains POST, then reclaims sim_r2.
+  {
+    let net = SimNet::new()
+    let _ = net.relay(sim_r1, 20)
+    let _ = net.relay(sim_r2, 3500)
+    let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+    let peer = server.device_id()
+
+    let calls = [0]
+    let creds = fn(_dev : String, _fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+      calls[0] += 1
+      if calls[0] == 1 {
+        k(effect::Exit::Succeeded(Presented::new("e2-r2", renew_in_ms=1000)))
+      } else {
+        k(effect::Exit::Failed(failed("credential_refused")))
+      }
+    }
+    let old_box : Array[Option[Link]] = [None]
+    let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      client.link_k(peer, creds, fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(l) => old_box[0] = Some(l)
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      }, off=Some([direct_name, sim_r1]))
+    })
+    net.rt.advance(8000)
+    let old_l = match old_box[0] {
+      Some(l) => l
+      None => panic("release_pinned_race_test: E2 old link failed to open")
+    }
+    rpr_must(old_l.pin == Some(sim_r2), "E2 old link pinned to sim_r2")
+    let r2_ep = rpr_pinned_ep(client, sim_r2)
+
+    let status = [0]
+    let got = [""]
+    let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      old_l.request_k(
+        "POST",
+        "/redial-drain",
+        fn(rex : effect::Exit[Reply]) -> Unit {
+          match rex {
+            effect::Exit::Succeeded(reply) => {
+              status[0] = reply.status
+              reply.rest_k(fn(bex : effect::Exit[Bytes]) -> Unit {
+                match bex {
+                  effect::Exit::Succeeded(bytes) => got[0] = wire::utf8_decode_lossy(bytes)
+                  _ => ()
+                }
+                k(effect::Exit::Succeeded(()))
+              })
+            }
+            _ => k(effect::Exit::Succeeded(()))
+          }
+        },
+        body="keep-across-redial".to_bytes(),
+      )
+    })
+
+    net.rt.advance(1500)
+    rpr_must(old_l.renewal_failed && !old_l.usable(), "E2 old link failed renewal")
+
+    // Redial same scope onto sim_r1; old_l must enter retiring drain rather than leaking or closing early.
+    let new_l = rpr_must_link(net, client, peer, "e2-r1", off=Some([direct_name, sim_r2]))
+    rpr_must(new_l.pin == Some(sim_r1) && new_l.uid != old_l.uid, "E2 redialed onto sim_r1")
+    rpr_must(client.retiring.length() == 1 && client.retiring[0].uid == old_l.uid, "E2 old link draining in retiring")
+    rpr_must(client.pinned.contains(sim_r2) && !rpr_said_closed(net, r2_ep), "E2 sim_r2 kept alive while draining")
+
+    net.rt.advance(7500)
+    rpr_must(status[0] == 200 && got[0] == "echo:/redial-drain:keep-across-redial", "E2 drained POST succeeded: " + status[0].to_string() + " " + got[0])
+
+    net.rt.advance(3500)
+    rpr_must(old_l.close_sent, "E2 old link closed after retire_ms")
+    rpr_must(client.retiring.length() == 0, "E2 retiring empty")
+    rpr_must(client.live.length() == 1, "E2 only new sim_r1 link live")
+    rpr_must(client.pinned.length() == 1 && client.pinned.contains(sim_r1), "E2 only sim_r1 pinned")
+    rpr_must(!client.pinned.contains(sim_r2) && rpr_said_closed(net, r2_ep), "E2 sim_r2 reclaimed after drain")
+    rpr_close(net, None, door, client, server)
+  }
+}
+
+test "release_pinned: batch remote close of 16 shared-pin scopes stays O(N) with healthy keeper pin" {
+  let net = SimNet::new()
+  let close_reason_calls = [0]
+  let original = net.shells[0]
+  net.shells[0] = shell::Shell::stood_in(
+    net.rt,
+    fn(id, op, args, bytes) { net.call(0, id, op, args, bytes) },
+    fn(op, args) {
+      if op == "conn.closeReason" {
+        close_reason_calls[0] += 1
+      }
+      net.ask(0, op, args)
+    },
+    fn(n) { original.random(n) },
+  )
+  let _ = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  let (client, server, door, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+  let peer = server.device_id()
+
+  let keeper = rpr_must_link(net, client, peer, "f-keeper", at_scope="keeper", off=Some([direct_name, sim_r2]))
+  rpr_must(keeper.pin == Some(sim_r1), "F keeper pinned to sim_r1")
+  let r1_ep = rpr_pinned_ep(client, sim_r1)
+
+  let shared : Array[Link] = []
+  for i in 0..<16 {
+    let sc = "f" + i.to_string()
+    let l = rpr_must_link(net, client, peer, sc, at_scope=sc, off=Some([direct_name, sim_r1]))
+    rpr_must(l.pin == Some(sim_r2), "F scope " + sc + " pinned to sim_r2")
+    shared.push(l)
+  }
+  let r2_ep = rpr_pinned_ep(client, sim_r2)
+
+  close_reason_calls[0] = 0
+  let why = base_codec::json_obj([("kind", base_codec::json_str("transport")), ("reason", base_codec::json_str("remote_closed"))])
+  for l in shared {
+    net.end_conn_side(net.conn_of(l), 0, why)
+  }
+  net.rt.advance(100)
+  rpr_must(close_reason_calls[0] <= 20, "F expected O(N) closeReason calls (<= 20), got " + close_reason_calls[0].to_string())
+  rpr_must(!client.pinned.contains(sim_r2) && rpr_said_closed(net, r2_ep), "F sim_r2 reclaimed")
+  rpr_must(client.pinned.contains(sim_r1) && !rpr_said_closed(net, r1_ep), "F keeper sim_r1 preserved")
   rpr_close(net, None, door, client, server)
 }

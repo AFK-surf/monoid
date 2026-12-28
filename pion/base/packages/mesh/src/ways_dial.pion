@@ -411,7 +411,7 @@ fn Mesh::release_pinned(self : Mesh) -> Unit {
   let note = fn(link : Link) -> Unit {
     match link.pin {
       Some(p) =>
-      if !used.contains(p) && !seen.contains(link.uid) {
+      if self.pinned.contains(p) && !used.contains(p) && !seen.contains(link.uid) {
         seen.set(link.uid, true)
         if !link.close_sent && !link.released_idle && link.ended().is_none() {
           used.set(p, true)
