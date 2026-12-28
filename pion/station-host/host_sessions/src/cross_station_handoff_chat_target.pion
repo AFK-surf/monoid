@@ -684,23 +684,20 @@ fn handoff_handle_chat_activate(
   let tx_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     // (a move with its files writes on a thread of its own: the chat may have gone on by one since that was read)
     let now = match ix(station_store::handed_in(t, handoff_id))? { Some(h) if h.state == station_store::HANDED_BEGAN => h; _ => return Ok(()) }
-    // (a station from before that deleted the chat did not tell the store so)
-    if !handoff_is_gone(t, session_key)? {
-      // (on its way from here nobody writes in it: its last station asks again, once it went or was taken back)
-      if !ix(takes_here(t, session_key))? { return Err("the chat is on its way from here") }
-      for kv in [("entries", 0), ("letters", 2)] {
-        for r in values(prop(request, HANDOFF_DELTAS[kv.1])) { handoff_chat_insert_row_in_tx(t, kv.0, tid, session_key, r)? }
-      }
-      for kv in [("deliveries", 1), ("letter_deliveries", 3)] {
-        for r in values(prop(request, HANDOFF_DELTAS[kv.1])) {
-          let d_j = handoff_json_opt_val(r, "delivered_at")
-          match t.run(
-            "INSERT OR IGNORE INTO " + kv.0 + "(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
-            [sql_db::int64_to_json(tid), handoff_json_opt_val(r, "n"), base_codec::json_str(session_key), d_j],
-          ) {
-            Ok(changes) => { if changes > 0 && d_j is Null { added_deliveries = added_deliveries + 1 } }
-            Err(e) => return Err(e.message)
-          }
+    // (on its way from here nobody writes in it: its last station asks again, once it went or was taken back)
+    if !ix(takes_here(t, session_key))? { return Err("the chat is on its way from here") }
+    for kv in [("entries", 0), ("letters", 2)] {
+      for r in values(prop(request, HANDOFF_DELTAS[kv.1])) { handoff_chat_insert_row_in_tx(t, kv.0, tid, session_key, r)? }
+    }
+    for kv in [("deliveries", 1), ("letter_deliveries", 3)] {
+      for r in values(prop(request, HANDOFF_DELTAS[kv.1])) {
+        let d_j = handoff_json_opt_val(r, "delivered_at")
+        match t.run(
+          "INSERT OR IGNORE INTO " + kv.0 + "(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
+          [sql_db::int64_to_json(tid), handoff_json_opt_val(r, "n"), base_codec::json_str(session_key), d_j],
+        ) {
+          Ok(changes) => { if changes > 0 && d_j is Null { added_deliveries = added_deliveries + 1 } }
+          Err(e) => return Err(e.message)
         }
       }
     }

@@ -500,7 +500,7 @@ test "handoff_named: a record that cannot be read is neither lost nor taken for 
   debug_assert(b.owner.failover.handoff_sweep_next_mono > 0L && handoff_record(record) is Ok(Some(_)), "looked at again, and still there")
   jno_must_run(b.db, "DROP TRIGGER no_way", [])
   let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, 20000L)
-  debug_assert(hn_has(b) == "coming:ws-1, prepared " + id + ", held" && hn_stands(b, id) == "staged" && handoff_record(record) is Ok(Some(m)) && field(m, "state") == "", "taken up: " + hn_has(b))
+  debug_assert(hn_has(b) == "coming:ws-1, prepared " + id + ", held" && hn_stands(b, id) == "staged" && handoff_record(record) is Ok(Some(m)) && field(m, "state") == "prepared", "taken up: " + hn_has(b))
   // Where it is from.
   let again = hs_owner(a.dir)
   let read_again = hn_unread(handoff_out_path(a.dir, LR_KEY))

@@ -717,6 +717,10 @@ test "handoff_recover: what a chat came with holds still while a move with its f
     hears("going")
     jno_must_run(b.db, "DELETE FROM handed_over WHERE session=?1 AND station='station-c'", [base_codec::json_str(LR_KEY)])
     hears("goes on")
+    // (one that went there and came back with it leaves what is said here of where the chat came from, but for how it ran before)
+    for ws in ["handed:ws-1", "coming:ws-1", "ws-1"] { lr_run(b, "UPDATE sessions SET ws='" + ws + "' WHERE key=?1") }
+    let from = match handoff_came_by(b.db, b.dir, LR_KEY) { Ok(Some(m)) => field(prop(m, "origin"), "station"); _ => "nowhere" }
+    debug_assert(from == "station-a" && ran() == "null", at + ": it came from " + from + ", ran there: " + ran())
     for s in [a, b] { s.db.close() }
   } }
 }

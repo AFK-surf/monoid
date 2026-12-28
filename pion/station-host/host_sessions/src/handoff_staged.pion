@@ -33,11 +33,6 @@ fn handoff_ws_of(db : sql_db::Db, key : String) -> Result[Option[String], String
   }
 }
 
-/// Whether session `key` is none of this station's any more: handed on, or gone.
-fn handoff_is_gone(db : sql_db::Db, key : String) -> Result[Bool, String] {
-  Ok(match handoff_ws_of(db, key)? { Some(at) => handoff_ws_is_inactive(at); None => true })
-}
-
 /// What the hand-over that has chat `key` staged here said of it. None: none has.
 fn handoff_staged_chat(db : sql_db::Db, key : String) -> Result[Option[base_codec::Json], String] {
   Ok(match ix(station_store::handed_in_staged(db, key))? { Some(h) => Some(h.record); None => None })
@@ -78,13 +73,20 @@ fn handoff_handed_in(db : sql_db::Db, owner : TurnOwner, data : String, key : St
   ix(station_store::handed_in(db, handoff_id))
 }
 
-/// What the file of a chat that is staged here by the hand-over of record `meta` says: who refused the chat, and no more. It names no
-/// hand-over, so that a station from before, should this one go back to it, lets go of nothing by it, nor begins it: this one never
-/// heard of that.
+/// What the file of a chat that is staged here by the hand-over of record `meta` says: who refused the chat, and which hand-over told
+/// so (`by`). It names none as a station from before looks for it, so that this one, should it go back to that, holds the chat till it
+/// is the newer one again: that one neither lets go of it nor begins it.
 fn handoff_refused_file(meta : base_codec::Json) -> base_codec::Json {
-  let file : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat"))]
+  let file : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("chat")), ("by", prop(meta, "handoffId"))]
   for name in ["session", "receivedAt", "refused"] { if !(prop(meta, name) is Null) { file.push((name, prop(meta, name))) } }
   base_codec::json_obj(file)
+}
+
+/// Whether the file `meta` of a chat here is of a hand-over that was called off, or never was: this station writes it before the store
+/// says that the chat is staged, and that may fail yet.
+fn handoff_file_is_over(db : sql_db::Db, meta : base_codec::Json) -> Result[Bool, String] {
+  let by = field(meta, "by")
+  Ok(match ix(station_store::handed_in(db, if by != "" { by } else { field(meta, "handoffId") }))? { Some(h) => h.state == station_store::HANDED_OVER; None => by != "" })
 }
 
 /// Takes into the store what the file of a chat's hand-over here says, `meta`: one of a station from before, which kept that
