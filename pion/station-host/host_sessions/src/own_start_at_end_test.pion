@@ -61,12 +61,13 @@ fn nte_ended(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, dir 
   }
   let (error, kind) = if ends.ends_with("no model") { (Some("API Error: Can't reach the API server (EAI_AGAIN)"), TurnFailKind::Network) } else if ends == "its limit" { (Some("You've hit your limit · resets 5pm"), TurnFailKind::RateLimit) } else { (None, TurnFailKind::Other) }
   let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "chat", turn, error, dir, clock.now_wall(), clock.now_mono(), fail_kind=kind, on_stopping=fn(s : Option[Scope], run : Running) -> Unit {
+    let of = stopped_of(owner, "chat", run)
     let switched = owner.switching.contains("chat")
     let _ = owner.switching.remove("chat")
     let afreshed = owner.clearing.get("chat") is Some((_, true))
     let hour = owner.failover.rate_cap_stops.get("chat")
     let _ = owner.failover.rate_cap_stops.remove("chat")
-    sched_must(finish_stopped(w, engine, db, dir, "chat", turn, say=!switched && !afreshed && hour.is_none(), owner=if run.compact || switched || afreshed { None } else { Some(owner) }).is_ok(), "stopped")
+    sched_must(finish_stopped(w, engine, db, dir, "chat", turn, say=!switched && !afreshed && hour.is_none(), owner=of).is_ok(), "stopped")
     if let Some((_, profile, used, most)) = hour { rate_cap_pause_after_stop(w, db, owner, "chat", 1L, profile, used, most, owner.wall_ms(w), turn~) }
     let rotated = clear_after_stopped(w, db, owner, "chat", turn)
     if let Some(s) = s {

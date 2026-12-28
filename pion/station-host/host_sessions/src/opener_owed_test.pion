@@ -49,6 +49,13 @@ fn OoStation::close(self : OoStation) -> Unit {
 
 fn OoStation::chat(self : OoStation, key : String) -> Unit { ot_session(self.db, key, 1L) }
 
+// Its store was locked as a station that keeps `opener_owed` opened it the first time.
+fn OoStation::no_table(self : OoStation) -> Unit {
+  self.remote.owed_ready = false
+  jno_must_run(self.db, "DROP TRIGGER opener_owed_let_go", [])
+  jno_must_run(self.db, "DROP TABLE opener_owed", [])
+}
+
 fn OoStation::opened(self : OoStation, child_station : String, child : String, parent_station : String, parent : String) -> Unit {
   jno_must_run(self.db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(?1,?2,?3,?4,?2,'Led chat','',500,1)", [
     base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent_station), base_codec::json_str(parent),
@@ -392,17 +399,20 @@ test "opener_owed: a chat that comes to its leader's station keeps what the lead
   b.close()
 }
 
-test "opener_owed: a store without the table tells its leaders from memory" (w : World) {
+test "opener_owed: a store without the table is given it with the first that a leader is owed there" (w : World) {
   station_sys::set_world(w)
-  let a = oo_station(w, "st-a")
-  jno_must_run(a.db, "DROP TRIGGER opener_owed_let_go", [])
-  jno_must_run(a.db, "DROP TABLE opener_owed", [])
-  a.chat("p")
-  a.chat("c")
+  let mut a = oo_station(w, "st-a")
+  a.no_table()
+  for key in ["p", "c", "q"] { a.chat(key) }
   a.opened("", "c", "", "p")
-  a.ends("c", "t1")
-  debug_assert(a.heard("p").length() == 1, "told")
   a.reads("p")
-  a.remote.archived("p")
+  a.remote.archived("q")
+  debug_assert(a.db.has_schema("table", "opener_owed") is Ok(false), "nothing is owed yet")
+  a.ends("c", "t1", told=false)
+  debug_assert(a.owes() == "c:t1:all_done", "kept with that end: " + a.owes())
+  a = a.again(w)
+  debug_assert(a.heard("p").length() == 1 && a.db.has_schema("trigger", "opener_owed_let_go") is Ok(true), "told, its station killed right after: " + a.heard("p").join("|"))
+  a.reads("p")
+  debug_assert(a.owes() == "", "read: " + a.owes())
   a.close()
 }

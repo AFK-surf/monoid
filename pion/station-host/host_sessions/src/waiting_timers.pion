@@ -676,7 +676,7 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
 }
 
 // Whether `key` has input still to deliver, propagating SQLite errors instead of swallowing them as `false`. `resting`: what
-// begins no turn there by itself too (notices_rest.pion), for a turn under way, or a person who asks.
+// begins no turn there by itself too (notices_rest.pion), for a person who asks.
 fn has_pending_delivery_checked(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None, resting~ : Bool = false) -> Result[Bool, String] {
   if notices is Some(n) && (n.rouses(key) || (resting && n.waits_for(key))) { return Ok(true) }
   match db.first("SELECT 1 FROM (SELECT session, thread FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT session, thread FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL) p JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {

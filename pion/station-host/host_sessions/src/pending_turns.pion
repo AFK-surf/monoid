@@ -484,7 +484,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
 // After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
 // running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
 fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
-  run.can_send_batch() && has_pending_delivery(db, key, notices=Some(owner.notices), resting=true)
+  run.can_send_batch() && has_pending_delivery(db, key, notices=Some(owner.notices))
 }
 
 // Handles `Request::Written(key, turn)`: commits opening turns immediately, or pairs mid-turn steers with

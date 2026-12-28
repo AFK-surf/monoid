@@ -116,6 +116,7 @@ test "notices rest: a stop is over once a turn begun since has its prompt or a p
   let steps : Array[(String, String, () -> Unit)] = [
     ("the turn that ended by it, taken up", "", fn() -> Unit { begun("t0", false, false) }),
     ("a compaction", "", fn() -> Unit { begun("c1", false, true) }),
+    ("a compaction's prompt", "", fn() -> Unit { begun("c2", true, true); debug_assert(handle_turn_written(db, owner, "live", "c2", 2050L).is_ok(), "written") }),
     ("one that has yet to have its prompt", "", fn() -> Unit { begun("t1", true, false) }),
     ("its prompt", "before", fn() -> Unit { debug_assert(handle_turn_written(db, owner, "live", "t1", 2100L).is_ok(), "written") }),
     ("another did nothing", "before", fn() -> Unit { n.rest_again("live", "t0") }),
@@ -182,6 +183,10 @@ test "notices rest: what the store did not take of a stop, or of what came after
       debug_assert(next.waits_for("live"), at + ", it waits")
       ns_rouses(db, next, what, at)
       debug_assert(next.stops_to_hand().length() == 0, at + ", taken")
+      // (the turn that it stopped is found open, and taken up)
+      if stops {
+        for process in [next, nk_open(db)] { nk_owner(process).active_put("live", Running::{ ..r2_make_run("p1", "t0", ["p1"]), opening: false }); debug_assert(ns_rouse(process) == "", at + ", its turn taken up") }
+      }
       n = next
     }
     // (handed on again, by a process killed before it was through, to one that came to a later stop, the clock set back)
@@ -198,6 +203,25 @@ test "notices rest: what the store did not take of a stop, or of what came after
     ns_rouses(db, n, "", "stopped with the clock set back")
     db.close()
   }
+}
+
+test "notices rest: a call's answer from before a stop rests as it is handed on, though the store has neither" (w : World) {
+  station_sys::set_world(w)
+  let db = hr_open_db(fo_temp("stops-call"))
+  dreg_seed_base(db, "live", "t1")
+  let n = nk_open(db)
+  let call = match n.call_kept("live", "not answered", 1000L) { Some(k) => k; None => panic("kept") }
+  let _ = nk_locked(db, fn() -> Unit {
+    n.call_answered("live", "its answer", Some(call))
+    nk_push(db, n, "its answer", at=1500L)
+    n.rest("live", 2000L)
+  })
+  let next = nk_open(db, stops=n.stops_to_hand())
+  debug_assert(ns_rouse(next) == "not answered", "the store says so: " + ns_rouse(next))
+  restore_handed(db, nk_owner(next), ClaimedHandover::{ ..ClaimedHandover::none("/nowhere"), has_snapshot: true, notices_kept: true, notices: pending_notices(n) }, 3000L, 10L)
+  debug_assert(next.waits_for("live") && nk_rows(db) == 1, "it waits, in that one's place")
+  ns_rouses(db, next, "", "handed")
+  db.close()
 }
 
 // The station's next process, as its actor starts it (opener_owed_test.pion's keeps no notice).

@@ -235,11 +235,20 @@ fn goes_on_no_more(owner : TurnOwner, key : String) -> Unit {
   let _ = owner.failover.turn_ends.cleared.remove(key)
 }
 
+// Whether the work of `turn`, stopping in `key`, goes on at once after it: a change of its chat's run or an afresh stops it.
+fn goes_on_after(owner : TurnOwner, key : String, turn : String) -> Bool {
+  owner.switching.get(key) == Some(turn) || (match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false })
+}
+
 // Whether no person's stop ends `turn`, under way in `key` and stopping: it goes on after it, or its context is cleared.
 fn stopped_for_else(owner : TurnOwner, key : String, turn : String) -> Bool {
-  if owner.switching.get(key) == Some(turn) || owner.failover.turn_ends.cleared.get(key) == Some(turn) { return true }
-  if owner.failover.rate_cap_stops.get(key) is Some(r) && r.0 == turn { return true }
-  match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false }
+  if goes_on_after(owner, key, turn) || owner.failover.turn_ends.cleared.get(key) == Some(turn) { return true }
+  owner.failover.rate_cap_stops.get(key) is Some(r) && r.0 == turn
+}
+
+// `finish_stopped_with`'s `owner` where that is `run` of `key`, asked before what stops it is let go of.
+fn stopped_of(owner : TurnOwner, key : String, run : Running) -> Option[TurnOwner] {
+  if run.compact || goes_on_after(owner, key, run.turn) { None } else { Some(owner) }
 }
 
 // The person's stop: the turn under way ends as stopped (told once it has: `Ended`), else a wait or what was yet to be

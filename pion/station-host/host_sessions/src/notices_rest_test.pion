@@ -107,24 +107,25 @@ fn NrChat::stops(self : NrChat, s : Scope, how : String) -> Unit {
 }
 
 // The turn under way is over: its state said ("done", or that it "waits", a minute), refused for its account's limit ("its
-// limit"), its agent gone with what it was given ("its agent went"), or before that was given: "stopped", or its agent not
-// started ("not started").
+// limit"), its agent gone with what it was given ("its agent went"), or before that was given: "stopped", its agent not
+// started ("not started"), or its model not reached ("no model").
 fn NrChat::turn_over(self : NrChat, s : Scope, how : String) -> Unit {
   let owner = self.owner
   let turn = owner.active["chat"].turn
   let now = self.clock.now_wall()
-  if how != "stopped" && how != "not started" { sched_must(handle_turn_written(self.db, owner, "chat", turn, now).is_ok(), "given") }
+  if how != "stopped" && how != "not started" && how != "no model" { sched_must(handle_turn_written(self.db, owner, "chat", turn, now).is_ok(), "given") }
   if how == "done" { sched_must(self.db.run("UPDATE turns SET declared='all_done' WHERE id=?1", [base_codec::json_str(turn)]).is_ok(), "done") }
   if how == "waits" { sched_must(self.db.run("UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id=?1", [base_codec::json_str(turn)]).is_ok(), "waits") }
   let (why, kind) = match how {
     "its limit" => (Some("You've hit your 5-hour limit"), TurnFailKind::RateLimit)
     "its agent went" => (Some(AGENT_EXITED), TurnFailKind::Exited)
     "not started" => (Some("codex could not start"), TurnFailKind::Model)
+    "no model" => (Some("API Error: Can't reach the API server (EAI_AGAIN)"), TurnFailKind::Network)
     _ => (None, TurnFailKind::Other)
   }
   let given = fn(s : Option[Scope]) -> Unit { if let Some(s) = s { sched_must(deliver_pending(self.w, s, self.engine, self.db, owner).is_ok(), "given") } }
   let _ = actor_handle_ended_with(Some(self.w), Some(s), self.engine, self.db, owner, "chat", turn, why, self.dir, now, self.clock.now_mono(), fail_kind=kind, on_stopping=fn(s : Option[Scope], run : Running) -> Unit {
-    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn, owner=if run.compact { None } else { Some(owner) }).is_ok(), "stopped")
+    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn, owner=stopped_of(owner, "chat", run)).is_ok(), "stopped")
     given(s)
   }, on_finished=given)
 }
@@ -132,8 +133,8 @@ fn NrChat::turn_over(self : NrChat, s : Scope, how : String) -> Unit {
 // Stopped turn `turn` ends as nothing here is looked at after it: its store is locked.
 fn NrChat::stopped_unseen(self : NrChat, turn : String) -> Unit {
   let owner = self.owner
-  let _ = actor_handle_ended_with(Some(self.w), None, self.engine, self.db, owner, "chat", turn, None, self.dir, self.clock.now_wall(), self.clock.now_mono(), on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
-    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn, owner=Some(owner)).is_err(), "not written")
+  let _ = actor_handle_ended_with(Some(self.w), None, self.engine, self.db, owner, "chat", turn, None, self.dir, self.clock.now_wall(), self.clock.now_mono(), on_stopping=fn(_ : Option[Scope], run : Running) -> Unit {
+    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn, owner=stopped_of(owner, "chat", run)).is_err(), "not written")
   })
 }
 
@@ -150,10 +151,14 @@ fn NrChat::meets_limit(self : NrChat, s : Scope) -> Unit {
   sched_must(went == "" && self.owner.waiting.contains("chat"), "waits: " + went + ", " + cr_stands(self.db, self.owner))
 }
 
-// Its turn met its account's limit, and what was said to it is taken back as it waits for that, which is over then.
-fn NrChat::limit_over(self : NrChat, s : Scope, at : String) -> Unit {
-  self.turn_over(s, "its limit")
+// Its turn met its account's limit, or (`why`) did not reach its model, and what was said to it is taken back as it waits for
+// that, which is over then.
+fn NrChat::limit_over(self : NrChat, s : Scope, at : String, why~ : String = "its limit") -> Unit {
+  self.turn_over(s, why)
   os_taken_back(self.db)
+  sched_must(self.owner.waiting.contains("chat"), at + ", waits: " + cr_stands(self.db, self.owner))
+  // (tried again before the actor has been looked at that long)
+  if why == "no model" { self.clock.advance(30000L); return }
   self.begins(s, "", at + ", waits")
   self.clock.advance(3600000L)
   hc_seed_profiles(self.db, self.clock.now_wall())
@@ -563,21 +568,25 @@ test "notices rest: with the words of what a failed turn had not read as its cha
 }
 
 test "notices rest: a chat they are alone in goes on by itself all the same, and they go along with that" (w : World) {
-  // (its turn with them met its account's limit, and what was said to it is taken back. It goes on as that is over: there is
-  // "room" for it by then, "none" for a while, or a person asks for it as it waits for that ("pressed"), at its account's cap
-  // of sessions too ("let in"))
+  // (its turn with them met its account's limit, or did not reach its model, and what was said to it is taken back. It goes on
+  // as that is over: there is "room" for it by then, "none" for a while, or a person asks for it as it waits for that
+  // ("pressed"), at its account's cap of sessions too ("let in"))
   for c in [
-    ("room", "here"),
-    ("room", "killed"),
-    ("none", "here"),
-    ("none", "killed"),
-    ("none", "handed"),
-    ("pressed", "here"),
-    ("pressed", "handed"),
-    ("let in", "here"),
+    ("its limit", "room", "here"),
+    ("its limit", "room", "killed"),
+    ("its limit", "none", "here"),
+    ("its limit", "none", "killed"),
+    ("its limit", "none", "handed"),
+    ("its limit", "pressed", "here"),
+    ("its limit", "pressed", "handed"),
+    ("its limit", "let in", "here"),
+    ("no model", "room", "here"),
+    ("no model", "room", "killed"),
+    ("no model", "none", "here"),
+    ("no model", "none", "handed"),
   ] {
-    let (room, next) = c
-    let at = room + ", " + next
+    let (why, room, next) = c
+    let at = why + ", " + room + ", " + next
     let hourly = room != "let in"
     nr_run(w, "goes on " + at, hourly~, fn(s : Scope, chat : NrChat) -> Unit {
       let (db, clock) = (chat.db, chat.clock)
@@ -586,7 +595,7 @@ test "notices rest: a chat they are alone in goes on by itself all the same, and
       chat.stops(s, "pressed")
       chat.says(20L, "from lin")
       chat.begins(s, "1: the build, words of c1, from lin", at + ", with the message")
-      chat.limit_over(s, at)
+      chat.limit_over(s, at, why~)
       if room != "room" {
         cr_rounds(w, s, chat.engine, db, chat.owner, clock, hourly, true)
         sched_must(chat.owner.failover.cap_queue.is_queued("chat"), at + ", no room: " + cr_stands(db, chat.owner))
@@ -702,8 +711,9 @@ test "notices rest: a chat whose stop the store refused goes on with all of them
 test "notices rest: a stop whose store took or gave nothing just then leaves them resting all the same, here and in the next process" (w : World) {
   // (its turns "not read" as the turn under way ends; "suspended": the stop of one that waits for its account's login is not
   // written; "locked": the end of its turn is not, and before the store is asked for what it did not take a turn "had" them
-  // that did not read them. The other ways of a locked store: notices_rest_refused_test.pion)
-  for c in [("not read", "here"), ("suspended", "here"), ("suspended", "handed"), ("locked", "had")] {
+  // that did not read them, or its station is killed and that turn "found open". The other ways of a locked store:
+  // notices_rest_refused_test.pion)
+  for c in [("not read", "here"), ("suspended", "here"), ("suspended", "handed"), ("locked", "had"), ("locked", "found open")] {
     let (how, next) = c
     let at = how + ", " + next
     nr_run(w, at, fn(s : Scope, chat : NrChat) -> Unit {
@@ -734,6 +744,14 @@ test "notices rest: a stop whose store took or gave nothing just then leaves the
         }
       }
       sched_must(hcr_told(db) == "", at + ", told: " + hcr_told(db))
+      if next == "found open" {
+        owner.notices.save_stops(due=true)
+        chat.next()
+        chat.owner.active_put("chat", nr_steerable())
+        chat.turn_over(s, "done")
+        chat.begins(s, "", at)
+        return
+      }
       settle_owed_ends(Some(w), chat.engine, db, owner, chat.clock.now_mono(), all=true)
       if next == "had" {
         chat.says(20L, "from lin")

@@ -145,7 +145,7 @@ fn NrChat::goes(self : NrChat, s : Scope, lock : NrLock) -> Unit {
   lock.step(1)
   let _ = actor_handle_ended_with(Some(w), Some(s), self.engine, db, owner, "chat", turn, None, self.dir, self.clock.now_wall(), self.clock.now_mono(), on_stopping=fn(s : Option[Scope], run : Running) -> Unit {
     lock.step(2)
-    let _ = finish_stopped(w, self.engine, db, self.dir, "chat", turn, owner=if run.compact { None } else { Some(owner) })
+    let _ = finish_stopped(w, self.engine, db, self.dir, "chat", turn, owner=stopped_of(owner, "chat", run))
     let _ = clear_after_stopped(w, db, owner, "chat", turn)
     given(s)
   }, on_finished=given)

@@ -257,11 +257,9 @@ fn Remoting::tell_opener(self : Remoting, turn : String, child : String, state :
     Ok((_,Some(_))) => return
     Ok((_,None)) => ()
     // (told as the store takes the end that keeps it, owed_ends.pion `owed_end_told`: told now too, it would be told twice)
-    Err(_) if self.owed.keeps_yet(child,id) && !(self.db.has_schema("table","opener_owed") is Ok(false)) => return
+    Err(_) if self.owed.keeps_yet(child,id) => return
     Err(e) => io_eprintln(self.world(),"what the leader of " + child + " is told is kept in memory alone: " + e.message)
   }
-  // (nor kept with the end then, where the store has yet to take that)
-  let _ = self.owed.telling.remove(turn)
   // (a store that could not keep it: told once, from memory)
   let cloud = self.cloud_state()
   let home = field(cloud,"workspace")
