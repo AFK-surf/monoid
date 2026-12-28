@@ -620,13 +620,15 @@ fn handle_native_chat_activate_done(
 /// The hand-over asked about, and no other: `handed_over` -> `"committed"`, active staging `out-*.json` -> `"pending"`, else
 /// writes `abandoned-*.json` -> `"not_committed"`. What cannot be read or written answers nothing: it is asked again. Its
 /// workspace is not asked for: a row that names none is of the main one then, which may be another by now.
+/// A station from before does not ask for that one alone (`once`), and takes `"not_committed"` for leave to delete the chat, whichever
+/// move it came there by since: it is told `"committed"` as long as the chat is there by any.
 /// `"committed"` comes with the `HANDOFF_DELTAS` while the activation that carries them is still to be answered: the chat may
 /// have gone on from there, or given their numbers to messages of its own, by the time that comes.
 fn handoff_handle_chat_status(db : sql_db::Db, data : String, peer : String, request : base_codec::Json, now_ms : Int64) -> Result[base_codec::Json, String] {
   let key = field(request, "session").trim()
   let req_hid = field(request, "handoffId").trim()
   if key == "" { return Err("session is required") }
-  let went = handoff_went(db, key, peer, req_hid)?
+  let went = handoff_went(db, key, peer, if prop(request, "once") is Bool(true) { req_hid } else { "" })?
   let rec = handoff_record(handoff_out_path(data, key))?
   if went {
     let answer = base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("committed"))])

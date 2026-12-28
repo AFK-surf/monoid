@@ -53,7 +53,7 @@ fn HandoffAbortJob::run(self : HandoffAbortJob) -> Unit {
   let _ = self.plane.ask_cancel_reply(self.stop, Some(self.ws), self.to, handoff_abort_request(self.ws, self.handoff_id, self.session), None)
 }
 
-/// (`once`: no other hand-over is ever given that name, so the station asked may keep that it is over)
+/// (`once`: no other hand-over is ever given that name, so the station asked may keep that it is over, or answer for that one alone)
 fn handoff_abort_request(ws : String, handoff_id : String, session : String) -> base_codec::Json {
   base_codec::json_obj([
     ("method", base_codec::json_str(HANDOFF_ABORT)),
@@ -62,6 +62,11 @@ fn handoff_abort_request(ws : String, handoff_id : String, session : String) -> 
     ("session", base_codec::json_str(session)),
     ("once", base_codec::json_bool(true)),
   ])
+}
+
+/// Whether chat `session` went by hand-over `handoff_id`, and by no other: asked of its last station.
+fn handoff_chat_status_request(ws : String, handoff_id : String, session : String) -> base_codec::Json {
+  with_key(handoff_abort_request(ws, handoff_id, session), "method", base_codec::json_str(HANDOFF_CHAT_STATUS))
 }
 
 /// Calls hand-over `handoff_id` of chat `key` to `to` off, which did not commit ("": nothing of it was given yet).

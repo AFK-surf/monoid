@@ -271,12 +271,29 @@ fn hrf_has(owner : TurnOwner) -> String {
   names.join(" ")
 }
 
-/// `at` starts again, its store as it is or, where `unread`, unable to say what is staged there.
+/// Does `f` while `db` cannot say how any one move stands there, though it says what is staged.
+fn hrf_unread(db : sql_db::Db, f : () -> Unit) -> Unit {
+  let away = [
+    "ALTER TABLE handed_in RENAME TO away",
+    "CREATE TABLE handed_in(session, state, record, said)",
+    "INSERT INTO handed_in(state, said) VALUES('over', 'none')",
+    "ALTER TABLE handed_in ADD COLUMN handoff AS (json_extract(said, '$'))",
+  ]
+  for sql in away { jno_must_run(db, sql, []) }
+  debug_assert(station_store::handed_in(db, "h-1").is_err() && station_store::handed_in_all_staged(db).is_ok(), "what it can say")
+  f()
+  for sql in ["DROP TABLE handed_in", "ALTER TABLE away RENAME TO handed_in"] { jno_must_run(db, sql, []) }
+}
+
+/// The station at `dir` starts again as `owner`, its store `db` as it is or `unread`, as `hrf_unread` says.
+fn hrf_loads(db : sql_db::Db, dir : String, owner : TurnOwner, unread~ : Bool = false) -> Unit {
+  let loads = fn() -> Unit { handoff_load_prepared_on_start(db, dir, owner) }
+  if unread { hrf_unread(db, loads) } else { loads() }
+}
+
 fn hrf_starts(at : LrStation, unread~ : Bool = false) -> TurnOwner {
   let owner = csh_chat_owner(at.dir)
-  if unread { for sql in ["ALTER TABLE handed_in RENAME TO away", "CREATE TABLE handed_in(other)", "INSERT INTO handed_in VALUES(1)"] { jno_must_run(at.db, sql, []) } }
-  handoff_load_prepared_on_start(at.db, at.dir, owner)
-  if unread { for sql in ["DROP TABLE handed_in", "ALTER TABLE away RENAME TO handed_in"] { jno_must_run(at.db, sql, []) } }
+  hrf_loads(at.db, at.dir, owner, unread~)
   owner
 }
 
@@ -360,18 +377,20 @@ test "refused accounts: who refused a chat is told of the move that has it here 
   } } }
 }
 
-test "refused accounts: a move that was written of but never staged here keeps the chat off no account" (w : World) {
+test "refused accounts: a move that came to nothing here keeps the chat off no account, whatever became of its file" (w : World) {
   station_sys::set_world(w)
   let a = hr_station("station-a", [("team", "lin@example.com", 10, "", "")])
   let key = "chat:c-1"
   a.refuse(key, "team", HR_TEAM, HR_NOW)
   let carry = a.carry(key, "rate_limit", HR_NOW)
-  // ("not staged": the store finds that it cannot only as it commits, once the chat's file is there. The chat comes with its files then,
-  // its last station having called the move off here or not, and this one starts again)
-  for how in ["staged", "not staged", "not staged, called off"] {
+  // ("not staged": the store finds that it cannot only as it commits, and its last station calls it off here too or not. "not written": its
+  // file cannot be. "called off": its file could not go then. The chat comes with its files after that, and this station starts again,
+  // "not read": its store unable to say at first that the move is over)
+  for how in ["staged", "not staged", "not staged, called off", "not written", "called off", "called off, not read"] {
     let b = hr_station("station-b", [("mine", "lin@example.com", 10, "", ""), ("mei", "mei@example.com", 60, "", "")])
     let db = b.store.db
-    if how != "staged" {
+    let files = fn(mode : Int) -> Unit { debug_assert(station_sys::mkdir_p(handoff_dir(b.dir)) && station_sys::chmod(handoff_dir(b.dir), mode), "its directory") }
+    if how.starts_with("not staged") {
       let late = "CREATE TABLE late_of(id INTEGER PRIMARY KEY); CREATE TABLE late(id INTEGER REFERENCES late_of(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER no_way AFTER INSERT ON sessions BEGIN INSERT INTO late VALUES(1); END"
       debug_assert(db.exec("PRAGMA foreign_keys = ON").is_ok() && db.exec(late).is_ok(), "a store that cannot commit it")
     }
@@ -383,22 +402,40 @@ test "refused accounts: a move that was written of but never staged here keeps t
       (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
     ])
     let cloud = base_codec::json_obj([("origin", base_codec::json_str("https://app.example.test")), ("station", base_codec::json_str("station-b"))])
+    if how == "not written" { files(320) }
     let took = handoff_handle_chat_prepare(None, db, b.owner, b.dir, cloud, "station-b", "station-b", "station-a", "ws-1", refused_said(ask, carry), HR_NOW)
     let path = handoff_in_path(b.dir, key)
-    let said = values(prop(handoff_read_json(path).unwrap_or(base_codec::json_null()), "refused")).length()
-    debug_assert(took.is_ok() == (how == "staged") && said == 1, how + ": its file is there: " + (match took { Ok(_) => "taken"; Err(e) => e }))
-    if how.ends_with("called off") { debug_assert(handoff_handle_abort(db, b.owner, b.dir, "station-a", "ws-1", handoff_abort_request("ws-1", "h-1", key)).is_ok(), "called off") }
+    let staged = how == "staged" || how.starts_with("called off")
+    debug_assert(took.is_ok() == staged && (handoff_record(path) is Ok(None)) == !staged, how + ": its file tells of it once it is staged: " + (match took { Ok(_) => "taken"; Err(e) => e }))
+    if how == "not written" {
+      let stands = match station_store::handed_in(db, "h-1") { Ok(Some(h)) => h.state; _ => "unknown" }
+      debug_assert(stands == "over" && !b.owner.failover.handoff_prepared.contains(key) && !b.owner.failover.handoff_refused.contains(key), how + ": nor is any of it here: " + stands)
+      files(448)
+    }
+    if how.contains("called off") {
+      files(if staged { 320 } else { 448 })
+      debug_assert(handoff_handle_abort(db, b.owner, b.dir, "station-a", "ws-1", handoff_abort_request("ws-1", "h-1", key)).is_ok(), "called off")
+      files(448)
+      debug_assert((handoff_record(path) is Ok(None)) == !staged, how + ": its file stayed")
+    }
     if how != "staged" {
-      debug_assert(db.exec("DROP TRIGGER no_way").is_ok() && fo_session_profile(db, key) == "", how + ": nothing of the chat is here")
+      debug_assert(db.exec("DROP TRIGGER IF EXISTS no_way").is_ok() && fo_session_profile(db, key) == "", how + ": nothing of the chat is here")
       fo_seed_session(db, key, "agy", "mei", 0, "NULL", HR_MODEL)
     }
     jno_must_run(db, "UPDATE sessions SET ws='ws-1' WHERE key=?1", [base_codec::json_str(key)])
     let again = wt_test_owner(b.dir)
     again.failover.handoff_here = "station-b"
-    handoff_load_prepared_on_start(db, b.dir, again)
+    let unread = how.ends_with("not read")
+    hrf_loads(db, b.dir, again, unread~)
+    let looks = fn() -> Unit { again.failover.handoff_sweep_next_mono = 0L; let _ = handoff_sweep_stale_files(db, again, b.dir, HR_NOW + 60000L) }
+    if unread {
+      hrf_unread(db, looks)
+      debug_assert(again.failover.handoff_refused.contains(key) && again.failover.handoff_sweep_next_mono > 0L && !(handoff_record(path) is Ok(None)), how + ": taken at its word, and looked at again")
+      looks()
+    }
     let next = b.next(again, key, ["mei"], HR_NOW + 60000L)
     debug_assert(next == (if how == "staged" { "" } else { "mine" }), how + ": what it may go on with: '" + next + "'")
-    let _ = handoff_sweep_stale_files(db, again, b.dir, HR_NOW + 60000L)
+    looks()
     debug_assert((handoff_record(path) is Ok(None)) == (how != "staged"), how + ": and its file goes unless the chat came by it")
     b.end()
   }

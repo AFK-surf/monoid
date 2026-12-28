@@ -37,6 +37,22 @@ fn hn_from_before(at : LrStation, named~ : String = "", record~ : base_codec::Js
   jno_must_run(at.db, "DELETE FROM handed_in", [])
 }
 
+/// `at` knows that hand-over `id` of the chat stands as `state` says.
+fn hn_knows(at : LrStation, id : String, state : String) -> Unit {
+  let kept = at.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::handed_in_keep(t, id, LR_KEY, state) })
+  debug_assert(kept.is_ok(), "known to be " + state)
+}
+
+/// What `a` answers station `peer` that asks whether the chat went to it by hand-over `id`. `old`: that one is from before, and does
+/// not ask for that one alone.
+fn hn_went(a : LrStation, peer : String, id : String, old~ : Bool = false) -> String {
+  let ask = handoff_chat_status_request("ws-1", id, LR_KEY)
+  match handoff_handle_chat_status(a.db, a.dir, peer, if old { without_key(ask, "once") } else { ask }, 6000L) {
+    Ok(v) => field(v, "status") + (if prop(v, HANDOFF_DELTAS[0]) is Null { "" } else { ", with what came since" })
+    Err(e) => e
+  }
+}
+
 /// `at` hears whose the chat is, asked of move `id`: "here", "not here", or neither, `after` the time of what is staged there
 /// was over. `answer`: all that was answered.
 fn hn_hears(w : World, at : LrStation, id : String, whose : String, answer~ : String = "", after~ : Int64 = HANDOFF_OWED_MS) -> Unit {
@@ -92,11 +108,8 @@ test "handoff_named: a move called off is taken by nobody that hears of it late,
   lr_move(w, a, b, 5000L)
   late("the chat here")
   let went = match handoff_read_json(handoff_in_path(b.dir, LR_KEY)) { Some(m) => field(m, "handoffId"); None => panic("no record") }
-  let status = fn(id : String) -> String {
-    let ask = base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("session", base_codec::json_str(LR_KEY)), ("handoffId", base_codec::json_str(id))])
-    match handoff_handle_chat_status(a.db, a.dir, "station-b", ask, 6000L) { Ok(v) => field(v, "status"); Err(e) => e }
-  }
-  debug_assert(status("h-1") == "not_committed" && status(went) == "committed", "h-1 " + status("h-1") + ", the one that went " + status(went))
+  let says = [hn_went(a, "station-b", "h-1"), hn_went(a, "station-b", went)]
+  debug_assert(says == ["not_committed", "committed, with what came since"], "h-1, and the one that went: " + says.join("; "))
   // (the prepare of the one that went comes once more: the chat stays where it is)
   let again = fn(at : String) -> Unit {
     let has = hn_has(b)
@@ -113,6 +126,26 @@ test "handoff_named: a move called off is taken by nobody that hears of it late,
   again("the chat deleted")
   debug_assert(handoff_new_id("station-a", LR_KEY, 1L, 1L) != handoff_new_id("station-a", LR_KEY, 1L, 1L), "no two of one name")
   for s in [a, b, c] { s.db.close() }
+}
+
+test "handoff_named: a station from before that asks about a move called off is told that the chat went to it as long as it did, by whichever move" (w : World) {
+  station_sys::set_world(w)
+  // (it kept the file of that move, and goes by the answer alone: at any other it deletes the chat that is there now)
+  for by in ["a move without its files", "a move with its files", "a move elsewhere", "none"] {
+    let a = lr_first("named-old-asks")
+    let b = lr_station("named-old-asks", "station-b")
+    let c = lr_station("named-old-asks", "station-c")
+    let id = hn_half(w, a, b, 10000L)
+    match by {
+      "a move without its files" => lr_move(w, a, b, 20000L)
+      "a move with its files" => lr_run(a, "INSERT INTO handed_over(session,station,ws,at,handoff) VALUES(?1,'station-b','ws-1',20000,'f-1')")
+      "a move elsewhere" => lr_move(w, a, c, 20000L)
+      _ => ()
+    }
+    let says = [hn_went(a, "station-b", id, old=true), hn_went(a, "station-b", id)]
+    debug_assert(says == [if by.ends_with("its files") { "committed" } else { "not_committed" }, "not_committed"], by + ": " + says.join("; "))
+    for s in [a, b, c] { s.db.close() }
+  }
 }
 
 test "handoff_named: a word of a move that comes again once the chat began there changes nothing, whatever that station kept of it" (w : World) {
@@ -196,7 +229,7 @@ test "handoff_named: a chat's prepare that comes again once its rows came is ans
 test "handoff_named: a chat that a move with its files brings is that one's, whatever is said of those without them" (w : World) {
   station_sys::set_world(w)
   // (the other has its rows here, or shows them here just as a prepare looks at what is here; this station had the chat before)
-  for how in ["on its way", "on its way, a record from before", "comes as it is looked at", "shown as it is looked at"] {
+  for how in ["on its way", "on its way, a record from before", "on its way, a record from before of one that is over", "comes as it is looked at", "shown as it is looked at"] {
     let a = lr_first("named-with-files")
     let b = lr_station("named-with-files", "station-b")
     lr_move(w, a, b, 1000L)
@@ -211,6 +244,7 @@ test "handoff_named: a chat that a move with its files brings is that one's, wha
       // (called off there too, by a station from before: only its file could not be removed)
       let record = match handoff_staged_chat(b.db, LR_KEY) { Ok(Some(m)) => m; _ => panic("not staged") }
       if how == "on its way" { jno_must_run(b.db, "DELETE FROM handed_in", []) } else { hn_from_before(b, record~) }
+      if how.ends_with("over") { hn_knows(b, half, station_store::HANDED_OVER) }
       handoff_settle_prepared(b.owner, LR_KEY)
     } else {
       let other = match sql_db::Db::attach(b.dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }

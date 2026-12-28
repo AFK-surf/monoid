@@ -240,8 +240,7 @@ test "handoff_recover: a chat that begins by what its last station answers has a
       rec = without_key(rec, HANDOFF_SENT)
       debug_assert(handoff_write_json(path, rec), "as one from before left it")
     }
-    let ask = base_codec::json_obj([("session", base_codec::json_str(LR_KEY)), ("handoffId", base_codec::json_str(id))])
-    let mut answer = match handoff_handle_chat_status(a.db, a.dir, b.id, ask, 12000L) { Ok(v) => v; Err(e) => panic(e) }
+    let mut answer = match handoff_handle_chat_status(a.db, a.dir, b.id, handoff_chat_status_request("ws-1", id, LR_KEY), 12000L) { Ok(v) => v; Err(e) => panic(e) }
     let in_vain = how == "says more late" || how == "never says more"
     if how == "from before" || in_vain { answer = base_codec::json_obj([("status", prop(answer, "status"))]) }
     let whole = !(prop(answer, HANDOFF_DELTAS[0]) is Null)

@@ -176,7 +176,7 @@ fn handle_handoff_prepared_verified(
 /// Lazy maintenance (Fence 4 + P2-8): cleans stale `id-*.json` (>24h) and deleted-session `in-*.json`,
 /// and triggers route-truth verification for `prepared` sessions past TTL (never blindly deletes a `prepared` session that may own the route).
 /// A chat's file is a copy of what the store says of it, or that of a station from before, which the store takes in here: it goes with
-/// the chat, or with its hand-over where that was called off or never was.
+/// the chat, or with its hand-over where that was called off.
 /// What cannot be read now is looked at again, never taken for nothing.
 fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, now_ms : Int64) -> Array[String] {
   let verified_or_cleaned : Array[String] = []
@@ -228,8 +228,11 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
     let sk = field(meta, "session")
     let row = match handoff_ws_of(db, sk) { Ok(at) => at; Err(_) => { look_again = true; continue } }
     if field(meta, "kind") == "chat" {
-      match handoff_take_in_record(db, owner, meta) {
-        Ok(_) => if row.is_none() || handoff_file_is_over(db, meta).unwrap_or(false) { let _ = station_sys::unlink(fpath); verified_or_cleaned.push(sk) }
+      let over = match handoff_take_in_record(db, owner, meta) { Ok(_) => if row.is_none() { Ok(true) } else { handoff_file_is_over(db, meta) }; Err(e) => Err(e) }
+      match over {
+        // (with what was read of it at a start that could not ask the store)
+        Ok(true) => { let _ = station_sys::unlink(fpath); let _ = owner.failover.handoff_refused.remove(sk); verified_or_cleaned.push(sk) }
+        Ok(false) => ()
         Err(_) => look_again = true
       }
       continue

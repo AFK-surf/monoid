@@ -328,7 +328,7 @@ fn handoff_handle_chat_prepare(
   let coming_ws = "coming:" + ws
   let link = handoff_session_link(cloud, ws, here, session_key)
   let mut tid_out = 0L
-  let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[base_codec::Json, String] {
     // (a move with its files writes on a thread of its own: this stages only what is as it was read above)
     if handoff_ws_of(t, session_key)? != (if was_handed { Some("handed:" + ws) } else { None }) {
       return Err("session is already staging in another handoff")
@@ -465,13 +465,18 @@ fn handoff_handle_chat_prepare(
       (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
     ])
     ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record=in_meta))?
-    // (in place of what the file said of a move before, which nobody finds later either: the chat is not here, so that is of the past)
-    let list = if refused.length() > 0 { refused_json(refused, now_ms) } else { base_codec::json_null() }
-    if handoff_write_json(file, handoff_refused_file(with_key(in_meta, "refused", list))) { Ok(()) } else { Err("the handoff could not be kept on the target station") }
+    Ok(in_meta)
   }, fn(e : sql_db::SqlError) -> String { e.message })
-  write_res?
+  let in_meta = write_res?
   enqueue_usage_maintenance()
   handoff_lease(owner, session_key)
+  // (in place of what the file said of a move before, which nobody finds later either: the chat is not here, so that is of the past.
+  // Only now: it would tell the next start, and a station from before too, of one that the store could not keep)
+  let list = if refused.length() > 0 { refused_json(refused, now_ms) } else { base_codec::json_null() }
+  if !handoff_write_json(file, handoff_refused_file(with_key(in_meta, "refused", list))) {
+    let _ = handoff_chat_cleanup_prepared(db, owner, data, session_key, in_meta)
+    return Err("the handoff could not be kept on the target station")
+  }
   refused_keep(owner, session_key, refused, now_ms)
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
@@ -752,13 +757,7 @@ fn handoff_chat_self_activate(
 
 /// Off-actor verification of expired native chat `prepared` S_B against origin A (`session.handoff.chat.status`).
 fn run_handoff_verify_prepared_chat_job(job : HandoffVerifyPreparedChatJob) -> Unit {
-  let req = base_codec::json_obj([
-    ("method", base_codec::json_str(HANDOFF_CHAT_STATUS)),
-    ("workspace", base_codec::json_str(job.ws)),
-    ("session", base_codec::json_str(job.session_key)),
-    ("handoffId", base_codec::json_str(job.handoff_id)),
-  ])
-  let rep = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.origin_station, req, None)
+  let rep = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.origin_station, handoff_chat_status_request(job.ws, job.handoff_id, job.session_key), None)
   let (st, answer) = match rep.result { Ok(ans) => (field(ans.json(), "status"), base_codec::json_stringify(ans.json())); Err(_) => ("", "") }
   if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, st == "committed", st == "not_committed", answer)) { wake() }
 }
