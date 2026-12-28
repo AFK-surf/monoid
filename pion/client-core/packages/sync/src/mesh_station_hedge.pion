@@ -452,8 +452,37 @@ fn MeshStationTransport::open_events_k(
     self.events_link_k(pk, header_said(headers, "traceparent").unwrap_or(""), trace, said=hub_fallback_said(headers), asker=mesh_asker("GET", path))
   }
   let sent = hub_fallback_stripped(headers)
+  let failed : Array[(mesh::Link, effect::EffectError)] = []
   let ask = fn(l : mesh::Link, done : (effect::Exit[mesh::Reply]) -> Unit) -> Unit {
-    l.request_k("GET", admin_api_path(path), done, headers=sent, headers_at_send=station_headers_at_send(sent, trace))
+    for failure in failed {
+      if failure.0.uid == l.uid {
+        done(effect::Exit::Failed(failure.1))
+        return
+      }
+    }
+    let mut traceparent = header_said(sent, "traceparent").unwrap_or("")
+    let at_send = match station_headers_at_send(sent, trace) {
+      Some(headers_now) => Some(fn() -> Array[(String, String)] {
+        let current = headers_now()
+        traceparent = header_said(current, "traceparent").unwrap_or("")
+        current
+      })
+      None => None
+    }
+    l.request_k("GET", admin_api_path(path), fn(out : effect::Exit[mesh::Reply]) -> Unit {
+      if out is effect::Exit::Failed(e) {
+        if let Some(err) = mesh::mesh_error_of(e) {
+          if err.code == "mesh" && !err.refused {
+            let (path, _) = l.way()
+            let failure = events_head_error(err, "Mesh/" + path.unwrap_or("unknown"), l.uid.to_string(), traceparent)
+            failed.push((l, failure))
+            done(effect::Exit::Failed(failure))
+            return
+          }
+        }
+      }
+      done(out)
+    }, headers=sent, headers_at_send=at_send)
   }
   pick(fn(cex : effect::Exit[mesh::Link]) -> Unit {
     match cex {
@@ -484,7 +513,20 @@ fn MeshStationTransport::open_events_k(
             }
             event_reply_k(reply, path, on_headers, on_chunk, k)
           }
-          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Failed(e) => {
+            // Retire only failed ways, after the race has settled. Closing one during the race would
+            // trigger its replacement branch and bypass the event loop's backoff.
+            match self.events_on {
+              Some((n, _)) if n == asked && !effect::is_interrupted() => {
+                for failure in failed {
+                  let on = failure.0
+                  if on.usable() { self.drop_way(link=Some(on)) }
+                }
+              }
+              _ => ()
+            }
+            k(effect::Exit::Failed(e))
+          }
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         }
       })

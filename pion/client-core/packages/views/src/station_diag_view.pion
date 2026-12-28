@@ -127,6 +127,7 @@ fn sd_cause_summary(lang : String, cause : String, brand : String, late : Int) -
     return i18n::tr(lang, "core-views.station.diag.summary.update_late", args=[("n", late.to_string())])
   }
   let key = match cause {
+    "events_head" => "core-views.station.diag.events_head"
     "network" => "core-views.station.diag.summary.network"
     "unreached" => "core-views.station.diag.summary.unreached"
     "station" => "core-views.station.diag.summary.station"
@@ -140,6 +141,7 @@ fn sd_cause_summary(lang : String, cause : String, brand : String, late : Int) -
 
 fn sd_chain(lang : String, chain : String, station : String) -> String {
   let key = match chain {
+    "events_head" => "core-views.station.diag.events_head"
     "network" => "core-views.station.diag.chain.network"
     "relays_down" => "core-views.station.diag.chain.relays_down"
     "updating" => "core-views.station.diag.chain.updating"
@@ -214,7 +216,9 @@ pub fn project_station_diag(input : StationDiagInput) -> core_bus::TypedStationD
   let lang = input.lang
   let link = input.link
   let is_down = diag_link_down(link)
-  let cause = if is_down {
+  let cause = if link.cause == Some("events_head") {
+    "events_head"
+  } else if is_down {
     match link.cause {
       Some(c) => if c == "network" || c == "unreached" || c == "station" || c == "lock" || c == "updating" || c == "update_late" { c } else if input.cloud_down { "network" } else { "station" }
       None => if input.cloud_down { "network" } else { "station" }
@@ -353,6 +357,8 @@ pub fn project_station_diag(input : StationDiagInput) -> core_bus::TypedStationD
     (("warn", sd_hop_label(lang, "rejected")), "error")
   } else if cause == "station" {
     (("error", sd_hop_label(lang, "offline")), "station")
+  } else if cause == "events_head" {
+    (("error", sd_hop_label(lang, "no_response")), "events_head")
   } else if cause == "silent" {
     (("error", sd_hop_label(lang, "no_response")), "silent")
   } else {
