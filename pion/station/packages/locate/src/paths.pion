@@ -109,11 +109,19 @@ struct ClaudeIndex {
   failed : Array[(Int, String)]
   non_ascii_projects : Array[(Int, String)]
   all_projects : Array[(Int, String)]
+  project_dirs_lower : Map[String, Bool]
+  mut has_non_ascii_project_name : Bool
 }
 
 let CLAUDE_MISS_WAIT_FIRST_MS : Int64 = 1000L
 
 let CLAUDE_MISS_WAIT_MAX_MS : Int64 = 60000L
+
+/// Minimum probes to the same flat transcript directory before upgrading from live `kept_fs`
+/// stats to a cached directory listing (`FlatDirEntry`). Keeps small-batch lookups (`< 8`
+/// probes, such as targeted export or usage-counter updates) at zero `readdir` calls while
+/// large scans still amortize directory listing across hundreds or thousands of sessions.
+let FLAT_DIR_CACHE_THRESHOLD : Int = 8
 
 struct MissWait {
   retry_at : Int64
@@ -121,6 +129,14 @@ struct MissWait {
 }
 
 /// Cached directory listing for flat transcript directories when `cache_dirs` is true.
+/// - `Absent` is cached only when `readdir` / `stat` confirms the directory does not exist
+///   (`Ok(None)` for ENOENT/ENOTDIR or a non-directory path).
+/// - `Unreadable` is cached on any transient or permission error (`Err(_)`, e.g. EACCES,
+///   EMFILE, EIO, or injected `readdir_err`), falling back to live `kept_fs` so sessions
+///   are never silently dropped or treated as missing.
+/// - Snapshot consistency boundary: once `Indexed` is populated on a `cache_dirs = true`
+///   finder, files created after that listing are not observed by that finder; `cache_dirs`
+///   must therefore be used only for a single background pass finder lifetime.
 enum FlatDirEntry {
   Absent
   Unreadable
@@ -152,14 +168,18 @@ pub struct Finder {
   mut failed_dirs : Map[String, Bool]
   mut failed_dir_keys : Array[String]
   mut readdir_err : Map[String, Bool]
-  /// Whether what the directories hold is read once and kept for this finder's life (`cache_dirs`):
-  /// for one pass of many lookups (the replica export's), never a finder that lives on across them (the live `Locator`).
+  /// Whether directory snapshots are kept for this finder's single-pass lifetime (`cache_dirs`).
+  /// Intended strictly for one background scan pass (history search, replica export, or usage
+  /// counter), never for a long-lived finder (such as live `Locator`): once a directory is
+  /// indexed, files created later in that directory are not visible until the next pass creates
+  /// a fresh finder.
   cache_dirs : Bool
   real_cache : Map[String, Option[String]]
   entries_cache : Map[String, Option[Array[String]]]
   rollout_cache : Map[String, Rollouts]
   claude_cache : Map[String, Option[ClaudeIndex]]
   dir_exists_cache : Map[String, Bool]
+  flat_dir_probes : Map[String, Int]
   flat_dir_cache : Map[String, FlatDirEntry]
   search_dirs_cache : Map[String, SearchDirs]
   /// How many times the shell was asked (`fs.stat`, `fs.readdir`, `fs.realpath`): what a test bounds.
@@ -193,6 +213,7 @@ pub fn Finder::new(
     rollout_cache: Map::new(),
     claude_cache: Map::new(),
     dir_exists_cache: Map::new(),
+    flat_dir_probes: Map::new(),
     flat_dir_cache: Map::new(),
     search_dirs_cache: Map::new(),
     asked: 0,
@@ -290,18 +311,20 @@ pub fn Finder::join(self : Finder, parts : Array[String]) -> String {
 
 struct LocateFs {
   stat : (String) -> Option[String]
+  stat_checked : (String) -> Result[Option[String], String]
   entries : (String) -> Option[Array[String]]
   typed_entries : (String) -> Option[Array[(String, String)]]
-  typed_entries_quiet : (String) -> Option[Array[(String, String)]]
+  typed_entries_quiet : (String) -> Result[Option[Array[(String, String)]], String]
   real : (String) -> Option[String]
 }
 
 fn Finder::fast_fs(self : Finder) -> LocateFs {
   LocateFs::{
     stat: fn(p : String) -> Option[String] { self.stat(p) },
+    stat_checked: fn(p : String) -> Result[Option[String], String] { self.stat_checked(p) },
     entries: fn(d : String) -> Option[Array[String]] { self.entries(d) },
     typed_entries: fn(d : String) -> Option[Array[(String, String)]] { self.typed_entries(d) },
-    typed_entries_quiet: fn(d : String) -> Option[Array[(String, String)]] { self.typed_entries_quiet(d) },
+    typed_entries_quiet: fn(d : String) -> Result[Option[Array[(String, String)]], String] { self.typed_entries_quiet(d) },
     real: fn(p : String) -> Option[String] { self.real(p) },
   }
 }
@@ -311,6 +334,31 @@ fn Finder::stat(self : Finder, path : String) -> Option[String] {
   match self.client.fs_stat_fast(path) {
     Ok(kind) => kind
     Err(_) => None
+  }
+}
+
+/// Stat `path` distinguishing confirmed absence (`Ok(None)` for ENOENT/ENOTDIR) from
+/// transient or permission errors (`Err(_)`), regardless of `client.tells`.
+fn Finder::stat_checked(self : Finder, path : String) -> Result[Option[String], String] {
+  self.asked = self.asked + 1
+  if self.client.going().is_err() {
+    return Err("station stopping")
+  }
+  match host_shim::fs_stat_local(path, follow=true, tell=true) {
+    Some(res) => return res
+    None => ()
+  }
+  match self.client.shell_sync_json(
+    "fs.stat",
+    base_codec::json_obj([
+      ("path", base_codec::json_str(path)),
+      ("tell", base_codec::json_bool(true)),
+    ]),
+  ) {
+    Ok(base_codec::Json::Str(kind)) => Ok(Some(kind))
+    Ok(base_codec::Json::Null) => Ok(None)
+    Ok(_) => Err("unexpected fs.stat response")
+    Err(e) => Err(e.message)
   }
 }
 
@@ -392,23 +440,53 @@ fn Finder::typed_entries(self : Finder, dir : String) -> Option[Array[(String, S
 fn Finder::typed_entries_quiet_raw(
   self : Finder,
   dir : String,
-  read : (String) -> Option[Array[(String, String)]],
-) -> Option[Array[(String, String)]] {
+  read : (String) -> Result[Option[Array[(String, String)]], String],
+) -> Result[Option[Array[(String, String)]], String] {
   self.asked = self.asked + 1
   match self.readdir_err.get(dir) {
-    Some(true) => return None
+    Some(true) => return Err("injected readdir_err")
     _ => ()
   }
   read(dir)
 }
 
-fn Finder::typed_entries_quiet(self : Finder, dir : String) -> Option[Array[(String, String)]] {
+fn Finder::typed_entries_quiet(self : Finder, dir : String) -> Result[Option[Array[(String, String)]], String] {
   self.typed_entries_quiet_raw(
     dir,
-    fn(d : String) -> Option[Array[(String, String)]] {
-      match self.client.fs_readdir_typed_fast(d) {
-        Ok(Some(entries)) => Some(entries)
-        _ => None
+    fn(d : String) -> Result[Option[Array[(String, String)]], String] {
+      if self.client.going().is_err() {
+        return Err("station stopping")
+      }
+      match host_shim::fs_readdir_typed_local(d, tell=true) {
+        Some(res) => return res
+        None => ()
+      }
+      let args = base_codec::json_obj([
+        ("path", base_codec::json_str(d)),
+        ("types", base_codec::json_bool(true)),
+        ("tell", base_codec::json_bool(true)),
+      ])
+      match self.client.shell_sync_json("fs.readdir", args) {
+        Ok(base_codec::Json::Arr(entries)) => {
+          let out : Array[(String, String)] = []
+          for i in 0..<entries.length() {
+            match entries[i] {
+              base_codec::Json::Arr(pair) => {
+                if pair.length() == 2 {
+                  match (pair[0], pair[1]) {
+                    (base_codec::Json::Str(name), base_codec::Json::Str(kind)) => out.push((name, kind))
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+          Ok(Some(out))
+        }
+        Ok(base_codec::Json::Null) => Ok(None)
+        Ok(_) => Err("unexpected fs.readdir response")
+        Err(e) => Err(e.message)
       }
     },
   )
@@ -419,9 +497,17 @@ fn Finder::dir_exists_cached_fs(self : Finder, dir : String, fs : LocateFs) -> B
     Some(known) => return known
     None => ()
   }
-  let ok = (fs.stat)(dir) == Some("dir")
-  self.dir_exists_cache.set(dir, ok)
-  ok
+  match (fs.stat_checked)(dir) {
+    Ok(Some("dir")) => {
+      self.dir_exists_cache.set(dir, true)
+      true
+    }
+    Ok(_) => {
+      self.dir_exists_cache.set(dir, false)
+      false
+    }
+    Err(_) => true
+  }
 }
 
 fn Finder::flat_dir_entry_fs(self : Finder, dir : String, fs : LocateFs) -> FlatDirEntry {
@@ -429,15 +515,8 @@ fn Finder::flat_dir_entry_fs(self : Finder, dir : String, fs : LocateFs) -> Flat
     Some(entry) => return entry
     None => ()
   }
-  match self.readdir_err.get(dir) {
-    Some(true) => {
-      self.flat_dir_cache.set(dir, FlatDirEntry::Unreadable)
-      return FlatDirEntry::Unreadable
-    }
-    _ => ()
-  }
   let entry = match (fs.typed_entries_quiet)(dir) {
-    Some(items) => {
+    Ok(Some(items)) => {
       let files : Map[String, Bool] = Map::new()
       let mut has_non_ascii = false
       for i in 0..<items.length() {
@@ -451,13 +530,16 @@ fn Finder::flat_dir_entry_fs(self : Finder, dir : String, fs : LocateFs) -> Flat
       }
       FlatDirEntry::Indexed(files, has_non_ascii)
     }
-    None => {
-      if (fs.stat)(dir) == Some("dir") {
-        FlatDirEntry::Unreadable
-      } else {
-        FlatDirEntry::Absent
+    Ok(None) => {
+      // Confirmed absent (ENOENT/ENOTDIR) or non-directory caches `Absent`;
+      // an existing directory or transient/permission `stat` error falls back to `Unreadable`.
+      match (fs.stat_checked)(dir) {
+        Ok(None) => FlatDirEntry::Absent
+        Ok(Some(kind)) if kind != "dir" => FlatDirEntry::Absent
+        _ => FlatDirEntry::Unreadable
       }
     }
+    Err(_) => FlatDirEntry::Unreadable
   }
   self.flat_dir_cache.set(dir, entry)
   entry
@@ -479,7 +561,19 @@ fn Finder::flat_kept_fs(self : Finder, dir : String, fname : String, fs : Locate
   if !self.cache_dirs || has_path_sep(fname) {
     return kept_fs(path, fs)
   }
-  match self.flat_dir_entry_fs(dir, fs) {
+  let entry = match self.flat_dir_cache.get(dir) {
+    Some(cached) => cached
+    None => {
+      let probes = self.flat_dir_probes.get(dir).unwrap_or(0) + 1
+      if probes < FLAT_DIR_CACHE_THRESHOLD {
+        self.flat_dir_probes.set(dir, probes)
+        return kept_fs(path, fs)
+      }
+      let _ = self.flat_dir_probes.remove(dir)
+      self.flat_dir_entry_fs(dir, fs)
+    }
+  }
+  match entry {
     FlatDirEntry::Absent => false
     FlatDirEntry::Unreadable => kept_fs(path, fs)
     FlatDirEntry::Indexed(files, has_non_ascii) => {
@@ -587,7 +681,7 @@ fn Finder::placed_in_fs(
   if runtime != "claude" {
     return None
   }
-  if self.cache_dirs {
+  let cached_idx : Option[ClaudeIndex] = if self.cache_dirs {
     if !self.dir_exists_cached_fs(dir, fs) {
       return None
     }
@@ -598,14 +692,25 @@ fn Finder::placed_in_fs(
             return None
           }
         }
+        Some(idx)
       }
-      _ => ()
+      _ => None
     }
+  } else {
+    None
   }
   let fname = id + ".jsonl"
   let kept_in = fn(at : String) -> Option[String] {
     match claude_project(at) {
       Some(project) => {
+        match cached_idx {
+          Some(idx) => {
+            if !idx.has_non_ascii_project_name && idx.project_dirs_lower.get(ascii_lower_str(project)).is_none() {
+              return None
+            }
+          }
+          None => ()
+        }
         let project_dir = self.join([dir, project])
         if self.flat_kept_fs(project_dir, fname, fs) {
           Some(self.join([project_dir, fname]))
@@ -822,9 +927,22 @@ fn Finder::claude_index_fs(
       return None
     }
   }
-  let index = ClaudeIndex::{ candidates: Map::new(), failed: [], non_ascii_projects: [], all_projects: [] }
+  let index = ClaudeIndex::{
+    candidates: Map::new(),
+    failed: [],
+    non_ascii_projects: [],
+    all_projects: [],
+    project_dirs_lower: Map::new(),
+    has_non_ascii_project_name: false,
+  }
   for i in 0..<projects.length() {
     let (project, pkind) = projects[i]
+    if has_non_ascii_byte(project) {
+      index.has_non_ascii_project_name = true
+    }
+    if pkind != "file" {
+      index.project_dirs_lower.set(ascii_lower_str(project), true)
+    }
     let project_dir = self.join([dir, project])
     if !(pkind == "dir" || (pkind != "file" && (fs.stat)(project_dir) == Some("dir"))) {
       continue

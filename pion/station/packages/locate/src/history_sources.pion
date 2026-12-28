@@ -223,19 +223,22 @@ pub fn HistoryRuntimeSources::next_page(
 
 /// Result of a page-level batch lookup for one session key.
 pub enum BatchHistorySource {
-  Missing
   Inline(Array[Option[Source]])
   Overflow
 }
 
-let BATCH_SESSIONS_SQL : String = "SELECT j.key, s.runtime_session_id, s.runtime, s.original_runtime, s.profile FROM json_each(?1) j JOIN sessions s ON s.key = j.value"
+let BATCH_SESSIONS_SQL : String = "SELECT j.key, s.runtime_session_id, s.runtime, s.profile FROM json_each(?1) j JOIN sessions s ON s.key = j.value"
 
 let BATCH_SOURCES_SQL : String = "SELECT j.key, r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile FROM json_each(?1) j JOIN sessions s ON s.key = j.value JOIN runtime_sessions r ON r.session_key = s.key ORDER BY r.session_key, r.at, r.rowid LIMIT ?2"
 
-fn batch_key_is_json_each_safe(key : base_codec::Json) -> Bool {
-  match key {
-    base_codec::Json::Str(_) | base_codec::Json::Num(_, _) | base_codec::Json::Bool(_) | base_codec::Json::Null => true
-    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => false
+/// Return true only when `k` compares identically under `JOIN sessions s ON s.key = j.value`
+/// via `json_each` and a direct `WHERE s.key = ?` bound parameter (`Str` and `Null` only).
+/// `Num`, `Bool`, `Arr`, and `Obj` fall back to per-session queries so SQLite TEXT affinity
+/// coercion on bound parameters stays 100% consistent with single-session lookups.
+pub fn is_batch_history_key_safe(k : base_codec::Json) -> Bool {
+  match k {
+    base_codec::Json::Str(_) | base_codec::Json::Null => true
+    _ => false
   }
 }
 
@@ -269,7 +272,7 @@ pub fn batch_history_sources(
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<keys.length() {
     let k = keys[i]
-    if !batch_key_is_json_each_safe(k) {
+    if !is_batch_history_key_safe(k) {
       return Ok(None)
     }
     let ks = sql_db::stringify_json(k)
@@ -301,7 +304,7 @@ pub fn batch_history_sources(
         Some(v) => v
         None => ""
       }
-      let fb_prof = cur.opt_str(4)
+      let fb_prof = cur.opt_str(3)
       found.set(
         idx,
         BatchSessionRow::{

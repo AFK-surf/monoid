@@ -197,11 +197,34 @@ test "locate::batch_history_sources matches HistoryRuntimeSources::open across e
     None => panic("missing session must not fallback")
   }
 
-  // Unrepresentable JSON key falls back cleanly to Ok(None).
+  // Unrepresentable or affinity-divergent JSON keys fall back cleanly to Ok(None).
+  debug_assert(locate::is_batch_history_key_safe(base_codec::json_str("k")), "Str key safe")
+  debug_assert(locate::is_batch_history_key_safe(base_codec::json_null()), "Null key safe")
+  debug_assert(!locate::is_batch_history_key_safe(base_codec::json_int(42)), "Num key unsafe")
+  debug_assert(!locate::is_batch_history_key_safe(base_codec::json_bool(true)), "Bool key unsafe")
+  debug_assert(!locate::is_batch_history_key_safe(base_codec::json_arr([])), "Arr key unsafe")
+  debug_assert(!locate::is_batch_history_key_safe(base_codec::json_obj([])), "Obj key unsafe")
   match hbt_must(locate::batch_history_sources(db, [base_codec::json_arr([])]), "array key") {
     None => ()
     Some(_) => panic("non-scalar key must return Ok(None)")
   }
+  match hbt_must(locate::batch_history_sources(db, [base_codec::json_bool(true)]), "bool key") {
+    None => ()
+    Some(_) => panic("bool key must return Ok(None)")
+  }
+
+  // Numeric key regression: TEXT key "42" matches bound integer 42 in direct SQL (`WHERE key = ?`)
+  // via SQLite column affinity, whereas `json_each` JOIN does not coerce integer to TEXT.
+  // Rejecting Num in batch_history_sources forces fallback to HistoryRuntimeSources::open with 100% parity.
+  hbt_insert_session(db, "42", "agy", "p1", Some("rs-num"), "ws1", 99L)
+  hbt_insert_rs(db, "42", "rs-num", Some("p1"), 99L, Some("agy"))
+  match hbt_must(locate::batch_history_sources(db, [base_codec::json_int(42)]), "num key") {
+    None => ()
+    Some(_) => panic("numeric key must return Ok(None) to fall back")
+  }
+  let num_fallback = hbt_open_all_sources(db, base_codec::json_int(42))
+  let num_direct = hbt_must(locate::history_sources(db, base_codec::json_int(42)), "direct history_sources num")
+  debug_assert(num_fallback.length() == 1 && hbt_sources_eq(num_fallback, num_direct), "numeric fallback 100% matches direct query")
 
   // Seed diverse sessions:
   // s-empty: no runtime_sessions and null runtime_session_id -> []
@@ -455,6 +478,242 @@ test "builders_search::hist_step_prod invalidates page batch immediately on cros
     Err(e) => panic("case 5 failed: " + e)
   }
   debug_assert(hits5.length() == 1 && hits5[0] == "s-4", "case 5 same-conn runtime_sessions invalidation found s-4")
+
+  db_r.close()
+  db_w.close()
+  hbt_cleanup(root)
+}
+
+test "history batch boundary: exact 128 and 129 rows, PRAGMA query_only=ON, and non-WAL invalidation" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let root = hbt_tmp("bounds")
+  debug_assert(station_sys::mkdir_p(root + "/transcripts/agy"), "mkdir agy")
+
+  // 1. Exact 128 vs 129 runtime_sessions boundary in locate::batch_history_sources.
+  let db_rs = hbt_must(sql_db::Db::create(root + "/rs-bounds.db"), "create rs db")
+  let _ = hbt_must(station_store::init_schema(db_rs, 1), "init rs schema")
+  hbt_insert_session(db_rs, "rs-128", "agy", "p1", Some("r128-0"), "ws-b", 100L)
+  hbt_insert_session(db_rs, "rs-129", "agy", "p1", Some("r129-0"), "ws-b", 101L)
+  let _ = hbt_must(
+    db_rs.tx_err(
+      fn(tx : sql_db::Db) -> Result[Unit, String] {
+        for i in 0..<128 {
+          hbt_insert_rs(tx, "rs-128", "r128-" + i.to_string(), Some("p1"), 10L + i.to_int64(), Some("agy"))
+        }
+        for i in 0..<129 {
+          hbt_insert_rs(tx, "rs-129", "r129-" + i.to_string(), Some("p1"), 10L + i.to_int64(), Some("agy"))
+        }
+        Ok(())
+      },
+      fn(e : sql_db::SqlError) -> String { e.message },
+    ),
+    "seed 128/129 runtime_sessions",
+  )
+  let rs_map = match hbt_must(
+    locate::batch_history_sources(db_rs, [base_codec::json_str("rs-128"), base_codec::json_str("rs-129")]),
+    "batch 128/129",
+  ) {
+    Some(m) => m
+    None => panic("expected Some map for 128/129")
+  }
+  match rs_map.get(sql_db::stringify_json(base_codec::json_str("rs-128"))) {
+    Some(locate::BatchHistorySource::Inline(got)) => {
+      let want = hbt_open_all_sources(db_rs, base_codec::json_str("rs-128"))
+      debug_assert(got.length() == 128 && hbt_sources_eq(got, want), "exact 128 rows must be Inline with 1:1 parity")
+    }
+    _ => panic("exact 128 rows must be Inline")
+  }
+  match rs_map.get(sql_db::stringify_json(base_codec::json_str("rs-129"))) {
+    Some(locate::BatchHistorySource::Overflow) => ()
+    _ => panic("exact 129 rows must be Overflow")
+  }
+  db_rs.close()
+
+  // 2. Exact 128-session and 129-session page boundaries in hist_step_prod.
+  let seed_n = fn(db_path : String, n : Int, needle : String, hits : Array[Int]) -> Unit {
+    let db = hbt_must(sql_db::Db::create(db_path), "create " + db_path)
+    let _ = hbt_must(station_store::init_schema(db, 1), "init schema")
+    let _ = hbt_must(
+      db.tx_err(
+        fn(tx : sql_db::Db) -> Result[Unit, String] {
+          for i in 0..<n {
+            let k = "b-" + i.to_string()
+            let rsid = "brs-" + n.to_string() + "-" + i.to_string()
+            hbt_insert_session(tx, k, "agy", "p1", Some(rsid), "ws-b", 1000L + i.to_int64())
+            hbt_insert_rs(tx, k, rsid, Some("p1"), 1000L + i.to_int64(), Some("agy"))
+          }
+          Ok(())
+        },
+        fn(e : sql_db::SqlError) -> String { e.message },
+      ),
+      "seed sessions",
+    )
+    for idx in hits {
+      let rsid = "brs-" + n.to_string() + "-" + idx.to_string()
+      hbt_write(root + "/transcripts/agy/" + rsid + ".jsonl", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"" + needle + "\"}\n")
+    }
+    db.close()
+  }
+
+  let db128_path = root + "/s128.db"
+  seed_n(db128_path, 128, "needle_128_exact", [127, 0])
+  let db128 = hbt_must(sql_db::Db::attach(db128_path, wait_ms=5000), "attach 128")
+  let (r128, st128) = hbt_run_history_search(db128, root, ["needle_128_exact"], "ws-b", 10)
+  let h128 = hbt_hit_sessions(hbt_must(r128, "search 128"))
+  debug_assert(st128.total_sessions == 128 && st128.sessions == 128, "exact 128 visited")
+  debug_assert(h128 == ["b-127", "b-0"], "exact 128 hits")
+  db128.close()
+
+  let db129_path = root + "/s129.db"
+  seed_n(db129_path, 129, "needle_129_exact", [128, 127, 1, 0])
+  let db129 = hbt_must(sql_db::Db::attach(db129_path, wait_ms=5000), "attach 129")
+  let (r129, st129) = hbt_run_history_search(db129, root, ["needle_129_exact"], "ws-b", 10)
+  let h129 = hbt_hit_sessions(hbt_must(r129, "search 129"))
+  debug_assert(st129.total_sessions == 129 && st129.sessions == 129, "exact 129 visited")
+  debug_assert(h129 == ["b-128", "b-127", "b-1", "b-0"], "exact 129 hits across 128+1 pages")
+
+  // 3. Switch to non-WAL (DELETE) journal mode before attaching query_only reader so both
+  //    query_only=ON and non-WAL cross-conn invalidation are verified on the 129-session DB.
+  let jm_set = hbt_must(db129.all("PRAGMA journal_mode = DELETE", []), "set journal_mode delete")
+  let jm = match jm_set[0].get("journal_mode") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  debug_assert(jm == "delete", "expected non-WAL delete journal mode, got " + jm)
+
+  let db_qo = hbt_must(sql_db::Db::attach(db129_path, wait_ms=5000), "attach query_only")
+  let _ = hbt_must(db_qo.exec("PRAGMA query_only = ON"), "set query_only")
+  match hbt_must(locate::batch_history_sources(db_qo, [base_codec::json_str("b-0"), base_codec::json_str("b-128")]), "qo batch") {
+    Some(m) => debug_assert(m.length() == 2, "query_only batch_history_sources returns both")
+    None => panic("query_only batch_history_sources must succeed")
+  }
+  let qo_sql = [0]
+  db_qo.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, _ms : Int) -> Unit {
+    qo_sql[0] = qo_sql[0] + 1
+  }))
+  let (rqo, stqo) = hbt_run_history_search(db_qo, root, ["needle_129_exact"], "ws-b", 10)
+  let hqo = hbt_hit_sessions(hbt_must(rqo, "search query_only"))
+  debug_assert(stqo.total_sessions == 129 && hqo == ["b-128", "b-127", "b-1", "b-0"], "query_only 129 hits parity")
+  debug_assert(qo_sql[0] < 60, "query_only batched SQL bounded, got " + qo_sql[0].to_string())
+
+  // 4. Non-WAL (DELETE journal mode) cross-conn invalidation (also exercising query_only reader).
+  let client_nw = builders_core::ShellClient::new()
+  let finder_nw = locate::Finder::new(client_nw, "/", cache_dirs=true)
+  let asker_nw = builders_search::Asker::{ workspace: "ws-b", home: true, scopes: ["write"] }
+  let now_nw = host_shim::now_ms()
+  let st_nw = builders_search::HistoriesStepper::new(root, "/", ["absent_nw_tok"], asker_nw, 10, 0, now_nw, until_ms=Some(now_nw + 60000L))
+  let mut step_nw = 0
+  let mut res_nw : Result[Option[String], String] = Ok(None)
+  while true {
+    if step_nw == 3 {
+      let _ = hbt_must(db129.run("UPDATE sessions SET ws = 'other-ws' WHERE key = 'b-125'", []), "non-WAL cross-conn write")
+    }
+    match builders_search::hist_step_prod(st_nw, db_qo, client_nw, finder_nw, false) {
+      builders_search::HistStepResult::Yielded => step_nw = step_nw + 1
+      builders_search::HistStepResult::Finished(v) => { res_nw = Ok(v); break }
+      builders_search::HistStepResult::Failed(e) => { res_nw = Err(e); break }
+    }
+  }
+  debug_assert(res_nw == Err("the session changed while searching; search again"), "non-WAL + query_only cross-conn invalidation")
+
+  db_qo.close()
+  db129.close()
+  hbt_cleanup(root)
+}
+
+test "builders_search::hist_step_prod invalidates on conn switch, InFiles pause, and InMentions pause" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let root = hbt_tmp("phases")
+  debug_assert(station_sys::mkdir_p(root + "/transcripts/agy"), "mkdir agy")
+
+  // 1. Same stepper switching DB connection mid-page (identical dv/tc, different conn_token).
+  let make_pair_db = fn(path : String, mutate_s2 : Bool) -> sql_db::Db {
+    let db = hbt_must(sql_db::Db::create(path), "create " + path)
+    let _ = hbt_must(station_store::init_schema(db, 1), "init schema")
+    for i in 0..<6 {
+      let k = "c-" + i.to_string()
+      let ws = if mutate_s2 && i == 2 { "other-ws" } else { "ws-p" }
+      hbt_insert_session(db, k, "agy", "p1", Some("crs-" + i.to_string()), ws, 1000L + i.to_int64())
+      hbt_insert_rs(db, k, "crs-" + i.to_string(), Some("p1"), 1000L + i.to_int64(), Some("agy"))
+    }
+    db.close()
+    hbt_must(sql_db::Db::attach(path, wait_ms=5000), "attach " + path)
+  }
+  let db_c1 = make_pair_db(root + "/conn1.db", false)
+  let db_c2 = make_pair_db(root + "/conn2.db", true)
+  debug_assert(db_c1.conn_token() != db_c2.conn_token(), "distinct conn_tokens")
+  debug_assert(db_c1.total_changes() == 0L && db_c2.total_changes() == 0L, "both fresh connections have total_changes == 0")
+  let client_c = builders_core::ShellClient::new()
+  let finder_c = locate::Finder::new(client_c, "/", cache_dirs=true)
+  let asker_c = builders_search::Asker::{ workspace: "ws-p", home: true, scopes: ["write"] }
+  let now_c = host_shim::now_ms()
+  let st_c = builders_search::HistoriesStepper::new(root, "/", ["absent_conn_tok"], asker_c, 10, 0, now_c, until_ms=Some(now_c + 60000L))
+  let mut step_c = 0
+  let mut res_c : Result[Option[String], String] = Ok(None)
+  while true {
+    let use_db = if step_c < 2 { db_c1 } else { db_c2 }
+    match builders_search::hist_step_prod(st_c, use_db, client_c, finder_c, false) {
+      builders_search::HistStepResult::Yielded => step_c = step_c + 1
+      builders_search::HistStepResult::Finished(v) => { res_c = Ok(v); break }
+      builders_search::HistStepResult::Failed(e) => { res_c = Err(e); break }
+    }
+  }
+  debug_assert(res_c == Err("the session changed while searching; search again"), "conn switch invalidated page batch")
+  db_c1.close()
+  db_c2.close()
+
+  // 2. External write while paused in InFiles (P10: >= 64 runtime_sessions on first session).
+  let p_db_path = root + "/phases.db"
+  let db_init = hbt_must(sql_db::Db::create(p_db_path), "create phases db")
+  let _ = hbt_must(station_store::init_schema(db_init, 1), "init phases schema")
+  let _ = db_init.set_journal_wal()
+  hbt_insert_session(db_init, "p-files", "agy", "p1", Some("pf-0"), "ws-f", 2000L)
+  for i in 0..<70 {
+    hbt_insert_rs(db_init, "p-files", "pf-" + i.to_string(), Some("p1"), 2000L + i.to_int64(), Some("agy"))
+  }
+  hbt_insert_session(db_init, "p-mentions", "agy", "p1", Some("pm-0"), "ws-m", 3000L)
+  hbt_insert_rs(db_init, "p-mentions", "pm-0", Some("p1"), 3000L, Some("agy"))
+  hbt_write(root + "/transcripts/agy/pm-0.jsonl", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"ordinary line without needle\"}\n")
+  db_init.close()
+
+  let db_r = hbt_must(sql_db::Db::attach(p_db_path, wait_ms=5000), "attach phases reader")
+  let db_w = hbt_must(sql_db::Db::attach(p_db_path, wait_ms=5000), "attach phases writer")
+
+  // Pause at InFiles: step 0 yields AfterSessionPause(0), step 1 processes 64 sources and yields InFiles(0).
+  let client_f = builders_core::ShellClient::new()
+  let finder_f = locate::Finder::new(client_f, "/", cache_dirs=true)
+  let asker_f = builders_search::Asker::{ workspace: "ws-f", home: true, scopes: ["write"] }
+  let now_f = host_shim::now_ms()
+  let st_f = builders_search::HistoriesStepper::new(root, "/", ["absent_f_tok"], asker_f, 10, 0, now_f, until_ms=Some(now_f + 60000L))
+  debug_assert(builders_search::hist_step_prod(st_f, db_r, client_f, finder_f, false) is builders_search::HistStepResult::Yielded, "InFiles step 0 yields AfterSessionPause")
+  debug_assert(builders_search::hist_step_prod(st_f, db_r, client_f, finder_f, false) is builders_search::HistStepResult::Yielded, "InFiles step 1 yields at P10")
+  debug_assert(st_f.stats().sessions == 1, "entered session 0 before P10 yield")
+  let _ = hbt_must(db_w.run("UPDATE sessions SET ws = 'other-ws' WHERE key = 'p-files'", []), "mutate ws during InFiles pause")
+  let rf = builders_search::hist_step_prod(st_f, db_r, client_f, finder_f, false)
+  match rf {
+    builders_search::HistStepResult::Failed(msg) => debug_assert(msg == "the session changed while searching; search again", "InFiles resume detected external write")
+    _ => panic("InFiles resume must fail with visibility error")
+  }
+
+  // 3. External write while paused in InMentions (P11: after reading first non-matching transcript chunk).
+  let client_m = builders_core::ShellClient::new()
+  let finder_m = locate::Finder::new(client_m, "/", cache_dirs=true)
+  let asker_m = builders_search::Asker::{ workspace: "ws-m", home: true, scopes: ["write"] }
+  let now_m = host_shim::now_ms()
+  let st_m = builders_search::HistoriesStepper::new(root, "/", ["absent_m_tok"], asker_m, 10, 0, now_m, until_ms=Some(now_m + 60000L))
+  let text_reads = [0]
+  let on_read = Some(fn() -> Unit { text_reads[0] = text_reads[0] + 1 })
+  debug_assert(builders_search::hist_step_prod(st_m, db_r, client_m, finder_m, false, on_text_read=on_read) is builders_search::HistStepResult::Yielded, "InMentions step 0 yields AfterSessionPause")
+  debug_assert(builders_search::hist_step_prod(st_m, db_r, client_m, finder_m, false, on_text_read=on_read) is builders_search::HistStepResult::Yielded, "InMentions step 1 yields at P11")
+  debug_assert(text_reads[0] == 1, "step 1 read chunk 1 and paused in InMentions")
+  let _ = hbt_must(db_w.run("UPDATE sessions SET ws = 'other-ws' WHERE key = 'p-mentions'", []), "mutate ws during InMentions pause")
+  let rm = builders_search::hist_step_prod(st_m, db_r, client_m, finder_m, false, on_text_read=on_read)
+  match rm {
+    builders_search::HistStepResult::Failed(msg) => debug_assert(msg == "the session changed while searching; search again", "InMentions resume detected external write")
+    _ => panic("InMentions resume must fail with visibility error")
+  }
 
   db_r.close()
   db_w.close()

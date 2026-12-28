@@ -1518,13 +1518,6 @@ fn HistoriesStepper::step_with(
   HistStepResult::Finished(None)
 }
 
-fn hist_batch_key_safe(k : base_codec::Json) -> Bool {
-  match k {
-    base_codec::Json::Str(_) | base_codec::Json::Num(_, _) | base_codec::Json::Bool(_) | base_codec::Json::Null => true
-    base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => false
-  }
-}
-
 fn hist_page_batch_fresh(b : HistoryPageBatch, db : sql_db::Db) -> Bool {
   if !b.valid || b.conn_token != db.conn_token() || db.total_changes() != b.total_changes {
     return false
@@ -1575,7 +1568,7 @@ fn hist_load_page_batch(
   let mut all_safe = true
   for i in start..<end {
     let k = row_field(stepper.sessions[i], "key")
-    if !hist_batch_key_safe(k) {
+    if !locate::is_batch_history_key_safe(k) {
       all_safe = false
       break
     }
@@ -1802,7 +1795,7 @@ pub fn hist_step_prod(
                     }
                     return Ok(out)
                   }
-                  Some(locate::BatchHistorySource::Missing) | None => return Ok([])
+                  None => return Ok([])
                   Some(locate::BatchHistorySource::Overflow) => ()
                 }
               }

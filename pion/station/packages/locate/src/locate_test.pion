@@ -532,6 +532,28 @@ fn test_stat_with(
   }
 }
 
+fn test_err_is_not_found(msg : String) -> Bool {
+  msg == "ENOENT" || msg == "ENOTDIR"
+}
+
+fn test_stat_checked_with(
+  finder : Finder,
+  path : String,
+  sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
+) -> Result[Option[String], String] {
+  finder.asked = finder.asked + 1
+  let args = base_codec::json_obj([
+    ("path", base_codec::json_str(path)),
+    ("tell", base_codec::json_bool(true)),
+  ])
+  match sync_fn("fs.stat", args) {
+    Ok(base_codec::Json::Str(kind)) => Ok(Some(kind))
+    Ok(base_codec::Json::Null) => Ok(None)
+    Ok(_) => Err("unexpected fs.stat response")
+    Err(e) => if test_err_is_not_found(e.message) { Ok(None) } else { Err(e.message) }
+  }
+}
+
 fn test_typed_entries_with(
   finder : Finder,
   dir : String,
@@ -634,13 +656,14 @@ fn test_typed_entries_quiet_with(
   finder : Finder,
   dir : String,
   sync_fn : (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError],
-) -> Option[Array[(String, String)]] {
+) -> Result[Option[Array[(String, String)]], String] {
   finder.typed_entries_quiet_raw(
     dir,
-    fn(d : String) -> Option[Array[(String, String)]] {
+    fn(d : String) -> Result[Option[Array[(String, String)]], String] {
       let args = base_codec::json_obj([
         ("path", base_codec::json_str(d)),
         ("types", base_codec::json_bool(true)),
+        ("tell", base_codec::json_bool(true)),
       ])
       match sync_fn("fs.readdir", args) {
         Ok(base_codec::Json::Arr(entries)) => {
@@ -658,9 +681,11 @@ fn test_typed_entries_quiet_with(
               _ => ()
             }
           }
-          Some(out)
+          Ok(Some(out))
         }
-        _ => None
+        Ok(base_codec::Json::Null) => Ok(None)
+        Ok(_) => Err("unexpected fs.readdir response")
+        Err(e) => if test_err_is_not_found(e.message) { Ok(None) } else { Err(e.message) }
       }
     },
   )
@@ -672,9 +697,10 @@ fn test_sync_fs(
 ) -> LocateFs {
   LocateFs::{
     stat: fn(p : String) -> Option[String] { test_stat_with(finder, p, sync_fn) },
+    stat_checked: fn(p : String) -> Result[Option[String], String] { test_stat_checked_with(finder, p, sync_fn) },
     entries: fn(d : String) -> Option[Array[String]] { test_entries_with(finder, d, sync_fn) },
     typed_entries: fn(d : String) -> Option[Array[(String, String)]] { test_typed_entries_with(finder, d, sync_fn) },
-    typed_entries_quiet: fn(d : String) -> Option[Array[(String, String)]] { test_typed_entries_quiet_with(finder, d, sync_fn) },
+    typed_entries_quiet: fn(d : String) -> Result[Option[Array[(String, String)]], String] { test_typed_entries_quiet_with(finder, d, sync_fn) },
     real: fn(p : String) -> Option[String] { test_real_with(finder, p, sync_fn) },
   }
 }
@@ -1038,7 +1064,13 @@ test "Claude miss backoff still allows immediate placed_in hits, honors use_hint
         Err(builders_core::shell_error("ENOENT"))
       }
     } else if op == "fs.stat" {
-      if cached_files.contains(path) { Ok(base_codec::json_str("file")) } else { Err(builders_core::shell_error("ENOENT")) }
+      if cached_files.contains(path) {
+        Ok(base_codec::json_str("file"))
+      } else if path == root || path == root + "/other" {
+        Ok(base_codec::json_str("dir"))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
     } else if op == "fs.realpath" {
       Ok(base_codec::json_str(path))
     } else {
@@ -1051,7 +1083,7 @@ test "Claude miss backoff still allows immediate placed_in hits, honors use_hint
   let readdirs_after = cached_readdirs.length()
   tc = 120000L
   expect_loc(cached.transcript_path_fs("claude", "/data", [], "s3", ["/w/here"], true, cached_fs).is_none(), "cached single-pass keeps miss")
-  // Absent root dir and single-pass elsewhere miss are cached: zero extra stats or readdirs.
+  // Existing root dir index and single-pass elsewhere miss are cached: zero extra stats or readdirs.
   expect_loc(cached.asked() - asked_after == 0, "cached single-pass issued zero extra filesystem calls: " + (cached.asked() - asked_after).to_string())
   expect_loc(cached_readdirs.length() == readdirs_after, "cached single-pass did not re-enter readdir")
 }
@@ -1115,24 +1147,28 @@ test "Finder cache_dirs: flat runtimes cache misses at 0 syscalls, validate hits
   }
   let fs = test_sync_fs(finder, sync_fn)
 
-  // Warm agy, cursor, acp caches with one miss each.
+  // Warm agy, cursor, acp caches past the lazy flat-dir threshold (8 probes per dir).
   let acp_id = fn(local_uuid : String) -> String {
     match encode_acp_session_id(local_uuid, "p1", "raw-1") {
       Some(v) => v
       None => panic("encode_acp_session_id failed")
     }
   }
-  expect_loc(finder.transcript_path_fs("agy", "/data", ["/p1"], "miss0", [], true, fs).is_none(), "agy warm miss")
-  expect_loc(finder.transcript_path_fs("cursor", "/data", ["/p1"], "miss0", [], true, fs).is_none(), "cursor warm miss")
-  let acp_miss = acp_id("00112233-4455-4677-8899-000000000000")
-  expect_loc(finder.transcript_path_fs("acp", "/data", ["/p1"], acp_miss, [], true, fs).is_none(), "acp warm miss")
+  for w in 0..<8 {
+    let mid = "warm-miss-" + w.to_string()
+    let hex2 = (10 + w).to_string()
+    let acp_miss = acp_id("00112233-4455-4677-8899-0000000000" + hex2)
+    expect_loc(finder.transcript_path_fs("agy", "/data", ["/p1"], mid, [], true, fs).is_none(), "agy warm miss")
+    expect_loc(finder.transcript_path_fs("cursor", "/data", ["/p1"], mid, [], true, fs).is_none(), "cursor warm miss")
+    expect_loc(finder.transcript_path_fs("acp", "/data", ["/p1"], acp_miss, [], true, fs).is_none(), "acp warm miss")
+  }
 
   // Subsequent misses across agy, cursor, acp issue 0 syscalls (cached search dirs + flat dir index).
   let asked_warm = finder.asked()
   let reals_warm = reals.length()
   for i in 0..<20 {
     let mid = "absent-" + i.to_string()
-    let hex2 = (10 + i).to_string()
+    let hex2 = (30 + i).to_string()
     let acp_mid = acp_id("00112233-4455-4677-8899-0000000000" + hex2)
     expect_loc(finder.transcript_path_fs("agy", "/data", ["/p1"], mid, [], true, fs).is_none(), "agy cached miss")
     expect_loc(finder.transcript_path_fs("cursor", "/data", ["/p1"], mid, [], true, fs).is_none(), "cursor cached miss")
@@ -1202,6 +1238,9 @@ test "Finder cache_dirs: flat runtimes cache misses at 0 syscalls, validate hits
     }
   }
   let u_fs = test_sync_fs(u_finder, u_sync)
+  for i in 0..<8 {
+    expect_loc(u_finder.transcript_path_fs("agy", "/data", [], "u-miss-" + i.to_string(), [], true, u_fs).is_none(), "u miss")
+  }
   expect_loc(
     u_finder.transcript_path_fs("agy", "/data", [], "secret", [], true, u_fs) == Some("/data/transcripts/agy/secret.jsonl"),
     "chmod 0111 unreadable flat dir falls back to kept_fs and finds file",
@@ -1238,6 +1277,9 @@ test "Finder cache_dirs: flat runtimes cache misses at 0 syscalls, validate hits
     }
   }
   let na_fs = test_sync_fs(na_finder, na_sync)
+  for i in 0..<8 {
+    expect_loc(na_finder.transcript_path_fs("agy", "/data", [], "na-miss-" + i.to_string(), [], true, na_fs).is_none(), "na miss")
+  }
   expect_loc(
     na_finder.transcript_path_fs("agy", "/data", [], "alias", [], true, na_fs) == Some("/data/transcripts/agy/alias.jsonl"),
     "dir with non-ASCII entry falls back to kept_fs",
@@ -1304,4 +1346,251 @@ test "Finder cache_dirs: placed_in_fs skips absent root and populated claude_cac
     "present claude transcript still found",
   )
   expect_loc(finder.take_failed_dirs().length() == 0, "claude placed_in caching never pollutes failed_dirs")
+}
+
+test "Finder cache_dirs: flat dir lazy threshold avoids readdir for small batches and caches after 8 probes" {
+  let dir = "/data/transcripts/agy"
+  let files : Map[String, Bool] = Map::new()
+  files.set(dir + "/hit0.jsonl", true)
+  let readdirs : Array[String] = []
+  let stats : Array[String] = []
+  let finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let sync_fn = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.readdir" {
+      readdirs.push(path)
+      if path == dir {
+        Ok(mock_typed_arr([("hit0.jsonl", "file")]))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.stat" {
+      stats.push(path)
+      if files.contains(path) {
+        Ok(base_codec::json_str("file"))
+      } else if path == dir {
+        Ok(base_codec::json_str("dir"))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.realpath" {
+      Ok(base_codec::json_str(path))
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+  let fs = test_sync_fs(finder, sync_fn)
+
+  // Small batch (3 probes, including a hit and misses): zero readdir calls.
+  expect_loc(finder.transcript_path_fs("agy", "/data", [], "hit0", [], true, fs) == Some(dir + "/hit0.jsonl"), "probe 1 hit")
+  expect_loc(finder.transcript_path_fs("agy", "/data", [], "miss-1", [], true, fs).is_none(), "probe 2 miss")
+  expect_loc(finder.transcript_path_fs("agy", "/data", [], "miss-2", [], true, fs).is_none(), "probe 3 miss")
+  expect_loc(readdirs.length() == 0, "3 queries must issue 0 readdirs, got " + readdirs.length().to_string())
+
+  // Probes 4..7 remain below threshold (< 8): still 0 readdir calls.
+  for i in 3..<7 {
+    expect_loc(finder.transcript_path_fs("agy", "/data", [], "miss-" + i.to_string(), [], true, fs).is_none(), "probe < 8 miss")
+  }
+  expect_loc(readdirs.length() == 0, "7 queries must still issue 0 readdirs, got " + readdirs.length().to_string())
+
+  // Probe 8 reaches threshold (>= 8): triggers exactly 1 readdir and populates FlatDirEntry cache.
+  expect_loc(finder.transcript_path_fs("agy", "/data", [], "miss-7", [], true, fs).is_none(), "probe 8 upgrades cache")
+  expect_loc(readdirs.length() == 1, "8th query must trigger exactly 1 readdir, got " + readdirs.length().to_string())
+
+  // Subsequent misses issue 0 stat and 0 readdir calls.
+  let stats_after = stats.length()
+  let asked_after = finder.asked()
+  for i in 8..<20 {
+    expect_loc(finder.transcript_path_fs("agy", "/data", [], "miss-" + i.to_string(), [], true, fs).is_none(), "post-threshold miss")
+  }
+  expect_loc(readdirs.length() == 1, "post-threshold misses must not readdir again")
+  expect_loc(stats.length() == stats_after && finder.asked() == asked_after, "post-threshold misses must issue 0 stats")
+}
+
+test "Finder cache_dirs: transient readdir and stat errors stay Unreadable and recover via live stat" {
+  let dir = "/data/transcripts/agy"
+  let files : Map[String, Bool] = Map::new()
+  files.set(dir + "/recover.jsonl", true)
+  let transient_fail = [true]
+  let stats : Array[String] = []
+  let finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  finder.enable_failed_dir_tracking(Map::new())
+  let sync_fn = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.readdir" {
+      if transient_fail[0] {
+        Err(builders_core::shell_error("EMFILE"))
+      } else if path == dir {
+        Ok(mock_typed_arr([("recover.jsonl", "file")]))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.stat" {
+      stats.push(path)
+      if transient_fail[0] {
+        Err(builders_core::shell_error("EMFILE"))
+      } else if files.contains(path) {
+        Ok(base_codec::json_str("file"))
+      } else if path == dir {
+        Ok(base_codec::json_str("dir"))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.realpath" {
+      Ok(base_codec::json_str(path))
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+  let fs = test_sync_fs(finder, sync_fn)
+
+  // Hit the lazy threshold while BOTH readdir and stat return transient EMFILE.
+  // Directory must be cached as Unreadable (not Absent).
+  for i in 0..<8 {
+    expect_loc(finder.transcript_path_fs("agy", "/data", [], "t-miss-" + i.to_string(), [], true, fs).is_none(), "transient miss")
+  }
+  expect_loc(finder.take_failed_dirs().length() == 0, "transient flat dir error must not pollute failed_dirs")
+
+  // Transient error clears: subsequent session still uses live stat and finds the file.
+  transient_fail[0] = false
+  let stats_before = stats.length()
+  expect_loc(
+    finder.transcript_path_fs("agy", "/data", [], "recover", [], true, fs) == Some(dir + "/recover.jsonl"),
+    "subsequent lookup after transient error recovers via live stat",
+  )
+  expect_loc(stats.length() > stats_before, "Unreadable fallback must keep probing with live stat")
+
+  // Contrast: confirmed ENOENT on an absent directory caches Absent at 0 subsequent syscalls.
+  let absent_dir = "/data/transcripts/cursor"
+  let abs_stats = [0]
+  let abs_finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let abs_sync = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.stat" {
+      abs_stats[0] = abs_stats[0] + 1
+      Err(builders_core::shell_error("ENOENT"))
+    } else if op == "fs.readdir" {
+      Err(builders_core::shell_error("ENOENT"))
+    } else if op == "fs.realpath" {
+      Ok(base_codec::json_str(path))
+    } else {
+      Err(builders_core::shell_error("unsupported"))
+    }
+  }
+  let abs_fs = test_sync_fs(abs_finder, abs_sync)
+  for i in 0..<8 {
+    expect_loc(abs_finder.transcript_path_fs("cursor", "/data", [], "a-" + i.to_string(), [], true, abs_fs).is_none(), "absent warm")
+  }
+  let abs_asked = abs_finder.asked()
+  let abs_stats_warm = abs_stats[0]
+  expect_loc(abs_finder.transcript_path_fs("cursor", "/data", [], "a-later", [], true, abs_fs).is_none(), "absent cached")
+  expect_loc(abs_finder.asked() == abs_asked && abs_stats[0] == abs_stats_warm, "confirmed ENOENT caches Absent at 0 syscalls: " + absent_dir)
+
+  // Claude root dir transient stat error must not poison dir_exists_cache as false.
+  let c_root = "/data/transcripts/claude"
+  let c_fail = [true]
+  let c_finder = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let c_sync = fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") {
+      Some(base_codec::Json::Str(p)) => p
+      _ => ""
+    }
+    if op == "fs.stat" {
+      if c_fail[0] {
+        Err(builders_core::shell_error("EACCES"))
+      } else if path == c_root || path == c_root + "/-w-ok" {
+        Ok(base_codec::json_str("dir"))
+      } else if path == c_root + "/-w-ok/s-rec.jsonl" {
+        Ok(base_codec::json_str("file"))
+      } else {
+        Err(builders_core::shell_error("ENOENT"))
+      }
+    } else if op == "fs.realpath" {
+      Ok(base_codec::json_str(path))
+    } else {
+      Err(builders_core::shell_error("ENOENT"))
+    }
+  }
+  let c_fs = test_sync_fs(c_finder, c_sync)
+  expect_loc(c_finder.placed_in_fs("claude", c_root, "s-rec", ["/w/ok"], c_fs).is_none(), "claude transient fail misses")
+  c_fail[0] = false
+  expect_loc(
+    c_finder.placed_in_fs("claude", c_root, "s-rec", ["/w/ok"], c_fs) == Some(c_root + "/-w-ok/s-rec.jsonl"),
+    "claude dir_exists_cache must not cache false on transient error",
+  )
+}
+
+test "Finder cache_dirs: flat dir cache snapshot boundary does not observe files created after listing until next finder" {
+  let dir = "/data/transcripts/agy"
+  let files : Map[String, Bool] = Map::new()
+  files.set(dir + "/before.jsonl", true)
+  let dir_entries : Array[(String, String)] = [("before.jsonl", "file")]
+  let make_sync = fn() -> (String, base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+      let path = match base_codec::json_get(args, "path") {
+        Some(base_codec::Json::Str(p)) => p
+        _ => ""
+      }
+      if op == "fs.readdir" {
+        if path == dir {
+          Ok(mock_typed_arr(dir_entries))
+        } else {
+          Err(builders_core::shell_error("ENOENT"))
+        }
+      } else if op == "fs.stat" {
+        if files.contains(path) {
+          Ok(base_codec::json_str("file"))
+        } else if path == dir {
+          Ok(base_codec::json_str("dir"))
+        } else {
+          Err(builders_core::shell_error("ENOENT"))
+        }
+      } else if op == "fs.realpath" {
+        Ok(base_codec::json_str(path))
+      } else {
+        Err(builders_core::shell_error("unsupported"))
+      }
+    }
+  }
+
+  let cached = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let cfs = test_sync_fs(cached, make_sync())
+  // Trigger flat dir listing on probe 8.
+  for i in 0..<8 {
+    expect_loc(cached.transcript_path_fs("agy", "/data", [], "snap-miss-" + i.to_string(), [], true, cfs).is_none(), "warm snapshot")
+  }
+  expect_loc(cached.transcript_path_fs("agy", "/data", [], "before", [], true, cfs) == Some(dir + "/before.jsonl"), "pre-existing file visible")
+
+  // Create a new file AFTER the directory listing snapshot was taken.
+  files.set(dir + "/created-later.jsonl", true)
+  dir_entries.push(("created-later.jsonl", "file"))
+
+  // Same single-pass cached finder observes its directory snapshot (misses newly created file).
+  expect_loc(
+    cached.transcript_path_fs("agy", "/data", [], "created-later", [], true, cfs).is_none(),
+    "same cached finder stays on its directory snapshot",
+  )
+
+  // A fresh single-pass finder (next scan) and an uncached live finder both observe the new file immediately.
+  let next_pass = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=true)
+  let nfs = test_sync_fs(next_pass, make_sync())
+  expect_loc(
+    next_pass.transcript_path_fs("agy", "/data", [], "created-later", [], true, nfs) == Some(dir + "/created-later.jsonl"),
+    "fresh single-pass finder sees newly created file",
+  )
+  let live = Finder::new(builders_core::ShellClient::new(), "/", cache_dirs=false)
+  let lfs = test_sync_fs(live, make_sync())
+  expect_loc(
+    live.transcript_path_fs("agy", "/data", [], "created-later", [], true, lfs) == Some(dir + "/created-later.jsonl"),
+    "live uncached finder sees newly created file",
+  )
 }
