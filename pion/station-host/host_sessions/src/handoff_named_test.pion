@@ -335,6 +335,43 @@ test "handoff_named: what could not be let go of stays held under its name, and 
   }
 }
 
+test "handoff_named: a chat staged here whose record is lost makes room for the next move of the chat" (w : World) {
+  station_sys::set_world(w)
+  // (this station had the chat before, or never)
+  for been in [false, true] { for lost in ["no record", "a broken one", "no files"] {
+    let now = lost + (if been { ", here before" } else { "" })
+    let a = lr_first("named-lost")
+    let b = lr_station("named-lost", "station-b")
+    if been {
+      lr_move(w, a, b, 1000L)
+      lr_move(w, b, a, 2000L)
+    }
+    ha_said(a, 4)
+    let half = hn_half(w, a, b, 10000L)
+    let record = handoff_in_path(b.dir, LR_KEY)
+    debug_assert(ha_state(b) == "4 waits" && (if lost == "a broken one" { station_sys::write_file_mode(record, "{".to_bytes(), 384, false) } else { station_sys::unlink(record) }), now)
+    // (asked back, that station finds nothing to let go of. Message 4 is given where the chat is)
+    debug_assert(!hco_let_go(b, half) && hn_has(b).starts_with("coming:ws-1, no record"), now + ": asked back: " + hn_has(b))
+    lr_run(a, "UPDATE deliveries SET delivered_at=10500 WHERE session=?1")
+    if lost == "no files" { hn_files_gone(b) } else { debug_assert(hco_prepared(w, b, "station-a", half) == "refused: the handoff was called off", now + ": its prepare late") }
+    // (what a move with all its files brings has no record of these either, and is that one's)
+    let moves = MoveHandle::new_inert(b.dir)
+    moves.shown.coming.with_lock(fn(idx) { idx.loaded = true; idx.coming.set("in-1", [LR_KEY]) })
+    let other = hco_prepared(w, LrStation::{ ..b, owner: TurnOwner::{ ..b.owner, moves: Some(moves) } }, "station-a", "h-other")
+    debug_assert(other == "session is already staging in another handoff" && ha_state(b) == "4 waits", now + ": brought by another: " + other)
+    // (whether the first one went is asked still: that is not asked of the next one)
+    b.owner.failover.handoff_verify_in_flight.set(LR_KEY, true)
+    let next = lr_stage(w, a, b, 20000L).handoff_id
+    debug_assert(hn_has(b) == "coming:ws-1, prepared " + next + ", held" && ha_state(b) == "" && !b.owner.failover.handoff_verify_in_flight.contains(LR_KEY), now + ": staged anew: " + hn_has(b) + ", " + ha_state(b))
+    debug_assert(hco_let_go(b, next) && hn_has(b) == "handed:ws-1, no record", now + ": let go of, as a copy from before: " + hn_has(b))
+    ha_said(a, 5)
+    lr_move(w, a, b, 30000L)
+    let words = lr_one(b, "SELECT COUNT(*) || '' AS v FROM entries WHERE thread=(SELECT id FROM threads WHERE home=?1)")
+    debug_assert(hn_has(b).starts_with("ws-1, active ") && ha_state(b) == "5 waits" && words == "5", now + ": it goes: " + hn_has(b) + ", " + ha_state(b) + ", " + words)
+    for s in [a, b] { s.db.close() }
+  } }
+}
+
 test "handoff_named: what is staged here of a move that is over is let go of at the next look, its origin asked nothing" (w : World) {
   station_sys::set_world(w)
   let a = lr_first("named-swept")
@@ -395,7 +432,7 @@ test "handoff_named: a record that cannot be read is neither lost nor taken for 
   // Where it went: the station starts again.
   let b = LrStation::{ ..b, owner: csh_chat_owner(b.dir) }
   let read_again = hn_unread(handoff_in_path(b.dir, LR_KEY))
-  handoff_load_prepared_on_start(b.dir, b.owner)
+  handoff_load_prepared_on_start(b.db, b.dir, b.owner)
   debug_assert(b.owner.failover.handoff_sweep_next_mono > 0L, "looked at at once")
   b.owner.failover.handoff_sweep_next_mono = 0L
   let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, 20000L)

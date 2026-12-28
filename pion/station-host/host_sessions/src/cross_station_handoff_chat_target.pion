@@ -201,18 +201,21 @@ fn handoff_handle_chat_prepare(
     }
     _ => ()
   }
-  let began = match handed_in(db, handoff_id, session_key) { Ok(b) => b; Err(e) => return Err(e.message) }
-  if began || again.is_some() || handoff_record(handoff_id_path(data, handoff_id))?.is_some() { return Err("refused: the handoff is over") }
+  if again.is_some() || handed_in(db, handoff_id, session_key)?.is_some() || handoff_record(handoff_id_path(data, handoff_id))?.is_some() {
+    return Err("refused: the handoff is over")
+  }
   // Conflict check + bounce-back (`handed:<ws>`) detection.
   let mut was_handed = false
   let mut prev_session = base_codec::json_null()
   match db.first("SELECT ws, runtime, profile, profile_pinned, profiles, fast, tui, came_from, archived_at, began_on, title, model, effort, speed, context, runtime_session_id, afresh FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(existing)) => {
       let ex_ws = text_column(existing, "ws")
-      if ex_ws == "handed:" + ws {
+      // (staged with no record left of it, and by no whole move: nothing can begin that, it is let go of as a copy from before)
+      let half = ex_ws == "coming:" + ws && before.is_none() && !coming_here(owner, session_key)
+      if ex_ws == "handed:" + ws || half {
         was_handed = true
         prev_session = base_codec::json_obj([
-          ("ws", sql_db::row_val(existing, "ws")),
+          ("ws", base_codec::json_str("handed:" + ws)),
           ("runtime", sql_db::row_val(existing, "runtime")),
           ("profile", sql_db::row_val(existing, "profile")),
           ("profile_pinned", sql_db::row_val(existing, "profile_pinned")),
@@ -230,6 +233,9 @@ fn handoff_handle_chat_prepare(
           ("runtime_session_id", sql_db::row_val(existing, "runtime_session_id")),
           ("afresh", sql_db::row_val(existing, "afresh")),
         ])
+        if half && !handoff_chat_cleanup_prepared(db, owner, data, session_key, base_codec::json_obj([
+          ("workspace", base_codec::json_str(ws)), ("wasHanded", base_codec::json_bool(true)), ("prevSession", prev_session),
+        ])) { return Err("what was staged here could not be let go of yet") }
       } else if ex_ws == "coming:" + ws {
         match before {
           // (its origin alone knows whether that one is over: it is told which, calls it off by name and asks again)
@@ -547,8 +553,7 @@ fn handoff_handle_chat_rows(
 }
 
 /// Shared DB activation helper for both origin `session.handoff.chat.activate` and orphan self-activation: of the chat
-/// staged here alone (`coming:<ws>`). `said`: its origin's words (`HANDOFF_DELTAS`), said whole or not at all. Said, the hand-over
-/// is done with here (`handed_in`).
+/// staged here alone (`coming:<ws>`). `said`: its origin's words (`HANDOFF_DELTAS`), said whole or not at all (`handed_in`).
 fn handoff_chat_activate_db(
   db : sql_db::Db,
   session_key : String,
@@ -585,9 +590,7 @@ fn handoff_chat_activate_db(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    if !(prop(said, HANDOFF_DELTAS[0]) is Null) {
-      match handed_in_keep(t, field(meta, "handoffId"), session_key) { Ok(_) => (); Err(e) => return Err(e.message) }
-    }
+    handed_in_keep(t, field(meta, "handoffId"), session_key, !(prop(said, HANDOFF_DELTAS[0]) is Null))?
     if note != "" {
       match t.run(
         "INSERT INTO moved_notes(session, text, told_at) VALUES(?1,?2,NULL) ON CONFLICT(session) DO UPDATE SET text=?2, told_at=NULL",
@@ -695,11 +698,7 @@ fn handoff_handle_chat_activate(
       ("clearedMoved", base_codec::json_bool(cleared_moved)),
     ])
   }
-  match handed_in(db, handoff_id, session_key) {
-    Ok(true) => return Ok(ok_reply(0L, false, false))
-    Ok(false) => ()
-    Err(e) => return Err(e.message)
-  }
+  if handed_in(db, handoff_id, session_key)? == Some(true) { return Ok(ok_reply(0L, false, false)) }
   let meta = match (if session_key == "" { None } else { handoff_record(handoff_in_path(data, session_key))? }) {
     Some(m) if field(m, "kind") == "chat" && (handoff_id == "" || field(m, "handoffId") == handoff_id) && field(m, "workspace") == ws => m
     _ => return Err("handoff metadata mismatch")
@@ -730,7 +729,7 @@ fn handoff_handle_chat_activate(
           }
         }
       }
-      match handed_in_keep(t, field(meta, "handoffId"), session_key) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+      handed_in_keep(t, field(meta, "handoffId"), session_key, true)
     }, fn(e : sql_db::SqlError) -> String { e.message })
     tx_res?
   }

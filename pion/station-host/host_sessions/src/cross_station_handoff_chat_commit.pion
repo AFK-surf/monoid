@@ -257,10 +257,13 @@ fn handoff_chat_commit_source_db_deltas(
       match link_tell_in_tx(t, data, key, "station.link.told.moving", now_ms) { Ok(_) => (); Err(e) => return Err(e.message) }
     }
     let path = handoff_out_path(data, key)
-    let rec = match handoff_record(path)? { Some(r) if field(r, "handoffId") == handoff_id => r; _ => base_codec::json_null() }
-    let deltas = handoff_chat_deltas(t, key, thread_a, exported_max_n, exported_max_letter_n, prop(rec, HANDOFF_SENT), stopped~)?
+    // (it says what the other station was given of the chat: without it nobody could tell that one what waits no more)
+    let rec = match handoff_record(path)? { Some(r) if field(r, "handoffId") == handoff_id => r; _ => return Err("the record of this move is gone") }
+    let sent = prop(rec, HANDOFF_SENT)
+    if !(prop(sent, "messages") is Arr(_) && prop(sent, "letters") is Arr(_)) { return Err("the record of this move is gone") }
+    let deltas = handoff_chat_deltas(t, key, thread_a, exported_max_n, exported_max_letter_n, sent, stopped~)?
     handoff_chat_delta_fits(deltas)?
-    if !(rec is Null) { handoff_chat_keep_commit(path, rec, thread_a, thread_b, deltas)? }
+    handoff_chat_keep_commit(path, rec, thread_a, thread_b, deltas)?
     Ok(deltas)
   }, fn(e : sql_db::SqlError) -> String { e.message })
 }

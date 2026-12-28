@@ -626,7 +626,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs,spawner=Some((sessions_spawner,slot_grants)))
       decisions.start(w,s,runs,spawner=Some((sessions_spawner,slot_decisions)))
-      handoff_load_prepared_on_start(data, owner)
+      handoff_load_prepared_on_start(db, data, owner)
       maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), owner.mono_ms())
       comma_rpc_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_comma_rpc)))
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)

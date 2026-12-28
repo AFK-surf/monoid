@@ -683,14 +683,14 @@ fn handoff_local_route_cas_db(
   }, fn(e : sql_db::SqlError) -> String { e.message })
 }
 
-/// Takes up a session staged here, as its record `meta` says it: silent until its hand-over is settled.
-fn handoff_hold_prepared(owner : TurnOwner, session_key : String, meta : base_codec::Json) -> Unit {
+/// Takes up a session staged here, as its record `meta` says it: silent until its hand-over is settled, if it is `staged` still.
+fn handoff_hold_prepared(owner : TurnOwner, session_key : String, meta : base_codec::Json, staged~ : Bool = true) -> Unit {
   let refused = refused_of_json(prop(meta, "refused"), handoff_json_i64(meta, "receivedAt", 0L))
   if refused.length() > 0 { owner.failover.handoff_refused.set(session_key, refused) }
-  if field(meta, "state") == "prepared" { handoff_lease(owner, session_key) }
+  if staged && field(meta, "state") == "prepared" { handoff_lease(owner, session_key) }
 }
 
-fn handoff_load_prepared_on_start(data : String, owner : TurnOwner) -> Unit {
+fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOwner) -> Unit {
   let dir = handoff_dir(data)
   let mut look = false
   let names = match station_sys::read_dir_strict(dir) { Ok(Some(ns)) => ns; Ok(None) => []; Err(_) => { look = true; [] } }
@@ -698,8 +698,12 @@ fn handoff_load_prepared_on_start(data : String, owner : TurnOwner) -> Unit {
     if !name.starts_with("in-") || !name.ends_with(".json") { continue }
     match handoff_record(dir + "/" + name) {
       Ok(Some(m)) if field(m, "session") != "" => {
-        handoff_hold_prepared(owner, field(m, "session"), m)
-        if field(m, "state") == "prepared" { look = true }
+        let key = field(m, "session")
+        let prepared = field(m, "state") == "prepared"
+        // (a chat that began, or was let go of, is held for nothing, though its record could not say so)
+        let over = prepared && field(m, "kind") == "chat" && handoff_ws_of(db, key) is Ok(at) && at != Some("coming:" + field(m, "workspace"))
+        handoff_hold_prepared(owner, key, m, staged=!over)
+        if prepared { look = true }
       }
       Ok(_) => ()
       // (the sweep takes up what this one says, once it can be read)

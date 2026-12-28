@@ -140,12 +140,12 @@ test "refused accounts: a chat handed on is never given the same Team account ag
   // A restart keeps it; a turn that completes ends it, for the next start too.
   let again = wt_test_owner(c.dir)
   again.failover.handoff_here = "station-c"
-  handoff_load_prepared_on_start(c.dir, again)
+  handoff_load_prepared_on_start(c.store.db, c.dir, again)
   debug_assert(c.next(again, key, ["mei"], later) == "", "kept across a restart")
   debug_assert(c.next(again, key, ["mei"], HR_NOW + REFUSED_MOST_MS + 1L) == "mine", "no longer than that")
   refused_over(again, key)
   let third = wt_test_owner(c.dir)
-  handoff_load_prepared_on_start(c.dir, third)
+  handoff_load_prepared_on_start(c.store.db, c.dir, third)
   debug_assert(c.next(again, key, ["mei"], later) == "mine" && third.failover.handoff_refused.length() == 0, "over with the chain")
   for st in [a, old, b, c, d] { st.end() }
 }

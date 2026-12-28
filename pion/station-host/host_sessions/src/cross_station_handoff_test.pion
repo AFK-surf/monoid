@@ -633,7 +633,7 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
 
   // Startup persistence of `prepared` state.
   let _ = handoff_write_json(handoff_in_path(dir_a, "s-pre"), base_codec::json_obj([("handoffId", base_codec::json_str("ho-fo")), ("session", base_codec::json_str("s-pre")), ("state", base_codec::json_str("prepared"))]))
-  handoff_load_prepared_on_start(dir_a, owner_a)
+  handoff_load_prepared_on_start(db_a, dir_a, owner_a)
   debug_assert(owner_a.failover.handoff_prepared.contains("s-pre"), "prepared state must reload on startup")
 
   db_a.close()

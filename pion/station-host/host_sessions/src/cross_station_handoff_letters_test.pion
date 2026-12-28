@@ -207,7 +207,8 @@ test "native handoff: what came during the export goes whole with the commit, or
     }
   }
   let commit = fn(from : Int64) -> Result[(Array[base_codec::Json], Array[base_codec::Json]), String] {
-    handoff_chat_commit_source_db(db, dir, "", key, "station-b", tid, 9L, from, 5000L)
+    hrc_record(dir, key, "h-over")
+    handoff_chat_commit_source_db(db, dir, "h-over", key, "station-b", tid, 9L, from, 5000L)
   }
   let committed = fn() -> Bool {
     match db.first("SELECT 1 FROM handed_over WHERE session=?1", [key_j]) { Ok(Some(_)) => true; Ok(None) => false; Err(e) => panic(e.message) }

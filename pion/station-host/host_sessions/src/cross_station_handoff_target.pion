@@ -213,12 +213,11 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
     let prepared = field(meta, "state") == "prepared"
     let row = match handoff_ws_of(db, sk) { Ok(at) => at; Err(_) => { if prepared { look_again = true }; continue } }
     if prepared && field(meta, "kind") == "chat" && row != Some("coming:" + field(meta, "workspace")) {
-      // (its rows were never written, as this station went down before that; or it began, and only its record could not say so,
-      // so what came for it was held till now)
+      // (its rows were never written, as this station went down before that; or it began, and only its record could not say so.
+      // Nothing of it is staged here, so what came for it is held no more, whether its record can say that now or not)
+      if owner.failover.handoff_prepared.contains(sk) { handoff_settle_prepared(owner, sk); owner.inbox_changed = true }
       let live = match row { Some(at) => !handoff_ws_is_inactive(at); None => false }
       if (if live { handoff_write_json(fpath, with_key(meta, "state", base_codec::json_str("active"))) } else { station_sys::unlink(fpath) }) {
-        handoff_settle_prepared(owner, sk)
-        owner.inbox_changed = true
         verified_or_cleaned.push(sk)
       } else {
         look_again = true

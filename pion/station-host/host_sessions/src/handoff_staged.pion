@@ -3,9 +3,10 @@
 // says whose either is. So the two come and go together: the record is said in the transaction that stages the rows, and
 // goes only once the one that lets go of them went through. What could not be let go of is looked at again
 // (`handoff_sweep_stale_files`), as what could not be read is: neither is ever taken for nothing.
-// That a chat began here is said in the store, by the transaction that begins it (`handed_in`): its record may be lost, be of a
-// later hand-over, or not be written. Its last station asks till it is told so, and lets go of the chat by that, never by what is
-// merely not there. Till it begins, it is that station's to call off, and nobody deletes it here (delete_session.pion).
+// That a chat began here, and that it has all that its last station had to say, is said in the store by the transaction that does
+// it (`handed_in`): its record may be lost, be of a later hand-over, or not be written. Its last station asks till it is told that,
+// and lets go of the chat by that, never by what is merely not there. Till it begins, it is that station's to call off, and nobody
+// deletes it here (delete_session.pion).
 import "base_codec"
 import "host_shim"
 import "host_upkeep"
@@ -37,20 +38,27 @@ fn handoff_is_gone(db : sql_db::Db, key : String) -> Result[Bool, String] {
   Ok(match handoff_ws_of(db, key)? { Some(at) => handoff_ws_is_inactive(at); None => true })
 }
 
-// The hand-overs whose chat began here with all that its last station had to say of it (`HANDOFF_DELTAS`). Kept for good: that
-// station may ask after any time, the chat moved on or deleted by then.
-let HANDED_IN_DDL : String = "CREATE TABLE IF NOT EXISTS handed_in (handoff TEXT PRIMARY KEY, session TEXT NOT NULL) WITHOUT ROWID"
+// The hand-overs by which a chat began here: none stages it again. `whole`: it has all that its last station had to say of it
+// (`HANDOFF_DELTAS`), so that one may let go of it. Kept for good: a word of it may come after any time, the chat moved on or
+// deleted by then.
+let HANDED_IN_DDL : String = "CREATE TABLE IF NOT EXISTS handed_in (handoff TEXT PRIMARY KEY, session TEXT NOT NULL, whole INTEGER NOT NULL) WITHOUT ROWID"
 
-fn handed_in_keep(t : sql_db::Db, handoff_id : String, key : String) -> Result[Unit, sql_db::SqlError] {
-  if !t.has_schema("table", "handed_in")? { t.exec(HANDED_IN_DDL)? }
-  let _ = t.run("INSERT OR IGNORE INTO handed_in(handoff,session) VALUES(?1,?2)", [base_codec::json_str(handoff_id), base_codec::json_str(key)])?
+fn handed_in_keep(t : sql_db::Db, handoff_id : String, key : String, whole : Bool) -> Result[Unit, String] {
+  if !ix(t.has_schema("table", "handed_in"))? { ix(t.exec(HANDED_IN_DDL))? }
+  let _ = ix(t.run(
+    "INSERT INTO handed_in(handoff,session,whole) VALUES(?1,?2,?3) ON CONFLICT(handoff) DO UPDATE SET whole=MAX(whole,excluded.whole)",
+    [base_codec::json_str(handoff_id), base_codec::json_str(key), base_codec::json_int(if whole { 1 } else { 0 })],
+  ))?
   Ok(())
 }
 
-/// Whether chat `key` came here so by hand-over `handoff_id`.
-fn handed_in(db : sql_db::Db, handoff_id : String, key : String) -> Result[Bool, sql_db::SqlError] {
-  if !db.has_schema("table", "handed_in")? { return Ok(false) }
-  Ok(db.first("SELECT 1 FROM handed_in WHERE handoff=?1 AND session=?2", [base_codec::json_str(handoff_id), base_codec::json_str(key)])?.is_some())
+/// Whether chat `key` came here whole by hand-over `handoff_id`. None: it did not begin here by that one.
+fn handed_in(db : sql_db::Db, handoff_id : String, key : String) -> Result[Option[Bool], String] {
+  if !ix(db.has_schema("table", "handed_in"))? { return Ok(None) }
+  Ok(match ix(db.first("SELECT whole FROM handed_in WHERE handoff=?1 AND session=?2", [base_codec::json_str(handoff_id), base_codec::json_str(key)]))? {
+    Some(r) => Some(int_column(r, "whole") != 0L)
+    None => None
+  })
 }
 
 /// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says.
@@ -60,6 +68,8 @@ fn handoff_chat_begin(db : sql_db::Db, owner : TurnOwner, data : String, meta : 
   let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
   let _ = handoff_write_json(handoff_in_path(data, key), with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole))
   handoff_settle_prepared(owner, key)
+  // (here again, it is on its way from here no more, whatever became of that move's record, or of the job that asks for its answer)
+  if owner.failover.handoff_in_flight.contains(key) { handoff_release(owner, key) }
   Ok(cleared_moved)
 }
 

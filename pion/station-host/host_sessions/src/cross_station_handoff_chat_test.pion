@@ -342,6 +342,7 @@ test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitt
   let db_a = csh_chat_db(dir_a)
   let tid_a = csh_chat_seed_native(db_a, dir_a, "chat:c-committed", "ws-1", 2)
   let _ = csh_chat_seed_native(db_a, dir_a, "chat:c-uncommitted", "ws-1", 2)
+  hrc_record(dir_a, "chat:c-committed", "h-c")
   let _ = handoff_chat_commit_source_db(db_a, dir_a, "h-c", "chat:c-committed", "station-b", tid_a, 99L, 2L, 40000L)
   // Oracle `session.handoff.chat.status` returns committed vs not_committed.
   let st_yes = match handoff_handle_chat_status(db_a, dir_a, "station-b", base_codec::json_obj([("session", base_codec::json_str("chat:c-committed")), ("handoffId", base_codec::json_str("h-c"))]), 40001L) {
