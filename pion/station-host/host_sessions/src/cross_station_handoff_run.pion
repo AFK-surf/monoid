@@ -79,6 +79,9 @@ fn resolve_handoff_connect_host(
           if team != "" { fs.push(("team", base_codec::json_str(team))) }
           let bot_image = field(c, "botImage")
           if bot_image != "" { fs.push(("botImage", base_codec::json_str(bot_image))) }
+          if field(c, "kind") == "feishu" && prop(c, "shared") is Bool(true) {
+            fs.push(("shared", base_codec::json_bool(true)))
+          }
           // `build_connect_described` and `stations_of_entry` carry the station allowlist under `stations`.
           match base_codec::json_get(c, "allowlist") {
             Some(Arr(xs)) if xs.length() > 0 => fs.push(("stations", base_codec::json_arr(xs)))

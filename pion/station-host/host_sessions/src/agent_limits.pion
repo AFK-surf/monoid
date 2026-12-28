@@ -432,6 +432,7 @@ fn starter_owned_feishu_connects(
   if starter.email == "" { return out }
   let home_opt = home_ws_opt(home_ws)
   for c in host_connects::read_connects_config_path(data) {
+    if remote_connect_of(data, c.id).is_some() { continue }
     if c.enabled && c.kind == "feishu" && connect_effective_ws(c, home_opt) == want_ws && c.owner_email != "" && c.owner_email == starter.email {
       out.push(c)
     }

@@ -552,7 +552,8 @@ pub fn claim_of_entry(e : base_codec::Json, id : String, origin : String, ws : S
   let name = if jstr(e,"name") != "" { jstr(e,"name") } else if jstr(own,"botName") != "" { jstr(own,"botName") } else { id }
   let team = if jstr(jget(own,"team"),"name") != "" { jstr(jget(own,"team"),"name") } else { jstr(jget(own,"tenant"),"name") }
   let mode = if jstr(e,"mode") == "single-session" { "single-session" } else { "multi-session" }
-  let shared = kind == "feishu" && jtrue(own,"shared")
+  let enabled = !(jget(e,"enabled") is Bool(false))
+  let shared = enabled && kind == "feishu" && jtrue(own,"shared")
   claim_made(id,origin,ws,kind,fingerprint_of(e),name,jstr(own,"botImage"),team,mode,stations,holder,epoch,false,shared=shared)
 }
 

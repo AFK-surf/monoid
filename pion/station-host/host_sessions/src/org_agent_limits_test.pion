@@ -717,3 +717,178 @@ test "org agent_limits own_feishu shared: cross-station sync round-trip, Hub/pee
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "org agent_limits own_feishu shared: e2e directory refresh/merge, hub align, moved order, handoff_run, and starter coexistence" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-oal-e2e-" + station_sys::random_hex(6).unwrap_or("0")
+  let dir_a = root + "/a"
+  let dir_b = root + "/b"
+  debug_assert(station_sys::mkdir_p(dir_a + "/mesh") && station_sys::mkdir_p(dir_b), "mkdir a/mesh and b")
+  oal_write(dir_a + "/config.json", "{\"connects\":[]}")
+  oal_write(
+    dir_a + "/mesh/cloud.json",
+    "{\"origin\":\"https://app.still.fail\",\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Org\",\"name\":\"a\",\"relay_url\":\"https://r\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]," +
+    "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":true,\"rev\":5},\"joined\":[]}",
+  )
+
+  let store = match station_store::Store::open(dir_a + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let plane = host_mesh::PlaneInbox::new()
+  oal_seed_chat(db, "s_lin", "t_lin", "ws_org", "", "lin@example.com", "", "CHAT", "e2e_lin", "Lin")
+
+  // 1. E2E directory_refresh (on st_b) -> directory_merge_from (on st_a) -> reconcile_remote_connects_from_claims (on st_a).
+  // 1a. First discovery with NO prior remote-connects.json entry on st_a.
+  oal_write(
+    dir_b + "/config.json",
+    "{\"connects\":[{\"id\":\"fs_e2e\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_e2e\",\"appSecret\":\"sec_e2e\",\"shared\":true}}]}",
+  )
+  let r1 = match host_upkeep::directory_refresh(w, dir_b, "st_b", "ws_org", None) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(r1.won.length() == 1, "r1 won 1 claim")
+  let (m1, _) = match host_upkeep::directory_merge_from(w, dir_a, "st_a", "ws_org", "ws_org", base_codec::json_arr(r1.won), "st_b", fn(_s : String) -> Bool { false }) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  debug_assert(m1.length() == 1, "m1 merged 1 claim")
+  debug_assert(reconcile_remote_connects_from_claims(dir_a, "st_a", m1, home_ws="ws_org") == 1, "first discovery creates remote-connects entry")
+  debug_assert(feishu_connect_is_shared(dir_a, "fs_e2e@st_b", "ws_org", "ws_org"), "first discovery marks shared:true")
+  match resolve_api_connect(db, Some(plane), dir_a, "s_lin", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
+    Ok(t) => debug_assert(t.id == "fs_e2e@st_b" && t.station == "st_b", "unbound discovers new remote shared bot: " + t.id + "@" + t.station)
+    Err(e) => panic("expected unbound discovery to succeed: " + e)
+  }
+
+  // 1b. Disabling the connect (enabled:false) on st_b advances epoch and clears shared on st_a.
+  oal_write(
+    dir_b + "/config.json",
+    "{\"connects\":[{\"id\":\"fs_e2e\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":false,\"feishu\":{\"appId\":\"cli_e2e\",\"appSecret\":\"sec_e2e\",\"shared\":true}}]}",
+  )
+  let r2 = match host_upkeep::directory_refresh(w, dir_b, "st_b", "ws_org", Some(r1.ids)) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(r2.won.length() == 1, "r2 disabling shared advances epoch")
+  let (m2, _) = match host_upkeep::directory_merge_from(w, dir_a, "st_a", "ws_org", "ws_org", base_codec::json_arr(r2.won), "st_b", fn(_s : String) -> Bool { false }) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  debug_assert(m2.length() == 1, "m2 merged disabled claim")
+  debug_assert(reconcile_remote_connects_from_claims(dir_a, "st_a", m2, home_ws="ws_org") == 1, "reconcile clears shared on enabled:false")
+  debug_assert(!feishu_connect_is_shared(dir_a, "fs_e2e@st_b", "ws_org", "ws_org"), "disabled connect is no longer shared")
+
+  // 1c. Re-enable -> shared:true, then delete from st_b (removed:true, no Hub) -> clears shared on st_a.
+  oal_write(
+    dir_b + "/config.json",
+    "{\"connects\":[{\"id\":\"fs_e2e\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_e2e\",\"appSecret\":\"sec_e2e\",\"shared\":true}}]}",
+  )
+  let r3 = match host_upkeep::directory_refresh(w, dir_b, "st_b", "ws_org", Some(r2.ids)) { Ok(r) => r; Err(e) => panic(e) }
+  let (m3, _) = match host_upkeep::directory_merge_from(w, dir_a, "st_a", "ws_org", "ws_org", base_codec::json_arr(r3.won), "st_b", fn(_s : String) -> Bool { false }) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  debug_assert(reconcile_remote_connects_from_claims(dir_a, "st_a", m3, home_ws="ws_org") == 1, "re-enabled shared:true")
+  debug_assert(feishu_connect_is_shared(dir_a, "fs_e2e@st_b", "ws_org", "ws_org"), "re-enabled is shared")
+
+  oal_write(dir_b + "/config.json", "{\"connects\":[]}")
+  let r4 = match host_upkeep::directory_refresh(w, dir_b, "st_b", "ws_org", Some(r3.ids)) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(r4.won.length() == 1, "r4 emits removed:true claim")
+  let (m4, _) = match host_upkeep::directory_merge_from(w, dir_a, "st_a", "ws_org", "ws_org", base_codec::json_arr(r4.won), "st_b", fn(_s : String) -> Bool { false }) {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  debug_assert(reconcile_remote_connects_from_claims(dir_a, "st_a", m4, home_ws="ws_org") == 1, "removed without Hub strips stale shared")
+  debug_assert(!feishu_connect_is_shared(dir_a, "fs_e2e@st_b", "ws_org", "ws_org"), "removed peer connect is no longer shared")
+  debug_assert(shared_feishu_connects(dir_a, "ws_org", "ws_org").length() == 0, "removed peer connect excluded from shared list")
+
+  // 2. remote_connect_moved vs directory claim: both arrival orders converge to shared:true.
+  // Order A: directory claim for st_c (shared:true) arrives BEFORE moved -> moved preserves shared:true.
+  debug_assert(remote_connect_learn(dir_a, "fs_ord@st_b", "st_b", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws_org")), ("shared", base_codec::json_bool(true))])).is_ok(), "learn fs_ord")
+  let c_ord_stc = host_upkeep::claim_of_entry(
+    base_codec::json_obj([("id", base_codec::json_str("fs_ord")), ("kind", base_codec::json_str("feishu")), ("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_ord")), ("appSecret", base_codec::json_str("sec_ord")), ("shared", base_codec::json_bool(true))]))]),
+    "fs_ord",
+    "st_b",
+    "ws_org",
+    "st_c",
+    2L,
+  )
+  debug_assert(host_upkeep::directory_merge(w, dir_a, [c_ord_stc]).is_ok(), "merge c_ord_stc before moved")
+  debug_assert(remote_connect_moved(dir_a, "fs_ord@st_b", "ws_org", "st_c", "st_a").is_ok(), "moved to st_c after claim")
+  debug_assert(feishu_connect_is_shared(dir_a, "fs_ord@st_b", "ws_org", "ws_org"), "claim-then-moved preserves shared:true")
+
+  // Order B: moved arrives BEFORE directory claim -> fail-closed until claim arrives, then converges to shared:true.
+  debug_assert(remote_connect_learn(dir_a, "fs_ord2@st_b", "st_b", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws_org")), ("shared", base_codec::json_bool(true))])).is_ok(), "learn fs_ord2")
+  debug_assert(remote_connect_moved(dir_a, "fs_ord2@st_b", "ws_org", "st_c", "st_a").is_ok(), "moved to st_c before claim")
+  debug_assert(!feishu_connect_is_shared(dir_a, "fs_ord2@st_b", "ws_org", "ws_org"), "moved-before-claim fails closed")
+  let c_ord2_stc = host_upkeep::claim_of_entry(
+    base_codec::json_obj([("id", base_codec::json_str("fs_ord2")), ("kind", base_codec::json_str("feishu")), ("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_ord2")), ("appSecret", base_codec::json_str("sec_ord2")), ("shared", base_codec::json_bool(true))]))]),
+    "fs_ord2",
+    "st_b",
+    "ws_org",
+    "st_c",
+    2L,
+  )
+  debug_assert(reconcile_remote_connects_from_claims(dir_a, "st_a", [c_ord2_stc], home_ws="ws_org") == 1, "subsequent claim restores shared:true")
+  debug_assert(feishu_connect_is_shared(dir_a, "fs_ord2@st_b", "ws_org", "ws_org"), "moved-then-claim converges to shared:true")
+  let _ = remote_connect_forget(dir_a, "fs_ord@st_b")
+  let _ = remote_connect_forget(dir_a, "fs_ord2@st_b")
+
+  // 3. Hub online alignment (reconcile_local_connects_against_live_hub).
+  oal_write(
+    dir_a + "/config.json",
+    "{\"connects\":[{\"id\":\"fs_hub_align\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"feishu\":{\"appId\":\"cli_ha\",\"appSecret\":\"sec_ha\",\"shared\":true}}]}",
+  )
+  debug_assert(remote_connect_learn(dir_a, "fs_hub_align", station_mesh::HUB_PEER, base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws_org")), ("shared", base_codec::json_bool(true))]), wire_id="fs_hub_align").is_ok(), "seed stale hub shared:true")
+  let hub_row_off = base_codec::json_obj([("connectId", base_codec::json_str("fs_hub_align")), ("workspace", base_codec::json_str("ws_org")), ("kind", base_codec::json_str("feishu")), ("enabled", base_codec::json_bool(true))])
+  debug_assert(reconcile_local_connects_against_live_hub(dir_a, "ws_org", [hub_row_off]).length() == 1, "hub align matched")
+  match remote_connect_of(dir_a, "fs_hub_align") {
+    Some((st, d)) => debug_assert(st == station_mesh::HUB_PEER && remote_hub_wire_id(dir_a, "fs_hub_align") == "fs_hub_align" && base_codec::json_get(d, "shared").is_none(), "hub align strips stale shared")
+    None => panic("expected hub record after align")
+  }
+  let hub_row_on = base_codec::json_obj([("connectId", base_codec::json_str("fs_hub_align")), ("workspace", base_codec::json_str("ws_org")), ("kind", base_codec::json_str("feishu")), ("enabled", base_codec::json_bool(true)), ("shared", base_codec::json_bool(true))])
+  debug_assert(reconcile_local_connects_against_live_hub(dir_a, "ws_org", [hub_row_on]).length() == 1, "hub align matched on")
+  match remote_connect_of(dir_a, "fs_hub_align") {
+    Some((st, d)) => debug_assert(st == station_mesh::HUB_PEER && remote_hub_wire_id(dir_a, "fs_hub_align") == "fs_hub_align" && prop(d, "shared") is Bool(true), "hub align writes explicit shared:true")
+    None => panic("expected hub record after align on")
+  }
+  let _ = remote_connect_forget(dir_a, "fs_hub_align")
+
+  // 4. resolve_handoff_connect_host (handoff_run) preserves shared:true from dir_claim.
+  let c_ho = host_upkeep::claim_of_entry(
+    base_codec::json_obj([("id", base_codec::json_str("fs_ho")), ("kind", base_codec::json_str("feishu")), ("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_ho")), ("appSecret", base_codec::json_str("sec_ho")), ("shared", base_codec::json_bool(true))]))]),
+    "fs_ho",
+    "st_b",
+    "ws_org",
+    "st_b",
+    2L,
+  )
+  debug_assert(host_upkeep::directory_merge(w, dir_a, [c_ho]).is_ok(), "merge fs_ho dir claim")
+  match resolve_handoff_connect_host(dir_a, "ws_org", "st_a", "fs_ho@st_b", "feishu") {
+    Ok((_, _, _, _, desc)) => debug_assert(prop(desc, "shared") is Bool(true), "resolve_handoff_connect_host preserves shared:true")
+    Err(e) => panic("resolve_handoff_connect_host failed: " + e)
+  }
+
+  // 5. Starter-owned local connect + same-ID remote/Hub coexistence: resolve_api_connect & resolve_feishu_post_connect_id stay consistent.
+  oal_write(
+    dir_a + "/config.json",
+    "{\"connects\":[{\"id\":\"fs_own_dual\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"owner\":\"lin@example.com\",\"feishu\":{\"appId\":\"cli_od\",\"appSecret\":\"sec_od\"}}]}",
+  )
+  // 5a. Hub hosts fs_own_dual without shared -> both API resolve and proactive post refuse (no local hijack).
+  debug_assert(remote_connect_learn(dir_a, "fs_own_dual", station_mesh::HUB_PEER, base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws_org"))]), wire_id="fs_own_dual").is_ok(), "learn Hub fs_own_dual")
+  debug_assert(starter_owned_feishu_connects(db, dir_a, "s_lin", "ws_org", "ws_org").length() == 0, "starter_owned skips remote/Hub-hosted connect")
+  match resolve_api_connect(db, Some(plane), dir_a, "s_lin", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "api refuses Hub-shadowed starter connect: " + e)
+    Ok(t) => panic("expected refusal for Hub-shadowed starter connect, got " + t.id + "@" + t.station)
+  }
+  match resolve_feishu_post_connect_id(db, dir_a, "s_lin", "", "", "claude", "", "ws_org", "ws_org") {
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "post refuses Hub-shadowed starter connect: " + e)
+    Ok(id) => panic("expected post refusal for Hub-shadowed starter connect, got " + id)
+  }
+  // 5b. Peer st_b hosts fs_own_dual with shared:true -> API routes to st_b and proactive post picks fs_own_dual consistently.
+  debug_assert(remote_connect_learn(dir_a, "fs_own_dual", "st_b", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws_org")), ("shared", base_codec::json_bool(true))])).is_ok(), "learn peer st_b fs_own_dual shared")
+  match resolve_api_connect(db, Some(plane), dir_a, "s_lin", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
+    Ok(t) => debug_assert(t.id == "fs_own_dual" && t.station == "st_b", "api routes starter-coexisting peer shared to st_b, got " + t.id + "@" + t.station)
+    Err(e) => panic("expected api to route to st_b: " + e)
+  }
+  match resolve_feishu_post_connect_id(db, dir_a, "s_lin", "", "", "claude", "", "ws_org", "ws_org") {
+    Ok(id) => debug_assert(id == "fs_own_dual", "post picks fs_own_dual consistently, got " + id)
+    Err(e) => panic("expected post to pick fs_own_dual: " + e)
+  }
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
