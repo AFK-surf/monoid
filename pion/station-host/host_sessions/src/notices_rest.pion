@@ -2,7 +2,8 @@
 // and goes along with whatever begins next (a message, a letter, a notice come since, a person's press).
 // - No notice says so of itself, so none can lose it on its way (written, given back, handed over, told again): kept of the
 //   chat is when it was stopped (`ChatStop`), and of each notice when it was told. That is no later for what was told till
-//   the stop, and later for what is told after it, whatever the clock says (`rest`, `told_since`, `leader_told`).
+//   the stop, and later for what is told after it, whatever the clock says (`rest`, `told_since`, `leader_told`). The leader
+//   of a chat that a person stopped was told so as they did, however late the store takes it (`OwedEnds::told_of`).
 // - What the stopped turn had and did not read rests too, however late it comes back. One that a turn since had and did not
 //   read was told since (`told_unread`), and begins the next one; from a turn that did nothing it comes back as it was.
 // - A stop takes effect once, as it is done: with a turn under way as that ends, so what came till then is before it, and so
