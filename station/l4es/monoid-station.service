@@ -7,8 +7,8 @@
 [Unit]
 Description=Monoid serverless station
 BindsTo=sbx-persist-mount.service
-Wants=network-online.target
-After=sbx-persist-mount.service sbx-persist-lease.service network-online.target
+Wants=network-online.target monoid-station-cleanup.service
+After=sbx-persist-mount.service sbx-persist-lease.service network-online.target monoid-station-cleanup.service
 ConditionPathIsMountPoint=/var/lib/stillfail
 # Ended for good: 42 (the station went to sleep: Hub wakes it again through L4ES's wake API), 2 (no station to start:
 # no identity on the volume and no enrollment secret, or uninstalled), or five starts in ten minutes that did not stay
@@ -34,8 +34,18 @@ RestartSec=10
 RestartMode=direct
 # As the station's own systemd unit (cloud/src/install.ts): stopping it stops the station, not the jobs and agents'
 # runners it started (the next one takes them up), and the kernel killing one of them for memory leaves it running.
+# So systemd never ends them, not when this unit ends for good either: monoid-station-cleanup.service does, as the
+# guest powers off, before they can keep the volume from its unmount.
 KillMode=process
 OOMPolicy=continue
+# A stop by systemd is the guest powering off (L4ES stops the sandbox, or drains or reinstalls its node), and sbx-node
+# destroys a guest that has not powered off in 30 s. After this unit stops, the cleanup may take 5 s and the unmount
+# 18 s (its last checkpoint and its lease release), so the station has 7 s here: 7 + 5 + 18 = 30. Then systemd kills
+# the launcher and no other (KillMode=process); the station's own process and what it started are the cleanup's to end.
+# systemd's default is 90 s: a station slow to stop would take the unmount's time, and the guest would be destroyed
+# with the volume mounted. A station that ends by itself (42, or the installer's SIGTERM on a new release) is not a
+# stop by systemd, and this limit does not apply to it.
+TimeoutStopSec=7
 
 [Install]
 WantedBy=multi-user.target

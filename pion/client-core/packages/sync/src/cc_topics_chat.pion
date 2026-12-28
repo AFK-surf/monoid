@@ -656,7 +656,7 @@ fn ClientCore::answer_chat_view(
       }
       for pending in settlements {
         // A failed write leaves the FIFO and its disk row for the next draw.
-        let _ = self.settle_chat_outbox(pending.0, pending.1, pending.2)
+        let _ = self.settle_chat_outbox(pending.0, pending.1, pending.2, memo=Some(page.messages))
       }
       if refusal_freed && eff_th is Some(th) { self.local_outbox.pump_thread(self.rt, final_st, th) }
       self.spent_end("chat.attend", attend_from)

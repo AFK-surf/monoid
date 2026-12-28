@@ -284,10 +284,18 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String, rebuilding~ : Bo
 
 fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit] {
   let objects : Map[String, String] = Map::new()
-  match acct.db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('md_kept','md_kept_used','md_kept_of','chat_recent','chat_marks','chat_client','chat_marked')") {
+  let mut chat_client_ok = false
+  match acct.db.all("SELECT name, sql, type, tbl_name FROM sqlite_master WHERE name IN ('md_kept','md_kept_used','md_kept_of','chat_recent','chat_marks','chat_client','chat_marked')") {
     sql::SqlResult::Err(_) => () // Fall back to checking and making the objects separately.
     sql::SqlResult::Ok(rows) => {
-      for row in rows { objects.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+      for row in rows {
+        let name = sql::col_text(row, 0)
+        let ddl = sql::col_text(row, 1)
+        objects.set(name, ddl)
+        if name == "chat_client" && sql::col_text(row, 2) == "index" && sql::col_text(row, 3) == "chat" && store::chat_client_index_ok(ddl) {
+          chat_client_ok = true
+        }
+      }
     }
   }
   // Existing tables, including missing or short indexes, are upgraded after the first views.
@@ -296,9 +304,10 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
   }
   let recent = objects.get("chat_recent").unwrap_or("")
   let marks_sql = objects.get("chat_marks").unwrap_or("")
-  if recent.contains("WHERE archived = 0") && objects.get("chat_client").is_some() &&
+  if recent.contains("WHERE archived = 0") && chat_client_ok &&
   marks_sql.contains("coalesce(led, 0) = 0") && !objects.get("chat_marked").is_some() {
     acct.db.verified_tables.set("chat_marks", true)
+    acct.db.verified_tables.set("chat_client", true)
     return sql::SqlResult::Ok(())
   }
   // Ensure derived `chat` columns (`hidden`, `led`, `watched`) and covering `chat_recent` index exist.
@@ -332,7 +341,10 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
       // `ensure_chat_indexes_later` replaces them immediately on empty tables or defers them on populated tables)
       let known : Map[String, Bool] = Map::new()
       if recent.contains("WHERE archived = 0") { known.set("chat_recent", true) }
-      if objects.get("chat_client").is_some() { known.set("chat_client", true) }
+      if chat_client_ok {
+        known.set("chat_client", true)
+        acct.db.verified_tables.set("chat_client", true)
+      }
       if marks_sql.contains("coalesce(led, 0) = 0") { known.set("chat_marks", true) }
       let indexes = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
         name == "chat_recent" || name == "chat_client" || name == "chat_marks"

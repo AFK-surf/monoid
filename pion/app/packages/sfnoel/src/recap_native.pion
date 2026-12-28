@@ -1859,7 +1859,7 @@ fn recap_native_year_node(slot : view::View, sess : RecapSession, nat : RecapNat
           let (_, wh) = panel.window()
           sess.summary_sig.get() + "|" + (panel_avail_w().floor().to_int() / 4).to_string() + "x" + (wh.floor().to_int() / 4).to_string()
         }, fn(c, _) {
-          recap_poster_canvas_node(c, sess.summary, false, avail_w=Some(panel_avail_w), frosted=winter_snow_on())
+          recap_poster_canvas_node(c, sess.summary, false, avail_w=Some(panel_avail_w), frosted=recap_frost_on())
         }, loc=nr_loc)
       })
     }, loc=nr_loc)

@@ -249,7 +249,7 @@ fn station_sample() -> core_bus::TypedStationView {
     memory: Option::None, disk: Option::None, station_rss_bytes: 0L, checked_at: 0L, summary: "", line: "",
     facts: core_bus::Rows::of([]), meters: core_bus::Rows::of([meter(70), meter(40), meter(60)]),
     gpus: core_bus::Rows::of([]), identity: w(10), uptime_text: "", made_of: "", usage: "", station_text: "",
-    egress: Option::None, egress_text: "",
+    sensors: None, sensor_items: None, egress: Option::None, egress_text: "",
   }
   core_bus::TypedStationView::{
     station: "sample", id: "", name: w(5), emoji: Option::None, icon: Option::None, os_icon: Option::None,

@@ -394,10 +394,7 @@ fn ThreadRowBatch::flush(self : ThreadRowBatch, b : sql::Burst, station : String
   let result = if n == 1 {
     store::thread_run(b, station, ids[0], "row", sql_thread_upsert(), params=params, surfaces=Some(surfaces))
   } else {
-    let groups : Array[String] = []
-    for _ in 0..<n { groups.push("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)") }
-    let statement = "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES " + groups.join(", ")
-    store::thread_run_batch(b, station, ids, "row", statement, params=params, surfaces=Some(surfaces))
+    store::thread_run_batch(b, station, ids, "row", sql_thread_upsert_many(n), params=params, surfaces=Some(surfaces))
   }
   match result {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

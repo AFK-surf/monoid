@@ -200,7 +200,7 @@ const { bootStillfail, attachPreviewBridge } = await import(pathToFileURL(join(b
 const { createPionRuntime } = await import(pathToFileURL(join(bundle, "pion_wasm_rt_web.mjs")).href);
 const { attachHostBridge } = await import(pathToFileURL(join(bundle, "pion_host_bridge.mjs")).href);
 const { attachGpuBridge } = await import(pathToFileURL(join(bundle, "pion_gpu_webgl2.mjs")).href);
-const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceForgetStale, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY } = await import(
+const { attachMbcoreBridge, macChrome, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceForgetStale, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY } = await import(
   pathToFileURL(join(bundle, "pion_mbcore_bridge.mjs")).href
 );
 {
@@ -223,7 +223,7 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   console.log(`imports: ${imports.length} (${coreImports.length} core/link: ${coreImports.map((i) => i.name).join(", ")})`);
   check(unresolved.length === 0, `0 unresolved Wasm imports${unresolved.length ? ": " + unresolved.map((i) => i.name).join(", ") : ""}`);
   check(native.length === 0, "0 native pion_mbc_* imports");
-  check(coreImports.length === 17 && coreImports.some((i) => i.name === "mb_stillfail_web_preview_want"), "all 17 mb_core_web_*/mb_stillfail_web_* imports present");
+  check(coreImports.length === 18 && coreImports.some((i) => i.name === "mb_stillfail_web_preview_want"), "all 18 mb_core_web_*/mb_stillfail_web_* imports present");
   check(
     ["mb_stillfail_web_tab_workspace", "mb_stillfail_web_tab_workspace_set", "mb_stillfail_web_tab_workspace_forget_stale"].every((n) => coreImports.some((i) => i.name === n)),
     "the tab's workspace imports present",
@@ -390,6 +390,18 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
   rt.imports.pion_rt.mb_core_web_send_bytes(jp, BigInt(json.length), bp, BigInt(blob.length));
   const last = core.sends.at(-1);
   check(last.msg.id === 99 && last.bytes instanceof Uint8Array && last.bytes.join() === blob.join(), "app -> core bytes beside JSON (send_bytes)");
+}
+
+// ---- 6b. Chrome on a Mac, where the recap is drawn straight into the page: the browser's client hints alone ----
+{
+  const nav = (platform, name, mobile = false) => ({ userAgentData: { platform, mobile, brands: [{ brand: "Not A(Brand", version: "8" }, { brand: "Chromium", version: "144" }, { brand: name, version: "144" }] } });
+  check(macChrome(nav("macOS", "Google Chrome")) === true, "recap: Chrome on a Mac is told");
+  const others = [
+    nav("Windows", "Google Chrome"), nav("Linux", "Google Chrome"), nav("Chrome OS", "Google Chrome"), nav("Android", "Google Chrome", true),
+    nav("macOS", "Google Chrome", true), nav("macOS", "Microsoft Edge"), nav("macOS", "Brave"), nav("macOS", "Opera"), nav("macOS", "Chromium"),
+    { userAgentData: { platform: "macOS", mobile: false } }, { userAgent: "Mozilla/5.0 (Macintosh) Version/26.0 Safari/605.1.15" }, undefined,
+  ];
+  check(others.every((n) => macChrome(n) === false), "recap: no other browser or system is, nor one that says nothing");
 }
 
 // ---- 7. a tab's workspace: the bridge alone, over a made-up page ----

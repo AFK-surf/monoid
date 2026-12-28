@@ -259,7 +259,7 @@ pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_
   }
 }
 
-fn ChatMessages::remember(self : ChatMessages, seq : Int, ck : String) -> Unit {
+pub fn ChatMessages::remember(self : ChatMessages, seq : Int, ck : String) -> Unit {
   if self.delivered.get(seq).is_some() { return }
   if self.delivery_order.length() == 512 {
     self.delivered.remove(self.delivery_order[self.delivery_slot])

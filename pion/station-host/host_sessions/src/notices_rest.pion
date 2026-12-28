@@ -62,14 +62,17 @@ fn InboxNotice::rests(self : InboxNotice) -> Bool {
   self.held_turn != "" && !(self.kept is Some(k) && k.turn != "" && k.turn != self.held_turn)
 }
 
-// What a hand-over names: each that waits here, and each that the store has yet to hear rests.
+// What a hand-over names: each that waits here, and each that the store has yet to hear rests (with its words, not read
+// here till now where a turn had it as the station started: one said without is passed over).
 fn InboxNotices::to_hand(self : InboxNotices) -> Array[(String, InboxNotice)] {
   let out : Array[(String, InboxNotice)] = []
   for key in self.pending.keys() { for n in self.pending[key] { out.push((key, n)) } }
   for u in self.unsaved {
     let mut named = !u.1.rests()
     for o in out { if o.0 == u.0 && o.1.same(u.1) { named = true } }
-    if !named { out.push(u) }
+    if named { continue }
+    if self.store is Some(db) { let _ = self.load_kept_texts(db, [u.1]) }
+    out.push(u)
   }
   out
 }

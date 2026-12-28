@@ -351,6 +351,30 @@ pub struct TypedHostEgress {
 
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
+pub struct TypedHostFan {
+  pub rpm : Int64
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedHostSensors {
+  pub cpu_temp_c : Option[Int64]
+  pub gpu_temp_c : Option[Int64]
+  pub memory_temp_c : Option[Int64]
+  pub disk_temp_c : Option[Int64]
+  pub fans : Option[Rows[TypedHostFan]]
+}
+
+#derive(Eq, Json)
+pub struct TypedHostSensorItem {
+  pub kind : String
+  pub label : String
+  pub value : String
+  pub level : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedHost {
   pub hostname : String
   pub os : String
@@ -370,6 +394,8 @@ pub struct TypedHost {
   pub meters : Rows[TypedMeter]
   #json(default = Rows::of([]))
   pub gpus : Rows[TypedHostGpu]
+  pub sensors : Option[TypedHostSensors]
+  pub sensor_items : Option[Rows[TypedHostSensorItem]]
   pub identity : String
   pub uptime_text : String
   pub made_of : String

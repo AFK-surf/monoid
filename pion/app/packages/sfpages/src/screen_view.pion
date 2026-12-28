@@ -235,7 +235,9 @@ fn ScreenSess::state_now(self : ScreenSess) -> Option[codec::Json] {
 ///|
 /// What a page of a screen is made with: its view, what the viewer keeps of it, the title it was opened with, how it is
 /// closed, where its tips are, and whether it is a tab beside its chat (`in_tab`; the only tab of a panel of its own:
-/// `own_bar`, that panel's bar's style).
+/// `own_bar`, that panel's bar's style). How it is laid out is each page's own, another of the same device wide or narrow
+/// by itself: `beside`, whether what debugs the device has its place beside it (debug_beside); `by_device`, whether what
+/// the device has itself is by it.
 struct ScreenPage {
   s : ScreenSess
   u : ScreenUi
@@ -249,6 +251,14 @@ struct ScreenPage {
   tab_pads : Option[sf::BarEnds]
   pane_width : Option[() -> Double]
   on_window : Option[() -> Unit]
+  beside : signals::Signal[Bool]
+  by_device : signals::Signal[Bool]
+}
+
+///|
+/// Whether what debugs the device is beside it on this page now, followed.
+fn ScreenPage::debug_beside(self : ScreenPage) -> Bool {
+  self.beside.get() && self.u.logs.shown.get()
 }
 
 ///|
@@ -517,10 +527,15 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
       tab_pads: tab_pads,
       pane_width: pane_width,
       on_window: on_window,
+      beside: signals::signal(false, same=fn(a, b) { a == b }),
+      by_device: signals::signal(false, same=fn(a, b) { a == b }),
     }
     // unseen, where the keyboard's input goes (a press on the stage gives it the focus with a mouse; 键盘 with a finger)
     screen_catcher_node(root, pg)
     screen_life_node(root, pg, src, at, shown)
+    // (asked as it can answer, and again as it is back or was started again, which may be all this page hears of it:
+    // whether 录屏 is going shows on its key, whatever of what debugs it is open)
+    root.reacts(fn() { if settings::flag(s.state_now(), "debug") { debug_up(s) } else { 0 } }, fn(_) { debug_settings_once(s, u.logs) })
     debug_said_by(root, pg)
     // (in place of the system's tabs where it has them, as the page shown or the window of its own it is)
     if !in_tab {

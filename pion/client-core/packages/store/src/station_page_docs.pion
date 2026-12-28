@@ -1,0 +1,649 @@
+// Workspace page station projections, per-workspace range reads, and bounded page caches.
+import "base_codec"
+import "sql"
+
+let PAGE_CACHES : Array[String] = ["station_brief", "station_software", "station_formerly", "station_enforcing", "station_accepts_auto"]
+let PAGE_ALL_KEY : String = "\u{1}all"
+let PAGE_WS_PREFIX : String = "\u{1}ws:"
+let PAGE_ROW_PREFIX : String = "r:"
+let PAGE_WS_CAP : Int = 256
+
+fn page_cache_row_key(address : String) -> String {
+  PAGE_ROW_PREFIX + address
+}
+
+fn page_cache_row_address(k : String) -> Option[String] {
+  if k.starts_with(PAGE_ROW_PREFIX) {
+    Some(k.slice(PAGE_ROW_PREFIX.length(), k.length()))
+  } else {
+    None
+  }
+}
+
+fn station_workspace_of(address : String) -> String {
+  let slash = address.index_of("/")
+  if slash >= 0 { address.slice(0, slash) } else { address }
+}
+
+fn page_cache_covers(map : Map[String, (Option[Int64], String)], target : String) -> Bool {
+  if map.contains(PAGE_ALL_KEY) { return true }
+  if target == "" { return false }
+  if map.contains(PAGE_WS_PREFIX + target) { return true }
+  for i in 1..<target.length() {
+    if target.code_unit_at(i) == 47 && map.contains(PAGE_WS_PREFIX + target.slice(0, i)) {
+      return true
+    }
+  }
+  false
+}
+
+fn page_cache_loaded_ws_count(map : Map[String, (Option[Int64], String)]) -> Int {
+  let mut count = 0
+  for key in map.keys() {
+    if key.starts_with(PAGE_WS_PREFIX) { count += 1 }
+  }
+  count
+}
+
+fn station_ws_from_sql(workspace : String, p1 : Int, cols : String) -> String {
+  if workspace == "" {
+    " FROM station s"
+  } else {
+    " FROM (SELECT " + cols + " FROM station s WHERE s.kind='overview' AND s.address>=?" + p1.to_string() +
+    " AND s.address<=?" + p1.to_string() +
+    " UNION ALL SELECT " + cols + " FROM station s WHERE s.kind='overview' AND s.address>=?" + (p1 + 1).to_string() +
+    " AND s.address<?" + (p1 + 2).to_string() + ") AS s"
+  }
+}
+
+fn station_ws_params(workspace : String) -> Array[sql::SqlParam] {
+  if workspace == "" {
+    []
+  } else {
+    [sql::SqlParam::Text(workspace), sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0")]
+  }
+}
+
+fn page_cache_put_ws(
+  db : sql::Sql,
+  key : String,
+  workspace : String,
+  gen : Int64,
+  after_gen : Int64,
+  entries : Array[(String, (Option[Int64], String))],
+) -> Map[String, (Option[Int64], String)] {
+  if workspace == "" {
+    let map : Map[String, (Option[Int64], String)] = Map::new()
+    for e in entries { map.set(page_cache_row_key(e.0), e.1) }
+    map.set(PAGE_ALL_KEY, (None, ""))
+    db.row_caches.set(key, (after_gen, map))
+    return map
+  }
+  if after_gen == gen {
+    match db.row_caches.get(key) {
+      Some((cached_gen, prev)) if cached_gen == gen => {
+        let covered = page_cache_covers(prev, workspace)
+        if covered || page_cache_loaded_ws_count(prev) < PAGE_WS_CAP {
+          let stale : Array[String] = []
+          for k in prev.keys() {
+            match page_cache_row_address(k) {
+              Some(addr) if station_brief_matches_workspace(addr, workspace) => stale.push(k)
+              _ => ()
+            }
+          }
+          for k in stale { prev.remove(k) }
+          for e in entries { prev.set(page_cache_row_key(e.0), e.1) }
+          if !covered { prev.set(PAGE_WS_PREFIX + workspace, (None, "")) }
+          db.row_caches.set(key, (after_gen, prev))
+          return prev
+        }
+      }
+      _ => ()
+    }
+  }
+  let fresh : Map[String, (Option[Int64], String)] = Map::new()
+  for e in entries { fresh.set(page_cache_row_key(e.0), e.1) }
+  fresh.set(PAGE_WS_PREFIX + workspace, (None, ""))
+  db.row_caches.set(key, (after_gen, fresh))
+  fresh
+}
+
+fn station_brief_matches_workspace(address : String, workspace : String) -> Bool {
+  if workspace.length() == 0 || address == workspace {
+    return true
+  }
+  address.length() > workspace.length() && address.starts_with(workspace) && address.code_unit_at(workspace.length()) == 47
+}
+
+fn station_brief_rows_for(
+  map : Map[String, (Option[Int64], String)],
+  workspace : String,
+) -> Array[StationDocRow] {
+  let addrs : Array[String] = []
+  for k in map.keys() {
+    match page_cache_row_address(k) {
+      Some(addr) if station_brief_matches_workspace(addr, workspace) => addrs.push(addr)
+      _ => ()
+    }
+  }
+  addrs.sort()
+  let rows : Array[StationDocRow] = []
+  for addr in addrs {
+    match map.get(page_cache_row_key(addr)) {
+      Some((confirmed, json)) => rows.push(StationDocRow::{ address: addr, kind: "overview", json, confirmed })
+      None => ()
+    }
+  }
+  rows
+}
+
+// Match the SQL page projections. A JSON null takes precedence over the next source.
+fn station_update_of(value : base_codec::Json) -> base_codec::Json {
+  match base_codec::json_get(value, "updates") {
+    Some(base_codec::Json::Arr(updates)) => {
+      for u in updates {
+        match base_codec::json_get(u, "id") {
+          Some(base_codec::Json::Str("station")) => {
+            let out : Array[(String, base_codec::Json)] = []
+            for k in ["version", "latest", "newer", "channel", "auto", "updatable", "state", "percent", "progress", "message", "overridden", "autoWhen"] {
+              out.push((k, base_codec::json_get(u, k).unwrap_or(base_codec::Json::Null)))
+            }
+            out.push(("builtAt", base_codec::json_get(value, "builtAt").unwrap_or(base_codec::Json::Null)))
+            return base_codec::json_obj(out)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::Json::Null
+}
+
+fn formerly_of(value : base_codec::Json) -> Option[base_codec::Json] {
+  match base_codec::json_get(value, "copies") {
+    Some(c) => base_codec::json_get(c, "formerly")
+    _ => None
+  }
+}
+
+fn station_page_json_of(value : base_codec::Json, cache : String) -> String {
+  let pick = fn(k : String) -> (String, base_codec::Json) {
+    (k, base_codec::json_get(value, k).unwrap_or(base_codec::Json::Null))
+  }
+  let nested = base_codec::json_get(value, "overview").unwrap_or(base_codec::Json::Null)
+  if cache == "station_formerly" {
+    let formerly = match formerly_of(nested) {
+      Some(f) => f
+      None => {
+        let names : Array[base_codec::Json] = []
+        match formerly_of(value) {
+          Some(base_codec::Json::Arr(xs)) => {
+            for x in xs { if x is base_codec::Json::Str(_) { names.push(x) } }
+          }
+          _ => ()
+        }
+        base_codec::json_arr(names)
+      }
+    }
+    return base_codec::json_stringify(base_codec::json_obj([("copies", base_codec::json_obj([("formerly", formerly)]))]))
+  }
+  let fields = [pick("id"), pick("name"), pick("online")]
+  if cache == "station_software" {
+    for k in ["software", "dismissedUpdate"] {
+      let v = match (base_codec::json_get(value, k), base_codec::json_get(nested, k)) {
+        (Some(x), _) => x
+        (_, Some(x)) => x
+        _ => if k == "software" { station_update_of(value) } else { base_codec::Json::Null }
+      }
+      fields.push((k, v))
+    }
+  } else {
+    for k in ["running", "updating", "emoji", "icon", "offlineText", "reconnectingText"] { fields.push(pick(k)) }
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+// A new chat needs only this bit from stations it will not run on. Keep just the addresses
+// that said true, alongside the brief rows, without making it part of the public station row.
+let ENFORCING_COLUMN : String = "json_type(s.json,'$.schedulingEnforced')='true'"
+
+/// `ENFORCING_COLUMN` of the brief kept (`station_part.brief`).
+let BRIEF_ENFORCING : String = "json_type(p.brief,'$.schedulingEnforced')='true'"
+
+let AUTO_CHATS_COLUMN : String = "json_type(s.json,'$.autoChats.enabled')='true'"
+let ROW_AUTO_CHATS : String = "json_type(p.row,'$.autoChats.enabled')='true'"
+
+fn accepts_auto(value : base_codec::Json) -> Bool {
+  match base_codec::json_get(value, "autoChats") {
+    Some(a) => base_codec::json_get(a, "enabled") is Some(base_codec::Json::Bool(true))
+    None => false
+  }
+}
+
+let PART_JOIN : String = " FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview'"
+let MISSING_STATIONS : String = " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+
+// Keep station.json out of the first statement so SQLite can read just the index.
+// Build the full expression only when a projection is missing. Publish neither pass on error.
+fn read_station_parts(db : sql::Sql, stmt : String, params : Array[sql::SqlParam], ready : Int, fill : () -> String, take : (sql::SqlRow) -> Unit) -> Bool {
+  let missing : Array[base_codec::Json] = []
+  if db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    if r.col_int(ready) == 0 { missing.push(base_codec::json_str(r.col_text(0))) } else { take(r) }
+    true
+  }) is sql::SqlResult::Err(_) { return false }
+  if missing.length() == 0 { return true }
+  let keys = base_codec::json_stringify(base_codec::json_arr(missing))
+  db.query_each(fill(), [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> Bool { take(r); true }) is sql::SqlResult::Ok(_)
+}
+
+pub fn station_accepts_auto(db : sql::Sql, address : String) -> Bool {
+  station_overview_flag(db, address, "station_accepts_auto", "p.row IS NOT NULL AND p.row_rev IS NOT NULL", ROW_AUTO_CHATS, AUTO_CHATS_COLUMN, accepts_auto)
+}
+
+pub fn station_scheduling_enforced(db : sql::Sql, address : String) -> Bool {
+  station_overview_flag(db, address, "station_enforcing", "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL", BRIEF_ENFORCING, ENFORCING_COLUMN, fn(value : base_codec::Json) -> Bool {
+    base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true))
+  })
+}
+
+fn station_overview_flag(db : sql::Sql, address : String, cache_key : String, ready : String, flag : String, full : String, fallback : (base_codec::Json) -> Bool) -> Bool {
+  // Each flag covers the queried workspace alone (or all workspaces when ws == "").
+  // Use a cached absence only after both the projection scan and any reads of missing overviews succeeded.
+  if address != "" && !db.is_read_only() && db.verified_tables.contains("station_part") {
+    let ws = station_workspace_of(address)
+    let gen = station_page_cache_gen(db)
+    let row_key = page_cache_row_key(address)
+    match db.row_caches.get(cache_key) {
+      Some((cached_gen, map)) if cached_gen == gen && page_cache_covers(map, address) => return map.contains(row_key)
+      _ => ()
+    }
+    let entries : Array[(String, (Option[Int64], String))] = []
+    let join = if ws == "" {
+      PART_JOIN
+    } else {
+      station_ws_from_sql(ws, 1, "s.address") + " LEFT JOIN station_part p ON p.address=s.address"
+    }
+    let stmt = "SELECT s.address,CASE WHEN " + ready + " THEN " + flag + " ELSE 0 END," + ready + join
+    if read_station_parts(db, stmt, station_ws_params(ws), 2, fn() -> String {
+      "SELECT s.address,1" + MISSING_STATIONS + " WHERE json_valid(s.json) AND " + full
+    }, fn(r : sql::SqlRow) -> Unit {
+      if r.col_int(1) != 0 { entries.push((r.col_text(0), (None, ""))) }
+    }) {
+      let after_gen = station_page_cache_gen(db)
+      let map = page_cache_put_ws(db, cache_key, ws, gen, after_gen, entries)
+      return map.contains(row_key)
+    }
+  }
+  // An older or read-only database, an empty address, or a failed scan cannot establish a complete cache.
+  match get_station_doc(db, address) {
+    sql::SqlResult::Ok(Some(row)) => fallback(station_part_parsed(row.json))
+    _ => false
+  }
+}
+
+/// Advance the page and overview generation guards after a station write with `kind != "overview"`.
+pub fn station_brief_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  let after_gen = station_page_cache_gen(db)
+  for key in PAGE_CACHES {
+    match db.row_caches.get(key) {
+      Some((cached_gen, map)) if cached_gen == before_gen => db.row_caches.set(key, (after_gen, map))
+      _ => ()
+    }
+  }
+  let after_ov = overview_row_gen_now(db)
+  let prof_gen = after_ov - after_gen
+  keyed_gen_preserve(db, "station_ov_gen", before_gen + prof_gen, after_ov, exact_step=false)
+}
+
+/// Update the warm page caches in place after a known overview upsert so
+/// subsequent `workspaceMarks`/`chats` evaluations avoid re-parsing every station's full overview JSON. `confirmed`: what
+/// the write set its `confirmed` to, `None` where it kept the one it had.
+pub fn station_brief_committed(db : sql::Sql, address : String, value : base_codec::Json, before_gen : Int64, confirmed : Option[Int64] = None) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  station_usage_cache_preserved(db, before_gen)
+  station_last_seen_cache_preserved(db, before_gen)
+  match value {
+    base_codec::Json::Obj(_) => ()
+    _ => return
+  }
+  let mut after_gen : Option[Int64] = None
+  for key in PAGE_CACHES {
+    match db.row_caches.get(key) {
+      Some((cached_gen, map)) if cached_gen == before_gen => {
+        let next_gen = match after_gen {
+          Some(g) => g
+          None => {
+            let g = station_page_cache_gen(db)
+            after_gen = Some(g)
+            g
+          }
+        }
+        if page_cache_covers(map, address) {
+          let row_key = page_cache_row_key(address)
+          if key == "station_accepts_auto" {
+            if accepts_auto(value) { map.set(row_key, (None, "")) } else { map.remove(row_key) }
+          } else if key == "station_enforcing" {
+            if base_codec::json_get(value, "schedulingEnforced") is Some(base_codec::Json::Bool(true)) {
+              map.set(row_key, (None, ""))
+            } else {
+              map.remove(row_key)
+            }
+          } else {
+            let was = match confirmed {
+              Some(_) => confirmed
+              None => match map.get(row_key) {
+                Some((c, _)) => c
+                None => None
+              }
+            }
+            map.set(row_key, (was, station_page_json_of(value, key)))
+          }
+        }
+        db.row_caches.set(key, (next_gen, map))
+      }
+      _ => ()
+    }
+  }
+}
+
+/// Non-`pion/*` `station_fit` key storing a 2-bit mask of whether `s.json` lacks
+/// inline overrides for workspace page fast paths: bit 0 (`1`) means no top-level
+/// or `overview.*` `software`/`dismissedUpdate`, bit 1 (`2`) means no
+/// `overview.copies.formerly`. Must not start with `pion/` so `budget_station_fit`
+/// and `kept_for_language` ignore it.
+pub let PAGE_CLEAN_KEY : String = "page/clean/1"
+
+/// Compute the 2-bit `PAGE_CLEAN_KEY` mask for a parsed station overview JSON value.
+/// Returns `0` (fail-closed) for any non-object value.
+pub fn station_page_clean_mask(value : base_codec::Json) -> Int64 {
+  if !(value is base_codec::Json::Obj(_)) { return 0L }
+  let nested = base_codec::json_get(value, "overview")
+  let sw_clean = base_codec::json_get(value, "software").is_none() &&
+  base_codec::json_get(value, "dismissedUpdate").is_none() &&
+  match nested {
+    Some(n) => base_codec::json_get(n, "software").is_none() && base_codec::json_get(n, "dismissedUpdate").is_none()
+    None => true
+  }
+  let fm_clean = match nested {
+    Some(n) => formerly_of(n).is_none()
+    None => true
+  }
+  (if sw_clean { 1L } else { 0L }) + (if fm_clean { 2L } else { 0L })
+}
+
+let PAGE_CLEAN_MASK_SQL : String =
+"CASE WHEN NOT json_valid(s.json) THEN NULL " +
+"WHEN json_type(s.json) != 'object' THEN 0 " +
+"ELSE (CASE WHEN json_type(s.json,'$.software') IS NULL AND json_type(s.json,'$.dismissedUpdate') IS NULL AND json_type(s.json,'$.overview.software') IS NULL AND json_type(s.json,'$.overview.dismissedUpdate') IS NULL THEN 1 ELSE 0 END)" +
+"+(CASE WHEN json_type(s.json,'$.overview.copies.formerly') IS NULL THEN 2 ELSE 0 END) END"
+
+/// Compute the 2-bit `PAGE_CLEAN_KEY` mask inside SQLite for each overview in `addrs` without returning `s.json`.
+/// Rows whose JSON fails `json_valid(s.json)` return `NULL` and are omitted.
+pub fn station_page_clean_masks_by_addrs(db : sql::Sql, addrs : Array[base_codec::Json]) -> sql::SqlResult[Array[(String, Int64)]] {
+  let keys = base_codec::json_stringify(base_codec::json_arr(addrs))
+  let stmt = "SELECT s.address," + PAGE_CLEAN_MASK_SQL +
+  " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+  let out : Array[(String, Int64)] = []
+  match db.query_each(stmt, [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> Bool {
+    match r.col_opt_int64(1) {
+      Some(mask) => out.push((r.col_text(0), mask))
+      None => ()
+    }
+    true
+  }) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+let STATION_PAGE_CLEAN_PUT : String = sql_guarded_upsert("station_fit", ["address", "shapes"], ["readable"])
+
+/// Guarded upsert SQL for the non-`pion/*` `PAGE_CLEAN_KEY` row in `station_fit`.
+pub fn sql_station_page_clean_put() -> String {
+  STATION_PAGE_CLEAN_PUT
+}
+
+pub fn write_station_page_clean(db : sql::Sql, address : String, mask : Int64) -> sql::SqlResult[Int] {
+  db.run_typed(sql_station_page_clean_put(),
+    params=[sql::SqlParam::Text(address), sql::SqlParam::Text(PAGE_CLEAN_KEY), sql::SqlParam::Int64(mask)])
+}
+
+pub fn write_station_page_clean_in_burst(b : sql::Burst, address : String, mask : Int64) -> sql::SqlResult[Int] {
+  b.run_typed(sql_station_page_clean_put(),
+    params=[sql::SqlParam::Text(address), sql::SqlParam::Text(PAGE_CLEAN_KEY), sql::SqlParam::Int64(mask)])
+}
+
+fn sort_page_rows(rows : Array[(String, Option[Int64], String, Bool)]) -> Unit {
+  for i in 1..<rows.length() {
+    let mut j = i
+    while j > 0 && rows[j].0 < rows[j - 1].0 {
+      let t = rows[j]
+      rows[j] = rows[j - 1]
+      rows[j - 1] = t
+      j -= 1
+    }
+  }
+}
+
+fn read_page_clean_rows(db : sql::Sql, page : String, workspace : String, cols : String, cache : String) -> Option[Array[(String, Option[Int64], String, Bool)]] {
+  let is_sw = page == "software"
+  let ready = if is_sw {
+    "(f.readable & 1) != 0 AND p.brief IS NOT NULL AND p.brief_rev IS NOT NULL AND p.software_rev IS NOT NULL"
+  } else {
+    "(f.readable & 2) != 0 AND p.formerly IS NOT NULL AND p.formerly_rev IS NOT NULL"
+  }
+  let proj = if is_sw {
+    "json_object('id',p.brief->'$.id','name',p.brief->'$.name','online',p.brief->'$.online','software',json(p.software),'dismissedUpdate',NULL)"
+  } else {
+    "json_object('copies',json_object('formerly',json(p.formerly)))"
+  }
+  let ws_where = if workspace == "" { " WHERE s.kind='overview'" } else { "" }
+  let stmt = "SELECT s.address,s.confirmed,CASE WHEN " + ready + " THEN " + proj + " END,f.readable IS NULL" +
+  station_ws_from_sql(workspace, 2, "s.address, s.confirmed") +
+  " LEFT JOIN station_part p ON p.address=s.address LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=?1" +
+  ws_where + " ORDER BY s.address,s.confirmed"
+  let params = [sql::SqlParam::Text(PAGE_CLEAN_KEY)]
+  for p in station_ws_params(workspace) { params.push(p) }
+  let missing : Array[base_codec::Json] = []
+  let unclassified : Map[String, Bool] = Map::new()
+  let parts : Array[(String, Option[Int64], String, Bool)] = []
+  let track = is_sw && !db.is_read_only()
+  if db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    let addr = r.col_text(0)
+    match r.col_opt_text(2) {
+      Some(json) => parts.push((addr, r.col_opt_int64(1), json, false))
+      None => {
+        missing.push(base_codec::json_str(addr))
+        if track && r.col_int(3) != 0 {
+          unclassified.set(addr, true)
+        }
+      }
+    }
+    true
+  }) is sql::SqlResult::Err(_) { return None }
+  if missing.length() > 0 {
+    let keys = base_codec::json_stringify(base_codec::json_arr(missing))
+    let mask_col = if is_sw { ",coalesce(" + PAGE_CLEAN_MASK_SQL + ",0)" } else { "" }
+    let fill = "SELECT s.address,s.confirmed,json_object(" + cols + ")" + mask_col + MISSING_STATIONS + " LEFT JOIN station_part p ON p.address=s.address WHERE json_valid(s.json)"
+    let to_fill : Array[(String, Int64)] = []
+    if db.query_each(fill, [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> Bool {
+      let addr = r.col_text(0)
+      parts.push((addr, r.col_opt_int64(1), r.col_text(2), false))
+      if track && unclassified.contains(addr) {
+        to_fill.push((addr, r.col_int64(3)))
+      }
+      true
+    }) is sql::SqlResult::Err(_) { return None }
+    if to_fill.length() > 0 {
+      let write_back = fn(b : sql::Burst) -> sql::SqlResult[Int] {
+        for pair in to_fill {
+          if write_station_page_clean_in_burst(b, pair.0, pair.1) is sql::SqlResult::Err(e) {
+            return sql::SqlResult::Err(e)
+          }
+        }
+        sql::SqlResult::Ok(to_fill.length())
+      }
+      let mut host_lost = false
+      let losses_before = db.soon_rollback_count()
+      if db.has_soon_open() {
+        let _ = sql::Burst::new(db).in_soon_tx(fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }, write_back)
+      } else {
+        match db.in_transaction() {
+          sql::SqlResult::Ok(true) => if sql::Burst::in_host_tx(db, write_back) is sql::SqlResult::Err(_) {
+            host_lost = !(db.in_transaction() is sql::SqlResult::Ok(true))
+          }
+          sql::SqlResult::Ok(false) => { let _ = sql::Burst::new(db).in_tx(write_back) }
+          _ => ()
+        }
+      }
+      if db.soon_rollback_count() != losses_before || host_lost {
+        return None
+      }
+    }
+    if cache == "" { sort_page_rows(parts) }
+  }
+  Some(parts)
+}
+
+/// Read the station fields a workspace page uses. On older account layouts
+/// without the verified projection tables, use the ordinary document reader.
+pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) -> sql::SqlResult[Array[StationDocRow]] {
+  if !db.verified_tables.contains("station_fit") { return list_stations(db, kind="overview") }
+  let cache = if db.is_read_only() { "" } else {
+    match page {
+      "profiles" => ""
+      "software" | "formerly" => "station_" + page
+      _ => "station_brief"
+    }
+  }
+  let gen = if cache != "" { station_page_cache_gen(db) } else { 0L }
+  if cache != "" {
+    match db.row_caches.get(cache) {
+      Some((cached_gen, map)) if cached_gen == gen && page_cache_covers(map, workspace) => {
+        return sql::SqlResult::Ok(station_brief_rows_for(map, workspace))
+      }
+      _ => ()
+    }
+  }
+  let common = "'id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online'"
+  let split = page == "profiles" && has_overview_profiles(db)
+  let profiles = if split { "json(coalesce(" + overview_profiles_sql(db) + ",s.json->'$.profiles'))" } else { "s.json->'$.profiles'" }
+  let cols = match page {
+    "software" => common + ",'software',coalesce(s.json->'$.software',s.json->'$.overview.software',json(p.software)),'dismissedUpdate',coalesce(s.json->'$.dismissedUpdate',s.json->'$.overview.dismissedUpdate')"
+    "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh'," + overview_field_json_sql(db, "s", "mesh") + ",'profileMode',s.json->'$.profileMode','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
+    "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
+    _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
+  }
+  let has_parts = db.verified_tables.contains("station_part")
+  let extras = cache == "station_brief" && has_parts
+  let use_clean = (page == "software" || page == "formerly") && has_parts
+  let read = fn(r : sql::SqlRow) -> (String, Option[Int64], String, Bool) {
+    (r.col_text(0), r.col_opt_int64(1), r.col_text(2), extras && r.col_text(3) == "true")
+  }
+  let rs = if extras {
+    // A brief without its revision falls back to the overview.
+    let ready = "p.brief IS NOT NULL AND p.brief_rev IS NOT NULL"
+    let when_ready = "CASE WHEN " + ready + " THEN "
+    let join = if workspace == "" {
+      PART_JOIN
+    } else {
+      station_ws_from_sql(workspace, 1, "s.address, s.confirmed") + " LEFT JOIN station_part p ON p.address=s.address"
+    }
+    let stmt = "SELECT s.address,s.confirmed," + when_ready + "json_remove(p.brief,'$.schedulingEnforced','$.completionReview') END," +
+    when_ready + "json_type(p.brief,'$.schedulingEnforced') END," +
+    ready + join + " ORDER BY s.address,s.confirmed"
+    let parts : Array[(String, Option[Int64], String, Bool)] = []
+    if !read_station_parts(db, stmt, station_ws_params(workspace), 4, fn() -> String {
+      "SELECT s.address,s.confirmed,json_object(" + cols + "),json_type(s.json,'$.schedulingEnforced')" +
+      MISSING_STATIONS + " WHERE json_valid(s.json)"
+    }, fn(r : sql::SqlRow) -> Unit {
+      parts.push(read(r))
+    }) { return list_stations(db, kind="overview") }
+    sql::SqlResult::Ok(parts)
+  } else if use_clean {
+    match read_page_clean_rows(db, page, workspace, cols, cache) {
+      Some(parts) => sql::SqlResult::Ok(parts)
+      None => return list_stations(db, kind="overview")
+    }
+  } else {
+    let ws_where = if workspace == "" { " WHERE s.kind='overview' AND json_valid(s.json)" } else { " WHERE json_valid(s.json)" }
+    let stmt = "SELECT s.address,s.confirmed,json_object(" + cols + ")" +
+    station_ws_from_sql(workspace, 1, "*") +
+    " LEFT JOIN station_part p ON p.address=s.address" + ws_where + " ORDER BY s.address"
+    rows_typed(db, stmt, station_ws_params(workspace), read)
+  }
+  match rs {
+    sql::SqlResult::Err(_) => list_stations(db, kind="overview")
+    sql::SqlResult::Ok(rs) => {
+      if cache != "" {
+        let after_gen = station_page_cache_gen(db)
+        let entries : Array[(String, (Option[Int64], String))] = []
+        let enforcing : Array[(String, (Option[Int64], String))] = []
+        for r in rs {
+          let (address, confirmed, json, enforced) = r
+          entries.push((address, (confirmed, json)))
+          if enforced { enforcing.push((address, (None, ""))) }
+        }
+        if extras {
+          let _ = page_cache_put_ws(db, "station_enforcing", workspace, gen, after_gen, enforcing)
+        }
+        let map = page_cache_put_ws(db, cache, workspace, gen, after_gen, entries)
+        return sql::SqlResult::Ok(station_brief_rows_for(map, workspace))
+      }
+      let rows : Array[StationDocRow] = []
+      for r in rs { rows.push(StationDocRow::{ address: r.0, kind: "overview", json: r.2, confirmed: r.1 }) }
+      sql::SqlResult::Ok(rows)
+    }
+  }
+}
+
+pub fn workspace_page_documents(db : sql::Sql, workspace : String, page : String) -> sql::SqlResult[Array[StationDocRow]] {
+  match station_page_documents(db, workspace, page) {
+    sql::SqlResult::Ok(rows) => list_workspace_station_documents(db, workspace, overviews=Some(rows), prefer_roster_name=page == "profiles")
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Batch-read `alerts` JSON strings for all stations in workspace `ws` (`address` in `[ws + "/", ws + "0")`).
+/// Matches `station_part_source(db, addr, "alerts")` semantics 1:1, including projected `station_part` rows,
+/// orphaned `station_part` rows, and unprojected `station` overview fallback.
+pub fn station_part_alerts_for_ws(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, String]] {
+  if ws.length() == 0 {
+    return sql::SqlResult::Ok(Map::new())
+  }
+  let lo = ws + "/"
+  let hi = ws + "0"
+  let params = [sql::SqlParam::Text(lo), sql::SqlParam::Text(hi)]
+  let read_alerts = fn(stmt : String) -> sql::SqlResult[Map[String, String]] {
+    let out : Map[String, String] = Map::new()
+    match db.query_each(stmt, params, fn(row : sql::SqlRow) -> Bool {
+      out.set(row.col_text(0), row.col_text(1))
+      true
+    }) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }
+  if db.verified_tables.contains("station_part") {
+    // Materialize only missing keys before json_valid can read an already projected overview's overflow pages.
+    let q = "WITH miss AS MATERIALIZED (SELECT s.address FROM station s" +
+    " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2" +
+    " AND NOT EXISTS (SELECT 1 FROM station_part p WHERE p.address = s.address AND p.alerts IS NOT NULL)) " +
+    "SELECT p.address, p.alerts FROM station_part p WHERE p.address >= ?1 AND p.address < ?2 AND p.alerts IS NOT NULL" +
+    " UNION ALL SELECT s.address, (" + part_of("alerts", overview_source(db)) + ") FROM miss" +
+    " JOIN station s ON s.address = miss.address AND s.kind = 'overview' WHERE json_valid(s.json)"
+    match read_alerts(q) {
+      sql::SqlResult::Ok(out) => return sql::SqlResult::Ok(out)
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  let fallback = "SELECT s.address, (" + part_of("alerts", overview_source(db)) + ") FROM station s" +
+  " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2 AND json_valid(s.json)"
+  read_alerts(fallback)
+}

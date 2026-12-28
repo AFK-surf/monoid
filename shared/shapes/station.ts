@@ -381,6 +381,22 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["total", "String"],
     ["model", "String", { said: true }],
   ], { doc: "One GPU's resource dial and model on the station's overview." }),
+  HostFan: struct([
+    ["rpm", "i64", { client: "I54" }],
+  ]),
+  HostSensors: struct([
+    ["cpuTempC", opt("i64"), { client: opt("I54") }],
+    ["gpuTempC", opt("i64"), { client: opt("I54") }],
+    ["memoryTempC", opt("i64"), { client: opt("I54") }],
+    ["diskTempC", opt("i64"), { client: opt("I54") }],
+    ["fans", opt(vec("HostFan"))],
+  ]),
+  HostSensorItem: struct([
+    ["kind", "String"],
+    ["label", "String", { said: true }],
+    ["value", "String"],
+    ["level", "Level"],
+  ]),
   Host: struct([
     ["hostname", "String"],
     ["os", "String"],
@@ -398,6 +414,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["line", "String", { said: true }],
     ["facts", vec("String")],
     ["meters", vec("Meter")],
+    ["sensors", opt("HostSensors")],
+    ["sensorItems", opt(vec("HostSensorItem"))],
     ["gpus", vec("HostGpu"), { default: true, doc: "The machine's GPUs, each with the figures it can report." }],
     ["identity", "String", { doc: "What the machine is, the same line wherever it is named: Apple M1 Pro · 32 GB · macOS 26." }],
     ["uptimeText", "String", { said: true, doc: "How long it has been up, where the machine is named: 已运行 6 天 4 小时." }],

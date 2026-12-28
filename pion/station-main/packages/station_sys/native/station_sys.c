@@ -2049,16 +2049,22 @@ void *sts_boot_id(int64_t *out_len) {
 static SRWLOCK g_win_sig_lock = SRWLOCK_INIT;
 static uint64_t g_win_sig_event_id = 0;
 static int g_win_sig_active = 0;
+static volatile LONG g_win_sig_last_term = 0;
 
 static BOOL WINAPI win_ctrl_handler(DWORD kind) {
     int32_t sig = STS_SIG_TERM;
+    int32_t norm = 0;
     const char *name = "SIGTERM";
     if (kind == CTRL_C_EVENT) {
         sig = STS_SIG_INT;
+        norm = STS_SIG_INT;
         name = "SIGINT";
     } else if (kind == CTRL_BREAK_EVENT) {
         sig = 21;
+        norm = STS_SIG_TERM;
         name = "SIGBREAK";
+    } else if (kind == CTRL_CLOSE_EVENT) {
+        norm = STS_SIG_TERM;
     }
     size_t nlen = strlen(name);
     uint8_t msg[64];
@@ -2068,6 +2074,9 @@ static BOOL WINAPI win_ctrl_handler(DWORD kind) {
     AcquireSRWLockExclusive(&g_win_sig_lock);
     int active = g_win_sig_active;
     if (active) {
+        if (norm != 0) {
+            InterlockedCompareExchange(&g_win_sig_last_term, (LONG)norm, 0);
+        }
         sth_push_sys(g_win_sig_event_id, msg, 5 + nlen);
     }
     ReleaseSRWLockExclusive(&g_win_sig_lock);
@@ -2077,6 +2086,7 @@ static BOOL WINAPI win_ctrl_handler(DWORD kind) {
 int32_t sts_signal_watch(uint64_t event_id) {
     AcquireSRWLockExclusive(&g_win_sig_lock);
     g_win_sig_event_id = event_id;
+    InterlockedExchange(&g_win_sig_last_term, 0);
     int ok = 1;
     if (!g_win_sig_active) {
         if (SetConsoleCtrlHandler(win_ctrl_handler, TRUE)) {
@@ -2095,8 +2105,13 @@ int32_t sts_signal_unwatch(void) {
         SetConsoleCtrlHandler(win_ctrl_handler, FALSE);
         g_win_sig_active = 0;
     }
+    InterlockedExchange(&g_win_sig_last_term, 0);
     ReleaseSRWLockExclusive(&g_win_sig_lock);
     return 1;
+}
+
+int32_t sts_signal_last_term(void) {
+    return (int32_t)InterlockedCompareExchange(&g_win_sig_last_term, 0, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -4181,11 +4196,18 @@ static pthread_mutex_t g_sig_mu = PTHREAD_MUTEX_INITIALIZER;
 static posix_sig_gen_t *g_sig_gen = NULL;
 static _Atomic int g_sig_wr_fd = -1;
 static _Atomic int g_sig_inflight = 0;
+static _Atomic int g_sig_last_term = 0;
 static struct sigaction g_prev_sa[5];
 
 static void posix_on_signal(int sig) {
     int saved = errno;
     atomic_fetch_add_explicit(&g_sig_inflight, 1, memory_order_seq_cst);
+    int norm = (sig == SIGTERM) ? STS_SIG_TERM : (sig == SIGINT) ? STS_SIG_INT : (sig == SIGHUP) ? STS_SIG_HUP : 0;
+    if (norm != 0) {
+        int expected = 0;
+        atomic_compare_exchange_strong_explicit(
+            &g_sig_last_term, &expected, norm, memory_order_seq_cst, memory_order_seq_cst);
+    }
     int fd = atomic_load_explicit(&g_sig_wr_fd, memory_order_seq_cst);
     if (fd >= 0) {
         uint8_t s = (uint8_t)sig;
@@ -4227,7 +4249,10 @@ static void *posix_sig_thread(void *arg) {
 
 static void posix_signal_unwatch_locked(void) {
     posix_sig_gen_t *gen = g_sig_gen;
-    if (gen == NULL) return;
+    if (gen == NULL) {
+        atomic_store_explicit(&g_sig_last_term, 0, memory_order_seq_cst);
+        return;
+    }
     for (int i = 0; i < 5; i++) {
         sigaction(k_watched_sigs[i], &g_prev_sa[i], NULL);
     }
@@ -4235,6 +4260,7 @@ static void posix_signal_unwatch_locked(void) {
     while (atomic_load_explicit(&g_sig_inflight, memory_order_seq_cst) > 0) {
         sched_yield();
     }
+    atomic_store_explicit(&g_sig_last_term, 0, memory_order_seq_cst);
     wake_pipe_signal(gen->wake[1]);
     pthread_join(gen->thread, NULL);
     close_fd_pair(gen->sig_pipe);
@@ -4261,13 +4287,20 @@ int32_t sts_signal_watch(uint64_t event_id) {
         pthread_mutex_unlock(&g_sig_mu);
         return 0;
     }
+    sigset_t block_mask, old_mask;
+    sigemptyset(&block_mask);
+    for (int i = 0; i < 5; i++) sigaddset(&block_mask, k_watched_sigs[i]);
+    int masked = (pthread_sigmask(SIG_BLOCK, &block_mask, &old_mask) == 0);
     if (pthread_create(&gen->thread, NULL, posix_sig_thread, gen) != 0) {
+        if (masked) pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
         close_fd_pair(gen->sig_pipe);
         close_fd_pair(gen->wake);
         free(gen);
         pthread_mutex_unlock(&g_sig_mu);
         return 0;
     }
+    if (masked) pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
+    atomic_store_explicit(&g_sig_last_term, 0, memory_order_seq_cst);
     atomic_store_explicit(&g_sig_wr_fd, gen->sig_pipe[1], memory_order_seq_cst);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -4287,6 +4320,10 @@ int32_t sts_signal_unwatch(void) {
     posix_signal_unwatch_locked();
     pthread_mutex_unlock(&g_sig_mu);
     return 1;
+}
+
+int32_t sts_signal_last_term(void) {
+    return atomic_load_explicit(&g_sig_last_term, memory_order_seq_cst);
 }
 
 // ---------------------------------------------------------------------------

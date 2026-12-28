@@ -449,8 +449,8 @@ fn gamepad_node(v : view::View, s : ScreenSess) -> Unit {
 /// A choice of 控制中心's in `parent` (串流分辨率, 码率, 帧率, 缩放, 分辨率): a panel's row, its name (`name`, a key of the words) at its
 /// start, what is chosen now (`value`) at its end before a chevron; pressed, its `choices` through the presenters
 /// (@sf.pick) beside it (a sheet on 小屏), the one `chosen` checked, each with what it means under it; `choose` given the
-/// key of the one chosen.
-fn center_choice_node(parent : view::View, name : String, value : () -> String, choices : () -> Array[sf::Choice], chosen : () -> String, choose : (String) -> Unit, last? : () -> Bool) -> Unit {
+/// key of the one chosen. `busy`: while the one chosen is on its way (panel_row_node's).
+fn center_choice_node(parent : view::View, name : String, value : () -> String, choices : () -> Array[sf::Choice], chosen : () -> String, choose : (String) -> Unit, last? : () -> Bool, busy? : () -> Bool) -> Unit {
   sf::panel_row_opens_node(parent, fn() { sf::t(name) }, fn(from) {
     let beside : sf::Beside = match from {
       sf::Anchor::Node(r) => .Node(r)
@@ -458,7 +458,7 @@ fn center_choice_node(parent : view::View, name : String, value : () -> String, 
       .Unanchored => return
     }
     sf::pick(sf::t(name), signals::untracked(choices), signals::untracked(chosen), choose, from=beside, search=false)
-  }, note=value, made=fn(row) { sf::menu_drag_button(row, count=fn() { choices().length() }) |> ignore }, last?=last, loc="src/sfpages/screen_center_node.pion@stillfail")
+  }, note=value, made=fn(row) { sf::menu_drag_button(row, count=fn() { choices().length() }) |> ignore }, last?=last, busy?=busy, loc="src/sfpages/screen_center_node.pion@stillfail")
 }
 
 ///|

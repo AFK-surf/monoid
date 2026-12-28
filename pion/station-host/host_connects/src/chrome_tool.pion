@@ -1,5 +1,6 @@
 import "base_codec"
 import "browser_proto"
+import "host_runtime"
 import "host_upkeep"
 import "station_common"
 import "station_sys"
@@ -51,25 +52,88 @@ fn shell_quote_cmd(s : String, win : Bool) -> String {
   out + "'"
 }
 
+fn cross_arch_node_allowed(os : String, arch : String) -> Bool {
+  (os == "darwin" || os == "win32") && arch == "arm64"
+}
+
+fn node_major_version(raw : String) -> Option[Int] {
+  let trimmed = raw.trim()
+  let nl = trimmed.index_of("\n")
+  let first = if nl >= 0 { trimmed.slice(0, nl).trim() } else { trimmed }
+  if !first.starts_with("v") { return None }
+  let dot = first.index_of(".")
+  if dot <= 1 || dot + 1 >= first.length() { return None }
+  let major_s = first.slice(1, dot)
+  let mut major = 0
+  for i in 0..<major_s.length() {
+    let c = major_s.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+    major = major * 10 + (c - 48)
+  }
+  let minor_first = first.code_unit_at(dot + 1)
+  if minor_first < 48 || minor_first > 57 { return None }
+  Some(major)
+}
+
+fn probe_node_v22_with_timeout(w : World, stop : host_runtime::CancelToken, bin : String, timeout_ms : Int) -> Bool {
+  if bin == "" || host_runtime::cancelled(stop) { return false }
+  match host_upkeep::run_output(w, stop, [bin, "-v"], timeout_ms) {
+    Ok(out) => match node_major_version(out) {
+      Some(major) => major >= 22
+      None => false
+    }
+    Err(_) => false
+  }
+}
+
+fn probe_node_v22(w : World, stop : host_runtime::CancelToken, bin : String) -> Bool {
+  probe_node_v22_with_timeout(w, stop, bin, 3000)
+}
+
 fn browser_node_cmd_for(
   bundled_app : String,
   data : String,
   os : String,
   arch : String,
-) -> String {
+  w : Option[World] = None,
+  stop : Option[host_runtime::CancelToken] = None,
+  node_probe : Option[(String) -> Bool] = None,
+  ensure_node : Option[() -> Unit] = None,
+) -> Option[String] {
   let win = os == "win32"
-  match host_upkeep::own_node_exec_in(data, os, arch) {
-    Some(p) => return shell_quote_cmd(p, win)
+  let stop_tok = stop.unwrap_or(host_runtime::CancelToken::new())
+  let probe = fn(bin : String) -> Bool {
+    match node_probe {
+      Some(p) => p(bin)
+      None => match w {
+        Some(world) => probe_node_v22(world, stop_tok, bin)
+        None => false
+      }
+    }
+  }
+  match host_upkeep::own_node_exec_in(data, os, arch, exact_arch=true) {
+    Some(p) => if probe(p) { return Some(shell_quote_cmd(p, win)) }
     None => ()
   }
   if bundled_app != "" {
     let bundled_node = if win { bundled_app + "\\node\\node.exe" } else { bundled_app + "/node/bin/node" }
     match station_sys::stat_raw(bundled_node) {
-      Some(st) if st.starts_with("file|") => return shell_quote_cmd(bundled_node, win)
+      Some(st) if st.starts_with("file|") => if probe(bundled_node) { return Some(shell_quote_cmd(bundled_node, win)) }
       _ => ()
     }
   }
-  "node"
+  if cross_arch_node_allowed(os, arch) {
+    match host_upkeep::own_node_exec_in(data, os, arch) {
+      Some(p) => if probe(p) { return Some(shell_quote_cmd(p, win)) }
+      None => ()
+    }
+  }
+  if probe("node") { return Some("node") }
+  match ensure_node {
+    Some(trigger) => trigger()
+    None => ()
+  }
+  None
 }
 
 fn browser_run_cmd_for(
@@ -78,7 +142,11 @@ fn browser_run_cmd_for(
   os : String,
   arch : String,
   assets_dir~ : Option[String] = None,
-) -> String {
+  w : Option[World] = None,
+  stop : Option[host_runtime::CancelToken] = None,
+  node_probe : Option[(String) -> Bool] = None,
+  ensure_node : Option[() -> Unit] = None,
+) -> Option[String] {
   let win = os == "win32"
   let sep = if win { "\\" } else { "/" }
   let is_rel = app == "" || app == "."
@@ -90,8 +158,10 @@ fn browser_run_cmd_for(
     match assets_ov {
       Some(dir) if dir != "" => {
         let script = dir + sep + "browser-run.mjs"
-        let node_cmd = browser_node_cmd_for("", data, os, arch)
-        return node_cmd + " " + shell_quote_cmd(script, win)
+        return match browser_node_cmd_for("", data, os, arch, w=w, stop=stop, node_probe=node_probe, ensure_node=ensure_node) {
+          Some(node_cmd) => Some(node_cmd + " " + shell_quote_cmd(script, win))
+          None => None
+        }
       }
       _ => station_sys::realpath(".").unwrap_or(station_sys::getcwd().unwrap_or("/"))
     }
@@ -105,12 +175,35 @@ fn browser_run_cmd_for(
   } else {
     release_script
   }
-  let node_cmd = browser_node_cmd_for(base_app, data, os, arch)
-  node_cmd + " " + shell_quote_cmd(script, win)
+  match browser_node_cmd_for(base_app, data, os, arch, w=w, stop=stop, node_probe=node_probe, ensure_node=ensure_node) {
+    Some(node_cmd) => Some(node_cmd + " " + shell_quote_cmd(script, win))
+    None => None
+  }
 }
 
-fn browser_run_cmd(app : String, data : String) -> String {
-  browser_run_cmd_for(app, data, station_sys::os_name(), station_sys::arch_name())
+fn browser_run_cmd(
+  app : String,
+  data : String,
+  w : Option[World] = None,
+  stop : Option[host_runtime::CancelToken] = None,
+  ensure_node : Option[() -> Unit] = None,
+) -> Option[String] {
+  browser_run_cmd_for(app, data, station_sys::os_name(), station_sys::arch_name(), w=w, stop=stop, ensure_node=ensure_node)
+}
+
+fn chrome_endpoint_message(at : String, proxy : String, binary : String, headless : Bool, run_cmd : Option[String]) -> String {
+  let fast_cli = match run_cmd {
+    Some(cmd) => "- Fast Code-Act CLI (recommended, zero deps, batch steps in one shell call): `"+cmd+" --ws "+at+" <<'JS' ... JS`\n"
+    None => "- Fast Code-Act CLI (`browser-run.mjs`) requires Node 22+; if missing, the station is installing it in the background—retry `endpoint` shortly, or use chrome-devtools-mcp / Playwright / CDP below.\n"
+  }
+  "This chat's browser runs ("+binary+(if headless { ", headless" } else { "" })+").\n"+
+  "DevTools for this chat: "+at+"\n"+
+  (if proxy == "" { "" } else { "Its pages go through the proxy "+proxy+" (this machine's own addresses go direct).\n" })+"\n"+
+  "Connect with your own client at this address:\n"+
+  fast_cli+
+  "- chrome-devtools-mcp: `npx -y chrome-devtools-mcp@latest --wsEndpoint "+at+"`\n"+
+  "- Playwright: `const browser = await chromium.connectOverCDP(\""+at+"\"); const page = await browser.contexts()[0].newPage();`\n\n"+
+  "This chat's tabs and sign-ins are isolated. Close tabs you are done with. If the connection drops, reconnect to the same address."
 }
 
 fn ChromeHost::tool(self : ChromeHost, w : World, s : Scope, session : String, action : String, views : ScreenViews) -> Result[browser_proto::BrowserToolResponse,String] {
@@ -121,14 +214,7 @@ fn ChromeHost::tool(self : ChromeHost, w : World, s : Scope, session : String, a
       let p = self.ensure(w,s)?
       let _ = self.context(w,s,p,session)?
       let proxy = self.proxy_of(session)?
-      "This chat's browser runs ("+p.binary+(if p.headless { ", headless" } else { "" })+").\n"+
-      "DevTools for this chat: "+at+"\n"+
-      (if proxy == "" { "" } else { "Its pages go through the proxy "+proxy+" (this machine's own addresses go direct).\n" })+"\n"+
-      "Connect with your own client at this address:\n"+
-      "- Fast Code-Act CLI (recommended, zero deps, batch steps in one shell call): `"+browser_run_cmd(self.app, self.data)+" --ws "+at+" <<'JS' ... JS`\n"+
-      "- chrome-devtools-mcp: `npx -y chrome-devtools-mcp@latest --wsEndpoint "+at+"`\n"+
-      "- Playwright: `const browser = await chromium.connectOverCDP(\""+at+"\"); const page = await browser.contexts()[0].newPage();`\n\n"+
-      "This chat's tabs and sign-ins are isolated. Close tabs you are done with. If the connection drops, reconnect to the same address."
+      chrome_endpoint_message(at, proxy, p.binary, p.headless, browser_run_cmd(self.app, self.data, w=Some(w), stop=Some(self.stopping), ensure_node=self.ensure_node))
     }
     "tabs" => {
       tabs = chrome_tool_tabs(self,w,session)?

@@ -188,3 +188,12 @@ test "a file's media type is its extension's, in any case" {
   debug_assert(mime_for_name("a.b/notes.csv") == "text/plain; charset=utf-8", "text")
   debug_assert(mime_for_name("a.b/README") == "application/octet-stream", "a directory's dot names no type")
 }
+
+test "parse_positive_int64_decimal handles large positive Int64 values and rejects overflow or non-digits" {
+  check(parse_positive_int64_decimal("1") == Some(1L), "one")
+  check(parse_positive_int64_decimal("1125899906842624") == Some(1125899906842624L), "1 PiB (16 digits)")
+  check(parse_positive_int64_decimal("9223372036854775807") == Some(9223372036854775807L), "INT64_MAX")
+  for bad in ["", "0", "-1", "+1", " 1", "1 ", "12a", "9223372036854775808", "99999999999999999999"] {
+    check(parse_positive_int64_decimal(bad) is None, "rejected: " + bad)
+  }
+}

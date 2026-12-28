@@ -401,7 +401,7 @@ test("repackStationTar preserves PAX/GNU long names, hardlinks, exec bits, symli
   assert.equal(tarHas(keptOut, "stillfail/station/pion-rules/rules.wasm"), false);
   assert.equal(tarHas(keptOut, "stillfail/station/pion-rules/keep.txt"), true);
 
-  // A release with no Node station in it (station-bundle.sh's now): only NODE_VERSION goes
+  // A legacy release with NODE_VERSION still has it stripped
   const pure = repackStationTar(makeTar([
     tarEntry("stillfail/APP_DOOR", Buffer.from("1\n")),
     tarEntry("stillfail/NODE_VERSION", Buffer.from("24.22.1\n")),
@@ -454,7 +454,7 @@ test("repackStationZip normalizes ./, keeps non-empty pion-rules/, and fails clo
   for (const s of STRIPPED_NODE_FILES) assert.equal(zipHas(out, s), false);
   for (const e of readZipMethods(out)) assert.equal(e.method, 0);
 
-  // A release with no Node station in it (station-bundle.sh's now): only NODE_VERSION goes
+  // A legacy release with NODE_VERSION still has it stripped
   const pure = repackStationZip(makeZip([
     { name: "stillfail/APP_DOOR", data: Buffer.from("1\n") },
     { name: "stillfail/NODE_VERSION", data: Buffer.from("24.22.1\n") },

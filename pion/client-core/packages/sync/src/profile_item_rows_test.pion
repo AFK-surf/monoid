@@ -102,7 +102,7 @@ test "profile item rows: a profile of 50 written drops and writes its own row al
     let end = sh.ran.length()
     pir_must(prepared[0] == 1, "one profile prepared: " + prepared[0].to_string())
     pir_must(pcs_asked(sh, start, end, "INSERT INTO profile_item") == 1, "one slot's row written")
-    pir_must(pcs_asked(sh, start, end, "INSERT OR REPLACE INTO profile_row") == 1, "the rows' head written")
+    pir_must(pcs_asked(sh, start, end, "INSERT INTO profile_row") == 1, "the rows' head written")
     pir_must(wrote < 6144L, "bytes written " + wrote.to_string())
     pir_must(read == pir_same(db, Some(memo), 50, "patch " + r.to_string()), "said as kept")
     // (read again: nothing prepared or written)

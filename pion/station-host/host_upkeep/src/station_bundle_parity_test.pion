@@ -76,7 +76,7 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, no Nod
   + "    helper) name='still.fail Helper.app' ;; pion-reader) name=stillfail-pion; case \"$4\" in win32-*) name=stillfail-pion.exe ;; esac ;; station-pion) name=stillfail-station-pion; case \"$4\" in win32-*) name=stillfail-station-pion.exe ;; esac ;; cli) name=stillfail-cli; case \"$4\" in win32-*) name=stillfail-cli.exe ;; esac ;; updater) name=stillfail-updater; case \"$4\" in win32-*) name=stillfail-updater.exe ;; esac ;; mar) name=mar; case \"$4\" in win32-*) name=mar.exe ;; esac ;; screen) name=stillfail-screen.exe ;; screen-linux) name=stillfail-screen-linux ;; agent-desktop) name=agent-desktop.exe ;;\n"
   + "    *) exit 1 ;;\n"
   + "  esac; printf '%s/natives/%s\\n' \"$BUNDLE_TEST_ROOT\" \"$name\" ;;\n"
-  + "  */installers.ts) : ;;\n"
+  + "  */installers.ts) [ \"${INJECT_NODE_VERSION:-}\" != 1 ] || echo 24.22.1 > \"$(dirname \"$2\")/NODE_VERSION\" ;;\n"
   + "  *) exit 1 ;;\n"
   + "esac\n"
   let mock_pnpm = "#!/bin/sh\nset -eu\nfor name in future/another-worker.js skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs browser-run.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do\n  mkdir -p \"dist/$(dirname \"$name\")\"\n  printf '%s' \"$name\" > \"dist/$name\"\ndone\n"
@@ -99,7 +99,7 @@ test "parity(station-bundle): 5-platform release bundle verifies workers, no Nod
       debug_assert(sb_read(st_dir + "/" + worker) == worker, platform + ": " + worker)
     }
     debug_assert(!sb_exists(st_dir + "/stale/old-worker.js"), platform + ": stale worker cleaned")
-    debug_assert(sb_exists(root + "/out/stillfail/NODE_VERSION"), platform + ": the Node its scripts run on")
+    debug_assert(!sb_exists(root + "/out/stillfail/NODE_VERSION"), platform + ": release carries no NODE_VERSION")
     for gone in ["main.js", "admin-cli.js", "pion-rules/rules.wasm", "mesh.node"] {
       debug_assert(!sb_exists(st_dir + "/" + gone), platform + ": no Node station: " + gone)
     }
@@ -151,7 +151,7 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
   + "  */native.ts) case \"$3\" in\n"
   + "    launcher) name=stillfail-station ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;; updater) name=stillfail-updater ;; mar) name=mar ;; screen-linux) name=stillfail-screen-linux ;; *) exit 1 ;;\n"
   + "  esac; printf '%s/natives/%s\\n' \"$BUNDLE_TEST_ROOT\" \"$name\" ;;\n"
-  + "  */installers.ts) : ;;\n"
+  + "  */installers.ts) [ \"${INJECT_NODE_VERSION:-}\" != 1 ] || echo 24.22.1 > \"$(dirname \"$2\")/NODE_VERSION\" ;;\n"
   + "  *) exit 1 ;;\n"
   + "esac\n"
   let mock_pnpm = "#!/bin/sh\necho 'station built again' >&2\nexit 9\n"
@@ -186,8 +186,12 @@ test "parity(station-bundle): STILLFAIL_STATION_BUILT=1 reuses station/dist with
   refused("the release lacks station/skills")
   sb_write(root, "station/dist/skills/example.md", "fixture")
   sb_write(root, ".node-version", "")
-  refused("the release lacks NODE_VERSION")
+  let empty_nv = bundle()
+  debug_assert(empty_nv.0 == 0 && !sb_exists(root + "/out/stillfail/NODE_VERSION"), "empty .node-version still bundles cleanly without NODE_VERSION")
   sb_write(root, ".node-version", "fixture")
+  let injected_env = Some(["BUNDLE_TEST_ROOT=" + root, "STILLFAIL_STATION_BUILT=" + built, "INJECT_NODE_VERSION=1", "PATH=" + root + "/mock-bin:/usr/local/bin:/usr/bin:/bin"])
+  let injected = wqu_run_sync("/bin/sh", ["-c", "exec /bin/sh \"$@\" 2>&1", "sh", root + "/scripts/station-bundle.sh", root + "/out", "linux-x64"], root, injected_env)
+  debug_assert(injected.0 == 1 && injected.1.contains("NODE_VERSION"), "injected NODE_VERSION refused: " + injected.0.to_string() + " " + injected.1)
   sb_write(root, "natives/stillfail-station-pion", "")
   refused("the release lacks station/stillfail-station-pion")
   sb_write(root, "natives/stillfail-station-pion", "fixture")

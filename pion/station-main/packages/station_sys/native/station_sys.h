@@ -101,6 +101,7 @@ int32_t sts_thread_keep_priority(void);
 // 4. Process signals (SIGTERM, SIGINT, SIGUSR1, SIGUSR2, SIGHUP on Unix; SetConsoleCtrlHandler on Windows).
 int32_t sts_signal_watch(uint64_t event_id);
 int32_t sts_signal_unwatch(void);
+int32_t sts_signal_last_term(void);
 
 // Create a symbolic link or Windows directory junction with classified error code.
 // kind: 0 = file symlink, 1 = dir symlink, 2 = directory junction (Windows mount point; POSIX falls back to symlink).

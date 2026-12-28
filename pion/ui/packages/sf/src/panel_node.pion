@@ -131,6 +131,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
     gate.collect(fn() {
       layer.box(fn(p) {
         presented_popovers.untracked().set(keyed.serial, p)
+        p.lends(panel_card_lent, p) |> ignore
         anchored_popover_shell_by(p, at.id(), look, side=x.side, along=x.along, offset=p_offset, holds_side=true, concentric_inset=panel_pad, solid_panel=x.solid_panel, host?=p_host)
         // (`fits`: as wide as what it holds is laid out, `w` at most, clamped to window room on narrow screens)
         .width(if x.fits { .Is(Option::None) } else { .By(fn() { Some(dmin(x.w, dmax(0.0, over_room(layer).0 - 16.0))) }) }, loc="src/controls/panel_node.pion@ui")
@@ -201,20 +202,33 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
               }
               h.box(fn(b) {
                 style_node(b, fn() { panel_head_box() }, loc="src/controls/panel_node.pion@ui")
-                if !stepped {
+                if !stepped && x.nodes.head_end is None {
                   words_node(b, title, fn() { panel_title }, loc="src/controls/panel_node.pion@ui") |> ignore
                   return
                 }
-                // (its back key before its title, back to the panel it came from, concentric in its corner)
                 b.box(fn(line) {
-                  style_node(line, fn() { panel_step_line() }, loc="src/controls/panel_node.pion@ui")
-                  line.box(fn(k) {
-                    style_node(k, fn() { step_back_out() }, in_row=true, loc="src/controls/panel_node.pion@ui")
-                    icon_button_node(k, "chevron-left", fn() { t("common.back") }, fn() { back_under(keyed) |> ignore }, size=step_back_side, loc="src/controls/panel_node.pion@ui")
+                  style_node(line, fn() { if stepped { panel_step_line() } else { ui::style(row=true, w=.Full, align=.AFirstLine, gap=.S1) } }, loc="src/controls/panel_node.pion@ui")
+                  // (its back key before its title, back to the panel it came from, concentric in its corner)
+                  if stepped {
+                    line.box(fn(k) {
+                      style_node(k, fn() { step_back_out() }, in_row=true, loc="src/controls/panel_node.pion@ui")
+                      icon_button_node(k, "chevron-left", fn() { t("common.back") }, fn() { back_under(keyed) |> ignore }, size=step_back_side, loc="src/controls/panel_node.pion@ui")
+                      |> ignore
+                    }, loc="src/controls/panel_node.pion@ui")
                     |> ignore
-                  }, loc="src/controls/panel_node.pion@ui")
-                  |> ignore
-                  words_node(line, title, fn() { panel_title }, loc="src/controls/panel_node.pion@ui").shrink(.Is(1.0), loc="src/controls/panel_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
+                  }
+                  let words = words_node(line, title, fn() { panel_title }, loc="src/controls/panel_node.pion@ui").shrink(.Is(1.0), loc="src/controls/panel_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_node.pion@ui")
+                  // (what stands at its line's end, PanelNodes' `head_end`, its title taking the room up to it: a panel
+                  // button's words there end where its rows' do)
+                  if x.nodes.head_end is Some(made) {
+                    words.grow(.Is(1.0), loc="src/controls/panel_node.pion@ui") |> ignore
+                    line.box(fn(e) {
+                      e.shrink(.Is(0.0), loc="src/controls/panel_node.pion@ui").margin(.Is((0.0, 0.0, -ui::Space::S2_5.px(), 0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
+                      if stepped { e.lends(bar_keys_lent, step_back_side) |> ignore }
+                      made(e)
+                    }, loc="src/controls/panel_node.pion@ui")
+                    |> ignore
+                  }
                 }, loc="src/controls/panel_node.pion@ui")
                 |> ignore
               }, loc="src/controls/panel_node.pion@ui")

@@ -134,7 +134,7 @@ test "station_page_docs: covering index EQP and clean mask helper" {
   let _ = sto_ok(store::station_page_documents(db, "", "formerly"))
   let fm_q = spd_capture_pass1(sh, fm_from)
 
-  let eqp_params = [base_codec::json_str(store::PAGE_CLEAN_KEY), base_codec::json_str("")]
+  let eqp_params = [base_codec::json_str(store::PAGE_CLEAN_KEY)]
   let sw_plan = spd_plan_text(db, sw_q, eqp_params)
   let fm_plan = spd_plan_text(db, fm_q, eqp_params)
   cw_say("SPD_EQP|software=" + sw_plan + "|formerly=" + fm_plan)

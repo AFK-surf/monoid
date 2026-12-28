@@ -459,7 +459,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
   }
   if report.adopted.length() > 0 { io_eprintln(w,"jobs: the jobs of before taken up") }
   // (what the process before ran of a schedule's command ended with it: its runs failed, cut off)
-  schedule_runs_cut_off(db, jobs, clock_now_ms(w))
+  schedule_runs_cut_off(db, jobs, clock_now_ms(w), log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) })
   jobs
 }
 

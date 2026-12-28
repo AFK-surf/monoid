@@ -36,6 +36,61 @@ void sql_native_test_set_waiting(int i, int64_t n) { __atomic_store_n(&g_test_wa
 // (the shell itself, which these tests link none of, is told the word too)
 void bsh_set_waiting(const int64_t *word) { (void)word; }
 
+// Deterministic mid-statement preemption hook for tests: when armed, counts real SQLite VM progress callbacks
+// (optionally filtered to active `CREATE INDEX` statements) and sets the waiting word on the N-th callback right
+// before forwarding to `station_sqlite.c`'s `budget_look`.
+static int g_test_progress_armed = 0;
+static int g_test_progress_slot = 0;
+static int g_test_progress_only_create_index = 0;
+static int64_t g_test_progress_trigger = 0;
+static int64_t g_test_progress_calls = 0;
+static int (*g_test_progress_cb)(void *) = NULL;
+static void *g_test_progress_arg = NULL;
+static sqlite3 *g_test_progress_db = NULL;
+
+static int sql_native_test_in_create_index(sqlite3 *db) {
+    if (db == NULL) return 0;
+    for (sqlite3_stmt *s = sqlite3_next_stmt(db, NULL); s != NULL; s = sqlite3_next_stmt(db, s)) {
+        const char *sql = sqlite3_sql(s);
+        if (sql != NULL && sqlite3_stmt_busy(s) && sqlite3_strnicmp(sql, "CREATE INDEX", 12) == 0) return 1;
+    }
+    return 0;
+}
+
+static int sql_native_test_progress_trampoline(void *arg) {
+    (void)arg;
+    int (*cb)(void *) = g_test_progress_cb;
+    void *cb_arg = g_test_progress_arg;
+    if (__atomic_load_n(&g_test_progress_armed, __ATOMIC_ACQUIRE)) {
+        if (!g_test_progress_only_create_index || sql_native_test_in_create_index(g_test_progress_db)) {
+            int64_t calls = __atomic_add_fetch(&g_test_progress_calls, 1, __ATOMIC_ACQ_REL);
+            if (g_test_progress_trigger > 0 && calls == g_test_progress_trigger) {
+                sql_native_test_set_waiting(g_test_progress_slot, 1);
+            }
+        }
+    }
+    return cb ? cb(cb_arg) : 0;
+}
+
+void sql_native_test_arm_waiting_on_progress(int slot, int64_t trigger_call, int only_create_index) {
+    __atomic_store_n(&g_test_progress_calls, 0, __ATOMIC_RELEASE);
+    g_test_progress_slot = slot & 1;
+    g_test_progress_only_create_index = only_create_index != 0;
+    g_test_progress_trigger = trigger_call;
+    __atomic_store_n(&g_test_progress_armed, 1, __ATOMIC_RELEASE);
+}
+
+int64_t sql_native_test_progress_calls(void) {
+    return __atomic_load_n(&g_test_progress_calls, __ATOMIC_ACQUIRE);
+}
+
+void sql_native_test_disarm_progress(void) {
+    __atomic_store_n(&g_test_progress_armed, 0, __ATOMIC_RELEASE);
+    g_test_progress_only_create_index = 0;
+    g_test_progress_trigger = 0;
+    __atomic_store_n(&g_test_progress_calls, 0, __ATOMIC_RELEASE);
+}
+
 int sf_sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) {
     int rc = sqlite3_open_v2(filename, db, flags, vfs);
     if (rc == SQLITE_OK) sqlite3_db_config(*db, SQLITE_DBCONFIG_ENABLE_QPSG, 1, (int *)0);
@@ -61,7 +116,16 @@ int sf_sqlite3_clear_bindings(sqlite3_stmt *stmt) { return sqlite3_clear_binding
 int sf_sqlite3_step(sqlite3_stmt *stmt) { return sqlite3_step(stmt); }
 int sf_sqlite3_stmt_readonly(sqlite3_stmt *stmt) { return sqlite3_stmt_readonly(stmt); }
 int sf_sqlite3_stmt_status(sqlite3_stmt *stmt, int op, int resetFlg) { return sqlite3_stmt_status(stmt, op, resetFlg); }
-void sf_sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg) { sqlite3_progress_handler(db, n, cb, arg); }
+void sf_sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg) {
+    if (n > 0 && cb != NULL && __atomic_load_n(&g_test_progress_armed, __ATOMIC_ACQUIRE)) {
+        g_test_progress_cb = cb;
+        g_test_progress_arg = arg;
+        g_test_progress_db = db;
+        sqlite3_progress_handler(db, n, sql_native_test_progress_trampoline, NULL);
+        return;
+    }
+    sqlite3_progress_handler(db, n, cb, arg);
+}
 int sf_sqlite3_busy_handler(sqlite3 *db, int (*cb)(void *, int), void *arg) { return sqlite3_busy_handler(db, cb, arg); }
 int sf_sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) { return sqlite3_db_status(db, op, cur, hiwtr, resetFlg); }
 int sf_sqlite3_bind_parameter_count(sqlite3_stmt *stmt) { return sqlite3_bind_parameter_count(stmt); }

@@ -235,10 +235,71 @@ test "agent scope: a budget on the station's branch is not left behind" {
   expect_why(w4, "the cgroups do not read")
 }
 
-test "agent scope: the agents' branch is never tighter" {
+test "agent scope: the agents' branch accepts positive ancestor memory.max while rejecting invalid or unreadable limits" {
   let w = scope_world()
-  w.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "4294967296")
-  expect_why(w, "memory.max 4294967296 on " + UM + "/stillfail.slice/stillfail-agents.slice")
+  w.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "21474836480")
+  let p = probe_agent_scope(scope_world_io(w))
+  if p.systemd_run != Some("/usr/bin/systemd-run") || p.why != "" || p.slice_max != Some(21474836480L) {
+    panic("valid ancestor memory.max must pass: " + p.why)
+  }
+  // Tighter positive ancestor cap (4 GiB) also passes and reports effective slice_max=4 GiB.
+  let wt = scope_world()
+  wt.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "4294967296")
+  wt.probe.set(UM + "/stillfail.slice\tmemory.max", "21474836480")
+  let pt = probe_agent_scope(scope_world_io(wt))
+  if pt.systemd_run != Some("/usr/bin/systemd-run") || pt.slice_max != Some(4294967296L) {
+    panic("ancestor slice_max should be min positive: " + pt.why)
+  }
+  // Fallback (STILLFAIL_AGENT_MEMORY_LIMIT_BYTES=0) still passes with ancestor memory.max.
+  let wf = scope_world()
+  wf.env.set(AGENT_SCOPE_MEMORY_ENV, "0")
+  wf.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "21474836480")
+  let pf = probe_agent_scope(scope_world_io(wf))
+  if pf.systemd_run != Some("/usr/bin/systemd-run") || pf.limits is Some(_) || pf.slice_max != Some(21474836480L) {
+    panic("env=0 with slice cap must pass: " + pf.why)
+  }
+  // Unreadable, zero, and malformed ancestor memory.max still refuse.
+  let wu = scope_world()
+  wu.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "?")
+  expect_why(wu, "memory.max on " + UM + "/stillfail.slice/stillfail-agents.slice does not read")
+  let wz = scope_world()
+  wz.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "0")
+  expect_why(wz, "memory.max 0 on " + UM + "/stillfail.slice/stillfail-agents.slice")
+  let wb = scope_world()
+  wb.probe.set(UM + "/stillfail.slice\tmemory.max", "bad")
+  expect_why(wb, "memory.max bad on " + UM + "/stillfail.slice")
+  // Valid ancestor memory.max beyond 15 digits (1 PiB = 1125899906842624) and INT64_MAX pass; overflow refuses.
+  let wp1 = scope_world()
+  wp1.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "1125899906842624")
+  let pp1 = probe_agent_scope(scope_world_io(wp1))
+  if pp1.systemd_run != Some("/usr/bin/systemd-run") || pp1.slice_max != Some(1125899906842624L) {
+    panic("16-digit ancestor memory.max must pass: " + pp1.why)
+  }
+  let wmax = scope_world()
+  wmax.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "9223372036854775807")
+  let pmax = probe_agent_scope(scope_world_io(wmax))
+  if pmax.systemd_run != Some("/usr/bin/systemd-run") || pmax.slice_max != Some(9223372036854775807L) {
+    panic("INT64_MAX ancestor memory.max must pass: " + pmax.why)
+  }
+  let wov = scope_world()
+  wov.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "9223372036854775808")
+  expect_why(wov, "memory.max 9223372036854775808 on " + UM + "/stillfail.slice/stillfail-agents.slice")
+  let wov2 = scope_world()
+  wov2.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.max", "99999999999999999999")
+  expect_why(wov2, "memory.max 99999999999999999999 on " + UM + "/stillfail.slice/stillfail-agents.slice")
+  // Non-max memory.max on probe scope itself without limits still refuses.
+  let wp = scope_world()
+  wp.env.set(AGENT_SCOPE_MEMORY_ENV, "0")
+  wp.probe.set(um_scope() + "\tmemory.max", "4294967296")
+  expect_why(wp, "memory.max 4294967296 on " + um_scope())
+  // Non-max memory.high on ancestor still refuses.
+  let wh = scope_world()
+  wh.probe.set(UM + "/stillfail.slice/stillfail-agents.slice\tmemory.high", "4294967296")
+  expect_why(wh, "memory.high 4294967296 on " + UM + "/stillfail.slice/stillfail-agents.slice")
+  // Non-max memory.max on station branch still refuses.
+  let ws = scope_world()
+  ws.files.set("/sys/fs/cgroup" + um_station() + "/memory.max", "4294967296")
+  expect_why(ws, "memory.max 4294967296 on " + um_station())
   let w2 = scope_world()
   w2.probe.set(um_scope() + "\tpids.max", "4868")
   expect_why(w2, "the agents' pids.max 4868 is below the station's")
@@ -248,6 +309,17 @@ test "agent scope: the agents' branch is never tighter" {
   let w4 = scope_world()
   w4.probe.set(UM + "/stillfail.slice\tcpu.max", "50000 100000")
   expect_why(w4, "cpu.max 50000 100000 on " + UM + "/stillfail.slice")
+}
+
+test "agent scope: agent_scope_under_slice accepts only direct .scope children of the slice" {
+  if agent_scope_under_slice("0::" + um_scope() + "\n") != Some(um_scope()) { panic("direct scope") }
+  if agent_scope_under_slice("0::" + um_station() + "\n") is Some(_) { panic("station unit rejected") }
+  if agent_scope_under_slice("0::" + UM + "/stillfail.slice/stillfail-agents.slice\n") is Some(_) { panic("slice itself rejected") }
+  if agent_scope_under_slice("0::" + um_scope() + "/nested\n") is Some(_) { panic("nested rejected") }
+  if agent_scope_under_slice("0::" + UM + "/stillfail.slice/stillfail-agents.slice/foo.service\n") is Some(_) { panic("service rejected") }
+  if agent_scope_under_slice("0::" + UM + "/stillfail.slice/stillfail-agents.slice/../x.scope\n") is Some(_) { panic("traversal rejected") }
+  if agent_scope_under_slice("0::" + UM + "/stillfail.slice/stillfail-agents.slice/.scope\n") is Some(_) { panic("empty unit rejected") }
+  if agent_scope_under_slice("0::" + UM + "/stillfail.slice/stillfail-pr2atest.slice/run-p1-i2.scope\n", slice_name="stillfail-pr2atest.slice") != Some(UM + "/stillfail.slice/stillfail-pr2atest.slice/run-p1-i2.scope") { panic("custom slice name") }
 }
 
 test "agent scope: no cpu controller at the common ancestor" {

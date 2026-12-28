@@ -2,16 +2,21 @@ import "station_sys"
 // Unit tests for browser_run_cmd quoting/absolute path resolution and Gate OOPIF takeover enforcement.
 
 import "base_codec"
+import "browser_proto"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
 import "station_common"
 
 test "browser_run_cmd quotes paths across POSIX and Windows and resolves absolute path when app is empty or dot" (w : World) {
   station_sys::set_world(w)
-  let posix_cmd = browser_run_cmd_for("/opt/my app/it's here", "", "linux", "x64", assets_dir=Some(""))
+  let ok_node = Some(fn(_bin : String) -> Bool { true })
+  let posix_cmd = browser_run_cmd_for("/opt/my app/it's here", "", "linux", "x64", assets_dir=Some(""), node_probe=ok_node).unwrap_or("")
   debug_assert(
     posix_cmd.contains("'/opt/my app/it'\\''s here/station/browser-run.mjs'"),
     "POSIX path with spaces and single quote must be single-quoted: " + posix_cmd,
   )
-  let win_cmd = browser_run_cmd_for("C:\\Program Files\\Monoid", "", "win32", "x64", assets_dir=Some(""))
+  let win_cmd = browser_run_cmd_for("C:\\Program Files\\Monoid", "", "win32", "x64", assets_dir=Some(""), node_probe=ok_node).unwrap_or("")
   debug_assert(
     win_cmd.contains("\"C:\\Program Files\\Monoid\\station\\browser-run.mjs\""),
     "Windows path with spaces must be double-quoted: " + win_cmd,
@@ -21,15 +26,26 @@ test "browser_run_cmd quotes paths across POSIX and Windows and resolves absolut
     win_node_q == "\"C:\\Program Data\\sf dev\\node\\node-v24.22.1-win-x64\\node.exe\"",
     "Windows node path with spaces and quotes must be quoted cleanly: " + win_node_q,
   )
-  let empty_cmd = browser_run_cmd_for("", "", "linux", "x64", assets_dir=Some(""))
+  let empty_cmd = browser_run_cmd_for("", "", "linux", "x64", assets_dir=Some(""), node_probe=ok_node).unwrap_or("")
   debug_assert(!empty_cmd.contains(" browser-run.mjs"), "empty app must not emit bare relative browser-run.mjs: " + empty_cmd)
-  debug_assert(empty_cmd.contains("'/"), "empty app must resolve to an absolute path on POSIX: " + empty_cmd)
-  let dot_cmd = browser_run_cmd_for(".", "", "linux", "x64", assets_dir=Some(""))
+  if station_sys::os_name() != "win32" {
+    debug_assert(empty_cmd.contains("'/"), "empty app must resolve to an absolute path on POSIX: " + empty_cmd)
+  }
+  let dot_cmd = browser_run_cmd_for(".", "", "linux", "x64", assets_dir=Some(""), node_probe=ok_node).unwrap_or("")
   debug_assert(!dot_cmd.contains("'./"), "dot app must resolve to an absolute path: " + dot_cmd)
 }
 
-test "browser_run_cmd prefers own node over legacy bundled node and falls back to PATH node" (w : World) {
+test "browser_run_cmd parses node major version and gates PATH, cross-arch, and on-demand ensure_node" (w : World) {
   station_sys::set_world(w)
+  debug_assert(node_major_version("v22.0.0\n") == Some(22), "v22.0.0 accepted")
+  debug_assert(node_major_version("v24.22.1\n") == Some(24), "v24.22.1 accepted")
+  debug_assert(node_major_version("v20.19.0\n") == Some(20), "v20.19.0 parsed")
+  debug_assert(node_major_version("v22") is None, "v22 without dot rejected")
+  debug_assert(node_major_version("v22.") is None, "v22. without minor rejected")
+  debug_assert(node_major_version("22.0.0") is None, "missing v prefix rejected")
+  debug_assert(node_major_version("v22abc.0") is None, "non-digit major rejected")
+  debug_assert(node_major_version("garbage") is None, "garbage rejected")
+
   let root = station_sys::tmpdir() + "/sf-br-node-" + station_sys::random_hex(4).unwrap_or("0000")
   if station_sys::os_name() != "win32" {
     let app = root + "/my app/it's here"
@@ -43,38 +59,126 @@ test "browser_run_cmd prefers own node over legacy bundled node and falls back t
     debug_assert(station_sys::mkdir_p(assets), "mkdir assets")
     debug_assert(station_sys::mkdir_p(data), "mkdir data")
 
-    // 1. Neither own node nor bundled node -> falls back to bare "node".
-    let fallback = browser_run_cmd_for(app, data, "linux", "x64", assets_dir=Some(""))
-    debug_assert(
-      fallback == "node " + shell_quote_cmd(script, false),
-      "fallback uses PATH node: " + fallback,
-    )
+    // 1. Neither own node nor bundled node, PATH node >= 22 -> uses bare "node" without calling ensure_node.
+    let mut ensure_calls = 0
+    let path_v22 = browser_run_cmd_for(
+      app, data, "linux", "x64", assets_dir=Some(""), w=Some(w),
+      node_probe=Some(fn(bin : String) -> Bool { bin == "node" && node_major_version("v22.0.0\n").unwrap_or(0) >= 22 }),
+      ensure_node=Some(fn() -> Unit { ensure_calls = ensure_calls + 1 }),
+    ).unwrap_or("<none>")
+    debug_assert(path_v22 == "node " + shell_quote_cmd(script, false), "PATH Node 22 accepted: " + path_v22)
+    debug_assert(ensure_calls == 0, "PATH Node 22 must not trigger ensure_node")
 
-    // 2. Legacy <app>/node/bin/node present, no <data>/node -> uses bundled node (quoted).
+    // 2. PATH Node 20 rejected -> triggers async ensure_node and immediately returns None.
+    let path_v20 = browser_run_cmd_for(
+      app, data, "linux", "x64", assets_dir=Some(""), w=Some(w),
+      node_probe=Some(fn(_bin : String) -> Bool { node_major_version("v20.19.0\n").unwrap_or(0) >= 22 }),
+      ensure_node=Some(fn() -> Unit { ensure_calls = ensure_calls + 1 }),
+    )
+    debug_assert(ensure_calls == 1, "PATH Node 20 must trigger ensure_node")
+    debug_assert(path_v20 is None, "async ensure_node must return None immediately")
+
+    // 3. No Node -> returns None and endpoint/how-to omit broken browser-run.mjs commands.
+    let missing = browser_run_cmd_for(
+      app, data, "linux", "x64", assets_dir=Some(""), w=Some(w),
+      node_probe=Some(fn(_bin : String) -> Bool { false }),
+      ensure_node=Some(fn() -> Unit { ensure_calls = ensure_calls + 1 }),
+    )
+    debug_assert(missing is None, "missing node must return None")
+    debug_assert(ensure_calls == 2, "missing node must trigger ensure_node")
+    let chrome_msg = chrome_endpoint_message("ws://127.0.0.1:9/chat", "", "/usr/bin/chrome", true, missing)
+    debug_assert(chrome_msg.contains("requires Node 22+"), "chrome message explains Node 22+: " + chrome_msg)
+    debug_assert(chrome_msg.contains("installing it in the background"), "chrome message notes background install: " + chrome_msg)
+    debug_assert(!chrome_msg.contains("browser-run.mjs --ws"), "chrome message omits broken command: " + chrome_msg)
+    debug_assert(!chrome_msg.contains(" --ws "), "chrome message omits broken --ws flag: " + chrome_msg)
+    debug_assert(chrome_msg.contains("chrome-devtools-mcp"), "chrome message keeps mcp fallback")
+    let fv_msg_no_node = farview_how_to("/opt/fv/agent", 4100, [], app=app, data=data)
+    debug_assert(fv_msg_no_node.contains("requires Node 22+"), "farview message explains Node 22+: " + fv_msg_no_node)
+    debug_assert(fv_msg_no_node.contains("installing it in the background"), "farview message notes background install: " + fv_msg_no_node)
+    debug_assert(!fv_msg_no_node.contains(" --farview "), "farview message omits broken --farview flag: " + fv_msg_no_node)
+    debug_assert(fv_msg_no_node.contains("Drive a tab with:"), "farview message keeps drive command")
+
+    // 4. Legacy <app>/node/bin/node present and passing probe, no <data>/node -> uses bundled node (quoted).
     debug_assert(station_sys::mkdir_p(app + "/node/bin"), "mkdir bundled node bin")
     debug_assert(station_sys::write_file_atomic(bundled, "#!/bin/sh\n".to_bytes()), "write bundled node")
     debug_assert(station_sys::chmod(bundled, 493), "chmod bundled node")
-    let legacy = browser_run_cmd_for(app, data, "linux", "x64", assets_dir=Some(""))
+    let legacy = browser_run_cmd_for(app, data, "linux", "x64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin == bundled })).unwrap_or("<none>")
     debug_assert(
       legacy == shell_quote_cmd(bundled, false) + " " + shell_quote_cmd(script, false),
       "legacy bundled node used when own node absent: " + legacy,
     )
 
-    // 3. <data>/node/node-v* present (even without npm) -> prefers newest own node over bundled node.
+    // 5. Linux rejects cross-arch own-node (falls through to PATH Node 22 / async ensure_node).
+    let cross_arm64 = data + "/node/node-v25.0.0-linux-arm64/bin/node"
+    debug_assert(station_sys::mkdir_p(data + "/node/node-v25.0.0-linux-arm64/bin"), "mkdir cross arm64")
+    debug_assert(station_sys::write_file_atomic(cross_arm64, "#!/bin/sh\n".to_bytes()), "write cross arm64")
+    debug_assert(station_sys::chmod(cross_arm64, 493), "chmod cross arm64")
+    let app_no_node = root + "/app no node"
+    let linux_reject_cross = browser_run_cmd_for(
+      app_no_node, data, "linux", "x64", assets_dir=Some(""), w=Some(w),
+      node_probe=Some(fn(bin : String) -> Bool { bin == cross_arm64 }),
+      ensure_node=Some(fn() -> Unit { ensure_calls = ensure_calls + 1 }),
+    )
+    debug_assert(linux_reject_cross is None, "Linux must reject cross-arch own-node")
+    debug_assert(ensure_calls == 3, "Linux cross-arch rejection triggers async ensure_node")
+    let linux_reject_cross_path = browser_run_cmd_for(
+      app_no_node, data, "linux", "x64", assets_dir=Some(""),
+      node_probe=Some(fn(bin : String) -> Bool { bin == "node" || bin == cross_arm64 }),
+    ).unwrap_or("<none>")
+    debug_assert(
+      linux_reject_cross_path == "node " + shell_quote_cmd(app_no_node + "/station/browser-run.mjs", false),
+      "Linux must prefer PATH Node 22 over cross-arch own-node: " + linux_reject_cross_path,
+    )
+
+    // 6. macOS arm64 and Windows arm64 allow cross-arch own-node when <app>/node is absent (x64 does not).
+    let mac_x64 = data + "/node/node-v24.22.1-darwin-x64/bin/node"
+    debug_assert(station_sys::mkdir_p(data + "/node/node-v24.22.1-darwin-x64/bin"), "mkdir darwin x64")
+    debug_assert(station_sys::write_file_atomic(mac_x64, "#!/bin/sh\n".to_bytes()), "write darwin x64")
+    debug_assert(station_sys::chmod(mac_x64, 493), "chmod darwin x64")
+    let mac_arm_cross = browser_run_cmd_for(app_no_node, data, "darwin", "arm64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin == mac_x64 })).unwrap_or("<none>")
+    debug_assert(
+      mac_arm_cross == shell_quote_cmd(mac_x64, false) + " " + shell_quote_cmd(app_no_node + "/station/browser-run.mjs", false),
+      "macOS arm64 allows cross-arch x64 own-node when <app>/node absent: " + mac_arm_cross,
+    )
+    let mac_arm_bundled = browser_run_cmd_for(app, data, "darwin", "arm64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin == bundled || bin == mac_x64 })).unwrap_or("<none>")
+    debug_assert(
+      mac_arm_bundled == shell_quote_cmd(bundled, false) + " " + shell_quote_cmd(script, false),
+      "native <app>/node still beats cross-arch own-node on macOS arm64: " + mac_arm_bundled,
+    )
+    let mac_x64_no_cross = browser_run_cmd_for(app_no_node, data, "darwin", "x64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin == mac_x64 }))
+    debug_assert(
+      mac_x64_no_cross == Some(shell_quote_cmd(mac_x64, false) + " " + shell_quote_cmd(app_no_node + "/station/browser-run.mjs", false)),
+      "macOS x64 matches native x64: " + mac_x64_no_cross.unwrap_or("none"),
+    )
+    debug_assert(cross_arch_node_allowed("darwin", "arm64"), "darwin arm64 allows cross-arch own-node")
+    debug_assert(!cross_arch_node_allowed("darwin", "x64"), "darwin x64 rejects cross-arch own-node")
+    debug_assert(cross_arch_node_allowed("win32", "arm64"), "win32 arm64 allows cross-arch own-node")
+    debug_assert(!cross_arch_node_allowed("win32", "x64"), "win32 x64 rejects cross-arch own-node")
+    debug_assert(!cross_arch_node_allowed("linux", "arm64"), "linux arm64 rejects cross-arch own-node")
+    debug_assert(!cross_arch_node_allowed("linux", "x64"), "linux x64 rejects cross-arch own-node")
+    let mac_arm_data = root + "/mac arm data"
+    let mac_arm_only = mac_arm_data + "/node/node-v24.22.1-darwin-arm64/bin/node"
+    debug_assert(station_sys::mkdir_p(mac_arm_data + "/node/node-v24.22.1-darwin-arm64/bin"), "mkdir darwin arm64")
+    debug_assert(station_sys::write_file_atomic(mac_arm_only, "#!/bin/sh\n".to_bytes()), "write darwin arm64")
+    debug_assert(station_sys::chmod(mac_arm_only, 493), "chmod darwin arm64")
+    let mac_x64_reject = browser_run_cmd_for(app_no_node, mac_arm_data, "darwin", "x64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin != "node" }))
+    debug_assert(mac_x64_reject is None, "macOS x64 must reject arm64 own-node")
+
+    // 7. Native <data>/node/node-v* present (even without npm) -> prefers newest native own node over <app>/node and cross-arch.
     debug_assert(station_sys::mkdir_p(data + "/node/node-v22.19.0-linux-x64/bin"), "mkdir own v22")
     debug_assert(station_sys::mkdir_p(data + "/node/node-v24.22.1-linux-x64/bin"), "mkdir own v24")
     debug_assert(station_sys::write_file_atomic(own_v22, "#!/bin/sh\n".to_bytes()), "write own v22")
     debug_assert(station_sys::chmod(own_v22, 493), "chmod own v22")
     debug_assert(station_sys::write_file_atomic(own_v24, "#!/bin/sh\n".to_bytes()), "write own v24")
     debug_assert(station_sys::chmod(own_v24, 493), "chmod own v24")
-    let own_cmd = browser_run_cmd_for(app, data, "linux", "x64", assets_dir=Some(""))
+    let own_cmd = browser_run_cmd_for(app, data, "linux", "x64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin == own_v24 || bin == own_v22 || bin == bundled || bin == cross_arm64 })).unwrap_or("<none>")
     debug_assert(
       own_cmd == shell_quote_cmd(own_v24, false) + " " + shell_quote_cmd(script, false),
-      "own node v24 takes precedence over bundled node and v22: " + own_cmd,
+      "native own node v24 takes precedence over bundled node, cross-arch v25, and v22: " + own_cmd,
     )
 
-    // 4. STILLFAIL_ASSETS_DIR branch uses the same own node resolution instead of hardcoded "node ".
-    let assets_cmd = browser_run_cmd_for("", data, "linux", "x64", assets_dir=Some(assets))
+    // 8. STILLFAIL_ASSETS_DIR branch uses the same own node resolution instead of hardcoded "node ".
+    let assets_cmd = browser_run_cmd_for("", data, "linux", "x64", assets_dir=Some(assets), node_probe=Some(fn(bin : String) -> Bool { bin == own_v24 })).unwrap_or("<none>")
     debug_assert(
       assets_cmd == shell_quote_cmd(own_v24, false) + " " + shell_quote_cmd(assets + "/browser-run.mjs", false),
       "STILLFAIL_ASSETS_DIR branch must reuse own node: " + assets_cmd,
@@ -88,16 +192,213 @@ test "browser_run_cmd prefers own node over legacy bundled node and falls back t
     let script = app + "\\station\\browser-run.mjs"
     debug_assert(station_sys::mkdir_p(app + "\\node"), "mkdir win bundled")
     debug_assert(station_sys::mkdir_p(data + "\\node\\node-v24.22.1-win-x64"), "mkdir win own")
-    let fallback = browser_run_cmd_for(app, data, "win32", "x64", assets_dir=Some(""))
+    let fallback = browser_run_cmd_for(app, data, "win32", "x64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin == "node" })).unwrap_or("<none>")
     debug_assert(fallback == "node " + shell_quote_cmd(script, true), "win fallback: " + fallback)
     debug_assert(station_sys::write_file_atomic(bundled, "mz".to_bytes()), "write win bundled")
-    let legacy = browser_run_cmd_for(app, data, "win32", "x64", assets_dir=Some(""))
+    let legacy = browser_run_cmd_for(app, data, "win32", "x64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin == bundled })).unwrap_or("<none>")
     debug_assert(legacy == shell_quote_cmd(bundled, true) + " " + shell_quote_cmd(script, true), "win legacy: " + legacy)
     debug_assert(station_sys::write_file_atomic(own_v24, "mz".to_bytes()), "write win own")
-    let own_cmd = browser_run_cmd_for(app, data, "win32", "x64", assets_dir=Some(""))
+    let own_cmd = browser_run_cmd_for(app, data, "win32", "x64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin == own_v24 })).unwrap_or("<none>")
     debug_assert(own_cmd == shell_quote_cmd(own_v24, true) + " " + shell_quote_cmd(script, true), "win own: " + own_cmd)
+    let app_no_node = root + "\\app no node"
+    let win_arm_cross = browser_run_cmd_for(app_no_node, data, "win32", "arm64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin == own_v24 }))
+    debug_assert(win_arm_cross == Some(shell_quote_cmd(own_v24, true) + " " + shell_quote_cmd(app_no_node + "\\station\\browser-run.mjs", true)), "Windows arm64 allows cross-arch x64 own-node")
+    let win_arm_data = root + "\\win arm data"
+    let win_arm_only = win_arm_data + "\\node\\node-v24.22.1-win-arm64\\node.exe"
+    debug_assert(station_sys::mkdir_p(win_arm_data + "\\node\\node-v24.22.1-win-arm64"), "mkdir win arm64")
+    debug_assert(station_sys::write_file_atomic(win_arm_only, "mz".to_bytes()), "write win arm64")
+    let win_x64_reject = browser_run_cmd_for(app_no_node, win_arm_data, "win32", "x64", assets_dir=Some(""), node_probe=Some(fn(bin : String) -> Bool { bin != "node" }))
+    debug_assert(win_x64_reject is None, "Windows x64 must reject arm64 own-node")
     let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
   }
+}
+
+test "probe_node_v22 enforces timeout, exit status, cancel, real candidate fallback, and non-blocking browser actor" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = station_sys::tmpdir() + "/sf-br-real-" + station_sys::random_hex(4).unwrap_or("0000")
+  let scripts = root + "/scripts"
+  let data = root + "/data"
+  let app = root + "/app"
+  let app_no_node = root + "/app-empty"
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  debug_assert(station_sys::mkdir_p(scripts), "mkdir scripts")
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(station_sys::mkdir_p(app + "/station"), "mkdir app/station")
+  debug_assert(station_sys::mkdir_p(app_no_node + "/station"), "mkdir app_no_node/station")
+
+  let write_exec = fn(path : String, body : String) -> Unit {
+    debug_assert(station_sys::write_file_atomic(path, ("#!/bin/sh\n" + body).to_bytes()), "write script " + path)
+    debug_assert(station_sys::chmod(path, 493), "chmod script " + path)
+  }
+
+  // 1. Early stdout EOF followed by sleep 30 -> killed within timeout, returns false.
+  let eof_script = scripts + "/eof-hang"
+  write_exec(eof_script, "echo v24.22.1\nexec >&-\nsleep 30\n")
+  let t_eof0 = clock_monotonic_us()
+  let eof_ok = probe_node_v22_with_timeout(w, host_runtime::CancelToken::new(), eof_script, 400)
+  let eof_ms = (clock_monotonic_us() - t_eof0) / 1000L
+  debug_assert(!eof_ok, "early-EOF hanging probe must return false")
+  debug_assert(eof_ms < 3000L, "early-EOF hanging probe must time out quickly: " + eof_ms.to_string() + "ms")
+
+  // 2. Prints v24.22.1 then exits 1 -> returns false.
+  let exit1_script = scripts + "/exit1"
+  write_exec(exit1_script, "echo v24.22.1\nexit 1\n")
+  let exit1_ok = probe_node_v22_with_timeout(w, host_runtime::CancelToken::new(), exit1_script, 2000)
+  debug_assert(!exit1_ok, "non-zero exit probe must return false even when stdout says v24.22.1")
+
+  // 3. CancelToken cancels a sleeping probe well before timeout (synchronized via FIFO, no wall sleep).
+  let began = scripts + "/began"
+  debug_assert(host_upkeep::command(w, host_runtime::CancelToken::new(), ["mkfifo", began], 5000).is_ok(), "mkfifo began")
+  let sleep_script = scripts + "/sleep30"
+  write_exec(sleep_script, "echo > " + shell_quote_cmd(began, false) + "\nsleep 30\n")
+  let stop_probe = host_runtime::CancelToken::new()
+  let helper_stop = host_runtime::CancelToken::new()
+  let mut cancel_ok = true
+  let mut cancel_ms = 0L
+  scope(w, fn(s : Scope) -> Unit {
+    let tok = stop_probe
+    let hs = helper_stop
+    spawn(s, fn() -> Unit {
+      let _ = host_upkeep::command(w, hs, ["cat", began], 5000)
+      if host_runtime::cancelled(hs) { return }
+      host_runtime::cancel(tok)
+    })
+    let t0 = clock_monotonic_us()
+    cancel_ok = probe_node_v22_with_timeout(w, stop_probe, sleep_script, 10000)
+    cancel_ms = (clock_monotonic_us() - t0) / 1000L
+    host_runtime::cancel(helper_stop)
+  })
+  debug_assert(!cancel_ok, "cancelled probe must return false")
+  debug_assert(cancel_ms < 3000L, "cancelled probe must stop promptly: " + cancel_ms.to_string() + "ms")
+
+  // 4. Real executable stubs: <data>/node/node-v20.19.0-* prints v20.19.0, <app>/node/bin/node prints v24.22.1 -> skips v20, picks bundled node.
+  let own_v20 = data + "/node/node-v20.19.0-" + os + "-" + arch + "/bin/node"
+  let bundled_v24 = app + "/node/bin/node"
+  debug_assert(station_sys::mkdir_p(data + "/node/node-v20.19.0-" + os + "-" + arch + "/bin"), "mkdir own v20")
+  debug_assert(station_sys::mkdir_p(app + "/node/bin"), "mkdir bundled v24")
+  write_exec(own_v20, "echo v20.19.0\nexit 0\n")
+  write_exec(bundled_v24, "echo v24.22.1\nexit 0\n")
+  let mut fallback_ensures = 0
+  let fallback_cmd = browser_run_cmd_for(
+    app, data, os, arch, assets_dir=Some(""), w=Some(w), stop=Some(host_runtime::CancelToken::new()),
+    ensure_node=Some(fn() -> Unit { fallback_ensures = fallback_ensures + 1 }),
+  ).unwrap_or("<none>")
+  debug_assert(
+    fallback_cmd == shell_quote_cmd(bundled_v24, false) + " " + shell_quote_cmd(app + "/station/browser-run.mjs", false),
+    "real probe must skip own v20 and pick bundled v24: " + fallback_cmd,
+  )
+  debug_assert(fallback_ensures == 0, "real fallback to bundled v24 must not trigger ensure_node")
+
+  // 5. Non-blocking concurrency and shutdown: slow install blocks consumer on barrier until shutdown.
+  let db_data = root + "/actor-data"
+  debug_assert(station_sys::mkdir_p(db_data), "mkdir actor data")
+  let db_path = db_data + "/stillfail.db"
+  let init_db = match sql_db::Db::create(db_path) { Ok(db) => db; Err(e) => panic("create db: " + e.message) }
+  debug_assert(
+    init_db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY,ws TEXT,token TEXT,created_by TEXT,archived_at INTEGER); CREATE TABLE handed_over(session TEXT PRIMARY KEY); INSERT INTO sessions VALUES('chat:s1','ws1','tok1','lin@example.com',NULL); INSERT INTO sessions VALUES('chat:s2','ws1','tok2','lin@example.com',NULL);").is_ok(),
+    "seed sessions db",
+  )
+  init_db.close()
+
+  let stop_actor = host_runtime::CancelToken::new()
+  let ensure_node_ch : Channel[Unit] = Channel::new(1)
+  let started_ch : Channel[Unit] = Channel::new(1)
+  let release_ch : Channel[Unit] = Channel::new(1)
+  let install_starts = AtomicInt::new(0)
+  let mut actor_res : Result[Unit, String] = Ok(())
+  let mut stop_ms = 0L
+  let mut trigger1_ms = 0L
+  let mut trigger2_ms = 0L
+  let mut tabs_ms = 0L
+  let mut tabs_ok = false
+  let mut tabs_msg = ""
+  let mut degraded_msg = ""
+  let mut started_seen = false
+
+  scope(w, fn(s : Scope) -> Unit {
+    let ch_bg = ensure_node_ch
+    let started_bg = started_ch
+    let release_bg = release_ch
+    let starts_bg = install_starts
+    let stop_bg = stop_actor
+    spawn(s, fn() -> Unit {
+      while true {
+        match ch_bg.recv() {
+          None => break
+          Some(_) => {
+            if host_runtime::cancelled(stop_bg) { break }
+            let _ = starts_bg.fetch_add(1)
+            let _ = started_bg.try_send(())
+            let _ = release_bg.recv()
+          }
+        }
+      }
+    })
+    let t_stop0 : Channel[Int64] = Channel::new(1)
+    actor_res = with_connects(
+      w, db_data, "",
+      fn(h : ConnectsHandle) -> Unit {
+        let chrome = ChromeHost::new(
+          db_data,
+          UserBrowserScreens::load(db_data, false),
+          stop_actor,
+          app=app_no_node,
+          ensure_node=Some(fn() -> Unit { let _ = ensure_node_ch.try_send(()) }),
+        )
+        let t1 = clock_monotonic_us()
+        let cmd1 = browser_run_cmd_for(
+          chrome.app, chrome.data, os, arch, assets_dir=Some(""), w=Some(w), stop=Some(chrome.stopping),
+          node_probe=Some(fn(_bin : String) -> Bool { false }),
+          ensure_node=chrome.ensure_node,
+        )
+        trigger1_ms = (clock_monotonic_us() - t1) / 1000L
+        debug_assert(cmd1 is None, "missing node trigger 1 must return None")
+        started_seen = started_ch.recv().is_some()
+        // Consumer is now blocked on release_ch.recv(); trigger again (fills coalescing channel of cap 1 without blocking).
+        let t2 = clock_monotonic_us()
+        let cmd2 = browser_run_cmd_for(
+          chrome.app, chrome.data, os, arch, assets_dir=Some(""), w=Some(w), stop=Some(chrome.stopping),
+          node_probe=Some(fn(_bin : String) -> Bool { false }),
+          ensure_node=chrome.ensure_node,
+        )
+        trigger2_ms = (clock_monotonic_us() - t2) / 1000L
+        debug_assert(cmd2 is None, "missing node trigger 2 while install blocked must return None")
+        degraded_msg = chrome_endpoint_message("ws://127.0.0.1:9/chat", "", "/usr/bin/chrome", true, cmd2)
+        // Query tabs for another session while background install remains blocked.
+        let t_tabs = clock_monotonic_us()
+        match h.handle_browser(browser_proto::BrowserToolRequest::{ session: "chat:s2", action: "tabs", tab: None, url: None, engine: None, proxy: None }) {
+          Ok(resp) => { tabs_ok = resp.ok; tabs_msg = resp.message }
+          Err(e) => { tabs_msg = e }
+        }
+        tabs_ms = (clock_monotonic_us() - t_tabs) / 1000L
+        let _ = t_stop0.try_send(clock_monotonic_us())
+        host_runtime::cancel(stop_actor)
+      },
+      stop=stop_actor,
+      app=app_no_node,
+      ensure_node_ch=Some(ensure_node_ch),
+    )
+    let stop_started = t_stop0.recv().unwrap_or(clock_monotonic_us())
+    stop_ms = (clock_monotonic_us() - stop_started) / 1000L
+    t_stop0.close()
+    ensure_node_ch.close()
+    let _ = release_ch.try_send(())
+    release_ch.close()
+    started_ch.close()
+  })
+
+  debug_assert(actor_res.is_ok(), "with_connects must start and shut down cleanly")
+  debug_assert(started_seen, "blocked install consumer must have started")
+  debug_assert(install_starts.load() == 1, "coalesced triggers with cancelled stop must only start install once")
+  debug_assert(trigger1_ms < 2000L, "trigger 1 must return immediately: " + trigger1_ms.to_string() + "ms")
+  debug_assert(trigger2_ms < 2000L, "trigger 2 must return immediately while install blocked: " + trigger2_ms.to_string() + "ms")
+  debug_assert(degraded_msg.contains("installing it in the background") && !degraded_msg.contains("browser-run.mjs --ws"), "degraded message invalid: " + degraded_msg)
+  debug_assert(tabs_ok && tabs_msg.contains("No tabs open"), "other session tabs must respond while install blocked: " + tabs_msg)
+  debug_assert(tabs_ms < 2000L, "other session tabs must not block on install: " + tabs_ms.to_string() + "ms")
+  debug_assert(stop_ms < 3000L, "with_connects shutdown must not block on slow install: " + stop_ms.to_string() + "ms")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "chrome_gate: OOPIF child iframe and nested iframe inherit top-level page target for takeover checks with data=taken" {

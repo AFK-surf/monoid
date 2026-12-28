@@ -1,6 +1,7 @@
 // Unlocked warm-up, immutable native `LiveHead` cache, optimistic `sweep` pre-LIST,
 // and unlocked `compact_bundles` staging for `delete_batch` and `compact`.
 import "base_codec"
+import "crypto"
 import "sql_db"
 import "station_common"
 import "station_replica"
@@ -62,6 +63,8 @@ struct CompactWarmup {
   warmed_due_dirty : Map[String,Bool]
   all_uploaded : Array[String]
   skip_attempted : Bool
+  mark_verified : Bool
+  receipts_watermark : String
 }
 
 fn dcu_empty_compact() -> CompactWarmup {
@@ -70,7 +73,47 @@ fn dcu_empty_compact() -> CompactWarmup {
     staged: [], prewritten: Map::new(), prewritten_root: None,
     prewrite_aborted: false, warm_roots_aborted: false, abort_reason: "none", abort_err: "",
     warmed_due_dirty: Map::new(), all_uploaded: [], skip_attempted: false,
+    mark_verified: false, receipts_watermark: "",
   }
+}
+
+fn dcu_row_str(r : Map[String, base_codec::Json], col : String) -> String {
+  match r.get(col) { Some(base_codec::Json::Str(s)) => s; _ => "" }
+}
+
+fn dcu_receipts_watermark(
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+) -> Result[String, String] {
+  let binding = delete_target_scope(t)
+  let rows = catalog_sql(db.all(
+    "SELECT rowid, target_id, target_scope, conversation_key, archive_id, manifest_key, manifest_sha256, origin " +
+    "FROM cloud_archives WHERE (target_scope=?1 OR (target_scope='' AND target_id=?2)) " +
+    "AND ws=?3 AND (origin='' OR origin=?4) ORDER BY target_id, conversation_key",
+    [base_codec::json_str(binding), base_codec::json_str(t.id), base_codec::json_str(ws), base_codec::json_str(origin)],
+  ))?
+  let h = crypto::Sha256::new()
+  h.update((rows.length().to_string() + "\n").to_bytes())
+  for r in rows {
+    let fields = [
+      row_i64_opt_j(r, "rowid").unwrap_or(0L).to_string(),
+      dcu_row_str(r, "target_id"),
+      dcu_row_str(r, "target_scope"),
+      dcu_row_str(r, "conversation_key"),
+      dcu_row_str(r, "archive_id"),
+      dcu_row_str(r, "manifest_key"),
+      dcu_row_str(r, "manifest_sha256"),
+      dcu_row_str(r, "origin"),
+    ]
+    for f in fields {
+      let fb = f.to_bytes()
+      h.update((fb.length().to_string() + ":" + f).to_bytes())
+    }
+    h.update("\n".to_bytes())
+  }
+  Ok(h.finalize_hex())
 }
 
 fn dcu_note_abort(cur : String, reason : String) -> String {
@@ -641,9 +684,26 @@ fn dcu_warm_compact(
   let mut prewritten : Map[String,PrewrittenLeaf] = Map::new()
   let mut prewritten_root : Option[PrewrittenRoot] = None
   let can_prewrite_compact = (!sweep || prelisted.is_some()) && !cat.root_rows.contains("v:pending")
+  let mut mark_verified = false
+  let mut receipts_watermark = ""
+  if can_prewrite_compact && !sweep && !cat.root_rows.contains("v:pending") {
+    match dcu_receipts_watermark(db, t, ws, origin) {
+      Ok(wm) => receipts_watermark = wm
+      Err(e) if dcu_is_cancel(arch, e) => {
+        snap.release_caches()
+        cat.release_caches()
+        dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
+        return Err(e)
+      }
+      Err(_) => ()
+    }
+  }
   let pre_res = if !can_prewrite_compact { Ok(()) } else { fn() -> Result[Unit,String] {
     arch.mark_archives(db, snap, [], sweep_at=if sweep { Some(now) } else { None },
       cached_heads=cached_heads, prelisted=prelisted, prewrite_only=true)?
+    if !sweep && !cat.root_rows.contains("v:pending") && receipts_watermark != "" {
+      mark_verified = true
+    }
     if arch.is_stopping() { return Err("Backup cleanup stopped") }
     let dummy_adopted : Array[String] = []
     dcu_apply_staged_compacts(snap, staged, dummy_adopted)?
@@ -687,5 +747,6 @@ fn dcu_warm_compact(
     staged: staged, prewritten: prewritten, prewritten_root: prewritten_root,
     prewrite_aborted: prewrite_aborted, warm_roots_aborted: false, abort_reason: abort_reason, abort_err: "",
     warmed_due_dirty: warmed_due_dirty, all_uploaded: all_uploaded, skip_attempted: false,
+    mark_verified: mark_verified, receipts_watermark: receipts_watermark,
   })
 }

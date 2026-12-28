@@ -490,6 +490,16 @@ fn login_path(path : String, shims : String, no_keychain : Option[String]) -> St
   login_path_for(station_sys::os_name(), path, shims, no_keychain)
 }
 
+fn resolve_login_program(prog : String, path : String, os : String, desktop : (String) -> Option[String]) -> String {
+  if os == "win32" && prog != "" && !prog.contains("/") && !prog.contains("\\") {
+    match host_upkeep::resolve_program_on_path_for_os(path, prog, "win32") {
+      Some(resolved) => return resolved
+      None => ()
+    }
+  }
+  desktop_command(prog, path, os, desktop).unwrap_or(prog)
+}
+
 fn login_path_for(os : String, path : String, shims : String, no_keychain : Option[String]) -> String {
   let sep = if os == "win32" { ";" } else { ":" }
   let base = if path == "" { shims } else { shims + sep + path }
@@ -611,7 +621,8 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
     Some(tz) => self.login_egress_timezone.set(id, tz)
     None => ()
   }
-  env.push("PATH=" + login_path_for(os, path, shims, no_keychain))
+  let child_path = login_path_for(os, path, shims, no_keychain)
+  env.push("PATH=" + child_path)
   env.push("TERM=xterm-256color")
   env.push("BROWSER=" + shims + "/browser")
   env.push("GH_BROWSER=" + shims + "/browser")
@@ -635,7 +646,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   }
   env.push("STILLFAIL_LOGIN_OPENED="+opened)
   let opts = station_sys::SpawnOptions::{
-    program: desktop_command(prog, path, os, fn(cli : String) -> Option[String] { host_upkeep::desktop_cli_here(cli) }).unwrap_or(prog),
+    program: resolve_login_program(prog, child_path, os, fn(cli : String) -> Option[String] { host_upkeep::desktop_cli_here(cli) }),
     args: args, env: Some(env), cwd: cwd, new_pgid: true,
     strip_malloc_space_efficient: true, pipe_stdin: true, pipe_stdout: true, pipe_stderr: true,
   }

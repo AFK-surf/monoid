@@ -463,25 +463,26 @@ test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, an
     let exports = lpv_make_exports(s, packs.paths)
     let traces : Array[base_codec::Json] = []
 
-    // (a) live_stale refresh clears verified_packs and emits stale_export trace.
+    // (a) same-sweep live_stale refresh retains verified_packs and emits stale_export trace.
     warm(exports, 4L)
     traces.clear()
-    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(5L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp="999999999:", send=Some(send), on_trace=Some(fn(p) { traces.push(p) }))
-    debug_assert(state.verified_packs.packs.length() == 0 && traces.length() == 1 && ct_str(traces[0], "stillfail.reason") == "stale_export", "live_stale cleared cache with stale_export trace")
+    let stale_stamp = (export_watermark(rig.db, "w1").unwrap_or(0L) + 1L).to_string() + ":"
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(5L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stale_stamp, send=Some(send), on_trace=Some(fn(p) { traces.push(p) }))
+    debug_assert(state.verified_packs.packs.length() == 3 && traces.length() == 1 && ct_str(traces[0], "stillfail.reason") == "stale_export", "same-sweep live_stale retained cache with stale_export trace")
 
-    // (b) offline error clears verified_packs with reason == "offline".
+    // (b) transient offline error retains verified_packs with reason == "offline".
     warm(exports, 6L)
     fail_offline = true
     s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(7L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send))
     fail_offline = false
-    debug_assert(state.verified_packs.packs.length() == 0 && state.reason == "offline", "offline cleared verified_packs with reason=offline, got " + state.reason)
+    debug_assert(state.verified_packs.packs.length() == 3 && state.reason == "offline", "offline retained verified_packs with reason=offline, got " + state.reason)
 
-    // (c) HTTP 500 hard error clears verified_packs with reason == "error".
+    // (c) transient HTTP 500 error retains verified_packs with reason == "error".
     warm(exports, 8L)
     fail_500 = true
     s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(9L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send))
     fail_500 = false
-    debug_assert(state.verified_packs.packs.length() == 0 && state.reason == "error", "HTTP 500 cleared verified_packs with reason=error, got " + state.reason)
+    debug_assert(state.verified_packs.packs.length() == 3 && state.reason == "error", "HTTP 500 retained verified_packs with reason=error, got " + state.reason)
 
     // (d) cancelled(stop) clears verified_packs.
     warm(exports, 10L)

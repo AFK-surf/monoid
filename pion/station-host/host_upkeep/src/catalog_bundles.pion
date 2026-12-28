@@ -296,6 +296,7 @@ struct ArchiveReleaseCheck {
   archive_pages_hash : String
   checked : Map[String, Bool]
   held : Map[String, Bool]
+  includes_dirty_a : Bool
 }
 
 // Read-only unlocked precheck of `a:` manifests against candidate `released` refs.
@@ -330,7 +331,7 @@ fn Catalog::precheck_archive_releases(self : Catalog, refs : Map[String, Bool],
       }
     }
   }
-  Ok(ArchiveReleaseCheck::{ archive_pages_hash: hash, checked: refs.copy(), held: held })
+  Ok(ArchiveReleaseCheck::{ archive_pages_hash: hash, checked: refs.copy(), held: held, includes_dirty_a: false })
 }
 
 fn Catalog::flush_bundles(self : Catalog, at : Int64,
@@ -350,7 +351,7 @@ fn Catalog::flush_bundles(self : Catalog, at : Int64,
           for p in self.dirty.keys() {
             if p == "" || p.starts_with("A") { dirty_a = true; break }
           }
-          let mut all_checked = !dirty_a
+          let mut all_checked = chk.includes_dirty_a || !dirty_a
           if all_checked {
             for ref in self.released.keys() {
               if !chk.checked.contains(ref) { all_checked = false; break }

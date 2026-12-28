@@ -32,8 +32,8 @@ The tests use Miniflare and mock external services. No Cloudflare account, Googl
 ## Node
 
 One Node version everywhere, `.node-version`'s: CI (`.github/actions/setup`, and on the Macs `scripts/node-here.sh`),
-the station's releases (which name it in `NODE_VERSION` rather than carry it: the installer gets it once per version,
-`scripts/node-dist.sh` puts it beside the releases).
+and legacy station releases that still carry `NODE_VERSION` (current station releases carry no `NODE_VERSION` and no
+bundled Node; `scripts/node-dist.sh` still publishes Node for legacy releases).
 
 ## Tests: CI's and the side run's
 

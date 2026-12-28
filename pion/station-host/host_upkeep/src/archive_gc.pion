@@ -386,19 +386,24 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
               cmp_skip_reason = "staged_changed_exhausted"
               return Err(DCU_YIELD_BUSY)
             }
-            let t_mark0 = clock_monotonic_us() / 1000L
-            let mark_res = self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
-              cached_heads=warm.cached_heads,prelisted=warm.prelisted,mark_stats=Some(cmp_mark_stats),
-              forbid_locked_list=cmp_contended)
-            cmp_mark_ms = clock_monotonic_us() / 1000L - t_mark0
-            if mark_res == Err(CATALOG_PRELIST_MISS) {
-              cmp_skip_reason = "prelist_miss"
-              cat.release_caches()
-              if attempt < 3 { return Err(DCU_RETRY_PREWRITE) }
-              cmp_skip_reason = "prelist_miss_exhausted"
-              return Err(DCU_YIELD_BUSY)
+            let skip_mark = !cmp_contended && !pending && !sweep && warm.mark_verified &&
+            warm.receipts_watermark != "" &&
+            dcu_receipts_watermark(db, t, pair.0, pair.1)? == warm.receipts_watermark
+            if !skip_mark {
+              let t_mark0 = clock_monotonic_us() / 1000L
+              let mark_res = self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
+                cached_heads=warm.cached_heads,prelisted=warm.prelisted,mark_stats=Some(cmp_mark_stats),
+                forbid_locked_list=cmp_contended)
+              cmp_mark_ms = clock_monotonic_us() / 1000L - t_mark0
+              if mark_res == Err(CATALOG_PRELIST_MISS) {
+                cmp_skip_reason = "prelist_miss"
+                cat.release_caches()
+                if attempt < 3 { return Err(DCU_RETRY_PREWRITE) }
+                cmp_skip_reason = "prelist_miss_exhausted"
+                return Err(DCU_YIELD_BUSY)
+              }
+              mark_res?
             }
-            mark_res?
             if self.is_stopping() { return Err("Backup cleanup stopped") }
             let skipped_changed : Array[String] = []
             dcu_apply_staged_compacts(cat,warm.staged,adopted_uploads,skipped_changed=Some(skipped_changed))?
@@ -588,6 +593,7 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   let by_id : Map[String,Array[station_store::CloudDeleteItem]] = Map::new()
   let legacy : Map[String,Bool] = Map::new()
   let changed : Array[(station_replica::CloudManifest,String,station_store::CloudReceipt)] = []
+  let held_a_refs : Map[String, Bool] = Map::new()
   let mut at = (self.cfg.now)()
   for job in items {
     if job.created_at<at { at=job.created_at }
@@ -640,7 +646,9 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
       jobs.push(job)
     }
     let keep = fn() -> Result[Unit,String] {
-      for ref in catalog_refs(m) { if archive_legacy_path(cat.base,ref) { roots.set(ref,true) } }
+      for ref in catalog_refs(m) {
+        if archive_legacy_path(cat.base,ref) { roots.set(ref,true) } else if !old { held_a_refs.set(ref,true) }
+      }
       Ok(())
     }
     if jobs.length()==0 {
@@ -690,9 +698,12 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
       }
       match next {
         Some(kept) => {
-          for ref in catalog_refs(kept) { if archive_legacy_path(cat.base,ref) { roots.set(ref,true) } }
+          for ref in catalog_refs(kept) {
+            if archive_legacy_path(cat.base,ref) { roots.set(ref,true) } else { held_a_refs.set(ref,true) }
+          }
           cat.set("u:"+id+":"+sha,Some("1"))?
           let body = station_replica::cloud_manifest_to_json(kept)
+          let _ = cat.manifest("a:"+id,body)?
           cat.set("a:"+id,Some(body))?
           if let Some(r) = receipt { changed.push((kept,crypto::sha256_hex(body.to_bytes()),r)) }
         }
@@ -764,10 +775,13 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
     Ok(())
   }
   // (a deletion of what this commit retired that fails, or that a stop cuts, leaves the queue's rows for another try)
+  let rel_chk = if cat.released.length() > 0 {
+    Some(ArchiveReleaseCheck::{ archive_pages_hash: cat.archive_pages_hash(), checked: cat.released.copy(), held: held_a_refs, includes_dirty_a: true })
+  } else { None }
   cat.commit(events,at,publish=fn(step) {
     self.settled(fn() {
       self.during("publish",step)?
       self.during("receipts",receipted)
     })
-  },prewritten=prewritten,on_adopt_prewritten=on_adopt_prewritten,defer_delete=defer_delete,prewritten_root=prewritten_root)
+  },archive_releases=rel_chk,prewritten=prewritten,on_adopt_prewritten=on_adopt_prewritten,defer_delete=defer_delete,prewritten_root=prewritten_root)
 }

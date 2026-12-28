@@ -363,6 +363,15 @@ fn register_rig_agents_routes(
   host_mesh::register_peer_door(routes, plane)
 }
 
+/// The devices actor stops only once the tasks' loop is over: the loop stops a task whose grant the actor does not
+/// confirm, so one asking an actor already gone would end what the next process is to take up.
+fn stop_rig_devices(remoting_done : Channel[Unit], bridge : Channel[host_devices::RigHostOp], devices : host_devices::DevicesService) -> Unit {
+  let _ = remoting_done.recv()
+  bridge.close()
+  devices.rig_unsent().close()
+  devices.stop()
+}
+
 fn serve_rig(
   w : World,
   loose : Scope,
@@ -400,6 +409,7 @@ fn serve_rig(
   let token = host_runtime::CancelToken::new()
   let shell_stop = host_runtime::CancelToken::new()
   let remoting_ready : Channel[Bool] = Channel::new(1)
+  let remoting_done : Channel[Unit] = Channel::new(1)
   let door_ready : Channel[Bool] = Channel::new(3)
   let failed = AtomicInt::new(0)
   let mut dev_handle : Option[host_devices::DevicesService] = None
@@ -428,6 +438,7 @@ fn serve_rig(
             Err(e) => { host_upkeep::station_log_error(w, "rig", "rig remoting failed", [("error", base_codec::json_str(e))]); failed.store(1); host_runtime::cancel(token) }
             Ok(_) => ()
           }
+          remoting_done.close()
         }) })
         if remoting_ready.recv() == Some(true) {
           let rig_resources = host_upkeep::ProcessWatchHandle::start(w, owners, data, token)
@@ -567,9 +578,8 @@ fn serve_rig(
         }
         host_runtime::cancel(shell_stop)
         host_sessions::wake()
-        rig_bridge_ch.close()
-        devices.rig_unsent().close()
-        devices.stop()
+        plane.input.close()
+        stop_rig_devices(remoting_done, rig_bridge_ch, devices)
       }
     }
     plane.input.close()

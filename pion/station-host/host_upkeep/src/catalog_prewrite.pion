@@ -12,7 +12,7 @@ let CATALOG_STALE_PREWRITE_RETRY_MIN : Int = 3
 
 struct PrewrittenLeaf {
   base_page_id : Option[String]
-  rows_sha256 : String
+  rows : Map[String, String]
   children : Array[(String, String)]
   paths : Array[String]
   uploaded_at_ms : Int64
@@ -20,7 +20,7 @@ struct PrewrittenLeaf {
 
 struct PrewrittenRoot {
   base_root_id : Option[String]
-  rows_sha256 : String
+  rows : Map[String, String]
   root_id : String
   path : String
   uploaded_at_ms : Int64
@@ -50,21 +50,12 @@ fn catalog_stale_prewritten_count(cat : Catalog, prewritten : Map[String, Prewri
   stale
 }
 
-fn catalog_rows_digest(rows : Map[String, String]) -> String {
-  let keys = rows.keys()
-  keys.sort()
-  let h = crypto::Sha256::new()
-  for k in keys {
-    let v = rows.get(k).unwrap_or("")
-    let kb = k.to_bytes()
-    let vb = v.to_bytes()
-    h.update((kb.length().to_string() + ":").to_bytes())
-    h.update(kb)
-    h.update(("=" + vb.length().to_string() + ":").to_bytes())
-    h.update(vb)
-    h.update("\n".to_bytes())
+fn catalog_rows_equal(a : Map[String, String], b : Map[String, String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for k in a.keys() {
+    if b.get(k) != Some(a[k]) { return false }
   }
-  h.finalize_hex()
+  true
 }
 
 fn catalog_copy_row_map(src : Map[String, String]) -> Map[String, String] {
@@ -448,8 +439,8 @@ fn Catalog::prewrite_dirty_leaves(
       None => continue
     }
     if src.length() == 0 { continue }
+    let snap_rows = catalog_copy_row_map(src)
     let rows = catalog_copy_row_map(src)
-    let rows_sha256 = catalog_rows_digest(rows)
     let base_page_id = self.pages.get(p)
     let uploaded_at_ms = self.client.catalog_time()
     let children : Array[(String, String)] = []
@@ -463,7 +454,7 @@ fn Catalog::prewrite_dirty_leaves(
         if children.length() > 0 {
           out.set(p, PrewrittenLeaf::{
             base_page_id: base_page_id,
-            rows_sha256: rows_sha256,
+            rows: snap_rows,
             children: children,
             paths: paths,
             uploaded_at_ms: uploaded_at_ms,
@@ -547,7 +538,6 @@ fn Catalog::prewrite_root(
   for k in sim_pages.keys() { rows.set(k, sim_pages.get(k).unwrap_or("")) }
   for k in self.root_rows.keys() { rows.set(k, self.root_rows.get(k).unwrap_or("")) }
   for k in sim_retired.keys() { rows.set("-" + k, "") }
-  let rows_sha256 = catalog_rows_digest(rows)
   before_put()
   if stop() { return Err(stopped_err) }
   let wire = catalog_pack_page(catalog_encode("C1", rows))?
@@ -565,7 +555,7 @@ fn Catalog::prewrite_root(
   match put_res {
     Ok(()) => Ok(Some(PrewrittenRoot::{
       base_root_id: base_root_id,
-      rows_sha256: rows_sha256,
+      rows: rows,
       root_id: root_id,
       path: path,
       uploaded_at_ms: uploaded_at_ms,
@@ -598,7 +588,7 @@ fn catalog_filter_prewritten_root(
   }
 }
 
-/// Adopts a prewritten `C1` root only when base root, path safety, and full rows digest match.
+/// Adopts a prewritten `C1` root only when base root, path safety, and full rows equality match.
 fn catalog_adopt_prewritten_root(
   cat : Catalog,
   base_root_id : Option[String],
@@ -610,7 +600,7 @@ fn catalog_adopt_prewritten_root(
     Some(pw) if pw.base_root_id == base_root_id &&
     !cat.previous.contains(pw.path) &&
     !cat.retired.contains(pw.path) &&
-    pw.rows_sha256 == catalog_rows_digest(rows) => {
+    catalog_rows_equal(pw.rows, rows) => {
       on_adopt_prewritten(pw.path)
       Some(pw.root_id)
     }

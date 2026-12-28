@@ -3,22 +3,61 @@ import "host_runtime"
 import "station_jobs"
 import "station_sessions_host"
 
+let ROOM_SIZE_CACHE_TTL_MS : Int64 = 3600000L
+
+enum UpkeepKind {
+  None
+  Relief
+  Round
+}
+
+fn is_hex64_str(s : String) -> Bool {
+  let bytes = s.to_bytes()
+  if bytes.length() != 64 { return false }
+  for i in 0..<64 {
+    let b = bytes[i].to_int()
+    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+  }
+  true
+}
+
+fn room_of_path(root : String, path : String) -> Option[String] {
+  let mut root_end = root.length()
+  while root_end > 0 && root.code_unit_at(root_end - 1) == 47 { root_end = root_end - 1 }
+  let prefix = root.slice(0, root_end) + "/sessions/"
+  if !path.starts_with(prefix) { return None }
+  let rest = path.slice(prefix.length(), path.length())
+  if rest.length() < 64 { return None }
+  let hash = rest.slice(0, 64)
+  if !is_hex64_str(hash) { return None }
+  if rest.length() > 64 && rest.code_unit_at(64) != 47 { return None }
+  Some(prefix + hash)
+}
+
+fn Remoting::invalidate_room_path(self : Remoting, path : String) -> Unit {
+  if let Some(room) = room_of_path(self.root, path) {
+    let _ = self.room_size_cache.remove(room)
+    self.room_size_gen.set(room, self.room_size_gen.get(room).unwrap_or(0L) + 1L)
+  }
+}
+
 // Only the actor owns the callbacks and the room's most recent use. Workers
 // return by token, even if a full mailbox cannot take another wake-up.
 struct TreeWaiters {
   // A slow filesystem must not take a worker from jobs, uploads or peer requests.
   pool : WaitPool
-  pending : Map[Int64, (Result[Int64, String]) -> Unit]
-  done : Mutex[Array[(Int64, Bool, Result[Int64, String])]]
+  pending : Map[Int64, (Result[(Int64, Bool), String]) -> Unit]
+  done : Mutex[Array[(Int64, UpkeepKind, Int64, Result[(Int64, Bool), String])]]
 }
 
 fn TreeWaiters::new() -> TreeWaiters {
   TreeWaiters::{ pool: WaitPool::new(2, 16, name="trees"), pending: Map::new(), done: Mutex::new([]) }
 }
 
-fn TreeWaiters::drain(self : TreeWaiters) -> Bool {
-  let mut progressed = false
-  let items : Array[(Int64, Bool, Result[Int64, String])] = []
+fn TreeWaiters::drain(self : TreeWaiters, relief_gen : Int64, round_gen : Int64) -> (Bool, Bool) {
+  let mut relief_progressed = false
+  let mut round_progressed = false
+  let items : Array[(Int64, UpkeepKind, Int64, Result[(Int64, Bool), String])] = []
   self.done.with_lock(fn(q) {
     for item in q { items.push(item) }
     q.clear()
@@ -26,11 +65,15 @@ fn TreeWaiters::drain(self : TreeWaiters) -> Bool {
   for item in items {
     if let Some(cb) = self.pending.get(item.0) {
       let _ = self.pending.remove(item.0)
-      if item.1 { progressed = true }
-      cb(item.2)
+      match item.1 {
+        UpkeepKind::Relief if item.2 == relief_gen => relief_progressed = true
+        UpkeepKind::Round if item.2 == round_gen => round_progressed = true
+        _ => ()
+      }
+      cb(item.3)
     }
   }
-  progressed
+  (relief_progressed, round_progressed)
 }
 
 fn TreeWaiters::close(self : TreeWaiters) -> Unit {
@@ -62,15 +105,18 @@ struct RemoteTreeJob {
   path : String
   remove : Bool
   upkeep_op : Bool
+  upkeep_kind : UpkeepKind
+  upkeep_gen : Int64
   walk : Option[UpkeepWalk]
   stop : host_runtime::CancelToken
-  done : Mutex[Array[(Int64, Bool, Result[Int64, String])]]
+  done : Mutex[Array[(Int64, UpkeepKind, Int64, Result[(Int64, Bool), String])]]
   box : host_runtime::Mailbox[Request]
 }
 
-fn RemoteTreeJob::deliver(self : RemoteTreeJob, res : Result[Int64, String]) -> Unit {
+fn RemoteTreeJob::deliver(self : RemoteTreeJob, res : Result[(Int64, Bool), String]) -> Unit {
+  let kind = if host_runtime::cancelled(self.stop) { UpkeepKind::None } else { self.upkeep_kind }
   self.done.with_lock(fn(q) {
-    q.push((self.token, self.upkeep_op && !host_runtime::cancelled(self.stop), res))
+    q.push((self.token, kind, self.upkeep_gen, res))
   })
   let _ = self.box.try_send(Request::PlaceDrain)
   wake()
@@ -81,6 +127,7 @@ fn RemoteTreeJob::run(self : RemoteTreeJob, pool_stop : host_runtime::CancelToke
   if stopped() { self.deliver(Err("station stopping")); return }
   let fs = station_jobs::sys_fs()
   let mut bytes = 0L
+  let mut skip_cache = false
   if self.remove {
     let cursor = station_jobs::RemoveTreeCursor::new(fs, self.path)
     while !stopped() {
@@ -94,37 +141,119 @@ fn RemoteTreeJob::run(self : RemoteTreeJob, pool_stop : host_runtime::CancelToke
     }
   } else {
     let mut entries = 0
-    bytes = station_jobs::tree_bytes(fs, self.path, cancelled=fn() -> Bool {
+    let sz = station_jobs::tree_bytes(fs, self.path, cancelled=fn() -> Bool {
       entries += 1
       if entries % 256 == 0 { if let Some(pass) = self.walk { pass.beat() } }
       stopped()
-    }).bytes
+    })
+    let has_sync = match (fs.read_dir)(self.path + "/sync") {
+      Some(items) => items.length() > 0
+      None => false
+    }
+    bytes = sz.bytes
+    skip_cache = sz.partial || has_sync
   }
-  if stopped() { self.deliver(Err("station stopping")) } else { self.deliver(Ok(bytes)) }
+  if stopped() { self.deliver(Err("station stopping")) } else { self.deliver(Ok((bytes, skip_cache))) }
 }
 
-fn Remoting::remote_tree(self : Remoting, op : String, path : String, upkeep : Bool, reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
+fn Remoting::resolve_upkeep_slot(self : Remoting, op : String, upkeep_arg : base_codec::Json) -> (UpkeepKind, Option[UpkeepWalk]) {
+  match upkeep_arg {
+    Str("round") => (UpkeepKind::Round, self.round_walk)
+    Str("relief") => (UpkeepKind::Relief, self.upkeep_walk)
+    Bool(true) => {
+      if op == "roomInfo" && self.round_walk.is_some() {
+        (UpkeepKind::Round, self.round_walk)
+      } else if self.upkeep_walk.is_some() {
+        (UpkeepKind::Relief, self.upkeep_walk)
+      } else if self.round_walk.is_some() {
+        (UpkeepKind::Round, self.round_walk)
+      } else if self.upkeep_active.is_some() {
+        (UpkeepKind::Relief, None)
+      } else if self.round_active.is_some() {
+        (UpkeepKind::Round, None)
+      } else {
+        (UpkeepKind::None, None)
+      }
+    }
+    _ => (UpkeepKind::None, None)
+  }
+}
+
+fn Remoting::remote_tree(self : Remoting, op : String, path : String, upkeep_arg : base_codec::Json, reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit, cacheable~ : Bool = false) -> Unit {
   if host_runtime::cancelled(self.stop_tok) { reply(Err(rpc_err("station stopping"))); return }
   let remove = op == "removeMirror" || op == "removeTask"
   if remove && path == "" { reply(Ok(base_codec::json_null())); return }
+  if remove {
+    self.invalidate_room_path(path)
+  }
+  let (kind, walk) = self.resolve_upkeep_slot(op, upkeep_arg)
+  if op == "roomInfo" && cacheable {
+    let now_mono = clock_monotonic_us() / 1000L
+    match self.room_size_cache.get(path) {
+      Some((cached_bytes, measured_at)) if now_mono - measured_at < ROOM_SIZE_CACHE_TTL_MS => {
+        match kind {
+          UpkeepKind::Relief => self.note_upkeep_progress()
+          UpkeepKind::Round => self.note_round_progress()
+          UpkeepKind::None => ()
+        }
+        reply(Ok(base_codec::json_obj([
+          ("bytes", base_codec::json_int64(cached_bytes)),
+          ("seenAt", base_codec::json_int64(self.seen_at.get(path).unwrap_or(0L))),
+        ])))
+        return
+      }
+      _ => ()
+    }
+  }
   let pool = self.trees.pool
   let token = self.next_place
   self.next_place = token + 1L
   let seen = self.seen_at
-  self.trees.pending.set(token, fn(r : Result[Int64, String]) -> Unit {
+  let cache = self.room_size_cache
+  let gens = self.room_size_gen
+  let close_epoch_ref = self.room_close_epoch
+  let root = self.root
+  let stop = match walk { Some(pass) => pass.stop; None => self.stop_tok }
+  let start_gen = gens.get(path).unwrap_or(0L)
+  let start_close_epoch = close_epoch_ref[0]
+  self.trees.pending.set(token, fn(r : Result[(Int64, Bool), String]) -> Unit {
     match r {
-      Err(msg) => reply(Err(rpc_err(msg)))
-      Ok(bytes) => {
-        if remove { reply(Ok(base_codec::json_null())) }
-        else if op == "roomInfo" {
+      Err(msg) => {
+        if remove {
+          if let Some(room) = room_of_path(root, path) {
+            let _ = cache.remove(room)
+            gens.set(room, gens.get(room).unwrap_or(0L) + 1L)
+          }
+        }
+        reply(Err(rpc_err(msg)))
+      }
+      Ok((bytes, skip_cache)) => {
+        if remove {
+          if let Some(room) = room_of_path(root, path) {
+            let _ = cache.remove(room)
+            gens.set(room, gens.get(room).unwrap_or(0L) + 1L)
+          }
+          reply(Ok(base_codec::json_null()))
+        } else if op == "roomInfo" {
+          if cacheable && !skip_cache && !host_runtime::cancelled(stop) {
+            if let Some(room) = room_of_path(root, path) {
+              if room == path && close_epoch_ref[0] == start_close_epoch && gens.get(room).unwrap_or(0L) == start_gen {
+                cache.set(room, (bytes, clock_monotonic_us() / 1000L))
+              }
+            }
+          }
           reply(Ok(base_codec::json_obj([("bytes", base_codec::json_int64(bytes)), ("seenAt", base_codec::json_int64(seen.get(path).unwrap_or(0L)))])))
         } else { reply(Ok(base_codec::json_int64(bytes))) }
       }
     }
   })
-  let walk = if upkeep { self.upkeep_walk } else { None }
-  let stop = match walk { Some(pass) => pass.stop; None => self.stop_tok }
-  let job = RemoteTreeJob::{ token, path, remove, upkeep_op: upkeep, walk, stop, done: self.trees.done, box: self.box }
+  let upkeep_op = !(kind is UpkeepKind::None)
+  let upkeep_gen = match kind {
+    UpkeepKind::Relief => self.upkeep_gen
+    UpkeepKind::Round => self.round_gen
+    UpkeepKind::None => 0L
+  }
+  let job = RemoteTreeJob::{ token, path, remove, upkeep_op, upkeep_kind: kind, upkeep_gen, walk, stop, done: self.trees.done, box: self.box }
   if !pool.submit(Job::RemoteTree(job)) {
     let _ = self.trees.pending.remove(token)
     reply(Err(rpc_err("station worker pool busy")))

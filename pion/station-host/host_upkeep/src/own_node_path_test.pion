@@ -193,10 +193,19 @@ test "own_node_exec_in: sorts versions newest-first, skips missing/non-exec, han
   let win_list = fn(dir : String) -> Option[Array[String]] {
     if dir == "C:\\sf data\\node" { Some(win_entries) } else { None }
   }
-  let win_picked = own_node_exec_with("C:\\sf data", "win32", "x64", win_list, win_stat, fn(_p : String) -> Bool { false })
+  let win_picked = own_node_exec_with("C:\\sf data", "win32", "x64", false, win_list, win_stat, fn(_p : String) -> Bool { false })
   debug_assert(win_picked == Some("C:\\sf data\\node\\node-v24.22.1-win-x64\\node.exe"), "win layout picks newest matching-arch node.exe and rejects .old/wrong-os")
-  let win_arm = own_node_exec_with("C:\\sf data", "win32", "arm64", win_list, win_stat, fn(_p : String) -> Bool { false })
+  let win_arm = own_node_exec_with("C:\\sf data", "win32", "arm64", false, win_list, win_stat, fn(_p : String) -> Bool { false })
   debug_assert(win_arm == Some("C:\\sf data\\node\\node-v24.22.1-win-arm64\\node.exe"), "win layout prefers arm64 on arm64")
-  let win_empty = own_node_exec_with("C:\\sf data", "win32", "x64", fn(_) { Some([]) }, fn(_) { None }, fn(_) { false })
+  let win_x64_only_list = fn(dir : String) -> Option[Array[String]] {
+    if dir == "C:\\sf data\\node" { Some(["node-v24.22.1-win-x64"]) } else { None }
+  }
+  let win_cross_fallback = own_node_exec_with("C:\\sf data", "win32", "arm64", false, win_x64_only_list, win_stat, fn(_p : String) -> Bool { false })
+  debug_assert(win_cross_fallback == Some("C:\\sf data\\node\\node-v24.22.1-win-x64\\node.exe"), "exact_arch=false allows cross-arch fallback")
+  let win_cross_blocked = own_node_exec_with("C:\\sf data", "win32", "arm64", true, win_x64_only_list, win_stat, fn(_p : String) -> Bool { false })
+  debug_assert(win_cross_blocked.is_none(), "exact_arch=true rejects cross-arch fallback")
+  let win_exact_hit = own_node_exec_with("C:\\sf data", "win32", "arm64", true, win_list, win_stat, fn(_p : String) -> Bool { false })
+  debug_assert(win_exact_hit == Some("C:\\sf data\\node\\node-v24.22.1-win-arm64\\node.exe"), "exact_arch=true returns matching arch")
+  let win_empty = own_node_exec_with("C:\\sf data", "win32", "x64", false, fn(_) { Some([]) }, fn(_) { None }, fn(_) { false })
   debug_assert(win_empty.is_none(), "win empty dir returns None")
 }

@@ -165,7 +165,7 @@ test "wave8d: catalog_stale_prewritten_count detects None/None routing shadow an
   let t = rig.cloud().targets(true)[0]
   let cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
   let dummy_pw = fn() -> PrewrittenLeaf {
-    PrewrittenLeaf::{ base_page_id: None, rows_sha256: "", children: [], paths: [], uploaded_at_ms: 0L }
+    PrewrittenLeaf::{ base_page_id: None, rows: Map::new(), children: [], paths: [], uploaded_at_ms: 0L }
   }
   // 1) Empty catalog (no pages): "" is unshadowed; non-empty "B0" is shadowed because empty tree routes to "".
   let pw_root : Map[String, PrewrittenLeaf] = Map::new()
@@ -220,7 +220,7 @@ test "wave8d: catalog_stale_prewritten_count detects None/None routing shadow an
   let carry = SealCarry::new()
   carry.track_path(stale_path)
   stager.prewritten_leaves.set("B2", PrewrittenLeaf::{
-    base_page_id: None, rows_sha256: "", children: [], paths: [stale_path], uploaded_at_ms: 0L,
+    base_page_id: None, rows: Map::new(), children: [], paths: [stale_path], uploaded_at_ms: 0L,
   })
   seal_cleanup_stale_prewritten(cloud_flaky, rig.db, t, "ws", Some(cat_flaky), stager, carry)
   debug_assert(carry.all_paths.length() == 1 && carry.all_paths_seen.contains(stale_path),

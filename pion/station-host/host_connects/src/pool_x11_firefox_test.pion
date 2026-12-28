@@ -174,6 +174,7 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
     "user_pref(\"toolkit.telemetry.reportingpolicy.firstRun\", false);",
     "user_pref(\"network.captive-portal-service.enabled\", false);",
     "user_pref(\"network.connectivity-service.enabled\", false);",
+    "user_pref(\"media.webspeech.synth.dont_notify_on_error\", true);",
     "user_pref(\"browser.download.folderList\", 2);",
     "user_pref(\"browser.download.dir\", \"" + dirs.downloads + "\");",
     "user_pref(\"intl.accept_languages\", \"vi-VN,vi,en-US,en\");",
@@ -182,6 +183,7 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
     debug_assert(user_js.contains(expected), "missing pref: " + expected)
   }
   debug_assert(!user_js.contains("privacy.resistFingerprinting"), "must never set privacy.resistFingerprinting")
+  debug_assert(!user_js.contains("media.webspeech.synth.enabled"), "must never disable media.webspeech.synth.enabled")
 
   // Verify 0600 file mode on user.js (POSIX).
   let os = station_sys::os_name()

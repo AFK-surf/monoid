@@ -638,8 +638,9 @@ fn ws_grab_node(
 ///|
 /// The snow of the control registered as `key` (`snow_ledge`) that lies under what stands right over it: made in `v`,
 /// the box of that, before what it holds, so a press on one of those is its own and one beside them the snow's. `v`'s
-/// foot is the control's top edge. `hat`, `shown`, `tapped`, `behind`: as the ledge's.
+/// foot is the control's top edge. `hat`, `shown`, `tapped`, `behind`: as the ledge's. Off (`winter_snow_on`), nothing.
 pub fn snow_ledge_under(v : view::View, key : String, radius : Double, hat? : () -> Bool, shown? : () -> Bool, tapped? : () -> Unit, behind? : SnowBehind) -> Unit {
+  guard winter_snow_on() else { return }
   let hatted = hat.unwrap_or(fn() { false })
   let is_shown = shown.unwrap_or(fn() { true })
   let tapped = tapped.unwrap_or(fn() { })

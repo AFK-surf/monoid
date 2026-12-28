@@ -8,6 +8,7 @@ import "station_store"
 import "js_json"
 import "readops_views"
 import "host_runtime"
+import "station_sys"
 
 fn text_column(row : Map[String,base_codec::Json], key : String) -> String {
   match sql_db::row_val(row,key) { Str(s) => s; _ => "" }
@@ -51,6 +52,10 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     Some(m) => return reply(409,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(host_upkeep::config_lang(w,data).in_lang(lang).tr("station.move.movedThere",[]))),("moved",m)])))
     None => ()
   }
+  let inline_spec = match parse_inline_agy_file(parsed, text) {
+    Ok(s) => s
+    Err(e) => return attachment_refused(host_upkeep::config_lang(w, data).in_lang(lang), e)
+  }
   // (its files moved into the chat's uploads before its message goes in, as hub.ts `attachments` does)
   let given = base_codec::json_get(parsed,"attachments").unwrap_or(base_codec::json_null())
   let files = match message_attachments(db,data,thread,given, previews=previews) {
@@ -65,12 +70,33 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     Ok(q) => q
     Err(_) => return said_coded(host_upkeep::config_lang(w, data).in_lang(lang), 400, "station.admin.tooManyQuotes")
   }
-  if text == "" && files.is_none() && quotes_count == 0 { return said_coded(host_upkeep::config_lang(w, data).in_lang(lang), 400, "station.admin.emptyMessage") }
-  let answered_card : Option[Int64] = match check_quoted_card_option(w, data, lang, db, thread, text, files.is_some(), raw_quotes) {
+  if text == "" && files.is_none() && inline_spec.is_none() && quotes_count == 0 { return said_coded(host_upkeep::config_lang(w, data).in_lang(lang), 400, "station.admin.emptyMessage") }
+  let answered_card : Option[Int64] = match check_quoted_card_option(w, data, lang, db, thread, text, files.is_some() || inline_spec.is_some(), raw_quotes) {
     Ok(QuotedCardCheck::Allow(ans)) => ans
     Ok(QuotedCardCheck::Conflict(rep)) => return rep
     Ok(QuotedCardCheck::NeedPrep(_)) => { note_send_failed(owner, "card", "unready"); return said(503, "card lookup is not ready") }
     Err(e) => { note_send_failed(owner, "card", send_store_error(e)); return said(500, e.message) }
+  }
+  let (files, inline_att, inline_written) = match inline_spec {
+    Some((iname, ibytes)) => {
+      // Check thread state and recipients before writing the inline file to disk.
+      match db.first("SELECT hidden_by FROM threads WHERE id=?1",[sql_db::int64_to_json(thread)]) {
+        Ok(Some(r)) => if text_column(r,"hidden_by") == "manual" { return message_refused(host_upkeep::config_lang(w, data), reject(ARCHIVED_BY_HAND_WORDS)) }
+        Ok(None) => return message_refused(host_upkeep::config_lang(w, data), reject("unknown thread"))
+        Err(e) => { note_send_failed(owner, "store", send_store_error(e)); return said(500, e.message) }
+      }
+      if let Err(e) = recipients(db, sql_db::int64_to_json(thread), None) {
+        return message_refused(host_upkeep::config_lang(w, data), e)
+      }
+      match write_inline_agy_file(db, data, thread, iname, ibytes) {
+        Ok((att, dest, name, created)) => (append_inline_attachment(files, att), Some(att), Some((dest, name, created)))
+        Err(e) => {
+          if e.code != -1 { note_send_failed(owner, "attachments", send_store_error(e)) }
+          return attachment_refused(host_upkeep::config_lang(w, data).in_lang(lang), e)
+        }
+      }
+    }
+    None => (files, None, None)
   }
   let client = sanitize_client_header(base_codec::json_get(parsed, "client").unwrap_or(base_codec::json_null()))
   let at = clock_now_ms(w)
@@ -84,7 +110,10 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:author,agent_identity:None,text:Some(text),attachments:files,quotes:quotes_json,declared:None,client:client,card:None,options:None,proposal:None,at:at}
     let (n,_) = station_store::insert_message_in_tx(t,msg,deliver_to=targets,mentioned_out=Some(mentioned_viewers))?
     // (its answer, said once: kept here, kept in the book, given)
-    let said = base_codec::json_stringify(station_store::member_message_reply(n))
+    let said = match inline_att {
+      Some(att) => base_codec::json_stringify(base_codec::json_obj([("n", sql_db::int64_to_json(n)), ("inlineFile", att)]))
+      None => base_codec::json_stringify(station_store::member_message_reply(n))
+    }
     match receipt { Some(r) => r.put(t, at, said)?; None => () }
     let read_n : Option[base_codec::Json] = match answered_card {
       Some(card_n) => match t.first_outflow_thread("INSERT INTO reads(viewer,thread,n,at) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at RETURNING n", [base_codec::json_str(author), tid, sql_db::int64_to_json(card_n), sql_db::int64_to_json(at)], tid)? {
@@ -119,7 +148,13 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
       }
       answered
     }
-    Err(e) => { note_send_failed(owner, "store", send_store_error(e)); message_refused(host_upkeep::config_lang(w, data), e) }
+    Err(e) => {
+      match inline_written {
+        Some((dest, name, true)) => { let _ = station_sys::unlink_under_nofollow(dest, name) }
+        _ => ()
+      }
+      note_send_failed(owner, "store", send_store_error(e)); message_refused(host_upkeep::config_lang(w, data), e)
+    }
   }
 }
 
@@ -135,6 +170,92 @@ fn attachment_refused(words : host_upkeep::Words, e : sql_db::SqlError) -> host_
 
 /// What `uploads.pion` says of a path outside the chat's uploads (hub.ts `attachments`: `station.files.notUploaded`).
 let NOT_UPLOADED_WORDS : String = "the file was not uploaded"
+
+/// Maximum UTF-8 byte length accepted for an inline `agyFileInput` text carried in `POST /threads/:id/messages`
+/// (64 KiB: 1/4 of `HUB_WINDOW`, keeping JSON bodies below `mesh::speed_min_bytes` = 512 KiB so hedging stays on).
+let INLINE_AGY_MAX_BYTES : Int = 65536
+
+/// Matches `^pasted-text-a9f10000-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.txt$` (length 52).
+fn is_agy_file_input_name(name : String) -> Bool {
+  if name.length() != 52 || !name.starts_with("pasted-text-a9f10000-") || !name.ends_with(".txt") { return false }
+  for i in 21..<48 {
+    let c = name.code_unit_at(i)
+    if i == 25 || i == 30 || i == 35 {
+      if c != 45 { return false }
+    } else if i == 26 {
+      if c != 52 { return false }
+    } else if i == 31 {
+      if c != 56 && c != 57 && c != 97 && c != 98 { return false }
+    } else if !is_lower_hex(c) {
+      return false
+    }
+  }
+  true
+}
+
+fn parse_inline_agy_file(parsed : base_codec::Json, text : String) -> Result[Option[(String, Bytes)], sql_db::SqlError] {
+  let raw = match base_codec::json_get(parsed, "inlineFile") {
+    Some(Null) | None => return Ok(None)
+    Some(v) => v
+  }
+  let name = match base_codec::json_get(raw, "name") { Some(Str(s)) => s; _ => return Err(reject("invalid inline file name")) }
+  let words = match base_codec::json_get(raw, "text") { Some(Str(s)) => s; _ => return Err(reject("invalid inline file text")) }
+  if text != "" { return Err(reject("inline file requires empty message text")) }
+  if !is_agy_file_input_name(name) { return Err(reject("invalid inline file name")) }
+  let bytes = words.to_bytes()
+  if bytes.length() == 0 || bytes.length() > INLINE_AGY_MAX_BYTES { return Err(reject("invalid inline file size")) }
+  Ok(Some((name, bytes)))
+}
+
+fn write_inline_agy_file(db : sql_db::Db, data : String, thread : Int64, name : String, bytes : Bytes) -> Result[(base_codec::Json, String, String, Bool), sql_db::SqlError] {
+  let row = match db.first("SELECT s.key, s.workspace FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 ORDER BY t.rowid LIMIT 1", [sql_db::int64_to_json(thread)])? {
+    Some(r) => r
+    None => return Err(reject("no agent takes part in that chat"))
+  }
+  let (first_key, first_ws) = match (sql_db::row_val(row, "key"), sql_db::row_val(row, "workspace")) {
+    (Str(k), Str(ws)) if k != "" && ws != "" => (k, ws)
+    _ => return Err(reject("no agent takes part in that chat"))
+  }
+  let up = session_uploads_dir(data, first_key, first_ws)
+  let _ = uploads_for_message(data, first_key, first_ws)?
+  if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) {
+    return Err(upload_io_err("cannot create the chat's uploads directory"))
+  }
+  let dest = uploads_for_message(data, first_key, first_ws)?
+  let not_kept = Err(upload_io_err("cannot keep the file in the chat's uploads"))
+  let mut part = ""
+  for _ in 0..<3 {
+    let rand = match station_sys::random_hex(8) { Ok(r) => r; Err(_) => return not_kept }
+    match write_new(dest, PART_PREFIX + rand + "-" + name, bytes) {
+      Ok(_) => { part = PART_PREFIX + rand + "-" + name; break }
+      Err(-7) => ()
+      Err(_) => return not_kept
+    }
+  }
+  if part == "" { return not_kept }
+  let published = match publish_into(dest, part, dest, name) {
+    Err(e) if e == "" => match write_new(dest, name, bytes) {
+      Ok(_) => Ok(true)
+      Err(-7) => same_there(dest, part, dest, name)
+      Err(_) => Err("")
+    }
+    r => r
+  }
+  let _ = station_sys::unlink_under_nofollow(dest, part)
+  match published {
+    Ok(created) => Ok((base_codec::json_obj([("name", base_codec::json_str(name)), ("path", base_codec::json_str(up + "/" + name)), ("size", base_codec::json_int(bytes.length()))]), dest, name, created))
+    Err(e) => if e == "" { not_kept } else { Err(reject(e)) }
+  }
+}
+
+fn append_inline_attachment(files : Option[String], att : base_codec::Json) -> Option[String] {
+  let items : Array[base_codec::Json] = match files {
+    Some(s) => match base_codec::json_parse(s) { Ok(Arr(xs)) => xs.copy(); _ => [] }
+    None => []
+  }
+  items.push(att)
+  Some(base_codec::json_stringify(base_codec::json_arr(items)))
+}
 
 /// What `recipients` and `message` say of a chat that was archived by hand (`say`'s `checkChat`).
 let ARCHIVED_BY_HAND_WORDS : String = "that chat was archived by hand"

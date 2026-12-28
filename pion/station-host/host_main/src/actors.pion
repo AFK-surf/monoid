@@ -6,12 +6,32 @@ import "host_upkeep"
 import "host_devices"
 import "host_connects"
 import "host_sessions"
+import "station_sys"
 
 struct Actors {
   vault : host_vault::VaultActor
   upkeep : host_upkeep::UpkeepHandle
   devices : host_devices::DevicesService
   connects : host_connects::ConnectsHandle
+  node_lock : Mutex[Int]
+}
+
+fn browser_ensure_node(w : World, data : String, app : String, stop : host_runtime::CancelToken, node_lock : Mutex[Int]) -> Option[String] {
+  if host_runtime::cancelled(stop) { return None }
+  let own = match own_node_for_app(w, data, app) {
+    Some(x) => x
+    None => return None
+  }
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  let base_path = env_get(w, "PATH").unwrap_or(if os == "win32" { "" } else { "/usr/bin:/bin" })
+  match install_own_node(w, stop, node_lock, data, own, own_node_dist_base(w), base_path, fn(_step : host_upkeep::Said) -> Unit { () }) {
+    Ok(_) => host_upkeep::own_node_exec_in(data, os, arch, exact_arch=true)
+    Err(why) => {
+      host_upkeep::station_log_warn(w, "browser", "on-demand Node install for browser-run.mjs failed", [("error", base_codec::json_str(why.say(host_upkeep::config_lang(w, data))))])
+      None
+    }
+  }
 }
 
 fn colab_profiles_from_disk(data : String) -> Result[base_codec::Json, String] {
@@ -62,12 +82,26 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
             devices.set_station_id(id)
             dev_handle = Some(devices)
             let mut served : Result[Unit,String] = Ok(())
+            let node_lock : Mutex[Int] = Mutex::new(0)
+            let ensure_node_ch : Channel[Unit] = Channel::new(1)
+            spawn(s, fn() -> Unit {
+              while true {
+                match ensure_node_ch.recv() {
+                  None => break
+                  Some(_) => {
+                    if host_runtime::cancelled(stop) { break }
+                    let _ = browser_ensure_node(w, data, app, stop, node_lock)
+                  }
+                }
+              }
+            })
             let kept = host_vault::with_vault(w,path,fn(v : host_vault::VaultActor) -> Unit {
               let vault = host_vault::VaultDoor::{data,actor:v,stop,station:id}
               served = host_connects::with_connects(w,data,farview,fn(connects : host_connects::ConnectsHandle) -> Unit {
-                use(Actors::{vault:v,upkeep:h,devices:devices,connects:connects})
-              },stop=stop,app=app,vault=Some(vault),handover=handover)
+                use(Actors::{vault:v,upkeep:h,devices:devices,connects:connects,node_lock:node_lock})
+              },stop=stop,app=app,vault=Some(vault),handover=handover,ensure_node_ch=Some(ensure_node_ch))
             },previous_gone=previous_gone,settled=vault_settled)
+            ensure_node_ch.close()
             devices.stop()
             h.stop()
             match kept { Ok(_) => served; Err(e) => Err(e) }

@@ -895,8 +895,8 @@ pub fn pick(title : String, choices : Array[Choice], chosen : String, choose : (
 /// default unless `solid_panel=true` is passed explicitly.
 /// `scrolls_under`: beside what opened it, a wheel that nothing in it moves goes on to the page under it, which scrolls
 /// while the panel stays where it stands (a reading aid beside what is read); a press outside still closes it.
-/// `head_end`: on a sheet, what stands at the end of its title's line (a quiet action of the whole panel's, as a panel
-/// that heads itself beside what opened it has at its own head's end); not drawn where the panel has no such head.
+/// `head_end`: what stands at the end of its title's line (a quiet action of the whole panel's), on a sheet and beside
+/// what opened it, where a panel that heads itself has it at its own head's end; not drawn in the middle of the window.
 /// `even_foot`: match the bottom inset of a floating sheet to its side insets.
 /// `dock_first`: hint that an auto-height sheet on Small is expected to open docked full-width (`>= 75%` of viewport
 /// height), avoiding a Frame 0 floating-to-docked re-measure without enabling `grows` detent resizing; `rise()` still
@@ -1440,6 +1440,17 @@ pub fn presenting_over_of(v : view::View) -> () -> Bool {
     Some(f) => f
     Option::None => presenting
   }
+}
+
+///|
+/// What a presented panel lends what is made in it: its card.
+let panel_card_lent : view::Lent[view::View] = view::Lent::new()
+
+///|
+/// The card of the panel `v` is made in, its title and its foot on it too: a sheet's (one for all its pages), that of a
+/// panel beside what opened it, a dialog's; `v` itself where it is in none.
+pub fn panel_card_of(v : view::View) -> view::View {
+  v.lent(panel_card_lent).unwrap_or(v)
 }
 
 ///|

@@ -67,6 +67,7 @@ pub struct PublishProjectStepper {
   times_kept : Map[Int, MessageMade]
   confirmed_cks : Map[String, Int]
   written : Map[String, Array[Int]]
+  inline_echo_paths : Map[Int, (String, String)]
   cap_choices : Array[Int64]
   borrow_choices : Array[Int64]
   cut_short : Array[Int64]
@@ -403,6 +404,7 @@ pub fn PublishProjectStepper::new(
     times_kept: Map::new(),
     confirmed_cks: Map::new(),
     written: Map::new(),
+    inline_echo_paths: Map::new(),
     cap_choices: [],
     borrow_choices: [],
     cut_short: [],
@@ -476,6 +478,13 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   if mine && delivered.is_none() && fields.client_key.is_none() && self.raw_outbox_items.length() > 0 {
     let key = files_named_key(raw, text)
     match self.written.get(key) { Some(seqs) => seqs.push(n); None => self.written.set(key, [n]) }
+    let echo_atts = match fields.attachments { base_codec::Json::Arr(xs) => xs; _ => [] }
+    if echo_atts.length() == 1 {
+      let att_path = j_str(echo_atts[0], "path")
+      if att_path != "" && is_agy_file_input_name(chat_file_name(att_path)) {
+        self.inline_echo_paths.set(n, (att_path, author))
+      }
+    }
   }
   let outgoing_ck : Option[String] = match fields.client_key {
     Some(ck) => {
@@ -701,14 +710,17 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   let outbox_out : Array[core_bus::TypedOutgoing] = []
   let outbox_raw : Array[base_codec::Json] = []
   if self.raw_outbox_items.length() > 0 {
-    let settled = settle_outbox(self.raw_outbox_items, self.written, self.confirmed_cks, if self.raw_entries.length() > 0 { self.raw_entries[self.raw_entries.length()-1].0 } else { 0 }, refused_keys=self.refused_keys)
+    let settled = settle_outbox(self.raw_outbox_items, self.written, self.confirmed_cks, if self.raw_entries.length() > 0 { self.raw_entries[self.raw_entries.length()-1].0 } else { 0 }, refused_keys=self.refused_keys, inline_echo_paths=Some(self.inline_echo_paths))
     if settled.changed {
       match self.settle { Some(f) => match f(self.station, self.thread, settled) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }; None => () }
       let ids : Map[Int, String] = Map::new()
-      for entry in settled.arrived {
-        let (ck, seq) = entry
+      for i in 0..<settled.arrived.length() {
+        let (ck, seq) = settled.arrived[i]
         ids.set(seq, ck)
-        match self.message_memo { Some(m) => m.remember(seq, ck); None => () }
+        let is_inline = i < settled.arrived_inline_paths.length() && settled.arrived_inline_paths[i].is_some()
+        if !is_inline {
+          match self.message_memo { Some(m) => m.remember(seq, ck); None => () }
+        }
       }
       for i in 0..<messages.length() {
         match ids.get(messages[i].seq.to_int()) {

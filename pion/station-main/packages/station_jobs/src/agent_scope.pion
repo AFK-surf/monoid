@@ -2,7 +2,8 @@
 // start one exec chain `systemd-run --scope … -- /bin/sh -c AGENT_SCOPE_SCRIPT <marker> … <the command>` in
 // AGENTS_SLICE, the pid the caller spawned the target's, with per-scope MemoryMax (and swap-gated MemoryHigh, reusing
 // job_fence.pion's alignment and swap gate) while keeping OOMPolicy=continue and leaving oom_score_adj unchanged.
-// Slice-level MemoryMax is intentionally not set here so rolling back to an older station binary never fails its probe.
+// Slice-level MemoryMax is intentionally not set here (wait for PR 2b after rollback window), while the probe accepts
+// valid positive ancestor memory.max values so setting a slice cap later never breaks rollback or restarts.
 // Where the memory controller is missing or a memory-limited probe scope fails without an external tighter limit, the
 // probe falls back to starting agent scopes without MemoryMax.
 
@@ -187,6 +188,38 @@ pub fn agent_common_ancestor(a : String, b : String) -> String {
   out.join("/")
 }
 
+/// Returns the cgroup v2 path when `proc_cgroup` names a direct `*.scope` child of
+/// `<user_manager>/stillfail.slice/<slice_name>/`; None for the station unit, slices, nested cgroups, or bad paths.
+pub fn agent_scope_under_slice(proc_cgroup : String, slice_name : String = AGENTS_SLICE) -> Option[String] {
+  let rel = agent_cgroup_path_of(proc_cgroup)?
+  if rel == "" || !station_common::str_has_prefix(rel, "/") { return None }
+  for seg in rel.split("/") {
+    if seg == ".." { return None }
+  }
+  let um = agent_user_manager_of(rel)?
+  let prefix = um + "/stillfail.slice/" + slice_name + "/"
+  if !station_common::str_has_prefix(rel, prefix) { return None }
+  let unit = station_common::slice_bytes_str(rel.to_bytes(), prefix.length(), rel.to_bytes().length())
+  if unit.length() <= 6 || unit.contains("/") || !station_common::str_has_suffix(unit, ".scope") { return None }
+  Some(rel)
+}
+
+// Valid ancestor memory.max: absent (None) or "max" -> Some(None); strictly positive Int64 -> Some(Some(n));
+// "0", negative, overflow, or malformed -> None.
+fn ancestor_memory_max_of(said : Option[String]) -> Option[Option[Int64]] {
+  match said {
+    None => Some(None)
+    Some(s) => {
+      let t = station_common::trim_ascii(s)
+      if t == "max" { return Some(None) }
+      match station_common::parse_positive_int64_decimal(t) {
+        Some(n) => Some(Some(n))
+        None => None
+      }
+    }
+  }
+}
+
 // agent-scope.ts unlimited: not there, "max", or cpu.max's quota "max".
 fn unlimited(said : Option[String]) -> Bool {
   match said {
@@ -289,17 +322,19 @@ pub struct AgentScopeIo {
 
 /// What the probe found: systemd-run's path where starts are moved, else `why` not; `keep_words`: whether starts go
 /// with `--expand-environment=no`, as the probe went; `limits`: per-scope memory limits verified on the probe scope,
-/// else `memory_why`.
+/// else `memory_why`; `slice_max`: lowest positive ancestor `memory.max` seen below the common ancestor (None if all
+/// ancestors are unlimited).
 pub struct AgentScopeProbe {
   pub systemd_run : Option[String]
   pub keep_words : Bool
   pub limits : Option[JobMemoryLimits]
+  pub slice_max : Option[Int64]
   pub why : String
   pub memory_why : String
 }
 
 fn no_scope(why : String) -> AgentScopeProbe {
-  AgentScopeProbe::{ systemd_run: None, keep_words: false, limits: None, why: why, memory_why: "" }
+  AgentScopeProbe::{ systemd_run: None, keep_words: false, limits: None, slice_max: None, why: why, memory_why: "" }
 }
 
 fn probe_argv(systemd_run : String, keep_words : Bool, limits : Option[JobMemoryLimits]) -> Array[String] {
@@ -328,7 +363,7 @@ fn run_agent_scope_probe(io : AgentScopeIo, systemd_run : String, limits : Optio
 // Checks one parsed probe output against the station branch, ancestors, and (when `limits` is Some) the probe scope's
 // own memory.max and memory.high.
 enum ProbeVerify {
-  Verified
+  Verified(Option[Int64])
   Refuse(String)
   MemoryFallback(String)
 }
@@ -373,13 +408,13 @@ fn verify_agent_scope_said(io : AgentScopeIo, said : String, limits : Option[Job
     if under(path, top) && !probe.at.contains(path) { return Refuse("the probe scope did not get to " + (if path == "" { "/" } else { path })) }
   }
   match agent_scope_check(io, station, top, probe, limits) {
-    Some(why) => Refuse(why)
-    None => match limits {
+    Err(why) => Refuse(why)
+    Ok(slice_max) => match limits {
       Some(l) => match agent_scope_check_own_memory(probe, l) {
         Some(mem_why) => MemoryFallback(mem_why)
-        None => Verified
+        None => Verified(slice_max)
       }
-      None => Verified
+      None => Verified(slice_max)
     }
   }
 }
@@ -400,7 +435,7 @@ pub fn probe_agent_scope(io : AgentScopeIo) -> AgentScopeProbe {
   match desired {
     Some(l) => match run_agent_scope_probe(io, systemd_run, Some(l)) {
       Ok((keep_words, said)) => match verify_agent_scope_said(io, said, Some(l)) {
-        Verified => return AgentScopeProbe::{ systemd_run: Some(systemd_run), keep_words: keep_words, limits: Some(l), why: "", memory_why: "" }
+        Verified(slice_max) => return AgentScopeProbe::{ systemd_run: Some(systemd_run), keep_words: keep_words, limits: Some(l), slice_max: slice_max, why: "", memory_why: "" }
         Refuse(why) => return no_scope(why)
         MemoryFallback(why) => memory_why = why
       }
@@ -415,7 +450,7 @@ pub fn probe_agent_scope(io : AgentScopeIo) -> AgentScopeProbe {
     Err(e) => return no_scope("no user scope: " + first_words(e, 200))
   }
   match verify_agent_scope_said(io, said, None) {
-    Verified => AgentScopeProbe::{ systemd_run: Some(systemd_run), keep_words: keep_words, limits: None, why: "", memory_why: memory_why }
+    Verified(slice_max) => AgentScopeProbe::{ systemd_run: Some(systemd_run), keep_words: keep_words, limits: None, slice_max: slice_max, why: "", memory_why: memory_why }
     Refuse(why) => no_scope(why)
     MemoryFallback(why) => no_scope(why)
   }
@@ -452,50 +487,54 @@ fn agent_scope_check_own_memory(probe : AgentScopeProbeSaid, limits : JobMemoryL
   None
 }
 
-// The station's branch and the agents' compared (probeScope's second half): why not, none where they may be moved.
-// When `limits` is Some, `probe.path`'s own memory.max and memory.high are validated by `agent_scope_check_own_memory`;
-// ancestors (stillfail.slice, stillfail-agents.slice) and station branch files remain strictly unlimited.
-fn agent_scope_check(io : AgentScopeIo, station : String, top : String, probe : AgentScopeProbeSaid, limits : Option[JobMemoryLimits]) -> Option[String] {
+// The station's branch and the agents' compared (probeScope's second half): Err(why) where they may not be moved,
+// Ok(slice_max) with the lowest positive ancestor memory.max below `top` (None if all are unlimited).
+// When `limits` is Some, `probe.path`'s own memory.max and memory.high are validated by `agent_scope_check_own_memory`.
+// Ancestors (stillfail.slice, stillfail-agents.slice) allow valid positive numeric memory.max (while rejecting
+// unreadable, zero, or malformed values and keeping memory.high/cpu.max/pids.max strictly unlimited); the station
+// branch stays strictly unlimited.
+fn agent_scope_check(io : AgentScopeIo, station : String, top : String, probe : AgentScopeProbeSaid, limits : Option[JobMemoryLimits]) -> Result[Option[Int64], String] {
   let sys = fn(path : String, file : String) -> Result[Option[String], String] { (io.read)("/sys/fs/cgroup" + path + "/" + file) }
   let controllers = match sys(top, "cgroup.subtree_control") {
     Ok(Some(s)) => s
     Ok(None) => ""
-    Err(e) => return Some("the cgroups do not read: " + first_words(e, 200))
+    Err(e) => return Err("the cgroups do not read: " + first_words(e, 200))
   }
   if !station_common::split_by_byte(station_common::trim_ascii(controllers), 0x20).contains("cpu") {
-    return Some("the cpu controller is not on below " + (if top == "" { "/" } else { top }))
+    return Err("the cpu controller is not on below " + (if top == "" { "/" } else { top }))
   }
   for path in chain_of(station) {
     if path == top || !under(path, top) { continue }
     for file in LIMIT_FILES {
       if path == station && file == "pids.max" { continue }
       match sys(path, file) {
-        Ok(v) => if !unlimited(v) { return Some(file + " " + first_words(v.unwrap_or(""), 40) + " on " + path) }
-        Err(e) => return Some("the cgroups do not read: " + first_words(e, 200))
+        Ok(v) => if !unlimited(v) { return Err(file + " " + first_words(v.unwrap_or(""), 40) + " on " + path) }
+        Err(e) => return Err("the cgroups do not read: " + first_words(e, 200))
       }
     }
   }
   let station_pids = match sys(station, "pids.max") {
-    Ok(v) => match pids_of(v) { Some(n) => n; None => return Some("the station's pids.max does not read") }
-    Err(e) => return Some("the cgroups do not read: " + first_words(e, 200))
+    Ok(v) => match pids_of(v) { Some(n) => n; None => return Err("the station's pids.max does not read") }
+    Err(e) => return Err("the cgroups do not read: " + first_words(e, 200))
   }
   if station_pids >= 0L {
-    let systemctl = match (io.find)("systemctl") { Some(p) => p; None => return Some("no systemctl") }
+    let systemctl = match (io.find)("systemctl") { Some(p) => p; None => return Err("no systemctl") }
     let shown = match (io.run)([systemctl, "--user", "show", "-p", "DefaultTasksMax", "--value"]) {
       Ok(s) => station_common::trim_ascii(s)
-      Err(e) => return Some("the cgroups do not read: " + first_words(e, 200))
+      Err(e) => return Err("the cgroups do not read: " + first_words(e, 200))
     }
     let default_max = if shown == "infinity" { Some(-1L) } else { parse_bytes(shown) }
     if default_max != Some(station_pids) {
-      return Some("the station's pids.max " + station_pids.to_string() + " is not the user manager's DefaultTasksMax " + first_words(shown, 20))
+      return Err("the station's pids.max " + station_pids.to_string() + " is not the user manager's DefaultTasksMax " + first_words(shown, 20))
     }
     let parts = station_common::split_by_byte(station, 0x2F)
     let unit = parts[parts.length() - 1]
     match (io.run)([systemctl, "--user", "cat", unit]) {
-      Ok(text) => if agent_writes_tasks_max(text) { return Some(unit + " sets TasksMax=") }
-      Err(e) => return Some("the cgroups do not read: " + first_words(e, 200))
+      Ok(text) => if agent_writes_tasks_max(text) { return Err(unit + " sets TasksMax=") }
+      Err(e) => return Err("the cgroups do not read: " + first_words(e, 200))
     }
   }
+  let mut slice_max : Option[Int64] = None
   for path in chain_of(probe.path) {
     if path == top || !under(path, top) { continue }
     for file in LIMIT_FILES {
@@ -503,16 +542,29 @@ fn agent_scope_check(io : AgentScopeIo, station : String, top : String, probe : 
         continue
       }
       let value = probe.files.get(file_key(path, file))
-      if value == Some("?") { return Some(file + " on " + path + " does not read") }
-      if path == probe.path && file == "pids.max" {
-        match pids_of(value) {
-          Some(n) => if pids_below(n, station_pids) { return Some("the agents' pids.max " + value.unwrap_or("") + " is below the station's") }
-          None => return Some("the agents' pids.max " + value.unwrap_or("") + " is below the station's")
+      if value == Some("?") { return Err(file + " on " + path + " does not read") }
+      if path != probe.path && file == "memory.max" {
+        match ancestor_memory_max_of(value) {
+          Some(Some(n)) => {
+            slice_max = match slice_max {
+              Some(prev) if prev <= n => Some(prev)
+              _ => Some(n)
+            }
+          }
+          Some(None) => ()
+          None => return Err(file + " " + first_words(value.unwrap_or(""), 40) + " on " + path)
         }
         continue
       }
-      if !unlimited(value) { return Some(file + " " + first_words(value.unwrap_or(""), 40) + " on " + path) }
+      if path == probe.path && file == "pids.max" {
+        match pids_of(value) {
+          Some(n) => if pids_below(n, station_pids) { return Err("the agents' pids.max " + value.unwrap_or("") + " is below the station's") }
+          None => return Err("the agents' pids.max " + value.unwrap_or("") + " is below the station's")
+        }
+        continue
+      }
+      if !unlimited(value) { return Err(file + " " + first_words(value.unwrap_or(""), 40) + " on " + path) }
     }
   }
-  None
+  Ok(slice_max)
 }

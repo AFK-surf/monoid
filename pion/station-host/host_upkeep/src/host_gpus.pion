@@ -18,7 +18,7 @@ fn windows_amd_rows(raw : String) -> Array[GpuCard] {
     let dev = station_common::ascii_lower(station_common::json_str_field(row,"PNPDeviceID").unwrap_or(""))
     let at = dev.index_of("&dev_")
     if name == "" || (at >= 0 && at+9 <= dev.length() && amd_integrated(dev.slice(at+5,at+9))) { continue }
-    out.push(GpuCard::{vendor:"amd",value:GpuReading::{name,cores:None,total:None,used:None,busy:None}})
+    out.push(GpuCard::{vendor:"amd",value:GpuReading::{name,cores:None,total:None,used:None,busy:None, temperature: None}})
   }
   out
 }

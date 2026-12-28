@@ -424,7 +424,7 @@ fn recap_open_with(src : sfbase::Source) -> Unit {
 }
 
 ///|
-/// Opens the 2026 Christmas Recap overlay manually (the replay row in 关于 or the desktop rail's button).
+/// Opens the 2026 Christmas Recap overlay manually (the replay row in Settings › About).
 pub fn recap_open_manual(src? : Option[sfbase::Source]) -> Unit {
   // (pressed again while its scene gets ready: it is on its way, never begun afresh)
   if recap_session.untracked() is Some(sess) && !signals::untracked(fn() { sess.shown() }) {

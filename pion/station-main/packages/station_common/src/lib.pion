@@ -177,6 +177,23 @@ pub fn json_bool_field(obj : base_codec::Json, key : String) -> Option[Bool] {
   }
 }
 
+/// Overflow-safe decimal parser for strictly positive `Int64` values (up to `INT64_MAX`).
+pub fn parse_positive_int64_decimal(s : String) -> Option[Int64] {
+  let b = s.to_bytes()
+  if b.length() == 0 { return None }
+  let max_div_10 : Int64 = 922337203685477580L
+  let max_mod_10 : Int64 = 7L
+  let mut n : Int64 = 0L
+  for i in 0..<b.length() {
+    let ch = b[i].to_int()
+    if !is_ascii_digit(ch) { return None }
+    let d = (ch - 0x30).to_int64()
+    if n > max_div_10 || (n == max_div_10 && d > max_mod_10) { return None }
+    n = n * 10L + d
+  }
+  if n > 0L { Some(n) } else { None }
+}
+
 fn is_plain_integer(raw : String) -> Bool {
   let start = if raw.starts_with("-") { 1 } else { 0 }
   if start >= raw.length() { return false }

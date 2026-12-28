@@ -1,9 +1,8 @@
 #!/bin/sh
 # Lays out the still.fail station's release in DIR/stillfail for PLATFORM (default darwin-arm64): the Pion station
-# (pion/station-host) with its native parts, prebuilt (scripts/native.ts: launcher, runner, …), the scripts and skills
-# it gives its agents (station/assets, by station/package.json's `build`), and the version of the Node those scripts run
-# on, which is not in it: the installer gets that once per version (scripts/node-dist.sh, cloud/src/install.ts) and
-# links it at stillfail/node. scripts/release.sh packs it for install.sh. The layout:
+# (pion/station-host) with its native parts, prebuilt (scripts/native.ts: launcher, runner, …), and the scripts and
+# skills it gives its agents (station/assets, by station/package.json's `build`). Releases carry no NODE_VERSION and no
+# bundled Node; scripts/release.sh packs the layout for install.sh. The layout:
 #   stillfail/bin/stillfail                               (the command people and services run)
 #   stillfail/bin/install.{zh,en}.sh                      (the installer the station updates itself by, verified with
 #                                                          the release: scripts/installers.ts, scripts/release-sign.ts)
@@ -19,11 +18,10 @@
 #                                                          on win32-x64 and win32-arm64 stillfail-screen.exe: the desktop's screen,
 #                                                          and agent-desktop.exe: its apps'
 #                                                          accessibility trees, which the Helper carries on macOS)
-#   stillfail/NODE_VERSION                                (the version of the Node its scripts run on: .node-version's)
 #   stillfail/APP_DOOR                                    (it answers the app beside it on its local port: scripts/app-station.ts)
 #   stillfail/VERSION, BUILD, BUILT_AT                    (the commit; commits in its history; commit Unix ms timestamp)
 # On darwin-arm64 the native parts are signed when $STILLFAIL_SIGN_STATION is set (the station release job).
-# Its Node is the station's own: the agents' PATH never has it (a runtime installed with it would land there).
+# Station-owned Node runtimes are installed on demand under <data>/node/node-v*, never bundled in the release.
 # On win32-x64 and win32-arm64 the executables are .exe, and the command is bin/stillfail.cmd (bin/stillfail.ps1 beside
 # it for some); its installers are bin/install.{zh,en}.ps1. Every .exe, .dll and .node of it is checked to be for its machine
 # (x64's or ARM64's) and to need no Visual C++ redistributable (scripts/native.ts check-win), agent-desktop.exe (its
@@ -208,8 +206,6 @@ case "$platform" in linux-*) ;; *) rm -f "$app/station/linux-portal.py" "$app/st
 # Its scripts are ES modules: said, so Node neither guesses nor takes the type of a package.json above the release
 # (the Electron app had one around the station it carried: every command warned).
 printf '{"type":"module"}\n' > "$app/station/package.json"
-# The Node its scripts run on, every release and CI alike (.node-version): what the tests ran on.
-cp "$root/.node-version" "$app/NODE_VERSION"
 git -C "$root" rev-parse HEAD > "$app/VERSION"
 printf '%s\n' "$build" > "$app/BUILD"
 # (its local door for an app beside it, pion/station-host/host_main/src/local_door.pion: an app carries only one that has it)
@@ -218,10 +214,11 @@ printf '%s000\n' "$(git -C "$root" show -s --format=%ct HEAD)" > "$app/BUILT_AT"
 [ -z "$win" ] || node "$root/scripts/native.ts" check-win "$app" "$platform" --redist agent-desktop.exe >&2
 # What a release must hold for the station to serve its agents, and the TypeScript station it must not hold any more: a
 # station/dist left from when a checkout still built it would bring it back.
-for rel in NODE_VERSION station/browser-run.mjs "station/stillfail-station-pion$x"; do
+for rel in station/browser-run.mjs "station/stillfail-station-pion$x"; do
   [ -f "$app/$rel" ] && [ -s "$app/$rel" ] || { echo "station-bundle.sh: the release lacks $rel" >&2; exit 1; }
 done
 [ -d "$app/station/skills" ] && [ -n "$(ls -A "$app/station/skills" 2> /dev/null)" ] || { echo "station-bundle.sh: the release lacks station/skills" >&2; exit 1; }
+[ ! -e "$app/NODE_VERSION" ] && [ ! -L "$app/NODE_VERSION" ] || { echo "station-bundle.sh: the release must not hold NODE_VERSION (station releases no longer bundle Node)." >&2; exit 1; }
 for rel in station/main.js station/admin-cli.js station/pion-rules station/mesh.node; do
   [ ! -e "$app/$rel" ] && [ ! -L "$app/$rel" ] || { echo "station-bundle.sh: the release holds the retired Node station's $rel. Run pnpm --dir station run build before bundling." >&2; exit 1; }
 done

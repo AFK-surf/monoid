@@ -118,14 +118,20 @@ fn deliver_oom_attribution(
   session : String,
   text : String,
   on_warn : (String) -> Unit = fn(_ : String) -> Unit { () },
-) -> Unit {
+) -> Bool {
   match h.oom_notice_slots.try_recv() {
     Ok(Some(_)) => {
-      if !h.oom_notices.send((job_id, session, text)) {
+      if h.oom_notices.send((job_id, session, text)) {
+        true
+      } else {
         on_warn("memory: OOM notice queue full or closed; dropped for " + session)
+        false
       }
     }
-    _ => on_warn("memory: OOM notice queue full or closed; dropped for " + session)
+    _ => {
+      on_warn("memory: OOM notice queue full or closed; dropped for " + session)
+      false
+    }
   }
 }
 
@@ -136,16 +142,35 @@ fn process_oom_kills(
   resolve_session : (Array[Int]) -> Option[String],
   read_mem : () -> (Option[Int64], Int64),
   on_warn : (String) -> Unit = fn(_ : String) -> Unit { () },
+  on_session_oom : (String) -> Unit = fn(_ : String) -> Unit { () },
+  try_suppress_session_oom : (String) -> Bool = fn(_ : String) -> Bool { false },
+  clear_scope_oom_credits : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   let ooms = h.take_oom_kills()
-  if ooms.length() == 0 { return }
+  if ooms.length() == 0 {
+    clear_scope_oom_credits()
+    return
+  }
   let (free_b, total_b) = read_mem()
   for kill in ooms {
     match watch.attribute_kernel_kill(kill, now, resolve_session, free_b, total_b) {
-      Some((job_id, sess, text)) => deliver_oom_attribution(h, job_id, sess, text, on_warn=on_warn)
+      Some((job_id, sess, text)) => {
+        if job_id.is_none() && sess != "" && !sess.starts_with("remote:") {
+          if try_suppress_session_oom(sess) {
+            on_warn("memory: kmsg OOM notice suppressed by scope credit for " + sess)
+            continue
+          }
+          if deliver_oom_attribution(h, job_id, sess, text, on_warn=on_warn) {
+            on_session_oom(sess)
+          }
+        } else {
+          let _ = deliver_oom_attribution(h, job_id, sess, text, on_warn=on_warn)
+        }
+      }
       None => ()
     }
   }
+  clear_scope_oom_credits()
 }
 
 // Named production startup hook: immediately resumes paused commands from `<data>/run/paused-commands.json`.
@@ -165,8 +190,11 @@ fn production_chores(
   resolve_session : (Array[Int]) -> Option[String],
   read_mem : () -> (Option[Int64], Int64),
   on_warn : (String) -> Unit,
+  on_session_oom : (String) -> Unit = fn(_ : String) -> Unit { () },
+  try_suppress_session_oom : (String) -> Bool = fn(_ : String) -> Bool { false },
+  clear_scope_oom_credits : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
-  process_oom_kills(h, watch, now, resolve_session, read_mem, on_warn=on_warn)
+  process_oom_kills(h, watch, now, resolve_session, read_mem, on_warn=on_warn, on_session_oom=on_session_oom, try_suppress_session_oom=try_suppress_session_oom, clear_scope_oom_credits=clear_scope_oom_credits)
 }
 
 // Background memory-pressure & OOM sampling is enabled on ALL platforms (Linux, macOS, Windows) so paused
@@ -225,6 +253,9 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
           fn(alive : Array[Int]) -> Option[String] { resolve_session_by_proc_cwd(data, alive, watch_db=Some(lp.watch_db), on_need_dir=fn() -> Unit { h.signal_need_session_dir() }) },
           fn() -> (Option[Int64], Int64) { read_mem_free_total() },
           warn,
+          on_session_oom=fn(sess : String) -> Unit { lp.pressure.record_kmsg_oom(sess) },
+          try_suppress_session_oom=fn(sess : String) -> Bool { lp.pressure.try_suppress_kmsg_oom(sess) },
+          clear_scope_oom_credits=fn() -> Unit { lp.pressure.clear_scope_oom_credits() },
         )
       },
       io_scope=Some(s),

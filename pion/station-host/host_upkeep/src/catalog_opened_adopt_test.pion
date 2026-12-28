@@ -52,7 +52,7 @@ fn coa_empty_plan(cat : Catalog, view : LiveView, target : station_replica::Norm
     old_logs: Map::new(), log_prefix: 0, log_check: Map::new(), log_required: Map::new(),
     verified_cas: Map::new(), verified_small: Map::new(), verified_c_pages: Map::new(),
     verified_b_pages: Map::new(), confirmed_broken_paths: Map::new(),
-    confirmed_broken_locators: Map::new(), existing: Map::new(),
+    confirmed_broken_locators: Map::new(), existing: Map::new(), init_pages: Map::new(),
     mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
     sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
   }

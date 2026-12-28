@@ -127,6 +127,12 @@ pub struct LocalOutbox {
   /// Each station's transport, and whether it is the core's traced one (`attach_station_transport`, through
   /// `with_client_trace`): only such a transport carries a send's head (`send_post_headers`), read with it in one go.
   station_transports : Map[String, (StationTransport, Bool)]
+  transport_gens : Map[String, Int64]
+  /// Whether each station advertised `stillfail-inline-agy: 1`.
+  inline_agy_stations : Map[String, Bool]
+  mut inline_agy_epoch : Int64
+  /// Pending `inlineUpload` texts indexed O(1) by `(station, filename)` for SSE-before-ACK reads.
+  inline_texts_pending : OutboxByStation[String]
   mut online : Bool
   mut next_msg_seq : Int
   mut next_change_id : Int
@@ -260,6 +266,10 @@ pub fn LocalOutbox::new(
     outbox: frame_outbox,
     transport: transport,
     station_transports: Map::new(),
+    transport_gens: Map::new(),
+    inline_agy_stations: Map::new(),
+    inline_agy_epoch: 1L,
+    inline_texts_pending: OutboxByStation::new(),
     online: false,
     next_msg_seq: 1,
     next_change_id: 1,
@@ -376,6 +386,11 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.message_keys.clear()
   self.awaiting.clear()
   self.first_stations_read.clear()
+  self.inline_agy_stations.clear()
+  self.inline_agy_epoch += 1L
+  self.inline_texts_pending.clear()
+  let tks = self.transport_gens.keys()
+  for i in 0..<tks.length() { self.transport_gens.set(tks[i], self.transport_gen(tks[i]) + 1L) }
   self.db = new_db
   self.unlisted_made_pending.clear()
   self.made_here.clear()
@@ -416,6 +431,14 @@ pub fn LocalOutbox::has_unreached_for_station(self : LocalOutbox, station : Stri
   self.awaiting.contains(station)
 }
 
+fn LocalOutbox::transport_gen(self : LocalOutbox, station : String) -> Int64 {
+  self.transport_gens.get(station).unwrap_or(1L)
+}
+
+fn LocalOutbox::bump_transport_gen(self : LocalOutbox, station : String) -> Unit {
+  self.transport_gens.set(station, self.transport_gen(station) + 1L)
+}
+
 /// Register a station-specific `StationTransport` so multi-station operations route to the exact target station.
 pub fn LocalOutbox::register_station_transport(
   self : LocalOutbox,
@@ -423,6 +446,7 @@ pub fn LocalOutbox::register_station_transport(
   transport : StationTransport,
 ) -> Unit {
   if station.length() > 0 {
+    self.bump_transport_gen(station)
     self.station_transports.set(station, (transport, false))
   }
 }
@@ -430,6 +454,7 @@ pub fn LocalOutbox::register_station_transport(
 /// The core's own registration (`attach_station_transport`) of a transport it wrapped with `with_client_trace`.
 fn LocalOutbox::register_traced_station_transport(self : LocalOutbox, station : String, transport : StationTransport) -> Unit {
   if station.length() > 0 {
+    self.bump_transport_gen(station)
     self.station_transports.set(station, (transport, true))
   }
 }
@@ -437,6 +462,7 @@ fn LocalOutbox::register_traced_station_transport(self : LocalOutbox, station : 
 /// Remove a station-specific `StationTransport` when that station disconnects or goes offline.
 pub fn LocalOutbox::unregister_station_transport(self : LocalOutbox, station : String) -> Unit {
   if station.length() > 0 {
+    self.bump_transport_gen(station)
     self.station_transports.remove(station)
   }
 }
@@ -456,7 +482,10 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
     return
   }
   self.station_epochs.set(station, self.station_epoch(station) + 1L)
+  self.bump_transport_gen(station)
   self.station_transports.remove(station)
+  self.inline_agy_stations.remove(station)
+  self.inline_texts_pending.forget(station)
   self.clear_staged_pending_station(station)
   self.made_here.remove(station)
   self.forget_first_sends(station)
@@ -892,34 +921,6 @@ fn LocalOutbox::thread_after(
   sql::SqlResult::Ok(after)
 }
 
-/// A reply confirms delivery before the transcript arrives. Keep that state with the
-/// message so a chat move can carry it to the destination without sending it again.
-fn LocalOutbox::keep_message_ack(self : LocalOutbox, st : String, th : Int, key : String, n : Int) -> Bool {
-  if self.message_slot(st, th, key) is Some(slot) {
-    let m = slot.value
-    let prior = m.state
-    let seq = m.seq
-    self.set_message_state(m, "sent")
-    m.seq = Some(n)
-    match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      self.write_thread_outbox_in_burst(b, st, th)
-    }) {
-      sql::SqlResult::Ok(_) => {
-        self.set_awaiting(st, slot, false)
-        self.outbox.tell(CoreEvent::OutboxResolved(st, th, key, n))
-        return true
-      }
-      sql::SqlResult::Err(_) => {
-        self.set_message_state(m, prior)
-        m.seq = seq
-        return false
-      }
-    }
-  }
-  // The transcript may already have reconciled this key.
-  true
-}
-
 /// Reconcile an incoming server entry carrying an exact `client_key` / `idem` inside the caller's `Burst`,
 /// filtering against the transaction's latest SQLite `outbox` JSON array and deferring `queued_messages` mutation until `COMMIT`.
 pub fn LocalOutbox::reconcile_entry_in_burst(
@@ -1168,13 +1169,13 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
     self.mark_message_transient_failed(msg, "waiting_station", network_error_hint(msg.station), SendFailure::WaitingStation)
     return
   }
-  // (its words go up as a file first: sent once it is up)
-  match inline_upload_due(msg) {
-    Some((uid, name)) => {
-      self.dispatch_inline_upload(rt, msg, transport, uid, name, attempt)
-      return
+  // (its words go up as a file first unless the station accepts inline text for this small message)
+  let inline_send = inline_send_spec(self, msg)
+  if inline_send.is_none() {
+    match inline_upload_due(msg) {
+      Some((uid, name)) => { self.dispatch_inline_upload(rt, msg, transport, uid, name, attempt); return }
+      None => ()
     }
-    None => ()
   }
   // (its files still going up waited for: sent once all are up)
   if self.dispatch_uploads(rt, msg, attempt) {
@@ -1195,11 +1196,13 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   let req_fn = self.sending(transport.request_k)
   let send = self.send_trace_id(msg.station, Some(msg.thread), None, msg.client_key)
   let send_epoch = self.station_epoch(msg.station)
-  let body = build_send_http_body(msg)
+  let send_inline_epoch = self.inline_agy_epoch
+  let send_tr_gen = self.transport_gen(msg.station)
+  let body = build_send_http_body(msg, inline_name=inline_send)
   let path = "/threads/" + msg.thread.to_string() + "/messages"
   let headers = [
     ("content-type", "application/json"),
-    ("idempotency-key", msg.client_key),
+    ("idempotency-key", inline_send_key(msg)),
   ]
   let delivery = OutboxDelivery::{ key: msg.client_key, station: msg.station, thread: msg.thread }
   self.delivering_threads.set(fk, delivery)
@@ -1234,6 +1237,14 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
       // (a Hub that could not wake the station answers for it below as a 403, but nothing reached the station)
       let unanswered = ex is effect::Exit::Failed(_)
       let ex = station_http_outcome(ex)
+      let same_tr = self.transport_gen(msg.station) == send_tr_gen && self.inline_agy_epoch == send_inline_epoch
+      if !traced && same_tr {
+        if let effect::Exit::Succeeded(reply) = ex { note_inline_agy_headers(self.inline_agy_stations, msg.station, reply.headers) }
+      }
+      if self.retry_inline_as_upload(rt, msg, inline_send, ex, same_transport=same_tr) {
+        k(effect::Exit::Succeeded(()))
+        return
+      }
       if ex is effect::Exit::Failed(_) && self.outbox_entry(msg.station, msg.thread, msg.client_key).is_some() {
         self.late_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::PostFailed, Some(msg.created_at))
       }
@@ -1282,13 +1293,16 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
                 match server_n_opt {
                   Some(server_n) => {
                     if ack_key == msg.client_key {
-                      reconciled = self.keep_message_ack(msg.station, msg.thread, msg.client_key, server_n)
+                      reconciled = self.keep_message_ack(msg.station, msg.thread, msg.client_key, server_n, reply_body=Some(reply.body))
                     }
                   }
                   None => ()
                 }
               }
               base_codec::JsonParseResult::Err(_) => ()
+            }
+            if !reconciled {
+              self.finish_inline_send_ack(msg, inline_send, reply.body)
             }
             if reconciled {
               if !self.move_queued_thread(rt, msg.station, msg.thread) {

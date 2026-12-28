@@ -1057,3 +1057,18 @@ test("Static guard: station production code forbids .handle_id and ::handle_id o
     "forbidden handle_id reference in production code (use Db::conn_token() instead so BRIEF and EXT_MISMATCH_WAVE stay clean)",
   );
 });
+
+test("Static guard: .node-version matches Pion own-node and Colab default Node versions", () => {
+  const nodeVersion = readFileSync(join(REPO_ROOT, ".node-version"), "utf8").trim();
+  assert.match(nodeVersion, /^\d+\.\d+\.\d+$/, ".node-version must be semver");
+
+  const ownNodeSrc = readFileSync(join(REPO_ROOT, "pion/station-host/host_main/src/updates_own_node.pion"), "utf8");
+  const ownMatch = ownNodeSrc.match(/let\s+DEFAULT_OWN_NODE_VERSION\s*:\s*String\s*=\s*"([^"]+)"/);
+  assert.ok(ownMatch, "DEFAULT_OWN_NODE_VERSION not found in updates_own_node.pion");
+  assert.equal(ownMatch[1], nodeVersion, "updates_own_node.pion DEFAULT_OWN_NODE_VERSION drifted from .node-version");
+
+  const colabSrc = readFileSync(join(REPO_ROOT, "pion/station-host/host_sessions/src/colab_sandbox_cli.pion"), "utf8");
+  const colabMatch = colabSrc.match(/fn\s+colab_default_node_version\(\)\s*->\s*String\s*\{\s*"v?([^"]+)"\s*\}/);
+  assert.ok(colabMatch, "colab_default_node_version() not found in colab_sandbox_cli.pion");
+  assert.equal(colabMatch[1], nodeVersion, "colab_sandbox_cli.pion colab_default_node_version() drifted from .node-version");
+});

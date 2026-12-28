@@ -34,7 +34,7 @@ test "web pion: kept_stations_for_profiles batches multi-station profile_row wri
     let q = s.ran[i]
     if q == "BEGIN IMMEDIATE" { begins += 1 }
     if q == "COMMIT" { commits += 1 }
-    if q.starts_with("INSERT OR REPLACE INTO profile_row") { inserts += 1 }
+    if q.starts_with("INSERT INTO profile_row") { inserts += 1 }
   }
   wpr_must(inserts == 3, "wrote 3 profile_row entries, got " + inserts.to_string())
   wpr_must(begins == 1 && commits == 1, "all 3 profile_row writes share 1 transaction (begins=" + begins.to_string() + ", commits=" + commits.to_string() + ")")

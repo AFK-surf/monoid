@@ -1,0 +1,217 @@
+import "base_codec"
+import "shell_native"
+import "sql"
+import "store"
+
+// Real file-backed WAL SQLite tests proving `CREATE INDEX` maintenance tasks (`store::maint_chat_index`,
+// `store::maint_log_index`) are preempted mid-flight via `sqlite3_progress_handler` when foreground work arrives,
+// roll back cleanly without locking or corrupting the DB, and complete on the next quiet run.
+
+extern "C" fn mip_arm_waiting_on_progress(slot : Int, trigger_call : Int64, only_create_index : Int) -> Unit = "sql_native_test_arm_waiting_on_progress"
+extern "C" fn mip_progress_calls() -> Int64 = "sql_native_test_progress_calls"
+extern "C" fn mip_disarm_progress() -> Unit = "sql_native_test_disarm_progress"
+
+fn mip_open(r : Rig) -> sql::Sql {
+  unsafe {
+    mip_disarm_progress()
+    gw_waits(0, 0L)
+    gw_waits(1, 0L)
+  }
+  shell_native::register_waiting_hook(Some(tell_waiting))
+  tell_waiting(shell_native::WaitingWord::{ at: unsafe { gw_word(0) } })
+  let db = match store::open_account_db(r.sh, "acct") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql_native: open account: " + e.message)
+  }
+  must(db.use_native, "opened on the native driver")
+  let mode = sql::col_text(ok(db.all("PRAGMA journal_mode"))[0], 0)
+  must(mode == "wal", "expected WAL mode, got " + mode)
+  db
+}
+
+fn mip_done(r : Rig, db : sql::Sql) -> Unit {
+  unsafe {
+    mip_disarm_progress()
+    gw_waits(0, 0L)
+    gw_waits(1, 0L)
+  }
+  db.close()
+  tell_waiting(shell_native::WaitingWord::{ at: ptr_null() })
+  r.done()
+}
+
+fn mip_has_index(db : sql::Sql, name : String) -> Bool {
+  let rows = ok(db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]))
+  rows.length() == 1
+}
+
+fn mip_integrity_ok(db : sql::Sql) -> Bool {
+  let rows = ok(db.all("PRAGMA integrity_check"))
+  rows.length() == 1 && sql::col_text(rows[0], 0) == "ok"
+}
+
+test "maint_chat_index chat_project_folder is preempted mid-flight during CREATE INDEX on real WAL DB and finishes on retry" {
+  let r = rig()
+  let db = mip_open(r)
+  let _ = ok(
+    db.run(
+      "INSERT INTO chat (station, id, archived, ord, project, led, created_at, thread, json) SELECT 'w/a', 'c' || i, 0, i, 'p' || (i % 5), 0, i, i, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 5000) SELECT i FROM r)",
+    ),
+  )
+  let _ = ok(db.exec("DROP INDEX chat_project_folder"))
+  db.indexes_later.set("chat_project_folder", true)
+  must(!mip_has_index(db, "chat_project_folder"), "index dropped before maint")
+
+  let trigger = 1000L
+  unsafe {
+    gw_waits(0, 0L)
+    mip_arm_waiting_on_progress(0, trigger, 1)
+  }
+  let res = store::maint_chat_index(db, Some(sql::budget(give_way=true)), "chat_project_folder")
+  let calls = unsafe { mip_progress_calls() }
+  unsafe {
+    mip_disarm_progress()
+    gw_waits(0, 0L)
+  }
+
+  must(calls == trigger, "expected exact CREATE INDEX progress callbacks == " + trigger.to_string() + ", got " + calls.to_string())
+  must(res is store::MaintStepped::Out, "expected MaintStepped::Out on mid-flight give_way preemption")
+  must(!mip_has_index(db, "chat_project_folder"), "index must be rolled back after preemption")
+  must(db.indexes_later.contains("chat_project_folder"), "index must remain in indexes_later after preemption")
+  must(!ok(db.in_transaction()), "transaction must be rolled back after preemption")
+  must(mip_integrity_ok(db), "PRAGMA integrity_check must pass after preemption")
+
+  // Immediate foreground write, plain read, and deferred INDEXED BY read must succeed without lock errors.
+  let _ = ok(
+    db.run(
+      "INSERT INTO chat (station, id, archived, ord, project, led, created_at, thread, json) VALUES ('w/a', 'c5001', 0, 5001, 'p1', 0, 5001, 5001, '{}')",
+    ),
+  )
+  let total = sql::col_int(ok(db.all("SELECT count(*) FROM chat WHERE station = 'w/a'"))[0], 0)
+  must(total == 5001, "foreground write/read after preemption expected 5001 rows, got " + total.to_string())
+  let deferred_n = sql::col_int(
+    ok(
+      db.all(
+        "SELECT count(*) FROM chat INDEXED BY chat_project_folder WHERE archived = 0 AND coalesce(led, 0) = 0 AND project IS NOT NULL AND project <> '' AND project = 'p1'",
+      ),
+    )[0],
+    0,
+  )
+  must(deferred_n == 1001, "deferred INDEXED BY chat_project_folder read expected 1001 rows, got " + deferred_n.to_string())
+
+  // Retry once foreground waiting is cleared: builds cleanly and becomes usable by foreground queries.
+  let res2 = store::maint_chat_index(db, Some(sql::budget(give_way=true)), "chat_project_folder")
+  must(res2 is store::MaintStepped::More(false), "expected MaintStepped::More(false) on quiet retry")
+  must(mip_has_index(db, "chat_project_folder"), "index must exist in sqlite_master after retry")
+  must(!db.indexes_later.contains("chat_project_folder"), "index must be cleared from indexes_later after retry")
+  must(!ok(db.in_transaction()), "transaction must be settled after retry")
+  must(mip_integrity_ok(db), "PRAGMA integrity_check must pass after retry")
+  let indexed_n = sql::col_int(
+    ok(
+      db.all(
+        "SELECT count(*) FROM chat INDEXED BY chat_project_folder WHERE archived = 0 AND coalesce(led, 0) = 0 AND project IS NOT NULL AND project <> '' AND project = 'p1'",
+      ),
+    )[0],
+    0,
+  )
+  must(indexed_n == 1001, "indexed read expected 1001 rows for project p1, got " + indexed_n.to_string())
+  mip_done(r, db)
+}
+
+test "maint_log_index entry_n is preempted mid-flight during CREATE INDEX on real WAL DB and finishes on retry" {
+  let r = rig()
+  let db = mip_open(r)
+  let _ = ok(
+    db.run(
+      "INSERT INTO entry (station, thread, n, json) SELECT 'w/a', 1, i, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 5000) SELECT i FROM r)",
+    ),
+  )
+  let _ = ok(db.exec("DROP INDEX entry_n"))
+  must(!mip_has_index(db, "entry_n"), "entry_n dropped before maint")
+  must(store::maint_log_indexes_left(db).contains("entry_n"), "entry_n reported pending before maint")
+
+  let trigger = 500L
+  unsafe {
+    gw_waits(0, 0L)
+    mip_arm_waiting_on_progress(0, trigger, 1)
+  }
+  let res = store::maint_log_index(db, Some(sql::budget(give_way=true)), "entry_n")
+  let calls = unsafe { mip_progress_calls() }
+  unsafe {
+    mip_disarm_progress()
+    gw_waits(0, 0L)
+  }
+
+  must(calls == trigger, "expected exact CREATE INDEX progress callbacks == " + trigger.to_string() + ", got " + calls.to_string())
+  must(res is store::MaintStepped::Out, "expected MaintStepped::Out on mid-flight give_way preemption")
+  must(!mip_has_index(db, "entry_n"), "entry_n must be rolled back after preemption")
+  must(store::maint_log_indexes_left(db).contains("entry_n"), "entry_n must remain pending after preemption")
+  must(!ok(db.in_transaction()), "transaction must be rolled back after preemption")
+  must(mip_integrity_ok(db), "PRAGMA integrity_check must pass after preemption")
+
+  // Immediate foreground write, plain read, and deferred INDEXED BY read must succeed without lock errors.
+  let _ = ok(db.run("INSERT INTO entry (station, thread, n, json) VALUES ('w/a', 1, 5001, '{}')"))
+  let total = sql::col_int(ok(db.all("SELECT count(*) FROM entry WHERE station = 'w/a' AND thread = 1"))[0], 0)
+  must(total == 5001, "foreground write/read after preemption expected 5001 rows, got " + total.to_string())
+  db.indexes_later.set("entry_n", true)
+  let deferred_n = sql::col_int(
+    ok(db.all("SELECT count(*) FROM entry INDEXED BY entry_n WHERE station = 'w/a' AND thread = 1"))[0],
+    0,
+  )
+  db.indexes_later.remove("entry_n")
+  must(deferred_n == 5001, "deferred INDEXED BY entry_n read expected 5001 rows, got " + deferred_n.to_string())
+
+  // Retry once foreground waiting is cleared: builds cleanly and becomes usable by foreground queries.
+  let res2 = store::maint_log_index(db, Some(sql::budget(give_way=true)), "entry_n")
+  must(res2 is store::MaintStepped::More(false), "expected MaintStepped::More(false) on quiet retry")
+  must(mip_has_index(db, "entry_n"), "entry_n must exist in sqlite_master after retry")
+  must(!store::maint_log_indexes_left(db).contains("entry_n"), "entry_n must be cleared from pending after retry")
+  must(!ok(db.in_transaction()), "transaction must be settled after retry")
+  must(mip_integrity_ok(db), "PRAGMA integrity_check must pass after retry")
+  let indexed_n = sql::col_int(
+    ok(db.all("SELECT count(*) FROM entry INDEXED BY entry_n WHERE station = 'w/a' AND thread = 1"))[0],
+    0,
+  )
+  must(indexed_n == 5001, "indexed read expected 5001 rows via entry_n, got " + indexed_n.to_string())
+  mip_done(r, db)
+}
+
+test "maint_chat_index: preempted during sqlite_master pre-check SELECT rolls back cleanly" {
+  let r = rig()
+  let db = mip_open(r)
+  let _ = ok(
+    db.run(
+      "INSERT INTO chat (station, id, archived, ord, project, led, created_at, thread, json) SELECT 'w/a', 'c' || i, 0, i, 'p' || (i % 5), 0, i, i, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 5000) SELECT i FROM r)",
+    ),
+  )
+  let _ = ok(db.exec("DROP INDEX chat_project_folder"))
+  db.indexes_later.set("chat_project_folder", true)
+  must(!mip_has_index(db, "chat_project_folder"), "index dropped before maint")
+
+  let trigger = 3L
+  unsafe {
+    gw_waits(0, 0L)
+    mip_arm_waiting_on_progress(0, trigger, 0)
+  }
+  let res = store::maint_chat_index(db, Some(sql::budget(give_way=true)), "chat_project_folder")
+  let calls = unsafe { mip_progress_calls() }
+  unsafe {
+    mip_disarm_progress()
+    gw_waits(0, 0L)
+  }
+
+  must(calls == trigger, "expected exact pre-check SELECT progress callbacks == " + trigger.to_string() + ", got " + calls.to_string())
+  must(res is store::MaintStepped::Out, "expected MaintStepped::Out on sqlite_master pre-check preemption")
+  must(!mip_has_index(db, "chat_project_folder"), "index must remain absent after pre-check preemption")
+  must(db.indexes_later.contains("chat_project_folder"), "index must remain in indexes_later after pre-check preemption")
+  must(!ok(db.in_transaction()), "transaction must be rolled back after pre-check preemption")
+  must(mip_integrity_ok(db), "PRAGMA integrity_check must pass after pre-check preemption")
+
+  let res2 = store::maint_chat_index(db, Some(sql::budget(give_way=true)), "chat_project_folder")
+  must(res2 is store::MaintStepped::More(false), "expected MaintStepped::More(false) on quiet retry after pre-check preemption")
+  must(mip_has_index(db, "chat_project_folder"), "index must exist in sqlite_master after retry")
+  must(!db.indexes_later.contains("chat_project_folder"), "index must be cleared from indexes_later after retry")
+  must(!ok(db.in_transaction()), "transaction must be settled after retry")
+  must(mip_integrity_ok(db), "PRAGMA integrity_check must pass after retry")
+  mip_done(r, db)
+}

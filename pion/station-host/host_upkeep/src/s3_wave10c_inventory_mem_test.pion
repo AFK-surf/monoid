@@ -1,0 +1,424 @@
+// Wave 10C tests: cold inventory loaded-leaf cap, bucket-level verified page IDs,
+// mid-inventory refresh fail-closed semantics, clear_verified shadowing, and bundle pack dedup.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn w10c_hex2(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  digits.slice((n / 16) % 16, (n / 16) % 16 + 1) + digits.slice(n % 16, n % 16 + 1)
+}
+
+fn w10c_split_b_hetero(cat : Catalog, rows : Map[String, String]) -> Unit {
+  let buckets : Map[String, Map[String, String]] = Map::new()
+  for i in 0..<8 {
+    for j in 0..<16 {
+      buckets.set("B" + w10c_hex2(i * 16 + j), Map::new())
+    }
+  }
+  for i in 8..<16 {
+    buckets.set("B" + "0123456789abcdef".slice(i, i + 1), Map::new())
+  }
+  for k in rows.keys() {
+    let r = catalog_route(k)
+    let first = r.code_unit_at(1)
+    let pfx = if first >= 48 && first <= 55 { r.slice(0, 3) } else { r.slice(0, 2) }
+    let m = buckets.get(pfx).unwrap_or(Map::new())
+    m.set(k, rows[k])
+    buckets.set(pfx, m)
+  }
+  for pfx in buckets.keys() {
+    if buckets[pfx].length() == 0 { continue }
+    let pid = live_ok(cat.write_page("P1", live_ok(catalog_pack_page(catalog_encode("P1", buckets[pfx])))))
+    cat.set_page(pfx, pid)
+  }
+}
+
+fn w10c_seed_split_catalog(
+  rig : LpuRig,
+  level : S3Level,
+  open_cat : () -> Catalog,
+  cas_count : Int,
+  small_groups : Int,
+  small_per_group : Int,
+) -> (Map[String, Int64], Map[String, Int64], Int) {
+  let cas_files = rig.parts("w10c-cas-", cas_count)
+  let all_chunks : Map[String, Int64] = Map::new()
+  for g in 0..<small_groups {
+    let batch = rig.parts("w10c-s-" + g.to_string() + "-", small_per_group, small=true)
+    for h in batch.keys() { all_chunks.set(h, batch[h]) }
+    let hd = lps_head((2 + g).to_int64(), cas_files, all_chunks)
+    debug_assert(live_ok(lpu_publish(level, rig, hd)) == 0, "seed group " + g.to_string())
+  }
+  let cat = open_cat()
+  let orig = live_ok(cat.page(""))
+  match cat.pages.get("") { Some(id) => cat.retired.set(cat.path(id), true); None => () }
+  cat.remove_page("")
+  cat.loaded.clear()
+  let a_rows : Map[String, String] = Map::new()
+  let b_rows : Map[String, String] = Map::new()
+  for k in orig.keys() {
+    if catalog_family(k) == "A" { a_rows.set(k, orig[k]) } else { b_rows.set(k, orig[k]) }
+  }
+  if a_rows.length() > 0 { lcs_split_b_rows(cat, "A", a_rows) }
+  w10c_split_b_hetero(cat, b_rows)
+  cat.root_dirty = true
+  live_ok(cat.commit([], 1700000000000L))
+  let check = open_cat()
+  debug_assert(check.pages.length() >= 40, "expected >=40 split pages, got " + check.pages.length().to_string())
+  (cas_files, all_chunks, check.pages.length())
+}
+
+fn w10c_make_snap(level : S3Level, open_cat : () -> Catalog) -> LiveSnapshot {
+  let cat = open_cat()
+  cat.loaded_limit = LIVE_LOADED_LIMIT
+  cat.ensure_warm_loaded_capacity()
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
+  LiveSnapshot::{
+    cat: cat, view: view, mod_seq: catalog_mod_seq(level.client.target, "w1", ORIGIN),
+    level: level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(open_cat()) },
+  }
+}
+
+fn w10c_plan_once(level : S3Level, head : station_replica::Head, tf : Map[String, Int64], open_cat : () -> Catalog) -> LivePlan {
+  let cat = open_cat()
+  cat.loaded_limit = LIVE_LOADED_LIMIT
+  cat.ensure_warm_loaded_capacity()
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
+  let init = LiveInit::{
+    cat: cat, view: view,
+    mod_seq: catalog_mod_seq(level.client.target, "w1", ORIGIN),
+    sweep_seq: catalog_sweep_seq(level.client.target, "w1", ORIGIN),
+  }
+  match live_ok(live_build_plan(
+    level, head, true, Map::new(), tf, false, fn(_) {}, fn() { Ok(open_cat()) },
+    None, "", Map::new(), 0, init, LiveCarry::new(), None, 60000L, fn() { false }, fn() { 0L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry")
+  }
+}
+
+test "s3_wave10c: inventory caps loaded leaves, stores bucket page IDs, and keeps 0 locked leaf GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10c-cap")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, pages_n) = w10c_seed_split_catalog(rig, plain_level, open_cat, 6, 3, 50)
+  debug_assert(pages_n >= 60 && all_chunks.length() == 150, "expected >=60 split pages, got " + pages_n.to_string())
+
+  // 1) Observe live_inventory_verified keeping loaded.length() <= 16 throughout and on exit.
+  let mut max_loaded = 0
+  let mut idx_gets = 0
+  let mut obs_cat : Option[Catalog] = None
+  let obs_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "GET" && named.contains("/idx/") {
+      idx_gets += 1
+      if let Some(c) = obs_cat {
+        if c.loaded.length() > max_loaded { max_loaded = c.loaded.length() }
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let obs_snap = w10c_make_snap(obs_level, fn() { lpu_open(obs_level.client) })
+  obs_cat = Some(obs_snap.cat)
+  let wanted : Map[String, Bool] = Map::new()
+  for h in cas_files.keys() { wanted.set(h, true) }
+  for h in all_chunks.keys() { wanted.set(h, true) }
+  let st = live_ok(live_inventory_verified(
+    obs_snap, wanted, None, catalog_sweep_seq(target, "w1", ORIGIN),
+    60000L, fn() { false }, fn() { 0L }, allow_inv_yield=false,
+  ))
+  debug_assert(idx_gets > 16, "expected >16 leaf GETs during cold inventory, got " + idx_gets.to_string())
+  debug_assert(
+    idx_gets <= obs_snap.cat.pages.length() + 2,
+    "P2-1 single-pass inventory expected idx_gets <= " + (obs_snap.cat.pages.length() + 2).to_string() + ", got " + idx_gets.to_string(),
+  )
+  debug_assert(max_loaded <= 16, "cold inventory loaded cache exceeded 16: max_loaded=" + max_loaded.to_string())
+  debug_assert(obs_snap.cat.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT && obs_snap.cat.loaded.length() < obs_snap.cat.pages.length(), "loaded must be <= 16 after inventory, got " + obs_snap.cat.loaded.length().to_string())
+  debug_assert(obs_snap.cat.loaded_limit >= LIVE_LOADED_LIMIT, "loaded_limit restored after inventory")
+  debug_assert(st.inv.present.length() == wanted.length(), "all objects verified present")
+  debug_assert(
+    st.verified_c_pages.length() <= obs_snap.cat.pages.length(),
+    "verified_c_pages must be bucket-keyed (<=" + obs_snap.cat.pages.length().to_string() + "), got " + st.verified_c_pages.length().to_string(),
+  )
+  debug_assert(
+    st.verified_b_pages.length() <= obs_snap.cat.pages.length(),
+    "verified_b_pages must be bucket-keyed (<=" + obs_snap.cat.pages.length().to_string() + "), got " + st.verified_b_pages.length().to_string(),
+  )
+
+  // 2) Same invariants through live_build_plan.
+  let next_chunks : Map[String, Int64] = Map::new()
+  for h in all_chunks.keys() { next_chunks.set(h, all_chunks[h]) }
+  let extra = rig.parts("w10c-new-", 1, small=true)
+  for h in extra.keys() { next_chunks.set(h, extra[h]) }
+  let next_head = lps_head(10L, cas_files, next_chunks)
+  let plan = w10c_plan_once(plain_level, next_head, next_chunks, open_cat)
+  debug_assert(plan.cat.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT && plan.cat.loaded.length() < plan.cat.pages.length(), "plan.cat.loaded must be <= 16, got " + plan.cat.loaded.length().to_string())
+  debug_assert(plan.cat.loaded_limit >= LIVE_LOADED_LIMIT, "plan.cat.loaded_limit restored")
+  debug_assert(
+    plan.verified_c_pages.length() <= plan.cat.pages.length(),
+    "plan.verified_c_pages must be bucket-keyed, got " + plan.verified_c_pages.length().to_string(),
+  )
+  debug_assert(
+    plan.verified_b_pages.length() <= plan.cat.pages.length(),
+    "plan.verified_b_pages must be bucket-keyed, got " + plan.verified_b_pages.length().to_string(),
+  )
+
+  // 3) End-to-end live_publish (prewrite + uncontended commit) has 0 locked leaf GETs and exact bytes.
+  let root_before = w8b_current_root_id(plain_level.client, "w1", ORIGIN)
+  let mut locked_leaf_gets = 0
+  let pub_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if catalog_write_locks_held() > 0 && method == "GET" && named.contains("/idx/") && dcu_idx_id(named) != root_before {
+      locked_leaf_gets += 1
+    }
+    base_send(method, url, headers, body)
+  })
+  debug_assert(live_ok(lpu_publish(pub_level, rig, next_head)) == 0, "uncontended live_publish succeeds")
+  debug_assert(locked_leaf_gets == 0, "expected 0 locked leaf GETs on uncontended commit, got " + locked_leaf_gets.to_string())
+  lpu_verify_all(plain_level.client, next_head)
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10c: bucket live_same_page, clear_verified shadow, and contended commit" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10c-same")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, _) = w10c_seed_split_catalog(rig, plain_level, open_cat, 2, 2, 60)
+
+  // Pick two small-object hashes that share the exact same b:s: leaf bucket.
+  let cat = open_cat()
+  let by_b : Map[String, Array[String]] = Map::new()
+  let mut h1 = ""
+  let mut h2 = ""
+  for h in all_chunks.keys() {
+    let b = cat.bucket("b:s:" + h)
+    let g = by_b.get(b).unwrap_or([])
+    g.push(h)
+    by_b.set(b, g)
+    if g.length() >= 2 && cat.bucket("c:" + g[0]) == cat.bucket("c:" + g[1]) {
+      h1 = g[0]
+      h2 = g[1]
+      break
+    }
+  }
+  debug_assert(h1 != "" && h2 != "", "found two hashes sharing c:/b:s: bucket")
+
+  // Plan and verify live_same_page semantics on unchanged, changed, split, and cleared entries.
+  let head = lps_head(10L, cas_files, all_chunks)
+  let plan = w10c_plan_once(plain_level, head, all_chunks, open_cat)
+  debug_assert(live_same_page(cat, "c:" + h1, plan.verified_c_pages, h1), "unchanged c bucket hits")
+  debug_assert(live_same_page(cat, "b:s:" + h1, plan.verified_b_pages, h1), "unchanged b bucket hits")
+  debug_assert(live_same_page(cat, "c:" + h2, plan.verified_c_pages, h2), "peer c bucket hits")
+  debug_assert(live_same_page(cat, "b:s:" + h2, plan.verified_b_pages, h2), "peer b bucket hits")
+
+  // Changed page_id returns false.
+  let mutated_cat = open_cat()
+  let cb = mutated_cat.bucket("c:" + h1)
+  mutated_cat.set_page(cb, crypto::sha256_hex("changed-page".to_bytes()))
+  debug_assert(!live_same_page(mutated_cat, "c:" + h1, plan.verified_c_pages, h1), "changed page_id misses")
+
+  // Split bucket returns false.
+  let split_cat = open_cat()
+  split_cat.remove_page(cb)
+  split_cat.set_page(cb + "0", crypto::sha256_hex("split-0".to_bytes()))
+  split_cat.set_page(cb + "1", crypto::sha256_hex("split-1".to_bytes()))
+  debug_assert(!live_same_page(split_cat, "c:" + h1, plan.verified_c_pages, h1), "split bucket misses")
+
+  // live_clear_verified shadows bucket-level entry for h1 without affecting peer h2.
+  let st_clear = LiveInvState::{
+    inv: LiveInventory::{ present: plan.inv.present.copy(), broken: plan.inv.broken.copy() },
+    verified_cas: plan.verified_cas.copy(),
+    verified_small: plan.verified_small.copy(),
+    verified_c_pages: plan.verified_c_pages.copy(),
+    verified_b_pages: plan.verified_b_pages.copy(),
+    confirmed_broken_paths: plan.confirmed_broken_paths.copy(),
+    confirmed_broken_locators: plan.confirmed_broken_locators.copy(),
+  }
+  live_clear_verified(st_clear, h1)
+  debug_assert(!live_same_page(cat, "c:" + h1, st_clear.verified_c_pages, h1), "cleared h1 c must be false")
+  debug_assert(!live_same_page(cat, "b:s:" + h1, st_clear.verified_b_pages, h1), "cleared h1 b must be false")
+  debug_assert(live_same_page(cat, "c:" + h2, st_clear.verified_c_pages, h2), "peer h2 c stays true")
+  debug_assert(live_same_page(cat, "b:s:" + h2, st_clear.verified_b_pages, h2), "peer h2 b stays true")
+
+  // Mid-inventory same-bucket page_id rotation: pre-refresh hash fails closed (even on ABA), post-refresh hash hits override.
+  let rot_pages : Map[String, String] = Map::new()
+  let rot_cat = open_cat()
+  let p1 = crypto::sha256_hex("rot-p1".to_bytes())
+  let p2 = crypto::sha256_hex("rot-p2".to_bytes())
+  rot_cat.set_page(cb, p1)
+  live_note_page(rot_pages, rot_cat, "c:" + h1, h1)
+  debug_assert(live_same_page(rot_cat, "c:" + h1, rot_pages, h1), "pre-refresh h1 hits p1")
+  rot_cat.set_page(cb, p2)
+  live_note_page(rot_pages, rot_cat, "c:" + h2, h2)
+  debug_assert(!live_same_page(rot_cat, "c:" + h1, rot_pages, h1), "pre-refresh h1 fails closed after p1->p2")
+  debug_assert(live_same_page(rot_cat, "c:" + h2, rot_pages, h2), "post-refresh h2 hits hash override p2")
+  rot_cat.set_page(cb, p1)
+  debug_assert(!live_same_page(rot_cat, "c:" + h1, rot_pages, h1), "pre-refresh h1 stays fail-closed on ABA p2->p1")
+  // Mid-inventory bucket split: live_poison_split_buckets poisons child buckets so pre-split h1 fails closed.
+  let split_note_pages : Map[String, String] = Map::new()
+  let before_split = open_cat()
+  let after_split = open_cat()
+  after_split.remove_page(cb)
+  let h1_sub = catalog_route("c:" + h1).slice(0, cb.length() + 1)
+  let h2_sub = catalog_route("c:" + h2).slice(0, cb.length() + 1)
+  after_split.set_page(h1_sub, crypto::sha256_hex("split-a".to_bytes()))
+  after_split.set_page(h2_sub, crypto::sha256_hex("split-b".to_bytes()))
+  let alt_sub = cb + (if h1_sub.ends_with("0") || h2_sub.ends_with("0") { "f" } else { "0" })
+  after_split.set_page(alt_sub, crypto::sha256_hex("split-c".to_bytes()))
+  live_note_page(split_note_pages, before_split, "c:" + h1, h1)
+  live_poison_split_buckets(split_note_pages, after_split.pages)
+  live_note_page(split_note_pages, after_split, "c:" + h2, h2)
+  debug_assert(!live_same_page(after_split, "c:" + h1, split_note_pages, h1), "pre-split h1 fails closed")
+  debug_assert(live_same_page(after_split, "c:" + h2, split_note_pages, h2), "post-split h2 hits hash override")
+
+  // P2-2: child->parent merge poisons merged parent bucket.
+  let merge_pages : Map[String, String] = Map::new()
+  let pre_merge = open_cat()
+  pre_merge.remove_page(cb)
+  pre_merge.set_page(h1_sub, crypto::sha256_hex("merge-a".to_bytes()))
+  pre_merge.set_page(alt_sub, crypto::sha256_hex("merge-b".to_bytes()))
+  let post_merge = open_cat()
+  post_merge.set_page(cb, crypto::sha256_hex("merged-parent".to_bytes()))
+  live_note_page(merge_pages, pre_merge, "c:" + h1, h1)
+  live_poison_split_buckets(merge_pages, post_merge.pages)
+  live_note_page(merge_pages, post_merge, "c:" + h2, h2)
+  debug_assert(!live_same_page(post_merge, "c:" + h1, merge_pages, h1), "pre-merge h1 fails closed")
+  debug_assert(live_same_page(post_merge, "c:" + h2, merge_pages, h2), "post-merge h2 hits hash override")
+
+  // P2-2: 2-refresh cycle (bucket cleared in refresh 1, child buckets recreated in refresh 2) still fails closed.
+  let two_ref_pages : Map[String, String] = Map::new()
+  let cleared = open_cat()
+  cleared.remove_page(cb)
+  live_note_page(two_ref_pages, before_split, "c:" + h1, h1)
+  live_poison_split_buckets(two_ref_pages, cleared.pages)
+  live_poison_split_buckets(two_ref_pages, after_split.pages)
+  live_note_page(two_ref_pages, after_split, "c:" + h2, h2)
+  debug_assert(!live_same_page(after_split, "c:" + h1, two_ref_pages, h1), "2-refresh cleared->split h1 fails closed")
+  debug_assert(live_same_page(after_split, "c:" + h2, two_ref_pages, h2), "2-refresh cleared->split h2 hits hash override")
+
+  // Contended commit: concurrent writer mutates a reused leaf during Phase 1B upload.
+  let marker_id = "0123456789abcdef0123456789abcdef"
+  let marker_val = crypto::sha256_hex("w10c-contend".to_bytes())
+  let mut side_done = false
+  let level_c = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "PUT" && named.contains("/objects/cas/") && !side_done {
+      side_done = true
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000005000L }, base_send)
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = lpu_open(side_client)
+        sc.set("x:" + marker_id, Some(marker_val))?
+        sc.commit([], 1700000005000L)
+      }, try_only=true, op="w10c_side")
+      debug_assert(side.is_ok(), "concurrent commit succeeded")
+    }
+    base_send(method, url, headers, body)
+  })
+  let extra_cas = rig.parts("w10c-ccas-", 1)
+  let next_files = cas_files.copy()
+  for h in extra_cas.keys() { next_files.set(h, extra_cas[h]) }
+  let next_head = lps_head(11L, next_files, all_chunks)
+  debug_assert(live_ok(lpu_publish(level_c, rig, next_head)) == 0, "contended live_publish succeeds")
+  debug_assert(side_done, "concurrent commit ran")
+  debug_assert(live_ok(open_cat().get("x:" + marker_id)) == Some(marker_val), "concurrent entry preserved")
+  lpu_verify_all(plain_level.client, next_head)
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10c: multi-small-object pack dedup, 404 pack broken locator, and b:s: disappear refresh recheck" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10c-pack")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+
+  let cas_files = rig.parts("w10c-pcas-", 1)
+  let chunks = rig.parts("w10c-pchk-", 8, small=true)
+  let seed_head = lps_head(2L, cas_files, chunks)
+  debug_assert(live_ok(lpu_publish(plain_level, rig, seed_head)) == 0, "seed pack")
+
+  // Inject one missing small object whose pack object 404s.
+  let missing_hash = crypto::sha256_hex("w10c-missing-pack-entry".to_bytes())
+  let missing_pack = crypto::sha256_hex("w10c-missing-pack-id".to_bytes())
+  let missing_dir = crypto::sha256_hex("w10c-missing-dir-id".to_bytes())
+  let missing_loc = missing_pack + " " + missing_dir + " 128 32"
+  let sc = open_cat()
+  live_ok(sc.set("c:" + missing_hash, Some("b:s:" + missing_hash)))
+  live_ok(sc.set("b:s:" + missing_hash, Some(missing_loc)))
+  live_ok(sc.commit([], 1700000001000L))
+
+  // Also inject a small object whose b:s: entry vanishes between Phase A and Phase B via concurrent commit + refresh.
+  let vanish_hash = crypto::sha256_hex("w10c-vanish-entry".to_bytes())
+  let vanish_loc = missing_pack + " " + missing_dir + " 128 32"
+  let sc2 = open_cat()
+  live_ok(sc2.set("c:" + vanish_hash, Some("b:s:" + vanish_hash)))
+  live_ok(sc2.set("b:s:" + vanish_hash, Some(vanish_loc)))
+  live_ok(sc2.commit([], 1700000002000L))
+
+  // Split leaves so vanish_hash sits in a real split leaf evicted before Phase B runs.
+  let sp = open_cat()
+  let orig = live_ok(sp.page(""))
+  match sp.pages.get("") { Some(id) => sp.retired.set(sp.path(id), true); None => () }
+  sp.remove_page("")
+  sp.loaded.clear()
+  let b_rows : Map[String, String] = Map::new()
+  for k in orig.keys() { b_rows.set(k, orig[k]) }
+  w10c_split_b_hetero(sp, b_rows)
+  sp.root_dirty = true
+  live_ok(sp.commit([], 1700000002500L))
+
+  let mut vanish_fired = false
+  let mut bundle_heads = 0
+  let mut bundle_lists = 0
+  let inv_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "HEAD" && named.contains("/objects/bundle/") { bundle_heads += 1 }
+    if method == "GET" && url.contains("list-type=2") && ca_unquote(url).contains("/objects/bundle/") { bundle_lists += 1 }
+    // Right before Phase B reads b:s:, concurrently delete vanish_hash and trigger leaf 404 so snap refreshes.
+    if method == "HEAD" && named.contains("/objects/cas/") && !vanish_fired {
+      vanish_fired = true
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000003000L }, base_send)
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let s = lpu_open(side_client)
+        s.set("c:" + vanish_hash, None)?
+        s.set("b:s:" + vanish_hash, None)?
+        s.commit([], 1700000003000L)
+      }, try_only=true, op="w10c_vanish")
+      debug_assert(side.is_ok(), "vanish commit succeeded")
+    }
+    base_send(method, url, headers, body)
+  })
+  let inv_snap = w10c_make_snap(inv_level, fn() { lpu_open(inv_level.client) })
+  let start_seq = inv_snap.mod_seq
+  let wanted : Map[String, Bool] = Map::new()
+  for h in cas_files.keys() { wanted.set(h, true) }
+  for h in chunks.keys() { wanted.set(h, true) }
+  wanted.set(missing_hash, true)
+  wanted.set(vanish_hash, true)
+  let st = live_ok(live_inventory_verified(
+    inv_snap, wanted, None, catalog_sweep_seq(target, "w1", ORIGIN),
+    60000L, fn() { false }, fn() { 0L }, allow_inv_yield=false,
+  ))
+  for h in chunks.keys() {
+    debug_assert(st.inv.present.contains(h) && st.verified_small.contains(h), "healthy pack entry present")
+  }
+  debug_assert(bundle_heads <= 3 && bundle_lists == 0, "bundle HEAD deduped to distinct packs: heads=" + bundle_heads.to_string() + " lists=" + bundle_lists.to_string())
+  debug_assert(st.confirmed_broken_locators.get(missing_hash) == Some(missing_loc), "404 pack recorded in confirmed_broken_locators")
+  debug_assert(st.inv.broken.contains(missing_hash) && !st.inv.present.contains(missing_hash), "404 pack marked broken only")
+  debug_assert(vanish_fired, "vanish concurrent commit fired")
+  debug_assert(inv_snap.mod_seq > start_seq, "expected snap.refresh() to advance mod_seq")
+  debug_assert(!st.inv.present.contains(vanish_hash) && !st.inv.broken.contains(vanish_hash), "vanished b:s: converged cleanly")
+  debug_assert(inv_snap.cat.loaded.length() <= LIVE_INVENTORY_LOADED_LIMIT && inv_snap.cat.loaded_limit >= LIVE_LOADED_LIMIT, "loaded capped and limit restored after refresh")
+  brd_rm_rf(rig.root)
+}

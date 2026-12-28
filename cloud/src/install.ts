@@ -88,8 +88,8 @@ export const STATION_ARCHIVE = /^station\/archive\/(stable|beta)\/[0-9]+-[0-9a-f
 export const STATION_INCLUDED = /^station\/included\/[0-9]+-[0-9a-f]{16}\.json$/;
 
 /**
- * The Node a release runs on (its NODE_VERSION file says the version), kept apart from it, once per version (scripts/node-dist.sh):
- * the installer gets it when the machine has none of that version yet, with its sha256 to check it by.
+ * The Node a legacy release runs on (its NODE_VERSION file says the version), kept apart from it, once per version
+ * (scripts/node-dist.sh): current releases carry no NODE_VERSION and no bundled Node.
  */
 export const NODE_FILE = /^node\/node-v[0-9]+\.[0-9]+\.[0-9]+-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win-(x64|arm64)\.zip)(\.sha256)?$/;
 
@@ -914,12 +914,13 @@ fi
 # Which channel the release came from, for the station.
 printf '%s\n' "$channel" > "$tmp/stillfail/CHANNEL"
 
-# The Node it runs on (NODE_VERSION: its version) is not in the release: kept apart in node/v<version> beside the data, once per
-# version, and linked at <app>/node, where the launcher finds it (and a launcher of an older release handing over to
-# this one: it looks there too). The machine's own Node does when it is that very version (another one is not what the
-# station was tested on); else it is downloaded and checked. A release from before (Node in it, no NODE_VERSION) needs none.
+# Current releases carry no NODE_VERSION and no bundled Node: fresh installs stay zero-Node, while in-place upgrades
+# preserve an existing <app>/node link/dir (zero downloads) during the 7-day hook-shim window until 2027-01-04.
+# Legacy releases carrying NODE_VERSION keep their runtime in node/v<version> beside the data and link it at <app>/node.
 node_dir=""
+need_put_node=""
 if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
+  need_put_node=yes
   node_version=$(cat "$tmp/stillfail/NODE_VERSION")
   node_dir="$cur/node/v$node_version"
   # Made ready here, before the lock below, in a directory of this install's own; put in its place only under that lock
@@ -978,6 +979,35 @@ if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
   }
   take_node
   ln -s "$node_dir" "$tmp/stillfail/node"
+elif [ ! -e "$tmp/stillfail/node" ] && [ ! -L "$tmp/stillfail/node" ] && [ -x "$app/node/bin/node" ]; then
+  # 7-day in-place upgrade compatibility (until 2027-01-04): preserve existing <app>/node with zero downloads
+  # so Wave 2's hook .mjs shims continue to run; fresh installs have no <app>/node and stay zero-Node.
+  if [ -L "$app/node" ]; then
+    prev_node_target=$(readlink "$app/node" 2>/dev/null || true)
+    if [ -n "$prev_node_target" ]; then
+      ln -s "$prev_node_target" "$tmp/stillfail/node" || true
+      case "$prev_node_target" in
+        /*) prev_node_abs=$(cd "$prev_node_target" 2>/dev/null && pwd -P || true) ;;
+        *) prev_node_abs=$(cd "$app/$prev_node_target" 2>/dev/null && pwd -P || true) ;;
+      esac
+      cur_node_real=$(cd "$cur/node" 2>/dev/null && pwd -P || true)
+      if [ -n "$prev_node_abs" ] && [ -n "$cur_node_real" ]; then
+        case "$prev_node_abs" in
+          "$cur_node_real"/v[0-9]*)
+            case "\${prev_node_abs#"$cur_node_real"/}" in
+              */*) ;;
+              *) node_dir="$cur/node/\${prev_node_abs#"$cur_node_real"/}" ;;
+            esac
+            ;;
+        esac
+      fi
+    fi
+  elif [ -d "$app/node" ]; then
+    if ! cp -RP "$app/node" "$tmp/stillfail/node" 2>/dev/null; then
+      rm -rf "$tmp/stillfail/node"
+      cp -R "$app/node" "$tmp/stillfail/node" 2>/dev/null || true
+    fi
+  fi
 fi
 # Legacy station runtime Nodes (v[0-9]*) no release runs on any more; preserve station-owned node-v* and global.
 prune_node() {
@@ -1295,7 +1325,7 @@ acquire_install_lock "$$" || exit 1
 trap 'tell_end $?; rm -rf "$tmp" \${part:+"$part"}; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
 [ -z "$told_wait" ] || tell_app installing
 stand_down
-if [ -n "$node_dir" ]; then
+if [ -n "$need_put_node" ]; then
   put_node
   # (those of installers that were cut off)
   for left in "$cur/node"/.part-*; do

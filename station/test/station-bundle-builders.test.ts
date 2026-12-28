@@ -22,8 +22,8 @@ test("the station in a release starts", { skip }, () => {
     const run = spawnSync(join(bundle!, exe("stillfail-station-pion")), ["status", "--data", data], { encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
   } finally { rmSync(data, { recursive: true, force: true }); }
-  for (const name of ["../NODE_VERSION", "browser-run.mjs", "skills"]) assert.ok(existsSync(join(bundle!, name)), name);
-  for (const name of ["main.js", "admin-cli.js", "pion-rules", "mesh.node"]) assert.equal(existsSync(join(bundle!, name)), false, name);
+  for (const name of ["browser-run.mjs", "skills"]) assert.ok(existsSync(join(bundle!, name)), name);
+  for (const name of ["../NODE_VERSION", "main.js", "admin-cli.js", "pion-rules", "mesh.node"]) assert.equal(existsSync(join(bundle!, name)), false, name);
 });
 
 /// The release's reader (`stillfail-pion` symlink on Unix, or multi-call `stillfail-station-pion.exe` on Windows).

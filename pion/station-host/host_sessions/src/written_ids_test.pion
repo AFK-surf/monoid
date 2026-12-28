@@ -359,3 +359,185 @@ test "written ids: while one chat waits for its old process another begins at on
     ws_close(dir, db)
   })
 }
+
+let WID_OLD_LEFT_SQL : String = "SELECT DISTINCT w.session, w.turn FROM written_ids w JOIN turns t ON t.id=w.turn AND t.session_key=w.session JOIN sessions s ON s.key=w.session WHERE s.runtime='claude' AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND (t.ended_at IS NULL OR t.detail='other: cut off by restart') AND w.turn=(SELECT u.id FROM turns u WHERE u.session_key=w.session ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1)"
+
+fn wid_pairs_sorted(db : sql_db::Db, sql : String) -> Array[String] {
+  let out : Array[String] = []
+  for r in da_ok(db.all(sql, []), "wid pairs") {
+    out.push(text_column(r, "session") + ":" + text_column(r, "turn"))
+  }
+  out.sort()
+  out
+}
+
+fn wid_seed_case(db : sql_db::Db, key : String, rt : String, ws_sql : String, archived : Bool, turn_id : String, started_at : Int64, ended_at_sql : String, detail_sql : String, rows : Int) -> Unit {
+  fo_seed_session(db, key, rt, "cc1", 0, "NULL", "opus")
+  let arch = if archived { "2500" } else { "NULL" }
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='sid', cwd='/w', ws=" + ws_sql + ", archived_at=" + arch + " WHERE key='" + key + "'").is_ok(), "upd " + key)
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,detail) VALUES('" + turn_id + "','" + key + "',1,'message','cc1'," + started_at.to_string() + "," + ended_at_sql + "," + detail_sql + ")").is_ok(), "turn " + key)
+  for i in 0..<rows {
+    debug_assert(db.exec("INSERT INTO written_ids(session,turn,uuid,sid,at,kind,thread,n) VALUES('" + key + "','" + turn_id + "','u-" + key + "-" + i.to_string() + "','',2050,0,1," + i.to_string() + ")").is_ok(), "wid " + key)
+  }
+}
+
+test "written ids: rewritten query matches legacy semantics across edge cases" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, _) = wid_gone(w, "wid-equiv")
+  debug_assert(db.exec("DELETE FROM written_ids").is_ok())
+  wid_seed_case(db, "dup-open", "claude", "NULL", false, "t-dup", 1000L, "NULL", "NULL", 3)
+  wid_seed_case(db, "arch-open", "claude", "NULL", true, "t-arch-open", 1000L, "NULL", "NULL", 2)
+  wid_seed_case(db, "arch-cutoff", "claude", "NULL", true, "t-arch-cut", 1000L, "2100", "'other: cut off by restart'", 2)
+  wid_seed_case(db, "ws-ok", "claude", "'other:W2'", false, "t-ws-ok", 1000L, "NULL", "NULL", 1)
+  wid_seed_case(db, "ended", "claude", "NULL", false, "t-ended", 1000L, "2100", "'ok'", 2)
+  wid_seed_case(db, "ended-null", "claude", "NULL", false, "t-ended-null", 1000L, "2100", "NULL", 2)
+  wid_seed_case(db, "stale-time", "claude", "NULL", false, "t-stale-old", 1000L, "NULL", "NULL", 2)
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,detail) VALUES('t-stale-new','stale-time',1,'message','cc1',2000,2100,'ok')").is_ok())
+  wid_seed_case(db, "stale-rowid", "claude", "NULL", false, "t-rowid-old", 2000L, "NULL", "NULL", 2)
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,detail) VALUES('t-rowid-new','stale-rowid',1,'message','cc1',2000,2100,'ok')").is_ok())
+  wid_seed_case(db, "non-claude", "codex", "NULL", false, "t-codex", 1000L, "NULL", "NULL", 2)
+  wid_seed_case(db, "handed-over", "claude", "NULL", false, "t-ho", 1000L, "NULL", "NULL", 2)
+  debug_assert(db.exec("INSERT INTO handed_over(session,station,at) VALUES('handed-over','other',2600)").is_ok())
+  wid_seed_case(db, "ws-handed", "claude", "'handed:W2'", false, "t-wh", 1000L, "NULL", "NULL", 2)
+  wid_seed_case(db, "ws-coming", "claude", "'coming:W2'", false, "t-wc", 1000L, "NULL", "NULL", 2)
+  wid_seed_case(db, "ws-retired", "claude", "'retired:W2'", false, "t-wr", 1000L, "NULL", "NULL", 2)
+  let got = wid_pairs_sorted(db, WRITTEN_IDS_LEFT_SQL)
+  let want = wid_pairs_sorted(db, WID_OLD_LEFT_SQL)
+  debug_assert(got == want, "mismatch: " + got.join(",") + " vs " + want.join(","))
+  debug_assert(got.join(",") == "arch-cutoff:t-arch-cut,arch-open:t-arch-open,dup-open:t-dup,ws-ok:t-ws-ok", "got: " + got.join(","))
+  let next = wt_test_owner(dir)
+  written_ids_left(w, db, next, Map::new(), fn(why : String) -> Unit { panic(why) })
+  let held : Array[String] = []
+  for k in next.failover.held_runners.keys() { held.push(k) }
+  held.sort()
+  debug_assert(held.join(",") == "arch-cutoff,arch-open,dup-open,ws-ok", "held: " + held.join(","))
+  ws_close(dir, db)
+}
+
+test "written ids: rewritten query materializes pairs and stays bounded before and after ANALYZE" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, _) = wid_gone(w, "wid-plan")
+  debug_assert(db.exec("DELETE FROM written_ids").is_ok())
+  for s in 0..<100 {
+    let k = "end-" + s.to_string()
+    wid_seed_case(db, k, "claude", "NULL", false, "t-" + k, 1000L, "2100", "'ok'", 5)
+    for p in 0..<4 {
+      debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,detail) VALUES('tp-" + k + "-" + p.to_string() + "','" + k + "',1,'message','cc1'," + (500 + p * 10).to_string() + ",900,'ok')").is_ok())
+    }
+  }
+  wid_seed_case(db, "act-1", "claude", "NULL", false, "t-act-1", 1000L, "NULL", "NULL", 2)
+  wid_seed_case(db, "act-2", "claude", "NULL", false, "t-act-2", 1000L, "2100", "'other: cut off by restart'", 2)
+  for analyze in [false, true] {
+    if analyze { debug_assert(db.exec("ANALYZE").is_ok()) }
+    let plan : Array[String] = []
+    for row in da_ok(db.all("EXPLAIN QUERY PLAN " + WRITTEN_IDS_LEFT_SQL, []), "wid plan") {
+      plan.push(jp_str(row, "detail"))
+    }
+    let text = plan.join(" | ")
+    debug_assert(text.contains("MATERIALIZE pairs") && text.contains("SCAN p") && text.contains("SEARCH u USING INDEX turns_by_session") && !text.contains("SCAN s") && !text.contains("SCAN turns") && !text.contains("SCAN t") && !text.contains("AUTOMATIC COVERING INDEX"), "bad plan: " + text)
+    let mut old_res : Array[String] = []
+    let mut new_res : Array[String] = []
+    let old_steps = plq_steps(db, fn() -> Unit { old_res = wid_pairs_sorted(db, WID_OLD_LEFT_SQL) })
+    let new_steps = plq_steps(db, fn() -> Unit { new_res = wid_pairs_sorted(db, WRITTEN_IDS_LEFT_SQL) })
+    debug_assert(new_res == old_res && new_res.join(",") == "act-1:t-act-1,act-2:t-act-2", "res mismatch")
+    debug_assert(new_steps > 0 && new_steps < 10000 && new_steps * 2 < old_steps, "steps new=" + new_steps.to_string() + " old=" + old_steps.to_string() + " plan=" + text)
+  }
+  ws_close(dir, db)
+}
+
+fn wid_clear_tables(db : sql_db::Db) -> Unit {
+  debug_assert(db.exec("DELETE FROM written_ids; DELETE FROM turns; DELETE FROM sessions; DELETE FROM handed_over;").is_ok(), "clear")
+}
+
+fn wid_add_prior_turns(db : sql_db::Db, key : String, count : Int) -> Unit {
+  for p in 0..<count {
+    debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,detail) VALUES('tp-" + key + "-" + p.to_string() + "','" + key + "',1,'message','cc1'," + (500 + p * 10).to_string() + ",900,'ok')").is_ok())
+  }
+}
+
+fn wid_stale_plan(db : sql_db::Db, label : String) -> String {
+  let plan : Array[String] = []
+  for row in da_ok(db.all("EXPLAIN QUERY PLAN " + WRITTEN_IDS_LEFT_SQL, []), label + " plan") {
+    plan.push(jp_str(row, "detail"))
+  }
+  let text = plan.join(" | ")
+  debug_assert(
+    text.contains("MATERIALIZE pairs") && text.contains("SCAN p") && text.contains("SEARCH u USING INDEX turns_by_session") && text.contains("SEARCH s") && !text.contains("SCAN turns") && !text.contains("SCAN t") && !text.contains("SCAN s") && !text.contains("AUTOMATIC COVERING INDEX"),
+    label + " bad plan: " + text,
+  )
+  text
+}
+
+test "written ids: stale ANALYZE stats 20/1/5 -> 402/2010/2004 keep turns_by_session and sessions seek" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, _) = wid_gone(w, "wid-stale-a")
+  wid_clear_tables(db)
+  wid_seed_case(db, "s-0", "claude", "NULL", false, "t-s-0", 1000L, "2100", "'ok'", 5)
+  for s in 1..<20 {
+    let k = "s-" + s.to_string()
+    fo_seed_session(db, k, "claude", "cc1", 0, "NULL", "opus")
+    debug_assert(db.exec("UPDATE sessions SET runtime_session_id='sid', cwd='/w' WHERE key='" + k + "'").is_ok(), "upd " + k)
+  }
+  let c_sess = da_ok(db.all("SELECT COUNT(*) AS n FROM sessions", []), "count sessions")
+  let c_turns = da_ok(db.all("SELECT COUNT(*) AS n FROM turns", []), "count turns")
+  let c_wid = da_ok(db.all("SELECT COUNT(*) AS n, COUNT(DISTINCT turn) AS d FROM written_ids", []), "count wid")
+  debug_assert(int_column(c_sess[0], "n") == 20L, "pre-ANALYZE sessions")
+  debug_assert(int_column(c_turns[0], "n") == 1L, "pre-ANALYZE turns")
+  debug_assert(int_column(c_wid[0], "n") == 5L && int_column(c_wid[0], "d") == 1L, "pre-ANALYZE written_ids")
+  debug_assert(db.exec("ANALYZE").is_ok())
+  wid_add_prior_turns(db, "s-0", 4)
+  for s in 1..<20 {
+    let k = "s-" + s.to_string()
+    debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,detail) VALUES('t-" + k + "','" + k + "',1,'message','cc1',1000,2100,'ok')").is_ok(), "turn " + k)
+    wid_add_prior_turns(db, k, 4)
+    for i in 0..<5 {
+      debug_assert(db.exec("INSERT INTO written_ids(session,turn,uuid,sid,at,kind,thread,n) VALUES('" + k + "','t-" + k + "','u-" + k + "-" + i.to_string() + "','',2050,0,1," + i.to_string() + ")").is_ok())
+    }
+  }
+  for s in 20..<400 {
+    let k = "s-" + s.to_string()
+    wid_seed_case(db, k, "claude", "NULL", false, "t-" + k, 1000L, "2100", "'ok'", 5)
+    wid_add_prior_turns(db, k, 4)
+  }
+  wid_seed_case(db, "act-1", "claude", "NULL", false, "t-act-1", 1000L, "NULL", "NULL", 2)
+  wid_add_prior_turns(db, "act-1", 4)
+  wid_seed_case(db, "act-2", "claude", "NULL", false, "t-act-2", 1000L, "2100", "'other: cut off by restart'", 2)
+  wid_add_prior_turns(db, "act-2", 4)
+  let text = wid_stale_plan(db, "stale-20-1-5")
+  let mut old_res : Array[String] = []
+  let mut new_res : Array[String] = []
+  let _ = plq_steps(db, fn() -> Unit { old_res = wid_pairs_sorted(db, WID_OLD_LEFT_SQL) })
+  let new_steps = plq_steps(db, fn() -> Unit { new_res = wid_pairs_sorted(db, WRITTEN_IDS_LEFT_SQL) })
+  debug_assert(new_res == old_res && new_res.join(",") == "act-1:t-act-1,act-2:t-act-2", "stale-a res mismatch")
+  debug_assert(new_steps > 0 && new_steps < 30000, "stale-a steps=" + new_steps.to_string() + " plan=" + text)
+  ws_close(dir, db)
+}
+
+test "written ids: stale ANALYZE stats 1/5/1 -> 402/2010/2005 with 40 active seek sessions PK" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, _) = wid_gone(w, "wid-stale-b")
+  wid_clear_tables(db)
+  wid_seed_case(db, "s-0", "claude", "NULL", false, "t-s-0", 1000L, "2100", "'ok'", 1)
+  wid_add_prior_turns(db, "s-0", 4)
+  debug_assert(db.exec("ANALYZE").is_ok())
+  for s in 1..<362 {
+    let k = "s-" + s.to_string()
+    wid_seed_case(db, k, "claude", "NULL", false, "t-" + k, 1000L, "2100", "'ok'", if s == 1 { 4 } else { 5 })
+    wid_add_prior_turns(db, k, 4)
+  }
+  for a in 0..<40 {
+    let k = "act-" + a.to_string()
+    let end_sql = if a % 2 == 0 { "NULL" } else { "2100" }
+    let det_sql = if a % 2 == 0 { "NULL" } else { "'other: cut off by restart'" }
+    wid_seed_case(db, k, "claude", "NULL", false, "t-" + k, 1000L, end_sql, det_sql, 5)
+    wid_add_prior_turns(db, k, 4)
+  }
+  let text = wid_stale_plan(db, "stale-1-5-1")
+  let mut old_res : Array[String] = []
+  let mut new_res : Array[String] = []
+  let old_steps = plq_steps(db, fn() -> Unit { old_res = wid_pairs_sorted(db, WID_OLD_LEFT_SQL) })
+  let new_steps = plq_steps(db, fn() -> Unit { new_res = wid_pairs_sorted(db, WRITTEN_IDS_LEFT_SQL) })
+  debug_assert(new_res == old_res && new_res.length() == 40, "stale-b res mismatch len=" + new_res.length().to_string())
+  debug_assert(new_steps > 0 && new_steps < 30000 && new_steps * 2 < old_steps, "stale-b steps new=" + new_steps.to_string() + " old=" + old_steps.to_string() + " plan=" + text)
+  ws_close(dir, db)
+}

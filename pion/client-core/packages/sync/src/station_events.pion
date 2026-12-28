@@ -271,22 +271,20 @@ pub fn sql_chat_upsert(only_new : Bool = false) -> String {
   exprs.join(", ") + " FROM (SELECT ? AS json, ? AS state, ? AS watched, ? AS waiting) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6) ON CONFLICT (station, archived, id) " + conflict
 }
 
-pub fn sql_thread_upsert() -> String {
-  "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-}
-
-/// A thread's row put in place as `sessions-threads.ts` `threadPut` writes it: the columns `set` names alone updated
-/// where the row is held, so an index of columns that did not move (`thread_listed`, `thread_first`) is not written.
+let THREAD_PUT_HEAD : String = "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+/// A thread's row put in place: only `set` columns updated when at least one differs.
 pub fn sql_thread_put(set : Array[String]) -> String {
+  if set.length() == 0 { panic("sql_thread_put: empty set") }
   let parts : Array[String] = []
-  for c in set { parts.push(c + " = excluded." + c) }
-  "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, id) DO UPDATE SET " + parts.join(", ")
+  let guards : Array[String] = []
+  for c in set { parts.push(c + " = excluded." + c); guards.push("thread." + c + " IS NOT excluded." + c) }
+  THREAD_PUT_HEAD + "ON CONFLICT (station, id) DO UPDATE SET " + parts.join(", ") + " WHERE " + guards.join(" OR ")
 }
-
-/// Whether a statement puts one thread's row whole of its eleven values (`sql_thread_upsert` or `sql_thread_put`).
-pub fn sql_is_thread_put(stmt : String) -> Bool {
-  stmt == sql_thread_upsert() || stmt.starts_with(sql_thread_put([]))
+pub fn sql_thread_upsert() -> String { sql_thread_put(THREAD_SET) }
+pub fn sql_thread_upsert_many(n : Int) -> String {
+  if n == 1 { sql_thread_upsert() } else { store::sql_guarded_upsert("thread", ["station", "id"], THREAD_SET, rows=n) }
 }
+pub fn sql_is_thread_put(stmt : String) -> Bool { stmt.starts_with(THREAD_PUT_HEAD) }
 
 /// A session's row put whole (`sql_session_put` of every column).
 pub fn sql_session_upsert() -> String {

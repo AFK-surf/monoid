@@ -681,11 +681,41 @@ fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : St
 
 // The runs of schedules' commands the process before left under way (none runs here yet): failed, cut off by its
 // restart, as jobs.ts `relaunch` says them (`schedule_runs_cut_off_in_tx`).
-fn schedule_runs_cut_off(db : sql_db::Db, jobs : station_jobs::JobManager, now : Int64) -> Unit {
+let SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL : String = "SELECT 1 FROM job_runs r CROSS JOIN jobs j ON j.id = r.job_id WHERE r.outcome = 'running' AND r.turn_id IS NULL AND r.exit_code IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND j.kind = 'schedule' AND COALESCE(j.command, '') <> '' LIMIT 1"
+
+let SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL : String = "SELECT 1 FROM jobs j INDEXED BY jobs_schedule_by_session CROSS JOIN job_runs r INDEXED BY job_runs_by_job ON j.id = r.job_id WHERE j.kind = 'schedule' AND COALESCE(j.command, '') <> '' AND r.outcome = 'running' AND r.turn_id IS NULL AND r.exit_code IS NULL AND r.trigger_kind IN ('schedule', 'manual') LIMIT 1"
+
+let SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL : String = "SELECT 1 FROM job_runs r JOIN jobs j ON j.id = r.job_id WHERE r.outcome = 'running' AND r.turn_id IS NULL AND r.exit_code IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND j.kind = 'schedule' AND COALESCE(j.command, '') <> '' LIMIT 1"
+
+fn schedule_cut_off_probe_sql(db : sql_db::Db) -> String {
+  if db.has_schema("index", "job_runs_unbound").unwrap_or(false) {
+    SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL
+  } else if db.has_schema("index", "jobs_schedule_by_session").unwrap_or(false) && db.has_schema("index", "job_runs_by_job").unwrap_or(false) {
+    SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL
+  } else {
+    SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL
+  }
+}
+
+fn schedule_runs_cut_off(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  now : Int64,
+  log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
+) -> Unit {
   // Fast-path read: avoid taking a SQLite write lock (and stalling up to 5 s during hot handover) when no running schedule command exists.
-  match db.first("SELECT 1 FROM job_runs WHERE outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL AND trigger_kind IN ('schedule', 'manual') LIMIT 1", []) {
+  let probe = schedule_cut_off_probe_sql(db)
+  let hit = match db.first(probe, []) {
+    Ok(v) => Ok(v)
+    Err(_) if probe == SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL => db.first(SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL, [])
+    Err(e) => Err(e)
+  }
+  match hit {
     Ok(None) => return
-    Err(_) => return
+    Err(e) => {
+      log_err("jobs: schedule cut-off probe failed: " + e.message)
+      return
+    }
     Ok(Some(_)) => ()
   }
   let prev_running : Map[String, Bool] = Map::new()

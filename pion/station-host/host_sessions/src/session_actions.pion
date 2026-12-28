@@ -184,6 +184,14 @@ fn keeps_failed(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Bool
   }
 }
 
+fn running_notices_upto(run : Running) -> Int64 {
+  let mut upto = run.queue.notices_given()
+  if let Some(p) = run.pending {
+    if p.notices_upto > upto { upto = p.notices_upto }
+  }
+  upto
+}
+
 // What `run` failed without reading is held as it stands (`failed_input`), whether its prompt went or not. `all`: given
 // up on, it may be at work still (`TurnFailKind::Unanswered`), so whatever waits is held with it, notices too, until a
 // person presses 重试 (`retry_failed_checked`) or says more, having read that it stopped.
@@ -209,6 +217,9 @@ fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
     }
   } else if let Some(p) = run.pending {
     fail_input(owner, key, p.newest)
+  }
+  if owner.notices.failed.contains(key) {
+    owner.notices.mark_failed(key, running_notices_upto(run))
   }
 }
 

@@ -1,0 +1,432 @@
+// Golden equivalence tests for `ops_request` across `ops.pion`, `ops_presets_connect.pion`,
+// `ops_screen_cloud.pion`, and `ops_more.pion`. Locks target, method, path (including URI encoding),
+// body, fallback, effect, and exact parameter validation order.
+
+import "base_codec"
+
+fn oeq_j(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    Ok(v) => v
+    Err(e) => panic("ops_request_equiv_test bad json: " + e + " in " + s)
+  }
+}
+
+fn oeq_invalid(op : String, params_json : String, want : String) -> Unit {
+  match ops_request(op, oeq_j(params_json)) {
+    OpResult::Invalid(got) => {
+      if got != want {
+        panic("ops_request(" + op + ", " + params_json + ") invalid mismatch: got `" + got + "`, want `" + want + "`")
+      }
+    }
+    OpResult::Ok(req) =>
+    panic("ops_request(" + op + ", " + params_json + ") expected Invalid(`" + want + "`), got Ok(" + base_codec::json_stringify(req.to_json()) + ")")
+    OpResult::Unknown => panic("ops_request(" + op + ", " + params_json + ") expected Invalid(`" + want + "`), got Unknown")
+  }
+}
+
+fn oeq_ok(
+  op : String,
+  params_json : String,
+  want_target : String,
+  want_method : String,
+  want_path : String,
+  want_body : String,
+  want_effect : String,
+  want_fallback : String = "null",
+) -> Unit {
+  match ops_request(op, oeq_j(params_json)) {
+    OpResult::Ok(req) => {
+      let got = base_codec::json_stringify(req.to_json())
+      let want = "{\"target\":" + want_target + ",\"method\":\"" + want_method + "\",\"path\":\"" + want_path + "\",\"body\":" + want_body + ",\"fallback\":" + want_fallback + ",\"effect\":" + want_effect + "}"
+      if got != want {
+        panic("ops_request(" + op + ") mismatch:\n  got:  " + got + "\n  want: " + want)
+      }
+    }
+    OpResult::Invalid(e) => panic("ops_request(" + op + ") expected Ok, got Invalid(" + e + ")")
+    OpResult::Unknown => panic("ops_request(" + op + ") expected Ok, got Unknown")
+  }
+}
+
+test "ops_request_equiv: session, chat and station admin ops" {
+  let st = "{\"station\":\"ws1/st1\"}"
+  let eff_none = "{\"kind\":\"none\"}"
+  let eff_proc = "{\"kind\":\"process\",\"key\":\"a/b?c#d\"}"
+  let eff_sess = "{\"kind\":\"session\",\"key\":\"a/b?c#d\"}"
+  let eff_job = "{\"kind\":\"job\"}"
+
+  // session.* (station -> key)
+  let sess_key_ops : Array[(String, String, String, String, String, String)] = [
+    ("session.stop", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "POST", "/sessions/a%2Fb%3Fc%23d/stop", "null", eff_proc),
+    ("session.cancelRetry", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"thread\":1,\"seq\":2}", "POST", "/sessions/a%2Fb%3Fc%23d/cancel-retry", "{\"thread\":1,\"seq\":2}", eff_proc),
+    ("session.retry", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"thread\":3,\"seq\":4}", "POST", "/sessions/a%2Fb%3Fc%23d/retry", "{\"thread\":3,\"seq\":4}", eff_proc),
+    ("session.reassign", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"thread\":5,\"seq\":6}", "POST", "/sessions/a%2Fb%3Fc%23d/reassign", "{\"thread\":5,\"seq\":6}", eff_proc),
+    ("session.handoff", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"to\":\"st2\",\"unlockAuto\":true}", "POST", "/sessions/a%2Fb%3Fc%23d/handoff", "{\"to\":\"st2\",\"unlockAuto\":true}", eff_sess),
+    ("session.warm", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "POST", "/sessions/a%2Fb%3Fc%23d/warm", "null", eff_none),
+    ("session.evict", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "POST", "/sessions/a%2Fb%3Fc%23d/evict", "null", eff_proc),
+    ("session.compact", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "POST", "/sessions/a%2Fb%3Fc%23d/compact", "null", eff_sess),
+    ("session.clear", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "POST", "/sessions/a%2Fb%3Fc%23d/clear", "null", eff_sess),
+    ("session.clear", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"readBack\":true}", "POST", "/sessions/a%2Fb%3Fc%23d/clear", "{\"readBack\":true}", eff_sess),
+    ("session.delete", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "DELETE", "/sessions/a%2Fb%3Fc%23d", "null", eff_sess),
+    ("session.delete", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"cascade\":true,\"targets\":[{\"station\":\"ws1/st1\",\"keys\":[\"k1\"]}]}", "POST", "/sessions/delete", "{\"root\":\"a/b?c#d\",\"subchats\":[\"k1\"]}", eff_sess),
+    ("session.delete", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"cascade\":true,\"keptByPreview\":true,\"targets\":[]}", "POST", "/sessions/delete", "{\"root\":\"a/b?c#d\",\"keepRoot\":true,\"subchats\":[]}", eff_sess),
+    ("session.deletePreview", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "POST", "/sessions/subchats", "{\"keys\":[\"a/b?c#d\"]}", eff_none),
+    ("session.settings", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"model\":\"m1\",\"fast\":true}", "POST", "/sessions/a%2Fb%3Fc%23d/settings", "{\"model\":\"m1\",\"fast\":true}", eff_sess),
+    ("session.transcript", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "GET", "/sessions/a%2Fb%3Fc%23d/transcript", "null", eff_none),
+  ]
+  for row in sess_key_ops {
+    oeq_ok(row.0, row.1, st, row.2, row.3, row.4, row.5)
+    oeq_invalid(row.0, "{}", "missing station")
+    oeq_invalid(row.0, "{\"station\":\"ws1/st1\"}", "missing key")
+  }
+  oeq_invalid("session.delete", "{\"cascade\":true}", "missing station")
+  oeq_invalid("session.delete", "{\"station\":\"ws1/st1\",\"cascade\":true}", "missing key")
+
+  // session.unlockAuto / handoffBatch / new
+  oeq_ok("session.unlockAuto", "{\"station\":\"ws1/st1\",\"keys\":[\"k1\"],\"all\":false}", st, "POST", "/sessions/unlock-auto", "{\"keys\":[\"k1\"],\"all\":false}", eff_none)
+  oeq_invalid("session.unlockAuto", "{}", "missing station")
+  oeq_ok("session.handoffBatch", "{\"station\":\"ws1/st1\",\"keys\":[\"k1\"],\"to\":\"st2\"}", st, "POST", "/sessions/handoff-batch", "{\"keys\":[\"k1\"],\"to\":\"st2\"}", eff_none)
+  oeq_invalid("session.handoffBatch", "{}", "missing station")
+  oeq_ok("session.new", "{\"station\":\"ws1/st1\",\"runtime\":\"agy\"}", st, "POST", "/sessions", "{\"runtime\":\"agy\"}", "{\"kind\":\"session\",\"key\":null}")
+  oeq_invalid("session.new", "{}", "missing station")
+
+  // chat.archive, chat.rename, chat.pin
+  let fb_arch = "{\"target\":{\"station\":\"ws1/st1\"},\"method\":\"POST\",\"path\":\"/sessions/a%2Fb%3Fc%23d/archive\",\"body\":null,\"fallback\":null,\"effect\":{\"kind\":\"session\",\"key\":\"a/b?c#d\"}}"
+  oeq_ok("chat.archive", "{\"station\":\"ws1/st1\",\"session\":\"a/b?c#d\",\"archived\":true,\"thread\":7}", st, "POST", "/threads/7/archive", "null", "{\"kind\":\"thread\",\"archived\":true}", want_fallback=fb_arch)
+  oeq_ok("chat.archive", "{\"station\":\"ws1/st1\",\"session\":\"a/b?c#d\",\"archived\":false}", st, "DELETE", "/sessions/a%2Fb%3Fc%23d/archive", "null", eff_sess)
+  oeq_invalid("chat.archive", "{}", "missing station")
+  oeq_invalid("chat.archive", "{\"station\":\"ws1/st1\"}", "missing session")
+
+  oeq_ok("chat.rename", "{\"station\":\"ws1/st1\",\"thread\":9,\"title\":\"hi\"}", st, "PUT", "/threads/9/title", "{\"title\":\"hi\"}", "{\"kind\":\"thread\",\"archived\":false}")
+  oeq_ok("chat.rename", "{\"station\":\"ws1/st1\",\"session\":\"a/b?c#d\",\"title\":\"hi\"}", st, "POST", "/sessions/a%2Fb%3Fc%23d/title", "{\"title\":\"hi\"}", eff_sess)
+  oeq_invalid("chat.rename", "{}", "missing station")
+  oeq_invalid("chat.rename", "{\"station\":\"ws1/st1\"}", "missing session")
+
+  oeq_ok("chat.pin", "{\"station\":\"ws1/st1\",\"session\":\"a/b?c#d\",\"pinned\":true,\"folder\":\"f1\"}", st, "PUT", "/sessions/a%2Fb%3Fc%23d/pin", "{\"folder\":\"f1\"}", eff_sess)
+  oeq_ok("chat.pin", "{\"station\":\"ws1/st1\",\"session\":\"a/b?c#d\",\"pinned\":false}", st, "DELETE", "/sessions/a%2Fb%3Fc%23d/pin", "null", eff_sess)
+  oeq_invalid("chat.pin", "{}", "missing station")
+  oeq_invalid("chat.pin", "{\"station\":\"ws1/st1\"}", "missing session")
+
+  // job.* & process.end
+  let job_ops : Array[(String, String, String, String)] = [
+    ("job.get", "GET", "/jobs/a%2Fb%3Fc%23d", eff_none),
+    ("job.stop", "POST", "/jobs/a%2Fb%3Fc%23d/stop", eff_job),
+    ("job.pause", "POST", "/jobs/a%2Fb%3Fc%23d/pause", eff_job),
+    ("job.resume", "POST", "/jobs/a%2Fb%3Fc%23d/resume", eff_job),
+    ("job.trigger", "POST", "/jobs/a%2Fb%3Fc%23d/trigger", eff_job),
+  ]
+  for row in job_ops {
+    oeq_ok(row.0, "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", st, row.1, row.2, "null", row.3)
+    oeq_invalid(row.0, "{}", "missing station")
+    oeq_invalid(row.0, "{\"station\":\"ws1/st1\"}", "missing id")
+  }
+  oeq_ok("job.log", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"lines\":50}", st, "GET", "/jobs/a%2Fb%3Fc%23d/log?lines=50", "null", eff_none)
+  oeq_invalid("job.log", "{}", "missing station")
+  oeq_invalid("job.log", "{\"station\":\"ws1/st1\"}", "missing id")
+  oeq_invalid("job.log", "{\"station\":\"ws1/st1\",\"id\":\"j1\"}", "missing lines")
+
+  oeq_ok("process.end", "{\"station\":\"ws1/st1\",\"pid\":42,\"session\":\"s1\"}", st, "POST", "/resources/processes/42/end", "{\"session\":\"s1\"}", eff_none)
+  oeq_invalid("process.end", "{}", "missing station")
+  oeq_invalid("process.end", "{\"station\":\"ws1/st1\"}", "missing pid")
+}
+
+test "ops_request_equiv: presets, profiles, logins and connects" {
+  let st = "{\"station\":\"ws1/st1\"}"
+  let eff_none = "{\"kind\":\"none\"}"
+  let eff_ov = "{\"kind\":\"overview\"}"
+  let eff_pre = "{\"kind\":\"presets\"}"
+  let eff_mem = "{\"kind\":\"memory\"}"
+  let eff_conn = "{\"kind\":\"connect\",\"id\":\"a/b?c#d\"}"
+  let eff_id = "{\"kind\":\"identity\"}"
+
+  // preset.put (station -> name -> dirs -> id)
+  oeq_ok("preset.put", "{\"station\":\"ws1/st1\",\"name\":\"n1\",\"dirs\":[\"/a\"],\"id\":\"a/b?c#d\",\"instructions\":\"hi\",\"model\":\"m1\"}", st, "PUT", "/presets/a%2Fb%3Fc%23d", "{\"name\":\"n1\",\"dirs\":[\"/a\"],\"instructions\":\"hi\",\"model\":\"m1\"}", eff_pre)
+  oeq_invalid("preset.put", "{}", "missing station")
+  oeq_invalid("preset.put", "{\"station\":\"ws1/st1\"}", "missing name")
+  oeq_invalid("preset.put", "{\"station\":\"ws1/st1\",\"name\":\"n1\"}", "missing dirs")
+  oeq_invalid("preset.put", "{\"station\":\"ws1/st1\",\"name\":\"n1\",\"dirs\":[]}", "missing id")
+
+  // preset.delete, preset.cloneDrop
+  oeq_ok("preset.delete", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", st, "DELETE", "/presets/a%2Fb%3Fc%23d", "null", eff_pre)
+  oeq_invalid("preset.delete", "{}", "missing station")
+  oeq_invalid("preset.delete", "{\"station\":\"ws1/st1\"}", "missing id")
+  oeq_ok("preset.cloneDrop", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", st, "DELETE", "/presets/clones/a%2Fb%3Fc%23d", "null", eff_pre)
+  oeq_invalid("preset.cloneDrop", "{}", "missing station")
+  oeq_invalid("preset.cloneDrop", "{\"station\":\"ws1/st1\"}", "missing id")
+
+  // file.peek, link.preview, widget.state, widget.setState, machineSessions.read
+  oeq_ok("file.peek", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"path\":\"x/y?z#w\",\"line\":12}", st, "GET", "/sessions/a%2Fb%3Fc%23d/peek?path=x%2Fy%3Fz%23w&line=12", "null", eff_none)
+  oeq_ok("file.peek", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"path\":\"x/y?z#w\"}", st, "GET", "/sessions/a%2Fb%3Fc%23d/peek?path=x%2Fy%3Fz%23w", "null", eff_none)
+  oeq_invalid("file.peek", "{}", "missing station")
+  oeq_invalid("file.peek", "{\"station\":\"ws1/st1\"}", "missing key")
+  oeq_invalid("file.peek", "{\"station\":\"ws1/st1\",\"key\":\"k\"}", "missing path")
+
+  oeq_ok("link.preview", "{\"station\":\"ws1/st1\",\"url\":\"a/b?c#d\"}", st, "GET", "/link-preview?url=a%2Fb%3Fc%23d", "null", eff_none)
+  oeq_invalid("link.preview", "{}", "missing station")
+  oeq_invalid("link.preview", "{\"station\":\"ws1/st1\"}", "missing url")
+
+  oeq_ok("widget.state", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"path\":\"x/y?z#w\"}", st, "GET", "/sessions/a%2Fb%3Fc%23d/widget-state?path=x%2Fy%3Fz%23w", "null", eff_none)
+  oeq_invalid("widget.state", "{}", "missing station")
+  oeq_invalid("widget.state", "{\"station\":\"ws1/st1\"}", "missing key")
+  oeq_invalid("widget.state", "{\"station\":\"ws1/st1\",\"key\":\"k\"}", "missing path")
+
+  oeq_ok("widget.setState", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"path\":\"p\",\"state\":1}", st, "PUT", "/sessions/a%2Fb%3Fc%23d/widget-state", "{\"path\":\"p\",\"state\":1}", eff_none)
+  oeq_invalid("widget.setState", "{}", "missing station")
+  oeq_invalid("widget.setState", "{\"station\":\"ws1/st1\"}", "missing key")
+
+  oeq_ok("machineSessions.read", "{\"station\":\"ws1/st1\",\"runtime\":\"a/b?c#d\",\"id\":\"x/y?z#w\"}", st, "GET", "/machine-sessions/a%2Fb%3Fc%23d/x%2Fy%3Fz%23w?limit=200", "null", eff_none)
+  oeq_ok("machineSessions.read", "{\"station\":\"ws1/st1\",\"runtime\":\"r\",\"id\":\"i\",\"limit\":50}", st, "GET", "/machine-sessions/r/i?limit=50", "null", eff_none)
+  oeq_invalid("machineSessions.read", "{}", "missing station")
+  oeq_invalid("machineSessions.read", "{\"station\":\"ws1/st1\"}", "missing runtime")
+  oeq_invalid("machineSessions.read", "{\"station\":\"ws1/st1\",\"runtime\":\"r\"}", "missing id")
+
+  // profile.* (station -> id)
+  let prof_id_ops : Array[(String, String, String, String, String, String)] = [
+    ("profile.put", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"input\":{\"models\":[\"b\",\"a\",\"b\"]}}", "PUT", "/profiles/a%2Fb%3Fc%23d", "{\"models\":[\"a\",\"b\"]}", eff_ov),
+    ("profile.addModel", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"model\":\"m1\"}", "PUT", "/profiles/a%2Fb%3Fc%23d", "{\"addModel\":\"m1\"}", eff_ov),
+    ("profile.delete", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "DELETE", "/profiles/a%2Fb%3Fc%23d", "null", eff_ov),
+    ("profile.share", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"on\":true,\"allow\":[\"u1\"],\"allowAuto\":false,\"selector\":{\"k\":\"v\"},\"among\":[\"st2\"]}", "POST", "/profiles/a%2Fb%3Fc%23d/share", "{\"on\":true,\"allow\":[\"u1\"],\"allowAuto\":false,\"selector\":{\"k\":\"v\"},\"among\":[\"st2\"]}", eff_ov),
+    ("profile.move", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"to\":\"st2\"}", "POST", "/profiles/a%2Fb%3Fc%23d/move", "{\"station\":\"st2\"}", "{\"kind\":\"overview\",\"also\":\"ws1/st2\"}"),
+    ("profile.move", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/profiles/a%2Fb%3Fc%23d/move", "{\"station\":\"\"}", eff_ov),
+    ("profile.resetQuota", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/profiles/a%2Fb%3Fc%23d/reset-quota", "null", eff_ov),
+    ("profile.resetQuota", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"reset\":\"all\"}", "POST", "/profiles/a%2Fb%3Fc%23d/reset-quota", "{\"reset\":\"all\"}", eff_ov),
+    ("profile.retryLimit", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/profiles/a%2Fb%3Fc%23d/retry-limit", "null", eff_ov),
+    ("profile.quota", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/profiles/a%2Fb%3Fc%23d/quota", "null", eff_ov),
+    ("profile.check", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/profiles/a%2Fb%3Fc%23d/check", "{\"byPerson\":true}", eff_ov),
+    ("profile.fusion", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "GET", "/profiles/a%2Fb%3Fc%23d/fusion", "null", eff_none),
+    ("profile.codexToken", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/profiles/a%2Fb%3Fc%23d/codex-token", "null", eff_none),
+    ("profile.codexToken", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"forceRefresh\":true}", "POST", "/profiles/a%2Fb%3Fc%23d/codex-token", "{\"forceRefresh\":true}", eff_none),
+    ("profile.login", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/profiles/a%2Fb%3Fc%23d/login", "null", eff_ov),
+    ("profile.cancelLogin", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "DELETE", "/profiles/a%2Fb%3Fc%23d/login", "null", eff_ov),
+    ("profile.loginCode", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"code\":\"123\"}", "POST", "/profiles/a%2Fb%3Fc%23d/login-code", "{\"code\":\"123\"}", eff_ov),
+    ("profile.loginBrowser", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/profiles/a%2Fb%3Fc%23d/login-browser", "null", eff_none),
+    ("login.code", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"code\":\"999\"}", "POST", "/logins/a%2Fb%3Fc%23d/code", "{\"code\":\"999\"}", "{\"kind\":\"login\",\"id\":\"a/b?c#d\",\"from\":[\"needs_code\",\"needs_project\"]}"),
+    ("login.drop", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "DELETE", "/logins/a%2Fb%3Fc%23d", "null", "{\"kind\":\"login\",\"id\":\"a/b?c#d\",\"from\":null}"),
+    ("login.browser", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/logins/a%2Fb%3Fc%23d/browser", "null", eff_none),
+  ]
+  for row in prof_id_ops {
+    oeq_ok(row.0, row.1, st, row.2, row.3, row.4, row.5)
+    oeq_invalid(row.0, "{}", "missing station")
+    oeq_invalid(row.0, "{\"station\":\"ws1/st1\"}", "missing id")
+  }
+
+  oeq_ok("skill.share", "{\"station\":\"ws1/st1\",\"name\":\"a/b?c#d\",\"on\":true,\"allow\":[\"u1\"]}", st, "POST", "/skills/a%2Fb%3Fc%23d/share", "{\"on\":true,\"allow\":[\"u1\"]}", eff_mem)
+  oeq_invalid("skill.share", "{}", "missing station")
+  oeq_invalid("skill.share", "{\"station\":\"ws1/st1\"}", "missing name")
+
+  // connect.*, feishu.*, weixin.*, telegram.*, slack.*
+  let conn_id_ops : Array[(String, String, String, String, String, String)] = [
+    ("connect.put", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"input\":{\"x\":1}}", "PUT", "/connects/a%2Fb%3Fc%23d", "{\"x\":1}", eff_conn),
+    ("connect.delete", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "DELETE", "/connects/a%2Fb%3Fc%23d", "null", eff_conn),
+    ("connect.reconnect", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/connects/a%2Fb%3Fc%23d/reconnect", "null", eff_conn),
+    ("feishu.cancelRegistration", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "DELETE", "/feishu/registrations/a%2Fb%3Fc%23d", "null", eff_ov),
+    ("feishu.putSecret", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"appSecret\":\"sec\"}", "PUT", "/feishu/connects/a%2Fb%3Fc%23d/secret", "{\"appSecret\":\"sec\"}", eff_conn),
+    ("weixin.verify", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"code\":\"c1\"}", "POST", "/weixin/registrations/a%2Fb%3Fc%23d/verify", "{\"code\":\"c1\"}", eff_ov),
+    ("weixin.cancelRegistration", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "DELETE", "/weixin/registrations/a%2Fb%3Fc%23d", "null", eff_ov),
+    ("telegram.pair", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/telegram/connects/a%2Fb%3Fc%23d/pairings", "null", eff_ov),
+    ("telegram.cancelPairing", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "DELETE", "/telegram/connects/a%2Fb%3Fc%23d/pairings", "null", eff_ov),
+    ("telegram.setToken", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"botToken\":\"tok\"}", "PUT", "/telegram/connects/a%2Fb%3Fc%23d/token", "{\"botToken\":\"tok\"}", eff_ov),
+  ]
+  for row in conn_id_ops {
+    oeq_ok(row.0, row.1, st, row.2, row.3, row.4, row.5)
+    oeq_invalid(row.0, "{}", "missing station")
+    oeq_invalid(row.0, "{\"station\":\"ws1/st1\"}", "missing id")
+  }
+
+  // connect.move (station -> to -> id)
+  oeq_ok("connect.move", "{\"station\":\"ws1/st1\",\"to\":\"st2\",\"id\":\"a/b?c#d\"}", st, "POST", "/connects/a%2Fb%3Fc%23d/move", "{\"station\":\"st2\"}", eff_conn)
+  oeq_invalid("connect.move", "{}", "missing station")
+  oeq_invalid("connect.move", "{\"station\":\"ws1/st1\"}", "missing to")
+  oeq_invalid("connect.move", "{\"station\":\"ws1/st1\",\"to\":\"st2\"}", "missing id")
+
+  // connect.bindSession (station -> connect)
+  oeq_ok("connect.bindSession", "{\"station\":\"ws1/st1\",\"connect\":\"a/b?c#d\",\"session\":\"s1\",\"title\":\"t\"}", st, "POST", "/connects/a%2Fb%3Fc%23d/session", "{\"session\":\"s1\",\"title\":\"t\"}", eff_conn)
+  oeq_invalid("connect.bindSession", "{}", "missing station")
+  oeq_invalid("connect.bindSession", "{\"station\":\"ws1/st1\"}", "missing connect")
+
+  // telegram.unbind (station -> id -> user)
+  oeq_ok("telegram.unbind", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"user\":\"x/y?z#w\"}", st, "DELETE", "/telegram/connects/a%2Fb%3Fc%23d/users/x%2Fy%3Fz%23w", "null", eff_ov)
+  oeq_invalid("telegram.unbind", "{}", "missing station")
+  oeq_invalid("telegram.unbind", "{\"station\":\"ws1/st1\"}", "missing id")
+  oeq_invalid("telegram.unbind", "{\"station\":\"ws1/st1\",\"id\":\"c1\"}", "missing user")
+
+  // slack.createAppUrl, slack.identity
+  oeq_ok("slack.createAppUrl", "{\"station\":\"ws1/st1\",\"name\":\"a/b?c#d\"}", st, "GET", "/slack/create-app-url?name=a%2Fb%3Fc%23d", "null", eff_none)
+  oeq_invalid("slack.createAppUrl", "{}", "missing station")
+  oeq_invalid("slack.createAppUrl", "{\"station\":\"ws1/st1\"}", "missing name")
+
+  oeq_ok("slack.identity", "{\"station\":\"ws1/st1\",\"user\":\"a/b?c#d\",\"bound\":true}", st, "PUT", "/me/slack/a%2Fb%3Fc%23d", "null", eff_id)
+  oeq_ok("slack.identity", "{\"station\":\"ws1/st1\",\"user\":\"a/b?c#d\",\"bound\":false}", st, "DELETE", "/me/slack/a%2Fb%3Fc%23d", "null", eff_id)
+  oeq_invalid("slack.identity", "{}", "missing station")
+  oeq_invalid("slack.identity", "{\"station\":\"ws1/st1\"}", "missing user")
+}
+
+test "ops_request_equiv: screen, machineLogin, signin, cloud and ops_more" {
+  let st = "{\"station\":\"ws1/st1\"}"
+  let cl = "{\"cloud\":\"acc1\"}"
+  let eff_none = "{\"kind\":\"none\"}"
+  let eff_ml = "{\"kind\":\"machineLogins\"}"
+
+  // machineLogin.* & signin.* (station -> id)
+  let ml_ops : Array[(String, String, String, String, String, String)] = [
+    ("machineLogin.cancel", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "DELETE", "/machine-logins/a%2Fb%3Fc%23d", "null", eff_ml),
+    ("machineLogin.answer", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"text\":\"ok\"}", "POST", "/machine-logins/a%2Fb%3Fc%23d/answer", "{\"text\":\"ok\"}", eff_ml),
+    ("machineLogin.again", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/machine-logins/a%2Fb%3Fc%23d/again", "null", eff_ml),
+    ("machineLogin.browser", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/machine-logins/a%2Fb%3Fc%23d/browser", "null", eff_none),
+    ("machineLogin.code", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/machine-logins/a%2Fb%3Fc%23d/code", "null", eff_ml),
+    ("signin.self", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"done\":true}", "POST", "/browser/sign-ins/a%2Fb%3Fc%23d/self", "{\"done\":true}", eff_none),
+    ("signin.deny", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\"}", "POST", "/browser/sign-ins/a%2Fb%3Fc%23d/deny", "null", eff_none),
+  ]
+  for row in ml_ops {
+    oeq_ok(row.0, row.1, st, row.2, row.3, row.4, row.5)
+    oeq_invalid(row.0, "{}", "missing station")
+    oeq_invalid(row.0, "{\"station\":\"ws1/st1\"}", "missing id")
+  }
+
+  // terminal.end (station -> terminal)
+  oeq_ok("terminal.end", "{\"station\":\"ws1/st1\",\"terminal\":\"a/b?c#d\"}", st, "POST", "/terminals/a%2Fb%3Fc%23d/end", "null", eff_none)
+  oeq_invalid("terminal.end", "{}", "missing station")
+  oeq_invalid("terminal.end", "{\"station\":\"ws1/st1\"}", "missing terminal")
+
+  // screen.* (station -> screen)
+  let scr_ops : Array[(String, String, String, String, String, String)] = [
+    ("screen.close", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\"}", "POST", "/screens/a%2Fb%3Fc%23d/close", "null", "{\"kind\":\"screenGone\",\"screen\":\"a/b?c#d\",\"view\":null}"),
+    ("screen.sleep", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\"}", "POST", "/screens/a%2Fb%3Fc%23d/sleep", "null", eff_none),
+    ("screen.reload", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\"}", "POST", "/screens/a%2Fb%3Fc%23d/reload", "null", eff_none),
+    ("screen.back", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\"}", "POST", "/screens/a%2Fb%3Fc%23d/back", "null", eff_none),
+    ("screen.forward", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\"}", "POST", "/screens/a%2Fb%3Fc%23d/forward", "null", eff_none),
+    ("screen.endViews", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\"}", "POST", "/screens/a%2Fb%3Fc%23d/views/end", "null", eff_none),
+    ("screen.apps", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\"}", "GET", "/screens/a%2Fb%3Fc%23d/apps", "null", eff_none),
+    ("screen.relaunch", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"app\":\"a1\"}", "POST", "/screens/a%2Fb%3Fc%23d/relaunch", "{\"app\":\"a1\"}", eff_none),
+    ("screen.settings", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\"}", "GET", "/screens/a%2Fb%3Fc%23d/settings", "null", eff_none),
+    ("screen.setSetting", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"name\":\"k\",\"value\":1}", "POST", "/screens/a%2Fb%3Fc%23d/settings", "{\"name\":\"k\",\"value\":1}", eff_none),
+    ("screen.screenshot", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\"}", "POST", "/screens/a%2Fb%3Fc%23d/screenshot", "null", eff_none),
+    ("screen.biometrics", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"what\":\"face\"}", "POST", "/screens/a%2Fb%3Fc%23d/biometrics", "{\"what\":\"face\"}", eff_none),
+    ("screen.uninstall", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"app\":\"a1\",\"name\":\"n1\"}", "POST", "/screens/a%2Fb%3Fc%23d/uninstall", "{\"app\":\"a1\",\"name\":\"n1\"}", eff_none),
+    ("screen.recordStart", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"panel\":1}", "POST", "/screens/a%2Fb%3Fc%23d/record", "{\"panel\":1}", eff_none),
+    ("screen.recordStop", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\"}", "POST", "/screens/a%2Fb%3Fc%23d/record/stop", "null", eff_none),
+    ("screen.install", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"path\":\"/p\"}", "POST", "/screens/a%2Fb%3Fc%23d/install", "{\"path\":\"/p\"}", eff_none),
+    ("screen.openUrl", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"url\":\"https://x\"}", "POST", "/screens/a%2Fb%3Fc%23d/open-url", "{\"url\":\"https://x\"}", eff_none),
+    ("screen.location", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"at\":\"sf\"}", "POST", "/screens/a%2Fb%3Fc%23d/location", "{\"at\":\"sf\"}", eff_none),
+    ("screen.statusBar", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"tidy\":true}", "POST", "/screens/a%2Fb%3Fc%23d/status-bar", "{\"tidy\":true}", eff_none),
+    ("screen.push", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"app\":\"a1\",\"text\":\"hi\"}", "POST", "/screens/a%2Fb%3Fc%23d/push", "{\"app\":\"a1\",\"text\":\"hi\"}", eff_none),
+  ]
+  for row in scr_ops {
+    oeq_ok(row.0, row.1, st, row.2, row.3, row.4, row.5)
+    oeq_invalid(row.0, "{}", "missing station")
+    oeq_invalid(row.0, "{\"station\":\"ws1/st1\"}", "missing screen")
+  }
+
+  // screen.endView, screen.watchOnly, screen.logs, screen.chrome
+  oeq_ok("screen.endView", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"view\":\"x/y?z#w\"}", st, "POST", "/screens/a%2Fb%3Fc%23d/views/x%2Fy%3Fz%23w/end", "null", "{\"kind\":\"screenGone\",\"screen\":\"a/b?c#d\",\"view\":\"x/y?z#w\"}")
+  oeq_invalid("screen.endView", "{}", "missing station")
+  oeq_invalid("screen.endView", "{\"station\":\"ws1/st1\"}", "missing screen")
+  oeq_invalid("screen.endView", "{\"station\":\"ws1/st1\",\"screen\":\"s\"}", "missing view")
+
+  oeq_ok("screen.watchOnly", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"view\":\"x/y?z#w\"}", st, "POST", "/screens/a%2Fb%3Fc%23d/views/x%2Fy%3Fz%23w/watch", "null", eff_none)
+  oeq_invalid("screen.watchOnly", "{}", "missing station")
+  oeq_invalid("screen.watchOnly", "{\"station\":\"ws1/st1\"}", "missing screen")
+  oeq_invalid("screen.watchOnly", "{\"station\":\"ws1/st1\",\"screen\":\"s\"}", "missing view")
+
+  oeq_ok("screen.logs", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"after\":10}", st, "GET", "/screens/a%2Fb%3Fc%23d/logs?after=10", "null", eff_none)
+  oeq_invalid("screen.logs", "{}", "missing station")
+  oeq_invalid("screen.logs", "{\"station\":\"ws1/st1\"}", "missing screen")
+  oeq_invalid("screen.logs", "{\"station\":\"ws1/st1\",\"screen\":\"s\"}", "missing after")
+
+  oeq_ok("screen.chrome", "{\"station\":\"ws1/st1\",\"screen\":\"a/b?c#d\",\"panel\":1,\"turn\":2}", st, "GET", "/screens/a%2Fb%3Fc%23d/chrome/1/2", "null", eff_none)
+  oeq_invalid("screen.chrome", "{}", "missing station")
+  oeq_invalid("screen.chrome", "{\"station\":\"ws1/st1\"}", "missing screen")
+  oeq_invalid("screen.chrome", "{\"station\":\"ws1/st1\",\"screen\":\"s\"}", "missing panel")
+  oeq_invalid("screen.chrome", "{\"station\":\"ws1/st1\",\"screen\":\"s\",\"panel\":1}", "missing turn")
+
+  // signin.fill (login -> station -> id)
+  oeq_ok("signin.fill", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"login\":{\"username\":\"u\",\"password\":\"p\"},\"keep\":true}", st, "POST", "/browser/sign-ins/a%2Fb%3Fc%23d/fill", "{\"username\":\"u\",\"password\":\"p\",\"keep\":true}", eff_none)
+  oeq_ok("signin.fill", "{\"station\":\"ws1/st1\",\"id\":\"a/b?c#d\",\"login\":{\"username\":\"u\"},\"origin\":\" https://ex.com \"}", st, "POST", "/browser/sign-ins/a%2Fb%3Fc%23d/fill-for", "{\"username\":\"u\",\"site\":\"https://ex.com\",\"rule\":{\"uri\":\"https://ex.com\",\"match\":1}}", eff_none)
+  oeq_invalid("signin.fill", "{}", "missing login")
+  oeq_invalid("signin.fill", "{\"login\":{}}", "missing station")
+  oeq_invalid("signin.fill", "{\"login\":{},\"station\":\"ws1/st1\"}", "missing id")
+
+  // ops_more: param-before-station order locked
+  oeq_invalid("connect.putSlackApp", "{}", "missing connect")
+  oeq_invalid("connect.putSlackApp", "{\"connect\":\"c1\"}", "missing station")
+  oeq_invalid("slack.dropApp", "{}", "missing appId")
+  oeq_invalid("slack.dropApp", "{\"appId\":\"a1\"}", "missing station")
+  oeq_invalid("slack.removeConfigToken", "{}", "missing team")
+  oeq_invalid("slack.removeConfigToken", "{\"team\":\"t1\"}", "missing station")
+  oeq_invalid("profile.loginToken", "{}", "missing id")
+  oeq_invalid("profile.loginToken", "{\"id\":\"p1\"}", "missing station")
+
+  // cloud workspace.* (workspace -> account)
+  let ws_ops : Array[(String, String, String, String, String)] = [
+    ("workspace.rename", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"name\":\"n1\",\"emoji\":\"e\"}", "PATCH", "/v1/workspaces/a%2Fb%3Fc%23d", "{\"name\":\"n1\",\"emoji\":\"e\"}"),
+    ("workspace.connectL4es", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\"}", "POST", "/v1/workspaces/a%2Fb%3Fc%23d/l4es/connect", "{}"),
+    ("workspace.deleteL4es", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\"}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d/l4es", "null"),
+    ("workspace.connectGarden", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\"}", "POST", "/v1/workspaces/a%2Fb%3Fc%23d/garden/connect", "{}"),
+    ("workspace.finishGarden", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\"}", "POST", "/v1/workspaces/a%2Fb%3Fc%23d/garden/finish", "{}"),
+    ("workspace.deleteGarden", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\"}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d/garden", "null"),
+    ("workspace.addServerless", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"size\":\"s\",\"system\":\"l\"}", "POST", "/v1/workspaces/a%2Fb%3Fc%23d/serverless-stations", "{\"size\":\"s\",\"system\":\"l\"}"),
+    ("workspace.setRelays", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"relays\":[\"r1\"]}", "PUT", "/v1/workspaces/a%2Fb%3Fc%23d/relays", "{\"relays\":[\"r1\"]}"),
+    ("workspace.setWay", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"way\":\"w\",\"on\":true}", "PUT", "/v1/workspaces/a%2Fb%3Fc%23d/ways", "{\"way\":\"w\",\"on\":true}"),
+    ("workspace.delete", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\"}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d", "null"),
+    ("workspace.invite", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"role\":\"member\",\"email\":\"lin@example.com\"}", "POST", "/v1/workspaces/a%2Fb%3Fc%23d/invitations", "{\"role\":\"member\",\"email\":\"lin@example.com\"}"),
+    ("workspace.addMembers", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"role\":\"member\",\"emails\":[\"lin@example.com\"]}", "POST", "/v1/workspaces/a%2Fb%3Fc%23d/members", "{\"role\":\"member\",\"emails\":[\"lin@example.com\"]}"),
+    ("workspace.enroll", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"name\":\"s1\"}", "POST", "/v1/workspaces/a%2Fb%3Fc%23d/enrollments", "{\"name\":\"s1\",\"lang\":\"zh\"}"),
+    ("workspace.enroll", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"name\":\"s1\",\"lang\":\"en\"}", "POST", "/v1/workspaces/a%2Fb%3Fc%23d/enrollments", "{\"name\":\"s1\",\"lang\":\"en\"}"),
+    ("workspace.createProvisionKey", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"name\":\"k1\",\"days\":7}", "POST", "/v1/workspaces/a%2Fb%3Fc%23d/provision-keys", "{\"name\":\"k1\",\"days\":7}"),
+    ("workspace.revokeOperatorProvision", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\"}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d/operator-provision", "null"),
+  ]
+  for row in ws_ops {
+    oeq_ok(row.0, row.1, cl, row.2, row.3, row.4, eff_none)
+    oeq_invalid(row.0, "{}", "missing workspace")
+    oeq_invalid(row.0, "{\"workspace\":\"w1\"}", "missing account")
+  }
+
+  // workspace.finishL4es (workspace -> code -> state -> account) & workspace.setGardenFiles (workspace -> files -> account)
+  oeq_ok("workspace.finishL4es", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"code\":\"c1\",\"state\":\"s1\",\"iss\":\"i1\"}", cl, "POST", "/v1/workspaces/a%2Fb%3Fc%23d/l4es/finish", "{\"code\":\"c1\",\"state\":\"s1\",\"iss\":\"i1\"}", eff_none)
+  oeq_invalid("workspace.finishL4es", "{}", "missing workspace")
+  oeq_invalid("workspace.finishL4es", "{\"workspace\":\"w1\"}", "missing code")
+  oeq_invalid("workspace.finishL4es", "{\"workspace\":\"w1\",\"code\":\"c1\"}", "missing state")
+  oeq_invalid("workspace.finishL4es", "{\"workspace\":\"w1\",\"code\":\"c1\",\"state\":\"s1\"}", "missing account")
+
+  oeq_ok("workspace.setGardenFiles", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"files\":true}", cl, "PUT", "/v1/workspaces/a%2Fb%3Fc%23d/garden/files", "{\"files\":true}", eff_none)
+  oeq_invalid("workspace.setGardenFiles", "{}", "missing workspace")
+  oeq_invalid("workspace.setGardenFiles", "{\"workspace\":\"w1\"}", "files")
+  oeq_invalid("workspace.setGardenFiles", "{\"workspace\":\"w1\",\"files\":false}", "missing account")
+
+  // cloud workspace.* with 2nd path segment (workspace -> key -> account)
+  let ws_at_ops : Array[(String, String, String, String, String, String)] = [
+    ("workspace.deleteServerless", "id", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"id\":\"x/y?z#w\"}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d/serverless-stations/x%2Fy%3Fz%23w", "null"),
+    ("workspace.deleteServerless", "id", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"id\":\"x/y?z#w\",\"force\":true}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d/serverless-stations/x%2Fy%3Fz%23w?force=1", "null"),
+    ("workspace.removeAdded", "email", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"email\":\"x/y?z#w\"}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d/added/x%2Fy%3Fz%23w", "null"),
+    ("workspace.revokeInvitation", "invitation", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"invitation\":\"x/y?z#w\"}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d/invitations/x%2Fy%3Fz%23w", "null"),
+    ("workspace.setRole", "member", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"member\":\"x/y?z#w\",\"role\":\"admin\"}", "PATCH", "/v1/workspaces/a%2Fb%3Fc%23d/members/x%2Fy%3Fz%23w", "{\"role\":\"admin\"}"),
+    ("workspace.removeMember", "member", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"member\":\"x/y?z#w\"}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d/members/x%2Fy%3Fz%23w", "null"),
+    ("workspace.revokeProvisionKey", "key", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"key\":\"x/y?z#w\"}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d/provision-keys/x%2Fy%3Fz%23w", "null"),
+    ("workspace.renameStation", "station", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"station\":\"x/y?z#w\",\"name\":\"n1\"}", "PATCH", "/v1/workspaces/a%2Fb%3Fc%23d/stations/x%2Fy%3Fz%23w", "{\"name\":\"n1\"}"),
+    ("workspace.removeStation", "station", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"station\":\"x/y?z#w\"}", "DELETE", "/v1/workspaces/a%2Fb%3Fc%23d/stations/x%2Fy%3Fz%23w", "null"),
+    ("workspace.feedbackReply", "id", "{\"account\":\"acc1\",\"workspace\":\"a/b?c#d\",\"id\":\"x/y?z#w\",\"text\":\"ok\"}", "POST", "/v1/workspaces/a%2Fb%3Fc%23d/feedback/x%2Fy%3Fz%23w/reply", "{\"text\":\"ok\"}"),
+  ]
+  for row in ws_at_ops {
+    oeq_ok(row.0, row.2, cl, row.3, row.4, row.5, eff_none)
+    oeq_invalid(row.0, "{}", "missing workspace")
+    oeq_invalid(row.0, "{\"workspace\":\"w1\"}", "missing " + row.1)
+    oeq_invalid(row.0, "{\"workspace\":\"w1\",\"" + row.1 + "\":\"v1\"}", "missing account")
+  }
+
+  // other cloud ops (org, invitation, loginSession, account)
+  oeq_ok("org.createProvisionKey", "{\"account\":\"acc1\",\"org\":\"a/b?c#d\",\"name\":\"k1\"}", cl, "POST", "/v1/orgs/a%2Fb%3Fc%23d/provision-keys", "{\"name\":\"k1\"}", eff_none)
+  oeq_invalid("org.createProvisionKey", "{}", "missing org")
+  oeq_invalid("org.createProvisionKey", "{\"org\":\"o1\"}", "missing account")
+
+  oeq_ok("invitation.accept", "{\"account\":\"acc1\",\"id\":\"a/b?c#d\"}", cl, "POST", "/v1/invitations/a%2Fb%3Fc%23d/accept", "null", eff_none)
+  oeq_ok("invitation.accept", "{\"account\":\"acc1\",\"token\":\"t1\"}", cl, "POST", "/v1/invitations/accept", "{\"token\":\"t1\"}", eff_none)
+  oeq_invalid("invitation.accept", "{\"id\":123}", "missing id")
+  oeq_invalid("invitation.accept", "{\"id\":\"i1\"}", "missing account")
+
+  oeq_ok("invitation.decline", "{\"account\":\"acc1\",\"id\":\"a/b?c#d\"}", cl, "POST", "/v1/invitations/a%2Fb%3Fc%23d/decline", "null", eff_none)
+  oeq_invalid("invitation.decline", "{}", "missing id")
+  oeq_invalid("invitation.decline", "{\"id\":\"i1\"}", "missing account")
+
+  oeq_ok("loginSession.revoke", "{\"account\":\"acc1\",\"id\":\"a/b?c#d\"}", cl, "DELETE", "/v1/auth/sessions/a%2Fb%3Fc%23d", "null", eff_none)
+  oeq_invalid("loginSession.revoke", "{}", "missing id")
+  oeq_invalid("loginSession.revoke", "{\"id\":\"s1\"}", "missing account")
+}

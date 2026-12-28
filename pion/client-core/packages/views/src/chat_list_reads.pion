@@ -41,6 +41,7 @@ struct MemoEntry {
 struct ListReads {
   mut overlay_shrink : Bool
   mut slim : Map[String, Int] // (its body's filed chats that are stubs: `filed_rows.pion`)
+  mut slim_aliases : Map[String, String] // (matched `client_key` aliases for `slim` rows: `filed_rows.pion`)
   mut arc_threads : Array[String]
   mut arc_sessions : Array[String]
   mut body : Option[core_bus::TypedChatsView]
@@ -122,7 +123,7 @@ fn ListReads::new() -> ListReads {
     tags_ready: false,
     tags_checked: false,
     db_id: -1,
-    refill: None, overlay_shrink: false, slim: Map::new(),
+    refill: None, overlay_shrink: false, slim: Map::new(), slim_aliases: Map::new(),
     group_window: None,
     window_gen: -1L,
     adv_gen_from: -1L,

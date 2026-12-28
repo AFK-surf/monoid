@@ -36,6 +36,7 @@ struct HeldRunner {
   // Its turn failed here as its agent went, and is not gone on with by itself: what it never had waits for the next
   // message, as the rest of what a failed turn left.
   gone : Bool
+  notices_upto : Int64
 }
 
 fn HeldRunner::later(self : HeldRunner, now : Int64) -> Unit {
@@ -107,8 +108,8 @@ fn written_holder_over(owner : TurnOwner, key : String, id : String) -> Bool {
   false
 }
 
-fn written_hold(owner : TurnOwner, key : String, id : String, who : Option[(Int, Int64)], away~ : Bool = false, look~ : Option[WrittenLook] = None, gone~ : Bool = false) -> Unit {
-  owner.failover.held_runners.set(key, HeldRunner::{ id, who, at: host_shim::wall_ms(), due: owner.mono_ms(), wait: HELD_FIRST_MS, asked: false, away, look, gone })
+fn written_hold(owner : TurnOwner, key : String, id : String, who : Option[(Int, Int64)], away~ : Bool = false, look~ : Option[WrittenLook] = None, gone~ : Bool = false, notices_upto~ : Int64 = 0L) -> Unit {
+  owner.failover.held_runners.set(key, HeldRunner::{ id, who, at: host_shim::wall_ms(), due: owner.mono_ms(), wait: HELD_FIRST_MS, asked: false, away, look, gone, notices_upto })
 }
 
 // The runner of `key`'s slot `stamp` noted with its turn as not seen to be over (`SteerQueue::lost`). Busy with that turn,
@@ -150,7 +151,7 @@ fn written_steers_ended(db : sql_db::Db, owner : TurnOwner, key : String, run : 
 // Turn `turn` of `key` failed as its Claude Code went (`gone`), this station still here: what that had of what it was
 // written, a message just read among it, its session file says once it is over (written_ids.pion). Its own words, that
 // it read one, come up to a tenth of a second before the file has it.
-fn written_gone(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+fn written_gone(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, notices_upto~ : Int64 = 0L) -> Unit {
   if session_runtime_of(db, key) != "claude" { return }
   let look = match written_look(w, db, owner, key, turn) { Some(l) => l; None => return }
   let (id, who, away) = match owner.failover.held_runners.get(key) {
@@ -160,7 +161,11 @@ fn written_gone(w : World, db : sql_db::Db, owner : TurnOwner, key : String, tur
       (id, host_upkeep::runner_named(station_drivers::runners_dir(owner.data, "/"), id), false)
     }
   }
-  written_hold(owner, key, id, who, away~, look=Some(look), gone=true)
+  let next_upto = match owner.failover.held_runners.get(key) {
+    Some(h) if h.notices_upto > notices_upto => h.notices_upto
+    _ => notices_upto
+  }
+  written_hold(owner, key, id, who, away~, look=Some(look), gone=true, notices_upto=next_upto)
 }
 
 // A workspace is back: the end of each process held for a session of it (`here`) is asked now, and what that held given
@@ -269,11 +274,14 @@ fn written_given(db : sql_db::Db, owner : TurnOwner, key : String, found~ : Map[
     }
     _ => false
   }
-  let (looked, gone) = match owner.failover.held_runners.get(key) { Some(h) => (match h.look { Some(l) => l.turn; None => "" }, h.gone); None => ("", false) }
+  let (looked, gone, notices_upto) = match owner.failover.held_runners.get(key) { Some(h) => (match h.look { Some(l) => l.turn; None => "" }, h.gone, h.notices_upto); None => ("", false, 0L) }
   // (something came since it failed: that starts the next turn, with all that waits)
   let newer = gone && (match pending_newest_for(db, owner, key) { Ok(Some(cur)) => owner.failed_input.get(key) != Some(cur); _ => false })
   written_ids_settle(db, key, now, looked, found, host_shim::wall_ms())?
-  if looked != "" { owner.notices.unread_over(db, key, looked, UnreadGone(found))? }
+  if looked != "" {
+    owner.notices.unread_over(db, key, looked, UnreadGone(found))?
+    if owner.notices.failed.contains(key) { owner.notices.mark_failed(key, notices_upto) }
+  }
   owed_turn_over(db, owner.notices, key, looked, gone=true, found~)?
   owner.notices.kept_turn_over(db, key, looked, gone=true, found~)
   if written_steers_kept(db)? {

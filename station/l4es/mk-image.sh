@@ -17,7 +17,10 @@ for f in fusermount3 juicefs curl; do
   $sudo chroot "$root" sh -c "command -v $f" > /dev/null || { echo "mk-image.sh: the base image has no $f" >&2; exit 1; }
 done
 $sudo install -m 755 "$here/monoid-station-start" "$root/usr/local/bin/monoid-station-start"
+$sudo install -m 755 "$here/monoid-station-cleanup" "$root/usr/local/bin/monoid-station-cleanup"
 $sudo install -m 644 "$here/monoid-station.service" "$root/etc/systemd/system/monoid-station.service"
+# (not enabled by itself: monoid-station.service wants it)
+$sudo install -m 644 "$here/monoid-station-cleanup.service" "$root/etc/systemd/system/monoid-station-cleanup.service"
 $sudo install -d -m 755 "$root/var/lib/stillfail"
 $sudo chroot "$root" systemctl enable monoid-station.service
 l4es_pack "$root" monoid-station "$out"

@@ -41,10 +41,11 @@ struct ChromeHost {
   /// Each local account's own Chrome for its sign-in, by its home (chrome_account.pion).
   accounts : Map[String,AccountChrome]
   mut account_seq : Int
+  ensure_node : Option[() -> Unit]
 }
 
-fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken, views : ScreenViews = ScreenViews::new(), app : String = "") -> ChromeHost {
-  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,life:ChromeLife::new(),user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),tab_strikes:Mutex::new(Map::new()),tab_bindings:Map::new(),tab_epoch_seq:0L,stopping,accounts:Map::new(),account_seq:0}
+fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken, views : ScreenViews = ScreenViews::new(), app : String = "", ensure_node : Option[() -> Unit] = None) -> ChromeHost {
+  ChromeHost::{data,app,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,life:ChromeLife::new(),user_idle:Map::new(),users,views,target_meta:Mutex::new(Map::new()),tab_strikes:Mutex::new(Map::new()),tab_bindings:Map::new(),tab_epoch_seq:0L,stopping,accounts:Map::new(),account_seq:0,ensure_node}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {

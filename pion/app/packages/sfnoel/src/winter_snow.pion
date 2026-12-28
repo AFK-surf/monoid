@@ -9,12 +9,13 @@ import "signals"
 import "ui"
 import "view"
 
-// Winter snow over the app (on once the prefs come, STILLFAIL_SNOW=1 before): snow drifting down the whole window in gusts and
-// eddies (`recap_topper_snow`'s `SnowSim`, its 64 painted flakes, depth of field and motion streaks, here in the
-// window's own top-down coordinates), settling into soft crests on the top edges of the controls that register
-// (`snow_ledge`) and swept off them into the wind by the pointer, and frosted cards (`snow_frost_card`): misted over,
-// their content blurred, wiped clear along the pointer's path, the rest of their frost melting away once most of a
-// card is wiped.
+// Winter snow over the app (off by default in production; enabled by STILLFAIL_SNOW=1 or test signal `ws_test_on`): snow
+// drifting down the whole window in gusts and eddies (`recap_topper_snow`'s `SnowSim`, its 64 painted flakes, depth of
+// field and motion streaks, here in the window's own top-down coordinates), settling into soft crests on the top edges of
+// the controls that register (`snow_ledge`) and swept off them into the wind by the pointer, and frosted cards
+// (`snow_frost_card`): misted over, their content blurred, wiped clear along the pointer's path, the rest of their frost
+// melting away once most of a card is wiped. The 2026 recap's own frosted cards stay on for non-newcomers via
+// `recap_frost_on`.
 //
 // Off, nothing of it exists: no node, no GPU object, no frame kept going (`winter_snow_on`). On, one pass-through
 // layer over the window (`winter_snow_overlay_node`) draws it all into one target: a frost pass per 13 cards (a
@@ -52,18 +53,34 @@ let ws_blur_sigma : Double = 3.6
 ///| How deep (of its most) a crest lies at rest, and fills back to once brushed.
 let ws_crest_rest : Double = 0.8
 
+///| Test-only switch for daily winter snow (never set in production).
+let ws_test_on : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
 ///|
-/// Whether winter snow is on: `STILLFAIL_SNOW=1` or 2026's Christmas for everyone once the prefs come. With
-/// motion reduced it stays on, still: a thin frost the content reads clear through, the crests at rest, nothing falling.
-/// Read untracked (a builder's), as a control registers.
+/// Whether daily winter snow decorations (crests, hats, pines, snowballs, main-lane frost) are on: only
+/// `STILLFAIL_SNOW=1` (or test-only `ws_test_on`). With motion reduced it stays on, still: a thin frost the content
+/// reads clear through, the crests at rest, nothing falling. Read untracked (a builder's), as a control registers.
 pub fn winter_snow_on() -> Bool {
-  signals::untracked(fn() { ui::env("STILLFAIL_SNOW") == "1" || sfbase::christmas_recap_feature.get() })
+  signals::untracked(ws_on_tracked)
 }
 
 ///|
-/// `winter_snow_on`, tracked (a binding's): the layer mounts as the prefs come.
+/// `winter_snow_on`, tracked (a binding's): the layer mounts only when explicitly enabled.
 fn ws_on_tracked() -> Bool {
-  ui::env("STILLFAIL_SNOW") == "1" || sfbase::christmas_recap_feature.get()
+  ui::env("STILLFAIL_SNOW") == "1" || ws_test_on.get()
+}
+
+///|
+/// Whether the 2026 recap's internal frosted cards are on, tracked: enabled with `STILLFAIL_SNOW=1`, test-only
+/// `ws_test_on`, or when `christmas_recap_feature` is on for manual recap replay.
+fn ws_recap_frost_tracked() -> Bool {
+  ui::env("STILLFAIL_SNOW") == "1" || ws_test_on.get() || sfbase::christmas_recap_feature.get()
+}
+
+///|
+/// Untracked read of `ws_recap_frost_tracked` (a builder's) for the recap's year-summary frost cards and layer.
+pub fn recap_frost_on() -> Bool {
+  signals::untracked(ws_recap_frost_tracked)
 }
 
 ///|
@@ -1580,10 +1597,10 @@ fn ws_hat_node(v : view::View, shown : () -> Bool, ground : () -> view::GroundSh
 ///|
 /// Registers `v` as a frosted card that also catches snow on its top edge: misted over with a per-pixel masked blur
 /// shared with its frost layer, wiped clear where the pointer passes over it, drawn by the frost layer of its `lane`
-/// (`winter_snow_frost_layer_node`). Off (`winter_snow_on`), nothing.
+/// (`winter_snow_frost_layer_node`). Off (`recap_frost_on` for `ws_lane_recap`, `winter_snow_on` otherwise), nothing.
 pub fn snow_frost_card(v : view::View, key : String, radius? : Double, lane? : String) -> Unit {
-  guard winter_snow_on() else { return }
   let lane = lane.unwrap_or(ws_lane_main)
+  guard (if lane == ws_lane_recap { recap_frost_on() } else { winter_snow_on() }) else { return }
   let world = ws_world.untracked()
   let full = lane + "|" + key
   match ws_register(v, lane, key, radius.unwrap_or(12.0), true) {
@@ -3545,9 +3562,9 @@ pub fn winter_snow_overlay_node(root : view::View, sides? : () -> (Double, Doubl
 
 ///|
 /// Mounts the recap's frost layer over `parent` (the year summary's panel): the frost on the cards registered with
-/// `snow_frost_card(…, lane=ws_lane_recap)`, wiped clear where the pointer passes. Off (`winter_snow_on`), nothing.
+/// `snow_frost_card(…, lane=ws_lane_recap)`, wiped clear where the pointer passes. Off (`recap_frost_on`), nothing.
 pub fn winter_snow_frost_layer_node(parent : view::View, opacity? : () -> Double) -> Unit {
-  guard winter_snow_on() else { return }
+  guard recap_frost_on() else { return }
   let op_fn = opacity.unwrap_or(fn() { 1.0 })
   parent.box(fn(layer) {
     layer

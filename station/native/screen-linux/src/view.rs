@@ -365,7 +365,14 @@ fn run_with_input(request: &Value, mut input: Box<dyn Read + Send>, out: Out) {
                 driver.set_size(w, h);
                 if let InputOp::Paste { id, text } = op {
                     let ctrl_held = input_q_worker.is_key_held(29) || input_q_worker.is_key_held(97);
-                    let ok = driver.apply_paste(&text, Duration::from_millis(3000), ctrl_held, &cancelled);
+                    let held_other_mods = input_q_worker.held_non_ctrl_modifiers();
+                    let ok = driver.apply_paste(
+                        &text,
+                        Duration::from_millis(3000),
+                        ctrl_held,
+                        &held_other_mods,
+                        &cancelled,
+                    );
                     out_input.json(OUT_EVENT, json!({ "op": "paste", "id": id, "ok": ok }));
                 } else {
                     driver.apply(&op, &cancelled);

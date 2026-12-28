@@ -254,13 +254,12 @@ fn panel_in_of(v : view::View) -> PanelIn {
 ///|
 /// A group of a panel's rows in `parent` (panel_group's): under a small `label` (12, muted, in by a row's padding, 2
 /// over its rows; none where it is ""), what `body` makes, 2 apart. `lead`: what it makes before the label, on its line
-/// 6 apart (panel_group's `lead`: a head of the group's own before how many). `busy`: while what was chosen in it is on
-/// its way, a ring after its label, in room kept for it: nothing moves for it, nor wraps anew.
+/// 6 apart (panel_group's `lead`: a head of the group's own before how many).
 
-pub fn panel_group_node(parent : view::View, label : () -> String, body : (view::View) -> Unit, lead? : (view::View) -> Unit, busy? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn panel_group_node(parent : view::View, label : () -> String, body : (view::View) -> Unit, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(g) {
     style_node(g, fn() { panel_group_box() }, loc="src/controls/panel_parts_node.pion@ui")
-    g.show(fn() { label() != "" }, fn(l) { panel_label_in(l, label, lead?=lead, busy?=busy, loc=loc) }, loc="src/controls/panel_parts_node.pion@ui")
+    g.show(fn() { label() != "" }, fn(l) { panel_label_in(l, label, lead?=lead, loc=loc) }, loc="src/controls/panel_parts_node.pion@ui")
     body(g)
   }, loc="src/controls/panel_parts_node.pion@ui")
   |> ignore
@@ -275,27 +274,19 @@ pub fn panel_heading_node(parent : view::View, label : () -> String, loc~ : Stri
 }
 
 ///|
-/// What a group's label is (panel_group_node's, panel_heading_node's) in `l`, what `lead` makes before it, a ring after it
-/// while `busy`.
-fn panel_label_in(l : view::View, label : () -> String, lead? : (view::View) -> Unit, busy? : () -> Bool, loc~ : String = "") -> Unit {
+/// What a group's label is (panel_group_node's, panel_heading_node's) in `l`, what `lead` makes before it.
+fn panel_label_in(l : view::View, label : () -> String, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   // (on the panel's words' line, whatever presents it: its rows', its switches' and its notes'; a row's padding in
   // outside a panel)
   style_node(l, fn() { panel_label_at().then(panel_words_in_or_node(l, text_in)) }, loc="src/controls/panel_parts_node.pion@ui")
-  if lead is Option::None && busy is Option::None {
+  guard lead is Some(draw) else {
     words_node(l, label, fn() { panel_note_words }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
     return
   }
   l.box(made_for=loc, fn(r) {
     style_node(r, fn() { panel_label_led() }, loc="src/controls/panel_parts_node.pion@ui")
-    if lead is Some(draw) {
-      draw(r)
-    }
-    let words = words_node(r, label, fn() { panel_note_words }, loc="src/controls/panel_parts_node.pion@ui")
-    if busy is Some(b) {
-      // (in lines where it is long, as with no ring)
-      words.shrink(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui") |> ignore
-      mark_at_work_node(r, .Room(spinner_inline), spinner_inline, overlay_muted_ink, Some(b), None, loc="src/controls/panel_parts_node.pion@ui") |> ignore
-    }
+    draw(r)
+    words_node(r, label, fn() { panel_note_words }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
   }, loc="src/controls/panel_parts_node.pion@ui")
   |> ignore
 }
@@ -330,11 +321,14 @@ pub fn panel_row_last_node(v : view::View) -> ui::Style {
   }
 }
 
-pub fn panel_note_node(parent : view::View, words : () -> String, loc~ : String = "") -> Unit {
+///|
+/// `words` in a panel's body, quiet. `even`: where they come to more than one line, lines about as long as each other,
+/// no word or two left over on the last.
+pub fn panel_note_node(parent : view::View, words : () -> String, even~ : Bool = false, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     // (on the panel's words' line, as its label and its rows' words are)
     style_node(n, fn() { panel_text_box().then(panel_words_in_or_node(n, text_in)) }, loc="src/controls/panel_parts_node.pion@ui")
-    words_node(n, words, fn() { panel_note_words }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
+    words_node(n, words, fn() { if even { panel_note_words.then(ui::text_style(balance=true)) } else { panel_note_words } }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
   }, loc="src/controls/panel_parts_node.pion@ui")
   |> ignore
 }
@@ -357,30 +351,33 @@ pub fn panel_popover_note_node(parent : view::View, words : () -> String, loc~ :
 /// not its `panel` one: its icon 16 with no column, 8 from its words). `last`: whether it is the last of what its panel
 /// holds, at its foot (in a drawer, panel_row_last_node's: its ground's foot corners concentric with the drawer's).
 /// `note_cut`: its label kept whole and its note taking the room left, at the row's end, cut short on one line where
-/// it has not the room (a value of any length beside a fixed name). `busy`: what it set going is on its way: pressed by
-/// nothing meanwhile, a ring in its icon's place; where it has none, in the place of `end`, of what it is at now, or in
-/// room kept for it at its end. While `disabled()`, at 55% and taking no press, in its place.
+/// it has not the room (a value of any length beside a fixed name). `under`: what tells it from another of its name,
+/// quieter, on lines of its own under its label, all of it (none where it says ""), read out after that. `busy`: what it
+/// set going is on its way: pressed by nothing meanwhile, a ring in its icon's place; where it has none, in the place of
+/// `end`, of what it is at now, or in room kept for it at its end. While `disabled()`, at 55% and taking no press, in its
+/// place.
 
-pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, note_cut? : Bool, busy? : () -> Bool, disabled? : () -> Bool, words_in? : Double, loc~ : String = "") -> Unit {
+pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, under? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, note_cut? : Bool, busy? : () -> Bool, disabled? : () -> Bool, words_in? : Double, loc~ : String = "") -> Unit {
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let note = match note { Some(v) => v, None => fn() { "" } }
   let end = match end { Some(v) => v, None => "" }
   let danger = match danger { Some(v) => v, None => false }
   let plain = match plain { Some(v) => v, None => false }
 
-  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last, note_cut?=note_cut, busy?=busy, words_in?=words_in, disabled?=disabled)
+  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last, note_cut?=note_cut, under?=under, busy?=busy, words_in?=words_in, disabled?=disabled)
 }
 
 ///|
 /// A panel's row (panel_row_node's) that opens a panel beside itself: `open` given the row, as it is pressed, what that
-/// panel goes beside (Anchor's Node); a chevron at its end. `last`, `busy`, `disabled`: panel_row_node's.
+/// panel goes beside (Anchor's Node); a chevron at its end. `last`, `note_cut`, `busy`: panel_row_node's. `going`: what was
+/// set going in what it opens is on its way: `busy`'s ring, the row opening that all the same.
 
-pub fn panel_row_opens_node(parent : view::View, label : () -> String, open : (Anchor) -> Unit, made? : (view::View) -> Unit, icon? : () -> String, note? : () -> String, last? : () -> Bool, busy? : () -> Bool, disabled? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn panel_row_opens_node(parent : view::View, label : () -> String, open : (Anchor) -> Unit, made? : (view::View) -> Unit, icon? : () -> String, note? : () -> String, last? : () -> Bool, note_cut? : Bool, busy? : () -> Bool, going? : () -> Bool, loc~ : String = "") -> Unit {
   let made = match made { Some(v) => v, None => fn(_) { } }
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let note = match note { Some(v) => v, None => fn() { "" } }
 
-  panel_row_by(loc=loc, parent, label, fn(r) { open(Anchor::Node(r)) }, icon, note, "chevron-right", false, made=made, last?=last, busy?=busy, disabled?=disabled)
+  panel_row_by(loc=loc, parent, label, fn(r) { open(Anchor::Node(r)) }, icon, note, "chevron-right", false, made=made, last?=last, note_cut?=note_cut, busy?=busy, going?=going)
 }
 
 ///|
@@ -428,10 +425,11 @@ pub fn panel_content_row_node(parent : view::View, label : () -> String, press :
 /// panel_row_node's row, `press` given the row itself as it is pressed. `plain`: a menu's row (menu_item's, not its
 /// `panel` one): its icon 16 with no column of its own, 8 from its words. At a dialog's foot (foot_rows_lent) a capsule
 /// out to where it is concentric with the dialog's foot corners, its words on the dialog's line. `made`: given the row
-/// as it is made. `last`: the last of what its panel holds (panel_row_node's), `busy` its too.
+/// as it is made. `last`: the last of what its panel holds (panel_row_node's), `under` and `busy` its too; `going`:
+/// panel_row_opens_node's.
 
 /// `words_in`: its words that far in from its column (a panel whose rows stand on a line of their own).
-fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, note_cut? : Bool, words_in? : Double, busy? : () -> Bool, disabled? : () -> Bool, loc~ : String = "") -> Unit {
+fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, note_cut? : Bool, under? : () -> String, words_in? : Double, busy? : () -> Bool, going? : () -> Bool, disabled? : () -> Bool, loc~ : String = "") -> Unit {
   let plain = match plain { Some(v) => v, None => false }
   let note_cut = match note_cut { Some(v) => v, None => false }
   let last = match last { Some(v) => v, None => fn() { false } }
@@ -440,20 +438,19 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
   let titled = match titled { Some(v) => v, None => true }
   let top_face = match top_face { Some(v) => v, None => false }
 
+  let at_work = if busy is Some(_) { busy } else { going }
   // (where it has no icon, how its work goes shows at its end: as a link row's does, row_end_node)
-  let end_busy : Option[() -> Bool] = match busy {
+  let end_busy : Option[() -> Bool] = match at_work {
     Some(b) => Some(fn() { b() && icon() == "" })
     None => None
   }
   let at = panel_in_of(parent)
   let foot = parent.lent(foot_rows_lent)
   panel_content_row_node(loc=loc, parent, fn() {
-    let n = note()
-    if n == "" {
-      label()
-    } else {
-      label() + " " + n
-    }
+    let which = match under { Some(f) => f(), None => "" }
+    let mut read = label()
+    for more in [which, note()] { if more != "" { read = read + " " + more } }
+    read
   }, press, fn(r) {
     let t = fn() { theme() }
     // (at a dialog's foot, out to where it is concentric with its foot corners, its words on its line; out across the
@@ -589,12 +586,19 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
         style_node(col, fn() { panel_row_icon() }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
       }
       let drawn = icon_node(col, "", side, .By(ink), name_now=icon, loc="src/controls/panel_parts_node.pion@ui")
-      if busy is Some(b) {
+      if at_work is Some(b) {
         icon_at_work_node(col, drawn, side, ink, b, loc="src/controls/panel_parts_node.pion@ui")
       }
     }, loc="src/controls/panel_parts_node.pion@ui")
     // (its label as its words; not where what it is made of says them: `titled` false, a said row's, its label read
     // out only)
+    let named = fn(w : view::View) {
+      w
+      .words(.By(label), loc="src/controls/panel_parts_node.pion@ui")
+      .words_look(.By(fn() { view::WordsLook::{ size: t().t.ui, weight: 400, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None } }), loc="src/controls/panel_parts_node.pion@ui")
+      .ink(.By(fn() { if danger { t().p.red } else { t().p.text } }), loc="src/controls/panel_parts_node.pion@ui")
+      |> ignore
+    }
     let row_words = fn(group : view::View) {
       if titled {
         group.box(fn(w) {
@@ -608,11 +612,13 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
             .min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui")
             |> ignore
           }
-          w
-          .words(.By(label), loc="src/controls/panel_parts_node.pion@ui")
-          .words_look(.By(fn() { view::WordsLook::{ size: t().t.ui, weight: 400, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None } }), loc="src/controls/panel_parts_node.pion@ui")
-          .ink(.By(fn() { if danger { t().p.red } else { t().p.text } }), loc="src/controls/panel_parts_node.pion@ui")
-          |> ignore
+          match under {
+            Some(which) => {
+              w.box(named, loc="src/controls/panel_parts_node.pion@ui") |> ignore
+              w.show(fn() { which() != "" }, fn(n) { styled_words(n, which, fn() { switch_row_note }) |> ignore }, loc="src/controls/panel_parts_node.pion@ui")
+            }
+            Option::None => named(w)
+          }
         }, loc="src/controls/panel_parts_node.pion@ui")
         |> ignore
       }
@@ -760,8 +766,8 @@ pub fn panel_said_row_node(parent : view::View, words : () -> Array[text::Run], 
 /// A panel's row that turns something on or off in `parent` (switch_row's in a panel): `title`, `note` quieter under it
 /// (none where it says ""), its switch at the end of the title's first line, never across the middle of title and note,
 /// which alone answers (`on`, `turn`, `disabled`, `busy`, `refused`: switch_node's), its words where the panel's rows' are
-/// (panel_row_in_node), its switch where their ends are. In a sheet (narrow) a narrow row's (min a row's height, 12
-/// between); beside what opened it (wide) a wide control row's, its title as strong as a setting's.
+/// and as strong as theirs (panel_control_row_node), its switch where their ends are. In a sheet (narrow) a narrow row's
+/// (min a row's height, 12 between); beside what opened it (wide) a wide control row's.
 
 pub fn panel_switch_row_node(parent : view::View, title : () -> String, on : () -> Bool, turn : (Bool) -> Unit, note? : () -> String, disabled? : () -> Bool, busy? : () -> Bool, refused? : () -> Int64, loc~ : String = "") -> Unit {
   let note = match note { Some(v) => v, None => fn() { "" } }
@@ -787,25 +793,28 @@ pub fn panel_select_row_node(parent : view::View, title : () -> String, value : 
 ///|
 /// A panel's row of `title`, `note` under it (none where it says "") and `control` at the end of the title's first line
 /// (in the row's middle with no note), made in a row of its own (more than one in it 12 apart): panel_switch_row_node's
-/// and panel_select_row_node's, and a control's that is neither (a size stepped down and up).
+/// and panel_select_row_node's, and a control's that is neither (a size stepped down and up). Its title is as large and
+/// as strong as the words of the panel's rows to press (panel_row_by's) and stands on their line, outside a panel too,
+/// and in a sheet it is as high as they are.
 
 pub fn panel_control_row_node(parent : view::View, title : () -> String, control : (view::View) -> Unit, note? : () -> String, loc~ : String = "") -> Unit {
   let note = match note { Some(v) => v, None => fn() { "" } }
 
   // (a note under its title: the switch on the title's first line; none, the row as tall as its switch, in its middle)
   let noted = fn() { note() != "" }
+  let row_in = fn(r : view::View) { if r.lent(panel_in_lent) is None { ui::style(px=room(text_in)) } else { panel_row_in_node(r) } }
   if look_node(parent) is Look::Wide {
     parent.box(made_for=loc, fn(b) {
       // (as tall as a row at least, what it holds in its middle: a control lower than one stands off the rows beside it)
       style_node(b, fn() {
-        let base = row_least_h().then(ui::style(justify=.JCenter)).then(panel_row_in_node(b))
+        let base = row_least_h().then(ui::style(justify=.JCenter)).then(row_in(b))
         if panel_in_of(b).small && noted() {
           base.then(ui::style(py=room(menu_row_over)))
         } else {
           base
         }
       }, loc="src/controls/panel_parts_node.pion@ui")
-      wide_control_row_node(b, title, note, Option::None, control, looks=(fn() { setting_title() }, fn() { theme().rows.note }), first_line=true, first_line_while=noted, loc=loc)
+      wide_control_row_node(b, title, note, Option::None, control, looks=(fn() { theme().rows.title }, fn() { theme().rows.note }), first_line=true, first_line_while=noted, loc=loc)
     }, loc="src/controls/panel_parts_node.pion@ui")
     |> ignore
     return
@@ -815,8 +824,10 @@ pub fn panel_control_row_node(parent : view::View, title : () -> String, control
     // room for the hand the row's height and nothing over and under it; with a note, a choice row's at least, and its
     // first line as far down as a title alone stands: the control on it has that room within the row too)
     style_node(r, fn() {
-      let over = if noted() { room(dmax(compact_choice_over(true), (theme().items.least - line_end_height(r)) / 2.0)) } else { ui::Space::S0 }
-      pg_said_row_square().then(ui::style(min_h=.Fixed(theme().items.least), py=over)).then(panel_row_in_node(r))
+      // (a drawer's rows to press are no lower than this, whatever is under the hand: panel_row_by)
+      let least = if panel_drawer_out(panel_in_of(r)) > 0.0 { dmax(theme().items.least, 2.0 * dialog_card_corner) } else { theme().items.least }
+      let over = if noted() { room(dmax(compact_choice_over(true), (least - row_title_line(r)) / 2.0)) } else { ui::Space::S0 }
+      pg_said_row_square().then(ui::style(min_h=.Fixed(least), py=over)).then(row_in(r))
     }, loc="src/controls/panel_parts_node.pion@ui")
     r.box(fn(line) {
       line
@@ -831,12 +842,12 @@ pub fn panel_control_row_node(parent : view::View, title : () -> String, control
           if noted() { pg_row_words } else { pg_row_words.then(ui::style(py=room(menu_row_over))) }
         }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
         words.shrink(.Is(1.0), loc="src/controls/panel_parts_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_parts_node.pion@ui") |> ignore
-        words_node(words, title, fn() { pg_switch_title }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
+        words_node(words, title, fn() { theme().rows.title.then(full_words) }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
         // (in even lines where it takes two beside the switch: switch_row_note)
         words.show(fn() { note() != "" }, fn(n) { styled_words(n, note, fn() { switch_row_note }) |> ignore }, loc="src/controls/panel_parts_node.pion@ui")
       }, loc="src/controls/panel_parts_node.pion@ui")
       |> ignore
-      line_end_while_node(line, noted, control, loc="src/controls/panel_parts_node.pion@ui")
+      line_end_while_node(line, noted, control, line=row_title_line, loc="src/controls/panel_parts_node.pion@ui")
     }, loc="src/controls/panel_parts_node.pion@ui")
     |> ignore
   }, loc="src/controls/panel_parts_node.pion@ui")

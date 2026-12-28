@@ -1,0 +1,23 @@
+# Ends what a Monoid serverless station left running, before the guest lets go of its volume (README.md).
+# monoid-station.service stops only the station (KillMode=process), so its jobs and agents' runners are still in that
+# unit's cgroup when the guest powers off. One with a file open or its working directory on /var/lib/stillfail keeps
+# the volume busy: L4ES's sbx-persist then cannot unmount it and kills JuiceFS before its last checkpoint and its
+# lease release, and the next boot waits until the old lease runs out.
+# This unit does nothing at start. systemd stops it only with sbx-persist-mount.service: when the guest powers off,
+# whatever ended the station (sleep, no station to start, starts that did not stay up, a stop by hand, L4ES stopping
+# the sandbox). monoid-station.service orders itself after this unit, so the stop comes after the station's and
+# before the unmount. A restart of the station never stops this unit, so a new release keeps what the station started.
+[Unit]
+Description=End what the Monoid serverless station left running
+BindsTo=sbx-persist-mount.service
+After=sbx-persist-mount.service
+# (a stop by hand while the station runs would end its jobs and agents' runners)
+RefuseManualStop=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStop=/usr/local/bin/monoid-station-cleanup
+# The script takes about 3 s at most. sbx-node gives the guest 30 s to power off, and the unmount may take 18 of
+# them. The lease's stop (5 s) runs beside this one, not after it.
+TimeoutStopSec=5

@@ -32,6 +32,27 @@ test "the page's Math helpers" {
   recap_check(nn(2.0) == 1.0 && nn(-1.0) == 0.0, "clamp")
 }
 
+///| Every node under `roots`, the roots too.
+fn recap_nodes(roots : Array[threep::Object3D]) -> Array[threep::Object3D] {
+  let out = roots.copy()
+  let mut i = 0
+  while i < out.length() {
+    for c in out[i].children {
+      out.push(c)
+    }
+    i = i + 1
+  }
+  out
+}
+
+///| None of `nodes` holds another: a parent and a child that hold each other are never freed.
+fn recap_check_let_go(nodes : Array[threep::Object3D], what : String) -> Unit {
+  recap_check(nodes.length() > 2, "\{what}: it had nodes")
+  for n in nodes {
+    recap_check(n.parent is None && n.children.length() == 0, "\{what}: \{n.name} is let go")
+  }
+}
+
 test "a scene answers frames of its drawing buffer" {
   match RecapScene::new(64, 40, dark=true) {
     Err(_) => () // (no GPU here)
@@ -61,7 +82,9 @@ test "a scene answers frames of its drawing buffer" {
         }
       }
       recap_check(lit > 0, "the embedded night shows")
+      let nodes = recap_nodes([s.scene, s.post.scene])
       s.dispose()
+      recap_check_let_go(nodes, "a scene disposed")
     }
   }
 }

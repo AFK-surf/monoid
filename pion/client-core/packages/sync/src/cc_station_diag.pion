@@ -613,6 +613,10 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
   }
   let cloud_is_down = self.cloud_down()
   let relay_name = fn(h : String) -> Option[String] { self.relay_name(h) }
+  let events_head = match self.station_events(st) {
+    Some(ev) if !cloud_is_down && seen.told && seen.state != "online" => ev.link.events_head_detail(self.lang, self.cloud_origin)
+    _ => None
+  }
   let net = match present::present_net(self.net_last_value(st).unwrap_or(base_codec::Json::Null), relay_name, self.lang) {
     Some(n) => Some((n.path, match n.rtt { Some(f) => Some(f.text); None => None }))
     None => None
@@ -622,10 +626,10 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     name: match cj_string(listed, "name") { Some(n) => if n != "" { n } else { sid }; None => sid },
     version: cj_string(listed, "version"),
     last_seen_sec: last_seen,
-    link: views::DiagLink::{ state: seen.state, cause: seen.cause, message: seen.message, last: seen.last, late: seen.late },
+    link: views::DiagLink::{ state: seen.state, cause: if events_head.is_some() { Some("events_head") } else { seen.cause }, message: if events_head.is_some() { events_head } else { seen.message }, last: seen.last, late: seen.late },
     link_diag: Some(views::LinkDiag::{ misses: seen.misses, slow_backoff: false, retry_at: seen.retry_at, last_end: None, cloud_down: cloud_is_down }),
     peer_diag: None,
-    net,
+    net: if events_head.is_some() { None } else { net },
     cloud_down: cloud_is_down,
     now_ms: self.choose_now(),
     utc_offset_min: self.utc_offset_min,

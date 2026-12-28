@@ -2,10 +2,9 @@
 // PowerShell on the machine that is to be a station, `& ([scriptblock]::Create((irm <origin>/install.ps1))) <token> [<lock>] [rig:<person>]`
 // (the workspace lock's hash to pin; `rig:<person>`: it joins as a rig, its person's own lock's hash pinned).
 // It does what install.sh does, the Windows way ("Windows"):
-// - the release (stillfail-station-win32-x64.zip, or -win32-arm64.zip on ARM64) in ~\.stillfail\app; for a release
-//   from before that runs on Node (its NODE_VERSION; the MoonBit station's has none and needs none), that Node
-//   downloaded once per version into ~\.stillfail\node\v<version> and checked, then copied to <app>\node (no links:
-//   they take a privilege on Windows); the machine's own node.exe when it is that very version;
+// - the release (stillfail-station-win32-x64.zip, or -win32-arm64.zip on ARM64) in ~\.stillfail\app; current releases
+//   carry no NODE_VERSION and need no Node (legacy releases carrying NODE_VERSION download it once per version into
+//   ~\.stillfail\node\v<version>, check it, and copy it to <app>\node; no links: they take a privilege on Windows); the machine's own node.exe when it is that very version;
 // - `stillfail` (a .cmd) in ~\.local\bin, which is put on the user's PATH when it is not;
 // - joins the workspace the token is for (a station already in one stays in it and joins this one beside it, `enroll --stay`),
 //   before it takes run\install.lock, as install.sh does;
@@ -841,11 +840,14 @@ if ($Token) {
 }
 $tells.why = 'other'
 
-# The Node a release from before runs on (its NODE_VERSION): kept in node\\v<version> beside the data, once per version,
-# and copied to <app>\\node. A release with none (the MoonBit station: scripts/station-bundle.sh) needs no Node, as
-# install.sh does.
+# Current releases carry no NODE_VERSION and no bundled Node: fresh installs stay zero-Node, while in-place upgrades
+# preserve an existing <app>\\node runtime (zero downloads) during the 7-day hook-shim window until 2027-01-04.
+# Legacy releases carrying NODE_VERSION keep their runtime in node\\v<version> beside the data and copy it to <app>\\node.
 $nodeDir = $null
+$nodeKept = $null
+$needSaveNode = $false
 if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
+  $needSaveNode = $true
   $nodeVersion = (Get-Content (Join-Path $new 'NODE_VERSION') -Raw).Trim()
   $nodeDir = Join-Path $data "node\\v$nodeVersion"
   # Into this install's own release here: no lock is held yet, and another may be at the same (kept under it, below).
@@ -880,6 +882,27 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
       if ($signedNode -and (Get-FileHash -Algorithm SHA256 (Join-Path $part 'node.exe')).Hash -ne $signedNode) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
     }
     if ((PeMachine (Join-Path $part 'node.exe')) -ne $wantMachine -or (& (Join-Path $part 'node.exe') -v) -ne "v$nodeVersion") { Fail (__SAY(cloud.install.node.broken, version=$nodeVersion)) }
+  }
+} elseif (-not (Test-Path -LiteralPath (Join-Path $new 'node\\node.exe'))) {
+  # 7-day in-place upgrade compatibility (until 2027-01-04): preserve existing <app>\\node\\node.exe with zero downloads
+  # so Wave 2's hook .mjs shims continue to run; fresh installs have no <app>\\node and stay zero-Node.
+  $prevNode = Join-Path $app 'node\\node.exe'
+  if ((Test-Path -LiteralPath $prevNode) -and (PeMachine $prevNode) -eq $wantMachine) {
+    $part = Join-Path $new 'node'
+    try {
+      New-Item -ItemType Directory -Force $part | Out-Null
+      Copy-Item -LiteralPath $prevNode (Join-Path $part 'node.exe') -Force
+      $prevNvPath = Join-Path $app 'NODE_VERSION'
+      if (Test-Path -LiteralPath $prevNvPath) {
+        $prevNv = (Get-Content -LiteralPath $prevNvPath -Raw).Trim()
+        if ($prevNv -match '^[0-9][^\\s/\\\\]*$' -and -not $prevNv.Contains('..')) {
+          $prevDir = Join-Path $data "node\\v$prevNv"
+          if (Test-Path -LiteralPath (Join-Path $prevDir 'node.exe')) { $nodeDir = $prevDir }
+        }
+      }
+    } catch {
+      Remove-Item -LiteralPath $part -Recurse -Force -ErrorAction SilentlyContinue
+    }
   }
 }
 
@@ -975,7 +998,7 @@ StandDown
 
 # This release's Node, for the next one that runs on it: put there under the lock alone, so none takes away what another
 # just put there (one that went first may have put the same one there, or taken away what its release does not run on).
-if ($nodeDir -and -not (& $nodeKept)) {
+if ($needSaveNode -and $nodeDir -and -not (& $nodeKept)) {
   $part = "$nodeDir.part"
   foreach ($left in $part, $nodeDir) { if (Test-Path $left) { Remove-Item -Recurse -Force $left } }
   New-Item -ItemType Directory -Force $part | Out-Null

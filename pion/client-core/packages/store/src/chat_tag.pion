@@ -676,8 +676,23 @@ fn chat_index_current(name : String, ddl : String) -> Bool {
     "chat_tag_archive" => chat_index_covers(Some(ddl), ["archived_mark"])
     "chat_recent" => ddl.contains("WHERE archived = 0")
     "chat_marks" => ddl.contains("coalesce(led, 0) = 0")
+    "chat_client" => chat_client_index_ok(ddl)
     _ => true
   }
+}
+
+/// Whether `ddl` defines the `chat_client` partial covering index on `chat (station, client_key) WHERE client_key IS NOT NULL`
+/// with no extra filter such as `archived`. Tolerates compact spacing around parentheses and commas.
+pub fn chat_client_index_ok(ddl : String) -> Bool {
+  let raw = spaced(sqlite_kept_ddl(ddl))
+  let sb = StringBuilder::new()
+  let bytes = raw.to_bytes()
+  for i in 0..<bytes.length() {
+    let c = bytes[i].to_int()
+    sb.write_byte(if c >= 65 && c <= 90 { (c + 32).to_byte() } else { bytes[i] })
+  }
+  let s = sb.to_string().replace(" (", "(").replace("( ", "(").replace(" )", ")").replace(", ", ",").replace(" ,", ",").replace(")where ", ") where ")
+  !s.contains("archived") && (s.ends_with(" on chat(station,client_key) where client_key is not null") || s.ends_with(" on \"chat\"(station,client_key) where client_key is not null"))
 }
 
 /// The indexes of `names` (by `include`) missing or in `outdated`: made now (dropping any old version first) where
@@ -691,18 +706,19 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
     Some(m) => m
     None => {
       let m : Map[String, Bool] = Map::new()
-      match db.all("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')") {
+      match db.all("SELECT name, sql, tbl_name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => {
           let mut retired = false
           for row in rows {
             let n = sql::col_text(row, 0)
             let q = sql::col_text(row, 1)
+            let tbl = sql::col_text(row, 2)
             if CHAT_INDEXES_RETIRED.contains(n) {
               retired = true
               db.verified_tables.set(n, true)
             }
-            if chat_index_current(n, q) {
+            if (n != "chat_client" || tbl == "chat") && chat_index_current(n, q) {
               m.set(n, true)
             } else if chat_index_wider(n, q) {
               wider.set(n, true)
@@ -779,7 +795,7 @@ fn chat_index_built(db : sql::Sql, name : String) -> Unit {
   db.indexes_later.remove(name)
   db.tasks_later.remove(CHAT_INDEX_TASK + name)
   if name == "chat_at_work" { for r in CHAT_INDEXES_RETIRED { db.verified_tables.remove(r) } }
-  if name == "chat_visible" || name == "chat_marks" || name == "chat_summary_plain" { db.verified_tables.set(name, true) }
+  if name == "chat_visible" || name == "chat_marks" || name == "chat_summary_plain" || name == "chat_client" { db.verified_tables.set(name, true) }
 }
 
 /// One of what an open left to later made (schema.ts `ensureChatLater`), from slot `from` on: the indexes of

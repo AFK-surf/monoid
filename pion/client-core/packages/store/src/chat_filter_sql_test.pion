@@ -1,0 +1,63 @@
+// Byte-level golden lock for refactored `sql_chat_*()` templates in `chat_filter.pion`.
+
+fn cf_fnv1a64(s : String) -> Int64 {
+  let bs = s.to_bytes()
+  let mut h : Int64 = -3750763034362895579L
+  for i in 0..<bs.length() {
+    h = (h ^ (bs[i].to_int() & 0xFF).to_int64()) * 1099511628211L
+  }
+  h
+}
+
+test "chat_filter: sql_chat_* templates match golden byte length and FNV-1a 64-bit hash" {
+  let custom = "= ?1"
+  let cases : Array[(String, String, Int, Int64)] = [
+    ("sql_chat_window_project", sql_chat_window_project(), 688, -7650224845286128564L),
+    ("sql_chat_window_unclassified", sql_chat_window_unclassified(), 691, 7516189646447279433L),
+    ("sql_chat_window_tag", sql_chat_window_tag(), 772, -2304990771150372411L),
+    ("sql_chat_window_watched", sql_chat_window_watched(), 801, 8405661907857585016L),
+    ("sql_chat_window_hidden", sql_chat_window_hidden(), 799, 4922196360941023810L),
+    ("sql_chat_window_mine", sql_chat_window_mine(), 697, 492061859480565968L),
+    ("sql_chat_window_unread_project", sql_chat_window_unread_project(), 799, 2815893878799082280L),
+    ("sql_chat_window_tag_unread", sql_chat_window_tag_unread(), 797, -5189527487770670784L),
+    ("sql_chat_window_groups", sql_chat_window_groups(), 1263, -3282123194775237127L),
+    ("sql_chat_window_groups_unread", sql_chat_window_groups_unread(), 1279, 5111010568253141612L),
+    ("sql_chat_window_groups_tag", sql_chat_window_groups_tag(), 1259, -843106358036664587L),
+    ("sql_chat_window_groups_tag_unread", sql_chat_window_groups_tag_unread(), 1276, 2902803650869894641L),
+    ("sql_chat_window_groups_active", sql_chat_window_groups_active(), 2945, 7021897908293810398L),
+    ("sql_chat_window_groups_tag_active", sql_chat_window_groups_tag_active(), 2950, -3378508764960029986L),
+    ("sql_chat_counts:default", sql_chat_counts(), 517, -8618171005628438017L),
+    ("sql_chat_counts:custom", sql_chat_counts(stations=custom), 485, 4455132451214820576L),
+    ("sql_chat_counts_project:default", sql_chat_counts_project(), 613, 6476049200515104711L),
+    ("sql_chat_counts_project:custom", sql_chat_counts_project(stations=custom), 581, -9088113010219294516L),
+    ("sql_chat_counts_tag:default", sql_chat_counts_tag(), 623, -2056733320371842L),
+    ("sql_chat_counts_tag:custom", sql_chat_counts_tag(stations=custom), 591, 4235503173506619417L),
+    ("sql_chat_counts_watched:default", sql_chat_counts_watched(), 652, -2376145010625670582L),
+    ("sql_chat_counts_watched:custom", sql_chat_counts_watched(stations=custom), 620, -6640588962078594319L),
+    ("sql_chat_counts_hidden:default", sql_chat_counts_hidden(), 650, 9071004349083424328L),
+    ("sql_chat_counts_hidden:custom", sql_chat_counts_hidden(stations=custom), 618, -6122793809187379917L),
+    ("sql_chat_counts_unread:default", sql_chat_counts_unread(), 649, -8183410925572015552L),
+    ("sql_chat_counts_unread:custom", sql_chat_counts_unread(stations=custom), 617, -8638719437068238513L),
+    ("sql_chat_counts_tag_unread:default", sql_chat_counts_tag_unread(), 648, 8925584436589153142L),
+    ("sql_chat_counts_tag_unread:custom", sql_chat_counts_tag_unread(stations=custom), 616, 6393645133923467819L),
+    ("sql_chat_group_summary:false", sql_chat_group_summary(false), 1231, -8627866288293971100L),
+    ("sql_chat_group_summary:true", sql_chat_group_summary(true), 1248, 4064924836485999629L),
+    ("sql_chat_group_summary_tag:false", sql_chat_group_summary_tag(false), 1364, -5224753691476028219L),
+    ("sql_chat_group_summary_tag:true", sql_chat_group_summary_tag(true), 1381, -8700467051818406363L),
+  ]
+  let mismatches : Array[String] = []
+  for c in cases {
+    let got_len = c.1.to_bytes().length()
+    let got_hash = cf_fnv1a64(c.1)
+    if got_len != c.2 || got_hash != c.3 {
+      mismatches.push("  (\"" + c.0 + "\", " + got_len.to_string() + ", " + got_hash.to_string() + "L) // want (" + c.2.to_string() + ", " + c.3.to_string() + "L)")
+    }
+  }
+  if mismatches.length() > 0 {
+    let mut msg = "chat_filter sql mismatches (" + mismatches.length().to_string() + "):\n"
+    for m in mismatches {
+      msg = msg + m + "\n"
+    }
+    panic(msg)
+  }
+}

@@ -1,6 +1,8 @@
 import "codec"
 import "collections"
 import "dmath"
+import "hostapi"
+import "settings"
 import "sf"
 import "sfbase"
 import "signals"
@@ -16,7 +18,7 @@ import "view"
 ///|
 /// The rig's viewer with keyboard and mouse, live, its windows opening in the run: each window beside the first the page
 /// it shows alone (as the app's lone_window_tree), the presenters and the toasts over it.
-fn window_rig(layered? : Bool) -> ScreenRig {
+fn window_rig(layered? : Bool, doing? : signals::Signal[Option[codec::Json]]) -> ScreenRig {
   let layered = match layered { Some(x) => x, None => false }
 
   let r = if layered {
@@ -24,7 +26,7 @@ fn window_rig(layered? : Bool) -> ScreenRig {
     r.t.run_for(sf::later_ms)
     r
   } else {
-    mouse_rig()
+    mouse_rig(doing?=doing)
   }
   if layered {
     r.layered() |> ignore
@@ -179,6 +181,372 @@ test "the window of its own closed: its view let go of then, once; the first win
   nav_rested(r.t)
   if !(sfbase::app.nav.top() is sfbase::Page::Screen(_)) { panic("assertion failed at screen_window_wbtest.mbt:165: expected true") }
   if !(r.told("screen.view").length() == 2) { panic("assert_eq failed at screen_window_wbtest.mbt:166") }
+}
+
+///|
+/// The rig's screen back in the first window by the key of window `wid` of its own that takes it there, that one closed.
+fn window_back(r : ScreenRig, wid : Int) -> Unit {
+  r.t.in_window(wid, fn() { r.tap_label(tr(if sfbase::remote_workspace_on_now() { "web-pages.remote.arc.toTab" } else { "web-pages.window.backToMain" })) })
+  r.t.run_for(ui::move_most_ms)
+  nav_rested(r.t)
+  if r.t.windows_beside() != [] || !(sfbase::app.nav.top() is sfbase::Page::Screen(_)) { panic("not back in the first window") }
+}
+
+///|
+test "a view asked for from a window of its own, the screen back in the first window: what its station says next is heard there, its end too" {
+  let r = window_rig()
+  window_popped(r)
+  nav_rested(r.t)
+  let wid = r.t.windows_beside()[0].0
+  // (let go of while its window is not to be seen, asked for again from it as it is)
+  r.t.set_window_state(wid, false, false)
+  r.t.run_for(ui::move_most_ms)
+  r.t.set_window_state(wid, true, true)
+  r.t.run_for(ui::move_most_ms)
+  if r.told("screen.view").length() != 2 { panic("asked for \{r.told("screen.view").length()} times") }
+  r.live(others=[])
+  window_back(r, wid)
+  if r.told("screen.view").length() != 2 { panic("asked for again as it came back") }
+  r.state("live", others=["李雷"])
+  if settings::strings(r.sess().state, "others") != ["李雷"] { panic("what its station said was not heard") }
+  for one in [("taken", tr("android-misc.screen.taken")), ("took", sf::t("android-misc.screen.took", args=[("names", "李雷")])), ("curtainEnded", tr("web-pages.screen.curtainEscaped")), ("curtainRefused", tr("web-pages.screen.curtainRefused"))] {
+    let (of, words) = one
+    let toasts = sfbase::app.toast.untracked().n
+    r.state("live", others=[], more=collections::ordered_map_from_array([(of, codec::Json::Number(1.0, None)), ("tookFrom", codec::Json::Array([settings::str("李雷")]))]))
+    r.t.draw()
+    if (sfbase::app.toast.untracked().n, sfbase::toast_words()) != (toasts + 1, words) { panic("\{of}: \{sfbase::app.toast.untracked().n - toasts} toasts: \{sfbase::toast_words()}, not \{words}") }
+  }
+  r.finish(error=settings::obj([("message", settings::str("连接断了"))]))
+  if r.sess().failure.untracked() != Some("连接断了") { panic("its end was not heard") }
+}
+
+///|
+test "files sent to a screen from a window of its own go on up once it is back in the first window, whichever answer was on its way: the first installed beside the one of its name, the next after it" {
+  for moment in ["drive.upload.part", "drive.name", "screen.install"] {
+    let r = window_rig()
+    window_popped(r)
+    nav_rested(r.t)
+    let wid = r.t.windows_beside()[0].0
+    let s = r.sess()
+    // (of its own name refused, the next one free; a part more had with each)
+    let answer = fn(name : String, p : codec::Json, bytes : Option[Bytes]) -> Option[Result[codec::Json, codec::Json]] {
+      match name {
+        "drive.name" => Some(Ok(settings::obj([("name", settings::str("Demo 2.ipa"))])))
+        "screen.install" => Some(Ok(settings::obj([("app", settings::str("com.example.demo"))])))
+        "drive.upload.part" if settings::text(Some(p), "path") == "Demo.ipa" => Some(Err(settings::obj([("code", settings::str("exists")), ("message", settings::str("there is one"))])))
+        "drive.upload.part" => {
+          let have = settings::number(Some(p), "offset") + collections::opt_unwrap(bytes).length().to_double()
+          let entry : Array[(String, codec::Json)] = if have >= settings::number(Some(p), "total") { [("entry", settings::obj([("name", settings::str("there"))]))] } else { [] }
+          Some(Ok(settings::obj(collections::arr_concat([("have", codec::Json::Number(have, None))], entry))))
+        }
+        _ => None
+      }
+    }
+    // (held: the first of `moment` that the free name's file asks)
+    r.holds.v = [moment]
+    r.answer.v = fn(name, p) {
+      let (_, _, bytes) = r.calls[r.calls.length() - 1]
+      let first = name == moment && r.held.is_empty() && (name != "drive.upload.part" || settings::text(Some(p), "path") != "Demo.ipa")
+      if first { None } else { answer(name, p, bytes) }
+    }
+    r.t.in_window(wid, fn() {
+      let of = fn(name : String, size : Int) { hostapi::Picked::{ name: name, bytes: collections::bytes_make(size, 1.to_byte()), held: 0, size: size.to_double(), src: "" } }
+      s.send_files([of("Demo.ipa", 600 * 1024)], DropTo::{ folder: "/tmp/drops", reveal: false, install: true })
+      s.send_files([of("notes.txt", 11)], DropTo::{ folder: "/Users/lin/Downloads", reveal: true, install: false })
+    })
+    r.t.draw()
+    if r.held.length() != 1 { panic("\{moment}: \{r.held.length()} held") }
+    let (name, p, bytes) = r.calls[r.calls.length() - 1]
+    if name != moment { panic("\{moment}: \{name} asked last") }
+    window_back(r, wid)
+    (r.held[0])(collections::opt_unwrap(answer(name, p, bytes)))
+    r.t.draw()
+    let went = collections::arr_map(s.drops, fn(f) { f.name.untracked() + " " + f.state.untracked() })
+    if went != ["Demo 2.ipa done", "notes.txt done"] || r.told("screen.install").length() != 1 { panic("\{moment}: " + went.join(", ") + ", installed \{r.told("screen.install").length()} times") }
+  }
+}
+
+///|
+test "a paste sent from a window of its own is over as it is answered once the screen is back in the first window, words or a picture: the next one goes" {
+  for picture in [false, true] {
+    let r = window_rig()
+    driven(r)
+    window_popped(r)
+    nav_rested(r.t)
+    let wid = r.t.windows_beside()[0].0
+    let pasted = fn() {
+      if picture { r.t.clipboard_gives_png("\x89PNG\r\n\x1a\n-a-picture".to_bytes()) } else { r.t.clipboard_gives("hello") }
+      paste_asked(r.sess(), r.ui())
+      // (what the clipboard holds comes as the next frame begins)
+      r.t.run_for(ui::move_most_ms)
+    }
+    r.holds.v = ["screen.clipboard"]
+    r.t.in_window(wid, pasted)
+    if r.held.length() != 1 || !r.sess().pasting.untracked() { panic("picture \{picture}: \{r.held.length()} sent") }
+    window_back(r, wid)
+    (r.held[0])(Ok(codec::Json::Null))
+    r.t.draw()
+    pasted()
+    if r.held.length() != 2 { panic("picture \{picture}: the next not sent; at it \{r.sess().pasting.untracked()}, driven \{r.sess().driving()}, \{r.sess().clip_types().length()} kinds, read \{r.ui().reading.untracked() is Some(_)}, owed \{r.ui().paste_owed is Some(_)}, said \{sfbase::toast_words()}") }
+  }
+}
+
+///|
+test "a device's case asked for from a window of its own comes once the device is back in the first window, the rest of it asked for then" {
+  case_came.clear()
+  case_asked.clear()
+  let r = window_rig()
+  window_popped(r)
+  nav_rested(r.t)
+  let wid = r.t.windows_beside()[0].0
+  r.holds.v = ["screen.chrome"]
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("chrome", codec::Json::Array([case_panel()])), ("turn", codec::Json::Number(0.0, None))]))
+  r.t.run_for(ui::move_most_ms)
+  if r.held.length() != 1 { panic("its case asked for \{r.held.length()} times") }
+  window_back(r, wid)
+  (r.held[0])(Ok(settings::obj([("body", settings::str(body_png)), ("buttons", settings::obj([]))])))
+  r.t.run_for(ui::move_most_ms)
+  if case_came.length() != 1 || r.held.length() != 2 { panic("\{case_came.length()} came, \{r.held.length()} asked for") }
+  case_came.clear()
+  case_asked.clear()
+}
+
+///|
+/// The rig's screen opened in a window of its own beside its page in the first.
+fn window_twice(r : ScreenRig) -> Unit {
+  if !sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })) { panic("no window") }
+}
+
+///|
+/// The rig's windows at rest, one beside the first with the same screen (window_twice): that one.
+fn window_rested(r : ScreenRig) -> Int {
+  r.t.run_for(ui::move_most_ms)
+  nav_rested(r.t)
+  r.t.windows_beside()[0].0
+}
+
+///|
+/// What window `wid` of the rig said last by a toast.
+fn window_said(r : ScreenRig, wid : Int) -> String {
+  let said = signals::ref_new("")
+  r.t.in_window(wid, fn() { said.v = sfbase::toast_words() })
+  said.v
+}
+
+///|
+test "a device in the first window and in one of its own at once: what came of 截图 is said in the window it was pressed in, in that one alone; that window closed before the answer, in the other" {
+  let r = window_rig()
+  simulator_live(r)
+  window_twice(r)
+  let wid = window_rested(r)
+  let says = fn(w : Int) { window_said(r, w) }
+  r.holds.v = ["screen.screenshot"]
+  for one in [(wid, "甲", false), (0, "乙", false), (wid, "丙", true)] {
+    let (at, words, closed) = one
+    let before = (says(0), says(wid))
+    r.t.in_window(at, fn() { r.tap_label(tr("web-pages.screen.device.shot")) })
+    r.t.run_for(ui::move_most_ms)
+    if closed {
+      r.t.close_window_beside(wid)
+      r.t.run_for(ui::move_most_ms)
+    }
+    (r.held[r.held.length() - 1])(Err(settings::obj([("message", settings::str(words))])))
+    r.t.run_for(ui::move_most_ms)
+    let now = (says(0), if closed { before.1 } else { says(wid) })
+    // (under what came of the one before it, still read)
+    let there = if at == 0 || closed { now.0 } else { now.1 }
+    let other = if at == 0 || closed { now.1 == before.1 } else { now.0 == before.0 }
+    if !there.ends_with(words) || !other { panic("\{words}, pressed in window \{at}, closed \{closed}: the first says \{now.0}, its own \{now.1}") }
+  }
+}
+
+///|
+test "a device in two windows: what was pressed in each answered in one go, each says its own; one answered as the second window opens, said in the first; one pressed in a page left since, by the page still there; one answered as the first opens its page again, still by the one it was pressed in" {
+  let r = window_rig()
+  simulator_live(r)
+  r.holds.v = ["screen.screenshot"]
+  let shot = fn(at : Int) {
+    r.t.in_window(at, fn() { r.tap_label(tr("web-pages.screen.device.shot")) })
+    r.t.run_for(ui::move_most_ms)
+  }
+  let answer = fn(i : Int, words : String) { (r.held[i])(Err(settings::obj([("message", settings::str(words))]))) }
+  shot(0)
+  // (told in one go, as the core's messages of one frame are: the second's page made before the first says it)
+  signals::batch(fn() {
+    window_twice(r)
+    answer(0, "甲")
+  })
+  let wid = window_rested(r)
+  let says = fn(when : String, first : String, own : String) {
+    r.t.run_for(ui::move_most_ms)
+    let now = (window_said(r, 0), window_said(r, wid))
+    if now != (first, own) { panic("\{when}: the first says \{now.0}, not \{first}; its own \{now.1}, not \{own}") }
+    // (over: what is said next stands alone)
+    r.t.run_for(sf::toast_ms)
+  }
+  says("answered as the second opens", "甲", "")
+  shot(0)
+  shot(wid)
+  signals::batch(fn() {
+    answer(1, "乙")
+    answer(2, "丙")
+  })
+  says("both answered in one go", "乙", "丙")
+  shot(0)
+  sfbase::app.nav.pop() |> ignore
+  nav_rested(r.t)
+  answer(3, "丁")
+  says("its page left before the answer", "", "丁")
+  for opened_last in [true, false] {
+    let one = r.held.length()
+    shot(wid)
+    let open = fn() { sfbase::app.nav.push(.Screen({ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })) }
+    signals::batch(fn() {
+      if !opened_last { open() }
+      answer(one, "戊")
+      if opened_last { open() }
+    })
+    says("answered as the first opens its page again, that \{opened_last} after it", "", "戊")
+    sfbase::app.nav.pop() |> ignore
+    nav_rested(r.t)
+  }
+}
+
+///|
+/// Where window `wid` of the rig shows `words`, if it does.
+fn window_at(r : ScreenRig, wid : Int, words : String) -> Option[(Double, Double, Double, Double)] {
+  let at : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+  r.t.in_window(wid, fn() { at.v = r.t.rect_of(words) })
+  at.v
+}
+
+///|
+test "a device in two windows, one wide and one narrow: what is done with it beside it in the wide one alone, whichever was made last, a file sent to it at the foot of that there and in a card in the narrow one; what came of a press said in its own window, in the first still as the other is closed or taken back" {
+  aw_words()
+  for how in [("the first narrow, the other closed", false, false), ("the first narrow, the other taken back", false, true), ("the first wide, the other closed", true, false)] {
+    let (tag, first_wide, back) = how
+    let r = window_rig()
+    simulator_live(r)
+    if first_wide { r.t.set_window_beside_size(1, 480.0, 760.0) } else { r.t.resize(600.0, 800.0) }
+    window_twice(r)
+    let wid = window_rested(r)
+    let (wide, narrow) = if first_wide { (0, wid) } else { (wid, 0) }
+    rs_pane(r, true)
+    let row = rs_word("darkMode")
+    let beside = match window_at(r, wide, row) { Some(p) => p, None => panic("\{tag}: nothing beside the device in the wide one") }
+    if window_at(r, narrow, row) is Some(_) { panic("\{tag}: beside the device in the narrow one") }
+    let s = r.sess()
+    s.drops.push(ScreenDropItem::{
+      serial: 1, folder: "/tmp/up", reveal: false, install: true, bytes: "x".to_bytes(),
+      name: signals::signal("Demo.ipa"), tried: sf::LiveArray::from([]), sent: signals::signal(1),
+      state: signals::signal("going"), error: "", installed: "", id: signals::signal("a"),
+    })
+    s.drops_told.set(s.drops_told.untracked() + 1)
+    r.t.run_for(ui::move_most_ms)
+    let (there, here) = (window_at(r, wide, "Demo.ipa"), window_at(r, narrow, "Demo.ipa"))
+    if !(there is Some(p) && p.0 >= beside.0 - 40.0 && p.1 > beside.1) || here is Option::None { panic("\{tag}: the file sent shown in the wide one \{there is Some(_)}, in the narrow one \{here is Some(_)}") }
+    s.drops.clear()
+    s.drops_told.set(s.drops_told.untracked() + 1)
+    r.holds.v = ["screen.screenshot"]
+    let said = fn(at : Int, words : String, there : Array[Int]) {
+      r.t.in_window(at, fn() { r.tap_label(tr("web-pages.screen.device.shot")) })
+      r.t.run_for(ui::move_most_ms)
+      (r.held[r.held.length() - 1])(Err(settings::obj([("message", settings::str(words))])))
+      r.t.run_for(ui::move_most_ms)
+      for one in there {
+        let now = window_said(r, one)
+        if now != (if one == at { words } else { "" }) { panic("\{tag}: \{words}, pressed in window \{at}: window \{one} says \{now}") }
+      }
+      // (over: what is said next stands alone)
+      r.t.run_for(sf::toast_ms)
+    }
+    said(0, "甲", [0, wid])
+    said(wid, "乙", [0, wid])
+    if back { window_back(r, wid) } else { r.t.close_window_beside(wid) }
+    r.t.run_for(ui::move_most_ms)
+    said(0, "丙", [0])
+  }
+}
+
+///|
+test "a device on two pages by touch, one wide and one narrow, whichever was made last: its keys once on each, by the device or under it; so too as the first becomes narrow, or wide" {
+  aw_words()
+  let shot = tr("web-pages.screen.device.shot")
+  for first_wide in [true, false] {
+    let r = if first_wide { screen_rig(w=1280.0, h=800.0) } else { screen_rig() }
+    windows_of_run(r)
+    if first_wide { r.t.set_window_beside_size(1, 390.0, 844.0) }
+    simulator_live(r)
+    window_twice(r)
+    let wid = window_rested(r)
+    for turned in [false, true] {
+      if turned {
+        if first_wide { r.t.resize(390.0, 844.0) } else { r.t.resize(1280.0, 800.0) }
+        r.t.run_for(ui::move_most_ms)
+      }
+      for at in [0, wid] {
+        let keys = signals::ref_new(0)
+        r.t.in_window(at, fn() { keys.v = r.t.all(.Button, label=shot).length() })
+        if keys.v != 1 { panic("the first wide \{first_wide != turned}, was \{first_wide}, window \{at}: \{shot} there \{keys.v} times") }
+      }
+    }
+  }
+}
+
+///|
+test "how a device in two windows is set could not be read: why said in each window that shows 调试, in no other" {
+  aw_words()
+  for wide in [true, false] {
+    let r = window_rig()
+    if !wide { r.t.set_window_beside_size(1, 480.0, 760.0) }
+    r.holds.v = ["screen.settings"]
+    simulator_live(r)
+    window_twice(r)
+    let wid = window_rested(r)
+    rs_pane(r, true)
+    (r.held[r.held.length() - 1])(Err(settings::obj([("message", settings::str("读不到"))])))
+    r.t.run_for(ui::move_most_ms)
+    let now = (window_said(r, 0), window_said(r, wid))
+    if now != ("读不到", if wide { "读不到" } else { "" }) { panic("the other wide \{wide}: the first says \{now.0}, the other \{now.1}") }
+  }
+}
+
+///|
+test "a device in two windows, asked for something in one: the panel that was asked in shut, one open in the other there still, 重启 App turning in both till it is answered, what came of it said where it was asked" {
+  aw_words()
+  let relaunch = rs_word("relaunch")
+  for at_first in [true, false] {
+    let ways = rs_ways()
+    let r = window_rig(doing=ways.told)
+    simulator_live(r)
+    window_twice(r)
+    let wid = window_rested(r)
+    rs_kept(r, ways, ["screen.relaunch"])
+    let (here, there) = if at_first { (0, wid) } else { (wid, 0) }
+    let turning = fn() { collections::arr_map([here, there], fn(w) {
+      let n = signals::ref_new(0)
+      r.t.in_window(w, fn() { n.v = if collections::arr_all(rs_under(r, relaunch), fn(b) { b.disabled }) { occ_rings(r.t).length() } else { 0 } })
+      n.v
+    }) }
+    r.t.in_window(there, fn() {
+      debug_link_open(r.sess(), r.ui(), debug_at(.Unanchored))
+      logs_rest(r)
+      r.t.type_text("https://a")
+    })
+    r.t.in_window(here, fn() {
+      rs_press(r, relaunch)
+      rs_press(r, "Other")
+      if !rs_panels(r).is_empty() { panic("asked in the first \{at_first}: the panels there still " + rs_panels(r).join("|")) }
+    })
+    if turning() != [1, 1] { panic("asked in the first \{at_first}: \{turning()[0]} rings there, \{turning()[1]} in the other") }
+    rs_answer(r, ways, rs_yes())
+    let said = [window_said(r, here), window_said(r, there)]
+    if turning() != [0, 0] || said != [sf::t("web-pages.screen.debug.relaunched", args=[("name", "Other")]), ""] { panic("asked in the first \{at_first}, answered: \{turning()[0]} and \{turning()[1]} rings; said " + said.join("|")) }
+    r.t.in_window(there, fn() {
+      if rs_panels(r) != [rs_word("openUrl")] || r.t.get(.TextField, label="https://").value != "https://a" { panic("asked in the first \{at_first}: the panel of the other window gone, or what was typed in it") }
+      shut(r)
+    })
+  }
 }
 
 ///|

@@ -100,18 +100,25 @@ fn HotSessionRow::written(
 /// The columns of a `session` row a put sets, in `sql_session_upsert`'s order.
 let SESSION_SET : Array[String] = ["listed", "ord", "last_active", "process", "connect", "archived_at", "turns", "summary"]
 
-/// A session's row put with its ten values bound, the columns `set` names alone updated where the row is held, so an
-/// index of columns that did not move (`session_listed`, `session_listed_key`, `session_active_list`,
-/// `session_connect_active`) is not written; `SESSION_SET` whole is `sql_session_upsert`.
+let SESSION_PUT_HEAD : String = "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+
+/// A session's row put with its ten values bound, the columns `set` names alone updated where the row is held and at
+/// least one of them differs, so an index of columns that did not move (`session_listed`, `session_listed_key`,
+/// `session_active_list`, `session_connect_active`) is not written; `SESSION_SET` whole is `sql_session_upsert`.
 pub fn sql_session_put(set : Array[String]) -> String {
+  if set.length() == 0 { panic("sql_session_put: empty set") }
   let parts : Array[String] = []
-  for c in set { parts.push(c + " = excluded." + c) }
-  "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET " + parts.join(", ")
+  let guards : Array[String] = []
+  for c in set {
+    parts.push(c + " = excluded." + c)
+    guards.push("session." + c + " IS NOT excluded." + c)
+  }
+  SESSION_PUT_HEAD + "ON CONFLICT (station, key) DO UPDATE SET " + parts.join(", ") + " WHERE " + guards.join(" OR ")
 }
 
 /// Whether a statement puts one session's row of its ten values (`sql_session_upsert` or `sql_session_put`).
 pub fn sql_is_session_put(stmt : String) -> Bool {
-  stmt.starts_with(sql_session_put([]))
+  stmt.starts_with(SESSION_PUT_HEAD)
 }
 
 /// The columns `now` moves over `old` as SQLite holds it: `ord` by its bits, every column where `old` is not `exact`.

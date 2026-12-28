@@ -143,11 +143,15 @@ fn SteerQueue::notices_given(self : SteerQueue) -> Int64 {
   upto
 }
 
-fn fresh_notices(run : Option[Running], notes : Array[InboxNotice]) -> Array[InboxNotice] {
-  let r = match run { Some(v) => v; None => return notes }
-  let upto = r.queue.notices_given()
+fn fresh_notices(run : Option[Running], notes : Array[InboxNotice], blocked_from~ : Option[Int64] = None, hold_all~ : Bool = false) -> Array[InboxNotice] {
+  if hold_all { return [] }
+  let upto = match run { Some(v) => v.queue.notices_given(); None => 0L }
   let out : Array[InboxNotice] = []
-  for n in notes { if n.id > upto { out.push(n) } }
+  for n in notes {
+    if n.id <= upto { continue }
+    if blocked_from is Some(limit) && n.id >= limit { continue }
+    out.push(n)
+  }
   out
 }
 

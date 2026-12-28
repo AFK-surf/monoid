@@ -441,18 +441,12 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 
 ///|
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_body
+// moved to 00_init_order.pion: debug_logs_room
 
 ///|
-/// What App, 日志 or 设备 holds in 日志's panel made of nodes, as one: as far apart as what debug_body holds.
+/// What the log's lines are in: apart, as one goes over several lines of its own, with room under the last.
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_tab_box
-
-///|
-/// Rows of a panel's group that come and go together (matched or not, the app started again), as far apart as the
-/// group's (panel_group_box's).
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_rows_box
+// moved to 00_init_order.pion: debug_lines_box
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -544,12 +538,10 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 // moved to 00_init_order.pion: debug_pane_box
 
 ///|
+/// 日志 over its lines in 调试 beside the device, 复制日志 at its end, whose words end where the rows' do: as tall as that
+/// from before there is anything to copy.
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_device_box
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: debug_pane_head
+// moved to 00_init_order.pion: debug_logs_head
 
 ///|
 // kept across runs: a value (no field of it changes)

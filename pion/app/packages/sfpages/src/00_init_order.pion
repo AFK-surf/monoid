@@ -8196,12 +8196,6 @@ let debug_row_h : Double = 56.0
 // origin: screen_debug.mbt:35:1:31:31
 let debug_rail_gap : Double = 8.0
 
-// origin: screen_debug.mbt:40:1:28:28
-let debug_tab_logs : Int = 1
-
-// origin: screen_debug.mbt:44:1:30:30
-let debug_tab_device : Int = 2
-
 // origin: screen_debug.mbt:48:1:32:32
 let duo_cover_shape : Double = 0.695
 
@@ -8217,14 +8211,8 @@ let volume_slider_w : Double = 200.0
 // origin: screen_debug.mbt:383:1:32:32
 let volume_slider_h : Double = 28.0
 
-// origin: screen_debug.mbt:1172:1:51:51
-let debug_appearances : Array[(String, String)] = [("light", "web-pages.screen.debug.light"), ("dark", "web-pages.screen.debug.dark")]
-
 // origin: screen_debug.mbt:1177:1:50:50
 let debug_text_sizes : Array[(String, String)] = [("small", "web-pages.screen.debug.textSmall"), ("large", "web-pages.screen.debug.textDefault"), ("extra-extra-large", "web-pages.screen.debug.textLarge"), ("accessibility-large", "web-pages.screen.debug.textLargest")]
-
-// origin: screen_debug_node.mbt:135:1:34:34
-let debug_field_under : Double = ui::Space::px(.S1)
 
 // origin: screen_drops.mbt:9:1:24:24
 let drop_tries : Int = 50
@@ -8934,18 +8922,13 @@ fn bar_high() -> ui::Style {
 let net_panel_w : Double = 280.0
 
 // origin: screen_styles.mbt:576:1:30:30
-fn debug_body() -> ui::Style {
-  css_kept("w=Full px=S3 py=S2 gap=S1")
+fn debug_logs_room() -> ui::Style {
+  css_kept("w=Full pt=S2")
 }
 
 // origin: screen_styles.mbt:581:1:33:33
-fn debug_tab_box() -> ui::Style {
-  css_kept("w=Full gap=S1")
-}
-
-// origin: screen_styles.mbt:587:1:34:34
-fn debug_rows_box() -> ui::Style {
-  css_kept("w=Full")
+fn debug_lines_box() -> ui::Style {
+  css_kept("w=Full pb=S2 gap=S1")
 }
 
 // origin: screen_styles.mbt:591:1:34:34
@@ -9034,17 +9017,12 @@ fn debug_tools_column() -> ui::Style {
 
 // origin: screen_styles.mbt:676:1:34:34
 fn debug_pane_box() -> ui::Style {
-  css_kept("bg=Surface px=S3 py=S3 gap=S2")
-}
-
-// origin: screen_styles.mbt:680:1:36:36
-fn debug_device_box() -> ui::Style {
-  css_kept("w=Full gap=S2")
+  css_kept("bg=Surface px=S2 py=S2 gap=S1")
 }
 
 // origin: screen_styles.mbt:684:1:35:35
-fn debug_pane_head() -> ui::Style {
-  css_kept("row w=Full align=ACenter justify=JBetween")
+fn debug_logs_head() -> ui::Style {
+  css_kept("row w=Full min_h=S7 pr=S1_5 align=ABaseline justify=JBetween")
 }
 
 // origin: screen_styles.mbt:688:1:33:33

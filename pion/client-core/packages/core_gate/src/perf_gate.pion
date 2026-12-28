@@ -613,6 +613,17 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   for s in whole {
     asked.push(s)
   }
+  // (`chat_filter.pion` makes these of parts, so `store_statements` reads none of them whole: asked as they are made)
+  for sql in [
+    store::sql_chat_window_groups(),
+    store::sql_chat_window_groups_unread(),
+    store::sql_chat_window_groups_tag(),
+    store::sql_chat_window_groups_tag_unread(),
+    store::sql_chat_window_groups_active(),
+    store::sql_chat_window_groups_tag_active(),
+  ] {
+    asked.push(StoreStatement::{ file: "chat_filter.pion", line: 0, sql })
+  }
   for db in g.dbs {
     for sql in db.gs.seen.keys() {
       asked.push(StoreStatement::{ file: "ran", line: 0, sql })

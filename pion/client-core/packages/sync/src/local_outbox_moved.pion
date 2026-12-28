@@ -371,7 +371,7 @@ fn LocalOutbox::answer_moved_send(self : LocalOutbox, rt : effect::Runtime, deli
           }
           match base_codec::json_get(j, "n") {
             Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 && said == client_key => {
-              let _ = self.keep_message_ack(st, th, client_key, n.to_int())
+              let _ = self.keep_message_ack(st, th, client_key, n.to_int(), reply_body=Some(reply.body))
             }
             _ => ()
           }

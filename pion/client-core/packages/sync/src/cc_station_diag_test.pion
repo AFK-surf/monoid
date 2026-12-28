@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "mesh"
 import "store"
 
 fn sdg_must(ok : Bool, what : String) -> Unit {
@@ -188,4 +189,25 @@ test "R2 stationDiag: an open diagnostic page receives the newly sampled route a
   rx[0] += 1L
   core.net_sample(station)
   sdg_must(ops_frames(core).length() == 0, "traffic counters alone leave the diagnostic projection unchanged")
+}
+
+test "stationDiag: a pre-head transport failure identifies the route of the failed open" {
+  let rt = effect::Runtime::new()
+  let core = sdg_core(rt, HeldStation::new())
+  let station = OPS_WS + "/st1"
+  core.set_station_net_reader(station, fn() -> Option[base_codec::Json] {
+    Some(base_codec::json_obj([("path", base_codec::json_str("relay")), ("relay", base_codec::json_str("old.example.test"))]))
+  })
+  core.net_sample(station)
+  for route in [("Mesh/direct", "17"), ("Hub", "")] {
+    let (path, uid) = route
+    let e = events_head_error(mesh::MeshError::new("mesh", "read error", "stream reset"), path, uid, "trace-test")
+    core.events.link.ended(false, false, false, Some(e))
+    core.note_station_link(station, ConnectionState::Reconnecting(2000))
+    let diag = sdg_value(core, 8)
+    let copy = sdg_text(diag, "copyText")
+    sdg_must(sdg_cause(diag) == "events_head" && sdg_text(diag, "hopsSummary") == "链路已通，但事件流未能打开", "event open is distinct from dialing: " + copy)
+    sdg_must(copy.contains("events-head: path=" + path) && copy.contains("cause=stream reset") && copy.contains("traceparent=trace-test"), "same-attempt evidence: " + copy)
+    sdg_must(!copy.contains("Last route:") && (uid == "" || copy.contains("uid=" + uid)), "only the failed attempt's route: " + copy)
+  }
 }

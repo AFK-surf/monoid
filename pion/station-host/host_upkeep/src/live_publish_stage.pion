@@ -79,35 +79,11 @@ struct LiveStagedPass {
 
 fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
   Ok(LiveStagedPass::{
-    seed: crypto::bytes_to_hex(ca_nonce()?),
-    seq: 0,
-    base: view.cat.base,
-    ws: view.ws,
-    origin: view.origin,
-    key: view.key,
-    client: view.client,
-    sink: view.cat.sink,
-    cas_order: [],
-    cas_by_stored: Map::new(),
-    bundles: [],
-    bundles_seen: Map::new(),
-    bundle_items: [],
-    bundle_item_set: Map::new(),
-    logs_by_batch: Map::new(),
-    resolved_logs: Map::new(),
-    verified_logs: Map::new(),
-    verified_sweep_paths: Map::new(),
-    uploaded_paths: [],
-    present: Map::new(),
-    newly_written: Map::new(),
-    meta: Map::new(),
-    attachment_budget: 8388608,
-    staged_bytes: 0L,
-    sent: 0,
-    missing: 0,
-    stepped: false,
-    files_left: false,
-    logs_left: false,
+    seed: crypto::bytes_to_hex(ca_nonce()?), seq: 0, base: view.cat.base, ws: view.ws, origin: view.origin, key: view.key,
+    client: view.client, sink: view.cat.sink, cas_order: [], cas_by_stored: Map::new(), bundles: [], bundles_seen: Map::new(),
+    bundle_items: [], bundle_item_set: Map::new(), logs_by_batch: Map::new(), resolved_logs: Map::new(), verified_logs: Map::new(),
+    verified_sweep_paths: Map::new(), uploaded_paths: [], present: Map::new(), newly_written: Map::new(), meta: Map::new(),
+    attachment_budget: 8388608, staged_bytes: 0L, sent: 0, missing: 0, stepped: false, files_left: false, logs_left: false,
   })
 }
 
@@ -278,7 +254,8 @@ fn LiveStagedPass::verify_log_keys(self : LiveStagedPass, check : Map[String, Bo
 fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : String,
   head : station_replica::Head, plan : LivePlan, carry : LiveCarry,
   step_at : Int64, step_staged : Int64, prefetched_logs : Option[Map[String, Bytes]] = None,
-  step_stats : Option[S3StepStats] = None) -> Result[Unit, String] {
+  step_stats : Option[S3StepStats] = None, step_ms : Int64 = LIVE_STEP_MS,
+  on_log_step : () -> Result[Bool, String] = fn() { Ok(true) }) -> Result[Unit, String] {
   let available = if plan.base.is_none() {
     self.verify_log_keys(plan.log_check, plan.log_required)?
   } else {
@@ -286,12 +263,19 @@ fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : St
   }
   let mut logs_sent = 0
   let mut log_bytes = 0L
+  let mut step_at = step_at
   for i in 0..<head.batches.length() {
     if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
     if logs_sent > 0 && (self.staged_bytes + log_bytes >= step_staged || clock_monotonic_us() >= step_at) {
-      self.stepped = true
-      self.logs_left = true
-      break
+      if on_log_step()? {
+        self.stepped = true
+        self.logs_left = true
+        break
+      }
+      logs_sent = 0
+      log_bytes = 0L
+      self.uploaded_paths.clear()
+      step_at = clock_monotonic_us() + step_ms * 1000L
     }
     let batch = head.batches[i]
     if !station_replica::is_batch(batch) || self.resolved_logs.contains(batch) || self.logs_by_batch.contains(batch) {
@@ -359,6 +343,7 @@ struct LivePlan {
   confirmed_broken_paths : Map[String, String]
   confirmed_broken_locators : Map[String, String]
   existing : Map[String, Bool]
+  init_pages : Map[String, String]
   mod_seq : Int
   sweep_seq : Int
 }
@@ -368,8 +353,10 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   carry : LiveCarry, step_ms : Int64, step_staged : Int64, prefetched_logs : Option[Map[String, Bytes]] = None,
   on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {},
   step_stats : Option[S3StepStats] = None,
-  on_oversized : (String) -> Unit = fn(_) {}) -> Result[LiveStagedPass, String] {
+  on_oversized : (String) -> Unit = fn(_) {},
+  on_log_step : () -> Result[Bool, String] = fn() { Ok(true) }) -> Result[LiveStagedPass, String] {
   let stager = LiveStagedPass::new(plan.view)?
+  if let Some(ss) = step_stats { ss.skip_missing = 0; ss.skip_oversized = 0; ss.skip_read_err = 0 }
   for h in plan.inv.present.keys() { stager.present.set(h, true) }
   let paths : Map[String, String] = Map::new()
   let ask = fn(batch : Array[String]) -> Result[Unit, String] {
@@ -382,8 +369,16 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   let mut shared_at = 0
   let mut small = 0
   let step_at = clock_monotonic_us() + step_ms * 1000L
-  stager.upload_logs(level, data, head, plan, carry, step_at, step_staged, prefetched_logs=prefetched_logs, step_stats=step_stats)?
-  if stager.logs_left { live_note_step_remaining(plan, stager, head, tf, step_stats); return Ok(stager) }
+  let log_step = fn() -> Result[Bool, String] {
+    if let Some(ss) = step_stats { if !ss.remaining_known { live_note_step_remaining(plan, stager, head, tf, step_stats) } }
+    on_log_step()
+  }
+  stager.upload_logs(level, data, head, plan, carry, step_at, step_staged, prefetched_logs=prefetched_logs, step_stats=step_stats, step_ms=step_ms, on_log_step=log_step)?
+  if stager.logs_left {
+    if match step_stats { Some(ss) => !ss.remaining_known; None => false } { live_note_step_remaining(plan, stager, head, tf, step_stats) }
+    return Ok(stager)
+  }
+  let step_at = clock_monotonic_us() + step_ms * 1000L
   for i in 0..<plan.need.length() {
     if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
     if i == plan.attachments {
@@ -429,7 +424,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
       ask(batch)?
     }
     if !attachment && stager.present.contains(hash) { continue }
-    if attachment && !chunk && head.files[hash] > PLACE_MOST.to_int64() { on_oversized(hash); live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])?; continue }
+    if attachment && !chunk && head.files[hash] > PLACE_MOST.to_int64() { on_oversized(hash); live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash], step_stats=step_stats, reason="oversized")?; continue }
     let path = paths.get(hash).unwrap_or("")
     let mut used = path
     let mut miss_r = ""
@@ -451,7 +446,10 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
         if let Some(ss) = step_stats { ss.uploaded_chunks += 1; ss.uploaded_bytes += b.length().to_int64() }
       }
       None if tf.contains(hash) => return s3_missing_chunk(on_chunk_miss, if path == "" { "source_none" } else if reloaded && (miss_r == "hash_changed" || miss_r == "origin_not_file") { "reload_err" } else { "reload_none" }, hash, miss_r, used)
-      None => { if miss_r == "oversized" { on_oversized(hash) }; live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash])? }
+      None => {
+        let skip_r = if miss_r == "oversized" { on_oversized(hash); "oversized" } else if miss_r == "origin_missing" || path == "" { "missing" } else { "read_err" }
+        live_stage_missing_attachment(plan, stager, carry, hash, head.files[hash], step_stats=step_stats, reason=skip_r)?
+      }
     }
   }
   live_note_step_remaining(plan, stager, head, tf, step_stats)
@@ -646,6 +644,7 @@ fn live_commit_pass(
           } else {
             None
           }
+          cat.forbid_remote_leaf_reads = allow_contended_retry
           let pub_res = match step_plan {
             Some(pp) => s3_step("head", fn() { view.publish_prewritten(heads, pp, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_root=pw_root_valid, commit_now=commit_now) })
             None => {
@@ -653,6 +652,7 @@ fn live_commit_pass(
               s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now) })
             }
           }
+          cat.forbid_remote_leaf_reads = false
           if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
           if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
           cat.unpublished = None
@@ -765,6 +765,7 @@ fn live_commit_pass(
     head_started = true
     if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
     cat.unpublished = Some([])
+    cat.forbid_remote_leaf_reads = allow_contended_retry
     let pub_res = match main_plan {
       Some(pp) => s3_step("head", fn() { view.publish_prewritten(heads, pp, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_root=pw_root_valid, commit_now=commit_now) })
       None => {
@@ -774,6 +775,7 @@ fn live_commit_pass(
         s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now) })
       }
     }
+    cat.forbid_remote_leaf_reads = false
     if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
     if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
     cat.unpublished = None
