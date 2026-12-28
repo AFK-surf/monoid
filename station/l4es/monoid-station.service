@@ -38,6 +38,14 @@ RestartMode=direct
 # guest powers off, before they can keep the volume from its unmount.
 KillMode=process
 OOMPolicy=continue
+# A stop by systemd is the guest powering off (L4ES stops the sandbox, or drains or reinstalls its node), and sbx-node
+# destroys a guest that has not powered off in 30 s. After this unit stops, the cleanup may take 5 s and the unmount
+# 18 s (its last checkpoint and its lease release), so the station has 7 s here: 7 + 5 + 18 = 30. Then systemd kills
+# the launcher and no other (KillMode=process); the station's own process and what it started are the cleanup's to end.
+# systemd's default is 90 s: a station slow to stop would take the unmount's time, and the guest would be destroyed
+# with the volume mounted. A station that ends by itself (42, or the installer's SIGTERM on a new release) is not a
+# stop by systemd, and this limit does not apply to it.
+TimeoutStopSec=7
 
 [Install]
 WantedBy=multi-user.target

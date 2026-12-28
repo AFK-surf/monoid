@@ -15,7 +15,13 @@ This directory is the image's one source: Monoid builds and publishes it, L4ES o
   later boot. The guest lives only while the station runs or is about to start again: when the unit ends for good (exit
   42, the station went to sleep, which Hub wakes through the cloud; 2, no station to start: uninstalled, or no identity
   on the volume and no enrollment secret; or five starts in ten minutes that did not stay up) the guest powers off. A
-  first boot that never enrolled cannot be woken after that: delete the station and make it again.
+  first boot that never enrolled cannot be woken after that: delete the station and make it again. A stop of the unit
+  by systemd is the guest powering off: L4ES stops the sandbox, or drains or reinstalls its node. L4ES's `sbx-node`
+  destroys a guest that has not powered off in 30 s. The unit gives the station 7 s to stop (`TimeoutStopSec=7`),
+  which leaves the cleanup its 5 s and the unmount its 18 s. After 7 s systemd kills the launcher and no other; the
+  cleanup ends the station's own process. A station that needs longer may not write what its next start takes up, and
+  that start then goes on as after a crash. The limit does not apply to a station that ends by itself: sleep, or the
+  installer's restart on a new release.
 - `monoid-station-cleanup.service` and `monoid-station-cleanup`: end what the station left running, before the guest
   unmounts the volume. The station's unit stops only the station (`KillMode=process`), so a restart on a new release
   keeps the jobs and agents' runners it started. They are still there when the guest powers off, and one with a file
