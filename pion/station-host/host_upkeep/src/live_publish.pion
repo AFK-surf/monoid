@@ -450,6 +450,7 @@ fn live_claimed(old : LiveHead, head : station_replica::Head, tf : Map[String,In
 }
 
 let LIVE_MAX_COMMIT_RETRIES : Int = 8
+let LIVE_PRECHECK_RETRY : String = "__live_precheck_retry__"
 
 // Unlocked `a:` archive reference precheck for CAS/chunk entries this pass expects to release.
 // Zero extra overhead when stepping on a whole head or when no stored entry is dropped.
@@ -507,31 +508,23 @@ fn live_precheck_releases(
   let mut check_seq = plan.mod_seq
   // If Phase 1B ran long enough for another writer to commit, refresh before prechecking
   // so we never return a stale `archive_pages_hash()` when old `A*` leaves stay readable.
+  let map_err = fn(e : String) -> Result[Option[ArchiveReleaseCheck],String] {
+    if e == S3_STOPPED || stop() { Err(S3_STOPPED) }
+    else if e == live_stale { Err(live_stale) }
+    else if live_is_stale_read_error(e) { Err(LIVE_PRECHECK_RETRY) }
+    else { Err(e) }
+  }
   if catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq {
-    match refresh() {
-      Ok((c, seq)) => { check_cat = c; check_seq = seq }
-      Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
-      Err(re) if re == live_stale => return Err(live_stale)
-      Err(_) => return Ok(None)
-    }
+    match refresh() { Ok((c, seq)) => { check_cat = c; check_seq = seq }; Err(re) => return map_err(re) }
   }
   match check_cat.precheck_archive_releases(candidates,stop=stop) {
     Ok(chk) => Ok(Some(chk))
-    Err(e) if e == S3_STOPPED || stop() => Err(S3_STOPPED)
-    Err(e) if live_is_stale_read_error(e) && catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq => {
-      let (cat, _) = match refresh() {
-        Ok(pair) => pair
-        Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
-        Err(re) if re == live_stale => return Err(live_stale)
-        Err(_) => return Ok(None)
-      }
-      match cat.precheck_archive_releases(candidates,stop=stop) {
-        Ok(chk) => Ok(Some(chk))
-        Err(re) if re == S3_STOPPED || stop() => Err(S3_STOPPED)
-        Err(_) => Ok(None)
-      }
+    Err(e) if e != S3_STOPPED && !stop() && live_is_stale_read_error(e) &&
+    catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq => {
+      let (cat, _) = match refresh() { Ok(pair) => pair; Err(re) => return map_err(re) }
+      match cat.precheck_archive_releases(candidates,stop=stop) { Ok(chk) => Ok(Some(chk)); Err(re) => map_err(re) }
     }
-    Err(_) => Ok(None)
+    Err(e) => map_err(e)
   }
 }
 
@@ -660,7 +653,16 @@ fn live_publish(
             None
           }
           // Phase 1B (cont.): unlocked `a:` archive reference precheck for released stored entries.
-          let archive_releases = match live_precheck_releases(level,head,tf,open_catalog,plan,stager) { Ok(v) => v; Err(e) => { note_commit(); return Err(e) } }
+          let archive_releases = match live_precheck_releases(level,head,tf,open_catalog,plan,stager) {
+            Ok(v) => v
+            Err(e) if e == LIVE_PRECHECK_RETRY && retries >= LIVE_MAX_COMMIT_RETRIES => None
+            Err(e) if e == LIVE_PRECHECK_RETRY => {
+              note_commit(); if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+              retries += 1; if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+              pass -= 1; continue
+            }
+            Err(e) => { note_commit(); return Err(e) }
+          }
           // Phase 1B (cont.): unlocked batch verification of aged/swept/z:-marked staged objects.
           match live_verify_staged_unlocked(plan, stager, carry, plan.cat.client.catalog_time()) {
             Ok(true) => ()

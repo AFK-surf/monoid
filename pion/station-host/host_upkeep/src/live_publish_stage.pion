@@ -643,6 +643,7 @@ fn live_commit_pass(
           } else {
             None
           }
+          cat.forbid_remote_leaf_reads = allow_contended_retry
           let pub_res = match step_plan {
             Some(pp) => s3_step("head", fn() { view.publish_prewritten(heads, pp, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_root=pw_root_valid, commit_now=commit_now) })
             None => {
@@ -650,6 +651,7 @@ fn live_commit_pass(
               s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now) })
             }
           }
+          cat.forbid_remote_leaf_reads = false
           if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
           if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
           cat.unpublished = None
@@ -762,6 +764,7 @@ fn live_commit_pass(
     head_started = true
     if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
     cat.unpublished = Some([])
+    cat.forbid_remote_leaf_reads = allow_contended_retry
     let pub_res = match main_plan {
       Some(pp) => s3_step("head", fn() { view.publish_prewritten(heads, pp, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_root=pw_root_valid, commit_now=commit_now) })
       None => {
@@ -771,6 +774,7 @@ fn live_commit_pass(
         s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now) })
       }
     }
+    cat.forbid_remote_leaf_reads = false
     if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
     if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
     cat.unpublished = None

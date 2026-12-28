@@ -120,7 +120,7 @@ fn live_settle_pub_err(
 ) -> Result[LiveCommitOutcome, String] {
   live_note_publish_err(cat, prewrite)
   cat.unpublished = None
-  if err == CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED {
+  if err == CATALOG_UNCONFIRMED_PREVIOUS_DEFERRED || err == CATALOG_COLD_LEAF_DEFERRED {
     if let Some(pw) = prewrite { pw.adopted_paths.clear() }
     return Ok(Retry(false))
   }
