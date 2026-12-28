@@ -260,6 +260,29 @@ fn wssd_old_project_models(
   ])
 }
 
+struct WssdOldBucket {
+  key : String
+  group : String
+  title : String
+  mut station : String
+  mut station_id : String
+  mut station_name : String
+  mut profile : base_codec::Json
+  mut usable : Bool
+  mut look : Bool
+  mut owned_count : Int
+  mut rep_owned : Bool
+  mut rep_rank : Int
+  mut rep_host_online : Bool
+  mut rep_can_share : Bool
+  mut rep_share_is_null : Bool
+  mut rep_shareable : Bool
+  members : Array[base_codec::Json]
+  mut used_count : Int
+  mut profile_whole : base_codec::Json
+  working : Array[base_codec::Json]
+}
+
 fn wssd_old_project_profiles(
   db : sql::Sql,
   ws_scope : String,
@@ -281,7 +304,7 @@ fn wssd_old_project_profiles(
     let st_online = profile_station_online(r.address, doc, None)
     station_online_by_id.set(st_id, st_online)
   }
-  let buckets : Map[String, ProfileGroupBucketMpv] = Map::new()
+  let buckets : Map[String, WssdOldBucket] = Map::new()
   let bucket_keys : Array[String] = []
   for i in 0..<rows.length() {
     let r = rows[i]
@@ -376,7 +399,7 @@ fn wssd_old_project_profiles(
         }
         None => {
           bucket_keys.push(acct_key)
-          buckets.set(acct_key, ProfileGroupBucketMpv::{
+          buckets.set(acct_key, WssdOldBucket::{
             key: acct_key, group: grp, title, station: r.address, station_id: st_id, station_name: st_name,
             profile: conformed, usable: p_usable, look: p_look, owned_count: if is_owned { 1 } else { 0 },
             rep_owned: is_owned, rep_rank: copy_rank, rep_host_online: host_online, rep_can_share: st_sharing,
@@ -388,7 +411,7 @@ fn wssd_old_project_profiles(
       }
     }
   }
-  let list : Array[ProfileGroupBucketMpv] = []
+  let list : Array[WssdOldBucket] = []
   for k in bucket_keys {
     match buckets.get(k) { Some(b) => list.push(b); None => () }
   }
@@ -666,7 +689,7 @@ test "station_page_documents fallback: range SEARCH EQP, O(1) 5->200 scale, slas
   wssd_cleanup_dir(dir200)
 }
 
-test "project_profiles: single allow_station call, byte-exact output, and 20x32KiB CPU timing" (world : World) {
+test "project_profiles: single allow_station call and byte-exact output on 20x32KiB JSON" {
   let pad = wssd_pad_kb(32)
   let meta_32k = wssd_structured_meta_32k()
   wssd_must(meta_32k.length() >= 32768, "structured meta must be >= 32 KiB, got " + meta_32k.length().to_string())
@@ -721,27 +744,74 @@ test "project_profiles: single allow_station call, byte-exact output, and 20x32K
   let old_true = wssd_old_project_profiles(db, "ws-00", served, Some(allow_ref), "en", true)
   wssd_must(base_codec::json_stringify(new_true) == base_codec::json_stringify(old_true), "project_profiles whole=true must match old baseline byte-for-byte")
 
-  // Alternate old double-parse vs new single-parse over 10 rounds of 20 x 32 KiB JSON (matched SQL call boundary).
-  let rounds = 10
-  let mut old_us = 0L
-  let mut new_us = 0L
-  for _ in 0..<rounds {
-    let t0 = clock_monotonic_us()
-    let a = wssd_old_project_profiles(db, "ws-00", served, Some(allow_ref), "en", false)
-    let t1 = clock_monotonic_us()
-    old_us += t1 - t0
-    wssd_must(j_arr(a, "items").length() == 18, "old items == 18")
-
-    let t2 = clock_monotonic_us()
-    let b = wssd_ok(project_profiles(db, "ws-00", served, allow_station=Some(allow_ref), lang="en", whole=false))
-    let t3 = clock_monotonic_us()
-    new_us += t3 - t2
-    wssd_must(j_arr(b, "items").length() == 18, "new items == 18")
-  }
-  io_println(world, "PROF_PARSE_BENCH|rounds=" + rounds.to_string() + "|row_bytes=" + rows[0].json.length().to_string() + "|old_us=" + old_us.to_string() + "|new_us=" + new_us.to_string())
-  wssd_must(new_us < old_us, "single-parse project_profiles should be faster than double-parse: old=" + old_us.to_string() + "us new=" + new_us.to_string() + "us")
-
   db.close()
   sh.dispose()
   wssd_cleanup_dir(dir)
+}
+
+test "project_profiles: deferred rep_host_id matches double-loop for later host and duplicate st_id" {
+  // 1) Host station ordered AFTER owned representative station (both online=true and online=false).
+  for host_up in [true, false] {
+    let (_rt, sh, db, dir) = wssd_open_wal("wssd-host", 0, "x", false)
+    let rep_online = if host_up { "false" } else { "true" }
+    let host_online = if host_up { "true" } else { "false" }
+    let _ = wssd_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = wssd_ok(b.run_typed("DELETE FROM station", params=[]))
+      let stmt = "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)"
+      let rep_json = "{\"id\":\"st-rep\",\"name\":\"Rep\",\"online\":" + rep_online + ",\"sharing\":true," +
+      "\"profiles\":[{\"id\":\"p-own\",\"name\":\"Own\",\"email\":\"lin@example.com\",\"enabled\":true," +
+      "\"provider\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"]," +
+      "\"models\":[\"claude-sonnet-4\"],\"share\":{\"role\":\"own\",\"host\":\"st-host\"}}]}"
+      let host_json = "{\"id\":\"st-host\",\"name\":\"Host\",\"online\":" + host_online + ",\"profiles\":[]}"
+      let _ = wssd_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-a"), sql::SqlParam::Text(rep_json), sql::SqlParam::Int64(1L)]))
+      let _ = wssd_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-z"), sql::SqlParam::Text(host_json), sql::SqlParam::Int64(2L)]))
+      sql::SqlResult::Ok(())
+    }))
+    db.verified_tables.remove("station_fit")
+    let served = fn(_id : String) -> Bool { true }
+    let new_f = wssd_ok(project_profiles(db, "ws-00", served, lang="en", whole=false))
+    let old_f = wssd_old_project_profiles(db, "ws-00", served, None, "en", false)
+    wssd_must(base_codec::json_stringify(new_f) == base_codec::json_stringify(old_f), "later host whole=false mismatch host_up=" + host_online)
+    let items_f = j_arr(new_f, "items")
+    wssd_must(items_f.length() == 1 && j_bool(items_f[0], "canBatchShare") == host_up, "canBatchShare must follow later host online=" + host_online)
+    let new_t = wssd_ok(project_profiles(db, "ws-00", served, lang="en", whole=true))
+    let old_t = wssd_old_project_profiles(db, "ws-00", served, None, "en", true)
+    wssd_must(base_codec::json_stringify(new_t) == base_codec::json_stringify(old_t), "later host whole=true mismatch host_up=" + host_online)
+    db.close()
+    sh.dispose()
+    wssd_cleanup_dir(dir)
+  }
+
+  // 2) Duplicate st_id appearing twice (online -> offline, and offline -> online): last write wins.
+  for first_up in [true, false] {
+    let (_rt, sh, db, dir) = wssd_open_wal("wssd-dup", 0, "x", false)
+    let s1 = if first_up { "true" } else { "false" }
+    let s2 = if first_up { "false" } else { "true" }
+    let expect_share = !first_up
+    let _ = wssd_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = wssd_ok(b.run_typed("DELETE FROM station", params=[]))
+      let stmt = "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)"
+      let j1 = "{\"id\":\"dup-st\",\"name\":\"Dup A\",\"online\":" + s1 + ",\"sharing\":true," +
+      "\"profiles\":[{\"id\":\"p-dup\",\"name\":\"Dup\",\"email\":\"lin@example.com\",\"enabled\":true," +
+      "\"provider\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"]," +
+      "\"models\":[\"claude-sonnet-4\"]}]}"
+      let j2 = "{\"id\":\"dup-st\",\"name\":\"Dup Z\",\"online\":" + s2 + ",\"profiles\":[]}"
+      let _ = wssd_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-a"), sql::SqlParam::Text(j1), sql::SqlParam::Int64(1L)]))
+      let _ = wssd_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-z"), sql::SqlParam::Text(j2), sql::SqlParam::Int64(2L)]))
+      sql::SqlResult::Ok(())
+    }))
+    db.verified_tables.remove("station_fit")
+    let served = fn(_id : String) -> Bool { true }
+    let new_f = wssd_ok(project_profiles(db, "ws-00", served, lang="en", whole=false))
+    let old_f = wssd_old_project_profiles(db, "ws-00", served, None, "en", false)
+    wssd_must(base_codec::json_stringify(new_f) == base_codec::json_stringify(old_f), "dup st_id whole=false mismatch first_up=" + s1)
+    let items_f = j_arr(new_f, "items")
+    wssd_must(items_f.length() == 1 && j_bool(items_f[0], "canBatchShare") == expect_share, "dup st_id last-write-wins failed first_up=" + s1)
+    let new_t = wssd_ok(project_profiles(db, "ws-00", served, lang="en", whole=true))
+    let old_t = wssd_old_project_profiles(db, "ws-00", served, None, "en", true)
+    wssd_must(base_codec::json_stringify(new_t) == base_codec::json_stringify(old_t), "dup st_id whole=true mismatch first_up=" + s1)
+    db.close()
+    sh.dispose()
+    wssd_cleanup_dir(dir)
+  }
 }

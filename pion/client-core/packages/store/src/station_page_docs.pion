@@ -521,10 +521,12 @@ fn fallback_station_overviews(db : sql::Sql, workspace : String) -> sql::SqlResu
   if workspace == "" {
     return list_stations(db, kind="overview")
   }
-  if has_overview_profiles(db) || has_overview_fields(db) {
-    let ps = if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }
+  let has_p = has_overview_profiles(db)
+  if has_p || has_overview_fields(db) {
+    let ps = if has_p { overview_profiles_sql(db) } else { "NULL" }
+    let cols = if has_p { "s.address, s.kind, s.json, s.confirmed, s.made" } else { "s.address, s.kind, s.json, s.confirmed" }
     let stmt = "SELECT s.address, s.kind, s.json, s.confirmed, " + ps + ", " + overview_fields_json_sql(db) +
-    station_ws_from_sql(workspace, 1, "s.address, s.kind, s.json, s.confirmed, s.made") +
+    station_ws_from_sql(workspace, 1, cols) +
     " ORDER BY s.address"
     return rows_typed(db, stmt, station_ws_params(workspace), overview_row_of)
   }
