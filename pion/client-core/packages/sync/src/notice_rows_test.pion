@@ -4,6 +4,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -354,4 +355,78 @@ fn nrt_plan_every_list(at : Array[Int64]) -> Unit {
       before = n
     }
   }
+}
+
+fn nrt_open_counted(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, reads : Array[Int64], deletes : Array[Int64]) -> ClientCore {
+  let seed = [5L]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    let q = j_str(args, "sql")
+    if op == "sql.all" && q.contains("FROM notice_item WHERE ws = ?") { reads[0] += 1L }
+    if op == "sql.run" && q.contains("DELETE FROM notice_item WHERE ws = ?") { deletes[0] += 1L }
+    sh.sh.ask(op, args)
+  }, fn(n) { w194_det_random(seed, n) })
+  let db = wpk_ok(store::open_account_db(bridge, name), "open " + name).db
+  let c = ClientCore::new(CH_WS, ch_st("st1"), rt, db, ChStation::new().transport(), fn() -> Unit {})
+  let _ = c.set_db_account_sub("u-alice")
+  wpk_must(c.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L).is_ok(), "me")
+  c.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  c.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L + rt.now() })
+  c
+}
+
+test "notice rows: cold flush reads notice_item once and writes incrementally" {
+  let r = nrt_open("nrt-single-read")
+  nrt_push(r.c, "a", None)
+  nrt_push(r.c, "b", Some("Maple"))
+  nrt_save(r.c)
+  wpk_ok(r.c.db.flush_soon(), "commit")
+  r.c.db.close()
+  let reads = [0L]
+  let deletes = [0L]
+  let c = nrt_open_counted(r.rt, r.sh, r.name, reads, deletes)
+  nrt_push(c, "c", None)
+  nrt_save(c)
+  wpk_must(reads[0] == 1L, "NOTICE_ITEMS_GET reads on cold flush: " + reads[0].to_string())
+  wpk_must(deletes[0] == 0L, "unexpected DELETE rewrite: " + deletes[0].to_string())
+  wpk_must(nrt_rows(c.db) == "0:a,1:b,2:c", "rows: " + nrt_rows(c.db))
+  c.db.close()
+  r.sh.dispose()
+}
+
+test "notice rows: bad slot never poisons rows_held and raw SQL invalidates it" {
+  let r = nrt_open("nrt-bad-slot-cache")
+  nrt_push(r.c, "a", None)
+  nrt_save(r.c)
+  wpk_ok(r.c.db.flush_soon(), "commit")
+  mt_exec(r.c.db, "INSERT INTO notice_item (ws, slot, n, json) VALUES ('" + CH_WS + "', 7, 8, '{\"id\":\"bad\",\"kind\":\"done\"}')")
+  r.c.db.close()
+  let reads = [0L]
+  let deletes = [0L]
+  let c = nrt_open_counted(r.rt, r.sh, r.name, reads, deletes)
+  wpk_must(nrt_ids(c) == "a,bad", "hydrate reads bad row: " + nrt_ids(c))
+  wpk_must(c.notices.rows_held.length() == 0, "bad slot must not be cached")
+  nrt_push(c, "b", None)
+  nrt_save(c)
+  wpk_must(c.notices.dirty_ws.contains(CH_WS), "write must still fail on bad slot")
+  wpk_must(sql::col_int64(mt_rows(c.db, "SELECT count(*) FROM notice_item")[0], 0) == 2L, "bad row preserved")
+  c.db.close()
+  r.sh.dispose()
+  let r2 = nrt_open("nrt-ext-sql-inv")
+  nrt_push(r2.c, "a", None)
+  nrt_save(r2.c)
+  wpk_ok(r2.c.db.flush_soon(), "commit2")
+  r2.c.db.close()
+  reads[0] = 0L
+  let c2 = nrt_open_counted(r2.rt, r2.sh, r2.name, reads, deletes)
+  wpk_must(nrt_ids(c2) == "a", "warm read")
+  wpk_must(c2.notices.rows_held.length() == 1 && reads[0] == 1L, "held cached on hydrate")
+  mt_exec(c2.db, "INSERT INTO notice_item (ws, slot, n, json) VALUES ('" + CH_WS + "', 1, 1, '{\"id\":\"ext\",\"kind\":\"done\"}')")
+  reads[0] = 0L
+  deletes[0] = 0L
+  nrt_push(c2, "c", None)
+  nrt_save(c2)
+  wpk_must(reads[0] == 1L && deletes[0] == 1L, "DbGuard must reread and plan anew: r=" + reads[0].to_string() + " d=" + deletes[0].to_string())
+  wpk_must(nrt_rows(c2.db) == "0:a,1:c", "rows: " + nrt_rows(c2.db))
+  c2.db.close()
+  r2.sh.dispose()
 }
