@@ -367,7 +367,7 @@ fn post_state_core(
     "need_human" => "need_help"
     "afresh" if !post => "waiting"
     "" if post => ""
-    _ => return Ok(text_result("declare all_done, need_human or waiting",true))
+    _ => return Ok(text_result("declare all_done, need_human or waiting" + (if post { "" } else { ", or afresh where a station notice asked for it" }),true))
   }
   let why = field(args,match kind { "need_human" => "need"; "waiting" => "for"; _ => "done" })
   if kind != "" && why.trim() == "" { return Ok(text_result("give a reason for this state",true)) }

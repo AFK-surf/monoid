@@ -2005,6 +2005,22 @@ test "isolated_session_instructions says what the Node station said, and when a 
   expect(isolated_session_instructions("/ws/1", "/repos", "", "macos") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: (unnamed). OS: macos.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only in this session: ask the workspace owner if a memory or skill update is needed.\n- A station or MCP tool you expect but do not see in your tool list may only be undeclared: check station_tool if available—use its listed names, or call it without a name if it lists none. Pass only name to inspect a tool; adding arguments runs it.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back, or afresh only when a station notice asks for it. It only records how the turn ended and reaches nobody.", "unnamed station")
 }
 
+test "every state chat_state takes is named where an agent is told to end its turn with one" {
+  let of = fn(j : base_codec::Json, name : String) -> base_codec::Json { base_codec::json_get(j, name).unwrap_or(base_codec::json_null()) }
+  let kinds : Array[String] = []
+  for t in station_tools::station_tools() {
+    if t.name == "chat_state" && of(of(of(t.input_schema, "properties"), "kind"), "enum") is Arr(all) {
+      for kind in all { if kind is Str(name) { kinds.push(name) } }
+    }
+  }
+  expect(kinds.contains("afresh"), "the tool's states: " + kinds.join(", "))
+  let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
+  for kind in kinds {
+    expect(station_common::str_contains(NUDGE, "\n- " + kind + ":"), "not in what a turn without one is told: " + kind)
+    expect(station_common::str_contains(inst, "\n- " + kind), "not in the instructions: " + kind)
+  }
+}
+
 test "claude profile claude_artifacts: false disables Artifacts in settings and env for -p and TUI, leaving terminal sessions untouched" {
   let p_on = make_profile(
     "cc-on",

@@ -235,7 +235,9 @@ test "what a turn asks for stands in its own row before it is answered, and noth
   cac_check(poll_mid_turn_waits(db, owner, 9_000_000L) == 0 && !(input.try_recv() is Ok(Some(_))) && co_stands(db) == CO_ASKED, "told nothing while it does, however long")
   // (a post says no such state)
   let post = base_codec::json_stringify(post_state_at(db, owner, CO_KEY, base_codec::json_obj([("to", base_codec::json_str("CHAT/100.000001")), ("text", base_codec::json_str("bye")), ("kind", base_codec::json_str("afresh")), ("done", base_codec::json_str("x"))]), true, 2000L))
-  cac_check(post.contains("\"isError\":true") && post.contains("declare all_done, need_human or waiting"), "with a post: " + post)
+  cac_check(post.contains("\"isError\":true") && post.contains("declare all_done, need_human or waiting\""), "with a post: " + post)
+  let misnamed = co_says(w, db, owner, [("kind", base_codec::json_str("new")), ("done", base_codec::json_str("x"))])
+  cac_check(misnamed.contains("\"isError\":true") && misnamed.contains("declare all_done, need_human or waiting, or afresh where a station notice asked for it\"") && co_stands(db) == CO_ASKED, "misnamed: " + misnamed)
   engine.close()
 }
 
