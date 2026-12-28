@@ -97,7 +97,7 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
     updated += 1
   }
   if rows.length() < n {
-    match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(CHAT_MADE)]) {
+    match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(CHAT_MADE)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -105,7 +105,7 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
   }
   let last = rows[rows.length() - 1]
   let next_cur = "8:" + chat_cursor_json(sql::col_text(last, 1), sql::col_int(last, 2), sql::col_text(last, 3))
-  match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(next_cur)]) {
+  match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(next_cur)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
@@ -157,7 +157,7 @@ pub fn remake_chat_tags_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bo
       for stmt in maint_remake_first() {
         match db.run(stmt, params=end_params) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
-      match db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_REMAKE), base_codec::json_str(chat_cursor_json(es, ea, ei))]) {
+      match db.run(sql_meta_put(), params=[base_codec::json_str(CHAT_REMAKE), base_codec::json_str(chat_cursor_json(es, ea, ei))]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -187,7 +187,7 @@ pub fn remake_chat_tags_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bo
       for stmt in maint_remake_mid() {
         match db.run(stmt, params=mid_params) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
-      match db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_REMAKE), base_codec::json_str(chat_cursor_json(es, ea, ei))]) {
+      match db.run(sql_meta_put(), params=[base_codec::json_str(CHAT_REMAKE), base_codec::json_str(chat_cursor_json(es, ea, ei))]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }

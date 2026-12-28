@@ -493,3 +493,223 @@ test "guarded upsert noop: drive_kept (saved, upload, origin, wanted) and file_k
 
   sh.dispose()
 }
+
+test "guarded upsert noop: batch 3 covers slack_said (11 cols + NULL flips + refused reset), slack_who, pc_log_count, entry_span_fill, chat_find init, and cc_maint_opened cursor" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("gun-batch3")
+  let db = pcb_ok(store::open_account_db(sh.sh, "gun-batch3")).db
+
+  // 1. slack_said (keys: station, session, i, k; 11 cols: out, call, user, who, at, dest, text, failed, refused, agent_identity, bot)
+  let _ = pcb_ok(db.exec(store::SLACK_SAID_DDL))
+  let put_ss = fn(
+    out : Int,
+    call : Option[String],
+    user : Option[String],
+    who : Option[String],
+    at : Int,
+    dest : String,
+    text : String,
+    failed : Int,
+    refused : Int,
+    agent_identity : Option[String],
+    bot : Int,
+  ) -> Int {
+    pcb_ok(db.run(store::sql_slack_said_put(), params=[
+      base_codec::json_str("s1"),
+      base_codec::json_str("sess1"),
+      base_codec::json_int(1),
+      base_codec::json_int(0),
+      base_codec::json_int(out),
+      gun_opt_str(call),
+      gun_opt_str(user),
+      gun_opt_str(who),
+      base_codec::json_int(at),
+      base_codec::json_str(dest),
+      base_codec::json_str(text),
+      base_codec::json_int(failed),
+      base_codec::json_int(refused),
+      gun_opt_str(agent_identity),
+      base_codec::json_int(bot),
+    ]))
+  }
+  let assert_ss = fn(
+    out : Int,
+    call : Option[String],
+    user : Option[String],
+    who : Option[String],
+    at : Int,
+    dest : String,
+    text : String,
+    failed : Int,
+    refused : Int,
+    agent_identity : Option[String],
+    bot : Int,
+    label : String,
+  ) -> Unit {
+    let rows = mt_rows(db, "SELECT out, call, user, who, at, dest, text, failed, refused, agent_identity, bot FROM slack_said WHERE station='s1' AND session='sess1' AND i=1 AND k=0")
+    gun_must(rows.length() == 1, "slack_said " + label + ": row count")
+    let r = rows[0]
+    gun_must(sql::col_int(r, 0) == out, "slack_said " + label + ": out")
+    gun_must(sql::col_opt_text(r, 1) == call, "slack_said " + label + ": call")
+    gun_must(sql::col_opt_text(r, 2) == user, "slack_said " + label + ": user")
+    gun_must(sql::col_opt_text(r, 3) == who, "slack_said " + label + ": who")
+    gun_must(sql::col_int(r, 4) == at, "slack_said " + label + ": at")
+    gun_must(sql::col_text(r, 5) == dest, "slack_said " + label + ": dest")
+    gun_must(sql::col_text(r, 6) == text, "slack_said " + label + ": text")
+    gun_must(sql::col_int(r, 7) == failed, "slack_said " + label + ": failed")
+    gun_must(sql::col_int(r, 8) == refused, "slack_said " + label + ": refused")
+    gun_must(sql::col_opt_text(r, 9) == agent_identity, "slack_said " + label + ": agent_identity")
+    gun_must(sql::col_int(r, 10) == bot, "slack_said " + label + ": bot")
+  }
+  gun_must(put_ss(0, None, None, None, 100, "C1", "hello", 0, 0, None, 0) == 1, "slack_said insert")
+  gun_must(put_ss(0, None, None, None, 100, "C1", "hello", 0, 0, None, 0) == 0, "slack_said noop with NULLs")
+  // Single-column changes across all 11 non-key columns + NULL -> non-NULL flips
+  gun_must(put_ss(1, None, None, None, 100, "C1", "hello", 0, 0, None, 0) == 1, "slack_said out")
+  assert_ss(1, None, None, None, 100, "C1", "hello", 0, 0, None, 0, "out")
+  gun_must(put_ss(1, Some("call-1"), None, None, 100, "C1", "hello", 0, 0, None, 0) == 1, "slack_said call NULL->val")
+  assert_ss(1, Some("call-1"), None, None, 100, "C1", "hello", 0, 0, None, 0, "call NULL->val")
+  gun_must(put_ss(1, Some("call-1"), Some("U1"), None, 100, "C1", "hello", 0, 0, None, 0) == 1, "slack_said user NULL->val")
+  assert_ss(1, Some("call-1"), Some("U1"), None, 100, "C1", "hello", 0, 0, None, 0, "user NULL->val")
+  gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 100, "C1", "hello", 0, 0, None, 0) == 1, "slack_said who NULL->val")
+  assert_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 100, "C1", "hello", 0, 0, None, 0, "who NULL->val")
+  gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C1", "hello", 0, 0, None, 0) == 1, "slack_said at")
+  assert_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C1", "hello", 0, 0, None, 0, "at")
+  gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "hello", 0, 0, None, 0) == 1, "slack_said dest")
+  assert_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "hello", 0, 0, None, 0, "dest")
+  gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 0, 0, None, 0) == 1, "slack_said text")
+  assert_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 0, 0, None, 0, "text")
+  gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 0, None, 0) == 1, "slack_said failed")
+  assert_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 0, None, 0, "failed")
+  gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, None, 0) == 1, "slack_said refused")
+  assert_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, None, 0, "refused")
+  gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 0) == 1, "slack_said agent_identity NULL->val")
+  assert_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 0, "agent_identity NULL->val")
+  gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said bot")
+  assert_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "bot")
+  gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 0, "slack_said noop non-NULLs")
+  // non-NULL -> NULL flips on all 4 nullable columns
+  gun_must(put_ss(1, None, Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said call val->NULL")
+  assert_ss(1, None, Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "call val->NULL")
+  gun_must(put_ss(1, None, None, Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said user val->NULL")
+  assert_ss(1, None, None, Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "user val->NULL")
+  gun_must(put_ss(1, None, None, None, 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said who val->NULL")
+  assert_ss(1, None, None, None, 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "who val->NULL")
+  gun_must(put_ss(1, None, None, None, 200, "C2", "world", 1, 1, None, 1) == 1, "slack_said agent_identity val->NULL")
+  assert_ss(1, None, None, None, 200, "C2", "world", 1, 1, None, 1, "agent_identity val->NULL")
+  // Explicit refused=1 -> 0 reset equivalence with former INSERT OR REPLACE default
+  gun_must(put_ss(1, None, None, None, 200, "C2", "world", 0, 0, None, 1) == 1, "slack_said baseline failed=0 refused=0")
+  gun_must(pcb_ok(db.run("UPDATE slack_said SET refused = 1 WHERE station='s1' AND session='sess1' AND i=1 AND k=0")) == 1, "slack_said mark refused=1")
+  gun_must(put_ss(1, None, None, None, 200, "C2", "world", 0, 0, None, 1) == 1, "slack_said reset refused=1->0")
+  assert_ss(1, None, None, None, 200, "C2", "world", 0, 0, None, 1, "refused reset to 0")
+  gun_must(put_ss(1, None, None, None, 200, "C2", "world", 0, 0, None, 1) == 0, "slack_said replay after refused reset")
+
+  // 2. slack_who (keys: station, user; cols: first, who, at)
+  let _ = pcb_ok(db.exec(store::SLACK_WHO_TABLE_DDL))
+  let put_sw = fn(first : Int, who : String, at : Int) -> Int {
+    pcb_ok(db.run(store::sql_slack_who_put(), params=[
+      base_codec::json_str("s1"),
+      base_codec::json_str("U1"),
+      base_codec::json_int(first),
+      base_codec::json_str(who),
+      base_codec::json_int(at),
+    ]))
+  }
+  let assert_sw = fn(first : Int, who : String, at : Int, label : String) -> Unit {
+    let r = mt_rows(db, "SELECT first, who, at FROM slack_who WHERE station='s1' AND user='U1'")[0]
+    gun_must(sql::col_int(r, 0) == first && sql::col_text(r, 1) == who && sql::col_int(r, 2) == at, "slack_who " + label)
+  }
+  gun_must(put_sw(10, "Alice", 20) == 1, "slack_who insert")
+  gun_must(put_sw(10, "Alice", 20) == 0, "slack_who noop")
+  gun_must(put_sw(11, "Alice", 20) == 1, "slack_who first")
+  assert_sw(11, "Alice", 20, "first")
+  gun_must(put_sw(11, "Bob", 20) == 1, "slack_who who")
+  assert_sw(11, "Bob", 20, "who")
+  gun_must(put_sw(11, "Bob", 30) == 1, "slack_who at")
+  assert_sw(11, "Bob", 30, "at")
+  gun_must(put_sw(11, "Bob", 30) == 0, "slack_who second noop")
+
+  // 3. pc_log_count (key: tbl; cols: station, k, n)
+  let _ = pcb_ok(db.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID"))
+  let put_plc = fn(st : String, k : String, n : Int) -> Int {
+    pcb_ok(db.run(store::sql_pc_log_count_put(), params=[
+      base_codec::json_str("entry"),
+      base_codec::json_str(st),
+      base_codec::json_str(k),
+      base_codec::json_int(n),
+    ]))
+  }
+  let assert_plc = fn(st : String, k : String, n : Int, label : String) -> Unit {
+    let r = mt_rows(db, "SELECT station, k, n FROM pc_log_count WHERE tbl='entry'")[0]
+    gun_must(sql::col_text(r, 0) == st && sql::col_text(r, 1) == k && sql::col_int(r, 2) == n, "pc_log_count " + label)
+  }
+  gun_must(put_plc("s1", "k1", 5) == 1, "pc_log_count insert")
+  gun_must(put_plc("s1", "k1", 5) == 0, "pc_log_count noop")
+  gun_must(put_plc("s2", "k1", 5) == 1, "pc_log_count station")
+  assert_plc("s2", "k1", 5, "station")
+  gun_must(put_plc("s2", "k2", 5) == 1, "pc_log_count k")
+  assert_plc("s2", "k2", 5, "k")
+  gun_must(put_plc("s2", "k2", 9) == 1, "pc_log_count n")
+  assert_plc("s2", "k2", 9, "n")
+  gun_must(put_plc("s2", "k2", 9) == 0, "pc_log_count second noop")
+
+  // 4. entry_span_fill (key: k; cols: st, th, n)
+  let _ = pcb_ok(db.exec("CREATE TABLE IF NOT EXISTS entry_span_fill (k INTEGER PRIMARY KEY CHECK (k = 1), st TEXT NOT NULL, th INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID"))
+  let put_esf = fn(st : String, th : Int, n : Int) -> Int {
+    pcb_ok(db.run(store::sql_entry_span_fill_put(), params=[
+      base_codec::json_int(1),
+      base_codec::json_str(st),
+      base_codec::json_int(th),
+      base_codec::json_int(n),
+    ]))
+  }
+  let assert_esf = fn(st : String, th : Int, n : Int, label : String) -> Unit {
+    let r = mt_rows(db, "SELECT st, th, n FROM entry_span_fill WHERE k=1")[0]
+    gun_must(sql::col_text(r, 0) == st && sql::col_int(r, 1) == th && sql::col_int(r, 2) == n, "entry_span_fill " + label)
+  }
+  gun_must(put_esf("s1", 10, 100) == 1, "entry_span_fill insert")
+  gun_must(put_esf("s1", 10, 100) == 0, "entry_span_fill noop")
+  gun_must(put_esf("s2", 10, 100) == 1, "entry_span_fill st")
+  assert_esf("s2", 10, 100, "st")
+  gun_must(put_esf("s2", 20, 100) == 1, "entry_span_fill th")
+  assert_esf("s2", 20, 100, "th")
+  gun_must(put_esf("s2", 20, 200) == 1, "entry_span_fill n")
+  assert_esf("s2", 20, 200, "n")
+  gun_must(put_esf("s2", 20, 200) == 0, "entry_span_fill second noop")
+
+  // 5. chat_find L102 VALUES (?, CASE WHEN EXISTS (SELECT 1 FROM chat WHERE rowid > 0) ...) ON CONFLICT
+  let meta_val = fn(k : String) -> String {
+    sql::col_text(pcb_ok(db.all("SELECT value FROM meta WHERE key = ?", params=[base_codec::json_str(k)]))[0], 0)
+  }
+  let run_cf_init = fn() -> Int {
+    pcb_ok(db.run(store::sql_chat_find_fill_init(), params=[base_codec::json_str("gun_chat_find_fill")]))
+  }
+  gun_must(run_cf_init() == 1, "chat_find init empty chat insert")
+  gun_must(meta_val("gun_chat_find_fill") == "done", "chat_find init empty -> 'done'")
+  gun_must(run_cf_init() == 0, "chat_find init empty noop")
+  let _ = pcb_ok(db.exec("INSERT INTO chat (station, archived, id, ord, json) VALUES ('s1', 0, 'c1', 0, '{}')"))
+  gun_must(run_cf_init() == 1, "chat_find init non-empty chat flips to ''")
+  gun_must(meta_val("gun_chat_find_fill") == "", "chat_find init non-empty -> ''")
+  gun_must(run_cf_init() == 0, "chat_find init non-empty noop")
+  let _ = pcb_ok(db.exec("DELETE FROM chat WHERE station='s1' AND archived=0 AND id='c1'"))
+  gun_must(run_cf_init() == 1, "chat_find init back to empty flips to 'done'")
+  gun_must(meta_val("gun_chat_find_fill") == "done", "chat_find init back to empty -> 'done'")
+  gun_must(run_cf_init() == 0, "chat_find init back to empty noop")
+
+  // 6. cc_maint_opened CHAT_OPENED_SPLIT_CURSOR_PUT (json_array)
+  let put_osc = fn(st : String, arch : Int, id : String) -> Int {
+    pcb_ok(db.run(sql_chat_opened_split_cursor_put(), params=[
+      base_codec::json_str(st),
+      base_codec::json_int(arch),
+      base_codec::json_str(id),
+    ]))
+  }
+  gun_must(put_osc("s1", 0, "c1") == 1, "opened_split_cursor insert")
+  gun_must(meta_val("chat_opened_split_cursor") == "[\"s1\",0,\"c1\"]", "opened_split_cursor read-back 1")
+  gun_must(put_osc("s1", 0, "c1") == 0, "opened_split_cursor noop")
+  gun_must(put_osc("s1", 1, "c2") == 1, "opened_split_cursor update")
+  gun_must(meta_val("chat_opened_split_cursor") == "[\"s1\",1,\"c2\"]", "opened_split_cursor read-back 2")
+  gun_must(put_osc("s1", 1, "c2") == 0, "opened_split_cursor second noop")
+
+  sh.dispose()
+}

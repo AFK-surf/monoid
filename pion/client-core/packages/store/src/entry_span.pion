@@ -209,7 +209,7 @@ fn entry_span_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
   }
   if count == n && n > 0 {
     let (end_st, end_th, end_n) = last[0]
-    match db.run_typed("INSERT OR REPLACE INTO entry_span_fill (k, st, th, n) VALUES (1, ?, ?, ?)", params=[sql::SqlParam::Text(end_st), sql::SqlParam::Int(end_th), sql::SqlParam::Int(end_n)]) {
+    match db.run_typed(ENTRY_SPAN_FILL_UPSERT, params=[sql::SqlParam::Int(1), sql::SqlParam::Text(end_st), sql::SqlParam::Int(end_th), sql::SqlParam::Int(end_n)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => return sql::SqlResult::Ok(true)
     }
@@ -232,6 +232,12 @@ fn entry_span_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
     }
   }
   sql::SqlResult::Ok(false)
+}
+
+let ENTRY_SPAN_FILL_UPSERT : String = sql_guarded_upsert("entry_span_fill", ["k"], ["st", "th", "n"])
+
+pub fn sql_entry_span_fill_put() -> String {
+  ENTRY_SPAN_FILL_UPSERT
 }
 
 /// `entry.span`'s step (`n` rows at most) under the register's budget: once none is left, `entry_span` is read of.

@@ -134,7 +134,7 @@ fn SlackCacheMock::answer(self : SlackCacheMock, op : String, args : base_codec:
     self.has_user_idx = true
     return shell::AskResult::Ok(base_codec::json_null())
   }
-  if op == "sql.exec" && stmt.starts_with("INSERT OR REPLACE INTO slack_who") {
+  if op == "sql.exec" && stmt == sql_slack_who_put() {
     return shell::AskResult::Ok(base_codec::json_null())
   }
   self.fake.answer(op, args)
