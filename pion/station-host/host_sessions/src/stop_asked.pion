@@ -19,25 +19,26 @@ fn stop_asked(t : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_d
   Ok(())
 }
 
-/// As the station starts: the turn a person stopped, by session, of those handed over so (`handed`) and those kept so. And whether the
-/// latter were read: where not, none that was cut off may go on by itself.
-fn stops_asked(db : sql_db::Db, handed : Map[String, String], log_err : (String) -> Unit) -> (Map[String, String], Bool) {
-  let out : Map[String, String] = Map::new()
-  for key in handed.keys() { out.set(key, handed[key]) }
-  match db.all("SELECT session_key,id FROM turns WHERE ended_at IS NULL AND detail=?1", [base_codec::json_str(STOPPED_DETAIL)]) {
-    Ok(rows) => { for r in rows { out.set(text_column(r, "session_key"), text_column(r, "id")) } }
-    Err(e) => { log_err("handover: the turns people stopped not read: " + e.message); return (out, false) }
+/// As the station starts: the turn a person stopped, by session, of those handed over so (`handed`) and those kept so. With them the
+/// session of every turn under way, and whether these were read: where not, none that was cut off may go on by itself.
+fn stops_asked(db : sql_db::Db, handed : Map[String, String], log_err : (String) -> Unit) -> (Map[String, String], Map[String, String], Bool) {
+  let stops : Map[String, String] = Map::new()
+  for key in handed.keys() { stops.set(key, handed[key]) }
+  let under_way : Map[String, String] = Map::new()
+  match db.all("SELECT session_key,id,detail FROM turns WHERE ended_at IS NULL", []) {
+    Ok(rows) => {
+      for r in rows {
+        under_way.set(text_column(r, "id"), text_column(r, "session_key"))
+        if text_column(r, "detail") == STOPPED_DETAIL { stops.set(text_column(r, "session_key"), text_column(r, "id")) }
+      }
+    }
+    Err(e) => { log_err("handover: the turns people stopped not read: " + e.message); return (stops, under_way, false) }
   }
-  (out, true)
+  (stops, under_way, true)
 }
 
 /// Adds the one asked for through the hub of the turn `turn` of `key` to them. One of a turn that is over (it was done, and only its row
-/// there does not say so yet) never takes the place of another turn's. Whether it was read that it is under way.
-fn stop_of_hub(db : sql_db::Db, stops : Map[String, String], key : String, turn : String, log_err : (String) -> Unit) -> Bool {
-  let (under_way, read) = match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)]) {
-    Ok(row) => (row.is_some(), true)
-    Err(e) => { log_err("handover: whether a turn to stop is under way not read: " + e.message); (false, false) }
-  }
-  if under_way || !stops.contains(key) { stops.set(key, turn) }
-  read
+/// there does not say so yet) never takes the place of another turn's.
+fn stop_of_hub(stops : Map[String, String], under_way : Map[String, String], key : String, turn : String) -> Unit {
+  if under_way.get(turn) == Some(key) || !stops.contains(key) { stops.set(key, turn) }
 }
