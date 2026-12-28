@@ -410,3 +410,11 @@ fn Catalog::flush_deferred_delete(self : Catalog) -> Result[Unit, String] {
     }
   }
 }
+
+fn CloudArchive::probe_conditions_unlocked(
+  self : CloudArchive, t : station_replica::NormalizedS3Target, ws : String, origin : String,
+) -> Result[Unit, String] {
+  let sink = self.sink_of(t)?
+  let fence = catalog_s3(station_replica::S3Fence::from_sink(sink, ws, origin, ca_nonce))?
+  catalog_s3(fence.ensure_conditions_probed())
+}

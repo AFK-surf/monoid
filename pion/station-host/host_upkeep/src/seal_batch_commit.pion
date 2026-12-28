@@ -632,6 +632,10 @@ fn CloudArchive::seal_batch_taking(
   wait_ms : Option[Int64] = None,
 ) -> Result[(Array[station_store::CloudReceipt], Int), String] {
   let try_only = match wait_ms { Some(ms) => ms <= 0L; None => false }
+  if try_only && catalog_is_write_locked(t, ws, self.cfg.origin) { return Err(catalog_busy) }
+  if anchors.length() > 0 && !self.is_stopping() {
+    self.probe_conditions_unlocked(t, ws, self.cfg.origin)?
+  }
   let carry = SealCarry::new()
   let last_cat : Array[Option[Catalog]] = [None]
   let mut retries = 0

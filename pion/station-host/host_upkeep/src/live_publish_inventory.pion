@@ -52,7 +52,7 @@ fn live_step_present_same(cat : Catalog, step_pages : Map[String, String], hash 
 }
 
 fn live_clear_step_on_err(vp : Option[LiveVerifiedPacks], e : String) -> String {
-  if e != LIVE_STEP_YIELDED {
+  if e != LIVE_STEP_YIELDED && !is_local_copy_change(e) {
     if let Some(v) = vp { v.step.clear() }
   }
   e
@@ -582,18 +582,5 @@ fn live_update_step_reuse(
       absent_keep.set(h, true)
     }
   }
-  if inv_present.length() + absent_keep.length() > LIVE_STEP_CACHE_MAX_ENTRIES {
-    vp.step.clear()
-    return
-  }
-  if inv_present.length() == 0 && absent_keep.length() == 0 {
-    vp.step.clear()
-    return
-  }
-  let ts = if vp.step.pin != "" { vp.step.verified_at_mono_ms } else { now_mono_ms() }
-  vp.step.pin = cat.committed_hash
-  vp.step.verified_at_mono_ms = ts
-  vp.step.pages = cat.pages.copy()
-  vp.step.present = inv_present.copy()
-  vp.step.absent = absent_keep
+  live_store_step_reuse(vp, cat.committed_hash, cat.pages, inv_present.copy(), absent_keep, now_mono_ms)
 }
