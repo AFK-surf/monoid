@@ -248,7 +248,7 @@ const BOUNDED_VIEW_REFUSED = [
   "workspace_profiles", "choose_overview", "overview_raw_cached", "overview_held", "station_overview_read", "get_station_doc",
   "station_view_part", "overview_part", "station_infos", "page_stations", "profile_station_parts",
   // (an account's members whole, a share's whole list, a station's or a share's profiles whole)
-  "pc_all_members", "pc_allowed_of", "pc_profiles_of_station", "pc_profiles_of_share", "pc_profiles_hosted_by",
+  "pc_all_members", "pc_allowed_of", "pc_profiles_of_station", "pc_profiles_of_stations", "pc_profiles_of_share", "pc_profiles_hosted_by",
 ];
 
 /// The bounded reads the scale gate holds (rule 6), each a topic the app must ask.
