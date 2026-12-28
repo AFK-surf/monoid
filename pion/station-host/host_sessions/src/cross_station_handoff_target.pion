@@ -214,11 +214,12 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
     let row_ws = match handoff_ws_of(db, sk) {
       Ok(Some(at)) => at
       Ok(None) => {
-        // (a crash kept it from being staged: its hand-over, asked for again, is not answered as though it was. A chat's is over:
-        // it may have begun here, with that not written, and be another station's by now. A platform's may be tried again.)
         let id = field(meta, "handoffId")
+        // (one that began here is answered for as long as its name is kept)
+        if !prepared && !(handoff_record(handoff_id_path(data, id)) is Ok(None)) { continue }
+        // (a crash kept it from being staged. A chat's hand-over is over: it may have begun here, with that not written, and be
+        // another station's by now. A platform's may be tried again.)
         if prepared && field(meta, "kind") == "chat" && handoff_keep_abandoned(data, id, sk, now_ms).is_err() { look_again = true; continue }
-        if prepared { let _ = station_sys::unlink(handoff_id_path(data, id)) }
         handoff_settle_prepared(owner, sk)
         let _ = station_sys::unlink(fpath)
         verified_or_cleaned.push(sk)
@@ -302,9 +303,10 @@ fn handoff_handle_prepare(
   }
   // (one called off is no one's: a word of it that comes late stages nothing)
   if handoff_is_abandoned(data, handoff_id)? { return Err("refused: the handoff was called off") }
-  // Fence 5: idempotent retry check. (asked again it answers as it did, whatever became of that session since)
+  // Fence 5: idempotent retry check. (asked again it answers as it did, for a session that is here, or began here and was
+  // deleted since. One let go of before it began is staged anew, whatever was left of its records.)
   match handoff_record(handoff_id_path(data, handoff_id))? {
-    Some(idx) if field(idx, "session") != "" => {
+    Some(idx) if handoff_ws_of(db, field(idx, "session"))?.is_some() || handoff_began(data, field(idx, "session"), handoff_id)? => {
       return Ok(base_codec::json_obj([
         ("ok", base_codec::json_bool(true)),
         ("session", prop(idx, "session")),
@@ -675,6 +677,11 @@ fn handoff_session_of(data : String, request : base_codec::Json) -> Result[Strin
   let handoff_id = field(request, "handoffId").trim()
   if named != "" || handoff_id == "" { return Ok(named) }
   Ok(match handoff_record(handoff_id_path(data, handoff_id))? { Some(idx) => field(idx, "session"); None => "" })
+}
+
+/// Whether hand-over `handoff_id` began here as session `session_key`, as its record says.
+fn handoff_began(data : String, session_key : String, handoff_id : String) -> Result[Bool, String] {
+  Ok(match handoff_record(handoff_in_path(data, session_key))? { Some(m) => field(m, "handoffId") == handoff_id && field(m, "state") == "active"; None => false })
 }
 
 /// Target-side abort handler (`session.handoff.abort`): the hand-over it names is over. That is kept first, so a word of it

@@ -291,7 +291,7 @@ fn handle_cross_station_handoff_recovered(
   }
   settle(completed, fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
     let gone = if field(rec, "kind") == "chat" {
-      handoff_finalize_recovered_chat_in_actor(db, owner, remoting, home_ws, sk, now_ms)?
+      handoff_finalize_recovered_chat_in_actor(db, owner, remoting, field(rec, "workspace"), home_ws, sk, now_ms)?
     } else {
       match handoff_ws_of(db, sk)? {
         Some(at) if !handoff_ws_is_inactive(at) => handoff_connect_retire_in_actor(db, owner, sk, if at != "" { at } else { field(rec, "workspace") }, now_ms, w_opt=Some(w))

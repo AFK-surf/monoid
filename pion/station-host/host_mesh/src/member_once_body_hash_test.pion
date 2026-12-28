@@ -102,3 +102,23 @@ test "parity(preset-projects): OnceBook enforces bodyHash 409 on settled & in-fl
   debug_assert(tie_retry.is_some(), "200 with infoError must not be cached; same-key retry must run fresh")
   match tie_retry { Some(a) => { a.answer(200, "application/json", "{\"action\":\"rename\",\"from\":\"A\",\"to\":\"B\"}"); let _ = ch.try_recv() }; None => () }
 }
+
+test "once: a write refused while its chat moves runs again under its key, any other refusal is answered as it was" {
+  let inbox = PlaneInbox::new()
+  let book = OnceBook::new()
+  for row in [(CHAT_MOVING_CODE, true), ("station.chat.archived", false)] {
+    let (code, anew) = row
+    let path = "/threads/1/messages"
+    let asked = fn(token : Int64) -> Option[MemberAsk] { book.take(make_test_ask(inbox, token, "POST", path, "ik-" + code, "{\"text\":\"hello\"}"), path) }
+    let refused = "{\"error\":\"not now\",\"errorCode\":{\"key\":\"" + code + "\"}}"
+    match asked(1L) { Some(a) => a.answer(409, "application/json", refused); None => panic("not admitted") }
+    let _ = inbox.input.try_recv()
+    let again = asked(2L)
+    debug_assert(again.is_some() == anew, code + " runs again: " + again.is_some().to_string())
+    match again { Some(a) => a.answer(200, "application/json", "{\"n\":1}"); None => () }
+    match inbox.input.try_recv() {
+      Ok(Some(PlaneMessage::Told(2L, st, _, body))) => debug_assert(if anew { st == 200 } else { st == 409 && body == refused }, code + ": " + st.to_string() + " " + body)
+      _ => panic("no answer")
+    }
+  }
+}

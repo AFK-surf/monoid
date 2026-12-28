@@ -241,3 +241,45 @@ test "handoff_call_off: what its person stops while they move the chat is given 
     b.db.close()
   }
 }
+
+/// What its person is answered who says "hello" in the chat on `s`: "taken", "moving", or where it went ("station-b"). Only
+/// what is taken is written.
+fn hco_said(w : World, s : LrStation) -> String {
+  let of_chat = fn(what : String) -> String { lr_one(s, "SELECT " + what + " AS v FROM entries WHERE thread=(SELECT id FROM threads WHERE home=?1)") }
+  let before = of_chat("CAST(COUNT(*) AS TEXT)")
+  let r = message(w, s.db, s.dir, lr_one(s, "SELECT CAST(id AS TEXT) AS v FROM threads WHERE home=?1"), "{\"text\":\"hello\"}", "lin@example.com")
+  let taken = r.status == 200
+  debug_assert(taken != (of_chat("CAST(COUNT(*) AS TEXT)") == before), "written only where it is taken: " + r.body)
+  if taken { return "taken" }
+  let said = match base_codec::json_parse(r.body) { Ok(v) if r.status == 409 => v; _ => panic(r.body) }
+  if field(prop(said, "errorCode"), "key") == host_mesh::CHAT_MOVING_CODE { "moving" } else { field(prop(said, "moved"), "station") }
+}
+
+test "handoff_call_off: what is said to a chat is taken where it is, and at neither station while it is between the two" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("call-off-said")
+  let b = lr_station("call-off-said", "station-b")
+  let says = fn(when : String, want : String) -> Unit {
+    let got = hco_said(w, a) + ", " + hco_said(w, b)
+    debug_assert(got == want, when + ": here, there: " + got)
+  }
+  let out = lr_stage(w, a, b, 10000L)
+  says("on its way", "taken, moving")
+  let said = match hrc_commits(a, b, out) { Ok(v) => v; Err(e) => panic(e) }
+  says("gone, not begun there", "moving, moving")
+  debug_assert(hrc_told(w, b, out.handoff_id, said).is_ok(), "begun there")
+  // (that it was given there cannot be written here for a while)
+  jno_must_run(a.db, "CREATE TRIGGER no_way BEFORE UPDATE ON deliveries BEGIN SELECT RAISE(ABORT, 'no way'); END", [])
+  debug_assert(handoff_chat_finalize_source_db(a.db, LR_KEY, "ws-1", 11000L).is_err(), "not let go of here yet")
+  says("begun there, not let go of here", "moving, taken")
+  jno_must_run(a.db, "DROP TRIGGER no_way", [])
+  debug_assert(handoff_chat_finalize_source_db(a.db, LR_KEY, "ws-1", 11000L).is_ok(), "let go of here")
+  says("let go of here", "station-b, taken")
+  let back = lr_stage(w, b, a, 20000L)
+  says("on its way back", "moving, taken")
+  debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", handoff_abort_request("ws-1", back.handoff_id, LR_KEY), 21000L).is_ok(), "the way back called off")
+  says("called off", "station-b, taken")
+  debug_assert(ha_state(b) == "4 waits, 5 waits, 6 waits, 7 waits, 8 waits" && !ha_state(a).contains("waits"), "all that was taken waits where the chat is: " + ha_state(b) + "; " + ha_state(a))
+  a.db.close()
+  b.db.close()
+}

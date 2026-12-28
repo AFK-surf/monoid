@@ -320,7 +320,7 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   debug_assert(ws_told == "coming:ws-1", "on its way back still: " + ws_told)
   // (nor does a start that finds that hand-over let go of what it waits by)
   owner_a.waiting.set(key, WaitingTimer::{ due_mono_ms: 30_000L, seconds: 30L })
-  debug_assert(handoff_finalize_recovered_chat_in_actor(db_a, owner_a, None, "ws-1", key, 35001L) is Ok(false) && owner_a.waiting.contains(key), "on its way back: it waits on")
+  debug_assert(handoff_finalize_recovered_chat_in_actor(db_a, owner_a, None, "ws-1", "ws-1", key, 35001L) is Ok(false) && owner_a.waiting.contains(key), "on its way back: it waits on")
   let _ = owner_a.waiting.remove(key)
   let abort_req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-back-1")), ("session", base_codec::json_str(key))])
   debug_assert(handoff_handle_abort(db_a, owner_a, dir_a, "station-b", "ws-1", abort_req, 35002L).is_ok(), "bounce-back abort ok")
@@ -344,11 +344,11 @@ test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitt
   let _ = csh_chat_seed_native(db_a, dir_a, "chat:c-uncommitted", "ws-1", 2)
   let _ = handoff_chat_commit_source_db(db_a, dir_a, "h-c", "chat:c-committed", "station-b", tid_a, 99L, 2L, 40000L)
   // Oracle `session.handoff.chat.status` returns committed vs not_committed.
-  let st_yes = match handoff_handle_chat_status(db_a, dir_a, "ws-1", "station-b", "ws-1", base_codec::json_obj([("session", base_codec::json_str("chat:c-committed")), ("handoffId", base_codec::json_str("h-c"))]), 40001L) {
+  let st_yes = match handoff_handle_chat_status(db_a, dir_a, "station-b", base_codec::json_obj([("session", base_codec::json_str("chat:c-committed")), ("handoffId", base_codec::json_str("h-c"))]), 40001L) {
     Ok(j) => field(j, "status")
     Err(e) => panic(e)
   }
-  let st_no = match handoff_handle_chat_status(db_a, dir_a, "ws-1", "station-b", "ws-1", base_codec::json_obj([("session", base_codec::json_str("chat:c-uncommitted")), ("handoffId", base_codec::json_str("h-u"))]), 40001L) {
+  let st_no = match handoff_handle_chat_status(db_a, dir_a, "station-b", base_codec::json_obj([("session", base_codec::json_str("chat:c-uncommitted")), ("handoffId", base_codec::json_str("h-u"))]), 40001L) {
     Ok(j) => field(j, "status")
     Err(e) => panic(e)
   }
@@ -742,7 +742,7 @@ test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commi
     ("session", base_codec::json_str(key)), ("workspace", base_codec::json_str("ws-1")),
     ("to", base_codec::json_str("station-b")), ("state", base_codec::json_str("staging")),
   ]))
-  let st_pend = match handoff_handle_chat_status(db_a, dir_a, "ws-1", "station-b", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("handoffId", base_codec::json_str("hid-p0-1"))]), 10000L) {
+  let st_pend = match handoff_handle_chat_status(db_a, dir_a, "station-b", base_codec::json_obj([("session", base_codec::json_str(key)), ("handoffId", base_codec::json_str("hid-p0-1"))]), 10000L) {
     Ok(j) => field(j, "status")
     Err(e) => panic(e)
   }
@@ -750,7 +750,7 @@ test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commi
   // 2. When no active staging exists -> `chat.status` writes `abandoned-*.json` and returns `"not_committed"`,
   //    and subsequent `handoff_chat_commit_source_db` MUST reject with `"handoff was already abandoned"`.
   let _ = station_sys::unlink(handoff_out_path(dir_a, key))
-  let st_ab = match handoff_handle_chat_status(db_a, dir_a, "ws-1", "station-b", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("handoffId", base_codec::json_str("hid-p0-1"))]), 11000L) {
+  let st_ab = match handoff_handle_chat_status(db_a, dir_a, "station-b", base_codec::json_obj([("session", base_codec::json_str(key)), ("handoffId", base_codec::json_str("hid-p0-1"))]), 11000L) {
     Ok(j) => field(j, "status")
     Err(e) => panic(e)
   }

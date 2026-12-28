@@ -597,31 +597,17 @@ fn handle_native_chat_activate_done(
 
 /// Actor-serialized `session.handoff.chat.status` oracle on source station A (P0-1 unique arbitration point).
 /// The hand-over asked about, and no other: `handed_over` -> `"committed"`, active staging `out-*.json` -> `"pending"`, else
-/// writes `abandoned-*.json` -> `"not_committed"`. What cannot be read or written answers nothing: it is asked again.
+/// writes `abandoned-*.json` -> `"not_committed"`. What cannot be read or written answers nothing: it is asked again. Its
+/// workspace is not asked for: a row that names none is of the main one then, which may be another by now.
 /// `"committed"` comes with the `HANDOFF_DELTAS` while the activation that carries them is still to be answered: the chat may
 /// have gone on from there, or given their numbers to messages of its own, by the time that comes.
-fn handoff_handle_chat_status(
-  db : sql_db::Db,
-  data : String,
-  home_ws : String,
-  peer : String,
-  ws : String,
-  request : base_codec::Json,
-  now_ms : Int64,
-) -> Result[base_codec::Json, String] {
+fn handoff_handle_chat_status(db : sql_db::Db, data : String, peer : String, request : base_codec::Json, now_ms : Int64) -> Result[base_codec::Json, String] {
   let key = field(request, "session").trim()
   let req_hid = field(request, "handoffId").trim()
   if key == "" { return Err("session is required") }
-  let committed = match db.first(
-    HANDOFF_WENT + " AND COALESCE(ws,?4)=?5 LIMIT 1",
-    [base_codec::json_str(key), base_codec::json_str(peer), base_codec::json_str(req_hid), base_codec::json_str(home_ws), base_codec::json_str(ws)],
-  ) {
-    Ok(Some(_)) => true
-    Ok(None) => false
-    Err(e) => return Err(e.message)
-  }
+  let went = handoff_went(db, key, peer, req_hid)?
   let rec = handoff_record(handoff_out_path(data, key))?
-  if committed {
+  if went {
     let answer = base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("committed"))])
     return match rec {
       Some(r) if req_hid != "" && field(r, "handoffId") == req_hid => {
@@ -647,31 +633,31 @@ fn handoff_handle_chat_status(
 }
 
 /// Actor finalization for a recovered native chat (`kind == "chat"`): marks `handed:<ws>`, deliveries, and emits `moved` event.
+/// `ws`: the workspace it went in, as its record says; `home_ws`: the main one now.
 /// False where the chat is here again, or on its way: nothing of it is changed. Nor is it where that cannot be written.
 fn handoff_finalize_recovered_chat_in_actor(
   db : sql_db::Db,
   owner : TurnOwner,
   remoting : Option[Remoting],
+  ws : String,
   home_ws : String,
   sk : String,
   now_ms : Int64,
 ) -> Result[Bool, String] {
-  let hrow = match db.first("SELECT station, ws, thread, there FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(sk)]) {
+  let hrow = match db.first("SELECT station, thread, there FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(sk)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(false)
     Err(e) => return Err(e.message)
   }
   let to = text_column(hrow, "station")
-  let ws_col = text_column(hrow, "ws")
-  let eff_ws = if ws_col != "" { ws_col } else { home_ws }
   let thread_a = int_column(hrow, "thread")
   let thread_b = int_column(hrow, "there")
-  if eff_ws != "" && !handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms)? { return Ok(false) }
+  if !handoff_chat_finalize_source_db(db, sk, ws, now_ms)? { return Ok(false) }
   detach_warm_for_retry(owner, sk)
   abandon_session_retries(owner, sk)
   wait_let_go(owner, sk)
   match remoting {
-    Some(r) => handoff_chat_emit_moved_event(r, sk, to, thread_a, thread_b, eff_ws, home_ws)
+    Some(r) => handoff_chat_emit_moved_event(r, sk, to, thread_a, thread_b, ws, home_ws)
     None => ()
   }
   Ok(true)

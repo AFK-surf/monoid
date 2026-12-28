@@ -172,7 +172,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
-        match handoff_handle_chat_status(self.db, self.data, field(cloud, "workspace"), req.peer, ws, request, owner.wall_ms(w)) {
+        match handoff_handle_chat_status(self.db, self.data, req.peer, request, owner.wall_ms(w)) {
           Ok(v) => Ok(v)
           Err(e) => Err(reject(e))
         }

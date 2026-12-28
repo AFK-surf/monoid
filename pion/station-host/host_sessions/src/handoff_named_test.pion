@@ -71,7 +71,7 @@ test "handoff_named: a move called off is taken by nobody that hears of it late,
   let went = match handoff_read_json(handoff_in_path(b.dir, LR_KEY)) { Some(m) => field(m, "handoffId"); None => panic("no record") }
   let status = fn(id : String) -> String {
     let ask = base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("session", base_codec::json_str(LR_KEY)), ("handoffId", base_codec::json_str(id))])
-    match handoff_handle_chat_status(a.db, a.dir, "ws-1", "station-b", "ws-1", ask, 6000L) { Ok(v) => field(v, "status"); Err(e) => e }
+    match handoff_handle_chat_status(a.db, a.dir, "station-b", ask, 6000L) { Ok(v) => field(v, "status"); Err(e) => e }
   }
   debug_assert(status("h-1") == "not_committed" && status(went) == "committed", "h-1 " + status("h-1") + ", the one that went " + status(went))
   // (the prepare of the one that went comes once more: answered as it was, and the chat stays where it is)
@@ -182,14 +182,49 @@ test "handoff_named: a platform thread's prepare that comes again is answered as
   }
   let first = prepared("h-1", 1L)
   debug_assert(prepared("h-1", 1L) == first && begins("h-1", first).is_ok() && prepared("h-1", 1L) == first, "staged, and begun")
-  // (a person deleted it there since: its last station is told so, and asks no more)
+  // (a person deleted it there since: its last station is told so, and asks no more. A day later nothing is left of it.)
   gone(first)
-  debug_assert(prepared("h-1", 0L) == first && handoff_took(begins("h-1", first)), "deleted since")
+  debug_assert(prepared("h-1", 0L) == first && handoff_took(begins("h-1", first)) && prepared("h-1", 0L) == first, "deleted since")
+  let name = handoff_id_path(dir, "h-1")
+  owner.failover.handoff_names_seen.set(name.slice(handoff_dir(dir).length() + 1, name.length()), owner.mono_ms() - HANDOFF_OWED_MS)
+  for _ in 0..<2 { let _ = handoff_sweep_stale_files(db, owner, dir, 10000L + HANDOFF_ID_STALE_MS) }
+  debug_assert(handoff_record(name) is Ok(None) && handoff_record(handoff_in_path(dir, first)) is Ok(None), "a day later")
   // (that station went down as it was staged: its records were written, its rows were not)
   let cut = prepared("h-2", 1L)
   gone(cut)
   let anew = prepared("h-2", 1L)
   debug_assert(anew != cut && owner.failover.handoff_prepared.contains(anew) && !owner.failover.handoff_prepared.contains(cut) && begins("h-2", anew).is_ok(), "staged anew: " + anew)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_named: a platform thread's half let go of here is answered for no more, whatever was left of its records" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("named-left")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let owner = wt_test_owner(dir)
+  let here = fn(session : String) -> Bool { chr_int(db, "SELECT COUNT(*) AS c FROM sessions WHERE key=?1", [base_codec::json_str(session)]) == 1L }
+  // (this station went down as it removed them, or could not remove one. A station from before gives its next try of the same
+  // move the same name.)
+  for row in [("h-1", "its name"), ("h-2", "its record"), ("h-3", "its record, found once the next try is staged")] {
+    let (id, left) = row
+    let prepared = fn() -> String { chr_prepare(db, owner, dir, chr_prepare_req(id, "om_" + id, "", ""), 10000L) }
+    let first = prepared()
+    let paths = [handoff_id_path(dir, id), handoff_in_path(dir, first)]
+    let records = [handoff_read_json(paths[0]), handoff_read_json(paths[1])]
+    let is_left = fn(i : Int) -> Unit { debug_assert(match records[i] { Some(r) => handoff_write_json(paths[i], r); None => false }, left) }
+    let ask = without_key(handoff_abort_request("ws-1", id, first), "once")
+    debug_assert(handoff_handle_abort(db, owner, dir, "station-a", "ws-1", ask, 11000L).is_ok() && !here(first), left + ": let go of")
+    if left == "its name" { is_left(0) }
+    if left == "its record" { is_left(1) }
+    let anew = prepared()
+    debug_assert(anew != first && here(anew), left + ": staged anew: " + anew)
+    if left != "its name" && left != "its record" { is_left(1) }
+    let again = prepared()
+    debug_assert(again == anew && !handoff_read_json(paths[1]).is_some(), left + ": asked for again: " + again)
+  }
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
