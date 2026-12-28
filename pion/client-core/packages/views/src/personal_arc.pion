@@ -1,5 +1,5 @@
 // The personal Arc list uses the same chat projection as the time list. Only top-level
-// pins form pin groups. A missing or deleted folder leaves its chats on the timeline.
+// pins form pin groups. A missing or deleted folder keeps its chat as a top-level pin.
 // A list made again of what it was made of (`PersonalArcMemo`) walks none of its rows and tells its groups by reference.
 import "base_codec" as b
 import "core_bus"
@@ -98,7 +98,7 @@ fn ListReads::row_told_personal_collapsed(list : ListReads, station : String, id
 pub fn live_pin_row(row : core_bus::TypedChatItem, folders : b::Json) -> core_bus::TypedChatItem {
   guard row.pin_folder is Some(fid) && fid.length() > 0 else { return row }
   if b::json_get(folders, fid) is Some(f) && j_opt_str(f, "name").is_some() && !j_bool(f, "gone") { return row }
-  core_bus::TypedChatItem::{ ..row, pin_folder: None, pin_folder_at: None }
+  core_bus::TypedChatItem::{ ..row, pinned: Some(true), pin_folder: None, pin_folder_at: None }
 }
 
 fn personal_bucket(items : Array[DayRow], manual : Array[b::Json], sort~ : String = "", active~ : Map[String, Int64] = Map::new()) -> GroupBucket {

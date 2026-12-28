@@ -295,20 +295,6 @@ fn Pen::each_rich[T : Eq, K : collections::Hash + Eq + collections::MapKey](self
 }
 
 ///|
-/// How words of `style` look in node `w`: at the system's larger sizes of words a line said in points grows as a size that
-/// high does, less than its words, not by their share (View::words_look's): a card is a picture of a set height, what is
-/// put over it at set places, and lines apart as the words' share has them would reach over what stands under them.
-fn pen_look(w : view::View, style : ui::TextStyle) -> view::WordsLook {
-  let look = ui::style_words(style)
-  let scale = w.words_scale()
-  if look.line > 0.0 && look.size > 0.0 && scale > 1.0 {
-    view::WordsLook::{ ..look, line: ui::sp_at(scale, look.line) * look.size / ui::sp_at(scale, look.size) }
-  } else {
-    look
-  }
-}
-
-///|
 /// Node `w` as words (Pen::rich_by's), in what holds it (a row: `in_row`).
 fn pen_words(w : view::View, in_row : Bool, runs : () -> Array[text::Run], style : ui::TextStyle, style_by : Option[() -> ui::TextStyle], face : Int) -> Unit {
   let runs = by_value(fn() {
@@ -325,9 +311,9 @@ fn pen_words(w : view::View, in_row : Bool, runs : () -> Array[text::Run], style
   match style_by {
     Some(f) => {
       let st = by_choice(f)
-      w.words_look(view::Live::By(fn() { pen_look(w, st()) }), loc="src/sfpages/share_pen.pion@stillfail").ink(view::Live::By(fn() { ui::style_ink(st()) }), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
+      w.words_look(view::Live::By(fn() { ui::style_words(st()) }), loc="src/sfpages/share_pen.pion@stillfail").ink(view::Live::By(fn() { ui::style_ink(st()) }), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
     }
-    Option::None => w.words_look(view::Live::By(fn() { pen_look(w, style) }), loc="src/sfpages/share_pen.pion@stillfail").ink(view::Live::Is(ui::style_ink(style)), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
+    Option::None => w.words_look(view::Live::Is(look), loc="src/sfpages/share_pen.pion@stillfail").ink(view::Live::Is(ui::style_ink(style)), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
   }
   match said.w {
     Some(ui::Len::Full) | Some(.Grow(_)) => {

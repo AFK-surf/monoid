@@ -112,7 +112,7 @@ test "handoff_aside: a wait that ends while its chat is on its way calls that mo
       handle_native_chat_handoff_prepared(w, s, engine, db, owner, owner.data, None, NativeChatHandoffOutcome::{
         token: 7L, key: "s1", ws: BPR_WS, home_ws: BPR_WS, reason: "manual", ok: true, retain_in_flight: false, to: "station-b", to_name: "b", thread_a: 1L, thread_b: 1L,
         target_link: "", handoff_id: "h-1", exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false, resolved_runtime: "",
-        error: "", turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
+        error: "", failure_reason: "", turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
       })
       br_ready(owner)
       debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, how + ": nothing begins till the other station let go of it")

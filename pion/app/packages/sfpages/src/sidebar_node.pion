@@ -782,15 +782,19 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   })
   |> ignore
   // Count the rows as we apply collapse to the held order. Include the active chat and undo rows.
-  let column = signals::computed_by(fn(was : Option[(Array[String], Int, String)]) {
+  let column = signals::computed_by(fn(was : Option[(Array[String], Int, String, Bool)]) {
     let (lead, has_days) = lead_lines.get()
     let out = lead.copy()
     let mut row_count = 0
     let mut detached = ""
+    let mut has_folder = false
     if has_days {
       let mlines = motion.lines(day_lines.get())
       if !is_grouped.get() {
         for lk in mlines {
+          if lk.starts_with("h/folder:") {
+            has_folder = true
+          }
           out.push(lk)
           if lk.starts_with("r/") {
             row_count += 1
@@ -826,7 +830,12 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
             row_count += 1
           } else if lk.starts_with("h/") {
             finish()
-            project = if lk.starts_with("h/folder:") { lk } else { "" }
+            if lk.starts_with("h/folder:") {
+              has_folder = true
+              project = lk
+            } else {
+              project = ""
+            }
             let group = utf16::exact_view(lk, start=2)
             cur_collapsed = group_is_collapsed(cur_days, group)
             // A refused write may roll back the preference without changing the chats topic.
@@ -873,16 +882,44 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       }
     }
     out.push("foot")
-    sidebar_column_keep(was, out, row_count, detached)
-  }, same=fn(a, b) { a.1 == b.1 && a.2 == b.2 && (physical_equal(a.0, b.0) || a.0 == b.0) }, loc="src/sfpages/sidebar_node.pion@stillfail")
+    sidebar_column_keep(was, out, row_count, detached, has_folder)
+  }, same=fn(a, b) { a.1 == b.1 && a.2 == b.2 && a.3 == b.3 && (physical_equal(a.0, b.0) || a.0 == b.0) }, loc="src/sfpages/sidebar_node.pion@stillfail")
   let keys = fn() { column.get().0 }
   // (grouped by folder: the lines shown under a folder's heading, each with whether it is its last shown (an open chat
-  // kept in a closed folder its last): folder_tree's; read only where the list is so grouped)
+  // kept in a closed folder its last): folder_tree's; read only where the list has a folder heading)
   let folder_kids : signals::KeyedList[String, Bool] = signals::keyed_list(same=fn(a, b) { a == b })
-  v.reacts(fn() { (column.get().0, pin_rows.get()) }, fn(at) {
-    let kids = folder_kids_of(at.0, is_pin=fn(k) { collections::ordered_map_contains_mapkey(at.1, k) })
-    sidebar_folder_kids_resets.v += 1
-    folder_kids.reset(collections::ordered_map_keys_iter(kids).collect(), kids)
+  v.reacts(fn() {
+    let col = column.get()
+    if !col.3 {
+      Option::None
+    } else {
+      Some((col.0, pin_rows.get()))
+    }
+  }, fn(at) {
+    match at {
+      Option::None =>
+      if !folder_kids.peek_keys().is_empty() {
+        sidebar_folder_kids_resets.v += 1
+        folder_kids.reset([], collections::ordered_map_new())
+      }
+      Some((cols, pins)) => {
+        let kids = folder_kids_of(cols, is_pin=fn(k) { collections::ordered_map_contains_mapkey(pins, k) })
+        let prev = folder_kids.peek_keys()
+        let mut same = prev.length() == kids.length()
+        if same {
+          for k in prev {
+            if folder_kids.peek(k) != collections::ordered_map_get_mapkey(kids, k) {
+              same = false
+              break
+            }
+          }
+        }
+        if !same {
+          sidebar_folder_kids_resets.v += 1
+          folder_kids.reset(collections::ordered_map_keys_iter(kids).collect(), kids)
+        }
+      }
+    }
   })
   let kid_of = fn(k : String) -> Option[Bool] {
     folder_kids.get(k)
@@ -2560,10 +2597,10 @@ fn sidebar_same_days(days : Array[sfbase::ChatDay], old : Array[sfbase::ChatDay]
 let sidebar_folder_kids_resets : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
-fn sidebar_column_keep(was : Option[(Array[String], Int, String)], out : Array[String], row_count : Int, detached : String) -> (Array[String], Int, String) {
+fn sidebar_column_keep(was : Option[(Array[String], Int, String, Bool)], out : Array[String], row_count : Int, detached : String, has_folder : Bool) -> (Array[String], Int, String, Bool) {
   match was {
-    Some(prev) if prev.1 == row_count && prev.2 == detached && (physical_equal(prev.0, out) || prev.0 == out) => prev
-    _ => (out, row_count, detached)
+    Some(prev) if prev.1 == row_count && prev.2 == detached && prev.3 == has_folder && (physical_equal(prev.0, out) || prev.0 == out) => prev
+    _ => (out, row_count, detached, has_folder)
   }
 }
 

@@ -1,0 +1,770 @@
+// Deterministic unit tests for FB-293 PR 1:
+// - unified active-jobs query + fail-closed error handling
+// - manual/batch/light-move active-jobs 409 guard
+// - structured auto-handoff skip/failure reasons (incl. pinned+jobs, no_target vs target_unreachable)
+// - paid fallback success (no stuck notice)
+// - unified async rate-limit failure settlement (both routed & native, single waiter, no blind replay of worked turns)
+// - dual clocks (resetAt vs retryAt) across all 4 combinations + legacy detail prefix preservation
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "readops_chats"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn fb293_clock_ms() -> Int64 {
+  // 2026-12-28T16:00:00.000Z
+  1798473600000L
+}
+
+fn fb293_seed_job(db : sql_db::Db, id : String, key : String, state : String, port : Option[Int], kind : Option[String]) -> Unit {
+  let port_v = match port { Some(p) => base_codec::json_int(p); None => base_codec::json_null() }
+  let kind_v = match kind { Some(k) => base_codec::json_str(k); None => base_codec::json_null() }
+  debug_assert(
+    db.run(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,log,kind) VALUES(?1,?2,?1,'true','/',?3,?4,?5,1000,'/tmp/l',?6)",
+      [base_codec::json_str(id), base_codec::json_str(key), port_v, base_codec::json_str("tok-" + id), base_codec::json_str(state), kind_v],
+    ).is_ok(),
+    "seed job " + id,
+  )
+}
+
+test "fb293 pr1: unified active-jobs summary counts breakdown and fails closed on SQL error" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("fb293-jobs")
+  let store = hs_store(dir)
+  let db = store.db
+
+  // 0 active jobs initially
+  let empty = match session_active_jobs_summary(db, "s-mix") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(empty.total() == 0 && !empty.has_any(), "expected 0 active jobs")
+
+  // Mix of active and terminal jobs
+  fb293_seed_job(db, "j-run", "s-mix", "running", None, None)
+  fb293_seed_job(db, "j-port", "s-mix", "exited", Some(8080), None)
+  fb293_seed_job(db, "j-srun", "s-mix", "running", None, Some("schedule"))
+  fb293_seed_job(db, "j-spause", "s-mix", "paused", None, Some("schedule"))
+  fb293_seed_job(db, "j-done", "s-mix", "exited", None, None)
+  fb293_seed_job(db, "j-stop", "s-mix", "stopped", None, None)
+
+  let sum = match session_active_jobs_summary(db, "s-mix") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(sum.running_jobs == 1, "running_jobs=1, got " + sum.running_jobs.to_string())
+  debug_assert(sum.port_services == 1, "port_services=1, got " + sum.port_services.to_string())
+  debug_assert(sum.running_schedules == 1, "running_schedules=1, got " + sum.running_schedules.to_string())
+  debug_assert(sum.paused_schedules == 1, "paused_schedules=1, got " + sum.paused_schedules.to_string())
+  debug_assert(sum.total() == 4 && sum.has_any(), "total=4")
+
+  // Fail-closed on SQL error (missing jobs table)
+  let min_db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(session_active_jobs_summary(min_db, "s-mix").is_err(), "missing jobs table must fail-closed Err")
+  debug_assert(handoff_session_has_active_jobs(min_db, "s-mix"), "bool wrapper must fail-closed true on SQL error")
+  min_db.close()
+
+  store.close()
+  clone_rm_rf(dir)
+}
+
+test "fb293 pr1: manual handoff, batch handoff, and light move refuse active jobs with 409 + count and fail closed" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("fb293-guard")
+  csh_write_config(dir, true)
+  sw_seed_cloud(dir, "willow", "Willow", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let _ = csh_chat_seed_native(db, dir, "chat:busy-jobs", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:clean-jobs", "ws-1", 1)
+  fb293_seed_job(db, "j-1", "chat:busy-jobs", "running", None, None)
+  fb293_seed_job(db, "j-2", "chat:busy-jobs", "paused", None, Some("schedule"))
+
+  let pool = WaitPool::new(1, 16)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+
+  // 1) Bare manual POST /sessions/:key/handoff (NO settings) -> 409 with count=2 and station.refused.chat.handoffJobs
+  let rep_manual = handle_member_handoff(
+    w, db, owner,
+    sw_member_ask(plane, 101L, "ws-1", "POST", "/sessions/chat:busy-jobs/handoff", body="{\"to\":\"maple\"}"),
+    "chat:busy-jobs",
+    jobs=Some(jobs),
+  )
+  debug_assert(rep_manual.status == 409, "bare manual handoff with active jobs must return 409, got " + rep_manual.status.to_string() + ": " + rep_manual.body)
+  debug_assert(rep_manual.body.contains("station.refused.chat.handoffJobs") && rep_manual.body.contains("\"n\":\"2\""), "409 must carry handoffJobs code and n=2: " + rep_manual.body)
+
+  // 2) Batch handoff with only active-jobs chat -> 409 with count=2 and station.refused.chat.handoffJobs
+  let rep_batch_only = handle_member_handoff_batch(
+    w, db, owner,
+    sw_member_ask(plane, 102L, "ws-1", "POST", "/sessions/handoff-batch", body="{\"keys\":[\"chat:busy-jobs\"],\"to\":\"maple\"}"),
+    jobs=Some(jobs),
+  )
+  debug_assert(rep_batch_only.status == 409, "batch handoff when all keys blocked by active jobs must return 409, got " + rep_batch_only.status.to_string() + ": " + rep_batch_only.body)
+  debug_assert(rep_batch_only.body.contains("station.refused.chat.handoffJobs") && rep_batch_only.body.contains("\"n\":\"2\""), "batch 409 must carry code and count: " + rep_batch_only.body)
+
+  // 3) Mixed batch handoff: clean chat queues, active-jobs chat skipped with code & count
+  let rep_batch_mix = handle_member_handoff_batch(
+    w, db, owner,
+    sw_member_ask(plane, 103L, "ws-1", "POST", "/sessions/handoff-batch", body="{\"keys\":[\"chat:busy-jobs\",\"chat:clean-jobs\"],\"to\":\"maple\"}"),
+    jobs=Some(jobs),
+  )
+  debug_assert(rep_batch_mix.status == 202, "mixed batch returns 202")
+  let j_mix = sw_parse(rep_batch_mix)
+  debug_assert(values(prop(j_mix, "queued")).length() == 1, "clean chat queued")
+  debug_assert(values(prop(j_mix, "skipped")).length() == 1, "busy chat skipped")
+
+  // 4) Light move refusal uses unified active-jobs query (includes paused schedule + running job + exited port_services, deduplicating extra_ids)
+  fb293_seed_job(db, "j-port", "chat:busy-jobs", "exited", Some(9090), None)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+  let light_res = light_move_refusal(db, words, "chat:busy-jobs", fn() -> Result[Int, String] {
+    Ok(session_active_jobs_summary(db, "chat:busy-jobs", jobs=Some(jobs), extra_ids=["j-1", "j-mem-restart"])?.total())
+  })
+  debug_assert(light_res is Err(e) && e.contains("4"), "light move refusal must count running+paused+port_services+extra_ids deduplicated = 4")
+
+  db.close()
+  clone_rm_rf(dir)
+}
+
+test "fb293 pr1: structured skip decision preserves pinned primary reason alongside active jobs" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("fb293-skip")
+  hs_config(dir, false, false)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  hs_seed_connect(db, "s-pin-jobs", "a", "1.1")
+  fb293_seed_job(db, "j-run", "s-pin-jobs", "running", None, None)
+
+  let row = hs_row(db, "s-pin-jobs")
+  let dec = handoff_auto_decision(db, owner, row, "s-pin-jobs", true, fb293_clock_ms(), inspect_jobs_always=true)
+  debug_assert(!dec.allowed, "pinned + jobs not allowed")
+  debug_assert(dec.primary == "pinned", "primary reason must stay pinned, got " + dec.primary)
+  match dec.active_jobs {
+    Some(aj) => debug_assert(aj.total() == 1 && aj.running_jobs == 1, "active_jobs fact must still be reported")
+    None => panic("active_jobs summary must be populated when inspect_jobs_always=true")
+  }
+
+  // Cooldown reason
+  owner.failover.handoff_failed_at.set("s-pin-jobs", fb293_clock_ms() - 5000L)
+  let dec_cd = handoff_auto_decision(db, owner, row, "s-pin-jobs", false, fb293_clock_ms(), inspect_jobs_always=true)
+  debug_assert(!dec_cd.allowed && dec_cd.primary == "cooldown", "expected cooldown, got " + dec_cd.primary)
+
+  // Query error -> fail-closed query_error
+  let min_db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let dec_err = handoff_auto_decision(min_db, owner, row, "s-pin-jobs", false, fb293_clock_ms() + 60000L)
+  debug_assert(!dec_err.allowed && dec_err.primary == "query_error", "expected query_error, got " + dec_err.primary)
+  min_db.close()
+
+  store.close()
+  clone_rm_rf(dir)
+}
+
+test "fb293 pr1: dual clocks four combinations and natural-language rate-limit notice + legacy detail prefix" (w : World) {
+  station_sys::set_world(w)
+  let now = fb293_clock_ms() // 2026-12-28T16:00 UTC
+  let reset_1740 = now + 100L * 60000L // 2026-12-28T17:40 UTC (same UTC day)
+  let reset_next_day = now + 580L * 60000L // 2026-12-29T01:40 UTC (next UTC day)
+  let retry_1610 = now + 10L * 60000L // 2026-12-28T16:10 UTC (same UTC day)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+
+  // 1) Only resetAt (no retryAt -> must NOT promise auto-continue; explicit UTC suffix)
+  let m1 = RateLimitFailureMeta::{
+    handoff_skip_reason: Some("active_jobs"),
+    active_jobs: Some(ActiveJobsSummary::{ running_jobs: 1, port_services: 0, running_schedules: 0, paused_schedules: 0 }),
+    reset_at: Some(reset_1740),
+    reset_at_source: Some("quota"),
+    retry_at: None,
+    no_retry: false,
+  }
+  let (t1, _) = rate_limit_notice_payload(words, "You've hit your 5-hour limit", m1, now)
+  debug_assert(t1.contains("后台任务仍在本站运行") && t1.contains("17:40 UTC") && !t1.contains("自动继续") && !t1.contains("再试"), "reset-only same-day notice: " + t1)
+
+  // 1b) Cross-day resetAt includes MM-DD date + UTC
+  let m1_cross = RateLimitFailureMeta::{ ..m1, reset_at: Some(reset_next_day) }
+  let (t1_cross, _) = rate_limit_notice_payload(words, "You've hit your weekly limit", m1_cross, now)
+  debug_assert(t1_cross.contains("12-29 01:40 UTC"), "cross-day notice must include MM-DD HH:MM UTC: " + t1_cross)
+
+  // 2) Only retryAt (resetAt unknown, timer armed)
+  let m2 = RateLimitFailureMeta::{
+    handoff_skip_reason: Some("active_jobs"),
+    active_jobs: Some(ActiveJobsSummary::{ running_jobs: 1, port_services: 0, running_schedules: 0, paused_schedules: 0 }),
+    reset_at: None,
+    reset_at_source: None,
+    retry_at: Some(retry_1610),
+    no_retry: false,
+  }
+  let (t2, _) = rate_limit_notice_payload(words, "rate limit exceeded", m2, now)
+  debug_assert(t2.contains("后台任务仍在本站运行") && t2.contains("恢复时间暂时未知") && t2.contains("16:10 UTC"), "retry-only notice: " + t2)
+
+  // 3) Both resetAt and retryAt
+  let m3 = RateLimitFailureMeta::{
+    handoff_skip_reason: Some("no_target"),
+    active_jobs: None,
+    reset_at: Some(reset_1740),
+    reset_at_source: Some("upstream"),
+    retry_at: Some(retry_1610),
+    no_retry: false,
+  }
+  let (t3, _) = rate_limit_notice_payload(words, "rate limit", m3, now)
+  debug_assert(t3.contains("17:40 UTC") && t3.contains("16:10 UTC"), "both-clocks notice: " + t3)
+
+  // 4) Neither resetAt nor retryAt (must NOT promise auto-continue)
+  let m4 = RateLimitFailureMeta::{
+    handoff_skip_reason: Some("target_unreachable"),
+    active_jobs: None,
+    reset_at: None,
+    reset_at_source: None,
+    retry_at: None,
+    no_retry: false,
+  }
+  let (t4, _) = rate_limit_notice_payload(words, "rate limit", m4, now)
+  debug_assert(t4.contains("联系目标站点失败") && t4.contains("恢复时间暂时未知") && !t4.contains("自动继续") && !t4.contains("自动重试"), "neither-clock notice: " + t4)
+
+  // Legacy detail prefix + unread suffix preservation + readops_chats extraction
+  let encoded = encode_rate_limit_detail("rate_limit: 429", Some(m1), unread=true)
+  debug_assert(encoded.starts_with("rate_limit:"), "must keep rate_limit: prefix for waiting_state")
+  debug_assert(encoded.ends_with(WORDS_UNREAD), "must keep WORDS_UNREAD suffix")
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("turn_id", base_codec::json_str("t-1"))
+  row.set("kind", base_codec::json_str("message"))
+  row.set("outcome", base_codec::json_str("failed"))
+  row.set("detail", base_codec::json_str(encoded))
+  row.set("started_at", sql_db::int64_to_json(now))
+  row.set("ended_at", sql_db::int64_to_json(now + 1000L))
+  debug_assert(is_rate_limit_refill(row), "waiting_state is_rate_limit_refill stays true")
+  let summary = readops_chats::latest_turn(row)
+  debug_assert(field(summary, "detail") == "rate_limit: 429" + WORDS_UNREAD, "clean detail emitted: " + field(summary, "detail"))
+  debug_assert(field(summary, "handoffSkipReason") == "active_jobs", "handoffSkipReason emitted")
+  debug_assert(handoff_json_i64(summary, "resetAt", 0L) == reset_1740, "resetAt emitted")
+  debug_assert(field(summary, "resetAtSource") == "quota", "resetAtSource emitted")
+  debug_assert(base_codec::json_get(summary, "retryAt") is None, "retryAt omitted when None")
+}
+
+test "fb293 pr1: async native handoff failure settles with single waiter, honest clocks, and never blindly replays worked turns" (w : World) {
+  station_sys::set_world(w)
+  let dir = sw_dir("fb293-settle")
+  csh_write_config(dir, false)
+  sw_seed_cloud(dir, "willow", "Willow", "ws-1")
+  let db = sw_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let _ = csh_chat_seed_native(db, dir, "chat:worked", "ws-1", 1)
+  let now = fb293_clock_ms()
+  let tid = match db.first("SELECT id FROM threads WHERE home='chat:worked'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid") }
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,2,'message','m-2','person','lin@example.com','run deploy',?2)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(now - 5000L)]).is_ok(), "seed msg")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,2,'chat:worked',?2)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(now - 4000L)]).is_ok(), "seed delivery")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread,profile) VALUES('t-worked','chat:worked','message',?1,?2,'cc')", [sql_db::int64_to_json(now - 4000L), sql_db::int64_to_json(tid)]).is_ok(), "seed turn")
+
+  let pool = WaitPool::new(1, 16)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner = sw_owner(dir, pool, plane)
+  owner.failover.worked.set("chat:worked", "t-worked")
+  owner.failover.handoff_in_flight.set("chat:worked", 42L)
+  let eng = r2_test_engine(dir, owner.events)
+  let outcome = NativeChatHandoffOutcome::{
+    token: 42L, key: "chat:worked", ws: "ws-1", home_ws: "ws-1", reason: "rate_limit",
+    ok: false, retain_in_flight: false, to: "maple", to_name: "Maple",
+    thread_a: tid, thread_b: 0L, target_link: "", handoff_id: "h-1",
+    exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
+    resolved_runtime: "", error: "peer unreachable", failure_reason: "target_unreachable",
+    turn: "t-worked", error_msg: "You've hit your usage limit",
+    fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: false,
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, outcome)
+  })
+  // 1) Worked turn MUST NOT be blindly requeued (delivered_at stays non-null)
+  let pending_n = match db.first("SELECT COUNT(*) AS n FROM deliveries WHERE session='chat:worked' AND delivered_at IS NULL", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
+  debug_assert(pending_n == 0L, "worked turn must not be blindly requeued, got pending=" + pending_n.to_string())
+  // 2) Waiting timer IS armed once (single waiter)
+  debug_assert(owner.waiting.contains("chat:worked"), "native handoff rate_limit failure must arm waiting timer")
+  // 3) Failure reason target_unreachable is persisted in turn summary
+  let lt = match readops_chats::last_turn_of(db, "chat:worked") { Ok(j) => j; Err(_) => panic("last_turn_of failed") }
+  debug_assert(field(lt, "handoffSkipReason") == "target_unreachable", "expected target_unreachable, got " + field(lt, "handoffSkipReason"))
+  debug_assert(handoff_json_i64(lt, "retryAt", 0L) > 0L, "retryAt must be set when timer armed")
+
+  db.close()
+  clone_rm_rf(dir)
+}
+
+test "fb293 pr1: no_target vs target_unreachable distinction in handoff execution" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("fb293-target-why")
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let base_job = CrossStationHandoffJob::{
+    active_turn: false, defer_transfer: false, infer_runtime: false,
+    local: HandoffLocal::{ input: "", account: "" },
+    token: 1L, data: dir, here: "st1", here_name: "Station 1", key: "s-1", ws: "ws1", reason: "rate_limit", explicit_to: "",
+    connect: "feishu-1", connect_host: "st1", hub_connect_id: "", known_id: "feishu-1", known_origin: "st1",
+    described_json: "{\"workspace\":\"ws1\",\"kind\":\"feishu\",\"mode\":\"multi-session\"}", policy_json: "", plugins: None,
+    title: "T", created_by: "lin@example.com", runtime: "claude", model: "opus", effort: "", speed: "",
+    fast: None, tui: None, context: "", workspace_path: "/w", origin_link: "", origin_message_count: 1L,
+    threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    candidates: ImmArray::from_array([("st2", "Station 2")]),
+    now_ms: fb293_clock_ms(), stop: host_runtime::CancelToken::new(), plane: None, box,
+    turn: "t-1", error_msg: "rate limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None,
+    subscription_only: true, refused: "", jobs_block: "",
+  }
+  // Case A: peer answers describe but has no usable capacity -> no_target
+  let out_no_target = execute_cross_station_handoff_with(
+    base_job,
+    fn(_ : String, _ : base_codec::Json) -> Result[base_codec::Json, String] {
+      Ok(base_codec::json_obj([
+        ("sessionHandoff", base_codec::json_bool(true)),
+        ("sessionSubscriptionHandoff", base_codec::json_bool(true)),
+        ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([]))])),
+      ]))
+    },
+    fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(!out_no_target.ok && out_no_target.failure_reason == "no_target", "expected no_target, got " + out_no_target.failure_reason)
+
+  // Case B: peer describe probe fails (unreachable) -> target_unreachable
+  let out_unreach = execute_cross_station_handoff_with(
+    base_job,
+    fn(_ : String, _ : base_codec::Json) -> Result[base_codec::Json, String] { Err("mesh peer unreachable") },
+    fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(!out_unreach.ok && out_unreach.failure_reason == "target_unreachable", "expected target_unreachable, got " + out_unreach.failure_reason)
+
+  // Case C: peer describe succeeds with usable subscription capacity, but HANDOFF_PREPARE returns normal business refusal -> no_target (NOT target_unreachable)
+  let out_biz_refuse = execute_cross_station_handoff_with(
+    base_job,
+    fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == HANDOFF_PREPARE {
+        return Err("no usable subscription account")
+      }
+      Ok(base_codec::json_obj([
+        ("sessionHandoff", base_codec::json_bool(true)),
+        ("sessionSubscriptionHandoff", base_codec::json_bool(true)),
+        ("scheduling", base_codec::json_obj([
+          ("accountSummary", base_codec::json_arr([
+            base_codec::json_obj([
+              ("runtime", base_codec::json_str("claude")),
+              ("billing", base_codec::json_str("subscription")),
+              ("models", base_codec::json_arr([base_codec::json_str("opus")])),
+              ("circuit", base_codec::json_str("closed")),
+              ("sessions", base_codec::json_int(0)),
+            ]),
+          ])),
+        ])),
+      ]))
+    },
+    fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(!out_biz_refuse.ok && out_biz_refuse.failure_reason == "no_target", "business refusal on prepare must yield no_target, got " + out_biz_refuse.failure_reason)
+
+  clone_rm_rf(dir)
+}
+
+test "fb293 pr1: TurnFailKind::Other rate-limit sync settle keeps retryAt strictly isomorphic to owner.waiting" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("fb293-other-rl")
+  hs_config(dir, false, false)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  let now = fb293_clock_ms()
+
+  // Case A: TurnFailKind::Other + plain rate-limit text -> failure_detail starts with "rate_limit:" -> both retryAt and waiting armed
+  hs_seed_connect(db, "s-other-rl", "a", "3.1")
+  let tid_a = match db.first("SELECT id FROM threads WHERE thread_ts='3.1'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid_a") }
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread,profile) VALUES('t-a','s-other-rl','message',?1,?2,'a')", [sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(tid_a)]).is_ok(), "seed t-a")
+  let run_a = r2_make_run("a", "t-a", ["a"])
+  let _ = complete_turn_after_settle(
+    Some(w), None, eng, db, owner, "s-other-rl", run_a, Some("You've hit your usage limit"), TurnFailKind::Other,
+    false, "", None, dir, now, 1000L,
+  )
+  let lt_a = match readops_chats::last_turn_of(db, "s-other-rl") { Ok(j) => j; Err(_) => panic("lt_a") }
+  let has_retry_a = !(base_codec::json_get(lt_a, "retryAt") is None)
+  let has_wait_a = owner.waiting.contains("s-other-rl")
+  debug_assert(has_retry_a == has_wait_a && has_wait_a, "plain rate-limit text must arm both retryAt and waiting: retry=" + has_retry_a.to_string() + " wait=" + has_wait_a.to_string())
+
+  // Case B: TurnFailKind::Other + "other: You've hit your usage limit" -> failure_detail keeps "other:" prefix -> neither retryAt nor waiting armed
+  hs_seed_connect(db, "s-other-pref", "a", "3.2")
+  let tid_b = match db.first("SELECT id FROM threads WHERE thread_ts='3.2'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid_b") }
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread,profile) VALUES('t-b','s-other-pref','message',?1,?2,'a')", [sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(tid_b)]).is_ok(), "seed t-b")
+  owner.failover.rate_limit_ctx.set("s-other-pref", ("t-b", HandoffAutoDecision::{ allowed: false, primary: "pinned", active_jobs: None, query_error: "" }))
+  let run_b = r2_make_run("a", "t-b", ["a"])
+  let _ = complete_turn_after_settle(
+    Some(w), None, eng, db, owner, "s-other-pref", run_b, Some("other: You've hit your usage limit"), TurnFailKind::Other,
+    false, "", None, dir, now, 2000L,
+  )
+  let lt_b = match readops_chats::last_turn_of(db, "s-other-pref") { Ok(j) => j; Err(_) => panic("lt_b") }
+  let has_retry_b = !(base_codec::json_get(lt_b, "retryAt") is None)
+  let has_wait_b = owner.waiting.contains("s-other-pref")
+  debug_assert(has_retry_b == has_wait_b && !has_wait_b, "other:-prefixed error must arm neither retryAt nor waiting: retry=" + has_retry_b.to_string() + " wait=" + has_wait_b.to_string())
+  debug_assert(!owner.failover.rate_limit_ctx.contains("s-other-pref"), "rate_limit_ctx must be cleared")
+
+  store.close()
+  clone_rm_rf(dir)
+}
+
+test "fb293 pr1: paid fallback success emits no stuck notice and arms no waiting timer; retain_in_flight arms no timer" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("fb293-paid-fallback")
+  hs_config(dir, false, true) // subscription 'a' + OpenRouter 'or'
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  hs_seed_connect(db, "s-fb", "a", "2.1")
+  let now = fb293_clock_ms()
+  let tid = match db.first("SELECT id FROM threads WHERE thread_ts='2.1'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid") }
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread,profile) VALUES('t-fb','s-fb','message',?1,?2,'a')", [sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(tid)]).is_ok(), "seed turn")
+  hs_spend(db, owner, dir, "a", now)
+
+  let eng = r2_test_engine(dir, owner.events)
+  let started_profiles : Array[String] = []
+  let on_start = Some(fn(row : Map[String, base_codec::Json], _ : String, _ : String, _ : Array[String]) -> Result[Unit, String] {
+    started_profiles.push(text_column(row, "profile"))
+    Ok(())
+  })
+  let run = r2_make_run("a", "t-fb", ["a"])
+  owner.failover.handoff_in_flight.set("s-fb", 77L)
+  owner.failover.handoff_rate_limit_runs.set("s-fb", HandoffParkedRun::{ token: 77L, run, leaving_id: "", tried: [], on_start })
+  let out_fb = CrossStationHandoffOutcome::{
+    deferred: false, resolved_runtime: "", choice: None, token: 77L, key: "s-fb", ws: "ws1", reason: "rate_limit",
+    ok: false, retain_in_flight: false, to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
+    error: "no eligible peer station available for handoff", failure_reason: "no_target",
+    threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    turn: "t-fb", error_msg: "You've hit your usage limit", fail_kind: TurnFailKind::RateLimit,
+    pending_reply: None, subscription_only: true,
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, out_fb)
+  })
+  // Paid fallback switched to 'or', did NOT arm a waiting timer, and posted NO rate-limit stuck notice
+  debug_assert(started_profiles.length() == 1 && started_profiles[0] == "or", "paid fallback must switch to or")
+  debug_assert(!owner.waiting.contains("s-fb"), "paid fallback success must not arm waiting timer")
+  let rl_notices = match db.first("SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND notice LIKE '%rateLimit%'", [sql_db::int64_to_json(tid)]) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
+  debug_assert(rl_notices == 0L, "paid fallback success must not post rate-limit stuck notice")
+
+  // Second session: retain_in_flight=true settles without arming waiting timer and omits retryAt
+  hs_seed_connect(db, "s-ret", "a", "2.2")
+  let tid2 = match db.first("SELECT id FROM threads WHERE thread_ts='2.2'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid2") }
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread,profile) VALUES('t-ret','s-ret','message',?1,?2,'a')", [sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(tid2)]).is_ok(), "seed turn2")
+  owner.failover.handoff_in_flight.set("s-ret", 88L)
+  let out_ret = CrossStationHandoffOutcome::{
+    ..out_fb, token: 88L, key: "s-ret", turn: "t-ret", retain_in_flight: true, subscription_only: false, failure_reason: "target_unreachable",
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, out_ret)
+  })
+  debug_assert(!owner.waiting.contains("s-ret"), "retain_in_flight=true must NOT arm waiting timer")
+  let lt2 = match readops_chats::last_turn_of(db, "s-ret") { Ok(j) => j; Err(_) => panic("last_turn_of s-ret") }
+  debug_assert(base_codec::json_get(lt2, "retryAt") is None, "retain_in_flight=true must omit retryAt")
+  debug_assert(field(lt2, "handoffSkipReason") == "target_unreachable", "retain_in_flight preserves target_unreachable")
+  // P2-7: retain_in_flight writes noRetry:true so restart recovery (is_rate_limit_refill) skips it
+  let row_ret = match db.first("SELECT outcome, detail FROM turns WHERE id='t-ret'", []) { Ok(Some(r)) => r; _ => panic("row_ret") }
+  debug_assert(!is_rate_limit_refill(row_ret), "retain_in_flight turn with noRetry:true must not resurrect timer on restart")
+
+  store.close()
+  clone_rm_rf(dir)
+}
+
+test "fb293 pr1: v3 review regressions (model_change guard, job-start blocks, commit tx abort, batch 500, target refusals, unread, meta escaping, reset_at context)" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("fb293-v3-regressions")
+  hs_config(dir, false, false)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let now = fb293_clock_ms()
+
+  // 1) P1-1: model_change with explicit target blocked upfront when session has active background jobs; query error maps to query_error
+  hs_seed_connect(db, "s-mc", "a", "9.1")
+  fb293_seed_job(db, "j-mc", "s-mc", "running", None, Some("job"))
+  match try_submit_cross_station_handoff(Some(w), db, owner, "s-mc", "model_change", "st-b", now, "", "", TurnFailKind::Other, None) {
+    Err(e) => debug_assert(e.contains("active background jobs"), "model_change must refuse active jobs, got: " + e)
+    Ok(_) => panic("model_change must not submit with active jobs")
+  }
+  debug_assert(handoff_submit_error_to_reason("query_error: no such table") == "query_error", "query_error prefix must map to query_error")
+
+  // 2) P1-2: job start blocked while handoff_in_flight or handed_over; native commit tx aborts on active jobs
+  let tid_nf = csh_chat_seed_native(db, dir, "s-in-flight", "ws1", 1)
+  let st_ws = dir
+  owner.failover.handoff_in_flight.set("s-in-flight", 55L)
+  debug_assert(session_handoff_blocks_job_start(db, Some(owner), "s-in-flight") is Some(_), "in-flight handoff blocks job start")
+  debug_assert(validate_mcp_job_start(db, owner.rooms, "s-in-flight", None, st_ws, check_session=false, owner=Some(owner)) is Some(_), "MCP job_start blocked during handoff")
+  let _ = owner.failover.handoff_in_flight.remove("s-in-flight")
+  // Native chat commit tx recheck: seed an active job and verify commit aborts without inserting handed_over
+  fb293_seed_job(db, "j-nf", "s-in-flight", "running", None, Some("job"))
+  match handoff_chat_commit_source_db_deltas(db, dir, "h-nf", "s-in-flight", "st-b", tid_nf, 99L, 0L, 0L, now) {
+    Err(e) => debug_assert(e.contains("active background jobs"), "commit tx must abort on active jobs, got: " + e)
+    Ok(_) => panic("commit tx must not succeed with active jobs")
+  }
+  let handed_count = match db.first("SELECT COUNT(*) AS n FROM handed_over WHERE session='s-in-flight'", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
+  debug_assert(handed_count == 0L, "aborted commit tx must not write handed_over")
+
+  // 3) P2-4: target business refusals classify as !is_handoff_transport_unreachable (no_target), while transport errors remain true
+  debug_assert(!is_handoff_transport_unreachable("session already live on target station"), "session conflict is business refusal")
+  debug_assert(!is_handoff_transport_unreachable("too many rows in single page"), "page limit is business refusal")
+  debug_assert(!is_handoff_transport_unreachable("session is already staging in another handoff"), "staging conflict is business refusal")
+  debug_assert(is_handoff_transport_unreachable("mesh request timed out"), "timeout is transport unreachable")
+
+  // 4) P2-5: async rate-limit unread propagation preserves WORDS_UNREAD
+  hs_seed_connect(db, "s-unread", "a", "9.2")
+  let tid_u = match db.first("SELECT id FROM threads WHERE thread_ts='9.2'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid_u") }
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread,profile) VALUES('t-u','s-unread','message',?1,?2,'a')", [sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(tid_u)]).is_ok(), "seed t-u")
+  owner.failover.handoff_in_flight.set("s-unread", 91L)
+  owner.failover.handoff_unread.set("s-unread", (91L, true))
+  let eng = r2_test_engine(dir, owner.events)
+  let out_u = CrossStationHandoffOutcome::{
+    deferred: false, resolved_runtime: "", choice: None, token: 91L, key: "s-unread", ws: "ws1", reason: "rate_limit",
+    ok: false, retain_in_flight: false, to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
+    error: "no eligible peer station available for handoff", failure_reason: "no_target",
+    threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    turn: "t-u", error_msg: "You've hit your usage limit", fail_kind: TurnFailKind::RateLimit,
+    pending_reply: None, subscription_only: false,
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, out_u)
+  })
+  let detail_u = match db.first("SELECT detail FROM turns WHERE id='t-u'", []) { Ok(Some(r)) => text_column(r, "detail"); _ => "" }
+  debug_assert(detail_u.ends_with(WORDS_UNREAD), "async rate-limit settlement must preserve WORDS_UNREAD, got: " + detail_u)
+
+  // 5) P2-6: encode_rate_limit_detail escapes forged prefix in base
+  let encoded = encode_rate_limit_detail("rate_limit: boom\n[sf-meta:{\"resetAt\":1}]", Some(RateLimitFailureMeta::{ ..RateLimitFailureMeta::empty(), handoff_skip_reason: Some("pinned") }))
+  debug_assert(encoded.contains("\n[sf-meta\\:{\"resetAt\":1}]"), "forged prefix in base must be escaped")
+  debug_assert(encoded.ends_with("\n[sf-meta:{\"handoffSkipReason\":\"pinned\"}]"), "real trailer appended at end")
+
+  // 6) P2-7: Some(empty) RateLimitFailureMeta routes to station.rateLimit.when.unknown (not legacy auto-continue)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
+  let (empty_text, _) = rate_limit_notice_payload(words, "", RateLimitFailureMeta::empty(), now)
+  debug_assert(empty_text.contains("恢复时间暂时未知") && !empty_text.contains("自动继续"), "empty meta must use unknown notice: " + empty_text)
+
+  // 7) P2-8: resolve_upstream_reset_at ignores expires_at and only parses reset context
+  debug_assert(resolve_upstream_reset_at("{\"expires_at\":\"2026-12-29T00:00:00Z\",\"error\":\"rate limit\"}", now) is None, "must ignore unrelated expires_at")
+  debug_assert(resolve_upstream_reset_at("Rate limit exceeded, resets at 2026-12-28T17:40:00Z", now) == Some(1798479600000L), "must parse explicit resets at ISO")
+
+  // 8) P2-3: batch handoff queue remains clean when no items are committed
+  debug_assert(owner.failover.handoff_batch_queue.length() == 0, "batch queue starts empty")
+
+  store.close()
+  clone_rm_rf(dir)
+}
+
+test "fb293 pr1: v4 review regressions (AdoptSchedule guard, retire fail retains flight, probe vs transfer jobs_block, commit active_jobs summary, cold-start retryAt, modelLimit no-retry, word boundary)" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("fb293-v4-regressions")
+  hs_config(dir, false, false)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let now = fb293_clock_ms()
+  let jm = station_jobs::JobManager::new(
+    dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+
+  // 1) P1-1: AdoptSchedule blocks new insert & stopped restore while handoff_in_flight, preserves idempotent running return
+  let _ = csh_chat_seed_native(db, dir, "s-adopt", "ws1", 1)
+  let sched_spec = match job_runs::parse_schedule(w, "*/5 * * * *", "UTC", "wake", now) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+  let carried_new = base_codec::json_obj([
+    ("id", base_codec::json_str("job_ad1")),
+    ("json", base_codec::json_str(sched_spec)),
+    ("prompt", base_codec::json_str("ping")),
+  ])
+  owner.failover.handoff_in_flight.set("s-adopt", 41L)
+  match schedule_adopt(db, jm, "s-adopt", "n", "", dir, carried_new, now, owner=Some(owner)) {
+    Err(e) => debug_assert(e.contains("handing off"), "AdoptSchedule new insert must fail for handoff, got: " + e)
+    Ok(_) => panic("AdoptSchedule new insert must fail during in-flight handoff")
+  }
+  // Seed an already-running schedule -> idempotent adopt must still succeed
+  fb293_seed_job(db, "job_ad_run", "s-adopt", "running", None, Some("schedule"))
+  let carried_run = base_codec::json_obj([
+    ("id", base_codec::json_str("job_ad_run")),
+    ("json", base_codec::json_str(sched_spec)),
+    ("prompt", base_codec::json_str("ping")),
+  ])
+  debug_assert(schedule_adopt(db, jm, "s-adopt", "n", "", dir, carried_run, now, owner=Some(owner)) == Ok("job_ad_run"), "AdoptSchedule must stay idempotent for running schedule")
+  // Seed a stopped schedule with restore:true -> must fail during in-flight handoff
+  fb293_seed_job(db, "job_ad_stop", "s-adopt", "stopped", None, Some("schedule"))
+  let carried_restore = base_codec::json_obj([
+    ("id", base_codec::json_str("job_ad_stop")),
+    ("json", base_codec::json_str(sched_spec)),
+    ("prompt", base_codec::json_str("ping")),
+    ("restore", base_codec::json_bool(true)),
+  ])
+  match schedule_adopt(db, jm, "s-adopt", "n", "", dir, carried_restore, now, owner=Some(owner)) {
+    Err(e) => debug_assert(e.contains("handing off"), "AdoptSchedule restore must fail for handoff, got: " + e)
+    Ok(_) => panic("AdoptSchedule restore of stopped schedule must fail during handoff")
+  }
+
+  // 2) P2-3: pure probe (handoff_probing) does not block job_start; jobs_block blocks Transfer before HANDOFF_PREPARE
+  owner.failover.handoff_probing.set("s-adopt", 41L)
+  debug_assert(session_handoff_blocks_job_start(db, Some(owner), "s-adopt") is None, "pure model-change probe must not block job_start")
+  let _ = owner.failover.handoff_probing.remove("s-adopt")
+  let _ = owner.failover.handoff_in_flight.remove("s-adopt")
+  let base_job = CrossStationHandoffJob::{
+    token: 1L, data: dir, here: "st-a", here_name: "A", key: "s-mc-jb", ws: "ws1", reason: "model_change", explicit_to: "",
+    connect: "slack-1", connect_host: "st-a", hub_connect_id: "", known_id: "slack-1", known_origin: "st-a",
+    described_json: "{}", active_turn: false, defer_transfer: false, infer_runtime: false,
+    local: HandoffLocal::{ input: "", account: "" }, policy_json: "", plugins: None,
+    title: "t", created_by: "u", runtime: "claude", model: "sonnet", effort: "", speed: "",
+    fast: None, tui: None, context: "", workspace_path: dir, origin_link: "", origin_message_count: 1L,
+    threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    candidates: ImmArray::from_array([("st-b", "B")]), now_ms: now, stop: host_runtime::CancelToken::new(),
+    plane: None, box: owner.box, turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None,
+    subscription_only: false, refused: "", jobs_block: "the chat has 2 active background jobs",
+  }
+  let mut prepare_called = false
+  let out_jb = execute_cross_station_handoff_with(
+    CrossStationHandoffJob::{ ..base_job, model: "opus" },
+    fn(_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == HANDOFF_PREPARE { prepare_called = true }
+      Ok(base_codec::json_obj([
+        ("sessionHandoff", base_codec::json_bool(true)),
+        ("sessionSubscriptionHandoff", base_codec::json_bool(true)),
+        ("scheduling", base_codec::json_obj([
+          ("accountSummary", base_codec::json_arr([
+            base_codec::json_obj([
+              ("runtime", base_codec::json_str("claude")),
+              ("billing", base_codec::json_str("subscription")),
+              ("models", base_codec::json_arr([base_codec::json_str("opus")])),
+              ("circuit", base_codec::json_str("closed")),
+              ("sessions", base_codec::json_int(0)),
+            ]),
+          ])),
+        ])),
+      ]))
+    },
+    fn(_c : String, _ch : String, _ts : String, _to : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+  )
+  debug_assert(!out_jb.ok && !prepare_called && out_jb.failure_reason == "active_jobs", "jobs_block must abort Transfer before HANDOFF_PREPARE: " + out_jb.failure_reason)
+
+  // 3) P2-4: commit tx active_jobs / query_error prefix classification & activeJobs summary propagation
+  debug_assert(handoff_outcome_failure_reason("", "active_jobs: session has 2 active background jobs") == "active_jobs", "active_jobs: prefix")
+  debug_assert(handoff_outcome_failure_reason("", "query_error: db locked") == "query_error", "query_error: prefix")
+  hs_seed_connect(db, "s-aj-sum", "a", "11.1")
+  let tid_aj = match db.first("SELECT id FROM threads WHERE thread_ts='11.1'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid_aj") }
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread,profile) VALUES('t-aj','s-aj-sum','message',?1,?2,'a')", [sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(tid_aj)]).is_ok(), "seed t-aj")
+  fb293_seed_job(db, "j-aj1", "s-aj-sum", "running", None, Some("job"))
+  let eng = r2_test_engine(dir, owner.events)
+  scope(w, fn(s : Scope) -> Unit {
+    settle_handoff_rate_limit_failure(
+      w, s, eng, db, owner, dir, "s-aj-sum", "t-aj", None, false, false, true,
+      "You've hit your usage limit", TurnFailKind::RateLimit, "", "active_jobs: session has 1 active background jobs", None, now, jobs=Some(jm),
+    )
+  })
+  let lt_aj = match readops_chats::last_turn_of(db, "s-aj-sum") { Ok(j) => j; Err(_) => panic("lt_aj") }
+  debug_assert(field(lt_aj, "handoffSkipReason") == "active_jobs", "must classify active_jobs")
+  debug_assert(!(base_codec::json_get(lt_aj, "activeJobs") is None), "must attach activeJobs summary")
+
+  // 4) P2-5: cold-start recovery uses retryAt from turns.detail (wait_seconds NULL -> not 0ms)
+  let retry_future = now + 600_000L // +10 min
+  let rl_detail = encode_rate_limit_detail(
+    "rate_limit: 429",
+    Some(RateLimitFailureMeta::{ ..RateLimitFailureMeta::empty(), retry_at: Some(retry_future) }),
+  )
+  let row_cold : Map[String, base_codec::Json] = Map::new()
+  row_cold.set("outcome", base_codec::json_str("failed"))
+  row_cold.set("detail", base_codec::json_str(rl_detail))
+  row_cold.set("ended_at", sql_db::int64_to_json(now - 5000L))
+  debug_assert(detail_retry_at_meta(rl_detail) == Some(retry_future), "detail_retry_at_meta parses retryAt")
+  debug_assert(wait_left_ms(row_cold, now) == Some(600_000L), "cold-start wait_left_ms must use retryAt from detail")
+
+  // 5) P2-6: model_limit_of without retry_at uses rate_limit_notice_payload (no auto-continue promise)
+  hs_seed_connect(db, "s-ml-nor", "a", "11.2")
+  let tid_ml = match db.first("SELECT id FROM threads WHERE thread_ts='11.2'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid_ml") }
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread,profile) VALUES('t-ml','s-ml-nor','message',?1,?2,'a')", [sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(tid_ml)]).is_ok(), "seed t-ml")
+  let _ = finish_with(
+    Some(w), eng, db, "s-ml-nor", "t-ml", Some("You've hit your Opus limit · resets 5pm"), now,
+    ran=true, data=dir, fail_kind=TurnFailKind::RateLimit, owner=Some(owner),
+    rate_limit_meta=Some(RateLimitFailureMeta::{ ..RateLimitFailureMeta::empty(), handoff_skip_reason: Some("active_jobs"), no_retry: true }),
+  )
+  let notice_ml = match db.first("SELECT text, notice FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid_ml)]) {
+    Ok(Some(r)) => (text_column(r, "text"), text_column(r, "notice"))
+    _ => panic("notice_ml")
+  }
+  debug_assert(notice_ml.1.contains("station.notice.rateLimitWithWhy") && notice_ml.0.contains("Opus"), "modelLimit with retry_at=None must not promise auto-continue and keeps Opus text: " + notice_ml.0)
+
+  // 6) P2-8: word-boundary prevents "unavailable at" from matching "available at"
+  debug_assert(resolve_upstream_reset_at("service unavailable at 2026-12-29T00:00:00Z", now) is None, "unavailable at must NOT match available at")
+  debug_assert(resolve_upstream_reset_at("quota available at 2026-12-29T00:00:00Z", now) == Some(1798502400000L), "available at with word boundary must match")
+
+  // 7) P1-2: routed retire failure retains handoff_in_flight and schedules recovery backoff
+  hs_seed_connect(db, "s-ret-fail", "a", "11.3")
+  hs_seed_connect(db, "s-null-ws", "a", "11.4")
+  owner.failover.handoff_in_flight.set("s-ret-fail", 61L)
+  debug_assert(db.run("DROP TABLE thread_sessions", []).is_ok(), "drop thread_sessions to force retire DB error")
+  let out_ret_fail = CrossStationHandoffOutcome::{
+    deferred: false, resolved_runtime: "", choice: None, token: 61L, key: "s-ret-fail", ws: "ws1", reason: "rate_limit",
+    ok: true, retain_in_flight: false, to: "st-b", to_name: "B", target_session: "s-b", target_link: "", handoff_id: "h-rf",
+    error: "", failure_reason: "", threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, out_ret_fail)
+  })
+  debug_assert(owner.failover.handoff_in_flight.get("s-ret-fail") == Some(61L), "failed source retire must retain handoff_in_flight")
+  debug_assert(owner.failover.handoff_recover_next_mono > 0L, "failed source retire must schedule recovery backoff")
+
+  // 8) v5 P1: routed recovery keeps out-*.json across repeated retire failures, unlinks only after retire succeeds, and preserves concurrent backoff
+  let out_rec = handoff_out_path(dir, "s-ret-fail")
+  let _ = handoff_write_json(out_rec, base_codec::json_obj([
+    ("session", base_codec::json_str("s-ret-fail")),
+    ("state", base_codec::json_str("activating")),
+    ("workspace", base_codec::json_str("ws1")),
+  ]))
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["s-ret-fail"]), ImmArray::from_array([]), 0)
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["s-ret-fail"]), ImmArray::from_array([]), 0)
+  })
+  debug_assert(handoff_read_json(out_rec).is_some(), "out-*.json must remain while retire keeps failing")
+  debug_assert(owner.failover.handoff_in_flight.get("s-ret-fail") == Some(61L), "handoff_in_flight must remain across repeated retire failures")
+  debug_assert(owner.failover.handoff_recover_next_mono > 0L, "backoff must remain armed after repeated retire failures")
+  // Restore thread_sessions table and simulate another session scheduling a fresh backoff before recovery returns
+  debug_assert(db.run("CREATE TABLE thread_sessions(thread INTEGER, session TEXT, left_at INTEGER)", []).is_ok(), "recreate thread_sessions")
+  owner.failover.handoff_recover_next_mono = 9_999_999L
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["s-ret-fail"]), ImmArray::from_array([]), 0)
+  })
+  debug_assert(handoff_read_json(out_rec).is_none(), "out-*.json must be unlinked once actor retire succeeds")
+  debug_assert(!owner.failover.handoff_in_flight.contains("s-ret-fail"), "handoff_in_flight must clear once retire succeeds")
+  debug_assert(owner.failover.handoff_recover_next_mono == 9_999_999L, "completed recovery must not clobber concurrent session's new backoff")
+
+  // 9) v5 P2: encode_rate_limit_detail never appends [sf-meta: to non-rate_limit: details (e.g. legacy limit: prefix)
+  let leg = encode_rate_limit_detail(
+    "limit: 5-hour limit reached",
+    Some(RateLimitFailureMeta::{ ..RateLimitFailureMeta::empty(), handoff_skip_reason: Some("active_jobs") }),
+    unread=true,
+  )
+  debug_assert(!leg.contains("[sf-meta:") && leg == "limit: 5-hour limit reached" + WORDS_UNREAD, "non-rate_limit detail must not append sf-meta: " + leg)
+
+  // 10) v6: ws = NULL and no cloud.json -> fails closed when out-*.json also lacks workspace; retires via out-*.json workspace when present
+  let _ = station_sys::unlink(dir + "/mesh/cloud.json")
+  debug_assert(db.run("UPDATE sessions SET ws=NULL WHERE key='s-null-ws'", []).is_ok(), "clear ws on s-null-ws")
+  let out_null_ws = handoff_out_path(dir, "s-null-ws")
+  let _ = handoff_write_json(out_null_ws, base_codec::json_obj([
+    ("session", base_codec::json_str("s-null-ws")),
+    ("state", base_codec::json_str("activating")),
+  ]))
+  owner.failover.handoff_in_flight.set("s-null-ws", 62L)
+  owner.failover.handoff_recover_next_mono = 0L
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["s-null-ws"]), ImmArray::from_array([]), 0)
+  })
+  debug_assert(owner.failover.handoff_in_flight.get("s-null-ws") == Some(62L), "missing ws everywhere must fail-closed and retain handoff_in_flight")
+  debug_assert(handoff_read_json(out_null_ws).is_some(), "missing ws everywhere must keep out-*.json")
+  debug_assert(owner.failover.handoff_recover_next_mono > 0L, "missing ws everywhere must schedule recovery backoff")
+  // Now provide workspace in out-*.json -> actor retires using out-*.json workspace, unlinks out-*.json, and clears handoff_in_flight
+  let _ = handoff_write_json(out_null_ws, base_codec::json_obj([
+    ("session", base_codec::json_str("s-null-ws")),
+    ("state", base_codec::json_str("activating")),
+    ("workspace", base_codec::json_str("ws-out")),
+  ]))
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["s-null-ws"]), ImmArray::from_array([]), 0)
+  })
+  let ws_after = match db.first("SELECT ws FROM sessions WHERE key='s-null-ws'", []) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
+  debug_assert(ws_after == "handed:ws-out", "must retire using out-*.json workspace, got: " + ws_after)
+  debug_assert(handoff_read_json(out_null_ws).is_none(), "out-*.json must be unlinked after retire succeeds")
+  debug_assert(!owner.failover.handoff_in_flight.contains("s-null-ws"), "handoff_in_flight must clear after retire succeeds")
+
+  store.close()
+  clone_rm_rf(dir)
+}

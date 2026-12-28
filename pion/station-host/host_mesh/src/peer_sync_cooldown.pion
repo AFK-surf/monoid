@@ -21,9 +21,13 @@ let BACKGROUND_SYNC_METHODS : ImmArray[String] = [
   "lock.kept", "lock.offer", "lock.get", "lock.head", "lock.put",
   "lock.bodies.kept", "lock.bodies.offer", "lock.bodies.get",
   "lock.person.kept", "lock.person.offer", "lock.person.get", "lock.person.heads", "lock.person.put",
+  "sched.policy",
+  "share.changed", "share.version", "share.get", "share.autoChats", "share.slots", "share.slotRenew", "share.poolHosts", "share.list",
+  "mcp.digest", "mcp.changed", "mcp.list",
 ]
 
 pub fn is_background_sync_method(method : String) -> Bool {
+  if method.starts_with("plugin.") { return true }
   for m in BACKGROUND_SYNC_METHODS {
     if m == method { return true }
   }
@@ -79,11 +83,21 @@ fn Plane::peer_link_live(self : Plane, peer : String) -> Bool {
 }
 
 // A background sync to a station whose dial timed out a moment ago: ended unreached at once, nothing dialed, until its
-// cooldown is over (peer.ts `ask`). One a connection or a dial already goes to is taken as any request is, and a
-// moved chain's or a rig's bootstrap ask is never held.
+// cooldown is over (peer.ts `ask`). One a connection or a pooled dial already goes to is taken as any request is, and a
+// moved chain's or a rig's bootstrap ask is never held. A non-mux peer with an unrecovered timeout streak gets at most
+// one in-flight probe dial at a time so concurrent syncs do not open parallel uncoalesced handshakes.
 fn Plane::sync_cooled(self : Plane, q : Exchange, now : Int64) -> Bool {
+  if !is_background_sync_method(q.method) || q.allow_moved_offered || q.bootstrap_peer {
+    return false
+  }
+  if !self.net.pool.can_mux(q.peer) && !self.net.pool.connected(q.peer) &&
+  self.net.pool.sync_offline_strikes.get(q.peer).unwrap_or(0) > 0 &&
+  self.peer_link_live(q.peer) {
+    self.end_unreached(q, NOT_CONNECTED_ERR, now, stopped=false)
+    return true
+  }
   let until = match self.net.pool.sync_offline_until.get(q.peer) { Some(v) => v; None => return false }
-  if !is_background_sync_method(q.method) || q.allow_moved_offered || q.bootstrap_peer || self.peer_link_live(q.peer) {
+  if self.peer_link_live(q.peer) {
     return false
   }
   if now < until {

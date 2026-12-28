@@ -3,6 +3,7 @@
 // statements, so a database either core made is the other's without remaking anything.
 //
 import "base_codec"
+import "shell"
 import "sql"
 
 /// The columns of a chat's record that SQLite makes of its JSON `j` (schema.ts `CHAT_COLUMNS`).
@@ -527,12 +528,10 @@ pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_tag_archive_top ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1 AND archived_mark = 1 AND led = 0;"
 }
 
-/// `chat_agent` and `chat_tag` made where missing, and what `sql_chat_tag_ddl` drops (schema.ts `ensureChatColumns`'
-/// `CHAT_TABLES`): what an open makes at once where `chat` holds rows, its indexes made apart (`chat_indexes`).
+/// `chat_counts`, `chat_agent` and `chat_tag` made where missing (legacy `chat_running` / `chat_desk` are dropped
+/// only when owned by `chat` inside `ensure_chat_tag_from`, never unconditionally here).
 pub fn sql_chat_tag_tables() -> String {
   CHAT_COUNTS_TABLE + "\n" +
-  "DROP INDEX IF EXISTS chat_running;\n" +
-  "DROP INDEX IF EXISTS chat_desk;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS chat_tag (\n" +
   "  tag TEXT NOT NULL, pinned_at INTEGER, last_active INTEGER NOT NULL DEFAULT 0,\n" +
@@ -606,53 +605,89 @@ fn chat_table_empty(db : sql::Sql, table : String) -> sql::SqlResult[Bool] {
   }
 }
 
+/// Atomically replace one `chat` / `chat_agent` / `chat_tag` index in the caller's transaction/step.
+/// Returns `Ok(true)` when built, `Ok(false)` when another table owns `name` (ASCII case-insensitive,
+/// preserving non-ASCII bytes) so nothing is dropped or created, and `Err(e)` on SQL failure.
+fn replace_chat_index_checked(
+  db : sql::Sql,
+  exec_fn : (String) -> sql::SqlResult[Unit],
+  name : String,
+  stmt : String,
+) -> sql::SqlResult[Bool] {
+  let target_lower = match chat_index_target_table(name, stmt) {
+    Some(tbl) => ascii_lower_preserve(tbl)
+    None => return sql::SqlResult::Ok(false)
+  }
+  let name_lower = ascii_lower_preserve(name)
+  let redundant : Array[String] = match name_lower {
+    "chat_session" => ["chat_session_order"]
+    "chat_marks" => ["chat_marked"]
+    "chat_at_work" => CHAT_INDEXES_RETIRED
+    _ => []
+  }
+  let mut old_name = ""
+  let found_redundant : Map[String, String] = Map::new()
+  let params = [base_codec::json_str(name)]
+  for r in redundant { params.push(base_codec::json_str(r)) }
+  match db.all("SELECT name, tbl_name FROM main.sqlite_master WHERE type = 'index' AND name COLLATE NOCASE IN (" + sql_marks(params.length()) + ")", params~) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        let found = sql::col_text(row, 0)
+        let found_lower = ascii_lower_preserve(found)
+        let tbl_lower = ascii_lower_preserve(sql::col_text(row, 1))
+        if found_lower == name_lower {
+          if tbl_lower == target_lower {
+            old_name = found
+          } else {
+            return sql::SqlResult::Ok(false)
+          }
+        } else if tbl_lower == target_lower {
+          found_redundant.set(found_lower, found)
+        }
+      }
+    }
+  }
+  if old_name != "" {
+    match exec_fn("DROP INDEX main." + quote_sql_ident(old_name)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  match exec_fn(qualify_main_create_index(stmt)) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  for r in redundant {
+    match found_redundant.get(ascii_lower_preserve(r)) {
+      Some(actual) => {
+        match exec_fn("DROP INDEX main." + quote_sql_ident(actual)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(true)
+}
+
 /// Atomically replace one `chat` / `chat_agent` / `chat_tag` index in the caller's transaction/step:
-/// checks `sqlite_master` and drops any existing outdated definition before creating the current one (skipping
-/// `DROP INDEX` when the index is simply missing so `table_generation` only bumps once), and retires redundant legacy
-/// indexes (`chat_session_order` when `chat_session` is rebuilt; `chat_marked` when `chat_marks` is rebuilt; `CHAT_INDEXES_RETIRED` when `chat_at_work` is) if present.
+/// checks `sqlite_master` case-insensitively across all tables, refuses with `Err` if another table owns `name`
+/// (leaving both tables' indexes untouched), drops any existing outdated definition on the target table before
+/// creating the current one (skipping `DROP INDEX` when missing so `table_generation` only bumps once), and retires
+/// redundant legacy indexes owned by the target table.
 pub fn replace_chat_index_with(
   db : sql::Sql,
   exec_fn : (String) -> sql::SqlResult[Unit],
   name : String,
   stmt : String,
 ) -> sql::SqlResult[Unit] {
-  let redundant : Array[String] = match name {
-    "chat_session" => ["chat_session_order"]
-    "chat_marks" => ["chat_marked"]
-    "chat_at_work" => CHAT_INDEXES_RETIRED
-    _ => []
+  match replace_chat_index_checked(db, exec_fn, name, stmt) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(false) => sql::SqlResult::Err(shell::ShellError::{ message: "index " + name + " belongs to another table" })
   }
-  let mut has_old = false
-  let found_redundant : Map[String, Bool] = Map::new()
-  let params = [base_codec::json_str(name)]
-  for r in redundant { params.push(base_codec::json_str(r)) }
-  match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (" + sql_marks(params.length()) + ")", params~) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for row in rows {
-        let found = sql::col_text(row, 0)
-        if found == name { has_old = true } else { found_redundant.set(found, true) }
-      }
-    }
-  }
-  if has_old {
-    match exec_fn("DROP INDEX " + name) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-  }
-  match exec_fn(stmt) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
-  }
-  for r in redundant {
-    if !found_redundant.contains(r) { continue }
-    match exec_fn("DROP INDEX " + r) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-  }
-  sql::SqlResult::Ok(())
 }
 
 /// Whether an existing index's DDL on `chat` / `chat_agent` / `chat_tag` matches the current definition.
@@ -706,22 +741,27 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
     Some(m) => m
     None => {
       let m : Map[String, Bool] = Map::new()
-      match db.all("SELECT name, sql, tbl_name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')") {
+      match db.all("SELECT name, sql, tbl_name FROM main.sqlite_master WHERE type = 'index' AND tbl_name COLLATE NOCASE IN ('chat', 'chat_agent', 'chat_tag')") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => {
           let mut retired = false
           for row in rows {
-            let n = sql::col_text(row, 0)
+            let n_lower = ascii_lower_preserve(sql::col_text(row, 0))
             let q = sql::col_text(row, 1)
-            let tbl = sql::col_text(row, 2)
-            if CHAT_INDEXES_RETIRED.contains(n) {
+            let tbl_lower = ascii_lower_preserve(sql::col_text(row, 2))
+            if tbl_lower == "chat" && CHAT_INDEXES_RETIRED.contains(n_lower) {
               retired = true
-              db.verified_tables.set(n, true)
+              db.verified_tables.set(n_lower, true)
             }
-            if (n != "chat_client" || tbl == "chat") && chat_index_current(n, q) {
-              m.set(n, true)
-            } else if chat_index_wider(n, q) {
-              wider.set(n, true)
+            match CHAT_INDEX_OWNER_MAP.get(n_lower) {
+              Some(owner) if owner == tbl_lower => {
+                if chat_index_current(n_lower, q) {
+                  m.set(n_lower, true)
+                } else if chat_index_wider(n_lower, q) {
+                  wider.set(n_lower, true)
+                }
+              }
+              _ => ()
             }
           }
           if retired && m.contains("chat_at_work") {
@@ -756,9 +796,10 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
       }
     }
     if is_empty {
-      match replace_chat_index_with(db, fn(q : String) -> sql::SqlResult[Unit] { db.exec(q) }, name, stmt) {
+      match replace_chat_index_checked(db, fn(q : String) -> sql::SqlResult[Unit] { db.exec(q) }, name, stmt) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => chat_index_built(db, name)
+        sql::SqlResult::Ok(true) => chat_index_built(db, name)
+        sql::SqlResult::Ok(false) => db.indexes_later.set(name, true)
       }
     } else if wider.contains(name) {
       db.tasks_later.set(CHAT_INDEX_TASK + name, true)
@@ -889,7 +930,7 @@ pub fn sql_chat_agent_refill() -> String {
 }
 
 fn chat_indexes_checked() -> Array[String] {
-  ["chat_pin_folder","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_group","chat_tag_unread","chat_station_active","chat_listed_id","chat_at_work","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
+  ["chat_project","chat_pin_folder","chat_project_folder","chat_project_active","chat_tag_active","chat_unread","chat_watched","chat_hidden","chat_mine","chat_visible","chat_group","chat_tag_window","chat_tag_unread","chat_tag_station","chat_tag_row","chat_agent_row","chat_station_active","chat_listed_id","chat_at_work","chat_archive","chat_station_archive","chat_station_archive_project","chat_tag_archive","chat_archive_top","chat_station_archive_top","chat_station_archive_project_top","chat_tag_archive_top","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread","chat_summary_plain"]
 }
 
 /// The indexes of a schema from before that `client/core-ts` drops (schema.ts `ensureChatColumns`' `legacyIndexes`, but
@@ -897,6 +938,9 @@ fn chat_indexes_checked() -> Array[String] {
 fn chat_indexes_legacy() -> Array[String] {
   ["chat_running","chat_desk"]
 }
+
+let CHAT_INDEX_OWNER_MAP : Map[String, String] = build_chat_index_owner_map()
+let CHAT_SCHEMA_INDEX_OWNER_MAP : Map[String, String] = build_chat_schema_index_owner_map(CHAT_INDEXES_RETIRED, chat_indexes_legacy())
 
 /// What `chat_session` and `chat_thread` cover (schema.ts `SESSION_COVERS`, `THREAD_COVERS`): a link's chat found by its
 /// session, id or thread reads no row of the table for its title.
@@ -945,8 +989,8 @@ fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
   // Read definitions only for indexes checked below. For the others only presence matters. One kept as this core makes
   // it (`chat_schema_match_defs`) is read as 'match'; one made otherwise (older spacing, `CHAT_MADE` 5) as it is kept.
   "SELECT name, CASE WHEN type <> 'index' OR name IN ('" + CHAT_INDEXES_READ.join("','") + "') THEN CASE WHEN sql IN (" +
-  sql_marks(chat_schema_match_defs(triggers).length()) + ") THEN 'match' ELSE sql END END FROM sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND name IN ('" +
-  names.join("','") + "')) OR (type = 'table' AND name = 'chat_counts') UNION ALL SELECT key, value FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
+  sql_marks(chat_schema_match_defs(triggers).length()) + ") THEN 'match' ELSE sql END END, tbl_name, type FROM main.sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND name IN ('" +
+  names.join("','") + "')) OR (type = 'table' AND name = 'chat_counts') UNION ALL SELECT key, value, '', 'meta' FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
 }
 
 /// The indexes whose statements `ensure_chat_tag` reads.
@@ -1066,7 +1110,17 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => {
           for i in 0..<rows.length() {
-            had.set(sql::col_text(rows[i], 0), sql::col_text(rows[i], 1))
+            let n = sql::col_text(rows[i], 0)
+            let v = sql::col_text(rows[i], 1)
+            let tbl = sql::col_text(rows[i], 2)
+            let typ = sql::col_text(rows[i], 3)
+            if typ == "index" {
+              match chat_schema_index_owner(n) {
+                Some(owner) if !ascii_lower_eq(tbl, owner) => continue
+                _ => ()
+              }
+            }
+            had.set(n, v)
           }
         }
       }
@@ -1211,74 +1265,60 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     // reset `chat_made` synchronously once so subsequent opens do not repeatedly reset the `chat.derive` cursor;
     // rebuilding the new `chat_unmade` still defers via `ensure_chat_indexes_later` when `waits` is true.
     if unmade_old {
-      match b.exec("DROP INDEX chat_unmade") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      match b.exec("DROP INDEX main." + quote_sql_ident("chat_unmade")) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       match b.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_MADE_KEY)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
     }
-    if !waits {
-      if pin_folder_old {
-        match b.exec("DROP INDEX chat_pin_folder") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      }
-      if tag_archive_old {
-        match b.exec("DROP INDEX chat_tag_archive") {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-      }
-      for name in wide {
-        match b.exec("DROP INDEX " + name) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      }
-      if proj_active_old {
-        match b.exec("DROP INDEX chat_project_active") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      }
-      if tag_active_old {
-        match b.exec("DROP INDEX chat_tag_active") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      }
-      if named_old {
-        match b.exec("DROP INDEX chat_named_id") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      }
-      if session_old {
-        match b.exec("DROP INDEX chat_session") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      }
-      if thread_old {
-        match b.exec("DROP INDEX chat_thread") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      }
-      if summary_old {
-        match b.exec("DROP INDEX chat_summary_plain") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      }
-      if archive_old {
-        match b.exec("DROP INDEX chat_archive") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      }
-    }
     if counts_old {
       match b.exec("DROP TABLE chat_counts") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
     }
-    if waits {
-      match b.exec(sql_chat_tag_tables()) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+    match b.all("SELECT name FROM main.sqlite_master WHERE type = 'index' AND tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE IN ('chat_running', 'chat_desk')") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for row in rows {
+          let actual = sql::col_text(row, 0)
+          match b.exec("DROP INDEX IF EXISTS main." + quote_sql_ident(actual)) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
       }
-      let outdated : Map[String, Bool] = Map::new()
-      if pin_folder_old { outdated.set("chat_pin_folder", true) }
-      if tag_archive_old { outdated.set("chat_tag_archive", true) }
-      for name in wide { outdated.set(name, true) }
-      if proj_active_old { outdated.set("chat_project_active", true) }
-      if tag_active_old { outdated.set("chat_tag_active", true) }
-      if named_old { outdated.set("chat_named_id", true) }
-      if session_old { outdated.set("chat_session", true) }
-      if thread_old { outdated.set("chat_thread", true) }
-      if summary_old { outdated.set("chat_summary_plain", true) }
-      if archive_old { outdated.set("chat_archive", true) }
+    }
+    match b.exec(sql_chat_tag_tables()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    let outdated : Map[String, Bool] = Map::new()
+    if pin_folder_old { outdated.set("chat_pin_folder", true) }
+    if tag_archive_old { outdated.set("chat_tag_archive", true) }
+    for name in wide { outdated.set(name, true) }
+    if proj_active_old { outdated.set("chat_project_active", true) }
+    if tag_active_old { outdated.set("chat_tag_active", true) }
+    if unmade_old { outdated.set("chat_unmade", true) }
+    if named_old { outdated.set("chat_named_id", true) }
+    if session_old { outdated.set("chat_session", true) }
+    if thread_old { outdated.set("chat_thread", true) }
+    if summary_old { outdated.set("chat_summary_plain", true) }
+    if archive_old { outdated.set("chat_archive", true) }
+    if later {
       match ensure_chat_indexes_later(db, chat_index_of_tag, outdated=Some(outdated)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
     } else {
-      match b.exec(sql_chat_tag_ddl()) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+      for idx in chat_indexes() {
+        let (name, _, stmt) = idx
+        if !chat_index_of_tag(name) { continue }
+        let retire = name == "chat_at_work" && (had.contains("chat_listed") || had.contains("chat_ws_group"))
+        if !had.contains(name) || outdated.contains(name) || retire {
+          match replace_chat_index_checked(db, fn(q : String) -> sql::SqlResult[Unit] { b.exec(q) }, name, stmt) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(true) => chat_index_built(db, name)
+            sql::SqlResult::Ok(false) => db.indexes_later.set(name, true)
+          }
+        }
       }
     }
     for i in 0..<remake.length() {
@@ -1318,7 +1358,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     }
     let derived = if chat_empty {
       if made_val != Some(CHAT_MADE) {
-        match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(CHAT_MADE)]) {
+        match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(CHAT_MADE)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -1342,7 +1382,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     // A legacy REPLACE can skip the DELETE trigger. Reuse the derive probe and refill after chat.derive.
     if !chat_empty && (counts_changed || (derived > 0 && unmade_seen) || db.indexes_later.contains("chat_unmade")) {
       if waits {
-        match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
+        match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_COUNTS_REMAKE), base_codec::json_str("1")]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => pending = true
         }
@@ -1357,7 +1397,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     // (made again after the first views, marked in this transaction so that an app stopped first makes them at its
     // next open: schema.ts `CHAT_REMAKE`)
     if waits && refill {
-      match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(CHAT_REMAKE)]) {
+      match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_REMAKE), base_codec::json_str("1")]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }

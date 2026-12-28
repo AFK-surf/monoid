@@ -48,7 +48,7 @@ test "account creation: one commit through the last index, same schema as a rebu
   let commits = creation_statements(s, "COMMIT")
   mg_must(commits == 1, "expected one commit, saw " + commits.to_string())
   mg_must(creation_statements(s, "BEGIN") == 1 && s.ran[s.ran.length() - 1] == "COMMIT", "one outer transaction through the last install")
-  mg_must(creation_statements(s, "DROP INDEX chat_marked") == 1 && creation_statements(s, "DROP INDEX IF EXISTS chat_marked") == 0, "retire chat_marked just once")
+  mg_must(creation_statements(s, "DROP INDEX main.\"chat_marked\"") == 1 && creation_statements(s, "DROP INDEX IF EXISTS main.chat_marked") == 0 && creation_statements(s, "DROP INDEX IF EXISTS chat_marked") == 0, "retire chat_marked just once")
   let schema = creation_schema(db)
   db.close()
   let restored = match open_checked_account_db(s.sh, "account-rebuild", rebuilding=true) {
@@ -100,7 +100,7 @@ fn creation_fault(s : sqlite_shell::SqliteShell, at : String, events : Array[Str
 }
 
 test "account creation: a required schema, tail, commit or lost transaction failure closes and leaves nothing" {
-  for at in ["CREATE TABLE IF NOT EXISTS shared_sidecar ", "CREATE TRIGGER log_bytes_md_kept_put ", "CREATE INDEX IF NOT EXISTS chat_recent ", "COMMIT", CREATION_OPTIONAL] {
+  for at in ["CREATE TABLE IF NOT EXISTS shared_sidecar ", "CREATE TRIGGER log_bytes_md_kept_put ", "CREATE INDEX IF NOT EXISTS main.chat_recent ", "COMMIT", CREATION_OPTIONAL] {
     let s = sqlite_shell::SqliteShell::new(Harness::new().rt)
     let events : Array[String] = []
     let sh = creation_fault(s, at, events, lose=at == CREATION_OPTIONAL)

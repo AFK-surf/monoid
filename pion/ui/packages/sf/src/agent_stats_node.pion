@@ -166,7 +166,7 @@ pub fn row_label_node(row : view::View, label : String, width : () -> Double, lo
 /// language and at the system's size of words, so the values beside them line up; worked out again as that changes.
 pub fn labels_across(v : view::View, labels : Array[String]) -> Double {
   v.words_redone() |> ignore
-  let size = theme().t.meta * v.words_scale()
+  let size = node_sp(v, theme().t.meta)
   collections::arr_fold(labels, 0.0, fn(w, label) { dmax(w, ui::text_advance(label, size=size).ceil()) })
 }
 

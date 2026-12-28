@@ -32,6 +32,7 @@ struct Catalog {
   // How many leaves each prefix of one has strictly under it (`set_page`, `remove_page`): `bucket` asks it at once.
   page_parents : Map[String,Int]
   loaded : Map[String,Map[String,String]]
+  // Read-only invariant: entries marked here may alias another Catalog's loaded/snap_base map; call `detach_leaf_for_write` before mutating.
   shared_leaves : Map[String,Bool]
   mut loaded_limit : Int
   mut opened_limit : Int

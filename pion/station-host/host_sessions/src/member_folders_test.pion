@@ -51,6 +51,8 @@ test "personal folders: offline migration and tombstone cleanup survive replay" 
     let chosen : Array[String] = []
     if resolve_initial_project(t,Some(ask.viewer.workspace),None,b::json_obj([]),"preset",ask.viewer.sub,use_folder=fn(fid) { chosen.push(fid) }) != Ok(None) || chosen != [id] { panic("preset did not select folder") }
     let _ = save_folders(t,keys,email,ask.viewer.home,wrap(gone),pins)?
+    guard t.first("SELECT at,folder FROM pins WHERE viewer=?1 AND session='home'",[email]) is Ok(Some(home_pin)) && json_count(sql_db::row_val(home_pin,"at"),0L) == Some(4L) && sql_db::row_val(home_pin,"folder") is Null else { panic("deleting folder dropped or altered home pin") }
+    if pins.length() != 2 || field(pins[1],"session") != "home" || !b::json_eq(prop(pins[1],"pinned"),b::json_bool(true)) || json_count(prop(pins[1],"at"),0L) != Some(4L) || !(prop(pins[1],"folder") is Null) { panic("unexpected promoted pin event: " + b::json_stringify(pins[1])) }
     let (final_doc,changed) = save_folders(t,keys,email,ask.viewer.home,wrap(live),pins)?
     guard t.first("SELECT folder FROM pins WHERE session='there'",[]) is Ok(Some(kept)) && text_column(kept,"folder") == id else { panic("deleted another workspace pin") }
     if changed || pins.length() != 2 || !is_gone_record(prop(prop(final_doc,"folders"),id)) { panic("folder revived") }

@@ -554,10 +554,10 @@ fn live_publish(
   if let Some(ss) = step_stats { ss.gen_short = s3_hash8(gen) }
   let ws = head.workspace
   let prefetched_logs = live_prefetch_tail_logs(data, head)
-  let tf = if level.client.target.include_transcripts { s3_step("manifest",fn() { own_transcripts(data,head,stopped=fn() { host_runtime::cancelled(level.stop) }) })?.unwrap_or(Map::new()) } else { Map::new() }
+  let tf = if level.client.target.include_transcripts { match s3_step("manifest",fn() { own_transcripts(data,head,stopped=fn() { host_runtime::cancelled(level.stop) }) }) { Ok(v) => v.unwrap_or(Map::new()); Err(e) => return Err(live_clear_step_on_err(verified_packs, e)) } } else { Map::new() }
   // (one file both an attachment and a chunk is one length, or it is not that chunk: one kept from before too)
   for hash in head.files.keys() {
-    if tf.contains(hash) && tf[hash] != head.files[hash] { return s3_missing_chunk_unit(on_chunk_miss, "size_mismatch", hash, "size_changed", "") }
+    if tf.contains(hash) && tf[hash] != head.files[hash] { return match s3_missing_chunk_unit(on_chunk_miss, "size_mismatch", hash, "size_changed", "") { Ok(v) => Ok(v); Err(e) => Err(live_clear_step_on_err(verified_packs, e)) } }
   }
   // What an earlier pass of this call sent or checked: while a head still claims it, it is not checked again.
   let proven : Map[String,Bool] = Map::new()
@@ -573,9 +573,9 @@ fn live_publish(
     // Phase 1A: unlocked remote open (fence.read + C1 GET), then short pure-local lock verification.
     let t_plan0 = clock_monotonic_us() / 1000L
     let note_plan = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_plan0; ss.plan_ms += if dt > 0L { dt } else { 0L } } }
-    let init = match live_open_init(level,ws,head.origin,open_catalog,open_plan) { Ok(v) => v; Err(e) => { note_plan(); return Err(e) } }
+    let init = match live_open_init(level,ws,head.origin,open_catalog,open_plan) { Ok(v) => v; Err(e) => { note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) } }
     if !host_runtime::cancelled(level.stop) {
-      if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() { init.cat.release_caches(); note_plan(); return Err(e) }
+      if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() { init.cat.release_caches(); note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) }
     }
     if let Some(vp) = verified_packs {
       if init.cat.replayed { vp.clear() } else { vp.prepare(init.sweep_seq) }
@@ -583,17 +583,17 @@ fn live_publish(
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
     let planned_res = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield)
     note_plan()
-    let planned = planned_res?
+    let planned = match planned_res { Ok(v) => v; Err(e) => return Err(live_clear_step_on_err(verified_packs, e)) }
     let passed = match planned {
       PlanRetry(clear_proven) => {
-        if clear_proven { proven.clear() }
-        if let Some(vp) = verified_packs { if clear_proven { vp.clear() } else { vp.step.clear() } }
+        if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear() } }
         retries += 1
-        if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+        if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
         pass -= 1
         None
       }
       Planned(plan) => {
+        live_seed_step_reuse_from_plan(verified_packs, plan, now_mono_ms)
         // Phase 1B (cont.): unlocked log upload first (if incomplete, step without touching h:<gen> or write lock),
         // then file reads, compression, encryption, and immutable S3 PUTs (+ pacing).
         let mut retained_complete = true
@@ -614,7 +614,7 @@ fn live_publish(
           Err(e) => {
             note_up()
             if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-            return Err(e)
+            return Err(live_clear_step_on_err(verified_packs, e))
           }
         }
         if stager.logs_left {
@@ -637,14 +637,14 @@ fn live_publish(
                 note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear() }
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
                 retries += 1
-                if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+                if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
                 pass -= 1
                 continue
               }
               Err(e) => {
                 note_commit()
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-                return Err(e)
+                return Err(live_clear_step_on_err(verified_packs, e))
               }
             }
           } else {
@@ -655,27 +655,27 @@ fn live_publish(
             Ok(v) => v
             Err(e) if e == LIVE_PRECHECK_RETRY && retries >= LIVE_MAX_COMMIT_RETRIES => None
             Err(e) if e == LIVE_PRECHECK_RETRY => {
-              note_commit(); if let Some(vp) = verified_packs { vp.step.clear() }
-              retries += 1; if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+              note_commit(); retries += 1
+              if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
               pass -= 1; continue
             }
-            Err(e) => { note_commit(); return Err(e) }
+            Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
           }
           // Phase 1B (cont.): unlocked batch verification of aged/swept/z:-marked staged objects.
           match live_verify_staged_unlocked(plan, stager, carry, plan.cat.client.catalog_time()) {
             Ok(true) => ()
             Ok(false) => {
-              note_commit(); if let Some(vp) = verified_packs { vp.step.clear() }
+              note_commit()
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1
-              if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+              if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
               pass -= 1
               continue
             }
-            Err(e) => { note_commit(); return Err(e) }
+            Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
           }
           // Phase 1B (cont.): unlocked snapshot simulation + P1 leaf prewrite + bundle pack warm-up.
-          let prewrite = match live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases) { Ok(v) => v; Err(e) => { note_commit(); return Err(e) } }
+          let prewrite = match live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases) { Ok(v) => v; Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) } }
           // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small/DELETE) and commit.
           let rollback_paths : Array[String] = []
           let cstats = LiveCommitStats::new()
@@ -692,7 +692,7 @@ fn live_publish(
             Ok(o) => o
             Err(e) => {
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-              return Err(e)
+              return Err(live_clear_step_on_err(verified_packs, e))
             }
           }
           match ok_outcome {
@@ -700,7 +700,7 @@ fn live_publish(
               retries = 0
               carry.clear()
               if let Some(rl) = retained_logs { rl.clear() }
-              del_res?
+              if let Err(e) = del_res { return Err(live_clear_step_on_err(verified_packs, e)) }
               Some(d)
             }
             Stepped => {
@@ -709,18 +709,17 @@ fn live_publish(
                 Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
                 None => carry.logs.length() == 0
               }
-              rb_res?
-              del_res?
+              if let Err(e) = rb_res { return Err(live_clear_step_on_err(verified_packs, e)) }
+              if let Err(e) = del_res { return Err(live_clear_step_on_err(verified_packs, e)) }
               if retained_complete && has_newer_head() { on_step_progress(); return Err(LIVE_STEP_YIELDED) }
               emit_progress()
               None
             }
             Retry(clear_proven) => {
-              if clear_proven { proven.clear() }
-              if let Some(vp) = verified_packs { if clear_proven { vp.clear() } else { vp.step.clear() } }
+              if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear() } }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1
-              if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+              if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
               pass -= 1
               None
             }
@@ -746,7 +745,7 @@ fn live_publish(
     if has_newer_head() { on_step_progress(); return Err(LIVE_STEP_YIELDED) }
     emit_progress()
   }
-  Err("Incomplete S3 publication")
+  Err(live_clear_step_on_err(verified_packs, "Incomplete S3 publication"))
 }
 
 /// What one pass of `live_publish` leaves once its catalog is let go.

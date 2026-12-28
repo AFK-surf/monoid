@@ -461,12 +461,19 @@ fn Sql::note_tx_sql(self : Sql, sql : String, allow_multi : Bool = true) -> Unit
 fn sql_index_definition(s : String) -> Bool {
   let drop = if s.starts_with("DROP INDEX IF EXISTS ") { "DROP INDEX IF EXISTS " } else { "DROP INDEX " }
   if s.starts_with(drop) {
-    return s.length() > drop.length() && sql_plain_name_end(s, drop.length()) == s.length()
+    let mut at = drop.length()
+    let has_main = at + 5 <= s.length() && s.slice(at, at + 5) == "main."
+    if has_main { at += 5 }
+    if has_main && at < s.length() && s.code_unit_at(at) == 34 {
+      return s.length() >= at + 3 && s.code_unit_at(s.length() - 1) == 34 && sql_plain_name_end(s, at + 1) == s.length() - 1
+    }
+    return s.length() > at && sql_plain_name_end(s, at) == s.length()
   }
   let create = if s.starts_with("CREATE INDEX IF NOT EXISTS ") { "CREATE INDEX IF NOT EXISTS " } else { "CREATE INDEX " }
   if !s.starts_with(create) || s.contains(";") || s.contains("\u{0}") || s.contains("--") || s.contains("/*") || s.contains("*/") { return false }
-  let name = sql_plain_name_end(s, create.length())
-  if name == create.length() || name + 4 >= s.length() || s.slice(name, name + 4) != " ON " { return false }
+  let name_at = if create.length() + 5 <= s.length() && s.slice(create.length(), create.length() + 5) == "main." { create.length() + 5 } else { create.length() }
+  let name = sql_plain_name_end(s, name_at)
+  if name == name_at || name + 4 >= s.length() || s.slice(name, name + 4) != " ON " { return false }
   let mut at = sql_plain_name_end(s, name + 4)
   if at == name + 4 { return false }
   if at < s.length() && s.code_unit_at(at) == 32 { at += 1 }

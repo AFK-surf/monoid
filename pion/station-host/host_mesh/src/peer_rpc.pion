@@ -28,8 +28,8 @@ let MAX_NORMAL_PER_PEER : Int = 4
 // memory, the plugins) goes on with this many exchanges a station at most, apart from the ordinary ones: as a station comes on the
 // mesh every one of them asks at once, and a person's or an agent's request (a move, a login, a task) must never find
 // its station's ordinary slots taken by them.
-let MAX_BACKGROUND_PER_PEER : Int = 2
-let MAX_EXCHANGES_PER_PEER : Int = 8
+let MAX_BACKGROUND_PER_PEER : Int = 4
+let MAX_EXCHANGES_PER_PEER : Int = 10
 // The keeper's object limit (copies_place.pion KEPT_MOST) for puts and replica replies.
 let REPLICA_MOST : Int = 268435456
 // A request's packed pieces at most (dirsync.ts `PACKED`) and its head.
@@ -581,11 +581,17 @@ fn PeerTransport::new() -> PeerTransport {
   PeerTransport::{endpoint:-1L,endpoint_gen:0L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,bus:PeerBus::new(),storms:StormsState::new(),pool:PeerPool::new(),accept_loop:station_accept_loop(),lan:MemberLan::new()}
 }
 
+fn share_background_method(method : String) -> Bool {
+  method == "share.changed" || method == "share.version" || method == "share.get" ||
+  method == "share.autoChats" || method == "share.slots" || method == "share.slotRenew" ||
+  method == "share.poolHosts" || method == "share.list"
+}
+
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.
 fn background_peer_method(method : String) -> Bool {
   method.starts_with("lock.") || method.starts_with("memory.") || method.starts_with("ways.") || method.starts_with("stationMarks.") ||
   method == "meshScopes.exchange" || method == "meshRelays.exchange" || method == "sched.policy" || method.starts_with("plugin.") ||
-  method == "share.autoChats" || method == "mcp.digest" || method == "mcp.changed" || method == "mcp.list"
+  share_background_method(method) || method == "mcp.digest" || method == "mcp.changed" || method == "mcp.list"
 }
 
 fn priority_peer_method(method : String) -> Bool {

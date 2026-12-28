@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_http"
 import "host_runtime"
 import "host_upkeep"
 import "js_json"
@@ -14,7 +15,7 @@ fn parse_simulator_apps(raw : String, running : String) -> Result[Array[base_cod
     let name = tab_string(app,"CFBundleDisplayName")
     let fallback = tab_string(app,"CFBundleName")
     let name = if name != "" { name } else if fallback != "" { fallback } else { id }
-    apps.push(base_codec::json_obj([input_word("id",id),input_word("name",name),
+    apps.push(base_codec::json_obj([input_word("id",id),input_word("name",name),input_word("copy",simulator_app_copy(tab_string(app,"Path"))),
       ("running",base_codec::json_bool(running.contains("UIKitApplication:"+id+"[")))]))
   }
   for i in 1..<apps.length() {
@@ -29,20 +30,51 @@ fn parse_simulator_apps(raw : String, running : String) -> Result[Array[base_cod
   Ok(apps)
 }
 
-// Whether `app` is one of `apps` (parse_simulator_apps), still by `name` where that is said: the name a person was shown
-// as they were asked whether to take it off.
-fn simulator_app_there(apps : Array[base_codec::Json], app : String, name : String) -> Bool {
+// Which copy of an app lies at `path` (…/Containers/Bundle/Application/<copy>/Demo.app): CoreSimulator puts each one it
+// installs in a folder of a new name, one of the same version too.
+fn simulator_app_copy(path : String) -> String {
+  let parts = path.split("/")
+  if parts.length() < 2 { "" } else { parts[parts.length()-2] }
+}
+
+// Whether the app `args` asks for is still the one a person was shown: by its `copy` and its `name`, each where it is said
+// (an app from before says the name alone). None: it is not one of `apps` (parse_simulator_apps).
+fn simulator_app_shown(apps : Array[base_codec::Json], args : base_codec::Json) -> Option[Bool] {
+  let same = fn(row : base_codec::Json, key : String) -> Bool { base_codec::json_get(args,key) is None || tab_string(row,key) == tab_string(args,key) }
   for row in apps {
-    if tab_string(row,"id") == app { return name == "" || tab_string(row,"name") == name }
+    if tab_string(row,"id") == tab_string(args,"app") { return Some(same(row,"copy") && same(row,"name")) }
   }
-  false
+  None
+}
+
+// What is installed on the device, as simctl says it.
+fn SimulatorScreen::listed(self : SimulatorScreen, run : (Array[String],Int) -> Result[String,String]) -> Result[String,String] {
+  // simctl returns an old-style plist. The program text is constant and device ID is an argument.
+  run(["/bin/sh","-c","\"$0\" listapps \"$1\" | /usr/bin/plutil -convert json -o - -",SIMCTL,self.udid],15000)
 }
 
 fn SimulatorScreen::apps(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken) -> Result[Array[base_codec::Json],String] {
-  // simctl returns an old-style plist. The program text is constant and device ID is an argument.
-  let raw = host_upkeep::command(w,stop,["/bin/sh","-c","\"$0\" listapps \"$1\" | /usr/bin/plutil -convert json -o - -",SIMCTL,self.udid],15000)?
+  let raw = self.listed(fn(argv : Array[String], timeout : Int) -> Result[String,String] { host_upkeep::command(w,stop,argv,timeout) })?
   let running = self.command(w,stop,"spawn",["launchctl","list"])?
   parse_simulator_apps(raw, running)
+}
+
+// `work`, which installs an app on the device `id` or (`off`) takes one off it: None, nothing done, while the other is under
+// way there. Beside each other, one could take off what was only just installed. By the device's id: one started again
+// meanwhile is the same.
+fn SimulatorScreens::app_work(self : SimulatorScreens, id : String, off : Bool, work : () -> host_http::Reply) -> Option[host_http::Reply] {
+  let one = if off { -1 } else { 1 }
+  let begun = self.app_works.with_lock(fn(all) {
+    let now = all.get(id).unwrap_or(0)
+    if now*one < 0 { false } else { all.set(id,now+one); true }
+  })
+  if !begun { return None }
+  let reply = work()
+  self.app_works.with_lock(fn(all) {
+    let left = all.get(id).unwrap_or(0)-one
+    if left == 0 { let _ = all.remove(id) } else { all.set(id,left) }
+  })
+  Some(reply)
 }
 
 fn simulator_app_before(a : base_codec::Json, b : base_codec::Json) -> Bool {
@@ -75,13 +107,13 @@ fn SimulatorScreen::shot(self : SimulatorScreen, w : World, stop : host_runtime:
   result
 }
 
-fn SimulatorScreen::push(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken, app : String, text : String) -> Result[String,String] {
+fn SimulatorScreen::push(self : SimulatorScreen, w : World, app : String, text : String, run : (Array[String],Int) -> Result[String,String]) -> Result[String,String] {
   let dir = simulator_temp(w)?
   let file = "notification.apns"
   let aps = base_codec::json_obj([input_word("alert",text),input_word("sound","default")])
   let body = base_codec::json_stringify(base_codec::json_obj([("aps",aps)]))
   let result = match station_sys::write_atomic_under_nofollow(dir,file,body.to_bytes()) {
-    Ok(_) => simulator_empty(self.command(w,stop,"push",[app,dir+"/"+file]))
+    Ok(_) => run([SIMCTL,"push",self.udid,app,dir+"/"+file],15000)
     Err(_) => Err("could not write the simulator's notification")
   }
   let _ = fs_remove(w,dir+"/"+file)

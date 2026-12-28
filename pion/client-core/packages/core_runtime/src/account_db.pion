@@ -78,16 +78,9 @@ fn resolve_default_station_for_ws(db : sql::Sql, ws : String) -> String {
   if cloud_sts.length() > 0 {
     return ws + "/" + cloud_sts[0].id
   }
-  match store::list_stations(db, kind="overview") {
-    sql::SqlResult::Ok(st_rows) => {
-      let prefix = ws + "/"
-      for i in 0..<st_rows.length() {
-        if st_rows[i].address.starts_with(prefix) {
-          return st_rows[i].address
-        }
-      }
-    }
-    sql::SqlResult::Err(_) => ()
+  match store::first_workspace_station_address(db, ws, kind="overview") {
+    sql::SqlResult::Ok(Some(addr)) => return addr
+    _ => ()
   }
   "st-local"
 }
@@ -284,16 +277,29 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String, rebuilding~ : Bo
 
 fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit] {
   let objects : Map[String, String] = Map::new()
+  let mut chat_recent_ok = false
+  let mut chat_marks_ok = false
   let mut chat_client_ok = false
-  match acct.db.all("SELECT name, sql, type, tbl_name FROM sqlite_master WHERE name IN ('md_kept','md_kept_used','md_kept_of','chat_recent','chat_marks','chat_client','chat_marked')") {
+  let mut chat_marked_on_chat = false
+  match acct.db.all("SELECT name, sql, type, tbl_name FROM main.sqlite_master WHERE name IN ('md_kept','md_kept_used','md_kept_of','chat_recent','chat_marks','chat_client','chat_marked')") {
     sql::SqlResult::Err(_) => () // Fall back to checking and making the objects separately.
     sql::SqlResult::Ok(rows) => {
       for row in rows {
         let name = sql::col_text(row, 0)
         let ddl = sql::col_text(row, 1)
+        let typ = sql::col_text(row, 2)
+        let tbl = sql::col_text(row, 3)
         objects.set(name, ddl)
-        if name == "chat_client" && sql::col_text(row, 2) == "index" && sql::col_text(row, 3) == "chat" && store::chat_client_index_ok(ddl) {
-          chat_client_ok = true
+        if typ == "index" && store::ascii_lower_eq(tbl, "chat") {
+          if name == "chat_recent" && ddl.contains("WHERE archived = 0") {
+            chat_recent_ok = true
+          } else if name == "chat_marks" && ddl.contains("coalesce(led, 0) = 0") {
+            chat_marks_ok = true
+          } else if name == "chat_client" && store::chat_client_index_ok(ddl) {
+            chat_client_ok = true
+          } else if name == "chat_marked" {
+            chat_marked_on_chat = true
+          }
         }
       }
     }
@@ -302,10 +308,7 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
   if !objects.get("md_kept").is_some() && !acct.db.tasks_later.contains("md.swap") {
     if store::ensure_md_kept_counted(acct.db) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
-  let recent = objects.get("chat_recent").unwrap_or("")
-  let marks_sql = objects.get("chat_marks").unwrap_or("")
-  if recent.contains("WHERE archived = 0") && chat_client_ok &&
-  marks_sql.contains("coalesce(led, 0) = 0") && !objects.get("chat_marked").is_some() {
+  if chat_recent_ok && chat_client_ok && chat_marks_ok && !chat_marked_on_chat {
     acct.db.verified_tables.set("chat_marks", true)
     acct.db.verified_tables.set("chat_client", true)
     return sql::SqlResult::Ok(())
@@ -340,23 +343,23 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
       // (those of them already up-to-date were read with `objects`; outdated ones are omitted from `known` so
       // `ensure_chat_indexes_later` replaces them immediately on empty tables or defers them on populated tables)
       let known : Map[String, Bool] = Map::new()
-      if recent.contains("WHERE archived = 0") { known.set("chat_recent", true) }
+      if chat_recent_ok { known.set("chat_recent", true) }
       if chat_client_ok {
         known.set("chat_client", true)
         acct.db.verified_tables.set("chat_client", true)
       }
-      if marks_sql.contains("coalesce(led, 0) = 0") { known.set("chat_marks", true) }
+      if chat_marks_ok { known.set("chat_marks", true) }
       let indexes = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
         name == "chat_recent" || name == "chat_client" || name == "chat_marks"
       }, known=Some(known))
       if acct.created {
         if indexes is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       }
-      // Retire legacy `chat_marked` synchronously only when `chat_marks` is already current and not deferred in
-      // `indexes_later` (`IF EXISTS` because on an empty `chat` table `ensure_chat_indexes_later` above may have
-      // already replaced `chat_marks` and retired `chat_marked` in the same open; this path does not go through `exec_index`).
-      if !acct.created && !acct.db.indexes_later.contains("chat_marks") && objects.get("chat_marked").is_some() {
-        let _ = acct.db.exec("DROP INDEX IF EXISTS chat_marked")
+      // Retire legacy `chat_marked` synchronously only when `chat_marked` belongs to `chat` and `chat_marks` is
+      // already current and not deferred in `indexes_later` (`IF EXISTS` because on an empty `chat` table
+      // `ensure_chat_indexes_later` above may have already replaced `chat_marks` and retired `chat_marked` in the same open).
+      if !acct.created && chat_marked_on_chat && (chat_marks_ok || (indexes is sql::SqlResult::Ok(_) && !acct.db.indexes_later.contains("chat_marks"))) {
+        let _ = acct.db.exec("DROP INDEX IF EXISTS main.chat_marked")
       }
     }
     sql::SqlResult::Err(e) => if acct.created { return sql::SqlResult::Err(e) }

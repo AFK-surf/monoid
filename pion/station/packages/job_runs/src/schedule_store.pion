@@ -178,7 +178,54 @@ pub fn schedules_due(db : sql_db::Db, now_ms : Int64, after~ : Option[(Int64, In
   Ok(out)
 }
 
-fn schedule_fire_or_advance_in_tx(t : sql_db::Db, job_id : String, due_at : Int64, slot : String, next : Option[Int64], now_ms : Int64) -> Result[(Option[ScheduleFired], Bool), sql_db::SqlError] {
+/// How a schedule's owning session stands when the station considers firing, waking, or checking it.
+pub enum ScheduleSessionState {
+  Live
+  Coming
+  Handed
+  Ended
+}
+
+enum FireStep {
+  Fired(ScheduleFired)
+  Changed
+  Gone
+  Deferred
+}
+
+fn schedule_fire_or_advance_in_tx(
+  t : sql_db::Db,
+  job_id : String,
+  due_at : Int64,
+  slot : String,
+  next : Option[Int64],
+  now_ms : Int64,
+  session_state~ : (sql_db::Db, String) -> Result[ScheduleSessionState, sql_db::SqlError] = fn(_t, _s) { Ok(ScheduleSessionState::Live) },
+) -> Result[FireStep, sql_db::SqlError] {
+  let srow = match t.first(
+    "SELECT session_key FROM jobs WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at = ?2 AND next_run_at <= ?3",
+    [base_codec::json_str(job_id), sql_db::int64_to_json(due_at), sql_db::int64_to_json(now_ms)],
+  )? {
+    Some(r) => r
+    None => return Ok(FireStep::Gone)
+  }
+  match session_state(t, ss_str(srow, "session_key"))? {
+    ScheduleSessionState::Live => ()
+    ScheduleSessionState::Coming => return Ok(FireStep::Deferred)
+    ScheduleSessionState::Handed => {
+      let n = t.run(
+        "UPDATE jobs SET next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running' AND next_run_at = ?2",
+        [base_codec::json_str(job_id), sql_db::int64_to_json(due_at)],
+      )?
+      if n > 0 { clear_job_check_deadline(t, job_id)? }
+      return Ok(if n > 0 { FireStep::Changed } else { FireStep::Gone })
+    }
+    ScheduleSessionState::Ended => {
+      let stopped = schedule_stop_in_tx(t, job_id, now_ms)?
+      clear_job_check_deadline(t, job_id)?
+      return Ok(if stopped { FireStep::Changed } else { FireStep::Gone })
+    }
+  }
   let p = [base_codec::json_str(job_id), base_codec::json_str(slot), sql_db::int64_to_json(due_at), sql_db::int64_to_json(now_ms)]
   let took = match next {
     Some(at) => {
@@ -205,7 +252,7 @@ fn schedule_fire_or_advance_in_tx(t : sql_db::Db, job_id : String, due_at : Int6
         [base_codec::json_str(job_id), base_codec::json_str(slot), sql_db::int64_to_json(due_at), sql_db::int64_to_json(now_ms)],
       )?
     }
-    return Ok((None, n > 0))
+    return Ok(if n > 0 { FireStep::Changed } else { FireStep::Gone })
   }
   let r = took[0]
   let fired = fired_of(r, "", false)
@@ -217,15 +264,17 @@ fn schedule_fire_or_advance_in_tx(t : sql_db::Db, job_id : String, due_at : Int6
     [base_codec::json_str(job_id), sql_db::int64_to_json(deadline)],
   )?
   let missed = slot != due_at.to_string() || now_ms - due_at > CHECK_GRACE_MS
-  Ok((Some(ScheduleFired::{ ..fired, run_id: run, missed }), true))
+  Ok(FireStep::Fired(ScheduleFired::{ ..fired, run_id: run, missed }))
 }
 
 /// Schedule `job_id`, due as of `due_at` (its `next_run_at` as read), fired for slot `slot` at `now_ms`: the slot taken
 /// and its next run kept (`next`; none: it ran once and is over, exited 0), a run opened (`schedule`) with what woke it
 /// `text`. None where another look took the slot first, it was paused, stopped or changed meanwhile.
 pub fn schedule_fire_in_tx(t : sql_db::Db, job_id : String, due_at : Int64, slot : String, next : Option[Int64], now_ms : Int64) -> Result[Option[ScheduleFired], sql_db::SqlError] {
-  let (fired, _) = schedule_fire_or_advance_in_tx(t, job_id, due_at, slot, next, now_ms)?
-  Ok(fired)
+  match schedule_fire_or_advance_in_tx(t, job_id, due_at, slot, next, now_ms)? {
+    FireStep::Fired(fired) => Ok(Some(fired))
+    _ => Ok(None)
+  }
 }
 
 fn schedule_unreadable_changed_in_tx(t : sql_db::Db, job_id : String) -> Result[Bool, sql_db::SqlError] {
@@ -269,10 +318,11 @@ pub fn schedule_run_exited_in_tx(t : sql_db::Db, run_id : String, exit_code : In
 
 /// Run `run_id` of a schedule's command with a prompt ended 0: its agent to be woken, the run left `running` for the
 /// turn it wakes, its code kept so a restart before that tells it again (`schedule_wakes_untold`); a once's job over
-/// with it in the same write.
-pub fn schedule_run_waking_in_tx(t : sql_db::Db, run_id : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
-  let _ = t.run("UPDATE job_runs SET exit_code = 0 WHERE id = ?1 AND outcome = 'running'", [base_codec::json_str(run_id)])?
-  once_settle_in_tx(t, run_id, 0L, now_ms)
+/// with it in the same write. False where the run was already settled before the command finished.
+pub fn schedule_run_waking_in_tx(t : sql_db::Db, run_id : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  let n = t.run("UPDATE job_runs SET exit_code = 0 WHERE id = ?1 AND outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL", [base_codec::json_str(run_id)])?
+  once_settle_in_tx(t, run_id, 0L, now_ms)?
+  Ok(n > 0)
 }
 
 /// Run `run_id` of a schedule's command not started (its last still running, or it could not be): ended at once,
@@ -309,7 +359,7 @@ pub fn schedule_runs_cut_off_in_tx(t : sql_db::Db, now_ms : Int64) -> Result[Arr
   Ok(out)
 }
 
-fn clear_job_check_deadline(t : sql_db::Db, id : String) -> Result[Unit, sql_db::SqlError] {
+pub fn clear_job_check_deadline(t : sql_db::Db, id : String) -> Result[Unit, sql_db::SqlError] {
   let _ = t.run("UPDATE job_checks SET deadline=NULL WHERE job_id=?1 AND deadline IS NOT NULL", [base_codec::json_str(id)])?
   Ok(())
 }
@@ -378,7 +428,13 @@ fn ss_i64(row : Map[String, base_codec::Json], name : String) -> Int64 {
 
 /// The schedules due by `now_ms` fired, each for its newest slot due (schedule.pion `due_slot`: a station asleep through
 /// many runs one), its run opened, a transaction each; one whose schedule cannot be read any more let go of its next run.
-pub fn schedules_fire_due(w : World, db : sql_db::Db, now_ms : Int64, held~ : Array[String] = []) -> Result[SchedulesFired, sql_db::SqlError] {
+pub fn schedules_fire_due(
+  w : World,
+  db : sql_db::Db,
+  now_ms : Int64,
+  held~ : Array[String] = [],
+  session_state~ : (sql_db::Db, String) -> Result[ScheduleSessionState, sql_db::SqlError] = fn(_t, _s) { Ok(ScheduleSessionState::Live) },
+) -> Result[SchedulesFired, sql_db::SqlError] {
   let out : Array[ScheduleFired] = []
   let updated : Array[(String, Bool)] = []
   let failed : Array[String] = []
@@ -411,10 +467,11 @@ pub fn schedules_fire_due(w : World, db : sql_db::Db, now_ms : Int64, held~ : Ar
           Ok(false) => ()
           Err(_) => failed.push(d.job_id)
         }
-        Some(s) => match db.tx(fn(t : sql_db::Db) -> Result[(Option[ScheduleFired], Bool), sql_db::SqlError] { schedule_fire_or_advance_in_tx(t, d.job_id, d.next_run_at, s.slot, s.next, now_ms) }) {
-          Ok((Some(f), _)) => out.push(f)
-          Ok((None, true)) => updated.push((d.job_id, true))
-          Ok((None, false)) => ()
+        Some(s) => match db.tx(fn(t : sql_db::Db) -> Result[FireStep, sql_db::SqlError] { schedule_fire_or_advance_in_tx(t, d.job_id, d.next_run_at, s.slot, s.next, now_ms, session_state~) }) {
+          Ok(FireStep::Fired(f)) => out.push(f)
+          Ok(FireStep::Changed) => updated.push((d.job_id, true))
+          Ok(FireStep::Gone) => ()
+          Ok(FireStep::Deferred) => failed.push(d.job_id)
           Err(_) => failed.push(d.job_id)
         }
       }
@@ -435,23 +492,62 @@ pub struct SchedulesFired {
 
 pub let SCHEDULE_WAKES_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r CROSS JOIN jobs j ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND j.kind = 'schedule' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) ORDER BY r.rowid LIMIT ?2"
 
-/// How many runs one page of `schedule_wakes_untold` reads.
+pub let SCHEDULE_WAKES_UNBOUND_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM job_runs r INDEXED BY job_runs_unbound CROSS JOIN jobs j INDEXED BY sqlite_autoindex_jobs_1 ON j.id = r.job_id WHERE r.rowid > ?1 AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND CASE WHEN j.kind = 'schedule' THEN (COALESCE(j.command, '') = '' OR r.exit_code = 0) ELSE 0 END ORDER BY r.rowid LIMIT ?2"
+
+pub let SCHEDULE_WAKES_BY_SESSION_SQL : String = "SELECT r.rowid AS n, r.id AS run_id, r.trigger_kind, r.trigger_text AS prompt, j.id, j.session_key, j.name, COALESCE(j.command, '') AS command FROM jobs j INDEXED BY jobs_schedule_by_session CROSS JOIN job_runs r INDEXED BY job_runs_by_job ON r.job_id = j.id WHERE j.kind = 'schedule' AND r.outcome = 'running' AND r.turn_id IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND r.trigger_text <> '' AND (COALESCE(j.command, '') = '' OR r.exit_code = 0) AND r.rowid > 0 ORDER BY r.rowid"
+
+/// Picks the fastest wake-recovery query supported by verified indexes on the database.
+pub fn schedule_wakes_sql(db : sql_db::Db) -> String {
+  if index_is_job_runs_unbound(db) && index_is_jobs_pk(db) {
+    SCHEDULE_WAKES_UNBOUND_SQL
+  } else if index_is_jobs_schedule_by_session(db) && index_is_job_runs_by_job(db) {
+    SCHEDULE_WAKES_BY_SESSION_SQL
+  } else {
+    SCHEDULE_WAKES_SQL
+  }
+}
+
+/// How many runs one page of `schedule_wakes_untold` reads on paged plans.
 pub let SCHEDULE_WAKES_PAGE : Int = 200
 
 /// The runs of schedules to wake their agent, opened (fired or run by hand) but handed to no turn yet: a wake's, and a
 /// command's ended 0 with a prompt; what a process that ended before telling its agent left, told again as the next
 /// starts (by their runs, never twice), each with the words it fired with (`trigger_text`, not the schedule's prompt as
-/// it reads since); every one, a page at a time.
-pub fn schedule_wakes_untold(db : sql_db::Db) -> Array[ScheduleFired] {
+/// it reads since). `SCHEDULE_WAKES_BY_SESSION_SQL` sorts once with no pagination; other plans read a page at a time.
+pub fn schedule_wakes_untold(
+  db : sql_db::Db,
+  log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
+) -> Array[ScheduleFired] {
   let out : Array[ScheduleFired] = []
+  let mut sql = schedule_wakes_sql(db)
+  if sql == SCHEDULE_WAKES_BY_SESSION_SQL {
+    match db.all(sql, []) {
+      Ok(rows) => {
+        for r in rows { out.push(fired_of(r, ss_str(r, "run_id"), ss_str(r, "trigger_kind") == "manual")) }
+        return out
+      }
+      Err(_) => sql = SCHEDULE_WAKES_SQL
+    }
+  }
   let mut after = 0L
   while true {
-    let rows = match db.all(
-      SCHEDULE_WAKES_SQL,
-      [sql_db::int64_to_json(after), base_codec::json_int(SCHEDULE_WAKES_PAGE)],
-    ) {
+    let params = [sql_db::int64_to_json(after), base_codec::json_int(SCHEDULE_WAKES_PAGE)]
+    let rows = match db.all(sql, params) {
       Ok(rows) => rows
-      Err(_) => return out
+      Err(_) if sql == SCHEDULE_WAKES_UNBOUND_SQL => {
+        sql = SCHEDULE_WAKES_SQL
+        match db.all(sql, params) {
+          Ok(rows) => rows
+          Err(e) => {
+            log_err("jobs: schedule wakes query failed: " + e.message)
+            return out
+          }
+        }
+      }
+      Err(e) => {
+        log_err("jobs: schedule wakes query failed: " + e.message)
+        return out
+      }
     }
     for r in rows { out.push(fired_of(r, ss_str(r, "run_id"), ss_str(r, "trigger_kind") == "manual")) }
     if rows.length() < SCHEDULE_WAKES_PAGE { return out }

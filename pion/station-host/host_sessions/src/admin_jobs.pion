@@ -359,6 +359,10 @@ fn validate_admin_job_start(db : sql_db::Db, owner : TurnOwner, sess : String, c
   if owner.rooms.held(sess) || owner.rooms.held_path(cwd) {
     return Some(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("workspace maintenance in progress"))]))))
   }
+  match session_handoff_blocks_job_start(db, Some(owner), sess) {
+    Some(why) => return Some(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))]))))
+    None => ()
+  }
   match port {
     Some(n) if n < 1024 || n > 65535 => return Some(reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("a service's port is 1024 or above"))]))))
     Some(n) => match station_store::job_at_port(db, n) {

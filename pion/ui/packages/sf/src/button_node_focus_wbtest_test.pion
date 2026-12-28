@@ -8,8 +8,8 @@ import "view"
 
 ///|
 /// A button node "按钮" at the window's top left (presses counted in `pressed`), at work while `busy`, unable while
-/// `off`; a node before it taking the focus, "别处".
-fn button_focus_case(pressed : signals::Ref[Int], busy : signals::Signal[Bool], off : signals::Signal[Bool]) -> ui::Tester {
+/// `off`, a hand's press one while `taps`; a node before it taking the focus, "别处".
+fn button_focus_case(pressed : signals::Ref[Int], busy : signals::Signal[Bool], off : signals::Signal[Bool], taps? : () -> Bool) -> ui::Tester {
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, platform=0, loc="src/controls/button_node_focus_wbtest.mbt:8:11-8:69@ui")
   t.check_looks(false)
   ui::set_view_app(fn(root) {
@@ -24,7 +24,7 @@ fn button_focus_case(pressed : signals::Ref[Int], busy : signals::Signal[Bool], 
       |> ignore
     }, loc="src/controls/button_node_focus_wbtest.mbt:11:5-20:7@ui")
     |> ignore
-    button_node(root, fn() { "按钮" }, fn() { pressed.v += 1 }, busy=fn() { busy.get() }, disabled=fn() { off.get() }, loc="src/controls/button_node_focus_wbtest.mbt:22:5-22:119@ui")
+    button_node(root, fn() { "按钮" }, fn() { pressed.v += 1 }, busy=fn() { busy.get() }, disabled=fn() { off.get() }, taps?=taps, loc="src/controls/button_node_focus_wbtest.mbt:22:5-22:119@ui")
     |> ignore
   })
   t.draw()
@@ -70,4 +70,24 @@ test "the button as a node with the focus set to work, or unable to be pressed: 
     got.push((had, kept, collections::opt_map(t.focused(), fn(s) { s.label }) != Some("按钮"), pressed.v))
   }
   if !(got == [(Some("按钮"), Some("按钮"), true, 0), (Some("按钮"), Some("按钮"), true, 0)]) { panic("assert_eq failed at button_node_focus_wbtest.mbt:65") }
+}
+
+///|
+test "the button as a node, whether a hand's press is one asked as it goes down: none where it was not then, let go where it is by now; the keyboard's and a screen reader's are all the same" {
+  let pressed = signals::ref_new(0)
+  let taps = signals::ref_new(false)
+  let t = button_focus_case(pressed, signals::signal(false), signals::signal(false), taps=fn() { taps.v })
+  let (x, y) = collections::opt_unwrap(t.find("按钮"))
+  t.press_at(x, y)
+  taps.v = true
+  t.release(x, y)
+  let early = pressed.v
+  t.press_at(x, y)
+  taps.v = false
+  t.release(x, y)
+  let hand = pressed.v
+  t.act(.Button, .Focus, label="按钮")
+  t.enter()
+  t.act(.Button, .Activate, label="按钮")
+  if (early, hand, pressed.v) != (0, 1, 3) { panic("pressed \{early} times by a hand too soon, \{hand} by one after it, \{pressed.v} by the keyboard and a screen reader too") }
 }

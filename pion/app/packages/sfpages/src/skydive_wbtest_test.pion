@@ -1829,3 +1829,300 @@ test "skydive capsule says why a press was refused, that it connects, and never 
   }
   settings::reset()
 }
+
+test "skydive capsule clips scrolled step hit rects to port and avoids negative overhang overlap" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    capsule_open: true,
+    session_gen: 1,
+    phase: "confirming",
+    mic_on: true,
+    online: true,
+    steps: [
+      ("Scanned forty-two recent messages across Inbox and Sent folders looking for threads needing replies", "past"),
+      ("Grouped nine draft responses by project and checked attachment sizes before archiving", "past"),
+      ("Preparing final archive summary and highlighting two threads with schedule questions", "working"),
+    ],
+    speech: "I finished reviewing the recent threads in your Inbox. Nine drafts have attachments and three mention Friday deadlines.",
+    confirm_id: "cmd_clip",
+    confirm_action: "Move the selected drafts from Inbox to Archive, including drafts with attachments and scheduled replies.",
+    confirm_remaining_ms: 4200,
+    confirm_total_ms: 8000,
+  })
+  let last_rects : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, composer_open=true, hit_rects=fn(rects) { last_rects.v = rects })
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  let confirm_rect = t.get(.AlertDialog, label=sf::t("web-pages.skydive.capsule.confirmTitle")).rect
+  for r in last_rects.v {
+    if r.1 < -0.5 || r.1 + r.3 > 440.5 {
+      panic("hit rect escaped 480x440 panel: y=" + r.1.to_string() + " h=" + r.3.to_string())
+    }
+    if r.1 < confirm_rect.1 - 0.5 && r.1 + r.3 > confirm_rect.1 + 0.5 {
+      panic("scrolled hit rect overlapped confirm card: rect=(" + r.1.to_string() + "," + (r.1 + r.3).to_string() + ") confirm_y=" + confirm_rect.1.to_string())
+    }
+  }
+  let top_before = last_rects.v.length()
+  // Scroll down inside the upper port so the first bubble moves above the viewport top edge.
+  t.wheel(240.0, 60.0, 260.0)
+  t.draw()
+  t.advance(0.5)
+  t.draw()
+  for r in last_rects.v {
+    if r.1 < -0.5 {
+      panic("scrolled-out bubble kept negative hit rect y=" + r.1.to_string())
+    }
+    if r.1 < confirm_rect.1 - 0.5 && r.1 + r.3 > confirm_rect.1 + 0.5 {
+      panic("after scroll hit rect overlapped confirm card: rect=(" + r.1.to_string() + "," + (r.1 + r.3).to_string() + ") confirm_y=" + confirm_rect.1.to_string())
+    }
+  }
+  if last_rects.v.length() > top_before {
+    panic("unexpected extra hit rects after scrolling down")
+  }
+  settings::reset()
+}
+
+test "skydive capsule keeps paused+allow room non-negative and separates allow bar from pill" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let s_base = settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    capsule_open: true,
+    session_gen: 1,
+    phase: "paused",
+    paused: true,
+    title: "A very long running task title that squeezes the pill when paused and allow buttons show together",
+    grants_missing: ["capture", "control", "microphone"],
+    grants_asked: false,
+  }
+  let s_asked = settings::SkydiveUiState::{ ..s_base, grants_asked: true }
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, composer_open=true)
+  }, w=480.0, h=440.0, platform=0)
+  t.set_font_scale(1.3)
+  settings::skydive_set_state(s_asked)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  if cua_controls_width(s_asked) != cua_controls_width(s_base) {
+    panic("cua_controls_width must not cram Allow into pill: asked=" + cua_controls_width(s_asked).to_string() + " base=" + cua_controls_width(s_base).to_string())
+  }
+  let room = cua_skydive_width(s_asked) - cua_controls_width(s_asked) - cua_lead - cua_trail - cua_button - cua_button_in
+  if room <= 0.0 {
+    panic("pill text room collapsed under paused+allow at 1.3x: room=" + room.to_string())
+  }
+  let pill_rect = t.get(.Group, label=sf::t("web-pages.skydive.capsule.label")).rect
+  let allow_rect = t.get(.Button, label=sf::t("station.helper.window.allow")).rect
+  if allow_rect.1 + allow_rect.3 > pill_rect.1 + 0.5 {
+    panic("Allow button must sit in its own bar above the pill, not inside the pill")
+  }
+  if t.find(sf::t("web-pages.skydive.grants.waiting")) is None {
+    panic("waiting status wording must be shown beside Allow")
+  }
+  settings::reset()
+}
+
+test "skydive capsule keeps grants title on screen and port visible when all cards stack" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    capsule_open: true,
+    session_gen: 1,
+    phase: "confirming",
+    paused: true,
+    title: "All cards stacked",
+    grants_missing: ["capture", "control", "microphone"],
+    grants_asked: false,
+    steps: [
+      ("Opened Mail and selected twelve draft messages", "past"),
+      ("Detected three permissions missing", "failed"),
+      ("Waiting for confirmation before moving drafts", "working"),
+    ],
+    speech: "Several cards are open simultaneously inside the 440pt panel.",
+    confirm_id: "cmd_all",
+    confirm_action: "Move the selected drafts from Inbox to Archive, including drafts with attachments and scheduled replies.",
+    confirm_remaining_ms: 4200,
+    confirm_total_ms: 8000,
+  })
+  let last_rects : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, composer_open=true, hit_rects=fn(rects) { last_rects.v = rects })
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  let title_pt = match t.find(sf::t("web-pages.skydive.grants.title")) {
+    Some(p) => p
+    Option::None => panic("grants card title missing when all cards stack")
+  }
+  if title_pt.1 < 0.0 {
+    panic("grants card title pushed above top edge of 440pt window: y=" + title_pt.1.to_string())
+  }
+  let confirm_rect = t.get(.AlertDialog, label=sf::t("web-pages.skydive.capsule.confirmTitle")).rect
+  if confirm_rect.1 <= 0.0 {
+    panic("port collapsed above confirm card: confirm_y=" + confirm_rect.1.to_string())
+  }
+  let view_rect = t.get(.Button, label=sf::t("web-pages.skydive.grants.view")).rect
+  let allow_rect = t.get(.Button, label=sf::t("station.helper.window.allow")).rect
+  if view_rect.1 < 0.0 || view_rect.1 + view_rect.3 > confirm_rect.1 + 0.5 {
+    panic("View Permissions button must sit wholly inside [0, confirm_y]: rect=(" + view_rect.1.to_string() + "," + (view_rect.1 + view_rect.3).to_string() + ") confirm_y=" + confirm_rect.1.to_string())
+  }
+  if allow_rect.1 < 0.0 || allow_rect.1 + allow_rect.3 > confirm_rect.1 + 0.5 {
+    panic("Allow button must sit wholly inside [0, confirm_y]: rect=(" + allow_rect.1.to_string() + "," + (allow_rect.1 + allow_rect.3).to_string() + ") confirm_y=" + confirm_rect.1.to_string())
+  }
+  for r in last_rects.v {
+    if r.1 < -0.5 || r.1 + r.3 > 440.5 {
+      panic("stacked hit rect escaped 480x440 window: y=" + r.1.to_string() + " h=" + r.3.to_string())
+    }
+  }
+  settings::reset()
+}
+
+test "skydive capsule Escape without confirm card does not stop running session" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let stopped = signals::ref_new(0)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    capsule_open: true,
+    session_gen: 1,
+    phase: "listening",
+    online: true,
+    mic_on: true,
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    stop: fn() { stopped.v += 1 },
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, composer_open=false)
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  t.key(ui::key_escape)
+  t.draw()
+  if stopped.v != 0 || !settings::skydive_state_untracked().capsule_open {
+    panic("Escape without confirm card must not stop running session: stopped=" + stopped.v.to_string())
+  }
+  settings::reset()
+}
+
+test "skydive capsule on_key_first ignores keys when unfocused and handles Escape/confirm when focused" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let is_focused = signals::ref_new(false)
+  let replied : signals::Ref[Array[String]] = signals::ref_new([])
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    capsule_open: true,
+    session_gen: 1,
+    phase: "confirming",
+    confirm_id: "cmd_focus",
+    confirm_action: "Archive draft",
+    confirm_remaining_ms: 4000,
+    confirm_total_ms: 8000,
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    confirm_reply: fn(cid, review) { replied.v.push(cid + ":" + review) },
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, composer_open=false, focused=fn() { is_focused.v })
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  // Unfocused: Enter and Escape must be ignored.
+  t.key(ui::key_enter)
+  t.key(ui::key_escape)
+  t.draw()
+  if !replied.v.is_empty() {
+    panic("unfocused capsule must ignore confirm shortcuts, got " + replied.v.join(","))
+  }
+  // Focused: Escape denies confirm card.
+  is_focused.v = true
+  t.key(ui::key_escape)
+  t.draw()
+  if replied.v != ["cmd_focus:deny"] {
+    panic("focused capsule Escape must deny confirm card, got " + replied.v.join(","))
+  }
+  settings::reset()
+}
+
+test "skydive capsule pure helpers clamp room, band_mid, intersect_rect, and fresh step identity" {
+  // Defensive room and band clamping for squeezed/zero widths.
+  if cua_pill_room(120.0, 200.0) != 0.0 {
+    panic("cua_pill_room must clamp negative room to 0.0")
+  }
+  if cua_band_mid(0.5, -10.0) != 0.0 || cua_band_mid(0.5, 0.0) != 0.0 {
+    panic("cua_band_mid must return 0.0 when room <= 0.0")
+  }
+  // Rect intersection clipping.
+  if cua_intersect_rect((20.0, -30.0, 440.0, 20.0), (0.0, 0.0, 480.0, 150.0)) is Some(_) {
+    panic("fully scrolled-above rect must intersect to None")
+  }
+  match cua_intersect_rect((20.0, -10.0, 440.0, 40.0), (0.0, 10.0, 480.0, 150.0)) {
+    Some(r) => if r != (20.0, 10.0, 440.0, 20.0) { panic("unexpected partial clip rect") }
+    Option::None => panic("partially visible rect must not clip to None")
+  }
+  // Stable step freshness checks: state flip is not fresh, appended duplicate text IS fresh, sliding shift IS fresh.
+  let a = [("Click OK", "working")]
+  let a_done = [("Click OK", "done")]
+  if cua_is_step_fresh(1, a, 1, a_done, 0) {
+    panic("state flip on same step index must not replay entrance animation")
+  }
+  let dup = [("Click OK", "past"), ("Click OK", "working")]
+  if !cua_is_step_fresh(1, a, 1, dup, 1) {
+    panic("appended duplicate-text step must be treated as fresh")
+  }
+  let win1 = [("A", "past"), ("B", "past"), ("C", "working")]
+  let win2 = [("B", "past"), ("C", "past"), ("D", "working")]
+  if !cua_is_step_fresh(1, win1, 1, win2, 2) || cua_is_step_fresh(1, win1, 1, win2, 1) {
+    panic("sliding window shift must mark only the newly entered tail step fresh")
+  }
+  if !cua_is_step_fresh(1, win1, 2, a, 0) {
+    panic("new session_gen must mark its initial step fresh")
+  }
+}

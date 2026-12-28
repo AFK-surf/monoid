@@ -99,9 +99,9 @@ test "switch_station: a handoff with settings names its station and no account" 
   let good = "{\"to\":\"maple\",\"settings\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\"}}"
   // (what the route counts: a schedule set here, read of the store as a whole move reads it)
   let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", jobs_tell(db, InboxNotices::new(), fn(_ : String) -> Unit {}), fn(_ : station_jobs::JobRecord) -> Unit {})
-  debug_assert(jobs_up_count(db, jobs, key) == Ok(0), "none up")
+  debug_assert((match session_active_jobs_summary(db, key, jobs=Some(jobs)) { Ok(s) => Ok(s.total()); Err(e) => Err(e) }) == Ok(0), "none up")
   debug_assert(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch,kind,schedule_json,prompt) VALUES('sch-1','" + key + "','daily','','/','sch-1','running',1,'',0,'schedule','{}','x');").is_ok(), "a schedule")
-  debug_assert(jobs_up_count(db, jobs, key) == Ok(1), "its schedule")
+  debug_assert((match session_active_jobs_summary(db, key, jobs=Some(jobs)) { Ok(s) => Ok(s.total()); Err(e) => Err(e) }) == Ok(1), "its schedule")
   let up = handle_member_handoff(w, db, owner, sw_member_ask(plane, 320L, "ws-1", "POST", "/sessions/" + key + "/handoff", body=good), key, jobs=Some(jobs))
   debug_assert(up.status == 409 && up.body.contains("station.refused.chat.modelJobs") && up.body.contains("\"n\":\"1\""), "its jobs stay with their files: " + up.body)
   let _ = csh_chat_seed_native(db, dir, "chat:sw-other", "ws-1", 1)

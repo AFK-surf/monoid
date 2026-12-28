@@ -230,7 +230,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let comma_bridge = host_connects::CommaBridge::new(data=data)
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
   // (the wakes of schedules the process before opened and never told: told now, each once)
-  schedule_wakes_retold(db, jobs, notices)
+  schedule_wakes_retold(db, jobs, notices, log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) })
   jobs.fence_pending = !jobs.fence_resolved
   remoting.xshare = xshare
   remoting.plugins = plugins
@@ -1189,7 +1189,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Ok(_) => Ok(())
           Err(e) => Err(e)
         }
-        let sched_ms = schedules_wait(db, jobs, notices, checks_now, cache=Some(schedule_due_cache), mono_ms=owner.mono_ms())
+        let sched_ms = schedules_wait(db, jobs, notices, checks_now, cache=Some(schedule_due_cache), mono_ms=owner.mono_ms(), log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) })
         let pending = schedule_next_due_cached(db, job_check_due_cache, mono, read_due=next_job_check_due)
         let check_due = match (checked, pending) {
           (Ok(_), Ok(at)) => at
@@ -1609,7 +1609,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   match deliver_pending(w,s,engine,db,owner,only_keys=Some(keys)) { Err(e) => io_eprintln(w,e); _ => () }
                 }
               }
-              Some(HandInsEnded) => hand_ins_ended(owner)
+              Some(HandInsEnded) => {
+                hand_ins_ended(owner)
+                schedule_wakes_retold(db, jobs, notices, log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) })
+              }
               Some(RostersChanged) => {
                 if remoting.has_active_rig_jobs() { remoting.reconcile_rig_revocations(w) }
                 if serving { remoting.login_cards_gone() }
@@ -1788,7 +1791,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
               Some(CrossStationHandoffDone(outcome)) => handle_cross_station_handoff_done(w, s, engine, db, owner, data, slack_live, outcome, remoting=Some(remoting), passwords=passwords, devices=devices)
               Some(NativeChatHandoffStage(token, key, st)) => handle_native_chat_handoff_stage(owner, key, token, st)
-              Some(NativeChatHandoffPrepared(outcome)) => handle_native_chat_handoff_prepared(w, s, engine, db, owner, data, slack_live, outcome)
+              Some(NativeChatHandoffPrepared(outcome)) => handle_native_chat_handoff_prepared(w, s, engine, db, owner, data, slack_live, outcome, jobs=Some(jobs))
               Some(HandoffChatActivateDone(sk, ws, hws, to, ta, tb, link, ok, pend, tok)) => handle_native_chat_activate_done(w, db, owner, remoting, data, sk, ws, hws, to, ta, tb, link, ok, pend, tok, passwords=passwords, devices=devices)
               Some(CancelHandoff(key)) => cancel_in_flight_handoff(owner, key)
               Some(HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) => {
@@ -1975,7 +1978,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     }
                   }
                   ManageSchedule(id, action) => admin_manage_schedule(db,jobs,notices,id,action,clock_now_ms(w))
-                  AdoptSchedule(sess, name, cmd, cwd, carried) => match schedule_adopt(db, jobs, sess, name, cmd, cwd, match base_codec::json_parse(carried) { Ok(v) => v; Err(_) => base_codec::json_null() }, clock_now_ms(w)) {
+                  AdoptSchedule(sess, name, cmd, cwd, carried) => match schedule_adopt(db, jobs, sess, name, cmd, cwd, match base_codec::json_parse(carried) { Ok(v) => v; Err(_) => base_codec::json_null() }, clock_now_ms(w), owner=Some(owner)) {
                     Ok(id) => reply(200, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id))])))
                     Err(e) => reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
                   }
@@ -2103,9 +2106,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                       Ok(j) => (field(j, "to").trim(), prop(j, "moveTurn") is Bool(true))
                       Err(_) => ("", false)
                     }
-                    match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true, move_turn=move_turn) {
-                      Ok(_) => continue
-                      Err(err) => unmoved_refused(err)
+                    match session_active_jobs_summary(db, key, jobs=Some(jobs)) {
+                      Ok(sum) if sum.has_any() => coded(409, "the chat has jobs up", "station.refused.chat.handoffJobs", args=[("n", base_codec::json_str(sum.total().to_string()))])
+                      Err(e) => said(500, e)
+                      Ok(_) => match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true, move_turn=move_turn) {
+                        Ok(_) => continue
+                        Err(err) => unmoved_refused(err)
+                      }
                     }
                   }
                   Retry(key, body) => match retry_failed(w,s,engine,db,owner,key,body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,err)) => said_refusal(code,err) }

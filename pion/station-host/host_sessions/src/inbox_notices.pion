@@ -114,6 +114,15 @@ fn InboxNotices::holds(self : InboxNotices, key : String, owed : String) -> Bool
   false
 }
 
+/// Whether `run` is currently held for `key` in `pending` or `given`.
+fn InboxNotices::holds_run(self : InboxNotices, key : String, run : String) -> Bool {
+  if run == "" { return false }
+  for notes in [self.pending.get(key).unwrap_or([]), self.given.get(key).unwrap_or([])] {
+    for note in notes { if note.run == run { return true } }
+  }
+  false
+}
+
 /// Session `key` reads nothing here any more: what it is owed is told where it is now.
 fn InboxNotices::let_go_owed(self : InboxNotices, key : String) -> Unit {
   let left : Array[InboxNotice] = []

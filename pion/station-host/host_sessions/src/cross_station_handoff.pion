@@ -94,6 +94,8 @@ pub struct CrossStationHandoffJob {
   pub subscription_only : Bool
   // The accounts it was refused by already (`refused_carry`; "": none), for its target to pass over.
   pub refused : String
+  // Non-empty when a model_change job has active jobs (or query_error) that must block Transfer while still allowing local StayHere/QueueHere.
+  pub jobs_block : String
 }
 
 pub struct CrossStationHandoffOutcome {
@@ -112,6 +114,7 @@ pub struct CrossStationHandoffOutcome {
   pub deferred : Bool
   pub resolved_runtime : String
   pub error : String
+  pub failure_reason : String
   pub threads : ImmArray[HandoffThreadSpec]
   pub triggers : ImmArray[HandoffTriggerMsg]
   pub turn : String
@@ -287,6 +290,32 @@ fn may_have_run_handoff_error(err : String) -> Bool {
     return false
   }
   true
+}
+
+/// Whether a handoff RPC error indicates a transport/reachability/timeout/uncertain failure
+/// (as opposed to an online target station returning a normal business refusal such as no usable account,
+/// session conflict, page size refusal, or busy).
+fn is_handoff_transport_unreachable(err : String) -> Bool {
+  let low = station_common::ascii_lower(err)
+  if low.contains("session is already staging in another handoff") ||
+  low.contains("session already live on target station") ||
+  low.contains("too many rows in single page") ||
+  low.contains("handoff rows page exceeds maximum wire size") ||
+  low.contains("missing staged thread id") {
+    return false
+  }
+  if may_have_run_handoff_error(err) { return true }
+  low.contains("no link") ||
+  low.contains("no route") ||
+  low.contains("not connected") ||
+  low.contains("offline") ||
+  low.contains("unknown station") ||
+  low.contains("could not be reached") ||
+  low.contains("unreachable") ||
+  low.contains("before write") ||
+  low.contains("dial") ||
+  low.contains("timed out") ||
+  low.contains("timeout")
 }
 
 fn is_route_conflict_error(err : String) -> Bool {
@@ -792,9 +821,9 @@ fn handoff_recover_outgoing_core(
         ("session", base_codec::json_str(target_session)),
         ("triggeringMessages", prop(rec, "triggeringMessages")),
       ])) {
-        Ok(_) => { let _ = station_sys::unlink(fpath); completed.push(sk) }
+        // Keep `fpath` until actor-side `handle_cross_station_handoff_recovered` finishes retiring the source DB row.
+        Ok(_) => completed.push(sk)
         Err(e) if rec_state == "activating" && any_not_target && (e.contains("unknown handoff session") || e.contains("handoff metadata mismatch")) => {
-          let _ = station_sys::unlink(fpath)
           completed.push(sk)
         }
         Err(_) => { remaining = remaining + 1 }

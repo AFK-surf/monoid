@@ -10,7 +10,7 @@ import "shell"
 import "sql"
 import "store"
 
-let SOM_HEAD : String = "SELECT type, tbl_name, name, sql FROM sqlite_master"
+let SOM_HEAD : String = "SELECT type, tbl_name, name, sql FROM main.sqlite_master"
 
 /// What the last open asked of its objects: each name's answer ("" for none), its statement's places and values.
 struct SomAsked {
@@ -243,5 +243,55 @@ test "an entry_person, entry_edit or said_drop from before answers 'drift' and i
   }
   som_must(kli_ran(s, at3, "DROP ") == 0, "nothing made again after")
   third.close()
+  s.dispose()
+}
+
+extern "C" fn som_puts(line : Ptr) -> Int = "puts"
+
+test "schema_object_state classifies full schema rows with cached owner map" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let asked = som_asked()
+  let db = som_open(s, "som-classify-bench", asked)
+  let raw_rows = match db.all(store::schema_objects_sql()) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("schema open match: query failed: " + e.message)
+  }
+  let rows : Array[(String, String, String, String)] = []
+  for r in raw_rows {
+    rows.push((sql::col_text(r, 0), sql::col_text(r, 1), sql::col_text(r, 2), sql::col_text(r, 3)))
+  }
+  som_must(rows.length() >= 100, "full schema rows captured: " + rows.length().to_string())
+  let target : Array[(String, String, String, String)] = rows.copy()
+  let mut pad = 0
+  while target.length() < 358 {
+    target.push(rows[pad % rows.length()])
+    pad += 1
+  }
+  let passes = 200
+  let mut kept_total = 0
+  let t0 = clock_monotonic_us()
+  for _ in 0..<passes {
+    let mut kept = 0
+    for item in target {
+      match store::schema_object_state(item.0, item.1, item.2, item.3) {
+        Some(_) => kept += 1
+        None => ()
+      }
+    }
+    kept_total += kept
+  }
+  let total_us = clock_monotonic_us() - t0
+  let avg_us = total_us / passes.to_int64()
+  let line = "SCHEMA_CLASSIFY_BENCH real_rows=" + rows.length().to_string() + " rows=" + target.length().to_string() + " passes=" + passes.to_string() + " total_us=" + total_us.to_string() + " avg_us=" + avg_us.to_string() + "\u{0}"
+  let _ = unsafe { som_puts(str_data_ptr(line)) }
+  som_must(kept_total > 0, "classified rows non-empty")
+  // Also assert cached owner map rejects foreign legacy/retired/order/marked indexes.
+  for nm in ["chat_running", "chat_desk", "chat_session_order", "chat_marked", "chat_listed", "chat_ws_group", "chat_session"] {
+    som_must(store::schema_object_state("index", "other_tbl", nm, "") == None, "foreign " + nm + " rejected")
+    som_must(store::schema_object_state("index", "chat", nm, "").is_some(), "chat " + nm + " accepted")
+  }
+  som_must(store::schema_object_state("index", "chat", "chat_agent_row", "") == None, "chat_agent_row on chat rejected")
+  som_must(store::schema_object_state("index", "chat_agent", "chat_agent_row", "") == Some("present"), "chat_agent_row on chat_agent accepted")
+  db.close()
   s.dispose()
 }

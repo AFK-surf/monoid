@@ -65,6 +65,15 @@ fn tell_wait(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String
 fn wait_left_ms(row : Map[String, base_codec::Json], now_ms : Int64) -> Option[Int64] {
   let refill = is_rate_limit_refill(row)
   if !wait_outcome_eligible(row) || !(refill || text_column(row, "declared") == "waiting") { return None }
+  if refill {
+    match detail_retry_at_meta(text_column(row, "detail")) {
+      Some(retry_at) => {
+        let left = retry_at - now_ms
+        return Some(if left > 0L { left } else { 0L })
+      }
+      None => ()
+    }
+  }
   let secs = wait_seconds_of(row)
   match sql_db::row_val(row, "ended_at") {
     Num(e, _) if secs > 0L => { let left = e.to_int64() + secs * 1000L - now_ms; Some(if left > 0L { left } else { 0L }) }

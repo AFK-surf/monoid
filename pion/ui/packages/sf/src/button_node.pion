@@ -50,9 +50,11 @@ let button_from_window : Double = 40.0
 /// from the press to what comes of it (on one line, and not `across`, whose width what holds it gives). `in_turn_at`:
 /// where in that room they stand where it is not the middle, for a quiet one with no ground of its own at rest: at the
 /// edge it is lined up by.
+/// `taps`: whether a hand's press that goes down now is one as it is let go, asked as it goes down (@headless.Hold); the
+/// keyboard's and a screen reader's always are.
 /// The node.
 
-pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, busy_words? : Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, in_turn? : () -> Array[String], in_turn_at? : view::Lies, loc~ : String = "") -> view::View {
+pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, busy_words? : Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, in_turn? : () -> Array[String], in_turn_at? : view::Lies, taps? : () -> Bool, loc~ : String = "") -> view::View {
   let tone = match tone { Some(v) => v, None => Tone::Plain }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let across = match across { Some(v) => v, None => false }
@@ -62,7 +64,7 @@ pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit
   let wrap = match wrap { Some(v) => v, None => false }
   let compact = match compact { Some(v) => v, None => false }
 
-  button_by(loc=loc, parent, label, fn(_) { press() }, tone, disabled, across, icon, card_words, default_on=default_on, busy?=busy, busy_words?=busy_words, on_night=on_night, done?=done, pad_x?=pad_x, min_width?=min_width, wrap=wrap, compact=compact, corner?=corner, in_turn?=in_turn, in_turn_at?=in_turn_at)
+  button_by(loc=loc, parent, label, fn(_) { press() }, tone, disabled, across, icon, card_words, default_on=default_on, busy?=busy, busy_words?=busy_words, on_night=on_night, done?=done, pad_x?=pad_x, min_width?=min_width, wrap=wrap, compact=compact, corner?=corner, in_turn?=in_turn, in_turn_at?=in_turn_at, taps?=taps)
 }
 
 ///|
@@ -79,7 +81,7 @@ pub fn button_opens_node(parent : view::View, label : () -> String, open : (view
 ///|
 /// button_node's button, `press` given the button itself as it is pressed.
 
-fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], busy? : () -> Bool, busy_words? : Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, in_turn? : () -> Array[String], in_turn_at? : view::Lies, loc~ : String = "") -> view::View {
+fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], busy? : () -> Bool, busy_words? : Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, in_turn? : () -> Array[String], in_turn_at? : view::Lies, taps? : () -> Bool, loc~ : String = "") -> view::View {
   // (one never at work, or never done, has nothing made for its spinner or its tick)
   let (works, ticks) = (busy is Some(_), done is Some(_))
   let busy = match busy { Some(x) => x, None => fn() { false } }
@@ -133,7 +135,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     if feel_of.v is Some(f) {
       f.down(d)
     }
-  })
+  }, taps?=taps)
   let comma_made = comma_look_set.untracked()
   let chrome = comma_made && !on_night && !glass_pill
   let hand = motion::NodeWay::new(if (tone == .Ghost || tone == .GhostDanger) && signals::untracked(busy) { 1.0 } else { 0.0 })

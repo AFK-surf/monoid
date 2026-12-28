@@ -1180,6 +1180,7 @@ pub fn open_excerpt_share(share : ExcerptShare, mode? : ExcerptMode, page? : Int
   let saving : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   // (保存本页's own: the foot's 保存全部 is not at work for it)
   let saving_page : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let sharing : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
   let qr_shapes = excerpt_qr_shapes(encode_excerpt_qr(ex_product_url()), ex_qr_side, ex_ink)
   let active_plan = fn() -> ExcerptPlan {
@@ -1200,7 +1201,7 @@ pub fn open_excerpt_share(share : ExcerptShare, mode? : ExcerptMode, page? : Int
     }
   }
   let shot_seq : signals::Ref[Int] = signals::ref_new(0)
-  let busy = fn() -> Bool { copying.get() || saving.get() || saving_page.get() }
+  let busy = fn() -> Bool { copying.get() || saving.get() || saving_page.get() || sharing.get() }
   let take_one : (String, Int, ExcerptPlan, (Option[Bytes]) -> Unit) -> Unit = fn(op : String, idx : Int, p : ExcerptPlan, done : (Option[Bytes]) -> Unit) {
     let single_plan = fn() { p }
     let single_idx = fn() { idx }
@@ -1220,6 +1221,18 @@ pub fn open_excerpt_share(share : ExcerptShare, mode? : ExcerptMode, page? : Int
         Some(bytes) => sfbase::keep_bytes_now(ex_file_name(payload.date_label, idx, p.cards.length()), "image/png", bytes)
         Option::None => sfbase::toast_later(sf::t(if sf::picture_to_album() { "web-main.stations.saveToPhotosFailed" } else { "android-chat.file.saveFailed" }))
       }
+    })
+  }
+  let do_share_one = fn() {
+    if signals::untracked(busy) {
+      return
+    }
+    let p = signals::untracked(active_plan)
+    let idx = ex_imin(page_idx.untracked(), p.cards.length() - 1)
+    let name = ex_file_name(payload.date_label, idx, p.cards.length())
+    sharing.set(true)
+    take_one("share", idx, p, fn(png) {
+      excerpt_share_png_out(name, png, sharing, fn(n, mime, bytes) { ui::share("", n, mime, bytes) })
     })
   }
   let do_save_all = fn() {
@@ -1321,7 +1334,7 @@ pub fn open_excerpt_share(share : ExcerptShare, mode? : ExcerptMode, page? : Int
     excerpt_card_node(v, active_plan, fn() { page_idx.get() }, payload.source_title, payload.date_label, qr_shapes, false)
   }, from=.Unanchored, stage=true, w=ex_card_w, above?=above, live=fn() { (sf::t("web-main.chat.shareExcerpt.title"), "", "") }, foot=fn(f, _) {
     // Desktop / Web: Copy image + Save image (or Save all when paged).
-    // Phone (iOS / Android): Save to Photos (or Save all) beside stage's Close button so 390pt @ 1.3x never overflows.
+    // Phone (iOS / Android): Share + Save to Photos (or Save all); wraps cleanly inside the foot when narrow.
     if !sf::picture_to_album() {
       sf::button_node(f, fn() { sf::t(if copied.get() { "common.copied" } else { "desktop.contextMenu.copyImage" }) }, icon="copy", on_night=true, busy=fn() { copying.get() }, disabled=busy, done=fn() { copied.get() }, in_turn=fn() { [sf::t("desktop.contextMenu.copyImage"), sf::t("common.copied")] }, fn() {
         if signals::untracked(busy) {
@@ -1337,6 +1350,9 @@ pub fn open_excerpt_share(share : ExcerptShare, mode? : ExcerptMode, page? : Int
           }
         })
       }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
+      |> ignore
+    } else if ui::platform() != 3 && ui::platform() != 5 {
+      sf::button_node(f, fn() { sf::t("android-misc.drive.share") }, do_share_one, icon="share", on_night=true, busy=fn() { sharing.get() }, disabled=busy, in_turn=fn() { [sf::t("android-misc.drive.share")] }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
       |> ignore
     }
     // Primary action: Save image / Save to Photos (or Save all when paged).
@@ -1376,6 +1392,16 @@ fn chat_excerpt_share_of(src : sfbase::Source, here : MessageNodeHere, p : ui::W
   ui::picked_let_go()
   open_excerpt_share(share)
 }
+fn excerpt_share_png_out(name : String, png : Option[Bytes], sharing : signals::Signal[Bool], share_fn : (String, String, Bytes) -> Bool) -> Unit {
+  sharing.set(false)
+  match png {
+    Some(bytes) => if !share_fn(name, "image/png", bytes) {
+      sfbase::toast_later(sf::t("android-misc.drive.noApp"))
+    }
+    Option::None => sfbase::toast_later(sf::t("android-chat.file.drawFailed"))
+  }
+}
+
 fn open_excerpt_share_payload_save_next(p : ExcerptPlan, payload : ExcerptPayload, render_failed : collections::Cell[Bool], saving : signals::Signal[Bool], take_one : (String, Int, ExcerptPlan, (Option[Bytes]) -> Unit) -> Unit, total : Int, i : Int) -> Unit {
   if i >= total {
     saving.set(false)

@@ -1,0 +1,564 @@
+// Regression tests for zombie scheduled jobs (handed/retired/archived/deleted sessions),
+// returning (`coming:`) deferral, fast `SCHEDULE_WAKES_BY_SESSION_SQL` startup healing,
+// `expire_job_checks` suppression, runtime unheld-run settlement, and handoff suspend/resume.
+import "base_codec"
+import "host_shim"
+import "job_runs"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn jsz_seed_session(db : sql_db::Db, key : String, ws : Option[String], archived_at~ : Option[Int64] = None) -> Unit {
+  let ws_j = match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
+  let ar_j = match archived_at { Some(v) => sql_db::int64_to_json(v); None => base_codec::json_null() }
+  js_must(
+    db.run(
+      "INSERT OR REPLACE INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws,archived_at) VALUES(?1,'chat','thread','claude','p','/tmp',?1,0,1,1,?2,?3)",
+      [base_codec::json_str(key), ws_j, ar_j],
+    ).is_ok(),
+    "seed session " + key,
+  )
+}
+
+fn jsz_seed_handed(db : sql_db::Db, key : String, station : String, ws : String) -> Unit {
+  js_must(
+    db.run(
+      "INSERT OR REPLACE INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,?2,?3,1,2,100)",
+      [base_codec::json_str(key), base_codec::json_str(station), base_codec::json_str(ws)],
+    ).is_ok(),
+    "seed handed_over " + key,
+  )
+}
+
+fn jsz_seed_sched(
+  db : sql_db::Db,
+  id : String,
+  session : String,
+  spec_json : String,
+  next_run_at : Option[Int64],
+  command~ : String = "",
+  prompt~ : String = "check status",
+  state~ : String = "running",
+  paused~ : Int = 0,
+  last_slot~ : Option[String] = None,
+) -> Unit {
+  let next_j = match next_run_at { Some(v) => sql_db::int64_to_json(v); None => base_codec::json_null() }
+  let slot_j = match last_slot { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
+  js_must(
+    db.run(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind,schedule_json,prompt,paused,next_run_at,last_slot) VALUES(?1,?2,?1,?3,'/tmp',?1,?4,100,0,'/tmp/j.log',1,'schedule',?5,?6,?7,?8,?9)",
+      [
+        base_codec::json_str(id),
+        base_codec::json_str(session),
+        base_codec::json_str(command),
+        base_codec::json_str(state),
+        base_codec::json_str(spec_json),
+        base_codec::json_str(prompt),
+        base_codec::json_int(paused),
+        next_j,
+        slot_j,
+      ],
+    ).is_ok(),
+    "seed schedule " + id,
+  )
+}
+
+fn jsz_arm_check(db : sql_db::Db, job_id : String, deadline : Int64) -> Unit {
+  js_must(
+    db.run(
+      "INSERT OR REPLACE INTO job_checks(job_id,failures,deadline) VALUES(?1,0,?2)",
+      [base_codec::json_str(job_id), sql_db::int64_to_json(deadline)],
+    ).is_ok(),
+    "arm check " + job_id,
+  )
+}
+
+fn jsz_check_row(db : sql_db::Db, job_id : String) -> (Int64, Option[Int64]) {
+  match db.first("SELECT failures, deadline FROM job_checks WHERE job_id = ?1", [base_codec::json_str(job_id)]) {
+    Ok(Some(r)) => (
+      int_column(r, "failures"),
+      match sql_db::row_val(r, "deadline") { Null => None; _ => Some(int_column(r, "deadline")) },
+    )
+    _ => panic("missing job_checks row for " + job_id)
+  }
+}
+
+fn jsz_runs_count(db : sql_db::Db, job_id : String) -> Int64 {
+  aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE job_id = '" + job_id + "'")
+}
+
+fn jsz_jobs_and_notices(db : sql_db::Db, dir : String) -> (station_jobs::JobManager, InboxNotices) {
+  let notices = InboxNotices::new()
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    jobs_tell(db, notices, fn(_ : String) -> Unit {}),
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  (jobs, notices)
+}
+
+test "schedules_fire_due and schedules_wait enforce four session states and preserve move compatibility" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("sched-four-states")
+  let db = notices_store()
+  let (jobs, notices) = jsz_jobs_and_notices(db, dir)
+  let committed : Array[String] = []
+  jobs.on_notice_committed = fn(id : String) -> Unit { committed.push(id) }
+  let t0 = 1797500000000L
+  let hour = 3600000L
+  let spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "wake", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+
+  jsz_seed_session(db, "s-live", Some("ws-1"))
+  jsz_seed_session(db, "s-coming", Some("coming:ws-1"))
+  jsz_seed_handed(db, "s-coming", "peer-b", "ws-1")
+  jsz_seed_session(db, "s-handed-row", Some("ws-1"))
+  jsz_seed_handed(db, "s-handed-row", "peer-b", "ws-1")
+  jsz_seed_session(db, "s-handed-ws", Some("handed:ws-1"))
+  jsz_seed_session(db, "s-retired-ws", Some("retired:ws-1"))
+  jsz_seed_session(db, "s-archived", Some("ws-1"), archived_at=Some(t0))
+
+  jsz_seed_sched(db, "j_live", "s-live", spec, Some(t0 + hour))
+  jsz_seed_sched(db, "j_coming", "s-coming", spec, Some(t0 + hour))
+  jsz_arm_check(db, "j_coming", t0 + 2L * hour)
+  jsz_seed_sched(db, "j_hrow", "s-handed-row", spec, Some(t0 + hour))
+  jsz_arm_check(db, "j_hrow", t0 + 2L * hour)
+  jsz_seed_sched(db, "j_hws", "s-handed-ws", spec, Some(t0 + hour))
+  jsz_arm_check(db, "j_hws", t0 + 2L * hour)
+  jsz_seed_sched(db, "j_ret", "s-retired-ws", spec, Some(t0 + hour))
+  jsz_arm_check(db, "j_ret", t0 + 2L * hour)
+  jsz_seed_sched(db, "j_arch", "s-archived", spec, Some(t0 + hour))
+  jsz_arm_check(db, "j_arch", t0 + 2L * hour)
+  jsz_seed_sched(db, "j_gone", "s-missing", spec, Some(t0 + hour))
+  jsz_arm_check(db, "j_gone", t0 + 2L * hour)
+
+  let now = t0 + hour + 10L
+  let wait_ms = schedules_wait(db, jobs, notices, now)
+  // Only j_coming remains due in backoff (1000 ms); all Handed/Ended cleared next_run_at.
+  js_must(wait_ms == 1000L, "coming backoff wait expected 1000ms, got " + wait_ms.to_string())
+  js_must(jobs.schedule_backoff.get("j_coming") == Some(now + 1000L), "j_coming placed in backoff")
+  js_must(notices.pending.get("s-live").unwrap_or([]).length() == 1, "live session notified once")
+  js_must(jsz_runs_count(db, "j_live") == 1L, "live opened run")
+
+  // Coming: completely untouched while returning even though handed_over row still exists.
+  let c_row = js_row(db, "j_coming")
+  js_must(text_column(c_row, "state") == "running" && int_column(c_row, "next_run_at") == t0 + hour, "coming untouched")
+  js_must(jsz_runs_count(db, "j_coming") == 0L, "coming opened no run")
+  js_must(jsz_check_row(db, "j_coming").1 == Some(t0 + 2L * hour), "coming deadline untouched")
+  js_must(notices.pending.get("s-coming").unwrap_or([]).length() == 0, "coming got no notice")
+
+  // Handed: suspended with next_run_at=NULL, state='running' preserved, deadlines cleared, no runs opened.
+  for pair in [("j_hrow", "s-handed-row"), ("j_hws", "s-handed-ws"), ("j_ret", "s-retired-ws")] {
+    let r = js_row(db, pair.0)
+    js_must(text_column(r, "state") == "running" && sql_db::row_val(r, "next_run_at") is Null, pair.0 + " suspended keeping running")
+    js_must(jsz_runs_count(db, pair.0) == 0L, pair.0 + " opened no run")
+    js_must(jsz_check_row(db, pair.0).1.is_none(), pair.0 + " deadline cleared")
+    js_must(committed.contains(pair.0), pair.0 + " emitted committed update")
+    let carried = match schedule_carried_of(db, pair.1) { Ok(xs) => xs; Err(e) => panic(e) }
+    js_must(carried.length() == 1 && base_codec::json_stringify(carried[0]).contains(pair.0), pair.0 + " still visible to move")
+  }
+  // Verify schedule_stop_for_move still stops a suspended handed schedule cleanly.
+  match schedule_stop_for_move(db, jobs, "s-handed-row", "j_hrow", "op-move-1", now + 1L) {
+    Ok(MoveStop::Stopped(_)) => js_must(text_column(js_row(db, "j_hrow"), "state") == "stopped", "stopped for move")
+    _ => panic("expected MoveStop::Stopped for suspended handed schedule")
+  }
+
+  // Ended: stopped with next_run_at=NULL, deadlines cleared, no runs opened.
+  for id in ["j_arch", "j_gone"] {
+    let r = js_row(db, id)
+    js_must(text_column(r, "state") == "stopped" && sql_db::row_val(r, "next_run_at") is Null, id + " stopped")
+    js_must(jsz_runs_count(db, id) == 0L, id + " opened no run")
+    js_must(jsz_check_row(db, id).1.is_none(), id + " deadline cleared")
+    js_must(committed.contains(id), id + " emitted committed update")
+  }
+
+  // Flip returning session back to Live and advance past backoff -> fires normally.
+  js_must(db.run("DELETE FROM handed_over WHERE session = 's-coming'", []).is_ok(), "clear handed_over")
+  js_must(db.run("UPDATE sessions SET ws = 'ws-1' WHERE key = 's-coming'", []).is_ok(), "activate coming")
+  let after_live = schedules_wait(db, jobs, notices, now + 1001L)
+  js_must(after_live > 0L, "next future deadline returned: " + after_live.to_string())
+  js_must(jsz_runs_count(db, "j_coming") == 1L, "coming fired after flip to live")
+  js_must(notices.pending.get("s-coming").unwrap_or([]).length() == 1, "coming notified after flip to live")
+
+  // Runtime fallback: manual trigger & command completion on handed/ended settle unheld runs; live fake-notify stays running.
+  let hrun = match da_ok(db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] {
+    job_runs::schedule_trigger_in_tx(t, "j_hws", now + 2000L)
+  }), "trigger handed") { Some(f) => f; None => panic("expected hrun") }
+  js_must(db.run("UPDATE jobs SET next_run_at = ?1 WHERE id = 'j_hws'", [sql_db::int64_to_json(now + 9000L)]).is_ok(), "re-arm hws")
+  jsz_arm_check(db, "j_hws", now + 9999L)
+  schedule_run_fired(db, jobs, notices, hrun)
+  js_must(!notices.holds_run("s-handed-ws", hrun.run_id), "handed notice dropped")
+  match db.first("SELECT outcome, summary FROM job_runs WHERE id = ?1", [base_codec::json_str(hrun.run_id)]) {
+    Ok(Some(r)) => js_must(text_column(r, "outcome") == "noop" && text_column(r, "summary") == "session moved or archived", "unheld wake settled")
+    _ => panic("missing hrun")
+  }
+  js_must(sql_db::row_val(js_row(db, "j_hws"), "next_run_at") is Null && jsz_check_row(db, "j_hws").1.is_none(), "hws suspended and deadline cleared")
+
+  jsz_seed_sched(db, "j_cmd_arch", "s-archived", spec, None, command="true", prompt="done wake", state="running")
+  jsz_arm_check(db, "j_cmd_arch", now + 9999L)
+  let crun = da_ok(db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    job_runs::job_run_open_in_tx(t, "j_cmd_arch", "schedule", now + 3000L, "done wake")
+  }), "open cmd run")
+  schedule_finish_command(db, jobs, notices, "j_cmd_arch", 0, crun, "done wake", false)
+  match db.first("SELECT outcome, summary FROM job_runs WHERE id = ?1", [base_codec::json_str(crun)]) {
+    Ok(Some(r)) => js_must(text_column(r, "outcome") == "noop" && text_column(r, "summary") == "session moved or archived", "unheld cmd wake settled")
+    _ => panic("missing crun")
+  }
+  js_must(text_column(js_row(db, "j_cmd_arch"), "state") == "stopped" && jsz_check_row(db, "j_cmd_arch").1.is_none(), "ended cmd job stopped")
+
+  // Live session with a custom on_notify that doesn't insert into notices is NOT settled.
+  let fake_jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_r : station_jobs::JobRecord) -> Unit {},
+  )
+  let fake_notices = InboxNotices::new()
+  let lrun = match da_ok(db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] {
+    job_runs::schedule_trigger_in_tx(t, "j_live", now + 4000L)
+  }), "trigger live") { Some(f) => f; None => panic("expected lrun") }
+  schedule_run_fired(db, fake_jobs, fake_notices, lrun)
+  match db.first("SELECT outcome FROM job_runs WHERE id = ?1", [base_codec::json_str(lrun.run_id)]) {
+    Ok(Some(r)) => js_must(text_column(r, "outcome") == "running", "live fake-notify run left running")
+    _ => panic("missing lrun")
+  }
+
+  db.close()
+  occ_rm(dir)
+}
+
+test "schedule_wakes_untold uses jobs_schedule_by_session without job_runs_unbound, falls back, and logs double failure" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("sched-wakes-plan")
+  let db = restart_db()
+  occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+  occ_run(db, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
+  occ_run(db, "DROP INDEX job_runs_unbound")
+
+  // Seed 2000 non-schedule jobs + settled runs to confirm the indexed plan avoids scanning job_runs/jobs.
+  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO jobs(id,state,kind,session_key) SELECT 'h'||i,'exited',NULL,'s-other' FROM n")
+  occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'hr'||i,'h'||i,'notify',1,'ok' FROM (WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000) SELECT i FROM n)")
+  occ_run(db, "INSERT INTO jobs(id,state,kind,command,session_key) VALUES('sch1','running','schedule','','s-sched')")
+  occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES('wr1','sch1','schedule',1,'running','hello')")
+
+  js_must(job_runs::schedule_wakes_sql(db) == job_runs::SCHEDULE_WAKES_BY_SESSION_SQL, "selects by_session SQL without job_runs_unbound")
+  for analyze in [false, true] {
+    if analyze { occ_run(db, "ANALYZE") }
+    let plan : Array[String] = []
+    for row in da_ok(db.all("EXPLAIN QUERY PLAN " + job_runs::SCHEDULE_WAKES_BY_SESSION_SQL, []), "wakes plan") {
+      let detail = jp_str(row, "detail")
+      plan.push(detail)
+      js_must(!detail.contains("SCAN job_runs") && !detail.contains("SCAN r ") && !detail.contains("SCAN jobs"), "unexpected scan: " + detail)
+    }
+    let text = plan.join(" | ")
+    js_must(text.contains("USING INDEX jobs_schedule_by_session") && text.contains("USING INDEX job_runs_by_job"), "expected indexed plan: " + text)
+    let seen_one : Array[String] = []
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql == job_runs::SCHEDULE_WAKES_BY_SESSION_SQL { seen_one.push(sql) }
+    }))
+    let wakes = job_runs::schedule_wakes_untold(db)
+    db.set_query_observer(None)
+    js_must(seen_one.length() == 1, "by_session executes single sorted query")
+    js_must(wakes.length() == 1 && wakes[0].run_id == "wr1", "found wake")
+  }
+
+  // Fallback when by_session index definition mismatches on an uncached connection (verified index check skips bad index).
+  let db_fb = restart_db()
+  occ_run(db_fb, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+  occ_run(db_fb, "DROP INDEX job_runs_unbound")
+  occ_run(db_fb, "CREATE INDEX jobs_schedule_by_session ON jobs (session_key, started_at DESC) WHERE kind = 'schedule' AND name <> ''")
+  occ_run(db_fb, "INSERT INTO jobs(id,state,kind,command,session_key) VALUES('sch1','running','schedule','','s-sched')")
+  occ_run(db_fb, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES('wr1','sch1','schedule',1,'running','hello')")
+  occ_run(db_fb, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<220) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) SELECT 'mp'||i,'sch1','manual',1,'running','page' FROM n")
+  js_must(job_runs::schedule_wakes_sql(db_fb) == job_runs::SCHEDULE_WAKES_SQL, "spoofed by_session falls back directly to SCHEDULE_WAKES_SQL")
+  let errs_fb : Array[String] = []
+  let seen_fb : Array[String] = []
+  db_fb.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql == job_runs::SCHEDULE_WAKES_BY_SESSION_SQL || sql == job_runs::SCHEDULE_WAKES_SQL { seen_fb.push(sql) }
+  }))
+  let fb_wakes = job_runs::schedule_wakes_untold(db_fb, log_err=fn(m : String) -> Unit { errs_fb.push(m) })
+  db_fb.set_query_observer(None)
+  js_must(errs_fb.length() == 0, "fallback should not log err: " + errs_fb.join("|"))
+  js_must(fb_wakes.length() == 221, "fallback fetched all 221 rows across pages, got " + fb_wakes.length().to_string())
+  js_must(seen_fb.length() == 2 && seen_fb[0] == job_runs::SCHEDULE_WAKES_SQL && seen_fb[1] == job_runs::SCHEDULE_WAKES_SQL, "spoofed index never executed, got len=" + seen_fb.length().to_string())
+  db_fb.close()
+
+  // Double failure logs error once after trying both queries on an uncached connection.
+  let db_err = restart_db()
+  occ_run(db_err, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+  occ_run(db_err, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
+  occ_run(db_err, "DROP INDEX job_runs_unbound")
+  occ_run(db_err, "ALTER TABLE jobs RENAME COLUMN command TO cmd_gone")
+  let errs_both : Array[String] = []
+  let seen_both : Array[String] = []
+  db_err.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql == job_runs::SCHEDULE_WAKES_BY_SESSION_SQL || sql == job_runs::SCHEDULE_WAKES_SQL { seen_both.push(sql) }
+  }))
+  let empty = job_runs::schedule_wakes_untold(db_err, log_err=fn(m : String) -> Unit { errs_both.push(m) })
+  db_err.set_query_observer(None)
+  js_must(empty.length() == 0, "double failure returns empty")
+  js_must(seen_both.length() == 2 && seen_both[0] == job_runs::SCHEDULE_WAKES_BY_SESSION_SQL && seen_both[1] == job_runs::SCHEDULE_WAKES_SQL, "tried by_session then fallback")
+  js_must(errs_both.length() == 1 && errs_both[0].contains("jobs: schedule wakes query failed:"), "logged error: " + errs_both.join("|"))
+  db_err.close()
+
+  // Also test missing jobs_schedule_by_session picks SCHEDULE_WAKES_SQL directly.
+  occ_run(db, "DROP INDEX jobs_schedule_by_session")
+  js_must(job_runs::schedule_wakes_sql(db) == job_runs::SCHEDULE_WAKES_SQL, "no by_session uses SCHEDULE_WAKES_SQL")
+  db.close()
+  occ_rm(dir)
+}
+
+test "schedule_wakes_retold heals handed and ended runs across pages while preserving live and coming" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("sched-wakes-heal")
+  let db = notices_store()
+  let (jobs, notices) = jsz_jobs_and_notices(db, dir)
+  let t0 = 1797500000000L
+  let hour = 3600000L
+  let spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "wake", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+
+  jsz_seed_session(db, "s-live", Some("ws-1"))
+  jsz_seed_session(db, "s-coming", Some("coming:ws-1"))
+  jsz_seed_handed(db, "s-coming", "peer-b", "ws-1")
+  jsz_seed_session(db, "s-handed", Some("ws-1"))
+  jsz_seed_handed(db, "s-handed", "peer-b", "ws-1")
+  jsz_seed_session(db, "s-archived", Some("ws-1"), archived_at=Some(t0))
+
+  jsz_seed_sched(db, "j_live", "s-live", spec, Some(t0 + hour))
+  jsz_seed_sched(db, "j_coming", "s-coming", spec, Some(t0 + hour))
+  jsz_arm_check(db, "j_coming", t0 + 2L * hour)
+  jsz_seed_sched(db, "j_handed", "s-handed", spec, Some(t0 + hour))
+  jsz_arm_check(db, "j_handed", t0 + 2L * hour)
+  jsz_seed_sched(db, "j_archived", "s-archived", spec, Some(t0 + hour))
+  jsz_arm_check(db, "j_archived", t0 + 2L * hour)
+
+  // Seed 260 stuck runs for s-handed (spanning 2 pages of 200), plus 2 each for ended/live/coming.
+  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<260) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) SELECT 'zh_'||i,'j_handed','schedule',1,'running','stale wake' FROM n")
+  occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES('ze_1','j_archived','schedule',1,'running','ended 1'),('ze_2','j_archived','manual',1,'running','ended 2'),('zl_1','j_live','schedule',1,'running','live 1'),('zc_1','j_coming','schedule',1,'running','coming 1')")
+
+  // Drop job_runs_unbound so startup exercises SCHEDULE_WAKES_BY_SESSION_SQL.
+  occ_run(db, "DROP INDEX job_runs_unbound")
+  let errs : Array[String] = []
+  schedule_wakes_retold(db, jobs, notices, log_err=fn(m : String) -> Unit { errs.push(m) })
+  js_must(errs.length() == 0, "unexpected errors: " + errs.join("|"))
+
+  // Handed and ended runs healed; live notified; coming untouched.
+  js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE job_id='j_handed' AND outcome='noop' AND summary='session moved or archived' AND ended_at IS NOT NULL") == 260L, "all 260 handed runs healed")
+  js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE job_id='j_archived' AND outcome='noop' AND summary='session moved or archived' AND ended_at IS NOT NULL") == 2L, "ended runs healed")
+  js_must(text_column(js_row(db, "j_handed"), "state") == "running" && sql_db::row_val(js_row(db, "j_handed"), "next_run_at") is Null, "handed suspended keeping running")
+  js_must(jsz_check_row(db, "j_handed").1.is_none(), "handed deadline cleared")
+  js_must(text_column(js_row(db, "j_archived"), "state") == "stopped" && sql_db::row_val(js_row(db, "j_archived"), "next_run_at") is Null, "archived stopped")
+  js_must(jsz_check_row(db, "j_archived").1.is_none(), "archived deadline cleared")
+  js_must(notices.pending.get("s-live").unwrap_or([]).length() == 1, "live wake told")
+  js_must(notices.pending.get("s-coming").unwrap_or([]).length() == 0, "coming wake skipped")
+  js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE id='zc_1' AND outcome='running'") == 1L, "coming run untouched")
+  js_must(int_column(js_row(db, "j_coming"), "next_run_at") == t0 + hour && jsz_check_row(db, "j_coming").1 == Some(t0 + 2L * hour), "coming job untouched")
+
+  // Activate s-coming via real handoff_handle_chat_activate (no manual UPDATE outcome='ok'):
+  // zc_1 must be redelivered into notices.pending once, survive repeated activate, and avoid Missed alerts.
+  let owner_c = csh_chat_owner(dir)
+  let c_tid = station_store::open_thread_of(db, "CHAT", "t-coming", Some("Coming"), Some("lin@example.com"), t0, "s-coming").unwrap_or(1L)
+  let c_meta = base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")),
+    ("handoffId", base_codec::json_str("h-come-1")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("thread", sql_db::int64_to_json(c_tid)),
+    ("state", base_codec::json_str("prepared")),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str("peer-b"))])),
+    ("note", base_codec::json_str("")),
+    ("reason", base_codec::json_str("manual")),
+  ])
+  let _ = handoff_write_json(handoff_in_path(dir, "s-coming"), c_meta)
+  let act_req = base_codec::json_obj([
+    ("handoffId", base_codec::json_str("h-come-1")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("session", base_codec::json_str("s-coming")),
+    ("deltaEntries", base_codec::json_arr([])),
+    ("deltaDeliveries", base_codec::json_arr([])),
+  ])
+  let act_jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    jobs_tell(db, owner_c.notices, fn(_ : String) -> Unit {}),
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let act_now = t0 + 2L * hour + 10L
+  match handoff_handle_chat_activate(Some(w), db, owner_c, dir, "peer-b", "ws-1", act_req, jobs=Some(act_jobs), now_ms=act_now) {
+    Ok(v) => js_must(prop(v, "woke") is Bool(true) && prop(v, "clearedMoved") is Bool(true), "activate woke & clearedMoved")
+    Err(e) => panic("activate failed: " + e)
+  }
+  js_must(owner_c.notices.pending.get("s-coming").unwrap_or([]).length() == 1, "zc_1 redelivered into notices.pending")
+  js_must(owner_c.notices.holds_run("s-coming", "zc_1"), "notices holds zc_1")
+  // Repeated activate must not resend zc_1.
+  match handoff_handle_chat_activate(Some(w), db, owner_c, dir, "peer-b", "ws-1", act_req, jobs=Some(act_jobs), now_ms=act_now + 100L) {
+    Ok(v) => js_must(prop(v, "woke") is Bool(false), "repeated activate is idempotent")
+    Err(e) => panic("repeat activate failed: " + e)
+  }
+  js_must(owner_c.notices.pending.get("s-coming").unwrap_or([]).length() == 1, "zc_1 not resent on repeat activate")
+  // Direct retry of schedule_wakes_retold_for_session also deduplicates via waits_already.
+  schedule_wakes_retold_for_session(db, act_jobs, owner_c.notices, "s-coming", now_ms=act_now + 200L)
+  js_must(owner_c.notices.pending.get("s-coming").unwrap_or([]).length() == 1, "zc_1 deduplicated by waits_already")
+  let entries_before_check = entries_count(db)
+  da_ok(expire_job_checks(db, act_now + 500L, dir), "expire after activate")
+  js_must(entries_count(db) == entries_before_check, "no Missed alert after real activate")
+  js_must(jsz_check_row(db, "j_coming").0 == 0L, "j_coming failures remains 0")
+
+  // Once live & coming runs are bound/settled, a second restart finds 0 wakes.
+  occ_run(db, "UPDATE job_runs SET outcome='ok' WHERE id IN ('zl_1','zc_1')")
+  js_must(job_runs::schedule_wakes_untold(db).length() == 0, "second restart finds 0 wakes")
+  db.close()
+  occ_rm(dir)
+}
+
+test "expire_job_checks suppresses missed alerts for handed, ended, and coming sessions" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = scratch("sched-checks-states")
+  let db = notices_store()
+  let t0 = 1797500000000L
+  let spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "wake", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+
+  jsz_seed_session(db, "s-coming", Some("coming:ws-1"))
+  jsz_seed_handed(db, "s-coming", "peer-b", "ws-1")
+  jsz_seed_session(db, "s-handed", Some("ws-1"))
+  jsz_seed_handed(db, "s-handed", "peer-b", "ws-1")
+  jsz_seed_session(db, "s-archived", Some("ws-1"), archived_at=Some(t0))
+
+  // Use notices_store()'s pre-seeded "live" session (which has a home thread for posting notices).
+  jsz_seed_sched(db, "j_live", "live", spec, Some(t0))
+  jsz_arm_check(db, "j_live", t0)
+  jsz_seed_sched(db, "j_coming", "s-coming", spec, Some(t0))
+  jsz_arm_check(db, "j_coming", t0)
+  jsz_seed_sched(db, "j_handed", "s-handed", spec, Some(t0))
+  jsz_arm_check(db, "j_handed", t0)
+  jsz_seed_sched(db, "j_archived", "s-archived", spec, Some(t0))
+  jsz_arm_check(db, "j_archived", t0)
+  jsz_seed_sched(db, "j_gone", "s-missing", spec, Some(t0))
+  jsz_arm_check(db, "j_gone", t0)
+
+  da_ok(expire_job_checks(db, t0 + 10L, dir), "expire")
+  js_must(jsz_check_row(db, "j_handed") == (0L, None), "handed cleared without alert")
+  js_must(jsz_check_row(db, "j_archived") == (0L, None), "archived cleared without alert")
+  js_must(jsz_check_row(db, "j_gone") == (0L, None), "deleted cleared without alert")
+  js_must(jsz_check_row(db, "j_coming") == (0L, Some(t0 + 10L + job_runs::CHECK_GRACE_MS)), "coming deferred without alert")
+  js_must(jsz_check_row(db, "j_live").0 == 2L, "live still alerts Missed")
+  js_must(entries_count(db) == 1, "only live emitted a Missed notice")
+  db.close()
+  occ_rm(dir)
+}
+
+test "handoff finalize suspends schedules and settles runs while bounce-back restores only unstopped schedules" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = csh_chat_dir("sched-handoff-loop")
+  let db = csh_chat_db(dir)
+  da_ok(station_store::ensure_job_runs(db), "ensure_job_runs")
+  let (jobs, _notices) = jsz_jobs_and_notices(db, dir)
+  let key = "chat:z-move"
+  let tid = csh_chat_seed_native(db, dir, key, "ws-1", 0)
+  let t0 = 1797500000000L
+  let hour = 3600000L
+  let interval_spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "wake", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+  let once_future = match job_runs::parse_schedule(w, "2026-12-20T09:00Z", "UTC", "wake", t0) { Ok(s) => s; Err(e) => panic(e) }
+  let once_done = job_runs::ScheduleSpec::{ kind: "once", expr: "", every_sec: 0L, at_ms: t0 - hour, tz: "UTC", mode: "command" }
+
+  jsz_seed_sched(db, "j_int", key, interval_spec, Some(t0 + hour))
+  jsz_arm_check(db, "j_int", t0 + 2L * hour)
+  jsz_seed_sched(db, "j_once_fut", key, job_runs::schedule_json(once_future), Some(once_future.at_ms))
+  let once_exp = job_runs::ScheduleSpec::{ kind: "once", expr: "", every_sec: 0L, at_ms: t0 + 500L, tz: "UTC", mode: "wake" }
+  jsz_seed_sched(db, "j_once_exp", key, job_runs::schedule_json(once_exp), Some(once_exp.at_ms))
+  jsz_seed_sched(db, "j_once_done", key, job_runs::schedule_json(once_done), None, command="true", last_slot=Some((t0 - hour).to_string()))
+  jsz_seed_sched(db, "j_paused", key, interval_spec, None, state="paused", paused=1)
+  jsz_seed_sched(db, "j_stopped", key, interval_spec, None, state="stopped")
+  occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES('r_unbound','j_int','schedule',1,'running','wake')")
+  occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,turn_id,trigger_text) VALUES('r_bound','j_int','schedule',1,'running','t1','wake')")
+
+  jsz_seed_handed(db, key, "station-b", "ws-1")
+  match handoff_chat_finalize_source_db(db, key, "ws-1", t0 + 500L, to="station-b") {
+    Ok(true) => ()
+    other => panic("finalize failed: " + match other { Ok(false) => "false"; Err(e) => e; _ => "" })
+  }
+  js_must(text_column(js_row(db, "j_int"), "state") == "running" && sql_db::row_val(js_row(db, "j_int"), "next_run_at") is Null, "interval suspended keeping running")
+  js_must(text_column(js_row(db, "j_once_fut"), "state") == "running" && sql_db::row_val(js_row(db, "j_once_fut"), "next_run_at") is Null, "future once suspended keeping running")
+  js_must(jsz_check_row(db, "j_int").1.is_none(), "deadline cleared on finalize")
+  match db.first("SELECT outcome, summary FROM job_runs WHERE id = 'r_unbound'", []) {
+    Ok(Some(r)) => js_must(text_column(r, "outcome") == "noop" && text_column(r, "summary") == "session moved or archived", "unbound run settled on finalize")
+    _ => panic("missing r_unbound")
+  }
+  match db.first("SELECT outcome FROM job_runs WHERE id = 'r_bound'", []) {
+    Ok(Some(r)) => js_must(text_column(r, "outcome") == "running", "bound run untouched on finalize")
+    _ => panic("missing r_bound")
+  }
+  // move_single_job_with compatibility: carried list still includes running + paused schedules.
+  let carried = match schedule_carried_of(db, key) { Ok(xs) => xs; Err(e) => panic(e) }
+  js_must(carried.length() == 5, "running+paused carried after finalize, got " + carried.length().to_string())
+
+  // Bounce-back A: chat returns without moving jobs -> interval and unfired future once restore next_run_at.
+  js_must(db.run("UPDATE sessions SET ws = 'coming:ws-1' WHERE key = ?1", [base_codec::json_str(key)]).is_ok(), "stage coming")
+  let meta = base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")),
+    ("handoffId", base_codec::json_str("h-back-1")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("thread", sql_db::int64_to_json(tid)),
+    ("state", base_codec::json_str("prepared")),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str("station-b"))])),
+    ("note", base_codec::json_str("")),
+    ("reason", base_codec::json_str("manual")),
+  ])
+  match handoff_chat_activate_db(db, key, tid, "ws-1", meta, [], [], now_ms=t0 + 1000L) {
+    Ok((true, _)) => ()
+    _ => panic("bounce-back activate failed")
+  }
+  js_must(int_column(js_row(db, "j_int"), "next_run_at") == t0 + hour, "interval restored")
+  js_must(int_column(js_row(db, "j_once_fut"), "next_run_at") == once_future.at_ms, "future once restored")
+  js_must(text_column(js_row(db, "j_once_exp"), "state") == "exited" && sql_db::row_val(js_row(db, "j_once_exp"), "next_run_at") is Null, "expired unfired once exited and frees quota")
+  js_must(text_column(js_row(db, "j_once_done"), "state") == "running" && sql_db::row_val(js_row(db, "j_once_done"), "next_run_at") is Null, "already-fired once untouched")
+  js_must(text_column(js_row(db, "j_paused"), "state") == "paused" && sql_db::row_val(js_row(db, "j_paused"), "next_run_at") is Null, "paused stays paused")
+  js_must(text_column(js_row(db, "j_stopped"), "state") == "stopped" && sql_db::row_val(js_row(db, "j_stopped"), "next_run_at") is Null, "stopped stays stopped")
+
+  // Bounce-back B: move out, stop j_int via schedule_stop_for_move, return -> j_int never revives.
+  jsz_seed_handed(db, key, "station-b", "ws-1")
+  js_must(handoff_chat_finalize_source_db(db, key, "ws-1", t0 + 2000L, to="station-b") is Ok(true), "second finalize")
+  match schedule_stop_for_move(db, jobs, key, "j_int", "op-stop-2", t0 + 2001L) {
+    Ok(MoveStop::Stopped(_)) => ()
+    _ => panic("stop_for_move failed")
+  }
+  js_must(db.run("UPDATE sessions SET ws = 'coming:ws-1' WHERE key = ?1", [base_codec::json_str(key)]).is_ok(), "stage coming 2")
+  match handoff_chat_activate_db(db, key, tid, "ws-1", meta, [], [], now_ms=t0 + 3000L) {
+    Ok((true, _)) => ()
+    _ => panic("second activate failed")
+  }
+  js_must(text_column(js_row(db, "j_int"), "state") == "stopped" && sql_db::row_val(js_row(db, "j_int"), "next_run_at") is Null, "moved job never revives")
+
+  // Stripped DB without job_runs/job_checks/schedule columns, and without jobs table: finalize still succeeds.
+  let slim_dir = csh_chat_dir("sched-handoff-slim")
+  let slim = csh_chat_db(slim_dir)
+  let _ = csh_chat_seed_native(slim, slim_dir, "s1", "ws-1", 0)
+  jsz_seed_handed(slim, "s1", "station-b", "ws-1")
+  match handoff_chat_finalize_source_db(slim, "s1", "ws-1", t0 + 4000L, to="station-b") {
+    Ok(true) => ()
+    Ok(false) => panic("slim finalize (missing columns) returned false")
+    Err(e) => panic("slim finalize (missing columns) failed: " + e)
+  }
+  occ_run(slim, "DROP TABLE jobs")
+  occ_run(slim, "UPDATE sessions SET ws = 'ws-1' WHERE key = 's1'")
+  match handoff_chat_finalize_source_db(slim, "s1", "ws-1", t0 + 4001L, to="station-b") {
+    Ok(true) => ()
+    Ok(false) => panic("slim finalize (no jobs table) returned false")
+    Err(e) => panic("slim finalize (no jobs table) failed: " + e)
+  }
+  slim.close()
+  occ_rm(slim_dir)
+  db.close()
+  occ_rm(dir)
+}

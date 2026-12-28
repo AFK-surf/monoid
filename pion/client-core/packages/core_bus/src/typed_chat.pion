@@ -185,11 +185,17 @@ pub struct TypedChatSwitchStationTarget {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedChatSwitchStation {
   pub session : String
   pub reason : String
   pub at : Int64
   pub targets : Rows[TypedChatSwitchStationTarget]
+  pub handoff_skip_reason : Option[String]
+  pub reset_at : Option[Int64]
+  pub reset_at_source : Option[String]
+  pub retry_at : Option[Int64]
+  pub active_jobs : Option[TypedTurnActiveJobs]
 }
 
 #derive(Eq, Json)
@@ -344,6 +350,17 @@ pub struct TypedTurnAbout {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedTurnActiveJobs {
+  pub total : Int64
+  pub running_jobs : Int64
+  pub port_services : Int64
+  pub running_schedules : Int64
+  pub paused_schedules : Int64
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedTurnSummary {
   pub id : Option[String]
   pub kind : String
@@ -351,6 +368,11 @@ pub struct TypedTurnSummary {
   pub need : Option[String]
   pub about : Option[TypedTurnAbout]
   pub detail : Option[String]
+  pub handoff_skip_reason : Option[String]
+  pub reset_at : Option[Int64]
+  pub reset_at_source : Option[String]
+  pub retry_at : Option[Int64]
+  pub active_jobs : Option[TypedTurnActiveJobs]
 }
 
 #derive(Eq, Json)

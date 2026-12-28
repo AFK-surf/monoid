@@ -1,0 +1,139 @@
+// Regression test verifying full-move `show_chat_in_db` restores suspended running schedules
+// using shared `job_runs::resume_suspended_schedules_in_tx` without reviving stopped/paused/fired schedules.
+import "base_codec"
+import "job_runs"
+import "sql_db"
+import "station_store"
+
+test "show_chat_in_db restores suspended schedules and exits expired unfired once on full-move return" (w : World) {
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(station_store::ensure_job_runs(db).is_ok(), "ensure_job_runs")
+  let t0 = 1797500000000L
+  let hour = 3600000L
+  let interval_spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "wake", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+  let once_future = match job_runs::parse_schedule(w, "2026-12-20T09:00Z", "UTC", "wake", t0) { Ok(s) => s; Err(e) => panic(e) }
+  let once_exp = job_runs::ScheduleSpec::{ kind: "once", expr: "", every_sec: 0L, at_ms: t0 + 500L, tz: "UTC", mode: "wake" }
+  let once_done = job_runs::ScheduleSpec::{ kind: "once", expr: "", every_sec: 0L, at_ms: t0 - hour, tz: "UTC", mode: "command" }
+
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:fm','chat','fm','claude','cc','/w/fm','tok-fm',1,1,'coming:w1')",
+      [],
+    ).is_ok(),
+    "seed coming session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:fm','st-b','w1',1,2,100)",
+      [],
+    ).is_ok(),
+    "seed handed_over",
+  )
+  let seed = fn(id : String, cmd : String, state : String, paused : Int, spec : String, slot : Option[String]) -> Unit {
+    let slot_j = match slot { Some(v) => base_codec::json_str(v); None => base_codec::json_null() }
+    debug_assert(
+      db.run(
+        "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind,schedule_json,prompt,paused,next_run_at,last_slot) VALUES(?1,'chat:fm',?1,?2,'/w/fm',?1,?3,100,0,'/tmp/j.log',1,'schedule',?4,'ping',?5,NULL,?6)",
+        [base_codec::json_str(id), base_codec::json_str(cmd), base_codec::json_str(state), base_codec::json_str(spec), base_codec::json_int(paused), slot_j],
+      ).is_ok(),
+      "seed job " + id,
+    )
+  }
+  seed("fm_int", "", "running", 0, interval_spec, None)
+  seed("fm_once_fut", "", "running", 0, job_runs::schedule_json(once_future), None)
+  seed("fm_once_exp", "", "running", 0, job_runs::schedule_json(once_exp), None)
+  seed("fm_once_done", "true", "running", 0, job_runs::schedule_json(once_done), Some((t0 - hour).to_string()))
+  seed("fm_paused", "", "paused", 1, interval_spec, None)
+  seed("fm_stopped", "", "stopped", 0, interval_spec, None)
+
+  match show_chat_in_db(db, "w1", "w1", ["chat:fm"], t0 + 1000L, "B", "/b", "/a", w=Some(w)) {
+    Ok(back) => debug_assert(back.length() == 1 && back[0] == "chat:fm", "back contains chat:fm")
+    Err(e) => panic("show_chat_in_db failed: " + e.message)
+  }
+  let row_of = fn(id : String) -> Map[String, base_codec::Json] {
+    match db.first("SELECT state, next_run_at FROM jobs WHERE id=?1", [base_codec::json_str(id)]) {
+      Ok(Some(r)) => r
+      _ => panic("missing job " + id)
+    }
+  }
+  let next_of = fn(r : Map[String, base_codec::Json]) -> Option[Int64] {
+    match sql_db::row_val(r, "next_run_at") {
+      Num(n, repr) => Some(if repr.length() > 0 { sql_db::parse_int64_strict(repr).unwrap_or(n.to_int64()) } else { n.to_int64() })
+      _ => None
+    }
+  }
+  let state_of = fn(r : Map[String, base_codec::Json]) -> String {
+    match sql_db::row_val(r, "state") { Str(s) => s; _ => "" }
+  }
+  debug_assert(state_of(row_of("fm_int")) == "running" && next_of(row_of("fm_int")) == Some(t0 + hour), "interval restored")
+  debug_assert(state_of(row_of("fm_once_fut")) == "running" && next_of(row_of("fm_once_fut")) == Some(once_future.at_ms), "future once restored")
+  debug_assert(state_of(row_of("fm_once_exp")) == "exited" && next_of(row_of("fm_once_exp")).is_none(), "expired unfired once exited")
+  debug_assert(state_of(row_of("fm_once_done")) == "running" && next_of(row_of("fm_once_done")).is_none(), "already-fired once untouched")
+  debug_assert(state_of(row_of("fm_paused")) == "paused" && next_of(row_of("fm_paused")).is_none(), "paused stays paused")
+  debug_assert(state_of(row_of("fm_stopped")) == "stopped" && next_of(row_of("fm_stopped")).is_none(), "stopped stays stopped")
+  db.close()
+}
+
+test "show_chat_in_db atomically grants wake grace deadline, rolls back on check error, and skips archived coming rows" (w : World) {
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(station_store::ensure_job_runs(db).is_ok(), "ensure_job_runs")
+  let t0 = 1797500000000L
+  let interval_spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "wake", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at) VALUES('chat:fm-wake','chat','fw','claude','cc','/w/fw','tok-fw',1,1,'coming:w1',NULL);" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at) VALUES('chat:fm-arch','chat','fa','claude','cc','/w/fa','tok-fa',1,1,'coming:w1',10);" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:fm-wake','st-b','w1',1,2,100);" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:fm-arch','st-b','w1',3,4,100);",
+    ).is_ok(),
+    "seed sessions and handed_over",
+  )
+  debug_assert(
+    db.exec(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind,schedule_json,prompt,paused,next_run_at) VALUES('fw_wake','chat:fm-wake','fw_wake','','/w/fw','fw_wake','running',100,0,'/tmp/j.log',1,'schedule','" + interval_spec + "','ping',0,NULL);" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind,schedule_json,prompt,paused,next_run_at) VALUES('fw_idle','chat:fm-wake','fw_idle','','/w/fw','fw_idle','running',100,0,'/tmp/j.log',1,'schedule','" + interval_spec + "','ping',0,NULL);" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind,schedule_json,prompt,paused,next_run_at) VALUES('fa_job','chat:fm-arch','fa_job','','/w/fa','fa_job','running',100,0,'/tmp/j.log',1,'schedule','" + interval_spec + "','ping',0,NULL);" +
+      "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES('zc_1','fw_wake','schedule',1,'running','ping');" +
+      "INSERT INTO job_checks(job_id,failures,deadline) VALUES('fw_wake',0," + (t0 + 300L).to_string() + ");" +
+      "INSERT INTO job_checks(job_id,failures,deadline) VALUES('fw_idle',0," + (t0 + 300L).to_string() + ");",
+    ).is_ok(),
+    "seed jobs, unbound run, and checks",
+  )
+
+  // Trigger failure on job_checks rolls back the whole activation transaction.
+  debug_assert(db.run("CREATE TRIGGER trig_abort_jc BEFORE UPDATE OF deadline ON job_checks BEGIN SELECT RAISE(ABORT, 'forced jc'); END", []).is_ok(), "create trigger")
+  debug_assert(show_chat_in_db(db, "w1", "w1", ["chat:fm-wake"], t0 + 400L, "B", "/b", "/a", w=Some(w)).is_err(), "activation rolls back on check error")
+  match db.first("SELECT ws FROM sessions WHERE key='chat:fm-wake'", []) {
+    Ok(Some(r)) => debug_assert(match sql_db::row_val(r, "ws") { Str(s) => s == "coming:w1"; _ => false }, "session rolled back to coming:w1")
+    _ => panic("missing chat:fm-wake")
+  }
+  debug_assert(db.first("SELECT 1 FROM handed_over WHERE session='chat:fm-wake'", []).unwrap_or(None).is_some(), "handed_over rolled back")
+  debug_assert(db.run("DROP TRIGGER trig_abort_jc", []).is_ok(), "drop trigger")
+
+  // Real activation updates fw_wake deadline atomically while skipping archived chat:fm-arch.
+  match show_chat_in_db(db, "w1", "w1", ["chat:fm-wake", "chat:fm-arch"], t0 + 400L, "B", "/b", "/a", w=Some(w)) {
+    Ok(back) => debug_assert(back.length() == 1 && back[0] == "chat:fm-wake", "only unarchived session arrived")
+    Err(e) => panic("show_chat_in_db failed: " + e.message)
+  }
+  let dl_of = fn(id : String) -> (Int64, Int64) {
+    match db.first("SELECT failures, deadline FROM job_checks WHERE job_id=?1", [base_codec::json_str(id)]) {
+      Ok(Some(r)) => {
+        let f = match sql_db::row_val(r, "failures") { Num(n, repr) => if repr.length() > 0 { sql_db::parse_int64_strict(repr).unwrap_or(n.to_int64()) } else { n.to_int64() }; _ => -1L }
+        let d = match sql_db::row_val(r, "deadline") { Num(n, repr) => if repr.length() > 0 { sql_db::parse_int64_strict(repr).unwrap_or(n.to_int64()) } else { n.to_int64() }; _ => -1L }
+        (f, d)
+      }
+      _ => panic("missing check " + id)
+    }
+  }
+  debug_assert(dl_of("fw_wake") == (0L, t0 + 400L + job_runs::CHECK_GRACE_MS), "fw_wake granted grace atomically")
+  debug_assert(dl_of("fw_idle") == (0L, t0 + 300L), "idle schedule deadline unchanged")
+  debug_assert(db.first("SELECT 1 FROM handed_over WHERE session='chat:fm-arch'", []).unwrap_or(None).is_some(), "archived handed_over kept")
+  match db.first("SELECT next_run_at FROM jobs WHERE id='fa_job'", []) {
+    Ok(Some(r)) => debug_assert(sql_db::row_val(r, "next_run_at") is Null, "archived schedule not resumed")
+    _ => panic("missing fa_job")
+  }
+  db.close()
+}

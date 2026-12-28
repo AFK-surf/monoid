@@ -1,0 +1,600 @@
+// Wave 10G deterministic regression tests:
+// 1. `allow_inv_yield` loop tail seeds `vp.step` so the next step hits with 0 extra leaf GETs and 0 LISTs.
+// 2. `allow_inv_yield` mid-loop seeds only verified packs/CAS/absent (never unverified `st.inv.present`).
+// 3. `miss:ttl` clears `proven` before merging into `existing`, catching deleted S3 objects on recheck.
+// 4. `hit:partial` handles concurrent small-bundle compaction + `live_step_present_same` matches 3-key check.
+// 5. `inv_refreshed == true` seeding in both `from_plan` and `from_inv_yield` keeps only untouched buckets.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn w10g_3way_present_same(cat : Catalog, step_pages : Map[String, String], hash : String) -> Bool {
+  live_step_page_same(cat, step_pages, "c:" + hash) &&
+  live_step_page_same(cat, step_pages, "f:" + hash) &&
+  live_step_page_same(cat, step_pages, "b:s:" + hash)
+}
+
+fn w10g_seed_two_packs(
+  rig : LpuRig, level : S3Level, open_cat : () -> Catalog, cas_count : Int,
+) -> (Map[String, Int64], Map[String, Int64], Array[String], String, Array[String], String, String, String) {
+  let cas_files = rig.parts("w10g-cas-", cas_count, small=false)
+  let b0 = rig.parts("w10g-p0-", 2, small=true)
+  let p1_hashes : Array[String] = []
+  let chunks1 : Map[String, Int64] = Map::new()
+  for h in b0.keys() { p1_hashes.push(h); chunks1.set(h, b0[h]) }
+  debug_assert(live_ok(lpu_publish(level, rig, lps_head(2L, cas_files, chunks1))) == 0, "seed pack 1")
+  let c1 = open_cat()
+  let loc1 = live_ok(c1.get("b:s:" + p1_hashes[0])).unwrap_or("")
+  let p1_hash = live_ok(live_bundle_pack(loc1))
+  debug_assert(live_ok(c1.get("b:s:" + p1_hashes[1])) == Some(loc1), "pack 1 holds both small chunks")
+
+  let p1_buckets : Map[String, Bool] = Map::new()
+  for h in p1_hashes {
+    let r = catalog_route("c:" + h)
+    let first = r.code_unit_at(1)
+    p1_buckets.set(if first >= 48 && first <= 55 { r.slice(0, 3) } else { r.slice(0, 2) }, true)
+  }
+  let all_chunks = chunks1.copy()
+  let p2_hashes : Array[String] = []
+  for i in 0..<128 {
+    let b1 = rig.parts("w10g-p1-" + i.to_string() + "-", 1, small=true)
+    let mut cand = ""
+    for h in b1.keys() { cand = h; break }
+    let r = catalog_route("c:" + cand)
+    let first = r.code_unit_at(1)
+    let cand_b = if first >= 48 && first <= 55 { r.slice(0, 3) } else { r.slice(0, 2) }
+    if !all_chunks.contains(cand) && !p1_buckets.contains(cand_b) {
+      p2_hashes.push(cand)
+      all_chunks.set(cand, b1[cand])
+      if p2_hashes.length() == 2 { break }
+    } else {
+      let _ = rig.paths.remove(cand)
+    }
+  }
+  debug_assert(p2_hashes.length() == 2, "picked 2 pack-2 chunks disjoint from pack-1 buckets")
+  debug_assert(live_ok(lpu_publish(level, rig, lps_head(3L, cas_files, all_chunks))) == 0, "seed pack 2")
+
+  let cat = open_cat()
+  let orig = live_ok(cat.page(""))
+  match cat.pages.get("") { Some(id) => cat.retired.set(cat.path(id), true); None => () }
+  cat.remove_page("")
+  cat.loaded.clear()
+  let a_rows : Map[String, String] = Map::new()
+  let b_rows : Map[String, String] = Map::new()
+  for k in orig.keys() {
+    if catalog_family(k) == "A" { a_rows.set(k, orig[k]) } else { b_rows.set(k, orig[k]) }
+  }
+  if a_rows.length() > 0 { lcs_split_b_rows(cat, "A", a_rows) }
+  w10c_split_b_hetero(cat, b_rows)
+  cat.root_dirty = true
+  live_ok(cat.commit([], 1700000000000L))
+
+  let check = open_cat()
+  debug_assert(check.pages.length() >= 40, "expected >=40 split pages, got " + check.pages.length().to_string())
+  let loc2 = live_ok(check.get("b:s:" + p2_hashes[0])).unwrap_or("")
+  let p2_hash = live_ok(live_bundle_pack(loc2))
+  debug_assert(live_ok(check.get("b:s:" + p2_hashes[1])) == Some(loc2), "pack 2 holds both small chunks")
+  debug_assert(p1_hash != p2_hash, "two distinct bundle packs required")
+
+  let used_p1 : Map[String, Bool] = Map::new()
+  let used_p2 : Map[String, Bool] = Map::new()
+  for h in p1_hashes {
+    let b = check.bucket("c:" + h)
+    debug_assert(check.bucket("b:s:" + h) == b, "pack 1 b:s: co-located with c:")
+    used_p1.set(b, true)
+  }
+  for h in p2_hashes {
+    let b = check.bucket("c:" + h)
+    debug_assert(check.bucket("b:s:" + h) == b, "pack 2 b:s: co-located with c:")
+    debug_assert(!used_p1.contains(b), "pack 2 buckets disjoint from pack 1 buckets")
+    used_p2.set(b, true)
+  }
+
+  let mut abs_h = ""
+  for h in cas_files.keys() {
+    let hb = check.bucket("c:" + h)
+    if !used_p1.contains(hb) && !used_p2.contains(hb) { abs_h = h; break }
+  }
+  debug_assert(abs_h != "", "picked abs_h disjoint from pack 1/2 buckets")
+  let b_abs = check.bucket("c:" + abs_h)
+  let mut cas_h = ""
+  for h in cas_files.keys() {
+    let hb = check.bucket("c:" + h)
+    if h != abs_h && !used_p1.contains(hb) && !used_p2.contains(hb) && hb != b_abs { cas_h = h; break }
+  }
+  debug_assert(cas_h != "", "picked cas_h disjoint from pack 1/2/abs_h buckets")
+
+  live_ok(check.set("c:" + abs_h, None))
+  live_ok(check.commit([], 1700000001000L))
+  let _ = rig.paths.remove(abs_h)
+  (cas_files, all_chunks, p1_hashes, p1_hash, p2_hashes, p2_hash, abs_h, cas_h)
+}
+
+test "s3_wave10g: allow_inv_yield tail seeds vp.step and next step reuses with 0 leaf GETs and 0 LISTs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10g-tail")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, p1_hs, _p1, p2_hs, _p2, abs_h, cas_h) = w10g_seed_two_packs(rig, plain_level, open_cat, 60)
+  let head = lps_head(10L, cas_files, all_chunks)
+
+  let vp = LiveVerifiedPacks::new()
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let mut track_step2 = false
+  let mut step2_leaf_gets = 0
+  let mut step2_lists = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if track_step2 {
+      if method == "GET" && named.contains("/idx/") && !known_roots.contains(dcu_idx_id(named)) {
+        step2_leaf_gets += 1
+      }
+      if method == "GET" && url.contains("list-type=2") && (named.contains("/objects/cas") || named.contains("/objects/bundle") || url.contains("objects%2Fcas") || url.contains("objects%2Fbundle")) {
+        step2_lists += 1
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+
+  // Large step_ms + constant clock prevents mid-loop yield so only the tail yield fires.
+  let ss1 = S3StepStats::new()
+  match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, has_newer_head=fn() { true }, verified_packs=Some(vp),
+    now_mono_ms=fn() { 1000L }, step_stats=Some(ss1), allow_inv_yield=true) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("step 1 expected tail LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+  debug_assert(ss1.packs_added == 2 && ss1.uploaded_chunks == 0 && ss1.uploaded_logs == 0,
+    "tail yield verified both packs with 0 uploads, got packs_added=" + ss1.packs_added.to_string())
+  debug_assert(vp.step.pin != "" && vp.step.pages.length() >= 40, "tail yield seeded vp.step")
+  debug_assert(vp.step.verified_at_mono_ms == 1000L, "tail yield anchored verified_at_mono_ms")
+  for h in p1_hs { debug_assert(vp.step.present.contains(h), "tail yield cached pack 1 chunk") }
+  for h in p2_hs { debug_assert(vp.step.present.contains(h), "tail yield cached pack 2 chunk") }
+  debug_assert(vp.step.present.contains(cas_h), "tail yield cached CAS")
+  debug_assert(vp.step.absent.contains(abs_h) && !vp.step.present.contains(abs_h),
+    "tail yield cached absent hash only in absent")
+
+  // Step 2 plans against the seeded vp.step: expect hit, step_reused > 0, step_reread == 0, 0 leaf GETs, 0 LISTs.
+  let ss2 = S3StepStats::new()
+  let cat2 = w10d_open_pinned(level.client, pin_box)
+  cat2.loaded_limit = LIVE_LOADED_LIMIT
+  cat2.ensure_warm_loaded_capacity()
+  let init2 = w10f_init(level, cat2)
+  track_step2 = true
+  let plan2 = match live_ok(live_build_plan(
+    level, head, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init2, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2000L },
+    step_stats=Some(ss2), allow_inv_yield=true,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("step 2 unexpected PlanRetry")
+  }
+  let expected_reused = cas_files.length() + all_chunks.length()
+  debug_assert(ss2.step_reuse == "hit", "step 2 expected hit, got " + ss2.step_reuse)
+  debug_assert(ss2.step_reused == expected_reused, "step 2 expected step_reused=" + expected_reused.to_string() + ", got " + ss2.step_reused.to_string())
+  debug_assert(ss2.step_reread == 0, "step 2 expected step_reread=0, got " + ss2.step_reread.to_string())
+  debug_assert(step2_leaf_gets == 0 && step2_lists == 0,
+    "step 2 must do 0 leaf GETs and 0 LISTs, got gets=" + step2_leaf_gets.to_string() + " lists=" + step2_lists.to_string())
+  debug_assert(plan2.inv.present.contains(p1_hs[0]) && plan2.inv.present.contains(p2_hs[0]) && plan2.inv.present.contains(cas_h),
+    "step 2 preserved present entries")
+  debug_assert(!plan2.inv.present.contains(abs_h) && vp.step.verified_at_mono_ms == 1000L,
+    "step 2 preserved absent and non-sliding TTL")
+  let logs : Array[String] = []
+  s3_log_stepped(fn(line) { logs.push(line) }, target.id, 1, 50L, stats=Some(ss2))
+  debug_assert(logs.length() == 1 && logs[0].contains(" step_reuse=hit step_reused=" + expected_reused.to_string() + " step_reread=0"),
+    "s3_log_stepped must include step_reused/step_reread, got " + (if logs.length() > 0 { logs[0] } else { "<none>" }))
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10g: mid-loop allow_inv_yield caches only verified pack and fails closed on deleted unverified pack" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10g-mid")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, p1_hs, p1_hash, p2_hs, p2_hash, abs_h, cas_h) = w10g_seed_two_packs(rig, plain_level, open_cat, 60)
+  let cat_ref = open_cat()
+  let p1_pids : Map[String, Bool] = Map::new()
+  let p2_pids : Map[String, Bool] = Map::new()
+  for h in p1_hs { p1_pids.set(cat_ref.pages.get(cat_ref.bucket("c:" + h)).unwrap_or(""), true) }
+  for h in p2_hs { p2_pids.set(cat_ref.pages.get(cat_ref.bucket("c:" + h)).unwrap_or(""), true) }
+  let pid_abs = cat_ref.pages.get(cat_ref.bucket("c:" + abs_h)).unwrap_or("")
+  let head = lps_head(10L, cas_files, all_chunks)
+
+  let vp = LiveVerifiedPacks::new()
+  let mut fake_now = 1000L
+  let mut first_pack = ""
+  let mut track_step2 = false
+  let mut p1_gets = 0
+  let mut p2_gets = 0
+  let mut abs_gets = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if track_step2 && method == "GET" && named.contains("/idx/") {
+      let id = dcu_idx_id(named)
+      if p1_pids.contains(id) { p1_gets += 1 }
+      if p2_pids.contains(id) { p2_gets += 1 }
+      if id == pid_abs { abs_gets += 1 }
+    }
+    let resp = base_send(method, url, headers, body)
+    if !track_step2 && first_pack == "" && method == "GET" && named.contains("/objects/bundle/") {
+      let seg = named.split("/")
+      let file = seg[seg.length() - 1]
+      first_pack = file.slice(0, file.length() - 4)
+      fake_now = 1020L
+    }
+    resp
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+
+  let ss1 = S3StepStats::new()
+  match live_publish(level, rig.root, head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=10L, step_staged=16777216L, has_newer_head=fn() { true }, verified_packs=Some(vp),
+    now_mono_ms=fn() { fake_now }, step_stats=Some(ss1), allow_inv_yield=true) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("step 1 expected mid-loop LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+  debug_assert(ss1.packs_added == 1 && first_pack != "", "mid-loop yield must stop after exactly 1 pack")
+  let (first_hs, second_hs, second_pack, first_is_p1) = if first_pack == p1_hash {
+    (p1_hs, p2_hs, p2_hash, true)
+  } else {
+    debug_assert(first_pack == p2_hash, "first_pack matches seeded pack")
+    (p2_hs, p1_hs, p1_hash, false)
+  }
+  for h in first_hs { debug_assert(vp.step.present.contains(h), "mid-loop yield cached verified pack 1 chunk") }
+  debug_assert(vp.step.present.contains(cas_h), "mid-loop yield cached verified CAS")
+  for h in second_hs {
+    debug_assert(!vp.step.present.contains(h), "mid-loop yield must never cache unverified pack 2 from st.inv.present")
+  }
+  debug_assert(vp.step.absent.contains(abs_h), "mid-loop yield cached absent hash")
+
+  // Delete pack 2 before step 2; step 2 must reuse pack 1/CAS/absent and fail-closed detect pack 2 missing.
+  let objs = rig.bucket.objects_in(target.bucket)
+  let second_obj = cat_ref.base + "/objects/bundle/" + second_pack + ".enc"
+  debug_assert(objs.contains(second_obj), "pack 2 exists before deletion")
+  let _ = objs.remove(second_obj)
+
+  let cat2 = w10d_open_pinned(level.client, pin_box)
+  cat2.loaded_limit = LIVE_LOADED_LIMIT
+  cat2.ensure_warm_loaded_capacity()
+  let init2 = w10f_init(level, cat2)
+  let ss2 = S3StepStats::new()
+  track_step2 = true
+  let plan2 = match live_ok(live_build_plan(
+    level, head, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init2, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2000L },
+    step_stats=Some(ss2), allow_inv_yield=true,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("step 2 unexpected PlanRetry")
+  }
+  let expected_reused = cas_files.length() + first_hs.length()
+  debug_assert(ss2.step_reuse == "hit", "step 2 expected hit, got " + ss2.step_reuse)
+  debug_assert(ss2.step_reused == expected_reused, "step 2 expected step_reused=" + expected_reused.to_string() + ", got " + ss2.step_reused.to_string())
+  debug_assert(ss2.step_reread == second_hs.length(), "step 2 expected step_reread=" + second_hs.length().to_string() + ", got " + ss2.step_reread.to_string())
+  debug_assert(plan2.inv.present.contains(first_hs[0]) && plan2.inv.present.contains(cas_h), "pack 1 and CAS reused")
+  for h in second_hs {
+    debug_assert(plan2.inv.broken.contains(h) && !plan2.inv.present.contains(h), "deleted unverified pack 2 must be detected as broken")
+  }
+  let first_gets = if first_is_p1 { p1_gets } else { p2_gets }
+  let second_gets = if first_is_p1 { p2_gets } else { p1_gets }
+  debug_assert(first_gets == 0 && abs_gets == 0 && second_gets >= 1,
+    "expected 0 GETs for pack 1/absent and >=1 GET for pack 2, got first=" + first_gets.to_string() +
+    " abs=" + abs_gets.to_string() + " second=" + second_gets.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10g: miss:ttl clears proven so deleted object is rechecked on S3" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10g-ttl-proven")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain_level, open_cat, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+  let mut target_h = ""
+  for h in cas_files.keys() { target_h = h; break }
+  let head = lps_head(10L, cas_files, Map::new())
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
+  let vp = LiveVerifiedPacks::new()
+  let proven : Map[String, Bool] = Map::new()
+  let t0 = 1000L
+
+  // Pass 0 seeds vp.step and marks target_h as proven.
+  let cat0 = w10d_open_pinned(plain_level.client, pin_box)
+  cat0.loaded_limit = LIVE_LOADED_LIMIT
+  cat0.ensure_warm_loaded_capacity()
+  let init0 = w10f_init(plain_level, cat0)
+  vp.prepare(init0.sweep_seq)
+  let plan0 = match live_ok(live_build_plan(
+    plain_level, head, true, Map::new(), Map::new(), false, fn(_) {}, open_l,
+    None, "", proven, 0, init0, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { t0 },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("pass 0 unexpected PlanRetry")
+  }
+  live_seed_step_reuse_from_plan(Some(vp), plan0, fn() { t0 })
+  proven.set(target_h, true)
+  debug_assert(vp.step.present.contains(target_h), "pass 0 seeded target_h")
+
+  // Delete target_h from S3 and advance clock to exact TTL boundary.
+  let rel = live_ok(open_cat().get("c:" + target_h)).unwrap_or("")
+  let obj_path = live_ok(live_key(open_cat(), "cas", rel))
+  let objs = rig.bucket.objects_in(target.bucket)
+  debug_assert(objs.contains(obj_path), "target_h exists before deletion")
+  let _ = objs.remove(obj_path)
+
+  let cat1 = w10d_open_pinned(plain_level.client, pin_box)
+  cat1.loaded_limit = LIVE_LOADED_LIMIT
+  cat1.ensure_warm_loaded_capacity()
+  let init1 = w10f_init(plain_level, cat1)
+  let ss1 = S3StepStats::new()
+  let plan1 = match live_ok(live_build_plan(
+    plain_level, head, true, Map::new(), Map::new(), false, fn(_) {}, open_l,
+    None, "", proven, 1, init1, LiveCarry::new(), Some(vp), 60000L, fn() { false },
+    fn() { t0 + LIVE_VERIFIED_PACKS_TTL_MS }, step_stats=Some(ss1), allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("pass 1 unexpected PlanRetry")
+  }
+  debug_assert(ss1.step_reuse == "miss:ttl", "pass 1 expected miss:ttl, got " + ss1.step_reuse)
+  debug_assert(proven.length() == 0, "miss:ttl must clear proven")
+  debug_assert(!plan1.existing.contains(target_h), "target_h must not enter existing after miss:ttl")
+  debug_assert(plan1.inv.broken.contains(target_h) && !plan1.inv.present.contains(target_h),
+    "pass 1 must recheck S3 and detect deleted target_h")
+  let mut need_has_target = false
+  for h in plan1.need { if h == target_h { need_has_target = true } }
+  debug_assert(need_has_target, "deleted target_h must be scheduled for re-upload")
+  let logs : Array[String] = []
+  s3_log_stepped(fn(line) { logs.push(line) }, target.id, 1, 50L, stats=Some(ss1))
+  debug_assert(logs.length() == 1 && !logs[0].contains("step_reused=") && !logs[0].contains("step_reread="),
+    "miss:ttl log must omit step_reused/step_reread")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10g: hit:partial handles small bundle compaction and live_step_present_same matches 3-key check" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10g-small-partial")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, p1_hs, p1_hash, p2_hs, _p2_hash, abs_h, cas_h) = w10g_seed_two_packs(rig, plain_level, open_cat, 60)
+  let s1 = p1_hs[0]
+  let s2 = p2_hs[0]
+  let cat_ref = open_cat()
+  let b_s1 = cat_ref.bucket("b:s:" + s1)
+  let b_s2 = cat_ref.bucket("b:s:" + s2)
+  let b_abs = cat_ref.bucket("c:" + abs_h)
+  let b_cas = cat_ref.bucket("c:" + cas_h)
+  debug_assert(b_s1 != b_s2 && b_s1 != b_abs && b_s2 != b_abs && b_cas != b_s1 && b_cas != b_s2,
+    "small bundle partial buckets pairwise disjoint")
+  let pid_s2 = cat_ref.pages.get(b_s2).unwrap_or("")
+  let head = lps_head(10L, cas_files, all_chunks)
+
+  let mut track_step2 = false
+  let mut new_s1_pid = ""
+  let mut s1_gets = 0
+  let mut s2_gets = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if track_step2 && method == "GET" && named.contains("/idx/") {
+      let id = dcu_idx_id(named)
+      if id == new_s1_pid { s1_gets += 1 }
+      if id == pid_s2 { s2_gets += 1 }
+    }
+    base_send(method, url, headers, body)
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let vp = LiveVerifiedPacks::new()
+  let cat0 = w10d_open_pinned(level.client, pin_box)
+  cat0.loaded_limit = LIVE_LOADED_LIMIT
+  cat0.ensure_warm_loaded_capacity()
+  let init0 = w10f_init(level, cat0)
+  vp.prepare(init0.sweep_seq)
+  let plan0 = match live_ok(live_build_plan(
+    level, head, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init0, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 1000L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("step 1 unexpected PlanRetry")
+  }
+  live_seed_step_reuse_from_plan(Some(vp), plan0, fn() { 1000L })
+
+  // Simulate concurrent compaction replacing s1's pack locator inside b_s1 and removing old pack 1.
+  let old_pack_obj = cat_ref.base + "/objects/bundle/" + p1_hash + ".enc"
+  let objs = rig.bucket.objects_in(target.bucket)
+  debug_assert(objs.contains(old_pack_obj), "old pack 1 exists")
+  let _ = objs.remove(old_pack_obj)
+  let fake_pack = crypto::sha256_hex("w10g-compacted-missing".to_bytes())
+  let fake_loc = fake_pack + " " + fake_pack + " 0 128"
+  let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    let sc = w10d_open_pinned(plain_level.client, pin_box)
+    sc.set("b:s:" + s1, Some(fake_loc))?
+    sc.commit([], 1700000010000L)
+  }, try_only=true, op="w10g_compact_s1")
+  debug_assert(side.is_ok(), "compaction commit succeeded")
+  new_s1_pid = open_cat().pages.get(b_s1).unwrap_or("")
+  debug_assert(new_s1_pid != "" && new_s1_pid != cat_ref.pages.get(b_s1).unwrap_or(""), "b_s1 rotated")
+  debug_assert(open_cat().pages.get(b_s2) == Some(pid_s2), "b_s2 untouched")
+
+  let cat1 = w10d_open_pinned(level.client, pin_box)
+  cat1.loaded_limit = LIVE_LOADED_LIMIT
+  cat1.ensure_warm_loaded_capacity()
+  let init1 = w10f_init(level, cat1)
+  let ss2 = S3StepStats::new()
+  track_step2 = true
+  let plan1 = match live_ok(live_build_plan(
+    level, head, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init1, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2000L },
+    step_stats=Some(ss2), allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("step 2 unexpected PlanRetry")
+  }
+  debug_assert(ss2.step_reuse == "hit:partial", "expected hit:partial, got " + ss2.step_reuse)
+  debug_assert(ss2.step_reread >= 1 && ss2.step_reused >= 1,
+    "expected step_reread>=1 and step_reused>=1, got reread=" + ss2.step_reread.to_string() + " reused=" + ss2.step_reused.to_string())
+  debug_assert(s1_gets >= 1 && s2_gets == 0, "expected b_s1 reread and 0 GETs on b_s2, got s1=" + s1_gets.to_string() + " s2=" + s2_gets.to_string())
+  debug_assert(plan1.inv.broken.contains(s1) && plan1.inv.present.contains(s2), "broken s1 detected while s2 reused")
+  let logs : Array[String] = []
+  s3_log_stepped(fn(line) { logs.push(line) }, target.id, 1, 50L, stats=Some(ss2))
+  debug_assert(logs.length() == 1 && logs[0].contains(" step_reuse=hit:partial step_reused=" + ss2.step_reused.to_string() + " step_reread=" + ss2.step_reread.to_string()),
+    "s3_log_stepped must include hit:partial counts")
+
+  // Equivalence checks for live_step_present_same: shallow (<=9), deep split (>9), and non-hash.
+  let eq_cat = open_cat()
+  let shallow_pages = eq_cat.pages.copy()
+  debug_assert(eq_cat.bucket("c:" + cas_h).length() <= 9, "cas_h uses shallow bucket")
+  debug_assert(live_step_present_same(eq_cat, shallow_pages, cas_h) == w10g_3way_present_same(eq_cat, shallow_pages, cas_h),
+    "shallow match equivalence")
+  debug_assert(live_step_present_same(eq_cat, shallow_pages, cas_h), "shallow match is true")
+  shallow_pages.set(eq_cat.bucket("c:" + cas_h), "other-pid")
+  debug_assert(!live_step_present_same(eq_cat, shallow_pages, cas_h) && !w10g_3way_present_same(eq_cat, shallow_pages, cas_h),
+    "shallow mismatch equivalence")
+
+  let mut deep_h = ""
+  for i in 0..<20000 {
+    let cand = crypto::sha256_hex(("w10g-deep-" + i.to_string()).to_bytes())
+    let pc = catalog_route("c:" + cand).slice(0, 10)
+    let pf = catalog_route("f:" + cand).slice(0, 10)
+    let pb = catalog_route("b:s:" + cand).slice(0, 10)
+    if pc != pf && pc != pb && pf != pb { deep_h = cand; break }
+  }
+  debug_assert(deep_h != "", "found hash whose c:/f:/b:s: diverge at length 10")
+  let pc = catalog_route("c:" + deep_h).slice(0, 10)
+  let pf = catalog_route("f:" + deep_h).slice(0, 10)
+  let pb = catalog_route("b:s:" + deep_h).slice(0, 10)
+  let deep_cat = open_cat()
+  deep_cat.pages.clear()
+  deep_cat.page_parents.clear()
+  deep_cat.set_page(pc, "pid-c")
+  deep_cat.set_page(pf, "pid-f")
+  deep_cat.set_page(pb, "pid-b")
+  debug_assert(deep_cat.bucket("c:" + deep_h) == pc && deep_cat.bucket("f:" + deep_h) == pf && deep_cat.bucket("b:s:" + deep_h) == pb,
+    "deep split separates c:/f:/b:s:")
+  let deep_step : Map[String, String] = Map::new()
+  deep_step.set(pc, "pid-c")
+  deep_step.set(pf, "pid-f")
+  deep_step.set(pb, "pid-b")
+  debug_assert(live_step_present_same(deep_cat, deep_step, deep_h) && w10g_3way_present_same(deep_cat, deep_step, deep_h),
+    "deep all-match equivalence")
+  deep_step.set(pf, "pid-f-rot")
+  debug_assert(!live_step_present_same(deep_cat, deep_step, deep_h) && !w10g_3way_present_same(deep_cat, deep_step, deep_h),
+    "deep f: mismatch equivalence")
+  deep_step.set(pf, "pid-f")
+  deep_step.set(pb, "pid-b-rot")
+  debug_assert(!live_step_present_same(deep_cat, deep_step, deep_h) && !w10g_3way_present_same(deep_cat, deep_step, deep_h),
+    "deep b:s: mismatch equivalence")
+  let _ = deep_step.remove(pb)
+  debug_assert(!live_step_present_same(deep_cat, deep_step, deep_h) && !w10g_3way_present_same(deep_cat, deep_step, deep_h),
+    "deep missing b:s: equivalence")
+  debug_assert(live_step_present_same(eq_cat, eq_cat.pages, "not-a-hash") == w10g_3way_present_same(eq_cat, eq_cat.pages, "not-a-hash"),
+    "non-hash equivalence")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10g: inv_refreshed seeding keeps only untouched buckets in from_plan and from_inv_yield" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10g-refreshed")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, p1_hs, _p1, p2_hs, _p2, abs_h, cas_h) = w10g_seed_two_packs(rig, plain_level, open_cat, 60)
+  let s1 = p1_hs[0]
+  let s2 = p2_hs[0]
+  let cat_before = open_cat()
+  let b_s1 = cat_before.bucket("c:" + s1)
+  let b_s2 = cat_before.bucket("c:" + s2)
+  let b_abs = cat_before.bucket("c:" + abs_h)
+  let b_cas = cat_before.bucket("c:" + cas_h)
+  debug_assert(b_s1 != b_s2 && b_s1 != b_abs && b_s2 != b_abs && b_cas != b_s1 && b_cas != b_s2 && b_cas != b_abs,
+    "inv_refreshed buckets pairwise disjoint")
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
+  let head = lps_head(10L, cas_files, all_chunks)
+
+  let cat0 = w10d_open_pinned(plain_level.client, pin_box)
+  cat0.loaded_limit = LIVE_LOADED_LIMIT
+  cat0.ensure_warm_loaded_capacity()
+  let init0 = w10f_init(plain_level, cat0)
+  let plan0 = match live_ok(live_build_plan(
+    plain_level, head, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init0, LiveCarry::new(), None, 60000L, fn() { false }, fn() { 1000L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("plan0 unexpected PlanRetry")
+  }
+  debug_assert(plan0.verified_cas.contains(cas_h) && plan0.verified_small.contains(s1) && plan0.verified_small.contains(s2),
+    "plan0 verified cas and both small chunks")
+
+  // Rotate only b_cas via a concurrent commit after plan0 finished.
+  let _ = w10f_commit_marker_in_bucket(target, base_send, open_cat(), b_cas, "w10g-rot-cas", 1700000010000L, pin_box=Some(pin_box))
+  let cat_after = w10d_open_pinned(plain_level.client, pin_box)
+  debug_assert(cat_after.pages.get(b_cas) != cat_before.pages.get(b_cas), "b_cas rotated")
+  debug_assert(cat_after.pages.get(b_s1) == cat_before.pages.get(b_s1) && cat_after.pages.get(b_abs) == cat_before.pages.get(b_abs),
+    "b_s1 and b_abs untouched")
+
+  // 1) live_seed_step_reuse_from_plan with inv_refreshed=true drops rotated b_cas and keeps untouched buckets.
+  let vp_plan = LiveVerifiedPacks::new()
+  vp_plan.prepare(init0.sweep_seq)
+  let plan_ref = LivePlan::{ ..plan0, cat: cat_after, inv_refreshed: true }
+  live_seed_step_reuse_from_plan(Some(vp_plan), plan_ref, fn() { 2000L })
+  debug_assert(vp_plan.step.present.contains(s1) && vp_plan.step.present.contains(s2), "from_plan kept untouched small buckets")
+  debug_assert(!vp_plan.step.present.contains(cas_h), "from_plan dropped rotated b_cas")
+  debug_assert(vp_plan.step.absent.contains(abs_h), "from_plan kept untouched absent bucket")
+
+  // 2) live_seed_step_reuse_from_inv_yield with inv_refreshed=true drops rotated seed_existing and keeps untouched entries.
+  let vp_yield = LiveVerifiedPacks::new()
+  vp_yield.prepare(init0.sweep_seq)
+  let st = LiveInvState::new()
+  st.verified_small.set(s1, plan0.verified_small[s1])
+  live_note_page(st.verified_c_pages, cat_before, "c:" + s1, s1)
+  live_note_page(st.verified_b_pages, cat_before, "b:s:" + s1, s1)
+  st.absent.push(abs_h)
+  live_note_page(st.verified_c_pages, cat_before, "c:" + abs_h, abs_h)
+  st.refreshed = true
+  let mut rot_abs_h = ""
+  for i in 0..<20000 {
+    let cand = crypto::sha256_hex(("w10g-rot-abs-" + i.to_string()).to_bytes())
+    if cat_before.bucket("c:" + cand) == b_cas { rot_abs_h = cand; break }
+  }
+  debug_assert(rot_abs_h != "", "picked rot_abs_h inside b_cas")
+  let seed_existing : Map[String, Bool] = Map::new()
+  seed_existing.set(cas_h, true)
+  seed_existing.set(s2, true)
+  let snap_after = LiveSnapshot::{
+    cat: cat_after, view: live_ok(LiveView::new(plain_level.client, "w1", ORIGIN, cat_after)),
+    mod_seq: catalog_mod_seq(target, "w1", ORIGIN), level: plain_level, ws: "w1", origin: ORIGIN,
+    open_catalog: open_l,
+  }
+  live_seed_step_reuse_from_inv_yield(
+    Some(vp_yield), snap_after, st, init0.sweep_seq, init0.mod_seq,
+    true, seed_existing, [abs_h, rot_abs_h], cat_before.pages, init0.mod_seq, fn() { 2000L },
+  )
+  debug_assert(vp_yield.step.present.contains(s1) && vp_yield.step.present.contains(s2), "from_inv_yield kept untouched s1 and s2")
+  debug_assert(!vp_yield.step.present.contains(cas_h), "from_inv_yield dropped rotated cas_h in seed_existing")
+  debug_assert(vp_yield.step.absent.contains(abs_h) && !vp_yield.step.absent.contains(rot_abs_h),
+    "from_inv_yield kept untouched absent bucket and dropped rotated seed_reused_absent")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}

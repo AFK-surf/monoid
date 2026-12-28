@@ -141,10 +141,10 @@ fn cis_upgrade(core : ClientCore, s : sqlite_shell::SqliteShell, label : String)
   let _ = core.maint_run()
   cis_must(db.verified_tables.contains("chat_counts") && cis_slim_made(db), label + ": replaced")
   let counted = cis_at(s, from, "DELETE FROM meta WHERE key")
-  for head in ["CREATE INDEX IF NOT EXISTS chat_at_work", "CREATE INDEX IF NOT EXISTS chat_group", "DROP INDEX chat_group", "DROP INDEX chat_listed"] {
+  for head in ["CREATE INDEX IF NOT EXISTS main.chat_at_work", "CREATE INDEX IF NOT EXISTS main.chat_group", "DROP INDEX main.\"chat_group\"", "DROP INDEX main.\"chat_listed\""] {
     cis_must(cis_at(s, from, head) > counted && counted >= 0, label + ": after the counts: " + head)
   }
-  cis_must(cis_at(s, from, "CREATE INDEX IF NOT EXISTS chat_at_work") < cis_at(s, from, "DROP INDEX chat_listed"), label + ": made before the older is let go of")
+  cis_must(cis_at(s, from, "CREATE INDEX IF NOT EXISTS main.chat_at_work") < cis_at(s, from, "DROP INDEX main.\"chat_listed\""), label + ": made before the older is let go of")
   cis_reads(db, label + " after")
 }
 

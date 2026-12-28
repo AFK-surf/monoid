@@ -3,6 +3,7 @@ import "collections"
 import "dmath"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 
 // Unit tests for selected-text share image layout, Markdown context extraction, pagination, and QR encoding.
@@ -629,5 +630,233 @@ test "excerpt md: a list's dot and a task's box stand on the middle of their wor
     if dot_off.abs() > 0.75 || box_off.abs() > 0.75 {
       panic("\{at}: the dot \{dmath::format_double_shortest(dot_off)} and the box \{dmath::format_double_shortest(box_off)} off their lines")
     }
+  }
+}
+
+///|
+fn ex_stage_tester(share : ExcerptShare, w : Double, h : Double, platform : Int, lang : String, comma : Bool, font_scale : Double, mode? : ExcerptMode, page? : Int) -> ui::Tester {
+  sfbase::reset()
+  reset()
+  sf::presenters_reset()
+  sf::set_comma_look(comma)
+  sf::set_words(sfbase::fill)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(comma)
+    sf::set_words(sfbase::fill)
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/share_excerpt_wbtest_test.pion:stage")
+  }, w=w, h=h, platform=platform, env=[("STILLFAIL_LOOK", if comma { "comma" } else { "stillfail" }), ("STILLFAIL_LOCALE", lang), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfpages/share_excerpt_wbtest_test.pion:stage")
+  if font_scale != 1.0 {
+    t.set_font_scale(font_scale)
+  }
+  open_excerpt_share(share, mode?=mode, page?=page)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+fn ex_long_share() -> ExcerptShare {
+  let para = "陶哲轩指出，理想情况下科技公司应当在机器大规模产出自动证明之前就与数学界建立透明的协作规范。"
+  let parts : Array[String] = []
+  for _ in 0..<45 {
+    parts.push(para)
+  }
+  excerpt_share_of_payload(ExcerptPayload::{
+    before_context: "此前访谈提到实验室与学界的节奏差异。",
+    before_join: .Paragraph,
+    selected_text: parts.join("\n\n"),
+    after_context: "随后进一步讨论了激励机制与公开审稿。",
+    after_join: .Paragraph,
+    source_title: "整理陶哲轩访谈：AI 证明与数学界合作要点",
+    date_label: "2026.12.10",
+  })
+}
+
+///|
+fn ex_short_share() -> ExcerptShare {
+  excerpt_share_of_payload(ExcerptPayload::{
+    before_context: "前文。",
+    before_join: .Paragraph,
+    selected_text: "这是一段简短的摘录文字，用来验证手机端分享按钮。",
+    after_context: "后文。",
+    after_join: .Paragraph,
+    source_title: "简短摘录测试",
+    date_label: "2026.12.10",
+  })
+}
+
+///|
+test "excerpt share: png_out resets sharing, passes PNG bytes/mime, and toasts on render or share failure" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let sharing = signals::signal(true)
+  let got : Array[(String, String, Int)] = []
+  excerpt_share_png_out("stillfail-share-20261210-02.png", Some("abcd".to_bytes()), sharing, fn(name, mime, bytes) {
+    got.push((name, mime, bytes.length()))
+    true
+  })
+  if sharing.get() { panic("sharing stayed true after success") }
+  if got != [("stillfail-share-20261210-02.png", "image/png", 4)] { panic("unexpected share args") }
+  if sfbase::toast_words() != "" { panic("unexpected toast on share success: " + sfbase::toast_words()) }
+
+  sharing.set(true)
+  excerpt_share_png_out("stillfail-share-20261210.png", Some("xy".to_bytes()), sharing, fn(_, _, _) { false })
+  if sharing.get() { panic("sharing stayed true after share failure") }
+  if sfbase::toast_words() != sf::t("android-misc.drive.noApp") {
+    panic("expected noApp toast on ui::share=false, got: " + sfbase::toast_words())
+  }
+
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  sharing.set(true)
+  let mut called = false
+  excerpt_share_png_out("stillfail-share-20261210.png", Option::None, sharing, fn(_, _, _) {
+    called = true
+    true
+  })
+  if sharing.get() { panic("sharing stayed true after render failure") }
+  if called { panic("share_fn called when png is None") }
+  if sfbase::toast_words() != sf::t("android-chat.file.drawFailed") {
+    panic("expected drawFailed toast on None png, got: " + sfbase::toast_words())
+  }
+}
+
+///|
+test "excerpt share: phone shows Share and Save buttons while desktop/web/win/linux stay unchanged" {
+  let short = ex_short_share()
+  let long = ex_long_share()
+  for platform in [1, 2] {
+    let t = ex_stage_tester(short, 390.0, 844.0, platform, "zh", true, 1.0)
+    if t.all(.Button, label=sf::t("android-misc.drive.share")).length() != 1 { panic("platform \{platform} single: missing share") }
+    if t.all(.Button, label=sf::t("web-main.stations.saveToPhotos")).length() != 1 { panic("platform \{platform} single: missing saveToPhotos") }
+    if t.all(.Button, label=sf::t("desktop.contextMenu.copyImage")).length() != 0 { panic("platform \{platform} single: unexpected copyImage") }
+    t.dispose()
+
+    let tp = ex_stage_tester(long, 390.0, 844.0, platform, "zh", true, 1.0, mode=.Pages, page=1)
+    if tp.all(.Button, label=sf::t("android-misc.drive.share")).length() != 1 { panic("platform \{platform} pages: missing share") }
+    if tp.all(.Button, label=sf::t("web-main.chat.shareExcerpt.saveAll")).length() != 1 { panic("platform \{platform} pages: missing saveAll") }
+    if tp.all(.Button, label=sf::t("desktop.contextMenu.copyImage")).length() != 0 { panic("platform \{platform} pages: unexpected copyImage") }
+    tp.dispose()
+  }
+  for platform in [0, 3, 4, 5] {
+    let t = ex_stage_tester(short, 1280.0, 800.0, platform, "zh", true, 1.0)
+    if t.all(.Button, label=sf::t("android-misc.drive.share")).length() != 0 { panic("platform \{platform}: unexpected share button") }
+    if t.all(.Button, label=sf::t("desktop.contextMenu.copyImage")).length() != 1 { panic("platform \{platform}: missing copyImage") }
+    if t.all(.Button, label=sf::t("web-main.chat.shareExcerpt.save")).length() != 1 { panic("platform \{platform}: missing save") }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "excerpt share: tapping Share sends current page PNG and filename, disables action buttons while busy, and keeps button width" {
+  let long = ex_long_share()
+  let plan = plan_excerpt_share(long, .Pages)
+  let t = ex_stage_tester(long, 390.0, 844.0, 1, "zh", true, 1.0, mode=.Pages, page=1)
+  let share_lbl = sf::t("android-misc.drive.share")
+  let save_all_lbl = sf::t("web-main.chat.shareExcerpt.saveAll")
+  let save_page_lbl = sf::t("web-main.chat.shareExcerpt.savePage")
+  let before_rect = t.get(.Button, label=share_lbl).rect
+
+  t.set_frame_period(ui::frame_period_default)
+  t.frames_by_clock(true)
+  t.click(.Button, label=share_lbl)
+  let mut saw_busy_disabled = false
+  // Check immediately after the press (before the single take_picture completes on the next frame) and on every frame.
+  let check_busy = fn() {
+    let s = t.get(.Button, label=share_lbl)
+    if s.rect != before_rect {
+      panic("share button rect moved while sharing: \{before_rect.2}x\{before_rect.3} at \{before_rect.0},\{before_rect.1} -> \{s.rect.2}x\{s.rect.3} at \{s.rect.0},\{s.rect.1}")
+    }
+    if s.disabled {
+      saw_busy_disabled = true
+      if !t.get(.Button, label=save_all_lbl).disabled { panic("saveAll stayed enabled while sharing") }
+      if !t.get(.Button, label=save_page_lbl).disabled { panic("savePage stayed enabled while sharing") }
+      // Second press while busy must not trigger a second share.
+      t.click(.Button, label=share_lbl)
+    }
+  }
+  check_busy()
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    t.frame()
+    check_busy()
+  }
+  t.frames_by_clock(false)
+  let shared = t.shared_out()
+  if shared.length() != 1 { panic("expected 1 shared item, got \{shared.length()}") }
+  let want_name = ex_file_name("2026.12.10", 1, plan.cards.length())
+  if shared[0].1 != want_name { panic("expected shared filename \{want_name}, got \{shared[0].1}") }
+  if shared[0].2 != "image/png" { panic("expected image/png mime, got \{shared[0].2}") }
+  if shared[0].3.length() == 0 { panic("expected non-empty PNG bytes") }
+  if !saw_busy_disabled { panic("expected action buttons to disable while sharing") }
+  if t.get(.Button, label=share_lbl).disabled { panic("share button stayed disabled after share completed") }
+  t.dispose()
+  sf::set_comma_look(false)
+}
+
+///|
+test "excerpt share: phone foot has zero audit/squeeze/overlap faults at 390pt and 320pt @ 1.0x/1.3x in zh/en for both looks" {
+  let short = ex_short_share()
+  let long = ex_long_share()
+  let faults : Array[String] = []
+  for comma in [true, false] {
+    for win in [(390.0, 844.0, 1), (320.0, 568.0, 2)] {
+      let (w, h, platform) = win
+      for lang in ["zh", "en"] {
+        for fs in [1.0, 1.3] {
+          for paged in [false, true] {
+            let t = ex_stage_tester(if paged { long } else { short }, w, h, platform, lang, comma, fs, mode=if paged { .Pages } else { .Excerpt }, page=0)
+            let tag = "comma=\{comma} \{w.to_int()}x\{h.to_int()} \{lang} fs=\{fs} paged=\{paged}"
+            let share_lbl = sf::t("android-misc.drive.share")
+            let save_lbl = sf::t(if paged { "web-main.chat.shareExcerpt.saveAll" } else { "web-main.stations.saveToPhotos" })
+            let foot_btns : Array[ui::SemNode] = [
+              t.get(.Button, label=share_lbl),
+              t.get(.Button, label=save_lbl),
+            ]
+            if !comma {
+              let close_btns = t.all(.Button, label=sf::t("common.close"))
+              if close_btns.length() != 1 { faults.push("\{tag}: expected 1 Close button, got \{close_btns.length()}") }
+              else { foot_btns.push(close_btns[0]) }
+            }
+            for i in 0..<foot_btns.length() {
+              let (x, y, bw, bh) = foot_btns[i].rect
+              if x < 4.0 || x + bw > w - 4.0 || y < 0.0 || y + bh > h {
+                faults.push("\{tag}: \{foot_btns[i].label} out of bounds \{x},\{y} \{bw}x\{bh}")
+              }
+              for j in 0..<i {
+                let (ox, oy, ow, oh) = foot_btns[j].rect
+                if x < ox + ow && ox < x + bw && y < oy + oh && oy < y + bh {
+                  faults.push("\{tag}: \{foot_btns[i].label} overlaps \{foot_btns[j].label}")
+                }
+              }
+              for said in t.words() {
+                if said.0 == foot_btns[i].label && said.2 >= y - 1.0 && said.2 + said.4 <= y + bh + 1.0 && (said.1 < x || said.1 + said.3 > x + bw) {
+                  faults.push("\{tag}: \{foot_btns[i].label} text clipped \{said.1}..\{said.1 + said.3} in \{x}..\{x + bw}")
+                }
+              }
+            }
+            for f in t.squeeze_faults() {
+              // Skip pre-existing 320pt paged-mode indicator squeeze ("01 / 08" in `above`), checked separately on 390pt.
+              if !(w <= 320.0 && paged && f.contains("「01 / 08」")) {
+                faults.push("\{tag} squeeze: \{f}")
+              }
+            }
+            for f in t.audit() {
+              if !(w <= 320.0 && paged && f.contains("「01 / 08」")) {
+                faults.push("\{tag} audit: \{f}")
+              }
+            }
+            t.dispose()
+          }
+        }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if !faults.is_empty() {
+    panic("\{faults.length()} phone share foot faults:\n" + faults.join("\n"))
   }
 }

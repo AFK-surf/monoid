@@ -101,7 +101,9 @@ fn share_fetch_again(src : sfbase::Source) -> Unit {
 /// same in either theme (@sf.share_ground: 「分享卡片的颜色搞高级点」), and laid out one way whatever it is seen on (a
 /// portrait poster @sf.share_w_most wide: 「分享图片不应该分电脑和手机…按最合理的布局生成」), seen whole on the stage, drawn
 /// smaller where the window has not the room for it (the stage's): what is handed out is all of it, as it is laid out
-/// everywhere. Round as a card, or `flat` (handed out: its ground to its edges), in the look chosen under it
+/// everywhere, its words at the size they are said whatever the system's size of words (it is a picture of a set size
+/// with words at set places over its art: grown, they ran over each other and out of it). Round as a card, or `flat`
+/// (handed out: its ground to its edges), in the look chosen under it
 /// (share_look: the night's here, the others' share_looks.mbt), made anew only as another look is chosen: what the view
 /// says and the words of the language are bound to the nodes that show them (share_pen.mbt), and what comes and goes by
 /// them comes and goes (Pen::show, Pen::each), the rest of the picture as it was. The night's read down: still.fail's name (its dot orange) and when it is; what leads the first
@@ -123,7 +125,9 @@ fn share_poster_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
       sfbase::share_face_whole(src, senren_drawn)
     }
     // (the pictures a look draws are its own, whatever the view says: those it was made with)
-    let files = senren_drawing(src, fn() { (look.draw)(Pen::of(p), fleet, flat) }).1
+    let files = senren_drawing(src, fn() {
+      Pen::of(p.box(words_as_said=true, fn(card) { (look.draw)(Pen::of(card), fleet, flat) |> ignore }, loc="src/sfpages/stations_now.pion@stillfail"))
+    }).1
     if look_needs.get(look.key) != Some(files) {
       look_needs.put(look.key, files)
     }

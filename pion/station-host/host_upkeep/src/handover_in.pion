@@ -3,6 +3,7 @@ import "base_codec"
 import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "job_runs"
 import "sql_db"
 import "station_common"
 import "station_conv"
@@ -694,7 +695,7 @@ fn HandIns::counts(self : HandIns, id : String, meta : base_codec::Json) -> Resu
 // a chat shown here is never left untold)
 // Answers those of `keys` said to be at another station until now, which devices are told are here again: kept with
 // hand-over `id` (`mark_shown`), for the same show asked again.
-fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, id~ : String = "", origin~ : String = "", bindings~ : base_codec::Json = base_codec::json_obj([]), allow_unseeded_null~ : Bool = true) -> Result[Array[String],sql_db::SqlError] {
+fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, id~ : String = "", origin~ : String = "", bindings~ : base_codec::Json = base_codec::json_obj([]), allow_unseeded_null~ : Bool = true, w~ : Option[World] = None) -> Result[Array[String],sql_db::SqlError] {
   if origin != "" {
     station_store::hub_handover_peers_ensure(db)?
   }
@@ -741,13 +742,22 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
       // (told only as it comes out of coming here: a show tried again, its first already in, says nothing anew, as
       // Node's said only on its way to `shown`, never once its step is)
       let arrived = t.run_opened_view_session("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[stored_ws,key,coming],k,false)? > 0
-      if arrived && t.run("DELETE FROM handed_over WHERE session=?1",[key])? > 0 { back.push(k) }
+      // Full move intentionally carries archived chats (`handover_archived_test.pion`), so flip `ws` for all `coming:`
+      // rows while only clearing `handed_over` and resuming schedules when the arriving row is unarchived.
+      let live_arrived = arrived && t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL",[key])?.is_some()
+      if live_arrived && t.run("DELETE FROM handed_over WHERE session=?1",[key])? > 0 { back.push(k) }
       if origin != "" {
         station_store::hub_handover_record_peer_tx(t, k, origin, now_ms)?
       }
       for tid in station_conv::birth_threads_of(t,k)? { let _ = station_conv::settle_conversation_in_tx(t,tid,now)? }
       if arrived {
         station_store::opened_chats_here(t,k)?
+        if live_arrived {
+          match w {
+            Some(world) => { let _ = job_runs::resume_suspended_schedules_in_tx(world, t, k, now_ms)? }
+            None => ()
+          }
+        }
         match t.first("SELECT workspace FROM sessions WHERE key=?1",[key])? {
           Some(row) => match sql_db::row_val(row,"workspace") {
             Str(room) => station_store::set_moved_note(t,k,station_store::moved_here(from,room,from_data,to_data))?

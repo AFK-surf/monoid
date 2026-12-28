@@ -463,10 +463,11 @@ test "a plugin sync refused for a slot is told once when its budget has room, an
   let ask = fn(method : String, key : String, token : Int64, now : Int64) -> Unit {
     p.ask(Some("w1"), peer, slots_req(method, key), None, None, Reply::{ queue: q, token: token, wake: 0L }, now, secs)
   }
-  ask("mcp.digest", "a", 1L, 1000L)
-  ask("share.autoChats", "b", 2L, 1000L)
+  for i in 0..<MAX_BACKGROUND_PER_PEER {
+    ask(if i == 0 { "mcp.digest" } else { "share.autoChats" }, "bg-" + i.to_string(), (i + 1).to_int64(), 1000L)
+  }
   let held = slots_dials(p, peer)
-  debug_assert(held.length() == MAX_BACKGROUND_PER_PEER, "both background slots held")
+  debug_assert(held.length() == MAX_BACKGROUND_PER_PEER, "all background slots held")
   let end_one = fn(id : Int64, now : Int64) -> Unit {
     match p.net.active.get(id) {
       Some(x) => {
@@ -490,13 +491,16 @@ test "a plugin sync refused for a slot is told once when its budget has room, an
   end_one(held[0], 1200L)
   debug_assert(latch.wait_timeout(0L) && p.net.bus.slot_turned.length() == 0, "woken as a background slot freed")
   // (a slot freed that nobody was refused wakes nobody)
-  end_one(held[1], 1300L)
-  debug_assert(!latch.wait_timeout(0L), "not woken with nothing refused")
+  for i in 1..<held.length() {
+    end_one(held[i], 1300L + i.to_int64())
+    debug_assert(!latch.wait_timeout(0L), "not woken with nothing refused")
+  }
 
   // The other station not reached: its dial's end frees the slots, so the next ask goes and meets that failure itself.
-  ask("mcp.digest", "c", 3L, 2000L)
-  ask("ways.get", "d", 4L, 2000L)
-  ask("plugin.registry.head", "h", 5L, 2001L)
+  for i in 0..<MAX_BACKGROUND_PER_PEER {
+    ask(if i == 0 { "mcp.digest" } else { "ways.get" }, "cd-" + i.to_string(), (30 + i).to_int64(), 2000L)
+  }
+  ask("plugin.registry.head", "h", 50L, 2001L)
   debug_assert(p.net.bus.slot_turned.length() == 1, "refused again")
   let mut background = -1L
   for id in slots_dials(p, peer) { match p.net.active.get(id) { Some(x) if x.background && background < 0L => background = id; _ => () } }

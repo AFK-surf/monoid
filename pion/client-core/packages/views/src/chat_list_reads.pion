@@ -1339,7 +1339,7 @@ fn ListReads::begin_with_apart_shrink(self : ListReads, db : sql::Sql, q : store
 }
 
 fn RowsMemo::commit_projects_for(self : RowsMemo, db : sql::Sql, gen_before : Int64, gen_after : Int64) -> Unit {
-  if self.projects is Some(c) && c.db_id == db.id { self.commit_projects(Some((gen_before, gen_after))) }
+  if self.projects is Some(c) && c.chat_guard.same_db(db) { self.commit_projects(Some((gen_before, gen_after))) }
 }
 
 fn advance_list_span(list : ListReads, db : sql::Sql, gen_before : Int64, gen_after : Int64, advance_made~ : Bool = true) -> Unit {
@@ -1425,7 +1425,7 @@ fn RowsMemo::advance_list_reads(self : RowsMemo, db : sql::Sql, stations : Array
   let unread = stations.length() > 0
   self.fleet.commit(Some((first, last)))
   self.commit_projects_for(db, first, last)
-  if unread && self.projects is Some(c) && c.db_id == db.id { for st in stations { c.projects.drop(st) } }
+  if unread && self.projects is Some(c) && c.chat_guard.same_db(db) { for st in stations { c.projects.drop(st) } }
   for key in self.list_keys {
     let list = match self.lists.get(key) { Some(l) => l; None => continue }
     if list.db_id != db.id { continue }

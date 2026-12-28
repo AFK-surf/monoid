@@ -380,7 +380,7 @@ fn ClientCore::with_chat_station(
     let folders_doc = shared_field(self.folder_doc(ws), "folders")
     match base_codec::json_get(folders_doc, fid) {
       Some(f) if j_opt_str(f, "name").is_some() && !j_bool(f, "gone") => out
-      _ => core_bus::TypedChatView::{ ..out, pin_folder: None, pin_folder_at: None }
+      _ => core_bus::TypedChatView::{ ..out, pinned: Some(true), pin_folder: None, pin_folder_at: None }
     }
   } else {
     out

@@ -790,6 +790,6 @@ fn live_commit_pass(
     Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial }))
   }()
   if !head_started { live_cs_settle_exit(commit_stats, seg_kind, t_enter, t_seg, sweep_acc) }
-  if match res { Ok(Retry(_)) | Err(_) => true; _ => false } { if let Some(vp) = verified_packs { vp.step.clear() } }
+  if match res { Ok(Retry(true)) | Err(_) => true; _ => false } { if let Some(vp) = verified_packs { vp.step.clear() } }
   res
 }

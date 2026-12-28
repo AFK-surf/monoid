@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -292,7 +293,7 @@ fn debug_push_open(s : ScreenSess, u : ScreenUi, at : DebugAt) -> Unit {
     debug_apps_node(v, s, d, "screen.push", fn(app) {
       let words = signals::untracked(line)
       here.close()
-      debug_act(s, d, "screen.push", [("app", codec::Json::String(app.id)), ("text", codec::Json::String(words))], sf::t("web-pages.screen.debug.pushed", args=[("name", debug_app_said(d, app))]))
+      debug_act(s, d, "screen.push", [("app", codec::Json::String(app.id)), ("text", codec::Json::String(words))], sf::t("web-pages.screen.debug.pushed", args=[("name", debug_app_said(d, app))]), app~)
     }, label="web-pages.screen.debug.pushGo", held=fn() { line() == "" })
   })
 }
@@ -313,10 +314,24 @@ fn debug_uninstall_open(s : ScreenSess, u : ScreenUi, at : DebugAt) -> Unit {
 }
 
 ///|
+/// `run` once what `v` has now was drawn `ms` ago: counted from when the next frame is done, however late or long that is.
+fn debug_drawn_for(v : view::View, ms : Double, run : () -> Unit) -> Unit {
+  ui::after_drawn_frame(fn() { v.at_moment(hostapi::now() + ms, run, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore })
+}
+
+///|
+/// When what is done now was done, by its own time: now, where it says none (0, as of a press a program made).
+fn debug_done_at(v : view::View) -> Double {
+  let at = v.cause_at()
+  if at > 0.0 { at } else { hostapi::now() }
+}
+
+///|
 /// Whether to take `app` off the device, asked on a page of its own at `at`: which one it is and what goes with it, and
 /// at its foot the key that does it, turning while that one is being taken off already. There is no way back from its
-/// key: faint, and taking no press, till the question came to its place and stood there for a double click's time, so
-/// that the second click of whoever chose the app is no answer.
+/// key: faint, and taking no press, till the question was drawn, then drawn in its place, and stood there for a double
+/// click's time, so that the second click of whoever chose the app is no answer, nor one more while the app was at a
+/// standstill.
 fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugApp) -> Unit {
   let d = u.logs
   debug_panel_open(u, "uninstall", at, sf::t("web-pages.screen.debug.uninstall"), fn(v, _) {
@@ -324,11 +339,30 @@ fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugAp
   }, foot=fn(f, here) {
     sf::foot_spacer_node(f, loc="src/sfpages/screen_debug_node.pion@stillfail")
     let stood = signals::signal(false)
-    ui::after(f, ui::move_most_ms + ui::double_click_ms, fn() { stood.set(true) }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
+    debug_drawn_for(f, ui::move_most_ms, fn() { debug_drawn_for(f, ui::double_click_ms, fn() { stood.set(true) }) })
+    let doing = debug_doing(s, ["screen.uninstall"], of=("app", app.id))
+    // (since when it is drawn as one to press, none while it is not: what was pressed before that, let go or heard only
+    // after, is no answer; and which copy of the app the device last said it has as it first was: none installed after
+    // that is taken off)
+    let from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+    let one : signals::Ref[Option[DebugApp]] = signals::ref_new(Option::None)
+    let in_time = fn() { from.v is Some(at) && debug_done_at(f) >= at }
+    let ready = fn() { stood.get() && !doing() }
+    f.reacts(ready, fn(on) {
+      from.v = Option::None
+      if on {
+        ui::after_drawn_frame(fn() {
+          guard signals::untracked(ready) else { return }
+          from.v = Some(hostapi::now())
+          if one.v is None { one.v = Some(DebugApp::{ ..app, copy: collections::arr_iter(d.apps_were).find_first(fn(a) { a.id == app.id }).unwrap_or(app).copy }) }
+        })
+      }
+    })
     sf::button_node(f, fn() { sf::t("web-pages.localStation.uninstallAction") }, fn() {
+      guard in_time() && one.v is Some(one) else { return }
       here.close()
-      debug_uninstall(s, d, app)
-    }, busy=debug_doing(s, ["screen.uninstall"], of=("app", app.id)), disabled=fn() { !stood.get() }, tone=.DangerSolid, loc="src/sfpages/screen_debug_node.pion@stillfail")
+      debug_uninstall(s, d, one)
+    }, taps=in_time, busy=doing, disabled=fn() { !stood.get() }, tone=.DangerSolid, loc="src/sfpages/screen_debug_node.pion@stillfail")
     |> sf::comma_concentric_node(loc="src/sfpages/screen_debug_node.pion@stillfail")
   })
 }
@@ -341,9 +375,9 @@ fn debug_apps_open(s : ScreenSess, u : ScreenUi, at : DebugAt, title : String, o
 }
 
 ///|
-/// Which of the device's apps `app` is, where another has its name: its id. Else none.
+/// Which of the device's apps, as it last said them, `app` is, where another has its name: its id. Else none.
 fn debug_app_which(d : DebugLogs, app : DebugApp) -> String {
-  if collections::arr_any(d.apps.get().unwrap_or([]), fn(o) { o.id != app.id && o.name == app.name }) { app.id } else { "" }
+  if collections::arr_any(d.apps.get().unwrap_or(d.apps_were), fn(o) { o.id != app.id && o.name == app.name }) { app.id } else { "" }
 }
 
 ///|

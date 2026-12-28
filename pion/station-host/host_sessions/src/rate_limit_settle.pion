@@ -1,0 +1,453 @@
+// Unified final rate-limit failure settlement, dual-clock (`resetAt` vs `retryAt`) resolution,
+// natural-language rate-limit notices, and backward-compatible `turns.detail` metadata encoding.
+import "account_rules"
+import "base_codec"
+import "host_upkeep"
+import "js_json"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+
+let RATE_LIMIT_META_PREFIX : String = "\n[sf-meta:"
+let RATE_LIMIT_META_SUFFIX : String = "]"
+let RATE_LIMIT_MAX_FUTURE_MS : Int64 = 365L * 86400_000L
+
+struct RateLimitFailureMeta {
+  handoff_skip_reason : Option[String]
+  active_jobs : Option[ActiveJobsSummary]
+  reset_at : Option[Int64]
+  reset_at_source : Option[String]
+  retry_at : Option[Int64]
+  no_retry : Bool
+}
+
+fn RateLimitFailureMeta::empty() -> RateLimitFailureMeta {
+  RateLimitFailureMeta::{
+    handoff_skip_reason: None,
+    active_jobs: None,
+    reset_at: None,
+    reset_at_source: None,
+    retry_at: None,
+    no_retry: false,
+  }
+}
+
+fn RateLimitFailureMeta::is_empty(self : RateLimitFailureMeta) -> Bool {
+  self.handoff_skip_reason.is_none() &&
+  self.active_jobs.is_none() &&
+  self.reset_at.is_none() &&
+  self.retry_at.is_none() &&
+  !self.no_retry
+}
+
+fn RateLimitFailureMeta::to_json(self : RateLimitFailureMeta) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  match self.handoff_skip_reason {
+    Some(r) if r != "" => fs.push(("handoffSkipReason", base_codec::json_str(r)))
+    _ => ()
+  }
+  match self.reset_at {
+    Some(ts) if ts > 0L => {
+      fs.push(("resetAt", sql_db::int64_to_json(ts)))
+      match self.reset_at_source {
+        Some(src) if src != "" => fs.push(("resetAtSource", base_codec::json_str(src)))
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  match self.retry_at {
+    Some(ts) if ts > 0L => fs.push(("retryAt", sql_db::int64_to_json(ts)))
+    _ => ()
+  }
+  match self.active_jobs {
+    Some(aj) if aj.has_any() => fs.push(("activeJobs", aj.to_json()))
+    _ => ()
+  }
+  if self.no_retry {
+    fs.push(("noRetry", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fs)
+}
+
+/// Appends structured rate-limit metadata to `base` ONLY when `base` starts with `"rate_limit:"`
+/// (strictly symmetric with `readops_chats::extract_rate_limit_detail_meta`), preserving both the
+/// legacy `rate_limit:` prefix and trailing `WORDS_UNREAD` marker while escaping literal `\n[sf-meta:` in `base`.
+fn encode_rate_limit_detail(base : String, meta : Option[RateLimitFailureMeta], unread~ : Bool = false) -> String {
+  if !base.starts_with("rate_limit:") {
+    return if unread { base + WORDS_UNREAD } else { base }
+  }
+  let safe_base = base.replace(RATE_LIMIT_META_PREFIX, "\n[sf-meta\\:")
+  let with_meta = match meta {
+    Some(m) if !m.is_empty() => safe_base + RATE_LIMIT_META_PREFIX + base_codec::json_stringify(m.to_json()) + RATE_LIMIT_META_SUFFIX
+    _ => safe_base
+  }
+  if unread { with_meta + WORDS_UNREAD } else { with_meta }
+}
+
+fn take_handoff_unread(owner : TurnOwner, key : String, token : Int64) -> Bool {
+  match owner.failover.handoff_unread.get(key) {
+    Some((tok, unread)) if tok == token => {
+      let _ = owner.failover.handoff_unread.remove(key)
+      unread
+    }
+    _ => false
+  }
+}
+
+fn format_clock_utc(ms : Int64, now_ms : Int64) -> String {
+  let iso = js_json::format_iso_ms(ms)
+  if iso.length() < 16 { return "" }
+  let hhmm = iso.slice(11, 16)
+  let now_iso = js_json::format_iso_ms(now_ms)
+  if now_ms > 0L && now_iso.length() >= 10 && iso.slice(0, 10) != now_iso.slice(0, 10) {
+    return iso.slice(5, 10) + " " + hhmm + " UTC"
+  }
+  hhmm + " UTC"
+}
+
+fn is_valid_future_reset(ts : Int64, now_ms : Int64) -> Bool {
+  ts > now_ms && ts <= now_ms + RATE_LIMIT_MAX_FUTURE_MS
+}
+
+/// Parses an explicit future reset timestamp from upstream error text ONLY when immediately preceded
+/// by an explicit reset key/phrase (`resetsAt`, `resets_at`, `reset_at`, `reset_time`, `resets at`,
+/// `resets on`, `try again at`, `available at`). Never grabs unrelated ISO timestamps like `expires_at`
+/// and never fabricates a reset time when absent or past.
+fn resolve_upstream_reset_at(error_msg : String, now_ms : Int64) -> Option[Int64] {
+  if error_msg == "" || now_ms <= 0L { return None }
+  let lower = station_common::ascii_lower(error_msg)
+  let n = error_msg.length()
+  let keys = ["resetsat", "resets_at", "reset_at", "reset_time", "resets at", "resets on", "try again at", "available at"]
+  for key in keys {
+    let mut search_from = 0
+    while search_from < n {
+      let rest = lower.slice(search_from, n)
+      let rel = rest.index_of(key)
+      if rel < 0 { break }
+      let at = search_from + rel
+      let mut j = at + key.length()
+      search_from = j
+      if at > 0 {
+        let prev = lower.code_unit_at(at - 1)
+        if (prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57) || prev == 95 {
+          continue
+        }
+      }
+      while j < n {
+        let c = error_msg.code_unit_at(j)
+        if c == 34 || c == 39 || c == 58 || c == 61 || c == 32 || c == 9 { j = j + 1 } else { break }
+      }
+      if j >= n { continue }
+      // 1) ISO-8601 timestamp immediately following the reset key/phrase
+      if j + 19 <= n {
+        let u0 = error_msg.code_unit_at(j)
+        if u0 >= 48 && u0 <= 57 &&
+        error_msg.code_unit_at(j + 4) == 45 &&
+        error_msg.code_unit_at(j + 7) == 45 &&
+        (error_msg.code_unit_at(j + 10) == 84 || error_msg.code_unit_at(j + 10) == 116) &&
+        error_msg.code_unit_at(j + 13) == 58 &&
+        error_msg.code_unit_at(j + 16) == 58 {
+          let mut end = j + 19
+          while end < n {
+            let c = error_msg.code_unit_at(end)
+            if (c >= 48 && c <= 57) || c == 46 || c == 90 || c == 122 || c == 43 || c == 45 || c == 58 {
+              end = end + 1
+            } else {
+              break
+            }
+          }
+          let cand = error_msg.slice(j, end)
+          match js_json::js_parse_iso(cand) {
+            Some(ms_f) => {
+              let ts = ms_f.to_int64()
+              if is_valid_future_reset(ts, now_ms) { return Some(ts) }
+            }
+            None => ()
+          }
+          continue
+        }
+      }
+      // 2) Numeric epoch seconds or milliseconds immediately following the reset key/phrase
+      let start = j
+      while j < n {
+        let c = error_msg.code_unit_at(j)
+        if c >= 48 && c <= 57 { j = j + 1 } else { break }
+      }
+      if j > start {
+        match base_codec::parse_int64_str(error_msg.slice(start, j)) {
+          Some(raw) => {
+            let ts = if raw < 10_000_000_000L { raw * 1000L } else { raw }
+            if is_valid_future_reset(ts, now_ms) { return Some(ts) }
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  None
+}
+
+/// Resolves the latest reset time across currently exhausted quota windows for `(profile, model)`
+/// following `account_rules::quota_refill_at`. Returns `None` when unknown or not exhausted.
+fn resolve_quota_reset_at(db : sql_db::Db, profile : String, model : String, now_ms : Int64) -> Option[Int64] {
+  if profile == "" || now_ms <= 0L { return None }
+  let quota_str = match profile_status_load_one(db, profile) {
+    Ok(Some((_, q))) => q
+    _ => return None
+  }
+  let quota_json = match base_codec::json_parse(quota_str) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  match account_rules::quota_refill_at(quota_json, model, now_ms.to_double()) {
+    Some(ra) => {
+      let ts = ra.to_int64()
+      if is_valid_future_reset(ts, now_ms) { Some(ts) } else { None }
+    }
+    None => None
+  }
+}
+
+fn resolve_rate_limit_reset_at(db : sql_db::Db, profile : String, model : String, error_msg : String, now_ms : Int64) -> (Option[Int64], Option[String]) {
+  match resolve_upstream_reset_at(error_msg, now_ms) {
+    Some(ts) => return (Some(ts), Some("upstream"))
+    None => ()
+  }
+  match resolve_quota_reset_at(db, profile, model, now_ms) {
+    Some(ts) => (Some(ts), Some("quota"))
+    None => (None, None)
+  }
+}
+
+fn handoff_submit_error_to_reason(err : String) -> String {
+  if err == "active_jobs" { return "active_jobs" }
+  if err == "query_error" || err.starts_with("query_error:") { return "query_error" }
+  if err.contains("live room") { return "in_link_room" }
+  if err.contains("pool unavailable") || err.contains("mesh plane unavailable") { return "no_pool" }
+  if err.contains("pinned to a specific local profile") { return "pinned" }
+  if err.contains("restricted to a local profile list") { return "profile_list" }
+  if err.contains("stays on the station it was opened on") { return "single_station" }
+  if err.contains("not a cross-station routable") { return "non_routed" }
+  if err.contains("unreachable") || err.contains("timed out") || err.contains("describe failed") { return "target_unreachable" }
+  "no_target"
+}
+
+fn handoff_outcome_failure_reason(explicit_reason : String, error : String) -> String {
+  if explicit_reason != "" { return explicit_reason }
+  if error == "active_jobs" || error.starts_with("active_jobs:") { return "active_jobs" }
+  if error == "query_error" || error.starts_with("query_error:") { return "query_error" }
+  let lower = station_common::ascii_lower(error)
+  if lower.contains("unreachable") || lower.contains("describe failed") || lower.contains("timed out") || lower.contains("uncertain") || lower.contains("cancelled") || lower.contains("not an online eligible station") {
+    return "target_unreachable"
+  }
+  if lower.contains("stays on the station it was opened on") { return "single_station" }
+  "no_target"
+}
+
+fn rate_limit_skip_reason_key(reason : String) -> Option[String] {
+  match reason {
+    "active_jobs" => Some("station.rateLimit.why.activeJobs")
+    "pinned" => Some("station.rateLimit.why.pinned")
+    "profile_list" => Some("station.rateLimit.why.profileList")
+    "single_station" => Some("station.rateLimit.why.singleStation")
+    "in_link_room" => Some("station.rateLimit.why.inLinkRoom")
+    "non_routed" => Some("station.rateLimit.why.nonRouted")
+    "no_pool" => Some("station.rateLimit.why.noPool")
+    "cooldown" => Some("station.rateLimit.why.cooldown")
+    "query_error" => Some("station.rateLimit.why.queryError")
+    "no_target" => Some("station.rateLimit.why.noTarget")
+    "target_unreachable" => Some("station.rateLimit.why.targetUnreachable")
+    _ => None
+  }
+}
+
+/// Builds the localized natural-language rate-limit notice for `meta`, distinguishing `resetAt` from `retryAt`
+/// and never promising automatic continuation unless `retry_at` is actually armed.
+fn rate_limit_notice_payload(words : host_upkeep::Words, said : String, meta : RateLimitFailureMeta, now_ms : Int64) -> (String, station_store::EntryNotice) {
+  let (when_key, when_str_args, when_json_args) : (String, Array[(String, String)], Array[(String, base_codec::Json)]) = match (meta.reset_at, meta.retry_at) {
+    (Some(reset), Some(retry)) => {
+      let r_str = format_clock_utc(reset, now_ms)
+      let t_str = format_clock_utc(retry, now_ms)
+      if r_str == t_str {
+        ("station.rateLimit.when.resetAuto", [("reset", r_str)], [("reset", base_codec::json_str(r_str))])
+      } else {
+        (
+          "station.rateLimit.when.resetAndRetry",
+          [("reset", r_str), ("retry", t_str)],
+          [("reset", base_codec::json_str(r_str)), ("retry", base_codec::json_str(t_str))],
+        )
+      }
+    }
+    (Some(reset), None) => {
+      let r_str = format_clock_utc(reset, now_ms)
+      ("station.rateLimit.when.resetOnly", [("reset", r_str)], [("reset", base_codec::json_str(r_str))])
+    }
+    (None, Some(retry)) => {
+      let t_str = format_clock_utc(retry, now_ms)
+      ("station.rateLimit.when.retryOnly", [("retry", t_str)], [("retry", base_codec::json_str(t_str))])
+    }
+    (None, None) => ("station.rateLimit.when.unknown", [], [])
+  }
+  let when_text = words.tr(when_key, when_str_args)
+  let when_code = station_ops::notice_code(when_key, args=when_json_args)
+  let why_key = match meta.handoff_skip_reason {
+    Some(r) => rate_limit_skip_reason_key(r)
+    None => None
+  }
+  match why_key {
+    Some(wk) => {
+      let why_text = words.tr(wk, [])
+      let why_code = station_ops::notice_code(wk)
+      let text = "⚠️ " + with_said(words.tr("station.notice.rateLimitWithWhy", [("why", why_text), ("when", when_text)]), said)
+      let code = station_ops::notice_code("station.notice.rateLimitWithWhy", args=[("why", why_code), ("when", when_code)], failed=true)
+      (text, station_store::EntryNotice::coded(code))
+    }
+    None => {
+      let text = "⚠️ " + with_said(words.tr("station.notice.rateLimitWhen", [("when", when_text)]), said)
+      let code = station_ops::notice_code("station.notice.rateLimitWhen", args=[("when", when_code)], failed=true)
+      (text, station_store::EntryNotice::coded(code))
+    }
+  }
+}
+
+/// Computes the exact wall-clock `retryAt` that `arm_waiting_after_turn` will arm for a rate-limited turn,
+/// or `None` when no waiting timer will be armed. Does not mutate `owner.waiting` or `refill_failures`.
+fn plan_rate_limit_wait(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  now_ms : Int64,
+  w_opt~ : Option[World] = None,
+) -> Option[Int64] {
+  if now_ms <= 0L || owner.active.contains(key) || has_suspended_turn(owner, key) { return None }
+  let k = base_codec::json_str(key)
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), k]) {
+    Ok(Some(tr)) => if text_column(tr, "kind") == "compact" { return None }
+    _ => return None
+  }
+  let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let home = failover_home_ws(w_opt, owner.data)
+  let active = collect_active_profile_counts(owner, exclude_key=key)
+  let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  let listed = parse_session_profiles(srow)
+  let refill_at = session_refills_at_with_config(
+    db, cfg, active, text_column(srow, "profile"), text_column(srow, "runtime"), optional(text_column(srow, "model")),
+    now_ms, now_ms, fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now_ms) },
+    owner=Some(owner), listed=listed, pinned=pinned, ws=optional(text_column(srow, "ws")), home=home, w_opt=w_opt, speed=kept_speed(srow),
+  )
+  let prev_failures = owner.failover.refill_failures.get(key).unwrap_or(0)
+  let min_at = now_ms + refill_failure_backoff_ms(prev_failures)
+  Some(if refill_at >= min_at { refill_at } else { min_at })
+}
+
+/// Builds `RateLimitFailureMeta` for a final rate-limit failure on `(key, turn)`.
+/// `retry_at` is computed ONLY when `will_arm_wait` is true AND `failure_detail(fail_kind, error_msg, ran=true)`
+/// produces a `"rate_limit:"` detail (the exact predicate `arm_waiting_after_turn` checks via `is_rate_limit_refill`).
+fn build_rate_limit_failure_meta(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  profile : String,
+  error_msg : String,
+  fail_kind : TurnFailKind,
+  now_ms : Int64,
+  skip_reason : Option[String],
+  active_jobs : Option[ActiveJobsSummary],
+  will_arm_wait : Bool,
+  w_opt~ : Option[World] = None,
+) -> RateLimitFailureMeta {
+  let model = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "model")
+    _ => ""
+  }
+  let (reset_at, reset_at_source) = resolve_rate_limit_reset_at(db, profile, model, error_msg, now_ms)
+  let detail_arms_refill = failure_detail(fail_kind, error_msg, ran=true).starts_with("rate_limit:")
+  let retry_at = if will_arm_wait && detail_arms_refill { plan_rate_limit_wait(db, owner, key, turn, now_ms, w_opt=w_opt) } else { None }
+  RateLimitFailureMeta::{
+    handoff_skip_reason: skip_reason,
+    active_jobs,
+    reset_at,
+    reset_at_source,
+    retry_at,
+    no_retry: !will_arm_wait || retry_at.is_none(),
+  }
+}
+
+/// Unified final rate-limit failure settlement shared by both routed-connect (`cross_station_handoff_run`)
+/// and native-chat (`cross_station_handoff_chat_commit`) async handoff failure paths:
+/// 1. Settles stopped turns or local billed-per-use fallback first (no stuck notice if fallback succeeds).
+/// 2. Requeues zero-output inputs ONLY (never blindly replaying turns with output/tool calls) and clears ledger.
+/// 3. Computes honest dual clocks (`resetAt` vs `retryAt`), finishes turn with structured metadata and natural-language notice.
+/// 4. Arms at most one waiting timer and triggers `deliver_pending` only when `!retain_in_flight` and `meta.retry_at` was promised.
+fn settle_handoff_rate_limit_failure(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  key : String,
+  turn : String,
+  parked : Option[HandoffParkedRun],
+  stopped : Bool,
+  subscription_only : Bool,
+  retain_in_flight : Bool,
+  error_msg : String,
+  fail_kind : TurnFailKind,
+  failure_reason : String,
+  handoff_err : String,
+  slack_live : Option[(String, String, String, String, SlackLiveAction) -> Unit],
+  now_ms : Int64,
+  unread~ : Bool = false,
+  jobs~ : Option[station_jobs::JobManager] = None,
+) -> Unit {
+  let settled = rate_limit_handoff_failed_settle(
+    w, s, engine, db, owner, data, key, turn, parked, stopped, subscription_only, retain_in_flight, error_msg, now_ms,
+  )
+  if settled {
+    if stopped && !retain_in_flight {
+      match deliver_pending(w, s, engine, db, owner, only_keys=Some([key])) { Err(e) => io_eprintln(w, e); _ => () }
+    }
+    return
+  }
+  let prof = match parked { Some(p) => p.run.profile; None => session_profile_for_log(db, key) }
+  match requeue_zero_output_failed_turn(Some(w), db, owner, key, turn, prof, error_msg, fail_kind, failed=match parked { Some(p) => Some(p.run); None => None }) {
+    Some(rep) if rep.requeued => match rep.newest { Some(newest) => fail_input(owner, key, newest); None => () }
+    _ => match parked { Some(p) => match p.run.pending { Some(pend) => fail_input(owner, key, pend.newest); None => () }; None => () }
+  }
+  ledger_clear(owner, key, turn=turn)
+  let reason = handoff_outcome_failure_reason(failure_reason, handoff_err)
+  let active_jobs = if reason == "active_jobs" {
+    match session_active_jobs_summary(db, key, jobs=jobs) {
+      Ok(sum) if sum.has_any() => Some(sum)
+      _ => None
+    }
+  } else {
+    None
+  }
+  let meta = build_rate_limit_failure_meta(
+    db, owner, key, turn, prof, error_msg, fail_kind, now_ms, Some(reason), active_jobs, !retain_in_flight, w_opt=Some(w),
+  )
+  let finish_ok = finish_with(
+    Some(w), engine, db, key, turn, Some(error_msg), now_ms,
+    ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()),
+    data=data, s_opt=Some(s), opener=owner.opener, remote_live=owner.remote_live,
+    fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=unread, owe=true,
+    rate_limit_meta=Some(meta),
+  ).is_ok()
+  if !retain_in_flight {
+    if finish_ok && meta.retry_at.is_some() {
+      arm_waiting_after_turn(db, owner, key, turn, owner.mono_ms(), w_opt=Some(w), now_wall_ms=now_ms, planned_retry_at=meta.retry_at)
+    }
+    match deliver_pending(w, s, engine, db, owner, only_keys=Some([key])) { Err(e) => io_eprintln(w, e); _ => () }
+  }
+}

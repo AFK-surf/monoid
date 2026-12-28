@@ -381,7 +381,7 @@ fn ClientCore::project_pages_current(self : ClientCore, ws : String, merged : St
   self.db.id != self.router.db.id || self.membership.has_pending_auth_confirm(ws) { return false }
   let lane = match self.project_lanes.get(ws) { Some(l) => l; None => return false }
   match lane.counts {
-    Some(c) if c.db_id == self.db.id && c.epoch == self.account_epoch && c.sub == self.membership.effective_sub() &&
+    Some(c) if c.guard_.same_db(self.db) && c.epoch == self.account_epoch && c.sub == self.membership.effective_sub() &&
     c.auth == self.auth.workspace_auth_gen(ws) && c.home == self.workspace && c.station == self.station => ()
     _ => return false
   }

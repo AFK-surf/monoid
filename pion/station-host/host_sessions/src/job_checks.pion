@@ -19,12 +19,59 @@ fn check_failures(before : Int64, outcome : CheckResult) -> Int64 {
   }
 }
 
+fn job_check_note_sql(indexed : Bool) -> String {
+  if indexed {
+    "SELECT j.session_key, j.name, COALESCE(j.kind, '') AS kind, COALESCE(c.failures, 0) AS failures FROM jobs j INDEXED BY sqlite_autoindex_jobs_1 LEFT JOIN job_checks c INDEXED BY sqlite_autoindex_job_checks_1 ON c.job_id=j.id WHERE j.id=?1 AND (j.kind='schedule' OR j.watch=1)"
+  } else {
+    "SELECT j.session_key, j.name, COALESCE(j.kind, '') AS kind, COALESCE(c.failures, 0) AS failures FROM jobs j LEFT JOIN job_checks c ON c.job_id=j.id WHERE j.id=?1 AND (j.kind='schedule' OR j.watch=1)"
+  }
+}
+
+fn job_check_due_sql(indexed : Bool) -> String {
+  if indexed {
+    "SELECT c.job_id, j.state, j.session_key FROM job_checks c INDEXED BY job_checks_due CROSS JOIN jobs j INDEXED BY sqlite_autoindex_jobs_1 ON j.id=c.job_id WHERE c.deadline IS NOT NULL AND c.deadline<=?1 ORDER BY c.deadline LIMIT 64"
+  } else {
+    "SELECT c.job_id, j.state, j.session_key FROM job_checks c INDEXED BY job_checks_due JOIN jobs j ON j.id=c.job_id WHERE c.deadline IS NOT NULL AND c.deadline<=?1 ORDER BY c.deadline LIMIT 64"
+  }
+}
+
+fn job_check_reread_sql(indexed : Bool) -> String {
+  if indexed {
+    "SELECT j.state, j.session_key, c.deadline FROM job_checks c INDEXED BY sqlite_autoindex_job_checks_1 CROSS JOIN jobs j INDEXED BY sqlite_autoindex_jobs_1 ON j.id=c.job_id WHERE c.job_id=?1"
+  } else {
+    "SELECT j.state, j.session_key, c.deadline FROM job_checks c JOIN jobs j ON j.id=c.job_id WHERE c.job_id=?1"
+  }
+}
+
+fn job_check_first_pk(db : sql_db::Db, sql_for : (Bool) -> String, indexed : Bool, params : Array[base_codec::Json]) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  match db.first(sql_for(indexed), params) {
+    Ok(r) => Ok(r)
+    Err(e) if indexed && job_runs::is_indexed_by_err(e.message) => db.first(sql_for(false), params)
+    Err(e) => Err(e)
+  }
+}
+
 fn job_check_note_in_tx(db : sql_db::Db, id : String, result : CheckResult, at : Int64, data : String, clear_deadline~ : Bool = true, urgent~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
   let key = base_codec::json_str(id)
-  let row = match db.first(
-    "SELECT j.session_key, j.name, COALESCE(c.failures, 0) AS failures FROM jobs j LEFT JOIN job_checks c ON c.job_id=j.id WHERE j.id=?1 AND (j.kind='schedule' OR j.watch=1)",
-    [key],
-  )? { Some(r) => r; None => return Ok(()) }
+  let note_indexed = job_runs::index_is_jobs_pk(db) && job_runs::index_is_job_checks_pk(db)
+  let row = match job_check_first_pk(db, job_check_note_sql, note_indexed, [key])? { Some(r) => r; None => return Ok(()) }
+  if text_column(row, "kind") == "schedule" {
+    match schedule_session_state(db, text_column(row, "session_key"))? {
+      job_runs::ScheduleSessionState::Handed | job_runs::ScheduleSessionState::Ended => {
+        let _ = db.run("UPDATE job_checks SET deadline=NULL WHERE job_id=?1", [key])?
+        return Ok(())
+      }
+      job_runs::ScheduleSessionState::Coming => {
+        if result is Missed {
+          let _ = db.run("UPDATE job_checks SET deadline=?2 WHERE job_id=?1", [key, sql_db::int64_to_json(at + job_runs::CHECK_GRACE_MS)])?
+        } else if clear_deadline {
+          let _ = db.run("UPDATE job_checks SET deadline=NULL WHERE job_id=?1", [key])?
+        }
+        return Ok(())
+      }
+      job_runs::ScheduleSessionState::Live => ()
+    }
+  }
   let before = int_column(row, "failures")
   let after = if urgent { 2L } else { check_failures(before, result) }
   let _ = db.run(
@@ -66,15 +113,38 @@ fn job_check_watch_exit_in_tx(db : sql_db::Db, id : String, code : Int, at : Int
 
 // The sessions actor handles deadlines even when the account has a queued turn.
 fn expire_job_checks(db : sql_db::Db, now : Int64, data : String, command_active~ : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Result[Unit, sql_db::SqlError] {
-  let due = db.all(
-    "SELECT c.job_id, j.state FROM job_checks c INDEXED BY job_checks_due JOIN jobs j ON j.id=c.job_id WHERE c.deadline IS NOT NULL AND c.deadline<=?1 ORDER BY c.deadline LIMIT 64",
-    [sql_db::int64_to_json(now)],
-  )?
+  let jobs_pk = job_runs::index_is_jobs_pk(db)
+  let both_pk = jobs_pk && job_runs::index_is_job_checks_pk(db)
+  let due_params = [sql_db::int64_to_json(now)]
+  let due = match db.all(job_check_due_sql(jobs_pk), due_params) {
+    Ok(rs) => rs
+    Err(e) if jobs_pk && job_runs::is_indexed_by_err(e.message) => db.all(job_check_due_sql(false), due_params)?
+    Err(e) => return Err(e)
+  }
   for row in due {
     let id = text_column(row, "job_id")
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let state = text_column(row, "state")
       let key = base_codec::json_str(id)
+      let cur = match job_check_first_pk(t, job_check_reread_sql, both_pk, [key])? {
+        Some(r) => r
+        None => return Ok(())
+      }
+      if sql_db::row_val(cur, "deadline") is Null || int_column(cur, "deadline") > now {
+        return Ok(())
+      }
+      let session_key = text_column(cur, "session_key")
+      match schedule_session_state(t, session_key)? {
+        job_runs::ScheduleSessionState::Handed | job_runs::ScheduleSessionState::Ended => {
+          let _ = t.run("UPDATE job_checks SET deadline=NULL WHERE job_id=?1", [key])?
+          return Ok(())
+        }
+        job_runs::ScheduleSessionState::Coming => {
+          let _ = t.run("UPDATE job_checks SET deadline=?2 WHERE job_id=?1", [key, sql_db::int64_to_json(now + job_runs::CHECK_GRACE_MS)])?
+          return Ok(())
+        }
+        job_runs::ScheduleSessionState::Live => ()
+      }
+      let state = text_column(cur, "state")
       let running = command_active(id) || t.first(
         "SELECT 1 FROM job_runs r INDEXED BY job_runs_by_job JOIN turns u ON u.id=r.turn_id WHERE r.job_id=?1 AND r.outcome='running' AND u.ended_at IS NULL LIMIT 1",
         [key],

@@ -21,9 +21,8 @@ let INBOX_HANDLED_PREF : String = "inboxHandledSystem"
 
 /// What is kept of a workspace's handled system items, held as it was read (`inbox_handled_entries`).
 struct InboxHandledHeld {
-  db_id : Int
+  guard_ : store::DbGuard
   sub : String
-  wp_gen : Int64
   staged : Option[String]
   entries : Array[base_codec::Json]
 }
@@ -171,18 +170,19 @@ fn ClientCore::inbox_handled_kept(self : ClientCore, ws : String) -> Array[base_
     Some(s) => s
     None => return INBOX_NO_ITEMS
   }
-  let wp_gen = db.table_generation("workspace_pref")
   let staged = store::pref_pending_get(db, ws, INBOX_HANDLED_PREF)
-  let keep = !db.is_read_only() && store::heard_pending_get(db, ws, INBOX_HANDLED_PREF) is None
+  let keep = !db.is_read_only() && !db.is_closed() && store::heard_pending_get(db, ws, INBOX_HANDLED_PREF) is None
   if keep {
     match self.inbox_memo.handled.get(ws) {
-      Some(h) if h.db_id == db.id && h.sub == sub && (match staged {
-        Some(_) => h.staged == staged
-        None => h.staged.is_none() && h.wp_gen == wp_gen
+      Some(h) if h.sub == sub && (match staged {
+        Some(_) => h.guard_.same_db(db) && h.staged == staged
+        None => h.staged.is_none() && h.guard_.is_current(db)
       }) => return h.entries
       _ => ()
     }
   }
+  let guard_ = store::DbGuard::new(["workspace_pref"], require_trusted=false)
+  if keep { let _ = guard_.settle(db) }
   let entries = match store::get_workspace_pref(db, ws, INBOX_HANDLED_PREF) {
     sql::SqlResult::Ok(raw) => inbox_handled_of(raw, sub)
     sql::SqlResult::Err(_) => {
@@ -190,8 +190,8 @@ fn ClientCore::inbox_handled_kept(self : ClientCore, ws : String) -> Array[base_
       return INBOX_NO_ITEMS
     }
   }
-  if keep {
-    self.inbox_memo.handled.set(ws, InboxHandledHeld::{ db_id: db.id, sub, wp_gen, staged, entries })
+  if keep && (staged.is_some() || guard_.is_current(db)) {
+    self.inbox_memo.handled.set(ws, InboxHandledHeld::{ guard_, sub, staged, entries })
   }
   entries
 }

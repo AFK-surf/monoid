@@ -138,7 +138,7 @@ test "parity(sim-debug): log decoding, installed/running apps sorting, and log s
   debug_assert(decode_simulator_log("{\"finished\":1}").is_none(), "finished marker ignored")
 
   // 2. parse_simulator_apps: user apps only, display name fallback, running sorted first
-  let installed = "{\"com.apple.Preferences\":{\"ApplicationType\":\"System\",\"CFBundleDisplayName\":\"Settings\"},\"fail.still.b\":{\"ApplicationType\":\"User\",\"CFBundleDisplayName\":\"Beta\"},\"fail.still.a\":{\"ApplicationType\":\"User\",\"CFBundleName\":\"Alpha\"},\"fail.still.c\":{\"ApplicationType\":\"User\"}}"
+  let installed = "{\"com.apple.Preferences\":{\"ApplicationType\":\"System\",\"CFBundleDisplayName\":\"Settings\"},\"fail.still.b\":{\"ApplicationType\":\"User\",\"CFBundleDisplayName\":\"Beta\",\"Path\":\"/Users/x/Devices/U/data/Containers/Bundle/Application/B1/Beta.app\"},\"fail.still.a\":{\"ApplicationType\":\"User\",\"CFBundleName\":\"Alpha\"},\"fail.still.c\":{\"ApplicationType\":\"User\"}}"
   let launchctl = "1\t0\tUIKitApplication:fail.still.b[ff42][rb-legacy]\n2\t0\tUIKitApplication:com.apple.Preferences[1][rb-legacy]\n"
   let apps = match parse_simulator_apps(installed, launchctl) {
     Ok(a) => a
@@ -148,9 +148,18 @@ test "parity(sim-debug): log decoding, installed/running apps sorting, and log s
   debug_assert(tab_string(apps[0], "id") == "fail.still.b" && tab_string(apps[0], "name") == "Beta" && base_codec::json_get(apps[0], "running") is Some(Bool(true)), "running app sorted first")
   debug_assert(tab_string(apps[1], "id") == "fail.still.a" && tab_string(apps[1], "name") == "Alpha" && base_codec::json_get(apps[1], "running") is Some(Bool(false)), "CFBundleName fallback")
   debug_assert(tab_string(apps[2], "id") == "fail.still.c" && tab_string(apps[2], "name") == "fail.still.c" && base_codec::json_get(apps[2], "running") is Some(Bool(false)), "id fallback")
-  // One is there by its id, and by the name it was shown by where that is said: renamed since, it is not that one.
-  debug_assert(simulator_app_there(apps, "fail.still.b", "") && simulator_app_there(apps, "fail.still.b", "Beta") && simulator_app_there(apps, "fail.still.c", "fail.still.c"), "there by its id and its name")
-  debug_assert(!simulator_app_there(apps, "fail.still.b", "Alpha") && !simulator_app_there(apps, "fail.still.d", "") && !simulator_app_there(apps, "", ""), "renamed, gone or not said is not there")
+  // One is there by its id, the one shown by its copy and its name, each where it is said: each install of it is another copy.
+  debug_assert(tab_string(apps[0], "copy") == "B1" && tab_string(apps[1], "copy") == "", "a copy by the folder it lies in")
+  let shown = fn(said : Array[(String, String)]) -> Option[Bool] {
+    let fields : Array[(String, base_codec::Json)] = []
+    for part in said { fields.push(input_word(part.0, part.1)) }
+    simulator_app_shown(apps, base_codec::json_obj(fields))
+  }
+  let (b, beta, c) = (("app", "fail.still.b"), ("name", "Beta"), ("app", "fail.still.c"))
+  debug_assert(shown([b]) == Some(true) && shown([b, beta]) == Some(true) && shown([b, beta, ("copy", "B1")]) == Some(true) && shown([c, ("name", "fail.still.c"), ("copy", "")]) == Some(true), "the one shown")
+  debug_assert(shown([b, beta, ("copy", "B2")]) == Some(false) && shown([b, ("name", "Alpha"), ("copy", "B1")]) == Some(false) && shown([b, ("name", "")]) == Some(false), "another copy or another name is not that one")
+  debug_assert(shown([b, beta, ("copy", "")]) == Some(false) && shown([c, ("copy", "C1")]) == Some(false), "nor is one whose copy was not known, or is not")
+  debug_assert(shown([("app", "fail.still.d")]).is_none() && shown([("app", "")]).is_none() && shown([]).is_none(), "gone or not said is not there")
 
   // 3. SimulatorDebug::read single stream enqueue, incremental cursor, restart after end, forget_logs
   let dbg = match SimulatorDebug::new() { Ok(d) => d; Err(e) => { debug_assert(false, e); return } }

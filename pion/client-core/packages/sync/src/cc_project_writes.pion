@@ -35,9 +35,9 @@ struct ProjectMove {
   sub : String
 }
 
-fn ProjectMove::tracks(self : ProjectMove, totals : ProjectTotals, rows : views::ProjectRows) -> Bool {
+fn ProjectMove::tracks(self : ProjectMove, db_id : Int, totals : ProjectTotals, rows : views::ProjectRows) -> Bool {
   let left = rows.chat_count(self.from)
-  if totals.db_id != self.db_id || totals.epoch != self.epoch || totals.auth != self.auth || totals.sub != self.sub ||
+  if db_id != self.db_id || totals.epoch != self.epoch || totals.auth != self.auth || totals.sub != self.sub ||
   left > self.remaining || left + rows.chat_count(self.to) != self.total { return false }
   self.remaining = left
   true
@@ -228,11 +228,11 @@ fn ClientCore::project_write_live(self : ClientCore, w : ProjectWrite) -> Bool {
   !self.workspace_cloud_confirm_pending(w.ws) && (w.station == "" || !self.station_confirm_pending(w.station))
 }
 
-fn ProjectWrite::project_move(self : ProjectWrite, to : String, totals : ProjectTotals, rows : views::ProjectRows, preparing : ProjectPreparation) -> Bool {
+fn ProjectWrite::project_move(self : ProjectWrite, db_id : Int, to : String, totals : ProjectTotals, rows : views::ProjectRows, preparing : ProjectPreparation) -> Bool {
   if to == "" { return rows.move_name(self.name, to, false) }
   match self.admitted {
     Some(m) => {
-      if !m.tracks(totals, rows) { self.visible = false; return false }
+      if !m.tracks(db_id, totals, rows) { self.visible = false; return false }
       // The destination can now be present because the first chat has arrived.
       rows.move_name(self.name, to, false)
     }
@@ -246,7 +246,7 @@ fn ProjectWrite::project_move(self : ProjectWrite, to : String, totals : Project
       let remaining = rows.chat_count(self.name)
       if !rows.move_name(self.name, to, self.call == "project.rename") { return false }
       self.admitted = Some(ProjectMove::{ from: self.name, to, total: rows.chat_count(to), remaining,
-        db_id: totals.db_id, epoch: totals.epoch, auth: totals.auth, sub: totals.sub })
+        db_id, epoch: totals.epoch, auth: totals.auth, sub: totals.sub })
       true
     }
   }
@@ -263,7 +263,7 @@ fn ClientCore::project_shown(self : ClientCore, ws : String, totals : ProjectTot
   for i in 0..<lane.following.length() {
     let m = lane.following[i]
     if totals.complete && !self.membership.has_pending_auth_confirm(ws) && rows.entry(m.from).is_none() && rows.entry(m.to).is_some() &&
-    m.tracks(totals, rows) && m.remaining > 0 {
+    m.tracks(self.db.id, totals, rows) && m.remaining > 0 {
       let _ = rows.move_name(m.from, m.to, false)
       if kept != i { lane.following[kept] = m }
       kept += 1
@@ -275,7 +275,7 @@ fn ClientCore::project_shown(self : ClientCore, ws : String, totals : ProjectTot
     if !w.visible || !self.project_write_live(w) { continue }
     match w.target {
       Some(to) => {
-        if w.project_move(to, totals, rows, preparing) && shown == w.name && to != "" { shown = to }
+        if w.project_move(self.db.id, to, totals, rows, preparing) && shown == w.name && to != "" { shown = to }
       }
       None => {
         let patch = match w.edit { Some(p) => p; None => continue }

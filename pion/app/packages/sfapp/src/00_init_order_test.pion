@@ -1498,22 +1498,15 @@ let zoom_bar_corners_known : Array[String] = ["a box in 「整理发布清单 �
 let words_large_known : collections::OrderedMap[String, Int] = {
   let known = collections::ordered_map_new()
   for k in [
-    ("phone-zh share-card-senren-adv", 1),
-    ("phone-zh share-card-senren-ciallo", 34),
-    ("phone-zh share-card-senren-parfait", 87),
-    ("phone-zh share-card-senren-title", 160),
+    ("phone-zh share-card-senren-ciallo", 38),
+    ("phone-zh share-card-senren-parfait", 86),
+    ("phone-zh share-card-senren-title", 153),
     ("phone-zh share-card-senren-affection", 38),
-    ("phone-zh share-card-senren-party", 0),
-    ("phone-en share-card-senren-adv", 1),
-    ("phone-en share-card-senren-ciallo", 18),
-    ("phone-en share-card-senren-parfait", 87),
-    ("phone-en share-card-senren-title", 161),
+    ("phone-en share-card-senren-omikuji", 1),
+    ("phone-en share-card-senren-ciallo", 34),
+    ("phone-en share-card-senren-parfait", 86),
+    ("phone-en share-card-senren-title", 153),
     ("phone-en share-card-senren-affection", 38),
-    ("phone-en share-card-senren-gahou-mako", 1),
-    ("phone-en share-card-senren-gahou-roka", 1),
-    ("phone-en share-card-senren-gahou-koharu", 2),
-    ("phone-en share-card-senren-gahou-roka2", 1),
-    ("phone-en share-card-senren-party", 1),
   ] {
     known.set(k.0, k.1)
   }

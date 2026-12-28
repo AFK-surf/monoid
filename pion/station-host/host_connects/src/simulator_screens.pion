@@ -44,12 +44,14 @@ pub struct SimulatorScreens {
   last_ok : AtomicInt
   good : AtomicInt // the last read that set the list, by its number in `began` (stored in the lock of `entries`)
   entries : Mutex[ImmArray[SimulatorEntry]]
+  // How many apps are being installed on a device, less how many are being taken off it: only the one or the other (`app_work`).
+  app_works : Mutex[Map[String,Int]]
 }
 
 pub fn SimulatorScreens::new(views : ScreenViews, debug : Option[SimulatorDebug], types : Mutex[Map[String,SimDeviceType]], simctl : String = SIMCTL, devices_dir : String = "", darwin : Bool = station_sys::os_name() == "darwin", list_timeout_ms : Int = 5000) -> SimulatorScreens {
   let home = station_sys::env_homedir()
   let dir = if devices_dir != "" { devices_dir } else if home == "" { "" } else { home + "/Library/Developer/CoreSimulator/Devices" }
-  SimulatorScreens::{views,debug,types,simctl,devices_dir:dir,darwin,list_timeout_ms,refresh_mu:Mutex::new(()),began:AtomicInt::new(0),done:AtomicInt::new(0),last_ok:AtomicInt::new(0),good:AtomicInt::new(0),entries:Mutex::new([])}
+  SimulatorScreens::{views,debug,types,simctl,devices_dir:dir,darwin,list_timeout_ms,refresh_mu:Mutex::new(()),began:AtomicInt::new(0),done:AtomicInt::new(0),last_ok:AtomicInt::new(0),good:AtomicInt::new(0),entries:Mutex::new([]),app_works:Mutex::new(Map::new())}
 }
 
 fn SimulatorScreens::cached(self : SimulatorScreens) -> Array[SimulatorScreen] {
@@ -499,34 +501,56 @@ fn ConnectsHandle::simulator_record(self : ConnectsHandle, w : World, stop : hos
 fn simulator_debug_response(words : host_upkeep::Words, result : Result[String,String]) -> host_http::Reply {
   match result {
     Ok(body) => simulator_response(200,body)
+    // (a command that failed, or is not there, says no more than where its program is)
+    Err(e) if e.ends_with(" failed or was cancelled") || e.starts_with("ENOENT: ") => screen_admin_error(502,words.tr("station.screen.notDone",[]))
     Err(e) => screen_admin_error(502,words.tr("station.screen.debugFailed",[("said",e)]))
   }
 }
 
-fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : SimulatorScreen, simulators : SimulatorScreens, words : host_upkeep::Words, method : String, verb : String, args : base_codec::Json, recording : Bool) -> host_http::Reply {
+// (`run`: a command and how long it may take, done otherwise in the tests)
+fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : SimulatorScreen, simulators : SimulatorScreens, words : host_upkeep::Words, method : String, verb : String, args : base_codec::Json, recording : Bool, run? : (Array[String],Int) -> Result[String,String]) -> host_http::Reply {
+  let run = match run { Some(run) => run; None => fn(argv : Array[String], timeout : Int) -> Result[String,String] { host_upkeep::command(w,stop,argv,timeout) } }
   let done = fn(result : Result[String,String]) -> host_http::Reply { simulator_debug_response(words,result) }
+  let busy = fn() -> host_http::Reply { screen_admin_error(409,words.tr("station.screen.appsBusy",[])) }
   match (method,verb) {
     ("GET","apps") => done(match device.apps(w,stop) {
       Ok(apps) => Ok(base_codec::json_stringify(base_codec::json_obj([("apps",base_codec::json_arr(apps))])))
       Err(e) => Err(e)
     })
     ("POST","screenshot") => done(device.shot(w,stop))
-    ("POST","install") => match device.install(w,stop,tab_string(args,"path")) {
-      Ok(Some(id)) => simulator_response(200,base_codec::json_stringify(base_codec::json_obj([input_word("app",id)])))
-      Ok(None) => screen_admin_error(400,words.tr("station.screen.notAnApp",[]))
-      Err(e) => done(Err(e))
+    ("POST","install") => {
+      let path = tab_string(args,"path")
+      match simulators.app_work(device.id,false,fn() {
+        match device.install(w,stop,path,run) {
+          Ok(Some(id)) => simulator_response(200,base_codec::json_stringify(base_codec::json_obj([input_word("app",id)])))
+          Ok(None) => screen_admin_error(400,words.tr("station.screen.notAnApp",[]))
+          Err(e) => done(Err(e))
+        }
+      }) {
+        Some(reply) => reply
+        None => { device.drop_upload(path); busy() }
+      }
     }
     ("POST",_) if ["relaunch","uninstall","push"].contains(verb) => {
       let app = tab_string(args,"app")
       let text = tab_string(args,"text")
       if app == "" || (verb == "push" && text.trim() == "") { return screen_admin_error(404,words.tr("station.screen.noApp",[])) }
-      let apps = match device.apps(w,stop) { Ok(apps) => apps; Err(e) => return done(Err(e)) }
-      if !simulator_app_there(apps,app,tab_string(args,"name")) { return screen_admin_error(404,words.tr("station.screen.noApp",[])) }
-      done(match verb {
-        "relaunch" => simulator_empty(host_upkeep::command(w,stop,[SIMCTL,"launch","--terminate-running-process",device.udid,app],15000))
-        "uninstall" => simulator_empty(device.command(w,stop,"uninstall",[app]))
-        _ => device.push(w,stop,app,text)
-      })
+      let act = fn() -> host_http::Reply {
+        let apps = match device.listed(run) { Ok(raw) => parse_simulator_apps(raw,""); Err(e) => Err(e) }
+        match apps {
+          Ok(apps) => match simulator_app_shown(apps,args) {
+            Some(true) => done(simulator_empty(match verb {
+              "relaunch" => run([SIMCTL,"launch","--terminate-running-process",device.udid,app],15000)
+              "uninstall" => run([SIMCTL,"uninstall",device.udid,app],15000)
+              _ => device.push(w,app,text,run)
+            }))
+            Some(false) => screen_admin_error(409,words.tr("station.screen.appReplaced",[]))
+            None => screen_admin_error(404,words.tr("station.screen.noApp",[]))
+          }
+          Err(e) => done(Err(e))
+        }
+      }
+      if verb == "uninstall" { match simulators.app_work(device.id,true,act) { Some(reply) => reply; None => busy() } } else { act() }
     }
     ("GET","settings") => done(device.settings(w,stop,recording))
     ("POST","settings") => {

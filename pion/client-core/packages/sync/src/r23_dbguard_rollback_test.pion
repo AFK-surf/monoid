@@ -1,0 +1,177 @@
+// Real SQLite soon_tx rollback regression tests for all 5 caches migrated to store::DbGuard (R23 batch 1):
+// ProjectTotals, ProjectReads, InboxHandledHeld, InboxShownHeld, and InboxKeptHeld.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "views"
+
+fn r23_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("r23_dbguard_rollback_test: " + msg) }
+}
+
+fn r23_noop() -> ( () -> Unit ) -> ( () -> Unit ) {
+  fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+}
+
+fn r23_project_count(core : ClientCore, name : String) -> Int {
+  match core.project_rows(1L, OPS_WS, "") {
+    Ok((shown, _)) => shown.chat_count(name)
+    Err(_) => panic("r23_dbguard_rollback_test: project_rows failed")
+  }
+}
+
+fn r23_handled_keys(core : ClientCore) -> String {
+  let out : Array[String] = []
+  for e in core.inbox_handled_kept(OPS_WS) { out.push(im_str(e, "key")) }
+  out.join(",")
+}
+
+fn r23_kept_titles(core : ClientCore, state : InboxState) -> String {
+  let out : Array[String] = []
+  for e in core.inbox_kept_items(OPS_WS, state) { out.push(im_str(e, "title")) }
+  out.join(",")
+}
+
+fn r23_chat_proj_sql(st : String, id : String, project : String, tag : String) -> String {
+  "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, last_active, thread, project, waiting, json) VALUES ('" +
+  st + "', '" + id + "', '" + id + "', 0, 1.0, 5000, 1, '" + project + "', 0, '{\"id\":\"" + id +
+  "\",\"session\":\"" + id + "\",\"project\":\"" + project + "\",\"tags\":[\"" + tag +
+  "\"],\"title\":\"T " + id + "\",\"mine\":true,\"lastActiveAt\":5000}')"
+}
+
+test "r23_dbguard: ProjectTotals invalidates on soon_tx rollback" {
+  let (core, s) = ikb_open(effect::Runtime::new())
+  let st = pcs_address(1)
+  ikb_run(core, r23_chat_proj_sql(st, "p1", "Base", "t-base"), [])
+  r23_must(r23_project_count(core, "Base") == 1 && r23_project_count(core, "Dirty") == 0, "baseline totals")
+  r23_must(core.project_lane(OPS_WS).counts is Some(_), "ProjectTotals cached")
+  let rb0 = core.db.soon_rollback_count()
+  let _ = core.db.in_soon_tx(r23_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run(r23_chat_proj_sql(st, "p2", "Dirty", "t-dirty"), params=[])
+  })
+  r23_must(r23_project_count(core, "Dirty") == 1, "cache absorbed uncommitted project")
+  core.db.rollback_soon()
+  r23_must(core.db.soon_rollback_count() == rb0 + 1L, "rollback bumped count")
+  r23_must(r23_project_count(core, "Base") == 1 && r23_project_count(core, "Dirty") == 0, "post-rollback totals match DB")
+  s.dispose()
+}
+
+test "r23_dbguard: ProjectReads invalidates on soon_tx rollback" {
+  let (core, s) = ikb_open(effect::Runtime::new())
+  let st = pcs_address(1)
+  ikb_run(core, r23_chat_proj_sql(st, "p1", "Base", "t-base"), [])
+  ikb_run(core, "INSERT OR REPLACE INTO chat_tag (station, id, tag, archived) VALUES (?, 'p1', 't-base', 0)", [base_codec::json_str(st)])
+  let read_p = fn(want : String) -> Bool {
+    match views::project_counts(core.db, [st], owner=Some((core.rows_memo, 1))) {
+      sql::SqlResult::Ok((m, _)) => m.contains(want)
+      sql::SqlResult::Err(e) => panic("project_counts: " + e.message)
+    }
+  }
+  let read_t = fn(want : String) -> Bool {
+    match views::tag_station_counts(core.db, [st], owner=Some((core.rows_memo, 1))) {
+      sql::SqlResult::Ok(each) => {
+        for pair in each { if pair.1.get(want).unwrap_or(0) > 0 { return true } }
+        false
+      }
+      sql::SqlResult::Err(e) => panic("tag_station_counts: " + e.message)
+    }
+  }
+  r23_must(read_p("Base") && !read_p("Dirty") && read_t("t-base") && !read_t("t-dirty"), "baseline project_reads")
+  let rb0 = core.db.soon_rollback_count()
+  let _ = core.db.in_soon_tx(r23_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = b.run(r23_chat_proj_sql(st, "p2", "Dirty", "t-dirty"), params=[])
+    b.run("INSERT OR REPLACE INTO chat_tag (station, id, tag, archived) VALUES (?, 'p2', 't-dirty', 0)", params=[base_codec::json_str(st)])
+  })
+  r23_must(read_p("Dirty") && read_t("t-dirty"), "cache absorbed uncommitted project_reads")
+  core.db.rollback_soon()
+  r23_must(core.db.soon_rollback_count() == rb0 + 1L, "rollback bumped count")
+  r23_must(read_p("Base") && !read_p("Dirty") && read_t("t-base") && !read_t("t-dirty"), "post-rollback project_reads match DB")
+  s.dispose()
+}
+
+test "r23_dbguard: InboxHandledHeld invalidates on soon_tx rollback" {
+  let (core, s) = ikb_open(effect::Runtime::new())
+  let k_base = "lock_pair:" + OPS_WS + ":base"
+  let k_dirty = "lock_pair:" + OPS_WS + ":dirty"
+  let raw_base = "{\"sub\":\"u-alice\",\"items\":[{\"key\":\"" + k_base + "\",\"source\":\"lock_pair\",\"title\":\"b\",\"what\":\"w\",\"at\":1,\"resolvedAt\":2}]}"
+  let raw_dirty = "{\"sub\":\"u-alice\",\"items\":[{\"key\":\"" + k_dirty + "\",\"source\":\"lock_pair\",\"title\":\"d\",\"what\":\"w\",\"at\":3,\"resolvedAt\":4}]}"
+  ikb_run(core, "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)", [
+    base_codec::json_str(OPS_WS), base_codec::json_str(INBOX_HANDLED_PREF), base_codec::json_str(raw_base),
+  ])
+  r23_must(r23_handled_keys(core) == k_base, "baseline handled")
+  r23_must(core.inbox_memo.handled.contains(OPS_WS), "handled cached")
+  let rb0 = core.db.soon_rollback_count()
+  let _ = core.db.in_soon_tx(r23_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)", params=[
+      base_codec::json_str(OPS_WS), base_codec::json_str(INBOX_HANDLED_PREF), base_codec::json_str(raw_dirty),
+    ])
+  })
+  r23_must(r23_handled_keys(core) == k_dirty, "cache absorbed uncommitted handled")
+  core.db.rollback_soon()
+  r23_must(core.db.soon_rollback_count() == rb0 + 1L, "rollback bumped count")
+  r23_must(r23_handled_keys(core) == k_base, "post-rollback handled matches DB")
+  s.dispose()
+}
+
+test "r23_dbguard: InboxShownHeld invalidates on soon_tx rollback" {
+  let (core, s) = ikb_open(effect::Runtime::new())
+  core.prefs_override = None
+  let doc_base = "{\"failsGone\":{\"" + OPS_WS + "\":[\"base\"]}}"
+  let doc_dirty = "{\"failsGone\":{\"" + OPS_WS + "\":[\"dirty\"]}}"
+  ikb_run(core, "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES ('prefs', ?, 1)", [base_codec::json_str(doc_base)])
+  let st0 = core.inbox_state_shown(OPS_WS)
+  r23_must(st0.dismissed.contains("fail:base") && !st0.dismissed.contains("fail:dirty"), "baseline shown")
+  r23_must(core.inbox_memo.shown.contains(OPS_WS), "shown cached")
+  let rb0 = core.db.soon_rollback_count()
+  let _ = core.db.in_soon_tx(r23_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES ('prefs', ?, 1)", params=[base_codec::json_str(doc_dirty)])
+  })
+  let st1 = core.inbox_state_shown(OPS_WS)
+  r23_must(st1.dismissed.contains("fail:dirty"), "cache absorbed uncommitted shown")
+  core.db.rollback_soon()
+  r23_must(core.db.soon_rollback_count() == rb0 + 1L, "rollback bumped count")
+  let st2 = core.inbox_state_shown(OPS_WS)
+  r23_must(st2.dismissed.contains("fail:base") && !st2.dismissed.contains("fail:dirty"), "post-rollback shown matches DB")
+  s.dispose()
+}
+
+test "r23_dbguard: InboxKeptHeld invalidates on soon_tx rollback and rejects rollback-only advance" {
+  let (core, s) = ikb_open(effect::Runtime::new())
+  let st = pcs_address(1)
+  let base_json = "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":1,\"title\":\"Base Title\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":1}}"
+  let dirty_json = "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":1,\"title\":\"Dirty Title\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":1}}"
+  ikb_run(core, "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, last_active, thread, json) VALUES (?, 'k1', 'k1', 0, 1.0, 5000, 1, ?)", [
+    base_codec::json_str(st), base_codec::json_str(base_json),
+  ])
+  let state = ikb_state([ikb_key(1, "k1")])
+  r23_must(r23_kept_titles(core, state) == "Base Title", "baseline kept title")
+
+  // Plain rollback invalidates cached dirty title.
+  let rb0 = core.db.soon_rollback_count()
+  let _ = core.db.in_soon_tx(r23_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE chat SET json=? WHERE station=? AND id='k1'", params=[base_codec::json_str(dirty_json), base_codec::json_str(st)])
+  })
+  r23_must(r23_kept_titles(core, state) == "Dirty Title", "cache absorbed uncommitted kept title")
+  core.db.rollback_soon()
+  r23_must(core.db.soon_rollback_count() == rb0 + 1L, "rollback bumped count")
+  r23_must(r23_kept_titles(core, state) == "Base Title", "post-rollback kept title matches DB")
+
+  // Rollback-only divergence: advance_kept_over_chat_writes given (g_dirty, g_after) matching table_generation("chat").
+  // Only soon_rollback_count() inside DbGuard::advance prevents serving the stale dirty title.
+  let rb1 = core.db.soon_rollback_count()
+  let _ = core.db.in_soon_tx(r23_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE chat SET json=? WHERE station=? AND id='k1'", params=[base_codec::json_str(dirty_json), base_codec::json_str(st)])
+  })
+  let g_dirty = core.db.table_generation("chat")
+  r23_must(r23_kept_titles(core, state) == "Dirty Title", "cache absorbed dirty title before advance")
+  core.db.rollback_soon()
+  let g_after = core.db.table_generation("chat")
+  r23_must(core.db.soon_rollback_count() == rb1 + 1L && g_after == g_dirty + 1L, "rollback bumped both")
+  core.inbox_memo.advance_kept_over_chat_writes(core.db, st, [], ArchivedTold::{ touched: false, keys: [], all: false }, g_dirty, g_after)
+  guard core.inbox_memo.kept.get(OPS_WS) is Some(h_rb) else { panic("expected kept after rollback advance") }
+  r23_must(!h_rb.chat_guard.is_valid(), "chat_guard cleared on rollback-only advance")
+  r23_must(r23_kept_titles(core, state) == "Base Title", "rollback-only advance rejected by DbGuard")
+  s.dispose()
+}

@@ -302,10 +302,10 @@ fn save_config(w : World, owner : TurnOwner, change : (Array[(String,base_codec:
   host_upkeep::update_config(w,owner.data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] { change(fields); Ok(true) })
 }
 
-fn station_network_fields(w : World, cfg : base_codec::Json, cloud : base_codec::Json) -> Array[(String, base_codec::Json)] {
+fn station_network_fields(w : World, cfg : base_codec::Json, _cloud : base_codec::Json) -> Array[(String, base_codec::Json)] {
   let net = prop(cfg, "network")
   let congestion = if field(net, "congestion") == "cubic" { "cubic" } else { "bbr" }
-  let dht_default = host_mesh::cloud_json_has_other_station(cloud)
+  let dht_default = false
   let dht_env_off = env_get(w, "STILLFAIL_NO_DHT") == Some("1")
   let dht = if dht_env_off {
     false

@@ -166,7 +166,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
         b.padding(.Is((0.0, 6.0, 0.0, 10.0)), loc="src/sfapp/history.pion@stillfail") |> ignore
         let label_w = fn(n : view::View) {
           n.words_redone() |> ignore
-          let size = sf::theme().t.ui * n.words_scale()
+          let size = sf::node_sp(n, sf::theme().t.ui)
           collections::arr_fold(labels, details_label_w, fn(m, l) { sf::dmax(m, ui::text_advance(l, size=size).ceil()) })
         }
         b.each(fn() { collections::arr_makei(usage().length(), fn(i) { i }) }, fn(i) { i }, fn(x, i) {

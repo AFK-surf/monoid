@@ -945,3 +945,55 @@ test "guarded upsert noop: batch 4 usage_rollup, count_fill, and overview_fit st
 
   sh.dispose()
 }
+
+test "guarded upsert noop: chat_tag meta writes update in place and skip unchanged values" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("gun-chat-tag-meta")
+  let db = pcb_ok(store::open_account_db(sh.sh, "gun-chat-tag-meta")).db
+  let _ = pcb_ok(db.exec("CREATE TABLE IF NOT EXISTS _meta_del_log (k TEXT)"))
+  let _ = pcb_ok(db.exec("CREATE TABLE IF NOT EXISTS _meta_mod_log (op TEXT, k TEXT)"))
+  let _ = pcb_ok(db.exec("CREATE TRIGGER _meta_del_trg AFTER DELETE ON meta BEGIN INSERT INTO _meta_del_log (k) VALUES (old.key); END"))
+  let _ = pcb_ok(db.exec("CREATE TRIGGER _meta_mod_ins AFTER INSERT ON meta BEGIN INSERT INTO _meta_mod_log (op, k) VALUES ('I', new.key); END"))
+  let _ = pcb_ok(db.exec("CREATE TRIGGER _meta_mod_upd AFTER UPDATE ON meta BEGIN INSERT INTO _meta_mod_log (op, k) VALUES ('U', new.key); END"))
+  let del_count = fn() -> Int { sql::col_int(mt_rows(db, "SELECT count(*) FROM _meta_del_log")[0], 0) }
+  let mod_count = fn() -> Int { sql::col_int(mt_rows(db, "SELECT count(*) FROM _meta_mod_log")[0], 0) }
+  let meta_rowid = fn(k : String) -> Int64 {
+    sql::col_int64(pcb_ok(db.all("SELECT rowid FROM meta WHERE key = ?", params=[base_codec::json_str(k)]))[0], 0)
+  }
+  let meta_val = fn(k : String) -> String {
+    sql::col_text(pcb_ok(db.all("SELECT value FROM meta WHERE key = ?", params=[base_codec::json_str(k)]))[0], 0)
+  }
+
+  // 1. Direct sql_meta_put: insert -> noop (0 changes) -> update (1 change, rowid preserved, 0 deletes).
+  gun_must(pcb_ok(db.run(store::sql_meta_put(), params=[base_codec::json_str(store::CHAT_MADE_KEY), base_codec::json_str("5")])) == 1, "meta seed made=5")
+  let r_made = meta_rowid(store::CHAT_MADE_KEY)
+  gun_must(pcb_ok(db.run(store::sql_meta_put(), params=[base_codec::json_str(store::CHAT_MADE_KEY), base_codec::json_str("5")])) == 0, "meta same value noop")
+  gun_must(del_count() == 0, "meta noop must not delete")
+
+  // 2. ensure_chat_tag with empty chat and made_val = "5" updates CHAT_MADE_KEY in place (0 deletes, rowid preserved).
+  let _ = pcb_ok(store::ensure_chat_tag(db))
+  gun_must(meta_val(store::CHAT_MADE_KEY) == store::CHAT_MADE, "ensure_chat_tag updated chat_made")
+  gun_must(meta_rowid(store::CHAT_MADE_KEY) == r_made, "ensure_chat_tag preserved chat_made rowid")
+  gun_must(del_count() == 0, "ensure_chat_tag chat_made must not delete row")
+  gun_must(pcb_ok(db.run(store::sql_meta_put(), params=[base_codec::json_str(store::CHAT_MADE_KEY), base_codec::json_str(store::CHAT_MADE)])) == 0, "chat_made replay noop")
+
+  // 3. ensure_chat_tag with non-empty chat, later=true, counts_changed=true, tags_changed=true
+  //    when chat_counts_rebuild and chat_tag_rebuild already equal "1": 0 deletes, 0 meta writes, rowids preserved.
+  let _ = pcb_ok(db.run(store::sql_meta_put(), params=[base_codec::json_str("chat_counts_rebuild"), base_codec::json_str("1")]))
+  let _ = pcb_ok(db.run(store::sql_meta_put(), params=[base_codec::json_str(store::CHAT_REMAKE), base_codec::json_str("1")]))
+  let r_counts = meta_rowid("chat_counts_rebuild")
+  let r_remake = meta_rowid(store::CHAT_REMAKE)
+  let _ = pcb_ok(db.exec("INSERT INTO chat (station, archived, id, ord, json) VALUES ('s1', 0, 'c1', 0, '{}')"))
+  let _ = pcb_ok(db.exec("DROP TRIGGER chat_counts_put"))
+  let _ = pcb_ok(db.exec("DROP TRIGGER chat_tag_set"))
+  let mod0 = mod_count()
+  let _ = pcb_ok(store::ensure_chat_tag(db, later=true))
+  let mod1 = mod_count()
+  gun_must(mod1 == mod0, "ensure_chat_tag with existing '1' remake meta flags must make 0 meta writes, got " + (mod1 - mod0).to_string())
+  gun_must(del_count() == 0, "ensure_chat_tag remake meta flags must not delete rows")
+  gun_must(meta_rowid("chat_counts_rebuild") == r_counts, "chat_counts_rebuild rowid preserved")
+  gun_must(meta_rowid(store::CHAT_REMAKE) == r_remake, "chat_tag_rebuild rowid preserved")
+
+  sh.dispose()
+}

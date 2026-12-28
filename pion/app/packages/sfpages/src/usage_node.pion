@@ -1984,7 +1984,10 @@ fn usage_year_node(parent : view::View, av : () -> Option[core_bus::TypedUsageAc
           .grow(.By(fn() { m.get().1.to_double() }), loc="src/sfpages/usage_node.pion@stillfail")
           .basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail")
-          .height(.By(fn() { Some(collections::cmp_maximum(14.0, ui::tree_theme().leading(.L3).unwrap_or(14.0) * parent.words_scale())) }), loc="src/sfpages/usage_node.pion@stillfail")
+          .height(.By(fn() {
+            let l = ui::style_words(ug_grid_label)
+            Some(collections::cmp_maximum(14.0, sf::node_sp_line(parent, l.size, l.line)))
+          }), loc="src/sfpages/usage_node.pion@stillfail")
           .clips(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
           |> ignore
           b.show(fn() { m.get().2 != "" }, fn(w) {

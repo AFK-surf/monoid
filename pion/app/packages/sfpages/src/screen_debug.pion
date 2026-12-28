@@ -851,15 +851,15 @@ fn debug_relaunch(s : ScreenSess, d : DebugLogs, app : DebugApp) -> Unit {
     return
   }
   d.last_app.set(Some(app))
-  debug_act(s, d, "screen.relaunch", [("app", codec::Json::String(app.id))], sf::t("web-pages.screen.debug.relaunched", args=[("name", debug_app_said(d, app))]), took=fn(ok) { if !ok { debug_apps_ask(s, d) } })
+  debug_act(s, d, "screen.relaunch", [("app", codec::Json::String(app.id))], sf::t("web-pages.screen.debug.relaunched", args=[("name", debug_app_said(d, app))]), app~, took=fn(ok) { if !ok { debug_apps_ask(s, d) } })
 }
 
 ///|
-/// `app` taken off the device, asked by the name it was shown by too: its station takes off none that has another by
-/// then. None of the device's apps as that is done, nor the one the next 重启 App is for, and those it has asked for
-/// again, whatever came of it.
+/// `app` taken off the device, asked by its name and the copy of it `app` says: its station takes off none of another
+/// name by then, nor another copy. None of the device's apps as that is done, nor the one the next 重启 App is for, and
+/// those it has asked for again, whatever came of it.
 fn debug_uninstall(s : ScreenSess, d : DebugLogs, app : DebugApp) -> Unit {
-  debug_act(s, d, "screen.uninstall", [("app", codec::Json::String(app.id)), ("name", codec::Json::String(app.name))], sf::t("web-pages.screen.debug.uninstalled", args=[("name", debug_app_said(d, app))]), took=fn(ok) {
+  debug_act(s, d, "screen.uninstall", [("app", codec::Json::String(app.id)), ("name", codec::Json::String(app.name)), ("copy", codec::Json::String(app.copy))], sf::t("web-pages.screen.debug.uninstalled", args=[("name", debug_app_said(d, app))]), app~, took=fn(ok) {
     if ok {
       if d.apps.untracked() is Some(all) { d.apps.set(Some(collections::arr_filter(all, fn(a) { a.id != app.id }))) }
       if d.last_app.untracked() is Some(last) && last.id == app.id { d.last_app.set(None) }
@@ -869,7 +869,7 @@ fn debug_uninstall(s : ScreenSess, d : DebugLogs, app : DebugApp) -> Unit {
 }
 
 ///|
-/// The device asked for the apps on it (`screen.apps`): the last ask's answer is what it has, whatever comes of one
+/// The device asked for the apps on it (`screen.apps`): the last ask's answer is what is drawn, whatever comes of one
 /// before it after that. Refused, what it has is not known.
 fn debug_apps_ask(s : ScreenSess, d : DebugLogs) -> Unit {
   if !s.is_active_principal() {
@@ -879,11 +879,16 @@ fn debug_apps_ask(s : ScreenSess, d : DebugLogs) -> Unit {
   let at = d.apps_asks
   d.apps_failed.set("")
   debug_ask(s, "screen.apps", debug_params(s, []), fn(r) {
+    // (a slow one's answer too says which copy of each there is: opened again and again, they are asked for each time)
+    if r is Ok(v) && at > d.apps_said {
+      d.apps_said = at
+      d.apps_were = collections::arr_map(settings::items(Some(v), "apps"), fn(a) { DebugApp::{ id: settings::text(Some(a), "id"), name: settings::text(Some(a), "name"), copy: settings::text(Some(a), "copy"), running: settings::flag(Some(a), "running") } })
+    }
     if at != d.apps_asks { return }
     // (as many rows in the place of a line: the list goes to its height)
     view::transition(fn() {
       match r {
-        Ok(v) => d.has_apps(collections::arr_map(settings::items(Some(v), "apps"), fn(a) { DebugApp::{ id: settings::text(Some(a), "id"), name: settings::text(Some(a), "name"), running: settings::flag(Some(a), "running") } }))
+        Ok(_) => d.has_apps(d.apps_were)
         Err(e) => {
           d.apps.set(None)
           d.apps_failed.set(settings::text(Some(e), "message"))
@@ -954,11 +959,13 @@ struct DebugLine {
 }
 
 ///|
-/// An app on the device, as `screen.apps` says it.
+/// An app on the device, as `screen.apps` says it. `copy`: which copy of it that is, another each time it is installed
+/// ("" of a station from before).
 #derive(Eq)
 struct DebugApp {
   id : String
   name : String
+  copy : String
   running : Bool
 }
 
@@ -969,7 +976,8 @@ struct DebugApp {
 /// `sets`: the asks of it or to set it on their way, `sets_doubt` where the device is to be asked again after them
 /// (debug_set_ask); `settings_up`: which time it was up as that was asked last (debug_up), 0 where it could not say;
 /// `settings_at`: the windows 调试 shows it in now, one for each. `apps`: the apps on the device as it last
-/// said them (None: not said since it started), `apps_failed` why it did not, `apps_asks` how often it was asked;
+/// said them (None: not said since it started, or asked again since and not said), `apps_were` the last it said all the
+/// same, to the `apps_said`th ask, `apps_failed` why it did not, `apps_asks` how often it was asked;
 /// `last_app`: the one last started again here, None while it is not known to be there. `link`, `place`, `push`: what was
 /// typed last to be opened, to move the device to, to be sent. `said`: what is to be said of what was done (tell); `pages`: the windows with a page
 /// of the device, one for each page.
@@ -990,8 +998,10 @@ struct DebugLogs {
   shown : signals::Signal[Bool]
   mut shown_set : Bool
   apps : signals::Signal[Option[Array[DebugApp]]]
+  mut apps_were : Array[DebugApp]
   apps_failed : signals::Signal[String]
   mut apps_asks : Int
+  mut apps_said : Int
   last_app : signals::Signal[Option[DebugApp]]
   link : signals::Ref[String]
   place : signals::Ref[String]
@@ -1135,8 +1145,10 @@ fn debug_logs_new() -> DebugLogs {
     shown_set: false,
     told: signals::signal(0),
     apps: signals::signal(Option::None, same=fn(a, b) { a == b }),
+    apps_were: [],
     apps_failed: signals::signal("", same=fn(a, b) { a == b }),
     apps_asks: 0,
+    apps_said: 0,
     last_app: signals::signal(Option::None, same=fn(a, b) { a == b }),
     link: signals::ref_new(""),
     place: signals::ref_new(""),
@@ -1316,9 +1328,10 @@ fn debug_record(s : ScreenSess, d : DebugLogs, on : Bool, took? : (Bool) -> Unit
 }
 
 ///|
-/// `op` of the device told, what comes back said (`done`, "" where that shows by itself; why not); `took`: told whether
-/// the device took it; `sets`: what of how the device is set it sets, and to what (debug_set_ask).
-fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : Array[(String, codec::Json)], done : String, took? : (Bool) -> Unit, sets? : (String, codec::Json)) -> Unit {
+/// `op` of the device told, what comes back said (`done`, "" where that shows by itself; why not, after which of its apps
+/// it was for, `app`); `took`: told whether the device took it; `sets`: what of how the device is set it sets, and to
+/// what (debug_set_ask).
+fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : Array[(String, codec::Json)], done : String, app? : DebugApp, took? : (Bool) -> Unit, sets? : (String, codec::Json)) -> Unit {
   if !s.is_active_principal() {
     return
   }
@@ -1326,6 +1339,7 @@ fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : Array[(String, c
   let params = debug_params(s, more)
   // (each setting is one of its own, and what is done with each app)
   let act = match sets { Some((name, _)) => name, None => op + settings::text(Some(params), "app") }
+  let whose = match app { Some(app) => debug_app_said(d, app), None => "" }
   let answered = fn(r : Result[codec::Json, codec::Json]) {
     if took is Some(f) { f(r is Ok(_)) }
     if my_gen != d.device_gen {
@@ -1333,7 +1347,11 @@ fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : Array[(String, c
     }
     d.tell(act, match r {
       Ok(_) => done
-      Err(e) => settings::text(Some(e), "message")
+      Err(e) => {
+        let why = settings::text(Some(e), "message")
+        // (its name last: whatever it is, none of it is taken for the `{why}` the words have a place for)
+        if whose == "" || why == "" { why } else { sf::t("web-pages.screen.debug.appFailed", args=[("why", why), ("name", whose)]) }
+      }
     })
   }
   if sets is Some(_) {
