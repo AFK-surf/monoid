@@ -14,9 +14,6 @@ struct TurnEnds {
   overload_said : Map[String, (String, (Int64, Int64, String))]
   // The turns that ended waiting on a person as before, by session, whose own wait still runs (kept_ask.pion).
   kept_waits : Map[String, String]
-  // The conversations, by session, told that their turn is to end so that a new one can begin (compacted_often.pion); ""
-  // once let go of for that. A station that starts knows of none: a wait in one is then over as any other.
-  told_to_end : Map[String, String]
   profiles : ProfilesSeen
   limit_checks : Map[String, LimitCheck]
   // The ends not taken yet, by session: those that came in as the station stops, left to its settling
@@ -61,7 +58,7 @@ struct PendingConnectSettle {
 }
 
 fn TurnEnds::new() -> TurnEnds {
-  TurnEnds::{ gave_up: Map::new(), overload_said: Map::new(), kept_waits: Map::new(), told_to_end: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), stops_told: Map::new(), failed_on: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new(), no_mcp_turns: Map::new(), no_mcp_answers: Map::new(), pending_connect_settle: Map::new() }
+  TurnEnds::{ gave_up: Map::new(), overload_said: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), stops_told: Map::new(), failed_on: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new(), no_mcp_turns: Map::new(), no_mcp_answers: Map::new(), pending_connect_settle: Map::new() }
 }
 
 fn note_runtime_mode(owner : TurnOwner, key : String, turn : String, has_mcp : Bool) -> Unit {
@@ -248,8 +245,6 @@ fn complete_turn_after_settle(
 ) -> Bool {
   let turn = run.turn
   let kept = if error.is_none() { keep_ask(db, owner, key, run) } else { None }
-  // (what it was told last may never have been read)
-  if run.direct_in_flight() || !run.steerable { let _ = owner.failover.turn_ends.told_to_end.remove(key) }
   let opener_said = gave_up_kept(owner, key, turn)
   let opener = opener_of_end(owner, key, turn, kept.is_some())
   match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener~, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run), owe=true, opener_said~) {

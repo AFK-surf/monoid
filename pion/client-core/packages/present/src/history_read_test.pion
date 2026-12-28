@@ -99,3 +99,17 @@ test "history does not depend on live activity" {
   if base_codec::json_get(full, "activity").is_none() || base_codec::json_get(lean, "activity").is_some() { panic("activity field") }
   if base_codec::json_stringify(hv_json(present_history(full, cx))) != base_codec::json_stringify(hv_json(present_history(lean, cx))) { panic("activity changed history") }
 }
+
+test "history marks a turn's ask for a new context in people's words, and as no end of it" {
+  let log = TimelineLog::new(0)
+  let _ = log.put(0, hi_index_entry("tool_call", "a", "chat_state", "{\"kind\":\"afresh\"}"))
+  let live = base_codec::json_obj([("loaded", base_codec::json_bool(true))])
+  for said in [("zh", "请求换新上下文"), ("en", "Asked to start the context afresh")] {
+    let (lang, words) = said
+    let items = present_history(live, HistoryContext::{ ..hread_context(), lang }, log=Some(log)).items.items
+    match if items.length() == 1 { Some(items[0].body) } else { None } {
+      Some(core_bus::TypedHistoryBody::Mark(mark)) => if mark.text != words || mark.ends.is_some() || mark.wait.is_some() { panic(lang + ": " + mark.text) }
+      _ => panic(lang + ": no mark in " + items.length().to_string())
+    }
+  }
+}

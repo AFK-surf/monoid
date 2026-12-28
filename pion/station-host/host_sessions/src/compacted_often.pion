@@ -1,76 +1,62 @@
 // A conversation compacted as often as the station is set to go on afresh after (config.json's `afreshAfterCompactions`): the next turn
-// that a message or a job brings begins a new one. One turn of hours would stay in the old one for ever, compacted again and again, so it
-// is told at each compaction from there on to end, with a record of its work, and to wait a moment if work is left. A wait that ends in a
-// conversation told so goes on in a new one. No other wait does: its agent was asked for no record. The station ends no turn for this,
-// which would cut off what it runs.
+// that a message or a job brings begins a new one (`maybe_clear_cold_context`). One turn of hours would stay in the old one for ever,
+// compacted again and again. So its agent is told so at each compaction from there on, and asks for the new one itself once it has put
+// its work in order (`chat_state` with kind "afresh"). That is done as when a person asks for one while a turn runs. The station changes
+// nothing unasked: it does not know what the agent has in hand, nor whether it read what it was told.
 
 import "base_codec"
+import "host_http"
+import "host_runtime"
 import "sql_db"
 
-/// After how many compactions this station goes on afresh. 0 where it is not set, or cannot be read.
-fn afresh_limit(data : String) -> Int64 {
-  match config_strict(data) { Some(cfg) => afresh_after_compactions_of(prop(cfg, "afreshAfterCompactions")).to_int64(); None => 0L }
-}
-
-/// Tells the turn `run` of `key` to end once its conversation was compacted that often: whether it was told. Not a turn that said its state,
-/// which ends by itself, nor one of outside people's chats (a plugin's), whose agent has no tool to read the old conversation back with.
-/// What cannot be read now is looked at again at the next compaction.
-fn tell_to_end(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, now_ms : Int64) -> Bool {
-  let limit = afresh_limit(owner.data)
-  if limit <= 0L { return false }
-  let row = match db.first("SELECT s.compactions,s.runtime_session_id FROM turns t JOIN sessions s ON s.key=t.session_key WHERE t.id=?1 AND t.session_key=?2 AND COALESCE(t.declared,'')=''", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-    Ok(Some(r)) => r
-    _ => return false
+/// How often the conversation of `key` was compacted, and after how often this station goes on afresh, once that is reached. None before
+/// it, where that cannot be read, and in outside people's chats (a plugin's), whose agent has no tool to read the old conversation with.
+fn compacted_enough(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[(Int64, Int64)] {
+  let limit = match config_strict(owner.data) { Some(cfg) => afresh_after_compactions_of(prop(cfg, "afreshAfterCompactions")).to_int64(); None => 0L }
+  if limit <= 0L || is_external_plugin_session(db, key) { return None }
+  match db.first("SELECT compactions FROM sessions WHERE key=?1 AND COALESCE(runtime_session_id,'')!=''", [base_codec::json_str(key)]) {
+    Ok(Some(r)) if int_column(r, "compactions") >= limit => Some((int_column(r, "compactions"), limit))
+    _ => None
   }
-  let (times, conversation) = (int_column(row, "compactions"), text_column(row, "runtime_session_id"))
-  if times < limit || conversation == "" || is_external_plugin_session(db, key) || !steer_notice(owner, run, end_now_note(times, limit), now_ms) { return false }
-  owner.failover.turn_ends.told_to_end.set(key, conversation)
-  true
 }
 
-fn end_now_note(times : Int64, limit : Int64) -> String {
-  "This conversation has been compacted " + times.to_string() + " times. The station is set to go on with you in a new one after " + limit.to_string() + ", but it can do so only between two turns, and this turn has not ended. Bring it to an end now. What people ask meanwhile comes first.\n" +
-  "- Finish the step you are on and start no new one. What only this conversation can reach (a background command, a terminal, a subagent) is lost with it: let it finish first. Start what has to run longer as a job (job_start).\n" +
-  "- Then write a short work record here, as your own text and not in the chat: what is done, what comes next, what still runs (jobs, tasks, other chats), and what you found out. You read it back with session_history in the new conversation.\n" +
-  "- If there is work left that you can go on with by yourself, end the turn after that with chat_state: kind \"waiting\", seconds 60, watch false, and for: a few words in the chat's language, such as \"going on in a moment\". This once, nothing of yours has to be running for it. The station then goes on with you in the new conversation as soon as it can, about a minute later. If you are asked about this wait here instead, just go on with your work.\n" +
+/// Tells the turn `run` of `key`, compacted just now, to ask for a new conversation, if it was compacted often enough: whether it was
+/// told. Not a turn that said its state, which ends by itself.
+fn tell_to_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, now_ms : Int64) -> Bool {
+  if turn_said_state(db, key, run.turn) { return false }
+  match compacted_enough(db, owner, key) {
+    Some((times, limit)) => steer_notice(owner, run, ask_note(times, limit), now_ms)
+    None => false
+  }
+}
+
+fn ask_note(times : Int64, limit : Int64) -> String {
+  "This conversation has been compacted " + times.to_string() + " times, and each time some of what you know is lost. The station is set to go on with you in a new one after " + limit.to_string() + ", as soon as you ask for it. Get your work ready for that now. What people ask meanwhile comes first.\n" +
+  "- Finish the step you are on and start no new one. What only this conversation can reach (a background command, a terminal, a subagent) ends with it: let it finish first. Start what has to run longer as a job (job_start), which goes on.\n" +
+  "- Then write a short work record here, as your own text and not in the chat: what is done, what comes next, what still runs (jobs, tasks, other chats), and what you found out. You read it back with session_history in the new conversation, and go on from it.\n" +
+  "- Then call chat_state with kind \"afresh\", by itself and as the last thing you do. The station stops this turn and goes on with you in the new conversation at once.\n" +
   "- If a job or a task has to end first, a person has to give or decide something, or nothing is left, end the turn with that state as usual."
 }
 
-/// The conversation `left` of `key` is let go of before a turn begins, if it was compacted `limit` times: whether it was. Not while its
-/// process has work in the background, which would end with it: the turn is told so at its next compaction.
-fn clear_compacted(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, left : String, limit : Int, now : Int64) -> Result[Bool, sql_db::SqlError] {
-  if owner.failover.going_tasks.contains(key) { return Ok(false) }
-  let said = notice_words(w_opt, owner.data).tr("station.notice.afreshCompactions", [])
-  let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    recheck_compactions_context_in_tx(t, key, left, limit, now, said)
-  })?
-  if cleared { context_cleared(owner, key, true) }
-  Ok(cleared)
-}
-
-/// The wait of `key` is over (`row`: its session's, let go of its conversation with it): whether what begins now is in a new conversation,
-/// as the old one was told. Not where the old one has to go on (`stays`): a turn tried again, or told that its work stopped with its
-/// process. What a person asked for meanwhile is done first. An error where the new one cannot begin: nothing is to begin then.
-fn wait_goes_afresh(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], key : String, stays : Bool, now_ms : Int64) -> Result[Bool, String] {
-  let _ = ensure_pending_afresh(w_opt, db, owner, row, key, now_ms)?
-  let left = text_column(row, "runtime_session_id")
-  if stays || owner.failover.turn_ends.told_to_end.get(key) != Some(left) { return Ok(false) }
-  // (let go of for this wait before, and what was to begin then could not)
-  if left == "" { return Ok(true) }
-  let limit = afresh_limit(owner.data)
-  if limit <= 0L { return Ok(false) }
-  match clear_compacted(w_opt, db, owner, key, left, limit.to_int(), now_ms) {
-    Ok(true) => {
-      row.set("runtime_session_id", base_codec::json_null())
-      owner.failover.turn_ends.told_to_end.set(key, "")
-      Ok(true)
-    }
-    Ok(false) => Ok(false)
-    Err(e) => Err("its new conversation cannot begin: " + e.message)
+/// The agent of `key` asks for a new conversation, and is given one as a person who asks for it is (`clear_session_at` with `read_back`):
+/// what it is answered. Refused before it was told to ask, and while something would be lost that nobody would then know of.
+fn asks_afresh(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> base_codec::Json {
+  if !owner.active.contains(key) { return text_result("no active turn", true) }
+  if compacted_enough(db, owner, key).is_none() {
+    return text_result("Only when a station notice asked you for it. Go on with your work, or end the turn with all_done, need_human or waiting.", true)
+  }
+  if owner.failover.going_tasks.contains(key) || owner.failover.pending_model_handoff.contains(key) || owner.failover.model_probe.contains(key) {
+    return text_result("Not yet: work that runs in the background of this conversation, or a change of your model that waits for this turn's end, would be lost. Let the work finish or stop it and call this again, or end the turn with all_done, need_human or waiting.", true)
+  }
+  let busy = "The station cannot do that at this moment. Go on with your work, and call this again in a while."
+  match clear_session_at(db, owner, key, true, now_ms, busy, busy, "", fn() -> Result[Unit, (Int, String)] { Ok(()) }) {
+    Ok(_) => text_result("Done: you go on in a new conversation.", false)
+    Err((_, why)) => text_result(why, true)
   }
 }
 
-/// What the new conversation of `key` begins with, its last turn having waited for `waited_for`.
-fn wait_over_afresh(key : String, waited_for : String) -> String {
-  "Your last turn ended waiting" + (if waited_for == "" { "" } else { " (for: " + waited_for + ")" }) + ", and it is time to go on, in this new conversation. Before it ended you were asked for a record of what is done, what comes next and what still runs: read that back first, with session_history of chat " + key + " (its last entries, where there is none). Then check the files and any operations, jobs and tasks already started, and go on from there; do not repeat completed actions. If something has to end first, wait for it as usual. Do not announce the new conversation. Post only if people need to know."
+/// `chat_state` called by the agent of `key`: kind "afresh" asks for a new conversation, any other says how the turn ends.
+fn chat_state_called(w : World, stop : host_runtime::CancelToken, waits : WaitPool, db : sql_db::Db, owner : TurnOwner, key : String, id : base_codec::Json, args : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
+  if field(args, "kind") == "afresh" { return Some(asks_afresh(db, owner, key, owner.wall_ms(w))) }
+  post_state_async(w, stop, waits, db, owner, key, id, args, done)
 }

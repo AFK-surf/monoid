@@ -1012,15 +1012,15 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, borrow_blocked) {
     return true
   }
-  let lost = !refill && !retrying && waited_on_stopped(owner, key)
-  // (while a new conversation asked for cannot begin, nothing starts in the old one, the wait asked again after a while)
-  let afresh = match wait_goes_afresh(Some(w), db, owner, srow, key, refill || retrying || lost, owner.wall_ms(w)) {
+  // (an afresh not rotated yet: rotated first; while it cannot be, nothing starts in the old context, the wait asked
+  // again after a while)
+  match ensure_pending_afresh(Some(w), db, owner, srow, key, owner.wall_ms(w)) {
     Err(err) => {
       io_eprintln(w, err)
       put_wait_off(db, owner, key, last, AFRESH_PENDING_RETRY_MS, secs, now_ms, now_mono_ms)
       return true
     }
-    Ok(afresh) => afresh
+    Ok(_) => ()
   }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) {
     Err(err) => {
@@ -1051,6 +1051,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if turn == "" { owner.release_slot(key); return false }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
   let _ = owner.nudging.remove(key)
+  let lost = !refill && !retrying && waited_on_stopped(owner, key)
   let again = if retrying { take_kept_start(owner, key, text_column(last, "id")) } else { None }
   let turn_kind = match again { Some(k) => k.kind; None => if refill || retrying || lost { "resume" } else { "nudge" } }
   match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
@@ -1069,10 +1070,9 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let body = if lost { station_drivers::BACKGROUND_STOPPED_WAITING } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
     // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
     let now_wall = owner.wall_ms(w)
-    let over = if afresh { wait_over_afresh(key, text_column(last, "wait_for")) } else { wait_over_prompt(secs) }
     match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {
-      Some(words) => { owner.progress_reminded.set(key, now_wall); over + "\n\n" + words }
-      None => over
+      Some(words) => { owner.progress_reminded.set(key, now_wall); wait_over_prompt(secs) + "\n\n" + words }
+      None => wait_over_prompt(secs)
     }
   }
   let prompt = match again { Some(k) => k.prompt; None => user_line(with_unread_words(body, text_column(last, "detail").ends_with(WORDS_UNREAD))) }

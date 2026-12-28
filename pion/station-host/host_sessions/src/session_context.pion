@@ -71,7 +71,7 @@ fn cleared_note(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Stri
   let threads = told_addresses(told)
   let list = threads.join(", ")
   let note = if read_back {
-    "This is a new conversation: your earlier one in this session is no longer used. Before you act on what comes below, read back from it what you need: session_history with chat " + key + " (the latest entries first; older ones with before)" + (if threads.length() == 0 { "" } else { ", and chat_history for " + list }) + "."
+    "This is a new conversation: your earlier one in this session is no longer used, and what you had under way there goes on here. Before you act on what comes below, read back from it what you need: session_history with chat " + key + " (the latest entries first; older ones with before)" + (if threads.length() == 0 { "" } else { ", and chat_history for " + list }) + "."
   } else {
     "People cleared your context: this is a new conversation in the same chat, and your earlier one in this session is no longer loaded. Read the chat back before you act on what comes below" + (if threads.length() == 0 { "" } else { ": chat_history for " + list }) + ". Your earlier work (session_history with chat " + key + ") is not to be read back by default: only when you need something from it."
   }
@@ -162,14 +162,14 @@ fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
 // `long-chat.test.ts`: when context compacts in a long chat (> LONG_CHAT messages), steer the active
 // steerable turn immediately with a station notice; otherwise (or if steer is refused) queue a one-shot
 // note to prepend to the next prompt in `start_runner`, consumed only once `Request::Written` confirms delivery.
-// A turn told to end (`tell_to_end`) is told that alone: its new conversation reads the chat back, and doing so here would
-// only bring on the next compaction.
+// A turn told to ask for a new conversation (`tell_to_ask`) is told that alone: the new one reads the chat back, and doing so here
+// would only bring on the next compaction.
 fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms~ : Int64 = 0L) -> Bool {
   let run = match owner.active.get(key) {
     Some(run) if (turn == "" || run.turn == turn) && run.can_steer_now() && !owner.stopping.contains(key) && !moving_here(owner, key) => Some(run)
     _ => None
   }
-  if run is Some(r) && tell_to_end(db, owner, key, r, now_ms) { return true }
+  if run is Some(r) && tell_to_ask(db, owner, key, r, now_ms) { return true }
   let long_note = match told_long_chat(db, key) {
     Some(n) => n
     None => return false
@@ -356,20 +356,15 @@ fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String,
   }
 }
 
-// What a chat is told is said in the station's language (none in a test block: in English).
-fn notice_words(w_opt : Option[World], data : String) -> host_upkeep::Words {
-  match w_opt {
-    Some(w) => host_upkeep::config_lang(w,data)
-    None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
-  }
-}
-
 // The clear asked while `turn` waited (`clear_session`), done now that it ended stopped. One kept for another turn
 // is let go, never done later. A person's afresh (`read_back`) keeps its wait and jobs and is said as going on.
 // Whether its context was let go (nothing is gone on with in the old one: `afresh_go_on`).
 fn clear_after_stopped_with(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64) -> Bool {
   let read_back = match owner.clearing.get(key) { Some((_,rb)) => rb; None => return false }
-  let words = notice_words(w_opt,owner.data)
+  let words = match w_opt {
+    Some(w) => host_upkeep::config_lang(w,owner.data)
+    None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  }
   let said = words.tr(if read_back { "station.notice.afreshContinuing" } else { cleared_notice(false) },[])
   match clear_after_stopped_at(db,owner,key,turn,said,now_ms) {
     Err((_,e)) => {
@@ -466,11 +461,11 @@ fn afresh_at_handover(w_opt : Option[World], e : SessionEngine, db : sql_db::Db,
 }
 
 // A person's afresh whose context could not be rotated (its turn's end, a handover): kept to be done before anything
-// starts in it (`ensure_pending_afresh`), never gone on with in the old one.
+// starts in it (`ensure_pending_afresh`), never gone on with in the old one. So too where that cannot be read now.
 fn afresh_pending_set(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(runtime_session_id,'')<>''", [base_codec::json_str(key)]) {
-    Ok(Some(_)) => owner.afresh_pending.set(key, true)
-    _ => ()
+    Ok(None) => ()
+    _ => owner.afresh_pending.set(key, true)
   }
 }
 
@@ -480,7 +475,10 @@ fn ensure_pending_afresh(w_opt : Option[World], db : sql_db::Db, owner : TurnOwn
   if !owner.afresh_pending.contains(key) { return Ok(false) }
   let left = text_column(row, "runtime_session_id")
   if left == "" { let _ = owner.afresh_pending.remove(key); return Ok(false) }
-  let words = notice_words(w_opt,owner.data)
+  let words = match w_opt {
+    Some(w) => host_upkeep::config_lang(w,owner.data)
+    None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  }
   let notice = afresh_notice(false)
   match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice) {
     Ok(_) => {
@@ -501,7 +499,10 @@ fn afresh_after_end(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, k
     _ => return false
   }
   if left == "" { return true }
-  let words = notice_words(w_opt,owner.data)
+  let words = match w_opt {
+    Some(w) => host_upkeep::config_lang(w,owner.data)
+    None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  }
   let notice = afresh_notice(end == "waiting")
   match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice) {
     Err((_,e)) => {
@@ -547,15 +548,30 @@ fn maybe_clear_cold_context_with(w_opt : Option[World], db : sql_db::Db, owner :
   let left = text_column(row,"runtime_session_id")
   if left == "" { return Ok(false) }
   let settings = match config_strict(owner.data) { Some(cfg) => context_view(cfg); None => return Ok(false) }
+  let words = fn() -> host_upkeep::Words {
+    match w_opt {
+      Some(w) => host_upkeep::config_lang(w,owner.data)
+      None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+    }
+  }
   let limit = afresh_after_compactions_of(prop(settings,"afreshAfterCompactions"))
-  if limit > 0 && count_number(row,"compactions") >= limit.to_double() && clear_compacted(w_opt,db,owner,key,left,limit,now.to_int64())? { return Ok(true) }
+  if limit > 0 && count_number(row,"compactions") >= limit.to_double() {
+    let said = words().tr("station.notice.afreshCompactions",[])
+    let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+      recheck_compactions_context_in_tx(t,key,left,limit,now.to_int64(),said)
+    })?
+    if cleared {
+      context_cleared(owner,key,true)
+      return Ok(true)
+    }
+  }
   // (nothing set to go afresh, by the chat or either switch: its usage not read)
   if sql_db::row_val(row,"afresh") is Null && !(prop(settings,"afreshWhenCold") is Bool(true)) && !(prop(settings,"agyColdAfterHour") is Bool(true)) { return Ok(false) }
   let ctx = usage_context(db,key,fn(_model : String) -> Option[readops_local::Price] { None })?
   let above = match cold_above(row,settings,ctx) { Some(v) => v; None => return Ok(false) }
   if expired_above(ctx,text_column(row,"runtime"),above,now,prop(settings,"agyColdAfterHour") is Bool(true)).is_none() { return Ok(false) }
   let models = if above > 0.0 { Some(cold_catalog_models(owner.data)) } else { None }
-  let said = notice_words(w_opt,owner.data).tr("station.notice.afreshCold",[])
+  let said = words().tr("station.notice.afreshCold",[])
   let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     recheck_cold_context_in_tx(t,key,left,now.to_int64(),settings,models,said)
   })?
@@ -618,9 +634,6 @@ fn context_cleared(owner : TurnOwner, key : String, read_back : Bool) -> Unit {
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
   if read_back { owner.read_back.set(key,true) } else { let _ = owner.read_back.remove(key) }
   let _ = owner.afresh_pending.remove(key)
-  let _ = owner.failover.turn_ends.told_to_end.remove(key)
-  // (the new conversation begins with that note itself: `cleared_note`)
-  let _ = owner.long_chat_pending.remove(key)
 }
 
 // The session's runtime started ahead of a message (hub.ts `warm`, the actor's `warm`): a process this host keeps warm
