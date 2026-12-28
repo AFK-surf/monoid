@@ -586,10 +586,8 @@ fn live_publish(
     let planned = planned_res?
     let passed = match planned {
       PlanRetry(clear_proven) => {
-        if clear_proven {
-          proven.clear()
-          if let Some(vp) = verified_packs { vp.clear() }
-        }
+        if clear_proven { proven.clear() }
+        if let Some(vp) = verified_packs { if clear_proven { vp.clear() } else { vp.step.clear() } }
         retries += 1
         if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
         pass -= 1
@@ -657,7 +655,7 @@ fn live_publish(
             Ok(v) => v
             Err(e) if e == LIVE_PRECHECK_RETRY && retries >= LIVE_MAX_COMMIT_RETRIES => None
             Err(e) if e == LIVE_PRECHECK_RETRY => {
-              note_commit(); if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+              note_commit(); if let Some(vp) = verified_packs { vp.step.clear() }
               retries += 1; if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
               pass -= 1; continue
             }
@@ -667,7 +665,7 @@ fn live_publish(
           match live_verify_staged_unlocked(plan, stager, carry, plan.cat.client.catalog_time()) {
             Ok(true) => ()
             Ok(false) => {
-              note_commit()
+              note_commit(); if let Some(vp) = verified_packs { vp.step.clear() }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
@@ -718,10 +716,8 @@ fn live_publish(
               None
             }
             Retry(clear_proven) => {
-              if clear_proven {
-                proven.clear()
-                if let Some(vp) = verified_packs { vp.clear() }
-              }
+              if clear_proven { proven.clear() }
+              if let Some(vp) = verified_packs { if clear_proven { vp.clear() } else { vp.step.clear() } }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }

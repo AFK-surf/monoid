@@ -55,6 +55,7 @@ fn coa_empty_plan(cat : Catalog, view : LiveView, target : station_replica::Norm
     confirmed_broken_locators: Map::new(), existing: Map::new(), init_pages: Map::new(),
     mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
     sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    inv_refreshed: false, inv_absent: [],
   }
 }
 

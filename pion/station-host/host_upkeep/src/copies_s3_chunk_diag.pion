@@ -99,11 +99,12 @@ struct S3StepStats {
   mut skip_oversized : Int
   mut skip_read_err : Int
   mut last_step_log_ms : Int64
+  mut step_reuse : String
   mut on_progress : (S3StepStats) -> Unit
 }
 
 fn S3StepStats::new() -> S3StepStats {
-  S3StepStats::{ uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, remaining_known: false, uploaded_logs: 0, packs_added: 0, hard_evicts: 0, snapshot_hard_evicts: 0, rolled_back: false, gen_short: "", rem_scope: "all", plan_ms: 0L, upload_ms: 0L, commit_ms: 0L, skip_missing: 0, skip_oversized: 0, skip_read_err: 0, last_step_log_ms: -1L, on_progress: fn(_) {} }
+  S3StepStats::{ uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, remaining_known: false, uploaded_logs: 0, packs_added: 0, hard_evicts: 0, snapshot_hard_evicts: 0, rolled_back: false, gen_short: "", rem_scope: "all", plan_ms: 0L, upload_ms: 0L, commit_ms: 0L, skip_missing: 0, skip_oversized: 0, skip_read_err: 0, last_step_log_ms: -1L, step_reuse: "", on_progress: fn(_) {} }
 }
 
 fn s3_skipped_attachments_line(target_id : String, missing : Int, stats : S3StepStats) -> String {
@@ -460,7 +461,8 @@ fn s3_log_stepped(
       " rem_scope=" + (if !ss.remaining_known { "uncomputed" } else if ss.rem_scope != "" { ss.rem_scope } else { "all" }) +
       " plan_ms=" + (if ss.plan_ms < 0L { 0L } else { ss.plan_ms }).to_string() +
       " upload_ms=" + (if ss.upload_ms < 0L { 0L } else { ss.upload_ms }).to_string() +
-      " commit_ms=" + (if ss.commit_ms < 0L { 0L } else { ss.commit_ms }).to_string()
+      " commit_ms=" + (if ss.commit_ms < 0L { 0L } else { ss.commit_ms }).to_string() +
+      (if ss.step_reuse != "" { " step_reuse=" + ss.step_reuse } else { "" })
       None => ""
     }
     log_err("copies: S3 target=" + s3_target_tag(target_id) + " stepped yields=" + yields.to_string() + " elapsed_ms=" + ms.to_string() + tail)

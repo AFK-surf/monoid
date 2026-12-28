@@ -8,21 +8,13 @@ import "station_sys"
 
 // What a sync the stop, or a change of the settings, cut short answers.
 let S3_STOPPED : String = "S3 backup cancelled"
-
 let live_stale : String = "The backup changed during export. Export it again."
-
 let LIVE_STEP_YIELDED : String = "Live publication yielded for newer head"
-
 let LIVE_VERIFIED_PACKS_TTL_MS : Int64 = 3600000L
-
 let LIVE_VERIFIED_PACKS_MAX : Int = 4096
-
 let LIVE_VERIFIED_PACKS_MAX_ENTRIES : Int = 65536
-
 let LIVE_INVENTORY_YIELD_MS : Int64 = 20000L
-
 let LIVE_PREFETCH_LOG_FILE_MAX : Int64 = 1048576L
-
 let LIVE_PREFETCH_LOG_TOTAL_MAX : Int64 = 8388608L
 
 fn live_prefetch_tail_logs(data : String, head : station_replica::Head) -> Map[String, Bytes] {
@@ -79,10 +71,11 @@ struct LiveVerifiedPacks {
   mut sweep_seq : Int
   mut total_entries : Int
   mut earliest_verified_at_mono_ms : Int64
+  step : LiveStepReuse
 }
 
 fn LiveVerifiedPacks::new() -> LiveVerifiedPacks {
-  LiveVerifiedPacks::{ packs: Map::new(), sweep_seq: -1, total_entries: 0, earliest_verified_at_mono_ms: 0L }
+  LiveVerifiedPacks::{ packs: Map::new(), sweep_seq: -1, total_entries: 0, earliest_verified_at_mono_ms: 0L, step: LiveStepReuse::new() }
 }
 
 fn LiveVerifiedPacks::clear(self : LiveVerifiedPacks) -> Unit {
@@ -90,6 +83,7 @@ fn LiveVerifiedPacks::clear(self : LiveVerifiedPacks) -> Unit {
   self.sweep_seq = -1
   self.total_entries = 0
   self.earliest_verified_at_mono_ms = 0L
+  self.step.clear()
 }
 
 fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit {
@@ -110,8 +104,8 @@ fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit
 }
 
 fn LiveVerifiedPacks::prepare(self : LiveVerifiedPacks, sweep_seq : Int) -> Unit {
-  if self.packs.length() > 0 && self.sweep_seq != sweep_seq { self.clear() }
-  if self.packs.length() == 0 { self.sweep_seq = sweep_seq }
+  if (self.packs.length() > 0 || self.step.pin != "") && self.sweep_seq != sweep_seq { self.clear() }
+  if self.packs.length() == 0 && self.step.pin == "" { self.sweep_seq = sweep_seq }
 }
 
 fn live_verified_pack_expired(vp : LiveVerifiedPack, now_mono_ms : Int64) -> Bool {

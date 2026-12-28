@@ -344,8 +344,8 @@ struct LivePlan {
   confirmed_broken_locators : Map[String, String]
   existing : Map[String, Bool]
   init_pages : Map[String, String]
-  mod_seq : Int
-  sweep_seq : Int
+  mod_seq : Int; sweep_seq : Int
+  inv_refreshed : Bool; inv_absent : Array[String]
 }
 
 fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
@@ -490,14 +490,10 @@ fn live_commit_pass(
   rollback_paths : Option[Array[String]] = None,
 ) -> Result[LiveCommitOutcome, String] {
   let t_enter = clock_monotonic_us() / 1000L
-  let mut t_seg = t_enter
-  let mut seg_kind = 1
-  let mut sweep_acc = 0L
-  let mut head_started = false
+  let mut t_seg = t_enter; let mut seg_kind = 1
+  let mut sweep_acc = 0L; let mut head_started = false
   let res = fn() -> Result[LiveCommitOutcome, String] {
-    let gen = head.gen
-    let ws = head.workspace
-    let target = level.client.target
+    let gen = head.gen; let ws = head.workspace; let target = level.client.target
     let contended = catalog_mod_seq(target, ws, head.origin) != plan.mod_seq
     let round_swept = catalog_sweep_seq(target, ws, head.origin) != plan.sweep_seq
     let obj_swept = round_swept || carry.swept
@@ -537,7 +533,7 @@ fn live_commit_pass(
     } else {
       if let Some(pw) = prewrite {
         if let Some(err) = pw.stale_read_err {
-          return if allow_contended_retry { Ok(Retry(true)) } else { Err(err) }
+          return if allow_contended_retry { Ok(Retry(false)) } else { Err(err) }
         }
         if let Some(sp) = pw.snap { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }
       }
@@ -560,6 +556,7 @@ fn live_commit_pass(
           None => return Err("Missing rollback delete collector")
         }
       }
+      if let Some(vp) = verified_packs { vp.step.clear() }
       return Ok(Stepped)
     }
     let now_ms = cat.client.catalog_time()
@@ -657,6 +654,7 @@ fn live_commit_pass(
           if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
           cat.unpublished = None
           live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
+          live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, true, now_mono_ms)
         }
         for hash in inv.present.keys() { proven.set(hash, true) }
         on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
@@ -780,6 +778,7 @@ fn live_commit_pass(
     if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
     cat.unpublished = None
     live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
+    live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, stager.files_left || plan.partial || stager.stepped, now_mono_ms)
     for hash in inv.present.keys() { proven.set(hash, true) }
     if stager.files_left || plan.partial || stager.stepped || wire_partial {
       on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
@@ -791,5 +790,6 @@ fn live_commit_pass(
     Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial }))
   }()
   if !head_started { live_cs_settle_exit(commit_stats, seg_kind, t_enter, t_seg, sweep_acc) }
+  if match res { Ok(Retry(_)) | Err(_) => true; _ => false } { if let Some(vp) = verified_packs { vp.step.clear() } }
   res
 }
