@@ -30,7 +30,7 @@ fn sst_stage(mode : String, win : (Double, Double, Int), lang : String, comma : 
 /// the picture out.
 fn sst_foot(t : ui::Tester) -> (Option[ui::SemNode], Array[ui::SemNode]) {
   let out : Array[ui::SemNode] = []
-  for key in ["desktop.contextMenu.copyImage", "web-main.stations.saveToPhotos", "web-main.chat.shareExcerpt.save"] {
+  for key in ["android-misc.drive.share", "desktop.contextMenu.copyImage", "web-main.stations.saveToPhotos", "web-main.chat.shareExcerpt.save"] {
     out.extend(t.all(.Button, label=sf::t(key)))
   }
   let low = collections::arr_fold(out, 0.0, fn(y, b) { if b.rect.1 > y { b.rect.1 } else { y } })
