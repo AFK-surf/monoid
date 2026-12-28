@@ -72,7 +72,7 @@ struct MenuDesk {
 
 ///|
 /// The first window `w` wide, in the made-up core's `mode` ("chat": s-c1 open; any other as it opens itself).
-fn menu_desk(mode? : String, w? : Double) -> MenuDesk {
+fn menu_desk(mode? : String, w? : Double, heard? : Bool) -> MenuDesk {
   let mode = mode.unwrap_or("chat")
   new_run()
   let calls : Array[Made] = []
@@ -116,7 +116,13 @@ fn menu_desk(mode? : String, w? : Double) -> MenuDesk {
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.set_window_beside_size(1, 960.0, 780.0)
-  MenuDesk::{ t: t, src: src, calls: calls, bar: menu_heard(t), fronted: windows_come(), searched: searched, searches_left: searches_left, over: over, without: without }
+  let bar = if heard.unwrap_or(true) {
+    menu_heard(t)
+  } else {
+    t.set_window_state(0, true, true)
+    signals::ref_new("")
+  }
+  MenuDesk::{ t: t, src: src, calls: calls, bar: bar, fronted: windows_come(), searched: searched, searches_left: searches_left, over: over, without: without }
 }
 
 ///|
