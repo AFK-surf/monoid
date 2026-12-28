@@ -823,6 +823,7 @@ pub fn browse_key(p : Place, c : Chosen, rows : Array[Spot], name : String, shif
       } else if p.write {
         let d = db_done()
         d.rename = Some(s)
+        d.show = Some((s.folder, s.name))
         Some(d)
       } else {
         Some(db_open_spot(p, s))
