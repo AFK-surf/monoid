@@ -152,14 +152,16 @@ pub fn lock_device_label(label : String) -> Option[LockDeviceLabel] {
   lock_device_label_with(label, device_label_match_words())
 }
 
+fn lock_named_parts_from(parts : LockDeviceLabel, product_name : String, app_words : String, unnamed : String) -> (String, String, String, Bool) {
+  let brand = if parts.brand == "still.fail mbui" { product_name } else { parts.brand }
+  let machine = if parts.machine.length() > 0 { parts.machine } else { unnamed }
+  (parts.app + " " + brand, brand + app_words, machine, parts.app == "android" || parts.app == "ios")
+}
+
 /// The localized app and machine from a current or legacy device label.
 pub fn lock_named_device_parts(label : String, lang : String, origin : String) -> Option[(String, String, String, Bool)] {
   match lock_device_label(label) {
-    Some(parts) => {
-      let brand = if parts.brand == "still.fail mbui" { i18n::product_of(origin).name } else { parts.brand }
-      let machine = if parts.machine.length() > 0 { parts.machine } else { i18n::tr(lang, "web-pages.security.unnamed") }
-      Some((parts.app + " " + brand, brand + device_app_words(lang, parts.app), machine, parts.app == "android" || parts.app == "ios"))
-    }
+    Some(parts) => Some(lock_named_parts_from(parts, i18n::product_of(origin).name, device_app_words(lang, parts.app), i18n::tr(lang, "web-pages.security.unnamed")))
     None => None
   }
 }
@@ -243,11 +245,7 @@ fn lock_device_display_with(kind : String, label : String, older : Bool, text : 
     text.app_device
   }
   match lock_device_label_with(label, text.match_words) {
-    Some(parts) => {
-      let brand = if parts.brand == "still.fail mbui" { text.product_name } else { parts.brand }
-      let machine = if parts.machine.length() > 0 { parts.machine } else { text.unnamed }
-      (parts.app + " " + brand, brand + text.app_words_for(parts.app), machine, parts.app == "android" || parts.app == "ios")
-    }
+    Some(parts) => lock_named_parts_from(parts, text.product_name, text.app_words_for(parts.app), text.unnamed)
     None => ("", "", if label.length() > 0 { label } else { no_name }, false)
   }
 }
