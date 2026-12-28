@@ -12,8 +12,8 @@
 ///| tier by `spilloverOn`, where the current account is asked again, so a fresh pick and a kept session agree on
 ///| every tier. A turn asking to move (`auth_fail`, `rate_limit`, `cap_full`, `repick`) never keeps it. Accounts
 ///| paid for already come before metered ones, metered ones by `priority`, the rest by score (when using default
-///| scorers, ties break by fewer `globalActiveSessions` before ids; the top `topK`, 3 by default); a sleeping
-///| station picked is `wakeup`.
+///| scorers (omitted, built-in, or compiled `default:turn` / `legacy:turn`), ties break by fewer
+///| `globalActiveSessions` before ids; the top `topK`, 3 by default); a sleeping station picked is `wakeup`.
 
 import "form"
 
@@ -127,7 +127,7 @@ fn Ctx::route(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
           }
           _ => ()
         }
-        let picks = self.route_tier(station, tier, tols, scorers, cs, ordered=rule.strict_scorer_order, tie_active=rule.scorers.length() == 0)
+        let picks = self.route_tier(station, tier, tols, scorers, cs, ordered=rule.strict_scorer_order, tie_active=uses_default_turn_scorers(rule))
         if picks.length() > 0 {
           self.trace_tier(tier, pool, "matched", "")
           self.skip_rest(rule, ti)
