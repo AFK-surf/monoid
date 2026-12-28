@@ -11,7 +11,7 @@ import { calibratedIds, coldIds, hits, inspect, samples, smallBranches, summariz
 // @ts-expect-error: the profiler is plain JavaScript
 import { heldFixture, prepareVisit } from "../pion/app/scripts/profile-web-fixture.mjs";
 // @ts-expect-error: the profiler is plain JavaScript
-import { holdList, holdLogin, loginReady, observeReconnect, observeWasm, readProfile, replies } from "../pion/app/scripts/profile-web-probe.mjs";
+import { holdList, holdLogin, loginOpening, loginReady, observeReconnect, observeWasm, readProfile, replies } from "../pion/app/scripts/profile-web-probe.mjs";
 // @ts-expect-error: the profiler is plain JavaScript
 import { bundle, checkTraffic, publish, serve, settleProfile } from "../pion/app/scripts/profile-web-split.mjs";
 
@@ -294,6 +294,14 @@ test("a disabled or still opening sign-in button is not a checkpoint", () => {
   assert(!loginReady({ ...button, disabled: true }));
   assert(!loginReady({ ...button, getAttribute: () => "true" }));
   assert(!loginReady({ ...button, innerText: "Opening" }));
+});
+
+test("a button disabled by aria-disabled alone is opening", () => {
+  // Invar's page does not set the native property (the app that carries it is only built in the merge queue).
+  const button = { innerText: "Opening", disabled: false, getAttribute: (name: string) => name === "aria-disabled" ? "true" : null };
+  assert(loginOpening(button));
+  assert(!loginOpening({ ...button, getAttribute: () => null }));
+  assert(!loginOpening({ ...button, innerText: "Sign in or sign up" }));
 });
 
 test("hold only the matching auth reply, then return that reply once", async () => {

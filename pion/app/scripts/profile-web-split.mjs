@@ -20,7 +20,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { setTimeout as delayFrame } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { heldFixture, prepareVisit } from "./profile-web-fixture.mjs";
-import { observeWasm, observeReconnect, readProfile, observePage, replies, loginReady, holdLogin, holdList } from "./profile-web-probe.mjs";
+import { observeWasm, observeReconnect, readProfile, observePage, replies, loginOpening, loginReady, holdLogin, holdList } from "./profile-web-probe.mjs";
 import { modules, samples, digest, hits, inspect, instrument, calibration, makeSplit, saveFailureMap } from "./profile-web-binary.mjs";
 
 const repo = resolve(import.meta.dirname, "../../..");
@@ -269,7 +269,7 @@ async function visit(page, origin, fixture, state, sizes, out, mode, fail) {
     }
     const data = scene === "login" ? fixture.data : await prepareVisit(page, origin, state, sample, fixture);
     page.on("worker", w => { if (w.url().endsWith("/src/core/worker.ts")) worker = w; });
-    await page.addInitScript({ content: probe(mode) + `(${observePage})(${JSON.stringify(sample)},${JSON.stringify(data)},${replies},${loginReady},${holdLogin},${holdList});` });
+    await page.addInitScript({ content: probe(mode) + `(${observePage})(${JSON.stringify(sample)},${JSON.stringify(data)},${replies},${loginOpening},${loginReady},${holdLogin},${holdList});` });
     const path = scene === "chat" ? `/o/${data.station}/${data.session}?web=1` : "/";
     await page.goto(origin + path, { waitUntil: "domcontentloaded" });
     if (scene === "login") await turnLogin(page);
