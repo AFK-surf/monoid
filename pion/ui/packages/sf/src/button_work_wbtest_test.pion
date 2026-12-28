@@ -593,8 +593,8 @@ test "a button never at work and never done has nothing made for either; one tha
     if nodes[1].0 > nodes[0].0 + 1 || nodes[2].0 > nodes[0].0 + 1 || nodes[3].0 > nodes[0].0 + 2 { panic("icon=\{icon}: \{nodes[0].0} nodes, \{nodes[1].0} where it may be at work, \{nodes[2].0} where it may be done, \{nodes[3].0} where both") }
     if nodes[1].1 > nodes[0].1 + 1 { panic("icon=\{icon}: \{nodes[0].1} bindings, \{nodes[1].1} where it may be at work") }
   }
-  // (its icon given way to: the same; its first work done, as many nodes again and one binding more, for a reader told
-  // whether it is at work; no more than that for the next)
+  // (its icon given way to: the same; its first work done, as many nodes again and two bindings more, for a reader told
+  // whether it is at work and for the hand on it; no more than that for the next)
   let busy = signals::signal(false, same=fn(a, b) { a == b })
   let key = fn(work : Option[() -> Bool]) {
     bw_case(false, 0, 1.0, 300.0, fn(col) { icon_button_node(col, "refresh", fn() { "Refresh" }, fn() { }, busy?=work, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore })
@@ -607,7 +607,7 @@ test "a button never at work and never done has nothing made for either; one tha
   if held(t).1 <= rest.1 { panic("an icon's: at work, no binding more") }
   busy.set(false)
   let after = held(t)
-  if after.0 != rest.0 || after.1 > rest.1 + 1 { panic("an icon's: its work done, \{after.0} nodes and \{after.1} bindings, \{rest.0} and \{rest.1} before it") }
+  if after.0 != rest.0 || after.1 > rest.1 + 2 { panic("an icon's: its work done, \{after.0} nodes and \{after.1} bindings, \{rest.0} and \{rest.1} before it") }
   busy.set(true)
   held(t) |> ignore
   busy.set(false)
@@ -984,7 +984,17 @@ test "a way of telling turned off, that on its way: shown so at once, a ring in 
     turn()
     t.draw()
     if turned() || pressed.v != 1 { panic("\{tag}: pressed again on its way, taken") }
-    busy.set(false)
+    // (nor by a hand down then on its switch, or on the rest of its tile, let go once it is answered)
+    for spot in [told().rect, collections::opt_unwrap(at[0])] {
+      let (kx, ky, kw, kh) = spot
+      busy.set(true)
+      t.draw()
+      t.press_at(kx + kw / 2.0, ky + kh / 2.0)
+      busy.set(false)
+      t.draw()
+      t.release(kx + kw / 2.0, ky + kh / 2.0)
+      if turned() || pressed.v != 1 { panic("\{tag}: pressed on its way at \{bw_at(spot)}, let go once answered, taken") }
+    }
     bw_frames(t, 300.0, steady)
     if !ring().is_empty() || turned() { panic("\{tag}: answered, still turning or on again") }
     if !comma && !(t.rect_of("Hidden") is Some(_)) { panic("\{tag}: answered, its state not said") }
@@ -997,7 +1007,7 @@ test "a way of telling turned off, that on its way: shown so at once, a ring in 
 }
 
 ///|
-test "a control at work in a row that is pressed too: a press on it, by the mouse or a finger, is neither its own nor the row's; not lit under the pointer, nothing of it sunk or rippling as it is held, read out as it says it is, as one that cannot be pressed; done, its own again" {
+test "a control at work in a row that is pressed too: a press on it, by the mouse or a finger, is neither its own nor the row's; not lit under the pointer, nothing of it sunk or rippling as it is held, read out as it says it is, as one that cannot be pressed; done, its own again, but of no hand that was down before it was drawn done, let go or heard of after" {
   for comma in [false, true] {
     for kind in ["icon", "button", "box", "ripple", "words", "send", "round", "panel", "float", "pill"] {
       // (named by its words alone, or saying more of itself: of a floating button what is given back is its room)
@@ -1094,6 +1104,33 @@ test "a control at work in a row that is pressed too: a press on it, by the mous
         t.run_for(past_button_ms)
         if !said(false) { panic("\{tag}: done, not read out as it says it is, or still said not to be pressed") }
         pressed((4, 1), "done")
+        if more { continue }
+        // (down before its work, or where no frame drew that, as any)
+        for finger in [true, false] {
+          t.host_says_finger(Some(finger))
+          for how in ["let go after", "heard of after", "before a frame", "down before it", "its work not drawn"] {
+            let (was, undrawn) = (keys.v, how == "its work not drawn")
+            let put = fn(kind : Int, at : Double) { t.touch_at(kind, mx, my, at) }
+            if how == "down before it" { put(0, t.time()) }
+            busy.set(true)
+            if !undrawn { t.run_for(100.0) }
+            let at = t.time()
+            if how == "let go after" { put(0, at) }
+            t.advance(8.0)
+            busy.set(false)
+            if how == "before a frame" || undrawn { put(0, t.time()) }
+            t.draw()
+            t.advance(8.0)
+            if how == "heard of after" { put(0, at) }
+            t.advance(40.0)
+            put(2, t.time())
+            t.move_to(290.0, 400.0)
+            t.run_for(part_whole_ms)
+            let own = if how == "down before it" || undrawn { 1 } else { 0 }
+            if (keys.v - was, rows.v) != (own, 1) { panic("\{tag}, by \{if finger { "a finger" } else { "the mouse" }} \{how}: \{keys.v - was} presses its own, \{rows.v} the row's") }
+          }
+        }
+        pressed((keys.v + 2, 1), "pressed since")
       }
     }
   }

@@ -608,6 +608,74 @@ test "what came of what was asked, said in a narrow window: over the keys under 
 }
 
 ///|
+test "what came of a picture of the screen, said in a wide window by touch: on no key of the row under a device wider than tall, its own there to press at once" {
+  let why = "没有成功，再试一次；还不行就重启这台模拟器"
+  for size in [(1280.0, 600.0), (844.0, 390.0), (960.0, 540.0), (1280.0, 800.0)] {
+    for beside in [false, true] {
+      let (w, h) = size
+      let tag = "\{w}x\{h}, 调试 beside it \{beside}"
+      let (r, ways) = rs_rig(w, h, 2)
+      rs_pane(r, beside)
+      let shot = tr("web-pages.screen.device.shot")
+      rs_press(r, shot)
+      rs_answer(r, ways, rs_no(why))
+      let (x, y, wide, high) = rs_key(r, shot).rect
+      match r.t.rect_of(why) {
+        Some((_, top, _, tall)) if top + tall <= y || top >= y + high => ()
+        said => panic("\{tag}: said " + (if said is Some((_, top, _, tall)) { "from \{top} to \{top + tall}, its key from \{y} to \{y + high}" } else { "nowhere" }))
+      }
+      rs_tap(r, (x, y, wide, high))
+      if r.told("screen.screenshot").length() != 2 { panic("\{tag}: its key pressed with that there, asked \{r.told("screen.screenshot").length()} times") }
+      rs_answer(r, ways, rs_no(why))
+      rs_pane(r, false)
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "a key of the device's turning for what it asked, pressed then: let go once that is answered, or heard of only then, it asks nothing more; pressed since, it does" {
+  for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 620.0, 800.0, 0), ("a wide window", 1280.0, 800.0, 0), ("a wide one by touch", 1280.0, 600.0, 2)] {
+    let (where_, w, h, platform) = how
+    let (r, ways) = rs_rig(w, h, platform)
+    // (each: what it asks, what it is called, what that is answered; 停止录屏 where 开始录屏 was)
+    let keys = [("screen.screenshot", tr("web-pages.screen.device.shot"), rs_no("再试一次"))]
+    if w < 1000.0 || platform == 0 { keys.push(("screen.relaunch", rs_word("relaunch"), rs_yes())) }
+    if w > 1000.0 {
+      keys.push(("screen.recordStart", rs_word("recordStart"), rs_yes()))
+      keys.push(("screen.recordStop", rs_word("recordStop"), rs_yes(parts=[("root", settings::str("shots")), ("path", settings::str("a/b.mp4"))])))
+    }
+    let asked = fn() { collections::arr_fold(["screen.screenshot", "screen.relaunch", "screen.recordStart", "screen.recordStop"], 0, fn(n, call) { n + r.told(call).length() }) }
+    for late in [false, true] {
+      for one in keys {
+        let (call, name, answer) = one
+        let tag = "\{where_}, \{name} \{if late { "heard of late" } else { "let go late" }}"
+        let (all, own) = (asked(), r.told(call).length())
+        rs_press(r, name)
+        if call == "screen.relaunch" && !rs_panels(r).is_empty() { rs_press(r, "Demo") }
+        if (asked() - all, r.told(call).length() - own) != (1, 1) { panic("\{tag}: pressed at rest, asked \{asked() - all} times") }
+        let key = rs_key(r, name)
+        rs_rings(r, [key], tag)
+        let put = fn(kind : Int, at : Double) { r.t.touch_at(kind, key.rect.0 + key.rect.2 / 2.0, key.rect.1 + key.rect.3 / 2.0, at) }
+        let at = r.t.time()
+        if !late { put(0, at) }
+        r.t.run_for(40.0)
+        rs_answered(r, ways, answer)
+        r.t.draw()
+        r.t.run_for(8.0)
+        if late { put(0, at) }
+        r.t.run_for(40.0)
+        put(2, r.t.time())
+        logs_rest(r)
+        if asked() - all != 1 || !rs_panels(r).is_empty() { panic("\{tag}: pressed as it turned, asked \{asked() - all - 1} times more, the panels there " + rs_panels(r).join("|")) }
+        r.t.run_for(sf::toast_ms)
+      }
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
 test "an app built for real devices, in every language as its station says it: why reads whole under its name on the narrowest phone, the words large too" {
   for one in [("zh", "这个 App 是真机版：换成模拟器版再装"), ("zh-TW", "這個 App 是實機版：換成模擬器版再裝"), ("en", "Built for real devices: use a simulator build"), ("ja", "実機用のアプリです。シミュレータ版を使ってください"), ("ko", "이 앱은 실제 기기용입니다. 시뮬레이터용으로 빌드된 앱을 사용하세요")] {
     for comma in [false, true] {

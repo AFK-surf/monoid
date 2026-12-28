@@ -1183,7 +1183,7 @@ test "日志 asks for what came since while it shows; a member who may not debug
 }
 
 ///|
-test "安装 App: offered where the state says; a file gone up asked to be installed by where it is; one the device does not take says why alone, one not gone up that it did not" {
+test "安装 App: offered where the state says; a file gone up asked to be installed by where it is; one the device does not take says why alone, or that it was not installed where that is not said, one not gone up that it did not" {
   let r = screen_rig()
   r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("install", codec::Json::String("/tmp/up"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
@@ -1208,7 +1208,7 @@ test "安装 App: offered where the state says; a file gone up asked to be insta
   let failed = sf::t("android-misc.drive.upload.failed", args=[("error", why)])
   let refused = fn() { rs_no(why) }
   // (one with nothing in it too, all of it up before it is refused; none of it taken, the station does not say why)
-  for one in [("an app", "screen.install", refused, why), ("", "screen.install", refused, why), ("an app", "drive.upload.part", refused, failed), ("", "drive.upload.part", refused, failed), ("an app", "drive.upload.part", fn() { rs_yes(parts=[("have", codec::Json::Number(0.0, Option::None))]) }, sf::t("android-chat.file.uploadFailed"))] {
+  for one in [("an app", "screen.install", refused, why), ("", "screen.install", refused, why), ("an app", "screen.install", fn() { Err(codec::Json::Null) }, sf::t("android-misc.versions.installFailed")), ("an app", "screen.install", fn() { Err(settings::obj([("code", settings::str("too_large"))])) }, "too_large"), ("an app", "drive.upload.part", refused, failed), ("", "drive.upload.part", refused, failed), ("an app", "drive.upload.part", fn() { rs_yes(parts=[("have", codec::Json::Number(0.0, Option::None))]) }, sf::t("android-chat.file.uploadFailed"))] {
     let (app, call, answer, says) = one
     r.answer.v = fn(name, _) { if name == call { Some(answer()) } else { None } }
     s.send_files([hostapi::Picked::{ name: "Demo.ipa", bytes: app.to_bytes(), held: 0, size: app.length().to_double(), src: "" }], DropTo::{ folder: "/tmp/up", reveal: false, install: true })

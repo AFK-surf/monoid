@@ -68,14 +68,14 @@ fn unpack_simulator_app(stop : host_runtime::CancelToken, device : SimulatorScre
   }
 }
 
-// Whether an app, by its Info.plist, is built for real devices alone: for "iPhoneOS" or its like, never "iPhoneSimulator".
+// Whether an app, by its Info.plist, is built for real devices alone: for one of theirs, for no simulator.
 fn simulator_app_for_devices(info : base_codec::Json) -> Bool {
   let built = match base_codec::json_get(info,"CFBundleSupportedPlatforms") { Some(Arr(built)) => built; _ => return false }
   let mut devices = false
   for one in built {
     if let Str(name) = one {
       if name.ends_with("Simulator") { return false }
-      if name.contains("OS") { devices = true }
+      if name == "iPhoneOS" || name == "AppleTVOS" || name == "WatchOS" || name == "XROS" { devices = true }
     }
   }
   devices

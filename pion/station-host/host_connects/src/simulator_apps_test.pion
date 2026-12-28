@@ -88,7 +88,7 @@ test "CoreSimulator does to an app what is asked of the one shown, as the device
   sim_test_same(ask("uninstall",[demo,name,("copy","C2")],[]),taken,"that one as it is shown")
   copy.store(0)
   sim_test_same(ask("uninstall",[demo,name,first],[]),other,"one stays where the device does not say which copy it has")
-  for one in [("",SIM_TEST_NOT_DONE),("[]",SIM_TEST_NOT_DONE),("[0]",SIM_TEST_NOT_DONE),("[\"\"]",SIM_TEST_NOT_DONE),("[\"iPhoneSimulator\"]",SIM_TEST_NOT_DONE),("[\"iPhoneOS\"]",SIM_TEST_FOR_DEVICES),("[\"iPhoneOS\",\"iPhoneSimulator\"]",SIM_TEST_NOT_DONE)] {
+  for one in [("",SIM_TEST_NOT_DONE),("[]",SIM_TEST_NOT_DONE),("[0]",SIM_TEST_NOT_DONE),("[\"\"]",SIM_TEST_NOT_DONE),("[\"iPhoneSimulator\"]",SIM_TEST_NOT_DONE),("[\"MacOSX\"]",SIM_TEST_NOT_DONE),("[\"NOSUCHOS\"]",SIM_TEST_NOT_DONE),("[\"iPhoneOS\"]",SIM_TEST_FOR_DEVICES),("[\"WatchOS\"]",SIM_TEST_FOR_DEVICES),("[\"AppleTVOS\"]",SIM_TEST_FOR_DEVICES),("[\"XROS\"]",SIM_TEST_FOR_DEVICES),("[\"iPhoneOS\",\"iPhoneSimulator\"]",SIM_TEST_NOT_DONE)] {
     let (built,said) = one
     sim_test_same(ask_built("install",[("path",path)],["install"],built),said+" unpack read install","not installed, built for "+built)
     sim_test_same(ask_built("install",[("path",path)],["launch"],built),said+" unpack read install launch","not started, built for "+built)

@@ -129,14 +129,13 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
   // its label, pressed and focused only while not disabled, Enter and Space pressing it. At work is disabled to all of
   // those, and told apart by the eye alone: said to the component as disabled, its spinner this look's. Here, its look)
   // (its press's feel, told how big it is as the press goes down by the gesture: nothing read of its layout; a hold
-  // of its own none, a press held however long still its press; one that goes down as it is at work none, though it is
-  // done by the time that is let go)
+  // of its own none, a press held however long still its press)
   let feel_of : signals::Ref[Option[motion::PressFeel]] = signals::ref_new(Option::None)
   let hold = headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { false }, down=fn(d) {
     if feel_of.v is Some(f) {
       f.down(d)
     }
-  }, taps=fn() { !signals::untracked(busy) && (match taps { Some(f) => f(), None => true }) })
+  }, taps?=taps)
   let comma_made = comma_look_set.untracked()
   let chrome = comma_made && !on_night && !glass_pill
   let hand = motion::NodeWay::new(if (tone == .Ghost || tone == .GhostDanger) && signals::untracked(busy) { 1.0 } else { 0.0 })

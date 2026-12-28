@@ -91,18 +91,3 @@ test "the button as a node, whether a hand's press is one asked as it goes down:
   t.act(.Button, .Activate, label="按钮")
   if (early, hand, pressed.v) != (0, 1, 3) { panic("pressed \{early} times by a hand too soon, \{hand} by one after it, \{pressed.v} by the keyboard and a screen reader too") }
 }
-
-///|
-test "the button as a node, a hand's press that goes down as it is at work: none, though that is done as it is let go; the next is one" {
-  let pressed = signals::ref_new(0)
-  let busy = signals::signal(true)
-  let t = button_focus_case(pressed, busy, signals::signal(false))
-  let (x, y) = collections::opt_unwrap(t.find("按钮"))
-  t.press_at(x, y)
-  busy.set(false)
-  t.draw()
-  t.release(x, y)
-  let early = pressed.v
-  t.tap(x, y)
-  if (early, pressed.v) != (0, 1) { panic("pressed \{early} times by the hand down as it was at work, \{pressed.v} by one after it too") }
-}
