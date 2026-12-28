@@ -265,6 +265,24 @@ test "chat_gpus_row: dual-connection external update, pre-fill, delete, made=1, 
     if sh.ran[i].contains("INSERT INTO chat_gpus_row") { wrote_cgr = true }
   }
   cgk_must(!wrote_cgr && cgr_row(db, "w/upd") == Some(sentinel), "scenario B2: 0 writes when conn B already filled")
+  // Production in_soon path (flush_md_stores_turn): BEGIN IMMEDIATE must precede recompute SELECT and persist Conn B's latest value.
+  mt_run(db2, "DELETE FROM chat_gpus_row WHERE address = 'w/upd'")
+  let _ = pcb_ok(store::station_chat_gpus_source(db, "w/upd", fills~))
+  cgk_must(core.chat_gpus_kept.fills.held(), "w/upd staged for in_soon flush")
+  let soon_fresh = w186_machine_json("p", "u@example.com", "Soon", 30, "vm-soon-fresh", "s1")
+  mt_run(db2, "UPDATE station_profile SET json = '" + soon_fresh + "' WHERE address = 'w/upd' AND ord = 0")
+  let soon_at = sh.ran.length()
+  let _ = core.flush_md_stores_turn()
+  let mut soon_begin = -1
+  let mut soon_sel = -1
+  for i in soon_at..<sh.ran.length() {
+    if soon_begin < 0 && sh.ran[i].contains("BEGIN IMMEDIATE") { soon_begin = i }
+    if soon_sel < 0 && sh.ran[i].contains("JOIN chat_gpus_row") { soon_sel = i }
+  }
+  cgk_must(soon_begin >= 0 && soon_sel > soon_begin, "in_soon flush_md_stores_turn must take BEGIN IMMEDIATE before recompute SELECT")
+  let _ = pcb_ok(db.flush_soon())
+  let soon_row = cgr_row(db, "w/upd").unwrap_or("")
+  cgk_must(soon_row.contains("vm-soon-fresh") && !soon_row.contains("vm-conn-b"), "in_soon flush persisted conn B's latest value")
   let _ = db2.close()
   core.stop()
   sh.dispose()

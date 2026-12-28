@@ -439,22 +439,32 @@ test("native SQLite dual-connection: chatGpus flushKept recomputes under write l
     assert.equal(rowOf(stMade), null, "scenario C: made=1 station has no dirty chat_gpus_row");
     assert.equal(rowOf(stCorrupt), null, "scenario C: corrupt slot station has no dirty chat_gpus_row");
 
-    // Parity check: reading after flush matches reading with chat_gpus_row deleted for stUpd + C stations.
+    // Parity check: clear Conn A's in-memory caches so reads hit SQLite and observe Conn B's fresh value.
     sqlB.run("DELETE FROM chat_gpus_row WHERE address=?", [stPrefill]);
+    await call("budget.clearRowCaches");
     const afterWithKept = await watch(stUpd);
+    assert.ok(pion.log.some(q => q.op === "sql.all"), "afterWithKept must read from SQLite");
+    assert.ok(afterWithKept.items.some(m => m.id === "vm-fresh-upd"), "afterWithKept must observe Conn B's vm-fresh-upd");
     sqlB.run("DELETE FROM chat_gpus_row");
+    await call("budget.clearRowCaches");
     const afterWithoutKept = await watch(stUpd);
+    assert.ok(pion.log.some(q => q.op === "sql.all"), "afterWithoutKept must read from SQLite");
     assert.deepEqual(afterWithKept, afterWithoutKept, "scenario A+C parity with no chat_gpus_row");
 
-    // Scenario B2: when Conn B already populated every pending row, flushKept issues 0 INSERTs into chat_gpus_row.
+    // Scenario B2: when Conn B already populated every pending row, flushKept enters write lock, recomputes, and issues 0 INSERTs.
     sqlB.run("DELETE FROM chat_gpus_row");
     seedSlim(sqlB, stUpd, makeSlot("vm-b2-old", "Old", 30));
+    await call("budget.clearRowCaches");
     await watch(stUpd);
+    assert.ok(pion.log.some(q => q.op === "sql.all"), "scenario B2 cold read must read from SQLite");
     for (const addr of [stUpd, stPrefill]) {
       sqlB.run("INSERT OR REPLACE INTO chat_gpus_row(address,json) VALUES (?,?)", [addr, sentinel]);
     }
     pion.log = [];
     await call("budget.flushKept");
+    const b2BeginIdx = pion.log.findIndex(q => q.sql && q.sql.includes("BEGIN IMMEDIATE"));
+    const b2SelIdx = pion.log.findIndex(q => q.sql && q.sql.includes("JOIN chat_gpus_row"));
+    assert.ok(b2BeginIdx >= 0 && b2SelIdx > b2BeginIdx, `scenario B2: BEGIN IMMEDIATE (${b2BeginIdx}) must precede recompute SELECT (${b2SelIdx})`);
     const cgrWrites = pion.log.filter(q => q.sql && q.sql.includes("INSERT INTO chat_gpus_row"));
     assert.equal(cgrWrites.length, 0, "scenario B2: 0 writes when all valid pending rows already exist");
     assert.equal(rowOf(stUpd), sentinel, "scenario B2: conn B row preserved");
