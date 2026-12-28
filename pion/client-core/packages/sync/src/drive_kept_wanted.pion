@@ -296,8 +296,7 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
   let cache_ok = if whole.is_empty() {
     query_ok && kept_guard.is_current(db) && rest_guard.is_current(db)
   } else if query_ok && kept_still_current && rest_guard.is_current(db) {
-    let _ = kept_guard.settle(db)
-    kept_guard.is_current(db) && rest_guard.is_current(db)
+    kept_guard.step(db, whole.length().to_int64()) && rest_guard.is_current(db)
   } else {
     false
   }

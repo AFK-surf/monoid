@@ -1358,7 +1358,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     }
     let derived = if chat_empty {
       if made_val != Some(CHAT_MADE) {
-        match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(CHAT_MADE)]) {
+        match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_MADE_KEY), base_codec::json_str(CHAT_MADE)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -1382,7 +1382,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     // A legacy REPLACE can skip the DELETE trigger. Reuse the derive probe and refill after chat.derive.
     if !chat_empty && (counts_changed || (derived > 0 && unmade_seen) || db.indexes_later.contains("chat_unmade")) {
       if waits {
-        match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
+        match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_COUNTS_REMAKE), base_codec::json_str("1")]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => pending = true
         }
@@ -1397,7 +1397,7 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     // (made again after the first views, marked in this transaction so that an app stopped first makes them at its
     // next open: schema.ts `CHAT_REMAKE`)
     if waits && refill {
-      match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(CHAT_REMAKE)]) {
+      match b.run(sql_meta_put(), params=[base_codec::json_str(CHAT_REMAKE), base_codec::json_str("1")]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }

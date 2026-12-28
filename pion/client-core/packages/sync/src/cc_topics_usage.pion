@@ -149,7 +149,7 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
       }
       Some(cached)
     }
-    _ => {
+    sql::SqlResult::Ok(None) => {
       if can_trust_gen && guard_.is_current(self.db) {
         self.usage_memo.next_rev += 1L
         let empty = UsageDocCached::{
@@ -165,6 +165,10 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
         self.usage_memo.ws_usage_doc = None
         None
       }
+    }
+    sql::SqlResult::Err(_) => {
+      self.usage_memo.ws_usage_doc = None
+      None
     }
   }
 }

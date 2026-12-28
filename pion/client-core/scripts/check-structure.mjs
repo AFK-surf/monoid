@@ -324,7 +324,6 @@ const R20_REPLACE_MOST = {
   "packages/store/src/chat_held.pion#entry": 2,
   "packages/store/src/chat_held.pion#letter": 2,
   "packages/store/src/chat_tag.pion#chat_tag": 3,
-  "packages/store/src/chat_tag.pion#meta": 3,
   "packages/store/src/connect_active.pion#session_connect_active_row": 1,
   "packages/store/src/job_open_text.pion#job": 1,
   "packages/store/src/jobs_kept.pion#job": 2,
