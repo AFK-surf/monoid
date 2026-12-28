@@ -6108,8 +6108,8 @@ jobs:
 
   # `pion/client-core`'s own checks: format, the workspace's tests, including `core_runtime`, as `--release` builds
   # (what ships; no package of `pion/client-core` calls `debug_assert`, which `check-structure.mjs` refuses, so a debug
-  # build would test nothing more there, and a test build type-checks every package in the workspace, including
-  # the `#verify` kernels, so no `pionc check` runs beside it), the POSIX and Android `secure.*` natives
+  # build would test nothing more there, and a test build type-checks every package in the workspace, so no
+  # `pionc check` runs beside it), the POSIX and Android `secure.*` natives
   # (Android's over a made-up JavaVM, under ASan and UBSan), the structure gate and the generators' checks. The natives
   # run beside the client core. `core_gate`'s gates (`perf`, `budgets`, `view-work`, `pc-scale`), the allocation gate and
   # the math drawing suite run in pion-client-core-contract, which builds `core_gate` once beside the live contract.

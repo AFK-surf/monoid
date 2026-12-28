@@ -8,10 +8,10 @@ PROOFS_DIR="$RULES_DIR/proofs"
 export CI=true LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}"
 unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LAKE_HOME
 unset PIONC PION_QBE PION_RT_DIR PION_RT_LIB PION_TOOLCHAIN_FILE PION_TOOLCHAIN_DIR
-# (the client core's compiler, pion/app/TOOLCHAIN's: the Views package is extracted and linked with what it depends on)
-envs=$(PION_TOOLCHAIN_FILE="$REPO_ROOT/pion/app/TOOLCHAIN" sh "$REPO_ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)
+# (proofs/TOOLCHAIN: the proofs go with one translation, so their Pion moves apart from the app's)
+envs=$(PION_TOOLCHAIN_FILE="$PROOFS_DIR/TOOLCHAIN" sh "$REPO_ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)
 eval "$envs"
-test "$PION_BUILD_SHA" = "$(cat "$REPO_ROOT/pion/app/TOOLCHAIN")"
+test "$PION_BUILD_SHA" = "$(cat "$PROOFS_DIR/TOOLCHAIN")"
 echo "Pion $PION_BUILD_SHA"
 
 CACHE=${RULES_LEAN_CACHE:-"$PROOFS_DIR/.deps"}
@@ -20,58 +20,14 @@ bash "$SCRIPT_DIR/prepare-lean.sh"
 CACHE=$(cd "$CACHE/$key" && pwd)
 export PATH="$CACHE/bin:$PATH"
 WORK_DIR=$(mktemp -d)
-trap 'wait; rm -rf "$WORK_DIR"' EXIT
+trap 'rm -rf "$WORK_DIR"' EXIT
 cd "$WORK_DIR"
-cp "$PROOFS_DIR"/PionLean.lean "$PROOFS_DIR"/Eval.lean .
-for d in PionLean RulesProofs; do
-  mkdir "$d"
-  cp "$PROOFS_DIR/$d"/*.lean "$d/"
-done
-# Every local module must come from this run, including the Pion model.
+cp -R "$PROOFS_DIR"/Models "$PROOFS_DIR"/Reps "$PROOFS_DIR"/Ref "$PROOFS_DIR"/RulesProofs "$PROOFS_DIR"/Eval.lean .
+# Every local module must come from this run, including the translation of the Pion sources.
 export LEAN_PATH="$PWD:$CACHE/upstream"
-python3 "$SCRIPT_DIR/check_lean.py" extract
-compile() {
-  echo "Checking $1"
-  if ! lean -o "$1.olean" "$1.lean" >"$1.log" 2>&1 || grep -q 'declaration uses .sorry' "$1.log"; then
-    cat "$1.log" >&2
-    exit 1
-  fi
-}
-for m in PionLean/Basic PionLean/Lemmas PionLean RulesProofs/Common; do compile "$m"; done
+python3 -B "$SCRIPT_DIR/check_lean.py" prove
 
-# Each proof imports only its own package and Common.
-compile_package() {
-  export LEAN_NUM_THREADS="${RULES_LEAN_THREADS:-1}"
-  for f in Types FunsExternal FunsExternal_Template Funs; do compile "$1/$f"; done
-  case "$1" in
-    Views) compile RulesProofs/CoreInvariantsProofs ;;
-    *) compile "RulesProofs/${1}Proofs" ;;
-  esac
-}
-workers=${RULES_LEAN_WORKERS:-$(nproc)}
-case "$workers" in
-  0|*[!0-9]*) echo "Invalid RULES_LEAN_WORKERS: $workers" >&2; exit 1 ;;
-  1|2|3) ;;
-  *) workers=4 ;;
-esac
-set --
-for m in Views Fork History Role; do
-  if [ "$#" -eq "$workers" ]; then
-    wait "$1"
-    shift
-  fi
-  compile_package "$m" &
-  set -- "$@" "$!"
-done
-for pid do wait "$pid"; done
-for m in RulesProofs/*Proofs.lean; do
-  case "${m##*/}" in
-    CoreInvariantsProofs.lean|ForkProofs.lean|HistoryProofs.lean|RoleProofs.lean) continue ;;
-  esac
-  compile "${m%.lean}"
-done
-
-# Reuse the views workspace and its lock, including all transitive dependencies.
+# Reuse the views workspace that the proofs read and its lock, including all transitive dependencies.
 RUNNER_DIR="$WORK_DIR/native_runner"
 mkdir -p "$RUNNER_DIR/src"
 core="$REPO_ROOT/pion/client-core"
@@ -193,16 +149,16 @@ fn main(w : World) -> Unit {
 }
 EOF
 
+# The native side is what ships: the client core's compiler on its own pins, not the copy that is proved.
 (
+  unset PIONC PION_QBE PION_RT_DIR PION_RT_LIB PION_TOOLCHAIN_DIR PION_BUILD_SHA
+  envs=$(PION_TOOLCHAIN_FILE="$REPO_ROOT/pion/app/TOOLCHAIN" sh "$REPO_ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)
+  eval "$envs"
+  test "$PION_BUILD_SHA" = "$(cat "$REPO_ROOT/pion/app/TOOLCHAIN")"
+  echo "Pion $PION_BUILD_SHA builds the native side"
   "$PIONC" build -o "$WORK_DIR/native_runner_bin" "$RUNNER_DIR"
-  "$WORK_DIR/native_runner_bin" > native.out
-) &
-native_pid=$!
-lean RulesProofs/CheckAxioms.lean > axioms.out
-cat axioms.out
-python3 "$SCRIPT_DIR/check_lean.py" audit
-lean Eval.lean > lean.out
-wait "$native_pid"
+)
+"$WORK_DIR/native_runner_bin" > native.out
 diff -u native.out lean.out
 test "$(cut -d= -f1 native.out | sort -u | wc -l)" -eq 40
 echo "differential: 40 cases, diff -u exit 0"
