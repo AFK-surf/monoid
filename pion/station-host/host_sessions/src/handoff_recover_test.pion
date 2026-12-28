@@ -439,9 +439,10 @@ test "handoff_recover: a chat begins once, by what the store says alone, and no 
     }
     // (a station from before takes that for its word)
     let file = fn() -> String { match handoff_read_json(handoff_in_path(b.dir, LR_KEY)) { Some(m) => field(m, "state") + " " + field(m, "handoffId"); None => "none" } }
-    let before = file()
-    if unwritten { debug_assert(station_sys::mkdir_p(handoff_dir(b.dir)) && station_sys::chmod(handoff_dir(b.dir), 320), "its directory") }
     let (id, said) = hrc_went(w, a, b)
+    let before = file()
+    debug_assert(before == " ", now + ": it names no move, nor says that one began: " + before)
+    if unwritten { debug_assert(station_sys::chmod(handoff_dir(b.dir), 320), "its directory") }
     let has = hn_has(b)
     let starts = fn() -> String {
       let b = LrStation::{ ..b, owner: csh_chat_owner(b.dir) }
@@ -488,7 +489,7 @@ test "handoff_recover: a chat begins once, by what the store says alone, and no 
 
 test "handoff_recover: where a chat came from is in the store, whatever becomes of the file of it" (w : World) {
   station_sys::set_world(w)
-  // (it came from station-c last. "not written": as it did, no file could be, and that of the move from station-a is there still.
+  // (it came from station-c last. "not written": as it began, no file could be, and the one that is there does not say so.
   // "from before": it came as that station had the version before, which kept it in the file alone. "gone back": so did it, but its
   // store knows the move from station-a)
   for how in ["as it was", "not written", "gone", "not read", "from before", "from before, taken in", "gone back", "gone back, taken in"] {
@@ -501,12 +502,11 @@ test "handoff_recover: where a chat came from is in the store, whatever becomes 
     lr_turn(c, 2500)
     for sql in ["UPDATE sessions SET runtime_session_id='rt-c', afresh=0 WHERE key=?1", "UPDATE moved_notes SET told_at=2500 WHERE session=?1"] { lr_run(c, sql) }
     let files = fn(mode : Int) -> Unit { debug_assert(station_sys::chmod(handoff_dir(b.dir), mode), "its directory") }
-    if how == "not written" { files(320) }
-    lr_move(w, c, b, 3000L)
+    lr_move(w, c, b, 3000L, meanwhile=if how == "not written" { Some(fn() -> Unit { files(320) }) } else { None })
     files(448)
     let path = handoff_in_path(b.dir, LR_KEY)
     let kept = match handoff_read_json(path) { Some(m) => m; None => panic("no file") }
-    debug_assert(field(prop(kept, "origin"), "station") == (if how == "not written" { "station-a" } else { "station-c" }), how + ": its file")
+    debug_assert(field(prop(kept, "origin"), "station") == (if how == "not written" { "" } else { "station-c" }), how + ": its file")
     if how == "gone" { hn_files_gone(b) }
     if how == "not read" { let _ = hn_unread(path) }
     if how.starts_with("from before") || how.starts_with("gone back") { hn_from_before(b, record=kept) }
@@ -553,8 +553,8 @@ test "handoff_recover: where a chat came from is in the store, whatever becomes 
 
 test "handoff_recover: what a station from before kept of a chat is not found later than the move that brings the chat back" (w : World) {
   station_sys::set_world(w)
-  // (its file of the move from station-a. "not listed": till the chat is back from station-c nobody can list that directory or write
-  // in it, and what is there is still read by its name. "not read": the file cannot be. "known": the store has what it says)
+  // (its file of the move from station-a. "not listed": nobody can list that directory or write in it, and what is there is still
+  // read by its name. "not read": the file cannot be. "known": the store has what it says)
   for how in ["listed", "not listed", "not read", "not read, known"] {
     let a = lr_first("rec-found")
     let b = lr_station("rec-found", "station-b")
@@ -565,13 +565,14 @@ test "handoff_recover: what a station from before kept of a chat is not found la
     if !how.ends_with("known") { hn_from_before(b, record=handoff_read_json(path).unwrap_or(base_codec::json_null())) }
     let files = fn(mode : Int) -> Unit { debug_assert(station_sys::chmod(handoff_dir(b.dir), mode), "its directory") }
     lr_turn(c, 2500)
-    if how == "not listed" { files(64) }
-    if how.starts_with("not read") {
-      debug_assert(station_sys::chmod(path, 0) && handoff_record(path).is_err(), "its file")
-      // (nor can it be removed: it may be found again)
-      files(320)
+    if how.starts_with("not read") { debug_assert(station_sys::chmod(path, 0) && handoff_record(path).is_err(), "its file") }
+    if how != "listed" {
+      // (what is there could not be written over, and would be found again)
+      files(if how == "not listed" { 64 } else { 320 })
+      let was = hn_has(b)
       let stays = lr_ask(w, c, [b], 3000L)
-      debug_assert(!stays.ok && stays.error.ends_with(": a record of the handoff could not be read") && lr_one(c, "SELECT ws AS v FROM sessions WHERE key=?1") == "ws-1", how + ": it stays: " + stays.error)
+      debug_assert(!stays.ok && stays.error.ends_with(": the handoff could not be kept on the target station") && lr_one(c, "SELECT ws AS v FROM sessions WHERE key=?1") == "ws-1", how + ": it stays: " + stays.error)
+      debug_assert(hn_has(b).starts_with("handed:ws-1, ") && !hn_has(b).ends_with("held"), how + ": nothing of it is staged: " + was + ", then " + hn_has(b))
       files(448)
     }
     // (station-c is from before: it says that the chat went, and what came for the chat since only as it asks this one to begin)

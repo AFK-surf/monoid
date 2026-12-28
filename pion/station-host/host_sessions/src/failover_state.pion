@@ -189,8 +189,6 @@ struct FailoverState {
   handoff_failed_at : Map[String, Int64]
   // session_key -> the accounts its automatic retry was refused by before it came here (handoff_refused.pion)
   handoff_refused : Map[String, Array[RefusedAccount]]
-  // session_key -> the hand-over that has it staged here, once this process heard from that one who refused it
-  handoff_refused_by : Map[String, String]
   // session_key -> the Team accounts that refused it here, for its next handoff to say
   team_refused : Map[String, Array[RefusedAccount]]
   // session_key -> the rate-limited turn held while another station is asked for a subscription
@@ -350,7 +348,6 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_skip_preturn: Map::new(),
     handoff_failed_at: Map::new(),
     handoff_refused: Map::new(),
-    handoff_refused_by: Map::new(),
     team_refused: Map::new(),
     handoff_rate_limit_runs: Map::new(),
     handoff_unread: Map::new(),

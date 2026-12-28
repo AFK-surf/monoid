@@ -31,9 +31,9 @@ pub struct HandedIn {
 }
 
 // What ends for chat `of` (its key, as the statement names it) once it went on from here: there is no more to come of the hand-over
-// that it began here by, and where its agent ran last and who refused it are the next station's to know.
+// that it began here by, and where its agent ran last is the next station's to know.
 fn handed_in_left_sql(of : String) -> String {
-  "UPDATE handed_in SET state='whole', record=json_remove(record, '$.lastRan', '$.refused') WHERE session=" + of + " AND state IN ('began','whole') AND record IS NOT NULL"
+  "UPDATE handed_in SET state='whole', record=json_remove(record, '$.lastRan') WHERE session=" + of + " AND state IN ('began','whole') AND record IS NOT NULL"
 }
 
 fn handed_in_where(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Result[Array[HandedIn], sql_db::SqlError] {
@@ -67,9 +67,6 @@ pub fn handed_in_last(db : sql_db::Db, session : String) -> Result[Option[Handed
 /// All that is staged here.
 pub fn handed_in_all_staged(db : sql_db::Db) -> Result[Array[HandedIn], sql_db::SqlError] { handed_in_where(db, "state='staged' AND record IS NOT NULL", []) }
 
-/// All that is staged here, and the last hand-over that each chat began here by.
-pub fn handed_in_all_said(db : sql_db::Db) -> Result[Array[HandedIn], sql_db::SqlError] { handed_in_where(db, "record IS NOT NULL", []) }
-
 /// Keeps that hand-over `handoff` of chat `session` is `state` now, in the transaction that makes it so.
 pub fn handed_in_keep(t : sql_db::Db, handoff : String, session : String, state : String, record~ : base_codec::Json = base_codec::json_null()) -> Result[Unit, sql_db::SqlError] {
   if !t.has_schema("table", "handed_in")? {
@@ -90,14 +87,6 @@ pub fn handed_in_keep(t : sql_db::Db, handoff : String, session : String, state 
 /// Chat `session` went on from here, with what this station has of it by now.
 pub fn handed_in_left(t : sql_db::Db, session : String) -> Result[Unit, sql_db::SqlError] {
   if t.has_schema("table", "handed_in")? { let _ = t.run(handed_in_left_sql("?1"), [base_codec::json_str(session)])? }
-  Ok(())
-}
-
-/// No hand-over of chat `session` here says `field` any more.
-pub fn handed_in_forget(db : sql_db::Db, session : String, field : String) -> Result[Unit, sql_db::SqlError] {
-  if db.has_schema("table", "handed_in")? {
-    let _ = db.run("UPDATE handed_in SET record=json_remove(record, '$.' || ?2) WHERE session=?1 AND state IN ('staged','began','whole') AND record IS NOT NULL", [base_codec::json_str(session), base_codec::json_str(field)])?
-  }
   Ok(())
 }
 

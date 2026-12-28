@@ -184,7 +184,7 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
   // (when the first of those that are good still is no more)
   let mut next = 0L
   let staged = fn(sk : String, meta : base_codec::Json) -> Unit {
-    if !owner.failover.handoff_prepared.contains(sk) { handoff_hold_prepared(owner, sk, meta) }
+    if !owner.failover.handoff_prepared.contains(sk) { handoff_lease(owner, sk) }
     if field(meta, "kind") == "chat" && field(prop(meta, "origin"), "station") == "" {
       // (nobody can say what became of it)
       if handoff_cleanup_staged(db, owner, data, sk, meta) { verified_or_cleaned.push(sk) } else { look_again = true }
@@ -229,7 +229,8 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
     let row = match handoff_ws_of(db, sk) { Ok(at) => at; Err(_) => { look_again = true; continue } }
     if field(meta, "kind") == "chat" {
       match handoff_take_in_record(db, owner, meta) {
-        Ok(_) => if prepared || row.is_none() { let _ = station_sys::unlink(fpath); verified_or_cleaned.push(sk) }
+        Ok(_) if row.is_none() => { let _ = station_sys::unlink(fpath); verified_or_cleaned.push(sk) }
+        Ok(_) => if prepared && !handoff_write_json(fpath, handoff_refused_file(meta)) { look_again = true }
         Err(_) => look_again = true
       }
       continue
@@ -561,7 +562,7 @@ fn handoff_handle_prepare(
   for tid in bound_tids { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
   // Fence 4: keep S_B strictly frozen in `prepared` until `activate` or verified route truth!
   handoff_lease(owner, session_key)
-  refused_keep(owner, session_key, refused, now_ms, by=handoff_id)
+  refused_keep(owner, session_key, refused, now_ms)
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
     ("session", base_codec::json_str(session_key)),
@@ -704,7 +705,7 @@ fn handoff_handle_abort(
   match handoff_handed_in(db, owner, data, session_key, handoff_id)? {
     Some(h) if h.state == station_store::HANDED_STAGED => {
       if field(prop(h.record, "origin"), "station") != peer { return Err("origin station mismatch") }
-      return if handoff_chat_cleanup_prepared(db, owner, h.session, h.record) { answer(true, false) } else { Err(not_yet) }
+      return if handoff_chat_cleanup_prepared(db, owner, data, h.session, h.record) { answer(true, false) } else { Err(not_yet) }
     }
     Some(h) => return answer(false, h.state != station_store::HANDED_OVER)
     None if prop(request, "once") is Bool(true) => {

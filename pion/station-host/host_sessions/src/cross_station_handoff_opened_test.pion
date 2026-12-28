@@ -304,7 +304,7 @@ test "handoff opened: L == B, the chat comes to its opener's station and its ope
   debug_assert(cso_row(db_b, "station-a", key).is_some(), "B keeps its row naming A while staged")
   // A staging given up leaves B as it was.
   match handoff_staged_chat(db_b, key) {
-    Ok(Some(meta)) => debug_assert(handoff_chat_cleanup_prepared(db_b, csh_chat_owner(dir_b), key, meta), "let go of")
+    Ok(Some(meta)) => debug_assert(handoff_chat_cleanup_prepared(db_b, csh_chat_owner(dir_b), dir_b, key, meta), "let go of")
     _ => panic("no staging meta")
   }
   debug_assert(cso_row(db_b, "", key).is_none(), "abort takes the staged row out")

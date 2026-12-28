@@ -101,10 +101,10 @@ test "team limit: a person's new message ends the lists, the message that was re
   station_sys::set_world(w)
   let a = hr_station("tl-asked", [("team", TL_ACCOUNT, 10, "", "")])
   a.refuse("s-1", "team", HR_TEAM, HR_NOW)
-  refused_asked_anew(a.store.db, a.owner, "s-1", HR_NOW - 1000L)
-  refused_asked_anew(a.store.db, a.owner, "s-1", 0L)
+  refused_asked_anew(a.owner, "s-1", HR_NOW - 1000L)
+  refused_asked_anew(a.owner, "s-1", 0L)
   debug_assert(a.owner.failover.team_refused.contains("s-1"), "said before")
-  refused_asked_anew(a.store.db, a.owner, "s-1", HR_NOW + 1L)
+  refused_asked_anew(a.owner, "s-1", HR_NOW + 1L)
   debug_assert(!a.owner.failover.team_refused.contains("s-1"), "asked anew")
   a.end()
 }

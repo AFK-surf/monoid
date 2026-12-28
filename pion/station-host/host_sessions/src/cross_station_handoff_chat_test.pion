@@ -1011,7 +1011,7 @@ test "p4c: handoff_chat_cleanup_prepared uses indexed letter_deliveries, pins, a
     ("wasHanded", base_codec::json_bool(false)),
   ])
   csh_chat_keep_staged(db, meta)
-  debug_assert(handoff_chat_cleanup_prepared(db, owner, key_a, meta), "let go of")
+  debug_assert(handoff_chat_cleanup_prepared(db, owner, dir, key_a, meta), "let go of")
   db.set_query_observer(None)
   debug_assert(bad_sqls.length() == 0, "handoff cleanup must never run full-table-scan DELETE: " + bad_sqls.join("; "))
 

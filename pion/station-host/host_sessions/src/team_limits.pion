@@ -201,7 +201,7 @@ fn team_recovered(w : Option[World], db : sql_db::Db, owner : TurnOwner, on_wake
   owner.failover.team_wells.clear()
   for key in wells {
     let (account, group) = spent_parts(key)
-    refused_well(db, owner, group)
+    refused_well(owner, group)
     let ids = team_profiles(w, db, owner, account)
     if ids.length() > 0 { let _ = allowance_reset_wake_waiting(w, db, owner, ids[0], account_key=account, on_wake~) }
   }

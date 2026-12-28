@@ -45,7 +45,7 @@ test "a chat that goes on from here with its files is none of the move without t
   host_shim::set_world(w)
   let (a, b) = htr_stations("brought-on")
   // (its last station had more to say of it. Chat c9 is another one)
-  let said = base_codec::json_obj([("lastRan", base_codec::json_str("st-0")), ("note", base_codec::json_str("said")), ("refused", base_codec::json_arr([]))])
+  let said = base_codec::json_obj([("lastRan", base_codec::json_str("st-0")), ("note", base_codec::json_str("said"))])
   hsa_db(a, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       for of in [("h-0", HTR_KEY), ("h-9", "chat:c9")] { station_store::handed_in_keep(t, of.0, of.1, station_store::HANDED_BEGAN, record=said)? }

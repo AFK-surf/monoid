@@ -11,7 +11,6 @@
 import "base_codec"
 import "sql_db"
 import "station_drivers"
-import "station_store"
 
 let REFUSED_FLAG : String = "sessionRefusedAccounts"
 // As long as one refusal keeps every station off the account (host_upkeep TEAM_TRY_MS).
@@ -134,18 +133,10 @@ fn refused_heeded(described : base_codec::Json, carry : String) -> Bool {
   carry == "" || prop(described, REFUSED_FLAG) is Bool(true)
 }
 
-/// Chat `key` came here with `refused`, in place of whatever an earlier handoff here told of it. `by`: the one that has it staged
-/// here.
-fn refused_keep(owner : TurnOwner, key : String, refused : Array[RefusedAccount], now_ms : Int64, by~ : String = "") -> Unit {
+/// Chat `key` came here with `refused`, in place of whatever an earlier handoff here told of it.
+fn refused_keep(owner : TurnOwner, key : String, refused : Array[RefusedAccount], now_ms : Int64) -> Unit {
   let _ = owner.failover.team_refused.remove(key)
   refused_set(owner.failover.handoff_refused, key, refused, now_ms)
-  if by != "" { owner.failover.handoff_refused_by.set(key, by) }
-}
-
-/// Chat `key` came here with what record `meta` says of the hand-over that has it staged here.
-fn refused_keep_said(owner : TurnOwner, key : String, meta : base_codec::Json) -> Unit {
-  let told = handoff_json_i64(meta, "receivedAt", 0L)
-  refused_keep(owner, key, refused_of_json(prop(meta, "refused"), told), told, by=field(meta, "handoffId"))
 }
 
 fn refused_set(kept : Map[String, Array[RefusedAccount]], key : String, refused : Array[RefusedAccount], now_ms : Int64) -> Unit {
@@ -157,7 +148,7 @@ fn refused_set(kept : Map[String, Array[RefusedAccount]], key : String, refused 
 
 /// A person's message said at `at` is to start a turn of chat `key`: one said after its lists were told is no retry of
 /// what was refused, so the accounts' marks alone say where it runs. One handed here with the list came before it.
-fn refused_asked_anew(db : sql_db::Db, owner : TurnOwner, key : String, at : Int64) -> Unit {
+fn refused_asked_anew(owner : TurnOwner, key : String, at : Int64) -> Unit {
   let mut any = false
   for kept in [owner.failover.team_refused, owner.failover.handoff_refused] {
     match kept.get(key) {
@@ -165,12 +156,12 @@ fn refused_asked_anew(db : sql_db::Db, owner : TurnOwner, key : String, at : Int
       None => ()
     }
   }
-  if any { refused_over(db, owner, key) }
+  if any { refused_over(owner, key) }
 }
 
 /// A Team account's model group `group` is well again: every list with one of that group is over. Another such account's
 /// own mark, which every station has, still keeps its chats off it.
-fn refused_well(db : sql_db::Db, owner : TurnOwner, group : String) -> Unit {
+fn refused_well(owner : TurnOwner, group : String) -> Unit {
   let over : Array[String] = []
   for kept in [owner.failover.team_refused, owner.failover.handoff_refused] {
     for key in kept.keys() {
@@ -179,28 +170,14 @@ fn refused_well(db : sql_db::Db, owner : TurnOwner, group : String) -> Unit {
       if named && !has_name(over, key) { over.push(key) }
     }
   }
-  for key in over { refused_over(db, owner, key) }
+  for key in over { refused_over(owner, key) }
 }
 
-/// What the store has of a chat that came here, `h`, but for the accounts that refused it where the file of the same hand-over
-/// says none any more: the store could not be told that their list is over (`refused_over`), and is told now.
-fn refused_told(db : sql_db::Db, data : String, h : station_store::HandedIn) -> base_codec::Json {
-  if prop(h.record, "refused") is Null { return h.record }
-  match handoff_read_json(handoff_in_path(data, h.session)) {
-    Some(m) if field(m, "handoffId") == h.handoff && prop(m, "refused") is Null => {
-      let _ = station_store::handed_in_forget(db, h.session, "refused")
-      without_key(h.record, "refused")
-    }
-    _ => h.record
-  }
-}
-
-/// The chain of chat `key` is over: what is kept of its handoff here says none any more either, so a restart reads none.
-fn refused_over(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+/// The chain of chat `key` is over: the record of its handoff here says none any more either, so a restart reads none.
+fn refused_over(owner : TurnOwner, key : String) -> Unit {
   let _ = owner.failover.team_refused.remove(key)
   if !owner.failover.handoff_refused.contains(key) { return }
   let _ = owner.failover.handoff_refused.remove(key)
-  let _ = station_store::handed_in_forget(db, key, "refused")
   let path = handoff_in_path(owner.data, key)
   match handoff_read_json(path) {
     Some(m) => { let _ = handoff_write_json(path, without_key(m, "refused")) }
