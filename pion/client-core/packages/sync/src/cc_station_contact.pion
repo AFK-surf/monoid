@@ -184,6 +184,7 @@ pub fn ClientCore::with_station_contact(
   let clock = self.choose.wall_now
   let rt = self.rt
   let ready = self.station_contact_due
+  let inline_stations = self.local_outbox.inline_agy_stations
   let transport = transport.with_reported_replies(st, self.client_reports, self.db.shell)
   let transport = transport.with_client_trace(st, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(st) }))
   StationTransport::{
@@ -192,6 +193,7 @@ pub fn ClientCore::with_station_contact(
       (transport.request_k)(method, path, headers, body, fn(answer : effect::Exit[HttpReply]) -> Unit {
         match answer {
           effect::Exit::Succeeded(reply) => {
+            note_inline_agy_headers(inline_stations, st, reply.headers)
             if reply.status >= 200 && reply.status < 400 {
               contact.heard(contact_clock(clock, rt), rt, ready)
             }

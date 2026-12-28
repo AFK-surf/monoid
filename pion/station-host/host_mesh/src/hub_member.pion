@@ -396,6 +396,7 @@ fn Plane::hub_res(self : Plane, id : Int64, priority : Int, status : Int, kind :
   let fields = told_headers(kind)
   base_codec::json_obj_set(fields, "stillfail-idempotent", base_codec::json_str("1"))
   base_codec::json_obj_set(fields, "stillfail-build", base_codec::json_str(self.version))
+  base_codec::json_obj_set(fields, "stillfail-inline-agy", base_codec::json_str("1"))
   match content_length {
     Some(n) if !headers_has_ci(fields, "content-length") && !headers_has_ci(fields, "content-encoding") =>
     base_codec::json_obj_set(fields, "content-length", base_codec::json_str(n.to_string()))

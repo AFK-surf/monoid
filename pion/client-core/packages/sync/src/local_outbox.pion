@@ -127,6 +127,9 @@ pub struct LocalOutbox {
   /// Each station's transport, and whether it is the core's traced one (`attach_station_transport`, through
   /// `with_client_trace`): only such a transport carries a send's head (`send_post_headers`), read with it in one go.
   station_transports : Map[String, (StationTransport, Bool)]
+  /// Whether each station advertised `stillfail-inline-agy: 1`, and messages forced onto two-step upload after a fallback.
+  inline_agy_stations : Map[String, Bool]
+  inline_upload_fallback : Map[String, Bool]
   mut online : Bool
   mut next_msg_seq : Int
   mut next_change_id : Int
@@ -260,6 +263,8 @@ pub fn LocalOutbox::new(
     outbox: frame_outbox,
     transport: transport,
     station_transports: Map::new(),
+    inline_agy_stations: Map::new(),
+    inline_upload_fallback: Map::new(),
     online: false,
     next_msg_seq: 1,
     next_change_id: 1,
@@ -1168,13 +1173,13 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
     self.mark_message_transient_failed(msg, "waiting_station", network_error_hint(msg.station), SendFailure::WaitingStation)
     return
   }
-  // (its words go up as a file first: sent once it is up)
-  match inline_upload_due(msg) {
-    Some((uid, name)) => {
-      self.dispatch_inline_upload(rt, msg, transport, uid, name, attempt)
-      return
+  // (its words go up as a file first unless the station accepts inline text for this small message)
+  let inline_send = inline_send_spec(self, msg)
+  if inline_send.is_none() {
+    match inline_upload_due(msg) {
+      Some((uid, name)) => { self.dispatch_inline_upload(rt, msg, transport, uid, name, attempt); return }
+      None => ()
     }
-    None => ()
   }
   // (its files still going up waited for: sent once all are up)
   if self.dispatch_uploads(rt, msg, attempt) {
@@ -1195,11 +1200,11 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   let req_fn = self.sending(transport.request_k)
   let send = self.send_trace_id(msg.station, Some(msg.thread), None, msg.client_key)
   let send_epoch = self.station_epoch(msg.station)
-  let body = build_send_http_body(msg)
+  let body = build_send_http_body(msg, inline_name=inline_send)
   let path = "/threads/" + msg.thread.to_string() + "/messages"
   let headers = [
     ("content-type", "application/json"),
-    ("idempotency-key", msg.client_key),
+    ("idempotency-key", inline_send_key(self, msg)),
   ]
   let delivery = OutboxDelivery::{ key: msg.client_key, station: msg.station, thread: msg.thread }
   self.delivering_threads.set(fk, delivery)
@@ -1234,6 +1239,11 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
       // (a Hub that could not wake the station answers for it below as a 403, but nothing reached the station)
       let unanswered = ex is effect::Exit::Failed(_)
       let ex = station_http_outcome(ex)
+      if let effect::Exit::Succeeded(reply) = ex { note_inline_agy_headers(self.inline_agy_stations, msg.station, reply.headers) }
+      if self.retry_inline_as_upload(rt, msg, inline_send, ex) {
+        k(effect::Exit::Succeeded(()))
+        return
+      }
       if ex is effect::Exit::Failed(_) && self.outbox_entry(msg.station, msg.thread, msg.client_key).is_some() {
         self.late_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::PostFailed, Some(msg.created_at))
       }
@@ -1260,6 +1270,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         }
         effect::Exit::Succeeded(reply) => {
           if reply.status >= 200 && reply.status < 300 {
+            self.finish_inline_send_ack(msg, inline_send, reply.body)
             self.late_end(msg.client_key, "delivered")
             let mut reconciled = false
             match base_codec::json_parse(bytes_to_str(reply.body)) {
@@ -1301,6 +1312,9 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
             // Answered (a 4xx refusal, a 5xx): kept failed as the station said, never sent again by the link coming up.
             if reply.status == 409 {
               match self.send_reports { Some(r) => r.send_failed(send, SendFailure::PostRefused, rt.now()); None => () }
+            }
+            if reply.status < 500 {
+              let _ = self.inline_upload_fallback.remove(msg.client_key)
             }
             self.keep_refused_send(rt, msg, reply.status, reply.body)
           }

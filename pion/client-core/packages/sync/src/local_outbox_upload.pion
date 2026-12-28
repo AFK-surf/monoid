@@ -88,7 +88,106 @@ fn LocalOutbox::release_thread_slot(self : LocalOutbox, fk : String, epoch : Int
   true
 }
 
-fn build_send_http_body(msg : OutboxMessage) -> Bytes {
+/// Maximum UTF-8 byte length of `agyFileInput` text sent inline inside `POST /threads/:id/messages`
+/// (64 KiB: 1/4 of `HUB_WINDOW`, keeping JSON bodies below `mesh::speed_min_bytes` = 512 KiB so hedging stays on).
+let INLINE_AGY_MAX_BYTES : Int = 65536
+
+/// Update per-station inline-agy capability from a station response header (`stillfail-inline-agy: 1`).
+/// When a response carries `stillfail-build` without `stillfail-inline-agy: 1`, clear the capability so
+/// a downgraded station falls back cleanly to two-step upload.
+fn note_inline_agy_headers(stations : Map[String, Bool], station : String, headers : Array[(String, String)]) -> Unit {
+  match header_said(headers, INLINE_AGY_HEADER) {
+    Some(v) if v.trim() == "1" => stations.set(station, true)
+    _ => if header_said(headers, BUILD_HEADER).is_some() { let _ = stations.remove(station) }
+  }
+}
+
+fn json_arr_nonempty(raw : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(raw, key) {
+    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+    _ => false
+  }
+}
+
+/// Return the inline pasted-text filename when this message can ride directly in `POST /threads/:id/messages`.
+/// Require empty `attachments` and `quotes` so a downgraded station that ignores `inlineFile` must answer
+/// `400 station.admin.emptyMessage` rather than accepting the message and dropping the text.
+fn inline_send_spec(outbox : LocalOutbox, msg : OutboxMessage) -> Option[String] {
+  let (_, name) = match inline_upload_due(msg) { Some(x) => x; None => return None }
+  if uploads_due(msg).length() > 0 { return None }
+  if json_arr_nonempty(msg.raw_json, "attachments") || json_arr_nonempty(msg.raw_json, "quotes") { return None }
+  if outbox.inline_agy_stations.get(msg.station) != Some(true) { return None }
+  if outbox.inline_upload_fallback.get(msg.client_key).is_some() { return None }
+  if !views::is_agy_file_input_name(name) { return None }
+  let size = msg.text.to_bytes().length()
+  if size <= 0 || size > INLINE_AGY_MAX_BYTES { return None }
+  Some(name)
+}
+
+/// Use a distinct idempotency key after falling back from a `400 emptyMessage` inline rejection
+/// because old stations cache `400` responses under `idempotency-key` for 10 minutes.
+fn inline_send_key(outbox : LocalOutbox, msg : OutboxMessage) -> String {
+  if outbox.inline_upload_fallback.get(msg.client_key) == Some(true) { msg.client_key + "-u" } else { msg.client_key }
+}
+
+fn is_empty_message_refusal(body : Bytes) -> Bool {
+  match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "errorCode") {
+      Some(ec) =>
+      match base_codec::json_get(ec, "key") {
+        Some(base_codec::Json::Str(k)) => k == "station.admin.emptyMessage"
+        _ => false
+      }
+      None => false
+    }
+    _ => false
+  }
+}
+
+fn LocalOutbox::retry_inline_as_upload(
+  self : LocalOutbox,
+  rt : effect::Runtime,
+  msg : OutboxMessage,
+  inline_send : Option[String],
+  ex : effect::Exit[HttpReply],
+) -> Bool {
+  if inline_send.is_none() { return false }
+  match ex {
+    effect::Exit::Succeeded(reply) if reply.status == 400 && is_empty_message_refusal(reply.body) => {
+      let _ = self.inline_agy_stations.remove(msg.station)
+      if self.outbox_entry(msg.station, msg.thread, msg.client_key).is_none() { return false }
+      self.inline_upload_fallback.set(msg.client_key, true)
+      self.dispatch_message(rt, msg)
+      true
+    }
+    _ => false
+  }
+}
+
+fn LocalOutbox::finish_inline_send_ack(
+  self : LocalOutbox,
+  msg : OutboxMessage,
+  inline_send : Option[String],
+  body : Bytes,
+) -> Unit {
+  let _ = self.inline_upload_fallback.remove(msg.client_key)
+  if inline_send.is_none() { return }
+  match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "inlineFile") {
+      Some(f) =>
+      match base_codec::json_get(f, "path") {
+        Some(base_codec::Json::Str(p)) => (self.on_inline_uploaded)(msg.station, p, msg.text)
+        _ => ()
+      }
+      None => ()
+    }
+    _ => ()
+  }
+}
+
+fn build_send_http_body(msg : OutboxMessage, inline_name~ : Option[String] = None) -> Bytes {
   let att_j = match base_codec::json_get(msg.raw_json, "attachments") {
     Some(v) => v
     None => base_codec::json_arr([])
@@ -113,6 +212,10 @@ fn build_send_http_body(msg : OutboxMessage) -> Bytes {
   match base_codec::json_get(msg.raw_json, "cc") {
     Some(base_codec::Json::Null) | None => ()
     Some(v) => fields.push(("cc", v))
+  }
+  match inline_name {
+    Some(name) => fields.push(("inlineFile", base_codec::json_obj([("name", base_codec::json_str(name)), ("text", base_codec::json_str(msg.text))])))
+    None => ()
   }
   base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes()
 }
