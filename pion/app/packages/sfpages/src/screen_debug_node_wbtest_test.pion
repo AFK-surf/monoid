@@ -1631,6 +1631,61 @@ test "the app 卸载 App asks about, taken off from another window meanwhile: it
 }
 
 ///|
+test "the key that takes an app off, turning while another window has that one taken off, from before it first took a press or since, or for that a second time at once: pressed as it turns, let go or heard only once that came to nothing, it takes nothing off; pressed by then it does, by the copy of the app said last as it first took a press" {
+  for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
+    for turns in ["from the first", "since", "twice"] {
+      for late in [false, true] {
+        let (where_, w, h, platform) = how
+        let tag = "\{where_}, turning \{turns}, heard late \{late}"
+        let (r, ways) = rs_rig(w, h, platform)
+        if w > 1000.0 { rs_pane(r, true) }
+        let (s, d) = (r.sess(), r.ui().logs)
+        rs_more(r)
+        rs_press(r, rs_word("uninstall"))
+        if turns == "from the first" { rs_hand(r, rs_key(r, "Demo").rect, 100.0) } else { rs_press(r, "Demo") }
+        // (another window's, on its way; the app installed again meanwhile, as the device says then)
+        r.holds.v.push("screen.apps")
+        let off = fn() -> Int {
+          debug_uninstall(s, d, rs_app("Demo"))
+          r.held.length() - 1
+        }
+        let no = fn(nth : Int) { rs_answered(r, ways, rs_no("它没有回应"), nth=nth) }
+        let mut one = off()
+        debug_apps_ask(s, d)
+        // (said only once the question stood there its time, the key not one to press yet)
+        if turns == "from the first" { logs_rest(r) }
+        rs_answer(r, ways, rs_yes(parts=[("apps", codec::Json::Array([settings::obj([("id", settings::str("app.Demo")), ("name", settings::str("Demo")), ("copy", settings::str("copy.2"))])]))]))
+        if turns == "twice" {
+          no(one)
+          one = off()
+          logs_rest(r)
+        }
+        let others = r.told("screen.uninstall").length()
+        let sent = fn() { collections::arr_map(r.told("screen.uninstall"), fn(p) { settings::text(Some(p), "copy") }) }
+        let key = rs_key(r, rs_off())
+        if !key.disabled || aw_shows(r.t, key.rect).1 is None { panic("\{tag}: its key held \{key.disabled}, or not turning") }
+        let (x, y, at) = (key.rect.0 + key.rect.2 / 2.0, key.rect.1 + key.rect.3 / 2.0, r.t.time())
+        if !late { r.t.touch_at(0, x, y, at) }
+        r.t.advance(40.0)
+        no(one)
+        r.t.draw()
+        if rs_key(r, rs_off()).disabled { panic("\{tag}, come to nothing: its key held still") }
+        if late { r.t.touch_at(0, x, y, at) }
+        r.t.advance(40.0)
+        r.t.touch_at(2, x, y, if late { at + 30.0 } else { r.t.time() })
+        logs_rest(r)
+        if sent().length() != others || rs_panels(r) != [rs_word("uninstall")] { panic("\{tag}, pressed as it turned: asked for " + sent().join("|") + ", the panels there " + rs_panels(r).join("|")) }
+        rs_press(r, rs_off())
+        let copy = if turns == "from the first" { "copy.2" } else { "copy.Demo" }
+        if sent().length() != others + 1 || sent()[others] != copy || !rs_panels(r).is_empty() { panic("\{tag}, pressed since: asked for " + sent().join("|") + ", not \{copy}, the panels there " + rs_panels(r).join("|")) }
+        if w > 1000.0 { rs_pane(r, false) }
+        screen_done(r.t)
+      }
+    }
+  }
+}
+
+///|
 test "the key that takes an app off, faint as the question comes and till it stood there for a double click's time: pressed by the hand, wherever it is, or by a screen reader, it takes nothing off, asked about still; from then on it takes the app off, once" {
   for how in [("a phone", 390.0, 844.0, 2), ("a small phone", 320.0, 568.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
     for by in ["the hand", "a screen reader"] {
