@@ -1592,7 +1592,7 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_usage_gen = None
   self.end_file_commit(false)
   match closing_key {
-    Some(key) => file_open_conns_end_close(key, lost_dms)
+    Some(key) => file_open_conns_end_close(key, lost_dms, drop_isolated=self.isolated_shared_writes)
     None => ()
   }
   self.in_read_snapshot = false
