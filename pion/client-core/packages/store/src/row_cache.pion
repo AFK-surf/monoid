@@ -359,24 +359,16 @@ fn row_cache_put_workspace_one(db : sql::Sql, read_gen : Int64, id : String, row
   if !row_cache_trusted(db) || db.table_generation("workspace") != read_gen {
     return
   }
-  match row {
-    Some(r) => {
-      let map = match db.row_caches.get(CACHE_WORKSPACE_ONE) {
-        Some((cached_gen, m)) if cached_gen == read_gen => m
-        _ => Map::new()
-      }
-      row_cache_bounded_set(map, id, (r.confirmed, r.json))
-      db.row_caches.set(CACHE_WORKSPACE_ONE, (read_gen, map))
-    }
-    None => {
-      let map = match db.row_caches.get(CACHE_WORKSPACE_ONE_ABSENT) {
-        Some((cached_gen, m)) if cached_gen == read_gen => m
-        _ => Map::new()
-      }
-      row_cache_bounded_set(map, id, (None, ""))
-      db.row_caches.set(CACHE_WORKSPACE_ONE_ABSENT, (read_gen, map))
-    }
+  let (key, value) = match row {
+    Some(r) => (CACHE_WORKSPACE_ONE, (r.confirmed, r.json))
+    None => (CACHE_WORKSPACE_ONE_ABSENT, (None, ""))
   }
+  let map = match db.row_caches.get(key) {
+    Some((g, m)) => if g == read_gen { m } else { Map::new() }
+    _ => Map::new()
+  }
+  row_cache_bounded_set(map, id, value)
+  db.row_caches.set(key, (read_gen, map))
 }
 
 fn row_cache_on_workspace_upsert(
@@ -448,20 +440,9 @@ fn row_cache_keep_pref_many(db : sql::Sql, gen : Int64, groups : Map[String, Map
 
 // Publish only once all chunks succeeded. Missing rows use the same encoding as point reads.
 fn row_cache_keep_pref_batch(db : sql::Sql, gen : Int64, workspace : String, entries : Map[String, Option[String]]) -> Unit {
-  if db.is_closed() || !row_cache_trusted(db) || gen != db.table_generation("workspace_pref") { return }
-  let map = match db.row_caches.get(CACHE_WORKSPACE_PREF) {
-    Some((g, m)) if g == gen => m
-    _ => Map::new()
-  }
-  let tag = Some(row_cache_batch_tag(db))
-  for key in entries.keys() {
-    let value = match entries.get(key) {
-      Some(Some(j)) => (tag, j)
-      _ => (None, "")
-    }
-    row_cache_bounded_set(map, row_cache_pref_key(workspace, key), value)
-  }
-  db.row_caches.set(CACHE_WORKSPACE_PREF, (gen, map))
+  let groups : Map[String, Map[String, Option[String]]] = Map::new()
+  groups.set(workspace, entries)
+  row_cache_keep_pref_many(db, gen, groups)
 }
 
 fn row_cache_get_workspace_pref(db : sql::Sql, workspace : String, key : String) -> Option[Option[String]] {
@@ -496,19 +477,19 @@ fn row_cache_on_workspace_pref_write(
   row_cache_on_opt_str_write(db, CACHE_WORKSPACE_PREF, "workspace_pref", before_gen, row_cache_pref_key(workspace, key), doc)
 }
 
-// Several preference rows written by statements that began at `before_gen`: the row cache kept across them, as
-// `row_cache_on_workspace_pref_write` keeps it across one.
-fn row_cache_on_workspace_pref_writes(db : sql::Sql, before_gen : Int64, rows : Array[(String, String, String)]) -> Unit {
-  if !row_cache_trusted(db) {
+// Several rows written by statements that began at `before_gen`: the row cache kept across them, as
+// `row_cache_on_opt_str_write` keeps it across one.
+fn row_cache_on_opt_str_writes(db : sql::Sql, cache_key : String, table : String, before_gen : Int64, rows : Array[(String, String, String)]) -> Unit {
+  if !row_cache_trusted(db) || db.is_closed() {
     return
   }
-  match db.row_caches.get(CACHE_WORKSPACE_PREF) {
-    Some((cached_gen, map)) if cached_gen == before_gen => {
+  match db.row_caches.get(cache_key) {
+    Some((g, map)) => if g == before_gen {
       for row in rows {
         let (ws, key, raw) = row
         row_cache_bounded_set(map, row_cache_pref_key(ws, key), (Some(row_cache_batch_tag(db)), raw))
       }
-      db.row_caches.set(CACHE_WORKSPACE_PREF, (db.table_generation("workspace_pref"), map))
+      db.row_caches.set(cache_key, (db.table_generation(table), map))
     }
     _ => ()
   }
@@ -705,29 +686,8 @@ fn changing_cache_store_batch(
   if read_gen < 0L || !DbGuard::new(["changing"]).matches_gens(db, [read_gen]) {
     return
   }
-  let map = match db.row_caches.get(CACHE_CHANGING_STATION) {
-    Some((cached_gen, m)) if cached_gen == read_gen => m
-    _ => Map::new()
-  }
-  let tag = Some(row_cache_batch_tag(db))
-  let mut wrote = false
   for st in stations {
-    let rows = by_station.get(st).unwrap_or([])
-    if rows.length() == 0 {
-      row_cache_bounded_set(map, st, (None, ""))
-      wrote = true
-    } else {
-      match changing_cache_encode(rows) {
-        Some(encoded) => {
-          row_cache_bounded_set(map, st, (tag, encoded))
-          wrote = true
-        }
-        None => ()
-      }
-    }
-  }
-  if wrote {
-    db.row_caches.set(CACHE_CHANGING_STATION, (read_gen, map))
+    changing_cache_store(db, read_gen, st, by_station.get(st).unwrap_or([]))
   }
 }
 

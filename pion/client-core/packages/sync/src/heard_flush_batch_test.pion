@@ -1,0 +1,223 @@
+// Cache preservation and batch preload tests for `HEARD_PRELOADED`, `flush_heard_deferred_all`, and
+// `station_heard_write` on real SQLite (`sqlite_shell`), verifying zero per-station point queries on hot and cold paths
+// plus rollback, raw SQL, `heard_forget`, read-only, and mark-write-failure invalidation safety.
+
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let HFB_POINT_PREF : String = "SELECT json FROM workspace_pref WHERE workspace = ? AND key = ?"
+let HFB_POINT_HEARD : String = "SELECT id FROM station_heard WHERE ws = ? AND station = ?"
+let HFB_PRELOAD_HEARD : String = "json_group_object(h.station, h.id)"
+
+fn hfb_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic("heard flush batch: " + why) }
+}
+
+fn hfb_count_contains(sh : sqlite_shell::SqliteShell, start : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in start..<sh.ran.length() {
+    if sh.ran[i].index_of(needle) >= 0 { n += 1 }
+  }
+  n
+}
+
+fn hfb_setup_core(name : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, name)
+  let _ = core.db.flush_soon()
+  hfb_must(store::row_cache_trusted(core.db), "verified account handle")
+  (rt, sh, core)
+}
+
+fn hfb_seed_stations(core : ClientCore, rt : effect::Runtime, n : Int, prefix : String) -> Array[StationEvents] {
+  let out : Array[StationEvents] = [core.events]
+  for i in 1..<n {
+    let addr = "ws/" + prefix + i.to_string()
+    let ev = StationEvents::new("ws", addr, core.db, core.outbox, SimStation::new(rt).transport())
+    ev.set_heard_commit_timer(heard_commit_timer(rt))
+    ev.set_mirror_commit_timer(mirror_commit_timer(rt))
+    core.extra_events.set(addr, ev)
+    out.push(ev)
+  }
+  out
+}
+
+fn hfb_prime_heard(db : sql::Sql, stations : Array[StationEvents], run_tag : String) -> Unit {
+  for i in 0..<stations.length() {
+    hb_ok(store::heard_put(db, "ws", stations[i].heard_address(), run_tag + "." + (i + 1).to_string()), "prime " + i.to_string())
+  }
+}
+
+test "heard_flush_batch: HEARD_PRELOADED preserves across writes and invalidates safely" {
+  let (rt, sh, core) = hfb_setup_core("hfb-preserve")
+  let db = core.db
+  let stations = hfb_seed_stations(core, rt, 4, "p")
+  hfb_prime_heard(db, stations, "a1")
+
+  // Cold-read stations to populate both workspace_pref_row and HEARD_PRELOADED.
+  for i in 0..<stations.length() {
+    hfb_must(store::heard_read(db, "ws", stations[i].heard_address()) == Some("a1." + (i + 1).to_string()), "cold read " + i.to_string())
+  }
+
+  // Subsequent heard_put calls must keep HEARD_PRELOADED alive (0 point queries on station_heard).
+  let s1 = sh.ran.length()
+  for i in 0..<stations.length() {
+    hb_ok(store::heard_put(db, "ws", stations[i].heard_address(), "a2." + (i + 10).to_string()), "put a2 " + i.to_string())
+  }
+  for i in 0..<stations.length() {
+    hfb_must(store::heard_read(db, "ws", stations[i].heard_address()) == Some("a2." + (i + 10).to_string()), "read a2 " + i.to_string())
+  }
+  hfb_must(hfb_count_contains(sh, s1, HFB_POINT_HEARD) == 0, "heard_put kept HEARD_PRELOADED with 0 station_heard point queries")
+
+  // Batch heard_flush_pending across all stations must also keep HEARD_PRELOADED alive.
+  let s2 = sh.ran.length()
+  hb_ok(db.in_soon_tx(fn(f) { f(); fn() {} }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<stations.length() {
+      if store::heard_stage_in_soon(b.db, "ws", stations[i].heard_address(), "a3." + (i + 20).to_string()) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  }), "stage a3")
+  hb_ok(db.flush_soon(), "flush a3")
+  let r2 = sh.ran.length()
+  for i in 0..<stations.length() {
+    hfb_must(store::heard_read(db, "ws", stations[i].heard_address()) == Some("a3." + (i + 20).to_string()), "read a3 " + i.to_string())
+  }
+  hfb_must(hfb_count_contains(sh, r2, HFB_POINT_HEARD) == 0, "heard_flush_pending kept HEARD_PRELOADED with 0 station_heard point queries")
+  hfb_must(hfb_count_contains(sh, s2, HFB_POINT_HEARD) == 0, "no station_heard point query across flush+read")
+
+  // (1) Burst::in_tx rollback must never leave dirty values in HEARD_PRELOADED.
+  let addr0 = stations[0].heard_address()
+  let rb = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = store::heard_put_in_burst(b, "ws", addr0, "a4.999")
+    sql::SqlResult::Err(shell::ShellError::{ message: "force rollback" })
+  })
+  hfb_must(rb is sql::SqlResult::Err(_), "tx rolled back")
+  hfb_must(store::heard_read(db, "ws", addr0) == Some("a3.20"), "rollback did not leak dirty cursor")
+
+  // (2) External raw SQL updating station_heard invalidates HEARD_PRELOADED immediately.
+  mt_run(db, "UPDATE station_heard SET id = 'a5.500' WHERE ws = 'ws' AND station = '" + addr0 + "'")
+  hfb_must(store::heard_read(db, "ws", addr0) == Some("a5.500"), "raw SQL invalidated HEARD_PRELOADED")
+
+  // (3) heard_forget drops the mark and heard_read returns None.
+  hb_ok(store::heard_forget(db, "ws", addr0), "forget addr0")
+  hfb_must(store::heard_read(db, "ws", addr0) is None, "heard_forget returns None")
+
+  // (4) set_read_only(true) does not serve dirty cached value after an out-of-band update.
+  let addr1 = stations[1].heard_address()
+  hfb_must(store::heard_read(db, "ws", addr1) == Some("a3.21"), "warm addr1")
+  mt_run(db, "UPDATE station_heard SET id = 'a6.600' WHERE ws = 'ws' AND station = '" + addr1 + "'")
+  db.set_read_only(true)
+  hfb_must(store::heard_read(db, "ws", addr1) == Some("a6.600"), "read_only bypassed cache")
+  db.set_read_only(false)
+
+  // (5) Mark write failure inside station_heard_write must not advance HEARD_PRELOADED.
+  let addr2 = stations[2].heard_address()
+  let addr_fail = "ws/fail_mark"
+  hfb_must(store::heard_read(db, "ws", addr2) == Some("a3.22"), "warm addr2")
+  mt_run(db, "CREATE TRIGGER refuse_fail_mark BEFORE INSERT ON workspace_pref WHEN NEW.key = 'heard:" + addr_fail + "' BEGIN SELECT RAISE(ABORT, 'mark refused'); END")
+  hb_ok(db.in_soon_tx(fn(f) { f(); fn() {} }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = store::heard_stage_in_soon(b.db, "ws", addr2, "a7.777")
+    store::heard_stage_in_soon(b.db, "ws", addr_fail, "a7.1")
+  }), "stage addr2 + addr_fail")
+  let mark_err = db.flush_soon()
+  hfb_must(mark_err is sql::SqlResult::Err(_), "mark trigger rejected write")
+  hfb_must(store::heard_read(db, "ws", addr2) == Some("a3.22"), "failed mark write did not poison HEARD_PRELOADED")
+  hfb_must(store::heard_read(db, "ws", addr_fail) is None, "failed mark station absent")
+
+  sh.dispose()
+}
+
+test "heard_flush_batch: flush_heard_deferred_all preloads 8 cold stations in one batch" {
+  let (rt, sh, core) = hfb_setup_core("hfb-deferred-8")
+  let db = core.db
+  let stations = hfb_seed_stations(core, rt, 8, "d")
+  hfb_prime_heard(db, stations, "b1")
+
+  for i in 0..<stations.length() {
+    let next_id = "b2." + (i + 100).to_string()
+    stations[i].mirror.heard_unflushed = Some((stations[i].cursor, next_id))
+    stations[i].cursor.heard(next_id)
+  }
+
+  db.invalidate_caches()
+  let start = sh.ran.length()
+  core.flush_heard_deferred_all()
+  hb_ok(db.flush_soon(), "flush deferred 8")
+
+  hfb_must(hfb_count_contains(sh, start, HFB_POINT_PREF) == 0, "0 workspace_pref point queries")
+  hfb_must(hfb_count_contains(sh, start, HFB_POINT_HEARD) == 0, "0 station_heard point queries")
+  hfb_must(hfb_count_contains(sh, start, HFB_PRELOAD_HEARD) == 1, "1 batch preload with station_heard")
+
+  db.invalidate_caches()
+  for i in 0..<stations.length() {
+    hfb_must(store::heard_read(db, "ws", stations[i].heard_address()) == Some("b2." + (i + 100).to_string()), "persisted " + i.to_string())
+  }
+  sh.dispose()
+}
+
+test "heard_flush_batch: station_heard_write preloads 8 cold stations on heard_flush_pending" {
+  let (rt, sh, core) = hfb_setup_core("hfb-write-8")
+  let db = core.db
+  let stations = hfb_seed_stations(core, rt, 8, "w")
+  hfb_prime_heard(db, stations, "c1")
+
+  hb_ok(db.in_soon_tx(fn(f) { f(); fn() {} }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<stations.length() {
+      if store::heard_stage_in_soon(b.db, "ws", stations[i].heard_address(), "c2." + (i + 200).to_string()) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  }), "stage 8")
+
+  // Clear CACHE_WORKSPACE_PREF while keeping HEARD_PENDING intact so flush hits cold pref cache.
+  db.row_caches.remove("workspace_pref_row")
+  let start = sh.ran.length()
+  hb_ok(db.flush_soon(), "flush soon 8")
+
+  hfb_must(hfb_count_contains(sh, start, HFB_POINT_PREF) == 0, "0 workspace_pref point queries during heard_flush_pending")
+
+  db.invalidate_caches()
+  for i in 0..<stations.length() {
+    hfb_must(store::heard_read(db, "ws", stations[i].heard_address()) == Some("c2." + (i + 200).to_string()), "persisted " + i.to_string())
+  }
+  sh.dispose()
+}
+
+test "heard_flush_batch: 0 or 1 station avoids extra batch preload" {
+  let (rt, sh, core) = hfb_setup_core("hfb-single")
+  let db = core.db
+  hfb_prime_heard(db, [core.events], "s1")
+
+  // 0 stations pending.
+  db.invalidate_caches()
+  let s0 = sh.ran.length()
+  core.flush_heard_deferred_all()
+  hfb_must(hfb_count_contains(sh, s0, HFB_PRELOAD_HEARD) == 0, "0 pending => 0 batch preload")
+
+  // 1 station pending in flush_heard_deferred_all.
+  core.events.mirror.heard_unflushed = Some((core.events.cursor, "s2.2"))
+  core.events.cursor.heard("s2.2")
+  db.invalidate_caches()
+  let s1 = sh.ran.length()
+  core.flush_heard_deferred_all()
+  hb_ok(db.flush_soon(), "flush 1 deferred")
+  hfb_must(hfb_count_contains(sh, s1, HFB_PRELOAD_HEARD) == 0, "1 pending => 0 batch preload")
+
+  // 1 station staged in heard_flush_pending.
+  hb_ok(db.in_soon_tx(fn(f) { f(); fn() {} }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::heard_stage_in_soon(b.db, "ws", core.events.heard_address(), "s3.3")
+  }), "stage 1")
+  db.row_caches.remove("workspace_pref_row")
+  let s2 = sh.ran.length()
+  hb_ok(db.flush_soon(), "flush 1 staged")
+  hfb_must(hfb_count_contains(sh, s2, HFB_PRELOAD_HEARD) == 0, "1 staged => 0 batch preload")
+
+  sh.dispose()
+}

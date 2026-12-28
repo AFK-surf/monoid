@@ -66,10 +66,15 @@ pub fn heard_read(db : sql::Sql, workspace : String, address : String) -> Option
       _ => None
     }
   }
-  if row_cache_get_opt_str(db, HEARD_PRELOADED, STATION_HEARD_TABLE, row_cache_pref_key(workspace, address)) is Some(hit) { return hit }
+  let cache_key = row_cache_pref_key(workspace, address)
+  if row_cache_get_opt_str(db, HEARD_PRELOADED, STATION_HEARD_TABLE, cache_key) is Some(hit) { return hit }
   guard station_heard_made(db) is sql::SqlResult::Ok(true) else { return None }
+  let read_gen = heard_preload_gen(db)
   match row_typed(db, STATION_HEARD_GET, [sql::SqlParam::Text(workspace), sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-    sql::SqlResult::Ok(id) => id
+    sql::SqlResult::Ok(id) => {
+      if db.verified_tables.contains(STATION_HEARD_TABLE) { row_cache_put_opt_str_read(db, HEARD_PRELOADED, STATION_HEARD_TABLE, read_gen, cache_key, id) }
+      id
+    }
     sql::SqlResult::Err(_) => None
   }
 }
@@ -80,6 +85,15 @@ pub fn heard_read(db : sql::Sql, workspace : String, address : String) -> Option
 fn station_heard_write(b : sql::Burst, rows : Array[(String, String, String)]) -> sql::SqlResult[Unit] {
   if rows.length() == 0 { return sql::SqlResult::Ok(()) }
   let db = b.db
+  if rows.length() > 1 {
+    let by_ws : Map[String, Array[String]] = Map::new()
+    for row in rows {
+      let keys = by_ws.get(row.0).unwrap_or([])
+      keys.push(heard_pref_key(row.1))
+      by_ws.set(row.0, keys)
+    }
+    let _ = preload_workspace_prefs_many(db, by_ws)
+  }
   let marks : Array[(String, String, String)] = []
   for row in rows {
     let key = heard_pref_key(row.1)
@@ -94,14 +108,19 @@ fn station_heard_write(b : sql::Burst, rows : Array[(String, String, String)]) -
     sql::SqlResult::Ok(true) => ()
     sql::SqlResult::Ok(false) => if b.exec_table(STATION_HEARD_TABLE, STATION_HEARD_DDL) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
+  let heard_gen = heard_preload_gen(db)
   if heard_rows_run(b, rows, station_heard_put_sql, note_station_heard_write) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-  if marks.length() == 0 { return sql::SqlResult::Ok(()) }
+  if marks.length() == 0 {
+    row_cache_on_opt_str_writes(db, HEARD_PRELOADED, STATION_HEARD_TABLE, heard_gen, rows)
+    return sql::SqlResult::Ok(())
+  }
   let before_gen = pref_table_gen(db)
   if heard_rows_run(b, marks, pref_put_many_sql, note_pref_write) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   // (neither a vault, lock nor usual-choice key: the preference rows kept in memory stand but these)
   logical_pref_cache_preserved(db, "vault_pref_gen", before_gen)
   logical_pref_cache_preserved(db, "choice_usual_pref_gen", before_gen)
-  row_cache_on_workspace_pref_writes(db, before_gen, marks)
+  row_cache_on_opt_str_writes(db, CACHE_WORKSPACE_PREF, "workspace_pref", before_gen, marks)
+  row_cache_on_opt_str_writes(db, HEARD_PRELOADED, STATION_HEARD_TABLE, heard_gen, rows)
   sql::SqlResult::Ok(())
 }
 

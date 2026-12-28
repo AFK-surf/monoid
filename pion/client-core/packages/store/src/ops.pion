@@ -813,9 +813,9 @@ pub fn put_workspace_pref_in_burst(b : sql::Burst, workspace : String, key : Str
 
 fn pref_write_in_burst(b : sql::Burst, workspace : String, key : String, json : Option[String]) -> sql::SqlResult[Unit] {
   let db = b.db
-  let old = pref_pending_take(db, workspace, key)
+  let old = pending_take(db, PREF_PENDING, workspace, key)
   let mark = db.soon_batch()
-  let old_heard = heard_pending_take(db, workspace, key)
+  let old_heard = pending_take(db, HEARD_PENDING, workspace, key)
   if old_heard.is_none() && old.is_none() && !db.is_closed() {
     match (json, row_cache_get_workspace_pref_tagged(db, workspace, key)) {
       (Some(raw), Some((tag, prev))) if prev == raw && (b.is_open() || row_cache_skips_same(db, tag)) => return sql::SqlResult::Ok(())

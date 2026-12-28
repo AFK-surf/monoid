@@ -646,15 +646,30 @@ pub fn ClientCore::flush_heard_deferred_all(self : ClientCore, write_if_idle : B
     return
   }
   self.sync_soon_losses_all()
-  if self.events.db.id == self.db.id {
-    let _ = self.events.stage_heard_deferred(write_if_idle)
+  let has_open = self.db.has_soon_open()
+  let cands : Array[StationEvents] = []
+  let collect = fn(ev : StationEvents) -> Unit {
+    if ev.db.id == self.db.id && (has_open || write_if_idle) && ev.mirror.heard_unflushed.is_some() && !ev.heard_held() && !ev.cursor.busy() && !ev.cursor.has_owed() {
+      cands.push(ev)
+    }
   }
+  collect(self.events)
   for station in self.extra_events.keys() {
     if let Some(ev) = self.extra_events.get(station) {
-      if ev.db.id == self.db.id {
-        let _ = ev.stage_heard_deferred(write_if_idle)
-      }
+      collect(ev)
     }
+  }
+  if cands.length() > 1 {
+    let by_ws : Map[String, Array[String]] = Map::new()
+    for ev in cands {
+      let keys = by_ws.get(ev.workspace).unwrap_or([])
+      keys.push(store::heard_pref_key(ev.heard_address()))
+      by_ws.set(ev.workspace, keys)
+    }
+    let _ = store::preload_workspace_prefs_many(self.db, by_ws)
+  }
+  for ev in cands {
+    let _ = ev.stage_heard_deferred(write_if_idle)
   }
 }
 
