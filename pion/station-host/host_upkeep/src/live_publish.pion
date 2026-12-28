@@ -552,6 +552,7 @@ fn live_publish(
   on_oversized : (String) -> Unit = fn(_) {}, published_partial : Option[(Int64) -> Unit] = None,
   allow_inv_yield : Bool = true,
   open_plan : Option[() -> Result[LiveInit,String]] = None,
+  on_step_progress : () -> Unit = fn() {},
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -569,6 +570,7 @@ fn live_publish(
   let proven : Map[String,Bool] = Map::new()
   let carry = LiveCarry::new()
   if let Some(rl) = retained_logs { live_retained_logs_load(rl, gen, head.batches, carry.logs) }
+  let emit_progress = fn() -> Unit { on_step_progress(); if let Some(ss) = step_stats { (ss.on_progress)(ss) } }
   let mut pass = -1
   let mut retries = 0
   // (each pass but the last sends something, or is the one that publishes the chats alone)
@@ -604,15 +606,18 @@ fn live_publish(
         // Phase 1B (cont.): unlocked log upload first (if incomplete, step without touching h:<gen> or write lock),
         // then file reads, compression, encryption, and immutable S3 PUTs (+ pacing).
         let mut retained_complete = true
-        let t_up0 = clock_monotonic_us() / 1000L
-        let note_up = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_up0; ss.upload_ms += if dt > 0L { dt } else { 0L } } }
-        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized) {
+        let mut log_yielded = false
+        let mut t_up_mark = clock_monotonic_us() / 1000L
+        let note_up = fn() -> Unit { let now_u = clock_monotonic_us() / 1000L; if let Some(ss) = step_stats { let dt = now_u - t_up_mark; ss.upload_ms += if dt > 0L { dt } else { 0L } }; t_up_mark = now_u }
+        let on_log_step = fn() -> Result[Bool, String] {
+          let rc = match retained_logs { Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs); None => carry.logs.length() == 0 }
+          retained_complete = rc; note_up()
+          if rc && has_newer_head() { on_step_progress(); log_yielded = true; Ok(true) } else { emit_progress(); Ok(false) }
+        }
+        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized,on_log_step=on_log_step) {
           Ok(s) => {
             note_up()
-            retained_complete = match retained_logs {
-              Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
-              None => carry.logs.length() == 0
-            }
+            retained_complete = match retained_logs { Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs); None => carry.logs.length() == 0 }
             s
           }
           Err(e) => {
@@ -622,7 +627,7 @@ fn live_publish(
           }
         }
         if stager.logs_left {
-          if retained_complete && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
+          if log_yielded || (retained_complete && has_newer_head()) { return Err(LIVE_STEP_YIELDED) }
           retries = 0
           pass -= 1
           None
@@ -706,7 +711,8 @@ fn live_publish(
               }
               rb_res?
               del_res?
-              if retained_complete && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
+              if retained_complete && has_newer_head() { on_step_progress(); return Err(LIVE_STEP_YIELDED) }
+              emit_progress()
               None
             }
             Retry(clear_proven) => {
@@ -739,7 +745,8 @@ fn live_publish(
       if !done.wire_partial && missing == 0 { complete() }
       return Ok(missing)
     }
-    if has_newer_head() { return Err(LIVE_STEP_YIELDED) }
+    if has_newer_head() { on_step_progress(); return Err(LIVE_STEP_YIELDED) }
+    emit_progress()
   }
   Err("Incomplete S3 publication")
 }

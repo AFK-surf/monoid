@@ -577,7 +577,10 @@ fn S3Backup::sync(
   let prior = state.live
   state.live = None
   let mut kept_step_pin = false
+  let start_mono_ms = now_mono_ms()
   let step_stats = S3StepStats::new()
+  step_stats.last_step_log_ms = start_mono_ms
+  step_stats.on_progress = fn(ss) { let m = now_mono_ms(); s3_log_stepped(log_err, target.id, state.step_yields, m - start_mono_ms, stats=Some(ss), now_mono_ms=m, heartbeat_only=true) }
   if state.landed_gen != head.gen { state.landed_chunks.clear(); state.landed_gen = head.gen }
   let on_he = fn(total : Int) -> Unit { s3_note_hard_evicts(state, log_err, target.id, total, stats=Some(step_stats)) }
   let window_expired = state.step_window_start_mono_ms >= 0L && now_mono_ms() - state.step_window_start_mono_ms >= step_yield_window_ms
