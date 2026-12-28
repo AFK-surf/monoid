@@ -53,6 +53,8 @@ let FILE_KEPT_ANY : String = "SELECT 1 FROM file_kept LIMIT 1"
 let FILE_KEPT_TOTAL : String = "SELECT coalesce(sum(size), 0) FROM file_kept"
 let FILE_KEPT_SIZE : String = "SELECT size FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?"
 /// Each slice starts at the oldest remaining row. A hit can change the order between slices.
+/// Equal `used` timestamps tie-break deterministically by original insertion `rowid`, matching
+/// `FILE_KEPT_USED` (`UPDATE` preserves `rowid`).
 let FILE_KEPT_OLDEST : String = "SELECT rowid, station, session, name, size FROM file_kept ORDER BY used, rowid LIMIT ?"
 let FILE_KEPT_DROP : String = "DELETE FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?"
 pub let FILE_KEPT_EVICT_SLICE : Int = 16

@@ -68,8 +68,13 @@ test "profile_row guarded upsert: all 5 non-key columns, NULL flips, and read-ba
   let _ = cab_ok(db.run("UPDATE station_part_profiles SET profiled_rev = 8 WHERE address = 'ws/gu'"))
   let rev8 = sql::SqlParam::Int64(8L)
   let (sr, ar) = profile_row_write("ws/gu", key_zh, "d2", rev8, "[]", Some("{\"sharing\":true}"))
-  pru_must(cab_ok(db.run_typed(sr, params=ar)) == 1, "single-col change: profiled_rev")
-  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(8L), Some("{\"sharing\":true}"), "[]", "after profiled_rev")
+  pru_must(cab_ok(db.run_typed(sr, params=ar)) == 1, "single-col change: profiled_rev (after trigger drop)")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(8L), Some("{\"sharing\":true}"), "[]", "after profiled_rev insert")
+  // Real ON CONFLICT update path for non-NULL profiled_rev 7 -> 8 (row stays present while station_part_profiles has 8):
+  let _ = cab_ok(db.run("UPDATE profile_row SET profiled_rev = 7 WHERE address = 'ws/gu'"))
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(7L), Some("{\"sharing\":true}"), "[]", "before profiled_rev conflict update")
+  pru_must(cab_ok(db.run_typed(sr, params=ar)) == 1, "single-col ON CONFLICT change: profiled_rev 7 -> 8")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(8L), Some("{\"sharing\":true}"), "[]", "after profiled_rev conflict update")
   pru_must(cab_ok(db.run_typed(sr, params=ar)) == 0, "replay after profiled_rev")
 
   // Single-column change: meta
@@ -90,6 +95,12 @@ test "profile_row guarded upsert: all 5 non-key columns, NULL flips, and read-ba
   let proj_meta = "{\"sharing\":true,\"shareAllowAuto\":null,\"autoChats\":null,\"mesh\":null,\"machineLogins\":null,\"profileMode\":null}"
   pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(8L), Some(proj_meta), "[{\"id\":\"p1\"}]", "after None meta")
   pru_must(cab_ok(db.run_typed(s2, params=a2)) == 0, "unchanged profile_row write (None meta)")
+
+  // Branch 2 single-column change on `profiled` (`"d2"` -> `"d2b"`) with `meta = None`:
+  let (s2_diff, a2_diff) = profile_row_write("ws/gu", key_zh, "d2b", rev8, "[{\"id\":\"p1\"}]", None)
+  pru_must(cab_ok(db.run_typed(s2_diff, params=a2_diff)) == 1, "single-col change (None meta): profiled d2 -> d2b")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2b"), Some(8L), Some(proj_meta), "[{\"id\":\"p1\"}]", "after None meta profiled d2b")
+  pru_must(cab_ok(db.run_typed(s2_diff, params=a2_diff)) == 0, "replay after None meta profiled d2b")
 
   // NULL <-> non-NULL flips on all 3 nullable columns (`profiled`, `profiled_rev`, `meta`) via `PROFILE_ROW_UPSERT_TAIL`.
   let direct_sql = PROFILE_ROW_INSERT + "VALUES (?1,?2,?3,?4,?5,?6)" + PROFILE_ROW_UPSERT_TAIL

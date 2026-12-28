@@ -775,7 +775,8 @@ test "runtime: 8A R6 a message to a chat asked for here whose asking failed asks
   let puts = fn() -> Int {
     let mut n = 0
     for s in h.ran {
-      if s == sync::sql_pending_put() {
+      if s.starts_with("INSERT ") && s.contains("INTO pending") {
+        rap_must(s == sync::sql_pending_put(), "unexpected pending write SQL: " + s)
         n += 1
       }
     }

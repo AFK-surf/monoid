@@ -184,6 +184,7 @@ test "guarded upsert noop: thread single and batch cover all 9 non-key columns, 
     gun_must(c == 1, "batch " + label + " must report 1 change, got " + c.to_string())
     gun_must(gun_int(db, "SELECT count(*) FROM thread_digest WHERE station = 'w/gu' AND id = 2") == 1L, "batch " + label + " must keep row 2 digest")
     gun_must(gun_int(db, "SELECT count(*) FROM thread_digest WHERE station = 'w/gu' AND id = 3") == 0L, "batch " + label + " must invalidate row 3 digest")
+    gun_assert_thread_row(db, "w/gu", 2, 1, Some(20), Some(20), Some(0), 2000, 1900, Some("chat"), None, "{\"id\":2,\"last\":20}", "batch row2 untouched " + label)
     gun_assert_thread_row(db, "w/gu", 3, listed, last, read, unread, sort_at, created_at, surface, first_member, json, "batch " + label)
 
     let _ = pcb_ok(db.run("INSERT OR REPLACE INTO thread_digest (station, id, digest) VALUES ('w/gu', 2, 'd2'), ('w/gu', 3, 'd3')"))
@@ -193,16 +194,21 @@ test "guarded upsert noop: thread single and batch cover all 9 non-key columns, 
   }
 
   step_batch(0, Some(30), Some(10), Some(20), 3000, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "listed")
+  step_batch(0, Some(32), Some(10), Some(20), 3000, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "last 30->32")
   step_batch(0, None, Some(10), Some(20), 3000, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "last->NULL")
   step_batch(0, Some(31), Some(10), Some(20), 3000, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "last NULL->31")
+  step_batch(0, Some(31), Some(12), Some(20), 3000, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "read 10->12")
   step_batch(0, Some(31), None, Some(20), 3000, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "read->NULL")
   step_batch(0, Some(31), Some(11), Some(20), 3000, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "read NULL->11")
+  step_batch(0, Some(31), Some(11), Some(22), 3000, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "unread 20->22")
   step_batch(0, Some(31), Some(11), None, 3000, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "unread->NULL")
   step_batch(0, Some(31), Some(11), Some(21), 3000, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "unread NULL->21")
   step_batch(0, Some(31), Some(11), Some(21), 3001, 2900, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "sort_at")
   step_batch(0, Some(31), Some(11), Some(21), 3001, 2901, Some("slack"), Some("s3"), "{\"id\":3,\"last\":30}", "created_at")
+  step_batch(0, Some(31), Some(11), Some(21), 3001, 2901, Some("feishu"), Some("s3"), "{\"id\":3,\"last\":30}", "surface slack->feishu")
   step_batch(0, Some(31), Some(11), Some(21), 3001, 2901, None, Some("s3"), "{\"id\":3,\"last\":30}", "surface->NULL")
   step_batch(0, Some(31), Some(11), Some(21), 3001, 2901, Some("chat"), Some("s3"), "{\"id\":3,\"last\":30}", "surface NULL->chat")
+  step_batch(0, Some(31), Some(11), Some(21), 3001, 2901, Some("chat"), Some("s3b"), "{\"id\":3,\"last\":30}", "first_member s3->s3b")
   step_batch(0, Some(31), Some(11), Some(21), 3001, 2901, Some("chat"), None, "{\"id\":3,\"last\":30}", "first_member->NULL")
   step_batch(0, Some(31), Some(11), Some(21), 3001, 2901, Some("chat"), Some("s4"), "{\"id\":3,\"last\":30}", "first_member NULL->s4")
   step_batch(0, Some(31), Some(11), Some(21), 3001, 2901, Some("chat"), Some("s4"), "{\"id\":3,\"last\":31}", "json")
@@ -444,6 +450,46 @@ test "guarded upsert noop: drive_kept (saved, upload, origin, wanted) and file_k
   gun_must(file_kept_total_held(db) == Some(12L), "total held stays exact (12) on same-value keep_file replay")
   gun_must(pcb_ok(file_kept_sum(db)) == 12L, "SQL sum agrees with total held (12)")
   core.stop()
+
+  // Equal-`used` A -> B -> A tie-break: guarded in-place upsert preserves original insertion rowid
+  // across both unchanged replay and bytes-only update, so FILE_KEPT_OLDEST LIMIT 1 stays on A.
+  let put_fk_named = fn(name : String, used : Int64, bytes : String) -> Int {
+    pcb_ok(db.run(FILE_KEPT_PUT, params=[
+      base_codec::json_str("w/gu"),
+      base_codec::json_str("s-tie"),
+      base_codec::json_str(name),
+      base_codec::json_str("thumb"),
+      base_codec::json_str("image/png"),
+      base_codec::json_int64(bytes.length().to_int64()),
+      base_codec::json_int64(used),
+      base_codec::json_str(bytes),
+    ]))
+  }
+  let fk_rowid = fn(name : String) -> Int64 {
+    sql::col_int64(pcb_ok(db.all(
+      "SELECT rowid FROM file_kept WHERE station='w/gu' AND session='s-tie' AND name=? AND kind='thumb'",
+      params=[base_codec::json_str(name)],
+    ))[0], 0)
+  }
+  let oldest_name = fn() -> String {
+    sql::col_text(pcb_ok(db.all(FILE_KEPT_OLDEST, params=[base_codec::json_int(1)]))[0], 3)
+  }
+  gun_must(put_fk_named("tie-a.png", 100L, "AAAA") == 1, "tie A insert")
+  gun_must(put_fk_named("tie-b.png", 100L, "BBBB") == 1, "tie B insert")
+  let rowid_a = fk_rowid("tie-a.png")
+  let rowid_b = fk_rowid("tie-b.png")
+  gun_must(rowid_a < rowid_b, "tie A rowid < B rowid initially")
+  gun_must(oldest_name() == "tie-a.png", "FILE_KEPT_OLDEST picks A initially")
+
+  // Rewrite A unchanged (0 changes): rowid preserved and oldest stays A.
+  gun_must(put_fk_named("tie-a.png", 100L, "AAAA") == 0, "tie A unchanged replay")
+  gun_must(fk_rowid("tie-a.png") == rowid_a && fk_rowid("tie-a.png") < rowid_b, "tie A rowid preserved on noop")
+  gun_must(oldest_name() == "tie-a.png", "FILE_KEPT_OLDEST stays A after noop")
+
+  // Rewrite A changing bytes only (1 change, same used=100L): rowid preserved and oldest stays A.
+  gun_must(put_fk_named("tie-a.png", 100L, "AAAZ") == 1, "tie A bytes-only update")
+  gun_must(fk_rowid("tie-a.png") == rowid_a && fk_rowid("tie-a.png") < rowid_b, "tie A rowid preserved on bytes update")
+  gun_must(oldest_name() == "tie-a.png", "FILE_KEPT_OLDEST stays A after bytes update")
 
   sh.dispose()
 }
