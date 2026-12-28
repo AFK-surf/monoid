@@ -2469,6 +2469,42 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     }
     found.sort()
     for a in found { rows.push(base_codec::json_arr([base_codec::json_str(a)])) }
+  } else if stmt_id == queries.q_sql_station_overview_by_ws_fallback {
+    let exact = p_str(p, 0)
+    let lo = p_str(p, 1)
+    let hi = p_str(p, 2)
+    let found : Array[(String, String, String, Option[Int64])] = []
+    for i in 0..<self.station_doc_order.length() {
+      match self.station_docs.get(self.station_doc_order[i]) {
+        Some((addr, kind, j, conf)) => {
+          if kind == "overview" && (addr == exact || (addr >= lo && addr < hi)) {
+            found.push((addr, kind, j, conf))
+          }
+        }
+        None => ()
+      }
+    }
+    for i in 1..<found.length() {
+      let cur = found[i]
+      let mut j = i - 1
+      while j >= 0 && found[j].0 > cur.0 {
+        found[j + 1] = found[j]
+        j -= 1
+      }
+      found[j + 1] = cur
+    }
+    for item in found {
+      let cj = match item.3 {
+        Some(ts) => base_codec::json_int64(ts)
+        None => base_codec::json_null()
+      }
+      rows.push(base_codec::json_arr([
+        base_codec::json_str(item.0),
+        base_codec::json_str(item.1),
+        base_codec::json_str(item.2),
+        cj,
+      ]))
+    }
   } else if stmt_id == queries.q_sql_station_doc_by_kind {
     let want_kind = p_str(p, 0)
     for i in 0..<self.station_doc_order.length() {
@@ -8147,6 +8183,7 @@ struct SimAnswerQueries {
   q_sql_station_doc_by_ws_kind : Int
   q_sql_station_overview_addresses_ws : Int
   q_sql_station_overview_addresses : Int
+  q_sql_station_overview_by_ws_fallback : Int
   q_sql_station_doc_by_kind : Int
   q_sql_draft_put : Int
   q_sql_draft_delete : Int
@@ -8472,6 +8509,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_sql_station_doc_by_ws_kind: add(store::sql_station_doc_by_ws_kind()),
       q_sql_station_overview_addresses_ws: add(store::sql_station_overview_addresses_ws()),
       q_sql_station_overview_addresses: add(store::sql_station_overview_addresses()),
+      q_sql_station_overview_by_ws_fallback: add(store::sql_station_overview_by_ws_fallback()),
       q_sql_station_doc_by_kind: add(store::sql_station_doc_by_kind()),
       q_sql_draft_put: add(store::sql_draft_put()),
       q_sql_draft_delete: add(store::sql_draft_delete()),

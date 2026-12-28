@@ -816,6 +816,26 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         rows.push(base_codec::json_arr([base_codec::json_str(addr), base_codec::json_str(kind), base_codec::json_str(j), base_codec::json_null()]))
       }
     }
+  } else if stmt == store::sql_station_doc_by_ws_kind() {
+    let lo = vt_param_str(p, 0)
+    let hi = vt_param_str(p, 1)
+    let want_kind = vt_param_str(p, 2)
+    for i in 0..<self.stations.length() {
+      let (addr, kind, j) = self.stations[i]
+      if kind == want_kind && addr >= lo && addr < hi {
+        rows.push(base_codec::json_arr([base_codec::json_str(addr), base_codec::json_str(kind), base_codec::json_str(j), base_codec::json_null()]))
+      }
+    }
+  } else if stmt == store::sql_station_overview_by_ws_fallback() {
+    let exact = vt_param_str(p, 0)
+    let lo = vt_param_str(p, 1)
+    let hi = vt_param_str(p, 2)
+    for i in 0..<self.stations.length() {
+      let (addr, kind, j) = self.stations[i]
+      if kind == "overview" && (addr == exact || (addr >= lo && addr < hi)) {
+        rows.push(base_codec::json_arr([base_codec::json_str(addr), base_codec::json_str(kind), base_codec::json_str(j), base_codec::json_null()]))
+      }
+    }
   } else if stmt == store::sql_account_doc_one() {
     match self.account_docs.get(vt_param_str(p, 0)) {
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))

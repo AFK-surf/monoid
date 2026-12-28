@@ -693,6 +693,7 @@ pub fn project_profiles(
   }
   let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
   let station_online_by_id : Map[String, Bool] = Map::new()
+  let parsed_rows : Array[(store::StationDocRow, base_codec::Json, String, Bool)] = []
   for i in 0..<rows.length() {
     let r = rows[i]
     if prefix.length() > 0 && !r.address.starts_with(prefix) {
@@ -709,30 +710,18 @@ pub fn project_profiles(
     }
     let st_online = profile_station_online(r.address, doc, online_at)
     station_online_by_id.set(st_id, st_online)
+    parsed_rows.push((r, doc, st_id, st_online))
   }
   let buckets : Map[String, ProfileGroupBucketMpv] = Map::new()
   let bucket_keys : Array[String] = []
   let machine_logins : Array[base_codec::Json] = []
 
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    if prefix.length() > 0 && !r.address.starts_with(prefix) {
-      continue
-    }
-    match allow_station {
-      Some(pred) => if !pred(r.address) { continue }
-      None => ()
-    }
-    let doc = parse_json_or_null(r.json)
-    let st_id = match j_opt_str(doc, "id") {
-      Some(s) => s
-      None => r.address
-    }
+  for entry in parsed_rows {
+    let (r, doc, st_id, st_online) = entry
     let st_name = match j_opt_str(doc, "name") {
       Some(s) => s
       None => st_id
     }
-    let st_online = profile_station_online(r.address, doc, online_at)
     let st_sharing = j_bool(doc, "sharing") || match base_codec::json_get(doc, "overview") {
       Some(ov) => j_bool(ov, "sharing")
       None => false
