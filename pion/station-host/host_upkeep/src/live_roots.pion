@@ -119,6 +119,74 @@ fn live_head_objects(heads : Map[String,LiveHead]) -> Result[Map[String,Bool],St
   Ok(objects)
 }
 
+fn live_native_head_file_meta(h : LiveHead, hash : String, orig_size : Int64) -> Option[station_replica::FileMeta] {
+  if h.legacy { return None }
+  match h.meta.get(hash) {
+    Some(m) if m.orig_size == orig_size => return Some(m)
+    Some(_) => return None
+    None => ()
+  }
+  if h.chunks.contains(hash) && (match h.head.transcript_files { Some(tfs) => tfs.get(hash) == Some(orig_size); None => true }) {
+    return Some(live_raw_meta(hash, orig_size))
+  }
+  None
+}
+
+// Collects one native metadata entry per file (never legacy v1): current generation first,
+// and only when `!originals` older native generations sorted by `(gen_made desc, str_cmp desc)`.
+fn live_collect_previous_meta(
+  heads : Map[String, LiveHead],
+  gen : String,
+  files : Map[String, Int64],
+  originals : Bool,
+) -> Map[String, station_replica::FileMeta] {
+  let previous : Map[String, station_replica::FileMeta] = Map::new()
+  if let Some(h) = heads.get(gen) {
+    for hash in files.keys() {
+      if let Some(m) = live_native_head_file_meta(h, hash, files[hash]) { previous.set(hash, m) }
+    }
+  }
+  if originals { return previous }
+  let gens = station_replica::sort_strings(heads.keys())
+  for i in 1..<gens.length() {
+    let mut j = i
+    while j > 0 {
+      let (a, b) = (gens[j - 1], gens[j])
+      let (ma, mb) = (gen_made(a), gen_made(b))
+      if ma > mb || (ma == mb && station_replica::str_cmp(a, b) >= 0) { break }
+      gens[j - 1] = b
+      gens[j] = a
+      j -= 1
+    }
+  }
+  for g in gens {
+    let p = heads[g]
+    if p.legacy || g == gen { continue }
+    for hash in files.keys() {
+      if !previous.contains(hash) {
+        if let Some(m) = live_native_head_file_meta(p, hash, files[hash]) { previous.set(hash, m) }
+      }
+    }
+  }
+  previous
+}
+
+fn live_entry_unconfirmed(
+  cat : Catalog,
+  broken_paths : Map[String, String],
+  broken_locators : Map[String, String],
+  s : String,
+) -> Result[Bool, String] {
+  match cat.get("c:" + s)? {
+    Some(v) if v == "b:s:" + s => match cat.get("b:s:" + s)? {
+      Some(loc) => Ok(broken_locators.get(s) != Some(loc))
+      None => Ok(false)
+    }
+    Some(v) => Ok(broken_paths.get(s) != Some(v))
+    None => Ok(false)
+  }
+}
+
 fn LiveView::old_file(self : LiveView, hash : String) -> String {
   self.base + "files/" + station_replica::s3_file_tag(self.key,hash) + ".enc"
 }
