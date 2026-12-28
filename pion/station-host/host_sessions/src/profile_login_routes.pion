@@ -60,7 +60,7 @@ fn config_profile_local(data : String, id : String) -> Option[base_codec::Json] 
   }
 }
 
-fn ProfileDoor::login_profile(self : ProfileDoor, id : String, words : host_upkeep::Words, workspace : String = "", egress_proxy_url~ : Option[String] = None, egress_timezone~ : Option[String] = None) -> host_http::Reply {
+fn ProfileDoor::login_profile(self : ProfileDoor, id : String, words : host_upkeep::Words, workspace : String = "", egress_proxy_url~ : Option[String] = None, egress_timezone~ : Option[String] = None, egress_lang~ : Option[String] = None, launch_socket~ : Option[String] = None, launch_key~ : Option[String] = None) -> host_http::Reply {
   let p = match config_profile_local(self.data, id) { Some(p) => p; None => return said(404,"unknown profile "+id) }
   let curls = cursor_urls_env()
   let c_urls = colab_urls_env()
@@ -80,30 +80,36 @@ fn ProfileDoor::login_profile(self : ProfileDoor, id : String, words : host_upke
     Some(raw) if host_upkeep::pool_is_timezone(raw.trim()) => Some(raw.trim())
     _ => host_upkeep::pool_egress_timezone_for(None, self.data, id, share_id=share_id)
   }
+  let has_launch_socket = launch_socket.is_some() || launch_key.is_some()
   let started = if is_colab {
+    if has_launch_socket { return said(400, "launch_socket is not supported for colab login") }
     self.logins.launch_interactive_login_with(id,"",COLAB_SERVICE_ID,home,false,curls,workspace=workspace,words=Some(words),colab_urls=Some(c_urls),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if kind == "opencode-go" {
+    if has_launch_socket { return said(400, "launch_socket is not supported for opencode-go login") }
     self.logins.launch_interactive_login_with(id,"","opencode",home,false,curls,workspace=workspace,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if is_kimi {
+    if has_launch_socket { return said(400, "launch_socket is not supported for kimi login") }
     let kimi_prov = if field(access, "provider") == "kimi-code-global" { "kimi-global" } else { "kimi" }
     self.logins.launch_interactive_login_with(id,"",kimi_prov,home,false,curls,workspace=workspace,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if runtime == "cursor" {
+    if has_launch_socket { return said(400, "launch_socket is not supported for cursor login") }
     self.logins.launch_interactive_login_with(id,"cursor","",home,false,curls,workspace=workspace,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if runtime == "copilot" {
+    if has_launch_socket { return said(400, "launch_socket is not supported for copilot login") }
     self.logins.launch_interactive_login_with(id,"copilot","copilot",home,false,curls,workspace=workspace,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
   } else if runtime == "claude" {
     let email = claude_email_for_profile(home, field(p, "name"))
-    self.logins.launch_login(id,runtime,home,false,workspace=workspace,email=email,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,email=email,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz,egress_lang=egress_lang,launch_socket=launch_socket,launch_key=launch_key)
   } else if runtime == "kiro" {
     let kmethod = kiro_method_noted(home)
-    self.logins.launch_login(id,runtime,home,false,workspace=workspace,kiro_method=kmethod,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,kiro_method=kmethod,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz,egress_lang=egress_lang,launch_socket=launch_socket,launch_key=launch_key)
   } else if runtime == "agy" {
     // (a company's Google account signs in again the way it did: as it was made, or as its sign-in's file says, agy.ts
     // `agyCompany`)
     let ent = prop(access, "enterprise") is Bool(true) || agy_company_signed_in(home)
-    self.logins.launch_login(id,runtime,home,false,workspace=workspace,agy_enterprise=ent,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,agy_enterprise=ent,words=Some(words),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz,egress_lang=egress_lang,launch_socket=launch_socket,launch_key=launch_key)
   } else {
-    self.logins.launch_login(id,runtime,home,false,workspace=workspace,words=Some(words),plan=field(access,"plan"),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz)
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,words=Some(words),plan=field(access,"plan"),egress_proxy_url=egress_proxy_url,egress_timezone=effective_tz,egress_lang=egress_lang,launch_socket=launch_socket,launch_key=launch_key)
   }
   if started.status != 200 { return started }
   let job = self.logins.job_json_of(id)

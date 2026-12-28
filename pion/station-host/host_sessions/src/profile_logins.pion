@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_connects"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
@@ -191,6 +192,201 @@ fn apply_login_egress_timezone(env : Array[String], egress_timezone : Option[Str
       }
     }
     None => None
+  }
+}
+
+let LOGIN_SYSTEM_LOCALES_CACHE : Mutex[Array[String]] = Mutex::new([])
+
+fn login_norm_locale(raw : String) -> String {
+  let s = station_common::ascii_lower(raw.trim())
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 {
+      sb.write_byte(c.to_byte())
+    }
+  }
+  sb.to_string()
+}
+
+fn login_system_locales(os_name : String) -> Array[String] {
+  if os_name == "win32" { return [] }
+  let cached = LOGIN_SYSTEM_LOCALES_CACHE.with_lock(fn(xs) {
+    let out : Array[String] = []
+    for x in xs { out.push(x) }
+    out
+  })
+  if cached.length() > 0 { return cached }
+  let out : Array[String] = []
+  if os_name == "darwin" {
+    match station_sys::read_dir("/usr/share/locale") {
+      Some(entries) => { for e in entries { if e != "" { out.push(e) } } }
+      None => ()
+    }
+  } else {
+    let req = base_codec::json_stringify(base_codec::json_obj([
+      ("command", base_codec::json_str("locale")),
+      ("args", base_codec::json_arr([base_codec::json_str("-a")])),
+      ("timeoutMs", base_codec::json_int(1000)),
+    ]))
+    match host_native::shell_run("proc.run", req, None, -1, 1000) {
+      Ok((res_json, _)) => {
+        match base_codec::json_parse(res_json) {
+          Ok(Str(stdout)) => {
+            for raw_line in stdout.split("\n") {
+              let line = raw_line.trim()
+              if line != "" { out.push(line) }
+            }
+          }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+    if out.length() == 0 {
+      match station_sys::read_dir("/usr/lib/locale") {
+        Some(entries) => { for e in entries { if e != "" && e != "locale-archive" { out.push(e) } } }
+        None => ()
+      }
+    }
+  }
+  if out.length() > 0 {
+    LOGIN_SYSTEM_LOCALES_CACHE.with_lock(fn(xs) {
+      if xs.length() == 0 {
+        for x in out { xs.push(x) }
+      }
+    })
+  }
+  out
+}
+
+fn is_login_locale_override_var(entry : String) -> Bool {
+  entry.starts_with("LANG=") ||
+  entry.starts_with("LC_ALL=") ||
+  entry.starts_with("LC_CTYPE=") ||
+  entry.starts_with("LC_MESSAGES=") ||
+  entry.starts_with("LANGUAGE=")
+}
+
+/// Sets `LANG` to the exact installed UTF-8 locale name matching a BCP-47 `egress_lang`,
+/// removing any higher-precedence locale override variables (`LANG`, `LC_ALL`, `LC_CTYPE`,
+/// `LC_MESSAGES`, `LANGUAGE`). Skips `win32` and leaves `env` unchanged if no locale matches.
+fn apply_login_egress_lang(
+  env : Array[String],
+  egress_lang : Option[String],
+  available_locales~ : Option[Array[String]] = None,
+  os_name~ : String = station_sys::os_name(),
+) -> Option[String] {
+  if os_name == "win32" { return None }
+  let raw = match egress_lang { Some(s) => s; None => return None }
+  let lang = raw.trim()
+  if !host_upkeep::pool_is_lang(lang) { return None }
+  let target = login_norm_locale(lang.replace("-", "_") + ".UTF-8")
+  let locales = match available_locales {
+    Some(xs) => xs
+    None => login_system_locales(os_name)
+  }
+  let mut matched : Option[String] = None
+  for entry in locales {
+    let trimmed = entry.trim()
+    if trimmed != "" && login_norm_locale(trimmed) == target {
+      matched = Some(trimmed)
+      break
+    }
+  }
+  let resolved = match matched { Some(v) => v; None => return None }
+  let kept : Array[String] = []
+  for entry in env {
+    if !is_login_locale_override_var(entry) { kept.push(entry) }
+  }
+  env.clear()
+  for entry in kept { env.push(entry) }
+  env.push("LANG=" + resolved)
+  Some(resolved)
+}
+
+fn strip_login_proxy_env(env : Array[String]) -> Unit {
+  let kept : Array[String] = []
+  for entry in env {
+    let eq = entry.index_of("=")
+    let key = if eq > 0 { entry.slice(0, eq) } else { entry }
+    if !POOL_ALL_PROXY_ENV_KEYS.contains(key) { kept.push(entry) }
+  }
+  env.clear()
+  for entry in kept { env.push(entry) }
+}
+
+fn resolve_login_abs_program(
+  prog : String,
+  path : String,
+  os : String,
+  desktop : (String) -> Option[String],
+  resolve_on_path~ : Option[(String, String) -> Option[String]] = None,
+) -> Result[String, String] {
+  let candidate = resolve_login_program(prog, path, os, desktop)
+  if candidate == "" {
+    return Err("launch_socket refused: empty login program")
+  }
+  if candidate.starts_with("/") {
+    return Ok(candidate)
+  }
+  let resolved = match resolve_on_path {
+    Some(f) => f(path, candidate)
+    None => host_upkeep::resolve_program_on_path_for_os(path, candidate, os)
+  }
+  match resolved {
+    Some(p) if p.starts_with("/") => Ok(p)
+    _ => Err("launch_socket unavailable: cannot resolve absolute path for " + candidate)
+  }
+}
+
+/// Resolves and optionally wraps a CLI login spawn through `launch-socket` on Linux.
+/// Fail-closed: validates the socket path/type, resolves `self_exe` and an absolute target executable path,
+/// strips all 8 proxy env vars, and wraps as `(self_exe, ["launch-socket", sock, key, abs_prog, ...args])`.
+fn prepare_login_launch_socket(
+  program : String,
+  args : Array[String],
+  env : Array[String],
+  child_path : String,
+  os : String,
+  launch_socket : Option[String],
+  launch_key : Option[String],
+  desktop~ : (String) -> Option[String] = fn(cli : String) -> Option[String] { host_upkeep::desktop_cli_here(cli) },
+  check_socket~ : Option[(String) -> Result[Unit, String]] = None,
+  self_exe~ : Option[String] = None,
+  resolve_on_path~ : Option[(String, String) -> Option[String]] = None,
+) -> Result[(String, Array[String], Bool), String] {
+  if os != "linux" {
+    let resolved_prog = resolve_login_program(program, child_path, os, desktop)
+    return Ok((resolved_prog, args, false))
+  }
+  match (launch_socket, launch_key) {
+    (None, None) => {
+      let resolved_prog = resolve_login_program(program, child_path, os, desktop)
+      Ok((resolved_prog, args, false))
+    }
+    (Some(sock), Some(key)) => {
+      if key == "" {
+        return Err("launch_socket refused: missing launch_key")
+      }
+      match check_socket {
+        Some(f) => f(sock)?
+        None => pool_launch_socket_check(sock)?
+      }
+      let exe = match self_exe {
+        Some(p) if p != "" => p
+        _ => match host_self_executable() {
+          Some(p) if p != "" => p
+          _ => return Err("launch_socket unavailable: cannot resolve station executable")
+        }
+      }
+      let abs_prog = resolve_login_abs_program(program, child_path, os, desktop, resolve_on_path=resolve_on_path)?
+      strip_login_proxy_env(env)
+      let wrapped_args : Array[String] = ["launch-socket", sock, key, abs_prog]
+      for a in args { wrapped_args.push(a) }
+      Ok((exe, wrapped_args, true))
+    }
+    _ => Err("launch_socket refused: launch_socket and launch_key must be provided together")
   }
 }
 
@@ -512,31 +708,35 @@ fn is_spawn_cli_missing_error(err : String) -> Bool {
   lower.contains("enoent") || lower.contains("no such file or directory") || lower.contains("cannot find the file specified") || lower.contains("cannot find the path specified")
 }
 
-fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : String = "", words : Option[host_upkeep::Words] = None, egress_proxy_url~ : Option[String] = None, egress_timezone~ : Option[String] = None) -> host_http::Reply {
+fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : String = "", words : Option[host_upkeep::Words] = None, egress_proxy_url~ : Option[String] = None, egress_timezone~ : Option[String] = None, egress_lang~ : Option[String] = None, launch_socket~ : Option[String] = None, launch_key~ : Option[String] = None) -> host_http::Reply {
   let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400, "{\"error\":\"invalid JSON\"}") }
   let now = host_shim::wall_ms()
   let id = "login-" + station_sys::random_hex(4).unwrap_or(now.to_string())
   let home = self.data + "/homes/" + id
   let curls = cursor_urls_env()
   let c_urls = colab_urls_env()
+  let has_launch_socket = launch_socket.is_some() || launch_key.is_some()
   let service = field(parsed, "service").trim()
   if service == COLAB_SERVICE_ID {
+    if has_launch_socket { return said(400, "launch_socket is not supported for colab login") }
     return self.launch_interactive_login_with(id, "", COLAB_SERVICE_ID, home, true, curls, workspace=workspace, words=words, colab_urls=Some(c_urls), egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
   let access = field(parsed, "access").trim()
   if access == "opencode-go" {
+    if has_launch_socket { return said(400, "launch_socket is not supported for opencode-go login") }
     return self.launch_interactive_login_with(id, "", "opencode", home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
   if access == "kimi-code" || access == "kimi-code-global" {
+    if has_launch_socket { return said(400, "launch_socket is not supported for kimi login") }
     let region = field(parsed, "region").trim()
     let kimi_prov = if access == "kimi-code-global" || region == "global" { "kimi-global" } else { "kimi" }
     return self.launch_interactive_login_with(id, "", kimi_prov, home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
   if access == "agy-enterprise" {
-    return self.launch_login(id, "agy", home, true, workspace=workspace, agy_enterprise=true, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
+    return self.launch_login(id, "agy", home, true, workspace=workspace, agy_enterprise=true, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone, egress_lang=egress_lang, launch_socket=launch_socket, launch_key=launch_key)
   }
   if let Some(kmethod) = kiro_access_method(access) {
-    return self.launch_login(id, "kiro", home, true, workspace=workspace, kiro_method=kmethod, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
+    return self.launch_login(id, "kiro", home, true, workspace=workspace, kiro_method=kmethod, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone, egress_lang=egress_lang, launch_socket=launch_socket, launch_key=launch_key)
   }
   let runtime = field(parsed, "runtime").trim()
   // (a sign-in to a plan: the Google AI Ultra plan's, with a harness that has it: ultra.pion)
@@ -545,15 +745,17 @@ fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : S
     return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown plan " + plan + " for " + runtime))])))
   }
   if runtime == "cursor" {
+    if has_launch_socket { return said(400, "launch_socket is not supported for cursor login") }
     return self.launch_interactive_login_with(id, "cursor", "", home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
   if runtime == "copilot" {
+    if has_launch_socket { return said(400, "launch_socket is not supported for copilot login") }
     return self.launch_interactive_login_with(id, "copilot", "copilot", home, true, curls, workspace=workspace, words=words, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
   }
-  self.launch_login(id, runtime, home, true, workspace=workspace, words=words, plan=plan, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone)
+  self.launch_login(id, runtime, home, true, workspace=workspace, words=words, plan=plan, egress_proxy_url=egress_proxy_url, egress_timezone=egress_timezone, egress_lang=egress_lang, launch_socket=launch_socket, launch_key=launch_key)
 }
 
-fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool, workspace : String = "", email : String = "", kiro_method : String = "", agy_enterprise : Bool = false, words : Option[host_upkeep::Words] = None, plan : String = "", egress_proxy_url~ : Option[String] = None, egress_timezone~ : Option[String] = None) -> host_http::Reply {
+fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool, workspace : String = "", email : String = "", kiro_method : String = "", agy_enterprise : Bool = false, words : Option[host_upkeep::Words] = None, plan : String = "", egress_proxy_url~ : Option[String] = None, egress_timezone~ : Option[String] = None, egress_lang~ : Option[String] = None, launch_socket~ : Option[String] = None, launch_key~ : Option[String] = None, resolve_on_path~ : Option[(String, String) -> Option[String]] = None, spawn_hook~ : Option[(station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String]] = None) -> host_http::Reply {
   if runtime != "codex" && runtime != "claude" && runtime != "grok" && runtime != "devin" && runtime != "kiro" && runtime != "agy" && runtime != "vibe" && station_drivers::ultra_plan_of(runtime, "subscription", plan).is_none() {
     return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))])))
   }
@@ -569,12 +771,45 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
     }
     None => ()
   }
+  let os = station_sys::os_name()
+  let is_win = os == "win32"
+  let use_launch_socket = if os == "linux" {
+    match (launch_socket, launch_key) {
+      (Some(sock), Some(key)) => {
+        if key == "" {
+          if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
+          return said(500, "launch_socket refused: missing launch_key")
+        }
+        match pool_launch_socket_check(sock) {
+          Ok(_) => ()
+          Err(e) => {
+            if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
+            return said(500, e)
+          }
+        }
+        match host_self_executable() {
+          Some(p) if p != "" => true
+          _ => {
+            if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
+            return said(500, "launch_socket unavailable: cannot resolve station executable")
+          }
+        }
+      }
+      (None, None) => false
+      _ => {
+        if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
+        return said(500, "launch_socket refused: launch_socket and launch_key must be provided together")
+      }
+    }
+  } else {
+    false
+  }
   if !station_sys::mkdir_p(home) { return said(500,"cannot prepare the profile's home") }
   let run_dir = self.data + "/run"
   let shims = run_dir + "/login-shims"
   for d in [run_dir, shims] { let _ = station_sys::mkdir_mode(d, mode=448) }
   write_login_browser_shims(shims)
-  let no_keychain : Option[String] = if runtime == "claude" && station_sys::os_name() == "darwin" {
+  let no_keychain : Option[String] = if runtime == "claude" && os == "darwin" {
     match no_keychain_dir(self.data) {
       Some(d) => Some(d)
       None => { if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }; return reply(500, "{\"error\":\"cannot keep Claude Code's sign-in off the keychain\"}") }
@@ -582,25 +817,31 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   } else { None }
   let env : Array[String] = []
   let mut path = ""
-  let login_proxy_local : Option[String] = match egress_proxy_url {
-    Some(u) => {
-      match host_connects::open_pool_egress_login_tcp_proxy(u) {
-        Ok((hid, local_url)) => {
-          self.login_egress_proxy_url.set(id, u)
-          self.login_egress_proxy_handle.set(id, hid)
-          Some(local_url)
-        }
-        Err(e) => {
-          if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
-          return said(500, "pool egress proxy unavailable: " + e)
+  let login_proxy_local : Option[String] = if use_launch_socket {
+    match egress_proxy_url {
+      Some(u) => self.login_egress_proxy_url.set(id, u)
+      None => ()
+    }
+    None
+  } else {
+    match egress_proxy_url {
+      Some(u) => {
+        match host_connects::open_pool_egress_login_tcp_proxy(u) {
+          Ok((hid, local_url)) => {
+            self.login_egress_proxy_url.set(id, u)
+            self.login_egress_proxy_handle.set(id, hid)
+            Some(local_url)
+          }
+          Err(e) => {
+            if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
+            return said(500, "pool egress proxy unavailable: " + e)
+          }
         }
       }
+      None => None
     }
-    None => None
   }
-  let os = station_sys::os_name()
-  let is_win = os == "win32"
-  for kv in sign_in_env(self.data, is_scrubbed_login_var, own_proxy=home_proxy_vars(self.data, home), proxied=login_proxy_local.is_none()) {
+  for kv in sign_in_env(self.data, is_scrubbed_login_var, own_proxy=home_proxy_vars(self.data, home), proxied=login_proxy_local.is_none() && !use_launch_socket) {
     let is_path = if is_win { station_common::ascii_lower(kv.0) == "path" } else { kv.0 == "PATH" }
     if is_path { path = kv.1 } else { env.push(kv.0 + "=" + kv.1) }
   }
@@ -620,6 +861,9 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
   match apply_login_egress_timezone(env, egress_timezone, os_name=os) {
     Some(tz) => self.login_egress_timezone.set(id, tz)
     None => ()
+  }
+  if !use_launch_socket {
+    let _ = apply_login_egress_lang(env, egress_lang, os_name=os)
   }
   let child_path = login_path_for(os, path, shims, no_keychain)
   env.push("PATH=" + child_path)
@@ -645,12 +889,26 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
     return said(500,"cannot prepare the sign-in browser")
   }
   env.push("STILLFAIL_LOGIN_OPENED="+opened)
+  let (final_prog, final_args, _) = match prepare_login_launch_socket(prog, args, env, child_path, os, launch_socket, launch_key, resolve_on_path=resolve_on_path) {
+    Ok(wrapped) => wrapped
+    Err(e) => {
+      self.clear_login_egress(id)
+      let _ = station_sys::unlink(opened)
+      profile_login_finalize_pty_parts(kiro_st, agy_st, false)
+      if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
+      return said(500, e)
+    }
+  }
   let opts = station_sys::SpawnOptions::{
-    program: resolve_login_program(prog, child_path, os, fn(cli : String) -> Option[String] { host_upkeep::desktop_cli_here(cli) }),
-    args: args, env: Some(env), cwd: cwd, new_pgid: true,
+    program: final_prog,
+    args: final_args, env: Some(env), cwd: cwd, new_pgid: true,
     strip_malloc_space_efficient: true, pipe_stdin: true, pipe_stdout: true, pipe_stderr: true,
   }
-  match station_sys::proc_spawn(ev_id, opts) {
+  let spawned = match spawn_hook {
+    Some(f) => f(opts)
+    None => station_sys::proc_spawn(ev_id, opts)
+  }
+  match spawned {
     Err(e) => {
       self.clear_login_egress(id)
       let _ = station_sys::unlink(opened)
