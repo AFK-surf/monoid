@@ -143,7 +143,8 @@ fn SteerQueue::notices_given(self : SteerQueue) -> Int64 {
   upto
 }
 
-fn fresh_notices(run : Option[Running], notes : Array[InboxNotice], blocked_from~ : Option[Int64] = None) -> Array[InboxNotice] {
+fn fresh_notices(run : Option[Running], notes : Array[InboxNotice], blocked_from~ : Option[Int64] = None, hold_all~ : Bool = false) -> Array[InboxNotice] {
+  if hold_all { return [] }
   let upto = match run { Some(v) => v.queue.notices_given(); None => 0L }
   let out : Array[InboxNotice] = []
   for n in notes {

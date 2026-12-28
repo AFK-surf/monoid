@@ -287,20 +287,47 @@ test "notices_kept_lazy: P0 blocked unloaded notice A prevents newer B from over
   }
 }
 
-test "notices_kept_lazy: P1-1 owed_look preserves failed hold across SQLITE_BUSY lazy reload" (w : World) {
-  station_sys::set_world(w)
-  let a = og_station(w, "st-lazy-p1")
+fn nkl_station(w : World, name : String) -> OoStation {
+  let a = oo_station(w, name)
+  a.chat("p")
   og_letters(a.db)
-  let path = a.data + "/stillfail.db"
+  jno_must_run(a.db, "UPDATE sessions SET runtime='claude',runtime_session_id='sid',cwd='/w' WHERE key='p'", [])
+  debug_assert(station_sys::write_file_mode(a.data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/p\",\"access\":{\"kind\":\"subscription\"}}]}".to_bytes(), 384))
   debug_assert(a.db.first("PRAGMA journal_mode=DELETE", []) is Ok(Some(r)) && text_column(r, "journal_mode") == "delete", "journal_mode=DELETE")
+  a
+}
+
+fn nkl_sessions_bad_view(db : sql_db::Db) -> Unit {
+  let sql =
+  "CREATE TEMP VIEW sessions AS SELECT key,connect,scope,title,created_by,runtime,profile,profile_pinned,profiles," +
+  "model,effort,fast,speed,tui,afresh,context,context_before,compactions," +
+  "runtime_session_id,workspace,token,running,created_at,last_active_at,archived_at," +
+  "archived_by,shown_at,cwd,original_runtime,conv,told_notes,ws,came_from,began_on," +
+  "CASE WHEN key='p' THEN json('bad') ELSE cloud_evicted_at END AS cloud_evicted_at FROM main.sessions"
+  debug_assert(db.exec(sql).is_ok(), "create temp sessions view")
+  debug_assert(db.first("SELECT 1 FROM sessions WHERE key='p'", []).is_ok(), "precondition: SELECT 1 succeeds")
+  debug_assert(db.first("SELECT * FROM sessions WHERE key='p'", []).is_err(), "precondition: SELECT * fails")
+}
+
+fn nkl_seed_human_delivery(db : sql_db::Db, key : String) -> Unit {
+  jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'web','c1','1.0',1000)", [])
+  jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'',1000)", [base_codec::json_str(key)])
+  jno_must_run(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','person','lin@example.com','wake me',1300)", [])
+  jno_must_run(db, "INSERT INTO deliveries(session,thread,n) VALUES(?1,1,1)", [base_codec::json_str(key)])
+}
+
+test "notices_kept_lazy: P1-1 owed_look preserves failed hold across busy reload and standalone pending_newest_for error" (w : World) {
+  station_sys::set_world(w)
+  // Subcase A: exclusive lock during owed_look Round 1, then unlock in Round 2 (real written=true + unread_over(UnreadFailed)).
+  let a = nkl_station(w, "st-lazy-p1a")
+  let path = a.data + "/stillfail.db"
   r2_seed_turn(a.db, "p", "p1", "cc", "input", WID_AT)
   let msg = nkl_make_text("FAIL32K:", 32768)
-  let row_id = nkl_seed_given(a.db, "p", "p1", "u1", msg, 1200L)
+  let row_id = nkl_seed_given(a.db, "p", "p1", "u1", msg, 1200L, written=true)
   debug_assert(a.owner.notices.keep_in(a.db).is_ok(), "lazy keep_in")
   debug_assert(a.owner.notices.given["p"].length() == 1 && a.owner.notices.given["p"][0].text == "", "precondition: unloaded given")
-  // Simulate failed turn p1 leaving the notice unloaded with `failed["p"] = true` and `look = true`.
-  a.owner.notices.kept_settle("p", fn(k : KeptNotice, _ : Bool) -> GivenOver { if k.turn == "p1" { GivenUnread(true) } else { GivenWaits } }, failed=true)
-  debug_assert(a.owner.notices.failed.contains("p") && a.owner.notices.look, "precondition: failed and look set")
+  debug_assert(a.owner.notices.unread_over(a.db, "p", "p1", UnreadFailed).is_ok(), "real unread_over(UnreadFailed)")
+  debug_assert(a.owner.notices.failed.get("p") == Some(1L) && a.owner.notices.look, "precondition: failed=1 and look set")
 
   let lock = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = a.db.set_busy_timeout_ms(0)
@@ -308,31 +335,156 @@ test "notices_kept_lazy: P1-1 owed_look preserves failed hold across SQLITE_BUSY
   debug_assert(a.db.first("SELECT 1 FROM station_notices LIMIT 1", []).is_err(), "precondition: SQLITE_BUSY")
   let _ = a.db.set_busy_timeout_ms(1000)
 
-  // Round 1: owed_look runs under exclusive lock -> must keep failed["p"] and look=true.
+  a.remote.notified = false
   owed_look(a.remote, a.db, a.owner)
-  debug_assert(a.owner.notices.failed.contains("p"), "Round 1 must preserve failed flag across busy read")
-  debug_assert(a.owner.notices.look, "Round 1 must preserve look flag across busy read")
-  debug_assert(a.owner.notices.blocked_from("p").is_some(), "Round 1 remains blocked")
+  debug_assert(a.owner.notices.failed.get("p") == Some(1L), "Round 1 preserves failed upto across busy read")
+  debug_assert(a.owner.notices.look, "Round 1 preserves look flag across busy read")
+  debug_assert(a.owner.notices.blocked_from("p") == Some(1L), "Round 1 remains blocked")
+  debug_assert(!a.remote.notified, "Round 1 does not wake deliver_pending")
   debug_assert(a.owner.notices.pending.get("p").unwrap_or([]).length() == 0, "Round 1 queues nothing empty")
 
   let _ = lock.exec("ROLLBACK")
   lock.close()
   let _ = a.db.set_busy_timeout_ms(5000)
 
-  // Round 2: after unlock, owed_look reloads full text AND pins failed_input so failed turn does not auto-restart.
   owed_look(a.remote, a.db, a.owner)
   debug_assert(a.owner.notices.blocked_from("p").is_none(), "Round 2 unblocked")
-  debug_assert(!a.owner.notices.failed.contains("p"), "Round 2 cleared deferred failed flag")
+  debug_assert(!a.owner.notices.failed.contains("p"), "Round 2 clears failed after classifying")
   let pending = a.owner.notices.pending.get("p").unwrap_or([])
-  debug_assert(pending.length() == 2 && pending[0].text == msg && pending[1].owes.is_some(), "Round 2 loaded full text ahead of opener_owed")
+  debug_assert(pending.length() == 1 && pending[0].text == msg, "Round 2 loaded full text")
   match pending[0].kept {
-    Some(k) => debug_assert(k.tries == 1, "tries must stay 1, got " + k.tries.to_string())
+    Some(k) => debug_assert(k.tries == 0, "tries must stay 0 for unread written row, got " + k.tries.to_string())
     None => panic("missing kept")
   }
   let newest = pending_newest_for(a.db, a.owner, "p")
-  debug_assert(newest is Ok(Some(nv)) && a.owner.failed_input.get("p") == Some(nv), "Round 2 must pin failed_input to prevent auto-restart")
+  debug_assert(newest is Ok(Some(nv)) && a.owner.failed_input.get("p") == Some(nv), "Round 2 pins failed_input")
   debug_assert(nkl_db_text(a.db, row_id) == Some(msg), "DB text intact")
   a.close()
+
+  // Subcase B: standalone pending_newest_for() error via TEMP VIEW sessions while A reloads cleanly.
+  let b = nkl_station(w, "st-lazy-p1b")
+  r2_seed_turn(b.db, "p", "p1", "cc", "input", WID_AT)
+  let msg_b = nkl_make_text("POSTERR:", 16384)
+  let row_b = nkl_seed_given(b.db, "p", "p1", "u1", msg_b, 1200L, written=true)
+  debug_assert(b.owner.notices.keep_in(b.db).is_ok(), "lazy keep_in")
+  debug_assert(b.owner.notices.unread_over(b.db, "p", "p1", UnreadFailed).is_ok(), "unread_over(UnreadFailed)")
+  debug_assert(b.owner.notices.failed.get("p") == Some(1L), "precondition: failed=1")
+  nkl_sessions_bad_view(b.db)
+
+  b.remote.notified = false
+  owed_look(b.remote, b.db, b.owner)
+  debug_assert(b.owner.notices.blocked_from("p").is_none(), "A reloaded even though SELECT s.* failed")
+  debug_assert(b.owner.notices.pending.get("p").unwrap_or([]).length() == 1 && b.owner.notices.pending["p"][0].text == msg_b, "A text loaded")
+  debug_assert(b.owner.notices.failed.get("p") == Some(1L), "failed upto preserved on standalone pending_newest_for error")
+  debug_assert(!b.remote.notified, "notified suppressed so old A does not auto-start")
+  debug_assert(b.owner.failed_input.get("p").is_none(), "failed_input not yet written")
+
+  debug_assert(b.db.exec("DROP VIEW temp.sessions").is_ok(), "drop temp sessions view")
+  let (held_batches, _) = match pending_batches_read(b.db, b.owner.notices) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(held_batches.length() == 0, "old A must stay held before next owed_look classifies it")
+
+  owed_look(b.remote, b.db, b.owner)
+  debug_assert(!b.owner.notices.failed.contains("p"), "Round 2 clears failed after pinning")
+  let nv_b = pending_newest_for(b.db, b.owner, "p")
+  debug_assert(nv_b is Ok(Some(nv)) && b.owner.failed_input.get("p") == Some(nv), "Round 2 pins old A instead of mis-clearing failed")
+  debug_assert(nkl_db_text(b.db, row_b) == Some(msg_b), "DB text intact")
+  b.close()
+}
+
+test "notices_kept_lazy: P1-1 partial 501-row batch holds first 500 old notices until row 501 loads" (w : World) {
+  station_sys::set_world(w)
+  let a = nkl_station(w, "st-lazy-p1-501")
+  r2_seed_turn(a.db, "p", "p1", "cc", "input", WID_AT)
+  debug_assert(a.db.exec("BEGIN IMMEDIATE").is_ok(), "begin")
+  for i in 0..<501 {
+    let _ = nkl_seed_given(a.db, "p", "p1", "u1", "part-" + i.to_string(), 1200L + i.to_int64(), written=true)
+  }
+  debug_assert(a.db.exec("COMMIT").is_ok(), "commit")
+  debug_assert(a.owner.notices.keep_in(a.db).is_ok(), "lazy keep_in")
+  debug_assert(a.owner.notices.unread_over(a.db, "p", "p1", UnreadFailed).is_ok(), "unread_over(UnreadFailed)")
+  debug_assert(a.owner.notices.failed.get("p") == Some(501L), "precondition: failed=501")
+  debug_assert(a.db.exec("CREATE TEMP VIEW station_notices AS SELECT id,session,at,run,CASE WHEN id=501 THEN json('bad') ELSE text END AS text,turn,name,given_at,written,tries,again,pending_call,held_turn FROM main.station_notices").is_ok(), "temp view fails row 501")
+
+  a.remote.notified = false
+  owed_look(a.remote, a.db, a.owner)
+  debug_assert(a.owner.notices.pending.get("p").unwrap_or([]).length() == 500, "first 500 reloaded")
+  debug_assert(a.owner.notices.given.get("p").unwrap_or([]).length() == 1, "row 501 stayed in given")
+  debug_assert(a.owner.notices.blocked_from("p") == Some(501L), "blocked_from=501")
+  debug_assert(a.owner.notices.failed.get("p") == Some(501L), "failed=501 preserved")
+  debug_assert(a.owner.notices.look, "look kept true for retry")
+  debug_assert(!a.remote.notified, "notified suppressed while row 501 awaits reload")
+  let (held_batches, _) = match pending_batches_read(a.db, a.owner.notices) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(held_batches.length() == 0, "first 500 old notices must not auto-start")
+
+  debug_assert(a.db.exec("DROP VIEW temp.station_notices").is_ok(), "drop temp view")
+  owed_look(a.remote, a.db, a.owner)
+  debug_assert(a.owner.notices.blocked_from("p").is_none(), "unblocked after row 501 loads")
+  debug_assert(!a.owner.notices.failed.contains("p"), "failed cleared after classifying all 501")
+  debug_assert(a.owner.notices.pending.get("p").unwrap_or([]).length() == 501, "all 501 in pending")
+  let nv = pending_newest_for(a.db, a.owner, "p")
+  debug_assert(nv is Ok(Some(v)) && a.owner.failed_input.get("p") == Some(v), "all 501 pinned in failed_input")
+  a.close()
+}
+
+test "notices_kept_lazy: P1-1 new notice B and human message wake blocked failed turn across unlock and deleted A" (w : World) {
+  station_sys::set_world(w)
+  for mode in ["unlock_b", "missing_a_b", "unlock_human"] {
+    let a = nkl_station(w, "st-lazy-new-" + mode)
+    let path = a.data + "/stillfail.db"
+    r2_seed_turn(a.db, "p", "p1", "cc", "input", WID_AT)
+    let msg_a = nkl_make_text("OLDA:", 8192)
+    let row_a = nkl_seed_given(a.db, "p", "p1", "u1", msg_a, 1200L, written=true)
+    debug_assert(a.owner.notices.keep_in(a.db).is_ok(), "lazy keep_in")
+    debug_assert(a.owner.notices.unread_over(a.db, "p", "p1", UnreadFailed).is_ok(), "unread_over(UnreadFailed)")
+    debug_assert(a.owner.notices.failed.get("p") == Some(1L), "precondition: failed=1")
+
+    let lock = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+    let _ = a.db.set_busy_timeout_ms(0)
+    debug_assert(lock.exec("BEGIN EXCLUSIVE").is_ok(), "acquire lock")
+    debug_assert(a.db.first("SELECT 1 FROM station_notices LIMIT 1", []).is_err(), "precondition: SQLITE_BUSY")
+    let _ = a.db.set_busy_timeout_ms(1000)
+
+    a.remote.notified = false
+    owed_look(a.remote, a.db, a.owner)
+    debug_assert(a.owner.notices.failed.get("p") == Some(1L) && a.owner.notices.blocked_from("p") == Some(1L), mode + ": blocked while locked")
+
+    if mode != "unlock_human" {
+      a.owner.notices.keep("p", "NEW_INDEP_B", 1300L)
+      let p_now = a.owner.notices.pending.get("p").unwrap_or([])
+      debug_assert(p_now.length() == 1 && p_now[0].id == 2L, mode + ": B has id=2 > failed_upto=1")
+    }
+    let _ = lock.exec("ROLLBACK")
+    lock.close()
+    let _ = a.db.set_busy_timeout_ms(5000)
+
+    if mode != "unlock_human" {
+      // While A is still unloaded, B must still wait (no overtaking or range-ack).
+      let (blocked, _) = match pending_batches_read(a.db, a.owner.notices) { Ok(v) => v; Err(e) => panic(e.message) }
+      debug_assert(blocked.length() == 0, mode + ": B waits while A blocked")
+    }
+    if mode == "missing_a_b" {
+      debug_assert(a.db.run("DELETE FROM station_notices WHERE id=?1", [sql_db::int64_to_json(row_a)]) is Ok(1), "delete A")
+    } else if mode == "unlock_human" {
+      nkl_seed_human_delivery(a.db, "p")
+    }
+
+    a.remote.notified = false
+    owed_look(a.remote, a.db, a.owner)
+    debug_assert(a.owner.notices.blocked_from("p").is_none(), mode + ": unblocked")
+    debug_assert(!a.owner.notices.failed.contains("p"), mode + ": failed cleared")
+    debug_assert(a.owner.failed_input.get("p").is_none(), mode + ": new input must NOT be pinned in failed_input")
+    debug_assert(a.remote.notified, mode + ": wakes deliver_pending")
+    let (batches, _) = match pending_batches_read(a.db, a.owner.notices) { Ok(v) => v; Err(e) => panic(e.message) }
+    debug_assert(batches.length() == 1, mode + ": one batch ready")
+    if mode == "unlock_b" {
+      debug_assert(batches[0].messages.length() == 2 && batches[0].messages[0].contains(msg_a) && batches[0].messages[1].contains("NEW_INDEP_B"), "unlock_b: FIFO [A, B]")
+    } else if mode == "missing_a_b" {
+      debug_assert(batches[0].messages.length() == 1 && batches[0].messages[0].contains("NEW_INDEP_B"), "missing_a_b: only [B]")
+    } else {
+      debug_assert(batches[0].deliveries.length() == 1 && batches[0].messages.length() == 2 && batches[0].messages[1].contains(msg_a), "unlock_human: human + A")
+    }
+    a.close()
+  }
 }
 
 test "notices_kept_lazy: P1-2 keep_in is atomic when each_row fails mid-stream" {

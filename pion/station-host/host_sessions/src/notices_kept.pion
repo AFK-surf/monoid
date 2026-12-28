@@ -475,6 +475,29 @@ fn InboxNotices::drop_missing_kept(self : InboxNotices, missing : Array[InboxNot
   }
 }
 
+fn InboxNotices::mark_failed(self : InboxNotices, key : String, upto : Int64) -> Unit {
+  let prev = self.failed.get(key).unwrap_or(-1L)
+  if upto > prev { self.failed.set(key, upto) }
+}
+
+fn InboxNotices::mark_failed_owed(self : InboxNotices, key : String, id : String) -> Unit {
+  self.mark_failed(key, 0L)
+  let owed = match self.failed_owed.get(key) {
+    Some(m) => m
+    None => { let m : Map[String, Bool] = Map::new(); self.failed_owed.set(key, m); m }
+  }
+  owed.set(id, true)
+}
+
+// True if `pending[key]` currently contains any notice that did not belong to the failed turn
+// recorded in `(upto, owed_ids)`.
+fn InboxNotices::has_new_since_failed(self : InboxNotices, key : String, upto : Int64, owed_ids : Map[String, Bool]) -> Bool {
+  for n in self.pending.get(key).unwrap_or([]) {
+    if n.id > upto && !(n.owes is Some(o) && owed_ids.contains(o.id())) { return true }
+  }
+  false
+}
+
 // Lowest notice `id` in `self.given[key]` whose turn was cleared (`k.turn == ""`) and whose
 // `text` has not finished lazy loading (`!k.text_loaded`). Newer pending notices (`id >= limit`)
 // must wait so they cannot overtake or range-ack an unloaded notice.
@@ -552,7 +575,11 @@ fn InboxNotices::kept_settle(self : InboxNotices, key : String, went : (KeptNoti
   for of in [self.given, self.pending] { notes_less(of, key, over) }
   if away {
     self.look = true
-    if failed { self.failed.set(key, true) }
+    if failed {
+      let mut max_id = 0L
+      for n in unsure { if n.id > max_id { max_id = n.id } }
+      self.mark_failed(key, max_id)
+    }
   }
 }
 

@@ -35,9 +35,12 @@ struct InboxNotices {
   mut look : Bool
   // The owed ones the process before handed on as not given to their agents yet, by id: told as new, no repeat.
   unread : Map[String, Bool]
-  // The sessions a turn of failed with something owed unread that is told anew: held with what it failed
-  // (owed_written.pion `owed_look`).
-  failed : Map[String, Bool]
+  // The sessions a turn of failed with something owed unread that is told anew: maps session key to the
+  // highest `InboxNotice.id` belonging to the failed turn (`0L` if only `opener_owed` rows failed); held
+  // until `owed_look` finishes lazy reload and classifies whether new input arrived (`owed_written.pion`).
+  failed : Map[String, Int64]
+  // Exact `opener_owed` IDs that failed via `unread_over` before being pushed into `pending`.
+  failed_owed : Map[String, Map[String, Bool]]
   // The sessions whose agent went, till what it kept was looked in for what it had read (written_held.pion).
   looked_in : Map[String, HeldRunner]
   // Where they are kept (none: in memory alone), those of a turn that is not over (handed to it, or written into it before
@@ -57,7 +60,7 @@ struct InboxNotices {
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_tries:0,save_due:-1L,held_col_ready:false}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_tries:0,save_due:-1L,held_col_ready:false}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.
