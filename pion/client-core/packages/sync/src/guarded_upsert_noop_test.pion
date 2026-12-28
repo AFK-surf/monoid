@@ -588,13 +588,26 @@ test "guarded upsert noop: batch 3 covers slack_said (11 cols + NULL flips + ref
   gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said bot")
   assert_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "bot")
   gun_must(put_ss(1, Some("call-1"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 0, "slack_said noop non-NULLs")
+  // non-NULL -> different non-NULL single-column mutations on all 4 nullable columns
+  gun_must(put_ss(1, Some("call-2"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said call val1->val2")
+  assert_ss(1, Some("call-2"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "call val1->val2")
+  gun_must(put_ss(1, Some("call-2"), Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 0, "slack_said call val2 noop")
+  gun_must(put_ss(1, Some("call-2"), Some("U2"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said user val1->val2")
+  assert_ss(1, Some("call-2"), Some("U2"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "user val1->val2")
+  gun_must(put_ss(1, Some("call-2"), Some("U2"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 0, "slack_said user val2 noop")
+  gun_must(put_ss(1, Some("call-2"), Some("U2"), Some("Bob"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said who val1->val2")
+  assert_ss(1, Some("call-2"), Some("U2"), Some("Bob"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "who val1->val2")
+  gun_must(put_ss(1, Some("call-2"), Some("U2"), Some("Bob"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 0, "slack_said who val2 noop")
+  gun_must(put_ss(1, Some("call-2"), Some("U2"), Some("Bob"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot2\"}"), 1) == 1, "slack_said agent_identity val1->val2")
+  assert_ss(1, Some("call-2"), Some("U2"), Some("Bob"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot2\"}"), 1, "agent_identity val1->val2")
+  gun_must(put_ss(1, Some("call-2"), Some("U2"), Some("Bob"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot2\"}"), 1) == 0, "slack_said agent_identity val2 noop")
   // non-NULL -> NULL flips on all 4 nullable columns
-  gun_must(put_ss(1, None, Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said call val->NULL")
-  assert_ss(1, None, Some("U1"), Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "call val->NULL")
-  gun_must(put_ss(1, None, None, Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said user val->NULL")
-  assert_ss(1, None, None, Some("Alice"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "user val->NULL")
-  gun_must(put_ss(1, None, None, None, 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1) == 1, "slack_said who val->NULL")
-  assert_ss(1, None, None, None, 200, "C2", "world", 1, 1, Some("{\"name\":\"bot\"}"), 1, "who val->NULL")
+  gun_must(put_ss(1, None, Some("U2"), Some("Bob"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot2\"}"), 1) == 1, "slack_said call val->NULL")
+  assert_ss(1, None, Some("U2"), Some("Bob"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot2\"}"), 1, "call val->NULL")
+  gun_must(put_ss(1, None, None, Some("Bob"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot2\"}"), 1) == 1, "slack_said user val->NULL")
+  assert_ss(1, None, None, Some("Bob"), 200, "C2", "world", 1, 1, Some("{\"name\":\"bot2\"}"), 1, "user val->NULL")
+  gun_must(put_ss(1, None, None, None, 200, "C2", "world", 1, 1, Some("{\"name\":\"bot2\"}"), 1) == 1, "slack_said who val->NULL")
+  assert_ss(1, None, None, None, 200, "C2", "world", 1, 1, Some("{\"name\":\"bot2\"}"), 1, "who val->NULL")
   gun_must(put_ss(1, None, None, None, 200, "C2", "world", 1, 1, None, 1) == 1, "slack_said agent_identity val->NULL")
   assert_ss(1, None, None, None, 200, "C2", "world", 1, 1, None, 1, "agent_identity val->NULL")
   // Explicit refused=1 -> 0 reset equivalence with former INSERT OR REPLACE default
@@ -710,6 +723,63 @@ test "guarded upsert noop: batch 3 covers slack_said (11 cols + NULL flips + ref
   gun_must(put_osc("s1", 1, "c2") == 1, "opened_split_cursor update")
   gun_must(meta_val("chat_opened_split_cursor") == "[\"s1\",1,\"c2\"]", "opened_split_cursor read-back 2")
   gun_must(put_osc("s1", 1, "c2") == 0, "opened_split_cursor second noop")
+
+  sh.dispose()
+}
+
+test "guarded upsert noop: same-ms slack_who tie-break uses max (at, session, i, k) across live, fallback, rebuild, and paged" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "gun-same-ms", 0)
+  let db = core.db
+  let _ = pcb_ok(store::ensure_slack_said(db))
+  let _ = pcb_ok(store::ensure_slack_who(db))
+  let put = fn(sess : String, i : Int, name : String, ts : String, meta : Int) -> Unit {
+    let text = "<message from=\"" + name + " (U0BOB22)\" via=\"slack\" ts=\"" + ts + "\" thread=\"C0OPS/1727000000.100000\">\nhello\n</message>"
+    let event = base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str(text)), ("i", base_codec::json_int(i)), ("receivedAt", base_codec::json_int(meta))])
+    core.transcript_put_db(CO_ST, sess, [(i, event)], None)
+  }
+  let check_four_paths = fn(want : String, label : String) -> Unit {
+    let live = core.slack_names_of(CO_ST)[0].1
+    let fallback = store::slack_names(db, CO_ST, false)[0].1
+    let _ = pcb_ok(store::fill_slack_who(db))
+    let rebuilt = core.slack_names_of(CO_ST)[0].1
+    let _ = pcb_ok(db.run(store::sql_meta_put(), params=[base_codec::json_str("slack_who_fill"), base_codec::json_str("1")]))
+    let _ = pcb_ok(store::slack_who_fill_step_in(db, 10))
+    let paged = core.slack_names_of(CO_ST)[0].1
+    gun_must(
+      live == want && fallback == want && rebuilt == want && paged == want,
+      label + ": want=" + want + " live=" + live + " fallback=" + fallback + " rebuilt=" + rebuilt + " paged=" + paged,
+    )
+  }
+
+  // Scenario A: cut + rebuild + fallback + paged all agree on max (at, session, i, k)
+  put("sessA", 1, "Old", "1727000000.100001", 1)
+  put("sessA", 2, "New", "1727000000.100999", 1)
+  put("sessA", 3, "Latest", "1727000000.101000", 1)
+  gun_must(core.slack_names_of(CO_ST)[0].1 == "Latest", "scenario A initial Latest")
+  let original = tsb_dump(db, TSB_SAID_ROWS)
+  let json_q = "SELECT json FROM transcript WHERE session = 'sessA' AND i = 1"
+  let previous = tsb_dump(db, json_q)
+  put("sessA", 1, "Old", "1727000000.100001", 2)
+  gun_must(previous != tsb_dump(db, json_q), "scenario A transcript metadata changed")
+  gun_must(original == tsb_dump(db, TSB_SAID_ROWS), "scenario A slack_said business columns stable")
+  gun_must(core.slack_names_of(CO_ST)[0].1 == "Latest", "scenario A replay keeps Latest")
+  core.transcript_put_db(CO_ST, "sessA", [], Some(2))
+  check_four_paths("New", "scenario A after cut to i=2")
+
+  // Scenario B: live same-ms without a 3rd row — older key replay/edit must not overwrite newer key
+  core.transcript_put_db(CO_ST, "sessA", [], Some(0))
+  put("sessB", 1, "Old", "1727000000.100001", 1)
+  put("sessB", 2, "New", "1727000000.100999", 1)
+  gun_must(core.slack_names_of(CO_ST)[0].1 == "New", "scenario B initial New")
+  put("sessB", 1, "Old", "1727000000.100001", 2)
+  gun_must(core.slack_names_of(CO_ST)[0].1 == "New", "scenario B metadata replay of i=1 keeps New")
+  put("sessB", 1, "OldEdited", "1727000000.100001", 3)
+  gun_must(core.slack_names_of(CO_ST)[0].1 == "New", "scenario B who edit on older key i=1 keeps New")
+  check_four_paths("New", "scenario B after older-key who edit")
+  put("sessB", 2, "New2", "1727000000.100999", 4)
+  check_four_paths("New2", "scenario B after newer-key i=2 who edit")
 
   sh.dispose()
 }
