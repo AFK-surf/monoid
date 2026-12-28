@@ -34,8 +34,8 @@ let SBX_T_FILE : Int = 18
 let SBX_MAX_FILE : Int64 = 67108864L
 let SBX_MAX_PUSH : Int64 = 536870912L
 let SBX_LOST_EXIT : Int = 75
-let SBX_NEXT_SSH_EVENT_ID : AtomicInt = AtomicInt::new(10)
-let SBX_SIG_EVENT_ID : Int64 = 2L
+
+fn sbx_sig_event_id() -> Int64 { 2L }
 
 fn sbx_u32_be(n : Int) -> Bytes {
   let b = Bytes::new(4)
@@ -445,12 +445,12 @@ fn run_sandbox_bridge_with(w : World, bridge_path : String, spec_json : String, 
   let run = match base_codec::json_get(spec, "program") { Some(Str(s)) if s != "" => true; _ => false }
   let silent_ms = match base_codec::json_get(spec, "silentMs") {
     Some(Num(n, _)) if n > 0.0 => n.to_int64()
-    _ => SBX_SILENT_MS
+    _ => sbx_silent_ms()
   }
   let ping_ms = sbx_ping_interval_ms(silent_ms)
   let root_path = match base_codec::json_get(spec, "root") { Some(r) => field(r, "path"); None => "" }
-  let sig_watching = if run && !shim_owned { station_sys::signal_watch(SBX_SIG_EVENT_ID) } else { false }
-  let ssh_event_id = SBX_NEXT_SSH_EVENT_ID.fetch_add(1).to_int64()
+  let sig_watching = if run && !shim_owned { station_sys::signal_watch(sbx_sig_event_id()) } else { false }
+  let ssh_event_id = 10L + (clock_monotonic_us() & 0x3fffffffL)
   let opts = station_sys::SpawnOptions::{
     program: ssh_argv[0],
     args: ssh_args,
@@ -557,7 +557,7 @@ fn run_sandbox_bridge_with(w : World, bridge_path : String, spec_json : String, 
         killed_silent = true
         killed_at = now
       } else {
-        let limit = if reached { silent_ms } else if silent_ms > SBX_SILENT_MS { silent_ms } else { SBX_SILENT_MS }
+        let limit = if reached { silent_ms } else if silent_ms > sbx_silent_ms() { silent_ms } else { sbx_silent_ms() }
         if now - heard > limit {
           sbx_tx_kill(tx_shared, station_sys::SIG_KILL, true)
           killed_silent = true
@@ -576,7 +576,7 @@ fn run_sandbox_bridge_with(w : World, bridge_path : String, spec_json : String, 
       }
       match host_shim::wait(wait_ms) {
         None => ()
-        Some(Sys(ev_id, bytes)) if ev_id == SBX_SIG_EVENT_ID => {
+        Some(Sys(ev_id, bytes)) if ev_id == sbx_sig_event_id() => {
           match station_sys::decode_sys_event(bytes) {
             Some(Signal(_, name)) if run && (name == "SIGTERM" || name == "SIGINT" || name == "SIGHUP") => {
               let code = sbx_sig_exit_code(name)

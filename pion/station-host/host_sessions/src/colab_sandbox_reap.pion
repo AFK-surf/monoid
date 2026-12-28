@@ -83,7 +83,7 @@ fn colab_reap(pool : String, accounts : Array[ColabAccount], io : ColabIo) -> Re
           break
         }
       }
-      if now - used < COLAB_KEEP_WARM_MS || gpu_waiting { continue }
+      if now - used < colab_keep_warm_ms() || gpu_waiting { continue }
       if colab_find_account(list, acct_id).is_none() { continue }
       colab_vm_update(st, vm, fn(fs) { base_codec::json_obj_set(fs, "state", base_codec::json_str("stopping")) })
       out.push((vm, acct_id, state))

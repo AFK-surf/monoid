@@ -21,10 +21,10 @@ import "host_runtime"
 import "station_common"
 import "station_sys"
 
-let SBX_T_SIGNAL : Int = 3
-let SBX_TX_CHUNK : Int = 1048576
-let SBX_CTRL_CH_CAP : Int = 512
-let SBX_SILENT_MS : Int64 = 30000L
+fn sbx_t_signal() -> Int { 3 }
+fn sbx_tx_chunk() -> Int { 1048576 }
+fn sbx_ctrl_ch_cap() -> Int { 512 }
+fn sbx_silent_ms() -> Int64 { 30000L }
 
 enum SbxTxItem {
   Link(String, String)
@@ -68,7 +68,7 @@ fn sbx_tx_shared_new(child : station_sys::ChildProcess) -> SbxTxShared {
       stdin_closed: false,
     }),
     child_mu: Mutex::new(child),
-    ctrl_ch: Channel::new(SBX_CTRL_CH_CAP),
+    ctrl_ch: Channel::new(sbx_ctrl_ch_cap()),
   }
 }
 
@@ -162,14 +162,15 @@ fn sbx_tx_materialize_item(item : SbxTxItem) -> Option[Bytes] {
   }
 }
 
-// Writes `data` starting at `start_off` in <= `SBX_TX_CHUNK` slices. Returns `data.length()` when
+// Writes `data` starting at `start_off` in <= `sbx_tx_chunk()` slices. Returns `data.length()` when
 // completely sent, or the offset where `write_stdin` first returned `false`.
 fn sbx_write_chunked(child_mu : Mutex[station_sys::ChildProcess], data : Bytes, start_off : Int) -> Int {
   let ch = child_mu.lock()
+  let chunk_cap = sbx_tx_chunk()
   let mut off = start_off
   while off < data.length() {
     let left = data.length() - off
-    let take = if left > SBX_TX_CHUNK { SBX_TX_CHUNK } else { left }
+    let take = if left > chunk_cap { chunk_cap } else { left }
     let chunk = if off == 0 && take == data.length() {
       data
     } else {
@@ -285,7 +286,7 @@ fn sbx_tx_push_raw(shared : SbxTxShared, loc : SbxTxLocal, kind : Int, stream : 
 }
 
 fn sbx_tx_push_signal(shared : SbxTxShared, loc : SbxTxLocal, payload : Bytes) -> Unit {
-  loc.signal_frames.push(sbx_frame(SBX_T_SIGNAL, 0, payload))
+  loc.signal_frames.push(sbx_frame(sbx_t_signal(), 0, payload))
   let _ = sbx_tx_drain(shared, loc)
 }
 

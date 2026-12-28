@@ -8,10 +8,10 @@ import "station_cloud"
 import "station_common"
 import "station_sys"
 
-let COLAB_HOST : String = "root@colab-runtime"
-let COLAB_MUX_PERSIST_S : Int = 240
-let COLAB_MUX_RETRY_MS : Array[Int64] = [2000L, 5000L]
-let COLAB_DEFAULT_NODE_VERSION : String = "v24.22.1"
+fn colab_host() -> String { "root@colab-runtime" }
+fn colab_mux_persist_s() -> Int { 240 }
+fn colab_mux_retry_ms() -> Array[Int64] { [2000L, 5000L] }
+fn colab_default_node_version() -> String { "v24.22.1" }
 
 fn colab_has_rate_limit(lower : String) -> Bool {
   if lower.contains("ratelimit") { return true }
@@ -56,7 +56,7 @@ fn colab_drain_sig(pending : Array[String]) -> Option[String] {
   while true {
     match host_shim::wait(0L) {
       None => break
-      Some(Sys(ev_id, bytes)) if ev_id == SBX_SIG_EVENT_ID => match station_sys::decode_sys_event(bytes) {
+      Some(Sys(ev_id, bytes)) if ev_id == sbx_sig_event_id() => match station_sys::decode_sys_event(bytes) {
         Some(Signal(_, name)) if name == "SIGTERM" || name == "SIGINT" || name == "SIGHUP" => if pending.length() == 0 { pending.push(name) }
         _ => ()
       }
@@ -276,7 +276,7 @@ fn colab_real_io(w : World, pool : String, sig_pending~ : Option[Array[String]] 
       }
       let argv : Array[String] = ["--config", cfg]
       for a in args { argv.push(a) }
-      let env_set = COLAB_CLI_ENV.copy()
+      let env_set = colab_cli_env()
       env_set.push(("HOME", home))
       let is_new = args.length() > 0 && args[0] == "new"
       let r = colab_real_run(w, colab_join(platform, [pool, "venv", "bin", "colab"]), argv, ColabRunOpts::{
@@ -301,7 +301,7 @@ fn colab_cli_ready(venv : String, io : ColabIo) -> Bool {
   if station_sys::stat_raw(colab_bin).is_none() || station_sys::stat_raw(python_bin).is_none() {
     return false
   }
-  let r = (io.run)(python_bin, ["-c", COLAB_CLI_CHECK_PY, COLAB_CLI_VERSION], ColabRunOpts::{
+  let r = (io.run)(python_bin, ["-c", colab_cli_check_py(), colab_cli_version()], ColabRunOpts::{
     env_set: [],
     stdio: ColabStdio::Ignored,
     timeout_ms: 15000L,
@@ -309,16 +309,17 @@ fn colab_cli_ready(venv : String, io : ColabIo) -> Bool {
   r.status == Some(0)
 }
 
-fn colab_ensure_cli(pool : String, io : ColabIo, pythons : Array[String] = COLAB_PYTHON_CANDIDATES) -> Result[Bool, String] {
+fn colab_ensure_cli(pool : String, io : ColabIo, pythons : Array[String] = []) -> Result[Bool, String] {
+  let py_list = if pythons.length() > 0 { pythons } else { colab_python_candidates() }
   let venv = colab_join(io.platform, [pool, "venv"])
   let lock = colab_join(io.platform, [pool, "venv.lock"])
   if station_sys::lstat_raw(lock).is_none() && colab_cli_ready(venv, io) { return Ok(false) }
   colab_with_dir_lock(lock, 1800000L, io, fn() -> Result[Bool, String] {
     if colab_cli_ready(venv, io) { return Ok(false) }
     let had_colab = station_sys::stat_raw(colab_join(io.platform, [venv, "bin", "colab"])).is_some()
-    (io.say)(if had_colab { "rebuilding the Colab CLI venv for " + COLAB_CLI } else { "installing the Colab CLI (once)" })
+    (io.say)(if had_colab { "rebuilding the Colab CLI venv for " + colab_cli() } else { "installing the Colab CLI (once)" })
     let mut chosen = ""
-    for p in pythons {
+    for p in py_list {
       let r = (io.run)(p, ["-c", "import sys; sys.exit(sys.version_info < (3, 10))"], ColabRunOpts::{
         env_set: [],
         stdio: ColabStdio::Ignored,
@@ -339,7 +340,7 @@ fn colab_ensure_cli(pool : String, io : ColabIo, pythons : Array[String] = COLAB
       return Err(chosen + " -m venv " + venv + " failed" + tail)
     }
     let pip = colab_join(io.platform, [venv, "bin", "pip"])
-    let pip_args = ["install", "-q", COLAB_CLI, "keyrings.alt"]
+    let pip_args = ["install", "-q", colab_cli(), "keyrings.alt"]
     let r2 = (io.run)(pip, pip_args, ColabRunOpts::{ env_set: [], stdio: ColabStdio::Inherit, timeout_ms: 1800000L })
     if r2.status != Some(0) {
       let tail = if r2.error != "" { ": " + r2.error } else { "" }
@@ -364,7 +365,7 @@ fn colab_ensure_key(pool : String, io : ColabIo) -> String {
 fn colab_ssh_options(pool : String, vm : String, account_id : String, platform : String, proxy_tail : String = "") -> Array[String] {
   let key = colab_join(platform, [pool, "id_ed25519"])
   let proxy_parts : Array[String] = ["env"]
-  for kv in COLAB_CLI_ENV { proxy_parts.push(kv.0 + "=" + kv.1) }
+  for kv in colab_cli_env() { proxy_parts.push(kv.0 + "=" + kv.1) }
   proxy_parts.push("HOME=" + colab_cli_home_of(pool, account_id, platform))
   proxy_parts.push(colab_join(platform, [pool, "venv", "bin", "colab"]))
   proxy_parts.push("--config")
@@ -404,7 +405,7 @@ fn colab_ssh_to(pool : String, vm : String, account_id : String, sock : Option[S
     None => ()
   }
   for o in colab_ssh_options(pool, vm, account_id, platform) { out.push(o) }
-  out.push(COLAB_HOST)
+  out.push(colab_host())
   out
 }
 
@@ -440,7 +441,7 @@ fn colab_own_dir(dir : String, uid : Int, platform : String) -> Bool {
 }
 
 fn colab_mux_alive(sock : String, io : ColabIo) -> Bool {
-  let r = (io.run)("ssh", ["-O", "check", "-S", sock, "-o", "BatchMode=yes", COLAB_HOST], ColabRunOpts::{
+  let r = (io.run)("ssh", ["-O", "check", "-S", sock, "-o", "BatchMode=yes", colab_host()], ColabRunOpts::{
     env_set: [],
     stdio: ColabStdio::Ignored,
     timeout_ms: 15000L,
@@ -466,10 +467,10 @@ fn colab_ensure_control_master(pool : String, vm : String, account_id : String, 
       "-M", "-N", "-f", "-E", err_file,
       "-o", "ControlMaster=yes",
       "-o", "ControlPath=" + sock,
-      "-o", "ControlPersist=" + COLAB_MUX_PERSIST_S.to_string(),
+      "-o", "ControlPersist=" + colab_mux_persist_s().to_string(),
     ]
     for o in colab_ssh_options(pool, vm, account_id, io.platform, " 2>>" + sh_quote(err_file)) { args.push(o) }
-    args.push(COLAB_HOST)
+    args.push(colab_host())
     let r = (io.run)("ssh", args, ColabRunOpts::{
       env_set: [],
       stdio: ColabStdio::Ignored,
@@ -488,12 +489,13 @@ fn colab_ensure_control_master(pool : String, vm : String, account_id : String, 
     } else {
       "ssh exited " + r.status.unwrap_or(1).to_string()
     }
-    if attempt >= COLAB_MUX_RETRY_MS.length() || !(colab_is_transient_err(err) || r.timed_out) {
+    let retry_ms = colab_mux_retry_ms()
+    if attempt >= retry_ms.length() || !(colab_is_transient_err(err) || r.timed_out) {
       return Err("could not connect to the Colab VM " + vm + " (tried " + (attempt + 1).to_string() + " times): " + why + "; start the task again in a few minutes")
     }
     let lines = why.split("\n")
     let last_line = if lines.length() > 0 { lines[lines.length() - 1] } else { why }
-    let wait_ms = COLAB_MUX_RETRY_MS[attempt]
+    let wait_ms = retry_ms[attempt]
     (io.say)("connecting to VM " + vm + " failed (" + last_line + "); again in " + (wait_ms / 1000L).to_string() + " s")
     (io.sleep)(wait_ms)
     attempt += 1
@@ -505,7 +507,7 @@ fn colab_close_control_master(pool : String, vm : String, io : ColabIo) -> Unit 
   if colab_is_win(io.platform) { return }
   let sock = colab_control_path_of(pool, vm, io.uid, io.tmpdir, io.platform)
   if station_sys::lstat_raw(sock).is_none() { return }
-  let _ = (io.run)("ssh", ["-O", "exit", "-S", sock, "-o", "BatchMode=yes", COLAB_HOST], ColabRunOpts::{
+  let _ = (io.run)("ssh", ["-O", "exit", "-S", sock, "-o", "BatchMode=yes", colab_host()], ColabRunOpts::{
     env_set: [],
     stdio: ColabStdio::Ignored,
     timeout_ms: 15000L,
@@ -543,7 +545,7 @@ fn colab_node_version_for(spec : base_codec::Json, bridge : String, platform : S
       Err(_) => ()
     }
   }
-  COLAB_DEFAULT_NODE_VERSION
+  colab_default_node_version()
 }
 
 fn colab_ensure_node(ssh : Array[String], node_version : String, io : ColabIo) -> Result[Unit, String] {
@@ -575,8 +577,9 @@ fn colab_parse_accounts(j : base_codec::Json) -> Array[ColabAccount] {
 
 fn colab_run_task(w : World, o : base_codec::Json) -> Result[Int, String] {
   let gpu = colab_json_str_of(base_codec::json_get(o, "gpu").unwrap_or(base_codec::json_null()))
-  if !COLAB_GPUS.contains(gpu) {
-    return Err("no GPU " + gpu + " at Colab (" + COLAB_GPUS.join(", ") + ")")
+  let gpus = colab_gpus()
+  if !gpus.contains(gpu) {
+    return Err("no GPU " + gpu + " at Colab (" + gpus.join(", ") + ")")
   }
   let pool = colab_json_str_of(base_codec::json_get(o, "pool").unwrap_or(base_codec::json_null()))
   if pool == "" { return Err("missing Colab pool path") }
@@ -588,7 +591,7 @@ fn colab_run_task(w : World, o : base_codec::Json) -> Result[Int, String] {
   // Watch termination signals for the whole run (acquire -> control master -> bridge -> back -> release)
   // so SIGTERM cannot kill the worker between colab_acquire and colab_release, leaving `holder` stuck.
   let shim_started = host_shim::start(shell_dir, false)
-  let sig_watching = if shim_started { station_sys::signal_watch(SBX_SIG_EVENT_ID) } else { false }
+  let sig_watching = if shim_started { station_sys::signal_watch(sbx_sig_event_id()) } else { false }
   let sig_pending : Array[String] = []
   let sig_opt : Option[Array[String]] = if sig_watching { Some(sig_pending) } else { None }
   let io = colab_real_io(w, pool, sig_pending=sig_opt)
@@ -613,7 +616,7 @@ fn colab_run_task_body(
   match colab_sig_code(sig_opt) { Some(c) => return Ok(c); None => () }
   let chat = colab_json_str_of(base_codec::json_get(o, "chat").unwrap_or(base_codec::json_null()))
   let ws = colab_json_str_of(base_codec::json_get(o, "ws").unwrap_or(base_codec::json_null()))
-  let got = match colab_acquire(pool, gpu, chat, colab_parse_accounts(o), io, COLAB_WAIT_MS, ws) {
+  let got = match colab_acquire(pool, gpu, chat, colab_parse_accounts(o), io, colab_wait_ms(), ws) {
     Ok(g) => g
     Err(e) => return match colab_sig_code(sig_opt) { Some(c) => Ok(c); None => Err(e) }
   }

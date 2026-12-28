@@ -6,32 +6,36 @@ import "base_codec"
 import "station_common"
 import "station_sys"
 
-let COLAB_GPUS : Array[String] = ["T4", "L4", "G4", "A100", "H100"]
-let COLAB_PER_ACCOUNT : Int = 3
-let COLAB_KEEP_WARM_MS : Int64 = 180000L
-let COLAB_REFUSED_MS : Int64 = 60000L
-let COLAB_REFUSED_MAX_MS : Int64 = 1800000L
-let COLAB_NO_ENTITLEMENT_MS : Int64 = 3600000L
-let COLAB_WAIT_MS : Int64 = 1800000L
-let COLAB_CLI : String = "google-colab-cli==0.8.1"
-let COLAB_CLI_VERSION : String = "0.8.1"
-let COLAB_PYTHON_CANDIDATES : Array[String] = [
-  "python3.14",
-  "python3.13",
-  "python3.12",
-  "python3.11",
-  "python3.10",
-  "python3",
-]
+fn colab_gpus() -> Array[String] { ["T4", "L4", "G4", "A100", "H100"] }
+fn colab_per_account() -> Int { 3 }
+fn colab_keep_warm_ms() -> Int64 { 180000L }
+fn colab_refused_ms() -> Int64 { 60000L }
+fn colab_refused_max_ms() -> Int64 { 1800000L }
+fn colab_no_entitlement_ms() -> Int64 { 3600000L }
+fn colab_wait_ms() -> Int64 { 1800000L }
+fn colab_cli() -> String { "google-colab-cli==0.8.1" }
+fn colab_cli_version() -> String { "0.8.1" }
+fn colab_python_candidates() -> Array[String] {
+  [
+    "python3.14",
+    "python3.13",
+    "python3.12",
+    "python3.11",
+    "python3.10",
+    "python3",
+  ]
+}
 
-let COLAB_CLI_ENV : Array[(String, String)] = [
-  ("PYTHON_KEYRING_BACKEND", "keyrings.alt.file.PlaintextKeyring"),
-  ("COLAB_CLI_ASSIGN_RETRIES", "0"),
-  ("NO_COLOR", "1"),
-]
+fn colab_cli_env() -> Array[(String, String)] {
+  [
+    ("PYTHON_KEYRING_BACKEND", "keyrings.alt.file.PlaintextKeyring"),
+    ("COLAB_CLI_ASSIGN_RETRIES", "0"),
+    ("NO_COLOR", "1"),
+  ]
+}
 
-let COLAB_KEYRING_SEED_PY : String = "import keyring, pathlib, sys\nkeyring.set_password(\"google-colab-cli\", \"oauth_token\", pathlib.Path(sys.argv[1]).read_text())"
-let COLAB_CLI_CHECK_PY : String = "import importlib.metadata, keyrings.alt, sys\nsys.exit(0 if importlib.metadata.version('google-colab-cli') == sys.argv[1] else 1)"
+fn colab_keyring_seed_py() -> String { "import keyring, pathlib, sys\nkeyring.set_password(\"google-colab-cli\", \"oauth_token\", pathlib.Path(sys.argv[1]).read_text())" }
+fn colab_cli_check_py() -> String { "import importlib.metadata, keyrings.alt, sys\nsys.exit(0 if importlib.metadata.version('google-colab-cli') == sys.argv[1] else 1)" }
 
 struct ColabAccount {
   id : String
@@ -233,9 +237,9 @@ fn colab_sync_keyring(pool : String, account : ColabAccount, io : ColabIo, pytho
   let _ = station_sys::mkdir_p(home)
   let _ = station_sys::chmod(home, 448)
   let py = if python != "" { python } else { colab_join(io.platform, [pool, "venv", "bin", "python"]) }
-  let env_set = COLAB_CLI_ENV.copy()
+  let env_set = colab_cli_env()
   env_set.push(("HOME", home))
-  let r = (io.run)(py, ["-c", COLAB_KEYRING_SEED_PY, account.auth_file], ColabRunOpts::{
+  let r = (io.run)(py, ["-c", colab_keyring_seed_py(), account.auth_file], ColabRunOpts::{
     env_set: env_set,
     stdio: ColabStdio::Pipe,
     timeout_ms: 60000L,
@@ -505,7 +509,7 @@ fn colab_acquire_step(st : ColabState, gpu : String, chat : String, ws : String,
   let open : Array[ColabAccount] = []
   for a in list {
     let key = a.id + ":" + gpu
-    if colab_count_held(st, gpu, a.id) < COLAB_PER_ACCOUNT &&
+    if colab_count_held(st, gpu, a.id) < colab_per_account() &&
     colab_obj_get(st.refused, key).is_none() &&
     !colab_account_starting(st, a.id, io) {
       open.push(a)
@@ -544,7 +548,7 @@ fn colab_acquire(
   chat : String,
   accounts : Array[ColabAccount],
   io : ColabIo,
-  wait_ms : Int64 = COLAB_WAIT_MS,
+  wait_ms : Int64 = 1800000L,
   ws : String = "",
 ) -> Result[ColabAcquireResult, String] {
   let list = colab_normalize_accounts(accounts)
@@ -618,16 +622,16 @@ fn colab_acquire(
             }
             let mut cooldown = 15000L
             if no_entitlement {
-              cooldown = COLAB_NO_ENTITLEMENT_MS
+              cooldown = colab_no_entitlement_ms()
             } else if limit_hit {
               let prev_streak = match colab_obj_get(st.refused_streak, key) { Some(j) => colab_json_i64(j).to_int(); None => 0 }
               let streak = prev_streak + 1
               base_codec::json_obj_set(st.refused_streak, key, base_codec::json_int(streak))
               let shift = if streak - 1 < 5 { streak - 1 } else { 5 }
-              let scaled = COLAB_REFUSED_MS * (1L << shift)
-              cooldown = if scaled < COLAB_REFUSED_MAX_MS { scaled } else { COLAB_REFUSED_MAX_MS }
+              let scaled = colab_refused_ms() * (1L << shift)
+              cooldown = if scaled < colab_refused_max_ms() { scaled } else { colab_refused_max_ms() }
             } else if unavailable {
-              cooldown = COLAB_REFUSED_MS
+              cooldown = colab_refused_ms()
             }
             let existing = match colab_obj_get(st.refused, key) { Some(j) => colab_json_i64(j); None => 0L }
             let next_until = (io.now)() + cooldown
@@ -668,7 +672,7 @@ fn colab_acquire(
           if pos > 0 {
             (io.say)("waiting for a " + gpu + ": " + pos.to_string() + " task(s) ahead")
           } else {
-            (io.say)("waiting for a " + gpu + ": every account holds " + COLAB_PER_ACCOUNT.to_string() + " or was refused one")
+            (io.say)("waiting for a " + gpu + ": every account holds " + colab_per_account().to_string() + " or was refused one")
           }
           told = (io.now)()
         }

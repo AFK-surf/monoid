@@ -180,8 +180,8 @@ const handleFrame = (type, _stream, payload) => {
       head.writeUInt32BE(0, 1);
       head.writeUInt32BE(body.length, 5);
       const full = Buffer.concat([head, body]);
-      // Drip one frame across 6 chunks spaced 120ms apart (total > silentMs=250, gap < silentMs) with zero pings.
-      const step = Math.ceil(full.length / 6);
+      // Drip one frame across 12 chunks spaced 60ms apart (total ~720ms > silentMs=500, gap << silentMs) with zero pings.
+      const step = Math.ceil(full.length / 12);
       let off = 0;
       const sendNext = () => {
         if (off >= full.length) {
@@ -192,7 +192,7 @@ const handleFrame = (type, _stream, payload) => {
         const next = Math.min(full.length, off + step);
         process.stdout.write(full.subarray(off, next));
         off = next;
-        setTimeout(sendNext, 120);
+        setTimeout(sendNext, 60);
       };
       sendNext();
       return;
@@ -729,14 +729,14 @@ exit 0
           root: { path: root },
           dirs: [workDir],
           sync: [{ path: join(workDir, "result.bin"), mode: "whole", push: false, dir: false }],
-          silentMs: 250,
+          silentMs: 500,
         }),
       ],
       { ...process.env, FAKE_BRIDGE_MODE: "slow-file", FAKE_BRIDGE_STORE: store },
     );
     const elapsed = Date.now() - t0;
     assert.equal(r.status, 0, r.stderr);
-    assert.ok(elapsed >= 500, `expected chunked transfer past silentMs=250, finished in ${elapsed}ms`);
+    assert.ok(elapsed >= 500, `expected chunked transfer past silentMs=500, finished in ${elapsed}ms`);
     const gotSha = createHash("sha256").update(readFileSync(join(workDir, "result.bin"))).digest("hex");
     assert.equal(gotSha, expectedSha);
   });
@@ -844,8 +844,9 @@ exit 1
     assert.equal(existsSync(join(pool, "vms", `${vmA}.json`)), false);
     assert.deepEqual(JSON.parse(readFileSync(join(pool, "state.json"), "utf8")).vms, {});
 
-    // (b) colab new runs in its own pgid so parent -pgid SIGTERM does not abort it before writing vms/<vm>.json and exiting 0.
-    const startedB = join(markerDir, "started-b");
+    // (b) colab new runs in its own pgid so parent -pgid SIGTERM does not abort it after writing vms/<vm>.json before exiting 0.
+    const readyB = join(markerDir, "ready-b");
+    const goB = join(markerDir, "go-b");
     makeFakeVenv(
       join(pool, "venv", "bin"),
       `#!/bin/sh
@@ -857,9 +858,9 @@ for a do
 done
 case " $* " in
   *" new "*)
-    : > '${startedB}'
-    sleep 0.25
     printf '{"%s":{"endpoint":"m-pgid"}}\\n' "$vm" > "$cfg"
+    : > '${readyB}'
+    while [ ! -e '${goB}' ]; do sleep 0.02; done
     printf '[colab] Session READY.\\n'
     exit 0 ;;
 esac
@@ -873,8 +874,9 @@ exit 0
     });
     let errB = "";
     childB.stderr.on("data", (d) => (errB += d.toString()));
-    assert.equal(await waitForFile(startedB, childB), true, `colab new (b) never started; stderr=${errB}`);
+    assert.equal(await waitForFile(readyB, childB), true, `colab new (b) never wrote vm file; stderr=${errB}`);
     process.kill(-childB.pid!, "SIGTERM");
+    writeFileSync(goB, "go");
     const codeB = await new Promise<number | null>((resolve) => childB.on("close", resolve));
     assert.equal(codeB, 143, `expected exit 143 after signaled colab new completed; stderr=${errB}`);
     assert.equal(existsSync(sshFlag), false, "ssh must not run after SIGTERM");

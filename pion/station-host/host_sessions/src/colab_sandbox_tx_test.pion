@@ -24,13 +24,13 @@ test "sandbox_bridge_tx: init preserves own/agent/silentMs, exit maps signal to 
   debug_assert(base_codec::json_get(prop(init_j, "env"), "STILLFAIL_SANDBOX_BRIDGE").is_none(), "bridge var stripped")
 
   let spec_no_own = base_codec::json_obj([("program", base_codec::json_str("/bin/sh"))])
-  let init_no_own = match base_codec::json_parse(sbx_init_payload(spec_no_own, SBX_SILENT_MS, []).to_string()) {
+  let init_no_own = match base_codec::json_parse(sbx_init_payload(spec_no_own, sbx_silent_ms(), []).to_string()) {
     Ok(j) => j
     Err(e) => panic("init no own: " + e)
   }
   debug_assert(base_codec::json_get(init_no_own, "own").is_none(), "own omitted when not all")
   debug_assert(!colab_json_bool_of(prop(init_no_own, "agent")), "agent defaults false")
-  debug_assert(colab_json_i64(prop(init_no_own, "silentMs")) == SBX_SILENT_MS, "silentMs defaults 30000")
+  debug_assert(colab_json_i64(prop(init_no_own, "silentMs")) == sbx_silent_ms(), "silentMs defaults 30000")
 
   debug_assert(sbx_exit_from_payload("{\"code\":null,\"signal\":\"SIGTERM\"}".to_bytes()) == 128, "signal exit is 128")
   debug_assert(sbx_exit_from_payload("{\"code\":null,\"signal\":null}".to_bytes()) == 1, "missing code and signal is 1")
@@ -48,7 +48,7 @@ test "colab-sandbox: interrupt stops lock/queue waits while release runs; vm fil
   let base = cs_fake_io(f)
   let io = ColabIo::{ ..base, interrupted: fn() -> Bool { intr } }
   // 1. Interrupted during GPU wait exits without sleeping and removes ticket.
-  for i in 0..<COLAB_PER_ACCOUNT { let _ = cs_must_ok(colab_acquire(pool, "G4", "s" + i.to_string(), accts, io), "fill") }
+  for i in 0..<colab_per_account() { let _ = cs_must_ok(colab_acquire(pool, "G4", "s" + i.to_string(), accts, io), "fill") }
   intr = true
   f.sleeps.clear()
   cs_must_err(colab_acquire(pool, "G4", "s-intr", accts, io), "interrupted")
