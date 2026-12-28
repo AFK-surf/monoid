@@ -72,7 +72,7 @@ fn build_account_migrations(whole : Bool) -> Array[String] {
     "CREATE INDEX IF NOT EXISTS thread_listed ON thread (station, listed, sort_at DESC, created_at DESC, id DESC);\n" +
     "CREATE INDEX IF NOT EXISTS thread_first ON thread (station, first_member);\n" +
     "CREATE TABLE IF NOT EXISTS thread_member (station TEXT NOT NULL, session TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (station, session, thread));\n" +
-    "CREATE INDEX IF NOT EXISTS thread_member_thread ON thread_member (station, thread);\n" +
+    THREAD_MEMBER_THREAD_INDEX + ";\n" +
     "CREATE TABLE IF NOT EXISTS entry (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID;\n" +
     "CREATE TABLE IF NOT EXISTS transcript (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, session, i)) WITHOUT ROWID;\n" +
     "CREATE TABLE IF NOT EXISTS job (\n" +
@@ -89,6 +89,8 @@ fn build_account_migrations(whole : Bool) -> Array[String] {
     "CREATE TABLE IF NOT EXISTS workspace_pref (workspace TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (workspace, key));",
   ]
 }
+
+let THREAD_MEMBER_THREAD_INDEX : String = "CREATE INDEX IF NOT EXISTS thread_member_thread ON thread_member (station, thread)"
 
 fn said_kind(e : String) -> String {
   "json_extract(" + e + ".json, '$.kind')"
@@ -960,7 +962,7 @@ let EMPTY_WRITABLE_SCHEMA : String = "SELECT 1 FROM pragma_query_only WHERE quer
 let RO_INDEX_CANONICAL_SPEC : Map[String, String] = build_ro_index_canonical_specs([
   ("entry_edit", sql_entry_edit_index()),
   ("entry_things", ENTRY_THINGS),
-  ("thread_member_thread", "CREATE INDEX thread_member_thread ON thread_member (station, thread)"),
+  ("thread_member_thread", THREAD_MEMBER_THREAD_INDEX),
   (THREAD_UNREAD_NAME, THREAD_UNREAD),
   (THREAD_LISTED_ID_NAME, THREAD_LISTED_ID),
   (SESSION_LISTED_KEY_NAME, SESSION_LISTED_KEY),
@@ -980,6 +982,9 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
   let writable = writable && !db.is_read_only()
   if !writable {
     db.set_read_only(true)
+    db.verified_tables.clear()
+    db.indexes_later.clear()
+    db.tasks_later.clear()
     match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_tag_counts','chat_tag_counts_put','chat_tag_counts_set','chat_tag_counts_drop','chat_tag_counts_fill','chat_tag_counts_fill_put','chat_tag_counts_fill_set','chat_tag_counts_fill_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_REMAKE)]) {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()

@@ -1233,6 +1233,11 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   let mut ready = false
   let mut folders_ready = false
   let result = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatTagMade] {
+    // Acquire `BEGIN IMMEDIATE` before any `b.all(...)` ownership re-check so concurrent DDL cannot swap indexes mid-check.
+    match b.begin() {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
     for i in 0..<missing.length() {
       match b.exec("ALTER TABLE chat ADD COLUMN " + missing[i]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

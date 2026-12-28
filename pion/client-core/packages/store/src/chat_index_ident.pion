@@ -259,6 +259,25 @@ fn chat_index_target_table(name : String, stmt : String) -> Option[String] {
   None
 }
 
+fn is_sql_keyword_lower(lower : String) -> Bool {
+  match lower {
+    "null" | "true" | "false" | "is" | "not" | "and" | "or" | "in" | "where" |
+    "case" | "when" | "then" | "else" | "end" | "cast" | "as" | "collate" |
+    "asc" | "desc" | "like" | "glob" | "between" | "escape" | "exists" |
+    "select" | "from" | "on" | "create" | "unique" | "index" | "if" | "table" |
+    "main" | "temp" | "default" | "current_time" | "current_date" |
+    "current_timestamp" | "nulls" | "first" | "last" | "filter" | "over" |
+    "regexp" | "match" | "isnull" | "notnull" | "distinct" | "all" | "by" |
+    "order" | "group" | "having" | "limit" | "offset" | "union" | "except" |
+    "intersect" | "values" | "into" | "set" | "update" | "delete" | "insert" |
+    "drop" | "alter" | "with" | "recursive" | "integer" | "real" | "text" |
+    "blob" | "numeric" | "coalesce" | "json_valid" | "json_type" |
+    "json_extract" | "lower" | "upper" | "substr" | "length" | "typeof" |
+    "ifnull" | "nullif" => true
+    _ => false
+  }
+}
+
 fn is_simple_ascii_ident(s : String) -> Bool {
   let b = s.to_bytes()
   if b.length() == 0 { return false }
@@ -422,9 +441,14 @@ pub fn normalize_ro_index_spec(ddl : String) -> Option[String] {
       }
       if !closed { return None }
       let ident = val_sb.to_string()
+      let lower = ascii_lower_preserve(ident)
+      let next_is_lparen = match skip_sql_ws_comments_checked(b, j) {
+        Some(p) => p < n && b[p].to_int() == 40
+        None => return None
+      }
       if prev_kind == 1 || prev_kind == 2 || prev_kind == 3 { sb.write_byte(b' ') }
-      if is_simple_ascii_ident(ident) {
-        sb.write_string(ascii_lower_preserve(ident))
+      if is_simple_ascii_ident(ident) && !is_sql_keyword_lower(lower) && !next_is_lparen {
+        sb.write_string(lower)
       } else {
         sb.write_string(quote_sql_ident(ident))
       }

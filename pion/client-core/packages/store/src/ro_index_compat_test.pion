@@ -46,6 +46,11 @@ test "ro_index_ddl_compatible accepts all canonical specs and formatting/quoting
   ric_must(ro_index_ddl_compatible("chat_session", "CREATE INDEX chat_session ON chat (station, session, archived, ord, id)"), "legacy 5-col chat_session accepted")
   ric_must(ro_index_ddl_compatible("chat_session", "CREATE INDEX chat_session ON chat (station, session, archived, id, title, thread, mine, archived_mark)"), "legacy 8-col chat_session accepted")
   ric_must(ro_index_ddl_compatible("chat_thread", "CREATE INDEX chat_thread ON chat (station, thread) WHERE thread IS NOT NULL"), "legacy chat_thread accepted")
+  // Quoted legitimate column names (not SQL keywords and not followed by `(`) remain compatible.
+  ric_must(ro_index_ddl_compatible("chat_session", "CREATE INDEX chat_session ON chat (\"station\", [session])"), "quoted legal column names accepted")
+  ric_must(ro_index_ddl_compatible("chat_thread", "CREATE INDEX chat_thread ON chat (\"station\", `thread`) WHERE \"thread\" IS NOT NULL"), "quoted legal chat_thread column accepted")
+  ric_must(ro_index_ddl_compatible(SESSION_LISTED_KEY_NAME, "CREATE INDEX session_listed_key ON session (\"station\", \"key\") WHERE \"listed\" = 1"), "quoted legal key column accepted")
+  ric_must(ro_index_ddl_compatible("chat_pin_folder", "CREATE INDEX chat_pin_folder ON chat (\"station\", [pin_folder], id, thread, session, pinned_at, last_active, ord, mine, hidden, led, watched, unread, project, state, created_at) WHERE \"archived\" = 0 AND \"pin_folder\" IS NOT NULL"), "quoted legal pin_folder column accepted")
 }
 
 test "ro_index_ddl_compatible rejects UNIQUE, COLLATE, narrowed WHERE, literal case drift, and malformed DDL" {
@@ -70,6 +75,22 @@ test "ro_index_ddl_compatible rejects UNIQUE, COLLATE, narrowed WHERE, literal c
     ("entry_edit", "CREATE INDEX entry_edit ON entry (station, thread, json_extract(json, '$.target'), json_extract(json, '$.kind')) WHERE json_extract(json, '$.kind') = 'edit"),
     ("chat_session", "CREATE INDEX chat_session ON temp.chat (station, session)"),
     ("chat_unknown_custom", "CREATE INDEX chat_unknown_custom ON chat (station)"),
+    // Quoted SQL keywords and quoted function calls must not fold into unquoted keywords or builtins.
+    ("chat_pin_folder", "CREATE INDEX chat_pin_folder ON chat (station, pin_folder) WHERE archived = 0 AND pin_folder IS NOT \"NULL\""),
+    ("chat_pin_folder", "CREATE INDEX chat_pin_folder ON chat (station, pin_folder) WHERE archived = 0 AND pin_folder IS NOT [NULL]"),
+    ("chat_pin_folder", "CREATE INDEX chat_pin_folder ON chat (station, pin_folder) WHERE archived = 0 AND pin_folder IS NOT `NULL`"),
+    ("chat_unmade", "CREATE INDEX chat_unmade ON chat (made) WHERE made IS \"NULL\""),
+    ("chat_unmade", "CREATE INDEX chat_unmade ON chat (made) WHERE made IS [NULL]"),
+    ("chat_unmade", "CREATE INDEX chat_unmade ON chat (made) WHERE made IS `NULL`"),
+    ("chat_thread", "CREATE INDEX chat_thread ON chat (station, thread) WHERE thread IS NOT \"NULL\""),
+    ("chat_thread", "CREATE INDEX chat_thread ON chat (station, thread) WHERE thread IS NOT [NULL]"),
+    ("chat_thread", "CREATE INDEX chat_thread ON chat (station, thread) WHERE thread IS NOT `NULL`"),
+    ("chat_marks", "CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT \"NULL\" OR asks = 1)"),
+    ("chat_marks", "CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT [NULL] OR asks = 1)"),
+    ("chat_marks", "CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT `NULL` OR asks = 1)"),
+    ("chat_marks", "CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND \"coalesce\"(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"),
+    ("chat_thread", "CREATE INDEX chat_thread ON chat (station, thread) WHERE thread \"IS\" NOT NULL"),
+    (SESSION_CONNECT_ACTIVE, "CREATE INDEX session_connect_active ON session (station, json_extract(summary, '$.connect'), CASE WHEN json_type(summary, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(summary, '$.lastActiveAt') AS \"REAL\") ELSE 0 END DESC, ord, key) WHERE listed = 1 AND json_valid(summary) AND json_type(summary, '$.connect') = 'text'"),
   ]
   for pair in rejected {
     ric_must(!ro_index_ddl_compatible(pair.0, pair.1), pair.0 + " must reject: " + pair.1)
