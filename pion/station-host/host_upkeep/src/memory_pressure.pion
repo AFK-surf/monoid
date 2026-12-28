@@ -24,6 +24,9 @@ struct MemoryPressureWatch {
   mut all_paused_since : Option[Int64]
   told : Map[String, Int64]
   told_pressed : Map[String, Bool]
+  scope_oom_seen : Map[String, ScopeOomEntry]
+  kmsg_oom_credits : Map[String, Int64]
+  scope_oom_credits : Map[String, Int64]
   mut closed : Bool
 }
 
@@ -43,6 +46,9 @@ fn MemoryPressureWatch::new() -> MemoryPressureWatch {
     all_paused_since: None,
     told: Map::new(),
     told_pressed: Map::new(),
+    scope_oom_seen: Map::new(),
+    kmsg_oom_credits: Map::new(),
+    scope_oom_credits: Map::new(),
     closed: false,
   }
 }
@@ -159,6 +165,7 @@ fn MemoryPressureWatch::step(
   tell : (PressureUnit, String) -> Unit,
   on_pressure : (Option[String]) -> Unit,
   on_log : (String, base_codec::Json) -> Unit,
+  scope_limit_fn : Option[(PressureUnit) -> Option[Int64]] = None,
 ) -> Unit {
   self.flush_due_kills(now, signal)
   let pressed = pressure == Some("high") || pressure == Some("critical")
@@ -299,11 +306,13 @@ fn MemoryPressureWatch::step(
     let last = self.told.get(u.key)
     let over = u.bytes > limit && (match last { Some(prev) => u.bytes >= prev * 2L; None => true })
     if over {
+      let scope_limit = if u.job.is_none() {
+        match scope_limit_fn { Some(f) => f(u); None => None }
+      } else {
+        None
+      }
       self.told.set(u.key, u.bytes)
-      tell(
-        u,
-        "Your " + u.label + " on this station uses " + gib_text(u.bytes) + " of memory, more than an eighth of the machine's " + gib_text(total_bytes) + ". The station does not stop it for that: only when the machine is about to run out of memory is the largest of what the agents run here stopped.",
-      )
+      tell(u, over_limit_message(u, total_bytes, scope_limit))
     }
   }
 

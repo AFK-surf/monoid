@@ -568,14 +568,14 @@ test "process_watch: periodic oom_sample reschedule (N9), production hooks (N3/N
   let h_full = ProcessWatchHandle::new(8)
   let drop_warns : Array[String] = []
   for i in 0..<64 {
-    deliver_oom_attribution(h_full, None, "s-" + i.to_string(), "msg", on_warn=fn(m : String) -> Unit { drop_warns.push(m) })
+    debug_assert(deliver_oom_attribution(h_full, None, "s-" + i.to_string(), "msg", on_warn=fn(m : String) -> Unit { drop_warns.push(m) }), "enqueue slot " + i.to_string())
   }
   debug_assert(drop_warns.length() == 0, "first 64 notices enqueue cleanly")
   // 65th notice must not block; it drops with warning.
-  deliver_oom_attribution(h_full, None, "s-overflow", "msg", on_warn=fn(m : String) -> Unit { drop_warns.push(m) })
+  debug_assert(!deliver_oom_attribution(h_full, None, "s-overflow", "msg", on_warn=fn(m : String) -> Unit { drop_warns.push(m) }), "full queue returns false")
   debug_assert(drop_warns.length() == 1 && drop_warns[0].contains("s-overflow"), "full oom_notices drops fail-open with warning")
   // Closed channel also drops fail-open without blocking.
   h_full.stop()
-  deliver_oom_attribution(h_full, Some("svc_2"), "remote:ws:st:s9", "msg", on_warn=fn(m : String) -> Unit { drop_warns.push(m) })
+  debug_assert(!deliver_oom_attribution(h_full, Some("svc_2"), "remote:ws:st:s9", "msg", on_warn=fn(m : String) -> Unit { drop_warns.push(m) }), "closed queue returns false")
   debug_assert(drop_warns.length() == 2 && drop_warns[1].contains("remote:ws:st:s9"), "closed oom_notices drops fail-open with warning")
 }

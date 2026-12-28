@@ -26,9 +26,11 @@ struct AgentScopeState {
   // Per-scope memory limits verified by the probe (0L: none).
   limit_max : Int64
   limit_high : Int64
+  // Lowest positive ancestor memory.max verified by the probe (0L: none).
+  slice_max : Int64
 }
 
-let AGENT_SCOPE : Mutex[Array[AgentScopeState]] = Mutex::new([AgentScopeState::{ probed_at: -1L, probing: false, systemd_run: "", keep_words: false, limit_max: 0L, limit_high: 0L }])
+let AGENT_SCOPE : Mutex[Array[AgentScopeState]] = Mutex::new([AgentScopeState::{ probed_at: -1L, probing: false, systemd_run: "", keep_words: false, limit_max: 0L, limit_high: 0L, slice_max: 0L }])
 
 fn agent_scope_limits_of(st : AgentScopeState) -> Option[station_jobs::JobMemoryLimits] {
   if st.limit_max <= 0L { return None }
@@ -115,7 +117,11 @@ pub fn agent_scope_probe(w : World, data : String, stop : host_runtime::CancelTo
         Some(l) => " memoryMax=" + l.max.to_string() + (match l.high { Some(h) => " memoryHigh=" + h.to_string(); None => "" })
         None => " noMemoryMax=" + said.memory_why
       }
-      io_eprintln(w, "agents: agents' processes start in cgroup scopes slice=" + station_jobs::AGENTS_SLICE + mem)
+      let slice = match said.slice_max {
+        Some(s) => " sliceMemoryMax=" + s.to_string()
+        None => ""
+      }
+      io_eprintln(w, "agents: agents' processes start in cgroup scopes slice=" + station_jobs::AGENTS_SLICE + mem + slice)
     }
     None => io_eprintln(w, "agents: agents' processes start in the station's cgroup: " + said.why)
   }
@@ -124,8 +130,9 @@ pub fn agent_scope_probe(w : World, data : String, stop : host_runtime::CancelTo
     Some(l) => (l.max, l.high.unwrap_or(0L))
     None => (0L, 0L)
   }
+  let slice_max = said.slice_max.unwrap_or(0L)
   AGENT_SCOPE.with_lock(fn(xs : Array[AgentScopeState]) -> Unit {
-    xs[0] = AgentScopeState::{ probed_at: host_shim::wall_ms(), probing: false, systemd_run: found, keep_words: said.keep_words, limit_max: limit_max, limit_high: limit_high }
+    xs[0] = AgentScopeState::{ probed_at: host_shim::wall_ms(), probing: false, systemd_run: found, keep_words: said.keep_words, limit_max: limit_max, limit_high: limit_high, slice_max: slice_max }
   })
   // (after the scope is there for starts: none waits for a weight)
   match said.systemd_run {
@@ -195,7 +202,7 @@ fn agent_scope_now(st : AgentScopeState, now : Int64) -> (String, Bool) {
 /// so again.
 pub fn agent_scope_fell_back(w : World, what : String, why : String) -> Unit {
   io_eprintln(w, "agents: a start in a cgroup scope failed before it ran; started as before: " + what + ": " + first_line_of(why))
-  AGENT_SCOPE.with_lock(fn(xs : Array[AgentScopeState]) -> Unit { xs[0] = AgentScopeState::{ ..xs[0], systemd_run: "", limit_max: 0L, limit_high: 0L } })
+  AGENT_SCOPE.with_lock(fn(xs : Array[AgentScopeState]) -> Unit { xs[0] = AgentScopeState::{ ..xs[0], systemd_run: "", limit_max: 0L, limit_high: 0L, slice_max: 0L } })
 }
 
 /// A start in a scope: its argv, the variables to add to its environment for systemd-run, its marker.
