@@ -99,9 +99,10 @@ fn nte_over(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner
 
 test "own start, at a turn's end: beside a -stop done, or yet to be done, it ends as stopped, told once, and nothing of its chat goes on" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("at-end")
   for ends in nte_goes_on() { for stop in ["", "not come to", "asked for", "not taken", "done", "pressed"] { for before in if stop == "" { [""] } else { ["", "a message"] } {
     let at = ends + ", " + stop + ", " + before + ": "
-    let (dir, engine, db) = cr_station("at-end-" + (ends + "-" + stop + "-" + before).replace(" ", "-"), true)
+    let (dir, engine, db) = cr_pool_use(pool, true)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = nte_ended(w, s, engine, db, dir, clock, launches, ends, stop, before~)
@@ -114,15 +115,16 @@ test "own start, at a turn's end: beside a -stop done, or yet to be done, it end
       let told = nte_told(db)
       sched_must(told.starts_with("aborted ") && told.ends_with("|station.notice.stopped"), at + "told once: " + told)
     })
-    engine.close()
   } } }
+  cr_pool_close(pool)
 }
 
 test "own start, at a turn's end: a later -stop says for itself what it lets go of" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("at-end-later")
   for stop in ["not come to", "asked for", "not taken", "taken back", "asked for, taken back"] { for after in ["", "a message", "a letter"] {
     let at = stop + ", " + after + ": "
-    let (dir, engine, db) = cr_station("at-end-later-" + (stop + "-" + after).replace(" ", "-"), true)
+    let (dir, engine, db) = cr_pool_use(pool, true)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let back = stop.ends_with("taken back")
@@ -136,15 +138,16 @@ test "own start, at a turn's end: a later -stop says for itself what it lets go 
       nte_over(w, s, engine, db, owner, clock, dir, launches, launched, stop, at)
       sched_must(nte_told(db) == "aborted |station.notice.stopped" + (if after == "" && !back { "" } else { ",station.notice.stopped" }), at + "told: " + nte_told(db))
     })
-    engine.close()
   } }
+  cr_pool_close(pool)
 }
 
 test "own start, at a turn's end: beside a -stop yet to be done one that said its state, or whose reply is its answer, ends as it said, asked nothing more" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("at-end-said")
   for ends in nte_said() { for stop in ["", "not come to", "asked for", "not taken"] { for before in if stop == "" { [""] } else { ["", "a message"] } {
     let at = ends + ", " + stop + ", " + before + ": "
-    let (dir, engine, db) = cr_station("at-end-" + (ends + "-" + stop + "-" + before).replace(" ", "-"), true)
+    let (dir, engine, db) = cr_pool_use(pool, true)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = nte_ended(w, s, engine, db, dir, clock, launches, ends, stop, before~)
@@ -160,15 +163,16 @@ test "own start, at a turn's end: beside a -stop yet to be done one that said it
       // (what that `-stop` ends is its to say, once: that wait, or what was not given yet)
       sched_must(hcr_told(db) == (if ends == "waits" || before != "" { "station.notice.stopped" } else { "" }), at + "told: " + nte_told(db))
     })
-    engine.close()
   } } }
+  cr_pool_close(pool)
 }
 
 test "own start, at a turn's end: beside a -stop yet to be done a compaction ends as one, and a turn cut off as its station left its workspace as cut off" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("at-end-compacted")
   for ends in ["compacted", "cut off"] { for stop in ["", "not come to", "asked for", "not taken"] {
     let at = ends + ", " + stop + ": "
-    let (dir, engine, db) = cr_station("at-end-" + (ends + "-" + stop).replace(" ", "-"), true)
+    let (dir, engine, db) = cr_pool_use(pool, true)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = nte_ended(w, s, engine, db, dir, clock, launches, ends, stop)
@@ -179,6 +183,6 @@ test "own start, at a turn's end: beside a -stop yet to be done a compaction end
       nte_over(w, s, engine, db, owner, clock, dir, launches, launched, stop, at)
       sched_must(nte_told(db) == told, at + "told nothing: " + nte_told(db))
     })
-    engine.close()
   } }
+  cr_pool_close(pool)
 }

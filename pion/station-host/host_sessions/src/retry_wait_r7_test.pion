@@ -449,9 +449,9 @@ test "retry_wait_r7 10: unreadable turns table fails closed and arms look_again 
     owner.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
     rwnp_add_letter(db, key, 1L, 2L, "l2", "later letter", now + 20L)
 
-    jno_must_run(db, "ALTER TABLE turns RENAME TO turns_away", [])
+    jno_must_run(db, "CREATE TEMP VIEW turns AS SELECT * FROM away", [])
     let _ = deliver_pending(w, s, engine, db, owner)
-    jno_must_run(db, "ALTER TABLE turns_away RENAME TO turns", [])
+    jno_must_run(db, "DROP VIEW temp.turns", [])
     debug_assert(rq_drain_launches(told).length() == 0, "unreadable turns must not launch")
     debug_assert(owner.waiting.contains(key), "unreadable turns must keep waiting timer")
     debug_assert(owner.failed_input.get(key) == Some(old_newest), "unreadable turns must not rewrite failed_input")

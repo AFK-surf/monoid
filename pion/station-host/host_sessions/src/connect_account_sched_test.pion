@@ -238,11 +238,11 @@ test "the policy read for a judgment is the one last kept, and a store made by a
   // also for a judgment made while the store cannot be read.
   let off = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"off\",\"pools\":[],\"rules\":[]}"), epoch: 3L }
   sched_must(sched_policy_merge(db, "w1", off) is Ok((_, true)), "a newer policy kept")
-  sched_must(db.exec("ALTER TABLE scheduling_policy RENAME TO scheduling_policy_gone").is_ok(), "the store stops answering")
+  sched_must(db.exec("CREATE TEMP VIEW scheduling_policy AS SELECT * FROM away").is_ok(), "the store stops answering")
   sched_must(sched_policy_standing(db, "w1") is Ok(p) && p.epoch == 3L && p.enforced().is_none(), "the policy kept last stands, not the one read before it")
   sched_must(sched_route_policy(db, "w1") is Err(_), "what a pick read of the one before was let go: nothing is judged by a policy that no longer stands")
   // The store says another policy stands now, and its text cannot be read: the error, never the one read before.
-  sched_must(db.exec("ALTER TABLE scheduling_policy_gone RENAME TO scheduling_policy").is_ok(), "back")
+  sched_must(db.exec("DROP VIEW temp.scheduling_policy").is_ok(), "back")
   cas_enforce(db, 4L)
   sched_must(sched_route_policy(db, "w1") is Ok(Some(_)), "in force again, read")
   sched_must(db.exec("DROP TABLE scheduling_policy").is_ok() && db.exec("CREATE TABLE scheduling_policy (ws TEXT PRIMARY KEY, epoch INTEGER NOT NULL, policy_hash TEXT NOT NULL)").is_ok() && db.run("INSERT INTO scheduling_policy (ws, epoch, policy_hash) VALUES ('w1', 5, 'ffff')", []) is Ok(_), "another policy's mark, its text unreadable")

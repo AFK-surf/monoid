@@ -30,10 +30,10 @@ test "what plugins keep for a chat goes as it is moved or deleted, stays while i
     st.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('" + chat + "','ember','s','codex','p','/w','" + chat + "',1,1)")
   }
   st.exec("UPDATE sessions SET archived_at=1 WHERE key='archived'; UPDATE sessions SET ws='handed:x' WHERE key='handed'; INSERT INTO handed_over(session,station,at) VALUES('told','peer',1)")
-  st.exec("ALTER TABLE handed_over RENAME TO unread")
+  st.exec("CREATE TEMP VIEW handed_over AS SELECT * FROM away")
   plugin_chats_sweep(st.db, plugins)
   dh_check(pc_kept(st.dir, chats) == "here,archived,handed,told,deleted", "a list that cannot be read takes none away")
-  st.exec("ALTER TABLE unread RENAME TO handed_over")
+  st.exec("DROP VIEW temp.handed_over")
   plugin_chats_sweep(st.db, plugins)
   dh_check(pc_kept(st.dir, chats) == "here,archived", "swept: " + pc_kept(st.dir, chats))
   pc_keep(st.dir, "handed")

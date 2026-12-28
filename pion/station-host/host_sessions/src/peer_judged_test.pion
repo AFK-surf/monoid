@@ -21,7 +21,7 @@ test "a notice of a chat nobody here opened is refused for good, one the store f
     AnsweredRejected(why) => debug_assert(why.contains("opened no chat chat:c-gone"), "says why: " + why)
     _ => panic("a notice that can never be taken must be refused for good")
   }
-  debug_assert(db.exec("ALTER TABLE opened_chats RENAME TO opened_chats_away").is_ok(), "the store broken")
+  debug_assert(db.exec("CREATE TEMP VIEW opened_chats AS SELECT * FROM away").is_ok(), "the store broken")
   match pjt_notice(db) {
     Answered(Err(_)) => ()
     _ => panic("a store's error must stay one to try again")

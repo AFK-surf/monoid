@@ -121,9 +121,10 @@ test "own start: whether one may begin is said in one place, where a command goe
 
 test "own start: a chat nothing looks at any more is looked at again, whatever of it is not read then, and goes on once" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("own-let-go")
   for unread in ["", "the inbox", "the workspaces", "sessions", "turns", "what was cut off"] {
     let at = "not read: " + unread + ": "
-    let (dir, engine, db) = cr_station("own-let-go-" + unread.replace(" ", "-"), true)
+    let (dir, engine, db) = cr_pool_use(pool, true)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = os_due(w, s, engine, db, dir, clock, launches, true, "a wait", at)
@@ -138,14 +139,15 @@ test "own start: a chat nothing looks at any more is looked at again, whatever o
       let went = bpr_launched(launched)
       sched_must(os_went(went, "a wait"), at + "goes on, once: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "own start: what waits at its account's cap as its station starts goes on, once, where the first look lets it in for a message that does not begin" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("own-first-look")
   for has in ["switched", "cut off", "a wait"] {
-    let (dir, engine, db) = cr_station("own-first-look-" + has.replace(" ", "-"), false)
+    let (dir, engine, db) = cr_pool_use(pool, false)
     // (no cap of calls in an hour, whose count a first look would wait for)
     hc_set_policy(db, "W1", "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"r\"}]}", epoch=2L)
     cl_has(db, has)
@@ -162,15 +164,16 @@ test "own start: what waits at its account's cap as its station starts goes on, 
       let went = bpr_launched(launched)
       sched_must(went.length() == 1 && went[0].contains(cl_words(has)), has + ": goes on, once: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "own start: what stands by a pause at its account's cap, not read as it is due, is looked at again, and goes on once" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("own-place-unread")
   for hourly in [true, false] { for has in ["switched", "cut off", "a wait"] {
     let at = cr_at(hourly) + has + ": "
-    let (dir, engine, db) = cr_station("own-place-unread-" + has.replace(" ", "-"), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     cl_has(db, has)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -189,15 +192,16 @@ test "own start: what stands by a pause at its account's cap, not read as it is 
       let went = bpr_launched(launched)
       sched_must(went.length() == 1 && went[0].contains(cl_words(has)), at + "goes on, once: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   } }
+  cr_pool_close(pool)
 }
 
 test "own start: what is due in a chat waits for a command of it: a -stop ends it for good, one refused leaves it to go on, once" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("own-cmd")
   for hourly in [true, false] { for has in os_dues() { for command in ["-stop", "-compact"] {
     let at = cr_at(hourly) + has + ", " + command + ": "
-    let (dir, engine, db) = cr_station("own" + command + "-" + has.replace(" ", "-"), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = os_due(w, s, engine, db, dir, clock, launches, hourly, has, at)
@@ -218,8 +222,8 @@ test "own start: what is due in a chat waits for a command of it: a -stop ends i
         sched_must(os_went(went, has) && bpr_launched(launched).length() == 0, at + "goes on right after, once: " + cr_stands(db, owner) + ", " + went.join("|"))
       }
     })
-    engine.close()
   } } }
+  cr_pool_close(pool)
 }
 
 // The actor for `ms` with nobody to tell it anything: how many commands of its chats it did, or tried to.
@@ -248,9 +252,10 @@ fn os_alone(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner
 
 test "own start: a command the store does not take is asked for again now and then, and what is due behind it goes on once it is done" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("own-untaken")
   for hourly in [true, false] { for has in os_dues() { for command in ["-stop", "-compact"] {
     let at = cr_at(hourly) + has + ", " + command + ": "
-    let (dir, engine, db) = cr_station("own-untaken" + command + "-" + has.replace(" ", "-"), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = os_due(w, s, engine, db, dir, clock, launches, hourly, has, at)
@@ -265,15 +270,16 @@ test "own start: a command the store does not take is asked for again now and th
       let went = bpr_launched(launched)
       sched_must(if command == "-stop" { went.length() == 0 && !goes_on_here(owner, "chat") } else { os_went(went, has) }, at + "then: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   } } }
+  cr_pool_close(pool)
 }
 
 test "own start: a command gone before it is done leaves what is due behind it to go on right after, once" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("own-gone")
   for hourly in [true, false] { for has in os_dues() {
     let at = cr_at(hourly) + has + ": "
-    let (dir, engine, db) = cr_station("own-gone-" + has.replace(" ", "-"), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = os_due(w, s, engine, db, dir, clock, launches, hourly, has, at)
@@ -285,15 +291,16 @@ test "own start: a command gone before it is done leaves what is due behind it t
       let went = bpr_launched(launched)
       sched_must(os_went(went, has), at + "goes on, once: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   } }
+  cr_pool_close(pool)
 }
 
 test "own start: a chat switched to another run beside a -stop of it yet to be done begins nothing" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("own-switched")
   for hourly in [true, false] {
     let at = cr_at(hourly)
-    let (dir, engine, db) = cr_station("own-switched", hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     cr_stopped(db)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -307,16 +314,17 @@ test "own start: a chat switched to another run beside a -stop of it yet to be d
       os_rounds(w, s, engine, db, owner, clock, dir)
       sched_must(bpr_launched(launched).length() == 0 && !goes_on_here(owner, "chat"), at + "ended by it: " + cr_stands(db, owner))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "own start: a wait whose time it is goes on, once, where what was to be given first was taken back or refused" (w : World) {
   station_sys::set_world(w)
   // ("read late": the store was not read as it was armed. "kept": memory alone knows of it, kept_ask.pion)
+  let pool = cr_pool_new("own-over")
   for hourly in [true, false] { for wait in ["said", "read late", "kept"] { for first in ["a message", "a command"] {
     let at = cr_at(hourly) + wait + ", " + first + ": "
-    let (dir, engine, db) = cr_station("own-over-" + wait.replace(" ", "-") + "-" + first.replace(" ", "-"), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     hcr_waits(db, "chat", 1)
     sched_must(db.run("UPDATE turns SET started_at=?1,ended_at=?1,wait_seconds=60", [sql_db::int64_to_json(HCR_NOW)]).is_ok(), "a minute")
     let clock = ActorClock::new(HCR_NOW, 100L)
@@ -351,16 +359,17 @@ test "own start: a wait whose time it is goes on, once, where what was to be giv
       cl_alone(w, s, engine, db, owner, clock, 9, 120000L)
       sched_must(went.length() == 1 && went[0].contains("(60 seconds)") && bpr_launched(launched).length() == 0, at + "goes on, once: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   } } }
+  cr_pool_close(pool)
 }
 
 test "own start: what is due waits while the station's workspaces are not read, and as it is out of the chat's till it is back" (w : World) {
   station_sys::set_world(w)
   // ("told back": it is told that it is back as they are not read, which it is told once)
+  let pool = cr_pool_new("own-away")
   for hourly in [true, false] { for has in os_dues() { for it in ["not read", "out of it", "told back"] {
     let at = cr_at(hourly) + has + ", " + it + ": "
-    let (dir, engine, db) = cr_station("own-away-" + (has + "-" + it).replace(" ", "-"), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = os_due(w, s, engine, db, dir, clock, launches, hourly, has, at)
@@ -379,16 +388,17 @@ test "own start: what is due waits while the station's workspaces are not read, 
       let went = bpr_launched(launched)
       sched_must(os_went(went, has), at + "then, once: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   } } }
+  cr_pool_close(pool)
 }
 
 test "own start: nothing goes on by itself in a chat of a runtime its station does not know, nor is it looked at again" (w : World) {
   station_sys::set_world(w)
   // ("a try": one of the station's own, made again till a turn begins)
+  let pool = cr_pool_new("own-unknown")
   for hourly in [true, false] { for has in ["a wait", "a try", "cut off", "in its place"] {
     let at = cr_at(hourly) + has + ": "
-    let (dir, engine, db) = cr_station("own-unknown-" + has.replace(" ", "-"), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = os_due(w, s, engine, db, dir, clock, launches, hourly, if has == "a try" { "a wait" } else { has }, at)
@@ -397,17 +407,18 @@ test "own start: nothing goes on by itself in a chat of a runtime its station do
       os_rounds(w, s, engine, db, owner, clock, dir)
       sched_must(bpr_launched(launched).length() == 0 && os_told(db) == stood && !goes_on_here(owner, "chat"), at + "let go of, nobody told anything: " + cr_stands(db, owner))
     })
-    engine.close()
   } }
+  cr_pool_close(pool)
 }
 
 test "own start: what waits for a chat not read, nothing begins there nor is it left to a person, and a command of it goes first" (w : World) {
   station_sys::set_world(w)
   // ("the inbox": whether anything waits there. "entries": what does)
+  let pool = cr_pool_new("own-unread")
   for hourly in [true, false] { for has in os_dues() { for waits in [("the inbox", ""), ("the inbox", "-stop"), ("entries", "And this."), ("entries", "-stop")] {
     let (unread, says) = waits
     let at = cr_at(hourly) + has + ", " + unread + ", " + says + ": "
-    let (dir, engine, db) = cr_station("own-unread-" + (has + "-" + unread).replace(" ", "-") + says.replace(" ", "-"), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = os_due(w, s, engine, db, dir, clock, launches, hourly, has, at)
@@ -422,16 +433,17 @@ test "own start: what waits for a chat not read, nothing begins there nor is it 
       let went = bpr_launched(launched)
       sched_must(if says == "-stop" { went.length() == 0 && !goes_on_here(owner, "chat") } else if says == "" { os_went(went, has) } else { went.length() == 1 && went[0].contains(says) }, at + "then: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   } } }
+  cr_pool_close(pool)
 }
 
 test "own start: a turn cut off does not go on past a command of its chat that no look at the inbox reached yet" (w : World) {
   station_sys::set_world(w)
   // (a station starts with more waiting than one look gives, or another's write held the store in the midst of it)
+  let pool = cr_pool_new("own-unreached")
   for hourly in [true, false] { for command in ["-stop", "-clear"] {
     let at = cr_at(hourly) + command + ": "
-    let (dir, engine, db) = cr_station("own-unreached" + command, hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     cr_cut_off(db)
     sched_must(crash_wait_kept(db, "chat", "cut", true).is_ok(), "waits to go on")
@@ -447,14 +459,15 @@ test "own start: a turn cut off does not go on past a command of its chat that n
       let went = bpr_launched(launched)
       sched_must(went.length() == 1 && went[0].contains("And this, after it.") && !went[0].contains(station_drivers::RESUME_AFTER_RESTART), at + "what came after it alone: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   } }
+  cr_pool_close(pool)
 }
 
 test "own start: what is let go of for good begins no more here, though the store does not take its end" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("own-for-good")
   for has in os_dues() {
-    let (dir, engine, db) = cr_station("own-for-good-" + has.replace(" ", "-"), false)
+    let (dir, engine, db) = cr_pool_use(pool, false)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = os_due(w, s, engine, db, dir, clock, launches, false, has, has)
@@ -465,15 +478,16 @@ test "own start: what is let go of for good begins no more here, though the stor
       os_rounds(w, s, engine, db, owner, clock, dir)
       sched_must(bpr_launched(launched).length() == 0 && !goes_on_here(owner, "chat"), has + ": let go of: " + cr_stands(db, owner))
     })
-    engine.close()
   }
+  cr_pool_close(pool)
 }
 
 test "own start: a turn cut off whose start the store refuses goes on by itself later, its chat told of no failure" (w : World) {
   station_sys::set_world(w)
+  let pool = cr_pool_new("own-refused")
   for hourly in [true, false] { for has in ["cut off", "starting"] { for half in [false, true] {
     let at = cr_at(hourly) + has + (if half { ", but for a half: " } else { ": " })
-    let (dir, engine, db) = cr_station("own-refused-" + has.replace(" ", "-") + "-" + half.to_string(), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = os_due(w, s, engine, db, dir, clock, launches, hourly, has, at)
@@ -485,16 +499,17 @@ test "own start: a turn cut off whose start the store refuses goes on by itself 
       let went = bpr_launched(launched)
       sched_must(os_went(went, has), at + "then, once: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   } } }
+  cr_pool_close(pool)
 }
 
 test "own start: what has its place at its account's cap, a notice waiting beside it, is tried again now and then while the store refuses its start, and goes on once with it" (w : World) {
   station_sys::set_world(w)
   // ("nor told": nor does the store take the notice that leaves it to a person)
+  let pool = cr_pool_new("own-beside")
   for hourly in [true, false] { for has in ["a wait", "switched", "cut off"] { for told in [true, false] {
     let at = cr_at(hourly) + has + (if told { ": " } else { ", nor told: " })
-    let (dir, engine, db) = cr_station("own-beside-" + has.replace(" ", "-") + "-" + told.to_string(), hourly)
+    let (dir, engine, db) = cr_pool_use(pool, hourly)
     cl_has(db, has)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
@@ -515,8 +530,8 @@ test "own start: what has its place at its account's cap, a notice waiting besid
       // (the turn a notice begins ends a wait, as any other)
       sched_must(went.length() == 1 && went[0].contains(if has == "a wait" { "The job is done." } else { cl_words(has) }), at + "then, once: " + cr_stands(db, owner) + ", " + went.join("|"))
     })
-    engine.close()
   } } }
+  cr_pool_close(pool)
 }
 
 test "own start: a chat a restart cut off stays offered to a person till it is taken up: not read, its room held, its start refused" (w : World) {

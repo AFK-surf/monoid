@@ -417,7 +417,7 @@ test "retry_wait_r15 2: cold restore loads pending_held_stamps before cap queue 
     debug_assert(queued_before.0 == t1 && queued_before.1 != 1L, "cache: queued_auto initially unstamped")
     // Allow DB stamp write to succeed while entries reads fail twice (simulate transient read fault).
     jno_must_run(db, "DROP TRIGGER trig_r15_cache", [])
-    jno_must_run(db, "ALTER TABLE entries RENAME TO entries_hide_r15", [])
+    jno_must_run(db, "CREATE TEMP VIEW entries AS SELECT * FROM away", [])
     flush_pending_held_stamps(db, cold, only_keys=Some([key]), respect_backoff=false)
     debug_assert(!cold.failover.pending_held_stamps.contains(key), "cache: flushed while entries unreadable")
     let queued_after = match cold.failover.cap_queue.get(key) {
@@ -431,7 +431,7 @@ test "retry_wait_r15 2: cold restore loads pending_held_stamps before cap queue 
     // Still unreadable once more, then restore entries and confirm held M1+M2 stay waiting while new M3 wakes.
     let _ = deliver_pending(w, s, engine, db, cold)
     debug_assert(rq_drain_launches(told).length() == 0, "cache: fail-closed while entries hidden")
-    jno_must_run(db, "ALTER TABLE entries_hide_r15 RENAME TO entries", [])
+    jno_must_run(db, "DROP VIEW temp.entries", [])
     debug_assert(deliver_pending(w, s, engine, db, cold).is_ok(), "cache: deliver after entries restored")
     debug_assert(rq_drain_launches(told).length() == 0, "cache: old M1+M2 stay waiting for p2/reset")
     rwnp_add_person(db, key, 1L, 10L, "m3", "M3-CACHE-NEW", now + 200L)

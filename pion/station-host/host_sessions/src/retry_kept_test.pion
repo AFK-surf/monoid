@@ -104,8 +104,9 @@ fn rk_begun(w : World, owner : TurnOwner, told : Channel[String], at : String) -
 test "retry kept: what 取消 left waits for a person as the station starts again, an account comes, its chat comes here, or is shown again" (w : World) {
   // ("alone": the next process looks at that chat's inbox alone; "unread": and cannot read how its turn ended at first;
   // "unlooked": it is pressed there before any look)
+  let pool = bpr_pool_new(w, "kept-left", ["s1"])
   for how in ["started", "alone", "unread", "account", "moved", "shown", "unlooked"] { for why in ["network", "allowance"] { for more in (if how == "unlooked" { [false] } else { [false, true] }) {
-    bpr_run(w, "kept-left-" + how + "-" + why, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let at = how + ", " + why + (if more { ", more said" } else { "" })
       let before = br_clock_owner(base, clock)
@@ -143,6 +144,7 @@ test "retry kept: what 取消 left waits for a person as the station starts agai
       br_received(w, db, owner, told)
     })
   } } }
+  bpr_pool_close(pool)
 }
 
 // How what waits for s1 was left for a person (`rk_leave`): by 取消, or by a turn given up on, which may have read it
@@ -161,8 +163,9 @@ fn rk_leave(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner
 
 test "retry kept: what a person asked for again is given by the next process, where its turn did not begin before this one was over" (w : World) {
   // (its login asked for still)
+  let pool = bpr_pool_new(w, "kept-pressed", ["s1"])
   for by in rk_leavers() {
-    bpr_run(w, "kept-pressed-" + by, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let before = br_clock_owner(base, clock)
       rk_leave(w, s, engine, db, before, by)
@@ -175,14 +178,16 @@ test "retry kept: what a person asked for again is given by the next process, wh
       br_received(w, db, owner, told)
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "retry kept: a press on what was left for a person is taken though the store takes no turn yet, and gives it once as that does; one the store does not take is said" (w : World) {
   // ("pressed": none taken as it is pressed; "asked": nor as the place and the login it asked for come; "again": as
   // "pressed", and pressed once more, which gives it at once; "beside": as "pressed", an agent's letter that waited too held
   // here with it. Then given here, or by the "next" process)
+  let pool = bpr_pool_new(w, "kept-untaken", ["s1"])
   for by in rk_leavers() { for when in ["pressed", "asked", "again", "beside"] { for next in [false, true] {
-    bpr_run(w, "kept-untaken-" + by + "-" + when, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let before = br_clock_owner(base, clock)
       let at = by + ", " + when + (if next { ", the next process" } else { "" })
@@ -230,7 +235,7 @@ test "retry kept: a press on what was left for a person is taken though the stor
   // (the store does not take that a person asked for it, written before anything else: said, and nothing is asked for it.
   // "at once": pressed again before the next look at the inbox)
   for by in rk_leavers() { for at_once in [false, true] {
-    bpr_run(w, "kept-pressed-unwritten-" + by, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
       let at = "unwritten, " + by + (if at_once { ", at once" } else { "" })
       rk_leave(w, s, engine, db, owner, by)
@@ -246,7 +251,7 @@ test "retry kept: a press on what was left for a person is taken though the stor
     })
   } }
   // (nothing was left so: there is nothing to write)
-  bpr_run(w, "kept-pressed-nothing-left", ["s1"], fn(s, engine, db, base, told) {
+  bpr_pool_run(pool, fn(s, engine, db, base, told) {
     let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
     rk_waits(db, owner, "network")
     let notice = rn_notice(db)
@@ -255,6 +260,7 @@ test "retry kept: a press on what was left for a person is taken though the stor
     debug_assert(db.set_query_only(false).is_ok(), "it does again")
     debug_assert(taken && owner.waiting.contains("s1") && waiting_delay_ms(owner, owner.mono_ms()) == 0L && bpr_launched(told).length() == 0, "nothing left: its own try is due now")
   })
+  bpr_pool_close(pool)
 }
 
 // s1 held, as it is to be moved ("one", "all") or has no account here yet ("account", "started": as the station starts).
@@ -276,8 +282,9 @@ fn rk_held(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, 
 }
 
 test "retry kept: a chat held to be moved that stays, or held for its account to come, waits on, and goes on once it is let go" (w : World) {
+  let pool = bpr_pool_new(w, "kept-held", ["s1"])
   for how in ["one", "all", "account", "started"] { for what in ["network", "allowance", "agent"] { for when in ["before", "while"] {
-    bpr_run(w, "kept-held-" + how + "-" + what, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = how + ", " + what + ", let go " + (if when == "while" { "after" } else { "before" }) + " it is due"
@@ -303,12 +310,14 @@ test "retry kept: a chat held to be moved that stays, or held for its account to
       rk_begun(w, owner, told, at)
     })
   } } }
+  bpr_pool_close(pool)
 }
 
 test "retry kept: a chat cleared while its own try waits for room on its account goes on with nothing of the old conversation" (w : World) {
   // ("message": what was held for that try goes into the new one, once)
+  let pool = bpr_pool_new(w, "kept-queued", ["s1", "s2"])
   for what in ["network", "allowance", "agent", "message"] {
-    bpr_run(w, "kept-queued-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       if what == "message" { rn_hold(w, s, engine, db, owner, "allowance") } else { rk_waits(db, owner, what) }
@@ -325,13 +334,15 @@ test "retry kept: a chat cleared while its own try waits for room on its account
       if what == "message" { br_received(w, db, owner, told) } else { debug_assert(bpr_launched(told).length() == 0 && !rn_own_try(owner) && !owner.failover.cap_queue.is_queued("s1"), what + ": none begun, none to come") }
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "retry kept: a chat archived while it waits is stopped, and shown again says so; one not archived waits on" (w : World) {
   // ("message", "spent": held for its model or its allowance, given once the chat is shown again; "left", "read": by a turn
   // given up on, a person's to give)
+  let pool1 = bpr_pool_new(w, "kept-archive", ["s1"])
   for what in ["network", "allowance", "agent", "message", "spent", "left", "read"] {
-    bpr_run(w, "kept-archive-" + what, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool1, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       match what {
@@ -364,8 +375,10 @@ test "retry kept: a chat archived while it waits is stopped, and shown again say
   }
   // (left by a turn given up on, its chat's own try waiting for room on its account; "more, queued": all of it waits for that
   // room, as more was said)
+  bpr_pool_close(pool1)
+  let pool2 = bpr_pool_new(w, "kept-archive-full", ["s1", "s2"])
   for how in ["left", "read", "more", "more, queued"] {
-    bpr_run(w, "kept-archive-full-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool2, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       rn_given_up(db, owner, how == "read", "network: " + rn_unreached())
@@ -397,8 +410,10 @@ test "retry kept: a chat archived while it waits is stopped, and shown again say
       }
     })
   }
+  bpr_pool_close(pool2)
   // (the end of its wait not written: its chat says that it is tried again by itself, so it is, once it is shown)
-  bpr_run(w, "kept-archive-unwritten", ["s1"], fn(s, engine, db, base, told) {
+  let pool3 = bpr_pool_new(w, "kept-archive-rest", ["s1"])
+  bpr_pool_run(pool3, fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)
     let owner = br_clock_owner(base, clock)
     rk_waits(db, owner, "network")
@@ -413,7 +428,7 @@ test "retry kept: a chat archived while it waits is stopped, and shown again say
     rk_begun(w, owner, told, "unwritten")
   })
   // (held as its turn failed for good: nothing of it waits, so nothing of it ends)
-  bpr_run(w, "kept-archive-failed", ["s1"], fn(s, engine, db, owner, told) {
+  bpr_pool_run(pool3, fn(s, engine, db, owner, told) {
     jno_must_run(db, "UPDATE turns SET detail='model: it went silent' WHERE id='t-s1'", [])
     fail_input(owner, "s1", rn_said(db, owner).newest())
     rk_put_away(w, s, engine, db, owner, "failed")
@@ -423,13 +438,15 @@ test "retry kept: a chat archived while it waits is stopped, and shown again say
     debug_assert(said == "", "failed: refused: " + said)
     br_received(w, db, owner, told)
   })
+  bpr_pool_close(pool3)
 }
 
 test "retry kept: a 取消 the store did not take is said, and the try is to come still" (w : World) {
   // ("pressed": after a press whose turn the store did not take either; "inbox": the turn's end taken, not that its message is
   // put aside, so neither is)
+  let pool = bpr_pool_new(w, "kept-uncancelled", ["s1"])
   for what in ["network", "allowance", "message", "pressed", "inbox"] {
-    bpr_run(w, "kept-uncancelled-" + what, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let held = what == "message" || what == "pressed" || what == "inbox"
@@ -451,13 +468,15 @@ test "retry kept: a 取消 the store did not take is said, and the try is to com
       if held { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, what) }
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "retry kept: a try that comes due while the store cannot be read is made once it can" (w : World) {
   // (its chat not read, or its turns. "borrow", "held": a message is held for it, its login not lent or its allowance spent.
   // "pressed": a person's 重试 brought it forward, so it goes to a full account too)
+  let pool = bpr_pool_new(w, "kept-unread", ["s1", "s2"])
   for unread in ["sessions", "turns"] { for what in ["network", "allowance", "agent", "borrow", "held", "pressed"] {
-    bpr_run(w, "kept-unread-" + unread + "-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = unread + ", " + what
@@ -465,9 +484,9 @@ test "retry kept: a try that comes due while the store cannot be read is made on
       let other = if what == "pressed" { Some(rn_fill(owner)) } else { None }
       if what == "pressed" { debug_assert(retry_failed(w, s, engine, db, owner, "s1", rn_notice(db)).is_ok(), at) } else { clock.advance(30000L) }
       br_ready(owner)
-      jno_must_run(db, "ALTER TABLE " + unread + " RENAME TO unread_away", [])
+      jno_must_run(db, "CREATE TEMP VIEW " + unread + " AS SELECT * FROM away", [])
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      jno_must_run(db, "ALTER TABLE unread_away RENAME TO " + unread, [])
+      jno_must_run(db, "DROP VIEW temp." + unread, [])
       let comes = fn() -> Bool { bpr_launched(told).length() == 0 && rn_own_try(owner) }
       debug_assert(comes(), at + ": to come again")
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
@@ -480,6 +499,7 @@ test "retry kept: a try that comes due while the store cannot be read is made on
       if let Some(run) = other { run.input.release(w) }
     })
   } }
+  bpr_pool_close(pool)
   // (nor can the station's workspaces: its chat is told nothing, it says neither that the station is in its own nor that it is not)
   bpr_run(w, "kept-unread-workspaces", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)
@@ -531,8 +551,9 @@ fn rk_stop(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner 
 test "retry kept: a stop ends the turn whose own try came due and waits for its login, or for a place on its account, and all else its chat waits for" (w : World) {
   // ("asks": its agent waits on beside what it asks a person. "kept": a press is kept for its login, which is a turn under
   // way to 取消 and to an archive. "said": a message waits for room on its account)
+  let pool = bpr_pool_new(w, "kept-stop", ["s1", "s2"])
   for by in ["person", "thread", "cancelled", "archived"] { for how in (if by == "person" || by == "thread" { ["asked", "placed", "asks", "kept", "said"] } else if by == "archived" { ["asked", "placed", "asks"] } else { ["asked", "placed"] }) {
-    bpr_run(w, "kept-stop-" + by + "-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = by + ", " + how
@@ -579,7 +600,7 @@ test "retry kept: a stop ends the turn whose own try came due and waits for its 
   } }
   // (one whose turn is under way keeps its place until that is over)
   for by in ["person", "thread"] {
-    bpr_run(w, "kept-stop-begun-" + by, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       rk_waits(db, owner, "network")
@@ -592,12 +613,14 @@ test "retry kept: a stop ends the turn whose own try came due and waits for its 
       owner.active["s1"].input.release(w)
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "retry kept: a press on the notice of a full account its chat is on no more starts it on the one it is on, past no cap there" (w : World) {
   // ("room": there is some there. "said": it waits with a message, else for what it was to go on with alone)
+  let pool = bpr_pool_new(w, "kept-elsewhere", ["s1", "s2"])
   for room in [true, false] { for said in [false, true] {
-    bpr_run(w, "kept-elsewhere-" + room.to_string() + "-" + said.to_string(), ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = "room " + room.to_string() + ", said " + said.to_string()
@@ -621,6 +644,7 @@ test "retry kept: a press on the notice of a full account its chat is on no more
       rk_room(w, owner)
     })
   } }
+  bpr_pool_close(pool)
 }
 
 // Whether what s1 waits for, `what` (`rk_tries`), holds its message.
@@ -638,14 +662,15 @@ fn rk_goes(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner 
     debug_assert(answer is Some(r) && r.status == (if gone { 200 } else { 503 }) && session_here(db, "s1") != gone, "deleted")
     return
   }
-  jno_must_run(db, if gone { "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s1','st-b','W1',1,1,1)" } else { "ALTER TABLE sessions RENAME TO sessions_away" }, [])
+  jno_must_run(db, if gone { "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s1','st-b','W1',1,1,1)" } else { "CREATE TEMP VIEW sessions AS SELECT * FROM away" }, [])
   handle_moved_keys(w, s, engine, db, owner.data, owner, rk_remote(w, engine, db, owner), None, None, "s1", fn(_) { false })
-  if !gone { jno_must_run(db, "ALTER TABLE sessions_away RENAME TO sessions", []) }
+  if !gone { jno_must_run(db, "DROP VIEW temp.sessions", []) }
 }
 
 test "retry kept: a chat gone to another station, or deleted, leaves no try of its own here; one that is not gone after all waits on" (w : World) {
+  let pool = bpr_pool_new(w, "kept-gone", ["s1", "s2"])
   for by in ["moved", "deleted"] { for what in ["network", "allowance", "agent", "borrow", "message", "start", "lent", "asked", "placed", "queued"] { for gone in [true, false] {
-    bpr_run(w, "kept-gone-" + by + "-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = by + ", " + what + (if gone { "" } else { ", not after all" })
@@ -660,6 +685,7 @@ test "retry kept: a chat gone to another station, or deleted, leaves no try of i
       if gone { debug_assert(bpr_launched(told).length() == 0 && !rn_own_try(owner), at + ": none begun, none to come") } else if rk_holds(what) { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, at) }
     })
   } } }
+  bpr_pool_close(pool)
   // (found gone as its place comes)
   bpr_run(w, "kept-gone-found", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)
@@ -689,8 +715,9 @@ fn rk_back(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner 
 test "retry kept: a chat whose station is back in its workspace waits on to the same time, and goes on once" (w : World) {
   // ("unreached": its lender's station not reached, which is no try of it; "unseen": with a message the station, just
   // started, has not looked at; "started": it starts while it is out. Back before that time, or after it)
+  let pool = bpr_pool_new(w, "kept-back", ["s1", "s2"])
   for how in ["every", "one"] { for away in [10000L, 40000L] { for what in ["network", "allowance", "agent", "borrow", "unreached", "message", "start", "lent", "unseen", "started", "started, held"] {
-    bpr_run(w, "kept-back-" + how + "-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let before = br_clock_owner(base, clock)
       let at = how + ", " + what + ", away for " + away.to_string()
@@ -742,7 +769,7 @@ test "retry kept: a chat whose station is back in its workspace waits on to the 
   } } }
   // (its time came before: its login or its room came meanwhile. In its account's queue it keeps its place)
   for how in ["every", "one"] { for what in ["asked", "placed", "queued"] {
-    bpr_run(w, "kept-back-" + how + "-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = how + ", " + what
@@ -763,7 +790,7 @@ test "retry kept: a chat whose station is back in its workspace waits on to the 
   } }
   // (stopped while it is out)
   for how in ["every", "one"] { for what in ["network", "allowance", "agent", "asked", "placed"] { for by in (if what == "agent" { ["person", "thread", "archived"] } else { ["person", "thread", "cancelled", "archived"] }) {
-    bpr_run(w, "kept-away-" + how + "-" + what + "-" + by, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = how + ", " + what + ", " + by
@@ -778,6 +805,7 @@ test "retry kept: a chat whose station is back in its workspace waits on to the 
       debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && rk_stopped(db, owner), at + ": stopped, so it does not go on as the station is back")
     })
   } } }
+  bpr_pool_close(pool)
   // (one that goes on here all along, in a workspace the station did not leave: as it was)
   bpr_run(w, "kept-back-stayed", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)

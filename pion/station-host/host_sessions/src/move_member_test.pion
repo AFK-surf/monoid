@@ -117,10 +117,10 @@ test "a message the store keeps from days ago is answered at the door, nothing o
   let new = match admit_member_write(w, db,owner,move_ask(inbox,2L,path,idem="new")) { Some(a) => a; None => panic("a new key is served") }
   new.answer(503,"application/json","{}")
   let _ = move_answer(inbox,2L,503)
-  debug_assert(db.exec("ALTER TABLE kept_sends RENAME TO kept_away").is_ok(), "a store that does not read")
+  debug_assert(db.exec("CREATE TEMP VIEW kept_sends AS SELECT * FROM away").is_ok(), "a store that does not read")
   debug_assert(admit_member_write(w, db,owner,move_ask(inbox,3L,path,idem="new")).is_none(), "refused")
   let _ = move_answer(inbox,3L,503)
-  debug_assert(db.exec("ALTER TABLE kept_away RENAME TO kept_sends").is_ok(), "read again")
+  debug_assert(db.exec("DROP VIEW temp.kept_sends").is_ok(), "read again")
   debug_assert(admit_member_write(w, db,owner,move_ask(inbox,4L,path,idem="new")) is Some(_), "its key was let go: served")
   debug_assert(count_of(db, "SELECT COUNT(*) AS n FROM entries", []) == before, "nothing written")
   db.close()

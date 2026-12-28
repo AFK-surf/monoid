@@ -162,10 +162,10 @@ test "catch up: what waits that cannot be read is read again, and the waits that
     let c = r.owner.failover.catch_up
     for i in 1..=2 { cu_waits(r, i, 1, "hi") }
     c.begin(r.owner.mono_ms())
-    debug_assert(r.db.exec("ALTER TABLE deliveries RENAME TO away").is_ok(), "away")
+    debug_assert(r.db.exec("CREATE TEMP VIEW deliveries AS SELECT * FROM away").is_ok(), "away")
     debug_assert(cu_step(w, s, r).is_err() && !c.before_waits(), "unread")
     debug_assert(c.delay(r.owner.mono_ms()) == CATCH_UP_RETRY_MS, "again after a while")
-    debug_assert(r.db.exec("ALTER TABLE away RENAME TO deliveries").is_ok(), "back")
+    debug_assert(r.db.exec("DROP VIEW temp.deliveries").is_ok(), "back")
     r.clock.advance(CATCH_UP_RETRY_MS)
     debug_assert(cu_step(w, s, r).is_ok() && !c.on, "read")
     cu_is(cu_begun(r), "c1,c2", "given")

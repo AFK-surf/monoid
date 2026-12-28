@@ -103,7 +103,7 @@ test "r3 p1-2: recover callback keeps newer backoff and preserves state on nativ
   let out_f = handoff_out_path(dir, key)
   let _ = handoff_write_json(out_f, base_codec::json_obj([("kind", base_codec::json_str("chat")), ("session", base_codec::json_str(key))]))
   owner.failover.handoff_in_flight.set(key, 55L)
-  occ_run(db, "ALTER TABLE threads RENAME TO threads_hidden")
+  occ_run(db, "CREATE TEMP VIEW threads AS SELECT * FROM away")
   js_must(handoff_session_is_native_chat(db, key) is Err(_), "missing threads returns Err")
   scope(w, fn(s : Scope) -> Unit {
     handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([key]), ImmArray::from_array([]), 0, remoting=Some(remoting))
@@ -116,7 +116,7 @@ test "r3 p1-2: recover callback keeps newer backoff and preserves state on nativ
     _ => panic("missing session")
   }
   js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM thread_sessions WHERE session='" + key + "' AND left_at IS NOT NULL") == 0L, "must not mark thread_sessions left_at on kind check Err")
-  occ_run(db, "ALTER TABLE threads_hidden RENAME TO threads")
+  occ_run(db, "DROP VIEW temp.threads")
   eng.close()
   db.close()
   occ_rm(dir)

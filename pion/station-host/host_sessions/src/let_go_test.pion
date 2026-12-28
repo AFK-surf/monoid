@@ -142,8 +142,9 @@ fn lg_given(w : World, db : sql_db::Db, owner : TurnOwner, told : Channel[String
 
 test "let go: a message that asks its place goes by itself once its chat is cleared, put on another account, or a try cancelled beside it" (w : World) {
   // ("cancelled": a notice, told while that try was to come)
+  let pool = bpr_pool_new(w, "let-go-asked", ["s1"])
   for how in ["nothing", "cleared", "other account", "cancelled"] {
-    bpr_run(w, "let-go-asked-" + how, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       rn_other_account(db, owner)
@@ -171,15 +172,17 @@ test "let go: a message that asks its place goes by itself once its chat is clea
       owner.active["s1"].input.release(w)
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "let go: what is queued at its full account goes by itself once its chat is put on one with room, or cleared as its place is asked" (w : World) {
   // ("room": room came at the account it is queued for, and its place is asked there; "pressed": with a notice beside what
   // waits there by itself, the store not taking the turn a press is to begin)
+  let pool = bpr_pool_new(w, "let-go-queued", ["s1", "s2"])
   for what in ["message", "network", "agent"] { for how in ["other account", "room, other account", "room, cleared", "pressed"] {
     // (cleared, its own try is over)
     if (how == "room, cleared" && what != "message") || (how == "pressed" && what == "message") { continue }
-    bpr_run(w, "let-go-queued-" + what + "-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = what + ", " + how
@@ -219,11 +222,13 @@ test "let go: what is queued at its full account goes by itself once its chat is
       rk_room(w, owner)
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "let go: a message paused for the calls of its account's hour goes by itself as there are fewer, its chat cleared meanwhile or not" (w : World) {
+  let pool = bpr_pool_new(w, "let-go-hourly", ["s1"])
   for how in ["nothing", "cleared"] {
-    bpr_run(w, "let-go-hourly-" + how, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       lg_spent(w, db, owner)
@@ -237,13 +242,15 @@ test "let go: a message paused for the calls of its account's hour goes by itsel
       lg_given(w, db, owner, told, how)
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "let go: what waits by itself for the calls of its account's hour is taken up again as what waits for room there is" (w : World) {
   // ("compacted": while another chat's turn has every inbox looked at; "unwritten": pressed, its turn not taken by the store;
   // "starting": its station still at what waited as it started. "message": one held for its account's allowance, its try due)
+  let pool = bpr_pool_new(w, "let-go-hourly-2", ["s1"])
   for what in ["network", "agent", "message"] { for how in ["started", "moved", "compacted", "unwritten", "starting"] {
-    bpr_run(w, "let-go-hourly-" + what + "-" + how, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let before = br_clock_owner(base, clock)
       let at = what + ", " + how
@@ -286,13 +293,15 @@ test "let go: what waits by itself for the calls of its account's hour is taken 
       if what == "message" { lg_given(w, db, owner, told, at) } else { rk_begun(w, owner, told, at) }
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "let go: a message paused for the calls of its account's hour goes once that is over, its limit is raised, its policy is off or they can be counted, no turn here to tell it" (w : World) {
   // ("stopped": a turn was stopped for them, and nothing waits: nobody comes back for it, and what a person says goes at once;
   // "itself": nothing was said, the chat goes on by itself, as its agent asked)
+  let pool = bpr_pool_new(w, "let-go-alone", ["s1"])
   for how in ["over", "raised", "off", "counted", "stopped", "itself"] {
-    bpr_run(w, "let-go-alone-" + how, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let queue = owner.failover.cap_queue
@@ -304,7 +313,7 @@ test "let go: a message paused for the calls of its account's hour goes once tha
       lg_policy(db, 10, 1L)
       hc_insert_usage(db, "u-1", clock.now_wall(), "s2", BPR_PROFILE, "codex", if how == "counted" { 3 } else { 12 }, 0)
       owner.failover.hourly_calls.request_refresh(enable=true)
-      if how == "counted" { jno_must_run(db, "ALTER TABLE usage RENAME TO usage_away", []) }
+      if how == "counted" { jno_must_run(db, "CREATE TEMP VIEW usage AS SELECT * FROM away", []) }
       if how == "itself" {
         jno_must_run(db, "UPDATE turns SET about_thread=1,about_n=1 WHERE id='t-s1'", [])
         rk_waits(db, owner, "agent")
@@ -327,7 +336,7 @@ test "let go: a message paused for the calls of its account's hour goes once tha
         match how {
           "raised" => lg_policy(db, 100, 2L)
           "off" => lg_policy(db, 10, 2L, mode="off")
-          "counted" => jno_must_run(db, "ALTER TABLE usage_away RENAME TO usage", [])
+          "counted" => jno_must_run(db, "DROP VIEW temp.usage", [])
           _ => { let _ = alone(s, 28L); waits("the hour not over yet") }
         }
         let _ = alone(s, 2L)
@@ -337,13 +346,15 @@ test "let go: a message paused for the calls of its account's hour goes once tha
       debug_assert(!queue.is_queued("s1") && waiting_delay_ms(owner, clock.now_mono()) == -1L, how + ": nothing waits, nobody comes back")
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "let go: what the store does not take the pause of is told as it does, and goes as any other in line" (w : World) {
   // ("hour": for fewer calls, "room": for room on its account; "told": looked at again before that came, "beside": another
   // chat's inbox alone before that; "itself": nothing was said, the chat goes on by itself, as its agent asked)
+  let pool = bpr_pool_new(w, "let-go-untold", ["s1", "s2"])
   for what in ["hour", "room"] { for how in ["told", "beside", "untold", "itself"] {
-    bpr_run(w, "let-go-untold-" + what + "-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = what + ", " + how
@@ -374,12 +385,14 @@ test "let go: what the store does not take the pause of is told as it does, and 
       debug_assert(!owner.failover.cap_queue.is_queued("s1") && waiting_delay_ms(owner, clock.now_mono()) == -1L, at + ": out of the line, nobody comes back")
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "let go: a wait for fewer calls is told anew on another account, or where a turn was stopped for them before" (w : World) {
   // ("untold": as the store took it again)
+  let pool = bpr_pool_new(w, "let-go-told", ["s1"])
   for how in ["other account", "stopped", "stopped, untold"] {
-    bpr_run(w, "let-go-told-" + how, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let first = br_clock_owner(base, clock)
       jno_must_run(db, "UPDATE sessions SET profile_pinned=1 WHERE key='s1'", [])
@@ -408,12 +421,14 @@ test "let go: a wait for fewer calls is told anew on another account, or where a
       debug_assert(lg_told(db) == 2 && on == (if stopped { BPR_PROFILE } else { "alt" }) && bpr_launched(told).length() == 0, how + ": queued on " + on + ", told so: " + bpr_said(db, 1L).join("|"))
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "let go: a notice told while the station is out of its chat's workspace is given as it is back" (w : World) {
   // (out of every workspace, or in another still)
+  let pool = bpr_pool_new(w, "let-go-back", ["s1"])
   for how in ["every", "one"] {
-    bpr_run(w, "let-go-back-" + how, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL,declared='all_done',wait_seconds=NULL WHERE id='t-s1'", [])
@@ -425,12 +440,14 @@ test "let go: a notice told while the station is out of its chat's workspace is 
       rk_begun(w, owner, told, how)
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "let go: what waited elsewhere for its account goes by itself where its chat comes, that account free there" (w : World) {
   // ("cut off": a turn a restart cut off, to be gone on with; its account full there, or its calls of the hour made)
+  let pool = bpr_pool_new(w, "let-go-comes", ["s1"])
   for what in ["cut off", "network", "agent"] { for cap in ["session", "paused"] {
-    bpr_run(w, "let-go-comes-" + what + "-" + cap, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let before = br_clock_owner(base, clock)
       let at = what + ", " + cap
@@ -445,11 +462,13 @@ test "let go: what waited elsewhere for its account goes by itself where its cha
       rk_begun(w, owner, told, at)
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "let go: a chat the station itself starts afresh as its turn begins keeps the place that turn was given" (w : World) {
+  let pool = bpr_pool_new(w, "let-go-afresh", ["s1"])
   for afresh in [false, true] {
-    bpr_run(w, "let-go-afresh-" + afresh.to_string(), ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
       if afresh {
         let cfg = match disk_json(w, owner.data + "/config.json") { Ok(j) => base_codec::json_stringify(j); Err(e) => panic(e) }
@@ -463,13 +482,15 @@ test "let go: a chat the station itself starts afresh as its turn begins keeps t
       lg_given(w, db, owner, told, "afresh " + afresh.to_string())
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "let go: what is said beside a press or a compaction that waits for its login goes by itself once that is let go of" (w : World) {
   // ("stopped": by a -stop said before it, both heard at once, as after its platform was not reached for a while;
   // "refused": its login not had; "not compacted": nor for a compaction)
+  let pool = bpr_pool_new(w, "let-go-press", ["s1"])
   for how in ["stopped", "refused", "not compacted"] {
-    bpr_run(w, "let-go-press-" + how, ["s1"], fn(s, engine, db, owner, told) {
+    bpr_pool_run(pool, fn(s, engine, db, owner, told) {
       jno_must_run(db, "UPDATE threads SET title='Named'", [])
       let asked = if how == "not compacted" { compact_chat(w, s, engine, db, owner, "s1").is_ok() } else { retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)).is_ok() }
       debug_assert(asked && bpr_kept(owner, "s1"), how + ": kept for its login")
@@ -488,13 +509,15 @@ test "let go: what is said beside a press or a compaction that waits for its log
       owner.active["s1"].input.release(w)
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "let go: what comes while its chat is handed to another station goes by itself once that one does not go" (w : World) {
   // ("moved": by a person, with others; "before a turn": no account free for it here; "for a wait": of a wait that was over;
   // "here again": it went and came back, and only now, the station started again meanwhile, is it known that it went)
+  let pool = bpr_pool_new(w, "let-go-handed", ["s1"])
   for what in ["and this, please", "the late job ended"] { for how in ["moved", "before a turn", "for a wait", "connect", "here again"] {
-    bpr_run(w, "let-go-handed-" + how, ["s1"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = how + ": " + what
@@ -527,6 +550,7 @@ test "let go: what comes while its chat is handed to another station goes by its
       owner.active["s1"].input.release(w)
     })
   } }
+  bpr_pool_close(pool)
 }
 
 test "let go: what is to be looked at stays so until every inbox is" (w : World) {
