@@ -2,6 +2,8 @@ import "base_codec"
 import "host_runtime"
 import "host_upkeep"
 import "js_json"
+import "jscase"
+import "nodepath"
 import "readops_local"
 import "sql_db"
 import "station_drivers"
@@ -38,17 +40,71 @@ fn agy_uuid_valid(id : String) -> Bool {
   true
 }
 
+fn agy_is_windows() -> Bool {
+  station_sys::os_name() == "win32"
+}
+
+fn agy_path_sep_for(is_win : Bool) -> String {
+  if is_win { "\\" } else { "/" }
+}
+
+fn agy_dirname_for(is_win : Bool, path : String) -> String {
+  nodepath::dirname(agy_path_sep_for(is_win), path)
+}
+
+fn agy_basename_for(is_win : Bool, path : String) -> String {
+  nodepath::basename(agy_path_sep_for(is_win), path)
+}
+
 fn agy_dirname(path : String) -> String {
-  let parts = path.split("/")
-  if parts.length() <= 1 { return "." }
-  parts.truncate(parts.length() - 1)
-  let joined = parts.join("/")
-  if joined == "" { "/" } else { joined }
+  agy_dirname_for(agy_is_windows(), path)
 }
 
 fn agy_basename(path : String) -> String {
-  let parts = path.split("/")
-  if parts.length() == 0 { "" } else { parts[parts.length() - 1] }
+  agy_basename_for(agy_is_windows(), path)
+}
+
+fn agy_join_path_for(is_win : Bool, parts : Array[String]) -> String {
+  nodepath::join(agy_path_sep_for(is_win), parts)
+}
+
+fn agy_join_path(parts : Array[String]) -> String {
+  agy_join_path_for(agy_is_windows(), parts)
+}
+
+fn agy_join_realpath_child_for(is_win : Bool, real_dir : String, base : String) -> String {
+  if real_dir.ends_with("/") || (is_win && real_dir.ends_with("\\")) {
+    real_dir + base
+  } else if is_win && (real_dir.starts_with("\\\\?\\") || real_dir.starts_with("\\\\.\\")) {
+    real_dir + "\\" + base
+  } else {
+    real_dir + "/" + base
+  }
+}
+
+fn agy_paths_equal_for(is_win : Bool, a : String, b : String) -> Bool {
+  if !is_win { return a == b }
+  let na = station_sys::normalize_realpath_for_os(true, a)
+  let nb = station_sys::normalize_realpath_for_os(true, b)
+  jscase::lower(na) == jscase::lower(nb)
+}
+
+fn agy_paths_equal(a : String, b : String) -> Bool {
+  agy_paths_equal_for(agy_is_windows(), a, b)
+}
+
+fn agy_fingerprint_matches_for(is_win : Bool, file : String, real : String, real_dir : String) -> Bool {
+  if real == "" || real_dir == "" { return false }
+  let base = agy_basename_for(is_win, file)
+  if base == "" || base == "." || base == ".." { return false }
+  let norm_dir = station_sys::normalize_realpath_for_os(is_win, real_dir)
+  let expected = agy_join_realpath_child_for(is_win, norm_dir, base)
+  agy_paths_equal_for(is_win, real, expected)
+}
+
+fn agy_log_path_for(is_win : Bool, source : String, id : String) -> String {
+  let root = agy_dirname_for(is_win, agy_dirname_for(is_win, source))
+  agy_join_path_for(is_win, [root, "brain", id, ".system_generated", "logs", "transcript.jsonl"])
 }
 
 // Parse `kind|size|exec|mtime_ms|dev|ino|mode|uid` from `station_sys::lstat_raw`.
@@ -66,11 +122,8 @@ fn agy_fingerprint(file : String, optional : Bool) -> Result[Option[String], Str
   match host_upkeep::file_fingerprint(file) {
     Ok(None) => if optional { Ok(None) } else { Err("unreadable") }
     Ok(Some(fp)) => match (station_sys::realpath(file), station_sys::realpath(agy_dirname(file))) {
-      (Some(real), Some(real_dir)) => {
-        let base = agy_basename(file)
-        let expected = if real_dir == "/" { "/" + base } else { real_dir + "/" + base }
-        if real == expected { Ok(Some(fp)) } else { Err("invalid_file") }
-      }
+      (Some(real), Some(real_dir)) =>
+      if agy_fingerprint_matches_for(agy_is_windows(), file, real, real_dir) { Ok(Some(fp)) } else { Err("invalid_file") }
       _ => Err("invalid_file")
     }
     Err(code) => Err(code)
@@ -104,8 +157,8 @@ fn agy_import_discard_verified(staged : AgyStaged) -> (Bool, Bool) {
   let mut all_clean = true
   let mut collision = false
   let items = [
-    (staged.db_stage + "/native.db", staged.db_final, staged.conversations, staged.db_stage),
-    (staged.log_stage + "/history.jsonl", staged.transcript_final, staged.history, staged.log_stage),
+    (agy_join_path([staged.db_stage, "native.db"]), staged.db_final, staged.conversations, staged.db_stage),
+    (agy_join_path([staged.log_stage, "history.jsonl"]), staged.transcript_final, staged.history, staged.log_stage),
   ]
   for item in items {
     let (stage, dst, parent, stage_dir) = item
@@ -154,9 +207,9 @@ fn agy_cleanup_staging(staged : AgyStaged) -> Bool {
 // Run staging cleanup or full discard on the dedicated cleanup worker under `.machine-import.lock`.
 // Returns true ONLY when mkdir_p, with_file_lock, and target/staging removal all succeeded; never falls back to unlocked cleanup.
 fn agy_cleanup_locked(w : World, data : String, staged : AgyStaged, discard : Bool, stop : host_runtime::CancelToken) -> Bool {
-  let lock_dir = data + "/transcripts/agy"
+  let lock_dir = agy_join_path([data, "transcripts", "agy"])
   if !station_sys::mkdir_p(lock_dir) { return false }
-  match host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, fn() -> Result[Unit, String] {
+  match host_upkeep::with_file_lock(w, stop, agy_join_path([lock_dir, ".machine-import.lock"]), 120000, fn() -> Result[Unit, String] {
     if discard {
       let (clean, _) = agy_import_discard_verified(staged)
       if !clean { return Err("discard_incomplete") }
@@ -203,10 +256,16 @@ fn agy_recover_one_dir(parent : String, dir : String, stage_file : String, dst :
 // `.machine-import-<id>*`, and removes a staging dir ONLY after confirming the matching target is gone (`ENOENT`).
 fn agy_recover_unregistered_staging(id : String, conversations : String, history : String, db_final : String, transcript_final : String) -> Unit {
   for name in station_sys::read_dir(conversations).unwrap_or([]) {
-    if agy_is_stage_dir(name, id) { agy_recover_one_dir(conversations, conversations + "/" + name, conversations + "/" + name + "/native.db", db_final) }
+    if agy_is_stage_dir(name, id) {
+      let dir = agy_join_path([conversations, name])
+      agy_recover_one_dir(conversations, dir, agy_join_path([dir, "native.db"]), db_final)
+    }
   }
   for name in station_sys::read_dir(history).unwrap_or([]) {
-    if agy_is_stage_dir(name, id) { agy_recover_one_dir(history, history + "/" + name, history + "/" + name + "/history.jsonl", transcript_final) }
+    if agy_is_stage_dir(name, id) {
+      let dir = agy_join_path([history, name])
+      agy_recover_one_dir(history, dir, agy_join_path([dir, "history.jsonl"]), transcript_final)
+    }
   }
 }
 
@@ -223,7 +282,7 @@ fn agy_extract_user_request(content : String) -> String {
 }
 
 fn agy_snapshot_sqlite(db_stage : String, source : String, has_wal : Bool, id : String) -> Result[Unit, String] {
-  let raw = db_stage + "/source.db"
+  let raw = agy_join_path([db_stage, "source.db"])
   match station_sys::clone_file(source, raw, false) {
     Ok(_) => ()
     Err(_) => return Err("unreadable")
@@ -249,7 +308,7 @@ fn agy_snapshot_sqlite(db_stage : String, source : String, has_wal : Bool, id : 
       _ => false
     }
     if !quick { return Err("invalid_db") }
-    let native = db_stage + "/native.db"
+    let native = agy_join_path([db_stage, "native.db"])
     match db.run("VACUUM INTO ?1", [base_codec::json_str(native)]) {
       Ok(_) => ()
       Err(_) => return Err("invalid_db")
@@ -363,18 +422,20 @@ fn agy_error_reply(w : World, data : String, lang : String, code : String) -> (I
 fn agy_import_files_unlocked(id : String, source : String, profile_home : String, stop : host_runtime::CancelToken, registered : Bool = false) -> Result[(String, AgyStaged), String] {
   if host_runtime::cancelled(stop) { return Err("cancelled") }
   if !agy_uuid_valid(id) || agy_basename(source) != id + ".db" { return Err("unreadable") }
-  let conversations = station_drivers::agy_gemini_dir(profile_home, "/") + "/antigravity-cli/conversations"
-  let history = profile_home + "/agy/sessions"
+  let is_win = agy_is_windows()
+  let sep = agy_path_sep_for(is_win)
+  let conversations = agy_join_path_for(is_win, [station_drivers::agy_gemini_dir(profile_home, sep), "antigravity-cli", "conversations"])
+  let history = agy_join_path_for(is_win, [profile_home, "agy", "sessions"])
   if !station_sys::mkdir_p(conversations) || !station_sys::mkdir_p(history) { return Err("unreadable") }
   let _ = station_sys::chmod(conversations, 448)
   let _ = station_sys::chmod(history, 448)
   match (station_sys::realpath(agy_dirname(source)), station_sys::realpath(conversations)) {
-    (Some(src_dir), Some(dst_dir)) if src_dir == dst_dir => return Err("same_library")
+    (Some(src_dir), Some(dst_dir)) if agy_paths_equal_for(is_win, src_dir, dst_dir) => return Err("same_library")
     (Some(_), Some(_)) => ()
     _ => return Err("unreadable")
   }
-  let db_final = conversations + "/" + id + ".db"
-  let transcript_final = history + "/" + id + ".jsonl"
+  let db_final = agy_join_path_for(is_win, [conversations, id + ".db"])
+  let transcript_final = agy_join_path_for(is_win, [history, id + ".jsonl"])
   if !registered {
     agy_recover_unregistered_staging(id, conversations, history, db_final, transcript_final)
   }
@@ -388,8 +449,8 @@ fn agy_import_files_unlocked(id : String, source : String, profile_home : String
   let staged = AgyStaged::{
     conversations: conversations,
     history: history,
-    db_stage: conversations + "/.machine-import-" + id + "-" + nonce,
-    log_stage: history + "/.machine-import-" + id + "-" + nonce,
+    db_stage: agy_join_path_for(is_win, [conversations, ".machine-import-" + id + "-" + nonce]),
+    log_stage: agy_join_path_for(is_win, [history, ".machine-import-" + id + "-" + nonce]),
     db_final: db_final,
     transcript_final: transcript_final,
   }
@@ -399,8 +460,7 @@ fn agy_import_files_unlocked(id : String, source : String, profile_home : String
   }
   let _ = station_sys::chmod(staged.db_stage, 448)
   let _ = station_sys::chmod(staged.log_stage, 448)
-  let root = agy_dirname(agy_dirname(source))
-  let log = root + "/brain/" + id + "/.system_generated/logs/transcript.jsonl"
+  let log = agy_log_path_for(is_win, source, id)
   let ran = fn() -> Result[Unit, String] {
     let before = agy_stamps(source, log)?
     if before[3].is_some() { return Err("busy") }
@@ -411,8 +471,8 @@ fn agy_import_files_unlocked(id : String, source : String, profile_home : String
     for i in 0..<4 { if before[i] != after[i] { return Err("changed") } }
     if host_runtime::cancelled(stop) { return Err("cancelled") }
     let pairs = [
-      (staged.db_stage + "/native.db", staged.db_final),
-      (staged.log_stage + "/history.jsonl", staged.transcript_final),
+      (agy_join_path_for(is_win, [staged.db_stage, "native.db"]), staged.db_final),
+      (agy_join_path_for(is_win, [staged.log_stage, "history.jsonl"]), staged.transcript_final),
     ]
     for pair in pairs {
       let (stage, dst) = pair
@@ -438,9 +498,9 @@ fn agy_import_files_unlocked(id : String, source : String, profile_home : String
 fn agy_import_prepare(w : World, db : sql_db::Db, data : String, id : String, source : String, profile_home : String, lang : String, stop : host_runtime::CancelToken) -> Result[(String, AgyStaged), (Int, String)] {
   if host_runtime::cancelled(stop) { return Err((503, said(503, "station is stopping").body)) }
   if !agy_uuid_valid(id) || agy_basename(source) != id + ".db" { return Err(agy_error_reply(w, data, lang, "unreadable")) }
-  let lock_dir = data + "/transcripts/agy"
+  let lock_dir = agy_join_path([data, "transcripts", "agy"])
   if !station_sys::mkdir_p(lock_dir) { return Err(agy_error_reply(w, data, lang, "unreadable")) }
-  match host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, fn() -> Result[(String, AgyStaged), String] {
+  match host_upkeep::with_file_lock(w, stop, agy_join_path([lock_dir, ".machine-import.lock"]), 120000, fn() -> Result[(String, AgyStaged), String] {
     let registered = match readops_local::session_of_runtime(db, "agy", id) {
       Ok(Some(_)) => true
       Ok(None) => false
@@ -558,12 +618,12 @@ pub fn verify_agy_cleanup_backlog_acyclic(w : World, data : String, staged : Agy
   let stop_ch : Channel[Int] = Channel::new(1)
   let lock_held : Channel[Int] = Channel::new(1)
   let release_lock : Channel[Int] = Channel::new(1)
-  let lock_dir = data + "/transcripts/agy"
+  let lock_dir = agy_join_path([data, "transcripts", "agy"])
   if !station_sys::mkdir_p(lock_dir) { return Err("mkdir lock_dir failed") }
   let mut err_msg : Option[String] = None
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      let _ = host_upkeep::with_file_lock(w, stop, lock_dir + "/.machine-import.lock", 120000, fn() -> Result[Unit, String] {
+      let _ = host_upkeep::with_file_lock(w, stop, agy_join_path([lock_dir, ".machine-import.lock"]), 120000, fn() -> Result[Unit, String] {
         let _ = lock_held.send(1)
         let _ = release_lock.recv()
         Ok(())
