@@ -1,0 +1,233 @@
+// Chat list view example: a `views.chat_list` plugin that groups workspace chats by state
+// (need_human / working / waiting / done) or by station, rendering via host-native `.mbui`
+// primitives (`scroll_columns` + `chat_section`) and triggering host actions (`chat.open`,
+// `chat.archive`, `chat.new`) through `UiAction`.
+//
+// Like `view_counter_demo`, the plugin stays stateless across calls: the host keeps the
+// view state (`groupBy`) and pushes fresh `chats` metadata via `OP_UI_INIT` / `OP_UI_DATA`.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+pub let GROUP_BY : String = "groupBy"
+
+pub fn group_by_of(state : proto::Json) -> String {
+  let g = proto::jstr_or(state, GROUP_BY, "state")
+  if g == "station" {
+    "station"
+  } else {
+    "state"
+  }
+}
+
+fn button(label : String, id : String, variant : String) -> proto::Json {
+  proto::obj([("type", proto::js("button")), ("label", proto::js(label)), ("id", proto::js(id)), ("variant", proto::js(variant))])
+}
+
+fn str_arr(xs : Array[String]) -> proto::Json {
+  let out : Array[proto::Json] = []
+  for x in xs {
+    out.push(proto::js(x))
+  }
+  proto::Json::Arr(out)
+}
+
+fn column_node(id : String, title : String, keys : Array[String]) -> proto::Json {
+  proto::obj([
+    ("id", proto::js(id)),
+    ("title", proto::js(title)),
+    ("count", proto::ji(keys.length().to_int64())),
+    (
+      "children",
+      proto::Json::Arr([
+        proto::obj([
+          ("type", proto::js("chat_section")),
+          ("variant", proto::js("card")),
+          ("keys", str_arr(keys)),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+fn state_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
+  let need : Array[String] = []
+  let working : Array[String] = []
+  let waiting : Array[String] = []
+  let done : Array[String] = []
+  for c in chats {
+    let key = proto::jstr_or(c, "key", "")
+    if key.length() == 0 {
+      continue
+    }
+    let st = proto::jstr_or(c, "state", "")
+    if st == "need_human" || st == "attention" {
+      need.push(key)
+    } else if st == "working" || st == "running" {
+      working.push(key)
+    } else if st == "waiting" {
+      waiting.push(key)
+    } else {
+      done.push(key)
+    }
+  }
+  [
+    column_node("need_human", "待处理", need),
+    column_node("working", "进行中", working),
+    column_node("waiting", "等待中", waiting),
+    column_node("done", "已完成", done),
+  ]
+}
+
+fn station_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
+  let names : Array[String] = []
+  let buckets : Array[Array[String]] = []
+  for c in chats {
+    let key = proto::jstr_or(c, "key", "")
+    if key.length() == 0 {
+      continue
+    }
+    let s0 = proto::jstr_or(c, "stationName", "")
+    let label = if s0.length() > 0 { s0 } else { proto::jstr_or(c, "station", "未分组") }
+    let mut found = -1
+    for i, n in names {
+      if n == label {
+        found = i
+        break
+      }
+    }
+    if found >= 0 {
+      buckets[found].push(key)
+    } else {
+      names.push(label)
+      buckets.push([key])
+    }
+  }
+  let cols : Array[proto::Json] = []
+  for i, n in names {
+    cols.push(column_node("station_" + i.to_string(), n, buckets[i]))
+  }
+  if cols.length() == 0 {
+    cols.push(column_node("empty", "暂无对话", []))
+  }
+  cols
+}
+
+pub fn render_tree(group_by : String, chats : Array[proto::Json]) -> proto::Json {
+  let cols = if group_by == "station" { station_columns(chats) } else { state_columns(chats) }
+  let state_var = if group_by == "state" { "primary" } else { "secondary" }
+  let station_var = if group_by == "station" { "primary" } else { "secondary" }
+  proto::obj([
+    ("type", proto::js("col")),
+    (
+      "children",
+      proto::Json::Arr([
+        proto::obj([
+          ("type", proto::js("row")),
+          (
+            "children",
+            proto::Json::Arr([
+              button("按状态", "group_state", state_var),
+              button("按机器", "group_station", station_var),
+              button("新建对话", "new_chat", "secondary"),
+            ]),
+          ),
+        ]),
+        proto::obj([
+          ("type", proto::js("scroll_columns")),
+          ("columns", proto::Json::Arr(cols)),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+fn chats_of(data : proto::Json) -> Array[proto::Json] {
+  proto::jarr(data, "chats")
+}
+
+fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
+  let state = proto::jget(ctx.request, "state").unwrap_or(proto::Json::Null)
+  let g = group_by_of(state)
+  let chats = chats_of(proto::jget(ctx.request, "data").unwrap_or(proto::Json::Null))
+  let fx = sdk::effects()
+  fx.ui_patch(proto::obj([(GROUP_BY, proto::js(g))]))
+  fx.ui_tree(render_tree(g, chats))
+  fx.finish()
+}
+
+fn on_data(ctx : sdk::Ctx, data : proto::Json) -> proto::InvokeResult {
+  let state = proto::jget(ctx.request, "state").unwrap_or(proto::Json::Null)
+  let g = group_by_of(state)
+  let fx = sdk::effects()
+  fx.ui_tree(render_tree(g, chats_of(data)))
+  fx.finish()
+}
+
+fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let id = proto::jstr_or(ev, "id", "")
+  let chats = chats_of(proto::jget(ev, "data").unwrap_or(proto::Json::Null))
+  if id == "group_state" || id == "group_station" {
+    let g = if id == "group_station" { "station" } else { "state" }
+    let fx = sdk::effects()
+    fx.ui_patch(proto::obj([(GROUP_BY, proto::js(g))]))
+    fx.ui_tree(render_tree(g, chats))
+    return fx.finish()
+  }
+  if id == "new_chat" {
+    let fx = sdk::effects()
+    fx.ui_action("chat.new", proto::obj([]))
+    return fx.finish()
+  }
+  if id == "open_chat" {
+    let key = proto::jstr_or(ev, "key", "")
+    if key.length() == 0 {
+      return sdk::fail("bad_event", "open_chat requires key")
+    }
+    let beside = proto::jbool(ev, "beside").unwrap_or(false)
+    let fx = sdk::effects()
+    fx.ui_action("chat.open", proto::obj([("key", proto::js(key)), ("beside", proto::Json::Bool(beside))]))
+    return fx.finish()
+  }
+  if id == "archive_chat" {
+    let key = proto::jstr_or(ev, "key", "")
+    if key.length() == 0 {
+      return sdk::fail("bad_event", "archive_chat requires key")
+    }
+    let fx = sdk::effects()
+    fx.ui_action("chat.archive", proto::obj([("key", proto::js(key))]))
+    return fx.finish()
+  }
+  sdk::fail("unknown_event", "no event `" + id + "`")
+}
+
+fn rpc_reply(ctx : sdk::Ctx, reply : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(reply)
+  sdk::fail("unsupported", "this view asks its station nothing")
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(results)
+  sdk::fail("bad_state", state)
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new()
+  .with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume })
+  .with_ui_data(on_data)
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

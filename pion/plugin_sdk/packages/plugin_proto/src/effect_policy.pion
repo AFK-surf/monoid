@@ -439,6 +439,7 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
       }
     }
     Effect::UiEmbed(ek, station, target, root) => check_ui_embed(m, ek, station, target, root)
+    Effect::UiAction(action, _) => check_ui_action(m, action)
     Effect::UiSignin(_, key, action) =>
     if signin_of(m, key).is_none() {
       Err(policy_err("signin_unknown", "no `signin` secret `" + key + "` in the manifest"))
@@ -476,6 +477,30 @@ fn has_main_page_view(m : Manifest) -> Bool {
     }
   }
   false
+}
+
+fn has_chat_list_view(m : Manifest) -> Bool {
+  for v in m.contributes.views {
+    if v.slot == "chat_list" {
+      return true
+    }
+  }
+  false
+}
+
+fn check_ui_action(m : Manifest, action : String) -> Result[Unit, PolicyError] {
+  if !has_chat_list_view(m) {
+    return Err(policy_err("ui_action", "ui_action is only allowed for `views.chat_list` views"))
+  }
+  if action.length() == 0 {
+    return Err(policy_err("ui_action", "ui_action requires a non-empty action"))
+  }
+  for a in m.capabilities.ui_actions {
+    if a == action {
+      return Ok(())
+    }
+  }
+  Err(policy_err("ui_action", "ui action `" + action + "` is not in capabilities.uiActions"))
 }
 
 fn check_ui_embed(

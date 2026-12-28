@@ -1,0 +1,80 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.example.view-chat-list",
+#|  "version": "0.1.0",
+#|  "name": "Chat board view",
+#|  "summary": "A chat list view plugin that groups workspace chats by state or station using host-native chat cards.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.chat_list": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "views": [{ "slot": "chat_list", "id": "status_board", "title": "状态分栏" }]
+#|  },
+#|  "capabilities": {
+#|    "workspaceRead": ["chats.meta", "stations.meta"],
+#|    "uiActions": ["chat.open", "chat.archive", "chat.new"]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn h() -> harness::Harness {
+  harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+}
+
+fn sample_chats() -> proto::Json {
+  proto::obj([
+    (
+      "chats",
+      proto::Json::Arr([
+        proto::obj([("key", proto::js("nas/c1")), ("state", proto::js("need_human")), ("station", proto::js("nas")), ("stationName", proto::js("NAS"))]),
+        proto::obj([("key", proto::js("dev/c2")), ("state", proto::js("working")), ("station", proto::js("dev")), ("stationName", proto::js("DevBox"))]),
+        proto::obj([("key", proto::js("nas/c3")), ("state", proto::js("done")), ("station", proto::js("nas")), ("stationName", proto::js("NAS"))]),
+      ]),
+    ),
+  ])
+}
+
+test "view_chat_list_demo: init and OP_UI_DATA group chats by state and station" {
+  let hh = h()
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([("data", sample_chats())])).is_done(), "init")
+  ck(hh.ui_trees.length() == 1, "one initial tree")
+  let t0 = proto::json_text(hh.ui_trees[0])
+  ck(t0.contains("\"type\":\"scroll_columns\"") && t0.contains("\"type\":\"chat_section\"") && t0.contains("nas/c1"), "state columns")
+  ck(hh.call(proto::OP_UI_DATA, proto::obj([("state", proto::obj([("groupBy", proto::js("station"))])), ("data", sample_chats())])).is_done(), "data")
+  let t1 = proto::json_text(hh.ui_trees[1])
+  ck(t1.contains("\"title\":\"NAS\"") && t1.contains("\"title\":\"DevBox\""), "station columns: " + t1)
+}
+
+test "view_chat_list_demo: events switch grouping and emit UiActions" {
+  let hh = h()
+  ck(
+    hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("group_station")), ("data", sample_chats())]))])).is_done(),
+    "switch to station",
+  )
+  ck(proto::json_text(hh.ui_patches[0]) == "{\"groupBy\":\"station\"}", "groupBy patched")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("open_chat")), ("key", proto::js("nas/c1")), ("beside", proto::Json::Bool(true))]))])).is_done(), "open_chat")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("archive_chat")), ("key", proto::js("dev/c2"))]))])).is_done(), "archive_chat")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("new_chat"))]))])).is_done(), "new_chat")
+  ck(hh.ui_actions.length() == 3, "three ui actions recorded")
+  ck(hh.ui_actions[0].0 == "chat.open" && proto::jstr_or(hh.ui_actions[0].1, "key", "") == "nas/c1", "chat.open payload")
+  ck(hh.ui_actions[1].0 == "chat.archive" && proto::jstr_or(hh.ui_actions[1].1, "key", "") == "dev/c2", "chat.archive payload")
+  ck(hh.ui_actions[2].0 == "chat.new", "chat.new")
+  ck(hh.violations.length() == 0, "no violations")
+}
+
+test "view_chat_list_demo: ungranted ui action is refused by policy" {
+  let no_actions = MANIFEST.replace("\"uiActions\": [\"chat.open\", \"chat.archive\", \"chat.new\"]", "\"uiActions\": []")
+  let hh = harness::Harness::of_text(no_actions, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  let out = hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("new_chat"))]))]))
+  ck(out.is_done() && hh.violations.length() == 1 && hh.ui_actions.length() == 0, "refused when not granted")
+}

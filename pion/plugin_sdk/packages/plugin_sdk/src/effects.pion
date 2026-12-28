@@ -260,6 +260,11 @@ pub fn Effects::ui_embed_file(self : Effects, station : String, root : String, p
   self.items.push(proto::Effect::UiEmbed("file", station, path, root))
 }
 
+/// Request a permission-gated host action (`chat.open`, `chat.archive`, `chat.new`, `chat.pin`, `chat.mark_read`) in a `chat_list` view.
+pub fn Effects::ui_action(self : Effects, action : String, payload : proto::Json) -> Unit {
+  self.items.push(proto::Effect::UiAction(action, payload))
+}
+
 pub fn Effects::station_rpc(self : Effects, op : String, payload : proto::Json) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::UiStationRpc(id, op, payload))

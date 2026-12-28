@@ -150,6 +150,7 @@ pub struct Harness {
   pub ui_patches : Array[proto::Json]
   pub drafts : Array[String]
   pub ui_embeds : Array[(String, String, String, String)]
+  pub ui_actions : Array[(String, proto::Json)]
   pub rpcs : Array[(String, proto::Json)]
   mut rpc_reply : proto::Json
   /// How the next sign-in of a `signin` secret ends (`answer_signin_with`): the token the person's site gives, or a failure's code.
@@ -205,6 +206,7 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     ui_patches: [],
     drafts: [],
     ui_embeds: [],
+    ui_actions: [],
     rpcs: [],
     rpc_reply: proto::Json::Null,
     signin_ends: Map([]),
@@ -1141,6 +1143,10 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
     }
     proto::Effect::UiEmbed(ek, station, target, root) => {
       self.ui_embeds.push((ek, station, target, root))
+      proto::AsyncResult::Ack(0L)
+    }
+    proto::Effect::UiAction(action, payload) => {
+      self.ui_actions.push((action, payload))
       proto::AsyncResult::Ack(0L)
     }
     proto::Effect::UiSignin(id, key, action) => self.signed(id, key, action)

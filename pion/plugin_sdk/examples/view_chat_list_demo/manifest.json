@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "monoid.example.view-chat-list",
+  "version": "0.1.0",
+  "name": "Chat board view",
+  "summary": "A chat list view plugin that groups workspace chats by state or station using host-native chat cards.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "views.chat_list": "v1alpha1" },
+  "wasm": { "file": "plugin.wasm", "sha256": "53054c303c239e995e445701072e1179ee2fe14c9a86405c36e22fba7de1074b", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "views": [{ "slot": "chat_list", "id": "status_board", "title": "状态分栏", "icon": "boxes" }]
+  },
+  "capabilities": {
+    "workspaceRead": ["chats.meta", "stations.meta"],
+    "uiActions": ["chat.open", "chat.archive", "chat.new"]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+}

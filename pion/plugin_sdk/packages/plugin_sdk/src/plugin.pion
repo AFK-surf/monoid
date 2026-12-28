@@ -364,6 +364,8 @@ fn run_runtime(h : RuntimePlugin, op : Int, ctx : Ctx, req : proto::Json) -> pro
 pub struct Plugin {
   pub sched : Option[SchedPlugin]
   pub ui : Option[UiPlugin]
+  /// Handles `OP_UI_DATA` for a `views.chat_list` view (`with_ui_data`).
+  pub ui_data : Option[(Ctx, proto::Json) -> proto::InvokeResult]
   pub tool : Option[ToolPlugin]
   pub connect : Option[ConnectPlugin]
   pub hook : Option[HookPlugin]
@@ -384,6 +386,7 @@ pub fn Plugin::new() -> Plugin {
   Plugin::{
     sched: None,
     ui: None,
+    ui_data: None,
     tool: None,
     connect: None,
     hook: None,
@@ -405,6 +408,11 @@ pub fn Plugin::with_sched(self : Plugin, h : SchedPlugin) -> Plugin {
 
 pub fn Plugin::with_ui(self : Plugin, h : UiPlugin) -> Plugin {
   Plugin::{ ..self, ui: Some(h) }
+}
+
+/// Registers the `OP_UI_DATA` handler for a `views.chat_list` view.
+pub fn Plugin::with_ui_data(self : Plugin, f : (Ctx, proto::Json) -> proto::InvokeResult) -> Plugin {
+  Plugin::{ ..self, ui_data: Some(f) }
 }
 
 /// The long lists right under its view's state are handed to the view as text (`proto::Json::Kept`): for one whose state is
@@ -685,6 +693,11 @@ pub fn Plugin::dispatch(self : Plugin, op : Int, req : proto::Json) -> proto::In
           (h.init)(ctx)
         } else if op == proto::OP_UI_EVENT {
           (h.event)(ctx, proto::jget(req, "event").unwrap_or(proto::Json::Null))
+        } else if op == proto::OP_UI_DATA {
+          match self.ui_data {
+            Some(f) => f(ctx, proto::jget(req, "data").unwrap_or(req))
+            None => unsupported(op)
+          }
         } else {
           (h.rpc_reply)(ctx, proto::jget(req, "reply").unwrap_or(proto::Json::Null))
         },

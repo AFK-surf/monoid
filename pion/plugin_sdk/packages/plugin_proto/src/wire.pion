@@ -53,6 +53,7 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_UI_INIT, "views.sidebar_applet", ["state", "hostApi", "capabilities", "nowMs"], [], optional=["locale"]),
     wire(OP_UI_EVENT, "views.sidebar_applet", ["event", "nowMs"], []),
     wire(OP_UI_RPC_REPLY, "views.sidebar_applet", ["reply", "nowMs"], []),
+    wire(OP_UI_DATA, "views.chat_list", ["chats", "nowMs"], [], optional=["stations", "folders", "selectedChat", "width"]),
     wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], [], optional=["wsConns"]),
     wire(OP_CONNECT_START, "connect", start, []),
     wire(OP_CONNECT_STOP, "connect", connect([]), []),
@@ -123,6 +124,21 @@ pub fn op_point(m : Manifest, op : Int) -> String {
     Some(w) =>
     if w.point == "connect" && m.contributes.connect.is_none() && m.contributes.provider == Some("signal") {
       "provider.signal"
+    } else if w.point == "views.sidebar_applet" {
+      let mut has_sidebar = false
+      let mut has_chat_list = false
+      for v in m.contributes.views {
+        if v.slot == "sidebar_applet" {
+          has_sidebar = true
+        } else if v.slot == "chat_list" {
+          has_chat_list = true
+        }
+      }
+      if !has_sidebar && has_chat_list {
+        "views.chat_list"
+      } else {
+        w.point
+      }
     } else {
       w.point
     }
@@ -216,8 +232,19 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
       }
     }
   }
-  // (a hook alone is told of the workspace: a chat's title under `chats.meta`)
-  if cls == OpClass::Hook {
+  let mut has_chat_list = false
+  for v in m.contributes.views {
+    if v.slot == "chat_list" {
+      has_chat_list = true
+    }
+  }
+  if may(Effect::UiAction("", Json::Null)) && has_chat_list {
+    for act in caps.ui_actions {
+      out.push("ui.action:" + act)
+    }
+  }
+  // (a hook or a chat_list view is told of the workspace: e.g. chats.meta / stations.meta)
+  if cls == OpClass::Hook || (cls == OpClass::Ui && has_chat_list) {
     for w in caps.workspace_read {
       out.push("workspace.read:" + w)
     }
