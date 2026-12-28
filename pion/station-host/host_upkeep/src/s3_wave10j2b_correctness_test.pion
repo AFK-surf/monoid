@@ -373,6 +373,57 @@ test "s3_wave10j2b: E6 skips non-holding files-only G1 and recovers raw tf[B] fr
   brd_rm_rf(rig.root)
 }
 
+test "s3_wave10j2b: E6 does not step-commit away at-risk B when partial h1 releases tf[B] before B is reached" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j2b-e6-step-order")
+  let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
+  let open_l = fn() { Ok(lpu_open(level.client)) }
+  let h2_files : Map[String, Int64] = Map::new()
+  let h2_srcs : Map[String, String] = Map::new()
+  let path_by_hash : Map[String, String] = Map::new()
+  let bytes_by_hash : Map[String, Bytes] = Map::new()
+  for i in 0..<2 {
+    let (h, b, p) = w10j2b_make_raw_file(rig.root, "w10j2b-step-" + i.to_string(), 8192)
+    h2_files.set(h, b.length().to_int64())
+    h2_srcs.set(h, p)
+    path_by_hash.set(h, p)
+    bytes_by_hash.set(h, b)
+  }
+  let keys = h2_files.keys()
+  debug_assert(keys.length() == 2, "h2 has 2 distinct files")
+  let b_hash = keys[keys.length() - 1]
+  let b_size = h2_files[b_hash]
+  let b_bytes = bytes_by_hash[b_hash]
+  let b_path = path_by_hash[b_hash]
+  // Step 1: publish same-gen partial native head h1 holding only tf[B] (no meta[B]).
+  let tf1 : Map[String, Int64] = Map::new()
+  tf1.set(b_hash, b_size)
+  let srcs1 : Map[String, String] = Map::new()
+  srcs1.set(b_hash, b_path)
+  let h1 = station_replica::Head::{ ..lps_head(1L, Map::new(), tf1), partial: true }
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h1, open_l, fn(_) { Ok(srcs1) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "publish partial h1 with tf[B]")
+  // Step 2: delete local B; publish h2 with files={A, B}, tf={} and step_ms=0L.
+  let _ = station_sys::unlink(b_path)
+  let _ = h2_srcs.remove(b_hash)
+  let res = live_publish(
+    level, rig.root, lps_head(2L, h2_files, Map::new()), open_l, fn(_) { Ok(h2_srcs) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=0L, allow_inv_yield=false,
+  )
+  match res {
+    Ok(0) => ()
+    Ok(n) => panic("expected Ok(0) recovering at-risk B under step_ms=0L, got Ok(" + n.to_string() + ")")
+    Err(e) => panic("expected Ok(0) recovering at-risk B under step_ms=0L, got Err(" + e + ")")
+  }
+  let (view_r, held_r) = live_ok(live_restore(level.client, "w1", ORIGIN, GEN))
+  debug_assert(!held_r.legacy && held_r.head.files.get(b_hash) == Some(b_size), "restored h2 holds files[B]")
+  debug_assert(live_ok(view_r.read(held_r, "", b_hash)) == Some(b_bytes), "independent live_restore reads B byte-for-byte")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
 test "s3_wave10j2b: real delete_session syncs same generation and drops deleted chat on restore" (w : World) {
   host_shim::set_world(w)
   let rig = CaRig::new()

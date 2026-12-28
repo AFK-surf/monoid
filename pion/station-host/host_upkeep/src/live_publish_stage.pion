@@ -391,7 +391,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
         if small == 2 { break }
       }
     }
-    if plan.steps && stager.sent > 0 && (stager.staged_bytes >= step_staged || clock_monotonic_us() >= step_at) {
+    if plan.steps && stager.sent > 0 && (stager.staged_bytes >= step_staged || clock_monotonic_us() >= step_at) && !(i < plan.attachments && live_at_risk_native_chunk(plan.current, tf, plan.need[i])) {
       stager.stepped = true
       stager.files_left = i < plan.attachments
       break

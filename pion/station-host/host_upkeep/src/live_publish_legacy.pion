@@ -117,6 +117,14 @@ fn live_recover_attachment_unlocked(
   Ok(None)
 }
 
+// True when `hash` lives only in an un-meta'd native chunk of `current` and is absent from `tf`.
+fn live_at_risk_native_chunk(current : Option[LiveHead], tf : Map[String, Int64], hash : String) -> Bool {
+  match current {
+    Some(cur) => !cur.legacy && cur.chunks.contains(hash) && cur.meta.get(hash).is_none() && !tf.contains(hash)
+    None => false
+  }
+}
+
 // Recover a missing local attachment from an existing verified native head before releasing its last S3 copy.
 fn live_recover_native_attachment_unlocked(
   plan : LivePlan,
