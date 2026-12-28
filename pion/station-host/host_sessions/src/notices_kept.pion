@@ -481,7 +481,11 @@ fn InboxNotices::mark_failed(self : InboxNotices, key : String, upto : Int64) ->
 }
 
 fn InboxNotices::mark_failed_owed(self : InboxNotices, key : String, id : String) -> Unit {
-  self.mark_failed(key, 0L)
+  let mut max_id = 0L
+  for n in self.pending.get(key).unwrap_or([]) {
+    if n.owes is Some(o) && o.id() == id && n.id > max_id { max_id = n.id }
+  }
+  self.mark_failed(key, max_id)
   let owed = match self.failed_owed.get(key) {
     Some(m) => m
     None => { let m : Map[String, Bool] = Map::new(); self.failed_owed.set(key, m); m }

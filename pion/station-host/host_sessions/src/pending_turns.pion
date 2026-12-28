@@ -1113,7 +1113,11 @@ fn deliver_pending_with(
     // (what 取消 left waits for a person: retry_now.pion)
     if key != pressed && (match hold_left(db, owner, key, batch) { Ok(false) => false; Ok(true) => { stays(); true }; Err(_) => { look_failed(owner); true } }) { continue }
     if !hydrate_restored_retry_wait(db, owner, key, newest, batch=Some(batch)) { continue }
-    if owner.failed_input.get(key) == Some(newest) {
+    let failed_held = match owner.failed_input.get(key) {
+      Some(held_newest) => held_newest == newest || (owner.notices.failed.contains(key) && batch.newest_said() != "[[]," && held_newest.starts_with(batch.newest_said()))
+      None => false
+    }
+    if failed_held {
       let defer_wake = behind.length() == 0 && batch.has_deferred_human && !held_unanswered(owner, key) && (match deferred_human_wakes(db, owner, key) { Ok(b) => b; Err(_) => { look_failed(owner); false } })
       if wakes_failed(db, owner, key) || defer_wake { clear_failed_input(owner, key) } else { stays(); continue }
     }

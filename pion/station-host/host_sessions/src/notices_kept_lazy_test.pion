@@ -487,6 +487,77 @@ test "notices_kept_lazy: P1-1 new notice B and human message wake blocked failed
   }
 }
 
+test "notices_kept_lazy: R4 two unread opener_owed receipts in one failed turn do not auto-restart; new notice B still wakes" (w : World) {
+  station_sys::set_world(w)
+  let a = og_station(w, "st-lazy-r4-two")
+  let name = a.steered(w)
+  let b = a.again(w)
+  let (run, told) = b.takes_up("p1")
+  debug_assert(told == wm_waits(1, name~), "still waited for: " + told)
+  b.ends("c", "t2")
+  debug_assert(pt_deliver(w, b.db, b.owner, "p", [], [], WID_AT + 1L).is_ok(), "steer t2")
+  let raw = wm_taken(run)
+  debug_assert(raw.contains("words of t2") && !raw.contains("words of t1"), raw)
+  debug_assert(batch_receipt(b.db, b.owner, "p", "p1", 2, BatchReceipt::Wrote, WID_AT + 1L).is_ok(), "Wrote t2")
+  // Skip Echo so both t1 (not in pending yet) and t2 (already in pending with id=1) are unread when p1 fails.
+  let _ = actor_handle_ended_with(None, None, b.engine, b.db, b.owner, "p", "p1", Some("oversized agent reply"), b.data, 61000L, 10000L, fail_kind=TurnFailKind::Other)
+  jno_must_run(b.db, "UPDATE turns SET ended_at=COALESCE(ended_at,61000),detail=COALESCE(detail,'other: oversized agent reply') WHERE id='p1'", [])
+  debug_assert(b.owner.notices.failed.get("p") == Some(1L), "failed upto covers held t2 (id=1)")
+  let turns : Array[String] = []
+  let started : Array[String] = []
+  debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61001L).is_ok(), "deliver before owed_look")
+  debug_assert(turns.length() == 0, "held before owed_look")
+  b.remote.notified = false
+  owed_look(b.remote, b.db, b.owner)
+  debug_assert(!b.owner.notices.failed.contains("p"), "failed cleared after classifying both t1 and t2")
+  debug_assert(b.owner.notices.pending.get("p").unwrap_or([]).length() == 2, "both t2 and t1 in pending")
+  let nv = pending_newest_for(b.db, b.owner, "p")
+  debug_assert(nv is Ok(Some(v)) && b.owner.failed_input.get("p") == Some(v), "must pin both t2 and t1")
+  debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61002L).is_ok(), "deliver after owed_look")
+  debug_assert(turns.length() == 0, "must NOT auto-restart on [t2, t1]")
+  // A truly new independent notice B wakes normally.
+  b.owner.notices.keep("p", "NEW_B_AFTER_TWO", 61010L)
+  debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61011L).is_ok(), "deliver with new B")
+  debug_assert(turns.length() == 1 && started[0].contains("NEW_B_AFTER_TWO"), "new notice B wakes normally")
+  b.close()
+}
+
+test "notices_kept_lazy: R4 failed message M stays held on deliver_pending before owed_look while M2 wakes" (w : World) {
+  station_sys::set_world(w)
+  for early_m2 in [false, true] {
+    let a = og_station(w, "st-lazy-r4-m-" + (if early_m2 { "early" } else { "after" }))
+    let name = a.steered(w)
+    let b = a.again(w)
+    let (run, told) = b.takes_up("p1")
+    debug_assert(told == wm_waits(1, name~), "still waited for: " + told)
+    b.ends("c", "t2")
+    nkl_seed_human_delivery(b.db, "p")
+    debug_assert(pt_deliver(w, b.db, b.owner, "p", [], [], WID_AT + 1L).is_ok(), "steer M + t2")
+    let raw = wm_taken(run)
+    debug_assert(raw.contains("wake me") && raw.contains("words of t2"), raw)
+    debug_assert(batch_receipt(b.db, b.owner, "p", "p1", 2, BatchReceipt::Wrote, WID_AT + 1L).is_ok(), "Wrote M + t2")
+    let _ = actor_handle_ended_with(None, None, b.engine, b.db, b.owner, "p", "p1", Some("oversized agent reply"), b.data, 61000L, 10000L, fail_kind=TurnFailKind::Other)
+    jno_must_run(b.db, "UPDATE turns SET ended_at=COALESCE(ended_at,61000),detail=COALESCE(detail,'other: oversized agent reply') WHERE id='p1'", [])
+    debug_assert(b.owner.notices.failed.get("p") == Some(1L), "failed upto covers held t2")
+    let turns : Array[String] = []
+    let started : Array[String] = []
+    // Simulate actor.pion:897 running deliver_pending immediately inside on_finished before owed_look.
+    debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61001L).is_ok(), "deliver_pending before owed_look")
+    debug_assert(turns.length() == 0, "old message M must stay held while notices.failed is unresolved")
+    if !early_m2 {
+      owed_look(b.remote, b.db, b.owner)
+      debug_assert(!b.owner.notices.failed.contains("p"), "failed cleared after owed_look")
+      debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61002L).is_ok(), "deliver_pending after owed_look")
+      debug_assert(turns.length() == 0, "M + t2 + t1 stay held after owed_look")
+    }
+    jno_must_run(b.db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,10,'message','person','lin@example.com','wake two',61005)", [])
+    jno_must_run(b.db, "INSERT INTO deliveries(session,thread,n) VALUES('p',1,10)", [])
+    debug_assert(pt_deliver(w, b.db, b.owner, "p", turns, started, 61006L).is_ok(), "deliver_pending with M2")
+    debug_assert(turns.length() == 1 && started[0].contains("wake two"), "new message M2 wakes normally (early_m2=" + early_m2.to_string() + ")")
+    b.close()
+  }
+}
+
 test "notices_kept_lazy: P1-2 keep_in is atomic when each_row fails mid-stream" {
   let db = notices_store()
   insert_turn(db, "t1", 1100L)

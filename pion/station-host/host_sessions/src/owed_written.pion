@@ -107,7 +107,8 @@ fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String,
     }
     let _ = job_runs::opener_owed_unread(job_runs::RunsDb::of(db), key, child, id, again)?
     if !again { self.unread.set(id, true) }
-    if self.holds(key, id) { if again { self.mark_again(key, id) } } else if unread_failed(how) { self.mark_failed_owed(key, id) }
+    if self.holds(key, id) && again { self.mark_again(key, id) }
+    if unread_failed(how) { self.mark_failed_owed(key, id) }
   }
   self.kept_settle(key, fn(k : KeptNotice, held : Bool) -> GivenOver { if k.written && k.turn == turn { unread_went(how, k.name, held) } else { GivenWaits } }, failed=unread_failed(how))
   Ok(())
