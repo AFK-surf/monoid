@@ -192,7 +192,7 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
             Some(Num(n, _)) => n.to_int64()
             _ => match base_codec::json_get(idx, "at") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
           }
-          if handoff_long_here(owner, name) && at > 0L && now_ms - at >= HANDOFF_ID_STALE_MS {
+          if handoff_long_here(owner, name) && at > 0L && now_ms - at >= (if name.starts_with("id-") { HANDOFF_ID_STALE_MS } else { HANDOFF_OVER_STALE_MS }) {
             let _ = station_sys::unlink(fpath)
             let _ = owner.failover.handoff_names_seen.remove(name)
             verified_or_cleaned.push(name)
@@ -211,28 +211,31 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
     }
     let sk = field(meta, "session")
     let prepared = field(meta, "state") == "prepared"
-    let row_ws = match handoff_ws_of(db, sk) {
-      Ok(Some(at)) => at
-      Ok(None) => {
-        let id = field(meta, "handoffId")
-        // (one that began here is answered for as long as its name is kept)
-        if !prepared && !(handoff_record(handoff_id_path(data, id)) is Ok(None)) { continue }
-        // (a crash kept it from being staged. A chat's hand-over is over: it may have begun here, with that not written, and be
-        // another station's by now. A platform's may be tried again.)
-        if prepared && field(meta, "kind") == "chat" && handoff_keep_abandoned(data, id, sk, now_ms).is_err() { look_again = true; continue }
+    let row = match handoff_ws_of(db, sk) { Ok(at) => at; Err(_) => { if prepared { look_again = true }; continue } }
+    if prepared && field(meta, "kind") == "chat" && row != Some("coming:" + field(meta, "workspace")) {
+      if !handoff_chat_began(meta, row) {
+        if handoff_chat_never_began(owner, data, meta).is_ok() { verified_or_cleaned.push(sk) } else { look_again = true }
+      } else if handoff_write_json(fpath, with_key(meta, "state", base_codec::json_str("active"))) {
+        // (only its record could not be written then: what came for it was held till now)
         handoff_settle_prepared(owner, sk)
-        let _ = station_sys::unlink(fpath)
-        verified_or_cleaned.push(sk)
-        continue
+        owner.inbox_changed = true
+      } else {
+        look_again = true
       }
-      Err(_) => { if prepared { look_again = true }; continue }
-    }
-    if !prepared { continue }
-    if field(meta, "kind") == "chat" && row_ws != "coming:" + field(meta, "workspace") {
-      // (it began here, and went on elsewhere maybe: only its record could not be written then)
-      if handoff_write_json(fpath, with_key(meta, "state", base_codec::json_str("active"))) { handoff_settle_prepared(owner, sk) } else { look_again = true }
       continue
     }
+    if row.is_none() {
+      // (one that began here is answered for as long as its name is kept. A platform's that a crash kept from being staged may
+      // be tried again.)
+      if !prepared && !(handoff_record(handoff_id_path(data, field(meta, "handoffId"))) is Ok(None)) { continue }
+      handoff_settle_prepared(owner, sk)
+      let _ = station_sys::unlink(fpath)
+      verified_or_cleaned.push(sk)
+      continue
+    }
+    if !prepared { continue }
+    // (this station went down as the chat was to begin, before its rows said so: it is staged as it was)
+    if !(prop(meta, HANDOFF_BEGINS) is Null) && !handoff_write_json(fpath, without_key(meta, HANDOFF_BEGINS)) { look_again = true }
     if !owner.failover.handoff_prepared.contains(sk) { handoff_hold_prepared(owner, sk, meta) }
     // (called off by its origin before, and not let go of then)
     let over = match handoff_is_abandoned(data, field(meta, "handoffId")) { Ok(b) => b; Err(_) => { look_again = true; continue } }

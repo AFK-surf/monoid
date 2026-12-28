@@ -14,6 +14,13 @@ fn hn_has(at : LrStation) -> String {
   lr_one(at, "SELECT ws AS v FROM sessions WHERE key=?1") + ", " + rec + held
 }
 
+/// The record of the chat on `at` says no more than that it is to begin there.
+fn hn_to_begin(at : LrStation) -> Unit {
+  let path = handoff_in_path(at.dir, LR_KEY)
+  let rec = match handoff_read_json(path) { Some(m) => m; None => panic("no record") }
+  debug_assert(handoff_write_json(path, with_key(rec, HANDOFF_BEGINS, base_codec::json_bool(true))), "its record")
+}
+
 /// `at` hears whose the chat is, asked of move `id`: "here", "not here", or neither, `after` the time of what is staged there
 /// was over. `answer`: all that was answered.
 fn hn_hears(w : World, at : LrStation, id : String, whose : String, answer~ : String = "", after~ : Int64 = HANDOFF_OWED_MS) -> Unit {
@@ -92,7 +99,7 @@ test "handoff_named: a move called off is taken by nobody that hears of it late,
   for s in [a, b, c] { s.db.close() }
 }
 
-test "handoff_named: a word of a move that comes again once the chat began there changes nothing, though its record says yet that it is staged" (w : World) {
+test "handoff_named: a word of a move that comes again once the chat began there changes nothing, though its record says no more than that it is to" (w : World) {
   station_sys::set_world(w)
   // (where the chat is by then: there, at a third station, or deleted there)
   for since in ["here", "gone on", "deleted", "gone on, deleted"] {
@@ -110,6 +117,7 @@ test "handoff_named: a word of a move that comes again once the chat began there
     if since.starts_with("gone on") { lr_move(w, b, c, 20000L) }
     if since.ends_with("deleted") { lr_run(b, "DELETE FROM sessions WHERE key=?1") }
     debug_assert(handoff_write_json(handoff_in_path(b.dir, LR_KEY), staged), "its record as it was")
+    hn_to_begin(b)
     let at = lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1")
     let still = fn(what : String, said : String, want : String) -> Unit {
       let has = lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1") + ", " + ha_state(b)
@@ -122,8 +130,30 @@ test "handoff_named: a word of a move that comes again once the chat began there
     ])
     still("a page", match handoff_handle_chat_rows(b.db, b.owner, b.dir, "station-a", "ws-1", page, 21000L) { Ok(_) => "taken"; Err(e) => e }, "handoff is no longer in prepared state")
     // (staged anew, its first station would say of it that it went, and the third has it)
-    still("its prepare", hco_prepared(w, b, "station-a", id), if at == "none" { "refused: the handoff was called off" } else { "taken" })
+    still("its prepare", hco_prepared(w, b, "station-a", id), "taken")
     for s in [a, b, c] { s.db.close() }
+  }
+}
+
+test "handoff_named: a chat's prepare that comes again once this station went down as it staged it is refused, and the next move goes" (w : World) {
+  station_sys::set_world(w)
+  // (this station had the chat before, or never)
+  for been in [false, true] {
+    let a = lr_first("named-cut")
+    let b = lr_station("named-cut", "station-b")
+    if been {
+      lr_move(w, a, b, 1000L)
+      lr_move(w, b, a, 2000L)
+    }
+    debug_assert(hco_prepared(w, b, "station-a", "h-1") == "taken", "staged")
+    // (its records were written, its rows were not)
+    lr_run(b, if been { "UPDATE sessions SET ws='handed:ws-1' WHERE key=?1" } else { "DELETE FROM sessions WHERE key=?1" })
+    let said = hco_prepared(w, b, "station-a", "h-1")
+    debug_assert(said == "refused: the handoff was called off" && hn_has(b) == (if been { "handed:ws-1" } else { "none" }) + ", no record", said + ": " + hn_has(b))
+    lr_move(w, a, b, 10000L)
+    debug_assert(hn_has(b).starts_with("ws-1, active "), "it goes: " + hn_has(b))
+    a.db.close()
+    b.db.close()
   }
 }
 
@@ -249,7 +279,7 @@ test "handoff_named: what is staged here is kept for its time, however this stat
   b.db.close()
 }
 
-test "handoff_named: that a move was called off is kept for a day, not taken for old as this station's clock is set on" (w : World) {
+test "handoff_named: that a move was called off is kept for a month, not taken for old as this station's clock is set on" (w : World) {
   station_sys::set_world(w)
   let b = lr_station("named-old", "station-b")
   let at = 1700000000000L
@@ -258,11 +288,12 @@ test "handoff_named: that a move was called off is kept for a day, not taken for
     let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, now)
     match handoff_is_abandoned(b.dir, "h-1") { Ok(v) => v; Err(e) => panic(e) }
   }
-  let much = at + HANDOFF_ID_STALE_MS * 1000L
+  let month = 30L * 24L * 3600L * 1000L
+  let much = at + month * 1000L
   debug_assert(kept(much) && kept(much), "known here for no time yet")
   let path = handoff_abandoned_path(b.dir, "h-1")
   b.owner.failover.handoff_names_seen.set(path.slice(handoff_dir(b.dir).length() + 1, path.length()), b.owner.mono_ms() - HANDOFF_OWED_MS)
-  debug_assert(kept(at + HANDOFF_ID_STALE_MS - 1L) && !kept(at + HANDOFF_ID_STALE_MS), "a day, and no longer")
+  debug_assert(kept(at + month - 1L) && !kept(at + month), "a month, and no longer")
   b.db.close()
 }
 
@@ -314,10 +345,15 @@ test "handoff_named: letting go of what was staged leaves a chat that began here
       let a = lr_first("named-began")
       let b = lr_station("named-began", "station-b")
       let id = lr_stage(w, a, b, 10000L).handoff_id
-      // (its record could not be written as it began)
+      // (its record could not be written once it had. One that is live here did, whatever its record says.)
+      if at != "ws-1" { hn_to_begin(b) }
       lr_run(b, "UPDATE sessions SET ws='" + at + "' WHERE key=?1")
       match by {
-        "a sweep" => { let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, 90000L) }
+        "a sweep" => {
+          b.owner.inbox_changed = false
+          let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, 90000L)
+          debug_assert(b.owner.inbox_changed, at + ": what waits for it is looked at")
+        }
         "its origin's word" => hn_hears(w, b, id, "not here")
         _ => { let _ = hco_let_go(b, id) }
       }

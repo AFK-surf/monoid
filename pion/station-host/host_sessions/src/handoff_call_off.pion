@@ -20,6 +20,14 @@ fn handoff_went(db : sql_db::Db, key : String, to : String, handoff_id : String)
   }
 }
 
+/// Chat `key`, which went by hand-over `handoff_id` and never began there, is this station's again.
+fn handoff_take_back(db : sql_db::Db, key : String, handoff_id : String) -> Result[Unit, String] {
+  match db.run("DELETE FROM handed_over WHERE session=?1 AND COALESCE(handoff,?2)=?2", [base_codec::json_str(key), base_codec::json_str(handoff_id)]) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
 /// The name of one hand-over of session `key`, no two alike: each answer, clean-up and commit says which one it is about.
 fn handoff_new_id(here : String, key : String, token : Int64, now_ms : Int64) -> String {
   handoff_hash([here, key, token.to_string(), now_ms.to_string(), station_sys::random_hex(16).unwrap_or("")].join("\u{0000}"))

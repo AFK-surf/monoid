@@ -25,6 +25,8 @@ let HANDOFF_COOLDOWN_MS : Int64 = 60000L
 /// How long a chat staged here that its last station gave away waits for that one's words of what came for it meanwhile.
 let HANDOFF_OWED_MS : Int64 = 600000L
 let HANDOFF_ID_STALE_MS : Int64 = 24L * 3600L * 1000L
+// That a hand-over is over is kept for longer: its last station may be off for weeks, and is told then that its chat never began here.
+let HANDOFF_OVER_STALE_MS : Int64 = HANDOFF_ID_STALE_MS * 30L
 let HANDOFF_RECOVER_BASE_MS : Int64 = 2000L
 let HANDOFF_RECOVER_MAX_MS : Int64 = 60000L
 let HANDOFF_CHAIN_MAX : Int = 16
