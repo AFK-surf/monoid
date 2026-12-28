@@ -530,6 +530,12 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 // moved to 00_init_order.pion: debug_tools_bar
 
 ///|
+/// A device's poses, a choice of three as wide as its row, under the picture: in from the page's sides.
+fn debug_poses_bar() -> ui::Style {
+  css_kept("row w=Full px=S4 py=S2 justify=JCenter align=ACenter")
+}
+
+///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: debug_tools_column
 
