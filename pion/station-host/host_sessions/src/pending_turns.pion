@@ -480,12 +480,10 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
 }
 
 // After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
-// running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
-// The turn is told first what it could not be told as it was compacted (`tell_to_ask`), whatever waits: nothing that waits is
-// sure to be given now, so there may be no later receipt to tell it at.
-fn takes_words_again(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at_ms : Int64) -> Bool {
-  let _ = tell_to_ask(db, owner, key, run, at_ms)
-  run.can_send_batch() && has_pending_delivery(db, key, notices=Some(owner.notices))
+// running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy,
+// or the turn has yet to be told to ask for a new conversation (`tell_to_ask`).
+fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
+  run.can_send_batch() && (run.queue.ask_due || has_pending_delivery(db, key, notices=Some(owner.notices)))
 }
 
 // Handles `Request::Written(key, turn)`: commits opening turns immediately, or pairs mid-turn steers with
@@ -496,7 +494,7 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
     Some(r) if r.turn == turn => {
       if r.direct_in_flight() {
         r.clear_direct_written()
-        return Ok(takes_words_again(db, owner, key, r, at_ms))
+        return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
       if !r.opening && r.unread {
         if r.pending.is_some() { r.mark_steer_written(); r.queue.message_given() }
@@ -510,7 +508,7 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
       if !(r.compact && owner.failover.given_up.contains(key)) { clear_failed_input(owner, key) }
       if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
       background_told(owner, key, turn)
-      Ok(takes_words_again(db, owner, key, r, at_ms))
+      Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)
   }
@@ -524,7 +522,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
     Some(r) if r.turn == turn => {
       if r.direct_in_flight() {
         r.clear_direct_read()
-        return Ok(takes_words_again(db, owner, key, r, at_ms))
+        return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
       let asked = r.unread && turn_asks(db, key, turn) is Ok(true)
       if !r.opening && r.unread && r.has_steer_written() {
@@ -538,7 +536,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
       }
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
       if r.unread { r.clear_unread(); undeclare_read(db, owner, key, r, asked~) }
-      Ok(takes_words_again(db, owner, key, r, at_ms))
+      Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)
   }
@@ -1274,6 +1272,10 @@ fn deliver_pending_with(
         }
       }
     }
+  }
+  // (last, so that what people said goes first: a turn that was given some of it now is told once it read that)
+  for key in owner.active.keys() {
+    match only_keys { Some(ks) if !ks.contains(key) => (); _ => { let _ = tell_to_ask(db, owner, key, owner.active[key], now_ms) } }
   }
   if failed.length() > 0 { Err(failed[0]) } else { Ok(()) }
 }

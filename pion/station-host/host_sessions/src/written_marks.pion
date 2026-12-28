@@ -329,7 +329,7 @@ fn written_marks_told(db : sql_db::Db, owner : TurnOwner, key : String, turn : S
     let tell = fn(line : String) -> Bool { (match noted { Some(n) => n.send(line); None => false }) || run.input.send(line) }
     if let Err(e) = written_marks_taken(db, owner.notices, key, run, marks, tell) { log_err("messages its runner took not taken up: " + e.message) }
   }
-  takes_words_again(db, owner, key, run, at)
+  should_deliver_after_turn_ack(db, owner, key, run)
 }
 
 // Whether the message, letter or choice `r` names still waits to be delivered to `key`.

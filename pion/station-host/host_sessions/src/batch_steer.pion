@@ -246,7 +246,7 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
     Echo => if !q.was_read(seq) { q.echoes.set(seq, true); q.heard_read() }
   }
   steers_read(db, owner, key, r, at)?
-  Ok(takes_words_again(db, owner, key, r, at))
+  Ok(should_deliver_after_turn_ack(db, owner, key, r))
 }
 
 // What the agent read delivered, and what the turn declared before it did let go of.

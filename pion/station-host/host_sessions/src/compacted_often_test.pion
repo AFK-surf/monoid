@@ -1,8 +1,8 @@
 // One turn compacted as often as `afreshAfterCompactions` says (compacted_often.pion): its agent is told to ask for a new conversation at
-// each compaction from there on, or as soon as it read what it had yet to read then. What it asks stands in its turn's own row before it is
-// answered, until it says something else, or reads something (afresh_read_test.pion). Never where the station does not go on afresh, or
-// while something would be lost. What becomes of it: afresh_asked_test.pion. The whole way through the actor: the hub rig's
-// `long-turn-afresh`.
+// each compaction from there on, or as soon as it read what it had yet to read then, and what waits for it. What it asks stands in its
+// turn's own row before it is answered, until it says something else, or reads something (afresh_read_test.pion). Never where the station
+// does not go on afresh, or while something would be lost. What becomes of it: afresh_asked_test.pion. The whole way through the actor:
+// the hub rig's `long-turn-afresh`.
 
 import "base_codec"
 import "host_http"
@@ -197,16 +197,23 @@ fn co_deaf(db : sql_db::Db, owner : TurnOwner, run : Running, messages : Int, at
   cac_check(owner.long_chat_pending.contains(CO_KEY) == (messages > 20), at + "a long chat's note is kept")
 }
 
-// It is told to ask, and nothing else, now or with its next prompt.
-fn co_hears_ask(owner : TurnOwner, run : Running, at : String) -> Unit {
-  let told = wm_taken(run)
+// Its inbox is looked at, as its station does where a receipt asks for that: what it is given first.
+fn co_looks(w : World, db : sql_db::Db, owner : TurnOwner, run : Running, at : String) -> String {
+  cac_check(pt_deliver(w, db, owner, CO_KEY, [], [], 1750L).is_ok(), at + "looked at")
+  wm_taken(run)
+}
+
+// It is told to ask as its inbox is looked at, and nothing else, now or with its next prompt.
+fn co_hears_ask(w : World, db : sql_db::Db, owner : TurnOwner, run : Running, at : String) -> Unit {
+  let told = co_looks(w, db, owner, run, at)
   cac_check(co_says_ask(told, 8, 8), at + "told to ask: " + told)
   cac_check(wm_taken(run) == "" && !owner.long_chat_pending.contains(CO_KEY), at + "that alone")
 }
 
-// The station's own word, given last, is written and read.
-fn co_read_word(db : sql_db::Db, owner : TurnOwner) -> Unit {
-  cac_check(handle_turn_written(db, owner, CO_KEY, "t1", 1800L).is_ok() && handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1800L).is_ok(), "read")
+// The station's own word, given last, is written and read: whether its inbox is looked at for that.
+fn co_read_word(db : sql_db::Db, owner : TurnOwner) -> Bool {
+  cac_check(handle_turn_written(db, owner, CO_KEY, "t1", 1800L).is_ok(), "written")
+  handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1800L) is Ok(true)
 }
 
 test "a turn compacted with words it has yet to read is told to ask as soon as it read them, once" (w : World) {
@@ -216,36 +223,59 @@ test "a turn compacted with words it has yet to read is told to ask as soon as i
     let _ = ar_writes(w, db, owner, 1, notice, at)
     if written { cac_check(ar_says(db, owner, false), at + "written") }
     co_deaf(db, owner, run, messages, at)
-    if !written { cac_check(ar_says(db, owner, false) && wm_taken(run) == "", at + "written, not read") }
-    cac_check(ar_says(db, owner, true) && ar_noted(db, owner, 1, notice), at + "read")
-    co_hears_ask(owner, run, at)
-    co_read_word(db, owner)
+    if !written { cac_check(ar_says(db, owner, false), at + "written now") }
+    cac_check(co_looks(w, db, owner, run, at) == "", at + "not before it read them")
+    cac_check(ar_tells(db, owner, true) is Some(true) && ar_noted(db, owner, 1, notice), at + "read")
+    // (a look at another chat's)
+    cac_check(pt_deliver(w, db, owner, "chat:c2", [], [], 1750L).is_ok() && wm_taken(run) == "", at + "not by that")
+    co_hears_ask(w, db, owner, run, at)
+    cac_check(!co_read_word(db, owner) && co_looks(w, db, owner, run, at) == "", at + "not again")
     let _ = ar_writes(w, db, owner, 2, notice, at)
-    cac_check(ar_says(db, owner, false) && ar_says(db, owner, true) && wm_taken(run) == "", at + "not once more")
+    cac_check(ar_says(db, owner, false) && ar_tells(db, owner, true) is Some(false) && co_looks(w, db, owner, run, at) == "", at + "nor by what it reads next")
     engine.close()
   } } } }
 }
 
-test "a busy turn is told to ask whatever else waits: a message goes with that, or follows it as it is read where the two are not told apart" (w : World) {
-  for runtime in ["claude", "codex", "mar", "vibe", "copilot", "agy"] { for command in [false, true] {
-    let at = "beside, " + runtime + (if command { ", a command: " } else { ": " })
+test "a busy turn is given first what waits for it, and told to ask once it read that too" (w : World) {
+  for runtime in ["claude", "codex", "mar", "vibe", "copilot", "agy"] {
+    let at = "waits, " + runtime + ": "
     let (engine, db, owner, run) = co_on(w, at, runtime, 3)
     let _ = ar_writes(w, db, owner, 1, false, at)
     cac_check(ar_says(db, owner, false), at + "written")
     co_deaf(db, owner, run, 3, at)
-    // (a command is the station's own to do: no receipt follows it)
-    if command { co_put(db, "UPDATE entries SET text='-compact' WHERE thread=5 AND n=2", []) }
     co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,2,?1)", [base_codec::json_str(CO_KEY)])
-    let gives = fn() -> String { cac_check(pt_deliver(w, db, owner, CO_KEY, [], [], 1750L).is_ok(), at + "looked at"); wm_taken(run) }
-    cac_check(ar_says(db, owner, true), at + "read")
-    co_hears_ask(owner, run, at)
-    if !run.queue.apart {
-      cac_check(gives() == "", at + "one at a time")
-      cac_check(handle_turn_written(db, owner, CO_KEY, "t1", 1760L).is_ok() && handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1760L) is Ok(true), at + "the word to ask read")
-    }
-    cac_check(if command { gives() == "" } else { gives().contains("msg") }, at + "then the message, never the command")
+    cac_check(ar_tells(db, owner, true) is Some(true), at + "read")
+    let given = co_looks(w, db, owner, run, at)
+    cac_check(given.contains("msg") && !given.contains("has been compacted") && wm_taken(run) == "", at + "the message alone: " + given)
+    cac_check(ar_says(db, owner, false) && co_looks(w, db, owner, run, at) == "", at + "written, not read")
+    cac_check(ar_tells(db, owner, true) is Some(true) && ar_noted(db, owner, 2, false), at + "read too")
+    co_hears_ask(w, db, owner, run, at)
     engine.close()
-  } }
+  }
+}
+
+test "a busy turn is told to ask only once a command of its chat is done, and not one that this stopped" (w : World) {
+  for said in ["-compact", "-stop"] {
+    let at = said + ": "
+    let (engine, db, owner, run) = co_on(w, at, "copilot", 3)
+    let _ = ar_writes(w, db, owner, 1, false, at)
+    cac_check(ar_says(db, owner, false), at + "written")
+    co_deaf(db, owner, run, 3, at)
+    co_put(db, "UPDATE entries SET text=?1 WHERE thread=5 AND n=2", [base_codec::json_str(said)])
+    co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,2,?1)", [base_codec::json_str(CO_KEY)])
+    cac_check(ar_tells(db, owner, true) is Some(true), at + "read")
+    let asked : Array[String] = []
+    let looked = deliver_pending_with_bare(w, db, owner, Some([CO_KEY]), fn(_, _, _) {}, fn(_) { true }, fn(_) { None }, fn(_, _, _, _, _) { true }, fn(_) {}, fn(_, _, _, _, _, _, _, _) { panic("a turn begun") }, 1750L,
+      on_command=Some(fn(key, cmd, _mark) { asked.push(key); owner.rooms.schedule_thread_command(key, cmd, 5L, 2L) }))
+    cac_check(looked.is_ok() && asked.length() == 1 && wm_taken(run) == "", at + "asked for, not done")
+    // (no receipt follows it: its inbox is looked at as it is done)
+    cac_check(owner.rooms.take_pending_thread_command().is_some() && take_thread_command(db, CO_KEY, 5L, 2L, 1760L), at + "done")
+    if said == "-stop" {
+      owner.stopping.set(CO_KEY, "t1")
+      cac_check(co_looks(w, db, owner, run, at) == "", at + "stopped, told nothing")
+    } else { co_hears_ask(w, db, owner, run, at) }
+    engine.close()
+  }
 }
 
 test "a turn compacted while anything else keeps it from taking words is told to ask once it takes some" (w : World) {
@@ -264,21 +294,24 @@ test "a turn compacted while anything else keeps it from taking words is told to
       // (of the long chat it may be told as ever)
       let _ = handle_compacted(db, owner, CO_KEY, "t1", now_ms=1600L)
       for _n in 0..<2 { cac_check(!wm_taken(run).contains("has been compacted"), at + "not told to ask now") }
-      if run.direct_in_flight() { co_read_word(db, owner) }
+      if run.direct_in_flight() { let _ = co_read_word(db, owner) }
     } else { co_deaf(db, owner, run, 21, at) }
-    match how {
-      "begins" => cac_check(handle_turn_written(db, owner, CO_KEY, "t1", 1700L).is_ok(), "begun")
+    if how != "full" { cac_check(co_looks(w, db, owner, run, at) == "", at + "nor by a look") }
+    let looks = match how {
+      "begins" => handle_turn_written(db, owner, CO_KEY, "t1", 1700L) is Ok(true)
       "reminded" => co_read_word(db, owner)
-      "reminded, read before written" => cac_check(handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1700L).is_ok() && wm_taken(run) == "" && handle_turn_written(db, owner, CO_KEY, "t1", 1700L).is_ok(), "read")
-      "taken up" => { let _ = written_marks_told(db, owner, CO_KEY, "t1", "", 1700L, wm_log) }
+      "reminded, read before written" => handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1700L).is_ok() && co_looks(w, db, owner, run, at) == "" && handle_turn_written(db, owner, CO_KEY, "t1", 1700L) is Ok(true)
+      "taken up" => written_marks_told(db, owner, CO_KEY, "t1", "", 1700L, wm_log)
+      "full" => true
       "read, not noted" => {
         cac_check(db.set_busy_timeout_ms(0).is_ok(), "no wait for a lock")
-        owe_locked(db, fn() -> Unit { cac_check(!ar_says(db, owner, true) && wm_taken(run) == "", at + "refused, so told nothing yet") })
-        ar_again(db, owner)
+        owe_locked(db, fn() -> Unit { cac_check(!ar_says(db, owner, true) && wm_taken(run) == "", at + "refused") })
+        settle_owed_acks(None, db, owner, 1800L, all=true)
       }
-      _ => { let _ = ar_writes(w, db, owner, 1, false, at); cac_check(ar_says(db, owner, false) && ar_says(db, owner, true), "something read") }
+      _ => { let _ = ar_writes(w, db, owner, 1, false, at); ar_says(db, owner, false) && ar_tells(db, owner, true) is Some(true) }
     }
-    co_hears_ask(owner, run, at)
+    cac_check(looks, at + "its inbox is looked at")
+    co_hears_ask(w, db, owner, run, at)
     engine.close()
   }
 }
@@ -298,12 +331,12 @@ test "a turn that takes no more words, or needs none, is not told to ask by what
       "station stopping" => host_runtime::cancel(owner.stop)
       _ => ()
     }
-    cac_check(ar_says(db, owner, true) && ar_noted(db, owner, 1, false) && wm_taken(run) == "", at + "read, told nothing")
+    cac_check(ar_says(db, owner, true) && ar_noted(db, owner, 1, false) && co_looks(w, db, owner, run, at) == "", at + "read, told nothing")
     // (what is not due as it is looked at is not till the next compaction)
     if how == "under it" {
       co_put(db, "UPDATE sessions SET compactions=8", [])
       let _ = ar_writes(w, db, owner, 2, false, at)
-      cac_check(ar_says(db, owner, false) && ar_says(db, owner, true) && wm_taken(run) == "", at + "nor of a number that it was not told at")
+      cac_check(ar_says(db, owner, false) && ar_tells(db, owner, true) is Some(false) && co_looks(w, db, owner, run, at) == "", at + "nor of a number that it was not told at")
     }
     engine.close()
   }
