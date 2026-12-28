@@ -61,7 +61,25 @@ fn silent_retries_of(owner : TurnOwner, key : String) -> Int {
 fn net_tries_told(db : sql_db::Db, key : String) -> (Int, Int, Bool) {
   // (more there are not in a row: `transient_step`)
   let most = sessions_actors::NET_RETRY_MOST + sessions_actors::SILENT_RETRY_MOST
-  let tries = match db.all("SELECT outcome,declared,detail,(SELECT notice FROM entries WHERE thread=about_thread AND n=about_n) AS notice FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT " + most.to_string(), [base_codec::json_str(key)]) { Ok(rows) => rows; Err(_) => [] }
+  let key_arg = [base_codec::json_str(key)]
+  let tail = " FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT "
+  match db.first("SELECT outcome,declared,detail" + tail + "1", key_arg) {
+    Ok(Some(first)) if is_net_wait(first) => ()
+    _ => return (0, 0, false)
+  }
+  let notice_col = "CASE WHEN typeof(outcome)='text' AND outcome='failed' AND typeof(declared)='text' AND declared='waiting' AND typeof(detail)='text' AND substr(detail,1,8)='network:' THEN (SELECT notice FROM entries WHERE thread=about_thread AND n=about_n) ELSE '' END AS notice"
+  let select_head = "SELECT outcome,declared,detail," + notice_col + tail
+  let first_batch = if most < 8 { most } else { 8 }
+  let mut tries = match db.all(select_head + first_batch.to_string(), key_arg) {
+    Ok(rows) => rows
+    Err(_) => return (0, 0, false)
+  }
+  if tries.length() == first_batch && first_batch < most && is_net_wait(tries[first_batch - 1]) {
+    tries = match db.all(select_head + most.to_string(), key_arg) {
+      Ok(rows) => rows
+      Err(_) => return (0, 0, false)
+    }
+  }
   let mut net_tries = 0
   let mut silent = 0
   let mut latest = false
