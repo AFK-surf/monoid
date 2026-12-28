@@ -1,0 +1,102 @@
+import "base_codec"
+import "sql"
+
+fn php_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("prefs_hot_path_cache_test: " + msg)
+  }
+}
+
+fn php_large_prefs(n : Int) -> base_codec::Json {
+  let tabs : Array[(String, base_codec::Json)] = []
+  let jobs : Array[(String, base_codec::Json)] = []
+  let sidebars : Array[(String, base_codec::Json)] = []
+  for i in 0..<n {
+    let idx = (1000 + i).to_string()
+    let k = "ws-01M3HNG540559HJG7H4RCWW/st-0:" + idx
+    tabs.push((k, base_codec::json_obj([
+      ("active", base_codec::json_str("messages")),
+      ("at", base_codec::json_int(1790000000 + i)),
+      ("tabs", base_codec::json_arr([base_codec::json_str("messages"), base_codec::json_str("files")])),
+    ])))
+    jobs.push(("ws-" + idx, base_codec::json_arr([base_codec::json_str("j-" + idx)])))
+    sidebars.push(("ws-" + idx, base_codec::json_str("280,closed")))
+  }
+  base_codec::json_obj([
+    ("appearance", base_codec::json_str("light")),
+    ("chatTabs", base_codec::json_obj(tabs)),
+    ("jobsSeen", base_codec::json_obj(jobs)),
+    ("sidebars", base_codec::json_obj(sidebars)),
+  ])
+}
+
+test "prefs_base_sig_cached invalidates on prefs write and invalidate_caches" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let raw_a = base_codec::json_stringify(php_large_prefs(60))
+  m.account_docs.set(PREFS_DOC_NAME, raw_a)
+  let want_a = prefs_base_sig_meta(raw_a)
+  let got_a = prefs_base_sig_cached(db, 0L, raw_a)
+  php_must(got_a.0 == want_a.0 && got_a.1 == want_a.1, "cold sig matches exact FNV-1a")
+  php_must(db.json_caches.get("account_doc:" + PREFS_BASE_SIG_CACHE_NAME).is_some(), "sig cached")
+
+  // Foreign write of prefs evicts cached sig and recomputes exact hash for new bytes
+  let raw_b = base_codec::json_stringify(php_large_prefs(65))
+  let _ = put_account_doc(db, PREFS_DOC_NAME, raw_b)
+  php_must(db.json_caches.get("account_doc:" + PREFS_BASE_SIG_CACHE_NAME).is_none(), "prefs write evicts sig")
+  let want_b = prefs_base_sig_meta(raw_b)
+  let got_b = prefs_base_sig_cached(db, 0L, raw_b)
+  php_must(got_b.0 == want_b.0 && got_b.1 == want_b.1 && got_b.1 != got_a.1, "recomputed sig matches raw_b")
+
+  // invalidate_caches clears both sig and validated caches
+  let m2 = RowCacheMockDb::new()
+  let db2 = rc_open(m2)
+  let _ = prefs_base_sig_cached(db2, 0L, raw_a)
+  row_cache_put_account_doc_json(db2, 0L, PREFS_VALID_CACHE_NAME, base_codec::json_obj([]))
+  php_must(db2.json_caches.length() == 2, "both sig and valid cached")
+  db2.invalidate_caches()
+  php_must(db2.json_caches.length() == 0, "invalidate_caches clears prefs sig and valid caches")
+}
+
+test "apply_prefs_patch_checked matches apply_prefs_patch across fast-path and fallback cases" {
+  let raw = php_large_prefs(200)
+  let base = match apply_prefs_patch(raw, base_codec::json_obj([]), false, 1790001000L) {
+    Ok(d) => d
+    Err(e) => panic("base invalid: " + e)
+  }
+  let extra_jobs : Array[base_codec::Json] = []
+  for i in 0..<(JOBS_SEEN_KEPT + 5) {
+    extra_jobs.push(base_codec::json_str("j-trim-" + i.to_string()))
+  }
+  let patches : Array[(String, base_codec::Json, Bool)] = [
+    ("chatTabs update existing", base_codec::json_obj([("chatTabs", base_codec::json_obj([("ws-01M3HNG540559HJG7H4RCWW/st-0:1005", base_codec::json_obj([("active", base_codec::json_str("files")), ("tabs", base_codec::json_arr([base_codec::json_str("messages")]))]))]))]), false),
+    ("chatTabs insert at cap 200", base_codec::json_obj([("chatTabs", base_codec::json_obj([("ws-01M3HNG540559HJG7H4RCWW/st-0:9999", base_codec::json_obj([("active", base_codec::json_str("files")), ("tabs", base_codec::json_arr([base_codec::json_str("files")]))]))]))]), false),
+    ("chatTabs delete", base_codec::json_obj([("chatTabs", base_codec::json_obj([("ws-01M3HNG540559HJG7H4RCWW/st-0:1005", base_codec::json_null())]))]), false),
+    ("chatTabs missing tabs rejected", base_codec::json_obj([("chatTabs", base_codec::json_obj([("ws-01M3HNG540559HJG7H4RCWW/st-0:1005", base_codec::json_obj([("active", base_codec::json_str("files"))]))]))]), false),
+    ("sidebars update", base_codec::json_obj([("sidebars", base_codec::json_obj([("ws-1002", base_codec::json_str("320"))]))]), false),
+    ("sidebars fill skips existing", base_codec::json_obj([("sidebars", base_codec::json_obj([("ws-1002", base_codec::json_str("320"))]))]), true),
+    ("jobsSeen trims above cap", base_codec::json_obj([("jobsSeen", base_codec::json_obj([("ws-1002", base_codec::json_arr(extra_jobs))]))]), false),
+    ("trouble invalid key rejected", base_codec::json_obj([("trouble", base_codec::json_obj([("no-newline", base_codec::json_str("ok"))]))]), false),
+    ("qcc invalid value rejected", base_codec::json_obj([("qcc", base_codec::json_obj([("ws-1002", base_codec::json_int(123))]))]), false),
+    ("listFilter cleaned when touched", base_codec::json_obj([("listFilter", base_codec::json_obj([("ws-1", base_codec::json_str("bogus"))]))]), false),
+    ("scalar appearance", base_codec::json_obj([("appearance", base_codec::json_str("dark"))]), false),
+  ]
+  for tc in patches {
+    let (label, patch, fill) = tc
+    let want = apply_prefs_patch(base, patch, fill, 1790002000L)
+    let got = apply_prefs_patch_checked(base, patch, fill, 1790002000L, true)
+    match (want, got) {
+      (Ok(w), Ok(g)) => php_must(base_codec::json_stringify(w) == base_codec::json_stringify(g), label + ": ok mismatch")
+      (Err(we), Err(ge)) => php_must(we == ge, label + ": err mismatch " + we + " != " + ge)
+      _ => php_must(false, label + ": Ok/Err mismatch")
+    }
+  }
+  // Unsorted map fallback still matches apply_prefs_patch verbatim
+  let uns = base_codec::json_obj([
+    ("sidebars", base_codec::json_obj([("ws-2", base_codec::json_str("280,closed")), ("ws-1", base_codec::json_str("240"))])),
+  ])
+  let p_uns = base_codec::json_obj([("sidebars", base_codec::json_obj([("ws-1", base_codec::json_str("320"))]))])
+  let w_uns = match apply_prefs_patch(uns, p_uns, false, 1790002000L) { Ok(d) => base_codec::json_stringify(d); Err(e) => panic(e) }
+  let g_uns = match apply_prefs_patch_checked(uns, p_uns, false, 1790002000L, true) { Ok(d) => base_codec::json_stringify(d); Err(e) => panic(e) }
+  php_must(w_uns == g_uns, "unsorted fallback mismatch")
+}

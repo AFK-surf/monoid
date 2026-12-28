@@ -604,7 +604,7 @@ pub fn get_account_doc(db : sql::Sql, name : String) -> sql::SqlResult[Option[St
 
 /// Read and parse a non-prefs `account_doc` row via `db.json_caches` (`prefs*` bypasses to avoid overlay collision).
 pub fn get_account_doc_json(db : sql::Sql, name : String) -> sql::SqlResult[Option[Result[base_codec::Json, String]]] {
-  let is_prefs = name == PREFS_DOC_NAME || name == PREFS_BASE_CACHE_NAME || name == PREFS_OVERLAY_DOC_NAME
+  let is_prefs = name == PREFS_DOC_NAME || name == PREFS_BASE_CACHE_NAME || name == PREFS_BASE_SIG_CACHE_NAME || name == PREFS_VALID_CACHE_NAME || name == PREFS_OVERLAY_DOC_NAME
   if !is_prefs && row_cache_get_account_doc_json(db, name) is Some(j) { return sql::SqlResult::Ok(Some(Ok(j))) }
   match get_account_doc_with_gen(db, name) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
