@@ -25,7 +25,7 @@ import { isSocketOpen, sendIfOpen } from "./ws-send";
 import { pushStationMissedSchedule } from "./push";
 import { stationDueFrom, STATION_DUE_GRACE_MS } from "./station-due";
 
-type StationDue = { station: string; next_due_at: number; alerted: boolean };
+type StationDue = { next_due_at: number; alerted: boolean };
 
 /** How long a station's socket opening is taken as noted (`fetch`): one replacing it meanwhile, same version, only reads its state. */
 const STATION_SEEN_WINDOW_SEC = 300;
@@ -611,7 +611,7 @@ export class Station extends DurableObject<Env> {
   }
 
   // Called only by the authenticated presence socket, or by the Directory when it holds that socket.
-  async stationScheduleDue(station: string, next: number | null): Promise<void> {
+  async stationScheduleDue(next: number | null): Promise<void> {
     if (next === null) {
       this.ctx.storage.kv.delete("scheduleDue");
       return;
@@ -620,7 +620,7 @@ export class Station extends DurableObject<Env> {
     if (prior?.next_due_at === next) {
       if (prior.alerted) return;
     } else {
-      this.ctx.storage.kv.put("scheduleDue", { station, next_due_at: next, alerted: false } satisfies StationDue);
+      this.ctx.storage.kv.put("scheduleDue", { next_due_at: next, alerted: false } satisfies StationDue);
     }
     await this.#armPresenceAlarm(next + STATION_DUE_GRACE_MS);
   }
@@ -645,7 +645,7 @@ export class Station extends DurableObject<Env> {
     }
     const due = stationDueFrom(parsed);
     if (due !== undefined) {
-      if (hasCap(caps, CAP_SCHEDULE_DUE) && !dropped && isSocketOpen(ws)) await this.stationScheduleDue(station, due);
+      if (hasCap(caps, CAP_SCHEDULE_DUE) && !dropped && isSocketOpen(ws)) await this.stationScheduleDue(due);
       return;
     }
     if (parsed !== null && typeof parsed === "object" && parsed.type === "org_rpc_reply") {
@@ -732,7 +732,8 @@ export class Station extends DurableObject<Env> {
       const at = due.next_due_at + STATION_DUE_GRACE_MS;
       if (at <= now) {
         this.ctx.storage.kv.put("scheduleDue", { ...due, alerted: true } satisfies StationDue);
-        await pushStationMissedSchedule(this.env, due.station);
+        const station = this.ctx.id.name;
+        if (station) await pushStationMissedSchedule(this.env, station);
       } else {
         next = Math.min(next, at);
       }

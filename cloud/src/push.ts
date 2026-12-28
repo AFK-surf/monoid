@@ -659,7 +659,7 @@ export async function pushStationMissedSchedule(env: Env, station: string): Prom
     seen.add(key);
     sends.push({ device, said: () => ({
       type: "notice", kind: "failed", workspace, at,
-      title: tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: station.slice(0, 8) }),
+      title: tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: targets.stationName ?? station.slice(0, 8) }),
       body: tr(device.lang ?? "zh", "cloud.notice.stationScheduleMissed"),
       tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
     }) });

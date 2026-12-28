@@ -418,7 +418,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
       let check_ended = j.watch && (j.state is station_jobs::JobState::Exited || j.state is station_jobs::JobState::Failed) && job_store_state(db, j.id) == "running"
       let extra = if words == "" && !check_ended { None } else { Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         let at = host_shim::wall_ms()
-        if check_ended { job_check_watch_exit_in_tx(t, j.id, j.ran_at.unwrap_or(j.started_at), j.exit_code.unwrap_or(1), at, data)? }
+        if check_ended { job_check_watch_exit_in_tx(t, j.id, j.exit_code.unwrap_or(1), at, data)? }
         notices.ahead_in_tx(t, j.session, words, "", at)
       }) }
       match persist_job_state(db, schedule, j, jobs=Some(jobs), also=extra) {

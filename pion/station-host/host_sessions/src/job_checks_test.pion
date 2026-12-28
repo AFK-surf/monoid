@@ -1,3 +1,6 @@
+import "job_runs"
+import "station_jobs"
+import "base_codec"
 import "sql_db"
 import "station_sys"
 
@@ -12,26 +15,39 @@ test "job checks alert once for silence and recover only on a report" (w : World
       job_check_report_in_tx(t, id, outcome, at, data)
     }).is_ok(), "the check report is persisted")
   }
-  let exited = fn(at : Int64, started : Int64) {
+  let exited = fn(at : Int64, code : Int) {
     debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      job_check_watch_exit_in_tx(t, "watch", started, 0, at, data)
+      job_check_watch_exit_in_tx(t, "watch", code, at, data)
     }).is_ok(), "the process exit is persisted")
   }
+  exited(9L, 0)
+  js_must(entries_count(db) == 0, "a watch can end successfully without a report")
   said("watch", "noop", 10L)
-  exited(11L, 2L)
+  exited(11L, 0)
   debug_assert(entries_count(db) == 0, "an explicit clean report stays quiet")
-  exited(21L, 20L)
-  exited(23L, 22L)
-  debug_assert(entries_count(db) == 1, "exit zero without a report opens one incident")
+  exited(21L, 1)
+  exited(23L, 1)
+  debug_assert(entries_count(db) == 1, "nonzero watch exits open one incident")
   said("watch", "ok", 24L)
   said("watch", "noop", 25L)
   debug_assert(entries_count(db) == 2, "success recovers once")
-  said("schedule", "failed", 30L)
+  let notices = InboxNotices::new()
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let command = fn(code : Int, at : Int64) {
+    let run = db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+      job_runs::job_run_open_in_tx(t, "schedule", "schedule", at, "")
+    }).unwrap_or("")
+    js_must(run != "", "command run installed")
+    schedule_finish_command(db, jobs, notices, "schedule", code, run, "", false)
+  }
+  command(0, 29L)
+  command(1, 30L)
   debug_assert(entries_count(db) == 2, "one ordinary failure stays quiet")
-  said("schedule", "failed", 31L)
-  said("schedule", "failed", 32L)
+  command(1, 31L)
+  command(1, 32L)
   debug_assert(entries_count(db) == 3, "consecutive failures alert once")
-  said("schedule", "ok", 33L)
+  command(0, 33L)
+  command(0, 34L)
   debug_assert(entries_count(db) == 4, "the scheduled check recovers")
   debug_assert(db.run("UPDATE job_checks SET deadline=100 WHERE job_id='schedule'", []).is_ok(), "schedule deadline")
   debug_assert(expire_job_checks(db, 99L, data).is_ok(), "before deadline")
@@ -45,5 +61,29 @@ test "job checks alert once for silence and recover only on a report" (w : World
   said("watch", "failed", 104L)
   said("watch", "failed", 105L)
   debug_assert(entries_count(db) == 7, "a watch explicitly reporting failure alerts once")
+  let wake = fn(at : Int64, outcome : String, declared : Option[String]) {
+    let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let run = job_runs::job_run_open_in_tx(t, "schedule", "schedule", at, "")?
+      let _ = t.run("UPDATE job_runs SET turn_id='wake-turn' WHERE id=?1", [base_codec::json_str(run)])?
+      let _ = job_runs::job_runs_turn_ended(job_runs::RunsDb::of(t), "wake-turn", outcome, Some("account unavailable"), declared, at, schedule_result=Some(fn(id : String, result : String, ended : Int64) -> Result[Unit, sql_db::SqlError] {
+        job_check_schedule_result(t, id, result, ended, data)
+      }))?
+      Ok(())
+    })
+    js_must(ok.is_ok(), "wake settled")
+  }
+  let cache = ScheduleDueCache::new()
+  js_must(schedule_next_due_cached(db, cache, 1L, read_due=next_job_check_due).unwrap_or(Some(0L)).is_none(), "cache starts empty")
+  js_must(db.run("UPDATE job_checks SET deadline=200 WHERE job_id='schedule'", []).is_ok(), "wake deadline")
+  js_must(schedule_next_due_cached(db, cache, 2L, read_due=next_job_check_due).unwrap_or(None) == Some(200L), "cache sees an armed deadline")
+  wake(106L, "completed", Some("all_done"))
+  js_must(schedule_next_due_cached(db, cache, 3L, read_due=next_job_check_due).unwrap_or(Some(0L)).is_none(), "successful wake clears cached deadline")
+  wake(107L, "failed", None)
+  wake(108L, "failed", None)
+  wake(109L, "failed", None)
+  js_must(entries_count(db) == 8, "failed wakes alert once")
+  wake(110L, "completed", Some("waiting"))
+  wake(111L, "completed", Some("all_done"))
+  js_must(entries_count(db) == 9, "successful wake recovers once")
   db.close()
 }

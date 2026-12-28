@@ -30,8 +30,8 @@ fn ScheduleDueCache::new() -> ScheduleDueCache {
   { valid: false, conn: 0L, shared_gen: 0, dv: 0L, dv_checked_mono: 0L, next_due: None }
 }
 
-fn schedule_next_due_cached(db : sql_db::Db, cache : ScheduleDueCache, mono_ms : Int64) -> Result[Option[Int64], sql_db::SqlError] {
-  if db.is_closed() || !db.autocommit() { return job_runs::schedule_next_due(db) }
+fn schedule_next_due_cached(db : sql_db::Db, cache : ScheduleDueCache, mono_ms : Int64, read_due~ : (sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] = job_runs::schedule_next_due) -> Result[Option[Int64], sql_db::SqlError] {
+  if db.is_closed() || !db.autocommit() { return read_due(db) }
   let conn = db.conn_token()
   let gen = sql_db::jobs_schedule_write_gen()
   let hit = cache.valid && cache.conn == conn && cache.shared_gen == gen
@@ -48,7 +48,7 @@ fn schedule_next_due_cached(db : sql_db::Db, cache : ScheduleDueCache, mono_ms :
     _ => ()
   }
   cache.valid = false
-  let due = job_runs::schedule_next_due(db)?
+  let due = read_due(db)?
   match before {
     Ok(v) if !db.is_closed() && db.autocommit() && sql_db::jobs_schedule_write_gen() == gen => {
       cache.conn = conn
@@ -170,11 +170,10 @@ fn schedule_tell(jobs : station_jobs::JobManager, notices : InboxNotices, sessio
 // A schedule's command ended `code` (`JobManager::take_once_exited`): its run `ok`, quiet (or its agent woken with its
 // prompt, the run handed to that turn), else `failed` with its output's end, its agent told.
 fn schedule_once_exited(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, ended : station_jobs::OnceRun) -> Unit {
-  let job_id = ended.job_id
-  let code = ended.code
-  let run = ended.run_id
-  let prompt = ended.prompt
-  let manual = ended.manual
+  schedule_finish_command(db, jobs, notices, ended.job_id, ended.code, ended.run_id, ended.prompt, ended.manual)
+}
+
+fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, job_id : String, code : Int, run : String, prompt : String, manual : Bool) -> Unit {
   let row = match station_store::get_job(db, job_id) { Ok(Some(r)) => r; _ => return }
   let now = host_shim::wall_ms()
   // (a run stopped wakes nobody, whatever its command said as it ended)
@@ -190,7 +189,7 @@ fn schedule_once_exited(db : sql_db::Db, jobs : station_jobs::JobManager, notice
   let words = if code != 0 && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), tail) } else { "" }
   let exited_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let implicit = job_runs::schedule_run_exited_in_tx(t, run, code.to_int64(), tail, now)?
-    if implicit && !stopped { job_check_note_in_tx(t, job_id, CheckFailed, now, jobs.data_dir)? }
+    if implicit && !stopped { job_check_note_in_tx(t, job_id, if code == 0 { Success } else { CheckFailed }, now, jobs.data_dir)? }
     if words == "" { Ok(()) } else { notices.ahead_in_tx(t, row.session_key, words, "", now) }
   }).is_ok()
   if !exited_ok { notices.ahead = None }

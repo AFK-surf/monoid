@@ -839,7 +839,7 @@ export class DirectoryStations {
    * (lowercased) the registrations of the workspace's members signed in with it. When `includeManagers` is true, also
    * returns push registrations of workspace owners and admins. Null for a station not in it.
    */
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; stationName?: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
     const memberships = this.#db.memberships(station);
     const workspace = wanted ?? memberships[0];
     if (!workspace || !memberships.includes(workspace)) return null;
@@ -923,9 +923,13 @@ export class DirectoryStations {
       ...Object.values(normalDevices),
       ...(normalManagers ? [normalManagers] : []),
     ]);
+    const stationName = includeManagers
+      ? this.#db.one("SELECT name FROM station_members WHERE workspace = ? AND station = ?", workspace, station)?.name
+      : undefined;
     return {
       workspace,
       devices,
+      ...(typeof stationName === "string" && stationName.trim() ? { stationName } : {}),
       ...(includeManagers ? { managers } : {}),
       ...(moved.length ? { moved } : {}),
       ...(Object.keys(normalDevices).length ? { normalDevices } : {}),

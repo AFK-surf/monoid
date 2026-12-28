@@ -53,14 +53,13 @@ fn job_check_report_in_tx(db : sql_db::Db, id : String, outcome : String, at : I
   job_check_note_in_tx(db, id, CheckFailed, at, data, urgent=watch)
 }
 
-fn job_check_watch_exit_in_tx(db : sql_db::Db, id : String, started : Int64, exit : Int, at : Int64, data : String) -> Result[Unit, sql_db::SqlError] {
-  if exit == 0 {
-    match db.first("SELECT 1 FROM job_checks WHERE job_id=?1 AND reported_at>=?2", [base_codec::json_str(id), sql_db::int64_to_json(started)])? {
-      Some(_) => return Ok(())
-      None => ()
-    }
-  }
-  job_check_note_in_tx(db, id, if exit == 0 { Missed } else { CheckFailed }, at, data, urgent=true)
+fn job_check_schedule_result(db : sql_db::Db, id : String, outcome : String, at : Int64, data : String) -> Result[Unit, sql_db::SqlError] {
+  job_check_note_in_tx(db, id, if outcome == "failed" { CheckFailed } else { Success }, at, data)
+}
+
+fn job_check_watch_exit_in_tx(db : sql_db::Db, id : String, code : Int, at : Int64, data : String) -> Result[Unit, sql_db::SqlError] {
+  if code == 0 { return Ok(()) }
+  job_check_note_in_tx(db, id, CheckFailed, at, data, urgent=true)
 }
 
 // The sessions actor handles deadlines even when the account has a queued turn.

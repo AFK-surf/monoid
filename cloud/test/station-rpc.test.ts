@@ -143,6 +143,7 @@ test("station scheduled deadline reports replace, expire once and clear", async 
   const alarms: number[] = [];
   let pushes = 0;
   const station = new Station({
+    id: { name: STATION_ID },
     setWebSocketAutoResponse() {},
     getWebSockets: () => [],
     storage: {

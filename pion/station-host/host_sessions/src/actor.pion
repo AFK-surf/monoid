@@ -488,6 +488,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let slack_answered = remoting.slack_answered
     let slack_shown = SlackCardsShown::new()
     let schedule_due_cache = ScheduleDueCache::new()
+    let job_check_due_cache = ScheduleDueCache::new()
     let telegram_shown = TelegramCardsShown::new()
     let upkeep_gate = JobUpkeepGate::new()
     let mut serving = false
@@ -1167,9 +1168,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (the next schedule due, what is due fired first: job_schedules.pion)
         let told_before = notices.serial
         let checks_now = clock_now_ms(w)
-        let checked = expire_job_checks(db, checks_now, data)
+        let mono = owner.mono_ms()
+        let before = schedule_next_due_cached(db, job_check_due_cache, mono, read_due=next_job_check_due)
+        let checked = match before {
+          Ok(Some(at)) if at <= checks_now => expire_job_checks(db, checks_now, data)
+          Ok(_) => Ok(())
+          Err(e) => Err(e)
+        }
         let sched_ms = schedules_wait(db, jobs, notices, checks_now, cache=Some(schedule_due_cache), mono_ms=owner.mono_ms())
-        let pending = next_job_check_due(db)
+        let pending = schedule_next_due_cached(db, job_check_due_cache, mono, read_due=next_job_check_due)
         let check_due = match (checked, pending) {
           (Ok(_), Ok(at)) => at
           _ => Some(checks_now + 1000L)

@@ -613,7 +613,7 @@ export class DirectorySockets {
     if (!isSocketOpen(pair[1])) return Response.json({ error: "station_disconnected" }, { status: 503 });
     await this.#earlier(Date.now() + SILENT_MS);
     if (isSocketOpen(pair[1]) && hadDue && !hasCap(header(request, "caps"), CAP_SCHEDULE_DUE)) {
-      this.#db.ctx.waitUntil(this.#db.env.STATIONS.getByName(station).stationScheduleDue(station, null));
+      this.#db.ctx.waitUntil(this.#db.env.STATIONS.getByName(station).stationScheduleDue(null));
     }
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
@@ -762,7 +762,7 @@ export class DirectorySockets {
     let due: number | null | undefined;
     try { due = stationDueFrom(JSON.parse(message)); } catch { return; }
     if (due !== undefined) {
-      if (hasCap(attachment.caps, CAP_SCHEDULE_DUE)) await this.#db.env.STATIONS.getByName(attachment.station).stationScheduleDue(attachment.station, due);
+      if (hasCap(attachment.caps, CAP_SCHEDULE_DUE)) await this.#db.env.STATIONS.getByName(attachment.station).stationScheduleDue(due);
       return;
     }
     await this.said(attachment.station, message, (frame) => {
