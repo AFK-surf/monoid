@@ -180,10 +180,23 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
   let t6 = lta_anew(rig, key, "a late word")
   rig_assert(notices("afreshCompactions") == 3L && notices("stopped") == 0L, "its chat told each time")
 
+  // One that ends with no state is asked for one in its conversation, in words that name this one too: said then, it counts as well.
+  lta_grows(rig, t6, "unsaid-" + runtime)
+  let _ = rig.mcp_ok(t6.credential, "chat_list", base_codec::json_obj([]))
+  t6.complete()
+  let nudged = rig.wait_turn()
+  rig_assert(nudged.key == key && nudged.prompt.contains("Your turn ended without a state") && nudged.prompt.contains("- afresh: only where a station notice asked"), "asked for its state: " + nudged.prompt)
+  rig_assert(rig.session_field(key, "runtime_session_id") == "unsaid-" + runtime && !nudged.prompt.contains("This is a new conversation"), "where it was")
+  nudged.mark_written()
+  lta_taken(rig, nudged)
+  lta_over(rig, nudged)
+  rig.advance_ms(1_000L)
+  let t7 = lta_anew(rig, key, LTA_GOES_ON)
+
   // A person's stop ends it: what is said next is no word to go on.
-  lta_grows(rig, t6, "fourth-" + runtime)
-  lta_taken(rig, t6)
-  lta_over(rig, t6)
+  lta_grows(rig, t7, "fourth-" + runtime)
+  lta_taken(rig, t7)
+  lta_over(rig, t7)
   let stopped = rig.member_post("/sessions/" + key + "/stop", "{}")
   rig_assert(stopped.0 == 200, "stopped: " + stopped.1)
   rig.advance_ms(60_000L)
