@@ -107,7 +107,7 @@ const MADE_LATER: Record<string, string> = {
   archive_last_meta: "pion/station/packages/builders_stateful/src/archive_last.pion",
   cloud_evict_drain: "pion/station-main/packages/station_store/src/cloud_evict_drain.pion",
   copy_deletions: "pion/station-main/packages/station_store/src/core_ddl.pion",
-  handed_in: "pion/station-host/host_sessions/src/handoff_staged.pion",
+  handed_in: "pion/station-main/packages/station_store/src/handed_in.pion",
   kept_writes: "pion/station-main/packages/station_store/src/core_ddl.pion",
   reply_suggest_prefs: "pion/station-main/packages/station_store/src/core_ddl.pion",
   usage_compaction_backfill: "pion/station-main/packages/station_store/src/usage_compactions.pion",

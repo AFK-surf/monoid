@@ -302,7 +302,7 @@ test "cross_station_handoff: prepare/idempotency/TOCTOU/prepared silence/TTL swe
   debug_assert(!owner_b.failover.handoff_prepared.contains(sb), "activate must unfreeze S_B")
 
   // Abort must NOT delete an already active session.
-  let ab_active = match handoff_handle_abort(db_b, owner_b, dir_b, "station-a", "ws-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-1")), ("session", base_codec::json_str(sb))]), now + 20L) { Ok(v) => v; Err(e) => panic(e) }
+  let ab_active = match handoff_handle_abort(db_b, owner_b, dir_b, "station-a", "ws-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-1")), ("session", base_codec::json_str(sb))])) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(prop(ab_active, "aborted") is Bool(false), "active session must not be aborted")
 
   // Orphan prepared session is cleaned cleanly via `handoff_cleanup_prepared` after route-truth confirms not here.

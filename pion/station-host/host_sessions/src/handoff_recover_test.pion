@@ -256,12 +256,12 @@ test "handoff_recover: a chat that begins by what its last station answers has a
       debug_assert(hn_has(b) == "coming:ws-1, prepared " + id + ", held" && b.owner.failover.handoff_sweep_next_mono > 0L, how + ": it does not begin without them: " + hn_has(b))
       if in_vain {
         hears(HANDOFF_OWED_MS)
-        debug_assert(hn_has(b) == "ws-1, active " + id && ha_state(b) == "" && handed_in(b.db, id, LR_KEY) == Ok(Some(false)), how + ": begun without them: " + hn_has(b) + ", " + ha_state(b))
+        debug_assert(hn_has(b) == "ws-1, active " + id && ha_state(b) == "" && hn_stands(b, id) == "began", how + ": begun without them: " + hn_has(b) + ", " + ha_state(b))
       }
       if how != "never says more" { debug_assert(hrc_told(w, b, id, said).is_ok(), how + ": said late") }
     }
     let waits = if how == "never says more" { "" } else { "4 waits" }
-    debug_assert(handed_in(b.db, id, LR_KEY) == Ok(Some(how != "never says more")), how + ": whether it has all of it there")
+    debug_assert(hn_stands(b, id) == (if how == "never says more" { "began" } else { "whole" }), how + ": whether it has all of it there: " + hn_stands(b, id))
     debug_assert(hn_has(b) == "ws-1, active " + id && ha_state(b) == waits, how + ": there: " + hn_has(b) + ", " + ha_state(b))
     let read_again = hn_unread(handoff_in_path(b.dir, LR_KEY))
     let unread = lr_ask(w, b, [c], 13000L)
@@ -375,9 +375,9 @@ test "handoff_recover: a chat on its way here is deleted by nobody till it began
 
 test "handoff_recover: a chat of which the other station cannot say that it began there stays here, held, with all that waits" (w : World) {
   station_sys::set_world(w)
-  // (what that station lost: its record, the rows it staged, or both, of one it had handed on before too. "taken over": it is from
-  // before, the chat began there and went on to a third, and that could never be written in its record)
-  for how in ["its record lost", "its record broken", "its rows lost", "its rows lost, handed on before", "both lost", "taken over"] { for looked in [false, true] {
+  // (what that station lost: what it kept of the move, the rows it staged, or both, of one it had handed on before too. "taken
+  // over": it is from before, the chat began there and went on to a third, and that could never be written in its record)
+  for how in ["its record lost", "its rows lost", "its rows lost, handed on before", "both lost", "taken over"] { for looked in [false, true] {
     let now = how + (if looked { ", looked at there" } else { "" })
     let a = lr_first("rec-lost")
     let b = lr_station("rec-lost", "station-b")
@@ -388,20 +388,17 @@ test "handoff_recover: a chat of which the other station cannot say that it bega
       lr_move(w, b, a, 2000L)
     }
     let (id, said) = hrc_went(w, a, b)
-    let record = handoff_in_path(b.dir, LR_KEY)
-    let staged = match handoff_read_json(record) { Some(m) => m; None => panic("not staged") }
+    let staged = match handoff_staged_chat(b.db, LR_KEY) { Ok(Some(m)) => m; _ => panic("not staged") }
     match how {
-      "its record lost" => debug_assert(station_sys::unlink(record), now)
-      "its record broken" => debug_assert(station_sys::write_file_mode(record, "{".to_bytes(), 384, false), now)
+      "its record lost" => ()
       "taken over" => {
         debug_assert(hrc_told(w, b, id, said).is_ok(), now)
         lr_move(w, b, c, 20000L)
-        jno_must_run(b.db, "DELETE FROM handed_in", [])
-        debug_assert(handoff_write_json(record, staged), now)
+        hn_from_before(b, record=staged)
       }
       _ => lr_run(b, if had { "UPDATE sessions SET ws='handed:ws-1' WHERE key=?1" } else { "DELETE FROM sessions WHERE key=?1" })
     }
-    if how == "both lost" { hn_files_gone(b) }
+    if how == "both lost" || how == "its record lost" { jno_must_run(b.db, "DELETE FROM handed_in", []) }
     if looked { let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, 30000L) }
     let has = lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1")
     // (it is asked again and again, over a start of this station too)
@@ -421,42 +418,96 @@ test "handoff_recover: a chat of which the other station cannot say that it bega
   } }
 }
 
-test "handoff_recover: a chat begins once, though its record cannot say so, and is said to have begun only by what began it" (w : World) {
+test "handoff_recover: a chat begins once, by what the store says alone, whatever can be written or read beside that" (w : World) {
   station_sys::set_world(w)
   let a = lr_first("rec-begins")
   let b = lr_station("rec-begins", "station-b")
   let (id, said) = hrc_went(w, a, b)
   let has = hn_has(b)
-  let starts = fn() -> LrStation {
+  let starts = fn(looks : Bool) -> LrStation {
     let b = LrStation::{ ..b, owner: csh_chat_owner(b.dir) }
     handoff_load_prepared_on_start(b.db, b.dir, b.owner)
-    debug_assert(b.owner.failover.handoff_sweep_next_mono > 0L, "looked at as it starts")
+    debug_assert((b.owner.failover.handoff_sweep_next_mono > 0L) == looks, "looked at as it starts: " + looks.to_string())
     b
   }
-  debug_assert(has == "coming:ws-1, prepared " + id + ", held" && hn_has(starts()) == has, "staged there, held as it starts again too: " + has)
+  debug_assert(has == "coming:ws-1, prepared " + id + ", held" && hn_has(starts(true)) == has, "staged there, held as it starts again too: " + has)
   jno_must_run(b.db, "CREATE TRIGGER no_way BEFORE INSERT ON moved_notes BEGIN SELECT RAISE(ABORT, 'no way'); END", [])
-  debug_assert(hrc_told(w, b, id, said) is Err(e) && e.contains("no way") && hn_has(b) == has && handed_in(b.db, id, LR_KEY) == Ok(None), "cut short: " + hn_has(b))
+  debug_assert(hrc_told(w, b, id, said) is Err(e) && e.contains("no way") && hn_has(b) == has && hn_stands(b, id) == "staged", "cut short: " + hn_has(b))
   jno_must_run(b.db, "DROP TRIGGER no_way", [])
-  debug_assert(station_sys::chmod(handoff_dir(b.dir), 320), "nothing can be written there")
-  debug_assert(hrc_told(w, b, id, said).is_ok() && hn_has(b) == "ws-1, prepared " + id && ha_state(b) == "4 waits", "asked: " + hn_has(b) + ", " + ha_state(b))
-  lr_run(b, "UPDATE deliveries SET delivered_at=10500 WHERE session=?1")
-  debug_assert(hrc_told(w, b, id, said).is_ok() && hn_has(b) == "ws-1, prepared " + id && ha_state(b) == "4 given", "asked again: " + hn_has(b) + ", " + ha_state(b))
-  // (that station starts again: the chat goes on there, though its record cannot say so for as long as nothing can be written)
-  let b = starts()
-  debug_assert(hn_has(b) == "ws-1, prepared " + id, "it starts again: " + hn_has(b))
-  // (it is held where the store could not be asked then, till that is looked at)
-  handoff_lease(b.owner, LR_KEY)
-  let looks = fn(want : String) -> Bool {
-    b.owner.inbox_changed = false
-    let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, 20000L)
-    debug_assert(hn_has(b) == "ws-1, " + want + " " + id && ha_state(b) == "4 given", "looked at: " + hn_has(b) + ", " + ha_state(b))
-    b.owner.inbox_changed
+  debug_assert(station_sys::mkdir_p(handoff_dir(b.dir)) && station_sys::chmod(handoff_dir(b.dir), 320), "nothing can be written there")
+  let begun = fn(state : String, what : String) -> Unit {
+    debug_assert(hn_has(b) == "ws-1, no record" && ha_state(b) == state && hn_stands(b, id) == "whole", what + ": " + hn_has(b) + ", " + ha_state(b) + ", " + hn_stands(b, id))
   }
-  debug_assert(looks("prepared") && b.owner.failover.handoff_sweep_backoff_ms > 0L, "what waited for it is given, and its record is looked at again")
-  debug_assert(!looks("prepared"), "nothing more is held")
+  debug_assert(hrc_told(w, b, id, said).is_ok(), "asked")
+  begun("4 waits", "asked")
+  lr_run(b, "UPDATE deliveries SET delivered_at=10500 WHERE session=?1")
+  debug_assert(hrc_told(w, b, id, said).is_ok(), "asked again")
+  begun("4 given", "asked again")
+  debug_assert(!starts(false).owner.failover.handoff_prepared.contains(LR_KEY), "it starts again: held for nothing")
+  // (a station whose store cannot say, as it starts, what is staged there holds nothing for it, and looks again)
+  let staged = lr_station("rec-begins", "station-c")
+  for sql in ["CREATE TABLE handed_in(other)", "INSERT INTO handed_in VALUES(1)"] { jno_must_run(staged.db, sql, []) }
+  handoff_load_prepared_on_start(staged.db, staged.dir, staged.owner)
+  debug_assert(staged.owner.failover.handoff_prepared.length() == 0 && staged.owner.failover.handoff_sweep_next_mono > 0L, "looked at as it starts")
+  let _ = handoff_sweep_stale_files(staged.db, staged.owner, staged.dir, 20000L)
+  debug_assert(staged.owner.failover.handoff_sweep_backoff_ms > 0L, "and looked at again")
   debug_assert(station_sys::chmod(handoff_dir(b.dir), 448), "written again")
-  let _ = looks("active")
-  for s in [a, b] { s.db.close() }
+  for s in [a, b, staged] { s.db.close() }
+}
+
+test "handoff_recover: a late word of a move is none of the one that brings the chat back since, with its files or without" (w : World) {
+  station_sys::set_world(w)
+  // (the station it left lost its record of the first one, so the chat began without what that one still had to say, and went on
+  // to a third. "coming": the next one has its rows here, and it is that third station's still; "here": it began; "here as that is
+  // read": it begins in between, on the thread of its own that a move with the files writes on)
+  for by in ["with its files", "without"] { for at in ["coming", "here", "here as that is read"] {
+    if by == "without" && at == "here as that is read" { continue }
+    let now = by + ", " + at
+    let a = lr_first("rec-older")
+    let b = lr_station("rec-older", "station-b")
+    let c = lr_station("rec-older", "station-c")
+    let (id, said) = hrc_went(w, a, b)
+    debug_assert(station_sys::unlink(handoff_out_path(a.dir, LR_KEY)), "its record lost")
+    host_runtime::cancel(b.owner.stop)
+    hn_hears(w, b, id, "here", answer="{\"status\":\"committed\"}")
+    debug_assert(hn_stands(b, id) == "began" && lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1") == "ws-1", now + ": begun: " + hn_stands(b, id))
+    lr_move(w, b, c, 20000L)
+    if by == "without" {
+      let out = lr_stage(w, c, b, 30000L)
+      if at == "here" {
+        let more = match hrc_commits(c, b, out) { Ok(v) => v; Err(e) => panic(e) }
+        let ask = handoff_chat_activate_request("ws-1", out.handoff_id, LR_KEY, more)
+        debug_assert(handoff_handle_chat_activate(Some(w), b.db, b.owner, b.dir, "station-c", "ws-1", ask).is_ok(), now)
+      }
+    }
+    // (4, which that word names, is another message of the chat by now)
+    lr_run(b, "DELETE FROM deliveries WHERE session=?1")
+    let other = match sql_db::Db::attach(b.dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    let begins = fn() -> Unit {
+      let shown = other.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("UPDATE sessions SET ws='ws-1' WHERE key=?1", [base_codec::json_str(LR_KEY)])?
+        station_store::handed_in_begins(t, LR_KEY)
+      })
+      debug_assert(shown.is_ok(), now + ": it begins")
+    }
+    let mut began = at != "here as that is read"
+    if by == "with its files" {
+      lr_run(b, "UPDATE sessions SET ws='coming:ws-1' WHERE key=?1")
+      if at == "here" { begins() }
+      b.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+        if !began && sql.contains("FROM handed_in WHERE handoff=?1") { began = true; begins() }
+      }))
+    }
+    let row = hn_has(b)
+    for _ in 0..<2 {
+      debug_assert(hrc_told(w, b, id, said).is_ok() && began, now + ": told late")
+      let has = hn_has(b)
+      debug_assert((has == row || at == "here as that is read") && has.starts_with(if at == "coming" { "coming:ws-1, " } else { "ws-1, " }) && ha_state(b) == "", now + ": as it was: " + has + ", " + ha_state(b))
+    }
+    b.db.set_query_observer(None)
+    other.close()
+    for s in [a, b, c] { s.db.close() }
+  } }
 }
 
 test "handoff_recover: a chat goes on in the workspace it was of as it went, though another is the main one here by then" (w : World) {

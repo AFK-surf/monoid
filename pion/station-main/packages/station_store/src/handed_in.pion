@@ -1,0 +1,77 @@
+// The moves by which chats come here from another station without their files (host_sessions
+// cross_station_handoff_chat_target.pion), each by its hand-over's name. How one stands, and what its last station said of it, is
+// written in the transaction that writes the chat's own rows: neither is ever here without the other. A move with the files
+// writes the rows of the same chats on a thread of its own, so it asks here in its transactions too. A move that began or was
+// called off is kept for good: a word of it may come after any time, the chat moved on or deleted by then.
+import "base_codec"
+import "sql_db"
+
+let HANDED_IN_DDL : String = "CREATE TABLE IF NOT EXISTS handed_in (handoff TEXT PRIMARY KEY, session TEXT NOT NULL, state TEXT NOT NULL, record TEXT) WITHOUT ROWID"
+let HANDED_IN_OPEN_DDL : String = "CREATE INDEX IF NOT EXISTS handed_in_open ON handed_in(session) WHERE state='staged' OR state='began'"
+
+/// The chat's rows are here, and it is its last station's still.
+pub let HANDED_STAGED : String = "staged"
+/// It goes on here, and its last station has more to say of it.
+pub let HANDED_BEGAN : String = "began"
+/// It went on here with all that its last station had to say.
+pub let HANDED_WHOLE : String = "whole"
+/// It was called off before it began.
+pub let HANDED_OVER : String = "over"
+
+pub struct HandedIn {
+  pub handoff : String
+  pub session : String
+  pub state : String
+  // What its last station said of it, for as long as there is more to come.
+  pub record : base_codec::Json
+}
+
+fn handed_in_where(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Result[Array[HandedIn], sql_db::SqlError] {
+  let found : Array[HandedIn] = []
+  if !db.has_schema("table", "handed_in")? { return Ok(found) }
+  for r in db.all("SELECT handoff, session, state, record FROM handed_in WHERE " + sql, args)? {
+    let record = match base_codec::json_parse(row_str(r, "record")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    found.push(HandedIn::{ handoff: row_str(r, "handoff"), session: row_str(r, "session"), state: row_str(r, "state"), record })
+  }
+  Ok(found)
+}
+
+/// How hand-over `handoff` stands here. None: nothing of it came.
+pub fn handed_in(db : sql_db::Db, handoff : String) -> Result[Option[HandedIn], sql_db::SqlError] {
+  let found = handed_in_where(db, "handoff=?1", [base_codec::json_str(handoff)])?
+  Ok(if found.length() > 0 { Some(found[0]) } else { None })
+}
+
+/// The hand-over that has chat `session` staged here, if one has.
+pub fn handed_in_staged(db : sql_db::Db, session : String) -> Result[Option[HandedIn], sql_db::SqlError] {
+  let found = handed_in_where(db, "session=?1 AND state='staged' LIMIT 1", [base_codec::json_str(session)])?
+  Ok(if found.length() > 0 { Some(found[0]) } else { None })
+}
+
+/// All that is staged here.
+pub fn handed_in_all_staged(db : sql_db::Db) -> Result[Array[HandedIn], sql_db::SqlError] { handed_in_where(db, "state='staged'", []) }
+
+/// Keeps that hand-over `handoff` of chat `session` is `state` now, in the transaction that makes it so.
+pub fn handed_in_keep(t : sql_db::Db, handoff : String, session : String, state : String, record~ : base_codec::Json = base_codec::json_null()) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_schema("table", "handed_in")? {
+    t.exec(HANDED_IN_DDL)?
+    t.exec(HANDED_IN_OPEN_DDL)?
+  }
+  let _ = t.run(
+    "INSERT INTO handed_in(handoff,session,state,record) VALUES(?1,?2,?3,?4) ON CONFLICT(handoff) DO UPDATE SET state=excluded.state, record=excluded.record",
+    [
+      base_codec::json_str(handoff), base_codec::json_str(session), base_codec::json_str(state),
+      if record is Null { record } else { base_codec::json_str(base_codec::json_stringify(record)) },
+    ],
+  )?
+  Ok(())
+}
+
+/// Chat `session` begins here anew, in the transaction that has it so: what was still to be said of it as it came before is none
+/// of it now.
+pub fn handed_in_begins(t : sql_db::Db, session : String) -> Result[Unit, sql_db::SqlError] {
+  if t.has_schema("table", "handed_in")? {
+    let _ = t.run("UPDATE handed_in SET state='whole', record=NULL WHERE session=?1 AND state='began'", [base_codec::json_str(session)])?
+  }
+  Ok(())
+}

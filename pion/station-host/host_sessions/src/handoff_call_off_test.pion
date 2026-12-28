@@ -38,7 +38,7 @@ fn hco_prepared(w : World, at : LrStation, peer : String, id : String) -> String
 
 /// Move `id` of LR_KEY asked back of `at` by station-a: whether it let go of anything for that.
 fn hco_let_go(at : LrStation, id : String) -> Bool {
-  match handoff_handle_abort(at.db, at.owner, at.dir, "station-a", "ws-1", handoff_abort_request("ws-1", id, LR_KEY), 12000L) {
+  match handoff_handle_abort(at.db, at.owner, at.dir, "station-a", "ws-1", handoff_abort_request("ws-1", id, LR_KEY)) {
     Ok(r) => prop(r, "aborted") is Bool(true)
     Err(e) => panic(e)
   }
@@ -186,7 +186,7 @@ test "handoff_call_off: what the other station still has of a move called off is
     let whole = lr_one(b, "SELECT COUNT(*) || ' of ' || MAX(n) AS v FROM entries WHERE kind='message' AND thread=(SELECT id FROM threads WHERE home=?1)")
     debug_assert(whole == "4 of 4" && ha_state(b) == "4 waits", at + "there whole, once: " + whole + ", " + ha_state(b))
     // (what was still on its way of the half comes now)
-    said("station-a", half, "refused: the handoff was called off")
+    said("station-a", half, "refused: the handoff is over")
     debug_assert(!hco_let_go(b, half) && lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1") == "ws-1", at + "asked back late, it stays")
     a.db.close()
     b.db.close()
@@ -277,7 +277,7 @@ test "handoff_call_off: what is said to a chat is taken where it is, and at neit
   says("let go of here", "station-b, taken")
   let back = lr_stage(w, b, a, 20000L)
   says("on its way back", "moving, taken")
-  debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", handoff_abort_request("ws-1", back.handoff_id, LR_KEY), 21000L).is_ok(), "the way back called off")
+  debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", handoff_abort_request("ws-1", back.handoff_id, LR_KEY)).is_ok(), "the way back called off")
   says("called off", "station-b, taken")
   debug_assert(ha_state(b) == "4 waits, 5 waits, 6 waits, 7 waits, 8 waits" && !ha_state(a).contains("waits"), "all that was taken waits where the chat is: " + ha_state(b) + "; " + ha_state(a))
   a.db.close()

@@ -300,7 +300,7 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   let ok_sec = match handoff_handle_prepare(None, db, owner, dir, cloud_b, "station-b", "B", "station-a", "ws-1", spoof_req, now) { Ok(v) => v; Err(e) => panic(e) }
   let s_sec = field(ok_sec, "session")
   debug_assert(handoff_handle_activate(db, owner, dir, "station-evil", "ws-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-sec-1")), ("session", base_codec::json_str(s_sec))]), now).is_err(), "P2-1: non-origin activate must fail")
-  debug_assert(handoff_handle_abort(db, owner, dir, "station-evil", "ws-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-sec-1")), ("session", base_codec::json_str(s_sec))]), now).is_err(), "P2-1: non-origin abort must fail")
+  debug_assert(handoff_handle_abort(db, owner, dir, "station-evil", "ws-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-sec-1")), ("session", base_codec::json_str(s_sec))])).is_err(), "P2-1: non-origin abort must fail")
   debug_assert(handoff_handle_activate(db, owner, dir, "station-a", "ws-1", base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-sec-1")), ("session", base_codec::json_str(s_sec))]), now).is_ok(), "origin activate ok")
   // Post-activation retry MUST NOT inject new triggeringMessages!
   let inject_req = base_codec::json_obj([

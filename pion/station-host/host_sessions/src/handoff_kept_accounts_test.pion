@@ -36,7 +36,7 @@ fn hk_away(w : World, tag : String, sql : String, own~ : Array[(String, base_cod
 
 fn hk_abort(a : LrStation, out : NativeChatHandoffOutcome) -> Unit {
   let req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(out.handoff_id)), ("session", base_codec::json_str(LR_KEY))])
-  debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req, 21000L).is_ok(), "called off")
+  debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req).is_ok(), "called off")
 }
 
 test "handoff_kept_accounts: a chat back keeps its pin and its list, whether its session goes on or a new one starts" (w : World) {
@@ -132,6 +132,7 @@ test "handoff_kept_accounts: a way back called off leaves the pin and the list a
       let left = hk_kept(a)
       let out = lr_stage(w, b, a, 20000L)
       if past {
+        hn_from_before(a)
         let path = handoff_in_path(a.dir, LR_KEY)
         let meta = match handoff_read_json(path) { Some(m) => m; None => panic("no record") }
         let prev = prop(meta, "prevSession")

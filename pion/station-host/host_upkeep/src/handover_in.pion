@@ -626,7 +626,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
     if shown {
       if saved is None && node is None { return Err(why_in(self.lang,"shownAlready",[])) }
       for p in pages { if !AFTER_SHOWN.contains(p.0) { return Err(why_in(self.lang,"shownAlready",[])) } }
-    }
+    } else { not_brought_since(self.lang,self.here,t,keys)? }
     // (a page asked again, its answer lost: not taken twice)
     if page != "" && jstr(note,"page") == page { return Ok(()) }
     let mut state = match (saved,node) {
@@ -711,9 +711,7 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
         Some(row) => match sql_db::row_val(row, "home") { Str(h) => h; _ => "" }
         None => ""
       }
-    } else {
-      ""
-    }
+    } else { "" }
     let stored_ws = if persisted_home != "" {
       if ws == persisted_home { base_codec::json_null() } else { base_codec::json_str(ws) }
     } else if allow_unseeded_null && ws == home {
@@ -747,6 +745,7 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
       }
       for tid in station_conv::birth_threads_of(t,k)? { let _ = station_conv::settle_conversation_in_tx(t,tid,now)? }
       if arrived {
+        station_store::handed_in_begins(t,k)?
         station_store::opened_chats_here(t,k)?
         match t.first("SELECT workspace FROM sessions WHERE key=?1",[key])? {
           Some(row) => match sql_db::row_val(row,"workspace") {

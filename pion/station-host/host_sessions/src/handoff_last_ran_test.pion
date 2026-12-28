@@ -80,7 +80,7 @@ fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, ol
       return handoff_handle_chat_prepare(Some(w), to.db, to.owner, to.dir, cloud, to.id, to.id, from.id, "ws-1", req, now)
     }
     if m == HANDOFF_CHAT_ROWS { return handoff_handle_chat_rows(to.db, to.owner, to.dir, from.id, "ws-1", req, now) }
-    if m == HANDOFF_ABORT { return handoff_handle_abort(to.db, to.owner, to.dir, from.id, "ws-1", req, now) }
+    if m == HANDOFF_ABORT { return handoff_handle_abort(to.db, to.owner, to.dir, from.id, "ws-1", req) }
     Err("unexpected " + m)
   })
 }
@@ -198,7 +198,7 @@ test "handoff_last_ran: a way back called off leaves the runtime session of the 
   let out = lr_stage(w, b, a, 20000L, old=true)
   debug_assert(lr_state(a) == "- 1 0", "staged to start anew: " + lr_state(a))
   let req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(out.handoff_id)), ("session", base_codec::json_str(LR_KEY))])
-  debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req, 21000L).is_ok(), "called off")
+  debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req).is_ok(), "called off")
   debug_assert(lr_state(a) == "rt-a 0 0", "kept as it was: " + lr_state(a))
   lr_move(w, b, a, 30000L)
   debug_assert(lr_state(a) == "rt-a 0 0", "back for good: " + lr_state(a))
@@ -290,7 +290,7 @@ test "handoff_last_ran: a way back called off leaves the chat on the account it 
     let out = lr_stage(w, b, a, 20000L, old~)
     debug_assert(lr_account(a) == (if old { "prof-0" } else { "prof-1" }), "staged on: " + lr_account(a))
     let req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(out.handoff_id)), ("session", base_codec::json_str(LR_KEY))])
-    debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req, 21000L).is_ok(), "called off")
+    debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req).is_ok(), "called off")
     debug_assert(lr_account(a) == "prof-1" && lr_state(a) == "rt-a 0 0", "as it was: " + lr_account(a) + " " + lr_state(a))
   }
   lr_move(w, b, a, 30000L)

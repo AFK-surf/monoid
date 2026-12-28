@@ -185,24 +185,19 @@ fn handoff_handle_chat_prepare(
   if !(prop(request, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)) {
     return Err("refused: origin station does not support " + HANDOFF_CHAT_OPENED_FLAG)
   }
-  // (one called off is no one's: a word of it that comes late stages nothing)
-  if handoff_is_abandoned(data, handoff_id)? { return Err("refused: the handoff was called off") }
-  let before = handoff_record(handoff_in_path(data, session_key))?
   // (staged once: a word of it that comes again is answered as the first was while it is staged here, and stages nothing after that)
-  let again = match before { Some(m) if field(m, "handoffId") == handoff_id => Some(m); _ => None }
-  match again {
-    Some(m) if handoff_ws_of(db, session_key)? == Some("coming:" + ws) => {
+  match handoff_handed_in(db, owner, data, session_key, handoff_id)? {
+    Some(h) if h.state == station_store::HANDED_STAGED && h.session == session_key => {
       return Ok(base_codec::json_obj([
         ("ok", base_codec::json_bool(true)),
         ("session", base_codec::json_str(session_key)),
-        ("thread", prop(m, "thread")),
-        ("link", prop(m, "link")),
+        ("thread", prop(h.record, "thread")),
+        ("link", prop(h.record, "link")),
       ]))
     }
-    _ => ()
-  }
-  if again.is_some() || handed_in(db, handoff_id, session_key)?.is_some() || handoff_record(handoff_id_path(data, handoff_id))?.is_some() {
-    return Err("refused: the handoff is over")
+    Some(_) => return Err("refused: the handoff is over")
+    // (one that a station from before took, by the name it kept of it)
+    None => if handoff_record(handoff_id_path(data, handoff_id))?.is_some() { return Err("refused: the handoff is over") }
   }
   // Conflict check + bounce-back (`handed:<ws>`) detection.
   let mut was_handed = false
@@ -210,12 +205,10 @@ fn handoff_handle_chat_prepare(
   match db.first("SELECT ws, runtime, profile, profile_pinned, profiles, fast, tui, came_from, archived_at, began_on, title, model, effort, speed, context, runtime_session_id, afresh FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(existing)) => {
       let ex_ws = text_column(existing, "ws")
-      // (staged with no record left of it, and by no whole move: nothing can begin that, it is let go of as a copy from before)
-      let half = ex_ws == "coming:" + ws && before.is_none() && !coming_here(owner, session_key)
-      if ex_ws == "handed:" + ws || half {
+      if ex_ws == "handed:" + ws {
         was_handed = true
         prev_session = base_codec::json_obj([
-          ("ws", base_codec::json_str("handed:" + ws)),
+          ("ws", base_codec::json_str(ex_ws)),
           ("runtime", sql_db::row_val(existing, "runtime")),
           ("profile", sql_db::row_val(existing, "profile")),
           ("profile_pinned", sql_db::row_val(existing, "profile_pinned")),
@@ -233,15 +226,10 @@ fn handoff_handle_chat_prepare(
           ("runtime_session_id", sql_db::row_val(existing, "runtime_session_id")),
           ("afresh", sql_db::row_val(existing, "afresh")),
         ])
-        if half && !handoff_chat_cleanup_prepared(db, owner, data, session_key, base_codec::json_obj([
-          ("workspace", base_codec::json_str(ws)), ("wasHanded", base_codec::json_bool(true)), ("prevSession", prev_session),
-        ])) { return Err("what was staged here could not be let go of yet") }
       } else if ex_ws == "coming:" + ws {
-        match before {
+        match handoff_staged_chat(db, session_key)? {
           // (its origin alone knows whether that one is over: it is told which, calls it off by name and asks again)
-          Some(m) if field(m, "state") == "prepared" && field(m, "handoffId") != "" && field(prop(m, "origin"), "station") == peer => {
-            return Ok(base_codec::json_obj([("staged", prop(m, "handoffId"))]))
-          }
+          Some(m) if field(prop(m, "origin"), "station") == peer => return Ok(base_codec::json_obj([("staged", prop(m, "handoffId"))]))
           _ => return Err("session is already staging in another handoff")
         }
       } else {
@@ -335,6 +323,10 @@ fn handoff_handle_chat_prepare(
   let link = handoff_session_link(cloud, ws, here, session_key)
   let mut tid_out = 0L
   let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    // (a move with its files writes on a thread of its own: this stages only what is as it was read above)
+    if handoff_ws_of(t, session_key)? != (if was_handed { Some("handed:" + ws) } else { None }) {
+      return Err("session is already staging in another handoff")
+    }
     if was_handed {
       let ctx_int_opt = match context_opt { Some(c) => Some(c.to_int()); None => None }
       match station_store::set_session_runtime(
@@ -466,22 +458,12 @@ fn handoff_handle_chat_prepare(
       ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
       (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
     ])
-    handoff_keep_staged(
-      data, session_key, handoff_id,
-      if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta },
-      base_codec::json_obj([
-        ("handoffId", base_codec::json_str(handoff_id)),
-        ("session", base_codec::json_str(session_key)),
-        ("thread", sql_db::int64_to_json(tid_out)),
-        ("link", base_codec::json_str(link)),
-        ("createdAt", sql_db::int64_to_json(now_ms)),
-      ]),
-    )
+    ix(station_store::handed_in_keep(
+      t, handoff_id, session_key, station_store::HANDED_STAGED,
+      record=if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta },
+    ))
   }, fn(e : sql_db::SqlError) -> String { e.message })
-  match write_res {
-    Ok(_) => ()
-    Err(e) => { handoff_unkeep_staged(data, session_key, handoff_id, before); return Err(e) }
-  }
+  write_res?
   enqueue_usage_maintenance()
   handoff_lease(owner, session_key)
   refused_keep(owner, session_key, refused, now_ms)
@@ -509,16 +491,14 @@ fn handoff_handle_chat_rows(
   let handoff_id = field(request, "handoffId").trim()
   let session_key = field(request, "session").trim()
   if session_key == "" || handoff_id == "" { return Err("invalid handoff rows request") }
-  let meta = match handoff_record(handoff_in_path(data, session_key))? {
-    Some(m) => m
-    None => return Err("unknown handoff session")
+  let meta = match handoff_handed_in(db, owner, data, session_key, handoff_id)? {
+    Some(h) if h.session == session_key && (h.state != station_store::HANDED_STAGED || field(h.record, "workspace") == ws) => {
+      if h.state != station_store::HANDED_STAGED { return Err("handoff is no longer in prepared state") }
+      h.record
+    }
+    _ => return Err("handoff metadata mismatch")
   }
-  if field(meta, "kind") != "chat" || field(meta, "handoffId") != handoff_id || field(meta, "workspace") != ws {
-    return Err("handoff metadata mismatch")
-  }
-  let expected_origin = field(prop(meta, "origin"), "station")
-  if expected_origin != "" && expected_origin != peer { return Err("origin station mismatch") }
-  if field(meta, "state") != "prepared" { return Err("handoff is no longer in prepared state") }
+  if field(prop(meta, "origin"), "station") != peer { return Err("origin station mismatch") }
   let page = field(request, "page")
   if page != "" && field(meta, "lastPage") == page {
     return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
@@ -536,24 +516,22 @@ fn handoff_handle_chat_rows(
   for tb in tables { total = total + values(prop(tb, "rows")).length() }
   if total > HANDOFF_CHAT_PAGE_LIMIT { return Err("too many rows in single page") }
   let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
-    // (its own row says so too: its record says that the chat began here only after that)
-    if handoff_ws_of(t, session_key)? != Some("coming:" + ws) { return Err("handoff is no longer in prepared state") }
+    handoff_chat_must_be_staged(t, session_key, handoff_id, ws)?
     for tb in tables {
       let tname = field(tb, "table")
       for r in values(prop(tb, "rows")) {
         handoff_chat_insert_row_in_tx(t, tname, tid, session_key, r, from=peer, here~, link~)?
       }
     }
-    Ok(())
+    ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record=with_key(meta, "lastPage", base_codec::json_str(page))))
   }, fn(e : sql_db::SqlError) -> String { e.message })
   write_res?
-  if page != "" { let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "lastPage", base_codec::json_str(page))) }
   handoff_lease(owner, session_key)
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
-/// Shared DB activation helper for both origin `session.handoff.chat.activate` and orphan self-activation: of the chat
-/// staged here alone (`coming:<ws>`). `said`: its origin's words (`HANDOFF_DELTAS`), said whole or not at all (`handed_in`).
+/// Shared DB activation helper for both origin `session.handoff.chat.activate` and orphan self-activation: of the chat that the
+/// hand-over of record `meta` has staged here. `said`: its origin's words (`HANDOFF_DELTAS`), said whole or not at all.
 fn handoff_chat_activate_db(
   db : sql_db::Db,
   session_key : String,
@@ -572,7 +550,8 @@ fn handoff_chat_activate_db(
   if ws_dir != "" { let _ = station_sys::mkdir_p(ws_dir) }
   let mut cleared_moved = false
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
-    if handoff_ws_of(t, session_key)? != Some("coming:" + ws) { return Err("the chat is not staged here any more") }
+    let handoff_id = field(meta, "handoffId")
+    handoff_chat_must_be_staged(t, session_key, handoff_id, ws)?
     for kv in [("entries", 0), ("deliveries", 1), ("letters", 2), ("letter_deliveries", 3)] {
       for r in values(prop(said, HANDOFF_DELTAS[kv.1])) { handoff_chat_insert_row_in_tx(t, kv.0, tid, session_key, r)? }
     }
@@ -590,7 +569,13 @@ fn handoff_chat_activate_db(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    handed_in_keep(t, field(meta, "handoffId"), session_key, !(prop(said, HANDOFF_DELTAS[0]) is Null))?
+    ix(station_store::handed_in_begins(t, session_key))?
+    let whole = !(prop(said, HANDOFF_DELTAS[0]) is Null)
+    ix(station_store::handed_in_keep(
+      t, handoff_id, session_key,
+      if whole { station_store::HANDED_WHOLE } else { station_store::HANDED_BEGAN },
+      record=if whole { base_codec::json_null() } else { meta },
+    ))?
     if note != "" {
       match t.run(
         "INSERT INTO moved_notes(session, text, told_at) VALUES(?1,?2,NULL) ON CONFLICT(session) DO UPDATE SET text=?2, told_at=NULL",
@@ -675,9 +660,9 @@ fn handoff_chat_activate_db(
 }
 
 /// Target-side Fence 3 activation (`session.handoff.chat.activate`), which its origin asks for till it is told that the chat
-/// began here. One staged here begins now. One that is live here already takes only what its origin still had to say, its
-/// `moved_notes` as they are, and one that went on since takes nothing (P1-1). Where nothing says that it began here this is
-/// refused, and its origin keeps what it has for it.
+/// began here. One staged here by that hand-over begins now. One that began without what its origin still had to say takes that
+/// now, its `moved_notes` as they are, while it is here since: one that is not, or came again since, takes none of it. Where
+/// nothing says that it began here this is refused, and its origin keeps what it has for it.
 fn handoff_handle_chat_activate(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -698,22 +683,20 @@ fn handoff_handle_chat_activate(
       ("clearedMoved", base_codec::json_bool(cleared_moved)),
     ])
   }
-  if handed_in(db, handoff_id, session_key)? == Some(true) { return Ok(ok_reply(0L, false, false)) }
-  let meta = match (if session_key == "" { None } else { handoff_record(handoff_in_path(data, session_key))? }) {
-    Some(m) if field(m, "kind") == "chat" && (handoff_id == "" || field(m, "handoffId") == handoff_id) && field(m, "workspace") == ws => m
+  let (state, meta) = match handoff_handed_in(db, owner, data, session_key, handoff_id)? {
+    Some(h) if h.session == session_key && h.state == station_store::HANDED_WHOLE => return Ok(ok_reply(0L, false, false))
+    Some(h) if h.session == session_key && h.state != station_store::HANDED_OVER && field(h.record, "workspace") == ws => (h.state, h.record)
     _ => return Err("handoff metadata mismatch")
   }
-  let expected_origin = field(prop(meta, "origin"), "station")
-  if expected_origin != "" && expected_origin != peer { return Err("origin station mismatch") }
+  if field(prop(meta, "origin"), "station") != peer { return Err("origin station mismatch") }
   let tid = handoff_json_i64(meta, "thread", 0L)
-  let row = handoff_ws_of(db, session_key)?
-  if row == Some("coming:" + ws) { return Ok(ok_reply(tid, true, handoff_chat_begin(db, owner, data, meta, request)?)) }
-  // (begun by its origin's answer that said nothing of these, or by a station from before: its record is all that says so)
-  let live = match row { Some(at) => !handoff_ws_is_inactive(at); None => false }
-  if !live && field(meta, "state") != "active" { return Err("handoff metadata mismatch") }
+  if state == station_store::HANDED_STAGED { return Ok(ok_reply(tid, true, handoff_chat_begin(db, owner, data, meta, request)?)) }
   let mut added_deliveries = 0
-  if live && !(prop(meta, "activatedByOrigin") is Bool(true)) {
-    let tx_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let tx_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    // (a move with its files writes on a thread of its own: it may have brought the chat again since that was read)
+    let owed = match ix(station_store::handed_in(t, handoff_id))? { Some(h) => h.state == station_store::HANDED_BEGAN; None => false }
+    let live = match handoff_ws_of(t, session_key)? { Some(at) => !handoff_ws_is_inactive(at); None => false }
+    if owed && live {
       for kv in [("entries", 0), ("letters", 2)] {
         for r in values(prop(request, HANDOFF_DELTAS[kv.1])) { handoff_chat_insert_row_in_tx(t, kv.0, tid, session_key, r)? }
       }
@@ -729,17 +712,15 @@ fn handoff_handle_chat_activate(
           }
         }
       }
-      handed_in_keep(t, field(meta, "handoffId"), session_key, true)
-    }, fn(e : sql_db::SqlError) -> String { e.message })
-    tx_res?
-  }
-  let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true)))
-  handoff_settle_prepared(owner, session_key)
+    }
+    ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_WHOLE))
+  }, fn(e : sql_db::SqlError) -> String { e.message })
+  tx_res?
   Ok(ok_reply(tid, added_deliveries > 0, false))
 }
 
 /// Target-side self-activation after `session.handoff.chat.status` confirms `"committed"` on origin A, whose `answer` says the
-/// `HANDOFF_DELTAS` too. Where it says none, `activatedByOrigin` stays false: its late `activate` still delivers them.
+/// `HANDOFF_DELTAS` too. Where it says none, its late `activate` still delivers them (`HANDED_BEGAN`).
 fn handoff_chat_self_activate(
   w : World,
   s : Scope,

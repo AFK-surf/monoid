@@ -323,7 +323,7 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   debug_assert(handoff_finalize_recovered_chat_in_actor(db_a, owner_a, None, "ws-1", "ws-1", key, 35001L) is Ok(false) && owner_a.waiting.contains(key), "on its way back: it waits on")
   let _ = owner_a.waiting.remove(key)
   let abort_req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-back-1")), ("session", base_codec::json_str(key))])
-  debug_assert(handoff_handle_abort(db_a, owner_a, dir_a, "station-b", "ws-1", abort_req, 35002L).is_ok(), "bounce-back abort ok")
+  debug_assert(handoff_handle_abort(db_a, owner_a, dir_a, "station-b", "ws-1", abort_req).is_ok(), "bounce-back abort ok")
   let ws_restored = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
   let a_count_after = match db_a.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid_a)]) { Ok(Some(r)) => int_column(r, "c"); _ => 0L }
   debug_assert(ws_restored == "handed:ws-1", "bounce-back abort restored handed:ws-1, got " + ws_restored)
@@ -693,6 +693,14 @@ test "cross_station_handoff_chat: another station's agent fetches a file of a ha
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
 }
 
+/// The chat that record `meta` names is staged as it says, in the store `db`.
+fn csh_chat_keep_staged(db : sql_db::Db, meta : base_codec::Json) -> Unit {
+  let kept = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    station_store::handed_in_keep(t, field(meta, "handoffId"), field(meta, "session"), station_store::HANDED_STAGED, record=meta)
+  })
+  debug_assert(kept.is_ok(), "kept as staged")
+}
+
 test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared deadline and backs off on busy verify" (w : World) {
   station_sys::set_world(w)
   let dir = csh_chat_dir("p2-sweep")
@@ -702,8 +710,8 @@ test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared de
   let _ = csh_chat_seed_native(db, dir, "chat:c-expired", "coming:ws-1", 1)
   // 1. Only future `prepared` session: sweep must re-arm `handoff_sweep_next_mono > 0L` (not leave it 0L!).
   owner.failover.handoff_prepared.set("chat:c-future", owner.mono_ms() + HANDOFF_PREPARED_TTL_MS)
-  let _ = handoff_write_json(handoff_in_path(dir, "chat:c-future"), base_codec::json_obj([
-    ("kind", base_codec::json_str("chat")), ("session", base_codec::json_str("chat:c-future")),
+  csh_chat_keep_staged(db, base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-future")), ("session", base_codec::json_str("chat:c-future")),
     ("workspace", base_codec::json_str("ws-1")), ("state", base_codec::json_str("prepared")),
     ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a"))])),
   ]))
@@ -713,8 +721,8 @@ test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared de
 
   // 2. Expired `prepared` session when pool unavailable (`handoff_submit_verify_prepared` returns false) -> backoff!
   owner.failover.handoff_prepared.set("chat:c-expired", owner.mono_ms())
-  let _ = handoff_write_json(handoff_in_path(dir, "chat:c-expired"), base_codec::json_obj([
-    ("kind", base_codec::json_str("chat")), ("session", base_codec::json_str("chat:c-expired")),
+  csh_chat_keep_staged(db, base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-expired")), ("session", base_codec::json_str("chat:c-expired")),
     ("workspace", base_codec::json_str("ws-1")), ("state", base_codec::json_str("prepared")),
     ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a"))])),
   ]))
@@ -808,7 +816,7 @@ test "cross_station_handoff_chat: R1 P1-1 late activate preserves B->C handed_ov
   let _ = db_b.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','m1','person','lin@example.com','hi',1001)", [sql_db::int64_to_json(tid_b)])
   let _ = db_b.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,2,'message','m2','agent','agent','reply',1002)", [sql_db::int64_to_json(tid_b)])
   // Simulate B self-activating (`state: "active"`, `activatedByOrigin: false`), telling moved_notes, then re-handing to C (`handed_over`).
-  let meta0 = match handoff_read_json(handoff_in_path(dir_b, key)) { Some(m) => m; None => panic("missing meta") }
+  let meta0 = match handoff_staged_chat(db_b, key) { Ok(Some(m)) => m; _ => panic("missing meta") }
   debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta0, base_codec::json_null()).is_ok(), "self-activate db ok")
   // The home workspace is said by its id, as every session made here says it: a NULL one matched none of theirs.
   let ws_typed = match db_b.first("SELECT typeof(ws) AS t, ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "t") + ":" + text_column(r, "ws"); _ => "" }
@@ -817,7 +825,6 @@ test "cross_station_handoff_chat: R1 P1-1 late activate preserves B->C handed_ov
   let del_cnt = match db_b.first("SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [base_codec::json_str(key)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
   debug_assert(del_cnt == 0L, "P2-1: answered person message must not be replayed")
   let _ = db_b.run("UPDATE moved_notes SET told_at=20000 WHERE session=?1", [base_codec::json_str(key)])
-  let _ = handoff_write_json(handoff_in_path(dir_b, key), with_key(meta0, "state", base_codec::json_str("active")))
   let _ = db_b.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,'station-c','ws-1',?2,77,25000)", [base_codec::json_str(key), sql_db::int64_to_json(tid_b)])
   let _ = db_b.run("UPDATE sessions SET ws='handed:ws-1' WHERE key=?1", [base_codec::json_str(key)])
   // Late activate from A must NOT delete B->C `handed_over`, must NOT reset `moved_notes.told_at`, and must return `woke: false`.
@@ -834,7 +841,7 @@ test "cross_station_handoff_chat: R1 P1-1 late activate preserves B->C handed_ov
   // P1-2: abort with mismatched handoffId against active `in-*.json` returns Ok({ ok: true, aborted: false }).
   let ab_mis = match handoff_handle_abort(db_b, owner_b, dir_b, "station-a", "ws-1", base_codec::json_obj([
     ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-other-new")), ("session", base_codec::json_str(key)),
-  ]), 26000L) { Ok(v) => v; Err(e) => panic("P1-2 abort mismatch should not Err: " + e) }
+  ])) { Ok(v) => v; Err(e) => panic("P1-2 abort mismatch should not Err: " + e) }
   debug_assert(prop(ab_mis, "aborted") is Bool(false), "P1-2 abort mismatch returns aborted:false")
   db_b.close()
 }
@@ -931,7 +938,7 @@ test "cross_station_handoff_chat: R1 P1-3 byte paging under a peer request head 
   debug_assert(read_n == 12L, "P2-4: reads merge must take MAX(n)=12, got " + read_n.to_string())
   debug_assert(handoff_handle_abort(db_bb, owner_bb, dir_bb, "station-b", "ws-1", base_codec::json_obj([
     ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-bb-r")), ("session", base_codec::json_str(key_bb)),
-  ]), 10002L).is_ok(), "bb abort ok")
+  ])).is_ok(), "bb abort ok")
   let (r_ws, r_title) = match db_bb.first("SELECT ws, title FROM sessions WHERE key=?1", [base_codec::json_str(key_bb)]) { Ok(Some(r)) => (text_column(r, "ws"), text_column(r, "title")); _ => ("", "") }
   let r_del = match db_bb.first("SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [base_codec::json_str(key_bb)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
   debug_assert(r_ws == "handed:ws-1" && r_title == "Orig Title", "P2-4: abort must restore ws & title")
@@ -996,11 +1003,13 @@ test "p4c: handoff_chat_cleanup_prepared uses indexed letter_deliveries, pins, a
   }))
   let meta = base_codec::json_obj([
     ("handoffId", base_codec::json_str("hid-p4c-1")),
+    ("session", base_codec::json_str(key_a)),
     ("workspace", base_codec::json_str("ws-1")),
     ("thread", sql_db::int64_to_json(tid_a)),
     ("wasHanded", base_codec::json_bool(false)),
   ])
-  debug_assert(handoff_chat_cleanup_prepared(db, owner, dir, key_a, meta), "let go of")
+  csh_chat_keep_staged(db, meta)
+  debug_assert(handoff_chat_cleanup_prepared(db, owner, key_a, meta), "let go of")
   db.set_query_observer(None)
   debug_assert(bad_sqls.length() == 0, "handoff cleanup must never run full-table-scan DELETE: " + bad_sqls.join("; "))
 

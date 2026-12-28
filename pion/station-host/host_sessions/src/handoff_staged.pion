@@ -1,12 +1,11 @@
-// What another station staged here of a session it hands over, until that is settled: a native chat's row is
-// `coming:<ws>`, a platform thread's session is one of its own that is held silent, and its record (`in-*.json`) is all that
-// says whose either is. So the two come and go together: the record is said in the transaction that stages the rows, and
-// goes only once the one that lets go of them went through. What could not be let go of is looked at again
-// (`handoff_sweep_stale_files`), as what could not be read is: neither is ever taken for nothing.
-// That a chat began here, and that it has all that its last station had to say, is said in the store by the transaction that does
-// it (`handed_in`): its record may be lost, be of a later hand-over, or not be written. Its last station asks till it is told that,
-// and lets go of the chat by that, never by what is merely not there. Till it begins, it is that station's to call off, and nobody
-// deletes it here (delete_session.pion).
+// What another station staged here of a session it hands over, until that is settled. A native chat's row is `coming:<ws>`, and
+// which hand-over has it staged is in the store too (station_store `handed_in`), said and taken back in the transactions that
+// write its rows. Its last station asks till it is told that the chat began here, and lets go of the chat by that, never by
+// what is merely not there. Till it begins, it is that station's to call off, and nobody deletes it here (delete_session.pion).
+// A platform thread's session is one of its own that is held silent, and its record (`in-*.json`) is all that says whose it is:
+// it is said in the transaction that stages the rows, and goes only once the one that lets go of them went through. What could
+// not be let go of is looked at again (`handoff_sweep_stale_files`), as what could not be read is: neither is ever taken for
+// nothing.
 import "base_codec"
 import "host_shim"
 import "host_upkeep"
@@ -38,33 +37,62 @@ fn handoff_is_gone(db : sql_db::Db, key : String) -> Result[Bool, String] {
   Ok(match handoff_ws_of(db, key)? { Some(at) => handoff_ws_is_inactive(at); None => true })
 }
 
-// The hand-overs by which a chat began here: none stages it again. `whole`: it has all that its last station had to say of it
-// (`HANDOFF_DELTAS`), so that one may let go of it. Kept for good: a word of it may come after any time, the chat moved on or
-// deleted by then.
-let HANDED_IN_DDL : String = "CREATE TABLE IF NOT EXISTS handed_in (handoff TEXT PRIMARY KEY, session TEXT NOT NULL, whole INTEGER NOT NULL) WITHOUT ROWID"
-
-fn handed_in_keep(t : sql_db::Db, handoff_id : String, key : String, whole : Bool) -> Result[Unit, String] {
-  if !ix(t.has_schema("table", "handed_in"))? { ix(t.exec(HANDED_IN_DDL))? }
-  let _ = ix(t.run(
-    "INSERT INTO handed_in(handoff,session,whole) VALUES(?1,?2,?3) ON CONFLICT(handoff) DO UPDATE SET whole=MAX(whole,excluded.whole)",
-    [base_codec::json_str(handoff_id), base_codec::json_str(key), base_codec::json_int(if whole { 1 } else { 0 })],
-  ))?
-  Ok(())
+/// What the hand-over that has chat `key` staged here said of it. None: none has.
+fn handoff_staged_chat(db : sql_db::Db, key : String) -> Result[Option[base_codec::Json], String] {
+  Ok(match ix(station_store::handed_in_staged(db, key))? { Some(h) => Some(h.record); None => None })
 }
 
-/// Whether chat `key` came here whole by hand-over `handoff_id`. None: it did not begin here by that one.
-fn handed_in(db : sql_db::Db, handoff_id : String, key : String) -> Result[Option[Bool], String] {
-  if !ix(db.has_schema("table", "handed_in"))? { return Ok(None) }
-  Ok(match ix(db.first("SELECT whole FROM handed_in WHERE handoff=?1 AND session=?2", [base_codec::json_str(handoff_id), base_codec::json_str(key)]))? {
-    Some(r) => Some(int_column(r, "whole") != 0L)
-    None => None
-  })
+/// The record of what is staged here as session `key`: a chat's as the store says it, a platform thread's as its file does.
+fn handoff_staged_record(db : sql_db::Db, data : String, key : String) -> Result[Option[base_codec::Json], String] {
+  match handoff_staged_chat(db, key)? { Some(m) => Ok(Some(m)); None => handoff_record(handoff_in_path(data, key)) }
+}
+
+/// Refuses what is not chat `key` staged here by hand-over `handoff_id`, in the transaction that goes on from there.
+fn handoff_chat_must_be_staged(t : sql_db::Db, key : String, handoff_id : String, ws : String) -> Result[Unit, String] {
+  match handoff_staged_chat(t, key)? {
+    Some(m) if field(m, "handoffId") == handoff_id && handoff_ws_of(t, key)? == Some("coming:" + ws) => Ok(())
+    _ => Err("the chat is not staged here any more")
+  }
+}
+
+/// How hand-over `handoff_id` of chat `key` stands here. None: nothing of it came, or what came is there no more.
+fn handoff_handed_in(db : sql_db::Db, owner : TurnOwner, data : String, key : String, handoff_id : String) -> Result[Option[station_store::HandedIn], String] {
+  let kept = ix(station_store::handed_in(db, handoff_id))?
+  if kept.is_some() { return Ok(kept) }
+  match handoff_record(handoff_in_path(data, key))? {
+    Some(m) if field(m, "handoffId") == handoff_id && field(m, "session") == key => handoff_take_in_record(db, owner, m)?
+    _ => return Ok(None)
+  }
+  ix(station_store::handed_in(db, handoff_id))
+}
+
+/// Takes into the store what the file of a chat's hand-over here says, `meta`: one of a station from before, which kept that
+/// there alone. (this station's own is a copy, of one that the store has)
+fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec::Json) -> Result[Unit, String] {
+  let (key, handoff_id) = (field(meta, "session"), field(meta, "handoffId"))
+  if field(meta, "kind") != "chat" || handoff_id == "" || ix(station_store::handed_in(db, handoff_id))?.is_some() { return Ok(()) }
+  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    let row = handoff_ws_of(t, key)?
+    let live = match row { Some(at) => !handoff_ws_is_inactive(at); None => false }
+    let state = if field(meta, "state") == "active" || live {
+      if prop(meta, "activatedByOrigin") is Bool(true) { station_store::HANDED_WHOLE } else { station_store::HANDED_BEGAN }
+    } else if row != Some("coming:" + field(meta, "workspace")) || handoff_staged_chat(t, key)?.is_some() {
+      // (it was let go of, and only its file could not go)
+      station_store::HANDED_OVER
+    } else if coming_here(owner, key) {
+      return Err("the chat comes here with its files")
+    } else {
+      station_store::HANDED_STAGED
+    }
+    ix(station_store::handed_in_keep(t, handoff_id, key, state, record=if state == station_store::HANDED_STAGED || state == station_store::HANDED_BEGAN { meta } else { base_codec::json_null() }))
+  }, fn(e : sql_db::SqlError) -> String { e.message })
 }
 
 /// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says.
 fn handoff_chat_begin(db : sql_db::Db, owner : TurnOwner, data : String, meta : base_codec::Json, said : base_codec::Json) -> Result[Bool, String] {
   let key = field(meta, "session")
   let cleared_moved = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), meta, said)?
+  // (a copy, for who asks where a chat here came from: no move goes by it)
   let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
   let _ = handoff_write_json(handoff_in_path(data, key), with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole))
   handoff_settle_prepared(owner, key)
@@ -73,8 +101,8 @@ fn handoff_chat_begin(db : sql_db::Db, owner : TurnOwner, data : String, meta : 
   Ok(cleared_moved)
 }
 
-/// Keeps what is staged here as session `session_key`: its record, and the one its hand-over names it by. Said in the
-/// transaction that stages it, or a crash between the two left rows here that no record says anything of.
+/// Keeps what is staged here as a platform thread's session `session_key`: its record, and the one its hand-over names it by.
+/// Said in the transaction that stages it, or a crash between the two left rows here that no record says anything of.
 fn handoff_keep_staged(data : String, session_key : String, handoff_id : String, meta : base_codec::Json, named : base_codec::Json) -> Result[Unit, String] {
   if handoff_write_json(handoff_in_path(data, session_key), meta) && handoff_write_json(handoff_id_path(data, handoff_id), named) {
     Ok(())
@@ -83,11 +111,10 @@ fn handoff_keep_staged(data : String, session_key : String, handoff_id : String,
   }
 }
 
-/// Puts the records back as they were (`before`: the session's own, had it one) once that transaction did not go through.
-fn handoff_unkeep_staged(data : String, session_key : String, handoff_id : String, before : Option[base_codec::Json]) -> Unit {
-  let path = handoff_in_path(data, session_key)
-  let _ = match before { Some(m) => handoff_write_json(path, m); None => station_sys::unlink(path) }
-  let _ = station_sys::unlink(handoff_id_path(data, handoff_id))
+/// Takes these records back, once that transaction did not go through or what it staged was let go of.
+fn handoff_unkeep_staged(data : String, session_key : String, handoff_id : String) -> Unit {
+  let _ = station_sys::unlink(handoff_in_path(data, session_key))
+  if handoff_id != "" { let _ = station_sys::unlink(handoff_id_path(data, handoff_id)) }
 }
 
 /// Holds what is staged here as session `session_key` silent, and kept, for as long as its last station may take to say more
@@ -120,9 +147,8 @@ fn handoff_cleared[T](res : Result[T, sql_db::SqlError]) -> Result[Unit, String]
 }
 
 /// Ends the letting go of what was staged here as session `session_key`, its rows gone if `cleared` says so: what keeps it
-/// silent goes, its records and its empty workspace. Else all of that stays and it is looked at again: its records are
-/// all that says those rows are nobody's. Answers whether it went.
-fn handoff_let_go_of_staged(owner : TurnOwner, data : String, session_key : String, handoff_id : String, ws_dir : String, cleared : Result[Unit, String]) -> Bool {
+/// silent goes, and its empty workspace. Else that stays, and it is looked at again. Answers whether it went.
+fn handoff_let_go_of_staged(owner : TurnOwner, session_key : String, ws_dir : String, cleared : Result[Unit, String]) -> Bool {
   match cleared {
     Ok(_) => ()
     Err(e) => {
@@ -133,8 +159,6 @@ fn handoff_let_go_of_staged(owner : TurnOwner, data : String, session_key : Stri
   }
   handoff_settle_prepared(owner, session_key)
   let _ = owner.failover.handoff_refused.remove(session_key)
-  let _ = station_sys::unlink(handoff_in_path(data, session_key))
-  if handoff_id != "" { let _ = station_sys::unlink(handoff_id_path(data, handoff_id)) }
   if ws_dir != "" {
     let is_empty = match station_sys::read_dir(ws_dir) { Some(xs) => xs.length() == 0; None => false }
     if is_empty { let _ = (station_jobs::sys_fs().remove_dir_all)(ws_dir) }
@@ -173,40 +197,39 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })
   if cleanup.is_ok() { enqueue_usage_maintenance() }
-  handoff_let_go_of_staged(owner, data, session_key, handoff_id, ws_dir, cleanup)
+  if !handoff_let_go_of_staged(owner, session_key, ws_dir, cleanup) { return false }
+  handoff_unkeep_staged(data, session_key, handoff_id)
+  true
 }
 
-/// Lets go of native chat `session_key` as its record `meta` staged it here. One this station had handed on before
-/// (`wasHanded`: a bounce-back) is `handed:<ws>` again, as it was. A chat staged no more keeps its rows: only its record
-/// goes. False: nothing was let go of, and it is looked at again (`handoff_let_go_of_staged`).
-fn handoff_chat_cleanup_prepared(
-  db : sql_db::Db,
-  owner : TurnOwner,
-  data : String,
-  session_key : String,
-  meta : base_codec::Json,
-) -> Bool {
-  let ws = field(meta, "workspace")
+/// Lets go of native chat `session_key` as the hand-over of record `meta` staged it here, which is over then. One this station
+/// had handed on before (`wasHanded`: a bounce-back) is `handed:<ws>` again, as it was. What is staged here by another, or began,
+/// stays as it is. False: nothing was let go of, and it is looked at again (`handoff_let_go_of_staged`).
+fn handoff_chat_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, session_key : String, meta : base_codec::Json) -> Bool {
+  let (ws, handoff_id) = (field(meta, "workspace"), field(meta, "handoffId"))
   let k = base_codec::json_str(session_key)
   let was_handed = prop(meta, "wasHanded") is Bool(true)
   let mut ws_dir = ""
   let _ = station_store::ensure_opener_owed(db)
   let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    match handoff_staged_chat(t, session_key)? { Some(m) if field(m, "handoffId") == handoff_id => (); _ => return Ok(()) }
     match t.first("SELECT ws, workspace FROM sessions WHERE key=?1", [k]) {
-      Ok(Some(r)) if text_column(r, "ws") == "coming:" + ws => {
-        if was_handed { return handoff_chat_unstage_in_tx(t, session_key, ws, prop(meta, "prevSession")) }
+      Ok(Some(r)) if text_column(r, "ws") == "coming:" + ws => if was_handed {
+        handoff_chat_unstage_in_tx(t, session_key, ws, prop(meta, "prevSession"))?
+      } else {
         ws_dir = text_column(r, "workspace")
-        handoff_chat_drop_in_tx(t, session_key, handoff_json_i64(meta, "thread", 0L), field(prop(meta, "origin"), "station"))
+        handoff_chat_drop_in_tx(t, session_key, handoff_json_i64(meta, "thread", 0L), field(prop(meta, "origin"), "station"))?
       }
-      Ok(_) => Ok(())
-      Err(e) => Err(e.message)
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
     }
+    ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_OVER))
   }, fn(e : sql_db::SqlError) -> String { e.message })
   if cleanup.is_ok() {
     if was_handed { host_upkeep::invalidate_archive_watermark() }
     enqueue_usage_maintenance()
   }
-  handoff_let_go_of_staged(owner, data, session_key, field(meta, "handoffId"), ws_dir, cleanup)
+  handoff_let_go_of_staged(owner, session_key, ws_dir, cleanup)
 }
 
 /// Chat `session_key`, staged over the row it left here, as that row (`prev`) was.
@@ -311,7 +334,7 @@ fn handoff_chat_drop_in_tx(t : sql_db::Db, session_key : String, tid : Int64, or
 /// Lets go of what its record `meta` says is staged here as session `session_key`. False: not yet, it is looked at again.
 fn handoff_cleanup_staged(db : sql_db::Db, owner : TurnOwner, data : String, session_key : String, meta : base_codec::Json) -> Bool {
   if field(meta, "kind") == "chat" {
-    handoff_chat_cleanup_prepared(db, owner, data, session_key, meta)
+    handoff_chat_cleanup_prepared(db, owner, session_key, meta)
   } else {
     handoff_cleanup_prepared(db, owner, data, session_key, field(meta, "handoffId"))
   }

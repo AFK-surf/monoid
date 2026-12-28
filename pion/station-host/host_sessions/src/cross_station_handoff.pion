@@ -698,17 +698,19 @@ fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOw
     if !name.starts_with("in-") || !name.ends_with(".json") { continue }
     match handoff_record(dir + "/" + name) {
       Ok(Some(m)) if field(m, "session") != "" => {
-        let key = field(m, "session")
-        let prepared = field(m, "state") == "prepared"
-        // (a chat that began, or was let go of, is held for nothing, though its record could not say so)
-        let over = prepared && field(m, "kind") == "chat" && handoff_ws_of(db, key) is Ok(at) && at != Some("coming:" + field(m, "workspace"))
-        handoff_hold_prepared(owner, key, m, staged=!over)
-        if prepared { look = true }
+        // (whether a chat is staged here the store alone says, once the sweep had it take in what a station from before kept)
+        let chat = field(m, "kind") == "chat"
+        handoff_hold_prepared(owner, field(m, "session"), m, staged=!chat)
+        if chat || field(m, "state") == "prepared" { look = true }
       }
       Ok(_) => ()
       // (the sweep takes up what this one says, once it can be read)
       Err(_) => look = true
     }
+  }
+  match station_store::handed_in_all_staged(db) {
+    Ok(chats) => { for h in chats { handoff_hold_prepared(owner, h.session, h.record); look = true } }
+    Err(_) => look = true
   }
   if look { owner.failover.handoff_sweep_next_mono = 1L }
 }

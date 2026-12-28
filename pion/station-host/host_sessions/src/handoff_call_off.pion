@@ -25,7 +25,7 @@ fn handoff_new_id(here : String, key : String, token : Int64, now_ms : Int64) ->
   handoff_hash([here, key, token.to_string(), now_ms.to_string(), station_sys::random_hex(16).unwrap_or("")].join("\u{0000}"))
 }
 
-/// Keeps that hand-over `handoff_id` is over: its origin commits it no more, and its target takes no prepare of it that comes late.
+/// Keeps that hand-over `handoff_id` of a chat here is over: this station, its origin, commits it no more.
 fn handoff_keep_abandoned(data : String, handoff_id : String, session : String, now_ms : Int64) -> Result[Unit, String] {
   let kept = handoff_write_json(handoff_abandoned_path(data, handoff_id), base_codec::json_obj([
     ("handoffId", base_codec::json_str(handoff_id)),

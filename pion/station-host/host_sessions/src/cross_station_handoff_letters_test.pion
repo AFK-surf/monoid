@@ -164,11 +164,16 @@ test "native chat handoff: rate_limit fallback re-queues unanswered incoming let
   debug_assert(db_b.run("DELETE FROM deliveries WHERE session=?1", [base_codec::json_str(key)]).is_ok(), "clear deliveries")
   // An incoming letter arrived AFTER the initial person message (at=1000), and its letter_delivery was already consumed before rate limit.
   csl_seed_letter(db_b, tid_b, 1L, "in", 9000L, "incoming task")
-  let meta = base_codec::json_obj([
-    ("reason", base_codec::json_str("rate_limit")),
-    ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a"))])),
-  ])
-  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta, base_codec::json_null()).is_ok(), "activate rl ok")
+  let staged = fn(id : String) -> base_codec::Json {
+    let meta = base_codec::json_obj([
+      ("handoffId", base_codec::json_str(id)), ("session", base_codec::json_str(key)),
+      ("reason", base_codec::json_str("rate_limit")),
+      ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a"))])),
+    ])
+    csh_chat_keep_staged(db_b, meta)
+    meta
+  }
+  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", staged("h-1"), base_codec::json_null()).is_ok(), "activate rl ok")
   debug_assert(csl_pending_letters(db_b, key) == [1L], "unanswered incoming letter re-queued on rate_limit handoff")
 
   // If an agent reply already followed the letter (at=9500 > 9000), do NOT re-queue it.
@@ -181,7 +186,7 @@ test "native chat handoff: rate_limit fallback re-queues unanswered incoming let
     ).is_ok(),
     "seed agent reply",
   )
-  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta, base_codec::json_null()).is_ok(), "activate rl answered ok")
+  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", staged("h-2"), base_codec::json_null()).is_ok(), "activate rl answered ok")
   debug_assert(csl_pending_letters(db_b, key).length() == 0, "answered incoming letter is NOT re-queued")
 
   let _ = owner_b

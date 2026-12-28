@@ -237,7 +237,7 @@ test "refused accounts: what is said anew comes first and once, within the most 
   // A handoff let go before it took effect leaves none of it.
   debug_assert(handoff_cleanup_prepared(a.store.db, a.owner, a.dir, "s-1", "") && !a.owner.failover.handoff_refused.contains("s-1"), "a connect's chat")
   refused_keep(a.owner, "s-2", first, HR_NOW)
-  debug_assert(handoff_chat_cleanup_prepared(a.store.db, a.owner, a.dir, "s-2", base_codec::json_obj([("workspace", base_codec::json_str("ws-1"))])) && !a.owner.failover.handoff_refused.contains("s-2"), "a native chat")
+  debug_assert(handoff_chat_cleanup_prepared(a.store.db, a.owner, "s-2", base_codec::json_obj([("workspace", base_codec::json_str("ws-1"))])) && !a.owner.failover.handoff_refused.contains("s-2"), "a native chat")
   a.end()
 }
 
