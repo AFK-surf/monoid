@@ -3,6 +3,7 @@
 // statements, so a database either core made is the other's without remaking anything.
 //
 import "base_codec"
+import "shell"
 import "sql"
 
 /// The columns of a chat's record that SQLite makes of its JSON `j` (schema.ts `CHAT_COLUMNS`).
@@ -606,43 +607,68 @@ fn chat_table_empty(db : sql::Sql, table : String) -> sql::SqlResult[Bool] {
   }
 }
 
-/// Atomically replace one `chat` / `chat_agent` / `chat_tag` index in the caller's transaction/step:
-/// checks `sqlite_master` and drops any existing outdated definition before creating the current one (skipping
-/// `DROP INDEX` when the index is simply missing so `table_generation` only bumps once), and retires redundant legacy
-/// indexes (`chat_session_order` when `chat_session` is rebuilt; `chat_marked` when `chat_marks` is rebuilt; `CHAT_INDEXES_RETIRED` when `chat_at_work` is) if present.
-pub fn replace_chat_index_with(
+/// Resolve the table that index `name` belongs to: registered `chat_indexes()` first,
+/// else the explicit table after ` ON ` in `stmt` (double quotes stripped), defaulting to `"chat"`.
+fn chat_index_target_table(name : String, stmt : String) -> String {
+  for c in chat_indexes() {
+    if c.0 == name { return c.1 }
+  }
+  let s = spaced(stmt)
+  let pos = maint_ascii_lower(s).index_of(" on ")
+  if pos < 0 { return "chat" }
+  let rest = s.slice(pos + 4, s.length())
+  let mut end = 0
+  while end < rest.length() {
+    let ch = rest.code_unit_at(end)
+    if ch == 32 || ch == 40 || ch == 9 || ch == 10 || ch == 13 || ch == 59 { break }
+    end += 1
+  }
+  let tbl = rest.slice(0, end).replace("\"", "")
+  if tbl.length() > 0 { tbl } else { "chat" }
+}
+
+/// Atomically replace one `chat` / `chat_agent` / `chat_tag` index in the caller's transaction/step.
+/// Returns `Ok(true)` when built, `Ok(false)` when another table owns `name` (case-insensitive) so nothing
+/// is dropped or created, and `Err(e)` on SQL failure.
+fn replace_chat_index_checked(
   db : sql::Sql,
   exec_fn : (String) -> sql::SqlResult[Unit],
   name : String,
   stmt : String,
-) -> sql::SqlResult[Unit] {
-  let mut target_table = "chat"
-  for c in chat_indexes() {
-    if c.0 == name {
-      target_table = c.1
-    }
-  }
-  let redundant : Array[String] = match name {
+) -> sql::SqlResult[Bool] {
+  let target_lower = maint_ascii_lower(chat_index_target_table(name, stmt))
+  let name_lower = maint_ascii_lower(name)
+  let redundant : Array[String] = match name_lower {
     "chat_session" => ["chat_session_order"]
     "chat_marks" => ["chat_marked"]
     "chat_at_work" => CHAT_INDEXES_RETIRED
     _ => []
   }
-  let mut has_old = false
-  let found_redundant : Map[String, Bool] = Map::new()
-  let params = [base_codec::json_str(target_table), base_codec::json_str(name)]
+  let mut old_name = ""
+  let found_redundant : Map[String, String] = Map::new()
+  let params = [base_codec::json_str(name)]
   for r in redundant { params.push(base_codec::json_str(r)) }
-  match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name IN (" + sql_marks(params.length() - 1) + ")", params~) {
+  match db.all("SELECT name, tbl_name FROM sqlite_master WHERE type = 'index' AND name COLLATE NOCASE IN (" + sql_marks(params.length()) + ")", params~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       for row in rows {
         let found = sql::col_text(row, 0)
-        if found == name { has_old = true } else { found_redundant.set(found, true) }
+        let found_lower = maint_ascii_lower(found)
+        let tbl_lower = maint_ascii_lower(sql::col_text(row, 1))
+        if found_lower == name_lower {
+          if tbl_lower == target_lower {
+            old_name = found
+          } else {
+            return sql::SqlResult::Ok(false)
+          }
+        } else if tbl_lower == target_lower {
+          found_redundant.set(found_lower, found)
+        }
       }
     }
   }
-  if has_old {
-    match exec_fn("DROP INDEX " + name) {
+  if old_name != "" {
+    match exec_fn("DROP INDEX " + old_name) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -652,13 +678,35 @@ pub fn replace_chat_index_with(
     sql::SqlResult::Ok(_) => ()
   }
   for r in redundant {
-    if !found_redundant.contains(r) { continue }
-    match exec_fn("DROP INDEX " + r) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+    match found_redundant.get(maint_ascii_lower(r)) {
+      Some(actual) => {
+        match exec_fn("DROP INDEX " + actual) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      None => ()
     }
   }
-  sql::SqlResult::Ok(())
+  sql::SqlResult::Ok(true)
+}
+
+/// Atomically replace one `chat` / `chat_agent` / `chat_tag` index in the caller's transaction/step:
+/// checks `sqlite_master` case-insensitively across all tables, refuses with `Err` if another table owns `name`
+/// (leaving both tables' indexes untouched), drops any existing outdated definition on the target table before
+/// creating the current one (skipping `DROP INDEX` when missing so `table_generation` only bumps once), and retires
+/// redundant legacy indexes owned by the target table.
+pub fn replace_chat_index_with(
+  db : sql::Sql,
+  exec_fn : (String) -> sql::SqlResult[Unit],
+  name : String,
+  stmt : String,
+) -> sql::SqlResult[Unit] {
+  match replace_chat_index_checked(db, exec_fn, name, stmt) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(false) => sql::SqlResult::Err(shell::ShellError::{ message: "index " + name + " belongs to another table" })
+  }
 }
 
 /// Whether an existing index's DDL on `chat` / `chat_agent` / `chat_tag` matches the current definition.
@@ -762,9 +810,10 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
       }
     }
     if is_empty {
-      match replace_chat_index_with(db, fn(q : String) -> sql::SqlResult[Unit] { db.exec(q) }, name, stmt) {
+      match replace_chat_index_checked(db, fn(q : String) -> sql::SqlResult[Unit] { db.exec(q) }, name, stmt) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => chat_index_built(db, name)
+        sql::SqlResult::Ok(true) => chat_index_built(db, name)
+        sql::SqlResult::Ok(false) => db.indexes_later.set(name, true)
       }
     } else if wider.contains(name) {
       db.tasks_later.set(CHAT_INDEX_TASK + name, true)
