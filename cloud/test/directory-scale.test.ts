@@ -2,6 +2,7 @@
 // as that table is. Each test makes one call while the rows of others in the tables it touches go from 16 to 2048, on
 // a Directory of its own that SQLite keeps no statistics of and on one it does (ANALYZE), as it may read them in another
 // way: what the call leaves is the same, and SQLite reads no more rows for it (its own count: test/worker.ts `readsOf`).
+// What a call has to go through one by one (the kicks due) costs as many rows for each, however many there are.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test, { after, before, describe } from "node:test";
@@ -380,5 +381,24 @@ describe("a call reads no more as the rows of others grow", () => {
         ["SELECT state, COUNT(*) AS n FROM hub_kick_outbox WHERE workspace = 'o' GROUP BY state ORDER BY state", [{ state: "failed", n }, { state: "pending", n }]],
       ],
     });
+  });
+
+  test("the kicks due, each at a time of its own: as many rows read for each, however many there are", async (t) => {
+    for (const statistics of ["no statistics", "ANALYZE"]) {
+      const each: number[] = [];
+      for (const n of [64, 256]) {
+        const directory = await h.object("DIRECTORY", `${t.name} (${statistics}, ${n})`);
+        await directory.sqlBatch([[
+          `WITH RECURSIVE kick(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM kick WHERE i < ${n})
+           INSERT INTO hub_kick_outbox (aud, sub, workspace, device, cutoff, state, tries, next_at, created_at, updated_at)
+           SELECT '${HUB}/v1/hub/kick', 'out' || i, 'o', '*', ${now} - 60, 'pending', 1, ${now} - i, ${now} - 60, ${now} - 60 FROM kick`,
+        ]]);
+        if (statistics === "ANALYZE") await directory.sqlRun("ANALYZE");
+        const { reads } = await directory.readsOf("alarm") as { reads: { rows: number }[] };
+        assert.deepEqual(await directory.sqlRows("SELECT state, last_error, COUNT(*) AS n FROM hub_kick_outbox GROUP BY state, last_error"), [{ state: "failed", last_error: "hub_key_missing", n }]);
+        each.push(reads.reduce((sum, { rows }) => sum + rows, 0) / n);
+      }
+      assert.ok(each[1]! <= each[0]!, `${statistics}: ${each.map((rows) => rows.toFixed(1)).join(", ")} rows read for each kick, of 64 and of 256`);
+    }
   });
 });

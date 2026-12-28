@@ -22,6 +22,8 @@ const HUB_IDENTITY_REFRESH_COOLDOWN_MS = 10 * 1000;
 const HUB_WAKE_JTI_SKEW_SEC = 30;
 /** How many due kicks are read, then sent, at a time. */
 const KICKS_A_PAGE = 32;
+/** The last kick a drain took: when it was due, and its id. */
+type KickCursor = { at: number; id: number };
 
 type HubKeyLookup =
   | { status: "ok"; publicKey: string }
@@ -580,45 +582,41 @@ export class DirectoryHub {
   }
 
   /**
-   * The next kicks due at `now`, oldest first, past `afterId`. Read time by time along `hub_kick_outbox_due`: by id alone
-   * SQLite passes over every kick put off or given up on its way, and by time alone it reads all that are due for each
-   * page. The times are few (0, not tried yet; else a second of the last OUTBOX_MAX_DELAY, those of one `aud` put off
-   * together), and the first of all of them are among the first of each.
+   * The next kicks due at `now`, past `after` (null: from the first), by when each is due, then by id: the order
+   * `hub_kick_outbox_due` keeps them in, so a page reads the kicks it takes and no others, however many wait or were
+   * given up on, and at however many times they are due. One not tried yet (0) goes before those put off. The Hub may
+   * hear them in any order: it keeps the highest cutoff it was told.
    */
-  #dueKicks(now: number, afterId: number): Row[] {
-    const due: Row[] = [];
-    for (let at = -1; ; ) {
-      const next = this.#db.one("SELECT MIN(next_at) AS at FROM hub_kick_outbox WHERE state = 'pending' AND next_at > ? AND next_at <= ?", at, now)?.at;
-      if (typeof next !== "number") break;
-      at = next;
-      due.push(...this.#db.rows(
-        `SELECT id, aud, sub, workspace, device, cutoff, tries FROM hub_kick_outbox INDEXED BY hub_kick_outbox_due
-         WHERE state = 'pending' AND next_at = ? AND id > ? ORDER BY id LIMIT ${KICKS_A_PAGE}`,
-        at,
-        afterId,
-      ));
-    }
-    return due.sort((a, b) => (a.id as number) - (b.id as number)).slice(0, KICKS_A_PAGE);
+  #dueKicks(now: number, after: KickCursor | null): Row[] {
+    const read = (due: string, ...args: number[]): Row[] => this.#db.rows(
+      `SELECT id, aud, sub, workspace, device, cutoff, tries, next_at FROM hub_kick_outbox INDEXED BY hub_kick_outbox_due
+       WHERE state = 'pending' AND ${due} ORDER BY next_at, id LIMIT ?`,
+      ...args,
+    );
+    if (after === null) return read("next_at <= ?", now, KICKS_A_PAGE);
+    const rows = read("next_at = ? AND id > ?", after.at, after.id, KICKS_A_PAGE);
+    if (rows.length < KICKS_A_PAGE) rows.push(...read("next_at > ? AND next_at <= ?", after.at, now, KICKS_A_PAGE - rows.length));
+    return rows;
   }
 
   async #drainKicks(): Promise<void> {
-    let afterId = 0;
+    let after: KickCursor | null = null;
     const failedAuds = new Map<string, number>();
     for (;;) {
       this.#kickRerun = false;
       const now = nowSeconds();
       this.#pruneHubKickState(now);
-      const rows = this.#dueKicks(now, afterId);
+      const rows = this.#dueKicks(now, after);
       if (rows.length === 0) {
         if (this.#kickRerun) {
-          afterId = 0;
+          after = null;
           continue;
         }
         const next = this.#nextPendingKickAt();
         if (next !== null) {
           await this.#host.scheduleAlarm(Math.max(next * 1000, Date.now())).catch(() => {});
           if (this.#kickRerun) {
-            afterId = 0;
+            after = null;
             continue;
           }
         }
@@ -626,11 +624,14 @@ export class DirectoryHub {
       }
       for (const row of rows) {
         const id = row.id as number;
-        afterId = id;
+        const at = row.next_at as number;
+        after = { at, id };
         const aud = row.aud as string;
         const deferredUntil = failedAuds.get(aud);
         if (deferredUntil !== undefined) {
-          this.#deferPendingAud(aud, deferredUntil, nowSeconds());
+          // (one put off that far already, and due again while others were sent, has nothing to write: the alarm set as
+          // this drain ends tries it again)
+          if (at < deferredUntil) this.#deferPendingAud(aud, deferredUntil, nowSeconds());
           continue;
         }
         const sub = row.sub as string;
@@ -726,7 +727,7 @@ export class DirectoryHub {
         }
       }
       if (this.#kickRerun) {
-        afterId = 0;
+        after = null;
       }
     }
   }
