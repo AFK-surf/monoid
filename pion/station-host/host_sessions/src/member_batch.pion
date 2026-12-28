@@ -44,7 +44,8 @@ fn batch_line_at(conn : ReadConn, data : String, names : Map[String, String], ba
   let path = if at < 0 { path_query } else { path_query.slice(0, at) }
   let query = if at < 0 { "" } else { path_query.slice(at + 1, path_query.length()) }
   let ask = host_mesh::member_batch_read(batch_ask, path_query)
-  let raw_r = if !member_batch_path(path) { generic(400,"not read in a batch: " + path) }
+  let raw_r = if ask.viewer.no_download && no_download_denied_path("GET", path) { no_download_reply() }
+  else if !member_batch_path(path) { generic(400,"not read in a batch: " + path) }
   else {
     match unseen_path(conn.db, ask.viewer, ask.method, path, moved_text) {
       Some(r) => r

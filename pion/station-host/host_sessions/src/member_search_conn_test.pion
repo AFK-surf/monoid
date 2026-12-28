@@ -31,6 +31,7 @@ test "member search read_conn reuses warm 16 MiB connection across searches and 
   let viewer = host_mesh::Viewer::{
     managed_by_org: false,
     org_mode: "",
+    no_download: false,
     sub: "u-msc",
     email: "lin@example.com",
     name: "Lin",

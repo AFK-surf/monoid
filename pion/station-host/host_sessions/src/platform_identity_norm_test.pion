@@ -321,7 +321,8 @@ test "member_folders, overview_admin, chatMarks, and thread_of respect platform 
   let ask_new = host_mesh::MemberAsk::{
     ..move_ask(inbox, 1L, "/folders/migrate-from-projects", body="{\"singleMember\":false}"),
     viewer: host_mesh::Viewer::{
-      managed_by_org: false, org_mode: "", sub: "sub-new", email: "alice@example.com",
+      managed_by_org: false, org_mode: "",
+      no_download: false, sub: "sub-new", email: "alice@example.com",
       name: "Alice", role: "member", workspace: ws, device: "d1", home: true, lock_base: None, lock_proof: None,
     },
   }

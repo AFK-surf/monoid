@@ -15,7 +15,8 @@ pub let LOCAL_PERSON : String = "local"
 
 pub fn local_viewer() -> Viewer {
   Viewer::{
-    managed_by_org: false, org_mode: "", sub: LOCAL_PERSON, email: LOCAL_PERSON, name: "", role: "owner",
+    managed_by_org: false, org_mode: "",
+    no_download: false, sub: LOCAL_PERSON, email: LOCAL_PERSON, name: "", role: "owner",
     workspace: LOCAL_WORKSPACE, device: "", home: false, lock_base: None, lock_proof: None,
   }
 }

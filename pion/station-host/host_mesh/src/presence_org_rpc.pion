@@ -254,6 +254,7 @@ fn org_rpc_viewer(actor_raw : Option[base_codec::Json], workspace : String) -> V
   Viewer::{
     managed_by_org: true,
     org_mode: "agent",
+    no_download: false,
     sub: sub_cap,
     email: email_cap,
     name: "",
