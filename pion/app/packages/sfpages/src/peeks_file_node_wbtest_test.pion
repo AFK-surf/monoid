@@ -208,7 +208,7 @@ test "a file's card at the system's words set to 1.3: its lines, a directory" {
     let (name, path, line, read, ink) = c
     guard name == "lines, colours said" || name == "a directory" else { continue }
     let t = pf_new(path, line, fn() { read }, ink, scale=1.3)
-    if !(pf_audit(t) == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:238: " + name) }
+    if !(pf_audit(t) == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:238: " + name + ": " + pf_audit(t).join(" | ")) }
   }
 }
 

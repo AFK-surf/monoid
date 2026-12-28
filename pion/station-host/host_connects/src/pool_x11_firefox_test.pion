@@ -162,11 +162,17 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
   }
   for expected in [
     "user_pref(\"network.proxy.allow_hijacking_localhost\", true);",
+    "user_pref(\"network.proxy.failover_direct\", false);",
     "user_pref(\"network.trr.mode\", 5);",
     "user_pref(\"network.dns.disableIPv6\", true);",
+    "user_pref(\"network.dns.disablePrefetch\", true);",
+    "user_pref(\"network.prefetch-next\", false);",
+    "user_pref(\"network.predictor.enabled\", false);",
     "user_pref(\"network.http.http3.enable\", false);",
     "user_pref(\"media.peerconnection.ice.proxy_only\", true);",
     "user_pref(\"media.peerconnection.ice.default_address_only\", true);",
+    "user_pref(\"media.peerconnection.ice.no_host\", true);",
+    "user_pref(\"media.peerconnection.turn.disable\", true);",
     "user_pref(\"browser.shell.checkDefaultBrowser\", false);",
     "user_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");",
     "user_pref(\"browser.sessionstore.resume_from_crash\", false);",
@@ -177,13 +183,23 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
     "user_pref(\"media.webspeech.synth.dont_notify_on_error\", true);",
     "user_pref(\"browser.download.folderList\", 2);",
     "user_pref(\"browser.download.dir\", \"" + dirs.downloads + "\");",
-    "user_pref(\"intl.accept_languages\", \"vi-VN,vi,en-US,en\");",
+    "user_pref(\"intl.accept_languages\", \"vi-VN, vi\");",
     "user_pref(\"intl.locale.requested\", \"vi-VN\");",
   ] {
     debug_assert(user_js.contains(expected), "missing pref: " + expected)
   }
+  debug_assert(!user_js.contains("network.http.http3.enabled"), "must use network.http.http3.enable without trailing d")
   debug_assert(!user_js.contains("privacy.resistFingerprinting"), "must never set privacy.resistFingerprinting")
   debug_assert(!user_js.contains("media.webspeech.synth.enabled"), "must never disable media.webspeech.synth.enabled")
+
+  // Accept-Language formatting for Firefox (no forced en-US fallback) and Chromium single-tag deduplication.
+  debug_assert(x11_pool_firefox_accept_languages("id-ID") == "id-ID, id", "firefox id-ID")
+  debug_assert(x11_pool_firefox_accept_languages("vi-VN") == "vi-VN, vi", "firefox vi-VN")
+  debug_assert(x11_pool_firefox_accept_languages("id") == "id", "firefox single-tag id")
+  debug_assert(x11_pool_firefox_accept_languages("en-US") == "en-US, en", "firefox en-US")
+  debug_assert(x11_pool_firefox_accept_languages("en") == "en", "firefox en")
+  debug_assert(x11_pool_accept_languages("id") == "id,en-US,en", "chromium single-tag id does not duplicate")
+  debug_assert(x11_pool_accept_languages("vi-VN") == "vi-VN,vi,en-US,en", "chromium vi-VN unchanged")
 
   // Verify 0600 file mode on user.js (POSIX).
   let os = station_sys::os_name()
@@ -237,6 +253,7 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
   debug_assert(ff_argv.contains("TMPDIR=" + dirs.tmp))
   debug_assert(ff_argv.contains("DBUS_SESSION_BUS_ADDRESS=" + dbus_addr))
   debug_assert(ff_argv.contains("MOZ_DBUS_REMOTE=1"))
+  debug_assert(ff_argv.contains("MOZ_CRASHREPORTER_DISABLE=1"))
   debug_assert(!ff_argv.contains("MOZ_DBUS_REMOTE=0"))
   debug_assert(ff_argv.contains("/usr/bin/firefox"))
   debug_assert(ff_argv.contains("--profile") && ff_argv.contains(profile_dir))
@@ -272,7 +289,7 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
     dbus_address=dbus_addr,
   )
   debug_assert(op_prog == "sudo" && op_argv.contains("--no-policy"))
-  debug_assert(op_argv.contains("HOME=" + dirs.home) && op_argv.contains("DBUS_SESSION_BUS_ADDRESS=" + dbus_addr) && op_argv.contains("MOZ_DBUS_REMOTE=1"))
+  debug_assert(op_argv.contains("HOME=" + dirs.home) && op_argv.contains("DBUS_SESSION_BUS_ADDRESS=" + dbus_addr) && op_argv.contains("MOZ_DBUS_REMOTE=1") && op_argv.contains("MOZ_CRASHREPORTER_DISABLE=1"))
   debug_assert(!op_argv.contains("MOZ_DBUS_REMOTE=0"))
   debug_assert(op_argv.contains("--profile") && op_argv.contains("--new-tab"))
   debug_assert(op_argv[op_argv.length() - 1] == "https://mail.example.com/verify")
@@ -303,6 +320,7 @@ test "x11_pool_write_firefox_prefs, session dirs, openbox rc, and launch/open-ta
   debug_assert(ch_argv.contains("HOME=" + dirs.home) && ch_argv.contains("XDG_CONFIG_HOME=" + dirs.xdg_config) && ch_argv.contains("TMPDIR=" + dirs.tmp))
   debug_assert(ch_argv.contains("--proxy-server=@POOL_PROXY_URL@"))
   debug_assert(!ch_argv.contains("MOZ_DBUS_REMOTE=1"))
+  debug_assert(!ch_argv.contains("MOZ_CRASHREPORTER_DISABLE=1"))
 
   // Firefox proxy mode includes --proxy-sock; transparent egress mode omits --proxy-sock.
   debug_assert(ff_argv.contains("--proxy-sock"), "proxy-mode firefox must pass --proxy-sock")

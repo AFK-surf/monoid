@@ -534,3 +534,198 @@ test "view_github_pr: the most of everything at once stays within the app's 64 K
   }
   clean(hh)
 }
+
+let HEAVY_ROLLUP : String = "{\"s\":\"FAILURE\",\"x\":{\"a\":[{\"s\":\"FAILURE\",\"n\":2},{\"s\":\"TIMED_OUT\",\"n\":1},{\"s\":\"STARTUP_FAILURE\",\"n\":1},{\"s\":\"ACTION_REQUIRED\",\"n\":1},{\"s\":\"CANCELLED\",\"n\":1},{\"s\":\"STALE\",\"n\":1}],\"b\":[{\"s\":\"FAILURE\",\"n\":2},{\"s\":\"ERROR\",\"n\":1},{\"s\":\"PENDING\",\"n\":1},{\"s\":\"EXPECTED\",\"n\":1},{\"s\":\"SUCCESS\",\"n\":4}]}}"
+
+fn list_page_body(nodes : Array[String], total : Int, cursor : String, has_next : Bool) -> String {
+  "{\"data\":{\"v\":{\"l\":\"lin\",\"p\":{\"c\":" + total.to_string() + ",\"e\":{\"c\":" + proto::json_text(proto::js(cursor)) + ",\"m\":" + has_next.to_string() + "},\"n\":[" + nodes.join(",") + "]}}}}"
+}
+
+fn heavy_nodes(repo : String, from : Int, count : Int, prefix : String) -> Array[String] {
+  let out : Array[String] = []
+  for i in from..<(from + count) {
+    out.push(pr_node(repo, i, prefix + i.to_string(), "OPEN", false, HEAVY_ROLLUP, ""))
+  }
+  out
+}
+
+/// Calls `OP_ASYNC_COMPLETE` directly with an HTTP failure `code` for `step`.
+fn failed_http(view : proto::Json, step : String, code : String) -> proto::Json {
+  let raw = plugin().handle(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::obj([
+    ("state", proto::js(step)),
+    ("results", proto::Json::Arr([proto::obj([("id", proto::ji(1L)), ("kind", proto::js("error")), ("code", proto::js(code)), ("message", proto::js(code))])])),
+    ("view", view),
+    ("nowMs", proto::ji(1798193160000L)),
+  ])))
+  proto::parse_json(raw).unwrap_or(proto::Json::Null)
+}
+
+/// Calls `OP_ASYNC_COMPLETE` directly with an HTTP 200 `body` for `step`.
+fn ok_http(view : proto::Json, step : String, body : String) -> proto::Json {
+  let raw = plugin().handle(proto::OP_ASYNC_COMPLETE, proto::json_text(proto::obj([
+    ("state", proto::js(step)),
+    ("results", proto::Json::Arr([proto::obj([("id", proto::ji(1L)), ("kind", proto::js("http")), ("status", proto::ji(200L)), ("headers", proto::Json::Arr([])), ("body", proto::js(body))])])),
+    ("view", view),
+    ("nowMs", proto::ji(1798193160000L)),
+  ])))
+  proto::parse_json(raw).unwrap_or(proto::Json::Null)
+}
+
+fn merge_ui_patch(view : proto::Json, res : proto::Json) -> (proto::Json, String, String) {
+  let fx = proto::jarr(res, "effects")
+  let mut next_view = view
+  let mut tree = ""
+  for e in fx {
+    match proto::jstr_or(e, "kind", "") {
+      "ui_patch" => {
+        let p = proto::jget(e, "patch").unwrap_or(proto::Json::Null)
+        next_view = match (next_view, p) {
+          (proto::Json::Obj(m), proto::Json::Obj(pm)) => {
+            let out : Array[(String, proto::Json)] = []
+            for kv in m {
+              let mut replaced = false
+              for pkv in pm {
+                if pkv.0 == kv.0 {
+                  out.push(pkv)
+                  replaced = true
+                  break
+                }
+              }
+              if !replaced {
+                out.push(kv)
+              }
+            }
+            for pkv in pm {
+              let mut had = false
+              for kv in m {
+                if kv.0 == pkv.0 {
+                  had = true
+                  break
+                }
+              }
+              if !had {
+                out.push(pkv)
+              }
+            }
+            proto::Json::Obj(out)
+          }
+          (_, _) => p
+        }
+      }
+      "ui_tree" => tree = proto::json_text(e)
+      _ => ()
+    }
+  }
+  (next_view, proto::jstr_or(res, "state", ""), tree)
+}
+
+test "view_github_pr: 30 heavy PRs paginate across three pages, deduplicate, and keep order" {
+  let hh = h()
+  let repo = "paperkite/a-repository-of-quite-a-long-name"
+  let prefix = again("长标题测试-", 3)
+  let p1 = heavy_nodes(repo, 1, 10, prefix)
+  // Page 2 repeats #10 from page 1 to verify cross-page dedupe; #11..#20 are new.
+  let p2 : Array[String] = [pr_node(repo, 10, prefix + "10", "OPEN", false, HEAVY_ROLLUP, "")]
+  for n in heavy_nodes(repo, 11, 10, prefix) {
+    p2.push(n)
+  }
+  let p3 = heavy_nodes(repo, 21, 10, prefix)
+  hh.route_asked("POST", GRAPH, "\"f\":10,\"c\":null", 200, list_page_body(p1, 30, "cur-10", true))
+  hh.route_asked("POST", GRAPH, "\"f\":10,\"c\":\"cur-10\"", 200, list_page_body(p2, 30, "cur-20", true))
+  hh.route_asked("POST", GRAPH, "\"f\":10,\"c\":\"cur-20\"", 200, list_page_body(p3, 30, "cur-30", false))
+  ck(begin(hh, "zh-CN").is_done(), "init")
+  hh.answer_signin_with("github", Ok(TOKEN))
+  let r = press(hh, "signin")
+  ck(r.is_done() && hh.sent.length() == 3, "three pages fetched: " + hh.sent.length().to_string())
+  ck(hh.sent[0].body.contains("\"f\":10,\"c\":null"), "page 1 vars: " + hh.sent[0].body)
+  ck(hh.sent[1].body.contains("\"f\":10,\"c\":\"cur-10\""), "page 2 vars: " + hh.sent[1].body)
+  ck(hh.sent[2].body.contains("\"f\":10,\"c\":\"cur-20\""), "page 3 vars: " + hh.sent[2].body)
+  let prs = proto::jarr(hh.view_state(), "prs")
+  ck(prs.length() == 30, "all 30 PRs kept: " + prs.length().to_string())
+  let d = drawn(hh)
+  // Order preserved (#1 before #10 before #21 before #30) and #10 appears only once.
+  let at = fn(w : String) { d.split(w)[0].length() }
+  let id_of = fn(n : Int) { "pr/" + repo + "#" + n.to_string() + "\"" }
+  ck(at(id_of(1)) < at(id_of(10)) && at(id_of(10)) < at(id_of(21)) && at(id_of(21)) < at(id_of(30)), "order preserved")
+  ck(d.split(id_of(10)).length() == 2, "duplicate #10 dropped")
+  // All 6 failing checkRunCountsByState (2+1+1+1+1+1=7) + 2 failing statusContextCountsByState (2+1=3) = 10 failed checks.
+  ck(d.contains("10 项检查没过"), "all check states counted: " + d)
+  hasnt(hh, ["只列了最近", "部分 PR 太大"], "all 30 shown cleanly")
+  clean(hh)
+}
+
+test "view_github_pr: http_too_large shrinks batch, keeps partial pages, and falls back only at 0 PRs" {
+  let start_view = proto::obj([("s", proto::obj([("lang", proto::js("zh-CN")), ("sign", proto::js("in"))]))])
+  let start_on = fn(v : proto::Json) {
+    let raw = plugin().handle(proto::OP_UI_EVENT, proto::json_text(proto::obj([("event", proto::obj([("id", proto::js("refresh")), ("state", v)]))])))
+    let res = proto::parse_json(raw).unwrap_or(proto::Json::Null)
+    (res, merge_ui_patch(v, res))
+  }
+  let req_batch = fn(res : proto::Json) -> String {
+    for e in proto::jarr(res, "effects") {
+      if proto::jstr_or(e, "kind", "") == "http" {
+        let body = proto::parse_json(proto::jstr_or(e, "body", "")).unwrap_or(proto::Json::Null)
+        let vars = proto::jget(body, "variables").unwrap_or(proto::Json::Null)
+        return proto::jint_or(vars, "f", -1L).to_string()
+      }
+    }
+    "?"
+  }
+
+  // 1) Page 1 shrinks 10 -> 5 -> 2 -> 1, and fails full-page when 0 PRs loaded.
+  let first1 = start_on(start_view)
+  let mut last_res = first1.0
+  let init1 = first1.1
+  let mut view = init1.0
+  let mut step = init1.1
+  let seen_batches : Array[String] = []
+  let mut last_tree = ""
+  for _ in 0..<4 {
+    seen_batches.push(req_batch(last_res))
+    let res = failed_http(view, step, "http_too_large")
+    last_res = res
+    let (v2, s2, t2) = merge_ui_patch(view, res)
+    view = v2
+    step = s2
+    if t2 != "" {
+      last_tree = t2
+    }
+  }
+  ck(seen_batches.join(",") == "10,5,2,1" && step == "", "shrunk 10->5->2->1: " + seen_batches.join(","))
+  ck(last_tree.contains("内容太大，这里放不下") && last_tree.contains("可以去 GitHub 上看。"), "full-page fallback at 0 PRs: " + last_tree)
+
+  // 2) Partial page 2 fails all the way to batch=1 -> keeps page 1 PRs and shows partial notice.
+  let repo = "paperkite/kite-web"
+  let (_, init0) = start_on(start_view)
+  let (v0, s0, _) = init0
+  let p1_res = ok_http(v0, s0, list_page_body(heavy_nodes(repo, 1, 10, "PR "), 25, "cur-10", true))
+  let mut last_res2 = p1_res
+  let init2 = merge_ui_patch(v0, p1_res)
+  let mut view2 = init2.0
+  let mut step2 = init2.1
+  let p2_step_live = step2
+  let p2_batches : Array[String] = []
+  let mut partial_tree = ""
+  for _ in 0..<4 {
+    p2_batches.push(req_batch(last_res2))
+    let res = failed_http(view2, step2, "http_too_large")
+    last_res2 = res
+    let (v3, s3, t3) = merge_ui_patch(view2, res)
+    view2 = v3
+    step2 = s3
+    if t3 != "" {
+      partial_tree = t3
+    }
+  }
+  ck(p2_batches.join(",") == "10,5,2,1" && step2 == "", "page 2 shrunk 10->5->2->1: " + p2_batches.join(","))
+  ck(partial_tree.contains("部分 PR 太大，这里放不下") && partial_tree.contains("https://github.com/pulls"), "partial notice shown: " + partial_tree)
+  ck(proto::jarr(view2, "prs").length() == 10, "page 1 PRs preserved")
+
+  // 3) Mid-page stale list_turn (after another refresh) and signout drop late page 2 responses.
+  let (_, refreshed) = start_on(view2)
+  let late_raw = ok_http(refreshed.0, p2_step_live, list_page_body(heavy_nodes(repo, 99, 1, "STALE "), 1, "", false))
+  ck(proto::jarr(late_raw, "effects").length() == 0, "stale list_turn dropped: " + proto::json_text(late_raw))
+  let out_view = proto::obj([("s", proto::obj([("lang", proto::js("zh-CN")), ("sign", proto::js("out")), ("listTurn", proto::ji(proto::jint_or(proto::jget(view2, "s").unwrap_or(proto::Json::Null), "listTurn", 0L)))]))])
+  let late_out = ok_http(out_view, p2_step_live, list_page_body(heavy_nodes(repo, 88, 1, "OUT "), 1, "", false))
+  ck(proto::jarr(late_out, "effects").length() == 0, "response after signout dropped: " + proto::json_text(late_out))
+}

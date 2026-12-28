@@ -211,6 +211,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     engine.close()
     return Ok(())
   }
+  if let Err(e) = station_store::ensure_job_runs(db) {
+    let _ = db.stop_off()
+    signal_ready(false)
+    set_active_read_cancel(None)
+    engine.close()
+    if host_runtime::cancelled(stop) { return Ok(()) }
+    return Err("cannot prepare jobs: " + e.message)
+  }
   match open_station_said(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices will not be said in their threads: " + e.message) }
   let schedule = JobSchedule::new(Some(engine.hooks))
   let pending_move_stops : Array[PendingMoveStop] = []
@@ -488,6 +496,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let slack_answered = remoting.slack_answered
     let slack_shown = SlackCardsShown::new()
     let schedule_due_cache = ScheduleDueCache::new()
+    let job_check_due_cache = ScheduleDueCache::new()
     let telegram_shown = TelegramCardsShown::new()
     let upkeep_gate = JobUpkeepGate::new()
     let mut serving = false
@@ -1167,7 +1176,38 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_phase(PHASE_TIMERS_SCHEDULES)
         // (the next schedule due, what is due fired first: job_schedules.pion)
         let told_before = notices.serial
-        let sched_ms = schedules_wait(db, jobs, notices, clock_now_ms(w), cache=Some(schedule_due_cache), mono_ms=owner.mono_ms())
+        let checks_now = clock_now_ms(w)
+        let mono = owner.mono_ms()
+        let before = schedule_next_due_cached(db, job_check_due_cache, mono, read_due=next_job_check_due)
+        let checked = match before {
+          Ok(Some(at)) if at <= checks_now => {
+            let result = expire_job_checks(db, checks_now, data, command_active=fn(id : String) -> Bool { jobs.running_once(id) })
+            say_station_said(w, db, owner, sayer, take_station_said(db))
+            result
+          }
+          Ok(_) => Ok(())
+          Err(e) => Err(e)
+        }
+        let sched_ms = schedules_wait(db, jobs, notices, checks_now, cache=Some(schedule_due_cache), mono_ms=owner.mono_ms())
+        let pending = schedule_next_due_cached(db, job_check_due_cache, mono, read_due=next_job_check_due)
+        let check_due = match (checked, pending) {
+          (Ok(_), Ok(at)) => at
+          _ => Some(checks_now + 1000L)
+        }
+        if let Some(at) = check_due {
+          let left = if at > checks_now { at - checks_now } else { 0L }
+          if wait_ms < 0L || left < wait_ms { wait_ms = left }
+        }
+        if let (Some(p), Ok(check_at)) = (plane, pending) {
+          if let Ok(next) = schedule_next_due_cached(db, schedule_due_cache, owner.mono_ms()) {
+            let due = match (next, check_at) {
+              (Some(a), Some(b)) => Some(if a < b { a } else { b })
+              (None, b) => b
+              (a, None) => a
+            }
+            p.set_schedule_due(due)
+          }
+        }
         if sched_ms >= 0L && (wait_ms < 0L || sched_ms < wait_ms) { wait_ms = sched_ms }
         // (a schedule's agent told just now: its notice handed on at once, never after the next wake's wait)
         if notices.serial != told_before { wait_ms = 0L }

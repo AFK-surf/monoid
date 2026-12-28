@@ -432,7 +432,7 @@ pub fn wait_line_node(parent : view::View, words : () -> String, loc~ : String =
       g
       .width(.Is(Some(12.0)), loc="src/controls/waiting.pion@ui")
       // (as high as that line is drawn, at the tree's own scale of words)
-      .height(.By(fn() { Some(node_sp(g, wait_words_line())) }), loc="src/controls/waiting.pion@ui")
+      .height(.By(fn() { Some(node_sp_line(g, ui::tree_theme().text_size(.Ui).0, wait_words_line())) }), loc="src/controls/waiting.pion@ui")
       // (letters stand a little under the middle of their line, a tenth of their size here: the spinner in theirs)
       .padding(.By(fn() { (0.0, node_sp(g, ui::tree_theme().text_size(.Ui).0 * 0.1), 0.0, 0.0) }), loc="src/controls/waiting.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/waiting.pion@ui")

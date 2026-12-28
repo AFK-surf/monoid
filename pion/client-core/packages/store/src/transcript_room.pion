@@ -489,7 +489,7 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
     if !cursor_made {
       match db.exec(log_count_cursor_ddl()) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => () }
     }
-    match db.run("INSERT OR REPLACE INTO pc_log_count (tbl, station, k, n) VALUES (?, ?, ?, ?)", params=[tbl, s, last[0], last[1]]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => () }
+    match db.run(PC_LOG_COUNT_PUT, params=[tbl, s, last[0], last[1]]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => () }
     // (its triggers made with its first part, standing until it is whole)
     if at.is_none() {
       for t in log_count_cursor_triggers(table) {
@@ -509,6 +509,12 @@ pub fn count_logs_step(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> Bool {
     sql::Within::Done(more) => more
     _ => false
   }
+}
+
+let PC_LOG_COUNT_PUT : String = sql_guarded_upsert("pc_log_count", ["tbl"], ["station", "k", "n"])
+
+pub fn sql_pc_log_count_put() -> String {
+  PC_LOG_COUNT_PUT
 }
 
 /// The `meta` key of a database whose logs' counts were made again once (schema.ts `LOG_RECOUNT`, `recount_logs`).
@@ -541,7 +547,7 @@ pub fn recount_logs(db : sql::Sql) -> sql::SqlResult[Unit] {
       sql::SqlResult::Ok(_) => ()
     }
   }
-  match db.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'done')", params=[sql::SqlParam::Text(LOG_RECOUNT)]) {
+  match db.run_typed(sql_meta_put(), params=[sql::SqlParam::Text(LOG_RECOUNT), sql::SqlParam::Text("done")]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }

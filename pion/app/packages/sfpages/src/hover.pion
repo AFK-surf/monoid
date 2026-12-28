@@ -333,7 +333,7 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
   let figure_node = fn(b : view::View, figure : () -> String, level : () -> String, room : () -> Double) {
     if roomy {
       b.box(fn(f) {
-        f.min_height(.By(fn() { Some(sf::node_sp(f, usage_roomy_line)) }), loc="src/sfpages/hover.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/hover.pion@stillfail") |> ignore
+        f.min_height(.By(fn() { Some(sf::node_sp_line(f, usage_roomy_line / usage_roomy_leading, usage_roomy_line)) }), loc="src/sfpages/hover.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/hover.pion@stillfail") |> ignore
         f.box(fn(w) {
           w
           .words(.By(figure), loc="src/sfpages/hover.pion@stillfail")

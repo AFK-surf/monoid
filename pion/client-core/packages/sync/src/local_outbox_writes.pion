@@ -4,8 +4,10 @@ import "base_codec"
 import "sql"
 import "store"
 
+let CHANGING_PUT : String = store::sql_guarded_upsert("changing", ["station", "id"], ["json"])
+
 pub fn sql_changing_put() -> String {
-  "INSERT OR REPLACE INTO changing (station, id, json) VALUES (?, ?, ?)"
+  CHANGING_PUT
 }
 
 pub fn sql_changing_delete() -> String {

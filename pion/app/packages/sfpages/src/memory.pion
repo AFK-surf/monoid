@@ -750,7 +750,7 @@ fn memory_collapsible_diff_node(v : view::View, diff : () -> Array[MemoryDiffLin
     r.fills_across(.Is(true), loc="src/sfpages/memory.pion@stillfail") |> ignore
     let line_h = fn() {
       let look = ui::style_words(tool_mono)
-      sf::node_sp(r, if look.line < 0.0 { -look.line * look.size } else { look.line })
+      sf::node_sp_line(r, look.size, if look.line < 0.0 { -look.line * look.size } else { look.line })
     }
     let most = fn() { 6.0 * line_h() + 12.0 }
     let inner : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)

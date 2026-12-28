@@ -62,7 +62,7 @@ pub fn fact_row_node(facts : FactsList, label : String, value : (view::View) -> 
     // across a row's middle, and of several the first where the label is)
     let in_ = fn(v : view::View) {
       v.words_redone() |> ignore
-      let line = node_sp(v, ui::tree_theme().text_size(.Ui).1)
+      let line = node_line(v, ui::tree_theme().text_size(.Ui))
       let p = (fact_row_h - line) / 2.0
       if p > 0.0 {
         p

@@ -43,11 +43,11 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     for i in 0..<80 { medium.push(targets[i]) }
     for group in [[targets[0], targets[1], targets[2], targets[3], targets[4]], medium, targets] {
       let rows = cor_ok(store::chat_opened_summary_active(reader, group))
-      cor_must(rows.length() == 5 && rows.contains("ws/a\u{1}s-4"), "five resolved sessions")
+      cor_must(rows.length() == 5 && rows.contains(store::listed_target_key("ws/a", "s-4")), "five resolved sessions")
     }
     let direct = ("ws/a", "child-0")
     let both = cor_ok(store::chat_opened_summary_active(reader, [direct, targets[0], direct]))
-    cor_must(both.length() == 2 && both.get("ws/a\u{1}child-0") is Some(a) && both.get("ws/a\u{1}s-0") is Some(b) && a.id == "child-0" && a.id == b.id && a.record == b.record, "both names receive the same child")
+    cor_must(both.length() == 2 && both.get(store::listed_target_key("ws/a", "child-0")) is Some(a) && both.get(store::listed_target_key("ws/a", "s-0")) is Some(b) && a.id == "child-0" && a.id == b.id && a.record == b.record, "both names receive the same child")
     let small = cor_ok(store::chat_listed_active_matches(reader, [direct, targets[0], direct, targets[499]]))
     cor_must(small.length() == 2 && small.contains(direct) && small.contains(targets[0]), "both aliases, once")
   }
@@ -73,33 +73,42 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     let rows = cor_ok(store::chat_opened_summary_active(reader, group))
     let mut counted = false
     let mut probed = false
-    let main_q = sh.ran[sh.ran.length() - 1]
+    let ran_n = sh.ran.length() - start
+    let split = mixed && scan
+    let want_n = if split { 3 } else if n >= 32 { 2 } else { 1 }
     for i in start..<sh.ran.length() {
       let q = sh.ran[i]
       if q.contains("chat_counts") { counted = true }
       if q.contains("LIMIT 1 OFFSET") { probed = true }
     }
-    let filtered = if !scan {
+    let filtered = if split {
+      let scan_q = sh.ran[start + 1]
+      let point_q = sh.ran[start + 2]
+      cor_must(!scan_q.contains("INDEXED BY chat_session") && !point_q.contains("INDEXED BY chat_listed_id"), "mixed split separates scan and sparse point")
+      scan_q.contains("INDEXED BY chat_listed_id") && scan_q.contains("c.session <> c.id") && scan_q.contains("MATERIALIZED") &&
+      point_q.contains("INDEXED BY chat_named_id") && point_q.contains("INDEXED BY chat_session") && point_q.contains("json_each(s.value)")
+    } else if !scan {
+      let main_q = sh.ran[sh.ran.length() - 1]
       cor_must(!main_q.contains("INDEXED BY chat_listed_id"), "small batches use point reads")
       main_q.contains("INDEXED BY chat_named_id") && main_q.contains("INDEXED BY chat_session") && main_q.contains("json_each(s.value)")
     } else {
+      let main_q = sh.ran[sh.ran.length() - 1]
       cor_must(!main_q.contains("INDEXED BY chat_session"), "large batches avoid archived sessions")
       main_q.contains("INDEXED BY chat_listed_id") && main_q.contains("c.session <> c.id") && main_q.contains("MATERIALIZED")
     }
     cor_must(counted == (n >= 32), "small batches consult no counts")
     cor_must(probed == (n >= 32), "dense batches run bounded probe")
-    let ran_n = sh.ran.length() - start
-    let want_n = if n >= 32 { 2 } else { 1 }
-    cor_must(ran_n == want_n, "fused single SQL n=" + n.to_string() + " ran=" + ran_n.to_string())
+    cor_must(ran_n == want_n, "fused SQL count n=" + n.to_string() + " ran=" + ran_n.to_string() + " want=" + want_n.to_string())
     cor_must(filtered, "SQLite filters the active names")
     let expected = cor_ok(store::chat_named_many(reader, group, false))
     cor_must(rows.length() == 5, "only requested station pairs")
     for t in group {
       let key = t.0 + "\u{1}" + t.1
+      let lkey = store::listed_target_key(t.0, t.1)
       if expected.get(key) is Some(chat) && !chat.archived {
-        cor_must(rows.get(key) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "same active record as named lookup")
+        cor_must(rows.get(lkey) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "same active record as named lookup")
       } else {
-        cor_must(!rows.contains(key), "archived or missing")
+        cor_must(!rows.contains(lkey), "archived or missing")
       }
     }
   }
@@ -119,18 +128,21 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   let cold_rows = cor_ok(store::chat_opened_summary_active(cold_mixed, mixed_500))
   let cold_misses = cold_file.cache_misses() - cold_miss0
   cor_must(cold_mixed.id != reader.id, "cold mixed uses a separate connection")
-  cor_must(sh.ran.length() - cold_start == 2, "cold mixed active summary uses 1 SQL and the counts: " + (sh.ran.length() - cold_start).to_string())
-  let cold_sql = sh.ran[cold_start + 1]
-  cor_must(cold_sql.contains("INDEXED BY chat_listed_id") && cold_sql.contains("c.session <> c.id") && cold_sql.contains("MATERIALIZED") && !cold_sql.contains("INDEXED BY chat_session"), "cold mixed uses listed materialized scan")
+  cor_must(sh.ran.length() - cold_start == 3, "cold mixed active summary uses probe + scan(ws/a) + point(ws/b): " + (sh.ran.length() - cold_start).to_string())
+  let cold_scan_sql = sh.ran[cold_start + 1]
+  let cold_point_sql = sh.ran[cold_start + 2]
+  cor_must(cold_scan_sql.contains("INDEXED BY chat_listed_id") && cold_scan_sql.contains("c.session <> c.id") && cold_scan_sql.contains("MATERIALIZED") && !cold_scan_sql.contains("INDEXED BY chat_session"), "cold mixed scans ws/a")
+  cor_must(!cold_point_sql.contains("INDEXED BY chat_listed_id") && cold_point_sql.contains("INDEXED BY chat_named_id") && cold_point_sql.contains("INDEXED BY chat_session"), "cold mixed point-reads sparse ws/b")
   cor_must(cold_misses > 0L && cold_misses <= 60L, "cold mixed 500 page misses: " + cold_misses.to_string())
   let cold_expected = cor_ok(store::chat_named_many(cold_mixed, mixed_500, false))
   cor_must(cold_rows.length() == 5, "cold mixed five active pairs")
   for t in mixed_500 {
     let key = t.0 + "\u{1}" + t.1
+    let lkey = store::listed_target_key(t.0, t.1)
     if cold_expected.get(key) is Some(chat) && !chat.archived {
-      cor_must(cold_rows.get(key) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "cold mixed same active record as named lookup")
+      cor_must(cold_rows.get(lkey) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "cold mixed same active record as named lookup")
     } else {
-      cor_must(!cold_rows.contains(key), "cold mixed archived or missing")
+      cor_must(!cold_rows.contains(lkey), "cold mixed archived or missing")
     }
   }
   cold_mixed.close()
@@ -159,10 +171,10 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   cor_chat(reader, "ws/a", "earlier", "s-1", 0, -1.0, "earlier", 6000)
   for i in 8..<16 { few.push(targets[i]) }
   let alias = cor_ok(store::chat_opened_summary_active(reader, few))
-  cor_must(alias.get("ws/a\u{1}s-1") is Some(a) && a.id == "earlier", "session uses lowest ord")
+  cor_must(alias.get(store::listed_target_key("ws/a", "s-1")) is Some(a) && a.id == "earlier", "session uses lowest ord")
   cor_chat(reader, "ws/a", "s-1", "elsewhere", 0, 9.0, "direct", 6001)
   let direct_hit = cor_ok(store::chat_opened_summary_active(reader, few))
-  cor_must(direct_hit.get("ws/a\u{1}s-1") is Some(b) && b.id == "s-1", "direct id wins over session")
+  cor_must(direct_hit.get(store::listed_target_key("ws/a", "s-1")) is Some(b) && b.id == "s-1", "direct id wins over session")
   cor_chat(reader, "ws/a", "tie-b", "s-tie", 0, 5.0, "tie-b", 6002)
   cor_chat(reader, "ws/a", "tie-a", "s-tie", 0, 5.0, "tie-a", 6003)
   cor_chat(reader, "ws/a", "z-first", "s-ord", 0, 1.0, "z-first", 6004)
@@ -173,15 +185,15 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     let start = sh.ran.length()
     let got = cor_ok(store::chat_opened_summary_active(reader, batch))
     cor_must(sh.ran.length() - start == (if batch.length() >= 32 { 2 } else { 1 }), "disambiguation uses 1 SQL, and the counts for a long list")
-    cor_must(got.get("ws/a\u{1}s-tie") is Some(t) && t.id == "tie-a", "id tie-break")
-    cor_must(got.get("ws/a\u{1}s-ord") is Some(o) && o.id == "z-first", "ord tie-break")
+    cor_must(got.get(store::listed_target_key("ws/a", "s-tie")) is Some(t) && t.id == "tie-a", "id tie-break")
+    cor_must(got.get(store::listed_target_key("ws/a", "s-ord")) is Some(o) && o.id == "z-first", "ord tie-break")
   }
   cor_chat(reader, "ws/a", "s-ord", "other-ord", 0, 9.0, "direct-ord", 6006)
   for batch in [[("ws/a", "s-ord")], big] {
     let start = sh.ran.length()
     let got = cor_ok(store::chat_opened_summary_active(reader, batch))
     cor_must(sh.ran.length() - start == (if batch.length() >= 32 { 2 } else { 1 }), "exact id disambiguation uses 1 SQL, and the counts for a long list")
-    cor_must(got.get("ws/a\u{1}s-ord") is Some(o) && o.id == "s-ord", "exact id beats lower ord")
+    cor_must(got.get(store::listed_target_key("ws/a", "s-ord")) is Some(o) && o.id == "s-ord", "exact id beats lower ord")
   }
   reader.close()
   sh.dispose()
@@ -235,10 +247,11 @@ test "chat_opened_summary avoids cold archive pages after listing active chats" 
   let expected = cor_ok(store::chat_named_many(reader, targets, false))
   for t in targets {
     let key = t.0 + "\u{1}" + t.1
+    let lkey = store::listed_target_key(t.0, t.1)
     if expected.get(key) is Some(chat) && !chat.archived {
-      cor_must(rows.get(key) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "same active record as named lookup")
+      cor_must(rows.get(lkey) is Some(row) && row.id == chat.id && (row.record.is_none() || row.record == chat.json), "same active record as named lookup")
     } else {
-      cor_must(!rows.contains(key), "archived or missing")
+      cor_must(!rows.contains(lkey), "archived or missing")
     }
   }
   reader.close()

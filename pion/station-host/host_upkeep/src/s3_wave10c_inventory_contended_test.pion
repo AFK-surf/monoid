@@ -42,15 +42,14 @@ test "s3_wave10c_contended: P1-1 prewrite prefetches z: leaves for zero retry an
   let next_cas : Map[String, Int64] = Map::new()
   for h in cas_files.keys() { next_cas.set(h, cas_files[h]) }
   let added = rig.parts("w10c-p11-new-", 6)
-  let cat0 = open_cat()
   let avoid : Array[String] = []
+  for h in cas_files.keys() { avoid.push("c:" + h); avoid.push("f:" + h) }
   for h in added.keys() {
     next_cas.set(h, added[h])
     avoid.push("c:" + h)
     avoid.push("f:" + h)
   }
   let next_head = lps_head(10L, next_cas, all_chunks)
-  let xk = w10c_pick_disjoint_x_key(cat0, avoid)
   let xval = crypto::sha256_hex("w10c-p11-x".to_bytes())
   let known_roots : Map[String, Bool] = Map::new()
   known_roots.set(w8b_current_root_id(plain_level.client, "w1", ORIGIN), true)
@@ -89,7 +88,6 @@ test "s3_wave10c_contended: P1-1 prewrite prefetches z: leaves for zero retry an
     }
     resp
   })
-  let _ = xk
   debug_assert(live_ok(lpu_publish(level, rig, next_head)) == 0, "P1-1 publish succeeds")
   debug_assert(injected && side_root_pending != "", "P1-1 side commit injected on first prewrite /idx/ PUT")
   debug_assert(lock_entries == 1, "P1-1 expected 1 commit write-lock entry (0 Retry(false)), got " + lock_entries.to_string())

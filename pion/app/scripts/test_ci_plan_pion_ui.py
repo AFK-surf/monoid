@@ -1354,7 +1354,7 @@ class WebBuildGroupTest(unittest.TestCase):
                    "pion/app/scripts/fetch-web-worker-deps.mjs", "pion/app/scripts/ci_core_wasm_hash.py",
                    "pion/app/scripts/ci_mq_artifact.py", "scripts/native.ts", ".node-version",
                    ".github/actions/node/action.yml",
-                   "web/src/core/pion-worker.ts", "web/src/app/boot-fetch.ts",
+                   "web/src/core/pion-worker.ts", "web/src/app/boot-fetch.ts", "web/src/app/page-history.ts",
                    "client/collate.ts", "client/host-sql.ts",
                    "client/i18n/catalog/zh/android-misc.json", "client/i18n/catalog/en/android-misc.json",
                    "package.json", "pnpm-lock.yaml", "pion/app/pion.lock"}
@@ -1705,6 +1705,7 @@ class WebBuildGroupTest(unittest.TestCase):
             "pion/app/scripts/ci_mq_artifact.py",
             "web/src/core/pion-worker.ts",
             "web/src/app/boot-fetch.ts",
+            "web/src/app/page-history.ts",
             "package.json",
             "pnpm-lock.yaml",
         ):

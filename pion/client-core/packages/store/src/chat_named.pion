@@ -1174,75 +1174,198 @@ fn listed_scan_cap(req_count : Int) -> Int {
   if req_count > 268435455 { 2147483647 } else { req_count * 8 }
 }
 
-fn listed_scan_probe_sql(index : String, with_counts : Bool) -> String {
-  let over = "EXISTS (SELECT 1 FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 LIMIT 1 OFFSET ?2)"
-  if with_counts {
-    "SELECT CASE WHEN (SELECT coalesce(sum(n), 0) FROM (SELECT cc.n FROM json_each(?1) AS s CROSS JOIN chat_counts AS cc ON cc.station = s.value WHERE cc.n > 0 LIMIT ?2 + 1)) > ?2 THEN 0 WHEN " + over + " THEN 0 ELSE 1 END"
-  } else {
-    "SELECT NOT " + over
-  }
+let LISTED_PROBE_CHUNK : Int = 16
+
+struct ListedQuerySpec {
+  scan : Option[(String, Array[sql::SqlParam])]
+  point : Option[(String, Array[sql::SqlParam])]
 }
 
-fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool) -> sql::SqlResult[(String, Array[sql::SqlParam], Bool)] {
+fn listed_scan_probe_sql(index : String, count : Int, with_counts : Bool) -> String {
+  let mut out = ""
+  for i in 0..<count {
+    if i > 0 { out = out + " UNION ALL " }
+    let st_p = "?" + (i * 2 + 1).to_string()
+    let cap_p = "?" + (i * 2 + 2).to_string()
+    let over = "EXISTS (SELECT 1 FROM chat AS c INDEXED BY " + index + " WHERE c.station = " + st_p + " AND c.archived = 0 LIMIT 1 OFFSET " + cap_p + ")"
+    let body = if with_counts {
+      // Keep `LIMIT ?p2 + 1` so `chat_counts` short-circuits cliff-free across every bucket count 1..cap+1
+      // while binding `cc.station = ?p1` directly without `json_each`.
+      "CASE WHEN (SELECT coalesce(sum(n), 0) FROM (SELECT cc.n FROM chat_counts AS cc WHERE cc.station = " + st_p + " AND cc.n > 0 LIMIT " + cap_p + " + 1)) > " + cap_p + " THEN 0 WHEN " + over + " THEN 0 ELSE 1 END"
+    } else {
+      "NOT " + over
+    }
+    out = out + "SELECT " + i.to_string() + ", " + body
+  }
+  out
+}
+
+fn listed_scan_query(db : sql::Sql, index : String, scan_stations : Array[String], scan_targets : Array[(String, String)], with_summary : Bool) -> (String, Array[sql::SqlParam]) {
+  let cols = if with_summary { "c.station, c.id, c.session, " + scan_ord_sql(db, index) + ", " + summary_record_sql(db) } else { "c.station, c.id, c.session" }
+  if scan_stations.length() == 1 {
+    let names : Array[base_codec::Json] = []
+    let distinct : Map[String, Bool] = Map::new()
+    for t in scan_targets {
+      if distinct.contains(t.1) { continue }
+      distinct.set(t.1, true)
+      names.push(base_codec::json_str(t.1))
+    }
+    let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM chat AS c INDEXED BY " + index + " WHERE c.station = ?1 AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
+    return (stmt, [sql::SqlParam::Text(scan_stations[0]), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names)))])
+  }
+  let stations : Array[base_codec::Json] = []
+  for st in scan_stations { stations.push(base_codec::json_str(st)) }
+  let stations_json = base_codec::json_stringify(base_codec::json_arr(stations))
+  // If every scanned station asks for the exact same deduplicated name set, a 1-column `wanted(v)` CTE is
+  // mathematically equivalent to `wanted(st, v)` (0 foreign-station leaks) and avoids materializing `S * |names|` pairs.
+  let first_st = scan_stations[0]
+  let first_names : Array[base_codec::Json] = []
+  let first_set : Map[String, Bool] = Map::new()
+  for t in scan_targets {
+    if t.0 == first_st {
+      first_set.set(t.1, true)
+      first_names.push(base_codec::json_str(t.1))
+    }
+  }
+  let first_len = first_set.length()
+  let seen_counts : Map[String, Int] = Map::new()
+  let mut same_names = true
+  for t in scan_targets {
+    if t.0 == first_st { continue }
+    if !first_set.contains(t.1) { same_names = false; break }
+    seen_counts.set(t.0, seen_counts.get(t.0).unwrap_or(0) + 1)
+  }
+  if same_names {
+    for i in 1..<scan_stations.length() {
+      if seen_counts.get(scan_stations[i]).unwrap_or(0) != first_len {
+        same_names = false
+        break
+      }
+    }
+  }
+  if same_names {
+    let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
+    return (stmt, [sql::SqlParam::Text(stations_json), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(first_names)))])
+  }
+  let stmt = "WITH wanted(st, v) AS MATERIALIZED (SELECT s.key, k.value FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k) SELECT " + cols + " FROM json_each(?2) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 AND ((c.station, c.id) IN (SELECT st, v FROM wanted) OR (c.session <> c.id AND (c.station, c.session) IN (SELECT st, v FROM wanted)))"
+  (stmt, [sql::SqlParam::Text(grouped_station_keys_json(scan_targets)), sql::SqlParam::Text(stations_json)])
+}
+
+fn listed_point_query(db : sql::Sql, targets : Array[(String, String)], with_summary : Bool) -> (String, Array[sql::SqlParam]) {
+  let tail = if with_summary { ", c.ord, " + summary_record_sql(db) } else { "" }
+  let stmt = "SELECT c.station, c.id, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = s.key AND c.archived = 0 AND c.id = k.value UNION ALL SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = s.key AND c.session = k.value AND c.archived = 0 AND c.id <> c.session"
+  (job_creator_sql(db, stmt, false), [sql::SqlParam::Text(grouped_station_keys_json(targets))])
+}
+
+fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool) -> sql::SqlResult[ListedQuerySpec] {
   let index = listed_scan_index(db)
   if unique.length() >= 32 && db.verified_tables.contains("chat_creator") && index != "" {
-    let per_station : Map[String, Int] = Map::new()
-    let stations : Array[base_codec::Json] = []
+    let per_station : Map[String, Array[(String, String)]] = Map::new()
+    let station_order : Array[String] = []
     for t in unique {
       match per_station.get(t.0) {
-        Some(n) => per_station.set(t.0, n + 1)
+        Some(rows) => rows.push(t)
         None => {
-          per_station.set(t.0, 1)
-          stations.push(base_codec::json_str(t.0))
+          per_station.set(t.0, [t])
+          station_order.push(t.0)
         }
       }
     }
-    let station_keys = base_codec::json_stringify(base_codec::json_arr(stations))
-    // Evaluate density by the largest station batch: a sparse multi-station request (e.g. 5 stations x 8 chats = 40)
-    // must not trigger a full `chat_listed_id` scan across every station's rows, while a dominant-station batch
-    // (e.g. 127 chats on ws/a + 1 on ws/b) or a compact 2-station batch (16 + 16) still benefits from the single scan.
-    let mut max_req = 0
-    for st in per_station.keys() {
-      let req = per_station.get(st).unwrap_or(0)
-      if req > max_req { max_req = req }
-    }
-    let dense = max_req >= 16
-    // `chat_counts` excludes `led = 1` rows while `chat_listed_id` / `chat_listed` index all active rows. Short-circuit
-    // via `chat_counts` when already over `cap`, then verify the real active count (incl. `led = 1`) with a bounded
-    // covering-index probe (`LIMIT 1 OFFSET ?2`) so dense led stations never trigger an O(N_led) full scan.
     let has_counts = db.verified_tables.contains("chat_counts")
-    let mut scan = false
-    if dense && (has_counts || unique.length() >= 128) {
-      let cap = listed_scan_cap(unique.length())
-      let probe = listed_scan_probe_sql(index, has_counts)
-      scan = match db.all(probe, params=[base_codec::json_str(station_keys), base_codec::json_int(cap)]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) => rows.length() > 0 && sql::col_int(rows[0], 0) != 0
+    // Keep main's whole-batch bounded probe while legacy `chat_named_id`/`chat_session` replacements are deferred:
+    // splitting a station to point reads drops `INDEXED BY` and can scan archived rows or repeat `chat_listed_id`.
+    if !job_creator_ready(db) {
+      let mut max_req = 0
+      for st in station_order {
+        let req = match per_station.get(st) { Some(rows) => rows.length(); None => 0 }
+        if req > max_req { max_req = req }
+      }
+      let mut scan = false
+      if max_req >= 16 && (has_counts || unique.length() >= 128) {
+        let stations : Array[base_codec::Json] = []
+        for st in station_order { stations.push(base_codec::json_str(st)) }
+        let station_keys = base_codec::json_stringify(base_codec::json_arr(stations))
+        let cap = listed_scan_cap(unique.length())
+        let over = "EXISTS (SELECT 1 FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 LIMIT 1 OFFSET ?2)"
+        let probe = if has_counts {
+          "SELECT CASE WHEN (SELECT coalesce(sum(n), 0) FROM (SELECT cc.n FROM json_each(?1) AS s CROSS JOIN chat_counts AS cc ON cc.station = s.value WHERE cc.n > 0 LIMIT ?2 + 1)) > ?2 THEN 0 WHEN " + over + " THEN 0 ELSE 1 END"
+        } else {
+          "SELECT NOT " + over
+        }
+        scan = match db.all(probe, params=[base_codec::json_str(station_keys), base_codec::json_int(cap)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rows) => rows.length() > 0 && sql::col_int(rows[0], 0) != 0
+        }
+      }
+      if scan {
+        return sql::SqlResult::Ok(ListedQuerySpec::{ scan: Some(listed_scan_query(db, index, station_order, unique, with_summary)), point: None })
+      }
+      return sql::SqlResult::Ok(ListedQuerySpec::{ scan: None, point: Some(listed_point_query(db, unique, with_summary)) })
+    }
+    // Probe each dense station independently (`req >= 16`) so a huge `led = 1` station never forces a compact
+    // station back to point reads, and a sparse station never gets scanned or probed. Chunk at 16 branches to stay
+    // well below `SQLITE_MAX_COMPOUND_SELECT`.
+    let candidates : Array[(String, Int)] = []
+    if has_counts || unique.length() >= 128 {
+      for st in station_order {
+        let req = match per_station.get(st) { Some(rows) => rows.length(); None => 0 }
+        if req >= 16 { candidates.push((st, listed_scan_cap(req))) }
       }
     }
-    if scan {
-      let names : Array[base_codec::Json] = []
-      let distinct : Map[String, Bool] = Map::new()
-      for t in unique {
-        if distinct.contains(t.1) { continue }
-        distinct.set(t.1, true)
-        names.push(base_codec::json_str(t.1))
+    let scan_set : Map[String, Bool] = Map::new()
+    let mut off = 0
+    while off < candidates.length() {
+      let end = if off + LISTED_PROBE_CHUNK < candidates.length() { off + LISTED_PROBE_CHUNK } else { candidates.length() }
+      let count = end - off
+      let base = off
+      let params : Array[sql::SqlParam] = Array::with_capacity(count * 2)
+      for j in off..<end {
+        params.push(sql::SqlParam::Text(candidates[j].0))
+        params.push(sql::SqlParam::Int(candidates[j].1))
       }
-      let cols = if with_summary { "c.station, c.id, c.session, " + scan_ord_sql(db, index) + ", " + summary_record_sql(db) } else { "c.station, c.id, c.session" }
-      let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
-      return sql::SqlResult::Ok((stmt, [sql::SqlParam::Text(station_keys), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names)))], true))
+      let probe = listed_scan_probe_sql(index, count, has_counts)
+      match db.query_each(probe, params, fn(r : sql::SqlRow) -> Bool {
+        let idx = r.col_int(0)
+        if idx >= 0 && idx < count && r.col_int(1) != 0 {
+          scan_set.set(candidates[base + idx].0, true)
+        }
+        true
+      }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      off = end
+    }
+    if scan_set.length() > 0 {
+      let scan_stations : Array[String] = []
+      let scan_targets : Array[(String, String)] = []
+      let point_targets : Array[(String, String)] = []
+      for st in station_order {
+        let rows = match per_station.get(st) { Some(r) => r; None => continue }
+        if scan_set.contains(st) {
+          scan_stations.push(st)
+          for t in rows { scan_targets.push(t) }
+        } else {
+          for t in rows { point_targets.push(t) }
+        }
+      }
+      let point = if point_targets.length() > 0 { Some(listed_point_query(db, point_targets, with_summary)) } else { None }
+      return sql::SqlResult::Ok(ListedQuerySpec::{ scan: Some(listed_scan_query(db, index, scan_stations, scan_targets, with_summary)), point })
     }
   }
-  let tail = if with_summary { ", c.ord, " + summary_record_sql(db) } else { "" }
-  let stmt = "SELECT c.station, c.id, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = s.key AND c.archived = 0 AND c.id = k.value UNION ALL SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = s.key AND c.session = k.value AND c.archived = 0 AND c.id <> c.session"
-  sql::SqlResult::Ok((job_creator_sql(db, stmt, false), [sql::SqlParam::Text(grouped_station_keys_json(unique))], false))
+  sql::SqlResult::Ok(ListedQuerySpec::{ scan: None, point: Some(listed_point_query(db, unique, with_summary)) })
+}
+
+/// Bijective composite key for `(station, name)` without a delimiter collision.
+pub fn listed_target_key(st : String, name : String) -> String {
+  st.length().to_string() + ":" + st + ":" + name
 }
 
 fn unique_listed_targets(targets : Array[(String, String)]) -> (Map[String, Bool], Array[(String, String)]) {
   let wanted : Map[String, Bool] = Map::new()
   let unique : Array[(String, String)] = []
   for t in targets {
-    let k = t.0 + "\u{1}" + t.1
+    let k = listed_target_key(t.0, t.1)
     if wanted.contains(k) { continue }
     wanted.set(k, false)
     unique.push(t)
@@ -1255,31 +1378,39 @@ pub fn chat_listed_active_matches(db : sql::Sql, targets : Array[(String, String
   let (wanted, unique) = unique_listed_targets(targets)
   let out : Array[(String, String)] = []
   if unique.length() == 0 { return sql::SqlResult::Ok(out) }
-  let (stmt, params, scan) = match listed_query_spec(db, unique, false) {
-    sql::SqlResult::Ok(spec) => spec
+  let spec = match listed_query_spec(db, unique, false) {
+    sql::SqlResult::Ok(s) => s
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   let take = fn(st : String, req : String) -> Unit {
-    let key = st + "\u{1}" + req
+    let key = listed_target_key(st, req)
     if wanted.get(key) is Some(false) {
       wanted.set(key, true)
       out.push((st, req))
     }
   }
-  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
-    let station = r.col_text(0)
-    if scan {
-      let id = r.col_text(1)
-      take(station, id)
-      if r.col_opt_text(2) is Some(session) && session != id { take(station, session) }
-    } else {
-      take(station, r.col_text(1))
+  for part in [(spec.scan, true), (spec.point, false)] {
+    let (q, scan) = part
+    let (stmt, params) = match q {
+      Some(pair) => pair
+      None => continue
     }
-    true
-  }) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+    match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+      let station = r.col_text(0)
+      if scan {
+        let id = r.col_text(1)
+        take(station, id)
+        if r.col_opt_text(2) is Some(session) && session != id { take(station, session) }
+      } else {
+        take(station, r.col_text(1))
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
   }
+  sql::SqlResult::Ok(out)
 }
 
 pub struct SummaryChild {
@@ -1293,13 +1424,13 @@ pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String
   let (wanted, unique) = unique_listed_targets(targets)
   let out : Map[String, SummaryChild] = Map::new()
   if unique.length() == 0 { return sql::SqlResult::Ok(out) }
-  let (stmt, params, scan) = match listed_query_spec(db, unique, true) {
-    sql::SqlResult::Ok(spec) => spec
+  let spec = match listed_query_spec(db, unique, true) {
+    sql::SqlResult::Ok(s) => s
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   let best_ord : Map[String, Double] = Map::new()
   let take = fn(st : String, req : String, actual : String, ord : Double, r : sql::SqlRow, loaded : Array[Bool], rec : Array[Option[String]]) -> Unit {
-    let key = st + "\u{1}" + req
+    let key = listed_target_key(st, req)
     if !wanted.contains(key) { return }
     let better = match (best_ord.get(key), out.get(key)) {
       (Some(old_ord), Some(old)) =>
@@ -1313,23 +1444,31 @@ pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String
     best_ord.set(key, ord)
     out.set(key, SummaryChild::{ id: actual, record: rec[0] })
   }
-  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
-    let station = r.col_text(0)
-    let ord = r.col_double(3)
-    let loaded : Array[Bool] = [false]
-    let rec : Array[Option[String]] = [None]
-    if scan {
-      let id = r.col_text(1)
-      take(station, id, id, ord, r, loaded, rec)
-      if r.col_opt_text(2) is Some(session) && session != id {
-        take(station, session, id, ord, r, loaded, rec)
-      }
-    } else {
-      take(station, r.col_text(1), r.col_text(2), ord, r, loaded, rec)
+  for part in [(spec.scan, true), (spec.point, false)] {
+    let (q, scan) = part
+    let (stmt, params) = match q {
+      Some(pair) => pair
+      None => continue
     }
-    true
-  }) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+    match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+      let station = r.col_text(0)
+      let ord = r.col_double(3)
+      let loaded : Array[Bool] = [false]
+      let rec : Array[Option[String]] = [None]
+      if scan {
+        let id = r.col_text(1)
+        take(station, id, id, ord, r, loaded, rec)
+        if r.col_opt_text(2) is Some(session) && session != id {
+          take(station, session, id, ord, r, loaded, rec)
+        }
+      } else {
+        take(station, r.col_text(1), r.col_text(2), ord, r, loaded, rec)
+      }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
   }
+  sql::SqlResult::Ok(out)
 }

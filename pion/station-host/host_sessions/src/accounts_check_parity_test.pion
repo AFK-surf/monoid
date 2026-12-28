@@ -294,17 +294,17 @@ test "parity(accounts-check): discover_decision_capability_core, resolved_decisi
   debug_assert(probed_models.length() >= 1 && probed_models[0] == "qwen3.8-flash", "qwen3.8-flash probed before big-model")
 }
 
-test "parity(accounts-config): profile_view strips legacy machine tags via strip_machine_profile_name" {
+test "parity(accounts-config): profile_view preserves machine profile custom names without stripping" {
   let no_read = fn(_path : String) -> Result[base_codec::Json, String] { Err("absent") }
   let no_exists = fn(_path : String) -> Bool { false }
   let empty = base_codec::json_null()
   let view_of = fn(raw : String) -> base_codec::Json {
     profile_view_with("/tmp/d", ac_json(raw), empty, empty, empty, [], None, None, no_read, no_exists)
   }
-  let v1 = view_of("{\"id\":\"m1\",\"name\":\"b@x.com（本机）\",\"runtime\":\"claude\",\"home\":\"homes/m1\",\"machine\":true,\"access\":{\"kind\":\"subscription\"}}")
-  debug_assert(field(v1, "name") == "b@x.com", "machine=true strips （本机） suffix in profile_view")
-  let v2 = view_of("{\"id\":\"m2\",\"name\":\"Local Claude Code\",\"runtime\":\"claude\",\"home\":\"homes/m2\",\"machine\":true,\"access\":{\"kind\":\"subscription\"}}")
-  debug_assert(field(v2, "name") == "Claude Code", "machine=true strips Local prefix in profile_view")
+  let v1 = view_of("{\"id\":\"m1\",\"name\":\"办公室（本机）\",\"runtime\":\"claude\",\"home\":\"homes/m1\",\"machine\":true,\"access\":{\"kind\":\"subscription\"}}")
+  debug_assert(field(v1, "name") == "办公室（本机）", "machine=true preserves （本机） suffix in profile_view")
+  let v2 = view_of("{\"id\":\"m2\",\"name\":\"Local Claude\",\"runtime\":\"claude\",\"home\":\"homes/m2\",\"machine\":true,\"access\":{\"kind\":\"subscription\"}}")
+  debug_assert(field(v2, "name") == "Local Claude", "machine=true preserves Local prefix in profile_view")
   let v3 = view_of("{\"id\":\"m3\",\"name\":\"a@x.com（本机）\",\"runtime\":\"claude\",\"home\":\"homes/m3\",\"machine\":false,\"access\":{\"kind\":\"subscription\"}}")
   debug_assert(field(v3, "name") == "a@x.com（本机）", "machine=false preserves （本机） in profile_view")
   // (`shareable` says what a share is refused for: one it would refuse is never said shareable)

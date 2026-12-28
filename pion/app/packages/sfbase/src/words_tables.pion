@@ -157,6 +157,7 @@ let words_keys : String =
 "android-chat.pdf.quote.area\u{1e}" +
 "android-chat.pdf.quote.page\u{1e}" +
 "android-chat.pdf.quote.pages\u{1e}" +
+"android-chat.pick.default\u{1e}" +
 "android-chat.pick.quote\u{1e}" +
 "android-chat.preview.auto\u{1e}" +
 "android-chat.preview.back\u{1e}" +
@@ -636,7 +637,9 @@ let words_keys : String =
 "common.uploadConfirming\u{1e}" +
 "common.uploading\u{1e}" +
 "core-logic.accounts.login.failed\u{1e}" +
+"core-logic.choose.account.all\u{1e}" +
 "core-logic.choose.context.whole\u{1e}" +
+"core-logic.choose.context.whole_of\u{1e}" +
 "core-logic.decisions.replied\u{1e}" +
 "core-logic.decisions.you\u{1e}" +
 "core-logic.format.ago.now\u{1e}" +
@@ -5923,6 +5926,7 @@ let zh_packed : String =
 "页面区域：距左 {x}%，距上 {y}%，宽 {w}%，高 {h}%\u{1e}" +
 "{name} 第 {page} 页\u{1e}" +
 "{name} 第 {from}–{to} 页\u{1e}" +
+"默认\u{1e}" +
 "引用\u{1e}" +
 "自动\u{1e}" +
 "对话\u{1e}" +
@@ -6402,7 +6406,9 @@ let zh_packed : String =
 "等待 station 确认收到\u{1e}" +
 "正在上传\u{1e}" +
 "登录失败\u{1e}" +
+"全选\u{1e}" +
 "完整\u{1e}" +
+"完整 · {window}\u{1e}" +
 "{name} 回复了\u{1e}" +
 "你\u{1e}" +
 "刚刚\u{1e}" +
@@ -11689,6 +11695,7 @@ let zh_tw_packed : String =
 "頁面區域：距左 {x}%，距上 {y}%，寬 {w}%，高 {h}%\u{1e}" +
 "{name} 第 {page} 頁\u{1e}" +
 "{name} 第 {from}–{to} 頁\u{1e}" +
+"預設\u{1e}" +
 "引用\u{1e}" +
 "自動\u{1e}" +
 "對話\u{1e}" +
@@ -12168,7 +12175,9 @@ let zh_tw_packed : String =
 "等待 station 確認收到\u{1e}" +
 "正在上傳\u{1e}" +
 "登入失敗\u{1e}" +
+"全選\u{1e}" +
 "完整\u{1e}" +
+"完整 · {window}\u{1e}" +
 "{name} 回覆了\u{1e}" +
 "你\u{1e}" +
 "剛剛\u{1e}" +
@@ -17455,6 +17464,7 @@ let en_packed : String =
 "Page area: {x}% from left, {y}% from top, {w}% wide, {h}% tall\u{1e}" +
 "{name}, page {page}\u{1e}" +
 "{name}, pages {from}–{to}\u{1e}" +
+"Default\u{1e}" +
 "Quote\u{1e}" +
 "Auto\u{1e}" +
 "Chat\u{1e}" +
@@ -17934,7 +17944,9 @@ let en_packed : String =
 "Waiting for the station to confirm\u{1e}" +
 "Uploading\u{1e}" +
 "Sign-in failed\u{1e}" +
+"All\u{1e}" +
 "Full\u{1e}" +
+"Full · {window}\u{1e}" +
 "{name} replied\u{1e}" +
 "You\u{1e}" +
 "just now\u{1e}" +
@@ -23221,6 +23233,7 @@ let ja_packed : String =
 "ページ範囲：左から {x}%、上から {y}%、幅 {w}%、高さ {h}%\u{1e}" +
 "{name} {page} ページ\u{1e}" +
 "{name} {from}–{to} ページ\u{1e}" +
+"デフォルト\u{1e}" +
 "引用\u{1e}" +
 "自動\u{1e}" +
 "チャット\u{1e}" +
@@ -23700,7 +23713,9 @@ let ja_packed : String =
 "station の受信確認を待っています\u{1e}" +
 "アップロード中\u{1e}" +
 "サインインに失敗しました\u{1e}" +
+"すべて\u{1e}" +
 "フル\u{1e}" +
+"フル · {window}\u{1e}" +
 "{name} が返信しました\u{1e}" +
 "あなた\u{1e}" +
 "たった今\u{1e}" +
@@ -24556,7 +24571,7 @@ let ja_packed : String =
 "表示されるすべてのスレッドで 1 つのセッションを共有します。常駐アシスタントに適しています。\u{1e}" +
 "全スレッドで 1 つのセッション\u{1e}" +
 "アカウント\u{1e}" +
-"すべてのモデル\u{1e}" +
+"モデル一覧\u{1e}" +
 "自動\u{1e}" +
 "共有を開始しました。アカウントがこの station に同期されると利用できます\u{1e}" +
 "モデルを変更\u{1e}" +
@@ -24575,7 +24590,7 @@ let ja_packed : String =
 "Minimal\u{1e}" +
 "Extra high\u{1e}" +
 "すべて（{count}）\u{1e}" +
-"すべての station\u{1e}" +
+"全 station\u{1e}" +
 "Fast はより多くの利用枠やクレジットを消費します\u{1e}" +
 "この station\u{1e}" +
 "ランタイム未インストールのモデルを隠す\u{1e}" +
@@ -28987,6 +29002,7 @@ let ko_packed : String =
 "페이지 영역: 왼쪽에서 {x}%, 위에서 {y}%, 너비 {w}%, 높이 {h}%\u{1e}" +
 "{name} {page}페이지\u{1e}" +
 "{name} {from}–{to}페이지\u{1e}" +
+"기본값\u{1e}" +
 "인용\u{1e}" +
 "자동\u{1e}" +
 "대화\u{1e}" +
@@ -29466,7 +29482,9 @@ let ko_packed : String =
 "station 수신 확인 대기 중\u{1e}" +
 "업로드 중\u{1e}" +
 "로그인 실패\u{1e}" +
+"전체 선택\u{1e}" +
 "전체\u{1e}" +
+"전체 · {window}\u{1e}" +
 "{name} 응답함\u{1e}" +
 "본인\u{1e}" +
 "방금\u{1e}" +

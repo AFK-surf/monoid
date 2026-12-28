@@ -54,4 +54,42 @@ test "pool_is_launch_socket and account_egress launch_socket validation, pool_me
   let sharing = sp_sharing(dir)
   let st = sharing.pool_state(Some(w))
   debug_assert(jtrue(st, "launch_socket_supported") == (station_sys::os_name() == "linux"), "pool_state launch_socket_supported matches linux")
+  debug_assert(jtrue(st, "login_launch_socket_supported") == (station_sys::os_name() == "linux"), "pool_state login_launch_socket_supported matches linux")
+
+  // parse_pool_login_directive and parse_pool_login_start validate launch_socket + launch_key pairing and constraints.
+  let valid_dir = "{\"id\":\"plg_ls1\",\"action\":\"run\",\"runtime\":\"claude\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"slot-key:1.a\"}"
+  match parse_pool_login_directive(scg_json(valid_dir)) {
+    Ok(a) => {
+      debug_assert(a.launch_socket == Some(sock) && a.launch_key == Some("slot-key:1.a"), "directive keeps launch_socket and launch_key")
+      let ser = base_codec::json_stringify(pool_login_ask_json(a))
+      debug_assert(ser.contains("\"launch_socket\":\"" + sock + "\"") && ser.contains("\"launch_key\":\"slot-key:1.a\""), "ask json serializes launch_socket and launch_key")
+    }
+    Err(e) => panic("valid launch_socket directive rejected: " + e)
+  }
+  match parse_pool_login_start(scg_json("{\"id\":\"plg_ls2\",\"runtime\":\"codex\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"key_2\"}")) {
+    Ok(a) => debug_assert(a.launch_socket == Some(sock) && a.launch_key == Some("key_2"), "start keeps launch_socket and launch_key")
+    Err(e) => panic("valid launch_socket start rejected: " + e)
+  }
+  let over_key_sb = StringBuilder::new()
+  for _ in 0..<129 { over_key_sb.write_string("k") }
+  let over_key = over_key_sb.to_string()
+  for bad in [
+    "{\"id\":\"plg_b1\",\"action\":\"run\",\"runtime\":\"claude\",\"launch_socket\":\"" + sock + "\"}",
+    "{\"id\":\"plg_b2\",\"action\":\"run\",\"runtime\":\"claude\",\"launch_key\":\"slot-1\"}",
+    "{\"id\":\"plg_b3\",\"action\":\"run\",\"runtime\":\"claude\",\"launch_socket\":\"relative/spawn.sock\",\"launch_key\":\"slot-1\"}",
+    "{\"id\":\"plg_b4\",\"action\":\"run\",\"runtime\":\"claude\",\"launch_socket\":\"/run/../bad.sock\",\"launch_key\":\"slot-1\"}",
+    "{\"id\":\"plg_b5\",\"action\":\"run\",\"runtime\":\"claude\",\"launch_socket\":\"" + long_sb.to_string() + "\",\"launch_key\":\"slot-1\"}",
+    "{\"id\":\"plg_b6\",\"action\":\"run\",\"runtime\":\"claude\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"bad key!\"}",
+    "{\"id\":\"plg_b7\",\"action\":\"run\",\"runtime\":\"claude\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"" + over_key + "\"}",
+    "{\"id\":\"plg_b8\",\"action\":\"cancel\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"slot-1\"}",
+    "{\"id\":\"plg_b9\",\"action\":\"cancel\",\"launch_socket\":\"" + sock + "\"}",
+  ] {
+    debug_assert(parse_pool_login_directive(scg_json(bad)).is_err(), "directive must reject: " + bad)
+  }
+  for bad_start in [
+    "{\"id\":\"plg_s1\",\"runtime\":\"claude\",\"launch_socket\":\"" + sock + "\"}",
+    "{\"id\":\"plg_s2\",\"runtime\":\"claude\",\"launch_key\":\"slot-1\"}",
+  ] {
+    debug_assert(parse_pool_login_start(scg_json(bad_start)).is_err(), "start must reject half-paired: " + bad_start)
+  }
 }

@@ -13,6 +13,7 @@ import { isNoise, thrownText, WEB_FATAL } from "../web/src/app/client-error.ts";
 import { interLatin } from "../web/src/app/boot.ts";
 import { CoreWorker } from "../web/src/app/core-worker.ts";
 import { HANDOVER } from "../web/src/app/handover.ts";
+import { keepHistory } from "../web/src/app/page-history.ts";
 
 const APP_JS = readFileSync(new URL("../pion/app/web/app.js", import.meta.url), "utf8");
 const CORE_TS = readFileSync(new URL("../web/src/app/core.ts", import.meta.url), "utf8");
@@ -624,7 +625,7 @@ function startPage(standalone = false, opts?: { slowFont?: boolean; subscribe?: 
     bootGoesWithFirstFrame: (_h: unknown, onP?: () => void) => { onFirstPresented = onP; },
     bootIsTerminal: () => opts?.terminal?.() ?? false,
     backendTracker: { seedFromHost() {} }, PREVIEW_ORIGIN: "", takeShare() {},
-    flushCorePosts() {}, control, firstFrameDrawn: opts?.firstFrame?.() ?? false, navigator: {},
+    flushCorePosts() {}, keepHistory, control, firstFrameDrawn: opts?.firstFrame?.() ?? false, navigator: {},
     pendingNavigate: opts?.pendingNavigate ?? null, handleStillfailNavigate: (to: string) => calls.push(`open ${to}`),
     setTimeout: () => 0,
     errors: { flush() {} }, errorPost() {}, bootFailed: () => calls.push("failed"),
@@ -679,7 +680,8 @@ test("main overlaps worker startup and a slow Inter request, then redraws once o
     page.font.resolve();
     await settled();
     assert.deepEqual(page.calls.slice(-2), ["wait", "redraw"]);
-    assert.deepEqual(page.hooks, {});
+    // (the boot's own hooks taken off again; what the host is told of the tab's history stays)
+    assert.deepEqual(page.hooks, { __invarBootConfig: { history: false } });
     assert.deepEqual(page.reports, []);
   }
 });
@@ -711,7 +713,7 @@ test("main starts while migrate waits, but accounts, warming and referral wait f
     assert.deepEqual(page.sent, [accounts]);
     assert.equal(page.calls.at(-1), "claim");
     await page.boot;
-    assert.deepEqual(page.hooks, {});
+    assert.deepEqual(page.hooks, { __invarBootConfig: { history: false } });
     assert.deepEqual(page.reports, []);
   }
 });
@@ -737,7 +739,7 @@ for (const failure of ["fatal", "ended"] as const) {
     page.workerReady();
     await settled();
     assert.deepEqual(page.calls, ["host.js", "app.js", "main", "core done", "fade", "claim", "wait"]);
-    assert.deepEqual(page.hooks, {});
+    assert.deepEqual(page.hooks, { __invarBootConfig: { history: false } });
   });
 }
 

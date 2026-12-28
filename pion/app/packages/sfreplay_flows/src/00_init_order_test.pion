@@ -113,7 +113,6 @@ let init_topic_bytes_known_test : Unit = {
   // (keymap +1,489 B, faces +650 B, experimentalItems +324 B). Each flow starts with a fresh chat.
   // In the new history recording, only composer and chatJobs each send one more whole value.
   // The three extra empty lockPrompts values are gone. History still opens with one subscription.
-  // In settings-run-settings, doing no longer sends two more whole values when the picker saves.
   sfreplay::tape_topics_known([("agent-reply", 24, 0, 0), ("answer-option", 26, 3, 0), ("appearance-kept", 32, 0, 0), ("archive-restore", 18, 0, 0), ("bar-archive", 25, 1, 0), ("bar-glass", 23, 6, 0), ("bar-going-down", 25, 2, 0), ("card-motion", 24, 1, 0), ("chat-audio", 34, 1, 0), ("chinese-enter", 25, 3, 0), ("close-option", 27, 0, 0), ("delete-failed", 35, 6, 0), ("dismiss", 26, 4, 0), ("draft", 27, 4, 0), ("draft-restart", 26, 0, 0), ("drive-delete", 43, 1, 0), ("drive-download-many", 21, 1, 0), ("drive-lend", 50, 1, 0), ("drive-list", 43, 4, 0), ("drive-play", 117, 14, 0), ("drive-read", 55, 5, 0), ("drive-rename", 42, 1, 0), ("drive-sheet-closing", 41, 0, 0), ("drive-upload", 24, 2, 0), ("drive-zip", 42, 0, 0), ("glass", 29, 11, 0), ("history", 30, 2, 0), ("home-new-chat", 16, 1, 0), ("lock-wait", 16, 0, 0), ("mark-read", 25, 1, 0), ("markdown", 55, 4, 0), ("new-chat", 43, 4, 2), ("notice-cancel", 45, 1, 0), ("notice-failed", 30, 0, 0), // (notice-looking recorded again 2026-11-20: its `chatRow` (945 B) asked again as the page is left before its first
     // value came, `driveTransfers` (52 B) asked again back on Home, and the snapshot of `live` (101 B): 3 that came
     // again whole, its KB down from 47 to 25)
@@ -149,10 +148,10 @@ let init_topic_bytes_known_test : Unit = {
     ("settings-add-station", 29, 13, 0), ("settings-appearance", 39, 0, 0), ("settings-connect", 56, 4, 1), ("settings-device-pages", 63, 16, 0),
     // Since the previous recording, changes on main added 3239 B to provider groups and 3051 B to prefs.
     ("settings-profile", 53, 1, 0),
-    // The picker still sends one whole 1,271 B value, then two deltas. Whole values grew from 28,812 B to
-    // 31,106 B with chats grouped by arc (+1,539 B), folders (+30 B) and stations' host metrics (+825 B).
-    // Including envelopes takes 33 KB; again and unheld both remain zero.
-    ("settings-run-settings", 33, 0, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0),
+    // The picker sends one whole value (1,133 B) and two deltas. Before the first tap, the typed
+    // workspaces view sends a second whole value (358 B) when loaded changes from false to true.
+    // The old recording got a delta. With envelopes, whole values fell from 33,673 B to 32,706 B.
+    ("settings-run-settings", 32, 1, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0),
     // Recorded again with 成员 a page of its own. 26 whole values came again, 8,015 B in all: workspace and
     // workspaces, whole each time the mark is set or taken off (8, 5,508 B), doing for the adding and the setting
     // (4, 365 B), and main's core's saying again what it had said of a topic still held (as in settings-device-pages):

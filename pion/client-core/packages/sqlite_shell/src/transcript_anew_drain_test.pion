@@ -1,0 +1,314 @@
+// Real-SQLite scale, plan, exactness, and crash-safety tests for chunked `transcript_anew` draining
+// (`store/src/transcript_anew.pion`).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+let TAD_ST : String = "s:tad"
+let TAD_KEY : String = "long-sess"
+
+fn tad_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("transcript_anew_drain_test sql error: " + e.message)
+  }
+}
+
+fn tad_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("transcript_anew_drain_test failed: " + msg)
+  }
+}
+
+fn tad_int(db : sql::Sql, stmt : String, params : Array[base_codec::Json] = []) -> Int64 {
+  let rows = tad_ok(db.all(stmt, params=params))
+  if rows.length() == 0 { 0L } else { sql::col_int64(rows[0], 0) }
+}
+
+fn tad_seed(db : sql::Sql, st : String, key : String, count : Int, pad : Int) -> Int64 {
+  let payload = if pad > 0 {
+    "json_object('kind','assistant','text',printf('%0" + pad.to_string() + "d',i))"
+  } else {
+    "json_object('kind','assistant','text','m-' || i)"
+  }
+  tad_ok(db.exec("BEGIN IMMEDIATE"))
+  if count > 0 {
+    let _ = tad_ok(db.run(
+      "INSERT INTO transcript (station, session, i, json) " +
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < ? - 1) " +
+      "SELECT ?, ?, i, " + payload + " FROM seq",
+      params=[base_codec::json_int(count), base_codec::json_str(st), base_codec::json_str(key)],
+    ))
+  }
+  tad_ok(db.exec("COMMIT"))
+  tad_ok(db.exec("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('transcript', '')"))
+  tad_ok(db.exec("DELETE FROM log_bytes WHERE tbl = 'transcript'"))
+  let _ = tad_ok(db.run(
+    "INSERT INTO log_bytes (tbl, station, id, bytes) " +
+    "SELECT 'transcript', station, session, sum(length(json)) FROM transcript GROUP BY station, session",
+  ))
+  tad_int(db, "SELECT coalesce(sum(length(json)), 0) FROM transcript WHERE station = ? AND session = ?", params=[base_codec::json_str(st), base_codec::json_str(key)])
+}
+
+fn tad_count(db : sql::Sql, st : String, key : String) -> Int64 {
+  tad_int(db, "SELECT count(*) FROM transcript WHERE station = ? AND session = ?", params=[base_codec::json_str(st), base_codec::json_str(key)])
+}
+
+fn tad_log_bytes_rows(db : sql::Sql, st : String, key : String) -> Int64 {
+  tad_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(key)])
+}
+
+test "transcript_anew_needs_drain: boundary 0/256/257 and covering index plan" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("tad-boundary")
+  let db = tad_ok(store::open_account_db(s.sh, "tad-boundary")).db
+
+  // Empty -> false
+  tad_must(!tad_ok(store::transcript_anew_needs_drain(db, TAD_ST, "empty")), "0 rows must not need drain")
+
+  // Exactly 256 -> false
+  let _ = tad_seed(db, TAD_ST, "eq256", store::TRANSCRIPT_ANEW_CHUNK, 16)
+  tad_must(!tad_ok(store::transcript_anew_needs_drain(db, TAD_ST, "eq256")), "256 rows must not need drain")
+
+  // 257 -> true
+  let _ = tad_seed(db, TAD_ST, "eq257", store::TRANSCRIPT_ANEW_CHUNK + 1, 16)
+  tad_must(tad_ok(store::transcript_anew_needs_drain(db, TAD_ST, "eq257")), "257 rows must need drain")
+
+  // EXPLAIN QUERY PLAN must use covering index `transcript_n` (or PK without scanning JSON payload rows unnecessarily).
+  let plan = tad_ok(db.all(
+    "EXPLAIN QUERY PLAN SELECT 1 FROM transcript WHERE station = ? AND session = ? ORDER BY i LIMIT 1 OFFSET ?",
+    params=[base_codec::json_str(TAD_ST), base_codec::json_str("eq257"), base_codec::json_int(store::TRANSCRIPT_ANEW_CHUNK)],
+  ))
+  let mut uses_covering = false
+  for r in plan {
+    let detail = sql::col_text(r, 3)
+    if detail.contains("COVERING INDEX transcript_n") || detail.contains("USING INDEX transcript_n") || detail.contains("PRIMARY KEY (station=? AND session=?)") {
+      uses_covering = true
+    }
+  }
+  tad_must(uses_covering, "needs_drain query plan must use transcript_n or PK")
+
+  // Short-session transcript_put(..., anew=Some(100L)) clears any prior evicted=1 while preserving opened.
+  store::transcript_note_opened(db, TAD_ST, "eq256", 4242L)
+  let _ = tad_ok(db.run(
+    "UPDATE log_use SET evicted = 1 WHERE kind = 'transcript' AND station = ? AND id = ?",
+    params=[base_codec::json_str(TAD_ST), base_codec::json_str("eq256")],
+  ))
+  tad_must(store::is_transcript_evicted(db, TAD_ST, "eq256"), "precondition: evicted=1")
+  let new_items = [(0, base_codec::json_obj([("kind", base_codec::json_str("assistant")), ("text", base_codec::json_str("fresh"))]))]
+  let _ = tad_ok(store::transcript_put(db, TAD_ST, "eq256", new_items, None, anew=Some(100L)))
+  tad_must(!store::is_transcript_evicted(db, TAD_ST, "eq256"), "final anew commit clears evicted=0")
+  tad_must(tad_ok(store::transcript_anew_held(db, TAD_ST, "eq256")) == 100L, "anew_held updated to 100")
+  tad_must(tad_int(db, "SELECT opened FROM log_use WHERE kind = 'transcript' AND station = ? AND id = ?", params=[base_codec::json_str(TAD_ST), base_codec::json_str("eq256")]) == 4242L, "opened preserved")
+
+  // Empty drop_chunk returns (0, false); limit <= 0 clamps to 1.
+  let (d0, m0) = tad_ok(store::transcript_anew_drop_chunk(db, TAD_ST, "empty", 10L))
+  tad_must(d0 == 0 && !m0, "empty drop_chunk returns (0, false)")
+  let (d1, m1) = tad_ok(store::transcript_anew_drop_chunk(db, TAD_ST, "eq257", 10L, limit=0))
+  tad_must(d1 == 1 && m1, "limit=0 clamps to 1")
+  let pending_eq = tad_ok(store::transcript_anew_pending(db))
+  let mut saw_eq257 = false
+  for row in pending_eq {
+    if row.0 == TAD_ST && row.1 == "eq257" && row.2 == 10L { saw_eq257 = true }
+  }
+  tad_must(saw_eq257, "eq257 drain marker recorded")
+  let _ = tad_ok(store::transcript_put(db, TAD_ST, "eq257", [], None, anew=Some(10L)))
+  tad_must(tad_ok(store::transcript_anew_pending(db)).length() == 1, "eq257 drain marker cleared on short anew commit")
+  let _ = tad_ok(store::transcript_put(db, TAD_ST, "empty", [], None, anew=Some(10L)))
+  tad_must(tad_ok(store::transcript_anew_pending(db)).length() == 0, "empty drain marker cleared")
+
+  db.close()
+  s.dispose()
+}
+
+test "transcript_anew_drop_chunk: 5,000 rows w/ 4 KiB payload cuts max single-tx VM steps >= 90% and zeroes log_bytes" (world : World) {
+  let rows_n = 5000
+  let pad = 4096
+
+  // 1) Baseline: unbounded single DELETE FROM transcript WHERE station = ? AND session = ?
+  let s_base = SqliteShell::new(effect::Runtime::new())
+  s_base.seed_empty_account("tad-base-5k")
+  let db_base = tad_ok(store::open_account_db(s_base.sh, "tad-base-5k")).db
+  let base_bytes = tad_seed(db_base, TAD_ST, TAD_KEY, rows_n, pad)
+  tad_must(store::transcript_bytes(db_base, TAD_ST, TAD_KEY) == base_bytes, "baseline log_bytes matches")
+  s_base.ran.clear()
+  s_base.ran_steps.clear()
+  let old_strict = sqlite_ffi::meter_strict()
+  sqlite_ffi::set_meter_strict(100000000L)
+  let t0_base = clock_monotonic_us()
+  let gone_base = tad_ok(db_base.run(
+    "DELETE FROM transcript WHERE station = ? AND session = ?",
+    params=[base_codec::json_str(TAD_ST), base_codec::json_str(TAD_KEY)],
+  ))
+  let base_us = clock_monotonic_us() - t0_base
+  let mut base_steps = 0L
+  for stp in s_base.ran_steps { base_steps += stp }
+  sqlite_ffi::set_meter_strict(old_strict)
+  tad_must(gone_base == rows_n, "baseline deleted all 5,000 rows")
+  tad_must(store::transcript_bytes(db_base, TAD_ST, TAD_KEY) == 0L, "baseline log_bytes zero")
+  db_base.close()
+  s_base.dispose()
+
+  // 2) Chunked drain: <= 256 rows per short transaction
+  let s_new = SqliteShell::new(effect::Runtime::new())
+  s_new.seed_empty_account("tad-chunk-5k")
+  let db_new = tad_ok(store::open_account_db(s_new.sh, "tad-chunk-5k")).db
+  let seeded_bytes = tad_seed(db_new, TAD_ST, TAD_KEY, rows_n, pad)
+  tad_must(seeded_bytes == base_bytes, "same payload bytes")
+  tad_must(tad_ok(store::transcript_anew_needs_drain(db_new, TAD_ST, TAD_KEY)), "5,000 rows needs drain")
+
+  let old_strict2 = sqlite_ffi::meter_strict()
+  sqlite_ffi::set_meter_strict(100000000L)
+  let mut chunks = 0
+  let mut total_deleted = 0
+  let mut max_chunk_steps = 0L
+  let mut total_steps = 0L
+  let mut max_chunk_us = 0L
+  let mut total_us = 0L
+  let mut more = true
+  while more {
+    tad_must(chunks < 64, "drain must finish in <= 64 chunks")
+    s_new.ran.clear()
+    s_new.ran_steps.clear()
+    let t0 = clock_monotonic_us()
+    let (deleted, m) = tad_ok(store::transcript_anew_drop_chunk(db_new, TAD_ST, TAD_KEY, 9000L))
+    let dt = clock_monotonic_us() - t0
+    let mut chunk_steps = 0L
+    for stp in s_new.ran_steps { chunk_steps += stp }
+    if chunk_steps > max_chunk_steps { max_chunk_steps = chunk_steps }
+    if dt > max_chunk_us { max_chunk_us = dt }
+    total_steps += chunk_steps
+    total_us += dt
+    total_deleted += deleted
+    chunks += 1
+    more = m
+    tad_must(deleted <= store::TRANSCRIPT_ANEW_CHUNK, "chunk deleted > 256: " + deleted.to_string())
+    tad_must(store::is_transcript_evicted(db_new, TAD_ST, TAD_KEY), "evicted=1 held throughout drain")
+  }
+  sqlite_ffi::set_meter_strict(old_strict2)
+
+  tad_must(total_deleted == rows_n, "chunked drain deleted all 5,000 rows")
+  tad_must(chunks == (rows_n + store::TRANSCRIPT_ANEW_CHUNK - 1) / store::TRANSCRIPT_ANEW_CHUNK, "chunk count: " + chunks.to_string())
+  tad_must(tad_count(db_new, TAD_ST, TAD_KEY) == 0L, "0 rows left after drain")
+  tad_must(store::transcript_bytes(db_new, TAD_ST, TAD_KEY) == 0L, "log_bytes exact 0 after drain")
+  tad_must(tad_log_bytes_rows(db_new, TAD_ST, TAD_KEY) == 0L, "log_bytes row deleted at 0")
+  tad_must(base_steps > 0L && max_chunk_steps > 0L, "VM steps metered")
+  tad_must(
+    max_chunk_steps * 10L <= base_steps,
+    "max single-tx VM steps must drop >= 90%: base=" + base_steps.to_string() + " max_chunk=" + max_chunk_steps.to_string(),
+  )
+
+  // Final atomic commit writes new items, sets anew_held, and clears evicted=0.
+  let fresh = [(0, base_codec::json_obj([("kind", base_codec::json_str("assistant")), ("text", base_codec::json_str("replaced"))]))]
+  let fresh_bytes = base_codec::json_stringify(fresh[0].1).length().to_int64()
+  let _ = tad_ok(store::transcript_put(db_new, TAD_ST, TAD_KEY, fresh, None, anew=Some(9000L)))
+  tad_must(!store::is_transcript_evicted(db_new, TAD_ST, TAD_KEY), "evicted cleared after final put")
+  tad_must(tad_ok(store::transcript_anew_held(db_new, TAD_ST, TAD_KEY)) == 9000L, "anew_held set to 9000")
+  tad_must(tad_count(db_new, TAD_ST, TAD_KEY) == 1L, "1 new row present")
+  tad_must(store::transcript_bytes(db_new, TAD_ST, TAD_KEY) == fresh_bytes, "log_bytes exact for new row")
+
+  io_println(
+    world,
+    "TAD_BENCH rows=" + rows_n.to_string() +
+    " pad=" + pad.to_string() +
+    " bytes=" + base_bytes.to_string() +
+    " base_steps=" + base_steps.to_string() +
+    " base_us=" + base_us.to_string() +
+    " chunks=" + chunks.to_string() +
+    " max_chunk_steps=" + max_chunk_steps.to_string() +
+    " max_chunk_us=" + max_chunk_us.to_string() +
+    " total_chunk_steps=" + total_steps.to_string() +
+    " total_chunk_us=" + total_us.to_string(),
+  )
+  db_new.close()
+  s_new.dispose()
+}
+
+test "transcript_anew_drop_chunk: crash after 1 chunk leaves evicted=1 and stale anew_held on reopen, and rolls back cleanly on SQL error" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("tad-crash")
+  let db = tad_ok(store::open_account_db(s.sh, "tad-crash")).db
+  let _ = tad_seed(db, TAD_ST, "s-crash", 1000, 128)
+  let _ = tad_ok(store::transcript_put(db, TAD_ST, "s-crash", [], None, anew=Some(1000L)))
+  // Re-seed 1,000 rows as writing 1000L
+  let _ = tad_seed(db, TAD_ST, "s-crash", 1000, 128)
+  tad_must(tad_ok(store::transcript_anew_held(db, TAD_ST, "s-crash")) == 1000L, "initial anew_held=1000")
+
+  // Inject SQL failure before DELETE inside drop_chunk -> full rollback leaves evicted=0 and all 1,000 rows.
+  s.refuse.set("sql.run", "disk I/O error")
+  tad_must(store::transcript_anew_drop_chunk(db, TAD_ST, "s-crash", 2000L) is sql::SqlResult::Err(_), "drop_chunk fails on SQL error")
+  s.refuse.remove("sql.run")
+  tad_must(!store::is_transcript_evicted(db, TAD_ST, "s-crash"), "rollback leaves evicted=0")
+  tad_must(tad_ok(store::transcript_anew_pending(db)).length() == 0, "rollback leaves no drain marker")
+  tad_must(tad_count(db, TAD_ST, "s-crash") == 1000L, "rollback keeps all 1,000 rows")
+
+  // Drop 1 chunk, then simulate crash (close without finalization) and reopen.
+  let (d1, m1) = tad_ok(store::transcript_anew_drop_chunk(db, TAD_ST, "s-crash", 2000L))
+  tad_must(d1 == store::TRANSCRIPT_ANEW_CHUNK && m1, "chunk 1 drops 256 rows and reports more=true")
+  db.close()
+
+  let db2 = tad_ok(store::open_account_db(s.sh, "tad-crash")).db
+  tad_must(store::is_transcript_evicted(db2, TAD_ST, "s-crash"), "reopen sees evicted=1")
+  store::transcript_note_opened(db2, TAD_ST, "s-crash", 5555L)
+  tad_must(!store::is_transcript_evicted(db2, TAD_ST, "s-crash"), "transcript_note_opened clears kind=transcript evicted")
+  let pending2 = tad_ok(store::transcript_anew_pending(db2))
+  tad_must(pending2.length() == 1 && pending2[0].0 == TAD_ST && pending2[0].1 == "s-crash" && pending2[0].2 == 2000L, "transcript-anew-drain survives reopen and note_opened")
+  tad_must(tad_ok(store::transcript_anew_held(db2, TAD_ST, "s-crash")) == 1000L, "reopen sees anew_held=1000 (< 2000)")
+  tad_must(tad_count(db2, TAD_ST, "s-crash") == 744L, "reopen sees 744 newest rows remaining")
+  let remain_bytes = tad_int(db2, "SELECT coalesce(sum(length(json)), 0) FROM transcript WHERE station = ? AND session = ?", params=[base_codec::json_str(TAD_ST), base_codec::json_str("s-crash")])
+  tad_must(store::transcript_bytes(db2, TAD_ST, "s-crash") == remain_bytes, "reopen log_bytes exact for remaining 744 rows")
+  tad_must(tad_int(db2, "SELECT min(i) FROM transcript WHERE station = ? AND session = ?", params=[base_codec::json_str(TAD_ST), base_codec::json_str("s-crash")]) == 256L, "lowest 256 rows dropped first")
+
+  // Complete drain + final put converges cleanly and removes drain marker.
+  let mut more = true
+  while more {
+    let (_, m) = tad_ok(store::transcript_anew_drop_chunk(db2, TAD_ST, "s-crash", 2000L))
+    more = m
+  }
+  tad_must(store::transcript_bytes(db2, TAD_ST, "s-crash") == 0L, "reopen drain zeroes log_bytes")
+  let _ = tad_ok(store::transcript_put(db2, TAD_ST, "s-crash", [(0, base_codec::json_obj([("kind", base_codec::json_str("assistant")), ("text", base_codec::json_str("v2"))]))], None, anew=Some(2000L)))
+  tad_must(!store::is_transcript_evicted(db2, TAD_ST, "s-crash"), "reopen final put clears evicted=0")
+  tad_must(tad_ok(store::transcript_anew_pending(db2)).length() == 0, "reopen final put clears transcript-anew-drain")
+  tad_must(tad_ok(store::transcript_anew_held(db2, TAD_ST, "s-crash")) == 2000L, "reopen final put sets anew_held=2000")
+
+  db2.close()
+  s.dispose()
+}
+
+test "transcript_anew_drop_chunk: non-STRICT BLOB, 1e999, and invalid UTF-8 keys drain in 2 chunks with no loop" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("tad-nonstrict")
+  let db = tad_ok(store::open_account_db(s.sh, "tad-nonstrict")).db
+  tad_ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = tad_ok(db.run(
+    "INSERT INTO transcript (station, session, i, json) VALUES (?, ?, X'deadbeef', '{\"kind\":\"assistant\",\"text\":\"b\"}')",
+    params=[base_codec::json_str(TAD_ST), base_codec::json_str("ns")],
+  ))
+  let _ = tad_ok(db.run(
+    "INSERT INTO transcript (station, session, i, json) VALUES (?, ?, 1e999, '{\"kind\":\"assistant\",\"text\":\"inf\"}')",
+    params=[base_codec::json_str(TAD_ST), base_codec::json_str("ns")],
+  ))
+  let _ = tad_ok(db.run(
+    "INSERT INTO transcript (station, session, i, json) VALUES (?, ?, CAST(X'fffe' AS TEXT), '{\"kind\":\"assistant\",\"text\":\"badutf8\"}')",
+    params=[base_codec::json_str(TAD_ST), base_codec::json_str("ns")],
+  ))
+  let _ = tad_ok(db.run(
+    "INSERT INTO transcript (station, session, i, json) " +
+    "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < 253) " +
+    "SELECT ?, ?, i, json_object('kind','assistant','text','m-' || i) FROM seq",
+    params=[base_codec::json_str(TAD_ST), base_codec::json_str("ns")],
+  ))
+  tad_ok(db.exec("COMMIT"))
+  tad_must(tad_count(db, TAD_ST, "ns") == 257L, "257 non-STRICT rows seeded")
+  tad_must(tad_ok(store::transcript_anew_needs_drain(db, TAD_ST, "ns")), "257 rows needs drain")
+
+  let (d1, m1) = tad_ok(store::transcript_anew_drop_chunk(db, TAD_ST, "ns", 777L))
+  tad_must(d1 == store::TRANSCRIPT_ANEW_CHUNK && m1, "chunk 1 drops 256 rows and reports more=true")
+  let (d2, m2) = tad_ok(store::transcript_anew_drop_chunk(db, TAD_ST, "ns", 777L))
+  tad_must(d2 == 1 && !m2, "chunk 2 drops final 1 row and reports more=false")
+  tad_must(tad_count(db, TAD_ST, "ns") == 0L, "all 257 non-STRICT rows deleted")
+  db.close()
+  s.dispose()
+}

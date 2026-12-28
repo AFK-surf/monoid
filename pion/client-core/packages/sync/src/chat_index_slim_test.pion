@@ -240,7 +240,7 @@ test "chats at work, a leader's children and the count stay on their index" {
     cis_must(store::chat_listed_active_matches(db, names) is sql::SqlResult::Ok(_), "matches")
     let q = s.ran[s.ran.length() - 1]
     cis_must(s.ran.length() - from == (if n < 32 { 1 } else { 2 }), "statements of " + n.to_string())
-    let params = if n < 32 { [base_codec::json_str("{\"ws/a\":[\"c0\"]}")] } else { [base_codec::json_str(CIS_STATIONS), base_codec::json_str("[\"c0\"]")] }
+    let params = if n < 32 { [base_codec::json_str("{\"ws/a\":[\"c0\"]}")] } else { [base_codec::json_str("{\"ws/a\":[\"c0\"]}"), base_codec::json_str(CIS_STATIONS)] }
     let plan = cis_plan(db, q, params)
     if n < 32 {
       cis_must(plan.contains("INDEX chat_named_id (station=? AND archived=? AND id=?)") && plan.contains("INDEX chat_session (station=? AND session=? AND archived=?)") && !plan.contains("SCAN c"), plan)
@@ -264,7 +264,7 @@ fn cis_children(core : ClientCore, s : sqlite_shell::SqliteShell, names : Array[
   }
   let mut out = ""
   for n in names {
-    let row = match found.get(n.0 + "\u{1}" + n.1) { Some(c) => c.id + "=" + c.record.unwrap_or("-"); None => "none" }
+    let row = match found.get(store::listed_target_key(n.0, n.1)) { Some(c) => c.id + "=" + c.record.unwrap_or("-"); None => "none" }
     out = out + n.0 + "/" + n.1 + ":" + row + (if listed.contains(n) { " listed" } else { "" }) + "\n"
   }
   (q, out)
@@ -289,7 +289,7 @@ test "opened children are read of the older chat_listed till chat_listed_id is m
   let (old_q, old) = cis_children(up, s, names)
   cis_must(old.contains("ws/a/s4:c8=") && old.contains("ws/a/s120:none\n"), "the lower ord, no archived chat: " + old)
   cis_must(old_q.contains("INDEXED BY chat_listed WHERE") && old_q.contains("SELECT o.ord FROM chat AS o INDEXED BY chat_named_id") && !old_q.contains("INDEXED BY chat_session"), old_q)
-  let plan = cis_plan(up.db, old_q, [base_codec::json_str(CIS_STATIONS), base_codec::json_str("[\"c0\"]")])
+  let plan = cis_plan(up.db, old_q, [base_codec::json_str("{\"ws/a\":[\"c0\"]}"), base_codec::json_str(CIS_STATIONS)])
   cis_must(plan.contains("SEARCH c USING INDEX chat_listed (station=? AND archived=?)") && !plan.contains("SCAN c"), plan)
   // Without `chat_summary_plain` each row is read, its `ord` with it.
   up.db.verified_tables.remove("chat_summary_plain")

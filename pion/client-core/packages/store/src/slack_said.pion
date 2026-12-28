@@ -11,6 +11,18 @@ import "sql"
 pub let SLACK_HEARD : String = "out = 0 AND user IS NOT NULL AND who IS NOT NULL AND who != ''"
 
 /// `ensureSlackSaid`'s table, as written.
+let SLACK_SAID_PUT : String = sql_guarded_upsert("slack_said", ["station", "session", "i", "k"], ["out", "call", "user", "who", "at", "dest", "text", "failed", "refused", "agent_identity", "bot"])
+
+pub fn sql_slack_said_put() -> String {
+  SLACK_SAID_PUT
+}
+
+let SLACK_WHO_PUT : String = sql_guarded_upsert("slack_who", ["station", "user"], ["first", "who", "at"])
+
+pub fn sql_slack_who_put() -> String {
+  SLACK_WHO_PUT
+}
+
 pub let SLACK_SAID_DDL : String = "CREATE TABLE IF NOT EXISTS slack_said (\n    station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,\n    user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,\n    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, bot INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k)\n  )"
 
 /// Index for window- and thread-filtered `slack_said` reads (`slack_said_range`), identical to TS `schema.ts`.
@@ -229,7 +241,7 @@ fn ss_mark_bot_backfill_done(b : sql::Burst, has_meta : Bool) -> sql::SqlResult[
   if !has_meta {
     return sql::SqlResult::Ok(())
   }
-  match b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_t(SLACK_SAID_BOT_BACKFILL_KEY), ss_t(SLACK_SAID_BOT_BACKFILL_DONE)]) {
+  match b.run_typed(sql_meta_put(), params=[ss_t(SLACK_SAID_BOT_BACKFILL_KEY), ss_t(SLACK_SAID_BOT_BACKFILL_DONE)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
@@ -301,7 +313,7 @@ fn ensure_slack_said_inner(db : sql::Sql, defer_non_empty : Bool) -> sql::SqlRes
           _ => false
         }
         if non_empty {
-          match b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[ss_t(SLACK_IDENTITY_FILL_KEY)]) {
+          match b.run_typed(sql_meta_put(), params=[ss_t(SLACK_IDENTITY_FILL_KEY), ss_t("1")]) {
             sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
           }
@@ -407,10 +419,10 @@ pub fn open_slack(db : sql::Sql, read : Option[(Int, base_codec::Json) -> SlackR
         _ => false
       }
       if t_non_empty {
-        let _ = db.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[ss_t(SLACK_FILL_KEY)])
+        let _ = db.run_typed(sql_meta_put(), params=[ss_t(SLACK_FILL_KEY), ss_t("1")])
         fill_said = true
       } else if ss_has_meta(db) {
-        let _ = db.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_t(SLACK_SAID_BOT_BACKFILL_KEY), ss_t(SLACK_SAID_BOT_BACKFILL_DONE)])
+        let _ = db.run_typed(sql_meta_put(), params=[ss_t(SLACK_SAID_BOT_BACKFILL_KEY), ss_t(SLACK_SAID_BOT_BACKFILL_DONE)])
       }
     }
     if who_made && (said || who) {
@@ -422,7 +434,7 @@ pub fn open_slack(db : sql::Sql, read : Option[(Int, base_codec::Json) -> SlackR
         _ => false
       }))
       if s_non_empty {
-        let _ = db.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[ss_t(SLACK_WHO_FILL_KEY)])
+        let _ = db.run_typed(sql_meta_put(), params=[ss_t(SLACK_WHO_FILL_KEY), ss_t("1")])
       }
     }
     return SlackTables::{ said: true, who: who_made }
@@ -540,7 +552,7 @@ pub fn slack_fill_step_in(db : sql::Sql, limit : Int, read : (Int, base_codec::J
   }
   let last = page[page.length() - 1]
   let cur_json = base_codec::json_stringify(base_codec::json_arr([ss_str(sql::col_text(last, 0)), ss_str(sql::col_text(last, 1)), base_codec::json_int(sql::col_int(last, 2))]))
-  match b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_t(SLACK_FILL_KEY), ss_t(cur_json)]) {
+  match b.run_typed(sql_meta_put(), params=[ss_t(SLACK_FILL_KEY), ss_t(cur_json)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
@@ -606,7 +618,7 @@ pub fn slack_who_fill_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult[Bool
   }
   let last = page[page.length() - 1]
   let cur_json = base_codec::json_stringify(base_codec::json_arr([ss_str(sql::col_text(last, 0)), ss_str(sql::col_text(last, 1)), base_codec::json_int(sql::col_int(last, 2)), base_codec::json_int(sql::col_int(last, 3))]))
-  match db.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_t(SLACK_WHO_FILL_KEY), ss_t(cur_json)]) {
+  match db.run_typed(sql_meta_put(), params=[ss_t(SLACK_WHO_FILL_KEY), ss_t(cur_json)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
@@ -668,7 +680,7 @@ pub fn slack_identity_fill_step_in(db : sql::Sql, limit : Int) -> sql::SqlResult
     return sql::SqlResult::Ok(false)
   }
   let cur_json = base_codec::json_stringify(base_codec::json_arr([ss_str(es), ss_str(esess), base_codec::json_int(ei), base_codec::json_int(ek)]))
-  match db.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_t(SLACK_IDENTITY_FILL_KEY), ss_t(cur_json)]) {
+  match db.run_typed(sql_meta_put(), params=[ss_t(SLACK_IDENTITY_FILL_KEY), ss_t(cur_json)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
@@ -755,7 +767,7 @@ pub fn slack_said_backfill_part(db : sql::Sql, read : (Int, base_codec::Json) ->
       } else {
         false
       }
-      match b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_t(SLACK_SAID_BOT_BACKFILL_KEY), ss_t(cursor_json)]) {
+      match b.run_typed(sql_meta_put(), params=[ss_t(SLACK_SAID_BOT_BACKFILL_KEY), ss_t(cursor_json)]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => sql::SqlResult::Ok(Some((st, key, changed)))
       }
@@ -781,7 +793,7 @@ pub fn fill_slack_said(db : sql::Sql, read : (Int, base_codec::Json) -> SlackRea
   let has_meta = ss_has_meta(db)
   if sessions.length() == 0 {
     if has_meta {
-      let _ = db.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_t(SLACK_SAID_BOT_BACKFILL_KEY), ss_t(SLACK_SAID_BOT_BACKFILL_DONE)])
+      let _ = db.run_typed(sql_meta_put(), params=[ss_t(SLACK_SAID_BOT_BACKFILL_KEY), ss_t(SLACK_SAID_BOT_BACKFILL_DONE)])
     }
     return sql::SqlResult::Ok(())
   }
@@ -874,7 +886,7 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
             Some(v) => ss_t(base_codec::json_stringify(v))
             None => sql::SqlParam::Null
           }
-          match b.run_typed("INSERT OR REPLACE INTO slack_said (station, session, i, k, out, call, user, who, at, dest, text, failed, agent_identity, bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)", params=[
+          match b.run_typed(SLACK_SAID_PUT, params=[
             ss_t(st),
             ss_t(session),
             sql::SqlParam::Int(n),
@@ -886,6 +898,8 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
             ss_at_t(s.at),
             ss_t(s.to),
             ss_t(s.text),
+            sql::SqlParam::Int(0),
+            sql::SqlParam::Int(0),
             ident_col,
             ss_bool_t(s.bot),
           ]) {
@@ -975,8 +989,11 @@ fn heard_who(b : sql::Burst, st : String, user : String, who : String, at : Doub
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
     }
   }
+  if at == was_at && who != was_who {
+    return who_again(b, st, user)
+  }
   let first = if at < was_first { at } else { was_first }
-  let later = at >= was_at
+  let later = at > was_at
   let name = if later { who } else { was_who }
   let last = if later { at } else { was_at }
   if first == was_first && name == was_who && last == was_at {
@@ -992,16 +1009,10 @@ fn heard_who(b : sql::Burst, st : String, user : String, who : String, at : Doub
 /// written over).
 fn who_again(b : sql::Burst, st : String, user : String) -> sql::SqlResult[Unit] {
   let ids = [ss_t(st), ss_t(user), ss_t("<@" + user + ">")]
-  let firsts = match rows_typed(b.db, "SELECT user, MIN(at) FROM slack_said WHERE station = ? AND user IN (?, ?) AND " + SLACK_HEARD + " GROUP BY user", ids, fn(r : sql::SqlRow) -> (String, Double) {
+  let latest = match row_typed(b.db, "SELECT who, at FROM slack_said WHERE station = ? AND user IN (?, ?) AND " + SLACK_HEARD + " ORDER BY at DESC, session DESC, i DESC, k DESC LIMIT 1", ids, fn(r : sql::SqlRow) -> (String, Double) {
     (r.col_text(0), ss_num_r(r, 1))
   }) {
-    sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
-  let lasts = match rows_typed(b.db, "SELECT user, who, MAX(at) FROM slack_said WHERE station = ? AND user IN (?, ?) AND " + SLACK_HEARD + " GROUP BY user", ids, fn(r : sql::SqlRow) -> (String, String, Double) {
-    (r.col_text(0), r.col_text(1), ss_num_r(r, 2))
-  }) {
-    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Ok(row) => row
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   let was = match row_typed(b.db, "SELECT first, who, at FROM slack_who WHERE station = ? AND user = ?", [ss_t(st), ss_t(user)], fn(r : sql::SqlRow) -> (Double, String, Double) {
@@ -1010,18 +1021,8 @@ fn who_again(b : sql::Burst, st : String, user : String) -> sql::SqlResult[Unit]
     sql::SqlResult::Ok(row) => row
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  let mut first : Option[Double] = None
-  for r in firsts {
-    if slack_id(r.0) == user {
-      let v = r.1
-      first = match first {
-        Some(f) => Some(if v < f { v } else { f })
-        None => Some(v)
-      }
-    }
-  }
-  let f = match first {
-    Some(f) => f
+  let (who, at) = match latest {
+    Some(l) => l
     None => {
       match was {
         Some(_) =>
@@ -1034,26 +1035,18 @@ fn who_again(b : sql::Burst, st : String, user : String) -> sql::SqlResult[Unit]
       return sql::SqlResult::Ok(())
     }
   }
-  // (the latest heard: of those found, the first with the greatest time)
-  let mut latest : Option[(String, String, Double)] = None
-  for r in lasts {
-    if slack_id(r.0) != user {
-      continue
-    }
-    latest = match latest {
-      Some(l) => if r.2 > l.2 { Some(r) } else { Some(l) }
-      None => Some(r)
-    }
-  }
-  let (who, at) = match latest {
-    Some(l) => (l.1, l.2)
-    None => ("", 0.0)
+  let f = match row_typed(b.db, "SELECT MIN(at) FROM slack_said WHERE station = ? AND user IN (?, ?) AND " + SLACK_HEARD, ids, fn(r : sql::SqlRow) -> Double {
+    ss_num_r(r, 0)
+  }) {
+    sql::SqlResult::Ok(Some(v)) => v
+    sql::SqlResult::Ok(None) => at
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   match was {
     Some(w) => if f == w.0 && who == w.1 && at == w.2 { return sql::SqlResult::Ok(()) }
     None => ()
   }
-  match b.run_typed("INSERT OR REPLACE INTO slack_who (station, user, first, who, at) VALUES (?, ?, ?, ?, ?)", params=[ss_t(st), ss_t(user), ss_at_t(f), ss_t(who), ss_at_t(at)]) {
+  match b.run_typed(SLACK_WHO_PUT, params=[ss_t(st), ss_t(user), ss_at_t(f), ss_t(who), ss_at_t(at)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
@@ -1108,38 +1101,35 @@ pub fn forget_said(b : sql::Burst, st : String, session : String, cut_after : Op
 /// `#fillSlackWho`: `slack_who` filled whole of `slack_said`, in one transaction.
 pub fn fill_slack_who(db : sql::Sql) -> sql::SqlResult[Unit] {
   let keys : Array[String] = []
-  let heard : Map[String, (String, String, Double, String, Double)] = Map::new()
-  let firsts = match db.all("SELECT station, user, MIN(at) FROM slack_said WHERE " + SLACK_HEARD + " GROUP BY station, user") {
+  let heard : Map[String, (String, String, Double, String, Double, String, Int, Int)] = Map::new()
+  let rows = match db.all("SELECT station, user, first_at, who, at, session, i, k FROM (SELECT station, user, MIN(at) OVER (PARTITION BY station, user) AS first_at, who, at, session, i, k, ROW_NUMBER() OVER (PARTITION BY station, user ORDER BY at DESC, session DESC, i DESC, k DESC) AS rn FROM slack_said WHERE " + SLACK_HEARD + ") WHERE rn = 1") {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  for r in firsts {
+  for r in rows {
     let st = sql::col_text(r, 0)
     let user = slack_id(sql::col_text(r, 1))
+    let first_at = ss_num(r, 2)
+    let who = sql::col_text(r, 3)
+    let at = ss_num(r, 4)
+    let sess = sql::col_text(r, 5)
+    let i = sql::col_int(r, 6)
+    let k = sql::col_int(r, 7)
     let key = st + "\u{1}" + user
     match heard.get(key) {
       None => {
         keys.push(key)
-        heard.set(key, (st, user, ss_num(r, 2), "", -1.0 / 0.0))
+        heard.set(key, (st, user, first_at, who, at, sess, i, k))
       }
       Some(w) => {
-        let v = ss_num(r, 2)
-        heard.set(key, (w.0, w.1, if v < w.2 { v } else { w.2 }, w.3, w.4))
+        let f = if first_at < w.2 { first_at } else { w.2 }
+        let newer = at > w.4 || (at == w.4 && (sess > w.5 || (sess == w.5 && (i > w.6 || (i == w.6 && k > w.7)))))
+        if newer {
+          heard.set(key, (w.0, w.1, f, who, at, sess, i, k))
+        } else {
+          heard.set(key, (w.0, w.1, f, w.3, w.4, w.5, w.6, w.7))
+        }
       }
-    }
-  }
-  let lasts = match db.all("SELECT station, user, who, MAX(at) FROM slack_said WHERE " + SLACK_HEARD + " GROUP BY station, user") {
-    sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
-  for r in lasts {
-    let key = sql::col_text(r, 0) + "\u{1}" + slack_id(sql::col_text(r, 1))
-    match heard.get(key) {
-      Some(w) =>
-      if ss_num(r, 3) > w.4 {
-        heard.set(key, (w.0, w.1, w.2, sql::col_text(r, 2), ss_num(r, 3)))
-      }
-      None => ()
     }
   }
   let b = sql::Burst::new(db)
@@ -1425,7 +1415,7 @@ pub fn read_slack_names(db : sql::Sql, st : String, who_made : Bool) -> sql::Sql
     }
   }
   // (a JavaScript `Map` of them in the order heard: a person heard again keeps their place, named as heard last)
-  match rows_typed(db, "SELECT user, who FROM slack_said WHERE station = ? AND " + SLACK_HEARD + " ORDER BY at", [ss_t(st)], fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
+  match rows_typed(db, "SELECT user, who FROM slack_said WHERE station = ? AND " + SLACK_HEARD + " ORDER BY at, session, i, k", [ss_t(st)], fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
     sql::SqlResult::Ok(rows) => {
       for r in rows {
         let id = slack_id(r.0)

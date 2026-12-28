@@ -64,15 +64,40 @@ fn catalog_copy_row_map(src : Map[String, String]) -> Map[String, String] {
   out
 }
 
-/// Deep-copies unmodified, still-current leaf pages from `prev` (including `snap_base`
-/// copies captured before a snapshot dirtied a lazily loaded page) so a reopened writer
-/// avoids redundant `/idx/` GETs.
+/// Returns a writable row map for leaf `p`, detaching copy-on-write when `p` is
+/// shared with another catalog or must stay preserved in `snap_base`.
+fn Catalog::detach_leaf_for_write(
+  self : Catalog,
+  p : String,
+  page : Map[String, String],
+) -> Map[String, String] {
+  if self.snapshot && !self.dirty.contains(p) && !self.snap_base.contains(p) {
+    self.snap_base.set(p, page)
+    let cloned = catalog_copy_row_map(page)
+    self.loaded.set(p, cloned)
+    let _ = self.shared_leaves.remove(p)
+    return cloned
+  }
+  if self.shared_leaves.contains(p) {
+    let cloned = catalog_copy_row_map(page)
+    self.loaded.set(p, cloned)
+    let _ = self.shared_leaves.remove(p)
+    return cloned
+  }
+  page
+}
+
+/// Shares unmodified, still-current leaf pages from `prev` (including immutable `snap_base`
+/// maps captured before a snapshot dirtied a lazily loaded page) copy-on-write via
+/// `shared_leaves`, so a reopened writer avoids redundant `/idx/` GETs and full-catalog copies.
 fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog) -> Unit {
   for p in prev.loaded.keys() {
     if prev.dirty.contains(p) || self.loaded.contains(p) { continue }
     match (prev.pages.get(p), self.pages.get(p)) {
       (Some(old_id), Some(cur_id)) if old_id == cur_id => {
-        self.loaded.set(p, catalog_copy_row_map(prev.loaded[p]))
+        self.loaded.set(p, prev.loaded[p])
+        self.shared_leaves.set(p, true)
+        prev.shared_leaves.set(p, true)
       }
       _ => ()
     }
@@ -82,7 +107,8 @@ fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog) -> Unit {
       if self.loaded.contains(p) { continue }
       match (prev.pages.get(p), self.pages.get(p)) {
         (Some(old_id), Some(cur_id)) if old_id == cur_id => {
-          self.loaded.set(p, catalog_copy_row_map(prev.snap_base[p]))
+          self.loaded.set(p, prev.snap_base[p])
+          self.shared_leaves.set(p, true)
         }
         _ => ()
       }
@@ -265,18 +291,24 @@ fn Catalog::seed_packs(self : Catalog, other : Catalog, prioritize : Bool = fals
   }
 }
 
-/// Returns a deep-copied in-memory snapshot of `self` with `access=None` and `snapshot=true`.
-/// Real mutation helpers run on it outside `with_catalog_write_lock` with zero risk of
-/// committing the fence or deleting S3 objects.
+/// Returns an in-memory snapshot of `self` with `access=None` and `snapshot=true`, sharing
+/// loaded leaf row maps copy-on-write via `shared_leaves` and immutable `snap_base` entries
+/// by reference. Real mutation helpers run on it outside `with_catalog_write_lock` with zero
+/// risk of committing the fence or deleting S3 objects.
 fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
   let root_rows = catalog_copy_row_map(self.root_rows)
   let pages = catalog_copy_row_map(self.pages)
   let page_parents : Map[String, Int] = Map::new()
   for p in self.page_parents.keys() { page_parents.set(p, self.page_parents[p]) }
   let loaded : Map[String, Map[String, String]] = Map::new()
-  for p in self.loaded.keys() { loaded.set(p, catalog_copy_row_map(self.loaded[p])) }
+  let shared_leaves : Map[String, Bool] = Map::new()
+  for p in self.loaded.keys() {
+    loaded.set(p, self.loaded[p])
+    self.shared_leaves.set(p, true)
+    shared_leaves.set(p, true)
+  }
   let snap_base : Map[String, Map[String, String]] = Map::new()
-  for p in self.snap_base.keys() { snap_base.set(p, catalog_copy_row_map(self.snap_base[p])) }
+  for p in self.snap_base.keys() { snap_base.set(p, self.snap_base[p]) }
   let dirty : Map[String, Bool] = Map::new()
   for p in self.dirty.keys() { dirty.set(p, self.dirty[p]) }
   let previous : Array[String] = []
@@ -312,6 +344,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     pages: pages,
     page_parents: page_parents,
     loaded: loaded,
+    shared_leaves: shared_leaves,
     loaded_limit: loaded_limit,
     opened_limit: opened_limit,
     dirty: dirty,

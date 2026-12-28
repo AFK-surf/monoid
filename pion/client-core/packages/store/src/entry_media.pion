@@ -82,8 +82,12 @@ fn entry_media_open(db : sql::Sql, defs : Map[String, String], pending : Bool, w
       sql::SqlResult::Ok(_) => !any[0]
     }
     // (rows held: filled again from the first, whatever a cursor said, as what was missing may be anywhere)
-    let fill = if empty { "DELETE FROM meta WHERE key = ?" } else { "INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')" }
-    match b.run_typed(fill, [sql::SqlParam::Text(ENTRY_MEDIA_FILL_KEY)]) {
+    let fill_res = if empty {
+      b.run_typed("DELETE FROM meta WHERE key = ?", [sql::SqlParam::Text(ENTRY_MEDIA_FILL_KEY)])
+    } else {
+      b.run_typed(sql_meta_put(), [sql::SqlParam::Text(ENTRY_MEDIA_FILL_KEY), sql::SqlParam::Text("1")])
+    }
+    match fill_res {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }

@@ -570,7 +570,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
           col
           .height(.By(fn() {
             col.words_redone() |> ignore
-            Some(node_sp(col, ui::tree_theme().text_size(.Meta).1))
+            Some(node_line(col, ui::tree_theme().text_size(.Meta)))
           }), loc="src/controls/panel_parts_node.pion@ui")
           |> ignore
         }

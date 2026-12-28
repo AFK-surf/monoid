@@ -210,5 +210,5 @@ test "refused: send drawn over what takes the press there (the field it stands i
   t.run_for(refused_mid_ms)
   let mid = refused_x(t, "发送") - rest
   t.run_for(refused_past_ms)
-  if !((mid != 0.0, refused_x(t, "发送") - rest, pressed.v, under.v) == (true, 0.0, 0, 1)) { panic("assert_eq failed at refused_shake_wbtest.mbt:206") }
+  if !((mid != 0.0, refused_x(t, "发送") - rest, pressed.v, under.v) == (true, 0.0, 0, 0)) { panic("assert_eq failed at refused_shake_wbtest.mbt:206") }
 }

@@ -152,7 +152,7 @@ fn profiled_meta_of(src : String) -> String {
 }
 
 let PROFILE_ROW_INSERT : String = "INSERT INTO profile_row(address,key,profiled,profiled_rev,meta,rows) "
-let PROFILE_ROW_UPSERT_TAIL : String = " ON CONFLICT(address) DO UPDATE SET key = excluded.key, profiled = excluded.profiled, profiled_rev = excluded.profiled_rev, meta = excluded.meta, rows = excluded.rows WHERE profile_row.key IS NOT excluded.key OR profile_row.profiled IS NOT excluded.profiled OR profile_row.profiled_rev IS NOT excluded.profiled_rev OR profile_row.meta IS NOT excluded.meta OR profile_row.rows IS NOT excluded.rows"
+let PROFILE_ROW_UPSERT_TAIL : String = store::sql_guarded_upsert_parts("profile_row", ["address"], ["key", "profiled", "profiled_rev", "meta", "rows"]).1
 let SQL_UPSERT_PROFILE_ROW : String = PROFILE_ROW_INSERT + "SELECT address,?,?,profiled_rev," +
 profiled_meta_of("profiled") + ",? FROM station_part_profiles WHERE address=? AND profiled_rev=?" + PROFILE_ROW_UPSERT_TAIL
 

@@ -55,7 +55,7 @@ pub fn decision_card_node(v : view::View, title : () -> String, note : () -> Str
             .row(.Is(true), loc=loc)
             .shrink(.Is(0.0), loc=loc)
             .lines_up(.Is(Some(.Middle)), loc=loc)
-            .height(.By(fn() { Some(sf::node_sp(l, ui::tree_theme().leading(.L5).unwrap_or(20.0))) }), loc=loc)
+            .height(.By(fn() { Some(sf::node_sp_line(l, ui::tree_theme().text_size(.Ui).0, ui::tree_theme().leading(.L5).unwrap_or(20.0))) }), loc=loc)
             |> ignore
             make_lead(l)
           }, loc=loc)

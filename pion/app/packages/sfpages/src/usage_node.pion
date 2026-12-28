@@ -740,7 +740,7 @@ fn usage_split_node(parent : view::View, v : () -> Option[core_bus::TypedUsageVi
   // on the middle of all of them: each by their tops, the shorter of the two set down by half what the other is
   // taller, a legend's line as tall as its words' line and its 4 over and under: ug_lined)
   let seg_h = fn() { sf::segmented_node_height_in(parent) }
-  let legend_h = fn() { sf::node_sp(parent, ui::tree_theme().leading(.L5).unwrap_or(16.0)) + 8.0 }
+  let legend_h = fn() { sf::node_sp_line(parent, sf::theme().t.meta, ui::tree_theme().leading(.L5).unwrap_or(16.0)) + 8.0 }
   parent.box(fn(line) {
     line.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(10.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     line.box(fn(legend) {
@@ -1142,7 +1142,7 @@ fn usage_narrowed_node(parent : view::View, v : () -> Option[core_bus::TypedUsag
     .gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail")
     .wraps(.Is(Some(8.0)), loc="src/sfpages/usage_node.pion@stillfail")
     .padding(.By(fn() {
-      let scaled_h = sf::node_sp(chips, 18.0) + 4.0
+      let scaled_h = sf::node_sp_line(chips, ui::tree_theme().text_size(.Meta).0, 18.0) + 4.0
       let chip_h = if scaled_h > 30.0 { scaled_h } else { 30.0 }
       let inset = sf::card_foot_in(chip_h)
       let foot = if inset > 0.0 { inset } else { 0.0 }
@@ -1151,7 +1151,7 @@ fn usage_narrowed_node(parent : view::View, v : () -> Option[core_bus::TypedUsag
     .margin(.By(fn() {
       // chip_node has min_height 30 and vertical padding 4 over an 18pt scaled line;
       // keep its concentric horizontal inset reactive without negative vertical margin so leaving is monotonic.
-      let scaled_h = sf::node_sp(chips, 18.0) + 4.0
+      let scaled_h = sf::node_sp_line(chips, ui::tree_theme().text_size(.Meta).0, 18.0) + 4.0
       let chip_h = if scaled_h > 30.0 { scaled_h } else { 30.0 }
       let inset = sf::card_foot_in(chip_h)
       let out = (if inset > 0.0 { inset } else { 0.0 }) - sf::card_pad_now()
@@ -1931,7 +1931,7 @@ fn usage_year_node(parent : view::View, av : () -> Option[core_bus::TypedUsageAc
     }
   }
   let year_choice_h = fn() { sf::segmented_node_height_in(parent) }
-  let year_title_h = fn() { sf::node_sp(parent, ui::tree_theme().leading(.L6).unwrap_or(20.0)) }
+  let year_title_h = fn() { sf::node_sp_line(parent, sf::theme().t.ui, ui::tree_theme().leading(.L6).unwrap_or(20.0)) }
   parent.box(fn(y) {
     y.gap(.Is(12.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     // (its title and how long under it a block of two lines; the choice of how it is drawn on its first, never across

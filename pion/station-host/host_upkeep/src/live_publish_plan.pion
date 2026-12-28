@@ -213,7 +213,37 @@ fn live_build_plan(
       if proven.contains(hash) { existing.set(hash, true) }
     }
   }
+  let reused_absent : Array[String] = []
+  let mut step_matched = false
+  if let Some(vp) = verified_packs {
+    let cur_pin = match snap.cat.state { Some(s) => s.pin.hash; None => "" }
+    let step_st = vp.step.status(
+      cur_pin, vp.sweep_seq == init.sweep_seq, snap.mod_seq == init.mod_seq,
+      legacy.length() == 0 && !init.cat.replayed, now_mono_ms(),
+    )
+    if let Some(ss) = step_stats { ss.step_reuse = step_st }
+    if step_st == "hit" {
+      step_matched = true
+      if vp.step.present.length() > 0 {
+        for hash in snap.view.refs(heads).stored.keys() {
+          if vp.step.present.contains(hash) { existing.set(hash, true) }
+        }
+      }
+    } else {
+      vp.step.clear()
+    }
+  }
   for hash in existing.keys() { let _ = wanted.remove(hash) }
+  if step_matched {
+    if let Some(vp) = verified_packs {
+      if vp.step.absent.length() > 0 {
+        for hash in wanted.keys() {
+          if vp.step.absent.contains(hash) { reused_absent.push(hash) }
+        }
+        for hash in reused_absent { let _ = wanted.remove(hash) }
+      }
+    }
+  }
   if snap.mod_seq != init.mod_seq {
     let stale_buckets : Array[String] = []
     for b in init_pages.keys() {
@@ -227,6 +257,14 @@ fn live_build_plan(
     Err(e) if e == LIVE_PLAN_SWEEP_RETRY_SENTINEL => return Ok(PlanRetry(true))
     Err(e) => return Err(e)
   }
+  for h in reused_absent {
+    if inv_state.refreshed { inv_state.verified_c_pages.set(h, "") }
+    else { live_note_page(inv_state.verified_c_pages, snap.cat, "c:" + h, h) }
+  }
+  let inv_refreshed = snap.mod_seq != init.mod_seq || inv_state.refreshed
+  let inv_absent : Array[String] = []
+  for h in reused_absent { inv_absent.push(h) }
+  for h in inv_state.absent { inv_absent.push(h) }
   let inv = inv_state.inv
   for hash in existing.keys() { inv.present.set(hash, true) }
   let meta : Map[String, station_replica::FileMeta] = Map::new()
@@ -265,6 +303,7 @@ fn live_build_plan(
     confirmed_broken_paths: inv_state.confirmed_broken_paths,
     confirmed_broken_locators: inv_state.confirmed_broken_locators,
     existing: existing, init_pages: init_pages, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq,
+    inv_refreshed: inv_refreshed, inv_absent: inv_absent,
   }))
 }
 

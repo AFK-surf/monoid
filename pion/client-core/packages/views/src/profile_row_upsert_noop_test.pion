@@ -1,5 +1,6 @@
-// Real-SQLite regression test for guarded `profile_row` upserts (`profile_row_write` Some & None meta branches):
-// unchanged rewrites report 0 changes, while changed rows report 1 change.
+// Real-SQLite regression test for guarded `profile_row` upserts (`profile_row_write` Some & None meta branches
+// and `PROFILE_ROW_UPSERT_TAIL`): unchanged rewrites report 0 changes, while every non-key column single-column
+// change and NULL <-> non-NULL flip reports 1 change and persists the exact expected row content.
 import "base_codec"
 import "effect"
 import "sql"
@@ -10,7 +11,27 @@ fn pru_must(cond : Bool, msg : String) -> Unit {
   if !cond { panic("profile_row upsert noop: " + msg) }
 }
 
-test "profile_row guarded upsert: unchanged rewrites report 0 changes and changed writes report 1" {
+fn pru_assert_row(
+  db : sql::Sql,
+  address : String,
+  want_key : String,
+  want_profiled : Option[String],
+  want_rev : Option[Int64],
+  want_meta : Option[String],
+  want_rows : String,
+  label : String,
+) -> Unit {
+  let rows = cab_ok(db.all("SELECT key, profiled, profiled_rev, meta, rows FROM profile_row WHERE address = ?", params=[base_codec::json_str(address)]))
+  pru_must(rows.length() == 1, label + ": expected 1 row, got " + rows.length().to_string())
+  let r = rows[0]
+  pru_must(sql::col_text(r, 0) == want_key, label + ": key mismatch, got " + sql::col_text(r, 0))
+  pru_must(sql::col_opt_text(r, 1) == want_profiled, label + ": profiled mismatch")
+  pru_must(sql::col_opt_int64(r, 2) == want_rev, label + ": profiled_rev mismatch")
+  pru_must(sql::col_opt_text(r, 3) == want_meta, label + ": meta mismatch")
+  pru_must(sql::col_text(r, 4) == want_rows, label + ": rows mismatch, got " + sql::col_text(r, 4))
+}
+
+test "profile_row guarded upsert: all 5 non-key columns, NULL flips, and read-back content" {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   sh.seed_empty_account("pru-noop")
   let db = cab_ok(store::open_account_db(sh.sh, "pru-noop")).db
@@ -18,34 +39,108 @@ test "profile_row guarded upsert: unchanged rewrites report 0 changes and change
   let raw = "{\"sharing\":true,\"profiles\":[{\"id\":\"p1\"}]}"
   let _ = cab_ok(db.run("INSERT INTO station(address,kind,json) VALUES ('ws/gu','overview','{}')"))
   let _ = cab_ok(db.run("INSERT OR REPLACE INTO station_part_profiles(address,profiled,profiled_rev) VALUES ('ws/gu',?,7)", params=[base_codec::json_str(raw)]))
-  let key = profile_rows_key("en")
-  let rev = sql::SqlParam::Int64(7L)
+  let key_en = profile_rows_key("en")
+  let key_zh = profile_rows_key("zh")
+  let rev7 = sql::SqlParam::Int64(7L)
 
   // Branch 1: explicit meta (`Some(m)`).
-  let (s1, a1) = profile_row_write("ws/gu", key, "d1", rev, "[]", Some("{\"sharing\":true}"))
-  let c1 = cab_ok(db.run_typed(s1, params=a1))
-  pru_must(c1 == 1, "initial profile_row insert (Some meta), got " + c1.to_string())
+  let (s1, a1) = profile_row_write("ws/gu", key_en, "d1", rev7, "[]", Some("{\"sharing\":true}"))
+  pru_must(cab_ok(db.run_typed(s1, params=a1)) == 1, "initial profile_row insert (Some meta)")
+  pru_assert_row(db, "ws/gu", key_en, Some("d1"), Some(7L), Some("{\"sharing\":true}"), "[]", "initial")
 
-  let (s1_same, a1_same) = profile_row_write("ws/gu", key, "d1", rev, "[]", Some("{\"sharing\":true}"))
-  let c1_same = cab_ok(db.run_typed(s1_same, params=a1_same))
-  pru_must(c1_same == 0, "unchanged profile_row write (Some meta) must report 0 changes, got " + c1_same.to_string())
+  let (s1_same, a1_same) = profile_row_write("ws/gu", key_en, "d1", rev7, "[]", Some("{\"sharing\":true}"))
+  pru_must(cab_ok(db.run_typed(s1_same, params=a1_same)) == 0, "unchanged profile_row write (Some meta)")
+  pru_assert_row(db, "ws/gu", key_en, Some("d1"), Some(7L), Some("{\"sharing\":true}"), "[]", "unchanged Some")
 
-  let (s1_diff, a1_diff) = profile_row_write("ws/gu", key, "d1", rev, "[{\"id\":\"p1\"}]", Some("{\"sharing\":true}"))
-  let c1_diff = cab_ok(db.run_typed(s1_diff, params=a1_diff))
-  pru_must(c1_diff == 1, "changed profile_row write (Some meta) must report 1 change, got " + c1_diff.to_string())
+  // Single-column change: key
+  let (sk, ak) = profile_row_write("ws/gu", key_zh, "d1", rev7, "[]", Some("{\"sharing\":true}"))
+  pru_must(cab_ok(db.run_typed(sk, params=ak)) == 1, "single-col change: key")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d1"), Some(7L), Some("{\"sharing\":true}"), "[]", "after key")
+  pru_must(cab_ok(db.run_typed(sk, params=ak)) == 0, "replay after key")
+
+  // Single-column change: profiled
+  let (sp, ap) = profile_row_write("ws/gu", key_zh, "d2", rev7, "[]", Some("{\"sharing\":true}"))
+  pru_must(cab_ok(db.run_typed(sp, params=ap)) == 1, "single-col change: profiled")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(7L), Some("{\"sharing\":true}"), "[]", "after profiled")
+  pru_must(cab_ok(db.run_typed(sp, params=ap)) == 0, "replay after profiled")
+
+  // Single-column change: profiled_rev
+  let _ = cab_ok(db.run("UPDATE station_part_profiles SET profiled_rev = 8 WHERE address = 'ws/gu'"))
+  let rev8 = sql::SqlParam::Int64(8L)
+  let (sr, ar) = profile_row_write("ws/gu", key_zh, "d2", rev8, "[]", Some("{\"sharing\":true}"))
+  pru_must(cab_ok(db.run_typed(sr, params=ar)) == 1, "single-col change: profiled_rev (after trigger drop)")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(8L), Some("{\"sharing\":true}"), "[]", "after profiled_rev insert")
+  // Real ON CONFLICT update path for non-NULL profiled_rev 7 -> 8 (row stays present while station_part_profiles has 8):
+  let _ = cab_ok(db.run("UPDATE profile_row SET profiled_rev = 7 WHERE address = 'ws/gu'"))
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(7L), Some("{\"sharing\":true}"), "[]", "before profiled_rev conflict update")
+  pru_must(cab_ok(db.run_typed(sr, params=ar)) == 1, "single-col ON CONFLICT change: profiled_rev 7 -> 8")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(8L), Some("{\"sharing\":true}"), "[]", "after profiled_rev conflict update")
+  pru_must(cab_ok(db.run_typed(sr, params=ar)) == 0, "replay after profiled_rev")
+
+  // Single-column change: meta
+  let (sm, am) = profile_row_write("ws/gu", key_zh, "d2", rev8, "[]", Some("{\"sharing\":false}"))
+  pru_must(cab_ok(db.run_typed(sm, params=am)) == 1, "single-col change: meta")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(8L), Some("{\"sharing\":false}"), "[]", "after meta")
+  pru_must(cab_ok(db.run_typed(sm, params=am)) == 0, "replay after meta")
+
+  // Single-column change: rows
+  let (sw, aw) = profile_row_write("ws/gu", key_zh, "d2", rev8, "[{\"id\":\"p1\"}]", Some("{\"sharing\":false}"))
+  pru_must(cab_ok(db.run_typed(sw, params=aw)) == 1, "single-col change: rows")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(8L), Some("{\"sharing\":false}"), "[{\"id\":\"p1\"}]", "after rows")
+  pru_must(cab_ok(db.run_typed(sw, params=aw)) == 0, "replay after rows")
 
   // Branch 2: SQL-projected meta (`None` -> `SQL_UPSERT_PROFILE_ROW`).
-  let (s2, a2) = profile_row_write("ws/gu", key, "d1", rev, "[{\"id\":\"p1\"}]", None)
-  let c2 = cab_ok(db.run_typed(s2, params=a2))
-  pru_must(c2 == 1, "profile_row update switching to projected meta (None), got " + c2.to_string())
+  let (s2, a2) = profile_row_write("ws/gu", key_zh, "d2", rev8, "[{\"id\":\"p1\"}]", None)
+  pru_must(cab_ok(db.run_typed(s2, params=a2)) == 1, "switch to SQL-projected meta (None)")
+  let proj_meta = "{\"sharing\":true,\"shareAllowAuto\":null,\"autoChats\":null,\"mesh\":null,\"machineLogins\":null,\"profileMode\":null}"
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2"), Some(8L), Some(proj_meta), "[{\"id\":\"p1\"}]", "after None meta")
+  pru_must(cab_ok(db.run_typed(s2, params=a2)) == 0, "unchanged profile_row write (None meta)")
 
-  let (s2_same, a2_same) = profile_row_write("ws/gu", key, "d1", rev, "[{\"id\":\"p1\"}]", None)
-  let c2_same = cab_ok(db.run_typed(s2_same, params=a2_same))
-  pru_must(c2_same == 0, "unchanged profile_row write (None meta) must report 0 changes, got " + c2_same.to_string())
+  // Branch 2 single-column change on `profiled` (`"d2"` -> `"d2b"`) with `meta = None`:
+  let (s2_diff, a2_diff) = profile_row_write("ws/gu", key_zh, "d2b", rev8, "[{\"id\":\"p1\"}]", None)
+  pru_must(cab_ok(db.run_typed(s2_diff, params=a2_diff)) == 1, "single-col change (None meta): profiled d2 -> d2b")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d2b"), Some(8L), Some(proj_meta), "[{\"id\":\"p1\"}]", "after None meta profiled d2b")
+  pru_must(cab_ok(db.run_typed(s2_diff, params=a2_diff)) == 0, "replay after None meta profiled d2b")
 
-  let (s2_diff, a2_diff) = profile_row_write("ws/gu", key, "d2", rev, "[{\"id\":\"p1\"}]", None)
-  let c2_diff = cab_ok(db.run_typed(s2_diff, params=a2_diff))
-  pru_must(c2_diff == 1, "changed profile_row write (None meta) must report 1 change, got " + c2_diff.to_string())
+  // NULL <-> non-NULL flips on all 3 nullable columns (`profiled`, `profiled_rev`, `meta`) via `PROFILE_ROW_UPSERT_TAIL`.
+  let direct_sql = PROFILE_ROW_INSERT + "VALUES (?1,?2,?3,?4,?5,?6)" + PROFILE_ROW_UPSERT_TAIL
+  let put_direct = fn(
+    k : String,
+    prof : Option[String],
+    rev : Option[Int64],
+    meta : Option[String],
+    rows : String,
+  ) -> Int {
+    cab_ok(db.run_typed(direct_sql, params=[
+      sql::SqlParam::Text("ws/gu"),
+      sql::SqlParam::Text(k),
+      match prof { Some(v) => sql::SqlParam::Text(v); None => sql::SqlParam::Null },
+      match rev { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null },
+      match meta { Some(v) => sql::SqlParam::Text(v); None => sql::SqlParam::Null },
+      sql::SqlParam::Text(rows),
+    ]))
+  }
+
+  // profiled: non-NULL -> NULL -> NULL (noop) -> non-NULL
+  pru_must(put_direct(key_zh, None, Some(8L), Some(proj_meta), "[{\"id\":\"p1\"}]") == 1, "profiled -> NULL")
+  pru_assert_row(db, "ws/gu", key_zh, None, Some(8L), Some(proj_meta), "[{\"id\":\"p1\"}]", "profiled NULL")
+  pru_must(put_direct(key_zh, None, Some(8L), Some(proj_meta), "[{\"id\":\"p1\"}]") == 0, "profiled NULL noop")
+  pru_must(put_direct(key_zh, Some("d3"), Some(8L), Some(proj_meta), "[{\"id\":\"p1\"}]") == 1, "profiled NULL -> d3")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d3"), Some(8L), Some(proj_meta), "[{\"id\":\"p1\"}]", "profiled d3")
+
+  // profiled_rev: non-NULL -> NULL -> NULL (noop) -> non-NULL
+  pru_must(put_direct(key_zh, Some("d3"), None, Some(proj_meta), "[{\"id\":\"p1\"}]") == 1, "profiled_rev -> NULL")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d3"), None, Some(proj_meta), "[{\"id\":\"p1\"}]", "profiled_rev NULL")
+  pru_must(put_direct(key_zh, Some("d3"), None, Some(proj_meta), "[{\"id\":\"p1\"}]") == 0, "profiled_rev NULL noop")
+  pru_must(put_direct(key_zh, Some("d3"), Some(9L), Some(proj_meta), "[{\"id\":\"p1\"}]") == 1, "profiled_rev NULL -> 9")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d3"), Some(9L), Some(proj_meta), "[{\"id\":\"p1\"}]", "profiled_rev 9")
+
+  // meta: non-NULL -> NULL -> NULL (noop) -> non-NULL
+  pru_must(put_direct(key_zh, Some("d3"), Some(9L), None, "[{\"id\":\"p1\"}]") == 1, "meta -> NULL")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d3"), Some(9L), None, "[{\"id\":\"p1\"}]", "meta NULL")
+  pru_must(put_direct(key_zh, Some("d3"), Some(9L), None, "[{\"id\":\"p1\"}]") == 0, "meta NULL noop")
+  pru_must(put_direct(key_zh, Some("d3"), Some(9L), Some("{\"sharing\":true}"), "[{\"id\":\"p1\"}]") == 1, "meta NULL -> non-NULL")
+  pru_assert_row(db, "ws/gu", key_zh, Some("d3"), Some(9L), Some("{\"sharing\":true}"), "[{\"id\":\"p1\"}]", "meta restored")
 
   sh.dispose()
 }

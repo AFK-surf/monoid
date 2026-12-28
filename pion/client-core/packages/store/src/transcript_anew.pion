@@ -10,6 +10,112 @@ import "sql"
 /// The kind these rows of `log_use` have, the time in `opened`.
 let TRANSCRIPT_ANEW : String = "transcript-anew"
 
+/// The kind marking a chunked `transcript_anew` drain in progress (`opened` holds target `at`, `evicted = 1`).
+/// Separate from `'transcript'` so `transcript_room_opened` never clears it before replacement commits.
+let TRANSCRIPT_ANEW_DRAIN : String = "transcript-anew-drain"
+
+/// The most items of a transcript deleted in one chunk while replacing it whole (`transcript_anew_drop_chunk`).
+pub let TRANSCRIPT_ANEW_CHUNK : Int = 256
+
+let SQL_TRANSCRIPT_MARK_EVICTED : String = "INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1 WHERE log_use.evicted IS NOT 1"
+
+let SQL_TRANSCRIPT_CLEAR_EVICTED : String = "UPDATE log_use SET evicted = 0 WHERE kind = 'transcript' AND station = ? AND id = ? AND evicted = 1"
+
+let SQL_TRANSCRIPT_MARK_ANEW_DRAIN : String = "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES ('transcript-anew-drain', ?, ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET opened = CASE WHEN excluded.opened > coalesce(log_use.opened, 0) THEN excluded.opened ELSE log_use.opened END, evicted = 1 WHERE coalesce(log_use.opened, 0) < excluded.opened OR log_use.evicted IS NOT 1"
+
+let SQL_TRANSCRIPT_CLEAR_ANEW_DRAIN : String = "DELETE FROM log_use WHERE kind = 'transcript-anew-drain' AND station = ? AND id = ?"
+
+let SQL_TRANSCRIPT_DROP_CHUNK : String = "DELETE FROM transcript WHERE station = ?1 AND session = ?2 AND i IN (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT ?3)"
+
+/// Whether a transcript holds more than `limit` items, checked over its covering key `(station, session, i)`.
+pub fn transcript_anew_needs_drain(
+  db : sql::Sql,
+  st : String,
+  key : String,
+  limit : Int = TRANSCRIPT_ANEW_CHUNK,
+) -> sql::SqlResult[Bool] {
+  let cap = if limit < 1 { 1 } else { limit }
+  match row_typed(
+    db,
+    "SELECT 1 FROM transcript WHERE station = ? AND session = ? ORDER BY i LIMIT 1 OFFSET ?",
+    [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int(cap)],
+    fn(_r : sql::SqlRow) -> Bool { true },
+  ) {
+    sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.is_some())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Delete at most `limit` lowest-numbered items of a transcript in one short transaction, marking `log_use.evicted = 1`
+/// and persisting `TRANSCRIPT_ANEW_DRAIN` (`opened = max(opened, at)`) first so a partial drain is never mistaken for a
+/// complete transcript across a crash, reopen, or `transcript_room_opened`. Uses a native SQLite subquery so arbitrary
+/// non-STRICT key types (`BLOB`, `1e999`, invalid UTF-8) never round-trip through Pion bindings. Returns `(deleted_count, more)`.
+pub fn transcript_anew_drop_chunk(
+  db : sql::Sql,
+  st : String,
+  key : String,
+  at : Int64,
+  limit : Int = TRANSCRIPT_ANEW_CHUNK,
+) -> sql::SqlResult[(Int, Bool)] {
+  let cap = if limit < 1 { 1 } else { limit }
+  let p = tr_params_typed(st, key)
+  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Bool)] {
+    match b.run_typed(SQL_TRANSCRIPT_MARK_EVICTED, params=p) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if at > 0L {
+      match b.run_typed(SQL_TRANSCRIPT_MARK_ANEW_DRAIN, params=[p[0], p[1], sql::SqlParam::Int64(at)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    let deleted = match b.run_typed(SQL_TRANSCRIPT_DROP_CHUNK, params=[p[0], p[1], sql::SqlParam::Int(cap)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => n
+    }
+    if deleted == 0 {
+      return sql::SqlResult::Ok((0, false))
+    }
+    if deleted < cap {
+      return sql::SqlResult::Ok((deleted, false))
+    }
+    let mut more = false
+    match b.query_each(
+      "SELECT 1 FROM transcript WHERE station = ? AND session = ? LIMIT 1",
+      p,
+      fn(_r : sql::SqlRow) -> Bool {
+        more = true
+        false
+      },
+    ) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((deleted, more))
+    }
+  })
+}
+
+/// Pending chunked `transcript_anew` drains persisted in `log_use`, returning `(station, session, target_at)`.
+pub fn transcript_anew_pending(db : sql::Sql) -> sql::SqlResult[Array[(String, String, Int64)]] {
+  let out : Array[(String, String, Int64)] = []
+  match db.query_each(
+    "SELECT station, id, opened FROM log_use WHERE kind = 'transcript-anew-drain'",
+    [],
+    fn(r : sql::SqlRow) -> Bool {
+      out.push((r.col_opt_text(0).unwrap_or(""), r.col_opt_text(1).unwrap_or(""), r.col_opt_int64(2).unwrap_or(0L)))
+      true
+    },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// Remove any pending `TRANSCRIPT_ANEW_DRAIN` marker for `(st, key)`.
+pub fn transcript_anew_clear_drain(db : sql::Sql, st : String, key : String) -> sql::SqlResult[Int] {
+  db.run_typed(SQL_TRANSCRIPT_CLEAR_ANEW_DRAIN, params=tr_params_typed(st, key))
+}
+
 /// The time of the writing that what is held was read of, 0 where its station said none as it was read.
 pub fn transcript_anew_held(db : sql::Sql, st : String, key : String) -> sql::SqlResult[Int64] {
   match row_typed(db, sql_opened(), [sql::SqlParam::Text(TRANSCRIPT_ANEW), sql::SqlParam::Text(st), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> Int64 { r.col_opt_int64(0).unwrap_or(0L) }) {
@@ -19,10 +125,19 @@ pub fn transcript_anew_held(db : sql::Sql, st : String, key : String) -> sql::Sq
 }
 
 /// Every item held of a transcript let go of, for those read of the writing of `at` to take their place in the same
-/// transaction: how many went.
+/// transaction: clears any `evicted` and `transcript-anew-drain` marks and returns how many rows went.
 fn transcript_let_go_for(b : sql::Burst, st : String, key : String, at : Int64) -> sql::SqlResult[Int] {
-  let gone = match b.run_typed("DELETE FROM transcript WHERE station = ? AND session = ?", params=tr_params_typed(st, key)) {
+  let p = tr_params_typed(st, key)
+  let gone = match b.run_typed("DELETE FROM transcript WHERE station = ? AND session = ?", params=p) {
     sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match b.run_typed(SQL_TRANSCRIPT_CLEAR_EVICTED, params=p) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match b.run_typed(SQL_TRANSCRIPT_CLEAR_ANEW_DRAIN, params=p) {
+    sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   match b.run_typed(sql_note_opened(), params=[sql::SqlParam::Text(TRANSCRIPT_ANEW), sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(at)]) {

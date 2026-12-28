@@ -166,6 +166,7 @@ let fx : SettingsFixture = SettingsFixture::{
   claude_token: false,
   profile_disabled_models: true,
   profile_withheld: false,
+  profile_machine_rename: false,
   profile_joined_tasks: false,
   claude_token_seen: false,
   claude_token_unread: false,
@@ -352,6 +353,12 @@ let fx_profile_states : signals::Ref[Bool] = signals::ref_new(false)
 
 /// A single-workspace station's machine login withheld from `ws1` (`settings-profile-machine-off`).
 let fx_profile_machine_off : signals::Ref[Bool] = signals::ref_new(false)
+
+/// A machine login profile on `cc` (`settings-profile-machine`, `settings-profile-machine-renamed`, `settings-profile-machine-legacy`).
+let fx_profile_machine : signals::Ref[Bool] = signals::ref_new(false)
+
+/// Renamed profile display names kept across `profile.put` in the fixture (`id -> name`).
+let fx_profile_names : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
 // origin: fixture.mbt:642:1:39:51
 let fx_connects_waiting : signals::Ref[Bool] = signals::ref_new(false)

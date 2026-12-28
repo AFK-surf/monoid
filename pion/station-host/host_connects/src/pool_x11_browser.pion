@@ -416,7 +416,24 @@ fn x11_pool_accept_languages(lang : String) -> String {
     if station_common::ascii_lower(trimmed) == "en" { return "en" }
     return trimmed + ",en"
   }
+  if station_common::ascii_lower(trimmed) == base_lower {
+    return trimmed + ",en-US,en"
+  }
   trimmed + "," + base_lower + ",en-US,en"
+}
+
+/// Computes Firefox `intl.accept_languages` for a BCP-47 tag:
+/// preferred tag + deduplicated base language joined by `", "`, without forcing `en-US, en`.
+fn x11_pool_firefox_accept_languages(lang : String) -> String {
+  let trimmed = lang.trim()
+  if trimmed == "" { return "" }
+  let dash = trimmed.index_of("-")
+  let base = if dash > 0 { trimmed.slice(0, dash) } else { trimmed }
+  let base_lower = station_common::ascii_lower(base)
+  if station_common::ascii_lower(trimmed) == base_lower {
+    return trimmed
+  }
+  trimmed + ", " + base_lower
 }
 
 fn x11_pool_norm_locale(raw : String) -> String {
@@ -609,11 +626,17 @@ fn x11_pool_write_firefox_prefs(
   let _ = station_sys::chmod(profile_dir, 448)
   let sb = StringBuilder::new()
   sb.write_string("user_pref(\"network.proxy.allow_hijacking_localhost\", true);\n")
+  sb.write_string("user_pref(\"network.proxy.failover_direct\", false);\n")
   sb.write_string("user_pref(\"network.trr.mode\", 5);\n")
   sb.write_string("user_pref(\"network.dns.disableIPv6\", true);\n")
+  sb.write_string("user_pref(\"network.dns.disablePrefetch\", true);\n")
+  sb.write_string("user_pref(\"network.prefetch-next\", false);\n")
+  sb.write_string("user_pref(\"network.predictor.enabled\", false);\n")
   sb.write_string("user_pref(\"network.http.http3.enable\", false);\n")
   sb.write_string("user_pref(\"media.peerconnection.ice.proxy_only\", true);\n")
   sb.write_string("user_pref(\"media.peerconnection.ice.default_address_only\", true);\n")
+  sb.write_string("user_pref(\"media.peerconnection.ice.no_host\", true);\n")
+  sb.write_string("user_pref(\"media.peerconnection.turn.disable\", true);\n")
   sb.write_string("user_pref(\"browser.shell.checkDefaultBrowser\", false);\n")
   sb.write_string("user_pref(\"browser.startup.homepage_override.mstone\", \"ignore\");\n")
   sb.write_string("user_pref(\"browser.sessionstore.resume_from_crash\", false);\n")
@@ -629,7 +652,7 @@ fn x11_pool_write_firefox_prefs(
   }
   let lang = egress_lang.trim()
   if lang != "" {
-    let accept = x11_pool_accept_languages(lang)
+    let accept = x11_pool_firefox_accept_languages(lang)
     sb.write_string("user_pref(\"intl.accept_languages\", " + base_codec::json_stringify(base_codec::json_str(accept)) + ");\n")
     sb.write_string("user_pref(\"intl.locale.requested\", " + base_codec::json_stringify(base_codec::json_str(lang)) + ");\n")
   }
@@ -1020,6 +1043,8 @@ fn x11_pool_launch_args(
     }
     args.push("--env")
     args.push("MOZ_DBUS_REMOTE=1")
+    args.push("--env")
+    args.push("MOZ_CRASHREPORTER_DISABLE=1")
   }
   if elang != "" {
     let (posix, language) = x11_pool_resolve_posix_locale(elang, available_locales=available_locales)
@@ -1116,6 +1141,8 @@ fn x11_pool_open_tab_args(
     }
     args.push("--env")
     args.push("MOZ_DBUS_REMOTE=1")
+    args.push("--env")
+    args.push("MOZ_CRASHREPORTER_DISABLE=1")
   }
   if elang != "" {
     let (posix, language) = x11_pool_resolve_posix_locale(elang, available_locales=available_locales)

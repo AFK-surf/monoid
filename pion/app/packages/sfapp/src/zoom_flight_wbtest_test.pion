@@ -387,6 +387,31 @@ fn zf_apart(a : (Double, Double, Double, Double), b : (Double, Double, Double, D
 }
 
 ///|
+/// Where the chat's film stands opened whole in a window `w` by `h`: in the recording's own proportions (1280 by 720, not
+/// those of the thumbnail it is cut to), as large as it fits, about the window's middle.
+fn zf_home(w : Double, h : Double) -> (Double, Double, Double, Double) {
+  let k = sf::dmin(w / 1280.0, h / 720.0)
+  let (iw, ih) = (1280.0 * k, 720.0 * k)
+  ((w - iw) / 2.0, (h - ih) / 2.0, iw, ih)
+}
+
+///|
+/// Whether one player shows in the last frame, at `home`.
+fn zf_player_stands(t : ui::Tester, home : (Double, Double, Double, Double)) -> Bool {
+  let holes = t.holes()
+  holes.length() == 1 && zf_apart(holes[0], home) < 1.0
+}
+
+///|
+/// The players that show in the last frame, and where one is to (`home`).
+fn zf_player_said(t : ui::Tester, home : (Double, Double, Double, Double)) -> String {
+  let said = fn(p : (Double, Double, Double, Double)) {
+    repr_tuple([dmath::format_double_shortest(p.0), dmath::format_double_shortest(p.1), dmath::format_double_shortest(p.2), dmath::format_double_shortest(p.3)])
+  }
+  "players \{collections::arr_map(t.holes(), said).join(" ")}, one's place \{said(home)}"
+}
+
+///|
 /// The preview's ground drawn in the last frame, of colour `ink`, over the whole window `w` by `h`: where it was drawn
 /// among what was (its index) and how much of it (its alpha); (-1, 0) where none is.
 fn zf_ground(t : ui::Tester, ink : Int64, w : Double, h : Double) -> (Int, Double) {
@@ -416,13 +441,15 @@ fn zf_reopen_faults(t : ui::Tester, x : Double, y : Double, film : Bool, wide : 
   let step = ui::frame_period_default
   // (the chat's other pictures, where they lie: never counted)
   let others = collections::arr_filter(zf_drawn(t), fn(p) { !(p.0 <= x && x <= p.0 + p.2 && p.1 <= y && y <= p.1 + p.3) })
+  // (where a film's player stands, opened whole)
+  let home = zf_home(w, h)
   let frame = fn(what : String, last : Option[ZfPic], flying : Bool) -> Option[ZfPic] {
     let n = zf_pics(t, others)
     // (a film landed: its player's opaque ground drawn over the whole window after its still, its hole in it; invar's
     // overlay occlusion may pass over the still that ground hides, so none of it drawn is as right as one)
-    let hidden_ok = film && !flying && n == 0 && !(t.holes() == [])
+    let hidden_ok = film && !flying && n == 0 && zf_player_stands(t, home)
     if n != 1 && !hidden_ok {
-      faults.push("\{what}: \{n} pictures drawn")
+      faults.push("\{what}: \{n} pictures drawn, \{zf_player_said(t, home)}")
     }
     // (a film's player shown only once it has come: none while it flies)
     if film && flying && !(t.holes() == []) {
@@ -507,8 +534,10 @@ fn zf_reopen_faults(t : ui::Tester, x : Double, y : Double, film : Bool, wide : 
     if v.fade.value_at(t.time()) < 0.999 {
       faults.push("round \{round}: its fade \{dmath::format_double_shortest(v.fade.value_at(t.time()))} at rest")
     }
-    if zf_pics(t, others) != 1 {
-      faults.push("round \{round}: \{zf_pics(t, others)} pictures drawn at rest")
+    // (a film landed: its still under its player's ground may be passed over, as `frame` says)
+    let n = zf_pics(t, others)
+    if n != 1 && !(film && n == 0 && zf_player_stands(t, home)) {
+      faults.push("round \{round}: \{n} pictures drawn at rest")
     }
   }
   // closed for good: nothing left over

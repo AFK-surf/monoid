@@ -1,0 +1,133 @@
+import "station_store"
+import "job_runs"
+import "station_jobs"
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+test "job checks alert once for silence and recover only on a report" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let data = scratch("job-checks")
+  let seed = db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,watch,kind,log) VALUES ('watch','live','test watch','true','.','token','running',1,1,'local','watch.log'),('schedule','live','test schedule','true','.','scheduled','running',1,0,'schedule','schedule.log')", [])
+  debug_assert(seed.is_ok(), "test jobs are stored")
+  let said = fn(id : String, outcome : String, at : Int64) {
+    debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      job_check_report_in_tx(t, id, outcome, at, data)
+    }).is_ok(), "the check report is persisted")
+  }
+  let exited = fn(at : Int64, code : Int) {
+    debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      job_check_watch_exit_in_tx(t, "watch", code, at, data)
+    }).is_ok(), "the process exit is persisted")
+  }
+  exited(9L, 0)
+  js_must(entries_count(db) == 0, "a watch can end successfully without a report")
+  said("watch", "noop", 10L)
+  exited(11L, 0)
+  debug_assert(entries_count(db) == 0, "an explicit clean report stays quiet")
+  exited(21L, 1)
+  exited(23L, 1)
+  debug_assert(entries_count(db) == 1, "nonzero watch exits open one incident")
+  said("watch", "ok", 24L)
+  said("watch", "noop", 25L)
+  debug_assert(entries_count(db) == 2, "success recovers once")
+  let notices = InboxNotices::new()
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let command = fn(code : Int, at : Int64) {
+    let run = db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+      job_runs::job_run_open_in_tx(t, "schedule", "schedule", at, "")
+    }).unwrap_or("")
+    js_must(run != "", "command run installed")
+    schedule_finish_command(db, jobs, notices, "schedule", code, run, "", false)
+  }
+  command(0, 29L)
+  command(1, 30L)
+  debug_assert(entries_count(db) == 2, "one ordinary failure stays quiet")
+  command(1, 31L)
+  command(1, 32L)
+  debug_assert(entries_count(db) == 3, "consecutive failures alert once")
+  command(0, 33L)
+  command(0, 34L)
+  debug_assert(entries_count(db) == 4, "the scheduled check recovers")
+  debug_assert(db.run("UPDATE job_checks SET deadline=100 WHERE job_id='schedule'", []).is_ok(), "schedule deadline")
+  debug_assert(expire_job_checks(db, 99L, data).is_ok(), "before deadline")
+  debug_assert(entries_count(db) == 4, "a pending check is quiet before its deadline")
+  debug_assert(expire_job_checks(db, 100L, data).is_ok(), "on deadline")
+  debug_assert(expire_job_checks(db, 101L, data).is_ok(), "after deadline")
+  debug_assert(entries_count(db) == 5, "a missed run alerts once")
+  said("schedule", "ok", 102L)
+  said("schedule", "ok", 103L)
+  debug_assert(entries_count(db) == 6, "a late report recovers once")
+  said("watch", "failed", 104L)
+  said("watch", "failed", 105L)
+  debug_assert(entries_count(db) == 7, "a watch explicitly reporting failure alerts once")
+  let wake = fn(at : Int64, outcome : String, declared : Option[String]) {
+    let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let run = job_runs::job_run_open_in_tx(t, "schedule", "schedule", at, "")?
+      let _ = t.run("UPDATE job_runs SET turn_id='wake-turn' WHERE id=?1", [base_codec::json_str(run)])?
+      let _ = job_runs::job_runs_turn_ended(job_runs::RunsDb::of(t), "wake-turn", outcome, Some("account unavailable"), declared, at, schedule_result=Some(fn(id : String, result : String, ended : Int64) -> Result[Unit, sql_db::SqlError] {
+        job_check_schedule_result(t, id, result, ended, data)
+      }))?
+      Ok(())
+    })
+    js_must(ok.is_ok(), "wake settled")
+  }
+  let cache = ScheduleDueCache::new()
+  js_must(schedule_next_due_cached(db, cache, 1L, read_due=next_job_check_due).unwrap_or(Some(0L)).is_none(), "cache starts empty")
+  js_must(db.run("UPDATE job_checks SET deadline=200 WHERE job_id='schedule'", []).is_ok(), "wake deadline")
+  js_must(schedule_next_due_cached(db, cache, 2L, read_due=next_job_check_due).unwrap_or(None) == Some(200L), "cache sees an armed deadline")
+  wake(106L, "completed", Some("all_done"))
+  js_must(schedule_next_due_cached(db, cache, 3L, read_due=next_job_check_due).unwrap_or(Some(0L)).is_none(), "successful wake clears cached deadline")
+  wake(107L, "failed", None)
+  wake(108L, "failed", None)
+  wake(109L, "failed", None)
+  js_must(entries_count(db) == 8, "failed wakes alert once")
+  wake(110L, "completed", Some("waiting"))
+  wake(111L, "completed", Some("all_done"))
+  js_must(entries_count(db) == 9, "successful wake recovers once")
+  db.close()
+}
+
+test "schedule checks keep running commands quiet and clear revised or retired deadlines" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let data = scratch("job-check-deadlines")
+  let seeded = db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,watch,kind,log,schedule_json,next_run_at) VALUES('j','live','check','true','.','token','running',1,1,'schedule','job.log','{\"type\":\"interval\",\"everyMs\":60000}',60000)")
+  js_must(seeded.is_ok(), "seed scheduled job")
+  let at = 118000L
+  let fired = db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] {
+    job_runs::schedule_fire_in_tx(t, "j", 60000L, "60000", Some(120000L), at)
+  })
+  js_must(fired.is_ok(), "fire the delayed run")
+  js_must(next_job_check_due(db).unwrap_or(None) == Some(240000L), "full grace past the next slot")
+  let command_active = fn(id : String) -> Bool { id == "j" }
+  js_must(expire_job_checks(db, 240000L, data, command_active~).is_ok(), "active command receives more time")
+  js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(None) == Some(360000L), "long command stays quiet")
+  js_must(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    job_runs::schedule_update_in_tx(t, "j", Some("{\"type\":\"interval\",\"everyMs\":120000}"), None, Some(500000L))
+  }).is_ok(), "edit the schedule")
+  js_must(next_job_check_due(db).unwrap_or(Some(0L)).is_none(), "edit clears the old deadline")
+  js_must(db.run("UPDATE job_checks SET deadline=500000 WHERE job_id='j'", []).is_ok(), "arm before restart")
+  js_must(db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
+    job_runs::schedule_runs_cut_off_in_tx(t, 490000L)
+  }).unwrap_or([]).contains("j"), "restart cut the command")
+  js_must(next_job_check_due(db).unwrap_or(Some(0L)).is_none(), "restart clears the deadline")
+  js_must(db.run("UPDATE job_checks SET deadline=600000 WHERE job_id='j'", []).is_ok(), "arm one last time")
+  js_must(db.run("UPDATE jobs SET state='exited' WHERE id='j'", []).is_ok(), "job exits")
+  js_must(next_job_check_due(db).unwrap_or(Some(0L)).is_none(), "exit clears the deadline")
+  js_must(db.exec("DROP TRIGGER job_checks_stop; CREATE TRIGGER job_checks_stop AFTER UPDATE OF state ON jobs WHEN NEW.state IN ('paused','stopped') BEGIN UPDATE job_checks SET deadline=NULL WHERE job_id=NEW.id; END").is_ok(), "old trigger")
+  js_must(station_store::ensure_job_runs(db).is_ok() && job_runs::job_checks_stop_current(db).unwrap_or(false), "hot-open upgrades the old trigger")
+
+  js_must(db.exec("UPDATE jobs SET state='running', schedule_json='{\"type\":\"once\",\"atMs\":700000}', next_run_at=700000, last_slot=NULL WHERE id='j'").is_ok(), "set a run-once command")
+  let once = db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] {
+    job_runs::schedule_fire_in_tx(t, "j", 700000L, "700000", None, 700000L)
+  })
+  js_must(once.unwrap_or(None).is_some() && next_job_check_due(db).unwrap_or(None) == Some(820000L), "arm run-once")
+  js_must(expire_job_checks(db, 820000L, data, command_active~).is_ok(), "run-once process still active after two minutes")
+  js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(None) == Some(940000L), "active run-once sends no warning")
+  js_must(db.exec("INSERT INTO turns(id,session_key,kind,started_at) VALUES('active-check','live','job',700001); UPDATE job_runs SET turn_id='active-check' WHERE job_id='j' AND outcome='running'").is_ok(), "bind the schedule to a live turn")
+  js_must(expire_job_checks(db, 940000L, data).is_ok(), "bound active turn gets more time")
+  js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(None) == Some(1060000L), "active turn stays quiet")
+  db.close()
+}

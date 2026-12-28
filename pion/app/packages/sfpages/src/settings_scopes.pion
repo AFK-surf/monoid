@@ -230,7 +230,10 @@ fn settings_side_fold_node(parent : view::View, row : (view::View, String) -> Un
   let on = fn() { settings_advanced_open.get() }
   let words = fn() { sf::t("web-pages.settings.group.advanced") }
   sf::action_box_node(parent, words, fn(_) { settings_advanced_open.set(!settings_advanced_open.untracked()) }, expanded=on, fn(r) {
-    sf::style_node(r, fn() { sf::side_row_at(at).then(settings_side_across()) }, loc="src/sfpages/settings_scopes.pion@stillfail")
+    sf::style_node(r, fn() {
+      let r_look = sf::side_row_at(at).then(settings_side_across())
+      if sf::theme().touch { r_look.then(sf::row_least_h()) } else { r_look }
+    }, loc="src/sfpages/settings_scopes.pion@stillfail")
     sf::nav_ground_node(r, fn() { false })
     let turn = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
     r.reacts(at_start=false, on, fn(o) { turn.go(r, if o { 1.0 } else { 0.0 }, motion::moved(points=8.0), loc="src/sfpages/settings_scopes.pion@stillfail") })
@@ -244,6 +247,7 @@ fn settings_side_fold_node(parent : view::View, row : (view::View, String) -> Un
   }, loc="src/sfpages/settings_scopes.pion@stillfail")
   |> ignore
   sf::fold_part_node(parent, on, fn(b) {
+    sf::style_node(b, fn() { ui::style(pt?=sf::list_more(at).base.pb) }, loc="src/sfpages/settings_scopes.pion@stillfail")
     b.each(keys, fn(k) { k }, at_once=true, fn(line, k) { row(line, k.untracked()) }, loc="src/sfpages/settings_scopes.pion@stillfail")
   }, loc="src/sfpages/settings_scopes.pion@stillfail")
 }

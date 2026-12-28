@@ -439,7 +439,7 @@ fn live_prewrite_pass(
   }()
   match step_res {
     Ok(()) => {
-      if !pw.aborted && catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq {
+      if !pw.aborted && (catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq || catalog_is_write_locked(level.client.target, head.workspace, head.origin)) {
         let seen_z : Map[String, Bool] = Map::new()
         let z_keys : Array[String] = []
         for c in stager.cas_order { z_keys.push("z:" + c.path) }

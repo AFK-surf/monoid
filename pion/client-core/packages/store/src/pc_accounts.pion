@@ -1087,7 +1087,7 @@ pub fn pc_drop_station_profiles(b : sql::Burst, address : String) -> sql::SqlRes
 /// Keep the patch guard and the SQL slice on the same set of fields.
 pub let PC_OVERVIEW_FIELDS : Array[String] = [
   "profiles", "connects", "machineLogins", "machineProfileBindings", "sharing", "shareAllowAuto", "shareSelector",
-  "profileWithheld", "profileMode", "claudeTokenSignIn", "canManageAcp", "runtimePlugins", "profileDisabledModels", "autoChats", "mesh",
+  "profileWithheld", "profileMachineRename", "profileMode", "claudeTokenSignIn", "canManageAcp", "runtimePlugins", "profileDisabledModels", "autoChats", "mesh",
   "scheduling",
 ]
 

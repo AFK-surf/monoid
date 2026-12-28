@@ -375,7 +375,7 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
           sf::style_node(top, fn() { restart_card_top() }, loc="src/sfpages/news_node.pion@stillfail")
           top.box(fn(m) {
             sf::style_node(m, fn() { restart_card_dot_box() }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
-            m.height(.By(fn() { Some(sf::node_sp(m, ui::tree_theme().text_size(.Ui).1)) }), loc="src/sfpages/news_node.pion@stillfail") |> ignore
+            m.height(.By(fn() { Some(sf::node_line(m, ui::tree_theme().text_size(.Ui))) }), loc="src/sfpages/news_node.pion@stillfail") |> ignore
             m.box(fn(dot) {
               sf::style_node(dot, fn() { restart_card_dot().then(ui::style(bg=.Warn)) }, loc="src/sfpages/news_node.pion@stillfail")
             }, loc="src/sfpages/news_node.pion@stillfail")
@@ -399,7 +399,7 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
                 |> ignore
                 btn.box(fn(cm) {
                   sf::style_node(cm, fn() { restart_card_chev() }, in_row=true, loc="src/sfpages/news_node.pion@stillfail")
-                  cm.height(.By(fn() { Some(sf::node_sp(cm, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/news_node.pion@stillfail") |> ignore
+                  cm.height(.By(fn() { Some(sf::node_line(cm, ui::tree_theme().text_size(.Meta))) }), loc="src/sfpages/news_node.pion@stillfail") |> ignore
                   sf::icon_node(cm, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }), name_now=fn() {
                     if expanded.get() { "chevron-down" } else { "chevron-right" }
                   }, loc="src/sfpages/news_node.pion@stillfail")

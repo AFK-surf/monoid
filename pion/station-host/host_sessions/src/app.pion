@@ -73,7 +73,15 @@ fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication], 
     attach_db:fn(path : String, _ : Int) -> Result[sql_db::Db,sql_db::SqlError] { attach_primary_host_db(path) },
     exit_process:fn(_ : Int) -> Unit { wake() },
   }
-  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(live.now_ms),base,"/",sessions_actors::default_sql_store_db,js_json::num_text)
+  let store = fn(gen : sessions_core::HubGen) -> Option[sessions_actors::StoreDb] {
+    match gen.resources.db {
+      Some(db) => Some(sessions_actors::StoreDb::from_db(db, schedule_result=Some(fn(t : sql_db::Db, id : String, outcome : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+        job_check_schedule_result(t, id, outcome, at, data)
+      })))
+      None => None
+    }
+  }
+  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(live.now_ms),base,"/",store,js_json::num_text)
   (tr.as_transport().set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
     match base_codec::json_get(frame.head,"changes") {
       Some(Arr(rows)) if rows.length() > 0 => { let _ = admin.try_send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}) }

@@ -119,7 +119,7 @@ function withUpgradeGlobals(serverSocket: FakeSocket, run: () => Promise<void>):
   });
 }
 
-function makeStationHarness(Station: new (ctx: unknown, env: unknown) => any, sockets: FakeSocket[], env: Record<string, unknown>, answeredAt: number) {
+function makeStationHarness(Station: new (ctx: unknown, env: unknown) => any, sockets: FakeSocket[], env: Record<string, unknown>, answeredAt: number, storage?: unknown, stationId?: string) {
   const g = globalThis as Record<string, unknown>;
   if (!g.WebSocketRequestResponsePair) {
     g.WebSocketRequestResponsePair = class {
@@ -127,13 +127,14 @@ function makeStationHarness(Station: new (ctx: unknown, env: unknown) => any, so
     };
   }
   const ctx = {
+    id: { name: stationId },
     setWebSocketAutoResponse() {},
     getWebSockets: () => sockets.map((s) => s.asWebSocket()),
     getWebSocketAutoResponseTimestamp: () => new Date(answeredAt),
     acceptWebSocket(ws: WebSocket) {
       sockets.push(ws as unknown as FakeSocket);
     },
-    storage: {
+    storage: storage ?? {
       kv: { get: () => true, put() {}, delete() {} },
       getAlarm: async () => 1,
       setAlarm: async () => {},
@@ -630,4 +631,127 @@ test("DirectorySockets.fetch fails closed with 503 on initial send failure and e
   } finally {
     sqlite.close();
   }
+});
+
+test("Station reconnect advances a distant schedule alarm to the heartbeat", async (t) => {
+  const Station = await loadStationClass();
+  const station = "1".repeat(64);
+  const jwk = await makeGrantJwk();
+  const stateFrame = JSON.stringify({ type: "state", workspace: "w1", origin: "https://cloud.example.test", workspaces: [] });
+  for (const mode of ["keep", "clear", "old station"]) {
+    await t.test(mode, async (sub) => {
+      const now = 1_800_000_000_000;
+      sub.mock.method(Date, "now", () => now);
+      const distantDue = now + 8 * 60 * 60 * 1000;
+      const kv = new Map<string, unknown>();
+      let alarm: number | null = null;
+      const storage = {
+        kv: { get: (key: string) => kv.get(key), put: (key: string, value: unknown) => kv.set(key, value), delete: (key: string) => kv.delete(key) },
+        getAlarm: async () => alarm,
+        setAlarm: async (at: number) => { alarm = at; },
+      };
+      const obj = makeStationHarness(Station, [], {
+        PUBLIC_ORIGIN: "https://cloud.example.test",
+        RELAY_URL: "https://relay.example.test",
+        GRANT_SIGNING_JWK: jwk,
+        DIRECTORY: { getByName: () => ({ stationConnected: async () => ({ frame: stateFrame, gen: 7 }) }) },
+      }, now, storage);
+      obj.signMembership = async () => JSON.stringify({ type: "membership", ws: ["w1"] });
+      await obj.stationScheduleDue(distantDue, 6, 0);
+      assert.equal(alarm, distantDue + 120_000, "offline alarm is far in the future");
+      await withUpgradeGlobals(new FakeSocket(), async () => {
+        const headers = { "x-stillfail-station": station, "x-stillfail-version": "1.0.0",
+          ...(mode === "old station" ? {} : { "x-stillfail-caps": "schedule-due" }) };
+        assert.equal((await obj.fetch(new Request("https://station/connect", { headers }))).status, 101);
+      });
+      assert.equal(alarm, now + 90_000, "all reconnects arm heartbeat");
+      if (mode === "clear") {
+        alarm = distantDue + 120_000;
+        await obj.stationScheduleDue(null, 7, 0);
+        assert.equal(alarm, now + 90_000, "clearing a deadline keeps heartbeat armed");
+      }
+      assert.equal(kv.has("scheduleDue"), mode === "keep");
+    });
+  }
+});
+
+test("an aborted handshake cannot advance the old socket's schedule generation", async () => {
+  const Station = await loadStationClass();
+  const station = "1".repeat(64);
+  const frame = JSON.stringify({ type: "state", workspace: "w1", workspaces: [] });
+  let gen = 1;
+  const reports: number[] = [];
+  const kv = new Map<string, unknown>();
+  const obj = makeStationHarness(Station, [], {
+    DIRECTORY: { getByName: () => ({
+      stationConnected: async () => ({ frame, gen }),
+      stationScheduleEpoch: async (_: string, reportedGen: number) => {
+        reports.push(reportedGen);
+        return reportedGen > 2 ? 2 : null;
+      },
+    }) },
+  }, Date.now(), {
+    kv: { get: (key: string) => kv.get(key), put: (key: string, value: unknown) => kv.set(key, value), delete: (key: string) => kv.delete(key) },
+    getAlarm: async () => null,
+    setAlarm: async () => {},
+  }, station);
+  obj.relayToken = async () => JSON.stringify({ type: "relay_token" });
+  obj.signMembership = async () => null;
+  const request = (version: string) => new Request("https://station/connect", { headers: {
+    "x-stillfail-station": station, "x-stillfail-version": version, "x-stillfail-caps": "schedule-due",
+  } });
+  const old = new FakeSocket();
+  await withUpgradeGlobals(old, async () => {
+    assert.equal((await obj.fetch(request("1"))).status, 101);
+  });
+
+  gen = 3;
+  obj.relayToken = async () => { throw new Error("relay token unavailable"); };
+  await assert.rejects(obj.fetch(request("2")), /relay token unavailable/);
+  assert.equal(old.attachment.gen, 3, "the existing live-row reconciliation still advances gen");
+  assert.equal(old.attachment.openedGen, 1);
+  await obj.webSocketMessage(old.asWebSocket(), JSON.stringify({ type: "schedule_due", next_due_at: Date.now() + 100_000 }));
+  assert.deepEqual(reports, [1], "the late frame keeps the invalidated generation");
+  assert.equal(kv.has("scheduleDue"), false);
+  await obj.deliver(station, { clearScheduleDueThrough: 2 });
+  assert.equal(old.readyState, WebSocket.CLOSED, "cleanup also uses the immutable generation");
+});
+
+test("an old-station handshake discards an in-flight schedule report", async () => {
+  const Station = await loadStationClass();
+  const station = "1".repeat(64);
+  const frame = JSON.stringify({ type: "state", workspace: "w1", workspaces: [] });
+  const values = new Map<string, unknown>();
+  let gen = 1;
+  let finish!: (value: number) => void;
+  const check = new Promise<number>((resolve) => { finish = resolve; });
+  let checking = false;
+  const obj = makeStationHarness(Station, [], {
+    DIRECTORY: { getByName: () => ({
+      stationConnected: async () => ({ frame, gen }),
+      stationScheduleEpoch: () => { checking = true; return check; },
+    }) },
+  }, Date.now(), {
+    kv: { get: (key: string) => values.get(key), put: (key: string, value: unknown) => values.set(key, value), delete: (key: string) => values.delete(key) },
+    getAlarm: async () => null,
+    setAlarm: async () => {},
+  }, station);
+  obj.relayToken = async () => JSON.stringify({ type: "relay_token" });
+  obj.signMembership = async () => null;
+  const request = (caps: string) => new Request("https://station/connect", { headers: {
+    "x-stillfail-station": station, "x-stillfail-version": `v${gen}`, "x-stillfail-caps": caps,
+  } });
+  const old = new FakeSocket();
+  await withUpgradeGlobals(old, async () => {
+    assert.equal((await obj.fetch(request("schedule-due"))).status, 101);
+  });
+  const report = obj.webSocketMessage(old.asWebSocket(), JSON.stringify({ type: "schedule_due", next_due_at: Date.now() + 100_000 }));
+  assert.equal(checking, true);
+  gen = 2;
+  await withUpgradeGlobals(new FakeSocket(), async () => {
+    assert.equal((await obj.fetch(request(""))).status, 101);
+  });
+  finish(0);
+  await report;
+  assert.equal(values.has("scheduleDue"), false);
 });

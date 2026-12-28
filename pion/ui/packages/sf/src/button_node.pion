@@ -328,7 +328,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     // (its ends giving way alike where what holds it is narrower than its words and their ends: across, or in a row
     // that lends it ends_give_lent)
     let ends_give = across || v.lent(ends_give_lent).unwrap_or(false)
-    let pady = if wrap { dmax(2.0, (height - signals::untracked(theme).t.ui_line) / 2.0) } else if over_lines is Some(_) { 0.0 } else { 2.0 }
+    let pady = if wrap { dmax(2.0, (height - signals::untracked(theme).t.ui_line) / 2.0) } else if over_lines is Some(_) { 0.0 } else { 1.5 }
     if across {
       // (as wide as what holds it, whichever way that lays out: its own height kept)
       v.width_share(.Is(1.0), loc="src/controls/button_node.pion@ui").padding(.Is((0.0, pady, 0.0, pady)), loc="src/controls/button_node.pion@ui") |> ignore
@@ -411,7 +411,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         // it, and nothing turning, at rest)
         if before || ticks {
           lv.show(fn() { marked() || open.shown(v) > 0.0 }, fn(room) {
-            spin_room_node(room, fn() { theme().t.ui_line }, gap, fn() { open.shown(v) })
+            spin_room_node(room, fn() { (theme().t.ui, theme().t.ui_line) }, gap, fn() { open.shown(v) })
             if before {
               room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
                 o.over(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
@@ -437,7 +437,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         let _ = lv.box(fn(room) {
           room.row(.Is(true), loc="src/controls/button_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui").shrink(.Is(0.0), loc="src/controls/button_node.pion@ui") |> ignore
           if wrap {
-            room.height(.By(fn() { Some(ui::sp_at(room.words_scale(), theme().t.ui_line)) }), loc="src/controls/button_node.pion@ui") |> ignore
+            room.height(.By(fn() { Some(node_sp_line(room, theme().t.ui, theme().t.ui_line)) }), loc="src/controls/button_node.pion@ui") |> ignore
           }
           icon_node(room, icon, button_icon, .By(ink), loc="src/controls/button_node.pion@ui")
           .margin(.Is((-ink_l, 0.0, -ink_r, 0.0)), loc="src/controls/button_node.pion@ui")
@@ -523,10 +523,10 @@ fn quiet_button_padx(at : view::View) -> Double {
 
 ///|
 /// A mark's room before a button's words (button_node's, way_in_button_node's): as wide as an icon's square and `gap`
-/// after it as far as `open` says it is open, as tall as a `line` of the words (the theme's points), so a mark in its
+/// after it as far as `open` says it is open, as tall as a line of the words (`said`: their size and line, the theme's points), so a mark in its
 /// middle is in the middle of their first line.
-fn spin_room_node(room : view::View, line : () -> Double, gap : () -> Double, open : () -> Double) -> Unit {
-  room.width(.By(fn() { Some((button_icon + gap()) * dmax(open(), 0.0)) }), loc="src/controls/button_node.pion@ui").height(.By(fn() { Some(ui::sp_at(room.words_scale(), line())) }), loc="src/controls/button_node.pion@ui") |> ignore
+fn spin_room_node(room : view::View, said : () -> (Double, Double), gap : () -> Double, open : () -> Double) -> Unit {
+  room.width(.By(fn() { Some((button_icon + gap()) * dmax(open(), 0.0)) }), loc="src/controls/button_node.pion@ui").height(.By(fn() { Some(node_line(room, said())) }), loc="src/controls/button_node.pion@ui") |> ignore
 }
 
 ///|

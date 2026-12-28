@@ -809,24 +809,3 @@ pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]
 
   Ok(())
 }
-
-/// Strips legacy "local / 本机" tags from machine-login profile names (`station/src/sessions/config.ts` `machineName`).
-pub fn strip_machine_profile_name(name : String, machine : Bool) -> String {
-  if !machine {
-    return name
-  }
-  let zh_suffix = "（本机）" // non-ui: strips legacy machine-login name suffix matching station/src/sessions/config.ts
-  let zh_prefix = "本机 " // non-ui: strips legacy machine-login name prefix matching station/src/sessions/config.ts
-  let mut s = name
-  if s.ends_with(zh_suffix) {
-    s = s.slice(0, s.length() - zh_suffix.length())
-  } else if s.ends_with(" (local)") {
-    s = s.slice(0, s.length() - 8)
-  }
-  if s.starts_with(zh_prefix) {
-    s = s.slice(zh_prefix.length(), s.length())
-  } else if s.starts_with("Local ") {
-    s = s.slice(6, s.length())
-  }
-  s
-}

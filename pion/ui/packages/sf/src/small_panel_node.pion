@@ -35,7 +35,7 @@ pub fn ground_node(v : view::View) -> view::View {
 }
 
 ///|
-/// A small panel's button (panel_button's) in `parent`, made once: a capsule 24 high, its words (`label` as it changes)
+/// A small panel's button (panel_button's) in `parent`, made once: a capsule 24 high (its words' line where that is higher), its words (`label` as it changes)
 /// 500 at the meta size, the hover's ground where the hand is on it (lit_node); `tone` its look (Quiet: muted words,
 /// the words' ink where the hand is on it; Accent: the accent's words; Filled: those on the accent's pale ground); read
 /// out a button named by its words, `press` done as it is pressed. Its words changed (复制链接 to 已复制), its ground
@@ -51,11 +51,9 @@ pub fn panel_button_node(parent : view::View, label : () -> String, press : () -
 
   let made = headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled?=busy, fn(v, _) {
     style_node(v, fn() {
-      let box = if tone == .Filled { panel_button_filled() } else { panel_button_box() }
-      match beside {
-        Some(side) => box.then(ui::style(h=.Fixed(side)))
-        None => box
-      }
+      let w = ui::style_words(panel_button_words)
+      (if tone == .Filled { panel_button_filled() } else { panel_button_box() })
+      .then(ui::style(h=.Fixed(node_control_h(v, beside.unwrap_or(ui::Space::S6.px()), (w.size, w.line)))))
     }, loc="src/controls/small_panel_node.pion@ui")
     v.focus_ring_theme(loc="src/controls/small_panel_node.pion@ui") |> ignore
     let hot = fn() { rests() && lit_node(v) }
@@ -112,7 +110,10 @@ pub fn panel_link_button_node(parent : view::View, label : () -> String, press :
       .row(.Is(true), loc="src/controls/small_panel_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/small_panel_node.pion@ui")
       .gap(.Is(2.0), loc="src/controls/small_panel_node.pion@ui")
-      .min_height(.Is(Some(24.0)), loc="src/controls/small_panel_node.pion@ui")
+      .min_height(.By(fn() {
+        let w = ui::style_words(panel_button_words)
+        Some(node_control_h(pill, 24.0, (w.size, w.line)))
+      }), loc="src/controls/small_panel_node.pion@ui")
       .padding(.Is(pad), loc="src/controls/small_panel_node.pion@ui")
       .radius(.By(fn() { ui::tree_theme().corner(.Full) }), loc="src/controls/small_panel_node.pion@ui")
       |> ignore

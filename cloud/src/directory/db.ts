@@ -209,6 +209,23 @@ export class DirectoryDb {
     return this.one("SELECT COUNT(*) AS n FROM provision_keys WHERE workspace = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", workspace, now)!.n as number;
   }
 
+  nextSocketGeneration(): number {
+    const gen = (this.ctx.storage.kv.get<number>("opened") ?? 0) + 1;
+    this.ctx.storage.kv.put("opened", gen);
+    return gen;
+  }
+
+  invalidateStationSchedules(station: string): number {
+    const gen = this.nextSocketGeneration();
+    this.ctx.storage.kv.put(`schedule-cleared-gen:${station}`, gen);
+    return gen;
+  }
+
+  stationScheduleEpoch(station: string, gen: number): number | null {
+    const cleared = this.ctx.storage.kv.get<number>(`schedule-cleared-gen:${station}`) ?? 0;
+    return gen > cleared && this.memberships(station).length ? cleared : null;
+  }
+
   managedStation(station: string): boolean {
     return this.enterprise.managedStation(station);
   }

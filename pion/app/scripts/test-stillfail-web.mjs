@@ -8,6 +8,8 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createContext, runInContext } from "node:vm";
+import { keepHistory, PageHistory } from "../../../web/src/app/page-history.ts";
 import { previewViz } from "./web-preview.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -402,6 +404,80 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
     { userAgentData: { platform: "macOS", mobile: false } }, { userAgent: "Mozilla/5.0 (Macintosh) Version/26.0 Safari/605.1.15" }, undefined,
   ];
   check(others.every((n) => macChrome(n) === false), "recap: no other browser or system is, nor one that says nothing");
+}
+
+// ---- 6c. the tab's history (web/src/app/page-history.ts) with the built host.js itself beside it, started as the page starts
+// it: home, A, B, C, the browser's back, then its forward ----
+{
+  // What host.js asks of a page as it loads, all but the tab's history answered by one stand-in for anything.
+  const any = new Proxy(function () {}, {
+    get: (_t, k) => (k === Symbol.toPrimitive ? () => 0 : k === Symbol.iterator ? function* () {} : k === "then" ? undefined : any),
+    apply: () => any, construct: () => any, set: () => true, has: () => true,
+  });
+  const walk = (started) => {
+    const entries = [{ state: null, url: "/#home" }];
+    let at = 0;
+    const popped = [];
+    const history = {
+      get state() { return entries[at].state; },
+      get length() { return entries.length; },
+      pushState(state, _t, to) { entries.splice(++at, Infinity, { state, url: to ?? entries[at - 1].url }); },
+      replaceState(state, _t, to) { entries[at] = { state, url: to ?? entries[at].url }; },
+      // (a move lands at once here; one past either end goes nowhere and says nothing, as a browser's)
+      go(by) { if (entries[at + by]) { at += by; for (const f of [...popped]) f({ state: entries[at].state }); } },
+      back() { this.go(-1); },
+      forward() { this.go(1); },
+    };
+    const location = { origin: "https://app.example", search: "", pathname: "/", get hash() { return entries[at].url.slice(1); }, get href() { return this.origin + entries[at].url; } };
+    const win = {
+      history, location, console, performance, URL, URLSearchParams, TextEncoder, TextDecoder, queueMicrotask, setTimeout, clearTimeout,
+      navigator: { userAgent: "", language: "en", languages: ["en"], platform: "" }, devicePixelRatio: 1, innerWidth: 800, innerHeight: 600,
+      addEventListener: (name, f) => { if (name === "popstate") popped.push(f); }, removeEventListener() {},
+    };
+    win.window = win.self = win.parent = win.top = win.globalThis = win;
+    win.__invarBootConfig = { kept: 1 };
+    if (started) keepHistory(win);
+    const own = new Set(Object.getOwnPropertyNames(globalThis).filter((k) => !["document", "navigator", "fetch", "__mbhost", "__mbcore"].includes(k)));
+    runInContext(readFileSync(join(bundle, "host.js"), "utf8"), createContext(new Proxy(win, {
+      has: () => true,
+      get: (t, k) => (k in t ? t[k] : typeof k === "symbol" ? undefined : own.has(k) ? globalThis[k] : any),
+    })));
+    const told = [];
+    const page = new PageHistory(
+      { state: () => history.state, here: () => entries[at].url, push: (s, to) => history.pushState(s, "", to), replace: (s, to) => history.replaceState(s, "", to), go: (by) => history.go(by) },
+      (went) => told.push(went.go), () => entries[at].url,
+    );
+    // (the host started, so what hears the browser's moves is its own listener; it hears one before the page does)
+    const h = win.__mbhost;
+    h.run("", () => {}, () => {}, () => {}, () => {}, () => {});
+    const heard = popped.length;
+    popped.push(() => page.popped());
+    h.setBack(() => {});
+    h.backEnabled(false);
+    page.place({ kind: "replace", path: "/#home", by: 0 });
+    for (const path of ["/#A", "/#B", "/#C"]) {
+      page.place({ kind: "push", path, by: 1 });
+      // (a page over the first: something in the app takes back from A on, said once as it begins to)
+      if (path === "/#A") h.backEnabled(true);
+    }
+    const laid = entries.length;
+    history.back();
+    const back = entries[at].url;
+    history.forward();
+    return { told, heard, laid, back, at: entries[at], config: win.__invarBootConfig };
+  };
+  const ours = walk(true);
+  check(
+    ours.heard === 1 && ours.told.join() === "-1,1" && ours.laid === 4 && ours.back === "/#B" && ours.at.url === "/#C" && ours.at.state?.sf === 3 && ours.config.kept === 1,
+    `history: back then forward from C told as -1 and 1, at C again, no entry but the app's (${JSON.stringify(ours)})`,
+  );
+  // (the same walk with the host left to itself: it lays its own entry on at A, and again as the browser comes back to B,
+  // over the way forward to C. This host.js is one the start's word is needed for, and the walk above would see it unheeded)
+  const alone = walk(false);
+  check(
+    alone.heard === 1 && alone.laid === 5 && alone.told.join() === "-1" && alone.at.url === "/#B",
+    `history: the host left to itself lays its own entry on, and the forward to C is gone (${JSON.stringify(alone)})`,
+  );
 }
 
 // ---- 7. a tab's workspace: the bridge alone, over a made-up page ----

@@ -409,7 +409,7 @@ pub fn personal_join_node(j : view::View, core : Core, p : () -> Option[codec::J
             row.box(fn(g) {
               g
               .width(.Is(Some(personal_spin)), loc="src/sfapp/settings/adb_node.pion@stillfail")
-              .height(.By(fn() { Some(sf::node_sp(g, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfapp/settings/adb_node.pion@stillfail")
+              .height(.By(fn() { Some(sf::node_line(g, ui::tree_theme().text_size(.Meta))) }), loc="src/sfapp/settings/adb_node.pion@stillfail")
               .shrink(.Is(0.0), loc="src/sfapp/settings/adb_node.pion@stillfail")
               .lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/adb_node.pion@stillfail")
               .lies_along(.Is(.Middle), loc="src/sfapp/settings/adb_node.pion@stillfail")

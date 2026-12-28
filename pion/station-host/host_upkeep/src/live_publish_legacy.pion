@@ -234,6 +234,8 @@ fn live_keeps_prior(
     verified_b_pages: plan.verified_b_pages,
     confirmed_broken_paths: plan.confirmed_broken_paths,
     confirmed_broken_locators: plan.confirmed_broken_locators,
+    refreshed: plan.inv_refreshed,
+    absent: plan.inv_absent,
   }
   match live_recheck_entry(snap, stored, plan_st) {
     Ok(()) => Ok(Some(plan.inv.present.contains(stored)))

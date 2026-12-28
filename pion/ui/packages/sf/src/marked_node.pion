@@ -108,7 +108,7 @@ pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> 
         let under = fn() {
           let look = ui::style_words(style())
           let size = node_sp(s, look.size)
-          let line = if look.line < 0.0 { -look.line * size } else { node_sp(s, look.line) }
+          let line = if look.line < 0.0 { -look.line * size } else { node_sp_line(s, look.size, look.line) }
           ui::line_baseline(line, size=size) + 3.0 - cy
         }
         s

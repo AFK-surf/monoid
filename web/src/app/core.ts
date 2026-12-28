@@ -11,7 +11,7 @@ import { takeShare } from "./share.ts";
 import { ClientErrors, type ErrorPost, isNoise, thrownText, WEB_FATAL } from "./client-error.ts";
 import { LINK_OPENS_APP, LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { acceptExtensionNavigation, stillfailWindowNavigateTarget } from "./navigate.ts";
-import { PageHistory, placeOf } from "./page-history.ts";
+import { keepHistory, PageHistory, placeOf } from "./page-history.ts";
 import { signInFrom } from "../login/return-to.ts";
 import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
@@ -355,6 +355,7 @@ const fetchCarried = async (name: string, url = appFile(`assets/${name}`), timeo
   return true;
 };
 const starting = fetchCarried("inter.woff2", interLatin);
+keepHistory(globalThis as { __invarBootConfig?: object });
 await load(appFile("host.js"));
 flushCorePosts();
 backendTracker.seedFromHost(host() as HostBackendLike | undefined);

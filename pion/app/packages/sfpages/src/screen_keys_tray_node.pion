@@ -84,7 +84,7 @@ fn foot_clear(u : ScreenUi, at : Double) -> Unit {
 fn keys_tray_key_height(v : view::View) -> Double {
   let th = ui::tree_theme()
   let scale = v.words_scale()
-  let lines = ui::sp_at(scale, th.text.meta.1) + ui::sp_at(scale, th.text.caption.1)
+  let lines = ui::sp_line_at(scale, th.text.meta.0, th.text.meta.1) + ui::sp_line_at(scale, th.text.caption.0, th.text.caption.1)
   sf::dmax(ui::Space::S11.px(), lines + ui::Space::S1.px()).ceil()
 }
 

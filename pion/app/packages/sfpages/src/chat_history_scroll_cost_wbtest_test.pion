@@ -131,8 +131,10 @@ test "a chat of 50 long Markdown messages opened and scrolled into its history a
   let r = hs_run(50, 40, -90.0)
   let peak = collections::arr_iter(r.frames).fold(init=0, fn(m, f) { if f.3 > m { f.3 } else { m } })
   // (bars that only fall: a paragraph's and a code block's look, ink and marks one binding each, their picking deferred
-  // while nothing is picked; 174 held, 200 run opening and 96 at the scroll's peak before)
-  if r.held > 150 { panic("bindings held once open: \{r.held}, more than 150") }
-  if r.open.3 > 174 { panic("bindings run opening: \{r.open.3}, more than 174") }
+  // while nothing is picked; 174 held, 200 run opening and 96 at the scroll's peak before. One more held and run opening
+  // since the page's list binds its own margin, the room of what was pressed taken off again there: one a list, none a
+  // message)
+  if r.held > 151 { panic("bindings held once open: \{r.held}, more than 151") }
+  if r.open.3 > 175 { panic("bindings run opening: \{r.open.3}, more than 175") }
   if peak > 88 { panic("bindings run in the scroll's busiest frame: \{peak}, more than 88") }
 }

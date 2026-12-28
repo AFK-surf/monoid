@@ -568,7 +568,8 @@ fn step_page_node(page : view::View, px : PanelOf, k : Int, shows : () -> Bool, 
         }), loc="src/controls/panel_steps_node.pion@ui")
         |> ignore
         words_node(l, fn() { title_plain(now().0) }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_steps_node.pion@ui") |> ignore
-        words_node(l, fn() { now().1 }, fn() { dialog_step }, loc="src/controls/panel_steps_node.pion@ui") |> ignore
+        // (none said, no room of its own: its line, higher than the title's at large words, would push that down)
+        words_node(l, fn() { now().1 }, fn() { dialog_step }, loc="src/controls/panel_steps_node.pion@ui").laid_nowhere(.By(fn() { now().1 == "" }), loc="src/controls/panel_steps_node.pion@ui") |> ignore
       }, loc="src/controls/panel_steps_node.pion@ui")
       |> ignore
     }, loc="src/controls/panel_steps_node.pion@ui")

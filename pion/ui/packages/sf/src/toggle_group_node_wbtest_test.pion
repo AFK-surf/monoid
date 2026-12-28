@@ -130,7 +130,7 @@ test "toggle group, both shapes and sizes, words and icons alone, in a phone's w
 }
 
 ///|
-test "toggle_group_node: 1.0x keeps exact height, Regular keeps 28pt at 1.3x, 2.0x scales with zero fixed_outgrown or squeeze_faults" {
+test "toggle_group_node: 1.0x keeps exact height, Regular as high as its words' line at 1.3x, 2.0x scales with zero fixed_outgrown or squeeze_faults" {
   for shape in [ToggleGroupShape::Rounded, ToggleGroupShape::Pill] {
     for size in [ToggleGroupSize::Compact, ToggleGroupSize::Regular] {
       let base_h = if size is ToggleGroupSize::Compact { toggle_group_compact_h } else { toggle_group_h }
@@ -141,7 +141,7 @@ test "toggle_group_node: 1.0x keeps exact height, Regular keeps 28pt at 1.3x, 2.
       k.t.set_font_scale(1.3)
       k.t.draw()
       if size is .Regular {
-        if !(k.t.get(.Button, label="列表").rect.3 == base_h) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:151: 1.3x Regular keeps 28pt \{((shape).repr())}") }
+        if !(k.t.get(.Button, label="列表").rect.3 == dmax(base_h, ui::sp_line_at(1.3, theme().t.ui, theme().t.ui_line).ceil())) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:151: 1.3x Regular as high as its line \{((shape).repr())}") }
       }
       if !(k.t.fixed_outgrown() == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:153: 1.3x fixed_outgrown \{((shape).repr())} \{((size).repr())}") }
       if !(k.t.squeeze_faults() == []) { panic("assert_eq failed at toggle_group_node_wbtest.mbt:154: 1.3x squeeze_faults \{((shape).repr())} \{((size).repr())}") }

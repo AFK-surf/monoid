@@ -911,7 +911,7 @@ pub fn quota_compact_node(parent : view::View, q : () -> Option[core_bus::TypedP
           }
           let look = ui::style_words(sf::chip_text)
           let scale = r.words_scale()
-          let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_at(scale, look.line) }
+          let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_line_at(scale, look.size, look.line) }
           let chip_h = sf::dmax(sf::fill_chip_small_h, line)
           let inset = paint::capsule_in(sf::row_corner, chip_h)
           let dx = inset - side
@@ -980,7 +980,7 @@ fn quota_absent_slot_node(c : view::View, mark : () -> String, col_w : () -> Dou
   sf::style_node(c, fn() {
     let look = ui::style_words(sf::chip_text)
     let scale = c.words_scale()
-    let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_at(scale, look.line) }
+    let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_line_at(scale, look.size, look.line) }
     quota_absent_slot().then(ui::style(h=.Fixed(sf::dmax(sf::fill_chip_small_h, line)), radius=.Exact(sf::fill_chip_corner)))
   }, loc="src/sfbase/quota_node.pion@stillfail")
   c
@@ -1194,7 +1194,7 @@ pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[core_bus::Ty
   let chip_h_of = fn(v : view::View) {
     let look = ui::style_words(sf::chip_text)
     let scale = v.words_scale()
-    let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_at(scale, look.line) }
+    let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_line_at(scale, look.size, look.line) }
     sf::dmax(sf::fill_chip_small_h, line)
   }
   let inset_of = fn(v : view::View) {

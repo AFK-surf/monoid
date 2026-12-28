@@ -266,7 +266,7 @@ fn rs_led_lists(chats : Int) -> Array[(Int, Int64, Int64)] {
     let found = ok(store::chat_opened_summary_active(db, asked))
     out.push((n, rs_steps(r), cache_misses() - missed))
     must(found.length() == n, "each chat is listed")
-    for t in asked { must(found.get(t.0 + "\u{1}" + t.1) is Some(c) && c.record is None, "no record is read") }
+    for t in asked { must(found.get(store::listed_target_key(t.0, t.1)) is Some(c) && c.record is None, "no record is read") }
     db.close()
   }
   r.done()
@@ -320,7 +320,7 @@ fn rs_led_dense_lists(chats : Int, stations : Int, led_pct : Int, check_nocnt : 
       let found = ok(store::chat_opened_summary_active(db, asked))
       out.push((use_counts, n, rs_steps(r), cache_misses() - missed))
       must(found.length() == n, "each led chat is listed")
-      for t in asked { must(found.get(t.0 + "\u{1}" + t.1) is Some(c) && c.record is None, "no record is read") }
+      for t in asked { must(found.get(store::listed_target_key(t.0, t.1)) is Some(c) && c.record is None, "no record is read") }
       db.close()
     }
   }

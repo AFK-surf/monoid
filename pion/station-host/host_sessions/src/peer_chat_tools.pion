@@ -174,7 +174,16 @@ fn peer_tool(w : World, call : StationTool, home : Option[String], args : base_c
 
 fn list_peer_chats(call : StationTool, cloud : base_codec::Json, ws : String, args : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[ToolStep,String] {
   let named = field(args,"station").trim()
+  let own_chats = ws_own_chats_enabled(cloud, ws)
   let ws_opt = Some(ws)
+  if own_chats {
+    let own_st = field(cloud, "station")
+    let own_name = field(cloud, "name")
+    if named != "" && named != own_st && (own_name == "" || named != own_name) {
+      return Err(OWN_CHATS_REFUSAL)
+    }
+    return Ok(ToolSaid(own_chat_listing(call.data,cloud,ws,args,reads~,caller=call.session)))
+  }
   if named == "" { return Ok(ToolSaid(Ok(own_chat_listing(call.data,cloud,ws,args,reads~)? + shared_listing(call.xshare,ws,args)))) }
   let plane = match call.plane { Some(p) => p; None => return Err("station directory unavailable") }
   let request = base_codec::json_obj([
@@ -216,9 +225,9 @@ fn chat_list_sections(names : Array[String], lines : Array[String]) -> String {
   sections.join("\n\n")
 }
 
-fn own_chat_listing(data : String, cloud : base_codec::Json, ws : String, args : base_codec::Json, reads~ : Option[IndexStop] = None) -> Result[String,String] {
+fn own_chat_listing(data : String, cloud : base_codec::Json, ws : String, args : base_codec::Json, reads~ : Option[IndexStop] = None, caller~ : String = "") -> Result[String,String] {
   let db = stopped_store_open(data,500,reads)?
-  let result = peer_chat_list(db,cloud,ws,args)
+  let result = peer_chat_list(db,cloud,ws,args,caller=caller)
   db.close()
   if index_stop_said(reads) { return Err(READ_STOPPED) }
   Ok(field(result?,"text"))

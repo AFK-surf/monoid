@@ -851,8 +851,8 @@ fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
                 }
                 act.words_redone() |> ignore
                 let th = ui::tree_theme()
-                let title_line = sf::node_sp(act, th.text_size(.Title).1)
-                let btn_line = sf::node_sp(act, th.text_size(.Ui).1)
+                let title_line = sf::node_line(act, th.text_size(.Title))
+                let btn_line = sf::node_line(act, th.text_size(.Ui))
                 let btn_h = sf::dmax(sf::button_height(), btn_line + 4.0)
                 (0.0, (title_line - btn_h) / 2.0, 0.0, 0.0)
               }), loc="src/sfpages/publish.pion@stillfail")
@@ -1400,7 +1400,8 @@ fn publish_tick_room() -> Double {
 fn first_line_h(v : view::View, m : sfbase::Message) -> Double {
   if m.mine && m.text != "" && m.quotes.length() == 0 && beside_quotes(m.quotes, m.attachments).length() == 0 {
     let pad_y = if sf::comma_look() { comma_bubble_in_y } else { bubble_in_y }
-    pad_y * 2.0 + sf::node_sp(v, ui::style_words(sf::theme().t.words).line * sfbase::prose_text_scale() * sfbase::prose_line_scale())
+    let words = ui::style_words(sf::theme().t.words)
+    pad_y * 2.0 + sf::node_sp_line(v, words.size * sfbase::prose_text_scale(), words.line * sfbase::prose_text_scale() * sfbase::prose_line_scale())
   } else {
     head_line_h
   }

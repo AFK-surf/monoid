@@ -344,6 +344,14 @@ pub fn usage_rollups_with_local_batch(
   }
 }
 
+let USAGE_ROLLUP_PUT : String = sql_guarded_upsert("usage_rollup", ["address"], ["key", "json"])
+let USAGE_ROLLUP_30_PUT : String = sql_guarded_upsert("usage_rollup_30", ["address"], ["key", "json"])
+
+/// Guarded upsert SQL for a station's kept usage rollup (7-day or 30-day, selected by `key`).
+pub fn sql_usage_rollup_put(key : String) -> String {
+  if usage_rollup_table(key) == "usage_rollup_30" { USAGE_ROLLUP_30_PUT } else { USAGE_ROLLUP_PUT }
+}
+
 /// Persist a station's kept usage rollup JSON (7-day or 30-day, by `key`, one a station each) beside its
 /// `station(address, 'usage')` row.
 pub fn put_usage_rollup(db : sql::Sql, address : String, key : String, json : String) -> sql::SqlResult[Unit] {
@@ -351,7 +359,7 @@ pub fn put_usage_rollup(db : sql::Sql, address : String, key : String, json : St
   if !db.verified_tables.contains(table) || db.is_read_only() {
     return sql::SqlResult::Ok(())
   }
-  match db.run_typed("INSERT OR REPLACE INTO " + table + " (address, key, json) VALUES (?, ?, ?)", [
+  match db.run_typed(sql_usage_rollup_put(key), [
     sql::SqlParam::Text(address),
     sql::SqlParam::Text(key),
     sql::SqlParam::Text(json),

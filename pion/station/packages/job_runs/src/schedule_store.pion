@@ -23,7 +23,10 @@ pub struct ScheduleFired {
   command : String
   run_id : String
   manual : Bool
+  missed : Bool
 }
+
+pub let CHECK_GRACE_MS : Int64 = 120000L
 
 /// How many jobs a chat may have up at once, its schedules (paused ones too) among them.
 pub let JOBS_HELD_MOST : Int = 20
@@ -101,6 +104,7 @@ pub fn schedule_update_in_tx(t : sql_db::Db, job_id : String, spec_json : Option
     }
     None => ()
   }
+  if n > 0 { clear_job_check_deadline(t, job_id)? }
   match prompt {
     Some(p) => {
       n = n + t.run(
@@ -206,7 +210,14 @@ fn schedule_fire_or_advance_in_tx(t : sql_db::Db, job_id : String, due_at : Int6
   let r = took[0]
   let fired = fired_of(r, "", false)
   let run = job_run_open_in_tx(t, job_id, "schedule", now_ms, fired.prompt)?
-  Ok((Some(ScheduleFired::{ ..fired, run_id: run }), true))
+  let next_at = next.unwrap_or(now_ms)
+  let deadline = (if next_at > now_ms { next_at } else { now_ms }) + CHECK_GRACE_MS
+  let _ = t.run(
+    "INSERT INTO job_checks(job_id, deadline) VALUES(?1, ?2) ON CONFLICT(job_id) DO UPDATE SET deadline=MIN(COALESCE(job_checks.deadline, excluded.deadline), excluded.deadline)",
+    [base_codec::json_str(job_id), sql_db::int64_to_json(deadline)],
+  )?
+  let missed = slot != due_at.to_string() || now_ms - due_at > CHECK_GRACE_MS
+  Ok((Some(ScheduleFired::{ ..fired, run_id: run, missed }), true))
 }
 
 /// Schedule `job_id`, due as of `due_at` (its `next_run_at` as read), fired for slot `slot` at `now_ms`: the slot taken
@@ -219,6 +230,7 @@ pub fn schedule_fire_in_tx(t : sql_db::Db, job_id : String, due_at : Int64, slot
 
 fn schedule_unreadable_changed_in_tx(t : sql_db::Db, job_id : String) -> Result[Bool, sql_db::SqlError] {
   let n = t.run("UPDATE jobs SET next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running'", [base_codec::json_str(job_id)])?
+  if n > 0 { clear_job_check_deadline(t, job_id)? }
   Ok(n > 0)
 }
 
@@ -287,11 +299,19 @@ pub fn schedule_runs_cut_off_in_tx(t : sql_db::Db, now_ms : Int64) -> Result[Arr
     [sql_db::int64_to_json(now_ms)],
   )? {
     let j = ss_str(r, "job_id")
-    if !out.contains(j) { out.push(j) }
+    if !out.contains(j) {
+      clear_job_check_deadline(t, j)?
+      out.push(j)
+    }
     // (a once's own time's run cut off: its job over with it; one asked by hand settles nothing)
     if ss_str(r, "trigger_kind") == "schedule" { let _ = t.run(ONCE_SETTLE, [base_codec::json_str(j), sql_db::int64_to_json(-1L), sql_db::int64_to_json(now_ms)])? }
   }
   Ok(out)
+}
+
+fn clear_job_check_deadline(t : sql_db::Db, id : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run("UPDATE job_checks SET deadline=NULL WHERE job_id=?1 AND deadline IS NOT NULL", [base_codec::json_str(id)])?
+  Ok(())
 }
 
 /// What a schedule's agent is told as it is woken (its run's prompt): `<job> is due: <prompt>`.
@@ -334,6 +354,7 @@ fn fired_of(r : Map[String, base_codec::Json], run : String, manual : Bool) -> S
     command,
     run_id: run,
     manual,
+    missed: false,
   }
 }
 

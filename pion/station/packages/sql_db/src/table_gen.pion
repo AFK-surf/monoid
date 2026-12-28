@@ -2192,7 +2192,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "hub_inbox_receipts" | "hub_relay_dedup" => true
     "job_asks" | "job_ended_by_time" | "job_ended_time_by_id" | "job_ended_time_meta" => true
     "job_ended_time_replaced" | "job_ends" | "job_ends_meta" | "job_ends_replaced" | "job_name_first" => true
-    "job_name_first_batch" | "job_name_first_meta" | "job_notices" | "job_runs" | "job_workload_by_id" => true
+    "job_checks" | "job_name_first_batch" | "job_name_first_meta" | "job_notices" | "job_runs" | "job_workload_by_id" => true
     "job_workload_ended" | "job_workload_meta" | "job_workload_replaced" => true
     "label_share_proposals" => true
     "latest_thread_change_ids" | "latest_thread_changed" | "latest_thread_members" | "latest_thread_meta" => true
@@ -3538,7 +3538,7 @@ fn thread_ws_write_touches(tbl : String, sql : String) -> Bool {
 let JOBS_SCHEDULE_COLUMNS : ImmArray[String] = ["kind", "state", "paused", "next_run_at", "rowid", "_rowid_", "oid"]
 
 fn jobs_schedule_write_touches(tbl : String, sql : String) -> Bool {
-  tbl == "jobs" && update_touches_any(sql, JOBS_SCHEDULE_COLUMNS)
+  tbl == "job_checks" || (tbl == "jobs" && update_touches_any(sql, JOBS_SCHEDULE_COLUMNS))
 }
 
 /// Whether a write naming `tbl` alone can change a job's workspace a member event is sent by (`job_ws_write_gen`).

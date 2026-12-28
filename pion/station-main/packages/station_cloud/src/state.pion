@@ -185,6 +185,56 @@ pub struct RigPendingEntry {
   pub at : Int64
 }
 
+pub struct AgentLimits {
+  pub own_chats : Bool
+  pub own_feishu : Bool
+  pub rev : Int64
+}
+
+pub fn parse_agent_limits(raw : Option[base_codec::Json]) -> Option[AgentLimits] {
+  match raw {
+    Some(v) if v is base_codec::Json::Obj(_) => {
+      let own_chats = station_common::json_bool_field(v, "own_chats").unwrap_or(false)
+      let own_feishu = station_common::json_bool_field(v, "own_feishu").unwrap_or(false)
+      let rev = match base_codec::json_get(v, "rev") {
+        None => 0L
+        Some(rv) => match json_int64_opt(Some(rv)) {
+          Some(n) if n >= 0L => n
+          _ => return None
+        }
+      }
+      Some(AgentLimits::{ own_chats, own_feishu, rev })
+    }
+    _ => None
+  }
+}
+
+/// Merge an incoming state row's optional `agent_limits` field into `prev`:
+/// - absent key: keep `prev` (prevents older clouds from silently clearing limits)
+/// - explicit `null`: clear to `None` (e.g. leaving an org or disabling limits)
+/// - object: update only when `rev >= prev.rev` (or `prev` is `None`).
+pub fn merge_agent_limits(prev : Option[AgentLimits], obj : base_codec::Json) -> Option[AgentLimits] {
+  match base_codec::json_get(obj, "agent_limits") {
+    None => prev
+    Some(base_codec::Json::Null) => None
+    Some(v) => match parse_agent_limits(Some(v)) {
+      Some(next) => match prev {
+        Some(p) if next.rev < p.rev => Some(p)
+        _ => Some(next)
+      }
+      None => prev
+    }
+  }
+}
+
+fn agent_limits_to_json(l : AgentLimits) -> base_codec::Json {
+  base_codec::json_obj([
+    ("own_chats", base_codec::json_bool(l.own_chats)),
+    ("own_feishu", base_codec::json_bool(l.own_feishu)),
+    ("rev", base_codec::json_int64(l.rev)),
+  ])
+}
+
 pub struct Joined {
   pub workspace : String
   pub workspace_name : String
@@ -200,6 +250,7 @@ pub struct Joined {
   pub vault_allow : Bool
   pub rig : Option[RigSelf]
   pub garden : Option[CloudGarden]
+  pub agent_limits : Option[AgentLimits]
 }
 
 pub struct Membership {
@@ -217,6 +268,7 @@ pub struct Membership {
   pub vault_allow : Bool
   pub rig : Option[RigSelf]
   pub home : Bool
+  pub agent_limits : Option[AgentLimits]
 }
 
 pub struct HomeMove {
@@ -307,6 +359,7 @@ pub struct CloudState {
   pub mut home_move : Option[HomeMove]
   pub mut controlled_workspaces : Array[ControlledWorkspace]
   pub mut inbound_controllers : Array[InboundController]
+  pub mut agent_limits : Option[AgentLimits]
 }
 
 pub struct KeptLock {
@@ -735,6 +788,7 @@ pub fn parse_joined(j : Option[base_codec::Json]) -> Array[Joined] {
             ways: parse_ways_said(base_codec::json_get(item, "ways")),
             rig: j_rig,
             garden: j_garden,
+            agent_limits: parse_agent_limits(base_codec::json_get(item, "agent_limits")),
           })
         }
         i = i + 1
@@ -1045,6 +1099,7 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     home_move: parse_home_move(base_codec::json_obj_get(fields, "home_move")),
     controlled_workspaces: parse_controlled_workspaces(base_codec::json_obj_get(fields, "controlled_workspaces")),
     inbound_controllers: parse_inbound_controllers(base_codec::json_obj_get(fields, "inbound_controllers")),
+    agent_limits: parse_agent_limits(base_codec::json_obj_get(fields, "agent_limits")),
   })
 }
 
@@ -1275,6 +1330,10 @@ fn joined_to_json(j : Joined) -> base_codec::Json {
       _ => ()
     }
   }
+  match j.agent_limits {
+    Some(l) => fields.push(("agent_limits", agent_limits_to_json(l)))
+    None => ()
+  }
   base_codec::json_obj(fields)
 }
 
@@ -1429,6 +1488,10 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   }
   if s.inbound_controllers.length() > 0 {
     fields.push(("inbound_controllers", inbound_controllers_to_json(s.inbound_controllers)))
+  }
+  match s.agent_limits {
+    Some(l) => fields.push(("agent_limits", agent_limits_to_json(l)))
+    None => ()
   }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
@@ -3746,6 +3809,7 @@ fn home_membership(s : CloudState, peers : Array[base_codec::Json]) -> Membershi
     ways: s.ways,
     access: s.access, vault_allow: s.vault_allow, rig: s.rig,
     home: true,
+    agent_limits: s.agent_limits,
   }
 }
 
@@ -3795,6 +3859,7 @@ fn CloudStore::joined_membership(
     ways: j.ways,
     access: j.access, vault_allow: j.vault_allow, rig: j.rig,
     home: false,
+    agent_limits: j.agent_limits,
   })
 }
 
@@ -5195,12 +5260,16 @@ pub fn apply_join_workspace_response(
         ways: now.ways,
         access: now.access, vault_allow: now.vault_allow, rig: now.rig,
         garden: if now.rig.is_none() && now.access != "oneway" { now.garden } else { None },
+        agent_limits: now.agent_limits,
       }
       let next_joined : Array[Joined] = [demoted]
+      let mut promoted_limits : Option[AgentLimits] = None
       let mut ji = 0
       while ji < now.joined.length() {
         let j = now.joined[ji]
-        if j.workspace != old_home && j.workspace != joined_ws {
+        if j.workspace == joined_ws {
+          promoted_limits = j.agent_limits
+        } else if j.workspace != old_home {
           next_joined.push(j)
         }
         ji = ji + 1
@@ -5221,6 +5290,7 @@ pub fn apply_join_workspace_response(
       now.access = "full"
       now.vault_allow = false
       now.rig = rig_self
+      now.agent_limits = promoted_limits
       match write_state(data, now, fs, sep=sep) {
         Ok(_) => ()
         Err(e) => {
@@ -5299,6 +5369,7 @@ pub fn apply_join_workspace_response(
         ways: None,
         access: "full", vault_allow: false, rig: rig_self,
         garden: None,
+        agent_limits: None,
       })
       let _ = write_state(data, now, fs, sep=sep)?
     } else {
@@ -5318,6 +5389,7 @@ pub fn apply_join_workspace_response(
             ways: ex.ways,
             access: "full", vault_allow: false, rig: Some(rs),
             garden: None,
+            agent_limits: ex.agent_limits,
           }
           let _ = write_state(data, now, fs, sep=sep)?
         }

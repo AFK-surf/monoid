@@ -105,7 +105,7 @@ pub fn ask_outcome_node(v : view::View, granted : () -> Bool, words : () -> Arra
       l.over(.Is(true), loc="src/controls/ask_outcome_node.pion@ui") |> ignore
       l.box(fn(d) {
         style_node(d, fn() {
-          (if inline() { ask_dot_line } else { ask_dot_line_out }).then(ui::style(h=.Fixed(node_sp(d, line))))
+          (if inline() { ask_dot_line } else { ask_dot_line_out }).then(ui::style(h=.Fixed(node_sp_line(d, ui::style_words(ask_ended_words).size, line))))
         }, loc="src/controls/ask_outcome_node.pion@ui")
         d.box(fn(x) { style_node(x, fn() { if granted() { ask_dot_on } else { ask_dot } }, loc="src/controls/ask_outcome_node.pion@ui") }, loc="src/controls/ask_outcome_node.pion@ui") |> ignore
       }, loc="src/controls/ask_outcome_node.pion@ui")

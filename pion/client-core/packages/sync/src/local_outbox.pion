@@ -12,16 +12,20 @@ import "shell"
 import "sql"
 import "store"
 
+let OUTBOX_PUT : String = store::sql_guarded_upsert("outbox", ["station", "thread"], ["json"])
+
 pub fn sql_outbox_put() -> String {
-  "INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, ?, ?)"
+  OUTBOX_PUT
 }
 
 pub fn sql_outbox_delete() -> String {
   "DELETE FROM outbox WHERE station = ? AND thread = ?"
 }
 
+let PENDING_PUT : String = store::sql_guarded_upsert("pending", ["key"], ["station", "json"])
+
 pub fn sql_pending_put() -> String {
-  "INSERT OR REPLACE INTO pending (key, station, json) VALUES (?, ?, ?)"
+  PENDING_PUT
 }
 
 pub fn sql_pending_delete() -> String {

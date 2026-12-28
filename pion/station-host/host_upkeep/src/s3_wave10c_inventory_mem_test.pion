@@ -243,6 +243,8 @@ test "s3_wave10c: bucket live_same_page, clear_verified shadow, and contended co
     verified_b_pages: plan.verified_b_pages.copy(),
     confirmed_broken_paths: plan.confirmed_broken_paths.copy(),
     confirmed_broken_locators: plan.confirmed_broken_locators.copy(),
+    refreshed: false,
+    absent: [],
   }
   live_clear_verified(st_clear, h1)
   debug_assert(!live_same_page(cat, "c:" + h1, st_clear.verified_c_pages, h1), "cleared h1 c must be false")
@@ -358,7 +360,7 @@ test "s3_wave10c: multi-small-object pack dedup, 404 pack broken locator, and b:
   live_ok(sc.set("b:s:" + missing_hash, Some(missing_loc)))
   live_ok(sc.commit([], 1700000001000L))
 
-  // Also inject a small object whose b:s: entry vanishes between Phase A and Phase B via concurrent commit + refresh.
+  // Also inject a small object whose c:/b:s: entries vanish before the bundle pack check via concurrent commit + refresh.
   let vanish_hash = crypto::sha256_hex("w10c-vanish-entry".to_bytes())
   let vanish_loc = missing_pack + " " + missing_dir + " 128 32"
   let sc2 = open_cat()
@@ -366,7 +368,7 @@ test "s3_wave10c: multi-small-object pack dedup, 404 pack broken locator, and b:
   live_ok(sc2.set("b:s:" + vanish_hash, Some(vanish_loc)))
   live_ok(sc2.commit([], 1700000002000L))
 
-  // Split leaves so vanish_hash sits in a real split leaf evicted before Phase B runs.
+  // Split leaves so vanish_hash sits in a real split leaf evicted before the refresh recheck runs.
   let sp = open_cat()
   let orig = live_ok(sp.page(""))
   match sp.pages.get("") { Some(id) => sp.retired.set(sp.path(id), true); None => () }
@@ -385,7 +387,7 @@ test "s3_wave10c: multi-small-object pack dedup, 404 pack broken locator, and b:
     let named = lpu_key_from_url(target.bucket, url)
     if method == "HEAD" && named.contains("/objects/bundle/") { bundle_heads += 1 }
     if method == "GET" && url.contains("list-type=2") && ca_unquote(url).contains("/objects/bundle/") { bundle_lists += 1 }
-    // Right before Phase B reads b:s:, concurrently delete vanish_hash and trigger leaf 404 so snap refreshes.
+    // Right before the bundle pack check, concurrently delete vanish_hash so the missing-pack recheck sees snap.has_changed().
     if method == "HEAD" && named.contains("/objects/cas/") && !vanish_fired {
       vanish_fired = true
       let side_client = station_replica::S3Client::new(target, fn() { 1700000003000L }, base_send)

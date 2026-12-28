@@ -96,6 +96,11 @@ frameworks = [
 ]
 libs = ["iconv", "resolv", "pthread"]
 
+# Invar's host builds these in only where the app asks for them (its docs/upgrade/ios-privacy.md): taking a picture, and
+# the recent photos and saving to the library. The microphone is this package's own (stillfail_speech_apple.m).
+[link.dep.host.ios]
+cc_flags = ["-DINVAR_IOS_CAMERA=1", "-DINVAR_IOS_PHOTOS=1"]
+
 [link.linux]
 c_sources = [
   "native/stillfail_host_glue.c",

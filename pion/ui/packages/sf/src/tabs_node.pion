@@ -95,7 +95,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
             strip.words_redone() |> ignore
             let tl = ui::tree_theme().text_line
             let line = theme().t.ui * (if tl > 0.0 { tl } else { 1.4 })
-            dmax(tab_h, node_sp(strip, line).ceil() + 2.0 * 2.0)
+            node_control_h(strip, tab_h, (theme().t.ui, line))
           }
           let n = tabs.length()
           let last_f = if n > 1 { (n - 1).to_double() } else { 0.0 }

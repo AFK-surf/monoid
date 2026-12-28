@@ -117,10 +117,12 @@ test "styles: how many values of each kind the app's screens use" {
   // One more once the phone's workspace key is as far in from both its ends (11 and 11, of 6 and 16: as wide as before):
   // space 23 to 24, no new spacing token.
   // One fewer once daily winter snow is retired: `ws_decor_room` (134) is no longer laid out on default screens (space 24 to 23).
+  // One more once a button's words keep 1.5 over and under them, not 2, so that its line fits its height at larger words
+  // (Invar's lines grow with their words): space 23 to 24, no spacing token.
   inspect_eq((counts.to_string()).to_string(), (
     #|text 33
     #|weight 4
-    #|space 23
+    #|space 24
     #|radius 23
     #|color 100
     #|

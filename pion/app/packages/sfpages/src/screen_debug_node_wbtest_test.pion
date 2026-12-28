@@ -1264,7 +1264,10 @@ test "打开链接 and 定位, each on a page of its own: its field has the focu
       if !rs_panels(r).is_empty() { shut(r) }
       there(2, "shut")
       open()
-      if field().value != "  " + words + " 9" { panic("\{tag}, shut and opened again: \"\{field().value}\" in its field") }
+      // (on a computer what was there is picked as its panel opens, as a system's own fields are, so 9 is typed over it; a
+      // phone leaves the caret at its end)
+      let left = if platform == 2 { "  " + words + " 9" } else { "9" }
+      if field().value != left { panic("\{tag}, shut and opened again: \"\{field().value}\" in its field") }
       shut(r)
       if !rs_panels(r).is_empty() { shut(r) }
     }

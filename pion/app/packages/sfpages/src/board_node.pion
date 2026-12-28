@@ -1743,7 +1743,7 @@ fn board_line(v : view::View, look : ui::TextStyle) -> Double {
   if w.line < 0.0 {
     -w.line * sf::node_sp(v, w.size)
   } else {
-    sf::node_sp(v, w.line)
+    sf::node_sp_line(v, w.size, w.line)
   }
 }
 

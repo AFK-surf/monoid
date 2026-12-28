@@ -334,7 +334,7 @@ fn profile_view_with(
   } else {
     base_codec::json_null()
   }
-  let raw_name = station_drivers::strip_machine_profile_name(field(p,"name"),machine)
+  let raw_name = field(p,"name")
   let shown_name = match email {
     Str(e) if e != "" && e != raw_name && !machine && !is_borrowed(p) && is_default_subscription_name(p) => e
     _ => raw_name

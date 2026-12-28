@@ -129,7 +129,7 @@ pub fn quiet_row_corner_of(b : view::View) -> Double {
 /// never on the middle of all of them.
 pub fn quiet_first_line(c : view::View) -> Unit {
   c
-  .min_height(.By(fn() { Some(theme().t.ui_line * c.words_scale()) }), loc="src/controls/agent_stats_node.pion@ui")
+  .min_height(.By(fn() { Some(node_line(c, (theme().t.ui, theme().t.ui_line))) }), loc="src/controls/agent_stats_node.pion@ui")
   .shrink(.Is(0.0), loc="src/controls/agent_stats_node.pion@ui")
   .lies_along(.Is(.Middle), loc="src/controls/agent_stats_node.pion@ui")
   |> ignore
@@ -145,7 +145,7 @@ pub fn row_label_node(row : view::View, label : String, width : () -> Double, lo
     l
     .min_height(.By(fn() {
       l.words_redone() |> ignore
-      Some(node_sp(l, ui::tree_theme().text_size(.Ui).1))
+      Some(node_line(l, ui::tree_theme().text_size(.Ui)))
     }), loc="src/controls/agent_stats_node.pion@ui")
     .shrink(.Is(0.0), loc="src/controls/agent_stats_node.pion@ui")
     .width(.By(fn() { Some(width()) }), loc="src/controls/agent_stats_node.pion@ui")

@@ -1484,7 +1484,7 @@ fn md_list_node(p : view::View, md : MdNode, list : () -> Option[MdList], depth 
     }
     let line = fn() {
       row.words_redone() |> ignore
-      node_sp(row, md_line(md, s()))
+      node_sp_line(row, s(), md_line(md, s()))
     }
     // (how far its blocks are from the list's start: its marker's room, its task's box's where it has one; what its
     // tables bleed past their start over the list's)

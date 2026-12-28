@@ -104,6 +104,13 @@ pub fn install_schedule_by_session_index(db : sql_db::Db) -> Result[Unit, sql_db
 /// The table, its indexes, and the job's own `kind`, `summary` and how many runs it had in all (`run_count`: its runs
 /// kept are its newest JOB_RUNS_KEEP alone), and its schedule (`schedule_json`, `prompt`, `paused`, `next_run_at`,
 /// `last_slot`, and the index the station's one timer reads its next by) (a store from before has none of them).
+pub fn job_checks_stop_current(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  Ok(match db.sqlite_master_sql("trigger", "job_checks_stop")? {
+    Some(sql) => sql.contains("'exited'")
+    None => false
+  })
+}
+
 pub fn install_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   for s in JOB_RUNS_SCHEMA {
     db.exec(s)?
@@ -119,6 +126,14 @@ pub fn install_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   add_column_if_missing(db, "jobs", "next_run_at", "INTEGER")?
   add_column_if_missing(db, "jobs", "last_slot", "TEXT")?
   add_column_if_missing(db, "jobs", "move_lease", "TEXT")?
+  db.exec("CREATE TABLE IF NOT EXISTS job_checks (job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, failures INTEGER NOT NULL DEFAULT 0, reported_at INTEGER, deadline INTEGER)")?
+  db.exec("CREATE INDEX IF NOT EXISTS job_checks_due ON job_checks(deadline) WHERE deadline IS NOT NULL")?
+  if !job_checks_stop_current(db)? {
+    db.savepoint_err("job_checks_stop", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec("DROP TRIGGER IF EXISTS job_checks_stop")?
+      t.exec("CREATE TRIGGER IF NOT EXISTS job_checks_stop AFTER UPDATE OF state ON jobs WHEN NEW.state IN ('paused', 'stopped', 'exited') AND OLD.state <> NEW.state BEGIN UPDATE job_checks SET deadline = NULL WHERE job_id = NEW.id AND deadline IS NOT NULL; END")
+    }, fn(err : sql_db::SqlError) -> sql_db::SqlError { err })?
+  }
   db.exec(JOBS_DUE_INDEX)?
   db.exec(JOBS_PAUSED_INDEX)?
   if !db.autocommit() {
@@ -277,7 +292,7 @@ pub fn job_runs_inherit(db : RunsDb, key : String, turn : String, kind : String)
 /// each run was taken (its newest post's first sentence; its place where it is in the session's own chat) or its
 /// `all_done` (the turn's `need`), else `noop`. One ending with no state settles nothing: the turn after it takes them.
 /// Runs a report settled are left as it said. The jobs whose runs were settled, each once.
-pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail : Option[String], declared : Option[String], now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
+pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail : Option[String], declared : Option[String], now_ms : Int64, schedule_result~ : Option[(String, String, Int64) -> Result[Unit, sql_db::SqlError]] = None) -> Result[Array[String], sql_db::SqlError] {
   let jobs : Array[String] = []
   let error = match outcome {
     "failed" => Some(match detail { Some(d) if d != "" => d; _ => "failed" })
@@ -288,7 +303,7 @@ pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail 
     return Ok(jobs)
   }
   let open = absent((db.all)(
-    "SELECT id, job_id, COALESCE(bound_at, started_at) AS since FROM job_runs INDEXED BY job_runs_by_turn WHERE turn_id = ?1 AND outcome = 'running'",
+    "SELECT id, job_id, trigger_kind, COALESCE(bound_at, started_at) AS since FROM job_runs INDEXED BY job_runs_by_turn WHERE turn_id = ?1 AND outcome = 'running'",
     [base_codec::json_str(turn)],
   ), [])?
   if open.length() == 0 {
@@ -327,8 +342,12 @@ pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail 
       ],
     )?
     let job = row_str(r, "job_id")
-    if changed > 0 && !jobs.contains(job) {
-      jobs.push(job)
+    if changed > 0 {
+      if let Some(note) = schedule_result {
+        let trigger = row_str(r, "trigger_kind")
+        if trigger == "schedule" || trigger == "manual" { note(job, what.0, now_ms)? }
+      }
+      if !jobs.contains(job) { jobs.push(job) }
     }
   }
   Ok(jobs)

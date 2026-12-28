@@ -1149,8 +1149,8 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
             let th = ui::tree_theme()
             let (t_sz, t_ln) = th.text_size(.Ui)
             let (m_sz, m_ln) = th.text_size(.Meta)
-            let t_base = ui::line_baseline(sf::node_sp(meta, th.leading(.L6).unwrap_or(t_ln)), size=sf::node_sp(meta, t_sz), weight=500)
-            let m_base = ui::line_baseline(sf::node_sp(meta, th.leading(.L4_75).unwrap_or(m_ln)), size=sf::node_sp(meta, m_sz), weight=400)
+            let t_base = ui::line_baseline(sf::node_sp_line(meta, t_sz, th.leading(.L6).unwrap_or(t_ln)), size=sf::node_sp(meta, t_sz), weight=500)
+            let m_base = ui::line_baseline(sf::node_sp_line(meta, m_sz, th.leading(.L4_75).unwrap_or(m_ln)), size=sf::node_sp(meta, m_sz), weight=400)
             (0.0, sf::dmax(0.0, t_base - m_base))
           }), loc="src/sfdesk/attention.pion@stillfail")
           |> ignore
@@ -1188,8 +1188,8 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
                 // (as tall as the title's line, so the row keeps its height whichever of the two is there)
                 let side = fn() {
                   let th = ui::tree_theme()
-                  let (_, t_ln) = th.text_size(.Ui)
-                  Some(sf::node_sp(x, th.leading(.L6).unwrap_or(t_ln)))
+                  let (t_sz, t_ln) = th.text_size(.Ui)
+                  Some(sf::node_sp_line(x, t_sz, th.leading(.L6).unwrap_or(t_ln)))
                 }
                 x
                 .width(.By(side), loc="src/sfdesk/attention.pion@stillfail")

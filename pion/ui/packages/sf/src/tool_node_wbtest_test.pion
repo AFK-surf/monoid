@@ -175,8 +175,9 @@ test "a tool as a node pressed at each way in's moment, no frame drawn: a click,
   t.touch_raw(0, 1, cx, cy, t.time())
   t.touch_raw(2, 1, cx, cy, t.time())
   if !(presses() == 2) { panic("assert_eq failed at tool_node_wbtest.mbt:228: a finger's tap") }
-  // (the focus to it by Tab: the one stop there is, the old one taking none)
+  // (the focus to it by Tab: on from what was pressed to the old one after it, and back)
   t.key_told(ui::key_tab, 0, t.time())
+  t.key_told(ui::key_tab, ui::mod_shift_key, t.time())
   t.key_told(enter_code, 0, t.time())
   if !(presses() == 3) { panic("assert_eq failed at tool_node_wbtest.mbt:232: Enter") }
   t.key_told(space_code, 0, t.time())
