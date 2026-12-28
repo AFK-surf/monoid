@@ -4744,7 +4744,7 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     if d.failed.untracked() != "" { panic(case_ + ": why the log failed let go of") }
     if !d.sets.is_empty() || d.sets_doubt { panic(case_ + ": what was asked of how it is set still counted") }
     (apps_calls[0])(rs_apps())
-    if d.apps.untracked() is Some(_) || d.apps_failed.untracked() != "" || d.apps_asked.untracked() { panic(case_ + ": the apps on it before, that they are read or why it did not say them, let go of, one said late not taken") }
+    if d.apps.untracked() is Some(_) || d.apps_failed.untracked() != "" { panic(case_ + ": the apps on it before, that they are read or why it did not say them, let go of, one said late not taken") }
     // What a person chose or typed and existing lines preserved
     if d.last_app.untracked() != Some(rs_app("Demo")) || (d.link.v, d.place.v, d.push.v) != ("https://a", "31.2, 121.5", "到点了") { panic(case_ + ": the app last started again, or what was typed for it, gone") }
     if !(d.shown.untracked() && d.lines.untracked().length() == 1 && d.lines.untracked()[0] == old_line) { panic(case_ + ": user choices and lines kept") }

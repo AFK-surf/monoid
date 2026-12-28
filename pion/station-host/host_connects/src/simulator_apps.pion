@@ -29,6 +29,15 @@ fn parse_simulator_apps(raw : String, running : String) -> Result[Array[base_cod
   Ok(apps)
 }
 
+// Whether `app` is one of `apps` (parse_simulator_apps), still by `name` where that is said: the name a person was shown
+// as they were asked whether to take it off.
+fn simulator_app_there(apps : Array[base_codec::Json], app : String, name : String) -> Bool {
+  for row in apps {
+    if tab_string(row,"id") == app { return name == "" || tab_string(row,"name") == name }
+  }
+  false
+}
+
 fn SimulatorScreen::apps(self : SimulatorScreen, w : World, stop : host_runtime::CancelToken) -> Result[Array[base_codec::Json],String] {
   // simctl returns an old-style plist. The program text is constant and device ID is an argument.
   let raw = host_upkeep::command(w,stop,["/bin/sh","-c","\"$0\" listapps \"$1\" | /usr/bin/plutil -convert json -o - -",SIMCTL,self.udid],15000)?

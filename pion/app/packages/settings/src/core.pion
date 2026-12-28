@@ -345,7 +345,11 @@ pub fn failed_of(core : Core, calls : Array[String], on : Array[(String, String)
 /// Which failure of one of `calls` about what `on` names is the last one still told: when it was asked, so another each
 /// time (a switch's `refused`: @sf.switch_node); 0 for none.
 pub fn refused_of(core : Core, calls : Array[String], on : Array[(String, String)]) -> Int64 {
-  refused_among(doing_items(core), fn(d) { doing_matches(d, calls, on) })
+  let mut last = 0L
+  for d in doing_items(core) {
+    if d.stage == "failed" && doing_matches(d, calls, on) { last = if d.since > 0L { d.since } else { 1L } }
+  }
+  last
 }
 
 ///|
@@ -456,16 +460,6 @@ pub fn failed_among(items : ImmArray[core_bus::TypedDoing], of : (core_bus::Type
     }
   }
   why
-}
-
-///|
-/// Which of `items` that `of` takes is the last failure (refused_of's): when it was asked; 0 for none.
-pub fn refused_among(items : ImmArray[core_bus::TypedDoing], of : (core_bus::TypedDoing) -> Bool) -> Int64 {
-  let mut last = 0L
-  for d in items {
-    if d.stage == "failed" && of(d) { last = if d.since > 0L { d.since } else { 1L } }
-  }
-  last
 }
 
 ///|

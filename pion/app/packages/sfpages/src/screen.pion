@@ -489,18 +489,6 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
 }
 
 ///|
-/// What `ask` asks of a device, asked for the device, not for the window it is asked from: what is kept of a device is
-/// its page's, whichever windows have one, so its answers are taken after that window closed too (its page taken back to
-/// the first window, a movie on its way), when any other answer is let be (sfbase's shell_answers).
-fn device_asks[T](ask : () -> T) -> T {
-  let was = settings::answer_process.v
-  settings::answer_process.v = true
-  let asked = ask()
-  settings::answer_process.v = was
-  asked
-}
-
-///|
 /// A call nobody waits for (`screen.ack`): sent in order with the rest, its
 /// answer (or error) let go.
 fn screen_tell(src : sfbase::Source, name : String, params : collections::OrderedMap[String, codec::Json]) -> Unit {
@@ -521,6 +509,18 @@ fn screen_ack(src : sfbase::Source, s : ScreenSess, ts : Double, wait_us? : Doub
     params.set("waitUs", codec::Json::Number(wait_us, Option::None))
   }
   screen_tell(src, "screen.ack", params)
+}
+
+///|
+/// What `ask` asks of a device, asked for the device, not for the window it is asked from: what is kept of a device is
+/// its page's, whichever windows have one, so its answers are taken after that window closed too (its page taken back to
+/// the first window, a movie on its way), when any other answer is let be (sfbase's shell_answers).
+fn device_asks[T](ask : () -> T) -> T {
+  let was = settings::answer_process.v
+  settings::answer_process.v = true
+  let asked = ask()
+  settings::answer_process.v = was
+  asked
 }
 
 ///|

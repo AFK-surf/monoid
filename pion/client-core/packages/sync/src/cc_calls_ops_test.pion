@@ -868,6 +868,14 @@ test "memory.create, memory.delete and memory.put's resolveConflict map as ops.t
   }
 }
 
+test "screen.uninstall says the app's id and the name it was shown by, for its station to take it off by both" {
+  let params = base_codec::json_obj([("station", base_codec::json_str(OPS_WS + "/st1")), ("screen", base_codec::json_str("simulator:1")), ("app", base_codec::json_str("app.Demo")), ("name", base_codec::json_str("Demo")), ("ignored", base_codec::json_str("x"))])
+  match ops_request("screen.uninstall", params) {
+    OpResult::Ok(r) => cc_calls_ops_must(r.method == "POST" && r.path.ends_with("/uninstall") && base_codec::json_stringify(r.body.unwrap_or(base_codec::json_null())) == "{\"app\":\"app.Demo\",\"name\":\"Demo\"}", "its request: " + r.path + " " + base_codec::json_stringify(r.body.unwrap_or(base_codec::json_null())))
+    _ => cc_calls_ops_must(false, "screen.uninstall maps")
+  }
+}
+
 test "S3 target options are forwarded unchanged to the connection test" {
   let params = base_codec::json_obj([
     ("station", base_codec::json_str(OPS_WS + "/st1")),

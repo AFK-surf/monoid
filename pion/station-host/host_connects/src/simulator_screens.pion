@@ -521,15 +521,12 @@ fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : Simul
       let text = tab_string(args,"text")
       if app == "" || (verb == "push" && text.trim() == "") { return screen_admin_error(404,words.tr("station.screen.noApp",[])) }
       let apps = match device.apps(w,stop) { Ok(apps) => apps; Err(e) => return done(Err(e)) }
-      for row in apps {
-        if tab_string(row,"id") != app { continue }
-        return done(match verb {
-          "relaunch" => simulator_empty(host_upkeep::command(w,stop,[SIMCTL,"launch","--terminate-running-process",device.udid,app],15000))
-          "uninstall" => simulator_empty(device.command(w,stop,"uninstall",[app]))
-          _ => device.push(w,stop,app,text)
-        })
-      }
-      screen_admin_error(404,words.tr("station.screen.noApp",[]))
+      if !simulator_app_there(apps,app,tab_string(args,"name")) { return screen_admin_error(404,words.tr("station.screen.noApp",[])) }
+      done(match verb {
+        "relaunch" => simulator_empty(host_upkeep::command(w,stop,[SIMCTL,"launch","--terminate-running-process",device.udid,app],15000))
+        "uninstall" => simulator_empty(device.command(w,stop,"uninstall",[app]))
+        _ => device.push(w,stop,app,text)
+      })
     }
     ("GET","settings") => done(device.settings(w,stop,recording))
     ("POST","settings") => {

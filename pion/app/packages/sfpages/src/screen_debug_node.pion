@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
@@ -293,7 +292,7 @@ fn debug_push_open(s : ScreenSess, u : ScreenUi, at : DebugAt) -> Unit {
     debug_apps_node(v, s, d, "screen.push", fn(app) {
       let words = signals::untracked(line)
       here.close()
-      debug_act(s, d, "screen.push", [("app", codec::Json::String(app.id)), ("text", codec::Json::String(words))], sf::t("web-pages.screen.debug.pushed", args=[("name", app.name)]))
+      debug_act(s, d, "screen.push", [("app", codec::Json::String(app.id)), ("text", codec::Json::String(words))], sf::t("web-pages.screen.debug.pushed", args=[("name", debug_app_said(d, app))]))
     }, label="web-pages.screen.debug.pushGo", held=fn() { line() == "" })
   })
 }
@@ -314,37 +313,22 @@ fn debug_uninstall_open(s : ScreenSess, u : ScreenUi, at : DebugAt) -> Unit {
 }
 
 ///|
-/// Whether to take `app` off the device, asked on a page of its own at `at`: which one it is (its id too, where another
-/// has its name) and what goes with it, and at its foot the key that does it. The app as the device has it now: the key
-/// turns while its apps are asked for again or this one is being taken off already, and where it is not known to be there
-/// by that name any more the page goes back to the apps, for one to be chosen again. There is no way back from its key: a
-/// press of it before the question came to its place and stood there for a double click's time, or as soon after such a
-/// press, is no answer, wherever it was.
+/// Whether to take `app` off the device, asked on a page of its own at `at`: which one it is and what goes with it, and
+/// at its foot the key that does it, turning while that one is being taken off already. There is no way back from its
+/// key: faint, and taking no press, till the question came to its place and stood there for a double click's time, so
+/// that the second click of whoever chose the app is no answer.
 fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugApp) -> Unit {
   let d = u.logs
-  let going = debug_doing(s, ["screen.uninstall"], of=("app", app.id))
-  let name = fn() {
-    let which = debug_app_which(d, app)
-    if which == "" { app.name } else { app.name + " (" + which + ")" }
-  }
   debug_panel_open(u, "uninstall", at, sf::t("web-pages.screen.debug.uninstall"), fn(v, _) {
-    debug_apps_again(v, s, d)
-    v.reacts(fn() { collections::arr_any(d.apps.get().unwrap_or([]), fn(o) { o.id == app.id && o.name == app.name }) }, fn(there) {
-      // (its key pressed, it is closed for that)
-      if !there && !v.leaving_now() { sf::panel_back() |> ignore }
-    })
-    sf::panel_note_node(v, fn() { sf::t("web-pages.screen.debug.uninstallText", args=[("name", name())]) }, even=true, loc="src/sfpages/screen_debug_node.pion@stillfail")
+    sf::panel_note_node(v, fn() { sf::t("web-pages.screen.debug.uninstallText", args=[("name", debug_app_said(d, app))]) }, even=true, loc="src/sfpages/screen_debug_node.pion@stillfail")
   }, foot=fn(f, here) {
     sf::foot_spacer_node(f, loc="src/sfpages/screen_debug_node.pion@stillfail")
-    let mut from = f.cause_at() + ui::move_most_ms + ui::double_click_ms
+    let stood = signals::signal(false)
+    ui::after(f, ui::move_most_ms + ui::double_click_ms, fn() { stood.set(true) }, loc="src/sfpages/screen_debug_node.pion@stillfail") |> ignore
     sf::button_node(f, fn() { sf::t("web-pages.localStation.uninstallAction") }, fn() {
-      if f.cause_at() < from {
-        from = dmath::max(from, f.cause_at() + ui::double_click_ms)
-        return
-      }
       here.close()
       debug_uninstall(s, d, app)
-    }, busy=fn() { d.apps_asked.get() || going() }, tone=.DangerSolid, loc="src/sfpages/screen_debug_node.pion@stillfail")
+    }, busy=debug_doing(s, ["screen.uninstall"], of=("app", app.id)), disabled=fn() { !stood.get() }, tone=.DangerSolid, loc="src/sfpages/screen_debug_node.pion@stillfail")
     |> sf::comma_concentric_node(loc="src/sfpages/screen_debug_node.pion@stillfail")
   })
 }
@@ -363,19 +347,21 @@ fn debug_app_which(d : DebugLogs, app : DebugApp) -> String {
 }
 
 ///|
-/// `v` is about the apps on the device: they are asked of it again as it is back, where it was away or out of reach.
-fn debug_apps_again(v : view::View, s : ScreenSess, d : DebugLogs) -> Unit {
-  v.reacts(fn() { debug_up(s) }, fn(up) { if up != 0 { debug_apps_ask(s, d) } }, at_start=false)
+/// `app` in words: its name, its id after it where another of the device's apps has that name.
+fn debug_app_said(d : DebugLogs, app : DebugApp) -> String {
+  let which = debug_app_which(d, app)
+  if which == "" { app.name } else { app.name + " (" + which + ")" }
 }
 
 ///|
-/// The apps on the device in `v`, asked of it as they show, till then as it last said them, under `label` (its words'
-/// key), each with its id under its name where another has that: each pressed `chosen`, faint while `held`, turning while
-/// `op` is on its way for it. None to press: being read, none on it, or why it did not say, to be asked again there.
+/// The apps on the device in `v`, asked of it as they show and again as it is back, where it was away or out of reach,
+/// till then as it last said them, under `label` (its words' key), each with its id under its name where another has
+/// that: each pressed `chosen`, faint while `held`, turning while `op` is on its way for it. None to press: being read,
+/// none on it, or why it did not say, to be asked again there.
 fn debug_apps_node(v : view::View, s : ScreenSess, d : DebugLogs, op : String, chosen : (DebugApp) -> Unit, label? : String, held? : () -> Bool) -> Unit {
   let apps = fn() { d.apps.get().unwrap_or([]) }
   debug_apps_ask(s, d)
-  debug_apps_again(v, s, d)
+  v.reacts(fn() { debug_up(s) }, fn(up) { if up != 0 { debug_apps_ask(s, d) } }, at_start=false)
   sf::panel_group_node(v, fn() {
     match label {
       Some(name) => sf::t(name)

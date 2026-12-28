@@ -323,13 +323,6 @@ pub fn core_failed(src : Source, calls : Array[String], on : Array[(String, Stri
 }
 
 ///|
-/// Which failure of one of `calls` about what `on` names is the last one still told, another each time (a switch's
-/// `refused`: settings::refused_of); 0 for none.
-pub fn core_refused(src : Source, calls : Array[String], on : Array[(String, String)]) -> Int64 {
-  settings::refused_among(doing_now(src), fn(d) { settings::doing_matches(d, calls, on) })
-}
-
-///|
 /// A hidden chat leaves the ordinary list. Undo and a failed hide put it back.
 pub fn acted_here_hide(r : ChatRef, hidden : Bool) -> String {
   acted_here_row(if hidden { "hide" } else { "unhide" }, r, fn(x) { (x.hidden == Some(true)) == hidden }, absent=hidden)
