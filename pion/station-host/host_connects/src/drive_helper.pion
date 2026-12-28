@@ -331,9 +331,17 @@ fn helper_drive_rename(
   }
   let roots : Array[String] = [src.root_scope]
   if !roots.contains(dst.root_scope) { roots.push(dst.root_scope) }
-  let _ = hf.fs_stat(backend, src.entry, false, roots, prot, words)?
-  if hf.fs_stat(backend, dst.entry, false, roots, prot, words).is_ok() && http::ascii_lower(src.entry) != http::ascii_lower(dst.entry) {
-    return Err(d_err(409, "exists", "there is already one by that name"))
+  let source = hf.fs_stat(backend, src.entry, false, roots, prot, words)?
+  match hf.fs_stat(backend, dst.entry, false, roots, prot, words) {
+    Ok(target) => {
+      // A rename moves the link itself. Its resolved path only identifies its target.
+      let same_path = src.found == dst.found && http::ascii_lower(src.entry) == http::ascii_lower(dst.entry)
+      if source.is_symlink || target.is_symlink || !same_path {
+        return Err(d_err(409, "exists", "there is already one by that name"))
+      }
+    }
+    Err(e) if e.code == "not_found" => ()
+    Err(e) => return Err(e)
   }
   let _ = hf.fs_mkdir(backend, drive_parent_dir(dst.entry), true, roots, prot, words)?
   hf.fs_rename(backend, src.entry, dst.entry, roots, prot, words)?
