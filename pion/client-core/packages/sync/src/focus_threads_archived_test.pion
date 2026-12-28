@@ -1,0 +1,267 @@
+// Real-SQLite (4 KiB WAL) regression tests for `store::focus_threads`:
+// - Modern covering `chat_session`: 0 vs 2,000 archived rows on the same session stay flat in
+//   VM steps and cold page reads (eliminating the `+archived=0` O(N_archived) scan), and EQP
+//   uses `COVERING INDEX chat_session (station=? AND session=? AND archived=?)`.
+// - Legacy 2-col `chat_session(station, session)` alongside modern covering `chat_recent`:
+//   stays on `INDEX chat_session (station=? AND session=?)` with and without `ANALYZE`,
+//   proving plain equality arms without `unlikely(...)` would regress to `chat_recent`.
+// - `indexes_later.contains("chat_session")` uses the 3-branch form (single `chat_recent` pass).
+// - Direct `DROP INDEX chat_session` still executes without `no such index`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+extern "C" fn fta_mkdtemp(template : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn fta_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn fta_rmdir(path : Ptr) -> Int = "rmdir"
+extern "C" fn fta_getenv(key : Ptr) -> Ptr = "getenv"
+extern "C" fn fta_strlen(text : Ptr) -> Int64 = "strlen"
+
+fn fta_remove_dir(dir : String) -> Unit {
+  for name in ["account.db", "account.db-wal", "account.db-shm"] {
+    let _ = unsafe { fta_unlink((dir + "/" + name).as_cstr()) }
+  }
+  let _ = unsafe { fta_rmdir(dir.as_cstr()) }
+}
+
+fn fta_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("focus_threads_archived_test: " + msg)
+  }
+}
+
+fn fta_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("focus_threads_archived_test: sql error: " + e.message)
+  }
+}
+
+fn fta_eqp(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
+  let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, params)
+  let parts : Array[String] = []
+  for r in rows {
+    parts.push(sql::col_text(r, 3))
+  }
+  parts.join(" | ")
+}
+
+fn fta_count_substr(hay : String, needle : String) -> Int {
+  let mut count = 0
+  let mut pos = 0
+  let hlen = hay.length()
+  let nlen = needle.length()
+  if nlen == 0 { return 0 }
+  while pos + nlen <= hlen {
+    let idx = hay.slice(pos, hlen).index_of(needle)
+    if idx < 0 { break }
+    count += 1
+    pos = pos + idx + nlen
+  }
+  count
+}
+
+fn fta_temp_dir() -> String {
+  let tmp = unsafe { fta_getenv("TMPDIR".as_cstr()) }
+  let root = if ptr_is_null(tmp) || (unsafe { fta_strlen(tmp) }) == 0L { "/tmp" } else { unsafe { bytes_from_ptr(tmp, fta_strlen(tmp).to_int()) }.to_string() }
+  let template = (root + "/core-fta-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(unsafe { fta_mkdtemp(bytes_data_ptr(template)) }) {
+    panic("focus_threads_archived_test: cannot make temp dir")
+  }
+  unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
+}
+
+fn fta_open_wal(name : String, n_arch : Int, legacy_session : Bool, analyze : Bool) -> (effect::Runtime, sqlite_shell::SqliteShell, String) {
+  let dir = fta_temp_dir()
+  let path = dir + "/account.db"
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(name, path)
+  let db = fta_ok(store::open_account_db(sh.sh, name)).db
+  let _ = fta_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
+  let _ = fta_ok(db.exec(
+    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<3000) " +
+    "INSERT INTO chat(station,id,session,thread,archived,ord,json) " +
+    "SELECT 'ws/st','c'||i,'s'||i,i,0,i,'{}' FROM seq"
+  ))
+  if n_arch > 0 {
+    let _ = fta_ok(db.exec(
+      "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<" + n_arch.to_string() + ") " +
+      "INSERT INTO chat(station,id,session,thread,archived,ord,json) " +
+      "SELECT 'ws/st','arch'||i,'s1',10000+i,1,10000+i,'{}' FROM seq"
+    ))
+    let got_arch = sql::col_int(mt_rows(db, "SELECT count(*) FROM chat WHERE archived=1")[0], 0)
+    fta_must(got_arch == n_arch, "expected exactly " + n_arch.to_string() + " archived rows, got " + got_arch.to_string())
+  }
+  if legacy_session {
+    let _ = fta_ok(db.exec("DROP INDEX main.chat_session; CREATE INDEX main.chat_session ON chat (station, session)"))
+  }
+  if analyze {
+    let _ = fta_ok(db.exec("ANALYZE"))
+  }
+  let _ = fta_ok(db.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+  db.close()
+  (rt, sh, dir)
+}
+
+fn fta_measure_raw_cold(
+  sh : sqlite_shell::SqliteShell,
+  name : String,
+  stmt : String,
+  station : String,
+  a : String,
+  b : String,
+) -> (Int64, Int64, Int) {
+  let reader = fta_ok(store::open_account_db(sh.sh, name)).db
+  let file = match sh.db_of(reader.id) {
+    Some(d) => d
+    None => panic("focus_threads_archived_test: missing db_of")
+  }
+  let from = sh.ran.length()
+  let miss0 = file.cache_misses()
+  let mut count = 0
+  match reader.query_each(stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(a), sql::SqlParam::Text(b)], fn(_row) {
+    count += 1
+    true
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("focus_threads_archived_test: raw query failed: " + e.message)
+  }
+  let misses = file.cache_misses() - miss0
+  let steps = sto_total_vm_steps(sh, from)
+  reader.close()
+  (steps, misses, count)
+}
+
+fn fta_measure_fn_cold(
+  sh : sqlite_shell::SqliteShell,
+  name : String,
+  station : String,
+  a : String,
+  b : String,
+) -> (Int64, Int64, Array[(String, String, Int)], String) {
+  let reader = fta_ok(store::open_account_db(sh.sh, name)).db
+  let file = match sh.db_of(reader.id) {
+    Some(d) => d
+    None => panic("focus_threads_archived_test: missing db_of")
+  }
+  let from = sh.ran.length()
+  let miss0 = file.cache_misses()
+  let rows = store::focus_threads(reader, station, a, b)
+  let misses = file.cache_misses() - miss0
+  let steps = sto_total_vm_steps(sh, from)
+  let used_sql = if sh.ran.length() > from { sh.ran[from] } else { "" }
+  reader.close()
+  (steps, misses, rows, used_sql)
+}
+
+let FTA_OLD_SQL : String =
+"SELECT thread, id, session FROM chat WHERE station=?1 AND archived=0 AND id=?2" +
+" UNION ALL SELECT thread, id, session FROM chat WHERE station=?1 AND archived=0 AND id=?3 AND ?3<>?2" +
+" UNION ALL SELECT thread, id, session FROM chat WHERE station=?1 AND +archived=0 AND session IN (?2,?3) AND id NOT IN (?2,?3) LIMIT 3"
+
+let FTA_PLAIN_4_SQL : String =
+"SELECT thread, id, session FROM chat WHERE station=?1 AND archived=0 AND id=?2" +
+" UNION ALL SELECT thread, id, session FROM chat WHERE station=?1 AND archived=0 AND id=?3 AND ?3<>?2" +
+" UNION ALL SELECT thread, id, session FROM chat WHERE station=?1 AND session=?2 AND archived=0 AND id NOT IN (?2,?3)" +
+" UNION ALL SELECT thread, id, session FROM chat WHERE station=?1 AND session=?3 AND ?3<>?2 AND archived=0 AND id NOT IN (?2,?3) LIMIT 3"
+
+test "focus_threads: modern covering chat_session stays flat across 0 vs 2000 archived rows" (world : World) {
+  let params = [base_codec::json_str("ws/st"), base_codec::json_str("s1"), base_codec::json_str("s2")]
+  for analyze in [false, true] {
+    let tag = if analyze { "analyze" } else { "no-analyze" }
+    let (_rt0, sh0, dir0) = fta_open_wal("fta-mod-0-" + tag, 0, false, analyze)
+    let (_rt2, sh2, dir2) = fta_open_wal("fta-mod-2k-" + tag, 2000, false, analyze)
+
+    let (old_s0, old_m0, old_n0) = fta_measure_raw_cold(sh0, "fta-mod-0-" + tag, FTA_OLD_SQL, "ws/st", "s1", "s2")
+    let (old_s2, old_m2, old_n2) = fta_measure_raw_cold(sh2, "fta-mod-2k-" + tag, FTA_OLD_SQL, "ws/st", "s1", "s2")
+    fta_must(old_n0 == 2 && old_n2 == 2, tag + ": old sql returned 2 rows")
+
+    let (new_s0, new_m0, rows0, sql0) = fta_measure_fn_cold(sh0, "fta-mod-0-" + tag, "ws/st", "s1", "s2")
+    let (new_s2, new_m2, rows2, sql2) = fta_measure_fn_cold(sh2, "fta-mod-2k-" + tag, "ws/st", "s1", "s2")
+    fta_must(rows0.length() == 2 && rows0.contains(("c1", "s1", 1)) && rows0.contains(("c2", "s2", 2)), tag + ": 0-arch rows")
+    fta_must(rows2.length() == 2 && rows2.contains(("c1", "s1", 1)) && rows2.contains(("c2", "s2", 2)), tag + ": 2k-arch rows")
+    fta_must(sql0 == sql2, tag + ": same SQL used")
+    fta_must(new_s2 == new_s0, tag + ": VM steps flat 0->2000: " + new_s0.to_string() + " -> " + new_s2.to_string())
+    fta_must(new_m2 == new_m0, tag + ": cold misses flat 0->2000: " + new_m0.to_string() + " -> " + new_m2.to_string())
+    fta_must(new_s2 * 10L < old_s2, tag + ": 2k-arch steps << old: " + new_s2.to_string() + " vs " + old_s2.to_string())
+
+    let db2 = fta_ok(store::open_account_db(sh2.sh, "fta-mod-2k-" + tag)).db
+    let plan = fta_eqp(db2, sql2, params)
+    io_println(world, "[focus_threads mod " + tag + "] old_0=" + old_s0.to_string() + "st/" + old_m0.to_string() + "miss old_2k=" + old_s2.to_string() + "st/" + old_m2.to_string() + "miss new_0=" + new_s0.to_string() + "st/" + new_m0.to_string() + "miss new_2k=" + new_s2.to_string() + "st/" + new_m2.to_string() + "miss plan=" + plan)
+    fta_must(fta_count_substr(plan, "USING COVERING INDEX chat_session (station=? AND session=? AND archived=?)") == 2, tag + ": covering chat_session 3-col seek x2: " + plan)
+    fta_must(!plan.contains("chat_recent"), tag + ": must not touch chat_recent: " + plan)
+    db2.close()
+    sh0.dispose()
+    sh2.dispose()
+    fta_remove_dir(dir0)
+    fta_remove_dir(dir2)
+  }
+}
+
+test "focus_threads: legacy 2-col chat_session stays on chat_session without chat_recent regression" (world : World) {
+  let params = [base_codec::json_str("ws/st"), base_codec::json_str("s1"), base_codec::json_str("s2")]
+  for analyze in [false, true] {
+    let tag = if analyze { "analyze" } else { "no-analyze" }
+    let (_rt, sh, dir) = fta_open_wal("fta-leg-" + tag, 2000, true, analyze)
+    // Writable open keeps legacy 2-col `chat_session` on disk and sets `indexes_later["chat_session"]`.
+    let (def_s, def_m, def_rows, def_sql) = fta_measure_fn_cold(sh, "fta-leg-" + tag, "ws/st", "s1", "s2")
+    fta_must(def_rows.length() == 2 && def_rows.contains(("c1", "s1", 1)) && def_rows.contains(("c2", "s2", 2)), tag + ": legacy deferred rows")
+    let db = fta_ok(store::open_account_db(sh.sh, "fta-leg-" + tag)).db
+    fta_must(db.indexes_later.contains("chat_session"), tag + ": writable open defers legacy chat_session")
+    let def_plan = fta_eqp(db, def_sql, params)
+    io_println(world, "[focus_threads leg-deferred " + tag + "] new_2k=" + def_s.to_string() + "st/" + def_m.to_string() + "miss plan=" + def_plan)
+    fta_must(fta_count_substr(def_plan, "USING INDEX chat_session (station=? AND session=?)") == 1, tag + ": deferred legacy chat_session seek: " + def_plan)
+    fta_must(!def_plan.contains("chat_recent") && !def_plan.contains("chat_project") && !def_plan.contains("(archived=?)"), tag + ": deferred legacy must not scan archived=?: " + def_plan)
+
+    // Non-deferred path (e.g. read-only open where legacy `chat_session` is on `chat` and not in `indexes_later`).
+    let _ = db.indexes_later.remove("chat_session")
+    let from_nd = sh.ran.length()
+    let nd_rows = store::focus_threads(db, "ws/st", "s1", "s2")
+    let nd_sql = sh.ran[from_nd]
+    let nd_s = sto_total_vm_steps(sh, from_nd)
+    fta_must(nd_rows.length() == 2 && nd_rows.contains(("c1", "s1", 1)) && nd_rows.contains(("c2", "s2", 2)), tag + ": legacy non-deferred rows")
+    // Verify the test itself detects the plain-equality regression under unanalyzed modern covering indexes + legacy 2-col chat_session.
+    let plain_plan = fta_eqp(db, FTA_PLAIN_4_SQL, params)
+    if !analyze {
+      fta_must(!plain_plan.contains("chat_session") && plain_plan.contains("(archived=?)"), tag + ": control plain-4 regresses off chat_session to archived=? scan: " + plain_plan)
+    }
+    let plan = fta_eqp(db, nd_sql, params)
+    io_println(world, "[focus_threads leg-active " + tag + "] new_2k=" + nd_s.to_string() + "st plan=" + plan + " plain_plan=" + plain_plan)
+    fta_must(fta_count_substr(plan, "USING INDEX chat_session (station=? AND session=?)") == 2, tag + ": legacy chat_session 2-col seek x2: " + plan)
+    fta_must(!plan.contains("chat_recent") && !plan.contains("chat_project") && !plan.contains("(archived=?)"), tag + ": must not regress to archived=? scan: " + plan)
+    db.close()
+    sh.dispose()
+    fta_remove_dir(dir)
+  }
+}
+
+test "focus_threads: deferred chat_session uses 3-branch single scan and dropped chat_session still runs" (world : World) {
+  let params = [base_codec::json_str("ws/st"), base_codec::json_str("s1"), base_codec::json_str("s2")]
+  let (_rt, sh, dir) = fta_open_wal("fta-defer", 0, false, false)
+  let db = fta_ok(store::open_account_db(sh.sh, "fta-defer")).db
+
+  // Deferred branch: 3-branch `+archived=0` query runs a single station-scoped PK scan when `chat_session` is absent.
+  let _ = fta_ok(db.exec("DROP INDEX main.chat_session"))
+  db.indexes_later.set("chat_session", true)
+  let from_d = sh.ran.length()
+  let rows_d = store::focus_threads(db, "ws/st", "s1", "s2")
+  fta_must(rows_d.length() == 2 && rows_d.contains(("c1", "s1", 1)) && rows_d.contains(("c2", "s2", 2)), "deferred rows")
+  let defer_sql = sh.ran[from_d]
+  let defer_plan = fta_eqp(db, defer_sql, params)
+  io_println(world, "[focus_threads defer] plan=" + defer_plan)
+  fta_must(fta_count_substr(defer_plan, "UNION ALL") == 2, "deferred uses 3 branches: " + defer_plan)
+  fta_must(fta_count_substr(defer_plan, "(station=?)") == 1 && !defer_plan.contains("chat_session"), "deferred scans single station once: " + defer_plan)
+
+  // Non-deferred branch with `chat_session` dropped directly (matches focus_threads_test.pion:34).
+  let _ = db.indexes_later.remove("chat_session")
+  let rows_drop = store::focus_threads(db, "ws/st", "s1", "s2")
+  fta_must(rows_drop.length() == 2 && rows_drop.contains(("c1", "s1", 1)) && rows_drop.contains(("c2", "s2", 2)), "dropped chat_session rows")
+  db.close()
+  sh.dispose()
+  fta_remove_dir(dir)
+}

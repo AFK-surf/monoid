@@ -266,7 +266,7 @@ fn MemberEvents::local_viewer(self : MemberEvents) -> host_mesh::Viewer {
     Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => field(c,"workspace"); Err(_) => "" }
     Err(_) => ""
   }
-  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",sub:"local",email:"local",name:"local",role:"owner",workspace:ws,device:"local",home:true,lock_base:None,lock_proof:None}
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false,sub:"local",email:"local",name:"local",role:"owner",workspace:ws,device:"local",home:true,lock_base:None,lock_proof:None}
 }
 
 fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Option[String], out : host_runtime::Mailbox[String], had_shared~ : Bool = true) -> Int64 {

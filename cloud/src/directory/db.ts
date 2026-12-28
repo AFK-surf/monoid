@@ -1,4 +1,4 @@
-import { CAP_ORG_AGENT_LIMITS, CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
+import { CAP_ORG_AGENT_LIMITS, CAP_ORG_DEVICE_POLICY, CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
 import { NO_ENTERPRISE, type DirectoryEnterprise } from "../enterprise";
 import type { DirectoryCompute } from "./l4es";
 import type { StationGarden } from "./garden";
@@ -243,10 +243,12 @@ export class DirectoryDb {
   }
 
   recordStationCaps(station: string, caps: string, host: DirectoryHost): boolean {
-    const onewayChanged = this.stationHasOrgOneway(station) !== hasCap(caps, CAP_ORG_ONEWAY) ||
-      this.stationHasOrgOnewayCtrl(station) !== hasCap(caps, CAP_ORG_ONEWAY_CTRL);
+    const prevCaps = this.one("SELECT caps FROM station_caps WHERE station = ?", station)?.caps as string | null | undefined;
+    const onewayChanged = hasCap(prevCaps, CAP_ORG_ONEWAY) !== hasCap(caps, CAP_ORG_ONEWAY) ||
+      hasCap(prevCaps, CAP_ORG_ONEWAY_CTRL) !== hasCap(caps, CAP_ORG_ONEWAY_CTRL);
     const notifyEnterprise = onewayChanged ||
-      this.stationHasCap(station, CAP_ORG_AGENT_LIMITS) !== hasCap(caps, CAP_ORG_AGENT_LIMITS);
+      hasCap(prevCaps, CAP_ORG_AGENT_LIMITS) !== hasCap(caps, CAP_ORG_AGENT_LIMITS) ||
+      hasCap(prevCaps, CAP_ORG_DEVICE_POLICY) !== hasCap(caps, CAP_ORG_DEVICE_POLICY);
     this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
     if (notifyEnterprise) host.enterprise.onStationCapsChanged(station);
     return onewayChanged;

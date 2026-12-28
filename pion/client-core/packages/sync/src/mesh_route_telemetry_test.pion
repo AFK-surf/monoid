@@ -1,0 +1,182 @@
+// Tests for Pion ClientCore `mesh.route` telemetry sanitization (`client_trace.pion`):
+// - `stillfail.why` preserves only the bounded route-change enum values on `mesh.route`.
+// - Official relays from `/v1/me` keep their normalized host[:port] in `stillfail.from` / `stillfail.to`.
+// - Path categories (`direct`, `lan`, `tailnet`, `main`, `unpinned`, `hub`) are preserved verbatim.
+// - Non-official relays, bare IPs, and authorities containing userinfo (`@`) fold to `"relay"`.
+// - Non-`mesh.route` spans drop `why` and fold `from`/`to` to categories only.
+
+import "base_codec"
+import "effect"
+import "mesh"
+import "store"
+
+fn mroute_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("mesh_route_telemetry: " + msg)
+  }
+}
+
+test "mesh.route telemetry preserves why allowlist and official relay hosts without PII" {
+  let core = dp_core(effect::Runtime::new(), HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let me_json = "{\"user\":{\"sub\":\"u-1\"},\"workspaces\":[],\"relay_urls\":[\"https://35.217.153.225/\",\"https://zj1.relay.monoid.build:43340\",\"https://demo@relay.example:443/p?q=1\"],\"relay_entries\":[\"https://app.monoid.build:443/\"]}"
+  let _ = store::put_account_doc(core.db, "me", me_json)
+
+  let tracer = core.client_mesh_trace()
+
+  // 1. Official relay -> official relay with why=degraded (and query stripped).
+  let s1 = (tracer.start_fn)("mesh.route", None)
+  (s1.own_fn)("why", mesh::SpanValue::Str("degraded"))
+  (s1.own_fn)("from", mesh::SpanValue::Str("https://ZJ1.relay.monoid.build:43340/?token=secret-tok"))
+  (s1.own_fn)("to", mesh::SpanValue::Str("https://35.217.153.225:443/"))
+  (s1.end_fn)()
+
+  // 2. Private relay / raw IP with query -> folded to "relay", invalid why dropped.
+  let s2 = (tracer.start_fn)("mesh.route", None)
+  (s2.own_fn)("why", mesh::SpanValue::Str("secret-reason"))
+  (s2.own_fn)("from", mesh::SpanValue::Str("https://corp-secret.acme.internal:8443/?k=val"))
+  (s2.own_fn)("to", mesh::SpanValue::Str("https://10.20.30.40:9000/"))
+  (s2.end_fn)()
+
+  // 3. Path categories stay verbatim (including hub and unpinned).
+  let s3 = (tracer.start_fn)("mesh.route", None)
+  (s3.own_fn)("why", mesh::SpanValue::Str("direct"))
+  (s3.own_fn)("from", mesh::SpanValue::Str("lan"))
+  (s3.own_fn)("to", mesh::SpanValue::Str("direct"))
+  (s3.end_fn)()
+
+  let s4 = (tracer.start_fn)("mesh.route", None)
+  (s4.own_fn)("why", mesh::SpanValue::Str("lost"))
+  (s4.own_fn)("from", mesh::SpanValue::Str("main"))
+  (s4.own_fn)("to", mesh::SpanValue::Str("tailnet"))
+  (s4.end_fn)()
+
+  let s5 = (tracer.start_fn)("mesh.route", None)
+  (s5.own_fn)("why", mesh::SpanValue::Str("better"))
+  (s5.own_fn)("from", mesh::SpanValue::Str("hub"))
+  (s5.own_fn)("to", mesh::SpanValue::Str("unpinned"))
+  (s5.end_fn)()
+
+  // 4. Bare IPs and userinfo authorities (including poisoned /v1/me entry).
+  let s6 = (tracer.start_fn)("mesh.route", None)
+  (s6.own_fn)("from", mesh::SpanValue::Str("10.20.30.40"))
+  (s6.own_fn)("to", mesh::SpanValue::Str("35.217.153.225"))
+  (s6.end_fn)()
+
+  let s7 = (tracer.start_fn)("mesh.route", None)
+  (s7.own_fn)("from", mesh::SpanValue::Str("https://alice:hunter2@zj1.relay.monoid.build:43340/"))
+  (s7.own_fn)("to", mesh::SpanValue::Str("https://demo@relay.example:443/p?q=1"))
+  (s7.end_fn)()
+
+  // 5. All remaining valid route why values pass.
+  for reason in ["main", "better", "lan", "slow", "asked"] {
+    let s = (tracer.start_fn)("mesh.route", None)
+    (s.own_fn)("why", mesh::SpanValue::Str(reason))
+    (s.end_fn)()
+  }
+
+  // 6. Non-mesh.route span drops why and folds from/to to categories only.
+  let other = (tracer.start_fn)("mesh.race", None)
+  (other.own_fn)("why", mesh::SpanValue::Str("degraded"))
+  (other.own_fn)("from", mesh::SpanValue::Str("https://35.217.153.225/"))
+  (other.own_fn)("to", mesh::SpanValue::Str("https://zj1.relay.monoid.build:43340/"))
+  (other.end_fn)()
+
+  let spans = core.take_client_spans()
+  mroute_must(spans.length() == 13, "expected 13 spans, got " + spans.length().to_string())
+  let all_json = base_codec::json_stringify(base_codec::json_arr(spans))
+  mroute_must(!all_json.contains("corp-secret"), "must never leak custom relay domain")
+  mroute_must(!all_json.contains("10.20.30.40"), "must never leak custom/bare relay IP")
+  mroute_must(!all_json.contains("secret-reason"), "must drop invalid why")
+  mroute_must(!all_json.contains("secret-tok"), "must strip query string")
+  mroute_must(!all_json.contains("alice") && !all_json.contains("hunter2"), "must drop userinfo")
+  mroute_must(!all_json.contains("demo") && !all_json.contains("relay.example") && !all_json.contains("p?q=1"), "must reject identical userinfo entry in /v1/me and span")
+
+  let j1 = base_codec::json_stringify(spans[0])
+  mroute_must(
+    j1.contains("\"stillfail.why\":\"degraded\"") &&
+    j1.contains("\"stillfail.from\":\"zj1.relay.monoid.build:43340\"") &&
+    j1.contains("\"stillfail.to\":\"35.217.153.225\""),
+    "s1 official route fields: " + j1,
+  )
+
+  let j2 = base_codec::json_stringify(spans[1])
+  mroute_must(
+    !j2.contains("stillfail.why") &&
+    j2.contains("\"stillfail.from\":\"relay\"") &&
+    j2.contains("\"stillfail.to\":\"relay\""),
+    "s2 private route fields sanitized: " + j2,
+  )
+
+  let j3 = base_codec::json_stringify(spans[2])
+  mroute_must(
+    j3.contains("\"stillfail.why\":\"direct\"") &&
+    j3.contains("\"stillfail.from\":\"lan\"") &&
+    j3.contains("\"stillfail.to\":\"direct\""),
+    "s3 categories preserved: " + j3,
+  )
+
+  let j4 = base_codec::json_stringify(spans[3])
+  mroute_must(
+    j4.contains("\"stillfail.why\":\"lost\"") &&
+    j4.contains("\"stillfail.from\":\"main\"") &&
+    j4.contains("\"stillfail.to\":\"tailnet\""),
+    "s4 main/tailnet preserved: " + j4,
+  )
+
+  let j5 = base_codec::json_stringify(spans[4])
+  mroute_must(
+    j5.contains("\"stillfail.why\":\"better\"") &&
+    j5.contains("\"stillfail.from\":\"hub\"") &&
+    j5.contains("\"stillfail.to\":\"unpinned\""),
+    "s5 hub/unpinned preserved: " + j5,
+  )
+
+  let j6 = base_codec::json_stringify(spans[5])
+  mroute_must(
+    j6.contains("\"stillfail.from\":\"relay\"") &&
+    j6.contains("\"stillfail.to\":\"35.217.153.225\""),
+    "s6 bare private IP folded while bare official IP kept: " + j6,
+  )
+
+  let j7 = base_codec::json_stringify(spans[6])
+  mroute_must(
+    j7.contains("\"stillfail.from\":\"relay\"") &&
+    j7.contains("\"stillfail.to\":\"relay\""),
+    "s7 userinfo and poisoned /v1/me entry folded to relay: " + j7,
+  )
+
+  let expected = ["main", "better", "lan", "slow", "asked"]
+  for i in 0..<expected.length() {
+    let j = base_codec::json_stringify(spans[7 + i])
+    mroute_must(j.contains("\"stillfail.why\":\"" + expected[i] + "\""), "allowed why " + expected[i] + ": " + j)
+  }
+
+  let jo = base_codec::json_stringify(spans[12])
+  mroute_must(
+    !jo.contains("stillfail.why") &&
+    jo.contains("\"stillfail.from\":\"relay\"") &&
+    jo.contains("\"stillfail.to\":\"relay\""),
+    "mesh.race ignores route-only why and hostnames: " + jo,
+  )
+
+  core.stop()
+}
+
+test "mesh.route telemetry fails closed to relay when /v1/me is absent" {
+  let core = dp_core(effect::Runtime::new(), HeldStation::new())
+  core.init_client_reporting(base_codec::json_obj([]))
+  let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
+  let tracer = core.client_mesh_trace()
+  let s = (tracer.start_fn)("mesh.route", None)
+  (s.own_fn)("why", mesh::SpanValue::Str("degraded"))
+  (s.own_fn)("from", mesh::SpanValue::Str("https://unknown.example.com/"))
+  (s.own_fn)("to", mesh::SpanValue::Str("https://app.monoid.build/"))
+  (s.end_fn)()
+  let j = base_codec::json_stringify(core.take_client_spans()[0])
+  mroute_must(!j.contains("unknown.example.com") && !j.contains("app.monoid.build"), "never leaks host when /v1/me absent: " + j)
+  mroute_must(j.contains("\"stillfail.from\":\"relay\"") && j.contains("\"stillfail.to\":\"relay\""), "folds to relay: " + j)
+  mroute_must(j.contains("\"stillfail.why\":\"degraded\""), "why still kept: " + j)
+  core.stop()
+}

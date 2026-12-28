@@ -9,8 +9,9 @@
 //   hot sessions so in-process trusted commits stay warm; closes and seals (Layer A: skips
 //   checkpoint/fsync when clean and `.seal` is present and valid) on idle, backoff, low disk
 //   (`<256 MiB`), `RecoverableDrop`, or stop/shutdown.
-// - Interrupted cold builds (`active_is_new && !scan_done`) preserve `active_gen`, `active_is_new`,
-//   and the scan cursor so resuming continues the same unpublished generation without losing hot
+// - Interrupted cold builds (`active_is_new && !scan_done`) and unpublished compaction rotations
+//   (`cur_g > 0L` with a verified unsealed `g > cur_g` candidate) preserve `active_gen`,
+//   `active_is_new`, and resume the same unpublished generation across restarts without losing hot
 //   sessions or leaving orphan generations.
 // - Urgent queue (`pop_history_sidecar_urgent_item`) always runs before background scanning;
 //   processes AT MOST 1 file per step and yields (`Ok(false)`). Busy seal errors retry cleanly
@@ -157,7 +158,7 @@ fn HistorySidecarWorkerState::flush_and_close(
 }
 
 fn ReadIndexBuilder::history_sidecar_keep_open_on_idle(self : ReadIndexBuilder) -> Bool {
-  if self.fg_writes.load() <= 0 || self.handover_open.load() == 0 || host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) { return false }
+  if self.handover_open.load() == 0 || host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) { return false }
   self.pending.with_lock(fn(p) { p.contains(KEY_HISTORY_SIDECAR) })
 }
 
@@ -195,27 +196,22 @@ fn HistorySidecarWorkerState::ensure_writer_open(
       builders_search::HistoryCurrentRead::V2(g) => g
       builders_search::HistoryCurrentRead::Missing | builders_search::HistoryCurrentRead::LegacyV1(_) => 0L
     }
-    if self.force_new_gen {
-      let max_g = list_history_sidecar_max_gen(dir)?
-      self.active_gen = next_history_gen(max_g, cur_g, self.next_gen_hint)?
-      self.active_is_new = true
-      cleanup_orphan_history_sidecar_gens(data, dir, cur_g, self.active_gen)
-    } else if cur_g == 0L {
-      let (init_g, resumed) = choose_initial_history_gen(dir)?
-      self.active_gen = init_g; self.active_is_new = true
-      if resumed { self.opened_resumed = true; self.active_used_sync_off = true }
-      cleanup_orphan_history_sidecar_gens(data, dir, 0L, init_g)
-    } else {
-      self.active_gen = cur_g; self.active_is_new = false
-      cleanup_orphan_history_sidecar_gens(data, dir, cur_g, cur_g)
-    }
+    self.select_open_gen(data, dir, cur_g)?
     self.active_base_current = cur_st
     self.active_gen_path = builders_search::history_sidecar_db_path(data, self.active_gen)
     self.active_gen_fid = ""
-    self.force_new_gen = false; self.next_gen_hint = 0L
   }
   self.open_writer_count = self.open_writer_count + 1
-  let wr = builders_search::HistorySidecarWriter::open(self.active_gen_path, db_path)?
+  let wr = match builders_search::HistorySidecarWriter::open(self.active_gen_path, db_path) {
+    Ok(x) => x
+    Err(e) => {
+      if self.active_gen_fid == "" && is_busy_msg(e) {
+        self.clear_active()
+      }
+      return Err(e)
+    }
+  }
+  self.force_new_gen = false; self.next_gen_hint = 0L
   self.active_gen_fid = wr.file_id()
   if self.active_is_new {
     match self.verify_active_pointer(data) {
@@ -692,7 +688,8 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
   now_ms_fn~ : () -> Int64 = host_shim::now_ms,
 ) -> Result[Bool, builders_core::StepError] {
   let next_att = if from_retry { retry_attempts + 1 } else { 0 }
-  if state.is_in_failed_cooldown(fpath, now) {
+  let eff_force = force_rebuild || state.racy_retry_has_force_rebuild(fpath)
+  if !eff_force && state.should_skip_perm_error(data, fpath) {
     return Ok(true)
   }
   let unpack = Some(fn(raw : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
@@ -701,12 +698,12 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
       None => Err("zstd_unpack_unavailable")
     }
   })
-  let eff_force = force_rebuild || state.racy_retry_has_force_rebuild(fpath)
   let cancel_cb = Some(fn() -> Bool {
     host_runtime::cancelled(self.stop) ||
     host_runtime::cancelled(self.parent_stop) ||
     self.fg_writes.load() > 0
   })
+  let pre_stamp = history_live_stamp_of(fpath)
   match wr.index_file(
     fpath,
     rt,
@@ -719,15 +716,17 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     is_cancelled=cancel_cb,
   ) {
     Ok(builders_search::HistoryIndexFileOutcome::UpToDate) => {
+      state.clear_perm_error(data, fpath)
       if !eff_force { state.remove_racy_retry(fpath) }
       Ok(true)
     }
     Ok(builders_search::HistoryIndexFileOutcome::SkippedEmpty) => {
+      state.clear_perm_error(data, fpath)
       state.remove_racy_retry(fpath)
       Ok(true)
     }
     Ok(builders_search::HistoryIndexFileOutcome::Deleted) => {
-      state.clear_failed_cooldown(fpath)
+      state.clear_perm_error(data, fpath)
       state.remove_racy_retry(fpath)
       state.cnt_pruned = state.cnt_pruned + 1
       state.dirty = true
@@ -739,7 +738,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
       Ok(false)
     }
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => {
-      state.clear_failed_cooldown(fpath)
+      state.clear_perm_error(data, fpath)
       state.remove_racy_retry(fpath)
       state.cnt_indexed = state.cnt_indexed + 1
       state.cnt_blocks = state.cnt_blocks + blks.to_int64()
@@ -747,7 +746,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
       Ok(true)
     }
     Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, blks, _)) => {
-      state.clear_failed_cooldown(fpath)
+      state.clear_perm_error(data, fpath)
       if !eff_force { state.remove_racy_retry(fpath) }
       state.cnt_delta = state.cnt_delta + 1
       state.cnt_blocks = state.cnt_blocks + blks.to_int64()
@@ -755,7 +754,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
       Ok(true)
     }
     Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, blks, _)) => {
-      state.clear_failed_cooldown(fpath)
+      state.clear_perm_error(data, fpath)
       state.remove_racy_retry(fpath)
       state.cnt_rebuilt = state.cnt_rebuilt + 1
       state.cnt_blocks = state.cnt_blocks + blks.to_int64()
@@ -784,7 +783,7 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
       }
       if is_permanent_history_file_error(e) {
         state.remove_racy_retry(fpath)
-        state.record_failed_cooldown(fpath, now_ms_fn())
+        state.record_perm_error(data, fpath, pre_stamp)
       } else {
         state.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=eff_force, attempts=next_att)
       }

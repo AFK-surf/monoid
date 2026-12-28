@@ -573,9 +573,16 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       }
     }
     let apply = fn() {
-      ordered.set(shown)
-      sidebar_publish(rows, names, by_name, day_lines, lines)
-      revision.set(revision.untracked() + 1)
+      signals::start_batch()
+      let days_changed = !physical_equal(prev_days, shown)
+      if days_changed {
+        ordered.set(shown)
+      }
+      let rows_changed = sidebar_publish_changed(rows, names, by_name, day_lines, lines)
+      if days_changed || rows_changed {
+        revision.set(revision.untracked() + 1)
+      }
+      signals::end_batch()
     }
     let needs_transition = if curtain_plan.v is Some(_) {
       true
@@ -2710,20 +2717,28 @@ fn sidebar_update_needs_transition(prev_days : Array[sfbase::ChatDay], shown : A
 
 ///|
 fn sidebar_publish(rows : signals::KeyedList[String, sfbase::ChatItem], names : Array[String], by_name : collections::OrderedMap[String, sfbase::ChatItem], day_lines : signals::Signal[Array[String]], lines : Array[String]) -> Unit {
+  sidebar_publish_changed(rows, names, by_name, day_lines, lines) |> ignore
+}
+
+///|
+fn sidebar_publish_changed(rows : signals::KeyedList[String, sfbase::ChatItem], names : Array[String], by_name : collections::OrderedMap[String, sfbase::ChatItem], day_lines : signals::Signal[Array[String]], lines : Array[String]) -> Bool {
+  let mut changed = false
+  signals::start_batch()
   if names == rows.peek_keys() {
-    let mut batched = false
     for name in names {
       let item = collections::opt_unwrap(collections::ordered_map_get_mapkey(by_name, name))
       if rows.peek(name) is Some(prev) && physical_equal(prev, item) { continue }
-      if !batched {
-        signals::start_batch()
-        batched = true
-      }
       rows.put(name, item)
+      changed = true
     }
-    if batched { signals::end_batch() }
   } else {
     rows.reset(names, by_name)
+    changed = true
   }
-  if lines != day_lines.untracked() { day_lines.set(lines) }
+  if lines != day_lines.untracked() {
+    day_lines.set(lines)
+    changed = true
+  }
+  signals::end_batch()
+  changed
 }

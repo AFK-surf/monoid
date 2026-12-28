@@ -156,3 +156,50 @@ test "what reads how far a picture has come let go: what was made for it let go 
   if !images.coming_sigs.is_empty() { panic("kept past clear") }
   stop()
 }
+
+///|
+test "ChatImages::get batches image registration, tell and tell_coming into one flush" {
+  let images = ChatImages::new()
+  let done : collections::OrderedMap[String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = collections::ordered_map_new()
+  images.get("st", "bat", "mem:t/bat", fn(_, d) { done.set("bat", d) }) |> ignore
+  let runs = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    images.key_told("bat") |> ignore
+    images.coming_told("bat") |> ignore
+    runs.v += 1
+  }, loc="src/sfbase/chat_images_told_wbtest_test.pion@stillfail")
+  if runs.v != 1 { panic("expected 1 initial run, got \{runs.v}") }
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "bat")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(Bytes::new(4)))))
+  stop()
+  if runs.v != 2 { panic("expected get callback to flush once (total 2), got \{runs.v}") }
+}
+
+///|
+test "ChatImages::whole and retry batch tell and tell_coming into one flush" {
+  let images = ChatImages::new()
+  let done : collections::OrderedMap[String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = collections::ordered_map_new()
+  images.get("st", "w", "mem:t/w", fn(_, d) { done.set("w", d) }) |> ignore
+  let runs_w = signals::ref_new(0)
+  let stop_w = signals::effect(fn() {
+    images.key_told("w") |> ignore
+    images.coming_told("w") |> ignore
+    runs_w.v += 1
+  }, loc="src/sfbase/chat_images_told_wbtest_test.pion@stillfail")
+  if runs_w.v != 1 { panic("expected 1 initial whole run, got \{runs_w.v}") }
+  images.whole("w", "mem:preview/w", size=4)
+  stop_w()
+  if runs_w.v != 2 { panic("expected whole to flush once (total 2), got \{runs_w.v}") }
+
+  images.get("st", "r", "mem:t/r", fn(_, d) { done.set("r", d) }) |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "r")))(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("timeout"))]))))
+  let runs_r = signals::ref_new(0)
+  let stop_r = signals::effect(fn() {
+    images.key_told("r") |> ignore
+    images.coming_told("r") |> ignore
+    runs_r.v += 1
+  }, loc="src/sfbase/chat_images_told_wbtest_test.pion@stillfail")
+  if runs_r.v != 1 { panic("expected 1 initial retry run, got \{runs_r.v}") }
+  images.retry("r")
+  stop_r()
+  if runs_r.v != 2 { panic("expected retry to flush once (total 2), got \{runs_r.v}") }
+}

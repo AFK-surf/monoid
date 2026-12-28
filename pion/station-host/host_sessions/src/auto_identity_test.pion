@@ -458,6 +458,7 @@ test "fb228: mixed-case member email binds canonically and resolves across chats
     let viewer = host_mesh::Viewer::{
       managed_by_org: false,
       org_mode: "",
+      no_download: false,
       sub: "sub-alice",
       email: viewer_email,
       name: "Alice",

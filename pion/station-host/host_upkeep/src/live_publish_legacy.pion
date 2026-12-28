@@ -145,25 +145,41 @@ fn live_stage_missing_attachment(
   Ok(())
 }
 
-/// Orders pending non-attachment transcript chunks so mutable/hot chunks upload ahead of rebuildable/cold chunks.
+fn live_sort_by_catalog_route(hashes : Array[String]) -> Array[String] {
+  if hashes.length() <= 1 { return hashes }
+  let keyed : Array[String] = []
+  for h in hashes {
+    keyed.push(catalog_route("c:" + h) + "\n" + h)
+  }
+  keyed.sort()
+  let out : Array[String] = []
+  for entry in keyed {
+    out.push(entry.slice(66, entry.length()))
+  }
+  out
+}
+
+/// Orders pending non-attachment transcript chunks so mutable/hot chunks upload ahead of rebuildable/cold chunks,
+/// grouping each queue by `catalog_route("c:" + hash)` (tie-broken by `hash`) to minimize dirty P1 leaves.
 fn live_order_pending(
   tf : Map[String, Int64],
   files : Map[String, Int64],
   present : Map[String, Bool],
   hot : Option[Map[String, Bool]],
 ) -> Array[String] {
-  let pending : Array[String] = []
-  let cold : Array[String] = []
+  let hot_list : Array[String] = []
+  let cold_list : Array[String] = []
   for hash in tf.keys() {
     if files.contains(hash) || present.contains(hash) { continue }
     match hot {
-      Some(m) if m.contains(hash) => pending.push(hash)
-      Some(_) => cold.push(hash)
-      None => pending.push(hash)
+      Some(m) if m.contains(hash) => hot_list.push(hash)
+      Some(_) => cold_list.push(hash)
+      None => hot_list.push(hash)
     }
   }
-  for hash in cold { pending.push(hash) }
-  pending
+  let ordered = live_sort_by_catalog_route(hot_list)
+  for hash in live_sort_by_catalog_route(cold_list) { ordered.push(hash) }
+  ordered
 }
 
 fn live_note_step_remaining(

@@ -237,6 +237,7 @@ fn live_build_plan(
     }
   }
   let mut step_reused_present = 0
+  let step_present : Map[String, Bool] = Map::new()
   if step_matched {
     if let Some(vp) = verified_packs {
       if vp.step.present.length() > 0 {
@@ -249,10 +250,18 @@ fn live_build_plan(
             }
           }
         }
+        for hash in wanted.keys() {
+          if existing.contains(hash) || !vp.step.present.contains(hash) { continue }
+          if !step_partial || live_step_present_same(snap.cat, vp.step.pages, hash) {
+            step_present.set(hash, true)
+            step_reused_present += 1
+          }
+        }
       }
     }
   }
   for hash in existing.keys() { let _ = wanted.remove(hash) }
+  for hash in step_present.keys() { let _ = wanted.remove(hash) }
   if step_matched {
     if let Some(vp) = verified_packs {
       if vp.step.absent.length() > 0 {
@@ -277,12 +286,19 @@ fn live_build_plan(
     }
     for b in stale_buckets { let _ = init_pages.remove(b) }
   }
+  let seed_existing : Map[String, Bool] = if step_present.length() == 0 {
+    existing
+  } else {
+    let merged = existing.copy()
+    for hash in step_present.keys() { merged.set(hash, true) }
+    merged
+  }
   let inv_state = match s3_step("inventory", fn() {
     live_inventory_verified(
       snap, wanted, verified_packs, init.sweep_seq, step_ms, has_newer_head, now_mono_ms,
       step_stats=step_stats, allow_inv_yield=allow_inv_yield,
       can_seed_step=(legacy.length() == 0 && !init.cat.replayed),
-      seed_existing=existing, seed_reused_absent=reused_absent,
+      seed_existing=seed_existing, seed_reused_absent=reused_absent,
       seed_init_pages=init_pages, init_mod_seq=init.mod_seq,
     )
   }) {
@@ -292,8 +308,11 @@ fn live_build_plan(
     Err(e) => return Err(e)
   }
   for h in reused_absent {
-    if inv_state.refreshed { inv_state.verified_c_pages.set(h, "") }
-    else { live_note_page(inv_state.verified_c_pages, snap.cat, "c:" + h, h) }
+    if inv_state.refreshed && !live_step_page_same(snap.cat, init_pages, "c:" + h) {
+      inv_state.verified_c_pages.set(h, "")
+    } else {
+      live_note_page(inv_state.verified_c_pages, snap.cat, "c:" + h, h)
+    }
   }
   let inv_refreshed = snap.mod_seq != init.mod_seq || inv_state.refreshed
   let inv_absent : Array[String] = []
@@ -301,6 +320,7 @@ fn live_build_plan(
   for h in inv_state.absent { inv_absent.push(h) }
   let inv = inv_state.inv
   for hash in existing.keys() { inv.present.set(hash, true) }
+  for hash in step_present.keys() { inv.present.set(hash, true) }
   let meta : Map[String, station_replica::FileMeta] = Map::new()
   let need : Array[String] = []
   for hash in head.files.keys() {
@@ -336,7 +356,7 @@ fn live_build_plan(
     verified_c_pages: inv_state.verified_c_pages, verified_b_pages: inv_state.verified_b_pages,
     confirmed_broken_paths: inv_state.confirmed_broken_paths,
     confirmed_broken_locators: inv_state.confirmed_broken_locators,
-    existing: existing, init_pages: init_pages, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq,
+    existing: existing, step_present: step_present, init_pages: init_pages, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq,
     inv_refreshed: inv_refreshed, inv_absent: inv_absent,
   }))
 }
@@ -422,6 +442,12 @@ fn live_verify_contended_deps(
           } else {
             need_c_check.push(hash)
           }
+        } else if plan.step_present.contains(hash) {
+          if live_step_present_same(cat, plan.init_pages, hash) {
+            inv.present.set(hash, true)
+          } else {
+            need_c_check.push(hash)
+          }
         } else {
           need_c_check.push(hash)
         }
@@ -452,6 +478,12 @@ fn live_verify_contended_deps(
             Some(v) if v == "b:s:" + hash => check_small_existing.push(hash)
             Some(v) if cat.valid_object(v) && !prev_set.contains(v) => inv.present.set(hash, true)
             _ => if required.contains(hash) { let _ = proven.remove(hash); return Ok(None) }
+          }
+        } else if plan.step_present.contains(hash) {
+          match cur {
+            Some(v) if v == "b:s:" + hash => check_small_existing.push(hash)
+            Some(v) if cat.valid_object(v) && !prev_set.contains(v) => inv.present.set(hash, true)
+            _ => if required.contains(hash) { return Ok(None) }
           }
         } else if required.contains(hash) { return Ok(None) }
       }

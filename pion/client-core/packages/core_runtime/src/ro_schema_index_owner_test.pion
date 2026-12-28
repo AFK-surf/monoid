@@ -1,0 +1,720 @@
+// Real-SQLite (4 KiB WAL) close -> reopen regression tests for:
+// 1. Read-only (`PRAGMA user_version = 2` and `v1 + PRAGMA query_only=ON`) index ownership
+//    and strict DDL compatibility checks in `schema.pion` and `CONNECT_SCHEMA`: foreign-table,
+//    mixed-case, narrowed `WHERE`, wrong-`WHERE`, and `COLLATE NOCASE` indexes defer cleanly
+//    without crashes, silent omissions, or cross-station `focus_threads` scans, and the 7
+//    scattered `sqlite_master` index probes collapse to 1 `main.sqlite_master` query.
+// 2. Pre-open `TEMP` indexes cannot shadow `main.sqlite_master` index lookup.
+// 3. `CONNECT_SCHEMA` uses its own `connect_names` map so foreign `session_connect_active`
+//    cannot leak from `schema_open.pion`'s `names` under `v1 + PRAGMA query_only=ON`.
+// 4. Writable reopen retires standalone mixed-case `ChAt_RuNnInG` / `ChAt_DeSk` inside
+//    `ensure_chat_tag_from`'s transaction (safe against concurrent swap to `other_tbl` UNIQUE
+//    and narrow `TEMP TABLE chat` rollback) while preserving `other_tbl`'s indexes.
+// 5. Physical read-only `0400` file (`user_version = 1`, `query_only = 0`) containing standalone
+//    `ChAt_RuNnInG` / `ChAt_DeSk` opens as `read_only == true`, while missing required
+//    `pending_station` still fails with a readonly error.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+extern "C" fn rsio_chmod(path : Ptr, mode : Int) -> Int = "chmod"
+
+fn rsio_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("ro_schema_index_owner_test: " + msg)
+  }
+}
+
+fn rsio_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("ro_schema_index_owner_test: sql error: " + e.message)
+  }
+}
+
+fn rsio_reopen_ro(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match open_checked_account_db(sh.sh, name) {
+    Ok((db, true)) => db
+    Ok((_, false)) => panic("ro_schema_index_owner_test: expected read-only: " + name)
+    Err(e) => panic("ro_schema_index_owner_test: reopen failed: " + e)
+  }
+}
+
+fn rsio_wrapped_shell(s : sqlite_shell::SqliteShell) -> shell::Shell {
+  shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        match base_codec::json_get(info, "id") {
+          Some(base_codec::Json::Num(n, _)) => match s.db_of(n.to_int()) {
+            Some(conn) => match conn.exec("PRAGMA query_only=ON") {
+              Ok(_) => ()
+              Err(e) => panic("ro_schema_index_owner_test: query_only failed: " + e.message)
+            }
+            None => panic("ro_schema_index_owner_test: missing conn")
+          }
+          _ => panic("ro_schema_index_owner_test: missing id")
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+fn rsio_open_mode(sh : sqlite_shell::SqliteShell, name : String, query_only : Bool) -> sql::Sql {
+  if query_only {
+    let qo = rsio_wrapped_shell(sh)
+    match store::open_account_db(qo, name) {
+      sql::SqlResult::Ok(h) => {
+        rsio_must(h.read_only, name + ": query_only open must be read_only")
+        h.db
+      }
+      sql::SqlResult::Err(e) => panic("ro_schema_index_owner_test: query_only open failed: " + e.message)
+    }
+  } else {
+    rsio_reopen_ro(sh, name)
+  }
+}
+
+fn rsio_count_idx_master_queries(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.starts_with("SELECT ") && q.contains("sqlite_master") && q.contains("WHERE type = 'index'") {
+      n += 1
+    }
+  }
+  n
+}
+
+fn rsio_seed_sample(db : sql::Sql) -> Unit {
+  let _ = rsio_ok(db.exec(
+    "INSERT INTO chat(station,archived,id,ord,session,thread,asks,mine,pin_folder,made,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,1,1,'f1',8,'{\"id\":\"c-1\",\"pinFolder\":\"f1\"}');" +
+    "INSERT INTO thread(station,id,listed,unread,sort_at,created_at,json) VALUES ('st-a',1,1,1,10,10,'{}');" +
+    "INSERT INTO thread_member(station,session,thread) VALUES ('st-a','sess-1',1);" +
+    "INSERT INTO entry(station,thread,n,json) VALUES ('st-a',1,1,'{\"n\":1,\"kind\":\"message\",\"text\":\"see https://example.com\"}');"
+  ))
+}
+
+fn rsio_run_read_checks(db : sql::Sql, label : String) -> Unit {
+  let by_sess = rsio_ok(store::get_chats_by_sessions(db, [("st-a", "sess-1")]))
+  rsio_must(by_sess.length() == 1, label + ": get_chats_by_sessions returned 1 row")
+  let folders = rsio_ok(store::query_personal_folder_rows(db, ["st-a"]))
+  rsio_must(folders.length() == 1, label + ": query_personal_folder_rows returned 1 row")
+  let focus = store::focus_threads(db, "st-a", "sess-1", "c-1")
+  rsio_must(focus.length() == 1, label + ": focus_threads returned 1 row")
+  let members_sql = db.as_built(store::THREAD_MEMBERS)
+  let members = rsio_ok(db.all(members_sql, params=[base_codec::json_str("st-a"), base_codec::json_int(1)]))
+  rsio_must(members.length() == 1 && sql::col_text(members[0], 0) == "sess-1", label + ": THREAD_MEMBERS returned sess-1")
+  let prio = store::history_priority_threads(db, "st-a", 10)
+  rsio_must(prio.length() == 1 && prio[0] == 1, label + ": history_priority_threads returned thread 1")
+  let win = rsio_ok(store::query_chat_window(db, store::ChatWindowQuery::{
+    stations: ["st-a"], mine: false, hidden: 2, watching: false, apart_threads: [], apart_sessions: [], limit: 10,
+  }))
+  rsio_must(win.length() == 1 && win[0].id == "c-1", label + ": query_chat_window returned c-1")
+  let things = rsio_ok(store::entry_things_rows(db, "st-a", 1, 100))
+  rsio_must(things.length() == 1 && things[0].0 == 1, label + ": entry_things_rows returned entry 1")
+}
+
+test "read-only reopen: foreign-table and mixed-case indexes defer cleanly, reads succeed, and 7->1 index query" {
+  let cases : Array[(String, String, String, Bool)] = [
+    ("chat_session", "chat_session", "(a)", true),
+    ("ChAt_sEsSiOn", "chat_session", "(a)", true),
+    ("chat_marks", "chat_marks", "(a) WHERE coalesce(led, 0) = 0", true),
+    ("ChAt_MaRkS", "chat_marks", "(a) WHERE coalesce(led, 0) = 0", true),
+    ("chat_recent", "chat_recent", "(a)", true),
+    ("chat_at_work", "chat_at_work", "(a)", true),
+    ("thread_member_thread", "thread_member_thread", "(a)", true),
+    ("chat_pin_folder", "chat_pin_folder", "(a)", true),
+    ("chat_unmade", "chat_unmade", "(a)", true),
+    ("entry_edit", "entry_edit", "(a)", true),
+    ("chat_agent_row", "chat_agent_row", "(a)", true),
+    ("chat_tag_window", "chat_tag_window", "(a)", true),
+    ("entry_things", "entry_things", "(a)", false),
+    ("thread_unread", "thread_unread", "(a)", false),
+  ]
+  for c in cases {
+    let (actual_name, canon, tail, checks_later) = c
+    let db_name = "rsio-" + actual_name
+    let (_rt, sh, db0, dir) = ior_mk_wal(db_name)
+    let _ = rsio_ok(db0.exec("CREATE TABLE other_tbl (a TEXT, led INTEGER);"))
+    rsio_seed_sample(db0)
+    let _ = rsio_ok(db0.exec(
+      "DROP INDEX IF EXISTS main." + canon + ";" +
+      "CREATE INDEX " + actual_name + " ON other_tbl " + tail + ";" +
+      "PRAGMA user_version = 2;"
+    ))
+    db0.close()
+
+    let q0 = sh.ran.length()
+    let db = rsio_reopen_ro(sh, db_name)
+    let idx_queries = rsio_count_idx_master_queries(sh, q0)
+    rsio_must(idx_queries == 1, actual_name + ": expected 1 main.sqlite_master index query, got " + idx_queries.to_string())
+    rsio_must(ior_index_tbl(db, "main", actual_name) == Some("other_tbl"), actual_name + ": foreign index preserved")
+
+    if checks_later {
+      rsio_must(db.indexes_later.contains(canon), actual_name + ": " + canon + " deferred in indexes_later")
+    }
+    if canon == "chat_marks" {
+      rsio_must(!db.verified_tables.contains("chat_marks"), actual_name + ": chat_marks must not be verified")
+    }
+    if canon == "entry_things" {
+      rsio_must(!db.verified_tables.contains(store::ENTRY_THINGS_SEEN), actual_name + ": entry_things must not be seen")
+    }
+    if canon == "thread_unread" || canon == "chat_recent" {
+      rsio_must(!db.verified_tables.contains(store::THREAD_UNREAD_SEEN), actual_name + ": thread_unread must not be seen")
+    }
+    rsio_run_read_checks(db, actual_name)
+    db.close()
+    sh.dispose()
+    wc_remove_file(dir)
+  }
+}
+
+test "read-only reopen: narrowed WHERE, wrong WHERE, and COLLATE NOCASE indexes defer cleanly on user_version=2 and query_only=ON" {
+  let bad_cases : Array[(String, String, String, Bool)] = [
+    ("ChAt_ReCeNt-arch1", "chat_recent", "CREATE INDEX ChAt_ReCeNt ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 1", true),
+    ("ChAt_ReCeNt-mine1", "chat_recent", "CREATE INDEX ChAt_ReCeNt ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0 AND mine = 1", true),
+    ("ChAt_at_work-mine1", "chat_at_work", "CREATE INDEX ChAt_at_work ON chat (station, state, id, session) WHERE archived = 0 AND state = 'run' AND mine = 1", true),
+    ("ChAt_st_arch_top", "chat_station_archive_top", "CREATE INDEX ChAt_station_archive_top ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0 AND mine = 1", true),
+    ("ChAt_st_arch_p_top", "chat_station_archive_project_top", "CREATE INDEX ChAt_station_archive_project_top ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0 AND mine = 1", true),
+    ("ChAt_tag_arch_top", "chat_tag_archive_top", "CREATE INDEX ChAt_tag_archive_top ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1 AND archived_mark = 1 AND led = 0 AND mine = 1", true),
+    ("ThrEaD_member_thread", "thread_member_thread", "CREATE INDEX ThrEaD_member_thread ON thread_member (station, thread) WHERE thread > 50", true),
+    ("EntRy_things", "entry_things", "CREATE INDEX EntRy_things ON entry (station, thread, n) WHERE n > 50", false),
+    ("ThrEaD_unread", "thread_unread", "CREATE INDEX ThrEaD_unread ON thread (station, id, listed, unread) WHERE listed = 1 AND unread > 50", false),
+    ("chat_marks-mine1", "chat_marks", "CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1) AND mine = 1", true),
+    ("ChAt_sEsSiOn-arch1", "chat_session", "CREATE INDEX ChAt_sEsSiOn ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark, creator) WHERE archived = 1", true),
+    ("ChAt_sEsSiOn-nocase", "chat_session", "CREATE INDEX ChAt_sEsSiOn ON chat (station, session COLLATE NOCASE)", true),
+  ]
+  for query_only in [false, true] {
+    let mode = if query_only { "qo" } else { "v2" }
+    for c in bad_cases {
+      let (label_id, canon, ddl, checks_later) = c
+      let label = mode + "/" + label_id
+      let (_rt, sh, db0, dir) = ior_mk_wal("rsio-bad-" + mode + "-" + label_id)
+      rsio_seed_sample(db0)
+      let tail = if query_only { "" } else { "; PRAGMA user_version = 2" }
+      let _ = rsio_ok(db0.exec("DROP INDEX IF EXISTS main." + canon + "; " + ddl + tail))
+      db0.close()
+
+      let db = rsio_open_mode(sh, "rsio-bad-" + mode + "-" + label_id, query_only)
+      if checks_later {
+        rsio_must(db.indexes_later.contains(canon), label + ": must defer " + canon)
+      }
+      if canon == "chat_marks" {
+        rsio_must(!db.verified_tables.contains("chat_marks"), label + ": chat_marks must not be verified")
+      }
+      if canon == "entry_things" {
+        rsio_must(!db.verified_tables.contains(store::ENTRY_THINGS_SEEN), label + ": entry_things must not be seen")
+      }
+      if canon == "thread_unread" || canon == "chat_recent" {
+        rsio_must(!db.verified_tables.contains(store::THREAD_UNREAD_SEEN), label + ": thread_unread must not be seen")
+      }
+      rsio_run_read_checks(db, label)
+      if canon == "chat_session" {
+        // Verify focus_threads falls back to the 3-branch station-scoped path instead of using bad ChAt_sEsSiOn.
+        let from = sh.ran.length()
+        let _ = store::focus_threads(db, "st-a", "sess-1", "c-1")
+        let used_sql = sh.ran[from]
+        rsio_must(used_sql.contains("+archived=0"), label + ": focus_threads must use deferred +archived=0 branch")
+      }
+      db.close()
+      sh.dispose()
+      wc_remove_file(dir)
+    }
+  }
+
+  // Quoted NULL predicates (`"NULL"`, `[NULL]`, `` `NULL` ``) reference a column named `NULL`
+  // (valid even with `DQS_DDL=0`) and must not fold into the unquoted `NULL` keyword.
+  let qnull_cases : Array[(String, String, String)] = [
+    ("chat_pin_folder-qnull", "chat_pin_folder", "CREATE INDEX chat_pin_folder ON chat (station, pin_folder, id, thread, session, pinned_at, last_active, ord, mine, hidden, led, watched, unread, project, state, created_at) WHERE archived = 0 AND pin_folder IS NOT \"NULL\""),
+    ("chat_pin_folder-bnull", "chat_pin_folder", "CREATE INDEX chat_pin_folder ON chat (station, pin_folder, id, thread, session, pinned_at, last_active, ord, mine, hidden, led, watched, unread, project, state, created_at) WHERE archived = 0 AND pin_folder IS NOT [NULL]"),
+    ("chat_unmade-qnull", "chat_unmade", "CREATE INDEX chat_unmade ON chat (made) WHERE made IS \"NULL\""),
+    ("chat_unmade-bnull", "chat_unmade", "CREATE INDEX chat_unmade ON chat (made) WHERE made IS `NULL`"),
+  ]
+  for query_only in [false, true] {
+    let mode = if query_only { "qo" } else { "v2" }
+    for c in qnull_cases {
+      let (label_id, canon, ddl) = c
+      let label = mode + "/" + label_id
+      let name = "rsio-qnull-" + mode + "-" + label_id
+      let (_rt, sh, db0, dir) = ior_mk_wal(name)
+      rsio_seed_sample(db0)
+      let tail = if query_only { "" } else { "; PRAGMA user_version = 2" }
+      let _ = rsio_ok(db0.exec("ALTER TABLE chat ADD COLUMN \"NULL\" TEXT; DROP INDEX IF EXISTS main." + canon + "; " + ddl + tail))
+      db0.close()
+
+      let db = rsio_open_mode(sh, name, query_only)
+      rsio_must(db.indexes_later.contains(canon), label + ": must defer " + canon)
+      let folders = rsio_ok(store::query_personal_folder_rows(db, ["st-a"]))
+      rsio_must(folders.length() == 1, label + ": query_personal_folder_rows returned 1 row")
+      rsio_run_read_checks(db, label)
+      db.close()
+      sh.dispose()
+      wc_remove_file(dir)
+    }
+  }
+}
+
+test "read-only reopen: valid main indexes verify, pre-open TEMP shadowing is ignored, and CONNECT_SCHEMA isolates connect_names" {
+  // 1) Pre-open TEMP shadowing on the exact connection passed to `store::open_account_db`.
+  let (_rt, sh, db0, dir) = ior_mk_wal("rsio-temp-preopen")
+  rsio_seed_sample(db0)
+  let _ = rsio_ok(db0.exec(
+    "CREATE TABLE other_tbl (a TEXT);" +
+    "DROP INDEX IF EXISTS main.chat_session;" +
+    "CREATE INDEX main.chat_session ON other_tbl (a);" +
+    "DROP INDEX IF EXISTS main.chat_marks;" +
+    "CREATE INDEX main.chat_marks ON other_tbl (a);" +
+    "PRAGMA user_version = 2;"
+  ))
+  db0.close()
+
+  let temp_sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sh.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        match base_codec::json_get(info, "id") {
+          Some(base_codec::Json::Num(n, _)) => match sh.db_of(n.to_int()) {
+            Some(conn) => {
+              let _ = conn.exec(
+                "CREATE TEMP TABLE tmp_shadow (station TEXT, session TEXT, archived INTEGER, ord REAL, id TEXT, title TEXT, thread INTEGER, mine INTEGER, archived_mark INTEGER, creator TEXT, tone TEXT, asks INTEGER, led INTEGER);" +
+                "CREATE INDEX temp.chat_session ON tmp_shadow (station, session, archived, ord, id, title, thread, mine, archived_mark, creator);" +
+                "CREATE INDEX temp.chat_marks ON tmp_shadow (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);"
+              )
+            }
+            None => ()
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match store::open_account_db(temp_sh, "rsio-temp-preopen") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("pre-open temp failed: " + e.message)
+  }
+  rsio_must(db.read_only, "pre-open temp: read_only")
+  rsio_must(db.indexes_later.contains("chat_session"), "pre-open temp: main foreign chat_session deferred despite TEMP shadow")
+  rsio_must(db.indexes_later.contains("chat_marks"), "pre-open temp: main foreign chat_marks deferred despite TEMP shadow")
+  rsio_must(!db.verified_tables.contains("chat_marks"), "pre-open temp: chat_marks not falsely verified despite TEMP shadow")
+  rsio_run_read_checks(db, "pre-open temp")
+  db.close()
+  sh.dispose()
+  wc_remove_file(dir)
+
+  // 2) CONNECT_SCHEMA isolation under v1 + PRAGMA query_only=ON: foreign `session_connect_active` never leaks from `names`.
+  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal("rsio-connect-leak")
+  let _ = rsio_ok(db2_0.exec(
+    "CREATE TABLE other_sess (station TEXT, summary TEXT, ord REAL, key TEXT, listed INTEGER);" +
+    "DROP INDEX IF EXISTS main.session_connect_active;" +
+    "CREATE INDEX main.session_connect_active ON other_sess (station, json_extract(summary, '$.connect'), CASE WHEN json_type(summary, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(summary, '$.lastActiveAt') AS REAL) ELSE 0 END DESC, ord, key) WHERE listed = 1 AND json_valid(summary) AND json_type(summary, '$.connect') = 'text';"
+  ))
+  db2_0.close()
+  let db2 = rsio_open_mode(sh2, "rsio-connect-leak", true)
+  rsio_must(!db2.verified_tables.contains(store::SESSION_CONNECT_ACTIVE), "query_only: foreign session_connect_active must not leak into verified_tables")
+  db2.close()
+  sh2.dispose()
+  wc_remove_file(dir2)
+
+  // 3) Valid mixed-case SeSsIoN_listed_key and SeSsIoN_connect_active hit CONNECT_SCHEMA on both v2 and query_only=ON.
+  for query_only in [false, true] {
+    let mode = if query_only { "qo" } else { "v2" }
+    let (_rtm, shm, dbm_0, dirm) = ior_mk_wal("rsio-connect-mixed-" + mode)
+    let tail = if query_only { "" } else { "; PRAGMA user_version = 2" }
+    let _ = rsio_ok(dbm_0.exec(
+      "DROP INDEX IF EXISTS main.session_listed_key;" +
+      "DROP INDEX IF EXISTS main.session_connect_active;" +
+      "CREATE INDEX SeSsIoN_listed_key ON session (station, key) WHERE listed = 1;" +
+      "CREATE INDEX SeSsIoN_connect_active ON session (station, json_extract(summary, '$.connect'), CASE WHEN json_type(summary, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(summary, '$.lastActiveAt') AS REAL) ELSE 0 END DESC, ord, key) WHERE listed = 1 AND json_valid(summary) AND json_type(summary, '$.connect') = 'text'" + tail
+    ))
+    dbm_0.close()
+    let dbm = rsio_open_mode(shm, "rsio-connect-mixed-" + mode, query_only)
+    rsio_must(dbm.verified_tables.contains(store::SESSION_LISTED_KEY_SEEN), mode + ": SeSsIoN_listed_key verified")
+    rsio_must(dbm.verified_tables.contains(store::SESSION_CONNECT_ACTIVE), mode + ": SeSsIoN_connect_active verified")
+    dbm.close()
+    shm.dispose()
+    wc_remove_file(dirm)
+  }
+
+  // 4) Valid user_version=2 verifies chat_marks and thread_unread.
+  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal("rsio-valid")
+  rsio_seed_sample(db3_0)
+  let _ = rsio_ok(db3_0.exec("PRAGMA user_version = 2;"))
+  db3_0.close()
+  let q0 = sh3.ran.length()
+  let db3 = rsio_reopen_ro(sh3, "rsio-valid")
+  rsio_must(rsio_count_idx_master_queries(sh3, q0) == 1, "valid ro: expected 1 index query")
+  rsio_must(db3.verified_tables.contains("chat_marks"), "valid ro: chat_marks verified")
+  rsio_must(!db3.indexes_later.contains("chat_marks"), "valid ro: chat_marks not deferred")
+  rsio_must(!db3.indexes_later.contains("chat_session"), "valid ro: chat_session not deferred")
+  rsio_must(db3.verified_tables.contains(store::THREAD_UNREAD_SEEN), "valid ro: thread_unread seen")
+  rsio_run_read_checks(db3, "valid ro")
+  db3.close()
+  sh3.dispose()
+  wc_remove_file(dir3)
+}
+
+test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire atomically in tx and resist concurrent swap" {
+  // Case 1: standalone mixed-case legacy indexes on `chat` retire on reopen without migration.
+  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal("rsio-leg-standalone")
+  let _ = rsio_ok(db1_0.exec("CREATE INDEX ChAt_RuNnInG ON chat (station, running); CREATE INDEX ChAt_DeSk ON chat (station, id);"))
+  db1_0.close()
+  let db1 = ior_reopen(sh1, "rsio-leg-standalone")
+  rsio_must(ior_index_tbl(db1, "main", "ChAt_RuNnInG").is_none(), "standalone chat ChAt_RuNnInG retired")
+  rsio_must(ior_index_tbl(db1, "main", "ChAt_DeSk").is_none(), "standalone chat ChAt_DeSk retired")
+  db1.close()
+  sh1.dispose()
+  wc_remove_file(dir1)
+
+  // Case 2: direct `ensure_chat_tag(db)` retires standalone mixed-case legacy indexes on `chat`
+  // and leaves `other_tbl` UNIQUE indexes untouched.
+  let (_rt2, sh2, db2, dir2) = ior_mk_wal("rsio-leg-direct")
+  let _ = rsio_ok(db2.exec(
+    "CREATE TABLE other_tbl (b TEXT);" +
+    "CREATE INDEX ChAt_RuNnInG ON chat (station, running);" +
+    "CREATE UNIQUE INDEX ChAt_DeSk ON other_tbl (b);" +
+    "INSERT INTO other_tbl VALUES ('dup');"
+  ))
+  let _ = rsio_ok(store::ensure_chat_tag(db2, later=true))
+  rsio_must(ior_index_tbl(db2, "main", "ChAt_RuNnInG").is_none(), "direct ensure_chat_tag retired chat ChAt_RuNnInG")
+  rsio_must(ior_index_tbl(db2, "main", "ChAt_DeSk") == Some("other_tbl"), "direct ensure_chat_tag kept other_tbl ChAt_DeSk")
+  rsio_must(db2.exec("INSERT INTO other_tbl VALUES ('dup')") is sql::SqlResult::Err(_), "other_tbl UNIQUE enforced")
+  db2.close()
+  sh2.dispose()
+  wc_remove_file(dir2)
+
+  // Case 3: concurrent swap between SCHEMA_OBJECTS_SQL scan and ensure_chat_tag_from tx
+  // must NOT drop the newly created `other_tbl` UNIQUE index.
+  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal("rsio-leg-race")
+  let _ = rsio_ok(db3_0.exec(
+    "CREATE TABLE other_tbl (a TEXT);" +
+    "CREATE INDEX ChAt_DeSk ON chat (station, id);" +
+    "INSERT INTO other_tbl VALUES ('keep');"
+  ))
+  db3_0.close()
+  let swapped = [false]
+  let race_sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sh3.answer(op, args)
+      if !swapped[0] && op == "sql.all" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) if q == store::schema_objects_sql() => {
+            swapped[0] = true
+            let side = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+            side.keep_wal_file("side", dir3 + "/account.db")
+            let sdb = rsio_ok(sql::Sql::open(side.sh, "side"))
+            let _ = rsio_ok(sdb.exec("DROP INDEX main.\"ChAt_DeSk\"; CREATE UNIQUE INDEX main.\"ChAt_DeSk\" ON other_tbl (a);"))
+            sdb.close()
+            side.dispose()
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db3 = rsio_ok(store::open_account_db(race_sh, "rsio-leg-race")).db
+  rsio_must(swapped[0], "race hook ran")
+  rsio_must(ior_index_tbl(db3, "main", "ChAt_DeSk") == Some("other_tbl"), "concurrently swapped other_tbl ChAt_DeSk preserved")
+  rsio_must(db3.exec("INSERT INTO other_tbl VALUES ('keep')") is sql::SqlResult::Err(_), "concurrently swapped UNIQUE enforced")
+  db3.close()
+  sh3.dispose()
+  wc_remove_file(dir3)
+
+  // Case 4: verify `b.begin()` already holds the SQLite write lock during owner re-checks for both
+  // `chat_tag.pion` (`chat_running`/`chat_desk`) and `schema_open.pion` (`chat_session_order`).
+  let (_rt3b, sh3b, db3b_0, dir3b) = ior_mk_wal("rsio-leg-txlock")
+  let _ = rsio_ok(db3b_0.exec(
+    "CREATE TABLE other_tbl (a TEXT);" +
+    "CREATE INDEX ChAt_DeSk ON chat (station, id);" +
+    "CREATE INDEX chat_session_order ON chat (station, session);"
+  ))
+  db3b_0.close()
+  // Open the side handle before `open_account_db` acquires any write lock so `keep_wal_file`'s
+  // `PRAGMA journal_mode = WAL` cannot contend before the `BEGIN IMMEDIATE` probe.
+  let side_lock = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  side_lock.keep_wal_file("side-lock", dir3b + "/account.db")
+  let saw_desk_lock = [false]
+  let saw_order_lock = [false]
+  let lock_sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) => {
+            if q == "SELECT name FROM main.sqlite_master WHERE type = 'index' AND tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE IN ('chat_running', 'chat_desk')" {
+              let sdb = rsio_ok(sql::Sql::open(side_lock.sh, "side-lock"))
+              match sdb.exec("BEGIN IMMEDIATE") {
+                sql::SqlResult::Err(e) => rsio_must(store::ascii_lower_preserve(e.message).contains("locked"), "desk lock expected database is locked, got: " + e.message)
+                sql::SqlResult::Ok(_) => panic("chat_tag owner re-check ran without write lock")
+              }
+              saw_desk_lock[0] = true
+              sdb.close()
+            } else if q == "SELECT 1 FROM main.sqlite_master WHERE type = 'index' AND tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE = 'chat_session_order' LIMIT 1" {
+              let sdb = rsio_ok(sql::Sql::open(side_lock.sh, "side-lock"))
+              match sdb.exec("BEGIN IMMEDIATE") {
+                sql::SqlResult::Err(e) => rsio_must(store::ascii_lower_preserve(e.message).contains("locked"), "order lock expected database is locked, got: " + e.message)
+                sql::SqlResult::Ok(_) => panic("chat_session_order owner re-check ran without write lock")
+              }
+              saw_order_lock[0] = true
+              sdb.close()
+            }
+          }
+          _ => ()
+        }
+      }
+      sh3b.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db3b = rsio_ok(store::open_account_db(lock_sh, "rsio-leg-txlock")).db
+  rsio_must(saw_desk_lock[0], "desk tx lock probe ran")
+  rsio_must(saw_order_lock[0], "chat_session_order tx lock probe ran")
+  rsio_must(ior_index_tbl(db3b, "main", "ChAt_DeSk").is_none(), "ChAt_DeSk retired after lock check")
+  rsio_must(ior_index_tbl(db3b, "main", "chat_session_order").is_none(), "chat_session_order retired after lock check")
+  db3b.close()
+  side_lock.dispose()
+  sh3b.dispose()
+  wc_remove_file(dir3b)
+
+  // Case 5: concurrent swap of `chat_session_order` to `other_tbl` UNIQUE before lock preserves it.
+  let (_rt3c, sh3c, db3c_0, dir3c) = ior_mk_wal("rsio-order-race")
+  let _ = rsio_ok(db3c_0.exec(
+    "CREATE TABLE other_tbl (a TEXT);" +
+    "CREATE INDEX chat_session_order ON chat (station, session);" +
+    "INSERT INTO other_tbl VALUES ('keep');"
+  ))
+  db3c_0.close()
+  let swapped_order = [false]
+  let race_order_sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sh3c.answer(op, args)
+      if !swapped_order[0] && op == "sql.all" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) if q == store::schema_objects_sql() => {
+            swapped_order[0] = true
+            let side = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+            side.keep_wal_file("side-order", dir3c + "/account.db")
+            let sdb = rsio_ok(sql::Sql::open(side.sh, "side-order"))
+            let _ = rsio_ok(sdb.exec("DROP INDEX main.chat_session_order; CREATE UNIQUE INDEX main.chat_session_order ON other_tbl (a);"))
+            sdb.close()
+            side.dispose()
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db3c = rsio_ok(store::open_account_db(race_order_sh, "rsio-order-race")).db
+  rsio_must(swapped_order[0], "order race hook ran")
+  rsio_must(ior_index_tbl(db3c, "main", "chat_session_order") == Some("other_tbl"), "swapped other_tbl chat_session_order preserved")
+  rsio_must(db3c.exec("INSERT INTO other_tbl VALUES ('keep')") is sql::SqlResult::Err(_), "swapped chat_session_order UNIQUE enforced")
+  db3c.close()
+  sh3c.dispose()
+  wc_remove_file(dir3c)
+
+  // Case 6: narrow `TEMP TABLE chat` does not hijack or drop `main.ChAt_RuNnInG` on rollback.
+  let (_rt4, sh4, db4, dir4) = ior_mk_wal("rsio-leg-temp-tbl")
+  let _ = rsio_ok(db4.exec(
+    "CREATE INDEX main.ChAt_RuNnInG ON chat (station, running);" +
+    "CREATE TEMP TABLE chat (x INT);"
+  ))
+  let _ = store::ensure_chat_tag(db4, later=true)
+  rsio_must(ior_index_tbl(db4, "temp", "ChAt_RuNnInG").is_none(), "no temp index created")
+  let _ = rsio_ok(db4.exec("DROP TABLE temp.chat"))
+  // If ensure_chat_tag succeeded cleanly on main, ChAt_RuNnInG is retired; if it failed due to narrow temp.chat, it rolled back cleanly.
+  let ok_tbl = ior_index_tbl(db4, "main", "ChAt_RuNnInG")
+  rsio_must(ok_tbl.is_none() || ok_tbl == Some("chat"), "main ChAt_RuNnInG either retired or preserved intact on chat")
+  db4.close()
+  sh4.dispose()
+  wc_remove_file(dir4)
+}
+
+test "physical 0400 read-only v1 file with standalone ChAt_RuNnInG / ChAt_DeSk opens read_only, missing pending_station fails" {
+  // Case A: complete v1 DB + standalone mixed-case legacy indexes + chmod 0400 -> opens with read_only == true.
+  // Reuse `sh1` (already registered via `keep_wal_file` before `chmod 0400`) because `keep_wal_file` executes
+  // `PRAGMA journal_mode = WAL`; `connect()` opens a fresh fd after `chmod 0400`, which Linux opens read-only.
+  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal("rsio-0400-ok")
+  rsio_seed_sample(db1_0)
+  let _ = rsio_ok(db1_0.exec(
+    "CREATE INDEX ChAt_RuNnInG ON chat (station, running);" +
+    "CREATE INDEX ChAt_DeSk ON chat (station, id);" +
+    "PRAGMA wal_checkpoint(TRUNCATE);" +
+    "PRAGMA journal_mode = DELETE;"
+  ))
+  db1_0.close()
+  let path1 = dir1 + "/account.db"
+  rsio_must(unsafe { rsio_chmod(path1.as_cstr(), 256) } == 0, "chmod 0400 account.db")
+  match store::open_account_db(sh1.sh, "rsio-0400-ok") {
+    sql::SqlResult::Ok(h) => {
+      rsio_must(h.read_only, "0400 v1 with legacy indexes must open read_only")
+      let qo_rows = rsio_ok(h.db.all("PRAGMA query_only"))
+      rsio_must(qo_rows.length() == 1 && sql::col_int(qo_rows[0], 0) == 0, "0400 v1 must have query_only = 0")
+      rsio_must(ior_index_tbl(h.db, "main", "ChAt_RuNnInG") == Some("chat"), "0400 v1 keeps ChAt_RuNnInG on disk")
+      rsio_must(ior_index_tbl(h.db, "main", "ChAt_DeSk") == Some("chat"), "0400 v1 keeps ChAt_DeSk on disk")
+      rsio_must(!h.db.indexes_later.contains("chat_session"), "0400 v1 valid chat_session not deferred")
+      rsio_must(h.db.verified_tables.contains("chat_marks"), "0400 v1 valid chat_marks verified")
+      // `h.db.exec` skips writes once `db.set_read_only(true)` is set, so verify physical
+      // read-only enforcement directly on a raw SQLite handle beside `h.db`.
+      match sh1.open_beside("rsio-0400-ok") {
+        Ok(raw) => {
+          match raw.exec("CREATE INDEX probe_ro ON chat (id)") {
+            Err(e) => rsio_must(store::ascii_lower_preserve(e.message).contains("readonly"), "0400 v1 raw write must fail readonly, got: " + e.message)
+            Ok(_) => {
+              let _ = raw.close()
+              let _ = unsafe { rsio_chmod(path1.as_cstr(), 384) }
+              panic("0400 v1 file must be physically read-only")
+            }
+          }
+          let _ = raw.close()
+        }
+        Err(e) => {
+          let _ = unsafe { rsio_chmod(path1.as_cstr(), 384) }
+          panic("0400 v1 open_beside failed: " + e)
+        }
+      }
+      rsio_run_read_checks(h.db, "0400 v1")
+      h.db.close()
+    }
+    sql::SqlResult::Err(e) => {
+      let _ = unsafe { rsio_chmod(path1.as_cstr(), 384) }
+      panic("0400 v1 with standalone legacy indexes failed to open: " + e.message)
+    }
+  }
+  let _ = unsafe { rsio_chmod(path1.as_cstr(), 384) }
+  sh1.dispose()
+  wc_remove_file(dir1)
+
+  // Case B: 0400 v1 DB missing required `pending_station` must still fail with readonly error.
+  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal("rsio-0400-miss")
+  let _ = rsio_ok(db2_0.exec(
+    "DROP INDEX main.pending_station;" +
+    "PRAGMA wal_checkpoint(TRUNCATE);" +
+    "PRAGMA journal_mode = DELETE;"
+  ))
+  db2_0.close()
+  let path2 = dir2 + "/account.db"
+  rsio_must(unsafe { rsio_chmod(path2.as_cstr(), 256) } == 0, "chmod 0400 missing pending_station")
+  match store::open_account_db(sh2.sh, "rsio-0400-miss") {
+    sql::SqlResult::Ok(h) => {
+      h.db.close()
+      let _ = unsafe { rsio_chmod(path2.as_cstr(), 384) }
+      panic("0400 v1 missing pending_station must fail")
+    }
+    sql::SqlResult::Err(e) => {
+      rsio_must(store::ascii_lower_preserve(e.message).contains("readonly"), "expected readonly error, got: " + e.message)
+    }
+  }
+  let _ = unsafe { rsio_chmod(path2.as_cstr(), 384) }
+  sh2.dispose()
+  wc_remove_file(dir2)
+
+  // Case C: 0400 v1 DB + `ChAt_DeSk` + foreign `thread_unread` / `entry_things` / `session_connect_active`
+  // must clear write-phase `verified_tables` before `!writable` rebuild so reads never hit foreign indexes.
+  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal("rsio-0400-foreign")
+  rsio_seed_sample(db3_0)
+  let _ = rsio_ok(db3_0.exec(
+    "CREATE TABLE other_tbl (station TEXT, id INTEGER, listed INTEGER, unread INTEGER, thread INTEGER, n INTEGER, summary TEXT, ord REAL, key TEXT);" +
+    "CREATE INDEX ChAt_DeSk ON chat (station, id);" +
+    "DROP INDEX IF EXISTS main.thread_unread;" +
+    "CREATE INDEX main.thread_unread ON other_tbl (station, id, listed, unread) WHERE listed = 1 AND unread > 0;" +
+    "DROP INDEX IF EXISTS main.entry_things;" +
+    "CREATE INDEX main.entry_things ON other_tbl (station, thread, n);" +
+    "DROP INDEX IF EXISTS main.session_connect_active;" +
+    "CREATE INDEX main.session_connect_active ON other_tbl (station, json_extract(summary, '$.connect'), CASE WHEN json_type(summary, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(summary, '$.lastActiveAt') AS REAL) ELSE 0 END DESC, ord, key) WHERE listed = 1 AND json_valid(summary) AND json_type(summary, '$.connect') = 'text';" +
+    "PRAGMA wal_checkpoint(TRUNCATE);" +
+    "PRAGMA journal_mode = DELETE;"
+  ))
+  db3_0.close()
+  let path3 = dir3 + "/account.db"
+  rsio_must(unsafe { rsio_chmod(path3.as_cstr(), 256) } == 0, "chmod 0400 foreign")
+  match store::open_account_db(sh3.sh, "rsio-0400-foreign") {
+    sql::SqlResult::Ok(h) => {
+      rsio_must(h.read_only, "0400 foreign must open read_only")
+      rsio_must(!h.db.verified_tables.contains(store::THREAD_UNREAD_SEEN), "0400 foreign clears THREAD_UNREAD_SEEN")
+      rsio_must(!h.db.verified_tables.contains(store::ENTRY_THINGS_SEEN), "0400 foreign clears ENTRY_THINGS_SEEN")
+      rsio_must(!h.db.verified_tables.contains(store::SESSION_CONNECT_ACTIVE), "0400 foreign clears SESSION_CONNECT_ACTIVE")
+      let ids = store::history_thread_ids(h.db, "st-a", 10, false)
+      rsio_must(ids.length() == 1 && ids[0] == 1, "0400 foreign history_thread_ids returns [1]")
+      rsio_run_read_checks(h.db, "0400 foreign")
+      h.db.close()
+    }
+    sql::SqlResult::Err(e) => {
+      let _ = unsafe { rsio_chmod(path3.as_cstr(), 384) }
+      panic("0400 foreign failed to open: " + e.message)
+    }
+  }
+  let _ = unsafe { rsio_chmod(path3.as_cstr(), 384) }
+  sh3.dispose()
+  wc_remove_file(dir3)
+
+  // Case D: 0400 v1 DB + `ChAt_DeSk` missing post-chat required `session_active_list` must fail readonly.
+  let (_rt4, sh4, db4_0, dir4) = ior_mk_wal("rsio-0400-miss-active")
+  let _ = rsio_ok(db4_0.exec(
+    "CREATE INDEX ChAt_DeSk ON chat (station, id);" +
+    "DROP INDEX main.session_active_list;" +
+    "PRAGMA wal_checkpoint(TRUNCATE);" +
+    "PRAGMA journal_mode = DELETE;"
+  ))
+  db4_0.close()
+  let path4 = dir4 + "/account.db"
+  rsio_must(unsafe { rsio_chmod(path4.as_cstr(), 256) } == 0, "chmod 0400 miss session_active_list")
+  match store::open_account_db(sh4.sh, "rsio-0400-miss-active") {
+    sql::SqlResult::Ok(h) => {
+      h.db.close()
+      let _ = unsafe { rsio_chmod(path4.as_cstr(), 384) }
+      panic("0400 missing session_active_list must fail readonly")
+    }
+    sql::SqlResult::Err(e) => {
+      rsio_must(store::ascii_lower_preserve(e.message).contains("readonly"), "missing session_active_list expected readonly, got: " + e.message)
+    }
+  }
+  let _ = unsafe { rsio_chmod(path4.as_cstr(), 384) }
+  sh4.dispose()
+  wc_remove_file(dir4)
+
+  // Case E: 0400 v1 DB + `ChAt_DeSk` missing post-chat required `chat_opened` must fail readonly.
+  let (_rt5, sh5, db5_0, dir5) = ior_mk_wal("rsio-0400-miss-opened")
+  let _ = rsio_ok(db5_0.exec(
+    "CREATE INDEX ChAt_DeSk ON chat (station, id);" +
+    "DROP TABLE main.chat_opened;" +
+    "PRAGMA wal_checkpoint(TRUNCATE);" +
+    "PRAGMA journal_mode = DELETE;"
+  ))
+  db5_0.close()
+  let path5 = dir5 + "/account.db"
+  rsio_must(unsafe { rsio_chmod(path5.as_cstr(), 256) } == 0, "chmod 0400 miss chat_opened")
+  match store::open_account_db(sh5.sh, "rsio-0400-miss-opened") {
+    sql::SqlResult::Ok(h) => {
+      h.db.close()
+      let _ = unsafe { rsio_chmod(path5.as_cstr(), 384) }
+      panic("0400 missing chat_opened must fail readonly")
+    }
+    sql::SqlResult::Err(e) => {
+      rsio_must(store::ascii_lower_preserve(e.message).contains("readonly"), "missing chat_opened expected readonly, got: " + e.message)
+    }
+  }
+  let _ = unsafe { rsio_chmod(path5.as_cstr(), 384) }
+  sh5.dispose()
+  wc_remove_file(dir5)
+}

@@ -286,7 +286,7 @@ test "hotfix4: live_prewrite abort retries unlocked when contended" (w : World) 
     log_check: Map::new(), log_required: Map::new(), verified_cas: Map::new(),
     verified_small: Map::new(), verified_c_pages: Map::new(), verified_b_pages: Map::new(),
     confirmed_broken_paths: Map::new(), confirmed_broken_locators: Map::new(),
-    existing: Map::new(), init_pages: Map::new(), mod_seq: 0, sweep_seq: 0,
+    existing: Map::new(), step_present: Map::new(), init_pages: Map::new(), mod_seq: 0, sweep_seq: 0,
     inv_refreshed: false, inv_absent: [],
   }
   let mut g_armed = false

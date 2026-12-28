@@ -1,0 +1,281 @@
+// Fail-closed prepared mark capture, receipt digesting, and unlocked prewrite reuse
+// for non-contended withdraw-only `delete_batch` commits.
+import "base_codec"
+import "crypto"
+import "sql_db"
+import "station_replica"
+import "station_store"
+
+struct DeleteMarkOut {
+  mut events : Array[station_replica::S3Tombstone]
+  mut at : Int64
+  mut receipt_digest : String
+  mut touched_legacy_shared : Bool
+}
+
+fn DeleteMarkOut::new() -> DeleteMarkOut {
+  DeleteMarkOut::{
+    events: [],
+    at: 0L,
+    receipt_digest: "",
+    touched_legacy_shared: false,
+  }
+}
+
+struct DeletePreparedMark {
+  ready_ids : Array[Int64]
+  sim_failed : Map[Int64, String]
+  events : Array[station_replica::S3Tombstone]
+  at : Int64
+  receipt_digest : String
+  expected_heads : Map[String, String]
+  base_pin_hash : String
+  base_root_id : Option[String]
+  dirty_pages : Map[String, Map[String, String]]
+  root_rows : Map[String, String]
+  root_dirty : Bool
+  retired : Map[String, Bool]
+  archive_mutated : Bool
+}
+
+struct DeleteBatchStats {
+  mut attempts : Int
+  mut reuse_pw : Bool
+  mut mark_scan_a_ms : Int64
+  mut mark_detail : String
+  mut commit_detail : String
+  mut pw_hit : Int
+  mut pw_miss : Int
+  mut pw_root : String
+  mut leaf_gets : Int
+}
+
+fn dcu_hash_len_field(h : crypto::Sha256, value : String) -> Unit {
+  let b = value.to_bytes()
+  h.update((b.length().to_string() + ":" + value).to_bytes())
+}
+
+fn dcu_delete_effective_at(now_ms : Int64, items : Array[station_store::CloudDeleteItem]) -> Int64 {
+  let mut at = now_ms
+  for job in items {
+    if job.created_at < at { at = job.created_at }
+  }
+  at
+}
+
+/// Reads and validates local `cloud_archives` receipts for `cat`'s `(target_scope, ws, origin)`
+/// without sorting or hashing (for non-reuse paths such as `compact` and fallbacks).
+fn cloud_archive_read_receipts(
+  db : sql_db::Db,
+  cat : Catalog,
+) -> Result[Map[String, station_store::CloudReceipt], String] {
+  let t = cat.client.target
+  let receipts : Map[String, station_store::CloudReceipt] = Map::new()
+  let binding = delete_target_scope(t)
+  let ids = catalog_sql(db.all(
+    "SELECT DISTINCT target_id FROM cloud_archives WHERE target_scope=?1 OR (target_scope='' AND target_id=?2)",
+    [base_codec::json_str(binding), base_codec::json_str(t.id)],
+  ))?
+  for row in ids {
+    let target_id = match row.get("target_id") {
+      Some(base_codec::Json::Str(id)) => id
+      _ => return Err(catalog_bad)
+    }
+    let mut cursor = 0L
+    while true {
+      let (rs, last) = catalog_sql(station_store::cloud_archives_for_target(db, target_id, cursor, 500))?
+      for r in rs {
+        if r.ws != cat.ws || (r.origin != "" && r.origin != cat.origin) { continue }
+        if !archive_matches(t, r.target_id, receipt_target_scope(db, r)?) { continue }
+        assert_receipt_target(db, r, t)?
+        if let Some(prior) = receipts.get(r.archive_id) {
+          if prior.conversation_key != r.conversation_key || prior.manifest_sha256 != r.manifest_sha256 {
+            return Err(catalog_bad)
+          }
+        }
+        receipts.set(r.archive_id, r)
+      }
+      if rs.length() < 500 { break }
+      if last <= cursor { return Err(catalog_bad) }
+      cursor = last
+    }
+  }
+  Ok(receipts)
+}
+
+/// Canonical SHA-256 over `archive_id`-sorted receipts covering the 5 identity/manifest fields.
+fn cloud_archive_receipts_digest(receipts : Map[String, station_store::CloudReceipt]) -> String {
+  let sorted_ids = receipts.keys()
+  sorted_ids.sort()
+  let h = crypto::Sha256::new()
+  h.update((sorted_ids.length().to_string() + "\n").to_bytes())
+  for aid in sorted_ids {
+    let r = receipts[aid]
+    dcu_hash_len_field(h, r.archive_id)
+    dcu_hash_len_field(h, r.conversation_key)
+    dcu_hash_len_field(h, r.manifest_sha256)
+    dcu_hash_len_field(h, r.manifest_key)
+    dcu_hash_len_field(h, r.target_id)
+    h.update("\n".to_bytes())
+  }
+  h.finalize_hex()
+}
+
+/// Loads local `cloud_archives` receipts and computes the canonical digest only when `with_digest` is true.
+fn cloud_archive_load_receipts(
+  db : sql_db::Db,
+  cat : Catalog,
+  with_digest : Bool = false,
+) -> Result[(Map[String, station_store::CloudReceipt], String), String] {
+  let receipts = cloud_archive_read_receipts(db, cat)?
+  let digest = if with_digest { cloud_archive_receipts_digest(receipts) } else { "" }
+  Ok((receipts, digest))
+}
+
+fn dcu_capture_prepared_mark(
+  snap : Catalog,
+  ready : Array[station_store::CloudDeleteItem],
+  sim_failed : Map[Int64, String],
+  cached_heads : Option[Map[String, LiveHead]],
+  out : DeleteMarkOut,
+) -> Option[DeletePreparedMark] {
+  if out.touched_legacy_shared || out.receipt_digest == "" { return None }
+  let (base_pin_hash, base_root_id) = match snap.state {
+    Some(s) if s.pin.hash != "" => (s.pin.hash, s.root)
+    _ => return None
+  }
+  let ch = match cached_heads { Some(m) => m; None => return None }
+  let expected_heads : Map[String, String] = Map::new()
+  for k in ch.keys() {
+    let h = ch[k]
+    if h.legacy || h.key == "" || expected_heads.contains(h.head.gen) { return None }
+    expected_heads.set(h.head.gen, h.key)
+  }
+  let ready_ids : Array[Int64] = []
+  for job in ready { ready_ids.push(job.id) }
+  let events_copy : Array[station_replica::S3Tombstone] = []
+  for ev in out.events { events_copy.push(ev) }
+  let dirty_pages : Map[String, Map[String, String]] = Map::new()
+  for p in snap.dirty.keys() {
+    match snap.loaded.get(p) {
+      Some(rows) => dirty_pages.set(p, rows.copy())
+      None => return None
+    }
+  }
+  Some(DeletePreparedMark::{
+    ready_ids: ready_ids,
+    sim_failed: sim_failed.copy(),
+    events: events_copy,
+    at: out.at,
+    receipt_digest: out.receipt_digest,
+    expected_heads: expected_heads,
+    base_pin_hash: base_pin_hash,
+    base_root_id: base_root_id,
+    dirty_pages: dirty_pages,
+    root_rows: snap.root_rows.copy(),
+    root_dirty: snap.root_dirty,
+    retired: snap.retired.copy(),
+    archive_mutated: snap.archive_mutated,
+  })
+}
+
+fn dcu_delete_plan_matches_jobs(
+  plan : DeletePreparedMark,
+  ready : Array[station_store::CloudDeleteItem],
+  failed : Map[Int64, String],
+) -> Bool {
+  if ready.length() != plan.ready_ids.length() { return false }
+  for i in 0..<ready.length() {
+    if ready[i].id != plan.ready_ids[i] { return false }
+  }
+  if failed.length() != plan.sim_failed.length() { return false }
+  for id in failed.keys() {
+    if plan.sim_failed.get(id) != Some(failed[id]) { return false }
+  }
+  true
+}
+
+fn dcu_delete_plan_matches_prewritten(
+  cat : Catalog,
+  plan : DeletePreparedMark,
+  valid_pw : Map[String, PrewrittenLeaf],
+  valid_pw_root : Option[PrewrittenRoot],
+) -> Bool {
+  if valid_pw_root.is_none() { return false }
+  if catalog_stale_prewritten_count(cat, valid_pw) != 0 { return false }
+  for p in plan.dirty_pages.keys() {
+    if plan.dirty_pages[p].length() > 0 && !valid_pw.contains(p) { return false }
+  }
+  true
+}
+
+/// Validates all fail-closed preconditions before reusing a Phase 1 `DeletePreparedMark`
+/// in the same order as cold `mark_archives`: in-memory guards, locked `head/` LIST overlay
+/// check, local SQLite receipt digest check, and finally effective timestamp check.
+/// Returns `Ok(None)` on any mismatch so `delete_batch` falls back to locked `mark_archives`,
+/// and propagates `head/` LIST, head-name, or receipt-load errors as `Err(e)`.
+fn dcu_select_prepared_mark(
+  db : sql_db::Db,
+  cat : Catalog,
+  contended : Bool,
+  swept : Bool,
+  prepared : Option[DeletePreparedMark],
+  ready : Array[station_store::CloudDeleteItem],
+  failed : Map[Int64, String],
+  valid_pw : Map[String, PrewrittenLeaf],
+  valid_pw_root : Option[PrewrittenRoot],
+  now_fn : () -> Int64,
+  mark_stats : ArchiveMarkStats,
+) -> Result[Option[DeletePreparedMark], String] {
+  // 1) Pure in-memory fast checks before any I/O.
+  if contended || swept { return Ok(None) }
+  let plan = match prepared { Some(p) => p; None => return Ok(None) }
+  match cat.state {
+    Some(st) if st.pin.hash != "" && st.pin.hash == plan.base_pin_hash && st.root == plan.base_root_id => ()
+    _ => return Ok(None)
+  }
+  if cat.root_rows.contains("v:pending") { return Ok(None) }
+  if !dcu_delete_plan_matches_jobs(plan, ready, failed) { return Ok(None) }
+  if !dcu_delete_plan_matches_prewritten(cat, plan, valid_pw, valid_pw_root) { return Ok(None) }
+  // 2) Network `head/` LIST + `h:` overlay verifies no new/uncovered v1 head appeared;
+  //    LIST/name errors MUST propagate as Err(e) instead of falling back to Ok(None).
+  let head_gets0 = cat.last_stats.head_gets
+  let t_roots0 = clock_monotonic_us() / 1000L
+  let view = LiveView::new(cat.client, cat.ws, cat.origin, cat)?
+  let gen_res = view.generations()
+  mark_stats.roots_ms += clock_monotonic_us() / 1000L - t_roots0
+  mark_stats.mark_head_gets += cat.last_stats.head_gets - head_gets0
+  let current = gen_res?
+  if current.length() != plan.expected_heads.length() { return Ok(None) }
+  let legacy_pfx = view.base + "head/"
+  for gen in current.keys() {
+    let key = current[gen]
+    if key.starts_with(legacy_pfx) { return Ok(None) }
+    if plan.expected_heads.get(gen) != Some(key) { return Ok(None) }
+  }
+  // 3) AFTER the network LIST returns, read local SQLite receipts (matches cold path order).
+  let t_rec0 = clock_monotonic_us() / 1000L
+  let (_, digest) = cloud_archive_load_receipts(db, cat, with_digest=true)?
+  mark_stats.receipts_ms += clock_monotonic_us() / 1000L - t_rec0
+  if digest != plan.receipt_digest { return Ok(None) }
+  // 4) Read clock last, after receipts pass (guards clock rollback or forward shift).
+  if dcu_delete_effective_at(now_fn(), ready) != plan.at { return Ok(None) }
+  Ok(Some(plan))
+}
+
+fn dcu_apply_prepared_mark(cat : Catalog, plan : DeletePreparedMark) -> Unit {
+  for p in plan.dirty_pages.keys() {
+    let _ = cat.shared_leaves.remove(p)
+    cat.loaded.set(p, plan.dirty_pages[p].copy())
+    cat.dirty.set(p, true)
+  }
+  cat.root_rows.clear()
+  for k in plan.root_rows.keys() {
+    cat.root_rows.set(k, plan.root_rows[k])
+  }
+  cat.root_dirty = plan.root_dirty
+  for k in plan.retired.keys() {
+    cat.retired.set(k, true)
+  }
+  cat.archive_mutated = plan.archive_mutated
+}

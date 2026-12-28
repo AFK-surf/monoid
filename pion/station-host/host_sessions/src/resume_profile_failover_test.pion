@@ -7,14 +7,13 @@ import "host_http"
 import "host_runtime"
 import "sql_db"
 import "station_drivers"
-import "station_store"
 import "station_sys"
 
 fn rpf_station(name : String, cfg_json : String) -> (String, SessionEngine, sql_db::Db) {
   let dir = scratch("resume-profile-failover-" + name)
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes()), "config.json")
   debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-rpf\",\"workspace\":\"W1\"}".to_bytes(), 384), "cloud.json")
-  match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
+  bpr_store(dir + "/stillfail.db", [])
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
   let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
   let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }

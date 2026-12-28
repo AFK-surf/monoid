@@ -446,11 +446,13 @@ test "empty feishu connect: zero-membership letter thread workspace visibility a
   efc_check(fpr_count(db_b, "SELECT COUNT(*) AS n FROM letters WHERE thread=?1", [sql_db::int64_to_json(tid_letter)]) == 1, "letter thread has 1 letter")
 
   let viewer_home_ws1 = host_mesh::Viewer::{
-    managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin",
+    managed_by_org: false, org_mode: "",
+    no_download: false, sub: "u1", email: "lin@example.com", name: "Lin",
     role: "admin", workspace: "ws-1", device: "dev-1", home: true, lock_base: None, lock_proof: None,
   }
   let viewer_ws2 = host_mesh::Viewer::{
-    managed_by_org: false, org_mode: "", sub: "u2", email: "chen@example.com", name: "Chen",
+    managed_by_org: false, org_mode: "",
+    no_download: false, sub: "u2", email: "chen@example.com", name: "Chen",
     role: "admin", workspace: "ws-2", device: "dev-2", home: false, lock_base: None, lock_proof: None,
   }
   efc_check(!thread_in_workspace(db_b, viewer_home_ws1, tid_letter.to_string()), "ws-2 letter thread must NOT be visible to home ws-1")
@@ -577,11 +579,13 @@ test "empty feishu connect: orphan-author letters fail closed and positive reuse
   )
 
   let viewer_home = host_mesh::Viewer::{
-    managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin",
+    managed_by_org: false, org_mode: "",
+    no_download: false, sub: "u1", email: "lin@example.com", name: "Lin",
     role: "admin", workspace: "ws-1", device: "dev-1", home: true, lock_base: None, lock_proof: None,
   }
   let viewer_other = host_mesh::Viewer::{
-    managed_by_org: false, org_mode: "", sub: "u2", email: "chen@example.com", name: "Chen",
+    managed_by_org: false, org_mode: "",
+    no_download: false, sub: "u2", email: "chen@example.com", name: "Chen",
     role: "admin", workspace: "ws-2", device: "dev-2", home: false, lock_base: None, lock_proof: None,
   }
 

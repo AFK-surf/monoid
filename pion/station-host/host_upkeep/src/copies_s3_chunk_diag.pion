@@ -6,6 +6,7 @@ import "station_common"
 import "station_replica"
 
 let S3_PIN_SCOPE_SEQ : AtomicInt = AtomicInt::new(0)
+let S3_SYNC_SEQ : AtomicInt = AtomicInt::new(0)
 let S3_PIN_ASK_TIMEOUT_US : Int64 = 30000000L
 let S3_PIN_WAIT_SLICE_MS : Int64 = 20L
 let S3_STEP_LOG_EVERY : Int = 4
@@ -80,6 +81,7 @@ fn s3_missing_chunk_unit(
 }
 
 struct S3StepStats {
+  sync_seq : Int
   mut uploaded_chunks : Int
   mut uploaded_bytes : Int64
   mut remaining_chunks : Int
@@ -95,6 +97,16 @@ struct S3StepStats {
   mut plan_ms : Int64
   mut upload_ms : Int64
   mut commit_ms : Int64
+  mut commit_count : Int
+  mut commit_retries : Int
+  mut pw_adopt_ms : Int64
+  mut pw_head_ms : Int64
+  mut pw_leaves_ms : Int64
+  mut pw_dirty_pages : Int
+  mut pw_leaf_gets : Int
+  mut pw_leaf_puts : Int
+  mut lock_commit_ms : Int64
+  mut vp_clear_reason : String
   mut skip_missing : Int
   mut skip_oversized : Int
   mut skip_read_err : Int
@@ -106,7 +118,16 @@ struct S3StepStats {
 }
 
 fn S3StepStats::new() -> S3StepStats {
-  S3StepStats::{ uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, remaining_known: false, uploaded_logs: 0, packs_added: 0, hard_evicts: 0, snapshot_hard_evicts: 0, rolled_back: false, gen_short: "", rem_scope: "all", plan_ms: 0L, upload_ms: 0L, commit_ms: 0L, skip_missing: 0, skip_oversized: 0, skip_read_err: 0, last_step_log_ms: -1L, step_reuse: "", step_reused: 0, step_reread: 0, on_progress: fn(_) {} }
+  S3StepStats::{
+    sync_seq: S3_SYNC_SEQ.fetch_add(1) + 1,
+    uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, remaining_known: false,
+    uploaded_logs: 0, packs_added: 0, hard_evicts: 0, snapshot_hard_evicts: 0, rolled_back: false,
+    gen_short: "", rem_scope: "all", plan_ms: 0L, upload_ms: 0L, commit_ms: 0L,
+    commit_count: 0, commit_retries: 0, pw_adopt_ms: 0L, pw_head_ms: 0L, pw_leaves_ms: 0L,
+    pw_dirty_pages: 0, pw_leaf_gets: 0, pw_leaf_puts: 0, lock_commit_ms: 0L, vp_clear_reason: "",
+    skip_missing: 0, skip_oversized: 0, skip_read_err: 0, last_step_log_ms: -1L,
+    step_reuse: "", step_reused: 0, step_reread: 0, on_progress: fn(_) {},
+  }
 }
 
 fn s3_skipped_attachments_line(target_id : String, missing : Int, stats : S3StepStats) -> String {
@@ -430,9 +451,14 @@ fn s3_refresh_reason_tag(why : String) -> String {
   else { "other" }
 }
 
+fn s3_clamp_ms(v : Int64) -> Int64 {
+  if v < 0L { 0L } else { v }
+}
+
 fn s3_log_stepped(
   log_err : (String) -> Unit, target_id : String, yields : Int, elapsed_ms : Int64,
   stats : Option[S3StepStats] = None, now_mono_ms : Int64 = -1L, heartbeat_only : Bool = false,
+  final_exit : Bool = false,
 ) -> Unit {
   let he = match stats { Some(ss) => ss.hard_evicts; None => 0 }
   let she = match stats { Some(ss) => ss.snapshot_hard_evicts; None => 0 }
@@ -446,11 +472,22 @@ fn s3_log_stepped(
       }
     }
   }
-  if heartbeat || (!heartbeat_only && (yields == 1 || yields % S3_STEP_LOG_EVERY == 0 || yields >= S3_STEP_YIELD_LIMIT || he > 0 || she > 0)) {
+  let force_final = match stats {
+    Some(ss) => final_exit && (
+      ss.made_progress() ||
+      ss.plan_ms + ss.upload_ms + ss.commit_ms >= 10000L ||
+      ss.commit_retries > 0 ||
+      ss.vp_clear_reason != ""
+    )
+    None => false
+  }
+  if heartbeat || force_final || (!heartbeat_only && (yields == 1 || yields % S3_STEP_LOG_EVERY == 0 || yields >= S3_STEP_YIELD_LIMIT || he > 0 || she > 0)) {
     if now_mono_ms >= 0L { if let Some(ss) = stats { ss.last_step_log_ms = now_mono_ms } }
-    let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
+    let ms = s3_clamp_ms(elapsed_ms)
     let tail = match stats {
-      Some(ss) => " uploaded_chunks=" + ss.uploaded_chunks.to_string() +
+      Some(ss) => " sync=" + ss.sync_seq.to_string() +
+      (if final_exit { " final=1" } else { "" }) +
+      " uploaded_chunks=" + ss.uploaded_chunks.to_string() +
       " uploaded_logs=" + ss.uploaded_logs.to_string() +
       " uploaded_bytes=" + ss.uploaded_bytes.to_string() +
       (if ss.remaining_known {
@@ -461,9 +498,21 @@ fn s3_log_stepped(
       (if ss.snapshot_hard_evicts > 0 { " snapshot_hard_evicts=" + ss.snapshot_hard_evicts.to_string() } else { "" }) +
       (if ss.gen_short != "" { " gen=" + ss.gen_short } else { "" }) +
       " rem_scope=" + (if !ss.remaining_known { "uncomputed" } else if ss.rem_scope != "" { ss.rem_scope } else { "all" }) +
-      " plan_ms=" + (if ss.plan_ms < 0L { 0L } else { ss.plan_ms }).to_string() +
-      " upload_ms=" + (if ss.upload_ms < 0L { 0L } else { ss.upload_ms }).to_string() +
-      " commit_ms=" + (if ss.commit_ms < 0L { 0L } else { ss.commit_ms }).to_string() +
+      " plan_ms=" + s3_clamp_ms(ss.plan_ms).to_string() +
+      " upload_ms=" + s3_clamp_ms(ss.upload_ms).to_string() +
+      " commit_ms=" + s3_clamp_ms(ss.commit_ms).to_string() +
+      (if ss.commit_count > 0 { " commits=" + ss.commit_count.to_string() } else { "" }) +
+      (if ss.commit_retries > 0 { " retries=" + ss.commit_retries.to_string() } else { "" }) +
+      (if ss.commit_count > 0 || ss.pw_dirty_pages > 0 || ss.pw_leaves_ms > 0L || ss.lock_commit_ms > 0L {
+        " pw_adopt_ms=" + s3_clamp_ms(ss.pw_adopt_ms).to_string() +
+        " pw_head_ms=" + s3_clamp_ms(ss.pw_head_ms).to_string() +
+        " pw_leaves_ms=" + s3_clamp_ms(ss.pw_leaves_ms).to_string() +
+        " pw_dirty_pages=" + ss.pw_dirty_pages.to_string() +
+        " pw_leaf_gets=" + ss.pw_leaf_gets.to_string() +
+        " pw_leaf_puts=" + ss.pw_leaf_puts.to_string() +
+        " lock_commit_ms=" + s3_clamp_ms(ss.lock_commit_ms).to_string()
+      } else { "" }) +
+      (if ss.vp_clear_reason != "" { " vp_clear=" + ss.vp_clear_reason } else { "" }) +
       (if ss.step_reuse != "" {
         " step_reuse=" + ss.step_reuse +
         (if ss.step_reuse == "hit" || ss.step_reuse == "hit:partial" {
@@ -490,7 +539,7 @@ fn s3_finish_stepped(
   if state.step_window_start_mono_ms < 0L && now_mono_ms >= 0L { state.step_window_start_mono_ms = now_mono_ms }
   state.step_yields += 1
   if stats.made_progress() { state.zero_progress_yields = 0 } else { state.zero_progress_yields += 1 }
-  s3_log_stepped(log_err, target_id, state.step_yields, elapsed_ms, stats=Some(stats), now_mono_ms=now_mono_ms)
+  s3_log_stepped(log_err, target_id, state.step_yields, elapsed_ms, stats=Some(stats), now_mono_ms=now_mono_ms, final_exit=true)
   state.live = None
   state.known = None
   state.done = ""

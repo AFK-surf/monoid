@@ -233,10 +233,7 @@ fn ClientCore::choose_keep_choice(self : ClientCore, scope_ws : String, id : Str
         None => base_codec::Json::Null
       }
     } else {
-      match cj_string(choice, f) {
-        Some(s) => base_codec::json_str(s)
-        None => base_codec::json_str("")
-      }
+      base_codec::json_str(cj_string(choice, f).unwrap_or(""))
     }
     kept.push((f, v))
   }
@@ -263,8 +260,9 @@ fn ClientCore::choose_bound_state(self : ClientCore, addr : String, pm : base_co
 /// When the first account of `pool` that runs `pm` is back, where every station of it that runs `pm` is used up.
 fn ClientCore::choose_pool_spent(self : ClientCore, pool : Array[base_codec::Json], pm : base_codec::Json) -> Option[Double] {
   let mut back : Option[Double] = None
-  for row in pool {
-    let st = row_text(row, "station")
+  for i in 0..<pool.length() {
+    if i == 1 && pool.length() > 2 { self.prewarm_auto_model_overviews("", pool, check_ws=false) }
+    let st = row_text(pool[i], "station")
     if !self.choose_runs_bound(st, pm) { continue }
     match self.choose_bound_state(st, pm) {
       present::BoundState::Spent(at) => back = match back { Some(b) if b <= at => back; _ => Some(at) }
@@ -457,51 +455,24 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
 /// `#pickAuto`: the best allowlisted station; one that says the resolved runtime is not installed gives way to one
 /// that has it.
 fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json]) -> Option[base_codec::Json] {
-  if pm.is_none() && allowlisted.length() > 1 {
-    return self.choose_auto_page(scope_ws, allowlisted).0
-  }
-  let station = match self.choose_pick_best(allowlisted, scope_ws, pm) {
-    Some(s) => s
-    None => return None
-  }
-  let (addr, id) = match (cj_string(station, "station"), cj_string(station, "id")) {
-    (Some(a), Some(i)) => (a, i)
-    _ => return Some(station)
-  }
+  if pm.is_none() && allowlisted.length() > 1 { return self.choose_auto_page(scope_ws, allowlisted).0 }
+  guard self.choose_pick_best(allowlisted, scope_ws, pm) is Some(station) else { return None }
+  guard (cj_string(station, "station"), cj_string(station, "id")) is (Some(addr), Some(id)) else { return Some(station) }
   let raw = self.choose_model_overview_or_null(addr)
   let updates = present::cj_arr(raw, "updates")
   let mut any_missing = false
-  for i in 0..<updates.length() {
-    if present::cj_false(updates[i], "installed") {
-      any_missing = true
-    }
-  }
-  if updates.length() == 0 || !any_missing {
-    return Some(station)
-  }
-  if self.choose_readable_profiles(addr).is_none() {
-    return Some(station)
-  }
+  for u in updates { if present::cj_false(u, "installed") { any_missing = true; break } }
+  if updates.length() == 0 || !any_missing || self.choose_readable_profiles(addr).is_none() { return Some(station) }
   let options = self.choose_models_of(addr, raw, scope_ws, Some(present::cj_true(station, "joined")))
   let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=true)
-  let wanted = match r.runtime {
-    Some(x) => if x.length() > 0 { x } else { return Some(station) }
-    None => return Some(station)
-  }
-  if present::runtime_installed(raw, Some(wanted)) {
-    return Some(station)
-  }
+  let wanted = r.runtime.unwrap_or("")
+  if wanted.length() == 0 || present::runtime_installed(raw, Some(wanted)) { return Some(station) }
   let pool : Array[base_codec::Json] = []
-  for i in 0..<allowlisted.length() {
-    match cj_string(allowlisted[i], "station") {
-      Some(st) => if st != addr && present::runtime_installed(self.choose_model_overview_or_null(st), Some(wanted)) { pool.push(allowlisted[i]) }
-      None => ()
-    }
+  for row in allowlisted {
+    let st = row_text(row, "station")
+    if st.length() > 0 && st != addr && present::runtime_installed(self.choose_model_overview_or_null(st), Some(wanted)) { pool.push(row) }
   }
-  match self.choose_pick_best(pool, scope_ws, pm) {
-    Some(s) => Some(s)
-    None => Some(station)
-  }
+  Some(self.choose_pick_best(pool, scope_ws, pm).unwrap_or(station))
 }
 
 /// A fixed station or a preset that names stations rules out automatic assignment.
@@ -677,12 +648,7 @@ fn ClientCore::choose_lends(self : ClientCore, scope_ws : String, here : String)
 }
 
 /// A station's row, its fields read as `station`, `id`, `name`.
-fn row_text(s : base_codec::Json, k : String) -> String {
-  match cj_string(s, k) {
-    Some(x) => x
-    None => ""
-  }
-}
+fn row_text(s : base_codec::Json, k : String) -> String { cj_string(s, k).unwrap_or("") }
 
 /// When automatic assignment has online pool stations (`pool`) but a preset's bound MAR Fast model matches none of
 /// them (while at least one station in `pool` runs the model without Fast), return a targeted problem message naming
@@ -805,9 +771,9 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let preset_fields = fn() -> Unit {
     match picked {
       Some((p, at)) => {
-        set("preset", base_codec::json_str(match present::cj_text(p, "id") { Some(x) => x; None => "" }))
+        set("preset", base_codec::json_str(present::cj_text(p, "id").unwrap_or("")))
         set("presetStation", base_codec::json_str(at))
-        set("presetName", base_codec::json_str(match present::cj_text(p, "name") { Some(x) => x; None => "" }))
+        set("presetName", base_codec::json_str(present::cj_text(p, "name").unwrap_or("")))
         set("presetMarks", base_codec::json_arr(self.choose_marks(p, at)))
       }
       None => {
@@ -846,31 +812,22 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     }
     None => present::resolve_choice(options, self.choose_choice(scope_ws, id), lang, subsets=true)
   }
-  match r.runtime {
-    Some(wanted) =>
-    if auto_mode && agg.is_none() && wanted.length() > 0 && !present::runtime_installed(raw, Some(wanted)) {
-      let pool : Array[base_codec::Json] = []
-      for i in 0..<allowlisted.length() {
-        match cj_string(allowlisted[i], "station") {
-          Some(s) => if s != addr && present::runtime_installed(self.choose_model_overview_or_null(s), Some(wanted)) { pool.push(allowlisted[i]) }
-          None => ()
-        }
-      }
-      match self.choose_pick_best(pool, scope_ws, binds_model) {
-        Some(alt) => {
-          st = alt
-          id = row_text(st, "id")
-          name = row_text(st, "name")
-          addr = row_text(st, "station")
-          read_profiles = self.choose_readable_profiles(addr)
-          raw = self.choose_model_overview_or_null(addr)
-          options = if read_profiles.is_some() { self.choose_models_of(addr, raw, scope_ws, Some(present::cj_true(st, "joined"))) } else { [] }
-          r = present::resolve_choice(options, self.choose_choice(scope_ws, id), lang, subsets=true)
-        }
-        None => ()
-      }
+  if r.runtime is Some(wanted) && auto_mode && agg.is_none() && wanted.length() > 0 && !present::runtime_installed(raw, Some(wanted)) {
+    let pool : Array[base_codec::Json] = []
+    for row in allowlisted {
+      let s = row_text(row, "station")
+      if s.length() > 0 && s != addr && present::runtime_installed(self.choose_model_overview_or_null(s), Some(wanted)) { pool.push(row) }
     }
-    None => ()
+    if self.choose_pick_best(pool, scope_ws, binds_model) is Some(alt) {
+      st = alt
+      id = row_text(st, "id")
+      name = row_text(st, "name")
+      addr = row_text(st, "station")
+      read_profiles = self.choose_readable_profiles(addr)
+      raw = self.choose_model_overview_or_null(addr)
+      options = if read_profiles.is_some() { self.choose_models_of(addr, raw, scope_ws, Some(present::cj_true(st, "joined"))) } else { [] }
+      r = present::resolve_choice(options, self.choose_choice(scope_ws, id), lang, subsets=true)
+    }
   }
   let block = self.choose_safe_mode_block(addr, Some(st))
   if !present::cj_none(block) {
@@ -885,10 +842,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let raw_ix = match agg { Some(a) if a.sources.length() > 0 => a.sources[0].ix; _ => choose_ov_index(raw) }
   let opts_by_model : Map[String, base_codec::Json] = Map::new()
   for i in 0..<opts_now.length() {
-    match cj_string(opts_now[i], "model") {
-      Some(om) => if !opts_by_model.contains(om) { opts_by_model.set(om, opts_now[i]) }
-      None => ()
-    }
+    if cj_string(opts_now[i], "model") is Some(om) && !opts_by_model.contains(om) { opts_by_model.set(om, opts_now[i]) }
   }
   set("frequent", base_codec::json_arr(present::frequent_combos(
     history,
@@ -1063,14 +1017,8 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let listed = self.choose_listed(scope_ws)
   for i in 0..<listed.length() {
     let s_name = row_text(listed[i], "name")
-    match present::cj_text(listed[i], "station") {
-      Some(x) => station_names.set(x, s_name)
-      None => ()
-    }
-    match present::cj_text(listed[i], "id") {
-      Some(x) => station_names.set(x, s_name)
-      None => ()
-    }
+    if present::cj_text(listed[i], "station") is Some(x) { station_names.set(x, s_name) }
+    if present::cj_text(listed[i], "id") is Some(x) { station_names.set(x, s_name) }
   }
   let usage = self.choose_preset_usage(scope_ws)
   let own = self.choose_own_presets(scope_ws, usage, station_names)
@@ -1079,17 +1027,14 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   let projects : Map[String, base_codec::Json] = if own.length() > 0 { self.choose_preset_projects(scope_ws) } else { Map::new() }
   for i in 0..<own.length() {
     let (p, at, station_name) = own[i]
-    let pid = match present::cj_text(p, "id") {
-      Some(x) => x
-      None => ""
-    }
+    let pid = present::cj_text(p, "id").unwrap_or("")
     let used = match usage.get(pid) {
       Some((c, _)) => c > 0.0
       None => false
     }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(pid)),
-      ("name", base_codec::json_str(match present::cj_text(p, "name") { Some(x) => x; None => "" })),
+      ("name", base_codec::json_str(present::cj_text(p, "name").unwrap_or(""))),
       ("station", base_codec::json_str(at)),
       ("stationName", base_codec::json_str(station_name)),
     ]
@@ -1114,58 +1059,41 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   set("presets", base_codec::json_arr(presets))
   preset_fields()
   // What the preset binds the page to: its model control shows the preset's; its stations are those it names.
-  match binds_stations {
-    Some(named) => {
-      let kept_rows : Array[base_codec::Json] = []
-      let rows = present::cj_arr_of(match base_codec::json_obj_get(view, "stations") { Some(x) => x; None => base_codec::Json::Null })
-      for i in 0..<rows.length() {
-        if row_text(rows[i], "station") == addr || present::ch_has(named, row_text(rows[i], "id")) {
-          kept_rows.push(rows[i])
-        }
-      }
-      set("stations", base_codec::json_arr(kept_rows))
+  if binds_stations is Some(named) {
+    let kept_rows : Array[base_codec::Json] = []
+    let rows = present::cj_arr_of(base_codec::json_obj_get(view, "stations").unwrap_or(base_codec::Json::Null))
+    for row in rows {
+      if row_text(row, "station") == addr || present::ch_has(named, row_text(row, "id")) { kept_rows.push(row) }
     }
-    None => ()
+    set("stations", base_codec::json_arr(kept_rows))
   }
-  match binds_model {
-    Some(pm) => {
-      let kept_rows : Array[base_codec::Json] = []
-      let rows = present::cj_arr_of(match base_codec::json_obj_get(view, "stations") { Some(x) => x; None => base_codec::Json::Null })
-      for i in 0..<rows.length() {
-        if row_text(rows[i], "station") == addr || (cj_string(rows[i], "station").is_some() && self.choose_runs_bound(row_text(rows[i], "station"), pm)) {
-          kept_rows.push(rows[i])
-        }
-      }
-      set("stations", base_codec::json_arr(kept_rows))
-      if have && !self.choose_runs_bound(addr, pm) {
-        // its control shows the preset's model as it names it, never the station's own first one in its place
-        let m = match present::cj_get(pm, "model") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-        let runtime = match present::cj_text(pm, "runtime") {
-          Some(x) => base_codec::json_str(x)
-          None => present::cj_opt_str(r.runtime)
-        }
-        let vo : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(present::model_name(m, lang)))]
-        match present::short_if_shorter(m, lang) {
-          Some(s) => vo.push(("shortName", base_codec::json_str(s)))
-          None => ()
-        }
-        vo.push(("maker", present::model_maker_said(Some(m), base_codec::Json::Null, lang)))
-        vo.push(("runtimes", base_codec::json_arr([])))
-        set("pick", base_codec::json_obj([
-          ("value", base_codec::json_obj([("model", base_codec::json_str(m)), ("runtime", runtime), ("effort", present::cj_opt_str(present::cj_text(pm, "effort")))])),
-          ("valueOption", base_codec::json_obj(vo)),
-          ("efforts", base_codec::json_arr([])),
-        ]))
-        if problem.is_none() {
-          let preset_name = match picked {
-            Some((p, _)) => match present::cj_text(p, "name") { Some(x) => x; None => "" }
-            None => ""
-          }
-          set("problem", base_codec::json_str(i18n::tr(lang, "core-logic.choose.problem.preset_model_missing", args=[("name", name), ("preset", preset_name), ("model", present::model_name(m, lang))])))
-        }
+  if binds_model is Some(pm) {
+    let kept_rows : Array[base_codec::Json] = []
+    let rows = present::cj_arr_of(base_codec::json_obj_get(view, "stations").unwrap_or(base_codec::Json::Null))
+    self.prewarm_auto_model_overviews("", rows, check_ws=false)
+    for row in rows {
+      let st = row_text(row, "station")
+      if st == addr || (cj_string(row, "station").is_some() && self.choose_runs_bound(st, pm)) { kept_rows.push(row) }
+    }
+    set("stations", base_codec::json_arr(kept_rows))
+    if have && !self.choose_runs_bound(addr, pm) {
+      // its control shows the preset's model as it names it, never the station's own first one in its place
+      let m = match present::cj_get(pm, "model") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      let runtime = match present::cj_text(pm, "runtime") { Some(x) => base_codec::json_str(x); None => present::cj_opt_str(r.runtime) }
+      let vo : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(present::model_name(m, lang)))]
+      if present::short_if_shorter(m, lang) is Some(s) { vo.push(("shortName", base_codec::json_str(s))) }
+      vo.push(("maker", present::model_maker_said(Some(m), base_codec::Json::Null, lang)))
+      vo.push(("runtimes", base_codec::json_arr([])))
+      set("pick", base_codec::json_obj([
+        ("value", base_codec::json_obj([("model", base_codec::json_str(m)), ("runtime", runtime), ("effort", present::cj_opt_str(present::cj_text(pm, "effort")))])),
+        ("valueOption", base_codec::json_obj(vo)),
+        ("efforts", base_codec::json_arr([])),
+      ]))
+      if problem.is_none() {
+        let preset_name = match picked { Some((p, _)) => present::cj_text(p, "name").unwrap_or(""); None => "" }
+        set("problem", base_codec::json_str(i18n::tr(lang, "core-logic.choose.problem.preset_model_missing", args=[("name", name), ("preset", preset_name), ("model", present::model_name(m, lang))])))
       }
     }
-    None => ()
   }
   set("station", st)
   base_codec::json_obj(view)
@@ -1181,7 +1109,7 @@ fn ClientCore::choose_me_workspace_name(self : ClientCore, scope_ws : String) ->
   let wss = present::cj_arr(me, "workspaces")
   for i in 0..<wss.length() {
     if cj_string(wss[i], "id") == Some(scope_ws) {
-      return match cj_string(wss[i], "name") { Some(n) => n; None => "" }
+      return cj_string(wss[i], "name").unwrap_or("")
     }
   }
   ""

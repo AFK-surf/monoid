@@ -93,6 +93,7 @@ pub struct MemberCredential {
   /// `give_relay_token`, as `client/core-ts/src/station/mesh-wire.ts` `credentialsFor` hands it).
   pub relay_token : String
   pub relay_token_expires_at : Int64
+  pub no_download : Bool
 }
 
 pub struct RefreshedTokens {

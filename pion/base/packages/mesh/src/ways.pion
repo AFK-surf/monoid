@@ -9,6 +9,10 @@ pub let keep_ways : Int = 3
 pub let min_samples : Int = 3
 let better_ticks : Int = 6
 pub let min_stay_ms : Int = 180000
+let degraded_stay_ms : Int = 15000
+let degraded_ticks : Int = 2
+let slow_relay_cost_ms : Double = 1500.0
+let slow_relay_gain_ratio : Double = 2.0
 pub let move_gain : Double = 0.3
 pub let explore_ms : Int = 300000
 pub let redial_main_ms : Int = 30000
@@ -124,12 +128,13 @@ struct Way {
   uid : Int
   link : Link
   mut better : Int
+  mut degraded_better : Int
   mut saw : Option[String]
   mut shape : Option[String]
 }
 
 fn Way::new(link : Link) -> Way {
-  Way::{ uid: next_uid(), link: link, better: 0, saw: None, shape: None }
+  Way::{ uid: next_uid(), link: link, better: 0, degraded_better: 0, saw: None, shape: None }
 }
 
 fn Way::key(self : Way) -> String {
@@ -152,6 +157,20 @@ fn Way::key(self : Way) -> String {
       Some(p) => if p == direct_name { direct_name } else { unpinned }
       None => unpinned
     }
+  }
+}
+
+fn Way::is_relay(self : Way) -> Bool {
+  match self.link.pin {
+    Some(pin) =>
+    if pin == lan_name || pin == tailnet_name {
+      false
+    } else if is_single_relay(pin) {
+      true
+    } else {
+      self.link.via().is_some()
+    }
+    None => self.link.via().is_some()
   }
 }
 
@@ -741,6 +760,30 @@ fn Mesh::sample_k(self : Mesh, place : Place, every : Bool, k : (effect::Exit[Un
   done.wait_k(k)
 }
 
+fn clear_other_better(ways : Array[Way], keep : Option[Way]) -> Unit {
+  for i in 0..<ways.length() {
+    let is_top = match keep {
+      Some(t) => t.uid == ways[i].uid
+      None => false
+    }
+    if !is_top {
+      ways[i].better = 0
+    }
+  }
+}
+
+fn clear_other_degraded_better(ways : Array[Way], keep : Option[Way]) -> Unit {
+  for i in 0..<ways.length() {
+    let is_top = match keep {
+      Some(t) => t.uid == ways[i].uid
+      None => false
+    }
+    if !is_top {
+      ways[i].degraded_better = 0
+    }
+  }
+}
+
 fn Mesh::choose(self : Mesh, place : Place, asked : Option[String]) -> Unit {
   match self.links.get(place.map_key()) {
     Some(op) =>
@@ -835,6 +878,96 @@ fn Mesh::choose(self : Mesh, place : Place, asked : Option[String]) -> Unit {
       }
     }
   }
+  if m.is_relay() {
+    let m_score = self.score_of(place, m)
+    let stayed = self.since(self.ways_at(place).moved_at)
+    if m.link.missed >= 1 {
+      let healthy : Array[Way] = []
+      for i in 0..<up.length() {
+        let w = up[i]
+        if w.link.uid != c.uid && w.link.missed == 0 && w.link.samples > 0 && !self.avoided(place, w) {
+          healthy.push(w)
+        }
+      }
+      let top = self.best_way(place, healthy)
+      clear_other_degraded_better(ways, top)
+      match top {
+        Some(t) => {
+          let t_score = self.score_of(place, t)
+          let keep_better = if m.link.samples >= min_samples && t.link.samples >= min_samples && clearly_better(m_score, t_score) {
+            top
+          } else {
+            None
+          }
+          clear_other_better(ways, keep_better)
+          let faster = m.link.samples == 0 || t_score.cost < m_score.cost
+          if !faster {
+            t.degraded_better = 0
+            return
+          }
+          if m.link.missed >= 2 {
+            self.promote(place, t, match asked { Some(w) => w; None => "degraded" })
+            return
+          }
+          match asked {
+            Some(w) => {
+              self.promote(place, t, w)
+              return
+            }
+            None => ()
+          }
+          if stayed < degraded_stay_ms.to_int64() {
+            t.degraded_better = 0
+            return
+          }
+          t.degraded_better += 1
+          if t.degraded_better >= degraded_ticks {
+            self.promote(place, t, "degraded")
+          }
+          return
+        }
+        None => {
+          clear_other_better(ways, None)
+          return
+        }
+      }
+    }
+    if m.link.samples >= min_samples && m_score.cost >= slow_relay_cost_ms && (asked.is_some() || stayed >= degraded_stay_ms.to_int64()) {
+      let healthy : Array[Way] = []
+      for i in 0..<up.length() {
+        let w = up[i]
+        if w.link.uid != c.uid && w.link.missed == 0 && w.link.samples >= min_samples && !self.avoided(place, w) {
+          healthy.push(w)
+        }
+      }
+      let top = self.best_way(place, healthy)
+      match top {
+        Some(t) => {
+          let t_score = self.score_of(place, t)
+          if t_score.cost * slow_relay_gain_ratio <= m_score.cost && clearly_better(m_score, t_score) {
+            clear_other_better(ways, top)
+            clear_other_degraded_better(ways, top)
+            t.degraded_better += 1
+            match asked {
+              Some(w) => self.promote(place, t, w)
+              None =>
+              if t.degraded_better >= degraded_ticks {
+                self.promote(place, t, "degraded")
+              }
+            }
+            return
+          }
+        }
+        None => ()
+      }
+    }
+    clear_other_degraded_better(ways, None)
+    if asked.is_none() && stayed < min_stay_ms.to_int64() {
+      return
+    }
+  } else {
+    clear_other_degraded_better(ways, None)
+  }
   if m.link.samples < min_samples {
     return
   }
@@ -844,20 +977,12 @@ fn Mesh::choose(self : Mesh, place : Place, asked : Option[String]) -> Unit {
   let challengers : Array[Way] = []
   for i in 0..<up.length() {
     let w = up[i]
-    if w.link.uid != c.uid && w.link.samples >= min_samples && !self.avoided(place, w) {
+    if w.link.uid != c.uid && w.link.samples >= min_samples && !self.avoided(place, w) && (!w.is_relay() || w.link.missed == 0) {
       challengers.push(w)
     }
   }
   let top = self.best_way(place, challengers)
-  for i in 0..<ways.length() {
-    let is_top = match top {
-      Some(t) => t.uid == ways[i].uid
-      None => false
-    }
-    if !is_top {
-      ways[i].better = 0
-    }
-  }
+  clear_other_better(ways, top)
   let t = match top {
     Some(v) => v
     None => return
@@ -945,6 +1070,7 @@ fn Mesh::promote(self : Mesh, place : Place, way : Way, why : String) -> Unit {
   )
   for i in 0..<ws.all.length() {
     ws.all[i].better = 0
+    ws.all[i].degraded_better = 0
   }
   self.tell_health(place)
   let _ = self.fibers.fork_named("mesh pings", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -1498,6 +1624,7 @@ pub fn Mesh::remeasure(self : Mesh) -> Unit {
           ws.losses = 0
           for j in 0..<ws.all.length() {
             ws.all[j].better = 0
+            ws.all[j].degraded_better = 0
             ws.all[j].link.samples = 0
             ws.all[j].link.srtt = 0.0
             ws.all[j].link.dev = 0.0

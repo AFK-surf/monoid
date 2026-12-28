@@ -591,6 +591,7 @@ fn parse_member_credential(j : base_codec::Json) -> Result[MemberCredential, Str
     (Some(t), Some(e)) => if t.length() > 0 { (t, e) } else { ("", 0L) }
     _ => ("", 0L)
   }
+  let no_download = base_codec::json_get(j, "no_download") is Some(base_codec::Json::Bool(true))
   Ok(MemberCredential::{
     credential: cred,
     issued_at: issued_at,
@@ -598,6 +599,7 @@ fn parse_member_credential(j : base_codec::Json) -> Result[MemberCredential, Str
     relay_url: relay_url,
     relay_token: relay_token,
     relay_token_expires_at: relay_token_expires_at,
+    no_download: no_download,
   })
 }
 

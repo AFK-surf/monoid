@@ -64,7 +64,7 @@ test "preset projects: folder-only preferences count as active in parser and rou
   // Route-level round-trip: PUT seed -> PUT folder-only -> GET -> PUT another active must NOT wipe existing preferences.
   let db = si_open_store()
   let ev = MemberEvents::{ data: "", db: db, log: host_http::EventLog::new("run-pp-folder"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), overviews: OverviewsTold::new(), status_sink: None, status_procs: None, last_rows_made_with: None, on_rows: None, shared: SharedEventsState::new() }
-  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "a@example.com", name: "Alice", role: "member", workspace: "ws-1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "a@example.com", name: "Alice", role: "member", workspace: "ws-1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let put_seed = match preset_projects_route(db,ev,"",None,viewer,"PUT",js_stringify(base_codec::json_obj([("presetProjects",base_codec::json_obj(seed))]))) { Some(r) => r; None => panic("PUT seed") }
   debug_assert(put_seed.status == 200,"PUT seed status: " + put_seed.status.to_string())
   let put_folder = match preset_projects_route(db,ev,"",None,viewer,"PUT","{\"presetProjects\":{\"p-folder\":{\"project\":null,\"folder\":\"f_one\",\"rev\":1,\"at\":900}}}") { Some(r) => r; None => panic("PUT folder") }

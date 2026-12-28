@@ -41,7 +41,12 @@ fn Plane::member_duplex_open(
   }
   match authorize_member_duplex(kind, viewer, method, path) {
     Err((status, msg)) => {
-      self.member_reply(door, sid, status, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))])))
+      let err_body = if status == 403 && msg == NO_DOWNLOAD_ERROR {
+        NO_DOWNLOAD_BODY
+      } else {
+        base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))]))
+      }
+      self.member_reply(door, sid, status, "application/json", err_body)
       return
     }
     Ok(_) => ()
@@ -616,7 +621,7 @@ fn Plane::peer_duplex_open(
     closed: false,
   }
   self.members.duplex.set(token, d)
-  let peer_viewer = Viewer::{ managed_by_org: false, org_mode: "",
+  let peer_viewer = Viewer::{ managed_by_org: false, org_mode: "", no_download: false,
     sub: "",
     email: "",
     name: "",

@@ -420,7 +420,27 @@ fn client_allowed_mesh_stage(stage : String) -> Bool {
   }
 }
 
+/// The bounded route-change reasons a `mesh.route` span may say (`stillfail.why`).
+fn client_allowed_route_why(why : String) -> Bool {
+  match why {
+    "main" | "better" | "lost" | "lan" | "direct" | "degraded" | "slow" | "asked" => true
+    _ => false
+  }
+}
+
+/// Sanitize a `mesh.route` `from`/`to` endpoint: keep path categories (`direct`, `main`, `unpinned`,
+/// `lan`, `tailnet`, `hub`) and normalized official `/v1/me` relay hosts; fold non-official relays to `"relay"`.
+fn client_sanitize_route_endpoint(path : String, official : Map[String, Bool]) -> String {
+  let cat = client_path_category(path)
+  if cat != "relay" { return cat }
+  match client_sanitize_mesh_via(path, official) {
+    Some(safe) if safe != "custom" => safe
+    _ => "relay"
+  }
+}
+
 /// Normalize a relay URL or `host[:port]` to lower-case `host[:port]` with default `:443` stripped.
+/// Rejects authorities containing userinfo (`@`).
 fn client_normalize_relay_host(raw : String) -> String {
   let trimmed = ascii_lower(raw.trim())
   if trimmed.length() == 0 { return "" }
@@ -435,6 +455,7 @@ fn client_normalize_relay_host(raw : String) -> String {
     }
   }
   host = host.slice(0, end)
+  if host.contains("@") { return "" }
   if host.ends_with(":443") {
     host = host.slice(0, host.length() - 4)
   }
@@ -516,7 +537,8 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
     start_fn: fn(name : String, parent : Option[String]) -> mesh::Span {
       let s = reports.start_span(name, 1, parent=parent)
       let is_connect = name == "mesh.connect"
-      let official = if is_connect { self.official_relay_hosts() } else { Map::new() }
+      let is_route = name == "mesh.route"
+      let official = if is_connect || is_route { self.official_relay_hosts() } else { Map::new() }
       mesh::Span::{
         traceparent_at_send: fn() -> Option[String] { Some(s.header(live=reports.may_send_sampled(s.generation)).1) },
         set_fn: fn(key, value) {
@@ -550,7 +572,18 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             "stage" if is_connect => if value is mesh::SpanValue::Str(stage) && client_allowed_mesh_stage(stage) {
               s.put("stillfail.stage", base_codec::json_str(stage))
             }
-            "from" | "to" | "way" | "path" => if value is mesh::SpanValue::Str(path) {
+            "why" if is_route => if value is mesh::SpanValue::Str(why) && client_allowed_route_why(why) {
+              s.put("stillfail.why", base_codec::json_str(why))
+            }
+            "from" | "to" => if value is mesh::SpanValue::Str(path) {
+              let out = if is_route {
+                client_sanitize_route_endpoint(path, official)
+              } else {
+                client_path_category(path)
+              }
+              s.put("stillfail." + key, base_codec::json_str(out))
+            }
+            "way" | "path" => if value is mesh::SpanValue::Str(path) {
               s.put("stillfail." + key, base_codec::json_str(client_path_category(path)))
             }
             "hub_fallback_code" => if value is mesh::SpanValue::Str(code) {

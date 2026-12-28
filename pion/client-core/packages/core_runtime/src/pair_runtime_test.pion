@@ -454,7 +454,7 @@ test "runtime pairing: a relay token come while the pairing endpoint is made is 
   pr_must(pr_sm(sess).is_making() && pr_sm(sess).now().is_none(), "the pairing endpoint being made")
   // the key a first start draws (the stood-in shell's random bytes: zeros), the endpoint's id
   let dev = base_codec::hex_encode(mesh::ed25519_sign(Bytes::new(32), Bytes::new(0)).0)
-  give_relay_token(sess, dev, sync::MemberCredential::{ credential: "c", issued_at: 0L, expires_at: 4102444800L, relay_url: "", relay_token: "t-pair", relay_token_expires_at: 4102444800L })
+  give_relay_token(sess, dev, sync::MemberCredential::{ credential: "c", issued_at: 0L, expires_at: 4102444800L, relay_url: "", relay_token: "t-pair", relay_token_expires_at: 4102444800L, no_download: false })
   pr_answer_store_and_binds(h)
   pr_must(pr_sm(sess).now().is_some(), "the pairing endpoint made")
   let mut given = 0

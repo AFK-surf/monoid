@@ -689,6 +689,49 @@ class PlanPionUiTest(unittest.TestCase):
         ):
             self.assertEqual(plan_paths([p]), {k: True for k in ALL_KEYS}, msg=p)
 
+    def test_client_core_pin_step_reads_sha_and_avoids_empty_toolchain_dir(self) -> None:
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            workflow = fh.read()
+        job = _job_blocks(workflow)["pion-client-core-test"]
+        m = re.search(
+            r"^      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN\n.*?^        run: \|\n(.*?)(?=^      \S|\Z)",
+            job,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(m)
+        script = textwrap.dedent(m.group(1))
+        self.assertIn('sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1', script)
+        self.assertIn('test "${#sha}" -eq 40', script)
+        self.assertIn("pion-ui-toolchain-linux-arm64-v3-$sha", script)
+        self.assertIn("pion-ui-toolchain-linux-x64-v10-$sha", script)
+        self.assertIn("pion-ui-core-prep-linux-$CORE_ARCH-v2-", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_pin = "ea02ee82bb5462ea00702019157d7ef0f2bf3d97"
+            shim = os.path.join(tmp, "pion/app/scripts")
+            os.makedirs(shim)
+            with open(os.path.join(shim, "check-toolchain.sh"), "w", encoding="utf-8") as fh:
+                fh.write(f'#!/bin/sh\nif [ "$1" = --read ]; then echo {fake_pin}; else echo pion_sha={fake_pin} >> "$GITHUB_OUTPUT"; fi\n')
+            with open(os.path.join(shim, "ci_src_hash.py"), "w", encoding="utf-8") as fh:
+                fh.write('print("0123456789abcdef")\n')
+            real_body = script.replace("${{ steps.sqlite-key.outputs.key }}", "sqlite-key-1")
+            for arch, want_dir, want_key in (
+                ("arm64", f"pion-ui-toolchain-linux-arm64/{fake_pin}", f"pion-ui-toolchain-linux-arm64-v3-{fake_pin}"),
+                ("x64", f"pion-ui-toolchain/{fake_pin}", f"pion-ui-toolchain-linux-x64-v10-{fake_pin}"),
+            ):
+                with self.subTest(arch=arch):
+                    out_file = os.path.join(tmp, f"out-{arch}")
+                    open(out_file, "w", encoding="utf-8").close()
+                    env = {**os.environ, "GITHUB_OUTPUT": out_file, "CORE_ARCH": arch}
+                    subprocess.run(["bash", "-eu", "-c", real_body], cwd=tmp, env=env, check=True)
+                    with open(out_file, encoding="utf-8") as fh:
+                        kv = dict(line.split("=", 1) for line in fh.read().splitlines())
+                    self.assertEqual(kv["pion_sha"], fake_pin)
+                    self.assertEqual(kv["toolchain_dir"], want_dir)
+                    self.assertFalse(kv["toolchain_dir"].endswith("/"))
+                    self.assertEqual(kv["toolchain_key"], want_key)
+                    self.assertTrue(kv["prep_key"].startswith(f"pion-ui-core-prep-linux-{arch}-v2-"))
+                    self.assertEqual(len(kv["prep_key"].rsplit("-", 1)[1]), 64)
+
     def test_leaf_packages_unit_tests_and_app_scripts_precision(self) -> None:
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             sparse = checkouts(fh.read())

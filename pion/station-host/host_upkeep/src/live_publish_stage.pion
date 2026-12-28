@@ -342,7 +342,7 @@ struct LivePlan {
   verified_b_pages : Map[String, String]
   confirmed_broken_paths : Map[String, String]
   confirmed_broken_locators : Map[String, String]
-  existing : Map[String, Bool]
+  existing : Map[String, Bool]; step_present : Map[String, Bool]
   init_pages : Map[String, String]
   mod_seq : Int; sweep_seq : Int
   inv_refreshed : Bool; inv_absent : Array[String]
@@ -511,7 +511,7 @@ fn live_commit_pass(
     cat.last_stats.head_bytes_calls = 0
     cat.last_stats.refs_calls = 0
     let has_legacy_reuse = match legacy_reuse_check { Some(c) => c.entries.length() > 0; None => false }
-    if round_swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0 || has_legacy_reuse) {
+    if round_swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || plan.step_present.length() > 0 || stager.verified_logs.length() > 0 || has_legacy_reuse) {
       return Ok(Retry(true))
     }
     let mut prev_set : Map[String, Bool] = Map::new()
@@ -656,7 +656,7 @@ fn live_commit_pass(
           live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
           live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, true, now_mono_ms)
         }
-        for hash in inv.present.keys() { proven.set(hash, true) }
+        for hash in inv.present.keys() { if !cat.released.contains("c:" + hash) { proven.set(hash, true) } }
         on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
         carry.cas.clear()
         carry.bundle_entries.clear()
@@ -779,7 +779,7 @@ fn live_commit_pass(
     cat.unpublished = None
     live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
     live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, stager.files_left || plan.partial || stager.stepped, now_mono_ms)
-    for hash in inv.present.keys() { proven.set(hash, true) }
+    for hash in inv.present.keys() { if !cat.released.contains("c:" + hash) { proven.set(hash, true) } }
     if stager.files_left || plan.partial || stager.stepped || wire_partial {
       on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
     }

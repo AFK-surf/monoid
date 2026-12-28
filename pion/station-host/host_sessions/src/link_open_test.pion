@@ -63,7 +63,7 @@ fn LkStation::over(self : LkStation, w : World) -> Unit {
 
 fn LkStation::ask(self : LkStation, path : String, body : String, email : String = "lin@example.com", lang : String = "") -> host_mesh::MemberAsk {
   self.token += 1L
-  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u-" + email, email, name: "", role: "member", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u-" + email, email, name: "", role: "member", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
   host_mesh::MemberAsk::new(viewer, "POST", path, if lang == "" { "{}" } else { "{\"stillfail-lang\":\"" + lang + "\"}" }, body, self.token, self.plane)
 }
 

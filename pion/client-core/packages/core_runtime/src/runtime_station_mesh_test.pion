@@ -182,7 +182,7 @@ test "runtime station mesh: a station let go of leaves the one mesh up; a wake a
     Some(m) => m.device_id()
     None => panic("runtime station mesh: not up")
   }
-  let mc = sync::MemberCredential::{ credential: "cred", issued_at: 0L, expires_at: 4102444800L, relay_url: "", relay_token: "tok-1", relay_token_expires_at: 4102444800L }
+  let mc = sync::MemberCredential::{ credential: "cred", issued_at: 0L, expires_at: 4102444800L, relay_url: "", relay_token: "tok-1", relay_token_expires_at: 4102444800L, no_download: false }
   // (each as a credential's answer gives it, in a task)
   for _ in 0..<3 {
     let _ = h.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
