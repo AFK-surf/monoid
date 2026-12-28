@@ -488,6 +488,24 @@ fn nav_logged() -> Bool {
 // moved to 00_init_order.pion: nav_log_on
 
 ///|
+/// Syncs the window's `native_able` signal and expected `native_bars.on` state before the retained tree checks reuse,
+/// so `desk_shells_tree` re-picks on `requestFrame`-only host flips and `Taped` mounts directly at the native-bar
+/// sidebar width without a mid-transition wrap jump (while still preserving host-refusal fallback via `nav_untaken`).
+pub fn native_frame_sync() -> Unit {
+  let able = sf::native_able_sync()
+  if !able {
+    nav_untaken.v = false
+    if signals::untracked(fn() { sf::native_bars.on.get() }) {
+      sf::native_bars.on.set(false)
+      sf::native_bars.side.set(0.0)
+    }
+  } else if !signals::untracked(fn() { sf::native_bars.on.get() }) && !nav_untaken.v {
+    sf::native_bars.on.set(true)
+    native_side_now()
+  }
+}
+
+///|
 /// A frame of the app, `body`: the system's bars as it wants them handed to the host once it is drawn (only as they
 /// change: @hostapi.nav_bar), the page's actions in them, none where it wants none (a phone's frame).
 pub fn nav_frame(body : () -> Unit) -> Unit {
@@ -821,8 +839,10 @@ fn tab_kept_key(ws : String, tab : String) -> String {
 /// The wide frame's part of this frame where the system has bars of its own (frame.mbt calls it once, as it starts):
 /// what it is handed as the frame ends (nav_frame), the screen's corners the cards follow, what was chosen in the
 /// bars since the last frame done.
-fn native_frame(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace, all : Array[sfbase::Workspace]) -> Unit {
-  nav_want.v = Some((src, w, all))
+pub fn native_frame(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace, all : Array[sfbase::Workspace]) -> Unit {
+  if sf::native_able() {
+    nav_want.v = Some((src, w, all))
+  }
   // (read so: this island built again as the bar's places change, the tabs handed anew: rail_nav)
   native_slots(src, w.id) |> ignore
   column_short.set(sf::native_side() && c.window_size().0 < column_short_below)
@@ -874,7 +894,9 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
       sf::close_all_presented()
     }
     if id == now {
-      ()
+      if sfbase::shell.v.stacked && sfbase::app.nav.depth() > 1 {
+        sfbase::app.nav.pop_to(1) |> ignore
+      }
     } else if id == "settings" {
       if lit_place() != "settings" {
         let from = if sfbase::app.nav.pages().contains(.Archived) { "archive" } else { lit_place() }
@@ -1026,7 +1048,7 @@ fn bar_gap_now() -> Double {
 /// The bars held by the frame made once in the window's tree (the tape's, the pane's): what is under it is an island,
 /// built as what it reads changes, not each frame; handed none in a frame that did not build it, the host would take
 /// the app's view out of the tabs and put it back, and a finger on it would never be told it went up.
-fn nav_hold(src : sfbase::Source) -> Unit {
+pub fn nav_hold(src : sfbase::Source) -> Unit {
   nav_held.v = fn() {
     if !sf::native_able() {
       return Option::None
@@ -1036,6 +1058,25 @@ fn nav_hold(src : sfbase::Source) -> Unit {
       _ => Option::None
     }
   }
+}
+
+///|
+/// Releases the native bar holder when a shell unmounts.
+pub fn nav_unhold() -> Unit {
+  nav_held.v = fn() { Option::None }
+}
+
+///|
+/// Clears current native page actions, their prior-frame anti-flicker cache, and callbacks (used when leaving a wide
+/// chat action provider for `.Stacked` so stale `.Taped` actions do not linger on the same page).
+pub fn nav_page_clear() -> Unit {
+  nav_page.clear()
+  nav_page_before.clear()
+  nav_page_was.clear()
+  nav_rows_was.clear()
+  bar_chat_carried.clear()
+  bar_chat_of.v = Option::None
+  nav_page_of.v = Option::None
 }
 
 ///|

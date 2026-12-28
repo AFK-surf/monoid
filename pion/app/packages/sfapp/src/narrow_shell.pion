@@ -61,7 +61,7 @@ fn shell_is(src : sfbase::Source, width : Double) -> ShellIs {
   if landing_now(src) {
     return ShellIs::Landing
   }
-  let wide = !(sf::layout(width) is sf::Layout::Small) || sf::native_able()
+  let wide = !(sf::layout(width) is sf::Layout::Small)
   match sfbase::workspace_in_view(src).0 {
     Some(_) if !wide => .Stacked
     Some(w) if sfdesk::tape_holds(src, w, width) => .Taped
@@ -74,7 +74,18 @@ fn shell_is(src : sfbase::Source, width : Double) -> ShellIs {
 
 ///|
 /// The narrow shell (above), in node `v`.
+fn narrow_root_clear() -> Double {
+  match sfbase::app.nav.top() {
+    .Terminal(_) | .Screen(_) => 0.0
+    _ => sf::native_clear()
+  }
+}
+
 fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
+  sfdesk::nav_page_clear()
+  v.padding(.By(fn() { (0.0, 0.0, narrow_root_clear(), 0.0) }), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+  sfdesk::nav_hold(src)
+  v.owns(fn() { sfdesk::nav_unhold() }) |> ignore
   // nav_view paints each page. When a page slides, set_clear in app.pion supplies the same background underneath.
   // the window's top dragging it where nothing over it takes the press, as a way in's (entry_tree)
   v.show(fn() { ui::window_inset_now() }, fn(o) {
@@ -220,9 +231,13 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
     sfpages::search_over_ground_node(k)
     sfpages::search_page_node(k, src, fn() { sfbase::workspace_in_view(src).0 }, fn() { status_top_now(k.window_w()) }, .Whole)
   }, loc="src/sfapp/narrow_shell.pion@stillfail")
+  v.show(at_once=true, fn() { sf::native_able() }, fn(o) {
+    o.over(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+    sfdesk::native_overlays_node(o, src)
+  }, loc="src/sfapp/narrow_shell.pion@stillfail")
   // the bottom bar over the pages: its glass, a finger on it the bar's at each event's moment, the bar drawn in it
-  // (bar_node.mbt); on a place's top page with nothing over it (narrow_bar_shown); none while this device waits to be
-  // confirmed in the workspace's safe mode (its Home is the wait: lock_gate)
+  // (bar_node.mbt); on a place's top page with nothing over it (narrow_bar_shown); hidden while the host owns native
+  // tabs (sf::native_on()) and while this device waits to be confirmed in the workspace's safe mode (lock_gate)
   bar_glass_node(v, src, fn() { sfbase::workspace_in_view(src).0 })
   if ui::platform() != 1 && ui::platform() != 2 {
     sfdesk::back_hint_node(v, fwd_hint)
@@ -329,6 +344,9 @@ fn narrow_back_free() -> Bool {
 /// Whether the bottom bar shows: on a place's top page with nothing over it; not while this device waits to be
 /// confirmed in the workspace's safe mode (its Home is the wait: lock_gate).
 fn narrow_bar_shown(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
+  if sf::native_on() {
+    return false
+  }
   let root = sfbase::app.nav.top()
   let waiting = narrow_gate_kind(src, w, root) != .None
   sfbase::app.nav.depth() == 1 && place_of(root) is Some(_) && root != .Place("monoid-link") && !sfpages::search_bar_away() && !waiting
@@ -705,6 +723,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // (a chat, and the new chat that becomes one in place: the same page, a node of the tree's)
     page if sfbase::chat_page_is(page) && !place =>
     Some((sfbase::chat_page_kind(), fn(v, _page, _under, stint, k) {
+
       sfbase::chat_page_made(v, src, k, over=fn(o, s, p, st) {
         chat_bar_node(o, s, p, st, serial=k)
         // (待处理 gone through, over this chat while it is the one gone through, however its page was made)
@@ -1083,7 +1102,7 @@ fn narrow_made_top(v : view::View, has_top~ : Bool) -> Unit {
   v.box(fn(o) {
     o.over(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
     // (where the frame is not wide: is_wide, by the window as it is)
-    o.show(fn() { ui::window_inset_now() && sf::layout(v.window_w()) is sf::Layout::Small && !sf::native_able() }, fn(band) {
+    o.show(fn() { ui::window_inset_now() && sf::layout(v.window_w()) is sf::Layout::Small }, fn(band) {
       band.height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/narrow_shell.pion@stillfail").moves_window(.Is(true)) |> ignore
     }, loc="src/sfapp/narrow_shell.pion@stillfail")
   }, loc="src/sfapp/narrow_shell.pion@stillfail")

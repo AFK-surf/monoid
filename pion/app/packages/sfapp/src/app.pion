@@ -723,7 +723,11 @@ fn shell_under(c : ui::Ctx, src : sfbase::Source, shell : ShellIs) -> Unit {
     Option::None => ()
   }
   match (shell, now) {
-    (Stacked, _) => narrow_lists(c)
+    (Stacked, Some(w)) => {
+      narrow_lists(c)
+      sfdesk::native_frame(c, src, w, all)
+    }
+    (Stacked, None) => narrow_lists(c)
     (Taped, Some(w)) => sfdesk::tape_under(c, src, w, all)
     (Paned, Some(w)) => sfdesk::pane_under(c, src, w, all)
     _ => ()
@@ -1384,6 +1388,12 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   ui::set_tree_theme(sf::ui_theme_now)
   // (the window's sides beside the system's bars kept, all of it between: sides.mbt; what root has directly as `over`
   // (the layers over the whole window, full_layers_node) is not in that padding: each takes the sides itself)
+  let native_able_hook = ui::on_before_frame(fn() {
+    if ui::current_window_id() == wid {
+      sfdesk::native_frame_sync()
+    }
+  })
+  root.owns(fn() { ui::remove_before_frame(native_able_hook) })
   root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.pion@stillfail") |> ignore
   // (static by default across the whole app: structures, lists and reshapes settle at Δt 0 unless told inside
   // @view.transition for an explicit cause, libs/ui/src/view/transition.mbt)
@@ -1684,7 +1694,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
             Some(now) => now.id
             Option::None => ""
           }
-          let wide = !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able()
+          let wide = !(sf::layout(v.window_w()) is sf::Layout::Small)
           let pages = sfbase::app.nav.pages()
           let pub_sess = sfbase::spot_public_session(src, pages)
           (ws, pages, wide, sfbase::history_acts_ended(), pub_sess)
@@ -1718,7 +1728,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
         first_page_node(v, src)
         // what the page on top reads as it is first built, asked as it comes on top (sfbase's page_opens_node)
         sfbase::page_opens_node(v, src, fn(w, p, ask) {
-          if sf::layout(v.window_w()) is sf::Layout::Small && !sf::native_able() {
+          if sf::layout(v.window_w()) is sf::Layout::Small {
             page_opens_by(src, w, p, ask)
           } else {
             sfdesk::pane_opens(src, w.id, p, ask)
@@ -1733,7 +1743,7 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
           let width = v.window_w()
           if width <= 0.0 {
             Option::None
-          } else if sf::layout(width) is sf::Layout::Small && !sf::native_able() {
+          } else if sf::layout(width) is sf::Layout::Small {
             Some(("narrow", home_opens))
           } else {
             // (a page open already, not Home: the pane opens on it, not on what it would land on)
@@ -1782,8 +1792,11 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
 fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::Ref[ShellIs], wid : Int) -> Unit {
   v.pick(fn() { shell_is(src, v.window_w()) }, fn(s, shell) {
     // Resizing into the tape keeps the page being read in front, not the sidebar's old selection.
-    if shell is Taped && (match shell_was.v { .Stacked | .Paned => true, _ => false }) && !sf::native_able() &&
-    sfdesk::shown_in_page(sfbase::app.nav.top()) && pane_ready(src, sfbase::app.nav.top()) {
+    if shell is Taped && (match shell_was.v {
+      .Stacked => true
+      .Paned => !sf::native_able()
+      _ => false
+    }) && sfdesk::shown_in_page(sfbase::app.nav.top()) && pane_ready(src, sfbase::app.nav.top()) {
       sfdesk::wide.tape_at.set(.Page)
       sfdesk::wide.tape_ask.set(Option::None)
     }
@@ -2308,9 +2321,9 @@ fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Co
 /// `tall` high. With it, when what it stands over there last moved and how far up
 /// (sfbase's toast_over_cards).
 fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> (Double, (Double, Double)) {
-  let wide = !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able()
+  let wide = !(sf::layout(v.window_w()) is sf::Layout::Small)
   // (over the system's bars at the window's foot: the toaster keeps clear of them itself, View::clear)
-  let foot_free = if wide {
+  let foot_free = if wide || sf::native_on() {
     false
   } else {
     match sfbase::workspace_in_view(src).0 {
@@ -2321,7 +2334,7 @@ fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> (Dou
       Option::None => false
     }
   }
-  let base = if wide || foot_free {
+  let base = if wide || foot_free || sf::native_on() {
     sf::toast_bottom
   } else {
     bar_room_for(v.window_w())
@@ -3400,7 +3413,7 @@ fn first_page_node(v : view::View, src : sfbase::Source) -> Unit {
     let wide = match first_wide.v {
       Some(wide) => wide
       Option::None => {
-        let wide = !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able()
+        let wide = !(sf::layout(v.window_w()) is sf::Layout::Small)
         first_wide.v = Some(wide)
         wide
       }

@@ -20,3 +20,11 @@ pub fn overlays_node(v : view::View, src : sfbase::Source) -> Unit {
   attention_panel_node(v, src)
   side_tab_menu_node(v)
 }
+
+///|
+/// The subset of wide overlays owned by native system bars (anchor marks and the legacy attention popover), mounted
+/// by `.Stacked` when `sf::native_able()` is true so native bell taps work identically before and after unfolding.
+pub fn native_overlays_node(v : view::View, src : sfbase::Source) -> Unit {
+  rail_native_marks_node(v)
+  attention_panel_node(v, src)
+}

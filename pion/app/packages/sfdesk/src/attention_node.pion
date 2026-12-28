@@ -73,7 +73,17 @@ pub fn attention_panel_node(v : view::View, src : sfbase::Source) -> Unit {
       attention_set(false)
     }
   })
-  v.owns(attention_close_now) |> ignore
+  v.reacts(fn() { sf::native_able() }, at_start=false, fn(able) {
+    if !able && wide.attention_open.untracked() {
+      attention_set(false)
+    }
+  })
+  v.owns(fn() {
+    attention_close_now()
+    if wide.attention_open.untracked() {
+      attention_set(false)
+    }
+  }) |> ignore
 }
 
 ///|

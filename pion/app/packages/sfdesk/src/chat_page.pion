@@ -362,6 +362,12 @@ fn chat_bar_handed_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
       })
     })
   })
+  v.owns(fn() {
+    if sfbase::shell.v.stacked || sfbase::app.nav.top() == page {
+      nav_page_clear()
+    }
+  })
+  |> ignore
 }
 
 ///|
