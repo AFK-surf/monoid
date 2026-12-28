@@ -1402,18 +1402,32 @@ function TurnsRun {
   $ErrorActionPreference = 'Continue'
   $db = Join-Path $data 'stillfail.db'
   if (-not (Test-Path -LiteralPath $db)) { return 0 }
+  $parse = {
+    param([object[]]$lines, $code)
+    if ($code -isnot [int] -or $code -ne 0 -or $null -eq $lines -or $lines.Count -ne 1) { return $null }
+    $text = ([string]$lines[0]).Trim()
+    if ($text -notmatch '^[0-9]+$') { return $null }
+    [int64]$val = 0
+    if (-not [int64]::TryParse($text, [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref]$val)) { return $null }
+    if ($val -gt [int]::MaxValue) { return [int]::MaxValue }
+    return [int]$val
+  }
   foreach ($dir in $new, $app) {
     $pion = Join-Path (Join-Path $dir 'station') 'stillfail-station-pion.exe'
     if (-not (Test-Path -LiteralPath $pion)) { continue }
-    try { $n = (@(& $pion --internal-running-turns $db 2>$null) -join '').Trim() } catch { $n = '' }
-    if ($LASTEXITCODE -eq 0 -and $n -match '^\\d+$') { return [int]$n }
+    $lines = @(); $code = -1
+    try { $lines = @(& $pion --internal-running-turns $db 2>$null); $code = $LASTEXITCODE } catch { $lines = @(); $code = -1 }
+    $n = & $parse $lines $code
+    if ($null -ne $n) { return $n }
   }
   $count = "const { DatabaseSync } = require('node:sqlite'); console.log(new DatabaseSync(process.argv[1], { readOnly: true, timeout: 5000 }).prepare('SELECT COUNT(*) AS n FROM sessions WHERE running = 1 AND archived_at IS NULL').get().n)"
   foreach ($dir in $new, $app) {
     $node = Join-Path (Join-Path $dir 'node') 'node.exe'
     if (-not (Test-Path -LiteralPath $node)) { continue }
-    try { $n = (@(& $node --no-warnings -e $count $db 2>$null) -join '').Trim() } catch { $n = '' }
-    if ($LASTEXITCODE -eq 0 -and $n -match '^\\d+$') { return [int]$n }
+    $lines = @(); $code = -1
+    try { $lines = @(& $node --no-warnings -e $count $db 2>$null); $code = $LASTEXITCODE } catch { $lines = @(); $code = -1 }
+    $n = & $parse $lines $code
+    if ($null -ne $n) { return $n }
   }
   return -1
 }
