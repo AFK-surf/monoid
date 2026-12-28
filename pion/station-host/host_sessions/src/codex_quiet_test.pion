@@ -222,28 +222,32 @@ fn cq_followed(rig : CpRig) -> CodexRun {
 
 test "quiet: a turn from the station before is begun again once its model spoke here and nothing that station wrote waits" (w : World) {
   station_sys::set_world(w)
-  let rig = cp_rig()
-  let base = cq_said()
-  let answer = fn(method : String, id : String, params : base_codec::Json) -> String { if method == "turn/start" { "" } else { base(method, id, params) } }
-  let _ = cp_run(rig, 80, answer, fn(n : Int) -> Unit {
-    if n == 2 { cq_put(rig, wo_taken([(1, "13", codex_text_name("one"))])); cq_say(rig, 2, "two") }
-    if n == 20 { rig.out.push(cq_item(rig, "item/started", "reasoning")) }
-    if n == 50 {
-      debug_assert(cq_cuts(rig) == 0, "what that station wrote is known by its name alone")
-      rig.out.push(cq_echo("srv", "13"))
-    }
-    if n == 65 {
-      debug_assert(field(rig.asks("turn/interrupt")[0].1, "turnId") == "srv" && cq_text(rig, "turn/start", 0) == cq_anew("\n\ntwo"), "begun again with what it did not read")
-      // (a command of before ends as the new start is not answered yet)
-      rig.out.push(cp_item("item/completed", "thr-1", "srv", "commandExecution", "c1"))
-      cq_say(rig, 3, "three")
-    }
-    if n == 70 {
-      debug_assert(rig.asks("turn/steer").length() == 1, "nothing goes to the turn that ended")
-      rig.out.push("{\"id\":" + cq_id(rig, "turn/start", 0) + ",\"result\":{\"turn\":{\"id\":\"next\"}}}")
-    }
-  }, run=cq_followed(rig))
-  debug_assert(cq_cuts(rig) == 1 && field(rig.asks("turn/steer")[1].1, "expectedTurnId") == "next", "but to the one it goes on in")
+  let one = codex_text_name("one")
+  // (or by no name where the same words were read before)
+  for wrote in [[(1, "13", one)], [(0, "12", one), (1, "13", one)]] {
+    let rig = cp_rig()
+    let base = cq_said()
+    let answer = fn(method : String, id : String, params : base_codec::Json) -> String { if method == "turn/start" { "" } else { base(method, id, params) } }
+    let _ = cp_run(rig, 80, answer, fn(n : Int) -> Unit {
+      if n == 2 { cq_put(rig, wo_taken(wrote)); cq_say(rig, 2, "two") }
+      if n == 20 { rig.out.push(cq_item(rig, "item/started", "reasoning")) }
+      if n == 50 {
+        debug_assert(cq_cuts(rig) == 0, "what that station wrote is known by its name alone")
+        rig.out.push(cq_echo("srv", "13"))
+      }
+      if n == 65 {
+        debug_assert(field(rig.asks("turn/interrupt")[0].1, "turnId") == "srv" && cq_text(rig, "turn/start", 0) == cq_anew("\n\ntwo"), "begun again with what it did not read")
+        // (a command of before ends as the new start is not answered yet)
+        rig.out.push(cp_item("item/completed", "thr-1", "srv", "commandExecution", "c1"))
+        cq_say(rig, 3, "three")
+      }
+      if n == 70 {
+        debug_assert(rig.asks("turn/steer").length() == 1, "nothing goes to the turn that ended")
+        rig.out.push("{\"id\":" + cq_id(rig, "turn/start", 0) + ",\"result\":{\"turn\":{\"id\":\"next\"}}}")
+      }
+    }, run=cq_followed(rig))
+    debug_assert(cq_cuts(rig) == 1 && field(rig.asks("turn/steer")[1].1, "expectedTurnId") == "next", "but to the one it goes on in")
+  }
 
   let rig = cp_rig()
   let _ = cp_run(rig, 60, cq_said(), fn(n : Int) -> Unit { if n == 2 { cq_say(rig, 1, "one") } }, run=cq_followed(rig))
@@ -269,6 +273,7 @@ test "quiet: however its turn there ends, the station's goes on or ends once" (w
     }, run~)
     debug_assert(rig.ended.length() == 1 && rig.ended[0].1.unwrap_or("") == why && cq_cuts(rig) == 1, what + ": " + rig.ended.length().to_string() + " " + rig.ended[0].1.unwrap_or(""))
     debug_assert(rig.asks("turn/start").length() == 1 && rig.steers.length() == 1, what + ": what it did not read is left to the next turn: " + rig.steers.join(", "))
+    debug_assert(rig.logs.join(" ").contains("asked anew") == (what != "given up on"), what + ": said in the log as it was: " + rig.logs.join(" "))
   }
 
   // (interrupted by something else)
@@ -287,10 +292,13 @@ test "quiet: a new start Codex refuses or never answers ends the turn, its promp
       if method == "turn/start" { starts += 1; if starts == 2 { return if refused { "{\"id\":" + id + ",\"error\":{\"code\":-32600,\"message\":\"thread not found: thr-1\"}}" } else { "" } } }
       base(method, id, params)
     }
+    // (an app-server whose last turn is given up on is let go of, so nothing is looked at after that)
+    let mut waited = 0
     let _ = cp_run(rig, 150, answer, fn(n : Int) -> Unit {
       if n == 2 { cq_say(rig, 1, "one") }
-      if n == 130 { debug_assert(rig.ended.length() == (if refused { 1 } else { 0 }), "an answer is waited for as long as to any start") }
+      if rig.ended.length() == 0 { waited = n }
     })
+    debug_assert(waited == (if refused { 14 } else { 14 + 120 }), "an answer is waited for as long as to any start: " + waited.to_string())
     debug_assert(rig.asks("turn/start").length() == 2 && rig.asks("thread/resume").length() == 0, "not opened again for its prompt")
     debug_assert(rig.told == ["given a-1", "ended a-1"], "its prompt was given once: " + rig.told.join(", "))
     debug_assert(rig.steers.length() == 1 && (refused || rig.ended[0].2 is Unanswered), "what waited is not said to be read: " + rig.steers.join(", "))
@@ -313,10 +321,13 @@ test "quiet: a turn that goes on though it was interrupted takes words again, an
 
 test "quiet: what Codex would refuse as one text is waited for, though each of it was taken" (w : World) {
   station_sys::set_world(w)
-  for one in [(1, 1), (2, 0)] {
+  // (Codex takes 1,048,576 characters with the station's own line among them. Bytes are counted, so no text is ever too long for it)
+  let wide = ad_repeat("\u{4e2d}", 200000)
+  for over in [0, 1] {
     let rig = cq_rig()
-    let _ = cp_run(rig, 60, cq_said(), fn(n : Int) -> Unit { if n == 2 { for i in 0..<one.0 { cq_say(rig, i + 1, ad_repeat("x", CODEX_TEXT_MOST / 2)) } } })
-    debug_assert(cq_cuts(rig) == one.1 && rig.asks("turn/steer").length() == one.0 && rig.ended.length() == 0, one.0.to_string() + " of half as much as it takes: " + cq_cuts(rig).to_string())
+    let rest = ad_repeat("x", 1048576 + over - cq_anew("\n\n" + wide + "\n\n").length())
+    let _ = cp_run(rig, 60, cq_said(), fn(n : Int) -> Unit { if n == 2 { cq_say(rig, 1, wide); cq_say(rig, 2, rest) } })
+    debug_assert(cq_cuts(rig) == 1 - over && rig.asks("turn/steer").length() == 2 && rig.ended.length() == 0, over.to_string() + " too much: " + cq_cuts(rig).to_string())
   }
 }
 
