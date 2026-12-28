@@ -537,7 +537,7 @@ fn live_commit_pass(
         if let Some(err) = pw.stale_read_err {
           return if allow_contended_retry { Ok(Retry(false)) } else { Err(err) }
         }
-        if let Some(sp) = pw.snap { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }
+        if let Some(sp) = pw.snap { cat.seed_unchanged_leaves(sp, consume_snapshot=true); cat.seed_packs(sp, prioritize=true) }
       }
       for p in cat.previous { prev_set.set(p, true) }
       t_seg = live_cs_lap(commit_stats, 1, t_seg)

@@ -168,25 +168,25 @@ fn SealStagedPass::prewrite_dirty_leaves(
     if arch.is_stopping() { return Err("Archive cancelled") }
     let rows = sim_pages[p]
     if rows.length() == 0 { continue }
-    let snap_rows = catalog_copy_row_map(rows)
     let base_page_id = snap.pages.get(p)
     let uploaded_at_ms = self.client.catalog_time()
     let children : Array[(String, String)] = []
     let paths : Array[String] = []
     let split_res = catalog_prewrite_split_page(
-      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, catalog_copy_row_map(rows), false,
+      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, rows, false,
       fn(path) { carry.track_path(path); self.prewrite_paths.push(path) },
       fn() { arch.is_stopping() },
       "Archive cancelled",
       arch.cfg.yield_asks,
       children, paths,
+      clear_on_split=false,
     )
     match split_res {
       Ok(_) => {
         if children.length() > 0 {
           self.prewritten_leaves.set(p, PrewrittenLeaf::{
             base_page_id: base_page_id,
-            rows: snap_rows,
+            rows: rows,
             children: children,
             paths: paths,
             uploaded_at_ms: uploaded_at_ms,
@@ -205,7 +205,7 @@ fn SealStagedPass::prewrite_dirty_leaves(
     let root_snap = snap.clone_readonly_snapshot()
     for p in dirty_prefixes {
       root_snap.dirty.set(p, true)
-      let _ = root_snap.shared_leaves.remove(p)
+      root_snap.shared_leaves.set(p, true)
       root_snap.loaded.set(p, sim_pages[p])
     }
     for k in sim_retired.keys() { root_snap.retired.set(k, true) }

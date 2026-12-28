@@ -49,6 +49,7 @@ struct Catalog {
   mut closed : Bool
   snapshot : Bool
   snap_base : Map[String,Map[String,String]]
+  snap_base_shared : Map[String,Bool]
   mut attachment_budget : Int
   pending : Map[String,station_replica::BundleItem]
   opened : Map[String,CatalogPack]
@@ -243,7 +244,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
     client:client, sink:eff_sink, ws:ws, origin:origin, key:key_bytes, base:fence.base, fence:fence, state:state, access:access, read:read, round_leaves:round_leaves, stage_pending:stage_pending, sync_pending:batch_sync, clear_deferred:clear_deferred,
     owner:match state { Some(s) => s.pin.owner; None => "" }, present:state.is_some(), replayed:replayed,
     committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), shared_leaves:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
-    allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, snapshot:false, snap_base:Map::new(), attachment_budget:8388608,
+    allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, snapshot:false, snap_base:Map::new(), snap_base_shared:Map::new(), attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(), opened_used:Map::new(), opened_tick:0L, opened_seeded:false, opened_replay_slot:"",
     frame:"", plain:Bytes::new(0), deferred_delete:None, deferred_superseded:false, drained_previous_pin:"", forbid_remote_leaf_reads:false,
     last_stats:CatalogCommitStats::new(),
@@ -788,6 +789,7 @@ fn Catalog::release_caches(self : Catalog) -> Unit {
   self.loaded.clear()
   self.shared_leaves.clear()
   self.snap_base.clear()
+  self.snap_base_shared.clear()
   self.pending.clear()
   self.plain = Bytes::new(0)
   self.frame = ""

@@ -289,9 +289,16 @@ test "s3_wave10e: dcu_warm_compact and archive_gc compact share clean leaves wit
       let mut dirty_detached = 0
       for p in ws.loaded.keys() {
         if ws.dirty.contains(p) {
-          ca_round_must(!ws.shared_leaves.contains(p), "dirty leaf must be detached in warm.snap: " + p)
+          match warm.prewritten.get(p) {
+            Some(pw) => {
+              ca_round_must(ws.shared_leaves.contains(p), "prewritten dirty leaf stays CoW-shared in warm.snap: " + p)
+              ca_round_must(physical_equal(ws.loaded[p], pw.rows), "prewritten dirty leaf shares rows zero-copy: " + p)
+            }
+            None => ca_round_must(!ws.shared_leaves.contains(p), "dirty leaf must be detached in warm.snap: " + p)
+          }
           ca_round_must(!wc.dirty.contains(p), "warm.cat must remain clean for leaf: " + p)
           if wc.loaded.contains(p) {
+            ca_round_must(!physical_equal(ws.loaded[p], wc.loaded[p]), "dirty leaf must not alias warm.cat: " + p)
             ca_round_must(wc.shared_leaves.contains(p), "warm.cat keeps shared mark for clean base leaf: " + p)
             ca_round_must(ws.snap_base.contains(p), "warm.snap keeps snap_base for modified leaf: " + p)
           }
