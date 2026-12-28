@@ -3,6 +3,7 @@ import "crypto"
 import "host_mesh"
 import "host_runtime"
 import "host_shim"
+import "job_runs"
 import "sql_db"
 import "station_ops"
 import "station_store"
@@ -256,4 +257,220 @@ test "HandOut to HandIns e2e: archived empty-ws chat carries packed .tar.zst, pr
 
   ha_cleanup(src)
   ha_cleanup(dst)
+}
+
+test "HandOut to HandIns round-trip: archived return A->B->archive->A clears handed_over, keeps schedule suspended, and restores live after unarchive" (w : World) {
+  host_shim::set_world(w)
+  let dir_a = ha_tmpdir("rt-a")
+  let dir_b = ha_tmpdir("rt-b")
+  let db_a = ha_init_station(dir_a)
+  let db_b = ha_init_station(dir_b)
+  ha_check(station_store::ensure_job_runs(db_a).is_ok(), "ensure_job_runs on A")
+  ha_check(station_store::ensure_job_runs(db_b).is_ok(), "ensure_job_runs on B")
+  db_b.close()
+
+  let key = "chat:arch-rt"
+  let room_a = dir_a + "/sessions/chat/arch-rt/workspace"
+  let packed_a = dir_a + "/sessions/chat/arch-rt/workspace.tar.zst"
+  ha_check(station_sys::mkdir_p(dir_a + "/sessions/chat/arch-rt"), "mkdir session dir on A")
+  let body_v1 = "zstd-packed-from-a-v1"
+  ha_check(station_sys::write_file_atomic(packed_a, body_v1.to_bytes()), "write packed v1 on A")
+
+  ha_check(
+    db_a.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at,title) VALUES(?1,'chat',?1,'claude','cc',?2,'tok-rt',1000,1100,'',NULL,'Round-Trip Chat')",
+      [base_codec::json_str(key), base_codec::json_str(room_a)],
+    ).is_ok(),
+    "insert live home-ws session on A",
+  )
+  ha_check(
+    db_a.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','200.1',1000,?1)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert chat thread on A",
+  )
+  ha_check(
+    db_a.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'chat',1000)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert thread_session on A",
+  )
+  ha_check(
+    db_a.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'200.1','message','person','lin@example.com','hello from A','[]',1001)",
+      [],
+    ).is_ok(),
+    "insert entry on A",
+  )
+  let t0 = 1797500000000L
+  let interval_spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "wake", t0) {
+    Ok(s) => job_runs::schedule_json(s)
+    Err(e) => panic("parse_schedule: " + e)
+  }
+  ha_check(
+    db_a.run(
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch,kind,schedule_json,prompt,paused,next_run_at) VALUES('rt_sched',?1,'rt_sched','',?2,'rt_sched','running',100,0,'/tmp/j.log',1,'schedule',?3,'ping',0,NULL)",
+      [base_codec::json_str(key), base_codec::json_str(room_a), base_codec::json_str(interval_spec)],
+    ).is_ok(),
+    "insert suspended schedule job on A",
+  )
+
+  let hooks = HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+
+  // 1) Move A -> B.
+  let ins_b = ha_ins(dir_b, "st-b")
+  let out_ab = HandOut::{
+    data: dir_a,
+    here: "st-a",
+    home: "w1",
+    id: "h-arch-rt-ab",
+    to: "st-b",
+    to_name: "beta",
+    ws: "w1",
+    keys: [key],
+    lang: ha_words(),
+    stopped_for: "",
+    no_history: false,
+  }
+  let ask_b = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    ins_b.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), bytes, flushing=Some(ha_noop_flush))
+  }
+  let ask_file_b = sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    let sp = ha_spooled(dir_b, f)
+    ins_b.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=sp, flushing=Some(ha_noop_flush))
+  })
+  match hand_over(w, out_ab, hooks, ask_b, ask_file_b) {
+    Ok(_) => ()
+    Err(e) => panic("A->B hand_over failed: " + e)
+  }
+  ha_check(station_store::session_is_live_here(db_a, key) is Ok(false), "session not live on A after A->B")
+  ha_check(chat_movable(db_a, "w1", "w1", key).is_err(), "session not movable on A after A->B")
+  ha_check(db_a.first("SELECT station FROM handed_over WHERE session=?1", [base_codec::json_str(key)]).unwrap_or(None).is_some(), "handed_over recorded on A after A->B")
+
+  // 2) Archive on B and update packed file so B->A carries distinct bytes back.
+  let db_b2 = match sql_db::Db::attach(dir_b + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let archived_at : Int64 = 1700000456L
+  match station_store::archive_session(db_b2, key, archived_at) {
+    Ok(out) => ha_check(out.sessions.contains(key), "archive_session on B archived chat")
+    Err(e) => panic("archive_session on B failed: " + e.message)
+  }
+  let packed_b = dir_b + "/sessions/chat/arch-rt/workspace.tar.zst"
+  let body_v2 = "zstd-packed-from-b-v2-archived"
+  ha_check(station_sys::write_file_atomic(packed_b, body_v2.to_bytes()), "write packed v2 on B")
+  db_b2.close()
+  db_a.close()
+
+  // 3) Full move back B -> A carrying the archived chat and its updated file.
+  let back_seen : Mutex[Array[String]] = Mutex::new([])
+  let ins_a = HandIns::{
+    data: dir_a,
+    here: "st-a",
+    home: "w1",
+    lang: ha_words(),
+    shown: fn(_ : Array[String], back : Array[String]) -> Unit {
+      back_seen.with_lock(fn(xs) { for k in back { xs.push(k) } })
+    },
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    machines: fn() -> Map[String, Bool] { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+  let out_ba = HandOut::{
+    data: dir_b,
+    here: "st-b",
+    home: "w1",
+    id: "h-arch-rt-ba",
+    to: "st-a",
+    to_name: "alpha",
+    ws: "w1",
+    keys: [key],
+    lang: ha_words(),
+    stopped_for: "",
+    no_history: false,
+  }
+  let ask_a = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    ins_a.answer_from(w, "st-b", "w1", base_codec::json_stringify(req), bytes, flushing=Some(ha_noop_flush))
+  }
+  let ask_file_a = sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    let sp = ha_spooled(dir_a, f)
+    ins_a.answer_from(w, "st-b", "w1", base_codec::json_stringify(req), None, spool=sp, flushing=Some(ha_noop_flush))
+  })
+  match hand_over(w, out_ba, hooks, ask_a, ask_file_a) {
+    Ok(_) => ()
+    Err(e) => panic("B->A archived hand_over failed: " + e)
+  }
+
+  // On A: handed_over is cleared, ws restored to NULL, archived_at preserved, file updated, schedule still suspended.
+  ha_check(back_seen.with_lock(fn(xs) { xs.contains(key) }), "shown callback reported archived chat back on A")
+  match fs_read(w, packed_a) {
+    Ok(text) => ha_check(text == body_v2, "packed .tar.zst v2 landed back on A")
+    Err(e) => panic("read packed v2 on A failed: " + e)
+  }
+  let db_a2 = match sql_db::Db::attach(dir_a + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match db_a2.first("SELECT ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => {
+      ha_check(sql_db::row_val(r, "ws") is Null, "A session ws restored to NULL")
+      match sql_db::row_val(r, "archived_at") {
+        Num(n, _) => ha_check(n.to_int64() == archived_at, "A archived_at preserved")
+        other => panic("A archived_at missing: " + base_codec::json_stringify(other))
+      }
+    }
+    _ => panic("A session missing after B->A")
+  }
+  ha_check(
+    db_a2.first("SELECT 1 FROM handed_over WHERE session=?1", [base_codec::json_str(key)]).unwrap_or(None).is_none(),
+    "A stale handed_over cleared on archived return",
+  )
+  match db_a2.first("SELECT next_run_at FROM jobs WHERE id='rt_sched'", []) {
+    Ok(Some(r)) => ha_check(sql_db::row_val(r, "next_run_at") is Null, "archived schedule not resumed on A")
+    _ => panic("rt_sched missing on A")
+  }
+  ha_check(station_store::session_is_live_here(db_a2, key) is Ok(false), "archived session is not live yet on A")
+  ha_check(chat_movable(db_a2, "w1", "w1", key).is_ok(), "archived returned session is movable on A")
+
+  // 4) Unarchive on A -> session_is_live_here is now true and chat remains movable with no handed_over row.
+  match station_store::unarchive_session(db_a2, key, shown_at=Some(1700000500L)) {
+    Ok(out) => ha_check(out.sessions.contains(key), "unarchive_session on A restored chat")
+    Err(e) => panic("unarchive_session on A failed: " + e.message)
+  }
+  ha_check(station_store::session_is_live_here(db_a2, key) is Ok(true), "unarchived returned session is live on A")
+  ha_check(chat_movable(db_a2, "w1", "w1", key).is_ok(), "unarchived returned session is movable on A")
+  ha_check(
+    db_a2.first("SELECT 1 FROM handed_over WHERE session=?1", [base_codec::json_str(key)]).unwrap_or(None).is_none(),
+    "A handed_over stays absent after unarchive",
+  )
+  db_a2.close()
+
+  // On B: session marked handed:w1 and handed_over points back to st-a.
+  let db_b3 = match sql_db::Db::attach(dir_b + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match db_b3.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => ha_check(sql_db::row_val(r, "ws") is Str("handed:w1"), "B session marked handed:w1")
+    _ => panic("B session missing after B->A")
+  }
+  match db_b3.first("SELECT station FROM handed_over WHERE session=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => ha_check(sql_db::row_val(r, "station") is Str("st-a"), "B handed_over points to st-a")
+    _ => panic("B handed_over missing after B->A")
+  }
+  db_b3.close()
+
+  ha_cleanup(dir_a)
+  ha_cleanup(dir_b)
 }

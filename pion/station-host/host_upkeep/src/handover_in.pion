@@ -742,10 +742,10 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
       // (told only as it comes out of coming here: a show tried again, its first already in, says nothing anew, as
       // Node's said only on its way to `shown`, never once its step is)
       let arrived = t.run_opened_view_session("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[stored_ws,key,coming],k,false)? > 0
-      // Full move intentionally carries archived chats (`handover_archived_test.pion`), so flip `ws` for all `coming:`
-      // rows while only clearing `handed_over` and resuming schedules when the arriving row is unarchived.
+      // Full move carries archived chats (`handover_archived_test.pion`): always clear stale `handed_over` when a
+      // `coming:` chat arrives back here, and only resume suspended schedules when it is unarchived (`live_arrived`).
+      if arrived && t.run("DELETE FROM handed_over WHERE session=?1",[key])? > 0 { back.push(k) }
       let live_arrived = arrived && t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL",[key])?.is_some()
-      if live_arrived && t.run("DELETE FROM handed_over WHERE session=?1",[key])? > 0 { back.push(k) }
       if origin != "" {
         station_store::hub_handover_record_peer_tx(t, k, origin, now_ms)?
       }

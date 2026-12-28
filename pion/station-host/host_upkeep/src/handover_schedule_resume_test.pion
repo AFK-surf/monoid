@@ -113,9 +113,10 @@ test "show_chat_in_db atomically grants wake grace deadline, rolls back on check
   debug_assert(db.first("SELECT 1 FROM handed_over WHERE session='chat:fm-wake'", []).unwrap_or(None).is_some(), "handed_over rolled back")
   debug_assert(db.run("DROP TRIGGER trig_abort_jc", []).is_ok(), "drop trigger")
 
-  // Real activation updates fw_wake deadline atomically while skipping archived chat:fm-arch.
+  // Real activation updates fw_wake deadline atomically, clears handed_over for both arriving rows,
+  // and keeps archived chat:fm-arch's schedule suspended.
   match show_chat_in_db(db, "w1", "w1", ["chat:fm-wake", "chat:fm-arch"], t0 + 400L, "B", "/b", "/a", w=Some(w)) {
-    Ok(back) => debug_assert(back.length() == 1 && back[0] == "chat:fm-wake", "only unarchived session arrived")
+    Ok(back) => debug_assert(back.length() == 2 && back.contains("chat:fm-wake") && back.contains("chat:fm-arch"), "both arriving sessions cleared handed_over")
     Err(e) => panic("show_chat_in_db failed: " + e.message)
   }
   let dl_of = fn(id : String) -> (Int64, Int64) {
@@ -130,7 +131,7 @@ test "show_chat_in_db atomically grants wake grace deadline, rolls back on check
   }
   debug_assert(dl_of("fw_wake") == (0L, t0 + 400L + job_runs::CHECK_GRACE_MS), "fw_wake granted grace atomically")
   debug_assert(dl_of("fw_idle") == (0L, t0 + 300L), "idle schedule deadline unchanged")
-  debug_assert(db.first("SELECT 1 FROM handed_over WHERE session='chat:fm-arch'", []).unwrap_or(None).is_some(), "archived handed_over kept")
+  debug_assert(db.first("SELECT 1 FROM handed_over WHERE session='chat:fm-arch'", []).unwrap_or(None).is_none(), "archived handed_over cleared")
   match db.first("SELECT next_run_at FROM jobs WHERE id='fa_job'", []) {
     Ok(Some(r)) => debug_assert(sql_db::row_val(r, "next_run_at") is Null, "archived schedule not resumed")
     _ => panic("missing fa_job")
