@@ -113,7 +113,7 @@ fn maybe_submit_handoff_recover(db : sql_db::Db, owner : TurnOwner, here : Strin
 enum HandoffFound {
   // Its target has it, and was told all that was owed.
   Completed
-  // It did not go, and its target let go of what it staged; or it never began there.
+  // It did not go, and its target let go of what it staged.
   Aborted
   Left
 }
@@ -124,18 +124,6 @@ struct HandoffsRecovered {
   completed : Array[(String, String)]
   aborted : Array[(String, String)]
   mut remaining : Int
-}
-
-/// What a station answers that knows nothing of the hand-over it is asked to go on with, its records read: that began there, and
-/// was handed on, deleted or come again by another since. One from before says less, of a record it could not read too.
-let HANDOFF_NOT_HERE : String = "unknown handoff session: this station has no such hand-over any more"
-
-/// What a station answers that is asked to go on with a chat it was given, and lost before the chat began there: it never will.
-let HANDOFF_NEVER_BEGAN : String = "this chat never began on this station, and will not by that hand-over"
-
-/// Whether a station that answers so has all it was asked to take, now or before.
-fn handoff_took[T](answer : Result[T, String]) -> Bool {
-  match answer { Ok(_) => true; Err(e) => e.contains(HANDOFF_NOT_HERE) }
 }
 
 /// How the move of a platform's threads that `rec` says stands. Once all of them are the target's, or its session here was let
@@ -162,12 +150,12 @@ fn handoff_recover_threads(
     match read_route_fn(ws, cid, ch, tts) { Ok(station) => if station == to { there.push((ch, tts)) }; Err(_) => return Left }
   }
   if activating || there.length() == threads.length() {
-    let took = match ask_fn(ws, to, with_key(asked(HANDOFF_ACTIVATE), "triggeringMessages", prop(rec, "triggeringMessages"))) {
-      // (a station from before says so of a record that it could not read too: only where the thread went on since)
-      Err(e) if activating && there.length() < threads.length() && (e.contains("unknown handoff session") || e.contains("handoff metadata mismatch")) => true
-      said => handoff_took(said)
+    return match ask_fn(ws, to, with_key(asked(HANDOFF_ACTIVATE), "triggeringMessages", prop(rec, "triggeringMessages"))) {
+      Ok(_) => Completed
+      // (it began there, where the thread went on since: that station has no such hand-over any more)
+      Err(e) if activating && there.length() < threads.length() && (e.contains("unknown handoff session") || e.contains("handoff metadata mismatch")) => Completed
+      Err(_) => Left
     }
-    return if took { Completed } else { Left }
   }
   for pair in there { if rollback_route_fn(ws, cid, pair.0, pair.1, here, to).is_err() { return Left } }
   match ask_fn(ws, to, asked(HANDOFF_ABORT)) { Ok(_) => Aborted; Err(_) => Left }
@@ -186,11 +174,9 @@ fn handoff_recover_outgoing_core(
     let rec = match base_codec::json_parse(one) { Ok(r) => r; Err(_) => continue }
     let name = (field(rec, "session"), field(rec, "handoffId"))
     let stands = if field(rec, "kind") == "chat" {
+      // (only what says that it has the chat ends this: what it may have lost stays here till then)
       let ws = field(rec, "workspace")
-      match ask_fn(ws, field(rec, "to"), handoff_chat_activate_request(ws, name.1, name.0, rec)) {
-        Err(e) if e.contains(HANDOFF_NEVER_BEGAN) => HandoffFound::Aborted
-        said => if handoff_took(said) { HandoffFound::Completed } else { HandoffFound::Left }
-      }
+      if ask_fn(ws, field(rec, "to"), handoff_chat_activate_request(ws, name.1, name.0, rec)).is_ok() { HandoffFound::Completed } else { HandoffFound::Left }
     } else {
       handoff_recover_threads(here, rec, read_route_fn, rollback_route_fn, ask_fn)
     }
@@ -312,12 +298,7 @@ fn handle_cross_station_handoff_recovered(
     Ok(())
   })
   let wake_keys : Array[String] = []
-  settle(aborted, fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
-    if field(rec, "kind") == "chat" {
-      handoff_take_back(db, sk, field(rec, "handoffId"))?
-      handoff_emit_warn(now_ms, "the chat never began there, and goes on here", [("session", base_codec::json_str(sk)), ("to", prop(rec, "to"))])
-      told_rows(owner, [comma_session_row(sk)])
-    }
+  settle(aborted, fn(sk : String, _ : base_codec::Json) -> Result[Unit, String] {
     handoff_release(owner, sk)
     wake_keys.push(sk)
     Ok(())

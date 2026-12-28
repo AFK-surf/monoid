@@ -192,7 +192,7 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
             Some(Num(n, _)) => n.to_int64()
             _ => match base_codec::json_get(idx, "at") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
           }
-          if handoff_long_here(owner, name) && at > 0L && now_ms - at >= (if name.starts_with("id-") { HANDOFF_ID_STALE_MS } else { HANDOFF_OVER_STALE_MS }) {
+          if handoff_long_here(owner, name) && at > 0L && now_ms - at >= HANDOFF_ID_STALE_MS {
             let _ = station_sys::unlink(fpath)
             let _ = owner.failover.handoff_names_seen.remove(name)
             verified_or_cleaned.push(name)
@@ -213,12 +213,13 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
     let prepared = field(meta, "state") == "prepared"
     let row = match handoff_ws_of(db, sk) { Ok(at) => at; Err(_) => { if prepared { look_again = true }; continue } }
     if prepared && field(meta, "kind") == "chat" && row != Some("coming:" + field(meta, "workspace")) {
-      if !handoff_chat_began(meta, row) {
-        if handoff_chat_never_began(owner, data, meta).is_ok() { verified_or_cleaned.push(sk) } else { look_again = true }
-      } else if handoff_write_json(fpath, with_key(meta, "state", base_codec::json_str("active"))) {
-        // (only its record could not be written then: what came for it was held till now)
+      // (its rows were never written, as this station went down before that; or it began, and only its record could not say so,
+      // so what came for it was held till now)
+      let live = match row { Some(at) => !handoff_ws_is_inactive(at); None => false }
+      if (if live { handoff_write_json(fpath, with_key(meta, "state", base_codec::json_str("active"))) } else { station_sys::unlink(fpath) }) {
         handoff_settle_prepared(owner, sk)
         owner.inbox_changed = true
+        verified_or_cleaned.push(sk)
       } else {
         look_again = true
       }
@@ -234,8 +235,6 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
       continue
     }
     if !prepared { continue }
-    // (this station went down as the chat was to begin, before its rows said so: it is staged as it was)
-    if !(prop(meta, HANDOFF_BEGINS) is Null) && !handoff_write_json(fpath, without_key(meta, HANDOFF_BEGINS)) { look_again = true }
     if !owner.failover.handoff_prepared.contains(sk) { handoff_hold_prepared(owner, sk, meta) }
     // (called off by its origin before, and not let go of then)
     let over = match handoff_is_abandoned(data, field(meta, "handoffId")) { Ok(b) => b; Err(_) => { look_again = true; continue } }
@@ -592,7 +591,7 @@ fn handoff_handle_activate(
   let session_key = handoff_session_of(data, request)?
   let meta = match (if session_key == "" { None } else { handoff_record(handoff_in_path(data, session_key))? }) {
     Some(m) if (handoff_id == "" || field(m, "handoffId") == handoff_id) && field(m, "workspace") == ws => m
-    _ => return Err(HANDOFF_NOT_HERE)
+    _ => return Err("handoff metadata mismatch")
   }
   let expected_origin = field(prop(meta, "origin"), "station")
   if expected_origin != "" && expected_origin != peer {
@@ -600,13 +599,15 @@ fn handoff_handle_activate(
   }
   // P1-A + P2-1: idempotent no-op ONLY after origin itself has already activated (prevents post-activation injection
   // while still letting origin deliver `triggeringMessages` if route-truth self-activation beat `activate`!).
+  let done = base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(session_key))])
   if prop(meta, "activatedByOrigin") is Bool(true) {
     handoff_settle_prepared(owner, session_key)
-    return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(session_key))]))
+    return Ok(done)
   }
   let row = match db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(r)) => r
-    Ok(None) => return Err(HANDOFF_NOT_HERE)
+    // (it began here, and was deleted since)
+    Ok(None) => return if field(meta, "state") == "active" { Ok(done) } else { Err("unknown handoff session") }
     Err(e) => return Err(e.message)
   }
   let default_author = text_column(row, "created_by")
@@ -671,7 +672,7 @@ fn handoff_handle_activate(
   let updated_meta = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true))
   if !handoff_write_json(handoff_in_path(data, session_key), updated_meta) { return Err("the handoff could not be kept on the target station") }
   handoff_settle_prepared(owner, session_key)
-  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(session_key))]))
+  Ok(done)
 }
 
 /// The session `request` is about: the one it names, else the one staged here by the hand-over it names ("": none).

@@ -518,7 +518,7 @@ fn handle_native_chat_handoff_prepared(
 /// Off-actor Phase 3 native chat activation job (`session.handoff.chat.activate`).
 fn run_native_chat_activate_job(job : NativeChatActivateJob) -> Unit {
   let deltas = match base_codec::json_parse(job.deltas_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-  let ok = handoff_took(job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, handoff_chat_activate_request(job.ws, job.handoff_id, job.session, deltas), None).result)
+  let ok = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.to, handoff_chat_activate_request(job.ws, job.handoff_id, job.session, deltas), None).result.is_ok()
   if job.box.send(Request::HandoffChatActivateDone(
     job.session, job.ws, job.home_ws, job.to, job.thread_a, job.thread_b, job.target_link, ok, job.pending_reply, job.token,
   )) {

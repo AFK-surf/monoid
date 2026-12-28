@@ -3,9 +3,9 @@
 // says whose either is. So the two come and go together: the record is said in the transaction that stages the rows, and
 // goes only once the one that lets go of them went through. What could not be let go of is looked at again
 // (`handoff_sweep_stale_files`), as what could not be read is: neither is ever taken for nothing.
-// A chat that begins here is said to in its record before its rows change (`handoff_chat_begin`). So one that is staged here no
-// more and whose record says nothing of that never began here, whatever took its rows (a crash as they were written, a person):
-// its last station is told so, and has it again (`handoff_take_back`).
+// That a chat began here is said in the store, by the transaction that begins it (`handed_in`): its record may be lost, be of a
+// later hand-over, or not be written. Its last station asks till it is told so, and lets go of the chat by that, never by what is
+// merely not there. Till it begins, it is that station's to call off, and nobody deletes it here (delete_session.pion).
 import "base_codec"
 import "host_shim"
 import "host_upkeep"
@@ -37,39 +37,30 @@ fn handoff_is_gone(db : sql_db::Db, key : String) -> Result[Bool, String] {
   Ok(match handoff_ws_of(db, key)? { Some(at) => handoff_ws_is_inactive(at); None => true })
 }
 
-/// In the record of a chat staged here: it begins here, its rows are about to say so.
-let HANDOFF_BEGINS : String = "begins"
+// The hand-overs whose chat began here with all that its last station had to say of it (`HANDOFF_DELTAS`). Kept for good: that
+// station may ask after any time, the chat moved on or deleted by then.
+let HANDED_IN_DDL : String = "CREATE TABLE IF NOT EXISTS handed_in (handoff TEXT PRIMARY KEY, session TEXT NOT NULL) WITHOUT ROWID"
 
-/// Whether the chat of record `meta`, whose row's workspace column is `row` and which is not staged here (any more), began here.
-fn handoff_chat_began(meta : base_codec::Json, row : Option[String]) -> Bool {
-  field(meta, "state") == "active" || prop(meta, HANDOFF_BEGINS) is Bool(true) || match row { Some(at) => !handoff_ws_is_inactive(at); None => false }
-}
-
-/// Begins the chat of record `meta` here, which is staged here still, as `handoff_chat_activate_db` says. `whole`: `said` is all
-/// that its last station has to say of it.
-fn handoff_chat_begin(db : sql_db::Db, owner : TurnOwner, data : String, meta : base_codec::Json, said : base_codec::Json, whole : Bool) -> Result[Bool, String] {
-  let (key, ws) = (field(meta, "session"), field(meta, "workspace"))
-  if handoff_ws_of(db, key)? != Some("coming:" + ws) { return Err("the chat is not staged here any more") }
-  let path = handoff_in_path(data, key)
-  if !handoff_write_json(path, with_key(meta, HANDOFF_BEGINS, base_codec::json_bool(true))) { return Err("that the chat begins here could not be written") }
-  match handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), ws, meta, said) {
-    Ok(cleared_moved) => {
-      let _ = handoff_write_json(path, with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(whole)))
-      handoff_settle_prepared(owner, key)
-      Ok(cleared_moved)
-    }
-    Err(e) => { let _ = handoff_write_json(path, meta); Err(e) }
-  }
-}
-
-/// Ends the hand-over of record `meta`, whose chat is staged here no more and never began here. Kept first that it is over, so
-/// nothing of it begins here late, and its last station is told the same however often it asks.
-fn handoff_chat_never_began(owner : TurnOwner, data : String, meta : base_codec::Json) -> Result[Unit, String] {
-  let key = field(meta, "session")
-  handoff_keep_abandoned(data, field(meta, "handoffId"), key, host_shim::wall_ms())?
-  handoff_settle_prepared(owner, key)
-  let _ = station_sys::unlink(handoff_in_path(data, key))
+fn handed_in_keep(t : sql_db::Db, handoff_id : String, key : String) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_schema("table", "handed_in")? { t.exec(HANDED_IN_DDL)? }
+  let _ = t.run("INSERT OR IGNORE INTO handed_in(handoff,session) VALUES(?1,?2)", [base_codec::json_str(handoff_id), base_codec::json_str(key)])?
   Ok(())
+}
+
+/// Whether chat `key` came here so by hand-over `handoff_id`.
+fn handed_in(db : sql_db::Db, handoff_id : String, key : String) -> Result[Bool, sql_db::SqlError] {
+  if !db.has_schema("table", "handed_in")? { return Ok(false) }
+  Ok(db.first("SELECT 1 FROM handed_in WHERE handoff=?1 AND session=?2", [base_codec::json_str(handoff_id), base_codec::json_str(key)])?.is_some())
+}
+
+/// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says.
+fn handoff_chat_begin(db : sql_db::Db, owner : TurnOwner, data : String, meta : base_codec::Json, said : base_codec::Json) -> Result[Bool, String] {
+  let key = field(meta, "session")
+  let cleared_moved = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), meta, said)?
+  let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
+  let _ = handoff_write_json(handoff_in_path(data, key), with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole))
+  handoff_settle_prepared(owner, key)
+  Ok(cleared_moved)
 }
 
 /// Keeps what is staged here as session `session_key`: its record, and the one its hand-over names it by. Said in the
