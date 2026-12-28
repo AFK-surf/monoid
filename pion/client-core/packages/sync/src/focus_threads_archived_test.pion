@@ -90,10 +90,12 @@ fn fta_open_wal(name : String, n_arch : Int, legacy_session : Bool, analyze : Bo
   ))
   if n_arch > 0 {
     let _ = fta_ok(db.exec(
-      "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<=" + n_arch.to_string() + ") " +
+      "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<" + n_arch.to_string() + ") " +
       "INSERT INTO chat(station,id,session,thread,archived,ord,json) " +
       "SELECT 'ws/st','arch'||i,'s1',10000+i,1,10000+i,'{}' FROM seq"
     ))
+    let got_arch = sql::col_int(mt_rows(db, "SELECT count(*) FROM chat WHERE archived=1")[0], 0)
+    fta_must(got_arch == n_arch, "expected exactly " + n_arch.to_string() + " archived rows, got " + got_arch.to_string())
   }
   if legacy_session {
     let _ = fta_ok(db.exec("DROP INDEX main.chat_session; CREATE INDEX main.chat_session ON chat (station, session)"))
