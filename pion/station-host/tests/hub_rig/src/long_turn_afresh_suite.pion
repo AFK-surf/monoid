@@ -1,8 +1,9 @@
 // One turn compacted as often as `afreshAfterCompactions` says, through the actor (host_sessions compacted_often.pion): told to ask for
 // a new conversation, and never stopped for it. What it asks stands for whatever begins next. A second after its end the chat goes on by
 // itself in a new conversation, which counts from none and reads the old one back: once, and never in the old one, though nothing can
-// begin for a while, the clock is set back, or its process or its station is gone meanwhile. A person's stop ends that, a wait
-// goes on where it was said, told or not, and an outside person's chat stays in its conversation.
+// begin for a while, the clock is set back, or its process or its station is gone meanwhile. A person's stop ends that, whether the turn
+// was over by then or not and the station gone since, a wait goes on where it was said, told or not, and an outside person's chat stays
+// in its conversation.
 
 import "base_codec"
 import "host_connects"
@@ -270,6 +271,32 @@ fn lta_left(w : World, runtime : String, how : String) -> Unit {
   })
 }
 
+// A person stops the turn, and its station is gone all at once before its agent has stopped (`asks`: which had asked by then). The next
+// one ends it as stopped, says so once, and goes on with nothing, however it is set. What they say next is no word to go on.
+fn lta_stopped(w : World, runtime : String, asks : Bool, resumes : Bool) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = lta_rig(w, s)
+    if !resumes {
+      let cfg = match station_sys::read_file_strict(rig.data + "/config.json") { Ok(b) => b.to_string().trim(); Err(_) => panic("no config") }
+      rig.write_config("{\"resumeAfterCrash\":false," + cfg.slice(1, cfg.length()))
+    }
+    let (key, tid, t) = lta_opens(rig, runtime, "stopped")
+    lta_grows(rig, t, "old-" + runtime)
+    if asks { lta_taken(rig, t) }
+    let stopped = rig.member_post("/sessions/" + key + "/stop", "{}")
+    rig_assert(stopped.0 == 200 && t.is_stopped() && rig.is_running(key), "told to stop, and not over yet: " + stopped.1)
+    let next = lta_again(w, s, rig, at_once=true, updated=false)
+    next.advance_ms(60_000L)
+    rig_assert(next.try_wait_turn(timeout_ms=50L).is_none(), "nothing goes on by itself")
+    let told = fn(word : String) -> Int64 { lta_count(next, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE '%\"station.notice." + word + "%'", [base_codec::json_str(tid)]) }
+    rig_assert(told("stopped") == 1L && told("cutOff") == 0L, "told that it was stopped: " + told("stopped").to_string() + ", " + told("cutOff").to_string())
+    rig_assert(lta_count(next, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1 AND outcome='aborted' AND detail='other: stopped' AND need IS NULL", [base_codec::json_str(key)]) == 1L, "it ended so")
+    rig_assert(next.send_message(tid, "a question").status == 200, "send")
+    lta_done(next, lta_anew(next, key, "a question", asked=false))
+    next.close()
+  })
+}
+
 // An outside person's chat stays in its conversation: its agent is told nothing, may not ask, and has no tool to read another back with.
 fn lta_outside(rig : HubTestRig) -> Unit {
   let says = fn(ts : String, text : String) -> Unit {
@@ -314,4 +341,5 @@ fn suite_long_turn_afresh(w : World) -> Unit {
     rig.close()
   })
   for runtime in ["claude", "codex"] { for how in ["gone", "gone, with a word unread", "updated", "over", "refused"] { lta_left(w, runtime, how) } }
+  for runtime in ["claude", "codex"] { for asks in [true, false] { for resumes in [true, false] { lta_stopped(w, runtime, asks, resumes) } } }
 }

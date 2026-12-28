@@ -25,10 +25,8 @@ fn prepare_adopt_stop_intents(
   now~ : Int64 = 0L,
   language~ : Option[host_upkeep::Words] = None,
 ) -> (Map[String, String], Bool, Bool, Bool) {
-  let merged_stop_requested : Map[String, String] = Map::new()
-  for sk in handed_stop.keys() {
-    merged_stop_requested.set(sk, handed_stop[sk])
-  }
+  let (merged_stop_requested, stops_read) = stops_asked(db, handed_stop, log_err)
+  let (auto_resume_cut_off, crash_resume) = (auto_resume_cut_off && stops_read, crash_resume && stops_read)
   match db.has_schema("table", "hub_inbox_actions") {
     Ok(false) => (merged_stop_requested, auto_resume_cut_off, crash_resume, true)
     Ok(true) => match station_store::hub_inbox_load_pending_actions(db) {

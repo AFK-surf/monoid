@@ -271,7 +271,7 @@ fn stop_session_at(
   let anyway = match owner.active.get(key) { Some(run) => !run.compact && !owner.failover.login_holds.contains(key); None => false }
   match owner.active.get(key) {
     Some(run) => {
-      let _ = stop_waits(db, owner, key, anyway~, ended=waited)?
+      let _ = stop_waits(db, owner, key, anyway~, ended=waited, turn=turn_to_stop(owner, key))?
       let _ = drop()?
       clear_failed_input(owner, key)
       let _ = owner.nudging.remove(key)
