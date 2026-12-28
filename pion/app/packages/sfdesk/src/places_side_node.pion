@@ -941,8 +941,9 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let turned_off_c = signals::computed(fn(_) { now().manual || now().state.kind == Some("host") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let show_foot = fn() { windows() && !turned_off_c.get() && !(sf::comma_look() && !usable()) }
   let sub_line = held(fn() {
-    // (chips read a while ago: how long ago)
-    if windows() { return if show_foot() { sfbase::quota_age(quota()) } else { "" } }
+    // (chips read a while ago: how long ago, or honest limit-hit label)
+    if windows() { return if show_foot() { sfbase::quota_limit_compact_label(quota()) } else { "" } }
+    if sfbase::quota_is_limit_hit(quota()) { return sfbase::quota_limit_compact_label(quota()) }
     let credits = collections::opt_bind(quota(), fn(q) { q.credits_text }).unwrap_or("")
     if quota() is Some(q) && q.state == "ok" && credits != "" { return credits }
     if !usable() || trouble() != "" || ["key", "local"].contains(now().group) { return "" }

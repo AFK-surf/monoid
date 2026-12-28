@@ -145,25 +145,41 @@ fn live_stage_missing_attachment(
   Ok(())
 }
 
-/// Orders pending non-attachment transcript chunks so mutable/hot chunks upload ahead of rebuildable/cold chunks.
+fn live_sort_by_catalog_route(hashes : Array[String]) -> Array[String] {
+  if hashes.length() <= 1 { return hashes }
+  let keyed : Array[String] = []
+  for h in hashes {
+    keyed.push(catalog_route("c:" + h) + "\n" + h)
+  }
+  keyed.sort()
+  let out : Array[String] = []
+  for entry in keyed {
+    out.push(entry.slice(66, entry.length()))
+  }
+  out
+}
+
+/// Orders pending non-attachment transcript chunks so mutable/hot chunks upload ahead of rebuildable/cold chunks,
+/// grouping each queue by `catalog_route("c:" + hash)` (tie-broken by `hash`) to minimize dirty P1 leaves.
 fn live_order_pending(
   tf : Map[String, Int64],
   files : Map[String, Int64],
   present : Map[String, Bool],
   hot : Option[Map[String, Bool]],
 ) -> Array[String] {
-  let pending : Array[String] = []
-  let cold : Array[String] = []
+  let hot_list : Array[String] = []
+  let cold_list : Array[String] = []
   for hash in tf.keys() {
     if files.contains(hash) || present.contains(hash) { continue }
     match hot {
-      Some(m) if m.contains(hash) => pending.push(hash)
-      Some(_) => cold.push(hash)
-      None => pending.push(hash)
+      Some(m) if m.contains(hash) => hot_list.push(hash)
+      Some(_) => cold_list.push(hash)
+      None => hot_list.push(hash)
     }
   }
-  for hash in cold { pending.push(hash) }
-  pending
+  let ordered = live_sort_by_catalog_route(hot_list)
+  for hash in live_sort_by_catalog_route(cold_list) { ordered.push(hash) }
+  ordered
 }
 
 fn live_note_step_remaining(
@@ -219,6 +235,7 @@ fn live_keeps_prior(
   plan : LivePlan,
   snap : LiveSnapshot,
   stored : String,
+  verified_packs~ : Option[LiveVerifiedPacks] = None,
 ) -> Result[Option[Bool], String] {
   match snap.read_cat_get("c:" + stored) {
     Ok(None) => return Ok(Some(false))
@@ -237,7 +254,7 @@ fn live_keeps_prior(
     refreshed: plan.inv_refreshed,
     absent: plan.inv_absent,
   }
-  match live_recheck_entry(snap, stored, plan_st) {
+  match live_recheck_entry(snap, stored, plan_st, verified_packs=verified_packs) {
     Ok(()) => Ok(Some(plan.inv.present.contains(stored)))
     Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => Ok(None)
     Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => {
@@ -261,6 +278,7 @@ fn live_verify_legacy_reuse_unlocked(
   open_catalog : () -> Result[Catalog, String],
   plan : LivePlan,
   stager : LiveStagedPass,
+  verified_packs~ : Option[LiveVerifiedPacks] = None,
 ) -> Result[LegacyReuseOutcome, String] {
   let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
   let snap = LiveSnapshot::{
@@ -279,7 +297,7 @@ fn live_verify_legacy_reuse_unlocked(
     let stored = m.stored_sha256
     if seen_stored.contains(stored) || !live_matches_legacy(plan.legacy, hash, m.orig_size) { continue }
     if stager.newly_written.contains(stored) {
-      match live_keeps_prior(plan, snap, stored)? {
+      match live_keeps_prior(plan, snap, stored, verified_packs=verified_packs)? {
         Some(true) => ()
         Some(false) => continue
         None => return Ok(LegacyReuseOutcome::Retry)

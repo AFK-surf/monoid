@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "motion"
 import "settings"
 import "sf"
@@ -577,6 +578,137 @@ test "what 更多 asks of the device: its panels closed for it, what they were o
     if beside { rs_pane(r, false) }
     screen_done(r.t)
   }
+}
+
+///|
+test "what came of what was asked, said in a narrow window: over the keys under the device, its poses over those too, 调试 there to press at once" {
+  let why = "这个 App 重新装过了，再试一次"
+  for w in [600.0, 620.0, 639.0] {
+    for poses in [false, true] {
+      let tag = "\{w} wide, poses \{poses}"
+      let (r, ways) = rs_rig(w, 800.0, 0)
+      if poses { r.state("live", more=collections::ordered_map_from_array([("kind", settings::str("simulator")), ("debug", codec::Json::True), ("poses", codec::Json::True)])) }
+      rs_more(r)
+      rs_press(r, rs_word("uninstall"))
+      rs_press(r, "Demo")
+      rs_press(r, rs_off())
+      rs_answer(r, ways, rs_no(why))
+      let key = rs_key(r, rs_word("pane")).rect
+      let (_, top, _, _) = if poses { collections::opt_unwrap(r.t.rect_of(tr("web-pages.screen.device.pose.closed"))) } else { key }
+      match r.t.rect_of(rs_failed("Demo", why)) {
+        Some((_, y, _, h)) if y + h < top => ()
+        said => panic("\{tag}: said " + (if said is Some((_, y, _, h)) { "down to \{y + h}, not over \{top}" } else { "nowhere" }))
+      }
+      rs_hand(r, key, 0.0)
+      logs_rest(r)
+      if rs_panels(r) != [rs_word("pane")] { panic("\{tag}: 调试 pressed, the panels there " + rs_panels(r).join("|")) }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "what came of a picture of the screen, said in a wide window by touch: on no key of the row under a device wider than tall, its own there to press at once" {
+  let why = "没有成功，再试一次；还不行就重启这台模拟器"
+  for size in [(1280.0, 600.0), (844.0, 390.0), (960.0, 540.0), (1280.0, 800.0)] {
+    for beside in [false, true] {
+      let (w, h) = size
+      let tag = "\{w}x\{h}, 调试 beside it \{beside}"
+      let (r, ways) = rs_rig(w, h, 2)
+      rs_pane(r, beside)
+      let shot = tr("web-pages.screen.device.shot")
+      rs_press(r, shot)
+      rs_answer(r, ways, rs_no(why))
+      let (x, y, wide, high) = rs_key(r, shot).rect
+      match r.t.rect_of(why) {
+        Some((_, top, _, tall)) if top + tall <= y || top >= y + high => ()
+        said => panic("\{tag}: said " + (if said is Some((_, top, _, tall)) { "from \{top} to \{top + tall}, its key from \{y} to \{y + high}" } else { "nowhere" }))
+      }
+      rs_tap(r, (x, y, wide, high))
+      if r.told("screen.screenshot").length() != 2 { panic("\{tag}: its key pressed with that there, asked \{r.told("screen.screenshot").length()} times") }
+      rs_answer(r, ways, rs_no(why))
+      rs_pane(r, false)
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "a key of the device's, or 录屏 in 调试, turning for what it asked, pressed then: let go once that is answered, or heard of only then, it asks nothing more; pressed since, it does" {
+  for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 620.0, 800.0, 0), ("a wide window", 1280.0, 800.0, 0), ("a wide one by touch", 1280.0, 600.0, 2)] {
+    let (where_, w, h, platform) = how
+    let (r, ways) = rs_rig(w, h, platform)
+    // (each: what it asks, what it is called, what that is answered; 停止录屏 where 开始录屏 was)
+    let keys = [("screen.screenshot", tr("web-pages.screen.device.shot"), rs_no("再试一次"))]
+    if w < 1000.0 || platform == 0 { keys.push(("screen.relaunch", rs_word("relaunch"), rs_yes())) }
+    if w > 1000.0 {
+      keys.push(("screen.recordStart", rs_word("recordStart"), rs_yes()))
+      keys.push(("screen.recordStop", rs_word("recordStop"), rs_yes(parts=[("root", settings::str("shots")), ("path", settings::str("a/b.mp4"))])))
+    }
+    let asked = fn() { collections::arr_fold(["screen.screenshot", "screen.relaunch", "screen.recordStart", "screen.recordStop"], 0, fn(n, call) { n + r.told(call).length() }) }
+    // (what turns at `on` pressed, let go once `answer` came to what it asked; `late`: heard of only then)
+    let pressed = fn(on : (Double, Double, Double, Double), answer : Result[codec::Json, codec::Json], late : Bool) {
+      let put = fn(kind : Int, at : Double) { r.t.touch_at(kind, on.0 + on.2 / 2.0, on.1 + on.3 / 2.0, at) }
+      let at = r.t.time()
+      if !late { put(0, at) }
+      r.t.run_for(40.0)
+      rs_answered(r, ways, answer)
+      r.t.draw()
+      r.t.run_for(8.0)
+      if late { put(0, at) }
+      r.t.run_for(40.0)
+      put(2, r.t.time())
+      logs_rest(r)
+    }
+    for late in [false, true] {
+      for one in keys {
+        let (call, name, answer) = one
+        let tag = "\{where_}, \{name} \{if late { "heard of late" } else { "let go late" }}"
+        let (all, own) = (asked(), r.told(call).length())
+        rs_press(r, name)
+        if call == "screen.relaunch" && !rs_panels(r).is_empty() { rs_press(r, "Demo") }
+        if (asked() - all, r.told(call).length() - own) != (1, 1) { panic("\{tag}: pressed at rest, asked \{asked() - all} times") }
+        let key = rs_key(r, name)
+        rs_rings(r, [key], tag)
+        pressed(key.rect, answer, late)
+        if asked() - all != 1 || !rs_panels(r).is_empty() { panic("\{tag}: pressed as it turned, asked \{asked() - all - 1} times more, the panels there " + rs_panels(r).join("|")) }
+        r.t.run_for(sf::toast_ms)
+      }
+    }
+    // (录屏 in 调试 there, turned on, then off)
+    if w < 1000.0 {
+      rs_press(r, rs_word("pane"))
+      for step in [(true, false), (false, false), (true, true), (false, true)] {
+        let (to, late) = step
+        let tag = "\{where_}, 录屏 in 调试 turned on \{to}, \{if late { "heard of late" } else { "let go late" }}"
+        let all = asked()
+        rs_turn(r, "recordStart")
+        pressed(r.t.get(.Switch, label=rs_word("recordStart")).rect, rs_yes(), late)
+        if asked() - all != 1 || rs_stands(r, "recordStart") != (to, false, false) { panic("\{tag}: asked \{asked() - all} times, on \{rs_stands(r, "recordStart").0}") }
+        r.t.run_for(sf::toast_ms)
+      }
+      shut(r)
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "an app built for real devices, in every language as its station says it: why reads whole under its name on the narrowest phone, the words large too" {
+  for one in [("zh", "这个 App 是真机版：换成模拟器版再装"), ("zh-TW", "這個 App 是實機版：換成模擬器版再裝"), ("en", "Built for real devices: use a simulator build"), ("ja", "実機用のアプリです。シミュレータ版を使ってください"), ("ko", "이 앱은 실제 기기용입니다. 시뮬레이터용으로 빌드된 앱을 사용하세요")] {
+    for comma in [false, true] {
+      let (lang, why) = one
+      let (r, _) = rs_rig(320.0, 568.0, 2, comma=comma)
+      sf::set_language(Some(lang))
+      r.t.set_font_scale(1.3)
+      r.answer.v = fn(name, _) { if name == "screen.install" { Some(rs_no(why)) } else { None } }
+      r.sess().send_files([hostapi::Picked::{ name: "Demo.ipa", bytes: "an app".to_bytes(), held: 0, size: 6.0, src: "" }], DropTo::{ folder: "/tmp/up", reveal: false, install: true })
+      logs_rest(r)
+      if !rs_whole(r, why) { panic("\{lang}, Comma's look \{comma}: " + r.t.lines_of(why).join("|")) }
+      screen_done(r.t)
+    }
+  }
+  sf::set_language(Option::None)
 }
 
 ///|
@@ -3231,6 +3363,8 @@ test "the key that takes an app off, pressed while the app was at a standstill, 
       press()
       if taken() != n + 1 { panic("\{where_}, \{when}: not taken off by a press of now") }
       rs_answer(r, ways, rs_yes())
+      // (what came of it said, and gone before the next is asked)
+      r.t.run_for(sf::toast_ms)
     }
     let tap = fn() { r.t.tap(key.0 + key.2 / 2.0, key.1 + key.3 / 2.0) }
     takes("left alone", 0, tap)

@@ -21,7 +21,7 @@ if [ -n "${PION_TOKEN:-}" ]; then
   export GIT_CONFIG_VALUE_0
 fi
 PREFIX="$HOME/.cache/pion-ui-toolchain-win/${PION_SHA}"
-if [ ! -x "$PREFIX/bin/pionc.exe" ]; then
+if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$PREFIX" --exe .exe; then
   T_B0="$(date +%s)"
   MINGW_GCC=""
   for g in /c/mingw64/bin/gcc.exe /c/msys64/ucrt64/bin/gcc.exe /c/msys64/mingw64/bin/gcc.exe; do
@@ -42,6 +42,10 @@ if [ ! -x "$PREFIX/bin/pionc.exe" ]; then
   fi
   # shellcheck disable=SC2086
   sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+  if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$PREFIX" --exe .exe; then
+    echo "ci-win-build-toolchain.sh: toolchain at $PREFIX is incomplete after install" >&2
+    exit 1
+  fi
   echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
 fi
 T_G0="$(date +%s)"

@@ -293,7 +293,7 @@ fn build_overview_fields(
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
   let console_only = is_console_only_mode(owner.borrow.share)
   let machine_arr = if console_only { [] } else { match batch { Some(b) => b.machines; None => match machine_logins { Some(ml) => ml.overview_json(w); None => [] } } }
-  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch, mar_available=mar.is_some(), mar_fast~), profile_logins, viewer)
+  let profiles_arr = visible_profile_logins(profiles_view(w, db, data, owner.borrow.share, viewer, machine_logins=machine_arr, batch=batch, mar_available=mar.is_some(), mar_fast~, tokens=match owner.borrow.profile_door { Some(d) => Some(d.tokens); None => None }, now_ms=Some(owner.wall_ms(w))), profile_logins, viewer)
   let accounts = profiles_key(viewer, mar.is_some(), console_only, mar_fast~)
   let (model_makers, context_caps) = batch_model_facts(data, profiles_arr, accounts, batch)
   if let Some(b) = batch {

@@ -984,6 +984,7 @@ fn diff_objects(
   node : DiffIndex,
 ) -> Unit {
   let mut lined = true
+  let mut sorted = true
   let mut seen = 0L
   let mut first = -1
   let mut first_oi = -1
@@ -991,8 +992,11 @@ fn diff_objects(
   let mut more : Option[Array[FieldChange]] = None
   for i in 0..<nf.length() {
     let k = nf[i].0
+    if sorted && i > 0 && !(nf[i - 1].0 < k) {
+      sorted = false
+    }
     let bit = 1L << share_key_bit(k)
-    let fresh = (seen & bit) == 0L
+    let fresh = sorted || (seen & bit) == 0L
     seen = seen | bit
     if lined && !(i < of.length() && of[i].0 == k) {
       lined = false

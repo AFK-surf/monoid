@@ -4,19 +4,112 @@ import "sql"
 
 let PREFS_OVERLAY_DOC_NAME : String = "prefs:overlay"
 let PREFS_BASE_CACHE_NAME : String = "prefs:base"
+let PREFS_BASE_SIG_CACHE_NAME : String = "prefs:base:sig"
+let PREFS_VALID_CACHE_NAME : String = "prefs:valid"
 let PREFS_OVERLAY_MIN_BASE : Int = 4096
 let PREFS_OVERLAY_MAX_BYTES : Int = 4096
 
-fn prefs_base_sig(raw : String) -> String {
+fn prefs_base_sig_meta(raw : String) -> (Int, String) {
   let bytes = raw.to_bytes()
   let mut h = 0xcbf29ce484222325UL
   for i in 0..<bytes.length() { h = (h ^ bytes[i].to_int().to_int64().reinterpret_as_uint64()) * 0x100000001b3UL }
-  bytes.length().to_string() + ":" + h.to_string()
+  (bytes.length(), bytes.length().to_string() + ":" + h.to_string())
+}
+
+fn prefs_base_sig(raw : String) -> String {
+  prefs_base_sig_meta(raw).1
+}
+
+fn prefs_base_sig_cached(db : sql::Sql, read_gen : Int64, raw : String) -> (Int, String) {
+  match row_cache_get_account_doc_json(db, PREFS_BASE_SIG_CACHE_NAME) {
+    Some(base_codec::Json::Obj(fs)) if fs.length() == 3 =>
+    match (fs[0], fs[1], fs[2]) {
+      (("r", base_codec::Json::Str(cached_raw)), ("l", base_codec::Json::Num(ln, _)), ("h", base_codec::Json::Str(sig))) if physical_equal(cached_raw, raw) =>
+      return (ln.to_int(), sig)
+      _ => ()
+    }
+    _ => ()
+  }
+  let (len, sig) = prefs_base_sig_meta(raw)
+  row_cache_put_account_doc_json(
+    db,
+    read_gen,
+    PREFS_BASE_SIG_CACHE_NAME,
+    base_codec::json_obj([("r", base_codec::json_str(raw)), ("l", base_codec::json_int(len)), ("h", base_codec::json_str(sig))]),
+  )
+  (len, sig)
+}
+
+// Fast path when both objects have strictly ascending unique keys and no deletions (no Map/seen allocation).
+// Returns None when unsorted/duplicate or any key is deleted (caller uses map fallback to preserve old.keys() order),
+// Some(None) on literal nested null, Some(Some(j)) otherwise.
+fn prefs_edits_sorted(
+  old_fs : Array[(String, base_codec::Json)],
+  new_fs : Array[(String, base_codec::Json)],
+  signature : Option[String],
+  scopes : Array[base_codec::Json],
+  field : String,
+) -> Option[Option[base_codec::Json]] {
+  let on = old_fs.length()
+  let nn = new_fs.length()
+  for i in 1..<on { if old_fs[i - 1].0 >= old_fs[i].0 { return None } }
+  for j in 1..<nn { if new_fs[j - 1].0 >= new_fs[j].0 { return None } }
+  let sets : Array[(String, base_codec::Json)] = []
+  let maps : Array[(String, base_codec::Json)] = []
+  let child_scopes : Array[base_codec::Json] = []
+  let mut i = 0
+  let mut j = 0
+  let mut saw_new = false
+  let mut reorder = false
+  while i < on && j < nn {
+    let (ok, ov) = old_fs[i]
+    let (nk, nv) = new_fs[j]
+    if ok == nk {
+      if saw_new { reorder = true }
+      if signature.is_none() && nv is base_codec::Json::Null { return Some(None) }
+      if !(physical_equal(ov, nv) || base_codec::json_eq(ov, nv)) {
+        if signature.is_some() && (nk == "openChat" || is_map_pref_field(nk)) && prefs_edits(ov, nv, None, child_scopes, nk) is Some(edits) {
+          maps.push((nk, edits))
+        } else {
+          sets.push(new_fs[j])
+        }
+      }
+      i += 1
+      j += 1
+    } else if ok < nk {
+      return None
+    } else {
+      if signature.is_none() && nv is base_codec::Json::Null { return Some(None) }
+      saw_new = true
+      sets.push(new_fs[j])
+      j += 1
+    }
+  }
+  if i < on { return None }
+  while j < nn {
+    let nv = new_fs[j].1
+    if signature.is_none() && nv is base_codec::Json::Null { return Some(None) }
+    sets.push(new_fs[j])
+    j += 1
+  }
+  for sc in child_scopes { scopes.push(sc) }
+  if reorder { scopes.push(base_codec::json_str(field)) }
+  guard signature is Some(h) else { return Some(Some(base_codec::json_obj(sets))) }
+  if sets.length() + maps.length() + scopes.length() == 0 { return Some(Some(base_codec::json_obj([]))) }
+  let ov = [("h", base_codec::json_str(h))]
+  if scopes.length() > 0 { ov.push(("o", base_codec::json_arr(scopes))) }
+  if sets.length() > 0 { ov.push(("s", base_codec::json_obj(sets))) }
+  if maps.length() > 0 { ov.push(("m", base_codec::json_obj(maps))) }
+  Some(Some(base_codec::json_obj(ov)))
 }
 
 // At the second level null denotes removal, so a map containing a literal null is replaced whole.
 fn prefs_edits(base : base_codec::Json, doc : base_codec::Json, signature : Option[String], scopes : Array[base_codec::Json], field : String) -> Option[base_codec::Json] {
-  guard base is base_codec::Json::Obj(_) && doc is base_codec::Json::Obj(fields) else { return None }
+  guard base is base_codec::Json::Obj(old_fields) && doc is base_codec::Json::Obj(fields) else { return None }
+  match prefs_edits_sorted(old_fields, fields, signature, scopes, field) {
+    Some(res) => return res
+    None => ()
+  }
   let (old, order) = obj_to_map(base)
   let mut at = 0
   let mut reorder = false
@@ -59,8 +152,12 @@ fn prefs_edits(base : base_codec::Json, doc : base_codec::Json, signature : Opti
 
 // Apply edits to a private map, restoring the base's ordering before appending new keys.
 fn prefs_overlay_apply(base : base_codec::Json, ov : base_codec::Json, raw : String) -> base_codec::Json {
+  prefs_overlay_apply_sig(base, ov, prefs_base_sig(raw))
+}
+
+fn prefs_overlay_apply_sig(base : base_codec::Json, ov : base_codec::Json, sig : String) -> base_codec::Json {
   guard ov is base_codec::Json::Obj(parts) && base is base_codec::Json::Obj(_) &&
-  base_codec::json_get(ov, "h") is Some(base_codec::Json::Str(h)) && h == prefs_base_sig(raw) else { return base }
+  base_codec::json_get(ov, "h") is Some(base_codec::Json::Str(h)) && h == sig else { return base }
   let sorted : Map[String, Bool] = Map::new()
   if base_codec::json_get(ov, "o") is Some(scopes) {
     guard scopes is base_codec::Json::Arr(keys) else { return base }
@@ -123,8 +220,44 @@ fn prefs_read_overlay(db : sql::Sql, gen : Int64, raw : String) -> sql::SqlResul
   if !has_overview_fields(db) || raw.to_bytes().length() < PREFS_OVERLAY_MIN_BASE { return sql::SqlResult::Ok(base) }
   row_cache_put_account_doc_json(db, gen, PREFS_BASE_CACHE_NAME, base)
   match get_account_doc(db, PREFS_OVERLAY_DOC_NAME) {
-    sql::SqlResult::Ok(Some(text)) => sql::SqlResult::Ok(prefs_overlay_apply(base, station_part_parsed(text), raw))
+    sql::SqlResult::Ok(Some(text)) => {
+      let (_, sig) = prefs_base_sig_cached(db, gen, raw)
+      sql::SqlResult::Ok(prefs_overlay_apply_sig(base, station_part_parsed(text), sig))
+    }
     sql::SqlResult::Ok(None) => sql::SqlResult::Ok(base)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
+}
+
+fn prefs_try_overlay(db : sql::Sql, doc : base_codec::Json, read_gen : Int64) -> sql::SqlResult[(String, String)] {
+  let raw = match get_account_doc(db, PREFS_DOC_NAME) { sql::SqlResult::Ok(v) => v.unwrap_or(""); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+  if raw.length() == 0 { return sql::SqlResult::Ok((PREFS_DOC_NAME, "")) }
+  let (length, sig) = prefs_base_sig_cached(db, read_gen, raw)
+  if length < PREFS_OVERLAY_MIN_BASE { return sql::SqlResult::Ok((PREFS_DOC_NAME, "")) }
+  let base = if row_cache_get_account_doc_json(db, PREFS_BASE_CACHE_NAME) is Some(j) { j } else {
+    let parsed = station_part_parsed(raw)
+    row_cache_put_account_doc_json(db, read_gen, PREFS_BASE_CACHE_NAME, parsed)
+    parsed
+  }
+  if prefs_edits(base, doc, Some(sig), [], "") is Some(ov) {
+    let mut delta = ""
+    if ov is base_codec::Json::Obj(fields) && fields.length() > 0 {
+      delta = base_codec::json_stringify(ov)
+      let size = delta.to_bytes().length()
+      if size > PREFS_OVERLAY_MAX_BYTES || size * 4 > length { return sql::SqlResult::Ok((PREFS_DOC_NAME, "")) }
+    }
+    return sql::SqlResult::Ok((PREFS_OVERLAY_DOC_NAME, delta))
+  }
+  sql::SqlResult::Ok((PREFS_DOC_NAME, ""))
+}
+
+pub fn is_device_prefs_validated(db : sql::Sql, doc : base_codec::Json) -> Bool {
+  match row_cache_get_account_doc_json(db, PREFS_VALID_CACHE_NAME) {
+    Some(kept) => physical_equal(kept, doc)
+    None => false
+  }
+}
+
+pub fn mark_device_prefs_validated(db : sql::Sql, doc : base_codec::Json) -> Unit {
+  row_cache_copy_account_doc_json_gen(db, PREFS_DOC_NAME, PREFS_VALID_CACHE_NAME, doc, doc)
 }

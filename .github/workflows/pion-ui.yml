@@ -1348,7 +1348,7 @@ jobs:
         uses: actions/cache/restore@v6
         with: &pion-toolchain-x64-with
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}
 
       - name: Restore Pion git checkouts
         id: git-cache
@@ -1652,11 +1652,11 @@ jobs:
           PENDING=$((PENDING + 1))
 
           # On warm hit, start all $PIONC-dependent work immediately; on cold miss, wait for PID_BUILD first.
-          if [ -x "$PREFIX/bin/pionc" ] && [ -d "$PREFIX/share/pion/std/proc" ]; then
+          if sh pion/app/scripts/check-toolchain.sh --prefix-ready "$PREFIX"; then
             on_pionc_ready
           else
             if [ "${TC_CACHE_HIT:-}" = "true" ]; then
-              echo "::warning::toolchain cache reported hit but $PREFIX/bin/pionc is missing; rebuilding"
+              echo "::warning::toolchain cache reported hit but $PREFIX is incomplete; rebuilding"
             fi
             (
               set -eu
@@ -4676,7 +4676,7 @@ jobs:
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+          if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$PREFIX"; then
             T_B0="$(date +%s)"
             PION_SRC="$RUNNER_TEMP/pion-src"
             mkdir -p "$PION_SRC"
@@ -5248,7 +5248,7 @@ jobs:
         uses: actions/cache/restore@v6
         with: &pion-toolchain-win-with
           path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-win-x64-v2-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-win-x64-v3-${{ steps.pin.outputs.pion_sha }}
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -6254,7 +6254,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain-linux-arm64/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-arm64-v2-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-arm64-v3-${{ steps.pin.outputs.pion_sha }}
 
       - uses: ./.github/actions/linux-linker
 
@@ -6571,6 +6571,8 @@ jobs:
         id: pin
         run: |
           sh pion/app/scripts/check-toolchain.sh --github-output pion/app/TOOLCHAIN
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          test "${#sha}" -eq 40
           src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
             --keep-tests pion/client-core/ \
             HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
@@ -6581,8 +6583,8 @@ jobs:
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
           # (the toolchain's cache as .github/actions/pion-ui names each machine's: a cache is found by its path too)
           case "$CORE_ARCH" in
-            arm64) dir="pion-ui-toolchain-linux-arm64/$sha" key="pion-ui-toolchain-linux-arm64-v2-$sha" ;;
-            x64) dir="pion-ui-toolchain/$sha" key="pion-ui-toolchain-linux-x64-v9-$sha" ;;
+            arm64) dir="pion-ui-toolchain-linux-arm64/$sha" key="pion-ui-toolchain-linux-arm64-v3-$sha" ;;
+            x64) dir="pion-ui-toolchain/$sha" key="pion-ui-toolchain-linux-x64-v10-$sha" ;;
             *) echo "::error::no pinned Pion toolchain for '$CORE_ARCH'"; exit 1 ;;
           esac
           echo "toolchain_dir=$dir" >> "$GITHUB_OUTPUT"
@@ -6590,7 +6592,7 @@ jobs:
           # (the apps' SQLite, the pinned pionc and mold in one cache: each restore costs 1-2 s however small, and
           # these three are 9 MB together. Keyed by all three, so it holds what their own caches would; main saves it
           # below. A miss restores each from its own cache, whose keys other jobs share)
-          echo "prep_key=pion-ui-core-prep-linux-$CORE_ARCH-v1-$(printf '%s\n%s\n%s\n' "$sha" "${{ steps.sqlite-key.outputs.key }}" mold-2.42.1 | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+          echo "prep_key=pion-ui-core-prep-linux-$CORE_ARCH-v2-$(printf '%s\n%s\n%s\n' "$sha" "${{ steps.sqlite-key.outputs.key }}" mold-2.42.1 | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the apps' SQLite, pinned pionc and mold at once
         id: prep-cache
@@ -7561,7 +7563,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain-linux-arm64/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-arm64-v2-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-arm64-v3-${{ steps.pin.outputs.pion_sha }}
 
       - uses: ./.github/actions/linux-linker
 

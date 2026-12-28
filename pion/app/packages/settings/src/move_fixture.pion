@@ -276,7 +276,9 @@ fn fx_move_view(params : collections::OrderedMap[String, codec::Json]) -> codec:
   } else {
     obj([("light", str("1.8 MB")), ("full", str("3.4 GB")), ("measuring", codec::Json::False)])
   }
-  obj([("size", size), ("to", str(to)), ("toName", str(name)), ("targets", codec::Json::Array(targets)), ("canMove", codec::Json::True), ("moving", if mid {
+  let to_shown = if to != "" { to } else if mid || ended { "st2" } else { "" }
+  let name_shown = if name != "" { name } else if mid || ended { "Maple" } else { "" }
+  obj([("size", size), ("to", str(to_shown)), ("toName", str(name_shown)), ("targets", codec::Json::Array(targets)), ("canMove", codec::Json::True), ("moving", if mid {
     obj([("module", str("chats")), ("line", str(tr("core-views.move.module.chats") + " · 修复登录后首页闪白 · 12 MB / 40 MB")), ("paused", if fx_move.stage == "paused" { codec::Json::True } else { codec::Json::False }), ("held", if fx_move.stage == "held" { codec::Json::True } else { codec::Json::False }), ("stopping", (if fx_move.stopping { codec::Json::True } else { codec::Json::False }))])
   } else {
     codec::Json::Null

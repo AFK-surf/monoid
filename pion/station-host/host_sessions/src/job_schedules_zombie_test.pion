@@ -64,6 +64,18 @@ fn jsz_seed_sched(
   )
 }
 
+// `rows` put in that the statistics know nothing of. Those are set aside meanwhile: told that `jobs` has one row, its
+// triggers read all of it for each that comes.
+fn jsz_unknown_rows(db : sql_db::Db, rows : Array[String]) -> Unit {
+  occ_run(db, "CREATE TEMP TABLE known AS SELECT * FROM sqlite_stat1")
+  occ_run(db, "DELETE FROM sqlite_stat1")
+  occ_run(db, "ANALYZE sqlite_schema")
+  for sql in rows { occ_run(db, sql) }
+  occ_run(db, "INSERT INTO sqlite_stat1 SELECT * FROM known")
+  occ_run(db, "DROP TABLE known")
+  occ_run(db, "ANALYZE sqlite_schema")
+}
+
 fn jsz_arm_check(db : sql_db::Db, job_id : String, deadline : Int64) -> Unit {
   js_must(
     db.run(

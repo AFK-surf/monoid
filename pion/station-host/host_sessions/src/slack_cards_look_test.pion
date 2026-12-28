@@ -386,13 +386,13 @@ test "slack-cards-look: card closure fires slack_card_ended and SQLITE_BUSY retr
     db1.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,2,'alice',4)", []).is_ok(),
     "close card 20.1",
   )
-  debug_assert(db1.exec("ALTER TABLE pending_cards RENAME TO pending_cards_hidden").is_ok(), "hide pending_cards")
+  debug_assert(db1.exec("CREATE TEMP VIEW pending_cards AS SELECT * FROM away").is_ok(), "hide pending_cards")
   shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=2L, now_ms=50L)
   debug_assert(shown.open.length() == 1, "step-6 error keeps card 20.1 in open")
   debug_assert(!answered.has("20.1"), "step-6 error does not fire slack_card_ended")
   debug_assert(shown.seen_transport_seq == -1L, "step-6 error invalidates seen_transport_seq for guaranteed retry")
 
-  debug_assert(db1.exec("ALTER TABLE pending_cards_hidden RENAME TO pending_cards").is_ok(), "restore pending_cards")
+  debug_assert(db1.exec("DROP VIEW temp.pending_cards").is_ok(), "restore pending_cards")
   // Call again with UNCHANGED total_changes and UNCHANGED transport_seq=2 -> must retry and close card 20.1!
   shown.look_with_limit(None, db1, "/tmp", pool, answered, transport_seq=2L, now_ms=60L)
   debug_assert(shown.open.length() == 0, "step-6 retry removes closed card 20.1")

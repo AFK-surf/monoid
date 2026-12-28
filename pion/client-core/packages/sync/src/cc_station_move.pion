@@ -439,7 +439,7 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
   let ov_opt = self.choose_overview(st)
   let full_only = match ov_opt { Some(ov) => !store::station_has_capability(ov, "lightMove"); None => false }
   let can_skip_modules = match ov_opt { Some(ov) => store::station_has_capability(ov, "moveSkipModules"); None => false }
-  let asked = present::MoveAsked::{ to, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin", full_only, can_skip_modules, size: self.move_size_value(topic) }
+  let asked = present::MoveAsked::{ to: to_id, to_name, module: topic_text(topic, "module"), targets: first, can_move: role == "owner" || role == "admin", full_only, can_skip_modules, size: self.move_size_value(topic) }
   core_bus::TypedView::StationMove(present::move_shown(raw, asked, self.lang))
 }
 

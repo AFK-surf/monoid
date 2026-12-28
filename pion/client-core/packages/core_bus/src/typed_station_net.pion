@@ -87,6 +87,11 @@ pub struct TypedStationDiag {
   #json(default = Rows::of([]))
   pub ways : Rows[TypedDiagWay]
   pub copy_text : String
+  /// `sleeping` | `wake_failed` | `offline` | `woken`: how the Hub keeps a serverless station that is not up (`woken`:
+  /// up again, its link yet to be made). None for another.
+  pub asleep : Option[String]
+  /// Why its last wake failed, as the Hub says it.
+  pub asleep_why : Option[String]
 }
 
 #derive(Eq, Json)

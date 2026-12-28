@@ -284,7 +284,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
               let wanted = s3_step("store", fn() { stale_retire_wanted(real, ws, target, config.s3, store) })
               if wanted == 0L { return }
               active.set(slot, true)
-              let state = self.stale_state(w, targets, ws, target)
+              let state = self.stale_state(w, real, targets, ws, target)
               if state.again <= clock_monotonic_us() / 1000L || forced || closing {
                 let _ = s3_step("former", fn() { self.retire_stale(w, data, real, stop, ws, head.origin, target, state, wanted, config.upload_mbps, pace, store) })
               }
@@ -311,6 +311,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
               if other is Some(_) { s3_step("record", fn() { self.retry_gate.clear(ws + "\ns3:" + target.id, clock_now_ms(w)) }) }
               let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
               s3_retained_logs_hydrate(real, ws, target, head.origin, s)
+              s3_verified_packs_hydrate(real, ws, target, head.origin, clock_now_ms(w), clock_monotonic_us() / 1000L, s, prev=other)
               let _ = synced.remove(slot)
               targets.set(slot,s)
               self.record(slot,s,None,overview=overview)
@@ -349,6 +350,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       for t in config.s3 { if t.id == parts[1] && station_replica::reads_ws(t, parts[0]) { kept = true } }
       if !kept { s3_step("record", fn() { self.retry_gate.clear(parts[0] + "\ns3:" + parts[1], clock_now_ms(w)) }) }
       let _ = synced.remove(slot)
+      s3_verified_packs_clear_slot(real, slot, targets.get(slot))
       let _ = targets.remove(slot)
       self.status.with_lock(fn(statuses) {
         let _ = statuses.remove(slot)
@@ -416,7 +418,7 @@ fn S3Backup::clear_left(self : S3Backup, w : World, data : String, real : String
         let (ws, wanted) = item
         if host_runtime::cancelled(stop) { return }
         let slot = ws + "\n" + target.id
-        let state = self.stale_state(w, targets, ws, target)
+        let state = self.stale_state(w, real, targets, ws, target)
         active.set(slot, true)
         if state.again <= clock_monotonic_us() / 1000L || now {
           if self.retire_stale(w, data, real, stop, ws, owner, target, state, wanted, config.upload_mbps, pace, store) && forget_left(real, target, ws, store) { cleared = true }
@@ -437,13 +439,13 @@ fn forget_left(real : String, target : station_replica::NormalizedS3Target, ws :
   gone
 }
 
-fn S3Backup::stale_state(self : S3Backup, w : World, targets : Map[String,S3Keeping], ws : String, target : station_replica::NormalizedS3Target) -> S3Keeping {
+fn S3Backup::stale_state(self : S3Backup, w : World, real : String, targets : Map[String,S3Keeping], ws : String, target : station_replica::NormalizedS3Target) -> S3Keeping {
   let identity = "stale:" + s3_retry_fingerprint(target)
   let slot = ws + "\n" + target.id
   match targets.get(slot) {
     Some(s) if s.identity == identity => s
-    _ => {
-      let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
+    prev => {
+      s3_verified_packs_clear_prev(real, ws, target.id, prev); let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
       targets.set(slot, s)
       s
     }
@@ -718,7 +720,11 @@ fn S3Backup::sync(
   } else { Err(s3_failed("CAS publication in progress")) }
   s3_settle_sync_pin(exports, self.closed, self.pending_unpins, state, kept_step_pin, result, stop)
   s3_retained_logs_after_sync(real, head.workspace, target, head.origin, state, result)
-  if host_runtime::cancelled(stop) { state.live = None; state.known = None; s3_reset_step_state(state); state.verified_packs.clear(); return }
+  if host_runtime::cancelled(stop) {
+    if match result { Err(e) => e.why == "S3 already holds a newer generation" || s3_error_clears_verified_packs(e.why); _ => false } { state.verified_packs.clear() }
+    s3_verified_packs_save_if_dirty(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state.verified_packs)
+    state.live = None; state.known = None; s3_reset_step_state(state); state.verified_packs.clear(); return
+  }
   let result = match result {
     Err(e) if e.reason == "refresh" && is_local_copy_change(e.why) => {
       state.local_change_streak += 1
@@ -789,4 +795,5 @@ fn S3Backup::sync(
       state.again = clock_monotonic_us() / 1000L + (if next - at > 1L { next - at } else { 1L })
     }
   }
+  s3_verified_packs_after_sync(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state)
 }

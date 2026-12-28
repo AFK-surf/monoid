@@ -64,6 +64,8 @@ struct HubLife {
   status : HubStationLife
   mode : String
   at : Int64
+  // why its last wake failed, as the Hub says it (`WakeFailed` alone, in a `client.life`: a roster says none)
+  why : String
 }
 
 struct HubWake {
@@ -572,7 +574,7 @@ fn SharedHubLink::roster(self : SharedHubLink, frame : base_codec::Json) -> Unit
     // A newer event can arrive while the roster is in flight.
     let newer = self.life_seen.contains(key) && self.life_at(key) >= heard.at
     if !newer {
-      self.life.set(key, heard)
+      self.life.set(key, self.life_with_why(key, heard))
       if heard.status is Online { online_stations.push(station) }
     }
   }

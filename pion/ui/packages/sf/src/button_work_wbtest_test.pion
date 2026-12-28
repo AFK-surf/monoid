@@ -145,6 +145,51 @@ fn bw_before(t : ui::Tester, label : String, size : Double, line : Double, least
 }
 
 ///|
+/// A hand (a finger, then the mouse) down in `t` on what stands at `at`, around its work (`busy`), and let go once that is
+/// done: a press of its own (`presses`, how many it has had) only where it was on it before that work and it `keeps` such a
+/// hand. Pressed once a frame has drawn it done, its own again.
+fn bw_hands(t : ui::Tester, busy : signals::Signal[Bool], at : (Double, Double), keeps : Bool, presses : () -> Int, tag : String) -> Unit {
+  for finger in [true, false] {
+    t.host_says_finger(Some(finger))
+    for how in ["on it before", "down before, heard of after", "down before a frame of it", "down in it", "down in it, heard of after", "down before a frame of its end", "down in the next, begun before a frame", "no frame of it", "no frame of it, heard of after"] {
+      let tag = "\{tag}, by \{if finger { "a finger" } else { "the mouse" }} \{how}"
+      let (was, undrawn) = (presses(), how.starts_with("no frame of it"))
+      let put = fn(kind : Int, when : Double) { t.touch_at(kind, at.0, at.1, when) }
+      let begun = t.time()
+      if how == "on it before" { put(0, begun) }
+      t.advance(8.0)
+      busy.set(true)
+      if how == "down before a frame of it" { put(0, t.time()) }
+      if !undrawn { t.run_for(100.0) }
+      if how.starts_with("down in the next") {
+        busy.set(false)
+        busy.set(true)
+        t.run_for(100.0)
+      }
+      let then = t.time()
+      if how.starts_with("down in") && !how.ends_with("heard of after") { put(0, then) }
+      t.advance(8.0)
+      busy.set(false)
+      if t.wanted_after() == dmath::inf() { panic("\{tag}: done, no frame asked for") }
+      if how == "down before a frame of its end" || how == "no frame of it" { put(0, t.time()) }
+      t.draw()
+      t.advance(8.0)
+      if how.ends_with("heard of after") { put(0, if how == "down in it, heard of after" { then } else { begun }) }
+      t.advance(40.0)
+      put(2, t.time())
+      t.move_to(290.0, 400.0)
+      t.run_for(part_whole_ms)
+      let own = if keeps && how == "on it before" { 1 } else { 0 }
+      if presses() - was != own { panic("\{tag}: \{presses() - was} presses its own") }
+      t.tap(at.0, at.1)
+      if presses() - was != own + 1 { panic("\{tag}: pressed since, \{presses() - was - own} presses") }
+      t.move_to(290.0, 400.0)
+      t.run_for(part_whole_ms)
+    }
+  }
+}
+
+///|
 /// A button's `busy` set and let go again in `t`: on every frame the buttons named `labels` where they were, its words and its
 /// spinner never both shown; at work the spinner where its words (`label`) were; back as it was at rest.
 fn bw_works(t : ui::Tester, busy : signals::Signal[Bool], label : String, labels : Array[String], size : Double, tag : String) -> Unit {
@@ -593,8 +638,8 @@ test "a button never at work and never done has nothing made for either; one tha
     if nodes[1].0 > nodes[0].0 + 1 || nodes[2].0 > nodes[0].0 + 1 || nodes[3].0 > nodes[0].0 + 2 { panic("icon=\{icon}: \{nodes[0].0} nodes, \{nodes[1].0} where it may be at work, \{nodes[2].0} where it may be done, \{nodes[3].0} where both") }
     if nodes[1].1 > nodes[0].1 + 1 { panic("icon=\{icon}: \{nodes[0].1} bindings, \{nodes[1].1} where it may be at work") }
   }
-  // (its icon given way to: the same; its first work done, as many nodes again and one binding more, for a reader told
-  // whether it is at work; no more than that for the next)
+  // (its icon given way to: the same; its first work done, as many nodes again and two bindings more, for a reader told
+  // whether it is at work and for the hand on it; no more than that for the next)
   let busy = signals::signal(false, same=fn(a, b) { a == b })
   let key = fn(work : Option[() -> Bool]) {
     bw_case(false, 0, 1.0, 300.0, fn(col) { icon_button_node(col, "refresh", fn() { "Refresh" }, fn() { }, busy?=work, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore })
@@ -607,7 +652,7 @@ test "a button never at work and never done has nothing made for either; one tha
   if held(t).1 <= rest.1 { panic("an icon's: at work, no binding more") }
   busy.set(false)
   let after = held(t)
-  if after.0 != rest.0 || after.1 > rest.1 + 1 { panic("an icon's: its work done, \{after.0} nodes and \{after.1} bindings, \{rest.0} and \{rest.1} before it") }
+  if after.0 != rest.0 || after.1 > rest.1 + 2 { panic("an icon's: its work done, \{after.0} nodes and \{after.1} bindings, \{rest.0} and \{rest.1} before it") }
   busy.set(true)
   held(t) |> ignore
   busy.set(false)
@@ -997,7 +1042,7 @@ test "a way of telling turned off, that on its way: shown so at once, a ring in 
 }
 
 ///|
-test "a control at work in a row that is pressed too: a press on it, by the mouse or a finger, is neither its own nor the row's; not lit under the pointer, nothing of it sunk or rippling as it is held, read out as it says it is, as one that cannot be pressed; done, its own again" {
+test "a control at work in a row that is pressed too: a press on it, by the mouse or a finger, is neither its own nor the row's; not lit under the pointer, nothing of it sunk or rippling as it is held, read out as it says it is, as one that cannot be pressed; done, its own again, but of no hand that was down before it was drawn done, let go or heard of after" {
   for comma in [false, true] {
     for kind in ["icon", "button", "box", "ripple", "words", "send", "round", "panel", "float", "pill"] {
       // (named by its words alone, or saying more of itself: of a floating button what is given back is its room)
@@ -1094,6 +1139,43 @@ test "a control at work in a row that is pressed too: a press on it, by the mous
         t.run_for(past_button_ms)
         if !said(false) { panic("\{tag}: done, not read out as it says it is, or still said not to be pressed") }
         pressed((4, 1), "done")
+        if more { continue }
+        bw_hands(t, busy, (mx, my), true, fn() { keys.v }, tag)
+        pressed((keys.v + 2, 1), "pressed since")
+      }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "a switch, a way of telling, a sidebar's update, a way-in button and what a heading ends with: at work, no press of a hand that was down before they were drawn done, let go or heard of after; pressed since, their own" {
+  for comma in [false, true] {
+    for kind in ["switch", "way", "update", "way in", "heading"] {
+      let busy = signals::signal(false, same=fn(a, b) { a == b })
+      let presses = signals::ref_new(0)
+      let (label, on, go) = (fn() { "Key" }, fn() { busy.get() }, fn() { presses.v += 1 })
+      let t = bw_case(comma, 2, 1.0, 300.0, fn(col) {
+        match kind {
+          "switch" => switch_node(col, fn() { true }, fn(_) { go() }, label, busy=on, loc="src/controls/button_work_wbtest_test.pion@ui")
+          "way" => col.box(fn(page) {
+            page.width_share(.Is(1.0), loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+            way_tiles_node(page, fn(r) { way_tile_node(r, .MacOS, .BannerWay, label, fn() { "Shown" }, fn() { true }, fn() { "" }, on, go, loc="src/controls/button_work_wbtest_test.pion@ui") }, loc="src/controls/button_work_wbtest_test.pion@ui")
+          }, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+          "update" => update_key_node(col, TipLayer::new(fn() { Option::None }), 34.0, 20.0, label, fn() { "" }, on, fn() { Option::None }, go, loc="src/controls/button_work_wbtest_test.pion@ui")
+          "way in" => way_in_button_node(col, label, go, busy=on, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+          _ => action_node(col, label, go, busy=on, loc="src/controls/button_work_wbtest_test.pion@ui")
+        }
+      })
+      let role = if kind == "switch" || (comma && kind == "way") { view::Role::Switch } else { view::Role::Button }
+      // (a way of telling by its name too: in Comma's look its card is the button, its switch another)
+      let spots = [(t.get(role, label="Key").rect, false)]
+      if kind == "way" { spots.push((collections::opt_unwrap(t.rect_of("Key")), comma)) }
+      for spot in spots {
+        let (x, y, w, h) = spot.0
+        let tag = "comma=\{comma} \{kind} at \{bw_at(spot.0)}"
+        bw_hands(t, busy, (x + w / 2.0, y + h / 2.0), spot.1, fn() { presses.v }, tag)
       }
     }
   }

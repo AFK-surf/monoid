@@ -503,6 +503,7 @@ fn simulator_debug_response(words : host_upkeep::Words, result : Result[String,S
   match result {
     Ok(body) => simulator_response(200,body)
     Err(e) if e == SIMULATOR_FOR_DEVICES => screen_admin_error(400,words.tr("station.screen.notForSimulator",[]))
+    Err(e) if e == SIMULATOR_PUSH_TOO_LONG => screen_admin_error(400,words.tr("station.screen.pushTooLong",[]))
     // (a command that failed, or is not there, says no more than where its program is)
     Err(e) if e.ends_with(" failed or was cancelled") || e.starts_with("ENOENT: ") => screen_admin_error(502,words.tr(failed,[]))
     Err(e) => screen_admin_error(502,words.tr("station.screen.debugFailed",[("said",e)]))

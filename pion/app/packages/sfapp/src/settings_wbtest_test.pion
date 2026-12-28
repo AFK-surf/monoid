@@ -576,6 +576,29 @@ test "a Gemini Team account Google refuses has 立即重试 under its dials: whe
 }
 
 ///|
+test "fb293 pr2: limit-hit account card shows honest status, greyed 22% last reading, and no squeeze/overflow faults" {
+  let said = fn(t : ui::Tester) { collections::arr_map(t.words(), fn(w) { w.0 }).join("") }
+  for platform in [0, 1, 2] {
+    let w = if platform == 0 { 1100.0 } else { 390.0 }
+    let t = settings_tester("profile:ws1/st1#cc", shows="settings-profile-limit-hit", w=w, h=1600.0, platform=platform)
+    let text = said(t)
+    if !text.contains("已触及限额") { panic("missing limitHit title, platform \{platform}: " + text) }
+    if !text.contains("正在刷新额度") { panic("missing refreshing subtext, platform \{platform}: " + text) }
+    if !text.contains("上次读取剩 22% · 12 分钟前") { panic("missing greyed dials caption, platform \{platform}: " + text) }
+    if text.contains("无法获取额度") { panic("must not show misleading unavailable label, platform \{platform}: " + text) }
+    if t.squeeze_faults() != [] || t.words_over_now() != [] { panic("limit-hit card overflow/squeeze, platform \{platform}") }
+  }
+  let failed = settings_tester("profile:ws1/st1#cc", shows="settings-profile-limit-hit-failed", w=1100.0, h=1600.0)
+  if !said(failed).contains("暂时无法更新 · 12 分钟前") { panic("missing failed subtext: " + said(failed)) }
+  let stale = settings_tester("profile:ws1/st1#cc", shows="settings-profile-limit-hit-stale", w=1100.0, h=1600.0)
+  if !said(stale).contains("上次读取于 12 分钟前") { panic("missing stale subtext: " + said(stale)) }
+  let list = settings_tester("profiles", shows="settings-profiles-limit-hit", w=1100.0, h=1300.0)
+  let list_text = said(list)
+  if !list_text.contains("已触及限额 · 12 分钟前") { panic("missing list row limit-hit label: " + list_text) }
+  if list.squeeze_faults() != [] || list.words_over_now() != [] { panic("limit-hit list overflow/squeeze") }
+}
+
+///|
 test "Google subscription tiers appear beside the account names with four quota windows" {
   for w in [360.0, 1280.0] {
     let list = settings_tester("profiles:ws1/st1", shows="settings-profiles-google", w=w, h=1300.0)

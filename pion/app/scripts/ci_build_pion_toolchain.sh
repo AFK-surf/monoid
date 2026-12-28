@@ -22,6 +22,7 @@ if [ $# -lt 2 ]; then
   exit 64
 fi
 
+SCRIPT_DIR="$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)"
 PION_SRC="$(CDPATH="" cd -- "$1" && pwd)"
 PREFIX="$2"
 shift 2
@@ -45,6 +46,7 @@ unset CC
 # (this script's own directory for the linker's wrapper, never one a caller's environment named: only what it made is
 # removed)
 _pion_tc_cc_dir=""
+_active_tmp=""
 linux_cc() {
   for ld_name in lld gold; do
     if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$_pion_tc_cc_dir/ld_probe" 2>/dev/null; then
@@ -116,7 +118,134 @@ esac
 # (the stages below link through pionc, which reads `CC` from the environment)
 export CC
 echo "toolchain compiler: $CC $(tail -n 1 "${_pion_tc_cc_dir:-/nonexistent}/cc" 2>/dev/null || true)"
-trap 'rm -rf ${_pion_tc_cc_dir:+"$_pion_tc_cc_dir"}' EXIT
+trap 'rm -rf ${_active_tmp:+"$_active_tmp"} ${_pion_tc_cc_dir:+"$_pion_tc_cc_dir"}' EXIT
+
+is_regular_nonempty() {
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]
+}
+
+run_check_toolchain() {
+  if [ -n "$EXE" ]; then
+    sh "$SCRIPT_DIR/check-toolchain.sh" "$1" "$PREFIX" --exe "$EXE"
+  else
+    sh "$SCRIPT_DIR/check-toolchain.sh" "$1" "$PREFIX"
+  fi
+}
+
+safe_install_file() {
+  _sif_src="$1"
+  _sif_dst="$2"
+  _sif_tmp="${_sif_dst}.tmp.$$"
+  _active_tmp="$_sif_tmp"
+  rm -rf "$_sif_tmp" || { _active_tmp=""; return 1; }
+  if ! cp -p "$_sif_src" "$_sif_tmp"; then
+    rm -rf "$_sif_tmp"
+    _active_tmp=""
+    return 1
+  fi
+  if [ -d "$_sif_dst" ] && [ ! -L "$_sif_dst" ]; then
+    if ! rm -rf "$_sif_dst"; then
+      rm -rf "$_sif_tmp"
+      _active_tmp=""
+      return 1
+    fi
+  elif [ -L "$_sif_dst" ]; then
+    if ! rm -f "$_sif_dst"; then
+      rm -rf "$_sif_tmp"
+      _active_tmp=""
+      return 1
+    fi
+  fi
+  if ! mv -f "$_sif_tmp" "$_sif_dst"; then
+    rm -rf "$_sif_tmp"
+    _active_tmp=""
+    return 1
+  fi
+  _active_tmp=""
+  is_regular_nonempty "$_sif_dst" || return 1
+  return 0
+}
+
+safe_install_dir() {
+  _sid_src="$1"
+  _sid_dst="$2"
+  _sid_tmp="${_sid_dst}.tmp.$$"
+  _active_tmp="$_sid_tmp"
+  rm -rf "$_sid_tmp" || { _active_tmp=""; return 1; }
+  if ! cp -Rp "$_sid_src" "$_sid_tmp"; then
+    rm -rf "$_sid_tmp"
+    _active_tmp=""
+    return 1
+  fi
+  if ! rm -rf "$_sid_dst"; then
+    rm -rf "$_sid_tmp"
+    _active_tmp=""
+    return 1
+  fi
+  if ! mv "$_sid_tmp" "$_sid_dst"; then
+    rm -rf "$_sid_tmp"
+    _active_tmp=""
+    return 1
+  fi
+  _active_tmp=""
+  [ -d "$_sid_dst/proc" ] && [ ! -L "$_sid_dst/proc" ] || return 1
+  return 0
+}
+
+collect_simd_files() {
+  if ! is_regular_nonempty "$PION_SRC/runtime/pion_simd.c"; then
+    return 0
+  fi
+  {
+    printf '%s\n' "lib/libpionrt_simd.a"
+    printf '%s\n' "share/pion/runtime/pion_simd.c"
+    for _csf_path in "$PION_SRC"/runtime/pion_simd_*.c; do
+      is_regular_nonempty "$_csf_path" || continue
+      _csf_base="${_csf_path##*/}"
+      _csf_sfx="${_csf_base#pion_simd_}"
+      _csf_sfx="${_csf_sfx%.c}"
+      case "$_csf_sfx" in
+        ''|*[!a-z0-9_]*) continue ;;
+      esac
+      printf 'share/pion/runtime/%s\n' "$_csf_base"
+    done
+  } | LC_ALL=C sort -u
+}
+
+write_simd_manifest() {
+  _wsm_list="$1"
+  _wsm_dst="$PREFIX/share/pion/runtime/.simd-files"
+  _wsm_tmp="${_wsm_dst}.tmp.$$"
+  mkdir -p "$PREFIX/share/pion/runtime" || return 1
+  _active_tmp="$_wsm_tmp"
+  rm -rf "$_wsm_tmp" || { _active_tmp=""; return 1; }
+  if [ -n "$_wsm_list" ]; then
+    printf '%s\n' "$_wsm_list" > "$_wsm_tmp" || { rm -rf "$_wsm_tmp"; _active_tmp=""; return 1; }
+  else
+    : > "$_wsm_tmp" || { rm -rf "$_wsm_tmp"; _active_tmp=""; return 1; }
+  fi
+  if [ -d "$_wsm_dst" ] && [ ! -L "$_wsm_dst" ]; then
+    if ! rm -rf "$_wsm_dst"; then
+      rm -rf "$_wsm_tmp"
+      _active_tmp=""
+      return 1
+    fi
+  elif [ -L "$_wsm_dst" ]; then
+    if ! rm -f "$_wsm_dst"; then
+      rm -rf "$_wsm_tmp"
+      _active_tmp=""
+      return 1
+    fi
+  fi
+  if ! mv -f "$_wsm_tmp" "$_wsm_dst"; then
+    rm -rf "$_wsm_tmp"
+    _active_tmp=""
+    return 1
+  fi
+  _active_tmp=""
+  [ -f "$_wsm_dst" ] && [ ! -L "$_wsm_dst" ] || return 1
+  return 0
+}
 
 for _rt_flag in $RT_PROBE_FLAGS; do
   if printf 'int x;\n' | "$CC" -Werror "$_rt_flag" -x c -c - -o /dev/null 2>/dev/null; then
@@ -155,7 +284,7 @@ try_prebuilt() (
   pb_asset="pion-$PINNED_SHA-$pb_plat.$pb_ext"
   pb_base="https://github.com/$pb_repo/releases/download/$pb_tag"
   pb_dir="$(mktemp -d)" || return 1
-  trap 'rm -rf "$pb_dir"' EXIT
+  trap 'rm -rf "$pb_dir" ${_active_tmp:+"$_active_tmp"}' EXIT
   # Overlap the two GitHub redirects. Reap both downloads before cleanup.
   prebuilt_get "$pb_asset" &
   pb_pid=$!
@@ -203,31 +332,87 @@ try_prebuilt() (
       set -- "$@" "$pb_extra"
     fi
   done
+  for pb_simd in $SIMD_LIST; do
+    set -- "$@" "$pb_simd"
+  done
+  if [ -z "$SIMD_LIST" ]; then
+    if [ -f "$pb_root/lib/libpionrt_simd.a" ] || [ -f "$pb_root/share/pion/runtime/pion_simd.c" ]; then
+      set -- "$@" lib/libpionrt_simd.a share/pion/runtime/pion_simd.c
+      for pb_path in "$pb_root"/share/pion/runtime/pion_simd_*.c; do
+        is_regular_nonempty "$pb_path" || continue
+        pb_base="${pb_path##*/}"
+        pb_sfx="${pb_base#pion_simd_}"
+        pb_sfx="${pb_sfx%.c}"
+        case "$pb_sfx" in
+          ''|*[!a-z0-9_]*) continue ;;
+        esac
+        set -- "$@" "share/pion/runtime/$pb_base"
+      done
+    fi
+  fi
   set -- "$@" "bin/pionc$EXE"
   for pb_file do
-    [ -f "$pb_root/$pb_file" ] && [ ! -L "$pb_root/$pb_file" ] || return 1
+    is_regular_nonempty "$pb_root/$pb_file" || return 1
   done
   chmod +x "$pb_root/bin/pionc$EXE" "$pb_root/bin/qbe$EXE" || return 1
   "$pb_root/bin/pionc$EXE" --version >/dev/null 2>&1 || return 1
   mkdir -p "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/share/pion/runtime" || return 1
-  if [ -d "$pb_root/share/pion/std/proc" ]; then
-    rm -rf "$PREFIX/share/pion/std.tmp.$$" || return 1
-    cp -Rp "$pb_root/share/pion/std" "$PREFIX/share/pion/std.tmp.$$" || return 1
-    rm -rf "$PREFIX/share/pion/std" || return 1
-    mv "$PREFIX/share/pion/std.tmp.$$" "$PREFIX/share/pion/std" || return 1
+  if [ -d "$pb_root/share/pion/std/proc" ] && [ ! -L "$pb_root/share/pion/std/proc" ]; then
+    safe_install_dir "$pb_root/share/pion/std" "$PREFIX/share/pion/std" || return 1
   fi
-  if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
-    for pb_file do
-      cp -p "$pb_root/$pb_file" "$PREFIX/$pb_file" || return 1
-    done
+  pb_fresh=0
+  if ! is_regular_nonempty "$PREFIX/bin/pionc$EXE" || [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
+    pb_fresh=1
+  fi
+  pb_repaired=""
+  for pb_file do
+    pb_ok=0
+    if is_regular_nonempty "$PREFIX/$pb_file"; then
+      case "$pb_file" in
+        "bin/pionc$EXE"|"bin/qbe$EXE") [ -x "$PREFIX/$pb_file" ] && pb_ok=1 ;;
+        *) pb_ok=1 ;;
+      esac
+    fi
+    if [ "$pb_ok" -eq 0 ]; then
+      safe_install_file "$pb_root/$pb_file" "$PREFIX/$pb_file" || return 1
+      pb_repaired="${pb_repaired:+$pb_repaired, }$pb_file"
+    fi
+  done
+  write_simd_manifest "$SIMD_LIST" || return 1
+  run_check_toolchain --prefix-ready || return 1
+  if [ "$pb_fresh" -eq 1 ]; then
     echo "Installed prebuilt $pb_asset from $pb_tag"
+  elif [ -n "$pb_repaired" ]; then
+    echo "Installed prebuilt share/pion/std and missing files ($pb_repaired) from $pb_asset ($pb_tag)"
   else
     echo "Installed prebuilt share/pion/std from $pb_asset ($pb_tag)"
   fi
   "$PREFIX/bin/pionc$EXE" doctor --json || true
 )
 
-if [ ! -x "$PREFIX/bin/pionc$EXE" ] || [ ! -d "$PREFIX/share/pion/std/proc" ]; then
+SIMD_LIST="$(collect_simd_files)"
+need_simd_install=0
+for _simd_rel in $SIMD_LIST; do
+  if ! is_regular_nonempty "$PREFIX/$_simd_rel"; then
+    need_simd_install=1
+    break
+  fi
+done
+
+base_ready=0
+if run_check_toolchain --base-ready; then
+  base_ready=1
+fi
+
+if [ "$base_ready" -eq 1 ] && [ "$need_simd_install" -eq 0 ]; then
+  if ! run_check_toolchain --prefix-ready; then
+    write_simd_manifest "$SIMD_LIST"
+    run_check_toolchain --prefix-ready
+  fi
+  exit 0
+fi
+
+if [ "$base_ready" -eq 0 ] || [ "$need_simd_install" -eq 1 ]; then
   if [ "${PION_BUILD_FROM_SOURCE:-0}" != 1 ]; then
     if try_prebuilt; then
       exit 0
@@ -238,11 +423,50 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ] || [ ! -d "$PREFIX/share/pion/std/proc" ]; t
   RT_DIR="$PION_SRC/runtime"
   mkdir -p "$OUT_DIR"
   TMP_DIR="$(mktemp -d)"
-  trap 'rm -rf "$TMP_DIR" ${_pion_tc_cc_dir:+"$_pion_tc_cc_dir"}' EXIT
+  trap 'rm -rf "$TMP_DIR" ${_active_tmp:+"$_active_tmp"} ${_pion_tc_cc_dir:+"$_pion_tc_cc_dir"}' EXIT
+
+  # Only enter SIMD-only source repair when every base artifact is already healthy.
+  if [ "$base_ready" -eq 1 ] && [ "$need_simd_install" -eq 1 ]; then
+    if [ ! -f "$PION_SRC/scripts/build-runtime.sh" ]; then
+      echo "FAIL: cannot repair SIMD artifacts without scripts/build-runtime.sh in $PION_SRC" >&2
+      exit 1
+    fi
+    if ! CC="$CC" sh "$PION_SRC/scripts/build-runtime.sh" --out-dir "$TMP_DIR/rt" --simd >"$TMP_DIR/rt.log" 2>&1; then
+      cat "$TMP_DIR/rt.log" >&2
+      echo "FAIL: SIMD-only runtime build failed" >&2
+      exit 1
+    fi
+    cat "$TMP_DIR/rt.log"
+    [ -s "$TMP_DIR/rt/libpionrt_simd.a" ] || { echo "FAIL: build-runtime.sh did not produce libpionrt_simd.a" >&2; exit 1; }
+    mkdir -p "$PREFIX/lib" "$PREFIX/share/pion/runtime"
+    repair_copy() {
+      _rc_src="$1"
+      _rc_dst="$PREFIX/$2"
+      if ! is_regular_nonempty "$_rc_dst"; then
+        safe_install_file "$_rc_src" "$_rc_dst" || exit 1
+      fi
+    }
+    repair_copy "$TMP_DIR/rt/libpionrt_simd.a" "lib/libpionrt_simd.a"
+    for _simd_rel in $SIMD_LIST; do
+      case "$_simd_rel" in
+        lib/libpionrt_simd.a) continue ;;
+        share/pion/runtime/*)
+          _simd_src="${_simd_rel#share/pion/runtime/}"
+          repair_copy "$RT_DIR/$_simd_src" "$_simd_rel"
+          ;;
+      esac
+    done
+    write_simd_manifest "$SIMD_LIST"
+    run_check_toolchain --prefix-ready
+    echo "Repaired missing SIMD runtime artifacts from source without overwriting bin/pionc"
+    "$PREFIX/bin/pionc$EXE" doctor --json || true
+    exit 0
+  fi
 
   QBE="$OUT_DIR/qbe$EXE"
   RT_LIB="$OUT_DIR/libpionrt.a"
   RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
+  RT_SIMD_LIB="$OUT_DIR/libpionrt_simd.a"
   RELEASE_BIN="$OUT_DIR/pionc_release$EXE"
 
   # 1. Build QBE, libpionrt.a (+ libpionrt_cli.a), and decompress seed.ssa in parallel.
@@ -341,24 +565,36 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ] || [ ! -d "$PREFIX/share/pion/std/proc" ]; t
 
   # 4. Install relocatable toolchain layout
   mkdir -p "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/share/pion/runtime"
-  cp "$RELEASE_BIN" "$PREFIX/bin/pionc$EXE"
-  cp "$QBE" "$PREFIX/bin/qbe$EXE"
+  safe_install_file "$RELEASE_BIN" "$PREFIX/bin/pionc$EXE"
+  safe_install_file "$QBE" "$PREFIX/bin/qbe$EXE"
   chmod +x "$PREFIX/bin/pionc$EXE" "$PREFIX/bin/qbe$EXE"
-  cp "$RT_LIB" "$PREFIX/lib/libpionrt.a"
-  cp "$RT_DIR/pion_wasm_rt.mjs" "$PREFIX/share/pion/pion_wasm_rt.mjs"
-  cp "$RT_DIR/pion_wasm_rt_web.mjs" "$PREFIX/share/pion/pion_wasm_rt_web.mjs"
-  cp "$RT_DIR/pion_rt.c" "$PREFIX/share/pion/runtime/pion_rt.c"
-  [ ! -f "$RT_DIR/pion_math.c" ] || cp "$RT_DIR/pion_math.c" "$PREFIX/share/pion/runtime/pion_math.c"
-  [ ! -f "$RT_DIR/pion_budget_stub.c" ] || cp "$RT_DIR/pion_budget_stub.c" "$PREFIX/share/pion/runtime/pion_budget_stub.c"
-  cp "$RT_DIR/pion_rt.h" "$PREFIX/share/pion/runtime/pion_rt.h"
-  cp "$RT_DIR/pion_prof.c" "$PREFIX/share/pion/runtime/pion_prof.c"
-  cp "$RT_DIR/pion_prof.h" "$PREFIX/share/pion/runtime/pion_prof.h"
-  if [ -d "$PION_SRC/std/proc" ]; then
-    rm -rf "$PREFIX/share/pion/std.tmp.$$"
-    cp -Rp "$PION_SRC/std" "$PREFIX/share/pion/std.tmp.$$"
-    rm -rf "$PREFIX/share/pion/std"
-    mv "$PREFIX/share/pion/std.tmp.$$" "$PREFIX/share/pion/std"
+  safe_install_file "$RT_LIB" "$PREFIX/lib/libpionrt.a"
+  if [ -n "$SIMD_LIST" ]; then
+    [ -s "$RT_SIMD_LIB" ] || { echo "FAIL: build-runtime.sh did not produce libpionrt_simd.a" >&2; exit 1; }
+    safe_install_file "$RT_SIMD_LIB" "$PREFIX/lib/libpionrt_simd.a"
   fi
+  safe_install_file "$RT_DIR/pion_wasm_rt.mjs" "$PREFIX/share/pion/pion_wasm_rt.mjs"
+  safe_install_file "$RT_DIR/pion_wasm_rt_web.mjs" "$PREFIX/share/pion/pion_wasm_rt_web.mjs"
+  safe_install_file "$RT_DIR/pion_rt.c" "$PREFIX/share/pion/runtime/pion_rt.c"
+  [ ! -f "$RT_DIR/pion_math.c" ] || safe_install_file "$RT_DIR/pion_math.c" "$PREFIX/share/pion/runtime/pion_math.c"
+  [ ! -f "$RT_DIR/pion_budget_stub.c" ] || safe_install_file "$RT_DIR/pion_budget_stub.c" "$PREFIX/share/pion/runtime/pion_budget_stub.c"
+  for _simd_rel in $SIMD_LIST; do
+    case "$_simd_rel" in
+      lib/libpionrt_simd.a) continue ;;
+      share/pion/runtime/*)
+        _simd_src="${_simd_rel#share/pion/runtime/}"
+        safe_install_file "$RT_DIR/$_simd_src" "$PREFIX/$_simd_rel"
+        ;;
+    esac
+  done
+  safe_install_file "$RT_DIR/pion_rt.h" "$PREFIX/share/pion/runtime/pion_rt.h"
+  safe_install_file "$RT_DIR/pion_prof.c" "$PREFIX/share/pion/runtime/pion_prof.c"
+  safe_install_file "$RT_DIR/pion_prof.h" "$PREFIX/share/pion/runtime/pion_prof.h"
+  if [ -d "$PION_SRC/std/proc" ] && [ ! -L "$PION_SRC/std/proc" ]; then
+    safe_install_dir "$PION_SRC/std" "$PREFIX/share/pion/std"
+  fi
+  write_simd_manifest "$SIMD_LIST"
+  run_check_toolchain --prefix-ready
   # (what this build keys its CAS on, `cache_fp`, said in the log of the run that built it; never fatal)
   "$PREFIX/bin/pionc$EXE" doctor --json || true
 fi

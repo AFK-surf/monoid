@@ -207,7 +207,8 @@ fn ClientCore::patch_prefs_doc(
     sql::SqlResult::Ok((j, _)) => j
     sql::SqlResult::Err(e) => return Err(("sql_error", "sql_error:" + e.to_string()))
   }
-  let next = match store::apply_prefs_patch(cur, patch, fill, self.rt.now()) {
+  let validated = self.prefs_override.is_none() && store::is_device_prefs_validated(self.db, cur)
+  let next = match store::apply_prefs_patch_checked(cur, patch, fill, self.rt.now(), validated) {
     Ok(j) => j
     Err(msg) => {
       let code = if msg.starts_with("sql_error:") { "sql_error" } else { "bad_params" }
@@ -215,7 +216,12 @@ fn ClientCore::patch_prefs_doc(
     }
   }
   match self.commit_prefs_doc(next, ws_explicit=base_codec::json_get(patch, "workspace").is_some(), defer_commit=true, existing_db_prefs=prefs_read_of_db(read)) {
-    Ok(committed) => Ok(committed)
+    Ok(committed) => {
+      if physical_equal(committed, next) {
+        store::mark_device_prefs_validated(self.db, committed)
+      }
+      Ok(committed)
+    }
     Err(msg) => Err(("storage_error", msg))
   }
 }
@@ -315,7 +321,8 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
     }
     return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
-  match store::apply_prefs_patch(cur_prefs, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
+  let validated = self.prefs_override.is_none() && store::is_device_prefs_validated(self.db, cur_prefs)
+  match store::apply_prefs_patch_checked(cur_prefs, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now(), validated) {
     Err(msg) => {
       let err_code = if msg.starts_with("sql_error:") { "sql_error" } else { "invalid_params" }
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: err_code, message: msg }))
@@ -332,6 +339,9 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
           return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
         }
         Ok(doc) => doc
+      }
+      if physical_equal(committed, next_prefs) {
+        store::mark_device_prefs_validated(self.db, committed)
       }
       match classic_patch {
         Some(entries) => self.apply_local_classic_patch(entries, fill_flag, classic_clear)

@@ -107,12 +107,17 @@ fn SimulatorScreen::shot(self : SimulatorScreen, w : World, stop : host_runtime:
   result
 }
 
+// The longest notification a simulator takes, in bytes as it is sent; and why a longer one was not.
+let SIMULATOR_PUSH_MOST : Int = 4096
+let SIMULATOR_PUSH_TOO_LONG : String = "the notification is too long"
+
 fn SimulatorScreen::push(self : SimulatorScreen, w : World, app : String, text : String, run : (Array[String],Int) -> Result[String,String]) -> Result[String,String] {
+  let aps = base_codec::json_obj([input_word("alert",text),input_word("sound","default")])
+  let body = base_codec::json_stringify(base_codec::json_obj([("aps",aps)])).to_bytes()
+  if body.length() > SIMULATOR_PUSH_MOST { return Err(SIMULATOR_PUSH_TOO_LONG) }
   let dir = simulator_temp(w)?
   let file = "notification.apns"
-  let aps = base_codec::json_obj([input_word("alert",text),input_word("sound","default")])
-  let body = base_codec::json_stringify(base_codec::json_obj([("aps",aps)]))
-  let result = match station_sys::write_atomic_under_nofollow(dir,file,body.to_bytes()) {
+  let result = match station_sys::write_atomic_under_nofollow(dir,file,body) {
     Ok(_) => run([SIMCTL,"push",self.udid,app,dir+"/"+file],15000)
     Err(_) => Err("could not write the simulator's notification")
   }

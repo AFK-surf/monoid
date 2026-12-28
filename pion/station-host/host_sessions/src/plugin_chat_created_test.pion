@@ -146,14 +146,14 @@ test "plugin hooks: a CMFT chat's row and home thread are made together, so one 
   let db = rc_test_db()
   let key = "channel:c:cc:t1"
   // (its thread cannot be written: neither is kept)
-  hk_ck(db.exec("ALTER TABLE threads RENAME TO threads_gone").is_ok(), "threads away")
+  hk_ck(db.exec("CREATE TEMP VIEW threads AS SELECT * FROM away").is_ok(), "threads away")
   hk_ck(cmft_session_made(db, cc_cmft_row(key), "T", "channel:x", 5L) is Err(_), "refused")
   match db.first("SELECT COUNT(*) AS n FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => hk_ck(int_column(r, "n") == 0L, "no session row left behind")
     _ => panic("count")
   }
   // (again, with its thread writable: both made, the session found new, so it is told)
-  hk_ck(db.exec("ALTER TABLE threads_gone RENAME TO threads").is_ok(), "threads back")
+  hk_ck(db.exec("DROP VIEW temp.threads").is_ok(), "threads back")
   match cmft_session_made(db, cc_cmft_row(key), "T", "channel:x", 6L) {
     Ok(tid) => hk_ck(tid > 0L, "its thread")
     Err(e) => panic(e)

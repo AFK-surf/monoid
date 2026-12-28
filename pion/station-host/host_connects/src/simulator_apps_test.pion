@@ -11,7 +11,8 @@ let SIM_TEST_INSTALLED : String = "200 {\"app\":\"test.demo\"} unpack read insta
 let SIM_TEST_NOT_DONE : String = "502 {\"error\":\"It didn't work. Try again; if it still doesn't, restart this simulator\"}"
 let SIM_TEST_FOR_DEVICES : String = "400 {\"error\":\"Built for real devices: use a simulator build\"}"
 let SIM_TEST_NO_APP : String = "502 {\"error\":\"The link didn't open. There may be no app for it here: install one, then try again\"}"
-let SIM_TEST_NOT_ALLOWED : String = "502 {\"error\":\"The notification wasn't sent. That app may not allow notifications yet: open it, allow them, then try again\"}"
+let SIM_TEST_NOT_ALLOWED : String = "502 {\"error\":\"The notification wasn't sent. That app may not allow notifications yet. Open it, allow them, then try again\"}"
+let SIM_TEST_TOO_LONG : String = "400 {\"error\":\"That notification is too long. Shorten it, then send it again\"}"
 let SIM_TEST_BUSY : String = "409 {\"error\":\"An app is being installed or uninstalled on this simulator; try again once that's done\"} "
 
 fn sim_test_words() -> host_upkeep::Words { host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
@@ -77,13 +78,17 @@ test "CoreSimulator does to an app what is asked of the one shown, as the device
   sim_test_same(ask("relaunch",[demo],[]),"200 {} list launch","started again")
   sim_test_same(ask("push",[demo,("text","hi")],[]),"200 {} list push","sent a notification")
   sim_test_same(ask("push",[demo,("text","hi")],["push"]),SIM_TEST_NOT_ALLOWED+" list push","one it may not show")
+  // (4096 bytes are taken as it is sent, 38 of them around its words)
+  sim_test_same(ask("push",[demo,("text",hc_repeat("a",4058))],[]),"200 {} list push","the longest one")
+  sim_test_same(ask("push",[demo,("text",hc_repeat("a",4059))],[]),SIM_TEST_TOO_LONG+" list","a longer one is not sent")
+  sim_test_same(ask("push",[demo,("text",hc_repeat("字",1353))],[]),SIM_TEST_TOO_LONG+" list","nor one of fewer characters, as long as that")
   sim_test_same(ask("install",[("path",path)],["install"]),SIM_TEST_NOT_DONE+" unpack read install","not installed")
   sim_test_same(ask("install",[("path",path)],[]),SIM_TEST_INSTALLED,"one sent here")
   sim_test_same(ask("uninstall",[demo,name,first],[]),other,"one of the same name, installed since, stays")
   sim_test_same(ask("uninstall",[demo,name,("copy","C2")],[]),taken,"that one as it is shown")
   copy.store(0)
   sim_test_same(ask("uninstall",[demo,name,first],[]),other,"one stays where the device does not say which copy it has")
-  for one in [("",SIM_TEST_NOT_DONE),("[]",SIM_TEST_NOT_DONE),("[\"iPhoneSimulator\"]",SIM_TEST_NOT_DONE),("[\"iPhoneOS\"]",SIM_TEST_FOR_DEVICES),("[\"iPhoneOS\",\"iPhoneSimulator\"]",SIM_TEST_NOT_DONE)] {
+  for one in [("",SIM_TEST_NOT_DONE),("[]",SIM_TEST_NOT_DONE),("[0]",SIM_TEST_NOT_DONE),("[\"\"]",SIM_TEST_NOT_DONE),("[\"iPhoneSimulator\"]",SIM_TEST_NOT_DONE),("[\"MacOSX\"]",SIM_TEST_NOT_DONE),("[\"NOSUCHOS\"]",SIM_TEST_NOT_DONE),("[\"iPhoneOS\"]",SIM_TEST_FOR_DEVICES),("[\"WatchOS\"]",SIM_TEST_FOR_DEVICES),("[\"AppleTVOS\"]",SIM_TEST_FOR_DEVICES),("[\"XROS\"]",SIM_TEST_FOR_DEVICES),("[\"iPhoneOS\",\"iPhoneSimulator\"]",SIM_TEST_NOT_DONE)] {
     let (built,said) = one
     sim_test_same(ask_built("install",[("path",path)],["install"],built),said+" unpack read install","not installed, built for "+built)
     sim_test_same(ask_built("install",[("path",path)],["launch"],built),said+" unpack read install launch","not started, built for "+built)

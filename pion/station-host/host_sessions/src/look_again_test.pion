@@ -69,8 +69,9 @@ test "look again: one that leaves a chat's message for a write or a read that fa
   // (s1's "context" to be rotated first, "unsaid" where the store says nothing of it; what was chosen on its cards ("choices")
   // or its "notes" to be told with it; its "turn"; of both chats: how their last turns ended ("read"), or which workspaces the
   // station is in ("places"))
+  let pool = bpr_pool_new(w, "look-left", ["s1", "s2"])
   for how in ["context", "context, unsaid", "choices", "notes", "turn", "read", "places"] {
-    bpr_run(w, "look-left-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       jno_must_run(db, "UPDATE threads SET title='Named'", [])
@@ -89,13 +90,12 @@ test "look again: one that leaves a chat's message for a write or a read that fa
         }
         "choices" => {
           jno_must_run(db, "DROP INDEX IF EXISTS card_choices_untold", [])
-          jno_must_run(db, "ALTER TABLE card_choices RENAME TO card_choices_away", [])
-          jno_must_run(db, "CREATE VIEW card_choices AS SELECT 1 AS thread,1 AS n,'' AS ts,'' AS viewer,'' AS option,json('{') AS at,'s1' AS session,NULL AS told_at", [])
+          jno_must_run(db, "CREATE TEMP VIEW card_choices AS SELECT 1 AS thread,1 AS n,'' AS ts,'' AS viewer,'' AS option,json('{') AS at,'s1' AS session,NULL AS told_at", [])
         }
         "notes" => jno_must_run(db, "UPDATE sessions SET told_notes=0,workspace='' WHERE key='s1'", [])
         "turn" => la_no_turn(db, "s1")
         "places" => la_places(owner, "{")
-        _ => jno_must_run(db, "ALTER TABLE turns RENAME TO turns_away", [])
+        _ => jno_must_run(db, "CREATE TEMP VIEW turns AS SELECT * FROM away", [])
       }
       let owed = fn() -> Int64 { waiting_delay_ms(owner, clock.now_mono()) }
       br_ready(owner)
@@ -106,14 +106,11 @@ test "look again: one that leaves a chat's message for a write or a read that fa
       debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some(["s2"])).is_ok() && owed() == LOOK_AGAIN_FIRST_MS, how + ": again in " + owed().to_string())
       match how {
         "context" | "context, unsaid" => jno_must_run(db, "DROP TRIGGER af_no_rotate", [])
-        "choices" => {
-          jno_must_run(db, "DROP VIEW card_choices", [])
-          jno_must_run(db, "ALTER TABLE card_choices_away RENAME TO card_choices", [])
-        }
+        "choices" => jno_must_run(db, "DROP VIEW temp.card_choices", [])
         "notes" => jno_must_run(db, "UPDATE sessions SET workspace=?1 WHERE key='s1'", [base_codec::json_str(room)])
         "turn" => la_turns_taken(db)
         "places" => la_places(owner, LA_PLACES)
-        _ => jno_must_run(db, "ALTER TABLE turns_away RENAME TO turns", [])
+        _ => jno_must_run(db, "DROP VIEW temp.turns", [])
       }
       la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
       let went = bpr_launched(told)
@@ -121,12 +118,14 @@ test "look again: one that leaves a chat's message for a write or a read that fa
       for key in ["s1", "s2"] { owner.active[key].input.release(w) }
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "look again: one that waited long enough for another's write leaves the rest to the next" (w : World) {
   // (s1's turn not taken, for a lock waited for `ms`, or for a moment: s2 waits for the next look too, or not)
+  let pool = bpr_pool_new(w, "look-locked", ["s1", "s2"])
   for ms in [LOOK_LOCKED_MS, 0L] {
-    bpr_run(w, "look-locked-" + ms.to_string(), ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = "waited " + ms.to_string() + " ms"
@@ -155,6 +154,7 @@ test "look again: one that waited long enough for another's write leaves the res
       for key in ["s1", "s2"] { owner.active[key].input.release(w) }
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "look again: one made within another, for a chat that goes on by itself, leaves the rest of that one heard" (w : World) {
@@ -186,8 +186,9 @@ test "look again: one made within another, for a chat that goes on by itself, le
 test "look again: a press is taken though a turn is not, its own chat's or another's, which goes as the store takes it" (w : World) {
   // (s1's message waits for room on its full account, s3's for that turn alone; or s1's was left by 取消, and s3's waited for
   // room there is now: looked at with it)
+  let pool = bpr_pool_new(w, "look-pressed", ["s1", "s2", "s3"])
   for how in ["its own", "another's", "another's, in line"] {
-    bpr_run(w, "look-pressed-" + how, ["s1", "s2", "s3"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let queue = owner.failover.cap_queue
@@ -220,14 +221,16 @@ test "look again: a press is taken though a turn is not, its own chat's or anoth
       for key in ["s1", "s3"] { owner.active[key].input.release(w) }
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "look again: a chat keeps its place in its account's line while the store or its station does not say what it goes by" (w : World) {
   // ("turn": that it waits there; "places": whether its station is in its workspace. "agent": it goes on by itself; "held": so
   // does what is held for that)
+  let pool = bpr_pool_new(w, "look-line", ["s1", "s2"])
   for of in [("message", "turn"), ("agent", "turn"), ("agent", "places"), ("held", "turn")] {
     let (what, unread) = of
-    bpr_run(w, "look-line-" + what + "-" + unread, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let at = what + ", " + unread
@@ -242,9 +245,9 @@ test "look again: a chat keeps its place in its account's line while the store o
         }
       }
       rk_room(w, owner)
-      if unread == "turn" { jno_must_run(db, "ALTER TABLE turns RENAME TO turns_away", []) } else { la_places(owner, "{") }
+      if unread == "turn" { jno_must_run(db, "CREATE TEMP VIEW turns AS SELECT * FROM away", []) } else { la_places(owner, "{") }
       let _ = deliver_pending(w, s, engine, db, owner)
-      if unread == "turn" { jno_must_run(db, "ALTER TABLE turns_away RENAME TO turns", []) } else { la_places(owner, LA_PLACES) }
+      if unread == "turn" { jno_must_run(db, "DROP VIEW temp.turns", []) } else { la_places(owner, LA_PLACES) }
       debug_assert(owner.failover.cap_queue.is_queued("s1") && bpr_launched(told).length() == 0, at + ": in line still")
       lg_again(w, s, engine, db, owner, clock, at)
       // (what it holds asks for its place anew as it is given)
@@ -252,6 +255,7 @@ test "look again: a chat keeps its place in its account's line while the store o
       if what == "agent" { rk_begun(w, owner, told, at) } else { lg_given(w, db, owner, told, at) }
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "look again: what was said last, not read as it is to take the place its chat has in line by itself, takes it with the next look, and goes past nothing" (w : World) {
@@ -287,8 +291,9 @@ test "look again: what was said last, not read as it is to take the place its ch
 
 test "look again: what waits by itself in line is there as the station starts though what was said last is not read, and goes on as there is room" (w : World) {
   // ("held": a message with it, held for that)
+  let pool = bpr_pool_new(w, "look-line-start", ["s1", "s2"])
   for what in ["queued", "queued, held"] {
-    bpr_run(w, "look-line-start-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let first = br_clock_owner(base, clock)
       rk_tries(w, s, engine, db, first, clock, what)
@@ -307,13 +312,15 @@ test "look again: what waits by itself in line is there as the station starts th
       debug_assert(bpr_said(db, 1L).length() == said, what + ": told nothing more: " + bpr_said(db, 1L).join("|"))
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "look again: what was said before the station started takes a chat that waits by itself past no cap, though it was not read then" (w : World) {
   // (an old message, in a thread put away since: nothing gives it. It waits for "room" on its account, or for fewer calls
   // ("hour"))
+  let pool = bpr_pool_new(w, "look-line-old", ["s1", "s2"])
   for how in ["room", "hour"] {
-    bpr_run(w, "look-line-old-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let first = br_clock_owner(base, clock)
       ln_elsewhere(db, clock)
@@ -345,13 +352,15 @@ test "look again: what was said before the station started takes a chat that wai
       debug_assert(bpr_said(db, 1L).length() == said, how + ": told nothing more: " + bpr_said(db, 1L).join("|"))
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "look again: only what is said since a chat was put in line takes it past that, once the store takes it so" (w : World) {
   // (what was said last not read as it was to be put there: for "room", or for fewer calls ("hour"). As more is said: that it is
   // let past the cap not written ("room, unwritten"), or which cap it is not read ("hour, unread"))
+  let pool = bpr_pool_new(w, "look-past", ["s1", "s2"])
   for how in ["room", "hour", "room, unwritten", "hour, unread"] {
-    bpr_run(w, "look-past-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = br_clock_owner(base, clock)
       let (hour, at_first) = (how.starts_with("hour"), !how.contains(","))
@@ -373,9 +382,9 @@ test "look again: only what is said since a chat was put in line takes it past t
       rk_said_since(db, clock)
       br_ready(owner)
       if !at_first {
-        jno_must_run(db, if hour { "ALTER TABLE turns RENAME TO turns_away" } else { "CREATE TRIGGER la_no_admit BEFORE INSERT ON cap_admitted BEGIN SELECT RAISE(ABORT,'disk full'); END" }, [])
+        jno_must_run(db, if hour { "CREATE TEMP VIEW turns AS SELECT * FROM away" } else { "CREATE TRIGGER la_no_admit BEFORE INSERT ON cap_admitted BEGIN SELECT RAISE(ABORT,'disk full'); END" }, [])
         let _ = deliver_pending(w, s, engine, db, owner)
-        jno_must_run(db, if hour { "ALTER TABLE turns_away RENAME TO turns" } else { "DROP TRIGGER la_no_admit" }, [])
+        jno_must_run(db, if hour { "DROP VIEW temp.turns" } else { "DROP TRIGGER la_no_admit" }, [])
         waits("not taken so")
         br_ready(owner)
         lg_again(w, s, engine, db, owner, clock, how)
@@ -386,6 +395,7 @@ test "look again: only what is said since a chat was put in line takes it past t
       owner.active["s1"].input.release(w)
     })
   }
+  bpr_pool_close(pool)
 }
 
 test "look again: a thread's command the store does not take is asked for again, and done once" (w : World) {
@@ -436,8 +446,8 @@ test "look again: what a start, a new account or a person left to be judged with
   bpr_run(w, "look-marks", ["s1"], fn(s, engine, db, base, told) {
     let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
     let queue = owner.failover.cap_queue
-    let away = fn(table : String) -> Unit { jno_must_run(db, "ALTER TABLE " + table + " RENAME TO unread_away", []) }
-    let back = fn(table : String) -> Unit { jno_must_run(db, "ALTER TABLE unread_away RENAME TO " + table, []) }
+    let away = fn(table : String) -> Unit { jno_must_run(db, "CREATE TEMP VIEW " + table + " AS SELECT * FROM away", []) }
+    let back = fn(table : String) -> Unit { jno_must_run(db, "DROP VIEW temp." + table, []) }
     let inbox = fn() -> Array[InputBatch] { match pending_batches(db, owner.notices) { Ok(rows) => rows; Err(e) => panic(e.message) } }
     // (how many chats a look would give what they have)
     let look = fn(s : Scope) -> Int {

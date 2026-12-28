@@ -57,11 +57,13 @@ test "stationDiag as sent is StationDiag: nothing known, and every field" {
   let bare = core_bus::TypedStationDiag::{
     detail: None, cloud_status: "", retry_text: None, last_net_text: None, addresses: core_bus::Rows::of([]), relay_node_text: None,
     hops_summary: None, hops: core_bus::Rows::of([]), ways_kind: None, ways: core_bus::Rows::of([]), copy_text: "",
+    asleep: None, asleep_why: None,
   }
   cst_is("StationDiag", core_bus::TypedView::StationDiag(bare), "bare")
   cst_is("StationDiag", core_bus::TypedView::StationDiag(core_bus::TypedStationDiag::{
     detail: Some("d"), cloud_status: "up", retry_text: Some("r"), last_net_text: Some("l"), addresses: core_bus::Rows::of(["192.0.2.1:1"]),
     relay_node_text: Some("Relays 1/2"), hops_summary: Some("s"), hops: core_bus::Rows::of([core_bus::TypedDiagHop::{ status: "ok" }, core_bus::TypedDiagHop::{ status: "down" }]),
     ways_kind: Some("attempts"), ways: core_bus::Rows::of([core_bus::TypedDiagWay::{ name: "Direct \"x\"\n", status: "timeout", result_text: "8 s" }]), copy_text: "c",
+    asleep: Some("wake_failed"), asleep_why: Some("station_not_connecting: L4ES sandbox state running"),
   }), "whole", full=true)
 }

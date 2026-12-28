@@ -320,13 +320,6 @@ fn debug_drawn_for(v : view::View, ms : Double, run : () -> Unit) -> Unit {
 }
 
 ///|
-/// When what is done now was done, by its own time: now, where it says none (0, as of a press a program made).
-fn debug_done_at(v : view::View) -> Double {
-  let at = v.cause_at()
-  if at > 0.0 { at } else { hostapi::now() }
-}
-
-///|
 /// Whether to take `app` off the device, asked on a page of its own at `at`: which one it is and what goes with it, and
 /// at its foot the key that does it, turning while that one is being taken off already. There is no way back from its
 /// key: faint, and taking no press, till the question was drawn, then drawn in its place, and stood there for a double
@@ -347,7 +340,7 @@ fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugAp
     // that is taken off)
     let from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
     let one : signals::Ref[Option[DebugApp]] = signals::ref_new(Option::None)
-    let in_time = fn() { from.v is Some(at) && debug_done_at(f) >= at }
+    let in_time = fn() { from.v is Some(at) && sf::done_at(f) >= at }
     let ready = fn() { stood.get() && !doing() }
     f.reacts(ready, fn(on) {
       from.v = Option::None

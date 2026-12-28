@@ -94,6 +94,18 @@ fn agy_model_scope_name(group_name : String, bucket_id : String) -> String {
   head + word.slice(1, word.length())
 }
 
+fn agy_parent_group(group_name : String, bucket_id : String) -> String {
+  let id = station_common::ascii_lower(bucket_id.trim())
+  let g = station_common::ascii_lower(group_name.trim())
+  if id.starts_with("gemini-") || g.contains("gemini") {
+    return "gemini"
+  }
+  if id.starts_with("3p-") || g.contains("claude") || g.contains("gpt") || g.contains("opus") || g.contains("sonnet") || g.contains("haiku") {
+    return "3p"
+  }
+  ""
+}
+
 fn agy_group_meta(group_name : String, bucket_id : String) -> (String, String, Bool) {
   let id = station_common::ascii_lower(bucket_id.trim())
   let g = station_common::ascii_lower(group_name.trim())
@@ -189,8 +201,16 @@ pub fn agy_allowance_of(body : base_codec::Json) -> (Array[base_codec::Json], Ar
           let label = if has_group { base_lbl + " · " + suffix } else { base_lbl }
           let reset = match quota_at(prop(b, "resetTime")) { Some(t) => Some(t); None => quota_at(prop(b, "reset_time")) }
           let made = make_window(label, kind, if has_group { suffix } else { "" }, used, reset, mins, mscope)
+          let pgroup = agy_parent_group(gname, bid)
           // (a bucket of no known length says so, `minutes: null`, as agy-quota.ts's do)
-          let win = match (mins, made) { (None, Obj(fs)) => { fs.push(("minutes", base_codec::json_null())); base_codec::json_obj(fs) }; _ => made }
+          let win = match made {
+            Obj(fs) => {
+              if mins is None { fs.push(("minutes", base_codec::json_null())) }
+              if pgroup != "" && pgroup != mscope { fs.push(("modelScope", base_codec::json_str(pgroup))) }
+              base_codec::json_obj(fs)
+            }
+            _ => made
+          }
           if model_scoped { scoped.push(win) } else { windows.push(win) }
         }
       }

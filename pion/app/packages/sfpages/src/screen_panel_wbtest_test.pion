@@ -1084,6 +1084,11 @@ test "an iPhone Duo's poses are by its picture, each a press; another device has
   if !(r.t.find(tr("web-pages.screen.device.pose.open")) is Option::None) { panic("assertion failed at screen_panel_wbtest.mbt:767: expected true") }
   r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("poses", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
   r.t.draw()
+  let options = r.t.all(.Radio)
+  let (left, _, _, _) = options[0].rect
+  let (last, _, wide, _) = options[options.length() - 1].rect
+  let side = ui::Space::S4.px()
+  if options.length() != 3 || left < side || last + wide > 390.0 - side { panic("\{options.length()} poses, from \{left} to \{last + wide}") }
   r.tap_label(tr("web-pages.screen.device.pose.closed"))
   r.t.draw()
   let ins = r.inputs()
@@ -1178,7 +1183,7 @@ test "日志 asks for what came since while it shows; a member who may not debug
 }
 
 ///|
-test "安装 App: offered where the state says; a file gone up asked to be installed by where it is; one the device does not take says why alone, one not gone up that it did not" {
+test "安装 App: offered where the state says; a file gone up asked to be installed by where it is; one the device does not take says why alone, or that it was not installed where that is not said, one not gone up that it did not" {
   let r = screen_rig()
   r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("install", codec::Json::String("/tmp/up"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
@@ -1200,12 +1205,15 @@ test "安装 App: offered where the state says; a file gone up asked to be insta
   s.drops.clear()
   rs_shut(r)
   let why = "built for a real device"
-  for one in [("screen.install", why), ("drive.upload.part", sf::t("android-misc.drive.upload.failed", args=[("error", why)]))] {
-    let (fails, says) = one
-    r.answer.v = fn(name, _) { if name == fails { Some(rs_no(why)) } else { None } }
-    s.send_files([hostapi::Picked::{ name: "Demo.ipa", bytes: "an app".to_bytes(), held: 0, size: 6.0, src: "" }], DropTo::{ folder: "/tmp/up", reveal: false, install: true })
+  let failed = sf::t("android-misc.drive.upload.failed", args=[("error", why)])
+  let refused = fn() { rs_no(why) }
+  // (one with nothing in it too, all of it up before it is refused; none of it taken, the station does not say why)
+  for one in [("an app", "screen.install", refused, why), ("", "screen.install", refused, why), ("an app", "screen.install", fn() { Err(codec::Json::Null) }, sf::t("android-misc.versions.installFailed")), ("an app", "screen.install", fn() { Err(settings::obj([("code", settings::str("too_large"))])) }, "too_large"), ("an app", "drive.upload.part", refused, failed), ("", "drive.upload.part", refused, failed), ("an app", "drive.upload.part", fn() { rs_yes(parts=[("have", codec::Json::Number(0.0, Option::None))]) }, sf::t("android-chat.file.uploadFailed"))] {
+    let (app, call, answer, says) = one
+    r.answer.v = fn(name, _) { if name == call { Some(answer()) } else { None } }
+    s.send_files([hostapi::Picked::{ name: "Demo.ipa", bytes: app.to_bytes(), held: 0, size: app.length().to_double(), src: "" }], DropTo::{ folder: "/tmp/up", reveal: false, install: true })
     r.t.run_for(sf::later_ms)
-    if !collections::arr_any(r.t.words_said(), fn(w) { w.0 == says }) { panic("\{fails} refused, not said: \{says}") }
+    if !collections::arr_any(r.t.words_said(), fn(w) { w.0 == says }) { panic("\{app.length()} bytes, \{call} not done, not said: \{says}; but " + s.drops[0].error) }
     s.dismiss(s.drops[0])
   }
   screen_done(r.t)

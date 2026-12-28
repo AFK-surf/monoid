@@ -1,0 +1,71 @@
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sf"
+import "ui"
+import "view"
+
+// L4ES 算力's serverless stations (workspace_l4es.pion serverless_group_node): a row says how its station stands and is
+// pressed for nothing; its managers delete one by the 删除 at its row's end, asked first, naming the station.
+
+///|
+/// The 删除 buttons the panel shows, in the order of its rows.
+fn l4es_row_deletes(t : ui::Tester) -> Array[ui::SemNode] {
+  collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && !s.hidden && s.label == "删除" })
+}
+
+///|
+test "L4ES 算力: a serverless station's row pressed deletes nothing, and the 删除 at its end asks first" {
+  let asked = "它将移出工作区，L4ES 中的沙箱和数据卷一并删除，无法恢复。"
+  for case in page_cases {
+    let (width, platform) = case
+    let at = "\{dmath::format_double_shortest(width)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Workspace, width, platform=platform, h=844.0, mode="settings-stations-serverless", over=fn(src) { ws_changing(src, calls) })
+    t.tap_text("L4ES 算力")
+    t.run_for(ui::move_most_ms)
+    if !sf::presenting() { panic("no panel: " + at) }
+    if !(t.find("Serverless 0a1b") is Some(_)) { panic("the joined station not listed: " + at) }
+    if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit: " + at + ": " + t.audit().join("; ") + t.squeeze_faults().join("; ")) }
+    // its row pressed: nothing asked, nothing deleted
+    t.tap_text("Serverless 0a1b")
+    t.run_for(ui::move_most_ms)
+    if t.find(asked) is Some(_) { panic("a row's press asked to delete its station: " + at) }
+    if collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" }).length() != 0 { panic("a row's press deleted: " + at) }
+    // a 删除 at each row's end, the first the joined station's: asked first, naming it
+    let deletes = l4es_row_deletes(t)
+    if deletes.length() != 2 { panic("expected a 删除 for each of the two stations, got \{deletes.length()}: " + at) }
+    let (x, y, w, h) = deletes[0].rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !(t.find(asked) is Some(_)) { panic("删除 did not ask first: " + at) }
+    if collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" }).length() != 0 { panic("deleted before it was confirmed: " + at) }
+    ws_press(t, .Button, "删除无服务器 Station")
+    t.run_for(ui::move_most_ms)
+    let deleted = collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" })
+    if deleted.length() != 1 { panic("confirmed, the delete must be asked once: " + at) }
+    if settings::text(Some(deleted[0].1), "id") != "0a1b2c3d4e" { panic("another station deleted: " + at) }
+    sf::presenters_reset()
+  }
+}
+
+///|
+test "L4ES 算力: a failed serverless station's row no longer says to press it, why under it and its 删除 at its end" {
+  let failed = fn(v : Option[codec::Json]) -> Option[codec::Json] {
+    match v {
+      Some(view) => Some(serverless_failed_view(view, "ended", "L4ES sandbox state stopped (rev 1); failure: no capacity"))
+      Option::None => Option::None
+    }
+  }
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Workspace, 390.0, platform=2, h=844.0, mode="settings-stations-serverless", over=fn(src) { ws_changing(src, calls, workspace=failed) })
+  t.tap_text("L4ES 算力")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("启动失败") is Some(_)) { panic("the failed station not said failed") }
+  if t.find("启动失败，点按删除") is Some(_) { panic("its row still says to press it") }
+  if !(t.find("沙箱在加入工作区前停止了 — L4ES sandbox state stopped (rev 1); failure: no capacity") is Some(_)) { panic("why it failed not said") }
+  if l4es_row_deletes(t).length() != 2 { panic("its managers' 删除 missing") }
+  if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit: " + t.audit().join("; ") + t.squeeze_faults().join("; ")) }
+  sf::presenters_reset()
+}

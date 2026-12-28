@@ -227,6 +227,7 @@ fn live_prewrite_pass(
   plan : LivePlan,
   stager : LiveStagedPass,
   archive_releases : Option[ArchiveReleaseCheck],
+  step_stats : Option[S3StepStats] = None,
 ) -> Result[LivePrewrite, String] {
   if stager.logs_left || (plan.hot && stager.missing > 0) { return Ok(live_empty_prewrite()) }
   match plan.current {
@@ -246,7 +247,25 @@ fn live_prewrite_pass(
     stale_read_err: None,
   }
   let mut adopt_precheck_err : Option[String] = None
+  let leaf_gets0 = snap.last_stats.leaf_gets
+  let mut t_phase0 = clock_monotonic_us() / 1000L
+  let mut pw_phase = 0
+  let mut paths_before_leaves = 0
+  let mut leaves_started = false
+  let flush_phase = fn() -> Unit {
+    if pw_phase == 0 { return }
+    let now_p = clock_monotonic_us() / 1000L
+    let dt = if now_p > t_phase0 { now_p - t_phase0 } else { 0L }
+    if let Some(ss) = step_stats {
+      if pw_phase == 1 { ss.pw_adopt_ms += dt }
+      else if pw_phase == 2 { ss.pw_head_ms += dt }
+      else if pw_phase == 3 { ss.pw_leaves_ms += dt }
+    }
+    t_phase0 = now_p
+  }
   let step_res = fn() -> Result[Unit, String] {
+    pw_phase = 1
+    t_phase0 = clock_monotonic_us() / 1000L
     let snap_view = LiveView::new(level.client, head.workspace, head.origin, snap)?
     let inv_copy = LiveInventory::{ present: plan.inv.present.copy(), broken: plan.inv.broken.copy() }
     let meta_copy = plan.meta.copy()
@@ -281,6 +300,8 @@ fn live_prewrite_pass(
         Err(e) => { adopt_precheck_err = Some(e); return Err(e) }
       }
     }
+    flush_phase()
+    pw_phase = 0
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]
       if inv_copy.present.contains(m.stored_sha256) { meta_copy.set(hash, m) }
@@ -345,6 +366,8 @@ fn live_prewrite_pass(
         for path in snap.retired.keys() { if kept_objects.contains(path) { bad_obj = true; break } }
       }
       if !bad_obj {
+        pw_phase = 2
+        t_phase0 = clock_monotonic_us() / 1000L
         let head_bytes = live_head_bytes(snap, pub_head, pub_meta, logs)?
         if stop() { return Err(S3_STOPPED) }
         // Track before PUT so a lost response still gets cleaned up if unadopted.
@@ -387,6 +410,10 @@ fn live_prewrite_pass(
       })
     }
     let after = snap_view.refs(kept)
+    if pw_phase == 0 {
+      t_phase0 = clock_monotonic_us() / 1000L
+      pw_phase = 2
+    }
     let retired_legacy : Array[String] = []
     if head_ok {
       for old in before.legacy.keys() {
@@ -404,6 +431,10 @@ fn live_prewrite_pass(
     for hash in live_by_page(snap, "f:", added_hashes) { snap.set("f:" + hash, Some("1"))? }
     pw.flush_now_ms = now_ms
     snap.flush_bundles(now_ms, archive_releases=chk_arg)?
+    flush_phase()
+    pw_phase = 3
+    paths_before_leaves = pw.all_paths.length()
+    leaves_started = true
     let leaves = snap.prewrite_dirty_leaves(fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED, on_abort=fn() { pw.aborted = true })?
     pw.leaves = leaves
     if !pw.aborted && head_ok && catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq {
@@ -435,8 +466,21 @@ fn live_prewrite_pass(
       }
       pw.root = snap.prewrite_root(leaves, fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED, on_abort=fn() { pw.aborted = true })?
     }
+    flush_phase()
+    pw_phase = 0
     Ok(())
   }()
+  flush_phase()
+  pw_phase = 0
+  if let Some(ss) = step_stats {
+    let dg = snap.last_stats.leaf_gets - leaf_gets0
+    if dg > 0 { ss.pw_leaf_gets += dg }
+    if leaves_started {
+      ss.pw_dirty_pages += pw.leaves.length()
+      let dp = pw.all_paths.length() - paths_before_leaves
+      if dp > 0 { ss.pw_leaf_puts += dp }
+    }
+  }
   match step_res {
     Ok(()) => {
       if !pw.aborted && (catalog_mod_seq(level.client.target, head.workspace, head.origin) != plan.mod_seq || catalog_is_write_locked(level.client.target, head.workspace, head.origin)) {

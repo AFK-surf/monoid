@@ -186,8 +186,15 @@ fn row_cache_on_account_doc_write(db : sql::Sql, before_gen : Int64, name : Stri
   row_cache_on_opt_str_write(db, CACHE_ACCOUNT_DOC, "account_doc", before_gen, name, doc)
   // A changed layer invalidates itself and its dependent view. Other rows survive this one known write.
   db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + name)
-  if name == PREFS_OVERLAY_DOC_NAME { db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_DOC_NAME) }
-  if name == PREFS_DOC_NAME { db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_BASE_CACHE_NAME) }
+  if name == PREFS_OVERLAY_DOC_NAME {
+    db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_DOC_NAME)
+    db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_VALID_CACHE_NAME)
+  }
+  if name == PREFS_DOC_NAME {
+    db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_BASE_CACHE_NAME)
+    db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_BASE_SIG_CACHE_NAME)
+    db.json_caches.remove(CACHE_ACCOUNT_DOC_JSON_PREFIX + PREFS_VALID_CACHE_NAME)
+  }
   let after_gen = db.table_generation("account_doc")
   if !row_cache_trusted(db) || db.is_closed() || after_gen != before_gen + 1L { return }
   for key in db.json_caches.keys() {
@@ -216,6 +223,18 @@ fn row_cache_put_account_doc_json(db : sql::Sql, read_gen : Int64, name : String
     return
   }
   db.json_caches.set(CACHE_ACCOUNT_DOC_JSON_PREFIX + name, (read_gen, doc))
+}
+
+// Record `doc` under `dst` at the generation already verified on `src` (no extra table_generation call).
+fn row_cache_copy_account_doc_json_gen(db : sql::Sql, src : String, dst : String, expected : base_codec::Json, doc : base_codec::Json) -> Unit {
+  if !row_cache_trusted(db) || db.is_closed() {
+    return
+  }
+  match db.json_caches.get(CACHE_ACCOUNT_DOC_JSON_PREFIX + src) {
+    Some((cached_gen, held)) if physical_equal(held, expected) =>
+    db.json_caches.set(CACHE_ACCOUNT_DOC_JSON_PREFIX + dst, (cached_gen, doc))
+    _ => ()
+  }
 }
 
 // The row `put_account_doc` last wrote of `name`, `confirmed` and `json`, where nothing has written the table since

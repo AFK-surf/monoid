@@ -959,7 +959,7 @@ class InputsTest(unittest.TestCase):
         self.write(self.repo / "README.md", "read by no test")
         self.git("init", "-q", "-b", "main")
         self.commit()
-        for tool in ("tc/bin/pionc", "tc/bin/qbe", "tc/lib/libpionrt.a", "tc/share/pion/std/json/src/json.pion", "bin/cc", ".cache/pion-core-sqlite/libsqlite3.so.0", ".cache/pion-linux-linker/mold-v2/bin/mold"):
+        for tool in ("tc/bin/pionc", "tc/bin/qbe", "tc/lib/libpionrt.a", "tc/lib/libpionrt_simd.a", "tc/share/pion/runtime/pion_simd.c", "tc/share/pion/std/json/src/json.pion", "bin/cc", ".cache/pion-core-sqlite/libsqlite3.so.0", ".cache/pion-linux-linker/mold-v2/bin/mold"):
             self.write(self.home / tool, "as it was")
         self.env = {"PIONC": str(self.home / "tc/bin/pionc"), "CC": str(self.home / "bin/cc"), "ImageOS": "ubuntu24", "ImageVersion": "1.2",
                     "LANG": "C", "SECRET": "hunter2", "GITHUB_RUN_ID": "1", "RUNNER_NAME": "a", "JOB_END": "1", "PATH": os.environ["PATH"]}
@@ -1001,12 +1001,13 @@ class InputsTest(unittest.TestCase):
         self.commit()
         self.assertEqual(self.told(), was)
         for tool, name in (("tc/bin/pionc", "pionc bin"), ("tc/bin/qbe", "pionc bin"), ("tc/lib/libpionrt.a", "pionc lib"),
+                           ("tc/lib/libpionrt_simd.a", "pionc lib"), ("tc/share/pion/runtime/pion_simd.c", "pionc share"),
                            ("tc/share/pion/std/json/src/json.pion", "pionc share"), ("bin/cc", "cc"), (".cache/pion-core-sqlite/libsqlite3.so.0", "sqlite libsqlite3.so.0"),
                            (".cache/pion-linux-linker/mold-v2/bin/mold", "linker mold-v2/bin/mold")):
             with self.subTest(tool):
                 self.write(self.home / tool, "changed")
                 self.assertEqual(ci_core_reach.differ(was, self.told()), [f"tool {name}"])
-                if ".cache" in tool:
+                if ".cache" in tool or "simd" in tool:
                     (self.home / tool).unlink()
                     self.assertEqual(ci_core_reach.differ(was, self.told()), [f"tool {name}"])
                 self.write(self.home / tool, "as it was")

@@ -106,7 +106,7 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
   Ok(done)
 }
 
-fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[station_store::CloudDeleteItem],failed : Map[Int64,String],try_only : Bool = false) -> Result[Unit,String] {
+fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[station_store::CloudDeleteItem],failed : Map[Int64,String],try_only : Bool = false,stats_out : Option[DeleteBatchStats] = None) -> Result[Unit,String] {
   let first = jobs[0]
   if self.is_stopping() { return Err("Archive cancelled") }
   let targets = self.targets(false)
@@ -191,10 +191,35 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
           let pw_now = cat.client.catalog_time()
           let valid_pw = catalog_filter_prewritten(cat, warm.prewritten, pw_now, swept=swept)
           let valid_pw_root = catalog_filter_prewritten_root(cat, warm.prewritten_root, pw_now, swept=swept)
+          let plan_opt = match dcu_select_prepared_mark(db,cat,contended,swept,warm.prepared,ready,failed,valid_pw,valid_pw_root,self.cfg.now,del_mark_stats) {
+            Ok(v) => v
+            Err(e) => {
+              del_mark_ms = clock_monotonic_us() / 1000L - t_mark0
+              if let Some(st) = stats_out { st.attempts = attempt + 1; st.mark_detail = del_mark_stats.detail(); st.commit_detail = cat.commit_detail() }
+              return Err(e)
+            }
+          }
           cat.unpublished = Some([])
-          let res = self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared,cached_heads=warm.cached_heads,
-            prewritten=Some(valid_pw),on_adopt_prewritten=fn(p) { adopted_uploads.push(p) },defer_delete=true,mark_stats=Some(del_mark_stats),
-            prewritten_root=valid_pw_root)
+          let res = match plan_opt {
+            Some(plan) => {
+              if let Err(e) = self.going() { Err(e) } else {
+                del_mark_stats.reuse_pw = true
+                del_mark_stats.cat_pages = cat.pages.length()
+                dcu_apply_prepared_mark(cat, plan)
+                cat.commit(plan.events, plan.at, publish=fn(step) { self.settled(fn() { self.during("publish", step) }) },
+                  prewritten=Some(valid_pw), on_adopt_prewritten=fn(p) { adopted_uploads.push(p) }, defer_delete=true, prewritten_root=valid_pw_root)
+              }
+            }
+            None => self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared,cached_heads=warm.cached_heads,
+              prewritten=Some(valid_pw),on_adopt_prewritten=fn(p) { adopted_uploads.push(p) },defer_delete=true,mark_stats=Some(del_mark_stats),
+              prewritten_root=valid_pw_root)
+          }
+          if let Some(st) = stats_out {
+            st.attempts = attempt + 1; st.reuse_pw = del_mark_stats.reuse_pw
+            st.mark_scan_a_ms = del_mark_stats.mark_scan_a_ms; st.mark_detail = del_mark_stats.detail()
+            st.commit_detail = cat.commit_detail(); st.pw_hit = cat.last_stats.pw_hit
+            st.pw_miss = cat.last_stats.pw_miss; st.pw_root = cat.last_stats.pw_root; st.leaf_gets = cat.last_stats.leaf_gets
+          }
           if res.is_err() {
             if cat.unpublished.is_none() {
               commit_uncertain = true
@@ -548,7 +573,8 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   defer_delete : Bool = false,
   mark_stats : Option[ArchiveMarkStats] = None,
   prewritten_root : Option[PrewrittenRoot] = None,
-  forbid_locked_list : Bool = false) -> Result[Unit,String] {
+  forbid_locked_list : Bool = false,
+  prepared_out : Option[DeleteMarkOut] = None) -> Result[Unit,String] {
   let t = cat.client.target
   if let Some(ms) = mark_stats { ms.cat_pages = cat.pages.length() }
   let head_gets0 = cat.last_stats.head_gets
@@ -563,29 +589,8 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   }
   let roots = roots_res?
   let t_rec0 = clock_monotonic_us() / 1000L
-  let receipts : Map[String,station_store::CloudReceipt] = Map::new()
+  let (receipts, receipt_digest) = cloud_archive_load_receipts(db, cat, with_digest=prepared_out.is_some())?
   let binding = delete_target_scope(t)
-  let ids = catalog_sql(db.all("SELECT DISTINCT target_id FROM cloud_archives WHERE target_scope=?1 OR (target_scope='' AND target_id=?2)",
-    [base_codec::json_str(binding),base_codec::json_str(t.id)]))?
-  for row in ids {
-    let target_id = match row.get("target_id") { Some(base_codec::Json::Str(id)) => id; _ => return Err(catalog_bad) }
-    let mut cursor = 0L
-    while true {
-      let (rs,last) = catalog_sql(station_store::cloud_archives_for_target(db,target_id,cursor,500))?
-      for r in rs {
-        if r.ws!=cat.ws || (r.origin!="" && r.origin!=cat.origin) { continue }
-        if !archive_matches(t,r.target_id,receipt_target_scope(db,r)?) { continue }
-        assert_receipt_target(db,r,t)?
-        if let Some(prior) = receipts.get(r.archive_id) {
-          if prior.conversation_key!=r.conversation_key || prior.manifest_sha256!=r.manifest_sha256 { return Err(catalog_bad) }
-        }
-        receipts.set(r.archive_id,r)
-      }
-      if rs.length()<500 { break }
-      if last<=cursor { return Err(catalog_bad) }
-      cursor=last
-    }
-  }
   if let Some(ms) = mark_stats { ms.receipts_ms += clock_monotonic_us() / 1000L - t_rec0 }
   let events : Array[station_replica::S3Tombstone] = []
   let by_tag : Map[String,Array[station_store::CloudDeleteItem]] = Map::new()
@@ -751,9 +756,16 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
     }
   }
   let t_leg1 = clock_monotonic_us() / 1000L
-  let leg1_res = self.finish_legacy(db,cat,roots,receipts,legacy,false,defer_shared=defer_shared)
+  let touched_shared : Array[Bool] = [cat.root_rows.contains("v:pending")]
+  let leg1_res = self.finish_legacy(db,cat,roots,receipts,legacy,false,defer_shared=defer_shared,touched_shared_out=Some(touched_shared))
   if let Some(ms) = mark_stats { ms.legacy_ms += clock_monotonic_us() / 1000L - t_leg1 }
   leg1_res?
+  if let Some(out) = prepared_out {
+    out.events = events
+    out.at = at
+    out.receipt_digest = receipt_digest
+    out.touched_legacy_shared = touched_shared[0]
+  }
   if prewrite_only { return Ok(()) }
   let receipted = fn() -> Result[Unit,String] {
     for pair in changed {

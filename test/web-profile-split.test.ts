@@ -198,6 +198,27 @@ test("an outlined closure wrapper keeps its tagged table slot even when reordere
   assert.deepEqual(added(allocator), [3]);
 });
 
+test("an outlined closure wrapper with a folded closure tag keeps its table slot", () => {
+  const allocator = "(param $0 i32)(param $1 i64)(param $2 i64)(result i64)" +
+    "(i32.and(local.get $0)(i32.const 15))";
+  // Pad past 600 chars to cover wrappers like $80522 (~1000 chars) while staying <= 1500.
+  const pad = "(drop(local.get $0))".repeat(35);
+  const makeWrapper = (tag: number) =>
+    "(param $0 i64)(param $1 i64)(result i64)" + pad +
+    `(call $1(i32.const ${tag})(local.get $1)(local.get $0))`;
+  const calls = "(call $2(local.get $0)(i64.const 10))" +
+    "(call $2(local.get $0)(i64.const 11))" +
+    "(call $2(local.get $0)(i64.const 12))";
+  function added(allocBody: string, tag: number) {
+    const wat = "(elem $0 (i32.const 10) $3 $fimport$0 $4)" +
+      [calls, allocBody, makeWrapper(tag), "", ""].map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+    return smallBranches(wat, new Set([0, 1, 2]), [2000, 120, 900, 456, 1537]);
+  }
+  assert.deepEqual(added(allocator.replace("15", "7"), 15846), []);
+  assert.deepEqual(added(allocator, 37), []);
+  assert.deepEqual(added(allocator, 15846), [3]);
+});
+
 test("short table leaves are extra roots", () => {
   const bodies = ["", "(i64.const 200)", "(call $0)", "(call_indirect (type $0))", "(call_ref $0)", "", ""];
   const wat = "(elem $0 (i32.const 2) $1 $2 $3 $4 $5 $1)" +

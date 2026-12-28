@@ -788,20 +788,20 @@ test "connect.event hub inbox R4 P0-3: retry_failed_checked propagates Transient
   ]))
 
   // (a) `turns` table query failure -> RetryFailedErr::RetryTransient (NOT Stale!).
-  debug_assert(db.exec("ALTER TABLE turns RENAME TO turns_r4_bak;").is_ok(), "hide turns")
+  debug_assert(db.exec("CREATE TEMP VIEW turns AS SELECT * FROM away;").is_ok(), "hide turns")
   match retry_failed_preflight_checked(db, owner, "chat", body) {
     Err(RetryFailedErr::RetryTransient(_, _)) => ()
     Err(RetryFailedErr::RetryStale(_, msg)) => panic("turns SQL failure MUST NOT be mapped to Stale: " + msg)
     Err(RetryFailedErr::RetryBusy(_, msg)) => panic("turns SQL failure expected Transient, got Busy: " + msg)
     Ok(_) => panic("expected Transient error when turns table missing")
   }
-  debug_assert(db.exec("ALTER TABLE turns_r4_bak RENAME TO turns;").is_ok(), "restore turns")
+  debug_assert(db.exec("DROP VIEW temp.turns;").is_ok(), "restore turns")
 
   // (b) `has_pending_db` SQL failure (`deliveries` table missing) -> RetryFailedErr::RetryTransient (NOT Stale!).
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
   let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
   let engine = r2_test_engine(owner.data, admin)
-  debug_assert(db.exec("ALTER TABLE deliveries RENAME TO deliveries_r4_bak;").is_ok(), "hide deliveries")
+  debug_assert(db.exec("CREATE TEMP VIEW deliveries AS SELECT * FROM away;").is_ok(), "hide deliveries")
   scope(w, fn(s : Scope) -> Unit {
     match retry_failed_checked(w, s, engine, db, owner, "chat", body) {
       Err(RetryFailedErr::RetryTransient(_, _)) => ()
@@ -810,7 +810,7 @@ test "connect.event hub inbox R4 P0-3: retry_failed_checked propagates Transient
       Ok(_) => panic("expected Transient error when deliveries table missing")
     }
   })
-  debug_assert(db.exec("ALTER TABLE deliveries_r4_bak RENAME TO deliveries;").is_ok(), "restore deliveries")
+  debug_assert(db.exec("DROP VIEW temp.deliveries;").is_ok(), "restore deliveries")
 
   // (c) Busy session (`owner.active`) -> RetryFailedErr::RetryBusy (NOT Stale!).
   owner.active.set("chat", nac_fake_running("cc", "t-busy", 1L))
