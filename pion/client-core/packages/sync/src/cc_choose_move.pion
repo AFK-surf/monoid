@@ -126,7 +126,6 @@ fn ClientCore::choose_had_elsewhere(
   self.preload_profiled_overviews(addrs, fit=true)
   let takes : Map[String, Bool] = Map::new()
   let move_loaded : Array[Bool] = []
-  let model_pre : Array[String] = []
   let can_take = fn(ov : base_codec::Json) { store::station_switches_chats(ov) && store::station_moves_with_model(ov) }
   present::elsewhere_options(to, have, route, self.lang,
     fn(st : String) -> Array[base_codec::Json] {
@@ -169,12 +168,11 @@ fn ClientCore::choose_had_elsewhere(
                 }
               }
               if ws_missing.length() > 0 {
-                let parts = match store::station_part_chat_for_ws(self.db, ws, ws_missing) {
-                  sql::SqlResult::Ok(m) => Some(m)
-                  sql::SqlResult::Err(_) => None
-                }
-                for k in ws_missing {
-                  takes.set(k, match parts { Some(m) => can_take(store::station_part_parsed(m.get(k).unwrap_or(""))); None => false })
+                // Leave Err unset in `takes` so the lookup below falls back per station.
+                if let sql::SqlResult::Ok(parts) = store::station_part_batch(self.db, ws_missing, "chat") {
+                  for k in ws_missing {
+                    takes.set(k, match parts.get(k) { Some((t, _)) => can_take(store::station_part_parsed(t)); None => false })
+                  }
                 }
               }
             }
@@ -185,21 +183,7 @@ fn ClientCore::choose_had_elsewhere(
         }
       }
       if !takes_chat { return false }
-      if !list && model_pre.length() == 0 {
-        model_pre.push(st)
-      } else if (list && model_pre.length() == 0) || (!list && model_pre.length() == 1 && st != model_pre[0]) {
-        let skip = if list { "" } else { model_pre[0] }
-        model_pre.push("")
-        let rest : Array[String] = []
-        if !list {
-          for a in addrs {
-            if a != skip {
-              rest.push(a)
-            }
-          }
-        }
-        self.prewarm_model_overviews(ws, if list { addrs } else { rest }, check_ws=false)
-      }
+      // Read model overviews on demand so shared models and early stops avoid cold stations.
       present::runtime_installed(self.choose_model_overview_or_null(st), Some(runtime))
     },
     fn(st : String, p : base_codec::Json, fresh : Array[String]) -> Array[base_codec::Json] {

@@ -1,6 +1,6 @@
 // Real SQLite regression tests for `cc_choose_move.pion` and ACP `preset_model_title` prewarming:
-// 1) `route == "start"` skips full overview reads and batches model overviews when listing or after first miss.
-// 2) `route == "move"` reads `station_part.chat` (single on first-hit, 1 range read when listing) and batches models.
+// 1) `route == "start"` reads model overviews lazily with 0 full overview reads and 0 eager model batches.
+// 2) `route == "move"` reads `station_part.chat` via `station_part_batch`, handles missing/NULL parts cleanly.
 // 3) `newChat` and `otherPresets` batch ACP preset model overviews once and skip batching for 0/1 ACP stations.
 
 import "base_codec"
@@ -44,9 +44,13 @@ fn cmp_full_ov_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
   n
 }
 
-fn cmp_part_range_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
+fn cmp_part_batch_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
   let end = dbs.ran.length()
-  pcs_asked(dbs, start, end, "SELECT address, chat FROM station_part WHERE address >= ?1 AND address < ?2")
+  let mut n = 0
+  for i in start..<end {
+    if dbs.ran[i].contains("p.chat IS NOT NULL") && dbs.ran[i].contains("FROM json_each(?1) AS j LEFT JOIN station_part") { n += 1 }
+  }
+  n
 }
 
 fn cmp_model_batch_reads(dbs : sqlite_shell::SqliteShell, start : Int) -> Int {
@@ -162,7 +166,7 @@ test "choose move prewarm: route start skips full overview reads and batches mod
   let stations = cmp_stations(8)
   let src = pcs_address(1)
 
-  // list=true: 0 full overview reads, 1 model batch, 0 model single reads
+  // list=true: 0 full overview reads, 0 eager model batch reads (on-demand single reads only)
   ns_true_cold(core)
   let s1 = dbs.ran.length()
   let listed = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
@@ -171,8 +175,7 @@ test "choose move prewarm: route start skips full overview reads and batches mod
   let st8 = pcs_address(8)
   ch_must(cmp_has_model(listed, "gemini-4-neon"), "start list=true len=" + listed.length().to_string() + " readable=" + match core.overview_readable_cached(st8) { Some(b) => b.to_string(); None => "none" })
   ch_must(cmp_full_ov_reads(dbs, s1) == 0, "start list=true full overview reads == 0, got " + cmp_full_ov_reads(dbs, s1).to_string())
-  ch_must(cmp_model_batch_reads(dbs, s1) == 1, "start list=true model batch == 1, got " + cmp_model_batch_reads(dbs, s1).to_string())
-  ch_must(cmp_model_one_reads(dbs, s1) == 0, "start list=true model one == 0, got " + cmp_model_one_reads(dbs, s1).to_string())
+  ch_must(cmp_model_batch_reads(dbs, s1) == 0, "start list=true model batch == 0, got " + cmp_model_batch_reads(dbs, s1).to_string())
 
   // list=false first hit: 0 full overview reads, 0 model batch, 1 model single read
   ns_true_cold(core)
@@ -185,7 +188,7 @@ test "choose move prewarm: route start skips full overview reads and batches mod
   ch_must(cmp_model_batch_reads(dbs, s2) == 0, "start first-hit model batch == 0, got " + cmp_model_batch_reads(dbs, s2).to_string())
   ch_must(cmp_model_one_reads(dbs, s2) == 1, "start first-hit model one == 1, got " + cmp_model_one_reads(dbs, s2).to_string())
 
-  // list=false first station lacks runtime: 0 full overview reads, 1 model batch
+  // list=false first station lacks runtime: 0 full overview reads, 0 model batch, 2 single reads
   ce_send(core, pcs_address(2), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("g2", "agy", "gemini-4-flash-2"), updates=cmp_uninstalled_updates("agy")))
   cmp_flush_heads(core, 8)
   ns_true_cold(core)
@@ -195,7 +198,8 @@ test "choose move prewarm: route start skips full overview reads and batches mod
   })
   ch_must(fallback.length() > 0, "start first-miss still finds candidate")
   ch_must(cmp_full_ov_reads(dbs, s3) == 0, "start first-miss full overview reads == 0")
-  ch_must(cmp_model_batch_reads(dbs, s3) == 1, "start first-miss model batch == 1, got " + cmp_model_batch_reads(dbs, s3).to_string())
+  ch_must(cmp_model_batch_reads(dbs, s3) == 0, "start first-miss model batch == 0, got " + cmp_model_batch_reads(dbs, s3).to_string())
+  ch_must(cmp_model_one_reads(dbs, s3) == 2, "start first-miss model one == 2, got " + cmp_model_one_reads(dbs, s3).to_string())
   dbs.dispose()
 }
 
@@ -210,7 +214,7 @@ test "choose move prewarm: route move uses station_part.chat, excludes ineligibl
   let src = pcs_address(1)
   cmp_session(core, src, "s-1")
 
-  // Source route + list=true: 0 full overview reads, 1 part range read, 1 model batch
+  // Source route + list=true: 0 full overview reads, 1 station_part_batch read, 0 eager model batch reads
   ns_true_cold(core)
   let s1 = dbs.ran.length()
   let route = core.with_overview_read_scope(fn() -> Option[(String, Bool)] {
@@ -224,10 +228,10 @@ test "choose move prewarm: route move uses station_part.chat, excludes ineligibl
   ch_must(!cmp_has_model(moved, "no-handoff-model"), "move excludes target missing chatModelHandoff")
   ch_must(!cmp_has_model(moved, "no-sched-model"), "move excludes target missing scheduling")
   ch_must(cmp_full_ov_reads(dbs, s1) == 0, "move list=true full overview reads == 0, got " + cmp_full_ov_reads(dbs, s1).to_string())
-  ch_must(cmp_part_range_reads(dbs, s1) == 1, "move list=true part range reads == 1, got " + cmp_part_range_reads(dbs, s1).to_string())
-  ch_must(cmp_model_batch_reads(dbs, s1) == 1, "move list=true model batch == 1, got " + cmp_model_batch_reads(dbs, s1).to_string())
+  ch_must(cmp_part_batch_reads(dbs, s1) == 1, "move list=true part batch reads == 1, got " + cmp_part_batch_reads(dbs, s1).to_string())
+  ch_must(cmp_model_batch_reads(dbs, s1) == 0, "move list=true model batch == 0, got " + cmp_model_batch_reads(dbs, s1).to_string())
 
-  // list=false first hit: 0 part range reads, 0 model batch reads
+  // list=false first hit: 0 part batch reads, 0 model batch reads
   ns_true_cold(core)
   let s2 = dbs.ran.length()
   let first_move = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
@@ -235,7 +239,7 @@ test "choose move prewarm: route move uses station_part.chat, excludes ineligibl
   })
   ch_must(first_move.length() > 0, "move first-hit finds candidate")
   ch_must(cmp_full_ov_reads(dbs, s2) == 0, "move first-hit full overview reads == 0")
-  ch_must(cmp_part_range_reads(dbs, s2) == 0, "move first-hit part range reads == 0")
+  ch_must(cmp_part_batch_reads(dbs, s2) == 0, "move first-hit part batch reads == 0")
   ch_must(cmp_model_batch_reads(dbs, s2) == 0, "move first-hit model batch == 0")
 
   // Delete candidate st5's station_part row -> fallback to overview doc still includes st5
@@ -281,7 +285,7 @@ test "choose move prewarm: ACP preset_model_title batches once in newChat and ot
   ch_must(cmp_model_batch_reads(dbs, s1) == 1, "newChat ACP presets batch == 1, got " + cmp_model_batch_reads(dbs, s1).to_string() + " hb=" + pcs_asked(dbs, s1, dbs.ran.length(), store::STATION_MODEL_HEAD_BATCH_SQL).to_string() + " sb=" + pcs_asked(dbs, s1, dbs.ran.length(), store::STATION_MODEL_OVERVIEW_BATCH_SQL).to_string())
   let mut saw_a3 = false
   for p in present::cj_arr(page, "presets") {
-    if ch_s(p, "id") == "a3" { saw_a3 = ch_s(p, "summary").contains("Qoder M3") || ch_s(p, "summary").contains("m3") }
+    if ch_s(p, "id") == "a3" { saw_a3 = ch_s(p, "summary").contains("Qoder M3") }
   }
   ch_must(saw_a3, "newChat ACP preset a3 rendered")
 
@@ -315,5 +319,81 @@ test "choose move prewarm: ACP preset_model_title batches once in newChat and ot
   let s4 = dbs.ran.length()
   let _ = core.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] { core.evaluate_other_presets_topic(101L, ot) })
   ch_must(cmp_model_batch_reads(dbs, s4) == 0, "otherPresets non-ACP presets batch == 0")
+  dbs.dispose()
+}
+
+test "choose move prewarm: list=true shared model avoids cold overview reads" {
+  let (core, dbs, _) = ns_open(8)
+  ce_send(core, pcs_address(1), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("p1", "claude", "claude-opus-5-5")))
+  for i in 2..<9 {
+    ce_send(core, pcs_address(i), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("g" + i.to_string(), "agy", "gemini-4-neon")))
+  }
+  cmp_flush_heads(core, 8)
+  let stations = cmp_stations(8)
+  ns_true_cold(core)
+  let s1 = dbs.ran.length()
+  let moved = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(pcs_address(1), "move", false, [], stations, list=true, asked="")
+  })
+  ch_must(cmp_has_model(moved, "gemini-4-neon"), "shared model listed")
+  ch_must(cmp_full_ov_reads(dbs, s1) == 0, "shared model full overview reads == 0, got " + cmp_full_ov_reads(dbs, s1).to_string())
+  ch_must(cmp_model_batch_reads(dbs, s1) == 0, "shared model batch reads == 0, got " + cmp_model_batch_reads(dbs, s1).to_string())
+  ch_must(cmp_model_one_reads(dbs, s1) <= 2, "shared model single reads <= 2, got " + cmp_model_one_reads(dbs, s1).to_string())
+  dbs.dispose()
+}
+
+test "choose move prewarm: missing local overview and NULL chat part avoid full row reads" {
+  let (core, dbs, _) = ns_open(8)
+  cmp_seed_cluster(core, 8)
+  let stations = cmp_stations(8)
+  let src = pcs_address(1)
+
+  // st5 online with NULL station_part.chat but valid station.json: fallback projection keeps st5 eligible
+  sci_run(core.db, "UPDATE station_part SET chat = NULL WHERE address = '" + pcs_address(5) + "'")
+  ns_true_cold(core)
+  let s1 = dbs.ran.length()
+  let moved_null = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "move", false, [], stations, list=true, asked="")
+  })
+  ch_must(cmp_has_model(moved_null, "gemini-4-flash-5"), "NULL chat part still projects eligibility from station.json")
+  ch_must(cmp_full_ov_reads(dbs, s1) == 0, "NULL chat part full overview reads == 0, got " + cmp_full_ov_reads(dbs, s1).to_string())
+
+  // st6 online with no local overview row at all: first and repeated calls do not reread full station rows
+  sci_run(core.db, "DELETE FROM station WHERE address = '" + pcs_address(6) + "'")
+  sci_run(core.db, "DELETE FROM station_part WHERE address = '" + pcs_address(6) + "'")
+  ns_true_cold(core)
+  let s2 = dbs.ran.length()
+  let moved1 = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "move", false, [], stations, list=true, asked="")
+  })
+  ch_must(cmp_has_model(moved1, "gemini-4-neon"), "missing overview does not drop other targets")
+  ch_must(cmp_full_ov_reads(dbs, s2) == 0, "missing overview first call full reads == 0, got " + cmp_full_ov_reads(dbs, s2).to_string())
+  let s3 = dbs.ran.length()
+  let moved2 = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(src, "move", false, [], stations, list=true, asked="")
+  })
+  ch_must(cmp_has_model(moved2, "gemini-4-neon"), "missing overview repeat keeps other targets")
+  ch_must(cmp_full_ov_reads(dbs, s3) == 0, "missing overview repeat call full reads == 0, got " + cmp_full_ov_reads(dbs, s3).to_string())
+  dbs.dispose()
+}
+
+test "choose move prewarm: only=true filters exact model and keeps tie-break order" {
+  let (core, dbs, _) = ns_open(6)
+  ce_send(core, pcs_address(1), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("p1", "claude", "claude-opus-5-5")))
+  ce_send(core, pcs_address(2), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("g2", "agy", "other-model-2")))
+  ce_send(core, pcs_address(3), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("g3", "agy", "shared-model")))
+  ce_send(core, pcs_address(4), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("g4", "agy", "other-model-4")))
+  ce_send(core, pcs_address(5), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("g5", "agy", "shared-model")))
+  ce_send(core, pcs_address(6), "overview", cmp_overview("\"scheduling\",\"chatModelHandoff\"", cmp_profile("g6", "agy", "other-model-6")))
+  cmp_flush_heads(core, 6)
+  let stations = cmp_stations(6)
+  ns_true_cold(core)
+  let only_xs = core.with_overview_read_scope(fn() -> Array[base_codec::Json] {
+    core.choose_had_elsewhere(pcs_address(1), "move", false, [], stations, list=true, asked="shared-model", only=true)
+  })
+  ch_must(only_xs.length() == 1, "only=true returns exact match only, got " + only_xs.length().to_string())
+  ch_must(ch_s(only_xs[0], "model") == "shared-model", "only=true exact model")
+  ch_must(!cmp_has_model(only_xs, "other-model-2"), "only=true excludes other-model-2")
+  ch_must(ch_s(only_xs[0], "from") == "st3" && ch_s(present::cj_at(only_xs[0], "fromStation"), "station") == pcs_address(3), "only=true keeps tie-break st3, got " + base_codec::json_stringify(only_xs[0]))
   dbs.dispose()
 }

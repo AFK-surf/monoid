@@ -24,9 +24,6 @@ fn ClientCore::choose_bound_base_choice(self : ClientCore, scope_ws : String, id
   }
 }
 
-/// Shared bound-preset choice resolution for both fixed-station (`choose_bound_choice`) and auto-pool
-/// (`choose_bound_pool_choice`): when `pm` omits `runtime` and names bound accounts, filter candidates by those
-/// accounts first (independent of whether MAR is in the catalog) so ineligible history or catalogs never redirect it.
 fn ClientCore::choose_ws_joined(self : ClientCore, scope_ws : String, sid : String) -> Bool {
   match self.choose_kept_workspace(scope_ws) {
     Some(k) => k.station_joined(sid) == Some(true)
@@ -34,6 +31,9 @@ fn ClientCore::choose_ws_joined(self : ClientCore, scope_ws : String, sid : Stri
   }
 }
 
+/// Shared bound-preset choice resolution for both fixed-station (`choose_bound_choice`) and auto-pool
+/// (`choose_bound_pool_choice`): when `pm` omits `runtime` and names bound accounts, filter candidates by those
+/// accounts first (independent of whether MAR is in the catalog) so ineligible history or catalogs never redirect it.
 fn ClientCore::choose_bound_choice_with_base(self : ClientCore, scope_ws : String, id : String, pm : base_codec::Json, base : base_codec::Json) -> base_codec::Json {
   if present::cj_text(pm, "runtime").is_none() && present::choice_accounts(pm).0.length() > 0 && id.length() > 0 {
     let addr = choose_address(scope_ws, id)
