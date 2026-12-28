@@ -257,6 +257,7 @@ pub struct Mesh {
   mut held : Array[HeldWait]
   fibers : effect::EffectScope
   links : Map[String, Opening]
+  renew_sources : Map[String, (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit]
   by_peer : Map[String, PeerLinks]
   mut live : Array[Link]
   mut change : effect::Deferred[Unit]
@@ -468,6 +469,7 @@ pub fn Mesh::make_k(
                     held: [],
                     fibers: sh.rt.new_scope(),
                     links: Map::new(),
+                    renew_sources: Map::new(),
                     by_peer: Map::new(),
                     live: [],
                     change: effect::Deferred::new(),
@@ -605,10 +607,16 @@ pub fn Mesh::link_k(
   asker : String = "",
   traceparent : () -> Option[String] = fn() -> Option[String] { None },
   said : Array[(String, String)] = [],
+  renew_credentials : Option[(String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit] = None,
 ) -> Unit {
   // (held while it is dialled or joined, as `mesh.ts` `link` holds it `connect`: its idle limit counts from the link
   // handed over, never from before it was lost, and a link lost meanwhile is dialled again for the one asking)
-  let given = self.lease_take(Place::{ link_scope: link_scope, peer: peer })
+  let place = Place::{ link_scope: link_scope, peer: peer }
+  match renew_credentials {
+    Some(rf) => self.renew_sources.set(place.map_key(), rf)
+    None => self.renew_sources.remove(place.map_key())
+  }
+  let given = self.lease_take(place)
   self.link_held_k(peer, credentials, fn(ex : effect::Exit[Link]) -> Unit {
     given()
     k(ex)
@@ -1126,31 +1134,50 @@ fn link_renew_delay_ms(link : Link) -> Int {
 
 fn Mesh::renew_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   let delay_ms = link_renew_delay_ms(link)
+  let wake = link.renew_wake
+  // 0 = timer fired (renew now), 1 = link closed (stop), 2 = externally renewed (reschedule)
   effect::race_first_k(
-    fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
+    fn(rk : (effect::Exit[Int]) -> Unit) -> Unit {
       effect::sleep_later_k(delay_ms, true, fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
-          effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(false))
+          effect::Exit::Succeeded(_) => rk(effect::Exit::Succeeded(0))
           effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
           effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
         }
       })
     },
-    fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
-      link.closed_k(fn(ex : effect::Exit[Closed]) -> Unit {
-        match ex {
-          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-          _ => rk(effect::Exit::Succeeded(true))
-        }
-      })
+    fn(rk : (effect::Exit[Int]) -> Unit) -> Unit {
+      effect::race_first_k(
+        fn(ck : (effect::Exit[Int]) -> Unit) -> Unit {
+          link.closed_k(fn(ex : effect::Exit[Closed]) -> Unit {
+            match ex {
+              effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+              _ => ck(effect::Exit::Succeeded(1))
+            }
+          })
+        },
+        fn(wk : (effect::Exit[Int]) -> Unit) -> Unit {
+          wake.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+            match ex {
+              effect::Exit::Interrupted => wk(effect::Exit::Interrupted)
+              _ => wk(effect::Exit::Succeeded(2))
+            }
+          })
+        },
+        rk,
+      )
     },
-    fn(rex : effect::Exit[Bool]) -> Unit {
+    fn(rex : effect::Exit[Int]) -> Unit {
       match rex {
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-        effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(()))
-        effect::Exit::Succeeded(false) => {
-          let cf = link.credentials
+        effect::Exit::Succeeded(1) => k(effect::Exit::Succeeded(()))
+        effect::Exit::Succeeded(2) => self.renew_k(link, k)
+        effect::Exit::Succeeded(_) => {
+          let cf = match link.renew_credentials {
+            Some(rf) => rf
+            None => link.credentials
+          }
           cf(link.device_id, false, fn(cex : effect::Exit[Presented]) -> Unit {
             match cex {
               effect::Exit::Interrupted => k(effect::Exit::Interrupted)

@@ -245,7 +245,7 @@ fn MeshStationTransport::dial_attempt_k(
   let presented_fresh_box : Array[Bool] = [false]
   m.link_k(
     self.config.peer_id,
-    self.cred_source(m, presented_epoch_box, presented_fresh_box),
+    self.cred_source(m, presented_epoch_box, presented_fresh_box, for_renewal=false),
     fn(lex : effect::Exit[mesh::Link]) -> Unit {
       match lex {
         effect::Exit::Interrupted => done(effect::Exit::Interrupted)
@@ -312,6 +312,7 @@ fn MeshStationTransport::dial_attempt_k(
     theirs=self.theirs,
     off=self.off,
     said=said,
+    renew_credentials=Some(self.cred_source(m, presented_epoch_box, presented_fresh_box, for_renewal=true)),
   )
 }
 
@@ -353,6 +354,7 @@ fn MeshStationTransport::cred_source(
   m : mesh::Mesh,
   presented : Array[Int64],
   presented_fresh : Array[Bool],
+  for_renewal : Bool = false,
 ) -> (String, Bool, (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
   let ws = self.config.workspace
   let dev_kind = self.config.device_kind
@@ -381,7 +383,7 @@ fn MeshStationTransport::cred_source(
     }
     match get_pres {
       Some(fetch_pres) =>
-      fetch_pres(device_id, fresh, endpoint_claim(m, ws, device_id), fn(pex : effect::Exit[mesh::Presented]) -> Unit {
+      fetch_pres(device_id, fresh, endpoint_claim(m, ws, device_id), for_renewal, fn(pex : effect::Exit[mesh::Presented]) -> Unit {
         match pex {
           effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
           effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))

@@ -144,6 +144,7 @@ pub enum CloudEvent {
 pub struct CloudSync {
   pub sh : shell::Shell
   pub mut db : sql::Sql
+  mono_ms : () -> Int64
   mut origin : String
   mut token : String
   mut auth : Option[CloudOpAuth]
@@ -202,10 +203,16 @@ pub fn CloudSync::new(
   bound_sub : String = "",
   bound_session : String = "",
   shared_delete_failed : Option[Map[String, Bool]] = None,
+  mono_ms : Option[() -> Int64] = None,
 ) -> CloudSync {
+  let read_mono_ms = match mono_ms {
+    Some(f) => f
+    None => fn() -> Int64 { sh.rt.now() }
+  }
   let cs = CloudSync::{
     sh: sh,
     db: db,
+    mono_ms: read_mono_ms,
     origin: origin,
     token: token,
     auth: None,

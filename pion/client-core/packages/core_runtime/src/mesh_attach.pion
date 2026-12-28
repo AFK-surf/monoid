@@ -360,7 +360,8 @@ fn runtime_station_get_presented_k(
           match ex {
             effect::Exit::Succeeded(c) => {
               give_relay_token(sess, dev_id, c)
-              let renew_in_ms = sync::credential_mesh_renew_in_ms(c.issued_at, c.expires_at, sess.sh.rt.now() / 1000L)
+              let key = "credential/" + core_ref.membership.effective_sub() + "/" + target_ws
+              let renew_in_ms = comma_credential_renew_in_ms(comma, key, c, sess.sh.rt.now() / 1000L)
               ck(effect::Exit::Succeeded(mesh::Presented::new(c.credential, renew_in_ms=renew_in_ms)))
             }
             effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
@@ -387,7 +388,7 @@ fn runtime_station_get_presented_k(
           effect::Exit::Succeeded(mc) => {
             give_relay_token(sess, dev_id, mc)
             let now_sec = unsafe { pion_core_wall_now_ms() } / 1000.to_int64()
-            let renew_in_ms = sync::credential_mesh_renew_in_ms(mc.issued_at, mc.expires_at, now_sec)
+            let renew_in_ms = cs.credential_renew_in_ms(target_ws, dev_id, mc, now_sec)
             ck(effect::Exit::Succeeded(mesh::Presented::new(mc.credential, renew_in_ms=renew_in_ms)))
           }
           effect::Exit::Failed(e) => ck(effect::Exit::Failed(classify_credential_mesh_error(e)))
@@ -438,8 +439,8 @@ fn station_mesh_config(
   let get_cred = fn(dev_id : String, fresh : Bool, claim : sync::EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
     runtime_station_get_cred_k(sess, target_ws, epoch, dev_id, fresh, claim, ck)
   }
-  let get_pres = fn(dev_id : String, fresh : Bool, claim : sync::EndpointClaim, ck : (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
-    runtime_station_get_presented_k(sess, target_ws, epoch, dev_id, fresh, claim, ck, wait_refresh=true)
+  let get_pres = fn(dev_id : String, fresh : Bool, claim : sync::EndpointClaim, for_renewal : Bool, ck : (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
+    runtime_station_get_presented_k(sess, target_ws, epoch, dev_id, fresh, claim, ck, wait_refresh=for_renewal)
   }
   let (theirs, off) = station_dial_ways(sess, target_ws, relays, ws_ways=ws_ways)
   let station = target_st.slice(target_ws.length() + 1, target_st.length())
@@ -777,6 +778,14 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
                       match ex {
                         effect::Exit::Succeeded(mc) => {
                           give_relay_token(sess, dev_id, mc)
+                          let renew_in_ms = match (sess.comma, sess.cloud) {
+                            (Some(comma), _) => {
+                              let key = "credential/" + sess.core.membership.effective_sub() + "/" + ws
+                              comma_credential_renew_in_ms(comma, key, mc, sess.sh.rt.now() / 1000L)
+                            }
+                            (None, Some(cs)) => cs.credential_renew_in_ms(ws, dev_id, mc, unsafe { pion_core_wall_now_ms() } / 1000L)
+                            (None, None) => sync::credential_mesh_renew_in_ms(mc.issued_at, mc.expires_at, unsafe { pion_core_wall_now_ms() } / 1000L)
+                          }
                           ctrl.refresh_credential_k(
                             mc.credential,
                             fn(rex : effect::Exit[sync::MeshAdmission]) -> Unit {
@@ -801,6 +810,7 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
                               fk(effect::Exit::Succeeded(()))
                             },
                             cred_epoch=Some(captured_epoch),
+                            renew_in_ms=renew_in_ms,
                           )
                         }
                         _ => {

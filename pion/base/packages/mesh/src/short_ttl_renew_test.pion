@@ -242,3 +242,103 @@ test "short_ttl_renew: 5m rolling credential schedules 150s renewal and survives
   str_must(saw_cred2_before_exp1, "5m station must receive cred:2 before 300s exp1")
   woke_close(net, client, server)
 }
+
+test "short_ttl_renew: link_k uses credentials for initial dial and renew_credentials for active renewal" {
+  let net = SimNet::new()
+  let (client, server, door) = str_make_pair(net)
+  let t0 = net.rt.now()
+  let exp1 = t0 + 300000L
+  let exp2 = t0 + 600000L
+  let init_calls = [0]
+  let renew_calls = [0]
+  let init_creds = fn(_dev : String, _fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+    init_calls[0] += 1
+    k(effect::Exit::Succeeded(Presented::new("cred:init:exp:" + exp1.to_string(), renew_in_ms=150000)))
+  }
+  let renew_creds = fn(_dev : String, _fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+    renew_calls[0] += 1
+    k(effect::Exit::Succeeded(Presented::new("cred:renew:exp:" + exp2.to_string(), renew_in_ms=150000)))
+  }
+  let box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(
+      server.device_id(),
+      init_creds,
+      fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(l) => box[0] = Some(l)
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      },
+      theirs=Some([sim_r1]),
+      renew_credentials=Some(renew_creds),
+    )
+  })
+  ht_advance(net, 500)
+  let link = match box[0] { Some(l) => l; None => panic("link failed") }
+  str_must(init_calls[0] == 1 && renew_calls[0] == 0, "initial dial uses credentials only")
+  ht_advance(net, 160000)
+  str_must(init_calls[0] == 1 && renew_calls[0] >= 1, "active renewal uses renew_credentials")
+  str_must(link.credential == "cred:renew:exp:" + exp2.to_string(), "link updated from renew_credentials")
+  str_must(door.expired_kicks == 0, "no expired kicks")
+  woke_close(net, client, server)
+}
+
+test "short_ttl_renew: note_renewed wakes 300s timer when pushed a shorter 120s credential" {
+  let net = SimNet::new()
+  let (client, server, door) = str_make_pair(net)
+  let t0 = net.rt.now()
+  let exp_long = t0 + 30L * 86400L * 1000L
+  let exp_short = t0 + 130000L
+  let exp_next = t0 + 430000L
+  let renew_calls = [0]
+  let creds = fn(_dev : String, _fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded(Presented::new("cred:long:exp:" + exp_long.to_string(), renew_in_ms=300000)))
+  }
+  let renew_creds = fn(_dev : String, _fresh : Bool, k : (effect::Exit[Presented]) -> Unit) -> Unit {
+    renew_calls[0] += 1
+    k(effect::Exit::Succeeded(Presented::new("cred:after-short:exp:" + exp_next.to_string(), renew_in_ms=150000)))
+  }
+  let box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(
+      server.device_id(),
+      creds,
+      fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(l) => box[0] = Some(l)
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      },
+      theirs=Some([sim_r1]),
+      renew_credentials=Some(renew_creds),
+    )
+  })
+  ht_advance(net, 500)
+  let link = match box[0] { Some(l) => l; None => panic("link failed") }
+  // At t=10s, push a shorter 120s credential (exp at t0+130s, renew_in_ms=60s).
+  ht_advance(net, 9500)
+  let short_cred = "cred:short:exp:" + exp_short.to_string()
+  let exchanged = [false]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.exchange_k(short_cred, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) {
+        link.note_renewed(short_cred, renew_in_ms=60000)
+        exchanged[0] = true
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  ht_advance(net, 500)
+  str_must(exchanged[0], "push exchange succeeded")
+  // Advance 70s (to t=80s, well before original 300s timer and before exp_short=130s).
+  ht_advance(net, 70000)
+  str_must(renew_calls[0] >= 1, "note_renewed woke renew_k before original 300s timer")
+  str_must(link.credential == "cred:after-short:exp:" + exp_next.to_string(), "link renewed to cred:after-short before exp_short")
+  // Advance past exp_short (to t=150s) and verify link stayed up.
+  ht_advance(net, 70000)
+  str_must(!link.gone.is_done() && door.expired_kicks == 0, "link survived past pushed short exp")
+  woke_close(net, client, server)
+}
