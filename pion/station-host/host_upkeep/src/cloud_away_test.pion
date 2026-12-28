@@ -662,3 +662,37 @@ test "cloud away: invalid/shadowed/collated indexes fall back, runtime hint erro
   debug_assert(station_store::cloud_away_counts(db, targets).is_err(), "missing table propagates in cloud_away_counts")
   db.close()
 }
+
+test "cloud away: counts handles same target id mapped to multiple (scope, ws) pairs without double-counting" {
+  let targets = [("t-a", "sc-1", "ws-1"), ("t-a", "sc-2", "ws-2")]
+  for use_idx in [true, false] {
+    let db = caw_t_db(AWAY_TEST_TABLE_DDL)
+    // Conversation matching both sc-1 and sc-2 with different bytes: must count once at max (50 in ws-c).
+    caw_t_seed_row(db, "c-both-diff", "r-1", Some("ws-b"), Some(100L), 10L, 0L, 0L, "sc-1")
+    caw_t_seed_row(db, "c-both-diff", "r-2", Some("ws-c"), Some(100L), 50L, 0L, 0L, "sc-2")
+    // Conversation matching both sc-1 and sc-2 with tied bytes: r-a < r-b picks ws-c, counted once.
+    caw_t_seed_row(db, "c-both-tie", "r-b", Some("ws-b"), Some(100L), 20L, 0L, 0L, "sc-1")
+    caw_t_seed_row(db, "c-both-tie", "r-a", Some("ws-c"), Some(100L), 20L, 0L, 0L, "sc-2")
+    // Conversation matching only sc-1.
+    caw_t_seed_row(db, "c-only1", "r-3", Some("ws-b"), Some(100L), 5L, 0L, 0L, "sc-1")
+    // Conversation owned by ws-1 via sc-1 while also stored in sc-2 in ws-1: must be excluded.
+    caw_t_seed_row(db, "c-both-own", "r-4", Some("ws-1"), Some(100L), 99L, 0L, 0L, "sc-2")
+    caw_t_seed_row(db, "c-both-own", "r-5", Some("ws-1"), Some(100L), 1L, 0L, 0L, "sc-1")
+    if !use_idx {
+      caw_t_exec(db, "DROP INDEX cloud_archives_ws_evicted")
+    }
+    let old_base = if use_idx { OLD_AWAY_SQL } else { OLD_AWAY_UNHINTED_SQL }
+    let want = caw_t_counts_str(caw_t_old_counts(db, old_base, targets))
+    let (got, _vm, idx, fb, _meta, sql) = caw_t_observe_counts(db, targets)
+    let got_s = caw_t_counts_str(got)
+    if use_idx {
+      debug_assert(idx && !fb, "conflict-id indexed path")
+      caw_t_assert_plan_no_scan(caw_t_explain(db, sql, [caw_t_bindings(targets)]), "conflict-id counts")
+    } else {
+      debug_assert(!idx && fb, "conflict-id fallback path")
+    }
+    debug_assert(want == "t-a|ws-b|1|5,t-a|ws-c|2|70", "conflict-id expected old=" + want)
+    debug_assert(got_s == want, "conflict-id mismatch got=" + got_s + " want=" + want)
+    db.close()
+  }
+}

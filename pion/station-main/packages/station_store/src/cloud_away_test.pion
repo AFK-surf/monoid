@@ -51,3 +51,16 @@ test "cloud away: indexed and fallback SQL invariants" {
   expect(AWAY_FALLBACK_EXCEPT_SQL.contains("CASE WHEN EXISTS") && AWAY_FALLBACK_EXCEPT_SQL.contains("NOT IN"), "fallback non-empty except uses CASE WHEN")
   expect(AWAY_COUNTS_FALLBACK_SQL.contains("ORDER BY target_id, ec.ws"), "fallback counts orders output")
 }
+
+test "cloud away: conflicting target ID detector and conflict SQL invariants" {
+  expect(!away_has_conflicting_id([]), "empty")
+  expect(!away_has_conflicting_id([("t-a", "sc-a", "ws-a"), ("t-a", "sc-a", "ws-a")]), "exact duplicate is not conflicting")
+  expect(!away_has_conflicting_id([("t-a", "sc-a", "ws-a"), ("t-b", "sc-a", "ws-a")]), "shared scope distinct id is not conflicting")
+  expect(away_has_conflicting_id([("t-a", "sc-1", "ws-1"), ("t-a", "sc-2", "ws-1")]), "different scope conflicts")
+  expect(away_has_conflicting_id([("t-a", "sc-1", "ws-1"), ("t-a", "sc-1", "ws-2")]), "different ws conflicts")
+  expect(AWAY_COUNTS_CONFLICT_INDEXED_SQL.contains("PARTITION BY t.id, ac.anchor"), "conflict indexed partitions by t.id")
+  expect(AWAY_COUNTS_CONFLICT_INDEXED_SQL.contains("ORDER BY target_id, ws"), "conflict indexed orders output")
+  expect(!AWAY_COUNTS_CONFLICT_FALLBACK_SQL.contains("INDEXED BY"), "conflict fallback has no INDEXED BY")
+  expect(AWAY_COUNTS_CONFLICT_FALLBACK_SQL.contains("PARTITION BY t.id, ac.anchor"), "conflict fallback partitions by t.id")
+  expect(AWAY_COUNTS_CONFLICT_FALLBACK_SQL.contains("ORDER BY target_id, ws"), "conflict fallback orders output")
+}

@@ -453,11 +453,14 @@ let AWAY_COUNTS_CAND_SELECT_SQL : String =
 "SELECT c.conversation_key AS anchor, c.ws AS ws, c.target_id AS rec_tid, c.target_scope AS rec_scope, " +
 "(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes "
 
-let AWAY_COUNTS_TAIL_SQL : String =
+let AWAY_COUNTS_ALIVE_CAND_SQL : String =
 "alive_cand AS MATERIALIZED (" +
 "SELECT cd.anchor, cd.ws, cd.rec_tid, cd.rec_scope, cd.bytes " +
 "FROM cand cd JOIN alive_cw a ON a.anchor = cd.anchor AND a.ws = cd.ws" +
-"), " +
+"), "
+
+let AWAY_COUNTS_TAIL_SQL : String =
+AWAY_COUNTS_ALIVE_CAND_SQL +
 "leg_ids AS MATERIALIZED (" +
 "SELECT DISTINCT rec_tid AS id FROM alive_cand WHERE rec_scope = ''" +
 "), " +
@@ -470,28 +473,36 @@ let AWAY_COUNTS_TAIL_SQL : String =
 "t_eq AS MATERIALIZED (" +
 "SELECT DISTINCT scope, ws, is_leg, lid FROM tg" +
 "), " +
-"per_eq AS (" +
+"ranked AS (" +
 "SELECT e.scope AS t_scope, e.ws AS t_ws, e.is_leg AS is_leg, e.lid AS lid, " +
-"ac.anchor, ac.ws AS ws, ac.rec_tid, ac.bytes, " +
-"ROW_NUMBER() OVER (PARTITION BY e.scope, e.ws, e.is_leg, e.lid, ac.anchor, ac.ws ORDER BY ac.bytes DESC, ac.rec_tid COLLATE BINARY ASC) AS rn " +
+"ac.anchor, ac.ws AS ws, ac.bytes, " +
+"ROW_NUMBER() OVER (PARTITION BY e.scope, e.ws, e.is_leg, e.lid, ac.anchor " +
+"ORDER BY ac.bytes DESC, ac.rec_tid COLLATE BINARY ASC, ac.ws COLLATE BINARY ASC) AS rn " +
 "FROM alive_cand ac CROSS JOIN t_eq e " +
 "WHERE ac.ws <> e.ws AND (ac.rec_scope = e.scope OR (ac.rec_scope = '' AND e.is_leg = 1 AND ac.rec_tid = e.lid))" +
 "), " +
-"ranked AS (" +
-"SELECT t_scope, t_ws, is_leg, lid, anchor, ws, bytes, " +
-"ROW_NUMBER() OVER (PARTITION BY t_scope, t_ws, is_leg, lid, anchor ORDER BY bytes DESC, rec_tid COLLATE BINARY ASC, ws COLLATE BINARY ASC) AS rn2 " +
-"FROM per_eq WHERE rn = 1" +
-"), " +
 "eq_counts AS (" +
 "SELECT t_scope, t_ws, is_leg, lid, ws, COUNT(*) AS n, SUM(bytes) AS bytes " +
-"FROM ranked WHERE rn2 = 1 GROUP BY t_scope, t_ws, is_leg, lid, ws" +
+"FROM ranked WHERE rn = 1 GROUP BY t_scope, t_ws, is_leg, lid, ws" +
 ") " +
 "SELECT tg.id AS target_id, ec.ws, ec.n, ec.bytes " +
 "FROM eq_counts ec " +
 "JOIN tg ON tg.scope = ec.t_scope AND tg.ws = ec.t_ws AND tg.is_leg = ec.is_leg AND tg.lid = ec.lid " +
 "ORDER BY target_id, ec.ws"
 
-let AWAY_COUNTS_INDEXED_SQL : String =
+let AWAY_COUNTS_CONFLICT_TAIL_SQL : String =
+AWAY_COUNTS_ALIVE_CAND_SQL +
+"ranked AS (" +
+"SELECT t.id AS target_id, ac.anchor, ac.ws AS ws, ac.bytes, " +
+"ROW_NUMBER() OVER (PARTITION BY t.id, ac.anchor " +
+"ORDER BY ac.bytes DESC, ac.rec_tid COLLATE BINARY ASC, ac.ws COLLATE BINARY ASC) AS rn " +
+"FROM alive_cand ac CROSS JOIN t " +
+"WHERE ac.ws <> t.ws AND (ac.rec_scope = t.scope OR (ac.rec_scope = '' AND ac.rec_tid = t.id))" +
+") " +
+"SELECT target_id, ws, COUNT(*) AS n, SUM(bytes) AS bytes " +
+"FROM ranked WHERE rn = 1 GROUP BY target_id, ws ORDER BY target_id, ws"
+
+let AWAY_COUNTS_INDEXED_PREFIX_SQL : String =
 "WITH RECURSIVE " + AWAY_TARGET_CTES_SQL + AWAY_SKIP_CTES_SQL +
 "cand AS MATERIALIZED (" + AWAY_COUNTS_CAND_SELECT_SQL +
 "FROM other_wss ow CROSS JOIN main.cloud_archives c INDEXED BY cloud_archives_ws_evicted " +
@@ -505,9 +516,9 @@ let AWAY_COUNTS_INDEXED_SQL : String =
 "AND o.conversation_key = d.anchor AND o.evicted_at IS NOT NULL " +
 "AND (o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id))" +
 ")" +
-"), " + AWAY_COUNTS_TAIL_SQL
+"), "
 
-let AWAY_COUNTS_FALLBACK_SQL : String =
+let AWAY_COUNTS_FALLBACK_PREFIX_SQL : String =
 "WITH " + AWAY_TARGET_CTES_SQL +
 "cand AS MATERIALIZED (" + AWAY_COUNTS_CAND_SELECT_SQL +
 "FROM cloud_archives c " +
@@ -521,7 +532,23 @@ let AWAY_COUNTS_FALLBACK_SQL : String =
 "AND o.conversation_key = d.anchor AND o.evicted_at IS NOT NULL " +
 "AND (o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id))" +
 ")" +
-"), " + AWAY_COUNTS_TAIL_SQL
+"), "
+
+let AWAY_COUNTS_INDEXED_SQL : String = AWAY_COUNTS_INDEXED_PREFIX_SQL + AWAY_COUNTS_TAIL_SQL
+let AWAY_COUNTS_FALLBACK_SQL : String = AWAY_COUNTS_FALLBACK_PREFIX_SQL + AWAY_COUNTS_TAIL_SQL
+let AWAY_COUNTS_CONFLICT_INDEXED_SQL : String = AWAY_COUNTS_INDEXED_PREFIX_SQL + AWAY_COUNTS_CONFLICT_TAIL_SQL
+let AWAY_COUNTS_CONFLICT_FALLBACK_SQL : String = AWAY_COUNTS_FALLBACK_PREFIX_SQL + AWAY_COUNTS_CONFLICT_TAIL_SQL
+
+fn away_has_conflicting_id(targets : Array[(String,String,String)]) -> Bool {
+  let seen : Map[String, (String, String)] = Map::new()
+  for t in targets {
+    match seen.get(t.0) {
+      Some(prev) => if prev.0 != t.1 || prev.1 != t.2 { return true }
+      None => seen.set(t.0, (t.1, t.2))
+    }
+  }
+  false
+}
 
 fn away_is_ident_char(c : Int) -> Bool {
   (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 36
@@ -778,12 +805,12 @@ pub struct CloudAwayCount {
 pub fn cloud_away_counts(db : sql_db::Db, targets : Array[(String,String,String)]) -> Result[Array[CloudAwayCount], sql_db::SqlError] {
   let out : Array[CloudAwayCount] = []
   if targets.length() == 0 { return Ok(out) }
-  let rows = away_query_with(
-    db,
-    [archive_bindings(targets)],
-    AWAY_COUNTS_INDEXED_SQL,
-    AWAY_COUNTS_FALLBACK_SQL,
-  )?
+  let (indexed_sql, fallback_sql) = if away_has_conflicting_id(targets) {
+    (AWAY_COUNTS_CONFLICT_INDEXED_SQL, AWAY_COUNTS_CONFLICT_FALLBACK_SQL)
+  } else {
+    (AWAY_COUNTS_INDEXED_SQL, AWAY_COUNTS_FALLBACK_SQL)
+  }
+  let rows = away_query_with(db, [archive_bindings(targets)], indexed_sql, fallback_sql)?
   for r in rows {
     out.push(CloudAwayCount::{ target_id: text_of(r, "target_id"), ws: text_of(r, "ws"), n: num_of(r, "n").to_int(), bytes: num_of(r, "bytes") })
   }
