@@ -79,7 +79,7 @@ test "w177 personal_arc folder deletion at fixed generation matches a cold list"
   gp_must(core.chat_gen_now() == gen, "folder deletion changed chat")
   let after = carry_value(core, 40)
   let shape = arc_shape(after)
-  gp_must(!shape.contains("folder:one=") && shape.contains("unclassified=only"), shape)
+  gp_must(!shape.contains("folder:one=") && shape.contains(arc_k("only") + "=only"), shape)
   core.rows_memo = views::RowsMemo::new()
   core.chats_windows.forget_made()
   gp_must(base_codec::json_stringify(after) == base_codec::json_stringify(carry_value(core, 40)), "stale body")
