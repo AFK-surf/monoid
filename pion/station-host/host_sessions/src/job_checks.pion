@@ -1,6 +1,8 @@
 import "base_codec"
 import "host_shim"
+import "job_runs"
 import "sql_db"
+import "station_store"
 
 enum CheckResult {
   Success
@@ -63,7 +65,7 @@ fn job_check_watch_exit_in_tx(db : sql_db::Db, id : String, code : Int, at : Int
 }
 
 // The sessions actor handles deadlines even when the account has a queued turn.
-fn expire_job_checks(db : sql_db::Db, now : Int64, data : String) -> Result[Unit, sql_db::SqlError] {
+fn expire_job_checks(db : sql_db::Db, now : Int64, data : String, command_active~ : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Result[Unit, sql_db::SqlError] {
   let due = db.all(
     "SELECT c.job_id, j.state FROM job_checks c INDEXED BY job_checks_due JOIN jobs j ON j.id=c.job_id WHERE c.deadline IS NOT NULL AND c.deadline<=?1 ORDER BY c.deadline LIMIT 64",
     [sql_db::int64_to_json(now)],
@@ -72,8 +74,17 @@ fn expire_job_checks(db : sql_db::Db, now : Int64, data : String) -> Result[Unit
     let id = text_column(row, "job_id")
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let state = text_column(row, "state")
-      if state == "stopped" || state == "paused" {
-        let _ = t.run("UPDATE job_checks SET deadline=NULL WHERE job_id=?1", [base_codec::json_str(id)])?
+      let key = base_codec::json_str(id)
+      let running = command_active(id) || t.first(
+        "SELECT 1 FROM job_runs r INDEXED BY job_runs_by_job JOIN turns u ON u.id=r.turn_id WHERE r.job_id=?1 AND r.outcome='running' AND u.ended_at IS NULL LIMIT 1",
+        [key],
+      )?.is_some()
+      if running {
+        // Check again at a future deadline if the run still has no result. A finish clears it immediately.
+        let _ = t.run("UPDATE job_checks SET deadline=?2 WHERE job_id=?1", [key, sql_db::int64_to_json(now + job_runs::CHECK_GRACE_MS)])?
+        Ok(())
+      } else if state == "stopped" || state == "paused" {
+        let _ = t.run("UPDATE job_checks SET deadline=NULL WHERE job_id=?1", [key])?
         Ok(())
       } else {
         job_check_note_in_tx(t, id, Missed, now, data)
@@ -84,11 +95,24 @@ fn expire_job_checks(db : sql_db::Db, now : Int64, data : String) -> Result[Unit
 }
 
 fn next_job_check_due(db : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
-  match db.first("SELECT MIN(deadline) AS deadline FROM job_checks INDEXED BY job_checks_due WHERE deadline IS NOT NULL", [])? {
+  match db.first("SELECT MIN(c.deadline) AS deadline FROM job_checks c INDEXED BY job_checks_due JOIN jobs j ON j.id=c.job_id WHERE c.deadline IS NOT NULL", [])? {
     Some(row) => {
       let at = int_column(row, "deadline")
       Ok(if at > 0L { Some(at) } else { None })
     }
     None => Ok(None)
+  }
+}
+
+fn push_job_check_warning(w : World, db : sql_db::Db, owner : TurnOwner, thread : Int64, n : Int64) -> Unit {
+  let row = db.first(
+    "SELECT at, text, notice FROM entries WHERE thread=?1 AND n=?2 AND author_kind='station' AND CASE WHEN json_valid(notice) THEN json_extract(notice,'$.key') END IN ('station.notice.jobCheckFailed','station.notice.jobCheckMissed')",
+    [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)],
+  )
+  if let Ok(Some(r)) = row {
+    let code = text_column(r, "notice")
+    if let base_codec::JsonParseResult::Ok(value) = base_codec::json_parse(code) {
+      cloud_notify_station_warning(Some(w), db, owner.data, owner, thread, n, text_column(r, "text"), int_column(r, "at"), notice=Some(station_store::EntryNotice::coded(value)))
+    }
   }
 }

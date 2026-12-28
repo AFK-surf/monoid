@@ -14,6 +14,7 @@ async function loadStationBundle(): Promise<{
     webSocketMessage: (ws: WebSocket, message: string | ArrayBuffer) => Promise<void>;
     webSocketClose: (ws: WebSocket, code: number) => Promise<void>;
     alarm: () => Promise<void>;
+    deliver: (station: string, body: { clearScheduleDue?: true }) => Promise<{ live: boolean }>;
   };
 }> {
   if (!(globalThis as Record<string, unknown>).WebSocketRequestResponsePair) {
@@ -142,10 +143,14 @@ test("station scheduled deadline reports replace, expire once and clear", async 
   const objects = new Map<string, unknown>();
   const alarms: number[] = [];
   let pushes = 0;
+  let failPush = false;
+  let replaceDuringPush: (() => Promise<void>) | undefined;
+  const presence: FakeSocket[] = [];
   const station = new Station({
     id: { name: STATION_ID },
     setWebSocketAutoResponse() {},
-    getWebSockets: () => [],
+    getWebSockets: () => presence,
+    getWebSocketAutoResponseTimestamp: () => new Date(),
     storage: {
       kv: { get: (k: string) => objects.get(k), put: (k: string, v: unknown) => objects.set(k, v), delete: (k: string) => objects.delete(k) },
       getAlarm: async () => null,
@@ -156,6 +161,8 @@ test("station scheduled deadline reports replace, expire once and clear", async 
       stationSaid: async () => [],
       pushTargets: async (id: string, emails: string[], workspace: unknown, managers: boolean) => {
         assert.deepEqual([id, emails, workspace, managers], [STATION_ID, [], null, true]);
+        if (failPush) throw new Error("temporary directory failure");
+        await replaceDuringPush?.();
         pushes++;
         return null;
       },
@@ -187,10 +194,31 @@ test("station scheduled deadline reports replace, expire once and clear", async 
   await say(past + 1);
   await station.alarm();
   assert.equal(pushes, 2);
+  const retryDue = past + 2;
+  await say(retryDue);
+  presence.push(ws);
+  const count = alarms.length;
+  failPush = true;
+  await assert.rejects(station.alarm(), /temporary directory failure/);
+  assert.deepEqual(objects.get("scheduleDue"), { next_due_at: retryDue, alerted: false });
+  assert.equal(alarms.length, count + 1);
+  assert.ok(alarms.at(-1)! > Date.now(), "retry or heartbeat is armed after a failed push");
+  failPush = false;
+  await station.alarm();
+  await station.alarm();
+  assert.equal(pushes, 3);
+  await say(past + 3);
+  replaceDuringPush = () => say(future);
+  await station.alarm();
+  assert.deepEqual(objects.get("scheduleDue"), { next_due_at: future, alerted: false });
+  replaceDuringPush = undefined;
+  await station.deliver(STATION_ID, { clearScheduleDue: true });
+  assert.equal(objects.size, 0);
+  await say(future);
   await say(null);
   await station.alarm();
   assert.equal(objects.size, 0);
-  assert.equal(pushes, 2);
+  assert.equal(pushes, 4);
 });
 
 

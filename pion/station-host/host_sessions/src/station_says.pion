@@ -545,6 +545,7 @@ fn say_station_said(w : World, db : sql_db::Db, actor : TurnOwner, sayer : Stati
   let now_ms = clock_now_ms(w)
   for item in said {
     let (thread, n, session) = item
+    push_job_check_warning(w, db, actor, thread, n)
     match station_said_post_entry(db, owner, sayer, home_ws, thread, n, session, words~, now_ms~) {
       Some((job, expected_ts)) => submit_station_post(w, sayer, job, notice_n=n, expected_ts=expected_ts)
       None => ()

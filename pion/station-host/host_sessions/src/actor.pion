@@ -211,6 +211,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     engine.close()
     return Ok(())
   }
+  if let Err(e) = station_store::ensure_job_runs(db) {
+    let _ = db.stop_off()
+    signal_ready(false)
+    set_active_read_cancel(None)
+    engine.close()
+    if host_runtime::cancelled(stop) { return Ok(()) }
+    return Err("cannot prepare jobs: " + e.message)
+  }
   match open_station_said(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices will not be said in their threads: " + e.message) }
   let schedule = JobSchedule::new(Some(engine.hooks))
   let pending_move_stops : Array[PendingMoveStop] = []
@@ -1171,7 +1179,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let mono = owner.mono_ms()
         let before = schedule_next_due_cached(db, job_check_due_cache, mono, read_due=next_job_check_due)
         let checked = match before {
-          Ok(Some(at)) if at <= checks_now => expire_job_checks(db, checks_now, data)
+          Ok(Some(at)) if at <= checks_now => {
+            let result = expire_job_checks(db, checks_now, data, command_active=fn(id : String) -> Bool { jobs.running_once(id) })
+            say_station_said(w, db, owner, sayer, take_station_said(db))
+            result
+          }
           Ok(_) => Ok(())
           Err(e) => Err(e)
         }

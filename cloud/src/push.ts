@@ -664,5 +664,6 @@ export async function pushStationMissedSchedule(env: Env, station: string): Prom
       tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
     }) });
   }
-  await deliver(env, dir, sends);
+  const delivery = await deliver(env, dir, sends);
+  if (delivery.failed && !delivery.sent) throw new Error("Station schedule push delivery failed");
 }

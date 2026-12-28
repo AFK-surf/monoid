@@ -565,7 +565,7 @@ export class DirectoryStations {
     const now = this.#db.memberships(station);
     if (now.length === 0) {
       // (an org's station stays in its inventory, in no workspace)
-      if (!this.#db.enterprise.deleteUnattachedStation(station, this.#db)) this.#host.disconnect(station);
+      this.#detachUnattached(station);
     } else {
       // Until it hears it, it takes that workspace's members still.
       this.#host.sendState(station, true);
@@ -591,7 +591,7 @@ export class DirectoryStations {
   left(station: string, home: string): void {
     const now = this.#db.memberships(station);
     if (now.length === 0) {
-      if (!this.#db.enterprise.deleteUnattachedStation(station, this.#db)) this.#host.disconnect(station);
+      this.#detachUnattached(station);
       return;
     }
     const promoted = now[0] !== home ? now[0]! : null;
@@ -601,6 +601,14 @@ export class DirectoryStations {
     }
     // Until it hears it, it takes that workspace's members still.
     this.#host.sendState(station, true);
+  }
+
+  #detachUnattached(station: string): void {
+    if (this.#db.enterprise.deleteUnattachedStation(station, this.#db)) {
+      this.#host.deliver("station", station, { clearScheduleDue: true }, { urgent: true, always: true });
+    } else {
+      this.#host.disconnect(station);
+    }
   }
 
   /** Whether a station is enrolled (in some workspace). */

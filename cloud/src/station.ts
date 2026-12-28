@@ -430,6 +430,7 @@ export class Station extends DurableObject<Env> {
   /** What the Directory tells it (directory.ts #deliver): sent on its socket; whether it holds one. */
   async deliver(station: string, body: Delivery): Promise<{ live: boolean }> {
     if (body.capsChanged) this.#lastConnectedAt = null;
+    if (body.clearScheduleDue) this.ctx.storage.kv.delete("scheduleDue");
     // One opening is told as it opens, and is a socket already to the Directory, which would else stop telling it.
     if (this.#opening > 0) {
       if (body.state) this.#toldMeanwhile = true;
@@ -728,17 +729,29 @@ export class Station extends DurableObject<Env> {
     const connected = await this.sweep(now);
     const due = this.ctx.storage.kv.get<StationDue>("scheduleDue");
     let next = connected ? now + SILENT_MS : Infinity;
-    if (due && !due.alerted) {
-      const at = due.next_due_at + STATION_DUE_GRACE_MS;
-      if (at <= now) {
-        this.ctx.storage.kv.put("scheduleDue", { ...due, alerted: true } satisfies StationDue);
-        const station = this.ctx.id.name;
-        if (station) await pushStationMissedSchedule(this.env, station);
-      } else {
-        next = Math.min(next, at);
+    try {
+      if (due && !due.alerted) {
+        const at = due.next_due_at + STATION_DUE_GRACE_MS;
+        if (at > now) {
+          next = Math.min(next, at);
+        } else {
+          const station = this.ctx.id.name;
+          if (station) {
+            await pushStationMissedSchedule(this.env, station);
+            if (this.ctx.storage.kv.get<StationDue>("scheduleDue")?.next_due_at === due.next_due_at) {
+              this.ctx.storage.kv.put("scheduleDue", { ...due, alerted: true } satisfies StationDue);
+            }
+          }
+        }
       }
+    } catch (error) {
+      if (this.ctx.storage.kv.get<StationDue>("scheduleDue")?.next_due_at === due?.next_due_at) {
+        next = Math.min(next, now + 60_000);
+      }
+      throw error;
+    } finally {
+      if (Number.isFinite(next)) await this.#armPresenceAlarm(next);
     }
-    if (Number.isFinite(next)) await this.#armPresenceAlarm(next);
   }
 
   /** Drops its socket if silent at `now`; says whether it is still connected. */
