@@ -2129,7 +2129,12 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   assert.equal(szAfter.present, false);
 
   // ── Gate 12.6: Bidirectional Node -> Pion Live-Job Adoption & Revocation Kill (P1-3, P1-9) ──
-  assert.equal(isAlive(liveNodePgid), true);
+  if (!isAlive(liveNodePgid)) {
+    const db = new DatabaseSync(nodeDbPath, { readOnly: true });
+    const row = JSON.stringify(db.prepare("SELECT * FROM jobs WHERE id = ?").get("job_node_live_handover"));
+    db.close();
+    assert.fail(`the adopted live job ended before its revoke\njob: ${row}\nfirst rig: ${rig.stderr()}\nrestarted rig: ${resumed.stderr()}`);
+  }
   await peerRpc(peerA, rigId, resumedAddr, wsA, {
     method: "rig.revoke",
     signed: owner.says("revoke", { v: 1, sub: owner.sub, rig: rigId, ws: wsA, request: "req-handover", at: nowSec + 2 }),
