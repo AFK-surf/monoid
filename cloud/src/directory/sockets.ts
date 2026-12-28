@@ -1,4 +1,4 @@
-import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap, requiresOneway, requiresOnewayCtrl } from "../station-caps";
+import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, CAP_SCHEDULE_DUE, hasCap, requiresOneway, requiresOnewayCtrl } from "../station-caps";
 import { handleRigRevokePut, rigRevokeBatchFrame } from "../rig-revoke";
 import type { Env } from "../env";
 import { clock, denied, nowSeconds } from "../auth";
@@ -10,6 +10,7 @@ import { personalHead, type PersonalEntry } from "../personal-lock";
 import { allRelayUrls, MAX_RELAYS, parseRelays, relays, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, Role, StationEvent } from "../types";
 import { isSocketOpen, sendIfOpen } from "../ws-send";
+import { stationDueFrom } from "../station-due";
 import { DirectoryOutbox, type Target } from "./outbox";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type OutboxKind, type PersonLockAsk } from "./types";
@@ -585,6 +586,7 @@ export class DirectorySockets {
     // One socket per station: a reconnect replaces the one it gave up on.
     for (const old of this.presence(station)) this.drop(old, CLOSE.replaced, "replaced");
     this.#db.run("UPDATE stations SET last_seen = ?, version = COALESCE(?, version) WHERE id = ?", nowSeconds(), header(request, "version"), station);
+    const hadDue = this.#db.stationHasCap(station, CAP_SCHEDULE_DUE);
     this.#db.recordStationCaps(station, header(request, "caps") ?? "", this.#host);
     const frame = this.frame(station);
     if (frame === null) return Response.json({ error: "station_removed" }, { status: 404 });
@@ -610,6 +612,9 @@ export class DirectorySockets {
     await this.#member(pair[1], station, this.frame(station));
     if (!isSocketOpen(pair[1])) return Response.json({ error: "station_disconnected" }, { status: 503 });
     await this.#earlier(Date.now() + SILENT_MS);
+    if (isSocketOpen(pair[1]) && hadDue && !hasCap(header(request, "caps"), CAP_SCHEDULE_DUE)) {
+      this.#db.ctx.waitUntil(this.#db.env.STATIONS.getByName(station).stationScheduleDue(station, null));
+    }
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -753,6 +758,13 @@ export class DirectorySockets {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment;
     if (typeof message !== "string" || !("station" in attachment)) return;
+    if (attachment.dropped || !isSocketOpen(ws)) return;
+    let due: number | null | undefined;
+    try { due = stationDueFrom(JSON.parse(message)); } catch { return; }
+    if (due !== undefined) {
+      if (hasCap(attachment.caps, CAP_SCHEDULE_DUE)) await this.#db.env.STATIONS.getByName(attachment.station).stationScheduleDue(attachment.station, due);
+      return;
+    }
     await this.said(attachment.station, message, (frame) => {
       const latest = ws.deserializeAttachment() as Attachment | null;
       if (latest && "station" in latest) sendIfOpen(ws, frame);

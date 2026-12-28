@@ -49,6 +49,9 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.notice.failed本轮出错，回复即可重试本輪出錯，回覆即可重試This turn failed; reply to retryこのターンでエラーが発生しました。返信すると再試行します이번 턴에 오류가 발생했습니다. 답장하면 다시 시도합니다
   #|station.notice.failedWhy本轮出错：{why}本輪出錯：{why}This turn failed: {why}このターンでエラーが発生しました：{why}이번 턴에 오류가 발생했습니다: {why}
   #|station.notice.file（文件）（檔案）(File)（ファイル）(파일)
+  #|station.notice.jobCheckFailed{name}：检查失败或没有回执。请查看任务日志。{name}：檢查失敗或沒有回報。請查看任務記錄。{name}: a check failed or ended without a result. Open the job log to see what happened.{name}：チェックが失敗したか、結果が報告されませんでした。ジョブのログを確認してください。{name}: 점검이 실패했거나 결과를 보고하지 않았습니다. 작업 로그를 확인하세요.
+  #|station.notice.jobCheckMissed{name}：检查逾期或结束时没有回执。请查看任务日志。{name}：檢查逾期或結束時沒有回報。請查看任務記錄。{name}: a check missed its deadline or stopped without a result. Open the job log to see what happened.{name}：チェックが期限を過ぎたか、結果を報告せずに終了しました。ジョブのログを確認してください。{name}: 점검 시간이 지났거나 결과를 보고하지 않고 종료되었습니다. 작업 로그를 확인하세요.
+  #|station.notice.jobCheckRecovered{name}：检查已恢复并报告成功。{name}：檢查已恢復並回報成功。{name}: a check reported success again.{name}：チェックが復旧し、成功が報告されました。{name}: 점검이 복구되어 성공을 보고했습니다.
   #|station.notice.limitShown这个账号的 {model} 额度已用完這個帳號的 {model} 額度已用完{model} limit reachedこのアカウントの {model} 利用枠に達しました{model} 한도에 도달함
   #|station.notice.limitShownAccount这个账号的额度已用完這個帳號的額度已用完Account quota reachedこのアカウントの利用枠に達しました계정 한도에 도달함
   #|station.notice.loginWithin{text}（{minutes} 分钟内完成登录）{text}（{minutes} 分鐘內完成登入）{text} (log in within {minutes} min){text}（{minutes} 分以内にサインインしてください）{text} ({minutes}분 이내에 로그인 완료)

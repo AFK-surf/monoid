@@ -13,8 +13,19 @@ async function loadStationBundle(): Promise<{
     rpc: (station: string, req: { method: string; params?: Record<string, unknown>; actor?: { email?: string; sub?: string } }, timeoutMs?: number) => Promise<unknown>;
     webSocketMessage: (ws: WebSocket, message: string | ArrayBuffer) => Promise<void>;
     webSocketClose: (ws: WebSocket, code: number) => Promise<void>;
+    alarm: () => Promise<void>;
   };
 }> {
+  if (!(globalThis as Record<string, unknown>).WebSocketRequestResponsePair) {
+    (globalThis as Record<string, unknown>).WebSocketRequestResponsePair = class {
+      request: string;
+      response: string;
+      constructor(request: string, response: string) {
+        this.request = request;
+        this.response = response;
+      }
+    };
+  }
   const cloudSrc = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
   const cfStubPlugin: esbuild.Plugin = {
     name: "cf-stubs",
@@ -96,16 +107,6 @@ class FakeSocket {
 }
 
 async function makeStationObject(sockets: FakeSocket[]) {
-  if (!(globalThis as Record<string, unknown>).WebSocketRequestResponsePair) {
-    (globalThis as Record<string, unknown>).WebSocketRequestResponsePair = class {
-      request: string;
-      response: string;
-      constructor(request: string, response: string) {
-        this.request = request;
-        this.response = response;
-      }
-    };
-  }
   const { Station } = await loadStationBundle();
   const ctx = {
     setWebSocketAutoResponse() {},
@@ -135,6 +136,62 @@ async function makeStationObject(sockets: FakeSocket[]) {
 }
 
 const STATION_ID = "a".repeat(64);
+
+test("station scheduled deadline reports replace, expire once and clear", async () => {
+  const { Station } = await loadStationBundle();
+  const objects = new Map<string, unknown>();
+  const alarms: number[] = [];
+  let pushes = 0;
+  const station = new Station({
+    setWebSocketAutoResponse() {},
+    getWebSockets: () => [],
+    storage: {
+      kv: { get: (k: string) => objects.get(k), put: (k: string, v: unknown) => objects.set(k, v), delete: (k: string) => objects.delete(k) },
+      getAlarm: async () => null,
+      setAlarm: async (at: number) => { alarms.push(at); },
+    },
+  }, {
+    DIRECTORY: { getByName: () => ({
+      stationSaid: async () => [],
+      pushTargets: async (id: string, emails: string[], workspace: unknown, managers: boolean) => {
+        assert.deepEqual([id, emails, workspace, managers], [STATION_ID, [], null, true]);
+        pushes++;
+        return null;
+      },
+    }) },
+  });
+  const ws = new FakeSocket({ station: STATION_ID, caps: "schedule-due", at: Date.now(), gen: 1 });
+  const send = (frame: object) => station.webSocketMessage(ws as unknown as WebSocket, JSON.stringify(frame));
+  const say = (next_due_at: number | null) => send({ type: "schedule_due", next_due_at });
+  const future = Date.now() + 600_000;
+  const past = Date.now() - 600_000;
+
+  await send({ type: "schedule_due" });
+  await send({ type: "schedule_due", next_due_at: "sensitive task name" });
+  assert.equal(objects.size, 0);
+  assert.equal(alarms.length, 0);
+  await say(future);
+  assert.equal(alarms.at(-1), future + 120_000);
+  await station.alarm();
+  assert.equal(pushes, 0);
+  await say(past);
+  await station.alarm();
+  await station.alarm();
+  await say(past);
+  await station.alarm();
+  assert.equal(pushes, 1);
+  await say(future);
+  await station.alarm();
+  assert.equal(pushes, 1);
+  await say(past + 1);
+  await station.alarm();
+  assert.equal(pushes, 2);
+  await say(null);
+  await station.alarm();
+  assert.equal(objects.size, 0);
+  assert.equal(pushes, 2);
+});
+
 
 test("Station.rpc round-trips, enforces caps/offline/concurrency/size/timeout, and ignores stale sockets", async () => {
   // Offline

@@ -12,7 +12,7 @@ import type { Env } from "./env";
 import { APNS_MAX_BYTES, apnsActivity, apnsAlertJson, apnsKeys, apnsPushAny } from "./apns";
 import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
 import { fcmPushAny, serviceAccounts } from "./fcm";
-import { isLang, langOf, requestLang, type Lang } from "./i18n.ts";
+import { isLang, langOf, requestLang, tr, type Lang } from "./i18n.ts";
 import { productOf } from "../../client/i18n/brand.ts";
 import { pushNoticeCode } from "./pushCode.ts";
 import { supersededBy } from "./pushProduct.ts";
@@ -641,4 +641,28 @@ export async function lockRequestPush(env: Env, devices: PushRegistration[], wor
     sends.push({ device, said: () => ({ type: "notice", kind: "approve", title: line(title), body: noticeBodyFor(device.shows, "approve", name, undefined, device.lang, words), tag: `${workspace}/${tag}`, url: `/w/${workspace}/security`, workspace, at: String(clock.now()) }) });
   }
   return (await deliver(env, dir, sends)).sent;
+}
+
+/** The earliest schedule on a station went past its deadline. Use the station's registered workspace managers. */
+export async function pushStationMissedSchedule(env: Env, station: string): Promise<void> {
+  const dir = env.DIRECTORY.getByName("primary");
+  const targets = await dir.pushTargets(station, [], null, true);
+  if (!targets) return;
+  const { workspace } = targets;
+  const now = clock.now();
+  const at = String(now);
+  const seen = new Set<string>();
+  const sends: Send[] = [];
+  for (const device of targets.normalManagers ?? targets.managers ?? []) {
+    const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
+    if (seen.has(key) || !shown(device.shows, "failed", workspace) || resting(device.shows, now)) continue;
+    seen.add(key);
+    sends.push({ device, said: () => ({
+      type: "notice", kind: "failed", workspace, at,
+      title: tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: station.slice(0, 8) }),
+      body: tr(device.lang ?? "zh", "cloud.notice.stationScheduleMissed"),
+      tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
+    }) });
+  }
+  await deliver(env, dir, sends);
 }

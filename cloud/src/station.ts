@@ -1,4 +1,4 @@
-import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, CAP_ORG_RPC, hasCap, requiresOneway, requiresOnewayCtrl } from "./station-caps";
+import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, CAP_ORG_RPC, CAP_SCHEDULE_DUE, hasCap, requiresOneway, requiresOnewayCtrl } from "./station-caps";
 // One station's own object, named by its key (hex): its presence socket (hibernatable, so an idle one costs nothing),
 // and whether it is enrolled, which every request it signs asks (tracing.ts stationSender). What it is told (where it
 // is, its peers, what is revoked: the `state` frame) stays the Directory's: this object reads it there as the socket
@@ -22,6 +22,10 @@ import {
   type RigRevokeSyncResult,
 } from "./rig-revoke";
 import { isSocketOpen, sendIfOpen } from "./ws-send";
+import { pushStationMissedSchedule } from "./push";
+import { stationDueFrom, STATION_DUE_GRACE_MS } from "./station-due";
+
+type StationDue = { station: string; next_due_at: number; alerted: boolean };
 
 /** How long a station's socket opening is taken as noted (`fetch`): one replacing it meanwhile, same version, only reads its state. */
 const STATION_SEEN_WINDOW_SEC = 300;
@@ -299,6 +303,7 @@ export class Station extends DurableObject<Env> {
             this.#drop(old, CLOSE.replaced, "replaced");
           }
           this.#abortedGen = 0;
+          if (!hasCap(caps, CAP_SCHEDULE_DUE)) this.ctx.storage.kv.delete("scheduleDue");
           const pair = new WebSocketPair();
           client = pair[0];
           server = pair[1];
@@ -357,7 +362,7 @@ export class Station extends DurableObject<Env> {
         if (told!) await this.#sendState(station);
       }
       if (isSocketOpen(server!) && (await this.ctx.storage.getAlarm()) === null) {
-        await this.ctx.storage.setAlarm(Date.now() + SILENT_MS); // timer: a heartbeat's check, the station's pings
+        await this.#armPresenceAlarm(Date.now() + SILENT_MS);
       }
     } catch (error) {
       postError = error;
@@ -581,6 +586,7 @@ export class Station extends DurableObject<Env> {
     this.#lastConnectedAt = null;
     this.#failPendingRpcs(null, "station_removed");
     this.ctx.storage.kv.delete("enrolled");
+    this.ctx.storage.kv.delete("scheduleDue");
     for (const ws of this.#open()) this.#drop(ws, CLOSE.removed, "station_removed");
   }
 
@@ -604,17 +610,42 @@ export class Station extends DurableObject<Env> {
     }
   }
 
+  // Called only by the authenticated presence socket, or by the Directory when it holds that socket.
+  async stationScheduleDue(station: string, next: number | null): Promise<void> {
+    if (next === null) {
+      this.ctx.storage.kv.delete("scheduleDue");
+      return;
+    }
+    const prior = this.ctx.storage.kv.get<StationDue>("scheduleDue");
+    if (prior?.next_due_at === next) {
+      if (prior.alerted) return;
+    } else {
+      this.ctx.storage.kv.put("scheduleDue", { station, next_due_at: next, alerted: false } satisfies StationDue);
+    }
+    await this.#armPresenceAlarm(next + STATION_DUE_GRACE_MS);
+  }
+
+  async #armPresenceAlarm(at: number): Promise<void> {
+    const existing = await this.ctx.storage.getAlarm();
+    if (existing === null || at < existing) await this.ctx.storage.setAlarm(at); // timer: presence heartbeat or scheduled check deadline
+  }
+
   /** "ping" is answered by the runtime; what else a station says (of the workspace locks, of its ways) is answered by
    * the Directory. `person_lock.get` asks are authorized synchronously by the Directory and fanned out directly to each
    * Account DO so each root's entries travel in their own independent RPC (avoiding single-RPC batch size limits and
    * isolating individual Account failures). */
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return;
-    const { station, origin } = ws.deserializeAttachment() as Attachment;
+    const { station, origin, caps, dropped } = ws.deserializeAttachment() as Attachment;
     let parsed: { type?: unknown; id?: unknown; status?: unknown; body?: unknown } | null = null;
     try {
       parsed = JSON.parse(message) as { type?: unknown; id?: unknown; status?: unknown; body?: unknown } | null;
     } catch {
+      return;
+    }
+    const due = stationDueFrom(parsed);
+    if (due !== undefined) {
+      if (hasCap(caps, CAP_SCHEDULE_DUE) && !dropped && isSocketOpen(ws)) await this.stationScheduleDue(station, due);
       return;
     }
     if (parsed !== null && typeof parsed === "object" && parsed.type === "org_rpc_reply") {
@@ -693,7 +724,20 @@ export class Station extends DurableObject<Env> {
   // socket is open an alarm looks at that every SILENT_MS and drops it when silent, so when it was last here (the
   // console's and the app's last seen) is when it went, not when the runtime happened to notice.
   async alarm(): Promise<void> {
-    if (await this.sweep(Date.now())) await this.ctx.storage.setAlarm(Date.now() + SILENT_MS); // timer: a heartbeat's check, the station's pings
+    const now = Date.now();
+    const connected = await this.sweep(now);
+    const due = this.ctx.storage.kv.get<StationDue>("scheduleDue");
+    let next = connected ? now + SILENT_MS : Infinity;
+    if (due && !due.alerted) {
+      const at = due.next_due_at + STATION_DUE_GRACE_MS;
+      if (at <= now) {
+        this.ctx.storage.kv.put("scheduleDue", { ...due, alerted: true } satisfies StationDue);
+        await pushStationMissedSchedule(this.env, due.station);
+      } else {
+        next = Math.min(next, at);
+      }
+    }
+    if (Number.isFinite(next)) await this.#armPresenceAlarm(next);
   }
 
   /** Drops its socket if silent at `now`; says whether it is still connected. */

@@ -52,7 +52,7 @@ pub fn connect_ws_headers(
     fn(prefix : String) -> Result[String, String] {
       key.sign(prefix + "-station-connect-v1:" + origin + ":" + station + ":" + ts.to_string())
     },
-    extra=if spec.connect_path == "/v1/stations/connect" { [("version", version), ("caps", STATION_CAP_ORG_ONEWAY + "," + STATION_CAP_ORG_RPC + "," + STATION_CAP_ORG_ONEWAY_CTRL)] } else { [("version", version)] },
+    extra=if spec.connect_path == "/v1/stations/connect" { [("version", version), ("caps", STATION_CAP_ORG_ONEWAY + "," + STATION_CAP_ORG_RPC + "," + STATION_CAP_ORG_ONEWAY_CTRL + ",schedule-due")] } else { [("version", version)] },
   )
 }
 

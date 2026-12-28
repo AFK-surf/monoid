@@ -23,7 +23,10 @@ pub struct ScheduleFired {
   command : String
   run_id : String
   manual : Bool
+  missed : Bool
 }
+
+let CHECK_GRACE_MS : Int64 = 120000L
 
 /// How many jobs a chat may have up at once, its schedules (paused ones too) among them.
 pub let JOBS_HELD_MOST : Int = 20
@@ -206,7 +209,13 @@ fn schedule_fire_or_advance_in_tx(t : sql_db::Db, job_id : String, due_at : Int6
   let r = took[0]
   let fired = fired_of(r, "", false)
   let run = job_run_open_in_tx(t, job_id, "schedule", now_ms, fired.prompt)?
-  Ok((Some(ScheduleFired::{ ..fired, run_id: run }), true))
+  let deadline = next.unwrap_or(now_ms + CHECK_GRACE_MS)
+  let _ = t.run(
+    "INSERT INTO job_checks(job_id, deadline) VALUES(?1, ?2) ON CONFLICT(job_id) DO UPDATE SET deadline=excluded.deadline",
+    [base_codec::json_str(job_id), sql_db::int64_to_json(deadline)],
+  )?
+  let missed = slot != due_at.to_string() || now_ms - due_at > CHECK_GRACE_MS
+  Ok((Some(ScheduleFired::{ ..fired, run_id: run, missed }), true))
 }
 
 /// Schedule `job_id`, due as of `due_at` (its `next_run_at` as read), fired for slot `slot` at `now_ms`: the slot taken
@@ -334,6 +343,7 @@ fn fired_of(r : Map[String, base_codec::Json], run : String, manual : Bool) -> S
     command,
     run_id: run,
     manual,
+    missed: false,
   }
 }
 

@@ -1,7 +1,8 @@
 export const CAP_ORG_ONEWAY = "org-oneway";
 export const CAP_ORG_RPC = "org-rpc";
 export const CAP_ORG_ONEWAY_CTRL = "org-oneway-ctrl";
-const KNOWN_CAPS = new Set([CAP_ORG_ONEWAY, CAP_ORG_RPC, CAP_ORG_ONEWAY_CTRL]);
+export const CAP_SCHEDULE_DUE = "schedule-due";
+const KNOWN_CAPS = new Set([CAP_ORG_ONEWAY, CAP_ORG_RPC, CAP_ORG_ONEWAY_CTRL, CAP_SCHEDULE_DUE]);
 
 /** Capabilities describe the current station binary. They never grant a workspace access. */
 export function stationCaps(input: unknown): string {

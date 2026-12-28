@@ -47,6 +47,9 @@ pub let JOB_RUNS_SCHEMA : ImmArray[String] = [
   "CREATE TABLE IF NOT EXISTS job_runs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, trigger_kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', trigger_text TEXT NOT NULL DEFAULT '', turn_id TEXT, bound_at INTEGER, history_entry INTEGER, message_seq INTEGER, exit_code INTEGER)",
   "CREATE INDEX IF NOT EXISTS job_runs_by_job ON job_runs (job_id, started_at DESC)",
   "CREATE INDEX IF NOT EXISTS job_runs_by_turn ON job_runs (turn_id) WHERE turn_id IS NOT NULL AND outcome = 'running'",
+  "CREATE TABLE IF NOT EXISTS job_checks (job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, failures INTEGER NOT NULL DEFAULT 0, reported_at INTEGER, deadline INTEGER)",
+  "CREATE INDEX IF NOT EXISTS job_checks_due ON job_checks(deadline) WHERE deadline IS NOT NULL",
+  "CREATE TRIGGER IF NOT EXISTS job_checks_stop AFTER UPDATE OF state ON jobs WHEN NEW.state IN ('paused', 'stopped') AND OLD.state <> NEW.state BEGIN UPDATE job_checks SET deadline = NULL WHERE job_id = NEW.id AND deadline IS NOT NULL; END",
   // (what each move back's stop of a schedule did here, by the `op` its asker keeps: schedule_store.pion
   // `move_job_stop_said`)
   "CREATE TABLE IF NOT EXISTS move_job_stops (op TEXT PRIMARY KEY, session_key TEXT NOT NULL, job_id TEXT NOT NULL, snapshot TEXT NOT NULL, created_at INTEGER NOT NULL)",
