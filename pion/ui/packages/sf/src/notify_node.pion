@@ -424,6 +424,7 @@ pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, n
   }
   let lit = fn() { on() && action() == "" }
   headless::toggle(made_for=loc, parent, .Button, name, lit, fn(_) { press() }, disabled=busy, fn(t, _) {
+    hand_since_rest_node(t, busy)
     t
     .grow(.Is(1.0), loc="src/controls/notify_node.pion@ui")
     .basis(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui")

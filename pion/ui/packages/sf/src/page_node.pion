@@ -2178,11 +2178,12 @@ fn comma_knob_way(at : view::View, on : () -> Bool) -> (view::View) -> Double {
 /// Switch `sw` in `at` while what it was turned to is on its way (`busy`): a ring turning in the middle of its `knob`
 /// and going where that goes, in the track's own accent while `on`, in grey while not (the knob is white whatever the
 /// theme), in and out on one way. From its work's beginning to its end, and while it waits for another's (`held`), it
-/// takes no press (a hand on it by then let go of), so no key or focus either, and is read out as one that cannot be
-/// turned; a press on it presses no row it stands in.
+/// takes no press (a hand on it by then let go of, one from before it is drawn done none of its: hand_since_rest_node),
+/// so no key or focus either, and is read out as one that cannot be turned; a press on it presses no row it stands in.
 fn switch_at_work_node(at : view::View, sw : view::View, on : () -> Bool, disabled : () -> Bool, busy : () -> Bool, held : () -> Bool, knob : SwitchKnob) -> Unit {
   let kept = fn() { busy() || held() }
   sw.presses(.By(fn() { !kept() && !disabled() })) |> ignore
+  hand_since_rest_node(sw, kept)
   let way = motion::NodeWay::new(if signals::untracked(busy) { 1.0 } else { 0.0 })
   at.show(fn() { kept() || way.shown(at) > 0.0 }, at_once=true, fn(o) {
     // (over the switch, taking its presses till it is answered)
