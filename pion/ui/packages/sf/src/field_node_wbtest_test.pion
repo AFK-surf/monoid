@@ -188,6 +188,9 @@ test "input_node in a layer that gives it the focus as it opens: opened, its; cl
     open.set(true)
     t.draw()
     let inside = collections::opt_map(t.focused(), fn(s) { s.label })
+    // (opened again: what was typed kept, the whole of it picked, so what is typed next takes its place)
+    let kept = (f.text(), f.selection())
+    if kept != (if word == "甲" { ("", (0, 0)) } else { ("甲", (0, 1)) }) { panic("as it opens for \{word}: \{kept.0}, \{kept.1.0} to \{kept.1.1}") }
     t.type_text(word)
     open.set(false)
     t.draw()

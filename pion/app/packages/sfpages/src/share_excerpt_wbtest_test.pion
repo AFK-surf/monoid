@@ -620,6 +620,12 @@ test "excerpt md: a list's dot and a task's box stand on the middle of their wor
     if dots.length() != 3 || boxes.length() != 1 { panic("\{at}: \{dots.length()} dots, \{boxes.length()} boxes") }
     let dot_off = dots[0].1 + dots[0].3 / 2.0 - mid("圆点项")
     let box_off = boxes[0].1 + boxes[0].3 / 2.0 - mid("已完成")
+    // (the last wraps: its dot by its first line, as high as the one line of the first, not by the middle of them all)
+    let (_, _, _, line) = collections::opt_unwrap(t.rect_of("圆点项"))
+    let (_, ly, _, lh) = collections::opt_unwrap(t.rect_of("很长的一项"))
+    if lh < line * 1.9 { panic("\{at}: the long item does not wrap") }
+    let long_off = dots[2].1 + dots[2].3 / 2.0 - (ly + line / 2.0)
+    if long_off.abs() > 0.75 { panic("\{at}: the long item's dot \{dmath::format_double_shortest(long_off)} off its first line") }
     if dot_off.abs() > 0.75 || box_off.abs() > 0.75 {
       panic("\{at}: the dot \{dmath::format_double_shortest(dot_off)} and the box \{dmath::format_double_shortest(box_off)} off their lines")
     }

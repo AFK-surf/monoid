@@ -16,30 +16,72 @@ fn cull_drawn(t : ui::Tester) -> (Int, Int) {
 }
 
 ///|
-/// What of the last frame is seen in the window (`w` by `h`), cut by what cuts it: each instance's kind and the part of
-/// its rect that shows (x0, y0, x1, y1). A list kept holds rows past the window too, drawn or not.
-fn cull_seen(t : ui::Tester, w : Double, h : Double) -> Array[(Int, Double, Double, Double, Double)] {
-  let out = []
-  for d in t.drawn_cut() {
-    let (kind, x, y, iw, ih, cut) = d
+/// One instance as it is seen: its kind, the part of its rect that shows (x0, y0, x1, y1), and what it is a picture of:
+/// its opacity, its image and where in its texture it is taken from (a glyph's in the atlas, a picture's in its image).
+struct CullSeen {
+  kind : Int
+  at : Array[Double]
+  look : Array[Double]
+}
+
+///|
+/// What of the last frame is seen in the window (`w` by `h`), cut by what cuts it. A list kept holds rows past the
+/// window too, drawn or not; what is wholly clear is not seen.
+fn cull_seen(t : ui::Tester, w : Double, h : Double) -> Array[CullSeen] {
+  let out : Array[CullSeen] = []
+  let inst = t.drawn_instances()
+  let cuts = t.drawn_cut()
+  for k in 0..<cuts.length() {
+    let (kind, x, y, iw, ih, cut) = cuts[k]
+    let d = inst[k]
     let x0 = sf::dmax(sf::dmax(x, cut.0), 0.0)
     let y0 = sf::dmax(sf::dmax(y, cut.1), 0.0)
     let x1 = sf::dmin(sf::dmin(x + iw, cut.2), w)
     let y1 = sf::dmin(sf::dmin(y + ih, cut.3), h)
-    if x1 > x0 && y1 > y0 {
-      out.push((kind, x0, y0, x1, y1))
+    if x1 > x0 && y1 > y0 && d[11] > 0.0 {
+      let look = if cull_word(kind) || kind == 4 { [d[11], d[20], d[12], d[13], d[14], d[15]] } else { [d[11]] }
+      out.push(CullSeen::{ kind: kind, at: [x0, y0, x1, y1], look: look })
     }
   }
   out
 }
 
 ///|
-/// Those of `was` that `now` has not where they were (each edge within half a point).
-fn cull_missing(was : Array[(Int, Double, Double, Double, Double)], now : Array[(Int, Double, Double, Double, Double)]) -> Array[(Int, Double, Double, Double, Double)] {
+/// Whether an instance of this kind is a word's glyph (7 one in liquid glass).
+fn cull_word(kind : Int) -> Bool {
+  kind == 1 || kind == 7
+}
+
+///|
+fn cull_near(a : Array[Double], b : Array[Double], most : Double) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if (a[i] - b[i]).abs() >= most { return false }
+  }
+  true
+}
+
+///|
+/// `d`, a picture's image not told from another's (its id as it was handed over; where in it, and its opacity, still are).
+fn cull_any_image(d : CullSeen) -> CullSeen {
+  if d.kind != 4 { return d }
+  CullSeen::{ kind: d.kind, at: d.at, look: [d.look[0], 0.0, d.look[2], d.look[3], d.look[4], d.look[5]] }
+}
+
+///|
+/// Those of `was` that `now` has not where they were (each edge within half a point), as they looked: each of `now`
+/// stands for one of them alone, so two letters are never found in one.
+fn cull_missing(was : Array[CullSeen], now : Array[CullSeen]) -> Array[CullSeen] {
+  let taken = collections::arr_makei(now.length(), fn(_) { false })
   collections::arr_filter(was, fn(a) {
-    !collections::arr_any(now, fn(b) {
-      a.0 == b.0 && (a.1 - b.1).abs() < 0.5 && (a.2 - b.2).abs() < 0.5 && (a.3 - b.3).abs() < 0.5 && (a.4 - b.4).abs() < 0.5
-    })
+    for i in 0..<now.length() {
+      let b = now[i]
+      if !taken[i] && a.kind == b.kind && cull_near(a.at, b.at, 0.5) && cull_near(a.look, b.look, 0.001) {
+        taken[i] = true
+        return false
+      }
+    }
+    true
   })
 }
 
@@ -52,7 +94,8 @@ fn cull_faults(film : Bool, most : Int) -> Array[String] {
   t.draw()
   let (page, _) = cull_drawn(t)
   let seen = cull_seen(t, 390.0, 844.0)
-  let thumb = collections::arr_filter(seen, fn(d) { d.0 == 4 && d.1 <= x && x <= d.3 && d.2 <= y && y <= d.4 })
+  let thumb = collections::arr_filter(seen, fn(d) { d.kind == 4 && d.at[0] <= x && x <= d.at[2] && d.at[1] <= y && y <= d.at[3] })
+  let letters = collections::arr_filter(seen, fn(d) { cull_word(d.kind) })
   let faults : Array[String] = []
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
@@ -66,6 +109,11 @@ fn cull_faults(film : Bool, most : Int) -> Array[String] {
     if n > most || glyphs > 0 {
       faults.push("\{when}: \{n} instances, \{glyphs} glyphs; at most \{most} and no words expected (the page's \{page})")
     }
+    // (nor a word of the page's in liquid glass, as its bars': the viewer's own, a film's times, are others)
+    let left = letters.length() - cull_missing(letters, cull_seen(t, 390.0, 844.0)).length()
+    if left > 0 {
+      faults.push("\{when}: \{left} of the page's letters drawn under the viewer")
+    }
   }
   t.back()
   if film {
@@ -76,11 +124,13 @@ fn cull_faults(film : Bool, most : Int) -> Array[String] {
   if now.length() < seen.length() {
     faults.push("closed: \{now.length()} instances seen in the window, the page's \{seen.length()}")
   }
-  // (the thumbnail and every letter of the page back where they were)
-  if thumb.is_empty() || !cull_missing(thumb, now).is_empty() {
+  // (the thumbnail and every letter of the page back where they were; a film's is the still of where it was let go, just
+  // answered: another image, taken whole from the same place)
+  let back = if film { collections::arr_map(now, fn(d) { cull_any_image(d) }) } else { now }
+  let thumb = if film { collections::arr_map(thumb, fn(d) { cull_any_image(d) }) } else { thumb }
+  if thumb.is_empty() || !cull_missing(thumb, back).is_empty() {
     faults.push("closed: the thumbnail not back at its place")
   }
-  let letters = collections::arr_filter(seen, fn(d) { d.0 == 1 })
   let gone = cull_missing(letters, now)
   if letters.is_empty() || !gone.is_empty() {
     faults.push("closed: \{gone.length()} of the page's \{letters.length()} letters not back")

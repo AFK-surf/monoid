@@ -768,8 +768,12 @@ test "multi-select options card at 320w and 390w with 1.3x font scale: zero trun
     t.run_for(ui::move_most_ms)
     let cut = collections::arr_filter(t.words(), fn(x) { x.0.ends_with("…") })
     if !(cut.is_empty()) { panic(name + ": unexpected ellipsis truncation") }
-    // (short, the row may end past this window's foot, as in a chat's list, which scrolls: that alone let be)
-    let past_foot = if h < 480.0 { "(at 0,0 \{dmath::format_double_shortest(w)}×\{dmath::format_double_shortest(h)}, node 1), its height said, by " } else { "" }
+    // (on a phone this short the row may end past this window's foot, as in a chat's list, which scrolls: that alone let
+    // be, and nothing of it over the window's head, which would be said the same way)
+    let short = platform == 2 && h < 480.0
+    let over_head = collections::arr_filter(t.words(), fn(x) { x.2 < 0.0 })
+    if !(over_head.is_empty()) { panic(name + ": words over the window's head: " + over_head[0].0) }
+    let past_foot = if short { "(at 0,0 \{dmath::format_double_shortest(w)}×\{dmath::format_double_shortest(h)}, node 1), its height said, by " } else { "" }
     (match dec_multi_audit(t, name, past_foot=past_foot) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   }
   // Measure live node delta: multi-select vs identical 3-option single-select card (must be <= 8).

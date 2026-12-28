@@ -431,7 +431,7 @@ test "Garden's cards fit the narrowest phone, larger words and every language" {
         base.run_for(ui::move_most_ms)
         base.audit()
       }
-      for case in [("home-garden-ask", "web-main.gardenAsk.files.title", "web-main.gardenAsk.files.yes"), ("home-garden-ask-suggest", "web-main.gardenAsk.suggest.title", "web-main.gardenAsk.suggest.yes")] {
+      for case in [("home-garden-ask", "web-main.gardenAsk.files.title", "web-main.gardenAsk.files.yes", "web-main.gardenAsk.files.no"), ("home-garden-ask-suggest", "web-main.gardenAsk.suggest.title", "web-main.gardenAsk.suggest.yes", "web-main.gardenAsk.suggest.no")] {
         let at = lang + " x" + dmath::format_double_shortest(scale) + " " + case.0
         let t = wide_tester([], mode=case.0, w=320.0, h=568.0, platform=2, before=say)
         t.set_font_scale(scale)
@@ -441,10 +441,17 @@ test "Garden's cards fit the narrowest phone, larger words and every language" {
         let yes = sf::t(case.2)
         let bar = t.get(.Tab, label=sf::t("android-misc.bar.place.chats")).rect.1
         let under = fn() { let r = t.get(.Button, label=yes).rect; r.1 + r.3 - bar }
-        // (as it opens too, nothing moved: where its answers lie under the glass bar, the bar's own words over them alone
-        // let be, brought up next)
+        // (as it opens too, nothing moved: where its answers lie under the glass bar, those of the bar's own words that
+        // lie on one of them alone let be, each by its words and its place (its box's, a point off them at most), brought up
+        // next)
+        let answers = [t.get(.Button, label=yes).rect, t.get(.Button, label=sf::t(case.3)).rect]
+        let on_it = collections::arr_filter(t.words(), fn(w) {
+          collections::arr_any(answers, fn(a) { w.1 < a.0 + a.2 && a.0 < w.1 + w.3 && w.2 < a.1 + a.3 && a.1 < w.2 + w.4 })
+        })
         let first = collections::arr_filter(new_faults(t, known), fn(f) {
-          !(under() > 0.0 && f.starts_with("words ") && f.contains("sfapp/bar_node.pion): ") && f.ends_with(":1, under 4.5"))
+          !(f.contains("sfapp/bar_node.pion): ") && f.ends_with(":1, under 4.5") && collections::arr_any(on_it, fn(w) {
+            f.starts_with("words \"" + w.0 + "\" ") && collections::arr_any([-1.0, 0.0, 1.0], fn(up) { f.contains(" at \{w.1.round().to_string()},\{(w.2.round() + up).to_string()} ") })
+          }))
         })
         if !(first.is_empty()) { panic("no new fault as it opens: " + at + ": " + first.join(" | ")) }
         if under() > 0.0 {

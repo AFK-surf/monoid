@@ -447,31 +447,37 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
       { state: () => history.state, here: () => entries[at].url, push: (s, to) => history.pushState(s, "", to), replace: (s, to) => history.replaceState(s, "", to), go: (by) => history.go(by) },
       (went) => told.push(went.go), () => entries[at].url,
     );
-    popped.push(() => page.popped());
+    // (the host started, so what hears the browser's moves is its own listener; it hears one before the page does)
     const h = win.__mbhost;
+    h.run("", () => {}, () => {}, () => {}, () => {}, () => {});
+    const heard = popped.length;
+    popped.push(() => page.popped());
     h.setBack(() => {});
     h.backEnabled(false);
     page.place({ kind: "replace", path: "/#home", by: 0 });
     for (const path of ["/#A", "/#B", "/#C"]) {
       page.place({ kind: "push", path, by: 1 });
-      // (a page over the first: something in the app takes back from here on)
-      h.backEnabled(true);
+      // (a page over the first: something in the app takes back from A on, said once as it begins to)
+      if (path === "/#A") h.backEnabled(true);
     }
     const laid = entries.length;
     history.back();
     const back = entries[at].url;
     history.forward();
-    return { told, laid, back, at: entries[at], config: win.__invarBootConfig };
+    return { told, heard, laid, back, at: entries[at], config: win.__invarBootConfig };
   };
   const ours = walk(true);
   check(
-    ours.told.join() === "-1,1" && ours.laid === 4 && ours.back === "/#B" && ours.at.url === "/#C" && ours.at.state?.sf === 3 && ours.config.kept === 1,
+    ours.heard === 1 && ours.told.join() === "-1,1" && ours.laid === 4 && ours.back === "/#B" && ours.at.url === "/#C" && ours.at.state?.sf === 3 && ours.config.kept === 1,
     `history: back then forward from C told as -1 and 1, at C again, no entry but the app's (${JSON.stringify(ours)})`,
   );
-  // (the same walk with the host left to itself puts its own entry on: this host.js is one the start's word is needed for,
-  // and the walk above would see it unheeded)
+  // (the same walk with the host left to itself: it lays its own entry on at A, and again as the browser comes back to B,
+  // over the way forward to C. This host.js is one the start's word is needed for, and the walk above would see it unheeded)
   const alone = walk(false);
-  check(alone.laid > 4, `history: the host left to itself lays its own entry on (${JSON.stringify(alone)})`);
+  check(
+    alone.heard === 1 && alone.laid === 5 && alone.told.join() === "-1" && alone.at.url === "/#B",
+    `history: the host left to itself lays its own entry on, and the forward to C is gone (${JSON.stringify(alone)})`,
+  );
 }
 
 // ---- 7. a tab's workspace: the bridge alone, over a made-up page ----
