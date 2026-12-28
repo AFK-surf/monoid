@@ -259,10 +259,34 @@ static void test_linux_runtime(void) {
 }
 #endif
 
+#if defined(__APPLE__)
+static void test_apple_runtime(void) {
+    assert(pion_core_offcpu_faults_raw() == -1);
+    assert(pion_core_offcpu_sched_wait_us_raw() == -1);
+    assert(pion_core_offcpu_nice_raw() == PION_CORE_NICE_UNKNOWN);
+    int64_t cpu_us = pion_core_offcpu_process_cpu_us_raw();
+    assert(cpu_us >= 0);
+#if defined(CLOCK_UPTIME_RAW) && defined(CLOCK_MONOTONIC_RAW)
+    int64_t a0 = pion_core_offcpu_asleep_us_raw();
+    assert(a0 >= 0);
+    int64_t a1 = pion_core_offcpu_asleep_us_raw();
+    assert(a1 >= a0);
+    assert(a1 - a0 < 1000000LL);
+    printf("apple_runtime: OK (asleep_us=%lld, delta_us=%lld, process_cpu_us=%lld)\n",
+           (long long)a0, (long long)(a1 - a0), (long long)cpu_us);
+#else
+    assert(pion_core_offcpu_asleep_us_raw() == -1);
+    printf("apple_runtime: OK (asleep_unavailable, process_cpu_us=%lld)\n", (long long)cpu_us);
+#endif
+}
+#endif
+
 int main(void) {
     test_parser();
 #if defined(__linux__)
     test_linux_runtime();
+#elif defined(__APPLE__)
+    test_apple_runtime();
 #else
     assert(pion_core_offcpu_faults_raw() == -1);
     assert(pion_core_offcpu_sched_wait_us_raw() == -1);
