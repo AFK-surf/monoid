@@ -355,13 +355,135 @@ fn num_of(r : Map[String, base_codec::Json], k : String) -> Int64 {
   match r.get(k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
 }
 
-// (the evicted receipts alone, by their partial index: a station's archived conversations, never its chats)
-let AWAY_SQL : String = "WITH t AS (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS scope, json_extract(value,'$[2]') AS ws FROM json_each(?1)) " +
+// Distinct-workspace skip-scan over `cloud_archives_ws_evicted` with PK point lookups in `NOT EXISTS`,
+// falling back to `AWAY_FALLBACK_SQL` whenever either index fails metadata verification or hint rejection.
+let AWAY_INDEX_LIST_SQL : String =
+"SELECT name, origin, \"unique\", partial FROM pragma_index_list('cloud_archives') " +
+"WHERE name IN ('cloud_archives_ws_evicted', 'sqlite_autoindex_cloud_archives_1')"
+
+let AWAY_INDEX_XINFO_SQL : String =
+"SELECT 'ws' AS idx, seqno, cid, name, \"desc\", coll FROM pragma_index_xinfo('cloud_archives_ws_evicted') WHERE key = 1 " +
+"UNION ALL " +
+"SELECT 'pk' AS idx, seqno, cid, name, \"desc\", coll FROM pragma_index_xinfo('sqlite_autoindex_cloud_archives_1') WHERE key = 1 " +
+"ORDER BY idx ASC, seqno ASC"
+
+let AWAY_INDEXED_SQL : String =
+"WITH RECURSIVE " +
+"t AS MATERIALIZED (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS scope, json_extract(value,'$[2]') AS ws FROM json_each(?1)), " +
+"wss(ws) AS (" +
+"SELECT MIN(ws) FROM cloud_archives INDEXED BY cloud_archives_ws_evicted " +
+"UNION ALL " +
+"SELECT (SELECT MIN(ws) FROM cloud_archives INDEXED BY cloud_archives_ws_evicted WHERE ws > w.ws) " +
+"FROM wss w WHERE w.ws IS NOT NULL" +
+"), " +
+"other_wss AS MATERIALIZED (" +
+"SELECT w.ws FROM wss w WHERE w.ws IS NOT NULL AND EXISTS (SELECT 1 FROM t WHERE t.ws <> w.ws)" +
+") " +
 "SELECT t.id AS target_id, c.conversation_key AS anchor, c.ws AS ws, MAX(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes " +
-"FROM cloud_archives c INDEXED BY cloud_archives_evicted CROSS JOIN t " +
-"WHERE c.evicted_at IS NOT NULL AND c.ws <> t.ws AND (c.target_scope = t.scope OR (c.target_scope = '' AND c.target_id = t.id)) " +
-"AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN t k ON o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id) " +
-"WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL AND k.ws = c.ws)"
+"FROM other_wss ow " +
+"CROSS JOIN cloud_archives c INDEXED BY cloud_archives_ws_evicted " +
+"CROSS JOIN t " +
+"WHERE c.ws = ow.ws AND c.evicted_at IS NOT NULL " +
+"AND c.ws <> t.ws " +
+"AND (c.target_scope = t.scope OR (c.target_scope = '' AND c.target_id = t.id)) " +
+"AND NOT EXISTS (" +
+"SELECT 1 FROM t k CROSS JOIN cloud_archives o INDEXED BY sqlite_autoindex_cloud_archives_1 " +
+"WHERE t.ws IS NOT NULL AND k.ws = c.ws " +
+"AND o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL " +
+"AND (o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id))" +
+")"
+
+let AWAY_FALLBACK_SQL : String =
+"WITH t AS MATERIALIZED (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS scope, json_extract(value,'$[2]') AS ws FROM json_each(?1)) " +
+"SELECT t.id AS target_id, c.conversation_key AS anchor, c.ws AS ws, MAX(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes " +
+"FROM cloud_archives c CROSS JOIN t " +
+"WHERE c.evicted_at IS NOT NULL AND c.ws <> t.ws " +
+"AND (c.target_scope = t.scope OR (c.target_scope = '' AND c.target_id = t.id)) " +
+"AND NOT EXISTS (" +
+"SELECT 1 FROM t k CROSS JOIN cloud_archives o " +
+"WHERE t.ws IS NOT NULL AND k.ws = c.ws " +
+"AND o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL " +
+"AND (o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id))" +
+")"
+
+fn away_exact_int(r : Map[String, base_codec::Json], name : String) -> Option[Int64] {
+  match sql_db::row_val(r, name) {
+    Num(d, _) => {
+      let v = d.to_int64()
+      if v.to_double() == d { Some(v) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn away_exact_text(r : Map[String, base_codec::Json], name : String) -> Option[String] {
+  match sql_db::row_val(r, name) {
+    Str(s) => Some(s)
+    _ => None
+  }
+}
+
+fn away_index_col_ok(r : Map[String, base_codec::Json], seqno : Int64, col_name : String) -> Bool {
+  if away_exact_int(r, "seqno") != Some(seqno) { return false }
+  match away_exact_int(r, "cid") { Some(c) if c >= 0L => (); _ => return false }
+  away_exact_text(r, "name") == Some(col_name) &&
+  away_exact_int(r, "desc") == Some(0L) &&
+  away_exact_text(r, "coll") == Some("BINARY")
+}
+
+fn away_indexes_ok(db : sql_db::Db) -> Bool {
+  let list_rows = match db.all(AWAY_INDEX_LIST_SQL, []) { Ok(rs) => rs; Err(_) => return false }
+  let mut have_ws = false
+  let mut have_pk = false
+  for r in list_rows {
+    let name = away_exact_text(r, "name").unwrap_or("")
+    let origin = away_exact_text(r, "origin").unwrap_or("")
+    let uniq = away_exact_int(r, "unique")
+    let partial = away_exact_int(r, "partial")
+    if name == "cloud_archives_ws_evicted" && partial == Some(0L) {
+      have_ws = true
+    } else if name == "sqlite_autoindex_cloud_archives_1" && origin == "pk" && uniq == Some(1L) && partial == Some(0L) {
+      have_pk = true
+    }
+  }
+  if list_rows.length() != 2 || !(have_ws && have_pk) { return false }
+  let xinfo_rows = match db.all(AWAY_INDEX_XINFO_SQL, []) { Ok(rs) => rs; Err(_) => return false }
+  let ws_cols : Array[Map[String, base_codec::Json]] = []
+  let pk_cols : Array[Map[String, base_codec::Json]] = []
+  for r in xinfo_rows {
+    match away_exact_text(r, "idx") {
+      Some("ws") => ws_cols.push(r)
+      Some("pk") => pk_cols.push(r)
+      _ => return false
+    }
+  }
+  ws_cols.length() == 2 &&
+  away_index_col_ok(ws_cols[0], 0L, "ws") &&
+  away_index_col_ok(ws_cols[1], 1L, "evicted_at") &&
+  pk_cols.length() == 2 &&
+  away_index_col_ok(pk_cols[0], 0L, "conversation_key") &&
+  away_index_col_ok(pk_cols[1], 1L, "target_id")
+}
+
+fn away_is_index_hint_error(msg : String) -> Bool {
+  let low = station_common::ascii_lower(msg)
+  low.contains("no such index:") || low.contains("cannot use index:") || low.contains("no query solution")
+}
+
+fn away_query_with(
+  db : sql_db::Db,
+  params : Array[base_codec::Json],
+  indexed_sql : String,
+  fallback_sql : String,
+) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  if away_indexes_ok(db) {
+    match db.all(indexed_sql, params) {
+      Ok(rows) => return Ok(rows)
+      Err(e) => if !away_is_index_hint_error(e.message) { return Err(e) }
+    }
+  }
+  db.all(fallback_sql, params)
+}
 
 pub struct CloudAway {
   pub anchor : String
@@ -376,10 +498,20 @@ pub struct CloudAway {
 pub fn cloud_away(db : sql_db::Db, targets : Array[(String,String,String)], except : Array[String], limit : Int) -> Result[Array[CloudAway], sql_db::SqlError] {
   let out : Array[CloudAway] = []
   if targets.length() == 0 { return Ok(out) }
-  let skip : Array[base_codec::Json] = []
-  for a in except { skip.push(base_codec::json_str(a)) }
-  let rows = db.all(AWAY_SQL + " AND c.conversation_key NOT IN (SELECT value FROM json_each(?2)) GROUP BY c.conversation_key ORDER BY bytes, anchor LIMIT ?3",
-    [archive_bindings(targets), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(skip))), base_codec::json_num(limit.to_double())])?
+  let (suffix, params) = if except.length() == 0 {
+    (
+      " GROUP BY c.conversation_key ORDER BY bytes, anchor LIMIT ?2",
+      [archive_bindings(targets), base_codec::json_num(limit.to_double())],
+    )
+  } else {
+    let skip : Array[base_codec::Json] = []
+    for a in except { skip.push(base_codec::json_str(a)) }
+    (
+      " GROUP BY c.conversation_key HAVING c.conversation_key NOT IN (SELECT value FROM json_each(?2)) ORDER BY bytes, anchor LIMIT ?3",
+      [archive_bindings(targets), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(skip))), base_codec::json_num(limit.to_double())],
+    )
+  }
+  let rows = away_query_with(db, params, AWAY_INDEXED_SQL + suffix, AWAY_FALLBACK_SQL + suffix)?
   for r in rows { out.push(CloudAway::{ anchor: text_of(r, "anchor"), ws: text_of(r, "ws"), bytes: num_of(r, "bytes") }) }
   Ok(out)
 }
@@ -395,8 +527,14 @@ pub struct CloudAwayCount {
 pub fn cloud_away_counts(db : sql_db::Db, targets : Array[(String,String,String)]) -> Result[Array[CloudAwayCount], sql_db::SqlError] {
   let out : Array[CloudAwayCount] = []
   if targets.length() == 0 { return Ok(out) }
-  let rows = db.all("SELECT target_id, ws, COUNT(*) AS n, SUM(bytes) AS bytes FROM (" + AWAY_SQL +
-    " GROUP BY t.id, c.conversation_key) GROUP BY target_id, ws", [archive_bindings(targets)])?
+  let prefix = "SELECT target_id, ws, COUNT(*) AS n, SUM(bytes) AS bytes FROM ("
+  let suffix = " GROUP BY t.id, c.conversation_key) GROUP BY target_id, ws"
+  let rows = away_query_with(
+    db,
+    [archive_bindings(targets)],
+    prefix + AWAY_INDEXED_SQL + suffix,
+    prefix + AWAY_FALLBACK_SQL + suffix,
+  )?
   for r in rows {
     out.push(CloudAwayCount::{ target_id: text_of(r, "target_id"), ws: text_of(r, "ws"), n: num_of(r, "n").to_int(), bytes: num_of(r, "bytes") })
   }

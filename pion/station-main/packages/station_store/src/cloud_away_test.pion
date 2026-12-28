@@ -1,0 +1,24 @@
+// Pure-Pion unit tests for `cloud_away` SQL helpers (standalone `pionc test --package station_store`).
+// Live SQLite parity, EQP, VM-step, and fallback tests run in `host_upkeep/src/cloud_away_test.pion`.
+
+test "cloud away: index hint error matcher recognizes exact SQLite hint errors" {
+  expect(away_is_index_hint_error("no such index: cloud_archives_ws_evicted"), "no such index")
+  expect(away_is_index_hint_error("NO SUCH INDEX: foo"), "case-insensitive no such index")
+  expect(away_is_index_hint_error("cannot use index: cloud_archives_ws_evicted"), "cannot use index")
+  expect(away_is_index_hint_error("no query solution"), "no query solution")
+  expect(!away_is_index_hint_error("no such table: cloud_archives"), "no such table is not hint error")
+  expect(!away_is_index_hint_error("database is locked"), "busy is not hint error")
+  expect(!away_is_index_hint_error("syntax error"), "syntax error is not hint error")
+}
+
+test "cloud away: indexed and fallback SQL invariants" {
+  expect(AWAY_INDEXED_SQL.contains("WITH RECURSIVE"), "recursive CTE")
+  expect(AWAY_INDEXED_SQL.contains("t AS MATERIALIZED"), "materialized t")
+  expect(AWAY_INDEXED_SQL.contains("other_wss AS MATERIALIZED"), "materialized other_wss")
+  expect(AWAY_INDEXED_SQL.contains("INDEXED BY cloud_archives_ws_evicted"), "covering skip-scan hint")
+  expect(AWAY_INDEXED_SQL.contains("INDEXED BY sqlite_autoindex_cloud_archives_1"), "pk lookup hint")
+  expect(AWAY_INDEXED_SQL.contains("t.ws IS NOT NULL"), "NOT EXISTS correlation guard")
+  expect(!AWAY_FALLBACK_SQL.contains("INDEXED BY"), "fallback has no INDEXED BY")
+  expect(AWAY_FALLBACK_SQL.contains("t AS MATERIALIZED"), "fallback materializes t")
+  expect(AWAY_FALLBACK_SQL.contains("t.ws IS NOT NULL"), "fallback keeps correlation guard")
+}
