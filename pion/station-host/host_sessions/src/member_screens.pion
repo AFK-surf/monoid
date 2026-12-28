@@ -71,7 +71,8 @@ fn MemberScreens::read(self : MemberScreens, w : World, stop : host_runtime::Can
     return self.connects.close_android_screen(w,stop,words,self.path)
   }
   if parts.length() >= 4 && host_connects::simulator_screen_id(parts[2]).is_some() {
-    return self.connects.simulator_member_request(w,stop,words,ask)
+    let name = if ask.viewer.name != "" { ask.viewer.name } else { ask.viewer.email }
+    return self.connects.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,ask.viewer.read_only(),name)
   }
   let db = match sql_db::Db::attach(self.data+"/stillfail.db") {
     Ok(db) => db

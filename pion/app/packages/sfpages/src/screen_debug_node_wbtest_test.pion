@@ -103,13 +103,13 @@ fn rs_told(r : ScreenRig, phase : String) -> Unit {
 ///|
 /// An app of rs_rig's device.
 fn rs_app(name : String) -> DebugApp {
-  DebugApp::{ id: "app." + name, name: name, running: false }
+  DebugApp::{ id: "app." + name, name: name, copy: "copy." + name, running: false }
 }
 
 ///|
 /// The apps on rs_rig's device, as it says them; `on`: those on it by then; `runs`: the one that runs.
 fn rs_apps(on? : Array[String], runs~ : String = "") -> Result[codec::Json, codec::Json] {
-  Ok(settings::obj([("apps", codec::Json::Array(collections::arr_map(on.unwrap_or(["Demo", "Other"]), fn(a) { settings::obj([("id", settings::str("app." + a)), ("name", settings::str(a)), ("running", if a == runs { codec::Json::True } else { codec::Json::False })]) })))]))
+  Ok(settings::obj([("apps", codec::Json::Array(collections::arr_map(on.unwrap_or(["Demo", "Other"]), fn(a) { settings::obj([("id", settings::str("app." + a)), ("name", settings::str(a)), ("copy", settings::str("copy." + a)), ("running", if a == runs { codec::Json::True } else { codec::Json::False })]) })))]))
 }
 
 ///|
@@ -541,7 +541,7 @@ test "what 更多 asks of the device: its panels closed for it, what they were o
     ("an app taken off", fn(r) {
       chosen(r, "uninstall", "Other")
       rs_press(r, rs_off())
-    }, "screen.uninstall", [("app", "app.Other"), ("name", "Other")], (named("uninstalled", "Other"), rs_failed("Other", why))),
+    }, "screen.uninstall", [("app", "app.Other"), ("name", "Other"), ("copy", "copy.Other")], (named("uninstalled", "Other"), rs_failed("Other", why))),
   ]
   for how in [("the key under it", 390.0, 844.0, 2), ("the key in the pill", 480.0, 800.0, 0), ("更多 beside it", 1280.0, 800.0, 0)] {
     let (where_, w, h, platform) = how
@@ -1492,9 +1492,9 @@ test "a page of 更多 closed by the first of three quick clicks on its key, 重
 }
 
 ///|
-test "the app 卸载 App asks about, its device lost or started again meanwhile or its apps said anew: asked about still, its id said from then on where another has its name by then; its key asks for it by its id and by the name it was shown by, and where its station has none of that name by then, why is said and the apps are asked for again" {
+test "the app 卸载 App asks about, its device lost or started again meanwhile or its apps said anew: asked about still, its id said from then on where another has its name by then; its key asks for it by its id, by the name it was shown by and by the copy of it last said, and where its station has another by then, why is said and the apps are asked for again" {
   for how in [("a phone", 390.0, 844.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
-    for what in ["lost and back", "started again", "another of its name too", "by another name"] {
+    for what in ["lost and back", "started again", "another of its name too", "installed again", "by another name", "installed since"] {
       let (where_, w, h, platform) = how
       let tag = "\{where_}, \{what}"
       let (r, ways) = rs_rig(w, h, platform)
@@ -1512,21 +1512,26 @@ test "the app 卸载 App asks about, its device lost or started again meanwhile 
         back_state(r)
         simulator_live(r)
         logs_rest(r)
-      } else {
+      } else if what != "installed since" {
         r.holds.v.push("screen.apps")
         debug_apps_ask(r.sess(), r.ui().logs)
-        let on = if what == "by another name" { [("app.Demo", "New"), ("app.Other", "Other")] } else { [("app.Demo.2", "Demo"), ("app.Demo", "Demo"), ("app.Other", "Other")] }
-        rs_answer(r, ways, rs_yes(parts=[("apps", codec::Json::Array(collections::arr_map(on, fn(a) { settings::obj([("id", settings::str(a.0)), ("name", settings::str(a.1))]) })))]))
+        let on = match what {
+          "installed again" => [("app.Demo", "Demo", "copy.2"), ("app.Other", "Other", "copy.Other")]
+          "by another name" => [("app.Demo", "New", "copy.2"), ("app.Other", "Other", "copy.Other")]
+          _ => [("app.Demo.2", "Demo", "copy.3"), ("app.Demo", "Demo", "copy.Demo"), ("app.Other", "Other", "copy.Other")]
+        }
+        rs_answer(r, ways, rs_yes(parts=[("apps", codec::Json::Array(collections::arr_map(on, fn(a) { settings::obj([("id", settings::str(a.0)), ("name", settings::str(a.1)), ("copy", settings::str(a.2))]) })))]))
       }
       let name = if what == "another of its name too" { "Demo (app.Demo)" } else { "Demo" }
       if !rs_whole(r, sf::t("web-pages.screen.debug.uninstallText", args=[("name", name)])) || rs_key(r, rs_off()).disabled || rs_panels(r) != [rs_word("uninstall")] { panic("\{tag}: said " + collections::arr_map(r.t.words(), fn(o) { o.0 }).join("|") + ", the panels there " + rs_panels(r).join("|")) }
       let (asks, toasts) = (r.told("screen.apps").length(), sfbase::app.toast.untracked().n)
       rs_press(r, rs_off())
-      let sent = collections::arr_map(r.told("screen.uninstall"), fn(p) { settings::text(Some(p), "app") + " " + settings::text(Some(p), "name") })
-      if sent != ["app.Demo Demo"] || !rs_panels(r).is_empty() { panic("\{tag}, its key pressed: asked for " + sent.join("|") + ", the panels there " + rs_panels(r).join("|")) }
-      let refused = what == "by another name"
-      rs_answer(r, ways, if refused { rs_no("这台模拟器上没有这个 App") } else { rs_yes() })
-      let want = if refused { rs_failed(name, "这台模拟器上没有这个 App") } else { sf::t("web-pages.screen.debug.uninstalled", args=[("name", name)]) }
+      let sent = collections::arr_map(r.told("screen.uninstall"), fn(p) { settings::text(Some(p), "app") + " " + settings::text(Some(p), "name") + " " + settings::text(Some(p), "copy") })
+      if sent != ["app.Demo Demo " + (if ["installed again", "by another name"].contains(what) { "copy.2" } else { "copy.Demo" })] || !rs_panels(r).is_empty() { panic("\{tag}, its key pressed: asked for " + sent.join("|") + ", the panels there " + rs_panels(r).join("|")) }
+      let refused = ["by another name", "installed since"].contains(what)
+      let why = "这个 App 重新装过了，再试一次"
+      rs_answer(r, ways, if refused { rs_no(why) } else { rs_yes() })
+      let want = if refused { rs_failed(name, why) } else { sf::t("web-pages.screen.debug.uninstalled", args=[("name", name)]) }
       if rs_said(toasts) != (1, want) || r.told("screen.apps").length() != asks + 1 { panic("\{tag}, answered: \{rs_said(toasts).0} toasts: \{rs_said(toasts).1}, not \{want}; the apps asked for \{r.told("screen.apps").length() - asks} times") }
       if w > 1000.0 { rs_pane(r, false) }
       screen_done(r.t)
@@ -3058,7 +3063,7 @@ test "debug_lines_node clears timeline when parked and preserves chained after-a
 }
 
 ///|
-test "the key that takes an app off, pressed while the app was at a standstill, as the question came or as it stood there, and heard or let go only after, before the next frame or after it: it takes nothing off; it can be pressed by itself once the question was drawn, however late or long that took, and stood there for a double click's time, and one press then takes the app off" {
+test "the key that takes an app off, pressed while the app was at a standstill, as the question came or as it stood there, and heard or let go only after, before the next frame or after it: it takes nothing off; it can be pressed by itself once the question was drawn, however late or long that took, and stood there for a double click's time, and one press then takes the app off, by the keys or a screen reader too while a hand that came too soon holds it" {
   for how in [("a phone", 390.0, 844.0, 2), ("a small phone", 320.0, 568.0, 2), ("a narrow window", 480.0, 800.0, 0), ("beside the device", 1280.0, 800.0, 0)] {
     let (where_, w, h, platform) = how
     let (r, ways) = rs_rig(w, h, platform)
@@ -3159,6 +3164,29 @@ test "the key that takes an app off, pressed while the app was at a standstill, 
     r.t.draw()
     takes("Enter while at a standstill", n, fn() { r.t.key_told(ui::key_enter, 0, r.t.time()) })
     n += 1
+    for by in ["Enter", "Space", "a screen reader"] {
+      let at = ask(0.0, 0.0)
+      r.t.run_for(700.0)
+      r.t.advance(800.0)
+      r.t.draw()
+      hand(false, key, at + 1460.0)
+      let mut turns = 0
+      while !rs_key(r, rs_off()).focused {
+        turns += 1
+        if turns > 12 { panic("\{where_}, held by a hand that came too soon: the keys never come to it") }
+        r.t.key_told(ui::key_tab, 0, r.t.time())
+      }
+      r.t.draw()
+      takes("held by a hand that came too soon, \{by}", n, fn() {
+        match by {
+          "Enter" => r.t.key_told(ui::key_enter, 0, r.t.time())
+          "Space" => r.t.key_told(ui::key_space, 0, r.t.time())
+          _ => r.t.act_on(rs_key(r, rs_off()), .Activate)
+        }
+      })
+      n += 1
+      hand(true, key, r.t.time())
+    }
     for how in [("the press that asks heard late", 700.0, 0.0), ("the frame that draws the question long", 0.0, 1500.0)] {
       let (when, late, long_) = how
       let at = ask(late, long_)
@@ -3171,6 +3199,16 @@ test "the key that takes an app off, pressed while the app was at a standstill, 
       takes(when, n, tap)
       n += 1
     }
+    // (the frame that draws the question in its place long in the making: it stands there from when that is done)
+    ask(0.0, 0.0) |> ignore
+    r.t.run_for_exact(ui::move_most_ms - 20.0)
+    r.t.advance(40.0)
+    ui::after_drawn_frame(fn() { r.t.advance(1200.0) })
+    r.t.draw()
+    r.t.run_for_exact(ui::double_click_ms - 50.0)
+    faint("the frame that draws it in its place long", n)
+    comes("the frame that draws it in its place long", 150.0)
+    takes("the frame that draws it in its place long", n, tap)
     if w > 1000.0 { rs_pane(r, false) }
     screen_done(r.t)
   }

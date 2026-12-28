@@ -57,7 +57,7 @@ test "a posted message's span is its request's child and says only the names and
   debug_assert(tr.spans.length() == 3 && !base_codec::json_stringify(tr.spans[2]).contains("lin's own"), "a runtime of no kind it knows is left out")
 
   // However the sender's app spells the header.
-  let came = MemberCame::{ ..MemberCame::now("direct"), at: 5L }
+  let came = MemberCame::{ at: 5L, way: "direct", parent: "" }
   for name in ["traceparent", "Traceparent", "TRACEPARENT"] {
     let headers = base_codec::json_stringify(base_codec::json_obj([(name, base_codec::json_str(parent))]))
     debug_assert(message_trace_of("POST", "/threads/7/messages", headers, came) == Some((5L, "direct", parent)), name)
@@ -85,16 +85,12 @@ test "a message the plane refuses is kept for the part that tells traces, with t
   debug_assert(early.length() == 1 && early[0].why == "starting" && early[0].way == "hub" && early[0].parent == sampled, "the one message, as it started")
   debug_assert(q.take_refused().length() == 0, "once")
 
-  // Taken: its trace is with the ask, its headers without it, and when it was here, not when it is taken.
-  let before = clock_monotonic_us()
+  // Taken: its trace is with the ask, its headers without it.
   hear(5L, "POST", "/admin/api/threads/7/messages", sampled)
-  let after = clock_monotonic_us()
-  while clock_monotonic_us() <= after { () }
   match q.try_take() {
     Some(Asked(ask)) => {
       debug_assert(!ask.headers.contains("traceparent"), "its headers go on without the sender's trace")
       debug_assert(match ask.message_trace() { Some((_, "hub", t)) => t == sampled; _ => false }, "its trace")
-      debug_assert(ask.came_us() >= before && ask.came_us() <= after, "when it was here")
     }
     _ => panic("expected the ask")
   }

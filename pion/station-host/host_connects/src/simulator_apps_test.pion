@@ -1,6 +1,4 @@
 import "base_codec"
-import "host_http"
-import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "station_ops"
@@ -17,9 +15,10 @@ fn sim_test_words() -> host_upkeep::Words { host_upkeep::Words::{ lang: station_
 
 fn sim_test_same(said : String, wanted : String, what : String) -> Unit { debug_assert(said == wanted,what+": "+said) }
 
-// What `verb` of an app on `device`, asked at `asked_at`, is answered, then what was run for it, `meanwhile` done as each is.
-// What is run of `fails` fails, or, with "no " before it, is not there.
-fn sim_test_app_asked(w : World, sims : SimulatorScreens, device : SimulatorScreen, verb : String, args : Array[(String,String)], fails : Array[String], asked_at : Int64, meanwhile : () -> Unit) -> String {
+// What `verb` of an app on `device` is answered, then what was run for it, `meanwhile` done as each is. What is run of
+// `fails` fails, or, with "no " before it, is not there. `copy`: which copy of Demo the device has, the next with each
+// install (0: it does not say).
+fn sim_test_app_asked(w : World, sims : SimulatorScreens, device : SimulatorScreen, copy : AtomicInt, verb : String, args : Array[(String,String)], fails : Array[String], meanwhile : () -> Unit) -> String {
   let ran : Array[String] = []
   let run = fn(argv : Array[String], _ : Int) -> Result[String,String] {
     let step = match argv[0] { "/bin/sh" => "list"; "/usr/bin/tar" => "unpack"; "/usr/bin/plutil" => "read"; _ => argv[1] }
@@ -29,48 +28,58 @@ fn sim_test_app_asked(w : World, sims : SimulatorScreens, device : SimulatorScre
     let fail = fn(argv : Array[String]) -> Result[String,String] { host_upkeep::command(w,host_runtime::CancelToken::new(),argv,5000) }
     if fails.contains(step) { return fail(["/bin/sh","-c","exit 1"]) }
     if fails.contains("no "+step) { return fail(["/no/such/program"]) }
+    let at = if copy.load() == 0 { "" } else { "/data/Containers/Bundle/Application/C"+copy.load().to_string()+"/Demo.app" }
     match step {
-      "list" => Ok("{\"test.demo\":{\"ApplicationType\":\"User\",\"CFBundleDisplayName\":\"Demo\"}}")
+      "list" => Ok("{\"test.demo\":{\"ApplicationType\":\"User\",\"CFBundleDisplayName\":\"Demo\",\"Path\":\""+at+"\"}}")
       "unpack" => { debug_assert(station_sys::mkdir_p(argv[4]+"/Demo.app"),"unpacked"); Ok("") }
       "read" => Ok("{\"CFBundleIdentifier\":\"test.demo\"}")
+      "install" => { let _ = copy.fetch_add(1); Ok("") }
       _ => Ok("")
     }
   }
   let fields : Array[(String,base_codec::Json)] = []
   for arg in args { fields.push(input_word(arg.0,arg.1)) }
-  let said = simulator_actions(w,host_runtime::CancelToken::new(),device,sims,sim_test_words(),"POST",verb,base_codec::json_obj(fields),false,asked_at,run=run)
+  let said = simulator_actions(w,host_runtime::CancelToken::new(),device,sims,sim_test_words(),"POST",verb,base_codec::json_obj(fields),false,run=run)
   said.status.to_string()+" "+said.body+" "+ran.join(" ")
 }
 
-test "CoreSimulator does to an app what is asked of the one shown, as the device lists it then" (w : World) {
+test "CoreSimulator does to an app what is asked of the one shown, as the device lists it then: an uninstall takes off that copy of it alone, never one installed since" (w : World) {
   station_sys::set_world(w)
   let sims = SimulatorScreens::new(ScreenViews::new(),None,Mutex::new(Map::new()))
   let folder = make_temp_dir("sim-apps")
   let path = folder+"/Demo.zip"
   let device = SimulatorScreen::{..decode_simulator_screens(sim_test_booted_json(SIM_TEST_UDID,"iPhone"),1L)[0],install_folder:folder}
+  let copy = AtomicInt::new(1)
   let ask = fn(verb : String, args : Array[(String,String)], fails : Array[String]) -> String {
     if verb == "install" { debug_assert(write_atomic_bytes(path,"an app".to_bytes()),"send it here") }
-    let said = sim_test_app_asked(w,sims,device,verb,args,fails,clock_monotonic_us()+1L,fn() { () })
+    let said = sim_test_app_asked(w,sims,device,copy,verb,args,fails,fn() { () })
     debug_assert(station_sys::lstat_raw(path).is_none(),"what was sent here is not kept, installed or not")
     said
   }
-  let (demo,none) = (("app","test.demo"),"404 {\"error\":\"That app isn't installed on this simulator\"} list")
-  sim_test_same(ask("uninstall",[demo,("name","Demo")],[]),"200 {} list uninstall","the one shown")
-  sim_test_same(ask("uninstall",[demo,("name","Beta")],[]),none,"one of another name by then stays")
-  sim_test_same(ask("uninstall",[("app","test.other"),("name","Demo")],[]),none,"one that is not there")
-  sim_test_same(ask("uninstall",[demo],[]),"200 {} list uninstall","an app from before says no name")
+  let (demo,name,first) = (("app","test.demo"),("name","Demo"),("copy","C1"))
+  let (taken,other) = ("200 {} list uninstall","409 {\"error\":\"That app has been reinstalled; try again\"} list")
+  sim_test_same(ask("uninstall",[demo,name,first],[]),taken,"the one shown")
+  sim_test_same(ask("uninstall",[demo,name],[]),taken,"an app from before says its name alone")
+  sim_test_same(ask("uninstall",[demo],[]),taken,"one from before that says its id alone")
+  sim_test_same(ask("uninstall",[demo,("name","Beta")],[]),other,"one of another name by then stays")
+  sim_test_same(ask("uninstall",[("app","test.other"),name],[]),"404 {\"error\":\"That app isn't installed on this simulator\"} list","one that is not there")
   sim_test_same(ask("uninstall",[demo],["uninstall"]),SIM_TEST_NOT_DONE+" list uninstall","not done")
   sim_test_same(ask("uninstall",[demo],["no uninstall"]),SIM_TEST_NOT_DONE+" list uninstall","nothing there to do it with")
   sim_test_same(ask("uninstall",[demo],["list"]),SIM_TEST_NOT_DONE+" list","nothing is done where it does not say what is there")
-  sim_test_same(ask("relaunch",[demo,("name","Demo")],[]),"200 {} list launch","started again")
-  sim_test_same(ask("install",[("path",path)],[]),SIM_TEST_INSTALLED,"one sent here")
+  sim_test_same(ask("relaunch",[demo],[]),"200 {} list launch","started again")
+  sim_test_same(ask("push",[demo,("text","hi")],[]),"200 {} list push","sent a notification")
   sim_test_same(ask("install",[("path",path)],["install"]),SIM_TEST_NOT_DONE+" unpack read install","not installed")
+  sim_test_same(ask("install",[("path",path)],[]),SIM_TEST_INSTALLED,"one sent here")
+  sim_test_same(ask("uninstall",[demo,name,first],[]),other,"one of the same name, installed since, stays")
+  sim_test_same(ask("uninstall",[demo,name,("copy","C2")],[]),taken,"that one as it is shown")
+  copy.store(0)
+  sim_test_same(ask("uninstall",[demo,name,first],[]),other,"one stays where the device does not say which copy it has")
   let why = simulator_debug_response(sim_test_words(),Err("no room left"))
   sim_test_same(why.status.to_string()+" "+why.body,"502 {\"error\":\"It didn't work: no room left\"}","what says why is said")
   let _ = station_sys::rmdir(folder)
 }
 
-test "CoreSimulator refuses an install or an uninstall while the other is under way on that device, and an uninstall asked then even where its turn comes only after; another of its kind, another device's, and one asked after go on" (w : World) {
+test "CoreSimulator refuses an install or an uninstall while the other is under way on that device; another of its kind, another device's, and one asked after go on" (w : World) {
   station_sys::set_world(w)
   let dir = make_temp_dir("sim-turns")
   let (simctl,mode,log) = sim_test_fake_simctl(dir)
@@ -81,61 +90,28 @@ test "CoreSimulator refuses an install or an uninstall while the other is under 
   let path = dir+"/-Demo.zip"
   let device = SimulatorScreen::{..sims.cached()[0],install_folder:dir}
   let of_its_name = SimulatorScreen::{..device,id:device.id+"0",udid:device.udid+"0"}
-  let args = [("app","test.demo"),("path",path)]
-  let now = fn() -> Int64 { clock_monotonic_us()+1L }
-  let ask = fn(device : SimulatorScreen, verb : String, asked_at : Int64) -> String {
+  let ask = fn(device : SimulatorScreen, verb : String, meanwhile : () -> Unit) -> String {
     if verb == "install" { debug_assert(write_atomic_bytes(path,"an app".to_bytes()),"send it here") }
-    let said = sim_test_app_asked(w,sims,device,verb,args,[],asked_at,fn() { () })
+    let said = sim_test_app_asked(w,sims,device,AtomicInt::new(1),verb,[("app","test.demo"),("path",path),("text","hi")],[],meanwhile)
     debug_assert(verb != "install" || station_sys::lstat_raw(path).is_none(),"what was sent here is not kept, installed or not")
     said
   }
-  for one in [("install",SIM_TEST_INSTALLED,"uninstall","200 {} list uninstall",SIM_TEST_BUSY,4),("uninstall","200 {} list uninstall","install",SIM_TEST_INSTALLED,SIM_TEST_INSTALLED,2)] {
-    let (verb,done,other,other_done,other_late,steps) = one
+  let alone = fn() { () }
+  for one in [("install",SIM_TEST_INSTALLED,"uninstall","200 {} list uninstall",4),("uninstall","200 {} list uninstall","install",SIM_TEST_INSTALLED,2)] {
+    let (verb,done,other,other_done,steps) = one
     let mut asked = 0
-    let mut during = 0L
-    if verb == "install" { debug_assert(write_atomic_bytes(path,"an app".to_bytes()),"send it here") }
-    let said = sim_test_app_asked(w,sims,device,verb,args,[],now(),fn() {
+    let said = ask(device,verb,fn() {
       asked += 1
-      during = now()
       debug_assert(sims.refresh(w,stop),"the devices are read again")
-      sim_test_same(ask(device,verb,now()),done,"another "+verb+" beside it")
-      sim_test_same(ask(device,other,now()),SIM_TEST_BUSY,"an "+other+" during an "+verb)
-      sim_test_same(ask(of_its_name,other,now()),other_done,"another device's "+other+" during an "+verb)
-      sim_test_same(ask(device,"relaunch",now()),"200 {} list launch","started again during an "+verb)
+      sim_test_same(ask(device,verb,alone),done,"another "+verb+" beside it")
+      sim_test_same(ask(device,other,alone),SIM_TEST_BUSY,"an "+other+" during an "+verb)
+      sim_test_same(ask(of_its_name,other,alone),other_done,"another device's "+other+" during an "+verb)
+      sim_test_same(ask(device,"relaunch",alone),"200 {} list launch","started again during an "+verb)
+      sim_test_same(ask(device,"push",alone),"200 {} list push","sent a notification during an "+verb)
     })
     sim_test_same(said,done,verb)
     debug_assert(asked == steps,"asked at each step")
-    sim_test_same(ask(device,other,during),other_late,"an "+other+" asked during an "+verb+", its turn after it")
-    sim_test_same(ask(of_its_name,other,during),other_done,"another device's "+other+" asked during an "+verb)
-    sim_test_same(ask(device,other,now()),other_done,"an "+other+" asked after an "+verb)
+    sim_test_same(ask(device,other,alone),other_done,"an "+other+" asked after an "+verb)
   }
   sim_test_rm_files([simctl,mode,log,dir+"/reply.json"],[dir])
-}
-
-test "CoreSimulator is asked through its screen's address by when that was asked: here, or by a member, whose request waited since" (w : World) {
-  station_sys::set_world(w)
-  let screens = android_follow_screens()
-  android_answer_handle(w,screens,fn(handle : ConnectsHandle) -> Unit {
-    let device = decode_simulator_screens(sim_test_booted_json(SIM_TEST_UDID,"iPhone"),1L)[0]
-    handle.simulators.entries.set([SimulatorEntry::{screen:device,stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())}])
-    // (the station stopping, so no command is run)
-    let stop = host_runtime::CancelToken::new()
-    host_runtime::cancel(stop)
-    let (path,body) = ("/screens/"+device.id+"/uninstall","{\"app\":\"test.demo\"}")
-    let said = fn(reply : host_http::Reply) -> String { reply.status.to_string()+" "+reply.body }
-    let here = fn(asked_at : Int64) -> String { said(handle.simulator_screen_request(w,stop,sim_test_words(),"POST",path,body,false,"Lin",asked_at)) }
-    let lin = host_mesh::Viewer::{managed_by_org:false,org_mode:"",sub:"lin",email:"lin@example.com",name:"Lin",role:"owner",workspace:"w1",device:"dev-1",home:true,lock_base:None,lock_proof:None}
-    let asks = fn(role : String) -> host_mesh::MemberAsk { host_mesh::MemberAsk::new(host_mesh::Viewer::{..lin,role:role},"POST",path,"{}",body,1L,host_mesh::PlaneInbox::new()) }
-    let member = fn(ask : host_mesh::MemberAsk) -> String { said(handle.simulator_member_request(w,stop,sim_test_words(),ask)) }
-    let (before,waits) = (clock_monotonic_us(),asks("member"))
-    debug_assert(handle.simulators.app_work(device.id,None,fn() { () }) is Some(_),"an app installed")
-    sim_test_same(here(before)+" ",SIM_TEST_BUSY,"asked before it was")
-    sim_test_same(member(waits)+" ",SIM_TEST_BUSY,"asked by a member before it was")
-    let ended = clock_monotonic_us()
-    while clock_monotonic_us() <= ended { () }
-    sim_test_same(here(clock_monotonic_us()),SIM_TEST_NOT_DONE,"asked after it: gone on with")
-    sim_test_same(member(asks("member")),SIM_TEST_NOT_DONE,"asked by a member after it: gone on with")
-    debug_assert(member(asks("viewer")).starts_with("403 "),"a read-only member takes nothing off")
-  })
-  android_follow_close(screens)
 }

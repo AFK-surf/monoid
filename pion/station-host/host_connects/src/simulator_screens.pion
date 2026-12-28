@@ -1,6 +1,5 @@
 import "base_codec"
 import "host_http"
-import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "http"
@@ -45,8 +44,8 @@ pub struct SimulatorScreens {
   last_ok : AtomicInt
   good : AtomicInt // the last read that set the list, by its number in `began` (stored in the lock of `entries`)
   entries : Mutex[ImmArray[SimulatorEntry]]
-  // How many apps are being installed on a device or (`off`) taken off it, and when the last of them was done (`app_work`).
-  app_works : Mutex[Map[String,(Int,Int64)]]
+  // How many apps are being installed on a device, less how many are being taken off it: only the one or the other (`app_work`).
+  app_works : Mutex[Map[String,Int]]
 }
 
 pub fn SimulatorScreens::new(views : ScreenViews, debug : Option[SimulatorDebug], types : Mutex[Map[String,SimDeviceType]], simctl : String = SIMCTL, devices_dir : String = "", darwin : Bool = station_sys::os_name() == "darwin", list_timeout_ms : Int = 5000) -> SimulatorScreens {
@@ -412,14 +411,7 @@ fn simulator_empty(result : Result[String,String]) -> Result[String,String] {
   Ok("{}")
 }
 
-/// `simulator_screen_request` for a member, by when what they ask was here.
-pub fn ConnectsHandle::simulator_member_request(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, ask : host_mesh::MemberAsk) -> host_http::Reply {
-  let by = if ask.viewer.name != "" { ask.viewer.name } else { ask.viewer.email }
-  self.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,ask.viewer.read_only(),by,ask.came_us())
-}
-
-// `asked_at`: when what is asked was here (the monotonic clock), however long it then waited for its turn.
-pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, method : String, uri : String, raw : String, read_only : Bool, by : String, asked_at : Int64) -> host_http::Reply {
+pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, method : String, uri : String, raw : String, read_only : Bool, by : String) -> host_http::Reply {
   let question = uri.index_of("?")
   let path = if question < 0 { uri } else { uri.slice(0,question) }
   let views = self.screen_views
@@ -491,7 +483,7 @@ pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World
     return self.simulator_record(w,stop,words,device,Some(tab_string(args,"panel")))
   }
   let recording = match self.simulator_debug { Some(debug) => debug.recording(device.udid); None => false }
-  simulator_actions(w,stop,device,self.simulators,words,method,verb,args,recording,asked_at)
+  simulator_actions(w,stop,device,self.simulators,words,method,verb,args,recording)
 }
 
 fn ConnectsHandle::simulator_record(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, device : SimulatorScreen, start : Option[String]) -> host_http::Reply {
@@ -516,7 +508,7 @@ fn simulator_debug_response(words : host_upkeep::Words, result : Result[String,S
 }
 
 // (`run`: a command and how long it may take, done otherwise in the tests)
-fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : SimulatorScreen, simulators : SimulatorScreens, words : host_upkeep::Words, method : String, verb : String, args : base_codec::Json, recording : Bool, asked_at : Int64, run? : (Array[String],Int) -> Result[String,String]) -> host_http::Reply {
+fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : SimulatorScreen, simulators : SimulatorScreens, words : host_upkeep::Words, method : String, verb : String, args : base_codec::Json, recording : Bool, run? : (Array[String],Int) -> Result[String,String]) -> host_http::Reply {
   let run = match run { Some(run) => run; None => fn(argv : Array[String], timeout : Int) -> Result[String,String] { host_upkeep::command(w,stop,argv,timeout) } }
   let done = fn(result : Result[String,String]) -> host_http::Reply { simulator_debug_response(words,result) }
   let busy = fn() -> host_http::Reply { screen_admin_error(409,words.tr("station.screen.appsBusy",[])) }
@@ -528,10 +520,14 @@ fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : Simul
     ("POST","screenshot") => done(device.shot(w,stop))
     ("POST","install") => {
       let path = tab_string(args,"path")
-      match simulators.app_work(device.id,None,fn() { device.install(w,stop,path,run) }) {
-        Some(Ok(Some(id))) => simulator_response(200,base_codec::json_stringify(base_codec::json_obj([input_word("app",id)])))
-        Some(Ok(None)) => screen_admin_error(400,words.tr("station.screen.notAnApp",[]))
-        Some(Err(e)) => done(Err(e))
+      match simulators.app_work(device.id,false,fn() {
+        match device.install(w,stop,path,run) {
+          Ok(Some(id)) => simulator_response(200,base_codec::json_stringify(base_codec::json_obj([input_word("app",id)])))
+          Ok(None) => screen_admin_error(400,words.tr("station.screen.notAnApp",[]))
+          Err(e) => done(Err(e))
+        }
+      }) {
+        Some(reply) => reply
         None => { device.drop_upload(path); busy() }
       }
     }
@@ -539,21 +535,22 @@ fn simulator_actions(w : World, stop : host_runtime::CancelToken, device : Simul
       let app = tab_string(args,"app")
       let text = tab_string(args,"text")
       if app == "" || (verb == "push" && text.trim() == "") { return screen_admin_error(404,words.tr("station.screen.noApp",[])) }
-      let act = fn() -> Result[Bool,String] {
-        with_simulator_app(app,tab_string(args,"name"),fn() { device.listed(run) },fn() {
-          match verb {
-            "relaunch" => run([SIMCTL,"launch","--terminate-running-process",device.udid,app],15000)
-            "uninstall" => run([SIMCTL,"uninstall",device.udid,app],15000)
-            _ => device.push(w,stop,app,text)
+      let act = fn() -> host_http::Reply {
+        let apps = match device.listed(run) { Ok(raw) => parse_simulator_apps(raw,""); Err(e) => Err(e) }
+        match apps {
+          Ok(apps) => match simulator_app_shown(apps,args) {
+            Some(true) => done(simulator_empty(match verb {
+              "relaunch" => run([SIMCTL,"launch","--terminate-running-process",device.udid,app],15000)
+              "uninstall" => run([SIMCTL,"uninstall",device.udid,app],15000)
+              _ => device.push(w,app,text,run)
+            }))
+            Some(false) => screen_admin_error(409,words.tr("station.screen.appReplaced",[]))
+            None => screen_admin_error(404,words.tr("station.screen.noApp",[]))
           }
-        })
+          Err(e) => done(Err(e))
+        }
       }
-      match if verb == "uninstall" { simulators.app_work(device.id,Some(asked_at),act) } else { Some(act()) } {
-        Some(Ok(true)) => simulator_response(200,"{}")
-        Some(Ok(false)) => screen_admin_error(404,words.tr("station.screen.noApp",[]))
-        Some(Err(e)) => done(Err(e))
-        None => busy()
-      }
+      if verb == "uninstall" { match simulators.app_work(device.id,true,act) { Some(reply) => reply; None => busy() } } else { act() }
     }
     ("GET","settings") => done(device.settings(w,stop,recording))
     ("POST","settings") => {

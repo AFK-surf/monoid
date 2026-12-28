@@ -339,23 +339,22 @@ fn debug_uninstall_ask(s : ScreenSess, u : ScreenUi, at : DebugAt, app : DebugAp
   }, foot=fn(f, here) {
     sf::foot_spacer_node(f, loc="src/sfpages/screen_debug_node.pion@stillfail")
     let stood = signals::signal(false)
-    // (when a frame first drew it as one to press, and when the hand on it now went down: a press begun before that, let
-    // go or heard only after, is no answer)
+    // (when a frame first drew it as one to press: what was pressed before that, let go or heard only after, is no
+    // answer)
     let from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
-    let down : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+    let in_time = fn() { from.v is Some(at) && debug_done_at(f) >= at }
     debug_drawn_for(f, ui::move_most_ms, fn() {
       debug_drawn_for(f, ui::double_click_ms, fn() {
         stood.set(true)
         ui::after_drawn_frame(fn() { from.v = Some(hostapi::now()) })
       })
     })
-    let key = sf::button_node(f, fn() { sf::t("web-pages.localStation.uninstallAction") }, fn() {
-      guard from.v is Some(at) && down.v.unwrap_or(debug_done_at(f)) >= at else { return }
+    sf::button_node(f, fn() { sf::t("web-pages.localStation.uninstallAction") }, fn() {
+      guard in_time() else { return }
       here.close()
       debug_uninstall(s, d, app)
-    }, busy=debug_doing(s, ["screen.uninstall"], of=("app", app.id)), disabled=fn() { !stood.get() }, tone=.DangerSolid, loc="src/sfpages/screen_debug_node.pion@stillfail")
-    key.reacts(fn() { key.pressed() }, fn(held) { down.v = if held { Some(debug_done_at(f)) } else { Option::None } }, at_start=false)
-    sf::comma_concentric_node(key, loc="src/sfpages/screen_debug_node.pion@stillfail")
+    }, taps=in_time, busy=debug_doing(s, ["screen.uninstall"], of=("app", app.id)), disabled=fn() { !stood.get() }, tone=.DangerSolid, loc="src/sfpages/screen_debug_node.pion@stillfail")
+    |> sf::comma_concentric_node(loc="src/sfpages/screen_debug_node.pion@stillfail")
   })
 }
 

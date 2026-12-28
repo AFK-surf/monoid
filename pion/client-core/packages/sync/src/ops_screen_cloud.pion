@@ -99,7 +99,7 @@ fn ops_screen_drive_software_request(op : String, params : base_codec::Json) -> 
     "screen.screenshot" => make_station_op_at(params, "screen", "POST", "/screens/", "/screenshot", None, OpEffect::None)
     "screen.biometrics" => make_station_op_at(params, "screen", "POST", "/screens/", "/biometrics", Some(p_pick(params, ["what"])), OpEffect::None)
     "screen.uninstall" =>
-    make_station_op_at(params, "screen", "POST", "/screens/", "/uninstall", Some(p_pick(params, ["app", "name"])), OpEffect::None)
+    make_station_op_at(params, "screen", "POST", "/screens/", "/uninstall", Some(p_pick(params, ["app", "name", "copy"])), OpEffect::None)
     "screen.recordStart" => make_station_op_at(params, "screen", "POST", "/screens/", "/record", Some(p_pick(params, ["panel"])), OpEffect::None)
     "screen.recordStop" => make_station_op_at(params, "screen", "POST", "/screens/", "/record/stop", None, OpEffect::None)
     "screen.install" => make_station_op_at(params, "screen", "POST", "/screens/", "/install", Some(p_pick(params, ["path"])), OpEffect::None)
