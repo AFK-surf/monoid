@@ -580,6 +580,7 @@ struct ScrollFling {
   mut where_ : (Double, Double)
   mut sent_x : Double
   mut sent_y : Double
+  mut owner_win : Int
   told : signals::Signal[Int]
 }
 
@@ -615,6 +616,7 @@ fn scroll_fling_new() -> ScrollFling {
     where_: (0.5, 0.5),
     sent_x: 0.0,
     sent_y: 0.0,
+    owner_win: -1,
     told: signals::signal(0),
   }
 }
@@ -649,6 +651,7 @@ fn ScrollFling::start(self : ScrollFling, at : Double, vx : Double, vy : Double,
   self.where_ = where_
   self.sent_x = 0.0
   self.sent_y = 0.0
+  self.owner_win = ui::current_window_id()
   self.told.set(self.told.untracked() + 1)
   true
 }
@@ -656,6 +659,7 @@ fn ScrollFling::start(self : ScrollFling, at : Double, vx : Double, vy : Double,
 ///|
 /// Stopped where it is (nothing more sent), if it goes.
 fn ScrollFling::stop(self : ScrollFling) -> Unit {
+  self.owner_win = -1
   if self.until == -dmath::inf() {
     return
   }

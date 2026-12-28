@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "settings"
 import "sf"
+import "sfbase"
 import "ui"
 import "view"
 
@@ -394,4 +395,127 @@ test "no synthetic simulator bezel: rounded no-chrome and Android draw none, cor
   if err != "" {
     panic(err)
   }
+}
+
+///|
+test "case button release: rotation/unmount, screen_left_force dedup, control loss, slide-off, view_pointer click, lit_all" {
+  let more_turn = fn(turn : Int) { collections::ordered_map_from_array([("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("chrome", codec::Json::Array([case_panel()])), ("turn", codec::Json::Number(turn.to_double(), Option::None))]) }
+  let btn_downs = fn(r : ScreenRig, from : Int) { collections::arr_map(collections::arr_filter(({ let xs = r.inputs(); collections::array_slice_clamp(xs, from, xs.length()) }), fn(i) { settings::text(Some(i), "t") == "button" }), fn(i) { settings::field(Some(i), "down") == Some(codec::Json::True) }) }
+  let r = case_rig(0)
+  let lbl = tr("web-pages.screen.debug.volumeUp")
+  let (bx, by) = collections::opt_unwrap(r.labelled(lbl))
+  let from = r.inputs().length()
+  r.t.press_at(bx, by); r.state("live", more=more_turn(3)); r.t.draw()
+  if !(btn_downs(r, from) == [true, false]) { panic("rotation must emit [true, false]") }
+  screen_done(r.t)
+  for force_first in [true, false] {
+    let r = case_rig(0)
+    let (s, u) = (r.sess(), r.ui())
+    let (bx, by) = collections::opt_unwrap(r.labelled(lbl))
+    let key = screen_key(s.station, s.screen)
+    let from = r.inputs().length()
+    r.t.press_at(bx, by)
+    if force_first { screen_left_force(s.src, key); r.t.draw(); u.full.set(true); r.t.draw() } else { u.full.set(true); r.t.draw(); screen_left_force(s.src, key) }
+    if !(btn_downs(r, from) == [true, false]) { panic("screen_left_force dedup failed (\{force_first})") }
+    screen_done(r.t)
+  }
+  let r = case_rig(0)
+  let (px, py) = collections::opt_unwrap(r.labelled(lbl))
+  r.t.press_at(px, py)
+  let at_loss = r.inputs().length()
+  r.state("live", control=false, more=more_turn(0)); r.t.draw()
+  if !(r.inputs().length() == at_loss) || !r.ui().logs.buttons_held.is_empty() { panic("control loss leaked") }
+  r.state("live", control=true, more=more_turn(0)); r.t.draw()
+  let from_re = r.inputs().length()
+  r.tap_label(lbl)
+  if !(btn_downs(r, from_re) == [true, false]) { panic("re-press after regain failed") }
+  let from_sl = r.inputs().length()
+  r.t.press_at(px, py); r.t.move_to(px + 200.0, py); r.t.release(px + 200.0, py)
+  if !(btn_downs(r, from_sl) == [true, false]) { panic("slide-off did not release") }
+  let from_tp = r.inputs().length()
+  if !(collections::opt_unwrap(ui::view_tree()).press(px, py)) || !(btn_downs(r, from_tp) == [true, false]) { panic("Tree::press after slide-off failed") }
+  let from_act = r.inputs().length()
+  r.t.act(view::Role::Button, view::Action::Activate, label=lbl)
+  if !(btn_downs(r, from_act) == [true, false]) { panic("Activate after slide-off failed") }
+  for cancel_kind in [0, 1] {
+    let f_c = r.inputs().length()
+    if cancel_kind == 0 { r.t.press_at(px, py); r.t.touch(3, px, py) } else { ui::view_pointer(0, px, py, 0) |> ignore; ui::view_pointer(2, px + 200.0, py, 0) |> ignore }
+    r.t.draw()
+    if !(btn_downs(r, f_c) == [true, false]) { panic("cancel did not release (\{cancel_kind})") }
+    let f_t = r.inputs().length()
+    if !(collections::opt_unwrap(ui::view_tree()).press(px, py)) || !(btn_downs(r, f_t) == [true, false]) { panic("same-ts Tree::press swallowed (\{cancel_kind})") }
+  }
+  let from_vp = r.inputs().length()
+  ui::view_pointer(0, px, py, 0) |> ignore; ui::view_pointer(1, px + 200.0, py, 0) |> ignore; ui::view_pointer(2, px, py, 0) |> ignore
+  r.t.draw()
+  if !(btn_downs(r, from_vp) == [true, false]) { panic("view_pointer 0->1(out)->2(in) mismatch") }
+  let from_lit = r.inputs().length()
+  ui::view_pointer(0, px, py, 0) |> ignore
+  let after_down = r.inputs().length()
+  r.t.lit_all_faults() |> ignore
+  if !(r.inputs().length() == after_down) { panic("lit_all_faults emitted wire packets") }
+  ui::view_pointer(2, px, py, 0) |> ignore; r.t.draw()
+  if !(btn_downs(r, from_lit) == [true, false]) { panic("held volume-up + lit_all_faults mismatch") }
+  ui::set_pointing(Some(.Mouse))
+  r.t.move_to(px, py); r.t.press_at(px, py); collections::opt_unwrap(ui::view_tree()).hold_lost_in(0); r.t.draw()
+  let after_cancel = r.inputs().length()
+  r.t.lit_all_faults() |> ignore
+  if !(r.inputs().length() == after_cancel) { panic("hover + hold_lost_in + lit_all_faults emitted wire packets") }
+  r.t.release(px, py); ui::set_pointing(Option::None)
+  screen_done(r.t)
+}
+
+///|
+test "dual-window simulator bezel Activate releases other window hold and alternates down/up" {
+  let r = screen_rig(w=1280.0, h=900.0, platform=0, in_tab=true)
+  let pictures = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("body", codec::Json::String(body_png)), ("buttons", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("volume-up", codec::Json::Object(({ let pairs2 : Array[(String, codec::Json)] = [("up", codec::Json::String(tiny_png)), ("down", codec::Json::String(tiny_png))]; collections::ordered_map_from_array(pairs2) }))), ("power", codec::Json::Object(({ let pairs2 : Array[(String, codec::Json)] = [("up", codec::Json::String(tiny_png))]; collections::ordered_map_from_array(pairs2) })))]; collections::ordered_map_from_array(entries) })))]; collections::ordered_map_from_array(pairs) }))
+  r.answer.v = fn(name, _) { if name == "screen.chrome" { Some(Ok(pictures)) } else { Option::None } }
+  case_came.clear()
+  case_asked.clear()
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("debug", codec::Json::True), ("chrome", codec::Json::Array([case_panel()])), ("turn", codec::Json::Number(0.0, Option::None))]; collections::ordered_map_from_array(pairs) }))
+  r.config()
+  r.frame(1.0)
+  r.t.draw()
+  r.t.draw()
+  let s = r.sess()
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 1280.0, 900.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  let lbl = tr("web-pages.screen.debug.volumeUp")
+  let (bx, by) = collections::opt_unwrap(r.labelled(lbl))
+  let from = r.inputs().length()
+  r.t.press_at(bx, by)
+  r.t.in_window(wid, fn() { r.t.act(view::Role::Button, view::Action::Activate, label=lbl) })
+  r.t.release(bx, by)
+  r.t.draw()
+  let got = collections::arr_map(collections::arr_filter(({ let xs = r.inputs(); collections::array_slice_clamp(xs, from, xs.length()) }), fn(i) { settings::text(Some(i), "t") == "button" }), fn(i) { (settings::number(Some(i), "usage"), settings::field(Some(i), "down") == Some(codec::Json::True)) })
+  let want = [(233.0, true), (233.0, false), (233.0, true), (233.0, false)]
+  if !(got == want) {
+    panic("bezel Activate alternation mismatch: len=\{got.length()}")
+  }
+  // Dual-window sequential physical bezel press: W0 holds -> W1 presses & releases -> W0 releases -> strictly alternating +233 -233 +233 -233
+  let from_phys = r.inputs().length()
+  let mut bx1 = bx
+  let mut by1 = by
+  r.t.in_window(wid, fn() {
+    let pt = collections::opt_unwrap(r.labelled(lbl))
+    bx1 = pt.0
+    by1 = pt.1
+  })
+  r.t.press_at(bx, by)
+  r.t.in_window(wid, fn() {
+    r.t.press_at(bx1, by1)
+    r.t.release(bx1, by1)
+  })
+  r.t.release(bx, by)
+  r.t.draw()
+  let got_phys = collections::arr_map(collections::arr_filter(({ let xs = r.inputs(); collections::array_slice_clamp(xs, from_phys, xs.length()) }), fn(i) { settings::text(Some(i), "t") == "button" }), fn(i) { (settings::number(Some(i), "usage"), settings::field(Some(i), "down") == Some(codec::Json::True)) })
+  if !(got_phys == want) {
+    panic("dual-window physical bezel press alternation mismatch: len=\{got_phys.length()}")
+  }
+  r.t.close_window_beside(wid)
+  ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  screen_done(r.t)
 }
