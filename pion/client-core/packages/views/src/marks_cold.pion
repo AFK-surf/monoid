@@ -319,10 +319,11 @@ struct MarksSumPoint {
   waits : Bool
 }
 
-/// The stations of `stations` whose counts are kept for `viewer`, each kept as counts (`sum_snapshot`) with the rows
-/// `wants` names and those its counts name waiting read by their keys in one statement, the waiting ones settled as
-/// they stand now (`answered_ahead`) and counted on top. A station is left unread (to be read whole) where its counts
-/// cannot be read, it names a failure while something alerts, or a chat its counts name waiting is no longer so.
+/// The stations of `stations` whose counts are kept for `viewer`, each kept as counts (`sum_snapshot`) with its wait
+/// rows read via `MARKS_POINTS_ROW` (+ `MARKS_POINTS_MISS` only for rows absent from `chat_marks_row`) and its non-wait
+/// `wants` rows read via `MARKS_POINTS`, the waiting ones settled as they stand now (`answered_ahead`) and counted on top.
+/// A station is left unread (to be read whole) where its counts cannot be read, it names a failure while something alerts,
+/// or a chat its counts name waiting is no longer so.
 fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String], viewer : String, wants : Map[String, MarksSumWant],
   me : base_codec::Json, lang : String) -> Unit {
   let addrs : Array[base_codec::Json] = []

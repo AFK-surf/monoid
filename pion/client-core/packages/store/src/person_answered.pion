@@ -51,13 +51,25 @@ pub fn person_said_after_many(db : sql::Sql, asked : Array[(String, Int, Int)]) 
   // still.fail chat's: non-chat surfaces stop at `thread` PK before touching `entry_person` or `entry`)
   // (`IS` the same as `=` on its key, whose columns are never NULL: still one point read, two NULL checks a row less)
   let fast = db.verified_tables.contains(ENTRY_PERSON_READY)
-  // When `entry_person_row` is whole, drop `entry_span` and probe `entry_person_row` before `thread` so unanswered
-  // chats skip reading the wide `thread` table entirely (`IS` matches `=` on NOT NULL PK columns with fewer NULL checks).
+  let span_ready = db.verified_tables.contains(ENTRY_SPAN_READY)
+  // When both `entry_span` and `entry_person_row` are whole, guard with `NOT EXISTS entry_span (max_n <= seq)` first
+  // so tail cards skip `entry_person_row` entirely (missing span and `max_n IS NULL` pass through), then probe
+  // `entry_person_row` before `thread` to avoid per-key `thread` lookups on misses (SQLite still opens each root page
+  // once before the loop regardless of N). Keep alias `e` on `entry_person_row` for existing test matchers.
+  let guarded_fast_sql = "SELECT j.key FROM json_each(?1) j WHERE NOT EXISTS (SELECT 1 FROM entry_span s WHERE s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND s.max_n <= (j.value ->> 2)) AND EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station IS (j.value ->> 0) AND e.thread IS (j.value ->> 1) AND e.n > (j.value ->> 2)) AND EXISTS (SELECT 1 FROM thread t WHERE t.station IS (j.value ->> 0) AND t.id IS (j.value ->> 1) AND t.surface = 'chat')"
   let fast_sql = "SELECT j.key FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station IS (j.value ->> 0) AND e.thread IS (j.value ->> 1) AND e.n > (j.value ->> 2)) AND EXISTS (SELECT 1 FROM thread t WHERE t.station IS (j.value ->> 0) AND t.id IS (j.value ->> 1) AND t.surface = 'chat')"
   let spanned = "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span s ON s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2) CROSS JOIN thread t ON t.station = s.station AND t.id = s.thread AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person')"
   let indexed = "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person')"
   let fallback = "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person' AND e.n <= (j.value ->> 2) + ?2)"
-  let query = if fast { fast_sql } else if db.verified_tables.contains(ENTRY_SPAN_READY) { spanned } else { indexed }
+  let query = if fast && span_ready {
+    guarded_fast_sql
+  } else if fast {
+    fast_sql
+  } else if span_ready {
+    spanned
+  } else {
+    indexed
+  }
   let found = match rows_typed(db, query, [listed], of) {
     sql::SqlResult::Err(e) if e.message.contains("no such index") => rows_typed(db, fallback, [listed, sql::SqlParam::Int(ANSWER_WALK_MOST)], of)
     other => other

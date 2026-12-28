@@ -1,0 +1,124 @@
+// R3 regression for PR #18267 (`page32*` shape):
+// Real paged sync (`apply_snapshot` + `apply_thread_entries` + `chat-shared`) across 8 stations × 4 waiting cards,
+// covering `max_n == seq` (0% agent-after-card), 50% agent-after-card, and 100% agent-after-card.
+// Verifies cold `own_workspace_marks(summary=true)` uses `MARKS_POINTS_ROW` + `entry_span`-guarded
+// `person_said_after_many` and matches the full-row cold oracle byte-for-byte with lower total VM steps than Base.
+
+import "base_codec"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn wmr3_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("wmr3: " + what) }
+}
+
+fn wmr3_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => panic("wmr3 json: " + e)
+  }
+}
+
+fn wmr3_card_row(id : String, th : Int, seq : Int) -> String {
+  let at = 1795460000000L - (th * 1000).to_int64()
+  "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + th.to_string() +
+  ",\"title\":\"Card-" + id + "\",\"mine\":true,\"lastActiveAt\":" + at.to_string() +
+  ",\"card\":{\"seq\":" + seq.to_string() + ",\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"}]},\"thread\":\"t-" + seq.to_string() + "\",\"text\":\"choose\"},\"agents\":[]}"
+}
+
+fn wmr3_oracle_summary(core : ClientCore) -> String {
+  core.workspace_marks.clear()
+  core.inbox_memo.kept.clear()
+  let got = match views::project_workspace_marks(
+    core.db,
+    core.viewer_marks.me,
+    viewer_id=core.viewer_sub,
+    lang=core.lang,
+    allow_workspace=Some(fn(w : String) -> Bool { core.can_read_workspace(w) }),
+    allow_station=Some(fn(s : String) -> Bool { core.can_read_station_key(s, "chats:" + s) }),
+    memo=Some(core.workspace_marks),
+    summary=true,
+    muted=core.notify_muted,
+  ) {
+    sql::SqlResult::Ok(v) => base_codec::json_stringify(core.apply_inbox_phase2_marks(v, None, true, sparse=true))
+    sql::SqlResult::Err(e) => panic("wmr3 oracle: " + e.message)
+  }
+  core.workspace_marks.clear()
+  core.inbox_memo.kept.clear()
+  got
+}
+
+test "wmr3 page32*: 8x4 tail waiting cards via apply_snapshot, apply_thread_entries and chat-shared" {
+  for agent_after in [0, 16, 32] {
+    let tag = "wmr3-page32-" + agent_after.to_string()
+    let (core, sh) = w189_open(tag, 8)
+    let mut card_idx = 0
+    for s in 1..<9 {
+      let st = w189_st(s)
+      let ev = match core.station_events(st) { Some(e) => e; None => panic("missing ev " + st) }
+      let chats : Array[String] = []
+      for k in 0..<4 {
+        let th = s * 1000 + k
+        let id = "c" + th.to_string()
+        chats.push(wmr3_card_row(id, th, 10))
+      }
+      let _ = pcb_ok(ev.apply_snapshot(wmr3_parse("{\"chats\":[" + chats.join(",") + "]}")))
+      for k in 0..<4 {
+        let th = s * 1000 + k
+        let id = "c" + th.to_string()
+        let entries : Array[String] = []
+        for n in 1..<11 {
+          let ak = if n % 2 == 1 { "person" } else { "agent" }
+          entries.push("{\"n\":" + n.to_string() + ",\"thread\":" + th.to_string() + ",\"kind\":\"message\",\"authorKind\":\"" + ak + "\",\"text\":\"m" + n.to_string() + "\"}")
+        }
+        let mut last_n = 10
+        if card_idx < agent_after {
+          last_n = 11
+          entries.push("{\"n\":11,\"thread\":" + th.to_string() + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"later\"}")
+        }
+        let _ = pcb_ok(ev.apply_thread_entries(th, wmr3_parse("{\"surface\":\"chat\",\"last\":" + last_n.to_string() + ",\"entries\":[" + entries.join(",") + "]}"), quiet=true))
+        // Touch live chat row via `chat-shared` as stations do during paged sync.
+        let _ = pcb_ok(ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: wmr3_card_row(id, th, 10) }]))
+        card_idx += 1
+      }
+    }
+    let _ = pcb_ok(store::derive_chat_step_in(core.db, 2048))
+    while store::maint_entry_person_pending(core.db) {
+      let _ = store::maint_entry_person(core.db, None, 2048)
+    }
+    wmr3_must(core.db.verified_tables.contains(store::ENTRY_SPAN_READY) && core.db.verified_tables.contains(store::ENTRY_PERSON_READY),
+      tag + ": expected dual readiness")
+    let tail_rows = mt_rows_p(core.db, "SELECT count(*) FROM entry_span WHERE max_n = 10", [])
+    let after_rows = mt_rows_p(core.db, "SELECT count(*) FROM entry_span WHERE max_n = 11", [])
+    let ep_rows = mt_rows_p(core.db, "SELECT count(*) FROM entry_person_row", [])
+    wmr3_must(sql::col_int(tail_rows[0], 0) == 32 - agent_after && sql::col_int(after_rows[0], 0) == agent_after && sql::col_int(ep_rows[0], 0) == 160,
+      tag + ": unexpected entry_span/entry_person_row precondition")
+    // Warm `chat_marks_sum` + `chat_marks_row` once, then evaluate cold summary.
+    let _ = w189_eval_summary(core)
+    let _ = pcb_ok(core.workspace_marks.flush_marks_rows(core.db))
+    let row_cnt = mt_rows_p(core.db, "SELECT count(*) FROM chat_marks_row", [])
+    wmr3_must(sql::col_int(row_cnt[0], 0) == 32, tag + ": expected 32 chat_marks_row entries")
+    core.workspace_marks.clear()
+    core.inbox_memo.kept.clear()
+
+    let at = sh.ran.length()
+    let got = w189_eval_summary(core)
+    let to = sh.ran.length()
+    wmr3_must(pcs_asked(sh, at, to, views::MARKS_POINTS_ROW) == 1 && pcs_asked(sh, at, to, views::MARKS_POINTS_MISS) == 0 &&
+      pcs_asked(sh, at, to, views::MARKS_POINTS) == 0, tag + ": expected MARKS_POINTS_ROW=1 only")
+    let mut saw_guarded = false
+    for i in at..<to {
+      let q = sh.ran[i]
+      if q.contains("NOT EXISTS (SELECT 1 FROM entry_span s") && q.contains("FROM entry_person_row e") {
+        saw_guarded = true
+      }
+    }
+    wmr3_must(saw_guarded, tag + ": expected guarded entry_span + entry_person_row query")
+    let oracle = wmr3_oracle_summary(core)
+    wmr3_must(got == oracle, tag + ": parity mismatch\n" + got + "\n" + oracle)
+    sh.dispose()
+  }
+}

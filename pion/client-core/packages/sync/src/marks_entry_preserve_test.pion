@@ -27,7 +27,7 @@ fn mep_warm(core : ClientCore, s : sqlite_shell::SqliteShell, want : String, che
   let got = cms_project(core.db, core.workspace_marks)
   if check_answer { msc_must(!views::answered_after(core.db, core.workspace_marks, DL_ST, 1001, 4, false), "still waiting") }
   let end = s.ran.length()
-  for prefix in ["SELECT m.station,m.ver,m.base", views::MARKS_POINTS, views::MARKS_POINTS_ROW, views::MARKS_POINTS_MISS, "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span", "SELECT j.key FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM entry_person_row", "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j WHERE EXISTS"] {
+  for prefix in ["SELECT m.station,m.ver,m.base", views::MARKS_POINTS, views::MARKS_POINTS_ROW, views::MARKS_POINTS_MISS, "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span", "SELECT j.key FROM json_each(?1) j WHERE NOT EXISTS (SELECT 1 FROM entry_span", "SELECT j.key FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM entry_person_row", "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j WHERE EXISTS"] {
     msc_must(pcs_asked(s, at, end, prefix) == 0, "reread " + prefix)
   }
   msc_must(got == want && got == cv2_project(core.db, views::MarksMemo::new(), None), "warm/cold parity: " + got)
