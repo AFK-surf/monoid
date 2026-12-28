@@ -123,29 +123,34 @@ fn ClientCore::station_usage_doc_cached(self : ClientCore, st : String, can_trus
 }
 
 fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_trust_gen : Bool) -> Option[UsageDocCached] {
-  let ad_gen = self.db.table_generation("account_doc")
   if can_trust_gen {
     match self.usage_memo.ws_usage_doc {
-      Some((did, g, w, cached)) if did == self.db.id && g == ad_gen && w == ws_scope => return Some(usage_doc_ensure_index(cached))
+      Some((g, w, cached)) if g.is_current(self.db) && w == ws_scope => return Some(usage_doc_ensure_index(cached))
       _ => ()
     }
   }
+  let guard_ = store::DbGuard::new(["account_doc"], require_trusted=false)
+  if can_trust_gen { let _ = guard_.settle(self.db) }
   match store::get_account_doc(self.db, "usage:" + ws_scope) {
     sql::SqlResult::Ok(Some(raw)) => {
       if !can_trust_gen {
         match self.usage_memo.ws_usage_doc {
-          Some((_, _, w, cached)) if w == ws_scope && cached.raw_json == Some(raw) => return Some(usage_doc_ensure_index(cached))
+          Some((_, w, cached)) if w == ws_scope && cached.raw_json == Some(raw) => return Some(usage_doc_ensure_index(cached))
           _ => ()
         }
       }
       let doc = cctu_parse_or_null(raw)
       self.usage_memo.next_rev += 1L
       let cached = usage_doc_cached_make(if can_trust_gen { None } else { Some(raw) }, doc, self.usage_memo.next_rev)
-      self.usage_memo.ws_usage_doc = Some((self.db.id, ad_gen, ws_scope, cached))
+      self.usage_memo.ws_usage_doc = if !can_trust_gen || guard_.is_current(self.db) {
+        Some((guard_, ws_scope, cached))
+      } else {
+        None
+      }
       Some(cached)
     }
     _ => {
-      if can_trust_gen {
+      if can_trust_gen && guard_.is_current(self.db) {
         self.usage_memo.next_rev += 1L
         let empty = UsageDocCached::{
           raw_json: None,
@@ -154,7 +159,7 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
           index: None,
           rev: self.usage_memo.next_rev,
         }
-        self.usage_memo.ws_usage_doc = Some((self.db.id, ad_gen, ws_scope, empty))
+        self.usage_memo.ws_usage_doc = Some((guard_, ws_scope, empty))
         Some(empty)
       } else {
         self.usage_memo.ws_usage_doc = None

@@ -76,38 +76,13 @@ pub fn station_doc_val_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
 /// The generation of `address`'s `station_fit` row on `db`: kept across another station's row written here
 /// (`station_fit_row_written`), made again at the table's generation (each station's moving) on any other write.
 pub fn station_fit_row_gen_sync(db : sql::Sql, address : String) -> Int64 {
-  let cur_gen = db.table_generation("station_fit")
-  if db.is_read_only() {
-    return cur_gen
-  }
-  match db.row_caches.get(STATION_FIT_ROW_GEN_CACHE) {
-    Some((gen, map)) if gen == cur_gen =>
-    match map.get(address) {
-      Some((Some(row_gen), _)) => return row_gen
-      _ => {
-        row_cache_bounded_set(map, address, (Some(cur_gen), ""))
-        return cur_gen
-      }
-    }
-    _ => ()
-  }
-  let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set(address, (Some(cur_gen), ""))
-  db.row_caches.set(STATION_FIT_ROW_GEN_CACHE, (cur_gen, map))
-  cur_gen
+  keyed_gen_for_table(db, STATION_FIT_ROW_GEN_CACHE, "station_fit", address)
 }
 
-/// `address`'s `station_fit` row written by the one statement since `before_gen`: only its generation moves.
+/// `address`'s `station_fit` row written since `before_gen` (one or more statements): only its generation moves.
 pub fn station_fit_row_written(db : sql::Sql, address : String, before_gen : Int64) -> Unit {
-  if db.is_read_only() {
-    return
-  }
-  match db.row_caches.get(STATION_FIT_ROW_GEN_CACHE) {
-    Some((gen, map)) if gen == before_gen => {
-      let cur_gen = db.table_generation("station_fit")
-      row_cache_bounded_set(map, address, (Some(cur_gen), ""))
-      db.row_caches.set(STATION_FIT_ROW_GEN_CACHE, (cur_gen, map))
-    }
-    _ => ()
+  match keyed_gen_step_table(db, STATION_FIT_ROW_GEN_CACHE, "station_fit", before_gen, exact_step=false) {
+    Some((cur_gen, map)) => row_cache_bounded_set(map, address, (Some(cur_gen), ""))
+    None => ()
   }
 }

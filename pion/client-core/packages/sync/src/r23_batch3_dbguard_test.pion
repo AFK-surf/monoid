@@ -1,0 +1,168 @@
+// Real SQLite regression tests for R23 batch 3:
+// station_fit_row_gen_sync/station_fit_row_written (keyed_gen_for_table / keyed_gen_step_table with exact_step=false),
+// DriveKept::unfinished (DbGuard for kept and part/wanted), and ws_usage_doc_cached (DbGuard for account_doc).
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "store"
+
+fn r23b3_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("r23_batch3_dbguard_test: " + msg) }
+}
+
+fn r23b3_noop() -> ( () -> Unit ) -> ( () -> Unit ) {
+  fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+}
+
+fn r23b3_doc_cost(cached : Option[UsageDocCached]) -> Option[Double] {
+  match cached {
+    Some(c) => {
+      let rows = present::cj_arr(c.raw_doc, "rows")
+      if rows.length() == 0 { None } else { present::cj_num(rows[0], "cost") }
+    }
+    None => None
+  }
+}
+
+test "r23_batch3: station_fit_row_gen keeps other stations across 1- and 2-step writes and resets on external/rollback" {
+  let (core, s) = ikb_open(effect::Runtime::new())
+  let db = core.db
+  let ga0 = store::station_fit_row_gen_sync(db, "ws/a")
+  let gb0 = store::station_fit_row_gen_sync(db, "ws/b")
+
+  // Single-statement write on ws/a bumps only ws/a.
+  let b1 = db.table_generation("station_fit")
+  ikb_run(core, "INSERT OR REPLACE INTO station_fit(address, shapes, readable) VALUES ('ws/a', 's1', 1)", [])
+  store::station_fit_row_written(db, "ws/a", b1)
+  let ga1 = store::station_fit_row_gen_sync(db, "ws/a")
+  let gb1 = store::station_fit_row_gen_sync(db, "ws/b")
+  r23b3_must(ga1 > ga0 && gb1 == gb0, "single-step write must bump only target station")
+
+  // Two-statement write on ws/a (exact_step=false) still keeps ws/b unchanged.
+  let b2 = db.table_generation("station_fit")
+  ikb_run(core, "INSERT OR REPLACE INTO station_fit(address, shapes, readable) VALUES ('ws/a', 's2', 1)", [])
+  ikb_run(core, "INSERT OR REPLACE INTO station_fit(address, shapes, readable) VALUES ('ws/a', 's3', 0)", [])
+  store::station_fit_row_written(db, "ws/a", b2)
+  let ga2 = store::station_fit_row_gen_sync(db, "ws/a")
+  let gb2 = store::station_fit_row_gen_sync(db, "ws/b")
+  r23b3_must(ga2 == b2 + 2L && gb2 == gb0, "two-step write must keep other station generation")
+
+  // External write (no station_fit_row_written) resets every station to cur_gen.
+  ikb_run(core, "INSERT OR REPLACE INTO station_fit(address, shapes, readable) VALUES ('ws/a', 's4', 1)", [])
+  let ga3 = store::station_fit_row_gen_sync(db, "ws/a")
+  let gb3 = store::station_fit_row_gen_sync(db, "ws/b")
+  r23b3_must(ga3 > ga2 && gb3 > gb2 && ga3 == gb3, "external write must reset all stations")
+
+  // Uncommitted in_soon_tx write followed by rollback_soon invalidates all stations.
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(r23b3_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT OR REPLACE INTO station_fit(address, shapes, readable) VALUES ('ws/a', 'dirty', 0)", params=[])
+  })
+  let ga_dirty = store::station_fit_row_gen_sync(db, "ws/a")
+  let gb_dirty = store::station_fit_row_gen_sync(db, "ws/b")
+  r23b3_must(ga_dirty > ga3 && gb_dirty > gb3, "soon_tx write advances gens")
+  db.rollback_soon()
+  r23b3_must(db.soon_rollback_count() == rb0 + 1L, "rollback bumped count")
+  let ga_rb = store::station_fit_row_gen_sync(db, "ws/a")
+  let gb_rb = store::station_fit_row_gen_sync(db, "ws/b")
+  r23b3_must(ga_rb > ga_dirty && gb_rb > gb_dirty && ga_rb == gb_rb, "rollback must invalidate all stations")
+  s.dispose()
+}
+
+test "r23_batch3: DriveKept::unfinished keeps cache across mark_complete and invalidates on kept write or soon_tx rollback" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let db = kc_db(rt, asked, [false])
+  let kept = kc_kept(db, rt, [false])
+  rt.advance(100000)
+  kuq_file(db, "chat/base", "chat", 100L, 90000L, [(0L, 20L)])
+  kuq_file(db, "chat/whole", "chat", 50L, 91000L, [(0L, 25L), (25L, 25L)])
+
+  // Non-empty `whole` triggers mark_complete, yet cache remains valid (0 SQL on next call).
+  let r0 = kept.unfinished(["chat"], 50000L)
+  r23b3_must(kc_said(r0) == "chat:chat/base@20+80/20", "baseline unfinished: " + kc_said(r0))
+  r23b3_must(kc_complete(db, "chat/whole") == 1L, "whole file marked complete")
+  r23b3_must(kept.unfinished_cache.is_some(), "cache populated after mark_complete")
+  asked.clear()
+  let r0_hit = kept.unfinished(["chat"], 50000L)
+  r23b3_must(kc_said(r0_hit) == kc_said(r0) && asked.length() == 0, "cache hit after mark_complete must run 0 SQL")
+
+  // Direct `kept`-only mutation (part/wanted untouched) must invalidate cache via kept_guard.
+  kuq_run(db, "UPDATE kept SET used = 95000, size = 120 WHERE id = 'chat/base'", [])
+  let r_mod = kept.unfinished(["chat"], 50000L)
+  r23b3_must(kc_said(r_mod) == "chat:chat/base@20+100/20", "kept-only write must invalidate cache: " + kc_said(r_mod))
+
+  // Uncommitted `in_soon_tx` write on `kept` absorbed, then rollback_soon invalidates to real DB state.
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(r23b3_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = b.run("INSERT INTO kept (id, kind, mtime, size, used, type, complete) VALUES ('chat/dirty', 'chat', 1, 80, 99000, 'application/octet-stream', 0)", params=[])
+    b.run("INSERT INTO part (id, at, length, key) VALUES ('chat/dirty', 0, 10, 'd1')", params=[])
+  })
+  let r_dirty = kept.unfinished(["chat"], 50000L)
+  r23b3_must(kc_said(r_dirty).contains("chat/dirty"), "cache absorbed uncommitted kept row: " + kc_said(r_dirty))
+  db.rollback_soon()
+  r23b3_must(db.soon_rollback_count() == rb0 + 1L, "rollback bumped count")
+  let r_rb = kept.unfinished(["chat"], 50000L)
+  r23b3_must(kc_said(r_rb) == "chat:chat/base@20+100/20", "post-rollback must match real DB: " + kc_said(r_rb))
+
+  // Uncommitted `in_soon_tx` write on `wanted` absorbed, then rollback_soon invalidates via rest_guard.
+  let rb1 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(r23b3_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT INTO wanted (id, kind, size) VALUES ('chat/dirty-want', 'chat', 40)", params=[])
+  })
+  let r_want = kept.unfinished(["chat"], 50000L)
+  r23b3_must(kc_said(r_want).contains("chat/dirty-want"), "cache absorbed uncommitted wanted row")
+  db.rollback_soon()
+  r23b3_must(db.soon_rollback_count() == rb1 + 1L, "second rollback bumped count")
+  let r_want_rb = kept.unfinished(["chat"], 50000L)
+  r23b3_must(kc_said(r_want_rb) == "chat:chat/base@20+100/20", "post-rollback wanted must match real DB: " + kc_said(r_want_rb))
+}
+
+test "r23_batch3: ws_usage_doc_cached invalidates on soon_tx rollback and rejects unguarded entry when trusting gen" {
+  let (core, s) = ikb_open(effect::Runtime::new())
+  let ws = OPS_WS
+  let key = "usage:" + ws
+  let doc10 = base_codec::json_stringify(umc_usage_doc("2026-12-28", 10.0, 1))
+  let doc20 = base_codec::json_stringify(umc_usage_doc("2026-12-28", 20.0, 2))
+  let doc99 = base_codec::json_stringify(umc_usage_doc("2026-12-28", 99.0, 9))
+  ikb_run(core, "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, 1)", [base_codec::json_str(key), base_codec::json_str(doc10)])
+
+  // Read with !can_trust_gen: stored guard stays unsettled so switching to can_trust_gen cannot mis-hit.
+  let c0 = core.ws_usage_doc_cached(ws, false)
+  r23b3_must(r23b3_doc_cost(c0) == Some(10.0), "initial untrusted read")
+  match core.usage_memo.ws_usage_doc {
+    Some((g, _, _)) => r23b3_must(!g.is_valid(), "untrusted read must leave guard unsettled")
+    None => panic("r23_batch3_dbguard_test: expected unguarded cache entry")
+  }
+  // Overwrite DB and switch to can_trust_gen=true; must re-read doc20.
+  ikb_run(core, "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, 1)", [base_codec::json_str(key), base_codec::json_str(doc20)])
+  let c1 = core.ws_usage_doc_cached(ws, true)
+  r23b3_must(r23b3_doc_cost(c1) == Some(20.0), "can_trust_gen must not hit unsettled entry")
+  match core.usage_memo.ws_usage_doc {
+    Some((g, _, _)) => r23b3_must(g.is_valid(), "trusted read must settle guard")
+    None => panic("r23_batch3_dbguard_test: expected settled cache entry")
+  }
+
+  // Trusted hit runs 0 SQL reads.
+  let reads = [0]
+  core.db.trace_reads = Some(fn(q : String) -> Unit {
+    if q.contains("account_doc") { reads[0] += 1 }
+  })
+  let c1_hit = core.ws_usage_doc_cached(ws, true)
+  r23b3_must(r23b3_doc_cost(c1_hit) == Some(20.0) && reads[0] == 0, "trusted hit must run 0 SQL reads")
+
+  // Uncommitted account_doc write absorbed, then rollback_soon invalidates to real DB state (20.0).
+  let rb0 = core.db.soon_rollback_count()
+  let _ = core.db.in_soon_tx(r23b3_noop(), fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, 1)", params=[base_codec::json_str(key), base_codec::json_str(doc99)])
+  })
+  let c_dirty = core.ws_usage_doc_cached(ws, true)
+  r23b3_must(r23b3_doc_cost(c_dirty) == Some(99.0), "cache absorbed uncommitted account_doc")
+  core.db.rollback_soon()
+  r23b3_must(core.db.soon_rollback_count() == rb0 + 1L, "rollback bumped count")
+  let c_rb = core.ws_usage_doc_cached(ws, true)
+  r23b3_must(r23b3_doc_cost(c_rb) == Some(20.0), "post-rollback must return real DB state")
+  s.dispose()
+}

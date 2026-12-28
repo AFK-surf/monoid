@@ -46,14 +46,12 @@ pub struct Unfinished {
 }
 
 /// Cached result of `DriveKept::unfinished` for one `(db, kinds, since)` snapshot, valid while
-/// `kept`/`part`/`wanted` table generations and `writing_gen` stay unchanged and `since` moves forward.
+/// `kept`/`part`/`wanted` guards and `writing_gen` stay unchanged and `since` moves forward.
 struct UnfinishedCache {
-  db_id : Int
+  kept_guard : store::DbGuard
+  rest_guard : store::DbGuard
   kinds : Array[String]
   since : Int64
-  kept_gen : Int64
-  part_gen : Int64
-  wanted_gen : Int64
   writing_gen : Int64
   rows : Array[Unfinished]
 }
@@ -82,17 +80,12 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
       return []
     }
   }
-  let kept_gen = db.table_generation("kept")
-  let part_gen = db.table_generation("part")
-  let wanted_gen = db.table_generation("wanted")
   let writing_gen = self.writing_gen
   match self.unfinished_cache {
     Some(c) =>
-    if c.db_id == db.id &&
+    if c.kept_guard.is_current(db) &&
+    c.rest_guard.is_current(db) &&
     unfinished_kinds_eq(c.kinds, kinds) &&
-    c.kept_gen == kept_gen &&
-    c.part_gen == part_gen &&
-    c.wanted_gen == wanted_gen &&
     c.writing_gen == writing_gen &&
     since >= c.since {
       if c.rows.length() == 0 {
@@ -111,12 +104,10 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
           pruned.push(out[i])
         }
         self.unfinished_cache = Some(UnfinishedCache::{
-          db_id: c.db_id,
+          kept_guard: c.kept_guard,
+          rest_guard: c.rest_guard,
           kinds: c.kinds,
           since: since,
-          kept_gen: c.kept_gen,
-          part_gen: c.part_gen,
-          wanted_gen: c.wanted_gen,
           writing_gen: c.writing_gen,
           rows: pruned,
         })
@@ -125,6 +116,10 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
     }
     None => ()
   }
+  let kept_guard = store::DbGuard::new(["kept"], require_trusted=false)
+  let rest_guard = store::DbGuard::new(["part", "wanted"], require_trusted=false)
+  let _ = kept_guard.settle(db)
+  let _ = rest_guard.settle(db)
   let mut query_ok = true
   let mut wanted_ok = true
   let found : Array[Unfinished] = []
@@ -296,8 +291,17 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
     }
     found[j + 1] = cur
   }
+  let kept_still_current = kept_guard.is_current(db)
   self.mark_complete(db, whole)
-  if query_ok {
+  let cache_ok = if whole.is_empty() {
+    query_ok && kept_guard.is_current(db) && rest_guard.is_current(db)
+  } else if query_ok && kept_still_current && rest_guard.is_current(db) {
+    let _ = kept_guard.settle(db)
+    kept_guard.is_current(db) && rest_guard.is_current(db)
+  } else {
+    false
+  }
+  if cache_ok {
     let kinds_copy : Array[String] = []
     for i in 0..<kinds.length() {
       kinds_copy.push(kinds[i])
@@ -307,13 +311,10 @@ pub fn DriveKept::unfinished(self : DriveKept, kinds : Array[String], since : In
       rows_copy.push(found[i])
     }
     self.unfinished_cache = Some(UnfinishedCache::{
-      db_id: db.id,
+      kept_guard,
+      rest_guard,
       kinds: kinds_copy,
       since: since,
-      // (marking files all kept changes no answer: the generation after it)
-      kept_gen: if whole.is_empty() { kept_gen } else { db.table_generation("kept") },
-      part_gen: part_gen,
-      wanted_gen: wanted_gen,
       writing_gen: writing_gen,
       rows: rows_copy,
     })
