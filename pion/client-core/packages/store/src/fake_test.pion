@@ -530,7 +530,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     while i < p.length() {
       let name = param_str(p, i)
       if self.present_indexes.contains(name) {
-        rows.push(base_codec::json_arr([base_codec::json_str(name), base_codec::json_str(chat_index_target_table(name, ""))]))
+        rows.push(base_codec::json_arr([base_codec::json_str(name), base_codec::json_str(chat_schema_index_owner(name).unwrap_or("chat"))]))
       }
       i = i + 1
     }

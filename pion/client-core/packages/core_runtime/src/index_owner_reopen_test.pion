@@ -290,3 +290,29 @@ test "TEMP TABLE chat does not capture CREATE INDEX main.chat_session" {
   sh.dispose()
   wc_remove_file(dir)
 }
+
+test "unregistered index with empty quoted table or unparseable ON refuses dropping chat index" {
+  let (_rt, sh, db, dir) = ior_mk_wal("ior-empty-on")
+  let _ = ior_ok(db.exec(
+    "INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}');" +
+    "CREATE UNIQUE INDEX br_empty ON chat (id);"
+  ))
+  let bad_stmts : Array[String] = [
+    "CREATE INDEX IF NOT EXISTS br_empty ON \"\"(id)",
+    "CREATE INDEX IF NOT EXISTS br_empty ON main.\"\"(id)",
+    "CREATE INDEX IF NOT EXISTS br_empty ON (id)",
+    "CREATE INDEX IF NOT EXISTS br_empty ON main.(id)",
+    "CREATE INDEX IF NOT EXISTS br_empty",
+    "CREATE INDEX IF NOT EXISTS br_empty ON \"unclosed",
+  ]
+  for stmt in bad_stmts {
+    let refused = store::replace_chat_index_with(db, fn(q : String) -> sql::SqlResult[Unit] { db.exec(q) }, "br_empty", stmt)
+    ior_must(refused is sql::SqlResult::Err(_), "must refuse: " + stmt)
+    ior_must(ior_index_tbl(db, "main", "br_empty") == Some("chat"), "chat br_empty preserved for: " + stmt)
+  }
+  let dup = db.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',2,'sess-2',1,'{}')")
+  ior_must(dup is sql::SqlResult::Err(_), "chat UNIQUE index br_empty still enforced")
+  db.close()
+  sh.dispose()
+  wc_remove_file(dir)
+}

@@ -33,8 +33,8 @@ fn quote_sql_ident(name : String) -> String {
   "\"" + name.replace("\"", "\"\"") + "\""
 }
 
-/// Map of lowercased registered index name -> lowercased owning table for all 37 `chat_indexes()`.
-fn chat_index_owner_map() -> Map[String, String] {
+/// Build lowercased index name -> lowercased owning table for all 37 `chat_indexes()`.
+fn build_chat_index_owner_map() -> Map[String, String] {
   let m : Map[String, String] = Map::new()
   for c in chat_indexes() {
     m.set(ascii_lower_preserve(c.0), ascii_lower_preserve(c.1))
@@ -42,18 +42,25 @@ fn chat_index_owner_map() -> Map[String, String] {
   m
 }
 
+/// Build lowercased index name -> lowercased owning table for every index checked by
+/// `schema_open.pion` or `chat_tag.pion` (all 37 registered `chat_indexes()`, retired,
+/// legacy `chat_running`/`chat_desk`, `chat_session_order`, and `chat_marked`).
+fn build_chat_schema_index_owner_map(retired : Array[String], legacy : Array[String]) -> Map[String, String] {
+  let m : Map[String, String] = Map::new()
+  for c in chat_indexes() {
+    m.set(ascii_lower_preserve(c.0), ascii_lower_preserve(c.1))
+  }
+  for n in retired { m.set(ascii_lower_preserve(n), "chat") }
+  for n in legacy { m.set(ascii_lower_preserve(n), "chat") }
+  m.set("chat_session_order", "chat")
+  m.set("chat_marked", "chat")
+  m
+}
+
 /// Expected lowercased owning table for any index checked by `schema_open.pion` or `chat_tag.pion`
-/// (all 37 registered `chat_indexes()`, retired/legacy indexes, `chat_session_order`, and `chat_marked`).
+/// (O(1) lookup against module-level `CHAT_SCHEMA_INDEX_OWNER_MAP`).
 fn chat_schema_index_owner(name : String) -> Option[String] {
-  let low = ascii_lower_preserve(name)
-  match chat_index_owner_map().get(low) {
-    Some(owner) => return Some(owner)
-    None => ()
-  }
-  if CHAT_INDEXES_RETIRED.contains(low) || chat_indexes_legacy().contains(low) || low == "chat_session_order" || low == "chat_marked" {
-    return Some("chat")
-  }
-  None
+  CHAT_SCHEMA_INDEX_OWNER_MAP.get(ascii_lower_preserve(name))
 }
 
 fn is_sql_ws(c : Int) -> Bool {
@@ -110,7 +117,7 @@ fn read_sql_ident(b : Bytes, start : Int) -> (String, Int) {
         i += 1
       }
     }
-    return (sb.to_string(), n)
+    return (sb.to_string(), i0)
   }
   if q == 91 {
     let sb = StringBuilder::new()
@@ -119,7 +126,7 @@ fn read_sql_ident(b : Bytes, start : Int) -> (String, Int) {
       sb.write_byte(b[i])
       i += 1
     }
-    return (sb.to_string(), if i < n { i + 1 } else { n })
+    return (sb.to_string(), if i < n { i + 1 } else { i0 })
   }
   let sb = StringBuilder::new()
   let mut i = i0
@@ -199,12 +206,14 @@ fn skip_sql_quoted(b : Bytes, start : Int, close : Int, doubled_escape : Bool) -
   n
 }
 
-/// Resolve the target table for index `name`: check registered `chat_indexes()` first,
+/// Resolve the target table for index `name`: check module-level `CHAT_INDEX_OWNER_MAP` first,
 /// else scan `stmt` with SQLite lexer rules for the `ON [schema.]<table>` clause
-/// (supporting `ON"tbl"`, `ON/*c*/tbl`, `ON "a b"`, `ON [tbl]`, ``ON `tbl` ``, and non-ASCII names).
-fn chat_index_target_table(name : String, stmt : String) -> String {
-  match chat_index_owner_map().get(ascii_lower_preserve(name)) {
-    Some(owner) => return owner
+/// (supporting `ON"tbl"`, `ON/*c*/tbl`, `ON "a b"`, `ON [tbl]`, ``ON `tbl` ``, `ON 'tbl'`, and non-ASCII names).
+/// Distinguishes an explicit empty quoted table name (`Some("")`, e.g. `ON ""(id)`) from missing/malformed
+/// `ON` clauses (`None`); never defaults to `"chat"`.
+fn chat_index_target_table(name : String, stmt : String) -> Option[String] {
+  match CHAT_INDEX_OWNER_MAP.get(ascii_lower_preserve(name)) {
+    Some(owner) => return Some(owner)
     None => ()
   }
   let b = stmt.to_bytes()
@@ -229,14 +238,17 @@ fn chat_index_target_table(name : String, stmt : String) -> String {
         let c0 = b[i].to_int()
         let c1 = b[i + 1].to_int()
         if (c0 == 79 || c0 == 111) && (c1 == 78 || c1 == 110) {
-          let (first, after_first) = read_sql_ident(b, end)
+          let i_first = skip_sql_ws_comments(b, end)
+          let (first, after_first) = read_sql_ident(b, i_first)
+          if after_first == i_first { return None }
           let sep = skip_sql_ws_comments(b, after_first)
           if sep < n && b[sep].to_int() == 46 {
-            let (second, _) = read_sql_ident(b, sep + 1)
-            if second.length() > 0 { return second }
+            let i_second = skip_sql_ws_comments(b, sep + 1)
+            let (second, after_second) = read_sql_ident(b, i_second)
+            if after_second == i_second { return None }
+            return Some(second)
           }
-          if first.length() > 0 { return first }
-          return "chat"
+          return Some(first)
         }
       }
       i = end
@@ -244,5 +256,5 @@ fn chat_index_target_table(name : String, stmt : String) -> String {
       i += 1
     }
   }
-  "chat"
+  None
 }

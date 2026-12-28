@@ -614,7 +614,10 @@ fn replace_chat_index_checked(
   name : String,
   stmt : String,
 ) -> sql::SqlResult[Bool] {
-  let target_lower = ascii_lower_preserve(chat_index_target_table(name, stmt))
+  let target_lower = match chat_index_target_table(name, stmt) {
+    Some(tbl) => ascii_lower_preserve(tbl)
+    None => return sql::SqlResult::Ok(false)
+  }
   let name_lower = ascii_lower_preserve(name)
   let redundant : Array[String] = match name_lower {
     "chat_session" => ["chat_session_order"]
@@ -738,7 +741,6 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
     Some(m) => m
     None => {
       let m : Map[String, Bool] = Map::new()
-      let owners = chat_index_owner_map()
       match db.all("SELECT name, sql, tbl_name FROM main.sqlite_master WHERE type = 'index' AND tbl_name COLLATE NOCASE IN ('chat', 'chat_agent', 'chat_tag')") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(rows) => {
@@ -751,7 +753,7 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
               retired = true
               db.verified_tables.set(n_lower, true)
             }
-            match owners.get(n_lower) {
+            match CHAT_INDEX_OWNER_MAP.get(n_lower) {
               Some(owner) if owner == tbl_lower => {
                 if chat_index_current(n_lower, q) {
                   m.set(n_lower, true)
@@ -936,6 +938,9 @@ fn chat_indexes_checked() -> Array[String] {
 fn chat_indexes_legacy() -> Array[String] {
   ["chat_running","chat_desk"]
 }
+
+let CHAT_INDEX_OWNER_MAP : Map[String, String] = build_chat_index_owner_map()
+let CHAT_SCHEMA_INDEX_OWNER_MAP : Map[String, String] = build_chat_schema_index_owner_map(CHAT_INDEXES_RETIRED, chat_indexes_legacy())
 
 /// What `chat_session` and `chat_thread` cover (schema.ts `SESSION_COVERS`, `THREAD_COVERS`): a link's chat found by its
 /// session, id or thread reads no row of the table for its title.
