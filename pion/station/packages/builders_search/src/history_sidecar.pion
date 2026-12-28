@@ -1338,6 +1338,8 @@ pub struct HistorySidecarWriter {
   priv main_db_path : String
   priv mut sync_off : Bool
   priv mut used_sync_off : Bool
+  priv in_session_staged_fids : Map[Int64, Bool]
+  priv mut last_committed_while_growing : Bool
 }
 
 /// Read-only handle for an independent `history_sidecar` SQLite database.
@@ -2911,6 +2913,8 @@ pub fn HistorySidecarWriter::open(
         main_db_path,
         sync_off: false,
         used_sync_off: false,
+        in_session_staged_fids: Map::new(),
+        last_committed_while_growing: false,
       })
     }
     Err(e) => {
@@ -2955,6 +2959,25 @@ pub fn HistorySidecarWriter::used_sync_off(self : HistorySidecarWriter) -> Bool 
   self.used_sync_off
 }
 
+pub fn HistorySidecarWriter::has_in_session_staged(self : HistorySidecarWriter) -> Bool {
+  self.in_session_staged_fids.length() > 0
+}
+
+pub fn HistorySidecarWriter::last_committed_while_growing(self : HistorySidecarWriter) -> Bool {
+  self.last_committed_while_growing
+}
+
+fn HistorySidecarWriter::cleanup_in_session_staged(
+  self : HistorySidecarWriter,
+  staged_fid : Int64,
+  expected_commit_gen : Int64,
+) -> Unit {
+  if staged_fid > 0L {
+    cleanup_staged_file_tx(self.core, staged_fid, expected_commit_gen)
+    let _ = self.in_session_staged_fids.remove(staged_fid)
+  }
+}
+
 fn classify_history_seal_checkpoint(rc : Int, log : Int, ckpt : Int, post_seal : Bool) -> Result[Unit, String] {
   if rc == 0 && log >= 0 && ckpt >= 0 && log == ckpt {
     return Ok(())
@@ -2995,6 +3018,8 @@ fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, seal
 }
 
 pub fn HistorySidecarWriter::close(self : HistorySidecarWriter) -> Unit {
+  self.in_session_staged_fids.clear()
+  self.last_committed_while_growing = false
   self.core.close()
 }
 
@@ -3460,6 +3485,26 @@ fn db_get_live_file_rec_by_path(db : sql_db::Db, path : String) -> Result[Option
           }
         }
         None => bad = true
+      }
+    },
+  ) {
+    Ok(_) => if bad { Err("corrupt_file_row") } else { Ok(out) }
+    Err(e) => Err(e.message)
+  }
+}
+
+fn db_get_latest_staged_file_rec_by_path(db : sql_db::Db, path : String) -> Result[Option[HistorySidecarFileRec], String] {
+  let mut out : Option[HistorySidecarFileRec] = None
+  let mut bad = false
+  match db.each_row_args(
+    "SELECT fid, path, runtime, is_zst, dev, ino, indexed_size, observed_size, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, head_crc, tail_crc, prefix_crc, total_entries, end_read_state, trust_level, status, commit_gen, updated_at FROM files WHERE path = ?1 AND status = 1 ORDER BY fid DESC LIMIT 1",
+    [sql_db::SqlArg::Str(path)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      if out.is_none() && !bad {
+        match read_file_rec_cursor(cur) {
+          Some(r) if r.status == 1 => out = Some(r)
+          _ => bad = true
+        }
       }
     },
   ) {
@@ -5015,6 +5060,7 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(self : HistorySidecarWriter)
       Ok((removed, gen, dv, tc, crc)) => {
         self.core.record_verified_vals(dv, tc, gen, crc)
         self.core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+        self.in_session_staged_fids.clear()
         return Ok(removed)
       }
       Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
@@ -5411,6 +5457,7 @@ fn HistorySidecarWriter::index_file_inner(
   clock_now_ms : Option[() -> Int64],
   deadline_ms : Int64,
 ) -> Result[HistoryIndexFileOutcome, String] {
+  self.last_committed_while_growing = false
   let meta = self.ensure_initialized()?;
   if parser_tag != meta.parser_tag || parser_tag != self.core.parser_tag {
     return Err("parser_tag_changed")
@@ -5422,13 +5469,21 @@ fn HistorySidecarWriter::index_file_inner(
       None => return Err("no_world")
     }
   }
-  // Load existing live CAS baseline BEFORE opening the source transcript file.
-  let existing_opt = self.core.run_verified_read(None, 0L, None, fn(_m : HistorySidecarMeta) -> Result[Option[HistorySidecarFileRec], String] {
-    db_get_live_file_rec_by_path(self.core.db, path)
+  // Load existing live CAS baseline and latest staged row in the same verified snapshot BEFORE opening the source file.
+  let (existing_opt, staged_opt) = self.core.run_verified_read(None, 0L, None, fn(_m : HistorySidecarMeta) -> Result[(Option[HistorySidecarFileRec], Option[HistorySidecarFileRec]), String] {
+    let ex = db_get_live_file_rec_by_path(self.core.db, path)?
+    let st = db_get_latest_staged_file_rec_by_path(self.core.db, path)?
+    Ok((ex, st))
   })?
   let (f, live_meta, is_zst) = match open_transcript_file_with(w, path, fs::open_read)? {
     Some(v) => v
     None => {
+      match staged_opt {
+        Some(srec) if self.in_session_staged_fids.contains(srec.fid) => {
+          self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+        }
+        _ => ()
+      }
       if existing_opt.is_some() {
         delete_stale_file_tx(self.core, path, existing_opt)?
         return Ok(HistoryIndexFileOutcome::Deleted)
@@ -5439,6 +5494,12 @@ fn HistorySidecarWriter::index_file_inner(
   let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
 
   if is_zst {
+    match staged_opt {
+      Some(srec) if self.in_session_staged_fids.contains(srec.fid) => {
+        self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+      }
+      _ => ()
+    }
     let outcome = self.index_zst_file(
       w, f, live_meta, path, runtime, existing_opt, parse_line, zstd_unpack, now_ms, skip_noise_lines, eff_wall, force_rebuild, is_cancelled, clock_now_ms, deadline_ms,
     )
@@ -5447,7 +5508,7 @@ fn HistorySidecarWriter::index_file_inner(
   }
 
   let outcome = self.index_plain_file(
-    w, f, live_meta, path, runtime, existing_opt, parse_line, now_ms, skip_noise_lines, trust_append_only, eff_wall, force_rebuild, is_cancelled, clock_now_ms, deadline_ms,
+    w, f, live_meta, path, runtime, existing_opt, staged_opt, parse_line, now_ms, skip_noise_lines, trust_append_only, eff_wall, force_rebuild, is_cancelled, clock_now_ms, deadline_ms,
   )
   let _ = fs::close(w, f)
   outcome
@@ -5461,6 +5522,7 @@ fn HistorySidecarWriter::index_plain_file(
   path : String,
   runtime : String,
   existing_opt : Option[HistorySidecarFileRec],
+  staged_opt : Option[HistorySidecarFileRec],
   parse_line : (String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String],
   now_ms : Int64,
   skip_noise_lines : Bool,
@@ -5480,14 +5542,22 @@ fn HistorySidecarWriter::index_plain_file(
   if live_meta.ino == 0L || live_meta.mtime_ms <= 0L {
     return Err("invalid_file_stamp")
   }
+  let has_in_session_staged_for_path = match staged_opt {
+    Some(srec) => self.in_session_staged_fids.contains(srec.fid)
+    None => false
+  }
   let mut was_unstable_entry = false
   if !time_stable {
     let allow_unstable_large = if trust_append_only && live_meta.size >= HISTORY_MAX_PREFIX_VERIFY_BYTES {
-      match existing_opt {
-        Some(rec) if rec.dev == live_meta.dev && rec.ino == live_meta.ino && rec.status == 0 => {
-          live_meta.size - rec.indexed_size >= HISTORY_MAX_PREFIX_VERIFY_BYTES
+      if force_rebuild || has_in_session_staged_for_path {
+        true
+      } else {
+        match existing_opt {
+          Some(rec) if rec.dev == live_meta.dev && rec.ino == live_meta.ino && rec.status == 0 => {
+            live_meta.size - rec.indexed_size >= HISTORY_MAX_PREFIX_VERIFY_BYTES
+          }
+          _ => true
         }
-        _ => true
       }
     } else {
       false
@@ -5499,6 +5569,12 @@ fn HistorySidecarWriter::index_plain_file(
   }
   if live_meta.size == 0L {
     verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false)?;
+    match staged_opt {
+      Some(srec) if self.in_session_staged_fids.contains(srec.fid) => {
+        self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+      }
+      _ => ()
+    }
     if existing_opt.is_some() {
       delete_stale_file_tx(self.core, path, existing_opt)?
     }
@@ -5660,14 +5736,83 @@ fn HistorySidecarWriter::index_plain_file(
   let mut cur_fid = 0L
   let mut prev_commit_gen = 0L
   let mut first_batch = true
+  let mut resumed_staged = false
+  if !is_delta {
+    match staged_opt {
+      Some(srec) if self.in_session_staged_fids.contains(srec.fid) => {
+        let mut can_resume = false
+        if srec.runtime == runtime && !srec.is_zst &&
+        srec.dev == live_meta.dev && srec.ino == live_meta.ino &&
+        live_meta.size >= srec.indexed_size && srec.indexed_size > 0L {
+          match decode_read_state(srec.end_read_state) {
+            Ok(decoded_state) => {
+              if trust_append_only {
+                match verify_plain_anchors(w, f, srec.indexed_size, srec.head_crc, srec.tail_crc) {
+                  Ok((hb, tb, _)) => {
+                    match fs::file_metadata(w, f) {
+                      Ok(post_a) if meta_same_or_appended(post_a, live_meta) => {
+                        cur_fid = srec.fid
+                        prev_commit_gen = srec.commit_gen
+                        first_batch = false
+                        start_off = srec.indexed_size
+                        start_entries = srec.total_entries
+                        start_state = decoded_state
+                        anchor = RollingAnchor::with_prefix(hb, tb, srec.indexed_size, srec.prefix_crc)
+                        resumed_staged = true
+                        can_resume = true
+                      }
+                      _ => ()
+                    }
+                  }
+                  Err(_) => ()
+                }
+              } else {
+                match verify_plain_full_prefix_crc(
+                  w, f, srec.indexed_size, srec.head_crc, srec.tail_crc, srec.prefix_crc,
+                  is_cancelled=is_cancelled,
+                  now_ms=clock_now_ms,
+                  deadline_ms=deadline_ms,
+                ) {
+                  Ok((ra, _)) => {
+                    match fs::file_metadata(w, f) {
+                      Ok(post_a) if meta_same_snapshot(post_a, live_meta) => {
+                        cur_fid = srec.fid
+                        prev_commit_gen = srec.commit_gen
+                        first_batch = false
+                        start_off = srec.indexed_size
+                        start_entries = srec.total_entries
+                        start_state = decoded_state
+                        anchor = ra
+                        resumed_staged = true
+                        can_resume = true
+                      }
+                      _ => ()
+                    }
+                  }
+                  Err(e) if e == "cancelled" || e == "deadline_exceeded" => return Err(e)
+                  Err(_) => ()
+                }
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        if !can_resume {
+          self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+        }
+      }
+      _ => ()
+    }
+  }
   let mut total_blocks_added = 0
   let mut indexed_size = start_off
-  let mut saw_complete_line = false
+  let mut saw_complete_line = resumed_staged
   let mut packer = HistoryBlockPacker::new(runtime, parse_line, start_entries, start_state, skip_noise_lines)
 
-  // At most 2 passes: if an append delta exceeds single-batch stage limits, abort delta and run a staged full rebuild.
+  // At most 2 passes: if an append delta hits stage limits before making any progress, fall back to a staged rebuild.
   let mut pass = 0
   let mut restarted_from_delta = false
+  let mut delta_partial_cap = false
   while pass < 2 {
     if pass == 1 {
       is_delta = false
@@ -5679,6 +5824,7 @@ fn HistorySidecarWriter::index_plain_file(
       cur_fid = 0L
       prev_commit_gen = 0L
       first_batch = true
+      resumed_staged = false
       total_blocks_added = 0
       indexed_size = 0L
       saw_complete_line = false
@@ -5690,13 +5836,12 @@ fn HistorySidecarWriter::index_plain_file(
     let mut pending_off = start_off
     let mut read_pos = start_off
     restarted_from_delta = false
+    delta_partial_cap = false
 
     while read_pos < scan_end {
       match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
         Some(stop_err) => {
-          if !first_batch && cur_fid > 0L {
-            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-          }
+          // Preserve already-committed in-session staged batches on preemption/deadline so the next call resumes.
           return Err(stop_err)
         }
         None => ()
@@ -5707,7 +5852,7 @@ fn HistorySidecarWriter::index_plain_file(
         Ok(c) => c
         Err(e) => {
           if !first_batch && cur_fid > 0L {
-            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+            self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
           }
           return Err(e)
         }
@@ -5719,7 +5864,7 @@ fn HistorySidecarWriter::index_plain_file(
           let full_len = pending.length() + (i - line_start + 1)
           if full_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
             if !first_batch && cur_fid > 0L {
-              cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+              self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
             }
             return Err("line_exceeds_parse_limit")
           }
@@ -5746,7 +5891,7 @@ fn HistorySidecarWriter::index_plain_file(
             Ok(()) => ()
             Err(e) => {
               if !first_batch && cur_fid > 0L {
-                cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
               }
               return Err(e)
             }
@@ -5756,15 +5901,23 @@ fn HistorySidecarWriter::index_plain_file(
           line_start = i + 1
           if packer.needs_stage_flush(is_delta) {
             if is_delta {
-              restarted_from_delta = true
+              if indexed_size > start_off {
+                if indexed_size < scan_end {
+                  delta_partial_cap = true
+                }
+              } else {
+                restarted_from_delta = true
+              }
               break
             }
+            // Close any open block so committed blocks cover [0..indexed_size) without gaps on resume.
+            packer.flush_open()
             let (hc, tc, pc) = anchor.crcs()
             let end_rs = match encode_read_state_bounded(packer.state) {
               Ok(s) => s
               Err(e) => {
                 if !first_batch && cur_fid > 0L {
-                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                  self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                 }
                 return Err(e)
               }
@@ -5799,6 +5952,7 @@ fn HistorySidecarWriter::index_plain_file(
                 cur_fid = afid
                 prev_commit_gen = cgen
                 first_batch = false
+                self.in_session_staged_fids.set(cur_fid, true)
                 total_blocks_added = total_blocks_added + added
                 packer.staged_blocks.clear()
                 packer.staged_postings = 0
@@ -5806,7 +5960,7 @@ fn HistorySidecarWriter::index_plain_file(
                 match self.maybe_ckpt_after_seal(sealed_any) {
                   Ok(()) => ()
                   Err(e) => {
-                    cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                    self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                     return Err(e)
                   }
                 }
@@ -5814,7 +5968,7 @@ fn HistorySidecarWriter::index_plain_file(
                   match self.catch_up_sealed_chunks() {
                     Ok(()) => ()
                     Err(e) => {
-                      cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                      self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                       return Err(e)
                     }
                   }
@@ -5822,7 +5976,7 @@ fn HistorySidecarWriter::index_plain_file(
               }
               Err(e) => {
                 if !first_batch && cur_fid > 0L {
-                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                  self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                 }
                 return Err(e)
               }
@@ -5830,7 +5984,7 @@ fn HistorySidecarWriter::index_plain_file(
           }
         }
       }
-      if restarted_from_delta {
+      if restarted_from_delta || delta_partial_cap {
         break
       }
       if line_start < take {
@@ -5839,7 +5993,7 @@ fn HistorySidecarWriter::index_plain_file(
         }
         if pending.length().to_int64() + (take - line_start).to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
           if !first_batch && cur_fid > 0L {
-            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+            self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
           }
           return Err("line_exceeds_parse_limit")
         }
@@ -5860,18 +6014,18 @@ fn HistorySidecarWriter::index_plain_file(
     Ok(m) => m
     Err(_) => {
       if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       return Err("file_stat_failed")
     }
   }
   let post_same = meta_same_snapshot(post_meta, live_meta)
   let committed_while_growing = if !post_same {
-    if trust_append_only && meta_appended_snapshot(post_meta, live_meta) && saw_complete_line && indexed_size > start_off {
+    if trust_append_only && meta_appended_snapshot(post_meta, live_meta) && saw_complete_line && (indexed_size > start_off || resumed_staged) {
       true
     } else {
       if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       return Err("file_changed_during_index")
     }
@@ -5882,7 +6036,7 @@ fn HistorySidecarWriter::index_plain_file(
   let mut head_crc = 0L
   let mut tail_crc = 0L
   let mut prefix_crc = 0L
-  if committed_while_growing {
+  if committed_while_growing || delta_partial_cap {
     packer.flush_open()
     let crcs = anchor.crcs()
     head_crc = crcs.0
@@ -5892,7 +6046,7 @@ fn HistorySidecarWriter::index_plain_file(
       Ok(()) => ()
       Err(_) => {
         if !first_batch && cur_fid > 0L {
-          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
         }
         return Err("file_changed_during_index")
       }
@@ -5901,7 +6055,7 @@ fn HistorySidecarWriter::index_plain_file(
       Ok(_) => ()
       Err(_) => {
         if !first_batch && cur_fid > 0L {
-          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
         }
         return Err("file_changed_during_index")
       }
@@ -5913,7 +6067,7 @@ fn HistorySidecarWriter::index_plain_file(
             Ok(_) => ()
             Err(_) => {
               if !first_batch && cur_fid > 0L {
-                cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
               }
               return Err("file_changed_during_index")
             }
@@ -5927,7 +6081,7 @@ fn HistorySidecarWriter::index_plain_file(
       Ok(()) => ()
       Err(e) => {
         if !first_batch && cur_fid > 0L {
-          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
         }
         return Err(e)
       }
@@ -5950,6 +6104,10 @@ fn HistorySidecarWriter::index_plain_file(
               updated_at: now_ms,
             }
             let _ = commit_history_blocks_batch_tx(self.core, existing_opt, 0L, obs_rec, [], true, true, true)?
+            match staged_opt {
+              Some(srec) => { let _ = self.in_session_staged_fids.remove(srec.fid) }
+              None => ()
+            }
             if dev_changed {
               return Ok(HistoryIndexFileOutcome::IndexedDelta(rec.fid, 0, rec.indexed_size))
             }
@@ -5974,7 +6132,7 @@ fn HistorySidecarWriter::index_plain_file(
         Ok(_) => ()
         Err(_) => {
           if !first_batch && cur_fid > 0L {
-            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+            self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
           }
           return Err("file_changed_during_index")
         }
@@ -5986,7 +6144,7 @@ fn HistorySidecarWriter::index_plain_file(
               Ok(_) => ()
               Err(_) => {
                 if !first_batch && cur_fid > 0L {
-                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                  self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
                 }
                 return Err("file_changed_during_index")
               }
@@ -6001,12 +6159,13 @@ fn HistorySidecarWriter::index_plain_file(
     Ok(s) => s
     Err(e) => {
       if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       return Err(e)
     }
   }
-  let new_trust = if trust_append_only && (is_delta || committed_while_growing || was_unstable_entry) { 1 } else { 0 }
+  let new_trust = if trust_append_only && (is_delta || committed_while_growing || was_unstable_entry || resumed_staged) { 1 } else { 0 }
+  let final_observed_size = if delta_partial_cap { indexed_size } else { live_meta.size }
   let final_rec = HistorySidecarFileRec::{
     fid: cur_fid,
     path,
@@ -6015,7 +6174,7 @@ fn HistorySidecarWriter::index_plain_file(
     dev: live_meta.dev,
     ino: live_meta.ino,
     indexed_size,
-    observed_size: live_meta.size,
+    observed_size: final_observed_size,
     mtime_ms: live_meta.mtime_ms,
     mtime_nsec: live_meta.mtime_nsec,
     ctime_ms: live_meta.ctime_ms,
@@ -6032,9 +6191,7 @@ fn HistorySidecarWriter::index_plain_file(
   }
   match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
     Some(stop_err) => {
-      if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-      }
+      // Preserve already-committed in-session staged batches on preemption/deadline so the next call resumes.
       return Err(stop_err)
     }
     None => ()
@@ -6043,6 +6200,17 @@ fn HistorySidecarWriter::index_plain_file(
     self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, is_delta, true,
   ) {
     Ok((afid, added, _, sealed_any, has_more)) => {
+      let _ = self.in_session_staged_fids.remove(afid)
+      if cur_fid > 0L && cur_fid != afid {
+        let _ = self.in_session_staged_fids.remove(cur_fid)
+      }
+      match staged_opt {
+        Some(srec) => { let _ = self.in_session_staged_fids.remove(srec.fid) }
+        None => ()
+      }
+      if committed_while_growing || delta_partial_cap {
+        self.last_committed_while_growing = true
+      }
       self.maybe_ckpt_after_seal(sealed_any)?;
       if has_more { self.catch_up_sealed_chunks()? }
       total_blocks_added = total_blocks_added + added
@@ -6056,7 +6224,7 @@ fn HistorySidecarWriter::index_plain_file(
     }
     Err(e) => {
       if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       Err(e)
     }

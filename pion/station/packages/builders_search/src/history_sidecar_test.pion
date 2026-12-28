@@ -684,3 +684,103 @@ test "history_sidecar: reason codes preserved" {
   hsc_expect(match classify_history_seal_checkpoint(0, -1, 0, true) { Err("post_seal_checkpoint_not_wal") => true; _ => false }, "post_seal asym (-1,0) not_wal")
   hsc_expect(match classify_history_seal_checkpoint(0, 0, -1, true) { Err("post_seal_checkpoint_not_wal") => true; _ => false }, "post_seal asym (0,-1) not_wal")
 }
+
+test "history_sidecar: RollingAnchor with_prefix resume parity and packer flush_open boundary parity" {
+  // 1. RollingAnchor::with_prefix matches single-pass RollingAnchor across <4KiB, ==4KiB, >4KiB, and 0-byte tail.
+  let sizes = [128, 4096, 9000]
+  for sz in sizes {
+    let raw = Bytes::new(sz)
+    for i in 0..<sz {
+      raw[i] = ((i * 73 + 19) & 0xFF) as Byte
+    }
+    let full = RollingAnchor::new()
+    full.feed(raw, 0, sz)
+    let (f_hc, f_tc, f_pc) = full.crcs()
+
+    // Resume at exact EOF (0 extra bytes fed).
+    let hlen = if sz < HISTORY_ANCHOR_BYTES { sz } else { HISTORY_ANCHOR_BYTES }
+    let hb = Bytes::new(hlen)
+    raw.blit_to(hb, 0, 0, hlen)
+    let tb = Bytes::new(hlen)
+    raw.blit_to(tb, sz - hlen, 0, hlen)
+    let at_eof = RollingAnchor::with_prefix(hb, tb, sz.to_int64(), f_pc)
+    let (e_hc, e_tc, e_pc) = at_eof.crcs()
+    hsc_expect(e_hc == f_hc && e_tc == f_tc && e_pc == f_pc, "with_prefix at EOF matches full")
+
+    // Resume from mid split and feed remaining suffix.
+    let split = sz / 2
+    let p1 = RollingAnchor::new()
+    p1.feed(raw, 0, split)
+    let (_, _, p1_pc) = p1.crcs()
+    let phlen = if split < HISTORY_ANCHOR_BYTES { split } else { HISTORY_ANCHOR_BYTES }
+    let phb = Bytes::new(phlen)
+    raw.blit_to(phb, 0, 0, phlen)
+    let ptb = Bytes::new(phlen)
+    raw.blit_to(ptb, split - phlen, 0, phlen)
+    let resumed = RollingAnchor::with_prefix(phb, ptb, split.to_int64(), p1_pc)
+    resumed.feed(raw, split, sz - split)
+    let (r_hc, r_tc, r_pc) = resumed.crcs()
+    hsc_expect(r_hc == f_hc && r_tc == f_tc && r_pc == f_pc, "with_prefix split+feed matches full")
+  }
+
+  // 2. Packer flush_open at stage boundary leaves zero gap between staged batches and resumed packer.
+  let lines : Array[String] = []
+  for i in 0..<70 {
+    let kind = if i % 11 == 10 { "exec_multi" } else { "assistant" }
+    let line = if kind == "exec_multi" {
+      "{\"type\":\"exec_multi\",\"call_id\":\"c_" + i.to_string() + "\"}\n"
+    } else {
+      "{\"type\":\"assistant\",\"text\":\"line_tok_" + i.to_string() + " payload_xyz\"}\n"
+    }
+    lines.push(line)
+  }
+  let p_full = HistoryBlockPacker::new("codex", hsc_mock_parse, 0L, ReadState::new(), false)
+  let mut off_f = 0L
+  for l in lines {
+    let b = l.to_bytes()
+    hsc_expect(p_full.feed_line(off_f, b, b.length() - 1, b.length()).is_ok(), "full feed")
+    off_f = off_f + b.length().to_int64()
+  }
+  p_full.flush_open()
+
+  // Split right after an exec_multi line that overflows block capacity and leaves `open == true`.
+  let p_a = HistoryBlockPacker::new("codex", hsc_mock_parse, 0L, ReadState::new(), false)
+  let mut off_a = 0L
+  let mut split_idx = 0
+  for i in 0..<lines.length() {
+    let b = lines[i].to_bytes()
+    hsc_expect(p_a.feed_line(off_a, b, b.length() - 1, b.length()).is_ok(), "part a feed")
+    off_a = off_a + b.length().to_int64()
+    if p_a.staged_blocks.length() >= 1 && p_a.open {
+      split_idx = i + 1
+      break
+    }
+  }
+  hsc_expect(split_idx > 0 && split_idx < lines.length() && p_a.open, "found open block right after flush")
+  p_a.flush_open()
+  let rs_enc = match encode_read_state_bounded(p_a.state) { Ok(s) => s; Err(e) => panic(e) }
+  let rs_dec = match decode_read_state(rs_enc) { Ok(s) => s; Err(e) => panic(e) }
+  let p_b = HistoryBlockPacker::new("codex", hsc_mock_parse, p_a.cur_idx, rs_dec, false)
+  let mut off_b = off_a
+  for i in split_idx..<lines.length() {
+    let b = lines[i].to_bytes()
+    hsc_expect(p_b.feed_line(off_b, b, b.length() - 1, b.length()).is_ok(), "part b feed")
+    off_b = off_b + b.length().to_int64()
+  }
+  p_b.flush_open()
+  hsc_expect(p_b.cur_idx == p_full.cur_idx, "resumed total_entries matches uninterrupted pack")
+  let mut covered = 0L
+  let mut entries_sum = 0L
+  for blk in p_a.staged_blocks {
+    hsc_expect(blk.byte_off >= covered, "part a blocks monotonic")
+    covered = blk.byte_off + blk.byte_len
+    entries_sum = entries_sum + blk.entry_count
+  }
+  hsc_expect(covered == off_a, "part a covers exact split offset with zero gap")
+  for blk in p_b.staged_blocks {
+    hsc_expect(blk.byte_off >= covered, "part b blocks start at/after split offset")
+    covered = blk.byte_off + blk.byte_len
+    entries_sum = entries_sum + blk.entry_count
+  }
+  hsc_expect(covered == off_f && entries_sum == p_full.cur_idx, "combined blocks cover 100% of bytes and entries")
+}

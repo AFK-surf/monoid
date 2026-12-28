@@ -772,6 +772,23 @@ fn HistorySidecarWorkerState::clear_active(self : HistorySidecarWorkerState) -> 
   self.build_start_us = 0L
 }
 
+fn HistorySidecarWorkerState::finish_indexed_racy_retry(
+  self : HistorySidecarWorkerState,
+  wr : builders_search::HistorySidecarWriter,
+  fpath : String,
+  rt : String,
+  clear_existing : Bool,
+  now_ms_fn : () -> Int64,
+  next_att : Int,
+) -> Unit {
+  if clear_existing {
+    self.remove_racy_retry(fpath)
+  }
+  if wr.last_committed_while_growing() {
+    self.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=false, attempts=next_att)
+  }
+}
+
 fn HistorySidecarWorkerState::close_writer_discard(self : HistorySidecarWorkerState) -> Unit {
   match self.writer {
     Some(wr) => wr.close()

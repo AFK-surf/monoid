@@ -1,0 +1,680 @@
+// Regression tests for resumable staged plain indexing, chunked large-delta commits,
+// recoverable_drop writer retention on published gens, and growing-commit racy-retry retention:
+// 1. Cold build and force_rebuild=true resume from committed status=1 staged batches with zero
+//    dead bids, reduced prefix reads, 100% recall, plus exact-EOF pre-flip cancel boundary.
+// 2. Truncation, in-place anchor/prefix tamper (with restored mtime), and inode swap reject
+//    staged resume, clean up old status=1 rows with zero orphan blocks, and rebuild cleanly.
+// 3. Staged status=1 rows from a closed/other writer are not resumed and are pruned on open.
+// 4. Published generation (!active_is_new) keeps writer open across recoverable_drop while
+//    has_in_session_staged() is true, while stop/idle/low_disk still close cleanly.
+// 5. Large delta exceeding stage cap commits chunks with observed_size == indexed_size < size,
+//    preserves 0-FN recall across committed blocks and uncommitted tail, and finishes with 0 dead bids.
+// 6. Growing/chunked commits retain bounded racy_retry (force_rebuild=false) until quiet Exact.
+
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn rhsv8_make_rich_line(idx : Int, tag : String) -> String {
+  let a = idx.to_string()
+  let b = ((idx * 1597334677) & 0xFFFFFF).to_string()
+  let c = ((idx * 1103515245 + 12345) & 0xFFFFFF).to_string()
+  let pad = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-0123456789abcdefghijklmnopqrstuvwxyz"
+  rhs_make_line("2026-10-18T08:00:00Z", tag + " r" + a + " k" + b + " v" + c + " " + pad)
+}
+
+fn rhsv8_write_rich(fpath : String, target_bytes : Int64, head_tok : String, mid_tok : String, tail_tok : String) -> Int64 {
+  let sb = StringBuilder::new()
+  let head_line = rhs_make_line("2026-10-18T08:00:00Z", "head " + head_tok + " pad_0123456789abcdef0123456789abcdef")
+  sb.write_string(head_line)
+  let mut approx = head_line.length().to_int64()
+  let mut i = 1
+  let mut wrote_mid = false
+  let half = target_bytes / 2L
+  while approx < target_bytes {
+    let line = if !wrote_mid && approx >= half {
+      wrote_mid = true
+      rhs_make_line("2026-10-18T08:01:00Z", "mid " + mid_tok + " pad_0123456789abcdef0123456789abcdef")
+    } else {
+      rhsv8_make_rich_line(i, "fill")
+    }
+    sb.write_string(line)
+    approx = approx + line.length().to_int64()
+    i = i + 1
+  }
+  sb.write_string(rhs_make_line("2026-10-18T08:02:00Z", "tail " + tail_tok + " pad_0123456789abcdef0123456789abcdef"))
+  rhs_write(fpath, sb.to_string())
+  match sql_db::file_stat_of(fpath) { Some(s) => s.1; None => 0L }
+}
+
+fn rhsv8_read_rows_for_path(db_path : String, fpath : String) -> Array[(Int64, Int64, Int64, Int, Int)] {
+  let db = match sql_db::Db::attach_isolated(db_path, wait_ms=200) {
+    Ok(d) => d
+    Err(e) => panic("open db: " + e.message)
+  }
+  let out : Array[(Int64, Int64, Int64, Int, Int)] = []
+  let _ = db.each_row_args(
+    "SELECT fid, indexed_size, observed_size, trust_level, status FROM files WHERE path = ?1 ORDER BY fid ASC",
+    [sql_db::SqlArg::Str(fpath)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      out.push((
+        cur.i64(0, 0L),
+        cur.i64(1, 0L),
+        cur.i64(2, 0L),
+        cur.i64(3, -1L).to_int(),
+        cur.i64(4, -1L).to_int(),
+      ))
+    },
+  )
+  db.close()
+  out
+}
+
+fn rhsv8_count_orphan_blocks(db_path : String) -> Int64 {
+  let db = match sql_db::Db::attach_isolated(db_path, wait_ms=200) {
+    Ok(d) => d
+    Err(e) => panic("open db: " + e.message)
+  }
+  let mut cnt = 0L
+  let _ = db.each_row_args(
+    "SELECT COUNT(*) FROM blocks b LEFT JOIN files f ON f.fid = b.fid WHERE f.fid IS NULL",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit { cnt = cur.i64(0, 0L) },
+  )
+  db.close()
+  cnt
+}
+
+fn rhsv8_assert_hit(rd : builders_search::HistorySidecarReader, w : World, fpath : String, tok : String, wall : Int64, expect_exact : Bool) -> Unit {
+  match rd.collect_file(w, fpath, "claude", [tok], 10, trust_append_only=true, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 1, "expected 1 hit for " + tok + ", got " + hs.length().to_string())
+      debug_assert(st.files_fallback == 0, "expected 0 fallback for " + tok)
+      if expect_exact {
+        debug_assert(st.files_exact == 1 && st.files_appended == 0, "expected Exact for " + tok)
+      } else {
+        debug_assert(st.files_appended == 1 && st.files_exact == 0, "expected Appended for " + tok)
+      }
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("unexpected fallback for " + tok + ": " + e)
+  }
+}
+
+test "history_sidecar_v8: resumable staged cold build, force_rebuild, and exact-EOF pre-flip cancel" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v8-resume-cold")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let fpath = dir + "/big_resume.jsonl"
+  let sz = rhsv8_write_rich(fpath, 5242880L, "V8_COLD_HEAD_01", "V8_COLD_MID_02", "V8_COLD_TAIL_03")
+  let total_chunks = ((sz + 262143L) / 262144L).to_int()
+  debug_assert(total_chunks >= 18, "file spans multiple chunks")
+
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  // 1a. Preempt cold build after batch 1 commits (around chunk 12 of ~21).
+  let mut calls1 = 0
+  let cancel1 = Some(fn() -> Bool {
+    calls1 = calls1 + 1
+    calls1 > 12
+  })
+  match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=cancel1) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled after batch 1")
+  }
+  debug_assert(wr.has_in_session_staged(), "writer keeps in_session_staged after cancel")
+  let rows_s1 = rhsv8_read_rows_for_path(hp, fpath)
+  debug_assert(rows_s1.length() == 1 && rows_s1[0].4 == 1, "one status=1 staged row preserved")
+  let staged_fid = rows_s1[0].0
+  let staged_idx = rows_s1[0].1
+  debug_assert(staged_idx > 0L && staged_idx < sz, "staged indexed_size strictly inside file")
+
+  // 1b. Resume cold build: must skip committed prefix (fewer chunks than full file) and leak 0 dead bids.
+  let mut calls2 = 0
+  let cancel2 = Some(fn() -> Bool {
+    calls2 = calls2 + 1
+    false
+  })
+  match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=cancel2) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, final_sz)) => {
+      debug_assert(fid == staged_fid && final_sz == sz, "resumed same fid to full size")
+    }
+    _ => panic("expected IndexedFull on resume")
+  }
+  debug_assert(!wr.has_in_session_staged(), "in_session_staged cleared after final flip")
+  debug_assert(calls2 < total_chunks, "resume did not re-read committed prefix")
+  let snap1 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(snap1.next_bid - 1L == snap1.blocks_count, "zero dead bids after cold resume")
+  debug_assert(rhsv8_count_orphan_blocks(hp) == 0L, "zero orphan blocks after cold resume")
+  let rows_f1 = rhsv8_read_rows_for_path(hp, fpath)
+  debug_assert(rows_f1.length() == 1 && rows_f1[0].4 == 0 && rows_f1[0].3 == 1, "live status=0 trust=1 after resume")
+
+  let rd1 = match builders_search::HistorySidecarReader::open(hp) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd1, w, fpath, "v8_cold_head_01", wall, true)
+  rhsv8_assert_hit(rd1, w, fpath, "v8_cold_mid_02", wall, true)
+  rhsv8_assert_hit(rd1, w, fpath, "v8_cold_tail_03", wall, true)
+  rd1.close()
+
+  // 1c. force_rebuild=true preempted mid-build keeps old live row intact and resumes on retry.
+  let mut rb_calls1 = 0
+  let rb_cancel1 = Some(fn() -> Bool {
+    rb_calls1 = rb_calls1 + 1
+    rb_calls1 > 12
+  })
+  match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true, is_cancelled=rb_cancel1) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled on force_rebuild")
+  }
+  debug_assert(wr.has_in_session_staged(), "force_rebuild keeps staged fid")
+  let rows_rb = rhsv8_read_rows_for_path(hp, fpath)
+  debug_assert(rows_rb.length() == 2 && rows_rb[0].4 == 0 && rows_rb[1].4 == 1, "old live row stays readable beside staged rebuild")
+  let rb_staged_fid = rows_rb[1].0
+  // Also verify allow_unstable_large permits resuming force_rebuild on an unstable (<2s) >=4MiB file.
+  let fmeta = match fs::lstat(w, fpath) { Ok(m) => m; Err(_) => panic("lstat fpath") }
+  let unstable_wall = fmeta.mtime_ms + 500L
+  let mut rb_calls2 = 0
+  match wr.index_file(
+    fpath,
+    "claude",
+    now_ms=unstable_wall,
+    world=Some(w),
+    trust_append_only=true,
+    wall_ms=unstable_wall,
+    force_rebuild=true,
+    is_cancelled=Some(fn() -> Bool { rb_calls2 = rb_calls2 + 1; false }),
+  ) {
+    Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(fid, _, final_sz)) => {
+      debug_assert(fid == rb_staged_fid && final_sz == sz, "force_rebuild resumed same fid")
+    }
+    _ => panic("expected Rebuilt on force_rebuild resume")
+  }
+  debug_assert(!wr.has_in_session_staged(), "staged cleared after force_rebuild")
+  debug_assert(rb_calls2 < total_chunks, "force_rebuild resume skipped committed prefix")
+  let snap2 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(snap2.next_bid - snap1.next_bid == snap2.blocks_count, "zero wasted bids during force_rebuild resume")
+  debug_assert(rhsv8_count_orphan_blocks(hp) == 0L, "zero orphan blocks after force_rebuild")
+
+  // 1d. Exact-EOF pre-flip cancel boundary (live_meta.size == srec.indexed_size): 0 loop reads, flips status=0.
+  let f_eof = dir + "/eof_boundary.jsonl"
+  let _ = rhsv8_write_rich(f_eof, 4718592L, "V8_EOF_HEAD_01", "V8_EOF_MID_02", "V8_EOF_TAIL_03")
+  let mut eof_c1 = 0
+  match wr.index_file(
+    f_eof,
+    "claude",
+    now_ms=wall,
+    world=Some(w),
+    trust_append_only=true,
+    wall_ms=wall,
+    is_cancelled=Some(fn() -> Bool { eof_c1 = eof_c1 + 1; eof_c1 > 12 }),
+  ) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled for eof boundary")
+  }
+  let rows_eof = rhsv8_read_rows_for_path(hp, f_eof)
+  debug_assert(rows_eof.length() == 1 && rows_eof[0].4 == 1, "eof staged row present")
+  let eof_fid = rows_eof[0].0
+  let eof_idx = rows_eof[0].1
+  // Truncate file to exact srec.indexed_size so resume observes live_meta.size == srec.indexed_size.
+  debug_assert(station_sys::truncate_in_place(f_eof, eof_idx), "truncate to exact srec.indexed_size")
+  let snap_pre_eof = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  // First cancel at the final pre-flip check itself (1st check since loop runs 0 iterations).
+  let mut eof_pre_flip = 0
+  match wr.index_file(
+    f_eof,
+    "claude",
+    now_ms=wall,
+    world=Some(w),
+    trust_append_only=true,
+    wall_ms=wall,
+    is_cancelled=Some(fn() -> Bool { eof_pre_flip = eof_pre_flip + 1; true }),
+  ) {
+    Err("cancelled") => ()
+    _ => panic("expected pre-flip cancel")
+  }
+  debug_assert(eof_pre_flip == 1 && wr.has_in_session_staged(), "pre-flip cancel preserves staged row with 0 loop reads")
+  // Now let the exact-EOF flip succeed with 0 new chunks read and 0 new bids allocated.
+  let mut eof_c2 = 0
+  match wr.index_file(
+    f_eof,
+    "claude",
+    now_ms=wall,
+    world=Some(w),
+    trust_append_only=true,
+    wall_ms=wall,
+    is_cancelled=Some(fn() -> Bool { eof_c2 = eof_c2 + 1; false }),
+  ) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, blks, final_sz)) => {
+      debug_assert(fid == eof_fid && blks == 0 && final_sz == eof_idx, "exact-EOF flipped staged row with 0 extra blocks")
+    }
+    _ => panic("expected IndexedFull on exact-EOF flip")
+  }
+  debug_assert(eof_c2 == 1 && !wr.has_in_session_staged(), "only final pre-flip check ran")
+  let snap_post_eof = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(snap_post_eof.next_bid == snap_pre_eof.next_bid, "exact-EOF flip allocates 0 bids")
+  let rd_eof = match builders_search::HistorySidecarReader::open(hp) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd_eof, w, f_eof, "v8_eof_head_01", wall, true)
+  rd_eof.close()
+
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v8: staged resume rejects truncate, anchor/prefix tamper, inode swap, and foreign writer rows" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v8-resume-reject")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+
+  // 2a. Truncate below srec.indexed_size -> cleans up staged row, rebuilds from 0, 0 orphan blocks.
+  let f_tr = dir + "/trunc.jsonl"
+  let _ = rhsv8_write_rich(f_tr, 4718592L, "V8_TR_HEAD_OLD", "V8_TR_MID_OLD", "V8_TR_TAIL_OLD")
+  let mut tc1 = 0
+  match wr.index_file(f_tr, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { tc1 = tc1 + 1; tc1 > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled for trunc")
+  }
+  let tr_rows1 = rhsv8_read_rows_for_path(hp, f_tr)
+  debug_assert(tr_rows1.length() == 1 && tr_rows1[0].4 == 1, "trunc staged row created")
+  let tr_old_fid = tr_rows1[0].0
+  let short_line = rhs_make_line("2026-10-18T08:00:00Z", "head V8_TR_HEAD_OLD pad_0123456789abcdef0123456789abcdef")
+  debug_assert(station_sys::truncate_in_place(f_tr, short_line.length().to_int64()), "truncate below staged indexed_size")
+  match wr.index_file(f_tr, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, blks, sz)) => {
+      debug_assert(fid != tr_old_fid && blks == 1 && sz == short_line.length().to_int64(), "rebuilt fresh fid after truncate")
+    }
+    _ => panic("expected fresh IndexedFull after truncate")
+  }
+  debug_assert(!wr.has_in_session_staged(), "staged cleared after truncate rebuild")
+  debug_assert(rhsv8_read_rows_for_path(hp, f_tr).length() == 1 && rhsv8_count_orphan_blocks(hp) == 0L, "0 orphan blocks after truncate")
+
+  // 2b. In-place head anchor tamper with restored mtime -> rejects resume, cleans staged, recalls new token.
+  let f_tm = dir + "/tamper.jsonl"
+  let _ = rhsv8_write_rich(f_tm, 4718592L, "V8_TM_HEAD_AAA", "V8_TM_MID_AAA", "V8_TM_TAIL_AAA")
+  let tm_meta0 = match fs::lstat(w, f_tm) { Ok(m) => m; Err(_) => panic("lstat tamper") }
+  let mut tmc = 0
+  match wr.index_file(f_tm, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { tmc = tmc + 1; tmc > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled for tamper")
+  }
+  let tm_old_fid = rhsv8_read_rows_for_path(hp, f_tm)[0].0
+  let head_new = rhs_make_line("2026-10-18T08:00:00Z", "head V8_TM_HEAD_ZZZ pad_0123456789abcdef0123456789abcdef")
+  rhsl_write_at_inplace(client, f_tm, 0L, head_new)
+  debug_assert(fs::set_times(w, f_tm, tm_meta0.mtime_ms, tm_meta0.mtime_ms).is_ok(), "restore mtime")
+  match wr.index_file(f_tm, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _)) => debug_assert(fid != tm_old_fid, "rebuilt fresh fid after anchor tamper")
+    _ => panic("expected fresh IndexedFull after anchor tamper")
+  }
+  debug_assert(rhsv8_read_rows_for_path(hp, f_tm).length() == 1 && rhsv8_count_orphan_blocks(hp) == 0L, "0 orphan blocks after tamper")
+  let rd_tm = match builders_search::HistorySidecarReader::open(hp) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd_tm, w, f_tm, "v8_tm_head_zzz", wall, true)
+  match rd_tm.collect_file(w, f_tm, "claude", ["v8_tm_head_aaa"], 10, trust_append_only=true, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => debug_assert(hs.length() == 0, "old overwritten token absent")
+    _ => panic("unexpected fallback checking old token")
+  }
+  rd_tm.close()
+
+  // 2c. Inode swap -> rejects resume, cleans staged, recalls replacement content.
+  let f_sw = dir + "/swap.jsonl"
+  let _ = rhsv8_write_rich(f_sw, 4718592L, "V8_SW_OLD_01", "V8_SW_OLD_02", "V8_SW_OLD_03")
+  let mut swc = 0
+  match wr.index_file(f_sw, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { swc = swc + 1; swc > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled for swap")
+  }
+  let sw_old_fid = rhsv8_read_rows_for_path(hp, f_sw)[0].0
+  rhs_write(f_sw, rhs_make_line("2026-10-18T08:05:00Z", "swapped content V8_SW_NEW_99"))
+  match wr.index_file(f_sw, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _)) => debug_assert(fid != sw_old_fid, "rebuilt fresh fid after inode swap")
+    _ => panic("expected fresh IndexedFull after swap")
+  }
+  debug_assert(rhsv8_read_rows_for_path(hp, f_sw).length() == 1 && rhsv8_count_orphan_blocks(hp) == 0L, "0 orphan blocks after swap")
+  let rd_sw = match builders_search::HistorySidecarReader::open(hp) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd_sw, w, f_sw, "v8_sw_new_99", wall, true)
+  rd_sw.close()
+
+  // 2d. Strict mode (trust_append_only=false): mid-file tamper (outside 4KiB anchors, mtime restored) rejects resume.
+  let f_st = dir + "/strict_mid.jsonl"
+  let _ = rhsv8_write_rich(f_st, 4718592L, "V8_ST_HEAD_01", "V8_ST_MID_01", "V8_ST_TAIL_01")
+  let st_meta0 = match fs::lstat(w, f_st) { Ok(m) => m; Err(_) => panic("lstat strict_mid") }
+  let mut stc = 0
+  match wr.index_file(f_st, "claude", now_ms=wall, world=Some(w), trust_append_only=false, wall_ms=wall, is_cancelled=Some(fn() -> Bool { stc = stc + 1; stc > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled for strict_mid")
+  }
+  let st_rows1 = rhsv8_read_rows_for_path(hp, f_st)
+  let st_old_fid = st_rows1[0].0
+  let st_idx1 = st_rows1[0].1
+  debug_assert(st_idx1 > 65536L, "strict staged offset past anchors")
+  let mid_patch = "V8_ST_MID_PATCHED_BYTES_99"
+  rhsl_write_at_inplace(client, f_st, 16384L, mid_patch)
+  debug_assert(fs::set_times(w, f_st, st_meta0.mtime_ms, st_meta0.mtime_ms).is_ok(), "restore strict mtime")
+  match wr.index_file(f_st, "claude", now_ms=wall, world=Some(w), trust_append_only=false, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _)) => debug_assert(fid != st_old_fid, "strict mode rejected mid-file tamper and rebuilt")
+    _ => panic("expected strict IndexedFull rebuild after mid-file tamper")
+  }
+  debug_assert(rhsv8_read_rows_for_path(hp, f_st).length() == 1 && rhsv8_count_orphan_blocks(hp) == 0L, "0 orphan blocks after strict tamper rebuild")
+
+  // 3. Non-session orphan status=1 row (from a closed writer) is never resumed and is pruned by prune_abandoned_staged.
+  let f_orp = dir + "/orphan.jsonl"
+  let _ = rhsv8_write_rich(f_orp, 4718592L, "V8_ORP_HEAD_01", "V8_ORP_MID_02", "V8_ORP_TAIL_03")
+  let mut oc = 0
+  match wr.index_file(f_orp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { oc = oc + 1; oc > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled for orphan")
+  }
+  let orp_fid = rhsv8_read_rows_for_path(hp, f_orp)[0].0
+  debug_assert(wr.has_in_session_staged(), "wr1 has staged orphan")
+  wr.close()
+
+  let wr2 = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(!wr2.has_in_session_staged(), "new writer has_in_session_staged == false")
+  // Even without pruning first, wr2 must NOT resume wr1's fid.
+  match wr2.index_file(f_orp, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _)) => debug_assert(fid != orp_fid, "wr2 must not resume foreign staged fid")
+    _ => panic("expected IndexedFull from wr2")
+  }
+  debug_assert(rhsv8_read_rows_for_path(hp, f_orp).length() == 1 && rhsv8_count_orphan_blocks(hp) == 0L, "foreign staged swept on mark_ready")
+
+  // Stage another row, close, and verify prune_abandoned_staged() removes it cleanly on reopen.
+  let f_pr = dir + "/prune_me.jsonl"
+  let _ = rhsv8_write_rich(f_pr, 4718592L, "V8_PR_HEAD", "V8_PR_MID", "V8_PR_TAIL")
+  let mut pc = 0
+  match wr2.index_file(f_pr, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { pc = pc + 1; pc > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled for prune_me")
+  }
+  wr2.close()
+  let wr3 = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  match wr3.prune_abandoned_staged() {
+    Ok(n) => debug_assert(n == 1, "prune_abandoned_staged removed 1 orphan row")
+    Err(e) => panic("prune_abandoned_staged failed: " + e)
+  }
+  debug_assert(rhsv8_read_rows_for_path(hp, f_pr).length() == 0 && rhsv8_count_orphan_blocks(hp) == 0L, "pruned orphan row and blocks")
+  wr3.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v8: published gen recoverable_drop keeps staged writer open while stop/idle/low_disk close" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let wall = host_shim::wall_ms() + 3600000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+  let dir = rhs_tmp("v8-pub-recdrop")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  debug_assert(station_sys::mkdir_p(dir + "/prof/projects/-w-s"), "mkdir prof")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let f_seed = dir + "/prof/projects/-w-s/seed.jsonl"
+  rhs_write(f_seed, rhs_make_line("2026-10-18T08:00:00Z", "seed V8_PUB_SEED_01"))
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'seed','W');").is_ok(),
+    "seed s1",
+  )
+
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L) && st.scan_done, "gen 1 published")
+
+  // Prepare a large urgent file on published gen 1 and stage batch 1 on the resident writer.
+  let f_big = dir + "/prof/projects/-w-s/pub_big.jsonl"
+  let big_sz = rhsv8_write_rich(f_big, 4718592L, "V8_PUB_HEAD_01", "V8_PUB_MID_02", "V8_PUB_TAIL_03")
+  let wr_open = match st.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall) {
+    Ok(x) => x
+    Err(e) => panic("ensure_writer_open: " + e)
+  }
+  debug_assert(!st.active_is_new && st.scan_done, "resident writer on published gen (!active_is_new)")
+  let mut c1 = 0
+  match wr_open.index_file(f_big, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { c1 = c1 + 1; c1 > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled staging batch 1")
+  }
+  debug_assert(wr_open.has_in_session_staged(), "published writer has in_session_staged")
+  let opens_before = st.open_writer_count
+
+  // recoverable_drop MUST keep writer open with 0 reopen.
+  st.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w), reason="recoverable_drop")
+  debug_assert(st.writer.is_some() && !st.active_is_new, "recoverable_drop keeps published staged writer open")
+  debug_assert(st.open_writer_count == opens_before, "open_writer_count unchanged after recoverable_drop")
+
+  // Re-enqueue urgent path and finish indexing using the SAME open writer.
+  builders_search::enqueue_history_sidecar_path(f_big, runtime="claude")
+  let _ = b.step_history_sidecar(Some(db), st, wall_override=wall_fn, w_opt=Some(w))
+  debug_assert(st.open_writer_count == opens_before, "resumed and finished without reopening writer")
+  let hp = builders_search::history_sidecar_db_path(dir, 1L)
+  let rows = rhsv8_read_rows_for_path(hp, f_big)
+  debug_assert(rows.length() == 1 && rows[0].4 == 0 && rows[0].1 == big_sz, "published gen resumed to full size")
+
+  // Verify stop, idle, and low_disk still close a published writer even when has_in_session_staged() == true.
+  let close_reasons = ["stop", "idle", "low_disk"]
+  for rsn in close_reasons {
+    let wr_r = match st.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall) {
+      Ok(x) => x
+      Err(e) => panic("reopen for " + rsn + ": " + e)
+    }
+    let f_r = dir + "/prof/projects/-w-s/close_" + rsn + ".jsonl"
+    let _ = rhsv8_write_rich(f_r, 4718592L, "V8_CL_H_" + rsn, "V8_CL_M_" + rsn, "V8_CL_T_" + rsn)
+    let mut cr = 0
+    match wr_r.index_file(f_r, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=Some(fn() -> Bool { cr = cr + 1; cr > 12 })) {
+      Err("cancelled") => ()
+      _ => panic("expected cancel for " + rsn)
+    }
+    debug_assert(wr_r.has_in_session_staged(), "staged set before " + rsn)
+    st.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w), reason=rsn)
+    debug_assert(st.writer.is_none(), "reason=" + rsn + " must close writer")
+  }
+
+  b.stop()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v8: chunked large delta commits observed_size==indexed_size with 0-FN recall and 0 dead bids" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v8-chunked-delta")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let fpath = dir + "/delta_big.jsonl"
+  let _ = rhsv8_write_rich(fpath, 1048576L, "V8_DL_BASE_HEAD", "V8_DL_BASE_MID", "V8_DL_BASE_TAIL")
+
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    _ => panic("base index failed")
+  }
+  let s0 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+
+  // Append > 250k postings (~5.2 MiB of rich lines) to trigger delta_partial_cap.
+  let app_sb = StringBuilder::new()
+  app_sb.write_string(rhs_make_line("2026-10-18T08:10:00Z", "delta part1 V8_DL_PART1_TOK"))
+  let mut app_bytes = 0L
+  let mut i = 100000
+  while app_bytes < 5500000L {
+    let line = rhsv8_make_rich_line(i, "dapp")
+    app_sb.write_string(line)
+    app_bytes = app_bytes + line.length().to_int64()
+    i = i + 1
+  }
+  app_sb.write_string(rhs_make_line("2026-10-18T08:15:00Z", "delta tail V8_DL_TAIL_TOK"))
+  rhs_append_inplace(client, fpath, app_sb.to_string())
+  let full_sz = match sql_db::file_stat_of(fpath) { Some(s) => s.1; None => 0L }
+
+  // Step 1: chunked delta commit (must NOT rebuild, must set observed_size == indexed_size < full_sz).
+  let idx1 = match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, blks, sz)) => {
+      debug_assert(blks > 0, "chunked delta added blocks")
+      sz
+    }
+    Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _)) => panic("must NOT fall back to full rebuild")
+    _ => panic("expected IndexedDelta on large append")
+  }
+  debug_assert(wr.last_committed_while_growing(), "chunked delta sets last_committed_while_growing")
+  let rows1 = rhsv8_read_rows_for_path(hp, fpath)
+  debug_assert(rows1.length() == 1 && rows1[0].1 == idx1 && rows1[0].2 == idx1 && idx1 < full_sz, "observed_size == indexed_size < full_sz")
+
+  // Immediate reader search must find base, part1, AND uncommitted tail via Appended (0 FN, 0 fallback).
+  let rd1 = match builders_search::HistorySidecarReader::open(hp) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd1, w, fpath, "v8_dl_base_head", wall, false)
+  rhsv8_assert_hit(rd1, w, fpath, "v8_dl_part1_tok", wall, false)
+  rhsv8_assert_hit(rd1, w, fpath, "v8_dl_tail_tok", wall, false)
+  rd1.close()
+
+  // Subsequent delta calls catch up to full_sz with 0 dead bids and clear last_committed_while_growing.
+  let mut steps = 0
+  while steps < 8 {
+    match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, _, sz)) => {
+        steps = steps + 1
+        if sz == full_sz { break }
+      }
+      Ok(builders_search::HistoryIndexFileOutcome::UpToDate) => break
+      _ => panic("expected IndexedDelta while catching up tail")
+    }
+  }
+  debug_assert(steps >= 1 && !wr.last_committed_while_growing(), "tail caught up and cleared growing flag")
+  let rows2 = rhsv8_read_rows_for_path(hp, fpath)
+  debug_assert(rows2.length() == 1 && rows2[0].1 == full_sz && rows2[0].2 == full_sz, "final indexed_size == observed_size == full_sz")
+  let s2 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert((s2.next_bid - s0.next_bid) == (s2.blocks_count - s0.blocks_count), "zero dead bids across chunked delta")
+  let rd2 = match builders_search::HistorySidecarReader::open(hp) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd2, w, fpath, "v8_dl_base_head", wall, true)
+  rhsv8_assert_hit(rd2, w, fpath, "v8_dl_part1_tok", wall, true)
+  rhsv8_assert_hit(rd2, w, fpath, "v8_dl_tail_tok", wall, true)
+  rd2.close()
+
+  // Strict mode (trust_append_only=false) chunked large delta keeps trust_level==0 and catches up with 0 dead bids.
+  let f_strict_d = dir + "/delta_strict.jsonl"
+  let _ = rhsv8_write_rich(f_strict_d, 524288L, "V8_DS_BASE_H", "V8_DS_BASE_M", "V8_DS_BASE_T")
+  match wr.index_file(f_strict_d, "claude", now_ms=wall, world=Some(w), trust_append_only=false, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    _ => panic("strict delta base failed")
+  }
+  let s_ds0 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  rhs_append_inplace(client, f_strict_d, app_sb.to_string())
+  let ds_full_sz = match sql_db::file_stat_of(f_strict_d) { Some(s) => s.1; None => 0L }
+  let ds_idx1 = match wr.index_file(f_strict_d, "claude", now_ms=wall, world=Some(w), trust_append_only=false, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, blks, sz)) => {
+      debug_assert(blks > 0 && sz < ds_full_sz, "strict chunked delta partial progress")
+      sz
+    }
+    _ => panic("expected strict IndexedDelta")
+  }
+  let ds_r1 = rhsv8_read_rows_for_path(hp, f_strict_d)
+  debug_assert(ds_r1.length() == 1 && ds_r1[0].1 == ds_idx1 && ds_r1[0].2 == ds_idx1 && ds_r1[0].3 == 0, "strict chunked delta sets obs==idx and trust_level==0")
+  debug_assert(wr.last_committed_while_growing(), "strict chunked delta sets growing flag")
+  for _ in 0..<8 {
+    match wr.index_file(f_strict_d, "claude", now_ms=wall, world=Some(w), trust_append_only=false, wall_ms=wall) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, _, sz)) if sz == ds_full_sz => break
+      Ok(builders_search::HistoryIndexFileOutcome::UpToDate) => break
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, _, _)) => ()
+      _ => panic("unexpected strict delta catch-up outcome")
+    }
+  }
+  let s_ds2 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert((s_ds2.next_bid - s_ds0.next_bid) == (s_ds2.blocks_count - s_ds0.blocks_count), "zero dead bids in strict chunked delta")
+  debug_assert(!wr.last_committed_while_growing(), "strict catch-up clears growing flag")
+
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v8: growing/chunked commit keeps racy_retry until Exact and respects max attempts" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("v8-racy-retain")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  debug_assert(station_sys::mkdir_p(dir + "/prof/projects/-w-s"), "mkdir prof")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let fpath = dir + "/prof/projects/-w-s/grow_racy.jsonl"
+  let _ = rhsv8_write_rich(fpath, 524288L, "V8_RC_BASE_01", "V8_RC_BASE_02", "V8_RC_BASE_03")
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'grow_racy','W');").is_ok(),
+    "seed s1",
+  )
+
+  let mut now_v = 100000L
+  let now_fn = fn() -> Int64 { now_v }
+  let wall = host_shim::wall_ms() + 3600000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  for _ in 0..<10 {
+    match b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w)) {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(_) => panic("initial build failed")
+    }
+  }
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+
+  // Append > 250k postings so urgent step performs chunked delta and retains racy_retry (force_rebuild=false).
+  let app_sb = StringBuilder::new()
+  let mut app_b = 0L
+  let mut i = 200000
+  while app_b < 5500000L {
+    let l = rhsv8_make_rich_line(i, "rcapp")
+    app_sb.write_string(l)
+    app_b = app_b + l.length().to_int64()
+    i = i + 1
+  }
+  app_sb.write_string(rhs_make_line("2026-10-18T08:20:00Z", "final racy tail V8_RC_TAIL_99"))
+  rhs_append_inplace(client, fpath, app_sb.to_string())
+  let full_sz = match sql_db::file_stat_of(fpath) { Some(s) => s.1; None => 0L }
+
+  builders_search::enqueue_history_sidecar_path(fpath, runtime="claude", force_rebuild=false)
+  let _ = b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w))
+  debug_assert(st.racy_retry.length() == 1, "chunked delta retained racy_retry item")
+  debug_assert(st.racy_retry[0].0 == fpath && !st.racy_retry[0].3 && st.racy_retry[0].4 == 0, "racy_retry has force_rebuild=false, attempts=0")
+
+  // Advance virtual clock until racy_retry auto-drains the tail and reaches Exact.
+  for _ in 0..<12 {
+    now_v = now_v + 65000L
+    let _ = b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w))
+    if st.racy_retry.length() == 0 && st.writer.is_none() {
+      break
+    }
+  }
+  debug_assert(st.racy_retry.length() == 0, "racy_retry drained once file settled")
+  let hp = builders_search::history_sidecar_db_path(dir, 1L)
+  let final_rows = rhsv8_read_rows_for_path(hp, fpath)
+  debug_assert(final_rows.length() == 1 && final_rows[0].1 == full_sz && final_rows[0].2 == full_sz, "file caught up to full_sz")
+  let rd = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rhsv8_assert_hit(rd, w, fpath, "v8_rc_tail_99", wall, true)
+  rd.close()
+
+  // Verify bounded retry cap (HISTORY_SIDECAR_RACY_RETRY_MAX_ATTEMPTS = 5): never spins unboundedly.
+  st.enqueue_racy_retry(fpath, "claude", now_v, force_rebuild=false, attempts=4)
+  debug_assert(st.racy_retry.length() == 1, "attempt 4 queued")
+  st.enqueue_racy_retry(fpath, "claude", now_v, force_rebuild=false, attempts=5)
+  debug_assert(st.racy_retry.length() == 0, "attempt 5 dropped at HISTORY_SIDECAR_RACY_RETRY_MAX_ATTEMPTS")
+
+  b.stop()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
