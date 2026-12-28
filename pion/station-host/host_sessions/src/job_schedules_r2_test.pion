@@ -385,6 +385,7 @@ test "r2 p2-2: spoofed same-name indexes are rejected and job_runs_unbound uses 
   // Spoofed indexes fail DDL verification.
   let db_sp = restart_db()
   occ_run(db_sp, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+  occ_run(db_sp, "DROP INDEX job_runs_schedule_unbound")
   occ_run(db_sp, "DROP INDEX job_runs_unbound")
   occ_run(db_sp, "DROP INDEX job_runs_by_job")
   occ_run(db_sp, "CREATE INDEX jobs_schedule_by_session ON jobs (session_key)")
@@ -405,6 +406,7 @@ test "r2 p2-2: spoofed same-name indexes are rejected and job_runs_unbound uses 
   // Genuine job_runs_unbound with 1 schedule + 5 running/unbound wakes BEFORE ANALYZE, then 4,000 ordinary rows.
   // Verifies CASE guard prevents SQLite 3.54.1 STAT4+QPSG BLOOM FILTER ON j.
   let db_u = restart_db()
+  occ_run(db_u, "DROP INDEX job_runs_schedule_unbound")
   occ_run(db_u, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
   occ_run(db_u, "INSERT INTO jobs(id,state,kind,command,session_key) VALUES('schu','running','schedule','','s-u')")
   for i in 1..<6 {

@@ -252,6 +252,7 @@ test "schedule_wakes_untold uses jobs_schedule_by_session without job_runs_unbou
   let db = restart_db()
   occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
   occ_run(db, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
+  occ_run(db, "DROP INDEX job_runs_schedule_unbound")
   occ_run(db, "DROP INDEX job_runs_unbound")
 
   // Seed 2000 non-schedule jobs + settled runs to confirm the indexed plan avoids scanning job_runs/jobs.
@@ -284,6 +285,7 @@ test "schedule_wakes_untold uses jobs_schedule_by_session without job_runs_unbou
   // Fallback when by_session index definition mismatches on an uncached connection (verified index check skips bad index).
   let db_fb = restart_db()
   occ_run(db_fb, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+  occ_run(db_fb, "DROP INDEX job_runs_schedule_unbound")
   occ_run(db_fb, "DROP INDEX job_runs_unbound")
   occ_run(db_fb, "CREATE INDEX jobs_schedule_by_session ON jobs (session_key, started_at DESC) WHERE kind = 'schedule' AND name <> ''")
   occ_run(db_fb, "INSERT INTO jobs(id,state,kind,command,session_key) VALUES('sch1','running','schedule','','s-sched')")
@@ -306,6 +308,7 @@ test "schedule_wakes_untold uses jobs_schedule_by_session without job_runs_unbou
   let db_err = restart_db()
   occ_run(db_err, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
   occ_run(db_err, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
+  occ_run(db_err, "DROP INDEX job_runs_schedule_unbound")
   occ_run(db_err, "DROP INDEX job_runs_unbound")
   occ_run(db_err, "ALTER TABLE jobs RENAME COLUMN command TO cmd_gone")
   let errs_both : Array[String] = []
@@ -356,7 +359,8 @@ test "schedule_wakes_retold heals handed and ended runs across pages while prese
   occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<260) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) SELECT 'zh_'||i,'j_handed','schedule',1,'running','stale wake' FROM n")
   occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES('ze_1','j_archived','schedule',1,'running','ended 1'),('ze_2','j_archived','manual',1,'running','ended 2'),('zl_1','j_live','schedule',1,'running','live 1'),('zc_1','j_coming','schedule',1,'running','coming 1')")
 
-  // Drop job_runs_unbound so startup exercises SCHEDULE_WAKES_BY_SESSION_SQL.
+  // Drop unbound indexes so startup exercises SCHEDULE_WAKES_BY_SESSION_SQL.
+  occ_run(db, "DROP INDEX job_runs_schedule_unbound")
   occ_run(db, "DROP INDEX job_runs_unbound")
   let errs : Array[String] = []
   schedule_wakes_retold(db, jobs, notices, log_err=fn(m : String) -> Unit { errs.push(m) })

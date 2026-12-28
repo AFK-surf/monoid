@@ -719,7 +719,7 @@ let SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL : String = "SELECT 1 FROM jobs j INDEX
 let SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL : String = "SELECT 1 FROM job_runs r JOIN jobs j ON j.id = r.job_id WHERE r.outcome = 'running' AND r.turn_id IS NULL AND r.exit_code IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND j.kind = 'schedule' AND COALESCE(j.command, '') <> '' LIMIT 1"
 
 fn schedule_cut_off_probe_sql(db : sql_db::Db) -> String {
-  if db.has_schema("index", "job_runs_unbound").unwrap_or(false) {
+  if db.has_schema("index", "job_runs_schedule_unbound").unwrap_or(false) || db.has_schema("index", "job_runs_unbound").unwrap_or(false) {
     SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL
   } else if db.has_schema("index", "jobs_schedule_by_session").unwrap_or(false) && db.has_schema("index", "job_runs_by_job").unwrap_or(false) {
     SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL
