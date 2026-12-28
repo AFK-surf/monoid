@@ -426,41 +426,42 @@ test "organize warns when the writing station cannot safely move a filed chat" {
 test "organize setup reserves one summary line at large text sizes" {
   sf::set_words(sfbase::fill)
   for lang in ["zh", "en"] {
-    sf::set_language(Some(lang))
-    for width in [1280.0, 320.0] {
+    for width in [1280.0, 320.0, 360.0, 440.0] {
       sf::presenters_reset()
       organize_reset()
       let base = fp_source()
-      let long_name = "A very long folder name for organising all conversations about designs and plans"
+      let long_name = "InternationalizationAndDocumentation"
       let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
         if name != "folders" { return (base.topic_read)(name, params) }
         let row = fn(id : String, label : String) { settings::obj([("id", codec::Json::String(id)), ("name", codec::Json::String(label))]) }
         let items = [row("a", "Same"), row("b", "Same"), row("c", long_name)]
         sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array(items))])), error: None, version: 1 }
       } }
-      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fp_tree(fn(_) { ui::set_tree_theme(sf::ui_theme_now) }), w=width, h=844.0, platform=if width < 400.0 { 2 } else { 0 })
+      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fp_tree(fn(_) { ui::set_tree_theme(sf::ui_theme_now) }), env=[("STILLFAIL_LOCALE", lang)], w=width, h=844.0, platform=if width <= 440.0 { 2 } else { 0 })
       t.set_font_scale(1.3)
       let settle = fn() { t.run_for(ui::move_most_ms) }
       organize_setup(src, "ws1", .Unanchored)
       settle()
-      let source = sf::t("web-main.folders.sources")
-      let target = sf::t("web-main.folders.targets")
+      let source = if lang == "en" { "Include chats from folders" } else { "重整已有文件夹" }
+      let target = if lang == "en" { "Choose destination folders" } else { "选择目标文件夹" }
       let y = fn(label : String) { t.get(.Button, label=label).rect.1 }
       let before = (y(source), y(target))
+      let audit = fn() { if !t.audit().is_empty() { panic(lang + width.to_string() + t.audit().join("/")) } }
       let pick = fn(link : String, labels : Array[String]) {
         t.click(.Button, label=link)
         settle()
-        for label in labels { t.click(.Checkbox, label=label); settle() }
+        audit()
+        for label in labels { t.click(.Checkbox, label=label); settle(); audit() }
         t.click(.Button, label=sf::t("common.done"))
         settle()
         if (y(source) - before.0).abs() > 1.0 || (y(target) - before.1).abs() > 1.0 { panic("selection resized the panel") }
-        if !t.audit().is_empty() { panic(t.audit().join("/")) }
+        audit()
       }
       pick(source, ["#1 · Same"])
       let (_, sy) = collections::opt_unwrap(t.find("#1 · Same"))
       if sy <= y(source) + 12.0 || sy >= y(target) { panic("summary must be below the link") }
       pick(target, [long_name])
-      let long = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0.starts_with("A very long") }))
+      let long = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0.starts_with("International") }))
       if long.2 <= y(target) + 12.0 || long.4 > 32.0 || long.1 + long.3 > width { panic("long summary outside its line") }
       pick(source, ["#2 · Same"])
       if t.find(sf::t("web-main.folders.selection_summary", args=[("name", "#1 · Same"), ("n", "2")])) is None { panic("missing multiple selection") }
@@ -468,5 +469,4 @@ test "organize setup reserves one summary line at large text sizes" {
       settle()
     }
   }
-  sf::set_language(Option::None)
 }

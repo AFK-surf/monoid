@@ -12,6 +12,7 @@ struct FolderBatch {
   id : Int64
   epoch : Int64
   stations : Array[String]
+  links : Map[String,Int64]
   items : Map[String,Array[b::Json]]
   undo : Array[b::Json]
   originals : Map[String,Array[b::Json]]
@@ -120,6 +121,15 @@ fn ClientCore::folder_batch_step(self : ClientCore,run : FolderBatch,i : Int) ->
     return
   }
   let st = run.stations[i]
+  // A link can change while a previous station answers or while this
+  // station waits to send. Neither case can safely reuse the batch.
+  let gen = run.links.get(st)
+  let current = fn() { gen == Some(self.local_outbox.transport_gen(st)) && self.folders_enabled(st) }
+  if !current() {
+    for original in run.originals.get(st).unwrap_or([]) { run.failed_moves.push(original) }
+    self.folder_batch_step(run,i+1)
+    return
+  }
   let _ = self.folder_batch_ready(run,st,false)
   let items = run.items.get(st).unwrap_or([])
   let originals = run.originals.get(st).unwrap_or([])
@@ -132,6 +142,7 @@ fn ClientCore::folder_batch_step(self : ClientCore,run : FolderBatch,i : Int) ->
   // post-send drops still follow the ordinary failure path.
   let mut rebuild = false
   let may = fn() {
+    if !current() { return false }
     rebuild = !self.folder_batch_ready(run,st,true)
     !rebuild
   }
@@ -269,7 +280,7 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
     let label = j_str(f,"name")
     names.set(label,if names.contains(label) { "" } else { j_str(f,"id") })
   }
-  let run = FolderBatch::{id,epoch:self.account_epoch,stations:[],items:Map::new(),undo:[],originals:Map::new(),failed_moves:[],skipped:0,deleted:0,drafts:Map::new(),undoing,upgrade:false}
+  let run = FolderBatch::{id,epoch:self.account_epoch,stations:[],links:Map::new(),items:Map::new(),undo:[],originals:Map::new(),failed_moves:[],skipped:0,deleted:0,drafts:Map::new(),undoing,upgrade:false}
   let allowed : Array[b::Json] = []
   for m in moves {
     if undoing && j_str(m,"folder") != "" && !live_folder(doc,j_str(m,"folder")) {
@@ -337,7 +348,12 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
       if key == "" { run.failed_moves.push(original); continue }
       b::json_obj([("session",b::json_str(key)),("folder",b::json_str(fid)),("pinned",b::json_bool(true)),("expectPinned",b::json_bool(origin != "")),("expectFolder",if origin == "" { b::json_null() } else { b::json_str(origin) })])
     }
-    if !run.items.contains(st) { run.items.set(st,[]); run.originals.set(st,[]); run.stations.push(st) }
+    if !run.items.contains(st) {
+      run.links.set(st,self.local_outbox.transport_gen(st))
+      run.items.set(st,[])
+      run.originals.set(st,[])
+      run.stations.push(st)
+    }
     run.items.get(st).unwrap_or([]).push(item)
     run.originals.get(st).unwrap_or([]).push(original)
   }

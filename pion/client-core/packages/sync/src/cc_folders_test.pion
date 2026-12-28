@@ -1167,6 +1167,62 @@ test "personal folders: organize checks each destination station before selectio
   shell.dispose()
 }
 
+test "personal folders: organize fails a stale link or missing folders before enqueue and dispatch" {
+  let path = "/sessions/batch-pin"
+  for undo in [false,true] {
+    for queued in [false,true] {
+      for change in ["swap","detach","capability"] {
+        let rt = effect::Runtime::new()
+        let st = ChStation::new()
+        let shell = sqlite_shell::SqliteShell::new(rt)
+        seed_empty_account(shell,"organize-queued")
+        let db = cfd_ok(store::open_account_db(shell.sh,"organize-queued")).db
+        let core = ch_core_db(rt,st,db)
+        core.attach_station_transport(ch_st("st2"),st.transport(),workspace=CH_WS)
+        tg_set_stations(core,"[{\"id\":\"st1\",\"name\":\"S1\"},{\"id\":\"st2\",\"name\":\"S2\"}]")
+        let ws = "{\"scope\":\"" + CH_WS + "\""
+        for sid in ["st1","st2"] { ch_overview(core,sid,"{\"features\":[\"folders\",\"batchPinSkipsDeletedFolders\"]}") }
+        for id in ["A","B"] { let _ = ch_ok(core,501,"folder.create",ws + ",\"id\":\"" + id + "\",\"name\":\"" + id + "\"}") }
+        let safe = if undo { "\"pinned\":false,\"folder\":null,\"expectPinned\":true,\"expectFolder\":\"B\"" } else { "\"folder\":\"B\"" }
+        let entry = fn(sid : String,key : String,fields : String) { "{\"station\":\"" + ch_st(sid) + "\",\"session\":\"" + key + "\"," + fields + "}" }
+        let second = if undo { safe } else { "\"project\":\"New\"" }
+        let items = [entry("st1","first",safe),entry("st2","second",second)]
+        let draft = if undo { "" } else { ",\"newFolders\":[{\"name\":\"New\",\"draftId\":\"f_pending\"}]" }
+        ch_start(core,504,if undo { "folders.organizeUndo" } else { "folders.organizeApply" },ws + draft + ",\"moves\":[" + items.join(",") + "]}")
+        let _ = rt.run_ready()
+        let answer = fn() {
+          let first = tg_answer_last(st,"POST",path,200,"{\"previous\":[{\"session\":\"first\"}]}")
+          gp_must(first.contains("first"),first)
+        }
+        if queued { answer() }
+        let key = ch_st("st2")
+        let next = ChStation::new()
+        let gen = core.local_outbox.transport_gen(key)
+        let epoch = core.local_outbox.station_epoch(key)
+        if change == "capability" {
+          ch_overview(core,"st2","{\"features\":[]}")
+          gp_must(!core.folders_enabled(key),"base capability removed")
+        } else {
+          core.detach_station_transport(key)
+          if change == "swap" { core.attach_station_transport(key,next.transport(),workspace=CH_WS) }
+          gp_must(core.local_outbox.transport_gen(key) > gen && core.local_outbox.station_epoch(key) == epoch,"link changed within one station epoch")
+        }
+        if !queued { answer() }
+        let _ = rt.run_ready()
+        gp_must(st.count("POST",path) == 1 && next.count("POST",path) == 0,"unexpected send after " + change)
+        gp_must(!live_folder(core.folder_doc(CH_WS),"f_pending"),"created an unsent folder")
+        let result = shared_field(ch_later(core,504),"ok")
+        let failed = present::cj_arr(result,"failedMoves")
+        gp_must(j_opt_int64(result,"applied") == Some(1L) && j_opt_int64(result,"skipped") == Some(0L) && j_opt_int64(result,"failed") == Some(1L),b::json_stringify(result))
+        gp_must(failed.length() == 1 && j_str(failed[0],"session") == "second","retry only the unsent move")
+        if !undo { gp_must(j_str(failed[0],"project") == "New" && !j_has(failed[0],"folder"),"keep editable draft") }
+        db.close()
+        shell.dispose()
+      }
+    }
+  }
+}
+
 test "personal folders: organize rebuilds queued moves and undo after downgrade or deletion" {
   let path = "/sessions/batch-pin"
   for undo in [false,true] {

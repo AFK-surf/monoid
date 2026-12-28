@@ -49,7 +49,7 @@ fn organize_picker(src : sfbase::Source, ws : String, from : view::View, title :
         let on = fn() { selected(item.get().id) }
         let lead = fn(b : view::View) { folder_mark_node(b, fn() { item.get().icon }, 14.0) }
         if done.is_some() {
-          sf::check_row_node(row, label, on, fn(_) { pick(item.untracked()) }, lead=lead, card_words=true, loc="src/sfpages/folder_organize_picker.pion@stillfail")
+          sf::check_row_node(row, label, on, fn(_) { pick(item.untracked()) }, lead=lead, card_words=true, compact=true, loc="src/sfpages/folder_organize_picker.pion@stillfail")
         } else {
           proj_picker_item_row(row, label, on, fn() { let f = item.untracked(); close(); pick(f) }, lead=lead)
         }
@@ -190,9 +190,14 @@ fn organize_setup(src : sfbase::Source, ws : String, from : sf::Anchor, retry~ :
     // A strict scope that lost its last target can still be cleared explicitly.
     sf::check_row_node(body, fn() { sf::t("web-main.folders.only") }, fn() { only.get() }, fn(on) { only.set(on) }, disabled=fn() { !only.get() && targets.get().is_empty() }, card_words=true, loc="src/sfpages/folder_organize_picker.pion@stillfail")
     organize_inset(body, fn(line) {
-      sf::words_node(line, fn() {
+      sf::note_in_turn_node(line, fn() {
         if needs_target() { sf::t("web-main.folders.target_required") } else if targets.get().is_empty() { sf::t("web-main.folders.auto") } else if only.get() { sf::t("web-main.folders.keep") } else { sf::t("web-main.folders.prefer") }
-      }, fn() { if needs_target() { proj_picker_err } else { sf::theme().rows.note } }, loc="src/sfpages/folder_organize_picker.pion@stillfail") |> ignore
+      }, fn() {
+        [sf::t("web-main.folders.auto"), sf::t("web-main.folders.prefer"), sf::t("web-main.folders.keep"), sf::t("web-main.folders.target_required")]
+      }, fn() {
+        let note = sf::theme().rows.note
+        if needs_target() { note.then(ui::text_style(color=.Danger)) } else { note }
+      }, loc="src/sfpages/folder_organize_picker.pion@stillfail")
     })
   }, foot=fn(f, close) {
     sf::foot_spacer_node(f, loc="src/sfpages/folder_organize_picker.pion@stillfail")
