@@ -138,13 +138,14 @@ pub fn write_history_sidecar_current(data : String, gen : Int64) -> Result[Unit,
 struct HistorySidecarUrgentQueue {
   buf : Array[String]
   runtimes : Array[String]
+  force_rebuilds : Array[Bool]
   mut head : Int
   mut len : Int
   seen : Map[String, Int]
 }
 
 fn HistorySidecarUrgentQueue::new() -> HistorySidecarUrgentQueue {
-  HistorySidecarUrgentQueue::{ buf: [], runtimes: [], head: 0, len: 0, seen: Map::new() }
+  HistorySidecarUrgentQueue::{ buf: [], runtimes: [], force_rebuilds: [], head: 0, len: 0, seen: Map::new() }
 }
 
 fn HistorySidecarUrgentQueue::ensure_buf(self : HistorySidecarUrgentQueue) -> Unit {
@@ -152,11 +153,12 @@ fn HistorySidecarUrgentQueue::ensure_buf(self : HistorySidecarUrgentQueue) -> Un
     for _ in 0..<HISTORY_SIDECAR_URGENT_CAP {
       self.buf.push("")
       self.runtimes.push("")
+      self.force_rebuilds.push(false)
     }
   }
 }
 
-fn HistorySidecarUrgentQueue::push(self : HistorySidecarUrgentQueue, path : String, runtime : String) -> Unit {
+fn HistorySidecarUrgentQueue::push(self : HistorySidecarUrgentQueue, path : String, runtime : String, force_rebuild : Bool) -> Unit {
   if path == "" {
     return
   }
@@ -164,6 +166,9 @@ fn HistorySidecarUrgentQueue::push(self : HistorySidecarUrgentQueue, path : Stri
     Some(idx) => {
       if self.runtimes[idx] == "" && runtime != "" {
         self.runtimes[idx] = own_str(runtime)
+      }
+      if force_rebuild {
+        self.force_rebuilds[idx] = true
       }
       return
     }
@@ -178,20 +183,23 @@ fn HistorySidecarUrgentQueue::push(self : HistorySidecarUrgentQueue, path : Stri
   let tail = (self.head + self.len) % HISTORY_SIDECAR_URGENT_CAP
   self.buf[tail] = owned
   self.runtimes[tail] = owned_rt
+  self.force_rebuilds[tail] = force_rebuild
   self.len = self.len + 1
   self.seen.set(owned, tail)
   HISTORY_SIDECAR_URGENT_PENDING.store(self.len)
 }
 
-fn HistorySidecarUrgentQueue::pop(self : HistorySidecarUrgentQueue) -> Option[(String, String)] {
+fn HistorySidecarUrgentQueue::pop(self : HistorySidecarUrgentQueue) -> Option[(String, String, Bool)] {
   if self.len == 0 {
     return None
   }
   let idx = self.head
   let path = self.buf[idx]
   let rt = self.runtimes[idx]
+  let force_rebuild = self.force_rebuilds[idx]
   self.buf[idx] = ""
   self.runtimes[idx] = ""
+  self.force_rebuilds[idx] = false
   self.head = (idx + 1) % HISTORY_SIDECAR_URGENT_CAP
   self.len = self.len - 1
   let _ = self.seen.remove(path)
@@ -199,7 +207,7 @@ fn HistorySidecarUrgentQueue::pop(self : HistorySidecarUrgentQueue) -> Option[(S
     self.head = 0
   }
   HISTORY_SIDECAR_URGENT_PENDING.store(self.len)
-  Some((path, rt))
+  Some((path, rt, force_rebuild))
 }
 
 fn HistorySidecarUrgentQueue::clear(self : HistorySidecarUrgentQueue) -> Unit {
@@ -207,6 +215,7 @@ fn HistorySidecarUrgentQueue::clear(self : HistorySidecarUrgentQueue) -> Unit {
     for i in 0..<self.buf.length() {
       self.buf[i] = ""
       self.runtimes[i] = ""
+      self.force_rebuilds[i] = false
     }
   }
   self.head = 0
@@ -219,22 +228,22 @@ let HISTORY_SIDECAR_URGENT_PENDING : AtomicInt = AtomicInt::new(0)
 let HISTORY_SIDECAR_URGENT_QUEUE : Mutex[HistorySidecarUrgentQueue] = Mutex::new(HistorySidecarUrgentQueue::new())
 
 /// Pure-memory O(1) bounded enqueue of a transcript path for urgent `history_sidecar` indexing.
-/// Deduplicates active pending paths, upgrades empty runtime if a concrete one arrives later,
+/// Deduplicates active pending paths, upgrades empty runtime or `force_rebuild` if set later,
 /// and silently drops new items when full (zero I/O, never blocks or grows).
-pub fn enqueue_history_sidecar_path(path : String, runtime~ : String = "") -> Unit {
+pub fn enqueue_history_sidecar_path(path : String, runtime~ : String = "", force_rebuild~ : Bool = false) -> Unit {
   if path == "" {
     return
   }
   HISTORY_SIDECAR_URGENT_QUEUE.with_lock(fn(q : HistorySidecarUrgentQueue) -> Unit {
-    q.push(path, runtime)
+    q.push(path, runtime, force_rebuild)
   })
 }
 
-pub fn pop_history_sidecar_urgent_path() -> Option[(String, String)] {
+pub fn pop_history_sidecar_urgent_item() -> Option[(String, String, Bool)] {
   if HISTORY_SIDECAR_URGENT_PENDING.load() <= 0 {
     return None
   }
-  HISTORY_SIDECAR_URGENT_QUEUE.with_lock(fn(q : HistorySidecarUrgentQueue) -> Option[(String, String)] {
+  HISTORY_SIDECAR_URGENT_QUEUE.with_lock(fn(q : HistorySidecarUrgentQueue) -> Option[(String, String, Bool)] {
     q.pop()
   })
 }
@@ -267,6 +276,9 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
   if reason.starts_with("zst_") {
     return "zst_error"
   }
+  if reason == "Invalid time value" || reason.contains("Invalid time") {
+    return "invalid_entry_time"
+  }
   match reason {
     "ok"
     | "disabled"
@@ -295,6 +307,9 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     | "file_stale"
     | "file_changed"
     | "entry_index_overflow"
+    | "line_exceeds_parse_limit"
+    | "invalid_file_stamp"
+    | "invalid_entry_time"
     | "low_disk"
     | "mkdir_failed"
     | "backoff"
@@ -304,6 +319,10 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     | "rotated"
     | "compacted"
     | "urgent"
+    | "retry"
+    | "idle"
+    | "stop"
+    | "recoverable_drop"
     | "scan" => reason
     _ => "other"
   }

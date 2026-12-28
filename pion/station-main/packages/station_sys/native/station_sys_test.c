@@ -513,7 +513,9 @@ static void test_win_info(void) {
     assert(RemoveDirectoryA(dir));
 
     assert(sts_signal_watch(401) == 1);
+    assert(sts_signal_last_term() == 0);
     assert(sts_signal_unwatch() == 1);
+    assert(sts_signal_last_term() == 0);
     printf("  [PASS] win env + machine/usage + signals\n");
 }
 
@@ -1207,6 +1209,14 @@ static void *sig_race_worker(void *arg) {
 
 static void test_signals(void) {
     drain_queue();
+    assert(sts_signal_last_term() == 0);
+    assert(sts_signal_watch(402) == 1);
+    assert(sts_signal_last_term() == 0);
+    assert(kill(getpid(), SIGTERM) == 0);
+    assert(sts_signal_last_term() == STS_SIG_TERM);
+    assert(sts_signal_unwatch() == 1);
+    assert(sts_signal_last_term() == 0);
+    drain_queue();
     assert(sts_signal_watch(401) == 1);
     assert(raise(SIGUSR2) == 0);
     assert(raise(SIGHUP) == 0);
@@ -1225,7 +1235,9 @@ static void test_signals(void) {
         sth_free(ev);
     }
     assert(saw_usr2 && saw_hup);
+    assert(sts_signal_last_term() == STS_SIG_HUP);
     assert(sts_signal_unwatch() == 1);
+    assert(sts_signal_last_term() == 0);
 
     // Concurrent watch/unwatch race under TSan (per-generation pipe isolation).
     pthread_t t1, t2;

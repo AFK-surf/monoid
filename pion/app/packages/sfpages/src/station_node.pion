@@ -7,6 +7,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "text"
 import "ui"
 import "utf16"
 import "view"
@@ -1047,6 +1048,7 @@ fn station_resources_node(b : view::View, core : settings::Core, src : sfbase::S
             sf::words_node(x, fn() { made_of.get() }, fn() { st_made_of }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/station_node.pion@stillfail")
           station_dials_node(r, src, host)
+          station_sensors_node(r, host)
           r.show(fn() { online() && net() is Some(_) }, fn(x) {
             settings::station_net_line_node(x, net, look=settings::NetLook::Page, egress=fn() { egress_text.get() }, loc="src/sfpages/station_node.pion@stillfail")
           }, loc="src/sfpages/station_node.pion@stillfail")
@@ -1060,6 +1062,30 @@ fn station_resources_node(b : view::View, core : settings::Core, src : sfbase::S
       }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   })
+}
+
+/// Temperatures and fan speeds are already worded, ordered and graded by the core.
+fn station_sensors_node(parent : view::View, host : () -> Option[core_bus::TypedHost]) -> Unit {
+  let readings = signals::computed(fn(_) {
+    match host() { Some(h) => h.sensor_items.unwrap_or(core_bus::Rows::of([])); None => core_bus::Rows::of([]) }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  parent.show(fn() { readings.get().length() > 0 }, fn(row) {
+    row.row(.Is(true), loc="src/sfpages/station_node.pion@stillfail")
+    .gap(.Is(ui::Space::S3_5.px()), loc="src/sfpages/station_node.pion@stillfail")
+    .wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/station_node.pion@stillfail")
+    |> ignore
+    row.each(fn() { readings.get().to_array() }, fn(item) { item.kind }, fn(cell, item) {
+      cell.words_runs(.By(fn() {
+        let reading = item.get()
+        let p = sf::theme().p
+        let ink = match reading.level { "red" => p.red; "amber" => p.warn_ink; _ => p.text }
+        [text::span(reading.label + " ", color=p.muted), text::span(reading.value, weight=500, color=ink)]
+      }), loc="src/sfpages/station_node.pion@stillfail")
+      .words_look(.Is(ui::style_words(ui::text_style(size=.Meta, wrap=true))), loc="src/sfpages/station_node.pion@stillfail")
+      .words_tabular(.Is(Some(true)), loc="src/sfpages/station_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/station_node.pion@stillfail")
+  }, loc="src/sfpages/station_node.pion@stillfail")
 }
 
 ///|

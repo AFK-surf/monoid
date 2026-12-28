@@ -206,7 +206,8 @@
 //    to `is_doing(`, `failed_of(`, `refused_of(`, `core_doing(`, `core_failed(` or `debug_doing(`, written there or in
 //    a `let` it names, and of `.asker(`'s second argument; one another helper is handed as its parameter is not
 //    followed. A ring bound to a call never put there never turns, and the page's own tests pass all the same: they say
-//    its row themselves.
+//    its row themselves. So too each of the call's params it is waited for by (`("<param>", …)` in what follows the
+//    names, or in a `let` that names): one `is_doing_public_param` keeps on that call's row, or the row is never found.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -1823,24 +1824,39 @@ function checkCallDoing(classes, text) {
   return errors;
 }
 
+/// Rule 26: whether `text` (cc_call_doing.pion) keeps param `key` on the row of `call` (`is_doing_public_param`).
+function keepsParam(text) {
+  const arms = new Map(armsOf(fnBodyOf(text ?? "", "is_doing_public_param") ?? ""));
+  return (call, key) => arms.get(key) === "true" || (arms.get(key) ?? "").includes(`call == "${call}"`);
+}
+
 /// Rule 26: each call the app's shipped production sources (`files`, read by `read`) wait for on `doing` by its name
-/// that `text` (cc_call_doing.pion) never puts there; and that at least `least` names were read.
+/// that `text` (cc_call_doing.pion) never puts there, and each of its params they wait for it by that its row never has;
+/// and that at least `least` names were read.
 function checkDoingWaited(files, read, text, least = DOING_READ_LEAST) {
   const errors = [];
   const written = new Set(armsOf(fnBodyOf(text ?? "", "call_doing_written") ?? "").map(([n]) => n));
   const asked = new Set(armsOf(fnBodyOf(text ?? "", "call_doing_asked") ?? "").map(([n]) => n));
   const silent = silentWrites(text);
   const names = (s) => [...s.matchAll(/"([\w-]+(?:\.[\w-]+)+)"/g)].map((m) => m[1]);
+  const params = (s) => [...s.matchAll(/\(\s*"(\w+)"\s*,/g)].map((m) => m[1]);
+  const keeps = keepsParam(text);
   const seen = new Set();
   const env = r18BuildEnv(files, read);
   for (const f of env.parsed) {
     for (const m of f.code.matchAll(DOING_READERS)) {
       const open = m.index + m[0].length - 1;
-      const calls = callArgs(f.str, f.code, open)[1] ?? "";
-      const lets = [...(callArgs(f.code, f.code, open)[1] ?? "").matchAll(/(?<![\w.:])[a-z_]\w*(?![\w(:])/g)].map(([id]) => r18LookupLet(f, id, m.index, env)?.str ?? "");
-      for (const n of new Set([calls, ...lets].flatMap(names))) {
+      // (the argument `i` as written, with what each name in it is of the `let` it goes by)
+      const said = (i) => [callArgs(f.str, f.code, open)[i] ?? "", ...[...(callArgs(f.code, f.code, open)[i] ?? "").matchAll(/(?<![\w.:])[a-z_]\w*(?![\w(:])/g)].map(([id]) => r18LookupLet(f, id, m.index, env)?.str ?? "")];
+      const by = new Set(said(2).flatMap(params));
+      for (const n of new Set(said(1).flatMap(names))) {
         seen.add(n);
-        if (written.has(n) ? !silent.has(n) : asked.has(n)) continue;
+        if (written.has(n) ? !silent.has(n) : asked.has(n)) {
+          for (const key of by) {
+            if (!keeps(n, key)) errors.push(`rule 26: pion/app/packages/${f.rel}:${lineCount(f.code.slice(0, m.index + 1))}: waits for \`${n}\` by its \`${key}\`, which the core keeps off its row on \`doing\` (is_doing_public_param in ${CALL_DOING}): it is never found there, its ring never turns. Keep it there where it is no secret nor what a person wrote, or wait for the call by what is kept`);
+          }
+          continue;
+        }
         errors.push(`rule 26: pion/app/packages/${f.rel}:${lineCount(f.code.slice(0, m.index + 1))}: waits for \`${n}\` on \`doing\`, where the core never puts it (${written.has(n) ? "`Silent` in call_doing_written" : "in neither call_doing_written nor call_doing_asked"}): its ring never turns, its failure is never said. Decide it in ${CALL_DOING}, or answer its press by what it does at once`);
       }
     }
@@ -3917,6 +3933,13 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     }
     assert(waited('pub fn is_doing(core : Core, calls : Array[String]) -> Bool { core.any(["c.send"]) }').length === 0, "rule 26: the reader itself waits for nothing");
     assert(waited('fn a() { is_doing(core, ["s.go"], on) }', 2).length === 1, "rule 26: fewer names than known of fails");
+    const kept = `${good}\nfn is_doing_public_param(call : String, k : String) -> Bool {\n  match k {\n    "id" |\n    "station" => true\n    "what" => call == "s.go" || call == "a.put"\n    _ => false\n  }\n}\n`;
+    const waitedBy = (src) => checkDoingWaited(["sfpages/src/a.pion"], () => src, kept, 0).length;
+    assert(waitedBy('fn a() { is_doing(core, ["s.go", "a.put"], [("station", st), ("id", x), ("what", "on")]) }') === 0, "rule 26: a call waited for by what its row keeps passes");
+    for (const reads of ['is_doing(core, ["s.go", "r.get"], [("id", x), ("what", "on")])', 'debug_doing(s, ["r.get"], of=("what", "on"))', 'core_failed(src, ["s.go"], [("words", said)])', 'core.asker(by, "s.go", fn() { [("words", said)] })']) {
+      assert(waitedBy(`fn a() { ${reads} }`) === 1, `rule 26: a call waited for by ${reads}, which its row never has, fails`);
+    }
+    assert(waitedBy('fn a() {\n  let on = [("id", x), ("words", said)]\n  let busy = fn() { core_doing(src, ["s.go"], on) }\n}') === 1, "rule 26: what a let is waited for by fails");
   }
   assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: one left out fails");
   assert(checkRuntimes(kinds, 'let X = 1').length === 1, "rule 8: no list fails");

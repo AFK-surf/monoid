@@ -285,3 +285,20 @@ test "parity(load): sample_member_gpus_cached reuses GPU reading for 10s and ret
   )
   debug_assert(probes == 2 && busy_of(g6) == 0.75, "refreshed GPU reading 0.75 served from cache")
 }
+
+test "parity(load): host_load keeps GPU temperatures and native sensors in the member host only" {
+  guard base_codec::json_parse("[{\"name\":\"GPU\",\"temperatureC\":82,\"busy\":0.5}]") is Ok(gpus) else {
+    panic("invalid GPU fixture")
+  }
+  if base_codec::json_stringify(load_gpu_usage(gpus)) != "[{\"name\":\"GPU\",\"busy\":0.5}]" {
+    panic("load must keep GPU usage without temperature")
+  }
+  guard base_codec::json_parse("{\"sensors\":{\"gpuTempC\":81},\"name\":\"Station\"}") is Ok(host) else {
+    panic("invalid host fixture")
+  }
+  let sensors = base_codec::json_obj([("gpuTempC", base_codec::json_int(82))])
+  let replaced = with_sampled_sensors(host, Some(sensors))
+  if base_codec::json_stringify(replaced) != "{\"sensors\":{\"gpuTempC\":82},\"name\":\"Station\"}" {
+    panic("member host must contain one current sensor sample")
+  }
+}

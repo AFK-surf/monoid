@@ -1,0 +1,726 @@
+// Lifecycle, incremental large-file append, single-file dirty-tail fallback, self-heal,
+// cooldown, seal rewrite, compaction rotation, and racy-retry wake tests for `history_sidecar`.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn rhsl_write_at_inplace(client : builders_core::ShellClient, path : String, offset : Int64, body : String) -> Unit {
+  let fid_before = sql_db::file_id_of(path)
+  debug_assert(fid_before.is_some(), "fid_before exists for " + path)
+  let put_args = base_codec::json_obj([
+    ("path", base_codec::json_str(path)),
+    ("offset", base_codec::json_int64(offset)),
+    ("sync", base_codec::json_bool(true)),
+  ])
+  match client.shell_call_wait("fs.put", put_args, Some(body.to_bytes())) {
+    Ok(_) => ()
+    Err(e) => panic("fs.put offset rewrite failed: " + e.message)
+  }
+  debug_assert(sql_db::file_id_of(path) == fid_before, "in-place rewrite must preserve inode for " + path)
+}
+
+test "history_sidecar_lifecycle: >4MiB delta append, middle rewrite 0-FN, and mid-stream cancel/deadline" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("lsdelta")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let client = builders_core::ShellClient::new()
+  let (db_path, db) = rhs_open_db(dir)
+  let fpath = prof + "/projects/-w-s/bigdelta.jsonl"
+
+  let pad_line = rhs_make_line("2026-10-18T08:00:00Z", "ordinary padding line 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  let alpha_line = rhs_make_line("2026-10-18T08:00:01Z", "marker MID_TARGET_ALPHA 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  let gamma_line = rhs_make_line("2026-10-18T08:00:01Z", "marker MID_TARGET_GAMMA 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  debug_assert(alpha_line.length() == gamma_line.length(), "replacement line preserves byte length")
+
+  let alpha_idx = 2000
+  let alpha_off = (alpha_idx * pad_line.length()).to_int64()
+  let sb = StringBuilder::new()
+  for i in 0..<34000 {
+    if i == alpha_idx {
+      sb.write_string(alpha_line)
+    } else {
+      sb.write_string(pad_line)
+    }
+  }
+  rhs_write(fpath, sb.to_string())
+  let sz0 = match sql_db::file_stat_of(fpath) {
+    Some(s) => s.1
+    None => 0L
+  }
+  debug_assert(sz0 > 5242880L, "bigdelta.jsonl > 5 MiB, got " + sz0.to_string())
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'bigdelta','W');",
+    ).is_ok(),
+    "insert session",
+  )
+
+  let wall = host_shim::wall_ms() + 10000L
+  let idx_dir = builders_search::history_sidecar_dir(dir)
+  debug_assert(station_sys::mkdir_p(idx_dir), "mkdir search-index")
+  let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
+  let wr = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
+    Ok(x) => x
+    Err(e) => panic("open writer: " + e)
+  }
+  match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => {
+      debug_assert(blks > 1, "expected multiple blocks on >5 MiB file")
+    }
+    Ok(_) => panic("expected IndexedFull")
+    Err(e) => panic("initial index_file failed: " + e)
+  }
+  let snap0 = match wr.meta_snapshot() {
+    Ok(s) => s
+    Err(e) => panic("snap0: " + e)
+  }
+
+  // Append tail in-place (same inode, >4 MiB prefix).
+  rhs_append_inplace(client, fpath, rhs_make_line("2026-10-18T08:05:00Z", "tail entry TAIL_DELTA_BETA_99"))
+
+  // Mid-stream cancel after reading the first 4 MiB chunk in prefix CRC verification.
+  let cancel_calls = [0]
+  let cancel_cb = Some(fn() -> Bool {
+    cancel_calls[0] = cancel_calls[0] + 1
+    cancel_calls[0] >= 2
+  })
+  match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), wall_ms=wall, is_cancelled=cancel_cb) {
+    Err("cancelled") => ()
+    Ok(_) => panic("expected cancelled error, not rebuild or delta")
+    Err(e) => panic("expected cancelled, got: " + e)
+  }
+  debug_assert(cancel_calls[0] >= 2, "cancel callback must fire after first 4 MiB read")
+
+  // Mid-stream deadline check.
+  let dl_calls = [0]
+  let dl_clock = Some(fn() -> Int64 {
+    dl_calls[0] = dl_calls[0] + 1
+    if dl_calls[0] >= 2 { 200L } else { 100L }
+  })
+  match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), wall_ms=wall, clock_now_ms=dl_clock, deadline_ms=150L) {
+    Err("deadline_exceeded") => ()
+    Ok(_) => panic("expected deadline_exceeded")
+    Err(e) => panic("expected deadline_exceeded, got: " + e)
+  }
+  let snap_unchanged = match wr.meta_snapshot() {
+    Ok(s) => s
+    Err(e) => panic("snap_unchanged: " + e)
+  }
+  debug_assert(snap_unchanged.blocks_count == snap0.blocks_count, "cancelled/expired index must not alter blocks_count")
+
+  // Normal delta-append on >5 MiB file: zero dead blocks, only tail block(s) added.
+  let delta_added = match wr.index_file(fpath, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, blks, _)) => blks
+    Ok(_) => panic("expected IndexedDelta for >5 MiB in-place append")
+    Err(e) => panic("delta index_file failed: " + e)
+  }
+  let snap1 = match wr.meta_snapshot() {
+    Ok(s) => s
+    Err(e) => panic("snap1: " + e)
+  }
+  debug_assert(delta_added == 1, "expected 1 tail block added, got " + delta_added.to_string())
+  debug_assert(snap1.blocks_count == snap0.blocks_count + delta_added.to_int64(), "blocks_count grew only by delta")
+  debug_assert(snap1.next_bid - 1L - snap1.blocks_count == 0L, "delta append must leave 0 dead blocks")
+  debug_assert(wr.write_seal(wall_ms=wall).is_ok(), "write_seal after delta")
+  wr.close()
+  debug_assert(builders_search::write_history_sidecar_current(dir, 1L).is_ok(), "publish gen 1")
+
+  let rc = host_upkeep::SearchReadConn::new()
+  let (base_a, _, _) = rhs_run_search(db, dir, "MID_TARGET_ALPHA", None, wall, w)
+  let (got_a, st_a, _) = rhs_run_search(db, dir, "MID_TARGET_ALPHA", Some(rc), wall, w)
+  rhs_assert_parity("lsdelta_alpha", got_a, base_a)
+  debug_assert(st_a == "ok" && rhs_extract_history_hits(got_a).length() == 1, "alpha found")
+  let (base_b, _, _) = rhs_run_search(db, dir, "TAIL_DELTA_BETA_99", None, wall, w)
+  let (got_b, st_b, _) = rhs_run_search(db, dir, "TAIL_DELTA_BETA_99", Some(rc), wall, w)
+  rhs_assert_parity("lsdelta_beta", got_b, base_b)
+  debug_assert(st_b == "ok" && rhs_extract_history_hits(got_b).length() == 1, "beta found")
+
+  // Rewrite middle byte range inside first 1 MiB AND append a line (preserving inode).
+  rhsl_write_at_inplace(client, fpath, alpha_off, gamma_line)
+  rhs_append_inplace(client, fpath, rhs_make_line("2026-10-18T08:06:00Z", "after rewrite AFTER_REWRITE_ZETA"))
+  let wr2 = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
+    Ok(x) => x
+    Err(e) => panic("reopen writer: " + e)
+  }
+  match wr2.index_file(fpath, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _)) => ()
+    Ok(_) => panic("middle rewrite inside >4 MiB file must trigger Rebuilt via full prefix CRC")
+    Err(e) => panic("rebuild after middle rewrite failed: " + e)
+  }
+  debug_assert(wr2.write_seal(wall_ms=wall).is_ok(), "write_seal after rebuild")
+  wr2.close()
+
+  let (base_a2, _, _) = rhs_run_search(db, dir, "MID_TARGET_ALPHA", None, wall, w)
+  let (got_a2, _, _) = rhs_run_search(db, dir, "MID_TARGET_ALPHA", Some(rc), wall, w)
+  rhs_assert_parity("lsdelta_alpha_gone", got_a2, base_a2)
+  debug_assert(rhs_extract_history_hits(got_a2).length() == 0, "old alpha removed after rebuild")
+  let (base_g, _, _) = rhs_run_search(db, dir, "MID_TARGET_GAMMA", None, wall, w)
+  let (got_g, _, _) = rhs_run_search(db, dir, "MID_TARGET_GAMMA", Some(rc), wall, w)
+  rhs_assert_parity("lsdelta_gamma", got_g, base_g)
+  debug_assert(rhs_extract_history_hits(got_g).length() == 1, "new gamma found after rebuild")
+  let (base_z, _, _) = rhs_run_search(db, dir, "AFTER_REWRITE_ZETA", None, wall, w)
+  let (got_z, _, _) = rhs_run_search(db, dir, "AFTER_REWRITE_ZETA", Some(rc), wall, w)
+  rhs_assert_parity("lsdelta_zeta", got_z, base_z)
+  debug_assert(rhs_extract_history_hits(got_z).length() == 1, "appended zeta found after rebuild")
+
+  rc.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_lifecycle: single-file >4MiB dirty tail miss and escaped hit parity" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  builders_search::clear_history_prefilter_cache()
+  let dir = rhs_tmp("lsdirty")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let client = builders_core::ShellClient::new()
+  let (db_path, db) = rhs_open_db(dir)
+  let fpath = prof + "/projects/-w-s/dirtybig.jsonl"
+  let pad_line = rhs_make_line("2026-10-18T08:00:00Z", "ordinary padding line 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  let sb = StringBuilder::new()
+  for _ in 0..<28000 { sb.write_string(pad_line) }
+  rhs_write(fpath, sb.to_string())
+  let sz0 = match sql_db::file_stat_of(fpath) { Some(s) => s.1; None => 0L }
+  debug_assert(sz0 > 4194304L, "dirtybig.jsonl > 4 MiB")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'dirtybig','W');",
+    ).is_ok(),
+    "insert session",
+  )
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let wall = host_shim::wall_ms() + 10000L
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+
+  // First append a clean ASCII tail (no escapes/conflicts) so sidecar is Stale (>4 MiB) and `.hbf` absent.
+  rhs_append_inplace(client, fpath, rhs_make_line("2026-10-18T08:05:00Z", "plain dirty tail marker PLAIN_TAIL_OK"))
+  builders_search::clear_history_sidecar_urgent_queue()
+
+  let rc = host_upkeep::SearchReadConn::new()
+  let (base_miss, _, _) = rhs_run_search(db, dir, "NEVER_EXISTS_DIRTY_TAIL_999", None, wall, w)
+  let (got_miss, st_miss, hs_miss) = rhs_run_search(db, dir, "NEVER_EXISTS_DIRTY_TAIL_999", Some(rc), wall, w)
+  rhs_assert_parity("lsdirty_miss", got_miss, base_miss)
+  debug_assert(st_miss == "ok" && rhs_extract_history_hits(got_miss).length() == 0, "dirty tail miss returns empty")
+  debug_assert(rhs_hs_num(hs_miss, "hsHandled") >= 1L && rhs_hs_num(hs_miss, "hsFallback") >= 1L, "single-file stale uses 0-FN fb_file")
+  debug_assert(builders_search::history_sidecar_urgent_pending() >= 1, "single-file stale enqueues urgent rebuild")
+
+  // Verify escaped-only (`\u0054`, no literal) and >1024 B spanning tokens recall 1 hit via fb_file while stale (0-FN).
+  let esc_line = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:05:01Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"escaped ESC_DUAL_\\u0054OKEN_XY\"}]}}\n"
+  let long_sb = StringBuilder::new()
+  long_sb.write_string("q")
+  for _ in 0..<1024 { long_sb.write_string("v") }
+  long_sb.write_string("x")
+  let long_tok = long_sb.to_string()
+  let long_line = rhs_make_line("2026-10-18T08:05:02Z", "span " + long_tok)
+  rhs_append_inplace(client, fpath, esc_line + long_line)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let (got_esc, st_esc, hs_esc) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", Some(rc), wall, w)
+  debug_assert(st_esc == "ok" && rhs_hs_num(hs_esc, "hsFallback") >= 1L, "escaped dirty tail served by 0-FN fb_file")
+  debug_assert(rhs_extract_history_hits(got_esc).length() == 1, "escaped-only dirty tail recalls 1 hit while stale (0-FN)")
+  let (got_long, st_long, _) = rhs_run_search(db, dir, long_tok, Some(rc), wall, w)
+  debug_assert(st_long == "ok" && rhs_extract_history_hits(got_long).length() == 1, ">1024 B token dirty tail recalls 1 hit while stale (0-FN)")
+
+  // Run delta-append catch-up and verify sidecar serves subsequent miss & escaped-only hit directly (0 fallback, 0 B miss).
+  let st_cu = HistorySidecarWorkerState::new()
+  let cu_logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st_cu, w, wall, cu_logs)
+  let (got_post_miss, st_pm, hs_pm) = rhs_run_search(db, dir, "NEVER_EXISTS_POST_CATCHUP_888", Some(rc), wall, w)
+  debug_assert(st_pm == "ok" && rhs_extract_history_hits(got_post_miss).length() == 0, "post-catchup miss returns empty")
+  debug_assert(rhs_hs_num(hs_pm, "hsHandled") >= 1L && rhs_hs_num(hs_pm, "hsFallback") == 0L, "post-catchup served by sidecar")
+  debug_assert(rhs_hs_num(hs_pm, "bytes") == 0L && rhs_hs_num(hs_pm, "collectBytes") == 0L && rhs_hs_num(hs_pm, "hsSrcBytes") == 0L, "post-catchup miss reads 0 B")
+  let (got_esc_caught, st_ec, _) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", Some(rc), wall, w)
+  debug_assert(st_ec == "ok" && rhs_extract_history_hits(got_esc_caught).length() == 1, "post-catchup escaped-only line recalls 1 hit")
+
+  // Warm `.hbf` v3 on the escaped-only >4 MiB file and verify conflict-aware recall matches baseline.
+  builders_search::clear_history_prefilter_cache()
+  let hbf_res = builders_search::make_history_filter(
+    fpath,
+    builders_search::history_sidecar_dir(dir),
+    None,
+    runtime="claude",
+    wall_override=Some(fn() -> Int64 { wall }),
+  )
+  debug_assert(
+    hbf_res is builders_search::HistoryFilterOutcome::Built(_) || hbf_res is builders_search::HistoryFilterOutcome::AlreadyBuilt,
+    "expected .hbf v3 filter built for escaped-only >4 MiB file",
+  )
+  let (base_esc_hbf, _, _) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", None, wall, w)
+  let (got_esc_hbf, st_esc_hbf, hs_esc_hbf) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", Some(rc), wall, w)
+  debug_assert(st_esc_hbf == "ok" && rhs_hs_num(hs_esc_hbf, "hsHandled") >= 1L && rhs_hs_num(hs_esc_hbf, "hsFallback") == 0L, "caught-up escaped-only >4 MiB file with warm hbf served by sidecar")
+  debug_assert(
+    rhs_extract_history_hits(got_esc_hbf).length() == 1 && rhs_extract_history_hits(got_esc_hbf).length() >= rhs_extract_history_hits(base_esc_hbf).length(),
+    "escaped-only >4 MiB file with warm hbf recalls 1 hit (0-FN vs baseline)",
+  )
+
+  rc.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_lifecycle: missing ghost delete, force rebuild, cooldown, seal rewrite, compaction, and racy retry" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("lsself")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let (db_path, db) = rhs_open_db(dir)
+  let ghost = prof + "/projects/-w-s/ghost.jsonl"
+  let keep = prof + "/projects/-w-s/keep.jsonl"
+  let bad_zst = prof + "/projects/-w-s/bad.jsonl.zst"
+  let bad_base = prof + "/projects/-w-s/bad.jsonl"
+  rhs_write(ghost, rhs_make_line("2026-10-18T08:00:00Z", "GHOST_ENTRY_TOKEN"))
+  rhs_write(keep, rhs_make_line("2026-10-18T08:00:00Z", "KEEP_ENTRY_TOKEN"))
+  rhs_write(bad_zst, "notzst")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'ghost','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s2','ember','t','claude','cc','/w/s','tok2',1,20,'keep','W');",
+    ).is_ok(),
+    "insert sessions",
+  )
+
+  let wall = host_shim::wall_ms() + 10000L
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+
+  // 1. Corrupt existing `.seal` on disk -> fresh worker detects invalid seal and rewrites it.
+  let gen1_path = builders_search::history_sidecar_db_path(dir, 1L)
+  let seal1_path = builders_search::history_sidecar_seal_path(dir, 1L)
+  rhs_write(seal1_path, "0 0 0\n")
+  let wr_check = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
+    Ok(x) => x
+    Err(e) => panic("open wr_check: " + e)
+  }
+  debug_assert(!wr_check.has_valid_seal(wall_ms=wall), "corrupt .seal must fail has_valid_seal")
+  wr_check.close()
+  let st_seal = HistorySidecarWorkerState::new()
+  st_seal.scan_done = true
+  let seal_logs : Array[String] = []
+  builders_search::enqueue_history_sidecar_path(keep, runtime="claude")
+  rhs_run_builder_to_idle(b, db, st_seal, w, wall, seal_logs)
+  debug_assert(st_seal.seal_count >= 1, "corrupt .seal must be rewritten on close")
+  match builders_search::HistorySidecarReader::open_fast(gen1_path, wall_ms=wall) {
+    Ok(r) => r.close()
+    Err(e) => panic("open_fast after corrupt .seal rewrite failed: " + e)
+  }
+
+  // 2. `file_missing_indexed` ghost cleanup via `index_file`.
+  let wr_rm = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
+    Ok(x) => x
+    Err(e) => panic("open wr_rm: " + e)
+  }
+  let never_path = prof + "/projects/-w-s/never.jsonl"
+  match wr_rm.index_file(never_path, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::UpToDate) => ()
+    Ok(_) => panic("missing unindexed file must return UpToDate")
+    Err(e) => panic("missing unindexed file errored: " + e)
+  }
+  debug_assert(station_sys::unlink(ghost), "unlink ghost.jsonl")
+  let files_before = match wr_rm.meta_snapshot() { Ok(s) => s.files_count; Err(e) => panic(e) }
+  match wr_rm.index_file(ghost, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::Deleted) => ()
+    Ok(_) => panic("deleted indexed file must return Deleted")
+    Err(e) => panic("index_file on deleted indexed file failed: " + e)
+  }
+  let files_after = match wr_rm.meta_snapshot() { Ok(s) => s.files_count; Err(e) => panic(e) }
+  debug_assert(files_after == files_before - 1L, "ghost deletion decrements files_count")
+
+  // 3. `force_rebuild` rebuilds an unchanged indexed file and 0-byte `.zst` returns SkippedEmpty (not SkippedRacy).
+  match wr_rm.index_file(keep, "claude", now_ms=wall, world=Some(w), wall_ms=wall, force_rebuild=true) {
+    Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _)) => ()
+    Ok(_) => panic("force_rebuild=true must return Rebuilt")
+    Err(e) => panic("force_rebuild failed: " + e)
+  }
+  let empty_zst = prof + "/projects/-w-s/empty.jsonl.zst"
+  let empty_base = prof + "/projects/-w-s/empty.jsonl"
+  rhs_write(empty_zst, "")
+  match wr_rm.index_file(empty_base, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::SkippedEmpty) => ()
+    Ok(_) => panic("0-byte .zst must return SkippedEmpty, not SkippedRacy")
+    Err(e) => panic("0-byte .zst errored: " + e)
+  }
+  debug_assert(wr_rm.write_seal(wall_ms=wall).is_ok(), "write_seal after rm/rebuild")
+  wr_rm.close()
+
+  // Urgent queue `force_rebuild=true` flows through `step_history_sidecar` and clears stale `racy_retry` entry.
+  let st_fr = HistorySidecarWorkerState::new()
+  st_fr.scan_done = true
+  st_fr.enqueue_racy_retry(keep, "claude", 1000L)
+  let fr_logs : Array[String] = []
+  builders_search::enqueue_history_sidecar_path(keep, runtime="claude", force_rebuild=true)
+  match b.step_history_sidecar(Some(db), st_fr, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) { fr_logs.push(m) })) {
+    Ok(false) => debug_assert(st_fr.cnt_rebuilt == 1, "urgent force_rebuild must increment cnt_rebuilt, got " + st_fr.cnt_rebuilt.to_string())
+    Ok(true) => panic("expected Ok(false) after urgent force_rebuild")
+    Err(_) => panic("step_history_sidecar force_rebuild failed")
+  }
+  debug_assert(st_fr.racy_retry.length() == 0, "successful urgent force_rebuild must clear stale racy_retry entry")
+  rhs_run_builder_to_idle(b, db, st_fr, w, wall, fr_logs)
+  let mut saw_urgent_reason = false
+  for msg in fr_logs {
+    if msg.contains("reason=urgent") {
+      saw_urgent_reason = true
+    }
+  }
+  debug_assert(saw_urgent_reason, "urgent update on existing gen must log reason=urgent, not scan")
+
+  // 3b. Reverse force_rebuild preservation: racy_retry holds (keep, force_rebuild=true);
+  // normal urgent (force_rebuild=false) AND background scan running first must both trigger Rebuilt.
+  let st_rev_u = HistorySidecarWorkerState::new()
+  st_rev_u.scan_done = true
+  st_rev_u.enqueue_racy_retry(keep, "claude", wall + 10000L, force_rebuild=true)
+  builders_search::enqueue_history_sidecar_path(keep, runtime="claude", force_rebuild=false)
+  match b.step_history_sidecar(Some(db), st_rev_u, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+    Ok(false) => debug_assert(st_rev_u.cnt_rebuilt == 1 && st_rev_u.racy_retry.length() == 0, "urgent force_rebuild=false must honor pending racy_retry force_rebuild=true")
+    _ => panic("expected Ok(false) on reverse urgent force_rebuild")
+  }
+  st_rev_u.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w))
+
+  let st_rev_s = HistorySidecarWorkerState::new()
+  st_rev_s.scan_initialized = true
+  st_rev_s.scan_done = false
+  st_rev_s.scan_paths = [(keep, "claude")]
+  st_rev_s.scan_path_idx = 0
+  st_rev_s.scan_profiles_loaded = true
+  st_rev_s.enqueue_racy_retry(keep, "claude", wall + 10000L, force_rebuild=true)
+  match b.step_history_sidecar(Some(db), st_rev_s, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+    Ok(false) => debug_assert(st_rev_s.cnt_rebuilt == 1 && st_rev_s.racy_retry.length() == 0, "scan must honor pending racy_retry force_rebuild=true")
+    _ => panic("expected Ok(false) on reverse scan force_rebuild")
+  }
+  st_rev_s.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w))
+
+  // 4. Permanent content error enters 60s cooldown, logs real reason code, and does NOT increment cnt_skipped_racy.
+  debug_assert(!is_permanent_history_file_error("source_shadowed_by_plain"), "source_shadowed_by_plain is transient")
+  debug_assert(!is_permanent_history_file_error("short_read"), "short_read is transient")
+  debug_assert(!is_permanent_history_file_error("read_error"), "read_error is transient")
+  debug_assert(!is_permanent_history_file_error("stat_error:io"), "stat_error is transient")
+  debug_assert(!is_permanent_history_file_error("open_error:io"), "open_error is transient")
+  debug_assert(!is_permanent_history_file_error("zst_read_error"), "zst_read_error is transient")
+  debug_assert(!is_permanent_history_file_error("zst_short_read"), "zst_short_read is transient")
+  debug_assert(!is_permanent_history_file_error("zstd_unpack_unavailable"), "zstd_unpack_unavailable is transient")
+  debug_assert(is_permanent_history_file_error("zst_frame_decode_failed"), "zst_frame_decode_failed is permanent")
+  debug_assert(is_permanent_history_file_error("zst_bad_footer"), "zst_bad_footer is permanent")
+  debug_assert(is_permanent_history_file_error("Invalid time value"), "Invalid time value is permanent")
+  debug_assert(is_permanent_history_file_error("line_exceeds_parse_limit"), "line_exceeds_parse_limit is permanent")
+  debug_assert(is_permanent_history_file_error("invalid_file_stamp"), "invalid_file_stamp is permanent")
+  // Deterministic content error (`Invalid time value`) enters 60s cooldown instead of 3s retry loop.
+  let bad_time_path = prof + "/projects/-w-s/bad_time.jsonl"
+  rhs_write(bad_time_path, "{\"type\":\"user/message\",\"time\":1e20,\"data\":{\"source\":{\"kind\":\"user\"},\"content\":\"bad\"}}\n")
+  let st_bt = HistorySidecarWorkerState::new()
+  st_bt.scan_done = true
+  let bt_logs : Array[String] = []
+  let bt_now = 20000L
+  builders_search::enqueue_history_sidecar_path(bad_time_path, runtime="dsh")
+  match b.step_history_sidecar(Some(db), st_bt, now_ms=fn() -> Int64 { bt_now }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) { bt_logs.push(m) })) {
+    Ok(false) => ()
+    _ => panic("expected invalid time file to skip cleanly")
+  }
+  debug_assert(st_bt.is_in_failed_cooldown(bad_time_path, bt_now + 1000L), "Invalid time value must enter 60s cooldown")
+  debug_assert(st_bt.racy_retry.length() == 0 && st_bt.cnt_skipped_racy == 0, "Invalid time value must not enter racy_retry")
+  let mut saw_time_reason = false
+  for msg in bt_logs {
+    if msg.contains("reason=invalid_entry_time") { saw_time_reason = true }
+  }
+  debug_assert(saw_time_reason, "Invalid time value log must carry reason=invalid_entry_time")
+  st_bt.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w))
+  let st_cd = HistorySidecarWorkerState::new()
+  st_cd.scan_done = true
+  let cd_logs : Array[String] = []
+  let now0 = 10000L
+  builders_search::enqueue_history_sidecar_path(bad_base, runtime="claude")
+  match b.step_history_sidecar(Some(db), st_cd, now_ms=fn() -> Int64 { now0 }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) { cd_logs.push(m) })) {
+    Ok(false) => ()
+    _ => panic("expected corrupt zst step to skip cleanly")
+  }
+  debug_assert(st_cd.is_in_failed_cooldown(bad_base, now0 + 1000L), "failed file must enter cooldown")
+  debug_assert(st_cd.cnt_skipped_racy == 0, "permanent error must not increment cnt_skipped_racy")
+  let mut saw_zst_reason = false
+  for msg in cd_logs {
+    if msg.contains("outcome=skipped") && msg.contains("reason=zst_error") && msg.contains("skippedRacy=0") {
+      saw_zst_reason = true
+    }
+  }
+  debug_assert(saw_zst_reason, "skipped log must carry real reason=zst_error and skippedRacy=0")
+  let cd_logs_before = cd_logs.length()
+  builders_search::enqueue_history_sidecar_path(bad_base, runtime="claude")
+  let _ = b.step_history_sidecar(Some(db), st_cd, now_ms=fn() -> Int64 { now0 + 5000L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) { cd_logs.push(m) }))
+  debug_assert(cd_logs.length() == cd_logs_before, "cooldown must skip re-reading failing file")
+  debug_assert(!st_cd.is_in_failed_cooldown(bad_base, now0 + 60001L), "cooldown expires after 60s")
+  st_cd.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w))
+
+  // 5. Compaction rotation triggers when dead > live and next_bid > 8192.
+  let comp_path = prof + "/projects/-w-s/comp.jsonl"
+  let csb = StringBuilder::new()
+  let cline = rhs_make_line("2026-10-18T08:00:00Z", "compaction block payload")
+  for _ in 0..<32000 { csb.write_string(cline) }
+  rhs_write(comp_path, csb.to_string())
+  let wr_c = match builders_search::HistorySidecarWriter::open(gen1_path, db_path) {
+    Ok(x) => x
+    Err(e) => panic("open wr_c: " + e)
+  }
+  for _ in 0..<10 {
+    match wr_c.index_file(comp_path, "claude", now_ms=wall, world=Some(w), wall_ms=wall, force_rebuild=true) {
+      Ok(_) => ()
+      Err(e) => panic("comp rebuild failed: " + e)
+    }
+  }
+  let csnap = match wr_c.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(builders_search::history_sidecar_needs_compaction(csnap), "expected needs_compaction true: next_bid=" + csnap.next_bid.to_string() + " blocks=" + csnap.blocks_count.to_string())
+  debug_assert(wr_c.write_seal(wall_ms=wall).is_ok(), "seal before compaction")
+  wr_c.close()
+
+  let st_cp = HistorySidecarWorkerState::new()
+  st_cp.scan_done = true
+  let cp_logs : Array[String] = []
+  let mut saw_compacted = false
+  let mut step_diag = ""
+  builders_search::enqueue_history_sidecar_path(comp_path, runtime="claude")
+  for i in 0..<6 {
+    let r = b.step_history_sidecar(Some(db), st_cp, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) { cp_logs.push(m) }))
+    step_diag = step_diag + " [" + i.to_string() + ":" + match r { Ok(true) => "Ok(true)"; Ok(false) => "Ok(false)"; Err(e) => "Err(" + step_error_text(e) + ")" } + "]"
+    if st_cp.force_new_gen { break }
+  }
+  for msg in cp_logs {
+    if msg.contains("outcome=rotated") && msg.contains("reason=compacted") {
+      saw_compacted = true
+    }
+  }
+  let cp_dump = StringBuilder::new()
+  for m in cp_logs { cp_dump.write_string(" | "); cp_dump.write_string(m) }
+  debug_assert(saw_compacted && st_cp.force_new_gen, "compaction must log rotated reason=compacted and force_new_gen; force=" + st_cp.force_new_gen.to_string() + " steps=" + step_diag + " logs=" + cp_dump.to_string())
+  st_cp.close_writer_discard()
+
+  // 6. `next_racy_retry_wait_ms` unit checks (including backoff_until_ms blocking 0L spin and urgent-only backoff wake).
+  let st_r = HistorySidecarWorkerState::new()
+  builders_search::clear_history_sidecar_urgent_queue()
+  debug_assert(st_r.next_racy_retry_wait_ms(1000L).is_none(), "empty racy_retry returns None")
+  st_r.backoff_until_ms = 20000L
+  debug_assert(st_r.next_racy_retry_wait_ms(4000L).is_none(), "empty racy_retry and empty urgent returns None")
+  builders_search::enqueue_history_sidecar_path(keep, runtime="claude")
+  debug_assert(st_r.next_racy_retry_wait_ms(4000L) == Some(16000L), "urgent-only during backoff waits until backoff expires")
+  debug_assert(st_r.next_racy_retry_wait_ms(20000L) == Some(0L), "urgent-only expired backoff returns 0L")
+  builders_search::clear_history_sidecar_urgent_queue()
+  st_r.backoff_until_ms = 0L
+  st_r.enqueue_racy_retry(keep, "claude", 1000L)
+  debug_assert(st_r.next_racy_retry_wait_ms(1000L) == Some(3000L), "3s remaining")
+  debug_assert(st_r.next_racy_retry_wait_ms(3990L) == Some(50L), "clamped to >=50ms")
+  debug_assert(st_r.next_racy_retry_wait_ms(4000L) == Some(0L), "expired returns 0L")
+  st_r.backoff_until_ms = 20000L
+  debug_assert(st_r.next_racy_retry_wait_ms(4000L) == Some(16000L), "backoff_until_ms overrides expired racy_retry due")
+  debug_assert(st_r.next_racy_retry_wait_ms(19990L) == Some(50L), "backoff remaining clamped >=50ms")
+
+  // 7. Plain file without trailing newline matches normally and preserves multi-file subsequent index.
+  let no_nl_a = prof + "/projects/-w-s/no_nl_a.jsonl"
+  let no_nl_b = prof + "/projects/-w-s/no_nl_b.jsonl"
+  rhs_write(no_nl_a, rhs_make_line("2026-10-18T08:00:00Z", "NO_NL_FIRST_LINE") + "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:01Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"TRAILING_NO_NL\"}]}}")
+  rhs_write(no_nl_b, rhs_make_line("2026-10-18T08:00:02Z", "NO_NL_SECOND_FILE_TOKEN"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s_nonl','ember','t','claude','cc','/w/s','tok_nn',1,20,'no_nl_a','W_NONL');",
+    ).is_ok(),
+    "insert no_nl session",
+  )
+  debug_assert(
+    db.exec(
+      "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s_nonl','no_nl_a','cc',10,'claude');" +
+      "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('s_nonl','no_nl_b','cc',20,'claude');",
+    ).is_ok(),
+    "insert no_nl runtime_sessions",
+  )
+  let rc_nn = host_upkeep::SearchReadConn::new()
+  let (base_nn1, _, _) = rhs_run_search(db, dir, "NO_NL_FIRST_LINE", None, wall, w, workspace="W_NONL")
+  let (got_nn1, st_nn1, _) = rhs_run_search(db, dir, "NO_NL_FIRST_LINE", Some(rc_nn), wall, w, workspace="W_NONL")
+  rhs_assert_parity("no_nl_first_line", got_nn1, base_nn1)
+  debug_assert(st_nn1 == "ok" && rhs_extract_history_hits(got_nn1).length() == 1, "valid plain file without trailing newline matches cleanly")
+  let (base_nn2, _, _) = rhs_run_search(db, dir, "NO_NL_SECOND_FILE_TOKEN", None, wall, w, workspace="W_NONL")
+  let (got_nn2, st_nn2, _) = rhs_run_search(db, dir, "NO_NL_SECOND_FILE_TOKEN", Some(rc_nn), wall, w, workspace="W_NONL")
+  rhs_assert_parity("no_nl_second_file", got_nn2, base_nn2)
+  debug_assert(st_nn2 == "ok" && rhs_extract_history_hits(got_nn2).length() == 1, "multi-file index preserved after file without trailing newline")
+  rc_nn.close()
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_lifecycle: racy_retry auto-wakes worker loop without new search" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("lsracy")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let (db_path, db) = rhs_open_db(dir)
+  let racy_path = prof + "/projects/-w-s/racy_auto.jsonl"
+  // Written with real wall clock mtime so it is inside the <2s racy window right now.
+  rhs_write(racy_path, rhs_make_line("2026-10-18T08:00:00Z", "RACY_AUTOWAKE_TOKEN_77"))
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'racy_auto','W');",
+    ).is_ok(),
+    "insert session",
+  )
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  // Deterministic check: right after write, the file genuinely triggers SkippedRacy into racy_retry.
+  let st_probe = HistorySidecarWorkerState::new()
+  st_probe.scan_done = true
+  builders_search::enqueue_history_sidecar_path(racy_path, runtime="claude")
+  let _ = b.step_history_sidecar(Some(db), st_probe, w_opt=Some(w))
+  debug_assert(st_probe.cnt_skipped_racy == 1 && st_probe.racy_retry.length() == 1, "racy_auto must enter racy_retry initially")
+  st_probe.flush_and_close(db_path, wall_ms=host_shim::wall_ms() + 10000L, w_opt=Some(w))
+  builders_search::clear_history_sidecar_urgent_queue()
+  let done_ch : Channel[Bool] = Channel::new(1)
+  let ticker : Channel[Bool] = Channel::new(1)
+  let mut published = false
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      b.run_worker_loop(Some(w), None)
+      let _ = done_ch.send(true)
+    })
+    b.enqueue_keys([KEY_HISTORY_SIDECAR])
+    for _ in 0..<50 {
+      if builders_search::read_history_sidecar_current(dir) == Some(1L) {
+        published = true
+        break
+      }
+      let _ = ticker.recv_timeout(200L)
+    }
+    b.stop()
+    let _ = done_ch.recv_timeout(3000L)
+  })
+  debug_assert(published, "racy_retry must auto-wake worker loop and publish gen 1 without a second enqueue")
+  let rc = host_upkeep::SearchReadConn::new()
+  let (got, st_s, _) = rhs_run_search(db, dir, "RACY_AUTOWAKE_TOKEN_77", Some(rc), host_shim::wall_ms() + 10000L, w)
+  debug_assert(st_s == "ok" && rhs_extract_history_hits(got).length() == 1, "auto-woken gen 1 must serve search hit")
+  rc.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_lifecycle: fg_writes preempts mid-index, preserves force_rebuild, never cools down" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("lsprempt")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let (db_path, db) = rhs_open_db(dir)
+  let fpath = prof + "/projects/-w-s/preempt.jsonl"
+  let pad_line = rhs_make_line("2026-10-18T08:00:00Z", "preempt padding payload 0123456789abcdef0123456789abcdef0123456789abcdef")
+  let sb = StringBuilder::new()
+  for _ in 0..<180000 { sb.write_string(pad_line) }
+  sb.write_string(rhs_make_line("2026-10-18T08:05:00Z", "PREEMPT_SURVIVED_TOKEN_42"))
+  rhs_write(fpath, sb.to_string())
+  let sz = match sql_db::file_stat_of(fpath) { Some(s) => s.1; None => 0L }
+  debug_assert(sz > 20971520L, "preempt.jsonl > 20 MiB")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'preempt','W');",
+    ).is_ok(),
+    "insert session",
+  )
+
+  let wall = host_shim::wall_ms() + 10000L
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let init_logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st, w, wall, init_logs)
+
+  // Re-open writer state inside the worker thread and enqueue an urgent force_rebuild for the >8 MiB file.
+  builders_search::enqueue_history_sidecar_path(fpath, runtime="claude", force_rebuild=true)
+  let done_ch : Channel[Bool] = Channel::new(1)
+  let ticker : Channel[Bool] = Channel::new(1)
+  let got_busy = AtomicInt::new(0)
+  let cooled_down = AtomicInt::new(0)
+  let skipped_racy = AtomicInt::new(0)
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let st2 = HistorySidecarWorkerState::new()
+      st2.scan_done = true
+      match b.step_history_sidecar(None, st2, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+        Err(e) if is_step_busy(e) => got_busy.store(1)
+        _ => ()
+      }
+      if st2.is_in_failed_cooldown(fpath, host_shim::now_ms()) {
+        cooled_down.store(1)
+      }
+      skipped_racy.store(st2.cnt_skipped_racy)
+      st2.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w))
+      let _ = done_ch.send(true)
+    })
+    for _ in 0..<500 {
+      if builders_search::history_sidecar_urgent_pending() == 0 {
+        b.fg_writes.store(1)
+        break
+      }
+      let _ = ticker.recv_timeout(1L)
+    }
+    let _ = done_ch.recv_timeout(15000L)
+  })
+  // Preemption must fire deterministically, restore urgent item with force_rebuild=true, and never cool down.
+  debug_assert(got_busy.load() == 1, "fg_writes must deterministically preempt mid-index")
+  debug_assert(cooled_down.load() == 0, "preempted file must never enter failed_cooldown")
+  debug_assert(skipped_racy.load() == 0, "preemption must not count as skipped_racy")
+  debug_assert(builders_search::history_sidecar_urgent_pending() == 1, "preempted urgent item must be requeued")
+  match builders_search::pop_history_sidecar_urgent_item() {
+    Some((p, rt, fr)) => {
+      debug_assert(p == fpath && rt == "claude" && fr, "requeued urgent item must preserve force_rebuild=true")
+      builders_search::enqueue_history_sidecar_path(p, runtime=rt, force_rebuild=fr)
+    }
+    None => panic("expected requeued urgent item")
+  }
+  b.fg_writes.store(0)
+  let st3 = HistorySidecarWorkerState::new()
+  let finish_logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st3, w, wall, finish_logs)
+  let rc = host_upkeep::SearchReadConn::new()
+  let (got, st_s, _) = rhs_run_search(db, dir, "PREEMPT_SURVIVED_TOKEN_42", Some(rc), wall, w)
+  debug_assert(st_s == "ok" && rhs_extract_history_hits(got).length() == 1, "file indexed cleanly after preemption release")
+  rc.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

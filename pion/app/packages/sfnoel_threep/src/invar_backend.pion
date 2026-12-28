@@ -3,7 +3,6 @@
 // round-trip. External targets are caller-owned and are never destroyed by `resize`,
 // `destroy_render_target`, or `close`.
 
-import "gpu"
 import "threep"
 import "ui"
 
@@ -23,7 +22,7 @@ struct InvarTargetEntry {
 
 ///| Tracks resources, external targets, and per-step error classification for one `InvarGpuBackend`.
 struct InvarGpuState {
-  buffers : Map[Int64, (ui::Gpu3dBuffer, gpu::BufferUsage, Int)]
+  buffers : Map[Int64, (ui::Gpu3dBuffer, threep::BufferUsage, Int)]
   textures : Map[Int64, InvarTexEntry]
   samplers : Map[Int64, ui::Gpu3dSampler]
   targets : Map[Int64, InvarTargetEntry]
@@ -106,7 +105,7 @@ fn InvarGpuState::has_unsupported_error(self : InvarGpuState) -> Bool {
   self.step_unsupported
 }
 
-fn InvarGpuState::record_gpu_err(self : InvarGpuState, err : gpu::GpuError) -> gpu::GpuError {
+fn InvarGpuState::record_gpu_err(self : InvarGpuState, err : threep::GpuError) -> threep::GpuError {
   match err {
     Unsupported(_) => self.step_unsupported = true
     DeviceLost(_) => self.step_context_lost = true
@@ -115,29 +114,29 @@ fn InvarGpuState::record_gpu_err(self : InvarGpuState, err : gpu::GpuError) -> g
   err
 }
 
-fn InvarGpuState::record_gpu3d_err(self : InvarGpuState, err : ui::Gpu3dError) -> gpu::GpuError {
+fn InvarGpuState::record_gpu3d_err(self : InvarGpuState, err : ui::Gpu3dError) -> threep::GpuError {
   self.last_err = Some(err)
   match err {
     QueueFull => {
       self.step_queue_full = true
-      gpu::GpuError::IoError("gpu3d:queue_full")
+      threep::GpuError::IoError("gpu3d:queue_full")
     }
     TooManyWaiting => {
       self.step_too_many_waiting = true
-      gpu::GpuError::IoError("gpu3d:too_many_waiting")
+      threep::GpuError::IoError("gpu3d:too_many_waiting")
     }
     ContextLost => {
       self.step_context_lost = true
-      gpu::GpuError::DeviceLost("gpu3d:context_lost")
+      threep::GpuError::DeviceLost("gpu3d:context_lost")
     }
     Invalid => {
       self.step_hard_error = true
-      gpu::GpuError::InvalidArgument("gpu3d:invalid")
+      threep::GpuError::InvalidArgument("gpu3d:invalid")
     }
   }
 }
 
-fn InvarGpuState::record_last_error(self : InvarGpuState) -> gpu::GpuError {
+fn InvarGpuState::record_last_error(self : InvarGpuState) -> threep::GpuError {
   let err = match ui::gpu3d_last_error() {
     Some(e) => e
     None => ui::Gpu3dError::Invalid
@@ -149,29 +148,29 @@ fn InvarGpuState::validate_external_target(
   self : InvarGpuState,
   target : ui::ShaderTarget,
   sample_count : Int,
-) -> Result[Unit, gpu::GpuError] {
+) -> Result[Unit, threep::GpuError] {
   if self.closed {
-    return Err(self.record_gpu_err(gpu::GpuError::InvalidHandle))
+    return Err(self.record_gpu_err(threep::GpuError::InvalidHandle))
   }
   if !target.is_alive() {
-    return Err(self.record_gpu_err(gpu::GpuError::InvalidHandle))
+    return Err(self.record_gpu_err(threep::GpuError::InvalidHandle))
   }
   if sample_count != 1 && sample_count != 4 {
-    return Err(self.record_gpu_err(gpu::GpuError::InvalidArgument("sample_count must be 1 or 4")))
+    return Err(self.record_gpu_err(threep::GpuError::InvalidArgument("sample_count must be 1 or 4")))
   }
   let caps = ui::gpu3d_caps()
   if !caps.supported {
-    return Err(self.record_gpu_err(gpu::GpuError::Unsupported("gpu3d not supported")))
+    return Err(self.record_gpu_err(threep::GpuError::Unsupported("gpu3d not supported")))
   }
   if target.is_float16() && !caps.float_targets {
-    return Err(self.record_gpu_err(gpu::GpuError::Unsupported("float16 ShaderTarget not supported")))
+    return Err(self.record_gpu_err(threep::GpuError::Unsupported("float16 ShaderTarget not supported")))
   }
   if sample_count == 4 {
     if !caps.msaa_4x {
-      return Err(self.record_gpu_err(gpu::GpuError::Unsupported("4x MSAA not supported")))
+      return Err(self.record_gpu_err(threep::GpuError::Unsupported("4x MSAA not supported")))
     }
     if target.is_float16() && !caps.float_msaa {
-      return Err(self.record_gpu_err(gpu::GpuError::Unsupported("float16 4x MSAA not supported")))
+      return Err(self.record_gpu_err(threep::GpuError::Unsupported("float16 4x MSAA not supported")))
     }
   }
   Ok(())
@@ -184,7 +183,7 @@ fn InvarGpuState::bind_external_target(
   target : ui::ShaderTarget,
   has_depth~ : Bool = false,
   sample_count~ : Int = 1,
-) -> Result[threep::RenderTargetId, gpu::GpuError] {
+) -> Result[threep::RenderTargetId, threep::GpuError] {
   self.validate_external_target(target, sample_count)?
   let id = self.alloc_id()
   self.targets.set(
@@ -207,7 +206,7 @@ fn InvarGpuState::update_external_target(
   target : ui::ShaderTarget,
   has_depth~ : Bool = false,
   sample_count~ : Int = 1,
-) -> Result[Unit, gpu::GpuError] {
+) -> Result[Unit, threep::GpuError] {
   self.validate_external_target(target, sample_count)?
   match self.targets.get(rt.id) {
     Some(entry) if entry.external => {
@@ -223,7 +222,7 @@ fn InvarGpuState::update_external_target(
       )
       Ok(())
     }
-    _ => Err(self.record_gpu_err(gpu::GpuError::InvalidHandle))
+    _ => Err(self.record_gpu_err(threep::GpuError::InvalidHandle))
   }
 }
 
@@ -240,14 +239,14 @@ fn InvarGpuState::targets_rev_sum(self : InvarGpuState) -> Int {
 
 ///| Verifies every live pipeline's compile status. Returns `Ok(true)` only when all are `Ready`,
 ///| `Ok(false)` if any is still `Pending`, `Err(ShaderCompile)` on `Failed`, or `Err(DeviceLost)` on `None`.
-fn InvarGpuState::check_pipelines_status(self : InvarGpuState) -> Result[Bool, gpu::GpuError] {
+fn InvarGpuState::check_pipelines_status(self : InvarGpuState) -> Result[Bool, threep::GpuError] {
   let mut all_ready = true
   for k in self.pipelines.keys() {
     if self.pipelines.get(k) is Some(p) {
       match p.status() {
         Some(ui::Gpu3dPipelineStatus::Ready) => ()
         Some(ui::Gpu3dPipelineStatus::Pending) => all_ready = false
-        Some(ui::Gpu3dPipelineStatus::Failed) => return Err(self.record_gpu_err(gpu::GpuError::ShaderCompile("gpu3d:pipeline_failed")))
+        Some(ui::Gpu3dPipelineStatus::Failed) => return Err(self.record_gpu_err(threep::GpuError::ShaderCompile("gpu3d:pipeline_failed")))
         None => return Err(self.record_gpu3d_err(ui::Gpu3dError::ContextLost))
       }
     }
@@ -302,7 +301,7 @@ fn InvarGpuState::close_after_reset(self : InvarGpuState) -> Unit {
   self.close()
 }
 
-fn map_buffer_usage(u : gpu::BufferUsage) -> ui::Gpu3dBufferUsage {
+fn map_buffer_usage(u : threep::BufferUsage) -> ui::Gpu3dBufferUsage {
   match u {
     Vertex => .Vertex
     Index16 => .Index16
@@ -311,26 +310,26 @@ fn map_buffer_usage(u : gpu::BufferUsage) -> ui::Gpu3dBufferUsage {
   }
 }
 
-fn map_texture_format(f : gpu::TextureFormat) -> Result[ui::Gpu3dTextureFormat, gpu::GpuError] {
+fn map_texture_format(f : threep::GpuTextureFormat) -> Result[ui::Gpu3dTextureFormat, threep::GpuError] {
   match f {
     Rgba8Unorm => Ok(.Rgba8Unorm)
     Rgba8UnormSrgb => Ok(.Rgba8UnormSrgb)
     Rg16Float => Ok(.Rg16Float)
     Rgba16Float => Ok(.Rgba16Float)
     Rgba32Float => Ok(.Rgba32Float)
-    Depth24Stencil8 | Depth32Float => Err(gpu::GpuError::Unsupported("depth texture creation not supported by Gpu3dTexture"))
+    Depth24Stencil8 | Depth32Float => Err(threep::GpuError::Unsupported("depth texture creation not supported by Gpu3dTexture"))
   }
 }
 
-fn map_target_format(f : gpu::TextureFormat) -> Result[ui::Gpu3dTargetFormat, gpu::GpuError] {
+fn map_target_format(f : threep::GpuTextureFormat) -> Result[ui::Gpu3dTargetFormat, threep::GpuError] {
   match f {
     Rgba8Unorm => Ok(.Rgba8)
     Rgba16Float => Ok(.Rgba16Float)
-    _ => Err(gpu::GpuError::Unsupported("unsupported ShaderTarget color format"))
+    _ => Err(threep::GpuError::Unsupported("unsupported ShaderTarget color format"))
   }
 }
 
-fn map_address_mode(a : gpu::AddressMode) -> ui::Gpu3dAddressMode {
+fn map_address_mode(a : threep::AddressMode) -> ui::Gpu3dAddressMode {
   match a {
     ClampToEdge => .ClampToEdge
     Repeat => .Repeat
@@ -338,7 +337,7 @@ fn map_address_mode(a : gpu::AddressMode) -> ui::Gpu3dAddressMode {
   }
 }
 
-fn map_filter_mode(f : gpu::FilterMode) -> ui::Gpu3dFilterMode {
+fn map_filter_mode(f : threep::FilterMode) -> ui::Gpu3dFilterMode {
   match f {
     Nearest => .Nearest
     Linear => .Linear
@@ -349,7 +348,7 @@ fn map_filter_mode(f : gpu::FilterMode) -> ui::Gpu3dFilterMode {
   }
 }
 
-fn map_compare_func(c : gpu::CompareFunc) -> ui::Gpu3dCompareFunc {
+fn map_compare_func(c : threep::CompareFunc) -> ui::Gpu3dCompareFunc {
   match c {
     None => .None
     Never => .Never
@@ -363,7 +362,7 @@ fn map_compare_func(c : gpu::CompareFunc) -> ui::Gpu3dCompareFunc {
   }
 }
 
-fn map_vertex_format(f : gpu::VertexFormat) -> ui::Gpu3dVertexFormat {
+fn map_vertex_format(f : threep::VertexFormat) -> ui::Gpu3dVertexFormat {
   match f {
     Float32 => .Float32
     Float32x2 => .Float32x2
@@ -373,14 +372,14 @@ fn map_vertex_format(f : gpu::VertexFormat) -> ui::Gpu3dVertexFormat {
   }
 }
 
-fn map_step_mode(m : gpu::VertexStepMode) -> ui::Gpu3dVertexStepMode {
+fn map_step_mode(m : threep::VertexStepMode) -> ui::Gpu3dVertexStepMode {
   match m {
     Vertex => .Vertex
     Instance => .Instance
   }
 }
 
-fn map_topology(t : gpu::PrimitiveTopology) -> ui::Gpu3dTopology {
+fn map_topology(t : threep::PrimitiveTopology) -> ui::Gpu3dTopology {
   match t {
     TriangleList => .TriangleList
     LineList => .LineList
@@ -388,7 +387,7 @@ fn map_topology(t : gpu::PrimitiveTopology) -> ui::Gpu3dTopology {
   }
 }
 
-fn map_cull_mode(c : gpu::CullMode) -> ui::Gpu3dCullMode {
+fn map_cull_mode(c : threep::CullMode) -> ui::Gpu3dCullMode {
   match c {
     None => .None
     Front => .Front
@@ -396,14 +395,14 @@ fn map_cull_mode(c : gpu::CullMode) -> ui::Gpu3dCullMode {
   }
 }
 
-fn map_front_face(f : gpu::FrontFace) -> ui::Gpu3dFrontFace {
+fn map_front_face(f : threep::FrontFace) -> ui::Gpu3dFrontFace {
   match f {
     Ccw => .Ccw
     Cw => .Cw
   }
 }
 
-fn map_blend_factor(f : gpu::BlendFactor) -> ui::Gpu3dBlendFactor {
+fn map_blend_factor(f : threep::BlendFactor) -> ui::Gpu3dBlendFactor {
   match f {
     Zero => .Zero
     One => .One
@@ -418,7 +417,7 @@ fn map_blend_factor(f : gpu::BlendFactor) -> ui::Gpu3dBlendFactor {
   }
 }
 
-fn map_blend_op(o : gpu::BlendOp) -> ui::Gpu3dBlendOp {
+fn map_blend_op(o : threep::BlendOp) -> ui::Gpu3dBlendOp {
   match o {
     Add => .Add
     Subtract => .Subtract
@@ -428,7 +427,7 @@ fn map_blend_op(o : gpu::BlendOp) -> ui::Gpu3dBlendOp {
   }
 }
 
-fn map_vertex_attrs(attrs : Array[gpu::VertexAttr]) -> Array[ui::Gpu3dVertexAttr] {
+fn map_vertex_attrs(attrs : Array[threep::VertexAttr]) -> Array[ui::Gpu3dVertexAttr] {
   let out : Array[ui::Gpu3dVertexAttr] = Array::with_capacity(attrs.length())
   for a in attrs {
     out.push(ui::Gpu3dVertexAttr::{
@@ -441,9 +440,9 @@ fn map_vertex_attrs(attrs : Array[gpu::VertexAttr]) -> Array[ui::Gpu3dVertexAttr
 }
 
 fn map_pipeline_desc(
-  desc : gpu::PipelineDesc,
-  opts : gpu::PipelineOptions,
-) -> Result[(ui::Gpu3dPipelineDesc, Option[ui::Gpu3dPipelineOptions]), gpu::GpuError] {
+  desc : threep::PipelineDesc,
+  opts : threep::PipelineOptions,
+) -> Result[(ui::Gpu3dPipelineDesc, Option[ui::Gpu3dPipelineOptions]), threep::GpuError] {
   let color_format = map_target_format(desc.color_format)?
   let (hlsl, hlsl_vs, hlsl_fs) = match opts.hlsl {
     Some(h) => (h.source, h.vertex_entry, h.fragment_entry)
@@ -519,41 +518,41 @@ fn map_pipeline_desc(
   Ok((ui_desc, ui_opts))
 }
 
-fn InvarGpuState::resolve_texture_id(self : InvarGpuState, tex : threep::TextureId) -> Result[Int, gpu::GpuError] {
+fn InvarGpuState::resolve_texture_id(self : InvarGpuState, tex : threep::TextureId) -> Result[Int, threep::GpuError] {
   match self.textures.get(tex.id) {
     Some(Standalone(t)) => {
       let tid = t.texture_id()
-      if tid > 0 { Ok(tid) } else { Err(gpu::GpuError::InvalidHandle) }
+      if tid > 0 { Ok(tid) } else { Err(threep::GpuError::InvalidHandle) }
     }
     Some(RtColor(rt_id)) =>
     match self.targets.get(rt_id) {
       Some(entry) => {
         let tid = entry.target.texture_id()
-        if tid > 0 { Ok(tid) } else { Err(gpu::GpuError::InvalidHandle) }
+        if tid > 0 { Ok(tid) } else { Err(threep::GpuError::InvalidHandle) }
       }
-      None => Err(gpu::GpuError::InvalidHandle)
+      None => Err(threep::GpuError::InvalidHandle)
     }
     Some(RtDepth(rt_id)) =>
     match self.targets.get(rt_id) {
       Some(entry) => {
         let tid = entry.target.depth_texture_id()
-        if tid > 0 { Ok(tid) } else { Err(gpu::GpuError::InvalidHandle) }
+        if tid > 0 { Ok(tid) } else { Err(threep::GpuError::InvalidHandle) }
       }
-      None => Err(gpu::GpuError::InvalidHandle)
+      None => Err(threep::GpuError::InvalidHandle)
     }
-    None => Err(gpu::GpuError::InvalidHandle)
+    None => Err(threep::GpuError::InvalidHandle)
   }
 }
 
 fn InvarGpuState::create_pipelines(
   self : InvarGpuState,
-  items : Array[(gpu::PipelineDesc, gpu::PipelineOptions)],
-) -> Result[Array[threep::PipelineId], gpu::GpuError] {
+  items : Array[(threep::PipelineDesc, threep::PipelineOptions)],
+) -> Result[Array[threep::PipelineId], threep::GpuError] {
   if self.closed {
-    return Err(self.record_gpu_err(gpu::GpuError::InvalidHandle))
+    return Err(self.record_gpu_err(threep::GpuError::InvalidHandle))
   }
   if self.has_retryable_error() {
-    return Err(gpu::GpuError::IoError("gpu3d:queue_full"))
+    return Err(threep::GpuError::IoError("gpu3d:queue_full"))
   }
   if items.length() == 0 {
     return Ok([])
@@ -597,13 +596,13 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
     backend_name: fn() { ui::gpu3d_backend_name() },
     create_buffer: fn(usage, data) {
       if state.closed {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       if usage is .Index16 && data.length() % 2 != 0 {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("Index16 buffer length must be a multiple of 2")))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidArgument("Index16 buffer length must be a multiple of 2")))
       }
       if usage is .Index32 && data.length() % 4 != 0 {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("Index32 buffer length must be a multiple of 4")))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidArgument("Index32 buffer length must be a multiple of 4")))
       }
       match ui::Gpu3dBuffer::new(map_buffer_usage(usage), data) {
         Some(b) => {
@@ -616,25 +615,25 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
     },
     update_buffer: fn(buf, offset, data) {
       if state.closed {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       match state.buffers.get(buf.id) {
         Some((b, usage, size)) => {
           if offset < 0 || data.length() > size || offset > size - data.length() {
-            return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("buffer update out of bounds")))
+            return Err(state.record_gpu_err(threep::GpuError::InvalidArgument("buffer update out of bounds")))
           }
           if usage is .Index16 && (offset % 2 != 0 || data.length() % 2 != 0) {
-            return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("Index16 buffer update must be 2-byte aligned")))
+            return Err(state.record_gpu_err(threep::GpuError::InvalidArgument("Index16 buffer update must be 2-byte aligned")))
           }
           if usage is .Index32 && (offset % 4 != 0 || data.length() % 4 != 0) {
-            return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("Index32 buffer update must be 4-byte aligned")))
+            return Err(state.record_gpu_err(threep::GpuError::InvalidArgument("Index32 buffer update must be 4-byte aligned")))
           }
           if data.length() == 0 {
             return Ok(())
           }
           if b.update(offset, data) { Ok(()) } else { Err(state.record_last_error()) }
         }
-        None => Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        None => Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
     },
     destroy_buffer: fn(buf) {
@@ -645,7 +644,7 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
     },
     create_texture_2d: fn(width, height, format, mipmaps, data) {
       if state.closed {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       let fmt = match map_texture_format(format) {
         Ok(f) => f
@@ -671,31 +670,31 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
     },
     generate_mipmaps: fn(tex) {
       if state.closed {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       match state.textures.get(tex.id) {
         Some(Standalone(t)) =>
         if t.is_alive() && t.has_mipmaps() {
           Ok(())
         } else if !t.is_alive() {
-          Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+          Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
         } else {
-          Err(state.record_gpu_err(gpu::GpuError::Unsupported("Gpu3dTexture created without mipmaps")))
+          Err(state.record_gpu_err(threep::GpuError::Unsupported("Gpu3dTexture created without mipmaps")))
         }
         Some(RtColor(rt_id)) =>
         match state.targets.get(rt_id) {
           Some(entry) if entry.target.is_alive() && entry.mipmaps => Ok(())
-          Some(entry) if !entry.target.is_alive() => Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
-          Some(_) => Err(state.record_gpu_err(gpu::GpuError::Unsupported("ShaderTarget created without mipmaps")))
-          None => Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+          Some(entry) if !entry.target.is_alive() => Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
+          Some(_) => Err(state.record_gpu_err(threep::GpuError::Unsupported("ShaderTarget created without mipmaps")))
+          None => Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
         }
-        Some(RtDepth(_)) => Err(state.record_gpu_err(gpu::GpuError::Unsupported("cannot generate mipmaps for depth texture")))
-        None => Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        Some(RtDepth(_)) => Err(state.record_gpu_err(threep::GpuError::Unsupported("cannot generate mipmaps for depth texture")))
+        None => Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
     },
     create_sampler: fn(desc) {
       if state.closed {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       let ui_desc = ui::Gpu3dSamplerDesc::{
         wrap_s: map_address_mode(desc.wrap_s),
@@ -721,41 +720,41 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
     },
     create_render_target_ex: fn(desc) {
       if state.closed {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       if desc.width <= 0 || desc.height <= 0 {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("render target width and height must be positive")))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidArgument("render target width and height must be positive")))
       }
       let float16 = match desc.color_format {
         Some(Rgba8Unorm) => false
         Some(Rgba16Float) => true
-        Some(_) => return Err(state.record_gpu_err(gpu::GpuError::Unsupported("unsupported render target color format")))
-        None => return Err(state.record_gpu_err(gpu::GpuError::Unsupported("depth-only render target not supported by ShaderTarget")))
+        Some(_) => return Err(state.record_gpu_err(threep::GpuError::Unsupported("unsupported render target color format")))
+        None => return Err(state.record_gpu_err(threep::GpuError::Unsupported("depth-only render target not supported by ShaderTarget")))
       }
       let has_depth = match desc.depth_format {
         None => false
         Some(Depth24Stencil8) | Some(Depth32Float) => true
-        Some(_) => return Err(state.record_gpu_err(gpu::GpuError::Unsupported("unsupported render target depth format")))
+        Some(_) => return Err(state.record_gpu_err(threep::GpuError::Unsupported("unsupported render target depth format")))
       }
       let caps = ui::gpu3d_caps()
       if !caps.supported {
-        return Err(state.record_gpu_err(gpu::GpuError::Unsupported("gpu3d not supported")))
+        return Err(state.record_gpu_err(threep::GpuError::Unsupported("gpu3d not supported")))
       }
       if float16 && !caps.float_targets {
-        return Err(state.record_gpu_err(gpu::GpuError::Unsupported("float16 ShaderTarget not supported")))
+        return Err(state.record_gpu_err(threep::GpuError::Unsupported("float16 ShaderTarget not supported")))
       }
       if desc.sample_count != 1 && desc.sample_count != 4 {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("sample_count must be 1 or 4")))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidArgument("sample_count must be 1 or 4")))
       }
       if desc.sample_count == 4 && !caps.msaa_4x {
-        return Err(state.record_gpu_err(gpu::GpuError::Unsupported("4x MSAA not supported")))
+        return Err(state.record_gpu_err(threep::GpuError::Unsupported("4x MSAA not supported")))
       }
       if float16 && desc.sample_count == 4 && !caps.float_msaa {
-        return Err(state.record_gpu_err(gpu::GpuError::Unsupported("float16 4x MSAA not supported")))
+        return Err(state.record_gpu_err(threep::GpuError::Unsupported("float16 4x MSAA not supported")))
       }
       let tgt = ui::ShaderTarget::new(desc.width, desc.height, float16~, mipmaps=desc.mipmaps)
       if !tgt.is_alive() {
-        return Err(state.record_gpu_err(gpu::GpuError::OutOfMemory))
+        return Err(state.record_gpu_err(threep::GpuError::OutOfMemory))
       }
       let id = state.alloc_id()
       state.targets.set(
@@ -772,7 +771,7 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
     },
     render_target_texture: fn(rt) {
       if state.closed {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       match state.targets.get(rt.id) {
         Some(entry) if entry.target.is_alive() => {
@@ -780,28 +779,28 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
           state.textures.set(id, InvarTexEntry::RtColor(rt.id))
           Ok(threep::TextureId::{ id })
         }
-        _ => Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        _ => Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
     },
     render_target_depth_texture: fn(rt) {
       if state.closed {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       let caps = ui::gpu3d_caps()
       match state.targets.get(rt.id) {
         Some(entry) if entry.target.is_alive() && entry.has_depth => {
           if !caps.depth_sample {
-            return Err(state.record_gpu_err(gpu::GpuError::Unsupported("depth texture sampling not supported")))
+            return Err(state.record_gpu_err(threep::GpuError::Unsupported("depth texture sampling not supported")))
           }
           if entry.sample_count == 4 && !caps.depth_resolve_4x {
-            return Err(state.record_gpu_err(gpu::GpuError::Unsupported("4x MSAA depth resolve not supported")))
+            return Err(state.record_gpu_err(threep::GpuError::Unsupported("4x MSAA depth resolve not supported")))
           }
           let id = state.alloc_id()
           state.textures.set(id, InvarTexEntry::RtDepth(rt.id))
           Ok(threep::TextureId::{ id })
         }
-        Some(entry) if entry.target.is_alive() => Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("render target has no depth attachment"))),
-        _ => Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        Some(entry) if entry.target.is_alive() => Err(state.record_gpu_err(threep::GpuError::InvalidArgument("render target has no depth attachment"))),
+        _ => Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
     },
     destroy_render_target: fn(rt) {
@@ -814,10 +813,10 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
     },
     create_pipeline_with: fn(desc, opts) {
       if state.closed {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       if state.has_retryable_error() {
-        return Err(gpu::GpuError::IoError("gpu3d:queue_full"))
+        return Err(threep::GpuError::IoError("gpu3d:queue_full"))
       }
       let (ui_d, ui_o) = match map_pipeline_desc(desc, opts) {
         Ok(mapped) => mapped
@@ -840,10 +839,10 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
         match p.status() {
           Some(ui::Gpu3dPipelineStatus::Ready) => Ok(true)
           Some(ui::Gpu3dPipelineStatus::Pending) => Ok(false)
-          Some(ui::Gpu3dPipelineStatus::Failed) => Err(state.record_gpu_err(gpu::GpuError::ShaderCompile("gpu3d:pipeline_failed")))
+          Some(ui::Gpu3dPipelineStatus::Failed) => Err(state.record_gpu_err(threep::GpuError::ShaderCompile("gpu3d:pipeline_failed")))
           None => Err(state.record_gpu3d_err(ui::Gpu3dError::ContextLost))
         }
-        None => Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        None => Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
     },
     destroy_pipeline: fn(pipe) {
@@ -854,33 +853,33 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
     },
     render_pass_instanced: fn(rt, pass, draws) {
       if state.closed {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       let viewport : Option[(Int, Int, Int, Int)] =
       if pass.viewport_x >= 0 && pass.viewport_y >= 0 && pass.viewport_w > 0 && pass.viewport_h > 0 {
         Some((pass.viewport_x, pass.viewport_y, pass.viewport_w, pass.viewport_h))
       } else {
-        return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("invalid viewport dimensions")))
+        return Err(state.record_gpu_err(threep::GpuError::InvalidArgument("invalid viewport dimensions")))
       }
       let entry = match state.targets.get(rt.id) {
         Some(e) if e.target.is_alive() => e
-        _ => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+        _ => return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
       }
       let ui_draws : Array[ui::Gpu3dDrawCall] = Array::with_capacity(draws.length())
       for d in draws {
         let pipe = match state.pipelines.get(d.call.pipeline.id) {
           Some(p) => p
-          None => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+          None => return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
         }
         let vbs : Array[ui::Gpu3dBuffer] = Array::with_capacity(1 + d.extra_vertex_buffers.length())
         match state.buffers.get(d.call.vertex_buffer.id) {
           Some((vb, _, _)) => vbs.push(vb)
-          None => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+          None => return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
         }
         for eb in d.extra_vertex_buffers {
           match state.buffers.get(eb.id) {
             Some((b, _, _)) => vbs.push(b)
-            None => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+            None => return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
           }
         }
         let ib : Option[ui::Gpu3dBuffer] = match d.call.index_buffer {
@@ -889,11 +888,11 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
             Some((b, usage, _)) => {
               let usage_ok = if d.call.index_is_u32 { usage is .Index32 } else { usage is .Index16 }
               if !usage_ok {
-                return Err(state.record_gpu_err(gpu::GpuError::InvalidArgument("index_is_u32 does not match index buffer usage")))
+                return Err(state.record_gpu_err(threep::GpuError::InvalidArgument("index_is_u32 does not match index buffer usage")))
               }
               Some(b)
             }
-            None => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+            None => return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
           }
           None => None
         }
@@ -901,7 +900,7 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
         for u in d.call.uniforms {
           match state.buffers.get(u.1.id) {
             Some((b, _, _)) => uniforms.push((u.0, b))
-            None => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+            None => return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
           }
         }
         let textures : Array[(Int, Int, Int, ui::Gpu3dSampler)] = Array::with_capacity(d.call.textures.length())
@@ -912,7 +911,7 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
           }
           let samp = match state.samplers.get(t.3.id) {
             Some(s) => s
-            None => return Err(state.record_gpu_err(gpu::GpuError::InvalidHandle))
+            None => return Err(state.record_gpu_err(threep::GpuError::InvalidHandle))
           }
           textures.push((t.0, t.1, tid, samp))
         }
@@ -960,13 +959,13 @@ fn invar_gpu_backend(state : InvarGpuState) -> threep::GpuBackend {
     },
     read_rgba8: fn(_) {
       state.read_rgba8_calls = state.read_rgba8_calls + 1
-      Err(gpu::GpuError::Unsupported("direct ShaderTarget backend does not read back"))
+      Err(threep::GpuError::Unsupported("direct ShaderTarget backend does not read back"))
     },
     read_rgba8_into: fn(_, _) {
       state.read_rgba8_calls = state.read_rgba8_calls + 1
-      Err(gpu::GpuError::Unsupported("direct ShaderTarget backend does not read back"))
+      Err(threep::GpuError::Unsupported("direct ShaderTarget backend does not read back"))
     },
-    is_idle: fn() { Err(gpu::GpuError::Unsupported("direct ShaderTarget backend does not track GPU idle")) },
+    is_idle: fn() { Err(threep::GpuError::Unsupported("direct ShaderTarget backend does not track GPU idle")) },
     close: fn() { state.close() },
   }
 }

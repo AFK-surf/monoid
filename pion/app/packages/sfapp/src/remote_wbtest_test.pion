@@ -346,7 +346,7 @@ test "大屏切换会话时远程红点不闪烁：新会话 chat topic 未返�
 
 ///|
 test "remote page and simulator keep zero new layout, corner, contrast, room and squeeze faults across all 7 windows in zh and en" {
-  let modes = ["place-remote", "place-remote-tabs", "place-remote-ws", "place-remote-live", "screen-live", "screen-simulator"]
+  let modes = ["place-remote", "place-remote-tabs", "place-remote-ws", "place-remote-live", "screen-live", "screen-simulator", "screen-simulator-debug", "screen-simulator-more", "screen-simulator-logs", "screen-simulator-apps"]
   let wrong : Array[String] = []
   let check = fn(tag : String, faults : Array[String]) {
     if !faults.is_empty() {
@@ -355,6 +355,8 @@ test "remote page and simulator keep zero new layout, corner, contrast, room and
   }
   for win in corner_windows {
     for lang in ["zh", "en"] {
+      // (what a device's page has cut off with nothing over it, its tools wider than a phone or a tablet: known)
+      let mut tools_cut : Array[String] = []
       for mode in modes {
         let t = screen_in(mode, win, lang, loc="src/sfapp/remote_wbtest.mbt:467:17-467:43@stillfail")
         let at = "\{win.0}-\{lang} \{mode}"
@@ -375,8 +377,10 @@ test "remote page and simulator keep zero new layout, corner, contrast, room and
         check("first_line \{at}", t.first_line_faults())
         check("line_start \{at}", t.line_start_faults())
         check("outgrown \{at}", t.fixed_outgrown())
-        if squeeze_windows.contains(win.0) && !(mode == "screen-simulator" && (win.0 == "phone" || win.0 == "tablet")) {
-          check("squeeze \{at}", t.squeeze_faults())
+        if squeeze_windows.contains(win.0) {
+          let cut = t.squeeze_faults()
+          if mode == "screen-simulator" && (win.0 == "phone" || win.0 == "tablet") { tools_cut = cut }
+          check("squeeze \{at}", collections::arr_filter(cut, fn(f) { !tools_cut.contains(f) }))
         }
         if lang == "zh" {
           check("rooms \{at}", t.room_faults())

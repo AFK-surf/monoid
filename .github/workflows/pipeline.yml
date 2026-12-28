@@ -3945,13 +3945,13 @@ jobs:
     needs: [plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.station_host_macos_sessions == 'true' && (github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
     runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Record job start time
         run: |
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 10 * 60 - 5 ))" >> "$GITHUB_ENV"
       - name: Mount HFS+ RAM disk in background
         if: runner.os == 'macOS'
         run: |

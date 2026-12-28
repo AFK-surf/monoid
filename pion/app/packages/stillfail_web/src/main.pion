@@ -111,7 +111,8 @@ fn main() -> Unit {
   // (the Christmas recap's scene on ThreeP over the page's WebGL2, `pion_gpu_webgl2.mjs`: one thread, so made and
   // compiled a step a frame, never waited for)
   sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_web_player(), waits_unseen=true)
-  sfnoel::recap_register_3d_direct_player(sfnoel_threep::recap_threep_direct_player())
+  // (no `recap_register_3d_direct_player` here: drawing it straight into the page stays off until the recap is measured in
+  // the browser it is turned on for)
   stillfail::set_core_kind("pion")
   stillfail::run_app()
 }

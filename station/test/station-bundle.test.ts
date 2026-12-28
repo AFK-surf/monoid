@@ -39,7 +39,7 @@ esac
     file("mock-bin/pnpm", `#!/bin/sh
 set -eu
 for name in future/another-worker.js \\
-  skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs colab-sandbox.mjs browser-run.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do
+  skills/example.md dsh-bridge.mjs cursor-bridge.mjs copilot-bridge.mjs sandbox-bridge.mjs browser-run.mjs scrcpy-server linux-portal.py linux-x11.py linux-gamepad.py airplay-worker.py; do
   mkdir -p "dist/$(dirname "$name")"
   printf '%s' "$name" > "dist/$name"
 done
@@ -53,7 +53,7 @@ done
       rmSync(join(root, "check-win.log"), { force: true });
       execFileSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), platform], { env });
       const station = join(root, "out/stillfail/station");
-      for (const worker of ["future/another-worker.js", "colab-sandbox.mjs", "browser-run.mjs", "airplay-worker.py", "skills/example.md"]) {
+      for (const worker of ["future/another-worker.js", "browser-run.mjs", "airplay-worker.py", "skills/example.md"]) {
         assert.equal(readFileSync(join(station, worker), "utf8"), worker, `${platform}: ${worker}`);
       }
       assert.equal(existsSync(join(station, "stale/old-worker.js")), false, `${platform}: nothing left from an earlier build`);
@@ -95,8 +95,8 @@ test("a bundle told the station is built reuses station/dist", { skip: process.p
     cpSync(fileURLToPath(new URL("../../scripts/station-bundle.sh", import.meta.url)), join(root, "scripts/station-bundle.sh"));
     for (const path of ["bin/stillfail", ".node-version", "natives/stillfail-station", "natives/stillfail-runner",
       "natives/stillfail-rescue", "natives/stillfail-pion", "natives/stillfail-station-pion", "natives/stillfail-cli", "natives/stillfail-updater", "natives/mar", "natives/stillfail-screen-linux",
-      "station/dist/browser-run.mjs", "station/dist/skills/example.md"]) file(path);
-    file("station/dist/colab-sandbox.mjs", "built before");
+      "station/dist/skills/example.md"]) file(path);
+    file("station/dist/browser-run.mjs", "built before");
     file("mock-bin/node", `#!/bin/sh
 set -eu
 if [ "$2" = files ]; then script=$1; target=$3; shift 3; for part do "$0" "$script" file "$part" "$target"; done; exit 0; fi
@@ -117,8 +117,8 @@ esac
     const bundle = () => spawnSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), "linux-x64"], { env, encoding: "utf8" });
     const laid = bundle();
     assert.equal(laid.status, 0, laid.stderr);
-    assert.equal(readFileSync(join(root, "out/stillfail/station/colab-sandbox.mjs"), "utf8"), "built before");
-    assert.equal(readFileSync(join(root, "station/dist/colab-sandbox.mjs"), "utf8"), "built before", "station/dist left as it was");
+    assert.equal(readFileSync(join(root, "out/stillfail/station/browser-run.mjs"), "utf8"), "built before");
+    assert.equal(readFileSync(join(root, "station/dist/browser-run.mjs"), "utf8"), "built before", "station/dist left as it was");
 
     // What a release must hold, taken away, and what it must not, left there: refused, naming it.
     const refused = (said: RegExp) => {
@@ -126,7 +126,7 @@ esac
       assert.equal(r.status, 1, `${said}: ${r.stdout}`);
       assert.match(r.stderr, said);
     };
-    for (const name of ["colab-sandbox.mjs", "browser-run.mjs", "skills"]) {
+    for (const name of ["browser-run.mjs", "skills"]) {
       const at = join(root, "station/dist", name);
       renameSync(at, join(root, "aside"));
       refused(new RegExp(`Missing station/dist/${name.replace(".", "\\.")}\\. Run pnpm --dir station run build before`));
@@ -157,7 +157,7 @@ esac
       renameSync(join(root, "aside"), at);
     };
     // (a directory in a file's place, a file in a directory's)
-    swapped("colab-sandbox.mjs", (at) => mkdirSync(at), /Missing station\/dist\/colab-sandbox\.mjs\./);
+    swapped("browser-run.mjs", (at) => mkdirSync(at), /Missing station\/dist\/browser-run\.mjs\./);
     swapped("skills", (at) => writeFileSync(at, ""), /Missing station\/dist\/skills\./);
     // (a link to nothing is there too)
     symlinkSync(join(root, "nothing"), join(dist, "main.js"));
@@ -177,7 +177,7 @@ esac
       put(join(root, "made", name));
       refused(said);
     };
-    for (const name of ["colab-sandbox.mjs", "browser-run.mjs"]) {
+    for (const name of ["browser-run.mjs"]) {
       const said = new RegExp(`the release lacks station/${name.replace(".", "\\.")}`);
       made(name, () => {}, said);
       // (with something in it: some file systems say an empty directory has no size)

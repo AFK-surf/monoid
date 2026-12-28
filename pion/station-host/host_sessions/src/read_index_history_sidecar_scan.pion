@@ -22,6 +22,8 @@ let HISTORY_SIDECAR_RETRY_BASE_MS : Int64 = 30000L
 let HISTORY_SIDECAR_MAX_RETRIES : Int = 3
 let HISTORY_SIDECAR_RACY_RETRY_MS : Int64 = 3000L
 let HISTORY_SIDECAR_RACY_RETRY_CAP : Int = 64
+let HISTORY_SIDECAR_COOLDOWN_MS : Int64 = 60000L
+let HISTORY_SIDECAR_COOLDOWN_CAP : Int = 256
 let HISTORY_SIDECAR_SEAL_BUSY_ERR : String = "__history_seal_busy__"
 
 fn history_sidecar_data_dir(db_path : String) -> String {
@@ -155,6 +157,30 @@ fn is_history_seal_busy_msg(err : String) -> Bool {
   err == "seal_file_changed" ||
   err == HISTORY_SIDECAR_SEAL_BUSY_ERR ||
   is_busy_msg(err)
+}
+
+fn is_permanent_history_file_error(err : String) -> Bool {
+  err == "line_exceeds_parse_limit" ||
+  err == "invalid_file_stamp" ||
+  err == "entry_index_overflow" ||
+  err == "not_regular_file" ||
+  err == "Invalid time value" ||
+  err.contains("Invalid time") ||
+  err == "zst_frame_decode_failed" ||
+  err == "zst_corrupt" ||
+  err == "zst_invalid_seek_table" ||
+  err == "zst_too_small" ||
+  err == "zst_bad_footer" ||
+  err == "zst_bad_seek_table" ||
+  err == "zst_bad_frames" ||
+  err == "zst_bad_frame_count" ||
+  err == "zst_frame_bounds" ||
+  err == "zst_error" ||
+  err.starts_with("invalid_json") ||
+  err.starts_with("bad_json") ||
+  err.starts_with("invalid_utf8") ||
+  err.starts_with("read_state_") ||
+  err == "unencodable_read_state"
 }
 
 fn history_sidecar_needs_rotate(err : String) -> Bool {
@@ -323,8 +349,10 @@ struct HistorySidecarWorkerState {
   mut scan_profiles_loaded : Bool
   mut scan_finder : Option[locate::Finder]
   scan_seen_paths : Map[String, Bool]
-  // Bounded delayed retry queue for racy / mid-index changing transcript files.
-  racy_retry : Array[(String, String, Int64)]
+  // Bounded delayed retry queue for racy / mid-index changing transcript files: (path, runtime, due_ms, force_rebuild).
+  racy_retry : Array[(String, String, Int64, Bool)]
+  // Bounded cooldown table for unindexable files so permanent content errors never thrash.
+  failed_cooldown : Map[String, Int64]
   // Zero-PII numeric metrics for `history sidecar build`.
   mut build_start_us : Int64
   mut cnt_indexed : Int
@@ -337,6 +365,7 @@ struct HistorySidecarWorkerState {
   mut skip_seal_count : Int
   mut open_writer_count : Int
   mut last_log_outcome : String
+  mut last_work_reason : String
 }
 
 fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
@@ -369,6 +398,7 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     scan_finder: None,
     scan_seen_paths: Map::new(),
     racy_retry: [],
+    failed_cooldown: Map::new(),
     build_start_us: 0L,
     cnt_indexed: 0,
     cnt_delta: 0,
@@ -380,6 +410,7 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     skip_seal_count: 0,
     open_writer_count: 0,
     last_log_outcome: "",
+    last_work_reason: "",
   }
 }
 
@@ -391,6 +422,7 @@ fn HistorySidecarWorkerState::reset_counters(self : HistorySidecarWorkerState) -
   self.cnt_skipped_racy = 0
   self.cnt_pruned = 0
   self.cnt_blocks = 0L
+  self.last_work_reason = ""
 }
 
 fn HistorySidecarWorkerState::reset_scan(self : HistorySidecarWorkerState) -> Unit {
@@ -406,29 +438,127 @@ fn HistorySidecarWorkerState::reset_scan(self : HistorySidecarWorkerState) -> Un
   self.scan_seen_paths.clear()
 }
 
-fn HistorySidecarWorkerState::enqueue_racy_retry(self : HistorySidecarWorkerState, fpath : String, rt : String, now : Int64) -> Unit {
+fn HistorySidecarWorkerState::enqueue_racy_retry(
+  self : HistorySidecarWorkerState,
+  fpath : String,
+  rt : String,
+  now : Int64,
+  force_rebuild~ : Bool = false,
+) -> Unit {
   if fpath == "" || rt == "" { return }
   let due = now + HISTORY_SIDECAR_RACY_RETRY_MS
   for i in 0..<self.racy_retry.length() {
     if self.racy_retry[i].0 == fpath {
-      self.racy_retry[i] = (fpath, rt, due)
+      let upgraded = self.racy_retry[i].3 || force_rebuild
+      self.racy_retry[i] = (fpath, rt, due, upgraded)
       return
     }
   }
   if self.racy_retry.length() >= HISTORY_SIDECAR_RACY_RETRY_CAP {
     let _ = self.racy_retry.remove(0)
   }
-  self.racy_retry.push((fpath, rt, due))
+  self.racy_retry.push((fpath, rt, due, force_rebuild))
 }
 
-fn HistorySidecarWorkerState::pop_due_racy_retry(self : HistorySidecarWorkerState, now : Int64) -> Option[(String, String)] {
+fn HistorySidecarWorkerState::pop_due_racy_retry(self : HistorySidecarWorkerState, now : Int64) -> Option[(String, String, Bool)] {
   for i in 0..<self.racy_retry.length() {
     if self.racy_retry[i].2 <= now {
       let item = self.racy_retry.remove(i)
-      return Some((item.0, item.1))
+      return Some((item.0, item.1, item.3))
     }
   }
   None
+}
+
+fn HistorySidecarWorkerState::racy_retry_has_force_rebuild(self : HistorySidecarWorkerState, fpath : String) -> Bool {
+  for i in 0..<self.racy_retry.length() {
+    if self.racy_retry[i].0 == fpath && self.racy_retry[i].3 {
+      return true
+    }
+  }
+  false
+}
+
+fn HistorySidecarWorkerState::remove_racy_retry(self : HistorySidecarWorkerState, fpath : String) -> Unit {
+  let mut i = 0
+  while i < self.racy_retry.length() {
+    if self.racy_retry[i].0 == fpath {
+      let _ = self.racy_retry.remove(i)
+    } else {
+      i = i + 1
+    }
+  }
+}
+
+fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorkerState, now : Int64) -> Option[Int64] {
+  if self.racy_retry.length() == 0 {
+    if self.backoff_until_ms > 0L && builders_search::history_sidecar_urgent_pending() > 0 {
+      let rem = self.backoff_until_ms - now
+      if rem <= 0L {
+        return Some(0L)
+      }
+      return Some(if rem < 50L { 50L } else { rem })
+    }
+    return None
+  }
+  let mut min_due = self.racy_retry[0].2
+  for i in 1..<self.racy_retry.length() {
+    if self.racy_retry[i].2 < min_due {
+      min_due = self.racy_retry[i].2
+    }
+  }
+  let eff_due = if self.backoff_until_ms > min_due { self.backoff_until_ms } else { min_due }
+  let rem = eff_due - now
+  if rem <= 0L {
+    Some(0L)
+  } else if rem < 50L {
+    Some(50L)
+  } else {
+    Some(rem)
+  }
+}
+
+fn HistorySidecarWorkerState::is_in_failed_cooldown(self : HistorySidecarWorkerState, fpath : String, now : Int64) -> Bool {
+  match self.failed_cooldown.get(fpath) {
+    Some(until_ms) => {
+      if until_ms > now {
+        true
+      } else {
+        let _ = self.failed_cooldown.remove(fpath)
+        false
+      }
+    }
+    None => false
+  }
+}
+
+fn HistorySidecarWorkerState::record_failed_cooldown(self : HistorySidecarWorkerState, fpath : String, now : Int64) -> Unit {
+  if fpath == "" { return }
+  if !self.failed_cooldown.contains(fpath) && self.failed_cooldown.length() >= HISTORY_SIDECAR_COOLDOWN_CAP {
+    let expired : Array[String] = []
+    let mut earliest_key = ""
+    let mut earliest_due = 0L
+    for k in self.failed_cooldown.keys() {
+      let due = self.failed_cooldown.get(k).unwrap_or(0L)
+      if due <= now {
+        expired.push(k)
+      } else if earliest_key == "" || due < earliest_due {
+        earliest_key = k
+        earliest_due = due
+      }
+    }
+    for k in expired {
+      let _ = self.failed_cooldown.remove(k)
+    }
+    if self.failed_cooldown.length() >= HISTORY_SIDECAR_COOLDOWN_CAP && earliest_key != "" {
+      let _ = self.failed_cooldown.remove(earliest_key)
+    }
+  }
+  self.failed_cooldown.set(fpath, now + HISTORY_SIDECAR_COOLDOWN_MS)
+}
+
+fn HistorySidecarWorkerState::clear_failed_cooldown(self : HistorySidecarWorkerState, fpath : String) -> Unit {
+  let _ = self.failed_cooldown.remove(fpath)
 }
 
 fn HistorySidecarWorkerState::needs_main_db(self : HistorySidecarWorkerState) -> Bool {

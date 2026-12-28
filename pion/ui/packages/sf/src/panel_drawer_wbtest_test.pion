@@ -3,9 +3,10 @@ import "signals"
 import "ui"
 import "view"
 
-// A panel's parts on its words' line wherever it is presented (panel_words_in_or_node, panel_drawer_out), and a
-// drawer's last row at its foot (panel_row_node's `last`): a sheet floating, a small panel beside what opened it, a
-// dialog in the window's middle.
+// A panel's parts on its words' line wherever it is presented (panel_words_in_or_node, panel_drawer_out), its rows of every
+// kind alike (panel_control_row_node), what stands at its head's end (panel_nodes' `head_end`), and a drawer's last row at
+// its foot (panel_row_node's `last`): a sheet floating, a small panel beside what opened it, a dialog in the window's
+// middle.
 
 ///|
 /// A panel lent as `words`, `sides`, `rows_out` (`small`), the rest none.
@@ -142,4 +143,189 @@ test "a panel's group label, its rows, its switch, its note and its last row, ba
     }
   }
   { if opened.v == 0 { panic("opened none") } }
+}
+
+///|
+/// The words `text` as they are laid out where they are drawn first.
+fn drawer_laid(t : ui::Tester, text : String) -> ui::Laid {
+  match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.text == text && b.opacity > 0.0 }) {
+    Some(b) => b
+    Option::None => panic("no words " + text)
+  }
+}
+
+///|
+/// The rows of drawer_rows, one of each kind a panel has; `noted`: last, one with a note under its title.
+fn drawer_row_names(noted : Bool) -> Array[String] {
+  let names = ["按下的行", "打开的行", "开关的行", "选择的行", "控件的行", "又按下的行"]
+  if noted { names.push("带注释的行") }
+  names
+}
+
+///|
+/// A row of each kind a panel has in `v`, one under another (`noted`: drawer_row_names').
+fn drawer_rows(v : view::View, noted : Bool) -> Unit {
+  let names = drawer_row_names(noted)
+  panel_row_node(v, fn() { names[0] }, fn() { }, loc="src/controls/panel_drawer_wbtest.pion:press")
+  panel_row_opens_node(v, fn() { names[1] }, fn(_) { }, loc="src/controls/panel_drawer_wbtest.pion:opens")
+  panel_switch_row_node(v, fn() { names[2] }, fn() { true }, fn(_) { }, loc="src/controls/panel_drawer_wbtest.pion:turn")
+  panel_select_row_node(v, fn() { names[3] }, fn() { "a" }, fn() { [("a", "甲"), ("b", "乙")] }, fn(_) { }, loc="src/controls/panel_drawer_wbtest.pion:choose")
+  panel_control_row_node(v, fn() { names[4] }, fn(keys) {
+    icon_button_node(keys, "plus", fn() { "加" }, fn() { }, loc="src/controls/panel_drawer_wbtest.pion:key") |> ignore
+  }, loc="src/controls/panel_drawer_wbtest.pion:control")
+  panel_row_node(v, fn() { names[5] }, fn() { }, loc="src/controls/panel_drawer_wbtest.pion:again")
+  if noted { panel_switch_row_node(v, fn() { names[6] }, fn() { false }, fn(_) { }, note=fn() { "标题下面的注释" }, loc="src/controls/panel_drawer_wbtest.pion:noted") }
+}
+
+///|
+/// How drawer_rows' words are not alike: their size, weight and ink, the line they start on, how far apart their middles
+/// are; none where each is as the first (`noted`: drawer_row_names').
+fn drawer_unlike(t : ui::Tester, noted : Bool) -> Array[String] {
+  let names = drawer_row_names(noted)
+  let laid = collections::arr_map(names, fn(name) { drawer_laid(t, name) })
+  let at = collections::arr_map(names, fn(name) { collections::opt_unwrap(t.rect_of(name)) })
+  let first = laid[0]
+  let middle = fn(i : Int) { at[i].1 + at[i].3 / 2.0 }
+  let out : Array[String] = []
+  for i, row in laid {
+    if i == 0 { continue }
+    let kind = names[i]
+    if row.font_size != first.font_size || row.weight != first.weight {
+      out.push("\{kind}: \{row.font_size} at \{row.weight}, not \{first.font_size} at \{first.weight}")
+    }
+    if row.color != first.color { out.push("\{kind}: its ink \{row.color}, not \{first.color}") }
+    if (at[i].0 - at[0].0).abs() > 0.5 { out.push("\{kind}: its words at \{at[i].0}, not \{at[0].0}") }
+    let (over, most) = (middle(i) - middle(i - 1), middle(1) - middle(0))
+    if (over - most).abs() > 0.5 { out.push("\{kind}: \{over} under the one before, not \{most}") }
+  }
+  out
+}
+
+///|
+test "a panel's rows to press, to open what is next, to turn, to choose from and with a key: their words of one size, weight and ink on one line, one as far under another, wherever the panel is presented, by touch and under a mouse; by themselves on a page too" {
+  for comma in [false, true] {
+    for at in [(2, 390.0, 844.0), (2, 844.0, 390.0), (1, 390.0, 844.0), (1, 1024.0, 768.0), (0, 390.0, 844.0), (0, 1200.0, 800.0)] {
+      // (a sheet's row with a note under its title: that title as far down as one alone)
+      let noted = at.1 < 400.0
+      // (opened by nothing, beside a point, beside what opened it)
+      for how in [0, 1, 2] {
+        let t = presenting_tester(at, comma=comma, fn(from) {
+          let from = match how {
+            0 => Anchor::Unanchored
+            1 => Anchor::At(40.0, 40.0, 60.0, 32.0)
+            _ => from
+          }
+          panel_nodes("各种行", fn(v, _) { drawer_rows(v, noted) }, from=from)
+        })
+        open_it(t)
+        t.run_for(ui::move_most_ms)
+        let unlike = drawer_unlike(t, noted)
+        if unlike != [] { panic("comma \{comma}, platform \{at.0}, \{at.1}×\{at.2}, \{how}: " + unlike.join("; ")) }
+        t.leave()
+      }
+    }
+  }
+  // (on a page, in no panel: a wide one's column, a narrow one)
+  for w in [1200.0, 390.0] {
+    let t = parts_tester(w, 800.0, fn(root) {
+      root.box(fn(col) {
+        col.width(.Is(Some(320.0)), loc="src/controls/panel_drawer_wbtest.pion:page") |> ignore
+        drawer_rows(col, false)
+      }, loc="src/controls/panel_drawer_wbtest.pion:page-box")
+      |> ignore
+    })
+    let unlike = drawer_unlike(t, false)
+    if unlike != [] { panic("on a page \{w} wide: " + unlike.join("; ")) }
+    t.leave()
+  }
+}
+
+///|
+test "what a panel has at its head's end stands there beside what opened it too: on its title's line, its words ending as far in as its rows' begin, a step further in as well, a title too long for both ending before it; on a sheet as high as the way back; where the panel heads itself none is drawn over what it draws" {
+  let pressed : signals::Ref[Int] = signals::ref_new(0)
+  let copy = fn(e : view::View) {
+    panel_button_node(e, fn() { "复制" }, fn() { pressed.v = pressed.v + 1 }, loc="src/controls/panel_drawer_wbtest.pion:copy") |> ignore
+  }
+  let row = fn(v : view::View) { panel_row_node(v, fn() { "行文字" }, fn() { }, loc="src/controls/panel_drawer_wbtest.pion:held") }
+  let long = "一个写得很长的标题，同一行的末尾还有一个按钮"
+  let back_word = fn() { t("common.back") }
+  let mut presses = 0
+  for comma in [false, true] {
+    for at in [(0, 1200.0, 800.0), (1, 1024.0, 768.0), (2, 1280.0, 800.0)] {
+      for stepped in [false, true] {
+        let mut line = 0.0
+        for title in ["标题", long] {
+          let about = "comma \{comma}, platform \{at.0}, stepped \{stepped}, title of \{title.length()}"
+          let t = presenting_tester(at, comma=comma, fn(from) {
+            let open = fn() { panel_nodes(title, fn(v, _) { row(v) }, from=from, head_end=copy) }
+            if stepped {
+              panel_nodes("上一步", fn(v, done) {
+                panel_row_opens_node(v, fn() { "下一步" }, fn(_) {
+                  done()
+                  open()
+                }, loc="src/controls/panel_drawer_wbtest.pion:next")
+              }, from=from)
+            } else {
+              open()
+            }
+          })
+          open_it(t)
+          t.run_for(ui::move_most_ms)
+          if stepped {
+            t.tap_text("下一步")
+            t.run_for(ui::move_most_ms)
+          }
+          // (the way back's arrow, 16 of its key's own room round it, is no row's: on every panel a step in)
+          { let f = collections::arr_filter(t.audit(), fn(m) { !stepped || !m.starts_with("rule 8: a box in") || !m.contains(" 16×16,") }); if !(f == []) { panic(about + ": " + f.join("; ")) } }
+          { let f = t.corner_faults(); if !(f == []) { panic(about + " corners: " + f.join("; ")) } }
+          let (px, _, pw, _) = t.get(.Dialog, label=title).rect
+          let (hx, hy, hw, hh) = collections::opt_unwrap(t.rect_of(title))
+          let (wx, wy, ww, wh) = collections::opt_unwrap(t.rect_of("复制"))
+          let (rx, _) = drawer_words_at(t, "行文字")
+          // (on the title's one line, on its first where it takes more)
+          if title == long {
+            if hh < line * 1.5 { panic("\{about}: the long title \{hh} high, a line \{line}") }
+          } else {
+            line = hh
+          }
+          let off = wy + wh / 2.0 - (hy + line / 2.0)
+          if off.abs() > 1.0 { panic("\{about}: its words \{off} off the title's line") }
+          let (bx, _, _, _) = t.get(.Button, label="复制").rect
+          if hx + hw > bx + 0.5 { panic("\{about}: the title to \{hx + hw}, the button from \{bx}") }
+          let (out, begin) = (px + pw - (wx + ww), rx - px)
+          if (out - begin).abs() > 1.0 { panic("\{about}: its words end \{out} in, the rows' begin \{begin} in") }
+          t.tap_text("复制")
+          presses = presses + 1
+          if pressed.v != presses { panic("\{about}: pressed \{pressed.v} times of \{presses}") }
+          t.leave()
+        }
+      }
+      let t = presenting_tester(at, comma=comma, fn(from) { panel_nodes("自己画标题", fn(v, _) { row(v) }, from=from, heads_itself=true, head_end=copy) })
+      open_it(t)
+      t.run_for(ui::move_most_ms)
+      if t.find("行文字") is None { panic("comma \{comma}, platform \{at.0}: not open") }
+      if t.find("复制") is Some(_) { panic("comma \{comma}, platform \{at.0}: one more head than its own") }
+      t.leave()
+    }
+    // (on a sheet, a step in: as high as the way back at the head's other end)
+    for platform in [0, 2] {
+      let about = "comma \{comma}, platform \{platform}, on a sheet"
+      let t = presenting_tester((platform, 390.0, 844.0), comma=comma, fn(from) {
+        panel_nodes("上一步", fn(v, done) {
+          panel_row_opens_node(v, fn() { "下一步" }, fn(_) {
+            done()
+            panel_nodes("标题", fn(v, _) { row(v) }, from=from, head_end=copy)
+          }, loc="src/controls/panel_drawer_wbtest.pion:next")
+        }, from=from)
+      })
+      open_it(t)
+      t.run_for(ui::move_most_ms)
+      t.tap_text("下一步")
+      t.run_for(ui::move_most_ms)
+      let (key, back) = (t.get(.Button, label="复制").rect, t.get(.Button, label=back_word()).rect)
+      if key.3 != back.3 || (key.1 - back.1).abs() > 0.5 { panic("\{about}: \{key.3} tall at \{key.1}, the way back \{back.3} at \{back.1}") }
+      { let f = t.audit(); if !(f == []) { panic(about + ": " + f.join("; ")) } }
+      t.leave()
+    }
+  }
 }

@@ -1134,9 +1134,10 @@ pub fn line_end_node(parent : view::View, make : (view::View) -> Unit, loc~ : St
 ///|
 /// line_end_node's, as high as its line only while `on` says so (a switch row's note under its title: the switch on
 /// the title's first line); else as high as what it holds, so a row of one line is as tall as its control, lined up
-/// in its middle as it was.
+/// in its middle as it was. `line`: how high its line is, where that is not line_end_height's.
 
-fn line_end_while_node(parent : view::View, on : () -> Bool, make : (view::View) -> Unit, loc~ : String = "") -> Unit {
+fn line_end_while_node(parent : view::View, on : () -> Bool, make : (view::View) -> Unit, line? : (view::View) -> Double, loc~ : String = "") -> Unit {
+  let line = match line { Some(v) => v, None => line_end_height }
   parent.box(made_for=loc, fn(l) {
     l
     .row(.Is(true), loc="src/controls/page_node.pion@ui")
@@ -1144,7 +1145,7 @@ fn line_end_while_node(parent : view::View, on : () -> Bool, make : (view::View)
     .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
     .height(.By(fn() {
       guard on() else { return Option::None }
-      Some(line_end_height(l))
+      Some(line(l))
     }), loc="src/controls/page_node.pion@ui")
     |> ignore
     make(l)
@@ -1163,6 +1164,15 @@ fn line_end_height(v : view::View) -> Double {
     th.leading(.L6).unwrap_or(th.text_size(.Ui).1)
   }
   node_sp(v, line)
+}
+
+///|
+/// How high a line of the theme's rows' titles is in `v`, as their words say it: so many points, or so many times their
+/// size where it is said so.
+fn row_title_line(v : view::View) -> Double {
+  v.words_redone() |> ignore
+  let w = ui::style_words(theme().rows.title)
+  node_sp(v, if w.line > 0.0 { w.line } else { -w.line * w.size })
 }
 
 ///|

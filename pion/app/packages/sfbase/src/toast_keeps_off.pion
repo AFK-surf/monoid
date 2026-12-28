@@ -35,6 +35,7 @@ pub struct ToastWriting {
 ///|
 struct ToastCard {
   tree : Int
+  node : view::NodeId
   // Which chat owns this card; None for non-chat cards always considered in the same window tree.
   chat : Option[(String, String)]
   layer : ToastLayer
@@ -44,6 +45,8 @@ struct ToastCard {
   at : signals::Signal[Option[(Double, Double, Double, Double)]]
   // Its last step, if up or down while visible: when (its tree's clock) and how far up.
   mut moved : (Double, Double)
+  // Whether it, or what holds it, is on its way out (reactive).
+  leaving : () -> Bool
 }
 
 ///|
@@ -70,9 +73,11 @@ fn toast_keeps_off_reset() -> Unit {
 ///|
 /// Card `v` is one its window's toast keeps off, as long as it is visible in the window.
 /// Pass `chat=Some((station, session))` for cards inside a chat page so obscured pages on the nav stack do not lift toasts;
-/// `writes` for a piece of a composer. `layer`: where in its window it is made.
+/// `writes` for a piece of a composer. `layer`: where in its window it is made. Said again of the same one (a panel's card,
+/// by each of its pages), nothing more.
 pub fn toast_keeps_off(v : view::View, chat~ : Option[(String, String)] = Option::None, writes~ : Option[ToastWriting] = Option::None, layer~ : ToastLayer = .InPage) -> Unit {
-  let card = ToastCard::{ tree: v.tree_id(), chat, layer, writes, at: signals::signal(Option::None, same=fn(a, b) { a == b }), moved: toast_unmoved() }
+  for c in toast_cards { if c.tree == v.tree_id() && c.node == v.id() { return } }
+  let card = ToastCard::{ tree: v.tree_id(), node: v.id(), chat, layer, writes, at: signals::signal(Option::None, same=fn(a, b) { a == b }), moved: toast_unmoved(), leaving: fn() { v.leaving() } }
   toast_cards.push(card)
   toast_cards_told.set(toast_cards_told.untracked() + 1)
   v.owns_while(fn() {
@@ -153,6 +158,8 @@ fn toast_clear_of(tree : Int, line : Double, tall : Double, band : (Double, Doub
     let from = at
     for c in toast_cards {
       if c.tree != tree || (writing && c.writes is Option::None) { continue }
+      // (a sheet going out: a toast over it goes to its own place by itself, one said then is there from the first)
+      if c.layer is ToastLayer::InSheet && (c.leaving)() { continue }
       match c.chat {
         Some((st, sess)) =>
         if covered(c.layer) {

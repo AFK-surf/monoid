@@ -121,7 +121,7 @@ fn DirectRecap::reset_for_epoch(self : DirectRecap, next_epoch : Int) -> Unit {
   // Abandon dead `ui::Gpu3d*` handles safely without destroying caller's external `ShaderTarget`.
   // Preserve `no_progress_ms` / `no_progress_at` across resets so reset loops still time out.
   self.state.close_after_reset()
-  self.renderer.dispose()
+  self.build.dispose(self.scene)
   let state = InvarGpuState::new()
   let backend = invar_gpu_backend(state)
   let renderer = threep::WebGLRenderer::new_with_backend(backend, 16, 16, antialias=false, owns_backend=true)
@@ -145,7 +145,7 @@ fn DirectRecap::enter_waiting_reset(self : DirectRecap) -> Unit {
   // Drop dead handles once without destroying caller's external `ShaderTarget`, then wait for
   // `ui::gpu_surface_epoch()` to advance before allocating a replacement backend/scene.
   self.state.close_after_reset()
-  self.renderer.dispose()
+  self.build.dispose(self.scene)
   self.scene = None
   self.ext_rt = None
   self.bound_target_lid = 0
@@ -377,6 +377,7 @@ fn DirectRecap::dispose(self : DirectRecap) -> Unit {
     return
   }
   self.disposed = true
+  let whole = self.scene
   self.scene = None
   self.ext_rt = None
   self.bound_target_lid = 0
@@ -384,7 +385,7 @@ fn DirectRecap::dispose(self : DirectRecap) -> Unit {
   self.failed_rts.clear()
   // `dispose()` invokes `backend.close()` which releases all owned GPU3D resources and
   // skips caller-owned external `ShaderTarget`s.
-  self.renderer.dispose()
+  self.build.dispose(whole)
 }
 
 ///| Direct-draw `ui::ShaderTarget` player registered on native hosts (`host_gpu3d`) and Web (`host_web`).

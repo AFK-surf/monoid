@@ -11,6 +11,7 @@ struct GpuReading {
   total : Option[Double]
   used : Option[Double]
   busy : Option[Double]
+  temperature : Option[Int64]
 }
 
 fn GpuReading::json(self : GpuReading) -> base_codec::Json {
@@ -19,6 +20,7 @@ fn GpuReading::json(self : GpuReading) -> base_codec::Json {
   match self.total { Some(n) => fields.push(("memoryTotalBytes", base_codec::json_num(n))); None => () }
   match self.used { Some(n) => fields.push(("memoryUsedBytes", base_codec::json_num(n))); None => () }
   match self.busy { Some(n) => fields.push(("busy", base_codec::json_num(n))); None => () }
+  match self.temperature { Some(n) => fields.push(("temperatureC", base_codec::json_int64(n))); None => () }
   base_codec::json_obj(fields)
 }
 
@@ -59,9 +61,14 @@ fn nvidia_gpus(csv : String) -> Array[GpuReading] {
         None => None
       }
     } else { None }
-    result.push(GpuReading::{name, cores:None, total, used, busy})
+    let temperature = if parts.length() > 4 { gpu_sensor_int(parts[4], 5.0, 125.0) } else { None }
+    result.push(GpuReading::{name, cores:None, total, used, busy, temperature})
   }
   result
+}
+
+fn gpu_sensor_int(raw : String, lo : Double, hi : Double) -> Option[Int64] {
+  match gpu_decimal(raw) { Some(n) if n >= lo && n <= hi => Some((n + 0.5).to_int64()); _ => None }
 }
 
 fn gpu_mebibytes(raw : String) -> Option[Double] {
@@ -102,7 +109,7 @@ pub fn probe_host_gpus(w : World, stop : host_runtime::CancelToken) -> base_code
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       primary.set(probe_nvidia_with(NVIDIA_SMI_ABSENT, fn() -> Result[String, String] {
-        command(w, stop, ["nvidia-smi","--query-gpu=name,memory.total,memory.used,utilization.gpu","--format=csv,noheader,nounits"], GPU_COMMAND_MS)
+        command(w, stop, ["nvidia-smi","--query-gpu=name,memory.total,memory.used,utilization.gpu,temperature.gpu","--format=csv,noheader,nounits"], GPU_COMMAND_MS)
       }))
     })
     spawn(s, fn() -> Unit {

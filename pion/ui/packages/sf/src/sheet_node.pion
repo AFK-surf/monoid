@@ -1031,6 +1031,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     gate.collect(fn() {
       layer.box(fn(sheet) {
         sheet_box.v = Some(sheet)
+        sheet.lends(panel_card_lent, sheet) |> ignore
         // (how tall it stands, asked as it closes: where it was last placed)
         // (as tall as it is seen at that moment, on its way and rising, where it was drawn: its rise over from then)
         // (bare: no glass for what comes in its place to rise from, so none comes in its place: it rises as ever)
@@ -1440,6 +1441,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
               .min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui")
               |> ignore
               stack.each(leave=1.0, fn() { collections::arr_map(pages(), fn(pg) { SheetItem::{ pg: pg } }) }, fn(it) { it.pg.n }, fn(page, item) {
+                // (put on the sheet as it stands: what it opens on is its own to say, not the page's before it)
+                if !made_with.v { field.v = Option::None }
                 // (its own page, given it by the list as it is made: no walk of the pages for it)
                 let pg = item.untracked().pg
                 let k = pg.n
@@ -1693,6 +1696,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     Some(f) =>
                     r.box(fn(e) {
                       e.shrink(.Is(0.0), loc="src/controls/sheet_node.pion@ui").row(.Is(true), loc="src/controls/sheet_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_node.pion@ui") |> ignore
+                      if stepped { e.lends(bar_keys_lent, sheet_step_back_side) |> ignore }
                       f(e)
                     }, loc="src/controls/sheet_node.pion@ui")
                     |> ignore
@@ -1950,6 +1954,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   }
                   None => ()
                 }
+                // (put on the sheet as it stands: the keys on the field it opens to be typed in, as its layer gives them
+                // to a page it is made with, back to what had them as it goes)
+                if !made_with.v && field.v is Some(f) && f.keyed(true) { page.focus_opens(f.field) |> ignore }
               }, loc="src/controls/sheet_node.pion@ui")
               made_with.v = false
             }, loc="src/controls/sheet_node.pion@ui")

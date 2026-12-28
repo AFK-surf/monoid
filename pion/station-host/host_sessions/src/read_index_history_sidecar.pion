@@ -12,7 +12,7 @@
 // - Interrupted cold builds (`active_is_new && !scan_done`) preserve `active_gen`, `active_is_new`,
 //   and the scan cursor so resuming continues the same unpublished generation without losing hot
 //   sessions or leaving orphan generations.
-// - Urgent queue (`pop_history_sidecar_urgent_path`) always runs before background scanning;
+// - Urgent queue (`pop_history_sidecar_urgent_item`) always runs before background scanning;
 //   processes AT MOST 1 file per step and yields (`Ok(false)`). Busy seal errors retry cleanly
 //   without rotating generations; racy files retry after a 3s cooldown in a bounded queue.
 // - Strictly zero-PII numeric logs (`history sidecar build`).
@@ -218,6 +218,7 @@ fn HistorySidecarWorkerState::ensure_writer_open(
   data : String,
   db_path : String,
   read_now_us : () -> Int64,
+  wall_ms : Int64,
 ) -> Result[builders_search::HistorySidecarWriter, String] {
   match self.writer {
     Some(wr) => return Ok(wr)
@@ -259,9 +260,9 @@ fn HistorySidecarWorkerState::ensure_writer_open(
     self.force_new_gen = false
     self.next_gen_hint = 0L
   }
-  self.opened_had_seal = sql_db::file_stat_of(builders_search::history_sidecar_seal_path(data, self.active_gen)).is_some()
   self.open_writer_count = self.open_writer_count + 1
   let wr = builders_search::HistorySidecarWriter::open(self.active_gen_path, db_path)?
+  self.opened_had_seal = if self.active_is_new { false } else { wr.has_valid_seal(wall_ms=wall_ms) }
   self.writer = Some(wr)
   self.dirty = false
   self.need_prune_on_open = true
@@ -278,10 +279,11 @@ fn ReadIndexBuilder::prepare_history_writer(
   db_path : String,
   now : Int64,
   read_now_us : () -> Int64,
+  wall_ms : Int64,
   w_opt : Option[World],
   log_fn : Option[(String) -> Unit],
 ) -> Result[Option[builders_search::HistorySidecarWriter], builders_core::StepError] {
-  let wr = match state.ensure_writer_open(data, db_path, read_now_us) {
+  let wr = match state.ensure_writer_open(data, db_path, read_now_us, wall_ms) {
     Ok(x) => x
     Err(e) => {
       if is_busy_msg(e) {
@@ -298,9 +300,9 @@ fn ReadIndexBuilder::prepare_history_writer(
     }
   }
   if state.need_prune_on_open {
-    state.need_prune_on_open = false
     match wr.prune_abandoned_staged() {
       Ok(n) => {
+        state.need_prune_on_open = false
         if n > 0 {
           state.cnt_pruned = state.cnt_pruned + n
           state.dirty = true
@@ -308,9 +310,13 @@ fn ReadIndexBuilder::prepare_history_writer(
       }
       Err(e) => {
         if history_sidecar_needs_rotate(e) {
+          state.need_prune_on_open = false
           emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
           let _ = state.schedule_rotation(data, now, state.active_is_new)
           return Ok(None)
+        }
+        if !is_busy_msg(e) {
+          emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
         }
       }
     }
@@ -425,7 +431,7 @@ fn ReadIndexBuilder::step_history_sidecar(
               return Ok(false)
             }
             if e == "not_verified" || builders_search::history_sidecar_reason_code(e) == "sidecar_error" {
-              match self.prepare_history_writer(state, data, db_path, now, read_now_us, w_opt, log_fn)? {
+              match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
                 Some(_) => {
                   state.opened_had_seal = false
                   return Ok(false)
@@ -439,29 +445,28 @@ fn ReadIndexBuilder::step_history_sidecar(
     }
   }
   // Step 1: urgent queue (or due racy retry) always precedes background scan (max 1 file/step).
-  let urgent_item = match builders_search::pop_history_sidecar_urgent_path() {
-    Some(item) => Some((item.0, item.1, true))
+  let urgent_item = match builders_search::pop_history_sidecar_urgent_item() {
+    Some(item) => Some((item.0, item.1, true, item.2))
     None => match state.pop_due_racy_retry(now) {
-      Some(item) => Some((item.0, item.1, false))
+      Some(item) => Some((item.0, item.1, false, item.2))
       None => None
     }
   }
   match urgent_item {
-    Some((fpath, rt, from_urgent)) => {
+    Some((fpath, rt, from_urgent, force_rebuild)) => {
       if rt != "" {
+        let eff_force = force_rebuild || state.racy_retry_has_force_rebuild(fpath)
         let requeue = fn() -> Unit {
           if from_urgent {
-            builders_search::enqueue_history_sidecar_path(fpath, runtime=rt)
+            builders_search::enqueue_history_sidecar_path(fpath, runtime=rt, force_rebuild=eff_force)
           } else {
-            state.enqueue_racy_retry(fpath, rt, now)
+            state.enqueue_racy_retry(fpath, rt, now, force_rebuild=eff_force)
           }
         }
-        let wr = match self.prepare_history_writer(state, data, db_path, now, read_now_us, w_opt, log_fn) {
+        let wr = match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn) {
           Ok(Some(x)) => x
           Ok(None) => {
-            if state.backoff_until_ms <= now {
-              requeue()
-            }
+            requeue()
             return Ok(state.backoff_until_ms > now)
           }
           Err(e) => {
@@ -471,7 +476,10 @@ fn ReadIndexBuilder::step_history_sidecar(
             return Err(e)
           }
         }
-        match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, "urgent") {
+        if from_urgent || state.last_work_reason == "" {
+          state.last_work_reason = if from_urgent { "urgent" } else { "retry" }
+        }
+        match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, force_rebuild=eff_force, now_ms_fn=now_ms) {
           Ok(_) => return Ok(false)
           Err(e) => {
             if is_step_busy(e) {
@@ -569,7 +577,7 @@ fn ReadIndexBuilder::step_history_sidecar(
       }
     }
     if !state.scan_done && state.scan_path_idx < state.scan_paths.length() {
-      let wr = match self.prepare_history_writer(state, data, db_path, now, read_now_us, w_opt, log_fn)? {
+      let wr = match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
         Some(x) => x
         None => return Ok(state.backoff_until_ms > now)
       }
@@ -578,7 +586,10 @@ fn ReadIndexBuilder::step_history_sidecar(
       }
       let (fpath, rt) = state.scan_paths[state.scan_path_idx]
       state.scan_path_idx = state.scan_path_idx + 1
-      match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, "scan") {
+      if state.last_work_reason == "" {
+        state.last_work_reason = "scan"
+      }
+      match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, now_ms_fn=now_ms) {
         Ok(_) => return Ok(false)
         Err(e) => {
           if is_step_busy(e) && !state.scan_done && state.scan_path_idx > 0 {
@@ -610,7 +621,7 @@ fn ReadIndexBuilder::step_history_sidecar(
                 Err(e) if is_history_seal_busy_msg(e) => {
                   return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
                 }
-                Err(_) => ()
+                Err(e) => emit_history_sidecar_build_log(w_opt, log_fn, "error", e, old_gen, old_idx, old_delta, old_rebuilt, old_racy, old_pruned, old_blocks, 0L)
               }
               emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "compacted", old_gen, old_idx, old_delta, old_rebuilt, old_racy, old_pruned, old_blocks, 0L)
               return Ok(state.schedule_rotation(data, now, false))
@@ -620,12 +631,15 @@ fn ReadIndexBuilder::step_history_sidecar(
             if history_sidecar_needs_rotate(e) {
               emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
               return Ok(state.schedule_rotation(data, now, false))
+            } else {
+              emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
             }
           }
         }
       }
       let was_new = state.active_is_new
-      match state.seal_and_close_writer(data, was_new, read_wall(), read_now_us, w_opt, log_fn, if was_new { "cold" } else { "scan" }) {
+      let close_reason = if was_new { "cold" } else if state.last_work_reason != "" { state.last_work_reason } else { "scan" }
+      match state.seal_and_close_writer(data, was_new, read_wall(), read_now_us, w_opt, log_fn, close_reason) {
         Ok(()) => {
           state.consecutive_rebuilds = 0
           state.backoff_until_ms = 0L
@@ -666,7 +680,7 @@ fn ReadIndexBuilder::step_history_sidecar(
 }
 
 fn ReadIndexBuilder::index_one_history_sidecar_file(
-  _self : ReadIndexBuilder,
+  self : ReadIndexBuilder,
   wr : builders_search::HistorySidecarWriter,
   state : HistorySidecarWorkerState,
   data : String,
@@ -676,13 +690,23 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
   wall : Int64,
   w_opt : Option[World],
   log_fn : Option[(String) -> Unit],
-  reason : String,
+  force_rebuild~ : Bool = false,
+  now_ms_fn~ : () -> Int64 = host_shim::now_ms,
 ) -> Result[Bool, builders_core::StepError] {
+  if state.is_in_failed_cooldown(fpath, now) {
+    return Ok(true)
+  }
   let unpack = Some(fn(raw : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
     match host_shim::zstd_unpack_local(raw, max_bytes) {
       Some(res) => res
       None => Err("zstd_unpack_unavailable")
     }
+  })
+  let eff_force = force_rebuild || state.racy_retry_has_force_rebuild(fpath)
+  let cancel_cb = Some(fn() -> Bool {
+    host_runtime::cancelled(self.stop) ||
+    host_runtime::cancelled(self.parent_stop) ||
+    self.fg_writes.load() > 0
   })
   match wr.index_file(
     fpath,
@@ -692,49 +716,80 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
     world=w_opt,
     trust_append_only=false,
     wall_ms=wall,
+    force_rebuild=eff_force,
+    is_cancelled=cancel_cb,
   ) {
-    Ok(builders_search::HistoryIndexFileOutcome::UpToDate)
-    | Ok(builders_search::HistoryIndexFileOutcome::SkippedEmpty) => Ok(true)
+    Ok(builders_search::HistoryIndexFileOutcome::UpToDate) => {
+      if !eff_force { state.remove_racy_retry(fpath) }
+      Ok(true)
+    }
+    Ok(builders_search::HistoryIndexFileOutcome::SkippedEmpty) => {
+      state.remove_racy_retry(fpath)
+      Ok(true)
+    }
+    Ok(builders_search::HistoryIndexFileOutcome::Deleted) => {
+      state.clear_failed_cooldown(fpath)
+      state.remove_racy_retry(fpath)
+      state.cnt_pruned = state.cnt_pruned + 1
+      state.dirty = true
+      Ok(true)
+    }
     Ok(builders_search::HistoryIndexFileOutcome::SkippedRacy) => {
       state.cnt_skipped_racy = state.cnt_skipped_racy + 1
-      state.enqueue_racy_retry(fpath, rt, now)
+      state.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=eff_force)
       Ok(false)
     }
     Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => {
+      state.clear_failed_cooldown(fpath)
+      state.remove_racy_retry(fpath)
       state.cnt_indexed = state.cnt_indexed + 1
       state.cnt_blocks = state.cnt_blocks + blks.to_int64()
       state.dirty = true
       Ok(true)
     }
     Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, blks, _)) => {
+      state.clear_failed_cooldown(fpath)
+      if !eff_force { state.remove_racy_retry(fpath) }
       state.cnt_delta = state.cnt_delta + 1
       state.cnt_blocks = state.cnt_blocks + blks.to_int64()
       state.dirty = true
       Ok(true)
     }
     Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, blks, _)) => {
+      state.clear_failed_cooldown(fpath)
+      state.remove_racy_retry(fpath)
       state.cnt_rebuilt = state.cnt_rebuilt + 1
       state.cnt_blocks = state.cnt_blocks + blks.to_int64()
       state.dirty = true
       Ok(true)
     }
     Err(e) => {
+      if e == "cancelled" || e == "deadline_exceeded" {
+        if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
+          return Ok(false)
+        }
+        return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
+      }
       if is_busy_msg(e) {
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))
       }
       if history_sidecar_needs_rotate(e) {
         emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
-        let _ = state.schedule_rotation(data, now, state.active_is_new)
+        let _ = state.schedule_rotation(data, now_ms_fn(), state.active_is_new)
         return Ok(false)
       }
       if e == "file_changed" || e == "tail_file_changed" || e == "source_path_replaced" || e == "file_changed_during_index" {
         state.cnt_skipped_racy = state.cnt_skipped_racy + 1
-        state.enqueue_racy_retry(fpath, rt, now)
+        state.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=eff_force)
         return Ok(false)
       }
-      // Single-file parse/stat/zstd error should never stall or destroy the entire sidecar.
-      state.cnt_skipped_racy = state.cnt_skipped_racy + 1
-      emit_history_sidecar_build_log(w_opt, log_fn, "skipped", reason, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
+      if is_permanent_history_file_error(e) {
+        state.remove_racy_retry(fpath)
+        state.record_failed_cooldown(fpath, now_ms_fn())
+      } else {
+        state.enqueue_racy_retry(fpath, rt, now_ms_fn(), force_rebuild=eff_force)
+      }
+      emit_history_sidecar_build_log(w_opt, log_fn, "skipped", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
       Ok(false)
     }
   }

@@ -236,7 +236,7 @@ fn ops_screen_drive_software_request(op : String, params : base_codec::Json) -> 
   if op == "screen.uninstall" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     let scr_enc = match p_at(params, "screen") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    return OpResult::Ok(OpRequest::{ target: OpTarget::Station(station), method: "POST", path: "/screens/" + scr_enc + "/uninstall", body: Some(p_pick(params, ["app"])), fallback: None, effect: OpEffect::None })
+    return OpResult::Ok(OpRequest::{ target: OpTarget::Station(station), method: "POST", path: "/screens/" + scr_enc + "/uninstall", body: Some(p_pick(params, ["app", "name"])), fallback: None, effect: OpEffect::None })
   }
   if op == "screen.recordStart" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }

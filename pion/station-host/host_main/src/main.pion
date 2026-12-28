@@ -180,6 +180,13 @@ fn run_main(w : World) -> Int {
       return host_sessions::run_sandbox_bridge(w, args[1], args[3])
     }
   }
+  if args.length() >= 3 && (args[1] == "colab-sandbox" || {
+    let script = args[1].replace("\\", "/")
+    script.ends_with("/colab-sandbox.mjs") || script == "colab-sandbox.mjs"
+  }) {
+    let spec_json = if args.length() >= 4 { args[3] } else { "{}" }
+    return host_sessions::run_colab_sandbox(w, args[2], spec_json)
+  }
   if args.length() >= 2 && args[1] == "mcp-stdio" {
     return run_hooks_tui_command(HooksTuiCommand::McpStdio,args)
   }

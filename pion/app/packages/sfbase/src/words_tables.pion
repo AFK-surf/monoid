@@ -4396,16 +4396,13 @@ let words_keys : String =
 "web-pages.screen.curtainOff\u{1e}" +
 "web-pages.screen.curtainOn\u{1e}" +
 "web-pages.screen.curtainRefused\u{1e}" +
-"web-pages.screen.debug.app\u{1e}" +
 "web-pages.screen.debug.appRunning\u{1e}" +
-"web-pages.screen.debug.appearance\u{1e}" +
 "web-pages.screen.debug.appsLoading\u{1e}" +
 "web-pages.screen.debug.appsNone\u{1e}" +
 "web-pages.screen.debug.bioMatch\u{1e}" +
 "web-pages.screen.debug.bioNoMatch\u{1e}" +
 "web-pages.screen.debug.biometrics\u{1e}" +
-"web-pages.screen.debug.dark\u{1e}" +
-"web-pages.screen.debug.device\u{1e}" +
+"web-pages.screen.debug.darkMode\u{1e}" +
 "web-pages.screen.debug.done\u{1e}" +
 "web-pages.screen.debug.enrolled\u{1e}" +
 "web-pages.screen.debug.install\u{1e}" +
@@ -4413,7 +4410,6 @@ let words_keys : String =
 "web-pages.screen.debug.installKinds\u{1e}" +
 "web-pages.screen.debug.installed\u{1e}" +
 "web-pages.screen.debug.keysNote\u{1e}" +
-"web-pages.screen.debug.light\u{1e}" +
 "web-pages.screen.debug.location\u{1e}" +
 "web-pages.screen.debug.locationClear\u{1e}" +
 "web-pages.screen.debug.locationHint\u{1e}" +
@@ -4431,25 +4427,24 @@ let words_keys : String =
 "web-pages.screen.debug.push\u{1e}" +
 "web-pages.screen.debug.pushGo\u{1e}" +
 "web-pages.screen.debug.pushHint\u{1e}" +
+"web-pages.screen.debug.pushSample\u{1e}" +
 "web-pages.screen.debug.pushed\u{1e}" +
-"web-pages.screen.debug.recordNote\u{1e}" +
+"web-pages.screen.debug.recordNone\u{1e}" +
 "web-pages.screen.debug.recordSaved\u{1e}" +
 "web-pages.screen.debug.recordSaving\u{1e}" +
 "web-pages.screen.debug.recordStart\u{1e}" +
 "web-pages.screen.debug.recordStop\u{1e}" +
 "web-pages.screen.debug.relaunch\u{1e}" +
-"web-pages.screen.debug.relaunchOther\u{1e}" +
 "web-pages.screen.debug.relaunched\u{1e}" +
 "web-pages.screen.debug.shotCopied\u{1e}" +
-"web-pages.screen.debug.statusBar\u{1e}" +
-"web-pages.screen.debug.statusReal\u{1e}" +
-"web-pages.screen.debug.statusTidy\u{1e}" +
 "web-pages.screen.debug.textDefault\u{1e}" +
 "web-pages.screen.debug.textLarge\u{1e}" +
 "web-pages.screen.debug.textLargest\u{1e}" +
 "web-pages.screen.debug.textSize\u{1e}" +
 "web-pages.screen.debug.textSmall\u{1e}" +
+"web-pages.screen.debug.tidyBar\u{1e}" +
 "web-pages.screen.debug.uninstall\u{1e}" +
+"web-pages.screen.debug.uninstallText\u{1e}" +
 "web-pages.screen.debug.uninstalled\u{1e}" +
 "web-pages.screen.debug.volume\u{1e}" +
 "web-pages.screen.debug.volumeDown\u{1e}" +
@@ -10167,16 +10162,13 @@ let zh_packed : String =
 "关闭隐私幕布\u{1e}" +
 "隐私幕布已开启\u{1e}" +
 "Mac 没能开启隐私幕布：可能有应用正处于安全输入（如密码框），关闭后再试\u{1e}" +
-"App\u{1e}" +
 "运行中\u{1e}" +
-"外观\u{1e}" +
 "正在读取 App…\u{1e}" +
 "这台模拟器上还没有装 App。\u{1e}" +
 "匹配\u{1e}" +
 "不匹配\u{1e}" +
 "面容 / 指纹\u{1e}" +
-"深色\u{1e}" +
-"设备\u{1e}" +
+"深色模式\u{1e}" +
 "已完成\u{1e}" +
 "已录入\u{1e}" +
 "安装 App\u{1e}" +
@@ -10184,7 +10176,6 @@ let zh_packed : String =
 ".ipa 或 .zip\u{1e}" +
 "已安装并启动：{name}\u{1e}" +
 "iOS 27 模拟器上，中文这类电脑键盘直接打不出的内容：这台模拟器开着 Device Hub 窗口时会直接粘贴；没开时会进模拟器的剪贴板，再长按输入框点“粘贴”。\u{1e}" +
-"浅色\u{1e}" +
 "定位\u{1e}" +
 "清除定位\u{1e}" +
 "纬度, 经度\u{1e}" +
@@ -10200,27 +10191,26 @@ let zh_packed : String =
 "收起右栏\u{1e}" +
 "展开右栏\u{1e}" +
 "推送通知\u{1e}" +
-"发给应用\u{1e}" +
+"发给哪个 App\u{1e}" +
 "通知内容\u{1e}" +
+"测试通知\u{1e}" +
 "已发给 {name}\u{1e}" +
-"录制中…\u{1e}" +
+"录屏已经停了，这里没有录像可存，需要就再录一次\u{1e}" +
 "正在存到“下载”文件夹，进度在传输列表里\u{1e}" +
 "正在保存录屏…\u{1e}" +
 "录屏\u{1e}" +
 "结束录屏并保存\u{1e}" +
 "重启 App\u{1e}" +
-"重启 App：{name}\u{1e}" +
 "已重启 {name}\u{1e}" +
 "截图已复制\u{1e}" +
-"状态栏\u{1e}" +
-"真实\u{1e}" +
-"整洁（9:41）\u{1e}" +
 "默认\u{1e}" +
 "大\u{1e}" +
 "特大\u{1e}" +
 "文字大小\u{1e}" +
 "小\u{1e}" +
+"整洁状态栏（9:41）\u{1e}" +
 "卸载 App\u{1e}" +
+"「{name}」和它的数据会从设备上删除，无法恢复。\u{1e}" +
 "已卸载 {name}\u{1e}" +
 "音量\u{1e}" +
 "音量减\u{1e}" +
@@ -15938,16 +15928,13 @@ let zh_tw_packed : String =
 "關閉隱私幕布\u{1e}" +
 "隱私幕布已開啟\u{1e}" +
 "Mac 沒能開啟隱私幕布：可能有應用程式正處於安全輸入（如密碼欄位），關閉後再試\u{1e}" +
-"App\u{1e}" +
 "執行中\u{1e}" +
-"外觀\u{1e}" +
 "正在讀取 App…\u{1e}" +
 "這台模擬器上還沒有安裝 App。\u{1e}" +
 "相符\u{1e}" +
 "不相符\u{1e}" +
 "臉部 / 指紋\u{1e}" +
-"深色\u{1e}" +
-"裝置\u{1e}" +
+"深色模式\u{1e}" +
 "已完成\u{1e}" +
 "已登錄\u{1e}" +
 "安裝 App\u{1e}" +
@@ -15955,7 +15942,6 @@ let zh_tw_packed : String =
 ".ipa 或 .zip\u{1e}" +
 "已安裝並啟動：{name}\u{1e}" +
 "iOS 27 模擬器上，中文這類電腦鍵盤直接打不出的內容：這台模擬器開著 Device Hub 視窗時會直接貼上；沒開時會進模擬器的剪貼簿，再長按輸入框點「貼上」。\u{1e}" +
-"淺色\u{1e}" +
 "定位\u{1e}" +
 "清除定位\u{1e}" +
 "緯度, 經度\u{1e}" +
@@ -15971,27 +15957,26 @@ let zh_tw_packed : String =
 "收起右欄\u{1e}" +
 "展開右欄\u{1e}" +
 "推播通知\u{1e}" +
-"傳送給應用程式\u{1e}" +
+"傳送給哪個 App\u{1e}" +
 "通知內容\u{1e}" +
+"測試通知\u{1e}" +
 "已傳送給 {name}\u{1e}" +
-"錄製中…\u{1e}" +
+"螢幕錄影已經停了，這裡沒有影片可存，需要就再錄一次\u{1e}" +
 "正在存到「下載」資料夾，進度在傳輸清單裡\u{1e}" +
 "正在儲存螢幕錄影…\u{1e}" +
 "螢幕錄影\u{1e}" +
 "結束螢幕錄影並儲存\u{1e}" +
 "重新啟動 App\u{1e}" +
-"重新啟動 App：{name}\u{1e}" +
 "已重新啟動 {name}\u{1e}" +
 "截圖已複製\u{1e}" +
-"狀態列\u{1e}" +
-"真實\u{1e}" +
-"整潔（9:41）\u{1e}" +
 "預設\u{1e}" +
 "大\u{1e}" +
 "特大\u{1e}" +
 "文字大小\u{1e}" +
 "小\u{1e}" +
+"整潔狀態列（9:41）\u{1e}" +
 "解除安裝 App\u{1e}" +
+"「{name}」和它的資料會從裝置上刪除，無法復原。\u{1e}" +
 "已解除安裝 {name}\u{1e}" +
 "音量\u{1e}" +
 "調低音量\u{1e}" +
@@ -21709,16 +21694,13 @@ let en_packed : String =
 "Turn off privacy curtain\u{1e}" +
 "Privacy curtain on\u{1e}" +
 "The Mac couldn't turn on the privacy curtain. An app may be using secure input (such as a password field); close it and try again\u{1e}" +
-"App\u{1e}" +
 "Running\u{1e}" +
-"Appearance\u{1e}" +
 "Reading apps…\u{1e}" +
 "No apps are installed on this simulator yet.\u{1e}" +
 "Matching face or finger\u{1e}" +
 "Non-matching\u{1e}" +
 "Face ID / Touch ID\u{1e}" +
-"Dark\u{1e}" +
-"Device\u{1e}" +
+"Dark mode\u{1e}" +
 "Done\u{1e}" +
 "Enrolled\u{1e}" +
 "Install an app\u{1e}" +
@@ -21726,7 +21708,6 @@ let en_packed : String =
 ".ipa or .zip\u{1e}" +
 "Installed and started: {name}\u{1e}" +
 "On iOS 27 simulators, text this keyboard can't type directly, like Chinese, pastes by itself while this simulator has a Device Hub window open. Otherwise it goes to the simulator's clipboard: hold the field and tap Paste.\u{1e}" +
-"Light\u{1e}" +
 "Location\u{1e}" +
 "Clear location\u{1e}" +
 "Latitude, longitude\u{1e}" +
@@ -21741,28 +21722,27 @@ let en_packed : String =
 "Debug\u{1e}" +
 "Hide the side panel\u{1e}" +
 "Show the side panel\u{1e}" +
-"Notification\u{1e}" +
+"Push notification\u{1e}" +
 "Send to an app\u{1e}" +
 "What it says\u{1e}" +
+"Test notification\u{1e}" +
 "Sent to {name}\u{1e}" +
-"Recording…\u{1e}" +
+"The recording had already ended, with nothing to save here. Record again if you need one\u{1e}" +
 "Going to your Downloads; its progress is under Transfers\u{1e}" +
 "Saving the recording…\u{1e}" +
 "Record the screen\u{1e}" +
 "Stop and save\u{1e}" +
 "Restart app\u{1e}" +
-"Restart app: {name}\u{1e}" +
 "Restarted {name}\u{1e}" +
 "Screenshot copied\u{1e}" +
-"Status bar\u{1e}" +
-"As it is\u{1e}" +
-"Tidy (9:41)\u{1e}" +
 "Default\u{1e}" +
 "Large\u{1e}" +
 "Largest\u{1e}" +
 "Text size\u{1e}" +
 "Small\u{1e}" +
+"Status bar at 9:41\u{1e}" +
 "Uninstall an app\u{1e}" +
+"“{name}” and its data will be deleted from the device. This can't be undone.\u{1e}" +
 "{name} uninstalled\u{1e}" +
 "Volume\u{1e}" +
 "Volume down\u{1e}" +
@@ -27480,16 +27460,13 @@ let ja_packed : String =
 "プライバシーカーテンをオフ\u{1e}" +
 "プライバシーカーテン オン\u{1e}" +
 "Mac でプライバシーカーテンをオンにできませんでした。安全な入力中のアプリ（パスワード欄など）があれば閉じてからもう一度お試しください\u{1e}" +
-"App\u{1e}" +
 "実行中\u{1e}" +
-"外観\u{1e}" +
 "App を読み込み中…\u{1e}" +
 "このシミュレータにはまだ App がインストールされていません。\u{1e}" +
 "一致\u{1e}" +
 "不一致\u{1e}" +
 "Face ID / Touch ID\u{1e}" +
-"ダーク\u{1e}" +
-"デバイス\u{1e}" +
+"ダークモード\u{1e}" +
 "完了\u{1e}" +
 "登録済み\u{1e}" +
 "App をインストール\u{1e}" +
@@ -27497,7 +27474,6 @@ let ja_packed : String =
 ".ipa または .zip\u{1e}" +
 "インストールして起動しました：{name}\u{1e}" +
 "iOS 27 シミュレータでは、日本語や中国語などキーボードから直接入力できない文字は、Device Hub ウィンドウが開いていれば自動で貼り付けられます。開いていない場合はシミュレータのクリップボードに入るため、入力欄を長押しして「ペースト」をタップしてください。\u{1e}" +
-"ライト\u{1e}" +
 "位置情報\u{1e}" +
 "位置情報を消去\u{1e}" +
 "緯度, 経度\u{1e}" +
@@ -27515,25 +27491,24 @@ let ja_packed : String =
 "プッシュ通知\u{1e}" +
 "App に送信\u{1e}" +
 "通知の内容\u{1e}" +
+"テスト通知\u{1e}" +
 "{name} に送信しました\u{1e}" +
-"収録中…\u{1e}" +
+"画面収録はすでに終了していて、ここに保存できる動画はありません。必要ならもう一度収録してください\u{1e}" +
 "「ダウンロード」フォルダに保存中です。進行状況は転送リストで確認できます\u{1e}" +
 "画面収録を保存中…\u{1e}" +
 "画面収録\u{1e}" +
 "収録を終了して保存\u{1e}" +
 "App を再起動\u{1e}" +
-"App を再起動：{name}\u{1e}" +
 "{name} を再起動しました\u{1e}" +
 "スクリーンショットをコピーしました\u{1e}" +
-"ステータスバー\u{1e}" +
-"そのまま\u{1e}" +
-"クリーン（9:41）\u{1e}" +
 "標準\u{1e}" +
 "大\u{1e}" +
 "最大\u{1e}" +
 "文字サイズ\u{1e}" +
 "小\u{1e}" +
+"ステータスバー 9:41\u{1e}" +
 "App をアンインストール\u{1e}" +
+"「{name}」とそのデータがデバイスから削除されます。この操作は元に戻せません。\u{1e}" +
 "{name} をアンインストールしました\u{1e}" +
 "音量\u{1e}" +
 "音量を下げる\u{1e}" +
@@ -33251,16 +33226,13 @@ let ko_packed : String =
 "개인정보 가림막 끄기\u{1e}" +
 "개인정보 가림막 켜짐\u{1e}" +
 "Mac에서 개인정보 가림막을 켜지 못했습니다. 보안 입력 중인 앱(암호 입력란 등)이 있으면 닫고 다시 시도하세요\u{1e}" +
-"앱\u{1e}" +
 "실행 중\u{1e}" +
-"화면 모드\u{1e}" +
 "앱 불러오는 중…\u{1e}" +
 "이 시뮬레이터에 아직 설치된 앱이 없습니다.\u{1e}" +
 "일치\u{1e}" +
 "불일치\u{1e}" +
 "Face ID / Touch ID\u{1e}" +
-"다크\u{1e}" +
-"기기\u{1e}" +
+"다크 모드\u{1e}" +
 "완료\u{1e}" +
 "등록됨\u{1e}" +
 "앱 설치\u{1e}" +
@@ -33268,7 +33240,6 @@ let ko_packed : String =
 ".ipa 또는 .zip\u{1e}" +
 "설치 및 실행됨: {name}\u{1e}" +
 "iOS 27 시뮬레이터에서 중국어 등 키보드로 직접 입력할 수 없는 텍스트는 이 시뮬레이터에 Device Hub 창이 열려 있을 때 자동으로 붙여넣어집니다. 열려 있지 않으면 시뮬레이터 클립보드로 들어가므로 입력란을 길게 눌러 ‘붙여넣기’를 탭하세요.\u{1e}" +
-"라이트\u{1e}" +
 "위치\u{1e}" +
 "위치 지우기\u{1e}" +
 "위도, 경도\u{1e}" +
@@ -33286,25 +33257,24 @@ let ko_packed : String =
 "푸시 알림\u{1e}" +
 "앱에 보내기\u{1e}" +
 "알림 내용\u{1e}" +
+"테스트 알림\u{1e}" +
 "{name}에 전송됨\u{1e}" +
-"녹화 중…\u{1e}" +
+"녹화가 이미 끝나 여기에 저장할 영상이 없습니다. 필요하면 다시 녹화하세요\u{1e}" +
 "‘다운로드’ 폴더에 저장하는 중이며, 진행 상태는 전송 목록에서 확인할 수 있습니다\u{1e}" +
 "녹화 파일 저장 중…\u{1e}" +
 "화면 녹화\u{1e}" +
 "녹화 종료 및 저장\u{1e}" +
 "앱 재시작\u{1e}" +
-"앱 재시작: {name}\u{1e}" +
 "{name} 재시작됨\u{1e}" +
 "스크린샷 복사됨\u{1e}" +
-"상태 표시줄\u{1e}" +
-"실제 상태\u{1e}" +
-"깔끔하게 (9:41)\u{1e}" +
 "기본\u{1e}" +
 "크게\u{1e}" +
 "가장 크게\u{1e}" +
 "텍스트 크기\u{1e}" +
 "작게\u{1e}" +
+"상태 표시줄 9:41\u{1e}" +
 "앱 제거\u{1e}" +
+"“{name}” 앱과 데이터가 기기에서 삭제되며 복구할 수 없습니다.\u{1e}" +
 "{name} 제거됨\u{1e}" +
 "음량\u{1e}" +
 "음량 낮추기\u{1e}" +

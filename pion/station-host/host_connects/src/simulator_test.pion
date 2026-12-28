@@ -148,6 +148,9 @@ test "parity(sim-debug): log decoding, installed/running apps sorting, and log s
   debug_assert(tab_string(apps[0], "id") == "fail.still.b" && tab_string(apps[0], "name") == "Beta" && base_codec::json_get(apps[0], "running") is Some(Bool(true)), "running app sorted first")
   debug_assert(tab_string(apps[1], "id") == "fail.still.a" && tab_string(apps[1], "name") == "Alpha" && base_codec::json_get(apps[1], "running") is Some(Bool(false)), "CFBundleName fallback")
   debug_assert(tab_string(apps[2], "id") == "fail.still.c" && tab_string(apps[2], "name") == "fail.still.c" && base_codec::json_get(apps[2], "running") is Some(Bool(false)), "id fallback")
+  // One is there by its id, and by the name it was shown by where that is said: renamed since, it is not that one.
+  debug_assert(simulator_app_there(apps, "fail.still.b", "") && simulator_app_there(apps, "fail.still.b", "Beta") && simulator_app_there(apps, "fail.still.c", "fail.still.c"), "there by its id and its name")
+  debug_assert(!simulator_app_there(apps, "fail.still.b", "Alpha") && !simulator_app_there(apps, "fail.still.d", "") && !simulator_app_there(apps, "", ""), "renamed, gone or not said is not there")
 
   // 3. SimulatorDebug::read single stream enqueue, incremental cursor, restart after end, forget_logs
   let dbg = match SimulatorDebug::new() { Ok(d) => d; Err(e) => { debug_assert(false, e); return } }

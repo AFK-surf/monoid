@@ -1,6 +1,6 @@
 // A Google Colab account's machines for its quota (`station/src/accounts/colab.ts` `fetchColabAssignments`,
 // `colabPoolVms`, `colabMachines`): Colab's `GET /tun/m/assignments`, each matched to this station's pool
-// (`<data>/colab`, colab-sandbox.mjs) where it started it; and the chat whose task holds one, told to a viewer of that
+// (`<data>/colab`, colab_sandbox.pion) where it started it; and the chat whose task holds one, told to a viewer of that
 // chat's workspace alone (`colabPoolHeld`, `colabQuotaSeen`).
 
 import "base_codec"
@@ -54,7 +54,7 @@ fn fetch_colab_assignments_with(
   Some(out)
 }
 
-/// Names colab-sandbox.mjs gives its VMs (`<gpu>-<hex>`): nothing else is read as a file name under the pool.
+/// Names colab_sandbox.pion gives its VMs (`<gpu>-<hex>`): nothing else is read as a file name under the pool.
 fn colab_pool_vm_name_ok(vm : String) -> Bool {
   if vm.length() == 0 || vm.length() > 64 { return false }
   for i in 0..<vm.length() {
@@ -77,7 +77,7 @@ fn colab_js_number(d : Double) -> base_codec::Json {
   if d == d.to_int64().to_double() && d < 9007199254740992.0 { base_codec::json_int64(d.to_int64()) } else { base_codec::json_num(d) }
 }
 
-/// The VMs this station's Colab pool (`pool`: colab-sandbox.mjs's state.json and the CLI's `vms/<vm>.json`, whose
+/// The VMs this station's Colab pool (`pool`: colab_sandbox.pion's state.json and the CLI's `vms/<vm>.json`, whose
 /// `endpoint` is the name Colab lists) started on `account`, by endpoint: when it started each (one with no time of its
 /// own is left out). Not the chat it is held for: a quota is one answer for every viewer of the profile, in each
 /// workspace it serves, and that chat may be another station's or another workspace's (`colab_pool_held` says it, to

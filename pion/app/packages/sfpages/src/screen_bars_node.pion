@@ -21,14 +21,15 @@ import "view"
 /// the ink at 10% under it while `lit` (the keyboard up, 控制, 全屏), the hover's under the hand; pressed, `press`. The
 /// node (what a panel it opens stands beside). In a pane's own bar (ScreenPage's `tab_pads`, 远程's), a bar's key: 32,
 /// its icon 16, its corner the window's where it stands there (sf's bar_keys_link), as a page's bar's keys. `busy` (one
-/// that does a thing, no toggle): what it does is under way, a spinner in its icon's place, pressed by nothing.
-/// `disabled`: held, in its place, quiet and pressed by nothing (what it would do waits for what turns elsewhere).
-fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, side? : Double, in_bar? : Bool, busy? : () -> Bool, disabled? : () -> Bool) -> view::View {
+/// that does a thing, no toggle): what it does is under way, a spinner in its icon's place, pressed by nothing. `going`:
+/// that spinner for what was set going in the panel it opens, opened all the same.
+fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, side? : Double, in_bar? : Bool, busy? : () -> Bool, going? : () -> Bool) -> view::View {
   let lit = match lit { Some(x) => x, None => fn() { false } }
   let side = match side { Some(x) => x, None => round_side }
   let in_bar = match in_bar { Some(x) => x, None => false }
+  let at_work = if busy is Some(_) { busy } else { going }
 
-  sf::action_box_node(parent, label, on?=if busy is Some(_) { Option::None } else { Some(lit) }, busy?=busy, disabled?=disabled, press, fn(v) {
+  sf::action_box_node(parent, label, on?=if busy is Some(_) { Option::None } else { Some(lit) }, busy?=busy, press, fn(v) {
     let pane = in_bar && pg.tab_pads is Some(_) && side == round_side
     let side = if pane { if sf::comma_look_now() { sf::bar_key_side() } else { round_bar_side } } else { side }
     v
@@ -48,20 +49,13 @@ fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, 
     .lies_along(.Is(.Middle), loc="src/sfpages/screen_bars_node.pion@stillfail")
     .ground(.By(fn() { if lit() { sf::alpha(ui::tree_theme().color(.Fg), 0.1) } else { 0L } }), loc="src/sfpages/screen_bars_node.pion@stillfail")
     |> ignore
-    key_held_node(v, disabled)
     sf::hover_ground_node(v, on=sf::at_rest(busy), lit=Some(fn() { v.pointed() || v.press_shown() || v.focus_shown() }))
     let across = if pane { round_bar_icon } else { round_icon }
     let ink = fn() { ui::tree_theme().color(.Fg) }
     let mark = sf::icon_node(v, "", across, .By(ink), name_now=icon, loc="src/sfpages/screen_bars_node.pion@stillfail")
-    if busy is Some(b) { sf::icon_at_work_node(v, mark, across, ink, b, loc="src/sfpages/screen_bars_node.pion@stillfail") }
+    if at_work is Some(b) { sf::icon_at_work_node(v, mark, across, ink, b, loc="src/sfpages/screen_bars_node.pion@stillfail") }
     sf::tip_node(pg.tips, v, label) |> ignore
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-}
-
-///|
-/// Key `v` of the page's, held while `disabled`: as quiet as the library's icon keys are then.
-fn key_held_node(v : view::View, disabled : Option[() -> Bool]) -> Unit {
-  if disabled is Some(held) { v.alpha(.By(fn() { if held() { sf::control_off_alpha } else { 1.0 } }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore }
 }
 
 ///|
@@ -78,15 +72,15 @@ fn screen_asked(from : view::View, pg : ScreenPage, keys : Array[String], open :
 }
 
 ///|
-/// 控制中心 as a round button (the bar's, the rail's, the folded tools') in `parent`: pressed, its panel beside it; or a
-/// simulator's 日志 or 重启 App where a fixture asked for them.
+/// 控制中心 as a round button (the bar's, the rail's, the folded tools') in `parent`: pressed, its panel beside it; or one
+/// of a simulator's 调试 where a fixture asked for it.
 fn center_button_node(parent : view::View, pg : ScreenPage, in_bar? : Bool) -> Unit {
   let in_bar = match in_bar { Some(v) => v, None => false }
 
   let b = screen_round_node(parent, pg, fn() { "sliders" }, fn() { sf::t("web-pages.screen.panel") }, fn(b) {
     center_open(pg, .Node(b), "center")
   }, in_bar=in_bar)
-  screen_asked(b, pg, ["center", "logs", "apps", "display"], fn(asked) { center_open(pg, .Node(b), asked) })
+  screen_asked(b, pg, ["center", "debug", "more", "logs", "apps", "display"], fn(asked) { center_open(pg, .Node(b), asked) })
   // (how its station is reached, read once as the screen comes live and then let go of, what it said kept: in hand as
   // the panel opens, whichever bar this is in, its 连接 line never changed by a first answer. The panel reads it on
   // while it is open)
@@ -98,17 +92,30 @@ fn center_button_node(parent : view::View, pg : ScreenPage, in_bar? : Bool) -> U
 }
 
 ///|
-/// 控制中心's panel beside what opened it (`from`); a fixture's asked `logs` or `apps`, a simulator's panel in its place.
+/// 控制中心's panel beside what opened it (`from`); a fixture's asked `debug`, `more`, `logs` or `apps`, that one of a
+/// simulator's 调试 in its place.
 fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   let s = pg.s
   let u = pg.u
-  if asked == "logs" {
-    debug_logs_open(s, u, from)
-    return
-  }
-  if asked == "apps" {
-    debug_apps_open(s, u, from)
-    return
+  let at = debug_at(from)
+  match asked {
+    "debug" => {
+      debug_open(s, u, from)
+      return
+    }
+    "more" => {
+      debug_more_open(s, u, at)
+      return
+    }
+    "logs" => {
+      debug_logs_open(s, u, at)
+      return
+    }
+    "apps" => {
+      debug_restart_open(s, u, at)
+      return
+    }
+    _ => ()
   }
   // (a fixture's 受控端显示, as 控制中心's row opens it)
   if asked == "display" {
@@ -697,7 +704,7 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         r.show(at_once=true, fn() { s.open_said() }, fn(k) {
           let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "sliders", label: sf::t("web-pages.screen.panel"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion@stillfail")
           t.on_press(fn() { center_open(pg, .Node(t), "center") }) |> ignore
-          screen_asked(t, pg, ["center", "logs", "apps"], fn(asked) { center_open(pg, .Node(t), asked) })
+          screen_asked(t, pg, ["center", "debug", "more", "logs", "apps"], fn(asked) { center_open(pg, .Node(t), asked) })
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         r.show(at_once=true, fn() { s.taking_over_now() }, fn(k) { take_over_node(k, pg, in_bar=true, placed=false) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // (alone in a window of this run beside the first: 收入远程标签栏, the screen a tab of 远程's there (实验性功能's

@@ -6,6 +6,7 @@ import "motion"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "view"
 
@@ -16,8 +17,8 @@ import "view"
 
 ///|
 /// The viewer in a computer's window, a moment after it opened (正在连接 said by then, the frame round it still).
-fn mouse_rig() -> ScreenRig {
-  let r = screen_rig(w=1280.0, h=800.0, platform=0)
+fn mouse_rig(doing? : signals::Signal[Option[codec::Json]]) -> ScreenRig {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, doing?=doing)
   r.t.run_for(sf::later_ms)
   r
 }
@@ -777,6 +778,8 @@ fn ScreenRig::key_in(self : ScreenRig, down : Bool, key : String, code : String,
     tab_pads: Option::None,
     pane_width: Option::None,
     on_window: Option::None,
+    beside: signals::signal(false),
+    by_device: signals::signal(false),
   }
   screen_keys_in(pg, .Key(down, key, code, mods))
   self.t.draw()

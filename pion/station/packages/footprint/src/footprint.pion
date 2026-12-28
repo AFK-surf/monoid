@@ -23,6 +23,7 @@ extern "C" fn sfp_free(ptr : Ptr) -> Unit
 let MANIFEST_UP : Int = 8
 let HEAD_BYTES : Int = 512
 let MAX_DEPTH : Int = 32
+let KIND_FILE : Int64 = 1.to_int64()
 let KIND_DIR : Int64 = 2.to_int64()
 let CARGO_SIG : String = "Signature: 8a477f597d28d172789f06886806bc55"
 let CARGO_LINE : String = "# This file is a cache directory tag created by cargo."
@@ -295,6 +296,11 @@ fn Measure::exists_raw(self : Measure, path : String) -> Bool {
   f(path)
 }
 
+fn Measure::is_file_raw(self : Measure, path : String) -> Bool {
+  let st = self.lstat_raw(path)
+  st.code == 0 && st.kind == KIND_FILE
+}
+
 fn Measure::is_dir_raw(self : Measure, path : String) -> Bool {
   let f = self.ops.is_dir
   f(path)
@@ -391,10 +397,24 @@ fn Measure::rebuildable(self : Measure, parent : String, name : String, path : S
     self.exists_raw(join_path(self.sep, parent, "build.gradle.kts")) {
       return true
     }
+  } else if name == ".zig-cache" {
+    if self.is_file_raw(join_path(self.sep, parent, "build.zig")) ||
+    self.is_file_raw(join_path(self.sep, parent, "build.zig.zon")) {
+      return true
+    }
   } else if name == "build" {
     if self.exists_raw(join_path(self.sep, parent, "build.gradle")) ||
     self.exists_raw(join_path(self.sep, parent, "build.gradle.kts")) {
       return true
+    }
+    if parent == ".lake" ||
+    parent.ends_with("/.lake") ||
+    (self.sep == "\\" && parent.ends_with("\\.lake")) {
+      let lake_root = path_up(self.sep, parent)
+      if self.is_file_raw(join_path(self.sep, lake_root, "lakefile.lean")) ||
+      self.is_file_raw(join_path(self.sep, lake_root, "lakefile.toml")) {
+        return true
+      }
     }
   } else if name == "_build" {
     if self.exists_raw(join_path(self.sep, parent, "mix.exs")) || self.moon_above(parent) {

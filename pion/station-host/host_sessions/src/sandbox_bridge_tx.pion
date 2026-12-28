@@ -1,0 +1,407 @@
+// Chunked, backpressure-aware stdin send queue for `sandbox_bridge.pion`.
+//
+// `station_sys::ChildProcess::write_stdin` rejects any single write or queued backlog above
+// `STS_STDIN_QUEUE_MAX` (64 MiB) by returning `false`.
+//
+// Design (strictly `Send`-clean in Pion):
+// - `SbxTxShared` is `Send` and shared with the port-forwarder thread:
+//   `gate : Mutex[SbxTxGate]` (Bool fields only), `child_mu : Mutex[ChildProcess]`, and
+//   `ctrl_ch : Channel[String]` (base64-encoded raw frame bytes).
+// - `SbxTxLocal` lives exclusively on the main event loop thread: it holds the in-flight frame
+//   (`cur`, `cur_off`), priority `signal_frames`, local `ctrl_frames` (ping/close), and lazy
+//   `items` (reading one queued file from disk at a time so peak RAM is one file, not 512 MiB).
+// - Lock ordering: always `gate` -> `child_mu`; never sleep under a lock.
+// - In steady state (`!gate.main_busy`), the port forwarder writes directly under `gate` +
+//   `child_mu` for zero latency. If a chunk hits backpressure (`write_stdin == false`), it queues
+//   only the unsent remainder in `ctrl_ch` and sets `gate.main_busy = true; gate.partial_ctrl = true`
+//   so the main loop finishes that exact frame before emitting any signal or queued item.
+
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_sys"
+
+fn sbx_t_signal() -> Int { 3 }
+fn sbx_tx_chunk() -> Int { 1048576 }
+fn sbx_ctrl_ch_cap() -> Int { 512 }
+fn sbx_silent_ms() -> Int64 { 30000L }
+
+enum SbxTxItem {
+  Link(String, String)
+  File(String, String, Int64, Bool)
+  Want(String)
+  Raw(Bytes)
+}
+
+struct SbxTxGate {
+  mut main_busy : Bool
+  mut partial_ctrl : Bool
+  mut ssh_exited : Bool
+  mut stdin_closed : Bool
+}
+
+struct SbxTxShared {
+  gate : Mutex[SbxTxGate]
+  child_mu : Mutex[station_sys::ChildProcess]
+  ctrl_ch : Channel[String]
+}
+
+struct SbxTxLocal {
+  mut cur : Bytes
+  mut cur_off : Int
+  mut init_started : Bool
+  signal_frames : Array[Bytes]
+  mut signal_head : Int
+  ctrl_frames : Array[Bytes]
+  mut ctrl_head : Int
+  items : Array[SbxTxItem]
+  mut items_head : Int
+  mut close_after_drain : Bool
+}
+
+fn sbx_tx_shared_new(child : station_sys::ChildProcess) -> SbxTxShared {
+  SbxTxShared::{
+    gate: Mutex::new(SbxTxGate::{
+      main_busy: false,
+      partial_ctrl: false,
+      ssh_exited: false,
+      stdin_closed: false,
+    }),
+    child_mu: Mutex::new(child),
+    ctrl_ch: Channel::new(sbx_ctrl_ch_cap()),
+  }
+}
+
+fn sbx_tx_local_new() -> SbxTxLocal {
+  SbxTxLocal::{
+    cur: Bytes::new(0),
+    cur_off: 0,
+    init_started: false,
+    signal_frames: [],
+    signal_head: 0,
+    ctrl_frames: [],
+    ctrl_head: 0,
+    items: [],
+    items_head: 0,
+    close_after_drain: false,
+  }
+}
+
+fn sbx_ping_interval_ms(silent_ms : Int64) -> Int64 {
+  let third = silent_ms / 3L
+  if third < 50L { 50L } else if third > 10000L { 10000L } else { third }
+}
+
+fn sbx_tx_compact_bytes(arr : Array[Bytes], head : Int) -> Int {
+  if head <= 0 { return 0 }
+  if head >= arr.length() {
+    arr.clear()
+    return 0
+  }
+  if head < 64 && head * 2 < arr.length() { return head }
+  let kept : Array[Bytes] = []
+  for i in head..<arr.length() { kept.push(arr[i]) }
+  arr.clear()
+  for b in kept { arr.push(b) }
+  0
+}
+
+fn sbx_tx_compact_items(arr : Array[SbxTxItem], head : Int) -> Int {
+  if head <= 0 { return 0 }
+  if head >= arr.length() {
+    arr.clear()
+    return 0
+  }
+  if head < 128 && head * 2 < arr.length() { return head }
+  let kept : Array[SbxTxItem] = []
+  for i in head..<arr.length() { kept.push(arr[i]) }
+  arr.clear()
+  for it in kept { arr.push(it) }
+  0
+}
+
+fn sbx_tx_clear_local(loc : SbxTxLocal) -> Unit {
+  loc.cur = Bytes::new(0)
+  loc.cur_off = 0
+  loc.signal_frames.clear()
+  loc.signal_head = 0
+  loc.ctrl_frames.clear()
+  loc.ctrl_head = 0
+  loc.items.clear()
+  loc.items_head = 0
+}
+
+fn sbx_tx_materialize_item(item : SbxTxItem) -> Option[Bytes] {
+  match item {
+    SbxTxItem::Link(mapped, target) => {
+      let hdr = base_codec::json_obj([
+        ("path", base_codec::json_str(mapped)),
+        ("link", base_codec::json_str(target)),
+      ])
+      Some(sbx_frame(SBX_T_PUT, 0, sbx_packed(hdr, Bytes::new(0))))
+    }
+    SbxTxItem::File(local_path, mapped, mtime_ms, exec) => match station_sys::read_file_strict(local_path) {
+      Ok(fbytes) => {
+        let hdr = base_codec::json_obj([
+          ("path", base_codec::json_str(mapped)),
+          ("mtime", base_codec::json_int64(mtime_ms)),
+          ("exec", base_codec::json_bool(exec)),
+        ])
+        Some(sbx_frame(SBX_T_PUT, 0, sbx_packed(hdr, fbytes)))
+      }
+      Err(_) => None
+    }
+    SbxTxItem::Want(ap) => {
+      let payload = base_codec::json_stringify(base_codec::json_obj([
+        ("path", base_codec::json_str(ap)),
+        ("have", base_codec::json_int(0)),
+      ])).to_bytes()
+      Some(sbx_frame(SBX_T_WANT, 0, payload))
+    }
+    SbxTxItem::Raw(b) => Some(b)
+  }
+}
+
+// Writes `data` starting at `start_off` in <= `sbx_tx_chunk()` slices. Returns `data.length()` when
+// completely sent, or the offset where `write_stdin` first returned `false`.
+fn sbx_write_chunked(child_mu : Mutex[station_sys::ChildProcess], data : Bytes, start_off : Int) -> Int {
+  let ch = child_mu.lock()
+  let chunk_cap = sbx_tx_chunk()
+  let mut off = start_off
+  while off < data.length() {
+    let left = data.length() - off
+    let take = if left > chunk_cap { chunk_cap } else { left }
+    let chunk = if off == 0 && take == data.length() {
+      data
+    } else {
+      data.slice(off, off + take)
+    }
+    if !ch.write_stdin(chunk) {
+      child_mu.unlock()
+      return off
+    }
+    off += take
+  }
+  child_mu.unlock()
+  off
+}
+
+fn sbx_tx_drain_ctrl_ch(ctrl_ch : Channel[String]) -> Unit {
+  while true {
+    match ctrl_ch.try_recv() {
+      Ok(Some(_)) => ()
+      _ => return
+    }
+  }
+}
+
+// Drains queued main-loop and port-forwarder frames. Returns `true` when unsent data remains.
+fn sbx_tx_drain(shared : SbxTxShared, loc : SbxTxLocal) -> Bool {
+  shared.gate.with_lock(fn(g) {
+    if g.ssh_exited || g.stdin_closed {
+      sbx_tx_clear_local(loc)
+      sbx_tx_drain_ctrl_ch(shared.ctrl_ch)
+      g.main_busy = false
+      g.partial_ctrl = false
+      return false
+    }
+    while true {
+      if loc.cur_off >= loc.cur.length() {
+        loc.cur = Bytes::new(0)
+        loc.cur_off = 0
+        if g.partial_ctrl {
+          g.partial_ctrl = false
+          match shared.ctrl_ch.try_recv() {
+            Ok(Some(b64)) => match base_codec::base64_decode(b64) {
+              Some(b) => loc.cur = b
+              None => continue
+            }
+            _ => continue
+          }
+        } else if loc.signal_head < loc.signal_frames.length() {
+          loc.cur = loc.signal_frames[loc.signal_head]
+          loc.signal_head += 1
+          loc.signal_head = sbx_tx_compact_bytes(loc.signal_frames, loc.signal_head)
+        } else if loc.ctrl_head < loc.ctrl_frames.length() {
+          loc.cur = loc.ctrl_frames[loc.ctrl_head]
+          loc.ctrl_head += 1
+          loc.ctrl_head = sbx_tx_compact_bytes(loc.ctrl_frames, loc.ctrl_head)
+        } else {
+          match shared.ctrl_ch.try_recv() {
+            Ok(Some(b64)) => match base_codec::base64_decode(b64) {
+              Some(b) => loc.cur = b
+              None => continue
+            }
+            _ => if loc.items_head < loc.items.length() {
+              let it = loc.items[loc.items_head]
+              loc.items_head += 1
+              loc.items_head = sbx_tx_compact_items(loc.items, loc.items_head)
+              match sbx_tx_materialize_item(it) {
+                Some(f) => loc.cur = f
+                None => continue
+              }
+            } else {
+              break
+            }
+          }
+        }
+      }
+      if loc.cur.length() >= 1 && (loc.cur[0].to_int() & 255) == SBX_T_INIT {
+        loc.init_started = true
+      }
+      g.main_busy = true
+      let next_off = sbx_write_chunked(shared.child_mu, loc.cur, loc.cur_off)
+      loc.cur_off = next_off
+      if loc.cur_off < loc.cur.length() {
+        if g.ssh_exited {
+          sbx_tx_clear_local(loc)
+          sbx_tx_drain_ctrl_ch(shared.ctrl_ch)
+          g.main_busy = false
+          g.partial_ctrl = false
+          return false
+        }
+        return true
+      }
+      loc.cur = Bytes::new(0)
+      loc.cur_off = 0
+    }
+    g.main_busy = false
+    if loc.close_after_drain && !g.stdin_closed {
+      let ch = shared.child_mu.lock()
+      let _ = ch.close_stdin()
+      shared.child_mu.unlock()
+      g.stdin_closed = true
+    }
+    false
+  })
+}
+
+fn sbx_tx_push_item(loc : SbxTxLocal, item : SbxTxItem) -> Unit {
+  loc.items.push(item)
+}
+
+fn sbx_tx_push_raw(shared : SbxTxShared, loc : SbxTxLocal, kind : Int, stream : Int, payload : Bytes) -> Unit {
+  loc.items.push(SbxTxItem::Raw(sbx_frame(kind, stream, payload)))
+  let _ = sbx_tx_drain(shared, loc)
+}
+
+fn sbx_tx_push_signal(shared : SbxTxShared, loc : SbxTxLocal, payload : Bytes) -> Unit {
+  loc.signal_frames.push(sbx_frame(sbx_t_signal(), 0, payload))
+  let _ = sbx_tx_drain(shared, loc)
+}
+
+fn sbx_tx_push_ctrl_local(shared : SbxTxShared, loc : SbxTxLocal, kind : Int, stream : Int, payload : Bytes) -> Unit {
+  loc.ctrl_frames.push(sbx_frame(kind, stream, payload))
+  let _ = sbx_tx_drain(shared, loc)
+}
+
+// Called from the port-forwarder thread: writes immediately when idle, otherwise queues with
+// bounded backpressure while respecting `stop` and `ssh_exited`.
+fn sbx_tx_push_ctrl(w : World, shared : SbxTxShared, stop : host_runtime::CancelToken, kind : Int, stream : Int, payload : Bytes) -> Unit {
+  let frame = sbx_frame(kind, stream, payload)
+  while !host_runtime::cancelled(stop) {
+    let done = shared.gate.with_lock(fn(g) {
+      if g.ssh_exited || g.stdin_closed { return true }
+      if !g.main_busy {
+        let next_off = sbx_write_chunked(shared.child_mu, frame, 0)
+        if next_off < frame.length() {
+          let rem = if next_off == 0 { frame } else { frame.slice(next_off, frame.length()) }
+          match shared.ctrl_ch.try_send(base_codec::base64_encode(rem)) {
+            Ok(true) => {
+              g.main_busy = true
+              g.partial_ctrl = next_off > 0
+            }
+            _ => return false
+          }
+        }
+        return true
+      }
+      match shared.ctrl_ch.try_send(base_codec::base64_encode(frame)) {
+        Ok(true) => true
+        _ => false
+      }
+    })
+    if done { return }
+    sleep_ms(w, 5)
+  }
+}
+
+fn sbx_tx_close_stdin(shared : SbxTxShared, loc : SbxTxLocal) -> Unit {
+  loc.close_after_drain = true
+  let _ = sbx_tx_drain(shared, loc)
+}
+
+fn sbx_tx_mark_exited(shared : SbxTxShared, loc : SbxTxLocal) -> Unit {
+  shared.gate.with_lock(fn(g) {
+    g.ssh_exited = true
+    g.main_busy = false
+    g.partial_ctrl = false
+    sbx_tx_clear_local(loc)
+    sbx_tx_drain_ctrl_ch(shared.ctrl_ch)
+  })
+}
+
+fn sbx_tx_kill(shared : SbxTxShared, sig : Int, group : Bool) -> Unit {
+  let ch = shared.child_mu.lock()
+  let _ = ch.kill(sig, group)
+  shared.child_mu.unlock()
+}
+
+fn sbx_tx_close(shared : SbxTxShared, loc : SbxTxLocal, kill_if_running : Bool) -> Unit {
+  let should_kill = shared.gate.with_lock(fn(g) {
+    sbx_tx_clear_local(loc)
+    sbx_tx_drain_ctrl_ch(shared.ctrl_ch)
+    kill_if_running && !g.ssh_exited
+  })
+  let ch = shared.child_mu.lock()
+  if should_kill { let _ = ch.kill(station_sys::SIG_KILL, true) }
+  ch.close()
+  shared.child_mu.unlock()
+}
+
+fn sbx_max_push_msg(max_push : Int64, path : String) -> String {
+  "sandbox: over " + max_push.to_string() + " bytes to copy there; " + path + " and what follows left out"
+}
+
+fn sbx_sig_exit_code(name : String) -> Int {
+  match name { "SIGHUP" => 129; "SIGINT" => 130; "SIGTERM" => 143; _ => 128 }
+}
+
+fn sbx_exit_from_payload(payload : Bytes) -> Int {
+  match base_codec::json_parse(payload.to_string()) {
+    Ok(j) => match base_codec::json_get(j, "code") {
+      Some(Num(n, _)) => n.to_int()
+      _ => match base_codec::json_get(j, "signal") {
+        Some(Str(s)) if s != "" => 128
+        _ => 1
+      }
+    }
+    Err(_) => 1
+  }
+}
+
+fn sbx_init_payload(spec : base_codec::Json, silent_ms : Int64, env_entries : Array[String]) -> Bytes {
+  let env_fs : Array[(String, base_codec::Json)] = []
+  for entry in env_entries {
+    let eq = entry.index_of("=")
+    if eq <= 0 { continue }
+    let k = entry.slice(0, eq)
+    if k == "STILLFAIL_SANDBOX_BRIDGE" { continue }
+    env_fs.push((k, base_codec::json_str(entry.slice(eq + 1, entry.length()))))
+  }
+  let agent = match base_codec::json_get(spec, "agent") { Some(Bool(true)) => true; _ => false }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("program", base_codec::json_get(spec, "program").unwrap_or(base_codec::json_null())),
+    ("args", base_codec::json_get(spec, "args").unwrap_or(base_codec::json_arr([]))),
+    ("cwd", base_codec::json_get(spec, "cwd").unwrap_or(base_codec::json_str("/tmp"))),
+    ("env", base_codec::json_obj(env_fs)),
+    ("ports", base_codec::json_get(spec, "ports").unwrap_or(base_codec::json_arr([]))),
+    ("agent", base_codec::json_bool(agent)),
+    ("silentMs", base_codec::json_int64(silent_ms)),
+  ]
+  match base_codec::json_get(spec, "own") {
+    Some(Str("all")) => fields.push(("own", base_codec::json_str("all")))
+    _ => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes()
+}

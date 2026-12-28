@@ -83,15 +83,31 @@ struct S3StepStats {
   mut uploaded_bytes : Int64
   mut remaining_chunks : Int
   mut remaining_bytes : Int64
+  mut remaining_known : Bool
   mut uploaded_logs : Int
   mut packs_added : Int
   mut hard_evicts : Int
   mut snapshot_hard_evicts : Int
   mut rolled_back : Bool
+  mut gen_short : String
+  mut rem_scope : String
+  mut plan_ms : Int64
+  mut upload_ms : Int64
+  mut commit_ms : Int64
+  mut skip_missing : Int
+  mut skip_oversized : Int
+  mut skip_read_err : Int
 }
 
 fn S3StepStats::new() -> S3StepStats {
-  S3StepStats::{ uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, uploaded_logs: 0, packs_added: 0, hard_evicts: 0, snapshot_hard_evicts: 0, rolled_back: false }
+  S3StepStats::{ uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, remaining_known: false, uploaded_logs: 0, packs_added: 0, hard_evicts: 0, snapshot_hard_evicts: 0, rolled_back: false, gen_short: "", rem_scope: "all", plan_ms: 0L, upload_ms: 0L, commit_ms: 0L, skip_missing: 0, skip_oversized: 0, skip_read_err: 0 }
+}
+
+fn s3_skipped_attachments_line(target_id : String, missing : Int, stats : S3StepStats) -> String {
+  let base = "copies: S3 target=" + s3_target_tag(target_id) + " skipped " + missing.to_string() + " unavailable attachments"
+  if stats.skip_missing + stats.skip_oversized + stats.skip_read_err == missing {
+    base + " missing=" + stats.skip_missing.to_string() + " oversized=" + stats.skip_oversized.to_string() + " read_err=" + stats.skip_read_err.to_string()
+  } else { base }
 }
 
 fn S3StepStats::made_progress(self : S3StepStats) -> Bool {
@@ -417,10 +433,17 @@ fn s3_log_stepped(log_err : (String) -> Unit, target_id : String, yields : Int, 
       Some(ss) => " uploaded_chunks=" + ss.uploaded_chunks.to_string() +
       " uploaded_logs=" + ss.uploaded_logs.to_string() +
       " uploaded_bytes=" + ss.uploaded_bytes.to_string() +
-      " remaining_chunks=" + ss.remaining_chunks.to_string() +
-      " remaining_bytes=" + ss.remaining_bytes.to_string() +
+      (if ss.remaining_known {
+        " remaining_chunks=" + ss.remaining_chunks.to_string() +
+        " remaining_bytes=" + ss.remaining_bytes.to_string()
+      } else { "" }) +
       (if ss.hard_evicts > 0 { " hard_evicts=" + ss.hard_evicts.to_string() } else { "" }) +
-      (if ss.snapshot_hard_evicts > 0 { " snapshot_hard_evicts=" + ss.snapshot_hard_evicts.to_string() } else { "" })
+      (if ss.snapshot_hard_evicts > 0 { " snapshot_hard_evicts=" + ss.snapshot_hard_evicts.to_string() } else { "" }) +
+      (if ss.gen_short != "" { " gen=" + ss.gen_short } else { "" }) +
+      " rem_scope=" + (if !ss.remaining_known { "uncomputed" } else if ss.rem_scope != "" { ss.rem_scope } else { "all" }) +
+      " plan_ms=" + (if ss.plan_ms < 0L { 0L } else { ss.plan_ms }).to_string() +
+      " upload_ms=" + (if ss.upload_ms < 0L { 0L } else { ss.upload_ms }).to_string() +
+      " commit_ms=" + (if ss.commit_ms < 0L { 0L } else { ss.commit_ms }).to_string()
       None => ""
     }
     log_err("copies: S3 target=" + s3_target_tag(target_id) + " stepped yields=" + yields.to_string() + " elapsed_ms=" + ms.to_string() + tail)
@@ -554,6 +577,17 @@ fn s3_run_live_sync_pinned(
     keep_ticket(S3PinTicket::NotSent)
   }
   r
+}
+
+fn s3_error_clears_verified_packs(why : String) -> Bool {
+  live_adopt_prior_pack_missing_or_corrupt(why) ||
+  why == "Invalid S3 object size" ||
+  why.starts_with("S3 412") ||
+  why == "Backup owner changed" ||
+  why == "The backup pin changed. Open the catalog again." ||
+  why == "The backup configuration or replay changed. Open the catalog again." ||
+  why == "S3 catalog changed repeatedly during upload" ||
+  why == "Missing backup fence or deletion log"
 }
 
 fn s3_status(to : Int64, at : Option[Int64], failure : Option[S3Failure]) -> station_replica::S3TargetStatus {

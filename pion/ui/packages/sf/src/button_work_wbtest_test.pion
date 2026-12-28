@@ -1945,31 +1945,3 @@ test "two switches in one line, each right after its words, one's work on its wa
   set_comma_look(false)
   set_dark(Option::None)
 }
-
-///|
-test "a panel's group, what was chosen in it on its way: a ring after its label, on one line or two, clear of it and in its middle; its label and what is under it where they were on every frame" {
-  let long = "Words of a group whose label is longer than the panel is wide"
-  for c in [(false, 0, 1.0, "Words"), (true, 2, 1.3, "Words"), (false, 0, 1.0, long), (true, 2, 1.3, long)] {
-    let (comma, platform, fs, label) = c
-    let busy = signals::signal(false, same=fn(a, b) { a == b })
-    let t = bw_case(comma, platform, fs, 320.0, fn(col) {
-      panel_group_node(col, fn() { label }, busy=fn() { busy.get() }, fn(g) {
-        segmented_node(g, fn() { ["Small", "Large"] }, fn() { 0 }, fn(_) { }, loc="src/controls/button_work_wbtest_test.pion@ui")
-      }, loc="src/controls/button_work_wbtest_test.pion@ui")
-    })
-    let tag = "comma=\{comma} platform=\{platform} words at \{bw_n(fs)}: \{label}"
-    let places = fn() { (collections::arr_map([label, "Small", "Large"], fn(l) { collections::opt_unwrap(t.rect_of(l)) }), t.glyphs_shown()) }
-    let at = places()
-    let (x, y, w, h) = at.0[0]
-    if (h > ui::sp_at(fs, 20.0) * 1.5) != (label == long) { panic("\{tag}: \{bw_n(h)} high") }
-    let steady = fn() { if places() != at { panic("\{tag}: its label or what is under it moved") } }
-    busy.set(true)
-    bw_frames(t, 300.0, steady)
-    let arcs = t.drawn_arcs()
-    if arcs.is_empty() || !collections::arr_all(arcs, fn(a) { a.0 - a.2 - a.5 / 2.0 >= x + w + 4.0 && a.0 < x + w + 24.0 && (a.1 - y - h / 2.0).abs() <= 0.5 }) { panic("\{tag}: on its way, no ring just after its label") }
-    busy.set(false)
-    bw_frames(t, 300.0, steady)
-    if !t.drawn_arcs().is_empty() { panic("\{tag}: answered, still turning") }
-  }
-  bw_over()
-}

@@ -157,6 +157,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
   let os_label = host_upkeep::host_os_label(w,stop)
   let sample_ms = host_load_sample_ms(env_get(w,"STILLFAIL_TEST_LOAD_SAMPLE_MS"))
   let mut gpus = base_codec::json_null()
+  let mut sensors : Option[base_codec::Json] = None
   while !host_runtime::cancelled(stop) {
     if db.is_none() { db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=100) { Ok(d) => Some(d); Err(_) => None } }
     match db { Some(d) => counts = running_load(d).unwrap_or(counts); None => () }
@@ -198,11 +199,13 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     let models = match statuses { Some(st) => connector_models(cfg, cloud, st); None => base_codec::json_null() }
     // (the machine as members read it, made here as GET /host makes it: the elastic VM's dom0 asked on this thread)
     let mut host = sampled_host_json(w,stop,data,match sample.cpu_busy { Some(b) => Some(b.share); None => None })
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=with_sampled_sensors(host, sensors))
     if host_runtime::cancelled(stop) { break }
-    gpus = host_upkeep::probe_host_gpus(w,stop)
+    let gpu_sample = host_upkeep::probe_host_gpus(w,stop)
+    sensors = host_upkeep::probe_host_sensors(w, stop, gpu_sample)
+    gpus = load_gpu_usage(gpu_sample)
     if host_runtime::cancelled(stop) { break }
-    match info { Obj(fields) => base_codec::json_obj_set(fields,"gpus",gpus); _ => () }
+    match info { Obj(fields) => base_codec::json_obj_set(fields, "gpus", gpus); _ => () }
     // (before the CPUs were followed a while: the host page's own look, two readings a moment apart, said with no span,
     // as load.ts `measure` says `{ share: info.cpuBusy, seconds: null }`; taken only after the station said itself, so
     // the moment it takes never holds back the first description, which the hub is told of once it is welcomed)
@@ -233,7 +236,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     } else {
       host_upkeep::station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
     }
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=with_sampled_sensors(host, sensors))
     // timer: sample changes to the local machine at the same cadence as the Node host.
     match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }
   }
@@ -243,6 +246,38 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
   }
   match db { Some(d) => d.close(); None => () }
   poll.close(w)
+}
+
+// Descriptions carry GPU usage. Temperatures stay with the member host sample.
+fn load_gpu_usage(gpus : base_codec::Json) -> base_codec::Json {
+  guard gpus is Arr(cards) else { return gpus }
+  let usage : Array[base_codec::Json] = []
+  for card in cards {
+    match card {
+      Obj(fields) if base_codec::json_get(card, "temperatureC").is_some() => {
+        let visible : Array[(String, base_codec::Json)] = []
+        for field in fields {
+          if field.0 != "temperatureC" { visible.push(field) }
+        }
+        usage.push(base_codec::json_obj(visible))
+      }
+      _ => usage.push(card)
+    }
+  }
+  base_codec::json_arr(usage)
+}
+
+fn with_sampled_sensors(host : base_codec::Json, sensors : Option[base_codec::Json]) -> base_codec::Json {
+  match (host, sensors) {
+    (Obj(fields), Some(s)) => {
+      let entries = [("sensors", s)]
+      for entry in fields {
+        if entry.0 != "sensors" { entries.push(entry) }
+      }
+      base_codec::json_obj(entries)
+    }
+    _ => host
+  }
 }
 
 fn rounded_load_average(average : Option[Array[Double]]) -> Option[Array[Double]] {

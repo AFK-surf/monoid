@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -5088,5 +5089,36 @@ test "station detail Retry button sends station-scoped client.wake for regular s
   if serverless_wakes.length() != 1 { panic("expected 1 serverless client.wake call, got " + serverless_wakes.length().to_string()) }
   if settings::text(Some(serverless_wakes[0]), "asleep") != "ws1/st2" || settings::text(Some(serverless_wakes[0]), "station") != "" || !settings::flag(Some(serverless_wakes[0]), "retry") || !settings::flag(Some(serverless_wakes[0]), "network") || settings::number(Some(serverless_wakes[0]), "away") != 0.0 {
     panic("serverless station Retry payload mismatch: " + serverless_wakes[0].stringify())
+  }
+}
+
+test "station sensors show complete readings on narrow screens and hide when empty" {
+  guard station_sample().host is Some(host) else { panic("station sample needs a host") }
+  let items = core_bus::Rows::of([
+    core_bus::TypedHostSensorItem::{ kind: "cpu", label: "CPU", value: "59°C", level: "ok" },
+    core_bus::TypedHostSensorItem::{ kind: "gpu", label: "GPU", value: "88°C", level: "amber" },
+    core_bus::TypedHostSensorItem::{ kind: "memory", label: "Memory", value: "75°C", level: "red" },
+    core_bus::TypedHostSensorItem::{ kind: "disk", label: "Disk", value: "59°C", level: "ok" },
+    core_bus::TypedHostSensorItem::{ kind: "fan", label: "Fan", value: "1514, 1518 RPM", level: "ok" },
+  ])
+  for width in [320.0, 390.0] {
+    let live = signals::signal(host)
+    let t = station_part_tester(fn(p) { station_sensors_node(p, fn() { Some(live.get()) }) }, w=width, h=568.0, platform=2)
+    for scale in [1.0, 1.3] {
+      t.set_font_scale(scale)
+      live.set(core_bus::TypedHost::{ ..host, sensor_items: Some(items) })
+      t.draw()
+      let mut words = ""
+      for word in t.words() { words = words + word.0 }
+      for value in ["59°C", "88°C", "75°C", "1514, 1518 RPM"] {
+        if !words.contains(value) { panic("missing complete reading " + value + " from " + words) }
+      }
+      if words.contains("…") || t.corner_faults() != [] || t.squeeze_faults() != [] {
+        panic("station readings overflowed at width " + width.to_string())
+      }
+      live.set(host)
+      t.draw()
+      if t.words().length() != 0 { panic("empty station readings should be hidden") }
+    }
   }
 }

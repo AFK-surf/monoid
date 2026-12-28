@@ -1,0 +1,92 @@
+// Unit tests for `sandbox_bridge_tx` framing/metadata and `colab_sandbox` interrupt/vm-file retention.
+
+import "base_codec"
+import "station_sys"
+
+test "sandbox_bridge_tx: init preserves own/agent/silentMs, exit maps signal to 128, and MAX_PUSH message matches" (w : World) {
+  let _ = w
+  let spec = base_codec::json_obj([
+    ("program", base_codec::json_str("/bin/sh")),
+    ("args", base_codec::json_arr([base_codec::json_str("-c"), base_codec::json_str("true")])),
+    ("cwd", base_codec::json_str("/work")),
+    ("ports", base_codec::json_arr([])),
+    ("own", base_codec::json_str("all")),
+    ("agent", base_codec::json_bool(true)),
+  ])
+  let init_j = match base_codec::json_parse(sbx_init_payload(spec, 1234L, ["FOO=bar", "STILLFAIL_SANDBOX_BRIDGE=1"]).to_string()) {
+    Ok(j) => j
+    Err(e) => panic("init parse: " + e)
+  }
+  debug_assert(field(init_j, "own") == "all", "own=all forwarded")
+  debug_assert(colab_json_bool_of(prop(init_j, "agent")), "agent=true forwarded")
+  debug_assert(colab_json_i64(prop(init_j, "silentMs")) == 1234L, "silentMs forwarded")
+  debug_assert(field(prop(init_j, "env"), "FOO") == "bar", "env forwarded")
+  debug_assert(base_codec::json_get(prop(init_j, "env"), "STILLFAIL_SANDBOX_BRIDGE").is_none(), "bridge var stripped")
+
+  let spec_no_own = base_codec::json_obj([("program", base_codec::json_str("/bin/sh"))])
+  let init_no_own = match base_codec::json_parse(sbx_init_payload(spec_no_own, sbx_silent_ms(), []).to_string()) {
+    Ok(j) => j
+    Err(e) => panic("init no own: " + e)
+  }
+  debug_assert(base_codec::json_get(init_no_own, "own").is_none(), "own omitted when not all")
+  debug_assert(!colab_json_bool_of(prop(init_no_own, "agent")), "agent defaults false")
+  debug_assert(colab_json_i64(prop(init_no_own, "silentMs")) == sbx_silent_ms(), "silentMs defaults 30000")
+
+  debug_assert(sbx_exit_from_payload("{\"code\":null,\"signal\":\"SIGTERM\"}".to_bytes()) == 128, "signal exit is 128")
+  debug_assert(sbx_exit_from_payload("{\"code\":null,\"signal\":null}".to_bytes()) == 1, "missing code and signal is 1")
+  debug_assert(sbx_exit_from_payload("{\"code\":42,\"signal\":\"SIGTERM\"}".to_bytes()) == 42, "explicit code wins")
+  debug_assert(sbx_max_push_msg(SBX_MAX_PUSH, "/tmp/big.bin") == "sandbox: over 536870912 bytes to copy there; /tmp/big.bin and what follows left out", "max push msg")
+  debug_assert(sbx_ping_interval_ms(300L) == 100L && sbx_ping_interval_ms(30000L) == 10000L && sbx_ping_interval_ms(30L) == 50L, "ping interval")
+}
+
+test "colab-sandbox: interrupt stops lock/queue waits while release runs; vm file keeps starting VM" (w : World) {
+  station_sys::set_world(w)
+  let (pool, homes) = cs_temp_dirs("intr")
+  let accts = cs_make_accounts(homes, ["a"])
+  let f = cs_new_fake(server_endpoints=[("a", ["m-kept"])])
+  let mut intr = false
+  let base = cs_fake_io(f)
+  let io = ColabIo::{ ..base, interrupted: fn() -> Bool { intr } }
+  // 1. Interrupted during GPU wait exits without sleeping and removes ticket.
+  for i in 0..<colab_per_account() { let _ = cs_must_ok(colab_acquire(pool, "G4", "s" + i.to_string(), accts, io), "fill") }
+  intr = true
+  f.sleeps.clear()
+  cs_must_err(colab_acquire(pool, "G4", "s-intr", accts, io), "interrupted")
+  debug_assert(f.sleeps.length() == 0 && values(prop(cs_state(pool), "queue")).length() == 0, "queue cleared without sleep")
+  // 2. Lock wait aborts when interrupted, while colab_release still acquires lock and clears holder.
+  let held_vm = match colab_state_from_json(cs_state(pool)).vms { vs => vs[0].0 }
+  let lock_dir = pool + "/lock"
+  debug_assert(station_sys::mkdir_p(lock_dir) && station_sys::write_file_mode(lock_dir + "/pid", "4242".to_bytes(), 420, false), "seed lock")
+  cs_must_err(colab_locked(pool, io, fn(_st) { () }), "interrupted")
+  let mut rel_sleeps = 0
+  let io_rel = ColabIo::{ ..io, sleep: fn(_ms : Int64) -> Unit { rel_sleeps += 1; remove_tree_if_exists(lock_dir) } }
+  colab_release(pool, held_vm, io_rel)
+  let holder_is_null = match base_codec::json_get(prop(prop(cs_state(pool), "vms"), held_vm), "holder") { Some(Null) => true; _ => false }
+  debug_assert(rel_sleeps == 1 && holder_is_null, "release bypassed interrupt")
+  // 3. Err after writing vms/<vm>.json keeps starting record with null holder; reap stops it immediately.
+  intr = false
+  let (pool2, homes2) = cs_temp_dirs("keepvm")
+  let accts2 = cs_make_accounts(homes2, ["a"])
+  let f2 = cs_new_fake(server_endpoints=[("a", ["m-sig"])])
+  let base2 = cs_fake_io(f2)
+  let mut created_vm = ""
+  let io2 = ColabIo::{
+    ..base2,
+    colab: fn(acct, vm, args) {
+      if args.length() > 0 && args[0] == "new" {
+        let name = vm.unwrap_or("")
+        created_vm = name
+        debug_assert(station_sys::mkdir_p(pool2 + "/vms"), "mkdir vms")
+        debug_assert(station_sys::write_file_mode(pool2 + "/vms/" + name + ".json", ("{\"" + name + "\":{\"endpoint\":\"m-sig\"}}").to_bytes(), 384, false), "write vm json")
+        return Err("killed by signal SIGTERM")
+      }
+      (base2.colab)(acct, vm, args)
+    },
+  }
+  cs_must_err(colab_acquire(pool2, "G4", "s-sig", accts2, io2), "killed by signal SIGTERM")
+  debug_assert(field(prop(prop(cs_state(pool2), "vms"), created_vm), "state") == "starting", "starting kept")
+  let stopped = cs_must_ok(colab_reap(pool2, accts2, io2), "reap kept vm")
+  debug_assert(stopped.length() == 1 && stopped[0] == created_vm && station_sys::stat_raw(pool2 + "/vms/" + created_vm + ".json").is_none(), "reap stopped kept vm")
+  cs_cleanup(pool)
+  cs_cleanup(pool2)
+}

@@ -511,6 +511,7 @@ fn live_precheck_releases(
     match refresh() {
       Ok((c, seq)) => { check_cat = c; check_seq = seq }
       Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
+      Err(re) if re == live_stale => return Err(live_stale)
       Err(_) => return Ok(None)
     }
   }
@@ -521,6 +522,7 @@ fn live_precheck_releases(
       let (cat, _) = match refresh() {
         Ok(pair) => pair
         Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
+        Err(re) if re == live_stale => return Err(live_stale)
         Err(_) => return Ok(None)
       }
       match cat.precheck_archive_releases(candidates,stop=stop) {
@@ -555,6 +557,7 @@ fn live_publish(
   let originals = level.client.target.include_attachments
   let light = head.light()
   let gen = head.gen
+  if let Some(ss) = step_stats { ss.gen_short = s3_hash8(gen) }
   let ws = head.workspace
   let prefetched_logs = live_prefetch_tail_logs(data, head)
   let tf = if level.client.target.include_transcripts { s3_step("manifest",fn() { own_transcripts(data,head,stopped=fn() { host_runtime::cancelled(level.stop) }) })?.unwrap_or(Map::new()) } else { Map::new() }
@@ -571,19 +574,21 @@ fn live_publish(
   // (each pass but the last sends something, or is the one that publishes the chats alone)
   while true {
     pass += 1
+    if let Some(ss) = step_stats { ss.remaining_known = false; ss.remaining_chunks = 0; ss.remaining_bytes = 0L }
     // Phase 1A: unlocked remote open (fence.read + C1 GET), then short pure-local lock verification.
-    let init = live_open_init(level,ws,head.origin,open_catalog,open_plan)?
+    let t_plan0 = clock_monotonic_us() / 1000L
+    let note_plan = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_plan0; ss.plan_ms += if dt > 0L { dt } else { 0L } } }
+    let init = match live_open_init(level,ws,head.origin,open_catalog,open_plan) { Ok(v) => v; Err(e) => { note_plan(); return Err(e) } }
     if !host_runtime::cancelled(level.stop) {
-      if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() {
-        init.cat.release_caches()
-        return Err(e)
-      }
+      if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() { init.cat.release_caches(); note_plan(); return Err(e) }
     }
     if let Some(vp) = verified_packs {
       if init.cat.replayed { vp.clear() } else { vp.prepare(init.sweep_seq) }
     }
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
-    let planned = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield)?
+    let planned_res = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield)
+    note_plan()
+    let planned = planned_res?
     let passed = match planned {
       PlanRetry(clear_proven) => {
         if clear_proven {
@@ -599,8 +604,11 @@ fn live_publish(
         // Phase 1B (cont.): unlocked log upload first (if incomplete, step without touching h:<gen> or write lock),
         // then file reads, compression, encryption, and immutable S3 PUTs (+ pacing).
         let mut retained_complete = true
+        let t_up0 = clock_monotonic_us() / 1000L
+        let note_up = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_up0; ss.upload_ms += if dt > 0L { dt } else { 0L } } }
         let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized) {
           Ok(s) => {
+            note_up()
             retained_complete = match retained_logs {
               Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
               None => carry.logs.length() == 0
@@ -608,6 +616,7 @@ fn live_publish(
             s
           }
           Err(e) => {
+            note_up()
             if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
             return Err(e)
           }
@@ -618,6 +627,8 @@ fn live_publish(
           pass -= 1
           None
         } else {
+          let t_com0 = clock_monotonic_us() / 1000L
+          let note_commit = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_com0; ss.commit_ms += if dt > 0L { dt } else { 0L } } }
           // Phase 1B (cont.): unlocked `p:` reuse verification before retiring any v1 legacy head.
           let stepped_on_whole = match plan.current {
             Some(old) => stager.stepped && !old.head.partial
@@ -627,8 +638,7 @@ fn live_publish(
             match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
-                proven.clear()
-                if let Some(vp) = verified_packs { vp.clear() }
+                note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear() }
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
                 retries += 1
                 if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
@@ -636,6 +646,7 @@ fn live_publish(
                 continue
               }
               Err(e) => {
+                note_commit()
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
                 return Err(e)
               }
@@ -644,17 +655,22 @@ fn live_publish(
             None
           }
           // Phase 1B (cont.): unlocked `a:` archive reference precheck for released stored entries.
-          let archive_releases = live_precheck_releases(level,head,tf,open_catalog,plan,stager)?
+          let archive_releases = match live_precheck_releases(level,head,tf,open_catalog,plan,stager) { Ok(v) => v; Err(e) => { note_commit(); return Err(e) } }
           // Phase 1B (cont.): unlocked batch verification of aged/swept/z:-marked staged objects.
-          if !live_verify_staged_unlocked(plan, stager, carry, plan.cat.client.catalog_time())? {
-            if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-            retries += 1
-            if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
-            pass -= 1
-            continue
+          match live_verify_staged_unlocked(plan, stager, carry, plan.cat.client.catalog_time()) {
+            Ok(true) => ()
+            Ok(false) => {
+              note_commit()
+              if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+              retries += 1
+              if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+              pass -= 1
+              continue
+            }
+            Err(e) => { note_commit(); return Err(e) }
           }
           // Phase 1B (cont.): unlocked snapshot simulation + P1 leaf prewrite + bundle pack warm-up.
-          let prewrite = live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases)?
+          let prewrite = match live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases) { Ok(v) => v; Err(e) => { note_commit(); return Err(e) } }
           // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small/DELETE) and commit.
           let rollback_paths : Array[String] = []
           let cstats = LiveCommitStats::new()
@@ -665,12 +681,8 @@ fn live_publish(
             },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
-          let pw_committed = match outcome {
-            Ok(Retry(_)) => false
-            Ok(_) => true
-            Err(_) => false
-          }
-          live_finish_prewrite(level, prewrite, pw_committed, cstats.cat)
+          let pw_committed = match outcome { Ok(Retry(_)) | Err(_) => false; Ok(_) => true }
+          live_finish_prewrite(level, prewrite, pw_committed, cstats.cat); note_commit()
           let ok_outcome = match outcome {
             Ok(o) => o
             Err(e) => {
