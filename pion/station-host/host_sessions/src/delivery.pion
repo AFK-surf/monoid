@@ -77,7 +77,7 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     Ok(QuotedCardCheck::NeedPrep(_)) => { note_send_failed(owner, "card", "unready"); return said(503, "card lookup is not ready") }
     Err(e) => { note_send_failed(owner, "card", send_store_error(e)); return said(500, e.message) }
   }
-  let (files, inline_att) = match inline_spec {
+  let (files, inline_att, inline_written) = match inline_spec {
     Some((iname, ibytes)) => {
       // Check thread state and recipients before writing the inline file to disk.
       match db.first("SELECT hidden_by FROM threads WHERE id=?1",[sql_db::int64_to_json(thread)]) {
@@ -89,14 +89,14 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
         return message_refused(host_upkeep::config_lang(w, data), e)
       }
       match write_inline_agy_file(db, data, thread, iname, ibytes) {
-        Ok(att) => (append_inline_attachment(files, att), Some(att))
+        Ok((att, dest, name, created)) => (append_inline_attachment(files, att), Some(att), Some((dest, name, created)))
         Err(e) => {
           if e.code != -1 { note_send_failed(owner, "attachments", send_store_error(e)) }
           return attachment_refused(host_upkeep::config_lang(w, data).in_lang(lang), e)
         }
       }
     }
-    None => (files, None)
+    None => (files, None, None)
   }
   let client = sanitize_client_header(base_codec::json_get(parsed, "client").unwrap_or(base_codec::json_null()))
   let at = clock_now_ms(w)
@@ -148,7 +148,13 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
       }
       answered
     }
-    Err(e) => { note_send_failed(owner, "store", send_store_error(e)); message_refused(host_upkeep::config_lang(w, data), e) }
+    Err(e) => {
+      match inline_written {
+        Some((dest, name, true)) => { let _ = station_sys::unlink_under_nofollow(dest, name) }
+        _ => ()
+      }
+      note_send_failed(owner, "store", send_store_error(e)); message_refused(host_upkeep::config_lang(w, data), e)
+    }
   }
 }
 
@@ -201,7 +207,7 @@ fn parse_inline_agy_file(parsed : base_codec::Json, text : String) -> Result[Opt
   Ok(Some((name, bytes)))
 }
 
-fn write_inline_agy_file(db : sql_db::Db, data : String, thread : Int64, name : String, bytes : Bytes) -> Result[base_codec::Json, sql_db::SqlError] {
+fn write_inline_agy_file(db : sql_db::Db, data : String, thread : Int64, name : String, bytes : Bytes) -> Result[(base_codec::Json, String, String, Bool), sql_db::SqlError] {
   let row = match db.first("SELECT s.key, s.workspace FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 ORDER BY t.rowid LIMIT 1", [sql_db::int64_to_json(thread)])? {
     Some(r) => r
     None => return Err(reject("no agent takes part in that chat"))
@@ -237,7 +243,7 @@ fn write_inline_agy_file(db : sql_db::Db, data : String, thread : Int64, name : 
   }
   let _ = station_sys::unlink_under_nofollow(dest, part)
   match published {
-    Ok(_) => Ok(base_codec::json_obj([("name", base_codec::json_str(name)), ("path", base_codec::json_str(up + "/" + name)), ("size", base_codec::json_int(bytes.length()))]))
+    Ok(created) => Ok((base_codec::json_obj([("name", base_codec::json_str(name)), ("path", base_codec::json_str(up + "/" + name)), ("size", base_codec::json_int(bytes.length()))]), dest, name, created))
     Err(e) => if e == "" { not_kept } else { Err(reject(e)) }
   }
 }

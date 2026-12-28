@@ -109,6 +109,13 @@ fn json_arr_nonempty(raw : base_codec::Json, key : String) -> Bool {
   }
 }
 
+fn inline_fallback_key_of(raw : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(raw, "inlineFallbackKey") {
+    Some(base_codec::Json::Str(k)) if k.length() > 0 => Some(k)
+    _ => None
+  }
+}
+
 /// Return the inline pasted-text filename when this message can ride directly in `POST /threads/:id/messages`.
 /// Require empty `attachments` and `quotes` so a downgraded station that ignores `inlineFile` must answer
 /// `400 station.admin.emptyMessage` rather than accepting the message and dropping the text.
@@ -117,17 +124,193 @@ fn inline_send_spec(outbox : LocalOutbox, msg : OutboxMessage) -> Option[String]
   if uploads_due(msg).length() > 0 { return None }
   if json_arr_nonempty(msg.raw_json, "attachments") || json_arr_nonempty(msg.raw_json, "quotes") { return None }
   if outbox.inline_agy_stations.get(msg.station) != Some(true) { return None }
-  if outbox.inline_upload_fallback.get(msg.client_key).is_some() { return None }
+  if inline_fallback_key_of(msg.raw_json).is_some() { return None }
   if !views::is_agy_file_input_name(name) { return None }
   let size = msg.text.to_bytes().length()
   if size <= 0 || size > INLINE_AGY_MAX_BYTES { return None }
   Some(name)
 }
 
-/// Use a distinct idempotency key after falling back from a `400 emptyMessage` inline rejection
+/// Use the persisted independent fallback idempotency key after a `400 emptyMessage` rejection
 /// because old stations cache `400` responses under `idempotency-key` for 10 minutes.
-fn inline_send_key(outbox : LocalOutbox, msg : OutboxMessage) -> String {
-  if outbox.inline_upload_fallback.get(msg.client_key) == Some(true) { msg.client_key + "-u" } else { msg.client_key }
+fn inline_send_key(msg : OutboxMessage) -> String {
+  match inline_fallback_key_of(msg.raw_json) {
+    Some(k) => k
+    None => msg.client_key
+  }
+}
+
+/// Generate a short random idempotency key (36 bytes, ASCII hex) safe under the 200-byte station cap.
+fn LocalOutbox::new_inline_fallback_key(self : LocalOutbox, msg : OutboxMessage) -> String {
+  let rnd = self.db.shell.random(16)
+  let mut zero = true
+  for i in 0..<rnd.length() {
+    if rnd[i].to_int() != 0 { zero = false; break }
+  }
+  let suffix = if zero || rnd.length() < 16 {
+    crypto::sha256_hex((msg.station + "\n" + msg.client_key + "\n" + msg.id + "\n").to_bytes()).slice(0, 32)
+  } else {
+    base_codec::hex_encode(rnd)
+  }
+  "ifb-" + suffix
+}
+
+fn parse_inline_file_reply(body : Option[Bytes]) -> Option[base_codec::Json] {
+  let raw = match body { Some(b) => b; None => return None }
+  match base_codec::json_parse(bytes_to_str(raw)) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "inlineFile") {
+      Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn inline_att_present(atts : Array[base_codec::Json], file : base_codec::Json) -> Bool {
+  let want_path = match base_codec::json_get(file, "path") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let want_name = match base_codec::json_get(file, "name") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  for i in 0..<atts.length() {
+    let p = match base_codec::json_get(atts[i], "path") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let n = match base_codec::json_get(atts[i], "name") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if (want_path != "" && p == want_path) || (want_name != "" && n == want_name) { return true }
+  }
+  false
+}
+
+/// Remove the completed `inlineUpload` entry from `uploads`, append `file_opt` to `attachments`
+/// when present, and optionally clear `inlineFallbackKey`.
+/// Keeps `inlineUpload` so `sent_words` continues returning `""`.
+fn apply_inline_upload_json(
+  raw : base_codec::Json,
+  upload_id : Option[String],
+  file_opt : Option[base_codec::Json],
+  clear_fallback~ : Bool = false,
+) -> base_codec::Json {
+  let mut next = raw
+  match file_opt {
+    Some(file) => {
+      let atts : Array[base_codec::Json] = match base_codec::json_get(next, "attachments") {
+        Some(base_codec::Json::Arr(xs)) => xs.copy()
+        _ => []
+      }
+      if !inline_att_present(atts, file) { atts.push(file) }
+      next = ol_with(next, "attachments", base_codec::json_arr(atts))
+    }
+    None => ()
+  }
+  match upload_id {
+    Some(uid) => {
+      let left : Array[base_codec::Json] = []
+      match base_codec::json_get(next, "uploads") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for i in 0..<xs.length() {
+            match base_codec::json_get(xs[i], "id") {
+              Some(base_codec::Json::Str(x)) => if x != uid { left.push(xs[i]) }
+              _ => left.push(xs[i])
+            }
+          }
+        }
+        _ => ()
+      }
+      next = ol_with(next, "uploads", base_codec::json_arr(left))
+    }
+    None => ()
+  }
+  if clear_fallback {
+    next = j_without_keys(next, ["inlineFallbackKey"])
+  }
+  next
+}
+
+/// A reply confirms delivery before the transcript arrives. Keep that state (and any settled
+/// inline upload / `inlineFile`) with the message so a chat move or SSE echo settles it cleanly.
+fn LocalOutbox::keep_message_ack(
+  self : LocalOutbox,
+  st : String,
+  th : Int,
+  key : String,
+  n : Int,
+  reply_body~ : Option[Bytes] = None,
+) -> Bool {
+  if self.message_slot(st, th, key) is Some(slot) {
+    let m = slot.value
+    let prior = m.state
+    let seq = m.seq
+    let prior_raw = m.raw_json
+    let inline_done = self.settle_inline_ack_slot(slot, reply_body)
+    self.set_message_state(m, "sent")
+    m.seq = Some(n)
+    match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      self.write_thread_outbox_in_burst(b, st, th)
+    }) {
+      sql::SqlResult::Ok(_) => {
+        self.set_awaiting(st, slot, false)
+        self.outbox.tell(CoreEvent::OutboxResolved(st, th, key, n))
+        match inline_done {
+          Some((path_or_name, words)) => (self.on_inline_uploaded)(st, path_or_name, words)
+          None => ()
+        }
+        return true
+      }
+      sql::SqlResult::Err(_) => {
+        self.detach_uploads(slot)
+        self.set_message_state(m, prior)
+        m.seq = seq
+        m.raw_json = prior_raw
+        self.attach_uploads(slot)
+        return false
+      }
+    }
+  }
+  // The transcript may already have reconciled this key.
+  true
+}
+
+/// Settle any pending `inlineUpload` on `slot` from a message POST 2xx reply (normal or moved).
+/// Always strips the matching `inlineUpload` from `uploads` even when `reply_body` only has `{"n": n}`.
+fn LocalOutbox::settle_inline_ack_slot(
+  self : LocalOutbox,
+  slot : OutboxSlot[OutboxMessage],
+  reply_body : Option[Bytes],
+) -> Option[(String, String)] {
+  let m = slot.value
+  let due = inline_upload_due(m)
+  let inline_file = parse_inline_file_reply(reply_body)
+  if due.is_none() && inline_file.is_none() && inline_fallback_key_of(m.raw_json).is_none() {
+    return None
+  }
+  let uid = match due { Some((id, _)) => Some(id); None => None }
+  let next_raw = apply_inline_upload_json(m.raw_json, uid, inline_file, clear_fallback=true)
+  self.detach_uploads(slot)
+  m.raw_json = next_raw
+  self.attach_uploads(slot)
+  let reply_path = match inline_file {
+    Some(f) => match base_codec::json_get(f, "path") { Some(base_codec::Json::Str(p)) if p != "" => Some(p); _ => None }
+    None => None
+  }
+  match reply_path {
+    Some(p) => Some((p, m.text))
+    None => match due {
+      Some((_, name)) if name != "" => Some((name, m.text))
+      _ => None
+    }
+  }
+}
+
+/// Return the pending text for an active `inlineUpload` matching `name` on `station`,
+/// so an SSE echo arriving before the POST reply renders words instead of the filename.
+fn LocalOutbox::inline_text_for_name(self : LocalOutbox, station : String, name : String) -> Option[String] {
+  if name == "" { return None }
+  let mut found : Option[String] = None
+  self.messages_at.each(station, fn(m : OutboxMessage) -> Unit {
+    if found.is_some() { return }
+    match inline_upload_due(m) {
+      Some((_, up_name)) if up_name == name => { found = Some(m.text) }
+      _ => ()
+    }
+  })
+  found
 }
 
 fn is_empty_message_refusal(body : Bytes) -> Bool {
@@ -152,13 +335,35 @@ fn LocalOutbox::retry_inline_as_upload(
   inline_send : Option[String],
   ex : effect::Exit[HttpReply],
 ) -> Bool {
-  if inline_send.is_none() { return false }
   match ex {
     effect::Exit::Succeeded(reply) if reply.status == 400 && is_empty_message_refusal(reply.body) => {
-      let _ = self.inline_agy_stations.remove(msg.station)
-      if self.outbox_entry(msg.station, msg.thread, msg.client_key).is_none() { return false }
-      self.inline_upload_fallback.set(msg.client_key, true)
-      self.dispatch_message(rt, msg)
+      let cur = match self.message_slot(msg.station, msg.thread, msg.client_key) {
+        Some(slot) => slot.value
+        None => return false
+      }
+      if inline_fallback_key_of(cur.raw_json).is_some() { return false }
+      let had_uploaded_inline = match base_codec::json_get(cur.raw_json, "inlineUpload") {
+        Some(base_codec::Json::Str(_)) => inline_upload_due(cur).is_none() && json_arr_nonempty(cur.raw_json, "attachments")
+        _ => false
+      }
+      if inline_send.is_none() && !had_uploaded_inline { return false }
+      if inline_send.is_some() { let _ = self.inline_agy_stations.remove(cur.station) }
+      let fk_key = self.new_inline_fallback_key(cur)
+      let next = OutboxMessage::{
+        ..cur,
+        raw_json: ol_with(cur.raw_json, "inlineFallbackKey", base_codec::json_str(fk_key)),
+      }
+      if !self.replace_queued_message(next) { return false }
+      match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        self.write_thread_outbox_in_burst(b, cur.station, cur.thread)
+      }) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(_) => {
+          let _ = self.replace_queued_message(cur)
+          return false
+        }
+      }
+      self.dispatch_message(rt, next)
       true
     }
     _ => false
@@ -171,19 +376,14 @@ fn LocalOutbox::finish_inline_send_ack(
   inline_send : Option[String],
   body : Bytes,
 ) -> Unit {
-  let _ = self.inline_upload_fallback.remove(msg.client_key)
   if inline_send.is_none() { return }
-  match base_codec::json_parse(bytes_to_str(body)) {
-    base_codec::JsonParseResult::Ok(j) =>
-    match base_codec::json_get(j, "inlineFile") {
-      Some(f) =>
-      match base_codec::json_get(f, "path") {
-        Some(base_codec::Json::Str(p)) => (self.on_inline_uploaded)(msg.station, p, msg.text)
-        _ => ()
-      }
-      None => ()
+  match parse_inline_file_reply(Some(body)) {
+    Some(f) =>
+    match base_codec::json_get(f, "path") {
+      Some(base_codec::Json::Str(p)) if p != "" => (self.on_inline_uploaded)(msg.station, p, msg.text)
+      _ => ()
     }
-    _ => ()
+    None => ()
   }
 }
 
@@ -255,26 +455,7 @@ fn LocalOutbox::dispatch_inline_upload(
     if !self.owns_thread_slot(fk, epoch, msg.station, attempt) {
       return
     }
-    let atts : Array[base_codec::Json] = match base_codec::json_get(msg.raw_json, "attachments") {
-      Some(base_codec::Json::Arr(xs)) => xs.copy()
-      _ => []
-    }
-    atts.push(file)
-    // (its words' file up: that one taken off what still goes up, the composer's files left to go after it)
-    let left : Array[base_codec::Json] = []
-    match base_codec::json_get(msg.raw_json, "uploads") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for i in 0..<xs.length() {
-          match base_codec::json_get(xs[i], "id") {
-            Some(base_codec::Json::Str(x)) => if x != upload_id { left.push(xs[i]) }
-            _ => left.push(xs[i])
-          }
-        }
-      }
-      _ => ()
-    }
-    // (`inlineUpload` kept: what it sends as its words is none, `sentAs`)
-    let raw = ol_with(ol_with(msg.raw_json, "attachments", base_codec::json_arr(atts)), "uploads", base_codec::json_arr(left))
+    let raw = apply_inline_upload_json(msg.raw_json, Some(upload_id), Some(file))
     let next = OutboxMessage::{
       station: msg.station,
       id: msg.id,

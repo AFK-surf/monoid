@@ -127,9 +127,8 @@ pub struct LocalOutbox {
   /// Each station's transport, and whether it is the core's traced one (`attach_station_transport`, through
   /// `with_client_trace`): only such a transport carries a send's head (`send_post_headers`), read with it in one go.
   station_transports : Map[String, (StationTransport, Bool)]
-  /// Whether each station advertised `stillfail-inline-agy: 1`, and messages forced onto two-step upload after a fallback.
+  /// Whether each station advertised `stillfail-inline-agy: 1`.
   inline_agy_stations : Map[String, Bool]
-  inline_upload_fallback : Map[String, Bool]
   mut online : Bool
   mut next_msg_seq : Int
   mut next_change_id : Int
@@ -264,7 +263,6 @@ pub fn LocalOutbox::new(
     transport: transport,
     station_transports: Map::new(),
     inline_agy_stations: Map::new(),
-    inline_upload_fallback: Map::new(),
     online: false,
     next_msg_seq: 1,
     next_change_id: 1,
@@ -381,6 +379,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.message_keys.clear()
   self.awaiting.clear()
   self.first_stations_read.clear()
+  self.inline_agy_stations.clear()
   self.db = new_db
   self.unlisted_made_pending.clear()
   self.made_here.clear()
@@ -462,6 +461,7 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   }
   self.station_epochs.set(station, self.station_epoch(station) + 1L)
   self.station_transports.remove(station)
+  self.inline_agy_stations.remove(station)
   self.clear_staged_pending_station(station)
   self.made_here.remove(station)
   self.forget_first_sends(station)
@@ -897,34 +897,6 @@ fn LocalOutbox::thread_after(
   sql::SqlResult::Ok(after)
 }
 
-/// A reply confirms delivery before the transcript arrives. Keep that state with the
-/// message so a chat move can carry it to the destination without sending it again.
-fn LocalOutbox::keep_message_ack(self : LocalOutbox, st : String, th : Int, key : String, n : Int) -> Bool {
-  if self.message_slot(st, th, key) is Some(slot) {
-    let m = slot.value
-    let prior = m.state
-    let seq = m.seq
-    self.set_message_state(m, "sent")
-    m.seq = Some(n)
-    match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      self.write_thread_outbox_in_burst(b, st, th)
-    }) {
-      sql::SqlResult::Ok(_) => {
-        self.set_awaiting(st, slot, false)
-        self.outbox.tell(CoreEvent::OutboxResolved(st, th, key, n))
-        return true
-      }
-      sql::SqlResult::Err(_) => {
-        self.set_message_state(m, prior)
-        m.seq = seq
-        return false
-      }
-    }
-  }
-  // The transcript may already have reconciled this key.
-  true
-}
-
 /// Reconcile an incoming server entry carrying an exact `client_key` / `idem` inside the caller's `Burst`,
 /// filtering against the transaction's latest SQLite `outbox` JSON array and deferring `queued_messages` mutation until `COMMIT`.
 pub fn LocalOutbox::reconcile_entry_in_burst(
@@ -1204,7 +1176,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   let path = "/threads/" + msg.thread.to_string() + "/messages"
   let headers = [
     ("content-type", "application/json"),
-    ("idempotency-key", inline_send_key(self, msg)),
+    ("idempotency-key", inline_send_key(msg)),
   ]
   let delivery = OutboxDelivery::{ key: msg.client_key, station: msg.station, thread: msg.thread }
   self.delivering_threads.set(fk, delivery)
@@ -1270,7 +1242,6 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         }
         effect::Exit::Succeeded(reply) => {
           if reply.status >= 200 && reply.status < 300 {
-            self.finish_inline_send_ack(msg, inline_send, reply.body)
             self.late_end(msg.client_key, "delivered")
             let mut reconciled = false
             match base_codec::json_parse(bytes_to_str(reply.body)) {
@@ -1293,13 +1264,16 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
                 match server_n_opt {
                   Some(server_n) => {
                     if ack_key == msg.client_key {
-                      reconciled = self.keep_message_ack(msg.station, msg.thread, msg.client_key, server_n)
+                      reconciled = self.keep_message_ack(msg.station, msg.thread, msg.client_key, server_n, reply_body=Some(reply.body))
                     }
                   }
                   None => ()
                 }
               }
               base_codec::JsonParseResult::Err(_) => ()
+            }
+            if !reconciled {
+              self.finish_inline_send_ack(msg, inline_send, reply.body)
             }
             if reconciled {
               if !self.move_queued_thread(rt, msg.station, msg.thread) {
@@ -1312,9 +1286,6 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
             // Answered (a 4xx refusal, a 5xx): kept failed as the station said, never sent again by the link coming up.
             if reply.status == 409 {
               match self.send_reports { Some(r) => r.send_failed(send, SendFailure::PostRefused, rt.now()); None => () }
-            }
-            if reply.status < 500 {
-              let _ = self.inline_upload_fallback.remove(msg.client_key)
             }
             self.keep_refused_send(rt, msg, reply.status, reply.body)
           }
