@@ -573,9 +573,11 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       }
     }
     let apply = fn() {
+      signals::start_batch()
       ordered.set(shown)
       sidebar_publish(rows, names, by_name, day_lines, lines)
       revision.set(revision.untracked() + 1)
+      signals::end_batch()
     }
     let needs_transition = if curtain_plan.v is Some(_) {
       true
@@ -879,10 +881,25 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
   // (grouped by folder: the lines shown under a folder's heading, each with whether it is its last shown (an open chat
   // kept in a closed folder its last): folder_tree's; read only where the list is so grouped)
   let folder_kids : signals::KeyedList[String, Bool] = signals::keyed_list(same=fn(a, b) { a == b })
-  v.reacts(fn() { (column.get().0, pin_rows.get()) }, fn(at) {
-    let kids = folder_kids_of(at.0, is_pin=fn(k) { collections::ordered_map_contains_mapkey(at.1, k) })
-    sidebar_folder_kids_resets.v += 1
-    folder_kids.reset(collections::ordered_map_keys_iter(kids).collect(), kids)
+  v.reacts(fn() {
+    if !is_grouped.get() {
+      Option::None
+    } else {
+      Some((column.get().0, pin_rows.get()))
+    }
+  }, fn(at) {
+    match at {
+      Option::None =>
+      if !folder_kids.peek_keys().is_empty() {
+        sidebar_folder_kids_resets.v += 1
+        folder_kids.reset([], collections::ordered_map_new())
+      }
+      Some((cols, pins)) => {
+        let kids = folder_kids_of(cols, is_pin=fn(k) { collections::ordered_map_contains_mapkey(pins, k) })
+        sidebar_folder_kids_resets.v += 1
+        folder_kids.reset(collections::ordered_map_keys_iter(kids).collect(), kids)
+      }
+    }
   })
   let kid_of = fn(k : String) -> Option[Bool] {
     folder_kids.get(k)
@@ -2673,8 +2690,8 @@ fn sidebar_update_needs_transition(prev_days : Array[sfbase::ChatDay], shown : A
 
 ///|
 fn sidebar_publish(rows : signals::KeyedList[String, sfbase::ChatItem], names : Array[String], by_name : collections::OrderedMap[String, sfbase::ChatItem], day_lines : signals::Signal[Array[String]], lines : Array[String]) -> Unit {
+  let mut batched = false
   if names == rows.peek_keys() {
-    let mut batched = false
     for name in names {
       let item = collections::opt_unwrap(collections::ordered_map_get_mapkey(by_name, name))
       if rows.peek(name) is Some(prev) && physical_equal(prev, item) { continue }
@@ -2684,9 +2701,17 @@ fn sidebar_publish(rows : signals::KeyedList[String, sfbase::ChatItem], names : 
       }
       rows.put(name, item)
     }
-    if batched { signals::end_batch() }
   } else {
+    signals::start_batch()
+    batched = true
     rows.reset(names, by_name)
   }
-  if lines != day_lines.untracked() { day_lines.set(lines) }
+  if lines != day_lines.untracked() {
+    if !batched {
+      signals::start_batch()
+      batched = true
+    }
+    day_lines.set(lines)
+  }
+  if batched { signals::end_batch() }
 }

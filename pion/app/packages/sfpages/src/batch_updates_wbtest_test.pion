@@ -339,3 +339,27 @@ test "batch staging reads no Said rows at the foot or away" {
     sfbase::reset()
   }
 }
+
+///|
+test "sidebar_publish batches rows reset and day_lines change into one flush" {
+  let rows : signals::KeyedList[String, sfbase::ChatItem] = signals::keyed_list(same=fn(a, b) { physical_equal(a, b) })
+  let lines : signals::Signal[Array[String]] = signals::signal([])
+  let a = hover_group("a", 1).items[0]
+  let b = hover_group("b", 1).items[0]
+  let items = collections::ordered_map_from_array([("a", a), ("b", b)])
+  sidebar_publish(rows, ["a", "b"], items, lines, ["h/t", "r/a", "r/b"])
+  let seen : Array[(Array[String], Array[String])] = []
+  let stop = signals::effect(fn() {
+    seen.push((rows.keys(), lines.get()))
+  }, loc="src/sfpages/batch_updates_wbtest_test.pion@stillfail")
+  let next_items = collections::ordered_map_from_array([("b", b), ("a", a)])
+  sidebar_publish(rows, ["b", "a"], next_items, lines, ["h/t", "r/b", "r/a"])
+  stop()
+  if seen.length() != 2 {
+    let n = seen.length()
+    panic("expected single batched publish for reset + day_lines, got \{n} effect runs")
+  }
+  if seen[1] != (["b", "a"], ["h/t", "r/b", "r/a"]) {
+    panic("expected rows and day_lines updated together in one flush")
+  }
+}

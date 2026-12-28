@@ -427,3 +427,66 @@ test "sidebar structural add and tone switch still trigger view::transition" {
   }
   sffixture::fx_projects_reset()
 }
+
+///|
+test "non-grouped sidebar reorder skips folder_kids resets and grouped-to-ungrouped clears once" {
+  let (t, override_chats, captured) = scu_mount_grouped()
+  guard captured.v is Some(initial) else {
+    sffixture::fx_projects_reset()
+    panic("expected captured grouped chats JSON")
+  }
+  let (grouped_add, ok_gadd) = scu_duplicate_first_chat(initial, "s-g-kid", "分组行")
+  if !ok_gadd {
+    sffixture::fx_projects_reset()
+    panic("expected to duplicate chat item in grouped mode")
+  }
+  scu_apply_and_probe_transition(t, override_chats, grouped_add, 2) |> ignore
+  let ungrouped = match grouped_add {
+    codec::Json::Object(o) => {
+      let out = o.copy()
+      let flat_items : Array[codec::Json] = []
+      match collections::ordered_map_get_mapkey(o, "groups") {
+        Some(.Array(groups)) => {
+          for g in groups {
+            if g is .Object(go) && collections::ordered_map_get_mapkey(go, "items") is Some(.Array(its)) {
+              for it in its {
+                flat_items.push(it)
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+      out.remove("groups")
+      out.set("days", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("key", codec::Json::String("today")),
+          ("label", codec::Json::String("今天")),
+          ("items", codec::Json::Array(flat_items)),
+        ])),
+      ]))
+      codec::Json::Object(out)
+    }
+    _ => grouped_add
+  }
+  let resets_before_clear = sidebar_folder_kids_resets.v
+  scu_apply_and_probe_transition(t, override_chats, ungrouped, 3) |> ignore
+  if sidebar_folder_kids_resets.v - resets_before_clear != 1 {
+    let delta = sidebar_folder_kids_resets.v - resets_before_clear
+    sffixture::fx_projects_reset()
+    panic("expected grouped-to-ungrouped to clear folder_kids exactly once, got \{delta}")
+  }
+  let (ungrouped_add, ok_uadd) = scu_duplicate_first_chat(ungrouped, "s-u-extra", "非分组新增行")
+  if !ok_uadd {
+    sffixture::fx_projects_reset()
+    panic("expected to duplicate chat item in ungrouped mode")
+  }
+  let resets_before_ungrouped = sidebar_folder_kids_resets.v
+  scu_apply_and_probe_transition(t, override_chats, ungrouped_add, 4) |> ignore
+  if sidebar_folder_kids_resets.v != resets_before_ungrouped {
+    let delta = sidebar_folder_kids_resets.v - resets_before_ungrouped
+    sffixture::fx_projects_reset()
+    panic("expected 0 folder_kids resets in ungrouped mode, got \{delta}")
+  }
+  sffixture::fx_projects_reset()
+}
