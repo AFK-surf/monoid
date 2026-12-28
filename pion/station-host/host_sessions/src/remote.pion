@@ -176,13 +176,22 @@ struct Remoting {
   mut memory_watch_pressure : Option[String]
   // Temporary free-space threshold while `Remoting::relieve` is running (`station/src/jobs/remote.ts` `lowBelow`).
   mut relieve_below : Option[Int64]
-  // Budget and pressure both change the remote program's eviction state.
+  // Budget and pressure run in independent slots so a slow Round never blocks low-disk Relieve.
   mut upkeep_walk : Option[UpkeepWalk]
   mut upkeep_gen : Int64
   mut upkeep_active_since : Int64
   mut upkeep_progress_at : Int64
   mut upkeep_active : Option[host_upkeep::RemoteMaintenance]
   mut upkeep_next : Option[host_upkeep::RemoteMaintenance]
+  mut round_walk : Option[UpkeepWalk]
+  mut round_gen : Int64
+  mut round_active_since : Int64
+  mut round_progress_at : Int64
+  mut round_active : Option[host_upkeep::RemoteMaintenance]
+  // Idle room size cache (`room_dir -> (bytes, measured_mono_ms)`), TTL 1h, invalidated on room mutation.
+  room_size_cache : Map[String, (Int64, Int64)]
+  room_size_gen : Map[String, Int64]
+  room_close_epoch : Array[Int64]
   // Cancelled on `Remoting::close` so off-actor `WaitPool` local upload copies stop cleanly.
   stop_tok : host_runtime::CancelToken
   now_fn : () -> Int64
@@ -216,7 +225,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   let exe = match w { Some(ww) => { let argv = world_args(ww); if argv.length() > 0 { argv[0] } else { "" } }; None => "" }
   let probe_disk = match disk_fn { Some(f) => f; None => fn() -> Option[station_ops::DiskSpace] { station_ops::disk_space(data) } }
   let dhelper = match w { Some(ww) => host_connects::DesktopHelper::new(ww,data,assets); None => None }
-  let r = Remoting::{phones:Map::new(),w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.length() > 0,notices:notices,hosts:None,vault:None,passwords:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,moved_words:Map::new(),opener_asks:Map::new(),owed_looked:false,owed_ready:false,place_waits:None,decisions:None,suggests:None,offers:SuggestOffers::new(),place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),lbl_queue:Map::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),slack_answered:SlackAnswered::new(),revoke_retry_wait:0L,revoke_retry_at:-1L,pending_cleanup:Map::new(),close_retry_at:-1L,close_retry_wait:0L,sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),peer_calls:PeerToolCalls::new(),memory_watch_pressure:None,relieve_below:None,upkeep_walk:None,upkeep_gen:0L,upkeep_active_since:0L,upkeep_progress_at:0L,upkeep_active:None,upkeep_next:None,stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () },transport_changes_seq:AtomicInt::new(0),task_traces:None,summary_status:KeptProfileStatus::new()}
+  let r = Remoting::{phones:Map::new(),w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.length() > 0,notices:notices,hosts:None,vault:None,passwords:None,jobs_ends:RemoteJobsEndsDesk::new(),place_waiters:Map::new(),place_done:Mutex::new([]),workspace_sizes:host_upkeep::WorkspaceReader::new(),trees:TreeWaiters::new(),disk_low_waiters:Map::new(),disk_low_done:Mutex::new([]),disk_low_below:NODE_DISK_LOW_BYTES,next_place:1L,moved_words:Map::new(),opener_asks:Map::new(),owed_looked:false,owed_ready:false,place_waits:None,decisions:None,suggests:None,offers:SuggestOffers::new(),place_flight:match connects { Some(c) => c.drive.places_flight; None => host_connects::PlaceFlight::new() },connects_drive:match connects { Some(c) => Some(c.drive); None => None },back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects,now_fn=now_fn),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:dhelper,computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),lbl_queue:Map::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),slack_answered:SlackAnswered::new(),revoke_retry_wait:0L,revoke_retry_at:-1L,pending_cleanup:Map::new(),close_retry_at:-1L,close_retry_wait:0L,sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),peer_calls:PeerToolCalls::new(),memory_watch_pressure:None,relieve_below:None,upkeep_walk:None,upkeep_gen:0L,upkeep_active_since:0L,upkeep_progress_at:0L,upkeep_active:None,upkeep_next:None,round_walk:None,round_gen:0L,round_active_since:0L,round_progress_at:0L,round_active:None,room_size_cache:Map::new(),room_size_gen:Map::new(),room_close_epoch:[0L],stop_tok:host_runtime::CancelToken::new(),now_fn:now_fn,disk_fn:probe_disk,on_usage_count:fn(_ : String) -> Unit { () },transport_changes_seq:AtomicInt::new(0),task_traces:None,summary_status:KeptProfileStatus::new()}
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,now_fn)
@@ -225,7 +234,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   let disk_persist = host_upkeep::DiskLowPersist::load(data)
   let disk_gate = station_ops::DiskLowGate::new(probe_disk, fn() -> Int64 { host_shim::now_ms() }, persist=Some(fn(space) { disk_persist.step(space) }))
   disk_gate.paused = disk_persist.is_paused()
-  let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(now_fn),os=station_sys::os_name(),landing_root=data+"/run/landing",pid=host_shim::pid(),disk_gate=Some(disk_gate))
+  let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(now_fn),os=station_sys::os_name(),landing_root=data+"/run/landing",pid=host_shim::pid(),disk_gate=Some(disk_gate),on_wrote=fn(p : String) -> Unit { r.invalidate_room_path(p) })
   actors.attach_transport()
   let _ = jobs_host.register()
   // (the claims an earlier station left holding the screen: theirs still, jobs.ts `heldClaims`)
@@ -235,6 +244,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
     let _ = jobs_host.notice_changed(id, fn(_ : Result[base_codec::Json, String]) -> Unit {})
   }))
   jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    r.invalidate_room_path(j.cwd)
     let _ = jobs_host.notice_changed(j.id,fn(_ : Result[base_codec::Json,String]) -> Unit {})
   }
   let live_watch_hub = open_live_watch_hub()
@@ -835,6 +845,12 @@ fn Remoting::note_upkeep_progress(self : Remoting) -> Unit {
   }
 }
 
+fn Remoting::note_round_progress(self : Remoting) -> Unit {
+  if self.round_active.is_some() {
+    self.round_progress_at = clock_monotonic_us() / 1000L
+  }
+}
+
 fn Remoting::abandon_upkeep(self : Remoting) -> Unit {
   if let Some(pass) = self.upkeep_walk { host_runtime::cancel(pass.stop) }
   self.upkeep_walk = None
@@ -851,6 +867,19 @@ fn Remoting::abandon_upkeep(self : Remoting) -> Unit {
   self.upkeep_next = None
 }
 
+fn Remoting::abandon_round(self : Remoting) -> Unit {
+  if let Some(pass) = self.round_walk { host_runtime::cancel(pass.stop) }
+  self.round_walk = None
+  self.round_gen += 1L
+  if self.round_active is Some(Round(_, _)) {
+    if let Some(hosts) = self.hosts { hosts.remote.cancel_round() }
+  }
+  self.round_active_since = 0L
+  self.round_progress_at = 0L
+  if let Some(active) = self.round_active { active.finish(false) }
+  self.round_active = None
+}
+
 fn upkeep_stalled(started : Int64, progress_at : Int64, walk_at : Option[Int64]) -> Bool {
   let latest = match walk_at { Some(t) if t > progress_at => t; _ => progress_at }
   started - latest >= REMOTE_UPKEEP_TIMEOUT_MS
@@ -860,53 +889,80 @@ fn Remoting::remote_upkeep(self : Remoting, task : host_upkeep::RemoteMaintenanc
   if host_runtime::cancelled(self.stop_tok) { task.finish(false); return }
   let hosts = match self.hosts { Some(h) => h; None => { task.finish(false); return } }
   let started = clock_monotonic_us() / 1000L
-  let walk_at = match self.upkeep_walk { Some(pass) => pass.progress.with_lock(fn(at) { at[0] }); None => None }
-  let stalled = upkeep_stalled(started, self.upkeep_progress_at, walk_at)
-  let over_max = started - self.upkeep_active_since >= REMOTE_UPKEEP_MAX_MS
-  if self.upkeep_active.is_some() && (stalled || over_max) {
-    if let Some(w) = self.w { host_upkeep::station_log_warn(w, "upkeep", "remote upkeep timed out, starting a new pass") }
-    self.abandon_upkeep()
-  }
-  // Keep at most the other kind of pass. No skipped request may authorize local eviction.
-  if let Some(active) = self.upkeep_active {
-    match (active, task) {
-      (Round(_, _), Relieve(_, _, _, _)) | (Relieve(_, _, _, _), Round(_, _)) => {
-        if let Some(old) = self.upkeep_next { old.finish(false) }
-        self.upkeep_next = Some(task)
-      }
-      _ => task.finish(false)
+  if self.upkeep_active.is_some() {
+    let walk_at = match self.upkeep_walk { Some(pass) => pass.progress.with_lock(fn(at) { at[0] }); None => None }
+    let stalled = upkeep_stalled(started, self.upkeep_progress_at, walk_at)
+    let over_max = started - self.upkeep_active_since >= REMOTE_UPKEEP_MAX_MS
+    if stalled || over_max {
+      if let Some(w) = self.w { host_upkeep::station_log_warn(w, "upkeep", "remote upkeep timed out, starting a new pass") }
+      self.abandon_upkeep()
     }
-    return
   }
-  self.upkeep_walk = Some(UpkeepWalk::new(self.stop_tok))
-  self.upkeep_active_since = started
-  self.upkeep_progress_at = started
-  self.upkeep_active = Some(task)
-  let gen = self.upkeep_gen
+  if self.round_active.is_some() {
+    let walk_at = match self.round_walk { Some(pass) => pass.progress.with_lock(fn(at) { at[0] }); None => None }
+    let stalled = upkeep_stalled(started, self.round_progress_at, walk_at)
+    let over_max = started - self.round_active_since >= REMOTE_UPKEEP_MAX_MS
+    if stalled || over_max {
+      if let Some(w) = self.w { host_upkeep::station_log_warn(w, "upkeep", "remote upkeep round timed out, starting a new pass") }
+      self.abandon_round()
+    }
+  }
   let report = fn(res : Result[base_codec::Json, String]) -> Unit {
     match (res, self.w) {
       (Err(e), Some(ww)) => io_eprintln(ww, "upkeep: remote tasks: " + e)
       _ => ()
     }
   }
-  let finish = fn(res : Result[base_codec::Json, String]) -> Unit {
-    if gen != self.upkeep_gen { return }
-    report(res)
-    task.finish(res.is_ok() && !host_runtime::cancelled(self.stop_tok))
-    self.upkeep_active = None
-    self.upkeep_walk = None
-    if let Some(next) = self.upkeep_next {
-      self.upkeep_next = None
-      self.remote_upkeep(next)
-    }
-  }
   match task {
-    Round(now, total) => hosts.remote.upkeep(now, total, finish, current=fn() -> Bool {
-      if gen != self.upkeep_gen { return false }
-      self.note_upkeep_progress()
-      true
-    })
+    Round(now, total) => {
+      if self.upkeep_active.is_some() {
+        if let Some(old) = self.upkeep_next { old.finish(false) }
+        self.upkeep_next = Some(task)
+        return
+      }
+      if self.round_active.is_some() {
+        task.finish(false)
+        return
+      }
+      self.round_walk = Some(UpkeepWalk::new(self.stop_tok))
+      self.round_active_since = started
+      self.round_progress_at = started
+      self.round_active = Some(task)
+      let gen = self.round_gen
+      let finish = fn(res : Result[base_codec::Json, String]) -> Unit {
+        if gen != self.round_gen { return }
+        report(res)
+        task.finish(res.is_ok() && !host_runtime::cancelled(self.stop_tok))
+        self.round_active = None
+        self.round_walk = None
+      }
+      hosts.remote.upkeep(now, total, finish, current=fn() -> Bool {
+        if gen != self.round_gen { return false }
+        self.note_round_progress()
+        true
+      })
+    }
     Relieve(now, total, critical, _) => {
+      if self.upkeep_active.is_some() {
+        task.finish(false)
+        return
+      }
+      self.upkeep_walk = Some(UpkeepWalk::new(self.stop_tok))
+      self.upkeep_active_since = started
+      self.upkeep_progress_at = started
+      self.upkeep_active = Some(task)
+      let gen = self.upkeep_gen
+      let finish = fn(res : Result[base_codec::Json, String]) -> Unit {
+        if gen != self.upkeep_gen { return }
+        report(res)
+        task.finish(res.is_ok() && !host_runtime::cancelled(self.stop_tok))
+        self.upkeep_active = None
+        self.upkeep_walk = None
+        if let Some(next) = self.upkeep_next {
+          self.upkeep_next = None
+          self.remote_upkeep(next)
+        }
+      }
       let soft = station_ops::disk_soft(total)
       if critical {
         self.relieve(now, station_ops::disk_relief_mark(total, host_upkeep::read_disk_low_paused(self.data)), Some(MIRROR_LOW_RECENT_MS), true, fn(res : Result[base_codec::Json, String]) -> Unit {
@@ -987,6 +1043,9 @@ fn Remoting::on_sys(self : Remoting, id : Int64, bytes : Bytes) -> Bool {
     Some(ProcExit(status)) => {
       let _ = self.procs.remove(id)
       p.child.close()
+      if let Some(j) = self.jobs.get(p.id) {
+        self.invalidate_room_path(j.cwd)
+      }
       let code = match self.jobs.read_exit_file(p.id) { Some(c) => Some(c); None => Some(status.code) }
       match self.hosts {
         Some(h) => { let _ = h.jobs.exited(p.id,Some(p.pgid),code,remote_now()-p.ran_at,fn(_ : Result[base_codec::Json,String]) -> Unit { settle_ended_group(self.left_behind,p.pgid,fn(g : Int) -> Bool { alive(g,true) }) }) }
@@ -1002,6 +1061,7 @@ fn Remoting::close(self : Remoting, watch~ : Option[ActorWatch] = None) -> Unit 
   host_runtime::cancel(self.stop_tok)
   self.peer_calls.close()
   self.abandon_upkeep()
+  self.abandon_round()
   self.workspace_sizes.close()
   let _ = self.computer_views.close_all()
   match self.device_pairs { Some(airplay) => airplay.close(); None => () }
@@ -1028,6 +1088,8 @@ fn Remoting::close(self : Remoting, watch~ : Option[ActorWatch] = None) -> Unit 
   self.back_tidy.stop()
   self.jobs_ends.close()
   self.close_place_waiters()
+  self.room_size_cache.clear()
+  self.room_size_gen.clear()
   self.summary_status.clear()
   self.asks.clear()
   self.peer_in.close()

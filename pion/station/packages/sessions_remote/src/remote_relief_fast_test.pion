@@ -1,0 +1,1385 @@
+/// Tests for fast low-disk relief (`relieve_rooms_k` zero tree-walk, `mirrors_of_k` mirror-first
+/// fast path, `relieve_with_k` lane-free skip of mirrorless rooms, `budget_mode` decoupling from
+/// `state.over`, and `expire_k` bounded-concurrency outgoing cleanup).
+
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+fn rrf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("remote_relief_fast_test failed: " + msg)
+  }
+}
+
+fn rrf_setup() -> (sessions_core::MemHostTransport, sessions_core::SessionHost, sessions_core::HubGen, RemoteState, RemoteCtx, MemFs, PumpCursor) {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let st = RemoteState::new_with_fmt(test_fmt_num)
+  st.root = "/data/remote"
+  gen.resources.add_retire_hook(fn() -> Unit { st.retire() })
+  let ctx = RemoteCtx::new(host, gen, "/", st, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  (mem, host, gen, st, ctx, fs, cur)
+}
+
+test "relieve_rooms_k uses seenAt with zero roomInfo walks and omits bytes in removal log" {
+  let (mem, host, gen, _st, ctx, fs, cur) = rrf_setup()
+  let now = 10_000_000.0
+  let room = ctx.room("ws1", "peer1", "sess1")
+  fs.add_file(
+    ctx.rjoin([room, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"seen\":1000}",
+  )
+  let mut room_info_calls = 0
+  let mut seen_at_calls = 0
+  let remove_tags : Array[String] = []
+  let mut removed = false
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "node.diskLow" {
+      return sessions_core::jbool(!removed)
+    }
+    if f == "node.roomInfo" {
+      room_info_calls = room_info_calls + 1
+      return base_codec::json_obj([("bytes", sessions_core::jnum(999.0)), ("seenAt", sessions_core::jnum(0.0))])
+    }
+    if f == "node.seenAt" {
+      seen_at_calls = seen_at_calls + 1
+      rrf_must(args.length() == 1, "seenAt takes only [dir]")
+      return sessions_core::jnum(2000.0)
+    }
+    if f == "store.jobsUp" {
+      return base_codec::json_arr([])
+    }
+    if f == "node.closeRoom" {
+      return base_codec::json_obj([("room", sessions_core::jstr(room + ".gone-1234"))])
+    }
+    if f == "node.removeTask" {
+      if args.length() >= 2 {
+        match args[1] {
+          base_codec::Json::Str(tag) => remove_tags.push(tag)
+          _ => remove_tags.push("non-str")
+        }
+      }
+      removed = true
+      return base_codec::json_null()
+    }
+    base_codec::json_null()
+  }
+  let done = [false]
+  ctx.spawn_work(fn(fk) {
+    ctx.relieve_call_k(
+      [sessions_core::jnum(now), sessions_core::jnum(120000.0), sessions_core::jbool(true)],
+      fn(ex) {
+        match ex {
+          effect::Exit::Succeeded(_) => done[0] = true
+          _ => panic("relieve_call_k failed")
+        }
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  pump_all(host, gen, mem, fs, cur, rpc)
+  rrf_must(done[0], "relieve_call_k completed")
+  rrf_must(room_info_calls == 0, "relieve_rooms_k must make 0 roomInfo calls, got " + room_info_calls.to_string())
+  rrf_must(seen_at_calls == 1, "relieve_rooms_k must call seenAt once, got " + seen_at_calls.to_string())
+  rrf_must(remove_tags == ["relief"], "removeTask must pass relief tag")
+  let mut saw_log = false
+  for line in mem.stdout_lines {
+    if line.contains("remote session directory removed") {
+      saw_log = true
+      rrf_must(!line.contains("\"bytes\""), "disk-low room removal log must omit bytes")
+    }
+  }
+  rrf_must(saw_log, "expected remote session directory removed log")
+}
+
+test "mirrors_of_k skips incoming task reads and jobsEnds when room has no mirrors" {
+  let (mem, host, gen, _st, ctx, fs, cur) = rrf_setup()
+  let room = ctx.room("ws1", "peer1", "sess1")
+  fs.add_file(
+    ctx.rjoin([room, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\"}",
+  )
+  // Populate incoming tasks that would otherwise trigger index_incoming_k + jobsEnds.
+  for i in 0..<5 {
+    let tid = "a00000000000000000000000000000000000000000000000000000000000000" + i.to_string()
+    fs.add_file(
+      ctx.rjoin(["/data/remote/incoming", tid, "task.json"]),
+      "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"mirror\":\"m1\"}",
+    )
+  }
+  let mut jobs_ends_calls = 0
+  let rpc = fn(f : String, _args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "store.jobsEnds" {
+      jobs_ends_calls = jobs_ends_calls + 1
+      return base_codec::json_obj([])
+    }
+    base_codec::json_null()
+  }
+  let got : Array[Int] = [-1]
+  ctx.spawn_work(fn(fk) {
+    ctx.mirrors_of_k("ws1", "peer1", "sess1", 10_000_000.0, false, fn(ex) {
+      match ex {
+        effect::Exit::Succeeded(ms) => got[0] = ms.length()
+        _ => panic("mirrors_of_k failed")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  pump_all(host, gen, mem, fs, cur, rpc)
+  rrf_must(got[0] == 0, "expected 0 mirrors")
+  rrf_must(jobs_ends_calls == 0, "expected 0 jobsEnds calls")
+  for call in mem.shell_calls {
+    if call.op == "fs.read" && call.json.contains("task.json") {
+      panic("mirrors_of_k must not read incoming task.json when room has no mirrors")
+    }
+  }
+}
+
+test "relieve_with_k skips mirrorless room even when its lane is occupied without reading session.json" {
+  let (mem, host, gen, _st, ctx, fs, cur) = rrf_setup()
+  let now = 10_000_000.0
+  let busy_room = ctx.room("ws1", "peer1", "busy-no-mirror")
+  fs.add_file(
+    ctx.rjoin([busy_room, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"busy-no-mirror\"}",
+  )
+  let mirror_room = ctx.room("ws1", "peer1", "has-mirror")
+  fs.add_file(
+    ctx.rjoin([mirror_room, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"has-mirror\"}",
+  )
+  fs.add_file(ctx.rjoin([mirror_room, "mirrors", "app.json"]), "{\"files\":{}}")
+  fs.add_file(ctx.rjoin([mirror_room, "mirrors-used.json"]), "{\"app\":1000}")
+
+  // Occupy busy_room's lane permanently (never call lk) to prove relieve_with_k does not acquire it.
+  ctx.spawn_work(fn(_fk) {
+    ctx.in_lane_k(busy_room, fn(_lk : (effect::Exit[Unit]) -> Unit) { () }, fn(_ : effect::Exit[Unit]) { () })
+  })
+
+  let mut dropped = false
+  let rpc = fn(f : String, _args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "node.diskLow" {
+      return sessions_core::jbool(!dropped)
+    }
+    if f == "store.jobsUp" {
+      return base_codec::json_arr([])
+    }
+    if f == "node.removeMirror" {
+      dropped = true
+      return base_codec::json_null()
+    }
+    base_codec::json_null()
+  }
+  let done = [false]
+  ctx.spawn_work(fn(fk) {
+    ctx.relieve_with_k(now, 120000.0, false, fn(ex) {
+      match ex {
+        effect::Exit::Succeeded(_) => done[0] = true
+        _ => panic("relieve_with_k failed")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  pump_all(host, gen, mem, fs, cur, rpc)
+  rrf_must(done[0] && dropped, "relieve_with_k completed and dropped mirror despite occupied mirrorless lane")
+  for call in mem.shell_calls {
+    if call.op == "fs.read" && call.json.contains(busy_room) && call.json.contains("session.json") {
+      panic("relieve_with_k must not read session.json of mirrorless room")
+    }
+  }
+}
+
+test "low-disk relieve_call_k is decoupled from concurrent budget_k state.over > 0" {
+  let (mem, host, gen, st, ctx, fs, cur) = rrf_setup()
+  let now = 10_000_000.0
+  // Simulate concurrent budget_k having set state.over > 0.
+  st.over = 500_000.0
+  let room = ctx.room("ws1", "peer1", "sess1")
+  fs.add_file(
+    ctx.rjoin([room, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"seen\":1000}",
+  )
+  fs.add_file(ctx.rjoin([room, "mirrors", "app.json"]), "{\"files\":{}}")
+  fs.add_file(ctx.rjoin([room, "mirrors-used.json"]), "{\"app\":1000}")
+
+  let mut disk_low_calls = 0
+  let mut tree_bytes_calls = 0
+  let mut mirror_removed = false
+  let mut room_removed = false
+  let mirror_tags : Array[String] = []
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "node.diskLow" {
+      disk_low_calls = disk_low_calls + 1
+      return sessions_core::jbool(!room_removed)
+    }
+    if f == "node.treeBytes" {
+      tree_bytes_calls = tree_bytes_calls + 1
+      return sessions_core::jnum(1024.0)
+    }
+    if f == "store.jobsUp" {
+      return base_codec::json_arr([])
+    }
+    if f == "node.removeMirror" {
+      if args.length() >= 2 {
+        match args[1] {
+          base_codec::Json::Str(tag) => mirror_tags.push(tag)
+          _ => ()
+        }
+      }
+      mirror_removed = true
+      return base_codec::json_null()
+    }
+    if f == "node.seenAt" {
+      return sessions_core::jnum(1000.0)
+    }
+    if f == "node.closeRoom" {
+      return base_codec::json_obj([("room", sessions_core::jstr(room + ".gone-abcd"))])
+    }
+    if f == "node.removeTask" {
+      room_removed = true
+      return base_codec::json_null()
+    }
+    base_codec::json_null()
+  }
+  let done = [false]
+  ctx.spawn_work(fn(fk) {
+    ctx.relieve_call_k(
+      [sessions_core::jnum(now), sessions_core::jnum(120000.0), sessions_core::jbool(true)],
+      fn(ex) {
+        match ex {
+          effect::Exit::Succeeded(_) => done[0] = true
+          _ => panic("relieve_call_k failed")
+        }
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  pump_all(host, gen, mem, fs, cur, rpc)
+  rrf_must(done[0], "relieve_call_k completed")
+  rrf_must(disk_low_calls > 0, "relieve_call_k must still call node.diskLow when state.over > 0")
+  rrf_must(tree_bytes_calls == 0, "low-disk relieve must not call treeBytes when state.over > 0")
+  rrf_must(mirror_removed && room_removed, "low-disk relieve must evict both mirror and room even when state.over > 0")
+  rrf_must(mirror_tags == ["relief"], "low-disk relieve removeMirror must carry relief tag")
+  let mut saw_disk_low_why = false
+  for line in mem.stdout_lines {
+    if line.contains("remote mirror removed") {
+      rrf_must(!line.contains("over budget"), "low-disk relieve must not log over budget")
+      if line.contains("disk low") { saw_disk_low_why = true }
+    }
+  }
+  rrf_must(saw_disk_low_why, "expected disk low reason in mirror removal log")
+}
+
+test "expire_k cleans >32 outgoing files with bounded concurrency of 8" {
+  let (mem, host, gen, _st, ctx, fs, cur) = rrf_setup()
+  let now = 20_000_000_000.0
+  let old_mtime = now - TASKS_KEPT_MS - 10_000.0
+  let fresh_mtime = now - 1000.0
+  let mtimes : Map[String, Double] = Map::new()
+  // 36 expired delivered files + 4 fresh files + 2 undelivered expired files
+  for i in 0..<36 {
+    let p = ctx.rjoin(["/data/remote/outgoing", "exp-" + i.to_string() + ".json"])
+    fs.add_file(p, "{\"delivered\":true}")
+    mtimes.set(p, old_mtime)
+  }
+  for i in 0..<4 {
+    let p = ctx.rjoin(["/data/remote/outgoing", "fresh-" + i.to_string() + ".json"])
+    fs.add_file(p, "{\"delivered\":true}")
+    mtimes.set(p, fresh_mtime)
+  }
+  for i in 0..<2 {
+    let p = ctx.rjoin(["/data/remote/outgoing", "undel-" + i.to_string() + ".json"])
+    fs.add_file(p, "{\"delivered\":false}")
+    mtimes.set(p, old_mtime)
+  }
+
+  let gone_out = [-1]
+  ctx.spawn_work(fn(fk) {
+    ctx.expire_k(now, fn(ex) {
+      match ex {
+        effect::Exit::Succeeded(n) => gone_out[0] = n
+        _ => panic("expire_k failed")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+
+  // Step the pump manually so we can observe the peak in-flight shell calls during outgoing expiry.
+  let mut max_in_flight = 0
+  let mut rounds = 0
+  while rounds < 500 {
+    rounds = rounds + 1
+    host.tick()
+    let pending_batch = mem.shell_calls.length() - cur.shell_cursor
+    if pending_batch > max_in_flight {
+      max_in_flight = pending_batch
+    }
+    let mut progressed = false
+    while cur.shell_cursor < mem.shell_calls.length() {
+      let call = mem.shell_calls[cur.shell_cursor]
+      cur.shell_cursor = cur.shell_cursor + 1
+      let (json, err) = if call.op == "fs.lstat" || call.op == "fs.meta" {
+        let a_json = match sessions_core::parse_json_strict(call.json) {
+          Ok(v) => v
+          Err(_) => base_codec::json_null()
+        }
+        let p = sessions_core::text_of(a_json, "path")
+        match mtimes.get(p) {
+          Some(mt) => (
+            base_codec::json_stringify(
+              base_codec::json_obj([
+                ("kind", sessions_core::jstr("file")),
+                ("mtimeMs", sessions_core::jnum(mt)),
+                ("size", sessions_core::jint(1)),
+              ]),
+            ),
+            "",
+          )
+          None => fs.handle_shell(call)
+        }
+      } else {
+        fs.handle_shell(call)
+      }
+      host.dispatch_event(
+        host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
+          id: call.id,
+          error: err,
+          json: json,
+          bytes: None,
+        }),
+      )
+      progressed = true
+    }
+    while cur.stdout_cursor < mem.stdout_lines.length() {
+      let line = mem.stdout_lines[cur.stdout_cursor]
+      cur.stdout_cursor = cur.stdout_cursor + 1
+      match sessions_core::parse_json_strict(line) {
+        Ok(msg) => match sessions_core::jget(msg, "rpc") {
+          Some(base_codec::Json::Num(id_f, _)) => {
+            let f = sessions_core::text_of(msg, "fn")
+            let reply_v = if f == "store.jobsUp" { base_codec::json_arr([]) } else { base_codec::json_null() }
+            gen.handle_answer(host, id_f.to_int(), base_codec::json_obj([("value", reply_v)]))
+            progressed = true
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+    if !progressed && host.rt.idle() {
+      break
+    }
+  }
+  rrf_must(gone_out[0] == 36, "expected 36 expired outgoing files removed, got " + gone_out[0].to_string())
+  rrf_must(max_in_flight == EXPIRE_OUTGOING_CONCURRENCY, "expected peak concurrency == 8, got " + max_in_flight.to_string())
+  rrf_must(!fs.files.contains(ctx.rjoin(["/data/remote/outgoing", "exp-0.json"])), "exp-0 removed")
+  rrf_must(!fs.files.contains(ctx.rjoin(["/data/remote/outgoing", "exp-35.json"])), "exp-35 removed")
+  rrf_must(fs.files.contains(ctx.rjoin(["/data/remote/outgoing", "fresh-0.json"])), "fresh-0 kept")
+  rrf_must(fs.files.contains(ctx.rjoin(["/data/remote/outgoing", "undel-0.json"])), "undel-0 kept")
+}
+
+test "budget_k stops evicting stale room snapshot when concurrent relieve_call_k evicts room A" {
+  let (mem, host, gen, _st, ctx, fs, cur) = rrf_setup()
+  let now = 20_000_000.0
+  let room_a = ctx.room("ws1", "peer1", "sessA")
+  let room_b = ctx.room("ws1", "peer1", "sessB")
+  fs.add_file(
+    ctx.rjoin([room_a, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sessA\",\"seen\":1000}",
+  )
+  fs.add_file(
+    ctx.rjoin([room_b, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sessB\",\"seen\":2000}",
+  )
+  let mut relief_started = false
+  let mut relief_evicted_a = false
+  let mut budget_closed_any = false
+  let mut room_info_count = 0
+  let mut held_rpc_id = -1
+  let mut held_dir = ""
+  let mut pass2_total = 0.0
+  let relief_done = [false]
+  let budget_done = [false]
+
+  ctx.spawn_work(fn(fk) {
+    ctx.budget_k(now, 100.0, fn(ex) {
+      match ex {
+        effect::Exit::Succeeded(_) => budget_done[0] = true
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+
+  let mut rounds = 0
+  while rounds < 500 {
+    rounds = rounds + 1
+    host.tick()
+    let mut progressed = false
+    while cur.shell_cursor < mem.shell_calls.length() {
+      let call = mem.shell_calls[cur.shell_cursor]
+      cur.shell_cursor = cur.shell_cursor + 1
+      let (json, err) = fs.handle_shell(call)
+      host.dispatch_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: call.id, error: err, json, bytes: None }))
+      progressed = true
+    }
+    while cur.stdout_cursor < mem.stdout_lines.length() {
+      let line = mem.stdout_lines[cur.stdout_cursor]
+      cur.stdout_cursor = cur.stdout_cursor + 1
+      match sessions_core::parse_json_strict(line) {
+        Ok(msg) => match sessions_core::jget(msg, "rpc") {
+          Some(base_codec::Json::Num(id_f, _)) => {
+            let rid = id_f.to_int()
+            let f = sessions_core::text_of(msg, "fn")
+            let args = match sessions_core::field_of(msg, "args") { base_codec::Json::Arr(a) => a; _ => [] }
+            if f == "node.roomInfo" {
+              room_info_count = room_info_count + 1
+              let dir = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+              if room_info_count == 4 && !relief_started {
+                // Hold the last roomInfo of budget_k's 2nd snapshot until concurrent relieve_call_k evicts room A.
+                relief_started = true
+                held_rpc_id = rid
+                held_dir = dir
+                ctx.spawn_work(fn(fk) {
+                  ctx.relieve_call_k(
+                    [sessions_core::jnum(now), sessions_core::jnum(120000.0), sessions_core::jbool(true)],
+                    fn(ex) {
+                      match ex {
+                        effect::Exit::Succeeded(_) => relief_done[0] = true
+                        _ => ()
+                      }
+                      fk(effect::Exit::Succeeded(()))
+                    },
+                  )
+                })
+                progressed = true
+                continue
+              }
+              let sz = if dir == room_a { 60.0 } else { 50.0 }
+              let seen_v = if dir == room_a { 1000.0 } else { 2000.0 }
+              if room_info_count >= 3 { pass2_total = pass2_total + sz }
+              let reply_v = base_codec::json_obj([("bytes", sessions_core::jnum(sz)), ("seenAt", sessions_core::jnum(seen_v))])
+              gen.handle_answer(host, rid, base_codec::json_obj([("value", reply_v)]))
+              progressed = true
+              continue
+            }
+            let reply_v = if f == "store.jobsUp" {
+              base_codec::json_arr([])
+            } else if f == "node.diskLow" {
+              sessions_core::jbool(!relief_evicted_a)
+            } else if f == "node.seenAt" {
+              let dir = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+              if dir == room_a { sessions_core::jnum(1000.0) } else { sessions_core::jnum(2000.0) }
+            } else if f == "node.closeRoom" {
+              let dir = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+              let tag = if args.length() >= 4 { sessions_core::str_of(Some(args[3])).unwrap_or("") } else { "" }
+              if tag == "relief" && dir == room_a {
+                relief_evicted_a = true
+                base_codec::json_obj([("room", sessions_core::jstr(room_a + ".gone-rel"))])
+              } else {
+                if tag == "round" { budget_closed_any = true }
+                base_codec::json_null()
+              }
+            } else {
+              base_codec::json_null()
+            }
+            gen.handle_answer(host, rid, base_codec::json_obj([("value", reply_v)]))
+            progressed = true
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+    if held_rpc_id >= 0 && relief_done[0] {
+      let rid = held_rpc_id
+      held_rpc_id = -1
+      let sz = if held_dir == room_a { 60.0 } else { 50.0 }
+      let seen_v = if held_dir == room_a { 1000.0 } else { 2000.0 }
+      pass2_total = pass2_total + sz
+      gen.handle_answer(host, rid, base_codec::json_obj([("value", base_codec::json_obj([("bytes", sessions_core::jnum(sz)), ("seenAt", sessions_core::jnum(seen_v))]))]))
+      progressed = true
+    }
+    if !progressed && host.rt.idle() {
+      break
+    }
+  }
+  rrf_must(pass2_total == 110.0, "second snapshot total must be 110 > 100")
+  rrf_must(relief_done[0] && relief_evicted_a, "concurrent relief evicted room A")
+  rrf_must(budget_done[0], "budget_k finished cleanly")
+  rrf_must(!budget_closed_any, "budget_k must not evict any room from stale snapshot after relief evicted room A")
+}
+
+test "cross-slot cancel isolation: cancelRelief([]) leaves budget_k alive, cancelRelief([round]) stops budget_k only" {
+  let (mem, host, gen, st, ctx, fs, cur) = rrf_setup()
+  let now = 20_000_000.0
+  let room = ctx.room("ws1", "peer1", "sess1")
+  fs.add_file(
+    ctx.rjoin([room, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"seen\":1000}",
+  )
+  let mut close_calls = 0
+  let mut cancelled_relief_once = false
+  let mut cancelled_round_once = false
+  let budget_interrupted = [false]
+  let relief_succeeded = [false]
+
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "store.jobsUp" {
+      if !cancelled_relief_once {
+        cancelled_relief_once = true
+        // Cancelling Relief must NOT interrupt budget_k.
+        ctx.spawn_work(fn(fk) {
+          ctx.remote_called_k("cancelRelief", [], fn(_) { fk(effect::Exit::Succeeded(())) })
+        })
+      }
+      return base_codec::json_arr([])
+    }
+    if f == "node.roomInfo" {
+      if !cancelled_round_once {
+        cancelled_round_once = true
+        // Start a concurrent low-disk relief and cancel Round: budget_k must interrupt before closeRoom,
+        // while relief_call_k must finish unaffected.
+        ctx.spawn_work(fn(fk) {
+          ctx.relieve_call_k(
+            [sessions_core::jnum(now), sessions_core::jnum(120000.0), sessions_core::jbool(false)],
+            fn(ex) {
+              match ex {
+                effect::Exit::Succeeded(_) => relief_succeeded[0] = true
+                _ => ()
+              }
+              fk(effect::Exit::Succeeded(()))
+            },
+          )
+        })
+        ctx.spawn_work(fn(fk) {
+          ctx.remote_called_k("cancelRelief", [sessions_core::jstr("round")], fn(_) { fk(effect::Exit::Succeeded(())) })
+        })
+      }
+      return base_codec::json_obj([("bytes", sessions_core::jnum(500.0)), ("seenAt", sessions_core::jnum(1000.0))])
+    }
+    if f == "node.diskLow" {
+      return sessions_core::jbool(false)
+    }
+    if f == "node.closeRoom" {
+      close_calls = close_calls + 1
+      let _ = args
+      return base_codec::json_obj([("room", sessions_core::jstr(room + ".gone-1"))])
+    }
+    base_codec::json_null()
+  }
+
+  ctx.spawn_work(fn(fk) {
+    ctx.budget_k(now, 100.0, fn(ex) {
+      match ex {
+        effect::Exit::Interrupted => budget_interrupted[0] = true
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  pump_all(host, gen, mem, fs, cur, rpc)
+  rrf_must(budget_interrupted[0], "cancelRelief([round]) interrupted budget_k")
+  rrf_must(close_calls == 0, "interrupted budget_k must not call closeRoom")
+  rrf_must(relief_succeeded[0], "cancelRelief([round]) must not interrupt concurrent relieve_call_k")
+  rrf_must(st.round_gen == 1 && st.relief_gen == 1, "round_gen and relief_gen incremented independently")
+}
+
+test "budget_mode never falls back to node.diskLow and sweep_k leaves state.over and upkeep args untouched" {
+  let (mem, host, gen, st, ctx, fs, cur) = rrf_setup()
+  let now = 20_000_000.0
+  let room = ctx.room("ws1", "peer1", "sess1")
+  fs.add_file(
+    ctx.rjoin([room, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"seen\":1000}",
+  )
+  fs.add_file(ctx.rjoin([room, "mirrors", "m1.json"]), "{\"files\":{}}")
+  fs.add_file(ctx.rjoin([room, "mirrors", "m2.json"]), "{\"files\":{}}")
+  fs.add_file(ctx.rjoin([room, "mirrors-used.json"]), "{\"m1\":1000,\"m2\":2000}")
+
+  // 1. budget_mode=true: dropping m1 (500 bytes) satisfies state.over=300; must NOT fall back to node.diskLow to drop m2.
+  st.over = 300.0
+  let mut disk_low_calls = 0
+  let mut mirrors_dropped = 0
+  let rpc = fn(f : String, _args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "node.diskLow" {
+      disk_low_calls = disk_low_calls + 1
+      return sessions_core::jbool(true)
+    }
+    if f == "node.treeBytes" {
+      return sessions_core::jnum(500.0)
+    }
+    if f == "node.removeMirror" {
+      mirrors_dropped = mirrors_dropped + 1
+      return base_codec::json_null()
+    }
+    if f == "store.jobsUp" {
+      return base_codec::json_arr([])
+    }
+    base_codec::json_null()
+  }
+  let done1 = [false]
+  ctx.spawn_work(fn(fk) {
+    ctx.relieve_k(now, fn(ex) {
+      match ex {
+        effect::Exit::Succeeded(_) => done1[0] = true
+        _ => panic("relieve_k failed")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  pump_all(host, gen, mem, fs, cur, rpc)
+  rrf_must(done1[0], "budget relieve_k completed")
+  rrf_must(disk_low_calls == 0, "budget_mode must never call node.diskLow, got " + disk_low_calls.to_string())
+  rrf_must(mirrors_dropped == 1, "only m1 dropped once over <= 0, got " + mirrors_dropped.to_string())
+
+  // 2. sweep_k with state.over > 0 must not decrement state.over and must not pass upkeep=true.
+  let (mem2, host2, gen2, st2, ctx2, fs2, cur2) = rrf_setup()
+  let now2 = 200_000_000.0
+  let room2 = ctx2.room("ws1", "peer1", "sess2")
+  fs2.add_file(
+    ctx2.rjoin([room2, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess2\",\"seen\":1000}",
+  )
+  fs2.add_file(ctx2.rjoin([room2, "mirrors", "oldm.json"]), "{\"files\":{}}")
+  fs2.add_file(ctx2.rjoin([room2, "mirrors-used.json"]), "{\"oldm\":1000}")
+  let gone_room = ctx2.rjoin(["/data/remote/sessions", ".gone-1234"])
+  fs2.add_dir(gone_room)
+  st2.over = 9999.0
+  let mut saw_upkeep_arg = false
+  let mut sweep_rm_mirror = 0
+  let mut sweep_rm_task = 0
+  let rpc2 = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    if f == "node.seenAt" { return sessions_core::jnum(now2 - 1000.0) }
+    if f == "node.removeMirror" {
+      sweep_rm_mirror = sweep_rm_mirror + 1
+      if args.length() > 1 { saw_upkeep_arg = true }
+      return base_codec::json_null()
+    }
+    if f == "node.removeTask" {
+      sweep_rm_task = sweep_rm_task + 1
+      if args.length() > 1 { saw_upkeep_arg = true }
+      return base_codec::json_null()
+    }
+    if f == "store.jobsUp" { return base_codec::json_arr([]) }
+    base_codec::json_null()
+  }
+  let done2 = [false]
+  ctx2.spawn_work(fn(fk) {
+    ctx2.sweep_k(now2, fn(ex) {
+      match ex {
+        effect::Exit::Succeeded(_) => done2[0] = true
+        _ => panic("sweep_k failed")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  pump_all(host2, gen2, mem2, fs2, cur2, rpc2)
+  rrf_must(done2[0], "sweep_k completed")
+  rrf_must(sweep_rm_mirror > 0 && sweep_rm_task > 0, "sweep_k executed both removeMirror and removeTask")
+  rrf_must(!saw_upkeep_arg, "sweep_k must not pass upkeep arg to removeMirror/removeTask")
+  rrf_must(st2.over == 9999.0, "sweep_k must not mutate state.over")
+}
+
+test "for_each_bounded_k handles sync completion, Failed halt, async Interrupted, stop, and single k invocation" {
+  let (mem, host, gen, _st, ctx, fs, cur) = rrf_setup()
+  let items : Array[Int] = []
+  for i in 0..<40 { items.push(i) }
+
+  // 1. Synchronous immediate-return body_k completes all 40 items.
+  let mut sum = 0
+  let ok1 = [0]
+  ctx.spawn_work(fn(fk) {
+    ctx.for_each_bounded_k(items, 8, fn(_i, v, ck) {
+      sum = sum + v
+      ck(effect::Exit::Succeeded(()))
+    }, fn(ex) {
+      match ex { effect::Exit::Succeeded(_) => ok1[0] = ok1[0] + 1; _ => () }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  pump_all(host, gen, mem, fs, cur, fn(_, _) { base_codec::json_null() })
+  rrf_must(ok1[0] == 1 && sum == 780, "sync for_each_bounded_k summed 0..39 == 780 and invoked k once")
+
+  // 2. Failed item stops dispatching new items and surfaces Failed once.
+  let mut seen_on_fail = 0
+  let fail_calls = [0]
+  ctx.spawn_work(fn(fk) {
+    ctx.for_each_bounded_k(items, 4, fn(_i, v, ck) {
+      seen_on_fail = seen_on_fail + 1
+      if v == 3 {
+        ck(effect::Exit::Failed(refusal("boom")))
+      } else {
+        ck(effect::Exit::Succeeded(()))
+      }
+    }, fn(ex) {
+      match ex { effect::Exit::Failed(_) => fail_calls[0] = fail_calls[0] + 1; _ => () }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  pump_all(host, gen, mem, fs, cur, fn(_, _) { base_codec::json_null() })
+  rrf_must(fail_calls[0] == 1 && seen_on_fail < 40, "Failed stopped dispatch early and invoked k once")
+
+  // 3. Multiple async in-flight items where one returns Interrupted: waits for all in-flight and invokes k once with Interrupted.
+  let async_waiters : Array[(effect::Exit[Unit]) -> Unit] = []
+  let intr_calls = [0]
+  ctx.spawn_work(fn(fk) {
+    ctx.for_each_bounded_k(items, 4, fn(_i, _v, ck) {
+      async_waiters.push(ck)
+    }, fn(ex) {
+      match ex { effect::Exit::Interrupted => intr_calls[0] = intr_calls[0] + 1; _ => () }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  host.tick()
+  rrf_must(async_waiters.length() == 4, "4 async items in flight")
+  (async_waiters[0])(effect::Exit::Interrupted)
+  (async_waiters[1])(effect::Exit::Succeeded(()))
+  (async_waiters[2])(effect::Exit::Failed(refusal("later")))
+  host.tick()
+  rrf_must(intr_calls[0] == 0, "k must not fire while 4th in-flight waiter is still pending")
+  (async_waiters[3])(effect::Exit::Succeeded(()))
+  pump_all(host, gen, mem, fs, cur, fn(_, _) { base_codec::json_null() })
+  rrf_must(intr_calls[0] == 1 && async_waiters.length() == 4, "Interrupted halted dispatch and invoked k exactly once")
+
+  // 4. stop() becoming true halts dispatch cleanly and invokes k once.
+  let mut seen_on_stop = 0
+  let stop_calls = [0]
+  ctx.spawn_work(fn(fk) {
+    ctx.for_each_bounded_k(items, 4, fn(_i, _v, ck) {
+      seen_on_stop = seen_on_stop + 1
+      ck(effect::Exit::Succeeded(()))
+    }, fn(ex) {
+      match ex { effect::Exit::Succeeded(_) => stop_calls[0] = stop_calls[0] + 1; _ => () }
+      fk(effect::Exit::Succeeded(()))
+    }, stop=fn() { seen_on_stop >= 5 })
+  })
+  pump_all(host, gen, mem, fs, cur, fn(_, _) { base_codec::json_null() })
+  rrf_must(stop_calls[0] == 1 && seen_on_stop < 40, "stop() halted dispatch cleanly and invoked k once")
+}
+
+test "parallel Relieve mirror drop (in-flight cleanup, then failed fs.remove) stops budget_k from evicting room B" {
+  let (mem, host, gen, st, ctx, fs, cur) = rrf_setup()
+  let now = 20_000_000.0
+  let room_a = ctx.room("ws1", "peer1", "sessA")
+  let room_b = ctx.room("ws1", "peer1", "sessB")
+  fs.add_file(
+    ctx.rjoin([room_a, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sessA\",\"seen\":1000}",
+  )
+  // Mirror used 10m ago: skipped by budget_k (1h MIRROR_RECENT_MS), evictable by low-disk relieve (2m).
+  fs.add_file(ctx.rjoin([room_a, "mirrors", "m1.json"]), "{\"files\":{}}")
+  fs.add_file(ctx.rjoin([room_a, "mirrors-used.json"]), "{\"m1\":" + (now - 600_000.0).to_int64().to_string() + "}")
+  fs.add_file(
+    ctx.rjoin([room_b, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sessB\",\"seen\":2000}",
+  )
+
+  let mut room_info_count = 0
+  let mut relief_started = false
+  let mut held_rpc_id = -1
+  let mut held_dir = ""
+  let mut held_rm_call_id = -1L
+  let mut gen_before_rm_fail = -1
+  let mut relief_rm_mirror_calls = 0
+  let mut budget_closed_any = false
+  let relief_done = [false]
+  let budget_done = [false]
+
+  ctx.spawn_work(fn(fk) {
+    ctx.budget_k(now, 100.0, fn(ex) {
+      match ex { effect::Exit::Succeeded(_) => budget_done[0] = true; _ => () }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+
+  let mut rounds = 0
+  while rounds < 500 {
+    rounds = rounds + 1
+    host.tick()
+    let mut progressed = false
+    while cur.shell_cursor < mem.shell_calls.length() {
+      let call = mem.shell_calls[cur.shell_cursor]
+      cur.shell_cursor = cur.shell_cursor + 1
+      // Hold post-removeMirror fs.remove(sync/m1) so Relieve stays in-flight (relief_evicting == 1).
+      if call.op == "fs.remove" && call.json.contains("/sync/m1") && held_rm_call_id < 0L {
+        held_rm_call_id = call.id
+        gen_before_rm_fail = st.relief_evict_gen
+        progressed = true
+        continue
+      }
+      let (json, err) = fs.handle_shell(call)
+      host.dispatch_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: call.id, error: err, json, bytes: None }))
+      progressed = true
+    }
+    while cur.stdout_cursor < mem.stdout_lines.length() {
+      let line = mem.stdout_lines[cur.stdout_cursor]
+      cur.stdout_cursor = cur.stdout_cursor + 1
+      match sessions_core::parse_json_strict(line) {
+        Ok(msg) => match sessions_core::jget(msg, "rpc") {
+          Some(base_codec::Json::Num(id_f, _)) => {
+            let rid = id_f.to_int()
+            let f = sessions_core::text_of(msg, "fn")
+            let args = match sessions_core::field_of(msg, "args") { base_codec::Json::Arr(a) => a; _ => [] }
+            if f == "node.roomInfo" {
+              room_info_count = room_info_count + 1
+              let dir = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+              if room_info_count == 4 && !relief_started {
+                relief_started = true
+                held_rpc_id = rid
+                held_dir = dir
+                ctx.spawn_work(fn(fk) {
+                  ctx.relieve_call_k(
+                    [sessions_core::jnum(now), sessions_core::jnum(120000.0), sessions_core::jbool(false)],
+                    fn(ex) {
+                      match ex { effect::Exit::Succeeded(_) => relief_done[0] = true; _ => () }
+                      fk(effect::Exit::Succeeded(()))
+                    },
+                  )
+                })
+                progressed = true
+                continue
+              }
+              let sz = if dir == room_a { 60.0 } else { 50.0 }
+              let seen_v = if dir == room_a { 1000.0 } else { 2000.0 }
+              gen.handle_answer(host, rid, base_codec::json_obj([("value", base_codec::json_obj([("bytes", sessions_core::jnum(sz)), ("seenAt", sessions_core::jnum(seen_v))]))]))
+              progressed = true
+              continue
+            }
+            if f == "node.removeMirror" {
+              relief_rm_mirror_calls = relief_rm_mirror_calls + 1
+              gen.handle_answer(host, rid, base_codec::json_obj([("value", base_codec::json_null())]))
+              progressed = true
+              continue
+            }
+            let reply_v = if f == "store.jobsUp" {
+              base_codec::json_arr([])
+            } else if f == "node.diskLow" {
+              sessions_core::jbool(relief_rm_mirror_calls == 0)
+            } else if f == "node.closeRoom" {
+              let tag = if args.length() >= 4 { sessions_core::str_of(Some(args[3])).unwrap_or("") } else { "" }
+              if tag == "round" { budget_closed_any = true }
+              base_codec::json_null()
+            } else {
+              base_codec::json_null()
+            }
+            gen.handle_answer(host, rid, base_codec::json_obj([("value", reply_v)]))
+            progressed = true
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+    // Release budget_k's 2nd-pass roomInfo WHILE Relieve cleanup is STILL in flight (relief_evicting == 1).
+    if held_rpc_id >= 0 && held_rm_call_id >= 0L {
+      rrf_must(st.relief_evicting == 1, "Relieve must still be in-flight when budget_k resumes")
+      let rid = held_rpc_id
+      held_rpc_id = -1
+      let sz = if held_dir == room_a { 60.0 } else { 50.0 }
+      let seen_v = if held_dir == room_a { 1000.0 } else { 2000.0 }
+      gen.handle_answer(host, rid, base_codec::json_obj([("value", base_codec::json_obj([("bytes", sessions_core::jnum(sz)), ("seenAt", sessions_core::jnum(seen_v))]))]))
+      progressed = true
+    }
+    // Once budget_k has stopped cleanly, fail the held fs.remove so Relieve finishes via error path.
+    if held_rm_call_id >= 0L && budget_done[0] {
+      let cid = held_rm_call_id
+      held_rm_call_id = -1L
+      host.dispatch_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: cid, error: "remove failed", json: "", bytes: None }))
+      progressed = true
+    }
+    if !progressed && host.rt.idle() {
+      break
+    }
+  }
+  rrf_must(relief_done[0] && relief_rm_mirror_calls == 1, "relief completed mirror drop attempt")
+  rrf_must(st.relief_evicting == 0 && st.relief_evict_gen > gen_before_rm_fail, "relief_evicting returned to 0 and relief_evict_gen incremented on failed cleanup")
+  rrf_must(budget_done[0] && !budget_closed_any, "budget_k stopped without evicting room B while relief cleanup was in flight")
+}
+
+test "cancelled old Round inside drop_mirror_k does not mutate task.json, removeMirror, or new Round state.over" {
+  // Part 1: directly exercise drop_mirror_k with a pre-warmed incoming index so the cancellation
+  // triggers inside drop_mirror_k's own for_each_k read_json_k(task.json).
+  let (mem1, host1, gen1, _st1, ctx1, fs1, cur1) = rrf_setup()
+  let room1 = ctx1.room("ws1", "peer1", "sess1")
+  let tid1 = "b000000000000000000000000000000000000000000000000000000000000001"
+  let task_path1 = ctx1.rjoin(["/data/remote/incoming", tid1, "task.json"])
+  fs1.add_file(
+    ctx1.rjoin([room1, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"seen\":1000}",
+  )
+  fs1.add_file(ctx1.rjoin([room1, "mirrors", "m1.json"]), "{\"files\":{}}")
+  fs1.add_file(ctx1.rjoin([room1, "mirrors-used.json"]), "{\"m1\":1000}")
+  fs1.add_file(
+    task_path1,
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"mirror\":\"m1\",\"synced\":true,\"slotGen\":1}",
+  )
+  // Pre-warm incoming index via tasks_of_k.
+  let warmed = [false]
+  ctx1.spawn_work(fn(fk) {
+    ctx1.tasks_of_k("ws1", "peer1", "sess1", fn(ex) {
+      match ex { effect::Exit::Succeeded(ts) => warmed[0] = ts.length() == 1; _ => () }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  pump_all(host1, gen1, mem1, fs1, cur1, fn(_, _) { base_codec::json_null() })
+  rrf_must(warmed[0], "tasks_of_k pre-warmed incoming index")
+
+  let live = [true]
+  let drop_interrupted = [false]
+  let mut wrote_task1 = false
+  let mut rm_mirror1 = 0
+  let mut saw_drop_read = false
+  ctx1.spawn_work(fn(fk) {
+    ctx1.drop_mirror_k("ws1", "peer1", "sess1", "m1", "over budget", fn(ex) {
+      match ex { effect::Exit::Interrupted => drop_interrupted[0] = true; _ => () }
+      fk(effect::Exit::Succeeded(()))
+    }, upkeep_tag="round", count_over=false, current=fn() { live[0] })
+  })
+  let mut r1 = 0
+  while r1 < 200 {
+    r1 = r1 + 1
+    host1.tick()
+    let mut prog = false
+    while cur1.shell_cursor < mem1.shell_calls.length() {
+      let call = mem1.shell_calls[cur1.shell_cursor]
+      cur1.shell_cursor = cur1.shell_cursor + 1
+      if (call.op == "fs.put" || call.op == "fs.rename") && call.json.contains("task.json") {
+        wrote_task1 = true
+      }
+      if call.op == "fs.read" && call.json.contains("task.json") {
+        saw_drop_read = true
+        live[0] = false
+      }
+      let (json, err) = fs1.handle_shell(call)
+      host1.dispatch_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: call.id, error: err, json, bytes: None }))
+      prog = true
+    }
+    while cur1.stdout_cursor < mem1.stdout_lines.length() {
+      let line = mem1.stdout_lines[cur1.stdout_cursor]
+      cur1.stdout_cursor = cur1.stdout_cursor + 1
+      match sessions_core::parse_json_strict(line) {
+        Ok(msg) => match sessions_core::jget(msg, "rpc") {
+          Some(base_codec::Json::Num(id_f, _)) => {
+            let f = sessions_core::text_of(msg, "fn")
+            if f == "node.removeMirror" { rm_mirror1 = rm_mirror1 + 1 }
+            gen1.handle_answer(host1, id_f.to_int(), base_codec::json_obj([("value", base_codec::json_null())]))
+            prog = true
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+    if !prog && host1.rt.idle() { break }
+  }
+  rrf_must(saw_drop_read && drop_interrupted[0], "drop_mirror_k interrupted on its task.json read")
+  rrf_must(!wrote_task1 && rm_mirror1 == 0, "cancelled drop_mirror_k must not write task.json or call removeMirror")
+  rrf_must(fs1.files.get(task_path1).unwrap_or("").contains("\"synced\":true"), "task.json still has synced:true")
+
+  // Part 2: outer budget_k cancelled while waiting on treeBytes must not clear new Round's state.over.
+  let (mem, host, gen, st, ctx, fs, cur) = rrf_setup()
+  let now = 20_000_000.0
+  let room = ctx.room("ws1", "peer1", "sess1")
+  fs.add_file(
+    ctx.rjoin([room, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"seen\":1000}",
+  )
+  fs.add_file(ctx.rjoin([room, "mirrors", "m1.json"]), "{\"files\":{}}")
+  fs.add_file(ctx.rjoin([room, "mirrors-used.json"]), "{\"m1\":1000}")
+
+  let old_interrupted = [false]
+  let mut cancelled_on_tb = false
+  let mut rm_mirror_calls = 0
+  ctx.spawn_work(fn(fk) {
+    ctx.budget_k(now, 100.0, fn(ex) {
+      match ex { effect::Exit::Interrupted => old_interrupted[0] = true; _ => () }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let mut rounds = 0
+  while rounds < 500 {
+    rounds = rounds + 1
+    host.tick()
+    let mut progressed = false
+    while cur.shell_cursor < mem.shell_calls.length() {
+      let call = mem.shell_calls[cur.shell_cursor]
+      cur.shell_cursor = cur.shell_cursor + 1
+      let (json, err) = fs.handle_shell(call)
+      host.dispatch_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: call.id, error: err, json, bytes: None }))
+      progressed = true
+    }
+    while cur.stdout_cursor < mem.stdout_lines.length() {
+      let line = mem.stdout_lines[cur.stdout_cursor]
+      cur.stdout_cursor = cur.stdout_cursor + 1
+      match sessions_core::parse_json_strict(line) {
+        Ok(msg) => match sessions_core::jget(msg, "rpc") {
+          Some(base_codec::Json::Num(id_f, _)) => {
+            let rid = id_f.to_int()
+            let f = sessions_core::text_of(msg, "fn")
+            if f == "node.treeBytes" && !cancelled_on_tb {
+              cancelled_on_tb = true
+              st.round_gen += 1
+              st.over = 777.0
+              st.over_round_gen = st.round_gen
+            }
+            let reply_v = if f == "store.jobsUp" {
+              base_codec::json_arr([])
+            } else if f == "node.roomInfo" {
+              base_codec::json_obj([("bytes", sessions_core::jnum(500.0)), ("seenAt", sessions_core::jnum(1000.0))])
+            } else if f == "node.treeBytes" {
+              sessions_core::jnum(50.0)
+            } else if f == "node.removeMirror" {
+              rm_mirror_calls = rm_mirror_calls + 1
+              base_codec::json_null()
+            } else {
+              base_codec::json_null()
+            }
+            gen.handle_answer(host, rid, base_codec::json_obj([("value", reply_v)]))
+            progressed = true
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+    if !progressed && host.rt.idle() { break }
+  }
+  rrf_must(cancelled_on_tb && old_interrupted[0] && rm_mirror_calls == 0, "old Round interrupted on treeBytes with 0 removeMirror")
+  rrf_must(st.over == 777.0, "cancelled old Round must not clear or decrement new Round's state.over")
+}
+
+test "Relieve evicting during budget_k pass 1 stops budget_k cleanly without skipping mirror phase to closeRoom B" {
+  let (mem, host, gen, _st, ctx, fs, cur) = rrf_setup()
+  let now = 20_000_000.0
+  let room_a = ctx.room("ws1", "peer1", "sessA")
+  let room_b = ctx.room("ws1", "peer1", "sessB")
+  fs.add_file(
+    ctx.rjoin([room_a, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sessA\",\"seen\":1000}",
+  )
+  // m_a is older (3h ago) than m_b (2h ago) so Relieve drops m_a first.
+  fs.add_file(ctx.rjoin([room_a, "mirrors", "m_a.json"]), "{\"files\":{}}")
+  fs.add_file(ctx.rjoin([room_a, "mirrors-used.json"]), "{\"m_a\":" + (now - 10_800_000.0).to_int64().to_string() + "}")
+  fs.add_file(
+    ctx.rjoin([room_b, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sessB\",\"seen\":2000}",
+  )
+  fs.add_file(ctx.rjoin([room_b, "mirrors", "m_b.json"]), "{\"files\":{}}")
+  fs.add_file(ctx.rjoin([room_b, "mirrors-used.json"]), "{\"m_b\":" + (now - 7_200_000.0).to_int64().to_string() + "}")
+
+  let mut room_info_count = 0
+  let mut held_rpc_id = -1
+  let mut held_dir = ""
+  let mut relief_dropped_a = false
+  let mut dropped_b = 0
+  let mut close_room_calls = 0
+  let relief_done = [false]
+  let budget_freed = [-1.0]
+
+  ctx.spawn_work(fn(fk) {
+    ctx.budget_k(now, 100.0, fn(ex) {
+      match ex { effect::Exit::Succeeded(v) => budget_freed[0] = v; _ => () }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+
+  let mut rounds = 0
+  while rounds < 500 {
+    rounds = rounds + 1
+    host.tick()
+    let mut progressed = false
+    while cur.shell_cursor < mem.shell_calls.length() {
+      let call = mem.shell_calls[cur.shell_cursor]
+      cur.shell_cursor = cur.shell_cursor + 1
+      let (json, err) = fs.handle_shell(call)
+      host.dispatch_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: call.id, error: err, json, bytes: None }))
+      progressed = true
+    }
+    while cur.stdout_cursor < mem.stdout_lines.length() {
+      let line = mem.stdout_lines[cur.stdout_cursor]
+      cur.stdout_cursor = cur.stdout_cursor + 1
+      match sessions_core::parse_json_strict(line) {
+        Ok(msg) => match sessions_core::jget(msg, "rpc") {
+          Some(base_codec::Json::Num(id_f, _)) => {
+            let rid = id_f.to_int()
+            let f = sessions_core::text_of(msg, "fn")
+            let args = match sessions_core::field_of(msg, "args") { base_codec::Json::Arr(a) => a; _ => [] }
+            if f == "node.roomInfo" {
+              room_info_count = room_info_count + 1
+              let dir = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+              if room_info_count == 2 && held_rpc_id < 0 {
+                held_rpc_id = rid
+                held_dir = dir
+                ctx.spawn_work(fn(fk) {
+                  ctx.relieve_call_k(
+                    [sessions_core::jnum(now), sessions_core::jnum(120000.0), sessions_core::jbool(false)],
+                    fn(ex) {
+                      match ex { effect::Exit::Succeeded(_) => relief_done[0] = true; _ => () }
+                      fk(effect::Exit::Succeeded(()))
+                    },
+                  )
+                })
+                progressed = true
+                continue
+              }
+              let sz = if dir == room_a { 70.0 } else { 60.0 }
+              let seen_v = if dir == room_a { 1000.0 } else { 2000.0 }
+              gen.handle_answer(host, rid, base_codec::json_obj([("value", base_codec::json_obj([("bytes", sessions_core::jnum(sz)), ("seenAt", sessions_core::jnum(seen_v))]))]))
+              progressed = true
+              continue
+            }
+            let reply_v = if f == "store.jobsUp" {
+              base_codec::json_arr([])
+            } else if f == "node.diskLow" {
+              sessions_core::jbool(!relief_dropped_a)
+            } else if f == "node.removeMirror" {
+              let p = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+              let tag = if args.length() >= 2 { sessions_core::str_of(Some(args[1])).unwrap_or("") } else { "" }
+              if p.contains(room_a) && tag == "relief" {
+                relief_dropped_a = true
+              } else if p.contains(room_b) {
+                dropped_b = dropped_b + 1
+              }
+              base_codec::json_null()
+            } else if f == "node.closeRoom" {
+              close_room_calls = close_room_calls + 1
+              base_codec::json_null()
+            } else {
+              base_codec::json_null()
+            }
+            gen.handle_answer(host, rid, base_codec::json_obj([("value", reply_v)]))
+            progressed = true
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+    if held_rpc_id >= 0 && relief_done[0] {
+      let rid = held_rpc_id
+      held_rpc_id = -1
+      let sz = if held_dir == room_a { 70.0 } else { 60.0 }
+      let seen_v = if held_dir == room_a { 1000.0 } else { 2000.0 }
+      gen.handle_answer(host, rid, base_codec::json_obj([("value", base_codec::json_obj([("bytes", sessions_core::jnum(sz)), ("seenAt", sessions_core::jnum(seen_v))]))]))
+      progressed = true
+    }
+    if !progressed && host.rt.idle() {
+      break
+    }
+  }
+  rrf_must(relief_done[0] && relief_dropped_a && dropped_b == 0, "Relieve dropped mirror in A only (m_b untouched)")
+  rrf_must(budget_freed[0] == 0.0, "budget_k returned Succeeded(0.0) cleanly")
+  rrf_must(close_room_calls == 0, "budget_k must never skip mirror phase to closeRoom(B)")
+}
+
+test "Relieve evicting while budget_k waits on treeBytes(B) aborts before mutating task.json, removeMirror(B), or closeRoom" {
+  let (mem, host, gen, _st, ctx, fs, cur) = rrf_setup()
+  let now = 20_000_000.0
+  let room_a = ctx.room("ws1", "peer1", "sessA")
+  let room_b = ctx.room("ws1", "peer1", "sessB")
+  let tid_b = "c000000000000000000000000000000000000000000000000000000000000002"
+  let task_path_b = ctx.rjoin(["/data/remote/incoming", tid_b, "task.json"])
+  fs.add_file(
+    ctx.rjoin([room_a, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sessA\",\"seen\":1000}",
+  )
+  fs.add_file(
+    ctx.rjoin([room_b, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sessB\",\"seen\":2000}",
+  )
+  fs.add_file(
+    task_path_b,
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sessB\",\"mirror\":\"m_b\",\"synced\":true,\"slotGen\":3,\"uploads\":{\"m_b/a.txt\":1}}",
+  )
+
+  let mut held_tb_rpc = -1
+  let mut held_disk_low_rpc = -1
+  let mut disk_low_count = 0
+  let mut relief_evicted_a = false
+  let mut rm_mirror_b_calls = 0
+  let mut budget_close_calls = 0
+  let mut wrote_task_b = false
+  let relief_done = [false]
+  let budget_freed = [-1.0]
+
+  // Start Relieve(evict_rooms=true) first so it passes mirror scan and pauses at its 3rd diskLow right before closeRoom(A).
+  ctx.spawn_work(fn(fk) {
+    ctx.relieve_call_k(
+      [sessions_core::jnum(now), sessions_core::jnum(120000.0), sessions_core::jbool(true)],
+      fn(ex) {
+        match ex { effect::Exit::Succeeded(_) => relief_done[0] = true; _ => () }
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  let mut budget_started = false
+
+  let mut rounds = 0
+  while rounds < 500 {
+    rounds = rounds + 1
+    host.tick()
+    let mut progressed = false
+    while cur.shell_cursor < mem.shell_calls.length() {
+      let call = mem.shell_calls[cur.shell_cursor]
+      cur.shell_cursor = cur.shell_cursor + 1
+      if (call.op == "fs.put" || call.op == "fs.rename") && call.json.contains("task.json") {
+        wrote_task_b = true
+      }
+      let (json, err) = fs.handle_shell(call)
+      host.dispatch_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: call.id, error: err, json, bytes: None }))
+      progressed = true
+    }
+    while cur.stdout_cursor < mem.stdout_lines.length() {
+      let line = mem.stdout_lines[cur.stdout_cursor]
+      cur.stdout_cursor = cur.stdout_cursor + 1
+      match sessions_core::parse_json_strict(line) {
+        Ok(msg) => match sessions_core::jget(msg, "rpc") {
+          Some(base_codec::Json::Num(id_f, _)) => {
+            let rid = id_f.to_int()
+            let f = sessions_core::text_of(msg, "fn")
+            let args = match sessions_core::field_of(msg, "args") { base_codec::Json::Arr(a) => a; _ => [] }
+            if f == "node.diskLow" {
+              disk_low_count = disk_low_count + 1
+              if disk_low_count == 3 && !budget_started {
+                // Hold Relieve right before closeRoom(A), add mirror m_b to room B, and launch budget_k.
+                held_disk_low_rpc = rid
+                budget_started = true
+                fs.add_file(ctx.rjoin([room_b, "mirrors", "m_b.json"]), "{\"files\":{}}")
+                fs.add_file(ctx.rjoin([room_b, "mirrors-used.json"]), "{\"m_b\":1000}")
+                ctx.spawn_work(fn(fk) {
+                  ctx.budget_k(now, 100.0, fn(ex) {
+                    match ex { effect::Exit::Succeeded(v) => budget_freed[0] = v; _ => () }
+                    fk(effect::Exit::Succeeded(()))
+                  })
+                })
+                progressed = true
+                continue
+              }
+              gen.handle_answer(host, rid, base_codec::json_obj([("value", sessions_core::jbool(!relief_evicted_a))]))
+              progressed = true
+              continue
+            }
+            if f == "node.treeBytes" && held_tb_rpc < 0 {
+              // budget_k is now inside drop_mirror_k(B) waiting on treeBytes(B) BEFORE touching task.json.
+              // Release Relieve so it evicts room A on room_a's lane (no deadlock with room_b).
+              held_tb_rpc = rid
+              if held_disk_low_rpc >= 0 {
+                let drid = held_disk_low_rpc
+                held_disk_low_rpc = -1
+                gen.handle_answer(host, drid, base_codec::json_obj([("value", sessions_core::jbool(true))]))
+              }
+              progressed = true
+              continue
+            }
+            let reply_v = if f == "store.jobsUp" {
+              base_codec::json_arr([])
+            } else if f == "store.jobsEnds" {
+              base_codec::json_obj([])
+            } else if f == "node.seenAt" {
+              let dir = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+              if dir == room_a { sessions_core::jnum(1000.0) } else { sessions_core::jnum(2000.0) }
+            } else if f == "node.roomInfo" {
+              let dir = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+              let sz = if dir == room_a { 70.0 } else { 60.0 }
+              let seen_v = if dir == room_a { 1000.0 } else { 2000.0 }
+              base_codec::json_obj([("bytes", sessions_core::jnum(sz)), ("seenAt", sessions_core::jnum(seen_v))])
+            } else if f == "node.removeMirror" {
+              rm_mirror_b_calls = rm_mirror_b_calls + 1
+              base_codec::json_null()
+            } else if f == "node.closeRoom" {
+              let dir = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+              let tag = if args.length() >= 4 { sessions_core::str_of(Some(args[3])).unwrap_or("") } else { "" }
+              if tag == "relief" && dir == room_a {
+                relief_evicted_a = true
+                base_codec::json_obj([("room", sessions_core::jstr(room_a + ".gone-rel"))])
+              } else {
+                if tag == "round" { budget_close_calls = budget_close_calls + 1 }
+                base_codec::json_null()
+              }
+            } else {
+              base_codec::json_null()
+            }
+            gen.handle_answer(host, rid, base_codec::json_obj([("value", reply_v)]))
+            progressed = true
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+    if held_tb_rpc >= 0 && relief_done[0] {
+      let rid = held_tb_rpc
+      held_tb_rpc = -1
+      gen.handle_answer(host, rid, base_codec::json_obj([("value", sessions_core::jnum(35.0))]))
+      progressed = true
+    }
+    if !progressed && host.rt.idle() {
+      break
+    }
+  }
+  rrf_must(relief_done[0] && relief_evicted_a, "Relieve evicted room A")
+  rrf_must(budget_freed[0] == 0.0, "budget_k stopped cleanly after treeBytes(B)")
+  rrf_must(!wrote_task_b, "budget_k aborted on treeBytes(B) must not mutate task.json")
+  let kept_task_b = fs.files.get(task_path_b).unwrap_or("")
+  rrf_must(kept_task_b.contains("\"synced\":true") && kept_task_b.contains("\"slotGen\":3") && kept_task_b.contains("\"uploads\":{\"m_b/a.txt\":1}"), "task.json preserved synced/slotGen/uploads intact")
+  rrf_must(rm_mirror_b_calls == 0 && budget_close_calls == 0, "budget_k must not call removeMirror(B) or closeRoom after Relieve evicted A")
+}
+
+test "rooms_k cancelled during read_json_k(session.json) emits zero roomInfo or seenAt RPCs" {
+  let (mem, host, gen, _st, ctx, fs, cur) = rrf_setup()
+  let room = ctx.room("ws1", "peer1", "sess1")
+  fs.add_file(
+    ctx.rjoin([room, "session.json"]),
+    "{\"workspace\":\"ws1\",\"station\":\"peer1\",\"session\":\"sess1\",\"seen\":1000}",
+  )
+  let live = [true]
+  let interrupted = [false]
+  let mut info_or_seen_calls = 0
+  ctx.spawn_work(fn(fk) {
+    ctx.rooms_k(fn(ex) {
+      match ex { effect::Exit::Interrupted => interrupted[0] = true; _ => () }
+      fk(effect::Exit::Succeeded(()))
+    }, current=fn() { live[0] })
+  })
+  let mut rounds = 0
+  while rounds < 200 {
+    rounds = rounds + 1
+    host.tick()
+    let mut progressed = false
+    while cur.shell_cursor < mem.shell_calls.length() {
+      let call = mem.shell_calls[cur.shell_cursor]
+      cur.shell_cursor = cur.shell_cursor + 1
+      if call.op == "fs.read" && call.json.contains("session.json") {
+        live[0] = false
+      }
+      let (json, err) = fs.handle_shell(call)
+      host.dispatch_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: call.id, error: err, json, bytes: None }))
+      progressed = true
+    }
+    while cur.stdout_cursor < mem.stdout_lines.length() {
+      let line = mem.stdout_lines[cur.stdout_cursor]
+      cur.stdout_cursor = cur.stdout_cursor + 1
+      match sessions_core::parse_json_strict(line) {
+        Ok(msg) => match sessions_core::jget(msg, "rpc") {
+          Some(base_codec::Json::Num(id_f, _)) => {
+            let f = sessions_core::text_of(msg, "fn")
+            if f == "node.roomInfo" || f == "node.seenAt" {
+              info_or_seen_calls = info_or_seen_calls + 1
+            }
+            gen.handle_answer(host, id_f.to_int(), base_codec::json_obj([("value", base_codec::json_null())]))
+            progressed = true
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+    if !progressed && host.rt.idle() { break }
+  }
+  rrf_must(interrupted[0] && info_or_seen_calls == 0, "rooms_k aborted after session.json read with 0 roomInfo/seenAt calls")
+}
