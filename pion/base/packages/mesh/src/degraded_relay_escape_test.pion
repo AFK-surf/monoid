@@ -458,3 +458,69 @@ test "degraded escape: tailnet, main undecided, and fenced direct/undecided/rela
   dre_must(pf.count("mesh.route", attr="why=degraded") == base_deg_f + 1, "fenced relayed emits why=degraded")
   dw_close(pf.net, pf.client, pf.server)
 }
+
+test "degraded escape: Path A clears stale better and normal branch skips missing relay" {
+  // Dual timeout (top == None) must clear stale better=5, and recovering active while
+  // backup stays at missed=2 must never promote backup via why=better.
+  let p = dre_pair(80, 15)
+  let base_better = p.count("mesh.route", attr="why=better")
+  let base_deg = p.count("mesh.route", attr="why=degraded")
+  p.set_stayed_ms(min_stay_ms.to_int64())
+  p.set_stats(p.active, 4, 1000.0, 0.0, 0)
+  p.set_stats(p.backup, 4, 650.0, 0.0, 0)
+  for _ in 0..<(better_ticks - 1) {
+    p.client.choose(p.place, None)
+  }
+  dre_must(p.client.is_current(p.active), "still active at better=5")
+  dre_must(p.way_of(p.backup).better == 5 && p.way_of(p.backup).degraded_better == 0, "backup reached better=5")
+
+  // Both timeout at missed=1 -> Path A sees top=None and clears backup.better.
+  p.set_stats(p.active, 4, 3000.0, 0.0, 1)
+  p.set_stats(p.backup, 4, 3000.0, 0.0, 1)
+  p.client.choose(p.place, None)
+  dre_must(p.client.is_current(p.active), "dual timeout keeps active")
+  dre_must(p.way_of(p.backup).better == 0 && p.way_of(p.backup).degraded_better == 0, "Path A top=None clears stale better")
+
+  // Active recovers with late 6000ms reply while backup stays missing (missed=2).
+  p.set_stats(p.active, 5, 6000.0, 0.0, 0)
+  p.set_stats(p.backup, 4, 3000.0, 0.0, 2)
+  for _ in 0..<better_ticks {
+    p.client.choose(p.place, None)
+  }
+  dre_must(p.client.is_current(p.active), "normal branch must never switch to missing relay")
+  dre_must(p.way_of(p.backup).better == 0 && p.way_of(p.backup).degraded_better == 0, "missing relay stays at 0")
+  dre_must(p.count("mesh.route", attr="why=better") == base_better, "no why=better to missing relay")
+  dre_must(p.count("mesh.route", attr="why=degraded") == base_deg, "no why=degraded")
+  dw_close(p.net, p.client, p.server)
+
+  // Path A with healthy top=Some(t) that is faster but not clearly_better must also clear better.
+  let p2 = dre_pair(80, 15)
+  p2.set_stayed_ms(min_stay_ms.to_int64())
+  p2.set_stats(p2.active, 4, 1000.0, 0.0, 0)
+  p2.set_stats(p2.backup, 4, 650.0, 0.0, 0)
+  for _ in 0..<(better_ticks - 1) {
+    p2.client.choose(p2.place, None)
+  }
+  dre_must(p2.way_of(p2.backup).better == 5, "p2 backup reached better=5")
+  p2.set_stats(p2.active, 4, 1000.0, 0.0, 1)
+  p2.set_stats(p2.backup, 4, 900.0, 0.0, 0)
+  p2.client.choose(p2.place, None)
+  dre_must(p2.client.is_current(p2.active), "p2 stays active on first degraded tick")
+  dre_must(p2.way_of(p2.backup).better == 0, "Path A non-clearly_better clears stale better")
+  dre_must(p2.way_of(p2.backup).degraded_better == 1, "Path A still counts degraded_better")
+  dw_close(p2.net, p2.client, p2.server)
+}
+
+test "degraded escape: remeasure clears both better and degraded_better" {
+  let p = dre_pair(80, 15)
+  p.set_stayed_ms(min_stay_ms.to_int64())
+  p.set_stats(p.active, 4, 1000.0, 0.0, 0)
+  p.set_stats(p.backup, 4, 650.0, 0.0, 0)
+  p.client.choose(p.place, None)
+  p.set_stats(p.active, 4, 1900.0, 0.0, 1)
+  p.client.choose(p.place, None)
+  dre_must(p.way_of(p.backup).better == 1 && p.way_of(p.backup).degraded_better == 1, "both counters non-zero before remeasure")
+  p.client.remeasure()
+  dre_must(p.way_of(p.backup).better == 0 && p.way_of(p.backup).degraded_better == 0, "remeasure clears both counters")
+  dw_close(p.net, p.client, p.server)
+}

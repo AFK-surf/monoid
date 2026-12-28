@@ -20,7 +20,7 @@ test "mesh.route telemetry preserves why allowlist and official relay hosts with
   let core = dp_core(effect::Runtime::new(), HeldStation::new())
   core.init_client_reporting(base_codec::json_obj([]))
   let _ = dl_call(core, 1, "client.reports", "{\"on\":true}")
-  let me_json = "{\"user\":{\"sub\":\"u-1\"},\"workspaces\":[],\"relay_urls\":[\"https://35.217.153.225/\",\"https://zj1.relay.monoid.build:43340\",\"https://bad-user:bad-pass@poisoned.monoid.build:443/\"],\"relay_entries\":[\"https://app.monoid.build:443/\"]}"
+  let me_json = "{\"user\":{\"sub\":\"u-1\"},\"workspaces\":[],\"relay_urls\":[\"https://35.217.153.225/\",\"https://zj1.relay.monoid.build:43340\",\"https://demo@relay.example:443/p?q=1\"],\"relay_entries\":[\"https://app.monoid.build:443/\"]}"
   let _ = store::put_account_doc(core.db, "me", me_json)
 
   let tracer = core.client_mesh_trace()
@@ -66,7 +66,7 @@ test "mesh.route telemetry preserves why allowlist and official relay hosts with
 
   let s7 = (tracer.start_fn)("mesh.route", None)
   (s7.own_fn)("from", mesh::SpanValue::Str("https://alice:hunter2@zj1.relay.monoid.build:43340/"))
-  (s7.own_fn)("to", mesh::SpanValue::Str("https://poisoned.monoid.build/"))
+  (s7.own_fn)("to", mesh::SpanValue::Str("https://demo@relay.example:443/p?q=1"))
   (s7.end_fn)()
 
   // 5. All remaining valid route why values pass.
@@ -91,7 +91,7 @@ test "mesh.route telemetry preserves why allowlist and official relay hosts with
   mroute_must(!all_json.contains("secret-reason"), "must drop invalid why")
   mroute_must(!all_json.contains("secret-tok"), "must strip query string")
   mroute_must(!all_json.contains("alice") && !all_json.contains("hunter2"), "must drop userinfo")
-  mroute_must(!all_json.contains("bad-user") && !all_json.contains("bad-pass") && !all_json.contains("poisoned.monoid.build"), "must reject userinfo entry in /v1/me")
+  mroute_must(!all_json.contains("demo") && !all_json.contains("relay.example") && !all_json.contains("p?q=1"), "must reject identical userinfo entry in /v1/me and span")
 
   let j1 = base_codec::json_stringify(spans[0])
   mroute_must(
