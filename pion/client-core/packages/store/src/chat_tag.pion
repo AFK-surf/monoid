@@ -779,7 +779,7 @@ fn chat_index_built(db : sql::Sql, name : String) -> Unit {
   db.indexes_later.remove(name)
   db.tasks_later.remove(CHAT_INDEX_TASK + name)
   if name == "chat_at_work" { for r in CHAT_INDEXES_RETIRED { db.verified_tables.remove(r) } }
-  if name == "chat_visible" || name == "chat_marks" || name == "chat_summary_plain" { db.verified_tables.set(name, true) }
+  if name == "chat_visible" || name == "chat_marks" || name == "chat_summary_plain" || name == "chat_client" { db.verified_tables.set(name, true) }
 }
 
 /// One of what an open left to later made (schema.ts `ensureChatLater`), from slot `from` on: the indexes of

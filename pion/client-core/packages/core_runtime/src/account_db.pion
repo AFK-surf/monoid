@@ -299,6 +299,7 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
   if recent.contains("WHERE archived = 0") && objects.get("chat_client").is_some() &&
   marks_sql.contains("coalesce(led, 0) = 0") && !objects.get("chat_marked").is_some() {
     acct.db.verified_tables.set("chat_marks", true)
+    acct.db.verified_tables.set("chat_client", true)
     return sql::SqlResult::Ok(())
   }
   // Ensure derived `chat` columns (`hidden`, `led`, `watched`) and covering `chat_recent` index exist.
@@ -332,7 +333,10 @@ fn ensure_account_indexes(acct : store::AccountDbHandle) -> sql::SqlResult[Unit]
       // `ensure_chat_indexes_later` replaces them immediately on empty tables or defers them on populated tables)
       let known : Map[String, Bool] = Map::new()
       if recent.contains("WHERE archived = 0") { known.set("chat_recent", true) }
-      if objects.get("chat_client").is_some() { known.set("chat_client", true) }
+      if objects.get("chat_client").is_some() {
+        known.set("chat_client", true)
+        acct.db.verified_tables.set("chat_client", true)
+      }
       if marks_sql.contains("coalesce(led, 0) = 0") { known.set("chat_marks", true) }
       let indexes = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
         name == "chat_recent" || name == "chat_client" || name == "chat_marks"
