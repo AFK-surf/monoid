@@ -426,6 +426,9 @@ done
 rest() { # <look|all> <checks> <checks' exit code> [runs, else RUNNING]
   put "$1" sha aaa; put "$1" cross false; put "$1" checks "$2" "$3"; put "$1" runs "${4:-$RUNNING}"
 }
+fresh; rest all '[]' 0 '[{"name":"pipeline","status":"completed","conclusion":"action_required","url":"u"}]'
+ends 0 "watch needs approval" "$D/ci-wait.sh" --watch 5 o/r
+[[ $(<"$S/report") == *"workflow results: action_required" ]] || fail "missing action_required report"
 fresh; put all sha aaa; put all cross true; put all checks '[]'; put all runs '' 1
 ci 2 "a fork's runs unread"; not_said "a fork's runs unread" "comes from a fork"
 fresh; put all sha aaa; put all cross '' 1; put all checks '[]'; put all runs '[]'

@@ -487,6 +487,7 @@ jq_eval='
       "BAD_IDS\t\([$bad[] | select(.id != null) | .id] | @json)",
       ($bad[] | "BAD_CHK\t\(.id // "")\u001f\(.name)\u001f\(.link)")
     else empty end),
+    (if ($br | length) > 0 then "RUN_RESULTS\t\($br | map(.conclusion) | unique | join(", "))" else empty end),
     ($br[] | "BAD_RUN\t\(.name)\t\(.conclusion)\t\(.url)"),
     (if $ok then
       "SUMMARY\t\([.checks[] | .bucket] | group_by(.) | map("\(.[0]) \(length)") | join(", ")); runs: \([.runs[].name] | join(" "))"
@@ -537,7 +538,7 @@ rest_eval="$jq_eval"'
   if length == 1 and (.[0] | is_whole) then (.[0] | emit_look) else "BAD" end'
 
 parse_look() {
-  _l_status= _l_sha= _l_cross= _l_runs_len=0 _l_passed=false _l_bad_ids= _l_bad_chks= _l_bad_runs= _l_summary= _l_lkind=
+  _l_status= _l_sha= _l_cross= _l_runs_len=0 _l_passed=false _l_bad_ids= _l_bad_chks= _l_bad_runs= _l_run_results= _l_summary= _l_lkind=
   local _line _val
   while IFS= read -r _line || [ -n "$_line" ]; do
     case "$_line" in
@@ -556,6 +557,7 @@ parse_look() {
       BAD_CHK$'\t'*)
         _val=${_line#BAD_CHK$'\t'}
         if [ -n "$_l_bad_chks" ]; then _l_bad_chks+=$'\n'"$_val"; else _l_bad_chks=$_val; fi ;;
+      RUN_RESULTS$'\t'*) _l_run_results=${_line#RUN_RESULTS$'\t'} ;;
       BAD_RUN$'\t'*)
         _val=${_line#BAD_RUN$'\t'}
         if [ -n "$_l_bad_runs" ]; then _l_bad_runs+=$'\n'"$_val"; else _l_bad_runs=$_val; fi ;;
@@ -677,9 +679,9 @@ check_ci_state() {
   fi
   # A run dispatched by hand is not always among the PR's checks; completed can still be failed or cancelled.
   if [ -n "$_l_bad_runs" ]; then
-    echo "Runs failed:"
+    if "$watch"; then echo "Workflow results: $_l_run_results"; else echo "Runs failed:"; fi
     printf '%s\n' "$_l_bad_runs"
-    finish_ci 1 changed "workflow runs failed or were cancelled"
+    finish_ci 1 changed "workflow results: $_l_run_results"
   fi
   if [ "$_l_passed" = true ]; then
     echo "All passed: $_l_summary"
