@@ -59,7 +59,7 @@ pub let SESSIONS_LIVE_WORKSPACE_DDL : String = "CREATE INDEX IF NOT EXISTS sessi
 
 // What the leaders of chats are owed of how the chats' turns ended (job_runs `opener_owed.pion`), by leader, chat and end:
 // where a chat and its leader are (`opened_chats`) says nothing of it.
-pub let OPENER_OWED_DDL : String = "CREATE TABLE IF NOT EXISTS opener_owed (parent TEXT NOT NULL, child TEXT NOT NULL, id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('owed', 'passed', 'read')), state TEXT NOT NULL, words TEXT NOT NULL, at INTEGER NOT NULL, more INTEGER NOT NULL DEFAULT 0, over INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, turn TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', given_at INTEGER NOT NULL DEFAULT 0, written INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (parent, child, id));"
+pub let OPENER_OWED_DDL : String = "CREATE TABLE IF NOT EXISTS opener_owed (parent TEXT NOT NULL, child TEXT NOT NULL, id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('owed', 'passed', 'read')), state TEXT NOT NULL, words TEXT NOT NULL, at INTEGER NOT NULL, more INTEGER NOT NULL DEFAULT 0, over INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, turn TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', given_at INTEGER NOT NULL DEFAULT 0, written INTEGER NOT NULL DEFAULT 0, held_turn TEXT, PRIMARY KEY (parent, child, id));"
 
 pub let OPENER_OWED_WAITS_DDL : String = "CREATE INDEX IF NOT EXISTS opener_owed_waits ON opener_owed (parent, child) WHERE stage = 'owed';"
 

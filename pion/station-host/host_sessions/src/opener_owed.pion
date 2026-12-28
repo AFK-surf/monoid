@@ -112,11 +112,12 @@ fn owed_count(owed : base_codec::Json, name : String) -> Int { match prop(owed,n
 fn owed_more(owed : base_codec::Json) -> Int { owed_count(owed,"more") }
 
 // What goes with one as another station is asked to take it over: how often it was handed to a turn, whether one may have
-// read it, and how many stations had it.
+// read it, how many stations had it, and the turn its leader stood by as it was stopped with this one told already.
 fn owed_carried(owed : base_codec::Json) -> Array[(String, base_codec::Json)] {
   let out : Array[(String, base_codec::Json)] = []
   for name in ["more","tries","over"] { if owed_count(owed,name) > 0 { out.push((name,base_codec::json_int(owed_count(owed,name)))) } }
   if owed_again_said(owed) { out.push(("again",base_codec::json_int(1))) }
+  if field(owed,"held_turn") != "" { out.push(("heldTurn",prop(owed,"held_turn"))) }
   out
 }
 
@@ -178,7 +179,7 @@ fn owed_again_said(owed : base_codec::Json) -> Bool { prop(owed,"again") is Num(
 // `owed` as it is kept once it is not handed to a turn any more.
 fn owed_ungiven(owed : base_codec::Json, again : Bool) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
-  for name in ["id","parent","state","words","at","more","tries","over"] { if base_codec::json_get(owed,name) is Some(v) { out.push((name,v)) } }
+  for name in ["id","parent","state","words","at","more","tries","over","held_turn"] { if base_codec::json_get(owed,name) is Some(v) { out.push((name,v)) } }
   if again || owed_again_said(owed) { out.push(("again",base_codec::json_int(1))) }
   base_codec::json_obj(out)
 }
@@ -396,7 +397,7 @@ fn Remoting::notify_owed(self : Remoting, parent : String, text : String, owes :
   let id = owes.id()
   let home = field(self.cloud_state(),"workspace")
   let said = opener_owed_text(text,id,owed_more(owes.owed),again=owed_again_said(owes.owed) || (again && !self.notices.unread.contains(id)))
-  match self.notices.push(self.db,parent,said,remote_now(),owes=Some(owes)) {
+  match self.notices.push(self.db,parent,said,remote_now(),owes=Some(owes),held_turn=field(owes.owed,"held_turn")) {
     Ok(true) => self.notified = true
     // (its leader is archived, and hears nothing more; one that moves is told where it is then)
     Ok(false) => match leader_at(self.db,parent,home,leader_left_ws(self.db,parent,home)) { LeaderGone | LeaderUnknown => { let _ = self.owed_struck(parent,owes.child,id) }; _ => () }

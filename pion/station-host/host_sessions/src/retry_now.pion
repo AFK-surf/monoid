@@ -62,15 +62,15 @@ fn hold_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   }
 }
 
-// What waits for `key`, up to `batch`, held where 取消 left it so and no mark here says it.
-// Returns `Ok(true)` while held, `Ok(false)` when not stopped-while-waiting or when new input arrived.
+// What waits for `key`, up to `batch`, held where 取消 left it so and no mark here says it, or where all of it is what it was
+// told before a person stopped it (`only_resting`).
+// Returns `Ok(true)` while held, `Ok(false)` when not stopped so or when new input arrived.
 fn hold_left(db : sql_db::Db, owner : TurnOwner, key : String, batch : InputBatch) -> Result[Bool, sql_db::SqlError] {
   if owner.active.contains(key) { return Ok(false) }
   let last = match standing_turn(db, key)? {
-    Some(r) => r
-    None => return Ok(false)
+    Some(r) if was_left(r) => r
+    _ => return only_resting(db, owner, key, batch)
   }
-  if !was_left(last) { return Ok(false) }
   let ref_ = turn_hold_ref_of(last)
   let pending_held = if !ref_.stamped && ref_.turn_id != "" {
     match owner.failover.pending_held_stamps.get(key) {
@@ -265,13 +265,16 @@ fn left_asked(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[Strin
   let ask = fn(t : sql_db::Db, back : Bool) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run_outflow_session("UPDATE turns SET detail='other: stopped' WHERE id=?1 AND outcome='failed' AND detail='other: stopped while waiting'", [sql_db::row_val(last, "id")], key)?
     if back { let _ = station_store::put_back(t, key, ended=Some(ended))? }
-    Ok(())
+    // (nor do the notices it held rest any more: notices_rest.pion)
+    notices_held_in_tx(t, key, "")
   }
-  db.tx_err(fn(t : sql_db::Db) -> Result[Bool, String] {
+  let any = db.tx_err(fn(t : sql_db::Db) -> Result[Bool, String] {
     let back = match station_store::aside_gives(t, key, ended) { Ok(b) => b; Err(err) => return Err(err.message) }
     if !back && !has_pending_delivery_checked(t, key, notices=Some(owner.notices))? { return Ok(false) }
     match ask(t, back) { Ok(_) => Ok(true); Err(err) => Err(err.message) }
-  }, fn(err : sql_db::SqlError) -> String { err.message })
+  }, fn(err : sql_db::SqlError) -> String { err.message })?
+  if any { owner.notices.rest(key, "", saved=true) }
+  Ok(any)
 }
 
 // What of `keys` is held for a try that is due now, given. One none of it began for is armed again: the store not

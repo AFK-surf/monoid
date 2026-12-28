@@ -983,6 +983,12 @@ test "opener_owed: a v13 store that lacks it gains it as it opens, once, and wha
   debug_assert(all.contains("opener_owed_waits") && !all.contains("TEMP B-TREE"), all)
   let one = v13_plan_text(db, "SELECT * FROM opener_owed WHERE parent=?1 AND child=?2 AND stage='owed' ORDER BY at,rowid", [base_codec::json_str("p1"), base_codec::json_str("c1")])
   debug_assert(one.contains("SEARCH opener_owed USING INDEX") && one.contains("(parent=? AND child=?)"), one)
+  // (one made before its `held_turn`: added as the store opens, or where that found it locked)
+  for how in ["as it opens", "left for later"] {
+    debug_assert(db.exec("ALTER TABLE opener_owed DROP COLUMN held_turn").is_ok())
+    if how == "as it opens" { opens() } else { debug_assert(station_store::ensure_opener_owed(db).is_ok()) }
+    debug_assert(match db.all("SELECT held_turn FROM opener_owed", []) { Ok(rows) => rows.length() == 70; Err(_) => false }, how)
+  }
   let before = v13_data_version(db)
   opens()
   debug_assert(v13_data_version(db) == before, "opened again, it is not written")

@@ -430,21 +430,6 @@ fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, te
   false
 }
 
-/// Stamps `held_turn = turn` on all pending notices for `key` with `0 < at <= ended_at` and persists kept rows.
-fn InboxNotices::stamp_held_until(self : InboxNotices, key : String, turn : String, ended_at : Int64) -> Unit {
-  if turn == "" || ended_at <= 0L { return }
-  let notes = match self.pending.get(key) { Some(ns) => ns; None => return }
-  let mut changed = false
-  for n in notes {
-    if n.at > 0L && n.at <= ended_at && n.held_turn != turn {
-      n.held_turn = turn
-      if n.kept.is_some() { self.owe_save(key, n) }
-      changed = true
-    }
-  }
-  if changed { self.save_kept() }
-}
-
 /// A call of session `key` went to the background: a station cut off before its answer leaves this in its place.
 fn InboxNotices::call_kept(self : InboxNotices, key : String, text : String, at : Int64) -> Option[KeptNotice] {
   if self.store.is_none() { return None }

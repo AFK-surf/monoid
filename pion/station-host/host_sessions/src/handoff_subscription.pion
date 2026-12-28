@@ -157,7 +157,7 @@ fn rate_limit_handoff_failed_settle(
   // (no station had one free: none is asked again for a while, `handoff_in_cooldown`)
   if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
-    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, owner=Some(owner)) { Err(e) => io_eprintln(w, e); Ok(_) => () }
     return true
   }
   if retain_in_flight { return false }
@@ -237,7 +237,7 @@ fn auth_handoff_failed_settle(
 ) -> Bool {
   if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
-    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, owner=Some(owner)) { Err(e) => io_eprintln(w, e); Ok(_) => () }
     return true
   }
   if !subscription_only || retain_in_flight { return false }

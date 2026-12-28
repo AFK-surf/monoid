@@ -438,6 +438,7 @@ fn owed_asked(ask : base_codec::Json) -> (base_codec::Json,Int) {
     ("at",sql_db::int64_to_json(remote_now())),("more",prop(ask,"more")),("over",base_codec::json_int(over + 1)),
   ])
   let owed = if owed_count(ask,"tries") > 0 { with_key(owed,"tries",base_codec::json_int(owed_count(ask,"tries"))) } else { owed }
+  let owed = if field(ask,"heldTurn") != "" { with_key(owed,"held_turn",prop(ask,"heldTurn")) } else { owed }
   (if owed_again_said(ask) { with_key(owed,"again",base_codec::json_int(1)) } else { owed },over)
 }
 

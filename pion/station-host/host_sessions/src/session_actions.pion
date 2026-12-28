@@ -239,6 +239,15 @@ fn stop_session_at(
     }
   }
   owner.notices.forget_calls(key)
+  // (a turn under way stops whatever the store takes of what waited beside it. A compaction keeps none, and a start kept for
+  // its login or its folder has none yet: their chat stands by its wait still)
+  let anyway = match owner.active.get(key) { Some(run) => !run.compact && !owner.failover.login_holds.contains(key); None => false }
+  match ended {
+    Some(e) => owner.notices.rest(key, e.turn, saved=true)
+    // (that turn says so as it ends, of what comes till then too: `finish_stopped_with`)
+    None if anyway => ()
+    None => if let Err(e) = notices_rest(db, owner, key) { return Err((500, e.message)) }
+  }
   let waited = match ended { Some(e) => Some(e.waited); None => None }
   let drop = fn() -> Result[Bool, (Int, String)] {
     match ended {
@@ -255,9 +264,6 @@ fn stop_session_at(
     return Ok(())
   }
   goes_on_no_more(owner,key)
-  // (a turn under way stops whatever the store takes of what waited beside it. A compaction keeps none, and a start kept for
-  // its login or its folder has none yet: their chat stands by its wait still)
-  let anyway = match owner.active.get(key) { Some(run) => !run.compact && !owner.failover.login_holds.contains(key); None => false }
   match owner.active.get(key) {
     Some(run) => {
       let _ = stop_waits(db, owner, key, anyway~, ended=waited)?
@@ -397,10 +403,12 @@ fn stop_remote_connect_sessions(
     let mut is_dup = false
     let effects : Array[(String, Bool, Bool, Bool, Option[Int64], Option[String], Bool, Option[(String, Int)])] = []
     let post_jobs : Array[(String, Bool, Bool, Bool, Int)] = []
+    let rests : Map[String, String] = Map::new()
     let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       is_dup = false
       effects.clear()
       post_jobs.clear()
+      rests.clear()
       if hub_inbox_check_dup_tx(t, hub_inbox_key, now_ms, relay_key=hub_relay_key)? {
         is_dup = true
         return Ok(())
@@ -412,6 +420,7 @@ fn stop_remote_connect_sessions(
           Some(_) => ()
           None => return Err(sql_db::sql_error(-1, "unknown session " + key))
         }
+        rests.set(key, notices_rest_in_tx(t, key)?)
         let active_run = owner.active.get(key)
         let is_active = active_run.is_some()
         let suspended_turn = peek_suspended_turn(owner, key)
@@ -539,6 +548,7 @@ fn stop_remote_connect_sessions(
     for eff in effects {
       let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
       owner.notices.forget_calls(key)
+      owner.notices.rest(key, rests[key], saved=true)
       let _ = stop_put_off_resume(owner, key)
       match suspended_turn {
         Some(_) => {
@@ -633,19 +643,26 @@ fn stop_remote_connect_sessions(
   Ok(())
 }
 
-fn say_turn_stopped(db : sql_db::Db, key : String, said : String, at : Int64) -> Result[Bool,sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] { post_session_notice_in_tx(t,said,key,"station.notice.stopped",false,at) })
+// `rests`: the turn by which what the station told the chat till now rests ("" none: notices_rest.pion).
+fn say_turn_stopped(db : sql_db::Db, key : String, said : String, at : Int64, rests~ : String = "") -> Result[Bool,sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+    if rests != "" { notices_held_in_tx(t,key,rests)? }
+    post_session_notice_in_tx(t,said,key,"station.notice.stopped",false,at)
+  })
 }
 
 // A turn the person stopped, ended (the actor's `stop_requested`): not a failure, nothing nudged or waited on after it,
 // the session idle and its chat told it stopped (`say`: not one their change of its run stopped, which goes on).
 // `owe`: what the store does not take is owed (owed_ends.pion); not where the turn is handed on as one to stop.
-fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None, owe~ : Bool = true) -> Result[Unit,String] {
+// `owner`: whose notices are the chat's here, which begin nothing there by themselves any more.
+fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, now_ms : Int64, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None, owe~ : Bool = true, owner~ : Option[TurnOwner] = None) -> Result[Unit,String] {
   let id = base_codec::json_str(turn)
+  let rests = match owner { Some(_) if say => stands_by(db,key,turn); _ => "" }
+  let rest = fn(saved : Bool) -> Unit { match owner { Some(o) if rests != "" => o.notices.rest(key,rests,saved~); _ => () } }
   let has_open_turn = match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(_)) => true
     Ok(None) => false
-    Err(err) => return Err(err.message)
+    Err(err) => { rest(false); return Err(err.message) }
   }
   // Commit the stopped notice before marking the turn aborted or the session idle so readers never observe the gap.
   if say {
@@ -653,12 +670,13 @@ fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db
       Some(w) => host_upkeep::config_lang(w,data).tr("station.notice.stopped",[])
       None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }.tr("station.notice.stopped",[])
     }
-    match say_turn_stopped(db,key,said,now_ms) {
+    match say_turn_stopped(db,key,said,now_ms,rests~) {
       Err(err) => {
+        rest(false)
         if owe && has_open_turn { e.owed.owe_quiet(key,turn,"aborted",base_codec::json_str("other: stopped"),now_ms,notice=Some(OwedNotice::Stopped(said))) }
         return Err(err.message)
       }
-      Ok(_) => ()
+      Ok(_) => rest(true)
     }
   }
   if has_open_turn {
@@ -671,8 +689,8 @@ fn finish_stopped_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db
   }
 }
 
-fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None) -> Result[Unit,String] {
-  finish_stopped_with(Some(w),e,db,data,key,turn,clock_now_ms(w),say=say,lengths~)
+fn finish_stopped(w : World, e : SessionEngine, db : sql_db::Db, data : String, key : String, turn : String, say~ : Bool = true, lengths~ : Option[TranscriptLengthsGatherer] = None, owner~ : Option[TurnOwner] = None) -> Result[Unit,String] {
+  finish_stopped_with(Some(w),e,db,data,key,turn,clock_now_ms(w),say=say,lengths~,owner~)
 }
 
 fn can_switch_now_run(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
@@ -754,15 +772,8 @@ fn session_here(db : sql_db::Db, key : String) -> Bool {
 }
 
 // The session's process ended if it is idle (hub.ts `evict`, the actor's `evict` not forced): a turn under way goes on,
-// and the next message starts it again.
+// and the next message starts it again. What waits for the session is no process's, and goes on waiting.
 fn evict_idle(owner : TurnOwner, key : String) -> Unit {
-  if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
-  owner.notices.clear_told(key)
-  match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
-}
-
-// End only an idle warm runner without dropping pending notices (e.g. when a profile's transport setting toggles).
-fn evict_idle_runner(owner : TurnOwner, key : String) -> Unit {
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
 }
@@ -793,13 +804,10 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   // (written first: one the store does not take is said, that retry still to come. What was said and waits, though a notice
   // came since, is left for a person's 重试)
   let held = owner.failed_input.contains(key) || owner.failover.held_said.contains(key) || (match station_store::has_pending_db(db,key) { Ok(b) => b; Err(e) => return Err((500,e.message)) })
-  let last_turn_id = text_column(last, "id")
-  let last_ended_at = int_column(last, "ended_at")
   let stopped = stop_waits(db,owner,key,held~)?
   if stopped {
-    if held && last_turn_id != "" {
-      owner.notices.stamp_held_until(key, last_turn_id, last_ended_at)
-    }
+    // (canceled by now: what the store does not take of this is written later)
+    if notices_rest(db,owner,key) is Err(_) { owner.notices.rest(key,text_column(last,"id"),saved=false) }
     told_session(owner,key)
     if held { hold_now(db,owner,key) }
   }

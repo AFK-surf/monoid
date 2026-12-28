@@ -240,6 +240,19 @@ test "plugin chats: a sentence the running turn was given already does not stand
   s.over(w)
 }
 
+test "plugin chats: a sentence from before a person stopped the chat does not stand for one rung since, which wakes it, once" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-stopped")
+  let key = s.chat(w)
+  let _ = s.binds(tools, key)
+  s.exec("INSERT INTO turns(session_key,id,kind,started_at,ended_at,declared) VALUES('" + key + "','t1','chat',100,200,'all_done')")
+  let says = fn() -> Bool { plugin_chat_said(s.db, s.owner, PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE), LK_NOW) }
+  let rests = fn() -> Bool { note_rests(s.db, key, s.owner.notices.pending[key][0]) is Ok(true) }
+  dh_check(says() && !says() && !rests(), "once")
+  dh_check(notices_rest(s.db, s.owner, key).is_ok() && rests(), "stopped")
+  dh_check(says() && !says() && s.waits(key) == [PC_WAKE] && !rests(), "since: in its place, once")
+  s.over(w)
+}
+
 test "plugin chats: a turn only a plugin woke leaves the chat as it stood; one a person spoke in owes its state" (w : World) {
   let (s, tools) = pc_station(w, "plugin-turn")
   let key = s.chat(w)
