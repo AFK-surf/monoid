@@ -100,7 +100,7 @@ fn creation_fault(s : sqlite_shell::SqliteShell, at : String, events : Array[Str
 }
 
 test "account creation: a required schema, tail, commit or lost transaction failure closes and leaves nothing" {
-  for at in ["CREATE TABLE IF NOT EXISTS shared_sidecar ", "CREATE TRIGGER log_bytes_md_kept_put ", "CREATE INDEX IF NOT EXISTS chat_recent ", "COMMIT", CREATION_OPTIONAL] {
+  for at in ["CREATE TABLE IF NOT EXISTS shared_sidecar ", "CREATE TRIGGER log_bytes_md_kept_put ", "CREATE INDEX IF NOT EXISTS main.chat_recent ", "COMMIT", CREATION_OPTIONAL] {
     let s = sqlite_shell::SqliteShell::new(Harness::new().rt)
     let events : Array[String] = []
     let sh = creation_fault(s, at, events, lose=at == CREATION_OPTIONAL)

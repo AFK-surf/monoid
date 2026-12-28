@@ -528,12 +528,10 @@ pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_tag_archive_top ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1 AND archived_mark = 1 AND led = 0;"
 }
 
-/// `chat_agent` and `chat_tag` made where missing, and what `sql_chat_tag_ddl` drops (schema.ts `ensureChatColumns`'
-/// `CHAT_TABLES`): what an open makes at once where `chat` holds rows, its indexes made apart (`chat_indexes`).
+/// `chat_counts`, `chat_agent` and `chat_tag` made where missing (legacy `chat_running` / `chat_desk` are dropped
+/// only when owned by `chat` inside `ensure_chat_tag_from`, never unconditionally here).
 pub fn sql_chat_tag_tables() -> String {
   CHAT_COUNTS_TABLE + "\n" +
-  "DROP INDEX IF EXISTS chat_running;\n" +
-  "DROP INDEX IF EXISTS chat_desk;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS chat_tag (\n" +
   "  tag TEXT NOT NULL, pinned_at INTEGER, last_active INTEGER NOT NULL DEFAULT 0,\n" +
@@ -653,7 +651,7 @@ fn replace_chat_index_checked(
       sql::SqlResult::Ok(_) => ()
     }
   }
-  match exec_fn(stmt) {
+  match exec_fn(qualify_main_create_index(stmt)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -1270,6 +1268,18 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     }
     if counts_old {
       match b.exec("DROP TABLE chat_counts") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    }
+    match b.all("SELECT name FROM main.sqlite_master WHERE type = 'index' AND tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE IN ('chat_running', 'chat_desk')") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for row in rows {
+          let actual = sql::col_text(row, 0)
+          match b.exec("DROP INDEX IF EXISTS main." + quote_sql_ident(actual)) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
+      }
     }
     match b.exec(sql_chat_tag_tables()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

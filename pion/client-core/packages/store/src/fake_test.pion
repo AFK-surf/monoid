@@ -355,7 +355,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     }
     if !self.refuse_chat_indexes {
       for idx in chat_indexes() {
-        if stmt == idx.2 {
+        if stmt == idx.2 || stmt == qualify_main_create_index(idx.2) {
           return shell::AskResult::Ok(base_codec::json_null())
         }
       }
@@ -549,6 +549,8 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
         _ => ()
       }
     }
+  } else if stmt == "SELECT name FROM main.sqlite_master WHERE type = 'index' AND tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE IN ('chat_running', 'chat_desk')" {
+    ()
   } else if stmt == "SELECT 1 FROM sqlite_master WHERE name = ?" || stmt == "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session' AND name GLOB 'session_detail_sync_*'" {
     // No legacy FTS5 said_index or pre-existing session triggers in fresh fake DB.
     ()

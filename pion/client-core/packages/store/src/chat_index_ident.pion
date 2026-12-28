@@ -86,14 +86,14 @@ fn skip_sql_ws_comments(b : Bytes, start : Int) -> Int {
   i
 }
 
-/// Read one SQLite identifier (double-quoted, backtick-quoted, bracketed, or bare),
+/// Read one SQLite identifier (double-quoted, backtick-quoted, single-quoted, bracketed, or bare),
 /// unescaping doubled quote characters and preserving all UTF-8 bytes >= 128.
 fn read_sql_ident(b : Bytes, start : Int) -> (String, Int) {
   let n = b.length()
   let i0 = skip_sql_ws_comments(b, start)
   if i0 >= n { return ("", n) }
   let q = b[i0].to_int()
-  if q == 34 || q == 96 {
+  if q == 34 || q == 96 || q == 39 {
     let sb = StringBuilder::new()
     let mut i = i0 + 1
     while i < n {
@@ -128,6 +128,57 @@ fn read_sql_ident(b : Bytes, start : Int) -> (String, Int) {
     i += 1
   }
   (sb.to_string(), i)
+}
+
+fn sql_word_at(b : Bytes, start : Int) -> (String, Int, Int) {
+  let n = b.length()
+  let i0 = skip_sql_ws_comments(b, start)
+  let sb = StringBuilder::new()
+  let mut i = i0
+  while i < n && is_sql_ident_byte(b[i].to_int()) {
+    let c = b[i].to_int()
+    sb.write_byte(if c >= 65 && c <= 90 { (c + 32).to_byte() } else { b[i] })
+    i += 1
+  }
+  (sb.to_string(), i0, i)
+}
+
+/// Qualify an unqualified `CREATE [UNIQUE] INDEX [IF NOT EXISTS] <idx> ON ...`
+/// statement with `main.` so a `TEMP TABLE chat` cannot capture the new index.
+fn qualify_main_create_index(stmt : String) -> String {
+  let b = stmt.to_bytes()
+  let n = b.length()
+  let (w1, _, p1) = sql_word_at(b, 0)
+  if w1 != "create" { return stmt }
+  let (w2, _, p2) = sql_word_at(b, p1)
+  let after_index = if w2 == "unique" {
+    let (w2b, _, p2b) = sql_word_at(b, p2)
+    if w2b != "index" { return stmt }
+    p2b
+  } else if w2 == "index" {
+    p2
+  } else {
+    return stmt
+  }
+  let (w3, _, p3) = sql_word_at(b, after_index)
+  let name_from = if w3 == "if" {
+    let (w4, _, p4) = sql_word_at(b, p3)
+    let (w5, _, p5) = sql_word_at(b, p4)
+    if w4 != "not" || w5 != "exists" { return stmt }
+    p5
+  } else {
+    after_index
+  }
+  let name_start = skip_sql_ws_comments(b, name_from)
+  let (_, after_first) = read_sql_ident(b, name_start)
+  if after_first == name_start { return stmt }
+  let sep = skip_sql_ws_comments(b, after_first)
+  if sep < n && b[sep].to_int() == 46 { return stmt }
+  let sb = StringBuilder::new()
+  for i in 0..<name_start { sb.write_byte(b[i]) }
+  sb.write_string("main.")
+  for i in name_start..<n { sb.write_byte(b[i]) }
+  sb.to_string()
 }
 
 /// Skip a single-quoted string literal or quoted identifier starting at `start`.
