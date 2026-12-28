@@ -60,7 +60,7 @@ fn local_logins_due(cfg : base_codec::Json, logins : Array[base_codec::Json]) ->
   let out : Array[String] = []
   for l in logins {
     let runtime = field(l, "runtime")
-    if !(prop(l, "loggedIn") is Bool(true)) || !(prop(l, "usable") is Bool(true)) || before.contains(runtime) { continue }
+    if !host_upkeep::machine_runtimes().contains(runtime) || !(prop(l, "loggedIn") is Bool(true)) || !(prop(l, "usable") is Bool(true)) || before.contains(runtime) { continue }
     let mut used = false
     for p in values(prop(cfg, "profiles")) {
       if on_machine_login(p, runtime) { used = true }
@@ -148,6 +148,7 @@ fn asked_profile_body(body : base_codec::Json, ws : String) -> String {
 /// there is no such profile, or why it is not kept.
 fn give_local_login(w : World, data : String, runtime : String, ws : String, labels~ : Option[base_codec::Json] = None) -> Result[Option[String], String] {
   if ws == "" || ws == host_mesh::LOCAL_WORKSPACE { return Ok(None) }
+  if runtime != "" && !host_upkeep::machine_runtimes().contains(runtime) { return Ok(None) }
   let mut given : Option[String] = None
   let kept = host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let next : Array[base_codec::Json] = []

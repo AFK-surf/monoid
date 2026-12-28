@@ -900,22 +900,27 @@ fn ProfileDoor::crud_route(
       if self.is_console_only() { return Some(Some(console_managed_refusal(words_in(w, self.data, machine_lang(ask))))) }
       if ask.viewer.read_only() { return Some(Some(said_json(403, "read-only members cannot change this station"))) }
       let body = ask.json()
-      match body {
+      let runtime = match body {
         Obj(_) => {
           match validate_profile_manager_fields(body, ask.viewer) { Some(r) => return Some(Some(r)); None => () }
           // P2 R5: Machine profile creation enforces the exact same `enabled` rule as PUT /profiles/:id.
           if base_codec::json_get(body, "enabled").is_some() {
             return Some(Some(coded(400, "a machine login cannot be paused here", "station.refused.account.machineNoPause")))
           }
+          let rt = field(body, "runtime").trim()
+          if !host_upkeep::machine_runtimes().contains(rt) {
+            return Some(Some(said_json(400, "unknown runtime " + rt)))
+          }
+          rt
         }
-        _ => ()
+        _ => return Some(Some(said_json(400, "invalid JSON")))
       }
       // (Cursor's is the terminal's own command line, run in the home workspace alone)
-      if host_upkeep::machine_acp_command(field(ask.json(), "runtime")).is_some() && !ask.viewer.home && ask.viewer.workspace != host_mesh::LOCAL_WORKSPACE {
+      if host_upkeep::machine_acp_command(runtime).is_some() && !ask.viewer.home && ask.viewer.workspace != host_mesh::LOCAL_WORKSPACE {
         return Some(Some(acp_profile_refusal(words_in(w,self.data,machine_lang(ask)),400,"station.profile.machineHomeOnly")))
       }
       // (one the machine's own chats alone run on: given to this workspace too, never a second on the same login)
-      match give_local_login(w, self.data, field(body, "runtime"), ask.viewer.workspace, labels=base_codec::json_get(body, "labels")) {
+      match give_local_login(w, self.data, runtime, ask.viewer.workspace, labels=base_codec::json_get(body, "labels")) {
         Ok(Some(id)) => {
           if owner.box.send(Request::ProfileCreated(id, ask, false, "")) { wake(); return Some(None) }
           return Some(Some(said_json(503, "station is stopping")))
