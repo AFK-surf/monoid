@@ -690,7 +690,7 @@ fn live_publish(
           if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_lock0; ss.lock_commit_ms += if dt > 0L { dt } else { 0L } }
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
-          let pw_committed = match outcome { Ok(Retry(_)) | Err(_) => false; Ok(_) => true }
+          let pw_committed = match outcome { Ok(Retry(_)) | Ok(RetryKeepPacks) | Err(_) => false; Ok(_) => true }
           live_finish_prewrite(level, prewrite, pw_committed, cstats.cat); note_commit()
           let ok_outcome = match outcome {
             Ok(o) => o
@@ -721,8 +721,10 @@ fn live_publish(
               emit_progress()
               None
             }
-            Retry(clear_proven) => {
-              if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "commit_retry" } } }
+            Retry(_) | RetryKeepPacks => {
+              let (clear_proven, clear_vp) = match ok_outcome { Retry(c) => (c, c); _ => (true, false) }
+              if clear_proven { proven.clear() }
+              if clear_vp { if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "commit_retry" } } }
               if let Some(ss) = step_stats { ss.commit_retries += 1 }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1

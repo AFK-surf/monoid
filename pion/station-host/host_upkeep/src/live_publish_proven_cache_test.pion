@@ -178,7 +178,7 @@ test "P1-1: deleted S3 bundle and CAS objects are detected and repaired while in
   rig.close()
 }
 
-test "P1-2: contended revocation of 2 required dependencies triggers Retry(true) and restores both" (w : World) {
+test "P1-2: contended revocation of 2 required dependencies retries (keeps verified_packs) and restores both" (w : World) {
   station_sys::set_world(w)
   let rig = W8hRig::new("lpv-p1-2")
   let b0 = rig.write_batch(1L, 1L, "p12-b0", 128)
@@ -201,7 +201,8 @@ test "P1-2: contended revocation of 2 required dependencies triggers Retry(true)
 
   let mut cas_puts = 0
   let mut mutated = false
-  let mut saw_vp_cleared = false
+  let mut saw_vp_kept = false
+  let ss = S3StepStats::new()
   let mut p12_opens = 0
   let revoked : Array[String] = []
   let reasked : Array[String] = []
@@ -234,7 +235,7 @@ test "P1-2: contended revocation of 2 required dependencies triggers Retry(true)
   let level = S3Level::{ ..rig.level, client: station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send) }
   let open_hook = fn() -> Result[Catalog, String] {
     p12_opens += 1
-    if mutated && !saw_vp_cleared && p12_vp.packs.length() == 0 && p12_vp.sweep_seq == -1 { saw_vp_cleared = true }
+    if mutated && !saw_vp_kept && p12_vp.packs.contains("warm-loc") && p12_vp.sweep_seq != -1 && p12_vp.step.pin == "" { saw_vp_kept = true }
     let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: pin_ref[0], check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) }, replay: empty_catalog_replay }
     Catalog::open(level.client, "w1", ORIGIN, Some(access))
   }
@@ -249,8 +250,8 @@ test "P1-2: contended revocation of 2 required dependencies triggers Retry(true)
   let h2 = test_head(2L, [b0, b1], files.copy())
   let _ = att1
   let _ = att2
-  debug_assert(live_ok(live_publish(level, rig.root, h2, open_hook, sources, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, verified_packs=Some(p12_vp), now_mono_ms=fn() { 1000L })) == 0, "h2 restored both revoked dependencies")
-  debug_assert(mutated && saw_vp_cleared && revoked.length() == 2 && reasked.contains(revoked[0]) && reasked.contains(revoked[1]), "Retry(true) cleared verified_packs and re-requested both revoked attachments")
+  debug_assert(live_ok(live_publish(level, rig.root, h2, open_hook, sources, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, verified_packs=Some(p12_vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss))) == 0, "h2 restored both revoked dependencies")
+  debug_assert(mutated && saw_vp_kept && ss.commit_retries >= 1 && ss.vp_clear_reason == "" && revoked.length() == 2 && reasked.contains(revoked[0]) && reasked.contains(revoked[1]), "non-sweep prewrite-aborted retry kept verified_packs and re-requested both revoked attachments")
   // 3 initial + 2 restored (5 if 3rd lands first and hits carry.cas; 6 if step_ms=0L steps after a restored file and clears carry).
   debug_assert(cas_puts == 5 || cas_puts == 6, "expected 5 or 6 CAS PUTs, got " + cas_puts.to_string())
   let (view, held) = rig.held()
@@ -595,7 +596,7 @@ test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, an
   rig.close()
 }
 
-test "P1-combo: bulk-stale prewrite bypass clears proven and verified_packs and restores 2 revoked deps without re-uploading kept file" (w : World) {
+test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, and restores 2 revoked deps without re-uploading kept file" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("lpv-p1-combo")
   let (keep_files, _) = w8b_seed_split_live_16(rig)
@@ -645,7 +646,7 @@ test "P1-combo: bulk-stale prewrite bypass clears proven and verified_packs and 
   let mut r1_contended_opened = false
   let mut vp_alive_at_contended_open = false
   let mut r2_open_checked = false
-  let mut vp_cleared_on_retry = false
+  let mut vp_kept_on_retry = false
   let revoked : Array[String] = []
   let reasked : Array[String] = []
   let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
@@ -683,7 +684,7 @@ test "P1-combo: bulk-stale prewrite bypass clears proven and verified_packs and 
       if vp.packs.contains("combo-warm-loc") { vp_alive_at_contended_open = true }
     } else if injected && r1_contended_opened && !r2_open_checked {
       r2_open_checked = true
-      if vp.packs.length() == 0 && vp.sweep_seq == -1 { vp_cleared_on_retry = true }
+      if vp.packs.contains("combo-warm-loc") && vp.sweep_seq != -1 && vp.step.pin == "" { vp_kept_on_retry = true }
     }
     let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: pin_ref[0], check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) }, replay: empty_catalog_replay }
     Catalog::open(level.client, "w1", ORIGIN, Some(access))
@@ -696,11 +697,13 @@ test "P1-combo: bulk-stale prewrite bypass clears proven and verified_packs and 
     }
     Ok(out)
   }
-  debug_assert(live_ok(live_publish(level, rig.root, h2, open_hook, sources, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, verified_packs=Some(vp), now_mono_ms=fn() { 1000L })) == 0, "combo retry succeeded")
-  debug_assert(injected && in_round2 && vp_alive_at_inject && vp_alive_at_contended_open && vp_cleared_on_retry,
+  let ss = S3StepStats::new()
+  debug_assert(live_ok(live_publish(level, rig.root, h2, open_hook, sources, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss))) == 0, "combo retry succeeded")
+  debug_assert(injected && in_round2 && vp_alive_at_inject && vp_alive_at_contended_open && vp_kept_on_retry && ss.commit_retries >= 1 && ss.vp_clear_reason == "",
     "vp state: inj=" + injected.to_string() + " r1lock=" + r1_entered_lock.to_string() + " r2=" + in_round2.to_string() +
     " alive_inj=" + vp_alive_at_inject.to_string() + " alive_open=" + vp_alive_at_contended_open.to_string() +
-    " cleared=" + vp_cleared_on_retry.to_string() + " leaf=" + r1_locked_leaf_gets.to_string() + " cas=" + cas_puts.to_string())
+    " kept=" + vp_kept_on_retry.to_string() + " retries=" + ss.commit_retries.to_string() +
+    " vp_clear=" + ss.vp_clear_reason + " leaf=" + r1_locked_leaf_gets.to_string() + " cas=" + cas_puts.to_string())
   debug_assert(r1_locked_leaf_gets == 0 && r1_locked_head_gets == 0 && r1_locked_idx_puts == 0, "line 606 returned early with 0 locked leaf/head GETs and 0 idx PUTs, leaf=" + r1_locked_leaf_gets.to_string() + " head=" + r1_locked_head_gets.to_string() + " idx=" + r1_locked_idx_puts.to_string())
   debug_assert(reasked.contains(revoked[0]) && reasked.contains(revoked[1]) && !reasked.contains(keep_h) && (cas_puts == 5 || cas_puts == 6), "restored both revoked deps without re-uploading kept file, cas_puts=" + cas_puts.to_string())
   lpu_verify_all(plain_client, h2)

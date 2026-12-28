@@ -369,7 +369,7 @@ test "s3_wave10f: contended=true live_commit_pass preserves untouched present/ab
   }, op="w10f_contended"))
   match out {
     Stepped => ()
-    other => panic("expected Stepped, got " + (match other { Committed(_) => "Committed"; Retry(b) => "Retry(" + b.to_string() + ")"; Stepped => "Stepped" }))
+    other => panic("expected Stepped, got " + (match other { Committed(_) => "Committed"; Retry(b) => "Retry(" + b.to_string() + ")"; RetryKeepPacks => "RetryKeepPacks"; Stepped => "Stepped" }))
   }
   debug_assert(cstats.contended, "commit observed contention=true")
   debug_assert(vp.step.pin != "" && vp.step.pages.length() >= 40, "contended commit preserved vp.step")
@@ -652,7 +652,7 @@ test "s3_wave10f: adopt cold leaf defers Retry(false) with 0 locked leaf_gets, k
   }, op="w10f_cold_adopt"))
   match out1 {
     Retry(false) => ()
-    other => panic("expected Retry(false) on cold adopt leaf, got " + (match other { Committed(_) => "Committed"; Stepped => "Stepped"; Retry(b) => "Retry(" + b.to_string() + ")" }))
+    other => panic("expected Retry(false) on cold adopt leaf, got " + (match other { Committed(_) => "Committed"; Stepped => "Stepped"; Retry(b) => "Retry(" + b.to_string() + ")"; RetryKeepPacks => "RetryKeepPacks" }))
   }
   let leaf_gets1 = match cstats1.cat { Some(c) => c.last_stats.leaf_gets; None => -1 }
   debug_assert(leaf_gets1 == 0 && locked_leaf_gets == 0,
@@ -686,7 +686,7 @@ test "s3_wave10f: adopt cold leaf defers Retry(false) with 0 locked leaf_gets, k
   }, op="w10f_cold_adopt_retry"))
   match out2 {
     Committed(done) => debug_assert(done.missing == 0, "retry commit succeeded with 0 missing")
-    other => panic("expected Committed on retry, got " + (match other { Committed(_) => "Committed"; Stepped => "Stepped"; Retry(b) => "Retry(" + b.to_string() + ")" }))
+    other => panic("expected Committed on retry, got " + (match other { Committed(_) => "Committed"; Stepped => "Stepped"; Retry(b) => "Retry(" + b.to_string() + ")"; RetryKeepPacks => "RetryKeepPacks" }))
   }
   let leaf_gets2 = match cstats2.cat { Some(c) => c.last_stats.leaf_gets; None => -1 }
   debug_assert(leaf_gets2 == 0 && locked_leaf_gets == 0, "retry commit must do 0 locked leaf GETs")

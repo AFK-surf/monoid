@@ -354,6 +354,7 @@ test "zero locked io: carry.swept from earlier round without new sweep reuses ad
   match out {
     Committed(_) => ()
     Retry(c) => panic("carry.swept without new sweep must not livelock with Retry(" + c.to_string() + ")")
+    RetryKeepPacks => panic("carry.swept without new sweep must not livelock with RetryKeepPacks")
     Stepped => panic("unexpected Stepped")
   }
   debug_assert(locked_head == 0 && locked_range_get == 0 && locked_idx_get == 0,

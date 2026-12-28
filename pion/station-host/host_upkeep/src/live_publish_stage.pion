@@ -6,8 +6,7 @@ import "crypto"
 import "host_runtime"
 import "station_replica"
 
-// Half of `Catalog::sweep`'s 24h (86400000 ms) grace window: an object uploaded more recently
-// than this with no concurrent sweep in the same process cannot have been retired by GC.
+// Half of `Catalog::sweep`'s 24h grace window: newer objects with no local sweep stay live.
 let LIVE_SWEEP_VERIFY_MS : Int64 = 43200000L
 
 struct LiveStagedCas {
@@ -473,6 +472,7 @@ enum LiveCommitOutcome {
   Committed(LivePass)
   Stepped
   Retry(Bool)
+  RetryKeepPacks
 }
 
 fn live_commit_pass(
@@ -522,7 +522,7 @@ fn live_commit_pass(
       let rr = live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats, allow_contended_retry=allow_contended_retry)
       t_seg = live_cs_lap(commit_stats, 0, t_seg); seg_kind = -1
       let reopened = rr?
-      match reopened { Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }; None => return Ok(Retry(true)) }
+      match reopened { Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }; None => return Ok(if round_swept { Retry(true) } else { RetryKeepPacks }) }
       if plan.cat.drained_previous_pin != "" { cat.drained_previous_pin = plan.cat.drained_previous_pin }
       prev_set = Map::new()
       for p in plan.cat.previous { prev_set.set(p, true) }
@@ -794,6 +794,6 @@ fn live_commit_pass(
     Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial }))
   }()
   if !head_started { live_cs_settle_exit(commit_stats, seg_kind, t_enter, t_seg, sweep_acc) }
-  if match res { Ok(Retry(true)) | Err(_) => true; _ => false } { if let Some(vp) = verified_packs { vp.step.clear() } }
+  if match res { Ok(Retry(true)) | Ok(RetryKeepPacks) | Err(_) => true; _ => false } { if let Some(vp) = verified_packs { vp.step.clear() } }
   res
 }
