@@ -42,6 +42,10 @@ if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$PREFIX" --exe .exe;
   fi
   # shellcheck disable=SC2086
   sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+  if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$PREFIX" --exe .exe; then
+    echo "ci-win-build-toolchain.sh: toolchain at $PREFIX is incomplete after install" >&2
+    exit 1
+  fi
   echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
 fi
 T_G0="$(date +%s)"
