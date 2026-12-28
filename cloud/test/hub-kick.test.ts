@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import esbuild from "esbuild";
@@ -19,7 +20,11 @@ import {
   signHubKickJwtWithSeed,
   validKeyHex,
 } from "../src/grants.ts";
+import { clock } from "../src/auth.ts";
+import { DirectoryHub } from "../src/directory/hub.ts";
+import { initSchema } from "../src/directory/schema.ts";
 import { MOVE_SKIPPED } from "../src/directory/types.ts";
+import { directoryDb } from "./_directory-db.ts";
 
 type HubKeyEntry = { kid: string; alg?: string; public_key: string };
 
@@ -676,6 +681,43 @@ test("DirectoryHub.#drainKicks advances next_at on newly enqueued kicks for an a
       globalThis.fetch = origFetch;
       sqlDb.close();
     }
+  }
+});
+
+test("the kicks due are taken in the order they were made, page after page, whatever time each was put off to", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const now = clock.now, warn = console.warn;
+  try {
+    const db = directoryDb(sqlite);
+    initSchema(db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });
+    const at = 1_900_000_000;
+    clock.now = () => at * 1000;
+    // Not tried yet, put off until some time past or this second, not due yet, given up: in no order of their own.
+    const kinds = [["pending", 0], ["pending", at - 500], ["pending", at + 1], ["pending", 0], ["failed", 0], ["pending", at], ["pending", at - 3]] as const;
+    const due: number[] = [];
+    for (let id = 1; id <= 300; id++) {
+      const [state, next] = kinds[((id * 37) % 101) % kinds.length]!;
+      if (state === "pending" && next <= at) due.push(id);
+      db.run(
+        `INSERT INTO hub_kick_outbox (id, aud, sub, workspace, device, cutoff, state, tries, next_at, created_at, updated_at)
+         VALUES (?, 'https://hub.example.test/v1/hub/kick', 'acc', 'ws', '*', ?, ?, 1, ?, ?, ?)`,
+        id, at - 60, state, next, at - 60, at - 60,
+      );
+    }
+    assert.ok(due.length > 6 * 32, "several pages of them");
+    // (with no key to sign with each is given up in its turn, and says so)
+    const taken: number[] = [];
+    console.warn = (said: string) => void taken.push((JSON.parse(said) as { id: number }).id);
+    const alarms: number[] = [];
+    const hub = new DirectoryHub(db, { scheduleAlarm: async (ms: number) => void alarms.push(ms) } as never);
+    await hub.flushKicks();
+    assert.deepEqual(taken, due);
+    assert.deepEqual(db.rows("SELECT DISTINCT next_at FROM hub_kick_outbox WHERE state = 'pending'").map((r) => r.next_at), [at + 1], "those not due wait");
+    assert.deepEqual(alarms, [(at + 1) * 1000]);
+  } finally {
+    clock.now = now;
+    console.warn = warn;
+    sqlite.close();
   }
 });
 

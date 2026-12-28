@@ -88,6 +88,52 @@ test("a Directory from before drops the index on lower(email) and the one kept t
   }
 });
 
+test("a Directory from before is given each index and trigger a new one has, and keeps its rows as they were", () => {
+  const sqlite = new DatabaseSync(":memory:"), fresh = new DatabaseSync(":memory:");
+  try {
+    initSchema(directoryDb(fresh).db, migrations);
+    // Tables as they were first made, without columns the indexes go by now (an L4ES token was a wake_token), and a
+    // trigger as it was made then.
+    sqlite.exec(`CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE members (workspace TEXT NOT NULL, sub TEXT NOT NULL, role TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (workspace, sub));
+      CREATE TABLE enrollments (token_hash TEXT PRIMARY KEY, workspace TEXT NOT NULL, name TEXT NOT NULL, created_by TEXT NOT NULL, expires_at INTEGER NOT NULL);
+      CREATE TABLE revocations (workspace TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (workspace, kind, id));
+      CREATE TABLE workspace_l4es (workspace TEXT PRIMARY KEY, l4es_url TEXT NOT NULL, l4es_org_id INTEGER NOT NULL, l4es_org_name TEXT NOT NULL, token_prefix TEXT NOT NULL, wake_token TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
+      CREATE TABLE activity_push (sub TEXT NOT NULL, sid TEXT NOT NULL, workspace TEXT NOT NULL, expires INTEGER NOT NULL, token TEXT UNIQUE, snapshot TEXT NOT NULL, PRIMARY KEY (sub, sid));
+      CREATE TRIGGER activity_push_left AFTER DELETE ON members BEGIN
+        DELETE FROM activity_push WHERE workspace = OLD.workspace AND sub = OLD.sub;
+      END;
+      INSERT INTO workspaces VALUES ('w', 'W', 'ann', 1), ('x', 'X', 'bob', 2);
+      INSERT INTO members VALUES ('w', 'ann', 'owner', 1), ('w', 'bob', 'member', 2), ('x', 'bob', 'owner', 2);
+      INSERT INTO enrollments VALUES ('h1', 'w', 'One', 'ann', 100), ('h2', 'x', 'Two', 'bob', 50);
+      INSERT INTO revocations VALUES ('w', 'sub', 'cat', 9), ('x', 'station', 's', 3);
+      INSERT INTO workspace_l4es VALUES ('w', 'https://l4es.example.test', 7, 'Org', 'tok', 'token-from-before', 5, 'ann');
+      INSERT INTO activity_push VALUES ('bob', 'phone', 'w', 1000, 'a', '{}'), ('bob', 'watch', 'x', 1000, 'b', '{}'), ('ann', 'phone', 'w', 1000, 'c', '{}');`);
+    const rows = (token: string) => [
+      "id, name, created_by, created_at FROM workspaces",
+      "* FROM members",
+      "token_hash, workspace, name, created_by, expires_at FROM enrollments",
+      "* FROM revocations",
+      `workspace, l4es_url, l4es_org_id, l4es_org_name, token_prefix, ${token} AS token, updated_at, updated_by FROM workspace_l4es`,
+      "* FROM activity_push",
+    ].map((what) => sqlite.prepare(`SELECT ${what} ORDER BY rowid`).all());
+    const kept = rows("wake_token");
+    const { db } = directoryDb(sqlite);
+    initSchema(db, migrations);
+    initSchema(db, migrations);
+    assert.deepEqual(rows("token"), kept);
+    const made = (of: DatabaseSync) => of.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') ORDER BY name").all();
+    assert.deepEqual(made(sqlite), made(fresh));
+    // (every row is in each index it belongs in)
+    assert.equal(sqlite.prepare("PRAGMA integrity_check").get()!.integrity_check, "ok");
+    sqlite.exec("DELETE FROM members WHERE workspace = 'w' AND sub = 'bob'");
+    assert.deepEqual(sqlite.prepare("SELECT token FROM activity_push ORDER BY token").all().map((r) => r.token), ["b", "c"]);
+  } finally {
+    sqlite.close();
+    fresh.close();
+  }
+});
+
 test("whether a lock lets a station in reads the chain's last entry once", () => {
   const sqlite = new DatabaseSync(":memory:");
   try {

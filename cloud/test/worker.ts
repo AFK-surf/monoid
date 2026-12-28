@@ -656,6 +656,36 @@ export class Directory extends ProductionDirectory {
     }
     return rowsRead.queries - before;
   }
+  /**
+   * What `call` (one of this object's own, by name) answers, and the rows SQLite read for each statement it ran, until
+   * what it told others got there. The count is the cursors' own: a table walked whole counts whole, however little of
+   * it came back.
+   */
+  async readsOf(call: string, ...args: unknown[]): Promise<{ answer: unknown; reads: { sql: string; rows: number }[] }> {
+    const sql = this.ctx.storage.sql;
+    const ran: { sql: string; cursor: SqlStorageCursor<Record<string, SqlStorageValue>> }[] = [];
+    const exec = sql.exec;
+    Object.defineProperty(sql, "exec", {
+      configurable: true,
+      value: (query: string, ...bindings: SqlStorageValue[]) => {
+        const cursor = exec.call(sql, query, ...bindings);
+        ran.push({ sql: query, cursor });
+        return cursor;
+      },
+    });
+    try {
+      const answer = await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[call]!(...args);
+      await this.settled();
+      return { answer, reads: ran.map(({ sql, cursor }) => ({ sql, rows: cursor.rowsRead })) };
+    } finally {
+      delete (sql as { exec?: unknown }).exec;
+    }
+  }
+  /** This object started again on what it keeps, as after an eviction, and what it does as it starts done. */
+  async startAgain(): Promise<void> {
+    new ProductionDirectory(this.ctx, this.env);
+    await this.ctx.blockConcurrencyWhile(async () => {});
+  }
   /** SQLite's plan of DirectoryDb `stationViews` of `workspaces`, as it reads them. */
   stationViewsPlan(workspaces: string[]): string[] {
     const [sql, args] = stationViewsQuery(workspaces, this.enterprise.hasOrgSchema);

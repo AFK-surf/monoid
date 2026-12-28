@@ -12,7 +12,7 @@ import {
 } from "../hub-identity";
 import type { AdminHubConfig, AdminHubMode, HubPublicKeyEntry, WorkspaceTransportMode } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { LIST, OUTBOX_MAX_DELAY, fail, parseTransportMode } from "./types";
+import { LIST, OUTBOX_MAX_DELAY, fail, parseTransportMode, type Row } from "./types";
 
 /** Previous ML-DSA-87 public key stays published for 24 h after rotation (2× the 12 h Hub JWT TTL). */
 export const HUB_KEY_ROTATION_GRACE_SEC = 24 * 60 * 60;
@@ -20,6 +20,8 @@ export const HUB_KEY_ROTATION_GRACE_SEC = 24 * 60 * 60;
 const HUB_IDENTITY_TTL_MS = 5 * 60 * 1000;
 const HUB_IDENTITY_REFRESH_COOLDOWN_MS = 10 * 1000;
 const HUB_WAKE_JTI_SKEW_SEC = 30;
+/** How many due kicks are read, then sent, at a time. */
+const KICKS_A_PAGE = 32;
 
 type HubKeyLookup =
   | { status: "ok"; publicKey: string }
@@ -577,6 +579,28 @@ export class DirectoryHub {
     );
   }
 
+  /**
+   * The next kicks due at `now`, oldest first, past `afterId`. Read time by time along `hub_kick_outbox_due`: by id alone
+   * SQLite passes over every kick put off or given up on its way, and by time alone it reads all that are due for each
+   * page. The times are few (0, not tried yet; else a second of the last OUTBOX_MAX_DELAY, those of one `aud` put off
+   * together), and the first of all of them are among the first of each.
+   */
+  #dueKicks(now: number, afterId: number): Row[] {
+    const due: Row[] = [];
+    for (let at = -1; ; ) {
+      const next = this.#db.one("SELECT MIN(next_at) AS at FROM hub_kick_outbox WHERE state = 'pending' AND next_at > ? AND next_at <= ?", at, now)?.at;
+      if (typeof next !== "number") break;
+      at = next;
+      due.push(...this.#db.rows(
+        `SELECT id, aud, sub, workspace, device, cutoff, tries FROM hub_kick_outbox INDEXED BY hub_kick_outbox_due
+         WHERE state = 'pending' AND next_at = ? AND id > ? ORDER BY id LIMIT ${KICKS_A_PAGE}`,
+        at,
+        afterId,
+      ));
+    }
+    return due.sort((a, b) => (a.id as number) - (b.id as number)).slice(0, KICKS_A_PAGE);
+  }
+
   async #drainKicks(): Promise<void> {
     let afterId = 0;
     const failedAuds = new Map<string, number>();
@@ -584,11 +608,7 @@ export class DirectoryHub {
       this.#kickRerun = false;
       const now = nowSeconds();
       this.#pruneHubKickState(now);
-      const rows = this.#db.rows(
-        "SELECT id, aud, sub, workspace, device, cutoff, tries FROM hub_kick_outbox WHERE state = 'pending' AND next_at <= ? AND id > ? ORDER BY id LIMIT 32",
-        now,
-        afterId,
-      );
+      const rows = this.#dueKicks(now, afterId);
       if (rows.length === 0) {
         if (this.#kickRerun) {
           afterId = 0;
