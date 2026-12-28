@@ -1065,7 +1065,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let _ = profiles.round(w,db,owner,now_tick,remoting.events.followed(),phase~)
         watch.at_sub(SUB_PROFILES_PUBLISH)
         let team_moved = owner.failover.team_moved_taken()
-        if profiles.take_round_wrote_status() || team_moved { remoting.events.overviews.asked(overview_now()) }
+        let spent_moved = owner.failover.spent_moved_taken()
+        if profiles.take_round_wrote_status() || team_moved || spent_moved { remoting.events.overviews.asked(overview_now()) }
         if remoting.events.take_overview_due(overview_now()) { publish() }
         watch.at_sub(SUB_PROFILES_KIMI)
         profiles.kimi_renew_round(w,now_tick)
@@ -2248,7 +2249,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 link_profiled(w,db,owner,profiles,remoting,done)
                 drain_link_starts(s)
                 if limit_answered(owner, done) { let _ = profiles.flush_status_writes(db, owner.mono_ms()) }
-                if changed {
+                if changed || profiles.take_round_wrote_status() {
                   match done {
                     Checked(_,_,_,_,_,_,_) | QuotaChecked(_,_,_,_,_) | HostSaid(_,_,_,_,_,_) | Probed(_,_,_,_,_,_) | OutsideRestrictedVerified(_,_,_,_) => remoting.events.overviews.accounts_changed_or_bg(overview_now(), profiles.tokens.last_done_urgent)
                     _ => publish()

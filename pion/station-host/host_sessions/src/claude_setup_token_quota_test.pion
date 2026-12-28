@@ -45,9 +45,9 @@ test "claude setup_token quota: Checked ok routes through Probe, never QuotaAny,
   let (door, pool) = br_make_door(dir)
   let owner = wt_test_owner(dir)
 
-  debug_assert(is_local_claude_setup_token_at(dir, cc_prof, now), "cc-tok detected as local claude setup_token")
-  debug_assert(!is_local_claude_setup_token_at(dir, codex_prof, now), "cx-sub is not claude setup_token")
-  debug_assert(!is_local_claude_setup_token_at(dir, br_lent_profile("cc-tok", "host-a"), now), "borrowed profile is not local setup_token")
+  debug_assert(local_claude_setup_token_state_at(dir, cc_prof, now) is StSetup, "cc-tok detected as local claude setup_token")
+  debug_assert(local_claude_setup_token_state_at(dir, codex_prof, now) is StNotSetup, "cx-sub is not claude setup_token")
+  debug_assert(local_claude_setup_token_state_at(dir, br_lent_profile("cc-tok", "host-a"), now) is StNotSetup, "borrowed profile is not local setup_token")
 
   // 1) Claude setup_token Checked -> ok with then=false and prev_quota=None: must enqueue Probe, NEVER QuotaAny.
   let ok_check = base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(now))])

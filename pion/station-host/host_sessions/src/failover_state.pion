@@ -31,6 +31,12 @@ struct CreditStrike {
   mut last_ms : Int64
 }
 
+enum ProfileAccountOverride {
+  UseStored
+  Isolated(String)
+  Confirmed(Option[String])
+}
+
 struct FailoverState {
   turn_ends : TurnEnds
   // The engine's own (owed_ends.pion), for an end written with no engine at hand: a suspended turn's.
@@ -61,6 +67,8 @@ struct FailoverState {
   team_wells : Array[String]
   // Whether a Team mark was made, put off or ended since its profiles' pages were told (`team_moved_taken`)
   mut team_moved : Bool
+  // Whether a subscription `profile_spent` mark was made or cleared since its profiles' pages were told (`spent_moved_taken`)
+  mut spent_moved : Bool
   // Whether `profile_spent` is known made on `spent_db` (a handover's lock may have kept open_schema from making it)
   mut spent_table_ready : Bool
   // account_key (or profile_id fallback) -> its circuit
@@ -91,6 +99,10 @@ struct FailoverState {
   mut on_recheck_profile : Option[(String, Bool, String) -> String]
   // Production/test callback when a borrowed profile's host cannot lend (`ShareNotLent` -> `mark_borrow_unavailable`)
   mut on_mark_borrow_unavailable : Option[(String, Bool) -> Unit]
+  // Production/test callback to request a safe async single-flight quota refresh when a subscription hits a real limit
+  mut on_limit_quota_refresh : Option[(String, String, Int64, Option[base_codec::Json]) -> Unit]
+  // Read-only single source of truth for a profile's current account identity (unconfirmed isolation + pending status_writes)
+  mut resolve_profile_account : Option[(sql_db::Db, String) -> ProfileAccountOverride]
   // profile_id -> turns suspended on 1st auth refusal awaiting CheckAny completion
   auth_recheck_waiters : Map[String, Array[SuspendedAuthTurn]]
   // Turns whose Codex is being updated for their model (codex_update.pion)
@@ -261,6 +273,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     team: host_upkeep::TeamLimits::new(),
     team_wells: [],
     team_moved: false,
+    spent_moved: false,
     spent_table_ready: false,
     breaker: CircuitBreaker::new(),
     circuits_at: 0L,
@@ -275,6 +288,8 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     on_refresh_models: None,
     on_recheck_profile: None,
     on_mark_borrow_unavailable: None,
+    on_limit_quota_refresh: None,
+    resolve_profile_account: None,
     auth_recheck_waiters: Map::new(),
     codex_updates: CodexUpdates::new(),
     last_recheck_gen: Map::new(),
@@ -464,7 +479,14 @@ fn FailoverState::on_spent_table(self : FailoverState, db_opt : Option[sql_db::D
   let _ = op(d)
 }
 
+fn FailoverState::spent_moved_taken(self : FailoverState) -> Bool {
+  let moved = self.spent_moved
+  self.spent_moved = false
+  moved
+}
+
 fn FailoverState::persist_spent_row(self : FailoverState, key : String, spent_at : Int64, until_at : Int64, strikes : Int, kind : Int64, db_opt~ : Option[sql_db::Db] = None) -> Unit {
+  if kind == 0L { self.spent_moved = true }
   let (account, group) = spent_parts(key)
   self.on_spent_table(db_opt, fn(d : sql_db::Db) -> Bool {
     d.run(
@@ -483,6 +505,7 @@ fn FailoverState::persist_spent_row(self : FailoverState, key : String, spent_at
 
 // Deletes the kept mark of `key` alone: its account's whole, or one model group's.
 fn FailoverState::delete_spent_row(self : FailoverState, key : String, db_opt~ : Option[sql_db::Db] = None) -> Unit {
+  self.spent_moved = true
   let (account, group) = spent_parts(key)
   self.on_spent_table(db_opt, fn(d : sql_db::Db) -> Bool {
     d.run("DELETE FROM profile_spent WHERE account = ?1 AND scope = ?2", [base_codec::json_str(account), base_codec::json_str(group)]).is_ok()
@@ -491,6 +514,7 @@ fn FailoverState::delete_spent_row(self : FailoverState, key : String, db_opt~ :
 
 // Deletes every kept mark of `account`, its whole and its model groups' (`reset_allowance`).
 fn FailoverState::delete_spent_account(self : FailoverState, account : String, db_opt~ : Option[sql_db::Db] = None) -> Unit {
+  self.spent_moved = true
   self.on_spent_table(db_opt, fn(d : sql_db::Db) -> Bool {
     d.run("DELETE FROM profile_spent WHERE account = ?1", [base_codec::json_str(account)]).is_ok()
   })
@@ -501,6 +525,7 @@ fn FailoverState::drop_spent(self : FailoverState, key : String) -> Unit {
   let _ = self.spent_at.remove(key)
   let _ = self.spent_until.remove(key)
   let _ = self.spent_api.remove(key)
+  self.spent_moved = true
   let _ = self.spent_strikes.remove(key)
   if self.spent_admin.contains(key) { let _ = self.spent_admin.remove(key); self.team.set(key, None) }
 }
@@ -738,6 +763,7 @@ fn FailoverState::is_spent_key(self : FailoverState, key : String, read : Option
   let _ = self.spent_at.remove(key)
   let _ = self.spent_until.remove(key)
   let _ = self.spent_api.remove(key)
+  self.spent_moved = true
   if now_ms - until > station_drivers::SPENT_STRIKE_DECAY_MS {
     self.drop_spent(key)
     self.delete_spent_row(key)

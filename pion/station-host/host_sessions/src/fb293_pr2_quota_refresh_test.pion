@@ -1,0 +1,2068 @@
+import "base_codec"
+import "crypto"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn fb293_open_db(dir : String) -> sql_db::Db {
+  match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s.db
+    Err(e) => panic("open db: " + e.message)
+  }
+}
+
+fn fb293_seed_session(db : sql_db::Db, key : String, runtime : String, profile : String, pinned : Int) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, profile_pinned, title) VALUES (?1, 'ember', ?1, ?2, ?3, '/w', 'tok-' || ?1, 1, 1, ?4, 't')",
+      [
+        base_codec::json_str(key),
+        base_codec::json_str(runtime),
+        base_codec::json_str(profile),
+        base_codec::json_int(pinned),
+      ],
+    ).is_ok(),
+    "seed session " + key,
+  )
+}
+
+fn fb293_ok_quota_json(checked_at : Int64, used_5h : Int, used_w : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", sql_db::int64_to_json(checked_at)),
+    (
+      "windows",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("label", base_codec::json_str("5h")),
+          ("usedPercent", base_codec::json_int(used_5h)),
+          ("resetsAt", sql_db::int64_to_json(checked_at + 18000000L)),
+        ]),
+        base_codec::json_obj([
+          ("label", base_codec::json_str("7d")),
+          ("usedPercent", base_codec::json_int(used_w)),
+          ("resetsAt", sql_db::int64_to_json(checked_at + 604800000L)),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+fn fb293_agy_quota_json(checked_at : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", sql_db::int64_to_json(checked_at)),
+    (
+      "windows",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("label", base_codec::json_str("5h Gemini")),
+          ("usedPercent", base_codec::json_int(40)),
+          ("modelScope", base_codec::json_str("gemini")),
+          ("resetsAt", sql_db::int64_to_json(checked_at + 18000000L)),
+        ]),
+        base_codec::json_obj([
+          ("label", base_codec::json_str("5h 3p")),
+          ("usedPercent", base_codec::json_int(25)),
+          ("modelScope", base_codec::json_str("3p")),
+          ("resetsAt", sql_db::int64_to_json(checked_at + 18000000L)),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+fn fb293_count_quota_jobs(jobs : Array[ProfileJob], id : String) -> (Int, Int, Int) {
+  let mut quota_any = 0
+  let mut probe = 0
+  let mut ask_host = 0
+  for pj in jobs {
+    match pj.work {
+      QuotaAny(pid, _, _, _) if pid == id => quota_any = quota_any + 1
+      Probe(pid, _, _, _, _) if pid == id => probe = probe + 1
+      AskHost(pid, as_check, _, _, _, _, _) if pid == id && !as_check => ask_host = ask_host + 1
+      _ => ()
+    }
+  }
+  (quota_any, probe, ask_host)
+}
+
+test "fb293 pr2: spend_profile_commit triggers async refresh on real subscription limit including pinned, excludes paid-fallback and API keys" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-spend-trigger")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let now = 1700000500000L
+  let cfg = base_codec::json_obj([
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx1")),
+          ("name", base_codec::json_str("Codex Sub")),
+          ("runtime", base_codec::json_str("codex")),
+          ("home", base_codec::json_str("homes/cx1")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("api1")),
+          ("name", base_codec::json_str("API Key")),
+          ("runtime", base_codec::json_str("claude")),
+          ("home", base_codec::json_str("homes/api1")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-test"))])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+  keep_checked_at(db, "cx1", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("lin@example.com")), ("checkedAt", sql_db::int64_to_json(now - 60000L))]), "", false, now - 60000L)
+  keep_quota_at(db, "cx1", fb293_ok_quota_json(now - 60000L, 78, 32), now - 60000L)
+  keep_checked_at(db, "api1", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(now - 60000L))]), "", false, now - 60000L)
+  wire_failover_profile_hooks(db, owner, door, w_opt=Some(w), now_fn=fn() -> Int64 { now })
+
+  // 1. Pinned subscription hits real 5h limit -> triggers async QuotaAny BEFORE profile_pinned early return.
+  fb293_seed_session(db, "s-pinned", "codex", "cx1", 1)
+  let (out1, _) = spend_profile_commit(Some(w), db, owner, "s-pinned", "cx1", "5-hour usage limit reached", now)
+  debug_assert(out1 is Exhausted, "pinned session returns Exhausted")
+  debug_assert(owner.failover.spent_moved_taken(), "marking profile_spent flags spent_moved for overview publish")
+  let (qa1, _, _) = fb293_count_quota_jobs(ajq_drain_pool_jobs(pool), "cx1")
+  debug_assert(qa1 == 1, "pinned real subscription limit dispatches 1 QuotaAny: got " + qa1.to_string())
+
+  // Clear in-flight state for next checks.
+  door.tokens.clear_limit_refresh_for_profile("cx1")
+
+  // 2. mark_spent=false (paid-fallback second call) -> must NOT trigger refresh.
+  fb293_seed_session(db, "s-paid", "codex", "cx1", 0)
+  let _ = spend_profile_commit(Some(w), db, owner, "s-paid", "cx1", "5-hour usage limit reached", now + 1000L, mark_spent=false, paid_fallback=true)
+  let (qa2, _, _) = fb293_count_quota_jobs(ajq_drain_pool_jobs(pool), "cx1")
+  debug_assert(qa2 == 0, "mark_spent=false must not dispatch refresh")
+
+  // 3. API key CreditGraceRetry and API key rate limit -> must NOT trigger refresh.
+  fb293_seed_session(db, "s-api", "claude", "api1", 0)
+  let (out3, _) = spend_profile_commit(Some(w), db, owner, "s-api", "api1", "402 insufficient credit balance", now + 2000L)
+  debug_assert(out3 is CreditGraceRetry(_), "API key credit failure triggers CreditGraceRetry")
+  let (qa3, _, _) = fb293_count_quota_jobs(ajq_drain_pool_jobs(pool), "api1")
+  debug_assert(qa3 == 0, "API key CreditGraceRetry must not dispatch refresh")
+
+  let _ = spend_profile_commit(Some(w), db, owner, "s-api", "api1", "rate limit exceeded", now + 3000L)
+  let (qa4, _, _) = fb293_count_quota_jobs(ajq_drain_pool_jobs(pool), "api1")
+  debug_assert(qa4 == 0, "API key rate limit must not dispatch refresh")
+
+  unwire_failover_profile_hooks(owner, door)
+  debug_assert(owner.failover.on_limit_quota_refresh.is_none(), "unwire clears on_limit_quota_refresh")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2: guardrails skip disabled, blocked, login, backed-off, and claude/agy paced accounts" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-guardrails")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let now = 1700000500000L
+  let cfg = base_codec::json_obj([
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-off")),
+          ("name", base_codec::json_str("Disabled")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(false)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-login")),
+          ("name", base_codec::json_str("Signed Out")),
+          ("runtime", base_codec::json_str("codex")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-blocked")),
+          ("name", base_codec::json_str("Blocked")),
+          ("runtime", base_codec::json_str("codex")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-backoff")),
+          ("name", base_codec::json_str("Backed Off")),
+          ("runtime", base_codec::json_str("codex")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-agy")),
+          ("name", base_codec::json_str("Agy Paced")),
+          ("runtime", base_codec::json_str("agy")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+  keep_checked_at(db, "p-login", base_codec::json_obj([("state", base_codec::json_str("login")), ("checkedAt", sql_db::int64_to_json(now))]), "", false, now)
+  keep_checked_at(db, "p-blocked", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(now))]), "", false, now)
+  keep_quota_at(db, "p-blocked", base_codec::json_obj([("state", base_codec::json_str("blocked")), ("restricted", base_codec::json_bool(true)), ("checkedAt", sql_db::int64_to_json(now))]), now)
+  keep_checked_at(db, "p-backoff", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(now))]), "", false, now)
+  let _ = door.tokens.note_quota_unanswered("p-backoff", now)
+  keep_checked_at(db, "p-agy", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(now))]), "", false, now)
+  door.tokens.agy.due.set("p-agy", now + 60000L)
+
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "missing", "lin@example.com", now), "missing skipped")
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "p-off", "lin@example.com", now), "disabled skipped")
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "p-login", "lin@example.com", now), "login skipped")
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "p-blocked", "lin@example.com", now), "blocked skipped")
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "p-backoff", "lin@example.com", now), "backed-off skipped")
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "p-agy", "lin@example.com", now), "agy pacing skipped")
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "no jobs submitted when guardrails fail")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2: single-flight coalescing across shared account and at-most-one follow-up for pre-limit stale response" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-single-flight")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let t0 = 1700000000000L
+  let t_limit = t0 + 10000L
+  let cfg = base_codec::json_obj([
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-a")),
+          ("name", base_codec::json_str("Codex A")),
+          ("runtime", base_codec::json_str("codex")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-b")),
+          ("name", base_codec::json_str("Codex B")),
+          ("runtime", base_codec::json_str("codex")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+  let check_j = base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("shared@example.com")), ("checkedAt", sql_db::int64_to_json(t0))])
+  keep_checked_at(db, "cx-a", check_j, "", false, t0)
+  keep_checked_at(db, "cx-b", check_j, "", false, t0)
+
+  // Start an in-flight quota poll on cx-a BEFORE t_limit (even with different login_gen on cx-b once confirmed!).
+  let _ = door.tokens.bump_login_generation("cx-b")
+  door.tokens.sync_profile_account_key("cx-b", "shared@example.com")
+  let p_a = match profile_from_config(Some(w), dir, "cx-a") { Some(p) => p; None => panic("missing cx-a") }
+  debug_assert(door.submit_quota("cx-a", p_a, None, now_ms=t0, db=Some(db)), "pre-limit poll starts")
+  let _ = ajq_drain_pool_jobs(pool)
+
+  // P1-1: Background `round` polling on cx-a / cx-b skips redundant polls while cx-a has a live ActiveQuotaReq!
+  let _ = door.round(w, db, owner, t0 + 100L, true, random=fn() { 0.5 })
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "round skips redundant poll for same profile & shared-account peer")
+
+  // Limit hits on cx-b (same shared@example.com) at t_limit -> MUST coalesce (no concurrent 2nd job) and record pending follow-up.
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "cx-b", "shared@example.com", t_limit), "coalesced with in-flight shared account")
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "no concurrent second job")
+
+  // Release cx-a's pre-limit active req and settle stale checkedAt (t0 < t_limit) -> triggers EXACTLY ONE follow-up on cx-b.
+  match door.tokens.find_live_quota_req("cx-a", "shared@example.com") {
+    Some(r) => door.tokens.remove_active_quota_req(r.ticket)
+    None => panic("expected active shared quota req")
+  }
+  let moved1 = door.on_limit_quota_settled(Some(w), db, owner, "cx-a", "shared@example.com", t0, false, t_limit + 500L)
+  debug_assert(moved1, "settling stale response reports card moved")
+  let (qa_follow, _, _) = fb293_count_quota_jobs(ajq_drain_pool_jobs(pool), "cx-b")
+  debug_assert(qa_follow == 1, "exactly one follow-up dispatched for pre-limit stale response")
+
+  // Even if the follow-up ALSO returns stale checkedAt < t_limit, followup_used=true prevents an infinite loop!
+  let _ = door.on_limit_quota_settled(Some(w), db, owner, "cx-b", "shared@example.com", t0 + 100L, false, t_limit + 1000L)
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "no second follow-up (no infinite loop)")
+  debug_assert(door.tokens.limit_refresh_pending.length() == 0, "pending entry cleared after follow-up")
+
+  // P1-3: Cold-start poll with empty account_key (and empty DB check.account) followed by limit-hit carrying account_key coalesces and backfills!
+  keep_checked_at(db, "cx-a", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(t0))]), "", false, t0)
+  door.tokens.active_quota_reqs.clear()
+  let _ = door.tokens.profile_account_keys.remove("cx-a")
+  let (cold_t, _) = door.tokens.begin_quota("cx-a")
+  door.tokens.register_active_quota_req(cold_t, "cx-a", "", door.tokens.login_generation_of("cx-a"), t0)
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "cx-a", "cold@example.com", t_limit), "P1-3: cold-start poll coalesces with limit-hit")
+  debug_assert(match door.tokens.active_quota_reqs.get(cold_t) { Some(r) => r.account_key == "cold@example.com"; None => false }, "P1-3: backfills account_key on live req")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2: local Claude setup-token uses token_quota_at(manual=false) never QuotaAny; borrowed uses submit_ask_host_limited(false)" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-providers")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let now = 1700005000000L
+  let home = dir + "/homes/cc-tok"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+  let creds = "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-fb293-test\",\"scopes\":[\"user:inference\"],\"expiresAt\":1700090000000}}"
+  debug_assert(station_sys::write_file_mode(home + "/.credentials.json", creds.to_bytes(), 384, false), "write creds")
+  let cfg = base_codec::json_obj([
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cc-tok")),
+          ("name", base_codec::json_str("Claude Setup Token")),
+          ("runtime", base_codec::json_str("claude")),
+          ("home", base_codec::json_str("homes/cc-tok")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("bor1")),
+          ("name", base_codec::json_str("Borrowed Codex")),
+          ("runtime", base_codec::json_str("codex")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([("id", base_codec::json_str("sh-1")), ("borrowed", base_codec::json_bool(true)), ("role", base_codec::json_str("user")), ("host", base_codec::json_str("st-host"))])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+  keep_checked_at(db, "cc-tok", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(now))]), "", false, now)
+  keep_checked_at(db, "bor1", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(now))]), "", false, now)
+
+  // 1. Local Claude setup-token -> dispatches Probe (never QuotaAny), and when recently probed (not due under manual=false) does NOT force a second probe.
+  debug_assert(door.request_limit_quota_refresh(Some(w), db, owner, "cc-tok", "lin@example.com", now), "setup-token dispatches Probe when due")
+  let (qa_tok, probe_tok, _) = fb293_count_quota_jobs(ajq_drain_pool_jobs(pool), "cc-tok")
+  debug_assert(qa_tok == 0 && probe_tok == 1, "setup-token must dispatch Probe, never QuotaAny")
+
+  // Simulate probe completion; calling request_limit_quota_refresh again within PROBE_EVERY_MS respects manual=false cooldown.
+  let _ = door.tokens.probing.remove("cc-tok")
+  door.tokens.clear_limit_refresh_for_profile("cc-tok")
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "cc-tok", "lin@example.com", now + 1000L), "setup-token respects manual=false cooldown")
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "no forced manual probe")
+
+  // 2. Borrowed account -> dispatches AskHost with as_check=false.
+  debug_assert(door.request_limit_quota_refresh(Some(w), db, owner, "bor1", "kai@example.com", now), "borrowed dispatches AskHost")
+  let (qa_bor, probe_bor, ask_bor) = fb293_count_quota_jobs(ajq_drain_pool_jobs(pool), "bor1")
+  debug_assert(qa_bor == 0 && probe_bor == 0 && ask_bor == 1, "borrowed must use submit_ask_host_limited(false)")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2: early spent unlock requires newer ok reading with real headroom and never clears spent_admin or 100%+overage" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-unlock")
+  let db = fb293_open_db(dir)
+  let owner = wt_test_owner(dir)
+  let t_spent = 1700001000000L
+
+  // 1. Mark normal subscription spent.
+  owner.failover.mark_spent_for_limit(db, "lin@example.com", false, true, "5-hour usage limit reached", t_spent)
+  let old_ok = station_drivers::parse_stored_profile_quota(base_codec::json_stringify(fb293_ok_quota_json(t_spent - 1000L, 78, 20)))
+  debug_assert(owner.failover.is_spent_key("lin@example.com", old_ok, t_spent + 1000L), "older ok reading does NOT unlock spent")
+
+  // 2. Newer reading with 100% used + overage credits does NOT unlock spent (prevents flapping).
+  let full_overage = station_drivers::parse_stored_profile_quota(base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", sql_db::int64_to_json(t_spent + 2000L)),
+    ("credits", base_codec::json_obj([("hasCredits", base_codec::json_bool(true)), ("unlimited", base_codec::json_bool(false)), ("overage", base_codec::json_bool(true))])),
+    ("windows", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(100)), ("resetsAt", sql_db::int64_to_json(t_spent + 18000000L))])])),
+  ])))
+  debug_assert(owner.failover.is_spent_key("lin@example.com", full_overage, t_spent + 3000L), "100% + overage does NOT unlock spent")
+
+  // 3. Newer ok reading with real headroom unlocks spent.
+  let fresh_room = station_drivers::parse_stored_profile_quota(base_codec::json_stringify(fb293_ok_quota_json(t_spent + 4000L, 40, 20)))
+  debug_assert(!owner.failover.is_spent_key("lin@example.com", fresh_room, t_spent + 5000L), "newer ok reading with headroom unlocks spent")
+
+  // 4. spent_admin (admin/Team limit) is NEVER unlocked by a newer ok quota read.
+  owner.failover.mark_spent_for_limit(db, "team@example.com", false, true, "Your usage limit has been reached. Contact your administrator to enable overages.", t_spent, group="gemini")
+  let admin_key = spent_key("team@example.com", "gemini")
+  debug_assert(owner.failover.spent_admin.contains(admin_key), "admin limit recorded in spent_admin")
+  debug_assert(owner.failover.is_spent_key(admin_key, fresh_room, t_spent + 5000L), "spent_admin is NEVER cleared by quota read")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2: profiles_view projects honest limit card without mutating SQLite quota_json and preserves healthy Antigravity group" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-view")
+  let db = fb293_open_db(dir)
+  let (door, _) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let t_read = 1700000000000L
+  let t_spent = t_read + 720000L
+  let now = t_spent + 5000L
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("zh")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cc1")),
+          ("name", base_codec::json_str("Claude Main")),
+          ("runtime", base_codec::json_str("claude")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("agy1")),
+          ("name", base_codec::json_str("Google Ultra")),
+          ("runtime", base_codec::json_str("agy")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+  keep_checked_at(db, "cc1", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("lin@example.com")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  keep_quota_at(db, "cc1", fb293_ok_quota_json(t_read, 78, 32), t_read)
+  keep_checked_at(db, "agy1", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("kai@example.com")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  keep_quota_at(db, "agy1", fb293_agy_quota_json(t_read), t_read)
+
+  // Mark whole-account spent on cc1 and single-group "gemini" spent on agy1.
+  owner.failover.mark_spent_for_limit(db, "lin@example.com", false, true, "5-hour usage limit reached", t_spent)
+  owner.failover.mark_spent_for_limit(db, "kai@example.com", false, true, "rate limit exceeded", t_spent, group="gemini")
+
+  // 1. State = "refreshing" when in-flight.
+  door.tokens.register_active_quota_req(101L, "cc1", "lin@example.com", door.tokens.login_generation_of("cc1"), t_spent)
+  let rows_ref = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let cc_ref = prop(rows_ref[0], "quota")
+  debug_assert(field(cc_ref, "state") == "unavailable", "whole-account limit projects unavailable")
+  debug_assert(match prop(cc_ref, "windows") { Arr(ws) => ws.length() == 0; _ => false }, "projected windows empty (no fake 0%)")
+  debug_assert(quota_num(cc_ref, "limitHitAt") == Some(t_spent), "limitHitAt matches spent_at")
+  debug_assert(field(cc_ref, "limitRefreshState") == "refreshing", "refreshing state")
+  debug_assert(field(cc_ref, "detail").contains("正在刷新"), "zh refreshing detail")
+  let last_wins = match prop(prop(cc_ref, "last"), "windows") { Arr(ws) => ws; _ => [] }
+  let last_used = match prop(last_wins[0], "usedPercent") { Num(n, _) => n; _ => -1.0 }
+  debug_assert(last_wins.length() == 2 && last_used == 78.0, "last preserves original 22% remaining (78% used)")
+
+  // P2-7: Antigravity single-group "gemini" limit keeps state="ok" with ONLY healthy "3p" live in windows,
+  // and moves limited "gemini" window to `last`.
+  let agy_q = prop(rows_ref[1], "quota")
+  debug_assert(field(agy_q, "state") == "ok", "single-group limit keeps ok state")
+  debug_assert(field(agy_q, "limitScope") == "gemini", "single-group limitScope=gemini")
+  debug_assert(quota_num(agy_q, "limitHitAt") == Some(t_spent), "single-group limitHitAt")
+  let agy_live = match prop(agy_q, "windows") { Arr(ws) => ws; _ => [] }
+  let agy_last = match prop(prop(agy_q, "last"), "windows") { Arr(ws) => ws; _ => [] }
+  debug_assert(agy_live.length() == 1 && field(agy_live[0], "modelScope") == "3p", "only healthy 3p window stays live")
+  debug_assert(agy_last.length() == 1 && field(agy_last[0], "modelScope") == "gemini", "limited gemini window moved to last")
+
+  // P2-7: Dual-group Antigravity limit ("gemini" + "3p") projects as whole-card unavailable.
+  owner.failover.mark_spent_for_limit(db, "kai@example.com", false, true, "rate limit exceeded", t_spent + 100L, group="3p")
+  let rows_dual = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let agy_dual = prop(rows_dual[1], "quota")
+  debug_assert(field(agy_dual, "state") == "unavailable", "dual-group limit degrades to whole-card unavailable")
+  debug_assert(match prop(agy_dual, "windows") { Arr(ws) => ws.length() == 0; _ => false }, "dual-group live windows empty")
+  debug_assert(quota_num(agy_dual, "limitHitAt") == Some(t_spent + 100L), "dual-group limitHitAt uses max spent_at")
+
+  // 2. State = "failed" when backed off / failed.
+  door.tokens.remove_active_quota_req(101L)
+  door.tokens.limit_refresh_failed_at.set("cc1", t_spent + 1000L)
+  let rows_fail = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  debug_assert(field(prop(rows_fail[0], "quota"), "limitRefreshState") == "failed", "failed state")
+
+  // 3. State = "stale" when neither in-flight nor failed.
+  let _ = door.tokens.limit_refresh_failed_at.remove("cc1")
+  let rows_stale = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  debug_assert(field(prop(rows_stale[0], "quota"), "limitRefreshState") == "stale", "stale state")
+
+  // 4. SQLite profile_status.quota_json MUST NOT be destructively mutated.
+  let (_, stored_q) = status_of(db, "cc1")
+  let sq = match stored_q { Some(q) => q; None => panic("missing stored quota_json") }
+  debug_assert(field(sq, "state") == "ok" && quota_checked_at_of(sq) == t_read, "SQLite quota_json preserved untouched")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2: p1/p2 review regressions (single-flight Codex, stale/outdated/dropped/restricted/agy isolation, Codex account_id+sub, Claude CredError, unavailable preserves limitHitAt, shared A/B fresh reading)" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-review-reg")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let wall_now = host_shim::wall_ms()
+  let t_read = wall_now - 600000L
+  let t_spent = wall_now - 10000L
+  let now = wall_now - 5000L
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("zh")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-ws1")),
+          ("name", base_codec::json_str("Codex WS1")),
+          ("runtime", base_codec::json_str("codex")),
+          ("home", base_codec::json_str("homes/cx-ws1")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-ws2")),
+          ("name", base_codec::json_str("Codex WS2 Same Email")),
+          ("runtime", base_codec::json_str("codex")),
+          ("home", base_codec::json_str("homes/cx-ws2")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b1")),
+          ("name", base_codec::json_str("Borrowed")),
+          ("runtime", base_codec::json_str("claude")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true)), ("host", base_codec::json_str("host-a")), ("id", base_codec::json_str("remote-1"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cc-exp")),
+          ("name", base_codec::json_str("Claude Expired Setup Token")),
+          ("runtime", base_codec::json_str("claude")),
+          ("home", base_codec::json_str("homes/cc-exp")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("agy-team")),
+          ("name", base_codec::json_str("Team Ultra")),
+          ("runtime", base_codec::json_str("agy")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sib-a")),
+          ("name", base_codec::json_str("Sibling A")),
+          ("runtime", base_codec::json_str("codex")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sib-b")),
+          ("name", base_codec::json_str("Sibling B")),
+          ("runtime", base_codec::json_str("codex")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+
+  // P2-4: Two Codex profiles with SAME email (`lin@example.com`) and DIFFERENT account_id (`acct-1` vs `acct-2`).
+  // Base64url(`{"email":"lin@example.com","sub":"sub-1"}`) = `eyJlbWFpbCI6ImxpbkBleGFtcGxlLmNvbSIsInN1YiI6InN1Yi0xIn0`
+  let _ = station_sys::mkdir_p(dir + "/homes/cx-ws1")
+  let _ = station_sys::mkdir_p(dir + "/homes/cx-ws2")
+  let auth_ws1 = base_codec::json_obj([
+    ("tokens", base_codec::json_obj([
+      ("id_token", base_codec::json_str("e30.eyJlbWFpbCI6ImxpbkBleGFtcGxlLmNvbSIsInN1YiI6InN1Yi0xIn0.sig")),
+      ("account_id", base_codec::json_str("acct-1")),
+    ])),
+  ])
+  let auth_ws2 = base_codec::json_obj([
+    ("tokens", base_codec::json_obj([
+      ("id_token", base_codec::json_str("e30.eyJlbWFpbCI6ImxpbkBleGFtcGxlLmNvbSIsInN1YiI6InN1Yi0xIn0.sig")),
+      ("account_id", base_codec::json_str("acct-2")),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/cx-ws1/auth.json", base_codec::json_stringify(auth_ws1).to_bytes(), mode=384), "write ws1 auth")
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/cx-ws2/auth.json", base_codec::json_stringify(auth_ws2).to_bytes(), mode=384), "write ws2 auth")
+  keep_checked_at(db, "cx-ws1", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  keep_quota_at(db, "cx-ws1", fb293_ok_quota_json(t_read, 78, 30), t_read)
+  keep_checked_at(db, "cx-ws2", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  keep_quota_at(db, "cx-ws2", fb293_ok_quota_json(t_read, 50, 20), t_read)
+
+  fb293_seed_session(db, "s-ws1", "codex", "cx-ws1", 1)
+  let _ = spend_profile_commit(Some(w), db, owner, "s-ws1", "cx-ws1", "5-hour usage limit reached", t_spent)
+  let rows_ws = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let mut ws1_hit = false
+  let mut ws2_clean = false
+  for row in rows_ws {
+    if field(row, "id") == "cx-ws1" {
+      let q = prop(row, "quota")
+      ws1_hit = field(q, "state") == "unavailable" && quota_num(q, "limitHitAt") == Some(t_spent)
+    }
+    if field(row, "id") == "cx-ws2" {
+      let q = prop(row, "quota")
+      ws2_clean = field(q, "state") == "ok" && quota_num(q, "limitHitAt").is_none()
+    }
+  }
+  debug_assert(ws1_hit, "P2-4: Codex cx-ws1 hits spent_map via profile_codex_account (account_id+sub)")
+  debug_assert(ws2_clean, "P2-4: Codex cx-ws2 (same email, different account_id) MUST NOT bleed")
+
+  // P2-5: Expired Claude setup-token (`setup_token_at` -> Err) stops dispatch, NEVER falls through to QuotaAny.
+  let _ = station_sys::mkdir_p(dir + "/homes/cc-exp")
+  let exp_creds = "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-expired\",\"scopes\":[\"user:inference\"],\"expiresAt\":1000}}"
+  debug_assert(station_sys::write_file_mode(dir + "/homes/cc-exp/.credentials.json", exp_creds.to_bytes(), 384, false), "write expired creds")
+  keep_checked_at(db, "cc-exp", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  let _ = ajq_drain_pool_jobs(pool)
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "cc-exp", "exp@example.com", now), "P2-5: expired setup-token CredError stops dispatch")
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "P2-5: expired setup-token MUST NOT dispatch QuotaAny")
+
+  // P1-1 + P1-3: Stale QuotaChecked (_restricted and normal) after bump_login_generation MUST NOT touch new login's req or block it.
+  let (stale_t, _) = door.tokens.begin_quota("cx-ws1")
+  let old_gen = door.tokens.login_generation_of("cx-ws1")
+  door.tokens.register_active_quota_req(stale_t, "cx-ws1", "old-ws@example.com", old_gen, t_spent)
+  // P1-2: bump_login_generation clears profile_account_keys, failed_at, pending, and marks old active req non-live.
+  let new_gen = door.tokens.bump_login_generation("cx-ws1")
+  debug_assert(!door.tokens.profile_account_keys.contains("cx-ws1"), "P1-2: bump_login_generation clears profile_account_keys")
+  debug_assert(!door.tokens.has_live_quota_req("cx-ws1", ""), "P1-2: bump_login_generation marks old active req non-live")
+  let (new_t, _) = door.tokens.begin_quota("cx-ws1")
+  let new_pkey = limit_pending_key("cx-ws1", "")
+  door.tokens.quota_in_flight.set("cx-ws1", new_t)
+  door.tokens.register_active_quota_req(new_t, "cx-ws1", "", new_gen, now)
+  door.tokens.limit_refresh_pending.set(new_pkey, LimitRefreshPending::{ profile_id: "cx-ws1", account_key: "", login_gen: new_gen, limit_hit_at: now, followup_used: false })
+  let restricted_text = "{\"state\":\"unavailable\",\"_restricted\":\"stale restriction\"}"
+  let _ = door.done(w, db, owner, ProfileDone::QuotaChecked(99L, "cx-ws1", restricted_text, stale_t, old_gen), fn(_) { panic("unused") })
+  debug_assert(door.tokens.active_quota_reqs.contains(new_t), "P1-3: stale _restricted QuotaChecked must not clear new login's req")
+  debug_assert(door.tokens.limit_refresh_pending.contains(new_pkey), "P1-3: stale _restricted QuotaChecked must not clear new login's pending")
+  let (_, ws1_q_after_stale) = status_of(db, "cx-ws1")
+  debug_assert(match ws1_q_after_stale { Some(q) => field(q, "state") == "ok"; None => false }, "P1-3: stale _restricted must not block new login")
+
+  // P1-3: Stale setup-token probe_result after switching to OAuth (bump_login_generation) must not settle new OAuth req.
+  let (stale_probe_t, _) = door.tokens.begin_probe("cx-ws1", "gen-old", t_spent)
+  door.tokens.active_quota_reqs.set(stale_probe_t, ActiveQuotaReq::{ ticket: stale_probe_t, profile_id: "cx-ws1", account_key: "", login_gen: old_gen, started_at: t_spent, is_quota_any: false })
+  let _ = door.probe_result(Some(w), db, owner, None, "cx-ws1", "gen-old", "", "failed", stale_probe_t, now)
+  debug_assert(door.tokens.active_quota_reqs.contains(new_t), "P1-3: stale probe_result must not clear new OAuth req")
+  debug_assert(door.tokens.limit_refresh_pending.contains(new_pkey), "P1-3: stale probe_result must not clear new OAuth pending")
+
+  // P1-3: fail_agy_job on stale queued item (!is_current) MUST NOT mark new login failed; current item 503 DOES mark failed.
+  let stale_agy_job = ProfileJob::{ work: QuotaAny("cx-ws1", "{}", stale_t, old_gen), data: dir, stop: door.stop, box: door.box, share: None, ask: 0L, ws: "" }
+  door.fail_agy_job(db, stale_agy_job, now, 409, "changed")
+  debug_assert(!door.tokens.limit_refresh_failed_at.contains("cx-ws1"), "P1-3: stale fail_agy_job must not mark new login failed")
+  debug_assert(door.tokens.limit_refresh_pending.contains(new_pkey), "P1-3: stale fail_agy_job must not clear new login pending")
+  let cur_agy_job = ProfileJob::{ work: QuotaAny("cx-ws1", "{}", new_t, new_gen), data: dir, stop: door.stop, box: door.box, share: None, ask: 0L, ws: "" }
+  door.tokens.round_wrote_status = false
+  door.fail_agy_job(db, cur_agy_job, now + 100L, 503, "busy")
+  debug_assert(door.tokens.limit_refresh_failed_at.contains("cx-ws1"), "P1-3: current fail_agy_job 503 marks failed")
+  debug_assert(!door.tokens.limit_refresh_pending.contains(new_pkey), "P1-3: current fail_agy_job 503 clears pending")
+  debug_assert(door.take_round_wrote_status(), "P2-8: current fail_agy_job 503 flags round_wrote_status")
+
+  // Non-Agy Refused(token, 503, "busy") releases active req + quota_in_flight, marks failed, and sets round_wrote_status.
+  let _ = door.tokens.limit_refresh_failed_at.remove("cx-ws1")
+  let _ = door.tokens.quota_in_flight.remove("cx-ws1")
+  let _ = ajq_drain_pool_jobs(pool)
+  let cx1_prof = profile_from_config(Some(w), dir, "cx-ws1").unwrap_or(base_codec::json_null())
+  debug_assert(door.submit_quota("cx-ws1", cx1_prof, None, now_ms=now, db=Some(db)), "submit non-agy Codex quota")
+  let ref_jobs = ajq_drain_pool_jobs(pool)
+  debug_assert(ref_jobs.length() == 1 && ref_jobs[0].ask != 0L, "non-agy bg QuotaAny gets non-zero tracking token")
+  let ref_ticket = door.tokens.req_ticket_by_token.get(ref_jobs[0].ask).unwrap_or(0L)
+  debug_assert(ref_ticket > 0L && door.tokens.active_quota_reqs.contains(ref_ticket), "non-agy active req registered")
+  door.tokens.limit_refresh_pending.set(new_pkey, LimitRefreshPending::{ profile_id: "cx-ws1", account_key: "", login_gen: new_gen, limit_hit_at: now, followup_used: false })
+  door.tokens.round_wrote_status = false
+  let _ = door.done(w, db, owner, ProfileDone::Refused(ref_jobs[0].ask, 503, "busy"), fn(_) { panic("unused") })
+  debug_assert(!door.tokens.active_quota_reqs.contains(ref_ticket), "Refused must release non-agy active req")
+  debug_assert(!door.tokens.quota_in_flight.contains("cx-ws1"), "Refused must release non-agy quota_in_flight")
+  debug_assert(!door.tokens.limit_refresh_pending.contains(new_pkey), "Refused must clear pending for current req")
+  debug_assert(door.tokens.limit_refresh_failed_at.contains("cx-ws1"), "Refused must mark current req failed")
+  debug_assert(door.take_round_wrote_status(), "Refused must flag round_wrote_status")
+
+  // P1-2: on_ask_host_dropped checks ticket/login_gen (stale dropped does NOT fail; current dropped DOES fail).
+  keep_checked_at(db, "b1", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("borrow@example.com")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  keep_quota_at(db, "b1", fb293_ok_quota_json(t_read, 78, 30), t_read)
+  owner.failover.mark_spent_for_limit(db, "borrow@example.com", false, true, "5-hour usage limit reached", t_spent)
+  let (b_stale_t, _) = door.tokens.begin_quota("b1")
+  let (b_cur_t, _) = door.tokens.begin_quota("b1")
+  let b_gen = door.tokens.login_generation_of("b1")
+  let pk_b1 = limit_pending_key("b1", "borrow@example.com")
+  door.tokens.register_active_quota_req(b_cur_t, "b1", "borrow@example.com", b_gen, t_spent)
+  door.tokens.limit_refresh_pending.set(pk_b1, LimitRefreshPending::{ profile_id: "b1", account_key: "borrow@example.com", login_gen: b_gen, limit_hit_at: t_spent, followup_used: false })
+  door.tokens.round_wrote_status = false
+  // Stale dropped ask must NOT clear current req or mark failed.
+  door.on_ask_host_dropped(PendingHostAsk::{ req_id: -1L, id: "b1", host: "host-a", as_check: false, ticket: b_stale_t, login_gen: b_gen, recheck: false, restricted: "", ask: None })
+  debug_assert(door.tokens.active_quota_reqs.contains(b_cur_t), "P1-2: stale dropped ask must not clear current req")
+  debug_assert(!door.tokens.limit_refresh_failed_at.contains("b1"), "P1-2: stale dropped ask must not mark failed")
+  // Current dropped ask DOES release req, mark failed, clear pending, and set round_wrote_status.
+  door.on_ask_host_dropped(PendingHostAsk::{ req_id: -2L, id: "b1", host: "host-a", as_check: false, ticket: b_cur_t, login_gen: b_gen, recheck: false, restricted: "", ask: None })
+  debug_assert(!door.tokens.active_quota_reqs.contains(b_cur_t), "P1-2: current dropped ask releases req")
+  debug_assert(!door.tokens.limit_refresh_pending.contains(pk_b1), "P1-2: current dropped ask clears pending")
+  debug_assert(door.tokens.limit_refresh_failed_at.contains("b1"), "P1-2: current dropped ask marks failed")
+  debug_assert(door.take_round_wrote_status(), "P1-2/P2-8: current dropped ask sets round_wrote_status")
+
+  // P2-6: Failed refresh storing `state: "unavailable"` with newer `checkedAt` (> spent_at) MUST preserve limitHitAt + failed!
+  let failed_unavail = base_codec::json_obj([
+    ("state", base_codec::json_str("unavailable")),
+    ("checkedAt", sql_db::int64_to_json(wall_now + 500L)),
+    ("windows", base_codec::json_arr([])),
+    ("last", base_codec::json_obj([
+      ("checkedAt", sql_db::int64_to_json(t_read)),
+      ("windows", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("5h")), ("usedPercent", base_codec::json_int(78))])])),
+    ])),
+  ])
+  keep_quota_at(db, "b1", failed_unavail, wall_now + 500L)
+  let rows_p26 = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(wall_now + 1000L))
+  let mut saw_p26 = false
+  for row in rows_p26 {
+    if field(row, "id") == "b1" {
+      let q = prop(row, "quota")
+      saw_p26 = quota_num(q, "limitHitAt") == Some(t_spent) && field(q, "limitRefreshState") == "failed"
+    }
+  }
+  debug_assert(saw_p26, "P2-6: unavailable refresh with newer checkedAt preserves limitHitAt and failed state")
+
+  // P1-3a / P2: spend_profile_commit with admin/Team limit (spent_admin) MUST NOT fire on_limit_quota_refresh.
+  keep_checked_at(db, "agy-team", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("team@example.com")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  keep_quota_at(db, "agy-team", fb293_agy_quota_json(t_read), t_read)
+  let fired : Array[String] = []
+  owner.failover.on_limit_quota_refresh = Some(fn(pid : String, _acc : String, _at : Int64, _entry : Option[base_codec::Json]) { fired.push(pid) })
+  fb293_seed_session(db, "k-admin", "agy", "agy-team", 1)
+  let _ = spend_profile_commit(
+    Some(w), db, owner, "k-admin", "agy-team",
+    "Your usage limit has been reached. Contact your administrator to enable overages.",
+    now,
+  )
+  debug_assert(fired.length() == 0, "spent_admin limit must NOT trigger on_limit_quota_refresh")
+
+  // P2-9: Sibling Profile A & B sharing `account_key` share in-flight `refreshing` and in-memory fresh reading without mutating B's SQLite.
+  keep_checked_at(db, "sib-a", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("sib@example.com")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  keep_quota_at(db, "sib-a", fb293_ok_quota_json(t_read, 78, 30), t_read)
+  keep_checked_at(db, "sib-b", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("sib@example.com")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  keep_quota_at(db, "sib-b", fb293_ok_quota_json(t_read, 78, 30), t_read)
+  owner.failover.mark_spent_for_limit(db, "sib@example.com", false, true, "5-hour usage limit reached", t_spent)
+  door.tokens.register_active_quota_req(501L, "sib-a", "sib@example.com", door.tokens.login_generation_of("sib-a"), t_spent)
+  let rows_sib_ref = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let mut sib_b_refreshing = false
+  for row in rows_sib_ref {
+    if field(row, "id") == "sib-b" {
+      sib_b_refreshing = field(prop(row, "quota"), "limitRefreshState") == "refreshing"
+    }
+  }
+  debug_assert(sib_b_refreshing, "P2-9: sibling B shows refreshing while sibling A is in-flight")
+  door.tokens.remove_active_quota_req(501L)
+
+  // P1-2b: Borrowed HostSaid with `orders.stale == true` releases its own req and NEVER settles or fails a newer req.
+  let (b_t1, _) = door.tokens.begin_quota("b1")
+  let (b_t2, _) = door.tokens.begin_quota("b1")
+  door.tokens.register_active_quota_req(b_t1, "b1", "borrow@example.com", b_gen, t_spent)
+  door.tokens.req_ticket_by_token.set(-101L, b_t1)
+  let ord1 = door.tokens.borrowed.orders.start("b1")
+  door.tokens.borrowed.orders.asked.set(-101L, ord1)
+  let ord2 = door.tokens.borrowed.orders.start("b1")
+  door.tokens.borrowed.orders.keep("b1", Some(ord2))
+  door.tokens.register_active_quota_req(b_t2, "b1", "borrow@example.com", b_gen, now)
+  let _ = door.tokens.limit_refresh_failed_at.remove("b1")
+  let _ = door.tokens.limit_refresh_failed_at.remove("acc:borrow@example.com")
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-101L, "b1", false, "", "host offline", false), fn(_) { panic("unused") })
+  debug_assert(!door.tokens.active_quota_reqs.contains(b_t1), "P1-2b: stale HostSaid releases its own req")
+  debug_assert(door.tokens.active_quota_reqs.contains(b_t2), "P1-2b: stale HostSaid must not release newer req")
+  debug_assert(!door.tokens.limit_refresh_failed_at.contains("b1"), "P1-2b: stale HostSaid must not mark newer req failed")
+
+  // P2-5: Real production order: register active req FIRST, then bump_login_generation, then stale HostSaid arrives
+  // and MUST be intercepted BEFORE handle_host_said writes to SQLite!
+  let b_old_gen = door.tokens.login_generation_of("b1")
+  let (b_old_t, _) = door.tokens.begin_quota("b1")
+  door.tokens.register_active_quota_req(b_old_t, "b1", "borrow@example.com", b_old_gen, t_spent)
+  door.tokens.req_ticket_by_token.set(-102L, b_old_t)
+  let _ = door.tokens.bump_login_generation("b1")
+  keep_quota_at(db, "b1", fb293_ok_quota_json(now, 15, 10), now)
+  let stale_host_payload = "{\"check\":{\"state\":\"ok\",\"checkedAt\":1700001000000},\"quota\":{\"state\":\"unavailable\",\"checkedAt\":1700009000000,\"windows\":[]}}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-102L, "b1", false, stale_host_payload, "", false), fn(_) { panic("unused") })
+  let (_, b1_after_old_gen) = status_of(db, "b1")
+  debug_assert(field(b1_after_old_gen.unwrap_or(base_codec::json_null()), "state") == "ok", "P2-5: stale login_gen HostSaid intercepted before SQLite write")
+
+  // P1-2c: QuotaChecked with `outdated == true` releases its own req (never sticks in refreshing) and clears satisfied pending.
+  let (out_t, _) = door.tokens.begin_quota("sib-a")
+  let sib_gen = door.tokens.login_generation_of("sib-a")
+  let pk_sib = limit_pending_key("sib-a", "sib@example.com")
+  door.tokens.quota_in_flight.set("sib-a", out_t)
+  door.tokens.register_active_quota_req(out_t, "sib-a", "sib@example.com", sib_gen, t_spent)
+  door.tokens.limit_refresh_pending.set(pk_sib, LimitRefreshPending::{ profile_id: "sib-a", account_key: "sib@example.com", login_gen: sib_gen, limit_hit_at: t_spent, followup_used: false })
+  let out_ord1 = door.tokens.borrowed.orders.start("sib-a")
+  door.tokens.borrowed.orders.asked.set(77L, out_ord1)
+  let out_ord2 = door.tokens.borrowed.orders.start("sib-a")
+  door.tokens.borrowed.orders.keep("sib-a", Some(out_ord2))
+  // Store a newer ok reading (t_spent + 3000L) in SQLite so incoming reading (t_spent - 5000L) is outdated.
+  keep_quota_at(db, "sib-a", fb293_ok_quota_json(t_spent + 3000L, 40, 20), t_spent + 3000L)
+  let _ = door.done(
+    w, db, owner,
+    ProfileDone::QuotaChecked(77L, "sib-a", base_codec::json_stringify(fb293_ok_quota_json(t_spent - 5000L, 80, 30)), out_t, sib_gen),
+    fn(_) { panic("unused") },
+  )
+  debug_assert(!door.tokens.active_quota_reqs.contains(out_t), "P1-2c: outdated QuotaChecked must release its own req")
+  debug_assert(!door.tokens.limit_refresh_pending.contains(pk_sib), "P1-2c: outdated QuotaChecked clears already-satisfied pending")
+
+  // P2-6: Expired Claude setup-token (`StCredError`) in `round` skips dispatch and reschedules `claude_due` (no 0ms busy loop, no QuotaAny).
+  let _ = ajq_drain_pool_jobs(pool)
+  door.next_round = now + 60000L
+  door.tokens.claude_due.set("cc-exp", now)
+  let _ = door.round(w, db, owner, now, true, random=fn() { 0.5 })
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "P2-6: round skips QuotaAny on expired setup-token StCredError")
+  debug_assert(door.tokens.claude_due.get("cc-exp").unwrap_or(0L) > now, "P2-6: round reschedules claude_due past now")
+
+  // P2-10: Agy model-scoped windows (`scope: "Pro"` -> `modelScope: "gemini"`, `scope: "Opus"` -> `modelScope: "3p"`)
+  // generated by `agy_allowance_of` accurately split `"gemini"` into `last` while keeping `"Opus"` live in `windows`.
+  let agy_model_body = match base_codec::json_parse("{\"groups\":[{\"displayName\":\"Gemini 2.5 Pro\",\"buckets\":[{\"bucketId\":\"gemini-pro-5h\",\"refreshWindowLabel\":\"5h\",\"remainingFraction\":0.22}]},{\"displayName\":\"Claude Opus 4.5\",\"buckets\":[{\"bucketId\":\"3p-opus-5h\",\"refreshWindowLabel\":\"5h\",\"remainingFraction\":0.85}]}]}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let (agy_m_ws, agy_m_sc) = agy_allowance_of(agy_model_body)
+  let chosen_m = if agy_m_ws.length() > 0 { agy_m_ws } else { agy_m_sc }
+  let agy_m_q = base_codec::json_obj(make_quota("ok", chosen_m, None, t_read))
+  let agy_m_spent : Map[String, Array[(String, Int64, Int64)]] = Map::new()
+  agy_m_spent.set("team@example.com", [("gemini", t_spent, now + 3600000L)])
+  let agy_m_prof = base_codec::json_obj([("id", base_codec::json_str("agy-team")), ("runtime", base_codec::json_str("agy")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
+  let agy_m_chk = base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("team@example.com"))])
+  let agy_m_proj = project_quota_with_spent(agy_m_prof, agy_m_chk, agy_m_q, agy_m_spent, None, "zh", now)
+  debug_assert(field(agy_m_proj, "state") == "ok" && field(agy_m_proj, "limitScope") == "gemini", "P2-10: model-scoped Agy keeps ok + limitScope=gemini")
+  let m_live = match prop(agy_m_proj, "windows") { Arr(ws) => ws; _ => [] }
+  let m_last = match prop(prop(agy_m_proj, "last"), "windows") { Arr(ws) => ws; _ => [] }
+  debug_assert(m_live.length() == 1 && field(m_live[0], "scope") == "Opus" && field(m_live[0], "modelScope") == "3p", "P2-10: Opus stays live in windows with modelScope=3p")
+  debug_assert(m_last.length() == 1 && field(m_last[0], "scope") == "Pro" && field(m_last[0], "modelScope") == "gemini", "P2-10: Pro moves to last with modelScope=gemini")
+  // Standard pool windows (scope == "gemini" / "3p") must NOT emit redundant "modelScope" on the wire.
+  let agy_pool_body = match base_codec::json_parse("{\"groups\":[{\"displayName\":\"Gemini Models\",\"buckets\":[{\"bucketId\":\"gemini-5h\",\"refreshWindowLabel\":\"5h\",\"remainingFraction\":0.70}]},{\"displayName\":\"Claude / GPT\",\"buckets\":[{\"bucketId\":\"3p-5h\",\"refreshWindowLabel\":\"5h\",\"remainingFraction\":0.80}]}]}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let (agy_p_ws, _) = agy_allowance_of(agy_pool_body)
+  debug_assert(agy_p_ws.length() == 2, "P2-10: standard pool windows count")
+  debug_assert(field(agy_p_ws[0], "scope") == "gemini" && prop(agy_p_ws[0], "modelScope") is Null, "P2-10: standard gemini pool window omits modelScope")
+  debug_assert(field(agy_p_ws[1], "scope") == "3p" && prop(agy_p_ws[1], "modelScope") is Null, "P2-10: standard 3p pool window omits modelScope")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2 v5: unconfirmed account, cold-start codex, dual pre-limit followup, changed-gen, superseded quota_any, mixed shared_fresh, legacy agy" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-pr2-v5")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let now = host_shim::wall_ms() - 5000L
+  let t_read = now - 120000L
+  let t_spent = now - 30000L
+
+  let _ = station_sys::mkdir_p(dir + "/homes/cx-cold-1")
+  let _ = station_sys::mkdir_p(dir + "/homes/cx-cold-2")
+  let cold_auth = base_codec::json_obj([
+    ("tokens", base_codec::json_obj([
+      ("id_token", base_codec::json_str("e30.eyJlbWFpbCI6ImNvbGRAZXhhbXBsZS5jb20iLCJzdWIiOiJzdWItY29sZC0xIn0.sig")),
+      ("account_id", base_codec::json_str("ws-cold-shared")),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/cx-cold-1/auth.json", base_codec::json_stringify(cold_auth).to_bytes(), mode=384), "write cold1 auth")
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/cx-cold-2/auth.json", base_codec::json_stringify(cold_auth).to_bytes(), mode=384), "write cold2 auth")
+
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("zh")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-a")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-cold-1")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/cx-cold-1")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-cold-2")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/cx-cold-2")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b1")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-1")),
+            ("id", base_codec::json_str("hp-1")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sib-b")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+
+  // P1-1: After bump_login_generation, SQLite still holds old check.account = "old-x@example.com".
+  // account_key_for_flight MUST return "" until a new Checked confirms identity via sync_profile_account_key.
+  keep_checked_at(db, "cx-a", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("old-x@example.com"))]), "", false, t_read)
+  keep_quota_at(db, "cx-a", fb293_ok_quota_json(t_read, 50, 20), t_read)
+  door.tokens.sync_profile_account_key("cx-a", "old-x@example.com")
+  let new_gen = door.tokens.bump_login_generation("cx-a")
+  debug_assert(door.tokens.account_unconfirmed.contains("cx-a"), "P1-1: bump_login_generation marks account_unconfirmed")
+  debug_assert(door.tokens.account_key_for_flight("cx-a", db=Some(db)) == "", "P1-1: account_unconfirmed blocks stale SQLite check.account fallback")
+  let (t_unconf, _) = door.tokens.begin_quota("cx-a")
+  door.tokens.quota_in_flight.set("cx-a", t_unconf)
+  door.tokens.register_active_quota_req(t_unconf, "cx-a", "", new_gen, now, is_quota_any=true)
+  let _ = door.done(
+    w, db, owner,
+    ProfileDone::QuotaChecked(10L, "cx-a", base_codec::json_stringify(fb293_ok_quota_json(now + 1000L, 12, 5)), t_unconf, new_gen),
+    fn(_ : Option[host_mesh::Viewer]) { panic("unused") },
+  )
+  debug_assert(!door.tokens.profile_account_keys.contains("cx-a"), "P1-1: unconfirmed QuotaChecked must not restore old account key")
+  // Once a new Checked confirms identity via sync_profile_account_key, unconfirmed is cleared.
+  door.tokens.sync_profile_account_key("cx-a", "new-y@example.com")
+  debug_assert(!door.tokens.account_unconfirmed.contains("cx-a"), "P1-1: sync_profile_account_key clears account_unconfirmed")
+  debug_assert(door.tokens.account_key_for_flight("cx-a", db=Some(db)) == "new-y@example.com", "P1-1: confirmed account key returned")
+
+  // P1-2a: Cold-start cross-profile Codex subscriptions (empty check.account in SQLite, same auth.json account_id+sub)
+  // resolve canonical Codex account key and coalesce single-flight.
+  let p_cold1 = profile_from_config(Some(w), dir, "cx-cold-1").unwrap_or(base_codec::json_null())
+  let p_cold2 = profile_from_config(Some(w), dir, "cx-cold-2").unwrap_or(base_codec::json_null())
+  let k_cold1 = door.tokens.account_key_for_flight("cx-cold-1", db=Some(db), prof=Some(p_cold1), data=dir)
+  let k_cold2 = door.tokens.account_key_for_flight("cx-cold-2", db=Some(db), prof=Some(p_cold2), data=dir)
+  debug_assert(k_cold1 != "" && k_cold1 == k_cold2, "P1-2a: cold-start Codex profiles resolve identical canonical account key")
+  let _ = ajq_drain_pool_jobs(pool)
+  debug_assert(door.submit_quota("cx-cold-1", p_cold1, None, now_ms=now, db=Some(db)), "P1-2a: submit cx-cold-1")
+  debug_assert(door.tokens.has_live_quota_req("cx-cold-2", k_cold2), "P1-2a: cx-cold-2 sees cx-cold-1 live flight")
+  let _ = ajq_drain_pool_jobs(pool)
+
+  // P1-2b: Two concurrent pre-limit in-flight requests: settling the first keeps followup_used=false and dispatches 0;
+  // settling the second (last) sets followup_used=true and dispatches exactly 1 follow-up.
+  let gen_a = door.tokens.login_generation_of("cx-a")
+  let pk_a = limit_pending_key("cx-a", "new-y@example.com")
+  let (t_pre1, _) = door.tokens.begin_quota("cx-a")
+  let (t_pre2, _) = door.tokens.begin_quota("cx-a")
+  door.tokens.register_active_quota_req(t_pre1, "cx-a", "new-y@example.com", gen_a, t_spent - 5000L)
+  door.tokens.register_active_quota_req(t_pre2, "cx-a", "new-y@example.com", gen_a, t_spent - 2000L)
+  door.tokens.limit_refresh_pending.set(pk_a, LimitRefreshPending::{
+    profile_id: "cx-a",
+    account_key: "new-y@example.com",
+    login_gen: gen_a,
+    limit_hit_at: t_spent,
+    followup_used: false,
+  })
+  let _ = ajq_drain_pool_jobs(pool)
+  // First pre-limit req finishes (t_pre2 is still live).
+  let _ = door.tokens.take_active_quota_req(t_pre1)
+  door.on_limit_quota_settled(Some(w), db, owner, "cx-a", "new-y@example.com", t_spent - 3000L, false, now)
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "P1-2b: first pre-limit settle must not dispatch while second pre-limit req is still live")
+  debug_assert(match door.tokens.limit_refresh_pending.get(pk_a) { Some(p) => !p.followup_used; None => false }, "P1-2b: followup_used remains false until last pre-limit req finishes")
+  // Second (last) pre-limit req finishes -> dispatches exactly 1 follow-up.
+  let _ = door.tokens.take_active_quota_req(t_pre2)
+  door.on_limit_quota_settled(Some(w), db, owner, "cx-a", "new-y@example.com", t_spent - 1000L, false, now)
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 1, "P1-2b: last pre-limit settle dispatches exactly 1 follow-up")
+  debug_assert(match door.tokens.limit_refresh_pending.get(pk_a) { Some(p) => p.followup_used; None => false }, "P1-2b: followup_used becomes true after dispatching follow-up")
+  door.tokens.active_quota_reqs.clear()
+  door.tokens.limit_refresh_pending.clear()
+  let _ = door.tokens.quota_in_flight.remove("cx-a")
+
+  // P2-3: Borrowed AskHost with changed=true / as_check=true records req_gen_by_token;
+  // after bump_login_generation, late HostSaid is intercepted BEFORE handle_host_said writes to SQLite.
+  keep_quota_at(db, "b1", fb293_ok_quota_json(now, 18, 10), now)
+  let b1_gen_old = door.tokens.login_generation_of("b1")
+  door.tokens.req_gen_by_token.set(-201L, b1_gen_old)
+  door.tokens.req_gen_by_token.set(-202L, b1_gen_old)
+  let _ = door.tokens.bump_login_generation("b1")
+  let bad_payload = "{\"check\":{\"state\":\"login\",\"checkedAt\":1700020005000},\"quota\":{\"state\":\"unavailable\",\"checkedAt\":1700020005000,\"windows\":[]}}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-201L, "b1", true, bad_payload, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-202L, "b1", false, bad_payload, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  let (_, b1_q_after) = status_of(db, "b1")
+  debug_assert(field(b1_q_after.unwrap_or(base_codec::json_null()), "state") == "ok", "P2-3: stale gen HostSaid (as_check & changed/non-single-flight) intercepted before SQLite write")
+  debug_assert(!door.tokens.req_gen_by_token.contains(-201L) && !door.tokens.req_gen_by_token.contains(-202L), "P2-3: req_gen_by_token cleaned up")
+
+  // P2-4: Superseded QuotaAny T1 (after begin_quota allocates T2) is NOT considered live by find_live_quota_req,
+  // so request_limit_quota_refresh dispatches a fresh request instead of being swallowed by T1.
+  let (t_sup1, _) = door.tokens.begin_quota("cx-a")
+  door.tokens.register_active_quota_req(t_sup1, "cx-a", "new-y@example.com", gen_a, now, is_quota_any=true)
+  let (_t_sup2, _) = door.tokens.begin_quota("cx-a")
+  debug_assert(door.tokens.find_live_quota_req("cx-a", "new-y@example.com").is_none(), "P2-4: superseded QuotaAny T1 is not live")
+  let _ = ajq_drain_pool_jobs(pool)
+  let p_cxa = profile_from_config(Some(w), dir, "cx-a")
+  door.request_limit_quota_refresh(Some(w), db, owner, "cx-a", "new-y@example.com", now + 100L, prof_entry=p_cxa)
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 1, "P2-4: limit refresh not swallowed by superseded QuotaAny T1")
+  // Also HostSaid stale==true with no remaining live req settles pending.
+  let b1_gen_cur = door.tokens.login_generation_of("b1")
+  door.tokens.sync_profile_account_key("b1", "borrow-stale@example.com")
+  let pk_b1 = limit_pending_key("b1", "borrow-stale@example.com")
+  door.tokens.limit_refresh_pending.set(pk_b1, LimitRefreshPending::{
+    profile_id: "b1",
+    account_key: "borrow-stale@example.com",
+    login_gen: b1_gen_cur,
+    limit_hit_at: now - 5000L,
+    followup_used: false,
+  })
+  let (b1_st_t, _) = door.tokens.begin_quota("b1")
+  door.tokens.register_active_quota_req(b1_st_t, "b1", "borrow-stale@example.com", b1_gen_cur, now - 6000L)
+  door.tokens.req_ticket_by_token.set(-203L, b1_st_t)
+  door.tokens.req_gen_by_token.set(-203L, b1_gen_cur)
+  let b_ord1 = door.tokens.borrowed.orders.start("b1")
+  door.tokens.borrowed.orders.asked.set(-203L, b_ord1)
+  let b_ord2 = door.tokens.borrowed.orders.start("b1")
+  door.tokens.borrowed.orders.keep("b1", Some(b_ord2))
+  // Stored b1 quota has checkedAt = now (>= limit_hit_at), so stale HostSaid with no remaining live req clears pending.
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-203L, "b1", false, "", "host offline", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  debug_assert(!door.tokens.limit_refresh_pending.contains(pk_b1), "P2-4: stale HostSaid with no remaining live req clears satisfied pending")
+
+  // P2-8: Legacy Agy quota_json WITHOUT `modelScope` (`scope: "Pro"` and `scope: "Opus"`) splits `"Pro"` into `last`
+  // and keeps `"Opus"` live in `windows` on `"gemini"` limit.
+  let legacy_agy_q = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", sql_db::int64_to_json(t_read)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([("label", base_codec::json_str("5h")), ("scope", base_codec::json_str("Pro")), ("usedPercent", base_codec::json_int(78)), ("resetsAt", sql_db::int64_to_json(now + 18000000L))]),
+      base_codec::json_obj([("label", base_codec::json_str("5h")), ("scope", base_codec::json_str("Opus")), ("usedPercent", base_codec::json_int(15)), ("resetsAt", sql_db::int64_to_json(now + 18000000L))]),
+    ])),
+  ])
+  let leg_spent : Map[String, Array[(String, Int64, Int64)]] = Map::new()
+  leg_spent.set("legacy@example.com", [("gemini", t_spent, now + 3600000L)])
+  let leg_prof = base_codec::json_obj([("id", base_codec::json_str("agy-leg")), ("runtime", base_codec::json_str("agy")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
+  let leg_chk = base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("legacy@example.com"))])
+  let leg_proj = project_quota_with_spent(leg_prof, leg_chk, legacy_agy_q, leg_spent, None, "zh", now)
+  let leg_live = match prop(leg_proj, "windows") { Arr(ws) => ws; _ => [] }
+  let leg_last = match prop(prop(leg_proj, "last"), "windows") { Arr(ws) => ws; _ => [] }
+  debug_assert(field(leg_proj, "state") == "ok" && field(leg_proj, "limitScope") == "gemini", "P2-8: legacy Agy without modelScope keeps ok + limitScope=gemini")
+  debug_assert(leg_live.length() == 1 && field(leg_live[0], "scope") == "Opus", "P2-8: legacy Agy keeps Opus live")
+  debug_assert(leg_last.length() == 1 && field(leg_last[0], "scope") == "Pro", "P2-8: legacy Agy moves Pro into last")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2 v6: unconfirmed spend/view isolation, borrowed check-only account change clears stale quota, superseded same-gen QuotaChecked settle, stale HostSaid cleans token maps, borrowed cold-start Codex round coalesce" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-pr2-v6")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  wire_failover_profile_hooks(db, owner, door, w_opt=Some(w))
+  let now = host_shim::wall_ms() - 5000L
+  let t_read = now - 120000L
+  let t_spent = now - 30000L
+
+  let _ = station_sys::mkdir_p(dir + "/homes/bc-1")
+  let _ = station_sys::mkdir_p(dir + "/homes/bc-2")
+  let bc_auth = base_codec::json_obj([
+    ("tokens", base_codec::json_obj([
+      ("id_token", base_codec::json_str("e30.eyJlbWFpbCI6ImJjQGV4YW1wbGUuY29tIiwic3ViIjoic3ViLWJjLTEifQ.sig")),
+      ("account_id", base_codec::json_str("ws-bc-shared")),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/bc-1/auth.json", base_codec::json_stringify(bc_auth).to_bytes(), mode=384), "write bc-1 auth")
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/bc-2/auth.json", base_codec::json_stringify(bc_auth).to_bytes(), mode=384), "write bc-2 auth")
+
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("zh")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-u")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-chg")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-v6")),
+            ("id", base_codec::json_str("hp-chg")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("bc-1")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/bc-1")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-bc")),
+            ("id", base_codec::json_str("hp-bc1")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("bc-2")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/bc-2")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-bc")),
+            ("id", base_codec::json_str("hp-bc2")),
+          ])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+
+  // 1. [P1 ①] spend_profile_commit + request_limit_quota_refresh + profiles_view while unconfirmed after bump_login_generation:
+  // SQLite still holds old check.account = "old-x@example.com"; unconfirmed cx-u isolates to profile id "cx-u" so
+  // "old-x@example.com" is NOT marked spent, cx-u does NOT cache "old-x@example.com", and cx-u's own card shows limitHitAt.
+  keep_checked_at(db, "cx-u", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("old-x@example.com"))]), "", false, t_read)
+  fb293_seed_session(db, "s-u", "codex", "cx-u", 1)
+  let _ = door.tokens.bump_login_generation("cx-u")
+  keep_quota_at(db, "cx-u", fb293_ok_quota_json(t_read, 40, 20), t_read)
+  let _ = ajq_drain_pool_jobs(pool)
+  let _ = spend_profile_commit(Some(w), db, owner, "s-u", "cx-u", "5-hour usage limit reached", t_spent)
+  debug_assert(!door.tokens.profile_account_keys.contains("cx-u"), "v6 P1-1: unconfirmed spend_profile_commit must not cache old account key")
+  debug_assert(!owner.failover.spent_until.contains("old-x@example.com"), "v7 P1-1: unconfirmed spend_profile_commit must not mark old-x@example.com spent")
+  let rows_u = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let mut cx_u_own_spent = false
+  for row in rows_u {
+    if field(row, "id") == "cx-u" {
+      let q = prop(row, "quota")
+      cx_u_own_spent = field(q, "state") == "unavailable" && quota_num(q, "limitHitAt") == Some(t_spent)
+    }
+  }
+  debug_assert(cx_u_own_spent, "v7 P1-1: unconfirmed cx-u isolates spent to its own profile card")
+  let _ = ajq_drain_pool_jobs(pool)
+  door.tokens.active_quota_reqs.clear()
+  door.tokens.limit_refresh_pending.clear()
+  let _ = door.tokens.quota_in_flight.remove("cx-u")
+
+  // 2. [P1 ②] Borrowed HostSaid receives new check (account=new-y@example.com) WITHOUT a new quota:
+  // old account X's stale quota_json MUST be cleared so Y never inherits X's old checkedAt / numbers.
+  keep_checked_at(db, "b-chg", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("old-x@example.com"))]), "", false, t_read)
+  keep_quota_at(db, "b-chg", fb293_ok_quota_json(t_read, 25, 10), t_read)
+  door.tokens.sync_profile_account_key("b-chg", "old-x@example.com")
+  door.tokens.limit_refresh_failed_at.set("acc:old-x@example.com", t_spent)
+  let check_only_y = "{\"check\":{\"state\":\"ok\",\"account\":\"new-y@example.com\",\"checkedAt\":1700020001000}}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-301L, "b-chg", true, check_only_y, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  let (_, b_chg_q_after) = status_of(db, "b-chg")
+  debug_assert(b_chg_q_after.is_none(), "v6 P1-2: borrowed check-only account change clears old account quota_json")
+  debug_assert(!door.tokens.limit_refresh_failed_at.contains("acc:old-x@example.com"), "v6 P1-2: clears old account failed_at")
+
+  // 3. [P2 ③] Borrowed Codex via submit_ask_host_limited starts T1 then T2; T2 completes first (t_read),
+  // then limit hits at t_spent, then superseded same-gen T1 returns via QuotaChecked as last live req -> dispatches 1 follow-up!
+  keep_checked_at(db, "b-chg", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("new-y@example.com"))]), "", false, t_read)
+  keep_quota_at(db, "b-chg", fb293_ok_quota_json(t_read, 78, 20), t_read)
+  let b_gen = door.tokens.login_generation_of("b-chg")
+  let _ = ajq_drain_pool_jobs(pool)
+  debug_assert(door.submit_ask_host_limited("b-chg", false, None, host_override="host-v6", now_ms=t_read, db=Some(db)), "v6 P2-3: submit T1")
+  let jobs_t1 = ajq_drain_pool_jobs(pool)
+  debug_assert(jobs_t1.length() == 1, "v6 P2-3: T1 enqueued")
+  let t1_ticket = match door.tokens.quotas.get("b-chg") { Some(t) => t; None => panic("missing T1 ticket") }
+  debug_assert(door.submit_ask_host_limited("b-chg", false, None, host_override="host-v6", now_ms=t_read + 1000L, db=Some(db)), "v6 P2-3: submit T2")
+  let _ = ajq_drain_pool_jobs(pool)
+  let t2_ticket = match door.tokens.quotas.get("b-chg") { Some(t) => t; None => panic("missing T2 ticket") }
+  // T2 completes first with pre-limit reading (t_read + 1000L)
+  let _ = door.done(
+    w, db, owner,
+    ProfileDone::QuotaChecked(-302L, "b-chg", base_codec::json_stringify(fb293_ok_quota_json(t_read + 1000L, 78, 20)), t2_ticket, b_gen),
+    fn(_ : Option[host_mesh::Viewer]) { panic("unused") },
+  )
+  // Limit hits at t_spent while T1 is still in flight -> coalesces with T1 and records pending followup_used=false
+  let _ = ajq_drain_pool_jobs(pool)
+  let p_bchg = profile_from_config(Some(w), dir, "b-chg")
+  debug_assert(!door.request_limit_quota_refresh(Some(w), db, owner, "b-chg", "new-y@example.com", t_spent, prof_entry=p_bchg), "v6 P2-3: coalesces with in-flight T1")
+  // Superseded same-gen T1 returns via QuotaChecked as last live req -> settles using preserved reading (< t_spent) and dispatches 1 follow-up!
+  let _ = door.done(
+    w, db, owner,
+    ProfileDone::QuotaChecked(-303L, "b-chg", base_codec::json_stringify(fb293_ok_quota_json(t_read, 50, 10)), t1_ticket, b_gen),
+    fn(_ : Option[host_mesh::Viewer]) { panic("unused") },
+  )
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 1, "v6 P2-3: superseded same-gen T1 returning last dispatches 1 follow-up")
+  door.tokens.active_quota_reqs.clear()
+  door.tokens.limit_refresh_pending.clear()
+
+  // 4. [P2 ④] Stale HostSaid cleans all per-token borrowed maps and bump_login_generation clears rechecking_borrowed.
+  let b_old_g = door.tokens.login_generation_of("b-chg")
+  let br = door.tokens.borrowed
+  br.lent_gate.rechecking_borrowed.set("b-chg", true)
+  br.recheck_prior.set(-304L, 123L)
+  br.lent_gate.restricted_asks.set(-304L, "r")
+  br.lent_gate.allow_unrestrict.set(-304L, true)
+  let _ = br.orders.asked.set(-304L, br.orders.start("b-chg"))
+  door.tokens.req_gen_by_token.set(-304L, b_old_g)
+  let _ = door.tokens.bump_login_generation("b-chg")
+  debug_assert(!br.lent_gate.rechecking_borrowed.contains("b-chg"), "v6 P2-4: bump_login_generation clears rechecking_borrowed")
+  // Set a NEW generation's rechecking_borrowed to ensure late old-gen HostSaid does NOT touch it.
+  br.lent_gate.rechecking_borrowed.set("b-chg", true)
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-304L, "b-chg", false, "{}", "", true), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  debug_assert(!br.recheck_prior.contains(-304L), "v6 P2-4: stale HostSaid cleans recheck_prior")
+  debug_assert(!br.lent_gate.restricted_asks.contains(-304L), "v6 P2-4: stale HostSaid cleans restricted_asks")
+  debug_assert(!br.lent_gate.allow_unrestrict.contains(-304L), "v6 P2-4: stale HostSaid cleans allow_unrestrict")
+  debug_assert(!br.orders.asked.contains(-304L), "v6 P2-4: stale HostSaid cleans orders")
+  debug_assert(br.lent_gate.rechecking_borrowed.contains("b-chg"), "v6 P2-4: stale HostSaid must not clear new gen rechecking_borrowed")
+  let _ = br.lent_gate.rechecking_borrowed.remove("b-chg")
+
+  // 5. [P2 ⑤] Two cold-start borrowed Codex copies (empty check.account in SQLite, same auth.json account_id+sub)
+  // polled via real `round()` dispatch only 1 job for the shared Codex account!
+  // Mark cx-u and b-chg disabled/backed-off so only bc-1 and bc-2 are eligible in `round()`.
+  door.tokens.quota_backoff.set("cx-u", (1, now + 600000L))
+  door.tokens.quota_backoff.set("b-chg", (1, now + 600000L))
+  door.tokens.active_quota_reqs.clear()
+  let _ = ajq_drain_pool_jobs(pool)
+  let _ = door.round(w, db, owner, now, true, random=fn() { 0.5 })
+  let round_jobs = ajq_drain_pool_jobs(pool)
+  let mut bc_ask_count = 0
+  for j in round_jobs {
+    match j.work {
+      AskHost(pid, _, _, _, _, _, _) if pid == "bc-1" || pid == "bc-2" => bc_ask_count = bc_ask_count + 1
+      _ => ()
+    }
+  }
+  debug_assert(bc_ask_count == 1, "v6 P2-5: cold-start borrowed Codex copies bc-1 & bc-2 coalesce to 1 job in round()")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2 v7: single-source account identity, borrowed account switch gen-bump & quota timestamp, stale failed guard, round LRU rotation, manual borrowed cold-start" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-pr2-v7")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  wire_failover_profile_hooks(db, owner, door, w_opt=Some(w))
+  let now = host_shim::wall_ms() - 5000L
+  let t_read = now - 120000L
+  let t_spent = now - 30000L
+
+  let _ = station_sys::mkdir_p(dir + "/homes/bc-m1")
+  let _ = station_sys::mkdir_p(dir + "/homes/bc-m2")
+  let m_auth = base_codec::json_obj([
+    ("tokens", base_codec::json_obj([
+      ("id_token", base_codec::json_str("e30.eyJlbWFpbCI6Im1hbnVhbEBleGFtcGxlLmNvbSIsInN1YiI6InN1Yi1tLTEifQ.sig")),
+      ("account_id", base_codec::json_str("ws-manual-shared")),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/bc-m1/auth.json", base_codec::json_stringify(m_auth).to_bytes(), mode=384), "write bc-m1 auth")
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/bc-m2/auth.json", base_codec::json_stringify(m_auth).to_bytes(), mode=384), "write bc-m2 auth")
+
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("zh")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-y")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-sib-x")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-sw")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-sw")),
+            ("id", base_codec::json_str("hp-sw")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("rot-a")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("rot-b")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("bc-m1")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/bc-m1")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-m")),
+            ("id", base_codec::json_str("hp-m1")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("bc-m2")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/bc-m2")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-m")),
+            ("id", base_codec::json_str("hp-m2")),
+          ])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+
+  // 1a. [P1 ①-a] Unconfirmed X->Y spend_profile_commit isolates to profile id "cx-y":
+  // X is NOT marked in spent_until / breaker, sibling X card stays healthy "ok", while cx-y shows "已触及限额".
+  keep_checked_at(db, "cx-y", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("acct-x@example.com"))]), "", false, t_read)
+  keep_checked_at(db, "cx-sib-x", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("acct-x@example.com"))]), "", false, t_read)
+  keep_quota_at(db, "cx-sib-x", fb293_ok_quota_json(t_read, 25, 10), t_read)
+  fb293_seed_session(db, "s-y", "codex", "cx-y", 1)
+  let _ = door.tokens.bump_login_generation("cx-y")
+  keep_quota_at(db, "cx-y", fb293_ok_quota_json(t_read, 40, 20), t_read)
+  let _ = ajq_drain_pool_jobs(pool)
+  let _ = spend_profile_commit(Some(w), db, owner, "s-y", "cx-y", "5-hour usage limit reached", t_spent)
+  debug_assert(!owner.failover.spent_until.contains("acct-x@example.com"), "v7 P1-1a: X must not be marked spent while cx-y is unconfirmed")
+  debug_assert(owner.failover.breaker.held_ms("acct-x@example.com", now) == 0L, "v7 P1-1a: X circuit breaker must not open")
+  let rows_1a = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let mut sib_x_ok = false
+  let mut cx_y_limited = false
+  for row in rows_1a {
+    let rid = field(row, "id")
+    let q = prop(row, "quota")
+    if rid == "cx-sib-x" { sib_x_ok = field(q, "state") == "ok" && quota_num(q, "limitHitAt").is_none() }
+    if rid == "cx-y" { cx_y_limited = field(q, "state") == "unavailable" && quota_num(q, "limitHitAt") == Some(t_spent) }
+  }
+  debug_assert(sib_x_ok, "v7 P1-1a: sibling X card stays healthy ok")
+  debug_assert(cx_y_limited, "v7 P1-1a: cx-y card shows limitHitAt")
+  let _ = ajq_drain_pool_jobs(pool)
+  door.tokens.active_quota_reqs.clear()
+  door.tokens.limit_refresh_pending.clear()
+  let _ = door.tokens.quota_in_flight.remove("cx-y")
+
+  // 1b. [P1 ①-b] Checked confirms Y via queue_checked (unflushed to SQLite, which still has X):
+  // spend_profile_commit marks Y (not X) and profile_account_keys["cx-y"] stays Y.
+  let chk_y = base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("acct-y@example.com"))])
+  door.queue_checked("cx-y", chk_y, "", false, now, owner.mono_ms())
+  door.tokens.sync_profile_account_key("cx-y", "acct-y@example.com")
+  // Note: SQLite still holds acct-x@example.com (status_writes not flushed yet!).
+  let _ = spend_profile_commit(Some(w), db, owner, "s-y", "cx-y", "5-hour usage limit reached", t_spent + 1000L)
+  debug_assert(owner.failover.spent_until.contains("acct-y@example.com"), "v7 P1-1b: unflushed Checked confirms Y -> spend marks Y")
+  debug_assert(!owner.failover.spent_until.contains("acct-x@example.com"), "v7 P1-1b: unflushed Checked must not mark X")
+  debug_assert(door.tokens.profile_account_keys.get("cx-y") == Some("acct-y@example.com"), "v7 P1-1b: profile_account_keys stays Y")
+  let _ = ajq_drain_pool_jobs(pool)
+  door.tokens.active_quota_reqs.clear()
+  door.tokens.limit_refresh_pending.clear()
+  let _ = door.tokens.quota_in_flight.remove("cx-y")
+
+  // 2a. [P1 ②-a] Borrowed Codex under X starts T1 (as_check=false), then T2 (as_check=true) returns Y with quota=None,
+  // then late T1 arrives via QuotaChecked with X's numbers -> rejected by bumped gen, Y quota stays cleared & Y pending untouched.
+  keep_checked_at(db, "b-sw", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("acct-x@example.com"))]), "", false, t_read)
+  keep_quota_at(db, "b-sw", fb293_ok_quota_json(now, 15, 10), now)
+  door.tokens.sync_profile_account_key("b-sw", "acct-x@example.com")
+  let gen_x = door.tokens.login_generation_of("b-sw")
+  debug_assert(door.submit_ask_host_limited("b-sw", false, None, host_override="host-sw", now_ms=t_read, db=Some(db)), "v7 P1-2a: submit T1 under X")
+  let _ = ajq_drain_pool_jobs(pool)
+  let t1_sw = match door.tokens.quotas.get("b-sw") { Some(t) => t; None => panic("missing t1_sw") }
+  // T2 (as_check=true) returns Y with quota=None -> bumps login_gen and clears X's stale quota.
+  let payload_y_no_q = "{\"check\":{\"state\":\"ok\",\"account\":\"acct-y@example.com\",\"checkedAt\":1700020001000}}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-401L, "b-sw", true, payload_y_no_q, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  let gen_y = door.tokens.login_generation_of("b-sw")
+  debug_assert(gen_y > gen_x, "v7 P1-2a: borrowed account switch bumps login_generation")
+  let (_, q_after_sw) = status_of(db, "b-sw")
+  debug_assert(q_after_sw.is_none(), "v7 P1-2a: X stale quota cleared on switch to Y")
+  // Register a pending limit refresh under Y so we prove late T1 (gen_x) does NOT settle it.
+  let pk_y = limit_pending_key("b-sw", "acct-y@example.com")
+  door.tokens.limit_refresh_pending.set(pk_y, LimitRefreshPending::{ profile_id: "b-sw", account_key: "acct-y@example.com", login_gen: gen_y, limit_hit_at: now, followup_used: false })
+  let _ = door.done(
+    w, db, owner,
+    ProfileDone::QuotaChecked(-402L, "b-sw", base_codec::json_stringify(fb293_ok_quota_json(now + 5000L, 12, 5)), t1_sw, gen_x),
+    fn(_ : Option[host_mesh::Viewer]) { panic("unused") },
+  )
+  let (_, q_after_late_t1) = status_of(db, "b-sw")
+  debug_assert(q_after_late_t1.is_none(), "v7 P1-2a: late T1 from gen_x must not overwrite Y quota")
+  debug_assert(door.tokens.limit_refresh_pending.contains(pk_y), "v7 P1-2a: late T1 from gen_x must not settle Y pending")
+  let _ = door.tokens.limit_refresh_pending.remove(pk_y)
+
+  // 2b. [P1 ②-b] Borrowed switch back from Y (with newer prev_quota checkedAt = now + 9000L) to Z (with older checkedAt = now - 60000L):
+  // Z's quota MUST be persisted (not rejected by Y's newer timestamp!).
+  keep_quota_at(db, "b-sw", fb293_ok_quota_json(now + 9000L, 10, 5), now + 9000L)
+  let z_at = now - 60000L
+  let payload_z = base_codec::json_stringify(base_codec::json_obj([
+    ("check", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("acct-z@example.com")), ("checkedAt", sql_db::int64_to_json(now))])),
+    ("quota", fb293_ok_quota_json(z_at, 65, 30)),
+  ]))
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-403L, "b-sw", false, payload_z, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  let _ = door.flush_status_writes(db, owner.mono_ms())
+  let (_, q_after_z) = status_of(db, "b-sw")
+  debug_assert(quota_checked_at_of(q_after_z.unwrap_or(base_codec::json_null())) == z_at, "v7 P1-2b: Z quota persisted even when older than Y prev_quota")
+
+  // 3. [P2 ③] T2 fails first (writing failed_at = T_fail and clearing pending; stored last.checkedAt < T_fail),
+  // then same-gen T1 returns last and is rejected -> failed flag stays intact for profile & sibling;
+  // only a newer reading checked_at >= T_fail clears failed.
+  keep_checked_at(db, "rot-a", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("acct-rot@example.com"))]), "", false, t_read)
+  keep_checked_at(db, "rot-b", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("acct-rot@example.com"))]), "", false, t_read)
+  keep_quota_at(db, "rot-a", fb293_ok_quota_json(t_read, 78, 20), t_read)
+  keep_quota_at(db, "rot-b", fb293_ok_quota_json(t_read, 78, 20), t_read)
+  door.tokens.sync_profile_account_key("rot-a", "acct-rot@example.com")
+  door.tokens.sync_profile_account_key("rot-b", "acct-rot@example.com")
+  let rot_gen = door.tokens.login_generation_of("rot-a")
+  let (rt1, _) = door.tokens.begin_quota("rot-a")
+  let (rt2, _) = door.tokens.begin_quota("rot-a")
+  door.tokens.register_active_quota_req(rt1, "rot-a", "acct-rot@example.com", rot_gen, t_spent - 2000L, is_quota_any=true)
+  door.tokens.register_active_quota_req(rt2, "rot-a", "acct-rot@example.com", rot_gen, t_spent, is_quota_any=true)
+  let pk_rot = limit_pending_key("rot-a", "acct-rot@example.com")
+  door.tokens.limit_refresh_pending.set(pk_rot, LimitRefreshPending::{ profile_id: "rot-a", account_key: "acct-rot@example.com", login_gen: rot_gen, limit_hit_at: t_spent, followup_used: true })
+  // T2 fails -> writes failed_at = now_fail and removes pending.
+  let unavail_text = "{\"state\":\"unavailable\",\"checkedAt\":1700020000000,\"windows\":[]}"
+  let _ = door.done(w, db, owner, ProfileDone::QuotaChecked(-404L, "rot-a", unavail_text, rt2, rot_gen), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  let fail_ts = door.tokens.limit_refresh_failed_at.get("acc:acct-rot@example.com").unwrap_or(0L)
+  debug_assert(fail_ts > 0L, "v7 P2-3: T2 failure sets failed_at")
+  debug_assert(!door.tokens.limit_refresh_pending.contains(pk_rot), "v7 P2-3: T2 failure clears pending")
+  // Same-gen T1 returns last and is rejected (!is_current) -> must NOT clear failed_at!
+  let _ = door.done(w, db, owner, ProfileDone::QuotaChecked(-405L, "rot-a", base_codec::json_stringify(fb293_ok_quota_json(t_read, 78, 20)), rt1, rot_gen), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  debug_assert(door.tokens.limit_refresh_failed_at.contains("acc:acct-rot@example.com"), "v7 P2-3: rejected T1 must not clear failed_at")
+  // Even direct on_limit_quota_settled with old checked_at (< fail_ts) must NOT clear failed_at.
+  let _ = door.on_limit_quota_settled(Some(w), db, owner, "rot-a", "acct-rot@example.com", fail_ts - 1000L, false, fail_ts + 100L)
+  debug_assert(door.tokens.limit_refresh_failed_at.contains("acc:acct-rot@example.com"), "v7 P2-3: old checked_at < failed_at must not clear failed_at")
+  // Newer reading checked_at >= fail_ts DOES clear failed_at!
+  let _ = door.on_limit_quota_settled(Some(w), db, owner, "rot-a", "acct-rot@example.com", fail_ts + 500L, false, fail_ts + 600L)
+  debug_assert(!door.tokens.limit_refresh_failed_at.contains("acc:acct-rot@example.com"), "v7 P2-3: newer reading >= failed_at clears failed_at")
+
+  // 4. [P2 ④] Round LRU rotation across rot-a & rot-b sharing acct-rot@example.com:
+  // 3 consecutive rounds (completing each round's reading in between) -> Round 1: rot-a, Round 2: rot-b, Round 3: rot-a!
+  let _ = door.flush_status_writes(db, owner.mono_ms())
+  door.tokens.quota_backoff.set("cx-y", (1, now + 6000000L))
+  door.tokens.quota_backoff.set("cx-sib-x", (1, now + 6000000L))
+  keep_quota_at(db, "rot-a", fb293_ok_quota_json(t_read, 50, 20), t_read)
+  keep_quota_at(db, "rot-b", fb293_ok_quota_json(t_read, 50, 20), t_read)
+  let picked : Array[String] = []
+  for r = 0; r < 3; r = r + 1 {
+    let r_now = now + (r.to_int64() + 1L) * 600000L
+    door.next_round = 0L
+    door.tokens.active_quota_reqs.clear()
+    let _ = door.tokens.quota_in_flight.remove("rot-a")
+    let _ = door.tokens.quota_in_flight.remove("rot-b")
+    let _ = ajq_drain_pool_jobs(pool)
+    let _ = door.round(w, db, owner, r_now, true, random=fn() { 0.5 })
+    let jobs_r = ajq_drain_pool_jobs(pool)
+    let mut rot_ids : Array[String] = []
+    for j in jobs_r {
+      match j.work {
+        QuotaAny(pid, _, _, _) if pid == "rot-a" || pid == "rot-b" => rot_ids.push(pid)
+        _ => ()
+      }
+    }
+    debug_assert(rot_ids.length() == 1, "v7 P2-4: round " + r.to_string() + " dispatches exactly 1 job for shared account")
+    let chosen = rot_ids[0]
+    picked.push(chosen)
+    // Simulate completion of `chosen` with fresher checkedAt so the other copy becomes least-recently-updated next round.
+    keep_quota_at(db, chosen, fb293_ok_quota_json(r_now, 45, 20), r_now)
+  }
+  debug_assert(picked.length() == 3 && picked[0] == "rot-a" && picked[1] == "rot-b" && picked[2] == "rot-a", "v7 P2-4: 3 rounds alternate rot-a -> rot-b -> rot-a")
+
+  // 5. [P2 ⑤] Cold-start borrowed Codex (empty check.account in DB) via manual POST /profiles/bc-m1/quota
+  // registers canonical account_id+sub in active_quota_reqs, so sibling bc-m2 hitting limit coalesces without a 2nd job!
+  door.tokens.active_quota_reqs.clear()
+  let _ = door.tokens.profile_account_keys.remove("bc-m1")
+  let _ = door.tokens.profile_account_keys.remove("bc-m2")
+  let _ = ajq_drain_pool_jobs(pool)
+  let ask_m = move_ask(host_mesh::PlaneInbox::new(), 1L, "/profiles/bc-m1/quota")
+  let routed_m = door.route(w, db, owner, ask_m, fn() { OverviewBuild::Ready(base_codec::json_obj([])) })
+  debug_assert(match routed_m { Some(None) => true; _ => false }, "v7 P2-5: manual POST /profiles/bc-m1/quota accepted")
+  let jobs_m1 = ajq_drain_pool_jobs(pool)
+  debug_assert(jobs_m1.length() == 1, "v7 P2-5: manual borrowed quota enqueued 1 job")
+  let m1_key = door.tokens.profile_account_keys.get("bc-m1").unwrap_or("")
+  debug_assert(m1_key != "", "v7 P2-5: manual cold-start borrowed Codex cached canonical account_id+sub")
+  // Now sibling bc-m2 hits limit -> MUST coalesce with bc-m1's in-flight manual request (0 new jobs)!
+  let p_m2 = profile_from_config(Some(w), dir, "bc-m2")
+  let dis_m2 = door.request_limit_quota_refresh(Some(w), db, owner, "bc-m2", "", now + 2000000L, prof_entry=p_m2)
+  debug_assert(!dis_m2, "v7 P2-5: sibling bc-m2 limit hit coalesces with manual bc-m1 in-flight request")
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "v7 P2-5: no duplicate job dispatched for bc-m2")
+
+  unwire_failover_profile_hooks(owner, door)
+  debug_assert(owner.failover.resolve_profile_account.is_none(), "v7: unwire clears resolve_profile_account")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2 v8: unified account switch helper (unconfirmed Checked keeps spent/pending, cold-start borrowed switch, fb44 recheck borrowed+local switch) & continuous-failure round rotation" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-pr2-v8")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  wire_failover_profile_hooks(db, owner, door, w_opt=Some(w))
+  let now = host_shim::wall_ms() - 5000L
+  let t_read = now - 120000L
+  let t_spent = now - 30000L
+
+  let _ = station_sys::mkdir_p(dir + "/homes/b-cold")
+  let cold_auth = base_codec::json_obj([
+    ("tokens", base_codec::json_obj([
+      ("id_token", base_codec::json_str("e30.eyJlbWFpbCI6ImNvbGQteEBleGFtcGxlLmNvbSIsInN1YiI6InN1Yi1jb2xkLXgifQ.sig")),
+      ("account_id", base_codec::json_str("ws-cold-x")),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/b-cold/auth.json", base_codec::json_stringify(cold_auth).to_bytes(), mode=384), "write b-cold auth")
+
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("zh")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cx-y")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-cold")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/b-cold")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-cold")),
+            ("id", base_codec::json_str("hp-cold")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-fb44")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-fb44")),
+            ("id", base_codec::json_str("hp-fb44")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("loc-fb44")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fail-a")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-fail-a")),
+            ("id", base_codec::json_str("hp-fa")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fail-b")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-fail-b")),
+            ("id", base_codec::json_str("hp-fb")),
+          ])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+
+  // 1. [P1 ①] Explicit bump_login_generation (old DB check still X) -> spend_profile_commit writes spent["cx-y"] + pending ->
+  // real `door.done(..., ProfileDone::Checked(...))` confirms Y (quota_text="", account="acct-y@example.com"):
+  // MUST NOT bump a 2nd time; MUST keep spent_until["cx-y"], limit_refresh_pending, honest card, and set profile_account_keys["cx-y"] = Y!
+  keep_checked_at(db, "cx-y", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("acct-x@example.com"))]), "", false, t_read)
+  fb293_seed_session(db, "s-v8-y", "codex", "cx-y", 1)
+  let gen_after_login = door.tokens.bump_login_generation("cx-y")
+  keep_quota_at(db, "cx-y", fb293_ok_quota_json(t_read, 40, 20), t_read)
+  let _ = ajq_drain_pool_jobs(pool)
+  let _ = spend_profile_commit(Some(w), db, owner, "s-v8-y", "cx-y", "5-hour usage limit reached", t_spent)
+  debug_assert(owner.failover.spent_until.contains("cx-y"), "v8 P1-1: unconfirmed spend marks cx-y")
+  debug_assert(door.tokens.find_limit_pending("cx-y", "").is_some(), "v8 P1-1: unconfirmed spend creates pending")
+  let (chk_t, _) = door.tokens.begin_check("cx-y")
+  let chk_y_json = base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("account", base_codec::json_str("acct-y@example.com")),
+    ("checkedAt", sql_db::int64_to_json(now)),
+  ]))
+  let _ = door.done(
+    w, db, owner,
+    ProfileDone::Checked(-501L, "cx-y", chk_y_json, false, chk_t, "gen:" + gen_after_login.to_string(), ""),
+    fn(_ : Option[host_mesh::Viewer]) { panic("unused") },
+  )
+  debug_assert(door.tokens.login_generation_of("cx-y") == gen_after_login, "v8 P1-1: first Checked confirmation must NOT bump login_generation again")
+  debug_assert(owner.failover.spent_until.contains("cx-y"), "v8 P1-1: spent_until[cx-y] preserved after Checked confirms Y")
+  debug_assert(door.tokens.find_limit_pending("cx-y", "acct-y@example.com").is_some(), "v8 P1-1: limit_refresh_pending preserved after Checked confirms Y")
+  debug_assert(door.tokens.profile_account_keys.get("cx-y") == Some("acct-y@example.com"), "v8 P1-1: profile_account_keys updated to Y")
+  let rows_v8_1 = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let mut y_still_limited = false
+  for row in rows_v8_1 {
+    if field(row, "id") == "cx-y" {
+      let q = prop(row, "quota")
+      y_still_limited = field(q, "state") == "unavailable" && quota_num(q, "limitHitAt") == Some(t_spent)
+    }
+  }
+  debug_assert(y_still_limited, "v8 P1-1: card still shows limitHitAt after Checked confirms Y")
+  let _ = ajq_drain_pool_jobs(pool)
+  door.tokens.active_quota_reqs.clear()
+  door.tokens.limit_refresh_pending.clear()
+  let _ = door.tokens.quota_in_flight.remove("cx-y")
+
+  // 2. [P1 ②] Cold-start borrowed Codex with empty SQLite check.account resolves X from auth.json and dispatches T1 ->
+  // T2 (as_check=true, quota=None) returns Y -> T2 bumps generation -> late T1 via QuotaChecked is rejected and never overwrites Y!
+  keep_checked_at(db, "b-cold", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  keep_quota_at(db, "b-cold", fb293_ok_quota_json(t_read, 30, 10), t_read)
+  let p_bcold = profile_from_config(Some(w), dir, "b-cold")
+  let gen_cold_x = door.tokens.login_generation_of("b-cold")
+  debug_assert(door.submit_ask_host_limited("b-cold", false, None, host_override="host-cold", now_ms=t_read, db=Some(db), prof=p_bcold), "v8 P1-2: cold-start T1 submitted")
+  let _ = ajq_drain_pool_jobs(pool)
+  let t1_cold = match door.tokens.quotas.get("b-cold") { Some(t) => t; None => panic("missing t1_cold") }
+  debug_assert(door.tokens.profile_account_keys.get("b-cold").unwrap_or("") != "", "v8 P1-2: cold-start cached auth.json account key")
+  let payload_cold_y = "{\"check\":{\"state\":\"ok\",\"account\":\"cold-y@example.com\",\"checkedAt\":1700020001000}}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-502L, "b-cold", true, payload_cold_y, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  debug_assert(door.tokens.login_generation_of("b-cold") > gen_cold_x, "v8 P1-2: cold-start switch X->Y bumped login_generation")
+  let _ = door.done(
+    w, db, owner,
+    ProfileDone::QuotaChecked(-503L, "b-cold", base_codec::json_stringify(fb293_ok_quota_json(now + 5000L, 11, 4)), t1_cold, gen_cold_x),
+    fn(_ : Option[host_mesh::Viewer]) { panic("unused") },
+  )
+  let (_, bcold_q_after) = status_of(db, "b-cold")
+  debug_assert(bcold_q_after.is_none(), "v8 P1-2: late cold-start T1 rejected and did not write X quota onto Y")
+
+  // 3a. [P1 ③-a] fb44_revoked borrowed recheck (`apply_borrowed_recheck_said`) with quotaUnanswered=true and check.account=Y:
+  // clears old X quota, updates profile_account_keys to Y, and subsequent spend_profile_commit marks Y (not X)!
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+  keep_checked_at(db, "b-fb44", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("fb44-x@example.com"))]), "", false, t_read)
+  keep_quota_at(db, "b-fb44", fb293_ok_quota_json(t_read, 20, 10), t_read)
+  door.tokens.sync_profile_account_key("b-fb44", "fb44-x@example.com")
+  let said_fb44_y = "{\"check\":{\"state\":\"ok\",\"account\":\"fb44-y@example.com\",\"checkedAt\":1700020001000},\"quotaUnanswered\":true}"
+  let (st_b44, _) = door.apply_borrowed_recheck_said(db, "b-fb44", false, t_read, said_fb44_y, profile_from_config(Some(w), dir, "b-fb44"), None, words, now)
+  debug_assert(st_b44 == "ok", "v8 P1-3a: borrowed recheck ok")
+  let (_, q_b44) = status_of(db, "b-fb44")
+  debug_assert(q_b44.is_none(), "v8 P1-3a: borrowed recheck switch clears old X quota even when quotaUnanswered=true")
+  debug_assert(door.tokens.profile_account_keys.get("b-fb44") == Some("fb44-y@example.com"), "v8 P1-3a: profile_account_keys updated to Y")
+  fb293_seed_session(db, "s-b44", "codex", "b-fb44", 1)
+  let _ = spend_profile_commit(Some(w), db, owner, "s-b44", "b-fb44", "5-hour usage limit reached", t_spent + 2000L)
+  debug_assert(owner.failover.spent_until.contains("fb44-y@example.com") && !owner.failover.spent_until.contains("fb44-x@example.com"), "v8 P1-3a: spend marks Y not X")
+
+  // 3b. [P1 ③-b] fb44_revoked local recheck (`apply_local_recheck`) with check.account=Y and quota_text="":
+  // clears old X quota, updates profile_account_keys to Y, and subsequent spend_profile_commit marks Y (not X)!
+  keep_checked_at(db, "loc-fb44", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("loc-x@example.com"))]), "", false, t_read)
+  keep_quota_at(db, "loc-fb44", fb293_ok_quota_json(t_read, 20, 10), t_read)
+  door.tokens.sync_profile_account_key("loc-fb44", "loc-x@example.com")
+  let loc_chk_y = "{\"state\":\"ok\",\"account\":\"loc-y@example.com\",\"checkedAt\":1700020001000}"
+  let (st_l44, _) = door.apply_local_recheck(db, "loc-fb44", false, loc_chk_y, "", profile_from_config(Some(w), dir, "loc-fb44"), None, words, now)
+  debug_assert(st_l44 == "ok", "v8 P1-3b: local recheck ok")
+  let (_, q_l44) = status_of(db, "loc-fb44")
+  debug_assert(q_l44.is_none(), "v8 P1-3b: local recheck switch clears old X quota")
+  debug_assert(door.tokens.profile_account_keys.get("loc-fb44") == Some("loc-y@example.com"), "v8 P1-3b: profile_account_keys updated to Y")
+  fb293_seed_session(db, "s-l44", "codex", "loc-fb44", 1)
+  let _ = spend_profile_commit(Some(w), db, owner, "s-l44", "loc-fb44", "5-hour usage limit reached", t_spent + 3000L)
+  debug_assert(owner.failover.spent_until.contains("loc-y@example.com") && !owner.failover.spent_until.contains("loc-x@example.com"), "v8 P1-3b: spend marks Y not X")
+
+  // 4. [P2 ④] Continuous-failure rotation in `round()`:
+  // Two borrowed copies fail-a & fail-b share account "fail-shared@example.com". Run 3 rounds WITHOUT ever writing
+  // any ok reading (simulating fail-a failing every round) -> Round 1: fail-a, Round 2: fail-b, Round 3: fail-a!
+  keep_checked_at(db, "fail-a", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("fail-shared@example.com"))]), "", false, t_read)
+  keep_checked_at(db, "fail-b", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("fail-shared@example.com"))]), "", false, t_read)
+  door.tokens.sync_profile_account_key("fail-a", "fail-shared@example.com")
+  door.tokens.sync_profile_account_key("fail-b", "fail-shared@example.com")
+  let fail_picked : Array[String] = []
+  for r = 0; r < 3; r = r + 1 {
+    let r_now = now + (r.to_int64() + 1L) * 600000L
+    door.next_round = 0L
+    door.tokens.active_quota_reqs.clear()
+    let _ = ajq_drain_pool_jobs(pool)
+    let _ = door.round(w, db, owner, r_now, true, random=fn() { 0.5 })
+    let jobs_r = ajq_drain_pool_jobs(pool)
+    let mut ids_r : Array[String] = []
+    for j in jobs_r {
+      match j.work {
+        AskHost(pid, _, _, _, _, _, _) if pid == "fail-a" || pid == "fail-b" => ids_r.push(pid)
+        _ => ()
+      }
+    }
+    debug_assert(ids_r.length() == 1, "v8 P2-4: round " + r.to_string() + " dispatches exactly 1 job for fail-a/fail-b")
+    fail_picked.push(ids_r[0])
+    // Intentionally do NOT write any ok reading (simulates continuous failure of fail-a).
+  }
+  debug_assert(fail_picked.length() == 3 && fail_picked[0] == "fail-a" && fail_picked[1] == "fail-b" && fail_picked[2] == "fail-a", "v8 P2-4: continuous failure rotates fail-a -> fail-b -> fail-a")
+
+  unwire_failover_profile_hooks(owner, door)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2 v9: preserve cold-start key on QuotaChecked, manual borrowed switch returns null, fb44 quotaUnanswered & write-error guards" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-pr2-v9")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  wire_failover_profile_hooks(db, owner, door, w_opt=Some(w))
+  let now = host_shim::wall_ms() - 5000L
+  let t_read = now - 120000L
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+
+  let _ = station_sys::mkdir_p(dir + "/homes/b-cold-bg")
+  let _ = station_sys::mkdir_p(dir + "/homes/b-cold-fl")
+  let cold_auth = base_codec::json_obj([
+    ("tokens", base_codec::json_obj([
+      ("id_token", base_codec::json_str("e30.eyJlbWFpbCI6InY5LXhAZXhhbXBsZS5jb20iLCJzdWIiOiJzdWItdjkteCJ9.sig")),
+      ("account_id", base_codec::json_str("ws-v9-x")),
+    ])),
+  ])
+  let cold_bytes = base_codec::json_stringify(cold_auth).to_bytes()
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/b-cold-bg/auth.json", cold_bytes, mode=384), "write b-cold-bg auth")
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/b-cold-fl/auth.json", cold_bytes, mode=384), "write b-cold-fl auth")
+
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("zh")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-cold-bg")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/b-cold-bg")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-bg")),
+            ("id", base_codec::json_str("hp-bg")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-cold-fl")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/b-cold-fl")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-fl")),
+            ("id", base_codec::json_str("hp-fl")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-man-y")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-man")),
+            ("id", base_codec::json_str("hp-man")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-rev-unans")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-rev")),
+            ("id", base_codec::json_str("hp-rev")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-fail-db")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-fdb")),
+            ("id", base_codec::json_str("hp-fdb")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("loc-fail-db")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+
+  // 1a. [P1 ①-bg] Cold-start borrowed Codex (empty DB check.account, auth.json caches X):
+  // T1 QuotaChecked (background=true, queued in status_writes) MUST NOT wipe profile_account_keys[id];
+  // then T2 HostSaid(as_check=true) with Y check (no quota) detects X->Y switch and clears X quota
+  // from both pending view (profiles_view) and SQLite (status_of after flush).
+  keep_checked_at(db, "b-cold-bg", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  let p_bg = profile_from_config(Some(w), dir, "b-cold-bg")
+  let gen_bg = door.tokens.login_generation_of("b-cold-bg")
+  debug_assert(door.submit_ask_host_limited("b-cold-bg", false, None, host_override="host-bg", now_ms=t_read, db=Some(db), prof=p_bg), "v9 P1-1a: T1 submitted")
+  let _ = ajq_drain_pool_jobs(pool)
+  let t1_bg = match door.tokens.quotas.get("b-cold-bg") { Some(t) => t; None => panic("missing t1_bg") }
+  let key_bg = door.tokens.profile_account_keys.get("b-cold-bg").unwrap_or("")
+  debug_assert(key_bg != "", "v9 P1-1a: cold-start cached X key")
+  let _ = door.done(
+    w, db, owner,
+    ProfileDone::QuotaChecked(-601L, "b-cold-bg", base_codec::json_stringify(fb293_ok_quota_json(now - 1000L, 40, 15)), t1_bg, gen_bg),
+    fn(_ : Option[host_mesh::Viewer]) { panic("unused") },
+  )
+  debug_assert(door.tokens.profile_account_keys.get("b-cold-bg") == Some(key_bg), "v9 P1-1a: QuotaChecked must not wipe cold-start key with empty check.account")
+  let payload_y_bg = "{\"check\":{\"state\":\"ok\",\"account\":\"v9-y-bg@example.com\",\"checkedAt\":1700020001000}}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-602L, "b-cold-bg", true, payload_y_bg, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  debug_assert(door.tokens.login_generation_of("b-cold-bg") > gen_bg, "v9 P1-1a: T2 detected X->Y switch and bumped login_generation")
+  let view_bg = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let mut bg_quota_null = false
+  for row in view_bg {
+    if field(row, "id") == "b-cold-bg" {
+      bg_quota_null = prop(row, "quota") is Null
+    }
+  }
+  debug_assert(bg_quota_null, "v9 P1-1a: pending profiles_view has no leftover X quota")
+  let _ = door.flush_status_writes(db, owner.mono_ms())
+  debug_assert(status_of(db, "b-cold-bg").1.is_none(), "v9 P1-1a: flushed SQLite has no leftover X quota")
+
+  // 1b. [P1 ①-flushed] Same sequence with status_writes flushed to SQLite before T2 arrives.
+  keep_checked_at(db, "b-cold-fl", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  let p_fl = profile_from_config(Some(w), dir, "b-cold-fl")
+  let gen_fl = door.tokens.login_generation_of("b-cold-fl")
+  debug_assert(door.submit_ask_host_limited("b-cold-fl", false, None, host_override="host-fl", now_ms=t_read, db=Some(db), prof=p_fl), "v9 P1-1b: T1 submitted")
+  let _ = ajq_drain_pool_jobs(pool)
+  let t1_fl = match door.tokens.quotas.get("b-cold-fl") { Some(t) => t; None => panic("missing t1_fl") }
+  let key_fl = door.tokens.profile_account_keys.get("b-cold-fl").unwrap_or("")
+  debug_assert(key_fl != "", "v9 P1-1b: cold-start cached X key")
+  let _ = door.done(
+    w, db, owner,
+    ProfileDone::QuotaChecked(-603L, "b-cold-fl", base_codec::json_stringify(fb293_ok_quota_json(now - 1000L, 42, 18)), t1_fl, gen_fl),
+    fn(_ : Option[host_mesh::Viewer]) { panic("unused") },
+  )
+  let _ = door.flush_status_writes(db, owner.mono_ms())
+  debug_assert(status_of(db, "b-cold-fl").1.is_some(), "v9 P1-1b: X quota flushed to SQLite")
+  debug_assert(door.tokens.profile_account_keys.get("b-cold-fl") == Some(key_fl), "v9 P1-1b: cold-start key preserved after flush")
+  let payload_y_fl = "{\"check\":{\"state\":\"ok\",\"account\":\"v9-y-fl@example.com\",\"checkedAt\":1700020001000}}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-604L, "b-cold-fl", true, payload_y_fl, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  debug_assert(door.tokens.login_generation_of("b-cold-fl") > gen_fl, "v9 P1-1b: T2 detected X->Y switch")
+  let view_fl = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let mut fl_quota_null = false
+  for row in view_fl {
+    if field(row, "id") == "b-cold-fl" {
+      fl_quota_null = prop(row, "quota") is Null
+    }
+  }
+  debug_assert(fl_quota_null, "v9 P1-1b: profiles_view has no leftover X quota")
+  debug_assert(status_of(db, "b-cold-fl").1.is_none(), "v9 P1-1b: SQLite has no leftover X quota")
+
+  // 2. [P1 ②] Manual borrowed refresh (as_check=false with MemberAsk) switching X->Y with quota=null
+  // MUST return `null` to the requester (never old X's prev_quota).
+  keep_checked_at(db, "b-man-y", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("man-x@example.com"))]), "", false, t_read)
+  keep_quota_at(db, "b-man-y", fb293_ok_quota_json(t_read, 33, 12), t_read)
+  door.tokens.sync_profile_account_key("b-man-y", "man-x@example.com")
+  let _ = ajq_drain_pool_jobs(pool)
+  let inbox_man = host_mesh::PlaneInbox::new()
+  let ask_man = host_mesh::MemberAsk::new(pm_viewer("owner"), "POST", "/profiles/b-man-y/quota", "{}", "", 701L, inbox_man)
+  let routed_man = door.route(w, db, owner, ask_man, fn() { OverviewBuild::Ready(base_codec::json_obj([])) })
+  debug_assert(match routed_man { Some(None) => true; _ => false }, "v9 P1-2: manual POST /profiles/b-man-y/quota accepted")
+  let jobs_man = ajq_drain_pool_jobs(pool)
+  debug_assert(jobs_man.length() == 1, "v9 P1-2: 1 AskHost job queued")
+  let tok_man = jobs_man[0].ask
+  let said_man_y = "{\"check\":{\"state\":\"ok\",\"account\":\"man-y@example.com\",\"checkedAt\":1700020001000},\"quota\":null}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(tok_man, "b-man-y", false, said_man_y, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  let (st_man, body_man) = pm_take_told(inbox_man, 701L)
+  debug_assert(st_man == 200, "v9 P1-2: manual reply status 200, got " + st_man.to_string())
+  debug_assert(body_man == "null", "v9 P1-2: manual reply must be null on switch with quota=null, got " + body_man)
+
+  // 3. [P2 ③] Already-revoked borrowed profile switching X->Y with quotaUnanswered=true + stale ok quota
+  // MUST NOT confirm quota, MUST NOT return "ok", and MUST keep auth_revoked & turn_auth_revoked set.
+  keep_checked_at(db, "b-rev-unans", base_codec::json_obj([("state", base_codec::json_str("login")), ("account", base_codec::json_str("rev-x@example.com"))]), "", false, t_read)
+  door.tokens.sync_profile_account_key("b-rev-unans", "rev-x@example.com")
+  door.tokens.borrowed.auth_revoked.set("b-rev-unans", t_read)
+  door.tokens.borrowed.turn_auth_revoked.set("b-rev-unans", t_read)
+  let said_unans = "{\"check\":{\"state\":\"ok\",\"account\":\"rev-y@example.com\",\"checkedAt\":1700020001000},\"quotaUnanswered\":true,\"quota\":" + base_codec::json_stringify(fb293_ok_quota_json(t_read - 1000L, 25, 10)) + "}"
+  let (st_rev, _) = door.apply_borrowed_recheck_said(db, "b-rev-unans", false, t_read, said_unans, profile_from_config(Some(w), dir, "b-rev-unans"), None, words, now)
+  debug_assert(st_rev != "ok", "v9 P2-3: quotaUnanswered=true must not unrevoke already-revoked profile, got " + st_rev)
+  debug_assert(door.tokens.borrowed.auth_revoked.contains("b-rev-unans"), "v9 P2-3: auth_revoked remains set")
+  debug_assert(door.tokens.borrowed.turn_auth_revoked.contains("b-rev-unans"), "v9 P2-3: turn_auth_revoked remains set")
+
+  // 4. [P2 ④] DB write error during fb44 recheck (both borrowed & local) switching to Y:
+  // MUST return "failed", keep auth_revoked set, and NOT publish Y to profile_account_keys (stays account_unconfirmed).
+  keep_checked_at(db, "b-fail-db", base_codec::json_obj([("state", base_codec::json_str("login")), ("account", base_codec::json_str("fdb-x@example.com"))]), "", false, t_read)
+  door.tokens.sync_profile_account_key("b-fail-db", "fdb-x@example.com")
+  door.tokens.borrowed.auth_revoked.set("b-fail-db", t_read)
+  keep_checked_at(db, "loc-fail-db", base_codec::json_obj([("state", base_codec::json_str("login")), ("account", base_codec::json_str("ldb-x@example.com"))]), "", false, t_read)
+  door.tokens.sync_profile_account_key("loc-fail-db", "ldb-x@example.com")
+  door.tokens.borrowed.auth_revoked.set("loc-fail-db", t_read)
+
+  let _ = db.exec("CREATE TRIGGER fb293_v9_abort_ins BEFORE INSERT ON profile_status BEGIN SELECT RAISE(ABORT, 'simulated insert err'); END;")
+  let _ = db.exec("CREATE TRIGGER fb293_v9_abort_upd BEFORE UPDATE ON profile_status BEGIN SELECT RAISE(ABORT, 'simulated update err'); END;")
+
+  let said_fdb_y = "{\"check\":{\"state\":\"ok\",\"account\":\"fdb-y@example.com\",\"checkedAt\":1700020001000},\"quota\":" + base_codec::json_stringify(fb293_ok_quota_json(now, 15, 5)) + "}"
+  let (st_fdb, _) = door.apply_borrowed_recheck_said(db, "b-fail-db", false, t_read, said_fdb_y, profile_from_config(Some(w), dir, "b-fail-db"), None, words, now)
+  debug_assert(st_fdb == "failed", "v9 P2-4a: borrowed recheck returns failed on DB write error, got " + st_fdb)
+  debug_assert(door.tokens.borrowed.auth_revoked.contains("b-fail-db"), "v9 P2-4a: auth_revoked stays set on DB error")
+  debug_assert(door.tokens.profile_account_keys.get("b-fail-db") != Some("fdb-y@example.com"), "v9 P2-4a: Y not published on DB error")
+  debug_assert(door.tokens.account_unconfirmed.contains("b-fail-db"), "v9 P2-4a: remains isolated in account_unconfirmed")
+
+  let chk_ldb_y = "{\"state\":\"ok\",\"account\":\"ldb-y@example.com\",\"checkedAt\":1700020001000}"
+  let q_ldb_y = base_codec::json_stringify(fb293_ok_quota_json(now, 15, 5))
+  let (st_ldb, _) = door.apply_local_recheck(db, "loc-fail-db", false, chk_ldb_y, q_ldb_y, profile_from_config(Some(w), dir, "loc-fail-db"), None, words, now)
+  debug_assert(st_ldb == "failed", "v9 P2-4b: local recheck returns failed on DB write error, got " + st_ldb)
+  debug_assert(door.tokens.borrowed.auth_revoked.contains("loc-fail-db"), "v9 P2-4b: auth_revoked stays set on DB error")
+  debug_assert(door.tokens.profile_account_keys.get("loc-fail-db") != Some("ldb-y@example.com"), "v9 P2-4b: Y not published on DB error")
+  debug_assert(door.tokens.account_unconfirmed.contains("loc-fail-db"), "v9 P2-4b: remains isolated in account_unconfirmed")
+
+  let _ = db.exec("DROP TRIGGER fb293_v9_abort_ins; DROP TRIGGER fb293_v9_abort_upd;")
+
+  unwire_failover_profile_hooks(owner, door)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2 v10: HostSaid empty-account snapshot preserves cold-start key; atomic clear_quota prevents partial write & retries cleanly" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-pr2-v10")
+  let db = fb293_open_db(dir)
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  wire_failover_profile_hooks(db, owner, door, w_opt=Some(w))
+  let now = host_shim::wall_ms() - 5000L
+  let t_read = now - 120000L
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+
+  let _ = station_sys::mkdir_p(dir + "/homes/b-hs-bg")
+  let _ = station_sys::mkdir_p(dir + "/homes/b-hs-fl")
+  let cold_auth = base_codec::json_obj([
+    ("tokens", base_codec::json_obj([
+      ("id_token", base_codec::json_str("e30.eyJlbWFpbCI6InYxMC14QGV4YW1wbGUuY29tIiwic3ViIjoic3ViLXYxMC14In0.sig")),
+      ("account_id", base_codec::json_str("ws-v10-x")),
+    ])),
+  ])
+  let cold_bytes = base_codec::json_stringify(cold_auth).to_bytes()
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/b-hs-bg/auth.json", cold_bytes, mode=384), "write b-hs-bg auth")
+  debug_assert(station_sys::write_file_atomic(dir + "/homes/b-hs-fl/auth.json", cold_bytes, mode=384), "write b-hs-fl auth")
+
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("zh")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-hs-bg")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/b-hs-bg")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-hs-bg")),
+            ("id", base_codec::json_str("hp-hs-bg")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-hs-fl")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("homes/b-hs-fl")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-hs-fl")),
+            ("id", base_codec::json_str("hp-hs-fl")),
+          ])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("b-atom")),
+          ("runtime", base_codec::json_str("codex")),
+          ("enabled", base_codec::json_bool(true)),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+          ("share", base_codec::json_obj([
+            ("borrowed", base_codec::json_bool(true)),
+            ("host", base_codec::json_str("host-atom")),
+            ("id", base_codec::json_str("hp-atom")),
+          ])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+
+  // 1a. [P1 ①-bg] Cold-start borrowed Codex (empty DB check.account, auth.json caches X):
+  // HostSaid(as_check=false) with {check:{state:"ok"}, quota:X} (background un-flushed) preserves X key;
+  // then HostSaid(as_check=true) with {check:{state:"ok", account:"Y"}} detects X->Y switch and clears X quota
+  // in both pending profiles_view and flushed SQLite.
+  keep_checked_at(db, "b-hs-bg", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  let p_bg = profile_from_config(Some(w), dir, "b-hs-bg")
+  let gen_bg = door.tokens.login_generation_of("b-hs-bg")
+  debug_assert(door.submit_ask_host_limited("b-hs-bg", false, None, host_override="host-hs-bg", now_ms=t_read, db=Some(db), prof=p_bg), "v10 P1-1a: T1 submitted")
+  let jobs_bg = ajq_drain_pool_jobs(pool)
+  debug_assert(jobs_bg.length() == 1, "v10 P1-1a: 1 AskHost job queued")
+  let tok_bg = jobs_bg[0].ask
+  let key_bg = door.tokens.profile_account_keys.get("b-hs-bg").unwrap_or("")
+  debug_assert(key_bg != "", "v10 P1-1a: cold-start cached X key")
+  let payload_x_bg = "{\"check\":{\"state\":\"ok\"},\"quota\":" + base_codec::json_stringify(fb293_ok_quota_json(now - 1000L, 41, 16)) + "}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(tok_bg, "b-hs-bg", false, payload_x_bg, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  debug_assert(door.tokens.profile_account_keys.get("b-hs-bg") == Some(key_bg), "v10 P1-1a: HostSaid empty-account check must not erase cold-start X key")
+  let payload_y_bg = "{\"check\":{\"state\":\"ok\",\"account\":\"v10-y-bg@example.com\",\"checkedAt\":1700020001000}}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-702L, "b-hs-bg", true, payload_y_bg, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  debug_assert(door.tokens.login_generation_of("b-hs-bg") > gen_bg, "v10 P1-1a: T2 detected X->Y switch and bumped login_generation")
+  let view_bg = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let mut bg_quota_null = false
+  for row in view_bg {
+    if field(row, "id") == "b-hs-bg" {
+      bg_quota_null = prop(row, "quota") is Null
+    }
+  }
+  debug_assert(bg_quota_null, "v10 P1-1a: pending profiles_view has no leftover X quota")
+  let _ = door.flush_status_writes(db, owner.mono_ms())
+  debug_assert(status_of(db, "b-hs-bg").1.is_none(), "v10 P1-1a: flushed SQLite has no leftover X quota")
+
+  // 1b. [P1 ①-flushed] Same HostSaid(as_check=false) -> flush -> HostSaid(as_check=true) sequence.
+  keep_checked_at(db, "b-hs-fl", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  let p_fl = profile_from_config(Some(w), dir, "b-hs-fl")
+  let gen_fl = door.tokens.login_generation_of("b-hs-fl")
+  debug_assert(door.submit_ask_host_limited("b-hs-fl", false, None, host_override="host-hs-fl", now_ms=t_read, db=Some(db), prof=p_fl), "v10 P1-1b: T1 submitted")
+  let jobs_fl = ajq_drain_pool_jobs(pool)
+  debug_assert(jobs_fl.length() == 1, "v10 P1-1b: 1 AskHost job queued")
+  let tok_fl = jobs_fl[0].ask
+  let key_fl = door.tokens.profile_account_keys.get("b-hs-fl").unwrap_or("")
+  debug_assert(key_fl != "", "v10 P1-1b: cold-start cached X key")
+  let payload_x_fl = "{\"check\":{\"state\":\"ok\"},\"quota\":" + base_codec::json_stringify(fb293_ok_quota_json(now - 1000L, 43, 19)) + "}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(tok_fl, "b-hs-fl", false, payload_x_fl, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  let _ = door.flush_status_writes(db, owner.mono_ms())
+  debug_assert(status_of(db, "b-hs-fl").1.is_some(), "v10 P1-1b: X quota flushed to SQLite")
+  debug_assert(door.tokens.profile_account_keys.get("b-hs-fl") == Some(key_fl), "v10 P1-1b: cold-start key preserved after flush")
+  let payload_y_fl = "{\"check\":{\"state\":\"ok\",\"account\":\"v10-y-fl@example.com\",\"checkedAt\":1700020001000}}"
+  let _ = door.done(w, db, owner, ProfileDone::HostSaid(-704L, "b-hs-fl", true, payload_y_fl, "", false), fn(_ : Option[host_mesh::Viewer]) { panic("unused") })
+  debug_assert(door.tokens.login_generation_of("b-hs-fl") > gen_fl, "v10 P1-1b: T2 detected X->Y switch")
+  let view_fl = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let mut fl_quota_null = false
+  for row in view_fl {
+    if field(row, "id") == "b-hs-fl" {
+      fl_quota_null = prop(row, "quota") is Null
+    }
+  }
+  debug_assert(fl_quota_null, "v10 P1-1b: profiles_view has no leftover X quota")
+  debug_assert(status_of(db, "b-hs-fl").1.is_none(), "v10 P1-1b: SQLite has no leftover X quota")
+
+  // 2. [P2 ④] Atomic clear_quota prevents partial write when setting quota_json=NULL fails, and retries cleanly.
+  keep_checked_at(db, "b-atom", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("atom-x@example.com"))]), "", false, t_read)
+  keep_quota_at(db, "b-atom", fb293_ok_quota_json(t_read, 44, 14), t_read)
+  door.tokens.sync_profile_account_key("b-atom", "atom-x@example.com")
+  let _ = db.exec("CREATE TRIGGER fb293_v10_block_null_q BEFORE UPDATE OF quota_json ON profile_status WHEN NEW.quota_json IS NULL BEGIN SELECT RAISE(ABORT, 'block null quota'); END;")
+  let said_atom_y = "{\"check\":{\"state\":\"ok\",\"account\":\"atom-y@example.com\",\"checkedAt\":1700020001000},\"quotaUnanswered\":true}"
+  let (st_atom_1, _) = door.apply_borrowed_recheck_said(db, "b-atom", false, t_read, said_atom_y, profile_from_config(Some(w), dir, "b-atom"), None, words, now)
+  debug_assert(st_atom_1 == "failed", "v10 P2-4: first call fails atomically when quota_json=NULL is blocked, got " + st_atom_1)
+  let (chk_after_1, q_after_1) = status_of(db, "b-atom")
+  let acc_after_1 = match chk_after_1 { Some(c) => field(c, "account"); None => "" }
+  debug_assert(acc_after_1 == "atom-x@example.com", "v10 P2-4: SQLite still holds old X (Y not partially written), got " + acc_after_1)
+  debug_assert(q_after_1.is_some(), "v10 P2-4: SQLite quota_json still intact after rolled-back atomic write")
+  debug_assert(door.tokens.account_unconfirmed.contains("b-atom"), "v10 P2-4: remains isolated in account_unconfirmed")
+  debug_assert(door.tokens.profile_account_keys.get("b-atom") != Some("atom-y@example.com"), "v10 P2-4: Y not published before DB write succeeds")
+
+  // Drop trigger and retry the exact same call -> succeeds atomically with check.account=Y and quota_json=NULL!
+  let _ = db.exec("DROP TRIGGER fb293_v10_block_null_q;")
+  let (st_atom_2, unans_2) = door.apply_borrowed_recheck_said(db, "b-atom", false, t_read, said_atom_y, profile_from_config(Some(w), dir, "b-atom"), None, words, now)
+  debug_assert(st_atom_2 == "ok" && unans_2, "v10 P2-4: retry succeeds with (ok, true), got " + st_atom_2)
+  let (chk_after_2, q_after_2) = status_of(db, "b-atom")
+  let acc_after_2 = match chk_after_2 { Some(c) => field(c, "account"); None => "" }
+  debug_assert(acc_after_2 == "atom-y@example.com", "v10 P2-4: retry atomically wrote check.account=Y, got " + acc_after_2)
+  debug_assert(q_after_2.is_none(), "v10 P2-4: retry atomically cleared quota_json to NULL")
+  debug_assert(door.tokens.profile_account_keys.get("b-atom") == Some("atom-y@example.com"), "v10 P2-4: profile_account_keys updated to Y")
+  debug_assert(!door.tokens.account_unconfirmed.contains("b-atom"), "v10 P2-4: account_unconfirmed cleared after successful retry")
+
+  unwire_failover_profile_hooks(owner, door)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

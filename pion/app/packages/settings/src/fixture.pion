@@ -1765,6 +1765,9 @@ pub fn fixture_page(mode : String) -> String {
       up("", "settings/profile/ws1/st1/cc", 0)
     }
     "settings-profile-quota-failed" => fx.trouble = "quota"
+    "settings-profile-limit-hit" | "settings-profiles-limit-hit" => fx.trouble = "limit-refreshing"
+    "settings-profile-limit-hit-failed" => fx.trouble = "limit-failed"
+    "settings-profile-limit-hit-stale" => fx.trouble = "limit-stale"
     "settings-profile-verify" => fx.trouble = "verify"
     "settings-profile-quota-login" => fx.trouble = "quota-login"
     "settings-profile-quota-expiry" => fx.reset_expiry = true
@@ -2225,8 +2228,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-memory-copies" => "memory:ws1/st1"
     "settings-memories-copies" => "memories"
     "settings-memory-conflict" => "memory-doc:ws1/st1#"
-    "settings-profile" | "settings-profile-model-catalog" | "settings-profile-model-catalog-large-series" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-machine-off" | "settings-profile-machine" | "settings-profile-machine-renamed" | "settings-profile-machine-legacy" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-model-catalog" | "settings-profile-model-catalog-large-series" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-machine-off" | "settings-profile-machine" | "settings-profile-machine-renamed" | "settings-profile-machine-legacy" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-limit-hit" | "settings-profile-limit-hit-failed" | "settings-profile-limit-hit-stale" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
     "profile:ws1/st1#cc"
+    "settings-profiles-limit-hit" => "profiles"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-acp" => "profile:ws1/st1#acp1"
     "settings-profile-runtime-sse" => "profile:ws1/st1#rt-sse"
@@ -2965,6 +2969,25 @@ fn fx_cc_with(more : Array[(String, codec::Json)]) -> Array[(String, codec::Json
   { let target = more; target.extend(match fx.trouble {
     "quota" =>
     [issue("额度查询失败", "请求超时，已中止", "查不到额度不代表账号不能用。先重新查询；还是失败，再按返回的原因检查登录或网络。", "quota", "重新查询额度"), ("quota", obj([("state", str("unavailable")), ("detail", str("请求超时，已中止")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]
+    "limit-refreshing" | "limit-failed" | "limit-stale" => {
+      let state = if fx.trouble == "limit-refreshing" { "refreshing" } else if fx.trouble == "limit-failed" { "failed" } else { "stale" }
+      let detail = if state == "refreshing" { "已触及限额 · 正在刷新" } else if state == "failed" { "已触及限额 · 暂时无法更新" } else { "已触及限额" }
+      [("quota", obj([
+        ("state", str("unavailable")),
+        ("detail", str(detail)),
+        ("windows", codec::Json::Array([])),
+        ("checkedAt", codec::Json::Number(1700000000000.0, Option::None)),
+        ("limitHitAt", codec::Json::Number(1700000720000.0, Option::None)),
+        ("limitRefreshState", str(state)),
+        ("last", obj([
+          ("ago", str("12 分钟前")),
+          ("windows", codec::Json::Array([
+            obj([("label", str("5 小时")), ("mark", str("5H")), ("left", codec::Json::Number(22.0, Option::None)), ("level", str("old"))]),
+            obj([("label", str("本周")), ("mark", str("W")), ("left", codec::Json::Number(68.0, Option::None)), ("level", str("old"))]),
+          ])),
+        ])),
+      ]))]
+    }
     "verify" =>
     [issue("服务商拒绝了这个账号", fx_verify_detail, "按上面的原因到服务商处理（解除停用、完成验证等），处理后重新查询额度", "quota", "重新查询额度"), ("quota", obj([("state", str("blocked")), ("detail", str(fx_verify_detail)), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("checkText", str("账号被拒"))]
     "blocked" =>

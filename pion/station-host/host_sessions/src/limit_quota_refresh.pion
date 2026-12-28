@@ -1,0 +1,571 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+
+// Lightweight ticket-indexed in-flight quota tracking & safe asynchronous limit-triggered refresh (FB-293 PR 2):
+// - `ActiveQuotaReq` is indexed by unique monotonic `ticket` in `TokenQuotas.active_quota_reqs`, so concurrent or
+//   newer requests never overwrite each other and cleanup only removes its own `ticket`.
+// - Never swallows requests inside `submit_ask_host_limited` or cross-profile `submit_quota` (preserving all existing
+//   borrowed concurrency, `lent_anew`/`changed`/`recheck`, and `share_status_host` gate contracts).
+// - True single-flight dedup lives at the two right entrypoints:
+//   (A) `request_limit_quota_refresh` (and its at-most-once follow-up), matching by profile or shared `account_key`
+//       across `active_quota_reqs` (O(in_flight), zero disk I/O), backfilling `account_key` on cold-start polls;
+//   (B) `ProfileDoor::round` background polling, skipping redundant polls while a live request is in flight for the
+//       same profile or shared `account_key` (while consuming/rescheduling `agy.due` / `claude_due`).
+
+struct ActiveQuotaReq {
+  ticket : Int64
+  profile_id : String
+  mut account_key : String
+  login_gen : Int64
+  started_at : Int64
+  is_quota_any : Bool
+}
+
+struct LimitRefreshPending {
+  profile_id : String
+  account_key : String
+  login_gen : Int64
+  mut limit_hit_at : Int64
+  mut followup_used : Bool
+}
+
+struct ObservedAccountChange {
+  // True ONLY when already confirmed and a different non-empty account (X -> Y) is observed.
+  // When `account_unconfirmed.contains(id)` (an explicit login switch already bumped `login_gen` and this is the
+  // first confirmation of the new generation), MUST be false so we never bump a second time or wipe this gen's spent/pending.
+  switched_confirmed : Bool
+  // True whenever prior quota belongs to a previous account/generation (`unconfirmed || switched_confirmed`), so prior
+  // timestamps must never reject or attach to the new account's `last`.
+  drop_prior_quota : Bool
+  prev_acc : String
+  new_acc : String
+}
+
+fn TokenQuotas::classify_checked_account(
+  self : TokenQuotas,
+  id : String,
+  prev_check : Option[base_codec::Json],
+  new_acc_raw : String,
+) -> ObservedAccountChange {
+  let new_acc = new_acc_raw.trim()
+  if self.account_unconfirmed.contains(id) {
+    return ObservedAccountChange::{
+      switched_confirmed: false,
+      drop_prior_quota: true,
+      prev_acc: "",
+      new_acc: new_acc,
+    }
+  }
+  let prev_from_check = match prev_check { Some(pc) => field(pc, "account").trim(); None => "" }
+  let prev_acc = if prev_from_check != "" {
+    prev_from_check
+  } else {
+    self.profile_account_keys.get(id).unwrap_or("")
+  }
+  let switched = prev_acc != "" && new_acc != "" && prev_acc != new_acc
+  ObservedAccountChange::{
+    switched_confirmed: switched,
+    drop_prior_quota: switched,
+    prev_acc: prev_acc,
+    new_acc: new_acc,
+  }
+}
+
+fn ProfileDoor::drop_pending_quota_write(self : ProfileDoor, id : String) -> Unit {
+  let writes = self.tokens.status_writes
+  match writes.rows.get(id) {
+    Some(row) if row.quota_json.is_some() =>
+    if row.check_json.is_none() {
+      writes.drop(id)
+    } else {
+      writes.rows.set(id, PendingStatusRow::{ ..row, quota_json: None, quota_hour: None })
+    }
+    _ => ()
+  }
+}
+
+fn ProfileDoor::apply_account_switch_before_write(
+  self : ProfileDoor,
+  db : sql_db::Db,
+  id : String,
+  obs : ObservedAccountChange,
+  has_new_quota : Bool,
+  clear_db_quota~ : Bool = true,
+) -> Unit {
+  if !obs.switched_confirmed { return }
+  let _ = self.tokens.bump_login_generation(id)
+  self.tokens.clear_limit_refresh_failed(id, obs.prev_acc)
+  if !has_new_quota {
+    if clear_db_quota {
+      self.forget_quota_read(db, id)
+    } else {
+      self.drop_pending_quota_write(id)
+    }
+  }
+}
+
+fn limit_pending_key(profile_id : String, account_key : String) -> String {
+  if account_key != "" { "acc:" + account_key } else { "prof:" + profile_id }
+}
+
+fn TokenQuotas::cache_profile_account_key(self : TokenQuotas, id : String, acc : String) -> Unit {
+  let trimmed = acc.trim()
+  if id != "" && trimmed != "" {
+    self.profile_account_keys.set(id, trimmed)
+  }
+}
+
+// Keeps `profile_account_keys` in sync with the latest `check.account` and marks the current login generation
+// confirmed (clearing `account_unconfirmed`).
+fn TokenQuotas::sync_profile_account_key(self : TokenQuotas, id : String, acc : String) -> Unit {
+  if id == "" { return }
+  let _ = self.account_unconfirmed.remove(id)
+  let trimmed = acc.trim()
+  if trimmed != "" {
+    self.profile_account_keys.set(id, trimmed)
+  }
+}
+
+fn TokenQuotas::account_key_for_flight(
+  self : TokenQuotas,
+  id : String,
+  db~ : Option[sql_db::Db] = None,
+  prof~ : Option[base_codec::Json] = None,
+  data~ : String = "",
+) -> String {
+  if self.account_unconfirmed.contains(id) { return "" }
+  match self.profile_account_keys.get(id) {
+    Some(a) if a != "" => return a
+    _ => ()
+  }
+  let mut has_pending_check = false
+  match self.status_writes.rows.get(id) {
+    Some(row) => match row.check_json {
+      Some((raw, _)) => {
+        has_pending_check = true
+        let a = match base_codec::json_parse(raw) { Ok(j) => field(j, "account").trim(); Err(_) => "" }
+        if a != "" {
+          self.profile_account_keys.set(id, a)
+          return a
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
+  if !has_pending_check {
+    match db {
+      Some(d) => {
+        let a = stored_account_key(d, id).unwrap_or("").trim()
+        if a != "" {
+          self.profile_account_keys.set(id, a)
+          return a
+        }
+      }
+      None => ()
+    }
+  }
+  // P1-2 + P2-5: cold-start Codex subscription fallback (local & borrowed; same `account_id+sub` key as failover,
+  // cached once per login gen).
+  match prof {
+    Some(p) if data != "" && field(p, "runtime") == "codex" && dec_access_kind(p) == "subscription" => {
+      let dp = driver_profile_of_json(p)
+      match codex_login_account(station_drivers::Profile::{ ..dp, home: home_of_profile(data, p) }) {
+        Some(a) if a != "" => {
+          self.profile_account_keys.set(id, a)
+          return a
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  ""
+}
+
+fn TokenQuotas::register_active_quota_req(
+  self : TokenQuotas,
+  ticket : Int64,
+  profile_id : String,
+  account_key : String,
+  login_gen : Int64,
+  started_at : Int64,
+  is_quota_any~ : Bool = false,
+) -> Unit {
+  if ticket <= 0L { return }
+  if account_key != "" { self.profile_account_keys.set(profile_id, account_key) }
+  self.active_quota_reqs.set(ticket, ActiveQuotaReq::{
+    ticket: ticket,
+    profile_id: profile_id,
+    account_key: account_key,
+    login_gen: login_gen,
+    started_at: started_at,
+    is_quota_any: is_quota_any,
+  })
+}
+
+fn TokenQuotas::take_active_quota_req(self : TokenQuotas, ticket : Int64) -> Option[ActiveQuotaReq] {
+  if ticket <= 0L { return None }
+  let req = self.active_quota_reqs.get(ticket)
+  let _ = self.active_quota_reqs.remove(ticket)
+  req
+}
+
+fn TokenQuotas::remove_active_quota_req(self : TokenQuotas, ticket : Int64) -> Unit {
+  if ticket > 0L { let _ = self.active_quota_reqs.remove(ticket) }
+}
+
+// Scans the tiny in-flight table (`active_quota_reqs`, O(in_flight), zero disk I/O) for a live request covering
+// `id` or shared `account_key`. When a cold-start poll for `id` had `account_key == ""` and a later limit-hit
+// provides `account_key != ""`, backfills `r.account_key` in place.
+fn TokenQuotas::find_live_quota_req(self : TokenQuotas, id : String, account_key : String) -> Option[ActiveQuotaReq] {
+  let acc = if account_key != "" { account_key } else { self.profile_account_keys.get(id).unwrap_or("") }
+  let mut best : Option[ActiveQuotaReq] = None
+  for t in self.active_quota_reqs.keys() {
+    match self.active_quota_reqs.get(t) {
+      Some(r) => {
+        if r.login_gen != self.login_generation_of(r.profile_id) { continue }
+        if r.is_quota_any && !self.quota_current(r.profile_id, r.ticket) { continue }
+        let same_prof = r.profile_id == id
+        let same_acc = acc != "" && (r.account_key == acc || self.profile_account_keys.get(r.profile_id) == Some(acc))
+        if same_prof || same_acc {
+          if same_prof && acc != "" && r.account_key == "" {
+            r.account_key = acc
+          }
+          match best {
+            Some(prev) if prev.started_at >= r.started_at => ()
+            _ => best = Some(r)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  best
+}
+
+fn TokenQuotas::has_live_quota_req(self : TokenQuotas, id : String, account_key : String) -> Bool {
+  self.find_live_quota_req(id, account_key).is_some()
+}
+
+fn TokenQuotas::is_profile_quota_in_flight(self : TokenQuotas, id : String, account_key~ : String = "") -> Bool {
+  if self.has_live_quota_req(id, account_key) { return true }
+  self.quota_in_flight.contains(id)
+  || self.probing.contains(id)
+  || self.borrowed.lent_gate.in_flight_quota.contains(id)
+}
+
+fn TokenQuotas::clear_limit_refresh_for_profile(self : TokenQuotas, id : String) -> Unit {
+  let acc = self.profile_account_keys.get(id).unwrap_or("")
+  let _ = self.profile_account_keys.remove(id)
+  self.account_unconfirmed.set(id, true)
+  let _ = self.borrowed.lent_gate.rechecking_borrowed.remove(id)
+  if acc != "" {
+    let _ = self.limit_refresh_failed_at.remove("acc:" + acc)
+  }
+  let _ = self.limit_refresh_failed_at.remove(id)
+  // Keep `active_quota_reqs` entries intact so late responses (e.g. `HostSaid`) can still match their `ticket`
+  // and detect `r.login_gen != login_generation_of(id)` before touching SQLite; `find_live_quota_req` already
+  // filters out stale generations.
+  let drop_pending : Array[String] = []
+  for k in self.limit_refresh_pending.keys() {
+    match self.limit_refresh_pending.get(k) {
+      Some(p) if p.profile_id == id => drop_pending.push(k)
+      _ => ()
+    }
+  }
+  for k in drop_pending { let _ = self.limit_refresh_pending.remove(k) }
+}
+
+fn TokenQuotas::fail_limit_refresh_for_req(self : TokenQuotas, id : String, account_key : String, now_ms : Int64) -> Unit {
+  self.limit_refresh_failed_at.set(id, now_ms)
+  if account_key != "" {
+    self.limit_refresh_failed_at.set("acc:" + account_key, now_ms)
+    let _ = self.limit_refresh_pending.remove("acc:" + account_key)
+  }
+  let _ = self.limit_refresh_pending.remove("prof:" + id)
+  let drop : Array[String] = []
+  for k in self.limit_refresh_pending.keys() {
+    match self.limit_refresh_pending.get(k) {
+      Some(p) if p.profile_id == id => drop.push(k)
+      _ => ()
+    }
+  }
+  for k in drop { let _ = self.limit_refresh_pending.remove(k) }
+  self.round_wrote_status = true
+}
+
+fn TokenQuotas::clear_limit_refresh_failed(self : TokenQuotas, id : String, account_key : String) -> Unit {
+  let _ = self.limit_refresh_failed_at.remove(id)
+  if account_key != "" { let _ = self.limit_refresh_failed_at.remove("acc:" + account_key) }
+}
+
+// Validates all safety guardrails before dispatching a limit-triggered quota refresh.
+// Reuses caller-provided `prof_entry` when present to avoid extra `config.json` reads on the actor hot path.
+fn ProfileDoor::can_limit_quota_refresh(
+  self : ProfileDoor,
+  w_opt : Option[World],
+  db : sql_db::Db,
+  id : String,
+  now_ms : Int64,
+  prof_entry~ : Option[base_codec::Json] = None,
+) -> Option[base_codec::Json] {
+  let p = match prof_entry {
+    Some(e) => e
+    None => match profile_from_config(w_opt, self.data, id) {
+      Some(p) => p
+      None => return None
+    }
+  }
+  if prop(p, "enabled") is Bool(false) { return None }
+  if dec_access_kind(p) != "subscription" { return None }
+  if (match self.share { Some(sh) => sh.is_profile_moving(id); None => false }) { return None }
+  if self.is_borrow_unavailable(db, id) { return None }
+  if self.quota_polling_paused(db, id) { return None }
+  let (_, quota) = self.status_of_with_pending(db, id)
+  if (match quota { Some(q) => prop(q, "restricted") is Bool(true); None => false }) {
+    return None
+  }
+  if self.tokens.quota_backed_off(id, now_ms) { return None }
+  if !is_borrowed(p) {
+    if local_claude_subscription(p) {
+      match local_claude_setup_token_state_at(self.data, p, now_ms) {
+        StCredError => return None
+        StSetup => ()
+        StNotSetup => match self.tokens.claude_due.get(id) {
+          Some(due) if now_ms < due => return None
+          _ => ()
+        }
+      }
+    }
+    if local_agy_subscription(p) {
+      match self.tokens.agy.due.get(id) {
+        Some(due) if now_ms < due => return None
+        _ => ()
+      }
+    }
+  }
+  Some(p)
+}
+
+fn ProfileDoor::dispatch_limit_quota_refresh(
+  self : ProfileDoor,
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  id : String,
+  p : base_codec::Json,
+  now_ms : Int64,
+) -> Bool {
+  if is_borrowed(p) {
+    return self.submit_ask_host_limited(id, false, None, host_override=field(prop(p, "share"), "host"), now_ms~, db=Some(db), prof=Some(p))
+  }
+  match local_claude_setup_token_state_at(self.data, p, now_ms) {
+    StCredError => return false
+    StSetup => {
+      // Strictly never `QuotaAny` (would write `unsupported`) and never `manual=true`.
+      return self.token_quota_at(w_opt, db, owner, id, false, None, now_ms, prof_opt=Some(p)).is_none()
+    }
+    StNotSetup => ()
+  }
+  self.submit_quota(id, p, None, now_ms~, db=Some(db))
+}
+
+// Requests a safe asynchronous single-flight quota refresh when `id` (`account_key`) hits a real subscription limit.
+// Returns `true` if a new off-actor refresh was dispatched immediately; `false` if skipped or coalesced with an
+// existing live request (recording a pending one-shot follow-up if the in-flight request started before `now_ms`).
+fn ProfileDoor::request_limit_quota_refresh(
+  self : ProfileDoor,
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  id : String,
+  account_key : String,
+  now_ms : Int64,
+  prof_entry~ : Option[base_codec::Json] = None,
+) -> Bool {
+  let unconfirmed = self.tokens.account_unconfirmed.contains(id)
+  let p = match self.can_limit_quota_refresh(w_opt, db, id, now_ms, prof_entry~) {
+    Some(p) => p
+    None => return false
+  }
+  let resolved_acc = if unconfirmed {
+    ""
+  } else {
+    self.tokens.account_key_for_flight(id, db=Some(db), prof=Some(p), data=self.data)
+  }
+  let eff_acc = if unconfirmed {
+    ""
+  } else if resolved_acc != "" {
+    resolved_acc
+  } else if account_key != "" && account_key != id {
+    self.tokens.cache_profile_account_key(id, account_key)
+    account_key
+  } else {
+    ""
+  }
+  let login_gen = self.tokens.login_generation_of(id)
+  let pkey = limit_pending_key(id, eff_acc)
+  match self.tokens.find_live_quota_req(id, eff_acc) {
+    Some(live) => {
+      if live.started_at < now_ms {
+        match self.tokens.limit_refresh_pending.get(pkey) {
+          Some(existing) => {
+            if now_ms > existing.limit_hit_at { existing.limit_hit_at = now_ms }
+          }
+          None => {
+            self.tokens.limit_refresh_pending.set(pkey, LimitRefreshPending::{
+              profile_id: id,
+              account_key: eff_acc,
+              login_gen: login_gen,
+              limit_hit_at: now_ms,
+              followup_used: false,
+            })
+          }
+        }
+      }
+      return false
+    }
+    None => ()
+  }
+  let dispatched = self.dispatch_limit_quota_refresh(w_opt, db, owner, id, p, now_ms)
+  if dispatched {
+    self.tokens.clear_limit_refresh_failed(id, eff_acc)
+    self.tokens.limit_refresh_pending.set(pkey, LimitRefreshPending::{
+      profile_id: id,
+      account_key: eff_acc,
+      login_gen: login_gen,
+      limit_hit_at: now_ms,
+      followup_used: true,
+    })
+  }
+  dispatched
+}
+
+fn TokenQuotas::find_limit_pending(self : TokenQuotas, id : String, acc : String) -> Option[(String, LimitRefreshPending)] {
+  if acc != "" {
+    let k = "acc:" + acc
+    match self.limit_refresh_pending.get(k) {
+      Some(p) => return Some((k, p))
+      None => ()
+    }
+  }
+  let pk = "prof:" + id
+  match self.limit_refresh_pending.get(pk) {
+    Some(p) => Some((pk, p))
+    None => None
+  }
+}
+
+// Called when a current quota/probe/borrowed-status request for `id` settles.
+// Operates strictly in O(in_flight) with zero disk/config scans.
+fn ProfileDoor::on_limit_quota_settled(
+  self : ProfileDoor,
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  id : String,
+  acc_in : String,
+  checked_at : Int64,
+  failed : Bool,
+  now_ms : Int64,
+  prof_opt~ : Option[base_codec::Json] = None,
+) -> Bool {
+  let acc = if acc_in != "" { acc_in } else { self.tokens.profile_account_keys.get(id).unwrap_or("") }
+  let mut card_moved = false
+  match self.tokens.find_limit_pending(id, acc) {
+    Some((pkey, pending)) => {
+      let target_id = pending.profile_id
+      let target_acc = if acc != "" { acc } else { pending.account_key }
+      let cur_gen = self.tokens.login_generation_of(target_id)
+      if cur_gen != pending.login_gen {
+        let _ = self.tokens.limit_refresh_pending.remove(pkey)
+        card_moved = true
+      } else if failed || self.tokens.quota_backed_off(target_id, now_ms) || self.tokens.quota_backed_off(id, now_ms) {
+        self.tokens.fail_limit_refresh_for_req(target_id, target_acc, now_ms)
+        if id != target_id { self.tokens.limit_refresh_failed_at.set(id, now_ms) }
+        card_moved = true
+      } else if checked_at >= pending.limit_hit_at {
+        self.tokens.clear_limit_refresh_failed(target_id, target_acc)
+        if id != target_id { let _ = self.tokens.limit_refresh_failed_at.remove(id) }
+        let _ = self.tokens.limit_refresh_pending.remove(pkey)
+        card_moved = true
+      } else if !pending.followup_used {
+        // Pre-limit in-flight response (`checked_at < limit_hit_at`):
+        // - If another live request started >= limit_hit_at, consume followup_used and wait for it;
+        // - If another pre-limit live request is still in flight, keep followup_used=false and wait for the last one;
+        // - Only when no live request remains, dispatch the at-most-once follow-up.
+        match self.tokens.find_live_quota_req(target_id, target_acc) {
+          Some(live) if live.started_at >= pending.limit_hit_at => {
+            pending.followup_used = true
+            card_moved = true
+          }
+          Some(_) => ()
+          None => {
+            pending.followup_used = true
+            match self.can_limit_quota_refresh(w_opt, db, target_id, now_ms, prof_entry=if target_id == id && prof_opt.is_some() { prof_opt } else { None }) {
+              Some(prof) => {
+                if !self.dispatch_limit_quota_refresh(w_opt, db, owner, target_id, prof, now_ms) {
+                  let _ = self.tokens.limit_refresh_pending.remove(pkey)
+                }
+                card_moved = true
+              }
+              None => {
+                let _ = self.tokens.limit_refresh_pending.remove(pkey)
+                card_moved = true
+              }
+            }
+          }
+        }
+      } else {
+        let _ = self.tokens.limit_refresh_pending.remove(pkey)
+        card_moved = true
+      }
+    }
+    None => {
+      if failed {
+        if has_active_spent_for_profile(owner, id, acc, now_ms) {
+          self.tokens.limit_refresh_failed_at.set(id, now_ms)
+          if acc != "" { self.tokens.limit_refresh_failed_at.set("acc:" + acc, now_ms) }
+          card_moved = true
+        }
+      } else if checked_at > 0L {
+        let f_id = self.tokens.limit_refresh_failed_at.get(id).unwrap_or(0L)
+        let f_acc = if acc != "" { self.tokens.limit_refresh_failed_at.get("acc:" + acc).unwrap_or(0L) } else { 0L }
+        let failed_at = if f_id >= f_acc { f_id } else { f_acc }
+        if failed_at > 0L {
+          if checked_at >= failed_at {
+            self.tokens.clear_limit_refresh_failed(id, acc)
+            card_moved = true
+          }
+        } else if has_active_spent_for_profile(owner, id, acc, now_ms) {
+          card_moved = true
+        }
+      }
+    }
+  }
+  if card_moved { self.tokens.round_wrote_status = true }
+  card_moved
+}
+
+fn has_active_spent_for_profile(owner : TurnOwner, id : String, acc : String, now_ms : Int64) -> Bool {
+  for k in circuit_keys(id, acc) {
+    if !owner.failover.spent_api.get(k).unwrap_or(false) && !owner.failover.spent_admin.contains(k) {
+      match owner.failover.spent_until.get(k) {
+        Some(u) if u > now_ms => return true
+        _ => ()
+      }
+    }
+    for g in ["gemini", "3p"] {
+      let gk = spent_key(k, g)
+      if !owner.failover.spent_api.get(gk).unwrap_or(false) && !owner.failover.spent_admin.contains(gk) {
+        match owner.failover.spent_until.get(gk) {
+          Some(u) if u > now_ms => return true
+          _ => ()
+        }
+      }
+    }
+  }
+  false
+}

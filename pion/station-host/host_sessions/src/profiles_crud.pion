@@ -213,10 +213,10 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
         let _ = self.tokens.borrowed.auth_revoked.remove(id)
         let _ = self.tokens.borrowed.turn_auth_revoked.remove(id)
         self.login_cooldown.clear(id)
-        if is_local_claude_setup_token(w, self.data, next_prof) {
-          let _ = self.token_quota(w, db, owner, id, false, None)
-        } else {
-          let _ = self.submit_quota(id, next_prof, None)
+        match local_claude_setup_token_state_at(self.data, next_prof, clock_now_ms(w)) {
+          StSetup => { let _ = self.token_quota(w, db, owner, id, false, None) }
+          StCredError => ()
+          StNotSetup => { let _ = self.submit_quota(id, next_prof, None, db=Some(db)) }
         }
       }
       if field(next_prof,"runtime") == "acp" && (applied_keys.contains("acp") || applied_keys.contains("env") || applied_keys.contains("home")) {

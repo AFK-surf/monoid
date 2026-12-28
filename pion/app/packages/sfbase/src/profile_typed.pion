@@ -165,6 +165,9 @@ pub fn profile_quota_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfil
     machines: pt_opt_rows(pt_profile_machines_of(v)),
     time: pt_opt_fields(pt_opt_agos(v, "time")),
     last: quota_last_of(settings::field(v, "last")),
+    limit_hit_at: ct_opt_i64(v, "limitHitAt"),
+    limit_refresh_state: ct_opt_text(v, "limitRefreshState"),
+    limit_scope: ct_opt_text(v, "limitScope"),
   })
 }
 
@@ -189,6 +192,9 @@ pub fn quota_shown_of(q : core_bus::TypedQuota) -> core_bus::TypedProfileQuota {
     machines: Option::None,
     time: Option::None,
     last: q.last,
+    limit_hit_at: q.limit_hit_at,
+    limit_refresh_state: q.limit_refresh_state,
+    limit_scope: q.limit_scope,
   }
 }
 

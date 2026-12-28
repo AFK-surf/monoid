@@ -273,6 +273,12 @@ fn conform_quota_mpv(raw : base_codec::Json, lang : String, times : Bool) -> bas
         }
         _ => ()
       }
+      match base_codec::json_get(raw, "limitHitAt") {
+        Some(base_codec::Json::Num(n, r)) => out.push(("limitHitAt", base_codec::Json::Num(n, r)))
+        _ => ()
+      }
+      push_opt_str(out, "limitRefreshState", j_opt_str(raw, "limitRefreshState"))
+      push_opt_str(out, "limitScope", j_opt_str(raw, "limitScope"))
       base_codec::json_obj(out)
     }
     _ => base_codec::json_null()
