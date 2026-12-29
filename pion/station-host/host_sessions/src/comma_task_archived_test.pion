@@ -3,19 +3,29 @@
 // it is: words it took before, words answered before, an empty Message, its own.
 
 import "base_codec"
+import "host_connects"
 import "sql_db"
 import "station_store"
 import "station_sys"
 
-// One Message of a Task, by a person or (`session` named) by an agent's session.
-fn cta_message(seq : Int, text : String, session : String = "") -> String {
-  let author = if session != "" { "{\"session\":\"" + session + "\"}" } else { "{\"kind\":\"person\",\"id\":\"lin@example.com\"}" }
+let CTA_CONNECT : String = "{\"id\":\"cm1\",\"kind\":\"comma\",\"workspace\":\"ws1\",\"enabled\":true,\"comma\":{},\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"cc-1\"]}}"
+
+// One Message of a Task, by a person or (`session` said) by an agent's session.
+fn cta_message(seq : Int, text : String, session : Option[String] = None) -> String {
+  let author = match session { Some(s) => "{\"session\":\"" + s + "\"}"; None => "{\"kind\":\"person\",\"id\":\"lin@example.com\"}" }
   "[{\"seq\":" + seq.to_string() + ",\"id\":\"m" + seq.to_string() + "\",\"text\":\"" + text + "\",\"author\":" + author + "}]"
+}
+
+// Messages `seqs` of a Task in one put, by a person.
+fn cta_words(seqs : Array[Int]) -> String {
+  let out : Array[String] = []
+  for seq in seqs { let one = cta_message(seq, "words " + seq.to_string()); out.push(one.slice(1, one.length() - 1)) }
+  "[" + out.join(",") + "]"
 }
 
 test "new words in a Comma Task bring back its chat, one archived by hand too, and nothing else does" (w : World) {
   station_sys::set_world(w)
-  let (dir, db, owner) = ctr_station("archived", CTR_TWO, "{\"id\":\"cm1\",\"kind\":\"comma\",\"workspace\":\"ws1\",\"enabled\":true,\"comma\":{},\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"cc-1\"]}}")
+  let (dir, db, owner) = ctr_station("archived", CTR_TWO, CTA_CONNECT)
   let key = "cm1:TASK:1.1"
   let put = fn(msgs : String, answered : Int64) -> Unit { let _ = ctr_put(w, dir, db, owner, "1.1", "{}", "", msgs~, answered~) }
   let took = fn() -> String {
@@ -37,11 +47,11 @@ test "new words in a Comma Task bring back its chat, one archived by hand too, a
     if hidden { let _ = da_ok(db.run("UPDATE threads SET hidden_at=100, hidden_by='manual'", []), how) }
     let away = lb_put_away(db, key)
     debug_assert(away.0 == (by != "") && (!hidden || away.1), how + ": out of the lists")
-    // (words it took, a retry of Comma's; words answered before; an empty Message; its own)
+    // (words it took, a retry of Comma's; words answered before; an empty Message; its own; a session's that is not named)
     put(cta_message(seq, "the second"), 1L)
     put(cta_message(seq + 1, "answered before"), (seq + 1).to_int64())
     put(cta_message(seq + 1, ""), 1L)
-    put(cta_message(seq + 1, "its own", session=key), 1L)
+    for session in [key, "", " "] { put(cta_message(seq + 1, "an agent's", session=Some(session)), 1L) }
     debug_assert(lb_put_away(db, key) == away, how + ": nothing new brings it back")
     debug_assert(took() == "", how + ": nothing new to give")
     seq = seq + 1
@@ -49,6 +59,85 @@ test "new words in a Comma Task bring back its chat, one archived by hand too, a
     debug_assert(lb_put_away(db, key) == (false, false), how + ": shown again")
     let given = took()
     debug_assert(given == key + ": words " + seq.to_string(), how + ": given " + given)
+  }
+  ctr_done(dir, db)
+}
+
+// The archived chat of session `key` put away in its cloud archive, as host_upkeep does it: its last entry alone is left
+// here. The rows that its archive holds.
+fn cta_cold(db : sql_db::Db, key : String) -> Array[(String, base_codec::Json)] {
+  let conv = da_ok(station_store::cloud_conversation(db, key), "its conversation")
+  let held : Array[(String, base_codec::Json)] = []
+  let kept = station_store::cloud_rows(db, conv, fn(rows : Array[station_store::CloudRow]) -> Result[Unit, String] {
+    for r in rows { held.push((r.table, r.row)) }
+    Ok(())
+  })
+  debug_assert(kept.is_ok(), "its archive")
+  let plan = station_store::CloudEvictPlan::{
+    anchor: key, members: [key], threads: conv.threads, max_archived_at: conv.max_archived_at, max_n: conv.max_n, targets: [],
+    evicted_threads: [], evicted_sessions: [], max_touched_at: -1L, transcripts: [], receipt: None,
+  }
+  debug_assert(da_ok(station_store::cloud_evict(db, plan, 200L), "put away"), "in its cloud archive")
+  held
+}
+
+test "words given again to a Comma Task whose chat is in its cloud archive wait for its entries, new ones do not" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner) = ctr_station("cold", CTR_TWO, CTA_CONNECT)
+  let tasks = dir + "/comma-tasks.json"
+  let start = host_connects::CommaTaskStart::{ requester: "", title: "", runtime: None, model: None, memory: None, extra: [] }
+  // The words it took, how far Comma then said it gave (None: it did not), whether the station's own words came last;
+  // those given once its chat is away, whether they wait for its entries, and what its agent is given of them.
+  let cases : Array[(String, Array[Int], Option[Int64], Bool, Array[Int], Bool, String)] = [
+    ("given again", [1, 2], Some(2L), false, [1, 2], true, ""),
+    ("given again, how far not said", [1, 2], None, false, [1, 2], true, ""),
+    ("late, within what it gave", [1, 2], Some(3L), false, [3], true, "words 3"),
+    ("given again with new ones", [1, 2], Some(2L), false, [1, 2, 3], true, "words 3"),
+    ("new, after words of the station's", [1, 2], Some(2L), true, [3], true, "words 3"),
+    ("new", [1, 2], Some(2L), false, [3], false, "words 3"),
+    ("new, how far not said", [1, 2], None, false, [3, 4], false, "words 3 | words 4"),
+  ]
+  for i, r in cases {
+    let (how, first, through, own_last, again, waits, given) = r
+    let task = "1." + (i + 1).to_string()
+    let key = "cm1:TASK:" + task
+    let put = fn(seqs : Array[Int]) -> Result[String, String] { ctr_ask(w, dir, db, owner, task, "{}", "", cta_words(seqs), 0L) }
+    // What its agent is given now, and that it took it.
+    let took = fn() -> String {
+      let said = lb_given(db).replace(key + ": ", "")
+      let _ = da_ok(db.run("UPDATE deliveries SET delivered_at=1 WHERE delivered_at IS NULL", []), "taken")
+      said
+    }
+    let asked = fn() -> String { RESTORES.with_lock(fn(held) { held.get(key).unwrap_or("not asked") }) }
+    debug_assert(host_connects::comma_tasks_invited(tasks, "cm1", task, start, 0L, None, workspace="ws1").is_ok(), how + ": its record")
+    debug_assert(put(first).is_ok() && took() == "words 1 | words 2", how + ": its first words")
+    debug_assert(host_connects::comma_tasks_given(tasks, "cm1", task, through, None, None).is_ok(), how + ": how far it gave")
+    let tid = match db.first("SELECT thread FROM thread_sessions WHERE session=?1", [base_codec::json_str(key)]) { Ok(Some(row)) => da_ok(row_id(row, "thread"), how); _ => panic(how) }
+    // (its ts is the station's clock, one that began anew here, so that it is no greater than Comma's numbers)
+    if own_last { let _ = da_ok(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?1,3,'2.123456','message','station','','its account changed',90)", [sql_db::int64_to_json(tid)]), how) }
+    let _ = da_ok(station_store::archive_session(db, key, 100L, by=station_store::MANUAL), how)
+    let entries = fn() -> Int { br_count(db, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1", params=[sql_db::int64_to_json(tid)]) }
+    let whole = entries()
+    let held = cta_cold(db, key)
+    debug_assert(entries() == 1, how + ": its last entry alone is here")
+    // (why the archive was not read for words refused before: no news of what comes now)
+    RESTORES.with_lock(fn(held) { held.set(key, "an old reason") })
+    let said = put(again)
+    if waits {
+      debug_assert(said == Err("this Task's chat is coming back from its cloud archive: give this again"), how + ": refused for now")
+      debug_assert(took() == "" && entries() == 1 && lb_put_away(db, key).0, how + ": nothing of it kept, still archived")
+    } else {
+      debug_assert(said == Ok("{}") && took() == given && lb_put_away(db, key) == (false, false), how + ": given at once")
+    }
+    // Its archive is asked for now, for these words or for its next turn. (No archive is read in a test: it says so.)
+    debug_assert(asked().contains("in its cloud archive"), how + ": the archive is asked: " + asked())
+    // Its entries are back. What Comma gives again, as it does what was refused, is known by them.
+    let _ = da_ok(station_store::cloud_restore_rows(db, [tid], held), how)
+    let _ = da_ok(station_store::cloud_chat_back(db, [tid]), how)
+    let _ = da_ok(station_store::cloud_transcripts_back(db, [key]), how)
+    debug_assert(put(again) == Ok("{}") && took() == (if waits { given } else { "" }), how + ": given once")
+    debug_assert(lb_put_away(db, key).0 == (given == ""), how + ": shown again for new words alone")
+    debug_assert(entries() == whole + (if given == "" { 0 } else { given.split(" | ").length() }), how + ": each kept once")
   }
   ctr_done(dir, db)
 }

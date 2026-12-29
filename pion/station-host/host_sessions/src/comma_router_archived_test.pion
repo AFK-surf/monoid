@@ -14,9 +14,10 @@ import "station_sys"
 
 let CRA_REFUSED : String = "This chat was archived manually and can't receive messages. Restore it from the archive first."
 
-// The write of `text` under `key` to chat `chat` as the store takes it: its number, or why not.
-fn cra_write(db : sql_db::Db, data : String, chat : Int64, key : String, text : String, card~ : Option[Int64] = None) -> String {
-  match comma_router_say_in_db(db, data, "ws1", chat, "cm", "st1/cm", text, "cm:" + key, "Lin", card.is_some(), card, "lin@example.com", 1000L) {
+// The write of `text` under `key` to chat `chat` as the store takes it, one that closes `card` or (`reply`) answers it:
+// its number, or why not.
+fn cra_write(db : sql_db::Db, data : String, chat : Int64, key : String, text : String, card~ : Option[Int64] = None, reply~ : Bool = false) -> String {
+  match comma_router_say_in_db(db, data, "ws1", chat, "cm", "st1/cm", text, "cm:" + key, "Lin", card.is_some() && !reply, card, "lin@example.com", 1000L) {
     Ok((n, _, once)) => {
       match once { Some(id) => debug_assert(comma_router_complete_once(db, id, key).is_ok(), "answered"); None => () }
       n.to_string()
@@ -138,6 +139,9 @@ test "a Router's write to a chat that none of its agents hears any more is refus
     let _ = da_ok(db.run("UPDATE thread_sessions SET left_at=50 WHERE thread=1 AND session='a'", []), "a left")
     if b_is == station_store::MANUAL || b_is == station_store::AUTO { let _ = da_ok(station_store::archive_session(db, "b", 100L, by=b_is), "archived") }
     let kept = cra_rows(db)
+    // (a card that waits no longer is said first, as the Router asks for it to be shown again)
+    let stale = cra_write(db, root, 1L, tag + " stale", "please check", card=Some(9L), reply=true)
+    debug_assert(stale.starts_with("stale_card: ") && cra_rows(db) == kept, tag + ": an old card: " + stale)
     let said = cra_write(db, root, 1L, tag, "please check")
     let to = match db.first("SELECT COALESCE(group_concat(session),'') AS to_ FROM deliveries WHERE thread=1", []) { Ok(Some(r)) => text_column(r, "to_"); _ => panic(tag) }
     if given == "" {
