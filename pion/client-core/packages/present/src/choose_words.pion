@@ -535,14 +535,14 @@ pub fn time_until(ms : Double, now : Int64, lang : String) -> String {
     return if minutes <= 1L {
       i18n::tr(lang, "core-logic.format.until.minute")
     } else {
-      i18n::tr(lang, "core-logic.format.until.minutes", args=[("n", minutes.to_string())])
+      i18n::tr1(lang, "core-logic.format.until.minutes", "n", minutes.to_string())
     }
   }
   let hours = ch_round(minutes.to_double() / 60.0)
   if hours < 48L {
-    return i18n::tr(lang, "core-logic.format.until.hours", args=[("n", hours.to_string())])
+    return i18n::tr1(lang, "core-logic.format.until.hours", "n", hours.to_string())
   }
-  i18n::tr(lang, "core-logic.format.until.days", args=[("n", ch_round(hours.to_double() / 24.0).to_string())])
+  i18n::tr1(lang, "core-logic.format.until.days", "n", ch_round(hours.to_double() / 24.0).to_string())
 }
 
 // ── reasoning.ts ──
@@ -1169,11 +1169,11 @@ pub fn legacy_codex_quota(p : base_codec::Json, lang : String) -> base_codec::Js
     None => "undefined"
   }
   let words = match kind {
-    "blocked" => i18n::tr(lang, "core-views.present.trouble.codex_blocked", args=[("status", status_text)])
-    "login" => i18n::tr(lang, "core-views.present.trouble.codex_login", args=[("status", status_text)])
-    "network" => i18n::tr(lang, "core-views.present.trouble.codex_network", args=[("status", status_text)])
-    "status" => i18n::tr(lang, "core-views.present.trouble.codex_status", args=[("status", status_text)])
-    _ => i18n::tr(lang, "core-views.present.trouble.codex_failed", args=[("status", status_text)])
+    "blocked" => i18n::tr1(lang, "core-views.present.trouble.codex_blocked", "status", status_text)
+    "login" => i18n::tr1(lang, "core-views.present.trouble.codex_login", "status", status_text)
+    "network" => i18n::tr1(lang, "core-views.present.trouble.codex_network", "status", status_text)
+    "status" => i18n::tr1(lang, "core-views.present.trouble.codex_status", "status", status_text)
+    _ => i18n::tr1(lang, "core-views.present.trouble.codex_failed", "status", status_text)
   }
   let with_state = cj_with(q, "state", base_codec::json_str(if kind == "blocked" { "blocked" } else { "unavailable" }))
   cj_with(with_state, "detail", base_codec::json_str(words))

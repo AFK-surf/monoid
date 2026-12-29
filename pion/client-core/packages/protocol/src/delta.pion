@@ -462,17 +462,39 @@ fn key_text(k : base_codec::Json) -> String {
     base_codec::Json::Str(s) => if key_str_marked(s) { "\u{2}" + s } else { s }
     base_codec::Json::Null => KEY_NULL
     base_codec::Json::Bool(b) => if b { KEY_TRUE } else { KEY_FALSE }
-    base_codec::Json::Num(d, repr) => "\u{1}" + base_codec::json_num_repr(d, repr)
-    base_codec::Json::Arr(xs) => {
-      let sb = StringBuilder::with_capacity(32)
-      sb.write_byte(3 as Byte)
-      for x in xs {
-        key_write_item(sb, x)
+    base_codec::Json::Num(d, repr) =>
+    if key_num_plain(d, repr) {
+      let sb = StringBuilder::new()
+      sb.write_byte(1 as Byte)
+      let v = d.to_int64()
+      if v < 0L {
+        sb.write_byte(45 as Byte)
+      }
+      let u = if v < 0L { -v } else { v }
+      let mut p = 1L
+      while u / p >= 10L {
+        p = p * 10L
+      }
+      while p > 0L {
+        sb.write_byte((48 + ((u / p) % 10L).to_int()) as Byte)
+        p = p / 10L
       }
       sb.to_string()
+    } else {
+      "\u{1}" + base_codec::json_num_repr(d, repr)
     }
+    base_codec::Json::Arr(xs) => key_text_arr(xs)
     base_codec::Json::Obj(_) => "\u{1}" + base_codec::json_stringify(k)
   }
+}
+
+fn key_text_arr(xs : Array[base_codec::Json]) -> String {
+  let sb = StringBuilder::with_capacity(32)
+  sb.write_byte(3 as Byte)
+  for x in xs {
+    key_write_item(sb, x)
+  }
+  sb.to_string()
 }
 
 /// An array key's item `x`: the length of its text, `:`, and its text (`key_text`), a string's and an integer's
@@ -512,12 +534,52 @@ fn key_text_of(item : base_codec::Json, fields : Array[String]) -> String {
       None => KEY_NULL
     }
   }
-  let sb = StringBuilder::with_capacity(32)
+  let sb = StringBuilder::new()
   sb.write_byte(3 as Byte)
   for f in fields {
     match base_codec::json_get(item, f) {
-      Some(v) => key_write_item(sb, v)
-      None => key_write_item(sb, base_codec::json_null())
+      Some(v) =>
+      match v {
+        base_codec::Json::Str(s) => {
+          let marked = key_str_marked(s)
+          let x = (s.length() + (if marked { 1 } else { 0 })).to_int64()
+          let mut p = 1L
+          while x / p >= 10L { p = p * 10L }
+          while p > 0L { sb.write_byte((48 + ((x / p) % 10L).to_int()) as Byte); p = p / 10L }
+          sb.write_byte(58 as Byte)
+          if marked { sb.write_byte(2 as Byte) }
+          sb.write_string(s)
+        }
+        base_codec::Json::Num(d, repr) if key_num_plain(d, repr) => {
+          let iv = d.to_int64()
+          let u = if iv < 0L { -iv } else { iv }
+          let mut dlen = 2 + (if iv < 0L { 1 } else { 0 })
+          let mut q = u
+          while q >= 10L { dlen += 1; q = q / 10L }
+          let x = dlen.to_int64()
+          let mut p = 1L
+          while x / p >= 10L { p = p * 10L }
+          while p > 0L { sb.write_byte((48 + ((x / p) % 10L).to_int()) as Byte); p = p / 10L }
+          sb.write_byte(58 as Byte)
+          sb.write_byte(1 as Byte)
+          if iv < 0L { sb.write_byte(45 as Byte) }
+          let mut p2 = 1L
+          while u / p2 >= 10L { p2 = p2 * 10L }
+          while p2 > 0L { sb.write_byte((48 + ((u / p2) % 10L).to_int()) as Byte); p2 = p2 / 10L }
+        }
+        base_codec::Json::Null => sb.write_string("5:\u{1}null")
+        base_codec::Json::Bool(b) => sb.write_string(if b { "5:\u{1}true" } else { "6:\u{1}false" })
+        _ => {
+          let t = key_text(v)
+          let x = t.length().to_int64()
+          let mut p = 1L
+          while x / p >= 10L { p = p * 10L }
+          while p > 0L { sb.write_byte((48 + ((x / p) % 10L).to_int()) as Byte); p = p / 10L }
+          sb.write_byte(58 as Byte)
+          sb.write_string(t)
+        }
+      }
+      None => sb.write_string("5:\u{1}null")
     }
   }
   sb.to_string()
