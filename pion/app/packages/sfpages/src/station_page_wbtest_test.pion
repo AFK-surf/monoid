@@ -5122,3 +5122,107 @@ test "station sensors show complete readings on narrow screens and hide when emp
     }
   }
 }
+
+///|
+fn station_proxy_visible(t : ui::Tester, h : Double) -> Bool {
+  collections::arr_iter(t.semantics()).any(fn(n) {
+    n.role is .TextField && n.value.starts_with("HTTPS_PROXY=") && n.rect.1 >= 0.0 && n.rect.1 + n.rect.3 <= h
+  })
+}
+
+///|
+test "the proxy target brings the actual editor into view on a fresh or scrolled page" {
+  for size in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = size
+    for mounted in [false, true] {
+      let t = setting_tester(.Station("ws1/st1"), w, platform=platform, h=h, ready=fn() {
+        settings::station_parts.put("ws1/st1", "settings")
+        if !mounted { station_env_open.put("ws1/st1", .FromProxy) }
+      })
+      t.run_for(ui::move_most_ms)
+      if mounted {
+        t.wheel(w / 2.0, h / 2.0, 240.0)
+        t.run_for(ui::move_most_ms)
+        station_env_open.put("ws1/st1", .FromProxy)
+        t.run_for(ui::move_most_ms)
+      }
+      if !station_proxy_visible(t, h) { panic("proxy editor out of view on platform " + platform.to_string() + " mounted=" + mounted.to_string()) }
+    }
+  }
+}
+
+///|
+test "the proxy target on an offline station shows only the saved variables" {
+  let calls : Array[String] = []
+  let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, mode="settings-station-away", h=844.0, ready=fn() {
+    station_env_open.put("ws1/st1", .FromProxy)
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push(name)
+      (s.call)(name, params, done)
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  if t.find("HTTPS_PROXY") is Option::None || calls.contains("agentEnv.form.open") || !t.all(.TextField).is_empty() { panic("expected read-only proxy snapshot") }
+}
+
+///|
+test "Set proxy brings a scrolled station back to the editor on each click" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::account_pages_over(sffixture::fixture("settings"))
+  settings::station_parts.put("ws1/st1", "settings")
+  let t = station_part_tester(fn(p) {
+    let here = MessageNodeHere::{
+      station: "ws1/st1", session: "s1", view: fn() { nt_view() }, width: fn() { 1280.0 },
+      tips: sf::TipLayer::new(fn() { Some(p) }), stint: fn() { 0 }, jump: Option::None, picture: Option::None,
+    }
+    let m = nt_msg(words="Region unavailable", failed=true, state="stopped", proxy_action="Set proxy")
+    message_standing_node(p, nt_src(), here, fn() { Some(m) }, fn() { Option::None }, sf::LiveMap::new(), sf::LiveMap::new())
+    p.box(fn(page) { setting_made(page, src, .Station("ws1/st1"), fn() { 1280.0 }) }, loc="src/sfpages/station_page_wbtest_test.pion@stillfail") |> ignore
+  }, w=1280.0, h=800.0, platform=0)
+  t.run_for(ui::move_most_ms)
+  for delta in [4000.0, -4000.0] {
+    t.wheel(640.0, 420.0, delta)
+    t.run_for(ui::move_most_ms)
+    if station_proxy_visible(t, 800.0) { panic("the editor should be out of view before the click") }
+    nt_click(t, "Set proxy")
+    if !(station_env_open.get("ws1/st1") is Some(.InPlace)) { panic("the page did not consume the scroll request") }
+    if !station_proxy_visible(t, 800.0) { panic("Set proxy did not reveal the station variables") }
+  }
+}
+
+///|
+test "a pending proxy request belongs to the current station settings visit" {
+  let address = "ws1/st1"
+  for leave in ["stay", "back", "overview"] {
+    let loaded = signals::signal(false)
+    let t = setting_tester(.Station(address), 390.0, platform=2, h=844.0, ready=fn() {
+      settings::station_parts.put(address, "settings")
+      station_env_open.put(address, .FromProxy)
+    }, over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "station" && !loaded.get() {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    if !(station_env_open.get(address) is Some(.FromProxy)) { panic("lost the request while loading: " + leave) }
+    if leave == "back" { sfbase::app.nav.pop() |> ignore }
+    if leave == "overview" { settings::station_parts.put(address, "overview") }
+    t.run_for(ui::move_most_ms)
+    if leave != "stay" && station_env_open.contains(address) { panic("proxy request survived " + leave) }
+    loaded.set(true)
+    if leave == "back" { sfbase::app.nav.push(sfbase::Page::Setting(.Station(address))) }
+    if leave == "overview" { settings::station_parts.put(address, "settings") }
+    t.run_for(ui::move_most_ms)
+    if station_proxy_visible(t, 844.0) != (leave == "stay") { panic("unexpected editor after " + leave) }
+  }
+}
