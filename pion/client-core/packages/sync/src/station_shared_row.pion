@@ -918,6 +918,7 @@ fn StationEvents::reproject_shared_marks_in_burst(
 /// kept made again and nothing written. Rows kept in another language are worded again a step at a time after the first
 /// views (`shared.reword`), never as a core starts.
 pub fn ClientCore::init_row_language(self : ClientCore, lang : String) -> Unit {
+  i18n::use_catalog(lang)
   self.build_said.lang = lang
   self.local_outbox.lang = lang
   self.events.shared_lang = lang
@@ -934,16 +935,9 @@ pub fn ClientCore::init_row_language(self : ClientCore, lang : String) -> Unit {
 /// switch, the rows kept put in words of it at once (`reword_shared_rows`); a start or a mount restoring what its prefs
 /// say (`false`) writes none of them at once, leaving them to `shared.reword`, a step at a time after the first views.
 pub fn ClientCore::set_row_language(self : ClientCore, lang : String, reword : Bool = true) -> Unit {
-  self.build_said.lang = lang
-  self.local_outbox.lang = lang
-  self.events.shared_lang = lang
-  for station in self.extra_events.keys() {
-    match self.extra_events.get(station) {
-      Some(ev) => ev.shared_lang = lang
-      None => ()
-    }
-  }
-  if self.lang == lang {
+  let same = self.lang == lang
+  self.init_row_language(lang)
+  if same {
     // (rows said to be in another language than the core's, as one this run began in, are worded in it now; none said,
     // they stay as they are, as a language never changed reads none of them; a start or a mount leaves them to
     // `shared.reword`)
@@ -956,7 +950,6 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String, reword : B
     }
     return
   }
-  self.lang = lang
   self.queue_view_refresh(fn(_t) { true })
   self.profiles_overview.clear()
   self.clear_profile_rows_memos()

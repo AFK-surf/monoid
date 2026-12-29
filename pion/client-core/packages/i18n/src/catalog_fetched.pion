@@ -2,10 +2,13 @@
 // No second turn enters the instance until the loader returns the verified file.
 let loaders : Array[(String) -> String] = []
 let catalogs : Map[String, Map[String, CatalogEntry]] = Map::new()
+let preferred_lang : Array[String] = ["zh"]
 
 pub fn set_catalog_loader(load : (String) -> String) -> Unit {
   loaders.clear()
   loaders.push(load)
+  catalogs.clear()
+  preferred_lang[0] = "zh"
 }
 
 /// The same records as the native catalog, with only the selected language after each key.
@@ -36,7 +39,7 @@ fn catalog_for(lang : String) -> Map[String, CatalogEntry] {
 }
 
 pub fn use_catalog(lang : String) -> Unit {
-  let _ = catalog_for(normalize_lang(lang))
+  preferred_lang[0] = normalize_lang(lang)
 }
 
 fn lookup_catalog_template(lang : Lang, key : String, is_one : Bool) -> Option[String] {
@@ -54,7 +57,7 @@ fn code_entry(key : String) -> Option[CatalogEntry] {
   for lang in catalogs.keys() {
     return catalog_for(lang).get(key)
   }
-  catalog_for("zh").get(key)
+  catalog_for(preferred_lang[0]).get(key)
 }
 
 fn catalog_has(key : String) -> Bool {
