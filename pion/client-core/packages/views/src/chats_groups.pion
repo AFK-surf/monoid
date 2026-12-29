@@ -1171,11 +1171,13 @@ fn OpenShown::new() -> OpenShown {
 }
 
 /// The chat open's row as the window's filter reads it (`query_chat_open_window_row`), read beside window `window` for
-/// chat open `key` while `chat` and `chat_tag` stood at `gens`.
+/// chat open `key` while `chat` (and `chat_tag` when `tag` is `Some`) stood at `guard_`.
 struct OpenRead {
   key : String
   window : Array[store::ChatWindowRow]
-  gens : (Int64, Int64)
+  db : sql::Sql
+  guard_ : store::DbGuard
+  tag : Option[String]
   row : Option[store::ChatWindowRow]
 }
 
@@ -1196,16 +1198,20 @@ fn window_has(win : Array[store::ChatWindowRow], r : store::ChatWindowRow) -> Bo
 fn ListReads::open_row(self : ListReads, db : sql::Sql, wq : store::ChatWindowQuery, f : store::ChatListFilter, pg : GroupPaging, station_addrs : Array[String]) -> sql::SqlResult[Option[store::ChatWindowRow]] {
   if !pg.has_open() || !station_addrs.contains(pg.open_station) { return sql::SqlResult::Ok(None) }
   let key = open_key_of(pg.open_station, pg.open_thread, pg.open_session)
-  let gens = (db.table_generation("chat"), if f.tag.is_some() { db.table_generation("chat_tag") } else { -1L })
   match (self.window, self.open_read) {
-    (Some(w), Some(r)) if r.key == key && physical_equal(w, r.window) &&
-    ((gens.0 >= 0L && r.gens == gens && reuse_trusted(db)) || key == open_key_of(self.open_chat_station, self.open_chat_thread, self.open_chat_session)) => return sql::SqlResult::Ok(r.row)
+    (Some(w), Some(r)) if r.key == key && physical_equal(w, r.window) && physical_equal(db, r.db) && r.tag == f.tag &&
+    (r.guard_.is_current(db) || (r.guard_.same_db(db) && r.guard_.usable(db) && r.guard_.losses == db.soon_rollback_count() && key == open_key_of(self.open_chat_station, self.open_chat_thread, self.open_chat_session))) => return sql::SqlResult::Ok(r.row)
     _ => ()
   }
+  let g = store::DbGuard::new(if f.tag.is_some() { ["chat", "chat_tag"] } else { ["chat"] })
+  let guard_ok = g.settle(db) is store::DbSettle::Reset
   match store::query_chat_open_window_row(db, wq, f, pg.open_station, pg.open_thread, pg.open_session) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(row) => {
-      self.open_read = match self.window { Some(w) => Some(OpenRead::{ key, window: w, gens, row }); None => None }
+      self.open_read = match self.window {
+        Some(w) if guard_ok && g.is_current(db) => Some(OpenRead::{ key, window: w, db, guard_: g, tag: f.tag, row })
+        _ => None
+      }
       sql::SqlResult::Ok(row)
     }
   }

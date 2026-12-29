@@ -1,0 +1,940 @@
+// Regression tests for Wave 13D-3 `DbGuard` + `physical_equal` migrations:
+//   - `PageEntryRun` (`current_entry_run`, `page_entry_run`, `on_entry_numbers`, `on_entries_committed`)
+//   - `ChatPagesState.pending_media` / `project_media` / `flush_entry_media`
+//   - `ThingsKept` (`page_things_read`)
+//   - `ListedOwners` (`cc_elsewhere.pion`, including cross-unrelated-write `rev_tag` preservation)
+//   - `JobChatsMemo` / `JobChats::read` / `JobChats::running` (`cc_job_chats.pion`)
+// Every `stood_in` `db_cell` capture is cleared and every handle/shell is stopped, closed, and disposed.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let W224_WS : String = "01ARZ3NDEKTSV4RRFFQ69G5WAA"
+let W224_ST : String = "01ARZ3NDEKTSV4RRFFQ69G5WAA/st0"
+
+fn w224_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w224_r23_pages_elsewhere_jobs_test: " + msg)
+  }
+}
+
+fn w224_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w224_r23_pages_elsewhere_jobs_test: " + what + ": " + e.message)
+  }
+}
+
+fn w224_exec_one(db : sql::Sql, stmt : String, params~ : Array[base_codec::Json] = [], what~ : String) -> Unit {
+  let changed = w224_ok(db.run(stmt, params=params), what)
+  w224_must(changed == 1, what + ": expected Ok(1), got Ok(" + changed.to_string() + ")")
+}
+
+fn w224_open_db(rt : effect::Runtime, name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name)
+  let db = w224_ok(store::open_account_db(sh.sh, name), "open " + name).db
+  (sh, db)
+}
+
+fn w224_open_stood_in(
+  rt : effect::Runtime,
+  name : String,
+  hook : (sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit,
+) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let backing = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(backing, name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = backing.answer(op, args)
+      hook(backing, op, args)
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = w224_ok(store::open_account_db(sh, name), "open stood_in " + name).db
+  (backing, db)
+}
+
+fn w224_core(rt : effect::Runtime, db : sql::Sql) -> ClientCore {
+  let core = ClientCore::new(W224_WS, W224_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(W224_WS, W224_ST)
+  core
+}
+
+fn w224_ran_count(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn w224_rollback_check(
+  db : sql::Sql,
+  guard_ : store::DbGuard,
+  label : String,
+  extra_invalid : () -> Bool,
+) -> Unit {
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let gens_same = [false]
+  let current_during = [true]
+  let extra_during = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      gens_same[0] = guard_.matches_gens(db, guard_.gens)
+      current_during[0] = guard_.is_current(db)
+      extra_during[0] = extra_invalid()
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  w224_must(saw_rb[0], label + ": observe_writes saw ROLLBACK")
+  w224_must(rb_delta[0] == 1L, label + ": soon_rollback_count incremented before ROLLBACK observer")
+  w224_must(gens_same[0], label + ": table gens unchanged during ROLLBACK observer")
+  w224_must(!current_during[0], label + ": DbGuard invalid during ROLLBACK observer")
+  w224_must(extra_during[0], label + ": caller guard invalid during ROLLBACK observer")
+}
+
+fn w224_msg_json(n : Int, text : String, with_pic : Bool) -> String {
+  let atts = if with_pic {
+    "[{\"name\":\"shot.png\",\"path\":\"/w/k1/shot.png\",\"size\":10}]"
+  } else {
+    "[]"
+  }
+  "{\"thread\":7,\"n\":" + n.to_string() + ",\"at\":" + (1000 + n).to_string() +
+  ",\"kind\":\"message\",\"ts\":\"" + n.to_string() + ".0\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"" +
+  text + "\",\"attachments\":" + atts + "}"
+}
+
+fn w224_pic_obj(n : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str("message")),
+    ("ts", base_codec::json_str(n.to_string() + ".0")),
+    ("author", base_codec::json_str("k1")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("text", base_codec::json_str("shot")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([
+        ("name", base_codec::json_str("shot.png")),
+        ("path", base_codec::json_str("/w/k1/shot.png")),
+        ("size", base_codec::json_int(10)),
+      ]),
+    ])),
+  ])
+}
+
+fn w224_entry_media_val(db : sql::Sql, st : String, th : Int, n : Int) -> Option[String] {
+  let rows = w224_ok(
+    db.all("SELECT media FROM entry_media WHERE station = ? AND thread = ? AND n = ?", params=[
+      base_codec::json_str(st),
+      base_codec::json_int(th),
+      base_codec::json_int(n),
+    ]),
+    "read entry_media",
+  )
+  if rows.length() == 0 { return None }
+  match rows[0][0] {
+    base_codec::Json::Str(s) => Some(s)
+    _ => None
+  }
+}
+
+fn w224_owners_json(owners : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_arr(owners))
+}
+
+fn w224_session_summary(key : String, ws : String, turns : Int, last_active : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("key", base_codec::json_str(key)),
+    ("workspace", base_codec::json_str(ws)),
+    ("turns", base_codec::json_int(turns)),
+    ("lastActiveAt", base_codec::json_int(last_active)),
+  ])
+}
+
+fn w224_seed_job_chat(db : sql::Sql, st : String, id : String, title : String, state : String) -> Unit {
+  let json = "{\"id\":\"" + id + "\",\"title\":\"" + title + "\",\"state\":\"" + state + "\",\"agents\":[{\"key\":\"ag-" + id + "\"}]}"
+  w224_exec_one(
+    db,
+    "INSERT INTO chat (station, id, archived, ord, session, title, last_active, mine, state, json) VALUES (?, ?, 0, 1, ?, ?, 100, 1, ?, ?)",
+    params=[
+      base_codec::json_str(st),
+      base_codec::json_str(id),
+      base_codec::json_str("sess-" + id),
+      base_codec::json_str(title),
+      if state == "" { base_codec::json_null() } else { base_codec::json_str(state) },
+      base_codec::json_str(json),
+    ],
+    what="seed chat " + id,
+  )
+}
+
+fn w224_same_gens(a : store::DbGuard, b : store::DbGuard) -> Bool {
+  if a.gens.length() != b.gens.length() { return false }
+  for i in 0..<a.gens.length() {
+    if a.gens[i] != b.gens[i] { return false }
+  }
+  true
+}
+
+fn w224_run_key(st : String, th : Int) -> String {
+  st + "\u{1}" + th.to_string()
+}
+
+test "w224 PageEntryRun: hot hit, write invalidation, soon_rollback, read-only/closed, shell collision, and hook advance" {
+  let rt = effect::Runtime::new()
+  let (sh1, db1) = w224_open_db(rt, "w224-per-1")
+  let (sh2, db2) = w224_open_db(rt, "w224-per-2")
+  let core = w224_core(rt, db1)
+  w224_exec_one(db1, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 1, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(1, "hello", false))], what="seed entry1")
+  w224_exec_one(db2, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 1, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(1, "other", false))], what="seed entry2")
+
+  let p1 = core.outline_people_cached(W224_ST, 7, 1)
+  w224_must(p1.length() == 1, "initial outline_people_cached read")
+  let r0 = core.chat_page_reads.outline_sql_reads
+  let p_hit = core.outline_people_cached(W224_ST, 7, 1)
+  w224_must(p_hit.length() == 1 && core.chat_page_reads.outline_sql_reads == r0, "hot hit runs 0 SQL")
+  let run1 = match core.current_entry_run(W224_ST, 7) { Some(r) => r; None => panic("w224: expected run1") }
+  w224_must(run1.usable(db1), "run1 usable on db1")
+
+  // Symmetric independent SqliteShell collision on (db.id, entry_gen, losses).
+  let g2 = store::DbGuard::new(["entry"], require_trusted=false)
+  w224_must(g2.settle(db2) is store::DbSettle::Reset, "settle g2")
+  w224_must(
+    db1.id == db2.id && w224_same_gens(run1.entry_guard, g2) && db1.soon_rollback_count() == db2.soon_rollback_count(),
+    "shells collide on (db.id, entry_gen, losses)",
+  )
+  core.db = db2
+  w224_must(!run1.usable(db2), "run1 rejects colliding db2 via physical_equal")
+  w224_must(core.current_entry_run(W224_ST, 7).is_none(), "current_entry_run drops colliding run1")
+  w224_must(!core.chat_page_reads.entry_runs.contains(w224_run_key(W224_ST, 7)), "colliding run1 removed")
+
+  // Hook callbacks advance entry_guard.gens[0] only when usable(db1).
+  let run2 = core.page_entry_run(W224_ST, 7, 1)
+  w224_must(run2.usable(db2) && !run2.usable(db1), "reverse collision: run2 rejects db1")
+  let before2 = run2.entry_guard.gens[0]
+  (core.events.on_entry_numbers)(before2, before2 + 1L, [(7, 2)], [])
+  w224_must(!core.chat_page_reads.entry_runs.contains(w224_run_key(W224_ST, 7)), "hook rejects colliding run2 for db1")
+
+  core.db = db1
+  let run_h = core.page_entry_run(W224_ST, 7, 1)
+  let g_before = run_h.entry_guard.gens[0]
+  (core.events.on_entry_numbers)(g_before, g_before + 1L, [(7, 2)], [])
+  w224_must(run_h.entry_guard.gens[0] == g_before + 1L && run_h.through == 2, "on_entry_numbers advances entry_guard.gens[0]")
+  (core.events.on_entries_committed)(g_before + 1L, g_before + 2L, [])
+  w224_must(run_h.entry_guard.gens[0] == g_before + 2L, "on_entries_committed advances unrelated run entry_guard.gens[0]")
+
+  // Re-establish real run and verify INSERT invalidation.
+  let _ = core.page_entry_run(W224_ST, 7, 1)
+  w224_exec_one(db1, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 2, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(2, "two", false))], what="insert entry 2")
+  w224_must(core.current_entry_run(W224_ST, 7).is_none(), "INSERT entry invalidates PageEntryRun")
+
+  // soon_rollback observation window.
+  let run_rb = core.page_entry_run(W224_ST, 7, 2)
+  w224_rollback_check(db1, run_rb.entry_guard, "PageEntryRun", fn() -> Bool { !run_rb.usable(db1) })
+  w224_must(core.current_entry_run(W224_ST, 7).is_none(), "current_entry_run rejects post-rollback run")
+
+  // Read-only and closed handles refuse caching and reuse.
+  let run_ro = core.page_entry_run(W224_ST, 7, 2)
+  db1.set_read_only(true)
+  w224_must(!run_ro.usable(db1), "run unusable when read-only")
+  w224_must(core.current_entry_run(W224_ST, 7).is_none(), "current_entry_run drops run when read-only")
+  let _ = core.page_entry_run(W224_ST, 7, 2)
+  w224_must(!core.chat_page_reads.entry_runs.contains(w224_run_key(W224_ST, 7)), "page_entry_run does not store when read-only")
+  db1.set_read_only(false)
+
+  let _ = core.page_entry_run(W224_ST, 7, 2)
+  w224_must(core.chat_page_reads.entry_runs.contains(w224_run_key(W224_ST, 7)), "stored when writable")
+  db1.close()
+  w224_must(core.current_entry_run(W224_ST, 7).is_none(), "current_entry_run drops run when closed")
+  let _ = core.page_entry_run(W224_ST, 7, 2)
+  w224_must(!core.chat_page_reads.entry_runs.contains(w224_run_key(W224_ST, 7)), "page_entry_run does not store when closed")
+
+  core.stop()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "w224 pending_media / flush_entry_media: hit, entry write, soon_rollback, read-only/closed, and shell collision" {
+  let rt = effect::Runtime::new()
+  let (sh1, db1) = w224_open_db(rt, "w224-pm-1")
+  let (sh2, db2) = w224_open_db(rt, "w224-pm-2")
+  w224_must(db1.verified_tables.contains(store::ENTRY_MEDIA_READY), "db1 entry_media ready")
+  w224_must(db2.verified_tables.contains(store::ENTRY_MEDIA_READY), "db2 entry_media ready")
+  let core = w224_core(rt, db1)
+  let e_raw = w224_pic_obj(1)
+  let e_txt = base_codec::json_stringify(e_raw)
+  w224_exec_one(db1, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 1, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(e_txt)], what="seed media 1")
+  w224_exec_one(db2, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 1, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(e_txt)], what="seed media 2")
+
+  // 1. Valid project_media -> flush_entry_media writes entry_media.media.
+  let _ = core.project_media(W224_ST, 7, 1, e_raw)
+  w224_must(core.chat_page_reads.pending_media.length() == 1, "queued 1 pending media item")
+  core.flush_entry_media()
+  let _ = db1.flush_soon()
+  w224_must(core.chat_page_reads.pending_media.length() == 0, "pending_media cleared")
+  w224_must(w224_entry_media_val(db1, W224_ST, 7, 1).is_some(), "flush_entry_media persisted projection")
+
+  // 2. Entry write between project_media and flush discards stale projection.
+  w224_exec_one(db1, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 2, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(2, "pic2", true))], what="seed media 2 row")
+  let _ = core.project_media(W224_ST, 7, 2, w224_pic_obj(2))
+  w224_must(core.chat_page_reads.pending_media.length() == 1, "queued row 2")
+  w224_exec_one(db1, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 3, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(3, "plain", false))], what="write entry 3")
+  core.flush_entry_media()
+  let _ = db1.flush_soon()
+  w224_must(w224_entry_media_val(db1, W224_ST, 7, 2).is_none(), "entry write discarded pending_media row 2")
+
+  // 3. soon_rollback window discards pending projection.
+  let _ = core.project_media(W224_ST, 7, 2, w224_pic_obj(2))
+  let pm_guard = core.chat_page_reads.pending_media[0].1
+  w224_rollback_check(db1, pm_guard, "pending_media", fn() -> Bool { !pm_guard.is_current(db1) })
+  core.flush_entry_media()
+  let _ = db1.flush_soon()
+  w224_must(w224_entry_media_val(db1, W224_ST, 7, 2).is_none(), "soon_rollback discarded pending_media")
+
+  // 4. Symmetric independent SqliteShell collision on (db.id, entry_gen, losses).
+  w224_exec_one(db2, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 2, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(2, "pic2", true))], what="db2 row 2")
+  w224_exec_one(db2, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 3, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(3, "plain", false))], what="db2 row 3")
+  let _ = db2.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  db2.rollback_soon()
+  let _ = core.project_media(W224_ST, 7, 2, w224_pic_obj(2))
+  let pm_g1 = core.chat_page_reads.pending_media[0].1
+  let g2 = store::DbGuard::new(["entry"])
+  w224_must(g2.settle(db2) is store::DbSettle::Reset, "settle g2")
+  w224_must(
+    db1.id == db2.id && w224_same_gens(pm_g1, g2) && db1.soon_rollback_count() == db2.soon_rollback_count(),
+    "pending_media shells collide on (db.id, entry_gen, losses)",
+  )
+  core.db = db2
+  core.flush_entry_media()
+  let _ = db2.flush_soon()
+  w224_must(w224_entry_media_val(db2, W224_ST, 7, 2).is_none(), "colliding db2 rejected db1 pending_media")
+
+  // 5. Read-only and closed handles refuse queuing and flushing.
+  core.db = db1
+  let _ = core.project_media(W224_ST, 7, 2, w224_pic_obj(2))
+  db1.set_read_only(true)
+  core.flush_entry_media()
+  let _ = db1.flush_soon()
+  w224_must(w224_entry_media_val(db1, W224_ST, 7, 2).is_none(), "read-only flush wrote nothing")
+  let _ = core.project_media(W224_ST, 7, 2, w224_pic_obj(2))
+  w224_must(core.chat_page_reads.pending_media.length() == 0, "read-only project_media queued nothing")
+  db1.set_read_only(false)
+
+  let _ = core.project_media(W224_ST, 7, 2, w224_pic_obj(2))
+  db1.close()
+  core.flush_entry_media()
+  w224_must(core.chat_page_reads.pending_media.length() == 0, "closed flush cleared without writing")
+  let _ = core.project_media(W224_ST, 7, 2, w224_pic_obj(2))
+  w224_must(core.chat_page_reads.pending_media.length() == 0, "closed project_media queued nothing")
+
+  core.stop()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "w224 ThingsKept: hot hit, write, soon_rollback, read-only/closed, shell collision, and mid-read mutations" {
+  let rt = effect::Runtime::new()
+  let mode = [""]
+  let fired = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let db2_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let (sh1, db1) = w224_open_stood_in(rt, "w224-tk-1", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = cj_string(args, "sql").unwrap_or("")
+    if !q.contains("entry_thing") && !q.contains("FROM entry") { return }
+    let cur_mode = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    if cur_mode == "write" {
+      if db_cell[0] is Some(d) {
+        w224_exec_one(d, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 2, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(2, "mid", true))], what="mid-read entry insert")
+      }
+    } else if cur_mode == "swap" {
+      match (core_cell[0], db2_cell[0]) {
+        (Some(c), Some(d2)) => c.db = d2
+        _ => ()
+      }
+    } else if cur_mode == "rollback" {
+      if db_cell[0] is Some(d) { d.rollback_soon() }
+    }
+  })
+  let (sh2, db2) = w224_open_db(rt, "w224-tk-2")
+  let core = w224_core(rt, db1)
+  db_cell[0] = Some(db1)
+  db2_cell[0] = Some(db2)
+  core_cell[0] = Some(core)
+
+  w224_exec_one(db1, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 1, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(1, "see https://example.com/a", true))], what="seed tk1")
+  w224_exec_one(db2, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 1, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(1, "see https://example.com/b", true))], what="seed tk2")
+  let summary = base_codec::json_obj([("id", base_codec::json_int(7))])
+  let k = w224_run_key(W224_ST, 7)
+
+  // Hot hit (0 SQL).
+  w224_must(core.page_things_read(W224_ST, 7, summary, 1).is_some(), "initial things read")
+  let s0 = core.chat_page_reads.things_sql_reads
+  w224_must(core.page_things_read(W224_ST, 7, summary, 1).is_some() && core.chat_page_reads.things_sql_reads == s0, "things hot hit")
+
+  // Symmetric independent SqliteShell collision.
+  let run1 = match core.current_entry_run(W224_ST, 7) { Some(r) => r; None => panic("w224: expected tk run1") }
+  let g2 = store::DbGuard::new(["entry"], require_trusted=false)
+  w224_must(g2.settle(db2) is store::DbSettle::Reset, "settle g2")
+  w224_must(db1.id == db2.id && w224_same_gens(run1.entry_guard, g2) && db1.soon_rollback_count() == db2.soon_rollback_count(), "tk collision")
+  core.db = db2
+  let s1 = core.chat_page_reads.things_sql_reads
+  w224_must(core.page_things_read(W224_ST, 7, summary, 1).is_some() && core.chat_page_reads.things_sql_reads == s1 + 1, "collision forces reread")
+  core.db = db1
+
+  // soon_rollback invalidates ThingsKept.
+  let _ = core.page_things_read(W224_ST, 7, summary, 1)
+  let run_rb = match core.current_entry_run(W224_ST, 7) { Some(r) => r; None => panic("w224: expected tk run_rb") }
+  w224_rollback_check(db1, run_rb.entry_guard, "ThingsKept", fn() -> Bool { !run_rb.usable(db1) })
+  let s2 = core.chat_page_reads.things_sql_reads
+  w224_must(core.page_things_read(W224_ST, 7, summary, 1).is_some() && core.chat_page_reads.things_sql_reads == s2 + 1, "soon_rollback forces reread")
+
+  // Mid-read write refuses to keep stale ThingsKept.
+  core.chat_page_reads.things_kept.remove(k)
+  core.chat_page_reads.entry_runs.remove(k)
+  mode[0] = "write"
+  fired[0] = false
+  w224_must(core.page_things_read(W224_ST, 7, summary, 1).is_some(), "mid-read write returns value")
+  w224_must(fired[0] && core.chat_page_reads.things_kept.get(k).is_none(), "mid-read write does not keep stale ThingsKept")
+
+  // Mid-read handle swap refuses to keep stale ThingsKept.
+  core.chat_page_reads.entry_runs.remove(k)
+  mode[0] = "swap"
+  fired[0] = false
+  w224_must(core.page_things_read(W224_ST, 7, summary, 2).is_some(), "mid-read swap returns value")
+  w224_must(fired[0] && core.chat_page_reads.things_kept.get(k).is_none(), "mid-read swap does not keep stale ThingsKept")
+  core.db = db1
+
+  // Mid-read rollback_soon refuses to keep stale ThingsKept.
+  core.chat_page_reads.entry_runs.remove(k)
+  let _ = db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  mode[0] = "rollback"
+  fired[0] = false
+  w224_must(core.page_things_read(W224_ST, 7, summary, 2).is_some(), "mid-read rollback returns value")
+  w224_must(fired[0] && core.chat_page_reads.things_kept.get(k).is_none(), "mid-read rollback does not keep stale ThingsKept")
+
+  // Read-only and closed handles refuse keeping ThingsKept.
+  core.chat_page_reads.things_kept.remove(k)
+  core.chat_page_reads.entry_runs.remove(k)
+  db1.set_read_only(true)
+  let _ = core.page_things_read(W224_ST, 7, summary, 2)
+  w224_must(core.chat_page_reads.things_kept.get(k).is_none(), "read-only does not keep ThingsKept")
+  db1.set_read_only(false)
+  db1.close()
+  let _ = core.page_things_read(W224_ST, 7, summary, 2)
+  w224_must(core.chat_page_reads.things_kept.get(k).is_none(), "closed does not keep ThingsKept")
+
+  db_cell[0] = None
+  db2_cell[0] = None
+  core_cell[0] = None
+  core.stop()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "w224 ListedOwners: rev_tag preserve, write, soon_rollback, read-only/closed, shell collision, and mid-read mutations" {
+  let rt = effect::Runtime::new()
+  let mode = [""]
+  let fired = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let db2_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let (sh1, db1) = w224_open_stood_in(rt, "w224-lo-1", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = cj_string(args, "sql").unwrap_or("")
+    if q != store::sql_sessions_listed_owners() { return }
+    let cur_mode = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    if cur_mode == "write" {
+      if db_cell[0] is Some(d) {
+        w224_exec_one(
+          d,
+          "INSERT INTO session (station, key, listed, ord, summary) VALUES (?, 'mid-s', 1, 9, '{\"key\":\"mid-s\",\"workspace\":\"/mid\"}')",
+          params=[base_codec::json_str(W224_ST)],
+          what="mid-read session insert",
+        )
+      }
+    } else if cur_mode == "swap" {
+      match (core_cell[0], db2_cell[0]) {
+        (Some(c), Some(d2)) => c.db = d2
+        _ => ()
+      }
+    } else if cur_mode == "rollback" {
+      if db_cell[0] is Some(d) { d.rollback_soon() }
+    }
+  })
+  let (sh2, db2) = w224_open_db(rt, "w224-lo-2")
+  let core = w224_core(rt, db1)
+  db_cell[0] = Some(db1)
+  db2_cell[0] = Some(db2)
+  core_cell[0] = Some(core)
+
+  let b1 = sql::Burst::new(db1)
+  w224_ok(store::sessions_put_in_burst(b1, W224_ST, [w224_session_summary("s0", "/ws/a", 1, 100)]), "seed lo1")
+  w224_ok(b1.commit(), "commit lo1")
+  let b2 = sql::Burst::new(db2)
+  w224_ok(store::sessions_put_in_burst(b2, W224_ST, [w224_session_summary("o0", "/ws/b", 1, 100)]), "seed lo2")
+  w224_ok(b2.commit(), "commit lo2")
+
+  // Initial read and hot hit (0 SQL).
+  let first = w224_owners_json(core.listed_owners(W224_ST))
+  w224_must(first.contains("/ws/a"), "initial owner /ws/a")
+  let t0 = sh1.ran.length()
+  w224_must(w224_owners_json(core.listed_owners(W224_ST)) == first, "hot hit matches")
+  w224_must(w224_ran_count(sh1, t0, store::sql_sessions_listed_owners()) == 0, "hot hit runs 0 SQL")
+
+  // Cross-unrelated-write rev_tag preserved in memory and restored from row_caches.
+  let entry0 = match core.transcripts.listed_sessions_cache.get(W224_ST) { Some(e) => e; None => panic("w224: expected lo entry0") }
+  let rev0 = entry0.guard_.gens[0]
+  w224_ok(store::sessions_put_in_burst(b1, W224_ST, [w224_session_summary("s0", "/ws/a", 5, 999)]), "steady update")
+  w224_ok(b1.commit(), "commit steady update")
+  let t1 = sh1.ran.length()
+  w224_must(w224_owners_json(core.listed_owners(W224_ST)) == first, "rev_tag memory hit")
+  w224_must(w224_ran_count(sh1, t1, store::sql_sessions_listed_owners()) == 0, "rev_tag memory hit 0 SQL")
+  core.transcripts.listed_sessions_cache.clear()
+  let t2 = sh1.ran.length()
+  w224_must(w224_owners_json(core.listed_owners(W224_ST)) == first, "rev_tag row_caches hit")
+  w224_must(w224_ran_count(sh1, t2, store::sql_sessions_listed_owners()) == 0, "rev_tag row_caches hit 0 SQL")
+  let entry1 = match core.transcripts.listed_sessions_cache.get(W224_ST) { Some(e) => e; None => panic("w224: expected lo entry1") }
+  w224_must(entry1.guard_.gens[0] == rev0, "restored rev_tag into guard_.gens[0]")
+
+  // Symmetric independent SqliteShell collision (same db.id, session_gen, losses).
+  let g1 = store::DbGuard::new(["session"], require_trusted=false)
+  let g2 = store::DbGuard::new(["session"], require_trusted=false)
+  w224_must(g1.settle(db1) is store::DbSettle::Reset && g2.settle(db2) is store::DbSettle::Reset, "settle g1/g2")
+  w224_ok(store::sessions_put_in_burst(b2, W224_ST, [w224_session_summary("o0", "/ws/b", 2, 200)]), "align db2 session gen")
+  w224_ok(b2.commit(), "commit align db2")
+  w224_must(g1.settle(db1) is store::DbSettle::Kept && g2.settle(db2) is store::DbSettle::Reset, "refresh g2")
+  w224_must(db1.id == db2.id && w224_same_gens(g1, g2) && db1.soon_rollback_count() == db2.soon_rollback_count(), "lo collision")
+  core.db = db2
+  let got2 = w224_owners_json(core.listed_owners(W224_ST))
+  w224_must(got2.contains("/ws/b") && !got2.contains("/ws/a"), "collision db2 rejects db1 ListedOwners")
+  core.db = db1
+  let got1 = w224_owners_json(core.listed_owners(W224_ST))
+  w224_must(got1.contains("/ws/a") && !got1.contains("/ws/b"), "reverse collision db1 rejects db2 ListedOwners")
+
+  // soon_rollback observation window invalidates rev_tag reuse too.
+  w224_ok(store::sessions_put_in_burst(b1, W224_ST, [w224_session_summary("s0", "/ws/a", 7, 1001)]), "steady update before rollback")
+  w224_ok(b1.commit(), "commit steady update before rollback")
+  let entry_rb = match core.transcripts.listed_sessions_cache.get(W224_ST) { Some(e) => e; None => panic("w224: expected lo entry_rb") }
+  let sess_snap = store::DbGuard::new(["session"], require_trusted=false)
+  w224_must(sess_snap.settle(db1) is store::DbSettle::Reset, "settle sess_snap")
+  let obs_sql = [0]
+  let had_row_cache_before = [false]
+  w224_rollback_check(db1, sess_snap, "ListedOwners", fn() -> Bool {
+    let losses_moved = entry_rb.guard_.losses != db1.soon_rollback_count() && !entry_rb.guard_.is_current(db1)
+    had_row_cache_before[0] = db1.row_caches.contains("session_listed_owners")
+    db1.row_caches.clear()
+    let t_obs = sh1.ran.length()
+    let _ = core.listed_owners(W224_ST)
+    obs_sql[0] = w224_ran_count(sh1, t_obs, store::sql_sessions_listed_owners())
+    losses_moved && obs_sql[0] == 1
+  })
+  w224_must(had_row_cache_before[0] && obs_sql[0] == 1, "ListedOwners ran 1 SQL inside ROLLBACK observer after clearing row_caches")
+  core.transcripts.listed_sessions_cache.clear()
+  db1.row_caches.clear()
+  let t3 = sh1.ran.length()
+  let _ = core.listed_owners(W224_ST)
+  w224_must(w224_ran_count(sh1, t3, store::sql_sessions_listed_owners()) == 1, "soon_rollback + row_caches clear forces ListedOwners reread")
+
+  // Direct session write invalidates.
+  w224_exec_one(
+    db1,
+    "INSERT INTO session (station, key, listed, ord, summary) VALUES (?, 's1', 1, 2, '{\"key\":\"s1\",\"workspace\":\"/ws/c\"}')",
+    params=[base_codec::json_str(W224_ST)],
+    what="insert session s1",
+  )
+  let after_w = w224_owners_json(core.listed_owners(W224_ST))
+  w224_must(after_w.contains("/ws/c"), "session INSERT invalidated ListedOwners")
+
+  // Mid-read mutations (write, swap, rollback) refuse caching.
+  core.transcripts.listed_sessions_cache.clear()
+  db1.row_caches.clear()
+  mode[0] = "write"
+  fired[0] = false
+  let _ = core.listed_owners(W224_ST)
+  w224_must(fired[0] && core.transcripts.listed_sessions_cache.get(W224_ST).is_none(), "mid-read write refuses ListedOwners cache")
+
+  db1.row_caches.clear()
+  mode[0] = "swap"
+  fired[0] = false
+  let _ = core.listed_owners(W224_ST)
+  w224_must(fired[0] && core.transcripts.listed_sessions_cache.get(W224_ST).is_none(), "mid-read swap refuses ListedOwners cache")
+  core.db = db1
+
+  db1.row_caches.clear()
+  let _ = db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  mode[0] = "rollback"
+  fired[0] = false
+  let _ = core.listed_owners(W224_ST)
+  w224_must(fired[0] && core.transcripts.listed_sessions_cache.get(W224_ST).is_none(), "mid-read rollback refuses ListedOwners cache")
+
+  // Read-only and closed handles refuse reuse and writes.
+  db1.set_read_only(true)
+  w224_must(core.listed_owners(W224_ST).length() > 0 && core.transcripts.listed_sessions_cache.get(W224_ST).is_none(), "read-only refuses caching")
+  db1.set_read_only(false)
+  db1.close()
+  let _ = core.listed_owners(W224_ST)
+  w224_must(core.transcripts.listed_sessions_cache.get(W224_ST).is_none(), "closed refuses caching")
+
+  db_cell[0] = None
+  db2_cell[0] = None
+  core_cell[0] = None
+  core.stop()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "w224 JobChatsMemo / read / running: hit, write, soon_rollback, read-only/closed, shell collision, and mid-read mutations" {
+  let rt = effect::Runtime::new()
+  let mode = [""]
+  let needle = [""]
+  let fired = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let db2_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let (sh1, db1) = w224_open_stood_in(rt, "w224-jc-1", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = cj_string(args, "sql").unwrap_or("")
+    if !q.contains(needle[0]) { return }
+    let cur_mode = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    if cur_mode == "write" {
+      if db_cell[0] is Some(d) {
+        w224_exec_one(d, "UPDATE chat SET title = 'Mid' WHERE station = ? AND id = 'c1'", params=[base_codec::json_str(W224_ST)], what="mid-read chat update")
+      }
+    } else if cur_mode == "rollback" {
+      if db_cell[0] is Some(d) { d.rollback_soon() }
+    } else if cur_mode == "swap_memo" {
+      match (core_cell[0], db2_cell[0]) {
+        (Some(c), Some(d2)) => c.job_chats_memo.sync(d2)
+        _ => ()
+      }
+    }
+  })
+  let (sh2, db2) = w224_open_db(rt, "w224-jc-2")
+  let core = w224_core(rt, db1)
+  db_cell[0] = Some(db1)
+  db2_cell[0] = Some(db2)
+  core_cell[0] = Some(core)
+
+  w224_seed_job_chat(db1, W224_ST, "c1", "Title1", "run")
+  w224_seed_job_chat(db2, W224_ST, "c1", "Other2", "")
+
+  // 1. Hot hit for read and running (0 SQL).
+  let jc = core.job_chats("longJobs")
+  jc.want(W224_ST, "c1")
+  jc.read()
+  w224_must(jc.of(W224_ST, "c1") is Some(("c1", Some("Title1"), false, true, None)), "initial JobChats read")
+  let r_map = jc.running([(W224_ST, "c1")])
+  w224_must(r_map.get(job_chat_key(W224_ST, "c1")) == Some(true), "initial JobChats running")
+  let s0 = sh1.ran.length()
+  let jc_hit = core.job_chats("longJobs")
+  jc_hit.want(W224_ST, "c1")
+  jc_hit.read()
+  let r_hit = jc_hit.running([(W224_ST, "c1")])
+  w224_must(r_hit.get(job_chat_key(W224_ST, "c1")) == Some(true) && sh1.ran.length() == s0, "JobChats hot hit 0 SQL")
+
+  // 2. Symmetric independent SqliteShell collision (db1 vs db2).
+  let g2 = store::DbGuard::new(["chat", "chat_agent"], require_trusted=false)
+  w224_must(g2.settle(db2) is store::DbSettle::Reset, "settle g2")
+  w224_must(
+    db1.id == db2.id && w224_same_gens(core.job_chats_memo.guard_, g2) && db1.soon_rollback_count() == db2.soon_rollback_count(),
+    "job_chats shells collide",
+  )
+  w224_must(core.job_chats_memo.same_handle(db1) && !core.job_chats_memo.same_handle(db2), "same_handle distinguishes colliding db2")
+  core.job_chats_memo.keep(db2, g2, (W224_ST, "bad"), None, "longJobs", false, true)
+  w224_must((core.job_chats_memo.incomplete & 4) != 0 && !core.job_chats_memo.found.contains(job_chat_key(W224_ST, "bad")), "keep rejects colliding db2")
+  core.job_chats_memo.advance_over_chat_writes(db2, W224_ST, Map::new(), g2.gens[0], g2.gens[0], g2.gens[1], g2.gens[1])
+  w224_must(core.job_chats_memo.found.length() == 0 && core.job_chats_memo.db.is_none(), "advance_over_chat_writes clears on colliding db2")
+
+  core.job_chats_memo.sync(db2)
+  let jc2 = JobChats::{ db: db2, memo: core.job_chats_memo, topic: "longJobs", need_creator: true, wanted: [], asked: Map::new(), found: Map::new(), asked_running: false }
+  jc2.want(W224_ST, "c1")
+  jc2.read()
+  w224_must(jc2.of(W224_ST, "c1") is Some(("c1", Some("Other2"), false, true, None)), "db2 read its own row")
+  w224_must(jc2.running([(W224_ST, "c1")]).get(job_chat_key(W224_ST, "c1")) == Some(false), "db2 running reads false")
+  core.job_chats_memo.sync(db1)
+  w224_must(core.job_chats_memo.same_handle(db1) && core.job_chats_memo.found.length() == 0, "sync back to db1 clears db2 answers")
+
+  // 3. Direct write invalidation.
+  let jw = core.job_chats("longJobs")
+  jw.want(W224_ST, "c1")
+  jw.read()
+  w224_exec_one(db1, "UPDATE chat SET title = 'Renamed' WHERE station = ? AND id = 'c1'", params=[base_codec::json_str(W224_ST)], what="update chat title")
+  let jw2 = core.job_chats("longJobs")
+  jw2.want(W224_ST, "c1")
+  jw2.read()
+  w224_must(jw2.of(W224_ST, "c1") is Some(("c1", Some("Renamed"), false, true, None)), "chat UPDATE invalidates JobChats")
+
+  // 4. soon_rollback observation window.
+  let _ = jw2.running([(W224_ST, "c1")])
+  w224_rollback_check(db1, core.job_chats_memo.guard_, "JobChatsMemo", fn() -> Bool { !core.job_chats_memo.guard_.is_current(db1) })
+  let s1 = sh1.ran.length()
+  let jrb = core.job_chats("longJobs")
+  jrb.want(W224_ST, "c1")
+  jrb.read()
+  let _ = jrb.running([(W224_ST, "c1")])
+  w224_must(w224_ran_count(sh1, s1, "c.state = 'run'") == 1, "soon_rollback forces running reread")
+
+  // 5. Mid-read mutations for JobChats::read (write, rollback, swap_memo).
+  for m in ["write", "rollback", "swap_memo"] {
+    core.job_chats_memo.clear()
+    if m == "rollback" {
+      let _ = db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    needle[0] = "SELECT c.station, c.id, c.title, c.mine, "
+    mode[0] = m
+    fired[0] = false
+    let jr = core.job_chats("longJobs")
+    jr.want(W224_ST, "c1")
+    jr.read()
+    w224_must(fired[0], "read mid-read hook fired for " + m)
+    w224_must((core.job_chats_memo.incomplete & 4) != 0 && !core.job_chats_memo.found.contains(job_chat_key(W224_ST, "c1")), "read refuses caching on " + m)
+  }
+
+  // 6. Mid-read mutations for JobChats::running (write, rollback, swap_memo).
+  for m in ["write", "rollback", "swap_memo"] {
+    core.job_chats_memo.clear()
+    if m == "rollback" {
+      let _ = db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    needle[0] = "c.state = 'run'"
+    mode[0] = m
+    fired[0] = false
+    let jr = core.job_chats("longJobs")
+    let _ = jr.running([(W224_ST, "c1")])
+    w224_must(fired[0], "running mid-read hook fired for " + m)
+    w224_must((core.job_chats_memo.incomplete & 4) != 0 && !core.job_chats_memo.running.contains(job_chat_key(W224_ST, "c1")), "running refuses caching on " + m)
+  }
+
+  // 7. Read-only and closed handles refuse reuse and writes.
+  core.job_chats_memo.clear()
+  db1.set_read_only(true)
+  let jro = core.job_chats("longJobs")
+  jro.want(W224_ST, "c1")
+  jro.read()
+  let _ = jro.running([(W224_ST, "c1")])
+  w224_must(core.job_chats_memo.found.length() == 0 && core.job_chats_memo.running.length() == 0, "read-only refuses JobChats cache")
+  db1.set_read_only(false)
+  let _ = core.job_chats("longJobs").running([(W224_ST, "c1")])
+  w224_must(core.job_chats_memo.db.is_some(), "writable binds memo.db")
+  db1.close()
+  core.job_chats_memo.sync(db1)
+  w224_must(core.job_chats_memo.db.is_none() && core.job_chats_memo.running.length() == 0, "closed sync clears memo.db")
+
+  db_cell[0] = None
+  db2_cell[0] = None
+  core_cell[0] = None
+  core.stop()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "w224 project_media snapshot: page_things_read(images=true) mid-read entry write or rollback never writes entry_media" {
+  let rt = effect::Runtime::new()
+  let mode = [""]
+  let fired = [false]
+  let next_n = [2]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let (sh1, db1) = w224_open_stood_in(rt, "w224-pm-mid", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = cj_string(args, "sql").unwrap_or("")
+    if !q.contains("SELECT n, media FROM entry_media") { return }
+    let cur = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    match db_cell[0] {
+      Some(d) => if cur == "write" {
+        let n = next_n[0]
+        next_n[0] = n + 1
+        w224_exec_one(d, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, ?, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_int(n), base_codec::json_str(w224_msg_json(n, "mid", false))], what="mid-read media entry insert")
+      } else if cur == "rollback" {
+        d.rollback_soon()
+      }
+      None => ()
+    }
+  })
+  db_cell[0] = Some(db1)
+  w224_must(db1.verified_tables.contains(store::ENTRY_MEDIA_READY), "entry_media ready")
+  let core = w224_core(rt, db1)
+  let e_txt = base_codec::json_stringify(w224_pic_obj(1))
+  w224_exec_one(db1, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 1, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(e_txt)], what="seed raw pic 1")
+  let summary = base_codec::json_obj([("id", base_codec::json_int(7))])
+  let k = w224_run_key(W224_ST, 7)
+
+  for m in ["write", "rollback"] {
+    core.chat_page_reads.media_kept.remove(k)
+    core.chat_page_reads.entry_runs.remove(k)
+    core.chat_page_reads.pending_media.clear()
+    if m == "rollback" {
+      let _ = db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    mode[0] = m
+    fired[0] = false
+    let _ = core.page_things_read(W224_ST, 7, summary, 1, images=true)
+    w224_must(fired[0], "media mid-read hook fired for " + m)
+    w224_must(core.chat_page_reads.pending_media.length() == 0, "pending_media empty after mid-read " + m)
+    w224_must(core.chat_page_reads.media_kept.get(k).is_none(), "media_kept empty after mid-read " + m)
+    core.flush_entry_media()
+    let _ = db1.flush_soon()
+    w224_must(w224_entry_media_val(db1, W224_ST, 7, 1).is_none(), "entry_media.media stays None after mid-read " + m)
+  }
+
+  // Control: clean read queues and persists entry_media.media.
+  core.chat_page_reads.media_kept.remove(k)
+  core.chat_page_reads.entry_runs.remove(k)
+  let _ = core.page_things_read(W224_ST, 7, summary, 1, images=true)
+  w224_must(core.chat_page_reads.pending_media.length() == 1, "clean media read queues 1 row")
+  core.flush_entry_media()
+  let _ = db1.flush_soon()
+  w224_must(w224_entry_media_val(db1, W224_ST, 7, 1).is_some(), "clean flush persists entry_media.media")
+
+  db_cell[0] = None
+  core.stop()
+  sh1.dispose()
+}
+
+test "w224 PageEntryRun sub-caches: mid-read changes do not store stale span, people, or legacy" {
+  let rt = effect::Runtime::new()
+  let mode = [""]
+  let needle = [""]
+  let fired = [false]
+  let next_n = [3]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let db2_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let (sh1, db1) = w224_open_stood_in(rt, "w224-sub-1", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = cj_string(args, "sql").unwrap_or("")
+    if !q.contains(needle[0]) { return }
+    let cur = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    if cur == "write" {
+      if db_cell[0] is Some(d) {
+        let n = next_n[0]
+        next_n[0] = n + 1
+        w224_exec_one(d, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, ?, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_int(n), base_codec::json_str(w224_msg_json(n, "mid", false))], what="mid-read sub entry insert")
+      }
+    } else if cur == "swap" {
+      match (core_cell[0], db2_cell[0]) {
+        (Some(c), Some(d2)) => c.db = d2
+        _ => ()
+      }
+    }
+  })
+  let (sh2, db2) = w224_open_db(rt, "w224-sub-2")
+  let core = w224_core(rt, db1)
+  db_cell[0] = Some(db1)
+  db2_cell[0] = Some(db2)
+  core_cell[0] = Some(core)
+
+  w224_exec_one(db1, "INSERT INTO thread (station, id, listed, last, read, unread, json) VALUES (?, 7, 1, 2, 2, 0, '{\"id\":7}')", params=[base_codec::json_str(W224_ST)], what="seed thread 7")
+  w224_exec_one(db1, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 1, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(1, "p1", false))], what="seed entry 1")
+  w224_exec_one(db1, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 2, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(2, "p2", false))], what="seed entry 2")
+  w224_exec_one(db2, "INSERT INTO entry (station, thread, n, json) VALUES (?, 7, 1, ?)", params=[base_codec::json_str(W224_ST), base_codec::json_str(w224_msg_json(1, "o1", false))], what="seed db2 entry 1")
+  let k = w224_run_key(W224_ST, 7)
+
+  // 1. chat_held: mid-read write during entry_coverage stores no stale run.span.
+  core.chat_page_reads.entry_runs.remove(k)
+  needle[0] = if db1.verified_tables.contains(store::ENTRY_SPAN_READY) { "FROM entry_span" } else { "min(n) FROM entry" }
+  mode[0] = "write"
+  fired[0] = false
+  let _ = core.chat_held(W224_ST, 7)
+  w224_must(fired[0], "chat_held hook fired")
+  w224_must(core.current_entry_run(W224_ST, 7).is_none(), "chat_held mid-read write stores no stale run.span")
+
+  // 2. outline_people_cached: mid-read write and handle swap store no stale run.people.
+  for m in ["write", "swap"] {
+    core.db = db1
+    core.chat_page_reads.entry_runs.remove(k)
+    needle[0] = "entry_person"
+    mode[0] = m
+    fired[0] = false
+    let _ = core.outline_people_cached(W224_ST, 7, 2)
+    w224_must(fired[0], "outline_people_cached hook fired for " + m)
+    if m == "swap" {
+      w224_must(core.current_entry_run(W224_ST, 7).is_none(), "outline_people_cached mid-read swap leaves no run for db2")
+      core.db = db1
+      let people_empty = match core.current_entry_run(W224_ST, 7) {
+        Some(r) => r.people.is_none()
+        None => true
+      }
+      w224_must(people_empty, "outline_people_cached mid-read swap stores no stale run.people")
+    } else {
+      w224_must(core.current_entry_run(W224_ST, 7).is_none(), "outline_people_cached mid-read write stores no stale run.people")
+    }
+  }
+
+  // 3. outline_people_cached: mid-read write on prefix growth neither mutates cached array nor bumps latest.
+  core.chat_page_reads.entry_runs.remove(k)
+  let p1 = core.outline_people_cached(W224_ST, 7, 1)
+  w224_must(p1.length() == 1, "initial prefix bound=1")
+  let run_p = match core.current_entry_run(W224_ST, 7) { Some(r) => r; None => panic("w224: expected run_p") }
+  let (prev_latest, prev_arr) = match run_p.people { Some(p) => p; None => panic("w224: expected run_p.people") }
+  w224_must(prev_latest == 1 && prev_arr.length() == 1, "cached prefix length 1")
+  needle[0] = "entry_person"
+  mode[0] = "write"
+  fired[0] = false
+  let p2 = core.outline_people_cached(W224_ST, 7, 2)
+  w224_must(fired[0] && p2.length() == 2, "prefix growth read fired and returned 2")
+  w224_must(prev_arr.length() == 1, "cached prefix array was not mutated in place")
+  let (after_latest, _) = match run_p.people { Some(p) => p; None => panic("w224: expected run_p.people kept") }
+  w224_must(after_latest == 1, "run_p.people latest remained 1 after mid-read write")
+
+  // 4. page_entries_held: mid-read write during log_range stores no stale run.legacy.
+  core.chat_page_reads.entry_runs.remove(k)
+  needle[0] = "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"
+  mode[0] = "write"
+  fired[0] = false
+  w224_must(core.page_entries_held(W224_ST, 7).is_some(), "page_entries_held returns result")
+  w224_must(fired[0] && core.current_entry_run(W224_ST, 7).is_none(), "page_entries_held mid-read write stores no stale run.legacy")
+
+  db_cell[0] = None
+  db2_cell[0] = None
+  core_cell[0] = None
+  core.stop()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
