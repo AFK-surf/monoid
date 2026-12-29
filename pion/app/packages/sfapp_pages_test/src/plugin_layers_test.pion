@@ -39,7 +39,7 @@ fn pvl_app(mode : String, src : sfbase::Source, w : Double, h : Double, platform
 }
 
 fn pvl_view() -> sfbase::PluginView {
-  sfbase::plugin_view_of("ws1", "st1", pvl_list, "drafts")
+  sfbase::plugin_view_of("ws1", "st1", pvl_list, "drafts", explicit=true)
 }
 
 fn pvl_pages() -> Array[sfbase::Page] {
@@ -341,18 +341,19 @@ test "plugin layers: on the tape a sidebar's applet keeps its second page as bac
     t.run_for(ui::move_most_ms)
     pvl_must(sfdesk::wide.tape.get() && sfdesk::wide.tape_at.get() == p, "the panel is brought over: " + pvl_said(t))
   }
+  let applet = fn() { sfbase::plugin_view_of("ws1", "st1", pvl_list, "drafts") }
   bring(sfdesk::TapePane::Side)
   t.tap_text("周报模板")
   t.run_for(ui::move_most_ms)
-  pvl_must(sfbase::plugin_view_layered(pvl_view()), "its second page: " + pvl_said(t))
+  pvl_must(sfbase::plugin_view_layered(applet()), "its second page: " + pvl_said(t))
   bring(sfdesk::TapePane::Page)
   t.back()
   t.run_for(ui::move_most_ms)
-  pvl_must(sfbase::plugin_view_layered(pvl_view()), "the page in use has back")
+  pvl_must(sfbase::plugin_view_layered(applet()), "the page in use has back")
   bring(sfdesk::TapePane::Side)
   t.back()
   t.run_for(ui::move_most_ms)
-  pvl_must(!sfbase::plugin_view_layered(pvl_view()), "in use, it is its own")
+  pvl_must(!sfbase::plugin_view_layered(applet()), "in use, it is its own")
 }
 
 /// `base` with workspace ws2 having ws1's plugins.
@@ -372,7 +373,7 @@ fn pvl_both(base : sfbase::Source) -> sfbase::Source {
 fn pvl_window(t : ui::Tester, wid : Int, ws : String) -> String {
   let out = signals::ref_new("")
   t.in_window(wid, fn() {
-    let v = sfbase::plugin_view_of(ws, "st1", pvl_list, "drafts")
+    let v = sfbase::plugin_view_of(ws, "st1", pvl_list, "drafts", explicit=true)
     let on = pvl_pages().contains(pvl_second)
     let open = signals::untracked(fn() { sfbase::plugin_view_layered(v) })
     out.v = (if on { "on" } else { "off" }) + "/" + (if open { "open" } else { "closed" }) + "/" + sfbase::plugin_view_value(v, "at").stringify()
@@ -408,12 +409,12 @@ test "plugin layers: each window has its own second page, of one workspace in tw
     shows("off/closed/\"-1\" on/open/\"2\"", "back in the first")
     // (the app's back in a second window of one workspace goes to the first window's history, any page's: closed from the
     // view's own side there)
-    t.in_window(wid, fn() { if other == "ws1" { sfbase::plugin_view_back(sfbase::plugin_view_of(other, "st1", pvl_list, "drafts")) } else { sfbase::go_back() |> ignore } })
+    t.in_window(wid, fn() { if other == "ws1" { sfbase::plugin_view_back(sfbase::plugin_view_of(other, "st1", pvl_list, "drafts", explicit=true)) } else { sfbase::go_back() |> ignore } })
     t.run_for(ui::move_most_ms)
     shows("off/closed/\"-1\" off/closed/\"-1\"", "back in the second")
     // (closed, a window leaves none of its views running)
     let held : signals::Ref[Option[sfbase::PluginView]] = signals::ref_new(None)
-    t.in_window(wid, fn() { held.v = Some(sfbase::plugin_view_of(other, "st1", pvl_list, "drafts")) })
+    t.in_window(wid, fn() { held.v = Some(sfbase::plugin_view_of(other, "st1", pvl_list, "drafts", explicit=true)) })
     let live = fn() { held.v is Some(v) && v.state.untracked() == sfbase::PluginViewState::Live }
     pvl_must(live(), other + ", it runs in the second")
     t.close_window_beside(wid)
@@ -423,12 +424,12 @@ test "plugin layers: each window has its own second page, of one workspace in tw
 }
 
 /// The list's view of workspace `ws`, in the window in place.
-fn pvl_view_of(ws : String) -> sfbase::PluginView {
-  sfbase::plugin_view_of(ws, "st1", pvl_list, "drafts")
+fn pvl_view_of(ws : String, explicit~ : Bool = false) -> sfbase::PluginView {
+  sfbase::plugin_view_of(ws, "st1", pvl_list, "drafts", explicit=explicit)
 }
 
-fn pvl_open(ws : String) -> Bool {
-  signals::untracked(fn() { sfbase::plugin_view_layered(pvl_view_of(ws)) })
+fn pvl_open(ws : String, explicit~ : Bool = false) -> Bool {
+  signals::untracked(fn() { sfbase::plugin_view_layered(pvl_view_of(ws, explicit=explicit)) })
 }
 
 /// The list as the rail shows it in ws1, its second page open in place, then its page of the settings in ws2, the second
@@ -446,13 +447,13 @@ fn pvl_two_workspaces() -> (ui::Tester, sfbase::Source) {
   pvl_goes(pvl_first)()
   t.run_for(ui::move_most_ms)
   pvl_pressed(t)
-  pvl_must(pvl_open("ws2") && pvl_open("ws1") && sfbase::plugin_view_value(pvl_view_of("ws1"), "at").stringify() == "\"0\"", "one in each workspace")
+  pvl_must(pvl_open("ws2", explicit=true) && pvl_open("ws1") && sfbase::plugin_view_value(pvl_view_of("ws1"), "at").stringify() == "\"0\"", "one in each workspace")
   (t, src)
 }
 
 test "plugin layers: of one view in two workspaces of a window, one stopped closes its own second page alone" {
   let (t, _) = pvl_two_workspaces()
-  sfbase::plugin_view_stop(pvl_view_of("ws2"), "disabled")
+  sfbase::plugin_view_stop(pvl_view_of("ws2", explicit=true), "disabled")
   t.run_for(ui::move_most_ms)
   pvl_must(!pvl_pages().contains(pvl_second) && sfbase::app.nav.top() == pvl_first, "ws2's is off the stack")
   pvl_must(pvl_open("ws1"), "ws1's stays")
@@ -461,13 +462,13 @@ test "plugin layers: of one view in two workspaces of a window, one stopped clos
 test "plugin layers: of one view in two workspaces of a window, back in one is told to that one alone" {
   let (t, _) = pvl_two_workspaces()
   pvl_back(t)
-  pvl_must(sfbase::app.nav.top() == pvl_first && !pvl_open("ws2"), "back on ws2's list")
+  pvl_must(sfbase::app.nav.top() == pvl_first && !pvl_open("ws2", explicit=true), "back on ws2's list")
   pvl_must(pvl_open("ws1") && sfbase::plugin_view_value(pvl_view_of("ws1"), "at").stringify() == "\"0\"", "ws1's was told nothing")
 }
 
 test "plugin layers: the workspace switched with a second page on the stack, it is closed, and the other workspace's open in place stays" {
   let (t, src) = pvl_two_workspaces()
-  let left = pvl_view_of("ws2")
+  let left = pvl_view_of("ws2", explicit=true)
   sfbase::switch_workspace_to(src, "ws1")
   t.run_for(ui::move_most_ms * 4.0)
   let at = fn(v : sfbase::PluginView) { sfbase::plugin_view_value(v, "at").stringify() }
@@ -483,7 +484,7 @@ test "plugin layers: the workspace switched with a second page open, it is close
     let src = pvl_both(sffixture::fixture(mode))
     let t = if wide { pvl_app(mode, src, 1440.0, 900.0, 0) } else { pvl_app(mode, src, 390.0, 844.0, 2) }
     pvl_pressed(t)
-    let one = pvl_view_of("ws1")
+    let one = pvl_view_of("ws1", explicit=true)
     sfbase::switch_workspace_to(src, "ws2")
     t.run_for(ui::move_most_ms * 4.0)
     pvl_must(!pvl_pages().contains(pvl_second), at + "off the stack")

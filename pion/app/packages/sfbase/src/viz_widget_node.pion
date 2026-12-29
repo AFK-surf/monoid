@@ -2354,9 +2354,12 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             stripped.set(k, v)
           }
         }, None => break } } }
+        let saved_lane_ctx = viz_cap_lane_ctx(store)
         parent.show(fn() { viz_eval_cond(store, cond_json) }, fn(s) {
           sf::style_node(s, fn() { ui::style(w=.Full) }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
-          viz_render_node(s, store, hears, codec::Json::Object(stripped), path + "/w", depth + 1, chat?=chat, in_row_grow=in_row_grow, in_card=in_card, fill_h=fill_h)
+          viz_with_lane_ctx(store, saved_lane_ctx, fn() {
+            viz_render_node(s, store, hears, codec::Json::Object(stripped), path + "/w", depth + 1, chat?=chat, in_row_grow=in_row_grow, in_card=in_card, fill_h=fill_h)
+          })
         }, loc="src/sfbase/viz_widget_node.pion@stillfail")
         return
       }
@@ -2381,11 +2384,14 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           }
           let children = viz_children_of(obj)
           let gap = viz_json_num(obj, "gap", 8.0)
+          let saved_lane_ctx = viz_cap_lane_ctx(store)
           parent.show(fn() { viz_eval_cond(store, cond_json) }, fn(s) {
             sf::style_node(s, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
             s.each(at_once=true, fn() { collections::arr_mapi(children, fn(i, c) { (i, c) }) }, fn(p) { p.0 }, fn(slot, p) {
               let (i, child) = p.untracked()
-              viz_render_node(slot, store, hears, child, path + "/s\{i}", depth + 1, chat?=chat, in_card=in_card)
+              viz_with_lane_ctx(store, saved_lane_ctx, fn() {
+                viz_render_node(slot, store, hears, child, path + "/s\{i}", depth + 1, chat?=chat, in_card=in_card)
+              })
             }, loc="src/sfbase/viz_widget_node.pion@stillfail")
           }, loc="src/sfbase/viz_widget_node.pion@stillfail")
         }
@@ -2432,6 +2438,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           // (columns flat on a card stand further apart, as nothing else parts them)
           let gap = viz_json_num(obj, "gap", if in_card { 16.0 } else { 10.0 })
           let children = viz_admitted_children(viz_children_of(obj))
+          let saved_lane_ctx = viz_cap_lane_ctx(store)
           parent.by_room(loc="src/sfbase/viz_widget_node.pion@stillfail", fn(grid_col, given) {
             // (narrower than 480: one column, its cells one under another, stats too)
             let narrow = fn() -> Bool {
@@ -2442,35 +2449,37 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             // (made again as it goes narrow or wide: side by side its cells as tall as their row, one under another
             // each as tall as it is)
             grid_col.pick(narrow, fn(rows, is_narrow) {
-              sf::style_node(rows, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-              let mut idx = 0
-              while idx < children.length() {
-                let row_start = idx
-                let row_end = if idx + cols < children.length() { idx + cols } else { children.length() }
-                rows.box(fn(r) {
-                  sf::style_node(r, fn() { ui::style(row=!is_narrow, w=.Full, gap=sf::room_of(gap), align=.AStretch) }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                  for let mut c_idx = row_start; c_idx < row_end; c_idx = c_idx + 1 {
-                    let child = children[c_idx]
-                    let ci = c_idx
-                    r.box(fn(cell) {
-                      sf::style_node(cell, fn() {
-                        if is_narrow {
-                          ui::style(w=.Full, min_w=viz_zero_len)
-                        } else {
-                          ui::style(w=sf::grow, min_w=viz_zero_len, align=.AStretch)
-                        }
-                        // (in a row only where it is one: one under another none grows to share the column's height)
-                      }, in_row=!is_narrow, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                      // (side by side, each as tall as its row; one under another, each its own height)
-                      cell.fills_across(.Is(!is_narrow), loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
-                      viz_render_node(cell, store, hears, child, path + "/g\{ci}", depth + 1, chat?=chat, in_card=in_card, fill_h=!is_narrow)
-                    }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                    |> ignore
-                  }
-                }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-                |> ignore
-                idx = row_end
-              }
+              viz_with_lane_ctx(store, saved_lane_ctx, fn() {
+                sf::style_node(rows, fn() { ui::style(w=.Full, gap=sf::room_of(gap)) }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                let mut idx = 0
+                while idx < children.length() {
+                  let row_start = idx
+                  let row_end = if idx + cols < children.length() { idx + cols } else { children.length() }
+                  rows.box(fn(r) {
+                    sf::style_node(r, fn() { ui::style(row=!is_narrow, w=.Full, gap=sf::room_of(gap), align=.AStretch) }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                    for let mut c_idx = row_start; c_idx < row_end; c_idx = c_idx + 1 {
+                      let child = children[c_idx]
+                      let ci = c_idx
+                      r.box(fn(cell) {
+                        sf::style_node(cell, fn() {
+                          if is_narrow {
+                            ui::style(w=.Full, min_w=viz_zero_len)
+                          } else {
+                            ui::style(w=sf::grow, min_w=viz_zero_len, align=.AStretch)
+                          }
+                          // (in a row only where it is one: one under another none grows to share the column's height)
+                        }, in_row=!is_narrow, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                        // (side by side, each as tall as its row; one under another, each its own height)
+                        cell.fills_across(.Is(!is_narrow), loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                        viz_render_node(cell, store, hears, child, path + "/g\{ci}", depth + 1, chat?=chat, in_card=in_card, fill_h=!is_narrow)
+                      }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                      |> ignore
+                    }
+                  }, loc="src/sfbase/viz_widget_node.pion@stillfail")
+                  |> ignore
+                  idx = row_end
+                }
+              })
             }, loc="src/sfbase/viz_widget_node.pion@stillfail")
           })
           |> ignore
@@ -3048,11 +3057,14 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
             } else {
               viz_col_s2()
             }
+            let saved_lane_ctx = viz_cap_lane_ctx(store)
             let held = fn(panel : view::View, tab_idx : Int) {
               let tab_body = bodies[tab_idx]
               panel.each(at_once=true, fn() { collections::arr_mapi(tab_body, fn(j, c) { (j, c) }) }, fn(p) { p.0 }, fn(slot, p) {
                 let (j, child) = p.untracked()
-                viz_render_node(slot, store, hears, child, path + "/tb\{tab_idx}_\{j}", depth + 1, chat?=chat, in_card=in_card)
+                viz_with_lane_ctx(store, saved_lane_ctx, fn() {
+                  viz_render_node(slot, store, hears, child, path + "/tb\{tab_idx}_\{j}", depth + 1, chat?=chat, in_card=in_card)
+                })
               }, loc="src/sfbase/viz_widget_node.pion@stillfail")
             }
             let switched = fn(col : view::View) {
@@ -3150,12 +3162,15 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
               |> ignore
             }, loc="src/sfbase/viz_widget_node.pion@stillfail")
             |> ignore
+            let saved_lane_ctx = viz_cap_lane_ctx(store)
             col.show(open, fn(body) {
               body.fills_across(.Is(true), loc="src/sfbase/viz_widget_node.pion@stillfail").cuts_softly(.Is(true), loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
               sf::style_node(body, fn() { viz_details_body() }, loc="src/sfbase/viz_widget_node.pion@stillfail")
               body.each(at_once=true, fn() { collections::arr_mapi(children, fn(i, c) { (i, c) }) }, fn(p) { p.0 }, fn(slot, p) {
                 let (i, child) = p.untracked()
-                viz_render_node(slot, store, hears, child, path + "/d\{i}", depth + 1, chat?=chat, in_card=in_card)
+                viz_with_lane_ctx(store, saved_lane_ctx, fn() {
+                  viz_render_node(slot, store, hears, child, path + "/d\{i}", depth + 1, chat?=chat, in_card=in_card)
+                })
               }, loc="src/sfbase/viz_widget_node.pion@stillfail")
             }, loc="src/sfbase/viz_widget_node.pion@stillfail")
           }, loc="src/sfbase/viz_widget_node.pion@stillfail")
@@ -3187,7 +3202,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
         "range_bar" => viz_render_range_bar(parent, store, hears, obj, in_row, chat)
         "scroll" => viz_render_scroll(parent, store, hears, obj, path, depth, chat, in_row, in_card)
         "lanes" => viz_render_lanes(parent, store, hears, obj, path, depth, chat, in_row, in_card)
-        "chat_section" => viz_render_chat_section(parent, store, obj, in_row)
+        "chat_section" => viz_render_chat_section(parent, store, obj, path, in_row)
         "link" => viz_render_link(parent, store, obj, in_row)
         "rows" => viz_render_rows(parent, store, hears, obj, path, depth, chat, in_row, in_card)
         "patch" => viz_render_patch(parent, obj, in_row)
