@@ -5195,3 +5195,34 @@ test "Set proxy brings a scrolled station back to the editor on each click" {
     if !station_proxy_visible(t, 800.0) { panic("Set proxy did not reveal the station variables") }
   }
 }
+
+///|
+test "a pending proxy request belongs to the current station settings visit" {
+  let address = "ws1/st1"
+  for leave in ["stay", "back", "overview"] {
+    let loaded = signals::signal(false)
+    let t = setting_tester(.Station(address), 390.0, platform=2, h=844.0, ready=fn() {
+      settings::station_parts.put(address, "settings")
+      station_env_open.put(address, .FromProxy)
+    }, over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "station" && !loaded.get() {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    if !(station_env_open.get(address) is Some(.FromProxy)) { panic("lost the request while loading: " + leave) }
+    if leave == "back" { sfbase::app.nav.pop() |> ignore }
+    if leave == "overview" { settings::station_parts.put(address, "overview") }
+    t.run_for(ui::move_most_ms)
+    if leave != "stay" && station_env_open.contains(address) { panic("proxy request survived " + leave) }
+    loaded.set(true)
+    if leave == "back" { sfbase::app.nav.push(sfbase::Page::Setting(.Station(address))) }
+    if leave == "overview" { settings::station_parts.put(address, "settings") }
+    t.run_for(ui::move_most_ms)
+    if station_proxy_visible(t, 844.0) != (leave == "stay") { panic("unexpected editor after " + leave) }
+  }
+}

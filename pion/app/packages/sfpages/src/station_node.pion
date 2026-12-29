@@ -33,6 +33,26 @@ import "view"
 pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, stint? : () -> Int, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit, clear_bar_actions? : () -> Unit) -> Unit {
   let stint = match stint { Some(x) => x, None => fn() { 0 } }
 
+  // The request belongs to this visit. Keep it while the loading view changes to the station page.
+  let pending = signals::ref_new(false)
+  v.reacts(fn() { station_env_open.get(address) is Some(.FromProxy) }, fn(requested) {
+    if requested {
+      // An outgoing page can still observe a request for the next visit. Only claim one shown here.
+      v.after_layout(fn() { pending.v = station_env_open.get(address) is Some(.FromProxy) }) |> ignore
+    } else {
+      pending.v = false
+    }
+  })
+  let cancel_proxy = fn() {
+    if pending.v && station_env_open.get(address) is Some(.FromProxy) {
+      station_env_open.remove(address, loc="src/sfpages/station_node.pion@stillfail")
+    }
+  }
+  v.when_active(while_covered=true, fn() { cancel_proxy }) |> ignore
+  v.reacts(fn() { settings::station_parts.get(address) }, fn(part) {
+    if part != Some("settings") { cancel_proxy() }
+  }, at_start=false)
+
   let s_read = fn() { settings::station_read(core, here(), address) }
   let s_now = signals::computed(fn(_) {
     sfbase::station_view_of(s_read().value)
