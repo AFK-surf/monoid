@@ -270,3 +270,42 @@ test "keyed cache: DbGuard::same_epoch, carry, and gen_at" {
   untrusted2.close()
   m1.dispose()
 }
+
+test "keyed cache: DbGuard::copy and DbGuard::revert_gen" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+
+  // Unsettled revert_gen is a no-op.
+  let g_unset = DbGuard::new(["thread", "entry"])
+  g_unset.gens[0] = 5L
+  g_unset.revert_gen(0, 1L)
+  rc_must(g_unset.gens[0] == 5L, "unsettled revert_gen leaves gens intact")
+
+  // Settled copy is independent across gens mutation and clear().
+  let g = DbGuard::new(["thread", "entry"])
+  rc_must(g.settle(db) is DbSettle::Reset, "settle for copy")
+  let c = g.copy()
+  rc_must(!physical_equal(g, c) && !physical_equal(g.gens, c.gens) && !physical_equal(g.tables, c.tables), "copy allocates distinct guard/arrays")
+  let orig0 = g.gen_at(0)
+  let orig1 = g.gen_at(1)
+  c.gens[0] = orig0 + 10L
+  c.gens[1] = orig1 + 20L
+  rc_must(g.gen_at(0) == orig0 && g.gen_at(1) == orig1, "mutating copy does not mutate original")
+  c.clear()
+  rc_must(g.is_valid() && g.is_current(db) && !c.is_valid(), "clearing copy leaves original valid")
+
+  // revert_gen: ignores out-of-range indices and values <= base; reverts strictly greater values.
+  g.gens[0] = 10L
+  g.gens[1] = 20L
+  g.revert_gen(-1, 0L)
+  g.revert_gen(2, 0L)
+  rc_must(g.gen_at(0) == 10L && g.gen_at(1) == 20L, "out-of-range revert_gen ignored")
+  g.revert_gen(0, 10L)
+  g.revert_gen(1, 25L)
+  rc_must(g.gen_at(0) == 10L && g.gen_at(1) == 20L, "revert_gen does not move values <= base")
+  g.revert_gen(0, 4L)
+  rc_must(g.gen_at(0) == 4L && g.gen_at(1) == 20L, "revert_gen reverts strictly greater entry only")
+
+  db.close()
+  m.dispose()
+}

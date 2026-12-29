@@ -50,7 +50,7 @@ pub fn GroupPaging::take_visible(self : GroupPaging, db : sql::Sql, value : core
   list.open_chat_thread.is_some() || list.count_gen != db.table_generation("chat") ||
   (list.expires != 0L && now >= list.expires) || list.told.length() > 0 || list.told_overflow { return false }
   let made = match list.made { Some(m) => m; None => return false }
-  if !physical_equal(db, made.db) || !same_gens(made.gens, body_gens(db)) || made.opener_in.length() > 0 { return false }
+  if !physical_equal(db, made.db) || !made.guard_.is_current(db) || made.opener_in.length() > 0 { return false }
   let (station, key) = open.unwrap_or(("", ""))
   if !list.natural(hits, value, station, key) || !list.natural(hits, value, list.open_chat_station, list.open_chat_session.unwrap_or("")) { return false }
   let next = GroupPaging::{ ..self, open_station: station, open_thread: None, open_session: if open.is_some() { Some(key) } else { None } }

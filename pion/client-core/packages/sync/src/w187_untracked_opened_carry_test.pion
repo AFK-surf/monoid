@@ -61,7 +61,11 @@ fn w187_read_summary(c : ClientCore, st : String, row : base_codec::Json, for_su
     _ => None
   }
   let held = match th {
-    Some(t) => Some(views::ThreadChatRead::{ station: st, thread: t, gen: opened_chat_gen(c.db), row })
+    Some(t) => {
+      let chat_guard = store::DbGuard::new(["chat"])
+      let _ = chat_guard.settle(c.db)
+      Some(views::ThreadChatRead::{ station: st, thread: t, db: c.db, guard_: chat_guard, row })
+    }
     None => None
   }
   let v = st_view_json(c.with_opened(st_view_of(base_codec::json_obj([])), st, th, j_opt_str(row, "session"), c.lang, held~, summary=true, for_sub=for_sub))

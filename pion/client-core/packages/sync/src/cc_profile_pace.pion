@@ -17,7 +17,7 @@ let PACE_NOW_AT_HEADER : String = "x-stillfail-now-at"
 struct PaceHeld {
   mut raw : Option[present::PaceRaw]
   mut cache_text : Option[String]
-  mut pending : Option[(sql::Sql, String, store::ProfilePaceRow, Int64)]
+  mut pending : Option[(sql::Sql, String, store::ProfilePaceRow, store::DbGuard)]
   mut text_slices : PaceTextSlices
   mut ordered : Bool
   /// Its pace as a station says it (canonical), `Null` none; where `lazy`, not made yet of `compact`, which is all
@@ -57,29 +57,34 @@ struct PaceHeld {
 /// texts what the overview reads is packed of (`PaceDocs::ov_sig`, `None` not known).
 struct PaceDisk {
   db : sql::Sql
-  head_gen : Int64
-  part_gen : Int64
+  guard_ : store::DbGuard
   body : Option[Array[String]]
   cache : Option[Array[String]]
   speed : Option[Array[String]]
   ov : Option[Array[String]]
 }
 
-fn pace_disk_of(db : sql::Sql, body : Option[Array[String]], cache : Option[Array[String]], speed : Option[Array[String]], head_gen : Option[Int64] = None, ov : Option[Array[String]] = None) -> PaceDisk {
-  let (head, part_gen) = pace_gens(db)
-  PaceDisk::{ db, head_gen: head_gen.unwrap_or(head), part_gen, body, cache, speed, ov }
+fn pace_disk_of(db : sql::Sql, body : Option[Array[String]], cache : Option[Array[String]], speed : Option[Array[String]], head_guard~ : Option[store::DbGuard] = None, ov : Option[Array[String]] = None) -> Option[PaceDisk] {
+  let g = pace_guard(db)
+  if !g.valid { return None }
+  if head_guard is Some(hg) {
+    if !hg.is_current(db) || g.gen_at(0) != hg.gen_at(0) { return None }
+  }
+  Some(PaceDisk::{ db, guard_: g, body, cache, speed, ov })
 }
 
-/// This core's own write of one station's rows (`st`) moved both tables' generations from `before` (head, part): every
+/// This core's own write of one station's rows (`st`) moved both tables' generations from `before`: every
 /// other station's `disk` that held at `before` still holds, its rows untouched, and is moved on with them.
-fn ClientCore::pace_disks_moved(self : ClientCore, st : String, before : (Int64, Int64)) -> Unit {
-  let db = self.db
-  let (head, part) = pace_gens(db)
+fn ClientCore::pace_disks_moved(self : ClientCore, db : sql::Sql, st : String, before : store::DbGuard) -> Unit {
+  if !physical_equal(db, self.db) || !before.same_epoch(db) { return }
+  let after = pace_guard(db)
+  if !after.valid || !before.same_epoch(db) || after.db_id != before.db_id || after.losses != before.losses { return }
   for other in self.profile_pace.keys() {
     if other == st { continue }
     match self.profile_pace.get(other) {
       Some(h) => match h.disk {
-        Some(d) if physical_equal(d.db, db) && d.head_gen == before.0 && d.part_gen == before.1 => h.disk = Some(PaceDisk::{ ..d, head_gen: head, part_gen: part })
+        Some(d) if physical_equal(d.db, db) && d.guard_.same_epoch(db) && d.guard_.gen_at(0) == before.gen_at(0) && d.guard_.gen_at(1) == before.gen_at(1) =>
+        h.disk = Some(PaceDisk::{ ..d, guard_: after.copy() })
         _ => ()
       }
       None => ()
@@ -87,15 +92,10 @@ fn ClientCore::pace_disks_moved(self : ClientCore, st : String, before : (Int64,
   }
 }
 
-/// The generations of a pace's head and of its parts in `db`.
-fn pace_gens(db : sql::Sql) -> (Int64, Int64) {
-  (db.table_generation("profile_pace"), db.table_generation("profile_pace_part"))
-}
-
 /// `held`'s `disk` where it still says what `db` keeps.
 fn pace_disk_holds(held : PaceHeld, db : sql::Sql) -> Option[PaceDisk] {
   match held.disk {
-    Some(d) if physical_equal(d.db, db) && (d.head_gen, d.part_gen) == pace_gens(db) => Some(d)
+    Some(d) if physical_equal(d.db, db) && d.guard_.is_current(db) => Some(d)
     _ => None
   }
 }
@@ -385,11 +385,11 @@ fn ClientCore::read_kept_profile_pace(self : ClientCore, st : String, read_ok : 
   if !self.station_read_open(st) || self.observations_fenced(st) {
     return pace_kept_none()
   }
-  let read_gen = pace_gens(self.db).0
+  let read_guard = pace_head_guard(self.db)
   match store::get_profile_pace_head(self.db, st) {
     sql::SqlResult::Ok(Some(row)) => {
       let doc_ok = [true]
-      match pace_read_document(self.db, st, row, head_gen=Some(read_gen), read_ok=Some(doc_ok)) {
+      match pace_read_document(self.db, st, row, head_guard=Some(read_guard), read_ok=Some(doc_ok)) {
         Some(kept) => return kept
         None => if !doc_ok[0] {
           if read_ok is Some(ok) { ok[0] = false }
@@ -593,7 +593,7 @@ fn ClientCore::pace_preload(self : ClientCore, ws : String, stations : Array[Str
   let (pre_slots, pre_vers, pre_gens) = self.pace_snapshot_slots(missing)
   let missing = if overview { self.pace_preload_packed(ws, missing, read_ok=read_ok) } else { missing }
   if !self.pace_db_same(db0, read_ok) || missing.length() == 0 { return }
-  let read_gen = pace_gens(db0).0
+  let read_guard = pace_head_guard(db0)
   let rows = match store::get_profile_paces_for(db0, missing) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(_) => {
@@ -614,12 +614,12 @@ fn ClientCore::pace_preload(self : ClientCore, ws : String, stations : Array[Str
             pace_fail_read(read_ok)
             continue
           }
-          let _ = self.hold_pace_row(st, row, raw, read_gen)
+          let _ = self.hold_pace_row(st, row, raw, read_guard)
           if overview { self.schedule_pace_ov(st, row.etag) }
         }
         None => {
           let doc_ok = [true]
-          let kept_opt = pace_read_document(db0, st, row, head_gen=Some(read_gen), read_ok=Some(doc_ok))
+          let kept_opt = pace_read_document(db0, st, row, head_guard=Some(read_guard), read_ok=Some(doc_ok))
           if !self.pace_db_same(db0, read_ok) { return }
           match kept_opt {
             Some(kept) => {
@@ -759,7 +759,7 @@ fn ClientCore::write_profile_pace_now(self : ClientCore, st : String, held : Pac
         let etag = held.etag
         let rev = held.rev
         let ov = if d.ov.is_some() { PaceOvWrite::Same(d.ov) } else { pace_ov_of_held(st, held) }
-        let before = pace_gens(db)
+        let before = pace_guard(db)
         match self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
           match store::update_profile_pace_meta_in_burst(b, st, etag, rev, now) {
             sql::SqlResult::Ok(n) if n > 0 => match pace_put_ov(b, st, held, ov) {
@@ -771,8 +771,8 @@ fn ClientCore::write_profile_pace_now(self : ClientCore, st : String, held : Pac
         }) {
           sql::SqlResult::Ok(n) if n > 0 => {
             held.last_written_at = Some(now)
-            held.disk = Some(pace_disk_of(db, d.body, d.cache, d.speed, ov=ov.sig()))
-            self.pace_disks_moved(st, before)
+            held.disk = if physical_equal(db, self.db) && before.same_epoch(db) { pace_disk_of(db, d.body, d.cache, d.speed, ov=ov.sig()) } else { None }
+            self.pace_disks_moved(db, st, before)
             return
           }
           sql::SqlResult::Ok(_) => ()
@@ -807,7 +807,7 @@ fn ClientCore::write_profile_pace_now(self : ClientCore, st : String, held : Pac
   let fh = held.from_hour
   let mh = held.max_hour
   let mq = held.max_quarter
-  let before = pace_gens(db)
+  let before = pace_guard(db)
   match self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match store::put_profile_pace_split_in_burst(b, st, etag, rev, fh, mh, mq, docs.body, now, docs.cache, docs.speed, drop_legacy~, write_body~, write_cache~, write_speed~) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -817,8 +817,8 @@ fn ClientCore::write_profile_pace_now(self : ClientCore, st : String, held : Pac
     sql::SqlResult::Ok(_) => {
       held.last_written_at = Some(now)
       held.body_dirty = false
-      held.disk = Some(pace_disk_of(db, docs.body_sig, Some(docs.cache_sig), Some(docs.speed_sig), ov=ov.sig()))
-      self.pace_disks_moved(st, before)
+      held.disk = if physical_equal(db, self.db) && before.same_epoch(db) { pace_disk_of(db, docs.body_sig, Some(docs.cache_sig), Some(docs.speed_sig), ov=ov.sig()) } else { None }
+      self.pace_disks_moved(db, st, before)
       if drop_legacy {
         held.has_legacy = false
       }
@@ -1310,14 +1310,15 @@ fn pace_cache_only(h : PaceHeld) -> Bool {
 /// as of then: its parts as they are read here (a head written whole without `split` keeps none:
 /// `profile_pace_part_put`), its body not known (a write after makes it whole; one of its etag and rev alone needs it
 /// not).
-fn pace_read_document(db : sql::Sql, st : String, row : store::ProfilePaceRow, head_gen : Option[Int64] = None, read_ok : Option[Array[Bool]] = None) -> Option[PaceKept] {
-  let gen = Some(head_gen.unwrap_or(pace_gens(db).0))
+fn pace_read_document(db : sql::Sql, st : String, row : store::ProfilePaceRow, head_guard~ : Option[store::DbGuard] = None, read_ok : Option[Array[Bool]] = None) -> Option[PaceKept] {
+  let hg = match head_guard { Some(g) => g; None => pace_head_guard(db) }
   if !row.body.starts_with("{\"compact\":1,\"split\":") {
     return match pace_kept_of_row(row) {
-      Some(k) => Some(PaceKept::{ ..k, disk: Some(pace_disk_of(db, None, Some([]), Some([]), head_gen=gen)) })
+      Some(k) => Some(PaceKept::{ ..k, disk: pace_disk_of(db, None, Some([]), Some([]), head_guard=Some(hg)) })
       None => None
     }
   }
+  let pre_g = pace_guard(db)
   let text = match store::profile_pace_document(db, st, row) {
     sql::SqlResult::Ok(Some(doc)) => doc
     sql::SqlResult::Err(_) => {
@@ -1339,7 +1340,8 @@ fn pace_read_document(db : sql::Sql, st : String, row : store::ProfilePaceRow, h
   let speed = if bits >= 2 {
     match (slices.speed_h, slices.speed_q) { (Some((_, h)), Some((_, q))) => Some([h, q]); _ => None }
   } else { Some([]) }
-  Some(PaceKept::{ ordered, text_slices: slices, value: base_codec::Json::Null, lazy: true, compact: Some(c), etag: row.etag, rev: row.rev, from_hour: row.from_hour, max_hour: row.max_hour, max_quarter: row.max_quarter, has_legacy: false, disk: Some(pace_disk_of(db, None, cache, speed, head_gen=gen)) })
+  let disk = if pre_g.for_table(1).is_current(db) { pace_disk_of(db, None, cache, speed, head_guard=Some(hg)) } else { None }
+  Some(PaceKept::{ ordered, text_slices: slices, value: base_codec::Json::Null, lazy: true, compact: Some(c), etag: row.etag, rev: row.rev, from_hour: row.from_hour, max_hour: row.max_hour, max_quarter: row.max_quarter, has_legacy: false, disk })
 }
 
 fn pace_materialize(h : PaceHeld, read_ok : Option[Array[Bool]] = None) -> Unit {
@@ -1347,7 +1349,7 @@ fn pace_materialize(h : PaceHeld, read_ok : Option[Array[Bool]] = None) -> Unit 
   let pending = match h.pending { Some(x) => x; None => return }
   let doc_ok = [true]
   let kept = match pace_pending_row(pending, read_ok=Some(doc_ok)) {
-    Some((db, st, row, read_gen)) => match pace_read_document(db, st, row, head_gen=Some(read_gen), read_ok=Some(doc_ok)) {
+    Some((db, st, row, read_guard)) => match pace_read_document(db, st, row, head_guard=Some(read_guard), read_ok=Some(doc_ok)) {
       Some(k) => k
       None => pace_kept_none()
     }

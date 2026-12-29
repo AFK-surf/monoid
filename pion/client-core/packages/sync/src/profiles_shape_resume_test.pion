@@ -255,7 +255,10 @@ test "profiles shape resume: same-stamp PwWhole and ProfileRowsKept rebuilds dis
   pshr_must(pshr_turn(core2, 6, false) is None, "parts: paused at 16")
   match core2.profile_rows_memo.get(OPS_WS) {
     Some(k) => core2.profile_rows_memo.set(OPS_WS, ProfileRowsKept::{
-      db_gen: PR_STALE,
+      db: k.db,
+      overview_gen: k.overview_gen,
+      guard_: k.guard_,
+      stale: true,
       profiles_rev: k.profiles_rev,
       lang: k.lang,
       origin: k.origin,

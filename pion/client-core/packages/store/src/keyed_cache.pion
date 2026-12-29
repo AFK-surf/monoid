@@ -58,6 +58,7 @@ pub fn DbGuard::same_db(self : DbGuard, db : sql::Sql) -> Bool {
   self.valid && self.db_id == db.id
 }
 
+/// Matches `db.id`, usability, and rollback epoch; callers must pair with `physical_equal` to prevent independent-shell `db.id` collisions.
 pub fn DbGuard::same_epoch(self : DbGuard, db : sql::Sql) -> Bool {
   self.same_db(db) && self.usable(db) && self.losses == db.soon_rollback_count()
 }
@@ -67,7 +68,27 @@ pub fn DbGuard::gen_at(self : DbGuard, index : Int) -> Int64 {
   self.gens[index]
 }
 
+/// Return an independent copy of this guard so multiple cache entries never share mutable state.
+pub fn DbGuard::copy(self : DbGuard) -> DbGuard {
+  DbGuard::{
+    tables: self.tables.copy(),
+    require_trusted: self.require_trusted,
+    db_id: self.db_id,
+    losses: self.losses,
+    gens: self.gens.copy(),
+    valid: self.valid,
+  }
+}
+
+/// Revert one tracked table generation back to `base` when valid, in bounds, and strictly past `base`.
+pub fn DbGuard::revert_gen(self : DbGuard, index : Int, base : Int64) -> Unit {
+  if self.valid && index >= 0 && index < self.gens.length() && self.gens[index] > base {
+    self.gens[index] = base
+  }
+}
+
 /// Carry one tracked table generation forward across an accounted write while the handle, usability, and rollback epoch stand.
+/// Callers must pair with `physical_equal` to prevent independent-shell `db.id` collisions.
 pub fn DbGuard::carry(self : DbGuard, db : sql::Sql, index : Int, before : Int64, after : Int64) -> Bool {
   if !self.same_epoch(db) || index < 0 || index >= self.gens.length() || self.gens[index] != before {
     return false

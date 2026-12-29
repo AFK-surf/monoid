@@ -80,7 +80,7 @@ test "profiles_broad_carry rechecks both lists and carries unchanged stations" {
     pbc_notice(c, link)
     for i in 0..<2 {
       let stale = pbc_kept(c, i == 1)
-      ch_must(physical_equal(old[i], stale) && stale.db_gen == PR_STALE, "recheck previous list")
+      ch_must(physical_equal(old[i], stale) && stale.stale, "recheck previous list")
     }
     let pair = pbc_pair(c)
     let changed = if link { 0 } else { 1 }

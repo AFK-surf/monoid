@@ -337,18 +337,18 @@ fn listed_chat_fields(row : base_codec::Json, id : String, thread : Int) -> Bool
 }
 
 /// A chat's row as `project_chat_by_params` read it by its thread (`store::get_chat_by_thread`), while `chat` stood
-/// at `gen`: what that read answers again where nothing wrote `chat` since (`thread_chat_holds`).
+/// at `db` / `guard_`: what that read answers again where nothing wrote `chat` since (`thread_chat_holds`).
 pub struct ThreadChatRead {
   pub station : String
   pub thread : Int
-  pub gen : Int64
+  pub db : sql::Sql
+  pub guard_ : store::DbGuard
   pub row : base_codec::Json
 }
 
 /// Whether `read` is what `store::get_chat_by_thread(db, station, thread)` would find again, its JSON parsed.
 pub fn thread_chat_holds(db : sql::Sql, read : ThreadChatRead, station : String, thread : Int) -> Bool {
-  read.station == station && read.thread == thread && !db.is_closed() && store::row_cache_trusted(db) &&
-  db.table_generation("chat") == read.gen
+  read.station == station && read.thread == thread && physical_equal(read.db, db) && read.guard_.is_current(db)
 }
 
 /// Project `chat` topic from `{ station, thread?, session?, compact? }` params with
@@ -473,7 +473,8 @@ pub fn project_chat_by_params(
     match eff_thread {
       Some(th) => {
         let generation = db.write_generation()
-        let chat_gen = db.table_generation("chat")
+        let chat_guard = store::DbGuard::new(["chat"])
+        let chat_guard_ok = !(chat_guard.settle(db) is store::DbSettle::Unusable)
         let active = match active_chat {
           Some(held) if !held.is_empty() => store::open_chat_record(db, eff_station, th, held)
           _ => store::get_chat_by_thread(db, eff_station, th)
@@ -485,8 +486,9 @@ pub fn project_chat_by_params(
             let row = parse_json_or_null(rec.json)
             eff_meta = Some(row)
             match out_thread_chat {
-              Some(out) => out.push(ThreadChatRead::{ station: eff_station, thread: th, gen: chat_gen, row })
-              None => ()
+              Some(out) if chat_guard_ok && chat_guard.is_current(db) =>
+              out.push(ThreadChatRead::{ station: eff_station, thread: th, db, guard_: chat_guard, row })
+              _ => ()
             }
             match (out_listed, row) {
               (Some(out), base_codec::Json::Obj(_)) if resolved_session.is_none() && rec.station == station &&
