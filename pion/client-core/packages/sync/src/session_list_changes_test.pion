@@ -197,6 +197,28 @@ test "session changes: a list says by the head of its station's log which of wha
   }
 }
 
+test "session changes: a row an answer leaves out has left to take what it was offered with, under a head past what was told" {
+  // Message 1 waits. While the read is out message 2 comes (`a.10`) and is taken again, which is told only after the answer.
+  let offered = "\"pending\":1,\"waits\":{\"7\":[1]}"
+  let told = "\"pending\":2,\"waits\":{\"7\":[1,2]}"
+  let heads : Array[(Option[String], Bool)] = [(None, true), (Some("a.9"), true), (Some("a.10"), false), (Some("a.11"), false)]
+  let row = fn(title : String, left : String) -> String { "{\"key\":\"b\",\"title\":\"" + title + "\"," + left + ",\"turns\":3}" }
+  let mut made = 0
+  for name in ["session", "session-pending"] {
+    for case in heads {
+      let (head, stands) = case
+      made += 1
+      let r = slc_rig("slc-left-out-" + made.to_string(), "[" + row("Two", offered) + "]")
+      r.read()
+      let title = if name == "session" { "Renamed" } else { "Two" }
+      css_told(r.core, "a.10", if name == "session" { row(title, told) } else { "{\"key\":\"b\"," + told + "}" }, name=name)
+      r.changes("{\"order\":[\"b\"],\"rows\":[]}", headers=match head { Some(at) => [("Stillfail-Event", at)]; None => [] })
+      ch_must(r.said == [true] && r.listed() == "[" + row(title, if stands { told } else { offered }) + "]", name + " under " + head.unwrap_or("none") + ": " + r.listed())
+      r.over()
+    }
+  }
+}
+
 test "session changes: the whole list asked for instead is newer than what was told before it" {
   let r = slc_rig("slc-left-instead", "[" + slc_left("\"pending\":1,\"waits\":{\"7\":[1]}") + "]")
   r.read()
