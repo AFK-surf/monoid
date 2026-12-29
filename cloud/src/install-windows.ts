@@ -1548,16 +1548,24 @@ function RollbackRestart([string]$why) {
     }
     $restartErr = $null
     $restarted = $false
+    $rbProc = $null
+    $rbUsedTask = $false
     if ($prevTaskXml) {
       try {
         Register-ScheduledTask -TaskName $task -Xml $prevTaskXml -Force | Out-Null
         Start-ScheduledTask -TaskName $task
+        $rbUsedTask = $true
         $restarted = $true
       } catch {
         $restartErr = $_.Exception.Message
       }
     }
     if (-not $restarted) {
+      if (Test-AutoHealUserStopped) {
+        Say ('Station was stopped by user (' + (Join-Path $data 'stopped') + '); restored previous release and skipping restart.')
+        $tells.end = 'done'
+        exit 0
+      }
       $prevLaunch = Join-Path $app 'mesh\\target\\release\\stillfail-station-w.exe'
       if (-not (Test-Path -LiteralPath $prevLaunch)) { $prevLaunch = Join-Path $app 'mesh\\target\\release\\stillfail-station.exe' }
       if (Test-Path -LiteralPath $prevLaunch) {
@@ -1575,6 +1583,14 @@ function RollbackRestart([string]$why) {
       } elseif (-not $restartErr) {
         $restartErr = 'previous launcher binary not found'
       }
+    }
+    if (Test-AutoHealUserStopped) {
+      if ($rbUsedTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
+      if ($rbProc -and -not $rbProc.HasExited) { Stop-Process -Id $rbProc.Id -Force -ErrorAction SilentlyContinue }
+      & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+      Say ('Station was stopped by user (' + (Join-Path $data 'stopped') + '); stopped newly started service.')
+      $tells.end = 'done'
+      exit 0
     }
     if ($restarted) {
       Fail (__SAY(cloud.install.restart.rolledBack, why=$why))

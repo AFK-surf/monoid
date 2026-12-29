@@ -223,6 +223,20 @@ test("Windows installer reads and clears STILLFAIL_FORCE_RESTART, forwards on ha
     assert.match(script, /stopped newly started service\./);
     assert.doesNotMatch(script, /Get-ScheduledTask -TaskPath '\\\\' -TaskName \$task/);
     assert.doesNotMatch(script, /Test-AutoHealTaskDisabled/);
+    const rbStart = script.indexOf("function RollbackRestart");
+    const rbEnd = script.indexOf("\nif (-not $handed)", rbStart);
+    assert.ok(rbStart >= 0 && rbEnd > rbStart, "located RollbackRestart");
+    const rb = script.slice(rbStart, rbEnd);
+    const notRestartedIdx = rb.indexOf("if (-not $restarted)");
+    const preProcStopIdx = rb.indexOf("if (Test-AutoHealUserStopped)", notRestartedIdx);
+    const startProcIdx = rb.indexOf("Start-Process -FilePath $prevLaunch", notRestartedIdx);
+    const postRbStopIdx = rb.indexOf("if ($rbUsedTask) { Stop-ScheduledTask", startProcIdx);
+    assert.ok(
+      notRestartedIdx >= 0 && preProcStopIdx > notRestartedIdx && startProcIdx > preProcStopIdx,
+      "RollbackRestart checks Test-AutoHealUserStopped before Start-Process",
+    );
+    assert.ok(postRbStopIdx > startProcIdx, "RollbackRestart stops task/process if stopped appears during restart");
+    assert.match(rb.slice(postRbStopIdx), /Stop-Process -Id \$rbProc\.Id/);
   }
 });
 
@@ -354,6 +368,51 @@ exit 0
       assert.equal(existsSync(join(data, "stopped")), false, "manual install clears <data>/stopped");
       assert.match(res.said, /systemctl --user enable stillfail-station\.service/);
       assert.match(res.said, /systemctl --user restart stillfail-station\.service/);
+    } finally {
+      stop();
+      m.done();
+    }
+  }
+
+  // 6) <data>/stopped appears during rollback_restart: stops the restarted service and exits 0.
+  {
+    const { m, data, base, stop } = setupSameVersionLinuxStation();
+    try {
+      const unitDir = join(m.home, ".config", "systemd", "user");
+      mkdirSync(unitDir, { recursive: true });
+      writeFileSync(join(unitDir, "stillfail-station.service"), `[Service]\nEnvironment=STILLFAIL_DATA=${data}\n`);
+      writeFileSync(join(base, "stillfail", "VERSION"), "new-v2\n");
+      execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
+      const countFile = join(m.root, "restart.count");
+      writeFileSync(
+        join(m.root, "stub", "systemctl"),
+        `#!/bin/sh
+echo "systemctl $*" >> "$HOME/said"
+if [ "$1" = "--user" ] && [ "$2" = "restart" ]; then
+  n=0
+  [ -f "${countFile}" ] && n=$(cat "${countFile}")
+  n=$((n + 1))
+  echo "$n" > "${countFile}"
+  if [ "$n" = "1" ]; then
+    exit 1
+  fi
+  : > "${data}/stopped"
+  exit 0
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      writeFileSync(join(m.home, "said"), "");
+      writeFileSync(join(data, "run", "update.started"), '{"run":"506","at":506}\n');
+      const res = m.run([], { STILLFAIL_UPDATE_RUN: "506", STILLFAIL_FORCE_RESTART: "1", STILLFAIL_HANDOFF_WAIT: "1" });
+      assert.equal(res.status, 0, res.out);
+      assert.match(res.out, /stopped newly started service\./);
+      assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "same-v1\n");
+      assert.equal(existsSync(join(data, "stopped")), true);
+      const lastRestart = res.said.lastIndexOf("systemctl --user restart stillfail-station.service");
+      const lastStop = res.said.lastIndexOf("systemctl --user stop stillfail-station.service");
+      assert.ok(lastRestart >= 0 && lastStop > lastRestart, `expected stop after rollback restart:\n${res.said}`);
     } finally {
       stop();
       m.done();

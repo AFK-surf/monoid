@@ -2026,11 +2026,14 @@ rollback_restart() {
       exit 0
     fi
     rb_start_ok=yes
+    rb_mode=""
+    rb_pid=""
     if use_launchd; then
       if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
         put_plist "$tmp/service.old" "$plist" || rb_start_ok=""
         launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
         rb_boot=""
+        rb_mode=launchd
         for _ in 1 2 3 4 5; do launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && { rb_boot=yes; break; }; sleep 1; done
         [ -n "$rb_boot" ] || rb_start_ok=""
       else
@@ -2039,6 +2042,7 @@ rollback_restart() {
           if [ -x "$app/bin/stillfail" ]; then
             nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
             rb_pid=$!
+            rb_mode=nohup
             echo "$rb_pid" > "$data/stillfail.pid"
             sleep 0.2 2>/dev/null || sleep 1
             kill -0 "$rb_pid" 2>/dev/null || rb_start_ok=""
@@ -2051,6 +2055,7 @@ rollback_restart() {
       if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
         cp "$tmp/service.old" "$unit_dir/$unit" || rb_start_ok=""
         systemctl --user daemon-reload 2>/dev/null || rb_start_ok=""
+        rb_mode=systemd
         systemctl --user restart "$unit" 2>/dev/null || rb_start_ok=""
       else
         if [ -n "$service_written" ]; then
@@ -2062,6 +2067,7 @@ rollback_restart() {
           if [ -x "$app/bin/stillfail" ]; then
             nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
             rb_pid=$!
+            rb_mode=nohup
             echo "$rb_pid" > "$data/stillfail.pid"
             sleep 0.2 2>/dev/null || sleep 1
             kill -0 "$rb_pid" 2>/dev/null || rb_start_ok=""
@@ -2074,12 +2080,22 @@ rollback_restart() {
       if [ -x "$app/bin/stillfail" ]; then
         nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
         rb_pid=$!
+        rb_mode=nohup
         echo "$rb_pid" > "$data/stillfail.pid"
         sleep 0.2 2>/dev/null || sleep 1
         kill -0 "$rb_pid" 2>/dev/null || rb_start_ok=""
       else
         rb_start_ok=""
       fi
+    fi
+    if auto_heal_user_stopped; then
+      case "$rb_mode" in
+        launchd) launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true ;;
+        systemd) systemctl --user stop "$unit" 2>/dev/null || true ;;
+        nohup) [ -n "$rb_pid" ] && stop_pid "$rb_pid" ;;
+      esac
+      echo "Station was stopped by user ($data/stopped); stopped newly started service."
+      exit 0
     fi
     if [ -n "$rb_start_ok" ]; then
       echo "${say("cloud.install.restart.rolledBack", { why: "\${rb_why}" })}" >&2
