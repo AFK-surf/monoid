@@ -264,6 +264,72 @@ fn SyncScheduler::current_cred_epoch(self : SyncScheduler) -> Int64 {
   }
 }
 
+fn SyncScheduler::epoch_err(
+  self : SyncScheduler,
+  enqueue_epoch : Int64,
+  enqueue_cred_epoch : Int64,
+  check_stopped : Bool = false,
+) -> Option[String] {
+  if self.transport_epoch != enqueue_epoch || (check_stopped && self.events.stopped) {
+    Some("transport_epoch_changed")
+  } else if self.current_cred_epoch() != enqueue_cred_epoch {
+    Some("cred_epoch_changed")
+  } else {
+    None
+  }
+}
+
+fn SyncScheduler::commit_epoch_err(
+  self : SyncScheduler,
+  enqueue_epoch : Int64,
+  enqueue_cred_epoch : Int64,
+  start_link_uid : Int,
+  start_admitted : Int64,
+  start_acct : Int64,
+) -> Option[String] {
+  match self.epoch_err(enqueue_epoch, enqueue_cred_epoch) {
+    Some(msg) => Some(msg)
+    None =>
+    if !self.is_admitted_for_commit(start_link_uid, start_admitted, start_acct) {
+      Some("admitted_cred_epoch_stale")
+    } else {
+      None
+    }
+  }
+}
+
+fn SyncScheduler::epoch_exit_err[T](
+  self : SyncScheduler,
+  enqueue_epoch : Int64,
+  enqueue_cred_epoch : Int64,
+  check_stopped : Bool = false,
+) -> Option[effect::Exit[T]] {
+  match self.epoch_err(enqueue_epoch, enqueue_cred_epoch, check_stopped=check_stopped) {
+    Some(msg) => Some(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+    None => None
+  }
+}
+
+fn SyncScheduler::finish_cred_retry[T](
+  self : SyncScheduler,
+  enqueue_epoch : Int64,
+  retries_left : Int,
+  ex : effect::Exit[T],
+  again : (Int64, Int) -> Unit,
+  tk : (effect::Exit[T]) -> Unit,
+) -> Unit {
+  match ex {
+    effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
+      if retries_left > 0 && self.transport_epoch == enqueue_epoch {
+        again(self.current_cred_epoch(), retries_left - 1)
+        return
+      }
+      tk(ex)
+    }
+    _ => tk(ex)
+  }
+}
+
 fn SyncScheduler::task_key(self : SyncScheduler, resource : String) -> String {
   self.workspace + "/" + self.station + "/" + resource
 }
@@ -612,23 +678,10 @@ pub fn SyncScheduler::fetch_marks_k(
         let fence = [""]
         let on_attempt_done = fn(ex : effect::Exit[Array[String]]) -> Unit {
           self.events.marks_reads.remove(ticket[0])
-          match ex {
-            effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
-              if retries_left > 0 && self.transport_epoch == enqueue_epoch {
-                again(self.current_cred_epoch(), retries_left - 1)
-                return
-              }
-              tk(ex)
-            }
-            _ => tk(ex)
-          }
+          self.finish_cred_retry(enqueue_epoch, retries_left, ex, again, tk)
         }
-        if self.transport_epoch != enqueue_epoch {
-          on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-          return
-        }
-        if self.current_cred_epoch() != enqueue_cred_epoch {
-          on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+        if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
+          on_attempt_done(ex)
           return
         }
         let start_link_uid_box : Array[Int] = [0]
@@ -640,12 +693,8 @@ pub fn SyncScheduler::fetch_marks_k(
         let reply_marks_tag_box : Array[Option[(String, String)]] = [None]
         let start_marks_dirty_box : Array[Int] = [0]
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-          if self.transport_epoch != enqueue_epoch {
-            fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-            return
-          }
-          if self.current_cred_epoch() != enqueue_cred_epoch {
-            fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+          if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
+            fk(ex)
             return
           }
           let (suid, sadm) = self.serving_link_identity()
@@ -693,12 +742,8 @@ pub fn SyncScheduler::fetch_marks_k(
           let fetch_unconditional = fn() -> Unit {
             marks_epoch[0] = self.events.reconcile_read_epoch()
             req_fn("GET", req_path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
-              if self.transport_epoch != enqueue_epoch {
-                fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-                return
-              }
-              if self.current_cred_epoch() != enqueue_cred_epoch {
-                fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+              if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
+                fk(ex)
                 return
               }
               match ex {
@@ -717,12 +762,8 @@ pub fn SyncScheduler::fetch_marks_k(
             None => []
           }
           req_fn("GET", req_path, hdrs, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
-            if self.transport_epoch != enqueue_epoch {
-              fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-              return
-            }
-            if self.current_cred_epoch() != enqueue_cred_epoch {
-              fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+            if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
+              fk(ex)
               return
             }
             match ex {
@@ -758,14 +799,8 @@ pub fn SyncScheduler::fetch_marks_k(
         }
         let fail = fn(msg : String) -> Unit { on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom(msg))) }
         let apply_reply = fn(cap_gen : Int64, j : base_codec::Json) -> Unit {
-          if self.transport_epoch != enqueue_epoch {
-            return fail("transport_epoch_changed")
-          }
-          if self.current_cred_epoch() != enqueue_cred_epoch {
-            return fail("cred_epoch_changed")
-          }
-          if !self.is_admitted_for_commit(start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
-            return fail("admitted_cred_epoch_stale")
+          if let Some(msg) = self.commit_epoch_err(enqueue_epoch, enqueue_cred_epoch, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
+            return fail(msg)
           }
           if !self.shared_fence_compatible(fence[0]) {
             return fail("shared_read_epoch_changed")
@@ -900,23 +935,10 @@ pub fn SyncScheduler::fetch_snapshot_k(
               self.events.woke.shared_watermark = None
             }
           }
-          match ex {
-            effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
-              if retries_left > 0 && self.transport_epoch == enqueue_epoch {
-                again(self.current_cred_epoch(), retries_left - 1)
-                return
-              }
-              tk(ex)
-            }
-            _ => tk(ex)
-          }
+          self.finish_cred_retry(enqueue_epoch, retries_left, ex, again, tk)
         }
-        if self.transport_epoch != enqueue_epoch {
-          on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-          return
-        }
-        if self.current_cred_epoch() != enqueue_cred_epoch {
-          on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+        if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
+          on_attempt_done(ex)
           return
         }
         let start_link_uid_box : Array[Int] = [0]
@@ -958,12 +980,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
         }
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
           // (a stream stopped meanwhile, a list read waiting on a slice among it: nothing asked of the station)
-          if self.transport_epoch != enqueue_epoch || self.events.stopped {
-            fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-            return
-          }
-          if self.current_cred_epoch() != enqueue_cred_epoch {
-            fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+          if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch, check_stopped=true) {
+            fk(ex)
             return
           }
           let (suid, sadm) = self.serving_link_identity()
@@ -1004,12 +1022,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
             is_delta_reply[0] = false
             archive_epoch[0] = self.events.reconcile_read_epoch()
             req_fn("GET", "/chats?shared=1", [("stillfail-shared-slim", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
-              if self.transport_epoch != enqueue_epoch {
-                fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-                return
-              }
-              if self.current_cred_epoch() != enqueue_cred_epoch {
-                fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+              if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
+                fk(ex)
                 return
               }
               match ex {
@@ -1062,12 +1076,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
                 }
                 archive_epoch[0] = self.events.reconcile_read_epoch()
                 req_fn("POST", "/changed/shared", [("content-type", "application/json"), ("stillfail-reads", "1"), ("stillfail-shared-slim", "1")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-                  if self.transport_epoch != enqueue_epoch || self.events.stopped {
-                    fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-                    return
-                  }
-                  if self.current_cred_epoch() != enqueue_cred_epoch {
-                    fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+                  if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch, check_stopped=true) {
+                    fk(ex)
                     return
                   }
                   let retry_or_fail = fn(err : effect::EffectError) -> Unit {
@@ -1225,12 +1235,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
             Some((check_etag, check_scope)) => {
               archive_epoch[0] = self.events.reconcile_read_epoch()
               req_fn("GET", "/chats?shared=1&check=1", [("if-none-match", check_etag), ("stillfail-reads", "1"), ("stillfail-shared-slim", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
-                if self.transport_epoch != enqueue_epoch || self.events.stopped {
-                  fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-                  return
-                }
-                if self.current_cred_epoch() != enqueue_cred_epoch {
-                  fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+                if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch, check_stopped=true) {
+                  fk(ex)
                   return
                 }
                 match ex {
@@ -1298,14 +1304,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
           }
         }
         let apply_json = fn(cap_gen : Int64, j : base_codec::Json) -> Result[Int, String] {
-          if self.transport_epoch != enqueue_epoch {
-            return Err("transport_epoch_changed")
-          }
-          if self.current_cred_epoch() != enqueue_cred_epoch {
-            return Err("cred_epoch_changed")
-          }
-          if !self.is_admitted_for_commit(start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
-            return Err("admitted_cred_epoch_stale")
+          if let Some(msg) = self.commit_epoch_err(enqueue_epoch, enqueue_cred_epoch, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
+            return Err(msg)
           }
           if !self.shared_fence_compatible(fence[0]) {
             return Err("shared_read_epoch_changed")
@@ -1391,12 +1391,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
             fn(cap : WorkspaceCapability, io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
               self.after_live_slice_k(io_done, fn() -> Unit {
                 // (what was read under, looked at again after the wait: nothing asked under an authorization gone)
-                if self.transport_epoch != enqueue_epoch || self.events.stopped {
-                  io_done(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-                  return
-                }
-                if self.current_cred_epoch() != enqueue_cred_epoch {
-                  io_done(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+                if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch, check_stopped=true) {
+                  io_done(ex)
                   return
                 }
                 if !cap.is_valid(tracker) {
