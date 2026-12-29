@@ -301,8 +301,34 @@ const SAID = [
     'resets_fn=Some(fn(_ws : String) -> Array[form::Json] { pre_resets })',
   ]],
   ["pion/station-main/packages/station_vault/src/routes.pion", read("pion/station-main/packages/station_vault/src/routes.pion"), [
-    '("serves", form::Json::Arr([form::Json::Str("vault-reset")])),',
+    '("serves", form::Json::Arr([form::Json::Str("vault-reset"), form::Json::Str("vault-priors")])),',
+    '("serves", form::Json::Arr([form::Json::Str("vault-reset"), form::Json::Str("vault-priors")]))',
     'resp_fields.push(("resets", form::Json::Arr(rs)))',
+    'fs.push(("priors", form::Json::Arr(priors)))',
+    'query_param(query, "priorOf")',
+    'query_param(query, "needPrior")',
+    'query_param(query, "prevSig")',
+    '("priorSaved", form::Json::Bool(true))',
+    '("priorSaved", form::Json::Bool(false)), ("priorFull", form::Json::Bool(true))',
+    'route_refuse(409, "vault_prior_missing",',
+    '"vault-prior"',
+  ]],
+  ["pion/client-core/packages/sync/src/cc_vault_io.pion", read("pion/client-core/packages/sync/src/cc_vault_io.pion"), [
+    'let priors = vj_arr(base_codec::json_get(vs, "priors"))',
+  ]],
+  ["pion/client-core/packages/sync/src/cc_vault_write.pion", read("pion/client-core/packages/sync/src/cc_vault_write.pion"), [
+    'prevSig=',
+  ]],
+  ["pion/client-core/packages/sync/src/cc_vault_priors_ops.pion", read("pion/client-core/packages/sync/src/cc_vault_priors_ops.pion"), [
+    '"/vault/vaults?copy=1&priorOf=" + encode_uri_component(cur_sig)',
+    '"/vault/items?copy=1&needPrior=" + joined',
+    'vj_true(said, "priorSaved")',
+    'vj_true(said, "priorFull")',
+    'self.station_refusal(st, said).code == "vault_prior_missing"',
+  ]],
+  ["pion/client-core/packages/sync/src/cc_vault_merge.pion", read("pion/client-core/packages/sync/src/cc_vault_merge.pion"), [
+    '"vault-prior" =>',
+    'name == "vault-prior"',
   ]],
 
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],

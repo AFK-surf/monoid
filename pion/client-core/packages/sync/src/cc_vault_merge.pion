@@ -19,7 +19,13 @@ fn vault_supersedes(a : base_codec::Json, b : base_codec::Json) -> Bool {
 
 /// Whether item `i` is kept over `had` (`newer`): the later version, or of one version the one every station keeps;
 /// never one not of the shape kept.
-fn vault_item_newer(h : VaultHeldEdit, fit : VaultFits, i : base_codec::Json, had : Option[base_codec::Json]) -> Bool {
+fn vault_item_newer(
+  h : VaultHeldEdit,
+  fit : VaultFits,
+  i : base_codec::Json,
+  had : Option[base_codec::Json],
+  extra_priors~ : Array[base_codec::Json] = [],
+) -> Bool {
   match had {
     Some(x) if protocol::json_equal(i, x) => return false
     _ => ()
@@ -32,7 +38,7 @@ fn vault_item_newer(h : VaultHeldEdit, fit : VaultFits, i : base_codec::Json, ha
     Some(x) => {
       let later = vj_num(i, "version") > vj_num(x, "version") ||
       (vj_num(i, "version") == vj_num(x, "version") && views::item_supersedes(codec_to_form(i), codec_to_form(x)))
-      vault_over(fit.item(h, i), fit.item(h, x), later)
+      vault_over(fit.item(h, i, extra_priors=extra_priors), fit.item(h, x, extra_priors=extra_priors), later)
     }
   }
 }
@@ -144,7 +150,14 @@ fn vault_first_of(on : Array[(String, base_codec::Json)]) -> Option[String] {
 
 /// `station` holds vault `v` (and these items, where said) (`holds`): its host the first by id of those holding it,
 /// the version kept the one the rules take (`take`).
-fn vault_holds(h : VaultHeldEdit, v : base_codec::Json, station : String, items : Option[Array[base_codec::Json]], fit : VaultFits) -> Unit {
+fn vault_holds(
+  h : VaultHeldEdit,
+  v : base_codec::Json,
+  station : String,
+  items : Option[Array[base_codec::Json]],
+  fit : VaultFits,
+  buffered_priors~ : Option[Array[base_codec::Json]] = None,
+) -> Unit {
   if !fit.shaped(v) {
     return
   }
@@ -185,7 +198,7 @@ fn vault_holds(h : VaultHeldEdit, v : base_codec::Json, station : String, items 
       None => ()
     }
   }
-  vault_take(h, v, fit)
+  vault_take(h, v, fit, buffered_priors=buffered_priors)
 }
 
 /// A nested map field's entry `h[field][outer]` with `f`'s changes (taken out where it is left empty); written only
@@ -196,7 +209,7 @@ fn vault_edit_nested(h : VaultHeldEdit, field : String, outer : String, f : (Arr
     return
   }
   let next = f(had.copy())
-  if base_codec::json_stringify(base_codec::json_obj(next)) == base_codec::json_stringify(base_codec::json_obj(had)) {
+  if base_codec::json_stringify_equal(base_codec::json_obj(next), base_codec::json_obj(had)) {
     return
   }
   if next.length() == 0 {
@@ -208,7 +221,12 @@ fn vault_edit_nested(h : VaultHeldEdit, field : String, outer : String, f : (Arr
 
 /// Vault `v` held over the version held where the rules say so (`take`); a later one the lock does not take yet kept
 /// aside (`later`); one under a new key keeps the version it replaces as the last of its key (`before`).
-fn vault_take(h : VaultHeldEdit, v : base_codec::Json, fit : VaultFits) -> Unit {
+fn vault_take(
+  h : VaultHeldEdit,
+  v : base_codec::Json,
+  fit : VaultFits,
+  buffered_priors~ : Option[Array[base_codec::Json]] = None,
+) -> Unit {
   let id = vj_text(v, "id")
   let had = h.get_in("vaults", id)
   match had {
@@ -229,20 +247,29 @@ fn vault_take(h : VaultHeldEdit, v : base_codec::Json, fit : VaultFits) -> Unit 
   if takes {
     h.set_in("vaults", id, Some(v))
     if vj_true(v, "deleted") {
-      for f in ["before", "reanchorBefore", "unrecoverableReanchor", "incompleteReanchor", "asks", "extraAsks", "discoverable", "joins", "joinDismisses"] {
+      for f in ["before", "reanchorBefore", "priors", "unrecoverableReanchor", "incompleteReanchor", "asks", "extraAsks", "discoverable", "joins", "joinDismisses"] {
         if h.get_in(f, id).is_some() {
           h.set_in(f, id, None)
         }
       }
     } else {
       match had {
-        Some(x) => if vj_num(v, "epoch") > vj_num(x, "epoch") {
-          let before = vj_fields(h.get_in("before", id)).copy()
-          base_codec::json_obj_set(before, vj_num(x, "epoch").to_string(), x)
-          h.set_in("before", id, Some(base_codec::json_obj(before)))
+        Some(x) => {
+          if vj_num(v, "epoch") > vj_num(x, "epoch") {
+            let before = vj_fields(h.get_in("before", id)).copy()
+            base_codec::json_obj_set(before, vj_num(x, "epoch").to_string(), x)
+            h.set_in("before", id, Some(base_codec::json_obj(before)))
+          }
+          if vault_diff_key_or_epoch(v, x) || (vj_num(v, "epoch") == vj_num(x, "epoch") && (vault_gone(v, x) || vault_gone(x, v))) {
+            match buffered_priors {
+              Some(buf) => buf.push(x)
+              None => vault_put_prior(fit.ws, h, x, vj_num(v, "epoch"), verified_fn=Some(fn(p : base_codec::Json) -> Bool { fit.vault(p) || (fit.took_as)(p).is_some() }), skip_evict=fit.lock.is_none(), live_epochs_fn=Some(fit.live_epochs))
+            }
+          }
         }
         None => ()
       }
+      vault_drop_prior_sig(h, id, vj_sig(v))
       // (a device keyed in this version: its ask satisfied)
       let keyed : Array[(String, String)] = []
       for k in vault_keys(v) {
@@ -292,17 +319,25 @@ fn vault_take(h : VaultHeldEdit, v : base_codec::Json, fit : VaultFits) -> Unit 
     }
   } else {
     match had {
-      Some(x) => if !vj_true(v, "deleted") && !vj_true(x, "deleted") && vj_num(v, "epoch") < vj_num(x, "epoch") {
-        let before = vj_fields(h.get_in("before", id)).copy()
-        let key = vj_num(v, "epoch").to_string()
-        let keep = match base_codec::json_obj_get(before, key) {
-          None => true
-          // (never an earlier key's usable version put out by a late one not checked)
-          Some(cur) => fit.vault(v) && (!fit.vault(cur) || vault_supersedes(v, cur))
+      Some(x) => if !vj_true(v, "deleted") && !vj_true(x, "deleted") {
+        if vj_num(v, "epoch") < vj_num(x, "epoch") {
+          let before = vj_fields(h.get_in("before", id)).copy()
+          let key = vj_num(v, "epoch").to_string()
+          let keep = match base_codec::json_obj_get(before, key) {
+            None => true
+            // (never an earlier key's usable version put out by a late one not checked)
+            Some(cur) => fit.vault(v) && (!fit.vault(cur) || vault_supersedes(v, cur))
+          }
+          if keep {
+            base_codec::json_obj_set(before, key, v)
+            h.set_in("before", id, Some(base_codec::json_obj(before)))
+          }
         }
-        if keep {
-          base_codec::json_obj_set(before, key, v)
-          h.set_in("before", id, Some(base_codec::json_obj(before)))
+        if vault_diff_key_or_epoch(v, x) || (vj_num(v, "epoch") == vj_num(x, "epoch") && (vault_gone(v, x) || vault_gone(x, v))) {
+          match buffered_priors {
+            Some(buf) => buf.push(v)
+            None => vault_put_prior(fit.ws, h, v, vj_num(x, "epoch"), verified_fn=Some(fn(p : base_codec::Json) -> Bool { fit.vault(p) || (fit.took_as)(p).is_some() }), skip_evict=fit.lock.is_none(), live_epochs_fn=Some(fit.live_epochs))
+          }
         }
       }
       None => ()
@@ -539,7 +574,7 @@ fn vault_unheld(h : VaultHeldEdit, id : String, station : String) -> Unit {
 fn vault_let_go(h : VaultHeldEdit, id : String, station : String) -> Unit {
   let on = vh_without(vj_fields(h.get_in("on", id)), station)
   if on.length() == 0 {
-    for f in ["on", "vaults", "at", "before", "asks", "extraAsks", "joins", "joinDismisses"] {
+    for f in ["on", "vaults", "at", "before", "priors", "asks", "extraAsks", "joins", "joinDismisses"] {
       if h.get_in(f, id).is_some() {
         h.set_in(f, id, None)
       }
@@ -713,15 +748,19 @@ fn ClientCore::vault_come(self : ClientCore, ws : String) -> Unit {
     Err(_) => return
   }
   if now.length() == 0 {
+    // Snapshot pre-removal signer carry allowlist before updating proofs or triggering rekeys.
+    self.vault_snapshot_carry_allowed(ws)
     // (what of the state took each version, as it is now; a vault keyed for one taken out since keyed anew)
     self.vault_keep_took(ws)
     // (a device confirmed in the lock whose certificate came first: given the keys unsealed here)
     self.vault_give_kept_soon(ws)
     self.vault_rekey_gone_soon(ws)
+    self.vault_converge_epochs_soon(ws)
     self.vault_touched(ws)
     self.vault_read_on_admission(ws)
     return
   }
+  self.vault_snapshot_carry_allowed(ws)
   let took = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
     for v in now {
       h.set_in("later", vj_text(v, "id"), None)
@@ -732,6 +771,7 @@ fn ClientCore::vault_come(self : ClientCore, ws : String) -> Unit {
   self.vault_keep_took(ws)
   self.vault_give_kept_soon(ws)
   self.vault_rekey_gone_soon(ws)
+  self.vault_converge_epochs_soon(ws)
   if !took {
     return
   }
@@ -774,6 +814,7 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
         Ok(x) => match VaultHeldEdit::of(x).get_in("on", id) { Some(on) => base_codec::json_get(on, station).is_some(); None => false }
         Err(_) => false
       }
+      self.vault_snapshot_carry_allowed(ws, only_if_missing=true)
       let fit = self.vault_fits(ws)
       let sub = self.membership.effective_sub()
       let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
@@ -795,7 +836,16 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
         Err(_) => ()
       }
       self.vault_spread_all(ws)
+      self.vault_converge_epochs_soon(ws)
       self.vault_auto_box(ws)
+    }
+    "vault-prior" =>
+    match (vj_field(d, "id"), vj_field(d, "sig")) {
+      (Some(vid), Some(psig)) if vid.length() > 0 && psig.length() > 0 =>
+      if !self.vault_station_prior_has(ws, station, vid, psig) {
+        self.vault_read_station(address, false)
+      }
+      _ => ()
     }
     "vault-gone" => {
       let id = match vj_field(d, "id") {
@@ -949,15 +999,28 @@ fn ClientCore::vault_items_heard(self : ClientCore, ws : String, station : Strin
     }
   }
   if ids.length() == 0 { return }
+  self.vault_snapshot_carry_allowed(ws, only_if_missing=true)
   let fit = self.vault_fits(ws)
   let h0 = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => return
   }
+  let mut need_reread = false
+  let serves_p = vault_serves_priors(h0, station)
   for vid in ids {
+    let cur_opt = h0.get_in("vaults", vid)
     let _ = self.vault_change_items(ws, vid, fn(all : Array[(String, base_codec::Json)]) -> Bool {
       let mut moved = false
       for d in by_vault.get(vid).unwrap_or([]) {
+        if serves_p && !vj_true(d, "deleted") {
+          match cur_opt {
+            Some(cur) if !vj_true(cur, "deleted") =>
+            if vj_num(d, "epoch") != vj_num(cur, "epoch") || !fit.item(h0, d) {
+              need_reread = true
+            }
+            _ => ()
+          }
+        }
         let iid = vj_text(d, "id")
         if vault_item_newer(h0, fit, d, base_codec::json_obj_get(all, iid)) {
           base_codec::json_obj_set(all, iid, d)
@@ -971,6 +1034,9 @@ fn ClientCore::vault_items_heard(self : ClientCore, ws : String, station : Strin
     let _ = vault_keeps(h, station)
     for vid in ids { vault_holds_items(h, vid, station, by_vault.get(vid).unwrap_or([])) }
   }, from=VaultWriteFrom::Event)
+  if need_reread {
+    self.vault_read_station(ws + "/" + station, false)
+  }
   self.vault_spread_all(ws)
 }
 
@@ -1031,6 +1097,6 @@ fn joined_vault_items(events : Array[(String, base_codec::Json, Bool)]) -> Array
 
 /// Whether `name` is a station's event of the vault (`heard`'s names).
 fn is_vault_event(name : String) -> Bool {
-  name == "vault" || name == "vault-gone" || name == "vault-discover" || name == "vault-joins-changed" || name == "vault-grants-changed" || name == "vault-reset" || name == "vault-item" ||
+  name == "vault" || name == "vault-prior" || name == "vault-gone" || name == "vault-discover" || name == "vault-joins-changed" || name == "vault-grants-changed" || name == "vault-reset" || name == "vault-item" ||
   name == "vault-box" || name == "vault-ask" || name == "vault-plain" || name == "vault-request"
 }

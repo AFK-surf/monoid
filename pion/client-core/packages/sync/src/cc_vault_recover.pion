@@ -392,6 +392,20 @@ struct VaultRecovering {
   mut root_missing : Bool
   mut unverified : Int
   mut key_err : Option[protocol::CoreError]
+  init_read_incomplete : Bool
+}
+
+/// Whether `sid` is currently reachable and not refused in `ws`, so a failed recovery read counts as incomplete.
+fn ClientCore::vault_recover_station_expected(self : ClientCore, ws : String, sid : String, h : Option[VaultHeldEdit]) -> Bool {
+  let addr = ws + "/" + sid
+  if self.station_down(addr) || !self.stars_reached(addr) {
+    return false
+  }
+  match h {
+    Some(he) => if he.get_in("refused", sid).is_some() { return false }
+    None => ()
+  }
+  true
 }
 
 /// `vault.recover`: this device keyed into the person's own vaults the 24 words open (`recover`); outside safe mode,
@@ -607,7 +621,7 @@ fn ClientCore::vault_recover_member_k(
       k(Err(self.vault_stale()))
       return
     }
-    let begin = fn() -> Unit {
+    let begin = fn(init_read_incomplete : Bool) -> Unit {
       if !ok() {
         k(Err(self.vault_stale()))
         return
@@ -649,7 +663,7 @@ fn ClientCore::vault_recover_member_k(
       let r = VaultRecovering::{
         ws, sub, device, lock, here, cert_published: here.is_some(), start, epoch, rpub, rpriv, spub, sseed, entropy, tag, ids,
         recovered: 0, others: 0, waited: None, root: root0, roots, succession: VAULT_SUCCESSION_UNSAID, cert: here, at_base,
-        unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0, key_err: None,
+        unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0, key_err: None, init_read_incomplete,
       }
       self.vault_recover_step(r, 0, k)
     }
@@ -659,10 +673,30 @@ fn ClientCore::vault_recover_member_k(
       Some(_) => here.is_none() || self.vault_untrusted_own(ws, lock, sub) || self.vault_verified_roots(ws, sub, root0, tag, spub).length() == 0
       None => false
     }
+    let init_sids = self.vault_station_ids(ws)
+    let init_answered : Array[String] = []
     if fresh {
-      self.vault_recover_read_k(ws, self.vault_station_ids(ws), 0, [], begin)
+      self.vault_recover_read_k(ws, init_sids, 0, init_answered, fn() -> Unit {
+        let h_opt = match self.vault_held(ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+        let mut missed_expected = false
+        for sid in init_sids {
+          if !init_answered.contains(sid) && self.vault_recover_station_expected(ws, sid, h_opt) {
+            missed_expected = true
+            break
+          }
+        }
+        begin(missed_expected)
+      })
     } else {
-      begin()
+      let h_opt = match self.vault_held(ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+      let mut any_stale = false
+      for sid in init_sids {
+        if self.vault_recover_station_expected(ws, sid, h_opt) && self.vault.station_read_fresh.get(ws + "/" + sid) != Some(true) {
+          any_stale = true
+          break
+        }
+      }
+      begin(any_stale)
     }
   }
   // (no certificate here: no box key made yet, only once a vault these words re-anchor needs one, `#current`)
@@ -898,18 +932,21 @@ fn ClientCore::vault_recover_one(
   }
   let done = fn(now : base_codec::Json) -> Unit {
     if fence() is Some(e) { k(Err(e)); return }
-    self.vault_resume_reanchor_k(r, now, key, v_cap, fence, next, k, fn() -> Unit {
-      let stands = fn() -> Bool { fence().is_none() }
-      self.vault_pin_words_k(r.ws, r.sub, r.spub, r.sseed, stands, fn() -> Unit {
-        match self.vault_rec_fence(r, v_cap) {
-          Some(e) => k(Err(e))
-          None => {
-            r.recovered += 1
-            next()
+    self.vault_recover_migrate_priors_k(r, now, key, v_cap, fence, fn() -> Unit {
+      if fence() is Some(e) { k(Err(e)); return }
+      self.vault_resume_reanchor_k(r, now, key, v_cap, fence, next, k, fn() -> Unit {
+        let stands = fn() -> Bool { fence().is_none() }
+        self.vault_pin_words_k(r.ws, r.sub, r.spub, r.sseed, stands, fn() -> Unit {
+          match self.vault_rec_fence(r, v_cap) {
+            Some(e) => k(Err(e))
+            None => {
+              r.recovered += 1
+              next()
+            }
           }
-        }
+        })
       })
-    })
+    }, k)
   }
   if keyed && !heal {
     published(fn() -> Unit {

@@ -778,22 +778,29 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   }
   debug_assert(kept_owner == "orig-owner@example.com", "P1-7: conflict update preserved original DB owner")
 
-  // Seed vault_ask_signers and vault_joins for v1 to verify P1-6 `VaultStore::forget_vault` clears all 4 tables!
+  // Seed vault_ask_signers, vault_joins, and vault_priors for v1 to verify `VaultStore::forget_vault` clears all 5 tables.
   debug_assert(db1.run("INSERT INTO vault_ask_signers(ws,vault,device,signer,box,at,body) VALUES('w1','v1','dev-1','','box-1',1000,'{}')", []).is_ok(), "seed vault_ask_signers")
   debug_assert(db1.run("INSERT INTO vault_joins(ws,vault,sub,at,state,body) VALUES('w1','v1','sub-1',1000,'pending','{}')", []).is_ok(), "seed vault_joins")
+  debug_assert(db1.run("INSERT INTO vault_priors(ws,vault,sig,seq,epoch,body) VALUES('w1','v1','sig-1',0,0,'{}')", []).is_ok(), "seed vault_priors")
   db1.close()
 
-  // (2) P1-6: move_vault_back calls VaultStore::forget_vault -> all 4 tables (vaults, vault_items, vault_ask_signers, vault_joins) == 0
+  // (2) move_vault_back preserves a vault that still has an unrecorded prior row, and forgets it via forget_vault once priors are clear.
   let back_req = base_codec::json_obj([("ws", base_codec::json_str("w1")), ("owner", base_codec::json_str("alice@example.com"))])
   debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "move_vault_back ok")
   let db2 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let cnt = fn(q : String) -> Int {
     match db2.first(q, []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
   }
+  debug_assert(cnt("SELECT COUNT(*) AS c FROM vaults WHERE ws='w1' AND id='v1'") == 1, "rollback must not forget vault with unrecorded vault_priors row")
+  debug_assert(cnt("SELECT COUNT(*) AS c FROM vault_items WHERE ws='w1' AND vault='v1'") == 0, "rollback removed unmodified moved item")
+  debug_assert(db2.run("DELETE FROM vault_priors WHERE ws='w1' AND vault='v1' AND sig='sig-1'", []).is_ok(), "clear unrecorded vault_priors row")
+  let _ = station_sys::write_file_mode(dir + "/move/vaults.json", mf_after_put.to_bytes(), 420, false)
+  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "move_vault_back forgets empty vault")
   let c_v = cnt("SELECT COUNT(*) AS c FROM vaults WHERE ws='w1' AND id='v1'")
   let c_i = cnt("SELECT COUNT(*) AS c FROM vault_items WHERE ws='w1' AND vault='v1'")
-  debug_assert(cnt("SELECT COUNT(*) AS c FROM vault_ask_signers WHERE ws='w1' AND vault='v1'") == 0 && cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'") == 0 && c_v == 0 && c_i == 0, "P1-6: forgetVault cleared all 4 tables (0,0,0,0)")
-  // (3) Single-source-of-truth `move/vaults.json` (1:1 Node contract):
+  let c_p = cnt("SELECT COUNT(*) AS c FROM vault_priors WHERE ws='w1' AND vault='v1'")
+  debug_assert(cnt("SELECT COUNT(*) AS c FROM vault_ask_signers WHERE ws='w1' AND vault='v1'") == 0 && cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'") == 0 && c_v == 0 && c_i == 0 && c_p == 0, "forgetVault cleared all vault tables (0,0,0,0,0)")
+  // (3) Single-source-of-truth `move/vaults.json`:
   // (3a) Pion `put` -> Node `back` (clears JSON) -> write v2 -> Pion `back`: missing key is no-op, v2 100% preserved!
   debug_assert(db2.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-new','alice@example.com',2,'{\"name\":\"v2-keep\"}')", []).is_ok(), "write v2 after Node back")
   db2.close()
@@ -801,15 +808,48 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   let db3 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let v2_a = match db3.first("SELECT version FROM vault_plain WHERE ws='w1' AND id='p-new'", []) { Ok(Some(r)) => match r.get("version") { Some(Num(d, _)) => d.to_int(); _ => 0 }; _ => 0 }
   debug_assert(v2_a == 2, "P1-1: Pion back after Node back preserved v2")
-  // (3b) Two consecutive Node move-in + rollback rounds with the exact same ID `p-dup`: BOTH delete `p-dup`!
-  let dup_body = "{\"plain\":[\"p-dup\"],\"vaults\":[],\"items\":[]}"
+  // (3b) Legacy bare-string plain ledger survives a second move.vault.put and deletes cleanly on rollback.
+  debug_assert(db3.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-dup','alice@example.com',1,'{}')", []).is_ok(), "seed p-dup legacy")
+  let _ = station_sys::write_file_mode(dir + "/move/vaults.json", "{\"w1\\u0000alice@example.com\":{\"plain\":[\"p-dup\"],\"vaults\":[],\"items\":[]}}".to_bytes(), 420, false)
+  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "legacy bare-string back ok")
+  let legacy_cnt = match db3.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-dup'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+  debug_assert(legacy_cnt == 0, "legacy bare-string plain ledger deleted cleanly")
+  debug_assert(db3.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-leg','alice@example.com',1,'{}')", []).is_ok(), "seed p-leg legacy")
+  let _ = station_sys::write_file_mode(dir + "/move/vaults.json", "{\"w1\\u0000alice@example.com\":{\"plain\":[\"p-leg\"],\"vaults\":[],\"items\":[]}}".to_bytes(), 420, false)
+  db3.close()
+  let put_leg_req = base_codec::json_obj([
+    ("ws", base_codec::json_str("w1")),
+    ("owner", base_codec::json_str("alice@example.com")),
+    ("plainNone", base_codec::json_bool(true)),
+    ("plain", base_codec::json_arr([
+      base_codec::json_obj([
+        ("ws", base_codec::json_str("w1")), ("owner", base_codec::json_str("alice@example.com")),
+        ("id", base_codec::json_str("p-leg2")), ("version", base_codec::json_int(1)),
+        ("kind", base_codec::json_str("note")), ("name", base_codec::json_str("Second")),
+        ("fields", base_codec::json_obj([])), ("notes", base_codec::json_str("")), ("at", base_codec::json_int(10)),
+      ]),
+    ])),
+  ])
+  match host_vault::move_vault_put_local(dir, "w1", put_leg_req) {
+    Ok(_) => ()
+    Err(e) => panic("second move_vault_put preserves legacy entry: " + e)
+  }
+  let mf_leg = match station_sys::read_file_strict(dir + "/move/vaults.json") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(mf_leg.contains("\"p-leg\"") && mf_leg.contains("\"p-leg2\""), "ledger preserves legacy plain id alongside new tuple: " + mf_leg)
+  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "rollback after second put ok")
+  let db3b = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let leg_left = match db3b.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id IN ('p-leg','p-leg2')", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+  debug_assert(leg_left == 0, "both legacy and new plain entries removed on rollback")
+  let dup_body = "{\"plain\":[[\"p-dup\",1]],\"vaults\":[],\"items\":[]}"
   let mut round = 0
   while round < 2 {
-    debug_assert(db3.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-dup','alice@example.com',1,'{}')", []).is_ok(), "seed p-dup round")
+    if round > 0 {
+      debug_assert(db3b.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-dup','alice@example.com',1,'{}')", []).is_ok(), "seed p-dup round")
+    }
     let _ = station_sys::write_file_mode(dir + "/move/vaults.json", ("{\"w1\\u0000alice@example.com\":" + dup_body + "}").to_bytes(), 420, false)
     debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "round back ok")
-    let dup_cnt = match db3.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-dup'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
-    debug_assert(dup_cnt == 0, "P1-1: both Node move rounds rolled back p-dup cleanly")
+    let dup_cnt = match db3b.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-dup'", []) { Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }; _ => -1 }
+    debug_assert(dup_cnt == 0, "both versioned move rounds rolled back p-dup cleanly")
     round = round + 1
   }
   // (3c) JSON rewrite failure on `back` MUST return Err (never swallow error!)
@@ -818,7 +858,7 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   let ro_back = host_vault::move_vault_back_local(dir, "w1", back_req)
   let _ = unsafe { chmod((dir + "/move").as_cstr(), 493) }
   debug_assert(ro_back.is_err(), "P1-1: move/vaults.json rewrite failure returns Err instead of swallowing")
-  db3.close()
+  db3b.close()
   // (4) P1-5: Corrupt legacy move/vaults.json fails closed AND leaves original bytes untouched!
   let _ = station_sys::mkdir_p(dir + "/move")
   let bad_json = "{corrupt-node-manifest"

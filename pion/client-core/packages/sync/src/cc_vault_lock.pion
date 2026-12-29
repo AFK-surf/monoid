@@ -460,12 +460,15 @@ fn vault_box_for(h : VaultHeldEdit, lock : vault::LockView, device : String, sub
 }
 
 /// What the rules take of what a station says (`fitsWith`): checked against the lock as held here, a vault waiting to
-/// be keyed anew (`waitingAs`) as the lock it waits by took it, its items checked against that lock.
+/// be keyed anew (`waitingAs`) as the lock it waits by took it, its items checked against that lock or a verified prior.
 struct VaultFits {
   checks : vault::Crypto
   ws : String
   lock : Option[vault::LockView]
   waiting : (base_codec::Json) -> Option[vault::LockView]
+  took_as : (base_codec::Json) -> Option[vault::LockView]
+  prior_item_allowed : (base_codec::Json, base_codec::Json) -> Bool
+  live_epochs : (String) -> (Array[Int64], Bool)
 }
 
 /// Whether a vault's version is of the shape kept (`vault_core::vault_record_shape_ok`): one that is not is never put
@@ -486,16 +489,52 @@ fn VaultFits::vault(self : VaultFits, v : base_codec::Json) -> Bool {
   }
 }
 
-fn VaultFits::item(self : VaultFits, h : VaultHeldEdit, i : base_codec::Json) -> Bool {
-  match (self.lock, h.get_in("vaults", vj_text(i, "vault"))) {
-    (Some(l), Some(v)) => {
-      let as_ = if vault_trusted(l, v, checks=self.checks) { Some(l) } else { (self.waiting)(v) }
-      match as_ {
-        Some(a) => vault_item_trusted(a, v, i, checks=self.checks)
-        None => false
+fn VaultFits::item(
+  self : VaultFits,
+  h : VaultHeldEdit,
+  i : base_codec::Json,
+  extra_priors~ : Array[base_codec::Json] = [],
+) -> Bool {
+  let vid = vj_text(i, "vault")
+  match self.lock {
+    Some(l) => {
+      match h.get_in("vaults", vid) {
+        Some(v) => {
+          let as_ = if vault_trusted(l, v, checks=self.checks) { Some(l) } else { (self.waiting)(v) }
+          match as_ {
+            Some(a) => if vault_item_trusted(a, v, i, checks=self.checks) { return true }
+            None => ()
+          }
+        }
+        None => ()
       }
+      // Also validate against verified priors/before matching the item's epoch, only when the signer is still
+      // active in `v_cur` and `lock` OR exact `(vid, iid, sig)` was snapshotted in `vaultCarryAllowed`.
+      match h.get_in("vaults", vid) {
+        Some(v_cur) if !vj_true(v_cur, "deleted") => {
+          let item_epoch = vj_num(i, "epoch")
+          let cands = vault_prior_candidates(h, vid, item_epoch)
+          for p in extra_priors {
+            if vj_text(p, "id") == vid && vj_num(p, "epoch") == item_epoch {
+              cands.push(p)
+            }
+          }
+          for p in cands {
+            let as_ = if vault_trusted(l, p, checks=self.checks) { Some(l) } else { (self.took_as)(p) }
+            match as_ {
+              Some(a) =>
+              if vault_item_trusted(a, p, i, checks=self.checks) && (self.prior_item_allowed)(v_cur, i) {
+                return true
+              }
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      false
     }
-    _ => false
+    None => false
   }
 }
 
@@ -526,8 +565,25 @@ fn ClientCore::vault_fits(self : ClientCore, ws : String) -> VaultFits {
           self.vault_waiting_as(ws, l, v)
         }
       },
+      took_as: fn(v : base_codec::Json) -> Option[vault::LockView] {
+        self.vault_took_as(ws, v)
+      },
+      prior_item_allowed: fn(v_cur : base_codec::Json, i : base_codec::Json) -> Bool {
+        self.vault_signer_guard_allows(ws, l, v_cur, i)
+      },
+      live_epochs: fn(vid : String) -> (Array[Int64], Bool) {
+        self.vault_live_epochs_guard(ws, vid)
+      },
     }
-    Err(_) => VaultFits::{ checks: self.vault_verify_crypto(), ws, lock: None, waiting: fn(_v : base_codec::Json) -> Option[vault::LockView] { None } }
+    Err(_) => VaultFits::{
+      checks: self.vault_verify_crypto(),
+      ws,
+      lock: None,
+      waiting: fn(_v : base_codec::Json) -> Option[vault::LockView] { None },
+      took_as: fn(_v : base_codec::Json) -> Option[vault::LockView] { None },
+      prior_item_allowed: fn(_v_cur : base_codec::Json, _i : base_codec::Json) -> Bool { false },
+      live_epochs: fn(_vid : String) -> (Array[Int64], Bool) { ([], true) },
+    }
   }
 }
 

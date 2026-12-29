@@ -946,9 +946,10 @@ fn ClientCore::vault_migrate_earlier_k(
       return
     }
   }
-  let has_epoch = fn(e : Int64) -> Bool {
+  let has_sig = fn(sig : String) -> Bool {
+    if sig.length() == 0 { return false }
     for x in old {
-      if x.0 == e {
+      if vj_sig(x.1) == sig {
         return true
       }
     }
@@ -979,7 +980,7 @@ fn ClientCore::vault_migrate_earlier_k(
         if persisted && e > max_re {
           max_re = e
         }
-        if has_epoch(e) {
+        if has_sig(vj_sig(f.1)) {
           continue
         }
         match self.vault_prev_lock(ws, r.roots, f.1) {
@@ -1014,17 +1015,34 @@ fn ClientCore::vault_migrate_earlier_k(
     done(Err(vault_err("storage", "could not persist pre-replace vault envelope")))
     return
   }
+  // Scan `priors` and `before` candidates alongside `vault_pre_replace` before checking `max_re < 0L`.
+  let extra_cands : Array[(Int64, base_codec::Json, vault::LockView)] = []
+  let collect_extra = fn(cand : base_codec::Json) -> Unit {
+    let e = vj_num(cand, "epoch")
+    if e >= max_epoch || has_sig(vj_sig(cand)) || vj_field(cand, "recovery").is_none() {
+      return
+    }
+    match self.vault_prev_lock(ws, r.roots, cand) {
+      Some(pv) => {
+        if e > max_re {
+          max_re = e
+        }
+        extra_cands.push((e, cand, pv.1))
+      }
+      None => ()
+    }
+  }
+  for p in vault_priors_of(h, id) { collect_extra(p) }
+  for f in vj_fields(h.get_in("before", id)) { collect_extra(f.1) }
   if max_re < 0L {
     done(Ok((0, 0)))
     return
   }
-  for f in vj_fields(h.get_in("before", id)) {
-    let e = vj_num(f.1, "epoch")
-    if e >= max_epoch || e > max_re || has_epoch(e) || vj_field(f.1, "recovery").is_none() {
-      continue
-    }
-    match self.vault_prev_lock(ws, r.roots, f.1) {
-      Some(p) => match open(f.1) { Some(bk) => old.push((e, f.1, bk, p.1)); None => () }
+  // Open all candidate priors per epoch (dedup by `sig`, not `epoch`) from `priors` and `before`.
+  for xc in extra_cands {
+    if xc.0 > max_re || has_sig(vj_sig(xc.1)) { continue }
+    match open(xc.1) {
+      Some(bk) => old.push((xc.0, xc.1, bk, xc.2))
       None => ()
     }
   }
@@ -1099,43 +1117,86 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
   let it = m.pending[i]
   let cid = vj_text(m.committed, "id")
   let iid = vj_text(it, "id")
-  let mut src : Option[(Int64, base_codec::Json, Bytes, vault::LockView)] = None
-  for x in m.old {
-    if x.0 == vj_num(it, "epoch") {
-      src = Some(x)
+  let com_ep = vj_num(m.committed, "epoch")
+  // Confirm the local item still matches the queued source before signing or uploading.
+  match self.vault_items(ws, cid) {
+    Ok(all) =>
+    match base_codec::json_obj_get(all, iid) {
+      Some(cur_it) if vault_same_item(cur_it, it) => ()
+      Some(cur_it) if vj_true(cur_it, "deleted") => {
+        next()
+        return
+      }
+      Some(cur_it) => {
+        let cur_ep = vj_num(cur_it, "epoch")
+        let cur_ok = cur_ep > com_ep || (cur_ep == com_ep && vault_decrypt_ok(m.key, vj_text(cur_it, "ct"), vault_core::item_context(ws, cid, iid, vj_num(cur_it, "version"), cur_ep)))
+        if !cur_ok {
+          m.retry += 1
+        }
+        next()
+        return
+      }
+      None => {
+        m.retry += 1
+        next()
+        return
+      }
     }
-  }
-  let (_, sv, skey, slock) = match src {
-    Some(x) => x
-    None => {
-      // (its version from before not here yet: gone on with later, never marked lost)
+    Err(_) => {
       m.retry += 1
       next()
       return
     }
   }
-  match vault::item_ok(slock, codec_to_form(sv), None, codec_to_form(it), true, self.vault_verify_crypto()) {
-    Some(why) => {
-      let mut teammate = false
-      for mm in vault_members(sv) {
-        if mm != m.r.sub && m.r.lock.members.contains(mm) {
-          teammate = true
+  let srcs : Array[(Int64, base_codec::Json, Bytes, vault::LockView)] = []
+  for x in m.old {
+    if x.0 == vj_num(it, "epoch") {
+      srcs.push(x)
+    }
+  }
+  if srcs.length() == 0 {
+    // (its version from before not here yet: gone on with later, never marked lost)
+    m.retry += 1
+    next()
+    return
+  }
+  let ctx = vault_core::item_context(ws, cid, iid, vj_num(it, "version"), vj_num(it, "epoch"))
+  let mut plain_opt : Option[Bytes] = None
+  let mut saw_retry = false
+  for s in srcs {
+    let (_, sv, skey, slock) = s
+    match vault::item_ok(slock, codec_to_form(sv), None, codec_to_form(it), true, self.vault_verify_crypto()) {
+      Some(why) => {
+        let mut teammate = false
+        for mm in vault_members(sv) {
+          if mm != m.r.sub && m.r.lock.members.contains(mm) {
+            teammate = true
+          }
+        }
+        if why == VAULT_ITEM_SIGNER_UNKNOWN && teammate {
+          saw_retry = true
         }
       }
-      if why == VAULT_ITEM_SIGNER_UNKNOWN && teammate {
+      None =>
+      match vault_core::decrypt(skey, vj_text(it, "ct"), ctx) {
+        Ok(p) => {
+          plain_opt = Some(p)
+          break
+        }
+        Err(_) => ()
+      }
+    }
+  }
+  let plain = match plain_opt {
+    Some(p) => p
+    None => {
+      // All available candidates failed verify/decrypt: mark lost unless a teammate lock is still pending.
+      if saw_retry {
         m.retry += 1
         next()
       } else {
         lost(it)
       }
-      return
-    }
-    None => ()
-  }
-  let plain = match vault_core::decrypt(skey, vj_text(it, "ct"), vault_core::item_context(ws, cid, iid, vj_num(it, "version"), vj_num(it, "epoch"))) {
-    Ok(p) => p
-    Err(_) => {
-      lost(it)
       return
     }
   }
@@ -1172,6 +1233,9 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
     }
   }
   let strict = self.vault_station_ids(ws).length() > 0
+  let orig_sig = vj_sig(it)
+  let prev_sig : Option[String] = if orig_sig.length() > 0 { Some(orig_sig) } else { None }
+  let preferred_st = self.vault_prefer_station_for_sig(ws, cid, iid, orig_sig)
   self.vault_put_item_k(ws, signed, m.committed, m.cap, strict, fence=m.fence, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     let e = match p {
       Ok(_) => {
@@ -1197,7 +1261,15 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
       next()
       return
     }
-    self.vault_read_items_r_k(ws + "/" + host, cid, fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
+    self.vault_read_items_r_k(ws + "/" + host, cid, fn(read_r : Result[Unit, protocol::CoreError]) -> Unit {
+      match read_r {
+        Err(_) => {
+          m.retry += 1
+          next()
+          return
+        }
+        Ok(_) => ()
+      }
       match m.fence() {
         Some(x) => {
           k(Err(x))
@@ -1223,9 +1295,22 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
         }
       }
       match base_codec::json_obj_get(held, iid) {
-        Some(cur) => if self.vault_fits(ws).item(h, cur) && (vj_true(cur, "deleted") || vj_num(cur, "epoch") >= vj_num(m.committed, "epoch")) {
-          next()
-          return
+        Some(cur) => {
+          if self.vault_fits(ws).item(h, cur) {
+            let cur_ep = vj_num(cur, "epoch")
+            let com_ep = vj_num(m.committed, "epoch")
+            let cur_ok = vj_true(cur, "deleted") || cur_ep > com_ep ||
+            (cur_ep == com_ep && vault_decrypt_ok(m.key, vj_text(cur, "ct"), vault_core::item_context(ws, cid, iid, vj_num(cur, "version"), cur_ep)))
+            if cur_ok {
+              next()
+              return
+            }
+          }
+          if !vault_same_item(cur, it) {
+            m.retry += 1
+            next()
+            return
+          }
         }
         None => ()
       }
@@ -1251,9 +1336,9 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
           }
         }
         next()
-      }, copy=true, fence=m.fence)
+      }, copy=true, at=Some(host), prev_sig=Some("none"), fence=m.fence)
     })
-  })
+  }, prefer=preferred_st, prev_sig=prev_sig)
 }
 
 /// Save every newly verified predecessor as one vault preference and confirm that the recorded signatures match.
