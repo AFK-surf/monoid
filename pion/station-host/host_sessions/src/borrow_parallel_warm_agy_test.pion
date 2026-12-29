@@ -490,7 +490,7 @@ test "warm agy slot confirmed: fallback:true and SLOT_LEGACY force share.lend wh
     debug_assert(!slot_reply_is_confirmed("not-json"), "bad json not confirmed")
     debug_assert(slot_reply_is_confirmed("{\"ok\":true}"), "affirmative ok:true confirmed")
 
-    // 1. fallback:true (produced by share_slots for NOT_SHARED, NOT_THERE, moving, timeout) -> must NOT skip share.lend.
+    // 1. fallback:true (produced by share_slots for transient refusals like moving/busy/AUTO_UNKNOWN and timeout) -> must NOT skip share.lend.
     let (_, box_fb) = bpwa_make_warm_agy(w, db, owner, "s-fb", BPWA_PROF, good_exp)
     let r_fb = bpwa_srow(db, "s-fb")
     debug_assert(!preturn_prepare_turn(Some(w), db, owner, r_fb, "s-fb", "agy", BPWA_PROF, false, owner.wall_ms(w)), "s-fb waits on SlotClaim")
@@ -558,12 +558,13 @@ test "warm agy slot confirmed: fallback:true and SLOT_LEGACY force share.lend wh
   })
 }
 
-test "warm agy e2e deliver_pending: explicit refusals abort without share.lend; SLOT_LEGACY forces share.lend; ok:true reuses" (w : World) {
+test "warm agy e2e deliver_pending: NOT_SHARED/NOT_THERE/HOST_DISABLED abort without share.lend; transient/SLOT_LEGACY force share.lend; ok:true reuses" (w : World) {
   station_sys::set_world(w)
   let cases = [
     ("e2e-ns", Err("this station does not share that"), false, 0),
     ("e2e-nt", Err("that share is not for this station's workspaces"), false, 0),
-    ("e2e-mv", Err("the login is being moved to another pool machine"), false, 0),
+    ("e2e-hd", Err("this profile is disabled on its host"), false, 0),
+    ("e2e-mv", Err("the login is being moved to another pool machine"), false, 1),
     ("e2e-lg", Err("unknown share request share.slotClaim"), false, 1),
     ("e2e-ok", Ok("{\"ok\":true}"), true, 0),
   ]
@@ -684,7 +685,7 @@ test "warm agy e2e deliver_pending: explicit refusals abort without share.lend; 
         debug_assert(!owner.borrow.slot_confirmed.contains(key), key + ": refusal/legacy must NOT set slot_confirmed")
         debug_assert(bpwa_turn_count(db, key) == turns_before + 1L, key + ": refusal/legacy records 1 failed turn")
         let last_ref = bpwa_last_turn(db, key)
-        let expect_detail = if expect_lends == 0 { match claim_reply { Err(m) => m; Ok(_) => "" } } else { "borrow_not_lent:" }
+        let expect_detail = if key == "e2e-hd" { "this profile is disabled on its host" } else { "borrow_not_lent:" }
         debug_assert(text_column(last_ref, "outcome") == "failed", key + ": refusal/legacy turn outcome is failed, got " + text_column(last_ref, "outcome"))
         debug_assert(text_column(last_ref, "detail").contains(expect_detail), key + ": refusal/legacy detail missing '" + expect_detail + "', got " + text_column(last_ref, "detail"))
         debug_assert(wbox.try_recv().is_err(), key + ": refusal/legacy must deliver nothing to old.box")
@@ -814,7 +815,7 @@ fn bpwa_cross_run(w : World, name : String, refuse : String, mode : String) -> (
       debug_assert(!started && bpwa_turn_count(db, key) == before + 1L, name + ": refusal records 1 failed turn with no launch")
       let last_ref = bpwa_last_turn(db, key)
       debug_assert(text_column(last_ref, "outcome") == "failed", name + ": refusal turn outcome is failed, got " + text_column(last_ref, "outcome"))
-      let expect_detail = if refuse.starts_with("{") { "borrow_not_lent:" } else { refuse }
+      let expect_detail = if refuse.starts_with("{") || refuse == host_upkeep::NOT_SHARED || refuse == "that share is not for this station's workspaces" || refuse == "the login is being moved to another pool machine" { "borrow_not_lent:" } else { refuse }
       debug_assert(text_column(last_ref, "detail").contains(expect_detail), name + ": refusal detail missing '" + expect_detail + "', got " + text_column(last_ref, "detail"))
     }
     host_runtime::cancel(owner.runners_stop)
@@ -837,12 +838,26 @@ test "warm agy cross-mechanism: cached/cancelled/in-flight sibling lend cannot b
   for r in refusals {
     let (tag, msg) = r
     let (sent, slot) = bpwa_cross_run(w, "cap-" + tag, msg, "capped")
-    debug_assert(!sent && slot == msg, "capped+" + tag + ": must refuse without launch, got sent=" + sent.to_string() + " slot=" + slot)
+    if tag == "ns" || tag == "nt" {
+      let expect_scope = if tag == "ns" { "share" } else { "ws" }
+      let ok_j = match base_codec::json_parse(slot) { Ok(j) => prop(j, "ok") is Bool(false) && prop(j, "refused") is Bool(true) && field(j, "scope") == expect_scope && host_upkeep::says_not_lent(field(j, "error")); Err(_) => false }
+      debug_assert(!sent && ok_j, "capped+" + tag + ": must return structured not_lent refusal without launch, got sent=" + sent.to_string() + " slot=" + slot)
+    } else if tag == "mv" {
+      debug_assert(sent && slot == "{\"ok\":true,\"fallback\":true}", "capped+mv: transient fallback preserves sibling cached lend and starts, got sent=" + sent.to_string() + " slot=" + slot)
+    } else {
+      debug_assert(!sent && slot == msg, "capped+" + tag + ": withdrawal must refuse without launch, got sent=" + sent.to_string() + " slot=" + slot)
+    }
+  }
+  let is_share_not_lent = fn(raw : String) -> Bool {
+    match base_codec::json_parse(raw) {
+      Ok(j) => prop(j, "ok") is Bool(false) && prop(j, "refused") is Bool(true) && field(j, "scope") == "share" && host_upkeep::says_not_lent(field(j, "error"))
+      Err(_) => false
+    }
   }
   let (c_sent, c_slot) = bpwa_cross_run(w, "cancel-ns", "this station does not share that", "cancel")
-  debug_assert(!c_sent && c_slot == "this station does not share that", "cancel must refuse without launch")
+  debug_assert(!c_sent && is_share_not_lent(c_slot), "cancel must refuse with structured share not_lent without launch, got " + c_slot)
   let (d_sent, d_slot) = bpwa_cross_run(w, "delayed-ns", "this station does not share that", "delayed")
-  debug_assert(!d_sent && d_slot == "this station does not share that", "delayed in-flight lend must be invalidated by refusal")
+  debug_assert(!d_sent && is_share_not_lent(d_slot), "delayed in-flight lend must be invalidated by NOT_SHARED, got " + d_slot)
   for b in [("fb", "{\"ok\":true,\"fallback\":true}"), ("fl", "{\"ok\":false}"), ("em", "{}")] {
     let (tag, body) = b
     let (sent, slot) = bpwa_cross_run(w, "nonaff-" + tag, body, "clean")
@@ -850,10 +865,12 @@ test "warm agy cross-mechanism: cached/cancelled/in-flight sibling lend cannot b
   }
   let (ok_sent, ok_slot) = bpwa_cross_run(w, "pos", "grant", "clean")
   debug_assert(ok_sent && ok_slot == "{\"ok\":true}", "positive grant must launch")
+  let (cmv_sent, cmv_slot) = bpwa_cross_run(w, "clean-mv", "the login is being moved to another pool machine", "clean")
+  debug_assert(!cmv_sent && cmv_slot == "{\"ok\":true,\"fallback\":true}", "clean mv falls back to share.lend which refuses, got sent=" + cmv_sent.to_string() + " slot=" + cmv_slot)
   let (neg_sent, neg_slot) = bpwa_cross_run(w, "neg", "this station does not share that", "clean")
-  debug_assert(!neg_sent && neg_slot == "this station does not share that", "clean refusal must not launch")
+  debug_assert(!neg_sent && is_share_not_lent(neg_slot), "clean NOT_SHARED must not launch, got " + neg_slot)
 
-  // Unit check: drain_slots Err removes cached Ok and sets lent_woken (preserving real Err and sibling profiles); confirmed slotClaim never touches lent or lent_woken.
+  // Unit check: drain_slots structured refusal removes cached Ok and sets lent_woken (preserving real Err and sibling profiles); confirmed slotClaim never touches lent or lent_woken.
   let b = Borrowing::new(None)
   b.lent.set(lend_key("ag", "W1"), Ok("tok-w1"))
   b.lent_expiry.set(lend_key("ag", "W1"), 100L)
@@ -873,7 +890,7 @@ test "warm agy cross-mechanism: cached/cancelled/in-flight sibling lend cannot b
   let ch_ok : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
   b.slot_asking.set("s1", ("ag", ch))
   b.slot_asking.set("s3", ("ag", ch_ok))
-  debug_assert(ch.send(Err("this station does not share that")), "send err")
+  debug_assert(ch.send(Ok("{\"ok\":false,\"refused\":true,\"scope\":\"share\",\"error\":\"share not lent\"}")), "send structured refusal")
   debug_assert(ch_ok.send(Ok("{\"ok\":true}")), "send same-batch confirmed grant")
   debug_assert(b.drain_slots(100L), "drain err + ok")
   debug_assert(!b.lent.contains(lend_key("ag", "W1")) && b.lent_woken.contains(lend_key("ag", "W1")) && !b.lent_expiry.contains(lend_key("ag", "W1")) && !b.lent_at.contains(lend_key("ag", "W1")) && !b.lent_waited.contains(lend_key("ag", "W1")), "ag W1 invalidated and marked lent_woken")
@@ -979,6 +996,9 @@ fn bpwa_batch_run(w : World, name : String, opening : Bool, lend_ok : Bool) -> U
     if lend_ok {
       let mut lc = 0
       while lend_calls.try_recv() is Ok(Some(_)) { lc += 1 }
+      if lc < 2 {
+        if lend_calls.recv_timeout(10000L) is Ok(Some(_)) { lc += 1 }
+      }
       debug_assert(lc >= 2, name + ": invalidated Ok forces a fresh share.lend instead of reusing cached Ok")
       if !opening {
         debug_assert(k2_boxes.length() == 1 && k2_boxes[0].try_recv() is Ok(Some(_)), name + ": s2 restarted on warm box after fresh Ok")
@@ -1317,7 +1337,7 @@ test "warm agy try_resume_turn preserves explicit slot refusal error instead of 
       debug_assert(ch.send(slot) && owner.borrow.drain(w), "drain slot")
       debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver resume")
       let note = match db.first("SELECT text FROM entries WHERE thread=1 AND author_kind='station' ORDER BY n DESC LIMIT 1", []) { Ok(Some(nr)) => text_column(nr, "text"); _ => "" }
-      debug_assert(note.contains("this station does not share that") && !note.contains("borrowed session needs an account lease"), "hot=" + hot.to_string() + ": unexpected note=" + note)
+      debug_assert(host_upkeep::says_not_lent(note) && !note.contains("borrowed session needs an account lease"), "hot=" + hot.to_string() + ": unexpected note=" + note)
     }
     host_runtime::cancel(owner.runners_stop)
     share.stop()
@@ -1388,7 +1408,7 @@ test "warm agy locked_target with fail_on_plan_err=true and signature mismatch w
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "drain_slots workspace-scoped NOT_THERE invalidates only that workspace's cached loan while whole-share errors clear all" (w : World) {
+test "drain_slots scoped structured refusals clear target lent only; withdrawals clear all; transient raw Err preserves lent" (w : World) {
   station_sys::set_world(w)
   let b = Borrowing::new(None)
   let k0 = lend_key("ag", "w0")
@@ -1401,16 +1421,18 @@ test "drain_slots workspace-scoped NOT_THERE invalidates only that workspace's c
     let _ = b.lent_woken.remove(k0)
     let _ = b.lent_woken.remove(k1)
     let _ = b.slot_ready.remove("s-ws")
+    let _ = b.slot_capped.remove("s-ws")
   }
-  // Workspace-scoped NOT_THERE on w0 clears k0 only and leaves k1 intact.
+  // Structured ws-scoped refusal on w0 clears k0 only and leaves k1 intact.
   seed()
   let ch0 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
   b.slot_asking.set("s-ws", ("ag", ch0))
   b.slot_asking_ws.set("s-ws", "w0")
-  debug_assert(ch0.send(Err("that share is not for this station's workspaces")), "send NOT_THERE")
-  debug_assert(b.drain_slots(100L), "drain w0 NOT_THERE")
+  debug_assert(ch0.send(Ok("{\"ok\":false,\"refused\":true,\"scope\":\"ws\",\"error\":\"ws not lent\"}")), "send ws refusal")
+  debug_assert(b.drain_slots(100L), "drain w0 ws refusal")
   debug_assert(!b.lent.contains(k0) && b.lent_woken.get(k0) == Some(true), "w0 cleared and woken")
   debug_assert(b.lent.get(k1) == Some(Ok("tok-1")) && !b.lent_woken.contains(k1), "w1 preserved")
+  debug_assert(b.slot_ready.get("s-ws") == Some(("ag", Err("ws not lent"))), "slot_ready holds error")
   debug_assert(!b.slot_asking.contains("s-ws") && !b.slot_asking_ws.contains("s-ws"), "slot_asking_ws cleaned on drain")
   // release_slot also removes slot_asking_ws.
   let ch_rel : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
@@ -1418,25 +1440,44 @@ test "drain_slots workspace-scoped NOT_THERE invalidates only that workspace's c
   b.slot_asking_ws.set("s-rel", "w0")
   b.release_slot("s-rel")
   debug_assert(!b.slot_asking.contains("s-rel") && !b.slot_asking_ws.contains("s-rel"), "slot_asking_ws cleaned on release_slot")
-  // Whole-share errors (and empty ws) clear both w0 and w1.
-  let whole_cases = [
-    ("not-shared", host_upkeep::NOT_SHARED, "w0"),
-    ("not-for-it", host_upkeep::NOT_FOR_IT, "w0"),
-    ("host-disabled", host_upkeep::HOST_DISABLED, "w0"),
-    ("moving", "the login is being moved to another pool machine", "w0"),
-    ("empty-ws", "that share is not for this station's workspaces", ""),
+  // Whole-share structured refusal, empty-ws structured refusal, and raw withdrawals clear both w0 and w1.
+  let whole_cases : Array[(String, Result[String, String], String, String)] = [
+    ("share-refused", Ok("{\"ok\":false,\"refused\":true,\"scope\":\"share\",\"error\":\"share not lent\"}"), "w0", "share not lent"),
+    ("empty-ws-refused", Ok("{\"ok\":false,\"refused\":true,\"scope\":\"ws\",\"error\":\"empty ws not lent\"}"), "", "empty ws not lent"),
+    ("not-for-it", Err(host_upkeep::NOT_FOR_IT), "w0", host_upkeep::NOT_FOR_IT),
+    ("host-disabled", Err(host_upkeep::HOST_DISABLED), "w0", host_upkeep::HOST_DISABLED),
   ]
   for c in whole_cases {
-    let (tag, err_msg, ws_val) = c
+    let (tag, res, ws_val, expect_err) = c
     seed()
     let ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
     b.slot_asking.set("s-ws", ("ag", ch))
     b.slot_asking_ws.set("s-ws", ws_val)
-    debug_assert(ch.send(Err(err_msg)), tag + ": send err")
+    debug_assert(ch.send(res), tag + ": send")
     debug_assert(b.drain_slots(100L), tag + ": drain")
     debug_assert(!b.lent.contains(k0) && !b.lent.contains(k1), tag + ": both workspaces cleared")
     debug_assert(b.lent_woken.get(k0) == Some(true) && b.lent_woken.get(k1) == Some(true), tag + ": both woken")
+    debug_assert(b.slot_ready.get("s-ws") == Some(("ag", Err(expect_err))), tag + ": slot_ready err")
     debug_assert(!b.slot_asking_ws.contains("s-ws"), tag + ": slot_asking_ws cleaned")
+  }
+  // Transient raw Err (e.g., closed allowlist) must NOT clear self.lent or mark lent_woken.
+  for tc in [
+    ("moving", "the login is being moved to another pool machine"),
+    ("busy", "the station is busy; try again shortly"),
+    ("stopping", "station stopping"),
+    ("raw-not-shared", host_upkeep::NOT_SHARED),
+    ("raw-not-there", "that share is not for this station's workspaces"),
+  ] {
+    let (tag, err_msg) = tc
+    seed()
+    let ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    b.slot_asking.set("s-ws", ("ag", ch))
+    b.slot_asking_ws.set("s-ws", "w0")
+    debug_assert(ch.send(Err(err_msg)), tag + ": send")
+    debug_assert(b.drain_slots(100L), tag + ": drain")
+    debug_assert(b.lent.get(k0) == Some(Ok("tok-0")) && b.lent.get(k1) == Some(Ok("tok-1")), tag + ": lent preserved")
+    debug_assert(!b.lent_woken.contains(k0) && !b.lent_woken.contains(k1), tag + ": lent_woken untouched")
+    debug_assert(b.slot_ready.get("s-ws") == Some(("ag", Err(err_msg))), tag + ": slot_ready keeps raw err")
   }
 }
 
@@ -1527,5 +1568,240 @@ test "warm agy explicit_target never skips share.lend (full/stale/cold x held/re
   for mode in ["cold", "full", "stale"] {
     bpwa_explicit_target_run(w, mode, true)
     bpwa_explicit_target_run(w, mode, false)
+  }
+}
+
+fn bpwa_refusal_parity_cfg(dir : String, alt : Bool) -> String {
+  let bx = "{\"id\":\"" + BPR_PROFILE + "\",\"name\":\"B\",\"runtime\":\"codex\",\"home\":\"" + dir + "/bp\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\",\"hostName\":\"office-mac-01\",\"id\":\"sh-x\",\"workspaces\":[\"" + BPR_WS + "\"]}}"
+  let own = ",{\"id\":\"alt\",\"name\":\"Alt\",\"runtime\":\"codex\",\"home\":\"" + dir + "/alt\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}"
+  "{\"language\":\"en\",\"profiles\":[" + bx + (if alt { own } else { "" }) + "]}"
+}
+
+fn bpwa_ok_ans(raw : String) -> host_mesh::PeerAnswer {
+  host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None)
+}
+
+fn bpwa_refusal_run(w : World, name : String, alt : Bool, pinned : Bool, claim : String, lend : String) -> (String, Bool, Int64, String, Int64) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = bpr_station("refpar-" + name, ["s1"])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", bpwa_refusal_parity_cfg(dir, alt).to_bytes()), name + ": cfg")
+  debug_assert(station_sys::mkdir_p(dir + "/share") && station_sys::write_file_atomic(dir + "/share/state.json", ("{\"borrowed\":{\"sh-x\":{\"host\":\"peer\",\"workspace\":\"" + BPR_WS + "\"}}}").to_bytes()), name + ": share state")
+  let mut started = ""
+  let mut waiting = false
+  let mut wait_s = -1L
+  let mut detail = ""
+  let mut redeliver = -1L
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let ready : Channel[Bool] = Channel::new(1)
+    let until = clock_now_ms(w) + 86400000L * 9L
+    spawn(s, fn() -> Unit {
+      let mut announced = false
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(bpwa_ok_ans("{\"current\":true,\"station\":\"station-b\",\"home\":\"" + BPR_WS + "\",\"workspaces\":[{\"workspace\":\"" + BPR_WS + "\",\"stations\":[\"station-b\",\"peer\"]}]}")))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+            let body = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+            let method = field(body, "method")
+            let refuse = if method == "share.slotClaim" { claim } else if method == "share.lend" { lend } else { "" }
+            if refuse != "" {
+              reply.tell_refused(refuse)
+            } else if method == "share.lend" {
+              reply.tell(Ok(bpwa_ok_ans("{\"runtime\":\"codex\",\"tokens\":{\"access_token\":\"at\",\"id_token\":\"it\",\"account_id\":\"acc\"},\"expiresAt\":" + until.to_string() + "}")))
+            } else if method == "share.version" {
+              reply.tell(Ok(bpwa_ok_ans("{\"version\":1}")))
+            } else {
+              reply.tell(Ok(bpwa_ok_ans("{\"ok\":true}")))
+            }
+            if !announced && method == "share.version" { announced = true; let _ = ready.send(true) }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), name + ": share ready")
+    let launches : Channel[ActorRunnerRequest] = Channel::new(1)
+    let told : Channel[String] = Channel::new(16)
+    bpr_launcher(s, launches, told)
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(bpr_owner(dir, share, launches), clock)
+    if alt { fo_set_status(db, "alt", "{\"state\":\"ok\"}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}") }
+    jno_must_run(db, "UPDATE sessions SET profile_pinned=" + (if pinned { "1" } else { "0" }), [])
+    jno_must_run(db, "UPDATE threads SET title='Named'", [])
+    jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL,about_thread=NULL,about_n=NULL", [])
+    jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,50,'message','50.1','person','lin@example.com','go',1699999999000)", [])
+    jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(1,50,'s1')", [])
+    let pause : Channel[Int] = Channel::new(1)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), name + ": deliver")
+    for _ in 0..<800 {
+      if bpr_launched(told).length() > 0 { started = fo_session_profile(db, "s1"); break }
+      let last = ma_row(db, "SELECT * FROM turns ORDER BY started_at DESC, rowid DESC LIMIT 1")
+      if text_column(last, "id") != "t-s1" && text_column(last, "outcome") != "" {
+        waiting = is_retrying_wait(last)
+        wait_s = wait_seconds_of(last)
+        detail = text_column(last, "detail")
+        redeliver = borrow_retry_delay_ms(owner, clock.now_mono())
+        break
+      }
+      if owner.borrow.drain(w) || owner.inbox_changed {
+        owner.inbox_changed = false
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), name + ": deliver loop")
+      } else {
+        let _ = pause.recv_timeout(10L)
+      }
+    }
+    for k in owner.active.keys() { owner.active[k].input.release(w) }
+    abandon_waiting(owner, "s1")
+    borrow_forget(owner, "s1")
+    launches.close()
+    share.stop()
+    plane.input.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  (started, waiting, wait_s, detail, redeliver)
+}
+
+test "slotClaim refusal parity: non-withdrawal refusals retry or fail over; claim-only and sibling transient refusals still start" (w : World) {
+  let moving = "the login is being moved to another pool machine"
+  let not_shared = "this station does not share that"
+  let not_there = "that share is not for this station's workspaces"
+  let busy = "the station is busy; try again shortly"
+  let auto_u = "this station has not heard yet whether the asking one is on the workspace's whitelist"
+  let stations_u = "this station does not know its workspaces' stations yet"
+  let stopping = "station stopping"
+
+  // 1. Pinned chat: claim + lend refused alike -> borrow_not_lent waiting with 15 s retry.
+  for c in [
+    ("pin-mv", moving),
+    ("pin-ns", not_shared),
+    ("pin-nt", not_there),
+    ("pin-busy", busy),
+    ("pin-auto", auto_u),
+    ("pin-st", stations_u),
+    ("pin-stop", stopping),
+  ] {
+    let (tag, msg) = c
+    let (started, waiting, wait_s, detail, redeliver) = bpwa_refusal_run(w, tag, false, true, msg, msg)
+    debug_assert(started == "" && waiting && wait_s == 15L && detail.contains("borrow_not_lent:") && redeliver == 15000L, tag + ": expected 15s borrow_not_lent wait, got started=" + started + " waiting=" + waiting.to_string() + " wait_s=" + wait_s.to_string() + " detail=" + detail + " redeliver=" + redeliver.to_string())
+  }
+  // 2. Claim-only transient refusal with lend granted -> starts on bp.
+  for c in [("co-busy", busy), ("co-mv", moving), ("co-auto", auto_u)] {
+    let (tag, msg) = c
+    let (started, _, _, _, _) = bpwa_refusal_run(w, tag, false, true, msg, "")
+    debug_assert(started == BPR_PROFILE, tag + ": expected start on bp, got " + started)
+  }
+  // 3. Unpinned chat with healthy alt -> auto-fails over on non-withdrawal; stays permanent on NOT_FOR_IT.
+  for c in [("alt-mv", moving), ("alt-ns", not_shared), ("alt-nt", not_there), ("alt-busy", busy)] {
+    let (tag, msg) = c
+    let (started, _, _, _, _) = bpwa_refusal_run(w, tag, true, false, msg, msg)
+    debug_assert(started == "alt", tag + ": expected failover to alt, got " + started)
+  }
+  let (nf_started, nf_waiting, _, nf_detail, nf_redeliver) = bpwa_refusal_run(w, "alt-nf", true, false, host_upkeep::NOT_FOR_IT, host_upkeep::NOT_FOR_IT)
+  debug_assert(nf_started == "" && !nf_waiting && nf_detail.contains(host_upkeep::NOT_FOR_IT) && nf_redeliver == -1L, "NOT_FOR_IT must remain permanent failure, got started=" + nf_started + " detail=" + nf_detail)
+
+  // 4. Sibling sessions: s2 transient claim refusal while shared lend is held must not poison s1 or s2.
+  for c in [("sib-busy", busy), ("sib-mv", moving), ("sib-auto", auto_u)] {
+    let (tag, refuse) = c
+    let (dir, engine, db) = bpr_station("refpar-" + tag, ["s1", "s2"])
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", bpwa_refusal_parity_cfg(dir, false).to_bytes()), tag + ": cfg")
+    debug_assert(station_sys::mkdir_p(dir + "/share") && station_sys::write_file_atomic(dir + "/share/state.json", ("{\"borrowed\":{\"sh-x\":{\"host\":\"peer\",\"workspace\":\"" + BPR_WS + "\"}}}").to_bytes()), tag + ": share state")
+    scope(w, fn(s : Scope) -> Unit {
+      let plane = host_mesh::PlaneInbox::new()
+      let ready : Channel[Bool] = Channel::new(1)
+      let held : Channel[host_mesh::Reply] = Channel::new(16)
+      let hold = AtomicInt::new(1)
+      let until = clock_now_ms(w) + 86400000L * 9L
+      let login = fn() -> host_mesh::PeerAnswer {
+        bpwa_ok_ans("{\"runtime\":\"codex\",\"tokens\":{\"access_token\":\"at\",\"id_token\":\"it\",\"account_id\":\"acc\"},\"expiresAt\":" + until.to_string() + "}")
+      }
+      spawn(s, fn() -> Unit {
+        let mut announced = false
+        while true {
+          match plane.input.recv() {
+            None => break
+            Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+              reply.tell(Ok(bpwa_ok_ans("{\"current\":true,\"station\":\"station-b\",\"home\":\"" + BPR_WS + "\",\"workspaces\":[{\"workspace\":\"" + BPR_WS + "\",\"stations\":[\"station-b\",\"peer\"]}]}")))
+            }
+            Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+              let body = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+              let method = field(body, "method")
+              if method == "share.slotClaim" {
+                if field(body, "session") == "s2" { reply.tell_refused(refuse) }
+                else { reply.tell(Ok(bpwa_ok_ans("{\"ok\":true}"))) }
+              } else if method == "share.lend" {
+                if hold.load() == 1 { let _ = held.try_send(reply) }
+                else { reply.tell(Ok(login())) }
+              } else if method == "share.version" {
+                reply.tell(Ok(bpwa_ok_ans("{\"version\":1}")))
+                if !announced { announced = true; let _ = ready.send(true) }
+              } else {
+                reply.tell(Ok(bpwa_ok_ans("{\"ok\":true}")))
+              }
+            }
+            _ => ()
+          }
+        }
+      })
+      let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+      debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), tag + ": share ready")
+      let launches : Channel[ActorRunnerRequest] = Channel::new(1)
+      let told : Channel[String] = Channel::new(16)
+      bpr_launcher(s, launches, told)
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(bpr_owner(dir, share, launches), clock)
+      jno_must_run(db, "UPDATE sessions SET profile_pinned=1", [])
+      jno_must_run(db, "UPDATE threads SET title='Named'", [])
+      jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL,about_thread=NULL,about_n=NULL", [])
+      for i in 1..=2 {
+        jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(" + i.to_string() + ",50,'message','50.1','person','lin@example.com','go',1699999999000)", [])
+        jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(" + i.to_string() + ",50,'s" + i.to_string() + "')", [])
+      }
+      let pause : Channel[Int] = Channel::new(1)
+      let launched : Array[String] = []
+      let step = fn(at : Scope) -> Bool {
+        for l in bpr_launched(told) { launched.push(l) }
+        if owner.borrow.drain(w) || owner.inbox_changed {
+          owner.inbox_changed = false
+          debug_assert(deliver_pending(w, at, engine, db, owner).is_ok(), tag + ": deliver")
+          true
+        } else {
+          let _ = pause.recv_timeout(10L)
+          false
+        }
+      }
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver start")
+      let mut quiet = 0
+      let mut rounds = 0
+      while quiet < 30 && rounds < 500 { if step(s) { quiet = 0 } else { quiet += 1 }; rounds += 1 }
+      for k in ["s1", "s2"] {
+        let last = ma_row(db, "SELECT * FROM turns WHERE session_key='" + k + "' ORDER BY started_at DESC, rowid DESC LIMIT 1")
+        debug_assert(text_column(last, "id") == "t-" + k || text_column(last, "outcome") == "", tag + ": " + k + " must stay opening before lend arrives, got " + text_column(last, "detail"))
+      }
+      hold.store(0)
+      while true { match held.try_recv() { Ok(Some(r)) => r.tell(Ok(login())); _ => break } }
+      quiet = 0
+      rounds = 0
+      while quiet < 40 && rounds < 500 { if step(s) { quiet = 0 } else { quiet += 1 }; rounds += 1 }
+      for l in bpr_launched(told) { launched.push(l) }
+      let mut got_s1 = false
+      let mut got_s2 = false
+      for l in launched {
+        if l.starts_with("s1:") { got_s1 = true }
+        if l.starts_with("s2:") { got_s2 = true }
+      }
+      debug_assert(got_s1 && got_s2, tag + ": both siblings must start without poisoning, got s1=" + got_s1.to_string() + " s2=" + got_s2.to_string())
+      for k in owner.active.keys() { owner.active[k].input.release(w) }
+      for k in ["s1", "s2"] { abandon_waiting(owner, k); borrow_forget(owner, k) }
+      launches.close()
+      share.stop()
+      plane.input.close()
+    })
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
 }

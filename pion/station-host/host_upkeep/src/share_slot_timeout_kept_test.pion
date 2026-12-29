@@ -297,21 +297,34 @@ test "slot timeout kept: real borrow_lend late R1 Ok never rolls back newer R2 O
   let _ = remove_tree_under_root(station_sys::tmpdir(), root2)
 }
 
-test "slot claim answers: explicit refusals return Err and invalidate in-flight lends; withdrawals bump lend; legacy and unreached fall back" (w : World) {
+fn stkt_is_refused(res : Option[Result[String, String]], expect_scope : String) -> Bool {
+  match res {
+    Some(Ok(raw)) => match base_codec::json_parse(raw) {
+      Ok(j) => jget(j, "ok") is Bool(false) && jget(j, "refused") is Bool(true) && jstr(j, "scope") == expect_scope && says_not_lent(jstr(j, "error"))
+      Err(_) => false
+    }
+    _ => false
+  }
+}
+
+test "slot claim answers: NOT_FOR_IT/HOST_DISABLED withdraw; NOT_SHARED/NOT_THERE return structured not_lent; transient falls back without invalidating lends" (w : World) {
   station_sys::set_world(w)
   let t0 = sh_now(None)
   let cases = [
-    ("not-shared", NOT_SHARED, false, false, Err(NOT_SHARED), true, true),
-    ("not-for-it", NOT_FOR_IT, false, false, Err(NOT_FOR_IT), true, true),
-    ("host-disabled", HOST_DISABLED, false, false, Err(HOST_DISABLED), true, true),
-    ("not-there", NOT_THERE, false, false, Err(NOT_THERE), true, false),
-    ("moving", "the login is being moved to another pool machine", false, false, Err("the login is being moved to another pool machine"), true, false),
-    ("generic-refused", "custom refusal", false, true, Err("custom refusal"), true, false),
-    ("legacy", "unknown share request share.slotClaim", false, false, Ok(SLOT_LEGACY), false, false),
-    ("unreached", "peer unreachable", true, false, Ok("{\"ok\":true,\"fallback\":true}"), false, false),
+    ("not-shared", NOT_SHARED, false, false, "refused-share", true, true),
+    ("not-for-it", NOT_FOR_IT, false, false, "raw", true, true),
+    ("host-disabled", HOST_DISABLED, false, false, "raw", true, true),
+    ("not-there", NOT_THERE, false, false, "refused-ws", true, false),
+    ("moving", "the login is being moved to another pool machine", false, false, "fallback", false, false),
+    ("busy", "the station is busy; try again shortly", false, true, "fallback", false, false),
+    ("auto-unknown", AUTO_UNKNOWN, false, true, "fallback", false, false),
+    ("stations-unknown", STATIONS_UNKNOWN, false, true, "fallback", false, false),
+    ("generic-refused", "custom refusal", false, true, "fallback", false, false),
+    ("legacy", "unknown share request share.slotClaim", false, false, "legacy", false, false),
+    ("unreached", "peer unreachable", true, false, "fallback", false, false),
   ]
   for c in cases {
-    let (tag, err_msg, unreached, refused, expect_res, expect_bump, expect_uncheck) = c
+    let (tag, err_msg, unreached, refused, mode, expect_invalidate, expect_uncheck) = c
     let (root, home, s) = stkt_setup("claim-ans-" + tag, "agy")
     s.checked.set("sh-1", true)
     let gen0 = s.lending.gens.get("sh-1").unwrap_or(0)
@@ -324,14 +337,21 @@ test "slot claim answers: explicit refusals return Err and invalidate in-flight 
     let claim_tok = s.next
     let _ = stkt_pop_reply(s.plane)
     s.slot_claim_answered(None, claim_tok, Err(err_msg), unreached, refused=refused)
-    debug_assert(reply.try_recv() == Ok(Some(expect_res)), tag + ": unexpected slot_claim_answered reply")
+    let got = match reply.try_recv() { Ok(v) => v; Err(_) => None }
+    match mode {
+      "raw" => debug_assert(got == Some(Err(err_msg)), tag + ": expected raw Err")
+      "refused-share" => debug_assert(stkt_is_refused(got, "share"), tag + ": expected structured share refusal")
+      "refused-ws" => debug_assert(stkt_is_refused(got, "ws"), tag + ": expected structured ws refusal")
+      "legacy" => debug_assert(got == Some(Ok(SLOT_LEGACY)), tag + ": expected SLOT_LEGACY")
+      _ => debug_assert(got == Some(Ok("{\"ok\":true,\"fallback\":true}")), tag + ": expected fallback:true")
+    }
     let gen1 = s.lending.gens.get("sh-1").unwrap_or(0)
     let is_withdraw = tag == "not-for-it" || tag == "host-disabled"
-    if expect_bump {
+    if expect_invalidate {
       if is_withdraw {
         debug_assert(gen1 == gen0 + 1, tag + ": withdrawal refusal must bump_lend")
       } else {
-        let min_key = if tag == "not-shared" || tag == "moving" { "sh-1" } else { "sh-1\nw1" }
+        let min_key = if tag == "not-shared" { "sh-1" } else { "sh-1\nw1" }
         debug_assert(gen1 == gen0 && s.lending.min_ok_tok.get(min_key).unwrap_or(0L) > 0L, tag + ": non-withdrawal refusal must set min_ok_tok without bumping gen")
         if min_key != "sh-1" { debug_assert(s.lending.min_ok_tok.get("sh-1").unwrap_or(0L) == 0L, tag + ": ws-scoped refusal must not pollute whole-share min_ok_tok") }
       }
@@ -345,7 +365,54 @@ test "slot claim answers: explicit refusals return Err and invalidate in-flight 
       debug_assert(match lend_q.try_recv() { Ok(Some(r)) => r.result is Err(_); _ => false }, tag + ": invalidated in-flight LendUp must reply Err")
       debug_assert(stkt_read_agy_token(home).is_none(), tag + ": invalidated in-flight LendUp must not write token")
     } else {
-      debug_assert(gen1 == gen0 && s.lending.min_ok_tok.get("sh-1").unwrap_or(0L) == 0L, tag + ": legacy/unreached must not bump_lend or set min_ok_tok")
+      debug_assert(gen1 == gen0 && s.lending.min_ok_tok.get("sh-1").unwrap_or(0L) == 0L && s.lending.min_ok_tok.get("sh-1\nw1").unwrap_or(0L) == 0L, tag + ": transient/legacy/unreached must not bump_lend or set min_ok_tok")
+      // In-flight speculative LendUp returning Ok afterwards must succeed and NOT be poisoned.
+      let exp = t0 + 3600000L
+      lend_req.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("sibling-survives", exp), exp), None)))
+      s.handle_heard(None, stkt_pop_heard(s))
+      debug_assert(match lend_q.try_recv() { Ok(Some(r)) => r.result.is_ok(); _ => false }, tag + ": transient/legacy/unreached must preserve in-flight LendUp")
+      debug_assert(stkt_read_agy_token(home).unwrap_or("").contains("sibling-survives"), tag + ": preserved LendUp writes token")
+    }
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+  // Closed allowlist policy: NOT_SHARED/NOT_THERE still return structured not_lent with scoped min_ok_tok;
+  // transient errors return raw Err without setting min_ok_tok or invalidating in-flight LendUp.
+  let closed_cases = [
+    ("closed-not-shared", NOT_SHARED, false, "refused-share", true),
+    ("closed-not-there", NOT_THERE, false, "refused-ws", true),
+    ("closed-moving", "the login is being moved to another pool machine", false, "raw", false),
+    ("closed-busy", "the station is busy; try again shortly", true, "raw", false),
+  ]
+  for cc in closed_cases {
+    let (tag, err_msg, refused, mode, expect_inv) = cc
+    let (root, home, s) = stkt_setup("claim-ans-" + tag, "agy")
+    let cfg = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"agy\",\"home\":\"homes/p1\",\"modelPolicy\":\"allowlist\",\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"host\":\"st-peer\",\"borrowed\":true,\"workspaces\":[\"w1\"]}}]}"
+    debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384), tag + ": cfg")
+    let lend_q = host_mesh::ReplyQueue::new(4)
+    s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: lend_q, token: 78L, wake: 0L })
+    let lend_req = stkt_pop_reply(s.plane)
+    let reply : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    s.claim_borrowed_slot(t0, "p1", "s1", false, reply)
+    let claim_tok = s.next
+    debug_assert(s.slots.pending_claims[claim_tok].closed, tag + ": closed claim")
+    let _ = stkt_pop_reply(s.plane)
+    s.slot_claim_answered(None, claim_tok, Err(err_msg), false, refused=refused)
+    let got = match reply.try_recv() { Ok(v) => v; Err(_) => None }
+    match mode {
+      "refused-share" => debug_assert(stkt_is_refused(got, "share"), tag + ": expected structured share refusal")
+      "refused-ws" => debug_assert(stkt_is_refused(got, "ws"), tag + ": expected structured ws refusal")
+      _ => debug_assert(got == Some(Err(err_msg)), tag + ": closed transient keeps raw Err")
+    }
+    let exp = t0 + 3600000L
+    lend_req.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("closed-lend", exp), exp), None)))
+    s.handle_heard(None, stkt_pop_heard(s))
+    if expect_inv {
+      debug_assert(match lend_q.try_recv() { Ok(Some(r)) => r.result is Err(_); _ => false }, tag + ": invalidated lend")
+      debug_assert(stkt_read_agy_token(home).is_none(), tag + ": token not written")
+    } else {
+      debug_assert(s.lending.min_ok_tok.get("sh-1").unwrap_or(0L) == 0L && s.lending.min_ok_tok.get("sh-1\nw1").unwrap_or(0L) == 0L, tag + ": no min_ok_tok")
+      debug_assert(match lend_q.try_recv() { Ok(Some(r)) => r.result.is_ok(); _ => false }, tag + ": lend preserved")
+      debug_assert(stkt_read_agy_token(home).unwrap_or("").contains("closed-lend"), tag + ": token written")
     }
     let _ = remove_tree_under_root(station_sys::tmpdir(), root)
   }
@@ -558,7 +625,14 @@ test "slot withdrawal ordering: 8 concurrent permutations clean disk/stale/kept 
     base_codec::json_obj_set(s.state.borrowed["sh-1"], "stale", base_codec::json_bool(false))
     claim.tell_refused(why)
     s.handle_heard(None, stkt_pop_heard(s))
-    debug_assert(slot.try_recv() == Ok(Some(Err(why))), why + ": caller still gets refusal")
+    let got_why = match slot.try_recv() { Ok(v) => v; Err(_) => None }
+    if why == NOT_SHARED {
+      debug_assert(stkt_is_refused(got_why, "share"), why + ": caller gets structured share refusal")
+    } else if why == NOT_THERE {
+      debug_assert(stkt_is_refused(got_why, "ws"), why + ": caller gets structured ws refusal")
+    } else {
+      debug_assert(got_why == Some(Err(why)), why + ": caller still gets raw withdrawal refusal")
+    }
     debug_assert(s.lending.gens.get("sh-1").unwrap_or(0) == gen_reopened, why + ": old-gen claim must not bump lend_gen")
     match stkt_read_agy_token(home) {
       Some(txt) => debug_assert(txt.contains("tok-reopened"), why + ": old-gen claim must not evict reopened token")
@@ -633,7 +707,14 @@ test "slotClaim non-withdrawal refusal followed by paired LendUp withdrawal stil
         s.handle_heard(None, stkt_pop_heard(s))
       }
       if !do_timeout {
-        debug_assert(slot.try_recv() == Ok(Some(Err(slot_err))), tag + ": claim refusal preserved")
+        let got_slot = match slot.try_recv() { Ok(v) => v; Err(_) => None }
+        if slot_err == NOT_SHARED {
+          debug_assert(stkt_is_refused(got_slot, "share"), tag + ": structured share refusal")
+        } else if slot_err == NOT_THERE {
+          debug_assert(stkt_is_refused(got_slot, "ws"), tag + ": structured ws refusal")
+        } else {
+          debug_assert(got_slot == Some(Ok("{\"ok\":true,\"fallback\":true}")), tag + ": transient claim falls back")
+        }
         debug_assert(match q.try_recv() { Ok(Some(r)) => r.token == 1L && r.result is Err(_); _ => false }, tag + ": lend failed")
       }
       debug_assert(jtrue(base_codec::json_obj(s.state.borrowed["sh-1"]), "stale"), tag + ": share marked stale")
@@ -694,7 +775,7 @@ test "non-pool slotClaim routes on session workspace via lend_workspace when hom
     if target == "w1" {
       debug_assert(slot.try_recv() is Ok(Some(Ok(_))), "w1 allowed")
     } else {
-      debug_assert(slot.try_recv() == Ok(Some(Err(NOT_THERE))), "w0 withheld returns NOT_THERE")
+      debug_assert(stkt_is_refused(match slot.try_recv() { Ok(v) => v; Err(_) => None }, "ws"), "w0 withheld returns structured ws not_lent")
     }
     let _ = remove_tree_under_root(station_sys::tmpdir(), root)
     let _ = remove_tree_under_root(station_sys::tmpdir(), hr)
@@ -813,7 +894,7 @@ test "slotClaim NOT_THERE scoped by (share_id, ws): w0 refusal (including late a
   let rep_ref = stkt_pop_reply(sc.plane)
   rep_ref.tell_refused(NOT_THERE)
   sc.handle_heard(None, stkt_pop_heard(sc))
-  debug_assert(rc_ref.try_recv() == Ok(Some(Err(NOT_THERE))), "w0 refused")
+  debug_assert(stkt_is_refused(match rc_ref.try_recv() { Ok(v) => v; Err(_) => None }, "ws"), "w0 refused")
   let cut_w0 = sc.lending.min_ok_tok.get("sh-1\nw0").unwrap_or(0L)
   debug_assert(cut_w0 > 0L, "w0 cutoff recorded")
   // Newer w1 login succeeds and lands on disk.
@@ -898,7 +979,7 @@ test "release_kept_lends_for_timeout matches ws, lend_gen, and min_ok_tok barrie
       let c2 = stkt_pop_reply(s.plane)
       c2.tell_refused(NOT_THERE)
       s.handle_heard(None, stkt_pop_heard(s))
-      debug_assert(ch2.try_recv() == Ok(Some(Err(NOT_THERE))) && s.lending.min_ok_tok.get("sh-1\nw1").unwrap_or(0L) >= tok, "barrier set")
+      debug_assert(stkt_is_refused(match ch2.try_recv() { Ok(v) => v; Err(_) => None }, "ws") && s.lending.min_ok_tok.get("sh-1\nw1").unwrap_or(0L) >= tok, "barrier set")
     }
     s.slots_due(None, t0 + SLOT_CLAIM_WAIT_MS)
     debug_assert(ch.try_recv() is Ok(Some(Ok(_))), mode + ": slot timed out open")

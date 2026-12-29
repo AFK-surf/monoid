@@ -471,6 +471,26 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
   self.drain_slots(now) || any
 }
 
+fn Borrowing::clear_lent_for_slot_refusal(self : Borrowing, prof : String, ws : String, refusal_scope : String) -> Unit {
+  let stale : Array[String] = []
+  if refusal_scope == "share" || ws == "" {
+    let prefix = prof + "\n"
+    for k in self.lent.keys() {
+      if k.starts_with(prefix) && self.lent[k] is Ok(_) { stale.push(k) }
+    }
+  } else {
+    let target = lend_key(prof, ws)
+    if self.lent.get(target) is Some(Ok(_)) { stale.push(target) }
+  }
+  for k in stale {
+    let _ = self.lent.remove(k)
+    let _ = self.lent_expiry.remove(k)
+    let _ = self.lent_at.remove(k)
+    let _ = self.lent_waited.remove(k)
+    self.lent_woken.set(k, true)
+  }
+}
+
 fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {
   let mut any = false
   let done_slots : Array[String] = []
@@ -485,6 +505,16 @@ fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {
             if prop(j, "ok") is Bool(false) && prop(j, "capped") is Bool(true) {
               self.slot_capped.set(sess, SlotDenial::{ profile: prof, at: now, answer: j })
               any = true
+            } else if prop(j, "ok") is Bool(false) && prop(j, "refused") is Bool(true) {
+              let refusal_scope = field(j, "scope")
+              let err = field(j, "error")
+              if refusal_scope == "share" || refusal_scope == "ws" {
+                let ws = self.slot_asking_ws.get(sess).unwrap_or("")
+                self.clear_lent_for_slot_refusal(prof, ws, refusal_scope)
+              }
+              let _ = self.slot_capped.remove(sess)
+              self.slot_ready.set(sess, (prof, Err(err)))
+              any = true
             } else {
               let _ = self.slot_capped.remove(sess)
               self.slot_ready.set(sess, (prof, Ok(raw)))
@@ -492,24 +522,9 @@ fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {
             }
           }
           Err(e) => {
-            let ws = self.slot_asking_ws.get(sess).unwrap_or("")
-            let whole_share = e == host_upkeep::NOT_SHARED || e == host_upkeep::NOT_FOR_IT || e == host_upkeep::HOST_DISABLED || e.contains("being moved to another pool machine") || ws == ""
-            let stale : Array[String] = []
-            if whole_share {
-              let prefix = prof + "\n"
-              for k in self.lent.keys() {
-                if k.starts_with(prefix) && self.lent[k] is Ok(_) { stale.push(k) }
-              }
-            } else {
-              let target = lend_key(prof, ws)
-              if self.lent.get(target) is Some(Ok(_)) { stale.push(target) }
-            }
-            for k in stale {
-              let _ = self.lent.remove(k)
-              let _ = self.lent_expiry.remove(k)
-              let _ = self.lent_at.remove(k)
-              let _ = self.lent_waited.remove(k)
-              self.lent_woken.set(k, true)
+            if e == host_upkeep::NOT_FOR_IT || e == host_upkeep::HOST_DISABLED {
+              let ws = self.slot_asking_ws.get(sess).unwrap_or("")
+              self.clear_lent_for_slot_refusal(prof, ws, "share")
             }
             self.slot_ready.set(sess, (prof, Err(e)))
             any = true

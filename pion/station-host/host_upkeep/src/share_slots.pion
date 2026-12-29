@@ -874,17 +874,37 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
         self.wake_sessions()
       }
     }
+    Err(e) if !unreached && e == NOT_SHARED => {
+      let _ = self.checked.remove(p.share_id)
+      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
+      self.pass(w)
+      if !late {
+        let msg = self.not_lent_for(w, p.profile_id)
+        let _ = p.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj([
+          ("ok", base_codec::json_bool(false)),
+          ("refused", base_codec::json_bool(true)),
+          ("scope", base_codec::json_str("share")),
+          ("error", base_codec::json_str(msg)),
+        ]))))
+        self.wake_sessions()
+      }
+    }
+    Err(e) if !unreached && e == NOT_THERE => {
+      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id, ws=p.ws) }
+      if !late {
+        let msg = self.not_lent(w)
+        let _ = p.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj([
+          ("ok", base_codec::json_bool(false)),
+          ("refused", base_codec::json_bool(true)),
+          ("scope", base_codec::json_str("ws")),
+          ("error", base_codec::json_str(msg)),
+        ]))))
+        self.wake_sessions()
+      }
+    }
     Err(e) if p.closed => {
       if !unreached && e.contains("unknown share request") {
         self.slots.unsupported_hosts.set(p.host, true)
-      } else if !unreached && e == NOT_SHARED {
-        let _ = self.checked.remove(p.share_id)
-        if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
-        self.pass(w)
-      } else if !unreached && e.contains("being moved to another pool machine") {
-        if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
-      } else if !unreached && (refused || e == NOT_THERE) {
-        if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id, ws=p.ws) }
       }
       if !late { let _ = p.reply.send(Err(e)); self.wake_sessions() }
     }
@@ -892,29 +912,6 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
       self.slots.unsupported_hosts.set(p.host, true)
       if !late {
         let _ = p.reply.send(Ok(SLOT_LEGACY))
-        self.wake_sessions()
-      }
-    }
-    Err(e) if !unreached && e == NOT_SHARED => {
-      let _ = self.checked.remove(p.share_id)
-      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
-      self.pass(w)
-      if !late {
-        let _ = p.reply.send(Err(e))
-        self.wake_sessions()
-      }
-    }
-    Err(e) if !unreached && e.contains("being moved to another pool machine") => {
-      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
-      if !late {
-        let _ = p.reply.send(Err(e))
-        self.wake_sessions()
-      }
-    }
-    Err(e) if !unreached && (refused || e == NOT_THERE) => {
-      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id, ws=p.ws) }
-      if !late {
-        let _ = p.reply.send(Err(e))
         self.wake_sessions()
       }
     }
