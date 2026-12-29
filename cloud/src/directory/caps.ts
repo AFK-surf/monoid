@@ -1,5 +1,5 @@
 import { RIGS_PER_WORKSPACE } from "../../../client/limits.ts";
-import { PLANS, type AccountCaps, type OrgCaps, type WorkspaceCaps } from "./types";
+import { PLANS, type AccountCaps, type OrgCaps, type PaidPlan, type WorkspaceCaps } from "./types";
 
 // ── what accounts and workspaces may hold, computed once ────────────────
 // Pure: the Directory's one-account reads (workspaces.ts accountCaps, workspaceCaps) and the console's whole lists
@@ -24,10 +24,12 @@ export function freeCaps(steps: number): AccountCaps {
 }
 
 /** What an account may create, and each workspace it created may hold: the admin's, the test channel's (`beta`, its
- * account let in: above the standard plan, whatever its own), the standard plan's, or the free one's raised by referrals. */
-export function capsOf(admin: boolean, beta: boolean, standard: boolean, steps: number): AccountCaps {
+ * account let in: above team, pro and standard), an active paid subscription (`team` > `pro`), the standard plan's, or the free one's raised by referrals. */
+export function capsOf(admin: boolean, beta: boolean, standard: boolean, steps: number, paidPlan: PaidPlan | null = null): AccountCaps {
   if (admin) return { plan: "admin", ...PLANS.admin };
   if (beta) return { plan: "beta", ...PLANS.beta };
+  if (paidPlan === "team") return { plan: "team", ...PLANS.team };
+  if (paidPlan === "pro") return { plan: "pro", ...PLANS.pro };
   if (standard) return { plan: "standard", ...PLANS.standard };
   return freeCaps(steps);
 }

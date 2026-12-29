@@ -6,6 +6,7 @@ import { allRelayUrls, MAX_RELAYS, parseRelays, relays, sameUrl, WAY_KINDS, ways
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceOrgRef, WorkspaceSummary, WorkspaceUiConfig, WorkspaceUiPolicy, WorkspaceView } from "../types";
 import { isWorkspaceL4esAllowed, managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
 import { readWorkspaceGarden } from "./garden";
+import { deletingInvariantOk, workspaceMembersWithDeleting } from "./members";
 import { activeProvisionKeys } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
@@ -197,10 +198,28 @@ export class DirectoryWorkspaces {
   }
 
   /** Read-only profile and blocked state for scoped identity assertions (never includes email or mutates rows). */
-  identityProfile(sub: string): { blocked: boolean; name: string; picture: string } | null {
-    const row = this.#db.one(`SELECT blocked, name, ${SHOWN_PICTURE} AS picture FROM users WHERE sub = ?`, sub);
+  identityProfile(sub: string): { blocked: boolean; name: string; picture: string; instanceId?: string } | null {
+    const row = this.#db.one(`SELECT blocked, name, ${SHOWN_PICTURE} AS picture, instance_id FROM users WHERE sub = ?`, sub);
     if (!row) return null;
-    return { blocked: Boolean(row.blocked), name: String(row.name ?? ""), picture: String(row.picture ?? "") };
+    const instanceId = typeof row.instance_id === "string" && row.instance_id.length > 0 ? row.instance_id : undefined;
+    return {
+      blocked: Boolean(row.blocked),
+      name: String(row.name ?? ""),
+      picture: String(row.picture ?? ""),
+      ...(instanceId ? { instanceId } : {}),
+    };
+  }
+
+  /** Returns `users.instance_id` for `sub`, lazily backfilling a new UUID if the legacy row has none; returns `null` when absent. */
+  userInstanceId(sub: string): string | null {
+    return this.#db.ctx.storage.transactionSync(() => {
+      const row = this.#db.one("SELECT instance_id FROM users WHERE sub = ?", sub);
+      if (!row) return null;
+      if (typeof row.instance_id === "string" && row.instance_id.length > 0) return row.instance_id;
+      const id = crypto.randomUUID();
+      this.#db.run("UPDATE users SET instance_id = ? WHERE sub = ?", id, sub);
+      return id;
+    });
   }
 
   /**
@@ -234,7 +253,7 @@ export class DirectoryWorkspaces {
       }
       const now = nowSeconds();
       this.#db.run(
-        "INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen, instance_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         identity.sub,
         identity.email,
         identity.email.toLowerCase(),
@@ -242,6 +261,7 @@ export class DirectoryWorkspaces {
         identity.picture,
         now,
         now,
+        crypto.randomUUID(),
       );
       return { sub: identity.sub, name: identity.name, picture: identity.picture, blocked: false };
     });
@@ -335,26 +355,37 @@ export class DirectoryWorkspaces {
     );
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof): void {
-    const old = this.#db.one("SELECT email, name, picture FROM users WHERE sub = ?", identity.sub);
-    const nextName = identity.name || ((old?.name as string | undefined) ?? "");
-    const nextPicture = identity.picture || ((old?.picture as string | undefined) ?? "");
-    this.#db.run(
-      `INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (sub) DO UPDATE SET
-         email = excluded.email,
-         email_lower = excluded.email_lower,
-         name = CASE WHEN excluded.name != '' THEN excluded.name ELSE users.name END,
-         picture = CASE WHEN excluded.picture != '' THEN excluded.picture ELSE users.picture END,
-         last_seen = excluded.last_seen`,
-      identity.sub, identity.email, identity.email.toLowerCase(), identity.name, identity.picture, nowSeconds(), nowSeconds(),
-    );
-    const validProof = proof === "code" || proof === "google_workspace" ? proof : undefined;
-    this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof);
-    this.#joinAdded(identity.sub, identity.email);
-    this.#takePending(identity.sub, identity.email);
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string): { created: boolean; instanceId: string } {
+    const tx = this.#db.ctx.storage.transactionSync(() => {
+      const old = this.#db.one("SELECT email, name, picture, instance_id FROM users WHERE sub = ?", identity.sub);
+      if (expectedInstanceId !== undefined) {
+        const currentInstanceId = typeof old?.instance_id === "string" && old.instance_id.length > 0 ? old.instance_id : undefined;
+        if (!old || currentInstanceId !== expectedInstanceId) fail(401, "unauthorized");
+      }
+      const nextName = identity.name || ((old?.name as string | undefined) ?? "");
+      const nextPicture = identity.picture || ((old?.picture as string | undefined) ?? "");
+      const nextInstanceId = crypto.randomUUID();
+      this.#db.run(
+        `INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen, instance_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (sub) DO UPDATE SET
+           email = excluded.email,
+           email_lower = excluded.email_lower,
+           name = CASE WHEN excluded.name != '' THEN excluded.name ELSE users.name END,
+           picture = CASE WHEN excluded.picture != '' THEN excluded.picture ELSE users.picture END,
+           last_seen = excluded.last_seen,
+           instance_id = COALESCE(NULLIF(users.instance_id, ''), excluded.instance_id)`,
+        identity.sub, identity.email, identity.email.toLowerCase(), identity.name, identity.picture, nowSeconds(), nowSeconds(), nextInstanceId,
+      );
+      const instanceId = typeof old?.instance_id === "string" && old.instance_id.length > 0 ? old.instance_id : nextInstanceId;
+      const validProof = proof === "code" || proof === "google_workspace" ? proof : undefined;
+      this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof);
+      this.#joinAdded(identity.sub, identity.email);
+      this.#takePending(identity.sub, identity.email);
+      return { old, nextName, nextPicture, instanceId };
+    });
+    const { old, nextName, nextPicture, instanceId } = tx;
     if (!old || old.email !== identity.email || old.name !== nextName || old.picture !== nextPicture) this.#host.adminChanged("users");
-    if (!old || (old.email === identity.email && old.name === nextName && old.picture === nextPicture)) return;
+    if (!old || (old.email === identity.email && old.name === nextName && old.picture === nextPicture)) return { created: !old, instanceId };
     // Members lists show them; invitations they sent show their name; a new email has other invitations.
     const identityChanged = old.email !== identity.email || old.name !== nextName;
     for (const row of this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", identity.sub)) {
@@ -366,6 +397,7 @@ export class DirectoryWorkspaces {
     }
     const invited = this.#db.rows("SELECT i.email FROM invitations i WHERE i.created_by = ? AND i.expires_at > ?", identity.sub, nowSeconds()).flatMap((r) => this.#db.byEmail(r.email as string));
     this.#host.tell([...invited, ...(old.email === identity.email ? [] : [identity.sub])], LIST);
+    return { created: !old, instanceId };
   }
 
   /**
@@ -405,8 +437,10 @@ export class DirectoryWorkspaces {
   /** An account whose email was added to workspaces: a member of each from now on. */
   #joinAdded(sub: string, email: string): void {
     const address = email.toLowerCase();
-    const rows = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", address).flatMap((row) => {
+    const candidates = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", address).flatMap((row) => {
       const ws = row.workspace as string;
+      const current = workspaceMembersWithDeleting(this.#db, ws);
+      if (!deletingInvariantOk(this.#db, this.#host, ws, [...current, { sub, role: "member", deleting_at: null }])) return [];
       const signed = this.#host.lockMembers(ws);
       // Under a linear lock, align first join with the signed lock role so stale `added.role` cannot diverge.
       const memberRole: Role = signed === null
@@ -414,17 +448,22 @@ export class DirectoryWorkspaces {
         : (signed.get(sub) ?? signed.get(`pending:${address}`) ?? "member");
       return this.#canJoin(ws, [], [sub], memberRole) ? [{ workspace: ws, memberRole }] : [];
     });
-    if (rows.length === 0) return;
+    if (candidates.length === 0) return;
+    const joined: { workspace: string; memberRole: Role }[] = [];
     const newlyJoined: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
-      for (const { workspace: ws, memberRole } of rows) {
+      for (const entry of candidates) {
+        const { workspace: ws, memberRole } = entry;
+        const current = workspaceMembersWithDeleting(this.#db, ws);
+        if (!deletingInvariantOk(this.#db, this.#host, ws, [...current, { sub, role: "member", deleting_at: null }])) continue;
+        joined.push(entry);
         if (!this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", ws, sub)) newlyJoined.push(ws);
         this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", ws, sub, memberRole, nowSeconds());
+        this.#db.run("DELETE FROM added WHERE workspace = ? AND email = ?", ws, address);
       }
-      for (const { workspace } of rows) this.#db.run("DELETE FROM added WHERE workspace = ? AND email = ?", workspace, address);
-      this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
+      if (joined.length > 0) this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
     });
-    for (const { workspace: ws, memberRole } of rows) {
+    for (const { workspace: ws, memberRole } of joined) {
       const ownerJoined = memberRole === "owner";
       this.changed(ws, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(ws).length > 0);
       if (ownerJoined) this.notifyStationPeers(ws);
@@ -469,6 +508,8 @@ export class DirectoryWorkspaces {
             if (signed !== null && signed.get(m.sub as string) !== role) continue;
             const owners = this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", workspace)!.n as number;
             if (m.role === "owner" && owners <= 1) continue;
+            const after = workspaceMembersWithDeleting(this.#db, workspace).map((x) => (x.sub === m.sub ? { ...x, role } : x));
+            if (!deletingInvariantOk(this.#db, this.#host, workspace, after)) continue;
             if (!this.#canChangeRole(workspace, m.sub as string, role)) continue;
             this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, m.sub);
             // (the credentials it holds name its old role, as setRole's)
@@ -587,14 +628,16 @@ export class DirectoryWorkspaces {
     // Those the admin made for others (with limits of their own) are not the admin's to count.
     const made = this.#db.one(`SELECT COUNT(*) AS n FROM workspaces WHERE created_by = ?${this.#db.enterprise.hasOrgSchema ? " AND org IS NULL" : ""} AND max_members IS NULL`, sub)!.n as number;
     const caps = this.accountCaps(sub, admin);
-    // Whether the account is standard by itself: the test channel's plan is not its own, so it is no reason to redeem
-    // nothing, nor to leave `admitted` unset (as a member from before codes, standardOf would make it standard for good).
+    // Whether the account is standard by itself: the test channel's plan and paid subscriptions are not permanent
+    // standard grants, so leaving beta or canceling a subscription returns the account to its own plan.
     const standard = admin || this.standard(sub);
+    const paidPlan = !admin ? this.#host.activePaidPlan(sub) : null;
+    const paid = paidPlan !== null;
     const given = typeof code === "string" && code.trim() !== "";
     // The most an account makes: its plan's, the free plan's counted as the standard one's (a code raises it there).
     if (made >= Math.max(caps.workspaces, PLANS.standard.workspaces)) fail(429, "too_many_workspaces");
     // A code given on the free plan is redeemed even while a free workspace is left: it is what the person asked for.
-    const redeem = standard || (!given && made < caps.workspaces) ? null : this.#redeemable(code);
+    const redeem = standard || paid || (!given && made < caps.workspaces) ? null : this.#redeemable(code);
     const id = ulid();
     const now = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
@@ -634,8 +677,9 @@ export class DirectoryWorkspaces {
   accountCaps(sub: string, admin: boolean): AccountCaps {
     if (admin) return capsOf(true, false, false, 0);
     const beta = Boolean(this.#db.one("SELECT beta FROM users WHERE sub = ?", sub)?.beta);
+    const paidPlan = this.#host.activePaidPlan(sub);
     const standard = this.standard(sub);
-    return capsOf(false, beta, standard, standard || beta ? 0 : referralSteps(this.#db, sub));
+    return capsOf(false, beta, standard, standard || beta || paidPlan !== null ? 0 : referralSteps(this.#db, sub), paidPlan);
   }
 
   /** What a workspace may hold: its own limits (rigs the shared cap), or its creator's (accountCaps). */

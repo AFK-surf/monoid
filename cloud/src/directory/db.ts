@@ -7,7 +7,7 @@ import type { Env } from "../env";
 import { meshAddress, type MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
-import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row } from "./types";
+import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type PaidPlan, type Row } from "./types";
 
 // Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
 /** Of every workspace (null), of one, or of those listed (the console's page of them: one bound for any number). */
@@ -349,6 +349,16 @@ export interface DirectoryHost {
   readonly enterprise: DirectoryEnterprise;
   standard(sub: string): boolean;
   accountCaps(sub: string, admin: boolean): AccountCaps;
+  activePaidPlan(sub: string): PaidPlan | null;
+  hasActiveSubscription(sub: string): boolean;
+  hasBlockingSubscription(sub: string): boolean;
+  hasBlockingSubscriptionAnyEnv(sub: string): boolean;
+  isCreatingManaged(workspace: string): boolean;
+  hasUnexpiredPendingCheckout(sub: string): boolean;
+  hasUnexpiredPendingCheckoutAnyEnv(sub: string): boolean;
+  activePaidPlans(subs?: readonly string[] | null): Map<string, PaidPlan>;
+  activeSubscriptionSubs(subs?: readonly string[] | null): Set<string>;
+  deleteUserBillingTx(sub: string): void;
   activateReferral(invitee: string, station: string): string[];
   forgetReferrals(sub: string): void;
   memberCap(workspace: string): number;

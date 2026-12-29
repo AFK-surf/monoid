@@ -56,6 +56,11 @@ function makeFixture(
     delivered: async () => {},
     forgetMailRetry() {},
     betaTold() {},
+    activePaidPlan: () => null,
+    hasActiveSubscription: () => false,
+    hasBlockingSubscriptionAnyEnv: () => false,
+    hasUnexpiredPendingCheckoutAnyEnv: () => false,
+    isCreatingManaged: () => false,
   } as unknown as DirectoryHost;
 
   const members = new DirectoryMembers(db, host);

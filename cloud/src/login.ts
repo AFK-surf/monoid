@@ -281,8 +281,12 @@ export class LoginAttempt extends DurableObject<Env> {
       this.env.ACCOUNTS.getByName(sub).identityStatus(),
       this.env.DIRECTORY.getByName("primary").identityProfile(sub),
     ]);
-    if (accountStatus?.blocked || dirProfile?.blocked) return reply({ error: "account_blocked" }, 403);
-    const name = dirProfile?.name || accountStatus?.name || attempt.identity.name || "";
+    const staleAccount = Boolean(
+      accountStatus?.instanceId && dirProfile?.instanceId && accountStatus.instanceId !== dirProfile.instanceId,
+    );
+    const effectiveAccount = staleAccount ? null : accountStatus;
+    if (effectiveAccount?.blocked || dirProfile?.blocked) return reply({ error: "account_blocked" }, 403);
+    const name = dirProfile?.name || effectiveAccount?.name || attempt.identity.name || "";
     const signed = await signIdentityToken(this.env, {
       audience: client.audience,
       sub,

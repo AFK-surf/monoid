@@ -32,10 +32,28 @@ export const LIMITS = { openInvitations: 50, pushPerUser: 32 };
 export const PLANS = {
   free: { workspaces: 2, members: 2, stations: 3, rigs: 3 },
   standard: { workspaces: 5, members: 5, stations: 10, rigs: 10 },
-  beta: { workspaces: 10, members: 10, stations: 60, rigs: 60 },
+  pro: { workspaces: 5, members: 5, stations: 10, rigs: 10 },
+  team: { workspaces: 10, members: 20, stations: 30, rigs: 30 },
+  beta: { workspaces: 10, members: 20, stations: 60, rigs: 60 },
   admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE },
 } as const;
 export type Plan = keyof typeof PLANS;
+export type PaidPlan = "pro" | "team";
+export interface BillingCloudStationOffer {
+  included: number;
+  vcpus: number;
+  ram_gib: number;
+  active_hours_per_month?: number;
+  storage_gib: number;
+}
+export interface BillingOffer {
+  plan: PaidPlan;
+  interval: "month" | "year";
+  amount_cents: number;
+  currency: "usd";
+  limits: { workspaces: number; members: number; stations: number; rigs: number };
+  cloud_station: BillingCloudStationOffer;
+}
 /** What an account may create and each workspace it created may hold: its plan's, the free one raised by referrals
  * (directory/referrals.ts `freeCaps`). */
 export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number };
@@ -143,7 +161,8 @@ export type PersonLockAsk = { sub: string; root?: string; genesis?: string; afte
 /** What each of the directory's calls serves, as its load is counted (adminLoad); "other" for one not listed. */
 export const FAMILIES: Record<string, string> = {
   accountFor: "signin", federatedAccount: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
-  me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
+  me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", userInstanceId: "me", checkDeleteAccount: "me", beginDeleteAccount: "me", renewDeleteAccount: "me", releaseDeleteAccount: "me", deleteAccount: "me", revokeSessions: "me", userClassicChanged: "me",
+  billingUserEnv: "me", billingCustomer: "me", billingSetCustomer: "me", billingUserInfo: "me", billingStatusData: "me", billingApplyStripeSync: "me", billingSubscriptionVersion: "me", billingPendingCheckout: "me", billingReserveCheckout: "me", billingFinalizePendingCheckout: "me", billingReleasePendingCheckout: "me", billingClearPendingCheckout: "me", billingClearPendingCheckoutBySession: "me", billingDeleteContext: "me", activePaidPlan: "me", hasActiveSubscription: "me", hasBlockingSubscription: "me", hasBlockingSubscriptionAnyEnv: "me", hasUnexpiredPendingCheckout: "me", hasUnexpiredPendingCheckoutAnyEnv: "me", afkDeleteTargets: "me", afkCanDelete: "me",
   isBeta: "beta",
   seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationScheduleEpoch: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets", rigRevokeAuthorize: "sockets",
   fetch: "sockets", webSocketMessage: "sockets", webSocketClose: "sockets", webSocketError: "sockets",
@@ -161,6 +180,7 @@ for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", 
   "adminKeys", "createAdminKey", "createScopedAdminKey", "revokeAdminKey", "verifyAdminKey",
   "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminSetWorkspaceL4es", "adminSetWorkspaceUiConfig", "adminRotateHubWakeToken",
   "adminOverview", "adminLocks", "adminUsersPage", "adminWorkspacesPage", "adminInviteCodesPage", "adminUser", "adminWorkspace"]) FAMILIES[name] = "admin";
+FAMILIES.adminSetBillingEnv = "admin";
 for (const name of ["orgsOf", "org", "orgRead", "updateOrg", "orgTeams", "createTeam", "updateTeam", "deleteTeam", "setTeamMember", "orgGrants", "addGrant", "removeGrant",
   "orgWorkspaces", "createOrgWorkspace", "updateOrgWorkspace", "deleteOrgWorkspace", "adoptWorkspace", "claimOrgStations", "accessRules", "addAccess", "removeAccess", "accessReview",
   "orgMembers", "removeOrgInvited", "addOrgMembers", "updateOrgMember", "offboardMember", "orgPools", "createPool", "updatePool", "deletePool", "bindPool",

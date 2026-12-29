@@ -6,6 +6,47 @@ import { ADDED_MAIL_EVERY_SEC, INVITATION_TTL_SEC, LIMITS, LIST, MANAGERS, ROLES
 
 // ── members, invitations, roles, and account deletion ───────────────────
 
+export interface DeletingMemberState {
+  sub: string;
+  role: Role;
+  deleting_at: number | null | undefined;
+}
+
+/** Reads current workspace members with their `users.deleting_at` flag. */
+export function workspaceMembersWithDeleting(db: DirectoryDb, workspace: string): DeletingMemberState[] {
+  return db.rows(
+    "SELECT m.sub, m.role, u.deleting_at FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ?",
+    workspace,
+  ) as unknown as DeletingMemberState[];
+}
+
+/**
+ * Single post-mutation invariant for non-org workspaces involving deleting accounts:
+ * 1. Multi-member workspace: if any owner is deleting, at least one non-deleting owner must remain.
+ * 2. Solo-member workspace: if the sole member is deleting, the workspace cannot hold or be creating `managed_stations`.
+ */
+export function deletingInvariantOk(
+  db: DirectoryDb,
+  host: DirectoryHost,
+  workspace: string,
+  afterMembers: readonly DeletingMemberState[],
+): boolean {
+  if (db.enterprise.workspaceOrgRefs([workspace]).has(workspace)) return true;
+  if (afterMembers.length > 1) {
+    const hasDeletingOwner = afterMembers.some((m) => m.role === "owner" && m.deleting_at !== null && m.deleting_at !== undefined);
+    if (!hasDeletingOwner) return true;
+    return afterMembers.some((m) => m.role === "owner" && (m.deleting_at === null || m.deleting_at === undefined));
+  }
+  if (afterMembers.length === 1) {
+    const sole = afterMembers[0]!;
+    const deleting = sole.deleting_at !== null && sole.deleting_at !== undefined;
+    if (!deleting) return true;
+    if (host.isCreatingManaged(workspace)) return false;
+    if (db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) return false;
+  }
+  return true;
+}
+
 export class DirectoryMembers {
   #db: DirectoryDb;
   #host: DirectoryHost;
@@ -92,8 +133,15 @@ export class DirectoryMembers {
     if (!this.#mailRecipient(workspace, email)) this.#db.run("DELETE FROM added_mail_retries WHERE workspace = ? AND email = ?", workspace, email.toLowerCase());
   }
 
+  /** Throws `409 account_deleting` if `afterMembers` violates the unified deleting-account invariant. */
+  #assertDeletingInvariants(workspace: string, afterMembers: readonly DeletingMemberState[]): void {
+    if (!deletingInvariantOk(this.#db, this.#host, workspace, afterMembers)) fail(409, "account_deleting");
+  }
+
   /** Pure DB mutation for adding emails to a workspace; must run inside the caller's `transactionSync`. */
   addEmailsTx(by: string, workspace: string, role: Role, wanted: string[]): { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] } {
+    const current = workspaceMembersWithDeleting(this.#db, workspace);
+    this.#assertDeletingInvariants(workspace, [...current, { sub: "__new__", role: "member", deleting_at: null }]);
     const joined: string[] = [];
     const joinedSubs: string[] = [];
     const added: string[] = [];
@@ -136,6 +184,7 @@ export class DirectoryMembers {
         added.push(email);
       }
     }
+    this.#assertDeletingInvariants(workspace, workspaceMembersWithDeleting(this.#db, workspace));
     return { joined, joinedSubs, added, already };
   }
 
@@ -233,7 +282,10 @@ export class DirectoryMembers {
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
     // A link to anyone opened by one already in it, giving them nothing more, is left for whom it was meant.
     const raises = !existing || ROLES.indexOf(role) < ROLES.indexOf(existing.role as Role);
-    if (!existing) this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    if (!existing) {
+      this.#assertDeletingInvariants(workspace, [...workspaceMembersWithDeleting(this.#db, workspace), { sub, role: "member", deleting_at: null }]);
+      this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    }
     else if (raises) this.#db.enterprise.checkMemberRoleChange(workspace, sub, role);
     else this.#db.enterprise.checkWorkspaceWritable(workspace);
     if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
@@ -261,7 +313,10 @@ export class DirectoryMembers {
     const role = row!.role as Role;
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
     const raises = !existing || ROLES.indexOf(role) < ROLES.indexOf(existing.role as Role);
-    if (!existing) this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    if (!existing) {
+      this.#assertDeletingInvariants(workspace, [...workspaceMembersWithDeleting(this.#db, workspace), { sub, role: "member", deleting_at: null }]);
+      this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    }
     else if (raises) this.#db.enterprise.checkMemberRoleChange(workspace, sub, role);
     else this.#db.enterprise.checkWorkspaceWritable(workspace);
     if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
@@ -275,6 +330,9 @@ export class DirectoryMembers {
     const promoted = existing && raises;
     const at = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
+      if (!existing) {
+        this.#assertDeletingInvariants(workspace, [...workspaceMembersWithDeleting(this.#db, workspace), { sub, role: "member", deleting_at: null }]);
+      }
       this.#db.run("DELETE FROM invitations WHERE id = ?", id);
       // Accepting never lowers a role someone already has.
       this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
@@ -322,7 +380,11 @@ export class DirectoryMembers {
       fail(404, "member_not_found");
     }
     this.#db.enterprise.checkMemberRoleChange(workspace, target, role);
-    if (current!.role === "owner" && role !== "owner") this.#keepAnOwner(workspace);
+    if (current!.role === "owner" && role !== "owner") {
+      this.#keepAnOwner(workspace);
+    }
+    const membersAfter = workspaceMembersWithDeleting(this.#db, workspace).map((m) => (m.sub === target ? { ...m, role } : m));
+    this.#assertDeletingInvariants(workspace, membersAfter);
     // A linear lock on signs each member's role: the cloud's follows it, never the other way (the stations take the
     // lower of the two, and the roster shown would part from them). Asked again with the role the lock now says (a
     // device signing it after the cloud's role was given), it answers as done.
@@ -375,6 +437,8 @@ export class DirectoryMembers {
       if (this.#host.lockMembers(workspace)?.has(target)) fail(409, "lock_member_required");
     }
     if (row!.role === "owner") this.#keepAnOwner(workspace);
+    const membersAfter = workspaceMembersWithDeleting(this.#db, workspace).filter((m) => m.sub !== target);
+    this.#assertDeletingInvariants(workspace, membersAfter);
     let unnamed = false;
     let droppedRequests = false;
     const at = nowSeconds();
@@ -398,14 +462,10 @@ export class DirectoryMembers {
   }
 
   /**
-   * The account deletes itself (DELETE /v1/me; its sessions end in its own object): the workspaces only it is in go as
-   * deleteWorkspace takes them, it leaves the others, and what is kept of it goes: its row, push registrations, devices,
-   * lock requests, bug reports, its referrals not counted (those counted no longer name it), and what waits for its
-   * email (pending, added, invitations). Refused (409 sole_owner)
-   * while it is the only owner of a workspace others are in: they would be left with no one to manage it.
+   * Read-only pre-check for `DELETE /v1/me`: runs every non-billing blocker (`onAccountDeleting`, `sole_owner`,
+   * `l4es_in_use`) before touching Stripe so blocked deletions never cancel active subscriptions.
    */
-  async deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
-    const email = this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | undefined;
+  checkDeleteAccount(sub: string): { memberships: { workspace: string; role: Role }[]; alone: string[]; aloneSet: Set<string> } {
     // (an org keeps an active owner: one who is its last hands it over first)
     this.#db.enterprise.onAccountDeleting(sub);
     const memberships = this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", sub).map((r) => ({ workspace: r.workspace as string, role: r.role as Role }));
@@ -415,10 +475,113 @@ export class DirectoryMembers {
     const aloneSet = new Set(alone);
     for (const m of memberships) {
       if (m.role !== "owner" || aloneSet.has(m.workspace) || ofOrg.has(m.workspace)) continue;
-      if ((this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", m.workspace)!.n as number) <= 1) fail(409, "sole_owner");
+      const otherOwners = this.#db.one(
+        `SELECT COUNT(*) AS n
+         FROM members m
+         JOIN users u ON u.sub = m.sub
+         WHERE m.workspace = ? AND m.sub <> ? AND m.role = 'owner' AND u.deleting_at IS NULL`,
+        m.workspace,
+        sub,
+      )!.n as number;
+      if (otherOwners <= 0) fail(409, "sole_owner");
     }
     // (refused before anything goes: a workspace it is alone in with serverless stations is not removed, workspaces.ts remove)
-    for (const workspace of alone) if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
+    for (const workspace of alone) {
+      if (this.#host.isCreatingManaged(workspace)) fail(409, "l4es_in_use");
+      if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
+    }
+    return { memberships, alone, aloneSet };
+  }
+
+  /**
+   * Atomically acquires the active deletion lease (`deleting_token` + 60s `deleting_lease_at`),
+   * verifies non-billing deletion preconditions, and sets `users.deleting_at` (`COALESCE`).
+   * Returns `{ alreadyDeleted: true, wasDeleting: true }` when the `users` row is already gone
+   * so callers can idempotently retry `ACCOUNTS.erase()`.
+   */
+  beginDeleteAccount(sub: string, token: string, expectedInstanceId?: string): { alreadyDeleted: boolean; wasDeleting: boolean } {
+    const now = nowSeconds();
+    return this.#db.ctx.storage.transactionSync(() => {
+      const row = this.#db.one("SELECT deleting_at, deleting_token, deleting_lease_at, instance_id FROM users WHERE sub = ?", sub);
+      if (!row) return { alreadyDeleted: true, wasDeleting: true };
+      let currentInstanceId = typeof row.instance_id === "string" && row.instance_id.length > 0 ? row.instance_id : "";
+      if (!currentInstanceId) {
+        currentInstanceId = crypto.randomUUID();
+        this.#db.run("UPDATE users SET instance_id = ? WHERE sub = ?", currentInstanceId, sub);
+      }
+      if (expectedInstanceId !== undefined && currentInstanceId !== expectedInstanceId) {
+        fail(401, "unauthorized");
+      }
+      const activeToken = row.deleting_token as string | null | undefined;
+      const leaseAt = row.deleting_lease_at as number | null | undefined;
+      if (activeToken !== null && activeToken !== undefined && activeToken !== token && leaseAt !== null && leaseAt !== undefined && leaseAt > now - 60) {
+        fail(409, "account_deleting");
+      }
+      this.checkDeleteAccount(sub);
+      const wasDeleting = row.deleting_at !== null && row.deleting_at !== undefined;
+      this.#db.run(
+        "UPDATE users SET deleting_at = COALESCE(deleting_at, ?), deleting_token = ?, deleting_lease_at = ? WHERE sub = ?",
+        now,
+        token,
+        now,
+        sub,
+      );
+      return { alreadyDeleted: false, wasDeleting };
+    });
+  }
+
+  /** Verifies that `token` still owns the deletion fencing lease and refreshes `deleting_lease_at`. */
+  renewDeleteAccount(sub: string, token: string): { ok: true } {
+    const now = nowSeconds();
+    this.#db.ctx.storage.transactionSync(() => {
+      const row = this.#db.one("SELECT deleting_token FROM users WHERE sub = ?", sub);
+      if (!row || row.deleting_token !== token) fail(409, "account_deleting");
+      this.#db.run("UPDATE users SET deleting_lease_at = ? WHERE sub = ? AND deleting_token = ?", now, sub, token);
+    });
+    return { ok: true };
+  }
+
+  /**
+   * Releases the active deletion lease held by `token`.
+   * When `keepDeletingLock` is `false` (no Stripe write started and not previously deleting),
+   * clears `deleting_at` as well. When `true`, keeps `deleting_at` so concurrent workspace/billing
+   * mutations stay blocked while allowing immediate `DELETE /v1/me` retries.
+   */
+  releaseDeleteAccount(sub: string, token: string, keepDeletingLock: boolean): { ok: true } {
+    if (keepDeletingLock) {
+      this.#db.run(
+        "UPDATE users SET deleting_token = NULL, deleting_lease_at = NULL WHERE sub = ? AND deleting_token = ?",
+        sub,
+        token,
+      );
+    } else {
+      this.#db.run(
+        "UPDATE users SET deleting_at = NULL, deleting_token = NULL, deleting_lease_at = NULL WHERE sub = ? AND deleting_token = ?",
+        sub,
+        token,
+      );
+    }
+    return { ok: true };
+  }
+
+  #assertDeleteLease(sub: string, token?: string): void {
+    if (token === undefined) return;
+    const row = this.#db.one("SELECT deleting_token FROM users WHERE sub = ?", sub);
+    if (!row || row.deleting_token !== token) fail(409, "account_deleting");
+  }
+
+  /**
+   * The account deletes itself (DELETE /v1/me; its sessions end in its own object): the workspaces only it is in go as
+   * deleteWorkspace takes them, it leaves the others, and what is kept of it goes: its row, push registrations, devices,
+   * lock requests, bug reports, its referrals not counted (those counted no longer name it), and what waits for its
+   * email (pending, added, invitations). Refused (409 sole_owner)
+   * while it is the only owner of a workspace others are in: they would be left with no one to manage it.
+   */
+  async deleteAccount(sub: string, token?: string): Promise<{ appleTokens: string[] }> {
+    this.#assertDeleteLease(sub, token);
+    if (this.#host.hasBlockingSubscriptionAnyEnv(sub) || this.#host.hasUnexpiredPendingCheckoutAnyEnv(sub)) fail(409, "active_subscription");
+    const email = this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | undefined;
+    const { memberships, alone, aloneSet } = this.checkDeleteAccount(sub);
     for (const workspace of alone) {
       this.#db.role(sub, workspace, ["owner"]);
       this.#host.removeWorkspace(workspace);
@@ -441,6 +604,7 @@ export class DirectoryMembers {
     let requestWorkspaces: string[] = [];
     let pendingEmailWorkspaces: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
+      this.#assertDeleteLease(sub, token);
       keysRevoked = this.#host.revokeAdminKeysOf(sub);
       left = this.#db.enterprise.onAccountDeletedTx(sub, email ?? null);
       for (const row of this.#db.rows("SELECT refresh_token FROM apple_identities WHERE user_sub = ? AND refresh_token IS NOT NULL", sub)) {
@@ -482,7 +646,9 @@ export class DirectoryMembers {
           }
         }
       }
+      if (this.#host.hasBlockingSubscriptionAnyEnv(sub) || this.#host.hasUnexpiredPendingCheckoutAnyEnv(sub)) fail(409, "active_subscription");
       this.#host.forgetReferrals(sub);
+      this.#host.deleteUserBillingTx(sub);
       this.#db.run("DELETE FROM users WHERE sub = ?", sub);
     });
     this.#host.resetDevicesSeen({ sub });

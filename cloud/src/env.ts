@@ -129,6 +129,10 @@ export interface Env {
    * monitor's. Unset: nobody.
    */
   FEEDBACK_TOKEN?: string;
+  /** Optional JSON config for direct Stripe billing (`default_env`, `envs.{live,test}`). Unset: billing disabled. */
+  STRIPE_CONFIG?: string;
+  /** Optional shared bearer token for AFK ID account deletion pre-check (`POST /v1/internal/afk/can-delete`). Unset: fail-closed. */
+  AFK_CAN_DELETE_TOKEN?: string;
   /** The console admin's Google email (wrangler.jsonc; the tests and the dev cloud set their own). Unset: no admin. */
   ADMIN_EMAIL?: string;
   /** Cloudflare Access in front of the console's host (admin.ts accessAdmin): its team's domain
