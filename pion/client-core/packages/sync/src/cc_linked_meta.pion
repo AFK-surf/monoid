@@ -283,7 +283,8 @@ fn linked_meta_named(m : store::ChatLinkedMeta) -> store::ChatNamed {
 }
 
 /// What a station's row of chat `id` says as `chat_linked_meta` keeps it, as of `at`.
-fn linked_meta_of_row(r : base_codec::Json, id : String, at : Int64) -> store::ChatLinkedMeta {
+/// Unresolved titles are stored as `Some("")` so legacy `NULL` rows stay distinguishable for self-healing.
+fn linked_meta_of_row(r : base_codec::Json, id : String, at : Int64, lang : String) -> store::ChatLinkedMeta {
   let archived = match base_codec::json_get(r, "archived") { Some(base_codec::Json::Obj(_)) => true; _ => false }
   let rid = j_str(r, "id")
   let thread = match j_opt_int64(r, "thread") { Some(n) if n >= 0L && n <= 2147483647L => Some(n.to_int()); _ => None }
@@ -291,7 +292,7 @@ fn linked_meta_of_row(r : base_codec::Json, id : String, at : Int64) -> store::C
     found: true,
     archived,
     id: if rid.length() > 0 { rid } else { id },
-    title: views::title_text(r, "title"),
+    title: Some(views::chat_row_title_opt(r, lang).unwrap_or("")),
     thread,
     marked: archived,
     json: Some(store::chat_archived_slim_from_json(r)),
@@ -475,7 +476,7 @@ fn ClientCore::linked_meta_fetched(
   let res = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     for id in ids {
       let m = match linked_meta_row_of(rows, id) {
-        Some(r) => linked_meta_of_row(r, id, now)
+        Some(r) => linked_meta_of_row(r, id, now, self.lang)
         None => store::ChatLinkedMeta::none_at(now)
       }
       match store::put_linked_meta_in_burst(b, st, id, m) {

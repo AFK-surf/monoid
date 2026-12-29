@@ -80,10 +80,11 @@ pub fn ChatLinkedMeta::known_at(self : ChatLinkedMeta, now : Int64) -> Bool {
   self.found || (now >= self.fetched_at && now - self.fetched_at < LINKED_META_NONE_MS)
 }
 
-/// Whether a target found is asked of its station again as it is shown at `now`: kept as its list let it go, or read
-/// `LINKED_META_REFRESH_MS` ago or more.
+/// Whether a target found is asked of its station again as it is shown at `now`: kept as its list let it go, missing a
+/// title (`NULL`, including legacy rows cached before named titles were resolved; confirmed untitled chats store `""`),
+/// or read `LINKED_META_REFRESH_MS` ago or more.
 pub fn ChatLinkedMeta::checks_at(self : ChatLinkedMeta, now : Int64) -> Bool {
-  self.found && (self.provisional || now < self.fetched_at || now - self.fetched_at >= LINKED_META_REFRESH_MS)
+  self.found && (self.provisional || self.title.is_none() || now < self.fetched_at || now - self.fetched_at >= LINKED_META_REFRESH_MS)
 }
 
 fn linked_thread(r : sql::SqlRow, i : Int) -> Option[Int] {
