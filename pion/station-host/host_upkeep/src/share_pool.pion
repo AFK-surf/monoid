@@ -1774,6 +1774,7 @@ fn Sharing::drop_pool_slots(self : Sharing, id : String, station : String, ws : 
   }
   for k in drop { let _ = self.slots.hosted.remove(k) }
   let _ = self.slots.last_told.remove(id + "\x00" + station)
+  let _ = self.slots.asleep.remove(id + "\x00" + station)
 }
 
 // GET /v1/pool/state (§2.3, index.ts `poolState`): never a credential; a pool's own profiles, lent or why not.

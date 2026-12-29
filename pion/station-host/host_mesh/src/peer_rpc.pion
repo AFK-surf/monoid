@@ -38,6 +38,10 @@ let MAX_HEAD : Int = 1048576
 // Capacity refusal from a peer's local transport slot budget (direct or Hub): callers that
 // wait/retry on local saturation match this exact reason instead of treating it as unreachable.
 pub let PEER_TRANSPORT_BUSY : String = "peer transport busy"
+// What the teller of a tell the hub keeps for no station asleep (`station_mesh::HUB_UNKEPT_TELL_METHODS`) is answered
+// when that station is asleep: not told, and no asking again will tell it before it wakes. Callers match this exact
+// reason to keep what was not taken instead of trying again.
+pub let PEER_ASLEEP : String = "station is asleep"
 
 extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 

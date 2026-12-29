@@ -1,0 +1,151 @@
+// A share's slot counts and a station asleep (share_slots_asleep.pion): the hub keeps no `share.slots` for it, so it is
+// owed them, and asked again only once it is heard from or SLOT_ASLEEP_AGAIN_MS later, never at every change.
+
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+// A host of share sh-1 (one slot) at `t0`: peer-b, refused as full, was pushed the slot opening ("0:1") and did not
+// take it for `why`.
+fn ssa_host(tag : String, t0 : Int64, why : String) -> Sharing {
+  let s = ss_host_one(tag, "")
+  debug_assert(jtrue(ssa_claim(s, t0, "peer-a", "s1"), "ok"), "peer-a holds the one slot")
+  debug_assert(jtrue(ssa_claim(s, t0 + 1L, "peer-b", "s2"), "capped"), "peer-b refused as full, told 1 of 1")
+  s.asks.clear()
+  let _ = s.handle_slot_release(t0 + 2L, "peer-a", "sh-1", base_codec::json_obj([("session", base_codec::json_str("s1"))]))
+  debug_assert(ss_pushed(s, "sh-1", "peer-b") == ["0:1"], "peer-b pushed the slot opening")
+  s.answered(None, SlotPushed("sh-1\x00peer-b", "0:1"), Err(why), true)
+  s.asks.clear()
+  s
+}
+
+fn ssa_claim(s : Sharing, at : Int64, peer : String, session : String) -> base_codec::Json {
+  let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
+  match s.handle_slot_claim(at, peer, "sh-1", profile, base_codec::json_obj([("session", base_codec::json_str(session))])) {
+    Ok(v) => v
+    Err(e) => panic("claim failed: " + e)
+  }
+}
+
+fn ssa_release(s : Sharing, at : Int64, peer : String, session : String) -> Unit {
+  let _ = s.handle_slot_release(at, peer, "sh-1", base_codec::json_obj([("session", base_codec::json_str(session))]))
+}
+
+fn ssa_done(s : Sharing) -> Unit {
+  let _ = wqu_run_sync("/bin/rm", ["-rf", s.data], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}
+
+test "a station asleep is owed a share's slot counts but not asked again at every change: once more after a while, with the counts of then" (w : World) {
+  station_sys::set_world(w)
+  let tkey = "sh-1\x00peer-b"
+  let t0 = sh_now(None)
+  let s = ssa_host("slot-asleep", t0, host_mesh::PEER_ASLEEP)
+  debug_assert(s.slots.last_told.get(tkey) is None, "peer-b is not told")
+  // The counts change twice more: peer-b, asleep, is asked nothing, and stays not told.
+  debug_assert(jtrue(ssa_claim(s, t0 + 4L, "peer-a", "s3"), "ok"), "peer-a takes the slot again")
+  ssa_release(s, t0 + 5L, "peer-a", "s3")
+  debug_assert(jtrue(ssa_claim(s, t0 + 6L, "peer-a", "s4"), "ok"), "and again")
+  debug_assert(ss_pushed(s, "sh-1", "peer-b").length() == 0, "a station asleep is not asked at every change: " + ss_pushed(s, "sh-1", "peer-b").length().to_string())
+  debug_assert(s.slots.last_told.get(tkey) is None, "and stays not told")
+  // A while later the next change asks it once, with the counts as they stand then (peer-a's s4 renewed, s5 forced in).
+  let later = match s.slots.asleep.get(tkey) { Some(at) => at; None => panic("peer-b is not held asleep") }
+  debug_assert(later >= t0 + SLOT_ASLEEP_AGAIN_MS, "held asleep for a while")
+  debug_assert(jtrue(ssa_claim(s, later - 1000L, "peer-a", "s4"), "ok"), "peer-a's slot renewed")
+  debug_assert(ss_pushed(s, "sh-1", "peer-b").length() == 0, "not before the while has passed")
+  let forced = base_codec::json_obj([("session", base_codec::json_str("s5")), ("force", base_codec::json_bool(true))])
+  let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
+  debug_assert(s.handle_slot_claim(later, "peer-a", "sh-1", profile, forced) is Ok(_), "a second session forced in")
+  debug_assert(ss_pushed(s, "sh-1", "peer-b") == ["2:1"], "asked once, with the counts of now")
+  ssa_done(s)
+
+  // A station that did not take the push for another reason is told again at the next change, as before.
+  let n = ssa_host("slot-not-asleep", t0, "peer transport busy")
+  debug_assert(jtrue(ssa_claim(n, t0 + 4L, "peer-a", "s3"), "ok"), "peer-a takes the slot again")
+  debug_assert(ss_pushed(n, "sh-1", "peer-b") == ["1:1"], "one not asleep is told at the next change")
+  ssa_done(n)
+}
+
+test "a station asleep is told a share's slot counts as soon as it is heard from, or by the answer to its own claim" (w : World) {
+  station_sys::set_world(w)
+  let tkey = "sh-1\x00peer-b"
+  let t0 = sh_now(None)
+  let s = ssa_host("slot-woke", t0, host_mesh::PEER_ASLEEP)
+  debug_assert(jtrue(ssa_claim(s, t0 + 4L, "peer-a", "s3"), "ok"), "peer-a takes the slot again")
+  debug_assert(ss_pushed(s, "sh-1", "peer-b").length() == 0, "asleep: not asked")
+  // Awake, it asks this station something (its copy's version, as a station does once started): told the counts now.
+  s.serve(None, host_mesh::PeerRequest::local("ws", "peer-b", "{\"method\":\"share.version\",\"id\":\"sh-1\"}", s.plane))
+  debug_assert(ss_pushed(s, "sh-1", "peer-b") == ["1:1"], "heard from: told the counts as they stand")
+  debug_assert(ss_pushed(s, "sh-1", "peer-a").length() == 0, "no other station is told anything")
+  // Heard from again with nothing owed: told nothing more.
+  s.answered(None, SlotPushed(tkey, "1:1"), Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)), false)
+  s.asks.clear()
+  s.serve(None, host_mesh::PeerRequest::local("ws", "peer-b", "{\"method\":\"share.version\",\"id\":\"sh-1\"}", s.plane))
+  debug_assert(ss_pushed(s, "sh-1", "peer-b").length() == 0, "told once")
+  ssa_done(s)
+
+  // Its own claim is answered with the counts: no push beside it, and the next change is told at once.
+  let c = ssa_host("slot-woke-claim", t0, host_mesh::PEER_ASLEEP)
+  debug_assert(jtrue(ssa_claim(c, t0 + 4L, "peer-a", "s3"), "ok"), "peer-a takes the slot again")
+  debug_assert(jtrue(ssa_claim(c, t0 + 5L, "peer-b", "s6"), "capped"), "peer-b, awake, is refused as full: its answer says 1 of 1")
+  c.slots_heard_from(t0 + 5L, "peer-b")
+  debug_assert(ss_pushed(c, "sh-1", "peer-b").length() == 0, "the answer told it: no push beside it")
+  ssa_release(c, t0 + 6L, "peer-a", "s3")
+  debug_assert(ss_pushed(c, "sh-1", "peer-b") == ["0:1"], "the next change is told at once")
+  ssa_done(c)
+}
+
+test "the answer to an older slot push than the last says nothing of a station asleep" (w : World) {
+  station_sys::set_world(w)
+  let tkey = "sh-1\x00peer-b"
+  let s = SlotBook::new()
+  // Pushed "0:1", then "1:1" before the first was answered; the second was taken, and the first's refusal comes last.
+  s.last_told.set(tkey, "1:1")
+  s.pushed(1000L, tkey, "0:1", Err(host_mesh::PEER_ASLEEP), true)
+  debug_assert(s.last_told.get(tkey) == Some("1:1") && !s.asleep_now(tkey, 1001L), "told, and not held asleep")
+  // A push taken says the station is awake, though an older one was refused as asleep just before.
+  s.pushed(2000L, tkey, "1:1", Err(host_mesh::PEER_ASLEEP), true)
+  debug_assert(s.asleep_now(tkey, 2001L), "the last push refused: held asleep")
+  s.pushed(2002L, tkey, "0:1", Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)), false)
+  debug_assert(!s.asleep_now(tkey, 2003L), "a push taken: no longer held asleep")
+  // The same text in a station's own answer (it was reached) is any other failure: not told, and not held asleep.
+  s.last_told.set(tkey, "1:1")
+  s.pushed(3000L, tkey, "1:1", Err(host_mesh::PEER_ASLEEP), false)
+  debug_assert(s.last_told.get(tkey) is None && !s.asleep_now(tkey, 3001L), "a station reached is not held asleep")
+}
+
+test "a station asleep while a Team account's limit began is told the limit once its renewal is heard, and nothing where no limit began" (w : World) {
+  station_sys::set_world(w)
+  let tkey = "sh-1\x00peer-b"
+  let renew = "{\"method\":\"share.slotRenew\",\"active\":[{\"id\":\"sh-1\",\"session\":\"s1\"}]}"
+  let t0 = sh_now(None)
+  // peer-b holds the one slot of sh-1 and was told its counts ("0:1"). It sleeps, and the account's limit begins.
+  let s = ss_host_one("slot-asleep-team", "")
+  debug_assert(jtrue(ssa_claim(s, t0, "peer-b", "s1"), "ok"), "peer-b holds the one slot")
+  s.asks.clear()
+  s.slots.team.set("max\u{0}gemini", Some(TeamMark::{ at: t0, until: t0 + TEAM_TRY_MS, peer: "" }))
+  s.local_active_changed(t0 + 1L)
+  let said = ss_pushed(s, "sh-1", "peer-b")
+  debug_assert(said.length() == 1 && said[0].starts_with("0:1|gemini@"), "peer-b pushed the limit")
+  s.answered(None, SlotPushed(tkey, said[0]), Err(host_mesh::PEER_ASLEEP), true)
+  s.asks.clear()
+  // Back, it renews its slot. The answer says the counts and no limits: the limit is pushed beside it, once.
+  s.serve(None, host_mesh::PeerRequest::local("ws", "peer-b", renew, s.plane))
+  let after = ss_pushed(s, "sh-1", "peer-b")
+  debug_assert(after.length() == 1 && after[0].starts_with("0:1|gemini@"), "told the limit it was not told asleep: " + after.length().to_string())
+  s.answered(None, SlotPushed(tkey, after[0]), Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)), false)
+  s.asks.clear()
+  s.serve(None, host_mesh::PeerRequest::local("ws", "peer-b", renew, s.plane))
+  debug_assert(ss_pushed(s, "sh-1", "peer-b").length() == 0, "told once")
+  ssa_done(s)
+
+  // No limit began: its renewal's answer says all there is, and nothing is pushed beside it.
+  let n = ss_host_one("slot-asleep-no-team", "")
+  debug_assert(jtrue(ssa_claim(n, t0, "peer-b", "s1"), "ok"), "peer-b holds the one slot")
+  n.slots.asleep.set(tkey, t0 + SLOT_ASLEEP_AGAIN_MS)
+  let _ = n.slots.last_told.remove(tkey)
+  n.asks.clear()
+  n.serve(None, host_mesh::PeerRequest::local("ws", "peer-b", renew, n.plane))
+  debug_assert(ss_pushed(n, "sh-1", "peer-b").length() == 0, "the answer told it: no push beside it")
+  debug_assert(!n.slots.asleep_now(tkey, t0 + 1L), "and it is no longer held asleep")
+  ssa_done(n)
+}
