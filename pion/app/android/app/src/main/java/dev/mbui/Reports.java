@@ -67,6 +67,14 @@ final class Reports {
         }
     }
 
+    /** Pending sanitized exit detail or {@code app_tag} read by {@code pion_sf_android_detail}. */
+    static String detail(String what) {
+        StillfailApp app = StillfailApp.app;
+        if (what == null || app == null) return null;
+        if ("app_tag".equals(what)) return Crashes.currentAppTag(app);
+        return Crashes.takePendingDetail(app, what);
+    }
+
     /** {@code what} with its words ({@code a}, {@code b}) and numbers ({@code n}, {@code m}); what it answers. */
     static int tell(String what, String a, String b, int n, int m) {
         StillfailApp app = StillfailApp.app;

@@ -437,10 +437,15 @@ test "startup reads the inbox's rows in the same statement as the preferences, a
     } else {
       for ws in ["w1"] { wpk_ok(store::preload_workspace_prefs(db, ws, workspace_start_keys()), "one") }
     }
-    wpk_must(sh.ran.length() == at + 1, "one statement")
+    if many {
+      wpk_must(sh.ran.length() == at + 2, "split flat two statements: " + (sh.ran.length() - at).to_string())
+      wpk_must(sbs_count(sh, at, store::sql_pref_many_workspaces()) == 1 && sbs_count(sh, at, store::INBOX_ITEMS_OF_WORKSPACES) == 1, "split flat queries")
+    } else {
+      wpk_must(sh.ran.length() == at + 1, "one statement")
+    }
     wpk_must(read("w1") == expected("w1", 1), "handed on: " + read("w1"))
     if many { wpk_must(read("w2") == expected("w2", 1) && read("w3") == "", "each workspace its own") }
-    if many { wpk_must(sh.ran.length() == at + 2, "w1 read once more alone, taken before: " + (sh.ran.length() - at).to_string()) }
+    if many { wpk_must(sh.ran.length() == at + 3, "w1 read once more alone, taken before: " + (sh.ran.length() - at).to_string()) }
   }
   db.invalidate_caches()
   wpk_ok(store::preload_workspace_prefs(db, "w1", workspace_start_keys()), "again")

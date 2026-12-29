@@ -130,9 +130,22 @@ fn acp_emit_live(input : RunnerInput, secrets : Array[String]) -> (String) -> Un
 // One turn of an ACP runtime (acp.ts: Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build), its process started for
 // it: `initialize` (what the runtime asks then: acp_runtimes.pion `initialized`), `session/load` of the session it
 // keeps or `session/new`, what it runs with (`opened`), then the prompt, ended by its answer.
-fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, profile_id : String) -> Result[Unit,String] {
+fn acp_init_initial_lease(w : World, p : AcpProcess, spec : station_drivers::DriverLaunchSpec, input : RunnerInput, profile_id : String, now_ms~ : Option[Int64] = None) -> Unit {
+  let borrowed = profile_id != "" && borrowed_profile(w, input.data, profile_id)
+  let now = match now_ms { Some(t) => t; None => clock_now_ms(w) }
+  let (until, opened) = if spec.runtime is Vibe {
+    vibe_initial_lease(w, borrowed, input.profile_home, now)
+  } else {
+    agy_initial_lease(borrowed, input.profile_home, now)
+  }
+  p.sign_in_until = until
+  p.sign_in_opened_at = opened
+}
+
+fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, profile_id : String, fail_kind~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
   let p = AcpProcess::new(child_io(w,child,100,stop),spec,input,agy_state(spec,input.data,input.key)?,profile_id=profile_id)
-  let result = acp_exchange(Some(w),p,spec,prompt,input,stop)
+  acp_init_initial_lease(w, p, spec, input, profile_id)
+  let result = acp_exchange(Some(w),p,spec,prompt,input,stop,fail_kind=fail_kind)
   match result { Err(e) => p.kept.cut_short(host_runtime::cancelled(stop) || host_runtime::cancelled(input.stop),e,on_live=acp_emit_live(input,AcpRun::of(spec,input).secrets)); Ok(_) => () }
   p.state.close(w)
   result
@@ -239,6 +252,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   // (each written into this turn: said again where the turn is, in a new conversation)
   let agy_steered : Array[String] = []
   let agy_pending_read : Array[Bool] = [false]
+  let launch_socket_err = LaunchSocketErrCapture::new()
   let mut asked_stop = -1L
   if prompt == "" && p.warm.aborting {
     let elapsed = if p.warm.asked_stop_wall_ms > 0L {
@@ -349,7 +363,11 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           let (ls, _) = p.scanner.push(bytes)
           ls
         }
-        ErrorStream(_) | Idle => continue
+        ErrorStream(bytes) => {
+          launch_socket_err.push(bytes)
+          continue
+        }
+        Idle => continue
         Exited(detail) => {
           if spec.runtime is Agy && o.stage < 4 {
             match acp_agy_unopened(w, run) { Some(msg) => return Err(msg); None => () }
@@ -362,7 +380,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           }
           if asked_stop >= 0L || host_runtime::cancelled(stop) { return Err("agent stopped") }
           if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Exited }
-          return Err(if detail != "" { ACP_EXITED + " (" + detail + ")" } else { ACP_EXITED })
+          let why = append_launch_socket_err(detail, launch_socket_err.finish())
+          return Err(if why != "" { ACP_EXITED + " (" + why + ")" } else { ACP_EXITED })
         }
         Closed => {
           if spec.runtime is Agy && o.stage < 4 {
@@ -834,6 +853,10 @@ fn acp_agy_terminal_error(w : Option[World], p : AcpProcess, fail_kind : Array[T
         if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
         let msg = if reason == "other" { "Antigravity CLI sign-in expired" } else { last_line }
         return Some((if p.lent_expired(now_ms) { ACP_LENT_REOPEN } else { "" }) + msg)
+      }
+      if reason == "other" && !p.sign_in_expired(now_ms) && parse_acp::is_bare_invalid_argument(p.last_said) {
+        if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::AgyTransient400 }
+        return Some(last_line)
       }
       if reason == "rate_limit" {
         if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::RateLimit }

@@ -35,7 +35,7 @@ fn suite_stop_window(w : World) -> Unit {
     done(rig, idle)
     crash.fail_typed(host_sessions::TurnFailKind::Exited, "claude exited (code 137) during the turn")
     rig.wait_idle(crash_key)
-    rig_assert(notices(crash_tid, "exited\"") == 1L, "a crash before the stop is said")
+    rig_assert(notices(crash_tid, "exitedKilled\"") == 1L, "a crash before the stop is said")
 
     host_runtime::cancel(rig.shutdown)
     host_sessions::wake()

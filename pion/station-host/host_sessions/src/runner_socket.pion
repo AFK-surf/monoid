@@ -55,6 +55,8 @@ struct RunnerSocket {
   mut read : Array[String]
   // How its connection last failed (None: it did not, or a line has gone since).
   mut broke : Option[RunnerBreak]
+  // Whether its runner reported an exit frame for its agent process.
+  mut exited : Bool
 }
 
 // How the connection to a runner failed.
@@ -159,7 +161,7 @@ struct RunnerLinked {
 fn RunnerLinked::open(self : RunnerLinked, w : World) -> Result[RunnerSocket,String] {
   let opened : Result[host_runtime::Reactor[RunnerSource],String] = host_runtime::Reactor::open(w,self.stop)
   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,self.fd); if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }; return Err(e) } }
-  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",run:"",written:[],read:[],broke:None}
+  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",run:"",written:[],read:[],broke:None,exited:false}
   if !reactor.add(w,self.fd,RunnerOutput,net::EV_READ) { let _ = link.close(w); return Err(RUNNER_NOT_ATTACHED) }
   Ok(link)
 }
@@ -250,7 +252,7 @@ fn runner_exit_detail(raw : String) -> String {
 fn RunnerSocket::frame(self : RunnerSocket, w : World, raw : Bytes) -> Result[Unit,String] {
   let raw_str = raw.to_string()
   let frame = RunnerFrame::from_json(raw_str)?
-  if frame.op == "exit" { self.queue.push(Exited(runner_exit_detail(raw_str))); return Ok(()) }
+  if frame.op == "exit" { self.exited = true; self.queue.push(Exited(runner_exit_detail(raw_str))); return Ok(()) }
   // (where it hands stdout on from, and what the station before said it keeps: native/runner `push`)
   if frame.op == "attached" {
     self.told = true

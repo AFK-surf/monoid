@@ -524,6 +524,13 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
     }
     None => if first && !run.compact { moved_note_taken(db, key, run.prompt, at) }
   }
+  if !run.compact {
+    if first {
+      ledger_note_initial_open(owner, key, run.turn)
+    } else {
+      ledger_note_steer_commit(owner, key, run.turn)
+    }
+  }
   let _ = owner.read_back.remove(key)
   Ok(())
 }
@@ -1643,6 +1650,15 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
               }
             }
             emit_zero_output_failed_log(Some(w), owner, key, turn, text_column(row, "profile"), "borrow_not_lent", err, false, 0, 0, 0, 0)
+            return Ok(false)
+          }
+          if thawing.is_none() && !owner.failover.explicit_target.contains(key) && exited_open_failed(Some(w), e, db, owner, key, turn, Some(pending), err, owner.wall_ms(w), owner.mono_ms()) {
+            if pressed != "" && key == pressed {
+              if let Some(out) = pressed_outcome {
+                out.clear()
+                out.push(TargetedDeliveryOutcome::RecordedTurnFailure)
+              }
+            }
             return Ok(false)
           }
           let _ = owner.failover.explicit_target.remove(key)

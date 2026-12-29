@@ -46,6 +46,13 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.notice.cutOffRestartstation 重启导致本轮中断，回复即可继续station 重新啟動導致本輪中斷，回覆即可繼續Station restarted and interrupted this turn; reply to continuestation の再起動によりこのターンが中断されました。返信すると続行できますstation이 재시작되어 이번 차례가 중단되었습니다. 답장하면 계속 진행합니다
   #|station.notice.denied模型服务拒绝了请求（403），未说明原因模型服務拒絕了請求（403），未說明原因The provider refused the request (403) without saying whyモデルプロバイダーが理由を示さずリクエストを拒否しました（403）모델 제공자가 이유 설명 없이 요청을 거부했습니다(403)
   #|station.notice.exitedagent 进程意外退出，回复即可恢复agent 處理程序意外結束，回覆即可恢復Agent exited; reply to resumeagent プロセスが終了しました。返信すると再開しますagent 프로세스가 종료되었습니다. 답장하면 재개됩니다
+  #|station.notice.exitedCage隔离服务连接断开了，回复即可重试隔離服務連線中斷了，回覆即可重試Sandbox service disconnected; reply to retryサンドボックスサービスとの接続が切れました。返信すると再試行します샌드박스 서비스와의 연결이 끊겼습니다. 답장하면 다시 시도합니다
+  #|station.notice.exitedCageExhausted隔离服务连接断开了，已自动重试 2 次仍未恢复，请检查工作站状态后重试隔離服務連線中斷了，已自動重試 2 次仍未恢復，請檢查工作站狀態後重試Sandbox service disconnected and did not recover after 2 automatic retries; check the station and retryサンドボックスサービスとの接続が切れ、2 回自動再試行しましたが復旧しませんでした。station を確認してから再試行してください샌드박스 서비스와의 연결이 끊겼고 2번 자동 재시도했지만 복구되지 않았습니다. station을 확인한 뒤 다시 시도하세요
+  #|station.notice.exitedExhaustedagent 意外退出了，已自动重试 2 次仍异常退出，展开详情查看后重试agent 意外結束了，已自動重試 2 次仍異常結束，展開詳情查看後重試Agent exited unexpectedly after 2 automatic retries; expand details to check before retryingagent が予期せず終了しました。2 回自動再試行しましたが復旧しなかったため、詳細を確認してから再試行してくださいagent가 예기치 않게 종료되었습니다. 2번 자동 재시도했지만 계속 종료되어 상세 내용을 확인한 뒤 다시 시도하세요
+  #|station.notice.exitedKilledagent 进程被系统终止了，回复即可恢复agent 處理程序被系統終止了，回覆即可恢復Agent process was terminated; reply to resumeagent プロセスがシステムにより強制終了されました。返信すると再開しますagent 프로세스가 시스템에 의해 종료되었습니다. 답장하면 재개됩니다
+  #|station.notice.exitedLaunchagent 进程启动失败，展开详情查看，回复即可重试agent 處理程序啟動失敗，展開詳情查看，回覆即可重試Agent failed to start; expand details to check, or reply to retryagent プロセスの起動に失敗しました。詳細を確認し、返信すると再試行しますagent 프로세스를 시작하지 못했습니다. 상세 내용을 확인하고 답장하면 다시 시도합니다
+  #|station.notice.exitedLaunchExhaustedagent 进程启动失败，已自动重试 2 次仍无法启动，展开详情排查后重试agent 處理程序啟動失敗，已自動重試 2 次仍無法啟動，展開詳情排查後重試Agent failed to start after 2 automatic retries; expand details to investigate before retryingagent プロセスの起動に失敗しました。2 回自動再試行しましたが起動できませんでした。詳細を確認してから再試行してくださいagent 프로세스를 시작하지 못했습니다. 2번 자동 재시도했지만 시작하지 못했습니다. 상세 내용을 확인한 뒤 다시 시도하세요
+  #|station.notice.exitedRetryingagent 意外退出了，正在自动重试agent 意外結束了，正在自動重試Agent exited unexpectedly; retrying automaticallyagent が予期せず終了しました。自動で再試行していますagent가 예기치 않게 종료되었습니다. 자동으로 다시 시도하고 있습니다
   #|station.notice.failed本轮出错，回复即可重试本輪出錯，回覆即可重試This turn failed; reply to retryこのターンでエラーが発生しました。返信すると再試行します이번 턴에 오류가 발생했습니다. 답장하면 다시 시도합니다
   #|station.notice.failedWhy本轮出错：{why}本輪出錯：{why}This turn failed: {why}このターンでエラーが発生しました：{why}이번 턴에 오류가 발생했습니다: {why}
   #|station.notice.file（文件）（檔案）(File)（ファイル）(파일)
@@ -1034,6 +1041,7 @@ pub fn catalog_entries_4(key : String) -> Option[LangEntries] {
   #|station.wait.borrowHostNamed{host} 重连{host} 重連{host} to reconnect{host} の再接続{host} 재연결
   #|station.wait.borrowHostNamedRetry{host} 借出账号{host} 借出帳號{host} to lend the account{host} のアカウント貸出{host} 계정 대여
   #|station.wait.creditsAPI Key 余额恢复API Key 餘額恢復API key credits to recoverAPI キー残高の回復API 키 잔액 회복
+  #|station.wait.exited自动重试自動重試automatic retry自動再試行자동 재시도
   #|station.wait.network连接恢复連線恢復the connection to come back接続の復旧연결 복구
   #|station.wait.overloaded模型恢复可用模型恢復可用the model to free upモデルの空き모델 여유 확보
   #|station.weixin.notRegistered没有这次扫码对应的微信登录，请重新扫码沒有這次掃碼對應的微信登入，請重新掃碼No WeChat login from that scan; scan againその QR コードスキャンに対応する WeChat ログインが見つかりません。もう一度スキャンしてください해당 QR 스캔에 연결된 WeChat 로그인을 찾을 수 없습니다. 다시 스캔하세요

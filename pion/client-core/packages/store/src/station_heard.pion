@@ -33,6 +33,9 @@ pub let PREF_MANY_WITH_INBOX_HEARD : String = PREF_MANY_WITH_INBOX + HEARD_OF_WS
 pub let PREF_MANY_WORKSPACES_WITH_HEARD : String = PREF_MANY_WORKSPACES_NUMBERED + HEARD_OF_WORKSPACES
 pub let PREF_MANY_WORKSPACES_WITH_INBOX_HEARD : String = PREF_MANY_WORKSPACES_WITH_INBOX + HEARD_OF_WORKSPACES
 
+/// Flat station positions for requested `(ws, station)` pairs (`?1`: JSON object `{ws: [station, ...]}` with `heard:` stripped).
+pub let STATION_HEARD_OF_WORKSPACES : String = "SELECT h.ws, h.station, h.id FROM json_each(?1) AS w CROSS JOIN json_each(w.value) AS k CROSS JOIN station_heard AS h WHERE h.ws = w.key AND h.station = k.value"
+
 /// The key a station's position was kept by in its workspace's `workspace_pref` (`data.ts` `#recordAt`'s `heard`), and
 /// its mark is.
 pub fn heard_pref_key(address : String) -> String {
@@ -163,5 +166,11 @@ fn heard_preload_put(db : sql::Sql, gen : Int64, ws : String, raw : String) -> U
   guard base_codec::json_parse(raw) is base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) else { return }
   for f in fields {
     if f.1 is base_codec::Json::Str(id) { row_cache_put_opt_str_read(db, HEARD_PRELOADED, STATION_HEARD_TABLE, gen, row_cache_pref_key(ws, f.0), Some(id)) }
+  }
+}
+
+fn heard_preload_put_rows(db : sql::Sql, gen : Int64, rows : Array[(String, String, String)]) -> Unit {
+  for row in rows {
+    row_cache_put_opt_str_read(db, HEARD_PRELOADED, STATION_HEARD_TABLE, gen, row_cache_pref_key(row.0, row.1), Some(row.2))
   }
 }
