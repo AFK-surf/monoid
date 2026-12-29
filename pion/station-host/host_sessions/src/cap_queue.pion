@@ -36,6 +36,8 @@ struct CapQueue {
   queued : Map[String, CapPausedInfo]
   blocked : Map[String, String]
   forced : Map[String, String]
+  // The account whose calls of the hour each is let past, as its person said more: till a turn of it begins, once its place there is lent.
+  passed : Map[String, String]
   rate_cap_kind : Map[String, String]
   // Each put in line as the station started with what came after its notice not read, by that notice's row (`cap_read_rest`).
   unread : Map[String, Map[String, base_codec::Json]]
@@ -49,6 +51,7 @@ fn CapQueue::new() -> CapQueue {
     queued: Map::new(),
     blocked: Map::new(),
     forced: Map::new(),
+    passed: Map::new(),
     rate_cap_kind: Map::new(),
     unread: Map::new(),
     jumped_turns: Map::new(),
@@ -70,9 +73,7 @@ fn CapQueue::len(self : CapQueue) -> Int {
 
 fn CapQueue::leave_line(self : CapQueue, key : String) -> Unit {
   let next : Array[String] = []
-  for k in self.order {
-    if k != key { next.push(k) }
-  }
+  for k in self.order { if k != key { next.push(k) } }
   self.order.clear()
   for k in next { self.order.push(k) }
 }
@@ -94,6 +95,7 @@ fn CapQueue::counts(self : CapQueue) -> (Int, Map[String, Int]) {
 fn CapQueue::take_forced(self : CapQueue, key : String, profile : String) -> Bool {
   let yes = self.forced.get(key) == Some(profile)
   let _ = self.forced.remove(key)
+  if yes { self.passed.set(key, profile) }
   yes
 }
 
@@ -101,9 +103,7 @@ fn CapQueue::set_rate_cap_kind(self : CapQueue, key : String, kind : String) -> 
   if kind == "" { let _ = self.rate_cap_kind.remove(key) } else { self.rate_cap_kind.set(key, kind) }
 }
 
-fn CapQueue::rate_cap_kind(self : CapQueue, key : String) -> Option[String] {
-  self.rate_cap_kind.get(key)
-}
+fn CapQueue::rate_cap_kind(self : CapQueue, key : String) -> Option[String] { self.rate_cap_kind.get(key) }
 
 fn CapQueue::rate_cap_keys(self : CapQueue) -> Array[String] {
   self.rate_cap_kind.keys()
@@ -506,7 +506,7 @@ fn cap_decide(
   }
   let ws_eff = optional(text_column(row, "ws")).unwrap_or(home.unwrap_or(""))
   let hourly_cap_res = sched_hourly_cap(db, ws_eff)
-  if !forced_once {
+  if queue.passed.get(key) != Some(prof_id) {
     let thread_id = cap_notice_thread(db, row, key, trigger_thread)
     match hourly_cap_res {
       Err(e) => {

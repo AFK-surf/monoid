@@ -286,6 +286,7 @@ fn wait_let_go(owner : TurnOwner, key : String) -> Unit {
   own_try_over(owner, key)
   let _ = owner.failover.cap_queue.remove(key)
   let _ = owner.failover.cap_queue.jumped_turns.remove(key)
+  let _ = owner.failover.cap_queue.passed.remove(key)
   let _ = owner.failover.explicit_target.remove(key)
   if !owner.active.contains(key) { owner.release_slot(key) }
   owner.inbox_changed = true
