@@ -132,6 +132,7 @@ test "s3_wave10h: copy_changed preserves vp.step for reuse while remote errors c
   let unit_vp = LiveVerifiedPacks::new()
   for keep_err in [
     LIVE_STEP_YIELDED,
+    live_stale,
     "The local copy changed before it could be sent",
     "Attachment changed before packing",
     "Missing local transcript chunk",
@@ -276,4 +277,176 @@ test "s3_wave10h: copy_changed preserves vp.step for reuse while remote errors c
     "real S3 412 error must clear vp.step")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
+}
+
+test "s3_wave10l2: non-replay live_stale keeps vp.step for hit and hit:partial while replay clears packs and step" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10l2-live-stale-step")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, p1_hs, _p1, p2_hs, _p2, abs_h, cas_h) = w10g_seed_two_packs(rig, plain_level, open_cat, 60)
+  let head_no_logs = lps_head(10L, cas_files, all_chunks)
+
+  let vp = LiveVerifiedPacks::new()
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let mut track_gets = false
+  let mut leaf_gets = 0
+  let mut lists = 0
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if track_gets {
+      if method == "GET" && named.contains("/idx/") && !known_roots.contains(dcu_idx_id(named)) {
+        leaf_gets += 1
+      }
+      if method == "GET" && url.contains("list-type=2") &&
+      (named.contains("/objects/cas") || named.contains("/objects/bundle") || url.contains("objects%2Fcas") || url.contains("objects%2Fbundle")) {
+        lists += 1
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_plain = fn() { Ok(w10d_open_pinned(plain_level.client, pin_box)) }
+
+  // 1) Tail yield populates vp.step across split pages.
+  match live_publish(level, rig.root, head_no_logs, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, has_newer_head=fn() { true }, verified_packs=Some(vp),
+    now_mono_ms=fn() { 1000L }, allow_inv_yield=true) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("step 1 expected LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+  let saved_pin = vp.step.pin
+  let saved_pages = vp.step.pages.length()
+  debug_assert(saved_pin != "" && saved_pages >= 40, "step 1 populated vp.step")
+
+  // 2) Locked live_commit_pass returning Err(live_stale) from `settled` preserves vp.step
+  //    both before and after deferred post-commit callbacks run, with no lock leaked.
+  let h_stale = lps_head(11L, rig.parts("w10l2-stale-part", 1), Map::new())
+  let (plan_s, stager_s, carry_s, _) = w10j10_stage_prepared(plain_level, rig, h_stale, open_plain, vp, LIVE_STEP_MS)
+  let pc_stale : Array[() -> Unit] = []
+  let r_stale = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(
+      plain_level, h_stale, true, Map::new(), Map::new(), false, fn(_) {}, open_plain,
+      plan_s, stager_s, carry_s, Map::new(), fn(_) { Err(live_stale) },
+      verified_packs=Some(vp), now_mono_ms=fn() { 1500L },
+      post_commit_out=Some(pc_stale),
+    )
+  }, op="w10l2_settled_live_stale")
+  match r_stale {
+    Err(e) if e == live_stale => ()
+    Err(e) => panic("expected Err(live_stale) from settled callback, got Err(" + e + ")")
+    Ok(_) => panic("expected Err(live_stale) from settled callback, got Ok")
+  }
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked after live_stale")
+  for f in pc_stale { f() }
+  debug_assert(vp.step.pin == saved_pin && vp.step.pages.length() == saved_pages,
+    "non-replay live_stale from settled must preserve vp.step")
+  debug_assert(vp.step.present.contains(p1_hs[0]) && vp.step.present.contains(p2_hs[0]) && vp.step.present.contains(cas_h),
+    "live_stale preserved present entries")
+  debug_assert(vp.step.absent.contains(abs_h), "live_stale preserved absent entry")
+
+  // 3a) Next plan hits step_reuse=hit with 0 leaf GETs and 0 LISTs.
+  let ss3 = S3StepStats::new()
+  let cat3 = w10d_open_pinned(level.client, pin_box)
+  cat3.loaded_limit = LIVE_LOADED_LIMIT
+  cat3.ensure_warm_loaded_capacity()
+  let init3 = w10f_init(level, cat3)
+  track_gets = true; leaf_gets = 0; lists = 0
+  match live_ok(live_build_plan(
+    level, head_no_logs, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init3, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2000L },
+    step_stats=Some(ss3), allow_inv_yield=true,
+  )) {
+    Planned(_) => ()
+    PlanRetry(_) => panic("step 3a unexpected PlanRetry")
+  }
+  track_gets = false
+  debug_assert(ss3.step_reuse == "hit" && ss3.step_reread == 0,
+    "step 3a expected hit/0 reread, got " + ss3.step_reuse + " reread=" + ss3.step_reread.to_string())
+  debug_assert(leaf_gets == 0 && lists == 0,
+    "step 3a must not rescan unchanged buckets (gets=" + leaf_gets.to_string() + " lists=" + lists.to_string() + ")")
+
+  // 3b) Mutating a single bucket causes next plan to hit step_reuse=hit:partial with minimal leaf GETs.
+  let side = w10d_open_pinned(plain_level.client, pin_box)
+  let _ = w8d_mutate_buckets(side, ["B0"], "w10l2-one-bucket", 1700000005000L)
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let ss4 = S3StepStats::new()
+  let cat4 = w10d_open_pinned(level.client, pin_box)
+  cat4.loaded_limit = LIVE_LOADED_LIMIT
+  cat4.ensure_warm_loaded_capacity()
+  let init4 = w10f_init(level, cat4)
+  track_gets = true; leaf_gets = 0; lists = 0
+  match live_ok(live_build_plan(
+    level, head_no_logs, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init4, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2500L },
+    step_stats=Some(ss4), allow_inv_yield=true,
+  )) {
+    Planned(_) => ()
+    PlanRetry(_) => panic("step 3b unexpected PlanRetry")
+  }
+  track_gets = false
+  debug_assert(ss4.step_reuse == "hit:partial" && ss4.step_reused > 0 && ss4.step_reread < all_chunks.length(),
+    "step 3b expected hit:partial, got " + ss4.step_reuse + " reused=" + ss4.step_reused.to_string() + " reread=" + ss4.step_reread.to_string())
+  debug_assert(leaf_gets < saved_pages,
+    "step 3b expected fewer leaf GETs than saved pages (gets=" + leaf_gets.to_string() + " pages=" + saved_pages.to_string() + ")")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked after hit:partial")
+  brd_rm_rf(rig.root)
+
+  // 4) Production live_sync_with: non-replay live_stale retains both vp.packs and vp.step,
+  //    while replay live_stale (cat.replayed) clears BOTH vp.packs and vp.step (fail-closed).
+  let srig = W8hRig::new("w10l2-sync-replay")
+  lpv_write_config(srig)
+  let b0 = srig.write_batch(1L, 1L, "w10l2-b0", 128)
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  let _ = lpv_add_file(srig, "w10l2-f1", 512, files, paths, hashes)
+  let h1 = test_head(1L, [b0], files.copy())
+  debug_assert(lpv_ok(live_sync_with(srig.db, srig.root, srig.level, h1, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths), fn(_) {}, fn(_) {}, None, fn(_) {})) == 0, "seed h1")
+  let _ = lpv_add_file(srig, "w10l2-f2", 512, files, paths, hashes)
+  let h2 = test_head(2L, [b0], files.copy())
+  let stamp_with_ledger = w10a_set_ledger_pin(srig, "w10l2-del-chat")
+
+  let vp_sync = LiveVerifiedPacks::new()
+  w10a_seed_warm_vp(vp_sync, srig)
+  let cat_s = live_ok(Catalog::open(srig.client, "w1", ORIGIN, Some(live_ok(catalog_access(srig.db, srig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(srig.target))))))
+  let sync_pin = match cat_s.state { Some(s) => s.pin.hash; None => panic("expected catalog pin") }
+  let sync_pages = cat_s.pages.length()
+  debug_assert(sync_pin != "" && sync_pages > 0, "seeded catalog has pin and pages")
+  vp_sync.step.pin = sync_pin
+  vp_sync.step.verified_at_mono_ms = 1000L
+  vp_sync.step.pages = cat_s.pages.copy()
+  vp_sync.step.present.set("h0", true)
+  let mut bumped = false
+  let sources_stale = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    if !bumped {
+      bumped = true
+      live_ok(catalog_sql(station_store::mark_retire_old_gens_in_tx(srig.db, "w1", 234567L, invalidate_only=true)))
+    }
+    lpv_sources(paths)(hs)
+  }
+  match live_sync_with(srig.db, srig.root, srig.level, h2, stamp_with_ledger, w8h_backup_fn(srig.target), sources_stale, fn(_) {}, fn(_) {}, None, fn(_) {}, verified_packs=Some(vp_sync), now_mono_ms=fn() { 1000L }) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "expected non-replay live_stale, got " + f.reason + ": " + f.why)
+    Ok(_) => panic("expected non-replay live_stale after local delete watermark bump")
+  }
+  debug_assert(vp_sync.packs.contains("warm-loc-0") && vp_sync.packs.contains("warm-loc-1") && vp_sync.packs.contains("warm-loc-2") && vp_sync.step.pin == sync_pin && vp_sync.step.pages.length() == sync_pages,
+    "non-replay live_stale must retain both vp.packs and vp.step (packs=" + vp_sync.packs.length().to_string() +
+    " pin=" + vp_sync.step.pin + " pages=" + vp_sync.step.pages.length().to_string() + ")")
+
+  // Replay path (`cat.replayed` via live_access.pion): clears BOTH vp.packs and vp.step.
+  let prev_pin = w10a_advance_remote_pin(srig, "w10l2-replay")
+  w10a_restore_pin(srig, prev_pin)
+  let stamp_r = live_ok(live_stamp(srig.db, "w1", srig.target, ORIGIN, w8h_backup_fn(srig.target)))
+  match live_sync_with(srig.db, srig.root, srig.level, h2, stamp_r, w8h_backup_fn(srig.target), lpv_sources(paths), fn(_) {}, fn(_) {}, None, fn(_) {}, verified_packs=Some(vp_sync), now_mono_ms=fn() { 1000L }) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "expected replay live_stale, got " + f.reason + ": " + f.why)
+    Ok(_) => panic("expected replay live_stale")
+  }
+  debug_assert(vp_sync.packs.length() == 0 && vp_sync.step.pin == "" && vp_sync.step.pages.length() == 0 && vp_sync.step.present.length() == 0,
+    "replay live_stale must clear both vp.packs and vp.step")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked after replay live_stale")
+  srig.close()
 }

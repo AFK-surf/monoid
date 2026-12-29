@@ -774,6 +774,6 @@ fn live_commit_pass(
   }()
   if !head_started { live_cs_settle_exit(commit_stats, seg_kind, t_enter, t_seg, sweep_acc) }
   else if t_head1 > 0L { if let Some(cs) = commit_stats { let dt = clock_monotonic_us() / 1000L - t_head1; cs.post_head_ms = if dt > 0L { dt } else { 0L } } }
-  if match res { Ok(Retry(true)) | Ok(RetryKeepPacks) | Err(_) => true; _ => false } { live_run_or_defer(post_commit_out, fn() { if let Some(vp) = verified_packs { vp.step.clear() } }) }
+  if match res { Ok(Retry(true)) | Ok(RetryKeepPacks) => true; Err(e) => live_step_err_clears(e); _ => false } { live_run_or_defer(post_commit_out, fn() { if let Some(vp) = verified_packs { vp.step.clear() } }) }
   res
 }

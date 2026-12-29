@@ -51,8 +51,12 @@ fn live_step_present_same(cat : Catalog, step_pages : Map[String, String], hash 
   live_step_page_same(cat, step_pages, "b:s:" + hash)
 }
 
+fn live_step_err_clears(e : String) -> Bool {
+  e != LIVE_STEP_YIELDED && e != live_stale && !is_local_copy_change(e)
+}
+
 fn live_clear_step_on_err(vp : Option[LiveVerifiedPacks], e : String) -> String {
-  if e != LIVE_STEP_YIELDED && !is_local_copy_change(e) {
+  if live_step_err_clears(e) {
     if let Some(v) = vp { v.step.clear() }
   }
   e
