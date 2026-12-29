@@ -240,6 +240,38 @@ test "plugin chats: a sentence the running turn was given already does not stand
   s.over(w)
 }
 
+test "plugin chats: a sentence that a turn from the process before was given is let go of as it is rung again, and that is told once, by the next process too" (w : World) {
+  // ("vibe": its agent says by which write it had the first; "claude": it goes by the store)
+  for runtime in ["vibe", "claude"] { for stops in [false, true] {
+    let at = runtime + (if stops { ", as it stops" } else { "" })
+    let (s, tools) = pc_station(w, "plugin-taken-up-" + runtime + stops.to_string())
+    let key = s.chat(w)
+    let _ = s.binds(tools, key)
+    s.exec("INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + key + "','t1','chat',300)")
+    for text in [PC_WAKE, "a job ended"] { let _ = nkl_seed_given(s.db, key, "t1", "vibe:w", text, LK_NOW, written=true) }
+    let notices = s.owner.notices
+    dh_check(notices.keep_in(s.db).is_ok(), "what it was told is known")
+    let run = Running::{ ..hpa_make_run("t1", 2L), queue: steer_queue(runtime) }
+    s.owner.active.set(key, run)
+    ledger_mark_adopted(s.owner, key, "t1")
+    let _ = notices.kept_look(s.db)
+    let word = PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE)
+    if stops { plugin_chat_said_stopping(s.db, s.owner, word, LK_NOW) } else {
+      cl_away(s.db, "sessions")
+      dh_check(!plugin_chat_said(s.db, s.owner, word, LK_NOW) && notices.given[key].length() == 2, at + ": not told now, the first stays")
+      cl_read(s.db, "sessions")
+      dh_check(plugin_chat_said(s.db, s.owner, word, LK_NOW) && !plugin_chat_said(s.db, s.owner, word, LK_NOW), at + ": it is new to its agent, once")
+    }
+    dh_check(s.waits(key) == [PC_WAKE], at + ": waits: " + s.waits(key).join(", "))
+    dh_check(notices.given[key].length() == 1 && notices.given[key][0].text == "a job ended", at + ": what came with the first is its turn's still")
+    // (as it runs, one killed since leaves it to the next: the first was kept too. As it stops, the next is told)
+    let left = ot_said(s.db, "SELECT text||CASE WHEN turn IS NULL THEN ', waits' ELSE '' END AS said FROM station_notices ORDER BY id")
+    dh_check(left == "a job ended" + (if stops { "" } else { "," + PC_WAKE + ", waits" }), at + ": in the store: " + left)
+    run.input.release(w)
+    s.over(w)
+  } }
+}
+
 test "plugin chats: a sentence from before a person stopped the chat does not stand for one rung since, which wakes it, once" (w : World) {
   let (s, tools) = pc_station(w, "plugin-stopped")
   let key = s.chat(w)

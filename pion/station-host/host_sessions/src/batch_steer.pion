@@ -13,6 +13,15 @@ struct WrittenInput {
   id : String
 }
 
+// What people said in it, and each of the station's `notes` with that, by itself: one refused holds back no other.
+fn WrittenInput::in_parts(self : WrittenInput, notes : Array[InboxNotice]) -> Array[WrittenInput] {
+  let p = self.pending
+  if notes.length() == 0 { return [self] }
+  let parts = if p.is_nothing() { [] } else { [WrittenInput::{ ..self, pending: PendingInput::{ ..p, notices_upto: 0L }, id: "" }] }
+  for n in notes { parts.push(WrittenInput::{ ..self, pending: PendingInput::{ ..no_input(), notices_upto: n.id, newest: p.newest }, notices_after: n.id - 1L }) }
+  parts
+}
+
 struct SteerQueue {
   enabled : Bool
   numbered : Bool
@@ -62,6 +71,13 @@ fn SteerQueue::new_name(self : SteerQueue) -> String { if self.enabled && !self.
 
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
 
+// What was written and is yet to be read: one read stays in `written` until the store took note of that.
+fn SteerQueue::unread(self : SteerQueue) -> Array[WrittenInput] {
+  let out : Array[WrittenInput] = []
+  for b in self.written { if !self.was_read(b.seq) { out.push(b) } }
+  out
+}
+
 fn Running::refresh_unread(self : Running) -> Unit {
   self.clear_unread()
   for b in self.queue.written { self.mark_unread_deliveries(b.pending.deliveries) }
@@ -78,9 +94,20 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
   let mut committed = 0
   let rest : Array[WrittenInput] = []
   let mut failure : Option[sql_db::SqlError] = None
-  // (what a leader is owed by the name of a write from before a hand-over: refused, that alone is tried again)
+  // (refused by itself: that alone is tried again)
   let mut owes : Option[sql_db::SqlError] = None
+  // (a Vibe's write is taken whole or not at all, for a turn that a limit ends with nothing done gives all of it back. One
+  // taken up gives nothing back so: what people said there is noted whatever comes of the station's own notices with it,
+  // and each of those whatever comes of the others)
+  let taken_up = !q.apart && ledger_adopted(owner, key, r.turn)
+  let writes : Array[WrittenInput] = []
   for b in q.written {
+    if !taken_up || !q.was_read(b.seq) { writes.push(b); continue }
+    for part in b.in_parts(owner.notices.snapshot_through(key, b.pending.notices_upto, after=b.notices_after)) { writes.push(part) }
+  }
+  let own = if q.apart { [] } else { owner.notices.snapshot_through(key, q.notices_given()) }
+  let mut name = ""
+  for b in writes {
     let p = b.pending
     if failure.is_some() || !q.was_read(b.seq) {
       rest.push(b)
@@ -90,19 +117,20 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     let snap_notices = owner.notices.snapshot_through(key, p.notices_upto, after~)
     let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
-    // (a Vibe's write from here is taken whole or not at all: a turn that a limit ends with nothing done gives all of it back)
-    let named = owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact, with_it=if q.apart { [] } else { snap_notices })
-    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }, read_at=q.read_at(b.seq)) {
+    // (once for all the parts of a write)
+    let named = if b.id == name { Ok(()) } else { owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact, with_it=own) }
+    name = b.id
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }, read_at=q.read_at(b.seq), in_tx=taken_up) {
       Ok(v) => v
       Err(e) => {
-        failure = Some(e)
+        if taken_up && !store_shut(e) { owes = Some(e) } else { failure = Some(e) }
         rest.push(b)
         continue
       }
     }
     if let Err(e) = named {
       owes = Some(e)
-      rest.push(WrittenInput::{ ..b, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: p.newest, deferred_marks: [] } })
+      rest.push(WrittenInput::{ ..b, pending: PendingInput::{ ..no_input(), newest: p.newest } })
     }
     owner.failover.spans.sends.written(key, p.deliveries)
     let cmft_frames : Array[CmftFrameToken] = []

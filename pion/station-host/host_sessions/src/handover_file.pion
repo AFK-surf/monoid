@@ -189,8 +189,8 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
 }
 
 // Writes the handover naming `sessions` to `<run>/handover.json`, whole or not at all, 0600, no link followed.
-fn write_handover_file(run : String, sessions : Array[base_codec::Json], account_leases~ : Array[base_codec::Json] = [], owed_ends~ : Array[base_codec::Json] = [], chat_stops~ : Array[base_codec::Json] = []) -> Result[Unit, String] {
-  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: sessions, kept_sends: [], account_leases: account_leases, owed_ends: owed_ends, notices_kept: true, chat_stops })
+fn write_handover_file(run : String, sessions : Array[base_codec::Json], account_leases~ : Array[base_codec::Json] = [], owed_ends~ : Array[base_codec::Json] = [], chat_stops~ : Array[base_codec::Json] = [], notices_gone~ : Array[base_codec::Json] = []) -> Result[Unit, String] {
+  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: sessions, kept_sends: [], account_leases: account_leases, owed_ends: owed_ends, notices_kept: true, chat_stops, notices_gone })
   station_sessions_host::validate_handover_file_size(text)?
   // Both processes share a kernel, so rename makes the snapshot visible to the next station.
   // Skip fsync so a journal commit cannot stall shutdown past the watchdog deadline.
@@ -619,7 +619,7 @@ fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, hande
   let sessions = handover_sessions(db, data, owner, handed, told, now_ms, watch~, live_now~)
   watch_sub(watch, SUB_STOP_HANDOVER_WRITE)
   if let Err(e) = handed_unread_keep(db, owner) { io_eprintln(w, "handover: messages not read not named: " + e.message) }
-  let write_ok = match write_handover_file(data + "/run", sessions, account_leases=account_leases, owed_ends~, chat_stops=owner.notices.stops_to_hand()) {
+  let write_ok = match write_handover_file(data + "/run", sessions, account_leases=account_leases, owed_ends~, chat_stops=owner.notices.stops_to_hand(), notices_gone=owner.notices.gone_to_hand()) {
     Ok(_) => true
     Err(e) => { io_eprintln(w, "handover: " + e); false }
   }
@@ -688,6 +688,7 @@ struct ClaimedHandover {
   notices_kept : Bool
   // When a person stopped each chat, where the store lacks it (notices_rest.pion).
   chat_stops : Array[base_codec::Json]
+  notices_gone : Array[base_codec::Json]
   // (run_changed.pion)
   changed_runs : Map[String, RunChanged]
   // Running live steps and phase per handed-over session, paired with its turn id (`live_now.pion`).
@@ -695,7 +696,7 @@ struct ClaimedHandover {
 }
 
 fn ClaimedHandover::none(run : String) -> ClaimedHandover {
-  ClaimedHandover::{ changed_runs: Map::new(), live_now: Map::new(), run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), silent_retries: Map::new(), net_failures: Map::new(), exited_failures: Map::new(), net_waiting: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), pending_held_stamps: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [], owed_ends: [], notices_kept: false, chat_stops: [] }
+  ClaimedHandover::{ changed_runs: Map::new(), live_now: Map::new(), run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), silent_retries: Map::new(), net_failures: Map::new(), exited_failures: Map::new(), net_waiting: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), pending_held_stamps: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [], owed_ends: [], notices_kept: false, chat_stops: [], notices_gone: [] }
 }
 
 // What was handed over taken up: the claimed file and the dead claims it superseded let go.
@@ -1274,7 +1275,7 @@ fn claim_handover_file(run : String, now~ : Int64 = 0L) -> (ClaimedHandover, Opt
         let ef = handed_exited_failures(file.sessions)
         let (switching, pending, runtimes) = handed_switching(file.sessions)
         let wall = if now > 0L { now } else { host_shim::wall_ms() }
-        (ClaimedHandover::{ changed_runs: handed_changed_runs(file.sessions), live_now: handed_live_now(file.sessions, wall), run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, silent_retries: sr, net_failures: nf, exited_failures: ef, net_waiting: nw, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), pending_held_stamps: handed_pending_held_stamps(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases, owed_ends: file.owed_ends, notices_kept: file.notices_kept, chat_stops: file.chat_stops }, None)
+        (ClaimedHandover::{ changed_runs: handed_changed_runs(file.sessions), live_now: handed_live_now(file.sessions, wall), run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, silent_retries: sr, net_failures: nf, exited_failures: ef, net_waiting: nw, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), pending_held_stamps: handed_pending_held_stamps(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases, owed_ends: file.owed_ends, notices_kept: file.notices_kept, chat_stops: file.chat_stops, notices_gone: file.notices_gone }, None)
       }
     }
   }

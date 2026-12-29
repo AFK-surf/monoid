@@ -208,7 +208,7 @@ fn VhTurn::next(self : VhTurn, from : ClaimedHandover, blind~ : Bool = false, di
   let b = oo_open(self.w, self.a.name, self.a.data, self.a.db)
   let (db, o, at) = (b.db, b.owner, self.now())
   if blind { cl_away(db, "station_notices") }
-  sched_must(o.notices.keep_in(db).is_ok() != blind, "what was told")
+  sched_must(o.notices.keep_in(db, let_go=from.notices_gone).is_ok() != blind, "what was told")
   if blind { cl_read(db, "station_notices") } else if from.turns.contains("p") { for x in self.names.keys() { self.kept.set(x, true) } }
   if dim { cl_away(db, "station_notices") }
   reconcile_claimed_handover(db, from)
@@ -251,9 +251,9 @@ fn VhTurn::in_store(self : VhTurn, text : String) -> Bool {
 // starts). "unreadable", "readable": what it keeps of the notices ("unreadable owed": of what `p` is owed) cannot be read,
 // and can again. "locked", "unlocked": another writes to its store ("shut": and none else can read it), and is done.
 // "looked at": the station looks at them again, where it was asked to. "leave": the room is left.
-// "over", "stop", "fail", "limit": the turn is over, by itself, as a person stops it, or failed, by a limit with nothing
-// done ("stop and leave": and the room is left before the station looks at what that turn gives back); "idle": the next
-// process, no turn under way; "next": another turn is, in the same process.
+// "over", "stop", "fail", "limit", "gone": the turn is over, by itself, as a person stops it, or failed, by a limit with nothing
+// done, or as Vibe went ("stop and leave": and the room is left before the station looks at what that turn gives back); "idle": the
+// next process, no turn under way; "next": another turn is, in the same process.
 fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
   for step in steps.split(", ") {
     let said = step.split(" ")
@@ -285,8 +285,12 @@ fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
       "unlocked" => { match self.locked { Some(other) => { let _ = other.close() }; None => () }; self.locked = None }
       "looked at" => owed_look(self.a.remote, self.a.db, self.a.owner)
       "leave" => self.leaves(steps)
-      "over" | "stop" | "fail" | "limit" | "stop and leave" => {
-        if step == "limit" { self.finishes(error=Some("limit: 5-hour limit reached"), kind=TurnFailKind::RateLimit) } else { self.finishes(stopped=said[0] == "stop", error=if step == "fail" { Some("no model here") } else { None }) }
+      "over" | "stop" | "fail" | "limit" | "gone" | "stop and leave" => {
+        match step {
+          "limit" => self.finishes(error=Some("limit: 5-hour limit reached"), kind=TurnFailKind::RateLimit)
+          "gone" => self.finishes(error=Some("vibe exited (code 137) during the turn"), kind=TurnFailKind::Exited)
+          _ => self.finishes(stopped=said[0] == "stop", error=if step == "fail" { Some("no model here") } else { None })
+        }
         if said.contains("leave") { self.leaves(steps) }
         owed_look(self.a.remote, self.a.db, self.a.owner)
       }
@@ -333,7 +337,7 @@ fn VhTurn::idles(self : VhTurn) -> Unit {
   let from = claim_handover_file(a.data + "/run", now=at).0
   a.engine.close()
   let b = oo_open(self.w, a.name, a.data, a.db)
-  sched_must(b.owner.notices.keep_in(b.db, stops=from.chat_stops).is_ok(), "what was told")
+  sched_must(b.owner.notices.keep_in(b.db, stops=from.chat_stops, let_go=from.notices_gone).is_ok(), "what was told")
   reconcile_claimed_handover(b.db, from)
   restore_handed(b.db, b.owner, from, at, at)
   owed_look(b.remote, b.db, b.owner)

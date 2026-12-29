@@ -128,16 +128,22 @@ fn owed_unread_names(db : sql_db::Db, notices : InboxNotices, key : String, turn
 
 /// `key`'s agent said in `turn` that it read what it was written under `name`: that turn's, as if handed to it.
 /// `numbered`: its name is a number, which the next process of a Codex or MAR gives again, so it is this turn's alone, and
-/// not kept once it was read. `with_it`: those that are noted in one with the rest of the write.
+/// not kept once it was read. `with_it`: those that this process wrote, each noted with its write.
 fn owed_read_named(db : sql_db::Db, notices : InboxNotices, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false, with_it~ : Array[InboxNotice] = []) -> Result[Unit, sql_db::SqlError] {
   if name == "" { return Ok(()) }
-  for r in notices.owed_unread_of(db, key)? {
-    if field(prop(r.1, "written"), "name") != name || (numbered && owed_written_in(r.1) != turn) { continue }
-    let id = job_runs::opener_owed_id_of(r.1)
-    if owed_among(with_it, id) { continue }
-    let _ = job_runs::opener_owed_given(job_runs::RunsDb::of(db), key, r.0, id, turn, if numbered { "" } else { name }, at)?
+  let given = fn() -> Result[Unit, sql_db::SqlError] {
+    for r in notices.owed_unread_of(db, key)? {
+      if field(prop(r.1, "written"), "name") != name || (numbered && owed_written_in(r.1) != turn) { continue }
+      let id = job_runs::opener_owed_id_of(r.1)
+      if owed_among(with_it, id) { continue }
+      let _ = job_runs::opener_owed_given(job_runs::RunsDb::of(db), key, r.0, id, turn, if numbered { "" } else { name }, at)?
+    }
+    Ok(())
   }
-  notices.kept_read_named(db, key, turn, name, at, numbered~)
+  // (the station's own were read, whatever the store takes of those)
+  let owes = given()
+  notices.kept_read_named(db, key, turn, name, at, numbered~)?
+  owes
 }
 
 // How a turn with some unread ended.
@@ -176,7 +182,7 @@ fn Running::read_unnoted(self : Running) -> Array[String] {
 /// `turn` of `key` is over (or, `UnreadNotTaken`, taken up): what it was written and never said that it read, or (`read`)
 /// the store took no note of that.
 fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String, turn : String, how : UnreadTurn, read~ : Array[String] = []) -> Result[Unit, sql_db::SqlError] {
-  let went = fn(name : String, held : Bool) -> GivenOver { if how is UnreadEnded && read.contains(name) { GivenRead } else { unread_went(how, name, held) } }
+  let went = fn(name : String, held : Bool) -> GivenOver { if read.contains(name) { GivenRead } else { unread_went(how, name, held) } }
   let owes = self.owed_over(db, key, turn, how, went)
   // (they begin one turn by themselves: where the store refuses those, the others are looked at with them)
   let with_those = owes.is_err() && how is UnreadEnded
@@ -214,10 +220,17 @@ fn InboxNotices::owed_over(self : InboxNotices, db : sql_db::Db, key : String, t
     if unread_failed(how) && over is GivenUnread(_) { self.mark_failed_owed(key, id) }
     overs.push((child, id, noted, over))
   }
-  for x in overs {
+  for i, x in overs {
     let (child, id, noted, over) = x
     match over {
-      GivenRead => { let _ = job_runs::opener_owed_read(job_runs::RunsDb::of(db), key, child, id)?; self.drop_owed(key, id) }
+      GivenRead => match job_runs::opener_owed_read(job_runs::RunsDb::of(db), key, child, id) {
+        Ok(_) => self.drop_owed(key, id)
+        Err(e) => {
+          // (told again by the next look, as what may have been read)
+          if unread_failed(how) { for j in i..<overs.length() { if overs[j].3 is GivenRead { self.mark_failed_owed(key, overs[j].1) } } }
+          return Err(e)
+        }
+      }
       GivenUnread(again) => { let _ = self.owed_once_more(db, key, child, id, again, noted~)? }
       _ => ()
     }

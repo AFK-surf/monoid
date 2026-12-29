@@ -99,6 +99,12 @@ fn kept_rows(notes : Array[InboxNotice]) -> Array[Int64] {
   out
 }
 
+// Whether it has yet to take some that are kept there.
+fn lacks_rows(notes : Array[InboxNotice]) -> Bool {
+  for n in notes { if n.kept is Some(k) && k.row == 0L { return true } }
+  false
+}
+
 fn InboxNotice::said(self : InboxNotice) -> String {
   let k = match self.kept { Some(k) => k; None => return self.text }
   (if k.again { "You may have read this already: the station restarted before it knew. If you did, do nothing twice for it.\n" } else { "" }) + self.text
@@ -121,8 +127,11 @@ fn InboxNotices::ensure_meta_index(self : InboxNotices, db : sql_db::Db, wait_ms
 /// From here on its notices are kept in `db`. What it had there is taken up: those that wait, and those handed to a turn,
 /// whose end says what came of them (`kept_look`).
 /// `stops`: what a hand-over says of when chats were stopped (`stops_to_hand`), known before any is told anything here.
-fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[base_codec::Json] = []) -> Result[Unit, sql_db::SqlError] {
+/// `let_go`: the rows it says are no more (`gone_to_hand`).
+fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[base_codec::Json] = [], let_go~ : Array[base_codec::Json] = []) -> Result[Unit, sql_db::SqlError] {
   self.stops_known(db, stops)
+  let no_more : Map[Int64, Bool] = Map::new()
+  for x in let_go { if x is Num(row, _) { no_more.set(row.to_int64(), true) } }
   // (a store locked as it was opened may lack it yet)
   if !db.has_schema("table", "station_notices")? { db.exec(station_store::STATION_NOTICES_DDL)? }
   let gone : Array[Int64] = []
@@ -138,7 +147,7 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
   let sql = "SELECT n.id,n.session,n.at,n.run,n.turn,n.name,n.given_at,n.written,n.tries,n.again,n.pending_call," + gone_expr + " FROM station_notices n LEFT JOIN sessions s ON s.key=n.session ORDER BY n.session, n.id"
   db.each_row(sql, [], fn(r : sql_db::RowCursor) -> Unit {
     let row = r.i64(0, 0L)
-    if r.i64(11, 0L) != 0L { gone.push(row); return }
+    if r.i64(11, 0L) != 0L || no_more.contains(row) { gone.push(row); return }
     meta_rows.push(KeptMetaRow::{
       row,
       key: r.opt_str(1).unwrap_or(""),
@@ -724,14 +733,29 @@ fn InboxNotices::unread_again(self : InboxNotices, key : String, x : HandedNotic
   again
 }
 
-/// Those of before the station was killed that `key`'s agent has yet to read: it was written them, or is told them again as
-/// they are looked at next (`kept_look`). One whose words are not loaded yet is let go of as they are, where `let_go` names it.
-fn InboxNotices::unread_given(self : InboxNotices, key : String, let_go : (String) -> Bool) -> Array[InboxNotice] {
-  let notes : Array[InboxNotice] = []
-  for n in self.given.get(key).unwrap_or([]) {
-    if n.kept is Some(k) && (k.written || k.turn == "") { if k.text_loaded { notes.push(n) } else { k.let_go.push(let_go) } }
-  }
+/// What `key`'s agent has yet to read: what waits here (`waits`), and of before the station was killed what it was written, or is
+/// told again as that is looked at next (`kept_look`). `turn`: with what it read in that one.
+fn InboxNotices::unread_here(self : InboxNotices, key : String, waits~ : Bool = true, turn~ : String = "") -> Array[InboxNotice] {
+  let notes = if waits { self.snapshot_through(key, self.serial) } else { [] }
+  for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && (k.written || k.turn == "" || k.turn == turn) { notes.push(n) } }
   notes
+}
+
+/// Those of `notes` that `is_it` names are let go of, one whose words are not loaded yet as they are. Answers the others' words.
+fn InboxNotices::let_go(self : InboxNotices, key : String, notes : Array[InboxNotice], is_it : (String) -> Bool) -> Array[String] {
+  let (gone, texts) : (Array[InboxNotice], Array[String]) = ([], [])
+  for n in notes { if n.kept is Some(k) && !k.text_loaded { k.let_go.push(is_it) } else if is_it(n.text) { gone.push(n); texts.push(n.text) } }
+  if gone.length() == 0 { return texts }
+  for of in [self.pending, self.given] { notes_less(of, key, gone) }
+  self.drop_notes(gone)
+  texts
+}
+
+/// The rows that the store has yet to let go of, for the next process to do it (`keep_in`).
+fn InboxNotices::gone_to_hand(self : InboxNotices) -> Array[base_codec::Json] {
+  let rows : Array[base_codec::Json] = []
+  for row in self.dropped { rows.push(sql_db::int64_to_json(row)) }
+  rows
 }
 
 /// A call of session `key` went to the background: a station cut off before its answer leaves this in its place.

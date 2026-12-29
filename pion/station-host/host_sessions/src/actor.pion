@@ -225,7 +225,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   match said { Some(x) => io_eprintln(w, x); None => () }
   let notices = InboxNotices::new()
   notices.defer_optional_ddl = true
-  match notices.keep_in(db, stops=handed.chat_stops) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
+  match notices.keep_in(db, stops=handed.chat_stops, let_go=handed.notices_gone) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
   engine.owed.notices = Some(notices)
   schedule.notices = Some(notices)
   let fence_probe = JobFenceProbeTask::new()
@@ -2970,6 +2970,8 @@ fn actor_handle_ended_with(
   // (a model reached again, or a count of tries to start anew: net_retry.pion)
   if !is_compact && !user_or_suspend { net_turn_ended(w_opt, db, owner, key, session_runtime_of(db, key), error, fail_kind, now_ms, now_mono_ms) }
   if handle_suspended_turn_ended(engine, db, owner, key, turn, is_compact, now_ms) { on_suspended(); return false }
+  // (what its agent read and the store took no note of: read, but where a turn that did nothing may give it all back)
+  let read = if ledger_adopted(owner, key, turn) || (error.is_none() && owner.stopping.get(key) != Some(turn)) { run.read_unnoted() } else { [] }
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.
   if owner.stopping.get(key) == Some(turn) {
@@ -2980,7 +2982,7 @@ fn actor_handle_ended_with(
     let _ = owner.nudging.remove(key)
     clear_said_turn(owner, key)
     ledger_clear(owner, key, turn=turn)
-    owed_read_by(w_opt, db, owner, key, turn, UnreadStopped)
+    owed_read_by(w_opt, db, owner, key, turn, UnreadStopped, read~)
     owner.failover.tools.reset_restarts(key)
     clear_no_mcp_runtime_turn(owner, key, turn)
     // (its opener told, read before its end lets its state go; not of one that goes on at once, nor of an archived
@@ -3068,7 +3070,7 @@ fn actor_handle_ended_with(
       match w_opt { Some(w) => written_gone(w, db, owner, key, turn, notices_upto=running_notices_upto(run)); None => () }
       // (none to look in: what the turn did says it)
       if !owner.failover.held_runners.contains(key) { owed_read_by(w_opt, db, owner, key, turn, UnreadGone(Map::new())) }
-    } else { owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded }, read=run.read_unnoted()) }
+    } else { owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded }, read~) }
     if error.is_some() && owner.notices.failed.contains(key) {
       owner.notices.mark_failed(key, running_notices_upto(run))
     }

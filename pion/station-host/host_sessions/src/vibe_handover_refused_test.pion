@@ -29,18 +29,21 @@ fn VhTurn::begins(self : VhTurn, turns : Array[String]) -> String {
 }
 
 // The turn over, what `p` is told again of all that "one" held, each by its first word ("job"; "job?": as one that it may
-// have read), in the turn that begins by itself; "held: ": none does, and that goes with what a person says next.
+// have read; "two job": of another write), in the turn that begins by itself; "held: ": none does, and that goes with what a
+// person says next.
 fn VhTurn::tells(self : VhTurn) -> String {
   if !self.ended { self.finishes() }
   self.rounds()
   let (told, turns) : (Array[String], Array[String]) = ([], [])
+  let names = self.names.keys()
+  names.sort()
   for i, next in ["", "go on", "and on"] {
     if next != "" { dreg_insert_incoming(self.a.db, "p", false, 90 + i, next, self.now()) }
     let parts = self.begins(turns).split("<message ")
     let said : Array[String] = []
-    for words in vh_words("one") {
-      for part in parts { if part.contains(words) { said.push(words.split(" ")[0] + (if part.contains("You may have read this already") { "?" } else { "" })) } }
-    }
+    for x in names { for words in vh_words(x) {
+      for part in parts { if part.contains(words) { said.push((if x == "one" { "" } else { x + " " }) + words.split(" ")[0] + (if part.contains("You may have read this already") { "?" } else { "" })) } }
+    } }
     told.push(said.join(" "))
   }
   self.a.close()
@@ -71,20 +74,38 @@ fn vh_tells(w : World, rows : Array[(String, Array[(String, String)])]) -> Unit 
 test "vibe handover: what it read while the store took no note of that is told again at most once, as one that it may have read" (w : World) {
   let handed_on = [("owed", "words?"), ("marks, notices", ""), ("all", "note letter words?")]
   vh_tells(w, [
-    // (its station wrote it itself: noted with the rest of that write or not at all)
-    ("one, one taken, refuse, one read, handed, take", [("owed, marks, notices", "words?"), ("all", "note letter words?")]),
+    ("one, one taken, refuse, one read, handed, take", handed_on),
     ("one, one taken, handed, refuse, one read, handed, take", handed_on),
-    ("refuse, one, one taken, one read, handed, take", [("owed, marks", "words?"), ("notices", ""), ("all", "note letter words?")]),
+    ("refuse, one, one taken, one read, handed, take", handed_on),
     ("refuse, one, one taken, handed, one read, handed, take", handed_on),
-    ("one, one taken, refuse, one read, handed, handed, take", [("owed", "words?"), ("marks, notices", "job? wake? words?"), ("all", "note letter job? wake? words?")]),
-    ("one, one taken, handed, refuse, one read, killed, take", [("owed", "words?"), ("marks, notices", ""), ("all", "job? wake? words? room?")]),
-    ("one, one taken, handed, refuse, one read, over, take", [("owed", "words?"), ("marks, notices", "note letter"), ("all", "note letter words?")]),
-    ("one, one taken, handed, refuse, one read, fail, take", [("owed", "held: words?"), ("marks, notices", "held: note letter job? wake? room?"), ("all", "held: note letter job? wake? words? room?")]),
+    ("one, one taken, refuse, one read, handed, handed, take", [("owed", "words?"), ("marks, notices", "job? wake?"), ("all", "note letter job? wake? words?")]),
+    ("one, one taken, handed, refuse, one read, killed, take", [("owed, all", "words?"), ("marks, notices", "")]),
+    ("one, one taken, handed, refuse, one read, over, take", [("owed", "words?"), ("marks, notices", ""), ("all", "note letter words?")]),
+    ("one, one taken, handed, refuse, one read, fail, take", [("owed", "held: words?"), ("marks, notices", ""), ("all", "held: note letter words?")]),
+    // (its agent went: nothing says whether that kept what it read)
+    ("one, one taken, handed, one read, gone", [("", "job? wake? words? room?")]),
+    ("one, one taken, handed, refuse, one read, gone, take", [("owed, marks, notices", "job? wake? words? room?"), ("all", "held: note letter job? wake? words? room?")]),
+    ("refuse, one, one taken, handed, one read, handed, take, gone", [("owed, marks, notices", "job? wake? words? room?"), ("all", "note letter job? wake? words? room?")]),
     ("one, handed, refuse, one read, fail, take", [("owed, marks, notices, all", "held: note letter job? wake? words? room?")]),
-    ("one, one taken, handed, refuse, one read, stop, take", [("owed", "held: words?"), ("marks, notices", "held: job? wake? room?")]),
-    ("one, one taken, killed, refuse, one read, handed, take", [("owed", "job? wake? words?"), ("marks, notices", "job? wake?"), ("all", "note letter job? wake? words?")]),
+    ("one, one taken, handed, refuse, one read, stop, take", [("owed", "held: words?"), ("marks, notices", "")]),
+    ("one, one taken, handed, refuse, one read, limit, take", [("owed", "held: words?"), ("marks, notices", ""), ("all", "held: note letter words?")]),
+    ("one, one taken, killed, refuse, one read, handed, take", [("owed", "words?"), ("marks, notices", "job? wake?"), ("all", "note letter job? wake? words?")]),
     ("one, one taken, killed, refuse, one read, over, take", [("owed", "words?"), ("marks, notices", ""), ("all", "note letter words?")]),
-    ("one, one taken, killed, refuse, one read, fail, take", [("owed", "held: job? wake? words?"), ("marks, notices", ""), ("all", "held: note letter job? wake? words?")]),
+    ("one, one taken, killed, refuse, one read, fail, take", [("owed", "held: words?"), ("marks, notices", ""), ("all", "held: note letter words?")]),
+    // (what people said is noted whatever the store takes of the station's own words that came with it, of however many writes)
+    ("one, one taken, two, two taken, three, three taken, handed, refuse, one read, two read, three read, over, take", [("marks, notices", ""), ("owed", "words? three words? two words?")]),
+    ("one, one taken, two, two taken, three, three taken, handed, refuse, one read, two read, three read, stop, take", [("marks, notices", ""), ("owed", "held: words? three words? two words?")]),
+    ("one, one taken, two, two taken, three, three taken, handed, refuse, one read, two read, three read, fail, take", [("marks, notices", ""), ("owed", "held: words? three words? two words?")]),
+    ("one, one taken, two, two taken, three, three taken, handed, refuse, one read, two read, three read, limit, take", [("marks, notices", ""), ("owed", "held: words? three words? two words?")]),
+    // (and of each write that it read since as the next process has the turn, one of them read and not noted before)
+    ("one, one taken, two, two taken, three, three taken, handed, refuse, one read, handed, take, two read, three read", [("marks, notices", ""), ("owed", "words?")]),
+    ("one, one taken, two, two taken, three, three taken, handed, refuse, one read, two read, handed, take, three read, over", [("marks, notices", ""), ("owed", "words? two words?")]),
+    // (so is what this process wrote it in a turn that it took up)
+    ("one, one taken, handed, one read, two, two taken, refuse, two read, handed, take", [("owed", "two words?"), ("marks, notices", ""), ("all", "two note two letter two words?")]),
+    ("one, one taken, handed, one read, two, two taken, refuse, two read, over, take", [("owed", "two words?"), ("marks, notices", ""), ("all", "two note two letter two words?")]),
+    ("one, one taken, handed, one read, two, two taken, refuse, two read, stop, take", [("owed", "held: two words?"), ("marks, notices", "")]),
+    ("one, one taken, handed, one read, two, two taken, refuse, two read, limit, take", [("owed", "held: two words?"), ("marks, notices", ""), ("all", "held: two note two letter two words?")]),
+    ("one, one taken, handed, two, two taken, refuse, one read, two read, killed, take", [("owed", "words? two words?"), ("marks, notices", ""), ("all", "words? two job? two wake? two words?")]),
     // (its station has the turn all along: of what is in memory alone nothing says that it was read)
     ("one, one taken, refuse, one read, over, take", [("owed, all", "note letter words? room"), ("marks, notices", "note letter room")]),
     ("one, one taken, refuse, one read, fail, take", [("owed, marks, notices, all", "held: note letter job? wake? words? room")]),
@@ -99,7 +120,7 @@ test "vibe handover: a turn that a limit ends with nothing done gives back all t
     ("one, one taken, refuse, one read, limit, take", [("owed, marks, notices, all", "held: note letter job? wake? words? room")]),
     ("one, one taken, handed, one read, limit", [("", "")]),
     ("one, one taken, handed, refuse, one read, take, limit", [("owed, marks, notices, all", "")]),
-    ("one, one taken, refuse, one read, handed, take, limit", [("owed, marks, notices", "held: words?"), ("all", "note letter words?")]),
+    ("one, one taken, refuse, one read, handed, take, limit", [("owed", "held: words?"), ("marks, notices", ""), ("all", "note letter words?")]),
   ])
 }
 
@@ -184,13 +205,35 @@ test "vibe handover: one told again into a turn under way is told no more once i
 test "vibe handover: a message that it read is not said to be unread while the store takes no note of what came with that" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
-  let t = vh_turn(w, "shown-read", 1)
+  // (with the station's own notices beside it, or with what its chat is owed alone)
+  for beside in [true, false] {
+    let at = "notices beside it " + beside.to_string() + ": "
+    let t = vh_turn(w, "shown-read-" + beside.to_string(), 1)
+    t.full = "owed"
+    if beside { t.does("one") } else {
+      dreg_insert_incoming(t.a.db, "p", false, 10, "note one", t.now())
+      t.a.ends("c", "one", at=t.now())
+      t.gives("one")
+    }
+    t.does("one taken, handed")
+    sched_must(t.run.unread_threads.length() == 1, at + "it has yet to read it")
+    t.does("refuse, one read")
+    sched_must(t.run.unread_threads.length() == 0, at + "it read it")
+    sched_must(t.run.queue.written.length() == 1, at + "what its chat is owed is left to note")
+    t.does("take")
+    let told = t.tells()
+    sched_must(told == "", at + "told again: " + told)
+  }
+}
+
+test "vibe handover: a write that held only how a turn of a chat it leads ended, read while the store took no note of that, is noted as the next process starts" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let t = vh_turn(w, "owed-alone", 1)
   t.full = "owed"
-  t.does("one, one taken, handed")
-  sched_must(t.run.unread_threads.length() == 1, "it has yet to read it")
-  t.does("refuse, one read")
-  sched_must(t.run.unread_threads.length() == 0, "it read it")
-  t.does("take")
+  t.a.ends("c", "one", at=t.now())
+  t.gives("one")
+  t.does("one taken, refuse, one read, handed and takes")
   let told = t.tells()
   sched_must(told == "", "told again: " + told)
 }

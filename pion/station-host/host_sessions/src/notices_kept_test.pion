@@ -380,7 +380,7 @@ test "notices_kept: what a station from before told while it had the chat is not
     debug_assert(nk_rows(db) == (if known { 3 } else { 2 }), "rows")
     db.close()
   }
-  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: [], kept_sends: [], account_leases: [], owed_ends: [], notices_kept: true, chat_stops: [] })
+  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: [], kept_sends: [], account_leases: [], owed_ends: [], notices_kept: true, chat_stops: [], notices_gone: [] })
   debug_assert(station_sessions_host::decode_handover_json(text) is Ok(f) && f.notices_kept && station_sessions_host::decode_handover_json("{\"sessions\":[]}") is Ok(g) && !g.notices_kept, text)
 }
 

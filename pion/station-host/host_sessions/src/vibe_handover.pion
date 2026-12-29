@@ -94,9 +94,10 @@ fn with_vibe_handover_refs(db : sql_db::Db, owner : TurnOwner, handed : Map[Stri
             }
             // Keep the legacy unread marks below. New hosts also need the uncommitted
             // input for each delivery so that a read after takeover commits it once.
-            if vpr_count > 0 && vpr_count == run.queue.written.length() {
+            let unread = run.queue.unread()
+            if vpr_count > 0 && vpr_count == unread.length() {
               let refs : Array[base_codec::Json] = []
-              for b in run.queue.written {
+              for b in unread {
                 let fields : Array[(String, base_codec::Json)] = []
                 vibe_pending_fields(fields, b.pending)
                 refs.push(base_codec::json_obj(fields))
@@ -248,10 +249,10 @@ fn vibe_notices_again(db : sql_db::Db, owner : TurnOwner, key : String, handed :
   for x in handed {
     if run.vibe_has(x.write) {
       if notices.owed_unread(x) { notices.had.push(OwedHad::{ key, turn: run.turn, note: x, at }) } else { theirs.push(x) }
-    } else if x.write.starts_with(WRITE_READ) && x.owed_id() == "" {
+    } else if x.write.starts_with(WRITE_READ) {
       let name = x.write.slice(WRITE_READ.length(), x.write.length())
-      notices.left_with(key, [notices.unread_again(key, HandedNotice::{ ..x, write: name }, run.turn, at)])
-      let _ = notices.kept_read_named(db, key, run.turn, name, at)
+      if x.owed_id() == "" { notices.left_with(key, [notices.unread_again(key, HandedNotice::{ ..x, write: name }, run.turn, at)]) } else { rest.push(x) }
+      let _ = owed_read_named(db, notices, key, run.turn, name, at, numbered=true)
     } else { rest.push(x) }
   }
   if notices.had.length() > had && notices.lacks_had(db, key) { notices.unsaved_had = Some(db) }
