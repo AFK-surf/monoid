@@ -289,11 +289,17 @@ test "only a region refusal routes the profile action to the station environment
   let profile = ",\"profile\":\"subscription\""
   let refused = ncc_msg(1, "provider failure", code="{\"key\":\"station.notice.refused\",\"failed\":true}", extra=profile)
   let auth = ncc_msg(1, "login failure", code="{\"key\":\"station.notice.auth\",\"failed\":true}", extra=profile)
-  for lang in ["en", "zh"] {
+  for lang in ["en", "zh", "zh-TW", "ja", "ko"] {
     let proxy = ncc_notice(ncc_chat([refused], lang)[0])
     ncc_must(j_str(proxy, "proxyAction") != "" && j_str(proxy, "profileAction") == "", "missing proxy action in " + lang)
     let bare = ncc_msg(1, "provider failure", code="{\"key\":\"station.notice.refused\",\"failed\":true}")
     ncc_same(j_str(ncc_notice(ncc_chat([bare], lang)[0]), "proxyAction"), j_str(proxy, "proxyAction"), "no profile")
+    for extra in ["", ",\"profile\":\"\"", profile] {
+      let old = ncc_msg(1, "⚠️ " + i18n::tr(lang, "station.notice.refused"), extra=extra)
+      let notice = ncc_notice(ncc_chat([old], lang)[0])
+      ncc_same(j_str(notice, "proxyAction"), j_str(proxy, "proxyAction"), "legacy refusal in " + lang)
+      ncc_must(base_codec::json_get(notice, "linkAt") is None, "legacy profile link in " + lang)
+    }
     let login = ncc_notice(ncc_chat([auth], lang)[0])
     ncc_must(j_str(login, "proxyAction") == "" && j_str(login, "profileAction") != "", "misrouted sign-in in " + lang)
   }

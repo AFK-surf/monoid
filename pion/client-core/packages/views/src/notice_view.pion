@@ -125,6 +125,21 @@ let PROFILE_ACTIONS : Array[ProfileAction] = [
     lang: "en",
     refused: true,
   },
+  ProfileAction::{
+    said: ["模型服務不支援此 station 所在地區：設定代理伺服器"], // non-ui: the station's words, matched on input
+    lang: "zh-TW",
+    refused: true,
+  },
+  ProfileAction::{
+    said: ["モデルサービスがこの station の地域に対応していません：プロキシを設定してください"], // non-ui: the station's words, matched on input
+    lang: "ja",
+    refused: true,
+  },
+  ProfileAction::{
+    said: ["모델 서비스가 이 station의 지역을 지원하지 않습니다: 프록시 설정"], // non-ui: the station's words, matched on input
+    lang: "ko",
+    refused: true,
+  },
 ]
 
 /// A profile's notice as a chat says it: what happened (its profile named where it is known), what to do after, and the

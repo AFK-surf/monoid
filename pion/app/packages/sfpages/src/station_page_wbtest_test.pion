@@ -5124,19 +5124,30 @@ test "station sensors show complete readings on narrow screens and hide when emp
 }
 
 ///|
-test "the proxy target opens the station variables on a phone, including on a mounted page" {
-  for mounted in [false, true] {
-    let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=844.0, ready=fn() {
-      settings::station_parts.put("ws1/st1", "settings")
-      if !mounted { station_env_open.put("ws1/st1", .FromProxy) }
-    })
-    t.run_for(ui::move_most_ms)
-    if mounted {
-      station_env_open.put("ws1/st1", .FromProxy)
+fn station_proxy_visible(t : ui::Tester, h : Double) -> Bool {
+  collections::arr_iter(t.semantics()).any(fn(n) {
+    n.role is .TextField && n.value.starts_with("HTTPS_PROXY=") && n.rect.1 >= 0.0 && n.rect.1 + n.rect.3 <= h
+  })
+}
+
+///|
+test "the proxy target brings the actual editor into view on a fresh or scrolled page" {
+  for size in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = size
+    for mounted in [false, true] {
+      let t = setting_tester(.Station("ws1/st1"), w, platform=platform, h=h, ready=fn() {
+        settings::station_parts.put("ws1/st1", "settings")
+        if !mounted { station_env_open.put("ws1/st1", .FromProxy) }
+      })
       t.run_for(ui::move_most_ms)
+      if mounted {
+        t.wheel(w / 2.0, h / 2.0, 240.0)
+        t.run_for(ui::move_most_ms)
+        station_env_open.put("ws1/st1", .FromProxy)
+        t.run_for(ui::move_most_ms)
+      }
+      if !station_proxy_visible(t, h) { panic("proxy editor out of view on platform " + platform.to_string() + " mounted=" + mounted.to_string()) }
     }
-    if t.find("Agent 环境变量") is Option::None { panic("missing agent variables") }
-    if !collections::arr_iter(t.semantics()).any(fn(n) { n.role is .TextField && n.rect.1 >= 0.0 && n.rect.1 < 844.0 }) { panic("no variables editor in view") }
   }
 }
 
@@ -5153,4 +5164,34 @@ test "the proxy target on an offline station shows only the saved variables" {
   })
   t.run_for(ui::move_most_ms)
   if t.find("HTTPS_PROXY") is Option::None || calls.contains("agentEnv.form.open") || !t.all(.TextField).is_empty() { panic("expected read-only proxy snapshot") }
+}
+
+///|
+test "Set proxy brings a scrolled station back to the editor on each click" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::account_pages_over(sffixture::fixture("settings"))
+  settings::station_parts.put("ws1/st1", "settings")
+  let t = station_part_tester(fn(p) {
+    let here = MessageNodeHere::{
+      station: "ws1/st1", session: "s1", view: fn() { nt_view() }, width: fn() { 1280.0 },
+      tips: sf::TipLayer::new(fn() { Some(p) }), stint: fn() { 0 }, jump: Option::None, picture: Option::None,
+    }
+    let m = nt_msg(words="Region unavailable", failed=true, state="stopped", proxy_action="Set proxy")
+    message_standing_node(p, nt_src(), here, fn() { Some(m) }, fn() { Option::None }, sf::LiveMap::new(), sf::LiveMap::new())
+    p.box(fn(page) { setting_made(page, src, .Station("ws1/st1"), fn() { 1280.0 }) }, loc="src/sfpages/station_page_wbtest_test.pion@stillfail") |> ignore
+  }, w=1280.0, h=800.0, platform=0)
+  t.run_for(ui::move_most_ms)
+  for delta in [4000.0, -4000.0] {
+    t.wheel(640.0, 420.0, delta)
+    t.run_for(ui::move_most_ms)
+    if station_proxy_visible(t, 800.0) { panic("the editor should be out of view before the click") }
+    nt_click(t, "Set proxy")
+    if !(station_env_open.get("ws1/st1") is Some(.InPlace)) { panic("the page did not consume the scroll request") }
+    if !station_proxy_visible(t, 800.0) { panic("Set proxy did not reveal the station variables") }
+  }
 }

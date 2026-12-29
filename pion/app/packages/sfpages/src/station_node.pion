@@ -250,7 +250,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   let has_drive_now = signals::computed(fn(_) { station_has_drive(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let moving_shown_now = signals::computed(fn(_) { station_moving_shown(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let has_safe_mode_now = signals::computed(fn(_) { match s() { Some(sv) => sv.safe_mode_block is Some(_); Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
-  let settings_keys_now = signals::computed(fn(_) { station_settings_keys(s(), manager, proxy=station_env_open.get(address) is Some(.FromProxy)) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  let settings_keys_now = signals::computed(fn(_) { station_settings_keys(s(), manager) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   // (a serverless one asleep or being woken: said so in the place of its connection diagnostics; in its bones nothing is read)
   let asleep_now = signals::computed(fn(_) { if bones is Option::None { station_asleep_read(core, here(), address, id_of(), online_of()) } else { "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let term_offered = fn() { (core.terminals_on)() && has_terminal_now.get() }
@@ -426,6 +426,23 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
         sf::waiting_node(b, fn(w) { block(w, key) }, note=fn() { sf::WaitNote::{ reading: true, text: if key == "parts" { wait } else { "" }, failing: [] } }, loc="src/sfpages/station_node.pion@stillfail")
         Option::None => block(b, key)
       }
+    }, on_list=fn(list, bring) {
+      // Consume the request only on the real settings page. A later manual scroll must stay where the user left it.
+      if bones is Option::None {
+        let requested = fn() {
+          station_env_open.get(address) is Some(.FromProxy) && part() == "settings" && blocks().contains("system")
+        }
+        list.reacts(requested, fn(pending) {
+          if pending {
+            list.after_layout(fn() {
+              if requested() {
+                station_env_open.put(address, .InPlace)
+                bring("system")
+              }
+            }) |> ignore
+          }
+        })
+      }
     }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, head=fn(h) { station_head_node(h, core, here, s, host, manager, bones is Some(_), stint, tips) }, actions=fn(a) {
       if bones is Option::None {
         station_actions_node(a, core, here, s, fn() { local_stopped_in(address, host.get()) }, manager, tips)
@@ -531,10 +548,10 @@ fn station_overview_keys_by(online : Bool, silent : Bool, has_host : Bool, conso
 ///|
 /// The keys of its 设置's parts (station_settings'), those it has now. Away, a banner saying it is a read-only snapshot
 /// followed by cached software, permissions and runtime settings (no restore offers or active logins).
-fn station_settings_keys(s : Option[core_bus::TypedStationView], manager : Bool, proxy~ : Bool = false) -> Array[String] {
+fn station_settings_keys(s : Option[core_bus::TypedStationView], manager : Bool) -> Array[String] {
   guard s is Some(sv) else { return ["offline", "software"] }
   let online = sv.online
-  let mut out = if online {
+  let out = if online {
     if manager && sv.legacy_origin.unwrap_or("") != "" { ["cloudOrigin", "software"] } else { ["software"] }
   } else {
     ["offline", "software"]
@@ -554,11 +571,7 @@ fn station_settings_keys(s : Option[core_bus::TypedStationView], manager : Bool,
         Option::None => false
       }
       if has_env || has_search || o.diagnostics is Some(_) || o.elevation is Some(_) || o.screen_service is Some(_) || o.auto_chats is Some(_) {
-        if proxy && has_env {
-          out = collections::arr_concat(["system"], out)
-        } else {
-          out.push("system")
-        }
+        out.push("system")
       }
       // How its chats go on once their prompt cache is over (station_context's)
       if o.context is Some(_) {

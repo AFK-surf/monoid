@@ -409,7 +409,9 @@ impl collections::MapKey for PageItem {
 /// drawing skipped while it is out of sight, and shows again as it is scrolled back with nothing of it made again; one
 /// gone from `keep_alive()` or from `blocks()` goes as any other. A key `keep_alive()` gives is made at once, even out of
 /// sight (as the page opens too): a page that makes a block only as it is scrolled to gives its key only once made.
-pub fn page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back~ : () -> Unit, frame? : () -> PageFrame, lead? : () -> String, about? : () -> String, actions? : (view::View) -> Unit, said? : (PageSaid) -> Unit, width? : () -> Double, scroll? : view::Scroll, tips? : TipLayer, head? : (view::View) -> Unit, near_foot? : (Double, () -> Bool, () -> Unit), small? : () -> String, back_as? : () -> String, reused? : (String) -> Option[Int], make_reused? : (view::View, Int, () -> String) -> Unit, curtain? : (String) -> Bool, reorders? : (String) -> Bool, keep_alive? : () -> Array[String]) -> Unit {
+/// `on_list` receives the list view and a function to bring a block to the top, under the page bar.
+/// Bind requests to that view so they stop when the page changes between narrow and wide layouts.
+pub fn page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back~ : () -> Unit, frame? : () -> PageFrame, lead? : () -> String, about? : () -> String, actions? : (view::View) -> Unit, said? : (PageSaid) -> Unit, width? : () -> Double, scroll? : view::Scroll, tips? : TipLayer, head? : (view::View) -> Unit, near_foot? : (Double, () -> Bool, () -> Unit), small? : () -> String, back_as? : () -> String, reused? : (String) -> Option[Int], make_reused? : (view::View, Int, () -> String) -> Unit, curtain? : (String) -> Bool, reorders? : (String) -> Bool, keep_alive? : () -> Array[String], on_list? : (view::View, (String) -> Unit) -> Unit) -> Unit {
   let frame = match frame { Some(x) => x, None => fn() { no_frame } }
   let lead = match lead { Some(x) => x, None => fn() { "" } }
   let about = match about { Some(x) => x, None => fn() { "" } }
@@ -456,9 +458,9 @@ pub fn page_node(v : view::View, title : () -> String, blocks : () -> Array[Stri
     }
     match l {
       .Narrow =>
-      narrow_page_node(p, title, blocks, block, on_back, frame, lead, actions, scroll, head, near_foot, small, reused, make_reused, curtain?=curtain, reorders?=reorders, keep_alive?=keep_alive, loc="src/controls/page_node.pion@ui")
+      narrow_page_node(p, title, blocks, block, on_back, frame, lead, actions, scroll, head, near_foot, small, reused, make_reused, curtain?=curtain, reorders?=reorders, keep_alive?=keep_alive, on_list?=on_list, loc="src/controls/page_node.pion@ui")
       Look::Wide =>
-      wide_page_node(p, title, blocks, block, on_back, frame, lead, actions, scroll, about, tips, head, near_foot, reused, make_reused, curtain?=curtain, reorders?=reorders, keep_alive?=keep_alive, loc="src/controls/page_node.pion@ui")
+      wide_page_node(p, title, blocks, block, on_back, frame, lead, actions, scroll, about, tips, head, near_foot, reused, make_reused, curtain?=curtain, reorders?=reorders, keep_alive?=keep_alive, on_list?=on_list, loc="src/controls/page_node.pion@ui")
     }
   }, loc="src/controls/page_node.pion@ui")
   // (its own layer only where it has what is for by a mark to say: nothing over a page that has none)
@@ -581,7 +583,7 @@ pub fn ground_row_node(parent : view::View, make : (view::View) -> Unit, loc~ : 
 /// frame's room at its foot; each part made only while it shows (as narrow_list's old list builds only the rows in
 /// view).
 
-fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back : () -> Unit, frame : () -> PageFrame, lead : () -> String, actions : Option[(view::View) -> Unit], scroll : view::Scroll, head : Option[(view::View) -> Unit], near_foot : Option[(Double, () -> Bool, () -> Unit)], small : () -> String, reused : Option[(String) -> Option[Int]], make_reused : Option[(view::View, Int, () -> String) -> Unit], curtain? : (String) -> Bool, reorders? : (String) -> Bool, keep_alive? : () -> Array[String], loc~ : String = "") -> Unit {
+fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[String], block : (view::View, String) -> Unit, on_back : () -> Unit, frame : () -> PageFrame, lead : () -> String, actions : Option[(view::View) -> Unit], scroll : view::Scroll, head : Option[(view::View) -> Unit], near_foot : Option[(Double, () -> Bool, () -> Unit)], small : () -> String, reused : Option[(String) -> Option[Int]], make_reused : Option[(view::View, Int, () -> String) -> Unit], curtain? : (String) -> Bool, reorders? : (String) -> Bool, keep_alive? : () -> Array[String], on_list? : (view::View, (String) -> Unit) -> Unit, loc~ : String = "") -> Unit {
   // (a head of its own under back: back's line its first, what the page does at that line's end, own_head's)
   let pushed_narrow = fn() {
     let f = frame()
@@ -644,6 +646,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
     // (what stands over it (a status bar) coming to another height after the page is laid out while it is at its top:
     // its top brought to the top again, back and its title under it, never held where it was read, under the bar)
     let place : view::ListPlace[PageItem] = view::ListPlace::new()
+    if on_list is Some(bind) { bind(sc, fn(key) { place.bring(.Block(key)) }) }
     let top_was = signals::ref_new(signals::untracked(fn() { frame().top }))
     sc.reacts(fn() { frame().top }, fn(top) {
       if top != top_was.v {
