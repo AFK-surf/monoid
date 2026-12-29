@@ -561,6 +561,9 @@ fn execute_cross_station_handoff_with(
         ("reason", base_codec::json_str(job.reason)), ("triggeringMessages", owed),
       ])
     }
+    if read_fn is Some(read) && handoff_threads_ours(job.here, threads_json, read) is Err(e) {
+      return fail_why("route switch failed: " + e, false, if is_route_conflict_error(e) { "" } else { "target_unreachable" })
+    }
     if !handoff_write_json(out_path, record("preparing", "", "")) { return fail(not_kept, false) }
     let wire_speed = handoff_wire_speed_for(probed, to_id, job.runtime, job.reason, job.speed, job.fast, strip_stale_mar_fast)
     let wire_fast = if strip_stale_mar_fast { None } else if wire_speed.trim() == "standard" { Some(false) } else { job.fast }
@@ -624,8 +627,9 @@ fn execute_cross_station_handoff_with(
     let routing = record("routing", target_session, target_link)
     if !handoff_write_json(out_path, routing) { return called_off(not_kept, "", to_id) }
     let mut route_err = ""
+    let switched : Array[base_codec::Json] = []
     for t in job.threads {
-      match route_fn(t.connect, t.channel, t.thread_ts, to_id, job.here) { Ok(_) => (); Err(e) => { route_err = e; break } }
+      match route_fn(t.connect, t.channel, t.thread_ts, to_id, job.here) { Ok(_) => switched.push(threads_json[switched.length()]); Err(e) => { route_err = e; break } }
     }
     if route_err != "" {
       let conflict = is_route_conflict_error(route_err)
@@ -633,7 +637,7 @@ fn execute_cross_station_handoff_with(
         read: read_fn.unwrap_or(fn(_ : String, _ : String) -> Result[String, String] { Err("not known") }),
         switch: fn(ch : String, tts : String, station : String, from : String) -> Result[Unit, String] { route_fn(job.connect, ch, tts, station, from) },
       }
-      match handoff_threads_stand(job.here, to_id, threads_json, routes, refused=conflict) {
+      match handoff_threads_stand(job.here, to_id, if conflict { switched } else { threads_json }, routes, refused=conflict) {
         There => ()
         Here => return called_off("route switch failed: " + route_err, if conflict { "" } else { "target_unreachable" }, to_id)
         Untold => return fail("route switch failed (pending recovery): " + route_err, true)

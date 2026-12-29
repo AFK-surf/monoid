@@ -39,7 +39,7 @@ fn hk_next_job(owner : TurnOwner) -> Option[HandoffPoolJob] {
 }
 
 test "handoff_keeper: a move of threads stands as who keeps their routes says of all, and only then is one that was switched taken back" {
-  // (where each is, whether their keeper refused to switch one, how the move from a to b stands, and where each is then)
+  // (where each is, whether their keeper refused to switch one more, how the move from a to b stands, and where each is then)
   for row in [
     ("b b", false, "there: b b"),
     ("c b", false, "there: c b"),
@@ -61,6 +61,8 @@ test "handoff_keeper: a move of threads stands as who keeps their routes says of
     let at = before.split(" ")
     let threads : Array[base_codec::Json] = []
     for i in 0..<at.length() { threads.push(base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str((i + 1).to_string()))])) }
+    // (it begins only where each is this station's)
+    debug_assert(handoff_threads_ours("a", threads, hk_routes(at).read).is_ok() == (before == "a a"), before + ": whether it may begin")
     let stands = match handoff_threads_stand("a", "b", threads, hk_routes(at), refused~) { There => "there: "; Here => "here: "; Untold => "untold: " }
     debug_assert(stands + at.join(" ") == want, before + (if refused { ", one refused" } else { "" }) + ": " + stands + at.join(" "))
   }
@@ -294,16 +296,21 @@ test "handoff_keeper: a move of threads that the other station did not answer is
 
 test "handoff_keeper: a move whose last switch was not answered goes on, or is taken back, as soon as their keeper says whose the threads are" (w : World) {
   station_sys::set_world(w)
-  // (whose the last is then, what comes of the move, and what each station has)
+  // (whose the last is then, what comes of the move, what each station has, and whose the last and the first are)
   for row in [
-    ("st2", "goes on", "handed:ws1: nothing", "ws1: 1 2"),
-    ("st1", "taken back", "ws1: 2", "none: nothing"),
-    ("?", "held", "ws1: 2", "ws1: nothing"),
-    // (it was st2's before this one asked, by another move: its keeper says no)
-    ("st2 before", "taken back", "ws1: 2", "none: nothing"),
+    ("st2", "goes on", "handed:ws1: nothing", "ws1: 1 2", "st2 st2"),
+    ("st1", "taken back", "ws1: 2", "none: nothing", "st1 st1"),
+    ("?", "held", "ws1: 2", "ws1: nothing", "st1 st2"),
+    // (another move takes it to st2 as this one asks: its keeper says no, and it stays there)
+    ("st2 since", "taken back", "ws1: 2", "none: nothing", "st2 st1"),
+    // (it was st2's before, or its keeper does not say whose it is: nothing of the chat goes there)
+    ("st2 before", "nothing", "ws1: 2", "none: nothing", "st2 st1"),
+    ("? before", "nothing", "ws1: 2", "none: nothing", "st1 st1"),
   ] {
-    let (last, comes, here, there) = row
+    let (last, comes, here, there, whose) = row
     let m = hg_move("unanswered")
+    if last == "st2 before" { m.at.set("om_1", "st2") }
+    let mut asked = false
     let owner = hs_owner(m.dir)
     let engine = r2_test_engine(m.dir, owner.events)
     ho_happens(m.store.db, owner, "1 ( 2")
@@ -312,14 +319,15 @@ test "handoff_keeper: a move whose last switch was not answered goes on, or is t
       m.job(w, owner),
       fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] { m.asked(w, req) },
       fn(_ : String, ch : String, ts : String, station : String, from : String) -> Result[Unit, String] {
-        if last == "st2 before" {
+        asked = true
+        if last == "st2 since" {
           if ts == "om_1" && from == "st1" { m.at.set(ts, "st2") }
           return (routes.switch)(ch, ts, station, from)
         }
         if ts == "om_2" || last == "st2" { (routes.switch)(ch, ts, station, from)? }
         if ts == "om_2" { Ok(()) } else { Err("peer request timed out; execution may have happened") }
       },
-      read_fn=Some(fn(ch : String, ts : String) -> Result[String, String] { if last == "?" { Err("no answer") } else { (routes.read)(ch, ts) } }),
+      read_fn=Some(fn(ch : String, ts : String) -> Result[String, String] { if last == "? before" || last == "?" && asked { Err("no answer") } else { (routes.read)(ch, ts) } }),
     )
     // (no turn begins here with what waits)
     if !out.ok { host_runtime::cancel(owner.stop) }
@@ -331,7 +339,8 @@ test "handoff_keeper: a move whose last switch was not answered goes on, or is t
       None => if moving_here(owner, "s-1") { "held" } else { "nothing" }
     }
     debug_assert(came == comes && hg_has(m.store.db) == here && hg_has(m.st2.db) == there, last + ": " + came + "; here " + hg_has(m.store.db) + "; there " + hg_has(m.st2.db))
-    debug_assert(came == "held" || m.at.get("om_1") == m.at.get("om_2"), last + ": all of them one station's")
+    let at = m.at.get("om_1").unwrap_or("") + " " + m.at.get("om_2").unwrap_or("")
+    debug_assert(at == whose, last + ": whose they are: " + at)
     engine.close()
     m.end()
   }

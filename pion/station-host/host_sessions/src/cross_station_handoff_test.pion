@@ -575,7 +575,7 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
     fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] {
       Err("thread route conflict: expected station-a, owned by station-x")
     },
-    read_fn=Some(fn(_ch : String, _ts : String) -> Result[String, String] { Ok("station-x") }),
+    read_fn=Some(fn(_ch : String, _ts : String) -> Result[String, String] { Ok("station-a") }),
   )
   debug_assert(!out2.ok && !out2.retain_in_flight && out2.to == "station-b" && out2.handoff_id != "" && !tried_c, "CAS conflict must call the handoff to B off and stop without trying C: " + out2.error)
 

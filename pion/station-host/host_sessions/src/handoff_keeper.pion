@@ -127,8 +127,18 @@ enum HandoffStand {
   Untold
 }
 
-/// How the move of `threads` from `here` to `to` stands, as `routes` say. `refused`: their keeper would not switch one of them, which was
-/// not this station's any more. So none of them goes, whosever that one is by now.
+/// Whether each of `threads` is `here`'s still, as `read` says. A move asks it before anything of the chat goes: a switch that was not
+/// answered is judged by whose its thread is then, and one that was the target's all along would be taken for one that went.
+fn handoff_threads_ours(here : String, threads : Array[base_codec::Json], read : (String, String) -> Result[String, String]) -> Result[Unit, String] {
+  for th in threads {
+    let at = read(field(th, "channel"), field(th, "threadTs"))?
+    if at != here { return Err("thread route conflict: expected " + here + ", owned by " + (if at == "" { "nobody" } else { at })) }
+  }
+  Ok(())
+}
+
+/// How the move of `threads` from `here` to `to` stands, as `routes` say. `refused`: their keeper would not switch one more, which was not
+/// this station's any more. So the move does not go, and `threads` are those that it switched before that one.
 fn handoff_threads_stand(here : String, to : String, threads : Array[base_codec::Json], routes : HandoffRoutes, refused~ : Bool = false) -> HandoffStand {
   let there : Array[(String, String)] = []
   let mut ours = false
