@@ -364,35 +364,44 @@ fn Borrowing::take(self : Borrowing, owner : TurnOwner, profile : String, runtim
   }
 }
 
-// What the share actor answered: true when a turn may start now.
-fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
-  let mut any = false
-  let now = clock_now_ms(w)
+// Take pending lend replies without mutating `asked`/`lent`, so share events emitted before them
+// can be drained first while `HostRecovered` only clears older errors.
+fn Borrowing::take_replies(self : Borrowing) -> Array[host_mesh::PeerReply] {
+  let out : Array[host_mesh::PeerReply] = []
   while true {
     match self.replies.try_recv() {
-      Ok(Some(r)) => match self.asked.get(r.token) {
-        Some(key) => {
-          let _ = self.asked.remove(r.token)
-          let topping = self.topping.contains(r.token)
-          let _ = self.topping.remove(r.token)
-          if topping && r.result is Err(_) { self.unlent.set(key,true) } else { let _ = self.unlent.remove(key) }
-          let _ = self.lent_waited.remove(key)
-          match r.result {
-            Ok(a) => match prop(a.json(),"waitedMs") { Num(n,_) if n >= 0.0 => self.lent_waited.set(key,n.to_int64()); _ => () }
-            Err(_) => ()
-          }
-          self.lent.set(key,match r.result {
-            Ok(a) => { self.lent_expiry.set(key,json_int64_field(a.json(),"expiresAt")); Ok(field(a.json(),"token")) }
-            // (it goes on with the one it has, asked again at its next turn)
-            Err(_) if topping => Ok("")
-            Err(e) => Err(e)
-          })
-          self.lent_at.set(key,now)
-          any = true
-        }
-        None => ()
-      }
+      Ok(Some(r)) => out.push(r)
       _ => break
+    }
+  }
+  out
+}
+
+fn Borrowing::apply_replies(self : Borrowing, w : World, replies : Array[host_mesh::PeerReply]) -> Bool {
+  let mut any = false
+  let now = clock_now_ms(w)
+  for r in replies {
+    match self.asked.get(r.token) {
+      Some(key) => {
+        let _ = self.asked.remove(r.token)
+        let topping = self.topping.contains(r.token)
+        let _ = self.topping.remove(r.token)
+        if topping && r.result is Err(_) { self.unlent.set(key,true) } else { let _ = self.unlent.remove(key) }
+        let _ = self.lent_waited.remove(key)
+        match r.result {
+          Ok(a) => match prop(a.json(),"waitedMs") { Num(n,_) if n >= 0.0 => self.lent_waited.set(key,n.to_int64()); _ => () }
+          Err(_) => ()
+        }
+        self.lent.set(key,match r.result {
+          Ok(a) => { self.lent_expiry.set(key,json_int64_field(a.json(),"expiresAt")); Ok(field(a.json(),"token")) }
+          // (it goes on with the one it has, asked again at its next turn)
+          Err(_) if topping => Ok("")
+          Err(e) => Err(e)
+        })
+        self.lent_at.set(key,now)
+        any = true
+      }
+      None => ()
     }
   }
   let done_copilot : Array[String] = []
@@ -415,6 +424,11 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
   }
   for k in done_copilot { let _ = self.copilot_asking.remove(k) }
   self.drain_slots(now) || any
+}
+
+// What the share actor answered: true when a turn may start now.
+fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
+  self.apply_replies(w, self.take_replies())
 }
 
 fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {

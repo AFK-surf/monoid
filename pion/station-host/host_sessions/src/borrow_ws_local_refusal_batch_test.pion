@@ -1,0 +1,59 @@
+// Split from `borrow_ws_local_refusal_test.pion` to keep each test file under 800 lines.
+
+import "base_codec"
+import "host_upkeep"
+import "station_sys"
+
+test "borrow_ws_local_refusal: mark_borrow_unavailable drops stale queued check after batch flush failure" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = bpr_station("bwl-drop-check", ["s1"])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", bwl_cfg(dir).to_bytes()), "cfg")
+  let now_ms = clock_now_ms(w)
+  let clock = ActorClock::new(now_ms, 0L)
+  let (door, _) = br_make_door(dir)
+  for id in [BPR_PROFILE, "alt"] {
+    fo_set_status(db, id, "{\"state\":\"ok\",\"models\":[\"gpt-5\"],\"checkedAt\":" + now_ms.to_string() + "}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}")
+  }
+  // Queue stale ok check + newer quota for bp, and unrelated ok check + quota for alt.
+  door.tokens.status_writes.queue(
+    BPR_PROFILE,
+    Some(("{\"state\":\"ok\",\"detail\":\"ok\",\"models\":[\"gpt-5-queued\"],\"checkedAt\":" + (now_ms + 1L).to_string() + "}", Some(now_ms + 1L))),
+    Some(("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":42}]}", Some(now_ms + 1L))),
+    clock.now_mono(),
+  )
+  door.tokens.status_writes.queue(
+    "alt",
+    Some(("{\"state\":\"ok\",\"detail\":\"ok\",\"models\":[\"gpt-5-alt\"],\"checkedAt\":" + (now_ms + 1L).to_string() + "}", Some(now_ms + 1L))),
+    Some(("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":20}]}", Some(now_ms + 1L))),
+    clock.now_mono(),
+  )
+  // Force the batch flush transaction to fail on the unrelated profile `alt`.
+  debug_assert(db.exec("CREATE TRIGGER fail_alt_status BEFORE UPDATE ON profile_status WHEN NEW.profile = 'alt' BEGIN SELECT RAISE(ABORT, 'alt blocked'); END").is_ok(), "create trigger")
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  door.mark_borrow_unavailable(db, BPR_PROFILE, "example-peer", words, now_ms + 2L)
+  debug_assert(door.is_borrow_unavailable(db, BPR_PROFILE), "bp marked failed immediately")
+  match door.tokens.status_writes.rows.get(BPR_PROFILE) {
+    Some(row) => debug_assert(row.check_json.is_none() && row.quota_json.is_some(), "bp stale check dropped while quota kept")
+    None => panic("expected bp quota_json row kept in status_writes")
+  }
+  debug_assert(door.tokens.status_writes.rows.contains("alt"), "alt row kept in status_writes")
+  debug_assert(db.exec("DROP TRIGGER fail_alt_status").is_ok(), "drop trigger")
+  debug_assert(door.flush_status_writes(db, clock.now_mono() + 2000L) is Ok(2), "flush remaining rows")
+  debug_assert(door.tokens.status_writes.rows.length() == 0, "status_writes drained")
+  match status_of(db, BPR_PROFILE) {
+    (Some(c), Some(q)) => {
+      debug_assert(field(c, "state") == "failed", "bp stayed failed after delayed flush")
+      debug_assert(base_codec::json_stringify(prop(q, "windows")).contains("42"), "bp queued quota preserved")
+    }
+    _ => panic("missing bp status after flush")
+  }
+  match status_of(db, "alt") {
+    (Some(c), Some(q)) => {
+      debug_assert(field(c, "state") == "ok" && base_codec::json_stringify(prop(c, "models")).contains("gpt-5-alt"), "alt check preserved")
+      debug_assert(base_codec::json_stringify(prop(q, "windows")).contains("20"), "alt quota preserved")
+    }
+    _ => panic("missing alt status after flush")
+  }
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

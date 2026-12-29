@@ -55,6 +55,17 @@ fn PendingStatusWrites::drop(self : PendingStatusWrites, id : String) -> Unit {
   }
 }
 
+fn PendingStatusWrites::drop_check(self : PendingStatusWrites, id : String) -> Unit {
+  match self.rows.get(id) {
+    Some(row) if row.check_json.is_some() => {
+      if row.quota_json.is_none() { self.drop(id) } else {
+        self.rows.set(id, PendingStatusRow::{ quota_hour: row.quota_hour, check_json: None, quota_json: row.quota_json })
+      }
+    }
+    _ => ()
+  }
+}
+
 fn ProfileDoor::status_writes_delay(self : ProfileDoor, now_mono : Int64) -> Int64 {
   self.tokens.status_writes.delay(now_mono)
 }
