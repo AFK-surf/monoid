@@ -231,6 +231,7 @@ test "cloud_api_fetch: fetch_me_k covers persist flags, noop skip, read-only/clo
     _ => panic("cloud_api_fetch_test: missing stored me")
   }
   let confirmed2 = caf_me_confirmed(h.db)
+  caf_must(confirmed2 == h.rt.now(), "stored me confirmed matches current clock")
 
   // 3. Advance clock so store's (confirmed, json) exact row cache cannot mask a missing upper-layer skip.
   h.rt.advance(1)
@@ -285,9 +286,9 @@ test "cloud_api_fetch: fetch_me_k covers persist flags, noop skip, read-only/clo
   })
   let _ = h.rt.run_ready()
   h.fail_fetch(h.take_fetch().id, "net_down")
-  caf_must(out6.length() == 1 && out6[0].contains("net_down"), "transport error passthrough: " + out6.join(";"))
+  caf_must(out6 == ["net_down"], "transport error passthrough: " + out6.join(";"))
 
-  // 6b. Fiber interruption passes Interrupted through unchanged.
+  // 6b. Fiber interruption passes Interrupted through unchanged, and a late reply does not fire again.
   let got_int : Array[Bool] = []
   let f_int = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
@@ -296,10 +297,12 @@ test "cloud_api_fetch: fetch_me_k covers persist flags, noop skip, read-only/clo
     })
   })
   let _ = h.rt.run_ready()
-  let _ = h.take_fetch()
+  let int_id = h.take_fetch().id
   f_int.interrupt()
   let _ = h.rt.run_ready()
   caf_must(got_int == [true], "fetch_me_k interrupted passthrough")
+  h.fail_fetch(int_id, "late")
+  caf_must(got_int == [true], "fetch_me_k interrupted ignores late reply")
 
   // 7. Read-only handle (db.set_read_only(true)): verifies silent zero-write Ok(()) matching sql::Burst contract
   // (does not independently verify the early-return guard, since sql::Burst also no-ops on read-only handles).
@@ -330,10 +333,10 @@ test "cloud_api_fetch: fetch_me_k covers persist flags, noop skip, read-only/clo
   let _ = h.rt.run_ready()
   h.reply(h.take_fetch().id, 200, caf_me_json("Lin Refused"))
   h.s.refuse.remove("sql.run")
-  caf_must(out8r.length() == 1 && out8r[0].contains("caf-write-failed"), "refuse sql.run me error: " + out8r.join(";"))
+  caf_must(out8r == ["caf-write-failed"], "refuse sql.run me error: " + out8r.join(";"))
 
   // 9. SQLite-level read-only (PRAGMA query_only = ON) with changed JSON surfaces exact SQLite error message.
-  let _ = h.db.exec("PRAGMA query_only = ON")
+  caf_must(h.db.exec("PRAGMA query_only = ON") is sql::SqlResult::Ok(_), "me query_only ON")
   let out8 : Array[String] = []
   let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     fetch_me_k(h.s.sh, CAF_ORIGIN, "tok-me", h.db, fn(ex : effect::Exit[CloudMe]) -> Unit {
@@ -343,8 +346,8 @@ test "cloud_api_fetch: fetch_me_k covers persist flags, noop skip, read-only/clo
   })
   let _ = h.rt.run_ready()
   h.reply(h.take_fetch().id, 200, caf_me_json("Lin Changed"))
-  caf_must(out8.length() == 1 && out8[0].contains("attempt to write a readonly database"), "query_only me error: " + out8.join(";"))
-  let _ = h.db.exec("PRAGMA query_only = OFF")
+  caf_must(out8 == ["attempt to write a readonly database"], "query_only me error: " + out8.join(";"))
+  caf_must(h.db.exec("PRAGMA query_only = OFF") is sql::SqlResult::Ok(_), "me query_only OFF")
 
   // 10. Closed DB surfaces exact sql handle closed error instead of skipping identical JSON.
   h.db.close()
@@ -493,10 +496,10 @@ test "cloud_api_fetch: fetch_workspace_k covers confirmed skip rule, read-only/c
   let _ = h.rt.run_ready()
   h.reply(h.take_fetch().id, 200, caf_ws_json(CAF_WS1, "Alpha Refused"))
   h.s.refuse.remove("sql.run")
-  caf_must(out7r.length() == 1 && out7r[0].contains("caf-write-failed"), "refuse sql.run ws error: " + out7r.join(";"))
+  caf_must(out7r == ["caf-write-failed"], "refuse sql.run ws error: " + out7r.join(";"))
 
   // 8. SQLite-level read-only (PRAGMA query_only = ON) with changed JSON surfaces exact SQLite error message.
-  let _ = h.db.exec("PRAGMA query_only = ON")
+  caf_must(h.db.exec("PRAGMA query_only = ON") is sql::SqlResult::Ok(_), "ws query_only ON")
   let out7 : Array[String] = []
   let _ = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     fetch_workspace_k(h.s.sh, CAF_ORIGIN, "tok-ws", CAF_WS1, h.db, fn(ex : effect::Exit[CloudWorkspace]) -> Unit {
@@ -506,8 +509,8 @@ test "cloud_api_fetch: fetch_workspace_k covers confirmed skip rule, read-only/c
   })
   let _ = h.rt.run_ready()
   h.reply(h.take_fetch().id, 200, caf_ws_json(CAF_WS1, "Alpha Changed"))
-  caf_must(out7.length() == 1 && out7[0].contains("attempt to write a readonly database"), "query_only ws error: " + out7.join(";"))
-  let _ = h.db.exec("PRAGMA query_only = OFF")
+  caf_must(out7 == ["attempt to write a readonly database"], "query_only ws error: " + out7.join(";"))
+  caf_must(h.db.exec("PRAGMA query_only = OFF") is sql::SqlResult::Ok(_), "ws query_only OFF")
 
   // 9. Closed DB surfaces exact sql handle closed error instead of skipping confirmed identical row.
   h.db.close()
@@ -629,7 +632,7 @@ test "cloud_api_fetch: structured /v1/me and workspace fetches preserve CloudHtt
   h.reply(h.take_fetch().id, 200, "{broken")
   caf_must(m2.length() == 1 && m2[0].starts_with("malformed /v1/me json: "), "me structured malformed: " + m2.join(";"))
 
-  // 2b. fetch_me_structured_k passes Interrupted through unchanged.
+  // 2b. fetch_me_structured_k passes Interrupted through unchanged, and a late reply does not fire again.
   let m_int : Array[Bool] = []
   let f_mint = h.rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     fetch_me_structured_k(h.s.sh, CAF_ORIGIN, "tok-s", fn(ex : effect::Exit[Result[CloudMe, CloudHttpError]]) -> Unit {
@@ -638,10 +641,12 @@ test "cloud_api_fetch: structured /v1/me and workspace fetches preserve CloudHtt
     })
   })
   let _ = h.rt.run_ready()
-  let _ = h.take_fetch()
+  let mint_id = h.take_fetch().id
   f_mint.interrupt()
   let _ = h.rt.run_ready()
   caf_must(m_int == [true], "me structured interrupted passthrough")
+  h.fail_fetch(mint_id, "late")
+  caf_must(m_int == [true], "me structured interrupted ignores late reply")
 
   // 3. fetch_me_structured_k 200 -> Succeeded(Ok(CloudMe)).
   let m3 : Array[String] = []
