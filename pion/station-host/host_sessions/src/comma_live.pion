@@ -416,28 +416,6 @@ fn comma_session_creator(connect_id : String, msgs : Array[base_codec::Json], an
   None
 }
 
-/// Through which seq a Message that the store does not find may be one given before: -1 where the Task's chat is wholly
-/// here. One in its cloud archive left its last entry here alone, so a Message is surely new only past both that entry
-/// and what Comma gave it (`fetched`); where the last entry has no seq of Comma's, none is.
-fn comma_unsure_to(t : sql_db::Db, data : String, connect_id : String, task : String, tid : Int64) -> Result[Int64, sql_db::SqlError] {
-  let last = match t.first(
-    "SELECT COALESCE((SELECT ts FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1),'') AS ts FROM threads WHERE id=?1 AND cloud_evicted_at IS NOT NULL",
-    [sql_db::int64_to_json(tid)],
-  )? {
-    Some(r) => text_column(r, "ts")
-    None => return Ok(-1L)
-  }
-  let kept = match sql_db::parse_int64_strict(last.split(".")[0]) {
-    Some(seq) if host_connects::comma_seq_ts(seq) == last => seq
-    _ => return Ok(9223372036854775807L)
-  }
-  match host_connects::comma_task(data + "/comma-tasks.json", connect_id, task) {
-    Ok(Some(r)) if r.fetched > kept => Ok(r.fetched)
-    Ok(_) => Ok(kept)
-    Err(e) => Err(reject(e))
-  }
-}
-
 fn handle_comma_put(
   w : World,
   s : Scope,
@@ -556,7 +534,9 @@ fn handle_comma_put(
     if links_json != "" {
       let _ = station_store::merge_thread_links_in_tx(t, tid, links_json)?
     }
-    let unsure = comma_unsure_to(t, data, connect_id, task, tid)?
+    // (a chat put away in its cloud archive left its last entry alone here: whether a Message was given before is known
+    // again once the others are back)
+    let cold = t.first("SELECT 1 FROM threads WHERE id=?1 AND cloud_evicted_at IS NOT NULL", [sql_db::int64_to_json(tid)])?.is_some()
     // Insert each new inbound message
     for m in msgs {
       let seq = json_i64_or(m, "seq", -1L)
@@ -582,7 +562,7 @@ fn handle_comma_put(
         [sql_db::int64_to_json(tid), base_codec::json_str(mts)],
       )?
       if dup.is_some() { continue }
-      if seq <= unsure {
+      if cold {
         away = true
         return Err(reject("this Task's chat is coming back from its cloud archive: give this again"))
       }

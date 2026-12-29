@@ -3,7 +3,6 @@
 // it is: words it took before, words answered before, an empty Message, its own.
 
 import "base_codec"
-import "host_connects"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -81,24 +80,22 @@ fn cta_cold(db : sql_db::Db, key : String) -> Array[(String, base_codec::Json)] 
   held
 }
 
-test "words given again to a Comma Task whose chat is in its cloud archive wait for its entries, new ones do not" (w : World) {
+test "words of a Comma Task whose chat is in its cloud archive wait for its older entries" (w : World) {
   station_sys::set_world(w)
   let (dir, db, owner) = ctr_station("cold", CTR_TWO, CTA_CONNECT)
-  let tasks = dir + "/comma-tasks.json"
-  let start = host_connects::CommaTaskStart::{ requester: "", title: "", runtime: None, model: None, memory: None, extra: [] }
-  // The words it took, how far Comma then said it gave (None: it did not), whether the station's own words came last;
-  // those given once its chat is away, whether they wait for its entries, and what its agent is given of them.
-  let cases : Array[(String, Array[Int], Option[Int64], Bool, Array[Int], Bool, String)] = [
-    ("given again", [1, 2], Some(2L), false, [1, 2], true, ""),
-    ("given again, how far not said", [1, 2], None, false, [1, 2], true, ""),
-    ("late, within what it gave", [1, 2], Some(3L), false, [3], true, "words 3"),
-    ("given again with new ones", [1, 2], Some(2L), false, [1, 2, 3], true, "words 3"),
-    ("new, after words of the station's", [1, 2], Some(2L), true, [3], true, "words 3"),
-    ("new", [1, 2], Some(2L), false, [3], false, "words 3"),
-    ("new, how far not said", [1, 2], None, false, [3, 4], false, "words 3 | words 4"),
+  // The words it took in each put, whether the station's own words came last; those given once its chat is away, whether
+  // they wait for its entries, and what its agent is given of them.
+  let cases : Array[(String, Array[Array[Int]], Bool, Array[Int], Bool, String)] = [
+    ("the last given again", [[1, 2]], false, [2], false, ""),
+    ("given again", [[1, 2]], false, [1, 2], true, ""),
+    ("given again, once taken before lower ones", [[1, 3], [2]], false, [3], true, ""),
+    ("given again with new ones", [[1, 2]], false, [1, 2, 3], true, "words 3"),
+    ("given again after words of the station's", [[1, 2]], true, [2], true, ""),
+    ("new", [[1, 2]], false, [3], true, "words 3"),
+    ("late and new, once taken before lower ones", [[1, 4], [2]], false, [3, 5], true, "words 3 | words 5"),
   ]
   for i, r in cases {
-    let (how, first, through, own_last, again, waits, given) = r
+    let (how, first, own_last, again, waits, given) = r
     let task = "1." + (i + 1).to_string()
     let key = "cm1:TASK:" + task
     let put = fn(seqs : Array[Int]) -> Result[String, String] { ctr_ask(w, dir, db, owner, task, "{}", "", cta_words(seqs), 0L) }
@@ -109,9 +106,11 @@ test "words given again to a Comma Task whose chat is in its cloud archive wait 
       said
     }
     let asked = fn() -> String { RESTORES.with_lock(fn(held) { held.get(key).unwrap_or("not asked") }) }
-    debug_assert(host_connects::comma_tasks_invited(tasks, "cm1", task, start, 0L, None, workspace="ws1").is_ok(), how + ": its record")
-    debug_assert(put(first).is_ok() && took() == "words 1 | words 2", how + ": its first words")
-    debug_assert(host_connects::comma_tasks_given(tasks, "cm1", task, through, None, None).is_ok(), how + ": how far it gave")
+    for seqs in first {
+      let said : Array[String] = []
+      for seq in seqs { said.push("words " + seq.to_string()) }
+      debug_assert(put(seqs).is_ok() && took() == said.join(" | "), how + ": its first words")
+    }
     let tid = match db.first("SELECT thread FROM thread_sessions WHERE session=?1", [base_codec::json_str(key)]) { Ok(Some(row)) => da_ok(row_id(row, "thread"), how); _ => panic(how) }
     // (its ts is the station's clock, one that began anew here, so that it is no greater than Comma's numbers)
     if own_last { let _ = da_ok(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?1,3,'2.123456','message','station','','its account changed',90)", [sql_db::int64_to_json(tid)]), how) }
@@ -120,22 +119,18 @@ test "words given again to a Comma Task whose chat is in its cloud archive wait 
     let whole = entries()
     let held = cta_cold(db, key)
     debug_assert(entries() == 1, how + ": its last entry alone is here")
-    // (why the archive was not read for words refused before: no news of what comes now)
-    RESTORES.with_lock(fn(held) { held.set(key, "an old reason") })
-    let said = put(again)
-    if waits {
-      debug_assert(said == Err("this Task's chat is coming back from its cloud archive: give this again"), how + ": refused for now")
-      debug_assert(took() == "" && entries() == 1 && lb_put_away(db, key).0, how + ": nothing of it kept, still archived")
-    } else {
-      debug_assert(said == Ok("{}") && took() == given && lb_put_away(db, key) == (false, false), how + ": given at once")
+    for time in ["once", "again"] {
+      debug_assert(put(again) == (if waits { Err("this Task's chat is coming back from its cloud archive: give this again") } else { Ok("{}") }), how + ": refused for now, " + time)
+      debug_assert(took() == "" && entries() == 1 && lb_put_away(db, key).0, how + ": nothing of it kept, still archived, " + time)
+      // Its archive is asked for them alone. (No archive is read in a test: it says so.)
+      debug_assert(if waits { asked().contains("in its cloud archive") } else { asked() == "not asked" }, how + ": the archive, " + time + ": " + asked())
     }
-    // Its archive is asked for now, for these words or for its next turn. (No archive is read in a test: it says so.)
-    debug_assert(asked().contains("in its cloud archive"), how + ": the archive is asked: " + asked())
     // Its entries are back. What Comma gives again, as it does what was refused, is known by them.
     let _ = da_ok(station_store::cloud_restore_rows(db, [tid], held), how)
     let _ = da_ok(station_store::cloud_chat_back(db, [tid]), how)
     let _ = da_ok(station_store::cloud_transcripts_back(db, [key]), how)
-    debug_assert(put(again) == Ok("{}") && took() == (if waits { given } else { "" }), how + ": given once")
+    debug_assert(put(again) == Ok("{}") && took() == given, how + ": given once")
+    debug_assert(given == "" || asked() == "not asked", how + ": why its archive was not read before is no news of its next turn: " + asked())
     debug_assert(lb_put_away(db, key).0 == (given == ""), how + ": shown again for new words alone")
     debug_assert(entries() == whole + (if given == "" { 0 } else { given.split(" | ").length() }), how + ": each kept once")
   }
