@@ -39,6 +39,9 @@ const TIMER_FNS = new Set(["setTimeout", "setInterval"]);
 // An identifier can precede the arguments, type arguments, an optional chain or a comment.
 // Let the parser handle Unicode escapes, non-ASCII trivia and merge conflict markers.
 const callStart = new RegExp(String.raw`(?:${[...WAITS, ...SLEEPS].join("|")})\s*[(<?/\u0085\u200b]|\\u|=======|>>>>>>>|\|{7}`);
+// Non-TS files (Pion, C, Rust) have no JS Unicode escapes or JSX/TS generic call syntax. A call token `word (`
+// must be separated from `(` only by whitespace, comments (`//`, `/*`), or C line splices (`\`).
+const nonTsCallStart = new RegExp(String.raw`\b(?:${[...WAITS, ...SLEEPS].join("|")})\b[\s\\]*(?:\(|\/\/|\/\*)`);
 // Importing or requiring a timer module can alias setTimeout/setInterval to any local name.
 const timerModuleStart = /["'`](?:node:)?timers(?:\/promises)?["'`]/;
 
@@ -54,6 +57,7 @@ export function waits(text: string, file = "x.ts"): number {
   const maybeTimerModule = lang === "ts" && timerModuleStart.test(text);
   if (!/setTimeout|setInterval|usleep|nanosleep|waitFor|until|sleep|Sleep/.test(text) && !maybeTimerModule) return 0;
   if (lang === "ts" && !callStart.test(text) && !maybeTimerModule) return 0;
+  if (lang !== "ts" && !nonTsCallStart.test(text)) return 0;
   const lines = text.split("\n");
   const clocked = (line: number) => (lines[line - 1] ?? "").includes("test-clock:");
   let n = 0;
