@@ -1387,3 +1387,145 @@ test "warm agy locked_target with fail_on_plan_err=true and signature mismatch w
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "drain_slots workspace-scoped NOT_THERE invalidates only that workspace's cached loan while whole-share errors clear all" (w : World) {
+  station_sys::set_world(w)
+  let b = Borrowing::new(None)
+  let k0 = lend_key("ag", "w0")
+  let k1 = lend_key("ag", "w1")
+  let seed = fn() -> Unit {
+    b.lent.set(k0, Ok("tok-0"))
+    b.lent.set(k1, Ok("tok-1"))
+    b.lent_expiry.set(k0, 999L)
+    b.lent_expiry.set(k1, 999L)
+    let _ = b.lent_woken.remove(k0)
+    let _ = b.lent_woken.remove(k1)
+    let _ = b.slot_ready.remove("s-ws")
+  }
+  // Workspace-scoped NOT_THERE on w0 clears k0 only and leaves k1 intact.
+  seed()
+  let ch0 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  b.slot_asking.set("s-ws", ("ag", ch0))
+  b.slot_asking_ws.set("s-ws", "w0")
+  debug_assert(ch0.send(Err("that share is not for this station's workspaces")), "send NOT_THERE")
+  debug_assert(b.drain_slots(100L), "drain w0 NOT_THERE")
+  debug_assert(!b.lent.contains(k0) && b.lent_woken.get(k0) == Some(true), "w0 cleared and woken")
+  debug_assert(b.lent.get(k1) == Some(Ok("tok-1")) && !b.lent_woken.contains(k1), "w1 preserved")
+  debug_assert(!b.slot_asking.contains("s-ws") && !b.slot_asking_ws.contains("s-ws"), "slot_asking_ws cleaned on drain")
+  // release_slot also removes slot_asking_ws.
+  let ch_rel : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  b.slot_asking.set("s-rel", ("ag", ch_rel))
+  b.slot_asking_ws.set("s-rel", "w0")
+  b.release_slot("s-rel")
+  debug_assert(!b.slot_asking.contains("s-rel") && !b.slot_asking_ws.contains("s-rel"), "slot_asking_ws cleaned on release_slot")
+  // Whole-share errors (and empty ws) clear both w0 and w1.
+  let whole_cases = [
+    ("not-shared", host_upkeep::NOT_SHARED, "w0"),
+    ("not-for-it", host_upkeep::NOT_FOR_IT, "w0"),
+    ("host-disabled", host_upkeep::HOST_DISABLED, "w0"),
+    ("moving", "the login is being moved to another pool machine", "w0"),
+    ("empty-ws", "that share is not for this station's workspaces", ""),
+  ]
+  for c in whole_cases {
+    let (tag, err_msg, ws_val) = c
+    seed()
+    let ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    b.slot_asking.set("s-ws", ("ag", ch))
+    b.slot_asking_ws.set("s-ws", ws_val)
+    debug_assert(ch.send(Err(err_msg)), tag + ": send err")
+    debug_assert(b.drain_slots(100L), tag + ": drain")
+    debug_assert(!b.lent.contains(k0) && !b.lent.contains(k1), tag + ": both workspaces cleared")
+    debug_assert(b.lent_woken.get(k0) == Some(true) && b.lent_woken.get(k1) == Some(true), tag + ": both woken")
+    debug_assert(!b.slot_asking_ws.contains("s-ws"), tag + ": slot_asking_ws cleaned")
+  }
+}
+
+fn bpwa_explicit_target_run(w : World, mode : String, held : Bool) -> Unit {
+  station_sys::set_world(w)
+  let key = "s1"
+  let (dir, engine, db) = bpwa_station("exp-" + mode + "-" + held.to_string(), [key])
+  debug_assert(station_sys::mkdir_p(dir + "/share") && station_sys::write_file_atomic(dir + "/share/state.json", ("{\"borrowed\":{\"sh-ag\":{\"host\":\"peer\",\"workspace\":\"" + BPWA_WS + "\"},\"sh-alt\":{\"host\":\"peer\",\"workspace\":\"" + BPWA_WS + "\"}}}").to_bytes(), 384, sync=false), "state")
+  debug_assert(db.exec("UPDATE sessions SET profile_pinned=0;UPDATE turns SET profile='ag',held_stamped=1 WHERE session_key='s1'").is_ok(), "last failure")
+  if held {
+    debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,2,'1.2','message','person','lin@example.com','held test',8);INSERT INTO deliveries(thread,n,session,held_turn) VALUES(1,2,'s1','t-s1')").is_ok(), "held delivery")
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let ready : Channel[Bool] = Channel::new(1)
+    let loans : Channel[host_mesh::Reply] = Channel::new(8)
+    spawn(s, fn() -> Unit {
+      let mut announced = false
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(r)) => r.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse("{\"current\":true,\"station\":\"station-b\",\"home\":\"" + BPWA_WS + "\",\"workspaces\":[{\"workspace\":\"" + BPWA_WS + "\",\"stations\":[\"station-b\",\"peer\"]}]}") { Ok(j) => j; Err(e) => panic(e) }, None)))
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, reply)) => {
+            let j = match base_codec::json_parse(raw) { Ok(x) => x; _ => panic("json") }
+            let method = field(j, "method")
+            if method == "share.version" && !announced { announced = true; let _ = ready.send(true) }
+            if method == "share.slotClaim" {
+              reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+            } else if method == "share.lend" {
+              let _ = loans.send(reply)
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    let base = wt_test_owner(dir)
+    let owner = TurnOwner::{ ..base, port: 39999, borrow: Borrowing::{ ..base.borrow, share: Some(share) }, hooks: None }
+    debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), "ready")
+    let (door, _) = br_make_door(dir)
+    wire_failover_profile_hooks(db, owner, door)
+    if held { fail_input(owner, key, fb293_newest(db, owner, key)) }
+    if mode != "cold" {
+      let (_, old) = bpwa_make_warm_agy(w, db, owner, key, BPWA_PROF, clock_now_ms(w) + 3600000L, sig_override=if mode == "stale" { "stale" } else { "" })
+      if mode == "full" { debug_assert(old.send(bpwa_dummy_warm_turn(owner, key)), "fill warm box") }
+    }
+    let res = reassign_session(w, s, engine, db, owner, key, "{\"thread\":1,\"seq\":1,\"profile\":\"ag\"}")
+    debug_assert(res.is_ok(), "reassign ok: " + fb293_res_s(res))
+    debug_assert(owner.failover.explicit_target.contains(key) && owner.borrow.slot_asking.contains(key), "parks locked awaiting slot")
+    let (_, ch) = owner.borrow.slot_asking[key]
+    let granted = match ch.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("missing grant") }
+    debug_assert(granted == Ok("{\"ok\":true}") && ch.send(granted), "host grant")
+    let settle = fn(group : Scope, k : String, t : String, err : Option[String], fk : TurnFailKind) -> Unit {
+      let _ = actor_handle_ended_with(Some(w), Some(group), engine, db, owner, k, t, err, owner.data, owner.wall_ms(w), owner.mono_ms(), fail_kind=fk,
+        on_stopping=fn(_o : Option[Scope], _run : Running) -> Unit { () },
+        on_finished=fn(_o : Option[Scope]) -> Unit { () })
+    }
+    let drive = fn(sc : Scope) -> Unit {
+      drain_waiting_login_starts(w, sc, owner, settle, db=Some(db))
+      if drain_borrow_wake(w, sc, engine, db, owner, door, fn() -> Unit { () }) {
+        resume_login_starts(w, sc, engine, db, owner, None, settle)
+        settle_borrowed_failover_waiters(Some(w), Some(sc), engine, db, owner, owner.wall_ms(w))
+        debug_assert(deliver_pending(w, sc, engine, db, owner).is_ok(), "deliver")
+        warm_lent(w, sc, db, owner)
+      }
+    }
+    drive(s)
+    debug_assert(owner.failover.explicit_target.contains(key) && !owner.failover.login_starts.contains(key) && bpwa_turn_count(db, key) == 1L && owner.borrow.asking(bpwa_loan()), mode + "/" + held.to_string() + ": explicit_target must lend before writing turn row")
+    let loan = match loans.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("missing loan") }
+    loan.tell_refused("this station does not share that")
+    let answer = match owner.borrow.replies.recv_timeout(10000L) { Ok(Some(x)) => x; _ => panic("no loan reply") }
+    debug_assert(answer.result.is_err() && owner.borrow.replies.try_send(answer), "requeue refusal")
+    drive(s)
+    let prof = fo_session_profile(db, key)
+    let alternate = owner.borrow.asking(lend_key("ag2", BPWA_WS)) || (owner.borrow.slot_asking.get(key) is Some((p, _)) && p == "ag2")
+    debug_assert(prof == "ag" && !alternate && bpwa_turn_count(db, key) == 1L && !owner.waiting.contains(key) && (!held || owner.failed_input.contains(key)), mode + "/" + held.to_string() + ": must stay on ag without switching to ag2 or losing failed_input")
+    unwire_failover_profile_hooks(owner, door)
+    host_runtime::cancel(owner.runners_stop)
+    share.stop()
+    plane.input.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "warm agy explicit_target never skips share.lend (full/stale/cold x held/resume)" (w : World) {
+  for mode in ["cold", "full", "stale"] {
+    bpwa_explicit_target_run(w, mode, true)
+    bpwa_explicit_target_run(w, mode, false)
+  }
+}

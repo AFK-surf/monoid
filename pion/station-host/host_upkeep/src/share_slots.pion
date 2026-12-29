@@ -15,6 +15,7 @@ struct PendingSlotClaim {
   closed : Bool
   host : String
   as_ws : String
+  ws : String
   share_id : String
   profile_id : String
   session : String
@@ -678,6 +679,7 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
   let mut target_ws : Option[String] = None
   let mut req_json = base_codec::json_obj(fields)
   let mut as_ws = ""
+  let mut claim_ws = ""
   if self.is_pool_borrowed(share_id) {
     let slot_as = if ws != "" { ws } else { self.rosters.home }
     if slot_as == "" {
@@ -689,6 +691,7 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
       Some((host_ws, pick_as)) if pick_as == slot_as => {
         target_ws = Some(host_ws)
         as_ws = pick_as
+        claim_ws = pick_as
         req_json = self.pool_decorate_request(req_json, pick_as)
       }
       _ => {
@@ -700,12 +703,14 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
   } else {
     let at = lend_workspace(ws, self.rosters, serves, self.rosters.of.get(host).unwrap_or([]))
     if at != "" { target_ws = Some(at) } else if ws != "" { target_ws = Some(ws) }
+    claim_ws = target_ws.unwrap_or(self.rosters.home)
   }
   self.next += 1L
   let tok = self.next
   self.slots.pending_claims.set(tok, PendingSlotClaim::{
     host: host,
     as_ws: as_ws,
+    ws: claim_ws,
     share_id: share_id,
     profile_id: profile_id,
     session: session,
@@ -815,6 +820,7 @@ fn Sharing::settle_slot_claim(self : Sharing, now : Int64, p : PendingSlotClaim,
       self.ask(p.host, None, req, SlotReleased)
     }
   } else {
+    if p.ws != "" { let _ = self.lending.min_ok_tok.remove(p.share_id + "\n" + p.ws) }
     self.slots.borrowed_held.set(p.session, HeldSlot::{ host: p.host, as_ws: p.as_ws, share_id: p.share_id, profile_id: p.profile_id, kept_until: 0L })
     if self.slots.next_renew_at < 0L { self.slots.next_renew_at = now + SLOT_RENEW_MS }
     if !late {
@@ -876,8 +882,10 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
         let _ = self.checked.remove(p.share_id)
         if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
         self.pass(w)
-      } else if !unreached && (refused || e == NOT_THERE || e.contains("being moved to another pool machine")) {
+      } else if !unreached && e.contains("being moved to another pool machine") {
         if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
+      } else if !unreached && (refused || e == NOT_THERE) {
+        if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id, ws=p.ws) }
       }
       if !late { let _ = p.reply.send(Err(e)); self.wake_sessions() }
     }
@@ -897,8 +905,15 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
         self.wake_sessions()
       }
     }
-    Err(e) if !unreached && (refused || e == NOT_THERE || e.contains("being moved to another pool machine")) => {
+    Err(e) if !unreached && e.contains("being moved to another pool machine") => {
       if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
+      if !late {
+        let _ = p.reply.send(Err(e))
+        self.wake_sessions()
+      }
+    }
+    Err(e) if !unreached && (refused || e == NOT_THERE) => {
+      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id, ws=p.ws) }
       if !late {
         let _ = p.reply.send(Err(e))
         self.wake_sessions()
@@ -952,7 +967,7 @@ fn Sharing::release_borrowed_slot(self : Sharing, session : String) -> Unit {
 fn Sharing::release_kept_lends_for_timeout(self : Sharing, w : Option[World], host : String, share_id : String, claim_started_at : Int64, now : Int64) -> Unit {
   for ask_tok in self.asks.keys() {
     match self.asks[ask_tok] {
-      LendUp(id, l_host, l_share, gen, rejected, to, false, lend_closed, lend_started_at) if l_host == host && l_share == share_id => {
+      LendUp(id, l_host, l_share, gen, rejected, to, false, lend_closed, lend_started_at, lend_ws) if l_host == host && l_share == share_id => {
         if !self.lend_stands(l_share, l_host, gen) || rejected || lend_closed || lend_started_at > claim_started_at + 500L { continue }
         let prof = match borrowed_of(w, self.data, id) {
           Some((pr, h, s)) if h == l_host && s == l_share => pr
@@ -961,7 +976,7 @@ fn Sharing::release_kept_lends_for_timeout(self : Sharing, w : Option[World], ho
         if jstr(prof, "modelPolicy") != "" { continue }
         match self.try_kept_lend(w, prof, id, l_share, rejected, now, "slot claim timed out") {
           Some(ans) => {
-            self.asks.set(ask_tok, LendUp(id, l_host, l_share, gen, rejected, to, true, lend_closed, lend_started_at))
+            self.asks.set(ask_tok, LendUp(id, l_host, l_share, gen, rejected, to, true, lend_closed, lend_started_at, lend_ws))
             to.tell(ans)
           }
           None => ()

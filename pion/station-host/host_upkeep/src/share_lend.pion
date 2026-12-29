@@ -479,7 +479,7 @@ fn Sharing::borrow_lend(
           ("caps", model_policy_caps()), ("policyFingerprint", base_codec::json_str(policy_fingerprint(p)))]
         if rejected != "" { fields.push(("rejected",base_codec::json_str(rejected))) }
         let request = self.pool_decorate_request(base_codec::json_obj(fields), pick_as)
-        self.ask(host,Some(host_ws),request,LendUp(id,host,share,self.lending.gens.get(share).unwrap_or(0),rejected != "",to,false,jstr(p,"modelPolicy") != "",sh_now(w)))
+        self.ask(host,Some(host_ws),request,LendUp(id,host,share,self.lending.gens.get(share).unwrap_or(0),rejected != "",to,false,jstr(p,"modelPolicy") != "",sh_now(w),pick_as))
         return
       }
       None => {
@@ -520,7 +520,7 @@ fn Sharing::borrow_lend(
     ("caps", model_policy_caps()), ("policyFingerprint", base_codec::json_str(policy_fingerprint(p)))]
   if rejected != "" { fields.push(("rejected",base_codec::json_str(rejected))) }
   let request = base_codec::json_obj(fields)
-  self.ask(host,Some(at),request,LendUp(id,host,share,self.lending.gens.get(share).unwrap_or(0),rejected != "",to,false,jstr(p,"modelPolicy") != "",sh_now(w)))
+  self.ask(host,Some(at),request,LendUp(id,host,share,self.lending.gens.get(share).unwrap_or(0),rejected != "",to,false,jstr(p,"modelPolicy") != "",sh_now(w),at))
 }
 
 // Whether a lend asked of `host` for copy `id` still stands: the copy kept, the same host, no lend generation since.
@@ -533,12 +533,18 @@ fn Sharing::lend_stands(self : Sharing, id : String, host : String, gen : Int) -
 
 fn Sharing::bump_lend(self : Sharing, id : String) -> Unit {
   self.lending.gens.set(id,self.lending.gens.get(id).unwrap_or(0) + 1)
-  let _ = self.lending.min_ok_tok.remove(id)
+  let prefix = id + "\n"
+  let drop : Array[String] = []
+  for k in self.lending.min_ok_tok.keys() {
+    if k == id || k.starts_with(prefix) { drop.push(k) }
+  }
+  for k in drop { let _ = self.lending.min_ok_tok.remove(k) }
 }
 
-fn Sharing::invalidate_inflight_lend_ok(self : Sharing, share_id : String) -> Unit {
-  let cur = self.lending.min_ok_tok.get(share_id).unwrap_or(0L)
-  if self.next > cur { self.lending.min_ok_tok.set(share_id, self.next) }
+fn Sharing::invalidate_inflight_lend_ok(self : Sharing, share_id : String, ws~ : String = "") -> Unit {
+  let key = if ws == "" { share_id } else { share_id + "\n" + ws }
+  let cur = self.lending.min_ok_tok.get(key).unwrap_or(0L)
+  if self.next > cur { self.lending.min_ok_tok.set(key, self.next) }
 }
 
 // The workspace a lend is asked in ("": none fits): `ws` where it is named, else the first of this station's
@@ -551,7 +557,7 @@ fn lend_workspace(ws : String, rosters : Rosters, serves : Array[String], theirs
   ""
 }
 
-fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, suppress_mark~ : Bool = false, already_replied~ : Bool = false, ask_tok~ : Int64 = 0L) -> Unit {
+fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, suppress_mark~ : Bool = false, already_replied~ : Bool = false, ask_tok~ : Int64 = 0L, lend_ws~ : String = "") -> Unit {
   // (the copy as it is now: the same host's same share, nothing since that takes a lent login away, or nothing is used
   // of the answer; its host telling of it again, a new version, leaves the lend standing)
   let p = match borrowed_of(w,self.data,id) { Some((p,h,s)) if h == host && s == share && self.lend_stands(share,host,gen) => p; _ => { if !already_replied { to.tell(Err(self.not_lent(w))) }; return } }
@@ -559,7 +565,9 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
   let now = sh_now(w)
   match result {
     Ok(a) => {
-      let min_ok = self.lending.min_ok_tok.get(share).unwrap_or(0L)
+      let share_min = self.lending.min_ok_tok.get(share).unwrap_or(0L)
+      let ws_min = if lend_ws != "" { self.lending.min_ok_tok.get(share + "\n" + lend_ws).unwrap_or(0L) } else { 0L }
+      let min_ok = if ws_min > share_min { ws_min } else { share_min }
       if min_ok > 0L && ask_tok <= min_ok {
         if !already_replied { to.tell(Err(self.not_lent(w))) }
         return

@@ -17,11 +17,11 @@ extern "C" fn upkeep_write_private(path : Ptr, bytes : Ptr, length : Int) -> Int
 
 // What a host answers a station a share's `allow` leaves out, one in none of its workspaces, any while those are not
 // known, and one asking of a share it does not have (index.ts NOT_FOR_IT, NOT_THERE, STATIONS_UNKNOWN, NOT_SHARED).
-let NOT_FOR_IT : String = "that share is not for this station"
+pub let NOT_FOR_IT : String = "that share is not for this station"
 let NOT_THERE : String = "that share is not for this station's workspaces"
 let STATIONS_UNKNOWN : String = "this station does not know its workspaces' stations yet"
-let NOT_SHARED : String = "this station does not share that"
-let HOST_DISABLED : String = "this profile is disabled on its host"
+pub let NOT_SHARED : String = "this station does not share that"
+pub let HOST_DISABLED : String = "this profile is disabled on its host"
 let POLICY_MOVE_UPGRADE : String = "Upgrade the target Station before moving this allowlist account."
 // What a station says it can do (`caps`): judge an allowlist profile by its model policy.
 fn model_policy_caps() -> base_codec::Json { base_codec::json_arr([base_codec::json_str("modelPolicy")]) }

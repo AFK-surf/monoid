@@ -1110,6 +1110,7 @@ fn warm_agy_runner_alive(w : World, owner : TurnOwner, key : String, prof_id : S
 }
 
 fn warm_agy_can_skip_lend_row(w : World, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, prof_id : String, rt : String, ws : String) -> Bool {
+  if owner.failover.explicit_target.contains(key) { return false }
   if rt != "agy" || prof_id != text_column(row, "profile") || rt != text_column(row, "runtime") { return false }
   if !borrows_login(profile_entry_json(w, owner.data, prof_id)) { return false }
   if owner.borrow.lent.get(lend_key(prof_id, ws)) is Some(Err(_)) { return false }
