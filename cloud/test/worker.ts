@@ -1036,9 +1036,9 @@ export class Directory extends ProductionDirectory {
       if (this.#revokingSub === sub) this.#revokingSub = null;
     }
   }
-  override upsertUser(identity: Parameters<ProductionDirectory["upsertUser"]>[0], proof?: Parameters<ProductionDirectory["upsertUser"]>[1]): void {
+  override upsertUser(identity: Parameters<ProductionDirectory["upsertUser"]>[0], proof?: Parameters<ProductionDirectory["upsertUser"]>[1]): { created: boolean } {
     if (this.#revokingSub === identity.sub) this.#upsertDuringRevoke = true;
-    super.upsertUser(identity, proof);
+    return super.upsertUser(identity, proof);
   }
   watchSend(target: string) {
     this.#sentResults.delete(target);

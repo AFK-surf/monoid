@@ -162,6 +162,7 @@ function makeEnv(options: {
   };
   const account = {
     live: async () => true,
+    instanceIdForSession: async () => "inst-test",
     erase: async () => {
       options.events.push("accountErase");
     },

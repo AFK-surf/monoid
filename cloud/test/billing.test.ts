@@ -74,6 +74,7 @@ test("unconfigured Stripe disables billing and fails closed", async () => {
       pending_checkout: null,
       can_manage: false,
       has_any_non_terminal: false,
+      has_any_non_terminal_subscription: false,
       offers: [],
     });
     assert.deepEqual(await errOf(await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })), [
@@ -1170,6 +1171,7 @@ test("final audit: strict Stripe key/price validation, default_env off, expected
     assert.deepEqual(bobOffStatus.offers, []);
     assert.equal(bobOffStatus.can_manage, false);
     assert.equal(bobOffStatus.has_any_non_terminal, false);
+    assert.equal(bobOffStatus.has_any_non_terminal_subscription, false);
     assert.deepEqual(
       await errOf(await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })),
       [503, "billing_not_configured"],
@@ -1180,17 +1182,21 @@ test("final audit: strict Stripe key/price validation, default_env off, expected
     assert.equal(carolTestStatus.enabled, true);
     assert.equal(carolTestStatus.test_mode, true);
     assert.equal(carolTestStatus.has_any_non_terminal, false);
+    assert.equal(carolTestStatus.has_any_non_terminal_subscription, false);
     assert.equal(carolTestStatus.offers.length, 4);
 
     // Even when default_env === "off", DELETE /v1/me auto-cancels an existing test subscription because test env is configured.
     const carolCo = (await (await carol("POST", "/v1/billing/checkout", { plan: "team", interval: "month" })).json()) as any;
-    assert.equal(((await (await carol("GET", "/v1/billing/status")).json()) as any).has_any_non_terminal, true);
+    const carolPendingStatus = (await (await carol("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(carolPendingStatus.has_any_non_terminal, true);
+    assert.equal(carolPendingStatus.has_any_non_terminal_subscription, false);
     const carolSub = hOff.stripe!.completeCheckout("test", carolCo.session_id);
     await carol("POST", "/v1/billing/sync", { session_id: carolCo.session_id });
     const carolActiveStatus = (await (await carol("GET", "/v1/billing/status")).json()) as any;
     assert.equal(carolActiveStatus.plan, "team");
     assert.equal(carolActiveStatus.has_any_non_terminal, true);
-    // Even if Bob has a test subscription while default_env === "off", has_any_non_terminal reports true.
+    assert.equal(carolActiveStatus.has_any_non_terminal_subscription, true);
+    // Even if Bob has a test subscription while default_env === "off", both cross-env flags report true.
     const offDir = (await hOff.object("DIRECTORY", "primary")) as any;
     await offDir.billingSetCustomer(bobTokens.subject, "test", "cus_bob_off_test");
     await offDir.billingApplyStripeSync({
@@ -1207,7 +1213,9 @@ test("final audit: strict Stripe key/price validation, default_env off, expected
       cancelAtPeriodEnd: false,
       endedAt: null,
     });
-    assert.equal(((await (await bob("GET", "/v1/billing/status")).json()) as any).has_any_non_terminal, true);
+    const bobSubOffStatus = (await (await bob("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(bobSubOffStatus.has_any_non_terminal, true);
+    assert.equal(bobSubOffStatus.has_any_non_terminal_subscription, true);
     assert.deepEqual(await (await carol("DELETE", "/v1/me")).json(), { deleted: true });
     assert.equal(hOff.stripe!.stores.get("test")!.subscriptions.get(carolSub.id)!.status, "canceled");
   } finally {
@@ -2126,33 +2134,38 @@ test("R3 review fixes: fencing token after lease takeover, 3-owner invariant, in
   }
 });
 
-test("R4 review fixes: erase(expectedSid) fencing, batch deleting owners rollback, and write-boundary requireDeletingToken", async () => {
+test("R4 review fixes: erase(expectedInstanceId) fencing, batch deleting owners rollback, and write-boundary requireDeletingToken", async () => {
   const h = await harness({ stripe: true });
   try {
     const dir = (await h.object("DIRECTORY", "primary")) as any;
     const admin = h.as(await h.login("alice"), "admin");
 
-    // 1. erase(expectedSid) no-ops when old session is gone so a stalled R1 cannot wipe a recreated account.
+    // 1. erase(expectedInstanceId) no-ops when old account instance is gone so a stalled R1 cannot wipe a recreated account.
     const erTokens = await h.login("r4-erase");
     const er1 = h.as(erTokens);
     const er1Sid = (JSON.parse(Buffer.from(erTokens.access_token.split(".")[1]!, "base64url").toString("utf8")) as { sid: string }).sid;
     assert.ok(er1Sid);
-    // Simulate R1 having committed deleteAccount locally before pausing ahead of ACCOUNTS.erase(er1Sid).
+    const erAcc = (await h.object("ACCOUNTS", erTokens.subject)) as {
+      instanceIdForSession(sid: string): Promise<string | null>;
+      erase(expectedInstanceId?: string): Promise<void>;
+    };
+    const er1InstanceId = await erAcc.instanceIdForSession(er1Sid);
+    assert.ok(er1InstanceId);
+    // Simulate R1 having committed deleteAccount locally before pausing ahead of ACCOUNTS.erase(er1InstanceId).
     await dir.deleteAccount(erTokens.subject);
-    // R2 retries DELETE /v1/me -> hits alreadyDeleted branch -> erases er1Sid.
+    // R2 retries DELETE /v1/me -> hits alreadyDeleted branch -> erases er1InstanceId.
     const er2Res = await er1("DELETE", "/v1/me");
     assert.equal(er2Res.status, 200);
     assert.deepEqual(await er2Res.json(), { deleted: true });
     assert.equal((await er1("GET", "/v1/me")).status, 401);
-    // User re-registers with same sub and gets a brand new session.
+    // User re-registers with same sub and gets a brand new account instance.
     const erNewTokens = await h.login("r4-erase");
     assert.equal(erNewTokens.subject, erTokens.subject);
     const erNew = h.as(erNewTokens);
     assert.equal((await erNew("GET", "/v1/me")).status, 200);
-    // Stalled R1 resumes and calls erase(er1Sid): must be a no-op!
-    const erAcc = (await h.object("ACCOUNTS", erTokens.subject)) as { erase(expectedSid?: string): Promise<void> };
-    await erAcc.erase(er1Sid);
-    assert.equal((await erNew("GET", "/v1/me")).status, 200, "stale erase(oldSid) must not wipe recreated account");
+    // Stalled R1 resumes and calls erase(er1InstanceId): must be a no-op!
+    await erAcc.erase(er1InstanceId);
+    assert.equal((await erNew("GET", "/v1/me")).status, 200, "stale erase(oldInstanceId) must not wipe recreated account");
 
     // 7. R4: adminCreateWorkspace adding two deleting owners simultaneously fails 409 account_deleting and rolls back workspace.
     const d1Tokens = await h.login("r4-d1");
@@ -2209,6 +2222,92 @@ test("R4 review fixes: erase(expectedSid) fencing, batch deleting owners rollbac
       { ok: false, status: 409, error: "account_deleting" },
     );
     assert.ok(await dir.billingPendingCheckout(gTokens.subject, "live"), "rejected clear must leave pending checkout intact");
+  } finally {
+    await h.close();
+  }
+});
+
+test("R5 review fixes: instanceId erase survives single-session logout and re-login before first erase clears stale state", async () => {
+  const h = await harness({ stripe: true });
+  try {
+    const dir = (await h.object("DIRECTORY", "primary")) as any;
+
+    // 1. Single-device logout while DELETE /v1/me is paused must still erase the whole account instance (other session B + prefs).
+    const aTokens = await h.login("r5-inst");
+    const bTokens = await h.login("r5-inst");
+    assert.equal(aTokens.subject, bTokens.subject);
+    const a = h.as(aTokens);
+    const b = h.as(bTokens);
+    assert.equal((await a("PATCH", "/v1/me/classic", { classic: { autoScroll: true } })).status, 200);
+    const co = (await (await a("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    h.stripe!.completeCheckout("live", co.session_id);
+    await a("POST", "/v1/billing/sync", { session_id: co.session_id });
+
+    let enteredGet!: () => void;
+    let releaseGet!: () => void;
+    const getEntered = new Promise<void>((r) => { enteredGet = r; });
+    const getGate = new Promise<void>((r) => { releaseGet = r; });
+    let pausedOnce = false;
+    h.stripe!.setInterceptor(async (env, method, path) => {
+      if (!pausedOnce && env === "live" && method === "GET" && path === "/v1/subscriptions") {
+        pausedOnce = true;
+        enteredGet();
+        await getGate;
+      }
+      return null;
+    });
+
+    const delPromise = a("DELETE", "/v1/me");
+    await getEntered;
+    const logoutRes = await h.fetch("/v1/auth/logout", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${aTokens.refresh_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ all: false }),
+    });
+    assert.equal(logoutRes.status, 200);
+    releaseGet();
+    h.stripe!.setInterceptor(null);
+
+    const delRes = await delPromise;
+    assert.equal(delRes.status, 200);
+    assert.deepEqual(await delRes.json(), { deleted: true });
+    assert.equal((await b("GET", "/v1/auth/session")).status, 401, "other session B must be erased even after A logged out");
+
+    const reTokens = await h.login("r5-inst");
+    assert.equal(reTokens.subject, aTokens.subject);
+    const reUser = h.as(reTokens);
+    const classicAfter = (await (await reUser("GET", "/v1/me/classic")).json()) as { classic: Record<string, unknown>; rev: number };
+    assert.equal(classicAfter.rev, 0, "recreated account must not inherit old preferences");
+    assert.deepEqual(classicAfter.classic, {});
+    assert.equal((await b("GET", "/v1/auth/session")).status, 401, "old session B must remain dead after re-login");
+
+    // 2. Re-login after Directory deleteAccount committed but BEFORE first erase(oldInstanceId) runs:
+    //    old session B immediately becomes 401, and late erase(oldInstanceId) leaves new session C intact.
+    const xATokens = await h.login("r5-relogin");
+    const xBTokens = await h.login("r5-relogin");
+    assert.equal(xATokens.subject, xBTokens.subject);
+    const xB = h.as(xBTokens);
+    const xASid = (JSON.parse(Buffer.from(xATokens.access_token.split(".")[1]!, "base64url").toString("utf8")) as { sid: string }).sid;
+    const xAcc = (await h.object("ACCOUNTS", xATokens.subject)) as {
+      instanceIdForSession(sid: string): Promise<string | null>;
+      erase(expectedInstanceId?: string): Promise<void>;
+    };
+    const oldInstanceId = await xAcc.instanceIdForSession(xASid);
+    assert.ok(oldInstanceId);
+    // Simulate Directory deleteAccount committed before first erase ran.
+    await dir.deleteAccount(xATokens.subject);
+    // User re-logs in BEFORE erase(oldInstanceId) runs.
+    const xCTokens = await h.login("r5-relogin");
+    assert.equal(xCTokens.subject, xATokens.subject);
+    const xC = h.as(xCTokens);
+    assert.equal((await xB("GET", "/v1/auth/session")).status, 401, "old session B must be invalidated immediately on re-login");
+    assert.equal((await xC("GET", "/v1/me")).status, 200);
+    // Late erase(oldInstanceId) must be a no-op and leave C untouched.
+    await xAcc.erase(oldInstanceId);
+    assert.equal((await xC("GET", "/v1/me")).status, 200, "late erase(oldInstanceId) must not wipe recreated account");
   } finally {
     await h.close();
   }

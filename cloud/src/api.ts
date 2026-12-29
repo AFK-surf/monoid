@@ -682,6 +682,7 @@ async function billingStatusResponse(
     pending_checkout: enabled ? data.pendingCheckout : null,
     can_manage: enabled && data.hasCustomer,
     has_any_non_terminal: data.hasAnyNonTerminal,
+    has_any_non_terminal_subscription: data.hasAnyNonTerminalSubscription,
     offers: billingOffers(enabled),
   };
 }
@@ -1485,10 +1486,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // then delete the account, erase sessions, and revoke any linked Sign in with Apple tokens.
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
+      const accountInstanceId = await env.ACCOUNTS.getByName(sub).instanceIdForSession(claims.sid);
+      if (!accountInstanceId) return denied();
       const deleteToken = crypto.randomUUID();
       const begun = await dir.beginDeleteAccount(sub, deleteToken);
       if (begun.alreadyDeleted) {
-        await env.ACCOUNTS.getByName(sub).erase(claims.sid);
+        await env.ACCOUNTS.getByName(sub).erase(accountInstanceId);
         return { deleted: true };
       }
       let wroteToStripe = false;
@@ -1513,7 +1516,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         await dir.releaseDeleteAccount(sub, deleteToken, wroteToStripe || begun.wasDeleting).catch(() => {});
         throw error;
       }
-      await env.ACCOUNTS.getByName(sub).erase(claims.sid);
+      await env.ACCOUNTS.getByName(sub).erase(accountInstanceId);
       // (the workspaces it was alone in went with it, and their L4ES tokens to give back; the minute cron retries)
       await revokeRetiredBestEffort(env);
       for (const sealed of appleTokens) {

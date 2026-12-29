@@ -65,7 +65,7 @@ type Session = {
 export type Handover = { approvedBy: string; issue: number };
 /** Whose a refresh credential is (`confirmRefresh`): its session, its account, and whether that has all its sessions. */
 export type Confirmed = { sid: string; identity: Identity; full: boolean };
-type AccountData = Identity & { blocked: boolean; sessions: Session[]; ended?: Ended[] };
+type AccountData = Identity & { blocked: boolean; sessions: Session[]; ended?: Ended[]; instanceId?: string };
 /** What `live` says of an access token: its session is live, over its requests a minute, or not let in where it asks. */
 export type Live = boolean | "limited" | "not_beta";
 /**
@@ -610,7 +610,7 @@ export class Account extends DurableObject<Env> {
         const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
         if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
       }
-      const data = existing ?? { ...identity, blocked: false, sessions: [] };
+      let data = existing ?? { ...identity, blocked: false, sessions: [], instanceId: crypto.randomUUID() };
       if (data.sub !== identity.sub || !validId(id) || name.length > 80) return denied();
       if (data.blocked) return reply({ error: "account_blocked" }, 403);
       await this.prune(data);
@@ -626,10 +626,28 @@ export class Account extends DurableObject<Env> {
       // signing in a new one; sign-in has its own limits, login.ts's by address and the sessions an account may have)
       // (a code of its own, not `limited`: waiting makes no room, only signing out a device does)
       if (data.sessions.length >= LIMITS.sessions) return reply({ error: "too_many_sessions" }, 429);
-      data.email = identity.email;
-      data.name = identity.name || data.name;
-      data.picture = identity.picture || data.picture;
-      await this.env.DIRECTORY.getByName("primary").upsertUser({ ...identity, name: data.name, picture: data.picture }, proof);
+      const upsert = await this.env.DIRECTORY.getByName("primary").upsertUser(identity, proof);
+      if (existing && upsert?.created === true) {
+        const oldSids = data.sessions.map((s) => s.id);
+        this.#betaTold++;
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        this.#lastSeenAt = null;
+        this.#active.clear();
+        this.#toldMeanwhile = [];
+        this.#quotas.clear();
+        this.#presenceMinute = { minute: -1, count: 0 };
+        this.#liveSockets();
+        if (oldSids.length > 0) {
+          await this.env.DIRECTORY.getByName("primary").revokeSessions(existing.sub, oldSids);
+        }
+        data = { ...identity, blocked: false, sessions: [], instanceId: crypto.randomUUID() };
+      } else {
+        data.email = identity.email;
+        data.name = identity.name || data.name;
+        data.picture = identity.picture || data.picture;
+        if (!data.instanceId) data.instanceId = crypto.randomUUID();
+      }
       const session: Session = {
         id,
         name,
@@ -813,11 +831,24 @@ export class Account extends DurableObject<Env> {
     });
   }
 
-  /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. When `expectedSid` is provided, no-ops if that session is already gone so a stale retry never wipes a recreated account. */
-  async erase(expectedSid?: string): Promise<void> {
+  /** Returns this account instance's ID if `sid` is currently present (lazily initializing `instanceId` for legacy accounts), or `null`. */
+  async instanceIdForSession(sid: string): Promise<string | null> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const data = this.data();
-      if (expectedSid !== undefined && (!data || !data.sessions.some((s) => s.id === expectedSid))) {
+      if (!data || !data.sessions.some((s) => s.id === sid)) return null;
+      if (!data.instanceId) {
+        data.instanceId = crypto.randomUUID();
+        this.save(data);
+      }
+      return data.instanceId;
+    });
+  }
+
+  /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. When `expectedInstanceId` is provided, no-ops if this DO holds a different/absent account instance so a stale retry never wipes a recreated account. */
+  async erase(expectedInstanceId?: string): Promise<void> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const data = this.data();
+      if (expectedInstanceId !== undefined && (!data || data.instanceId !== expectedInstanceId)) {
         return;
       }
       this.#betaTold++;

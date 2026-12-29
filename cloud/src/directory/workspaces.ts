@@ -336,7 +336,7 @@ export class DirectoryWorkspaces {
     );
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof): void {
+  upsertUser(identity: Identity, proof?: EmailProof): { created: boolean } {
     const old = this.#db.one("SELECT email, name, picture FROM users WHERE sub = ?", identity.sub);
     const nextName = identity.name || ((old?.name as string | undefined) ?? "");
     const nextPicture = identity.picture || ((old?.picture as string | undefined) ?? "");
@@ -355,7 +355,7 @@ export class DirectoryWorkspaces {
     this.#joinAdded(identity.sub, identity.email);
     this.#takePending(identity.sub, identity.email);
     if (!old || old.email !== identity.email || old.name !== nextName || old.picture !== nextPicture) this.#host.adminChanged("users");
-    if (!old || (old.email === identity.email && old.name === nextName && old.picture === nextPicture)) return;
+    if (!old || (old.email === identity.email && old.name === nextName && old.picture === nextPicture)) return { created: !old };
     // Members lists show them; invitations they sent show their name; a new email has other invitations.
     const identityChanged = old.email !== identity.email || old.name !== nextName;
     for (const row of this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", identity.sub)) {
@@ -367,6 +367,7 @@ export class DirectoryWorkspaces {
     }
     const invited = this.#db.rows("SELECT i.email FROM invitations i WHERE i.created_by = ? AND i.expires_at > ?", identity.sub, nowSeconds()).flatMap((r) => this.#db.byEmail(r.email as string));
     this.#host.tell([...invited, ...(old.email === identity.email ? [] : [identity.sub])], LIST);
+    return { created: !old };
   }
 
   /**

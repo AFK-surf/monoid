@@ -620,6 +620,7 @@ export class DirectoryBilling {
     hasCustomer: boolean;
     activeInEnv: boolean;
     hasAnyNonTerminal: boolean;
+    hasAnyNonTerminalSubscription: boolean;
     subscription: BillingSubscriptionView | null;
     pendingCheckout: { attempt_id: string; plan: PaidPlan; interval: "month" | "year"; expires_at: number } | null;
   } {
@@ -629,7 +630,8 @@ export class DirectoryBilling {
     const target = env ?? userEnv ?? defaultBillingEnv(this.#db.env);
     const hasCustomer = env ? this.customer(sub, env) !== null : false;
     const activeInEnv = env ? this.hasBlockingSubscription(sub, env) : false;
-    const hasAnyNonTerminal = this.hasBlockingSubscriptionAnyEnv(sub) || this.hasUnexpiredPendingCheckoutAnyEnv(sub, true);
+    const hasAnyNonTerminalSubscription = this.hasBlockingSubscriptionAnyEnv(sub);
+    const hasAnyNonTerminal = hasAnyNonTerminalSubscription || this.hasUnexpiredPendingCheckoutAnyEnv(sub, true);
     const now = nowSeconds();
     const pendingRow = env
       ? this.#db.one(
@@ -677,7 +679,7 @@ export class DirectoryBilling {
           updated_at: row.updated_at as number,
         }
       : null;
-    return { caps, userEnv, hasCustomer, activeInEnv, hasAnyNonTerminal, subscription, pendingCheckout };
+    return { caps, userEnv, hasCustomer, activeInEnv, hasAnyNonTerminal, hasAnyNonTerminalSubscription, subscription, pendingCheckout };
   }
 
   /**

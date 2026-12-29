@@ -364,8 +364,8 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#workspaces.linkApple(appleSub, userSub, email, refreshToken);
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof): void {
-    this.#workspaces.upsertUser(identity, proof);
+  upsertUser(identity: Identity, proof?: EmailProof): { created: boolean } {
+    return this.#workspaces.upsertUser(identity, proof);
   }
 
   setOwnPicture(sub: string, picture: unknown): { picture: string } {
@@ -979,6 +979,7 @@ export class CoreDirectory extends DurableObject<Env> {
     hasCustomer: boolean;
     activeInEnv: boolean;
     hasAnyNonTerminal: boolean;
+    hasAnyNonTerminalSubscription: boolean;
     subscription: BillingSubscriptionView | null;
     pendingCheckout: { attempt_id: string; plan: PaidPlan; interval: "month" | "year"; expires_at: number } | null;
   } {
