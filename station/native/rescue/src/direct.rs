@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
+use std::time::Duration;
 
 pub const MAX_DIRECT_CANDIDATES: usize = 4;
 pub const MAX_RAW_CANDIDATES_SCAN: usize = 64;
@@ -278,7 +279,7 @@ impl LocalInterfaceSnapshot {
     /// Keeping DOWN interfaces prevents a recently-downed virtual bridge or NIC address from
     /// momentarily appearing as an external STUN candidate.
     pub fn from_netwatch(state: &netwatch::interfaces::State) -> Self {
-        let mut interfaces: Vec<LocalInterfaceInfo> = state
+        let interfaces: Vec<LocalInterfaceInfo> = state
             .interfaces
             .values()
             .map(|iface| {
@@ -308,7 +309,6 @@ impl LocalInterfaceSnapshot {
                 }
             })
             .collect();
-        interfaces.sort_by(|a, b| a.name.cmp(&b.name));
         Self {
             default_route_interface: state.default_route_interface.clone(),
             interfaces,
@@ -378,19 +378,16 @@ fn is_tailscale_ula_v6(v6: Ipv6Addr) -> bool {
     segs[0] == 0xfd7a && segs[1] == 0x115c && segs[2] == 0xa1e0
 }
 
-fn is_overlay_iface(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+fn is_overlay_iface_lower(lower: &str) -> bool {
     const OVERLAY_PREFIXES: &[&str] = &["utun", "tun", "wg", "tailscale", "zt"];
     OVERLAY_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
-fn is_generic_bridge_iface(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+fn is_generic_bridge_iface_lower(lower: &str) -> bool {
     lower.starts_with("bridge") || lower.starts_with("br-")
 }
 
-fn is_strictly_virtual_local_iface(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+fn is_strictly_virtual_local_iface_lower(lower: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "vmnet", "vmenet", "vboxnet", "docker", "virbr", "veth", "cni", "flannel", "podman",
         "cilium", "lxcbr", "lxdbr", "incusbr", "awdl", "llw", "anpi", "gif", "stf",
@@ -408,8 +405,10 @@ fn is_strictly_virtual_local_iface(name: &str) -> bool {
 }
 
 /// Reports whether `name` is a host-local virtual/container/VM/Apple P2P interface whose
-/// addresses should not be published as direct-dial candidates (unless it is the default route,
-/// or a generic `bridge*`/`br-*` bridge used only when no non-virtual candidate survives).
+/// addresses should not be published as primary direct-dial candidates (unless it is the default
+/// route, or a generic `bridge*`/`br-*` bridge used in the lower-priority fallback tier to fill
+/// remaining slots below `MAX_DIRECT_CANDIDATES`, or one sole `LanV4` slot ahead of
+/// `TemporaryV6` when no primary `LanV4` exists).
 ///
 /// On Windows, `netwatch` (`netdev_impl::to_interface` / `windows::name_of`) keys interfaces by
 /// adapter GUID (`{...}`), not friendly name or description; Windows therefore relies on
@@ -419,7 +418,8 @@ fn is_strictly_virtual_local_iface(name: &str) -> bool {
 /// alone may still not distinguish them.
 #[cfg(test)]
 pub fn is_virtual_local_iface(name: &str) -> bool {
-    is_strictly_virtual_local_iface(name) || is_generic_bridge_iface(name)
+    let lower = name.to_ascii_lowercase();
+    is_strictly_virtual_local_iface_lower(&lower) || is_generic_bridge_iface_lower(&lower)
 }
 
 fn candidate_rank(
@@ -495,23 +495,20 @@ fn candidate_rank(
 }
 
 /// Filters strictly-virtual/DOWN/unusable-IPv6/invalid addresses, ranks primary non-virtual
-/// candidates with one representative per primary bucket before filling remaining slots, then
-/// backfills any remaining slots (< `MAX_DIRECT_CANDIDATES`) with non-default generic bridges
-/// (`br-*`/`bridge*`) as a lower-priority fallback tier before delegating final fail-closed
+/// candidates with one representative per primary bucket before filling remaining non-temporary
+/// slots, promotes at most one fallback generic-bridge `LanV4` ahead of `TemporaryV6`/`Loopback`
+/// when no primary `LanV4` exists, then backfills any remaining slots (< `MAX_DIRECT_CANDIDATES`)
+/// from the generic-bridge (`br-*`/`bridge*`) fallback tier before delegating final fail-closed
 /// validation/dedupe/truncation to `validate_direct_candidates`.
 pub fn select_published_direct_addrs(
     addrs: &[SocketAddr],
     snapshot: &LocalInterfaceSnapshot,
     policy: DirectDialPolicy,
 ) -> Vec<SocketAddr> {
-    fn rank_pool(
+    fn rank_entries(
         pool: Vec<(SocketAddr, Option<IpOwnership>)>,
         use_bridge_fallback: bool,
-        limit: usize,
-    ) -> Vec<SocketAddr> {
-        if limit == 0 || pool.is_empty() {
-            return Vec::new();
-        }
+    ) -> Vec<(CandidateBucket, u8, SocketAddr)> {
         let mut ranked: Vec<(CandidateBucket, u8, SocketAddr)> = pool
             .into_iter()
             .map(|(sa, owner)| {
@@ -521,8 +518,16 @@ pub fn select_published_direct_addrs(
             .collect();
         ranked.sort_unstable();
         ranked.dedup();
+        ranked
+    }
 
-        // Pass 1: one representative per primary bucket (up to limit).
+    fn take_ranked_with_reps(
+        ranked: Vec<(CandidateBucket, u8, SocketAddr)>,
+        limit: usize,
+    ) -> Vec<SocketAddr> {
+        if limit == 0 || ranked.is_empty() {
+            return Vec::new();
+        }
         let mut selected: Vec<SocketAddr> = Vec::with_capacity(limit);
         let mut deferred: Vec<SocketAddr> = Vec::new();
         let mut seen_bucket: u8 = 0;
@@ -537,7 +542,6 @@ pub fn select_published_direct_addrs(
             }
             deferred.push(sa);
         }
-        // Pass 2: fill remaining slots in ranked order.
         for sa in deferred {
             if selected.len() >= limit {
                 break;
@@ -550,9 +554,10 @@ pub fn select_published_direct_addrs(
     let mut ownership: HashMap<IpAddr, IpOwnership> = HashMap::new();
     for iface in &snapshot.interfaces {
         let is_default = snapshot.default_route_interface.as_deref() == Some(iface.name.as_str());
-        let is_generic_bridge = is_generic_bridge_iface(&iface.name);
-        let is_strictly_virtual = is_strictly_virtual_local_iface(&iface.name);
-        let is_overlay = is_overlay_iface(&iface.name);
+        let lower = iface.name.to_ascii_lowercase();
+        let is_generic_bridge = is_generic_bridge_iface_lower(&lower);
+        let is_strictly_virtual = is_strictly_virtual_local_iface_lower(&lower);
+        let is_overlay = is_overlay_iface_lower(&lower);
         for &addr in &iface.addrs {
             let entry = ownership.entry(addr.ip).or_default();
             if addr.unusable {
@@ -601,44 +606,144 @@ pub fn select_published_direct_addrs(
         }
     }
 
-    let mut selected = rank_pool(primary_pool, false, MAX_DIRECT_CANDIDATES);
-    if selected.len() < MAX_DIRECT_CANDIDATES {
+    let primary_ranked = rank_entries(primary_pool, false);
+    let mut bridge_ranked = rank_entries(bridge_fallback_pool, true);
+
+    // Pass 1: one representative per primary bucket (up to MAX_DIRECT_CANDIDATES).
+    let mut selected: Vec<SocketAddr> = Vec::with_capacity(MAX_DIRECT_CANDIDATES);
+    let mut primary_non_temp: Vec<SocketAddr> = Vec::new();
+    let mut primary_low: Vec<SocketAddr> = Vec::new();
+    let mut seen_bucket: u8 = 0;
+    for (bucket, _sub_rank, sa) in primary_ranked {
+        if bucket.is_primary() {
+            let bit = 1u8 << (bucket as u8);
+            if (seen_bucket & bit) == 0 && selected.len() < MAX_DIRECT_CANDIDATES {
+                seen_bucket |= bit;
+                selected.push(sa);
+                continue;
+            }
+        }
+        if bucket < CandidateBucket::TemporaryV6 {
+            primary_non_temp.push(sa);
+        } else {
+            primary_low.push(sa);
+        }
+    }
+
+    // Pass 2: remaining primary non-temporary candidates (`PublicV4`..`OtherLocal`).
+    for sa in primary_non_temp {
+        if selected.len() >= MAX_DIRECT_CANDIDATES {
+            break;
+        }
+        selected.push(sa);
+    }
+
+    // Pass 2.5: if no primary `LanV4` exists, promote at most one fallback generic-bridge `LanV4`
+    // ahead of `TemporaryV6`/`Loopback` so an IPv6-only primary NIC + `br-lan` host keeps its
+    // sole LAN IPv4 without admitting VM bridges on dual-stack hosts.
+    let has_primary_lan_v4 = (seen_bucket & (1u8 << (CandidateBucket::LanV4 as u8))) != 0;
+    if selected.len() < MAX_DIRECT_CANDIDATES
+        && !has_primary_lan_v4
+        && let Some(idx) = bridge_ranked
+            .iter()
+            .position(|(bucket, _, _)| *bucket == CandidateBucket::LanV4)
+    {
+        let (_, _, sa) = bridge_ranked.remove(idx);
+        selected.push(sa);
+    }
+
+    // Pass 3: primary low-priority candidates (`TemporaryV6`, `Loopback`).
+    for sa in primary_low {
+        if selected.len() >= MAX_DIRECT_CANDIDATES {
+            break;
+        }
+        selected.push(sa);
+    }
+
+    // Pass 4: remaining generic-bridge fallback tier fills any remaining slots (< 4).
+    if selected.len() < MAX_DIRECT_CANDIDATES && !bridge_ranked.is_empty() {
         let remaining = MAX_DIRECT_CANDIDATES - selected.len();
-        selected.extend(rank_pool(bridge_fallback_pool, true, remaining));
+        selected.extend(take_ranked_with_reps(bridge_ranked, remaining));
     }
 
     let ordered_raw: Vec<String> = selected.into_iter().map(|sa| sa.to_string()).collect();
     validate_direct_candidates(&ordered_raw, policy).accepted
 }
 
-/// Captures local OS interfaces without blocking Tokio worker threads.
-pub(crate) async fn capture_interface_snapshot() -> LocalInterfaceSnapshot {
-    #[cfg(target_os = "windows")]
-    {
-        // `vendor/netwatch` already offloads Windows enumeration onto `spawn_blocking`.
-        LocalInterfaceSnapshot::from_netwatch(&netwatch::interfaces::State::new().await)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let handle = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            let state = handle.block_on(netwatch::interfaces::State::new());
-            LocalInterfaceSnapshot::from_netwatch(&state)
-        })
-        .await
-        .unwrap_or_default()
+/// Hard upper bound for steady-state OS interface/route-table snapshot refreshes.
+pub(crate) const INTERFACE_CAPTURE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Tighter upper bound during daemon startup so a slow or wedged OS interface/netlink query
+/// cannot delay entering `mesh::serve` and accepting emergency recovery connections.
+pub(crate) const STARTUP_INTERFACE_CAPTURE_TIMEOUT: Duration = Duration::from_millis(500);
+
+#[cfg(not(target_os = "windows"))]
+struct CancelOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
+
+#[cfg(not(target_os = "windows"))]
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(());
+        }
     }
 }
 
-/// Queries live OS interfaces off the worker threads first, then reads candidate addresses
-/// synchronously from `get_addrs` so callers never publish a stale snapshot captured before `.await`.
-pub(crate) async fn collect_published_direct_addrs(
-    policy: DirectDialPolicy,
-    get_addrs: impl FnOnce() -> Vec<SocketAddr>,
-) -> Vec<SocketAddr> {
-    let snapshot = capture_interface_snapshot().await;
-    let raw = get_addrs();
-    select_published_direct_addrs(&raw, &snapshot, policy)
+#[cfg(not(target_os = "windows"))]
+async fn run_blocking_capture_with_timeout<F, Fut>(
+    timeout: Duration,
+    make_fut: F,
+) -> Option<LocalInterfaceSnapshot>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = LocalInterfaceSnapshot> + 'static,
+{
+    let handle = tokio::runtime::Handle::current();
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    let join = tokio::task::spawn_blocking(move || {
+        handle.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = cancel_rx => None,
+                res = tokio::time::timeout(timeout, make_fut()) => res.ok(),
+            }
+        })
+    });
+    let _cancel = CancelOnDrop(Some(cancel_tx));
+    match tokio::time::timeout(timeout, join).await {
+        Ok(Ok(snap)) => snap,
+        _ => None,
+    }
+}
+
+/// Captures local OS interfaces without blocking Tokio worker threads, returning `None` if
+/// enumeration exceeds `timeout` so callers can fall back to raw validated addresses.
+pub(crate) async fn capture_interface_snapshot_with_timeout(
+    timeout: Duration,
+) -> Option<LocalInterfaceSnapshot> {
+    #[cfg(target_os = "windows")]
+    {
+        // `vendor/netwatch` already offloads Windows enumeration onto `spawn_blocking`.
+        tokio::time::timeout(timeout, async {
+            LocalInterfaceSnapshot::from_netwatch(&netwatch::interfaces::State::new().await)
+        })
+        .await
+        .ok()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        run_blocking_capture_with_timeout(timeout, || async {
+            LocalInterfaceSnapshot::from_netwatch(&netwatch::interfaces::State::new().await)
+        })
+        .await
+    }
+}
+
+/// Captures local OS interfaces with `INTERFACE_CAPTURE_TIMEOUT`, falling back to an empty
+/// snapshot on timeout so raw validated addresses still publish.
+pub(crate) async fn capture_interface_snapshot() -> LocalInterfaceSnapshot {
+    capture_interface_snapshot_with_timeout(INTERFACE_CAPTURE_TIMEOUT)
+        .await
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -657,7 +762,6 @@ mod tests {
     use std::net::UdpSocket;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::Duration;
     use tokio::sync::watch;
 
     fn temp_data(tag: &str) -> PathBuf {
@@ -1775,12 +1879,327 @@ mod tests {
 
     #[tokio::test]
     async fn capture_interface_snapshot_works_on_current_thread() {
-        let _ = capture_interface_snapshot().await;
+        let snap = capture_interface_snapshot_with_timeout(INTERFACE_CAPTURE_TIMEOUT)
+            .await
+            .expect("live OS interface snapshot must complete within timeout");
+        assert!(!snap.interfaces.is_empty());
+        assert!(snap.interfaces.iter().all(|i| !i.name.is_empty()));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn capture_interface_snapshot_works_on_multi_thread() {
-        let _ = capture_interface_snapshot().await;
+        let snap = capture_interface_snapshot_with_timeout(INTERFACE_CAPTURE_TIMEOUT)
+            .await
+            .expect("live OS interface snapshot must complete within timeout");
+        assert!(!snap.interfaces.is_empty());
+        assert!(snap.interfaces.iter().all(|i| !i.name.is_empty()));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slow_or_wedged_interface_capture_times_out_and_falls_back_to_raw_addrs() {
+        use std::sync::{Condvar, Mutex};
+
+        // 1. Hung async netlink stream is bounded and cancels cleanly inside `handle.block_on`.
+        let t0 = std::time::Instant::now();
+        let timed_out = run_blocking_capture_with_timeout(
+            Duration::from_millis(40),
+            std::future::pending::<LocalInterfaceSnapshot>,
+        )
+        .await;
+        assert_eq!(timed_out, None);
+        assert!(
+            t0.elapsed() < Duration::from_millis(400),
+            "hung async capture exceeded timeout bound: {:?}",
+            t0.elapsed()
+        );
+
+        // Fallback to empty snapshot still publishes validated raw addresses.
+        let prod = DirectDialPolicy::default();
+        assert_eq!(
+            pick(
+                &["192.168.1.20:64580", "100.73.237.73:64580"],
+                &timed_out.unwrap_or_default(),
+                prod
+            ),
+            vec!["192.168.1.20:64580", "100.73.237.73:64580"]
+        );
+
+        // 2. Wedged synchronous syscall inside `spawn_blocking` still bounds the caller.
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate_worker = gate.clone();
+        let t1 = std::time::Instant::now();
+        let wedged = run_blocking_capture_with_timeout(Duration::from_millis(40), move || {
+            let (lock, cvar) = &*gate_worker;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                let (guard, timeout_res) =
+                    cvar.wait_timeout(released, Duration::from_secs(2)).unwrap();
+                released = guard;
+                if timeout_res.timed_out() {
+                    break;
+                }
+            }
+            async { LocalInterfaceSnapshot::default() }
+        })
+        .await;
+        let elapsed = t1.elapsed();
+        {
+            let (lock, cvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        assert_eq!(wedged, None);
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "wedged blocking capture exceeded timeout bound: {elapsed:?}"
+        );
+
+        // 3. Aborting an in-flight capture immediately cancels the inner future inside
+        //    `handle.block_on` via `CancelOnDrop` so the blocking thread exits cleanly.
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
+        struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        let task = tokio::spawn(run_blocking_capture_with_timeout(
+            Duration::from_secs(30),
+            move || async move {
+                let _sig = DropSignal(Some(dropped_tx));
+                let _ = entered_tx.send(());
+                std::future::pending::<LocalInterfaceSnapshot>().await
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(1), entered_rx)
+            .await
+            .expect("capture future should start")
+            .unwrap();
+        let t2 = std::time::Instant::now();
+        task.abort();
+        tokio::time::timeout(Duration::from_millis(500), dropped_rx)
+            .await
+            .expect("aborting capture task must cancel inner netwatch future promptly")
+            .unwrap();
+        assert!(
+            t2.elapsed() < Duration::from_millis(500),
+            "abort cancellation took too long: {:?}",
+            t2.elapsed()
+        );
+    }
+
+    #[test]
+    fn sole_bridge_lan_v4_beats_duplicate_temporary_v6_without_displacing_primary_lan() {
+        let prod = DirectDialPolicy::default();
+
+        // 1. IPv6-only en0 (1 stable + 3 temporary) + br-lan sole LAN IPv4 -> keeps br-lan ahead of temp v6.
+        let v6_plus_br = snap(
+            Some("en0"),
+            vec![
+                LocalInterfaceInfo {
+                    name: "en0".into(),
+                    addrs: vec![
+                        addr_ok("2001:db8:1::10"),
+                        addr_v6("2001:db8:1::a1", false, true),
+                        addr_v6("2001:db8:1::a2", false, true),
+                        addr_v6("2001:db8:1::a3", false, true),
+                    ],
+                },
+                iface("br-lan", &["192.168.1.20"]),
+            ],
+        );
+        assert_eq!(
+            pick(
+                &[
+                    "[2001:db8:1::10]:64580",
+                    "[2001:db8:1::a1]:64580",
+                    "[2001:db8:1::a2]:64580",
+                    "[2001:db8:1::a3]:64580",
+                    "192.168.1.20:64580",
+                ],
+                &v6_plus_br,
+                prod
+            ),
+            vec![
+                "[2001:db8:1::10]:64580",
+                "192.168.1.20:64580",
+                "[2001:db8:1::a1]:64580",
+                "[2001:db8:1::a2]:64580",
+            ]
+        );
+
+        // 2. IPv6-only en0 (4 temporary, 0 stable) + br-lan -> keeps br-lan ahead of temp v6.
+        let only_temp_v6 = snap(
+            Some("en0"),
+            vec![
+                LocalInterfaceInfo {
+                    name: "en0".into(),
+                    addrs: vec![
+                        addr_v6("2001:db8:1::a1", false, true),
+                        addr_v6("2001:db8:1::a2", false, true),
+                        addr_v6("2001:db8:1::a3", false, true),
+                        addr_v6("2001:db8:1::a4", false, true),
+                    ],
+                },
+                iface("br-lan", &["192.168.1.20"]),
+            ],
+        );
+        assert_eq!(
+            pick(
+                &[
+                    "[2001:db8:1::a1]:64580",
+                    "[2001:db8:1::a2]:64580",
+                    "[2001:db8:1::a3]:64580",
+                    "[2001:db8:1::a4]:64580",
+                    "192.168.1.20:64580",
+                ],
+                &only_temp_v6,
+                prod
+            ),
+            vec![
+                "192.168.1.20:64580",
+                "[2001:db8:1::a1]:64580",
+                "[2001:db8:1::a2]:64580",
+                "[2001:db8:1::a3]:64580",
+            ]
+        );
+
+        // 3. When both br-lan (host IP) and VM bridge100 (.1) exist, only br-lan gets the single slot.
+        let mut with_vm_bridge = v6_plus_br.clone();
+        with_vm_bridge
+            .interfaces
+            .push(iface("bridge100", &["192.168.64.1"]));
+        assert_eq!(
+            pick(
+                &[
+                    "[2001:db8:1::10]:64580",
+                    "[2001:db8:1::a1]:64580",
+                    "[2001:db8:1::a2]:64580",
+                    "[2001:db8:1::a3]:64580",
+                    "192.168.1.20:64580",
+                    "192.168.64.1:64580",
+                ],
+                &with_vm_bridge,
+                prod
+            ),
+            vec![
+                "[2001:db8:1::10]:64580",
+                "192.168.1.20:64580",
+                "[2001:db8:1::a1]:64580",
+                "[2001:db8:1::a2]:64580",
+            ]
+        );
+
+        // 4. Dual-stack en0 WITH primary LAN IPv4 never promotes bridge100 ahead of temp v6.
+        let dual_stack_en0 = snap(
+            Some("en0"),
+            vec![
+                LocalInterfaceInfo {
+                    name: "en0".into(),
+                    addrs: vec![
+                        addr_ok("192.168.1.126"),
+                        addr_v6("2001:db8:1::a1", false, true),
+                        addr_v6("2001:db8:1::a2", false, true),
+                        addr_v6("2001:db8:1::a3", false, true),
+                    ],
+                },
+                iface("bridge100", &["192.168.64.1"]),
+            ],
+        );
+        assert_eq!(
+            pick(
+                &[
+                    "192.168.1.126:64580",
+                    "192.168.64.1:64580",
+                    "[2001:db8:1::a1]:64580",
+                    "[2001:db8:1::a2]:64580",
+                    "[2001:db8:1::a3]:64580",
+                ],
+                &dual_stack_en0,
+                prod
+            ),
+            vec![
+                "192.168.1.126:64580",
+                "[2001:db8:1::a1]:64580",
+                "[2001:db8:1::a2]:64580",
+                "[2001:db8:1::a3]:64580",
+            ]
+        );
+
+        // 5. Fallback bridge never displaces 4 stable public IPv6s or promotes strictly-virtual docker0.
+        let four_stable_v6 = snap(
+            Some("en0"),
+            vec![
+                iface(
+                    "en0",
+                    &[
+                        "2001:db8:1::1",
+                        "2001:db8:1::2",
+                        "2001:db8:1::3",
+                        "2001:db8:1::4",
+                    ],
+                ),
+                iface("br-lan", &["192.168.1.20"]),
+            ],
+        );
+        assert_eq!(
+            pick(
+                &[
+                    "[2001:db8:1::1]:64580",
+                    "[2001:db8:1::2]:64580",
+                    "[2001:db8:1::3]:64580",
+                    "[2001:db8:1::4]:64580",
+                    "192.168.1.20:64580",
+                ],
+                &four_stable_v6,
+                prod
+            ),
+            vec![
+                "[2001:db8:1::1]:64580",
+                "[2001:db8:1::2]:64580",
+                "[2001:db8:1::3]:64580",
+                "[2001:db8:1::4]:64580",
+            ]
+        );
+
+        let docker_vs_temp_v6 = snap(
+            Some("en0"),
+            vec![
+                LocalInterfaceInfo {
+                    name: "en0".into(),
+                    addrs: vec![
+                        addr_ok("2001:db8:1::10"),
+                        addr_v6("2001:db8:1::a1", false, true),
+                        addr_v6("2001:db8:1::a2", false, true),
+                        addr_v6("2001:db8:1::a3", false, true),
+                    ],
+                },
+                iface("docker0", &["172.17.0.1"]),
+            ],
+        );
+        assert_eq!(
+            pick(
+                &[
+                    "[2001:db8:1::10]:64580",
+                    "[2001:db8:1::a1]:64580",
+                    "[2001:db8:1::a2]:64580",
+                    "[2001:db8:1::a3]:64580",
+                    "172.17.0.1:64580",
+                ],
+                &docker_vs_temp_v6,
+                prod
+            ),
+            vec![
+                "[2001:db8:1::10]:64580",
+                "[2001:db8:1::a1]:64580",
+                "[2001:db8:1::a2]:64580",
+                "[2001:db8:1::a3]:64580",
+            ]
+        );
     }
 
     #[test]
