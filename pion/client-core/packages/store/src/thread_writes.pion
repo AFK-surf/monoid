@@ -128,6 +128,14 @@ fn thread_written(
 }
 
 let THREAD_PENDING : String = "thread_json_pending"
+// LIMIT -1 OFFSET 0 materializes u (O(M log N) PK lookup) while keeping the UPDATE prefix for sql_write_target_table.
+let THREAD_BATCH_SET_JSON : String =
+"UPDATE thread SET json = u.js FROM (SELECT json_extract(j.value, '$[0]') AS st, json_extract(j.value, '$[1]') AS id, json_extract(j.value, '$[2]') AS js FROM json_each(?1) AS j LIMIT -1 OFFSET 0) AS u WHERE thread.station = u.st AND thread.id = u.id"
+
+pub fn sql_thread_batch_set_json() -> String {
+  THREAD_BATCH_SET_JSON
+}
+
 // Only overlay a row SQLite returned. A missing thread stays missing.
 pub fn thread_json_read(db : sql::Sql, st : String, id : Int, raw : String) -> String {
   if let Some(m) = pending_map(db, THREAD_PENDING) {
@@ -172,15 +180,39 @@ fn flush_thread_json(b : sql::Burst) -> sql::SqlResult[Unit] {
   guard pending_map(b.db, THREAD_PENDING) is Some(m) else { return sql::SqlResult::Ok(()) }
   let keys = m.keys()
   keys.sort()
+  let rows : Array[(String, Int, String)] = []
   for k in keys {
     if let Some((Some(id), v)) = m.get(k) {
       let st = k.slice(0, k.index_of("\u{0}"))
-      let (before, result) = run_thread_sql(b, "UPDATE thread SET json = ? WHERE station = ? AND id = ?", [base_codec::json_str(v), base_codec::json_str(st), base_codec::json_int(id.to_int())])
-      if result is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-      // Staging already recorded the row. Only carry coverage through its physical write.
-      thread_surface_gen_preserved(b.db, before)
-      let _ = thread_watch_write(b.db, st, before, result)
+      rows.push((st, id.to_int(), v))
     }
+  }
+  if rows.length() == 0 {
+    b.db.row_caches.remove(THREAD_PENDING)
+    return sql::SqlResult::Ok(())
+  }
+  let step = sql::chunk_most()
+  let mut start = 0
+  while start < rows.length() {
+    let stop = if start + step < rows.length() { start + step } else { rows.length() }
+    let first_st = rows[start].0
+    let (before, result) = if stop - start == 1 {
+      let (st, id, v) = rows[start]
+      run_thread_sql(b, "UPDATE thread SET json = ? WHERE station = ? AND id = ?", [base_codec::json_str(v), base_codec::json_str(st), base_codec::json_int(id)])
+    } else {
+      let chunk : Array[base_codec::Json] = Array::with_capacity(stop - start)
+      for i in start..<stop {
+        let (st, id, v) = rows[i]
+        chunk.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(id), base_codec::json_str(v)]))
+      }
+      let payload = base_codec::json_stringify(base_codec::json_arr(chunk))
+      run_thread_sql(b, THREAD_BATCH_SET_JSON, [base_codec::json_str(payload)])
+    }
+    if result is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    // Staging already recorded the row(s). Only carry coverage through the physical write.
+    thread_surface_gen_preserved(b.db, before)
+    let _ = thread_watch_write(b.db, first_st, before, result)
+    start = stop
   }
   b.db.row_caches.remove(THREAD_PENDING)
   sql::SqlResult::Ok(())
