@@ -243,7 +243,7 @@ fn wire_failover_profile_hooks(
     let gen_num = profiles.tokens.login_generation_of(id)
     let gen = "gen:" + gen_num.to_string()
     last_recheck_gen.set(id, gen_num)
-    if profiles.is_borrow_unavailable(db, id) && !station_drivers::provider_account_restricted(reason) {
+    if profiles.is_borrow_unavailable(db, id) && !station_drivers::provider_account_restricted(reason) && !is_login_over_error(reason) {
       return "failed"
     }
     if station_drivers::provider_account_restricted(reason) {
