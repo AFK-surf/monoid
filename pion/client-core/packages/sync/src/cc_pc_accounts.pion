@@ -73,6 +73,8 @@ struct PcRosterStation {
 
 /// A workspace's roster as made last, and what it was made under (`stamp`) and of (`sig`).
 struct PcRoster {
+  db : sql::Sql
+  guard_ : store::DbGuard
   stamp : String
   sig : String
   list : Array[PcRosterStation]
@@ -134,9 +136,9 @@ pub struct PcState {
   /// Warm station rows and their per-profile digests, published together after commit.
   station_gens : Map[String, (Int, Int64, Bool)]
   profile_sums : Map[String, Map[String, (base_codec::Json, String)]]
-  mut profile_generation : Int64
-  /// `pc_account`'s write generation the lists whole (`whole`) were made of: one written but by a making lets them go.
-  mut account_generation : Int64
+  mut db : Option[sql::Sql]
+  profile_guard : store::DbGuard
+  account_guard : store::DbGuard
   /// Per-workspace index of station addresses currently cached in `station_slices` / `station_gens` / `profile_sums`.
   ws_cached_stations : Map[String, Map[String, Bool]]
   /// How many dirty stations were short-circuited in this run.
@@ -191,8 +193,9 @@ pub fn PcState::new() -> PcState {
     station_slices: Map::new(),
     station_gens: Map::new(),
     profile_sums: Map::new(),
-    profile_generation: 0L,
-    account_generation: 0L,
+    db: None,
+    profile_guard: store::DbGuard::new(["pc_profile"], require_trusted=false),
+    account_guard: store::DbGuard::new(["pc_account"], require_trusted=false),
     ws_cached_stations: Map::new(),
     slice_skips: 0,
     soon_pending: false,
@@ -205,6 +208,9 @@ pub fn PcState::new() -> PcState {
 
 fn PcState::clear(self : PcState) -> Unit {
   self.forget_parsed_all()
+  self.db = None
+  self.profile_guard.clear()
+  self.account_guard.clear()
   self.soon_pending = false
   self.made.clear()
   self.unkept.clear()
@@ -230,7 +236,7 @@ fn PcState::note_cached_station(self : PcState, ws : String, address : String) -
 }
 
 fn ClientCore::pc_stamp(self : ClientCore, ws : String) -> String {
-  self.db.table_generation("workspace").to_string() + "/" + self.auth.workspace_auth_gen(ws).to_string() + "/" + (if self.can_read_workspace(ws) { "1" } else { "0" })
+  self.auth.workspace_auth_gen(ws).to_string() + "/" + (if self.can_read_workspace(ws) { "1" } else { "0" })
 }
 
 /// The profiles of workspace `ws` as parsed here let go of, and the accounts left to count of its making: that making
@@ -272,22 +278,6 @@ fn PcState::forget_parsed_all(self : PcState) -> Unit {
   self.station_gens.clear()
   self.profile_sums.clear()
   self.ws_cached_stations.clear()
-}
-
-fn ClientCore::pc_check_profile_generation(self : ClientCore) -> Unit {
-  let generation = self.db.table_generation("pc_profile")
-  if self.pc.profile_generation != generation {
-    self.pc.profile_sums.clear()
-    self.pc.forget_lists()
-    // (what is parsed is kept, but asked again before it is taken: a write not of a making may have moved it)
-    self.pc.parsed_reading = self.pc.parsed_reading + 1L
-    self.pc.profile_generation = generation
-  }
-  let accounts = self.db.table_generation("pc_account")
-  if self.pc.account_generation != accounts {
-    self.pc.forget_lists()
-    self.pc.account_generation = accounts
-  }
 }
 
 /// Profile `pid` of station `address` as parsed here, none where it is not.
@@ -409,10 +399,16 @@ fn pc_listed_row(p : base_codec::Json, lang : String) -> base_codec::Json {
 /// The workspace's roster as this core may read it now, made again only as the workspace's record or its
 /// authorization moves; none while its view is not here.
 fn ClientCore::pc_roster(self : ClientCore, ws : String) -> Option[PcRoster] {
-  let stamp = self.pc_stamp(ws)
-  match self.pc.rosters.get(ws) {
-    Some(r) => if r.stamp == stamp { return Some(r) }
-    None => ()
+  let db0 = self.db
+  let ws_guard = store::DbGuard::new(["workspace"], require_trusted=false)
+  let ws_ok = !(ws_guard.settle(db0) is store::DbSettle::Unusable)
+  let auth_stamp = self.pc_stamp(ws)
+  let stamp = (if ws_ok { ws_guard.losses.to_string() + "/" + ws_guard.gen_at(0).to_string() } else { "-1/-1" }) + "/" + auth_stamp
+  if ws_ok {
+    match self.pc.rosters.get(ws) {
+      Some(r) if physical_equal(r.db, db0) && r.guard_.is_current(db0) && r.stamp == stamp => return Some(r)
+      _ => ()
+    }
   }
   let infos = match self.station_infos(ws) {
     Some(s) => s
@@ -448,11 +444,15 @@ fn ClientCore::pc_roster(self : ClientCore, ws : String) -> Option[PcRoster] {
     sig.write_string(s.id)
     sig.write_string(if s.joined { "\u{0}1\u{1}" } else { "\u{0}0\u{1}" })
   }
-  let r = PcRoster::{ stamp, sig: crypto::sha256_hex(sig.to_string().to_bytes()), list, by_address, by_id }
-  if self.pc.rosters.length() >= 8 && self.pc.rosters.get(ws).is_none() {
-    self.pc.rosters.clear()
+  let r = PcRoster::{ db: db0, guard_: ws_guard, stamp, sig: crypto::sha256_hex(sig.to_string().to_bytes()), list, by_address, by_id }
+  if ws_ok && physical_equal(db0, self.db) && ws_guard.is_current(self.db) && self.pc_stamp(ws) == auth_stamp {
+    if self.pc.rosters.length() >= 8 && self.pc.rosters.get(ws).is_none() {
+      self.pc.rosters.clear()
+    }
+    self.pc.rosters.set(ws, r)
+  } else {
+    self.pc.rosters.remove(ws)
   }
-  self.pc.rosters.set(ws, r)
   Some(r)
 }
 

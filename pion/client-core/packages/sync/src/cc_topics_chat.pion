@@ -411,7 +411,7 @@ fn ClientCore::answer_chat_view(
   }
   // Validate selector consistency (`thread` vs `session`) and resolve moved destination ONCE,
   // using that single target across gate checks and view projection!
-  let moved_gen = self.db.table_generation("moved")
+  let (moved_db, moved_guard, moved_ok) = self.moved_read_guard()
   let misses : Array[Bool] = []
   let (final_st, final_th, final_sess) = match self.resolve_consistent_chat_target_with_miss(st, th_opt, sess_opt, Some(misses)) {
     Ok(t) => t
@@ -525,7 +525,7 @@ fn ClientCore::answer_chat_view(
   // A dual selector must have missed both lookups. None alone also describes
   // a cycle, an access check stopping the walk or an ignored SQL error.
   let moved_proved_none = misses.length() == (if th_opt.is_some() && sess_opt.is_some() { 2 } else { 1 }) &&
-  st == final_st && th_opt == eff_th && sess_opt == final_sess && moved_gen == self.db.table_generation("moved")
+  st == final_st && th_opt == eff_th && sess_opt == final_sess && moved_ok && physical_equal(moved_db, self.db) && moved_guard.is_current(self.db)
   let compact = topic.param("compact") is Some(base_codec::Json::Bool(true))
   let compact_view = compact && !self.chat_tabs_has_service(st + ":" + match topic.param("thread") {
     Some(base_codec::Json::Num(n, _)) => views::pk_num_text(n)

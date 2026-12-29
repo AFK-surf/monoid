@@ -174,7 +174,7 @@ test "pw window kept: a making that wrote a station's profiles lets go of anothe
   // (workspaces of another roster planted beside: one naming the station written, one naming none)
   core.pc.rosters.set("ws-shares", roster)
   core.pc.whole.set("ws-shares", w)
-  core.pc.rosters.set("ws-apart", PcRoster::{ stamp: "", sig: "", list: [], by_address: Map::new(), by_id: Map::new() })
+  core.pc.rosters.set("ws-apart", PcRoster::{ db: core.db, guard_: store::DbGuard::new(["workspace"], require_trusted=false), stamp: "", sig: "", list: [], by_address: Map::new(), by_id: Map::new() })
   core.pc.whole.set("ws-apart", w)
   let ps = pcs_profiles(2)
   ps[0] = pcs_sub("p-2", "Renamed 2", "2@example.com", true)

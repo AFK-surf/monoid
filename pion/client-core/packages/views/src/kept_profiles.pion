@@ -79,6 +79,8 @@ pub struct ProfilePartsMemo {
   docs : Map[String, (String, base_codec::Json)]
   briefs : Map[String, (String, String, String)]
   mut said : String
+  mut said_db : Option[sql::Sql]
+  said_guard : store::DbGuard
   mut parts : Array[(String, base_codec::Json, Array[base_codec::Json])]
   mut cursor : Option[ProfilesYieldCursor]
   /// How many stations' rows or parts were parsed (each a `json_parse`) since it was made: what is held to none
@@ -87,7 +89,18 @@ pub struct ProfilePartsMemo {
 }
 
 pub fn ProfilePartsMemo::new() -> ProfilePartsMemo {
-  ProfilePartsMemo::{ key: "", rows: Map::new(), docs: Map::new(), briefs: Map::new(), said: "", parts: [], cursor: None, parsed: 0 }
+  ProfilePartsMemo::{
+    key: "",
+    rows: Map::new(),
+    docs: Map::new(),
+    briefs: Map::new(),
+    said: "",
+    said_db: None,
+    said_guard: store::DbGuard::new(["workspace"], require_trusted=false),
+    parts: [],
+    cursor: None,
+    parsed: 0,
+  }
 }
 
 pub fn ProfilePartsMemo::clear(self : ProfilePartsMemo) -> Unit {
@@ -96,6 +109,8 @@ pub fn ProfilePartsMemo::clear(self : ProfilePartsMemo) -> Unit {
   self.docs.clear()
   self.briefs.clear()
   self.said = ""
+  self.said_db = None
+  self.said_guard.clear()
   self.parts = []
   self.cursor = None
 }
@@ -116,6 +131,8 @@ pub fn ProfilePartsMemo::forget_workspace(self : ProfilePartsMemo, ws : String, 
     if gone(address) { self.briefs.remove(address) }
   }
   self.said = ""
+  self.said_db = None
+  self.said_guard.clear()
   self.parts = []
   self.cursor = None
 }
@@ -126,6 +143,8 @@ pub fn ProfilePartsMemo::forget_station(self : ProfilePartsMemo, address : Strin
   self.docs.remove(address)
   self.briefs.remove(address)
   self.said = ""
+  self.said_db = None
+  self.said_guard.clear()
   self.parts = []
   self.cursor = None
 }
@@ -1243,12 +1262,25 @@ pub fn profile_station_parts(
   // (the stations whose overview is read: the roster names others too, none of whose part is held)
   let read : Map[String, Bool] = Map::new()
   // (what is read of every station, where a memo is kept: the same as last time, the same parts returned)
+  let ws_guard = store::DbGuard::new(["workspace"], require_trusted=false)
+  let ws_ok = !(ws_guard.settle(db) is store::DbSettle::Unusable)
+  if !ws_ok {
+    if memo is Some(m) {
+      m.said = ""
+      m.said_db = None
+      m.said_guard.clear()
+      m.parts = []
+      m.clear_cursor()
+    }
+  }
   let said : Option[StringBuilder] = match memo {
-    Some(_) if keep_rows && decorate.is_some() && db.verified_tables.contains("profile_row") => {
+    Some(_) if ws_ok && keep_rows && decorate.is_some() && db.verified_tables.contains("profile_row") => {
       let sb = StringBuilder::new()
       sb.write_string(ws_scope)
       sb.write_char('\u{1}')
-      sb.write_string(db.table_generation("workspace").to_string())
+      sb.write_string(ws_guard.losses.to_string())
+      sb.write_char('/')
+      sb.write_string(ws_guard.gen_at(0).to_string())
       sb.write_char('\u{1}')
       Some(sb)
     }
@@ -1256,7 +1288,7 @@ pub fn profile_station_parts(
   }
   let source = match decorate {
     Some(d) if keep_rows && db.verified_tables.contains("profile_row") =>
-    kept_stations_for_profiles(db, ws_scope, lang, served, d, allow_station, prepared, read=read, memo=if said.is_some() { memo } else { None }, said=said, in_soon~, yield_now~, yielded~)
+    kept_stations_for_profiles(db, ws_scope, lang, served, d, allow_station, prepared, read=read, memo=if db.is_closed() { None } else { memo }, said=said, in_soon~, yield_now~, yielded~)
     _ => {
       if memo is Some(m) { m.clear_cursor() }
       match store::station_page_documents(db, ws_scope, "profiles") {
@@ -1275,14 +1307,23 @@ pub fn profile_station_parts(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
+  let mut next_said = ""
   let kept = match (memo, said) {
-    (Some(m), Some(sb)) => {
+    (Some(m), Some(sb)) =>
+    if ws_ok && ws_guard.is_current(db) {
       let now = sb.to_string()
-      if now == m.said {
+      let same_handle = match m.said_db { Some(d) => physical_equal(d, db); None => false }
+      if same_handle && m.said_guard.is_current(db) && now == m.said {
         return sql::SqlResult::Ok(m.parts)
       }
-      m.said = now
+      next_said = now
       Some(m)
+    } else {
+      m.said = ""
+      m.said_db = None
+      m.said_guard.clear()
+      m.parts = []
+      None
     }
     _ => None
   }
@@ -1325,7 +1366,23 @@ pub fn profile_station_parts(
       for address in m.docs.keys() {
         if (prefix.length() == 0 || address.starts_with(prefix)) && seen.get(address).is_none() { m.docs.remove(address) }
       }
-      m.parts = out
+      if ws_ok && ws_guard.is_current(db) {
+        m.said_guard.clear()
+        if m.said_guard.settle(db) is store::DbSettle::Unusable {
+          m.said = ""
+          m.said_db = None
+          m.parts = []
+        } else {
+          m.said = next_said
+          m.parts = out
+          m.said_db = Some(db)
+        }
+      } else {
+        m.said = ""
+        m.said_db = None
+        m.said_guard.clear()
+        m.parts = []
+      }
     }
     None => ()
   }
