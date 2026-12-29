@@ -178,7 +178,7 @@ test "s3_wave10j4: non-sweep contended retry keeps verified_packs and clears vp.
   )
   debug_assert(got == Ok(0), "non-sweep contended retry must succeed Ok(0)")
   debug_assert(injected && in_retry, "contention injected=" + injected.to_string() + " in_retry=" + in_retry.to_string() + " retries=" + ss.commit_retries.to_string() + " vp_clear=" + ss.vp_clear_reason)
-  debug_assert(reopen_calls >= 1, "expected live_reopen_contended to run, got " + reopen_calls.to_string())
+  debug_assert(reopen_calls == 0, "rounds 1..8 must bail without live_reopen_contended, got " + reopen_calls.to_string())
   debug_assert(ss.commit_retries >= 1, "expected commit_retries >= 1, got " + ss.commit_retries.to_string())
   debug_assert(ss.vp_clear_reason == "", "expected empty vp_clear_reason, got " + ss.vp_clear_reason)
   debug_assert(saw_vp_kept, "all pre-warmed verified_packs entries must survive retry")
@@ -267,7 +267,7 @@ test "s3_wave10j4: contended missing dependency still clears verified_packs and 
   let mut injected = false
   let mut in_retry = false
   let mut reopen_calls = 0
-  let mut saw_vp_cleared = false
+  let mut saw_vp_kept = false
   let mut retry_pack_gets = 0
   let reasked : Array[String] = []
   let tracked_keys = fx.bundle_keys
@@ -277,6 +277,7 @@ test "s3_wave10j4: contended missing dependency still clears verified_packs and 
   let vp = fx.vp
   let revoked_hash = fx.revoked_hash
   let revoked_stored = fx.revoked_stored
+  let tracked_locs = fx.pack_locs
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
     if !injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
@@ -300,7 +301,9 @@ test "s3_wave10j4: contended missing dependency still clears verified_packs and 
   let open_plan = fn() -> Result[LiveInit, String] {
     if injected && !in_retry {
       in_retry = true
-      saw_vp_cleared = vp.packs.length() == 0 && vp.sweep_seq == -1 && vp.step.pin == ""
+      saw_vp_kept = true
+      for loc in tracked_locs { if !vp.packs.contains(loc) { saw_vp_kept = false } }
+      saw_vp_kept = saw_vp_kept && vp.step.pin == ""
     }
     live_open_init(level, "w1", ORIGIN, open_cat, None)
   }
@@ -320,13 +323,33 @@ test "s3_wave10j4: contended missing dependency still clears verified_packs and 
   )
   debug_assert(got == Ok(0), "missing dependency retry must succeed Ok(0)")
   debug_assert(injected && in_retry, "dep injected=" + injected.to_string() + " in_retry=" + in_retry.to_string() + " retries=" + ss.commit_retries.to_string() + " vp_clear=" + ss.vp_clear_reason)
-  debug_assert(reopen_calls >= 1, "expected live_reopen_contended to succeed before dep check, got " + reopen_calls.to_string())
+  debug_assert(reopen_calls == 0, "rounds 1..8 must bail without live_reopen_contended, got " + reopen_calls.to_string())
   debug_assert(ss.commit_retries >= 1, "expected commit_retries >= 1")
-  debug_assert(ss.vp_clear_reason == "commit_retry", "expected vp_clear_reason=commit_retry, got " + ss.vp_clear_reason)
-  debug_assert(saw_vp_cleared, "missing dependency must clear verified_packs and vp.step")
+  debug_assert(ss.vp_clear_reason == "" && saw_vp_kept, "early contended bail keeps vp and clears vp.step")
   debug_assert(reasked.contains(revoked_hash), "retry must re-request revoked dependency")
-  debug_assert(retry_pack_gets >= 1, "retry after dependency clear must re-GET packs, got " + retry_pack_gets.to_string())
+  debug_assert(retry_pack_gets == 0, "retry after non-sweep bail must not re-GET packs, got " + retry_pack_gets.to_string())
   lpu_verify_all(level.client, next_head)
+  // Round-9 fallback (allow_contended_retry=false) still clears verified_packs on deleted required dependency.
+  let fb_cat = w10j4_open(plain_client, pin_ref)
+  let fb_view = live_ok(LiveView::new(plain_client, "w1", ORIGIN, fb_cat))
+  let fb_head = w8b_make_head(11L, fx.all_files.copy(), [S3_BATCH])
+  let fb_plan = match live_ok(live_build_plan(
+    lpu_level(rig.target, base_send), fb_head, true, Map::new(), Map::new(), false, fn(_) {},
+    fn() { Ok(w10j4_open(plain_client, pin_ref)) }, None, "", Map::new(), 0,
+    LiveInit::{ cat: fb_cat, view: fb_view, mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN), sweep_seq: catalog_sweep_seq(rig.target, "w1", ORIGIN) },
+    LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 1000L }, allow_inv_yield=false,
+  )) { Planned(p) => p; PlanRetry(_) => panic("unexpected fb PlanRetry") }
+  let fb_side = w10j4_open(plain_client, pin_ref)
+  live_ok(fb_side.set("c:" + revoked_stored, None))
+  live_ok(fb_side.commit([], 1700000002000L))
+  let fb_stager = live_ok(LiveStagedPass::new(fb_view))
+  let fb_out = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(lpu_level(rig.target, base_send), fb_head, true, Map::new(), Map::new(), false, fn(_) {},
+      fn() { Ok(w10j4_open(plain_client, pin_ref)) }, fb_plan, fb_stager, LiveCarry::new(), Map::new(), fn(f) { f() },
+      allow_contended_retry=false, verified_packs=Some(vp))
+  }, op="w10j4_fb_dep"))
+  match fb_out { Retry(true) => (); _ => panic("allow_contended_retry=false missing dep must return Retry(true)") }
+  debug_assert(vp.step.pin == "", "fallback missing dep cleared vp.step")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
 }

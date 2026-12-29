@@ -68,14 +68,18 @@ fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result
   let try_only = match stager.wait_ms { Some(ms) => ms <= 0L; None => false }
   let until = match stager.wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
   let waited = fn() { match until { Some(at) => clock_monotonic_us() >= at; None => false } }
-  let res = with_catalog_write_lock(stager.t, stager.ws, stager.origin, fn() { arch.is_stopping() || waited() }, fn() {
-    let fresh = arch.catalog(stager.db, stager.t, stager.ws, stager.origin)?
-    fresh.loaded_limit = SEAL_LOADED_LIMIT
-    fresh.ensure_warm_loaded_capacity()
-    Ok((fresh, catalog_mod_seq(stager.t, stager.ws, stager.origin)))
-  }, try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_refresh")
+  let res = catalog_open_plan_unlocked(
+    stager.client, Some(stager.sink), stager.db, stager.t, stager.ws, stager.origin, stager.origin,
+    (arch.cfg.formerly)(), arch.cfg.backup,
+    fn() { arch.is_stopping() }, fn() { arch.is_stopping() || waited() },
+    fn() { arch.catalog(stager.db, stager.t, stager.ws, stager.origin) },
+    try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_refresh", claim_op="seal_batch_claim",
+    max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=SEAL_LOADED_LIMIT,
+    stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
+    retries_exhausted_err="S3 catalog changed repeatedly during seal",
+  )
   match res {
-    Ok((fresh, seq)) => {
+    Ok((fresh, seq, _)) => {
       fresh.seed_unchanged_leaves(stager.cat_snapshot)
       stager.cat_snapshot.release_caches()
       stager.cat_snapshot = fresh
@@ -83,7 +87,6 @@ fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result
       stager.last_cat[0] = Some(fresh)
       Ok(())
     }
-    Err(e) if e == catalog_wait_cancelled && !arch.is_stopping() => Err(catalog_busy)
     Err(e) => Err(e)
   }
 }

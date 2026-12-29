@@ -270,8 +270,8 @@ test "legacy-unlock: concurrent non-conflicting writer commits in one Phase 2 pa
   debug_assert(live_ok(res) == 0, "migration succeeds without retry")
   // Cross-gen V1Upgrade publishes pass 0 (partial, reopened once for contention) + pass 1 (full, retires v1).
   debug_assert(open_calls == 3, "no Phase 2 retry on unrelated writer, got open_calls=" + open_calls.to_string())
-  debug_assert(counts.head_puts == 2, "expected 2 head PUTs (partial + complete), got head_puts=" + counts.head_puts.to_string())
-  debug_assert(counts.unlocked_verify_ops == 2, "expected 2 unlocked verify_direct ops, got " + counts.unlocked_verify_ops.to_string())
+  debug_assert(counts.head_puts == 3, "expected 3 head PUTs (bailed prewrite + partial + complete), got head_puts=" + counts.head_puts.to_string())
+  debug_assert(counts.unlocked_verify_ops == 3, "expected 3 unlocked verify_direct ops (bailed + partial + complete), got " + counts.unlocked_verify_ops.to_string())
   debug_assert(counts.locked_verify_ops == 0, "0 locked verify_direct/verify_small")
   debug_assert(counts.locked_non_idx_deletes == 0, "0 locked post-commit deletes of heads/files/objects")
   debug_assert(!rig.bucket.objects.contains(rig.old.key) && !rig.bucket.objects.contains(rig.file_key), "v1 retired")
@@ -347,7 +347,7 @@ test "legacy-unlock: concurrent conflicting c:/b:s:/p: change forces Retry(true)
       fn(r) { rig.receipt = Some(r) },
     )
     debug_assert(injected, mode + ": conflict injected after unlocked verify")
-    debug_assert(open_calls >= 3, mode + ": Phase 2 must trigger Retry(true) and reopen, got open_calls=" + open_calls.to_string())
+    debug_assert(open_calls == 2, mode + ": Phase 2 bails without locked reopen, got open_calls=" + open_calls.to_string())
     match res {
       Err(e) if mode == "bundle-tamper" => debug_assert(e.starts_with("S3 412:"), mode + ": expected 412, got " + e)
       Err(e) => debug_assert(e == catalog_bad, mode + ": expected catalog_bad, got " + e)
@@ -409,7 +409,7 @@ test "legacy-unlock: concurrent c:<stored> race during recovery forces Retry(tru
     fn(r) { rig.receipt = Some(r) },
   )
   debug_assert(raced, "race writer injected c:<stored> during unlocked recovery")
-  debug_assert(open_calls >= 3, "Phase 2 must retry via adopted_new guard, got open_calls=" + open_calls.to_string())
+  debug_assert(open_calls == 2, "Phase 2 bails without locked reopen before adopted_new failure, got open_calls=" + open_calls.to_string())
   let res_str = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
   debug_assert(res == Err(catalog_bad), "next pass must fail closed on tampered P_B, got " + res_str)
   debug_assert(counts.locked_head_puts == 0, "must not write head under lock")
@@ -577,7 +577,7 @@ test "legacy-unlock: concurrent archive c:<stored> write for compressible CAS at
   debug_assert(raced, "concurrent archive c:<stored> injected after Phase 1B PUT")
   let res_str = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
   debug_assert(res == Ok(0), "must converge after retry, got " + res_str)
-  llu_check_compressible_done("archive-race", rig, next, comp_hash, comp_payload, comp_file_key, counts, open_calls, 3, expected_head_puts=2)
+  llu_check_compressible_done("archive-race", rig, next, comp_hash, comp_payload, comp_file_key, counts, open_calls, 2, expected_head_puts=2)
   brd_rm_rf(rig.root)
 }
 

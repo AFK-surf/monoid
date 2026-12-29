@@ -159,7 +159,7 @@ test "zlio r6: rotating only p: leaf keeps all locked remote reads at 0 with 0 d
       }, plan, stager, carry, Map::new(), fn(f) { f() },
       prewrite=Some(live_empty_prewrite()), allow_contended_retry=true)
   }, op="zlio_r6_det_rot_p"))
-  match det_out { Retry(false) => (); _ => panic("cold p: leaf in cat.uploaded must defer with Retry(false)") }
+  match det_out { RetryKeepPacks => (); _ => panic("contended allow_contended_retry must bail with RetryKeepPacks") }
   debug_assert(!carry.verify_paths.contains(cas_new_key), "defer must come from cold p: leaf, not z: check")
   debug_assert(new_p_page != "" && det_locked_p1 == 0 && det_locked_head == 0 && det_locked_obj == 0,
     "expected 0 locked remote reads on cold p: leaf, got p1=" + det_locked_p1.to_string() +

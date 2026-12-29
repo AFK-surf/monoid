@@ -309,12 +309,22 @@ test "live_publish reuses archive-only attachment under continuous unrelated com
   let head = lps_head(2L, head_files, Map::new())
 
   // Inject an unrelated `x:` commit on EVERY Phase 1B `sources` call (not just once).
+  let ss = S3StepStats::new()
   let mut injected_commits = 0
+  let mut locked_open_before_cap = 0
+  let open_plan = fn() -> Result[LiveInit, String] {
+    live_open_init(plain_level, "w1", ORIGIN, fn() { Ok(lpu_open(plain_level.client)) }, None)
+  }
   let got = live_publish(
     plain_level,
     rig.root,
     head,
-    fn() { Ok(lpu_open(plain_level.client)) },
+    fn() {
+      if catalog_write_locks_held() > 0 && ss.commit_retries < LIVE_MAX_COMMIT_RETRIES {
+        locked_open_before_cap += 1
+      }
+      Ok(lpu_open(plain_level.client))
+    },
     fn(hashes) {
       if injected_commits < 12 {
         injected_commits += 1
@@ -335,9 +345,13 @@ test "live_publish reuses archive-only attachment under continuous unrelated com
     None,
     "",
     fn(_) { () },
+    step_stats=Some(ss),
+    open_plan=Some(open_plan),
   )
-  debug_assert(live_ok(got) == 0, "publish must succeed on first pass under unrelated commits")
-  debug_assert(injected_commits == 1, "expected 1 pass (zero retries), got " + injected_commits.to_string())
+  debug_assert(live_ok(got) == 0, "publish must succeed via round-9 anti-starvation fallback under continuous unrelated commits")
+  debug_assert(locked_open_before_cap == 0, "expected 0 locked opens before retry cap, got " + locked_open_before_cap.to_string())
+  debug_assert(ss.commit_retries == LIVE_MAX_COMMIT_RETRIES, "expected round-9 commit after cap retries, got " + ss.commit_retries.to_string())
+  debug_assert(live_ok(lpu_open(plain_level.client).get("c:" + reused_hash)) == Some(reused_key), "archive-only attachment reused without re-upload")
   lpu_verify_all(plain_level.client, head)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
