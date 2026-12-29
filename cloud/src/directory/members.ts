@@ -405,6 +405,7 @@ export class DirectoryMembers {
    * while it is the only owner of a workspace others are in: they would be left with no one to manage it.
    */
   async deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
+    if (this.#host.hasActiveSubscription(sub)) fail(409, "active_subscription");
     const email = this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | undefined;
     // (an org keeps an active owner: one who is its last hands it over first)
     this.#db.enterprise.onAccountDeleting(sub);
@@ -483,6 +484,7 @@ export class DirectoryMembers {
         }
       }
       this.#host.forgetReferrals(sub);
+      this.#host.deleteUserBillingTx(sub);
       this.#db.run("DELETE FROM users WHERE sub = ?", sub);
     });
     this.#host.resetDevicesSeen({ sub });

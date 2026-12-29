@@ -245,8 +245,10 @@ export type StationEvent =
  * creating a workspace on the free plan, or three referrals counted (`referral`, the standard plan).
  */
 export type Admission = "admin" | "code" | "granted" | "invitation" | "early" | "free" | "referral";
+/** Billing environment configured in Stripe (live vs test). */
+export type BillingEnv = "test" | "live";
 /** Which plan an account, or a workspace (its creator's), is on (directory.ts PLANS). */
-export type PlanName = "free" | "standard" | "beta" | "admin";
+export type PlanName = "free" | "standard" | "pro" | "beta" | "admin";
 export interface AdminUser extends UserView {
   created_at: number;
   /** When they last signed in or opened still.fail (its events socket); null before this was recorded. */
@@ -258,10 +260,12 @@ export interface AdminUser extends UserView {
   beta?: boolean;
   /** Whether they are on the standard plan (create up to 5 workspaces of 5 people); `creator`: kept it by having made one (before the free plan). Missing from a cloud from before. */
   may_create?: boolean;
-  /** Its plan, as what it makes is capped by (accountCaps): `beta` while let into the test channel, else may_create as
-   * a plan. Missing from a cloud from before; creator is false from the free plan on. */
+  /** Its plan, as what it makes is capped by (accountCaps): `beta` while let into the test channel, else active
+   * subscription (`pro`), else may_create as a plan. Missing from a cloud from before; creator is false from the free plan on. */
   plan?: PlanName;
   creator?: boolean;
+  /** Operator override for Stripe billing environment (`test`, `live`, or `null` for default). */
+  billing_env?: BillingEnv | null;
   /** Blocked by the admin from the console. Missing from a cloud from before. */
   blocked?: boolean;
 }
@@ -292,6 +296,8 @@ export interface AdminWorkspace {
   stations_unlimited?: true;
   /** Its creator's plan, or `enterprise`: limits of its own, the admin made it for a company. Missing from a cloud from before. */
   plan?: PlanName | "enterprise";
+  /** Its creator's operator billing environment override, if set. */
+  billing_env?: BillingEnv | null;
   /** Emails added that have not signed in yet (a company's owners, at first). Missing from a cloud from before. */
   added?: AddedView[];
   /** Whether the admin may put a station in it: made for a company, none of its owners signed in yet. */

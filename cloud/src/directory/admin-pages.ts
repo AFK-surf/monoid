@@ -214,6 +214,7 @@ function workspaceRows(now: number, words: boolean): string {
           WHEN u.sub IS NULL THEN ${Math.min(standard, free)}
           WHEN u.sub IN (SELECT value FROM json_each(?)) THEN ${PLANS.admin.members}
           WHEN COALESCE(u.beta, 0) <> 0 THEN ${PLANS.beta.members}
+          WHEN EXISTS (SELECT 1 FROM billing_subscriptions bs WHERE bs.sub = u.sub AND bs.status IN ('active', 'trialing', 'past_due')) THEN ${PLANS.pro.members}
           WHEN u.admitted IN ('code', 'granted', 'referral') OR (u.admitted IS NULL AND EXISTS (SELECT 1 FROM members mx WHERE mx.sub = u.sub)) THEN ${standard}
           ELSE MIN(${standard}, ${free} + COALESCE(rf.n, 0)) END AS seats
         ${words ? `,
@@ -331,6 +332,7 @@ function workspaceWhere(filter: string, now: number, admins: string, older: stri
     WHEN u.sub IS NULL THEN ${Math.min(standard, free)}
     WHEN u.sub IN (SELECT value FROM json_each(?)) THEN ${PLANS.admin.members}
     WHEN COALESCE(u.beta, 0) <> 0 THEN ${PLANS.beta.members}
+    WHEN EXISTS (SELECT 1 FROM billing_subscriptions bs WHERE bs.sub = u.sub AND bs.status IN ('active', 'trialing', 'past_due')) THEN ${PLANS.pro.members}
     WHEN u.admitted IN ('code', 'granted', 'referral') OR (u.admitted IS NULL AND EXISTS (SELECT 1 FROM members mx WHERE mx.sub = u.sub)) THEN ${standard}
     ELSE MIN(${standard}, ${free} + ${steps}) END)`;
   const where: Record<string, Query> = {

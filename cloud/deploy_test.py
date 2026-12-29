@@ -30,6 +30,36 @@ class AfkOidc(unittest.TestCase):
                         deploy.afk()
 
 
+class BillingSecrets(unittest.TestCase):
+    def test_stripe_and_afk_can_delete(self):
+        with tempfile.TemporaryDirectory() as root:
+            stripe_path = Path(root) / "stripe-config.json"
+            token_path = Path(root) / "afk-can-delete-token"
+            with mock.patch.object(deploy, "STRIPE_CONFIG", stripe_path), mock.patch.object(deploy, "AFK_CAN_DELETE_TOKEN", token_path):
+                self.assertEqual(deploy.stripe(), {})
+                self.assertEqual(deploy.afk_can_delete(), {})
+                cfg = {
+                    "default_env": "test",
+                    "envs": {
+                        "test": {
+                            "secret_key": "sk_test_123",
+                            "webhook_secret": "whsec_123",
+                            "prices": {"pro_monthly": "price_m", "pro_yearly": "price_y"},
+                        }
+                    },
+                }
+                stripe_path.write_text(json.dumps(cfg))
+                self.assertEqual(json.loads(deploy.stripe()["STRIPE_CONFIG"]), cfg)
+                for invalid in ["{", "[]", "{}", json.dumps({"default_env": "live", "envs": {"test": {}}})]:
+                    with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                        stripe_path.write_text(invalid)
+                        deploy.stripe()
+                token_path.write_text("  tok-secret  \n")
+                self.assertEqual(deploy.afk_can_delete(), {"AFK_CAN_DELETE_TOKEN": "tok-secret"})
+                token_path.write_text("   \n")
+                self.assertEqual(deploy.afk_can_delete(), {})
+
+
 class RelayContainer(unittest.TestCase):
     def test_monoid_keeps_the_container_bound_to_its_relay_namespace(self):
         template = deploy.read_template(deploy.PARTS['relay'])

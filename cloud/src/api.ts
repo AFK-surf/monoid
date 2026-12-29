@@ -40,6 +40,28 @@ import { noted, onceMore, receiveLogs, receiveTraces, stationSender, telemetryUn
 import { ICON_URL_CHARS, keptIcon, serveIcon } from "./icons";
 import { servePicture } from "./pictures";
 import { cloudEnterprise } from "./enterprise";
+import {
+  HANDLED_STRIPE_EVENTS,
+  MAX_STRIPE_WEBHOOK_BYTES,
+  StripeApiError,
+  billingOffers,
+  constantTimeSecretEqual,
+  createCheckoutSession,
+  createCustomer,
+  createPortalSession,
+  extractSubscriptionId,
+  getCheckoutSession,
+  getSubscription,
+  listCustomerSubscriptions,
+  parseStripeConfig,
+  priceToPlan,
+  resolveStripeEnv,
+  validateReturnUrl,
+  verifyStripeSignature,
+  withCheckoutQuery,
+  type StripeEnvConfig,
+} from "./stripe";
+import type { BillingEnv } from "./types";
 
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
@@ -56,6 +78,7 @@ const STATUS: Record<string, number> = {
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
   hub_not_configured: 404, hub_kick_cooldown: 503, credential_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_not_enabled: 403, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, garden_not_started: 409, garden_not_connected: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
   invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
+  active_subscription: 409, already_subscribed: 409, no_billing_customer: 404, billing_customer_conflict: 409, billing_not_configured: 503, invalid_return_url: 400, invalid_plan: 400, invalid_billing_env: 400,
 };
 
 /** A provisioning key as directory/stations.ts makes it: `sfpk_` and 32 bytes, base64url. */
@@ -213,6 +236,7 @@ export async function directory<T>(run: () => Promise<T> | T, status = 200): Pro
     return reply(value ?? { ok: true }, status);
   } catch (error) {
     if (error instanceof Unavailable) return unavailable(error.file, error.cause);
+    if (error instanceof StripeApiError) return reply({ error: "stripe_error" }, 502);
     const code = error instanceof Error ? error.message : "";
     const mapped = errorStatus(code);
     if (mapped !== undefined) {
@@ -325,6 +349,83 @@ const LOCK_BODY = 256 * 1024;
 const PERSONAL_LOCK_BODY = 2 * 1024 * 1024;
 const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
 
+async function readWebhookBody(request: Request, maxBytes: number): Promise<string | Response> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    return reply({ error: "body_too_large" }, 413);
+  }
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return reply({ error: "body_too_large" }, 413);
+    }
+    chunks.push(value);
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(combined);
+  } catch {
+    return reply({ error: "invalid_request" }, 400);
+  }
+}
+
+async function syncStripeSub(
+  dir: DurableObjectStub<Directory>,
+  envName: BillingEnv,
+  envCfg: StripeEnvConfig,
+  subscriptionId: string,
+  eventId: string | null,
+) {
+  const sub = await getSubscription(envCfg, subscriptionId);
+  const mapped = priceToPlan(envCfg, sub.price_id);
+  return dir.billingApplyStripeSync({
+    env: envName,
+    eventId,
+    subscriptionId: sub.id,
+    customerId: sub.customer,
+    metadataSub: sub.metadata_sub,
+    plan: mapped?.plan ?? null,
+    interval: mapped?.interval ?? null,
+    status: sub.status,
+    currentPeriodEnd: sub.current_period_end,
+    cancelAt: sub.cancel_at,
+    cancelAtPeriodEnd: sub.cancel_at_period_end,
+    endedAt: sub.ended_at,
+  });
+}
+
+async function billingStatusResponse(
+  env: Env,
+  sub: string,
+  email: string,
+  resolved: { env: BillingEnv; cfg: StripeEnvConfig } | null,
+) {
+  const data = await readDirectory(env, (d) => d.billingStatusData(sub, email, resolved?.env ?? null));
+  const { plan, ...limits } = data.caps;
+  const enabled = resolved !== null;
+  return {
+    enabled,
+    test_mode: enabled ? !resolved.cfg.livemode : false,
+    plan,
+    limits,
+    subscription: data.subscription,
+    can_manage: enabled && data.hasCustomer,
+    offers: billingOffers(enabled),
+  };
+}
+
 export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
   const enterprise = cloudEnterprise();
@@ -338,6 +439,60 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/hub/wake" && method === "POST") return receiveHubWake(request, env);
   // L4ES sending a manager's browser back from authorizing still.fail (l4es.ts): the state names who began it.
   if (path === "/v1/l4es/callback" && method === "GET") return l4esCallback(url, env);
+
+  // ── Stripe webhooks (public; HMAC-SHA256 verified, authoritative GET re-fetch) ──
+  const webhookMatch = /^\/v1\/billing\/webhook(?:\/(live|test))?$/.exec(path);
+  if (webhookMatch && method === "POST") {
+    const config = parseStripeConfig(env);
+    if (!config) return reply({ error: "billing_not_configured" }, 503);
+    const targetEnv = webhookMatch[1] as BillingEnv | undefined;
+    const resolved = resolveStripeEnv(config, null, targetEnv ?? null);
+    if (!resolved) return reply({ error: "billing_not_configured" }, 503);
+    const rawBody = await readWebhookBody(request, MAX_STRIPE_WEBHOOK_BYTES);
+    if (rawBody instanceof Response) return rawBody;
+    const ok = await verifyStripeSignature(rawBody, request.headers.get("stripe-signature"), resolved.cfg.webhook_secret, nowSeconds());
+    if (!ok) return reply({ error: "invalid_signature" }, 400);
+    let event: { id?: unknown; type?: unknown; data?: { object?: unknown } };
+    try {
+      const parsed = JSON.parse(rawBody);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return reply({ error: "invalid_request" }, 400);
+      event = parsed as typeof event;
+    } catch {
+      return reply({ error: "invalid_request" }, 400);
+    }
+    const eventId = typeof event.id === "string" && event.id.trim() !== "" ? event.id.trim() : null;
+    const eventType = typeof event.type === "string" ? event.type : "";
+    if (!eventId || !eventType) return reply({ error: "invalid_request" }, 400);
+    if (!HANDLED_STRIPE_EVENTS.has(eventType)) return reply({ ok: true, ignored: true });
+    const subscriptionId = extractSubscriptionId(eventType, event.data?.object);
+    if (!subscriptionId) return reply({ ok: true, ignored: true });
+    try {
+      const dir = env.DIRECTORY.getByName("primary");
+      const result = await syncStripeSub(dir, resolved.env, resolved.cfg, subscriptionId, eventId);
+      return reply(result);
+    } catch (error) {
+      if (error instanceof StripeApiError) return reply({ error: "stripe_error" }, 502);
+      throw error;
+    }
+  }
+
+  // ── AFK ID deletion pre-check hook (shared bearer token; fail-closed) ──
+  if (path === "/v1/internal/afk/can-delete" && method === "POST") {
+    const expected = env.AFK_CAN_DELETE_TOKEN?.trim();
+    if (!expected) return reply({ error: "not_configured" }, 503);
+    const supplied = bearerToken(request);
+    if (!supplied || !(await constantTimeSecretEqual(supplied, expected))) return denied();
+    const input = await jsonBody(request, 4096);
+    if (input instanceof Response) return input;
+    const targetSub = typeof input.sub === "string" ? input.sub.trim() : "";
+    if (!targetSub) return reply({ error: "invalid_request" }, 400);
+    return directory(async () => {
+      const allowed = await readDirectory(env, (d) => d.afkCanDelete(targetSub));
+      return allowed
+        ? { allowed: true }
+        : { allowed: false, billing_portal_url: `${env.PUBLIC_ORIGIN}/?settings=account` };
+    });
+  }
 
   // ── the relays on machines of their own: their counters, a minute apart (relay-load.ts) ──
   if (path === "/v1/relays/load" && method === "POST") return receiveLoad(request, env);
@@ -601,7 +756,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (extension) return extension;
 
   // ── accounts ────────────────────────────────────────────────────────────
-  const isAccountRoute = path === "/v1/auth/identity-token" || path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/experimental" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
+  const isAccountRoute = path === "/v1/auth/identity-token" || path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/experimental" || path === "/v1/me/picture" || path === "/v1/me/referral" || path === "/v1/me/referral/claim" || path === "/v1/billing/status" || path === "/v1/billing/checkout" || path === "/v1/billing/portal" || path === "/v1/billing/sync" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
   const presentedToken = bearerToken(request);
   if (path === "/v1/auth/identity-token" && (cloudEnterprise().isRestrictedToken?.(presentedToken) || isSupportToken(presentedToken))) return denied();
@@ -777,6 +932,108 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     });
   }
   if (path === "/v1/me/referral/claim" && method === "POST") return directory(() => dir.claimReferral(sub, input.code, isAdmin(env, claims.email, sub)));
+  if (path === "/v1/billing/status" && method === "GET") {
+    return directory(async () => {
+      const config = parseStripeConfig(env);
+      const userEnv = config ? await readDirectory(env, (d) => d.billingUserEnv(sub)) : null;
+      const resolved = config ? resolveStripeEnv(config, userEnv) : null;
+      return billingStatusResponse(env, sub, claims.email, resolved);
+    });
+  }
+  if (path === "/v1/billing/checkout" && method === "POST") {
+    return directory(async () => {
+      const plan = input.plan;
+      const interval = input.interval;
+      if (plan !== "pro" || (interval !== "month" && interval !== "year")) fail(400, "invalid_plan");
+      const returnUrl = validateReturnUrl(env, input.return_url);
+      if (!returnUrl) return fail(400, "invalid_return_url");
+      const config = parseStripeConfig(env);
+      if (!config) return fail(503, "billing_not_configured");
+      const userEnv = await readDirectory(env, (d) => d.billingUserEnv(sub));
+      const resolved = resolveStripeEnv(config, userEnv);
+      if (!resolved) return fail(503, "billing_not_configured");
+      if (await readDirectory(env, (d) => d.hasActiveSubscription(sub, resolved.env))) return fail(409, "already_subscribed");
+      let customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
+      if (!customerId) {
+        const info = (await readDirectory(env, (d) => d.billingUserInfo(sub))) ?? { email: claims.email, name: claims.name ?? "" };
+        const created = await createCustomer(resolved.cfg, {
+          sub,
+          email: info.email,
+          name: info.name,
+          idempotencyKey: `customer:${resolved.env}:${sub}`,
+        });
+        customerId = await dir.billingSetCustomer(sub, resolved.env, created.id);
+      }
+      const priceId = interval === "year" ? resolved.cfg.prices.pro_yearly : resolved.cfg.prices.pro_monthly;
+      const idempotencyKey = typeof input.idempotency_key === "string" && input.idempotency_key.trim().length > 0 && input.idempotency_key.length <= 200
+        ? input.idempotency_key.trim()
+        : `checkout:${resolved.env}:${sub}:${interval}:${crypto.randomUUID()}`;
+      const session = await createCheckoutSession(resolved.cfg, {
+        customerId,
+        priceId,
+        sub,
+        successUrl: withCheckoutQuery(returnUrl, "billing=success&session_id={CHECKOUT_SESSION_ID}"),
+        cancelUrl: withCheckoutQuery(returnUrl, "billing=canceled"),
+        idempotencyKey,
+      });
+      if (!session.url) throw new StripeApiError(502, "stripe_missing_checkout_url");
+      return { url: session.url, session_id: session.id };
+    });
+  }
+  if (path === "/v1/billing/portal" && method === "POST") {
+    return directory(async () => {
+      const returnUrl = validateReturnUrl(env, input.return_url);
+      if (!returnUrl) return fail(400, "invalid_return_url");
+      const config = parseStripeConfig(env);
+      if (!config) return fail(503, "billing_not_configured");
+      const userEnv = await readDirectory(env, (d) => d.billingUserEnv(sub));
+      const resolved = resolveStripeEnv(config, userEnv);
+      if (!resolved) return fail(503, "billing_not_configured");
+      const customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
+      if (!customerId) return fail(404, "no_billing_customer");
+      const portal = await createPortalSession(resolved.cfg, { customerId, returnUrl });
+      return { url: portal.url };
+    });
+  }
+  if (path === "/v1/billing/sync" && method === "POST") {
+    return directory(async () => {
+      const config = parseStripeConfig(env);
+      if (!config) return fail(503, "billing_not_configured");
+      const userEnv = await readDirectory(env, (d) => d.billingUserEnv(sub));
+      const resolved = resolveStripeEnv(config, userEnv);
+      if (!resolved) return fail(503, "billing_not_configured");
+      const customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
+      const sessionId = typeof input.session_id === "string" && input.session_id.trim() !== "" ? input.session_id.trim() : null;
+      if (sessionId) {
+        if (!customerId) return fail(404, "no_billing_customer");
+        const session = await getCheckoutSession(resolved.cfg, sessionId);
+        if (session.customer !== customerId) fail(403, "forbidden");
+        if (session.subscription) {
+          await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
+        }
+      } else if (customerId) {
+        const subs = await listCustomerSubscriptions(resolved.cfg, customerId);
+        for (const item of subs) {
+          const mapped = priceToPlan(resolved.cfg, item.price_id);
+          await dir.billingApplyStripeSync({
+            env: resolved.env,
+            eventId: null,
+            subscriptionId: item.id,
+            customerId: item.customer,
+            metadataSub: item.metadata_sub,
+            plan: mapped?.plan ?? null,
+            interval: mapped?.interval ?? null,
+            status: item.status,
+            currentPeriodEnd: item.current_period_end,
+            cancelAt: item.cancel_at,
+            cancelAtPeriodEnd: item.cancel_at_period_end,
+            endedAt: item.ended_at,
+          });
+        }
+      }
+      return billingStatusResponse(env, sub, claims.email, resolved);
+    });
+  }
   // Deleting the account: the Directory first (it may refuse: 409 sole_owner), then its sessions, and revoke any linked Sign in with Apple tokens.
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
@@ -1417,6 +1674,12 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   if (mayCreate && method === "POST") {
     if (typeof input.on !== "boolean") return reply({ error: "invalid_request" }, 400);
     return audited(env, by, "user.may_create", `user:${mayCreate[1]!}`, onOff(input.on), () => directory(() => dir.setMayCreate(mayCreate[1]!, input.on as boolean)));
+  }
+  // Overrides an account's Stripe billing environment: { env: "test" | "live" | null }.
+  const billingEnv = /^\/v1\/admin\/users\/([A-Za-z0-9_-]{1,128})\/billing-env$/.exec(path);
+  if (billingEnv && method === "POST") {
+    if (input.env !== null && input.env !== "test" && input.env !== "live") return reply({ error: "invalid_billing_env" }, 400);
+    return audited(env, by, "user.billing_env", `user:${billingEnv[1]!}`, input.env === null ? "default" : input.env, () => directory(() => dir.adminSetBillingEnv(billingEnv[1]!, input.env)));
   }
   // Blocks an account (signs it out everywhere) or lets it back: { on: boolean }. Not the operator's own, nor ADMIN_EMAIL's
   // (with Access, others of the team operate the console too).

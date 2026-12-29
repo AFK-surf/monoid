@@ -26,9 +26,10 @@ import type { MovedApp } from "./pushProduct.ts";
 import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
-import { CLASSIC_SWITCH_IDS, type AccountEvent, type AdminAuditEntry, type AdminFeedback, type AdminHubConfig, type AdminKeyScope, type AdminKeyView, type AdminLocksInventory, type AdminPending, type AdminUser, type AdminWorkspace, type ClassicPrefs, type ClassicSwitchId, type DeviceView, type FeedbackStatus, type HubPublicKeyEntry, type InviteCodeView, type LockHead, type LockRequestView, type MeView, type PendingInvitation, type ProvisionKeyView, type Role, type StationEvent, type WorkspaceFeedback, type WorkspaceSummary, type WorkspaceUiPolicy, type WorkspaceView } from "./types";
+import { CLASSIC_SWITCH_IDS, type AccountEvent, type AdminAuditEntry, type AdminFeedback, type AdminHubConfig, type AdminKeyScope, type AdminKeyView, type AdminLocksInventory, type AdminPending, type AdminUser, type AdminWorkspace, type BillingEnv, type ClassicPrefs, type ClassicSwitchId, type DeviceView, type FeedbackStatus, type HubPublicKeyEntry, type InviteCodeView, type LockHead, type LockRequestView, type MeView, type PendingInvitation, type ProvisionKeyView, type Role, type StationEvent, type WorkspaceFeedback, type WorkspaceSummary, type WorkspaceUiPolicy, type WorkspaceView } from "./types";
 import { DirectoryAdmin, type AdminCreatedWorkspace, type AdminCreateWorkspaceInput } from "./directory/admin";
 import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } from "./directory/admin-pages";
+import { DirectoryBilling, type BillingSubscriptionView, type StripeSyncInput, type StripeSyncResult } from "./directory/billing";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
 import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
@@ -71,6 +72,7 @@ export class CoreDirectory extends DurableObject<Env> {
   #workspaces: DirectoryWorkspaces;
   #members: DirectoryMembers;
   #referrals: DirectoryReferrals;
+  #billing!: DirectoryBilling;
   #compute!: DirectoryCompute;
   #garden!: DirectoryGarden;
   #admin: DirectoryAdmin;
@@ -126,6 +128,9 @@ export class CoreDirectory extends DurableObject<Env> {
       removeWorkspace: (id, force, actor) => this.#workspaces.remove(id, force, actor),
       standard: (sub) => this.#workspaces.standard(sub),
       accountCaps: (sub, admin) => this.#workspaces.accountCaps(sub, admin),
+      hasActiveSubscription: (sub) => this.#billing.hasActiveSubscription(sub),
+      activeSubscriptionSubs: (subs) => this.#billing.activeSubscriptionSubs(subs),
+      deleteUserBillingTx: (sub) => this.#billing.deleteUserBillingTx(sub),
       activateReferral: (invitee, station) => this.#referrals.activate(invitee, station),
       forgetReferrals: (sub) => this.#referrals.forget(sub),
       memberCap: (workspace) => this.#workspaces.memberCap(workspace),
@@ -187,6 +192,7 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#workspaces = new DirectoryWorkspaces(this.#db, host);
     this.#members = new DirectoryMembers(this.#db, host);
     this.#referrals = new DirectoryReferrals(this.#db, host);
+    this.#billing = new DirectoryBilling(this.#db, host);
     this.#compute = new DirectoryCompute(this.#db, host, async (sub, workspace, station) => { await this.#stations.removeStation(sub, workspace, station, true); }, {
       seal: async (token) => SEALED + (await seal(this.env, L4ES_TOKEN_PURPOSE, token)),
       unseal: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, L4ES_TOKEN_PURPOSE, sealed.slice(SEALED.length)) : null),
@@ -835,6 +841,48 @@ export class CoreDirectory extends DurableObject<Env> {
 
   setBeta(sub: string, on: boolean): { sub: string; beta: boolean } {
     return this.#admin.setBeta(sub, on);
+  }
+
+  adminSetBillingEnv(sub: string, env: unknown): { sub: string; billing_env: BillingEnv | null } {
+    return this.#billing.setUserBillingEnv(sub, env);
+  }
+
+  hasActiveSubscription(sub: string, env?: BillingEnv): boolean {
+    return this.#billing.hasActiveSubscription(sub, env);
+  }
+
+  billingUserEnv(sub: string): BillingEnv | null {
+    return this.#billing.userBillingEnv(sub);
+  }
+
+  billingUserInfo(sub: string): { email: string; name: string } | null {
+    return this.#billing.userInfo(sub);
+  }
+
+  billingCustomer(sub: string, env: BillingEnv): string | null {
+    return this.#billing.customer(sub, env);
+  }
+
+  billingSetCustomer(sub: string, env: BillingEnv, customerId: string): string {
+    return this.#billing.setCustomer(sub, env, customerId);
+  }
+
+  billingStatusData(sub: string, email: string, env: BillingEnv | null): {
+    caps: import("./directory/types").AccountCaps;
+    userEnv: BillingEnv | null;
+    hasCustomer: boolean;
+    activeInEnv: boolean;
+    subscription: BillingSubscriptionView | null;
+  } {
+    return this.#billing.statusData(sub, email, env);
+  }
+
+  billingApplyStripeSync(input: StripeSyncInput): StripeSyncResult {
+    return this.#billing.applyStripeSync(input);
+  }
+
+  afkCanDelete(sub: string): boolean {
+    return this.#billing.afkCanDelete(sub);
   }
 
   isBeta(sub: string): boolean {

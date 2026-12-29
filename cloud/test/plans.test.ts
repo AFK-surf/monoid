@@ -47,12 +47,13 @@ const referral = async (who: As) => {
   return [r.plan, r.limits, r.cap];
 };
 
-test("each plan holds at least the one before it in every bound: free ≤ standard ≤ beta ≤ admin", () => {
-  const order = [PLANS.free, PLANS.standard, PLANS.beta, PLANS.admin];
+test("each plan holds at least the one before it in every bound: free ≤ standard ≤ pro ≤ beta ≤ admin", () => {
+  const order = [PLANS.free, PLANS.standard, PLANS.pro, PLANS.beta, PLANS.admin];
   for (const bound of ["workspaces", "members", "stations", "rigs"] as const) {
     for (let i = 1; i < order.length; i++) assert.ok(order[i - 1]![bound] <= order[i]![bound], `${bound}: ${order.map((p) => p[bound]).join(" ≤ ")}`);
   }
-  assert.ok(PLANS.beta.stations > PLANS.standard.stations && PLANS.beta.members > PLANS.standard.members, "the test channel's is above the standard plan");
+  assert.ok(PLANS.pro.stations > PLANS.standard.stations && PLANS.pro.members > PLANS.standard.members, "pro is above standard");
+  assert.ok(PLANS.beta.stations >= PLANS.pro.stations && PLANS.beta.members >= PLANS.pro.members, "beta is at least pro");
 });
 
 test("an account let into the test channel holds the test channel's plan; let out, it keeps what it holds and takes no more", async () => {

@@ -86,6 +86,11 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE TABLE IF NOT EXISTS admin_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, scopes TEXT, created_by TEXT NOT NULL, created_by_email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER);
       CREATE TABLE IF NOT EXISTS provision_keys (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, name TEXT NOT NULL, prefix TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER);
       CREATE INDEX IF NOT EXISTS provision_keys_workspace ON provision_keys (workspace, created_at DESC);
+      CREATE TABLE IF NOT EXISTS billing_customers (sub TEXT NOT NULL, env TEXT NOT NULL, customer_id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (sub, env), UNIQUE (env, customer_id));
+      CREATE TABLE IF NOT EXISTS billing_subscriptions (env TEXT NOT NULL, subscription_id TEXT NOT NULL, sub TEXT NOT NULL, customer_id TEXT NOT NULL, plan TEXT NOT NULL, interval TEXT NOT NULL, status TEXT NOT NULL, current_period_end INTEGER, cancel_at INTEGER, cancel_at_period_end INTEGER NOT NULL DEFAULT 0, ended_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (env, subscription_id));
+      CREATE INDEX IF NOT EXISTS billing_subscriptions_by_sub ON billing_subscriptions (sub, status);
+      CREATE TABLE IF NOT EXISTS billing_stripe_events (env TEXT NOT NULL, event_id TEXT NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY (env, event_id));
+      CREATE INDEX IF NOT EXISTS billing_stripe_events_by_received ON billing_stripe_events (received_at);
     `);
   // users had neither column before invite codes, nor beta (1: let into the test channel) before it, nor blocked (1:
   // the admin blocked the account; the account's own object is what keeps it out) before the console could block,
@@ -93,7 +98,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // production gains them here.
   const columns = new Set(db.rows("PRAGMA table_info(users)").map((r) => r.name as string));
   // (and its email lowered as JavaScript lowers it, which SQLite's lower() does not past ASCII: emailLowers)
-  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER", "email_lower TEXT", "classic TEXT", "classic_rev INTEGER"]) {
+  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER", "email_lower TEXT", "classic TEXT", "classic_rev INTEGER", "billing_env TEXT"]) {
     if (!columns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE users ADD COLUMN ${column}`);
   }
   // Nor its referral code (made as it is first asked for), when it first enrolled a whole station, whether the admin

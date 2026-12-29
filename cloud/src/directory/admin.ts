@@ -3,7 +3,7 @@ import { GARDEN_SUMMARY_COLUMNS, workspaceGarden } from "./garden";
 import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
-import type { AccountEvent, AddedView, ProvisionKeyView, WorkspaceTransportMode, WorkspaceUiPolicy, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
+import type { AccountEvent, AddedView, BillingEnv, ProvisionKeyView, WorkspaceTransportMode, WorkspaceUiPolicy, AdminAuditEntry, AdminKeyScope, AdminKeyView, AdminList, AdminLocksInventory, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { backfillFeedbackChatWorkspace } from "./schema";
@@ -222,20 +222,23 @@ export class DirectoryAdmin {
       memberships.set(row.sub as string, list);
     }
     const these = scope("sub");
+    const activeSubs = this.#host.activeSubscriptionSubs(subs);
     // (one order for the same second: its account's id, as the console's pages order them, directory/admin-pages.ts)
-    return this.#db.rows(`SELECT sub, email, name, ${SHOWN_PICTURE} AS picture, created_at, last_seen, admitted, beta, blocked FROM users${these.sql} ORDER BY created_at DESC, sub`, ...these.args).map((row) => {
+    return this.#db.rows(`SELECT sub, email, name, ${SHOWN_PICTURE} AS picture, created_at, last_seen, admitted, beta, blocked, billing_env FROM users${these.sql} ORDER BY created_at DESC, sub`, ...these.args).map((row) => {
       const sub = row.sub as string;
       const workspaces = memberships.get(sub) ?? [];
       const admin = isAdmin(this.#db.env, row.email as string, sub);
       const admission: Admission | null = admin ? "admin" : (row.admitted as Admission | null) ?? (workspaces.length ? "early" : null);
       // As standard has it, without a query per account.
       const mayCreate = admin || standardOf(row.admitted, workspaces.length > 0);
+      const pro = !admin && !row.beta && activeSubs.has(sub);
       return {
         sub, email: row.email as string, name: row.name as string, picture: row.picture as string,
         created_at: row.created_at as number, last_seen: row.last_seen as number | null, admission, workspaces, beta: Boolean(row.beta),
         // creator: no longer keeps the standard plan by itself (#standard); false so the console lets it be taken back.
-        // plan: as accountCaps has it (caps.ts capsOf), the test channel's above the standard plan.
-        may_create: mayCreate, plan: admin ? "admin" : row.beta ? "beta" : mayCreate ? "standard" : "free", creator: false, blocked: Boolean(row.blocked),
+        // plan: as accountCaps has it (caps.ts capsOf), the test channel's above pro and standard.
+        may_create: mayCreate, plan: admin ? "admin" : row.beta ? "beta" : pro ? "pro" : mayCreate ? "standard" : "free", creator: false, blocked: Boolean(row.blocked),
+        billing_env: row.billing_env === "test" || row.billing_env === "live" ? (row.billing_env as BillingEnv) : null,
       };
     });
   }
@@ -547,15 +550,18 @@ export class DirectoryAdmin {
     const l4es = new Map(this.#db.rows(`SELECT workspace, ${L4ES_SUMMARY_COLUMNS} FROM workspace_l4es${l.sql}`, ...l.args).map((row) => [row.workspace, workspaceL4es(row)!]));
     const garden = new Map(this.#db.rows(`SELECT workspace, ${GARDEN_SUMMARY_COLUMNS} FROM workspace_garden${l.sql}`, ...l.args).map((row) => [row.workspace, workspaceGarden(row)!]));
     // As workspaceCaps has it, in the same reads.
-    const steps = allReferralSteps(this.#db, ids === null ? null : this.#db.rows(`SELECT DISTINCT created_by FROM workspaces w${w.sql}`, ...w.args).map((r) => r.created_by as string));
+    const creatorSubs = ids === null ? null : this.#db.rows(`SELECT DISTINCT created_by FROM workspaces w${w.sql}`, ...w.args).map((r) => r.created_by as string);
+    const steps = allReferralSteps(this.#db, creatorSubs);
+    const activeSubs = this.#host.activeSubscriptionSubs(creatorSubs);
     const caps = (w: Row) => {
       if (w.org) return workspaceCapsOf(w, null, { max_seats: w.pool_seats as number, max_stations: w.pool_stations as number, max_rigs: w.pool_rigs as number });
       if (w.sub === null) return workspaceCapsOf(w, null);
       const admin = isAdmin(this.#db.env, w.email as string, w.sub as string);
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
-      return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
+      const pro = !admin && activeSubs.has(w.sub as string);
+      return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0, pro));
     };
-    const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
+    const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta, u.billing_env,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member,
       w.l4es_enabled FROM workspaces w
       LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args);
@@ -566,6 +572,7 @@ export class DirectoryAdmin {
       name: w.name as string,
       created_at: w.created_at as number,
       created_by: w.sub === null ? null : { sub: w.sub as string, email: w.email as string, name: w.user_name as string, picture: w.picture as string },
+      billing_env: w.sub === null ? null : w.billing_env === "test" || w.billing_env === "live" ? (w.billing_env as BillingEnv) : null,
       members: members.get(w.id as string) ?? [],
       ...(w.org ? { org: { id: w.org as string, name: (w.org_name as string) ?? "" } } : {}),
       stations: stations.get(w.id as string) ?? [],

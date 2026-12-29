@@ -349,6 +349,9 @@ export interface DirectoryHost {
   readonly enterprise: DirectoryEnterprise;
   standard(sub: string): boolean;
   accountCaps(sub: string, admin: boolean): AccountCaps;
+  hasActiveSubscription(sub: string): boolean;
+  activeSubscriptionSubs(subs?: readonly string[] | null): Set<string>;
+  deleteUserBillingTx(sub: string): void;
   activateReferral(invitee: string, station: string): string[];
   forgetReferrals(sub: string): void;
   memberCap(workspace: string): number;

@@ -69,6 +69,7 @@ function makeUnitHarness() {
     revoke: () => {},
     forgetMailRetry: () => {},
     wakePersonLocks: () => {},
+    hasActiveSubscription: () => false,
   } as unknown as DirectoryHost;
 
   const workspaces = new DirectoryWorkspaces(db, host);

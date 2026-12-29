@@ -91,7 +91,7 @@ const RESETTABLE_API_BINDINGS = [
   "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME",
   "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY",
   "OIDC_ISSUER", "OIDC_NAME", "OIDC_ROLE_CLAIM",
-  "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "ADMIN_EMAIL",
+  "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN", "ADMIN_EMAIL",
   "ACCESS_TEAM_DOMAIN", "ACCESS_AUD",
   "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET",
   "GARDEN_ORIGIN", "RELEASES_UPSTREAM", "STILLFAIL_RELEASE_KEYS", "CHANGELOG_CACHE_SECONDS",
@@ -301,6 +301,10 @@ export async function harness(
     moving?: true;
     /** Push services, FCM and its token endpoint: a stand-in answering every other outbound request. */
     push?: (request: OutboundRequest) => Promise<PushAnswer> | PushAnswer;
+    /** Optional direct Stripe mock at `https://stripe.example.test`. */
+    stripe?: boolean | { defaultEnv?: "live" | "test"; envs?: ("live" | "test")[] };
+    /** Optional shared token for `POST /v1/internal/afk/can-delete`. */
+    afkCanDeleteToken?: string;
   } = {},
 ) {
   const origin = options.origin ?? "https://relay.example";
@@ -361,6 +365,7 @@ export async function harness(
   const grantJwk = options.grantJwk ? { ...options.grantJwk, kid: "test-grant" } : { ...(await exportJWK(grantPair!.privateKey)), kid: "test-grant" };
   const { d: _d, ...grantPublicFields } = grantJwk as JsonWebKey & { kid: string };
   const grantPublicJwk = options.grantJwk ? { ...grantPublicFields, kid: "test-grant" } : { ...(await exportJWK(grantPair!.publicKey)), kid: "test-grant" };
+  const stripeMock = options.stripe ? createStripeMock(options.stripe === true ? {} : options.stripe, now) : null;
   const scripts = await workerScripts(options.clock === "real" ? null : NOW_MS);
   // still.fail cloud's Workers as Cloudflare runs them: the static sites on their hosts, and routes (which take
   // precedence) sending the API's and the relay's paths to theirs (cloud/wrangler*.jsonc); on each host's new name
@@ -385,6 +390,8 @@ export async function harness(
         ...(options.allowMoved ? { ALLOW_MOVED_FOR_TESTS: "1" } : {}),
         ADMIN_TOKEN: adminToken,
         FEEDBACK_TOKEN: feedbackToken,
+        ...(stripeMock ? { STRIPE_CONFIG: JSON.stringify(stripeMock.config) } : {}),
+        ...(options.afkCanDeleteToken !== undefined ? { AFK_CAN_DELETE_TOKEN: options.afkCanDeleteToken } : {}),
         ADMIN_EMAIL: options.adminEmail ?? "alice@example.test",
         ...(options.access === true
           ? { ACCESS_TEAM_DOMAIN: ACCESS_TEAM, ACCESS_AUD: "test-access-aud" }
@@ -427,6 +434,9 @@ export async function harness(
         const url = new URL(request.url);
         if (options.access && url.href === `${ACCESS_TEAM}/cdn-cgi/access/certs`) {
           return MFResponse.json({ keys: [{ ...publicJwk, kid: "test-access" }] });
+        }
+        if (stripeMock && url.origin === STRIPE_MOCK_ORIGIN) {
+          return stripeMock.handle(request as unknown as Request) as any;
         }
         if (options.hubIdentity && url.pathname === "/.well-known/monoid-hub-identity") {
           const answer = options.hubIdentity({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
@@ -987,6 +997,7 @@ export async function harness(
     signInProof: async (sub: string) => (await object("DIRECTORY", "primary")).signInProof(sub),
     appleCodes,
     appleRevoked,
+    stripe: stripeMock,
     mails,
     fetch,
     setMoving,
@@ -1040,4 +1051,172 @@ function standInAssets(request: Request): Response {
   const body = STAND_IN_FILES[path];
   const headers = path.endsWith(".html") ? { "content-type": "text/html; charset=utf-8" } : path.endsWith(".json") ? { "content-type": "application/json" } : {};
   return body === undefined ? new MFResponse("Not found", { status: 404 }) as unknown as Response : new MFResponse(body, { headers }) as unknown as Response;
+}
+
+const STRIPE_MOCK_ORIGIN = "https://stripe.example.test";
+
+type StripeMockSub = {
+  id: string;
+  customer: string;
+  status: string;
+  price_id: string;
+  current_period_end: number | null;
+  cancel_at: number | null;
+  cancel_at_period_end: boolean;
+  ended_at: number | null;
+  metadata: Record<string, string>;
+};
+
+type StripeEnvStore = {
+  secret_key: string;
+  webhook_secret: string;
+  prices: { pro_monthly: string; pro_yearly: string };
+  customers: Map<string, { id: string; email: string; name: string; metadata: Record<string, string> }>;
+  sessions: Map<string, { id: string; url: string; customer: string; subscription: string | null; client_reference_id: string | null; price_id: string; success_url: string; cancel_url: string }>;
+  subscriptions: Map<string, StripeMockSub>;
+  nextSeq: number;
+};
+
+function createStripeMock(opts: { defaultEnv?: "live" | "test"; envs?: ("live" | "test")[] }, now: () => number) {
+  const enabledEnvs = opts.envs ?? ["live", "test"];
+  const defaultEnv = opts.defaultEnv ?? (enabledEnvs.includes("live") ? "live" : "test");
+  const stores = new Map<"live" | "test", StripeEnvStore>();
+  const configEnvs: Record<string, unknown> = {};
+  const requests: { env: "live" | "test"; method: string; path: string; stripeVersion: string | null }[] = [];
+
+  for (const env of enabledEnvs) {
+    const store: StripeEnvStore = {
+      secret_key: env === "live" ? "sk_live_testkey123" : "sk_test_testkey123",
+      webhook_secret: env === "live" ? "whsec_live_secret123" : "whsec_test_secret123",
+      prices: { pro_monthly: `price_${env}_pro_month`, pro_yearly: `price_${env}_pro_year` },
+      customers: new Map(),
+      sessions: new Map(),
+      subscriptions: new Map(),
+      nextSeq: 1,
+    };
+    stores.set(env, store);
+    configEnvs[env] = {
+      secret_key: store.secret_key,
+      webhook_secret: store.webhook_secret,
+      prices: store.prices,
+      api_url: STRIPE_MOCK_ORIGIN,
+    };
+  }
+
+  const subToJson = (sub: StripeMockSub) => ({
+    id: sub.id,
+    object: "subscription",
+    customer: sub.customer,
+    status: sub.status,
+    cancel_at: sub.cancel_at,
+    cancel_at_period_end: sub.cancel_at_period_end,
+    ended_at: sub.ended_at,
+    metadata: sub.metadata,
+    items: {
+      data: [
+        {
+          price: { id: sub.price_id },
+          current_period_end: sub.current_period_end,
+        },
+      ],
+    },
+  });
+
+  const signWebhook = async (env: "live" | "test", payload: string, timestampSec = now()) => {
+    const store = stores.get(env);
+    if (!store) throw new Error(`stripe mock env not enabled: ${env}`);
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", enc.encode(store.webhook_secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(`${timestampSec}.${payload}`)));
+    const hex = [...sig].map((b) => b.toString(16).padStart(2, "0")).join("");
+    return `t=${timestampSec},v1=${hex}`;
+  };
+
+  const handle = async (request: Request): Promise<Response> => {
+    const auth = request.headers.get("authorization") ?? "";
+    const match = [...stores.entries()].find(([, s]) => auth === `Bearer ${s.secret_key}`);
+    if (!match) return MFResponse.json({ error: { message: "unauthorized" } }, { status: 401 }) as unknown as Response;
+    const [env, store] = match;
+    const url = new URL(request.url);
+    requests.push({ env, method: request.method, path: url.pathname, stripeVersion: request.headers.get("stripe-version") });
+
+    if (request.method === "POST" && url.pathname === "/v1/customers") {
+      const form = new URLSearchParams(await request.text());
+      const id = `cus_${env}_${store.nextSeq++}`;
+      const customer = { id, email: form.get("email") ?? "", name: form.get("name") ?? "", metadata: { monoid_sub: form.get("metadata[monoid_sub]") ?? "" } };
+      store.customers.set(id, customer);
+      return MFResponse.json(customer) as unknown as Response;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/checkout/sessions") {
+      const form = new URLSearchParams(await request.text());
+      const id = `cs_${env}_${store.nextSeq++}`;
+      const customer = form.get("customer") ?? "";
+      const price_id = form.get("line_items[0][price]") ?? "";
+      const session = {
+        id,
+        url: `https://checkout.stripe.example/pay/${id}`,
+        customer,
+        subscription: null,
+        client_reference_id: form.get("client_reference_id"),
+        price_id,
+        success_url: form.get("success_url") ?? "",
+        cancel_url: form.get("cancel_url") ?? "",
+      };
+      store.sessions.set(id, session);
+      return MFResponse.json({ id: session.id, url: session.url, customer: session.customer, subscription: session.subscription, client_reference_id: session.client_reference_id }) as unknown as Response;
+    }
+    const csMatch = /^\/v1\/checkout\/sessions\/([^/]+)$/.exec(url.pathname);
+    if (request.method === "GET" && csMatch) {
+      const session = store.sessions.get(decodeURIComponent(csMatch[1]!));
+      if (!session) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      return MFResponse.json(session) as unknown as Response;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/billing_portal/sessions") {
+      const form = new URLSearchParams(await request.text());
+      const id = `bps_${env}_${store.nextSeq++}`;
+      return MFResponse.json({ id, url: `https://billing.stripe.example/portal/${id}?return=${encodeURIComponent(form.get("return_url") ?? "")}` }) as unknown as Response;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/subscriptions") {
+      const customer = url.searchParams.get("customer") ?? "";
+      const data = [...store.subscriptions.values()].filter((s) => s.customer === customer).map(subToJson);
+      return MFResponse.json({ object: "list", data }) as unknown as Response;
+    }
+    const subMatch = /^\/v1\/subscriptions\/([^/]+)$/.exec(url.pathname);
+    if (request.method === "GET" && subMatch) {
+      const sub = store.subscriptions.get(decodeURIComponent(subMatch[1]!));
+      if (!sub) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      return MFResponse.json(subToJson(sub)) as unknown as Response;
+    }
+    return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+  };
+
+  return {
+    config: { default_env: defaultEnv, envs: configEnvs },
+    stores,
+    requests,
+    handle,
+    signWebhook,
+    completeCheckout(env: "live" | "test", sessionId: string, subOverrides: Partial<StripeMockSub> = {}) {
+      const store = stores.get(env)!;
+      const session = store.sessions.get(sessionId)!;
+      const id = subOverrides.id ?? `sub_${env}_${store.nextSeq++}`;
+      const sub: StripeMockSub = {
+        id,
+        customer: session.customer,
+        status: subOverrides.status ?? "active",
+        price_id: subOverrides.price_id ?? session.price_id,
+        current_period_end: subOverrides.current_period_end ?? now() + 30 * 86400,
+        cancel_at: subOverrides.cancel_at ?? null,
+        cancel_at_period_end: subOverrides.cancel_at_period_end ?? false,
+        ended_at: subOverrides.ended_at ?? null,
+        metadata: subOverrides.metadata ?? (session.client_reference_id ? { monoid_sub: session.client_reference_id } : {}),
+      };
+      store.subscriptions.set(id, sub);
+      session.subscription = id;
+      return sub;
+    },
+    setSubscription(env: "live" | "test", sub: StripeMockSub) {
+      stores.get(env)!.subscriptions.set(sub.id, sub);
+    },
+  };
 }

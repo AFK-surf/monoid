@@ -587,14 +587,15 @@ export class DirectoryWorkspaces {
     // Those the admin made for others (with limits of their own) are not the admin's to count.
     const made = this.#db.one(`SELECT COUNT(*) AS n FROM workspaces WHERE created_by = ?${this.#db.enterprise.hasOrgSchema ? " AND org IS NULL" : ""} AND max_members IS NULL`, sub)!.n as number;
     const caps = this.accountCaps(sub, admin);
-    // Whether the account is standard by itself: the test channel's plan is not its own, so it is no reason to redeem
-    // nothing, nor to leave `admitted` unset (as a member from before codes, standardOf would make it standard for good).
+    // Whether the account is standard by itself: the test channel's plan and paid subscriptions are not permanent
+    // standard grants, so leaving beta or canceling a subscription returns the account to its own plan.
     const standard = admin || this.standard(sub);
+    const pro = !admin && this.#host.hasActiveSubscription(sub);
     const given = typeof code === "string" && code.trim() !== "";
     // The most an account makes: its plan's, the free plan's counted as the standard one's (a code raises it there).
     if (made >= Math.max(caps.workspaces, PLANS.standard.workspaces)) fail(429, "too_many_workspaces");
     // A code given on the free plan is redeemed even while a free workspace is left: it is what the person asked for.
-    const redeem = standard || (!given && made < caps.workspaces) ? null : this.#redeemable(code);
+    const redeem = standard || pro || (!given && made < caps.workspaces) ? null : this.#redeemable(code);
     const id = ulid();
     const now = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
@@ -634,8 +635,9 @@ export class DirectoryWorkspaces {
   accountCaps(sub: string, admin: boolean): AccountCaps {
     if (admin) return capsOf(true, false, false, 0);
     const beta = Boolean(this.#db.one("SELECT beta FROM users WHERE sub = ?", sub)?.beta);
+    const pro = this.#host.hasActiveSubscription(sub);
     const standard = this.standard(sub);
-    return capsOf(false, beta, standard, standard || beta ? 0 : referralSteps(this.#db, sub));
+    return capsOf(false, beta, standard, standard || beta || pro ? 0 : referralSteps(this.#db, sub), pro);
   }
 
   /** What a workspace may hold: its own limits (rigs the shared cap), or its creator's (accountCaps). */
