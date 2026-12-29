@@ -267,6 +267,7 @@ fn vrr_empty_recovering(core : ClientCore, lock : vault::LockView, cert : base_c
     root_missing: false,
     unverified: 0,
     key_err: None,
+    init_read_incomplete: false,
   }
 }
 

@@ -912,11 +912,17 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   }
   // (a vault whose keying anew no station took while it was away keyed anew now, whatever the read came to: `vault.ts`
   // `rekeyOn`)
-  if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
+  let had_conv_reset = self.vault_station_stream_reset(st, resumed=resumed)
+  let want_conv = had_conv_reset || self.vault_ws_has_priors(ws)
+  let need_full_conv = want_conv && self.vault.station_read_fresh.get(st) != Some(true)
+  if resumed && !need_full_conv && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
     self.vault_backfill_asks(st, [])
     self.vault_backfill_joins(st, None)
     self.vault.opening_read.set(st, open_seq)
     self.vault_rekey_gone_soon(ws)
+    if want_conv {
+      self.vault_converge_epochs_soon(ws)
+    }
     read_personal()
   } else {
     self.vault.opening_read.set(st, open_seq)

@@ -34,10 +34,10 @@ fn vault_on_said(from : VaultWriteFrom) -> String {
 /// The fields of the record this core writes, then the kinds of writes two of them are told apart by (each counted beside
 /// its field, the bytes the whole field's): the only names ever said.
 let VAULT_FIELDS_SAID : Array[String] = [
-  "vaults", "later", "before", "reanchorBefore", "incompleteReanchor", "unrecoverableReanchor", "on", "at", "keeps", "refused",
+  "vaults", "later", "before", "reanchorBefore", "priors", "incompleteReanchor", "unrecoverableReanchor", "on", "at", "keeps", "refused",
   "hidden", "discoverable", "requests", "asked", "uses", "crossUses", "plain", "plainOn", "plainLasts", "boxes", "extraBoxes",
   "asks", "extraAsks", "joins", "joinDismisses", "memberChains", "memberChainPaths", "memberRoles", "ownStationChains",
-  "vaultResets", "servesReset", "resetWal", "resetPending", "resetSafeRootsByStation", "pendingPersonRecovery",
+  "vaultResets", "servesReset", "servesPriors", "resetWal", "resetPending", "resetSafeRootsByStation", "pendingPersonRecovery",
   "on:copy", "on:event", "on:read", "on:own", "on:other",
   "boxes:new", "boxes:newer_at", "boxes:same_at", "boxes:older_at", "boxes:gone", "boxes:same_at_kept",
 ]
