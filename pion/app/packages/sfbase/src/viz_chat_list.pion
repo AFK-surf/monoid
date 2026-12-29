@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "plugin_proto" as proto
 import "settings"
 import "sf"
@@ -15,6 +16,14 @@ import "view"
 //   or legacy inline `items[]`, emitting host-aligned `{id: "open_chat", key, value}` events.
 
 ///|
+/// One participant entry in the `OP_UI_DATA` `people[]` dictionary (`{id, name}`).
+#derive(Eq)
+pub struct VizChatPerson {
+  pub id : String
+  pub name : String
+}
+
+///|
 /// Host-side metadata for one workspace chat, used both to build bounded dictionary-normalized `OP_UI_DATA` windows
 /// and to render native `chat_section` items by `chatKey` without requiring the plugin to hold chat titles.
 pub struct VizChatMeta {
@@ -25,7 +34,7 @@ pub struct VizChatMeta {
   pub station_name : String
   pub state : String
   pub tone : String
-  pub people : Array[String]
+  pub people : Array[VizChatPerson]
   pub tags : Array[String]
   pub created_at : Int64
   pub active_at : Int64
@@ -39,6 +48,7 @@ pub struct VizChatMeta {
 }
 
 ///|
+// monoid-process-global: per-view native chat metadata cache keyed by VizWidgetStore.key; populated on mount and removed in pane.owns / plugin_views_clear.
 let viz_chat_meta_by_store : collections::OrderedMap[String, collections::OrderedMap[String, VizChatMeta]] = collections::ordered_map_new()
 
 ///|
@@ -445,6 +455,9 @@ pub fn chat_list_build_data(
   include_title : Bool,
   layout : String,
   selected_chat : String,
+  state_bytes? : Int,
+  unloaded_active? : Int,
+  unloaded_archived? : Int,
 ) -> proto::Json {
   let mut q_scope = "all"
   let mut tag_all = false
@@ -558,17 +571,36 @@ pub fn chat_list_build_data(
     }
     matched[j] = cur_item
   }
-  let total = matched.length()
-  let start = if offset < total { offset } else { total }
-  let avail = total - start
+  let client_filtered = filter_tags.length() > 0 || unread_only || has_since || has_until
+  let extra_unloaded = if client_filtered {
+    0
+  } else if q_scope == "archived" {
+    let u = unloaded_archived.unwrap_or(0)
+    if u > 0 { u } else { 0 }
+  } else if q_scope == "all" {
+    let u = unloaded_active.unwrap_or(0)
+    if u > 0 { u } else { 0 }
+  } else {
+    0
+  }
+  let loaded_total = matched.length()
+  let total = loaded_total + extra_unloaded
+  let start = if offset < loaded_total { offset } else { loaded_total }
+  let avail = loaded_total - start
   let mut take = if avail < limit { avail } else { limit }
-  // Reserve 512 bytes for host-injected `state` and `nowMs` fields.
-  let byte_budget = proto::CHAT_LIST_WINDOW_MAX_BYTES - 512
+  // Reserve exact serialized `state` bytes plus framing for `"state":...,` and `"nowMs":...`.
+  let overhead = state_bytes.unwrap_or(256) + 96
+  let byte_budget = if proto::CHAT_LIST_WINDOW_MAX_BYTES > overhead {
+    proto::CHAT_LIST_WINDOW_MAX_BYTES - overhead
+  } else {
+    0
+  }
   let build = fn(count : Int) -> proto::Json {
     let station_names : Array[String] = []
     let station_ids : Array[String] = []
     let station_idx : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-    let people_list : Array[String] = []
+    let people_ids : Array[String] = []
+    let people_names : Array[String] = []
     let people_idx : collections::OrderedMap[String, Int] = collections::ordered_map_new()
     let tag_list : Array[String] = []
     let tag_idx : collections::OrderedMap[String, Int] = collections::ordered_map_new()
@@ -593,8 +625,18 @@ pub fn chat_list_build_data(
       }
       let p_arr : Array[proto::Json] = []
       for p in c.people {
-        if p != "" {
-          p_arr.push(proto::ji(chat_list_dict_index(people_list, people_idx, p).to_int64()))
+        if p.id != "" {
+          let pidx = match collections::ordered_map_get_mapkey(people_idx, p.id) {
+            Some(k) => k
+            Option::None => {
+              let k = people_ids.length()
+              people_ids.push(p.id)
+              people_names.push(if p.name != "" { p.name } else { p.id })
+              people_idx.set(p.id, k)
+              k
+            }
+          }
+          p_arr.push(proto::ji(pidx.to_int64()))
         }
       }
       let t_arr : Array[proto::Json] = []
@@ -634,8 +676,8 @@ pub fn chat_list_build_data(
       st_json.push(proto::obj([("id", proto::js(station_ids[i])), ("name", proto::js(station_names[i]))]))
     }
     let p_json : Array[proto::Json] = []
-    for p in people_list {
-      p_json.push(proto::js(p))
+    for i in 0..<people_ids.length() {
+      p_json.push(proto::obj([("id", proto::js(people_ids[i])), ("name", proto::js(people_names[i]))]))
     }
     let t_json : Array[proto::Json] = []
     for t in tag_list {
@@ -664,7 +706,10 @@ pub fn chat_list_build_data(
       ("page", proto::obj(page_fields)),
     ]
     if layout != "" {
-      out.push(("layout", proto::js(layout)))
+      let compact = layout == "narrow"
+      let lw = if compact { 390L } else { 1200L }
+      let lh = if compact { 844L } else { 800L }
+      out.push(("layout", proto::obj([("width", proto::ji(lw)), ("height", proto::ji(lh)), ("compact", proto::Json::Bool(compact))])))
     }
     if selected_chat != "" {
       out.push(("selectedChat", proto::js(selected_chat)))
@@ -701,20 +746,20 @@ pub fn chat_list_split_key(key : String) -> (String, String) {
 /// rendering.
 pub fn chat_item_to_viz_meta(item : ChatItem) -> VizChatMeta {
   let key = if item.station != "" { item.station + "/" + item.session } else { item.session }
-  let people : Array[String] = []
+  let people : Array[VizChatPerson] = []
   let mut mine = false
   for p in item.people {
-    if p.email != "" {
-      people.push(p.email)
+    let pid = if p.id != "" { p.id } else { p.email }
+    let pname = if p.display != "" { p.display } else if p.name != "" { p.name } else { pid }
+    if pid != "" {
+      people.push(VizChatPerson::{ id: pid, name: pname })
     }
     if p.mine {
       mine = true
     }
   }
-  let active_at = match item.wrote {
-    Some(w) => w.to_int64()
-    Option::None => 0L
-  }
+  let active_at = item.last_active_at.unwrap_or(0L)
+  let created_at = item.created_at.unwrap_or(active_at)
   let parent = match item.opener {
     Some(op) => if op.chat.station != "" { op.chat.station + "/" + op.chat.session } else { op.chat.session }
     Option::None => ""
@@ -729,15 +774,41 @@ pub fn chat_item_to_viz_meta(item : ChatItem) -> VizChatMeta {
     tone: item.tone,
     people,
     tags: item.tags,
-    created_at: active_at,
+    created_at,
     active_at,
     parent,
     folder: item.pin_folder.unwrap_or(""),
     unread: item.unread,
     mention: item.mentioned_seq is Some(_),
     pin: item.pinned.unwrap_or(false),
-    archived: false,
+    archived: item.archived,
     mine,
+  }
+}
+
+///|
+/// Projects a host `TypedArchiveItem` row from the `archive` topic into `VizChatMeta` (`archived: true`).
+pub fn archive_item_to_viz_meta(item : core_bus::TypedArchiveItem) -> VizChatMeta {
+  let key = if item.station != "" { item.station + "/" + item.session } else { item.session }
+  VizChatMeta::{
+    key,
+    title: item.title,
+    subtitle: item.last,
+    station: item.station,
+    station_name: item.station,
+    state: "done",
+    tone: "",
+    people: [],
+    tags: [],
+    created_at: item.at,
+    active_at: item.at,
+    parent: "",
+    folder: "",
+    unread: false,
+    mention: false,
+    pin: false,
+    archived: true,
+    mine: false,
   }
 }
 
@@ -810,12 +881,42 @@ pub fn chat_list_dispatch_action(
     "chat.set_tags" =>
     match resolve_ref() {
       Some((station, _, _, _, Some(thread))) => {
-        let tags : Array[codec::Json] = []
-        for t in viz_json_arr(obj, "tags") {
-          match t {
-            codec::Json::String(s) if s != "" => tags.push(codec::Json::String(s))
-            _ => ()
+        let next_tags : Array[String] = []
+        if collections::ordered_map_contains_mapkey(obj, "tags") {
+          for t in viz_json_arr(obj, "tags") {
+            match t {
+              codec::Json::String(s) if s != "" && !next_tags.contains(s) => next_tags.push(s)
+              _ => ()
+            }
           }
+        } else {
+          let to_remove : Array[String] = []
+          for t in viz_json_arr(obj, "remove") {
+            match t {
+              codec::Json::String(s) if s != "" => to_remove.push(s)
+              _ => ()
+            }
+          }
+          match collections::ordered_map_get_mapkey(items_by_key, key) {
+            Some(it) => {
+              for cur in it.tags {
+                if cur != "" && !to_remove.contains(cur) && !next_tags.contains(cur) {
+                  next_tags.push(cur)
+                }
+              }
+            }
+            Option::None => ()
+          }
+          for t in viz_json_arr(obj, "add") {
+            match t {
+              codec::Json::String(s) if s != "" && !to_remove.contains(s) && !next_tags.contains(s) => next_tags.push(s)
+              _ => ()
+            }
+          }
+        }
+        let tags : Array[codec::Json] = []
+        for s in next_tags {
+          tags.push(codec::Json::String(s))
         }
         let body = settings::obj([
           ("station", codec::Json::String(station)),
@@ -865,9 +966,12 @@ pub fn chat_list_plugin_node(
       if w != "" && st != "" {
         let v = plugin_view_of(w, st, id, view_id)
         let last_query : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+        let want_archived = signals::signal(false)
         let rev : signals::Ref[Int64] = signals::ref_new(0L)
         let metas_ref : signals::Ref[Array[VizChatMeta]] = signals::ref_new([])
         let items_ref : signals::Ref[collections::OrderedMap[String, ChatItem]] = signals::ref_new(collections::ordered_map_new())
+        let unloaded_active_ref : signals::Ref[Int] = signals::ref_new(0)
+        let unloaded_archived_ref : signals::Ref[Int] = signals::ref_new(0)
         let push_now = fn() {
           match v.state.untracked() {
             PluginViewState::Live | PluginViewState::Failed(_) => {
@@ -880,8 +984,14 @@ pub fn chat_list_plugin_node(
                 plugin_view_has_title_read(v),
                 layout_of(),
                 "",
+                state_bytes=plugin_view_state_bytes(v),
+                unloaded_active=unloaded_active_ref.v,
+                unloaded_archived=unloaded_archived_ref.v,
               )
-              plugin_view_push_data(v, data) |> ignore
+              match plugin_view_push_data(v, data) {
+                Ok(_) => ()
+                Err(msg) => v.state.set(PluginViewState::Failed(msg))
+              }
             }
             _ => ()
           }
@@ -889,6 +999,13 @@ pub fn chat_list_plugin_node(
         v.on_action = Some(fn(action, params) { chat_list_dispatch_action(src, items_ref.v, action, params) })
         v.on_query = Some(fn(q) {
           last_query.v = Some(q)
+          let need_arch = match q {
+            codec::Json::Object(o) => viz_json_str(o, "scope", "") == "archived"
+            _ => false
+          }
+          if need_arch && !want_archived.untracked() {
+            want_archived.set(true)
+          }
           push_now()
         })
         pane.owns(fn() {
@@ -900,6 +1017,7 @@ pub fn chat_list_plugin_node(
         let bump : signals::Ref[Int] = signals::ref_new(0)
         pane.reacts(fn() {
           let (chats_opt, _) = chats_of(src, w, "all")
+          let more_active = chats_more(src, w, "all")
           let st_now = v.state.get()
           let metas : Array[VizChatMeta] = []
           let by_key : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
@@ -915,8 +1033,32 @@ pub fn chat_list_plugin_node(
             }
             Option::None => ()
           }
+          let mut more_arch = 0
+          if want_archived.get() {
+            let arch_params = collections::ordered_map_from_array([
+              ("scope", codec::Json::String(w)),
+              ("limit", codec::Json::Number(200.0, Option::None)),
+            ])
+            match archive_view_of(src.topic("archive", arch_params).get().value) {
+              Some(av) => {
+                let mut loaded_arch = 0
+                for day in av.days.items {
+                  for it in day.items.items {
+                    metas.push(archive_item_to_viz_meta(it))
+                    loaded_arch = loaded_arch + 1
+                  }
+                }
+                if av.total > loaded_arch {
+                  more_arch = av.total - loaded_arch
+                }
+              }
+              Option::None => ()
+            }
+          }
           metas_ref.v = metas
           items_ref.v = by_key
+          unloaded_active_ref.v = if more_active > 0 { more_active } else { 0 }
+          unloaded_archived_ref.v = more_arch
           bump.v = bump.v + 1
           (bump.v, st_now)
         }, fn(_) {

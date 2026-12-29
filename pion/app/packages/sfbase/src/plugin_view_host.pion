@@ -320,6 +320,12 @@ pub fn plugin_view_memory(v : PluginView) -> Int64 {
 }
 
 ///|
+/// Serialized JSON byte length of the view's current state (for `OP_UI_DATA` frame budgeting).
+pub fn plugin_view_state_bytes(v : PluginView) -> Int {
+  proto::json_text(pv_state_proto(v)).to_bytes().length()
+}
+
+///|
 /// The module's SHA-256 the view runs ("": none).
 pub fn PluginView::sha_now(self : PluginView) -> String {
   self.sha

@@ -503,6 +503,8 @@ fn build_listed_chat(
     tags,
     pin_folder,
     pin_folder_at,
+    created_at: match j_opt_int64(raw, "createdAt") { Some(v) if v > 0L => Some(v); _ => None },
+    last_active_at: if last_active > 0L { Some(last_active) } else { None },
   }
   (row, pinned_at, last_active, is_archived, client_key)
 }

@@ -128,6 +128,9 @@ pub struct ChatItem {
   pub subchats : String
   pub opener_led : Bool
   pub archive_read : Bool
+  pub archived : Bool
+  pub created_at : Option[Int64]
+  pub last_active_at : Option[Int64]
 }
 
 ///|
@@ -537,6 +540,9 @@ pub fn chat_item(v : codec::Json) -> ChatItem {
     subchats: settings::text(s, "subchats"),
     opener_led: settings::flag(settings::field(s, "opener"), "led"),
     archive_read: settings::flag(s, "archiveRead"),
+    archived: settings::flag(s, "archived"),
+    created_at: match settings::field(s, "createdAt") { Some(codec::Json::Number(n, _)) => Some(n.to_int64()); _ => Option::None },
+    last_active_at: match settings::field(s, "lastActiveAt") { Some(codec::Json::Number(n, _)) => Some(n.to_int64()); _ => Option::None },
   }
 }
 

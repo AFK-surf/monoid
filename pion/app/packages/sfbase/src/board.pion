@@ -243,7 +243,19 @@ pub fn chat_view_of(src : Source, ws : String) -> String {
   if chosen == "board" {
     if board_feature.get() && workspace_feature_allowed(ws, "board") { "board" } else { "" }
   } else if plugin_place_of(chosen) is Some(_) {
-    if plugins_on(ws) && workspace_feature_allowed(ws, "plugins") { chosen } else { "" }
+    if !plugins_on(ws) || !workspace_feature_allowed(ws, "plugins") {
+      return ""
+    }
+    let station = plugin_views_station(src, ws)
+    if station != "" {
+      let (name, params) = plugins_ask(ws, station, 0)
+      if src.topic(name, params).get().value is Some(codec::Json::Object(_)) {
+        if !collections::arr_iter(plugin_chat_lists(src, ws)).any(fn(it) { it.0 == chosen }) {
+          return ""
+        }
+      }
+    }
+    chosen
   } else {
     ""
   }

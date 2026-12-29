@@ -72,34 +72,6 @@ fn is_board_group(s : String) -> Bool {
   s == "state" || s == "station" || s == "person" || s == "project"
 }
 
-fn is_chat_list_plugin_view(s : String) -> Bool {
-  if !s.starts_with("plugin:") || s.length() > 128 { return false }
-  let bytes = s.to_bytes()
-  let mut slash = -1
-  for i in 7..<bytes.length() {
-    let ch = bytes[i].to_int()
-    if ch == 47 {
-      if slash >= 0 { return false }
-      slash = i
-    }
-  }
-  if slash <= 7 || slash + 1 >= bytes.length() { return false }
-  let view_len = bytes.length() - slash - 1
-  if view_len > 64 { return false }
-  for i in 7..<slash {
-    let ch = bytes[i].to_int()
-    let ok = (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 46 || ch == 45 || ch == 95
-    if !ok { return false }
-  }
-  for i in (slash + 1)..<bytes.length() {
-    let ch = bytes[i].to_int()
-    let lower = ch >= 97 && ch <= 122
-    let ok = lower || (i > slash + 1 && ((ch >= 48 && ch <= 57) || ch == 95))
-    if !ok { return false }
-  }
-  true
-}
-
 // Bounds are exact hundredths. Keep the remaining digits as a sticky bit so a
 // decimal just over the limit cannot round down to it in a Double.
 fn studio_decimal(s : String, low : Int, high : Int) -> Bool {

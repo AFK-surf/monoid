@@ -130,6 +130,9 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     subchats: t.subchats.unwrap_or(""),
     opener_led: match t.opener { Some(o) => o.led.unwrap_or(false); None => false },
     archive_read: t.archive_read.unwrap_or(false),
+    archived: t.archived.unwrap_or(false),
+    created_at: t.created_at,
+    last_active_at: t.last_active_at,
   }
 }
 

@@ -349,6 +349,8 @@ pub struct TypedChatItem {
   pub has_opened : Option[Bool]
   pub pin_folder : Option[String]
   pub pin_folder_at : Option[Int64]
+  pub created_at : Option[Int64]
+  pub last_active_at : Option[Int64]
 }
 
 pub fn TypedChatItem::empty(id : String, session : String, station : String, station_name : String, title : String, unread : Bool) -> TypedChatItem {
@@ -363,7 +365,7 @@ pub fn TypedChatItem::empty(id : String, session : String, station : String, sta
     comma_app: None, opener: None, stage: None, subchats: None, archive_read: None, outside: None, outside_emoji: None,
     outside_icon: None, outside_workspace: None, other_station: None, archived: None, found_text: None, found_marks: None,
     project: None, project_locked: None, tags: None, move_failed: None, moving: None, deletable: None, has_opened: None,
-    pin_folder: None, pin_folder_at: None,
+    pin_folder: None, pin_folder_at: None, created_at: None, last_active_at: None,
   }
 }
 

@@ -79,7 +79,7 @@ test "api gate: an agent's package none of whose surfaces runs here is not asked
   let message_card_only =
   "{\"schema\":1,\"abi\":\"monoid-plugin-v1\",\"id\":\"acme.message-card-only\",\"name\":\"Message Card\",\"version\":\"0.1.0\"," +
   "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
-  "\"contributes\":{\"views\":[{\"id\":\"mc\",\"title\":\"MC\",\"slot\":\"message_card\"}]}," +
+  "\"contributes\":{\"views\":[{\"id\":\"mc\",\"title\":\"MC\",\"slot\":\"message_card\",\"mime\":\"application/x-acme-card\"}]}," +
   "\"apiVersions\":{\"views.message_card\":\"v1alpha1\"}}"
   refused(ask_install(db, d, WS, "s1", message_card_only, w, "r", T0), "api_unsupported_point", "unshipped views.message_card alone")
   ck(ask_rows(db, "SELECT COUNT(*) AS n FROM plugin_asks") == 0, "unshipped view-only kept nothing")
@@ -100,7 +100,7 @@ test "api gate: an agent's package none of whose surfaces runs here is not asked
   let mixed =
   "{\"schema\":1,\"abi\":\"monoid-plugin-v1\",\"id\":\"acme.mixed-message-card\",\"name\":\"Mixed\",\"version\":\"0.1.0\"," +
   "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
-  "\"contributes\":{\"views\":[{\"id\":\"mc\",\"title\":\"MC\",\"slot\":\"message_card\"}],\"tools\":[{\"name\":\"ping\",\"description\":\"Pings.\"}]}," +
+  "\"contributes\":{\"views\":[{\"id\":\"mc\",\"title\":\"MC\",\"slot\":\"message_card\",\"mime\":\"application/x-acme-card\"}],\"tools\":[{\"name\":\"ping\",\"description\":\"Pings.\"}]}," +
   "\"apiVersions\":{\"views.message_card\":\"v1alpha1\",\"tools\":\"v1.0\"}}"
   let _ = must(ask_install(db, d, WS, "s2", mixed, w, "r", T0), "mixed unshipped view + runnable tool accepted")
   // Use chat "s2" so we stay within asks_store's 2-pending-ask-per-chat limit.

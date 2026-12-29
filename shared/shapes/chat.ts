@@ -77,13 +77,15 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["hasOpened", opt("bool"), { doc: "Preview sub-chats before deleting this chat." }],
   ["pinFolder", opt("String")],
   ["pinFolderAt", opt("i64"), { client: opt("I54") }],
+  ["createdAt", opt("i64"), { client: opt("I54") }],
+  ["lastActiveAt", opt("i64"), { client: opt("I54") }],
 ];
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
 export const LISTED_CHAT: readonly string[] = [
   "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden", "muted", "mentionedSeq",
   "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "opener", "stateText", "stateLead", "stateLeadText",
-  "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinFolder", "pinFolderAt", "pinned", "pending", "untitled", "swipeArchive",
+  "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinFolder", "pinFolderAt", "createdAt", "lastActiveAt", "pinned", "pending", "untitled", "swipeArchive",
   "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed", "moving",
 ];
 

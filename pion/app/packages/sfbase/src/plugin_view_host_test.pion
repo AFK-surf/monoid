@@ -636,18 +636,18 @@ test "plugin view: chat_list slot enforces OP_UI_DATA bounds, UiQuery, and op-sc
   pvt_must(big_res is Err(_), "oversized OP_UI_DATA rejected before Wasm")
 }
 
-test "chat list data: dictionary normalization, title gating/truncation, query filtering, and 16 KiB window bound" {
+test "chat list data: dictionary normalization, wire schema, title gating/truncation, query filtering, and 16 KiB window bound" {
   let chats : Array[VizChatMeta] = [
     VizChatMeta::{
       key: "st1/c1", title: "中文标题很长需要被安全截断到四十八字节以内不能把多字节字符劈成两半", subtitle: "",
       station: "st1", station_name: "Devbox", state: "need_human", tone: "warn",
-      people: ["alice@example.com"], tags: ["urgent", "backend"], created_at: 1000L, active_at: 5000L,
+      people: [VizChatPerson::{ id: "u1", name: "Alice" }], tags: ["urgent", "backend"], created_at: 1000L, active_at: 5000L,
       parent: "", folder: "work", unread: true, mention: false, pin: true, archived: false, mine: true,
     },
     VizChatMeta::{
       key: "st1/c2", title: "Second chat", subtitle: "",
       station: "st1", station_name: "Devbox", state: "working", tone: "",
-      people: ["alice@example.com", "bob@example.com"], tags: ["backend"], created_at: 2000L, active_at: 3000L,
+      people: [VizChatPerson::{ id: "u1", name: "Alice" }, VizChatPerson::{ id: "u2", name: "Bob" }], tags: ["backend"], created_at: 2000L, active_at: 3000L,
       parent: "", folder: "", unread: false, mention: false, pin: false, archived: false, mine: false,
     },
     VizChatMeta::{
@@ -663,8 +663,27 @@ test "chat list data: dictionary normalization, title gating/truncation, query f
   pvt_must(!no_title_s.contains("\"title\""), "titles omitted without chats.title: " + no_title_s)
   pvt_must(!no_title_s.contains("st2/c3"), "archived excluded by default")
   pvt_must(no_title_s.contains("\"rev\":7") && no_title_s.contains("\"selectedChat\":\"st1/c1\""), "rev and selectedChat present")
+  // Wire schema checks: people is [{id, name}], layout is {width, height, compact}.
+  match proto::jget(no_title, "people") {
+    Some(proto::Json::Arr(ps)) if ps.length() == 2 => {
+      pvt_must(proto::jstr_or(ps[0], "id", "") == "u1" && proto::jstr_or(ps[0], "name", "") == "Alice", "people[0] is {id, name}")
+      pvt_must(proto::jstr_or(ps[1], "id", "") == "u2" && proto::jstr_or(ps[1], "name", "") == "Bob", "people[1] is {id, name}")
+    }
+    _ => panic("expected people dictionary of {id, name} objects")
+  }
+  match proto::jget(no_title, "layout") {
+    Some(l) => {
+      pvt_must(proto::jint_or(l, "width", 0L) == 1200L && proto::jint_or(l, "height", 0L) == 800L, "wide layout dimensions")
+      pvt_must(match proto::jget(l, "compact") { Some(proto::Json::Bool(false)) => true; _ => false }, "wide layout compact=false")
+    }
+    Option::None => panic("expected layout object")
+  }
   // With chats.title grant, UTF-8 title is truncated to <= 48 bytes without splitting multibyte chars.
   let with_title = chat_list_build_data(chats, Option::None, 8L, 9000L, true, "narrow", "")
+  match proto::jget(with_title, "layout") {
+    Some(l) => pvt_must(match proto::jget(l, "compact") { Some(proto::Json::Bool(true)) => true; _ => false }, "narrow layout compact=true")
+    Option::None => panic("expected narrow layout object")
+  }
   match proto::jget(with_title, "chats") {
     Some(proto::Json::Arr(xs)) if xs.length() == 2 => {
       let t0 = proto::jstr_or(xs[0], "title", "")
@@ -673,26 +692,35 @@ test "chat list data: dictionary normalization, title gating/truncation, query f
     }
     _ => panic("expected 2 active chats")
   }
-  // Query filtering: scope="archived" returns only archived chats; tags + tagMode="all" filters accurately.
+  // Unloaded active count is reflected in page.total and page.truncated.
+  let with_more = chat_list_build_data(chats, Option::None, 8L, 9000L, false, "wide", "", unloaded_active=15)
+  match proto::jget(with_more, "page") {
+    Some(p) => {
+      let trunc = match proto::jget(p, "truncated") { Some(proto::Json::Bool(true)) => true; _ => false }
+      pvt_must(trunc && proto::jint_or(p, "total", 0L) == 17L, "unloaded_active reflected in page.total=17 and truncated=true")
+    }
+    Option::None => panic("missing page")
+  }
+  // Query filtering: scope="archived" returns only archived chats.
   let q_arch = match codec::parse_json("{\"scope\":\"archived\"}") {
     Ok(j) => Some(j)
     Err(_) => Option::None
   }
   let arch_s = proto::json_text(chat_list_build_data(chats, q_arch, 9L, 9000L, false, "wide", ""))
   pvt_must(arch_s.contains("st2/c3") && !arch_s.contains("st1/c1"), "archived scope filter")
-  // 16 KiB budget enforcement over 250 chats.
+  // 16 KiB budget enforcement over 250 chats (including large serialized state_bytes).
   let many : Array[VizChatMeta] = []
   for i in 0..<250 {
     many.push(VizChatMeta::{
       key: "st1/chat-" + i.to_string(), title: "Chat number " + i.to_string(), subtitle: "",
       station: "st1", station_name: "Devbox", state: "working", tone: "",
-      people: ["user@example.com"], tags: ["t1", "t2"], created_at: i.to_int64() * 100L, active_at: i.to_int64() * 100L,
+      people: [VizChatPerson::{ id: "u1", name: "User" }], tags: ["t1", "t2"], created_at: i.to_int64() * 100L, active_at: i.to_int64() * 100L,
       parent: "", folder: "f1", unread: false, mention: false, pin: false, archived: false, mine: true,
     })
   }
-  let bounded = chat_list_build_data(many, Option::None, 10L, 99999L, true, "wide", "")
+  let bounded = chat_list_build_data(many, Option::None, 10L, 99999L, true, "wide", "", state_bytes=4096)
   let bounded_s = proto::json_text(bounded)
-  pvt_must(bounded_s.to_bytes().length() <= proto::CHAT_LIST_WINDOW_MAX_BYTES, "within 16 KiB budget: " + bounded_s.to_bytes().length().to_string())
+  pvt_must(bounded_s.to_bytes().length() + 4096 <= proto::CHAT_LIST_WINDOW_MAX_BYTES, "within 16 KiB budget with 4 KiB state")
   match proto::jget(bounded, "page") {
     Some(p) => {
       let trunc = match proto::jget(p, "truncated") {
@@ -706,7 +734,18 @@ test "chat list data: dictionary normalization, title gating/truncation, query f
 }
 
 ///|
-test "chat_list_split_key handles multi-segment station ids and dispatch routes archive/pin/set_tags" {
+test "chat_item_to_viz_meta preserves real timestamps/archived and chat.set_tags merges add/remove" {
+  let raw_json = match codec::parse_json(
+    "{\"id\":\"ws1/devbox/sess-9\",\"session\":\"sess-9\",\"thread\":1700000001.5,\"station\":\"ws1/devbox\",\"stationName\":\"Devbox\",\"title\":\"Build fix\",\"unread\":true,\"state\":\"working\",\"archived\":true,\"createdAt\":1700000100000,\"lastActiveAt\":1700000900000,\"last\":{\"text\":\"ok\",\"seq\":42,\"by\":{\"mine\":true}},\"tags\":[\"keep\",\"old\"],\"people\":[{\"id\":\"p1\",\"email\":\"a@b.com\",\"shown\":{\"name\":\"Alice\",\"display\":\"Alice Chen\",\"mine\":true}}]}",
+  ) {
+    Ok(j) => j
+    Err(_) => panic("bad test json")
+  }
+  let item = chat_item(raw_json)
+  let meta = chat_item_to_viz_meta(item)
+  pvt_must(meta.created_at == 1700000100000L && meta.active_at == 1700000900000L, "real created_at/active_at, not last.seq (42)")
+  pvt_must(meta.archived, "archived flag preserved from ChatItem")
+  pvt_must(meta.people.length() == 1 && meta.people[0].id == "p1" && meta.people[0].name == "Alice Chen", "people mapped to {id, name}")
   let (st1, s1) = chat_list_split_key("ws1/devbox/sess-9")
   pvt_must(st1 == "ws1/devbox" && s1 == "sess-9", "split multi-segment station: " + st1 + "|" + s1)
   let (st2, s2) = chat_list_split_key("bare-sess")
@@ -717,6 +756,7 @@ test "chat_list_split_key handles multi-segment station ids and dispatch routes 
     cb(Ok(codec::Json::Null))
   })
   let by_key : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  by_key.set(meta.key, item)
   chat_list_dispatch_action(
     src,
     by_key,
@@ -733,8 +773,30 @@ test "chat_list_split_key handles multi-segment station ids and dispatch routes 
       ("folder", codec::Json::String("inbox")),
     ]),
   )
-  pvt_must(calls.length() == 2, "expected 2 RPC calls, got " + calls.length().to_string())
+  // Incremental add/remove payload (as emitted by view_chat_list_demo) merges against existing tags ["keep", "old"].
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.set_tags",
+    settings::obj([
+      ("key", codec::Json::String("ws1/devbox/sess-9")),
+      ("add", codec::Json::Array([codec::Json::String("pinned")])),
+      ("remove", codec::Json::Array([codec::Json::String("old")])),
+    ]),
+  )
+  // Explicit tags array replaces tags.
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.set_tags",
+    settings::obj([
+      ("key", codec::Json::String("ws1/devbox/sess-9")),
+      ("tags", codec::Json::Array([codec::Json::String("solo")])),
+    ]),
+  )
+  pvt_must(calls.length() == 4, "expected 4 RPC calls, got " + calls.length().to_string())
   pvt_must(calls[0].starts_with("chat.archive:") && calls[0].contains("\"station\":\"ws1/devbox\"") && calls[0].contains("\"session\":\"sess-9\""), "archive RPC: " + calls[0])
   pvt_must(calls[1].starts_with("chat.pin:") && calls[1].contains("\"folder\":\"inbox\""), "pin RPC: " + calls[1])
+  pvt_must(calls[2].starts_with("chat.classify:") && calls[2].contains("\"tags\":[\"keep\",\"pinned\"]"), "incremental set_tags merged: " + calls[2])
+  pvt_must(calls[3].starts_with("chat.classify:") && calls[3].contains("\"tags\":[\"solo\"]"), "explicit set_tags replaced: " + calls[3])
 }
-
