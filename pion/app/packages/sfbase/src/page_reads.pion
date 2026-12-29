@@ -308,11 +308,16 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // (the draft of the account it makes is the page's own, opened as it is made: never asked ahead)
     .NewProfile(address) => reads_of([stations, station_ask(ws, address)])
     .ProfileAccount(key) => reads_of(account_page_asks(ws, key))
-    // (the vault picked in it, the page's own choice: its items read as it is made)
-    // (the vault picked in it, the page's own choice: its items read as it is made)
-    .VaultItems => reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("profiles", scope_)], of))
+    // (the vaults of the person's workspaces; each personal vault's items read as it is made)
+    .VaultItems => reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))], of))
+    .WsVault => reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("vaultGrants", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))], of))
+    .WsVaultItems => reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("profiles", scope_)], of))
     .VaultGrants => reads_of(with_lock_live([("vaultGrants", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))], of))
-    .VaultItem(vault, item) =>
+    .VaultItem(target_ws, vault, item) => {
+      let target = codec::Json::String(if target_ws != "" { target_ws } else { ws })
+      reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", target)]; collections::ordered_map_from_array(pairs) })), ("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", target), ("vault", codec::Json::String(vault))]; collections::ordered_map_from_array(pairs) })), ("vaultUses", ({ let pairs : Array[(String, codec::Json)] = [("workspace", target), ("vault", codec::Json::String(vault)), ("item", codec::Json::String(item))]; collections::ordered_map_from_array(pairs) }))], target))
+    }
+    .WsVaultItem(vault, item) =>
     reads_of(with_lock_live([("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of), ("vault", codec::Json::String(vault))]; collections::ordered_map_from_array(pairs) })), ("vaultUses", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of), ("vault", codec::Json::String(vault)), ("item", codec::Json::String(item))]; collections::ordered_map_from_array(pairs) }))], of))
     .Progress => reads_of([("settings", scope_)])
     .StationArchiving(address) | .StationBackup(address) => reads_of([station_ask(ws, address)])

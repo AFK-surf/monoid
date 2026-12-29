@@ -122,14 +122,12 @@ test "notices_kept_lazy: cut turn lazily reloads full text with again prefix and
   db2.close()
 }
 
-test "notices_kept_lazy: metadata updates via kept_read_named, owe_save, kept_put preserve db text (with and without held_turn)" {
-  // With held_turn present
+test "notices_kept_lazy: metadata updates via kept_read_named, owe_save, kept_put preserve db text" {
   let db = notices_store()
   let big = nkl_make_text("KEEP32K:", 32768)
   insert_turn(db, "t1", 1100L)
   let row_id = nkl_seed_given(db, "live", "t1", "u1", big, 1200L, written=true)
   let n = nk_open(db)
-  debug_assert(db.has_column("station_notices", "held_turn") is Ok(true), "precondition: held_turn present")
   debug_assert(n.given["live"][0].text == "", "unloaded")
   debug_assert(n.kept_read_named(db, "live", "t1", "u1", 1300L).is_ok(), "kept_read_named")
   debug_assert(nkl_db_text(db, row_id) == Some(big), "text intact after kept_read_named")
@@ -148,35 +146,9 @@ test "notices_kept_lazy: metadata updates via kept_read_named, owe_save, kept_pu
   debug_assert(nkl_db_text(db, row_id) == Some(big), "text intact after owe_save+save_kept")
   debug_assert(db.first("SELECT 1 FROM station_notices WHERE id=?1 AND turn IS NULL AND written=0 AND tries=1 AND again=1 AND given_at IS NULL", [sql_db::int64_to_json(row_id)]) is Ok(Some(_)), "metadata persisted after from()")
   let bad_k = KeptNotice::{ id: 999L, row: 0L, call: false, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: false }
-  let bad_n = InboxNotice::{ id: 999L, at: 1L, text: "", run: "", owes: None, kept: Some(bad_k), held_turn: "" }
+  let bad_n = InboxNotice::{ id: 999L, at: 1L, text: "", run: "", owes: None, kept: Some(bad_k) }
   debug_assert(kept_put(db, "live", bad_n, bad_k).is_err(), "kept_put refuses unloaded insert")
   db.close()
-
-  // Without held_turn column: assert column is genuinely absent right before kept_put
-  let db2 = notices_store()
-  let big2 = nkl_make_text("NOHELD32K:", 32768)
-  insert_turn(db2, "t1", 1100L)
-  let row_id2 = nkl_seed_given(db2, "live", "t1", "u1", big2, 1200L, written=true)
-  let n2 = nk_open(db2)
-  debug_assert(db2.run("ALTER TABLE station_notices DROP COLUMN held_turn", []).is_ok(), "drop held_turn")
-  n2.held_col_ready = false
-  debug_assert(db2.has_column("station_notices", "held_turn") is Ok(false), "precondition: held_turn must be absent before kept_put")
-  let note2 = n2.given["live"][0]
-  match note2.kept {
-    Some(k) => {
-      k.to("t1", "u1", 1300L)
-      debug_assert(kept_put(db2, "live", note2, k) is Ok(r) && r == row_id2, "kept_put without held_turn")
-      debug_assert(!k.text_loaded, "text remains unloaded")
-    }
-    None => panic("missing kept")
-  }
-  debug_assert(db2.has_column("station_notices", "held_turn") is Ok(false), "held_turn remained absent during kept_put")
-  debug_assert(nkl_db_text(db2, row_id2) == Some(big2), "text intact after kept_put without held_turn")
-  debug_assert(db2.first("SELECT 1 FROM station_notices WHERE id=?1 AND turn='t1' AND written=0 AND tries=1 AND given_at=1300", [sql_db::int64_to_json(row_id2)]) is Ok(Some(_)), "written/tries/given_at updated without held_turn")
-  let bad_k2 = KeptNotice::{ id: 1000L, row: 0L, call: false, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: false }
-  let bad_n2 = InboxNotice::{ id: 1000L, at: 1L, text: "", run: "", owes: None, kept: Some(bad_k2), held_turn: "" }
-  debug_assert(kept_put(db2, "live", bad_n2, bad_k2).is_err(), "kept_put refuses unloaded insert without held_turn")
-  db2.close()
 }
 
 test "notices_kept_lazy: kept_look handles deleted rows and exclusive lock safely without empty delivery" (w : World) {
@@ -403,7 +375,7 @@ test "notices_kept_lazy: P1-1 partial 501-row batch holds first 500 old notices 
   debug_assert(a.owner.notices.keep_in(a.db).is_ok(), "lazy keep_in")
   debug_assert(a.owner.notices.unread_over(a.db, "p", "p1", UnreadFailed).is_ok(), "unread_over(UnreadFailed)")
   debug_assert(a.owner.notices.failed.get("p") == Some(501L), "precondition: failed=501")
-  debug_assert(a.db.exec("CREATE TEMP VIEW station_notices AS SELECT id,session,at,run,CASE WHEN id=501 THEN json('bad') ELSE text END AS text,turn,name,given_at,written,tries,again,pending_call,held_turn FROM main.station_notices").is_ok(), "temp view fails row 501")
+  debug_assert(a.db.exec("CREATE TEMP VIEW station_notices AS SELECT id,session,at,run,CASE WHEN id=501 THEN json('bad') ELSE text END AS text,turn,name,given_at,written,tries,again,pending_call FROM main.station_notices").is_ok(), "temp view fails row 501")
 
   a.remote.notified = false
   owed_look(a.remote, a.db, a.owner)
@@ -756,7 +728,7 @@ test "notices_kept_lazy: P1-2 keep_in is atomic when each_row fails mid-stream" 
   let _ = nkl_seed_pending(db, "live", "p1", 1000L)
   let _ = nkl_seed_given(db, "live", "t1", "u1", "g1", 1010L)
   let _ = nkl_seed_pending(db, "live", "boom", 1020L)
-  debug_assert(db.exec("CREATE TEMP VIEW station_notices AS SELECT id,session,at,run,CASE WHEN id=3 THEN json('bad') ELSE text END AS text,turn,name,given_at,written,tries,again,pending_call,held_turn FROM main.station_notices").is_ok(), "temp view")
+  debug_assert(db.exec("CREATE TEMP VIEW station_notices AS SELECT id,session,at,run,CASE WHEN id=3 THEN json('bad') ELSE text END AS text,turn,name,given_at,written,tries,again,pending_call FROM main.station_notices").is_ok(), "temp view")
   // Precondition: streaming read really emits the first 2 rows before raising SQL error on row 3.
   let seen = [0]
   let raw_res = db.each_row("SELECT n.id,n.text FROM station_notices n ORDER BY n.id", [], fn(_ : sql_db::RowCursor) -> Unit { seen[0] += 1 })

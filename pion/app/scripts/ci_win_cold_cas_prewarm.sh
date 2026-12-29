@@ -106,9 +106,9 @@ fi
 before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
 rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
 "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin "${used_since[@]}" \
-  --max-mb "$PION_CACHE_MAX_MB" --git-dir "$(cygpath -m "$RUNNER_TEMP/pion-pack-ci-no-git")"
+  --max-mb "${PION_PACK_MAX_MB:-400}" --git-dir "$(cygpath -m "$RUNNER_TEMP/pion-pack-ci-no-git")"
 after="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
-echo "Packed cold Windows ${LABEL} CAS: ${before} -> ${after} (cap ${PION_CACHE_MAX_MB} MB, rc=${rc}, committed=${committed})"
+echo "Packed cold Windows ${LABEL} CAS: ${before} -> ${after} (cap ${PION_PACK_MAX_MB:-400} MB, rc=${rc}, committed=${committed})"
 WIN_TAR="$(cygpath -u "${SystemRoot:-${SYSTEMROOT:-C:/Windows}}/System32/tar.exe" 2>/dev/null || true)"
 if [ -n "$WIN_TAR" ] && [ -x "$WIN_TAR" ]; then
   "$WIN_TAR" -cf "$(cygpath -m "$RUNNER_TEMP/pion-app-host-win-${ARCH}-cold-cas.tar")" -C "$(cygpath -m "$HOME/.cache/pion")" cas

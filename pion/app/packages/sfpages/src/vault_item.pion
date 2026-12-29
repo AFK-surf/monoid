@@ -24,11 +24,12 @@ import "view"
 /// Plaintext, field visibility, in-flight `vault.open` identity, and open dialogs are scoped to this page instance ID
 /// plus `(account, workspace, vault_gen)` and invalidated on stack exit, stack cover (`active=false` / `on_rest`),
 /// account/workspace switch, or vault lock.
-pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> settings::Here, vault : String, item : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, active? : () -> Bool, stay? : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+pub fn vault_item_node(v : view::View, core : settings::Core, here : () -> settings::Here, vault : String, item : String, target_ws? : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, active? : () -> Bool, stay? : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let target_ws = match target_ws { Some(w) => w, None => "" }
   let active = match active { Some(v2) => v2, None => fn() { true } }
   let stay = match stay { Some(v2) => v2, None => fn() { 0 } }
 
-  let ws = fn() { here().workspace }
+  let ws = fn() { if target_ws != "" { target_ws } else { here().workspace } }
   let account = fn() {
     let h = here()
     h.sub + "\n" + h.email

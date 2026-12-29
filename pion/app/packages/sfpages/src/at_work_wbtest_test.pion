@@ -229,7 +229,7 @@ test "secrets a vault does not name, unlocked at their row: a ring where 解锁 
   let hidden = [("it1", "3 个密钥"), ("it9", "2 个密钥")]
   let t = aw_case(fn(root) {
     for v in hidden {
-      root.box(fn(row) { vault_row_node(row, here, fn() { rig_workspace.id }, fn() { VaultRow::Hidden(v.0, v.1, true) }) }) |> ignore
+      root.box(fn(row) { vault_row_node(row, here, fn() { VaultRow::Hidden(rig_workspace.id, v.0, v.1, true) }, fn(_, _, _) { }) }) |> ignore
     }
   })
   let how = fn(i : Int) { let r = aw_all(t, hidden[i].1)[0]; (r.1, r.2) }

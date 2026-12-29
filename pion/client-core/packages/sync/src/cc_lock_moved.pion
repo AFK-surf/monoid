@@ -84,7 +84,30 @@ fn ClientCore::moved_record(self : ClientCore, ws : String, key : String) -> Res
 
 /// The person logs kept of `ws` (`logsHeld`): each `{genesis, entries, aside?}` as written; a log not of that shape is
 /// passed over as the TypeScript core reads it (its fields read as they are, an entry list that is none none).
+/// Returns a fresh outer array copy so callers such as `moved_logs_next` cannot mutate the cached slice.
 pub fn ClientCore::moved_logs_held(self : ClientCore, ws : String) -> Result[Array[MovedLog], String] {
+  let cache = self.lock_writes.moved_logs_cache
+  if !cache.settle(self.db) {
+    return self.moved_logs_held_uncached(ws)
+  }
+  match cache.get(ws) {
+    Some(logs) => return Ok(logs.copy())
+    None => ()
+  }
+  match self.moved_logs_held_uncached(ws) {
+    Ok(logs) => {
+      if cache.is_current(self.db) {
+        cache.put(ws, logs)
+        Ok(logs.copy())
+      } else {
+        Ok(logs)
+      }
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn ClientCore::moved_logs_held_uncached(self : ClientCore, ws : String) -> Result[Array[MovedLog], String] {
   let r = match self.moved_record(ws, "lockLogs") {
     Ok(Some(j)) => j
     Ok(None) => return Ok([])
@@ -183,9 +206,15 @@ fn ClientCore::moved_logs_with(self : ClientCore, held : Array[MovedLog], stored
       put(l.genesis, l.entries)
     }
   }
-  let own = self.personal_pinned()
+  let (own, own_root) = match self.personal_pin_kept() {
+    Some(v) => (v.entries, if v.entries.length() > 0 { v.root_hash() } else { "" })
+    None => {
+      let es = self.personal_pinned()
+      (es, if es.length() > 0 { lock_entry_hash(es[0], native_lock_crypto()) } else { "" })
+    }
+  }
   if own.length() > 0 {
-    put(lock_entry_hash(own[0], native_lock_crypto()), own)
+    put(own_root, own)
   }
   out
 }

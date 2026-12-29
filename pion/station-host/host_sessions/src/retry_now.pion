@@ -97,7 +97,7 @@ fn hold_left(db : sql_db::Db, owner : TurnOwner, key : String, batch : InputBatc
     }
     if !found {
       for n in owner.notices.pending.get(key).unwrap_or([]) {
-        if n.held_turn != ref_.turn_id && (n.at <= 0L || n.at >= ref_.ended_at) { found = true; break }
+        if !owner.notices.rests(key, n.told()) && (n.at <= 0L || n.at >= ref_.ended_at) { found = true; break }
       }
     }
     found
@@ -165,8 +165,9 @@ fn give_held_now(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   if begins_held(owner, key) || moving_here(owner, key) { return Some(Err(RetryFailedErr::RetryBusy(409, "session is busy"))) }
   match asked {
     Some(any) => if !any { return None }
-    None => match has_pending_delivery_checked(db, key, notices=Some(owner.notices)) {
-      Ok(true) => ()
+    None => match has_pending_delivery_checked(db, key, notices=Some(owner.notices), resting=true) {
+      // (a person asks for what waits: none of it rests any more)
+      Ok(true) => owner.notices.rest_over(key)
       Ok(false) => return None
       Err(err) => return Some(Err(RetryFailedErr::RetryTransient(500, err)))
     }
@@ -267,11 +268,14 @@ fn left_asked(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[Strin
     if back { let _ = station_store::put_back(t, key, ended=Some(ended))? }
     Ok(())
   }
-  db.tx_err(fn(t : sql_db::Db) -> Result[Bool, String] {
+  let any = db.tx_err(fn(t : sql_db::Db) -> Result[Bool, String] {
     let back = match station_store::aside_gives(t, key, ended) { Ok(b) => b; Err(err) => return Err(err.message) }
-    if !back && !has_pending_delivery_checked(t, key, notices=Some(owner.notices))? { return Ok(false) }
+    if !back && !has_pending_delivery_checked(t, key, notices=Some(owner.notices), resting=true)? { return Ok(false) }
     match ask(t, back) { Ok(_) => Ok(true); Err(err) => Err(err.message) }
-  }, fn(err : sql_db::SqlError) -> String { err.message })
+  }, fn(err : sql_db::SqlError) -> String { err.message })?
+  // (nor does what its agent was told before rest any more: notices_rest.pion)
+  if any { owner.notices.rest_over(key) }
+  Ok(any)
 }
 
 // What of `keys` is held for a try that is due now, given. One none of it began for is armed again: the store not

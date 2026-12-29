@@ -58,6 +58,8 @@ pub struct Core {
   pub push : (Route) -> Unit
   /// Open Settings › Security for `workspace` ("" or the current workspace pushes it on the current stack).
   pub open_security : (String) -> Unit
+  /// Open `Route::Vault` or `Route::WsVault` for a vault ask `(ws, request, is_setup, save_shared)`, waiting for `vaults(ws)` if needed.
+  pub open_vault_ask : (String, String, Bool, Bool) -> Unit
   pub pop : () -> Unit
   pub in_place : (Route) -> Unit
   pub home : () -> Unit
@@ -155,7 +157,11 @@ pub enum Route {
   NewProfile(String)
   ProfileAccount(String)
   VaultItems
-  VaultItem(String, String)
+  VaultItem(String, String, String)
+  /// Workspace 共享密钥设置页及列表/详情（与个人 Vault 拆分，恒属当前 here().workspace）。
+  WsVault
+  WsVaultItems
+  WsVaultItem(String, String)
   /// 当前授权: the grants the workspace's stations hold now, by secret (sfpages' vault_grants.pion).
   VaultGrants
   Progress
@@ -655,9 +661,7 @@ pub fn left(route : Route) -> Unit {
     }
     // Each VaultItem page instance owns and disposes its own plaintext/visibility/pending state via View::on_rest and
     // View::owns so leaving one instance never clears another concurrent instance of the same item.
-    // Each VaultItem page instance owns and disposes its own plaintext/visibility/pending state via View::on_rest and
-    // View::owns so leaving one instance never clears another concurrent instance of the same item.
-    .VaultItem(_, _) => ()
+    .VaultItem(_, _, _) | .WsVaultItem(_, _) => ()
     .KeptFiles => {
       kept.chats.set(Option::None)
       kept_sums_last.v = Option::None
@@ -764,7 +768,7 @@ pub fn reset() -> Unit {
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  (match r { .About | .Changelog | .Members | .WsPlugins | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .Permissions | .Appearance | .Experimental | .Classic | .Tags | .LocalStation | .Skydive | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .WorkspacePluginLayer(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
+  (match r { .About | .Changelog | .Members | .WsPlugins | .Memories | .McpServers | .Jobs | .Presets | .Memory(_) | .MemoryDoc(_, _, _) | .Archive | .Archiving | .StationArchiving(_) | .Backup | .StationBackup(_) | .StationMove(_) | .Progress | .Usage | .UsagePrices(_) | .Shortcuts | .General | Route::Network | .Notifications | .Permissions | .Appearance | .Experimental | .Classic | .Tags | .LocalStation | .Skydive | .Security | .SecurityOpen | .Workspace | .Vault | .VaultItems | .VaultItem(_, _, _) | .WsVault | .WsVaultItems | .WsVaultItem(_, _) | .VaultGrants | .AdbShare(_) | .Plugins | .Plugin(_) | .WorkspacePluginView(_, _) | .WorkspacePluginLayer(_, _) | .KeptFiles | .KeptChat(_, _) | .Connects(_) | .Connect(_, _) | .Profile(_, _) | .NewProfile(_) | .Station(_) | .Me | .Fonts | .BarSettings | .Home | .Stations | .StationsOverview | .Hub | .Scheduling | .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .ProfileAccount(_) => true, _ => false })
 }
 
 ///|
@@ -787,6 +791,8 @@ pub fn route_of(name : String) -> Option[Route] {
     "security-open" => Some(.SecurityOpen)
     "vault" => Some(.Vault)
     "vault-items" => Some(.VaultItems)
+    "ws-vault" => Some(.WsVault)
+    "ws-vault-items" => Some(.WsVaultItems)
     "vault-grants" => Some(.VaultGrants)
     "plugins" => Some(.Plugins)
     "plugin-bitwarden-connect" | "plugin-bitwarden-connected" => Some(.Plugin("bitwarden"))
@@ -850,7 +856,13 @@ pub fn route_of(name : String) -> Option[Route] {
           // the user, 2026-11-10; its links keep working)
           "personal-lock" => Some(.AdbShare(""))
           "new-profile" => Some(.NewProfile(arg))
-          "vault-item" => Some(.VaultItem(address, id))
+          "vault-item" =>
+          match utf16::find(address, "/") {
+            Some(slash) if slash > 0 =>
+            Some(.VaultItem(utf16::substr(address, start=0, end=slash), utf16::substr(address, start=slash + 1, end=utf16::len(address)), id))
+            _ => Some(.VaultItem("", address, id))
+          }
+          "ws-vault-item" => Some(.WsVaultItem(address, id))
           "policy" => Some(.StationArchiving(arg))
           "archiving" => Some(.StationArchiving(arg))
           "backup" => Some(.StationBackup(arg))
@@ -897,7 +909,7 @@ pub fn int_of(s : String, or_else : Int) -> Int {
 /// `core` as what a page will show is drawn over it in its bones (@sf.waiting's `sample`: made of made-up words): its
 /// topics say nothing and its calls are never answered, so what is only shown asks the real core for nothing.
 pub fn Core::quiet(self : Core) -> Core {
-  Core::{ ..self, topic: fn(_, _) { signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/core.pion@stillfail") }, generation: fn(_, _) { (0, true) }, call: fn(_, _, _) { }, picture: fn(_, _) { "" } }
+  Core::{ ..self, topic: fn(_, _) { signals::computed(fn(_) { Read::{ value: Option::None, error: Option::None, version: 0 } }, loc="src/sfapp/settings/core.pion@stillfail") }, generation: fn(_, _) { (0, true) }, call: fn(_, _, _) { }, open_vault_ask: fn(_, _, _, _) { }, picture: fn(_, _) { "" } }
 }
 
 ///|

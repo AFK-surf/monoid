@@ -44,7 +44,7 @@ fn ov_ask(from : OoStation, all : Array[OoStation]) -> Bool {
       for to in all {
         if to.name != peer { continue }
         let said = if field(ask, "method") == "session.notice" { peer_notice(to.remote, to.remote.cloud_state(), OO_WS, from.name, ask) } else {
-          peer_owed_at(to.db, to.remote.cloud_state(), OO_WS, ask, fn(p : String, t : String, o : OwedToOpener) -> Unit { to.remote.notify_owed(p, t, o, false) })
+          peer_owed(to.remote, to.remote.cloud_state(), OO_WS, ask)
         }
         match said { Ok(j) => reply.tell(Ok(host_mesh::PeerAnswer::of(j, None))); Err(e) => oo_refused(from, reply.token, e.message) }
         return true

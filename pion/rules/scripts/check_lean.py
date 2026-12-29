@@ -1,69 +1,94 @@
-"""Check the extraction inventory and Lean's report for each rule theorem."""
+"""Extract the rules that Ref/ speaks of, check every proof, and check what the theorems rest on."""
 
-from concurrent.futures import ThreadPoolExecutor
-import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
-MODULES = ("Fork", "History", "Role", "Views")
+from lean_build import build, closure
+
+RULES = Path(__file__).resolve().parents[1]
+ROOT = Path("pion").resolve()
+HAND = ("Models", "Reps", "Ref", "RulesProofs")
+FORBIDDEN = re.compile(r"\b(sorry|admit|axiom|unsafe|native_decide|bv_decide|implemented_by|extern)\b(?!\.\d)")
+FUNCTION = re.compile(r"^theorem _root_\.Px\.(\S+?)\.ref\b", re.M)
+
+# The theorems of RulesProofs/. Raise it with new ones, so that none goes missing unseen.
+THEOREMS = 104
+
+# (PionLean says what it refuses. `PionLean.Audit` is from the compiler's own commit.)
+AUDIT = """
+run_cmd do
+  let (refs, others) ← PionLean.Audit.audit
+  let own := others.filter (·.getRoot == `RulesProofs)
+  IO.println s!"AUDIT {own.size} rule theorems and {refs.size} refinements, standard axioms only"
+"""
 
 
-def extract(module, out, source):
-    cmd = [os.environ["PIONC"], "extract-lean", "--json", "--out", out]
-    cmd += ["--pkg", "views"] if module == "Views" else []
-    result = subprocess.run([*cmd, source], text=True, stdout=subprocess.PIPE)
+def sources():
+    """Copy the workspaces to ROOT, on dependencies that the proofs' Pion reads (proofs/DEPENDENCIES)."""
+    skip = {RULES / "proofs", RULES / "test", RULES.parent / "client-core/test"}
+    for name in ("base", "client-core", "plugin_registry", "plugin_sdk", "rules", "station/packages/sqlite_ffi"):
+        shutil.copytree(RULES.parent / name, ROOT / name, ignore=lambda d, entries: [
+            e for e in entries if e == "node_modules" or Path(d, e) in skip])
+    lines = (RULES / "proofs/DEPENDENCIES").read_text().splitlines()
+    pins = {old: commit for old, commit in (line.split() for line in lines if not line.startswith("#"))}
+    workspace = (ROOT / "client-core/pion.toml").read_text()
+    if stale := [old for old in pins if f'tag = "{old}"' not in workspace]:
+        sys.exit(f"The client core has left {stale}: remove them from proofs/DEPENDENCIES")
+    for path in ROOT.rglob("pion.toml"):
+        text = path.read_text()
+        path.write_text(re.sub(r'tag = "([^"]+)"', lambda m: f'rev = "{pins[m[1]]}"' if m[1] in pins else m[0], text))
+
+
+def functions(package=None):
+    """The functions of which Ref/ says that they do what their model does."""
+    files = [Path("Ref", package.capitalize() + ".lean")] if package else sorted(Path("Ref").glob("*.lean"))
+    return sorted({name for f in files for name in FUNCTION.findall(f.read_text())})
+
+
+def extract(out, core, names):
+    packages = sorted({name.split(".")[0] for name in names})
+    command = [os.environ["PIONC"], "extract-lean", "--out", out, *(f"--pkg={p}" for p in packages),
+               *("--only=" + name.replace(".", "::") for name in names), core]
+    result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if result.returncode:
-        print(result.stdout, end="", file=sys.stderr)
-    result.check_returncode()
-    report = json.loads(result.stdout)
-    pkg, = report["packages"]
-    files = {f"{module}/{f}.lean" for f in ("Types", "Funs", "FunsExternal", "FunsExternal_Template")}
-    if (report["ok"] is not True or pkg["lean_mod"] != module or pkg["name"] != module.lower()
-            or pkg["externals"] != [] or pkg["funs"] < 1 or set(pkg["files"]) != files
-            or not all((out / path).stat().st_size for path in files)):
-        sys.exit(f"Invalid extraction for {module}")
-    return result.stdout
+        sys.exit(f"extract-lean failed:\n{result.stdout}")
+    # The proved rules use no code of a dependency, so its version cannot change what is proved.
+    used = {path.parent.name for path in (out / "Px").glob("*/*.lean")}
+    if used != {p.capitalize() for p in packages}:
+        sys.exit(f"Extracted code of {sorted(used)}, not of {packages} alone")
 
 
-def extract_current(module):
-    source = ROOT / "client-core" if module == "Views" else ROOT / "rules/packages" / module.lower()
-    return extract(module, Path.cwd(), source)
-
-
-def audit():
-    proofs = Path("RulesProofs")
-    expected = []
-    for file in proofs.glob("*Proofs.lean"):
-        source = file.read_text()
-        namespace = re.search(r"^namespace (\S+)", source, re.M)[1]
-        expected.extend(f"{namespace}.{name}" for name in re.findall(r"^theorem (\w+)", source, re.M))
-    checks = re.findall(r"^#print axioms (\S+)", (proofs / "CheckAxioms.lean").read_text(), re.M)
-    if len(set(checks)) < 94 or sorted(checks) != sorted(expected):
-        sys.exit("CheckAxioms must list every public rule theorem exactly once")
-    text = Path("axioms.out").read_text()
-    reports = re.findall(r"'([^']+)'\s+(?:does not depend on any axioms|depends on axioms:\s*\[([^]]*)\])", text)
-    if sorted(name for name, _ in reports) != sorted(checks):
-        sys.exit("Incomplete or duplicate axiom report")
-    for name, axioms in reports:
-        bad = set(axioms.replace(",", " ").split()) - {"propext", "Classical.choice", "Quot.sound"}
-        if bad:
-            sys.exit(f"{name} uses {bad}")
-    print(f"axioms: {len(checks)} theorems, standard axioms only")
+def prove():
+    sources()
+    for path in [Path("Eval.lean"), *sorted(p for root in HAND for p in Path(root).glob("*.lean"))]:
+        code = re.sub(r"/-.*?-/|--.*", lambda c: "\n" * c[0].count("\n"), path.read_text(), flags=re.S)
+        for number, line in enumerate(code.split("\n"), 1):
+            if FORBIDDEN.search(line):
+                sys.exit(f"Forbidden in a proof: {path}:{number}: {line.strip()}")
+    names = functions()
+    extract(Path("."), ROOT / "client-core", names)
+    print(f"extracted {len(names)} functions", flush=True)
+    modules = [f"{p.parent}.{p.stem}" for root in ("Ref", "RulesProofs") for p in sorted(Path(root).glob("*.lean"))]
+    used = sorted(m for m in closure(modules) if m.split(".")[0] in HAND)
+    if len([m for m in used if m.startswith("Models.")]) != len(list(Path("Models").glob("*.lean"))):
+        sys.exit("A module of Models/ that no proof uses")
+    Path("Audit.lean").write_text(
+        "import PionLean.Audit\n" + "".join(f"import {m}\n" for m in used) + AUDIT)
+    printed = build([*modules, "Eval", "Audit"], ".")
+    audit = [line for line in printed["Audit"].splitlines() if "AUDIT " in line]
+    if len(audit) != 1:
+        sys.exit("No report of the axioms:\n" + printed["Audit"])
+    theorems, refs = map(int, re.findall(r"\d+", audit[0].split("AUDIT ")[1])[:2])
+    if theorems < THEOREMS or refs != len(names):
+        sys.exit(f"{audit[0]}\nWanted {THEOREMS} rule theorems and a refinement for each of {len(names)} functions")
+    print(audit[0])
+    # Lean says `info: Eval.lean:<line>:<column>: ` before the first line that `#eval` prints.
+    Path("lean.out").write_text(re.sub(r"^(info: )?Eval\.lean:\d+:\d+: (info: )?", "", printed["Eval"]))
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "extract":
-        with ThreadPoolExecutor(max_workers=min(4, len(MODULES))) as pool:
-            for report in pool.map(extract_current, MODULES):
-                print(report, end="", flush=True)
-        for path in Path(".").glob("**/*.lean"):
-            if re.search(r"\b(sorry|admit|bv_decide|native_decide|axiom)\b", path.read_text().replace("views.admit.", "")):
-                sys.exit(f"Forbidden tactic or axiom in {path}")
-    elif sys.argv[1] == "audit":
-        audit()
-    else:
-        sys.exit("Expected extract or audit")
+    prove()

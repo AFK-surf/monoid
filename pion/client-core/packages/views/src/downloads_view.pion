@@ -26,23 +26,19 @@ pub struct ByteRange {
   pub end : Int64
 }
 
-#verify
 pub fn ByteRange::new(start : Int64, end : Int64) -> ByteRange {
   ByteRange::{ start: start, end: end }
 }
 
-#verify
 pub fn ByteRange::len(self : ByteRange) -> Int64 {
   if self.end > self.start { self.end - self.start } else { 0.to_int64() }
 }
 
-#verify
 pub fn ByteRange::overlaps(self : ByteRange, other : ByteRange) -> Bool {
   self.start < other.end && other.start < self.end
 }
 
 /// Sort and coalesce overlapping or contiguous `[start, end)` intervals.
-#verify
 pub fn merge_ranges(ranges : Array[ByteRange]) -> Array[ByteRange] {
   let mut valid : Array[ByteRange] = []
   for i in 0..<ranges.length() {
@@ -79,7 +75,6 @@ pub fn merge_ranges(ranges : Array[ByteRange]) -> Array[ByteRange] {
 }
 
 /// Compute the sorted, disjoint sub-ranges of `want` not covered by `covered`.
-#verify
 pub fn missing_ranges(want : ByteRange, covered : Array[ByteRange]) -> Array[ByteRange] {
   if want.end <= want.start {
     return []

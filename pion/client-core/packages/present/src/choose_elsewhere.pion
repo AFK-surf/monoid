@@ -120,7 +120,7 @@ pub fn elsewhere_options(
           Some(i) => rank(out[i], cj_string(cj_at(out[i], "borrow"), "station").unwrap_or(""), k == asked) >= rank(o, s.station, k == asked)
         }
         if keeps { continue }
-        let fields = cj_fields(o)
+        let fields = cj_fields(o).copy()
         fields.push(("availability", base_codec::json_str("borrowable")))
         fields.push(("from", base_codec::json_str(s.name)))
         fields.push(("fromStation", mark))

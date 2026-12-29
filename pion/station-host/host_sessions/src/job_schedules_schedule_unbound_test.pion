@@ -1,0 +1,399 @@
+import "base_codec"
+import "builders_requested"
+import "host_runtime"
+import "job_runs"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn jsu_plan_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  let parts : Array[String] = []
+  for row in da_ok(db.all("EXPLAIN QUERY PLAN " + sql, args), "plan") {
+    parts.push(jp_str(row, "detail"))
+  }
+  parts.join(" | ")
+}
+
+fn jsu_assert_schedule_unbound_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json], label : String) -> Unit {
+  let plan = jsu_plan_text(db, sql, args)
+  js_must(plan.contains("USING INDEX job_runs_schedule_unbound"), label + " missing job_runs_schedule_unbound: " + plan)
+  js_must(!plan.contains("SCAN job_runs"), label + " unexpected SCAN job_runs: " + plan)
+  js_must(!plan.contains("SCAN r "), label + " unexpected SCAN r: " + plan)
+  js_must(!plan.contains("SCAN j "), label + " unexpected SCAN j: " + plan)
+  js_must(!plan.contains("SCAN jobs"), label + " unexpected SCAN jobs: " + plan)
+  js_must(!plan.contains("TEMP B-TREE"), label + " unexpected TEMP B-TREE: " + plan)
+  js_must(!plan.contains("BLOOM FILTER"), label + " unexpected BLOOM FILTER: " + plan)
+}
+
+fn jsu_measure_vm_steps(db : sql_db::Db, f : () -> Unit) -> Int {
+  let total = [0]
+  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+    total[0] = total[0] + vm
+  }))
+  f()
+  db.set_query_observer(None)
+  total[0]
+}
+
+fn jsu_seed_realistic(db : sql_db::Db, pending_wakes : Int) -> Unit {
+  // 151 scheduled jobs (matching production ratio).
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<151) " +
+    "INSERT INTO jobs(id,state,kind,command,session_key,started_at) " +
+    "SELECT 'sch_'||i,'running','schedule','','s_'||(i%20),1000+i FROM n",
+  )
+  // Ordinary non-schedule jobs owning the remaining settled history.
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200) " +
+    "INSERT INTO jobs(id,state,kind,command,session_key,started_at) " +
+    "SELECT 'ord_'||i,'exited',NULL,'echo hi','s_'||(i%20),2000+i FROM n",
+  )
+  // 1,415 settled rows spread across the 151 scheduled jobs + 1,085 settled rows across ordinary jobs (2,500 total).
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1415) " +
+    "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) " +
+    "SELECT 'sset_'||i,'sch_'||((i%151)+1),'schedule',100+i,CASE i%2 WHEN 0 THEN 'ok' ELSE 'failed' END,'done' FROM n",
+  )
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1085) " +
+    "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) " +
+    "SELECT 'oset_'||i,'ord_'||((i%200)+1),'manual',200+i,'ok','done' FROM n",
+  )
+  // 657 legacy unbound running notify rows that pollute job_runs_unbound.
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<657) " +
+    "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,turn_id,trigger_text) " +
+    "SELECT 'ntf_'||i,'sch_'||((i%151)+1),'notify',300+i,'running',NULL,'legacy notify' FROM n",
+  )
+  if pending_wakes > 0 {
+    occ_run(
+      db,
+      "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<" + pending_wakes.to_string() + ") " +
+      "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,turn_id,trigger_text) " +
+      "SELECT 'wk_'||i,'sch_'||i,CASE i%2 WHEN 0 THEN 'manual' ELSE 'schedule' END,900+i,'running',NULL,'wake '||i FROM n",
+    )
+  }
+}
+
+test "job_runs_schedule_unbound EQP and vm_steps benchmark vs legacy indexes" (w : World) {
+  station_sys::set_world(w)
+  let wake_args = [base_codec::json_int(0), base_codec::json_int(200)]
+  let cut_args = [base_codec::json_int(9999)]
+  for wakes in [0, 5] {
+    let db = restart_db()
+    occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+    occ_run(db, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
+    jsu_seed_realistic(db, wakes)
+    js_must(da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "sched idx missing"), "fresh db has schedule_unbound")
+    for analyze in [false, true] {
+      if analyze { occ_run(db, "ANALYZE") }
+      let tag = "wakes=" + wakes.to_string() + " analyze=" + (if analyze { "1" } else { "0" })
+      js_must(job_runs::index_is_job_runs_schedule_unbound(db), tag + " index check failed")
+      js_must(job_runs::schedule_wakes_sql(db) == job_runs::SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL, tag + " did not pick SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL")
+      jsu_assert_schedule_unbound_plan(db, job_runs::SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL, wake_args, tag + " WAKES_SCHEDULE_UNBOUND")
+      jsu_assert_schedule_unbound_plan(db, job_runs::SCHEDULE_WAKES_SQL, wake_args, tag + " WAKES_SQL")
+      jsu_assert_schedule_unbound_plan(db, SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL, [], tag + " CUT_OFF_PROBE")
+      jsu_assert_schedule_unbound_plan(db, job_runs::SCHEDULE_CUT_OFF_SQL, cut_args, tag + " CUT_OFF_SQL")
+
+      let steps_sched_unbound = jsu_measure_vm_steps(db, fn() -> Unit {
+        let rows = da_ok(db.all(job_runs::SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL, wake_args), "sched unbound query")
+        js_must(rows.length() == wakes, tag + " sched unbound row count")
+      })
+      let steps_old_unbound = jsu_measure_vm_steps(db, fn() -> Unit {
+        let rows = da_ok(db.all(job_runs::SCHEDULE_WAKES_UNBOUND_SQL, wake_args), "old unbound query")
+        js_must(rows.length() == wakes, tag + " old unbound row count")
+      })
+      let steps_by_session = jsu_measure_vm_steps(db, fn() -> Unit {
+        let rows = da_ok(db.all(job_runs::SCHEDULE_WAKES_BY_SESSION_SQL, []), "by session query")
+        js_must(rows.length() == wakes, tag + " by session row count")
+      })
+      let steps_probe_sched = jsu_measure_vm_steps(db, fn() -> Unit {
+        let rows = da_ok(db.all(SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL, []), "probe sched unbound")
+        js_must(rows.length() == 0, tag + " probe sched rows")
+      })
+      let steps_cut_sched = jsu_measure_vm_steps(db, fn() -> Unit {
+        let rows = da_ok(db.all(job_runs::SCHEDULE_CUT_OFF_SQL, cut_args), "cut sched unbound")
+        js_must(rows.length() == 0, tag + " cut sched rows")
+      })
+      io_println(
+        w,
+        "jsu_bench " + tag +
+        " wakes_schedule_unbound=" + steps_sched_unbound.to_string() +
+        " wakes_old_unbound=" + steps_old_unbound.to_string() +
+        " wakes_by_session=" + steps_by_session.to_string() +
+        " probe_sched_unbound=" + steps_probe_sched.to_string() +
+        " cut_sched_unbound=" + steps_cut_sched.to_string(),
+      )
+      js_must(steps_sched_unbound > 0 && steps_sched_unbound < steps_old_unbound, tag + " expected faster than polluted job_runs_unbound")
+      js_must(steps_sched_unbound < steps_by_session, tag + " expected faster than by_session")
+    }
+    // Compare probe VM steps with only legacy job_runs_unbound and with only jobs_schedule_by_session.
+    occ_run(db, "DROP INDEX job_runs_schedule_unbound")
+    let steps_probe_old = jsu_measure_vm_steps(db, fn() -> Unit {
+      let rows = da_ok(db.all(SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL, []), "probe old unbound")
+      js_must(rows.length() == 0, "probe old rows")
+    })
+    let steps_probe_by_session = jsu_measure_vm_steps(db, fn() -> Unit {
+      let rows = da_ok(db.all(SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL, []), "probe by session")
+      js_must(rows.length() == 0, "probe by session rows")
+    })
+    io_println(
+      w,
+      "jsu_probe_legacy wakes=" + wakes.to_string() +
+      " probe_old_unbound=" + steps_probe_old.to_string() +
+      " probe_by_session=" + steps_probe_by_session.to_string(),
+    )
+    db.close()
+  }
+}
+
+test "job_runs_schedule_unbound 512-row inline cap and zero-write-lock handover" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("schedule-unbound-cap")
+  let path = dir + "/stillfail.db"
+  let db = restart_db(path)
+  let other = da_ok(sql_db::Db::attach(path), "other")
+  occ_run(db, "PRAGMA user_version=13")
+  js_must(da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "fresh"), "fresh db has schedule_unbound")
+  occ_run(db, "DROP INDEX job_runs_schedule_unbound")
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<513) " +
+    "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'r'||i,'j'||i,'schedule',i,'ok' FROM n",
+  )
+  // 513 rows: ensure_job_runs takes 0 write locks even while another connection holds a write lock.
+  restart_read_only(db, other)
+  js_must(!da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "513"), "skip at 513 rows")
+  // Also skip inside an active transaction at 513 rows.
+  da_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { job_runs::install_job_runs(t) }), "tx 513")
+  js_must(!da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "tx 513 check"), "still skip at 513 rows")
+  // Drop to 512 rows: install_job_runs installs inline immediately (ensure_job_runs stays read-only on existing v13 DBs).
+  occ_run(db, "DELETE FROM job_runs WHERE id = 'r513'")
+  restart_read_only(db, other)
+  js_must(!da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "ensure v13 512"), "ensure_job_runs does not block on missing schedule_unbound")
+  da_ok(job_runs::install_job_runs(db), "upgrade at 512")
+  js_must(da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "512"), "installed at 512 rows")
+  restart_read_only(db, other)
+  // Also test install_job_runs inside an active tx at 512 rows.
+  occ_run(db, "DROP INDEX job_runs_schedule_unbound")
+  da_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { job_runs::install_job_runs(t) }), "tx 512")
+  js_must(da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "tx 512 check"), "installed in tx at 512 rows")
+  other.close()
+  db.close()
+  occ_rm(dir)
+}
+
+test "existing v13 WAL DB missing only job_runs_schedule_unbound takes zero write lock during ensure_job_runs and backfills in background" (w : World) {
+  station_sys::set_world(w)
+  for count in [0, 512] {
+    let dir = scratch("schedule-unbound-v13-wal-" + count.to_string())
+    let path = dir + "/stillfail.db"
+    let db = restart_db(path)
+    let jm = match da_ok(db.first("PRAGMA journal_mode=WAL", []), "wal") {
+      Some(r) => jp_str(r, "journal_mode")
+      None => ""
+    }
+    js_must(jm == "wal", "expected WAL mode, got " + jm)
+    let other = da_ok(sql_db::Db::attach(path), "other")
+    occ_run(db, "PRAGMA user_version=13")
+    if count > 0 {
+      occ_run(
+        db,
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<" + count.to_string() + ") " +
+        "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'v13_'||i,'j'||i,'schedule',i,'ok' FROM n",
+      )
+    }
+    occ_run(db, "DROP INDEX job_runs_schedule_unbound")
+    // All legacy tables/indexes are intact; ensure_job_runs stays 100% read-only while `other` holds BEGIN IMMEDIATE.
+    restart_read_only(db, other)
+    js_must(!da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "still missing"), "count=" + count.to_string() + " not created under write lock")
+    // After write lock release, ReadIndexBuilder backfills once and repeat calls are idempotent.
+    let parent_stop = host_runtime::CancelToken::new()
+    let b = ReadIndexBuilder::new(path, parent_stop, handover_open=false)
+    b.enqueue_keys([KEY_SCHEDULE_UNBOUND_INDEX])
+    b.release_handover()
+    js_must(b.step_one(db) is Ok(true), "count=" + count.to_string() + " step_one builds index")
+    js_must(da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "built"), "count=" + count.to_string() + " index built")
+    js_must(job_runs::index_is_job_runs_schedule_unbound(db), "count=" + count.to_string() + " index verified")
+    da_ok(job_runs::install_schedule_unbound_index(db), "count=" + count.to_string() + " idempotent repeat")
+    b.stop()
+    other.close()
+    db.close()
+    occ_rm(dir)
+  }
+}
+
+test "ReadIndexBuilder backfills job_runs_schedule_unbound for large DBs, yields to fg_writes, and handles legacy tables" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("schedule-unbound-bg")
+  let path = dir + "/stillfail.db"
+  let db = restart_db(path)
+  occ_run(db, "DROP INDEX job_runs_schedule_unbound")
+  occ_run(
+    db,
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<520) " +
+    "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'bg_'||i,'j1','schedule',i,'ok' FROM n",
+  )
+  js_must(startup_preenqueue_keys().contains(KEY_SCHEDULE_UNBOUND_INDEX), "preenqueue includes KEY_SCHEDULE_UNBOUND_INDEX")
+
+  let parent_stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(path, parent_stop, handover_open=false)
+  b.enqueue_keys([KEY_SCHEDULE_UNBOUND_INDEX])
+  js_must(match b.next_work() { NoneWork => true; _ => false }, "blocked before handover")
+  js_must(b.step_one(db) is Ok(false), "step_one noop before handover")
+  js_must(!da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "pre-handover"), "not built before handover")
+
+  b.release_handover()
+  b.begin_fg_write()
+  js_must(match b.next_work() { NoneWork => true; _ => false }, "yields to fg_writes in next_work")
+  js_must(
+    match b.run_work_with(db, ReadIndexWork::ScheduleUnboundIndex, builders_requested::Cc::new()) {
+      Ok(false) => true
+      _ => false
+    },
+    "yields to fg_writes in run_work_with",
+  )
+  js_must(!da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "during fg_writes"), "not built while fg_writes > 0")
+
+  b.end_fg_write()
+  js_must(match b.next_work() { ScheduleUnboundIndex => true; _ => false }, "selects ScheduleUnboundIndex")
+  js_must(b.step_one(db) is Ok(true), "step_one builds index")
+  js_must(da_ok(db.has_schema("index", "job_runs_schedule_unbound"), "built"), "index built by ReadIndexBuilder")
+  js_must(job_runs::index_is_job_runs_schedule_unbound(db), "built index passes verification")
+  js_must(match b.next_work() { ScheduleUnboundIndex => false; _ => true }, "ScheduleUnboundIndex finished")
+  // Idempotent repeat call.
+  da_ok(job_runs::install_schedule_unbound_index(db), "idempotent repeat")
+  b.stop()
+  db.close()
+
+  // Missing job_runs table: safe no-op and ready=true.
+  let empty_db = da_ok(sql_db::Db::create(":memory:", wait_ms=0), "empty open")
+  js_must(da_ok(job_runs::schedule_unbound_ready(empty_db), "empty ready"), "empty ready=true")
+  da_ok(job_runs::install_schedule_unbound_index(empty_db), "no job_runs table")
+  empty_db.close()
+
+  // Legacy DB missing trigger_kind: safe no-op and ready=true.
+  let no_tk = da_ok(sql_db::Db::create(":memory:", wait_ms=0), "no_tk open")
+  occ_run(no_tk, "CREATE TABLE job_runs(id TEXT PRIMARY KEY, outcome TEXT, turn_id TEXT)")
+  js_must(da_ok(job_runs::schedule_unbound_ready(no_tk), "no_tk ready"), "no_tk ready=true")
+  da_ok(job_runs::install_schedule_unbound_index(no_tk), "no_tk install")
+  js_must(!da_ok(no_tk.has_schema("index", "job_runs_schedule_unbound"), "no_tk check"), "no_tk skipped")
+  no_tk.close()
+
+  // Legacy DB missing turn_id: safe no-op and ready=true.
+  let no_tid = da_ok(sql_db::Db::create(":memory:", wait_ms=0), "no_tid open")
+  occ_run(no_tid, "CREATE TABLE job_runs(id TEXT PRIMARY KEY, outcome TEXT, trigger_kind TEXT)")
+  js_must(da_ok(job_runs::schedule_unbound_ready(no_tid), "no_tid ready"), "no_tid ready=true")
+  da_ok(job_runs::install_schedule_unbound_index(no_tid), "no_tid install")
+  js_must(!da_ok(no_tid.has_schema("index", "job_runs_schedule_unbound"), "no_tid check"), "no_tid skipped")
+  no_tid.close()
+
+  // TEMP pragma_table_info shadowing does not block column verification.
+  let shadow = da_ok(sql_db::Db::create(":memory:", wait_ms=0), "shadow open")
+  occ_run(shadow, "CREATE TABLE job_runs(id TEXT PRIMARY KEY, outcome TEXT, turn_id TEXT, trigger_kind TEXT)")
+  occ_run(shadow, "CREATE TEMP TABLE pragma_table_info(name TEXT)")
+  da_ok(job_runs::install_schedule_unbound_index(shadow), "shadow install")
+  js_must(da_ok(shadow.has_schema("index", "job_runs_schedule_unbound"), "shadow check"), "shadow built real index")
+  shadow.close()
+
+  // TEMP job_runs table with all 3 columns must not fool main.pragma_table_info('job_runs', 'main') when main lacks trigger_kind.
+  let shadow_tbl = da_ok(sql_db::Db::create(":memory:", wait_ms=0), "shadow_tbl open")
+  occ_run(shadow_tbl, "CREATE TABLE job_runs(id TEXT PRIMARY KEY, outcome TEXT, turn_id TEXT)")
+  occ_run(shadow_tbl, "CREATE TEMP TABLE job_runs(id TEXT PRIMARY KEY, outcome TEXT, turn_id TEXT, trigger_kind TEXT)")
+  js_must(da_ok(job_runs::schedule_unbound_ready(shadow_tbl), "shadow_tbl ready"), "shadow_tbl ready=true")
+  da_ok(job_runs::install_schedule_unbound_index(shadow_tbl), "shadow_tbl install")
+  js_must(!da_ok(shadow_tbl.has_schema("index", "job_runs_schedule_unbound"), "shadow_tbl check"), "shadow_tbl skipped safely")
+  shadow_tbl.close()
+
+  occ_rm(dir)
+}
+
+test "job_runs_schedule_unbound rejects spoofed indexes, respects TEMP pragma shadowing, and falls back across 4 tiers" (w : World) {
+  station_sys::set_world(w)
+  let bad_ddls = [
+    // Extra key columns.
+    "CREATE INDEX job_runs_schedule_unbound ON job_runs (outcome, trigger_kind) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual')",
+    "CREATE INDEX job_runs_schedule_unbound ON job_runs (outcome, started_at DESC) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual')",
+    // Narrow/wrong WHERE.
+    "CREATE INDEX job_runs_schedule_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule')",
+    "CREATE INDEX job_runs_schedule_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual') AND exit_code = 0",
+    // Broad WHERE missing trigger_kind filter.
+    "CREATE INDEX job_runs_schedule_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL",
+    // Non-BINARY collation.
+    "CREATE INDEX job_runs_schedule_unbound ON job_runs (outcome COLLATE NOCASE) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual')",
+    // Expression key.
+    "CREATE INDEX job_runs_schedule_unbound ON job_runs (lower(outcome)) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual')",
+  ]
+  for ddl in bad_ddls {
+    let db = restart_db()
+    occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+    occ_run(db, "DROP INDEX job_runs_schedule_unbound")
+    occ_run(db, ddl)
+    js_must(!job_runs::index_is_job_runs_schedule_unbound(db), "spoofed DDL must be rejected: " + ddl)
+    js_must(job_runs::schedule_wakes_sql(db) == job_runs::SCHEDULE_WAKES_UNBOUND_SQL, "spoofed DDL must fall back to job_runs_unbound: " + ddl)
+    db.close()
+  }
+
+  // Full 4-tier fallback chain + TEMP pragma_index_xinfo shadowing.
+  let db = restart_db()
+  occ_run(db, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+  occ_run(db, job_runs::JOBS_SCHEDULE_BY_SESSION_INDEX)
+  occ_run(db, "CREATE TEMP TABLE pragma_index_xinfo(seqno INT, cid INT, name TEXT, coll TEXT, key INT)")
+  // Tier 1: job_runs_schedule_unbound wins even when all other indexes exist.
+  js_must(job_runs::index_is_job_runs_schedule_unbound(db), "verified despite TEMP pragma_index_xinfo")
+  js_must(job_runs::schedule_wakes_sql(db) == job_runs::SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL, "tier 1 schedule_unbound")
+  js_must(schedule_cut_off_probe_sql(db) == SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL, "probe tier 1")
+  // Verify probe still selects UNBOUND SQL when only job_runs_schedule_unbound exists.
+  occ_run(db, "DROP INDEX job_runs_unbound")
+  js_must(job_runs::schedule_wakes_sql(db) == job_runs::SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL, "tier 1 without old unbound")
+  js_must(schedule_cut_off_probe_sql(db) == SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL, "probe with only schedule_unbound")
+  // Re-create old unbound, drop schedule_unbound -> Tier 2.
+  occ_run(db, "CREATE INDEX job_runs_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL")
+  occ_run(db, "DROP INDEX job_runs_schedule_unbound")
+  js_must(job_runs::schedule_wakes_sql(db) == job_runs::SCHEDULE_WAKES_UNBOUND_SQL, "tier 2 job_runs_unbound")
+  // Drop job_runs_unbound -> Tier 3.
+  occ_run(db, "DROP INDEX job_runs_unbound")
+  js_must(job_runs::schedule_wakes_sql(db) == job_runs::SCHEDULE_WAKES_BY_SESSION_SQL, "tier 3 by_session")
+  // Drop jobs_schedule_by_session -> Tier 4.
+  occ_run(db, "DROP INDEX jobs_schedule_by_session")
+  js_must(job_runs::schedule_wakes_sql(db) == job_runs::SCHEDULE_WAKES_SQL, "tier 4 fallback")
+  db.close()
+
+  // TEMP same-name valid index must not mask a main COLLATE NOCASE index in main.pragma_index_xinfo(?1, 'main').
+  let shadow_idx = restart_db()
+  occ_run(shadow_idx, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+  occ_run(shadow_idx, "DROP INDEX job_runs_schedule_unbound")
+  occ_run(shadow_idx, "CREATE INDEX job_runs_schedule_unbound ON job_runs (outcome COLLATE NOCASE) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual')")
+  occ_run(shadow_idx, "CREATE TEMP TABLE job_runs(id TEXT PRIMARY KEY, outcome TEXT, turn_id TEXT, trigger_kind TEXT)")
+  occ_run(shadow_idx, "CREATE INDEX temp.job_runs_schedule_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual')")
+  js_must(!job_runs::index_is_job_runs_schedule_unbound(shadow_idx), "TEMP valid index must not shadow main COLLATE NOCASE index")
+  js_must(job_runs::schedule_wakes_sql(shadow_idx) == job_runs::SCHEDULE_WAKES_UNBOUND_SQL, "falls back past shadowed NOCASE index")
+  shadow_idx.close()
+}
+
+test "schedule_wakes_untold falls back from SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL on query error and logs once" (w : World) {
+  station_sys::set_world(w)
+  let db = restart_db()
+  occ_run(db, "ALTER TABLE jobs RENAME COLUMN command TO cmd_gone")
+  let seen : Array[String] = []
+  let errs : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql == job_runs::SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL || sql == job_runs::SCHEDULE_WAKES_SQL {
+      seen.push(sql)
+    }
+  }))
+  let rows = job_runs::schedule_wakes_untold(db, log_err=fn(m : String) -> Unit { errs.push(m) })
+  db.set_query_observer(None)
+  js_must(rows.length() == 0, "expected empty on error")
+  js_must(
+    seen.length() == 2 && seen[0] == job_runs::SCHEDULE_WAKES_SCHEDULE_UNBOUND_SQL && seen[1] == job_runs::SCHEDULE_WAKES_SQL,
+    "expected schedule_unbound then fallback, seen=" + seen.length().to_string(),
+  )
+  js_must(errs.length() == 1 && errs[0].contains("jobs: schedule wakes query failed:"), "expected single log_err: " + errs.join("|"))
+  db.close()
+}

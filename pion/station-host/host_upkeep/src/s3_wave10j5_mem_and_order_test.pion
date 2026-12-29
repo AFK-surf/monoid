@@ -1,0 +1,296 @@
+// Wave 10J-5 deterministic tests:
+// 1. `live_build_plan` orders `need[0..<attachments]` with all `at_risk` native chunks strictly
+//    ahead of `other` attachments, each subgroup sorted by `catalog_route("c:" + hash)`.
+// 2. `Catalog::prewrite_dirty_leaves` avoids deep-copying dirty leaves (0-copy `physical_equal`),
+//    protects `PrewrittenLeaf.rows` via `shared_leaves` CoW on subsequent writes, and preserves
+//    both `pw.rows` and `snap.loaded[p]` across page splits (`clear_on_split=false`).
+// 3. `Catalog::seed_unchanged_leaves(consume_snapshot=true)` transfers sole ownership of lazy
+//    `snap_base` / clean `loaded` pages with zero in-lock cloning while preserving CoW isolation
+//    for shared `snap_base` (via `clone_readonly_snapshot` and prior non-consuming readers).
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn w10j5_seed_3_b_leaves(
+  rig : LpuRig,
+  lvl : S3Level,
+  pin_ref : Array[String],
+) -> ((String, String), (String, String), (String, String)) {
+  let (k0_a, n0) = w10e_find_b_key("B0", "w10j5-b0", 0)
+  let (k0_b, _) = w10e_find_b_key("B0", "w10j5-b0", n0)
+  let (k1_a, n1) = w10e_find_b_key("B1", "w10j5-b1", 0)
+  let (k1_b, _) = w10e_find_b_key("B1", "w10j5-b1", n1)
+  let (k2_a, n2) = w10e_find_b_key("B2", "w10j5-b2", 0)
+  let (k2_b, _) = w10e_find_b_key("B2", "w10j5-b2", n2)
+  let seed = w6c_open(lvl.client, pin_ref)
+  let b0 : Map[String, String] = Map::new()
+  b0.set(k0_a, "v0")
+  b0.set(k0_b, "v0b")
+  let b1 : Map[String, String] = Map::new()
+  b1.set(k1_a, "v1")
+  b1.set(k1_b, "v1b")
+  let b2 : Map[String, String] = Map::new()
+  b2.set(k2_a, "v2")
+  b2.set(k2_b, "v2b")
+  seed.set_page("B0", live_ok(seed.write_page("P1", live_ok(catalog_pack_page(catalog_encode("P1", b0))))))
+  seed.set_page("B1", live_ok(seed.write_page("P1", live_ok(catalog_pack_page(catalog_encode("P1", b1))))))
+  seed.set_page("B2", live_ok(seed.write_page("P1", live_ok(catalog_pack_page(catalog_encode("P1", b2))))))
+  seed.root_dirty = true
+  live_ok(seed.commit([], 1700000000000L))
+  let _ = rig
+  ((k0_a, k0_b), (k1_a, k1_b), (k2_a, k2_b))
+}
+
+test "s3_wave10j5: live_build_plan orders at_risk before other and sorts each by catalog_route" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j5-need-order")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let open_cat = fn() { lpu_open(level.client) }
+  let (_, pages_n) = w10i_seed_16_b_leaves(rig, level, open_cat)
+  debug_assert(pages_n >= 16, "seeded >=16 split pages")
+
+  // Publish a native head whose `chunks` contain 24 un-meta'd transcript chunks.
+  let (at_risk, _) = w10i_add_chunks(rig, "w10j5-risk", 24, 1024)
+  let head1 = lps_head(10L, Map::new(), at_risk)
+  debug_assert(live_ok(lpu_publish(level, rig, head1)) == 0, "publish native head1 with chunks")
+
+  // Build head2 promoting all 24 at_risk chunks to `head.files` alongside 24 fresh `other` files.
+  let other : Map[String, Int64] = Map::new()
+  let risk_keys = at_risk.keys()
+  risk_keys.sort()
+  let other_keys : Array[String] = []
+  for i in 0..<24 {
+    let h = crypto::sha256_hex(("w10j5-other-" + i.to_string()).to_bytes())
+    other.set(h, 1024L)
+    other_keys.push(h)
+  }
+  other_keys.sort()
+  let mixed_files : Map[String, Int64] = Map::new()
+  for i in 0..<24 {
+    mixed_files.set(other_keys[i], 1024L)
+    mixed_files.set(risk_keys[i], at_risk[risk_keys[i]])
+  }
+  let head2 = lps_head(11L, mixed_files, Map::new())
+  let empty_tf : Map[String, Int64] = Map::new()
+  let init_cat = open_cat()
+  init_cat.loaded_limit = LIVE_LOADED_LIMIT
+  init_cat.ensure_warm_loaded_capacity()
+  let init = w10f_init(level, init_cat)
+  let plan = match live_ok(live_build_plan(
+    level, head2, true, Map::new(), empty_tf, false, fn(_) {},
+    fn() { Ok(open_cat()) }, None, "", Map::new(), 0, init,
+    LiveCarry::new(), None, 60000L, fn() { false }, fn() { 1000L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry")
+  }
+  debug_assert(plan.current.is_some(), "expected current native head1")
+  debug_assert(plan.attachments == 48, "expected 48 attachments, got " + plan.attachments.to_string())
+  debug_assert(plan.need.length() == 48, "expected 48 need entries, got " + plan.need.length().to_string())
+
+  // First 24 entries must all be at_risk, strictly ascending by catalog_route("c:" + h).
+  for i in 0..<24 {
+    let h = plan.need[i]
+    debug_assert(at_risk.contains(h) && !other.contains(h), "expected at_risk at index " + i.to_string())
+    debug_assert(live_at_risk_native_chunk(plan.current, empty_tf, h), "live_at_risk_native_chunk true at " + i.to_string())
+    if i > 0 {
+      let prev_r = catalog_route("c:" + plan.need[i - 1])
+      let cur_r = catalog_route("c:" + h)
+      debug_assert(prev_r < cur_r, "at_risk not sorted by catalog_route at " + i.to_string())
+    }
+  }
+  // Last 24 entries must all be other, strictly ascending by catalog_route("c:" + h).
+  for i in 24..<48 {
+    let h = plan.need[i]
+    debug_assert(other.contains(h) && !at_risk.contains(h), "expected other at index " + i.to_string())
+    debug_assert(!live_at_risk_native_chunk(plan.current, empty_tf, h), "live_at_risk_native_chunk false at " + i.to_string())
+    if i > 24 {
+      let prev_r = catalog_route("c:" + plan.need[i - 1])
+      let cur_r = catalog_route("c:" + h)
+      debug_assert(prev_r < cur_r, "other not sorted by catalog_route at " + i.to_string())
+    }
+  }
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j5: prewrite_dirty_leaves is zero-copy, CoW-protected, and survives page splits" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j5-prewrite-zc")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let lvl = lpu_level(rig.target, base_send)
+  let pin_ref : Array[String] = [""]
+
+  // 1) Non-split path: zero copy + shared_leaves mark + CoW isolation on subsequent snap.set.
+  let seed1 = w6c_open(lvl.client, pin_ref)
+  let k1 = "f:" + crypto::sha256_hex("w10j5-ns-1".to_bytes())
+  live_ok(seed1.set(k1, Some("v1")))
+  live_ok(seed1.commit([], 1700000000000L))
+
+  let c_ns = w6c_open(lvl.client, pin_ref)
+  let snap_ns = c_ns.clone_readonly_snapshot()
+  live_ok(snap_ns.set(k1, Some("v2")))
+  let p_ns = snap_ns.bucket(k1)
+  debug_assert(!snap_ns.shared_leaves.contains(p_ns), "snap_ns leaf detached on write")
+  let ns_loaded_before = snap_ns.loaded[p_ns]
+  let leaves_ns = live_ok(snap_ns.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
+  debug_assert(leaves_ns.contains(p_ns), "expected prewritten leaf for non-split path")
+  let pw_ns = leaves_ns[p_ns]
+  debug_assert(pw_ns.children.length() == 1, "non-split path produces 1 child")
+  debug_assert(physical_equal(pw_ns.rows, snap_ns.loaded[p_ns]), "non-split PrewrittenLeaf.rows must be 0-copy")
+  debug_assert(physical_equal(pw_ns.rows, ns_loaded_before), "pw.rows aliases snap_ns.loaded before further writes")
+  debug_assert(snap_ns.shared_leaves.contains(p_ns), "prewrite_dirty_leaves must mark snap.shared_leaves")
+  // Mutating snap after prewrite must detach CoW and never pollute pw.rows.
+  live_ok(snap_ns.set(k1, Some("v3")))
+  debug_assert(!snap_ns.shared_leaves.contains(p_ns), "snap_ns detaches after post-prewrite write")
+  debug_assert(!physical_equal(snap_ns.loaded[p_ns], pw_ns.rows), "post-prewrite write must allocate new map")
+  debug_assert(pw_ns.rows.get(k1) == Some("v2"), "pw.rows must stay unpolluted")
+  debug_assert(snap_ns.loaded[p_ns].get(k1) == Some("v3"), "snap_ns sees new value")
+
+  // 2) Split path (> catalog_leaf_wire): children >= 2, rows not cleared, snap.loaded intact.
+  let seed2 = w6c_open(lvl.client, pin_ref)
+  let pad = StringBuilder::new()
+  for _ in 0..<44000 { pad.write_string("z") }
+  let pad_s = pad.to_string()
+  let mut split_k0 = ""
+  for i in 0..<40 {
+    let k = "f:" + crypto::sha256_hex(("w10j5-sp-" + i.to_string()).to_bytes())
+    if i == 0 { split_k0 = k }
+    live_ok(seed2.set(k, Some(pad_s + i.to_string())))
+  }
+  live_ok(seed2.commit([], 1700000000001L))
+
+  let c_sp = w6c_open(lvl.client, pin_ref)
+  let snap_sp = c_sp.clone_readonly_snapshot()
+  for i in 40..<100 {
+    let k = "f:" + crypto::sha256_hex(("w10j5-sp-" + i.to_string()).to_bytes())
+    live_ok(snap_sp.set(k, Some(pad_s + i.to_string())))
+  }
+  let sp_loaded_before = snap_sp.loaded[""]
+  let leaves_sp = live_ok(snap_sp.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
+  debug_assert(leaves_sp.contains(""), "expected prewritten leaf for split root")
+  let pw_sp = leaves_sp[""]
+  debug_assert(pw_sp.children.length() >= 2, "expected >=2 split children, got " + pw_sp.children.length().to_string())
+  debug_assert(pw_sp.rows.length() > 0 && pw_sp.rows.length() == sp_loaded_before.length(), "split must not clear pw.rows")
+  debug_assert(physical_equal(pw_sp.rows, snap_sp.loaded[""]), "split pw.rows must be 0-copy")
+  debug_assert(snap_sp.shared_leaves.contains(""), "split prewrite must mark snap_sp.shared_leaves")
+  debug_assert(snap_sp.loaded[""].get(split_k0) == Some(pad_s + "0"), "snap_sp.loaded intact after split")
+  // Mutating snap_sp after split prewrite must leave pw_sp.rows intact.
+  live_ok(snap_sp.set(split_k0, Some("mutated-after-split")))
+  debug_assert(!physical_equal(snap_sp.loaded[""], pw_sp.rows), "post-split write detaches CoW")
+  debug_assert(pw_sp.rows.get(split_k0) == Some(pad_s + "0"), "pw_sp.rows unpolluted after split write")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j5: seed_unchanged_leaves consume_snapshot transfers ownership and isolates shared snap_base" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j5-consume-snap")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let lvl = lpu_level(rig.target, base_send)
+  let pin_ref : Array[String] = [""]
+  let (b0_keys, b1_keys, b2_keys) = w10j5_seed_3_b_leaves(rig, lvl, pin_ref)
+  let (k0_a, k0_b) = b0_keys
+  let (k1_a, _) = b1_keys
+  let (k2_a, _) = b2_keys
+
+  // Case 1: snap lazily loads and mutates B0 (sole owner of snap_base[B0]).
+  let plan_cat1 = w6c_open(lvl.client, pin_ref)
+  plan_cat1.loaded_limit = 64
+  let snap1 = plan_cat1.clone_readonly_snapshot()
+  debug_assert(!plan_cat1.loaded.contains("B0"), "plan_cat1 must not have B0 loaded")
+  live_ok(snap1.set(k0_a, Some("snap1-v0")))
+  debug_assert(snap1.snap_base.contains("B0") && !snap1.snap_base_shared.contains("B0"), "lazy snap_base B0 unshared")
+  let orig_snap_base = snap1.snap_base["B0"]
+  let leaves1 = live_ok(snap1.prewrite_dirty_leaves(fn(_) {}, fn() { false }))
+  debug_assert(leaves1.contains("B0") && physical_equal(leaves1["B0"].rows, snap1.loaded["B0"]), "B0 prewritten 0-copy")
+  debug_assert(!physical_equal(leaves1["B0"].rows, orig_snap_base), "pw.rows distinct from orig_snap_base")
+
+  let cat1 = w6c_open(lvl.client, pin_ref)
+  cat1.loaded_limit = 64
+  cat1.seed_unchanged_leaves(snap1, consume_snapshot=true)
+  debug_assert(cat1.loaded.contains("B0") && physical_equal(cat1.loaded["B0"], orig_snap_base), "orig_snap_base moved into cat1")
+  debug_assert(!cat1.shared_leaves.contains("B0"), "exclusive snap_base transferred unshared")
+  debug_assert(
+    snap1.loaded.length() == 0 && snap1.shared_leaves.length() == 0 &&
+    snap1.snap_base.length() == 0 && snap1.snap_base_shared.length() == 0,
+    "consumed snapshot caches cleared",
+  )
+  // Mutating cat1 under lock updates orig_snap_base in place with zero clone and preserves pw.rows.
+  live_ok(cat1.set(k0_a, Some("snap1-v0")))
+  debug_assert(physical_equal(cat1.loaded["B0"], orig_snap_base), "in-lock cat1.set must not clone exclusive leaf")
+  debug_assert(leaves1["B0"].rows.get(k0_a) == Some("snap1-v0") && leaves1["B0"].rows.get(k0_b) == Some("v0b"), "pw.rows preserved")
+  live_ok(cat1.commit([], 1700000000010L, prewritten=Some(leaves1)))
+  debug_assert(cat1.last_stats.pw_hit >= 1 && cat1.last_stats.pw_miss == 0, "commit hit prewritten B0: " + cat1.commit_detail())
+
+  // Case 1b: non-snapshot prev must ignore consume_snapshot=true and never clear prev.
+  let non_snap = w6c_open(lvl.client, pin_ref)
+  non_snap.loaded_limit = 64
+  let _ = live_ok(non_snap.page("B0"))
+  let dst_ns = w6c_open(lvl.client, pin_ref)
+  dst_ns.loaded_limit = 64
+  dst_ns.seed_unchanged_leaves(non_snap, consume_snapshot=true)
+  debug_assert(non_snap.loaded.contains("B0") && non_snap.shared_leaves.contains("B0"), "non-snapshot prev not cleared")
+  debug_assert(dst_ns.shared_leaves.contains("B0"), "non-snapshot share marks dst shared")
+  non_snap.release_caches()
+  dst_ns.release_caches()
+
+  // Case 2: snap_base shared with plan_cat (plan_cat loaded B1 before clone_readonly_snapshot).
+  let plan_cat2 = w6c_open(lvl.client, pin_ref)
+  plan_cat2.loaded_limit = 64
+  let _ = live_ok(plan_cat2.page("B1"))
+  let b1_plan_ref = plan_cat2.loaded["B1"]
+  let snap2 = plan_cat2.clone_readonly_snapshot()
+  live_ok(snap2.set(k1_a, Some("snap2-v1")))
+  debug_assert(snap2.snap_base.contains("B1") && snap2.snap_base_shared.contains("B1"), "shared snap_base B1 tracked")
+  let cat2 = w6c_open(lvl.client, pin_ref)
+  cat2.loaded_limit = 64
+  cat2.seed_unchanged_leaves(snap2, consume_snapshot=true)
+  debug_assert(cat2.loaded.contains("B1") && cat2.shared_leaves.contains("B1"), "cat2 keeps shared_leaves for shared snap_base")
+  debug_assert(physical_equal(cat2.loaded["B1"], b1_plan_ref), "cat2 shares plan_cat2 B1 ref")
+  live_ok(cat2.set(k1_a, Some("cat2-v1")))
+  debug_assert(!cat2.shared_leaves.contains("B1") && !physical_equal(cat2.loaded["B1"], b1_plan_ref), "cat2 detaches B1 CoW")
+  debug_assert(plan_cat2.loaded["B1"].get(k1_a) == Some("v1"), "plan_cat2 B1 must not be polluted")
+  plan_cat2.release_caches()
+  cat2.release_caches()
+
+  // Case 3: non-consuming reader shares snap_base before consuming writer.
+  let base3 = w6c_open(lvl.client, pin_ref)
+  base3.loaded_limit = 64
+  let snap3 = base3.clone_readonly_snapshot()
+  live_ok(snap3.set(k2_a, Some("snap3-v2")))
+  debug_assert(!snap3.snap_base_shared.contains("B2"), "snap3 B2 starts unshared")
+  let reader = w6c_open(lvl.client, pin_ref)
+  reader.loaded_limit = 64
+  reader.seed_unchanged_leaves(snap3)
+  debug_assert(reader.shared_leaves.contains("B2") && snap3.snap_base_shared.contains("B2"), "reader marks snap3.snap_base_shared")
+  let writer = w6c_open(lvl.client, pin_ref)
+  writer.loaded_limit = 64
+  writer.seed_unchanged_leaves(snap3, consume_snapshot=true)
+  debug_assert(writer.shared_leaves.contains("B2"), "writer must keep shared_leaves after prior reader")
+  debug_assert(snap3.loaded.length() == 0 && snap3.snap_base.length() == 0 && snap3.snap_base_shared.length() == 0, "snap3 consumed")
+  live_ok(writer.set(k2_a, Some("writer-v2")))
+  debug_assert(!writer.shared_leaves.contains("B2") && !physical_equal(writer.loaded["B2"], reader.loaded["B2"]), "writer detaches B2 CoW")
+  debug_assert(reader.loaded["B2"].get(k2_a) == Some("v2"), "reader B2 must not be polluted")
+  reader.release_caches()
+  writer.release_caches()
+  base3.release_caches()
+
+  // Case 3b: clone_readonly_snapshot propagates snap_base_shared for existing snap_base entries.
+  let base4 = w6c_open(lvl.client, pin_ref)
+  base4.loaded_limit = 64
+  let sa = base4.clone_readonly_snapshot()
+  live_ok(sa.set(k2_a, Some("sa-v2")))
+  let sb = sa.clone_readonly_snapshot()
+  debug_assert(sa.snap_base_shared.contains("B2") && sb.snap_base_shared.contains("B2"), "clone propagates snap_base_shared")
+  let dst4 = w6c_open(lvl.client, pin_ref)
+  dst4.loaded_limit = 64
+  dst4.seed_unchanged_leaves(sb, consume_snapshot=true)
+  debug_assert(dst4.shared_leaves.contains("B2"), "dst4 keeps shared_leaves for cloned snap_base")
+  live_ok(dst4.set(k2_a, Some("dst4-v2")))
+  debug_assert(sa.snap_base["B2"].get(k2_a) == Some("v2"), "sa.snap_base must not be polluted")
+  sa.release_caches()
+  dst4.release_caches()
+  base4.release_caches()
+  brd_rm_rf(rig.root)
+}

@@ -113,16 +113,12 @@ fn ClientCore::other_presets_all(self : ClientCore, ws : String, stations : Arra
   let out : Map[String, base_codec::Json] = Map::new()
   let mut reading = false
   for s in stations {
-    let addr = present::cj_text(s, "station").unwrap_or("")
-    match self.other_presets_read(ws, addr) {
-      Some(held) => {
-        reading = reading || held.reading
-        for r in held.records {
-          let id = present::cj_text(r, "id").unwrap_or("")
-          match out.get(id) { Some(was) => out.set(id, views::newer_record_json(was, r)); None => out.set(id, r) }
-        }
+    if let Some(held) = self.other_presets_read(ws, present::cj_text(s, "station").unwrap_or("")) {
+      reading = reading || held.reading
+      for r in held.records {
+        let id = present::cj_text(r, "id").unwrap_or("")
+        match out.get(id) { Some(was) => out.set(id, views::newer_record_json(was, r)); None => out.set(id, r) }
       }
-      None => ()
     }
   }
   (out, reading)
@@ -144,16 +140,25 @@ fn ClientCore::evaluate_other_presets_topic(self : ClientCore, id : Int64, topic
   }
   let mine = self.choose_presets_held(ws)
   let members = self.preset_members(ws)
+  let created_of = fn(k : String) -> Double { present::cj_num(records.get(k).unwrap_or(base_codec::Json::Null), "createdAt").unwrap_or(0.0) }
   let sorted = views::js_sort(records.keys(), fn(a : String, b : String) -> Int {
-    let created_a = present::cj_num(records.get(a).unwrap_or(base_codec::Json::Null), "createdAt").unwrap_or(0.0)
-    let created_b = present::cj_num(records.get(b).unwrap_or(base_codec::Json::Null), "createdAt").unwrap_or(0.0)
-    if created_a < created_b { -1 } else if created_a > created_b { 1 } else { protocol::compare_utf16(a, b) }
+    let ca = created_of(a)
+    let cb = created_of(b)
+    if ca < cb { -1 } else if ca > cb { 1 } else { protocol::compare_utf16(a, b) }
   })
-  let rows : Array[core_bus::TypedOtherPreset] = []
+  let shown : Array[(String, base_codec::Json, String)] = []
+  let acp_pairs : Array[(base_codec::Json, String)] = []
   for key in sorted {
     if held_record(mine, key).is_some() { continue }
     let r = records.get(key).unwrap_or(base_codec::Json::Null)
     let at = choose_address(ws, present::cj_text(r, "home").unwrap_or(""))
+    shown.push((key, r, at))
+    acp_pairs.push((r, at))
+  }
+  self.prewarm_acp_presets(acp_pairs)
+  let rows : Array[core_bus::TypedOtherPreset] = []
+  for item in shown {
+    let (key, r, at) = item
     rows.push(present::other_preset_row(r, key, present::preset_whose(members, r), at, names, self.lang, title=self.preset_model_title(at, r)))
   }
   Some(other_presets_told(id, reading, rows))

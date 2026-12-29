@@ -3,7 +3,7 @@ Shared helpers for `pion/rules` and `pion/client-core` Lean 4 proofs over
 `pionc extract-lean` generated code.
 -/
 import PionLean
-open Aeneas Aeneas.Std Result Pion WP
+open Aeneas Aeneas.Std Result Pion «WP»
 
 namespace RulesProofs
 

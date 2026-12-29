@@ -1,0 +1,592 @@
+// Wave 10J-2B deterministic regression tests:
+// 1. `landed_chunks` removes chunks released via `cat.released` (and `inv.broken`) and repins them on later same-gen reuse.
+// 2. E6 native attachment recovery keeps the last healthy S3 copy when `tf` drops `B` while `files` still needs locally-missing `B`.
+// 3. E6 counterexamples: 404 on one native head does not mask another native head's healthy copy, and tampered bytes fail closed.
+// 4. Real `store.delete_session` + real `builders_replica::Exporter` syncs in the same generation; independent `live_restore` drops deleted chat and keeps survivor.
+// 5. Contended `z:` prewarm in `live_prewrite_pass` counts its leaf GETs in `ss.pw_leaf_gets`.
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "crypto"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "js_json"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn w10j2b_has(xs : Array[String], want : String) -> Bool {
+  for x in xs { if x == want { return true } }
+  false
+}
+
+fn w10j2b_raw_bytes(label : String, size : Int) -> Bytes {
+  let hex = StringBuilder::new()
+  let mut i = 0
+  while hex.to_string().length() < size * 2 {
+    hex.write_string(crypto::sha256_hex((label + ":" + i.to_string()).to_bytes()))
+    i += 1
+  }
+  base_codec::hex_decode(hex.to_string().slice(0, size * 2)).unwrap_or(Bytes::new(0))
+}
+
+fn w10j2b_make_raw_file(root : String, label : String, size : Int) -> (String, Bytes, String) {
+  let bytes = w10j2b_raw_bytes(label, size)
+  let hash = crypto::sha256_hex(bytes)
+  let path = root + "/" + hash
+  debug_assert(station_sys::write_file_atomic(path, bytes), "write raw file " + label)
+  (hash, bytes, path)
+}
+
+test "s3_wave10j2b: landed_chunks drops cat.released and inv.broken chunks and repins on reuse" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  rig.now_ref[0] = 1700000000000L
+  let backup = rig.cloud(include_transcripts=true, origin=ORIGIN).cfg.backup
+  let raw_target = backup().s3[0]
+  let target = station_replica::NormalizedS3Target::{ ..raw_target, id: "w10j2b-rel", ws: "w1" }
+  let cfg_json = base_codec::json_obj([
+    ("backup", base_codec::json_obj([("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(target.id)),
+        ("name", base_codec::json_str("Test")),
+        ("endpoint", base_codec::json_str(target.endpoint)),
+        ("bucket", base_codec::json_str(target.bucket)),
+        ("prefix", base_codec::json_str(target.prefix)),
+        ("accessKeyId", base_codec::json_str(target.access_key_id)),
+        ("secretAccessKey", base_codec::json_str(target.secret_access_key)),
+        ("encryptionKey", base_codec::json_str(target.encryption_key)),
+        ("includeTranscripts", base_codec::json_bool(true)),
+      ]),
+    ]))])),
+    ("workspaceBackups", base_codec::json_obj([("owners", base_codec::json_obj([(target.id, base_codec::json_str("w1"))]))])),
+  ])
+  debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg_json).to_bytes()), "write config.json")
+  let backup_w1 = w8h_backup_fn(target)
+  let client = station_replica::S3Client::new(target, fn() { rig.now_ref[0] }, rig.bucket.send(target.bucket))
+  let key = live_ok(ca_key_bytes(target))
+  let level = S3Level::{
+    client: client, key: key,
+    base: station_replica::s3_known_base(target.prefix, key, "w1", ORIGIN),
+    stop: host_runtime::CancelToken::new(), sink: None,
+  }
+  let log_dir = rig.root + "/replica/own/w1/" + GEN + "/log"
+  debug_assert(station_sys::mkdir_p(log_dir) && station_sys::write_file_atomic(log_dir + "/" + S3_BATCH, "log".to_bytes()), "write batch")
+  let own = live_ok(catalog_access(rig.db, target, "w1", ORIGIN, ORIGIN, [], backup_w1))
+  let _ = live_ok(Catalog::open(client, "w1", ORIGIN, Some(own)))
+  let stamp = live_ok(live_stamp(rig.db, "w1", target, ORIGIN, backup_w1))
+  let srcs : Map[String, String] = Map::new()
+  let c1 = wsp_make_chunk(rig.root, "w10j2b-rel-1", srcs)
+  let c2 = wsp_make_chunk(rig.root, "w10j2b-rel-2", srcs)
+  let h1 = station_replica::Head::{ ..test_head(1L, [S3_BATCH], Map::new()), transcript_files: Some(wsp_tf([c1, c2])) }
+  let landed : Map[String, Bool] = Map::new()
+  let events : Mutex[Array[String]] = Mutex::new([])
+  let scopes : Mutex[Array[String]] = Mutex::new([])
+  let active : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
+  let pending_unpins : Mutex[Array[String]] = Mutex::new([])
+  let closed = AtomicInt::new(0)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(16)
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports, srcs, events, scopes, active)
+    // Step 1: commit one chunk in a partial head so it enters `landed_chunks`.
+    let r1 = s3_run_live_sync_pinned(
+      w, rig.root, level, h1, stamp, exports, closed, pending_unpins,
+      fn(_) {}, fn(_) {}, None, fn(_) {}, CloudStoreStop::new(),
+      None, fn() { landed.length() >= 1 }, 3600000L, 1L, None, fn() { 1000L }, fn(_) {},
+      landed_chunks=Some(landed), allow_inv_yield=false,
+    )
+    match r1 {
+      Err(e) if e.reason == "stepped" => ()
+      Ok(n) => panic("step 1 expected stepped, got Ok(" + n.to_string() + ")")
+      Err(e) => panic("step 1 failed: " + e.why)
+    }
+    w9a_barrier(exports)
+    debug_assert(landed.length() == 1, "step 1 landed exactly 1 chunk, got " + landed.length().to_string())
+    let released_h = landed.keys()[0]
+    let kept = if released_h == c1.0 { c2 } else { c1 }
+    // Step 2: commit a whole head in the same generation without `released_h`, triggering `cat.released`.
+    let h2 = station_replica::Head::{ ..test_head(2L, [S3_BATCH], Map::new()), transcript_files: Some(wsp_tf([kept])) }
+    let r2 = s3_run_live_sync_pinned(
+      w, rig.root, level, h2, stamp, exports, closed, pending_unpins,
+      fn(_) {}, fn(_) {}, None, fn(_) {}, CloudStoreStop::new(),
+      None, fn() { false }, 60000L, 16777216L, None, fn() { 2000L }, fn(_) {},
+      landed_chunks=Some(landed), allow_inv_yield=false,
+    )
+    debug_assert(s3_close_publish_ok(r2) == 0, "step 2 commits whole")
+    w9a_barrier(exports)
+    debug_assert(live_ok(lpu_open(client).get("c:" + released_h)).is_none(), "released chunk left catalog")
+    debug_assert(!landed.contains(released_h), "released chunk must be removed from landed_chunks")
+    // Step 3: a later head referencing `released_h` again must re-pin it.
+    let h3 = station_replica::Head::{ ..test_head(3L, [S3_BATCH], Map::new()), transcript_files: Some(wsp_tf([c1, c2])) }
+    let ticket = s3_pin_head_chunks(
+      rig.root, exports, closed, level.stop, pending_unpins, h3, target, exclude=Some(landed),
+    )
+    let pin_scope = s3_pin_scope_of(ticket)
+    debug_assert(pin_scope != "", "step 3 sent pinChunks")
+    let repinned = active.with_lock(fn(m) {
+      let mut found = false
+      for h in m.get(pin_scope).unwrap_or([]) { if h == released_h { found = true } }
+      found
+    })
+    debug_assert(repinned, "step 3 must re-pin released chunk " + released_h)
+    s3_unpin_head_chunks(exports, closed, pending_unpins, ticket)
+    w9a_barrier(exports)
+    exports.close()
+  })
+
+  // Also cover `inv.broken` propagation via `live_released_chunks` and `live_commit_pass`.
+  let brk_h = crypto::sha256_hex("w10j2b-inv-broken".to_bytes())
+  let rel_h = crypto::sha256_hex("w10j2b-cat-released".to_bytes())
+  let other_h = crypto::sha256_hex("w10j2b-non-c".to_bytes())
+  let cat = lpu_open(client)
+  cat.released.set("c:" + rel_h, true)
+  cat.released.set("b:s:" + other_h, true)
+  let inv = LiveInventory::{ present: Map::new(), broken: Map::new() }
+  inv.broken.set(brk_h, true)
+  let got_rel = live_released_chunks(cat, inv)
+  debug_assert(got_rel.length() == 2 && w10j2b_has(got_rel, rel_h) && w10j2b_has(got_rel, brk_h), "live_released_chunks strips c: and includes inv.broken")
+  let mut seen_rel : Array[String] = []
+  let h_empty = lps_head(4L, Map::new(), Map::new())
+  let _ = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    let c_cat = lpu_open(client)
+    let c_plan = coa_empty_plan(c_cat, live_ok(LiveView::new(client, "w1", ORIGIN, c_cat)), target)
+    c_plan.inv.broken.set(brk_h, true)
+    let c_stager = live_ok(LiveStagedPass::new(c_plan.view))
+    let log_bytes = "log".to_bytes()
+    let log_path = c_stager.allocate("log")
+    live_ok(c_stager.put_log_bytes(log_path, "log/" + GEN + "/" + S3_BATCH, log_bytes))
+    c_stager.logs_by_batch.set(S3_BATCH, LiveStagedLog::{ batch: S3_BATCH, path: log_path, uploaded_at_ms: c_plan.cat.client.catalog_time() })
+    live_commit_pass(
+      level, h_empty, true, Map::new(), Map::new(), false, fn(_) {},
+      fn() { Ok(lpu_open(client)) }, c_plan, c_stager, LiveCarry::new(), Map::new(), fn(f) { f() },
+      on_released=fn(hs) { seen_rel = hs },
+    )
+  }, op="w10j2b_broken_rel")
+  debug_assert(w10j2b_has(seen_rel, brk_h), "live_commit_pass reports inv.broken to on_released")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "s3_wave10j2b: E6 recovers missing local attachment from same-gen native tf before release_cas" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j2b-e6-keep")
+  let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
+  let open_l = fn() { Ok(lpu_open(level.client)) }
+  let (b_hash, b_bytes, b_path) = w10j2b_make_raw_file(rig.root, "w10j2b-e6-b", 8192)
+  let b_size = b_bytes.length().to_int64()
+  let tf1 : Map[String, Int64] = Map::new()
+  tf1.set(b_hash, b_size)
+  let srcs1 : Map[String, String] = Map::new()
+  srcs1.set(b_hash, b_path)
+  // Step 1: publish native head with B only in `tf[B]`, no legacy.
+  let h1 = lps_head(1L, Map::new(), tf1)
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h1, open_l, fn(_) { Ok(srcs1) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "publish h1 with tf[B]")
+  // Remove local copy of B and publish same-gen head dropping `tf[B]` while `files[B]` still needs it.
+  let _ = station_sys::unlink(b_path)
+  let f2 : Map[String, Int64] = Map::new()
+  f2.set(b_hash, b_size)
+  let h2 = lps_head(2L, f2, Map::new())
+  let missing = live_ok(live_publish(
+    level, rig.root, h2, open_l, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  ))
+  debug_assert(missing == 0, "E6 must recover B with missing == 0, got " + missing.to_string())
+  let (view, held) = live_ok(live_restore(level.client, "w1", ORIGIN, GEN))
+  debug_assert(!held.legacy && held.head.files.get(b_hash) == Some(b_size), "restored native head holds files[B]")
+  debug_assert(live_ok(view.read(held, "", b_hash)) == Some(b_bytes), "independent live_restore reads B byte-for-byte")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j2b: E6 skips 404 native head to find healthy copy and fails closed on tampered bytes" (w : World) {
+  host_shim::set_world(w)
+  // Counterexample 1: current native head's compressed `meta[B]` returns 404; another native head's raw `tf[B]` is healthy.
+  let rig = LpuRig::new("w10j2b-e6-404")
+  debug_assert(host_native::acquire_shell(rig.root), "acquire shell for cas_pack")
+  let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
+  let open_l = fn() { Ok(lpu_open(level.client)) }
+  // Use a compressible attachment above `bundle_item_max` (512 KiB) so `h_cur` stores its
+  // compressed copy in a standalone `objects/cas/` object (retiring a missing bundle fails
+  // closed in `mark_pack` because its directory cannot be inspected).
+  let comp_bytes = ("%PDF-" + rw3_str_repeat("w10j2b-compressible-attachment-", 17000)).to_bytes()
+  let b_hash = crypto::sha256_hex(comp_bytes)
+  let b_size = comp_bytes.length().to_int64()
+  let b_path = rig.root + "/" + b_hash
+  debug_assert(station_sys::write_file_atomic(b_path, comp_bytes), "write compressible B")
+  let (b_meta, _) = cas_pack(comp_bytes)
+  debug_assert(b_meta.stored_sha256 != b_hash, "B compresses to distinct stored_sha256")
+  // Other native head (gen2) keeps raw `tf[B]`.
+  let gen2 = "22222222-7d340bd2"
+  let log2 = rig.root + "/replica/own/w1/" + gen2 + "/log"
+  debug_assert(station_sys::mkdir_p(log2) && station_sys::write_file_atomic(log2 + "/" + S3_BATCH, "log2".to_bytes()), "gen2 log")
+  let tf_other : Map[String, Int64] = Map::new()
+  tf_other.set(b_hash, b_size)
+  let h_other = station_replica::Head::{ ..lps_head(1L, Map::new(), tf_other), gen: gen2 }
+  let srcs : Map[String, String] = Map::new()
+  srcs.set(b_hash, b_path)
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h_other, open_l, fn(_) { Ok(srcs) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "publish healthy raw tf[B] in gen2")
+  // Current native head (GEN) keeps compressed `meta[B]`.
+  let files_cur : Map[String, Int64] = Map::new()
+  files_cur.set(b_hash, b_size)
+  let h_cur = lps_head(1L, files_cur, Map::new())
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h_cur, open_l, fn(_) { Ok(srcs) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "publish compressed meta[B] in GEN")
+  // Delete the compressed CAS object from S3 (404) and delete local B.
+  let cat_chk = lpu_open(level.client)
+  let rel_s = live_ok(cat_chk.get("c:" + b_meta.stored_sha256)).unwrap_or("")
+  debug_assert(rel_s != "" && !rel_s.starts_with("b:s:"), "compressed B lives in standalone CAS object")
+  let cur_obj_key = live_ok(live_key(cat_chk, "cas", rel_s))
+  let _ = rig.bucket.objects_in(rig.target.bucket).remove(cur_obj_key)
+  let _ = station_sys::unlink(b_path)
+  let h_next = lps_head(2L, files_cur, Map::new())
+  let mut saw_404_get = false
+  let base_s = rig.bucket.send(rig.target.bucket)
+  let obs_level = lpu_level(rig.target, fn(m, u, h, b) {
+    let r = base_s(m, u, h, b)
+    if let Ok(resp) = r {
+      if resp.status == 404 && m == "GET" && u.ends_with(cur_obj_key) { saw_404_get = true }
+    }
+    r
+  })
+  let open_obs = fn() { Ok(lpu_open(obs_level.client)) }
+  let missing = live_ok(live_publish(
+    obs_level, rig.root, h_next, open_obs, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  ))
+  debug_assert(saw_404_get, "recovery must hit 404 GET on GEN compressed CAS object before falling back")
+  debug_assert(missing == 0, "404 on GEN meta[B] must not mask healthy gen2 tf[B], missing=" + missing.to_string())
+  let (view_r, held_r) = live_ok(live_restore(level.client, "w1", ORIGIN, GEN))
+  debug_assert(live_ok(view_r.read(held_r, "", b_hash)) == Some(comp_bytes), "restored B after fallback across native heads")
+  host_native::release_shell()
+  brd_rm_rf(rig.root)
+
+  // Counterexample 2: validly-sealed SFB1 object with tampered payload bytes fails closed.
+  let rig2 = LpuRig::new("w10j2b-e6-tamper")
+  let level2 = lpu_level(rig2.target, rig2.bucket.send(rig2.target.bucket))
+  let open_l2 = fn() { Ok(lpu_open(level2.client)) }
+  let (t_hash, t_bytes, t_path) = w10j2b_make_raw_file(rig2.root, "w10j2b-e6-t", 8192)
+  let t_size = t_bytes.length().to_int64()
+  let tf_t : Map[String, Int64] = Map::new()
+  tf_t.set(t_hash, t_size)
+  let srcs_t : Map[String, String] = Map::new()
+  srcs_t.set(t_hash, t_path)
+  debug_assert(live_ok(live_publish(
+    level2, rig2.root, lps_head(1L, Map::new(), tf_t), open_l2, fn(_) { Ok(srcs_t) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "publish raw tf[T]")
+  let cat_t = lpu_open(level2.client)
+  let t_rel = live_ok(cat_t.get("c:" + t_hash)).unwrap_or("")
+  let t_obj_key = live_ok(live_key(cat_t, "cas", t_rel))
+  let bad_bytes = w10j2b_raw_bytes("w10j2b-e6-tampered-wrong", 8192)
+  let bad_sealed = live_ok(station_replica::sfb1_seal(level2.key, cat_t.ctx("cas/" + t_hash), bad_bytes, live_ok(ca_nonce())))
+  rig2.bucket.objects_in(rig2.target.bucket).set(t_obj_key, bad_sealed)
+  let _ = station_sys::unlink(t_path)
+  let f_t : Map[String, Int64] = Map::new()
+  f_t.set(t_hash, t_size)
+  match live_publish(
+    level2, rig2.root, lps_head(2L, f_t, Map::new()), open_l2, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  ) {
+    Err("Invalid S3 attachment") => ()
+    Ok(n) => panic("tampered S3 bytes must fail closed, got Ok(" + n.to_string() + ")")
+    Err(e) => panic("tampered S3 bytes expected Invalid S3 attachment, got " + e)
+  }
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig2.root)
+}
+
+test "s3_wave10j2b: E6 skips non-holding files-only G1 and recovers raw tf[B] from G0" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j2b-e6-g0g1")
+  let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
+  debug_assert(level.client.target.include_attachments, "LpuRig enables originals")
+  let open_l = fn() { Ok(lpu_open(level.client)) }
+  let (b_hash, b_bytes, b_path) = w10j2b_make_raw_file(rig.root, "w10j2b-e6-g0g1-b", 8192)
+  let b_size = b_bytes.length().to_int64()
+  let gen0 = "11111111-7d340bd2"
+  let log0 = rig.root + "/replica/own/w1/" + gen0 + "/log"
+  debug_assert(station_sys::mkdir_p(log0) && station_sys::write_file_atomic(log0 + "/" + S3_BATCH, "log0".to_bytes()), "gen0 log")
+  // Step 1: G0 holds raw `tf[B]` (no `meta[B]`, has `c:B`).
+  let tf0 : Map[String, Int64] = Map::new()
+  tf0.set(b_hash, b_size)
+  let srcs0 : Map[String, String] = Map::new()
+  srcs0.set(b_hash, b_path)
+  let h0 = station_replica::Head::{ ..lps_head(1L, Map::new(), tf0), gen: gen0 }
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h0, open_l, fn(_) { Ok(srcs0) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "publish G0 with raw tf[B]")
+  let cat0 = lpu_open(level.client)
+  let g0_rel = live_ok(cat0.get("c:" + b_hash)).unwrap_or("")
+  debug_assert(g0_rel != "", "G0 landed c:B")
+  let g0_obj_key = live_ok(live_key(cat0, "cas", g0_rel))
+  // Step 2: G1 (partial, originals off) lists `files[B]` with neither `meta[B]` nor `tf[B]`; G0 stays unretired.
+  let files_b : Map[String, Int64] = Map::new()
+  files_b.set(b_hash, b_size)
+  let no_orig_target = station_replica::NormalizedS3Target::{ ..rig.target, include_attachments: false }
+  let level_no_orig = lpu_level(no_orig_target, rig.bucket.send(rig.target.bucket))
+  let open_no_orig = fn() { Ok(lpu_open(level_no_orig.client)) }
+  let h1_partial = station_replica::Head::{ ..lps_head(1L, files_b, Map::new()), partial: true }
+  debug_assert(live_ok(live_publish(
+    level_no_orig, rig.root, h1_partial, open_no_orig, fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "publish partial G1 listing files[B] without meta[B] or tf[B]")
+  let (_, held_g0) = live_ok(live_restore(level.client, "w1", ORIGIN, gen0))
+  debug_assert(!held_g0.legacy && held_g0.meta.get(b_hash).is_none() && held_g0.chunks.contains(b_hash) && !held_g0.manifests.contains(b_hash), "G0 holds raw chunk B")
+  debug_assert(held_g0.head.transcript_files.unwrap_or(Map::new()).get(b_hash) == Some(b_size), "G0 has tf[B]")
+  let (_, held_g1) = live_ok(live_restore(level.client, "w1", ORIGIN, GEN))
+  debug_assert(!held_g1.legacy && held_g1.head.files.get(b_hash) == Some(b_size) && held_g1.meta.get(b_hash).is_none() && !held_g1.chunks.contains(b_hash), "G1 lists files[B] with no meta[B] or chunk B")
+  debug_assert(held_g1.head.transcript_files.unwrap_or(Map::new()).get(b_hash).is_none(), "G1 has no tf[B]")
+  // Step 3: delete local B, publish whole G1 with originals=true and retire=true.
+  // G1 must not poison `tried["chunk:" + B]`; recovery must GET G0's raw object and restore B.
+  let _ = station_sys::unlink(b_path)
+  let mut saw_g0_get = false
+  let base_s = rig.bucket.send(rig.target.bucket)
+  let obs_level = lpu_level(rig.target, fn(m, u, h, b) {
+    let r = base_s(m, u, h, b)
+    if let Ok(resp) = r {
+      if resp.status == 200 && m == "GET" && u.ends_with(g0_obj_key) { saw_g0_get = true }
+    }
+    r
+  })
+  let open_obs = fn() { Ok(lpu_open(obs_level.client)) }
+  let missing = live_ok(live_publish(
+    obs_level, rig.root, lps_head(2L, files_b, Map::new()), open_obs, fn(_) { Ok(Map::new()) }, fn(_) {}, true, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  ))
+  debug_assert(saw_g0_get, "recovery must read G0 raw tf[B] object")
+  debug_assert(missing == 0, "G1 files-only head must not mask G0 tf[B], missing=" + missing.to_string())
+  debug_assert(live_ok(lpu_open(level.client).get("h:" + gen0)) == Some("-"), "G0 retired after whole G1 commit")
+  let (view_r, held_r) = live_ok(live_restore(level.client, "w1", ORIGIN, GEN))
+  debug_assert(!held_r.legacy && held_r.head.files.get(b_hash) == Some(b_size), "restored G1 keeps files[B]")
+  debug_assert(live_ok(view_r.read(held_r, "", b_hash)) == Some(b_bytes), "independent live_restore of G1 reads B byte-for-byte after G0 retirement")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j2b: E6 does not step-commit away at-risk B when partial h1 releases tf[B] before B is reached" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j2b-e6-step-order")
+  let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
+  let open_l = fn() { Ok(lpu_open(level.client)) }
+  let h2_files : Map[String, Int64] = Map::new()
+  let h2_srcs : Map[String, String] = Map::new()
+  let path_by_hash : Map[String, String] = Map::new()
+  let bytes_by_hash : Map[String, Bytes] = Map::new()
+  for i in 0..<2 {
+    let (h, b, p) = w10j2b_make_raw_file(rig.root, "w10j2b-step-" + i.to_string(), 8192)
+    h2_files.set(h, b.length().to_int64())
+    h2_srcs.set(h, p)
+    path_by_hash.set(h, p)
+    bytes_by_hash.set(h, b)
+  }
+  let keys = h2_files.keys()
+  debug_assert(keys.length() == 2, "h2 has 2 distinct files")
+  let b_hash = keys[keys.length() - 1]
+  let b_size = h2_files[b_hash]
+  let b_bytes = bytes_by_hash[b_hash]
+  let b_path = path_by_hash[b_hash]
+  // Step 1: publish same-gen partial native head h1 holding only tf[B] (no meta[B]).
+  let tf1 : Map[String, Int64] = Map::new()
+  tf1.set(b_hash, b_size)
+  let srcs1 : Map[String, String] = Map::new()
+  srcs1.set(b_hash, b_path)
+  let h1 = station_replica::Head::{ ..lps_head(1L, Map::new(), tf1), partial: true }
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h1, open_l, fn(_) { Ok(srcs1) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "publish partial h1 with tf[B]")
+  // Step 2: delete local B; publish h2 with files={A, B}, tf={} and step_ms=0L.
+  let _ = station_sys::unlink(b_path)
+  let _ = h2_srcs.remove(b_hash)
+  let res = live_publish(
+    level, rig.root, lps_head(2L, h2_files, Map::new()), open_l, fn(_) { Ok(h2_srcs) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=0L, allow_inv_yield=false,
+  )
+  match res {
+    Ok(0) => ()
+    Ok(n) => panic("expected Ok(0) recovering at-risk B under step_ms=0L, got Ok(" + n.to_string() + ")")
+    Err(e) => panic("expected Ok(0) recovering at-risk B under step_ms=0L, got Err(" + e + ")")
+  }
+  let (view_r, held_r) = live_ok(live_restore(level.client, "w1", ORIGIN, GEN))
+  debug_assert(!held_r.legacy && held_r.head.files.get(b_hash) == Some(b_size), "restored h2 holds files[B]")
+  debug_assert(live_ok(view_r.read(held_r, "", b_hash)) == Some(b_bytes), "independent live_restore reads B byte-for-byte")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j2b: real delete_session syncs same generation and drops deleted chat on restore" (w : World) {
+  host_shim::set_world(w)
+  let rig = CaRig::new()
+  rig.now_ref[0] = 1700000000000L
+  debug_assert(host_native::acquire_shell(rig.root), "acquire shell")
+  let shell = builders_core::ShellClient::new()
+  let cloud = rig.cloud(include_transcripts=false, origin=ORIGIN)
+  let backup = cloud.cfg.backup
+  let target = backup().s3[0]
+  let client = station_replica::S3Client::new(target, fn() { rig.now_ref[0] }, rig.bucket.send(target.bucket))
+  let key = live_ok(ca_key_bytes(target))
+  let level = S3Level::{
+    client: client, key: key,
+    base: station_replica::s3_known_base(target.prefix, key, "ws", ORIGIN),
+    stop: host_runtime::CancelToken::new(), sink: None,
+  }
+  let own = live_ok(catalog_access(rig.db, target, "ws", ORIGIN, ORIGIN, [], backup))
+  let _ = live_ok(Catalog::open(client, "ws", ORIGIN, Some(own)))
+  let srcs : Map[String, String] = Map::new()
+  let mut del_hash = ""
+  let mut keep_hash = ""
+  let mut keep_bytes = Bytes::new(0)
+  for name in ["del", "keep"] {
+    let tid = rw3_insert_chat(rig.db, rig.root, "chat:" + name, Some("ws"), 2)
+    let up = rig.root + "/sessions/chat/chat:" + name + "/workspace/uploads"
+    let payload = ("only-" + name + "-payload").to_bytes()
+    let fpath = up + "/own.txt"
+    debug_assert(station_sys::mkdir_p(up) && station_sys::write_file_atomic(fpath, payload), "write upload " + name)
+    let h = crypto::sha256_hex(payload)
+    srcs.set(h, fpath)
+    if name == "del" { del_hash = h } else { keep_hash = h; keep_bytes = payload }
+    let list = base_codec::json_arr([
+      base_codec::json_obj([("path", base_codec::json_str(fpath)), ("name", base_codec::json_str("own.txt"))]),
+    ])
+    cb_run(rig.db, "UPDATE entries SET attachments='" + base_codec::json_stringify(list) + "' WHERE n=1 AND thread=" + tid.to_string())
+  }
+  let rep = rig.root + "/replica"
+  let export_now = fn() -> station_replica::Head {
+    let exporter = live_ok(builders_replica::Exporter::new(
+      shell, "/", rig.root + "/stillfail.db", rep, rig.root, ORIGIN,
+      fn() -> Double { rig.now_ref[0].to_double() },
+    ))
+    rw7_ask_places(exporter, rw3_places([("ws", "Home")]))
+    let pass = rw7_drain_bounded(exporter, rw3_nothing_told())
+    let gen = rw3_jstr(rw7_head(pass, "ws"), "gen")
+    exporter.close()
+    live_ok(cdt_head_at(rep + "/own/ws/" + gen + "/head.json"))
+  }
+  let head1 = export_now()
+  let gen1 = head1.gen
+  let stamp1 = live_ok(live_stamp(rig.db, "ws", target, ORIGIN, backup))
+  let r1 = live_sync_with(rig.db, rig.root, level, head1, stamp1, backup, fn(_) { Ok(srcs) }, fn(_) {}, fn(_) {}, None, fn(_) {})
+  debug_assert(s3_close_publish_ok(r1) == 0, "publish initial head with del and keep")
+  // Delete `chat:del` through the real store API (no manual watermark edits).
+  let store = station_store::Store::{
+    db: rig.db, path: rig.root + "/stillfail.db", schema_version: 0,
+    tracker: station_store::TimedTracker::new(), efforts_index: false,
+  }
+  let prev_routes = cloud_delete_routes()
+  let routes = Some(delete_routes(ORIGIN, "ws", [], backup()))
+  publish_delete_routes(routes)
+  rig.now_ref[0] += 1L
+  debug_assert(store.delete_session("chat:del", routes=routes, now=rig.now_ref[0]) is Ok(true), "store.delete_session chat:del")
+  debug_assert(live_ok(cloud.drain_delete_queue(rig.db)) == 1, "drain real delete queue")
+  publish_delete_routes(prev_routes)
+  let head2 = export_now()
+  debug_assert(head2.gen == gen1, "real delete export must stay in same generation: " + head2.gen + " vs " + gen1)
+  let stamp2 = live_ok(live_stamp(rig.db, "ws", target, ORIGIN, backup))
+  let r2 = live_sync_with(rig.db, rig.root, level, head2, stamp2, backup, fn(_) { Ok(srcs) }, fn(_) {}, fn(_) {}, None, fn(_) {})
+  debug_assert(s3_close_publish_ok(r2) == 0, "same-gen sync after delete_session succeeds")
+  let (view, held) = live_ok(live_restore(client, "ws", ORIGIN, gen1))
+  debug_assert(!held.head.files.contains(del_hash), "deleted chat exclusive upload removed from restored head")
+  debug_assert(live_ok(view.read(held, "", keep_hash)) == Some(keep_bytes), "kept chat upload intact on restore")
+  let mut saw_del = false
+  let mut saw_keep = false
+  for b in held.head.batches {
+    let raw = live_ok(view.read(held, gen1, b)).unwrap_or(Bytes::new(0))
+    let text = live_ok(replica_zstd_decompress_bounded(raw, KEPT_MOST)).to_string()
+    if text.contains("chat:del") { saw_del = true }
+    if text.contains("chat:keep") { saw_keep = true }
+  }
+  debug_assert(!saw_del && saw_keep, "restored logs drop chat:del and keep chat:keep (del=" + saw_del.to_string() + ", keep=" + saw_keep.to_string() + ")")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  host_native::release_shell()
+  ca_cleanup(rig.root)
+}
+
+test "s3_wave10j2b: contended z: prewarm leaf GETs are counted in pw_leaf_gets" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j2b-z-gets")
+  let base = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain = lpu_level(target, base)
+  let open = fn() { lpu_open(plain.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain, open, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+  let added = rig.parts("w10j2b-z-new-", 1, small=false)
+  let new_h = added.keys()[0]
+  let next_cas = cas_files.copy()
+  next_cas.set(new_h, added[new_h])
+  let head = lps_head(10L, next_cas, Map::new())
+
+  let cat0 = open()
+  cat0.loaded_limit = LIVE_LOADED_LIMIT
+  cat0.ensure_warm_loaded_capacity()
+  let view0 = live_ok(LiveView::new(plain.client, "w1", ORIGIN, cat0))
+  let init0 = LiveInit::{
+    cat: cat0, view: view0,
+    mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
+    sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+  }
+  let plan0 = match live_ok(live_build_plan(
+    plain, head, true, Map::new(), Map::new(), false, fn(_) {}, fn() { Ok(open()) },
+    None, "", Map::new(), 0, init0, LiveCarry::new(), None, 60000L, fn() { false }, fn() { 0L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry")
+  }
+  let stager = live_ok(LiveStagedPass::new(view0))
+  let mut cas_key = stager.allocate("cas")
+  let c_bucket = cat0.bucket("c:" + new_h)
+  let f_bucket = cat0.bucket("f:" + new_h)
+  let mut p_bucket = cat0.bucket("p:" + cas_key)
+  let mut z_bucket = cat0.bucket("z:" + cas_key)
+  for _ in 0..<256 {
+    if z_bucket != c_bucket && z_bucket != f_bucket && z_bucket != p_bucket && cat0.pages.get(z_bucket).unwrap_or("") != "" { break }
+    cas_key = stager.allocate("cas")
+    p_bucket = cat0.bucket("p:" + cas_key)
+    z_bucket = cat0.bucket("z:" + cas_key)
+  }
+  let dummy_w = w9k_put_dummy_obj(plain, cas_key, "z-gets".to_bytes())
+  stager.cas_order.push(LiveStagedCas::{ stored: new_h, path: cas_key, proof: dummy_w, uploaded_at_ms: plain.client.catalog_time() })
+  let z_pid = cat0.pages.get(z_bucket).unwrap_or("")
+  debug_assert(z_pid != "" && z_bucket != c_bucket && z_bucket != f_bucket && z_bucket != p_bucket, "cold z: bucket is distinct")
+  let mut z_pid_gets = 0
+  let obs_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if method == "GET" && named.contains("/idx/") && dcu_idx_id(named) == z_pid { z_pid_gets += 1 }
+    base(method, url, headers, body)
+  })
+  // Unlocked control: no z: prewarm leaf GET.
+  let obs_cat_a = lpu_open(obs_level.client)
+  obs_cat_a.loaded.clear()
+  let obs_view_a = live_ok(LiveView::new(obs_level.client, "w1", ORIGIN, obs_cat_a))
+  let ss_ctrl = S3StepStats::new()
+  let pw_ctrl = live_ok(live_prewrite_pass(obs_level, head, Map::new(), false, LivePlan::{ ..plan0, cat: obs_cat_a, view: obs_view_a }, stager, None, step_stats=Some(ss_ctrl)))
+  live_finish_prewrite(obs_level, pw_ctrl, false, None)
+  debug_assert(z_pid_gets == 0, "control must not fetch cold z: leaf")
+  // Contended/write-locked pass: z: prewarm fetches z_pid and adds the GET to ss_busy.pw_leaf_gets.
+  let fk = catalog_fence_key(target, "w1", ORIGIN)
+  CATALOG_WRITERS.with_lock(fn(m) { m.set(fk, []) })
+  let obs_cat_b = lpu_open(obs_level.client)
+  obs_cat_b.loaded.clear()
+  let obs_view_b = live_ok(LiveView::new(obs_level.client, "w1", ORIGIN, obs_cat_b))
+  let ss_busy = S3StepStats::new()
+  let pw_busy = live_ok(live_prewrite_pass(obs_level, head, Map::new(), false, LivePlan::{ ..plan0, cat: obs_cat_b, view: obs_view_b }, stager, None, step_stats=Some(ss_busy)))
+  CATALOG_WRITERS.with_lock(fn(m) { let _ = m.remove(fk) })
+  live_finish_prewrite(obs_level, pw_busy, false, None)
+  debug_assert(z_pid_gets >= 1, "contended prewrite must fetch cold z: leaf")
+  debug_assert(ss_busy.pw_leaf_gets == ss_ctrl.pw_leaf_gets + z_pid_gets, "pw_leaf_gets must include z: prewarm GETs: busy=" + ss_busy.pw_leaf_gets.to_string() + " ctrl=" + ss_ctrl.pw_leaf_gets.to_string() + " z_gets=" + z_pid_gets.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}

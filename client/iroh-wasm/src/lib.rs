@@ -333,15 +333,27 @@ impl Endpoint {
         })
     }
 
-    /// The network changed or the UI woke: its relay connections looked at anew.
+    /// The network changed or the UI woke: its relay connections looked at anew, or with `reconnect_relays` dialled
+    /// again, but with `spare_since_wake` those dialled since it woke.
     #[wasm_bindgen(js_name = networkChange)]
-    pub fn network_change(&self, reconnect_relays: Option<bool>) -> Promise {
+    pub fn network_change(&self, reconnect_relays: Option<bool>, spare_since_wake: Option<bool>) -> Promise {
         let endpoint = self.inner.clone();
         let reconnect_relays = reconnect_relays.unwrap_or(false);
+        let spare_since_wake = spare_since_wake.unwrap_or(false);
         future_to_promise(async move {
-            endpoint.wake(reconnect_relays).await;
+            if reconnect_relays && spare_since_wake {
+                endpoint.reconnect_relays_from_before_wake().await;
+            } else {
+                endpoint.wake(reconnect_relays).await;
+            }
             Ok(JsValue::UNDEFINED)
         })
+    }
+
+    /// The UI woke: noted for `spare_since_wake`, nothing looked at or dialled.
+    #[wasm_bindgen(js_name = noteWake)]
+    pub fn note_wake(&self) {
+        self.inner.note_wake();
     }
 
     /// Its home relays, and whether it is connected to each now.

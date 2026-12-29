@@ -27,7 +27,7 @@ fn only_held(owner : TurnOwner, key : String, batch : InputBatch) -> Bool {
   let all = owner.failed_input.get(key) == Some(batch.newest())
   match owner.failover.held_said.get(key) {
     // (that turn is over: a notice come since is given alone)
-    Some(said) if said == batch.newest_said() && !owner.failover.strays.contains(key) => batch.notices_upto == 0L || (all && !owner.failover.held_late.contains(key))
+    Some(said) if said == batch.newest_said() && !owner.failover.strays.contains(key) => batch.notices_upto == 0L || !owner.notices.rouses(key) || (all && !owner.failover.held_late.contains(key))
     _ => all && held_unanswered(owner, key)
   }
 }

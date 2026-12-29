@@ -37,16 +37,12 @@ fn delivery_clear_held_sql(db : sql_db::Db, table : String) -> Result[String, sq
 fn held_stamp_columns_ready_in_tx(
   t : sql_db::Db,
   need_letters~ : Bool = false,
-  need_notices~ : Bool = false,
 ) -> Result[Bool, sql_db::SqlError] {
   if !(t.has_column("deliveries", "held_turn")?) || !(t.has_column("turns", "held_stamped")?) {
     return Ok(false)
   }
   if need_letters || t.has_schema("table", "letter_deliveries")? {
     if !(t.has_column("letter_deliveries", "held_turn")?) { return Ok(false) }
-  }
-  if need_notices && t.has_schema("table", "station_notices")? {
-    if !(t.has_column("station_notices", "held_turn")?) { return Ok(false) }
   }
   Ok(true)
 }
@@ -415,14 +411,6 @@ fn stamp_pending_letters_in_tx(t : sql_db::Db, key : String, turn : String) -> R
   }
   let sql = station_store::pending_read_sql(t, "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET held_turn=?2 WHERE session=?1 AND delivered_at IS NULL")?
   let _ = t.run(sql, [base_codec::json_str(key), base_codec::json_str(turn)])?
-  Ok(())
-}
-
-fn stamp_pending_notices_in_tx(t : sql_db::Db, key : String, turn : String, ended_at : Int64) -> Result[Unit, sql_db::SqlError] {
-  if turn == "" || ended_at <= 0L || !(t.has_schema("table", "station_notices")?) || !(t.has_column("station_notices", "held_turn")?) {
-    return Ok(())
-  }
-  let _ = t.run("UPDATE station_notices SET held_turn=?1 WHERE session=?2 AND turn IS NULL AND at > 0 AND at <= ?3", [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(ended_at)])?
   Ok(())
 }
 

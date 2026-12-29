@@ -4,10 +4,10 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-// A station's notices opened on its store, as each start does.
-fn nk_open(db : sql_db::Db) -> InboxNotices {
+// A station's notices opened on its store, as each start does (`stops`: handed over by the process before).
+fn nk_open(db : sql_db::Db, stops~ : Array[base_codec::Json] = []) -> InboxNotices {
   let n = InboxNotices::new()
-  if let Err(e) = n.keep_in(db) { panic(e.message) }
+  if let Err(e) = n.keep_in(db, stops~) { panic(e.message) }
   n
 }
 
@@ -154,7 +154,7 @@ test "notices_kept: a call in the background is said not to have answered only w
   // (answered as the station stopped)
   let second = match n.call_kept("live", "#2 not answered", 1000L) { Some(k) => k; None => panic("kept") }
   let next = nk_open(db)
-  debug_assert(next.kept_unread("live", second.named(), "#2 ended"), "named")
+  debug_assert(next.kept_unread("live", second.named(), "#2 ended", 2000L), "named")
   debug_assert(next.pending["live"][1].said() == "#2 ended" && nk_waiting(nk_open(db)).ends_with("#2 ended"), "its answer kept")
   db.close()
 }
@@ -249,7 +249,7 @@ test "notices_kept: one written into a turn that goes on past its station is tha
     let next = nk_open(db)
     let _ = next.kept_look(db)
     debug_assert(nk_waiting(next) == "" && nk_row(db, "turn='t1' AND written=1"), "not told beside it: " + nk_waiting(next))
-    debug_assert(next.kept_unread("live", "kept:1", "the job ended") && nk_waiting(next) == "", "named as unread by its hand-over: that turn's still")
+    debug_assert(next.kept_unread("live", "kept:1", "the job ended", 1000L) && nk_waiting(next) == "", "named as unread by its hand-over: that turn's still")
     debug_assert(owed_unread_names(db, next, "live", "t1") is Ok(names) && names == ["u1"], "waited for by its name")
     nk_over(db, next, "t1", end.0)
     debug_assert(nk_waiting(next) == end.1, i.to_string() + ": " + nk_waiting(next))
@@ -326,7 +326,7 @@ test "notices_kept: a locked store is not waited for, and has every one of them 
   debug_assert(waits == 0 && nk_waiting(n) == "0|1|2|3|4|5|6|7|8|9" && nk_rows(db) == 0, "told at once: " + waits.to_string())
   // (what a hand-over says of one the store lacks is its words alone)
   let p0 = pending_notices(n)["live"][0]
-  debug_assert(p0.text == "0" && p0.run == "" && p0.held_turn == "", "named by nothing")
+  debug_assert(p0.text == "0" && p0.run == "", "named by nothing")
   nk_saved(db, n)
   let next = nk_open(db)
   debug_assert(nk_rows(db) == 10 && next.pending["live"].length() == 10 && next.pending["live"][9].text == "9", "in their order")
@@ -380,7 +380,7 @@ test "notices_kept: what a station from before told while it had the chat is not
     debug_assert(nk_rows(db) == (if known { 3 } else { 2 }), "rows")
     db.close()
   }
-  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: [], kept_sends: [], account_leases: [], owed_ends: [], notices_kept: true })
+  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: [], kept_sends: [], account_leases: [], owed_ends: [], notices_kept: true, chat_stops: [] })
   debug_assert(station_sessions_host::decode_handover_json(text) is Ok(f) && f.notices_kept && station_sessions_host::decode_handover_json("{\"sessions\":[]}") is Ok(g) && !g.notices_kept, text)
 }
 
@@ -411,7 +411,7 @@ test "notices_kept: what a locked store refused is written as the station stops"
   let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
   debug_assert(nk_rows(db) == 1, "written")
   let p = pending_notices(n)[WS_KEY][0]
-  debug_assert(p.text == "the job ended" && p.run.starts_with(KEPT_RUN) && p.held_turn == "", "named by its row")
+  debug_assert(p.text == "the job ended" && p.run.starts_with(KEPT_RUN), "named by its row")
   engine.close()
   ws_close(dir, db)
 }

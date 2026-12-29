@@ -56,7 +56,8 @@ fn cmw_cold(db : sql::Sql, s : sqlite_shell::SqliteShell) -> Unit {
   let points = views::MarksMemo::new()
   let before = s.ran.length()
   mt_must(cms_project(db, points, keys=["chat:" + cv2_st(1) + "/c1"]) == summary, "summary parity")
-  mt_must(pcs_asked(s, before, s.ran.length(), views::MARKS_POINTS) == 1, "read by key")
+  mt_must(pcs_asked(s, before, s.ran.length(), views::MARKS_POINTS_ROW) == 0 && pcs_asked(s, before, s.ran.length(), views::MARKS_POINTS_MISS) == 0 &&
+    pcs_asked(s, before, s.ran.length(), views::MARKS_POINTS) == 1, "read by key")
   let _ = pcb_ok(points.flush_marks_rows(db))
   mt_must(pcs_asked(s, at, s.ran.length(), views::MARKS_MISSES) == 0 && co_ran(s, at, "INSERT INTO chat_marks_row") == 0, "no miss or deferred fill")
 }

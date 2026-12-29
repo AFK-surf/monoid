@@ -464,6 +464,7 @@ fn iroh_bind_introspection_and_close_to_unbound_then_forget() {
             .0,
         json!({})
     );
+    assert_eq!(native.call("iroh.noteWake", json!({ "id": ep })).unwrap().0, json!({}));
     // Repeated close without forget is idempotent.
     assert_eq!(native.call("iroh.close", json!({ "id": ep })).unwrap().0, json!({}));
 
@@ -1288,6 +1289,10 @@ fn iroh_local_relay_ops_probe_keep_entries_and_close_unblocks_online() {
         .unwrap();
     native
         .call("iroh.networkChange", json!({ "id": ep, "reconnectRelays": false }))
+        .unwrap();
+    native.call("iroh.noteWake", json!({ "id": ep })).unwrap();
+    native
+        .call("iroh.networkChange", json!({ "id": ep, "reconnectRelays": true, "spareSinceWake": true }))
         .unwrap();
 
     // Invalid relay URL is rejected immediately without waiting for PROBE_TIMEOUT.

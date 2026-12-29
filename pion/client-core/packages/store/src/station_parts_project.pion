@@ -684,7 +684,7 @@ pub fn upsert_overview_with_parts(
     }
   }
   if primary == 0 && pc_edit && b.db.verified_tables.contains("pc_dirty") {
-    match pc_mark_dirty(b, station) {
+    match pc_mark_dirty(b, [station]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }

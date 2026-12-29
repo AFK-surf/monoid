@@ -384,7 +384,7 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
         for t in turns {
           let (key, turn, _) = t
           if stop_requested.get(key) == Some(turn) {
-            let _ = finish_stopped_with(Some(w), e, db, owner.data, key, turn, owner.wall_ms(w), say=true)
+            let _ = finish_stopped_with(Some(w), e, db, owner.data, key, turn, owner.wall_ms(w), say=true, tells=true)
           } else {
             left_not_taken_up(recover, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) }, switching~)
           }

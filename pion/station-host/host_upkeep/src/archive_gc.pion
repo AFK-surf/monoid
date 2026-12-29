@@ -168,7 +168,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
           wc.release_caches()
         }
         if let Some(sp) = warm.snap {
-          cat.seed_unchanged_leaves(sp)
+          cat.seed_unchanged_leaves(sp, consume_snapshot=true)
           cat.seed_packs(sp, prioritize=true)
           sp.release_caches()
         }
@@ -366,7 +366,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             wc.release_caches()
           }
           if let Some(sp) = warm.snap {
-            cat.seed_unchanged_leaves(sp)
+            cat.seed_unchanged_leaves(sp, consume_snapshot=true)
             cat.seed_packs(sp, prioritize=true)
             sp.release_caches()
           }

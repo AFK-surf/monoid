@@ -29,7 +29,7 @@ let settings_device_keys : Array[String] = ["general", "appearance", "notificati
 
 ///|
 // monoid-process-global: immutable.
-let settings_follows_keys : Array[String] = ["progress", "classic"]
+let settings_follows_keys : Array[String] = ["vault", "progress", "classic"]
 
 ///|
 /// Seldom gone to: folded in a sidebar (settings_side_fold_node).
@@ -47,7 +47,7 @@ let settings_work_keys : Array[String] = ["presets", "memory", "mcp", "ws-plugin
 
 ///|
 // monoid-process-global: immutable.
-let settings_access_keys : Array[String] = ["security", "vault", "archiving", "backup"]
+let settings_access_keys : Array[String] = ["security", "ws-vault", "archiving", "backup"]
 
 ///|
 /// The scope a small screen's list shows.
@@ -88,6 +88,7 @@ fn settings_mine_key(route : settings::Route) -> String {
     .BarSettings => "bars"
     .Shortcuts => "shortcuts"
     .Plugins => "plugins"
+    .Vault => "vault"
     .Progress => "progress"
     .Classic => "classic"
     .Skydive => "skydive"

@@ -54,6 +54,9 @@ pub let JOB_RUNS_SCHEMA : ImmArray[String] = [
 
 // With outcome fixed, the index returns pending wakes in rowid order. Never build it over a large history at open.
 let JOB_RUNS_UNBOUND_INDEX : String = "CREATE INDEX IF NOT EXISTS job_runs_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL"
+/// Unbound running schedule/manual runs in rowid order, excluding legacy `notify` rows.
+/// Built inline at open only through 512 rows; larger existing DBs build it once in background via ReadIndexBuilder.
+pub let JOB_RUNS_SCHEDULE_UNBOUND_INDEX : String = "CREATE INDEX IF NOT EXISTS main.job_runs_schedule_unbound ON job_runs (outcome) WHERE outcome = 'running' AND turn_id IS NULL AND trigger_kind IN ('schedule', 'manual')"
 let JOB_RUNS_UNBOUND_INLINE_CAP : Int = 512
 
 /// Per-session schedules newest-first (`schedule_jobs_of`, `schedule_carried_of`, `schedules_stop_of_session_in_tx`).
@@ -70,6 +73,41 @@ pub fn unbound_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
 fn install_unbound(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if unbound_ready(db)? { return Ok(()) }
   db.exec(JOB_RUNS_UNBOUND_INDEX)
+}
+
+fn has_schedule_unbound_cols(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let cols = match db.first("SELECT COUNT(*) AS n FROM main.pragma_table_info('job_runs', 'main') WHERE name IN ('outcome', 'turn_id', 'trigger_kind')", [])? {
+    Some(r) => match r.get("n") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
+    None => 0
+  }
+  Ok(cols == 3)
+}
+
+/// An existing `job_runs_schedule_unbound` index, missing table/columns, or a history too large to index at open needs no write lock.
+pub fn schedule_unbound_ready(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if db.has_schema("index", "job_runs_schedule_unbound")? || !db.has_schema("table", "job_runs")? {
+    return Ok(true)
+  }
+  if !has_schedule_unbound_cols(db)? {
+    return Ok(true)
+  }
+  Ok(db.first("SELECT 1 FROM main.job_runs LIMIT 1 OFFSET ?1", [base_codec::json_int(JOB_RUNS_UNBOUND_INLINE_CAP)])?.is_some())
+}
+
+fn install_schedule_unbound_inline(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if schedule_unbound_ready(db)? { return Ok(()) }
+  db.exec(JOB_RUNS_SCHEDULE_UNBOUND_INDEX)
+}
+
+/// Builds `job_runs_schedule_unbound` once in background (`ReadIndexBuilder`) for large existing DBs.
+pub fn install_schedule_unbound_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if db.has_schema("index", "job_runs_schedule_unbound")? || !db.has_schema("table", "job_runs")? {
+    return Ok(())
+  }
+  if !has_schedule_unbound_cols(db)? {
+    return Ok(())
+  }
+  db.exec(JOB_RUNS_SCHEDULE_UNBOUND_INDEX)
 }
 
 /// An existing `jobs_schedule_by_session` index or a jobs table too large to index at open needs no write lock.
@@ -138,11 +176,13 @@ pub fn install_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   db.exec(JOBS_PAUSED_INDEX)?
   if !db.autocommit() {
     install_unbound(db)?
+    install_schedule_unbound_inline(db)?
     return install_schedule_by_session_inline(db)
   }
-  if unbound_ready(db)? && schedule_by_session_ready(db)? { return Ok(()) }
+  if unbound_ready(db)? && schedule_unbound_ready(db)? && schedule_by_session_ready(db)? { return Ok(()) }
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     install_unbound(t)?
+    install_schedule_unbound_inline(t)?
     install_schedule_by_session_inline(t)
   })
 }

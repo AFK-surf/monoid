@@ -96,12 +96,69 @@ fn pcc_answers(db : sql::Sql) -> String {
     sql::SqlResult::Err(e) => panic("pc profile covering: of_shares: " + e.message)
   }
   close()
-  match store::pc_profiles_hosted_by(db, "ws", "h1") {
+  match store::pc_profiles_hosted_by(db, "ws", ["h1"]) {
     sql::SqlResult::Ok(rs) => { for r in rs { row(r) } }
     sql::SqlResult::Err(e) => panic("pc profile covering: hosted_by: " + e.message)
   }
   close()
   sb.to_string()
+}
+
+fn pcc_sorted_rows(rs : Array[store::PcProfileRow]) -> String {
+  let part : Array[String] = []
+  for r in rs {
+    part.push(r.address + "/" + r.pid + "@" + r.at.to_string() + ":" + r.sum + ":" + r.share_id.unwrap_or("-") + ":" + r.share_host.unwrap_or("-") + ";")
+  }
+  part.sort()
+  part.join("")
+}
+
+fn pcc_batch_check(s : SqliteShell, db : sql::Sql, expect_covering : Bool) -> Unit {
+  let h0 = match store::pc_profiles_hosted_by(db, "ws", ["h0"]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("pc profile covering: h0: " + e.message)
+  }
+  let h1 = match store::pc_profiles_hosted_by(db, "ws", ["h1"]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("pc profile covering: h1: " + e.message)
+  }
+  let h_all = h0.copy()
+  for r in h1 { h_all.push(r) }
+  let from_h = s.ran.length()
+  let h_batch = match store::pc_profiles_hosted_by(db, "ws", ["h0", "h1"]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("pc profile covering: h_batch: " + e.message)
+  }
+  pcc_must(pcc_sorted_rows(h_batch) == pcc_sorted_rows(h_all), "hosted_by batch matches single reads")
+  let q_h = s.ran[from_h]
+  pcc_must(q_h.contains("share_host IN"), "hosted_by batch uses IN: " + q_h)
+  let plan_h = pcc_texts(db, "EXPLAIN QUERY PLAN " + q_h, col=3, params=[base_codec::json_str("ws"), base_codec::json_str("[\"h0\",\"h1\"]")]).join(" / ")
+  pcc_must(!plan_h.contains("TEMP B-TREE"), "hosted_by batch no temp b-tree: " + plan_h)
+  if expect_covering {
+    pcc_must(plan_h.contains("USING COVERING INDEX pc_profile_host"), "hosted_by batch covering: " + plan_h)
+  }
+
+  let st0 = match store::pc_profiles_of_station(db, "st0") {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("pc profile covering: st0: " + e.message)
+  }
+  let st1 = match store::pc_profiles_of_station(db, "st1") {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("pc profile covering: st1: " + e.message)
+  }
+  let st_all = st0.copy()
+  for r in st1 { st_all.push(r) }
+  let from_st = s.ran.length()
+  let st_batch = match store::pc_profiles_of_stations(db, ["st0", "st1"]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("pc profile covering: st_batch: " + e.message)
+  }
+  pcc_must(pcc_sorted_rows(st_batch) == pcc_sorted_rows(st_all), "of_stations batch matches single reads")
+  let q_st = s.ran[from_st]
+  pcc_must(q_st.contains("address IN"), "of_stations batch uses IN: " + q_st)
+  let plan_st = pcc_texts(db, "EXPLAIN QUERY PLAN " + q_st, col=3, params=[base_codec::json_str("[\"st0\",\"st1\"]")]).join(" / ")
+  pcc_must(plan_st.contains("USING COVERING INDEX pc_profile_station"), "of_stations batch covering: " + plan_st)
+  pcc_must(!plan_st.contains("TEMP B-TREE"), "of_stations batch no temp b-tree: " + plan_st)
 }
 
 /// The plans of the three reads as the store asks them (each statement it ran, asked again with `EXPLAIN QUERY PLAN`).
@@ -138,6 +195,7 @@ test "a new database reads a share's and a host's profiles of their covering ind
   pcc_must(plans[0].contains("USING COVERING INDEX pc_profile_share"), "of_share covering: " + plans[0])
   pcc_must(plans[1].contains("USING COVERING INDEX pc_profile_share"), "of_shares covering: " + plans[1])
   pcc_must(plans[2].contains("USING COVERING INDEX pc_profile_host"), "hosted_by covering: " + plans[2])
+  pcc_batch_check(s, db, true)
   pcc_must(!store::maint_log_indexes_left(db).contains("pc_profile_share") && !store::maint_log_indexes_left(db).contains("pc_profile_host"), "nothing left of a new database")
   s.dispose()
 }
@@ -158,6 +216,7 @@ test "an older database's two-column indexes stand through an open and are made 
   pcc_must(pcc_answers(old) == want, "read through the older indexes as before")
   let plans = pcc_plans(s, old)
   pcc_must(plans[0].contains("USING INDEX pc_profile_share") && !plans[0].contains("COVERING"), "older plan: " + plans[0])
+  pcc_batch_check(s, old, false)
   // (read-only, as an older core's handle: read as before, nothing written)
   old.set_read_only(true)
   let ro_from = s.ran.length()
@@ -181,6 +240,7 @@ test "an older database's two-column indexes stand through an open and are made 
   let upgraded = pcc_plans(s, old)
   pcc_must(upgraded[0].contains("USING COVERING INDEX pc_profile_share") && upgraded[1].contains("USING COVERING INDEX pc_profile_share") && upgraded[2].contains("USING COVERING INDEX pc_profile_host"), "covering after: " + upgraded.join(" ; "))
   pcc_must(pcc_answers(old) == want, "the same answers after")
+  pcc_batch_check(s, old, true)
   old.close()
   // (a steady open of the upgraded database: nothing of the accounts asked, nothing left)
   let steady = s.ran.length()

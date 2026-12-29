@@ -22,6 +22,9 @@ import "sql"
 /// one has all of it made again.
 pub let PC_MAKING : String = "12"
 
+fn pc_t(s : String) -> sql::SqlParam { sql::SqlParam::Text(s) }
+fn pc_i(n : Int) -> sql::SqlParam { sql::SqlParam::Int(n) }
+
 /// Most rows a page of an account's members (or anything else read here by page) has.
 pub let PC_PAGE_MOST : Int = 200
 
@@ -42,32 +45,6 @@ pub fn pc_profile_index(name : String) -> String {
 pub fn pc_profile_index_current(name : String, ddl : String) -> Bool {
   let want = pc_profile_index(name)
   want != "" && spaced(ddl) == want
-}
-
-fn pc_schema_sql() -> String {
-  "CREATE TABLE IF NOT EXISTS pc_dirty (address TEXT PRIMARY KEY) WITHOUT ROWID;\n" +
-  "CREATE TABLE IF NOT EXISTS pc_view_gen (ws TEXT PRIMARY KEY, gen INTEGER NOT NULL, roster TEXT NOT NULL, accounts INTEGER NOT NULL, looks INTEGER NOT NULL) WITHOUT ROWID;\n" +
-  "CREATE TABLE IF NOT EXISTS pc_station_head (address TEXT PRIMARY KEY, ws TEXT NOT NULL, head TEXT NOT NULL, console_only INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;\n" +
-  "CREATE INDEX IF NOT EXISTS pc_station_head_console_only ON pc_station_head (ws, address) WHERE console_only = 1;\n" +
-  "CREATE TABLE IF NOT EXISTS pc_profile (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, at INTEGER NOT NULL, sum TEXT NOT NULL, share_id TEXT, share_host TEXT, raw TEXT NOT NULL, PRIMARY KEY (address, pid));\n" +
-  "CREATE INDEX IF NOT EXISTS pc_profile_station ON pc_profile (address, pid, at, sum, share_id, share_host);\n" +
-  "CREATE TABLE IF NOT EXISTS pc_share_allow (address TEXT NOT NULL, pid TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (address, pid, station)) WITHOUT ROWID;\n" +
-  "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_SHARE_INDEX.slice(13, PC_PROFILE_SHARE_INDEX.length()) + ";\n" +
-  "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_HOST_INDEX.slice(13, PC_PROFILE_HOST_INDEX.length()) + ";\n" +
-  "CREATE TABLE IF NOT EXISTS pc_connect (address TEXT NOT NULL, cid TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, cid));\n" +
-  "CREATE TABLE IF NOT EXISTS pc_account_member (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, owns INTEGER NOT NULL, twin INTEGER NOT NULL, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
-  "CREATE INDEX IF NOT EXISTS pc_account_member_key ON pc_account_member (ws, key, ord, address, pid);\n" +
-  "CREATE TABLE IF NOT EXISTS pc_account_rank (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, key TEXT NOT NULL, rank INTEGER NOT NULL, ord INTEGER NOT NULL, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
-  "CREATE INDEX IF NOT EXISTS pc_account_rank_key ON pc_account_rank (ws, key, rank DESC, ord, address, pid);\n" +
-  "CREATE TABLE IF NOT EXISTS pc_account (ws TEXT NOT NULL, key TEXT NOT NULL, members INTEGER NOT NULL, owners INTEGER NOT NULL, rep_address TEXT NOT NULL, rep_pid TEXT NOT NULL, host_address TEXT, host_pid TEXT, grp_rank INTEGER NOT NULL, mid REAL NOT NULL, title16 TEXT NOT NULL, first INTEGER NOT NULL, look INTEGER NOT NULL, seed TEXT NOT NULL, PRIMARY KEY (ws, key)) WITHOUT ROWID;\n" +
-  "CREATE INDEX IF NOT EXISTS pc_account_order ON pc_account (ws, grp_rank, mid, title16, first, key);\n" +
-  "CREATE TABLE IF NOT EXISTS pc_machine_login (address TEXT NOT NULL PRIMARY KEY, ws TEXT NOT NULL, ord INTEGER NOT NULL, logins TEXT NOT NULL);\n" +
-  "CREATE INDEX IF NOT EXISTS pc_machine_login_ord ON pc_machine_login (ws, ord, address);\n" +
-  "CREATE TABLE IF NOT EXISTS pc_unread (address TEXT PRIMARY KEY, ws TEXT NOT NULL, ord INTEGER NOT NULL) WITHOUT ROWID;\n" +
-  "CREATE INDEX IF NOT EXISTS pc_unread_ord ON pc_unread (ws, ord, address);\n" +
-  "CREATE TRIGGER IF NOT EXISTS pc_dirty_put AFTER INSERT ON station WHEN new.kind = 'overview' BEGIN INSERT INTO pc_dirty (address) SELECT new.address WHERE NOT EXISTS (SELECT 1 FROM pc_dirty WHERE address = new.address); END;\n" +
-  "CREATE TRIGGER IF NOT EXISTS pc_dirty_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json BEGIN INSERT INTO pc_dirty (address) SELECT new.address WHERE NOT EXISTS (SELECT 1 FROM pc_dirty WHERE address = new.address); END;\n" +
-  "CREATE TRIGGER IF NOT EXISTS pc_dirty_drop AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN INSERT INTO pc_dirty (address) SELECT old.address WHERE NOT EXISTS (SELECT 1 FROM pc_dirty WHERE address = old.address); END;\n"
 }
 
 /// What `ensure_pc_accounts` makes, each by its name.
@@ -95,19 +72,34 @@ fn ensure_pc_accounts(db : sql::Sql, names : Map[String, Bool], making : Option[
   sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     // (a table of an older making whose columns are not this one's made again; the rest let go of)
     // (a trigger's statement takes the conflict rule of the write that fires it: it is written to meet none)
-    match b.exec("DROP TRIGGER IF EXISTS pc_dirty_put; DROP TRIGGER IF EXISTS pc_dirty_set; DROP TRIGGER IF EXISTS pc_dirty_drop; DROP TABLE IF EXISTS pc_profile; DROP TABLE IF EXISTS pc_share_allow; DROP TABLE IF EXISTS pc_view_gen; DROP TABLE IF EXISTS pc_account; DROP TABLE IF EXISTS pc_account_rank; DROP TABLE IF EXISTS pc_machine_login; DROP TABLE IF EXISTS pc_unread; DROP TABLE IF EXISTS pc_station_head; DROP TABLE IF EXISTS pc_connect; DROP TABLE IF EXISTS pc_account_member;") {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    match b.exec(pc_schema_sql()) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    match b.run_typed("INSERT OR IGNORE INTO pc_dirty (address) SELECT address FROM station WHERE kind = 'overview'") {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    match b.run_typed(sql_meta_put(), params=[sql::SqlParam::Text("kept pc_accounts"), sql::SqlParam::Text(PC_MAKING)]) {
+    if b.exec("DROP TRIGGER IF EXISTS pc_dirty_put; DROP TRIGGER IF EXISTS pc_dirty_set; DROP TRIGGER IF EXISTS pc_dirty_drop; DROP TABLE IF EXISTS pc_profile; DROP TABLE IF EXISTS pc_share_allow; DROP TABLE IF EXISTS pc_view_gen; DROP TABLE IF EXISTS pc_account; DROP TABLE IF EXISTS pc_account_rank; DROP TABLE IF EXISTS pc_machine_login; DROP TABLE IF EXISTS pc_unread; DROP TABLE IF EXISTS pc_station_head; DROP TABLE IF EXISTS pc_connect; DROP TABLE IF EXISTS pc_account_member;") is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    let schema =
+    "CREATE TABLE IF NOT EXISTS pc_dirty (address TEXT PRIMARY KEY) WITHOUT ROWID;\n" +
+    "CREATE TABLE IF NOT EXISTS pc_view_gen (ws TEXT PRIMARY KEY, gen INTEGER NOT NULL, roster TEXT NOT NULL, accounts INTEGER NOT NULL, looks INTEGER NOT NULL) WITHOUT ROWID;\n" +
+    "CREATE TABLE IF NOT EXISTS pc_station_head (address TEXT PRIMARY KEY, ws TEXT NOT NULL, head TEXT NOT NULL, console_only INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;\n" +
+    "CREATE INDEX IF NOT EXISTS pc_station_head_console_only ON pc_station_head (ws, address) WHERE console_only = 1;\n" +
+    "CREATE TABLE IF NOT EXISTS pc_profile (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, at INTEGER NOT NULL, sum TEXT NOT NULL, share_id TEXT, share_host TEXT, raw TEXT NOT NULL, PRIMARY KEY (address, pid));\n" +
+    "CREATE INDEX IF NOT EXISTS pc_profile_station ON pc_profile (address, pid, at, sum, share_id, share_host);\n" +
+    "CREATE TABLE IF NOT EXISTS pc_share_allow (address TEXT NOT NULL, pid TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (address, pid, station)) WITHOUT ROWID;\n" +
+    "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_SHARE_INDEX.slice(13, PC_PROFILE_SHARE_INDEX.length()) + ";\n" +
+    "CREATE INDEX IF NOT EXISTS " + PC_PROFILE_HOST_INDEX.slice(13, PC_PROFILE_HOST_INDEX.length()) + ";\n" +
+    "CREATE TABLE IF NOT EXISTS pc_connect (address TEXT NOT NULL, cid TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, cid));\n" +
+    "CREATE TABLE IF NOT EXISTS pc_account_member (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, owns INTEGER NOT NULL, twin INTEGER NOT NULL, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
+    "CREATE INDEX IF NOT EXISTS pc_account_member_key ON pc_account_member (ws, key, ord, address, pid);\n" +
+    "CREATE TABLE IF NOT EXISTS pc_account_rank (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, key TEXT NOT NULL, rank INTEGER NOT NULL, ord INTEGER NOT NULL, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
+    "CREATE INDEX IF NOT EXISTS pc_account_rank_key ON pc_account_rank (ws, key, rank DESC, ord, address, pid);\n" +
+    "CREATE TABLE IF NOT EXISTS pc_account (ws TEXT NOT NULL, key TEXT NOT NULL, members INTEGER NOT NULL, owners INTEGER NOT NULL, rep_address TEXT NOT NULL, rep_pid TEXT NOT NULL, host_address TEXT, host_pid TEXT, grp_rank INTEGER NOT NULL, mid REAL NOT NULL, title16 TEXT NOT NULL, first INTEGER NOT NULL, look INTEGER NOT NULL, seed TEXT NOT NULL, PRIMARY KEY (ws, key)) WITHOUT ROWID;\n" +
+    "CREATE INDEX IF NOT EXISTS pc_account_order ON pc_account (ws, grp_rank, mid, title16, first, key);\n" +
+    "CREATE TABLE IF NOT EXISTS pc_machine_login (address TEXT NOT NULL PRIMARY KEY, ws TEXT NOT NULL, ord INTEGER NOT NULL, logins TEXT NOT NULL);\n" +
+    "CREATE INDEX IF NOT EXISTS pc_machine_login_ord ON pc_machine_login (ws, ord, address);\n" +
+    "CREATE TABLE IF NOT EXISTS pc_unread (address TEXT PRIMARY KEY, ws TEXT NOT NULL, ord INTEGER NOT NULL) WITHOUT ROWID;\n" +
+    "CREATE INDEX IF NOT EXISTS pc_unread_ord ON pc_unread (ws, ord, address);\n" +
+    "CREATE TRIGGER IF NOT EXISTS pc_dirty_put AFTER INSERT ON station WHEN new.kind = 'overview' BEGIN INSERT INTO pc_dirty (address) SELECT new.address WHERE NOT EXISTS (SELECT 1 FROM pc_dirty WHERE address = new.address); END;\n" +
+    "CREATE TRIGGER IF NOT EXISTS pc_dirty_set AFTER UPDATE OF json ON station WHEN new.kind = 'overview' AND old.json IS NOT new.json BEGIN INSERT INTO pc_dirty (address) SELECT new.address WHERE NOT EXISTS (SELECT 1 FROM pc_dirty WHERE address = new.address); END;\n" +
+    "CREATE TRIGGER IF NOT EXISTS pc_dirty_drop AFTER DELETE ON station WHEN old.kind = 'overview' BEGIN INSERT INTO pc_dirty (address) SELECT old.address WHERE NOT EXISTS (SELECT 1 FROM pc_dirty WHERE address = old.address); END;\n"
+    if b.exec(schema) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    if b.run_typed("INSERT OR IGNORE INTO pc_dirty (address) SELECT address FROM station WHERE kind = 'overview'") is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    match b.run_typed(sql_meta_put(), params=[pc_t("kept pc_accounts"), pc_t(PC_MAKING)]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       _ => sql::SqlResult::Ok(())
     }
@@ -118,7 +110,7 @@ fn ensure_pc_accounts(db : sql::Sql, names : Map[String, Bool], making : Option[
 
 /// The bounds of a workspace's addresses (`<ws>/<id>`): above the first, below the second.
 fn pc_ws_range(ws : String) -> Array[sql::SqlParam] {
-  [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0")]
+  [pc_t(ws + "/"), pc_t(ws + "0")]
 }
 
 fn pc_text_rows(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Array[String]] {
@@ -142,7 +134,7 @@ fn pc_clamp(n : Int) -> Int {
 /// Up to `most` of the workspace's stations marked to be read again, by address.
 pub fn pc_dirty_of(db : sql::Sql, ws : String, most : Int) -> sql::SqlResult[Array[String]] {
   let ps = pc_ws_range(ws)
-  ps.push(sql::SqlParam::Int(pc_clamp(most)))
+  ps.push(pc_i(pc_clamp(most)))
   pc_text_rows(db, "SELECT address FROM pc_dirty WHERE address > ? AND address < ? ORDER BY address LIMIT ?", ps)
 }
 
@@ -156,12 +148,12 @@ pub fn pc_dirty_any(db : sql::Sql, ws : String) -> sql::SqlResult[Bool] {
 
 /// The workspace's view as last made whole: its generation and the roster it was made of; none where it never was.
 pub fn pc_view_of(db : sql::Sql, ws : String) -> sql::SqlResult[Option[(Int64, String)]] {
-  row_typed(db, "SELECT gen, roster FROM pc_view_gen WHERE ws = ?", [sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) })
+  row_typed(db, "SELECT gen, roster FROM pc_view_gen WHERE ws = ?", [pc_t(ws)], fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) })
 }
 
 /// The account profile `pid` of station `address` is, where it is listed.
 pub fn pc_key_of(db : sql::Sql, address : String, pid : String) -> sql::SqlResult[Option[String]] {
-  pc_text_row(db, "SELECT key FROM pc_account_member WHERE address = ? AND pid = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(pid)])
+  pc_text_row(db, "SELECT key FROM pc_account_member WHERE address = ? AND pid = ?", [pc_t(address), pc_t(pid)])
 }
 
 /// An account as kept: how many members it has and how many of them own it, which member stands for it, and the member
@@ -192,7 +184,7 @@ pub struct PcOrder {
 }
 
 pub fn pc_account_of(db : sql::Sql, ws : String, key : String) -> sql::SqlResult[Option[PcAccount]] {
-  row_typed(db, "SELECT members, owners, rep_address, rep_pid, host_address, host_pid, grp_rank, mid, title16, first, look FROM pc_account WHERE ws = ? AND key = ?", [sql::SqlParam::Text(ws), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> PcAccount {
+  row_typed(db, "SELECT members, owners, rep_address, rep_pid, host_address, host_pid, grp_rank, mid, title16, first, look FROM pc_account WHERE ws = ? AND key = ?", [pc_t(ws), pc_t(key)], fn(r : sql::SqlRow) -> PcAccount {
     let host = match (r.col_opt_text(4), r.col_opt_text(5)) {
       (Some(a), Some(p)) => Some((a, p))
       _ => None
@@ -204,7 +196,7 @@ pub fn pc_account_of(db : sql::Sql, ws : String, key : String) -> sql::SqlResult
 
 /// What an account's row in the list is made of (a window of it): its representative and its seed, by key.
 pub fn pc_account_row(db : sql::Sql, ws : String, key : String) -> sql::SqlResult[Option[(String, String, String)]] {
-  row_typed(db, "SELECT rep_address, rep_pid, seed FROM pc_account WHERE ws = ? AND key = ?", [sql::SqlParam::Text(ws), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> (String, String, String) {
+  row_typed(db, "SELECT rep_address, rep_pid, seed FROM pc_account WHERE ws = ? AND key = ?", [pc_t(ws), pc_t(key)], fn(r : sql::SqlRow) -> (String, String, String) {
     (r.col_text(0), r.col_text(1), r.col_text(2))
   })
 }
@@ -222,15 +214,15 @@ pub struct PcMember {
 /// A page of an account's members in the workspace's order, those after `after` (its order, address and profile: the
 /// whole of a member's place, so the page after one is never another's), `most` at most (1 to `PC_PAGE_MOST`).
 pub fn pc_members_page(db : sql::Sql, ws : String, key : String, after : Option[(Int, String, String)], most : Int) -> sql::SqlResult[Array[PcMember]] {
-  let n = sql::SqlParam::Int(pc_clamp(most))
+  let n = pc_i(pc_clamp(most))
   let of = fn(r : sql::SqlRow) -> PcMember { pc_member_at(r, 0) }
   match after {
-    None => rows_typed(db, "SELECT address, pid, ord, owns, twin FROM pc_account_member WHERE ws = ? AND key = ? ORDER BY ord, address, pid LIMIT ?", [sql::SqlParam::Text(ws), sql::SqlParam::Text(key), n], of)
+    None => rows_typed(db, "SELECT address, pid, ord, owns, twin FROM pc_account_member WHERE ws = ? AND key = ? ORDER BY ord, address, pid LIMIT ?", [pc_t(ws), pc_t(key), n], of)
     Some((o, a, p)) =>
     rows_typed(
       db,
       "SELECT address, pid, ord, owns, twin FROM pc_account_member WHERE ws = ? AND key = ? AND (ord, address, pid) > (?, ?, ?) ORDER BY ord, address, pid LIMIT ?",
-      [sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Int(o), sql::SqlParam::Text(a), sql::SqlParam::Text(p), n],
+      [pc_t(ws), pc_t(key), pc_i(o), pc_t(a), pc_t(p), n],
       of,
     )
   }
@@ -239,16 +231,16 @@ pub fn pc_members_page(db : sql::Sql, ws : String, key : String, after : Option[
 /// A page of an account's members as `pc_members_page` reads it, each with what its profile was as kept (`pc_profile`'s
 /// `sum`; none where its profile is not kept): whether what was made of it before stands, its JSON not read.
 pub fn pc_members_sums_page(db : sql::Sql, ws : String, key : String, after : Option[(Int, String, String)], most : Int) -> sql::SqlResult[Array[(PcMember, Option[String])]] {
-  let n = sql::SqlParam::Int(pc_clamp(most))
+  let n = pc_i(pc_clamp(most))
   let sum = "(SELECT p.sum FROM pc_profile p WHERE p.address = m.address AND p.pid = m.pid)"
   let of = fn(r : sql::SqlRow) -> (PcMember, Option[String]) { (pc_member_at(r, 0), r.col_opt_text(5)) }
   match after {
-    None => rows_typed(db, "SELECT address, pid, ord, owns, twin, " + sum + " FROM pc_account_member m WHERE ws = ? AND key = ? ORDER BY ord, address, pid LIMIT ?", [sql::SqlParam::Text(ws), sql::SqlParam::Text(key), n], of)
+    None => rows_typed(db, "SELECT address, pid, ord, owns, twin, " + sum + " FROM pc_account_member m WHERE ws = ? AND key = ? ORDER BY ord, address, pid LIMIT ?", [pc_t(ws), pc_t(key), n], of)
     Some((o, a, p)) =>
     rows_typed(
       db,
       "SELECT address, pid, ord, owns, twin, " + sum + " FROM pc_account_member m WHERE ws = ? AND key = ? AND (ord, address, pid) > (?, ?, ?) ORDER BY ord, address, pid LIMIT ?",
-      [sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Int(o), sql::SqlParam::Text(a), sql::SqlParam::Text(p), n],
+      [pc_t(ws), pc_t(key), pc_i(o), pc_t(a), pc_t(p), n],
       of,
     )
   }
@@ -301,11 +293,11 @@ fn pc_key_batches(keys : Array[String], size : Int) -> Array[sql::SqlParam] {
     seen.set(key, true)
     batch.push(key)
     if batch.length() == size {
-      out.push(sql::SqlParam::Text(json_str_array(batch)))
+      out.push(pc_t(json_str_array(batch)))
       batch = []
     }
   }
-  if batch.length() > 0 { out.push(sql::SqlParam::Text(json_str_array(batch))) }
+  if batch.length() > 0 { out.push(pc_t(json_str_array(batch))) }
   out
 }
 
@@ -313,10 +305,7 @@ pub fn pc_accounts_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> 
   let out : Map[String, PcAccountKept] = Map::new()
   let q = "SELECT " + PC_ACCOUNT_KEPT_COLS + ", key FROM pc_account WHERE ws = ? AND key IN (SELECT value FROM json_each(?))"
   for batch in pc_key_batches(keys, 256) {
-    match db.query_each(q, [sql::SqlParam::Text(ws), batch], fn(r : sql::SqlRow) -> Bool { out.set(r.col_text(12), pc_account_kept_of(r)); true }) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
+    if db.query_each(q, [pc_t(ws), batch], fn(r : sql::SqlRow) -> Bool { out.set(r.col_text(12), pc_account_kept_of(r)); true }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   sql::SqlResult::Ok(out)
 }
@@ -333,7 +322,7 @@ pub fn pc_members_sums_of_keys(db : sql::Sql, ws : String, keys : Array[String])
   let q = "SELECT m.key, m.address, m.pid, m.ord, m.owns, m.twin, (SELECT p.sum FROM pc_profile p WHERE p.address = m.address AND p.pid = m.pid) " +
   "FROM pc_account_member m WHERE m.ws = ? AND m.key IN (SELECT value FROM json_each(?)) ORDER BY m.key, m.ord, m.address, m.pid"
   for batch in pc_key_batches(keys, 64) {
-    match db.query_each(q, [sql::SqlParam::Text(ws), batch], fn(r : sql::SqlRow) -> Bool {
+    match db.query_each(q, [pc_t(ws), batch], fn(r : sql::SqlRow) -> Bool {
       let key = r.col_text(0)
       let group = match out.get(key) {
         Some(g) => g
@@ -362,7 +351,7 @@ pub fn pc_members_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> s
   let q = "SELECT m.key, m.address, m.pid, m.ord, m.owns, m.twin FROM pc_account_member m WHERE m.ws = ? AND m.key IN (SELECT value FROM json_each(?)) " +
   "ORDER BY m.key, m.ord, m.address, m.pid"
   for batch in pc_key_batches(keys, 64) {
-    match db.query_each(q, [sql::SqlParam::Text(ws), batch], fn(r : sql::SqlRow) -> Bool {
+    match db.query_each(q, [pc_t(ws), batch], fn(r : sql::SqlRow) -> Bool {
       let key = r.col_text(0)
       match out.get(key) {
         Some(g) => g.push(pc_member_at(r, 1))
@@ -403,7 +392,7 @@ pub fn pc_members_by_pairs(db : sql::Sql, pairs : Array[(String, String)]) -> sq
       batch.push(base_codec::json_arr([base_codec::json_str(a), base_codec::json_str(p)]))
       i += 1
     }
-    match db.query_each(q, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(batch)))], fn(r : sql::SqlRow) -> Bool {
+    match db.query_each(q, [pc_t(base_codec::json_stringify(base_codec::json_arr(batch)))], fn(r : sql::SqlRow) -> Bool {
       let m = PcMember::{ address: r.col_text(0), pid: r.col_text(1), ord: r.col_int(3), owns: r.col_bool(4), twin: r.col_int(5) }
       out.push((r.col_text(2), m))
       true
@@ -417,21 +406,21 @@ pub fn pc_members_by_pairs(db : sql::Sql, pairs : Array[(String, String)]) -> sq
 
 /// Read the previous account and position of a profile in one lookup.
 pub fn pc_member_with_key(db : sql::Sql, address : String, pid : String) -> sql::SqlResult[Option[(String, PcMember)]] {
-  row_typed(db, "SELECT key, ord, owns, twin FROM pc_account_member WHERE address = ? AND pid = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(pid)], fn(r : sql::SqlRow) -> (String, PcMember) {
+  row_typed(db, "SELECT key, ord, owns, twin FROM pc_account_member WHERE address = ? AND pid = ?", [pc_t(address), pc_t(pid)], fn(r : sql::SqlRow) -> (String, PcMember) {
     (r.col_text(0), PcMember::{ address, pid, ord: r.col_int(1), owns: r.col_bool(2), twin: r.col_int(3) })
   })
 }
 
 /// One member as kept, by its station and profile.
 pub fn pc_member_of(db : sql::Sql, address : String, pid : String) -> sql::SqlResult[Option[PcMember]] {
-  row_typed(db, "SELECT address, pid, ord, owns, twin FROM pc_account_member WHERE address = ? AND pid = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(pid)], fn(r : sql::SqlRow) -> PcMember {
+  row_typed(db, "SELECT address, pid, ord, owns, twin FROM pc_account_member WHERE address = ? AND pid = ?", [pc_t(address), pc_t(pid)], fn(r : sql::SqlRow) -> PcMember {
     pc_member_at(r, 0)
   })
 }
 
 /// Whether station `address` is currently marked dirty in `pc_dirty`.
 pub fn pc_station_dirty(db : sql::Sql, address : String) -> sql::SqlResult[Bool] {
-  match row_typed(db, "SELECT address FROM pc_dirty WHERE address = ? LIMIT 1", [sql::SqlParam::Text(address)], fn(_r : sql::SqlRow) -> Bool { true }) {
+  match row_typed(db, "SELECT address FROM pc_dirty WHERE address = ? LIMIT 1", [pc_t(address)], fn(_r : sql::SqlRow) -> Bool { true }) {
     sql::SqlResult::Ok(Some(_)) => sql::SqlResult::Ok(true)
     sql::SqlResult::Ok(None) => sql::SqlResult::Ok(false)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -440,12 +429,12 @@ pub fn pc_station_dirty(db : sql::Sql, address : String) -> sql::SqlResult[Bool]
 
 /// A kept profile as its station wrote it (JSON text), none where it is not kept.
 pub fn pc_profile_raw(db : sql::Sql, address : String, pid : String) -> sql::SqlResult[Option[String]] {
-  pc_text_row(db, "SELECT raw FROM pc_profile WHERE address = ? AND pid = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(pid)])
+  pc_text_row(db, "SELECT raw FROM pc_profile WHERE address = ? AND pid = ?", [pc_t(address), pc_t(pid)])
 }
 
 /// A station's head as kept (JSON text), none where its overview is not.
 pub fn pc_head_of(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
-  pc_text_row(db, "SELECT head FROM pc_station_head WHERE address = ?", [sql::SqlParam::Text(address)])
+  pc_text_row(db, "SELECT head FROM pc_station_head WHERE address = ?", [pc_t(address)])
 }
 
 /// The heads of stations `addresses` as kept (`pc_head_of` of each), by address: one not kept absent. One statement a
@@ -466,7 +455,7 @@ pub fn pc_heads_of(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[M
 
 /// One of a station's connects as kept (JSON text).
 pub fn pc_connect_of(db : sql::Sql, address : String, cid : String) -> sql::SqlResult[Option[String]] {
-  pc_text_row(db, "SELECT row FROM pc_connect WHERE address = ? AND cid = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(cid)])
+  pc_text_row(db, "SELECT row FROM pc_connect WHERE address = ? AND cid = ?", [pc_t(address), pc_t(cid)])
 }
 
 // ── what the view is made of (`sync`'s settling alone writes these, each in its one transaction) ──
@@ -501,19 +490,34 @@ fn pc_rows_of(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sq
 
 /// A station's kept profiles (their JSON not read), in its overview's order.
 pub fn pc_profiles_of_station(db : sql::Sql, address : String) -> sql::SqlResult[Array[PcProfileRow]] {
-  pc_rows_of(db, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE address = ? ORDER BY address, pid", [sql::SqlParam::Text(address)])
+  pc_rows_of(db, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE address = ? ORDER BY address, pid", [pc_t(address)])
+}
+
+/// Kept profiles of stations `addresses`, batched via `pc_profile_station`.
+pub fn pc_profiles_of_stations(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Array[PcProfileRow]] {
+  if addresses.length() == 0 { return sql::SqlResult::Ok([]) }
+  if addresses.length() == 1 { return pc_profiles_of_station(db, addresses[0]) }
+  let out : Array[PcProfileRow] = []
+  let q = "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE address IN (SELECT value FROM json_each(?)) ORDER BY address, pid"
+  for batch in pc_key_batches(addresses, 256) {
+    match pc_rows_of(db, q, [batch]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => { for r in rs { out.push(r) } }
+    }
+  }
+  sql::SqlResult::Ok(out)
 }
 
 /// The workspace's kept profiles of one share.
 pub fn pc_profiles_of_share(db : sql::Sql, ws : String, share : String) -> sql::SqlResult[Array[PcProfileRow]] {
-  pc_rows_of(db, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_id = ?", [sql::SqlParam::Text(ws), sql::SqlParam::Text(share)])
+  pc_rows_of(db, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_id = ?", [pc_t(ws), pc_t(share)])
 }
 
 pub fn pc_profiles_of_shares(db : sql::Sql, ws : String, shares : Array[String]) -> sql::SqlResult[Map[String, Array[PcProfileRow]]] {
   let out : Map[String, Array[PcProfileRow]] = Map::new()
   let q = "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_id IN (SELECT value FROM json_each(?))"
   for batch in pc_key_batches(shares, 256) {
-    let rows = match pc_rows_of(db, q, [sql::SqlParam::Text(ws), batch]) {
+    let rows = match pc_rows_of(db, q, [pc_t(ws), batch]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => rs
     }
@@ -530,9 +534,21 @@ pub fn pc_profiles_of_shares(db : sql::Sql, ws : String, shares : Array[String])
   sql::SqlResult::Ok(out)
 }
 
-/// The workspace's kept profiles of shares station `host` (its id) hosts.
-pub fn pc_profiles_hosted_by(db : sql::Sql, ws : String, host : String) -> sql::SqlResult[Array[PcProfileRow]] {
-  pc_rows_of(db, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_host = ?", [sql::SqlParam::Text(ws), sql::SqlParam::Text(host)])
+/// The workspace's kept profiles of shares hosted by stations in `hosts`.
+pub fn pc_profiles_hosted_by(db : sql::Sql, ws : String, hosts : Array[String]) -> sql::SqlResult[Array[PcProfileRow]] {
+  if hosts.length() == 0 { return sql::SqlResult::Ok([]) }
+  if hosts.length() == 1 {
+    return pc_rows_of(db, "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_host = ?", [pc_t(ws), pc_t(hosts[0])])
+  }
+  let out : Array[PcProfileRow] = []
+  let q = "SELECT address, pid, at, sum, share_id, share_host FROM pc_profile WHERE ws = ? AND share_host IN (SELECT value FROM json_each(?))"
+  for batch in pc_key_batches(hosts, 256) {
+    match pc_rows_of(db, q, [pc_t(ws), batch]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => { for r in rs { out.push(r) } }
+    }
+  }
+  sql::SqlResult::Ok(out)
 }
 
 /// Up to 64 rows of one INSERT in the caller's transaction (at most 64 * 14 parameters).
@@ -586,15 +602,9 @@ fn pc_insert(b : sql::Burst, batch : Option[PcBatch], head : String, tail : Stri
 
 /// Profile `row` kept, of JSON `raw`.
 pub fn pc_put_profile(b : sql::Burst, ws : String, row : PcProfileRow, raw : String, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
-  let opt = fn(v : Option[String]) -> sql::SqlParam {
-    match v {
-      Some(s) => sql::SqlParam::Text(s)
-      None => sql::SqlParam::Null
-    }
-  }
   pc_insert(b, batch,
     PC_PROFILE_PUT.0, PC_PROFILE_PUT.1, "(?, ?, ?, ?, ?, ?, ?, ?)",
-    [sql::SqlParam::Text(row.address), sql::SqlParam::Text(row.pid), sql::SqlParam::Text(ws), sql::SqlParam::Int(row.at), sql::SqlParam::Text(row.sum), opt(row.share_id), opt(row.share_host), sql::SqlParam::Text(raw)],
+    [pc_t(row.address), pc_t(row.pid), pc_t(ws), pc_i(row.at), pc_t(row.sum), opt_text(row.share_id), opt_text(row.share_host), pc_t(raw)],
   )
 }
 
@@ -604,29 +614,17 @@ pub fn pc_drop_profiles_batch(b : sql::Burst, address : String, pids : Array[Str
     return sql::SqlResult::Ok(())
   }
   for batch in pc_key_batches(pids, 256) {
-    match b.run_typed("DELETE FROM pc_share_allow WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(address), batch]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    match b.run_typed("DELETE FROM pc_profile WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(address), batch]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    if b.run_typed("DELETE FROM pc_share_allow WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[pc_t(address), batch]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    if b.run_typed("DELETE FROM pc_profile WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[pc_t(address), batch]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   sql::SqlResult::Ok(())
 }
 
 /// The stations a profile's share allows (its `allow`, whole), kept as it is now.
 pub fn pc_put_allow(b : sql::Burst, address : String, pid : String, stations : Array[String]) -> sql::SqlResult[Unit] {
-  match b.run_typed("DELETE FROM pc_share_allow WHERE address = ? AND pid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid)]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
+  if b.run_typed("DELETE FROM pc_share_allow WHERE address = ? AND pid = ?", params=[pc_t(address), pc_t(pid)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   for batch in pc_key_batches(stations, 256) {
-    match b.run_typed("INSERT OR IGNORE INTO pc_share_allow (address, pid, station) SELECT ?, ?, value FROM json_each(?)", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid), batch]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    if b.run_typed("INSERT OR IGNORE INTO pc_share_allow (address, pid, station) SELECT ?, ?, value FROM json_each(?)", params=[pc_t(address), pc_t(pid), batch]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   sql::SqlResult::Ok(())
 }
@@ -645,10 +643,7 @@ pub fn pc_put_allows_batch(b : sql::Burst, address : String, items : Array[(Stri
       pids.push(item.0)
     }
     for batch in pc_key_batches(pids, 256) {
-      match b.run_typed("DELETE FROM pc_share_allow WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(address), batch]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
+      if b.run_typed("DELETE FROM pc_share_allow WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[pc_t(address), batch]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
   }
   let mut chunk : Array[(String, base_codec::Json)] = []
@@ -658,7 +653,7 @@ pub fn pc_put_allows_batch(b : sql::Burst, address : String, items : Array[(Stri
       return sql::SqlResult::Ok(())
     }
     let payload = base_codec::json_stringify(base_codec::json_obj(entries))
-    match b.run_typed(PC_ALLOW_BATCH_INSERT, params=[sql::SqlParam::Text(address), sql::SqlParam::Text(payload)]) {
+    match b.run_typed(PC_ALLOW_BATCH_INSERT, params=[pc_t(address), pc_t(payload)]) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       _ => sql::SqlResult::Ok(())
     }
@@ -669,10 +664,7 @@ pub fn pc_put_allows_batch(b : sql::Burst, address : String, items : Array[(Stri
     while off < stations.length() {
       let take = if stations.length() - off > 512 { 512 } else { stations.length() - off }
       if chunk.length() >= 256 || (chunk.length() > 0 && chunk_pairs + take > 512) {
-        match flush_chunk(chunk) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
+        if flush_chunk(chunk) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
         chunk = []
         chunk_pairs = 0
       }
@@ -690,20 +682,20 @@ pub fn pc_put_allows_batch(b : sql::Burst, address : String, items : Array[(Stri
 
 /// Whether a profile's share allows station `station` (its id) by name.
 pub fn pc_allows(db : sql::Sql, address : String, pid : String, station : String) -> sql::SqlResult[Bool] {
-  match row_typed(db, "SELECT 1 FROM pc_share_allow WHERE address = ? AND pid = ? AND station = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(pid), sql::SqlParam::Text(station)], fn(_r : sql::SqlRow) -> Bool { true }) {
+  match row_typed(db, "SELECT 1 FROM pc_share_allow WHERE address = ? AND pid = ? AND station = ?", [pc_t(address), pc_t(pid), pc_t(station)], fn(_r : sql::SqlRow) -> Bool { true }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.is_some())
   }
 }
 
 pub fn pc_put_head(b : sql::Burst, ws : String, address : String, head : String, console_only : Bool = false) -> sql::SqlResult[Int] {
-  b.run_typed(PC_STATION_HEAD_PUT, params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Text(head), sql::SqlParam::Int(if console_only { 1 } else { 0 })])
+  b.run_typed(PC_STATION_HEAD_PUT, params=[pc_t(address), pc_t(ws), pc_t(head), pc_i(if console_only { 1 } else { 0 })])
 }
 
 /// Addresses of stations in workspace `ws` whose kept overview has `profileMode == "console_only"`.
 /// Uses the partial index `pc_station_head_console_only` so standard workspaces scan 0 rows in O(1).
 pub fn pc_console_only_stations(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, Bool]] {
-  match rows_typed(db, "SELECT address FROM pc_station_head WHERE ws = ? AND console_only = 1", [sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+  match rows_typed(db, "SELECT address FROM pc_station_head WHERE ws = ? AND console_only = 1", [pc_t(ws)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(addrs) => {
       let out : Map[String, Bool] = Map::new()
@@ -716,57 +708,57 @@ pub fn pc_console_only_stations(db : sql::Sql, ws : String) -> sql::SqlResult[Ma
 }
 
 pub fn pc_drop_head(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
-  b.run_typed("DELETE FROM pc_station_head WHERE address = ?", params=[sql::SqlParam::Text(address)])
+  b.run_typed("DELETE FROM pc_station_head WHERE address = ?", params=[pc_t(address)])
 }
 
 /// The machine's own logins a station offers as profiles (its overview's `machineLogins` not taken by one of its
 /// profiles, `present::logins_offered`, as JSON), kept at its place in the workspace's roster: none kept where it
 /// offers none.
 pub fn pc_put_machine_login(b : sql::Burst, ws : String, address : String, ord : Int, logins : String) -> sql::SqlResult[Int] {
-  b.run_typed(PC_MACHINE_LOGIN_PUT, params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Int(ord), sql::SqlParam::Text(logins)])
+  b.run_typed(PC_MACHINE_LOGIN_PUT, params=[pc_t(address), pc_t(ws), pc_i(ord), pc_t(logins)])
 }
 
 pub fn pc_drop_machine_login(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
-  b.run_typed("DELETE FROM pc_machine_login WHERE address = ?", params=[sql::SqlParam::Text(address)])
+  b.run_typed("DELETE FROM pc_machine_login WHERE address = ?", params=[pc_t(address)])
 }
 
 /// What station `address` offers as kept (JSON text), none where it offers none.
 pub fn pc_machine_login_of(db : sql::Sql, address : String) -> sql::SqlResult[Option[String]] {
-  pc_text_row(db, "SELECT logins FROM pc_machine_login WHERE address = ?", [sql::SqlParam::Text(address)])
+  pc_text_row(db, "SELECT logins FROM pc_machine_login WHERE address = ?", [pc_t(address)])
 }
 
 /// The workspace's stations that offer their machine's logins, in its roster's order, after `after` (the place of the
 /// last of the page before: its order and address): each its place, address and what it offers (JSON text), `most` at
 /// most (1 to `PC_PAGE_MOST` and one).
 pub fn pc_machine_logins(db : sql::Sql, ws : String, after : Option[(Int, String)], most : Int) -> sql::SqlResult[Array[(Int, String, String)]] {
-  let n = sql::SqlParam::Int(pc_clamp(most))
+  let n = pc_i(pc_clamp(most))
   let of = fn(r : sql::SqlRow) -> (Int, String, String) { (r.col_int(0), r.col_text(1), r.col_text(2)) }
   match after {
-    None => rows_typed(db, "SELECT ord, address, logins FROM pc_machine_login WHERE ws = ? ORDER BY ord, address LIMIT ?", [sql::SqlParam::Text(ws), n], of)
+    None => rows_typed(db, "SELECT ord, address, logins FROM pc_machine_login WHERE ws = ? ORDER BY ord, address LIMIT ?", [pc_t(ws), n], of)
     Some((o, a)) =>
-    rows_typed(db, "SELECT ord, address, logins FROM pc_machine_login WHERE ws = ? AND (ord, address) > (?, ?) ORDER BY ord, address LIMIT ?", [sql::SqlParam::Text(ws), sql::SqlParam::Int(o), sql::SqlParam::Text(a), n], of)
+    rows_typed(db, "SELECT ord, address, logins FROM pc_machine_login WHERE ws = ? AND (ord, address) > (?, ?) ORDER BY ord, address LIMIT ?", [pc_t(ws), pc_i(o), pc_t(a), n], of)
   }
 }
 
 /// A station of the roster whose overview is not read (`unread`, at its place in it), or no more so.
 pub fn pc_put_unread(b : sql::Burst, ws : String, address : String, ord : Int, unread : Bool) -> sql::SqlResult[Int] {
   if unread {
-    b.run_typed(PC_UNREAD_PUT, params=[sql::SqlParam::Text(address), sql::SqlParam::Text(ws), sql::SqlParam::Int(ord)])
+    b.run_typed(PC_UNREAD_PUT, params=[pc_t(address), pc_t(ws), pc_i(ord)])
   } else {
-    b.run_typed("DELETE FROM pc_unread WHERE address = ?", params=[sql::SqlParam::Text(address)])
+    b.run_typed("DELETE FROM pc_unread WHERE address = ?", params=[pc_t(address)])
   }
 }
 
 /// The workspace's stations of its roster whose overview is not read, in its order, by address: `most` at most (1 to
 /// `PC_PAGE_MOST` and one).
 pub fn pc_unread_of(db : sql::Sql, ws : String, most : Int) -> sql::SqlResult[Array[String]] {
-  pc_text_rows(db, "SELECT address FROM pc_unread WHERE ws = ? ORDER BY ord, address LIMIT ?", [sql::SqlParam::Text(ws), sql::SqlParam::Int(pc_clamp(most))])
+  pc_text_rows(db, "SELECT address FROM pc_unread WHERE ws = ? ORDER BY ord, address LIMIT ?", [pc_t(ws), pc_i(pc_clamp(most))])
 }
 
 /// A station's kept connects (JSON text) by id, in one read: what its overview says now is set against them in memory.
 pub fn pc_connects_of(db : sql::Sql, address : String) -> sql::SqlResult[Map[String, String]] {
   let out : Map[String, String] = Map::new()
-  match db.query_each("SELECT cid, row FROM pc_connect WHERE address = ? ORDER BY address, cid", [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Bool {
+  match db.query_each("SELECT cid, row FROM pc_connect WHERE address = ? ORDER BY address, cid", [pc_t(address)], fn(r : sql::SqlRow) -> Bool {
     out.set(r.col_text(0), r.col_text(1))
     true
   }) {
@@ -776,38 +768,38 @@ pub fn pc_connects_of(db : sql::Sql, address : String) -> sql::SqlResult[Map[Str
 }
 
 pub fn pc_put_connect(b : sql::Burst, address : String, cid : String, row : String) -> sql::SqlResult[Int] {
-  b.run_typed(PC_CONNECT_PUT, params=[sql::SqlParam::Text(address), sql::SqlParam::Text(cid), sql::SqlParam::Text(row)])
+  b.run_typed(PC_CONNECT_PUT, params=[pc_t(address), pc_t(cid), pc_t(row)])
 }
 
 pub fn pc_drop_connect(b : sql::Burst, address : String, cid : String) -> sql::SqlResult[Int] {
-  b.run_typed("DELETE FROM pc_connect WHERE address = ? AND cid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(cid)])
+  b.run_typed("DELETE FROM pc_connect WHERE address = ? AND cid = ?", params=[pc_t(address), pc_t(cid)])
 }
 
 pub fn pc_put_member(b : sql::Burst, ws : String, key : String, m : PcMember, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
   pc_insert(b, batch,
     PC_ACCOUNT_MEMBER_PUT.0, PC_ACCOUNT_MEMBER_PUT.1, "(?, ?, ?, ?, ?, ?, ?)",
-    [sql::SqlParam::Text(m.address), sql::SqlParam::Text(m.pid), sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Int(m.ord), sql::SqlParam::Int(if m.owns { 1 } else { 0 }), sql::SqlParam::Int(m.twin)],
+    [pc_t(m.address), pc_t(m.pid), pc_t(ws), pc_t(key), pc_i(m.ord), pc_i(if m.owns { 1 } else { 0 }), pc_i(m.twin)],
   )
 }
 
 /// A page of an account's members ordered by representative rank (`rank DESC, ord ASC, address ASC, pid ASC`) from
 /// covering index `pc_account_rank_key`: zero table lookups and zero `pc_profile` reads.
 pub fn pc_ranked_members_page(db : sql::Sql, ws : String, key : String, after : Option[(Int, Int, String, String)], most : Int) -> sql::SqlResult[Array[(String, String, Int, Int)]] {
-  let n = sql::SqlParam::Int(pc_clamp(most))
+  let n = pc_i(pc_clamp(most))
   let of = fn(r : sql::SqlRow) -> (String, String, Int, Int) { (r.col_text(0), r.col_text(1), r.col_int(2), r.col_int(3)) }
   match after {
     None =>
     rows_typed(
       db,
       "SELECT address, pid, rank, ord FROM pc_account_rank WHERE ws = ? AND key = ? ORDER BY rank DESC, ord ASC, address ASC, pid ASC LIMIT ?",
-      [sql::SqlParam::Text(ws), sql::SqlParam::Text(key), n],
+      [pc_t(ws), pc_t(key), n],
       of,
     )
     Some((rk, o, a, p)) =>
     rows_typed(
       db,
       "SELECT address, pid, rank, ord FROM pc_account_rank WHERE ws = ? AND key = ? AND (rank < ? OR (rank = ? AND (ord, address, pid) > (?, ?, ?))) ORDER BY rank DESC, ord ASC, address ASC, pid ASC LIMIT ?",
-      [sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Int(rk), sql::SqlParam::Int(rk), sql::SqlParam::Int(o), sql::SqlParam::Text(a), sql::SqlParam::Text(p), n],
+      [pc_t(ws), pc_t(key), pc_i(rk), pc_i(rk), pc_i(o), pc_t(a), pc_t(p), n],
       of,
     )
   }
@@ -820,7 +812,7 @@ pub fn pc_ranks_of(db : sql::Sql, ws : String, key : String) -> sql::SqlResult[M
   match rows_typed(
     db,
     "SELECT address, pid, rank, ord FROM pc_account_rank WHERE ws = ? AND key = ?",
-    [sql::SqlParam::Text(ws), sql::SqlParam::Text(key)],
+    [pc_t(ws), pc_t(key)],
     fn(r : sql::SqlRow) -> (String, String, Int, Int) { (r.col_text(0), r.col_text(1), r.col_int(2), r.col_int(3)) },
   ) {
     sql::SqlResult::Ok(rs) => {
@@ -841,7 +833,7 @@ pub fn pc_ranks_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> sql
     if !out.contains(k) { out.set(k, Map::new()) }
   }
   for batch in pc_key_batches(keys, 256) {
-    match db.query_each(PC_RANKS_OF_KEYS, [sql::SqlParam::Text(ws), batch], fn(r : sql::SqlRow) -> Bool {
+    match db.query_each(PC_RANKS_OF_KEYS, [pc_t(ws), batch], fn(r : sql::SqlRow) -> Bool {
       match out.get(r.col_text(0)) {
         Some(m) => m.set(r.col_text(1) + "\n" + r.col_text(2), (r.col_int(3), r.col_int(4)))
         None => ()
@@ -860,7 +852,7 @@ pub let PC_RANKS_OF_KEYS : String = "SELECT key, address, pid, rank, ord FROM pc
 pub fn pc_put_rank(b : sql::Burst, ws : String, key : String, address : String, pid : String, rank : Int, ord : Int, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
   pc_insert(b, batch,
     PC_ACCOUNT_RANK_PUT.0, PC_ACCOUNT_RANK_PUT.1, "(?, ?, ?, ?, ?, ?)",
-    [sql::SqlParam::Text(address), sql::SqlParam::Text(pid), sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Int(rank), sql::SqlParam::Int(ord)],
+    [pc_t(address), pc_t(pid), pc_t(ws), pc_t(key), pc_i(rank), pc_i(ord)],
   )
 }
 
@@ -884,14 +876,8 @@ pub fn pc_drop_members_batch(b : sql::Burst, pairs : Array[(String, String)]) ->
   for addr in addrs {
     let pids = by_addr.get(addr).unwrap_or([])
     for batch in pc_key_batches(pids, 256) {
-      match b.run_typed("DELETE FROM pc_account_rank WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(addr), batch]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-      match b.run_typed("DELETE FROM pc_account_member WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(addr), batch]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
+      if b.run_typed("DELETE FROM pc_account_rank WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[pc_t(addr), batch]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      if b.run_typed("DELETE FROM pc_account_member WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", params=[pc_t(addr), batch]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
   }
   sql::SqlResult::Ok(())
@@ -899,33 +885,40 @@ pub fn pc_drop_members_batch(b : sql::Burst, pairs : Array[(String, String)]) ->
 
 pub fn pc_put_account(b : sql::Burst, ws : String, a : PcAccount, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
   let (ha, hp) = match a.host {
-    Some((x, y)) => (sql::SqlParam::Text(x), sql::SqlParam::Text(y))
+    Some((x, y)) => (pc_t(x), pc_t(y))
     None => (sql::SqlParam::Null, sql::SqlParam::Null)
   }
   pc_insert(b, batch,
     PC_ACCOUNT_PUT.0, PC_ACCOUNT_PUT.1, "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
-      sql::SqlParam::Text(ws), sql::SqlParam::Text(a.key), sql::SqlParam::Int(a.members), sql::SqlParam::Int(a.owners), sql::SqlParam::Text(a.rep_address), sql::SqlParam::Text(a.rep_pid), ha, hp,
-      sql::SqlParam::Int(a.order.rank), sql::SqlParam::Double(a.order.mid), sql::SqlParam::Text(a.order.title16), sql::SqlParam::Int(a.order.first), sql::SqlParam::Int(if a.look { 1 } else { 0 }), sql::SqlParam::Text(a.seed),
+      pc_t(ws), pc_t(a.key), pc_i(a.members), pc_i(a.owners), pc_t(a.rep_address), pc_t(a.rep_pid), ha, hp,
+      pc_i(a.order.rank), sql::SqlParam::Double(a.order.mid), pc_t(a.order.title16), pc_i(a.order.first), pc_i(if a.look { 1 } else { 0 }), pc_t(a.seed),
     ],
   )
 }
 
 pub fn pc_drop_account(b : sql::Burst, ws : String, key : String) -> sql::SqlResult[Int] {
-  match b.run_typed("DELETE FROM pc_account_rank WHERE ws = ? AND key = ?", params=[sql::SqlParam::Text(ws), sql::SqlParam::Text(key)]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
-  b.run_typed("DELETE FROM pc_account WHERE ws = ? AND key = ?", params=[sql::SqlParam::Text(ws), sql::SqlParam::Text(key)])
+  if b.run_typed("DELETE FROM pc_account_rank WHERE ws = ? AND key = ?", params=[pc_t(ws), pc_t(key)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  b.run_typed("DELETE FROM pc_account WHERE ws = ? AND key = ?", params=[pc_t(ws), pc_t(key)])
 }
 
 pub fn pc_clear_dirty(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
-  b.run_typed("DELETE FROM pc_dirty WHERE address = ?", params=[sql::SqlParam::Text(address)])
+  b.run_typed("DELETE FROM pc_dirty WHERE address = ?", params=[pc_t(address)])
 }
 
-/// A station marked to be read again (its link came or went, its roster's place changed).
-pub fn pc_mark_dirty(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
-  b.run_typed("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[sql::SqlParam::Text(address)])
+/// Stations marked to be read again (link or roster change), batched when multiple.
+pub fn pc_mark_dirty(b : sql::Burst, addresses : Array[String]) -> sql::SqlResult[Int] {
+  if addresses.length() == 0 { return sql::SqlResult::Ok(0) }
+  if addresses.length() == 1 {
+    return b.run_typed("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[pc_t(addresses[0])])
+  }
+  let mut n = 0
+  for batch in pc_key_batches(addresses, 256) {
+    let r = b.run_typed("INSERT OR IGNORE INTO pc_dirty (address) SELECT value FROM json_each(?)", params=[batch])
+    if r is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    if r is sql::SqlResult::Ok(k) { n += k }
+  }
+  sql::SqlResult::Ok(n)
 }
 
 /// The workspace's view said whole, of generation `gen` and the roster `roster`: its accounts counted, and those that
@@ -933,12 +926,12 @@ pub fn pc_mark_dirty(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
 pub fn pc_put_view(b : sql::Burst, ws : String, gen : Int64, roster : String) -> sql::SqlResult[Int] {
   b.run_typed(
     PC_VIEW_GEN_PUT,
-    params=[sql::SqlParam::Text(ws), sql::SqlParam::Int64(gen), sql::SqlParam::Text(roster)])
+    params=[pc_t(ws), sql::SqlParam::Int64(gen), pc_t(roster)])
 }
 
 /// How many accounts the workspace's view had as it was last written whole, and how many of them need a look.
 pub fn pc_view_counts(db : sql::Sql, ws : String) -> sql::SqlResult[(Int, Int)] {
-  match row_typed(db, "SELECT accounts, looks FROM pc_view_gen WHERE ws = ?", [sql::SqlParam::Text(ws)], fn(r : sql::SqlRow) -> (Int, Int) { (r.col_int(0), r.col_int(1)) }) {
+  match row_typed(db, "SELECT accounts, looks FROM pc_view_gen WHERE ws = ?", [pc_t(ws)], fn(r : sql::SqlRow) -> (Int, Int) { (r.col_int(0), r.col_int(1)) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or((0, 0)))
   }
@@ -947,15 +940,15 @@ pub fn pc_view_counts(db : sql::Sql, ws : String) -> sql::SqlResult[(Int, Int)] 
 /// A window of the workspace's accounts in the list's order: `most` (1 to `PC_PAGE_MOST`) after `after` (the whole
 /// place of the last of the window before), each its place.
 pub fn pc_accounts_page(db : sql::Sql, ws : String, after : Option[PcOrder], most : Int) -> sql::SqlResult[Array[PcOrder]] {
-  let n = sql::SqlParam::Int(pc_clamp(most))
+  let n = pc_i(pc_clamp(most))
   let of = fn(r : sql::SqlRow) -> PcOrder { PcOrder::{ key: r.col_text(0), rank: r.col_int(1), mid: r.col_double(2), title16: r.col_text(3), first: r.col_int(4) } }
   match after {
-    None => rows_typed(db, "SELECT key, grp_rank, mid, title16, first FROM pc_account WHERE ws = ? ORDER BY grp_rank, mid, title16, first, key LIMIT ?", [sql::SqlParam::Text(ws), n], of)
+    None => rows_typed(db, "SELECT key, grp_rank, mid, title16, first FROM pc_account WHERE ws = ? ORDER BY grp_rank, mid, title16, first, key LIMIT ?", [pc_t(ws), n], of)
     Some(o) =>
     rows_typed(
       db,
       "SELECT key, grp_rank, mid, title16, first FROM pc_account WHERE ws = ? AND (grp_rank, mid, title16, first, key) > (?, ?, ?, ?, ?) ORDER BY grp_rank, mid, title16, first, key LIMIT ?",
-      [sql::SqlParam::Text(ws), sql::SqlParam::Int(o.rank), sql::SqlParam::Double(o.mid), sql::SqlParam::Text(o.title16), sql::SqlParam::Int(o.first), sql::SqlParam::Text(o.key), n],
+      [pc_t(ws), pc_i(o.rank), sql::SqlParam::Double(o.mid), pc_t(o.title16), pc_i(o.first), pc_t(o.key), n],
       of,
     )
   }
@@ -972,7 +965,7 @@ pub struct PcListedAccount {
 /// A page of the list as `pc_accounts_page` reads it (the same order and place after `after`, by its index), each
 /// account's row beside its place, without reading profiles for accounts the caller can reuse.
 pub fn pc_accounts_page_rows(db : sql::Sql, ws : String, after : Option[PcOrder], most : Int) -> sql::SqlResult[Array[PcListedAccount]] {
-  let n = sql::SqlParam::Int(pc_clamp(most))
+  let n = pc_i(pc_clamp(most))
   let cols = "SELECT a.key, a.grp_rank, a.mid, a.title16, a.first, a.rep_address, a.rep_pid, a.seed FROM pc_account AS a WHERE a.ws = ?"
   let of = fn(r : sql::SqlRow) -> PcListedAccount {
     PcListedAccount::{
@@ -981,12 +974,12 @@ pub fn pc_accounts_page_rows(db : sql::Sql, ws : String, after : Option[PcOrder]
     }
   }
   match after {
-    None => rows_typed(db, cols + " ORDER BY a.grp_rank, a.mid, a.title16, a.first, a.key LIMIT ?", [sql::SqlParam::Text(ws), n], of)
+    None => rows_typed(db, cols + " ORDER BY a.grp_rank, a.mid, a.title16, a.first, a.key LIMIT ?", [pc_t(ws), n], of)
     Some(o) =>
     rows_typed(
       db,
       cols + " AND (a.grp_rank, a.mid, a.title16, a.first, a.key) > (?, ?, ?, ?, ?) ORDER BY a.grp_rank, a.mid, a.title16, a.first, a.key LIMIT ?",
-      [sql::SqlParam::Text(ws), sql::SqlParam::Int(o.rank), sql::SqlParam::Double(o.mid), sql::SqlParam::Text(o.title16), sql::SqlParam::Int(o.first), sql::SqlParam::Text(o.key), n],
+      [pc_t(ws), pc_i(o.rank), sql::SqlParam::Double(o.mid), pc_t(o.title16), pc_i(o.first), pc_t(o.key), n],
       of,
     )
   }
@@ -1005,7 +998,7 @@ pub fn pc_profiles_by_pairs(db : sql::Sql, pairs : Array[(String, String)], raw 
       batch.push(base_codec::json_arr([base_codec::json_str(a), base_codec::json_str(p)]))
       i += 1
     }
-    match db.query_each(q, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(batch)))], fn(r : sql::SqlRow) -> Bool {
+    match db.query_each(q, [pc_t(base_codec::json_stringify(base_codec::json_arr(batch)))], fn(r : sql::SqlRow) -> Bool {
       out.push((r.col_text(0), r.col_text(1), r.col_text(2), if raw { Some(r.col_text(3)) } else { None }))
       true
     }) {
@@ -1018,7 +1011,7 @@ pub fn pc_profiles_by_pairs(db : sql::Sql, pairs : Array[(String, String)], raw 
 
 /// The stations a profile's share allows by name (its `allow`, whole: the account's own list).
 pub fn pc_allowed_of(db : sql::Sql, address : String, pid : String) -> sql::SqlResult[Array[String]] {
-  pc_text_rows(db, "SELECT station FROM pc_share_allow WHERE address = ? AND pid = ? ORDER BY address, pid, station", [sql::SqlParam::Text(address), sql::SqlParam::Text(pid)])
+  pc_text_rows(db, "SELECT station FROM pc_share_allow WHERE address = ? AND pid = ? ORDER BY address, pid, station", [pc_t(address), pc_t(pid)])
 }
 
 /// What the workspace keeps of its roster let go of (its roster changed: a station come, gone or joined otherwise, or
@@ -1034,10 +1027,7 @@ pub fn pc_forget_ws_roster(b : sql::Burst, ws : String) -> sql::SqlResult[Unit] 
     "DELETE FROM pc_account WHERE ws = ?",
     "DELETE FROM pc_account_rank WHERE ws = ?",
   ] {
-    match b.run_typed(q, params=[sql::SqlParam::Text(ws)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    if b.run_typed(q, params=[pc_t(ws)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   for q in [
     "DELETE FROM pc_account_member WHERE address > ? AND address < ?",
@@ -1045,10 +1035,7 @@ pub fn pc_forget_ws_roster(b : sql::Burst, ws : String) -> sql::SqlResult[Unit] 
     "DELETE FROM pc_machine_login WHERE address > ? AND address < ?",
     "DELETE FROM pc_unread WHERE address > ? AND address < ?",
   ] {
-    match b.run_typed(q, params=range) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
+    if b.run_typed(q, params=range) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   sql::SqlResult::Ok(())
 }
@@ -1077,11 +1064,8 @@ pub fn pc_kept_station_addresses(db : sql::Sql, ws : String) -> sql::SqlResult[A
 /// Every profile station `address` keeps let go of, with whom their shares allow (any such row of a profile not kept
 /// too): two statements however many it has.
 pub fn pc_drop_station_profiles(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
-  match b.run_typed("DELETE FROM pc_share_allow WHERE address = ?", params=[sql::SqlParam::Text(address)]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
-  }
-  b.run_typed("DELETE FROM pc_profile WHERE address = ?", params=[sql::SqlParam::Text(address)])
+  if b.run_typed("DELETE FROM pc_share_allow WHERE address = ?", params=[pc_t(address)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  b.run_typed("DELETE FROM pc_profile WHERE address = ?", params=[pc_t(address)])
 }
 
 /// Keep the patch guard and the SQL slice on the same set of fields.
@@ -1132,7 +1116,7 @@ pub fn pc_station_overview_slice(db : sql::Sql, address : String) -> sql::SqlRes
     let body = "CASE WHEN EXISTS(SELECT 1 FROM station_overview_field WHERE address=?1 AND field IN ('connects','machineLogins','mesh')) AND json_type(json)='object' THEN jsonb_remove(jsonb_set(json," + puts.join(",") + ")," + drops.join(",") + ") ELSE jsonb(json) END"
     ov_mesh_head + "raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN " + body + " END AS jb FROM station WHERE address = ?1 AND kind = 'overview') SELECT " + projection
   }
-  match row_typed(db, query, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+  match row_typed(db, query, [pc_t(address)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => sql::SqlResult::Ok(found.unwrap_or(None))
   }

@@ -1054,11 +1054,42 @@ static uint64_t read_pe_build_number(const wchar_t *exe_path) {
 static int run_hidden_ex(const wchar_t *command, DWORD ms, DWORD *start_err, int *timed_out, char *err_buf, size_t err_cap);
 static int run_hidden(const wchar_t *command, DWORD ms);
 
+static int install_path_separator(wchar_t c) {
+  return c == L'\\' || c == L'/';
+}
+
+// An update started from a launcher slot can pass its running directory as /D=.
+static int normalize_install_dir(const wchar_t *src, wchar_t *dst, size_t cap) {
+  const size_t releases_len = sizeof(L"releases") / sizeof(wchar_t) - 1;
+  const size_t suffix_len = sizeof(L"\\releases\\current") / sizeof(wchar_t) - 1;
+  size_t len = wcslen(src);
+  if (!len || len >= cap) return 0;
+  wmemcpy(dst, src, len + 1);
+
+  while (len > 1 && install_path_separator(dst[len - 1]) && dst[len - 2] != L':') {
+    dst[--len] = 0;
+  }
+  if (len > suffix_len) {
+    wchar_t *suffix = dst + len - suffix_len;
+    if (install_path_separator(suffix[0]) &&
+        !_wcsnicmp(suffix + 1, L"releases", releases_len) &&
+        install_path_separator(suffix[1 + releases_len]) &&
+        !_wcsicmp(suffix + 2 + releases_len, L"current")) {
+      if (suffix[-1] == L':') *suffix++ = L'\\';
+      *suffix = 0;
+    }
+  }
+  return 1;
+}
+
 static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wait_pid) {
   wchar_t local[MAX_PATH], key[256], path[MAX_PATH * 2];
   known(&FOLDERID_LocalAppData, local);
   if (dir_given) {
-    lstrcpynW(install_dir, dir_given, MAX_PATH);
+    if (!normalize_install_dir(dir_given, install_dir, MAX_PATH)) {
+      say(L"invalid /D= install directory");
+      return 1;
+    }
   } else {
     _snwprintf(install_dir, MAX_PATH, L"%ls\\Programs\\%ls", local, dir_name);
   }

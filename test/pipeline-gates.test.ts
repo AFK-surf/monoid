@@ -4272,7 +4272,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
   assert.match(prewarmScript, /if \[ "\$rc" -ne 0 \] && \[ "\$rc" -ne 124 \]; then[\s\S]*?exit 1/);
   assert.match(prewarmScript, /taskkill \/\/F/);
   assert.match(prewarmScript, /-newer "\$RUNNER_TEMP\/cas-build-start"/);
-  assert.match(prewarmScript, /cache pack-ci --drop-ssa --drop-testbin --drop-bin "\$\{used_since\[@\]\}"/);
+  assert.match(prewarmScript, /cache pack-ci --drop-ssa --drop-testbin --drop-bin "\$\{used_since\[@\]\}"[\s\S]*?--max-mb "\$\{PION_PACK_MAX_MB:-400\}"/);
   assert.match(prewarmScript, /if \[ "\$rc" -eq 0 \]; then\s+used_since=\(--used-since "\$JOB_START_EPOCH"\)/);
   assert.doesNotMatch(prewarmScript, /check-native-host\.sh|fetch-webview2|win_native_tests|zstd/);
 
@@ -4284,8 +4284,8 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
 
   const gate = jobBlock(pionUi, "pion-ui-gate");
   for (const [hostJob, coldJob, arch, cap, gateEnv] of [
-    ["pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "400", "RES_HOST_WIN_COLD_CAS"],
-    ["pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "400", "RES_HOST_WIN_ARM64_COLD_CAS"],
+    ["pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "1024", "RES_HOST_WIN_COLD_CAS"],
+    ["pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "1024", "RES_HOST_WIN_ARM64_COLD_CAS"],
   ] as const) {
     const cold = jobBlock(pionUi, coldJob);
     assert.match(cold, /timeout-minutes:\s*3\b/, coldJob);

@@ -694,10 +694,11 @@ fn level_place_with(
   // have evicted since it was named, asked for again once)
   let send = fn(hash : String, transcript : Bool, chunk : Bool, source : Option[String]) -> Result[Unit, Failed] {
     let path = match source { Some(p) => p; None => { missing += 1; return Ok(()) } }
+    if !transcript && own.files.get(hash).unwrap_or(0L) > PLACE_MOST.to_int64() { missing += 1; return Ok(()) }
     // (a file changed since the export named it, or one that cannot be read, is not sent: missing; a transcript's chunk
     // the cache evicted since is asked for again, made again; one still gone was folded into a newer head, which is gone
     // on with, places.ts `isSkippableSendFileError`)
-    let read = fn(p : String) -> Result[Option[Bytes], String] { read_verified_own(p, hash, PLACE_MOST) }
+    let read = fn(p : String) -> Result[Option[Bytes], String] { read_verified_own(p, hash, PLACE_MOST, data=data, stopped=Some(stopped)) }
     let first = match read(path) {
       Ok(None) if chunk => match sources([hash]) {
         Ok(m) => match m.get(hash) { Some(again) => read(again); None => Ok(None) }
@@ -710,7 +711,7 @@ fn level_place_with(
       Ok(None) if transcript => return Err(fail("ENOENT: " + path))
       Ok(None) => { missing += 1; return Ok(()) }
       // (a link, non-file, or hash mismatch since export is not sent, as one gone; other read errors fail the level)
-      Err(e) if e.starts_with("a link") || e.starts_with("not a file") || e.starts_with("hash mismatch") => { missing += 1; return Ok(()) }
+      Err(e) if e.starts_with("a link") || e.starts_with("not a file") || e.starts_with("hash mismatch") || (!transcript && (e.starts_with(COLD_ARCHIVE_UNREADABLE_PREFIX) || e == "too large")) => { missing += 1; return Ok(()) }
       Err(e) => return Err(fail(e))
     }
     let _ = ask(req("replica.put", ws, origin, [("kind",base_codec::json_str("file")),("name",base_codec::json_str(hash))]), Some(bytes))?

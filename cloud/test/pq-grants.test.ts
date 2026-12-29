@@ -100,6 +100,17 @@ describe("Cloud PQ grants & workerd ML-DSA-87 locks", () => {
       true,
     );
 
+    // Either is issued when it was decided, whenever it is signed, and lasts from then, or until its limit where sooner.
+    const decided = 1_800_000_000;
+    for (const alg of ["EdDSA", GRANT_MLDSA87_ALG] as const) {
+      for (const [limit, expires] of [[undefined, decided + 30 * 86400], [decided + 60, decided + 60]] as const) {
+        const made = await signCredential(env, claims, alg, limit, decided);
+        const { iat, exp } = JSON.parse(Buffer.from(decodeBase64UrlStrict(made.credential.split(".")[1]!)!).toString("utf8")) as { iat: number; exp: number };
+        assert.deepEqual([iat, exp, made.issued_at, made.expires_at], [decided, expires, decided, expires], alg);
+      }
+      await assert.rejects(signCredential(env, claims, alg, decided, decided), /^Error: forbidden$/);
+    }
+
     // Tampered ML-DSA-87 signature MUST fail
     const tamperedSig = (parts[2]!.startsWith("A") ? "B" : "A") + parts[2]!.slice(1);
     assert.equal(

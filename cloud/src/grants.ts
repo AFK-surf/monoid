@@ -202,16 +202,18 @@ export function grantKeys(env: Env): { keys: (JWK | GrantMldsa87Jwk)[] } {
 /**
  * A member's credential, for MEMBER_TTL_SEC; or until `maxExpiresAt` (seconds) where that is sooner: a member let into an
  * org's workspace only by rules that end holds none past the last of them (directory/orgs.ts `credentialLimit`).
+ * `issuedAt` (seconds) is when the Directory decided it (directory.ts `credentialDevice`): a revocation made since covers
+ * it, however late or by whatever clock it is signed.
  */
 export async function signCredential(
   env: Env,
   claims: MemberClaims,
   alg: GrantAlg = "EdDSA",
   maxExpiresAt?: number,
+  issuedAt = nowSeconds(),
 ): Promise<{ credential: string; issued_at: number; expires_at: number }> {
-  const now = nowSeconds();
-  const expires = maxExpiresAt !== undefined ? Math.min(now + MEMBER_TTL_SEC, maxExpiresAt) : now + MEMBER_TTL_SEC;
-  if (expires <= now) fail(403, "forbidden");
+  const expires = maxExpiresAt !== undefined ? Math.min(issuedAt + MEMBER_TTL_SEC, maxExpiresAt) : issuedAt + MEMBER_TTL_SEC;
+  if (expires <= issuedAt) fail(403, "forbidden");
   const { sub, no_dl, ...rest } = claims;
   const payload = no_dl === true ? { ...rest, no_dl: true as const } : rest;
   if (alg === GRANT_MLDSA87_ALG) {
@@ -219,10 +221,10 @@ export async function signCredential(
       ...payload,
       iss: CREDENTIAL_ISSUER,
       sub,
-      iat: now,
+      iat: issuedAt,
       exp: expires,
     });
-    return { credential, issued_at: now, expires_at: expires };
+    return { credential, issued_at: issuedAt, expires_at: expires };
   }
   const jwk = privateJwk(env);
   const key = await importJWK(jwk, "EdDSA");
@@ -230,10 +232,10 @@ export async function signCredential(
     .setProtectedHeader({ alg: "EdDSA", typ: "stillfail-member+jwt", kid: jwk.kid })
     .setIssuer(CREDENTIAL_ISSUER)
     .setSubject(sub)
-    .setIssuedAt(now)
+    .setIssuedAt(issuedAt)
     .setExpirationTime(expires)
     .sign(key);
-  return { credential, issued_at: now, expires_at: expires };
+  return { credential, issued_at: issuedAt, expires_at: expires };
 }
 
 /**

@@ -603,6 +603,7 @@ fn requeue_zero_output_failed_turn(
               }
             }
             l.batches.clear()
+            owner.notices.rest_again(key, turn)
             deliveries = d
             letters = lt
             notices = n
@@ -738,11 +739,8 @@ fn pending_input_arrived_after(db : sql_db::Db, owner : TurnOwner, key : String,
   match owner.notices.pending.get(key) {
     Some(xs) => {
       for n in xs {
-        if use_held_mem {
-          if n.held_turn != held_turn && (n.at <= 0L || n.at >= ended_at) { return Ok(true) }
-        } else if n.at <= 0L || n.at > ended_at {
-          return Ok(true)
-        }
+        // (one that rests begins nothing: notices_rest.pion)
+        if !owner.notices.rests(key, n.told()) && (n.at <= 0L || (if use_held_mem { n.at >= ended_at } else { n.at > ended_at })) { return Ok(true) }
       }
     }
     None => ()

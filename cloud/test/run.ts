@@ -35,6 +35,7 @@ const FILE_WEIGHT_MS: Record<string, number> = {
   "test/provision-keys.test.ts": 6000,
   "test/rigs.test.ts": 6000,
   "test/admin-scale.test.ts": 6000,
+  "test/directory-scale.test.ts": 6000,
   "test/telemetry.test.ts": 5500,
   "test/key-revocation.test.ts": 5000,
   "test/org-hardening.test.ts": 5000,

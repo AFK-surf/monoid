@@ -52,14 +52,10 @@ pub let COPY_DELETIONS_DDL : String = "CREATE TABLE IF NOT EXISTS copy_deletions
 
 // What the station tells its agents, until they read it (host_sessions `notices_kept.pion`). A row's id is never given
 // again: a hand-over names by it what waits. `pending_call`: it stands in for the answer of a call not over.
-pub let STATION_NOTICES_DDL : String = "CREATE TABLE IF NOT EXISTS station_notices (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, at INTEGER NOT NULL, run TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, turn TEXT, name TEXT, given_at INTEGER, written INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, pending_call INTEGER NOT NULL DEFAULT 0, held_turn TEXT);"
+pub let STATION_NOTICES_DDL : String = "CREATE TABLE IF NOT EXISTS station_notices (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, at INTEGER NOT NULL, run TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, turn TEXT, name TEXT, given_at INTEGER, written INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, pending_call INTEGER NOT NULL DEFAULT 0);"
 
 // Partial index over live non-empty session workspaces for process argument lookup (`#16705`).
 pub let SESSIONS_LIVE_WORKSPACE_DDL : String = "CREATE INDEX IF NOT EXISTS sessions_live_workspace ON sessions (workspace, key) WHERE archived_at IS NULL AND workspace <> '';"
-
-// What the leaders of chats are owed of how the chats' turns ended (job_runs `opener_owed.pion`), by leader, chat and end:
-// where a chat and its leader are (`opened_chats`) says nothing of it.
-pub let OPENER_OWED_DDL : String = "CREATE TABLE IF NOT EXISTS opener_owed (parent TEXT NOT NULL, child TEXT NOT NULL, id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('owed', 'passed', 'read')), state TEXT NOT NULL, words TEXT NOT NULL, at INTEGER NOT NULL, more INTEGER NOT NULL DEFAULT 0, over INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, turn TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', given_at INTEGER NOT NULL DEFAULT 0, written INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (parent, child, id));"
 
 pub let OPENER_OWED_WAITS_DDL : String = "CREATE INDEX IF NOT EXISTS opener_owed_waits ON opener_owed (parent, child) WHERE stage = 'owed';"
 
@@ -767,7 +763,7 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
       "CREATE INDEX IF NOT EXISTS opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);",
     ),
   )
-  units.push(core_table("opener_owed", OPENER_OWED_DDL))
+  units.push(core_table("opener_owed", job_runs::OPENER_OWED_DDL))
   units.push(core_index("opener_owed_waits", OPENER_OWED_WAITS_DDL))
   units.push(core_trigger("opener_owed_let_go", OPENER_OWED_LET_GO_DDL))
   units.push(

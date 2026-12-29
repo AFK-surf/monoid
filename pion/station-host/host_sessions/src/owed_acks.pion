@@ -56,11 +56,16 @@ fn owed_ack_name(kind : OwedAckKind) -> String {
   }
 }
 
-fn OwedAck::put_off(self : OwedAck, now_mono_ms : Int64) -> Unit {
+// How long after so many tries the next is made.
+fn owed_ack_wait(tries : Int) -> Int64 {
   let mut wait = OWED_ACK_FIRST_MS
-  for _ in 0..<self.tries { if wait < OWED_ACK_MOST_MS { wait = wait * 2L } }
+  for _ in 0..<tries { if wait < OWED_ACK_MOST_MS { wait = wait * 2L } }
+  if wait < OWED_ACK_MOST_MS { wait } else { OWED_ACK_MOST_MS }
+}
+
+fn OwedAck::put_off(self : OwedAck, now_mono_ms : Int64) -> Unit {
+  self.due_mono_ms = now_mono_ms + owed_ack_wait(self.tries)
   self.tries += 1
-  self.due_mono_ms = now_mono_ms + (if wait < OWED_ACK_MOST_MS { wait } else { OWED_ACK_MOST_MS })
 }
 
 fn OwedAcks::owe(self : OwedAcks, key : String, turn : String, kind : OwedAckKind, at_ms : Int64, now_mono_ms : Int64) -> Unit {

@@ -128,6 +128,8 @@ struct LockWrites {
   // how each workspace's own ask went (notified, cooled, failed) and each one's read of the asks numbered as it began
   newcomer_said : Map[String, (Int, Bool, Bool)]
   newcomer_reading : Map[String, Bool]
+  // Parsed `workspace_pref(ws, "lockLogs")` guarded by `workspace_pref` generation and rollback count.
+  moved_logs_cache : store::DbKeyedCache[Array[MovedLog]]
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -193,6 +195,7 @@ fn LockWrites::new() -> LockWrites {
     newcomer_asked: Map::new(),
     newcomer_said: Map::new(),
     newcomer_reading: Map::new(),
+    moved_logs_cache: store::DbKeyedCache::new(["workspace_pref"], max_entries=16),
   }
 }
 
@@ -221,6 +224,7 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.personal = PersonalState::new()
   self.personal_pin_view = None
   self.verified.forget_here()
+  self.moved_logs_cache.clear()
   // (the reads of the devices that came under the account before end with it: their answers given to nobody, kept nowhere)
   self.seen_reads.clear()
   self.seen_of.clear()

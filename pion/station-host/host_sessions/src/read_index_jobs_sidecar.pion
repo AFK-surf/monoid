@@ -204,8 +204,7 @@ fn emit_jobs_sidecar_build_log(
 }
 
 fn ReadIndexBuilder::jobs_sidecar_keep_open_on_idle(self : ReadIndexBuilder) -> Bool {
-  if self.fg_writes.load() <= 0 ||
-  self.handover_open.load() == 0 ||
+  if self.handover_open.load() == 0 ||
   host_runtime::cancelled(self.stop) ||
   host_runtime::cancelled(self.parent_stop) {
     return false
@@ -614,9 +613,14 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
       } else {
         state.ckpt_count = state.ckpt_count + 1
         let (ckpt_rc, ckpt_log, ckpt_done) = sc_db.wal_checkpoint_truncate()
-        ckpt_rc == 0 && ckpt_log == ckpt_done
+        ckpt_rc == 0 && ((ckpt_log >= 0 && ckpt_log == ckpt_done) || (ckpt_log < 0 && ckpt_done < 0))
       }
       let fid = sc_db.opened_file_id().unwrap_or("")
+      let mut sync_ok = false
+      if !skip_ckpt_fsync && ckpt_ok && fid != "" && sql_db::file_id_of(path) == Some(fid) && !builders_search::is_sidecar_suspect(path, fid) {
+        state.fsync_count = state.fsync_count + 1
+        sync_ok = sc_db.sync_main()
+      }
       state.close_db()
       if fid == "" || sql_db::file_id_of(path) != Some(fid) {
         return Ok(state.rebuild(dir, now, true))
@@ -631,8 +635,7 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
       }
       let mut sealed_ok = false
       if was_new {
-        state.fsync_count = state.fsync_count + 1
-        if !sql_db::fsync_file(path) {
+        if !sync_ok {
           emit_jobs_sidecar_build_log(w_opt, log_fn, "rebuild", "sidecar_error", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
           return Ok(state.rebuild(dir, now, true))
         }
@@ -657,13 +660,10 @@ fn ReadIndexBuilder::step_jobs_search_sidecar(
         }
         builders_search::mark_sidecar_verified(path, fid)
       } else {
-        if ckpt_ok {
-          state.fsync_count = state.fsync_count + 1
-          if sql_db::fsync_file(path) {
-            match meta_crc_opt {
-              Some(crc) => sealed_ok = builders_search::write_jobs_sidecar_seal(path, fid, crc).is_ok()
-              None => ()
-            }
+        if ckpt_ok && sync_ok {
+          match meta_crc_opt {
+            Some(crc) => sealed_ok = builders_search::write_jobs_sidecar_seal(path, fid, crc).is_ok()
+            None => ()
           }
         }
         builders_search::mark_sidecar_verified(path, fid)

@@ -691,6 +691,18 @@ export class DirectoryStations {
     }
   }
 
+  /**
+   * The second a credential decided now is issued in, by this object's clock, as the revocations' are. Its Worker signs it
+   * later and by another clock: dated there, one decided just before its person was taken out could come out issued after
+   * it, and let them in for the 30 days it lasts. In the very second of a revocation stations would refuse it (`at`
+   * covers that second whole), so none is given then: the device asks again and is given one of the next second.
+   */
+  credentialIssuedAt(sub: string, workspace: string): number {
+    const now = nowSeconds();
+    if (this.#db.one("SELECT 1 AS x FROM revocations WHERE workspace = ? AND kind = 'sub' AND id = ? AND at >= ?", workspace, sub, now)) fail(503, "credential_cooldown");
+    return now;
+  }
+
   /** Sessions signed out (all of an account's with none named): their credentials go, in every workspace of the account. */
   async revokeSessions(sub: string, sids: string[] | null): Promise<void> {
     for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) {

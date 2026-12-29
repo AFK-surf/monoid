@@ -664,3 +664,648 @@ test "transcript anew drain sync: drop_stations resets anew_pending_loaded_db so
   r.stands("birch 0-39", "converged after drop_stations reconnect on same db.id")
   r.over()
 }
+
+let TADS_DROP_SQL : String = "DELETE FROM transcript WHERE station = ?1 AND session = ?2 AND i IN (SELECT i FROM transcript WHERE station = ?1 AND session = ?2 ORDER BY i LIMIT ?3)"
+
+fn tads_param_int(args : base_codec::Json, idx : Int) -> Int {
+  match base_codec::json_get(args, "params") {
+    Some(base_codec::Json::Arr(ps)) if ps.length() > idx =>
+    match ps[idx] {
+      base_codec::Json::Num(v, _) => v.to_int()
+      _ => -1
+    }
+    _ => -1
+  }
+}
+
+fn tads_preempt_json() -> base_codec::Json {
+  base_codec::json_obj([
+    ("preempted", base_codec::json_obj([
+      ("by", base_codec::json_str("steps")),
+      ("steps", base_codec::json_int(1)),
+      ("ms", base_codec::json_int(0)),
+      ("fp", base_codec::json_str("drop")),
+    ])),
+  ])
+}
+
+fn tads_wrapped_rig(
+  n : Int,
+  ask_fn : (sqlite_shell::SqliteShell, String, base_codec::Json) -> shell::AskResult,
+) -> TanRig {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let wrapped = shell::Shell::stood_in(
+    rt,
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult { ask_fn(sh, op, args) },
+    fn(sz : Int) -> Bytes { Bytes::new(sz) },
+  )
+  let station = TrStation::new()
+  let replies : Array[String] = []
+  seed_empty_account(sh, "transcript-anew")
+  let core = tr_core_on(rt, station, ems_ok(store::open_account_db(wrapped, "transcript-anew")).db)
+  core.event_sink = Some(fn(ev : protocol::CoreEvent, _gen : Option[protocol::WireOutGen]) -> Bool {
+    replies.push(protocol::encode_core_event(ev).0)
+    true
+  })
+  core.events.start(rt)
+  let _ = rt.run_ready()
+  TanRig::{ rt, sh, station, core, word: "alder", n, said: n, anew: 0L, made: Map::new(), replies }
+}
+
+fn tads_step_to_drop(r : TanRig, drop_limits : Array[Int], want_len : Int, max_ticks : Int = 4) -> Bool {
+  if drop_limits.length() >= want_len {
+    return false
+  }
+  let mut drained = false
+  for _ in 0..<max_ticks {
+    let (d, _) = tads_tick_one(r)
+    drained = d
+    if drop_limits.length() >= want_len || drained { break }
+  }
+  drained
+}
+
+fn tads_drain_turns_max(r : TanRig, cap : Int) -> Int {
+  let mut turns = 0
+  while true {
+    tr_must(turns < cap, "drain ready queue must terminate within " + cap.to_string() + " turns")
+    let (drained, _) = tads_tick_one(r)
+    turns += 1
+    if drained { break }
+  }
+  vs_tally(r.core)
+  turns
+}
+
+test "transcript anew drain sync: Out halves 256 -> 1 with clean rollback, force_one breaks chunk=1 livelock and resets" {
+  let begin_ms : Array[Int64] = []
+  let begin_give_way : Array[Bool] = []
+  let drop_limits : Array[Int] = []
+  let drop_budgeted : Array[Bool] = []
+  let pending_preempt = [false]
+  let preempt_left = [9]
+  let in_step = [false]
+  let r = tads_wrapped_rig(260, fn(sh, op, args) {
+    if op == "sql.begin" {
+      match base_codec::json_get(args, "budget") {
+        Some(b) => {
+          in_step[0] = true
+          match base_codec::json_get(b, "ms") {
+            Some(base_codec::Json::Num(v, _)) => begin_ms.push(v.to_int64())
+            _ => begin_ms.push(-1L)
+          }
+          match base_codec::json_get(b, "yield") {
+            Some(base_codec::Json::Bool(gw)) => begin_give_way.push(gw)
+            _ => begin_give_way.push(false)
+          }
+        }
+        None => ()
+      }
+      return sh.sh.ask(op, args)
+    }
+    if op == "sql.run" {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if q == TADS_DROP_SQL {
+        drop_limits.push(tads_param_int(args, 2))
+        drop_budgeted.push(in_step[0])
+        let res = sh.sh.ask(op, args)
+        if preempt_left[0] > 0 && (res is shell::AskResult::Ok(_)) {
+          preempt_left[0] -= 1
+          pending_preempt[0] = true
+          return shell::AskResult::Err(shell::ShellError::{
+            message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"drop\"}",
+          })
+        }
+        return res
+      }
+    }
+    if op == "sql.end" {
+      in_step[0] = false
+      if pending_preempt[0] {
+        pending_preempt[0] = false
+        let _ = sh.sh.ask(op, args)
+        return shell::AskResult::Ok(tads_preempt_json())
+      }
+    }
+    sh.sh.ask(op, args)
+  })
+  tads_seed_old(r, 260)
+  r.says()
+  r.shows(1)
+  let tkey = tk(tr_st(), "k1")
+  let grown0 = r.core.transcript_grown(tr_st(), "k1")
+  r.written("birch", 20)
+  r.says()
+  let at = r.waits_one("anew adaptive halving")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+
+  // First 9 attempts trigger Out on 256, 128, 64, 32, 16, 8, 4, 2, 1.
+  let want_halving = [256, 128, 64, 32, 16, 8, 4, 2, 1]
+  for i in 0..<want_halving.length() {
+    let drained = tads_step_to_drop(r, drop_limits, i + 1)
+    tr_must(!drained, "Out at chunk=" + want_halving[i].to_string() + " must schedule retry")
+    let last_lim = if drop_limits.length() > 0 { drop_limits[drop_limits.length() - 1] } else { -1 }
+    tr_must(drop_limits.length() == i + 1 && drop_limits[i] == want_halving[i], "attempt " + i.to_string() + " limit mismatch: len=" + drop_limits.length().to_string() + " last=" + last_lim.to_string() + " want=" + want_halving[i].to_string())
+    tr_must(drop_budgeted[i], "preempted attempt " + i.to_string() + " ran under budget")
+    tr_must(tads_count(r.core.db) == 260L, "rollback leaves all 260 rows intact")
+    tr_must(r.core.transcript_grown(tr_st(), "k1") == grown0, "Out must not decrement grown")
+    tr_must(r.core.transcripts.room.evicted.get(tkey) != Some(true), "Out must not mark RAM evicted=true")
+    tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "Out must leave DB evicted=0")
+    tr_must(r.writing() == 0L, "Out must leave anew_held=0")
+  }
+  // 10th attempt must run unbudgeted (force_one=true) with limit=1 and succeed.
+  let drained10 = tads_step_to_drop(r, drop_limits, 10)
+  tr_must(!drained10, "force_one deletes 1 of 260 rows and yields")
+  tr_must(drop_limits.length() == 10 && drop_limits[9] == 1 && !drop_budgeted[9], "10th attempt ran unbudgeted force_one with limit=1: len=" + drop_limits.length().to_string())
+  tr_must(tads_count(r.core.db) == 259L, "force_one deleted 1 row")
+  tr_must(r.core.transcript_grown(tr_st(), "k1") == grown0 - 1, "grown decremented by 1 after force_one")
+  tr_must(r.core.transcripts.room.evicted.get(tkey) == Some(true), "RAM evicted set after committed force_one")
+
+  // 11th attempt must reset force_one=false and return to budgeted limit=1.
+  let drained11 = tads_step_to_drop(r, drop_limits, 11)
+  tr_must(!drained11, "11th attempt yields with 258 rows left")
+  tr_must(drop_limits.length() == 11 && drop_limits[10] == 1 && drop_budgeted[10], "force_one reset back to budgeted limit=1: len=" + drop_limits.length().to_string())
+  tr_must(tads_count(r.core.db) == 258L, "11th attempt deleted 1 row")
+
+  // Every budgeted sql.begin used ms=8 and give_way=true (native).
+  tr_must(begin_ms.length() == 10, "10 budgeted begins so far: got " + begin_ms.length().to_string())
+  for i in 0..<begin_ms.length() {
+    tr_must(begin_ms[i] == store::TRANSCRIPT_ANEW_STEP_MS && begin_give_way[i], "native budget must be 8ms give_way=true")
+  }
+
+  let _ = tads_drain_turns_max(r, 400)
+  r.settles()
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted cleared after drain")
+  tr_must(store::transcript_anew_pending(r.core.db) is sql::SqlResult::Ok(ps) && ps.length() == 0, "drain marker cleared")
+  tr_must(r.writing() == r.anew, "anew_held updated after drain")
+  tr_must(r.core.transcript_grown(tr_st(), "k1") == grown0 + (20 - 260), "grown matches exact final delta")
+  r.stands("birch 0-19", "converged after full halving and force_one")
+  r.over()
+}
+
+test "transcript anew drain sync: Out followed by higher anew', drop_stations, or read_only aborts cleanly" {
+  // 1) Higher anew' after Out preempts before next retry turn.
+  let p1 = [true]
+  let pend1 = [false]
+  let r1 = tads_wrapped_rig(400, fn(sh, op, args) {
+    if op == "sql.run" {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if q == TADS_DROP_SQL && p1[0] {
+        p1[0] = false
+        let res = sh.sh.ask(op, args)
+        if res is shell::AskResult::Ok(_) {
+          pend1[0] = true
+          return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"drop\"}" })
+        }
+        return res
+      }
+    }
+    if op == "sql.end" && pend1[0] {
+      pend1[0] = false
+      let _ = sh.sh.ask(op, args)
+      return shell::AskResult::Ok(tads_preempt_json())
+    }
+    sh.sh.ask(op, args)
+  })
+  tads_seed_old(r1, 400)
+  r1.says()
+  r1.shows(1)
+  r1.written("birch", 30)
+  r1.says()
+  let at1 = r1.waits_one("first anew before Out")
+  r1.station.answer_at(at1, 200, r1.page(r1.station.asked[at1].1))
+  let _ = tads_tick_one(r1)
+  tr_must(tads_count(r1.core.db) == 400L, "Out rolled back chunk 1")
+  r1.written("cedar", 15)
+  let second_anew = r1.anew
+  r1.core.note_transcript_anew(tr_st(), "k1", second_anew)
+  let _ = tads_drain_turns(r1)
+  tr_must(r1.writing() == 0L, "old gen aborted after Out")
+  let at2 = r1.waits_one("refetch for newer anew'")
+  r1.station.answer_at(at2, 200, r1.page(r1.station.asked[at2].1))
+  let _ = tads_drain_turns(r1)
+  r1.settles()
+  tr_must(r1.writing() == second_anew, "converged to newer anew'")
+  r1.stands("cedar 0-14", "newer anew' after Out")
+  r1.over()
+
+  // 2) drop_stations after Out leaves all rows intact and fails waiters auth_stale.
+  let p2 = [true]
+  let pend2 = [false]
+  let r2 = tads_wrapped_rig(400, fn(sh, op, args) {
+    if op == "sql.run" {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if q == TADS_DROP_SQL && p2[0] {
+        p2[0] = false
+        let res = sh.sh.ask(op, args)
+        if res is shell::AskResult::Ok(_) {
+          pend2[0] = true
+          return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"drop\"}" })
+        }
+        return res
+      }
+    }
+    if op == "sql.end" && pend2[0] {
+      pend2[0] = false
+      let _ = sh.sh.ask(op, args)
+      return shell::AskResult::Ok(tads_preempt_json())
+    }
+    sh.sh.ask(op, args)
+  })
+  tads_seed_old(r2, 400)
+  r2.says()
+  r2.shows(1)
+  r2.written("birch", 20)
+  r2.says()
+  let at2d = r2.waits_one("anew before Out+drop_stations")
+  r2.station.answer_at(at2d, 200, r2.page(r2.station.asked[at2d].1))
+  let _ = tads_tick_one(r2)
+  let tkey = tk(tr_st(), "k1")
+  let w2 : Array[Result[Int, protocol::CoreError]] = []
+  r2.core.transcripts.anew_waiters.set(tkey, [AnewWaiter::{ read: TRead::Range(0, 5, true), fence: r2.core.tr_fence(tr_st()), k: fn(res) { w2.push(res) } }])
+  r2.core.transcripts.drop_stations([tr_st()])
+  let _ = tads_drain_turns(r2)
+  tr_must(tads_count(r2.core.db) == 400L, "drop_stations after Out leaves 400 rows untouched")
+  tr_must(w2.length() == 1 && (match w2[0] { Err(e) => e.code == "auth_stale"; _ => false }), "waiter failed auth_stale")
+  tr_must(!r2.core.transcripts.running.contains(tkey), "running released")
+  r2.over()
+
+  // 3) read_only after Out leaves all rows intact and releases running.
+  let p3 = [true]
+  let pend3 = [false]
+  let r3 = tads_wrapped_rig(400, fn(sh, op, args) {
+    if op == "sql.run" {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if q == TADS_DROP_SQL && p3[0] {
+        p3[0] = false
+        let res = sh.sh.ask(op, args)
+        if res is shell::AskResult::Ok(_) {
+          pend3[0] = true
+          return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"drop\"}" })
+        }
+        return res
+      }
+    }
+    if op == "sql.end" && pend3[0] {
+      pend3[0] = false
+      let _ = sh.sh.ask(op, args)
+      return shell::AskResult::Ok(tads_preempt_json())
+    }
+    sh.sh.ask(op, args)
+  })
+  tads_seed_old(r3, 400)
+  r3.says()
+  r3.shows(1)
+  r3.written("birch", 20)
+  r3.says()
+  let at3 = r3.waits_one("anew before Out+read_only")
+  r3.station.answer_at(at3, 200, r3.page(r3.station.asked[at3].1))
+  let _ = tads_tick_one(r3)
+  r3.core.db.set_read_only(true)
+  let _ = tads_drain_turns(r3)
+  r3.core.db.set_read_only(false)
+  tr_must(tads_count(r3.core.db) == 400L, "read_only after Out leaves 400 rows untouched")
+  tr_must(!r3.core.transcripts.running.contains(tkey), "running released on read_only after Out")
+  tr_must(r3.writing() == 0L, "anew_held stays 0 on read_only after Out")
+  r3.over()
+}
+
+test "transcript anew drain sync: soft timeout >= 16ms halves chunk on Done, web sets give_way=false, and Refused fails cleanly" {
+  // 1) Soft timeout halving + web budget give_way=false
+  let now_us = [1_000_000L]
+  let bump_once = [store::TRANSCRIPT_ANEW_STEP_MS * 2000L]
+  let drop_limits : Array[Int] = []
+  let begin_gw : Array[Bool] = []
+  let r = tads_wrapped_rig(800, fn(sh, op, args) {
+    if op == "sql.begin" {
+      match base_codec::json_get(args, "budget") {
+        Some(b) => match base_codec::json_get(b, "yield") {
+          Some(base_codec::Json::Bool(gw)) => begin_gw.push(gw)
+          _ => begin_gw.push(false)
+        }
+        None => ()
+      }
+    }
+    if op == "sql.run" {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if q == TADS_DROP_SQL {
+        drop_limits.push(tads_param_int(args, 2))
+      }
+    }
+    let res = sh.sh.ask(op, args)
+    if op == "sql.end" && bump_once[0] > 0L {
+      match base_codec::json_get(args, "commit") {
+        Some(base_codec::Json::Bool(true)) => {
+          now_us[0] += bump_once[0]
+          bump_once[0] = 0L
+        }
+        _ => ()
+      }
+    }
+    res
+  })
+  r.core.set_maint_web(true)
+  r.core.set_spent_clock_us(Some(fn() -> Int64 { now_us[0] }))
+  tads_seed_old(r, 800)
+  r.says()
+  r.shows(1)
+  r.written("birch", 25)
+  r.says()
+  let at = r.waits_one("anew soft timeout")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let _ = tads_drain_turns(r)
+  r.settles()
+  tr_must(drop_limits.length() >= 3 && drop_limits[0] == 256 && drop_limits[1] == 128, "soft timeout halved 256 -> 128 on Done")
+  tr_must(begin_gw.length() == drop_limits.length() && !begin_gw[0], "web mode passes give_way=false")
+  tr_must(r.writing() == r.anew, "soft timeout drain completed")
+  r.stands("birch 0-24", "converged after soft timeout")
+  r.over()
+
+  // 2) Non-read_only Refused(step_open) aborts with storage error, clears evicted, schedules retry, no loop.
+  let refuse_once = [true]
+  let r2 = tads_wrapped_rig(400, fn(sh, op, args) {
+    if op == "sql.begin" && base_codec::json_get(args, "budget").is_some() && refuse_once[0] {
+      refuse_once[0] = false
+      return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + "step_open" })
+    }
+    sh.sh.ask(op, args)
+  })
+  tads_seed_old(r2, 400)
+  r2.says()
+  r2.shows(1)
+  r2.written("birch", 15)
+  r2.says()
+  let at2 = r2.waits_one("anew refused step_open")
+  let tkey = tk(tr_st(), "k1")
+  let waiter_res : Array[Result[Int, protocol::CoreError]] = []
+  r2.core.transcripts.anew_waiters.set(tkey, [AnewWaiter::{ read: TRead::Range(0, 5, true), fence: r2.core.tr_fence(tr_st()), k: fn(res) { waiter_res.push(res) } }])
+  r2.station.answer_at(at2, 200, r2.page(r2.station.asked[at2].1))
+  let _ = tads_drain_turns(r2)
+  tr_must(!refuse_once[0], "budgeted sql.begin was refused once")
+  tr_must(!r2.core.transcripts.running.contains(tkey), "running released on Refused")
+  tr_must(r2.core.transcripts.waiting_again.get(tkey) == Some(true), "retry backoff scheduled on Refused")
+  tr_must(r2.core.transcripts.room.evicted.get(tkey) != Some(true), "RAM evicted cleared on Refused")
+  let w_desc = if waiter_res.length() == 0 {
+    "len=0"
+  } else {
+    match waiter_res[0] {
+      Ok(n) => "len=" + waiter_res.length().to_string() + " Ok(" + n.to_string() + ")"
+      Err(e) => "len=" + waiter_res.length().to_string() + " Err(" + e.code + ":" + e.message + ")"
+    }
+  }
+  tr_must(waiter_res.length() == 1 && (match waiter_res[0] { Err(e) => e.code == "storage" && e.message == "refused:step_open"; _ => false }), "waiter received storage refused:step_open: got " + w_desc)
+  tr_must(tads_count(r2.core.db) == 400L, "Refused deleted 0 rows")
+  r2.over()
+}
+
+test "transcript anew drain sync: no_budgets shell falls back cleanly and completes full drain" {
+  let saw_begin = [0]
+  let r = tads_wrapped_rig(800, fn(sh, op, args) {
+    if op == "sql.begin" && base_codec::json_get(args, "budget").is_some() {
+      saw_begin[0] += 1
+      return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + store::MAINT_NO_BUDGETS })
+    }
+    sh.sh.ask(op, args)
+  })
+  tads_seed_old(r, 800)
+  r.says()
+  r.shows(1)
+  r.written("birch", 35)
+  r.says()
+  let at = r.waits_one("anew no_budgets")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+  let _ = tads_drain_turns(r)
+  r.settles()
+  tr_must(saw_begin[0] >= 4, "no_budgets shell hit fallback across multiple chunks: " + saw_begin[0].to_string())
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted cleared on no_budgets")
+  tr_must(store::transcript_anew_pending(r.core.db) is sql::SqlResult::Ok(ps) && ps.length() == 0, "drain marker cleared on no_budgets")
+  tr_must(r.writing() == r.anew, "anew_held updated on no_budgets")
+  r.stands("birch 0-34", "converged on no_budgets shell")
+  r.over()
+}
+
+test "transcript anew drain sync: 8 zero-step yields keep chunk=256, 9th forces 1 row, clearing finishes in <= 3 batches" {
+  let yield_left = [store::TRANSCRIPT_ANEW_YIELD_STARVE]
+  let yields_seen = [0]
+  let drop_limits : Array[Int] = []
+  let drop_budgeted : Array[Bool] = []
+  let in_step = [false]
+  let r = tads_wrapped_rig(744, fn(sh, op, args) {
+    if op == "sql.begin" {
+      match base_codec::json_get(args, "budget") {
+        Some(_) => {
+          if yield_left[0] > 0 {
+            yield_left[0] -= 1
+            yields_seen[0] += 1
+            in_step[0] = false
+            return shell::AskResult::Err(shell::ShellError::{
+              message: shell::ASK_PREEMPTED + "{\"by\":\"yield\",\"steps\":0,\"ms\":0,\"fp\":\"\"}",
+            })
+          }
+          in_step[0] = true
+        }
+        None => in_step[0] = false
+      }
+      return sh.sh.ask(op, args)
+    }
+    if op == "sql.run" {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if q == TADS_DROP_SQL {
+        drop_limits.push(tads_param_int(args, 2))
+        drop_budgeted.push(in_step[0])
+      }
+    }
+    if op == "sql.end" {
+      in_step[0] = false
+    }
+    sh.sh.ask(op, args)
+  })
+  tads_seed_old(r, 744)
+  r.says()
+  r.shows(1)
+  let tkey = tk(tr_st(), "k1")
+  let grown0 = r.core.transcript_grown(tr_st(), "k1")
+  r.written("birch", 20)
+  r.says()
+  let at = r.waits_one("anew 8 zero-step yields")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+
+  let _ = tads_drain_turns_max(r, 64)
+  r.settles()
+  tr_must(yields_seen[0] == 8, "saw exactly 8 zero-step yields: " + yields_seen[0].to_string())
+  tr_must(drop_limits.length() == 4, "1 forced row + 3 batches of 256 (<= 5 total): got " + drop_limits.length().to_string())
+  tr_must(drop_limits[0] == 1 && !drop_budgeted[0], "9th attempt ran unbudgeted force_one with limit=1")
+  for i in 1..<drop_limits.length() {
+    tr_must(drop_limits[i] == store::TRANSCRIPT_ANEW_CHUNK && drop_budgeted[i], "post-yield batch " + i.to_string() + " kept chunk=256")
+  }
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted cleared")
+  tr_must(store::transcript_anew_pending(r.core.db) is sql::SqlResult::Ok(ps) && ps.length() == 0, "drain marker cleared")
+  tr_must(r.writing() == r.anew, "anew_held updated")
+  tr_must(r.core.transcript_grown(tr_st(), "k1") == grown0 + (20 - 744), "grown exact")
+  tr_must(r.core.transcripts.room.evicted.get(tkey) != Some(true), "RAM evicted cleared")
+  r.stands("birch 0-19", "converged after 8 zero-step yields")
+  r.over()
+}
+
+test "transcript anew drain sync: sustained zero-step yields force 1 row every 8 yields without shrinking chunk" {
+  let yield_left = [27]
+  let yields_seen = [0]
+  let drop_limits : Array[Int] = []
+  let drop_budgeted : Array[Bool] = []
+  let yields_at_force : Array[Int] = []
+  let in_step = [false]
+  let r = tads_wrapped_rig(500, fn(sh, op, args) {
+    if op == "sql.begin" {
+      match base_codec::json_get(args, "budget") {
+        Some(_) => {
+          if yield_left[0] > 0 {
+            yield_left[0] -= 1
+            yields_seen[0] += 1
+            in_step[0] = false
+            return shell::AskResult::Err(shell::ShellError::{
+              message: shell::ASK_PREEMPTED + "{\"by\":\"yield\",\"steps\":0,\"ms\":0,\"fp\":\"\"}",
+            })
+          }
+          in_step[0] = true
+        }
+        None => in_step[0] = false
+      }
+      return sh.sh.ask(op, args)
+    }
+    if op == "sql.run" {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if q == TADS_DROP_SQL {
+        drop_limits.push(tads_param_int(args, 2))
+        drop_budgeted.push(in_step[0])
+        if !in_step[0] {
+          yields_at_force.push(yields_seen[0])
+        }
+      }
+    }
+    if op == "sql.end" {
+      in_step[0] = false
+    }
+    sh.sh.ask(op, args)
+  })
+  tads_seed_old(r, 500)
+  r.says()
+  r.shows(1)
+  let grown0 = r.core.transcript_grown(tr_st(), "k1")
+  r.written("birch", 16)
+  r.says()
+  let at = r.waits_one("anew sustained yields")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+
+  let _ = tads_drain_turns_max(r, 128)
+  r.settles()
+  tr_must(yields_seen[0] == 27, "saw 27 zero-step yields: " + yields_seen[0].to_string())
+  tr_must(yields_at_force.length() == 3 && yields_at_force[0] == 8 && yields_at_force[1] == 16 && yields_at_force[2] == 24, "forced exactly at yields 8, 16, 24")
+  tr_must(drop_limits.length() == 5, "3 forced rows + 2 batches of 256: got " + drop_limits.length().to_string())
+  for i in 0..<3 {
+    tr_must(drop_limits[i] == 1 && !drop_budgeted[i], "starvation guard " + i.to_string() + " unbudgeted limit=1")
+  }
+  for i in 3..<5 {
+    tr_must(drop_limits[i] == store::TRANSCRIPT_ANEW_CHUNK && drop_budgeted[i], "post-starvation batch " + i.to_string() + " stayed at 256")
+  }
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted cleared")
+  tr_must(store::transcript_anew_pending(r.core.db) is sql::SqlResult::Ok(ps) && ps.length() == 0, "drain marker cleared")
+  tr_must(r.writing() == r.anew, "anew_held updated")
+  tr_must(r.core.transcript_grown(tr_st(), "k1") == grown0 + (16 - 500), "grown exact")
+  r.stands("birch 0-15", "converged after sustained yields")
+  r.over()
+}
+
+test "transcript anew drain sync: real Out halves, hysteresis holds 4-16ms, <=4ms regrows to 256, and 16ms halves" {
+  let now_us = [1_000_000L]
+  let preempt_left = [2]
+  let pending_preempt = [false]
+  let in_drop_step = [false]
+  let done_idx = [0]
+  // Scripted elapsed durations for each committed drop step:
+  // 4 steady (6ms) -> hold 64; 3 fast (2ms) + 1 steady (6ms) -> reset fast_ok, hold 64;
+  // 4 fast (2ms) -> double to 128; 4 fast (2ms) -> double to 256;
+  // 1 fast (2ms) -> stay capped at 256; 1 soft timeout (16ms) -> halve to 128.
+  let elapsed_sched : Array[Int64] = [
+    6000L, 6000L, 6000L, 6000L,
+    2000L, 2000L, 2000L, 6000L,
+    2000L, 2000L, 2000L, 2000L,
+    2000L, 2000L, 2000L, 2000L,
+    2000L,
+    16000L,
+  ]
+  let drop_limits : Array[Int] = []
+  let r = tads_wrapped_rig(2300, fn(sh, op, args) {
+    if op == "sql.run" {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if q == TADS_DROP_SQL {
+        in_drop_step[0] = true
+        drop_limits.push(tads_param_int(args, 2))
+        let res = sh.sh.ask(op, args)
+        if preempt_left[0] > 0 && (res is shell::AskResult::Ok(_)) {
+          preempt_left[0] -= 1
+          pending_preempt[0] = true
+          return shell::AskResult::Err(shell::ShellError::{
+            message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"drop\"}",
+          })
+        }
+        return res
+      }
+    }
+    if op == "sql.end" {
+      if pending_preempt[0] {
+        pending_preempt[0] = false
+        in_drop_step[0] = false
+        let _ = sh.sh.ask(op, args)
+        return shell::AskResult::Ok(tads_preempt_json())
+      }
+      let res = sh.sh.ask(op, args)
+      if in_drop_step[0] {
+        in_drop_step[0] = false
+        match base_codec::json_get(args, "commit") {
+          Some(base_codec::Json::Bool(true)) => {
+            let idx = done_idx[0]
+            done_idx[0] += 1
+            now_us[0] += if idx < elapsed_sched.length() { elapsed_sched[idx] } else { 2000L }
+          }
+          _ => ()
+        }
+      }
+      return res
+    }
+    sh.sh.ask(op, args)
+  })
+  r.core.set_spent_clock_us(Some(fn() -> Int64 { now_us[0] }))
+  tads_seed_old(r, 2300)
+  r.says()
+  r.shows(1)
+  let grown0 = r.core.transcript_grown(tr_st(), "k1")
+  r.written("birch", 20)
+  r.says()
+  let at = r.waits_one("anew hysteresis regrowth")
+  r.station.answer_at(at, 200, r.page(r.station.asked[at].1))
+
+  let _ = tads_drain_turns_max(r, 64)
+  r.settles()
+  let want = [
+    256, 128,
+    64, 64, 64, 64,
+    64, 64, 64, 64,
+    64, 64, 64, 64,
+    128, 128, 128, 128,
+    256,
+    256,
+    128, 128, 128, 128,
+  ]
+  tr_must(drop_limits.length() == want.length(), "drop_limits length mismatch: got " + drop_limits.length().to_string() + " want " + want.length().to_string())
+  for i in 0..<want.length() {
+    tr_must(drop_limits[i] == want[i], "step " + i.to_string() + " limit mismatch: got " + drop_limits[i].to_string() + " want " + want[i].to_string())
+  }
+  tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "evicted cleared")
+  tr_must(store::transcript_anew_pending(r.core.db) is sql::SqlResult::Ok(ps) && ps.length() == 0, "drain marker cleared")
+  tr_must(r.writing() == r.anew, "anew_held updated")
+  tr_must(r.core.transcript_grown(tr_st(), "k1") == grown0 + (20 - 2300), "grown exact")
+  r.stands("birch 0-19", "converged after hysteresis regrowth and soft timeout")
+  r.over()
+}

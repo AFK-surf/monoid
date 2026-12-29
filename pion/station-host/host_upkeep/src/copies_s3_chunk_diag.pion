@@ -145,6 +145,10 @@ fn s3_oversized_attachment_line(target_id : String, hash : String) -> String {
   "copies: S3 target=" + s3_target_tag(target_id) + " skipped attachment hash=" + s3_hash8(hash) + " size=>256MiB reason=oversized"
 }
 
+fn s3_cold_unreadable_attachment_line(target_id : String, hash : String) -> String {
+  "copies: S3 target=" + s3_target_tag(target_id) + " skipped attachment hash=" + s3_hash8(hash) + " reason=cold_unreadable"
+}
+
 fn s3_hard_evicts_line(target_id : String, delta : Int) -> String {
   "copies: S3 target=" + s3_target_tag(target_id) + " chunk_cache_hard_evicts=" + delta.to_string()
 }
@@ -166,11 +170,18 @@ fn s3_note_hard_evicts(state : S3Keeping, log_err : (String) -> Unit, target_id 
   log_err(s3_hard_evicts_line(target_id, delta))
 }
 
-fn s3_try_read_chunk(path : String, hash : String) -> Result[(Option[Bytes], String), S3Failure] {
-  match read_verified_own(path, hash, PLACE_MOST) {
+fn s3_try_read_chunk(
+  path : String,
+  hash : String,
+  data : String = "",
+  stop : Option[host_runtime::CancelToken] = None,
+) -> Result[(Option[Bytes], String), S3Failure] {
+  match read_verified_own(path, hash, PLACE_MOST, data=data, stop=stop) {
     Ok(Some(bytes)) => Ok((Some(bytes), ""))
     Ok(None) => Ok((None, "origin_missing"))
+    Err(e) if e == S3_STOPPED => Err(s3_failed(S3_STOPPED))
     Err(e) if e == "too large" => Ok((None, "oversized"))
+    Err(e) if e.starts_with(COLD_ARCHIVE_UNREADABLE_PREFIX) => Ok((None, "cold_unreadable"))
     Err(e) if e.starts_with("hash mismatch") => Ok((None, "hash_changed"))
     Err(e) if e.starts_with("a link") || e.starts_with("not a file") => Ok((None, "origin_not_file"))
     Err(e) if e.starts_with("unreadable:") => Err(s3_failed("Cannot read a file from the local copy (reason=unreadable)"))
@@ -636,11 +647,16 @@ fn s3_run_live_sync_pinned(
     }
     s3_unpin_chunk_hashes(exports, closed, ticket, release)
   }
+  let on_released = fn(hashes : Array[String]) -> Unit {
+    if let Some(seen) = landed_chunks {
+      for h in hashes { let _ = seen.remove(h) }
+    }
+  }
   // Cold close sets `closed = 1` before the final publish while `stop` remains uncancelled; only `stop` aborts here.
   let r = if host_runtime::cancelled(level.stop) {
     Err(s3_failed(S3_STOPPED))
   } else {
-    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err), hot_chunks=(if hot_chunks.length() > 0 { Some(hot_chunks) } else { None }), step_stats=step_stats, on_landed=on_landed, on_hard_evicts=on_hard_evicts, published_partial=published_partial, allow_inv_yield=allow_inv_yield)
+    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err), hot_chunks=(if hot_chunks.length() > 0 { Some(hot_chunks) } else { None }), step_stats=step_stats, on_landed=on_landed, on_released=on_released, on_hard_evicts=on_hard_evicts, published_partial=published_partial, allow_inv_yield=allow_inv_yield)
   }
   let keep = match r {
     Err(e) => e.reason == "stepped" && !host_runtime::cancelled(level.stop) && closed.load() == 0

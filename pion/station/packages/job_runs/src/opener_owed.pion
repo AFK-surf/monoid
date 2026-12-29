@@ -22,6 +22,10 @@
 import "base_codec"
 import "sql_db"
 
+/// By leader, chat and end: where a chat and its leader are (`opened_chats`) says nothing of it. Made as a station opens its
+/// store (station_store `core_ddl.pion`), or with the first owed there, where that was locked then.
+pub let OPENER_OWED_DDL : String = "CREATE TABLE IF NOT EXISTS opener_owed (parent TEXT NOT NULL, child TEXT NOT NULL, id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('owed', 'passed', 'read')), state TEXT NOT NULL, words TEXT NOT NULL, at INTEGER NOT NULL, more INTEGER NOT NULL DEFAULT 0, over INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, turn TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', given_at INTEGER NOT NULL DEFAULT 0, written INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (parent, child, id));"
+
 /// How many of a chat's its leader is owed at most. Past it the oldest is left out and counted in the next (`more`): never
 /// the newest, which says where the chat stands.
 pub let OPENER_OWED_MOST : Int = 8
@@ -45,8 +49,7 @@ fn counted(owed : base_codec::Json, name : String) -> base_codec::Json {
   match base_codec::json_get(owed, name) { Some(v) if v is Num(n, _) && n > 0.0 => v; _ => base_codec::json_int(0) }
 }
 
-// A store locked as this station opened it may lack the table until its next start: a turn ends there all the same, its
-// leader told from memory alone.
+// (a store that was locked as this station opened it lacks the table until something is owed there, `opener_owed_put`)
 fn unless_old[T](done : Result[T, sql_db::SqlError], none : T) -> Result[T, sql_db::SqlError] {
   match done {
     Err(e) if e.message.contains("no such table: opener_owed") => Ok(none)
@@ -111,11 +114,15 @@ pub fn opener_owed_put(on : RunsDb, parent : String, child : String, owed : base
     let next = text(waits[waits.length() - OPENER_OWED_MOST + 1], "id")
     let _ = done(on, "UPDATE opener_owed SET more=more+?4" + ITS_OWED, [p, c, base_codec::json_str(next), sql_db::int64_to_json(left_out)])?
   }
-  let n = done(on, "INSERT OR REPLACE INTO opener_owed(parent,child,id,stage,state,words,at,more,over,tries,again) VALUES(?1,?2,?3,'owed',?4,?5,?6,?7,?8,?9,?10)", [
-    p, c, base_codec::json_str(opener_owed_id_of(owed)), base_codec::json_str(said(owed, "state")), base_codec::json_str(said(owed, "words")),
-    counted(owed, "at"), counted(owed, "more"), counted(owed, "over"), counted(owed, "tries"), counted(owed, "again"),
-  ])?
-  Ok(n > 0)
+  let put = fn() -> Result[Int, sql_db::SqlError] {
+    done(on, "INSERT OR REPLACE INTO opener_owed(parent,child,id,stage,state,words,at,more,over,tries,again) VALUES(?1,?2,?3,'owed',?4,?5,?6,?7,?8,?9,?10)", [
+      p, c, base_codec::json_str(opener_owed_id_of(owed)), base_codec::json_str(said(owed, "state")), base_codec::json_str(said(owed, "words")),
+      counted(owed, "at"), counted(owed, "more"), counted(owed, "over"), counted(owed, "tries"), counted(owed, "again"),
+    ])
+  }
+  if put()? > 0 { return Ok(true) }
+  let _ = (on.run)(OPENER_OWED_DDL, [])?
+  Ok(put()? > 0)
 }
 
 /// What is known here of `id`: its stage, and how many stations had it before this one.

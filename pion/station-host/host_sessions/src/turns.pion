@@ -315,7 +315,7 @@ fn SessionEngine::end_turn(
   stop_key~ : Option[String] = None, quiet~ : Bool = false,
 ) -> Result[Unit,String] {
   let args = [base_codec::json_str(id), base_codec::json_str(status), detail, declared, wait_seconds]
-  let telling = self.owed.telling.get(id)
+  let telling = self.owed.told_of(id)
   if stop_key.is_some() || quiet || telling.is_some() {
     args.push(base_codec::json_null())
     args.push(match stop_key { Some(key) => base_codec::json_str(key); None => base_codec::json_null() })
@@ -1151,6 +1151,8 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   let _ = owner.failover.held_said.remove(key)
   own_try_over(owner, key)
   if gives {
+    // (a person asks for what waits: none of it rests any more, notices_rest.pion)
+    owner.notices.rest_over(key)
     owner.release_slot(key)
     if past_cap { owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile")) }
     clear_failed_input(owner, key)

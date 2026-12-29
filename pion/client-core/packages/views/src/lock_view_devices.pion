@@ -29,29 +29,108 @@ fn device_app_words(lang : String, app : String) -> String {
   }
 }
 
-/// The brand, app and machine in a device's name made by `client.device` (`deviceLabelMatch`):
-/// where the first of the apps' words, in any language, stands after something (a web page's machine may end in
-/// Android); none where the name says no app, or says its machine before it.
-pub fn lock_device_label(label : String) -> Option[LockDeviceLabel] {
+/// Languages scanned when matching a device label prefix (`lock_device_label`).
+let DEVICE_LABEL_LANGS : Array[String] = ["zh", "zh-TW", "en", "ja", "ko"]
+
+/// Per-projection localized lookup table built fresh on every view call (never cached globally,
+/// so dynamic `i18n::put_words` / `i18n::set_said_by` overrides take effect immediately).
+struct LockDeviceText {
+  match_words : Array[(String, String, String)]
+  product_name : String
+  desktop_words : String
+  android_words : String
+  ios_words : String
+  web_words : String
+  this_device : String
+  used_lately : String
+  unused : String
+  signs : String
+  recent : String
+  other_apps : String
+  unnamed : String
+  older_client : String
+  web_device : String
+  app_device : String
+  role_owner : String
+  role_admin : String
+  role_member : String
+  role_viewer : String
+}
+
+fn device_label_match_words() -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = Array::with_capacity(20)
+  for lang in DEVICE_LABEL_LANGS {
+    for app in DEVICE_APPS {
+      let words = device_app_words(lang, app)
+      out.push((app, words, words + " · "))
+    }
+  }
+  out
+}
+
+fn LockDeviceText::new(lang : String, origin : String) -> LockDeviceText {
+  LockDeviceText::{
+    match_words: device_label_match_words(),
+    product_name: i18n::product_of(origin).name,
+    desktop_words: device_app_words(lang, "desktop"),
+    android_words: device_app_words(lang, "android"),
+    ios_words: device_app_words(lang, "ios"),
+    web_words: device_app_words(lang, "web"),
+    this_device: i18n::tr(lang, "web-pages.security.thisDevice"),
+    used_lately: i18n::tr(lang, "web-pages.security.usedLately"),
+    unused: i18n::tr(lang, "web-pages.security.unused"),
+    signs: i18n::tr(lang, "web-pages.security.signs"),
+    recent: i18n::tr(lang, "web-pages.security.recent"),
+    other_apps: i18n::tr(lang, "web-pages.security.otherApps"),
+    unnamed: i18n::tr(lang, "web-pages.security.unnamed"),
+    older_client: i18n::tr(lang, "web-pages.security.olderClient"),
+    web_device: i18n::tr(lang, "web-pages.security.webDevice"),
+    app_device: i18n::tr(lang, "web-pages.security.appDevice"),
+    role_owner: role_text("owner", lang),
+    role_admin: role_text("admin", lang),
+    role_member: role_text("member", lang),
+    role_viewer: role_text("viewer", lang),
+  }
+}
+
+fn LockDeviceText::app_words_for(self : LockDeviceText, app : String) -> String {
+  match app {
+    "desktop" => self.desktop_words
+    "android" => self.android_words
+    "ios" => self.ios_words
+    _ => self.web_words
+  }
+}
+
+fn LockDeviceText::role_text_for(self : LockDeviceText, role : String) -> String {
+  match role {
+    "owner" => self.role_owner
+    "admin" => self.role_admin
+    "member" => self.role_member
+    "viewer" => self.role_viewer
+    _ => role
+  }
+}
+
+fn lock_device_label_with(label : String, match_words : Array[(String, String, String)]) -> Option[LockDeviceLabel] {
   let mut at = -1
   let mut kind = ""
   let mut end = 0
-  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
-    for app in DEVICE_APPS {
-      let words = device_app_words(lang, app)
-      let before = label.index_of(words + " · ")
-      let here = if before >= 0 {
-        before
-      } else if words.length() <= label.length() && label.ends_with(words) {
-        label.length() - words.length()
-      } else {
-        -1
-      }
-      if here > 0 && (at < 0 || here < at) {
-        at = here
-        kind = app
-        end = here + words.length()
-      }
+  let label_len = label.length()
+  for entry in match_words {
+    let (app, words, words_sep) = entry
+    let before = label.index_of(words_sep)
+    let here = if before >= 0 {
+      before
+    } else if words.length() <= label_len && label.ends_with(words) {
+      label_len - words.length()
+    } else {
+      -1
+    }
+    if here > 0 && (at < 0 || here < at) {
+      at = here
+      kind = app
+      end = here + words.length()
     }
   }
   if at < 0 {
@@ -62,18 +141,27 @@ pub fn lock_device_label(label : String) -> Option[LockDeviceLabel] {
     None
   } else {
     let from = end + " · ".length()
-    Some(LockDeviceLabel::{ brand, app: kind, machine: if from < label.length() { label.slice(from, label.length()) } else { "" } })
+    Some(LockDeviceLabel::{ brand, app: kind, machine: if from < label_len { label.slice(from, label_len) } else { "" } })
   }
+}
+
+/// The brand, app and machine in a device's name made by `client.device` (`deviceLabelMatch`):
+/// where the first of the apps' words, in any language, stands after something (a web page's machine may end in
+/// Android); none where the name says no app, or says its machine before it.
+pub fn lock_device_label(label : String) -> Option[LockDeviceLabel] {
+  lock_device_label_with(label, device_label_match_words())
+}
+
+fn lock_named_parts_from(parts : LockDeviceLabel, product_name : String, app_words : String, unnamed : String) -> (String, String, String, Bool) {
+  let brand = if parts.brand == "still.fail mbui" { product_name } else { parts.brand }
+  let machine = if parts.machine.length() > 0 { parts.machine } else { unnamed }
+  (parts.app + " " + brand, brand + app_words, machine, parts.app == "android" || parts.app == "ios")
 }
 
 /// The localized app and machine from a current or legacy device label.
 pub fn lock_named_device_parts(label : String, lang : String, origin : String) -> Option[(String, String, String, Bool)] {
   match lock_device_label(label) {
-    Some(parts) => {
-      let brand = if parts.brand == "still.fail mbui" { i18n::product_of(origin).name } else { parts.brand }
-      let machine = if parts.machine.length() > 0 { parts.machine } else { i18n::tr(lang, "web-pages.security.unnamed") }
-      Some((parts.app + " " + brand, brand + device_app_words(lang, parts.app), machine, parts.app == "android" || parts.app == "ios"))
-    }
+    Some(parts) => Some(lock_named_parts_from(parts, i18n::product_of(origin).name, device_app_words(lang, parts.app), i18n::tr(lang, "web-pages.security.unnamed")))
     None => None
   }
 }
@@ -150,11 +238,23 @@ pub fn lock_device_display(kind : String, label : String, older : Bool, lang : S
   }
 }
 
+fn lock_device_display_with(kind : String, label : String, older : Bool, text : LockDeviceText) -> (String, String, String, Bool) {
+  let no_name = if older { text.older_client } else if kind == "web" {
+    text.web_device
+  } else {
+    text.app_device
+  }
+  match lock_device_label_with(label, text.match_words) {
+    Some(parts) => lock_named_parts_from(parts, text.product_name, text.app_words_for(parts.app), text.unnamed)
+    None => ("", "", if label.length() > 0 { label } else { no_name }, false)
+  }
+}
+
 /// A device of the viewer's own added this recently is pointed out on their other devices (`lock.ts` `RECENT_SECS`).
 let LOCK_RECENT_SECS : Double = 604800.0
 
 fn lock_device_row(
-  d : lock::Device, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, seen : LockDeviceSeen, knows_seen : Bool,
+  d : lock::Device, inp : SafeModeInput, signs : Bool, now : Double, lang : String, text : LockDeviceText, seen : LockDeviceSeen, knows_seen : Bool,
   added : Map[String, Double], own_key : Option[String] = None, mine_key : Option[String] = None,
 ) -> LockDeviceRow {
   let label = if seen.label.length() > 0 { seen.label } else { d.label }
@@ -162,17 +262,17 @@ fn lock_device_row(
   let mine = if own_key.is_some() { own_key == mine_key } else { d.id == inp.device_id && d.sub == inp.viewer_sub }
   let trusted = own_key.is_some() || d.sign_key.is_some()
   let manager = inp.viewer_role == "owner" || inp.viewer_role == "admin"
-  let (group, app, name, phone) = lock_device_display(d.kind, label, older, lang, origin)
+  let (group, app, name, phone) = lock_device_display_with(d.kind, label, older, text)
   let used = if mine {
-    Some(i18n::tr(lang, "web-pages.security.thisDevice"))
+    Some(text.this_device)
   } else {
     match seen.at {
       Some(at) => {
         let days = ((now - at) / 86400.0).floor().to_int()
-        Some(if days <= 0 { i18n::tr(lang, "web-pages.security.usedLately") }
+        Some(if days <= 0 { text.used_lately }
           else { i18n::tr(lang, "web-pages.security.usedDaysAgo", [("n", days.to_string())]) })
       }
-      None => if knows_seen && (manager || d.sub == inp.viewer_sub) { Some(i18n::tr(lang, "web-pages.security.unused")) } else { None }
+      None => if knows_seen && (manager || d.sub == inp.viewer_sub) { Some(text.unused) } else { None }
     }
   }
   let renew_soon = match d.exp { Some(exp) => exp - now < 432000.0; None => false }
@@ -184,73 +284,94 @@ fn lock_device_row(
   let meta : Array[String] = []
   let note : Array[String] = []
   match used {
-    Some(text) => {
-      meta.push(text)
-      if !mine { note.push(text) }
+    Some(u) => {
+      meta.push(u)
+      if !mine { note.push(u) }
     }
     None => ()
   }
   if trusted {
-    let text = i18n::tr(lang, "web-pages.security.signs")
-    meta.push(text)
-    note.push(text)
+    meta.push(text.signs)
+    note.push(text.signs)
   }
-  let optional : Array[(String, base_codec::Json)] = []
-  push_opt_str(optional, "key", own_key)
+  let mut days_left_opt : Option[Int] = None
+  let mut left_text_opt : Option[String] = None
   match d.exp {
     Some(exp) => {
       let days = ((exp - now) / 86400.0).ceil().to_int()
       let left = if days > 0 { days } else { 0 }
-      let text = i18n::tr(lang, "web-pages.security.daysLeft", [("n", left.to_string())])
-      meta.push(text)
-      if !renew_soon { note.push(text) }
-      optional.push(("daysLeft", base_codec::json_int(left)))
-      optional.push(("leftText", base_codec::json_str(text)))
-      optional.push(("exp", base_codec::json_num(exp)))
+      let left_text = i18n::tr(lang, "web-pages.security.daysLeft", [("n", left.to_string())])
+      meta.push(left_text)
+      if !renew_soon { note.push(left_text) }
+      days_left_opt = Some(left)
+      left_text_opt = Some(left_text)
     }
     None => ()
   }
   if recent {
-    meta.push(i18n::tr(lang, "web-pages.security.recent"))
+    meta.push(text.recent)
   }
-  match used {
-    Some(text) => optional.push(("usedText", base_codec::json_str(text)))
-    None => ()
+  let machine = if d.kind == "app" {
+    if phone {
+      "phone"
+    } else {
+      let lower = ascii_lower(label)
+      if lower.starts_with("android ") || lower.starts_with("ios ") { "phone" } else { "computer" }
+    }
+  } else {
+    ""
   }
-  match seen.at {
-    Some(at) => optional.push(("lastSeen", base_codec::json_int64(at.to_int64())))
-    None => ()
-  }
-  match d.sign_key {
-    Some(key) if own_key.is_none() => optional.push(("signKey", base_codec::json_str(key)))
-    _ => ()
-  }
-  if d.kind == "app" {
-    let lower = ascii_lower(label)
-    let machine = if phone || lower.starts_with("android ") || lower.starts_with("ios ") { "phone" } else { "computer" }
-    optional.push(("machine", base_codec::json_str(machine)))
-  }
-  if app.length() > 0 {
-    optional.push(("appText", base_codec::json_str(app)))
-  }
+  let full_text = if app.length() > 0 { name + " · " + app } else { name }
   let details = if app.length() == 0 { device_line(note) } else if note.length() == 0 { app } else { app + " · " + note.join(" · ") }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(d.id)), ("kind", base_codec::json_str(d.kind)),
-    ("label", base_codec::json_str(label)), ("signs", base_codec::json_bool(trusted)),
-    ("mine", base_codec::json_bool(mine)), ("removable", base_codec::json_bool(signs && !mine && d.sub == inp.viewer_sub)),
-    ("nameText", base_codec::json_str(name)), ("fullText", base_codec::json_str(if app.length() > 0 { name + " · " + app } else { name })),
-    ("noteText", base_codec::json_str(details)),
-  ]
-  if own_key.is_none() {
-    fields.push(("sub", base_codec::json_str(d.sub)))
-    fields.push(("older", base_codec::json_bool(older)))
-    fields.push(("renewSoon", base_codec::json_bool(renew_soon)))
-    fields.push(("recent", base_codec::json_bool(recent)))
-    fields.push(("own", base_codec::json_bool(d.own)))
-    fields.push(("metaText", base_codec::json_str(device_line(meta))))
+  let removable = signs && !mine && d.sub == inp.viewer_sub
+  // Fields are emitted in exact `LockOwnDevice` / `LockDevice` shape order so `as_shaped("LockView")`
+  // stays on `sh_walk_struct_ordered`'s zero-allocation fast path.
+  let row = match own_key {
+    Some(ok) => {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(d.id)),
+        ("key", base_codec::json_str(ok)),
+        ("kind", base_codec::json_str(d.kind)),
+        ("label", base_codec::json_str(label)),
+        ("signs", base_codec::json_bool(trusted)),
+        ("mine", base_codec::json_bool(mine)),
+        ("machine", base_codec::json_str(machine)),
+        ("nameText", base_codec::json_str(name)),
+        ("fullText", base_codec::json_str(full_text)),
+        ("noteText", base_codec::json_str(details)),
+      ]
+      if app.length() > 0 { fields.push(("appText", base_codec::json_str(app))) }
+      match seen.at { Some(at) => fields.push(("lastSeen", base_codec::json_int64(at.to_int64()))); None => () }
+      match used { Some(u) => fields.push(("usedText", base_codec::json_str(u))); None => () }
+      fields.push(("removable", base_codec::json_bool(removable)))
+      base_codec::json_obj(fields)
+    }
+    None => {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(d.id)),
+        ("kind", base_codec::json_str(d.kind)),
+        ("label", base_codec::json_str(label)),
+        ("signs", base_codec::json_bool(trusted)),
+        ("older", base_codec::json_bool(older)),
+        ("mine", base_codec::json_bool(mine)),
+      ]
+      match days_left_opt { Some(left) => fields.push(("daysLeft", base_codec::json_int(left))); None => () }
+      fields.push(("renewSoon", base_codec::json_bool(renew_soon)))
+      fields.push(("recent", base_codec::json_bool(recent)))
+      match seen.at { Some(at) => fields.push(("lastSeen", base_codec::json_int64(at.to_int64()))); None => () }
+      match used { Some(u) => fields.push(("usedText", base_codec::json_str(u))); None => () }
+      fields.push(("removable", base_codec::json_bool(removable)))
+      fields.push(("nameText", base_codec::json_str(name)))
+      fields.push(("fullText", base_codec::json_str(full_text)))
+      fields.push(("metaText", base_codec::json_str(device_line(meta))))
+      if d.kind == "app" { fields.push(("machine", base_codec::json_str(machine))) }
+      if app.length() > 0 { fields.push(("appText", base_codec::json_str(app))) }
+      fields.push(("noteText", base_codec::json_str(details)))
+      match left_text_opt { Some(lt) => fields.push(("leftText", base_codec::json_str(lt))); None => () }
+      base_codec::json_obj(fields)
+    }
   }
-  for field in optional { fields.push(field) }
-  LockDeviceRow::{ app, group, mine, renew_soon, at: seen.at.unwrap_or(-1.0), row: base_codec::json_obj(fields) }
+  LockDeviceRow::{ app, group, mine, renew_soon, at: seen.at.unwrap_or(-1.0), row }
 }
 
 /// The account's own trusted apps. Membership and removal use the personal key, never the device id.
@@ -259,19 +380,23 @@ pub fn lock_own(
   now : Double, lang : String, origin : String, metadata : Option[Array[base_codec::Json]], checking : Bool,
 ) -> base_codec::Json {
   let rows : Array[LockDeviceRow] = []
-  if standing == "member" {
+  if standing == "member" && devices.length() > 0 {
+    let text = LockDeviceText::new(lang, origin)
     let seen = lock_device_uses(metadata.unwrap_or([]), fn(sub) { sub == inp.viewer_sub })
     for app in devices {
       let d = lock::Device::{ id: app.id, sub: inp.viewer_sub, kind: "app", label: app.label, sign_key: app.sign_key,
         endpoints: None, exp: None, by: None, own: true }
-      rows.push(lock_device_row(d, inp, inp.device_kind == "app", now, lang, origin, lock_device_last_used(d, seen),
+      rows.push(lock_device_row(d, inp, inp.device_kind == "app", now, lang, text, lock_device_last_used(d, seen),
         metadata.is_some(), Map::new(), own_key=Some(app.key), mine_key=mine))
     }
   }
   let out : Array[base_codec::Json] = []
   for row in device_by_use(rows) { out.push(row.row) }
-  let fields = [("standing", base_codec::json_str(standing)), ("devices", base_codec::json_arr(out))]
+  // Emit in exact `LockOwn` shape order: `checking?`, `standing`, `devices`.
+  let fields : Array[(String, base_codec::Json)] = []
   if checking { fields.push(("checking", base_codec::json_bool(true))) }
+  fields.push(("standing", base_codec::json_str(standing)))
+  fields.push(("devices", base_codec::json_arr(out)))
   base_codec::json_obj(fields)
 }
 
@@ -301,14 +426,14 @@ fn device_by_use(rows : Array[LockDeviceRow]) -> Array[LockDeviceRow] {
   merged
 }
 
-fn lock_device_groups(rows : Array[LockDeviceRow], lang : String, renew : Array[base_codec::Json], mine : Bool) -> Array[base_codec::Json] {
+fn lock_device_groups(rows : Array[LockDeviceRow], other_apps : String, renew : Array[base_codec::Json], mine : Bool) -> Array[base_codec::Json] {
   let groups : Array[(String, Array[LockDeviceRow])] = []
   let by_group : Map[String, Int] = Map::new()
   for d in device_by_use(rows) {
     match by_group.get(d.group) {
       Some(i) => groups[i].1.push(d)
       None => {
-        let name = if d.app.length() > 0 { d.app } else { i18n::tr(lang, "web-pages.security.otherApps") }
+        let name = if d.app.length() > 0 { d.app } else { other_apps }
         by_group.set(d.group, groups.length())
         groups.push((name, [d]))
       }
@@ -353,6 +478,7 @@ fn lock_members_view(
   st : lock::LockState, inp : SafeModeInput, signs : Bool, now : Double, lang : String, origin : String, metadata : Option[Array[base_codec::Json]],
   people : Map[String, base_codec::Json], added : Map[String, Double],
 ) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  let text = LockDeviceText::new(lang, origin)
   let seen = lock_device_uses(metadata.unwrap_or([]), fn(sub) { sub == inp.viewer_sub || inp.viewer_role == "owner" || inp.viewer_role == "admin" })
   let devices : Map[String, Array[lock::Device]] = Map::new()
   let all = st.devices.values()
@@ -372,7 +498,7 @@ fn lock_members_view(
     let mut web = 0
     let mut rest = 0
     for d in devices.get(m.sub).unwrap_or([]) {
-      rows.push(lock_device_row(d, inp, signs, now, lang, origin, lock_device_last_used(d, seen), metadata.is_some(), added))
+      rows.push(lock_device_row(d, inp, signs, now, lang, text, lock_device_last_used(d, seen), metadata.is_some(), added))
       if d.sign_key.is_some() { trusted += 1 }
       else if d.kind == "web" { web += 1 }
       else { rest += 1 }
@@ -382,7 +508,7 @@ fn lock_members_view(
     if rest > 0 { counts.push(i18n::tr(lang, "web-pages.security.memberDevices", [("n", rest.to_string())])) }
     if web > 0 { counts.push(i18n::tr(lang, "web-pages.security.memberWebDevices", [("n", web.to_string())])) }
     let summary = if counts.length() > 0 { counts.join(" · ") } else { i18n::tr(lang, "web-pages.security.memberNoDevices") }
-    let groups = lock_device_groups(rows, lang, renew, m.sub == inp.viewer_sub)
+    let groups = lock_device_groups(rows, text.other_apps, renew, m.sub == inp.viewer_sub)
     // (their name and picture as the workspace's view says them, `people`: `views/lock.ts` `lockView`)
     let person = people.get(m.sub)
     let said = fn(k : String) -> Option[String] {
@@ -392,16 +518,18 @@ fn lock_members_view(
       }
     }
     let name = said("name").unwrap_or("")
+    // Emit in exact `LockPerson` shape order: `picture?` before `devicesText`.
     let fields : Array[(String, base_codec::Json)] = [
       ("sub", base_codec::json_str(m.sub)), ("email", base_codec::json_str(m.email)), ("name", base_codec::json_str(name)),
       ("role", base_codec::json_str(m.role)), ("you", base_codec::json_bool(m.sub == inp.viewer_sub)),
-      ("nameText", base_codec::json_str(if name.length() > 0 { name } else { m.email })), ("roleText", base_codec::json_str(role_text(m.role, lang))),
-      ("groups", base_codec::json_arr(groups)), ("devicesText", base_codec::json_str(summary)),
+      ("nameText", base_codec::json_str(if name.length() > 0 { name } else { m.email })), ("roleText", base_codec::json_str(text.role_text_for(m.role))),
+      ("groups", base_codec::json_arr(groups)),
     ]
     match said("picture") {
       Some(pic) if pic.length() > 0 => fields.push(("picture", base_codec::json_str(pic)))
       _ => ()
     }
+    fields.push(("devicesText", base_codec::json_str(summary)))
     out.push(base_codec::json_obj(fields))
   }
   (out, renew)
@@ -416,46 +544,20 @@ pub fn lock_device_added(st : lock::LockState, chain : Array[form::Json], logs :
   if st.moved.is_none() {
     return folded
   }
+  let logs_by_g : Map[String, Array[form::Json]] = Map::new()
+  for l in logs {
+    logs_by_g.set(l.0, l.1)
+  }
   let out : Map[String, Double] = Map::new()
-  let done : Array[String] = []
+  let done : Map[String, Bool] = Map::new()
   for g in st.persons.values() {
     if done.contains(g) {
       continue
     }
-    done.push(g)
-    let at : Array[(String, Double)] = []
+    done.set(g, true)
+    let at : Map[String, Double] = Map::new()
     let ids : Map[String, String] = Map::new()
-    let set_at = fn(id : String, t : Double) -> Unit {
-      for i in 0..<at.length() {
-        if at[i].0 == id {
-          at[i] = (id, t)
-          return
-        }
-      }
-      at.push((id, t))
-    }
-    let drop_at = fn(id : String) -> Unit {
-      for i in 0..<at.length() {
-        if at[i].0 == id {
-          at[i] = ("", 0.0)
-          return
-        }
-      }
-    }
-    let has_at = fn(id : String) -> Bool {
-      for x in at {
-        if x.0 == id {
-          return true
-        }
-      }
-      false
-    }
-    let mut entries : Array[form::Json] = []
-    for l in logs {
-      if l.0 == g {
-        entries = l.1
-      }
-    }
+    let entries = logs_by_g.get(g).unwrap_or([])
     for e in entries {
       let kind = form_str_lv(e, "kind").unwrap_or("")
       let t = match form::json_field(Some(e), "at") { Some(form::Json::Num(n)) => n; _ => 0.0 }
@@ -466,7 +568,7 @@ pub fn lock_device_added(st : lock::LockState, chain : Array[form::Json], logs :
           Some(id) => {
             let key = form_str_lv(d, "key").unwrap_or("")
             if !ids.contains(key) {
-              set_at(id, t)
+              at.set(id, t)
             }
             ids.set(key, id)
           }
@@ -477,28 +579,33 @@ pub fn lock_device_added(st : lock::LockState, chain : Array[form::Json], logs :
         match ids.get(key) {
           Some(id) => {
             ids.remove(key)
-            drop_at(id)
+            at.remove(id)
           }
           None => ids.remove(key)
         }
       } else if kind == "web" {
         match form_str_lv(b, "id") {
-          Some(id) => if !has_at(id) { set_at(id, t) }
+          Some(id) => if !at.contains(id) { at.set(id, t) }
           None => ()
         }
       } else if kind == "web.remove" {
         match form_str_lv(b, "id") {
-          Some(id) => drop_at(id)
+          Some(id) => at.remove(id)
           None => ()
         }
       }
     }
-    for x in at {
-      if x.0.length() == 0 {
+    for id in at.keys() {
+      if id.length() == 0 {
         continue
       }
-      match st.devices.get(x.0) {
-        Some(d) => if st.persons.get(d.sub) == Some(g) { out.set(x.0, x.1) }
+      match st.devices.get(id) {
+        Some(d) => if st.persons.get(d.sub) == Some(g) {
+          match at.get(id) {
+            Some(t) => out.set(id, t)
+            None => ()
+          }
+        }
         None => ()
       }
     }

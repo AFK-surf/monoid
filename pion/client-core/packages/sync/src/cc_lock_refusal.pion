@@ -462,7 +462,14 @@ fn ClientCore::project_lock_with_refusals(
   let versions : Map[String, String] = Map::new()
   let rows : Array[views::LockStationOf] = []
   // (a workspace not to be read here lists none)
-  let listed = if self.can_read_workspace(ws) { list_workspace_stations(self.db, ws) } else { [] }
+  let listed = if self.can_read_workspace(ws) {
+    match self.workspace_kept(ws) {
+      sql::SqlResult::Ok(k) => k.stations_list(ws).unwrap_or([])
+      sql::SqlResult::Err(_) => []
+    }
+  } else {
+    []
+  }
   for station in listed {
     match station.version {
       Some(v) => versions.set(station.id, v)

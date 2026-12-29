@@ -221,7 +221,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
       }
       if field(next_prof,"runtime") == "acp" && (applied_keys.contains("acp") || applied_keys.contains("env") || applied_keys.contains("home")) {
         match db.all("SELECT key FROM sessions WHERE profile=?1 AND runtime='acp' AND archived_at IS NULL", [base_codec::json_str(id)]) {
-          Ok(rows) => { for row in rows { evict_idle_runner(owner,text_column(row,"key")) } }
+          Ok(rows) => { for row in rows { evict_idle(owner,text_column(row,"key")) } }
           Err(_) => ()
         }
       }

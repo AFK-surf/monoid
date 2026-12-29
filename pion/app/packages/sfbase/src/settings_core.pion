@@ -60,9 +60,12 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
         let t = topic.get()
         settings::Read::{ value: t.value, error: t.error, version: t.version }
       }
-      signals::computed_scoped(fn(_) { read() }, untracked_read=Some(fn() {
-        if held_building.v { Some(read()) } else { Option::None }
-      }), loc="src/sfbase/settings_core.pion@stillfail")
+      // `settings::Core` has no `leave()` handle, so forwarding `held_building` untracked reads here would
+      // call `src.topic`'s legacy hold path and pin topics with `manual=true` forever (e.g. `doing` read by
+      // `waiting.pion`'s initial `signals::untracked(busy)` snapshot during a build frame). Use `computed_scoped`
+      // without `untracked_read` so untracked reads stay tracked during evaluation (never `manual=true`) and
+      // immediately dispose (never pinning `watched=true`, unlike plain `signals::computed`).
+      signals::computed_scoped(fn(_) { read() }, loc="src/sfbase/settings_core.pion@stillfail")
     },
     generation: src.generation,
     call: fn(name, params, done) { (src.call)(name, params, done) },
@@ -73,6 +76,25 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
       } else {
         open_workspace_security(src, ws) |> ignore
       }
+    },
+    open_vault_ask: fn(ask_ws, request, is_setup, save_shared) {
+      let ws_id = if ask_ws != "" { ask_ws } else { w.id }
+      if src.read_only {
+        push(settings::vault_route_for_ask_value(Option::None, request, is_setup, save_shared))
+        return
+      }
+      let params = collections::ordered_map_from_array([("workspace", settings::str(ws_id))])
+      let (answered, leases) = asked_now(src, [("vaults", params)])
+      press_wait(answered, fn() {
+        let v = match collections::arr_get(leases, 0) {
+          Some(l) => collections::opt_bind(signals::untracked(fn() { l.follow() }), fn(t) { t.value })
+          Option::None => Option::None
+        }
+        let route = settings::vault_route_for_ask_value(v, request, is_setup, save_shared)
+        hand_over(leases, fn() { open_page(.Setting(route)) })
+      }, let_go=fn() {
+        collections::arr_each(leases, fn(l) { l.cancel() })
+      }, most=sf::open_hold_ms) |> ignore
     },
     pop: fn() { go_back() |> ignore },
     in_place: fn(r) { open_in_place(.Setting(r)) },

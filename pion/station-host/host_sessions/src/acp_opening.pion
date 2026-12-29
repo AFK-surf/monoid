@@ -47,7 +47,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
     if spec.runtime is Agy {
       match skills_dir {
         Some(sd) => {
-          let (_, agy_left) = agy_skills(spec.cwd, Some(sd))
+          let (_, agy_left) = agy_skills_strict(spec.cwd, Some(sd))?
           if agy_left.length() > 0 && run.instructions != "" {
             run.instructions = agy_with_omitted_skills(run.instructions, agy_left.length())
             run.meta = Some(agy_opening_meta_with_omitted(run.meta, run.instructions))
@@ -87,7 +87,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   p.tools = input.mcp_url
   if spec.runtime is Agy {
     match skills_dir {
-      Some(sd) => refresh_agy_skill_links(spec.cwd, Some(sd))
+      Some(sd) => refresh_agy_skill_links_strict(spec.cwd, Some(sd))?
       None => ()
     }
   }

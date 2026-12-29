@@ -116,6 +116,7 @@ fn cr_reset_engine(engine : SessionEngine) -> Unit {
   cr_clear_map(owed.by)
   owed.landed = []
   cr_clear_map(owed.telling)
+  owed.notices = None
   cr_clear_map(owed.given)
   owed.given_due = 0L
   owed.given_tries = 0
@@ -214,7 +215,7 @@ fn cr_pool_use(pool : CrPool, hourly : Bool) -> (String, SessionEngine, sql_db::
   let workdir = pool.dir + "/sessions/chat"
   let quota = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":" + (HCR_NOW + 3600000L).to_string() + "}]}"
   let existing = match db.all(
-    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deliveries','letter_deliveries','letters','entries','turns','cut_off_let_be','crash_waits','cap_admitted','jobs','station_notices','usage','handed_over','card_choices','pending_cards','pending_system_cards','usage_cache_dirty','usage_compactions','sidebar_said','runtime_sessions','turn_sync_seq','session_work','usage_chat_dirty','usage_chat_dirty_scope','card_post_scopes','sqlite_sequence')",
+    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deliveries','letter_deliveries','letters','entries','turns','cut_off_let_be','crash_waits','cap_admitted','jobs','station_notices','notices_rest','usage','handed_over','card_choices','pending_cards','pending_system_cards','usage_cache_dirty','usage_compactions','sidebar_said','runtime_sessions','turn_sync_seq','session_work','usage_chat_dirty','usage_chat_dirty_scope','card_post_scopes','sqlite_sequence')",
     [],
   ) {
     Ok(rs) => rs
@@ -224,7 +225,7 @@ fn cr_pool_use(pool : CrPool, hourly : Bool) -> (String, SessionEngine, sql_db::
   for r in existing { has_tbl.set(text_column(r, "name"), true) }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     // 1) Clear non-seeded tables only if they actually hold rows.
-    for tbl in ["deliveries", "letter_deliveries", "letters", "turns", "cut_off_let_be", "crash_waits", "cap_admitted", "jobs", "station_notices", "usage", "handed_over", "card_choices", "pending_cards", "pending_system_cards", "usage_cache_dirty", "usage_compactions", "sidebar_said", "runtime_sessions", "turn_sync_seq"] {
+    for tbl in ["deliveries", "letter_deliveries", "letters", "turns", "cut_off_let_be", "crash_waits", "cap_admitted", "jobs", "station_notices", "notices_rest", "usage", "handed_over", "card_choices", "pending_cards", "pending_system_cards", "usage_cache_dirty", "usage_compactions", "sidebar_said", "runtime_sessions", "turn_sync_seq"] {
       if has_tbl.contains(tbl) && t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
         let _ = t.run("DELETE FROM " + tbl, [])?
       }
@@ -325,12 +326,12 @@ fn cr_pool_use(pool : CrPool, hourly : Bool) -> (String, SessionEngine, sql_db::
 fn cr_at(hourly : Bool) -> String { if hourly { "at the hourly cap, " } else { "at the cap of sessions, " } }
 
 // The station's next process, as it starts: what a restart cut off is offered to a person, and what waits is taken up, with
-// the `notices` and the timers (`waiting`) the process before handed over (one that was killed: none, the store alone has
-// what it told).
-fn cr_start(db : sql_db::Db, dir : String, clock : ActorClock, launches : Channel[ActorRunnerRequest], notices~ : Map[String, Array[HandedNotice]] = Map::new(), waiting~ : Map[String, (Int64, Int64)] = Map::new()) -> TurnOwner {
+// the `notices`, the timers (`waiting`) and the chats' `stops` the process before handed over (one that was killed: none,
+// the store alone has what it told).
+fn cr_start(db : sql_db::Db, dir : String, clock : ActorClock, launches : Channel[ActorRunnerRequest], notices~ : Map[String, Array[HandedNotice]] = Map::new(), waiting~ : Map[String, (Int64, Int64)] = Map::new(), stops~ : Array[base_codec::Json] = []) -> TurnOwner {
   clock.advance(1000L)
   let owner = hcr_process(dir, clock, launches)
-  sched_must(owner.notices.keep_in(db).is_ok() && crash_waits_left(db).is_ok(), "what was told, and what waited to go on")
+  sched_must(owner.notices.keep_in(db, stops~).is_ok() && crash_waits_left(db).is_ok(), "what was told, and what waited to go on")
   seed_cut_off_kept(db, owner, clock.now_wall())
   restore_handed(db, owner, ClaimedHandover::{ ..ClaimedHandover::none(dir + "/run"), notices, waiting }, clock.now_wall(), clock.now_mono())
   let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())

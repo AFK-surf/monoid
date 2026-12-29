@@ -513,6 +513,29 @@ test "link room: a turn the room alone woke leaves the chat as it stood; one a p
   s.over(w)
 }
 
+test "link room: a turn the room alone woke waits on as the one before it did, but asks for no new conversation that one asked for" (w : World) {
+  let s = lk_station(w, "nudge-asked")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  let key = room.session
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected))
+  let _ = s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang)))
+  let upto = s.owner.notices.pending[key][0].id
+  let ends = fn(outcome : String, need : String, wait_for : String) -> String {
+    s.exec("DELETE FROM turns; INSERT INTO turns(session_key,id,kind,started_at,ended_at,outcome,declared,need,wait_for,wait_seconds,wait_watch) VALUES('" + key + "','t1','chat',100,200,'" + outcome + "','waiting','" + need + "'," + wait_for + ",1,0);" +
+      "INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + key + "','t2','chat',300);")
+    link_took(s.owner, key, "t2", PendingInput::{ ..no_input(), notices_upto: upto }, true)
+    debug_assert(!link_turn_owes(s.db, s.owner, key, "t2", LK_NOW), "owes none, after one " + outcome)
+    match s.db.first("SELECT declared||'|'||IFNULL(need,'-')||'|'||IFNULL(wait_for,'-')||'|'||wait_seconds AS v FROM turns WHERE id='t2'", []) { Ok(Some(r)) => text_column(r, "v"); _ => panic("t2") }
+  }
+  for outcome in ["completed", "failed"] {
+    debug_assert(ends(outcome, ASKS_AFRESH + "rs-1", "NULL") == "waiting|-|-|1", "one that asked, " + outcome)
+    debug_assert(ends(outcome, "build 42", "'build 42'") == "waiting|build 42|build 42|1", "one that waits, " + outcome)
+    debug_assert(ends(outcome, ASKS_AFRESH + "rs-1", "'" + ASKS_AFRESH + "rs-1'") == "waiting|" + ASKS_AFRESH + "rs-1|" + ASKS_AFRESH + "rs-1|1", "one that waits, whatever its agent calls it, " + outcome)
+  }
+  s.over(w)
+}
+
 test "link room: a turn the room alone woke with nothing to stand on ends done, never as one that stopped by itself" (w : World) {
   let s = lk_station(w, "nudge-first")
   let _ = s.prepare(w, lk_body("req-000001", "guest"))

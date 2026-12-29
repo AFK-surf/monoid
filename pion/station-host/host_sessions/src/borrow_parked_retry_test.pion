@@ -173,7 +173,7 @@ fn bpr_pool_reset(pool : BprPool) -> Unit {
   let ns = sessions.length().to_int64()
   let work_prefix = pool.dir + "/sessions/"
   let existing = match db.all(
-    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deliveries','letter_deliveries','letters','cut_off_let_be','crash_waits','cap_admitted','jobs','station_notices','usage','handed_over','card_choices','pending_cards','pending_system_cards','usage_cache_dirty','usage_compactions','sidebar_said','scheduling_policy','profile_status','runtime_sessions','turn_sync_seq','hub_inbox_receipts','hub_inbox_actions','hub_inbox_pending','hub_inbox_cursor','hub_relay_dedup','hub_handover_peers','slack_stops','session_work','usage_chat_dirty','usage_chat_dirty_scope','card_post_scopes','sqlite_sequence')",
+    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deliveries','letter_deliveries','letters','cut_off_let_be','crash_waits','cap_admitted','jobs','station_notices','notices_rest','usage','handed_over','card_choices','pending_cards','pending_system_cards','usage_cache_dirty','usage_compactions','sidebar_said','scheduling_policy','profile_status','runtime_sessions','turn_sync_seq','hub_inbox_receipts','hub_inbox_actions','hub_inbox_pending','hub_inbox_cursor','hub_relay_dedup','hub_handover_peers','slack_stops','session_work','usage_chat_dirty','usage_chat_dirty_scope','card_post_scopes','sqlite_sequence')",
     [],
   ) {
     Ok(rs) => rs
@@ -182,7 +182,7 @@ fn bpr_pool_reset(pool : BprPool) -> Unit {
   let has_tbl : Map[String, Bool] = Map::new()
   for r in existing { has_tbl.set(text_column(r, "name"), true) }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for tbl in ["deliveries", "letter_deliveries", "letters", "cut_off_let_be", "crash_waits", "cap_admitted", "jobs", "station_notices", "usage", "handed_over", "card_choices", "pending_cards", "pending_system_cards", "usage_cache_dirty", "usage_compactions", "sidebar_said", "scheduling_policy", "profile_status", "runtime_sessions", "turn_sync_seq", "hub_inbox_receipts", "hub_inbox_actions", "hub_inbox_pending", "hub_inbox_cursor", "hub_relay_dedup", "hub_handover_peers", "slack_stops"] {
+    for tbl in ["deliveries", "letter_deliveries", "letters", "cut_off_let_be", "crash_waits", "cap_admitted", "jobs", "station_notices", "notices_rest", "usage", "handed_over", "card_choices", "pending_cards", "pending_system_cards", "usage_cache_dirty", "usage_compactions", "sidebar_said", "scheduling_policy", "profile_status", "runtime_sessions", "turn_sync_seq", "hub_inbox_receipts", "hub_inbox_actions", "hub_inbox_pending", "hub_inbox_cursor", "hub_relay_dedup", "hub_handover_peers", "slack_stops"] {
       if has_tbl.contains(tbl) && t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
         let _ = t.run("DELETE FROM " + tbl, [])?
       }

@@ -220,7 +220,7 @@ pub fn ClientCore::moves_again(self : ClientCore, st : String) -> Unit {
 }
 
 /// A target uses only move, updates and disk. Keep readings and optimistic writes outside the stored part.
-fn ClientCore::move_overviews(self : ClientCore, ws : String, source : String, stations : Array[present::StationInfo]) -> Map[String, base_codec::Json] {
+fn ClientCore::move_overviews(self : ClientCore, source : String, stations : Array[present::StationInfo]) -> Map[String, base_codec::Json] {
   let out : Map[String, base_codec::Json] = Map::new()
   let missing : Array[String] = []
   self.sync_overview_cache()
@@ -242,11 +242,13 @@ fn ClientCore::move_overviews(self : ClientCore, ws : String, source : String, s
     }
   }
   if missing.length() > 0 {
-    match store::station_part_chat_for_ws(self.db, ws, missing) {
+    match store::station_part_batch(self.db, missing, "chat") {
       sql::SqlResult::Ok(rows) => {
         for st in rows.keys() {
-          let doc = store::station_part_parsed(rows.get(st).unwrap_or(""))
-          if present::cj_is_obj(doc) { out.set(st, doc) }
+          if let Some((raw, _)) = rows.get(st) {
+            let doc = store::station_part_parsed(raw)
+            if present::cj_is_obj(doc) { out.set(st, doc) }
+          }
         }
       }
       sql::SqlResult::Err(_) => {
@@ -398,7 +400,7 @@ fn ClientCore::move_value(self : ClientCore, topic : protocol::Topic, raw : base
   let rest : Array[core_bus::TypedMoveTarget] = []
   let names : Array[(String, String)] = []
   let stations = self.station_infos(ws, with_last_seen=false).unwrap_or([])
-  let docs = self.move_overviews(ws, st, stations)
+  let docs = self.move_overviews(st, stations)
   let hands_off = move_hands_off(topic)
   let item = if move_targets_only(topic) { topic_text(topic, "item") } else { "" }
   let agent = if item != "" { self.agent_session(st, item) } else { None }

@@ -133,7 +133,7 @@ fn index_ddl_matches(raw : String, table : String, first_col : String, expected_
 // Rejects expression columns (cid < 0) and non-BINARY collations (e.g. COLLATE NOCASE).
 // Filters key = 1 without ORDER BY seqno to avoid sorter overhead on startup recovery.
 fn index_xinfo_matches(db : sql_db::Db, name : String, first_col : String, exact_single_key : Bool) -> Bool {
-  let rows = match db.all("SELECT seqno, cid, name, coll FROM pragma_index_xinfo(?1) WHERE key = 1", [base_codec::json_str(name)]) {
+  let rows = match db.all("SELECT seqno, cid, name, coll FROM main.pragma_index_xinfo(?1, 'main') WHERE key = 1", [base_codec::json_str(name)]) {
     Ok(rs) => rs
     Err(_) => return false
   }
@@ -151,6 +151,10 @@ fn verified_index(db : sql_db::Db, name : String, table : String, first_col : St
     Ok(Some(sql)) => index_ddl_matches(sql, table, first_col, expected_where) && index_xinfo_matches(db, name, first_col, exact_single_key)
     _ => false
   }
+}
+
+pub fn index_is_job_runs_schedule_unbound(db : sql_db::Db) -> Bool {
+  verified_index(db, "job_runs_schedule_unbound", "job_runs", "outcome", "outcome='running' and turn_id is null and trigger_kind in('schedule','manual')", exact_single_key=true)
 }
 
 fn index_is_job_runs_unbound(db : sql_db::Db) -> Bool {

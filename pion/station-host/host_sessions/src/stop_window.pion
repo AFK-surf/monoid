@@ -38,13 +38,15 @@ fn stop_cuts(error : String, fail_kind : TurnFailKind) -> Bool {
   agent_gone(error, fail_kind) || auth_reopen_message(error) != error || agent_unheard(error)
 }
 
-// Whether turn `turn` of `key`, under way in the store, said a state.
-fn turn_said_state(db : sql_db::Db, key : String, turn : String) -> Bool {
+// Whether turn `turn` of `key`, under way in the store, said a state. None: that was not read.
+fn turn_state_read(db : sql_db::Db, key : String, turn : String) -> Option[Bool] {
   match db.first("SELECT declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
-    Ok(Some(r)) => text_column(r, "declared") != ""
-    _ => false
+    Ok(Some(r)) => Some(text_column(r, "declared") != "")
+    _ => None
   }
 }
+
+fn turn_said_state(db : sql_db::Db, key : String, turn : String) -> Bool { turn_state_read(db, key, turn) == Some(true) }
 
 // Whether the stop cut the turn under way of `key` (`stop_cuts`), with nothing else to end it by: one a person stopped,
 // one held for its account and one that said its state end as they are.

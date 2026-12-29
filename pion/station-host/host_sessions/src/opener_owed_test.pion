@@ -21,6 +21,7 @@ fn oo_open(w : World, name : String, data : String, db : sql_db::Db) -> OoStatio
   let owner = br_clock_owner(wt_test_owner(data), ActorClock::new(1700000000000L, 0L))
   let engine = r2_test_engine(data, owner.events)
   owner.failover.owed = engine.owed
+  engine.owed.notices = Some(owner.notices)
   let plane = host_mesh::PlaneInbox::new()
   let remote = open_remoting(w, engine, data, data, 0, db, waiting_jobs(data), owner.notices, Some(plane), owner.box, publication_slot(), None)
   owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remote.tell_opener(turn, child, state, words) })
@@ -47,6 +48,13 @@ fn OoStation::close(self : OoStation) -> Unit {
 }
 
 fn OoStation::chat(self : OoStation, key : String) -> Unit { ot_session(self.db, key, 1L) }
+
+// Its store was locked as a station that keeps `opener_owed` opened it the first time.
+fn OoStation::no_table(self : OoStation) -> Unit {
+  self.remote.owed_ready = false
+  jno_must_run(self.db, "DROP TRIGGER opener_owed_let_go", [])
+  jno_must_run(self.db, "DROP TABLE opener_owed", [])
+}
 
 fn OoStation::opened(self : OoStation, child_station : String, child : String, parent_station : String, parent : String) -> Unit {
   jno_must_run(self.db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(?1,?2,?3,?4,?2,'Led chat','',500,1)", [
@@ -98,7 +106,7 @@ fn oo_carry_any(from : OoStation, all : Array[OoStation], lost~ : Bool = false) 
         let cloud = to.remote.cloud_state()
         let said = match field(ask, "method") {
           "session.notice" => peer_notice(to.remote, cloud, OO_WS, from.name, ask)
-          "session.notice.owed" => peer_owed_at(to.db, cloud, OO_WS, ask, fn(p : String, t : String, o : OwedToOpener) -> Unit { to.remote.notify_owed(p, t, o, false) })
+          "session.notice.owed" => peer_owed(to.remote, cloud, OO_WS, ask)
           m => panic("asked " + m)
         }
         if lost { reply.tell_unreached("the connection was lost") } else {
@@ -391,17 +399,20 @@ test "opener_owed: a chat that comes to its leader's station keeps what the lead
   b.close()
 }
 
-test "opener_owed: a store without the table tells its leaders from memory" (w : World) {
+test "opener_owed: a store without the table is given it with the first that a leader is owed there" (w : World) {
   station_sys::set_world(w)
-  let a = oo_station(w, "st-a")
-  jno_must_run(a.db, "DROP TRIGGER opener_owed_let_go", [])
-  jno_must_run(a.db, "DROP TABLE opener_owed", [])
-  a.chat("p")
-  a.chat("c")
+  let mut a = oo_station(w, "st-a")
+  a.no_table()
+  for key in ["p", "c", "q"] { a.chat(key) }
   a.opened("", "c", "", "p")
-  a.ends("c", "t1")
-  debug_assert(a.heard("p").length() == 1, "told")
   a.reads("p")
-  a.remote.archived("p")
+  a.remote.archived("q")
+  debug_assert(a.db.has_schema("table", "opener_owed") is Ok(false), "nothing is owed yet")
+  a.ends("c", "t1", told=false)
+  debug_assert(a.owes() == "c:t1:all_done", "kept with that end: " + a.owes())
+  a = a.again(w)
+  debug_assert(a.heard("p").length() == 1 && a.db.has_schema("trigger", "opener_owed_let_go") is Ok(true), "told, its station killed right after: " + a.heard("p").join("|"))
+  a.reads("p")
+  debug_assert(a.owes() == "", "read: " + a.owes())
   a.close()
 }

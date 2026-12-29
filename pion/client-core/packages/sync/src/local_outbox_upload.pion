@@ -497,6 +497,7 @@ fn LocalOutbox::dispatch_inline_upload(
     }
     if self.owns_thread_slot(fk, epoch, msg.station, attempt) { self.dispatch_message(rt, next) }
   }
+  // Outer LocalOutbox owns retry scheduling; disable inner part retries.
   station_upload_k(rt, transport, "outbox-upload:" + msg.station + ":" + msg.client_key, key, name, upload_source_of(bytes), fn(_n : Int) -> Unit { () }, fn(out : UploadOut) -> Unit {
     if !self.owns_thread_slot(fk, epoch, msg.station, attempt) {
       return
@@ -513,7 +514,7 @@ fn LocalOutbox::dispatch_inline_upload(
       }
       UploadOut::Unreached => failed("network_error", network_error_hint(msg.station), None)
     }
-  }, stands=fn() -> Bool { self.owns_thread_slot(fk, epoch, msg.station, attempt) })
+  }, stands=fn() -> Bool { self.owns_thread_slot(fk, epoch, msg.station, attempt) }, max_retries=0)
 }
 
 /// How a file sent up to a station came out (`requests.ts` `uploadPart`): up, as the station keeps it; refused for what
@@ -580,9 +581,51 @@ pub fn upload_source_of(bytes : Bytes) -> UploadSource {
 /// the same `id`, `offset`, `size`, and body bytes are replayed.
 let HUB_SMALL_UPLOAD_BYTES : Int = 262144
 
-fn upload_headers(bulk : Bool) -> Array[(String, String)] {
+/// Initial and minimum upload part size (512 KiB) so slow links finish parts promptly and retry cheaply.
+pub let UPLOAD_PART_INITIAL : Int = 524288
+/// Minimum adaptive upload part size (512 KiB).
+pub let UPLOAD_PART_MIN : Int = 524288
+/// Maximum adaptive upload part size (4 MiB, matching `views::UPLOAD_PART`).
+pub let UPLOAD_PART_MAX : Int = views::UPLOAD_PART
+/// Alignment step (64 KiB) for adaptive upload part sizing.
+pub let UPLOAD_PART_STEP : Int = 65536
+/// Target duration per upload part (8 s) for adaptive part sizing.
+pub let UPLOAD_PART_TARGET_MS : Int64 = 8000L
+/// Maximum automatic retries per part while the station's `have` offset has not advanced.
+pub let UPLOAD_PART_MAX_RETRIES : Int = 2
+/// Backoff delay before retrying a transiently unreached upload part.
+pub let UPLOAD_PART_RETRY_DELAY_MS : Int = 500
+
+fn next_upload_part_size(sent : Int, elapsed_ms : Int64) -> Int {
+  if sent <= 0 || elapsed_ms <= 0L {
+    return UPLOAD_PART_MAX
+  }
+  let raw = (sent.to_int64() * UPLOAD_PART_TARGET_MS) / elapsed_ms
+  let clamped = if raw < UPLOAD_PART_MIN.to_int64() {
+    UPLOAD_PART_MIN.to_int64()
+  } else if raw > UPLOAD_PART_MAX.to_int64() {
+    UPLOAD_PART_MAX.to_int64()
+  } else {
+    raw
+  }
+  let step = UPLOAD_PART_STEP.to_int64()
+  let aligned = ((clamped / step) * step).to_int()
+  if aligned < UPLOAD_PART_MIN {
+    UPLOAD_PART_MIN
+  } else if aligned > UPLOAD_PART_MAX {
+    UPLOAD_PART_MAX
+  } else {
+    aligned
+  }
+}
+
+fn upload_headers(bulk : Bool, lane~ : Int = 0) -> Array[(String, String)] {
   if bulk {
-    [("content-type", "application/octet-stream"), (BULK_HEADER, "1")]
+    if lane > 0 {
+      [("content-type", "application/octet-stream"), (BULK_HEADER, "1"), (BULK_LANE_HEADER, lane.to_string())]
+    } else {
+      [("content-type", "application/octet-stream"), (BULK_HEADER, "1")]
+    }
   } else {
     [("content-type", "application/octet-stream")]
   }
@@ -607,10 +650,22 @@ fn station_upload_k(
   k : (UploadOut) -> Unit,
   stands~ : () -> Bool = fn() -> Bool { true },
   request_wrote_k~ : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
+  max_retries~ : Int = UPLOAD_PART_MAX_RETRIES,
+  retry_delay_ms~ : Int = UPLOAD_PART_RETRY_DELAY_MS,
+  may_retry~ : () -> Bool = fn() -> Bool { true },
+  part_gate_k~ : Option[(() -> Bool, ((() -> Unit) -> Unit, () -> Unit) -> Unit, (Bool) -> Unit) -> Unit] = None,
 ) -> Unit {
   let size = src.size
   let headers = upload_headers(false)
   let furthest = [0]
+  let finished = [false]
+  let finish_out = fn(out : UploadOut) -> Unit {
+    if finished[0] {
+      return
+    }
+    finished[0] = true
+    k(out)
+  }
   let report_went = fn(n : Int) -> Unit {
     let clamped = if n < 0 { 0 } else if n > size { size } else { n }
     if clamped > furthest[0] || clamped == 0 && furthest[0] == 0 {
@@ -637,35 +692,35 @@ fn station_upload_k(
       if r.status >= 200 && r.status < 300 {
         ok(r)
       } else if r.status >= 400 && r.status < 500 {
-        k(UploadOut::Refused(r.status, r.body))
+        finish_out(UploadOut::Refused(r.status, r.body))
       } else {
-        k(UploadOut::Failed(r.status, r.body))
+        finish_out(UploadOut::Failed(r.status, r.body))
       }
-      _ => k(UploadOut::Unreached)
+      _ => finish_out(UploadOut::Unreached)
     }
   }
   // A station from before parts: the file whole, read whole only for it, and only within what it takes
   // (`#wholeUpload`'s `UPLOAD_WHOLE_MAX`: past it refused before anything of it is read).
   let whole = fn() -> Unit {
     if size > UPLOAD_WHOLE_MAX {
-      k(UploadOut::Refused(413, UPLOAD_OLD_STATION.to_bytes()))
+      finish_out(UploadOut::Refused(413, UPLOAD_OLD_STATION.to_bytes()))
       return
     }
     (src.read_k)(0, size, fn(got : Result[Bytes, String]) -> Unit {
       let bytes = match got {
         Ok(b) => if b.length() == size { b } else {
-          k(UploadOut::Failed(0, Bytes::new(0)))
+          finish_out(UploadOut::Failed(0, Bytes::new(0)))
           return
         }
         Err(why) => {
-          k(UploadOut::Failed(0, why.to_bytes()))
+          finish_out(UploadOut::Failed(0, why.to_bytes()))
           return
         }
       }
       let _ = rt.fork_quiet_named(label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
         if !stands() {
           fk(effect::Exit::Succeeded(()))
-          k(UploadOut::Failed(0, "auth_stale".to_bytes()))
+          finish_out(UploadOut::Failed(0, "auth_stale".to_bytes()))
           return
         }
         send_req_k("POST", "/uploads?name=" + encode_uri_component(name), upload_headers(bytes.length() >= mesh::speed_min_bytes), bytes, fn(n : Int) -> Unit {
@@ -678,16 +733,36 @@ fn station_upload_k(
             match base_codec::json_parse(bytes_to_str(r.body)) {
               base_codec::JsonParseResult::Ok(file) => {
                 report_went(size)
-                k(UploadOut::Up(file))
+                finish_out(UploadOut::Up(file))
               }
-              base_codec::JsonParseResult::Err(_) => k(UploadOut::Failed(0, Bytes::new(0)))
+              base_codec::JsonParseResult::Err(_) => finish_out(UploadOut::Failed(0, Bytes::new(0)))
             }
           })
         })
       })
     })
   }
-  let u = UploadParts::{ rt, transport, send_req_k, label, key, name, src, headers, went: report_went, k, answer, whole, stands }
+  let eff_max_retries = if max_retries < 0 { 0 } else { max_retries }
+  let u = UploadParts::{
+    rt,
+    transport,
+    send_req_k,
+    label,
+    key,
+    name,
+    src,
+    headers,
+    went: report_went,
+    k: finish_out,
+    answer,
+    whole,
+    stands,
+    max_retries: eff_max_retries,
+    retry_delay_ms,
+    may_retry,
+    part_gate_k,
+    part_bytes: UPLOAD_PART_INITIAL,
+  }
   match src.hash_k {
     None => upload_part_from(u, 0)
     Some(hash) =>
@@ -751,17 +826,75 @@ struct UploadParts {
   whole : () -> Unit
   /// Whether what it was asked under stands, right before each request goes.
   stands : () -> Bool
+  max_retries : Int
+  retry_delay_ms : Int
+  may_retry : () -> Bool
+  part_gate_k : Option[(() -> Bool, ((() -> Unit) -> Unit, () -> Unit) -> Unit, (Bool) -> Unit) -> Unit]
+  mut part_bytes : Int
+}
+
+fn upload_part_transient(u : UploadParts, have : Int, retries : Int) -> Unit {
+  if !(u.stands)() {
+    (u.k)(UploadOut::Failed(0, "auth_stale".to_bytes()))
+    return
+  }
+  if retries < u.max_retries && (u.may_retry)() {
+    let next_retry = retries + 1
+    // Reset to the initial 512 KiB part size so recovery reads a small chunk from `have` instead of re-pouring 4 MiB.
+    u.part_bytes = UPLOAD_PART_INITIAL
+    if u.retry_delay_ms <= 0 {
+      if !(u.stands)() {
+        (u.k)(UploadOut::Failed(0, "auth_stale".to_bytes()))
+        return
+      }
+      if (u.may_retry)() {
+        upload_part_from(u, have, retries=next_retry)
+      } else {
+        (u.k)(UploadOut::Unreached)
+      }
+      return
+    }
+    // timer: bounded backoff before retrying an idempotent upload part after transient mesh failure
+    let _ = u.rt.fork_quiet_named(u.label + ":retry", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      effect::sleep_k(u.retry_delay_ms, fn(ex : effect::Exit[Unit]) -> Unit {
+        fk(effect::Exit::Succeeded(()))
+        match ex {
+          effect::Exit::Succeeded(_) => {
+            if !(u.stands)() {
+              (u.k)(UploadOut::Failed(0, "auth_stale".to_bytes()))
+              return
+            }
+            if (u.may_retry)() {
+              upload_part_from(u, have, retries=next_retry)
+            } else {
+              (u.k)(UploadOut::Unreached)
+            }
+          }
+          _ => (u.k)(UploadOut::Unreached)
+        }
+      })
+    })
+    return
+  }
+  (u.k)(UploadOut::Unreached)
 }
 
 /// The part from `have` read of the file and sent up, then the next from what the station says it has, a call of its
 /// own each (never a closure kept where it reads itself back, which would keep the file's bytes for good).
-fn upload_part_from(u : UploadParts, have : Int) -> Unit {
+fn upload_part_from(u : UploadParts, have : Int, retries~ : Int = 0) -> Unit {
   let size = u.src.size
-  let end = if have + views::UPLOAD_PART < size { have + views::UPLOAD_PART } else { size }
+  let chunk = if u.part_bytes < UPLOAD_PART_MIN {
+    UPLOAD_PART_MIN
+  } else if u.part_bytes > UPLOAD_PART_MAX {
+    UPLOAD_PART_MAX
+  } else {
+    u.part_bytes
+  }
+  let end = if have + chunk < size { have + chunk } else { size }
   (u.src.read_k)(have, end, fn(got : Result[Bytes, String]) -> Unit {
     match got {
       Ok(part) => if part.length() == end - have {
-        upload_part_send(u, have, part)
+        upload_part_send(u, have, part, retries=retries)
       } else {
         // (less or more than asked: what it says of its size is not so)
         (u.k)(UploadOut::Failed(0, Bytes::new(0)))
@@ -772,51 +905,100 @@ fn upload_part_from(u : UploadParts, have : Int) -> Unit {
 }
 
 /// Part `part` of the file, from `have`, sent up (`requests.ts` `uploadPart`).
-fn upload_part_send(u : UploadParts, have : Int, part : Bytes) -> Unit {
+fn upload_part_send(u : UploadParts, have : Int, part : Bytes, retries~ : Int = 0) -> Unit {
   let size = u.src.size
   let went = u.went
   let k = u.k
   let whole = u.whole
+  let bulk = part.length() > 0 && (size >= HUB_SMALL_UPLOAD_BYTES || part.length() >= HUB_SMALL_UPLOAD_BYTES)
+  let req_headers = if bulk { upload_headers(true, lane=retries) } else { upload_headers(false) }
   let path = "/uploads/parts?id=" + u.key + "&name=" + encode_uri_component(u.name) + "&size=" + size.to_string() + "&offset=" + have.to_string()
-  let _ = u.rt.fork_quiet_named(u.label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    if !(u.stands)() {
-      fk(effect::Exit::Succeeded(()))
-      k(UploadOut::Failed(0, "auth_stale".to_bytes()))
-      return
-    }
-    (u.send_req_k)("POST", path, upload_headers(part.length() > 0 && (size >= HUB_SMALL_UPLOAD_BYTES || part.length() >= HUB_SMALL_UPLOAD_BYTES)), part, fn(n : Int) -> Unit {
-      if n > 0 {
-        went(have + n)
+  let start_part = fn(set_cancel : (() -> Unit) -> Unit, release_part : () -> Unit) -> Unit {
+    let attempt_done = [false]
+    let req_fiber = u.rt.fork_quiet_named(u.label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if !(u.stands)() {
+        attempt_done[0] = true
+        release_part()
+        fk(effect::Exit::Succeeded(()))
+        k(UploadOut::Failed(0, "auth_stale".to_bytes()))
+        return
       }
-    }, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      fk(effect::Exit::Succeeded(()))
-      match station_http_outcome(ex) {
-        effect::Exit::Succeeded(r) => if r.status == 404 || r.status == 405 {
-          whole()
+      let part_started_ms = u.rt.now()
+      (u.send_req_k)("POST", path, req_headers, part, fn(n : Int) -> Unit {
+        if !attempt_done[0] && n > 0 {
+          went(have + n)
+        }
+      }, fn(ex : effect::Exit[HttpReply]) -> Unit {
+        if attempt_done[0] {
+          fk(effect::Exit::Succeeded(()))
           return
         }
-        _ => ()
-      }
-      (u.answer)(ex, fn(r : HttpReply) -> Unit {
-        let told = match base_codec::json_parse(bytes_to_str(r.body)) {
-          base_codec::JsonParseResult::Ok(j) => j
-          base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-        }
-        match views::upload_step(told, have, part.length(), size) {
-          views::UploadStep::Saved(file) => {
-            went(size)
-            k(UploadOut::Up(file))
+        attempt_done[0] = true
+        release_part()
+        fk(effect::Exit::Succeeded(()))
+        match station_http_outcome(ex) {
+          effect::Exit::Succeeded(r) =>
+          if r.status == 404 || r.status == 405 {
+            whole()
+          } else if r.status >= 200 && r.status < 300 {
+            let told = match base_codec::json_parse(bytes_to_str(r.body)) {
+              base_codec::JsonParseResult::Ok(j) => j
+              base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+            }
+            match views::upload_step(told, have, part.length(), size) {
+              views::UploadStep::Saved(file) => {
+                went(size)
+                k(UploadOut::Up(file))
+              }
+              views::UploadStep::Have(now) => {
+                u.part_bytes = next_upload_part_size(part.length(), u.rt.now() - part_started_ms)
+                went(now)
+                upload_part_from(u, now)
+              }
+              // (nothing more taken: it does not go up, said as a failure to send it again later)
+              views::UploadStep::Stuck => k(UploadOut::Failed(0, Bytes::new(0)))
+            }
+          } else if r.status >= 400 && r.status < 500 {
+            k(UploadOut::Refused(r.status, r.body))
+          } else {
+            k(UploadOut::Failed(r.status, r.body))
           }
-          views::UploadStep::Have(now) => {
-            went(now)
-            upload_part_from(u, now)
+          effect::Exit::Failed(e) =>
+          if is_transient_station_transport_error(e) {
+            upload_part_transient(u, have, retries)
+          } else {
+            k(UploadOut::Unreached)
           }
-          // (nothing more taken: it does not go up, said as a failure to send it again later)
-          views::UploadStep::Stuck => k(UploadOut::Failed(0, Bytes::new(0)))
+          _ => k(UploadOut::Unreached)
         }
       })
     })
-  })
+    if !attempt_done[0] {
+      set_cancel(fn() -> Unit {
+        if attempt_done[0] {
+          return
+        }
+        attempt_done[0] = true
+        req_fiber.interrupt()
+        release_part()
+        k(UploadOut::Failed(0, "auth_stale".to_bytes()))
+      })
+    }
+  }
+  if bulk {
+    match u.part_gate_k {
+      Some(gate) => gate(u.stands, start_part, fn(down : Bool) -> Unit {
+        if down {
+          k(UploadOut::Unreached)
+        } else {
+          k(UploadOut::Failed(0, "auth_stale".to_bytes()))
+        }
+      })
+      None => start_part(fn(_ : () -> Unit) -> Unit { () }, fn() -> Unit { () })
+    }
+  } else {
+    start_part(fn(_ : () -> Unit) -> Unit { () }, fn() -> Unit { () })
+  }
 }
 
 /// The files of entry `msg` still going up (`uploads`, but its words' own file, `inlineUpload`, which goes first): by
@@ -954,18 +1136,10 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
         }
         if views::upload_unreached(e.code, None) || (self.station_down)(msg.station) {
           self.mark_message_transient_failed(msg, "network_error", network_error_hint(msg.station), SendFailure::UploadFailed)
-        } else if e.code == "auth_stale" {
-          self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::UploadFailed)
-          self.late_end(msg.client_key, "")
-          let _ = self.remove_queued_message_in_thread(msg.station, msg.thread, msg.client_key)
-          let burst = sql::Burst::new(self.db)
-          let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
-          (self.on_uploads_sent)(upload_ids_of(msg.raw_json))
-          self.tell_send_rollback(msg, e.code, e.message)
-          self.pump_thread(rt, msg.station, msg.thread)
         } else {
           // Keep the failed message in the outbox with `state = "failed"` and its upload source intact so
-          // `chat.retry` re-uploads before delivery (`views/calls.ts:343`, `composer.test.ts:862, 921`).
+          // `chat.retry` re-uploads before delivery (`views/calls.ts:343`, `composer.test.ts:862, 921`), also as the
+          // workspace's authorization moved while its file went up (`auth_stale`): its words are never dropped.
           self.late_end(msg.client_key, "refused")
           self.send_failed(msg.station, Some(msg.thread), None, msg.client_key, SendFailure::UploadFailed)
           self.set_message_state(msg, "failed")

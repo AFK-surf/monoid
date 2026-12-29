@@ -240,6 +240,76 @@ test "plugin chats: a sentence the running turn was given already does not stand
   s.over(w)
 }
 
+test "plugin chats: a sentence from before a person stopped the chat does not stand for one rung since, which wakes it, once" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-stopped")
+  let key = s.chat(w)
+  let _ = s.binds(tools, key)
+  s.exec("INSERT INTO turns(session_key,id,kind,started_at,ended_at,declared) VALUES('" + key + "','t1','chat',100,200,'all_done')")
+  let says = fn() -> Bool { plugin_chat_said(s.db, s.owner, PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE), LK_NOW) }
+  let rests = fn() -> Bool { s.owner.notices.rests(key, s.owner.notices.pending[key][0].told()) }
+  dh_check(says() && !says() && !rests(), "once")
+  s.owner.notices.rest(key, LK_NOW)
+  dh_check(rests(), "stopped")
+  dh_check(says() && !says() && s.waits(key) == [PC_WAKE] && !rests(), "since: in its place, once")
+  s.over(w)
+}
+
+test "plugin chats: a sentence rung again after a stop is the one from before it, told anew, which the next process has once, whatever the store took of that" (w : World) {
+  for c in [("as it runs", false), ("as it runs", true), ("as it stops", false), ("as it stops", true)] {
+    let (when, refused) = c
+    let at = when + (if refused { ", refused" } else { "" })
+    let (s, tools) = pc_station(w, "plugin-anew-" + at.replace(",", "").replace(" ", "-"))
+    let key = s.chat(w)
+    let _ = s.binds(tools, key)
+    let next = fn(notices : Map[String, Array[HandedNotice]]) -> TurnOwner {
+      let owner = TurnOwner::{ ..s.owner, notices: InboxNotices::new() }
+      dh_check(owner.notices.keep_in(s.db).is_ok(), at + ", kept here")
+      take_up_notices(s.db, owner, notices, LK_NOW)
+      owner
+    }
+    // (handed on once, its station cut off then)
+    let before : Map[String, Array[HandedNotice]] = Map::new()
+    before.set(key, [handed_notice(PC_WAKE, at=LK_NOW)])
+    let _ = next(before)
+    let owner = next(Map::new())
+    owner.notices.rest(key, LK_NOW)
+    if refused { s.exec("CREATE TRIGGER no_update BEFORE UPDATE ON station_notices BEGIN SELECT RAISE(ABORT,'refused'); END; CREATE TRIGGER no_delete BEFORE DELETE ON station_notices BEGIN SELECT RAISE(ABORT,'refused'); END") }
+    let word = PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE)
+    if when == "as it stops" { plugin_chat_said_stopping(s.db, owner, word, LK_NOW) } else { dh_check(plugin_chat_said(s.db, owner, word, LK_NOW), at + ", new to its agent") }
+    // ("late": the store has it as from before the stop, so it goes along with what comes next)
+    let stands = fn(o : TurnOwner) -> String {
+      let out : Array[String] = []
+      for n in o.notices.pending.get(key).unwrap_or([]) { out.push((if n.said() == PC_WAKE { "once" } else if n.said().ends_with(PC_WAKE) { "once, read maybe" } else { n.said() }) + (if o.notices.rests(key, n.told()) { ", late" } else { "" })) }
+      out.join("; ")
+    }
+    dh_check(stands(owner) == "once", at + ", here: " + stands(owner))
+    // (first: one it is handed on to writes it again)
+    let cut = stands(next(Map::new()))
+    dh_check(cut == "once, read maybe" + (if refused { ", late" } else { "" }), at + ", cut off: " + cut)
+    let handed = stands(next(pending_notices(owner.notices)))
+    dh_check(handed == "once", at + ", handed on: " + handed)
+    s.over(w)
+  }
+}
+
+test "plugin chats: a sentence the station before handed on goes from the store too, and what waits beside it stays" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-handed")
+  let key = s.chat(w)
+  let _ = s.binds(tools, key)
+  dh_check(s.owner.notices.keep_in(s.db).is_ok(), "kept here")
+  let handed = fn(text : String) -> Unit { dh_check(s.owner.notices.push(s.db, key, text, LK_NOW) is Ok(true), "taken up: " + text) }
+  let kept = fn() -> Array[String] {
+    let out : Array[String] = []
+    match s.db.all("SELECT text FROM station_notices ORDER BY id", []) { Ok(rows) => { for r in rows { out.push(text_column(r, "text")) } }; Err(e) => panic(e.message) }
+    out
+  }
+  for text in [PC_WAKE, "a job ended"] { handed(text) }
+  dh_check(kept() == [PC_WAKE, "a job ended"], "both in the store")
+  dh_check(s.plugin_ask("/plugins/chats/unbind", pc_body(key)) is Some((200, _)), "unbound")
+  dh_check(s.waits(key) == ["a job ended"] && kept() == ["a job ended"], "none of it is left for the next station to tell")
+  s.over(w)
+}
+
 test "plugin chats: a turn only a plugin woke leaves the chat as it stood; one a person spoke in owes its state" (w : World) {
   let (s, tools) = pc_station(w, "plugin-turn")
   let key = s.chat(w)

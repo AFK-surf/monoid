@@ -118,7 +118,7 @@ fn borrow_open_failed(
   }
   net_tell(w, db, owner, key, turn, at, notice=notice_key, args=args)
   engine.app.gen().counters.now = at.to_double()
-  let _ = engine.store("setWaitFor", [base_codec::json_str(turn), base_codec::json_str(net_words(w, owner.data, wait_key, args=args)), base_codec::json_bool(false)])
+  waits_to_retry(db, key, turn, net_words(w, owner.data, wait_key, args=args))
   if engine.end_turn(turn, "failed", base_codec::json_str("borrow_not_lent: " + err), base_codec::json_str("waiting"), base_codec::json_num(secs.to_double()), stop_key=Some(key)) is Err(_) {
     borrow_forget(owner, key)
     return false

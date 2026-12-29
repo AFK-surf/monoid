@@ -149,14 +149,14 @@ fn S3Backup::close(self : S3Backup, handover : Bool = false) -> Unit {
   self.closed.store(1)
   if handover {
     // (closed before the cancel: the worker makes no new token, skips every target and ends)
-    self.reconfigure()
+    self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
     self.wake.close()
     self.leave_sampler()
     return
   }
   self.notify()
   match self.drained.recv_timeout(10000L) {
-    Err(_) => self.reconfigure()
+    Err(_) => self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
     Ok(_) => ()
   }
   self.wake.close()
@@ -226,7 +226,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
   // (the last heads as said, parsed anew each level and let go of with it: a parsed tree held while the worker waits
   // pins tens of thousands of nodes for nothing)
   let mut head_raw : String = ""
-  let mut again = -1L
+  let mut again = -1L; let mut carry_forced = false
   let synced : Map[String, Int64] = Map::new()
   // (a level's heads and leaves are let go of as it ends: the caches they leave go back as the copies' threads' do,
   // `host_runtime::recv_trim_idle`, or the next level finds them still pinned to this thread)
@@ -239,57 +239,53 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
     } else {
       let left = again - clock_monotonic_us() / 1000L
       let r = self.wake.recv_timeout(if left > 0L { left } else { 0L })
-      host_runtime::trim_thread_if_due()
+      if !(r is Ok(None)) && self.closed.load() == 0 { host_runtime::trim_thread_if_due() }
       trimmed_idle = false
       r
     }
     match got { Ok(None) => break; Ok(Some(_)) => self.woken.store(0); Err(_) => () }
+    if self.closed.load() != 0 && self.running.with_lock(fn(r) { host_runtime::cancelled(r[0]) }) { break }
     s3_flush_pending_unpins(exports, self.closed, self.pending_unpins)
     let stop = self.running.with_lock(fn(running) {
-      if host_runtime::cancelled(running[0]) && self.closed.load() == 0 {
-        running[0] = host_runtime::CancelToken::new()
-      }
-      let stop = running[0]
-      stop
+      if host_runtime::cancelled(running[0]) && self.closed.load() == 0 { running[0] = host_runtime::CancelToken::new() }
+      running[0]
     })
     let closing = self.closed.load() != 0
-    let (heads, forced) = self.pending.with_lock(fn(pending) {
-      let heads = pending.pop()
-      let forced = pending.length() > 0
-      pending.clear()
-      (heads, forced)
-    })
-    match heads {
-      Some(text) => head_raw = text
-      None => ()
-    }
+    let is_aborted = fn() -> Bool { self.closed.load() != 0 && host_runtime::cancelled(stop) }
+    if host_runtime::cancelled(stop) { if self.closed.load() != 0 { break } else { continue } }
+    let (heads, forced_now) = self.pending.with_lock(fn(pending) { let h = pending.pop(); let f = pending.length() > 0; pending.clear(); (h, f) })
+    let forced = forced_now || carry_forced; carry_forced = false
+    match heads { Some(text) => head_raw = text; None => () }
+    if is_aborted() { break }
     let head_text = if head_raw == "" { base_codec::json_null() } else {
       s3_step("parse", fn() { match base_codec::json_parse(head_raw) { Ok(j) => j; Err(_) => base_codec::json_null() } })
     }
     let config = s3_step("config", fn() { backup_config(w, data) })
     refresh_upload_mbps(w, data)
-    let active : Map[String,Bool] = Map::new()
-    again = -1L
+    let active : Map[String,Bool] = Map::new(); again = -1L; let mut aborted = false
     let stamps = jget(head_text,"stamps")
     match jget(head_text,"heads") {
       Obj(fields) => { for entry in fields {
+        if is_aborted() { aborted = true; break }
         let (ws, j) = entry
         let head = match s3_step("parse", fn() { station_replica::as_head(j) }) { Some(h) if h.workspace == ws => h; _ => continue }
         for target in config.s3 {
+          if is_aborted() { aborted = true; break }
           let slot = ws + "\n" + target.id
           if !station_replica::takes_ws(target, ws) {
             s3_release_slot_pin(targets, slot, exports, self.closed, self.pending_unpins)
             if !station_replica::reads_ws(target, ws) || host_runtime::cancelled(stop) { continue }
             with_store_stop(w, stop, fn(store) {
               let wanted = s3_step("store", fn() { stale_retire_wanted(real, ws, target, config.s3, store) })
-              if wanted == 0L { return }
+              if wanted == 0L || is_aborted() { return }
               active.set(slot, true)
               let state = self.stale_state(w, real, targets, ws, target)
               if state.again <= clock_monotonic_us() / 1000L || forced || closing {
                 let _ = s3_step("former", fn() { self.retire_stale(w, data, real, stop, ws, head.origin, target, state, wanted, config.upload_mbps, pace, store) })
               }
-              again = earliest(again, state.again)
+              if !is_aborted() { again = earliest(again, state.again) }
             })
+            if is_aborted() { aborted = true; break }
             continue
           }
           let binding = jstr(stamps,"scope\n"+slot)
@@ -299,6 +295,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
           if !publishable_head(head) && !retiring { continue }
           active.set(slot, true)
           let stamp = jstr(stamps,slot)
+          if is_aborted() { aborted = true; break }
           if stamp == "" || host_runtime::cancelled(stop) { s3_release_slot_pin(targets, slot, exports, self.closed, self.pending_unpins); continue }
           let secret = if target.kind == "broker" { target.broker_token } else { target.secret_access_key }
           let identity = station_replica::s3_known_fingerprint(target) + ":" +
@@ -328,19 +325,20 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
             } else {
               let mut yielded = false
               s3_step("sync", fn() { self.sync(Some(w), real, exports, stop, head, target, state, slot, config.upload_mbps, pace, stamp=stamp,refresh=refresh,on_trace=on_trace,overview=overview,live_mbps=Some(fn() { upload_mbps_live(data, config.upload_mbps) }),on_yield=fn() { yielded = true },step_ms=step_ms,step_staged=step_staged) })
+              if is_aborted() { aborted = true; break }
               host_runtime::trim_thread_if_due()
-              if yielded {
-                let _ = synced.remove(slot)
-              } else if state.done == head_said(head) { synced.set(slot, clock_monotonic_us() / 1000L) }
+              if yielded { let _ = synced.remove(slot) } else if state.done == head_said(head) { synced.set(slot, clock_monotonic_us() / 1000L) }
               again = earliest(again, state.again)
             }
           } else { s3_release_state_pin(exports, self.closed, self.pending_unpins, state) }
         }
+        if aborted { break }
       } }
       _ => ()
     }
+    if aborted || is_aborted() { break }
     let left = s3_step("former", fn() { self.clear_left(w, data, real, stop, config, targets, active, forced || closing, pace) })
-    again = earliest(again, left)
+    if is_aborted() { break }; again = earliest(again, left)
     for slot in targets.keys() {
       if active.contains(slot) { continue }
       s3_release_slot_pin(targets, slot, exports, self.closed, self.pending_unpins)
@@ -357,7 +355,8 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       })
     }
     if self.pending_unpins.with_lock(fn(q) { q.length() > 0 }) { again = earliest(again, clock_monotonic_us() / 1000L + 1000L) }
-    if closing { break }
+    if !aborted && forced && self.closed.load() == 0 && host_runtime::cancelled(stop) { carry_forced = true }
+    if closing || is_aborted() { break }
   }
   s3_release_all_pins(targets, exports, self.closed, self.pending_unpins)
   self.drained.close()
@@ -677,7 +676,7 @@ fn S3Backup::sync(
       state.to = to
       state.at = Some(now_ms())
       self.record(slot,state,None,overview=overview)
-    }, retire_older_gens=retire_wm > 0L, published_partial=Some(fn(_) {}), on_oversized=fn(h) { log_err(s3_oversized_attachment_line(target.id, h)) })?
+    }, retire_older_gens=retire_wm > 0L, published_partial=Some(fn(_) {}), on_oversized=fn(h) { log_err(s3_oversized_attachment_line(target.id, h)) }, on_cold_unreadable=fn(h) { log_err(s3_cold_unreadable_attachment_line(target.id, h)) })?
     if !held.capped && missing == 0 {
       match held.head {
         Some(current) => {

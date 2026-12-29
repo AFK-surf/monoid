@@ -14,6 +14,7 @@
 import "base_codec"
 import "host_shim"
 import "job_runs"
+import "sched_core"
 import "sql_db"
 import "station_common"
 import "station_store"
@@ -29,6 +30,25 @@ let KEPT_RUN : String = "kept:"
 
 // Max row IDs loaded per `SELECT ... WHERE id IN (...)` batch when lazily fetching notice text.
 let LOAD_TEXT_CHUNK : Int = 500
+
+// Covering index for startup metadata scan and per-session maintenance on `station_notices`. One that a station from before
+// made has a column more, and covers both all the same.
+let STATION_NOTICES_META_INDEX : String = "station_notices_meta"
+let STATION_NOTICES_META_DDL : String = "CREATE INDEX IF NOT EXISTS main.station_notices_meta ON station_notices (session, id, at, run, turn, name, given_at, written, tries, again, pending_call)"
+
+struct KeptMetaRow {
+  row : Int64
+  key : String
+  at : Int64
+  run : String
+  turn : String
+  name : String
+  given_at : Int64
+  written : Bool
+  tries : Int
+  again : Bool
+  unheard : Bool
+}
 
 struct KeptNotice {
   id : Int64
@@ -75,57 +95,119 @@ fn InboxNotice::said(self : InboxNotice) -> String {
   (if k.again { "You may have read this already: the station restarted before it knew. If you did, do nothing twice for it.\n" } else { "" }) + self.text
 }
 
+fn InboxNotices::ensure_meta_index(self : InboxNotices, db : sql_db::Db, wait_ms~ : Int = 0) -> Unit {
+  if self.store.is_none() || self.meta_index_ready { return }
+  // Check schema cache before `try_now_db` so warm startups never touch `PRAGMA busy_timeout` or a `stop_on` handler.
+  match db.has_schema("index", STATION_NOTICES_META_INDEX) {
+    Ok(true) => { self.meta_index_ready = true; return }
+    Ok(false) => ()
+    Err(_) => return
+  }
+  let ensured = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+    db.exec(STATION_NOTICES_META_DDL)
+  }, wait_ms=wait_ms)
+  if ensured.is_ok() { self.meta_index_ready = true }
+}
+
 /// From here on its notices are kept in `db`. What it had there is taken up: those that wait, and those handed to a turn,
 /// whose end says what came of them (`kept_look`).
-fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+/// `stops`: what a hand-over says of when chats were stopped (`stops_to_hand`), known before any is told anything here.
+fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[base_codec::Json] = []) -> Result[Unit, sql_db::SqlError] {
+  self.stops_known(db, stops)
   // (a store locked as it was opened may lack it yet)
-  if !db.has_schema("table", "station_notices")? {
-    db.exec(station_store::STATION_NOTICES_DDL)?
-    self.held_col_ready = true
-  } else if db.has_column("station_notices", "held_turn")? {
-    self.held_col_ready = true
-  } else {
-    match db.exec("ALTER TABLE station_notices ADD COLUMN held_turn TEXT") {
-      Ok(_) => self.held_col_ready = true
-      Err(e) if e.message.contains("duplicate column name") => self.held_col_ready = true
-      Err(e) if sql_db::is_busy(e) => self.held_col_ready = false
-      Err(e) => return Err(e)
-    }
-  }
+  if !db.has_schema("table", "station_notices")? { db.exec(station_store::STATION_NOTICES_DDL)? }
   let gone : Array[Int64] = []
+  let meta_rows : Array[KeptMetaRow] = []
+  let cut : Array[(String, InboxNotice)] = []
   let tmp_pending : Map[String, Array[InboxNotice]] = Map::new()
   let tmp_given : Map[String, Array[InboxNotice]] = Map::new()
+  let need_text : Array[(String, KeptNotice, InboxNotice)] = []
   let mut tmp_serial = self.serial
   let mut tmp_kepts = self.kepts
   let gone_expr = "(s.key IS NULL OR s.archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=n.session))"
-  let held_expr = if self.held_col_ready { "n.held_turn" } else { "''" }
-  let sql = "SELECT n.id,n.session,n.at,n.run,CASE WHEN COALESCE(n.turn,'')='' AND NOT " + gone_expr + " THEN n.text ELSE '' END,n.turn,n.name,n.given_at,n.written,n.tries,n.again,n.pending_call," + held_expr + "," + gone_expr + " FROM station_notices n LEFT JOIN sessions s ON s.key=n.session ORDER BY n.id"
+  // Step 1: metadata scan without `n.text` so SQLite can satisfy it from `station_notices_meta`.
+  let sql = "SELECT n.id,n.session,n.at,n.run,n.turn,n.name,n.given_at,n.written,n.tries,n.again,n.pending_call," + gone_expr + " FROM station_notices n LEFT JOIN sessions s ON s.key=n.session ORDER BY n.session, n.id"
   db.each_row(sql, [], fn(r : sql_db::RowCursor) -> Unit {
     let row = r.i64(0, 0L)
-    if r.i64(13, 0L) != 0L { gone.push(row); return }
-    let key = r.opt_str(1).unwrap_or("")
-    let turn = r.opt_str(5).unwrap_or("")
-    // (the answer of a call that died with the station was never told)
-    let unheard = r.i64(11, 0L) != 0L
-    let text_loaded = turn == ""
+    if r.i64(11, 0L) != 0L { gone.push(row); return }
+    meta_rows.push(KeptMetaRow::{
+      row,
+      key: r.opt_str(1).unwrap_or(""),
+      at: r.i64(2, 0L),
+      run: r.opt_str(3).unwrap_or(""),
+      turn: r.opt_str(4).unwrap_or(""),
+      name: r.opt_str(5).unwrap_or(""),
+      given_at: r.i64(6, 0L),
+      written: r.i64(7, 0L) != 0L,
+      tries: r.i64(8, 0L).to_int(),
+      again: r.i64(9, 0L) != 0L,
+      // (the answer of a call that died with the station was never told: it is now)
+      unheard: r.i64(10, 0L) != 0L,
+    })
+  })?
+  // Restore global `n.id` order before assigning in-memory IDs (`serial`, `kepts`, `dropped`)
+  // so cross-session handover fields like `vibeWrittenInputs[].noticesUpto` stay exact.
+  gone.sort()
+  sched_core::stable_sort(meta_rows, fn(a : KeptMetaRow, b : KeptMetaRow) -> Int {
+    if a.row < b.row { -1 } else if a.row > b.row { 1 } else { 0 }
+  })
+  for m in meta_rows {
+    let is_pending = m.turn == ""
     tmp_kepts += 1L
     let kept = KeptNotice::{
-      id: tmp_kepts, row, call: false, tries: r.i64(9, 0L).to_int(), again: r.i64(10, 0L) != 0L || (turn == "" && !unheard),
-      turn, written: turn != "" && r.i64(8, 0L) != 0L, name: r.opt_str(6).unwrap_or(""), given_at: r.i64(7, 0L), text_loaded,
+      id: tmp_kepts, row: m.row, call: false, tries: m.tries, again: m.again || (is_pending && !m.unheard),
+      turn: m.turn, written: !is_pending && m.written, name: m.name, given_at: m.given_at, text_loaded: false,
     }
     tmp_serial += 1L
     let note = InboxNotice::{
       id: tmp_serial,
-      at: r.i64(2, 0L),
-      text: if text_loaded { r.opt_str(4).unwrap_or("") } else { "" },
-      run: r.opt_str(3).unwrap_or(""),
+      at: if m.unheard { self.told_since(m.key, m.at) } else { m.at },
+      text: "",
+      run: m.run,
       owes: None,
       kept: Some(kept),
-      held_turn: r.opt_str(12).unwrap_or(""),
     }
-    notes_of(if turn == "" { tmp_pending } else { tmp_given }, key).push(note)
-  })?
-  // Commit staged rows only after the full streaming read succeeded (no partial state on SQL error).
+    if m.unheard { cut.push((m.key, note)) }
+    if is_pending {
+      need_text.push((m.key, kept, note))
+    } else {
+      notes_of(tmp_given, m.key).push(note)
+    }
+  }
+  // Step 2: batch-fetch `text` only for non-gone pending rows before committing any staged state.
+  let mut offset = 0
+  while offset < need_text.length() {
+    let end = if offset + LOAD_TEXT_CHUNK < need_text.length() { offset + LOAD_TEXT_CHUNK } else { need_text.length() }
+    let ids : Array[Int64] = []
+    let seen : Map[Int64, Bool] = Map::new()
+    for i in offset..<end {
+      let row = need_text[i].1.row
+      if row > 0L && !seen.contains(row) {
+        seen.set(row, true)
+        ids.push(row)
+      }
+    }
+    let found : Map[Int64, String] = Map::new()
+    if ids.length() > 0 {
+      let text_sql = "SELECT id, text FROM station_notices WHERE id IN " + kept_ids(ids)
+      db.each_row(text_sql, [], fn(r : sql_db::RowCursor) -> Unit {
+        found.set(r.i64(0, 0L), r.opt_str(1).unwrap_or(""))
+      })?
+    }
+    for i in offset..<end {
+      let (key, kept, note) = need_text[i]
+      match found.get(kept.row) {
+        Some(text) => {
+          note.text = text
+          kept.text_loaded = true
+          notes_of(tmp_pending, key).push(note)
+        }
+        None => ()
+      }
+    }
+    offset = end
+  }
+  // Step 3: commit staged rows only after both metadata and pending-text reads succeeded.
   for key in tmp_pending.keys() {
     let dst = notes_of(self.pending, key)
     for n in tmp_pending[key] { dst.push(n) }
@@ -138,8 +220,13 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db) -> Result[Unit, s
   self.kepts = tmp_kepts
   self.store = Some(db)
   self.taken_up = self.serial
+  // Read-only schema check: never call `try_now_db` / `PRAGMA busy_timeout` inside `keep_in`,
+  // because startup still holds `db.stop_on(...)` until `actor.pion` calls `db.stop_off()`.
+  self.meta_index_ready = db.has_schema("index", STATION_NOTICES_META_INDEX) is Ok(true)
   for row in gone { self.dropped.push(row) }
-  self.save_kept()
+  for c in cut { self.owe_save(c.0, c.1) }
+  self.save_kept(ensure_index=false)
+  self.save_stops()
   Ok(())
 }
 
@@ -149,56 +236,20 @@ fn notes_of(of : Map[String, Array[InboxNotice]], key : String) -> Array[InboxNo
 
 // `n` of session `key` as it stands now: its row.
 fn kept_put(t : sql_db::Db, key : String, n : InboxNotice, k : KeptNotice) -> Result[Int64, sql_db::SqlError] {
-  let has_held = t.has_column("station_notices", "held_turn")?
-  if !has_held && n.held_turn != "" {
-    return Err(sql_db::sql_error(5, "station_notices.held_turn missing"))
-  }
-  if k.row > 0L && !k.text_loaded {
-    let args = [
-      base_codec::json_int(if k.call { 1 } else { 0 }),
-      base_codec::json_str(k.turn), base_codec::json_str(k.name), sql_db::int64_to_json(k.given_at), base_codec::json_int(if k.written { 1 } else { 0 }),
-      base_codec::json_int(k.tries), base_codec::json_int(if k.again { 1 } else { 0 }),
-    ]
-    if has_held {
-      args.push(base_codec::json_str(n.held_turn))
-      args.push(sql_db::int64_to_json(k.row))
-      let _ = t.run("UPDATE station_notices SET pending_call=?1,turn=NULLIF(?2,''),name=NULLIF(?3,''),given_at=NULLIF(?4,0),written=?5,tries=?6,again=?7,held_turn=NULLIF(?8,'') WHERE id=?9", args)?
-    } else {
-      args.push(sql_db::int64_to_json(k.row))
-      let _ = t.run("UPDATE station_notices SET pending_call=?1,turn=NULLIF(?2,''),name=NULLIF(?3,''),given_at=NULLIF(?4,0),written=?5,tries=?6,again=?7 WHERE id=?8", args)?
-    }
-    return Ok(k.row)
-  }
-  if !k.text_loaded {
-    return Err(sql_db::sql_error(5, "station_notices text not loaded"))
-  }
-  if !has_held {
-    let args = [
-      base_codec::json_str(station_common::truncate_utf8(redact_password_notice_for_handover(n.text), KEPT_NOTICE_BYTES)), base_codec::json_int(if k.call { 1 } else { 0 }),
-      base_codec::json_str(k.turn), base_codec::json_str(k.name), sql_db::int64_to_json(k.given_at), base_codec::json_int(if k.written { 1 } else { 0 }),
-      base_codec::json_int(k.tries), base_codec::json_int(if k.again { 1 } else { 0 }),
-    ]
-    if k.row > 0L {
-      args.push(sql_db::int64_to_json(k.row))
-      let _ = t.run("UPDATE station_notices SET text=?1,pending_call=?2,turn=NULLIF(?3,''),name=NULLIF(?4,''),given_at=NULLIF(?5,0),written=?6,tries=?7,again=?8 WHERE id=?9", args)?
-      return Ok(k.row)
-    }
-    for v in [base_codec::json_str(key), sql_db::int64_to_json(n.at), base_codec::json_str(n.run)] { args.push(v) }
-    let rows = t.all("INSERT INTO station_notices(text,pending_call,turn,name,given_at,written,tries,again,session,at,run) VALUES(?1,?2,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,0),?6,?7,?8,?9,?10,?11) RETURNING id", args)?
-    return Ok(if rows.length() > 0 { int_column(rows[0], "id") } else { 0L })
-  }
   let args = [
-    base_codec::json_str(station_common::truncate_utf8(redact_password_notice_for_handover(n.text), KEPT_NOTICE_BYTES)), base_codec::json_int(if k.call { 1 } else { 0 }),
-    base_codec::json_str(k.turn), base_codec::json_str(k.name), sql_db::int64_to_json(k.given_at), base_codec::json_int(if k.written { 1 } else { 0 }),
-    base_codec::json_int(k.tries), base_codec::json_int(if k.again { 1 } else { 0 }), base_codec::json_str(n.held_turn),
+    sql_db::int64_to_json(n.at), base_codec::json_int(if k.call { 1 } else { 0 }), base_codec::json_str(k.turn), base_codec::json_str(k.name),
+    sql_db::int64_to_json(k.given_at), base_codec::json_int(if k.written { 1 } else { 0 }), base_codec::json_int(k.tries), base_codec::json_int(if k.again { 1 } else { 0 }),
   ]
+  if k.text_loaded { args.push(base_codec::json_str(station_common::truncate_utf8(redact_password_notice_for_handover(n.text), KEPT_NOTICE_BYTES))) }
   if k.row > 0L {
     args.push(sql_db::int64_to_json(k.row))
-    let _ = t.run("UPDATE station_notices SET text=?1,pending_call=?2,turn=NULLIF(?3,''),name=NULLIF(?4,''),given_at=NULLIF(?5,0),written=?6,tries=?7,again=?8,held_turn=NULLIF(?9,'') WHERE id=?10", args)?
+    let _ = t.run("UPDATE station_notices SET at=?1,pending_call=?2,turn=NULLIF(?3,''),name=NULLIF(?4,''),given_at=NULLIF(?5,0),written=?6,tries=?7,again=?8" + (if k.text_loaded { ",text=?9 WHERE id=?10" } else { " WHERE id=?9" }), args)?
     return Ok(k.row)
   }
-  for v in [base_codec::json_str(key), sql_db::int64_to_json(n.at), base_codec::json_str(n.run)] { args.push(v) }
-  let rows = t.all("INSERT INTO station_notices(text,pending_call,turn,name,given_at,written,tries,again,held_turn,session,at,run) VALUES(?1,?2,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,0),?6,?7,?8,NULLIF(?9,''),?10,?11,?12) RETURNING id", args)?
+  if !k.text_loaded { return Err(sql_db::sql_error(5, "station_notices text not loaded")) }
+  args.push(base_codec::json_str(key))
+  args.push(base_codec::json_str(n.run))
+  let rows = t.all("INSERT INTO station_notices(at,pending_call,turn,name,given_at,written,tries,again,text,session,run) VALUES(?1,?2,NULLIF(?3,''),NULLIF(?4,''),NULLIF(?5,0),?6,?7,?8,?9,?10,?11) RETURNING id", args)?
   Ok(if rows.length() > 0 { int_column(rows[0], "id") } else { 0L })
 }
 
@@ -208,7 +259,7 @@ fn InboxNotices::ahead_in_tx(self : InboxNotices, t : sql_db::Db, key : String, 
   self.ahead = None
   if self.store.is_none() || text == "" || !notices_live(t, key)? { return Ok(()) }
   let k = self.kept_new()
-  k.row = kept_put(t, key, InboxNotice::{ id: 0L, at, text, run, owes: None, kept: None, held_turn: "" }, k)?
+  k.row = kept_put(t, key, InboxNotice::{ id: 0L, at: self.told_since(key, at), text, run, owes: None, kept: None }, k)?
   self.ahead = Some((key, text, k))
   Ok(())
 }
@@ -238,55 +289,56 @@ fn InboxNotices::drop_kept(self : InboxNotices, k : KeptNotice) -> Unit {
   if k.row > 0L { self.dropped.push(k.row); k.row = 0L }
 }
 
+// When what the store refused is tried again: after a wait, longer each time it refuses that too.
+struct TryAgain {
+  mut tries : Int
+  // (-1: from when it is next asked for, `delay`)
+  mut due : Int64
+}
+
+fn TryAgain::new() -> TryAgain { TryAgain::{ tries: 0, due: -1L } }
+
+fn TryAgain::taken(self : TryAgain) -> Unit {
+  self.tries = 0
+  self.due = -1L
+}
+
+// `due`: tried after its wait, which grows only then. The first of them is logged.
+fn TryAgain::refused(self : TryAgain, due : Bool, why : String) -> Unit {
+  if self.tries == 0 { match host_shim::world() { Some(w) => io_eprintln(w, "station notices: " + why); None => () } }
+  if due || self.tries == 0 { self.tries += 1; self.due = -1L }
+}
+
+fn TryAgain::delay(self : TryAgain, now_mono_ms : Int64) -> Int64 {
+  if self.due < 0L { self.due = now_mono_ms + owed_ack_wait(self.tries - 1) }
+  if self.due > now_mono_ms { self.due - now_mono_ms } else { 0L }
+}
+
 /// What the store lacks of them, written to it: tried once, a lock waited for `wait_ms`. Refused, all of it is owed still.
 /// `due`: tried again after its wait (`save_delay`), which grows only then.
-fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : Int64 = 0L) -> Unit {
-  let db = match self.store { Some(db) if self.unsaved.length() + self.dropped.length() > 0 => db; _ => return }
-  if !self.held_col_ready {
-    match db.has_column("station_notices", "held_turn") {
-      Ok(true) => self.held_col_ready = true
-      Ok(false) => {
-        let added = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
-          match db.exec("ALTER TABLE station_notices ADD COLUMN held_turn TEXT") {
-            Ok(_) => Ok(())
-            Err(e) if e.message.contains("duplicate column name") => Ok(())
-            Err(e) => Err(e)
-          }
-        }, wait_ms=wait_ms.to_int())
-        if added.is_ok() { self.held_col_ready = true }
-      }
-      Err(_) => ()
-    }
+fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : Int64 = 0L, ensure_index~ : Bool = true) -> Unit {
+  let db = match self.store { Some(db) => db; None => return }
+  if self.unsaved.length() + self.dropped.length() > 0 {
+    let rows : Array[Int64] = []
+    let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
+        for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
+        Ok(())
+      })
+    }, wait_ms=wait_ms.to_int())
+    if let Err(e) = done { self.save_again.refused(due, "the store took no change, tried again: " + e.message); return }
+    for i, u in self.unsaved { if u.1.kept is Some(k) { k.row = rows[i] } }
+    self.unsaved = []
+    self.dropped = []
+    self.save_again.taken()
   }
-  let rows : Array[Int64] = []
-  let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
-    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
-      for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
-      Ok(())
-    })
-  }, wait_ms=wait_ms.to_int())
-  if let Err(e) = done {
-    if self.save_tries == 0 { match host_shim::world() { Some(w) => io_eprintln(w, "station notices: the store took no change, tried again: " + e.message); None => () } }
-    if due || self.save_tries == 0 { self.save_tries += 1; self.save_due = -1L }
-    return
-  }
-  for i, u in self.unsaved { if u.1.kept is Some(k) { k.row = rows[i] } }
-  self.unsaved = []
-  self.dropped = []
-  self.save_tries = 0
-  self.save_due = -1L
+  if ensure_index && !self.defer_optional_ddl { self.ensure_meta_index(db) }
 }
 
 /// How long until what the store refused is tried again (-1: nothing is owed).
 fn InboxNotices::save_delay(self : InboxNotices, now_mono_ms : Int64) -> Int64 {
-  if self.unsaved.length() + self.dropped.length() == 0 { return -1L }
-  if self.save_due < 0L {
-    let mut wait = OWED_ACK_FIRST_MS
-    for _ in 1..<self.save_tries { if wait < OWED_ACK_MOST_MS { wait = wait * 2L } }
-    self.save_due = now_mono_ms + (if wait < OWED_ACK_MOST_MS { wait } else { OWED_ACK_MOST_MS })
-  }
-  if self.save_due > now_mono_ms { self.save_due - now_mono_ms } else { 0L }
+  if self.unsaved.length() + self.dropped.length() == 0 { -1L } else { self.save_again.delay(now_mono_ms) }
 }
 
 /// `notes` are let go of: not kept.
@@ -494,10 +546,10 @@ fn InboxNotices::mark_failed_owed(self : InboxNotices, key : String, id : String
 }
 
 // True if `pending[key]` currently contains any notice that did not belong to the failed turn
-// recorded in `(upto, owed_ids)`.
+// recorded in `(upto, owed_ids)`, nor rests since a person stopped it.
 fn InboxNotices::has_new_since_failed(self : InboxNotices, key : String, upto : Int64, owed_ids : Map[String, Bool]) -> Bool {
   for n in self.pending.get(key).unwrap_or([]) {
-    if n.id > upto && !(n.owes is Some(o) && owed_ids.contains(o.id())) { return true }
+    if n.id > upto && !(n.owes is Some(o) && owed_ids.contains(o.id())) && !self.rests(key, n.told()) { return true }
   }
   false
 }
@@ -592,6 +644,7 @@ fn InboxNotices::kept_settle(self : InboxNotices, key : String, went : (KeptNoti
 
 /// Session `key` is gone from here: nothing is kept for it.
 fn InboxNotices::forget_kept(self : InboxNotices, key : String) -> Unit {
+  if self.stops.contains(key) { let _ = self.stops.remove(key); self.unsaved_stops.set(key, true); self.save_stops() }
   let notes = self.pending.get(key).unwrap_or([])
   for n in self.given.get(key).unwrap_or([]) { notes.push(n) }
   let _ = self.pending.remove(key)
@@ -599,49 +652,31 @@ fn InboxNotices::forget_kept(self : InboxNotices, key : String) -> Unit {
   self.drop_notes(notes)
 }
 
-/// The process before said that `text`, which `run` names, was not read: told as new. False: none here is that one.
-fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, text : String, held_turn~ : String = "") -> Bool {
+/// The process before said that `text`, told at `at`, which `run` names, was not read: told as new. False: none here is
+/// that one.
+fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, text : String, at : Int64) -> Bool {
   if run == "" { return false }
   // (its turn, which goes on here, says it)
   for n in self.given.get(key).unwrap_or([]) { if n.run_said() == run { return true } }
-  let notes = self.pending.get(key).unwrap_or([])
-  for i, n in notes {
+  for n in self.pending.get(key).unwrap_or([]) {
     let k = match n.kept { Some(k) => k; None => continue }
     if n.run_said() != run { continue }
     k.again = false
+    n.at = at
     // (a call's answer that came as the station stopped, in its row's place)
-    let next_text = if n.run == "" { k.call = false; k.text_loaded = true; text } else { n.text }
-    let next_held = if held_turn != "" && n.held_turn == "" { held_turn } else { n.held_turn }
-    if n.run == "" || next_held != n.held_turn {
-      notes[i] = InboxNotice::{ ..n, text: next_text, held_turn: next_held }
-    }
-    self.owe_save(key, notes[i])
+    if n.run == "" { k.call = false; k.text_loaded = true; n.text = text }
+    self.owe_save(key, n)
     self.save_kept()
     return true
   }
   false
 }
 
-/// Stamps `held_turn = turn` on all pending notices for `key` with `0 < at <= ended_at` and persists kept rows.
-fn InboxNotices::stamp_held_until(self : InboxNotices, key : String, turn : String, ended_at : Int64) -> Unit {
-  if turn == "" || ended_at <= 0L { return }
-  let notes = match self.pending.get(key) { Some(ns) => ns; None => return }
-  let mut changed = false
-  for n in notes {
-    if n.at > 0L && n.at <= ended_at && n.held_turn != turn {
-      n.held_turn = turn
-      if n.kept.is_some() { self.owe_save(key, n) }
-      changed = true
-    }
-  }
-  if changed { self.save_kept() }
-}
-
 /// A call of session `key` went to the background: a station cut off before its answer leaves this in its place.
 fn InboxNotices::call_kept(self : InboxNotices, key : String, text : String, at : Int64) -> Option[KeptNotice] {
   if self.store.is_none() { return None }
   let k = self.kept_new(call=true)
-  self.owe_save(key, InboxNotice::{ id: 0L, at, text, run: "", owes: None, kept: Some(k), held_turn: "" })
+  self.owe_save(key, InboxNotice::{ id: 0L, at, text, run: "", owes: None, kept: Some(k) })
   self.save_kept()
   Some(k)
 }

@@ -139,6 +139,9 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .UsagePrices(days) => usage_prices_node(p, core, here, days, on_back=core.pop, frame=frame, width=width)
     settings::Route::Workspace => workspace_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { 0 }, width=width)
     .VaultItems => vault_items_node(p, core, here, on_back=core.pop, frame=frame, width=width)
+    .WsVault => ws_vault_node(p, core, here, on_back=core.pop, frame=frame, width=width)
+    .WsVaultItems => ws_vault_items_node(p, core, here, on_back=core.pop, frame=frame, width=width)
+    .VaultGrants => vault_grants_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Plugins => plugins_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .WsPlugins => ws_plugins_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Plugin(id) => plugin_detail_node(p, core, here, id, on_back=core.pop, frame=frame, width=width)
@@ -174,7 +177,11 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .KeptChat(s, thread) => settings::kept_chat_node(p, core, s, thread, on_back=core.pop, frame=frame, width=width)
     .AdbShare(focus) => settings::adb_node(p, core, focus, on_back=core.pop, frame=frame, width=width)
     settings::Route::Vault => vault_node(p, core, here, on_back=core.pop, frame=frame, width=width)
-    .VaultItem(v, item) => {
+    .VaultItem(target_ws, v, item) => {
+      let serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
+      vault_item_node(p, core, here, v, item, target_ws=target_ws, on_back=core.pop, frame=frame, active=fn() { sfbase::app.nav.top_stay().0 == serial }, stay=fn() { sfbase::app.nav.top_stay().1 }, width=width)
+    }
+    .WsVaultItem(v, item) => {
       let serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
       vault_item_node(p, core, here, v, item, on_back=core.pop, frame=frame, active=fn() { sfbase::app.nav.top_stay().0 == serial }, stay=fn() { sfbase::app.nav.top_stay().1 }, width=width)
     }

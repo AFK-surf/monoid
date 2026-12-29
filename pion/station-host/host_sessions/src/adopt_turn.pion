@@ -206,16 +206,18 @@ fn finish_unadopted_stop_requested_with(
   log_err : (String) -> Unit,
 ) -> Unit {
   for key in stop_requested.keys() {
-    if owner.active.contains(key) { continue }
+    // (nor one that is over, its end yet to be written: owed_ends.pion)
+    if owner.active.contains(key) || e.owed.by.contains(key) { continue }
     let tid = stop_requested[key]
     if tid == "" { continue }
-    match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(tid), base_codec::json_str(key)]) {
-      Ok(Some(_)) => match finish_stopped_with(w_opt, e, db, owner.data, key, tid, now_ms, say=true) {
-        Ok(_) => ()
-        Err(why) => log_err("handover: a stop-requested turn not ended: " + why)
-      }
-      _ => ()
+    let why = match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(tid), base_codec::json_str(key)]) {
+      Ok(Some(_)) => match finish_stopped_with(w_opt, e, db, owner.data, key, tid, now_ms, say=true, tells=true) { Ok(_) => continue; Err(why) => why }
+      Ok(None) => continue
+      Err(err) => err.message
     }
+    log_err("handover: a stop-requested turn not ended: " + why)
+    // (its end owed all the same, or it would be taken for one cut off, and go on: `adopt_cut_off_turns_with`)
+    if !e.owed.by.contains(key) { e.owed.owe_quiet(key, tid, "aborted", base_codec::json_str(STOPPED_DETAIL), now_ms) }
   }
 }
 
@@ -512,8 +514,8 @@ fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner,
   let at = clock_now_ms(w)
   note_cut_off_unread(db, owner, key, turn)
   let words = host_upkeep::config_lang(w, owner.data)
-  if owner.opener.is_some() { e.owed.tells(turn, "failed", cut_off_notice(words).0, at) }
-  match end_cut_off_in_db(db, key, turn, at, words=Some(words), owed=e.owed.telling.get(turn)) {
+  if owner.opener.is_some() { e.owed.tells(key, turn, "failed", cut_off_notice(words).0, at) }
+  match end_cut_off_in_db(db, key, turn, at, words=Some(words), owed=e.owed.told_of(turn)) {
     Ok(true) => { let _ = e.owed.telling.remove(turn); end_cut_off_told(w, e, db, owner, key, turn) }
     Ok(false) => { let _ = e.owed.telling.remove(turn) }
     Err(err) => {

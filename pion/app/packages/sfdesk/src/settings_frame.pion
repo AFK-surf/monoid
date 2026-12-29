@@ -84,7 +84,7 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
       sfpages::vault_devices_dialog(core, here, "v-ws")
     }
     "vault-workspace-editor" =>
-    sfpages::vault_editor_dialog(core, "ws1", "v1", Option::None, kind="token", targets=[("v1", "林的库"), ("v-ws", sf::t("web-pages.vault.workspaceVault"))])
+    sfpages::vault_editor_dialog(core, "ws1", "v1", Option::None, kind="token", targets=[("ws1", "v1", "林的库"), ("ws1", "v-ws", sf::t("web-pages.vault.workspaceVault"))])
     "vault-recover" => sfpages::vault_recover_dialog(core, "ws1")
     "vault-reset-dialog" => {
       let here = settings::here_of(core, "ws1", "星火工作室") // non-ui: fixture data

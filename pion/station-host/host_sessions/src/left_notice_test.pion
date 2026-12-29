@@ -126,10 +126,10 @@ fn ln_asked(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner
 }
 
 test "left: a notice goes alone past what 取消 left, which the next thing a person says gives, a press on that notice's turn does not" (w : World) {
-  // ("blocked": it was to go with what is left, its place asked for, as that try was cancelled, "blocked, started" by the
-  // process after the one it was held in; "since": told after; "stray": with a turn given up on that may be at work still;
-  // "next": in the next process. Then more is said, or the press made first, here or in the next process, "unlooked" before
-  // that one looked at any inbox)
+  // ("blocked": one was to go with what is left, its place asked for, as that try was cancelled, "blocked, started" by the
+  // process after the one it was held in, and it begins nothing by itself any more, but goes along with this one; "since":
+  // told after; "stray": with a turn given up on that may be at work still; "next": in the next process. Then more is said,
+  // or the press made first, here or in the next process, "unlooked" before that one looked at any inbox)
   let pool = bpr_pool_new(w, "left-notice", ["s1"])
   for how in ["blocked", "blocked, started", "since", "stray", "next"] { for by in ["said", "pressed"] { for next in ["here", "next process", "unlooked"] {
     bpr_pool_run(pool, fn(s, engine, db, base, told) {
@@ -147,7 +147,8 @@ test "left: a notice goes alone past what 取消 left, which the next thing a pe
         ln_told(w, db, first, clock)
         debug_assert(deliver_pending(w, s, engine, db, first).is_ok() && first.borrow.slot_asking.contains("s1") && bpr_launched(told).length() == 0, at + ": its place is asked")
         lg_cancel(w, db, first, at)
-        debug_assert(first.inbox_changed, at + ": to be looked at anew")
+        debug_assert(first.inbox_changed && ln_look(w, s, engine, db, first, told, at) == "" && ln_aside(db) == 1L, at + ": looked at anew, nothing begun")
+        ln_told(w, db, first, clock, text="the next job ended")
       } else { ln_left(w, s, engine, db, first, at) }
       let owner = if how == "next" { rk_next(base, clock) } else { first }
       if how == "stray" { owner.failover.strays.set("s1", ["t0"]) }
@@ -155,7 +156,8 @@ test "left: a notice goes alone past what 取消 left, which the next thing a pe
         ln_waits(w, s, engine, db, owner, told, at + ", nothing told yet")
         ln_told(w, db, owner, clock)
       }
-      let _ = ln_alone(w, s, engine, db, owner, told, at)
+      let begun = ln_alone(w, s, engine, db, owner, told, at)
+      debug_assert(begun.contains("the next job ended") == blocked, at + ": with what was told since: " + begun)
       ln_over(w, s, engine, db, owner, clock, true, if by == "said" { "all_done" } else { "silent" })
       let goes = if next == "here" { owner } else { rk_next(base, clock) }
       if next != "unlooked" { ln_waits(w, s, engine, db, goes, told, at + ", its turn over") }
@@ -441,7 +443,7 @@ test "left: a notice alone that 取消 left waits for a person or the next one t
     let _ = ln_alone(w, s, engine, db, owner, told, "told")
     ln_over(w, s, engine, db, owner, clock, false, "network")
     lg_cancel(w, db, owner, "told")
-    debug_assert(ln_look(w, s, engine, db, owner, told, "cancelled") == "" && owner.failed_input.contains("s1"), "cancelled: waits for a person")
+    debug_assert(ln_look(w, s, engine, db, owner, told, "cancelled") == "" && owner.notices.waits_for("s1"), "cancelled: waits for a person")
     another_comes()
     debug_assert(ln_look(w, s, engine, db, owner, told, "came") == "" && !owner.borrow.slot_ready.contains("s1"), "an account came: waits still, no place taken for it")
     ln_told(w, db, owner, clock, text="the next job ended")

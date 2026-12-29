@@ -352,6 +352,22 @@ test "garden_chat_records: exact 1:1 spec encoding, keys, truncation, moved/dirt
 
   let turn = gct_must_json("{\"session_key\":\"chat:c-1\",\"declared\":\"waiting\",\"wait_for\":\"CI\",\"ended_at\":1000}")
   debug_assert(gc_monoid_turn(turn, None) == "{\"type\":\"meta\",\"at\":\"1970-01-01T00:00:01.000Z\",\"author\":{\"kind\":\"agent\",\"id\":\"chat:c-1\"},\"status\":{\"kind\":\"waiting\",\"text\":\"CI\"}}", "turn json")
+  // (one that asked for a new conversation says so in the station's own words, none of its agent's: every other row's are its agent's)
+  let asked = gct_must_json("{\"session_key\":\"chat:c-1\",\"declared\":\"waiting\",\"need\":\"afresh 019b-1\",\"wait_for\":null,\"ended_at\":1000}")
+  debug_assert(gc_monoid_turn(asked, None) == "{\"type\":\"meta\",\"at\":\"1970-01-01T00:00:01.000Z\",\"author\":{\"kind\":\"agent\",\"id\":\"chat:c-1\"},\"status\":{\"kind\":\"waiting\"}}", "asked turn json")
+  debug_assert(gc_turn_row_status_sig(asked) == gc_turn_status_sig(1000L, "chat:c-1", "waiting", ""), "asked turn sig")
+  for own in [
+    ("waiting", "\"declared\":\"waiting\",\"need\":\"afresh page\",\"wait_for\":\"afresh page\""),
+    ("waiting", "\"declared\":\"waiting\",\"need\":\"afresh page\",\"wait_for\":\"the model to free up\""),
+    ("waiting", "\"declared\":\"waiting\",\"need\":\"\",\"detail\":\"afresh page\""),
+    ("waiting", "\"declared\":\"waiting\",\"need\":\"afresh 019b-1\",\"detail\":\"afresh page\""),
+    ("need_human", "\"declared\":\"need_help\",\"need\":\"afresh page\""),
+    ("done", "\"declared\":\"all_done\",\"need\":\"afresh page\""),
+  ] {
+    let said = gct_must_json("{\"session_key\":\"chat:c-1\"," + own.1 + ",\"ended_at\":1000}")
+    debug_assert(gc_monoid_turn(said, None).ends_with("\"status\":{\"kind\":\"" + own.0 + "\",\"text\":\"afresh page\"}}"), "its agent's own words: " + gc_monoid_turn(said, None))
+    debug_assert(gc_turn_row_status_sig(said) == gc_turn_status_sig(1000L, "chat:c-1", own.0, "afresh page"), "and their sig: " + own.1)
+  }
 
   let letter = gct_must_json("{\"n\":4,\"author_kind\":\"agent\",\"author\":\"chat:c-1\",\"text\":\"hi\",\"at\":0,\"letter\":\"{\\\"way\\\":\\\"in\\\",\\\"title\\\":\\\"Other\\\"}\"}")
   debug_assert(gc_monoid_letter(letter, None, "ws/chat/CHAT/9") == "{\"type\":\"message\",\"id\":\"letter:4\",\"at\":\"1970-01-01T00:00:00.000Z\",\"author\":{\"kind\":\"agent\",\"id\":\"chat:c-1\"},\"text\":\"hi\",\"via\":{\"kind\":\"letter\",\"way\":\"in\",\"peer\":{\"source\":\"monoid\",\"external_chat_id\":\"ws/chat/CHAT/9\",\"title\":\"Other\"}}}", "letter json")

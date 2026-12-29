@@ -234,7 +234,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       if req.outside || req.allow_rig || req.inbound_controller {
         Err(reject("not a full station of this workspace"))
       } else {
-        peer_owed_at(self.db,cloud,ws,request,fn(parent : String, text : String, owes : OwedToOpener) -> Unit { self.notify_owed(parent,text,owes,false) })
+        peer_owed(self,cloud,ws,request)
       }
     }
     "session.left" => {

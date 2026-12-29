@@ -183,7 +183,7 @@ test "hotfix6: alternating P/Q compressed priors across full 2048 cache open eac
     snap: Some(empty_seed), leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
     adopt_present: Map::new(), adopt_broken: Map::new(),
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
-    stale_read_err: None,
+    stale_read_err: None, put_err: None,
   }
   let plan = coa_empty_plan(plan_cat, view, rig.target)
   let h_commit = w8b_make_head(2L, Map::new(), [])

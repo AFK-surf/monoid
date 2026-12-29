@@ -2909,8 +2909,8 @@ test "hub wire routes station_upload_k >=256KiB parts and >=512KiB whole uploads
   // Station says it doesn't have the file yet (`have: 0`) -> chunk upload begins on P2P!
   h.frame(hub_test_res(h.sent[hub_sent_after_warm].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"have\":0}".to_bytes()))
   hub_must(h.sent.length() == hub_sent_after_warm + 1, "non-empty upload part must NEVER open a Hub stream")
-  hub_must(mesh_reqs.length() == 1 && mesh_reqs[0].0.starts_with("/uploads/parts?") && mesh_reqs[0].1 && mesh_reqs[0].2 == big_len,
-    "1 MiB upload part must carry BULK_HEADER and route directly to P2P")
+  hub_must(mesh_reqs.length() == 1 && mesh_reqs[0].0.starts_with("/uploads/parts?") && mesh_reqs[0].1 && mesh_reqs[0].2 == UPLOAD_PART_INITIAL,
+    "512 KiB initial upload part must carry BULK_HEADER and route directly to P2P")
   hub_must(out1.length() == 1 && out1[0] is UploadOut::Up(_), "chunked upload succeeded via P2P")
 
   // 2) Fallback to POST /uploads when /uploads/parts returns 404:
@@ -2990,10 +2990,12 @@ test "hub wire: small <256KiB upload parts reuse Hub without BULK_HEADER while >
     request_k: fn(_method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       let bulk = header_said(headers, BULK_HEADER) == Some("1")
       mesh_reqs.push((path, bulk, body.length()))
-      let reply_body = if body.length() == 4194304 {
-        "{\"have\":4194304}"
-      } else if path.contains("size=4296704") {
-        "{\"file\":{\"path\":\"/up/file.bin\",\"size\":4296704}}"
+      let reply_body = if body.length() == 524288 && path.contains("offset=0") {
+        "{\"have\":524288}"
+      } else if body.length() == 4194304 {
+        "{\"have\":4718592}"
+      } else if path.contains("size=4820992") {
+        "{\"file\":{\"path\":\"/up/file.bin\",\"size\":4820992}}"
       } else {
         "{\"file\":{\"path\":\"/up/file.bin\",\"size\":" + body.length().to_string() + "}}"
       }
@@ -3069,10 +3071,10 @@ test "hub wire: small <256KiB upload parts reuse Hub without BULK_HEADER while >
     "262144 B part must carry BULK_HEADER and go to P2P")
   hub_must(out_eq.length() == 1 && out_eq[0] is UploadOut::Up(_), "262144 B part succeeded via P2P")
 
-  // 3) Multi-part large file (4 MiB + 100 KiB = 4296704 B): trailing 100 KiB tail chunk still carries BULK_HEADER and stays on P2P.
+  // 3) Multi-part large file (512 KiB + 4 MiB + 100 KiB = 4820992 B): trailing 100 KiB tail chunk still carries BULK_HEADER and stays on P2P.
   let base_tail = h.sent.length()
   let tail_len = 102400
-  let total_len = 4194304 + tail_len // views::UPLOAD_PART + 100 KiB = 4296704
+  let total_len = 524288 + 4194304 + tail_len // UPLOAD_PART_INITIAL + views::UPLOAD_PART + 100 KiB = 4820992
   let big_tail_src = UploadSource::{
     size: total_len,
     beside: false,
@@ -3085,15 +3087,17 @@ test "hub wire: small <256KiB upload parts reuse Hub without BULK_HEADER while >
   let out_tail : Array[UploadOut] = []
   station_upload_k(h.rt, station.transport(), "utail", "k-tail", "archive.bin", big_tail_src, fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out_tail.push(res) })
   h.drain()
-  hub_must(h.sent.length() == base_tail, "4 MiB + 100 KiB file and its tail must never open a Hub stream")
-  hub_must(mesh_reqs.length() == 3, "both part 0 and trailing 100 KiB tail hit P2P")
-  hub_must(mesh_reqs[1].1 && mesh_reqs[1].2 == 4194304 && mesh_reqs[1].0.contains("offset=0") && mesh_reqs[1].0.contains("size=4296704"),
-    "part 0 carries BULK_HEADER with offset=0 and size=4296704")
-  hub_must(mesh_reqs[2].1 && mesh_reqs[2].2 == tail_len && mesh_reqs[2].0.contains("offset=4194304") && mesh_reqs[2].0.contains("size=4296704"),
-    "100 KiB trailing tail of large file keeps BULK_HEADER with offset=4194304 and size=4296704 on P2P")
+  hub_must(h.sent.length() == base_tail, "512 KiB + 4 MiB + 100 KiB file and its tail must never open a Hub stream")
+  hub_must(mesh_reqs.length() == 4, "part 0, part 1, and trailing 100 KiB tail all hit P2P")
+  hub_must(mesh_reqs[1].1 && mesh_reqs[1].2 == 524288 && mesh_reqs[1].0.contains("offset=0") && mesh_reqs[1].0.contains("size=4820992"),
+    "part 0 carries BULK_HEADER with offset=0 and size=4820992")
+  hub_must(mesh_reqs[2].1 && mesh_reqs[2].2 == 4194304 && mesh_reqs[2].0.contains("offset=524288") && mesh_reqs[2].0.contains("size=4820992"),
+    "part 1 carries BULK_HEADER with offset=524288 and size=4820992")
+  hub_must(mesh_reqs[3].1 && mesh_reqs[3].2 == tail_len && mesh_reqs[3].0.contains("offset=4718592") && mesh_reqs[3].0.contains("size=4820992"),
+    "100 KiB trailing tail of large file keeps BULK_HEADER with offset=4718592 and size=4820992 on P2P")
   hub_must(out_tail.length() == 1, "multi-part large file completed once")
   match out_tail[0] {
-    UploadOut::Up(file) => hub_must(j_int(file, "size") == 4296704, "multi-part large file Up reports full size 4296704")
+    UploadOut::Up(file) => hub_must(j_int(file, "size") == 4820992, "multi-part large file Up reports full size 4820992")
     _ => hub_must(false, "multi-part large file succeeded via P2P")
   }
   h.stop()

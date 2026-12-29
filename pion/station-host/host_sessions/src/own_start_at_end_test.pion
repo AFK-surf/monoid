@@ -19,8 +19,9 @@ fn nte_said() -> Array[String] { ["done", "done, not told", "done, then more", "
 // `chat` at work on turn `t1`, which `ends` so, or on a compaction after it ("compacted"), settled as the actor settles it
 // (actor.pion): `stop` its `-stop` by then, none (""), said since the inbox was looked at ("not come to"), asked of the actor
 // ("asked for"), refused by the store till `cr_takes` ("not taken") or done ("done"); or a person's stop from the pages
-// ("pressed"). `before`: what was said before it, that its agent was not given yet, "a message" or "a letter".
-fn nte_ended(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, dir : String, clock : ActorClock, launches : Channel[ActorRunnerRequest], ends : String, stop : String, before~ : String = "") -> TurnOwner {
+// ("pressed"). `before`: what was said before it, that its agent was not given yet, "a message" or "a letter". `told`: what
+// else comes before it.
+fn nte_ended(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, dir : String, clock : ActorClock, launches : Channel[ActorRunnerRequest], ends : String, stop : String, before~ : String = "", told~ : (TurnOwner) -> Unit = fn(_ : TurnOwner) -> Unit { }) -> TurnOwner {
   r2_seed_turn(db, "chat", "t1", "p1", "message", HCR_NOW - 1000L)
   sched_must(db.exec("UPDATE sessions SET running=1").is_ok(), "at work")
   let owner = hcr_process(dir, clock, launches)
@@ -48,6 +49,7 @@ fn nte_ended(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, dir 
   if ends == "its hour" { sched_must(stop_quietly(db, owner, "chat", fn(turn : String) -> Unit { owner.failover.rate_cap_stops.set("chat", (turn, "p1", 10, 10)) }), "stopped for it") }
   if before == "a message" { rwnp_add_person(db, "chat", 1L, 8L, "8.1", "And this.", 25L) }
   if before == "a letter" { rwnp_add_letter(db, "chat", 1L, 8L, "8.1", "Done.", 25L) }
+  told(owner)
   if stop == "pressed" { sched_must(stop_session(w, db, owner, "chat", waiting_jobs(dir)).is_ok(), "stopped") } else if stop != "" { hcr_says(db, "-stop") }
   owner.inbox_changed = stop != ""
   if stop == "not taken" { sched_must(db.exec("CREATE TEMP TRIGGER refused BEFORE UPDATE ON deliveries BEGIN SELECT RAISE(ABORT,'disk full'); END").is_ok(), "refuses it") }

@@ -154,7 +154,8 @@ export class DirectoryFeedback {
     // station's ask runs it).
     const said = JSON.stringify(fixes);
     if (said === this.#fixesMarked) return;
-    const untold = this.#db.rows("SELECT number, fixed_in FROM feedback WHERE told_at IS NULL");
+    // (those it names alone, by their number: the reports nobody fixed yet are most there are)
+    const untold = this.#db.rows("SELECT number, fixed_in FROM feedback WHERE told_at IS NULL AND number IN (SELECT value FROM json_each(?))", JSON.stringify(fixes.map((fix) => fix.number)));
     if (untold.length === 0) {
       this.#fixesMarked = said;
       return;

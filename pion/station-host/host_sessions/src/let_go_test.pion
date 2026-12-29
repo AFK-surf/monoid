@@ -140,8 +140,8 @@ fn lg_given(w : World, db : sql_db::Db, owner : TurnOwner, told : Channel[String
   run.input.release(w)
 }
 
-test "let go: a message that asks its place goes by itself once its chat is cleared, put on another account, or a try cancelled beside it" (w : World) {
-  // ("cancelled": a notice, told while that try was to come)
+test "let go: a message that asks its place goes by itself once its chat is cleared or put on another account, a notice with the next one once a try was cancelled beside it" (w : World) {
+  // ("cancelled": told while that try was to come, it begins nothing by itself any more: notices_rest.pion)
   let pool = bpr_pool_new(w, "let-go-asked", ["s1"])
   for how in ["nothing", "cleared", "other account", "cancelled"] {
     bpr_pool_run(pool, fn(s, engine, db, base, told) {
@@ -167,8 +167,14 @@ test "let go: a message that asks its place goes by itself once its chat is clea
       }
       debug_assert(lg_round(w, s, engine, db, owner) == (how != "nothing"), how + ": looked at anew")
       lg_lent(w, s, engine, db, owner)
+      if how == "cancelled" {
+        debug_assert(bpr_launched(told).length() == 0 && !owner.borrow.slot_asking.contains("s1"), how + ": begins nothing")
+        ln_told(w, db, owner, clock, text="the next job ended")
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), how)
+        lg_lent(w, s, engine, db, owner)
+      }
       let sent = bpr_launched(told)
-      debug_assert(sent.length() == 1 && sent[0].contains(if how == "cancelled" { "the late job ended" } else { "hi" }), how + ": given, once: " + sent.join("|"))
+      debug_assert(sent.length() == 1 && sent[0].contains(if how == "cancelled" { "the late job ended" } else { "hi" }) && sent[0].contains("the next job ended") == (how == "cancelled"), how + ": given, once: " + sent.join("|"))
       owner.active["s1"].input.release(w)
     })
   }

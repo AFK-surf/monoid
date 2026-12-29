@@ -1,6 +1,9 @@
+import "codec"
+import "collections"
 import "settings"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // A page of a feature the workspace in view's org hides is never stayed on: pushed (a link, history, a press from a
@@ -37,4 +40,86 @@ test "a page the workspace's org hides, pushed without its policy changing: gone
   if !(general == sfbase::Page::Setting(settings::Route::General)) { panic("not on 通用 first") }
   if !stayed.is_empty() { panic("stayed on hidden pages: " + stayed.join(",")) }
   if !(top == sfbase::Page::Setting(settings::Route::General)) { panic("not back on 通用") }
+}
+
+///|
+test "org hiding vault in corp keeps personal vault routes when ws1 allows vault, while popping WsVault and corp VaultItem" {
+  let roster = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("loaded", codec::Json::True),
+      ("account", codec::Json::Object(collections::ordered_map_from_array([
+        ("sub", codec::Json::String("u1")),
+        ("email", codec::Json::String("lin@example.com")),
+      ]))),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("ws1")),
+          ("name", codec::Json::String("个人")),
+          ("role", codec::Json::String("owner")),
+        ])),
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("corp")),
+          ("name", codec::Json::String("公司")),
+          ("role", codec::Json::String("member")),
+          ("ui_config", codec::Json::Object(collections::ordered_map_from_array([
+            ("hidden", codec::Json::Array([codec::Json::String("vault")])),
+          ]))),
+        ])),
+      ])),
+    ])),
+  ])
+  new_run()
+  let base = sffixture::fixture("home")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaces" {
+      sfbase::Topic::{ value: Some(roster), error: Option::None, version: 1 }
+    } else {
+      (base.topic_read)(name, params)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/org_fallback_wbtest_test.pion@stillfail")
+  t.draw()
+  sfbase::pick_workspace(src, "corp", found=true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
+    Some(w) if w.id == "corp" => ()
+    Some(w) => panic("expected workspace in view to be corp, got " + w.id)
+    Option::None => panic("expected workspace in view to be corp, got none")
+  }
+  if sfbase::workspace_feature_allowed("corp", "vault") {
+    panic("expected corp to hide vault")
+  }
+  if !sfbase::workspace_feature_allowed("ws1", "vault") {
+    panic("expected ws1 to allow vault")
+  }
+  sfbase::app.nav.push(sfbase::Page::Settings)
+  sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::General))
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let kept = [
+    sfbase::Page::Setting(settings::Route::Vault),
+    sfbase::Page::Setting(settings::Route::VaultItems),
+    sfbase::Page::Setting(settings::Route::VaultItem("ws1", "v1", "it1")),
+  ]
+  for p in kept {
+    sfbase::app.nav.push(p)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !sfbase::app.nav.pages().contains(p) {
+      panic("personal vault page must stay on stack in corp when ws1 allows vault")
+    }
+  }
+  let popped = [
+    sfbase::Page::Setting(settings::Route::WsVault),
+    sfbase::Page::Setting(settings::Route::VaultItem("corp", "v2", "it2")),
+  ]
+  for p in popped {
+    sfbase::app.nav.push(p)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.pages().contains(p) {
+      panic("workspace/corp vault page must be popped in corp when corp hides vault")
+    }
+  }
 }

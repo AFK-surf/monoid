@@ -1018,7 +1018,7 @@ function meshHost(suspending = true) {
     addAddr(value: unknown) { calls.push(["addAddr", value]) },
     relayStatus: () => [{ url: relay, connected: true, access: entrance }],
     setRelayEntries: record("entries"), setDisabledRelays: record("disabled"),
-    insertRelay: record("insert"), removeRelay: record("remove"), networkChange: record("wake"),
+    insertRelay: record("insert"), removeRelay: record("remove"), networkChange: record("wake"), noteWake() { calls.push(["noteWake"]) },
     async meshConfigure(config: object) { calls.push(["configure", config]); return { binding: { generation: 7 }, address: addr } },
     meshUseLeaf: record("use"), meshDetachLeaf: record("detach"), meshRemove: record("clear"),
     async connect(value: unknown, alpn: Uint8Array, extra: Uint8Array[], givenUp: Promise<void>) {
@@ -1095,13 +1095,15 @@ test("iroh relay changes and leaf commands preserve the wire fields", async () =
   await invoke("iroh.insertRelay", { ...handle, url: relay });
   await invoke("iroh.removeRelay", { ...handle, url: relay });
   await invoke("iroh.networkChange", { ...handle, reconnectRelays: true });
+  await invoke("iroh.noteWake", handle);
+  await invoke("iroh.networkChange", { ...handle, reconnectRelays: true, spareSinceWake: true });
   await invoke("iroh.networkChange", handle);
   await invoke("iroh.meshConfigure", { ...handle, ...config }, { binding: { generation: 7 }, address: addr });
   await invoke("iroh.meshUseLeaf", { ...handle, ...use });
   await invoke("iroh.meshDetachLeaf", { ...handle, ...detach });
   await invoke("iroh.meshRemove", { ...handle, scope: "leaf" });
   assert.deepEqual(calls.slice(2), [["entries", [route]], ["disabled", addr.id, [relay]],
-    ["insert", relay, "example-token"], ["insert", relay], ["remove", relay], ["wake", true], ["wake"],
+    ["insert", relay, "example-token"], ["insert", relay], ["remove", relay], ["wake", true], ["noteWake"], ["wake", true, true], ["wake"],
     ["configure", config], ["use", use], ["detach", detach], ["clear", "leaf"]]);
   h.stop();
 });
@@ -1330,6 +1332,7 @@ test("iroh endpoint close joins callers, cancels dials and leaves Unbound until 
   assert.deepEqual(h.ask("iroh.endpointId", handle), { value: endpoint.id() });
   assert.deepEqual(h.ask("iroh.addAddr", dial), { value: null });
   await invoke("iroh.networkChange", handle);
+  await invoke("iroh.noteWake", handle);
   await invoke("iroh.setRelayEntries", { ...handle, entries: [] });
   h.send(big, "iroh.connect", dial, key);
   await setImmediate();

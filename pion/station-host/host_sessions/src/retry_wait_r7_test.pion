@@ -279,7 +279,7 @@ test "retry_wait_r7 5: hiding and re-showing thread preserves held_turn for acti
   }
 }
 
-test "retry_wait_r7 6: handover preserves pre-cancel notice timestamp and held_turn" (w : World) {
+test "retry_wait_r7 6: a handover whose notices are not kept says when each was told and when the chat was stopped" (w : World) {
   let now : Int64 = 1_800_000_000_000L
   let clock = ActorClock::new(now, 10_000L)
   scope(w, fn(s : Scope) -> Unit {
@@ -308,9 +308,10 @@ test "retry_wait_r7 6: handover preserves pre-cancel notice timestamp and held_t
     clock.advance(10_000L)
     let next_base = wt_test_owner(dir)
     let next = TurnOwner::{ ..next_base, port: 39998, hooks: owner.hooks }
+    next.notices.stops_known(db, owner.notices.stops_to_hand())
     restore_handed(db, next, handed, clock.now_wall(), clock.now_mono())
     debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), "deliver after handover")
-    debug_assert(rq_drain_launches(told).length() == 0 && next.failed_input.contains(key), "pre-cancel notice stays held across handover")
+    debug_assert(rq_drain_launches(told).length() == 0 && next.notices.waits_for(key) && !next.notices.rouses(key), "pre-cancel notice stays held across handover")
     launches.close()
     engine.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

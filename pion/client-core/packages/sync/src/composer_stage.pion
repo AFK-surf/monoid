@@ -278,6 +278,10 @@ fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, 
   let turn = self.composer_uploads.turn
   let upload = ComposerUpload::{ station: st, name: f.name, size: f.size, source: None, turn, done: None, error: None, waiters: [] }
   self.composer_uploads.uploads.set(id, upload)
+  self.composer_uploads.evict_uploads(
+    fn(s : ComposerActiveSlot) -> Bool { s.id == id },
+    fn(q : ComposerQueuedUpload) -> Bool { q.id == id },
+  )
   let epoch = self.account_epoch
   // (staged again since, or let go of: what this one does says nothing of the file)
   let replaced = fn() -> Bool {

@@ -12,6 +12,7 @@ test "handover_json: empty account_leases omits accountLeases key and legacy JSO
     account_leases: [],
     owed_ends: [],
     notices_kept: false,
+    chat_stops: [],
   })
   debug_assert(!empty_encoded.contains("accountLeases"), "empty account_leases must omit accountLeases key: " + empty_encoded)
 
@@ -54,6 +55,7 @@ test "handover_json: populated account_leases round-trips with sessions and kept
     account_leases: [lease],
     owed_ends: [],
     notices_kept: false,
+    chat_stops: [],
   })
   debug_assert(encoded.contains("\"accountLeases\""), "encoded JSON includes accountLeases")
   match decode_handover_json(encoded) {

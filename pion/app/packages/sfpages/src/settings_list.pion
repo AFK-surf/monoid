@@ -266,7 +266,61 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
     }
     access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0 || reverify, words=settings_words_security))
   }
-  access.push(settings_row(settings::Route::Vault, "vault", "key", sf::t("android-settings.vault.title"), value=settings::text(vaults, "statusText"), bad=settings::flag(vaults, "statusBad"), words=settings_words_vault))
+  let all_vaults = settings::items(vaults, "vaults")
+  let personal_rows = collections::arr_filter(all_vaults, fn(x) { !vault_is_workspace(Some(x)) })
+  let ws_vault_rows = collections::arr_filter(all_vaults, fn(x) { vault_is_workspace(Some(x)) })
+  let ws_req_n = settings::items(vaults, "requests").length()
+  let personal_missing = collections::arr_fold(personal_rows, 0, fn(n, x) { n + sfbase::count(Some(x), "missing") })
+  let ws_missing = collections::arr_fold(ws_vault_rows, 0, fn(n, x) { n + sfbase::count(Some(x), "missing") })
+  let ws_joins = collections::arr_fold(ws_vault_rows, 0, fn(n, x) { n + settings::items(Some(x), "joinRequests").length() })
+  let plain = settings::flag(vaults, "plain")
+  let vault_state = settings::text(vaults, "state")
+  let personal_no_key = !plain && collections::arr_iter(personal_rows).any(fn(x) { !settings::flag(Some(x), "keyed") })
+  let personal_waits = collections::arr_iter(personal_rows).any(fn(x) { settings::text(Some(x), "waits") != "" })
+  let ws_no_key = !plain && collections::arr_iter(ws_vault_rows).any(fn(x) { !settings::flag(Some(x), "keyed") })
+  let ws_waits = collections::arr_iter(ws_vault_rows).any(fn(x) { settings::text(Some(x), "waits") != "" })
+  let ws_attention = ws_req_n > 0 || ws_missing > 0 || ws_joins > 0
+  let has_multi_ws = personal_vault_workspaces(core, here).length() > 1
+  let (personal_value, personal_bad) = if vaults is Option::None {
+    ("", false)
+  } else if !plain && personal_missing > 0 {
+    (sf::t("web-pages.vault.missing", args=[("n", personal_missing.to_string())]), true)
+  } else if personal_no_key {
+    (sf::t("android-settings.vault.noKey"), true)
+  } else if personal_waits {
+    (sf::t("web-pages.vault.waits.title"), true)
+  } else if !plain && vault_state == "orphaned" {
+    (sf::t("web-pages.vault.orphanedTitle"), true)
+  } else if !plain && vault_state == "resetting" {
+    (sf::t("web-pages.vault.resettingTitle"), true)
+  } else if !plain && vault_state == "partial" {
+    (sf::t("web-pages.vault.partialTitle"), true)
+  } else if ws_attention || ws_no_key || ws_waits {
+    // (当前 workspace 的共享库待处理与异常只显示在 Workspace › 密钥，不串到个人行)
+    ("", false)
+  } else if personal_rows.is_empty() && has_multi_ws && !settings::flag(vaults, "statusBad") {
+    ("", false)
+  } else if !ws_vault_rows.is_empty() {
+    // (无异常且存在共享库时，避免 client-core 混合计数的 statusText 把共享库算进个人行)
+    ("", false)
+  } else {
+    (settings::text(vaults, "statusText"), settings::flag(vaults, "statusBad"))
+  }
+  let (ws_vault_value, ws_vault_bad) = if ws_req_n > 0 {
+    (sf::t("android-settings.vault.waiting", args=[("n", ws_req_n.to_string())]), true)
+  } else if ws_missing > 0 {
+    (sf::t("web-pages.vault.missing", args=[("n", ws_missing.to_string())]), true)
+  } else if ws_joins > 0 {
+    (sf::t("web-pages.vault.joinRequestsCount", args=[("n", ws_joins.to_string())]), true)
+  } else if ws_no_key {
+    (sf::t("android-settings.vault.noKey"), true)
+  } else if ws_waits {
+    (sf::t("web-pages.vault.waits.title"), true)
+  } else {
+    ("", false)
+  }
+  access.push(settings_row(settings::Route::Vault, "vault", "key", sf::t("android-settings.vault.title"), value=personal_value, bad=personal_bad, words=settings_words_vault))
+  access.push(settings_row(settings::Route::WsVault, "ws-vault", "key", sf::t("android-settings.vault.title"), value=ws_vault_value, bad=ws_vault_bad, words=settings_words_ws_vault))
   access.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.title"), words=settings_words_archiving))
   access.push(settings_row(.Backup, "backup", "disk", sf::t("web-pages.backup.title"), words=settings_words_backup))
   rows.extend(access)
@@ -299,7 +353,13 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
     settings::build_version()
   }, words=settings_words_about))
   rows.extend(more)
-  settings_rows_shown(rows, here.workspace)
+  collections::arr_filter(rows, fn(r) {
+    if r.key == "vault" {
+      settings_row_shown(here.workspace, "vault") || !personal_vault_workspaces(core, here).is_empty()
+    } else {
+      settings_row_shown(here.workspace, r.key)
+    }
+  })
 }
 
 ///|
@@ -321,6 +381,7 @@ pub fn settings_row_shown(ws : String, key : String) -> Bool {
     "vault" | "stations" | "connects" | "profiles" | "tags" | "presets" | "progress" | "memory" | "mcp" | "jobs" | "plugins" | "archiving" | "backup" | "usage" =>
     sfbase::workspace_feature_allowed(ws, key)
     "ws-plugins" => !sfbase::local_space_is(ws) && sfbase::workspace_feature_allowed(ws, "plugins")
+    "ws-vault" => !sfbase::local_space_is(ws) && sfbase::workspace_feature_allowed(ws, "vault")
     _ => true
   }
 }
@@ -379,7 +440,7 @@ pub fn settings_everywhere(core : settings::Core, here : settings::Here, project
 /// The order ⌘K offers the settings in (settings_everywhere's).
 // monoid-process-global: immutable.
 let settings_everywhere_order : Array[String] = [
-  "me", "workspace", "members", "security", "vault", "stations", "connects", "profiles", "tags", "presets", "progress", "memory", "mcp", "ws-plugins", "jobs", "plugins", "archiving", "backup", "usage", "general", "appearance", "notifications", "permissions", "bars", "shortcuts", "classic", "local-station", "skydive", "adb", "network", "files", "experimental", "about",
+  "me", "workspace", "members", "security", "vault", "ws-vault", "stations", "connects", "profiles", "tags", "presets", "progress", "memory", "mcp", "ws-plugins", "jobs", "plugins", "archiving", "backup", "usage", "general", "appearance", "notifications", "permissions", "bars", "shortcuts", "classic", "local-station", "skydive", "adb", "network", "files", "experimental", "about",
 ]
 
 ///|
@@ -388,7 +449,8 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
   match r {
     .Fonts => .Appearance
     .SecurityOpen => .Security
-    .VaultItems | .VaultItem(_, _) | .VaultGrants => settings::Route::Vault
+    .VaultItems | .VaultItem(_, _, _) => settings::Route::Vault
+    .WsVault | .WsVaultItems | .WsVaultItem(_, _) | .VaultGrants => settings::Route::WsVault
     .AdbShare(_) => .AdbShare("")
     // (one the app carries built in is among the person's own)
     .WorkspacePluginView(arg, _) | .WorkspacePluginLayer(arg, _) => if builtin_view_route(arg) { .Plugins } else { .WsPlugins }
@@ -636,7 +698,12 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       }
     }
     "vault" =>
-    [("all", sf::t("web-pages.vault.all"), .VaultItems, "全部密钥 密钥列表 查看 添加密钥 Slack all secrets items"), ("grants", sf::t("web-pages.vault.grants.title"), .VaultGrants, "当前授权 生效中 撤回 调整期限 授权管理 active grants revoke duration"), ("timeout", sf::t("android-settings.vault.lasts.title"), settings::Route::Vault, "授权时限 默认最长授权 有效期 自动锁 approval timeout duration")]
+    [("all", sf::t("web-pages.vault.all"), .VaultItems, "全部密钥 密钥列表 查看 添加密钥 Slack all secrets items"), ("timeout", sf::t("android-settings.vault.lasts.title"), settings::Route::Vault, "授权时限 默认最长授权 有效期 自动锁 approval timeout duration")]
+    "ws-vault" =>
+    [
+      ("shared", sf::t("web-pages.vault.sharedItems"), .WsVaultItems, "共享密钥 密钥列表 查看 添加密钥 Profile shared secrets items"), // non-ui: search words
+      ("grants", sf::t("web-pages.vault.grants.title"), .VaultGrants, "当前授权 生效中 撤回 调整期限 授权管理 active grants revoke duration"), // non-ui: search words
+    ]
     "stations" => {
       // (the workspace's stations by name, each straight to its page)
       let a : Array[(String, String, settings::Route, String)] = []

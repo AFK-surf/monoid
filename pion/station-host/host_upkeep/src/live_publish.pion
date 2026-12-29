@@ -237,10 +237,11 @@ let LOCAL_SOURCE_BATCH : Int = 32
 // `resolve` asks the exporter to make the chunk again from its transcript.
 fn live_chunk_loader(path : String, hash : String, size : Int,
   resolve : () -> Result[Option[String],String],
-  on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {}) -> () -> Result[Bytes,String] {
+  on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {},
+  data : String = "", stop : Option[host_runtime::CancelToken] = None) -> () -> Result[Bytes,String] {
   fn() -> Result[Bytes,String] {
     let read = fn(p : String) -> Result[(Option[Bytes], String),String] {
-      match s3_step("files",fn() { s3_try_read_chunk(p,hash) }) {
+      match s3_step("files",fn() { s3_try_read_chunk(p,hash,data=data,stop=stop) }) {
         Ok((Some(b), _)) if b.length() == size => Ok((Some(b), ""))
         Ok((Some(_), _)) => Ok((None, "size_changed"))
         Ok((None, r)) => Ok((None, r))
@@ -262,7 +263,8 @@ fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash
   bytes : Bytes, attachment : Bool, pack_chunks : Bool = false,
   written : Option[Map[String,Bool]] = None,
   resolve : Option[() -> Result[Option[String],String]] = None,
-  on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {}) -> Result[station_replica::FileMeta,String] {
+  on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {},
+  data : String = "", stop : Option[host_runtime::CancelToken] = None) -> Result[station_replica::FileMeta,String] {
   let cat = self.cat
   let (meta,body) = if attachment { cas_pack(bytes) } else { (live_raw_meta(hash,bytes.length().to_int64()),bytes) }
   if meta.orig_sha256 != hash { return Err("Live attachment changed") }
@@ -289,25 +291,11 @@ fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash
   }
   // Use the original attachment length or the stored transcript length. Raw chunks use no attachment budget.
   if (attachment || pack_chunks) && station_replica::bundle_eligible(bytes.length()) {
+    let cold = attachment && path != "" && stat(path).kind == 0
     let load = match resolve {
-      Some(again) if !attachment => live_chunk_loader(path,stored,bytes.length(),again,on_chunk_miss=on_chunk_miss)
-      Some(again) => {
-        // (an attachment that is also a chunk: read from the chunk cache, made again once evicted)
-        let first = cat.attachment_loader(path,meta,body)
-        fn() -> Result[Bytes,String] {
-          match first() {
-            Ok(b) => Ok(b)
-            Err(_) => match again()? {
-              Some(p) => match cas_attachment_load(p,meta,None,fn() { Ok(()) })() {
-                Ok(b) => Ok(b)
-                Err(_) => s3_missing_chunk_bytes(on_chunk_miss, "reload_err", hash, "read_err", p)
-              }
-              None => s3_missing_chunk_bytes(on_chunk_miss, "reload_none", hash, "", path)
-            }
-          }
-        }
-      }
-      None => cat.attachment_loader(path,meta,body)
+      Some(again) if !attachment => live_chunk_loader(path,stored,bytes.length(),again,on_chunk_miss=on_chunk_miss,data=data,stop=stop)
+      Some(again) => live_attachment_reload_loader(cat.attachment_loader(path,meta,body,data=data,stop=stop,trust_kept=cold),meta,path,hash,again,on_chunk_miss,data=data,stop=stop)
+      None => cat.attachment_loader(path,meta,body,data=data,stop=stop,trust_kept=cold)
     }
     cat.stage_small(stored,bytes.length(),"",load)?
   } else {
@@ -541,8 +529,9 @@ fn live_publish(
   now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
   on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {},
   hot_chunks : Option[Map[String, Bool]] = None,
-  step_stats : Option[S3StepStats] = None, on_landed : (Array[String]) -> Unit = fn(_) {},
+  step_stats : Option[S3StepStats] = None, on_landed : (Array[String]) -> Unit = fn(_) {}, on_released : (Array[String]) -> Unit = fn(_) {},
   on_oversized : (String) -> Unit = fn(_) {}, published_partial : Option[(Int64) -> Unit] = None,
+  on_cold_unreadable : (String) -> Unit = fn(_) {},
   allow_inv_yield : Bool = true,
   open_plan : Option[() -> Result[LiveInit,String]] = None,
   on_step_progress : () -> Unit = fn() {},
@@ -560,6 +549,7 @@ fn live_publish(
     if tf.contains(hash) && tf[hash] != head.files[hash] { return match s3_missing_chunk_unit(on_chunk_miss, "size_mismatch", hash, "size_changed", "") { Ok(v) => Ok(v); Err(e) => Err(live_clear_step_on_err(verified_packs, e)) } }
   }
   // What an earlier pass of this call sent or checked: while a head still claims it, it is not checked again.
+  let cold_logged : Map[String,Bool] = Map::new()
   let proven : Map[String,Bool] = Map::new()
   let carry = LiveCarry::new()
   if let Some(rl) = retained_logs { live_retained_logs_load(rl, gen, head.batches, carry.logs) }
@@ -606,7 +596,7 @@ fn live_publish(
           retained_complete = rc; note_up()
           if rc && has_newer_head() { on_step_progress(); log_yielded = true; Ok(true) } else { emit_progress(); Ok(false) }
         }
-        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized,on_log_step=on_log_step) {
+        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized,on_cold_unreadable=fn(h) { if !cold_logged.contains(h) { cold_logged.set(h,true); on_cold_unreadable(h) } },on_log_step=on_log_step) {
           Ok(s) => {
             note_up()
             retained_complete = match retained_logs { Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs); None => carry.logs.length() == 0 }
@@ -685,12 +675,12 @@ fn live_publish(
           let outcome = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
             fn() -> Result[LiveCommitOutcome,String] {
               if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-              s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=retries < LIVE_MAX_COMMIT_RETRIES,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,verified_packs=verified_packs,now_mono_ms=now_mono_ms,rollback_paths=Some(rollback_paths)) })
+              s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=retries < LIVE_MAX_COMMIT_RETRIES,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,on_released=on_released,verified_packs=verified_packs,now_mono_ms=now_mono_ms,rollback_paths=Some(rollback_paths)) })
             },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_lock0; ss.lock_commit_ms += if dt > 0L { dt } else { 0L } }
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
-          let pw_committed = match outcome { Ok(Retry(_)) | Err(_) => false; Ok(_) => true }
+          let pw_committed = match outcome { Ok(Retry(_)) | Ok(RetryKeepPacks) | Err(_) => false; Ok(_) => true }
           live_finish_prewrite(level, prewrite, pw_committed, cstats.cat); note_commit()
           let ok_outcome = match outcome {
             Ok(o) => o
@@ -721,8 +711,10 @@ fn live_publish(
               emit_progress()
               None
             }
-            Retry(clear_proven) => {
-              if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "commit_retry" } } }
+            Retry(_) | RetryKeepPacks => {
+              let (clear_proven, clear_vp) = match ok_outcome { Retry(c) => (c, c); _ => (true, false) }
+              if clear_proven { proven.clear() }
+              if clear_vp { if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "commit_retry" } } }
               if let Some(ss) = step_stats { ss.commit_retries += 1 }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1

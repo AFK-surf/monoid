@@ -247,7 +247,7 @@ struct FailoverState {
   turn_deliveries : Map[String, TurnDeliveryLedger]
   // session_key -> true when a rate_limit/borrow waiting turn was restored across restart, for lazy failed_input hold.
   restored_retry_waits : Map[String, Bool]
-  // True once `deliveries.held_turn`, `turns.held_stamped`, and optional `letter_deliveries`/`station_notices` held_turn exist.
+  // True once `deliveries.held_turn`, `turns.held_stamped`, and optional `letter_deliveries.held_turn` exist.
   mut held_columns_ready : Bool
   // session_key -> held_turn/held_stamped writes deferred after a failed second-phase stamp tx.
   pending_held_stamps : Map[String, PendingHeldStamp]
