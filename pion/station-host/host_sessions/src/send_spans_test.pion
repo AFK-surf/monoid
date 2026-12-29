@@ -275,7 +275,7 @@ test "a sent message is followed through the store and the queue of a full accou
   scope(w, fn(s : Scope) -> Unit {
     bpr_launcher(s, launches, launched)
     debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "looked at")
-    debug_assert(!owner.active.contains("chat") && owner.failover.spans.sends.waiting[0].why == "account", "waits for an account")
+    debug_assert(!owner.active.contains("chat") && owner.failover.spans.sends.waiting[0].why == "account" && owner.failover.spans.sends.waiting[0].detail == "cap_queue", "waits for an account")
     clock[0] = 62000L
     let _ = owner.active.remove("busy")
     debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "drained")
@@ -287,7 +287,7 @@ test "a sent message is followed through the store and the queue of a full accou
   })
   debug_assert(mine().length() == 2, "told as its agent began")
   let p = mine()[1]
-  for pair in [("stillfail.outcome", "\"began\""), ("stillfail.hold", "\"account\""), ("stillfail.hold_ms", "60000"), ("stillfail.runtime", "\"claude\""), ("stillfail.first_ms", "1000")] {
+  for pair in [("stillfail.outcome", "\"began\""), ("stillfail.hold", "\"account\""), ("stillfail.hold_detail", "\"cap_queue\""), ("stillfail.hold_ms", "60000"), ("stillfail.runtime", "\"claude\""), ("stillfail.first_ms", "1000")] {
     debug_assert(span_attr(p, pair.0) == pair.1, pair.0 + ": " + send_attrs(p))
   }
   engine.close()
@@ -311,4 +311,132 @@ test "a message that waited for a lent login tells its renewal, found lent in a 
     debug_assert(span.turn != "" && span.holds.get("login") == Some(5000L), "waited for the login alone")
     debug_assert(span.renewed == 4200L, "its host's renewal said: " + span.renewed.to_string())
   })
+}
+
+test "a message's span picks the longest account hold_detail and omits it when another hold wins or no detail is given" (w : World) {
+  station_sys::set_world(w)
+  let clock = [0L]
+  let heard : Array[base_codec::Json] = []
+  let sends = send_bound(clock, heard)
+
+  send_kept(sends, clock, 1000L, 1)
+  clock[0] = 1100L
+  sends.held("s1", "account", detail="slot_claim")
+  clock[0] = 5100L
+  sends.held("s1", "account", detail="slot_capped")
+  clock[0] = 45100L
+  sends.given("s1", "t1", "codex", [send_mark(1)], false)
+  sends.turn_ended("t1", "completed")
+  debug_assert(span_attr(heard[0], "stillfail.hold") == "\"account\"", send_attrs(heard[0]))
+  debug_assert(span_attr(heard[0], "stillfail.hold_ms") == "44000", send_attrs(heard[0]))
+  debug_assert(span_attr(heard[0], "stillfail.hold_detail") == "\"slot_capped\"", send_attrs(heard[0]))
+
+  send_kept(sends, clock, 50000L, 2)
+  clock[0] = 50100L
+  sends.held("s1", "account", detail="slot_claim")
+  clock[0] = 60100L
+  sends.held("s1", "login")
+  clock[0] = 110100L
+  sends.given("s1", "t2", "codex", [send_mark(2)], false)
+  sends.turn_ended("t2", "completed")
+  debug_assert(span_attr(heard[1], "stillfail.hold") == "\"login\"", send_attrs(heard[1]))
+  debug_assert(span_attr(heard[1], "stillfail.hold_detail") == "null", send_attrs(heard[1]))
+
+  send_kept(sends, clock, 120000L, 3)
+  clock[0] = 120100L
+  sends.held("s1", "account")
+  clock[0] = 130100L
+  sends.given("s1", "t3", "codex", [send_mark(3)], false)
+  sends.turn_ended("t3", "completed")
+  debug_assert(span_attr(heard[2], "stillfail.hold") == "\"account\"", send_attrs(heard[2]))
+  debug_assert(span_attr(heard[2], "stillfail.hold_detail") == "null", send_attrs(heard[2]))
+}
+
+test "preturn account holds distinguish slot_claim, slot_capped, explicit_mismatch, explicit_unselectable, and team_limit" (w : World) {
+  bpr_run(w, "send-span-details", ["s1"], fn(_, engine, db, owner, _) {
+    let clock = [2000L]
+    let heard = spans_heard(owner, engine, clock)
+    let sends = owner.failover.spans.sends
+    let row = match db.first("SELECT * FROM sessions WHERE key='s1'", []) { Ok(Some(r)) => r; _ => panic("no s1") }
+    let check_detail = fn(n : Int, run : () -> Bool, want : String) -> Unit {
+      send_kept(sends, clock, clock[0], n)
+      debug_assert(!run(), want + ": must hold")
+      clock[0] = clock[0] + 6000L
+      sends.handed_over()
+      let p = heard[heard.length() - 1]
+      debug_assert(span_attr(p, "stillfail.hold") == "\"account\"", want + ": " + send_attrs(p))
+      debug_assert(span_attr(p, "stillfail.hold_detail") == "\"" + want + "\"", want + ": " + send_attrs(p))
+    }
+
+    // slot_claim: borrowed profile has no slot held or ready yet.
+    check_detail(1, fn() -> Bool { preturn_prepare_turn(Some(w), db, owner, row, "s1", "codex", BPR_PROFILE, false, clock_now_ms(w)) }, "slot_claim")
+    owner.release_slot("s1")
+
+    // slot_capped: borrowed profile has an active SlotDenial.
+    let capped_at = clock_now_ms(w)
+    owner.borrow.slot_capped.set("s1", SlotDenial::{ profile: BPR_PROFILE, at: capped_at, answer: base_codec::json_null() })
+    check_detail(2, fn() -> Bool { preturn_prepare_turn(Some(w), db, owner, row, "s1", "codex", BPR_PROFILE, false, capped_at) }, "slot_capped")
+    owner.release_slot("s1")
+
+    // explicit_mismatch: explicit target lock names another profile.
+    owner.failover.explicit_target.set("s1", ExplicitTargetLock::{ profile: "other-prof", only_paid: false, input_newest: None })
+    check_detail(3, fn() -> Bool { preturn_prepare_turn(Some(w), db, owner, row, "s1", "codex", BPR_PROFILE, false, clock_now_ms(w)) }, "explicit_mismatch")
+
+    // explicit_unselectable: explicit target lock matches prof_in but is missing from config.
+    owner.failover.explicit_target.set("s1", ExplicitTargetLock::{ profile: "missing-prof", only_paid: false, input_newest: None })
+    check_detail(4, fn() -> Bool { preturn_prepare_turn(Some(w), db, owner, row, "s1", "codex", "missing-prof", false, clock_now_ms(w)) }, "explicit_unselectable")
+  })
+
+  // team_limit: non-person turn on a limited Gemini Team account.
+  let a = hr_station("send-span-team", [("team", TL_ACCOUNT, 10, "", "")])
+  a.refuse("s1", "team", HR_TEAM, HR_NOW)
+  let clock = [2000L]
+  let heard : Array[base_codec::Json] = []
+  a.owner.failover.spans.sends.tell = Some((fn(p : base_codec::Json) -> Unit { heard.push(p) }, fn() -> Int64 { clock[0] }))
+  let row = match a.store.db.first("SELECT * FROM sessions WHERE key='s1'", []) { Ok(Some(r)) => r; _ => panic("no s1") }
+  send_kept(a.owner.failover.spans.sends, clock, 2000L, 1)
+  debug_assert(!preturn_prepare_turn(Some(w), a.store.db, a.owner, row, "s1", "agy", "team", true, HR_NOW + 1000L, mirror_external=false, asked=false), "team held")
+  clock[0] = 8000L
+  a.owner.failover.spans.sends.handed_over()
+  debug_assert(span_attr(heard[0], "stillfail.hold") == "\"account\"" && span_attr(heard[0], "stillfail.hold_detail") == "\"team_limit\"", send_attrs(heard[0]))
+  a.end()
+}
+
+test "preturn account holds follow cap_choice borrowed target and ignore unrelated stale slot claims" (w : World) {
+  station_sys::set_world(w)
+  let (store, owner) = cap_example(borrowed="cc2")
+  let db = store.db
+  let clock = [2000L]
+  let heard : Array[base_codec::Json] = []
+  let sends = owner.failover.spans.sends
+  sends.tell = Some((fn(p : base_codec::Json) -> Unit { heard.push(p) }, fn() -> Int64 { clock[0] }))
+  let track = fn(n : Int) -> Unit {
+    clock[0] = clock[0] + 10L
+    sends.took()
+    sends.posting(send_ask(clock[0]), sends.taken_at)
+    sends.kept(7L, n.to_int64(), ["chat"])
+    sends.answered(200)
+  }
+
+  debug_assert(nac_run_deliver(w, db, owner, 100L).length() == 0, "queued on cc")
+  debug_assert(request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "choice accepted")
+  let ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  owner.borrow.lent.set(lend_key("cc2", "W1"), Ok(""))
+  owner.borrow.slot_asking.set("chat", ("cc2", ch))
+  track(1)
+  debug_assert(!preturn_prepare_turn(Some(w), db, owner, cap_row(db), "chat", "claude", "cc", false, 105L), "waits on cc2 slot")
+  debug_assert(owner.failover.cap_queue.get("chat") is Some(info) && info.choice is Some(c) && c.target == "cc2", "choice target kept")
+  clock[0] = clock[0] + 6000L
+  sends.handed_over()
+  debug_assert(span_attr(heard[0], "stillfail.hold") == "\"account\"" && span_attr(heard[0], "stillfail.hold_detail") == "\"slot_claim\"", "cap_choice target: " + send_attrs(heard[0]))
+
+  // An unrelated stale slot_asking entry (cc2 with no active choice targeting cc2) must not be attributed to cc.
+  let info = match owner.failover.cap_queue.get("chat") { Some(i) => i; None => panic("missing queue") }
+  info.choice = None
+  track(2)
+  debug_assert(!preturn_prepare_turn(Some(w), db, owner, cap_row(db), "chat", "claude", "cc", false, 110L), "still queued on cc")
+  clock[0] = clock[0] + 6000L
+  sends.handed_over()
+  debug_assert(span_attr(heard[1], "stillfail.hold") == "\"account\"" && span_attr(heard[1], "stillfail.hold_detail") == "\"cap_queue\"", "stale claim ignored: " + send_attrs(heard[1]))
+  cap_close(store, owner)
 }

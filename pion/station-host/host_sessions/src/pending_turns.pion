@@ -1418,6 +1418,7 @@ fn preturn_prepare_turn(
   }
   // (what its messages wait for where no turn is made: send_spans.pion)
   let wait_for = fn(why : String) -> Bool { owner.failover.spans.sends.held(key, why); false }
+  let wait_for_account = fn(detail : String) -> Bool { owner.failover.spans.sends.held(key, "account", detail=detail); false }
   let (cfg, home) = match preloaded {
     Some(pair) => pair
     None => (
@@ -1445,7 +1446,7 @@ fn preturn_prepare_turn(
     Some(lock) => {
       if prof_in != lock.profile {
         release_explicit_lock(lock)
-        return wait_for("account")
+        return wait_for_account("explicit_mismatch")
       }
       let ok = select_profile_with_config(
         w_opt, db, owner, cfg, home, now_ms, rt_in,
@@ -1458,7 +1459,7 @@ fn preturn_prepare_turn(
       ).is_ok()
       if !ok {
         release_explicit_lock(lock)
-        return wait_for("account")
+        return wait_for_account("explicit_unselectable")
       }
       (rt_in, lock.profile)
     }
@@ -1499,33 +1500,43 @@ fn preturn_prepare_turn(
     }
   }
   // (only what a person says, or asks for now by 重试, runs on a Gemini Team account whose limit stands)
-  if !asked && !is_persons_word(key, mirror_external) && team_holds_input(w_opt, db, owner, key, prof_next, rt, text_column(row, "model"), now_ms) { return wait_for("account") }
+  if !asked && !is_persons_word(key, mirror_external) && team_holds_input(w_opt, db, owner, key, prof_next, rt, text_column(row, "model"), now_ms) { return wait_for_account("team_limit") }
   let cap_pinned = pinned || explicit_lock.is_some()
   let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, cap_pinned, now_ms, mirror_external~, trigger_thread~, forbid_enqueue=explicit_lock.is_some()) {
     Some(p) => p
     None => {
+      let waiting_slot = owner.borrow.slot_asking.get(key) is Some((p, _)) && p == prof_next
+      let detail_prof = match owner.failover.cap_queue.get(key) {
+        Some(i) if !cap_pinned => match i.choice { Some(c) if c.target != "" => c.target; _ => prof_next }
+        _ => prof_next
+      }
+      let detail_asking = owner.borrow.slot_asking.get(key) is Some((p, _)) && p == detail_prof
+      let detail_capped = !detail_asking && owner.borrow.is_slot_capped(now_ms, key, detail_prof)
       if let Some(lock) = explicit_lock {
-        let waiting_slot = owner.borrow.slot_asking.get(key) is Some((p, _)) && p == lock.profile
         if waiting_slot { let _ = parked() } else { release_explicit_lock(lock) }
       }
-      return wait_for("account")
+      return wait_for_account(if detail_asking { "slot_claim" } else if detail_capped { "slot_capped" } else { "cap_queue" })
     }
   }
   if let Some(lock) = explicit_lock {
     if prof_id != lock.profile {
       release_explicit_lock(lock)
-      return wait_for("account")
+      return wait_for_account("explicit_mismatch")
     }
   }
   match w_opt {
     Some(w) => {
       // (a chat its platform's user began waits a while for whose it is: starter_email.pion)
       if starter_email_waits(owner, db, row, now_ms) { return parked() }
-      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) { let _ = parked(); return wait_for("account") }
+      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) {
+        let _ = parked()
+        let detail = if owner.borrow.slot_asking.get(key) is Some((p, _)) && p == prof_id { "slot_claim" } else { "slot_capped" }
+        return wait_for_account(detail)
+      }
       if let Some(lock) = explicit_lock {
         if owner.borrow.slot_ready.get(key) is Some((p, Err(_))) && p == prof_id {
           release_explicit_lock(lock)
-          return wait_for("account")
+          return wait_for_account("explicit_slot_err")
         }
       }
       if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { let _ = parked(); return wait_for("login") }
@@ -1533,13 +1544,13 @@ fn preturn_prepare_turn(
         let lk = lend_key(prof_id, text_column(row, "ws"))
         if owner.borrow.lent.get(lk) is Some(Err(_)) {
           release_explicit_lock(lock)
-          return wait_for("account")
+          return wait_for_account("explicit_lend_err")
         }
         if takes_local_login(rt) && !borrowed_profile(w, owner.data, prof_id) {
           if let Some((dir, machine)) = local_claude_login(w, owner.data, prof_id) {
             if owner.borrow.claude_login(w, owner, prof_id, dir, machine, tui=int_column(row, "tui") == 1L) is LoginRefused(_) {
               release_explicit_lock(lock)
-              return wait_for("account")
+              return wait_for_account("explicit_login_refused")
             }
           }
         }

@@ -20,6 +20,7 @@ test "a posted message's span is its request's child and says only the names and
     ("stillfail.path", base_codec::json_str("hub")),
     ("stillfail.outcome", base_codec::json_str("began")),
     ("stillfail.hold", base_codec::json_str("account")),
+    ("stillfail.hold_detail", base_codec::json_str("slot_claim")),
     ("stillfail.hold_ms", base_codec::json_int(4000)),
     ("stillfail.queue_ms", base_codec::json_int(12)),
     ("stillfail.login_ms", base_codec::json_int(13)),
@@ -37,7 +38,7 @@ test "a posted message's span is its request's child and says only the names and
   ], true)
   debug_assert(tr.spans.length() == 1, "kept")
   let said = base_codec::json_stringify(tr.spans[0])
-  for want in ["station.message", "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "\"hub\"", "began", "account", "stillfail.hold_ms", "stillfail.queue_ms", "stillfail.login_ms", "stillfail.renew_ms", "stillfail.init_ms", "stillfail.session_ms", "stillfail.setup_ms", "\"load\"", "claude", "http.response.status_code"] {
+  for want in ["station.message", "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7", "\"hub\"", "began", "account", "stillfail.hold_detail", "slot_claim", "stillfail.hold_ms", "stillfail.queue_ms", "stillfail.login_ms", "stillfail.renew_ms", "stillfail.init_ms", "stillfail.session_ms", "stillfail.setup_ms", "\"load\"", "claude", "http.response.status_code"] {
     debug_assert(said.contains(want), want + ": " + said)
   }
   debug_assert(!said.contains("secret") && !said.contains("relay"), "nothing else, and each once: " + said)
@@ -55,6 +56,8 @@ test "a posted message's span is its request's child and says only the names and
 
   told_message(tr, parent, [("stillfail.runtime", base_codec::json_str("lin's own"))], true)
   debug_assert(tr.spans.length() == 3 && !base_codec::json_stringify(tr.spans[2]).contains("lin's own"), "a runtime of no kind it knows is left out")
+  told_message(tr, parent, [("stillfail.hold_detail", base_codec::json_str("lin-account"))], true)
+  debug_assert(tr.spans.length() == 4 && !base_codec::json_stringify(tr.spans[3]).contains("lin-account"), "an unknown hold_detail is left out")
 
   // However the sender's app spells the header.
   let came = MemberCame::{ at: 5L, way: "direct", parent: "" }
