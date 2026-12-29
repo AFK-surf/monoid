@@ -925,3 +925,77 @@ test("R3: open pending checkout blocks deleteAccount/afkCanDelete, deleted user 
     await hTestDefault.close();
   }
 });
+
+test("R5: reserveCheckout rejects stale env, finalizePendingCheckout rejects deleted user, and live customer-only env switch checks Stripe", async () => {
+  const h = await harness({ stripe: true });
+  try {
+    const admin = h.as(await h.login("alice"), "admin");
+    const bobTokens = await h.login("bob");
+    const dir = (await h.object("DIRECTORY", "primary")) as any;
+
+    // 1. User switches from live to test; a stale reserveCheckout("live") must fail 409 billing_env_changed without writing a live row.
+    assert.equal((await admin("POST", `/v1/admin/users/${bobTokens.subject}/billing-env`, { env: "test" })).status, 200);
+    const staleReserve = await dir.billingCallOutcome("billingReserveCheckout", [bobTokens.subject, "live", "month"]);
+    assert.deepEqual(
+      { ok: staleReserve.ok, status: staleReserve.status, error: staleReserve.error },
+      { ok: false, status: 409, error: "billing_env_changed" },
+    );
+    assert.equal(await dir.billingPendingCheckout(bobTokens.subject, "live"), null);
+
+    // 2. Deleted user calling finalizePendingCheckout returns 404 user_not_found.
+    const carolTokens = await h.login("carol");
+    const carol = h.as(carolTokens);
+    assert.deepEqual(await (await carol("DELETE", "/v1/me")).json(), { deleted: true });
+    const finalizeDeleted = await dir.billingCallOutcome("billingFinalizePendingCheckout", [
+      carolTokens.subject,
+      "live",
+      {
+        attemptId: "attempt_ghost_1",
+        interval: "month",
+        sessionId: "cs_ghost_1",
+        url: "https://checkout.stripe.example/pay/cs_ghost_1",
+        expiresAt: h.now() + 3600,
+      },
+    ]);
+    assert.deepEqual(
+      { ok: finalizeDeleted.ok, status: finalizeDeleted.status, error: finalizeDeleted.error },
+      { ok: false, status: 404, error: "user_not_found" },
+    );
+  } finally {
+    await h.close();
+  }
+
+  // 3. default_env === "test" with only a live customer (no pending checkout): clearing billing_env to null must re-fetch live subscriptions and fail closed on Stripe outage.
+  const hTestDefault = await harness({ stripe: { defaultEnv: "test" } });
+  try {
+    const admin = hTestDefault.as(await hTestDefault.login("alice"), "admin");
+    const daveTokens = await hTestDefault.login("dave");
+    const dir = (await hTestDefault.object("DIRECTORY", "primary")) as any;
+    assert.equal((await admin("POST", `/v1/admin/users/${daveTokens.subject}/billing-env`, { env: "live" })).status, 200);
+    await dir.billingSetCustomer(daveTokens.subject, "live", "cus_live_only_1");
+    assert.equal(await dir.billingPendingCheckout(daveTokens.subject, "live"), null);
+
+    hTestDefault.stripe!.requests.length = 0;
+    hTestDefault.stripe!.setFail(true);
+    assert.deepEqual(
+      await errOf(await admin("POST", `/v1/admin/users/${daveTokens.subject}/billing-env`, { env: null })),
+      [502, "stripe_error"],
+    );
+    assert.ok(
+      hTestDefault.stripe!.requests.some((r) => r.env === "live" && r.method === "GET" && r.path === "/v1/subscriptions"),
+      `expected live GET /v1/subscriptions check on outage, got ${JSON.stringify(hTestDefault.stripe!.requests)}`,
+    );
+    assert.equal(await dir.billingUserEnv(daveTokens.subject), "live");
+
+    hTestDefault.stripe!.requests.length = 0;
+    hTestDefault.stripe!.setFail(false);
+    assert.equal((await admin("POST", `/v1/admin/users/${daveTokens.subject}/billing-env`, { env: null })).status, 200);
+    assert.ok(
+      hTestDefault.stripe!.requests.some((r) => r.env === "live" && r.method === "GET" && r.path === "/v1/subscriptions"),
+      `expected live GET /v1/subscriptions check before clearing env, got ${JSON.stringify(hTestDefault.stripe!.requests)}`,
+    );
+    assert.equal(await dir.billingUserEnv(daveTokens.subject), null);
+  } finally {
+    await hTestDefault.close();
+  }
+});

@@ -1185,7 +1185,7 @@ export class Directory extends ProductionDirectory {
   /** Calls billing/delete methods inside the DO so tests receive the real `DirectoryError` status/code
    * instead of Miniflare 5's proxy bug that drops `MF-Op-Result-Type: Promise` when an RPC method throws. */
   async billingCallOutcome(
-    method: "deleteAccount" | "billingReserveCheckout" | "billingSetCustomer",
+    method: "deleteAccount" | "billingReserveCheckout" | "billingSetCustomer" | "billingFinalizePendingCheckout",
     args: unknown[],
   ): Promise<{ ok: true } | { ok: false; status: number | null; error: string }> {
     try {

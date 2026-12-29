@@ -332,6 +332,7 @@ export class DirectoryBilling {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync((): ReserveCheckoutResult => {
       if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
+      if (this.effectiveEnv(sub) !== env) return fail(409, "billing_env_changed");
       this.#pruneExpiredPendingTx(now);
       if (this.hasBlockingSubscription(sub, env)) return fail(409, "already_subscribed");
       const existing = this.#db.one(
