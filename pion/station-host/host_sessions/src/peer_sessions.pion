@@ -186,24 +186,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
         match handoff_handle_chat_activate(Some(w), self.db, owner, self.data, req.peer, ws, request, jobs=Some(self.jobs), now_ms=owner.wall_ms(w)) {
           Ok(v) => {
             if prop(v, "woke") is Bool(true) {
-              let target_key = field(v, "session")
-              let target_tid = handoff_json_i64(v, "thread", 0L)
-              let evs : Array[base_codec::Json] = []
-              if target_key != "" {
-                settle_moved_cards(self.db, self.system_cards(self.passwords, self.vault_door()), target_key, owner.wall_ms(w))
-                self.events.invalidate_session_ws(target_key)
-                if prop(v, "clearedMoved") is Bool(true) { evs.push(moved_row(target_key, ws)) }
-                evs.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(target_key))]))
-              }
-              if target_tid > 0L { evs.push(shared_thread_event(target_tid)) }
-              if target_key != "" { for pin in handoff_pin_events(self.db, target_key) { evs.push(pin) } }
-              if evs.length() > 0 { self.events.changed(evs) }
-              self.notified = true
-              self.notices.look = true
-              match deliver_pending(w, s, engine, self.db, owner, only_keys=if target_key != "" { Some([target_key]) } else { None }) {
-                Err(e) => io_eprintln(w, e)
-                _ => ()
-              }
+              handoff_chat_goes_on(w, s, engine, self.db, owner, Some(self), field(v, "session"), handoff_json_i64(v, "thread", 0L), ws, prop(v, "clearedMoved") is Bool(true), request)
             }
             Ok(v)
           }

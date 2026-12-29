@@ -14,9 +14,10 @@ import "station_sys"
 let HANDOFF_CHAT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
 let HANDOFF_CHAT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
 
-/// What waits for its agent as the move commits, the newest first: the export pages carried all that waited before it.
-let HANDOFF_PENDING_MESSAGES : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n DESC LIMIT 500"
-let HANDOFF_PENDING_LETTERS : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n DESC LIMIT 500"
+/// What waits for its agent as the move commits, the newest of it, in the order that it is given there: the export pages carried
+/// all that waited before it.
+let HANDOFF_PENDING_MESSAGES : String = "SELECT * FROM (SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n DESC LIMIT 500) ORDER BY n"
+let HANDOFF_PENDING_LETTERS : String = "SELECT * FROM (SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n DESC LIMIT 500) ORDER BY n"
 
 /// The most rows of a table, and bytes of all of them, that one activation carries, and the answer to who asks whether the
 /// chat went. Each is one frame of the Hub's, where two stations have no other way to each other: 16 KiB are left for what
@@ -26,9 +27,10 @@ let HANDOFF_CHAT_DELTA_MAX_BYTES : Int = station_mesh::HUB_MSG_MAX_BYTES - 16 * 
 let HANDOFF_CHAT_DELTA_OVER : String = "too much was added to this chat while it was being moved, so it was not moved: move it again"
 
 /// What an activation carries of the chat beside its pages, by its names there and in the move's record: what came since they
-/// went, what waits for its agent, the numbers of what they carried as not given and was given or let go of since, and whether
-/// its person stopped it since the move was asked for. A station from before says no more than the first two of those.
-let HANDOFF_DELTAS : ImmArray[String] = ["deltaEntries", "deltaDeliveries", "deltaLetters", "deltaLetterDeliveries", "letGo", "stopped"]
+/// went, what waits for its agent, the numbers of what they carried as not given and was given or let go of since, whether its
+/// person stopped it since the move was asked for, and what it stands by (handoff_stands_by.pion). A station from before leaves
+/// out the last of these.
+let HANDOFF_DELTAS : ImmArray[String] = ["deltaEntries", "deltaDeliveries", "deltaLetters", "deltaLetterDeliveries", "letGo", "stopped", "standsBy"]
 let HANDOFF_NEW_ENTRIES : String = "SELECT * FROM entries WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3"
 let HANDOFF_NEW_LETTERS : String = "SELECT * FROM letters WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3"
 
@@ -54,7 +56,7 @@ fn handoff_chat_sent(pages : Array[base_codec::Json]) -> base_codec::Json {
 /// `HANDOFF_DELTAS` of chat `key`, as the store says them now: its thread here is `thread`, and its pages carried that up to
 /// entry `max_n` and letter `max_letter_n`, `sent` of it as not given (a station from before kept none of that). What cannot be
 /// read is an error: sent without it, it would be lost.
-fn handoff_chat_deltas(t : sql_db::Db, key : String, thread : Int64, max_n : Int64, max_letter_n : Int64, sent : base_codec::Json, stopped~ : Bool = false) -> Result[base_codec::Json, String] {
+fn handoff_chat_deltas(t : sql_db::Db, key : String, thread : Int64, max_n : Int64, max_letter_n : Int64, sent : base_codec::Json, stopped~ : Bool = false, stands~ : base_codec::Json = base_codec::json_null()) -> Result[base_codec::Json, String] {
   let (tid, most) = (sql_db::int64_to_json(thread), base_codec::json_int(HANDOFF_CHAT_DELTA_ROWS + 1))
   let of_chat = [base_codec::json_str(key), tid]
   let rows = fn(sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], String] {
@@ -83,6 +85,7 @@ fn handoff_chat_deltas(t : sql_db::Db, key : String, thread : Int64, max_n : Int
     (HANDOFF_DELTAS[3], whole(HANDOFF_PENDING_LETTERS, of_chat)?),
     (HANDOFF_DELTAS[4], base_codec::json_obj([("messages", settled(HANDOFF_SETTLED, "messages")?), ("letters", settled(HANDOFF_SETTLED_LETTERS, "letters")?)])),
     (HANDOFF_DELTAS[5], base_codec::json_bool(stopped)),
+    (HANDOFF_DELTAS[6], stands),
   ]))
 }
 
@@ -111,7 +114,8 @@ fn handoff_chat_activate_request(ws : String, handoff_id : String, session : Str
 /// Refuses, before the commit, what came during the export and does not fit the activation: committed, the rows over the
 /// limit would be lost, or the activation refused each time it is sent. The next move exports them in pages.
 fn handoff_chat_delta_fits(deltas : base_codec::Json) -> Result[Unit, String] {
-  let mut bytes = base_codec::json_stringify(prop(deltas, HANDOFF_DELTAS[4])).to_bytes().length()
+  let mut bytes = 0
+  for k in [4, 6] { bytes = bytes + base_codec::json_stringify(prop(deltas, HANDOFF_DELTAS[k])).to_bytes().length() }
   if bytes > HANDOFF_CHAT_DELTA_MAX_BYTES { return Err(HANDOFF_CHAT_DELTA_OVER) }
   for k in HANDOFF_DELTAS {
     let rows = values(prop(deltas, k))
@@ -218,6 +222,7 @@ fn handoff_chat_commit_source_db_deltas(
   in_link_room~ : Bool = false,
   stopped~ : Bool = false,
   jobs~ : Option[station_jobs::JobManager] = None,
+  stands~ : base_codec::Json = base_codec::json_null(),
 ) -> Result[base_codec::Json, String] {
   if handoff_id != "" && handoff_is_abandoned(data, handoff_id)? { return Err("handoff was already abandoned") }
   db.tx_err(fn(t : sql_db::Db) -> Result[base_codec::Json, String] {
@@ -269,7 +274,7 @@ fn handoff_chat_commit_source_db_deltas(
     let rec = match handoff_record(path)? { Some(r) if field(r, "handoffId") == handoff_id => r; _ => return Err("the record of this move is gone") }
     let sent = prop(rec, HANDOFF_SENT)
     if !(prop(sent, "messages") is Arr(_) && prop(sent, "letters") is Arr(_)) { return Err("the record of this move is gone") }
-    let deltas = handoff_chat_deltas(t, key, thread_a, exported_max_n, exported_max_letter_n, sent, stopped~)?
+    let deltas = handoff_chat_deltas(t, key, thread_a, exported_max_n, exported_max_letter_n, sent, stopped~, stands~)?
     handoff_chat_delta_fits(deltas)?
     handoff_chat_keep_commit(path, rec, thread_a, thread_b, deltas)?
     Ok(deltas)
@@ -463,14 +468,16 @@ fn handle_native_chat_handoff_prepared(
     fail_cleanup(s, "session became busy before handoff commit")
     return
   }
-  let deltas = match handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key), stopped~, jobs~) {
-    Ok(d) => d
-    Err(e) => { fail_cleanup(s, e); return }
+  // (asked before: of one that went, the store says no more what goes on by itself)
+  let committed = match handoff_stands_by(db, owner, outcome.key, outcome.thread_a, outcome.turn, outcome.reason, now_ms) {
+    Ok(stands) => handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key), stopped~, jobs~, stands~)
+    Err(e) => Err(e)
   }
+  let deltas = match committed { Ok(d) => d; Err(e) => { fail_cleanup(s, e); return } }
   link_left(owner, outcome.key, "moved", now_ms)
   plugin_chat_gone(db, owner, outcome.key)
   if outcome.turn != "" {
-    engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str("other: handed_off"), now_ms)
+    engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(TURN_HANDED_OFF), now_ms)
   }
   // The source CAS is the commit point. Activation after it is recoverable,
   // including when the pool is full. Keep stage at `activating` across the

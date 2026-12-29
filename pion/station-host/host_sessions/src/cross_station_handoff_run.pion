@@ -976,7 +976,7 @@ fn handle_cross_station_handoff_done(
     }
     match remoting { Some(rm) if retire_ok => revoke_moved_session_grants(w, db, owner, rm, passwords, devices, outcome.key); _ => () }
     if outcome.turn != "" {
-      engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(if stopped { "other: stopped" } else { "other: handed_off" }), now_ms)
+      engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(if stopped { "other: stopped" } else { TURN_HANDED_OFF }), now_ms)
     }
     match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
       (Some(pool), Some(plane)) if retire_ok => {

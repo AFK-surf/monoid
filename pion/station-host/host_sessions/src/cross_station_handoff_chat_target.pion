@@ -9,8 +9,6 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-let HANDOFF_HAS_MESSAGE : String = "SELECT 1 FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL LIMIT 1"
-let HANDOFF_HAS_LETTER : String = "SELECT 1 FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL LIMIT 1"
 // What the chat still has to be told, as the station handing it over says it: of a chat handed back, the row kept here
 // was marked told as the chat left, and nobody was told it since.
 let HANDOFF_PUT_MESSAGE : String = "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,n,session) DO UPDATE SET delivered_at=excluded.delivered_at WHERE excluded.delivered_at IS NULL OR excluded.delivered_at<0"
@@ -550,8 +548,9 @@ fn handoff_handle_chat_rows(
 }
 
 /// Shared DB activation helper for both origin `session.handoff.chat.activate` and orphan self-activation: of the chat that the
-/// hand-over of record `meta` has staged here. `said`: its origin's words (`HANDOFF_DELTAS`), said whole or not at all. Answers
-/// whether the chat was said to be elsewhere till now, and which schedules of its rest here no more.
+/// hand-over of record `meta` has staged here. `said`: its origin's words (`HANDOFF_DELTAS`), said whole or not at all. What it
+/// goes on with by itself is one of `notices`, where nothing else is to be given to it. Answers whether the chat was said to be
+/// elsewhere till now, and which schedules of its rest here no more.
 fn handoff_chat_activate_db(
   db : sql_db::Db,
   session_key : String,
@@ -561,6 +560,7 @@ fn handoff_chat_activate_db(
   said : base_codec::Json,
   now_ms~ : Int64 = -1L,
   w_opt~ : Option[World] = None,
+  notices~ : InboxNotices = InboxNotices::new(),
 ) -> Result[(Bool, Array[String]), String] {
   let note = field(meta, "note")
   // (the workspace said as this station's own new sessions say it, its home's too: a NULL one never matched theirs)
@@ -570,7 +570,10 @@ fn handoff_chat_activate_db(
   let eff_now = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
   let mut cleared_moved = false
   let mut changed_jobs : Array[String] = []
-  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let stands = prop(said, HANDOFF_DELTAS[6])
+  let words = field(stands, "goesOn")
+  let mut by_itself = false
+  let done = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
     let handoff_id = field(meta, "handoffId")
     handoff_chat_must_be_staged(t, session_key, handoff_id, ws)?
     for kv in [("entries", 0), ("deliveries", 1), ("letters", 2), ("letter_deliveries", 3)] {
@@ -583,6 +586,7 @@ fn handoff_chat_activate_db(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
+    handoff_stands_by_here(t, session_key, tid, stands, handoff_json_i64(meta, "receivedAt", 1L))?
     match t.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(session_key)]) {
       Ok(n) => { if n > 0 { cleared_moved = true } }
       Err(e) => return Err(e.message)
@@ -606,11 +610,10 @@ fn handoff_chat_activate_db(
       }
     }
     // P2-1: fallback-queue the latest person message or incoming letter on `rate_limit` or explicit `resumeUnanswered` when unanswered.
-    // (but not what its person stopped while it was on its way)
-    let goes_on = (field(meta, "reason") == "rate_limit" || prop(meta, "resumeUnanswered") is Bool(true)) && !(prop(said, HANDOFF_DELTAS[5]) is Bool(true))
+    // (but not what its person stopped while it was on its way, nor what its agent was done with there, `HANDOFF_DONE_WITH`)
+    let goes_on = (field(meta, "reason") == "rate_limit" || prop(meta, "resumeUnanswered") is Bool(true)) && !(prop(said, HANDOFF_DELTAS[5]) is Bool(true)) && !(prop(stands, "doneWith") is Bool(true))
     if goes_on {
-      let has_pending = ix(t.first(HANDOFF_HAS_MESSAGE, [base_codec::json_str(session_key)]))?.is_some() || ix(t.first(HANDOFF_HAS_LETTER, [base_codec::json_str(session_key)]))?.is_some()
-      if !has_pending {
+      if !ix(station_store::has_pending_db(t, session_key))? {
         let mut person_n = 0L
         let mut person_at = 0L
         if let Some(nr) = ix(t.first("SELECT n, at FROM entries WHERE thread=?1 AND kind='message' AND author_kind='person' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid)]))? {
@@ -653,8 +656,13 @@ fn handoff_chat_activate_db(
         }
       }
     }
+    by_itself = words != "" && !ix(station_store::has_pending_db(t, session_key))?
+    if by_itself { ix(notices.ahead_in_tx(t, session_key, words, "", eff_now))? }
     Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })?
+  }, fn(e : sql_db::SqlError) -> String { e.message })
+  if done is Err(_) { notices.ahead = None }
+  done?
+  if by_itself { let _ = notices.push(db, session_key, words, eff_now) }
   enqueue_usage_maintenance()
   Ok((cleared_moved, changed_jobs))
 }
@@ -737,29 +745,9 @@ fn handoff_chat_self_activate(
   let ws = field(meta, "workspace")
   let tid = handoff_json_i64(meta, "thread", 0L)
   let said = match base_codec::json_parse(answer) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  let now_ms = owner.wall_ms(w)
   let jobs = match remoting { Some(r) => Some(r.jobs); None => None }
-  let cleared_moved = handoff_chat_begin(db, owner, data, meta, said, jobs~, now_ms~, w_opt=Some(w))?
-  match remoting {
-    Some(r) => {
-      settle_moved_cards(db, r.system_cards(r.passwords, r.vault_door()), session_key, now_ms)
-      r.events.invalidate_session_ws(session_key)
-      let evs : Array[base_codec::Json] = []
-      if cleared_moved { evs.push(moved_row(session_key, ws)) }
-      evs.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(session_key))]))
-      if tid > 0L { evs.push(shared_thread_event(tid)) }
-      for pin in handoff_pin_events(db, session_key) { evs.push(pin) }
-      r.events.changed(evs)
-      r.notified = true
-      r.notices.look = true
-    }
-    None => ()
-  }
-  match owner.copies { Some(c) => c.poke(); None => () }
-  match deliver_pending(w, s, engine, db, owner, only_keys=Some([session_key])) {
-    Err(e) => io_eprintln(w, e)
-    _ => ()
-  }
+  let cleared_moved = handoff_chat_begin(db, owner, data, meta, said, jobs~, now_ms=owner.wall_ms(w), w_opt=Some(w))?
+  handoff_chat_goes_on(w, s, engine, db, owner, remoting, session_key, tid, ws, cleared_moved, said)
   Ok(())
 }
 
