@@ -108,6 +108,23 @@ fn pool_egress_same_hosts(a : base_codec::Json, b : base_codec::Json) -> Bool {
   true
 }
 
+fn pool_egress_unbound_shares_of(pool : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match jget(pool, "egress_unbound_shares") {
+    Arr(items) => {
+      for item in items {
+        if out.length() >= POOL_ACCOUNT_EGRESS_MOST { break }
+        match item {
+          Str(s) if pool_is_share(s) && !out.contains(s) => out.push(s)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
 pub let POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS : Int64 = 60000L
 
 struct PoolLoginEgressOverride {
@@ -253,6 +270,10 @@ fn pool_egress_snapshot(pool : base_codec::Json) -> String {
     Obj(entries) => f.push(("account_egress", base_codec::json_obj(entries)))
     _ => ()
   }
+  let unbound = pool_egress_unbound_shares_of(pool)
+  if unbound.length() > 0 {
+    f.push(("egress_unbound_shares", station_common::json_str_arr(unbound)))
+  }
   base_codec::json_stringify(base_codec::json_obj(f))
 }
 
@@ -371,6 +392,39 @@ pub fn pool_egress_unpublish(data : String) -> Unit {
   pool_login_egress_override_clear_all(data)
 }
 
+fn pool_egress_entry_route(egress_map : base_codec::Json, k : String) -> Option[PoolEgressRoute] {
+  match base_codec::json_get(egress_map, k) {
+    Some(Obj(_)) => {
+      let entry = jget(egress_map, k)
+      let cgroup_opt = match base_codec::json_get(entry, "cgroup_path") {
+        Some(Null) | None => None
+        Some(Str(cg)) if pool_is_cgroup_path(cg) => Some(cg)
+        Some(_) => return Some(PoolEgressRoute::EgressRefused("account_egress." + k + ": invalid cgroup_path"))
+      }
+      match base_codec::json_get(entry, "proxy_url") {
+        Some(Null) | None => ()
+        Some(Str(u)) if pool_is_proxy_url(u) => {
+          let hosts = pool_egress_entry_hosts(entry)
+          return Some(PoolEgressRoute::EgressProxy(u, hosts))
+        }
+        Some(_) => return Some(PoolEgressRoute::EgressRefused("account_egress." + k + ": invalid proxy_url"))
+      }
+      let ip = jstr(entry, "source_ip")
+      if pool_is_ip_literal(ip) {
+        let dns = jstr(entry, "dns_server")
+        let dns_opt = if dns != "" && pool_is_ip_literal(dns) { Some(dns) } else { None }
+        let hosts = pool_egress_entry_hosts(entry)
+        return Some(PoolEgressRoute::EgressBind(ip, dns_opt, hosts))
+      }
+      if let Some(cg) = cgroup_opt {
+        return Some(PoolEgressRoute::EgressCgroup(cg))
+      }
+      None
+    }
+    _ => None
+  }
+}
+
 /// Resolves outbound `proxy_url` or `source_ip` (and optional `dns_server` and `hosts` filter) binding for a profile.
 /// Checks `POOL_LOGIN_EGRESS_OVERRIDE` first (active login/re-login takes priority over possibly stale `account_egress`),
 /// then prefers the live in-memory `Sharing.pool` snapshot (preserving `pool_meet` recovery state after write failures),
@@ -417,53 +471,65 @@ pub fn pool_egress_for(
   let strict = jtrue(pool, "egress_strict")
   let egress_map = jget(pool, "account_egress")
   for k in keys {
-    match base_codec::json_get(egress_map, k) {
-      Some(Obj(_)) => {
-        let entry = jget(egress_map, k)
-        let cgroup_opt = match base_codec::json_get(entry, "cgroup_path") {
-          Some(Null) | None => None
-          Some(Str(cg)) if pool_is_cgroup_path(cg) => Some(cg)
-          Some(_) => return PoolEgressRoute::EgressRefused("account_egress." + k + ": invalid cgroup_path")
-        }
-        match base_codec::json_get(entry, "proxy_url") {
-          Some(Null) | None => ()
-          Some(Str(u)) if pool_is_proxy_url(u) => {
-            let hosts = pool_egress_entry_hosts(entry)
-            return PoolEgressRoute::EgressProxy(u, hosts)
-          }
-          Some(_) => return PoolEgressRoute::EgressRefused("account_egress." + k + ": invalid proxy_url")
-        }
-        let ip = jstr(entry, "source_ip")
-        if pool_is_ip_literal(ip) {
-          let dns = jstr(entry, "dns_server")
-          let dns_opt = if dns != "" && pool_is_ip_literal(dns) { Some(dns) } else { None }
-          let hosts = pool_egress_entry_hosts(entry)
-          return PoolEgressRoute::EgressBind(ip, dns_opt, hosts)
-        }
-        if let Some(cg) = cgroup_opt {
-          return PoolEgressRoute::EgressCgroup(cg)
-        }
-      }
-      _ => ()
+    if let Some(route) = pool_egress_entry_route(egress_map, k) {
+      return route
     }
   }
   if strict {
     if role == "consumer" {
+      let mut effective_share_id = share_id
+      let mut share_id_mismatch = false
+      let mut disk_share_id = ""
       let is_borrowed = match pool_borrowed {
-        Some(b) => b
+        Some(b) => {
+          if b && profile_id != "" && (effective_share_id == "" || sh_exists(w, data + "/config.json")) {
+            match profile_by_id_read(w, data, profile_id) {
+              Ok(Some(p)) => {
+                disk_share_id = jstr(jget(p, "share"), "id")
+                if effective_share_id == "" {
+                  effective_share_id = disk_share_id
+                } else if disk_share_id != "" && disk_share_id != effective_share_id {
+                  share_id_mismatch = true
+                }
+              }
+              Ok(None) => ()
+              Err(e) => return PoolEgressRoute::EgressRefused("egress_strict: cannot verify profile " + profile_id + " in config.json: " + e)
+            }
+          }
+          b
+        }
         None => {
           if profile_id == "" {
-            false
+            share_id != ""
           } else {
             match profile_by_id_read(w, data, profile_id) {
-              Ok(Some(p)) => is_pool_borrowed_profile(p)
-              Ok(None) => false
+              Ok(Some(p)) => {
+                let borrowed = is_pool_borrowed_profile(p)
+                if borrowed {
+                  disk_share_id = jstr(jget(p, "share"), "id")
+                  if effective_share_id == "" {
+                    effective_share_id = disk_share_id
+                  } else if disk_share_id != "" && disk_share_id != effective_share_id {
+                    share_id_mismatch = true
+                  }
+                }
+                borrowed
+              }
+              Ok(None) => share_id != "" || profile_id.starts_with("pool-sh-")
               Err(e) => return PoolEgressRoute::EgressRefused("egress_strict: cannot verify profile " + profile_id + " in config.json: " + e)
             }
           }
         }
       }
       if !is_borrowed {
+        return PoolEgressRoute::EgressDefault
+      }
+      if disk_share_id != "" && !keys.contains(disk_share_id) {
+        if let Some(route) = pool_egress_entry_route(egress_map, disk_share_id) {
+          return route
+        }
+      }
+      if !share_id_mismatch && effective_share_id != "" && pool_is_share(effective_share_id) && pool_egress_unbound_shares_of(pool).contains(effective_share_id) {
         return PoolEgressRoute::EgressDefault
       }
     }
@@ -784,7 +850,7 @@ fn Sharing::keep_station_labels(self : Sharing, w : Option[World], labels : base
 pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
   let body = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return Err("the pool config is not JSON") }
   match body { Obj(_) => (); _ => return Err("the pool config is a JSON object") }
-  pool_only(body, ["revision", "role", "station_labels", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops", "account_egress", "egress_strict", "move_accepts", "move_ops"], "pool config")?
+  pool_only(body, ["revision", "role", "station_labels", "profile_mode", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops", "account_egress", "egress_strict", "egress_unbound_shares", "move_accepts", "move_ops"], "pool config")?
   let has_login = !(jget(body, "login") is Null)
   let has_logins = !(jget(body, "logins") is Null)
   if has_login && has_logins { return Err("give login or logins, not both") }
@@ -981,6 +1047,30 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
     Null => ()
     Bool(b) => out.push(("egress_strict", base_codec::json_bool(b)))
     _ => return Err("egress_strict must be a boolean")
+  }
+  match jget(body, "egress_unbound_shares") {
+    Null => ()
+    Arr(items) => {
+      if items.length() > POOL_ACCOUNT_EGRESS_MOST {
+        return Err("egress_unbound_shares must be an array of at most " + POOL_ACCOUNT_EGRESS_MOST.to_string())
+      }
+      if role != "consumer" && items.length() > 0 {
+        return Err("egress_unbound_shares is only for a consumer station")
+      }
+      let kept_unbound : Array[String] = []
+      for item in items {
+        match item {
+          Str(s) if pool_is_share(s) => {
+            if !kept_unbound.contains(s) { kept_unbound.push(s) }
+          }
+          _ => return Err("egress_unbound_shares: each entry must be a share id (sh-…)")
+        }
+      }
+      if kept_unbound.length() > 0 {
+        out.push(("egress_unbound_shares", station_common::json_str_arr(kept_unbound)))
+      }
+    }
+    _ => return Err("egress_unbound_shares must be an array of at most " + POOL_ACCOUNT_EGRESS_MOST.to_string())
   }
   match jget(body, "account_egress") {
     Null => ()
@@ -1457,6 +1547,12 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
   if jtrue(given, "egress_strict") {
     base_codec::json_obj_set(obj_fields(next), "egress_strict", base_codec::json_bool(true))
   }
+  if role == "consumer" {
+    let unbound = pool_egress_unbound_shares_of(given)
+    if unbound.length() > 0 {
+      base_codec::json_obj_set(obj_fields(next), "egress_unbound_shares", station_common::json_str_arr(unbound))
+    }
+  }
   let given_accepts = if role == "pool" { pool_array(given, "move_accepts") } else { [] }
   let given_mops = if role == "pool" { pool_array(given, "move_ops") } else { [] }
   if given_accepts.length() > 0 {
@@ -1716,6 +1812,23 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
   if jtrue(before, "egress_strict") || jtrue(next, "egress_strict") {
     base_codec::json_obj_set(obj_fields(out), "egress_strict", base_codec::json_bool(true))
   }
+  if role == "consumer" {
+    let b_unbound = pool_egress_unbound_shares_of(before)
+    let n_unbound = pool_egress_unbound_shares_of(next)
+    let b_egress = jget(before, "account_egress")
+    let n_egress = jget(next, "account_egress")
+    let unbound_both : Array[String] = []
+    for sid in b_unbound {
+      let bound_before = match base_codec::json_get(b_egress, sid) { Some(Obj(_)) => true; _ => false }
+      let bound_next = match base_codec::json_get(n_egress, sid) { Some(Obj(_)) => true; _ => false }
+      if !bound_before && !bound_next && n_unbound.contains(sid) && !unbound_both.contains(sid) {
+        unbound_both.push(sid)
+      }
+    }
+    if unbound_both.length() > 0 {
+      base_codec::json_obj_set(obj_fields(out), "egress_unbound_shares", station_common::json_str_arr(unbound_both))
+    }
+  }
   pool_keep_legacy(out, pool_array(next, "legacyHosts"))
   // (nothing borrowed where either is a pool or one before was, until a config is written: index.ts `poolMeet`)
   if either_pool || jtrue(before, "borrowBlocked") { base_codec::json_obj_set(obj_fields(out), "borrowBlocked", base_codec::json_bool(true)) }
@@ -1849,7 +1962,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   let pool_engines : Array[base_codec::Json] = []
   for eng in pool_browser_engines() { pool_engines.push(base_codec::json_str(eng)) }
   let out = base_codec::json_obj([
-    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("account_egress_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("pool_move_supported", base_codec::json_bool(true)), ("pool_browser_engines", base_codec::json_arr(pool_engines)), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
+    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("egress_unbound_shares_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("account_egress_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("pool_move_supported", base_codec::json_bool(true)), ("pool_browser_engines", base_codec::json_arr(pool_engines)), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
     ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
     ("origin", if origin == "" { base_codec::json_null() } else { base_codec::json_str(origin) }),
