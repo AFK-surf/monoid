@@ -464,6 +464,17 @@ fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {
             }
           }
           Err(e) => {
+            let stale : Array[String] = []
+            let prefix = prof + "\n"
+            for k in self.lent.keys() {
+              if k.starts_with(prefix) { stale.push(k) }
+            }
+            for k in stale {
+              let _ = self.lent.remove(k)
+              let _ = self.lent_expiry.remove(k)
+              let _ = self.lent_at.remove(k)
+              let _ = self.lent_waited.remove(k)
+            }
             self.slot_ready.set(sess, (prof, Err(e)))
             any = true
           }

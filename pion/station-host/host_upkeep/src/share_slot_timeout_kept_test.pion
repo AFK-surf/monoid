@@ -297,29 +297,100 @@ test "slot timeout kept: real borrow_lend late R1 Ok never rolls back newer R2 O
   let _ = remove_tree_under_root(station_sys::tmpdir(), root2)
 }
 
-test "slot claim answers: NOT_SHARED, NOT_THERE, moving, and unknown RPC all set fallback:true" (w : World) {
+test "slot claim answers: explicit refusals return Err and bump lend; legacy and unreached fall back" (w : World) {
   station_sys::set_world(w)
-  let t0 = 1700000000000L
+  let t0 = sh_now(None)
   let cases = [
-    ("not-shared", NOT_SHARED, "{\"ok\":true,\"fallback\":true}"),
-    ("not-there", NOT_THERE, "{\"ok\":true,\"fallback\":true}"),
-    ("moving", "the login is being moved to another pool machine", "{\"ok\":true,\"fallback\":true}"),
-    ("legacy", "unknown share request share.slotClaim", SLOT_LEGACY),
+    ("not-shared", NOT_SHARED, false, false, Err(NOT_SHARED), true, true),
+    ("not-for-it", NOT_FOR_IT, false, false, Err(NOT_FOR_IT), true, true),
+    ("host-disabled", HOST_DISABLED, false, false, Err(HOST_DISABLED), true, true),
+    ("not-there", NOT_THERE, false, false, Err(NOT_THERE), true, false),
+    ("moving", "the login is being moved to another pool machine", false, false, Err("the login is being moved to another pool machine"), true, false),
+    ("generic-refused", "custom refusal", false, true, Err("custom refusal"), true, false),
+    ("legacy", "unknown share request share.slotClaim", false, false, Ok(SLOT_LEGACY), false, false),
+    ("unreached", "peer unreachable", true, false, Ok("{\"ok\":true,\"fallback\":true}"), false, false),
   ]
   for c in cases {
-    let (tag, err_msg, expect_raw) = c
-    let (root, _, s) = stkt_setup("claim-fb-" + tag, "agy")
+    let (tag, err_msg, unreached, refused, expect_res, expect_bump, expect_uncheck) = c
+    let (root, home, s) = stkt_setup("claim-ans-" + tag, "agy")
+    s.checked.set("sh-1", true)
+    let gen0 = s.lending.gens.get("sh-1").unwrap_or(0)
+    // Start a speculative in-flight LendUp before slotClaim answers.
+    let lend_q = host_mesh::ReplyQueue::new(4)
+    s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: lend_q, token: 77L, wake: 0L })
+    let lend_req = stkt_pop_reply(s.plane)
     let reply : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
     s.claim_borrowed_slot(t0, "p1", "s1", false, reply)
     let claim_tok = s.next
     let _ = stkt_pop_reply(s.plane)
-    s.slot_claim_answered(None, claim_tok, Err(err_msg), false)
-    debug_assert(reply.try_recv() == Ok(Some(Ok(expect_raw))), tag + ": unexpected slot_claim_answered reply")
+    s.slot_claim_answered(None, claim_tok, Err(err_msg), unreached, refused=refused)
+    debug_assert(reply.try_recv() == Ok(Some(expect_res)), tag + ": unexpected slot_claim_answered reply")
+    let gen1 = s.lending.gens.get("sh-1").unwrap_or(0)
+    if expect_bump {
+      debug_assert(gen1 == gen0 + 1, tag + ": explicit refusal must bump_lend")
+      if expect_uncheck {
+        debug_assert(!s.checked.contains("sh-1"), tag + ": must clear checked")
+      }
+      // In-flight speculative LendUp returning Ok afterwards must be rejected and not write disk.
+      let exp = t0 + 3600000L
+      lend_req.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("should-not-land", exp), exp), None)))
+      s.handle_heard(None, stkt_pop_heard(s))
+      debug_assert(match lend_q.try_recv() { Ok(Some(r)) => r.result is Err(_); _ => false }, tag + ": bumped in-flight LendUp must reply Err")
+      debug_assert(stkt_read_agy_token(home).is_none(), tag + ": bumped in-flight LendUp must not write token")
+    } else {
+      debug_assert(gen1 == gen0, tag + ": legacy/unreached must not bump_lend")
+    }
     let _ = remove_tree_under_root(station_sys::tmpdir(), root)
   }
 }
 
-test "slot timeout kept: S1 timeout does not early-release later allowlist S2 LendUp while releasing paired S1 LendUp" (w : World) {
+test "settle_slot_claim: non-affirmative Ok bodies never promote to ok:true grant" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  let bodies = [
+    ("fb", "{\"ok\":true,\"fallback\":true}"),
+    ("false", "{\"ok\":false}"),
+    ("empty", "{}"),
+  ]
+  for b in bodies {
+    let (tag, raw) = b
+    let (root, _, s) = stkt_setup("settle-open-" + tag, "agy")
+    let r_open : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    s.claim_borrowed_slot(t0, "p1", "s1", false, r_open)
+    let tok_open = s.next
+    let _ = stkt_pop_reply(s.plane)
+    let parsed = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+    s.slot_claim_answered(None, tok_open, Ok(host_mesh::PeerAnswer::of(parsed, None)), false)
+    debug_assert(r_open.try_recv() == Ok(Some(Ok("{\"ok\":true,\"fallback\":true}"))), tag + ": open non-affirmative must stay fallback:true")
+    debug_assert(!s.slots.borrowed_held.contains("s1"), tag + ": open non-affirmative must not hold slot")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+
+    let (r_dir, _, s_closed) = stkt_setup("settle-closed-" + tag, "agy")
+    let cfg_allow = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"agy\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"},\"modelPolicy\":\"allowlist\",\"models\":[\"gemini-4-neon\"],\"share\":{\"id\":\"sh-1\",\"host\":\"st-peer\",\"borrowed\":true,\"workspaces\":[\"w1\"]}}]}"
+    debug_assert(station_sys::write_file_atomic(r_dir + "/config.json", cfg_allow.to_bytes(), mode=384), "allowlist config")
+    let r_cl : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    s_closed.claim_borrowed_slot(t0, "p1", "s1", false, r_cl)
+    let tok_cl = s_closed.next
+    let _ = stkt_pop_reply(s_closed.plane)
+    s_closed.slot_claim_answered(None, tok_cl, Ok(host_mesh::PeerAnswer::of(parsed, None)), false)
+    debug_assert(r_cl.try_recv() == Ok(Some(Err(HOST_DISABLED))), tag + ": closed non-affirmative must return Err(HOST_DISABLED)")
+    debug_assert(!s_closed.slots.borrowed_held.contains("s1"), tag + ": closed non-affirmative must not hold slot")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), r_dir)
+  }
+
+  let (r_pos, _, s_pos) = stkt_setup("settle-pos", "agy")
+  let r_ok : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  s_pos.claim_borrowed_slot(t0, "p1", "s1", false, r_ok)
+  let tok_ok = s_pos.next
+  let _ = stkt_pop_reply(s_pos.plane)
+  let ok_j = match base_codec::json_parse("{\"ok\":true}") { Ok(j) => j; Err(e) => panic(e) }
+  s_pos.slot_claim_answered(None, tok_ok, Ok(host_mesh::PeerAnswer::of(ok_j, None)), false)
+  debug_assert(r_ok.try_recv() == Ok(Some(Ok("{\"ok\":true}"))), "affirmative ok:true returns grant")
+  debug_assert(s_pos.slots.borrowed_held.contains("s1"), "affirmative ok:true holds slot")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), r_pos)
+}
+
+test "slot timeout kept: flipping to allowlist blocks early release; ordinary paired LendUp honors 500ms window and creation-time closed flag" (w : World) {
   station_sys::set_world(w)
   let t0 = sh_now(None)
   let deadline = t0 + SLOT_CLAIM_WAIT_MS
@@ -347,7 +418,7 @@ test "slot timeout kept: S1 timeout does not early-release later allowlist S2 Le
   let tok2 = s.next
   let _ = stkt_pop_reply(s.plane)
 
-  // At t=3000ms S1 times out: S2 (allowlist + started 2.5s later) must NOT be early-released.
+  // At t=3000ms S1 times out: current config is modelPolicy=allowlist (and S2 started 2.5s later), so S2 must NOT be early-released.
   s.slots_due(None, deadline)
   debug_assert(sr1.try_recv() is Ok(Some(Ok(_))), "s1 slot timed out open")
   debug_assert(q2.try_recv().is_err() && !stkt_already_replied(s, tok2), "allowlist/later S2 LendUp must NOT be early-released")
@@ -378,4 +449,48 @@ test "slot timeout kept: S1 timeout does not early-release later allowlist S2 Le
   debug_assert(lq_late.try_recv().is_err() && !stkt_already_replied(s_ord, tok_late), "later LendUp at +501ms must NOT release")
   debug_assert(lq_closed.try_recv().is_err() && !stkt_already_replied(s_ord, tok_closed), "closed (allowlist at creation) LendUp at t0 must NOT release")
   let _ = remove_tree_under_root(station_sys::tmpdir(), r_ord)
+}
+
+test "slot timeout kept: partial agy_lent_here write failure still blocks late older R1 Ok rollback" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  let deadline = t0 + SLOT_CLAIM_WAIT_MS
+  let (root, home, s) = stkt_setup("partial-write-ok", "agy")
+  stkt_write_agy_token(home, "seed-tok", deadline + KEEP_AGY_MS)
+  // Force agy_lent_here to succeed writing token file and then fail writing account.json (directory collision).
+  debug_assert(sh_mkdir_p(None, agy_account_file(home)), "block account.json with dir")
+  let sr : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  s.claim_borrowed_slot(t0, "p1", "s1", false, sr)
+  let _ = stkt_pop_reply(s.plane)
+  let q1 = host_mesh::ReplyQueue::new(4)
+  s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q1, token: 11L, wake: 0L })
+  let tok1 = s.next
+  let req1 = stkt_pop_reply(s.plane)
+  s.slots_due(None, deadline)
+  debug_assert(match q1.try_recv() { Ok(Some(r)) => r.result is Ok(_); _ => false }, "r1 early kept reply")
+  debug_assert(stkt_already_replied(s, tok1), "r1 already_replied")
+  let q2 = host_mesh::ReplyQueue::new(4)
+  s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q2, token: 12L, wake: 0L })
+  let req2 = stkt_pop_reply(s.plane)
+  let exp2 = deadline + 3600000L
+  let fields2 = obj_fields(agy_lent(stkt_agy_json("tok-new", exp2), exp2))
+  base_codec::json_obj_set(fields2, "email", base_codec::json_str("lin@example.com"))
+  let raw2 = base_codec::json_obj(fields2)
+  req2.tell(Ok(host_mesh::PeerAnswer::of(raw2, None)))
+  s.handle_heard(None, stkt_pop_heard(s))
+  debug_assert(match q2.try_recv() { Ok(Some(r)) => r.result is Err(_); _ => false }, "r2 failed on account.json write")
+  match stkt_read_agy_token(home) {
+    Some(txt) => debug_assert(txt.contains("tok-new"), "r2 wrote newer token before account.json failure")
+    None => panic("missing token after r2 partial write")
+  }
+  // Now late R1 arrives with older token (already_replied=true, ask_tok < r2_tok): must NOT overwrite tok-new.
+  let exp1 = deadline + 2700000L
+  req1.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("tok-old", exp1), exp1), None)))
+  s.handle_heard(None, stkt_pop_heard(s))
+  debug_assert(q1.try_recv().is_err(), "r1 no double reply")
+  match stkt_read_agy_token(home) {
+    Some(txt) => debug_assert(txt.contains("tok-new") && !txt.contains("tok-old"), "late R1 Ok rolled back newer token after partial R2 write failure: " + txt)
+    None => panic("missing token after late R1")
+  }
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }

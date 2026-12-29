@@ -558,17 +558,17 @@ test "warm agy slot confirmed: fallback:true and SLOT_LEGACY force share.lend wh
   })
 }
 
-test "warm agy e2e deliver_pending: real ShareHandle NOT_SHARED, NOT_THERE, moving, SLOT_LEGACY force share.lend; ok:true reuses" (w : World) {
+test "warm agy e2e deliver_pending: explicit refusals abort without share.lend; SLOT_LEGACY forces share.lend; ok:true reuses" (w : World) {
   station_sys::set_world(w)
   let cases = [
-    ("e2e-ns", Err("this station does not share that"), false),
-    ("e2e-nt", Err("that share is not for this station's workspaces"), false),
-    ("e2e-mv", Err("the login is being moved to another pool machine"), false),
-    ("e2e-lg", Err("unknown share request share.slotClaim"), false),
-    ("e2e-ok", Ok("{\"ok\":true}"), true),
+    ("e2e-ns", Err("this station does not share that"), false, 0),
+    ("e2e-nt", Err("that share is not for this station's workspaces"), false, 0),
+    ("e2e-mv", Err("the login is being moved to another pool machine"), false, 0),
+    ("e2e-lg", Err("unknown share request share.slotClaim"), false, 1),
+    ("e2e-ok", Ok("{\"ok\":true}"), true, 0),
   ]
   for c in cases {
-    let (key, claim_reply, expect_reuse) = c
+    let (key, claim_reply, expect_reuse, expect_lends) = c
     let (dir, engine, db) = bpwa_station(key, [key])
     debug_assert(station_sys::mkdir_p(dir + "/share") && station_sys::write_file_atomic(dir + "/share/state.json", "{\"borrowed\":{\"sh-ag\":{\"host\":\"peer\"}}}".to_bytes(), 384, sync=false), "share state.json")
     // Real SQLite inbox message ready for deliver_pending.
@@ -636,22 +636,28 @@ test "warm agy e2e deliver_pending: real ShareHandle NOT_SHARED, NOT_THERE, movi
       let mut saw_claim = 0
       let mut saw_lend = 0
       let mut deadline_loops = 0
-      while deadline_loops < 100 {
+      let mut wait_loops = 0
+      while wait_loops < 100 {
         match methods.try_recv() {
           Ok(Some(m)) => {
             if m == "share.slotClaim" { saw_claim += 1 }
             if m == "share.lend" { saw_lend += 1 }
           }
           _ => {
-            if expect_reuse || saw_lend > 0 { break }
+            if expect_lends == 0 {
+              if wait_loops >= 5 { break }
+            } else if saw_lend >= expect_lends {
+              break
+            }
             let _ = pause.recv_timeout(10L)
-            deadline_loops += 1
+            wait_loops += 1
           }
         }
       }
+      let _ = deadline_loops
       debug_assert(saw_claim == 1, key + ": expected 1 share.slotClaim, got " + saw_claim.to_string())
+      debug_assert(saw_lend == expect_lends, key + ": expected " + expect_lends.to_string() + " share.lend, got " + saw_lend.to_string())
       if expect_reuse {
-        debug_assert(saw_lend == 0, key + ": affirmative ok:true must send 0 share.lend")
         debug_assert(owner.active.contains(key), key + ": affirmative ok:true started turn")
         debug_assert(owner.borrow.slot_confirmed.get(key) == Some(BPWA_PROF), key + ": affirmative ok:true promoted slot_confirmed")
         debug_assert(bpwa_turn_count(db, key) == turns_before + 1L, key + ": affirmative ok:true inserted 1 turn")
@@ -660,10 +666,15 @@ test "warm agy e2e deliver_pending: real ShareHandle NOT_SHARED, NOT_THERE, movi
           _ => panic(key + ": expected WarmTurn in old.box")
         }
       } else {
-        debug_assert(saw_lend == 1, key + ": refusal/legacy must force 1 share.lend, got " + saw_lend.to_string())
+        if bpwa_lend_asks(owner) > 0 {
+          let lr = match owner.borrow.replies.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(key + ": no share.lend refusal reply") }
+          debug_assert(owner.borrow.replies.try_send(lr) && owner.borrow.drain(w), key + ": drain share.lend refusal")
+          debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), key + ": terminal deliver_pending after share.lend refusal")
+        }
         debug_assert(!owner.active.contains(key), key + ": refusal/legacy must NOT start active turn")
         debug_assert(!owner.borrow.slot_confirmed.contains(key), key + ": refusal/legacy must NOT set slot_confirmed")
-        debug_assert(bpwa_turn_count(db, key) == turns_before, key + ": refusal/legacy must insert 0 turns")
+        debug_assert(bpwa_turn_count(db, key) == turns_before + 1L, key + ": refusal/legacy records 1 failed turn")
+        debug_assert(text_column(bpwa_last_turn(db, key), "outcome") != "done", key + ": refusal/legacy turn did not succeed")
         debug_assert(wbox.try_recv().is_err(), key + ": refusal/legacy must deliver nothing to old.box")
       }
       host_runtime::cancel(owner.runners_stop)
@@ -673,4 +684,179 @@ test "warm agy e2e deliver_pending: real ShareHandle NOT_SHARED, NOT_THERE, movi
     engine.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
+}
+
+fn bpwa_cross_run(w : World, name : String, refuse : String, mode : String) -> (Bool, String) {
+  station_sys::set_world(w)
+  let key = "s1"
+  let previous = mode != "clean"
+  let (dir, engine, db) = bpwa_station("cross-" + name, [key, "s2"])
+  debug_assert(station_sys::mkdir_p(dir + "/share") && station_sys::write_file_atomic(dir + "/share/state.json", ("{\"borrowed\":{\"sh-ag\":{\"host\":\"peer\",\"workspace\":\"" + BPWA_WS + "\"}}}").to_bytes(), 384, sync=false), "share state")
+  debug_assert(db.run("UPDATE turns SET profile='ag',outcome='done',detail=NULL WHERE session_key='s1'", []).is_ok(), "done turn")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','2.1','person','lin@example.com','cross message',30)", []).is_ok(), "entry")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,2,'s1')", []).is_ok(), "delivery")
+  let before = bpwa_turn_count(db, key)
+  let launched = AtomicInt::new(0)
+  let mut slot_text = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let prior : Channel[host_mesh::Reply] = Channel::new(1)
+    let delayed : Channel[host_mesh::Reply] = Channel::new(1)
+    let claims = AtomicInt::new(0)
+    let ready : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let mut announced = false
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            let roster = "{\"current\":true,\"station\":\"station-b\",\"home\":\"" + BPWA_WS + "\",\"workspaces\":[{\"workspace\":\"" + BPWA_WS + "\",\"stations\":[\"station-b\",\"peer\"]}]}"
+            reply.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(roster) { Ok(j) => j; Err(e) => panic(e) }, None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+            let method = field(match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }, "method")
+            if method == "share.slotClaim" {
+              let _ = claims.fetch_add(1)
+              if previous && claims.load() == 1 {
+                let _ = prior.send(reply)
+              } else if refuse.starts_with("{") {
+                reply.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(refuse) { Ok(j) => j; Err(e) => panic(e) }, None)))
+              } else if refuse == "grant" {
+                reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+              } else {
+                reply.tell_refused(refuse)
+              }
+            } else if method == "share.lend" {
+              if claims.load() == 1 && mode == "delayed" {
+                let _ = delayed.send(reply)
+              } else if (previous && claims.load() == 1) || refuse == "grant" {
+                reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+                  ("runtime", base_codec::json_str("agy")),
+                  ("token", base_codec::json_obj([("access_token", base_codec::json_str("demo")), ("expiry", base_codec::json_str("2099-01-01T00:00:00.000Z"))])),
+                  ("expiresAt", base_codec::json_int64(4070908800000L)),
+                ]), None)))
+              } else {
+                reply.tell_refused(refuse)
+              }
+            } else if method == "share.version" && !announced {
+              announced = true
+              let _ = ready.send(true)
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    let base = wt_test_owner(dir)
+    let owner = TurnOwner::{ ..base, port: 39999, borrow: Borrowing::{ ..base.borrow, share: Some(share) }, hooks: None }
+    debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), name + ": share ready")
+    let mut older : Option[host_mesh::Reply] = None
+    if previous {
+      let cold = bpwa_srow(db, "s2")
+      debug_assert(!preturn_prepare_turn(Some(w), db, owner, cold, "s2", "agy", BPWA_PROF, false, owner.wall_ms(w)), name + ": cold waiting")
+      let hold = match prior.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(name + ": missing prior slot") }
+      if bpwa_lend_asks(owner) == 1 && mode == "delayed" {
+        older = match delayed.recv_timeout(10000L) { Ok(Some(r)) => Some(r); _ => panic(name + ": missing delayed loan") }
+      } else if bpwa_lend_asks(owner) == 1 {
+        let lr = match owner.borrow.replies.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(name + ": no lend reply") }
+        debug_assert(owner.borrow.replies.try_send(lr) && owner.borrow.drain(w), name + ": drain prior lend")
+        debug_assert(owner.borrow.lent.get(bpwa_loan()) is Some(Ok(_)), name + ": prior valid loan")
+      }
+      if mode == "cancel" {
+        owner.release_slot("s2")
+        let barrier : Channel[String] = Channel::new(1)
+        debug_assert(share.send(host_upkeep::ShareMsg::StateJson(barrier)) && barrier.recv_timeout(10000L) is Ok(Some(_)), name + ": release barrier")
+        hold.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse("{\"ok\":true}") { Ok(j) => j; Err(e) => panic(e) }, None)))
+      } else {
+        hold.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse("{\"ok\":false,\"capped\":true}") { Ok(j) => j; Err(e) => panic(e) }, None)))
+        let (_, ch2) = owner.borrow.slot_asking["s2"]
+        let sr2 = match ch2.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(name + ": no s2 slot reply") }
+        debug_assert(ch2.send(sr2) && owner.borrow.drain_slots(clock_now_ms(w)), name + ": drain s2 slot")
+        debug_assert(owner.borrow.is_slot_capped(clock_now_ms(w), "s2", BPWA_PROF), name + ": cold capped")
+      }
+      debug_assert(!owner.active.contains("s2"), name + ": s2 not launched")
+    }
+    let (_, wbox) = bpwa_make_warm_agy(w, db, owner, key, BPWA_PROF, clock_now_ms(w) + 3600000L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && owner.borrow.slot_asking.contains(key), name + ": s1 asks slot")
+    let (_, ch1) = owner.borrow.slot_asking[key]
+    let sr1 = match ch1.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(name + ": no s1 slot reply") }
+    slot_text = match sr1 { Ok(t) => t; Err(e) => e }
+    debug_assert(ch1.send(sr1) && owner.borrow.drain_slots(clock_now_ms(w)), name + ": drain s1 slot")
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), name + ": deliver after slot")
+    if older is Some(loan) {
+      debug_assert(!owner.active.contains(key) && !wbox.waiting() && owner.borrow.asking(bpwa_loan()), name + ": wait for delayed loan")
+      loan.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse("{\"runtime\":\"agy\",\"token\":{\"access_token\":\"demo\",\"expiry\":\"2099-01-01T00:00:00.000Z\"},\"expiresAt\":4070908800000}") { Ok(j) => j; Err(e) => panic(e) }, None)))
+    }
+    if bpwa_lend_asks(owner) > 0 {
+      let lr = match owner.borrow.replies.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(name + ": no post-slot lend reply") }
+      debug_assert(owner.borrow.replies.try_send(lr) && owner.borrow.drain(w), name + ": drain post-slot lend")
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), name + ": deliver after lend")
+    }
+    let started = owner.active.contains(key)
+    let sent = wbox.try_recv() is Ok(Some(_))
+    if sent {
+      launched.store(1)
+      debug_assert(started && !wbox.waiting() && bpwa_turn_count(db, key) == before + 1L, name + ": single launch & SQL row")
+    } else {
+      debug_assert(!started && bpwa_turn_count(db, key) == before + 1L, name + ": refusal records 1 failed turn with no launch")
+      debug_assert(text_column(bpwa_last_turn(db, key), "outcome") != "done", name + ": recorded turn did not succeed")
+    }
+    host_runtime::cancel(owner.runners_stop)
+    share.stop()
+    plane.input.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  (launched.load() == 1, slot_text)
+}
+
+test "warm agy cross-mechanism: cached/cancelled/in-flight sibling lend cannot bypass refusal and non-affirmative Ok stays unconfirmed" (w : World) {
+  let refusals = [
+    ("ns", "this station does not share that"),
+    ("nt", "that share is not for this station's workspaces"),
+    ("mv", "the login is being moved to another pool machine"),
+    ("hd", "this profile is disabled on its host"),
+    ("nf", "that share is not for this station"),
+  ]
+  for r in refusals {
+    let (tag, msg) = r
+    let (sent, slot) = bpwa_cross_run(w, "cap-" + tag, msg, "capped")
+    debug_assert(!sent && slot == msg, "capped+" + tag + ": must refuse without launch, got sent=" + sent.to_string() + " slot=" + slot)
+  }
+  let (c_sent, c_slot) = bpwa_cross_run(w, "cancel-ns", "this station does not share that", "cancel")
+  debug_assert(!c_sent && c_slot == "this station does not share that", "cancel must refuse without launch")
+  let (d_sent, d_slot) = bpwa_cross_run(w, "delayed-ns", "this station does not share that", "delayed")
+  debug_assert(!d_sent && d_slot == "this station does not share that", "delayed in-flight lend must be invalidated by refusal")
+  for b in [("fb", "{\"ok\":true,\"fallback\":true}"), ("fl", "{\"ok\":false}"), ("em", "{}")] {
+    let (tag, body) = b
+    let (sent, slot) = bpwa_cross_run(w, "nonaff-" + tag, body, "clean")
+    debug_assert(!sent && slot == "{\"ok\":true,\"fallback\":true}", "non-affirmative " + tag + " must stay fallback and not launch, got sent=" + sent.to_string() + " slot=" + slot)
+  }
+  let (ok_sent, ok_slot) = bpwa_cross_run(w, "pos", "grant", "clean")
+  debug_assert(ok_sent && ok_slot == "{\"ok\":true}", "positive grant must launch")
+  let (neg_sent, neg_slot) = bpwa_cross_run(w, "neg", "this station does not share that", "clean")
+  debug_assert(!neg_sent && neg_slot == "this station does not share that", "clean refusal must not launch")
+
+  // Unit check: drain_slots Err clears all cached lent_* entries for that profile prefix only, preserving sibling profiles.
+  let b = Borrowing::new(None)
+  b.lent.set(lend_key("ag", "W1"), Ok("tok-w1"))
+  b.lent_expiry.set(lend_key("ag", "W1"), 100L)
+  b.lent_at.set(lend_key("ag", "W1"), 50L)
+  b.lent_waited.set(lend_key("ag", "W1"), 10L)
+  b.lent.set(lend_key("ag", ""), Ok("tok-empty"))
+  b.lent_expiry.set(lend_key("ag", ""), 100L)
+  b.lent_at.set(lend_key("ag", ""), 50L)
+  b.lent_waited.set(lend_key("ag", ""), 10L)
+  b.lent.set(lend_key("ag2", "W1"), Ok("keep-other"))
+  b.lent_expiry.set(lend_key("ag2", "W1"), 200L)
+  b.lent_at.set(lend_key("ag2", "W1"), 60L)
+  b.lent_waited.set(lend_key("ag2", "W1"), 20L)
+  let ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  b.slot_asking.set("s1", ("ag", ch))
+  debug_assert(ch.send(Err("this station does not share that")), "send err")
+  debug_assert(b.drain_slots(100L), "drain err")
+  debug_assert(!b.lent.contains(lend_key("ag", "W1")) && !b.lent_expiry.contains(lend_key("ag", "W1")) && !b.lent_at.contains(lend_key("ag", "W1")) && !b.lent_waited.contains(lend_key("ag", "W1")), "ag W1 cleared")
+  debug_assert(!b.lent.contains(lend_key("ag", "")) && !b.lent_expiry.contains(lend_key("ag", "")) && !b.lent_at.contains(lend_key("ag", "")) && !b.lent_waited.contains(lend_key("ag", "")), "ag empty ws cleared")
+  debug_assert(b.lent.get(lend_key("ag2", "W1")) is Some(Ok("keep-other")) && b.lent_expiry.get(lend_key("ag2", "W1")) == Some(200L), "sibling profile ag2 preserved")
 }

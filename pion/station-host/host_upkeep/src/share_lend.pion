@@ -561,21 +561,28 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
           base_codec::json_obj_set(tokens,"refresh_token",base_codec::json_str("lent-by-another-station"))
           let auth = base_codec::json_obj([("auth_mode",base_codec::json_str("chatgpt")),("OPENAI_API_KEY",base_codec::json_null()),("tokens",base_codec::json_obj(tokens)),("last_refresh",base_codec::json_str(iso_ms(now)))])
           let _ = sh_mkdir_p(w,home)
+          note_ok()
           if read_mar_file(home) {
             if write_private(home+"/mar-codex.token",jstr(jget(got,"tokens"),"access_token")).is_err() { if !already_replied { to.tell(Err("Cannot update MAR login")) }; return }
           }
           match write_private(home + "/auth.json",base_codec::json_stringify(auth) + "\n") {
-            Ok(_) => { note_ok(); if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
+            Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
             Err(e) => if !already_replied { to.tell(Err(e)) }
           }
         }
-        ("agy","agy") => match agy_lent_here(w,home,got) {
-          Ok(_) => { note_ok(); if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
-          Err(e) => if !already_replied { to.tell(Err(e)) }
+        ("agy","agy") => {
+          note_ok()
+          match agy_lent_here(w,home,got) {
+            Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
+            Err(e) => if !already_replied { to.tell(Err(e)) }
+          }
         }
-        ("vibe","vibe") => match vibe_lent_here(w,home,got) {
-          Ok(_) => { note_ok(); if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
-          Err(e) => if !already_replied { to.tell(Err(e)) }
+        ("vibe","vibe") => {
+          note_ok()
+          match vibe_lent_here(w,home,got) {
+            Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
+            Err(e) => if !already_replied { to.tell(Err(e)) }
+          }
         }
         ("claude","claude") => if !already_replied { to.tell(Ok(lent_told(got,fields=[("token",jget(got,"token"))]))) }
         _ => if !already_replied { to.tell(Err("the host lent a login of another kind")) }

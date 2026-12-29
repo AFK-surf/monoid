@@ -1353,7 +1353,8 @@ fn preturn_prepare_turn(
       let slot_wait = owner.borrow.waits_slot(w, owner, key, prof_id, force_slot, ws=ws, model=text_column(row, "model"))
       let skip_warm_agy = warm_agy_reusable && (slot_wait || owner.borrow.has_confirmed_slot(key, prof_id))
       let slot_capped = owner.borrow.is_slot_capped(clock_now_ms(w), key, prof_id)
-      let login_wait = if !skip_warm_agy && !slot_capped && (!slot_wait || borrows_login(profile_entry_json(w, owner.data, prof_id))) {
+      let slot_refused = owner.borrow.slot_ready.get(key) is Some((p, Err(_))) && p == prof_id
+      let login_wait = if !skip_warm_agy && !slot_capped && !slot_refused && (!slot_wait || borrows_login(profile_entry_json(w, owner.data, prof_id))) {
         owner.borrow.waits(w, owner, prof_id, rt, ws)
       } else { false }
       if slot_wait { return wait_for("account") }

@@ -774,6 +774,13 @@ fn Sharing::settle_slot_claim(self : Sharing, now : Int64, p : PendingSlotClaim,
     }
     return
   }
+  if !(jget(got, "ok") is Bool(true)) || jtrue(got, "fallback") {
+    if !late {
+      let _ = p.reply.send(if p.closed { Err(HOST_DISABLED) } else { Ok("{\"ok\":true,\"fallback\":true}") })
+      self.wake_sessions()
+    }
+    return
+  }
   let still_held = match self.slots.borrowed_held.get(p.session) {
     // (a place only kept is no turn's: a grant too late for its turn is let go of, the place with it)
     Some(h) => h.share_id == p.share_id && h.kept_until == 0L
@@ -828,9 +835,24 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
   let late = p.replied
   match result {
     Ok(_) => ()
-    Err(e) if !unreached && (e == NOT_FOR_IT || e == HOST_DISABLED) => {
+    Err(e) if !unreached && e.contains("unknown share request") => {
+      self.slots.unsupported_hosts.set(p.host, true)
+      if !late {
+        let _ = p.reply.send(Ok(SLOT_LEGACY))
+        self.wake_sessions()
+      }
+    }
+    Err(e) if !unreached && (e == NOT_FOR_IT || e == HOST_DISABLED || e == NOT_SHARED) => {
       let _ = self.checked.remove(p.share_id)
+      self.bump_lend(p.share_id)
       self.pass(w)
+      if !late {
+        let _ = p.reply.send(Err(e))
+        self.wake_sessions()
+      }
+    }
+    Err(e) if !unreached && (refused || e == NOT_THERE || e.contains("being moved to another pool machine")) => {
+      self.bump_lend(p.share_id)
       if !late {
         let _ = p.reply.send(Err(e))
         self.wake_sessions()
@@ -838,13 +860,6 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
     }
     Err(e) if p.closed => {
       if !late { let _ = p.reply.send(Err(e)); self.wake_sessions() }
-    }
-    Err(e) if !unreached && e.contains("unknown share request") => {
-      self.slots.unsupported_hosts.set(p.host, true)
-      if !late {
-        let _ = p.reply.send(Ok(SLOT_LEGACY))
-        self.wake_sessions()
-      }
     }
     Err(_) => {
       if !late {
