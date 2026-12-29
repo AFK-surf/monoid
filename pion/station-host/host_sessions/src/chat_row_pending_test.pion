@@ -6,6 +6,7 @@ import "station_sys"
 
 // A chat row says how many messages wait only while its agent's process does not run: nothing is told as they come and
 // go meanwhile, and the true number is told however the process stops running, though nothing else in the store changes.
+// Beside it the row says which messages wait, as the session's own summary does at any time.
 
 // A change told, then a round of the actor in its own order and every shared read it asks for, on the real store and
 // read; how many `chat-shared` that told. However much of it changed is one read.
@@ -51,24 +52,38 @@ fn crp_reads(ev : MemberEvents, db : sql_db::Db) -> Int {
   reads
 }
 
-// The row's agent as last told: its process and how many wait.
-fn crp_said(ev : MemberEvents, key~ : String = "s1") -> (String, Int) {
+// The row's agent as last told.
+fn crp_agent(ev : MemberEvents, key : String) -> base_codec::Json {
   let told = match ev.shared.told { Some(m) => m; None => panic("no baseline") }
   for id in told.keys() {
     let row = match base_codec::json_parse(told[id]) { Ok(j) => j; Err(_) => panic("row") }
     match base_codec::json_get(row, "agents") {
       Some(base_codec::Json::Arr(agents)) => {
         for a in agents {
-          if field(a, "key") == key {
-            let n = match base_codec::json_get(a, "pending") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => panic("pending") }
-            return (field(a, "process"), n)
-          }
+          if field(a, "key") == key { return a }
         }
       }
       _ => ()
     }
   }
   panic("no row of " + key)
+}
+
+// Its process and how many wait.
+fn crp_said(ev : MemberEvents, key~ : String = "s1") -> (String, Int) {
+  let a = crp_agent(ev, key)
+  let n = match base_codec::json_get(a, "pending") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => panic("pending") }
+  (field(a, "process"), n)
+}
+
+// Which messages it says wait, "" where it does not say.
+fn crp_waits(ev : MemberEvents, key~ : String = "s1") -> String {
+  match base_codec::json_get(crp_agent(ev, key), "waits") { Some(w) => base_codec::json_stringify(w); None => "" }
+}
+
+// The session's own summary, as a device reads it.
+fn crp_detail(dir : String, db : sql_db::Db) -> String {
+  answer_read_at_with_cancel(ReadConn::of(db), dir, Map::new(), "zh", "summary", [("key", base_codec::json_str("s1"))], 5000L, host_runtime::CancelToken::new()).body.to_string()
 }
 
 fn crp_wait(db : sql_db::Db, n : Int) -> Unit {
@@ -112,12 +127,13 @@ fn crp_case(w : World, name : String, stop : (String, sql_db::Db, TurnOwner, Ses
   if crp_round(ev, db, owner, change=true) != 0 { panic(name + ": one queued while it runs is told") }
   crp_wait(db, 2)
   if crp_round(ev, db, owner, change=true) != 0 { panic(name + ": two queued while it runs are told") }
-  let detail = answer_read_at_with_cancel(ReadConn::of(db), dir, Map::new(), "zh", "summary", [("key", base_codec::json_str("s1"))], 5000L, host_runtime::CancelToken::new())
-  if !detail.body.to_string().contains("\"pending\":2") { panic(name + ": the session's own detail says two") }
+  if crp_waits(ev) != "" { panic(name + ": a running one's row names none: " + crp_waits(ev)) }
+  if !crp_detail(dir, db).contains("\"pending\":2,\"waits\":{\"1\":[1,2]}") { panic(name + ": the session's own detail says which two: " + crp_detail(dir, db)) }
   stop(dir, db, owner, engine)
   let told = crp_round(ev, db, owner)
   let (process, waits) = crp_said(ev)
   if told != 1 || process == "running" || waits != 2 { panic(name + ": told " + told.to_string() + " " + process + " " + waits.to_string()) }
+  if crp_waits(ev) != "{\"1\":[1,2]}" { panic(name + ": which wait: " + crp_waits(ev)) }
   engine.close()
   db.close()
   nce_rm(dir)
@@ -167,6 +183,21 @@ test "chat row: a turn that ends, and one that begins, is one read of the row, t
   sync_owner_read_procs(owner)
   ev.tell_run_moved()
   if crp_round(ev, db, owner) != 1 || crp_said(ev).1 != 1 { panic("the end after a flush is told once") }
+  engine.close()
+  db.close()
+  nce_rm(dir)
+}
+
+test "chat row: where only another agent's letter waits, the row and the summary count it and name no message" (w : World) {
+  let (dir, db, owner, engine, _, ev) = crp_open(w, "row-pending-letter")
+  if !db.run("UPDATE turns SET declared='all_done' WHERE id='t1'", []).is_ok() { panic("declare") }
+  crp_end(dir, db, owner, engine, None)
+  let _ = crp_round(ev, db, owner, change=true)
+  if crp_said(ev).1 != 0 || crp_waits(ev) != "" || crp_detail(dir, db).contains("\"waits\"") { panic("nothing waits at first") }
+  if !db.exec("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,1,'l1','agent','chat:other','a word',4000,'{\"way\":\"in\",\"title\":\"x\"}'); INSERT INTO letter_deliveries(thread,n,session) VALUES(1,1,'s1')").is_ok() { panic("letter") }
+  if crp_round(ev, db, owner, change=true) != 1 || crp_said(ev).1 != 1 { panic("the letter counts: " + crp_said(ev).1.to_string()) }
+  if crp_waits(ev) != "{}" { panic("a letter named as a message: " + crp_waits(ev)) }
+  if !crp_detail(dir, db).contains("\"pending\":1,\"waits\":{}") { panic("the summary: " + crp_detail(dir, db)) }
   engine.close()
   db.close()
   nce_rm(dir)

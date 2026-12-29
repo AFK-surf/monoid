@@ -307,7 +307,7 @@ test "handoff_owed: a message says which turn it was given to, and one that a st
   let owner = hs_owner(dir)
   ho_happens(store.db, owner, "1 2 3b")
   let given = PendingInput::{ ..br_pending(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(10) }] }
-  debug_assert(commit_pending_input(store.db, owner.notices, "s-1", given, 5000L, turn="t-7") is Ok(Some(2L)), "given")
+  debug_assert(commit_pending_input(store.db, owner.notices, "s-1", given, 5000L, turn="t-7") is Ok(Some(left)) && left.count == 2L, "given")
   debug_assert(drop_pending(store.db, "s-1", 6000L) is Ok(true), "let go of")
   let got = chr_text(store.db, "SELECT group_concat(v,' ') AS v FROM (SELECT (n/10)||':'||COALESCE(turn,'none')||'@'||delivered_at AS v FROM deliveries ORDER BY rowid)", [])
   debug_assert(got == "1:t-7@5000 2:@6000 3:@6000", got)

@@ -319,12 +319,21 @@ async function visit(page, origin, fixture, state, sizes, out, mode, fail) {
         await page.evaluate(() => globalThis.__mbhost.requestFrame());
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       };
+      // Pass the first page's deadline, so that it shows the blank New chat.
+      await page.waitForFunction(() => checkpoint.linkHeldAt != null && checkpoint.list);
+      await draw();
+      await page.waitForFunction(() => !document.getElementById("boot") && document.body.innerText.includes("New chat"));
+      await page.evaluate(settleProfile);
+      await page.evaluate(() => globalThis.releaseChat("link"));
+      // Let the composer move to the chat before the made-up messages come.
       await page.waitForFunction(() => checkpoint.chatHeldAt != null);
+      await page.evaluate(settleProfile);
       await draw();
-      // The chat's page counts its own wait from its first frame.
-      await page.waitForFunction(() => !document.getElementById("boot"));
+      await page.evaluate(() => globalThis.releaseChat("chat"));
+      await page.waitForFunction(() => checkpoint.composerHeldAt != null);
+      await page.evaluate(settleProfile);
       await draw();
-      await page.evaluate(() => globalThis.releaseChat());
+      await page.evaluate(() => globalThis.releaseChat("composer"));
     }
     await page.waitForFunction(scene => {
       const c = globalThis.checkpoint;

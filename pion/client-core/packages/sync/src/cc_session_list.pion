@@ -103,8 +103,10 @@ fn ClientCore::session_digests_k(
 }
 
 /// The whole list an answer says: each row sent, else the one held as it is now (an event since the offer is newer than
-/// what was offered). None where the answer does not add up, a row it takes as held is listed no more, or what was
-/// offered may be lost: what was held in memory alone is gone and its older row shows again, or a write was taken back.
+/// what was offered), but with what it had left to take as it was offered: what an event told of that since stands only
+/// where the answer was not read after it (`sessions_as_told`). None where the answer does not add up, a row it takes as
+/// held is listed no more, or what was offered may be lost: what was held in memory alone is gone and its older row shows
+/// again, or a write was taken back.
 fn ClientCore::session_list_of_changes(
   self : ClientCore,
   st : String,
@@ -148,9 +150,10 @@ fn ClientCore::session_list_of_changes(
         } else if held.under == Some(raw) {
           return None
         } else {
-          match session_row_of(key, raw) {
-            Some(row) => list.push(row)
-            None => return None
+          match (session_row_of(key, raw), j_opt_u64(held.row, "pending")) {
+            (Some(row), Some(pending)) => list.push(summary_with_left(row, pending, base_codec::json_get(held.row, "waits")))
+            (Some(row), None) => list.push(row)
+            (None, _) => return None
           }
         }
         _ => return None

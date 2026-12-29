@@ -233,3 +233,50 @@ test "profile_runs_rank, profile_list_fit, profile_list_refill, and local_usable
   let u_rl_fresh = local_usable_accounts([p_stale_chk], "p1", true, [], "claude", "claude-sonnet-4-6", "ws-a", "rate_limit", 5000.0, 10000.0, ar_raw_quota, ar_no_refuse)
   account_rules_must(u_rl_fresh == LocalUsable::{ own_ok: true, other_ok: false }, "rate_limit accepts fresh quota on pinned own")
 }
+
+test "fb293_pr3: profile_is_billed_per_use and local_switch_candidates enforce billing boundary and sorting" {
+  let sub1 = ar_parse("{\"id\":\"p1\",\"name\":\"Sub One\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":50000}]}}")
+  let sub2 = ar_parse("{\"id\":\"p2\",\"name\":\"Sub Two\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":30,\"resetsAt\":50000}]}}")
+  let sub3 = ar_parse("{\"id\":\"p3\",\"name\":\"Sub Three\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":10,\"resetsAt\":50000}]}}")
+  let api1 = ar_parse("{\"id\":\"p-api\",\"name\":\"API Key\",\"access\":{\"kind\":\"anthropic-api\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"unsupported\",\"checkedAt\":9000,\"windows\":[]}}")
+  let billed1 = ar_parse("{\"id\":\"p-billed\",\"name\":\"Billed\",\"access\":{\"kind\":\"env\",\"provider\":\"openrouter\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"unsupported\",\"checkedAt\":9000,\"windows\":[]}}")
+  let kimi1 = ar_parse("{\"id\":\"p-kimi\",\"name\":\"Kimi Code\",\"access\":{\"kind\":\"env\",\"provider\":\"kimi-code\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":40,\"resetsAt\":50000}]}}")
+
+  account_rules_must(!profile_is_billed_per_use(sub1), "subscription not billed per use")
+  account_rules_must(!profile_is_billed_per_use(kimi1), "env+kimi-code not billed per use")
+  account_rules_must(profile_is_billed_per_use(api1), "anthropic-api is billed per use")
+  account_rules_must(profile_is_billed_per_use(billed1), "env+openrouter is billed per use")
+
+  // Subscription session excludes anthropic-api and env+openrouter, keeps env+kimi-code, sorts higher left first (p3 90% > p2 70% > p-kimi 60%)
+  let cands = local_switch_candidates([sub1, sub2, sub3, api1, billed1, kimi1], "p1", false, [], "claude", "claude-sonnet-4-6", "ws-a", 10000.0, ar_raw_quota, ar_no_refuse)
+  account_rules_must(cands.length() == 3 && cands[0].id == "p3" && cands[1].id == "p2" && cands[2].id == "p-kimi", "subscription candidates exclude billed, keep kimi-code, and sort by left")
+  account_rules_must(!cands[0].pinned_blocked && !cands[0].list_blocked, "unpinned unblocked")
+
+  // Single-pinned session (profile_pinned=true, kept=["p1"]) marks ONLY pinned_blocked=true, NOT list_blocked
+  let pinned = local_switch_candidates([sub1, sub2], "p1", true, ["p1"], "claude", "claude-sonnet-4-6", "ws-a", 10000.0, ar_raw_quota, ar_no_refuse)
+  account_rules_must(pinned.length() == 1 && pinned[0].pinned_blocked && !pinned[0].list_blocked, "single-pinned marks only pinned_blocked, not list_blocked")
+
+  // Restricted profiles list puts allowed candidates ahead of list_blocked candidates
+  let listed = local_switch_candidates([sub1, sub2, sub3], "p1", false, ["p1", "p2"], "claude", "claude-sonnet-4-6", "ws-a", 10000.0, ar_raw_quota, ar_no_refuse)
+  account_rules_must(listed.length() == 2 && listed[0].id == "p2" && !listed[0].list_blocked && listed[1].id == "p3" && listed[1].list_blocked, "unblocked sorted before list_blocked")
+
+  // Authoritative `billedPerUse` overrides `access` heuristic
+  let explicit_billed = ar_parse("{\"id\":\"p-eb\",\"billedPerUse\":true,\"access\":{\"kind\":\"subscription\"}}")
+  let explicit_sub = ar_parse("{\"id\":\"p-es\",\"billedPerUse\":false,\"access\":{\"kind\":\"env\",\"provider\":\"openrouter\"}}")
+  account_rules_must(profile_is_billed_per_use(explicit_billed), "billedPerUse=true overrides access")
+  account_rules_must(!profile_is_billed_per_use(explicit_sub), "billedPerUse=false overrides access")
+
+  // PR 2 live limit-hit projection (`limitHitAt` + `limitScope`):
+  // whole-account unavailable limitHitAt is exhausted; single-group Agy limitScope only exhausts that group.
+  let q_hit_all = ar_parse("{\"state\":\"unavailable\",\"limitHitAt\":9500,\"windows\":[]}")
+  account_rules_must(quota_exhausted(q_hit_all, "claude-sonnet-4-6", 10000.0), "whole-account limitHitAt+unavailable is exhausted")
+  let q_hit_gemini = ar_parse("{\"state\":\"ok\",\"limitHitAt\":9500,\"limitScope\":\"gemini\",\"windows\":[{\"scope\":\"3p\",\"usedPercent\":25,\"resetsAt\":50000}]}")
+  account_rules_must(quota_exhausted(q_hit_gemini, "gemini-2.5-pro", 10000.0), "Agy gemini limitScope exhausts gemini model")
+  account_rules_must(!quota_exhausted(q_hit_gemini, "claude-sonnet-4-6", 10000.0), "Agy gemini limitScope keeps 3p model available")
+
+  // Empty own_profile never sets own_ok=true for rate_limit/limit, but preserves legacy own_ok=true for auth:
+  let u_empty_own = local_usable_accounts([sub2], "", false, [], "claude", "claude-sonnet-4-6", "ws-a", "rate_limit", 5000.0, 10000.0, ar_raw_quota, ar_no_refuse)
+  account_rules_must(!u_empty_own.own_ok && u_empty_own.other_ok, "empty own_profile sets other_ok, never own_ok on rate_limit")
+  let u_empty_auth = local_usable_accounts([sub2], "", false, [], "claude", "claude-sonnet-4-6", "ws-a", "auth", 5000.0, 10000.0, ar_raw_quota, ar_no_refuse)
+  account_rules_must(u_empty_auth.own_ok, "empty own_profile retains own_ok=true on auth:")
+}

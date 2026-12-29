@@ -25,7 +25,7 @@ fn deliver_pending_with_bare(
   on_login~ : Option[(Map[String, base_codec::Json]) -> Option[ClaudeLogin]] = None,
   on_skills~ : Option[(Map[String, base_codec::Json]) -> Array[station_sessions::ResolvedSkill]] = None,
   on_command~ : Option[(String, ThreadCommand, InputMark) -> Unit] = None,
-  on_idle_ready_trigger~ : Option[(Map[String, base_codec::Json], String, String, String, Bool, Bool, Option[Int64]) -> Bool] = None,
+  on_idle_ready_trigger~ : Option[(Map[String, base_codec::Json], String, String, String, Bool, Bool, Option[Int64], String) -> Bool] = None,
 ) -> Result[Unit, String] {
   let out : Array[Result[Unit, String]] = []
   scope(w, fn(s : Scope) -> Unit {

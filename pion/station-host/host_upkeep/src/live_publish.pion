@@ -672,6 +672,7 @@ fn live_publish(
           let prewrite = match live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases,step_stats=step_stats) { Ok(v) => v; Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) } }
           // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small/DELETE) and commit.
           let rollback_paths : Array[String] = []
+          let post_commit : Array[() -> Unit] = []
           let cstats = LiveCommitStats::new()
           let t_lock0 = clock_monotonic_us() / 1000L
           let vp_before = carry.verify_paths.length()
@@ -685,10 +686,11 @@ fn live_publish(
             s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
               fn() -> Result[LiveCommitOutcome,String] {
                 if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-                s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=pre_allow,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,on_released=on_released,verified_packs=verified_packs,now_mono_ms=now_mono_ms,rollback_paths=Some(rollback_paths)) })
+                s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=pre_allow,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,on_released=on_released,verified_packs=verified_packs,now_mono_ms=now_mono_ms,rollback_paths=Some(rollback_paths),post_commit_out=Some(post_commit)) })
               },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           }
           if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_lock0; ss.lock_commit_ms += if dt > 0L { dt } else { 0L } }
+          for f in post_commit { f() }
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
           let pw_committed = match outcome { Ok(Retry(_)) | Ok(RetryKeepPacks) | Err(_) => false; Ok(_) => true }

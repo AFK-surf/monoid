@@ -1445,6 +1445,9 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   }
   assert.match(warmer, /id: hit-reach-macos[\s\S]*?restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.keys\.outputs\.reach_macos_prefix \}\}\n/);
   assert.match(warmer, /(?:INPUT_SPARSE_CHECKOUT|sparse-checkout): &station-host-paths \|[\s\S]*?\n {12}client\n/, "macos-pion-cache.yml sparse-checkout must include client/Cargo.toml and client/Cargo.lock");
+  assert.match(warmer, /(?:INPUT_SPARSE_CHECKOUT|sparse-checkout): &station-host-paths \|[\s\S]*?\n {12}pion\/runner\n/, "macos-pion-cache.yml sparse-checkout must include pion/runner so native.ts ensure runner:darwin-arm64 can build from source on cold toolchain bumps");
+  assert.match(warmer, /rm -f "\$RUNNER_TEMP\/tests-built-macos\.json"[\s\S]*?--write-reach "\$RUNNER_TEMP\/tests-built-macos\.json"/, "warm-combined macos step clears its own --write-reach output path");
+  assert.match(warmer, /rm -f "\$RUNNER_TEMP\/tests-built-sessions\.json"[\s\S]*?--write-reach "\$RUNNER_TEMP\/tests-built-sessions\.json"/, "warm-combined macos-sessions step clears a distinct --write-reach output path so pion v0.2.4 does not refuse to overwrite macos output");
   const checkJob = warmer.slice(warmer.indexOf("\n  check:\n"), warmer.indexOf("\n  warm:\n"));
   assert.match(checkJob, /- uses: \.\/\.github\/actions\/node/, "check job must use pinned Node 24 for scripts/native.ts");
   const keysStep = warmer.match(/id: keys[\s\S]*?run: \|\n((?: {10}.*\n)+)/)?.[1];

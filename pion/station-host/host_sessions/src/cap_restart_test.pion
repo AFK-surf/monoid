@@ -800,9 +800,9 @@ test "cap restart: what a pause goes on with is what the turn before it says, as
         None => if owner.waiting.get("chat") is Some(t) { if t.due_mono_ms == 1100L && t.seconds == 60L { "later" } else { "at another time" } } else { "none" }
         Some(info) => match info.queued_auto {
           Some(WaitingWake(_, _)) => "waits"
-          Some(ResumeWake(1L, words, false, _, "")) if words == station_drivers::GO_ON_AFTER_CAP => "reads back"
-          Some(ResumeWake(1L, words, true, _, turn)) if words == station_drivers::RESUME_AFTER_RESTART => turn
-          Some(ResumeWake(1L, words, true, _, turn)) if words == with_unread_words(station_drivers::RESUME_AFTER_RESTART, true) => turn + ", unread"
+          Some(ResumeWake(1L, words, false, _, "", _)) if words == station_drivers::GO_ON_AFTER_CAP => "reads back"
+          Some(ResumeWake(1L, words, true, _, turn, _)) if words == station_drivers::RESUME_AFTER_RESTART => turn
+          Some(ResumeWake(1L, words, true, _, turn, _)) if words == with_unread_words(station_drivers::RESUME_AFTER_RESTART, true) => turn + ", unread"
           _ => "something else"
         }
       }

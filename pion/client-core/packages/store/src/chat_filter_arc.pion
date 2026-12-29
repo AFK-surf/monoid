@@ -176,12 +176,13 @@ fn arc_row_of(r : sql::SqlRow, at : Int, created : Int64, whole~ : Bool = true) 
 }
 
 /// Whether filed chat `c`'s columns leave open how it shows: it asks, failed or is blocked (what its viewer let go of is
-/// in its record), it is pinned, its unread or its columns are not made yet, or it is unread by its viewer as one of
-/// theirs while its record does not say it is theirs (its `mine` column can be kept from before: `inherited`).
-/// Never read of `tone`: that column is of no viewer. What `chat_pin_folder` does not hold is looked up for this one
-/// chat: whether it asks and whether it is made in the small index of the chats that do and are not (`chat_marks`,
-/// `chat_unmade`), its record only where the question is of `mine`. So a chat costs the same however many others the
-/// account keeps, and the folders' rows stay read of `chat_pin_folder` alone.
+/// in its record), it is pinned, or its unread or its columns are not made yet. Never read of `tone`: that column is of
+/// no viewer. What `chat_pin_folder` does not hold is looked up for this one chat in the small indexes of the chats that
+/// ask or are unmade (`chat_marks`, `chat_unmade`), never the `chat` table's record. So a chat costs the same however
+/// many others the account keeps, and the folders' rows stay read of `chat_pin_folder` alone.
+/// Whether an `unread = 1, mine = 1, state IS NULL` row actually says `"mine": true` in its record (rather than keeping
+/// an inherited `mine` column) is checked lazily in `views::RowsMemo::filed_pick` only for stub candidates past the
+/// shown window or in a `Status` cutoff folder.
 fn sql_filed_whole(db : sql::Sql) -> String {
   // (named by `INDEXED BY` only once seen made as it is now: a database just made has it and has not looked)
   let asks = if db.indexes_later.contains("chat_marks") { "coalesce(c.asks, 0) = 1" } else {
@@ -191,8 +192,7 @@ fn sql_filed_whole(db : sql::Sql) -> String {
   let unmade = if db.indexes_later.contains("chat_unmade") { "c." + sql_chat_unmade() } else {
     "EXISTS (SELECT 1 FROM chat AS u INDEXED BY chat_unmade WHERE u." + sql_chat_unmade() + " AND u.rowid = c.rowid)"
   }
-  "(coalesce(c.state, 'run') <> 'run' OR coalesce(c.pinned_at, 0) <> 0 OR c.unread IS NULL OR " + asks + " OR " + unmade +
-  " OR (c.unread = 1 AND c.mine = 1 AND c.state IS NULL AND (SELECT json_type(o.json, '$.mine') FROM chat AS o WHERE o.rowid = c.rowid) IS NOT 'true'))"
+  "(coalesce(c.state, 'run') <> 'run' OR coalesce(c.pinned_at, 0) <> 0 OR c.unread IS NULL OR " + asks + " OR " + unmade + ")"
 }
 
 /// Every listed chat in a personal folder of `stations`, in one statement (`chat_pin_folder`, named only once made;

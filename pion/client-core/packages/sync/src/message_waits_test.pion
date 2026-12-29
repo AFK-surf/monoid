@@ -1,0 +1,165 @@
+// Which of a chat's messages are shown as waiting for their agent, as the station's events come (`views`'
+// chat_waits.pion): those the station names (`waits`), never as many as an agent has to take (`pending`), other agents'
+// letters and what waits in its other chats among them.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "wire"
+
+let MW_KEY : String = "chat:c-alpha"
+
+/// An open page of chat 7: its messages 1 to 3 are the viewer's, but those `by_agent`.
+struct MwPage {
+  core : ClientCore
+  topic : protocol::Topic
+}
+
+fn mw_session(key : String, left : String) -> String {
+  "{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"running\",\"running\":true," + left + ",\"lastTurn\":{\"id\":\"t-1\",\"startedAt\":3000,\"endedAt\":null}}"
+}
+
+/// `agents`: what each has to take, as its summary says it; `held` false: the chat's thread is not read yet, only its row.
+fn MwPage::open(agents : Array[String], held : Bool = true, by_agent : Array[Int] = []) -> MwPage {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let self = MwPage::{ core, topic: lsp_chat_topic(ch_st("st1"), 7) }
+  let members : Array[String] = []
+  let row : Array[String] = []
+  for i in 0..<agents.length() {
+    let key = if i == 0 { MW_KEY } else { MW_KEY + i.to_string() }
+    members.push("{\"session\":\"" + key + "\"}")
+    row.push("{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"running\"," + agents[i] + "}")
+    if held { self.told("session", mw_session(key, agents[i])) }
+  }
+  self.told("chat-shared", "{\"id\":\"" + MW_KEY + "\",\"session\":\"" + MW_KEY + "\",\"thread\":7,\"title\":\"Alpha\",\"lastActiveAt\":2000,\"agents\":[" + row.join(",") + "]}")
+  let entries : Array[String] = []
+  for n in 1..<4 {
+    let by = if by_agent.contains(n) { "\"agent\",\"author\":\"" + MW_KEY + "\"" } else { "\"person\",\"author\":\"lin@example.com\"" }
+    entries.push("{\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":" + by + ",\"text\":\"m" + n.to_string() + "\",\"at\":" + (2000 + n).to_string() + ",\"ts\":\"1." + n.to_string() + "\"}")
+  }
+  self.told("thread", "{\"id\":7,\"entries\":[" + entries.join(",") + "]}")
+  if held {
+    let int = fn(n : Int) -> base_codec::Json { base_codec::json_int(n) }
+    let _ = core.db.run(sql_thread_upsert(), params=[
+      base_codec::json_str(ch_st("st1")), int(7), int(1), int(1), int(3), int(0), int(2000), int(2000), base_codec::json_str("chat"), base_codec::json_str(MW_KEY),
+      base_codec::json_str("{\"id\":7,\"surface\":\"chat\",\"channel\":\"CHAT\",\"threadTs\":\"1.0\",\"sessions\":[" + members.join(",") + "]}"),
+    ])
+  }
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(1L, self.topic, false, None, None, protocol::SubGen::none()))
+  let _ = self.refreshed()
+  self
+}
+
+fn MwPage::told(self : MwPage, name : String, data : String) -> Unit {
+  match self.core.events.apply_sse_batch(self.core.events.prepare_sse_chunk([wire::Event::{ id: None, name, data }]), already_coalesced=true) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(name + ": " + e.to_string())
+  }
+}
+
+/// Whether what was told since makes the page again.
+fn MwPage::refreshed(self : MwPage) -> Bool {
+  let chats = ChatTally::new()
+  let stations = StationTally::new()
+  for ev in self.core.drain_frame() { let _ = self.core.tally_chat_event(chats, ev) || self.core.tally_station_event(stations, chats, ev) }
+  let mut out = false
+  for item in self.core.touched_refresh() { if item.0 == "chat" && (item.1)(self.topic) { out = true } }
+  out
+}
+
+/// The page's messages that say they wait.
+fn MwPage::waiting(self : MwPage) -> String {
+  let out : Array[String] = []
+  for m in vj_arr(base_codec::json_get(lsp_eval_value(self.core, 1L, self.topic), "messages")) { if j_bool(m, "waiting") { out.push(j_str(m, "text")) } }
+  out.join(" ")
+}
+
+fn MwPage::says(self : MwPage, want : String, when : String) -> Unit {
+  let got = self.waiting()
+  if got != want { panic(when + ": says \"" + got + "\", wanted \"" + want + "\"") }
+}
+
+test "message waits: a letter of another agent's marks no message its agent took, in a chat first opened too" {
+  let page = MwPage::open(["\"pending\":1,\"waits\":{}"])
+  page.says("", "a letter waits as the page opens")
+  // (the person writes, the agent reads what they wrote; the letter goes on waiting)
+  page.told("session", mw_session(MW_KEY, "\"pending\":2,\"waits\":{\"7\":[3]}"))
+  page.says("m3", "a message waits beside the letter")
+  page.told("session-pending", "{\"key\":\"" + MW_KEY + "\",\"pending\":1,\"waits\":{}}")
+  page.says("", "the message taken, the letter not")
+  page.core.stop()
+  let row = MwPage::open(["\"pending\":1,\"waits\":{}"], held=false)
+  row.says("", "a letter waits, the chat's row alone read")
+  row.core.stop()
+  let row = MwPage::open(["\"pending\":2,\"waits\":{\"7\":[2]}"], held=false)
+  row.says("m2", "a message waits, the chat's row alone read")
+  row.core.stop()
+}
+
+test "message waits: the page follows which messages wait where their number stays the same" {
+  let page = MwPage::open(["\"pending\":1,\"waits\":{\"7\":[3]}"])
+  page.says("m3", "as the page opens")
+  // (a letter came as the message was taken)
+  page.told("session-pending", "{\"key\":\"" + MW_KEY + "\",\"pending\":1,\"waits\":{}}")
+  ch_must(page.refreshed(), "the page is made again as the message is taken")
+  page.says("", "the message taken as a letter came")
+  page.told("session", mw_session(MW_KEY, "\"pending\":1,\"waits\":{\"7\":[2]}"))
+  ch_must(page.refreshed(), "the page is made again as a message waits")
+  page.says("m2", "a message waits, the letter taken")
+  page.told("session-pending", "{\"key\":\"" + MW_KEY + "\",\"pending\":1,\"waits\":{\"7\":[2]}}")
+  ch_must(!page.refreshed(), "the same said again makes nothing anew")
+  page.told("session-pending", "{\"key\":\"" + MW_KEY + "\",\"pending\":0}")
+  page.says("", "all taken")
+  page.core.stop()
+}
+
+test "message waits: those named are marked wherever they stand, a person's in this chat alone" {
+  for case in [
+    ("\"pending\":2,\"waits\":{\"7\":[1,3]}", "m1 m3"),
+    ("\"pending\":2,\"waits\":{\"9\":[1,2]}", ""),
+    ("\"pending\":3,\"waits\":{\"7\":[1],\"9\":[2,3]}", "m1"),
+    ("\"pending\":0,\"waits\":{\"7\":[1]}", ""),
+  ] {
+    let page = MwPage::open([case.0])
+    page.says(case.1, case.0)
+    page.core.stop()
+  }
+  let page = MwPage::open(["\"pending\":1,\"waits\":{\"7\":[2]}", "\"pending\":4,\"waits\":{\"7\":[3]}", "\"pending\":0"])
+  page.says("m2 m3", "what either of two agents has to take")
+  page.core.stop()
+  // (an agent's words given to another agent of the chat)
+  let page = MwPage::open(["\"pending\":2,\"waits\":{\"7\":[2,3]}"], by_agent=[2])
+  page.says("m3", "another agent's message waits too")
+  page.core.stop()
+}
+
+test "message waits: where the station does not say which, as many of the newest as an agent has to take" {
+  let page = MwPage::open(["\"pending\":2"], by_agent=[2])
+  page.says("m1 m3", "two wait, which is not said")
+  page.told("session-pending", "{\"key\":\"" + MW_KEY + "\",\"pending\":1}")
+  page.says("m3", "one taken")
+  page.told("session", mw_session(MW_KEY, "\"pending\":1,\"waits\":{\"7\":[1]}"))
+  page.says("m1", "its update says which")
+  page.told("session-pending", "{\"key\":\"" + MW_KEY + "\",\"pending\":1}")
+  page.says("m3", "gone back to a build that does not say: nothing kept of what the other said")
+  // (more wait than are named, in this chat and its agent's others)
+  page.told("session", mw_session(MW_KEY, "\"pending\":64,\"waits\":{\"7\":[3]}"))
+  page.says("m3", "the last that it says which")
+  page.told("session-pending", "{\"key\":\"" + MW_KEY + "\",\"pending\":65}")
+  ch_must(page.refreshed(), "the page is made again as they are no longer named")
+  page.says("m1 m3", "m3 still waits among them")
+  page.core.stop()
+  // (what is said in a chat is given to each of its agents)
+  let page = MwPage::open(["\"pending\":1", "\"pending\":1"])
+  page.says("m3", "each of two agents has one to take, the same")
+  page.core.stop()
+}
+
+test "message waits: the row made of a session's own record says which messages wait" {
+  let row = chat_row_from_session_json(cue_json("{\"session\":" + mw_session(MW_KEY, "\"pending\":2,\"waits\":{\"7\":[3]}") + "}"), MW_KEY)
+  let said = match row { Some(r) => base_codec::json_stringify(vj_arr(base_codec::json_get(r, "agents"))[0]); None => "no row" }
+  ch_must(said.ends_with(",\"pending\":2,\"lastTurn\":{\"id\":\"t-1\",\"startedAt\":3000,\"endedAt\":null},\"waits\":{\"7\":[3]}}"), said)
+  let row = chat_row_from_session_json(cue_json("{\"session\":" + mw_session(MW_KEY, "\"pending\":2") + "}"), MW_KEY)
+  ch_must(row is Some(r) && base_codec::json_get(vj_arr(base_codec::json_get(r, "agents"))[0], "waits").is_none(), "none is made up")
+}

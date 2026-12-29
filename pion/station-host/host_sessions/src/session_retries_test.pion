@@ -42,7 +42,7 @@ fn srt_waits(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: 30_000L, seconds: 30L })
   owner.failover.turn_ends.kept_waits.set(key, "t-1")
   owner.borrow.slot_asking.set(key, ("prof-a", host_runtime::WaitChan::new(1)))
-  keep_auto(db, owner, key, "prof-a", ResumeWake(1L, "next", false, None, ""))
+  keep_auto(db, owner, key, "prof-a", ResumeWake(1L, "next", false, None, "", None))
 }
 
 // How many of those four are left.

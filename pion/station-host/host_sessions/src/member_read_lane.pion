@@ -184,7 +184,8 @@ enum LaneAsked {
 enum LaneAfter {
   // answered as it was read (`answer_member_s1a_or_projected`)
   Answer
-  // as `Answer`, saying the event head taken before it was read (`stillfail-event`: a write's, or the shared list's)
+  // as `Answer`, saying the event head taken before it was read (`stillfail-event`: a write's, the shared list's or the
+  // sessions')
   AnswerWithEvent(Option[String])
   // a chat's unknown action: its view read only to say whether the chat is there (`member_route`)
   Probe(String, String)

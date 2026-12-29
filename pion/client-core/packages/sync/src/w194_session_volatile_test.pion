@@ -62,7 +62,7 @@ test "w194: all 12 session.summary SQL read points observe volatile lastTurn and
   let c = csh_core(rt, sh, "w194-all-12-reads", [])
   mt_exec(c.db, "INSERT OR IGNORE INTO list (station, list) VALUES ('" + TS_ST + "', 'sessions')")
   mt_exec(c.db, "CREATE INDEX IF NOT EXISTS session_connect_active ON session(station, json_extract(summary, '$.connect'), CASE WHEN json_type(summary, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(summary, '$.lastActiveAt') AS REAL) ELSE 0 END DESC, ord, key) WHERE listed = 1 AND json_valid(summary) AND json_type(summary, '$.connect') = 'text'")
-  let seed_a = w194_sum("a", 1, 0, connect="conn-1", turns=1)
+  let seed_a = w194_sum("a", 1, 3, connect="conn-1", turns=1)
   let seed_b = w194_sum("b", 1, 0, connect="conn-1", turns=1)
   let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(seed_a)), 1)
   let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(seed_b)), 1)
@@ -83,7 +83,7 @@ test "w194: all 12 session.summary SQL read points observe volatile lastTurn and
   let _ = store::maint_connect_running(c.db, None, 10)
   // Warm card caches first, then also test cold card miss after clearing card cache.
   let _ = store::session_agent_cards_many(c.db, TS_ST, ["a", "b"])
-  // Volatile run:lastTurn + run:pending on "a" -> 0 SQL puts!
+  // Volatile run:lastTurn on "a" -> 0 SQL puts!
   let vol_a = w194_sum("a", 2, 3, connect="conn-1", turns=1)
   let evs = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(vol_a)), 0)
   let mut saw_touch = false
@@ -93,12 +93,12 @@ test "w194: all 12 session.summary SQL read points observe volatile lastTurn and
     }
     let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), e)
   }
-  w194_must(saw_touch, "run:lastTurn+pending emits needs_touch=true")
+  w194_must(saw_touch, "run:lastTurn emits needs_touch=true")
   let (_, chats, st_touched) = c.take_transcripts_touched()
   w194_must(st_touched && chats.length() == 1, "needs_touch refreshes stations and chat topic")
-  // Confirm SQLite disk still holds endedAt=1, pending=0.
+  // Confirm SQLite disk still holds endedAt=1.
   let disk_a = sql::col_text(mt_rows(c.db, "SELECT summary FROM session WHERE station='" + TS_ST + "' AND key='a'")[0], 0)
-  w194_must(w194_ended(Some(cue_json(disk_a))) == 1 && w194_pend(Some(cue_json(disk_a))) == 0, "disk unchanged")
+  w194_must(w194_ended(Some(cue_json(disk_a))) == 1, "disk unchanged")
 
   // #1 session_summary
   let r1 = store::session_summary(c.db, TS_ST, "a")
@@ -185,22 +185,24 @@ test "w194: listed 0->1, legacy detail update, pending overlay, revert-to-disk, 
   let _ = store::session_detail_put(c.db, TS_ST, "leg", cue_json("{\"session\":{\"key\":\"leg\"},\"turns\":[],\"threads\":[]}"))
   w194_must(w194_ended(store::session_summary(c.db, TS_ST, "k1")) == 5 && w194_ended(store::session_summary(c.db, TS_ST, "k2")) == 6, "legacy detail update preserves volatile overlays")
 
-  // Counterexample 3: apply_sse_session_pending stacks on volatile lastTurn=5, emits SessionPendingChanged, 0 SQL puts;
-  // reverting back to disk (lastTurn=1, pending=0) clears volatile overlay cleanly.
-  let p_evs = w194_apply_one(c, sh, ssh_pending("k1", 4), 0)
+  // Counterexample 3: apply_sse_session_pending is written over volatile lastTurn=5, which goes with it, and emits
+  // SessionPendingChanged; reverting back to disk (lastTurn=5, pending=4) clears volatile overlay cleanly.
+  let p_evs = w194_apply_one(c, sh, ssh_pending("k1", 4), 1)
   let mut saw_pending_ev = false
   for e in p_evs { if e is CoreEvent::SessionPendingChanged(st, k) && st == TS_ST && k == "k1" { saw_pending_ev = true } }
-  w194_must(saw_pending_ev, "SessionPendingChanged emitted on VolatileOnly")
-  let k1_after_p = store::session_summary(c.db, TS_ST, "k1")
-  w194_must(w194_ended(k1_after_p) == 5 && w194_pend(k1_after_p) == 4, "pending overlay preserves volatile lastTurn")
+  w194_must(saw_pending_ev, "SessionPendingChanged emitted as it is written")
+  let k1_disk = cue_json(sql::col_text(mt_rows(c.db, "SELECT summary FROM session WHERE station='" + TS_ST + "' AND key='k1'")[0], 0))
+  w194_must(w194_ended(Some(k1_disk)) == 5 && w194_pend(Some(k1_disk)) == 4, "pending written with the volatile lastTurn")
+  w194_must(store::session_volatile_get(c.db, TS_ST, "k1") is None, "nothing of k1 held once written")
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 6, 4))), 0)
   // Revert k1 back to disk summary -> unchanged==true must clear volatile!
-  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 1, 0))), 0)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 5, 4))), 0)
   let k1_rev = store::session_summary(c.db, TS_ST, "k1")
-  w194_must(w194_ended(k1_rev) == 1 && w194_pend(k1_rev) == 0, "revert to disk clears volatile overlay")
+  w194_must(w194_ended(k1_rev) == 5 && w194_pend(k1_rev) == 4, "revert to disk clears volatile overlay")
 
   // Counterexample 4: running -> idle on k1 clears k1 while preserving k2.
-  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 7, 0))), 0)
-  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 7, 0, process="idle"))), 1)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 7, 4))), 0)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k1", 7, 4, process="idle"))), 1)
   w194_must(store::session_volatile_get(c.db, TS_ST, "k1") is None, "k1 cleared on idle")
   w194_must(w194_ended(store::session_summary(c.db, TS_ST, "k2")) == 6, "k2 preserved across k1 idle write")
 
@@ -213,13 +215,13 @@ test "w194: listed 0->1, legacy detail update, pending overlay, revert-to-disk, 
   // Re-populate k2 volatile and confirm 0-write matching-disk snapshot clears station volatile + card!
   let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("k2", 9, 0))), 0)
   let _ = store::session_agent_cards_many(c.db, TS_ST, ["k2"])
-  let snap = base_codec::json_obj([("sessions", base_codec::json_arr([w194_sum("k1", 7, 0, process="idle"), w194_sum("k2", 1, 0), w194_sum("u1", 2, 0)]))])
+  let snap = base_codec::json_obj([("sessions", base_codec::json_arr([w194_sum("k1", 7, 4, process="idle"), w194_sum("k2", 1, 0), w194_sum("u1", 2, 0)]))])
   let _ = ems_ok(c.events.apply_snapshot(snap))
   w194_must(store::session_volatile_get(c.db, TS_ST, "k2") is None, "0-write snapshot clears volatile")
   let k2_card = match store::session_agent_cards_many(c.db, TS_ST, ["k2"]).get("k2") { Some(x) => x.summary; None => None }
   w194_must(w194_ended(k2_card) == 1, "0-write snapshot clears stale volatile card")
 
-  // P1-1 regression: pending 0->1 (touch) -> streaming trLen 2->3 while pending=1 (MUST NOT touch) -> back to disk pending=0 with trLen 3->4 (MUST touch) -> trLen 4->5 (MUST NOT touch).
+  // P1-1 regression: lastTurn 1->2 (touch) -> streaming trLen 2->3 while lastTurn=2 (MUST NOT touch) -> back to disk lastTurn=1 with trLen 3->4 (MUST touch) -> trLen 4->5 (MUST NOT touch).
   let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=2))), 1)
   let _ = c.take_transcripts_touched()
   let p1_check = fn(ev : wire::Event, want_touch : Bool, msg : String) -> Unit {
@@ -233,17 +235,17 @@ test "w194: listed 0->1, legacy detail update, pending overlay, revert-to-disk, 
     let (_, chats, st_touched) = c.take_transcripts_touched()
     w194_must(st_touched == want_touch && (chats.length() == 1) == want_touch, msg + " touched")
   }
-  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 1, tr_len=2))), true, "pending 0->1")
-  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 1, tr_len=3))), false, "trLen 2->3 while pending=1")
-  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=4))), true, "pending 1->0 with trLen 3->4")
-  w194_must(w194_pend(store::session_summary(c.db, TS_ST, "p1")) == 0, "p1 summary reverted to pending=0")
+  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 2, 0, tr_len=2))), true, "lastTurn 1->2")
+  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 2, 0, tr_len=3))), false, "trLen 2->3 while lastTurn=2")
+  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=4))), true, "lastTurn 2->1 with trLen 3->4")
+  w194_must(w194_ended(store::session_summary(c.db, TS_ST, "p1")) == 1, "p1 summary reverted to lastTurn=1")
   p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=5))), false, "trLen 4->5 after clean revert")
 
   // P1-2 regression: silent invalidate_caches() must still emit SessionPendingChanged and needs_touch on recovery.
   let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v1", 1, 0, tr_len=2))), 1)
   let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v2", 1, 0, tr_len=2))), 1)
-  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v1", 1, 1, tr_len=2))), 0)
-  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v2", 1, 1, tr_len=2))), 0)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v1", 2, 0, tr_len=2))), 0)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v2", 2, 0, tr_len=2))), 0)
   let _ = c.take_transcripts_touched()
   c.db.invalidate_caches()
   let v1_evs = w194_apply_one(c, sh, ssh_pending("v1", 0), 0)
@@ -388,7 +390,7 @@ test "w194: rebuilt StationEvents retains volatile_keys across silent invalidate
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = csh_core(rt, sh, "w194-rebuild-volatile-keys", [])
   let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("rb", 1, 0, tr_len=2))), 1)
-  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("rb", 1, 1, tr_len=2))), 0)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("rb", 2, 0, tr_len=2))), 0)
   let mut has_rb = false
   for k in store::session_volatile_keys(c.db, TS_ST) { if k == "rb" { has_rb = true } }
   w194_must(has_rb, "session_volatile_keys contains rb")

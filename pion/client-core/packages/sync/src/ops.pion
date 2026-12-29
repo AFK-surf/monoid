@@ -467,7 +467,7 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
     "session.retry" =>
     make_station_op_at(params, "key", "POST", "/sessions/", "/retry", Some(p_pick(params, ["thread", "seq"])), OpEffect::Process(key_raw))
     "session.reassign" =>
-    make_station_op_at(params, "key", "POST", "/sessions/", "/reassign", Some(p_pick(params, ["thread", "seq"])), OpEffect::Process(key_raw))
+    make_station_op_at(params, "key", "POST", "/sessions/", "/reassign", Some(p_pick(params, ["thread", "seq", "unpin", "profile", "profiles", "allowProfile", "retryOwn"])), OpEffect::Process(key_raw))
     "session.handoff" =>
     make_station_op_at(
       params,

@@ -899,4 +899,20 @@ test "direct-read batch C drops empty-id switch_station targets without creating
   let mv = chat_view_from_head(core_bus::typed_chat_head_only(ct_snap(mixed)), [], Option::None)
   guard mv.switch_station is Some(sw) else { panic("expected mixed switch_station kept") }
   ct_must(collections::arr_map(switch_targets(sw), fn(t) { t.id }) == ["st2"], "switch_targets filters empty id")
+
+  // FB-293 PR 3: 0 remote targets + localAccounts or ownRecovered keeps switch_station
+  let local_only = ct_norm_chat(ctw_parse_codec("{\"title\":\"T\",\"switchStation\":{\"session\":\"s1\",\"reason\":\"limit\",\"at\":10,\"targets\":[],\"localAccounts\":[{\"id\":\"\",\"name\":\"bad\",\"fit\":\"ready\"},{\"id\":\"p2\",\"name\":\"Backup\",\"fit\":\"ready\",\"left\":80}]},\"messages\":[]}"))
+  let lv = chat_view_from_head(core_bus::typed_chat_head_only(ct_snap(local_only)), [], Option::None)
+  guard lv.switch_station is Some(lsw) else { panic("expected local-only switch_station kept") }
+  ct_must(collections::arr_map(switch_local_accounts(lsw), fn(a) { a.id }) == ["p2"], "switch_local_accounts filters empty id")
+
+  let own_only = ct_norm_chat(ctw_parse_codec("{\"title\":\"T\",\"switchStation\":{\"session\":\"s1\",\"reason\":\"limit\",\"at\":10,\"targets\":[],\"ownRecovered\":true},\"messages\":[]}"))
+  let ov = chat_view_from_head(core_bus::typed_chat_head_only(ct_snap(own_only)), [], Option::None)
+  ct_must(ov.switch_station is Some(_), "ownRecovered keeps switch_station with 0 targets")
+
+  // FB-293 PR 3 v14: 0 targets + 0 localAccounts + handoffSkipReason/resetAt preserves switch_station
+  let skip_clock_only = ct_norm_chat(ctw_parse_codec("{\"title\":\"T\",\"switchStation\":{\"session\":\"s1\",\"reason\":\"limit\",\"at\":10,\"targets\":[],\"handoffSkipReason\":\"single_station\",\"resetAt\":9000000},\"messages\":[]}"))
+  let scv = chat_view_from_head(core_bus::typed_chat_head_only(ct_snap(skip_clock_only)), [], Option::None)
+  guard scv.switch_station is Some(scw) else { panic("expected 0-target skip/clock switch_station kept") }
+  ct_must(switch_targets(scw).length() == 0 && scw.handoff_skip_reason == Some("single_station") && scw.reset_at == Some(9000000L), "0-target skip/clock fields preserved")
 }

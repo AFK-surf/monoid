@@ -389,6 +389,7 @@ pub struct Outgoing {
 pub struct Agent {
   pub key : String
   pub runtime : String
+  pub profile : String
   pub maker : String
   pub who : String
   pub model_name : String
@@ -419,7 +420,7 @@ fn cap_paused(detail : String) -> Bool {
 
 ///|
 pub fn agent_blank() -> Agent {
-  Agent::{ key: "", runtime: "", maker: "", who: "", model_name: "", model_short: "", effort: "", fast_text: "", badge: "", status: "", status_text: "", status_lead: "", cap_queued: false, since: Option::None, wait: Option::None, started: false, last_turn: "", about: Option::None, station_auto: Option::None, held: false, nth: 0 }
+  Agent::{ key: "", runtime: "", profile: "", maker: "", who: "", model_name: "", model_short: "", effort: "", fast_text: "", badge: "", status: "", status_text: "", status_lead: "", cap_queued: false, since: Option::None, wait: Option::None, started: false, last_turn: "", about: Option::None, station_auto: Option::None, held: false, nth: 0 }
 }
 
 ///|
@@ -529,6 +530,15 @@ pub fn ChatView::opened_summary_tone(self : ChatView) -> String {
 /// Valid targets of a switch-station suggestion (drops entries with an empty id).
 pub fn switch_targets(sw : core_bus::TypedChatSwitchStation) -> Array[core_bus::TypedChatSwitchStationTarget] {
   collections::arr_filter(sw.targets.to_array(), fn(t) { t.id != "" })
+}
+
+///|
+/// Valid local account candidates of a switch-station suggestion (drops entries with an empty id).
+pub fn switch_local_accounts(sw : core_bus::TypedChatSwitchStation) -> Array[core_bus::TypedChatSwitchLocalAccount] {
+  match sw.local_accounts {
+    Some(rows) => collections::arr_filter(rows.to_array(), fn(a) { a.id != "" })
+    Option::None => []
+  }
 }
 
 ///|

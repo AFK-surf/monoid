@@ -142,6 +142,7 @@ jobs:
             pion/station-main
             pion/station-test-harness
             pion/cli
+            pion/runner
             pion/sched
             pion/rules
             pion/base
@@ -620,6 +621,7 @@ jobs:
           # there it makes again from the package's source, in every job (a run of one test by `warm_package` leaves none:
           # 37 s more a job).
           compile_tests() {
+            rm -f "$RUNNER_TEMP/tests-built.json"
             PION_NO_PROVENANCE=1 pionc test --json --no-run "$@" pion/station-host --jobs 8 \
               --write-reach "$RUNNER_TEMP/tests-built.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
               { tail -c 4000 "$RUNNER_TEMP/tests-build.out"; exit 1; }
@@ -1136,8 +1138,9 @@ jobs:
             echo "reach mode: incremental (${label}, prev=${prev_key:-unknown})"
           }
           compile_tests() {
+            rm -f "$RUNNER_TEMP/tests-built-macos.json"
             PION_NO_PROVENANCE=1 pionc test --json --no-run "$@" pion/station-host --jobs 8 \
-              --write-reach "$RUNNER_TEMP/tests-built.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
+              --write-reach "$RUNNER_TEMP/tests-built-macos.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
               { tail -c 4000 "$RUNNER_TEMP/tests-build.out"; exit 1; }
           }
           pack_and_check_budget() {
@@ -1334,8 +1337,9 @@ jobs:
           if [ "$NEED_BUILD" = "true" ]; then
             python3 scripts/macos-pion-cache-cas-merge.py snapshot-manifest "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-before-sessions.json"
           fi
+          rm -f "$RUNNER_TEMP/tests-built-sessions.json"
           PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion/station-host --jobs 8 \
-            --write-reach "$RUNNER_TEMP/tests-built.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
+            --write-reach "$RUNNER_TEMP/tests-built-sessions.json" > "$RUNNER_TEMP/tests-build.out" 2>&1 ||
             { tail -c 4000 "$RUNNER_TEMP/tests-build.out"; exit 1; }
           if [ "$NEED_BUILD" = "true" ]; then
             python3 scripts/macos-pion-cache-cas-merge.py extract-delta "$HOME/.cache/pion/cas" "$RUNNER_TEMP/cas-before-sessions.json" "$RUNNER_TEMP/cas-delta-sessions"

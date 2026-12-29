@@ -135,7 +135,7 @@ test "handed unread: what an agent has yet to read is in flight again under the 
         debug_assert(!wm_taken(run).contains("unread words") && pt_deliver(w, db, next, WS_KEY, [], [], 2360L).is_ok() && wm_taken(run) == "", what + "not written again")
         debug_assert(hu_stamp(db) == -1L && told.length() == 0, what + "it waits, and the apps are told nothing else")
         debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, hu_read(runtime), 2400L).is_ok(), "read")
-        debug_assert(hu_stamp(db) == 2400L && told == [dpe_running_pending(WS_KEY, 0)], what + "delivered as it is read")
+        debug_assert(hu_stamp(db) == 2400L && told == [dpe_pending(WS_KEY, 0, running=true)], what + "delivered as it is read")
         debug_assert(ws_ends(w, dir, db, next).length() == 0, what + "never given again")
         ws_close(dir, db)
       }

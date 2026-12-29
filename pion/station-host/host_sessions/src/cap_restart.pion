@@ -152,7 +152,7 @@ fn goes_on_in_store(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[
   if resumable_session(db, key)? is None { return Ok(None) }
   let now = owner.wall_ms_opt(None)
   if let Some(pause) = standing_pause(db, key)? { return cap_goes_on(db, owner, key, pause, now) }
-  if let Some((turn, tid)) = crash_wait_stands(db, key)? { return Ok(Some((ResumeWake(tid, "", true, None, turn), 0L))) }
+  if let Some((turn, tid)) = crash_wait_stands(db, key)? { return Ok(Some((ResumeWake(tid, "", true, None, turn, None), 0L))) }
   Ok(match standing_turn(db, key)? {
     Some(last) if wait_left_ms(last, now) is Some(left) => Some((WaitingWake(last, wait_seconds_of(last)), left))
     _ => None
@@ -195,11 +195,11 @@ fn cap_goes_on(db : sql_db::Db, owner : TurnOwner, key : String, pause : Map[Str
     // (their 重试 comes after they let it be: what they let be as it stood by that pause is their last word)
     let since = if says == "resume" { text_column(pause, "id") } else { turn }
     if (says == "message" && crash_wait_of(db, key, turn)? is None) || cut_off_let_be_since(db, key, since)? { return Ok(None) }
-    return Ok(Some((ResumeWake(int_column(pause, "thread"), cut_off_words(db, owner, key), true, None, turn), 0L)))
+    return Ok(Some((ResumeWake(int_column(pause, "thread"), cut_off_words(db, owner, key), true, None, turn, None), 0L)))
   }
   if says != "resume" { return Ok(None) }
   let ran_in = int_column(prev, "thread")
-  Ok(Some((ResumeWake(if ran_in > 0L { ran_in } else { int_column(pause, "thread") }, with_unread_words(station_drivers::GO_ON_AFTER_CAP, left_unread(db, owner, key)), false, None, ""), 0L)))
+  Ok(Some((ResumeWake(if ran_in > 0L { ran_in } else { int_column(pause, "thread") }, with_unread_words(station_drivers::GO_ON_AFTER_CAP, left_unread(db, owner, key)), false, None, "", None), 0L)))
 }
 
 // What goes on by itself now in the place of `key`, `pause` the one it stands by, if by any. One not due yet has its timer.
@@ -235,7 +235,7 @@ fn InputBatch::only_notices(self : InputBatch) -> Bool { self.deliveries.length(
 // Whether what is to be given to a chat takes the place of `auto`, which goes on by itself. Of one that goes on with words of
 // its own only what was `said` to the chat does: a notice is given in that turn, or after it. A wait loses nothing: the turn
 // before says it still.
-fn cap_takes_place(auto : Option[QueuedAutoTurn], said : Bool) -> Bool { said || !(auto is Some(ResumeWake(_, _, _, _, _))) }
+fn cap_takes_place(auto : Option[QueuedAutoTurn], said : Bool) -> Bool { said || !(auto is Some(ResumeWake(_, _, _, _, _, _))) }
 
 // Whether `turn` of `key` waits behind the pause its chat stands by.
 fn cap_waits_for(db : sql_db::Db, key : String, turn : String) -> Result[Bool, sql_db::SqlError] {

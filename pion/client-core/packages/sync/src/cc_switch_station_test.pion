@@ -74,10 +74,13 @@ test "switch_station: single-station stuck shown, unlocked/missing/offline hidde
   sws_must(shown.contains("\"reason\":\"rate_limit\""), "reason is rate_limit: " + shown)
   sws_must(shown.contains("\"id\":\"st2\",\"name\":\"Maple\",\"fit\":\"ready\""), "best-fit peer target listed: " + shown)
 
-  // Unlocked (`stationAuto: true`) -> hidden.
-  let unlocked = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
-  sws_seed_chat(core, DL_ST, "k-sw", unlocked)
-  sws_must(!lt_page(core, 2, topic).contains("\"switchStation\""), "unlocked hides switchStation")
+  // Unlocked (`stationAuto: true`) on older station without `rateLimitActions` -> stays hidden.
+  let unlocked_rl = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", unlocked_rl)
+  sws_must(!lt_page(core, 2, topic).contains("\"switchStation\""), "unlocked rate_limit stays hidden on older station without rateLimitActions")
+  let unlocked_auth = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":true,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"auth:expired\",\"startedAt\":4000,\"endedAt\":5000}}"
+  sws_seed_chat(core, DL_ST, "k-sw", unlocked_auth)
+  sws_must(!lt_page(core, 20, topic).contains("\"switchStation\""), "unlocked auth still hides switchStation")
 
   // Older station omitting `stationAuto` -> hidden.
   let legacy = "{\"key\":\"k-sw\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit:quota\",\"startedAt\":4000,\"endedAt\":5000}}"

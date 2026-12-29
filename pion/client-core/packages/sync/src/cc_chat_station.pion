@@ -348,7 +348,14 @@ fn ClientCore::with_chat_station(
     handoff_stage,
   }
   if store::station_switches_chats(overview) {
-    let (next_out, sw_opt) = self.switch_station_apply(station, out, row_agents, host, auth_actions=store::station_acts_on_auth(overview))
+    let (next_out, sw_opt) = self.switch_station_apply(
+      station,
+      out,
+      row_agents,
+      host,
+      auth_actions=store::station_acts_on_auth(overview),
+      rate_limit_actions=store::station_acts_on_rate_limit(overview),
+    )
     out = match sw_opt {
       Some(sw) => core_bus::TypedChatView::{ ..next_out, switch_station: Some(sw) }
       None => next_out

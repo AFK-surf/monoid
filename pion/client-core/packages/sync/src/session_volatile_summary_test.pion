@@ -57,7 +57,7 @@ test "session volatile comparison fails open on ambiguous rows and durable chang
   for old in ["[]", "null", "{}", "{\"key\":\"k\",\"key\":\"k\"}", "{\"key\":\"k\",\"title\":null}"] {
     ssp_must(summary_volatile_diff(old, live) is VolatileDiff::Durable(_), old)
   }
-  for field in ["pending", "title", "workMs", "lastTurn", "model", "turns", "process", "lastActiveAt"] {
+  for field in ["pending", "waits", "title", "workMs", "lastTurn", "model", "turns", "process", "lastActiveAt"] {
     let changed = j_set_field(live, field, base_codec::Json::Null)
     ssp_must(summary_volatile_diff("{\"key\":\"k\"}", changed) is VolatileDiff::Durable(_), field)
   }
@@ -179,7 +179,7 @@ test "session volatile usage follows running SSE on card and history until snaps
   check(80, "amber")
   send("running", 5, 95, 0)
   check(95, "red")
-  vs_apply(c, sh, ssh_pending("k", 1), 0)
+  vs_apply(c, sh, ssh_pending("k", 1), 1)
   check(95, "red")
   // Real stations omit `startFailed` when false; pending updates remove it instead of injecting a fake false.
   let full = fn(proc : String, len : Int, n : Int) -> base_codec::Json {
@@ -190,8 +190,8 @@ test "session volatile usage follows running SSE on card and history until snaps
   }
   after_pending("running", 6, 10, 0)
   check(10, "ok")
-  ssp_must(!c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "back to persisted usage")
   after_pending("running", 6, 95, 0)
+  ssp_must(!c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "back to persisted usage")
   after_pending("idle", 6, 95, 1)
   check(95, "red")
   ssp_must(!c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "idle clears overlay")
@@ -331,7 +331,7 @@ test "session volatile pure Pion ambiguous rows and pending converge before skip
     mt_run(c.db, "UPDATE session SET summary = '" + bad + "' WHERE key = 'k'")
     send(seed, 1)
   }
-  send(j_set_field(seed, "pending", base_codec::json_int(2)), 0)
+  send(j_set_field(seed, "pending", base_codec::json_int(2)), 1)
   vs_apply(c, sh, ssh_pending("k", 1), 1)
   let resumed = fn(n : Int) -> base_codec::Json {
     j_set_field(vs_cold(n, n, true), "pending", base_codec::json_int(1))
@@ -339,6 +339,29 @@ test "session volatile pure Pion ambiguous rows and pending converge before skip
   send(resumed(4), 1)
   send(resumed(5), 0)
   sh.dispose()
+}
+
+test "session volatile: a core started again goes on after the last event with what it said is left to take" {
+  let running = fn(left : String) -> String {
+    "{\"key\":\"b\",\"process\":\"running\",\"running\":true," + left + ",\"lastTurn\":{\"startedAt\":3000,\"endedAt\":null}}"
+  }
+  // (another message waits instead, all are taken, and as a station says it that names none)
+  for left in ["\"pending\":1,\"waits\":{\"7\":[2]}", "\"pending\":0", "\"pending\":3"] {
+    for whole in [true, false] {
+      let r = slc_rig("volatile-restart", "[" + running("\"pending\":1,\"waits\":{\"7\":[1]}") + "]")
+      r.core.events.set_should_flush_soon(fn() -> Bool { true })
+      css_told(r.core, "a.2", if whole { running(left) } else { "{\"key\":\"b\"," + left + "}" }, name=if whole { "session" } else { "session-pending" })
+      ssp_must(r.core.db.flush_soon() is sql::SqlResult::Ok(_), "written")
+      ssp_must(r.listed() == "[" + running(left) + "]" && r.core.events.cursor.since() == Some("a.2"), "told: " + r.listed())
+      r.core.stop()
+      let again = css_real_core(r.rt, css_real_db(r.s, "volatile-restart"), ChStation::new())
+      again.events.heard_restore()
+      ssp_must(again.events.cursor.since() == Some("a.2"), "goes on after it")
+      ssp_must(listed_summaries(again.db, r.st) == "[" + running(left) + "]", "as told: " + listed_summaries(again.db, r.st))
+      again.stop()
+      r.s.dispose()
+    }
+  }
 }
 
 // File benchmark helpers also run against the unmodified implementation.
@@ -509,6 +532,18 @@ test "session summary_diff classifies durable reasons, folds unknown keys to oth
   // VolatileOnly returns VolatileOnly (not Durable).
   let vol_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":2,\"usage\":2}")
   ssp_must(running_summary_diff(old_run, vs_row(base_codec::json_stringify(vol_j)), moved_sum, false, vol_j) is VolatileDiff::VolatileOnly(_, false), "volatile only")
+  // How its last turn stands is told the card's readers.
+  let turn_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":1,\"usage\":1,\"lastTurn\":5}")
+  ssp_must(running_summary_diff(old_run, vs_row(base_codec::json_stringify(turn_j)), moved_sum, false, turn_j) is VolatileDiff::VolatileOnly(_, true), "last turn")
+  // What is left to take is written while running too: how many, and which messages wait.
+  for left in ["\"pending\":1", "\"waits\":{\"7\":[3]}"] {
+    let left_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":1,\"usage\":1," + left + "}")
+    let reason = "run:" + (if left.contains("waits") { "waits" } else { "pending" })
+    ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(left_j)), moved_sum, false, left_j)) == reason, reason + " comes")
+    ssp_must(vs_durable_reason(running_summary_diff(vs_row(base_codec::json_stringify(left_j)), old_run, moved_sum, false, same_run)) == reason, reason + " goes")
+  }
+  let waits_idle = cue_json("{\"key\":\"k\",\"process\":\"idle\",\"transcriptLength\":1,\"usage\":1,\"waits\":{}}")
+  ssp_must(vs_durable_reason(running_summary_diff(old_idle, vs_row(base_codec::json_stringify(waits_idle), process=Some("idle")), moved_sum, false, waits_idle)) == "idle:waits", "idle:waits")
   // Non-d0742af4: moved != ["summary"] or listed changed -> Durable("").
   ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(work_j)), ["turns", "summary"], false, work_j)) == "", "multi-col moved")
   ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(work_j), listed=0), moved_sum, false, work_j)) == "", "listed changed")
@@ -535,11 +570,20 @@ test "session summary_diff classifies durable reasons, folds unknown keys to oth
   let want_bytes = (TS_ST.to_bytes().length() + "k".to_bytes().length() + s_work.to_bytes().length()).to_string()
   let got = store::take_session_summary_diffs(c.db)
   ssp_must(got == "run:workMs=1/" + want_bytes, "e2e workMs: " + got + " vs " + want_bytes)
-  // S3: pending update (no startFailed) is volatile while running, followed by real station summary -> 0 writes & 0 diff.
-  vs_apply(c, sh, ssh_pending("k", 1), 0)
+  // S3: pending update (no startFailed) is written, followed by real station summary -> 0 writes & 0 diff.
+  vs_apply(c, sh, ssh_pending("k", 1), 1)
   let _ = store::take_session_summary_diffs(c.db)
   let s_real = base_codec::json_stringify(j_set_field(j_set_field(j_set_field(vs_summary("running", 4, 9), "turns", base_codec::json_int(5)), "workMs", base_codec::json_int(123)), "pending", base_codec::json_int(1)))
   vs_apply(c, sh, ssp_session(s_real), 0)
   ssp_must(store::take_session_summary_diffs(c.db) == "", "S3 pending -> real station summary writes nothing")
+  // (with which messages wait: in the station's order, so its next summary is the same bytes)
+  let s_of = fn(waits : String) -> String { s_real.replace("\"pending\":1", "\"pending\":1,\"waits\":" + waits) }
+  for waits in ["{}", "{\"7\":[3]}"] {
+    vs_apply(c, sh, wire::Event::{ name: "session-pending", id: None, data: "{\"key\":\"k\",\"pending\":1,\"waits\":" + waits + "}" }, 1)
+    ssp_must(vs_stored(c) == s_of(waits), "as the station's own summary: " + vs_stored(c))
+    let _ = store::take_session_summary_diffs(c.db)
+    vs_apply(c, sh, ssp_session(s_of(waits)), 0)
+    ssp_must(store::take_session_summary_diffs(c.db) == "", "which messages wait, said again, writes nothing")
+  }
   sh.dispose()
 }

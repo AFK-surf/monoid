@@ -270,7 +270,11 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
     match self.station_events(st) { Some(ev) => ev.handoff.sessions_retryable = retryable; None => () }
     finish_active(false)
   }
+  // (the head of the station's log its answer says it was read under, `sessions_as_told`)
+  let head : Array[Option[String]] = [None]
+  let headers = fn(hs : Array[(String, String)]) -> Unit { head[0] = valid_watermark(header_said(hs, "stillfail-event")) }
   let take = fn(list : Array[base_codec::Json]) -> Unit {
+    let list = match self.station_events(st) { Some(ev) => ev.sessions_as_told(list, head[0]); None => list }
     if !self.keep_session_list(st, list) {
       failed(false)
       return
@@ -297,7 +301,10 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
       finish_active(false)
     }
   }
+  // (what events tell from here on may be newer than the answer)
+  let asking = fn() -> Unit { match self.station_events(st) { Some(ev) => ev.handoff.sessions_left.clear(); None => () } }
   let ask_whole = fn() -> Unit {
+    asking()
     begun(self.station_get_k(st, "/sessions", "sessions", fn(got : StationGot) -> Unit {
       if !stands() { return }
       match got {
@@ -311,7 +318,7 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
         }
         StationGot::NotAnswered(_) => failed(true)
       }
-    }, may=may, on_drop=dropped))
+    }, may=may, on_drop=dropped, on_headers=Some(headers)))
   }
   let offer = if self.station_read_open(st) && self.station_transport_of(st).is_some() { self.session_offer(st) } else { None }
   guard offer is Some(offer) else {
@@ -327,6 +334,7 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
     _ => None
   }
   let ask_changes = fn(held : Bytes) -> Unit {
+    asking()
     begun(self.station_read_k(st, "/changed/sessions", "sessions", fn(got : StationGot) -> Unit {
       if !stands() { return }
       match got {
@@ -342,7 +350,7 @@ pub fn ClientCore::sessions_read(self : ClientCore, st : String, done : Option[(
         }
         StationGot::NotAnswered(_) => failed(true)
       }
-    }, held=Some(held), may=may, on_drop=dropped))
+    }, held=Some(held), may=may, on_drop=dropped, on_headers=Some(headers)))
   }
   let _ = self.rt.fork_quiet_named("session-digests:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.session_digests_k(offer, 0, may, fn(ex : effect::Exit[Unit]) -> Unit {

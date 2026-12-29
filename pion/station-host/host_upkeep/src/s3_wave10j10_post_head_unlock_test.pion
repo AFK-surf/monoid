@@ -1,0 +1,420 @@
+// Wave 10J-10 deterministic regression tests (zero sleep):
+// 1. Stepped (existing non-partial head), Stepped (files_left), and Committed paths invoke
+//    `on_landed` / `on_released` with `catalog_write_locks_held() == 0`, preserving `proven`,
+//    `verified_packs.step`, and `carry` clear semantics.
+// 2. `LiveCommitStats::detail()` emits `post_head_ms=` immediately after `head_ms=` and before
+//    the catalog tail; spinning in `on_landed` stays outside `post_head_ms` and `lock_commit_ms`
+//    while still running inside `live_publish`'s unlocked post-commit phase.
+// 3. Retry(true), RetryKeepPacks, and Err paths defer `vp.step.clear()` until after lock release.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn w10j10_sources(rig : LpuRig) -> (Array[String]) -> Result[Map[String, String], String] {
+  fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    let out : Map[String, String] = Map::new()
+    for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+    Ok(out)
+  }
+}
+
+fn w10j10_spin_ms(ms : Int64) -> Int64 {
+  let t0 = clock_monotonic_us()
+  let target = t0 + ms * 1000L
+  while clock_monotonic_us() < target { }
+  (clock_monotonic_us() - t0) / 1000L
+}
+
+fn w10j10_token_index(parts : Array[String], prefix : String) -> Int {
+  for i in 0..<parts.length() {
+    if parts[i].starts_with(prefix) { return i }
+  }
+  -1
+}
+
+fn w10j10_stage_prepared(
+  level : S3Level, rig : LpuRig, head : station_replica::Head,
+  open_cat : () -> Result[Catalog, String], vp : LiveVerifiedPacks, step_ms : Int64,
+) -> (LivePlan, LiveStagedPass, LiveCarry, LivePrewrite) {
+  let tf = head.transcript_files.unwrap_or(Map::new())
+  let init = live_ok(live_open_init(level, "w1", ORIGIN, open_cat, None))
+  vp.prepare(init.sweep_seq)
+  let carry = LiveCarry::new()
+  let plan = match live_ok(live_build_plan(
+    level, head, true, Map::new(), tf, false, fn(_) {}, open_cat,
+    None, "", Map::new(), 0, init, carry, Some(vp), step_ms, fn() { false }, fn() { 1000L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry")
+  }
+  let stager = live_ok(live_run_stage(level, rig.root, head, tf, plan, w10j10_sources(rig), carry, step_ms, LIVE_STEP_STAGED))
+  let pw = live_ok(live_prewrite_pass(level, head, tf, false, plan, stager, None))
+  (plan, stager, carry, pw)
+}
+
+fn w10j10_arm_step(vp : LiveVerifiedPacks, pin : String) -> Unit {
+  vp.step.pin = pin
+  vp.step.verified_at_mono_ms = 1000L
+  vp.step.pages.set("B00000000", "leaf-0")
+}
+
+test "s3_wave10j10: Stepped non-partial head runs post-head bookkeeping unlocked and preserves carry.logs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j10-step-old")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let open_cat = fn() { Ok(w10j4_open(level.client, pin_ref)) }
+
+  let f0 = rig.parts("w10j10-a0", 1)
+  let c0 = rig.parts("w10j10-c0", 1)
+  let h1 = lps_head(2L, f0, c0)
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h1, open_cat, w10j10_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "seed whole head h1")
+
+  let f_new = rig.parts("w10j10-a-new", 2)
+  let c_new = rig.parts("w10j10-c-new", 1)
+  let h2_files = f0.copy()
+  for h in f_new.keys() { h2_files.set(h, f_new[h]) }
+  let h2_chunks = c0.copy()
+  for h in c_new.keys() { h2_chunks.set(h, c_new[h]) }
+  let h2 = lps_head(3L, h2_files, h2_chunks)
+
+  // Production live_publish path: callbacks fire unlocked and vp.step is populated.
+  let vp = LiveVerifiedPacks::new()
+  let mut landed_calls = 0
+  let mut released_calls = 0
+  let mut landed_locked = -1
+  let mut released_locked = -1
+  let ss = S3StepStats::new()
+  let pub_res = live_publish(
+    level, rig.root, h2, open_cat, w10j10_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=0L, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss),
+    on_landed=fn(hs) { landed_calls += 1; landed_locked = catalog_write_locks_held(); let _ = hs },
+    on_released=fn(hs) { released_calls += 1; released_locked = catalog_write_locks_held(); let _ = hs },
+    has_newer_head=fn() { true }, allow_inv_yield=false,
+  )
+  debug_assert(pub_res == Err(LIVE_STEP_YIELDED), "old non-partial head step yields")
+  debug_assert(ss.commit_count == 1, "expected 1 stepped commit")
+  debug_assert(landed_calls == 1 && landed_locked == 0, "on_landed must run unlocked")
+  debug_assert(released_calls == 1 && released_locked == 0, "on_released must run unlocked")
+  debug_assert(vp.step.pin != "", "step reuse populated after old-head Stepped commit")
+
+  // Verify deferred closure behavior directly: carry.cas/bundles clear while carry.logs stays, proven fills.
+  let f3 = rig.parts("w10j10-a3", 2)
+  let h3_files = h2_files.copy()
+  for h in f3.keys() { h3_files.set(h, f3[h]) }
+  let h3 = lps_head(4L, h3_files, h2_chunks)
+  // First commit h2 whole so current is non-partial again.
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h2, open_cat, w10j10_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, allow_inv_yield=false,
+  )) == 0, "commit h2 whole")
+
+  let (plan, stager, carry, pw) = w10j10_stage_prepared(level, rig, h3, open_cat, vp, 0L)
+  debug_assert(stager.stepped && stager.cas_order.length() >= 1, "staged non-partial step with CAS")
+  let marker_log = LiveStagedLog::{ batch: "marker-batch", path: "marker-path", uploaded_at_ms: 1700000000000L }
+  carry.logs.set(marker_log.batch, marker_log)
+  let cas_before = carry.cas.length()
+  debug_assert(cas_before >= 1, "expected carry.cas populated before post-commit")
+  let proven : Map[String, Bool] = Map::new()
+  let post_commit : Array[() -> Unit] = []
+  let cstats = LiveCommitStats::new()
+  let mut d_landed = 0
+  let mut d_released = 0
+  let mut d_l_locked = -1
+  let mut d_r_locked = -1
+  let out = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(
+      level, h3, true, Map::new(), h2_chunks, false, fn(_) {}, open_cat,
+      plan, stager, carry, proven, fn(f) { f() },
+      commit_stats=Some(cstats), prewrite=Some(pw), verified_packs=Some(vp), now_mono_ms=fn() { 1000L },
+      on_landed=fn(_) { d_landed += 1; d_l_locked = catalog_write_locks_held() },
+      on_released=fn(_) { d_released += 1; d_r_locked = catalog_write_locks_held() },
+      post_commit_out=Some(post_commit),
+    )
+  }, op="w10j10_step_old"))
+  match out { Stepped => (); _ => panic("expected Stepped") }
+  debug_assert(d_landed == 0 && d_released == 0 && proven.length() == 0, "post-head deferred until unlock")
+  debug_assert(carry.cas.length() == cas_before, "carry.cas untouched inside lock")
+  for f in post_commit { f() }
+  debug_assert(d_landed == 1 && d_l_locked == 0 && d_released == 1 && d_r_locked == 0, "callbacks run unlocked")
+  debug_assert(proven.length() > 0 && vp.step.pin != "", "proven and vp.step populated after deferred run")
+  debug_assert(carry.cas.length() == 0 && carry.bundle_entries.length() == 0 && carry.bundles.length() == 0, "carry cas/bundles cleared")
+  debug_assert(carry.logs.contains(marker_log.batch), "carry.logs preserved on old-head Stepped path")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j10: Stepped files_left runs unlocked and performs full carry.clear" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j10-files-left")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let open_cat = fn() { Ok(w10j4_open(level.client, pin_ref)) }
+  let files = rig.parts("w10j10-fl", 3)
+  let chunks = rig.parts("w10j10-fl-c", 1)
+  let head = lps_head(2L, files, chunks)
+
+  // Production live_publish path with empty catalog and step_ms=0L -> files_left Stepped commit.
+  let vp = LiveVerifiedPacks::new()
+  let ss = S3StepStats::new()
+  let mut landed_calls = 0
+  let mut released_calls = 0
+  let mut landed_locked = -1
+  let mut released_locked = -1
+  let pub_res = live_publish(
+    level, rig.root, head, open_cat, w10j10_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=0L, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss),
+    on_landed=fn(_) { landed_calls += 1; landed_locked = catalog_write_locks_held() },
+    on_released=fn(_) { released_calls += 1; released_locked = catalog_write_locks_held() },
+    has_newer_head=fn() { true }, allow_inv_yield=false,
+  )
+  debug_assert(pub_res == Err(LIVE_STEP_YIELDED), "files_left step yields")
+  debug_assert(ss.commit_count == 1 && vp.step.pin != "", "files_left keeps step reuse")
+  debug_assert(landed_calls == 1 && landed_locked == 0, "files_left on_landed unlocked")
+  debug_assert(released_calls == 1 && released_locked == 0, "files_left on_released unlocked")
+
+  // Verify deferred full carry.clear() and proven update on a fresh catalog.
+  let rig2 = LpuRig::new("w10j10-files-left-2")
+  let level2 = lpu_level(rig2.target, rig2.bucket.send(rig2.target.bucket))
+  let pin_ref2 : Array[Option[station_replica::FencePin]] = [None]
+  let open_cat2 = fn() { Ok(w10j4_open(level2.client, pin_ref2)) }
+  let files2 = rig2.parts("w10j10-fl2", 3)
+  let head2 = lps_head(2L, files2, Map::new())
+  let vp2 = LiveVerifiedPacks::new()
+  let (plan, stager, carry, pw) = w10j10_stage_prepared(level2, rig2, head2, open_cat2, vp2, 0L)
+  debug_assert(stager.files_left && carry.cas.length() >= 1 && carry.logs.length() >= 1, "staged files_left pass")
+  carry.verify_paths.set("marker-verify", true)
+  let proven : Map[String, Bool] = Map::new()
+  let post_commit : Array[() -> Unit] = []
+  let out = live_ok(with_catalog_write_lock(rig2.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(
+      level2, head2, true, Map::new(), Map::new(), false, fn(_) {}, open_cat2,
+      plan, stager, carry, proven, fn(f) { f() },
+      prewrite=Some(pw), verified_packs=Some(vp2), now_mono_ms=fn() { 1000L },
+      post_commit_out=Some(post_commit),
+    )
+  }, op="w10j10_files_left"))
+  match out { Stepped => (); _ => panic("expected Stepped") }
+  debug_assert(carry.cas.length() >= 1 && carry.logs.length() >= 1 && carry.verify_paths.length() >= 1, "carry intact before deferred run")
+  for f in post_commit { f() }
+  debug_assert(proven.length() > 0 && vp2.step.pin != "", "proven and vp.step populated")
+  debug_assert(
+    carry.cas.length() == 0 && carry.bundle_entries.length() == 0 && carry.bundles.length() == 0 &&
+    carry.logs.length() == 0 && carry.verify_paths.length() == 0 && !carry.swept,
+    "files_left must perform full carry.clear() outside lock",
+  )
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+  brd_rm_rf(rig2.root)
+}
+
+test "s3_wave10j10: Committed on_released unlocked and post_head_ms/lock_commit_ms exclude slow on_landed" (w : World) {
+  station_sys::set_world(w)
+  // Detail format check: post_head_ms= sits immediately after head_ms= and before catalog tail.
+  let empty_cs = LiveCommitStats::new()
+  let empty_parts = empty_cs.detail().split(" ")
+  let i_head = w10j10_token_index(empty_parts, "head_ms=")
+  let i_post = w10j10_token_index(empty_parts, "post_head_ms=")
+  debug_assert(i_head >= 0 && i_post == i_head + 1 && empty_parts[i_post] == "post_head_ms=0",
+    "detail format must place post_head_ms=0 right after head_ms=: " + empty_cs.detail())
+
+  let rig = LpuRig::new("w10j10-commit")
+  let level = lpu_level(rig.target, rig.bucket.send(rig.target.bucket))
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let open_cat = fn() { Ok(w10j4_open(level.client, pin_ref)) }
+
+  let c_keep = rig.parts("w10j10-keep", 1)
+  let c_drop = rig.parts("w10j10-drop", 1)
+  let mut drop_hash = ""
+  for h in c_drop.keys() { drop_hash = h }
+  let tf1 = c_keep.copy()
+  tf1.set(drop_hash, c_drop[drop_hash])
+  let h1 = lps_head(2L, Map::new(), tf1)
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h1, open_cat, w10j10_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "seed h1 with two chunks")
+
+  // Committed pass dropping c_drop triggers non-empty on_released with write lock already released.
+  let vp = LiveVerifiedPacks::new()
+  let h2 = lps_head(3L, Map::new(), c_keep)
+  let mut rel_locked = -1
+  let mut rel_saw_drop = false
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h2, open_cat, w10j10_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L },
+    on_released=fn(hs) {
+      rel_locked = catalog_write_locks_held()
+      for h in hs { if h == drop_hash { rel_saw_drop = true } }
+    },
+    allow_inv_yield=false,
+  )) == 0, "commit h2 releasing c_drop")
+  debug_assert(rel_locked == 0 && rel_saw_drop, "Committed on_released must run unlocked with released chunk")
+  debug_assert(vp.step.pin == "", "whole Committed pass clears vp.step")
+
+  // Slow on_landed spin (60ms, zero sleep) stays outside lock_commit_ms via live_publish.
+  let files_spin = rig.parts("w10j10-spin", 3)
+  let h3 = lps_head(4L, files_spin, c_keep)
+  let ss = S3StepStats::new()
+  let mut spin_locked = -1
+  let mut spin_ms = 0L
+  let spin_res = live_publish(
+    level, rig.root, h3, open_cat, w10j10_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=0L, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss),
+    on_landed=fn(_) { spin_locked = catalog_write_locks_held(); spin_ms = w10j10_spin_ms(60L) },
+    has_newer_head=fn() { true }, allow_inv_yield=false,
+  )
+  debug_assert(spin_res == Err(LIVE_STEP_YIELDED), "spin step yields")
+  debug_assert(spin_locked == 0 && spin_ms >= 55L, "on_landed spun unlocked, ms=" + spin_ms.to_string())
+  debug_assert(ss.lock_commit_ms < 50L, "lock_commit_ms must exclude on_landed spin, got " + ss.lock_commit_ms.to_string())
+  debug_assert(ss.commit_ms >= 55L, "commit_ms still covers post-commit work, got " + ss.commit_ms.to_string())
+
+  // Direct commit_stats check: post_head_ms excludes deferred on_landed spin and precedes catalog tail.
+  let h4 = lps_head(5L, rig.parts("w10j10-spin2", 2), c_keep)
+  let (plan, stager, carry, pw) = w10j10_stage_prepared(level, rig, h4, open_cat, vp, 0L)
+  let cstats = LiveCommitStats::new()
+  let post_commit : Array[() -> Unit] = []
+  let t0 = clock_monotonic_us() / 1000L
+  let mut direct_spin_ms = 0L
+  let mut direct_spin_locked = -1
+  let _ = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(
+      level, h4, true, Map::new(), c_keep, false, fn(_) {}, open_cat,
+      plan, stager, carry, Map::new(), fn(f) { f() },
+      commit_stats=Some(cstats), prewrite=Some(pw), verified_packs=Some(vp), now_mono_ms=fn() { 1000L },
+      on_landed=fn(_) { direct_spin_locked = catalog_write_locks_held(); direct_spin_ms = w10j10_spin_ms(60L) },
+      post_commit_out=Some(post_commit),
+    )
+  }, op="w10j10_post_head_ms"))
+  let lock_ms = clock_monotonic_us() / 1000L - t0
+  let detail_parts = cstats.detail().split(" ")
+  let dh = w10j10_token_index(detail_parts, "head_ms=")
+  let dp = w10j10_token_index(detail_parts, "post_head_ms=")
+  let dc = w10j10_token_index(detail_parts, "cat_pages=")
+  debug_assert(dh >= 0 && dp == dh + 1 && dc > dp, "detail order wrong: " + cstats.detail())
+  debug_assert(cstats.post_head_ms < 30L && lock_ms < 50L,
+    "post_head_ms=" + cstats.post_head_ms.to_string() + " lock_ms=" + lock_ms.to_string())
+  for f in post_commit { f() }
+  debug_assert(direct_spin_locked == 0 && direct_spin_ms >= 55L, "deferred spin ran unlocked")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j10: Retry and Err defer vp.step.clear until lock release" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j10-retry-err")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let fail_head = AtomicInt::new(0)
+  let sweep_once = AtomicInt::new(0)
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if fail_head.load() == 1 && method == "PUT" && key.contains("/objects/head/") {
+      return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "boom".to_bytes() })
+    }
+    if sweep_once.load() == 1 && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      sweep_once.store(2)
+      catalog_note_sweep(rig.target, "w1", ORIGIN)
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let plain_level = lpu_level(rig.target, base_send)
+  let open_cat = fn() { Ok(w10j4_open(level.client, pin_ref)) }
+  let open_plain = fn() { Ok(w10j4_open(plain_level.client, pin_ref)) }
+
+  let f0 = rig.parts("w10j10-re-seed", 1)
+  debug_assert(live_ok(live_publish(
+    plain_level, rig.root, lps_head(2L, f0, Map::new()), open_plain, w10j10_sources(rig),
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, allow_inv_yield=false,
+  )) == 0, "seed h1")
+
+  // 1) Production live_publish head PUT failure clears vp.step.
+  let vp = LiveVerifiedPacks::new()
+  w10j10_arm_step(vp, "armed-err")
+  fail_head.store(1)
+  let h_err = lps_head(3L, rig.parts("w10j10-re-err", 1), Map::new())
+  let err_res = live_publish(
+    level, rig.root, h_err, open_cat, w10j10_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, allow_inv_yield=false,
+  )
+  fail_head.store(0)
+  debug_assert(err_res is Err(_), "head PUT failure must return Err")
+  debug_assert(vp.step.pin == "" && catalog_write_locks_held() == 0, "Err cleared vp.step and released lock")
+
+  // 2) Production live_publish concurrent sweep retry clears vp.step cleanly and succeeds.
+  w10j10_arm_step(vp, "armed-sweep")
+  sweep_once.store(1)
+  let ss = S3StepStats::new()
+  let h_sw = lps_head(4L, rig.parts("w10j10-re-sw", 1), Map::new())
+  let sw_res = live_publish(
+    level, rig.root, h_sw, open_cat, w10j10_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
+  )
+  sweep_once.store(0)
+  debug_assert(sw_res == Ok(0) && ss.vp_clear_reason == "commit_retry" && vp.step.pin == "",
+    "sweep retry succeeded and cleared vp.step")
+
+  // 3) Direct deferral proof for Err, Retry(true), and RetryKeepPacks.
+  let h_d = lps_head(5L, rig.parts("w10j10-re-d", 1), Map::new())
+  let (plan_e, stager_e, carry_e, _) = w10j10_stage_prepared(level, rig, h_d, open_cat, vp, LIVE_STEP_MS)
+  w10j10_arm_step(vp, "armed-defer-err")
+  fail_head.store(1)
+  let pc_err : Array[() -> Unit] = []
+  let r_err = with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(
+      level, h_d, true, Map::new(), Map::new(), false, fn(_) {}, open_cat,
+      plan_e, stager_e, carry_e, Map::new(), fn(f) { f() },
+      verified_packs=Some(vp), now_mono_ms=fn() { 1000L },
+      post_commit_out=Some(pc_err),
+    )
+  }, op="w10j10_defer_err")
+  fail_head.store(0)
+  debug_assert(r_err is Err(_) && vp.step.pin == "armed-defer-err",
+    "Err must defer vp.step.clear(), got pin=" + vp.step.pin + " err=" + (match r_err { Err(e) => e; Ok(_) => "Ok" }))
+  for f in pc_err { f() }
+  debug_assert(vp.step.pin == "", "Err deferred clear emptied vp.step")
+
+  let (plan_r1, stager_r1, carry_r1, pw_r1) = w10j10_stage_prepared(plain_level, rig, h_d, open_plain, vp, LIVE_STEP_MS)
+  w10j10_arm_step(vp, "armed-defer-sweep")
+  catalog_note_sweep(rig.target, "w1", ORIGIN)
+  let pc_r1 : Array[() -> Unit] = []
+  let r1 = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(
+      plain_level, h_d, true, Map::new(), Map::new(), false, fn(_) {}, open_plain,
+      plan_r1, stager_r1, carry_r1, Map::new(), fn(f) { f() },
+      prewrite=Some(pw_r1), verified_packs=Some(vp), now_mono_ms=fn() { 1000L },
+      post_commit_out=Some(pc_r1),
+    )
+  }, op="w10j10_defer_sweep"))
+  match r1 { Retry(true) => (); _ => panic("expected Retry(true)") }
+  debug_assert(vp.step.pin == "armed-defer-sweep", "Retry(true) must defer vp.step.clear()")
+  for f in pc_r1 { f() }
+  debug_assert(vp.step.pin == "", "Retry(true) deferred clear emptied vp.step")
+
+  let (plan_r2, stager_r2, carry_r2, pw_r2) = w10j10_stage_prepared(plain_level, rig, h_d, open_plain, vp, LIVE_STEP_MS)
+  w10j10_arm_step(vp, "armed-defer-rkp")
+  let side = w10j4_open(plain_level.client, pin_ref)
+  let _ = w8d_mutate_buckets(side, ["B0"], "w10j10-mod", 1700000001000L)
+  let pc_r2 : Array[() -> Unit] = []
+  let r2 = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(
+      plain_level, h_d, true, Map::new(), Map::new(), false, fn(_) {}, open_plain,
+      plan_r2, stager_r2, carry_r2, Map::new(), fn(f) { f() },
+      prewrite=Some(pw_r2), allow_contended_retry=true, verified_packs=Some(vp), now_mono_ms=fn() { 1000L },
+      post_commit_out=Some(pc_r2),
+    )
+  }, op="w10j10_defer_rkp"))
+  match r2 { RetryKeepPacks => (); _ => panic("expected RetryKeepPacks") }
+  debug_assert(vp.step.pin == "armed-defer-rkp", "RetryKeepPacks must defer vp.step.clear()")
+  for f in pc_r2 { f() }
+  debug_assert(vp.step.pin == "", "RetryKeepPacks deferred clear emptied vp.step")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
