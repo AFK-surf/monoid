@@ -229,11 +229,13 @@ test "view_kanban: page.reset clears column offsets in the same frame, person gr
   ck(t_reorder.contains("\"id\":\"" + id_alpha + "\",\"title\":\"Alpha\"") && t_reorder.contains("\"id\":\"" + id_beta + "\",\"title\":\"Beta\""), "tag column IDs use stable injective encoding")
 
   // Collision-freedom: a:b, a_b, none, other, and untagged (tg_sys_none) all receive distinct IDs
+  // and col_page rightmost-colon parsing preserves embedded colons in raw tag keys.
   let id_colon = safe_col_id("tg", "a:b", 0)
   let id_under = safe_col_id("tg", "a_b", 1)
   let id_none = safe_col_id("tg", "none", 2)
   let id_other = safe_col_id("tg", "other", 3)
-  ck(id_colon != id_under && id_none != "tg_sys_none" && id_other != "tg_sys_other" && id_none != id_other, "injective column IDs never collide with each other or system columns")
+  ck(id_colon == "tg_u_a:b" && id_colon != id_under && id_none != "tg_sys_none" && id_other != "tg_sys_other" && id_none != id_other, "injective column IDs never collide with each other or system columns")
+  ck(parse_col_page("col_page:" + id_colon + ":40") == Some((id_colon, 40)), "col_page rightmost colon parsing preserves raw colon in tag key")
 
   // Multi-participant person grouping (100 chats x 7 participants, including duplicate indices)
   let people : Array[proto::Json] = []
