@@ -813,11 +813,14 @@ export class Account extends DurableObject<Env> {
     });
   }
 
-  /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. */
-  async erase(): Promise<void> {
+  /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. When `expectedSid` is provided, no-ops if that session is already gone so a stale retry never wipes a recreated account. */
+  async erase(expectedSid?: string): Promise<void> {
     return this.ctx.blockConcurrencyWhile(async () => {
-      this.#betaTold++;
       const data = this.data();
+      if (expectedSid !== undefined && (!data || !data.sessions.some((s) => s.id === expectedSid))) {
+        return;
+      }
+      this.#betaTold++;
       if (data) await this.revoke(data, undefined, "removed");
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();

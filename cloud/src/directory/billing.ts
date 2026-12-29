@@ -79,6 +79,7 @@ export interface StripeSyncInput {
   cancelAtPeriodEnd: boolean;
   endedAt: number | null;
   expectedVersion?: number;
+  requireDeletingToken?: string;
 }
 
 export interface StripeSyncResult {
@@ -295,10 +296,10 @@ export class DirectoryBilling {
     );
   }
 
-  /** Whether `sub` has any unexpired pending checkout in either `live` or `test`, ignoring effective env. */
-  hasUnexpiredPendingCheckoutAnyEnv(sub: string): boolean {
+  /** Whether `sub` has any unexpired pending checkout in either `live` or `test`, ignoring effective env. When `readOnly` is true, never mutates storage (no pruning). */
+  hasUnexpiredPendingCheckoutAnyEnv(sub: string, readOnly = false): boolean {
     const now = nowSeconds();
-    this.#pruneExpiredPendingTx(now);
+    if (!readOnly) this.#pruneExpiredPendingTx(now);
     return Boolean(
       this.#db.one(
         `SELECT 1 AS x FROM billing_pending_checkouts
@@ -486,14 +487,14 @@ export class DirectoryBilling {
     pending: { attemptId: string; leaseId?: string; plan: PaidPlan; interval: "month" | "year"; priceId: string; sessionId: string; url: string; expiresAt: number },
   ): boolean {
     const now = nowSeconds();
-    const matchCol = pending.leaseId !== undefined ? "lease_id" : "attempt_id";
+    const matchClause = pending.leaseId !== undefined ? "lease_id = ?" : "lease_id = '' AND attempt_id = ?";
     const matchVal = pending.leaseId ?? pending.attemptId;
     return this.#db.ctx.storage.transactionSync(() => {
       if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
       this.#pruneExpiredPendingTx(now);
       const current = this.#db.one(
         `SELECT 1 AS x FROM billing_pending_checkouts
-         WHERE sub = ? AND env = ? AND state = 'creating' AND ${matchCol} = ?`,
+         WHERE sub = ? AND env = ? AND state = 'creating' AND ${matchClause}`,
         sub,
         env,
         matchVal,
@@ -502,7 +503,7 @@ export class DirectoryBilling {
       this.#db.run(
         `UPDATE billing_pending_checkouts
          SET plan = ?, interval = ?, price_id = ?, session_id = ?, url = ?, created_at = ?, expires_at = ?, state = 'open'
-         WHERE sub = ? AND env = ? AND state = 'creating' AND ${matchCol} = ?`,
+         WHERE sub = ? AND env = ? AND state = 'creating' AND ${matchClause}`,
         pending.plan,
         pending.interval,
         pending.priceId,
@@ -529,8 +530,21 @@ export class DirectoryBilling {
     );
   }
 
-  /** Clears a pending checkout only if it matches `sessionId` (never deletes a newer concurrent session). */
-  clearPendingCheckoutBySession(sub: string, env: BillingEnv, sessionId: string): void {
+  /** Clears a pending checkout only if it matches `sessionId` (never deletes a newer concurrent session). When `requireDeletingToken` is given, verifies the caller still holds `users.deleting_token` in the same transaction. */
+  clearPendingCheckoutBySession(sub: string, env: BillingEnv, sessionId: string, requireDeletingToken?: string): void {
+    if (requireDeletingToken !== undefined) {
+      this.#db.ctx.storage.transactionSync(() => {
+        const user = this.#db.one("SELECT deleting_token FROM users WHERE sub = ?", sub);
+        if (!user || user.deleting_token !== requireDeletingToken) fail(409, "account_deleting");
+        this.#db.run(
+          "DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ? AND session_id = ?",
+          sub,
+          env,
+          sessionId,
+        );
+      });
+      return;
+    }
     this.#db.run(
       "DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ? AND session_id = ?",
       sub,
@@ -615,7 +629,7 @@ export class DirectoryBilling {
     const target = env ?? userEnv ?? defaultBillingEnv(this.#db.env);
     const hasCustomer = env ? this.customer(sub, env) !== null : false;
     const activeInEnv = env ? this.hasBlockingSubscription(sub, env) : false;
-    const hasAnyNonTerminal = this.hasBlockingSubscriptionAnyEnv(sub) || this.hasUnexpiredPendingCheckoutAnyEnv(sub);
+    const hasAnyNonTerminal = this.hasBlockingSubscriptionAnyEnv(sub) || this.hasUnexpiredPendingCheckoutAnyEnv(sub, true);
     const now = nowSeconds();
     const pendingRow = env
       ? this.#db.one(
@@ -675,6 +689,19 @@ export class DirectoryBilling {
   applyStripeSync(input: StripeSyncInput): StripeSyncResult {
     const now = nowSeconds();
     const outcome = this.#db.ctx.storage.transactionSync((): StripeSyncResult => {
+      if (input.requireDeletingToken !== undefined) {
+        const ownerRow = this.#db.one(
+          "SELECT sub FROM billing_customers WHERE env = ? AND customer_id = ?",
+          input.env,
+          input.customerId,
+        );
+        const guardSub = typeof ownerRow?.sub === "string" ? ownerRow.sub : input.metadataSub ?? null;
+        if (!guardSub) return fail(409, "account_deleting");
+        const userRow = this.#db.one("SELECT deleting_token FROM users WHERE sub = ?", guardSub);
+        if (!userRow || userRow.deleting_token !== input.requireDeletingToken) {
+          return fail(409, "account_deleting");
+        }
+      }
       this.#pruneExpiredPendingTx(now);
       if (input.eventId !== null) {
         const seen = this.#db.one(

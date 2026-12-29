@@ -184,6 +184,7 @@ export class DirectoryMembers {
         added.push(email);
       }
     }
+    this.#assertDeletingInvariants(workspace, workspaceMembersWithDeleting(this.#db, workspace));
     return { joined, joinedSubs, added, already };
   }
 

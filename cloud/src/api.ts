@@ -393,6 +393,7 @@ async function applyStripeSubscriptionObject(
   sub: StripeSubscription,
   eventId: string | null,
   expectedVersion?: number,
+  requireDeletingToken?: string,
 ): Promise<SyncTaskResult> {
   const mapped = priceToPlan(envCfg, sub.price_id);
   return dir.billingApplyStripeSync({
@@ -409,6 +410,7 @@ async function applyStripeSubscriptionObject(
     cancelAtPeriodEnd: sub.cancel_at_period_end,
     endedAt: sub.ended_at,
     ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+    ...(requireDeletingToken !== undefined ? { requireDeletingToken } : {}),
   });
 }
 
@@ -450,11 +452,12 @@ async function syncPrefetchedTerminalSub(
   envName: BillingEnv,
   envCfg: StripeEnvConfig,
   sub: StripeSubscription,
+  requireDeletingToken?: string,
 ): Promise<SyncTaskResult> {
   return serializeSub(envName, sub.id, async () => {
     for (let attempt = 0; attempt <= SYNC_CONFLICT_RETRIES; attempt++) {
       const expectedVersion = await dir.billingSubscriptionVersion(envName, sub.id);
-      const result = await applyStripeSubscriptionObject(dir, envName, envCfg, sub, null, expectedVersion);
+      const result = await applyStripeSubscriptionObject(dir, envName, envCfg, sub, null, expectedVersion, requireDeletingToken);
       if (!result.conflict) return result;
     }
     throw new StripeApiError(502, "stripe_sync_conflict");
@@ -463,14 +466,23 @@ async function syncPrefetchedTerminalSub(
 
 const TERMINAL_STRIPE_STATUSES = new Set(["canceled", "incomplete_expired"]);
 
+function assertKnownStripeSubscriptionStatus(status: string): void {
+  if (!isNonTerminalBillingStatus(status) && !TERMINAL_STRIPE_STATUSES.has(status)) {
+    throw new StripeApiError(502, "stripe_invalid_subscription_status");
+  }
+}
+
 function cancelAndSyncStripeSub(
   dir: DurableObjectStub<Directory>,
   envName: BillingEnv,
   envCfg: StripeEnvConfig,
   userSub: string,
   item: StripeSubscription,
+  onBeforeStripeWrite?: () => void | Promise<void>,
+  requireDeletingToken?: string,
 ): Promise<SyncTaskResult> {
   return serializeSub(envName, item.id, async () => {
+    await onBeforeStripeWrite?.();
     const idempotencyKey = `del-cancel:${userSub}:${item.id}`;
     let canceled: StripeSubscription | null;
     try {
@@ -490,7 +502,7 @@ function cancelAndSyncStripeSub(
     }
     for (let attempt = 0; attempt <= SYNC_CONFLICT_RETRIES; attempt++) {
       const expectedVersion = await dir.billingSubscriptionVersion(envName, item.id);
-      const result = await applyStripeSubscriptionObject(dir, envName, envCfg, terminal, null, expectedVersion);
+      const result = await applyStripeSubscriptionObject(dir, envName, envCfg, terminal, null, expectedVersion, requireDeletingToken);
       if (!result.conflict) return result;
     }
     throw new StripeApiError(502, "stripe_sync_conflict");
@@ -515,6 +527,7 @@ async function verifyBillingBeforeDelete(
   ctx: BillingDeleteContext,
   mode: "delete" | "check",
   onBeforeStripeWrite?: () => void | Promise<void>,
+  requireDeletingToken?: string,
 ): Promise<{ blocked: boolean }> {
   if (ctx.pending.length === 0 && ctx.customers.length === 0) {
     return { blocked: false };
@@ -608,9 +621,7 @@ async function verifyBillingBeforeDelete(
   }
 
   for (const { item } of subsToProcess.values()) {
-    if (!isNonTerminalBillingStatus(item.status) && !TERMINAL_STRIPE_STATUSES.has(item.status)) {
-      throw new StripeApiError(502, "stripe_invalid_subscription_status");
-    }
+    assertKnownStripeSubscriptionStatus(item.status);
   }
 
   // Phase B (delete mode): all preflights succeeded; perform Stripe writes and sync local state.
@@ -628,26 +639,26 @@ async function verifyBillingBeforeDelete(
             const key = `${pending.env}:${refreshed.subscription}`;
             if (!subsToProcess.has(key)) {
               const sub = await getSubscription(envCfg, refreshed.subscription);
+              assertKnownStripeSubscriptionStatus(sub.status);
               subsToProcess.set(key, { envName: pending.env, envCfg, item: sub });
             }
           }
-          await dir.billingClearPendingCheckoutBySession(ctx.sub, pending.env, pending.sessionId);
+          await dir.billingClearPendingCheckoutBySession(ctx.sub, pending.env, pending.sessionId, requireDeletingToken);
           continue;
         }
         if (refreshed.status !== "expired") throw error;
       }
-      await dir.billingClearPendingCheckoutBySession(ctx.sub, pending.env, pending.sessionId);
+      await dir.billingClearPendingCheckoutBySession(ctx.sub, pending.env, pending.sessionId, requireDeletingToken);
     } else {
-      await dir.billingClearPendingCheckoutBySession(ctx.sub, pending.env, pending.sessionId);
+      await dir.billingClearPendingCheckoutBySession(ctx.sub, pending.env, pending.sessionId, requireDeletingToken);
     }
   }
 
   for (const { envName, envCfg, item } of subsToProcess.values()) {
     if (isNonTerminalBillingStatus(item.status)) {
-      await onBeforeStripeWrite?.();
-      await cancelAndSyncStripeSub(dir, envName, envCfg, ctx.sub, item);
+      await cancelAndSyncStripeSub(dir, envName, envCfg, ctx.sub, item, onBeforeStripeWrite, requireDeletingToken);
     } else {
-      await syncPrefetchedTerminalSub(dir, envName, envCfg, item);
+      await syncPrefetchedTerminalSub(dir, envName, envCfg, item, requireDeletingToken);
     }
   }
   return { blocked: false };
@@ -1477,7 +1488,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const deleteToken = crypto.randomUUID();
       const begun = await dir.beginDeleteAccount(sub, deleteToken);
       if (begun.alreadyDeleted) {
-        await env.ACCOUNTS.getByName(sub).erase();
+        await env.ACCOUNTS.getByName(sub).erase(claims.sid);
         return { deleted: true };
       }
       let wroteToStripe = false;
@@ -1485,17 +1496,24 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       try {
         const billingCtx = await readDirectory(env, (d) => d.billingDeleteContext(sub, true, true));
         const config = parseStripeConfig(env);
-        const checked = await verifyBillingBeforeDelete(dir, config, billingCtx, "delete", async () => {
-          await dir.renewDeleteAccount(sub, deleteToken);
-          wroteToStripe = true;
-        });
+        const checked = await verifyBillingBeforeDelete(
+          dir,
+          config,
+          billingCtx,
+          "delete",
+          async () => {
+            await dir.renewDeleteAccount(sub, deleteToken);
+            wroteToStripe = true;
+          },
+          deleteToken,
+        );
         if (checked.blocked) fail(409, "active_subscription");
         ({ appleTokens } = await dir.deleteAccount(sub, deleteToken));
       } catch (error) {
         await dir.releaseDeleteAccount(sub, deleteToken, wroteToStripe || begun.wasDeleting).catch(() => {});
         throw error;
       }
-      await env.ACCOUNTS.getByName(sub).erase();
+      await env.ACCOUNTS.getByName(sub).erase(claims.sid);
       // (the workspaces it was alone in went with it, and their L4ES tokens to give back; the minute cron retries)
       await revokeRetiredBestEffort(env);
       for (const sealed of appleTokens) {

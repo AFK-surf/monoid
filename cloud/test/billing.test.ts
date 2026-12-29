@@ -2019,6 +2019,11 @@ test("R3 review fixes: fencing token after lease takeover, 3-owner invariant, in
       { ok: false, status: 409, error: "account_deleting" },
     );
     assert.equal((await uNew("GET", "/v1/me")).status, 200);
+    // Recreated account must have zero billing state leaked back by stalled R1.
+    assert.equal(await dir.billingCustomer(uNewTokens.subject, "live"), null);
+    const uNewStatus = (await (await uNew("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(uNewStatus.subscription, null);
+    assert.equal(uNewStatus.can_manage, false);
 
     // 2. 3 owners (A/B/C): A and B both start deleting; C leaving OR demoting self fails 409 account_deleting.
     const aTokens = await h.login("r3-o-a");
@@ -2116,6 +2121,94 @@ test("R3 review fixes: fencing token after lease takeover, 3-owner invariant, in
     assert.equal(await dir.userDeletingAt(unkTokens.subject), null);
     h.stripe!.setInterceptor(null);
     void uSub;
+  } finally {
+    await h.close();
+  }
+});
+
+test("R4 review fixes: erase(expectedSid) fencing, batch deleting owners rollback, and write-boundary requireDeletingToken", async () => {
+  const h = await harness({ stripe: true });
+  try {
+    const dir = (await h.object("DIRECTORY", "primary")) as any;
+    const admin = h.as(await h.login("alice"), "admin");
+
+    // 1. erase(expectedSid) no-ops when old session is gone so a stalled R1 cannot wipe a recreated account.
+    const erTokens = await h.login("r4-erase");
+    const er1 = h.as(erTokens);
+    const er1Sid = (JSON.parse(Buffer.from(erTokens.access_token.split(".")[1]!, "base64url").toString("utf8")) as { sid: string }).sid;
+    assert.ok(er1Sid);
+    // Simulate R1 having committed deleteAccount locally before pausing ahead of ACCOUNTS.erase(er1Sid).
+    await dir.deleteAccount(erTokens.subject);
+    // R2 retries DELETE /v1/me -> hits alreadyDeleted branch -> erases er1Sid.
+    const er2Res = await er1("DELETE", "/v1/me");
+    assert.equal(er2Res.status, 200);
+    assert.deepEqual(await er2Res.json(), { deleted: true });
+    assert.equal((await er1("GET", "/v1/me")).status, 401);
+    // User re-registers with same sub and gets a brand new session.
+    const erNewTokens = await h.login("r4-erase");
+    assert.equal(erNewTokens.subject, erTokens.subject);
+    const erNew = h.as(erNewTokens);
+    assert.equal((await erNew("GET", "/v1/me")).status, 200);
+    // Stalled R1 resumes and calls erase(er1Sid): must be a no-op!
+    const erAcc = (await h.object("ACCOUNTS", erTokens.subject)) as { erase(expectedSid?: string): Promise<void> };
+    await erAcc.erase(er1Sid);
+    assert.equal((await erNew("GET", "/v1/me")).status, 200, "stale erase(oldSid) must not wipe recreated account");
+
+    // 7. R4: adminCreateWorkspace adding two deleting owners simultaneously fails 409 account_deleting and rolls back workspace.
+    const d1Tokens = await h.login("r4-d1");
+    const d2Tokens = await h.login("r4-d2");
+    await dir.beginDeleteAccount(d1Tokens.subject, "tok-d1");
+    await dir.beginDeleteAccount(d2Tokens.subject, "tok-d2");
+    const beforeWs = ((await (await admin("GET", "/v1/admin/workspaces")).json()) as { workspaces: unknown[] }).workspaces.length;
+    assert.deepEqual(
+      await errOf(await admin("POST", "/v1/admin/workspaces", {
+        name: "DualDeletingOwners",
+        owners: ["r4-d1@example.test", "r4-d2@example.test"],
+        members: 5,
+        stations: 5,
+      })),
+      [409, "account_deleting"],
+    );
+    const afterWs = ((await (await admin("GET", "/v1/admin/workspaces")).json()) as { workspaces: unknown[] }).workspaces.length;
+    assert.equal(afterWs, beforeWs, "failed adminCreateWorkspace must roll back workspace row");
+    await dir.releaseDeleteAccount(d1Tokens.subject, "tok-d1", false);
+    await dir.releaseDeleteAccount(d2Tokens.subject, "tok-d2", false);
+
+    // 8. R4: requireDeletingToken guards billingApplyStripeSync and billingClearPendingCheckoutBySession at write boundary.
+    const gTokens = await h.login("r4-guard");
+    const g = h.as(gTokens);
+    const gCo = (await (await g("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const gSub = h.stripe!.completeCheckout("live", gCo.session_id);
+    const syncGuard = await dir.billingCallOutcome("billingApplyStripeSync", [{
+      env: "live",
+      eventId: null,
+      subscriptionId: gSub.id,
+      customerId: gSub.customer,
+      metadataSub: gTokens.subject,
+      plan: "pro",
+      interval: "month",
+      status: "canceled",
+      currentPeriodEnd: null,
+      cancelAt: null,
+      cancelAtPeriodEnd: false,
+      endedAt: h.now(),
+      requireDeletingToken: "wrong-token",
+    }]);
+    assert.deepEqual(
+      { ok: syncGuard.ok, status: syncGuard.status, error: syncGuard.error },
+      { ok: false, status: 409, error: "account_deleting" },
+    );
+    const clearGuard = await dir.billingCallOutcome("billingClearPendingCheckoutBySession", [
+      gTokens.subject,
+      "live",
+      gCo.session_id,
+      "wrong-token",
+    ]);
+    assert.deepEqual(
+      { ok: clearGuard.ok, status: clearGuard.status, error: clearGuard.error },
+      { ok: false, status: 409, error: "account_deleting" },
+    );
+    assert.ok(await dir.billingPendingCheckout(gTokens.subject, "live"), "rejected clear must leave pending checkout intact");
   } finally {
     await h.close();
   }

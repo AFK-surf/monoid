@@ -941,8 +941,8 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#billing.releasePendingCheckout(sub, env, leaseId);
   }
 
-  billingClearPendingCheckoutBySession(sub: string, env: BillingEnv, sessionId: string): void {
-    this.#billing.clearPendingCheckoutBySession(sub, env, sessionId);
+  billingClearPendingCheckoutBySession(sub: string, env: BillingEnv, sessionId: string, requireDeletingToken?: string): void {
+    this.#billing.clearPendingCheckoutBySession(sub, env, sessionId, requireDeletingToken);
   }
 
   billingClearPendingCheckout(sub: string, env: BillingEnv, sessionId?: string): void {
