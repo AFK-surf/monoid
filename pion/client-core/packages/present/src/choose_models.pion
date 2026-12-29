@@ -1297,6 +1297,7 @@ pub fn borrowable_options(
   make_lent : Option[(String, base_codec::Json, base_codec::Json, Array[String]) -> Array[base_codec::Json]] = None,
   order : Option[BorrowOrder] = None,
   overview_of : Option[(String) -> base_codec::Json] = None,
+  station_prep : Option[(ChooseStation, base_codec::Json) -> BorrowStationPrep] = None,
 ) -> Array[base_codec::Json] {
   let mut self_st : Option[ChooseStation] = None
   for i in 0..<stations.length() {
@@ -1318,6 +1319,7 @@ pub fn borrowable_options(
     None => me.overview
   }
   let own_here = copies_here_map(self_ov)
+  let avail_borrowable = base_codec::json_str("borrowable")
   let out : Array[base_codec::Json] = []
   for i in 0..<stations.length() {
     let s = stations[i]
@@ -1328,64 +1330,51 @@ pub fn borrowable_options(
       Some(f) => f(s.station)
       None => s.overview
     }
-    if !cj_true(ov, "sharing") {
+    let prep = match station_prep {
+      Some(f) => f(s, ov)
+      None => make_borrow_station_prep(s, ov, lang)
+    }
+    if !prep.sharing || prep.profiles.length() == 0 {
       continue
     }
-    let mark = station_mark_of(Some(s), s.name)
-    let from_text = base_codec::json_str(i18n::tr(lang, "core-views.models.on_station", args=[("station", s.name)]))
-    let from_name = base_codec::json_str(s.name)
-    let profiles = available_profiles_of(ov)
-    for j in 0..<profiles.length() {
-      let p = profiles[j]
-      if !profile_lent_map(p, own_here) {
+    let mark = prep.mark
+    let from_text = prep.from_text
+    let from_name = prep.from_name
+    // `taken` only grows during a scan, so a model group with zero fresh entries stays empty for this station.
+    let empty_groups : Array[Bool] = []
+    for _g in 0..<prep.key_groups.length() {
+      empty_groups.push(false)
+    }
+    for j in 0..<prep.profiles.length() {
+      let pp = prep.profiles[j]
+      if empty_groups[pp.model_group] {
         continue
       }
-      let p_rts = ch_strings(cj_arr(p, "runtimes"))
-      if p_rts.length() == 0 {
-        continue
-      }
-      match runtime {
-        Some(r) => if !ch_has(p_rts, r) { continue }
+      match pp.share_id {
+        Some(id) => if own_here.contains(id) { continue }
         None => ()
       }
+      match runtime {
+        Some(r) => if !ch_has(pp.runtimes, r) { continue }
+        None => ()
+      }
+      let mg = prep.key_groups[pp.model_group]
       let fresh : Array[String] = []
-      let ms = cj_arr(p, "models")
-      for m_idx in 0..<ms.length() {
-        match ms[m_idx] {
-          base_codec::Json::Str(m) => if !taken.contains(model_key(m)) {
-            fresh.push(m)
-          }
-          _ => ()
+      for m_idx in 0..<mg.raws.length() {
+        if !taken.contains(mg.keys[m_idx]) {
+          fresh.push(mg.raws[m_idx])
         }
       }
       if fresh.length() == 0 {
+        empty_groups[pp.model_group] = true
         continue
       }
-      let share = cj_at(p, "share")
-      let plan = match cj_get(p, "planText") {
-        Some(base_codec::Json::Str(pt)) => pt
-        _ => profile_plan_text(p, lang)
-      }
+      let p = pp.raw
       let lone = match make_lent {
         Some(f) => f(s.station, ov, p, fresh)
         None => station_models(cj_with(ov, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(fresh))])), now, lang, include_accounts=false, sort=false)
       }
-      let shared = cj_string(share, "id").is_some() && cj_string(share, "role") == Some("host")
-      let allow_said = cj_null(share, "allow")
-      let allow = cj_at(share, "allow")
-      let borrow : Array[(String, base_codec::Json)] = [
-        ("station", base_codec::json_str(s.station)),
-        ("stationName", base_codec::json_str(s.name)),
-        ("profile", base_codec::json_str(match cj_string(p, "id") { Some(x) => x; None => "" })),
-        ("profileName", base_codec::json_str(match cj_string(p, "name") { Some(x) => x; None => "" })),
-      ]
-      if plan.length() > 0 {
-        borrow.push(("planText", base_codec::json_str(plan)))
-      }
-      borrow.push(("subscription", base_codec::json_bool(cj_string(cj_at(p, "access"), "kind") == Some("subscription"))))
-      borrow.push(("pending", base_codec::json_bool(shared && allow_said)))
-      borrow.push(("allow", ch_str_arr(if shared { ch_strings(cj_arr_of(allow)) } else { [] })))
-      let borrowing = base_codec::json_obj(borrow)
+      let borrowing = pp.borrowing
       for k in 0..<lone.length() {
         let o = lone[k]
         let o_rts = if runtime.is_some() { ch_strings(cj_arr(o, "runtimes")) } else { [] }
@@ -1419,7 +1408,7 @@ pub fn borrowable_options(
             _ => fields.push(pair)
           }
         }
-        fields.push(("availability", base_codec::json_str("borrowable")))
+        fields.push(("availability", avail_borrowable))
         fields.push(("from", from_name))
         fields.push(("fromStation", mark))
         fields.push(("fromText", from_text))

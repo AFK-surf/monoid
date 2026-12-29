@@ -313,6 +313,7 @@ fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : 
       self.choose_lent_models(st, ov, p, fr, sort=false)
     }),
     overview_of=Some(fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }),
+    station_prep=Some(fn(s : present::ChooseStation, ov : base_codec::Json) -> present::BorrowStationPrep { self.choose_borrow_station_prep(s, ov) }),
   )
   for i in 0..<more.length() {
     out.push(more[i])
@@ -1098,6 +1099,31 @@ fn same_borrow_stations(a : Array[present::ChooseStation], b : Array[present::Ch
   true
 }
 
+fn ClientCore::choose_borrow_station_prep(
+  self : ClientCore,
+  s : present::ChooseStation,
+  ov : base_codec::Json,
+) -> present::BorrowStationPrep {
+  match self.choose.borrow_station_prep.get(s.station) {
+    Some(c) if c.lang == self.lang && c.name == s.name && c.emoji == s.emoji && c.icon == s.icon && physical_equal(c.raw_ov, ov) =>
+    return c.prep
+    _ => ()
+  }
+  let prep = present::make_borrow_station_prep(s, ov, self.lang)
+  if !self.choose.borrow_station_prep.contains(s.station) && self.choose.borrow_station_prep.length() >= CHOOSE_BORROW_PREP_CAP {
+    self.choose.borrow_station_prep.clear()
+  }
+  self.choose.borrow_station_prep.set(s.station, ChooseBorrowStationPrep::{
+    lang: self.lang,
+    name: s.name,
+    emoji: s.emoji,
+    icon: s.icon,
+    raw_ov: ov,
+    prep,
+  })
+  prep
+}
+
 fn ClientCore::choose_borrowable(
   self : ClientCore,
   scope_ws : String,
@@ -1145,6 +1171,7 @@ fn ClientCore::choose_borrowable(
       reads.push((st, ov))
       ov
     }),
+    station_prep=Some(fn(s : present::ChooseStation, ov : base_codec::Json) -> present::BorrowStationPrep { self.choose_borrow_station_prep(s, ov) }),
   )
   if self.choose.borrow_made.length() >= 64 { self.choose.borrow_made.clear() }
   self.choose.borrow_made.set(key, ChooseBorrowMade::{ minute, lang: self.lang, runtime, own: keys, stations, order, reads, list })
