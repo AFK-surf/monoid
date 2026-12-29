@@ -145,16 +145,23 @@ fn stop_in_store(t : sql_db::Db, owner : TurnOwner, key : String, thread : Int64
   Ok(StoppedInStore::{ waited, dropped, kept, told: owner.failover.turn_ends.stops_told.get(key) == Some(asked) })
 }
 
-// Whether message `(thread, n)` of `key` still waits as the `cmd` it was asked for as. Changed on its platform since, it is
-// what it says now: the inbox is looked at again for it, and for those asked for after it, in turn. Not read, all are asked
-// for again, as where the store does not take one (`take_thread_command`).
+// The commands of `b` that a look at the inbox asks for now, in turn: those it begins with, else the first of those behind its
+// messages, for where these are held (`deliver_pending_with`).
+fn thread_commands_now(owner : TurnOwner, key : String, b : InputBatch) -> Array[(InputMark, ThreadCommand)] {
+  let now : Array[(InputMark, ThreadCommand)] = []
+  for c in b.commands { if thread_command_ready(owner, key, c.1) { now.push(c) } }
+  if b.commands.length() == 0 && b.behind.length() > 0 && thread_command_ready(owner, key, b.behind[0].1) { now.push(b.behind[0]) }
+  now
+}
+
+// Whether message `(thread, n)` of `key` is still the first to be done there, as the `cmd` it was asked for as. It and what
+// came before it may have been changed on their platform since: each is what it says now, and a `-stop` done before a command
+// that goes first would let go of it. So the inbox is looked at again, for all of them that were asked for, in turn. Not
+// read, they are asked for again, as where the store does not take one (`take_thread_command`).
 fn thread_command_stands(db : sql_db::Db, owner : TurnOwner, key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Bool {
-  let read = waiting_batch(db, owner, key)
-  if read is Ok(Some(b)) {
-    for commands in [b.commands, b.behind] { for c in commands {
-      if station_store::json_i64(c.0.thread) == Some(thread) && station_store::json_i64(c.0.n) == Some(n) && thread_command_name(c.1) == thread_command_name(cmd) { return true }
-    } }
-  }
+  let read = waiting_batch(db, owner, key, active=owner.active)
+  let now = match read { Ok(Some(b)) => thread_commands_now(owner, key, b); _ => [] }
+  if now.length() > 0 && station_store::json_i64(now[0].0.thread) == Some(thread) && station_store::json_i64(now[0].0.n) == Some(n) && thread_command_name(now[0].1) == thread_command_name(cmd) { return true }
   owner.rooms.drop_thread_commands(key)
   if read.is_ok() { owner.inbox_changed = true } else { look_failed(owner) }
   false
@@ -162,7 +169,7 @@ fn thread_command_stands(db : sql_db::Db, owner : TurnOwner, key : String, cmd :
 
 // `cmd`, message `(thread, n)`, asked of session `key`, done now.
 fn run_thread_command(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, jobs : station_jobs::JobManager, key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
-  if !thread_command_ready(owner, key, cmd) || !thread_command_stands(db, owner, key, cmd, thread, n) { return }
+  if !thread_command_stands(db, owner, key, cmd, thread, n) { return }
   let at = clock_now_ms(w)
   let mut ended : Option[StoppedInStore] = None
   let end = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { ended = Some(stop_in_store(t, owner, key, thread, n, at)?); Ok(()) }

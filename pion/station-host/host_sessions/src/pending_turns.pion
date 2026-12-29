@@ -1090,8 +1090,9 @@ fn deliver_pending_with(
     // (hub.ts `deliver`: done as it is delivered). Asked of the actor (`on_command`), which takes each as delivered as
     // it does it (`take_thread_command`): until then it waits, asked again each round; nothing else of the session is
     // given before they are.
-    let ask = fn(c : (InputMark, ThreadCommand)) -> Unit { match on_command { Some(f) if thread_command_ready(owner, key, c.1) => f(key, c.1, c.0); _ => () } }
-    if batch.commands.length() > 0 { for c in batch.commands { ask(c) }; continue }
+    let asked = thread_commands_now(owner, key, batch)
+    let ask = fn() -> Unit { if let Some(f) = on_command { for c in asked { f(key, c.1, c.0) } } }
+    if batch.commands.length() > 0 { ask(); continue }
     if places && !cap_place_taken(db, owner, key) { continue }
     if owner.failover.handoff_in_flight.contains(key) { held("handoff"); continue }
     // (nothing is given it while the store has yet to note what its agent has, or that is given again: messages, choices,
@@ -1099,9 +1100,8 @@ fn deliver_pending_with(
     if owner.failover.owed.owes_given(key) { continue }
     // (what is held is given in no order: a command after it waits for nothing, one a look as each came)
     let behind = batch.behind
-    let stays = fn() -> Unit { if behind.length() > 0 { ask(behind[0]) } }
     // (what a turn given up on may have read stays: held_said.pion)
-    let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => { stays(); continue } }
+    let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => { ask(); continue } }
     let newest = batch.newest()
     // (a notice come since joins what is held with a turn given up on, as long as that one may be at work: `turn_gone`.
     // Anything else come since gives it all: it is held so no more, wherever this look leaves it)
@@ -1115,7 +1115,7 @@ fn deliver_pending_with(
       _ => ()
     }
     // (what 取消 left waits for a person: retry_now.pion)
-    if key != pressed && (match hold_left(db, owner, key, batch) { Ok(false) => false; Ok(true) => { stays(); true }; Err(_) => { look_failed(owner); true } }) { continue }
+    if key != pressed && (match hold_left(db, owner, key, batch) { Ok(false) => false; Ok(true) => { ask(); true }; Err(_) => { look_failed(owner); true } }) { continue }
     if !hydrate_restored_retry_wait(db, owner, key, newest, batch=Some(batch)) { continue }
     let failed_held = match owner.failed_input.get(key) {
       Some(held_newest) => held_newest == newest || (owner.notices.failed.contains(key) && batch.newest_said() != "[[]," && held_newest.starts_with(batch.newest_said()))
@@ -1123,7 +1123,7 @@ fn deliver_pending_with(
     }
     if failed_held {
       let defer_wake = behind.length() == 0 && batch.has_deferred_human && !held_unanswered(owner, key) && (match deferred_human_wakes(db, owner, key) { Ok(b) => b; Err(_) => { look_failed(owner); false } })
-      if wakes_failed(db, owner, key) || defer_wake { clear_failed_input(owner, key) } else { stays(); continue }
+      if wakes_failed(db, owner, key) || defer_wake { clear_failed_input(owner, key) } else { ask(); continue }
     }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(s, row) => { held("files"); continue }; _ => () }
     match on_stopped { Some(say) if batch.person.is_some() && owner.rooms.held(key) => say(key, batch.human_at); _ => () }
@@ -1272,7 +1272,7 @@ fn deliver_pending_with(
             commit_turn_notes(db, key, next_told)
           }
           // (it failed at once, so what it was to be given is held from now on)
-          Ok(false) => if owner.failed_input.get(key) == Some(newest) { stays() }
+          Ok(false) => if owner.failed_input.get(key) == Some(newest) { ask() }
           Err(err) => fails(err)
         }
       }

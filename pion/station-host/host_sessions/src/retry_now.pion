@@ -33,9 +33,10 @@ import "station_store"
 // - Where that try ends for good, with the chat's context or the chat archived, what was held for it is given with the next
 //   look at the inbox, but for what a turn given up on left (`held_as_wait_ends`).
 
-// What the next look at the inbox would find there for `key`, one made once the edits of an older store are indexed.
-fn waiting_batch(db : sql_db::Db, owner : TurnOwner, key : String, walked~ : Map[Int64, Map[Int64, String]] = Map::new()) -> Result[Option[InputBatch], sql_db::SqlError] {
-  let (batches, _) = inbox_batches(db, owner.notices, None, Map::new(), Map::new(), "", None, owner.failover.held_runners, asked=key, walked~, given=owner.failover.owed.given_refs())?
+// What the next look at the inbox would find there for `key`, one made once the edits of an older store are indexed. `active`:
+// what those turns were given and have yet to read is left out, as that look leaves it; else it is as if they were over.
+fn waiting_batch(db : sql_db::Db, owner : TurnOwner, key : String, walked~ : Map[Int64, Map[Int64, String]] = Map::new(), active~ : Map[String, Running] = Map::new()) -> Result[Option[InputBatch], sql_db::SqlError] {
+  let (batches, _) = inbox_batches(db, owner.notices, None, active, Map::new(), "", None, owner.failover.held_runners, asked=key, walked~, given=owner.failover.owed.given_refs())?
   Ok(if batches.length() > 0 { Some(batches[0]) } else { None })
 }
 
