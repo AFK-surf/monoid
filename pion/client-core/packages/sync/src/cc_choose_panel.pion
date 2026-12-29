@@ -121,9 +121,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       here_options
     }
   } else {
-    let preloaded = [false]
+    let borrow_stage = [0]
     any_borrowable = full && !is_hub && present::has_borrowable_options_lazy(stations, station, borrow_ov(station), own, fixed_rt, fn(st : String) -> base_codec::Json {
-      self.choose_borrow_overview_lazy(station, stations, st, preloaded, edited)
+      self.choose_borrow_overview_lazy(station, stations, st, borrow_stage, edited)
     })
     here_options
   }

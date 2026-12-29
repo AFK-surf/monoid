@@ -304,6 +304,7 @@ fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : 
   let overview = self.choose_model_overview_or_null(station)
   let out = if agg.is_some() { own } else { present::sourced_options(own, overview, stations, self.lang) }
   let edited = self.profile_edit_stations()
+  self.preload_borrow_overviews(station, stations)
   let more = present::borrowable_options(
     stations,
     station,

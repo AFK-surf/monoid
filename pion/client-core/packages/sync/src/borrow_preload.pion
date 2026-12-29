@@ -9,21 +9,15 @@ import "present"
 import "sql"
 import "store"
 
-/// The lenders `present::borrowable_options(stations, here, …)` reads (online, not joined, as protected as `here`,
-/// `here` itself left out) whose overview is kept of none yet, read at once where they are two or more. Nothing is
-/// kept on a read-only connection (it sees no other's writes) or where a statement fails (each read alone, as before).
-fn ClientCore::preload_borrow_overviews(self : ClientCore, here : String, stations : Array[present::ChooseStation]) -> Unit {
-  if self.db.is_read_only() || stations.length() < 2 || !self.db.verified_tables.contains("station_fit") { return }
+/// Online, non-joined lenders matching `here`'s protection without a cached borrow overview.
+fn ClientCore::borrow_lenders(self : ClientCore, here : String, stations : Array[present::ChooseStation]) -> Array[String] {
   let mut me : Option[present::ChooseStation] = None
   for s in stations {
-    if s.station == here {
-      me = Some(s)
-      break
-    }
+    if s.station == here { me = Some(s); break }
   }
   let unprotected = match me {
-    Some(s) => if s.joined { return } else { s.unprotected }
-    None => return
+    Some(s) => if s.joined { return [] } else { s.unprotected }
+    None => return []
   }
   self.sync_overview_cache()
   self.sync_borrow_cache()
@@ -36,8 +30,14 @@ fn ClientCore::preload_borrow_overviews(self : ClientCore, here : String, statio
     if self.overview_cache.borrow_overviews.contains(st) || !self.can_read_station_key(st, "chats:" + st) { continue }
     lenders.push(st)
   }
-  if lenders.length() < 2 { return }
-  self.preload_profiled_overviews(lenders, fit=true)
+  lenders
+}
+
+/// Read cold lenders together when two or more exist; skip on read-only handles or SQL errors.
+fn ClientCore::preload_borrow_overviews(self : ClientCore, here : String, stations : Array[present::ChooseStation]) -> Unit {
+  if self.db.is_read_only() || stations.length() < 2 || !self.db.verified_tables.contains("station_fit") { return }
+  let lenders = self.borrow_lenders(here, stations)
+  if lenders.length() >= 2 { self.preload_profiled_overviews(lenders, fit=true) }
 }
 
 /// Only preload stations that the choice can read. Each lookup still checks access and records its dependency.
@@ -222,25 +222,14 @@ fn ClientCore::preload_station_row_addrs(self : ClientCore, stations : Array[Str
 /// Resolve negative answers together. Read a sharing lender only when the lazy search reaches it.
 fn ClientCore::preload_borrow_lazy(self : ClientCore, here : String, stations : Array[present::ChooseStation]) -> Unit {
   if !self.db.verified_tables.contains("station_fit") || self.db.is_read_only() || self.profile_models.edits.length() > 0 || self.profile_puts_shown() { return }
-  self.sync_overview_cache()
-  self.sync_borrow_cache()
+  let lenders = self.borrow_lenders(here, stations)
+  if lenders.length() == 0 { return }
   let cache = self.overview_cache
-  let seen : Map[String, Bool] = Map::new()
-  let asked : Array[String] = []
   let fits : Array[String] = []
-  for s in stations {
-    let st = s.station
-    if st == here || st.length() == 0 || seen.contains(st) || cache.borrow_overviews.contains(st) || !self.can_read_station_key(st, "chats:" + st) { continue }
-    seen.set(st, true)
-    asked.push(st)
-    if !cache.fit_readable.contains(st) { fits.push(st) }
-  }
-  if asked.length() == 0 { return }
-  if fits.length() == 1 {
-    let _ = self.borrow_fit_after_sync(fits[0])
-  } else if fits.length() > 1 && !self.preload_fits(fits) { return }
+  for st in lenders { if !cache.fit_readable.contains(st) { fits.push(st) } }
+  if fits.length() == 1 { let _ = self.borrow_fit_after_sync(fits[0]) } else if fits.length() > 1 && !self.preload_fits(fits) { return }
   let addrs : Array[base_codec::Json] = []
-  for st in asked {
+  for st in lenders {
     if cache.fit_readable.get(st) == Some(Some(false)) {
       if cache.borrow_overviews.length() >= 512 { cache.borrow_overviews.clear() }
       cache.borrow_overviews.set(st, base_codec::Json::Null)
@@ -290,21 +279,24 @@ fn ClientCore::preload_liked_profiles(self : ClientCore, stations : Array[String
   }
 }
 
-/// Batch negative answers only when the search reaches a cold station.
+/// Batch negative answers on the first cold lender, then batch profiles if the search reaches a second.
 fn ClientCore::choose_borrow_overview_lazy(
   self : ClientCore,
   here : String,
   stations : Array[present::ChooseStation],
   st : String,
-  preloaded : Array[Bool],
+  stage : Array[Int],
   edited : Option[Map[String, Bool]],
 ) -> base_codec::Json {
-  if !preloaded[0] {
+  if stage[0] < 3 && st.length() > 0 && self.can_read_station_key(st, "chats:" + st) {
     self.sync_borrow_cache()
-    let cache = self.overview_cache
-    if !cache.borrow_overviews.contains(st) && !cache.profiled_overviews.contains(st) && !(cache.scope_depth > 0 && (cache.profiled.contains(st) || cache.full.contains(st))) {
-      preloaded[0] = true
-      self.preload_borrow_lazy(here, stations)
+    let c = self.overview_cache
+    let cold = fn() -> Bool { !c.borrow_overviews.contains(st) && !c.profiled_overviews.contains(st) && !(c.scope_depth > 0 && (c.profiled.contains(st) || c.full.contains(st))) }
+    if cold() {
+      if stage[0] == 0 { stage[0] = 1; self.preload_borrow_lazy(here, stations) }
+      if cold() {
+        if stage[0] == 1 { stage[0] = 2 } else if stage[0] == 2 { stage[0] = 3; self.preload_borrow_overviews(here, stations) }
+      }
     }
   }
   self.choose_borrow_overview_with(st, edited)
