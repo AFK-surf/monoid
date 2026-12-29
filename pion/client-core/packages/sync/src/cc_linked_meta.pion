@@ -42,10 +42,11 @@ let LINKED_META_KEYS_HELD : Int = 1024
 /// none too, so a link of it no `chat` row names asks nothing), at most `LINKED_META_STATIONS_HELD`; of a station
 /// keeping more, each target asked by key (`None`: kept nothing), at most `LINKED_META_KEYS_HELD`, the first held let
 /// go of first. Stations and targets not held are read together in one statement (`read_linked_meta_bounded`).
+let LINKED_META_TABLES : Array[String] = [store::CHAT_LINKED_META]
+
 struct LinkedMetaKept {
-  mut db_id : Int
-  mut gen : Int64
-  mut losses : Int64
+  mut db : Option[sql::Sql]
+  guard_ : store::DbGuard
   mut stations : Map[String, Option[Map[String, store::ChatLinkedMeta]]]
   mut keys : Map[String, Option[store::ChatLinkedMeta]]
   mut order : Array[String]
@@ -53,13 +54,16 @@ struct LinkedMetaKept {
 }
 
 fn LinkedMetaKept::new() -> LinkedMetaKept {
-  LinkedMetaKept::{ db_id: -1, gen: -1L, losses: -1L, stations: Map::new(), keys: Map::new(), order: [], head: 0 }
+  LinkedMetaKept::{ db: None, guard_: store::DbGuard::new(LINKED_META_TABLES), stations: Map::new(), keys: Map::new(), order: [], head: 0 }
+}
+
+fn LinkedMetaKept::same_db(self : LinkedMetaKept, db : sql::Sql) -> Bool {
+  match self.db { Some(d) => physical_equal(d, db); None => false }
 }
 
 fn LinkedMetaKept::clear(self : LinkedMetaKept) -> Unit {
-  self.db_id = -1
-  self.gen = -1L
-  self.losses = -1L
+  self.db = None
+  self.guard_.clear()
   self.stations = Map::new()
   self.keys = Map::new()
   self.order = []
@@ -68,22 +72,24 @@ fn LinkedMetaKept::clear(self : LinkedMetaKept) -> Unit {
 
 /// What is held let go of where it no longer stands on `db`; false where nothing may be held of it.
 fn LinkedMetaKept::settle(self : LinkedMetaKept, db : sql::Sql) -> Bool {
-  if db.is_closed() || !store::row_cache_trusted(db) {
+  if !self.same_db(db) {
     self.clear()
-    return false
   }
-  let gen = db.table_generation(store::CHAT_LINKED_META)
-  let losses = db.soon_rollback_count()
-  if self.db_id != db.id || self.gen != gen || self.losses != losses {
-    self.stations = Map::new()
-    self.keys = Map::new()
-    self.order = []
-    self.head = 0
-    self.db_id = db.id
-    self.gen = gen
-    self.losses = losses
+  match self.guard_.settle(db) {
+    store::DbSettle::Unusable => {
+      self.clear()
+      false
+    }
+    store::DbSettle::Reset => {
+      self.stations = Map::new()
+      self.keys = Map::new()
+      self.order = []
+      self.head = 0
+      self.db = Some(db)
+      true
+    }
+    store::DbSettle::Kept => true
   }
-  true
 }
 
 /// What is held of target `k` (`station \u{1} req_id`) of `station`: `Some(kept)` where its station is held whole or
@@ -126,7 +132,12 @@ fn LinkedMetaKept::advance_over_put(
   gen_after : Int64,
   losses : Int64,
 ) -> Unit {
-  if self.db_id != db.id || self.gen != gen_before || self.losses != losses || gen_after <= gen_before {
+  if !self.same_db(db) || gen_before < 0L || gen_after <= gen_before || self.guard_.losses != losses {
+    return
+  }
+  let now_g = store::DbGuard::new(LINKED_META_TABLES)
+  let _ = now_g.settle(db)
+  if !now_g.is_valid() || now_g.gen_at(0) != gen_after || !self.guard_.carry(db, 0, gen_before, gen_after) {
     return
   }
   match self.stations.get(st) {
@@ -150,7 +161,6 @@ fn LinkedMetaKept::advance_over_put(
       }
     }
   }
-  self.gen = gen_after
 }
 
 /// Of `ask`, what `chat_linked_meta` keeps (by `station \u{1} req_id`, none where it keeps nothing), of what is held
@@ -189,8 +199,8 @@ fn ClientCore::linked_meta_kept_read(self : ClientCore, ask : Array[(String, Str
   if by_key.length() == 0 {
     return Some(out)
   }
-  let gen = db.table_generation(store::CHAT_LINKED_META)
-  let losses = db.soon_rollback_count()
+  let pre = store::DbGuard::new(LINKED_META_TABLES)
+  let _ = pre.settle(db)
   let read = if whole.length() == 0 {
     match store::read_linked_meta_many(db, by_key) {
       sql::SqlResult::Ok(m) => store::LinkedMetaBounded::{ stations: Map::new(), targets: m }
@@ -202,7 +212,7 @@ fn ClientCore::linked_meta_kept_read(self : ClientCore, ask : Array[(String, Str
       sql::SqlResult::Err(_) => return None
     }
   }
-  let stands = gen == db.table_generation(store::CHAT_LINKED_META) && losses == db.soon_rollback_count()
+  let stands = pre.is_valid() && physical_equal(db, self.db) && pre.is_current(db) && kept.same_db(db) && kept.guard_.is_current(db)
   if stands && whole.length() > 0 {
     if kept.stations.length() + whole.length() > LINKED_META_STATIONS_HELD {
       kept.stations = Map::new()
@@ -310,22 +320,39 @@ fn ClientCore::linked_meta_draw(self : ClientCore, memo : DrawReads, unresolved 
   if unresolved.length() == 0 || !db.verified_tables.contains(store::CHAT_LINKED_META) {
     return
   }
-  let gen = db.table_generation(store::CHAT_LINKED_META)
-  if memo.linked_meta_gen != gen || memo.linked_meta_db != db.id {
+  let same = match memo.linked_meta_db { Some(d) => physical_equal(d, db); None => false }
+  let can_memo = if same && memo.linked_meta_guard.is_current(db) {
+    true
+  } else {
     memo.linked_meta.clear()
-    memo.linked_meta_gen = gen
-    memo.linked_meta_db = db.id
+    memo.linked_meta_db = None
+    if memo.linked_meta_guard.settle(db) is store::DbSettle::Unusable {
+      false
+    } else {
+      memo.linked_meta_db = Some(db)
+      true
+    }
   }
   let ask : Array[(String, String)] = []
   for p in unresolved {
-    if !memo.linked_meta.contains(p.0 + "\u{1}" + p.1) { ask.push(p) }
+    if !can_memo || !memo.linked_meta.contains(p.0 + "\u{1}" + p.1) { ask.push(p) }
   }
+  let mut freshly : Option[Map[String, Option[store::ChatLinkedMeta]]] = None
   if ask.length() > 0 {
     match self.linked_meta_kept_read(ask) {
-      Some(kept) => { for p in ask {
-        let k = p.0 + "\u{1}" + p.1
-        memo.linked_meta.set(k, kept.get(k).unwrap_or(None))
-      } }
+      Some(kept) => {
+        freshly = Some(kept)
+        if can_memo && physical_equal(db, self.db) && memo.linked_meta_guard.is_current(self.db) {
+          for p in ask {
+            let k = p.0 + "\u{1}" + p.1
+            memo.linked_meta.set(k, kept.get(k).unwrap_or(None))
+          }
+        } else if can_memo {
+          memo.linked_meta.clear()
+          memo.linked_meta_db = None
+          memo.linked_meta_guard.clear()
+        }
+      }
       // (nothing said of them, nor asked: read again as the page is drawn again)
       None => return
     }
@@ -334,7 +361,11 @@ fn ClientCore::linked_meta_draw(self : ClientCore, memo : DrawReads, unresolved 
   let fetch : Array[(String, String)] = []
   for p in unresolved {
     let k = p.0 + "\u{1}" + p.1
-    match memo.linked_meta.get(k) {
+    let entry = match freshly {
+      Some(m) if m.contains(k) => m.get(k)
+      _ => memo.linked_meta.get(k)
+    }
+    match entry {
       Some(Some(m)) if m.found => {
         found.set(k, linked_meta_named(m))
         if m.checks_at(now) { fetch.push(p) }
@@ -470,8 +501,10 @@ fn ClientCore::linked_meta_fetched(
     return
   }
   // (what is held carried over this write alone, where it let nothing go and no deferred commit was lost meanwhile)
-  let gen_before = db.table_generation(store::CHAT_LINKED_META)
-  let losses_before = db.soon_rollback_count()
+  let pre = store::DbGuard::new(LINKED_META_TABLES)
+  let _ = pre.settle(db)
+  let gen_before = pre.gen_at(0)
+  let losses_before = pre.losses
   let written : Array[(String, store::ChatLinkedMeta)] = []
   let res = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     for id in ids {
@@ -488,8 +521,10 @@ fn ClientCore::linked_meta_fetched(
   })
   match res {
     sql::SqlResult::Ok(trimmed) => {
-      if trimmed == 0 && !db.is_read_only() && store::row_cache_trusted(db) && losses_before == db.soon_rollback_count() {
-        self.linked_meta_asks.kept.advance_over_put(db, st, written, gen_before, db.table_generation(store::CHAT_LINKED_META), losses_before)
+      let after = store::DbGuard::new(LINKED_META_TABLES)
+      let _ = after.settle(self.db)
+      if trimmed == 0 && physical_equal(db, self.db) && pre.same_epoch(self.db) && after.is_valid() {
+        self.linked_meta_asks.kept.advance_over_put(self.db, st, written, gen_before, after.gen_at(0), losses_before)
       }
       for id in ids { self.linked_meta_asks.failed.remove(st + "\u{1}" + id) }
       self.linked_meta_redraw(st, ids)

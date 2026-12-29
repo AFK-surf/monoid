@@ -1,0 +1,749 @@
+// Regression tests for `DbGuard` and `physical_equal` cache guards across:
+//   - `cc_list_marks.pion` (`list_marked`, `prefetch_list_marks`, `list_marks_before`, `list_mark_written`,
+//     `list_marks_kept`, `list_sessions_held`, `list_sessions_after_read`)
+//   - `station_session_hot.pion` (`HotSessionRows`, `session_write_before`, `carry_session_write`,
+//     `advance_other_station`, `hot_sessions_burst_begin`, `read_hot_session_in_burst`, `read_session_list`,
+//     `hot_session_settle`, `remove_hot_session_in_burst`)
+//   - `cc_linked_meta.pion` (`LinkedMetaKept`, `DrawReads.linked_meta`, `advance_over_put`, `linked_meta_kept_read`,
+//     `linked_meta_draw`, `linked_meta_fetched`)
+//   - `cc_station_usage.pion` (`UsageMemoState`, `usage_memo_note_station_doc`, `ensure_usage_memo_synced`,
+//     `write_held_station_usage_json`, `handle_station_usage_failure`)
+// Every `stood_in` capture cell is cleared and every core/handle/shell is closed and disposed.
+
+import "base_codec"
+import "effect"
+import "present"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn lmh_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("lmh_r23_test: " + msg)
+  }
+}
+
+fn lmh_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("lmh_r23_test: " + what + ": " + e.message)
+  }
+}
+
+fn lmh_exec_one(db : sql::Sql, stmt : String, params~ : Array[base_codec::Json] = [], what~ : String) -> Unit {
+  let n = lmh_ok(db.run(stmt, params=params), what)
+  lmh_must(n == 1, what + ": expected Ok(1), got Ok(" + n.to_string() + ")")
+}
+
+fn lmh_same_gens(a : store::DbGuard, b : store::DbGuard) -> Bool {
+  if a.gens.length() != b.gens.length() { return false }
+  for i in 0..<a.gens.length() {
+    if a.gens[i] != b.gens[i] { return false }
+  }
+  true
+}
+
+fn lmh_open_stood_in(
+  rt : effect::Runtime,
+  name : String,
+  hook : (sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit,
+) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let backing = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(backing, name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = backing.answer(op, args)
+      hook(backing, op, args)
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = lmh_ok(store::open_account_db(sh, name), "open " + name).db
+  (backing, db)
+}
+
+fn lmh_ran_count(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn lmh_rollback_check(
+  db : sql::Sql,
+  guard_ : store::DbGuard,
+  label : String,
+  extra_invalid : () -> Bool,
+) -> Unit {
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let gens_same = [false]
+  let current_during = [true]
+  let extra_during = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      gens_same[0] = guard_.matches_gens(db, guard_.gens)
+      current_during[0] = guard_.is_current(db)
+      extra_during[0] = extra_invalid()
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  lmh_must(saw_rb[0], label + ": observe_writes saw ROLLBACK")
+  lmh_must(rb_delta[0] == 1L, label + ": soon_rollback_count bumped before ROLLBACK observer")
+  lmh_must(gens_same[0], label + ": gens unchanged during ROLLBACK observer")
+  lmh_must(!current_during[0], label + ": DbGuard invalid during ROLLBACK observer")
+  lmh_must(extra_during[0], label + ": caller guard invalid during ROLLBACK observer")
+}
+
+fn lmh_align_rollback(db : sql::Sql) -> Unit {
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  db.rollback_soon()
+}
+
+fn lmh_core_with_db(rt : effect::Runtime, db : sql::Sql) -> ClientCore {
+  let st = FileStation::new()
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS)
+  let a1 = pow_address(1)
+  let a2 = pow_address(2)
+  let stations = base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("S1")), ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("S2")), ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true))]),
+  ])
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)),
+    ("role", base_codec::json_str("owner")), ("members", base_codec::json_arr([])), ("stations", stations),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  for i in 1..<3 {
+    let a = pow_address(i)
+    if a != DL_ST { core.attach_station_transport(a, st.transport(), workspace=OPS_WS) }
+    core.note_station_link(a, ConnectionState::Connected)
+    lmh_exec_one(
+      core.db,
+      "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)",
+      params=[base_codec::json_str(a), base_codec::json_str(pow_overview(i, 2, 0))],
+      what="seed overview " + i.to_string(),
+    )
+  }
+  let _ = a1
+  let _ = a2
+  core
+}
+
+fn lmh_usage_doc(day : String, cost : Double, calls : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("since", base_codec::json_int64(1788220800000L)),
+    ("from", base_codec::json_int64(1788220800000L)),
+    ("reading", base_codec::json_bool(false)),
+    ("threads", base_codec::json_obj([])),
+    ("people", base_codec::json_obj([])),
+    ("profiles", base_codec::json_obj([
+      ("p1", base_codec::json_obj([("name", base_codec::json_str("Lin Sub")), ("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])),
+    ])),
+    ("rows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("day", base_codec::json_str(day)),
+        ("session", base_codec::json_str("chat:c-1")),
+        ("thread", base_codec::json_int(1)),
+        ("person", base_codec::json_str("lin@example.com")),
+        ("profile", base_codec::json_str("p1")),
+        ("runtime", base_codec::json_str("claude")),
+        ("model", base_codec::json_str("claude-opus-5-5")),
+        ("calls", base_codec::json_int(calls)),
+        ("input", base_codec::json_int(1000)),
+        ("cacheRead", base_codec::json_int(2000)),
+        ("cacheWrite", base_codec::json_int(0)),
+        ("output", base_codec::json_int(100)),
+        ("cost", base_codec::json_num(cost)),
+      ]),
+    ])),
+  ])
+}
+
+fn lmh_parsed_session_ev(key : String, at : Int) -> Option[ParsedSseEvent] {
+  let raw = "{\"key\":\"" + key + "\",\"lastActiveAt\":" + (1797200000000L + at.to_int64() * 1000L).to_string() + ",\"process\":\"idle\",\"turns\":1}"
+  let payload = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => Some(j)
+    _ => None
+  }
+  Some(ParsedSseEvent::{ ev: wire::Event::{ name: "session", id: None, data: raw }, payload })
+}
+
+test "list marks: hit, missing losses sentinel, ROLLBACK bypasses stale chats cache, station l skipped, cap, read-only/closed, and mid-read mutations" {
+  let rt = effect::Runtime::new_at(None, 100000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, sh, 2, 1)
+  let db = core.db
+  let s1 = pow_address(1)
+  let s2 = pow_address(2)
+
+  // 1. Cold read warms archived mark; second read hits memory with 0 SQL statements.
+  lmh_exec_one(db, "INSERT INTO list (station, list) VALUES (?, 'archived')", params=[base_codec::json_str(s1)], what="seed archived s1")
+  lmh_exec_one(db, "INSERT INTO list (station, list) VALUES (?, 'chats')", params=[base_codec::json_str(s1)], what="seed chats s1")
+  lmh_must(list_marked(db, "archived", s1), "archived s1 true")
+  let from_hit = sh.ran.length()
+  lmh_must(list_marked(db, "archived", s1), "archived s1 warm hit")
+  lmh_must(lmh_ran_count(sh, from_hit, "FROM list") == 0, "warm hit skips SQL")
+
+  // 2. Missing "l" sentinel in row_caches fails closed even with matching table generation.
+  let g_snap = list_marks_before(db)
+  lmh_must(g_snap.is_valid(), "list_marks_before valid")
+  let no_loss : Map[String, (Option[Int64], String)] = Map::new()
+  no_loss.set(s1, (Some(0L), ""))
+  db.row_caches.set(LIST_MARKS_ARCHIVED, (g_snap.gen_at(0), no_loss))
+  lmh_must(list_mark_held(db, "archived", s1).is_none(), "missing losses key fails closed")
+
+  // 3. Station literally named "l" never clobbers the losses sentinel or hits cache.
+  lmh_exec_one(db, "INSERT INTO list (station, list) VALUES ('l', 'archived')", what="seed station l")
+  let g_l = list_marks_before(db)
+  list_marks_put(db, "archived", g_l, [("l", false), (s1, true)])
+  lmh_must(list_mark_held(db, "archived", "l").is_none(), "station l never held")
+  lmh_must(list_marked(db, "archived", "l"), "station l reads SQL true")
+  lmh_must(list_mark_held(db, "archived", s1) == Some(true), "station l did not clobber losses sentinel")
+
+  // 4. Cap LIST_MARKS_MOST accounts for the "l" sentinel key.
+  let bulk : Array[(String, Bool)] = []
+  for i in 0..<(LIST_MARKS_MOST + 10) {
+    bulk.push(("cap-" + i.to_string(), true))
+  }
+  let g_cap = list_marks_before(db)
+  db.row_caches.remove(LIST_MARKS_ARCHIVED)
+  list_marks_put(db, "archived", g_cap, bulk)
+  match db.row_caches.get(LIST_MARKS_ARCHIVED) {
+    Some((_, m)) => lmh_must(m.length() == LIST_MARKS_MOST + 1 && m.contains("l"), "cap holds LIST_MARKS_MOST stations plus l sentinel")
+    None => panic("lmh_r23_test: expected LIST_MARKS_ARCHIVED map")
+  }
+
+  // 5. list_mark_written and list_marks_kept preserve cache across 1-statement list writes; list_sessions_after_read handles +0 and +1.
+  db.row_caches.remove(LIST_MARKS_ARCHIVED)
+  let _ = list_marked(db, "archived", s1)
+  let b_keep = list_marks_before(db)
+  lmh_exec_one(db, "INSERT INTO list (station, list) VALUES (?, 'jobs')", params=[base_codec::json_str(s1)], what="write jobs mark")
+  list_marks_kept(db, b_keep)
+  lmh_must(list_mark_held(db, "archived", s1) == Some(true), "list_marks_kept keeps archived mark")
+  let b_wr = list_marks_before(db)
+  lmh_exec_one(db, "INSERT INTO list (station, list) VALUES (?, 'archived')", params=[base_codec::json_str(s2)], what="write archived s2")
+  list_mark_written(db, "archived", s2, b_wr)
+  lmh_must(list_mark_held(db, "archived", s1) == Some(true) && list_mark_held(db, "archived", s2) == Some(true), "list_mark_written keeps s1 and adds s2")
+  let b_s0 = list_marks_before(db)
+  list_sessions_after_read(db, s1, b_s0)
+  lmh_must(list_sessions_held(db, s1), "list_sessions_after_read gen unchanged holds")
+  let b_s1 = list_marks_before(db)
+  lmh_exec_one(db, "INSERT INTO list (station, list) VALUES (?, 'sessions')", params=[base_codec::json_str(s2)], what="write sessions s2")
+  list_sessions_after_read(db, s2, b_s1)
+  lmh_must(list_sessions_held(db, s1) && list_sessions_held(db, s2), "list_sessions_after_read gen+1 keeps s1 and adds s2")
+
+  // 6. ROLLBACK observer: list_mark_held returns None and list_marked("chats", s1) bypasses stale list_chats to SQL (returns true, not stale false).
+  let g_rb = list_marks_before(db)
+  db.row_caches.remove(LIST_MARKS_CHATS)
+  list_marks_put(db, "chats", g_rb, [(s1, false)])
+  list_marks_put(db, "archived", g_rb, [(s1, true)])
+  let chats_during_rb = [false]
+  lmh_rollback_check(db, g_rb, "cc_list_marks", fn() -> Bool {
+    chats_during_rb[0] = list_marked(db, "chats", s1)
+    list_mark_held(db, "archived", s1).is_none() &&
+    list_mark_held(db, "chats", s1).is_none() &&
+    !list_sessions_held(db, s1) &&
+    chats_during_rb[0]
+  })
+  lmh_must(chats_during_rb[0], "ROLLBACK observer bypassed stale list_chats cache")
+
+  // 7. Read-only, untrusted, and closed handles refuse caching and reuse.
+  let g_ok = list_marks_before(db)
+  list_marks_put(db, "archived", g_ok, [(s1, true)])
+  db.set_read_only(true)
+  lmh_must(list_mark_held(db, "archived", s1).is_none(), "read-only returns None")
+  db.row_caches.remove(LIST_MARKS_ARCHIVED)
+  list_marks_put(db, "archived", g_ok, [(s1, false)])
+  lmh_must(db.row_caches.get(LIST_MARKS_ARCHIVED).is_none(), "read-only put writes nothing")
+  db.set_read_only(false)
+  db.verified_tables.remove("station_fit")
+  lmh_must(!list_marks_before(db).is_valid(), "untrusted list_marks_before invalid")
+  db.verified_tables.set("station_fit", true)
+  core.stop()
+  db.close()
+  lmh_must(list_mark_held(db, "archived", s1).is_none(), "closed returns None")
+  sh.dispose()
+
+  // 8. stood_in mid-read mutation and rollback during prefetch_list_marks and list_marked("archived") skip list_marks_put.
+  let mode = [""]
+  let fired = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let (shm, dbm) = lmh_open_stood_in(rt, "r23-lm-mid", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if !q.contains("FROM list") { return }
+    let cur = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    match db_cell[0] {
+      Some(d) => if cur == "write" {
+        lmh_exec_one(d, "INSERT OR REPLACE INTO list (station, list) VALUES ('ws/extra', 'archived')", what="mid list write")
+      } else if cur == "rollback" {
+        d.rollback_soon()
+      }
+      None => ()
+    }
+  })
+  db_cell[0] = Some(dbm)
+  for m in ["write", "rollback"] {
+    dbm.row_caches.remove(LIST_MARKS_ARCHIVED)
+    if m == "rollback" {
+      let _ = dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    mode[0] = m
+    fired[0] = false
+    let _ = list_marked(dbm, "archived", s1)
+    lmh_must(fired[0], "list_marked mid hook fired for " + m)
+    lmh_must(dbm.row_caches.get(LIST_MARKS_ARCHIVED).is_none(), "list_marked mid " + m + " skipped caching")
+
+    dbm.row_caches.remove(LIST_MARKS_ARCHIVED)
+    if m == "rollback" {
+      let _ = dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    mode[0] = m
+    fired[0] = false
+    prefetch_list_marks(dbm, "archived", [s1, s2])
+    lmh_must(fired[0], "prefetch mid hook fired for " + m)
+    lmh_must(dbm.row_caches.get(LIST_MARKS_ARCHIVED).is_none(), "prefetch mid " + m + " skipped caching")
+  }
+  db_cell[0] = None
+  dbm.close()
+  shm.dispose()
+}
+
+test "station session hot: collision, ROLLBACK observer, read-only/closed, untrusted session_write_before, and mid-read mutations" {
+  let rt = effect::Runtime::new_at(None, 100000L)
+  let sh1 = sqlite_shell::SqliteShell::new(rt)
+  let sh2 = sqlite_shell::SqliteShell::new(rt)
+  let (core1, _) = pow_open_on(rt, sh1, 1, 1)
+  let (core2, _) = pow_open_on(rt, sh2, 1, 1)
+  let db1 = core1.db
+  let db2 = core2.db
+  let st = core1.events.station
+
+  // 1. Warm HotSessionRows on both independent shells with identical (db.id, session/list gens, losses).
+  let _ = lmh_ok(db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    core1.events.hot_sessions_burst_begin(b, [lmh_parsed_session_ev("k1", 1), lmh_parsed_session_ev("k2", 2)])
+    sql::SqlResult::Ok(0)
+  }), "warm hot1")
+  let _ = lmh_ok(db2.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    core2.events.hot_sessions_burst_begin(b, [lmh_parsed_session_ev("k1", 1), lmh_parsed_session_ev("k2", 2)])
+    sql::SqlResult::Ok(0)
+  }), "warm hot2")
+  let h1 = core1.events.rd.hot_sessions
+  let h2 = core2.events.rd.hot_sessions
+  h1.told.clear()
+  h2.told.clear()
+  lmh_must(h1.guard_.is_valid() && h2.guard_.is_valid(), "both hot guards valid")
+  lmh_must(db1.id == db2.id && lmh_same_gens(h1.guard_, h2.guard_) && db1.soon_rollback_count() == db2.soon_rollback_count(), "hot shells collide")
+
+  // 2. Colliding db2 is rejected by same_handle, rows_at, advance_other_station, and stands.
+  lmh_must(!h1.same_handle(db2), "same_handle rejects colliding db2")
+  lmh_must(!h1.rows_at(db2, h1.guard_.gen_at(0), h1.guard_.losses), "rows_at rejects colliding db2")
+  let g_s0 = h1.guard_.gen_at(0)
+  h1.advance_other_station(db2, "session", g_s0, g_s0 + 1L)
+  lmh_must(h1.guard_.gen_at(0) == g_s0, "advance_other_station ignores colliding db2")
+  lmh_must(!h1.stands(db2) && !h1.guard_.is_valid(), "stands clears on colliding db2")
+
+  // 3. ROLLBACK observer invalidates stands, hot_session_settle, advance_other_station, and remove_hot_session_in_burst.
+  let _ = lmh_ok(db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    core1.events.hot_sessions_burst_begin(b, [lmh_parsed_session_ev("k1", 1), lmh_parsed_session_ev("k2", 2)])
+    sql::SqlResult::Ok(0)
+  }), "rewarm hot1")
+  h1.told.clear()
+  let snap_rb = h1.guard_.copy()
+  let _ = st
+  lmh_rollback_check(db1, snap_rb, "HotSessionRows", fn() -> Bool {
+    let g_pre = snap_rb.gen_at(0)
+    h1.advance_other_station(db1, "session", g_pre, g_pre + 1L)
+    let carried = h1.guard_.gen_at(0) != g_pre
+    let stood = h1.stands(db1)
+    !carried && !stood && !h1.guard_.is_valid()
+  })
+
+  // 4. Read-only and closed refuse caching; untrusted session_write_before returns -1L and carry_session_write skips.
+  db1.set_read_only(true)
+  let _ = lmh_ok(db1.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    core1.events.hot_sessions_burst_begin(b, [lmh_parsed_session_ev("k3", 3), lmh_parsed_session_ev("k4", 4)])
+    sql::SqlResult::Ok(0)
+  }), "ro burst begin")
+  lmh_must(!h1.guard_.is_valid(), "read-only burst begin leaves guard invalid")
+  db1.set_read_only(false)
+  db1.verified_tables.remove("station_fit")
+  let sw_untrusted = session_write_before(db1)
+  lmh_must(sw_untrusted.0 >= 0L && sw_untrusted.2 >= 0L, "session_write_before works without station_fit")
+  core1.carry_session_write(core1.events.station, (-1L, 0L, -1L))
+  lmh_must(!h1.guard_.is_valid(), "carry_session_write ignores sentinel -1L")
+  db1.set_read_only(true)
+  let sw_ro = session_write_before(db1)
+  lmh_must(sw_ro.0 == -1L && sw_ro.2 == -1L, "session_write_before returns -1L on read-only")
+  db1.set_read_only(false)
+  db1.verified_tables.set("station_fit", true)
+
+  core1.stop()
+  core2.stop()
+  db1.close()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+
+  // 5. stood_in mid-read mutation/rollback/handle swap during hot_sessions_burst_begin, read_hot_session_in_burst, read_session_list.
+  let mode = [""]
+  let fired = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let (shm, dbm) = lmh_open_stood_in(rt, "r23-hot-mid", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.all" && op != "sql.query_each") { return }
+    let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let hit_sess = (mode[0] == "begin_w" || mode[0] == "one_w" || mode[0] == "begin_rb") && q.contains("FROM session")
+    let hit_list = mode[0] == "list_w" && q.contains("FROM list")
+    if !hit_sess && !hit_list { return }
+    let cur = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    match db_cell[0] {
+      Some(d) => if cur == "begin_rb" {
+        d.rollback_soon()
+      } else if cur == "list_w" {
+        lmh_exec_one(d, "INSERT OR REPLACE INTO session (station, key, listed, ord, summary) VALUES ('ws/mid', 'z', 0, 1.0, '{}')", what="mid list session write")
+      } else {
+        lmh_exec_one(d, "INSERT OR REPLACE INTO session (station, key, listed, ord, summary) VALUES ('ws/mid', 'z', 0, 1.0, '{}')", what="mid session write")
+      }
+      None => ()
+    }
+  })
+  let cm = lmh_core_with_db(rt, dbm)
+  let hm = cm.events.rd.hot_sessions
+  db_cell[0] = Some(dbm)
+
+  for m in ["begin_w", "begin_rb"] {
+    hm.clear()
+    if m == "begin_rb" {
+      let _ = dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+        tx.run("DELETE FROM chat_row WHERE 0", params=[])
+      })
+    }
+    mode[0] = m
+    fired[0] = false
+    let tx_res = dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      cm.events.hot_sessions_burst_begin(b, [lmh_parsed_session_ev("a1", 1), lmh_parsed_session_ev("a2", 2)])
+      sql::SqlResult::Ok(0)
+    })
+    if m == "begin_rb" {
+      lmh_must(tx_res is sql::SqlResult::Err(_), "mid begin_rb reports rollback error")
+    } else {
+      let _ = lmh_ok(tx_res, "mid begin " + m)
+    }
+    lmh_must(fired[0], "hot begin hook fired for " + m)
+    lmh_must(!hm.guard_.is_valid() && hm.rows.length() == 0, "hot begin mid " + m + " cleared memo")
+  }
+
+  hm.clear()
+  mode[0] = "one_w"
+  fired[0] = false
+  let _ = lmh_ok(dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = lmh_ok(cm.events.read_hot_session_in_burst(b, "a1"), "read one")
+    sql::SqlResult::Ok(0)
+  }), "mid one")
+  lmh_must(fired[0] && !hm.guard_.is_valid() && hm.rows.length() == 0, "read_hot_session_in_burst mid write cleared memo")
+
+  hm.clear()
+  mode[0] = "list_w"
+  fired[0] = false
+  let _ = lmh_ok(dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = lmh_ok(cm.events.read_session_list(b), "read list")
+    sql::SqlResult::Ok(0)
+  }), "mid list")
+  lmh_must(fired[0] && hm.list_known.is_none() && !hm.guard_.is_valid(), "read_session_list mid session write cleared memo")
+
+  db_cell[0] = None
+  cm.stop()
+  dbm.close()
+  shm.dispose()
+}
+
+test "linked meta: collision, ROLLBACK observer, read-only/closed/untrusted draw, advance_over_put carry, and mid-read mutations" {
+  let rt = effect::Runtime::new_at(None, 100000L)
+  let sh1 = sqlite_shell::SqliteShell::new(rt)
+  let sh2 = sqlite_shell::SqliteShell::new(rt)
+  let core1 = dob_core(rt, sh1, "r23-lm-col-1")
+  let core2 = dob_core(rt, sh2, "r23-lm-col-2")
+  let db1 = core1.db
+  let db2 = core2.db
+  let st = "ws/a"
+  rcr_meta_put(db1, st, "r1", 100000L)
+  rcr_meta_put(db2, st, "r1", 100000L)
+
+  // 1. Warm LinkedMetaKept and DrawReads.linked_meta on colliding shells.
+  let memo1 = DrawReads::new()
+  let found1 : Map[String, store::ChatNamed] = Map::new()
+  core1.linked_meta_draw(memo1, [(st, "r1")], found1)
+  lmh_must(found1.contains(st + "\u{1}r1"), "draw1 found r1")
+  lmh_must(core1.linked_meta_asks.kept.guard_.is_valid() && memo1.linked_meta_guard.is_valid(), "both linked_meta guards valid")
+
+  let memo2 = DrawReads::new()
+  let found2 : Map[String, store::ChatNamed] = Map::new()
+  core2.linked_meta_draw(memo2, [(st, "r1")], found2)
+  lmh_must(db1.id == db2.id && lmh_same_gens(core1.linked_meta_asks.kept.guard_, core2.linked_meta_asks.kept.guard_) && db1.soon_rollback_count() == db2.soon_rollback_count(), "linked_meta shells collide")
+
+  // 2. Colliding db2 is rejected by kept.same_db, kept.settle, advance_over_put, and linked_meta_draw.
+  let saved_g0 = core1.linked_meta_asks.kept.guard_.gen_at(0)
+  let saved_losses = core1.linked_meta_asks.kept.guard_.losses
+  lmh_must(!core1.linked_meta_asks.kept.same_db(db2), "kept.same_db rejects colliding db2")
+  core1.linked_meta_asks.kept.advance_over_put(db2, st, [], saved_g0, saved_g0 + 1L, saved_losses)
+  lmh_must(core1.linked_meta_asks.kept.guard_.gen_at(0) == saved_g0, "advance_over_put rejects colliding db2")
+  let saved_db1 = core1.db
+  core1.db = db2
+  let s_col = sh2.ran.length()
+  let found_col : Map[String, store::ChatNamed] = Map::new()
+  core1.linked_meta_draw(memo1, [(st, "r1")], found_col)
+  core1.db = saved_db1
+  lmh_must(found_col.contains(st + "\u{1}r1") && lmh_ran_count(sh2, s_col, "chat_linked_meta") > 0, "colliding db2 forced SQL re-read in linked_meta_draw")
+
+  // 3. advance_over_put carries valid write and stays warm.
+  let _ = core1.linked_meta_kept_read([(st, "r1")])
+  rcr_fetched(core1, st, [rcr_row("r2", "Two")])
+  let s_warm = sh1.ran.length()
+  let r_after = core1.linked_meta_kept_read([(st, "r1"), (st, "r2")])
+  lmh_must(r_after.is_some() && lmh_ran_count(sh1, s_warm, "FROM chat_linked_meta") == 0, "advance_over_put kept r1 and r2 warm")
+
+  // 4. ROLLBACK observer invalidates both kept.guard_ and memo.linked_meta_guard.
+  let snap_k = core1.linked_meta_asks.kept.guard_.copy()
+  let memo_rb = DrawReads::new()
+  let f_rb : Map[String, store::ChatNamed] = Map::new()
+  core1.linked_meta_draw(memo_rb, [(st, "r1")], f_rb)
+  lmh_rollback_check(db1, snap_k, "LinkedMetaKept", fn() -> Bool {
+    !core1.linked_meta_asks.kept.guard_.is_current(db1) &&
+    !memo_rb.linked_meta_guard.is_current(db1)
+  })
+
+  // 5. Untrusted/read-only DB still populates found in linked_meta_draw without memoizing; closed clears.
+  db1.verified_tables.remove("station_fit")
+  let memo_u = DrawReads::new()
+  let found_u : Map[String, store::ChatNamed] = Map::new()
+  core1.linked_meta_draw(memo_u, [(st, "r1")], found_u)
+  lmh_must(found_u.contains(st + "\u{1}r1") && memo_u.linked_meta.length() == 0 && !memo_u.linked_meta_guard.is_valid(), "untrusted linked_meta_draw fills found without memoizing")
+  db1.verified_tables.set("station_fit", true)
+
+  core1.stop()
+  core2.stop()
+  db1.close()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+
+  // 6. stood_in mid-read handle swap/write/rollback during linked_meta_kept_read, linked_meta_draw, linked_meta_fetched.
+  let mode = [""]
+  let fired = [false]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let swap_cell : Array[Option[sql::Sql]] = [None]
+  let (shm, dbm) = lmh_open_stood_in(rt, "r23-lm-mid", fn(_b, op, args) -> Unit {
+    if mode[0] == "" { return }
+    let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let hit_r = (mode[0] == "read_swap" || mode[0] == "read_rb" || mode[0] == "draw_w") && (op == "sql.all" || op == "sql.query_each") && q.contains("chat_linked_meta")
+    let hit_f = mode[0] == "fetch_swap" && (op == "sql.run" || op == "sql.exec") && q.contains("chat_linked_meta")
+    if !hit_r && !hit_f { return }
+    let cur = mode[0]
+    mode[0] = ""
+    fired[0] = true
+    match core_cell[0] {
+      Some(c) => if cur == "read_swap" || cur == "fetch_swap" {
+        match swap_cell[0] { Some(alt) => c.db = alt; None => () }
+      } else if cur == "read_rb" {
+        c.db.rollback_soon()
+      } else if cur == "draw_w" {
+        rcr_meta_put(c.db, st, "mid-extra", 100000L)
+      }
+      None => ()
+    }
+  })
+  let sh_alt = sqlite_shell::SqliteShell::new(rt)
+  let core_alt = dob_core(rt, sh_alt, "r23-lm-alt")
+  let cm = dob_core(rt, shm, "r23-lm-mid-unused")
+  cm.db.close()
+  cm.db = dbm
+  rcr_meta_put(dbm, st, "r1", 100000L)
+  core_cell[0] = Some(cm)
+  swap_cell[0] = Some(core_alt.db)
+
+  cm.linked_meta_asks.kept.clear()
+  mode[0] = "read_swap"
+  fired[0] = false
+  let _ = cm.linked_meta_kept_read([(st, "r1")])
+  lmh_must(fired[0] && cm.linked_meta_asks.kept.stations.length() == 0 && cm.linked_meta_asks.kept.keys.length() == 0, "mid kept_read handle swap skipped caching")
+  cm.db = dbm
+
+  cm.linked_meta_asks.kept.clear()
+  let _ = dbm.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  mode[0] = "read_rb"
+  fired[0] = false
+  let _ = cm.linked_meta_kept_read([(st, "r1")])
+  lmh_must(fired[0] && cm.linked_meta_asks.kept.stations.length() == 0 && cm.linked_meta_asks.kept.keys.length() == 0, "mid kept_read rollback skipped caching")
+
+  let memo_mid = DrawReads::new()
+  let found_mid : Map[String, store::ChatNamed] = Map::new()
+  mode[0] = "draw_w"
+  fired[0] = false
+  cm.linked_meta_draw(memo_mid, [(st, "r1")], found_mid)
+  lmh_must(fired[0] && memo_mid.linked_meta.length() == 0 && !memo_mid.linked_meta_guard.is_valid(), "mid linked_meta_draw write cleared memo")
+
+  let _ = cm.linked_meta_kept_read([(st, "r1")])
+  let gen_before_fetch = cm.linked_meta_asks.kept.guard_.gen_at(0)
+  mode[0] = "fetch_swap"
+  fired[0] = false
+  rcr_fetched(cm, st, [rcr_row("r3", "Three")])
+  lmh_must(fired[0] && cm.linked_meta_asks.kept.guard_.gen_at(0) == gen_before_fetch, "mid linked_meta_fetched handle swap did not advance kept")
+
+  core_cell[0] = None
+  swap_cell[0] = None
+  cm.db = dbm
+  cm.stop()
+  core_alt.stop()
+  core_alt.db.close()
+  sh_alt.dispose()
+  dbm.close()
+  shm.dispose()
+}
+
+test "station usage memo: collision, ROLLBACK observer, read-only/closed/untrusted, and mid-write handle swap" {
+  let rt = effect::Runtime::new_at(None, 1790913600000L)
+  let sh1 = sqlite_shell::SqliteShell::new(rt)
+  let sh2 = sqlite_shell::SqliteShell::new(rt)
+  let (core1, _) = pow_open_on(rt, sh1, 1, 1)
+  let (core2, _) = pow_open_on(rt, sh2, 1, 1)
+  let st = pow_address(1)
+  let (today, _) = usage_day_of(1790913600000L, 0)
+  let doc1 = lmh_usage_doc(today, 10.0, 2)
+  let doc2 = lmh_usage_doc(today, 25.0, 5)
+
+  // 1. Warm UsageMemoState on colliding independent shells.
+  lmh_must(core1.ensure_usage_memo_synced(), "core1 usage memo synced")
+  lmh_must(core2.ensure_usage_memo_synced(), "core2 usage memo synced")
+  lmh_must(core1.write_held_station_usage_json(st, doc1), "core1 write usage")
+  lmh_must(core2.write_held_station_usage_json(st, doc2), "core2 write usage")
+  lmh_must(core1.db.id == core2.db.id && core1.db.soon_rollback_count() == core2.db.soon_rollback_count(), "usage shells collide")
+  lmh_must(core1.usage_memo.same_db(core1.db) && !core1.usage_memo.same_db(core2.db), "usage_memo.same_db distinguishes colliding shells")
+
+  // 2. Swapping core1.db to colliding core2.db forces ensure_usage_memo_synced to clear cached docs.
+  let saved_db1 = core1.db
+  core1.db = core2.db
+  lmh_must(core1.ensure_usage_memo_synced(), "re-sync on colliding db2")
+  lmh_must(core1.usage_memo.docs.length() == 0 && core1.usage_memo.same_db(core2.db), "colliding db2 cleared usage_memo docs and rebound handle")
+  core1.db = saved_db1
+  lmh_must(core1.ensure_usage_memo_synced(), "re-sync back to db1")
+  lmh_must(core1.write_held_station_usage_json(st, doc1), "rewarm db1 usage")
+
+  // 3. ROLLBACK observer blocks usage_memo_note_station_doc from preserving station_usage_gen or putting stale doc.
+  let before_rb = store::DbGuard::new(["station"])
+  let _ = before_rb.settle(core1.db)
+  let saved_rev = core1.usage_memo.usage_revs.get(st).unwrap_or(0L)
+  let saw_gen_unchanged = [false]
+  lmh_rollback_check(core1.db, before_rb, "UsageMemoState", fn() -> Bool {
+    core1.usage_memo_note_station_doc(st, Some(doc2), core1.db, before_rb)
+    let cur_gen_ok = match core1.db.row_caches.get("station_usage_gen") {
+      Some((g, _)) => g == before_rb.gen_at(0)
+      None => true
+    }
+    saw_gen_unchanged[0] = cur_gen_ok && core1.usage_memo.usage_revs.get(st).unwrap_or(0L) > saved_rev
+    saw_gen_unchanged[0]
+  })
+  lmh_must(saw_gen_unchanged[0], "ROLLBACK observer did not advance station_usage_gen")
+
+  // 4. Read-only, closed, and untrusted disable sync; usage_memo_note_station_doc rejects mismatched handle.
+  core1.db.set_read_only(true)
+  lmh_must(!core1.ensure_usage_memo_synced(), "read-only disables usage memo sync")
+  core1.db.set_read_only(false)
+  core1.db.verified_tables.remove("station_fit")
+  lmh_must(!core1.ensure_usage_memo_synced(), "untrusted disables usage memo sync")
+  core1.db.verified_tables.set("station_fit", true)
+
+  core1.stop()
+  core2.stop()
+  core1.db.close()
+  core2.db.close()
+  sh1.dispose()
+  sh2.dispose()
+
+  // 5. stood_in mid-write handle swap in write_held_station_usage_json (station + usage_rollup) and handle_station_usage_failure (404).
+  let mode = [""]
+  let fired = [false]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let swap_cell : Array[Option[sql::Sql]] = [None]
+  let (shm, dbm) = lmh_open_stood_in(rt, "r23-usg-mid", fn(_b, op, args) -> Unit {
+    if mode[0] == "" || (op != "sql.run" && op != "sql.exec") { return }
+    let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let hit = (mode[0] == "station_swap" && q.contains("INTO station")) ||
+    (mode[0] == "rollup_swap" && q.contains("usage_rollup")) ||
+    (mode[0] == "fail_swap" && q.contains("DELETE FROM station"))
+    if !hit { return }
+    mode[0] = ""
+    fired[0] = true
+    match (core_cell[0], swap_cell[0]) {
+      (Some(c), Some(alt)) => c.db = alt
+      _ => ()
+    }
+  })
+  let sh_alt = sqlite_shell::SqliteShell::new(rt)
+  let (core_alt, _) = pow_open_on(rt, sh_alt, 1, 1)
+  let cm = lmh_core_with_db(rt, dbm)
+  let _ = cm.ensure_usage_memo_synced()
+  core_cell[0] = Some(cm)
+  swap_cell[0] = Some(core_alt.db)
+
+  mode[0] = "station_swap"
+  fired[0] = false
+  let _ = cm.write_held_station_usage_json(st, doc1, tag=Some(("t1", "/usage")))
+  lmh_must(fired[0] && cm.usage_memo.usage_tags.get(st).is_none() && cm.usage_memo.get_doc(st).is_none(), "station_swap skipped tag/doc memo write")
+  cm.db = dbm
+  let _ = cm.ensure_usage_memo_synced()
+
+  cm.usage_memo.rollups.clear()
+  mode[0] = "rollup_swap"
+  fired[0] = false
+  let _ = cm.write_held_station_usage_json(st, doc1)
+  lmh_must(fired[0] && cm.usage_memo.rollups.length() == 0, "rollup_swap skipped rollup memo write")
+  cm.db = dbm
+  let _ = cm.ensure_usage_memo_synced()
+
+  let slot = cm.usage_slot(st)
+  let link_id = match cm.station_link_id(st) { Some(id) => id; None => panic("lmh_r23_test: missing link_id") }
+  slot.inflight_req_id = 42L
+  let cached_gen_before = match dbm.row_caches.get("station_usage_gen") { Some((g, _)) => g; None => -1L }
+  mode[0] = "fail_swap"
+  fired[0] = false
+  cm.handle_station_usage_failure(st, 42L, cm.account_epoch, cm.station_gen(st), link_id, Some((404, base_codec::json_obj([]))))
+  let cached_gen_after = match dbm.row_caches.get("station_usage_gen") { Some((g, _)) => g; None => -1L }
+  lmh_must(fired[0] && cached_gen_after == cached_gen_before, "fail_swap did not preserve station_usage_gen on swapped handle")
+
+  core_cell[0] = None
+  swap_cell[0] = None
+  cm.db = dbm
+  cm.stop()
+  core_alt.stop()
+  core_alt.db.close()
+  sh_alt.dispose()
+  dbm.close()
+  shm.dispose()
+}

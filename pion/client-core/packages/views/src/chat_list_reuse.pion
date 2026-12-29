@@ -317,7 +317,7 @@ fn RowsMemo::touch_lists_for_key(self : RowsMemo, station : String, id : String)
 
 /// True when `m.guard_.gens[3]` (`BODY_TABLES[3] == "moved"`) still matches the DB's current `moved` generation.
 fn moved_gen_matches(m : ListMade, db : sql::Sql) -> Bool {
-  physical_equal(m.db, db) && m.guard_.for_table(3).is_current(db)
+  physical_equal(m.db, db) && m.guard_.is_current_at(db, 3)
 }
 
 /// Reconcile `self.moved` against the freshly read `next` set. When `moved`'s generation moved
