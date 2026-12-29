@@ -2033,6 +2033,9 @@ fn screen_menu_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let g = u.gesture
   g.menu_off = fn() { }
   guard g.mode == 5 && g.pad && g.drives && s.driving() && g.fingers.length() == 1 else { return }
+  // Suppress right-click when the waking stimulus is a cancellation, focus loss, or second finger (guard mode 2),
+  // while keeping single-finger Up/Moved wakes (guard mode 1) firing ahead of dispatch.
+  guard !stage.tree.hold_guard_breaks(0.0, 0.0, dmath::inf()) else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   g.mods_take(u.held, send)
   send(pointer_input("down", u.pad.at(), btn_secondary))
