@@ -227,9 +227,14 @@ export const admin = {
   /** Its limits; `reset` back to its creator's plan (no limits of its own). */
   setLimits: (sub: string, workspace: string, limits: { members: number; stations: number } | { reset: true }) =>
     post<{ members: number; stations: number; reset?: true }>(sub, `/v1/admin/workspaces/${at(workspace)}/limits`, pick(limits as Record<string, unknown>)),
-  /** Owners put in by the admin, not in it: members made owners, others joined or added till they sign in. */
+  /**
+   * Owners put in by the admin, not in it: members made owners, others joined or added till they sign in. An
+   * organization's workspace takes none (`invalid_role`; it may have joined one since its page was read): said with
+   * where to give access instead.
+   */
   addOwners: (sub: string, workspace: string, emails: string[]) =>
-    post<{ joined: string[]; added: string[]; already: string[]; unmailed: string[] }>(sub, `/v1/admin/workspaces/${at(workspace)}/owners`, { emails }, (a) => texts(a.joined) && texts(a.added) && texts(a.already) && texts(a.unmailed)),
+    post<{ joined: string[]; added: string[]; already: string[]; unmailed: string[] }>(sub, `/v1/admin/workspaces/${at(workspace)}/owners`, { emails }, (a) => texts(a.joined) && texts(a.added) && texts(a.already) && texts(a.unmailed))
+      .catch((e: unknown) => { throw e instanceof ApiError && e.code === "invalid_role" ? new ApiError(e.code, t("web-pages.admin.ws.orgOwners"), e.status) : e; }),
   /** An email added that has not signed in yet, taken back. */
   removeAdded: (sub: string, workspace: string, email: string) => post<{ ok: true }>(sub, `/v1/admin/workspaces/${at(workspace)}/added/remove`, { email }),
   /** A station's enrollment for any workspace, the admin not in it: its install command in the person's language. */
