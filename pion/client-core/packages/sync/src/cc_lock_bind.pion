@@ -35,7 +35,7 @@ fn ClientCore::personal_live_base_ids(self : ClientCore, sub : String) -> Map[St
       None
     } else {
       match lock::fold_person(log, sub, self.verified_person_crypto()) {
-        Ok(pf) if pf.sub == sub => Some(pf.devices)
+        Ok(pf) => if pf.sub == sub { Some(pf.devices) } else { None }
         _ => None
       }
     }
@@ -760,9 +760,12 @@ fn ClientCore::keep_to_person_step_k(
       Some(cur_st) => if !putting {
         self.keep_remove_valid(ws, sub, root, epoch, id, cur_st).is_ok()
       } else {
-        match (signed_choice[0], self.keep_put_choice(ws, sub, root, epoch, id, cur_st)) {
-          (Some((want_lbl, want_sk)), Ok((cur_lbl, cur_sk))) => cur_lbl == want_lbl && cur_sk == want_sk
-          _ => false
+        match signed_choice[0] {
+          Some((want_lbl, want_sk)) => match self.keep_put_choice(ws, sub, root, epoch, id, cur_st) {
+            Ok((cur_lbl, cur_sk)) => cur_lbl == want_lbl && cur_sk == want_sk
+            Err(_) => false
+          }
+          None => false
         }
       }
       None => false
