@@ -225,6 +225,7 @@ fn collect_live_session_candidates(owner : TurnOwner) -> Array[String] {
   for k in owner.waiting.keys() { add(k) }
   for id in owner.left.keys() { add(owner.left[id].key) }
   for k in owner.failover.held_runners.keys() { add(k) }
+  for k in owner.failover.explicit_target.keys() { add(k) }
   // (what it was told held for its account, or for a login it borrows, nothing else of its chat here)
   for k in owner.retries.sessions.keys() {
     let s = owner.retries.sessions[k]
@@ -296,6 +297,10 @@ fn suspend_sessions(owner : TurnOwner, matched : Array[String]) -> Unit {
     match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
     // (a process held already is let be as one held from now on is, written_held.pion)
     match owner.failover.held_runners.get(key) { Some(h) => h.away = true; None => () }
+    if let Some(lock) = owner.failover.explicit_target.get(key) {
+      abort_locked_async_attempt(owner, key)
+      if let Some(n) = lock.input_newest { fail_input(owner, key, n) }
+    }
   }
   let left_ids : Array[String] = []
   for id in owner.left.keys() {

@@ -119,7 +119,7 @@ fn ct_fill_chat(o : collections::OrderedMap[String, codec::Json]) -> Unit {
     ("elsewhere[]", "key text after# createdAt#"), ("elsewhere[].time.*", "ago full"), ("elsewhere[].by!", "name"), ("elsewhere[].by.maker", "id"), ("elsewhere[].place", "name surface"), ("elsewhere[].attachments[]", "name path size#"),
     ("cc[]", "thread# place via on?"), ("screens[]", "id kind title line"), ("asks[]", "seq# card? mine? text"), ("tabs", "open[]"), ("watch", "text ask"),
     ("connection", "tone text"), ("stationUpdate", "tone text"), ("moving", "to text held?"), ("moving.progress", "done# total# unit text"), ("moveFailed", "to toName error at#"),
-    ("handoffStage", "stage toName done# total#"), ("cacheCold", "session status detail afresh?"), ("switchStation", "session reason at# targets[]"), ("switchStation.targets[]", "id name fit"),
+    ("handoffStage", "stage toName done# total#"), ("cacheCold", "session status detail afresh?"), ("switchStation", "session reason at# targets[]"), ("switchStation.targets[]", "id name fit"), ("switchStation.localAccounts[]", "id name fit"),
     ("decision", "seq# options[]"), ("decision.options[]", "label"), ("xshare", "session text write? may? to[] places[]"), ("xshare.to[]", "workspace name"), ("xshare.places[]", "workspace name on?"),
     ("publish", "may?"), ("opener", "station session title text"), ("openers[]", "station session title text"), ("opened[]", "station session title"),
     ("opened[].last", "seq# preview"), ("opened[].last.by", "mine?"), ("opened[].agents[]", "runtime agentText"), ("opened[].agents[].maker", "id"), ("openedSummary", "count# ledCount#"),
@@ -282,7 +282,7 @@ fn ct_agent(a : core_bus::TypedChatAgent) -> Agent {
   let s = a.session
   let lt = s.last_turn
   Agent::{
-    key: s.key, runtime: s.runtime, maker: match s.maker { Some(m) => m.id; Option::None => "" }, who: s.agent_text,
+    key: s.key, runtime: s.runtime, profile: s.profile.unwrap_or(""), maker: match s.maker { Some(m) => m.id; Option::None => "" }, who: s.agent_text,
     model_name: s.model_name.unwrap_or(""), model_short: s.model_short.unwrap_or(""), effort: s.effort.unwrap_or(""),
     fast_text: a.fast_text.unwrap_or(""), badge: a.badge.unwrap_or(""), status: a.status,
     status_text: s.status_text, status_lead: s.status_lead.unwrap_or(""),
@@ -390,21 +390,52 @@ fn ct_switch_station(sw : Option[core_bus::TypedChatSwitchStation]) -> Option[co
           }
         }
       }
-      if kept == 0 {
+      let mut clean_locals = true
+      let mut kept_locals = 0
+      match s.local_accounts {
+        Some(rows) => {
+          for a in rows.items {
+            if a.id == "" {
+              clean_locals = false
+            } else {
+              kept_locals += 1
+            }
+          }
+        }
+        Option::None => ()
+      }
+      let has_own = s.own_recovered == Some(true)
+      let has_skip_or_clock = s.handoff_skip_reason is Some(_) || s.reset_at is Some(_) || s.retry_at is Some(_)
+      if kept == 0 && kept_locals == 0 && !has_own && !has_skip_or_clock {
         Option::None
-      } else if clean {
+      } else if clean && clean_locals {
         sw
       } else {
-        let targets = collections::arr_filter_map(s.targets.to_array(), fn(t) {
-          if t.id == "" {
-            Option::None
-          } else if t.profile is Some("") {
-            Some(core_bus::TypedChatSwitchStationTarget::{ ..t, profile: Option::None })
-          } else {
-            Some(t)
+        let targets = if clean {
+          s.targets
+        } else {
+          core_bus::Rows::of(collections::arr_filter_map(s.targets.to_array(), fn(t) {
+            if t.id == "" {
+              Option::None
+            } else if t.profile is Some("") {
+              Some(core_bus::TypedChatSwitchStationTarget::{ ..t, profile: Option::None })
+            } else {
+              Some(t)
+            }
+          }))
+        }
+        let local_accounts = if clean_locals {
+          s.local_accounts
+        } else {
+          match s.local_accounts {
+            Some(rows) => {
+              let filtered = collections::arr_filter(rows.to_array(), fn(a) { a.id != "" })
+              if filtered.length() > 0 { Some(core_bus::Rows::of(filtered)) } else { Option::None }
+            }
+            Option::None => Option::None
           }
-        })
-        Some(core_bus::TypedChatSwitchStation::{ ..s, targets: core_bus::Rows::of(targets) })
+        }
+        Some(core_bus::TypedChatSwitchStation::{ ..s, targets, local_accounts })
       }
     }
     Option::None => Option::None

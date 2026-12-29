@@ -1,0 +1,424 @@
+// Byte-for-byte parity and invariant tests for `BorrowStationPrep` and `borrowable_options`.
+import "base_codec"
+import "i18n"
+
+fn cbp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("choose_borrow_prep_test failed: " + msg)
+  }
+}
+
+fn cbp_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+  }
+}
+
+// Reference implementation mirroring the original unprepped `borrowable_options` algorithm.
+fn cbp_ref_borrowable(
+  stations : Array[ChooseStation],
+  here : String,
+  have : Array[base_codec::Json],
+  runtime : Option[String],
+  now : Int64,
+  lang : String,
+) -> Array[base_codec::Json] {
+  let mut self_st : Option[ChooseStation] = None
+  for i in 0..<stations.length() {
+    if stations[i].station == here && self_st.is_none() {
+      self_st = Some(stations[i])
+    }
+  }
+  let me = match self_st {
+    Some(s) => if s.joined { return [] } else { s }
+    None => return []
+  }
+  let ordered_keys : Array[String] = []
+  let taken : Map[String, Bool] = Map::new()
+  for i in 0..<have.length() {
+    taken.set(model_key(match cj_string(have[i], "model") { Some(m) => m; None => "" }), true)
+  }
+  let own_here = copies_here_map(me.overview)
+  let out : Array[base_codec::Json] = []
+  for i in 0..<stations.length() {
+    let s = stations[i]
+    if s.station == here || !s.online || s.joined || s.unprotected != me.unprotected {
+      continue
+    }
+    let ov = s.overview
+    if !cj_true(ov, "sharing") {
+      continue
+    }
+    let mark = station_mark_of(Some(s), s.name)
+    let from_text = base_codec::json_str(i18n::tr(lang, "core-views.models.on_station", args=[("station", s.name)]))
+    let from_name = base_codec::json_str(s.name)
+    let profiles = available_profiles_of(ov)
+    for j in 0..<profiles.length() {
+      let p = profiles[j]
+      if !profile_lent_map(p, own_here) {
+        continue
+      }
+      let p_rts = ch_strings(cj_arr(p, "runtimes"))
+      if p_rts.length() == 0 {
+        continue
+      }
+      match runtime {
+        Some(r) => if !ch_has(p_rts, r) { continue }
+        None => ()
+      }
+      let fresh : Array[String] = []
+      let ms = cj_arr(p, "models")
+      for m_idx in 0..<ms.length() {
+        match ms[m_idx] {
+          base_codec::Json::Str(m) => if !taken.contains(model_key(m)) {
+            fresh.push(m)
+          }
+          _ => ()
+        }
+      }
+      if fresh.length() == 0 {
+        continue
+      }
+      let share = cj_at(p, "share")
+      let plan = match cj_get(p, "planText") {
+        Some(base_codec::Json::Str(pt)) => pt
+        _ => profile_plan_text(p, lang)
+      }
+      let lone = station_models(
+        cj_with(ov, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(fresh))])),
+        now,
+        lang,
+        include_accounts=false,
+        sort=false,
+      )
+      let shared = cj_string(share, "id").is_some() && cj_string(share, "role") == Some("host")
+      let allow_said = cj_null(share, "allow")
+      let allow = cj_at(share, "allow")
+      let borrow : Array[(String, base_codec::Json)] = [
+        ("station", base_codec::json_str(s.station)),
+        ("stationName", base_codec::json_str(s.name)),
+        ("profile", base_codec::json_str(match cj_string(p, "id") { Some(x) => x; None => "" })),
+        ("profileName", base_codec::json_str(match cj_string(p, "name") { Some(x) => x; None => "" })),
+      ]
+      if plan.length() > 0 {
+        borrow.push(("planText", base_codec::json_str(plan)))
+      }
+      borrow.push(("subscription", base_codec::json_bool(cj_string(cj_at(p, "access"), "kind") == Some("subscription"))))
+      borrow.push(("pending", base_codec::json_bool(shared && allow_said)))
+      borrow.push(("allow", ch_str_arr(if shared { ch_strings(cj_arr_of(allow)) } else { [] })))
+      let borrowing = base_codec::json_obj(borrow)
+      for k in 0..<lone.length() {
+        let o = lone[k]
+        let o_rts = if runtime.is_some() { ch_strings(cj_arr(o, "runtimes")) } else { [] }
+        match runtime {
+          Some(r) => if !ch_has(o_rts, r) { continue }
+          None => ()
+        }
+        let key = model_key(match cj_string(o, "model") { Some(m) => m; None => "" })
+        if taken.contains(key) {
+          continue
+        }
+        taken.set(key, true)
+        ordered_keys.push(key)
+        let rts = match runtime {
+          Some(r) => [r]
+          None => o_rts
+        }
+        let accounts : Array[(String, base_codec::Json)] = []
+        for r in 0..<rts.length() {
+          accounts.push((rts[r], base_codec::json_arr([])))
+        }
+        let fields : Array[(String, base_codec::Json)] = []
+        for pair in cj_fields(o) {
+          if runtime.is_none() { fields.push(pair); continue }
+          match pair.0 {
+            "runtimes" => fields.push(("runtimes", ch_str_arr(rts)))
+            "accounts" => fields.push(("accounts", base_codec::json_obj(accounts)))
+            _ => fields.push(pair)
+          }
+        }
+        fields.push(("availability", base_codec::json_str("borrowable")))
+        fields.push(("from", from_name))
+        fields.push(("fromStation", mark))
+        fields.push(("fromText", from_text))
+        fields.push(("borrow", borrowing))
+        out.push(base_codec::json_obj(fields))
+      }
+    }
+  }
+  let order_keys : Array[OrderKey] = []
+  for k in ordered_keys { order_keys.push(order_key_of(k, lang)) }
+  let idx = sort_order_key_indices(order_keys)
+  let sorted : Array[base_codec::Json] = []
+  for i in 0..<idx.length() {
+    sorted.push(out[idx[i]])
+  }
+  sorted
+}
+
+fn cbp_st(id : String, name : String, ov : base_codec::Json, online : Bool = true, joined : Bool = false, unprotected : Bool = false, emoji : Option[String] = None, icon : Option[String] = None) -> ChooseStation {
+  ChooseStation::{ station: "ws/" + id, id, name, online, joined, unprotected, overview: ov, emoji, icon }
+}
+
+fn cbp_matrix_stations(p0_state : String, st2_name : String, emoji : Option[String], icon : Option[String]) -> Array[ChooseStation] {
+  let here_ov = cbp_parse(#|{"sharing":true,"profiles":[{"id":"h0","runtimes":["claude"],"models":["claude-opus-5-5"],"share":{"id":"sh-mask","role":"user","host":"st2"}}]}
+  )
+  let st2_ov = cbp_parse(
+    "{\"sharing\":true,\"profiles\":[" +
+    "{\"id\":\"acp0\",\"runtime\":\"acp\",\"runtimes\":[\"acp\"],\"models\":[\"acp-skip\"]}," +
+    "{\"id\":\"user0\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"user-skip\"],\"share\":{\"id\":\"sh-u\",\"role\":\"user\",\"host\":\"st9\"}}," +
+    "{\"id\":\"empty-rt\",\"runtime\":\"claude\",\"runtimes\":[],\"models\":[\"no-rt-skip\"]}," +
+    "{\"id\":\"empty-m\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[]}," +
+    "{\"id\":\"off0\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"enabled\":false,\"models\":[\"off-skip\"]}," +
+    "{\"id\":\"mask0\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"shared-same-group\"],\"share\":{\"id\":\"sh-mask\",\"role\":\"host\",\"allow\":[\"st1\"]}}," +
+    "{\"id\":\"p0\",\"name\":\"P0\",\"runtime\":\"codex\",\"runtimes\":[\"claude\",\"codex\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"shared-same-group\",null,123,\"gpt-6-sol\",\"gpt-6-sol\"],\"check\":{\"state\":\"" + p0_state + "\",\"plan\":\"max\"},\"share\":{\"id\":\"sh-p0\",\"role\":\"host\",\"allow\":null}}," +
+    "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"planText\":\"Custom Tier\",\"access\":{\"kind\":\"api-provider\"},\"models\":[\"shared-same-group\",\"gpt-6-sol\",\"deepseek-v4-pro\"],\"share\":{\"id\":\"sh-p1\",\"role\":\"host\",\"allow\":[\"st1\",\"st3\"]}}" +
+    "]}",
+  )
+  let st3_ov = cbp_parse(
+    "{\"sharing\":true,\"profiles\":[" +
+    "{\"id\":\"dup\",\"name\":\"Dup\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"openai/gpt-6-sol\",\"kimi-k3\"],\"check\":{\"state\":\"ok\",\"plan\":\"pro\"}}" +
+    "]}",
+  )
+  let no_share_ov = cbp_parse(#|{"sharing":false,"profiles":[{"id":"ns","runtimes":["claude"],"models":["hidden-model"]}]}
+  )
+  let empty_share_ov = cbp_parse(#|{"sharing":true,"profiles":[{"id":"acp","runtime":"acp","runtimes":["acp"],"models":["x"]}]}
+  )
+  let off_ov = cbp_parse(#|{"sharing":true,"profiles":[{"id":"off","runtimes":["claude"],"models":["offline-model"]}]}
+  )
+  [
+    cbp_st("st1", "Here", here_ov),
+    cbp_st("st2", st2_name, st2_ov, emoji=emoji, icon=icon),
+    cbp_st("st3", "Three", st3_ov, emoji=Some("🚀"), icon=Some("server")),
+    cbp_st("st4", "NoShare", no_share_ov),
+    cbp_st("st5", "EmptyShare", empty_share_ov),
+    cbp_st("st6", "Offline", off_ov, online=false),
+    cbp_st("st7", "Joined", off_ov, joined=true),
+    cbp_st("st8", "Unprot", off_ov, unprotected=true),
+  ]
+}
+
+test "borrowable_options station_prep matches reference byte-for-byte across matrix and observes all stations" {
+  let cache : Map[String, BorrowStationPrep] = Map::new()
+  let mut order_opt : Option[BorrowOrder] = Some(BorrowOrder::{ keys: [], indices: [] })
+  for lang in ["zh", "en"] {
+    cache.clear()
+    for p0_state in ["ok", "failed", "ok"] {
+      let name = if p0_state == "failed" { "Office-Alt" } else { "Office" }
+      let emoji = if p0_state == "failed" { Some("🖥") } else { Some("💻") }
+      let icon = if p0_state == "failed" { None } else { Some("laptop") }
+      let stations = cbp_matrix_stations(p0_state, name, emoji, icon)
+      let have = [cbp_parse("{\"model\":\"claude-opus-5-5\"}")]
+      for rt in [None, Some("codex"), Some("claude")] {
+        let ref_out = cbp_ref_borrowable(stations, "ws/st1", have, rt, 60000L, lang)
+        let unprepped = borrowable_options(stations, "ws/st1", have, rt, 60000L, lang)
+        let seen_first : Array[String] = []
+        let prep_fn = fn(s : ChooseStation, ov : base_codec::Json) -> BorrowStationPrep {
+          let k = s.station + "|" + lang + "|" + p0_state + "|" + s.name
+          match cache.get(k) {
+            Some(p) => p
+            None => {
+              let p = make_borrow_station_prep(s, ov, lang)
+              cache.set(k, p)
+              p
+            }
+          }
+        }
+        let prepped1 = borrowable_options(
+          stations,
+          "ws/st1",
+          have,
+          rt,
+          60000L,
+          lang,
+          order=order_opt,
+          overview_of=Some(fn(st : String) -> base_codec::Json {
+            seen_first.push(st)
+            for s in stations { if s.station == st { return s.overview } }
+            base_codec::Json::Null
+          }),
+          station_prep=Some(prep_fn),
+        )
+        let seen_second : Array[String] = []
+        let prepped2 = borrowable_options(
+          stations,
+          "ws/st1",
+          have,
+          rt,
+          60000L,
+          lang,
+          order=order_opt,
+          overview_of=Some(fn(st : String) -> base_codec::Json {
+            seen_second.push(st)
+            for s in stations { if s.station == st { return s.overview } }
+            base_codec::Json::Null
+          }),
+          station_prep=Some(prep_fn),
+        )
+        let ref_s = base_codec::json_stringify(base_codec::json_arr(ref_out))
+        let un_s = base_codec::json_stringify(base_codec::json_arr(unprepped))
+        let p1_s = base_codec::json_stringify(base_codec::json_arr(prepped1))
+        let p2_s = base_codec::json_stringify(base_codec::json_arr(prepped2))
+        let tag = lang + "/" + p0_state + "/" + rt.unwrap_or("all")
+        cbp_must(un_s == ref_s, "unprepped mismatch " + tag + "\n" + un_s + "\n" + ref_s)
+        cbp_must(p1_s == ref_s, "prepped1 mismatch " + tag + "\n" + p1_s + "\n" + ref_s)
+        cbp_must(p2_s == ref_s, "prepped2 mismatch " + tag + "\n" + p2_s + "\n" + ref_s)
+        // Must observe here + all online non-joined protection-matched stations including !sharing (st4) and empty (st5).
+        let expected_seen = "ws/st1,ws/st2,ws/st3,ws/st4,ws/st5"
+        cbp_must(mn_join(seen_first, ",") == expected_seen, "seen_first " + tag + ": " + mn_join(seen_first, ","))
+        cbp_must(mn_join(seen_second, ",") == expected_seen, "seen_second " + tag + ": " + mn_join(seen_second, ","))
+        // Flipping p0 ok <-> failed must switch the lender of gpt-6-sol between p0 and p1.
+        if rt.is_none() {
+          let mut sol_profile = ""
+          for opt in prepped2 {
+            if cj_string(opt, "model") == Some("gpt-6-sol") {
+              sol_profile = cj_string(cj_at(opt, "borrow"), "profile").unwrap_or("")
+            }
+          }
+          let exp_prof = if p0_state == "failed" { "p1" } else { "p0" }
+          cbp_must(sol_profile == exp_prof, "p0 flip lender mismatch " + tag + ": " + sol_profile)
+        }
+      }
+    }
+  }
+  order_opt = None
+  let _ = order_opt
+}
+
+test "borrow_station_prep does not conflate empty_groups when share_id or runtime skips an earlier profile" {
+  let here_ov = cbp_parse(#|{"sharing":true,"profiles":[{"id":"h","runtimes":["claude"],"models":[],"share":{"id":"sh-1","role":"user","host":"st2"}}]}
+  )
+  let st2_ov = cbp_parse(
+    #|{"sharing":true,"profiles":[{"id":"a","name":"A","runtime":"claude","runtimes":["claude"],"models":["m-x"],"share":{"id":"sh-1","role":"host"}},{"id":"b","name":"B","runtime":"codex","runtimes":["codex"],"models":["m-x"]},{"id":"c","name":"C","runtime":"codex","runtimes":["codex"],"models":["m-x"]},{"id":"d","name":"D","runtime":"codex","runtimes":["codex"],"models":["m-x"]}]}
+  )
+  let stations = [cbp_st("st1", "Here", here_ov), cbp_st("st2", "Two", st2_ov)]
+  let prep = make_borrow_station_prep(stations[1], st2_ov, "en")
+  cbp_must(prep.key_groups.length() == 1 && prep.profiles.length() == 4, "all 4 profiles share 1 model group")
+  // Profile a is skipped by share_id, profile b lends m-x, c marks empty_groups true, and d hits the short-circuit.
+  let lent_calls : Array[String] = []
+  let out_codex = borrowable_options(
+    stations,
+    "ws/st1",
+    [],
+    Some("codex"),
+    0L,
+    "en",
+    make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
+      lent_calls.push(cj_string(p, "id").unwrap_or(""))
+      station_models(cj_with(ov, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(fr))])), 0L, "en", include_accounts=false, sort=false)
+    }),
+    station_prep=Some(fn(_s, _ov) { prep }),
+  )
+  cbp_must(out_codex.length() == 1 && cj_string(cj_at(out_codex[0], "borrow"), "profile") == Some("b"), "codex lends from b")
+  cbp_must(mn_join(lent_calls, ",") == "b", "d skipped by empty_groups without calling make_lent: " + mn_join(lent_calls, ","))
+  // With m-x already held locally, b sets empty_groups true and both c and d skip via empty_groups.
+  lent_calls.clear()
+  let out_have = borrowable_options(
+    stations,
+    "ws/st1",
+    [cbp_parse("{\"model\":\"m-x\"}")],
+    Some("codex"),
+    0L,
+    "en",
+    make_lent=Some(fn(_st : String, _ov : base_codec::Json, p : base_codec::Json, _fr : Array[String]) -> Array[base_codec::Json] {
+      lent_calls.push(cj_string(p, "id").unwrap_or(""))
+      []
+    }),
+    station_prep=Some(fn(_s, _ov) { prep }),
+  )
+  cbp_must(out_have.length() == 0 && lent_calls.length() == 0, "empty_groups skips c and d when have takes m-x")
+  // Profile b/c/d are skipped by runtime=claude, and profile a is skipped by share_id -> nothing lent.
+  let out_claude = borrowable_options(stations, "ws/st1", [], Some("claude"), 0L, "en", station_prep=Some(fn(_s, _ov) { prep }))
+  cbp_must(out_claude.length() == 0, "claude lends nothing")
+  // Reusing same prep after codex & claude checks still yields exact same result for runtime=None.
+  let out_all = borrowable_options(stations, "ws/st1", [], None, 0L, "en", station_prep=Some(fn(_s, _ov) { prep }))
+  cbp_must(out_all.length() == 1 && cj_string(cj_at(out_all[0], "borrow"), "profile") == Some("b"), "all lends from b")
+  let ref_all = cbp_ref_borrowable(stations, "ws/st1", [], None, 0L, "en")
+  cbp_must(base_codec::json_stringify(base_codec::json_arr(out_all)) == base_codec::json_stringify(base_codec::json_arr(ref_all)), "parity")
+
+  // Standalone runtime skip without any share_id on any profile.
+  let rt_ov = cbp_parse(
+    #|{"sharing":true,"profiles":[{"id":"r1","name":"R1","runtime":"claude","runtimes":["claude"],"models":["m-y"]},{"id":"r2","name":"R2","runtime":"codex","runtimes":["codex"],"models":["m-y"]},{"id":"r3","name":"R3","runtime":"codex","runtimes":["codex"],"models":["m-y"]}]}
+  )
+  let rt_stations = [cbp_st("st1", "Here", cbp_parse("{\"sharing\":true,\"profiles\":[]}")), cbp_st("st2", "Two", rt_ov)]
+  let rt_prep = make_borrow_station_prep(rt_stations[1], rt_ov, "en")
+  cbp_must(rt_prep.key_groups.length() == 1, "rt profiles share 1 group")
+  let rt_codex = borrowable_options(rt_stations, "ws/st1", [], Some("codex"), 0L, "en", station_prep=Some(fn(_s, _ov) { rt_prep }))
+  cbp_must(rt_codex.length() == 1 && cj_string(cj_at(rt_codex[0], "borrow"), "profile") == Some("r2"), "runtime skip does not block r2")
+  let rt_claude = borrowable_options(rt_stations, "ws/st1", [], Some("claude"), 0L, "en", station_prep=Some(fn(_s, _ov) { rt_prep }))
+  cbp_must(rt_claude.length() == 1 && cj_string(cj_at(rt_claude[0], "borrow"), "profile") == Some("r1"), "r1 still active for claude")
+}
+
+test "borrow_station_prep does not close empty_groups when custom make_lent returns empty or partial" {
+  let ov = cbp_parse(
+    #|{"sharing":true,"profiles":[{"id":"p1","name":"P1","runtime":"codex","runtimes":["codex"],"models":["m1","m2"]},{"id":"p2","name":"P2","runtime":"codex","runtimes":["codex"],"models":["m1","m2"]},{"id":"p3","name":"P3","runtime":"codex","runtimes":["codex"],"models":["m1","m2"]},{"id":"p4","name":"P4","runtime":"codex","runtimes":["codex"],"models":["m1","m2"]}]}
+  )
+  let stations = [cbp_st("st1", "Here", cbp_parse("{\"sharing\":true,\"profiles\":[]}")), cbp_st("st2", "Two", ov)]
+  let prep = make_borrow_station_prep(stations[1], ov, "en")
+  cbp_must(prep.key_groups.length() == 1 && prep.profiles.length() == 4, "4 profiles share 1 group")
+
+  // Empty return on p1 must not seal empty_groups for p2.
+  let seen_empty : Array[String] = []
+  let out_empty = borrowable_options(
+    stations,
+    "ws/st1",
+    [],
+    Some("codex"),
+    0L,
+    "en",
+    make_lent=Some(fn(_st : String, o : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
+      let pid = cj_string(p, "id").unwrap_or("")
+      seen_empty.push(pid + ":" + mn_join(fr, "+"))
+      if pid == "p1" {
+        []
+      } else {
+        station_models(cj_with(o, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(fr))])), 0L, "en", include_accounts=false, sort=false)
+      }
+    }),
+    station_prep=Some(fn(_s, _ov) { prep }),
+  )
+  cbp_must(out_empty.length() == 2, "p2 still lends both models after p1 returned empty")
+  cbp_must(cj_string(cj_at(out_empty[0], "borrow"), "profile") == Some("p2") && cj_string(cj_at(out_empty[1], "borrow"), "profile") == Some("p2"), "both lent from p2")
+  cbp_must(mn_join(seen_empty, ",") == "p1:m1+m2,p2:m1+m2", "p3 sets empty_groups and p4 skips without make_lent: " + mn_join(seen_empty, ","))
+
+  // Partial return on p1 (only m1) must leave m2 open for p2; then p3/p4 skip via empty_groups.
+  let seen_partial : Array[String] = []
+  let out_partial = borrowable_options(
+    stations,
+    "ws/st1",
+    [],
+    Some("codex"),
+    0L,
+    "en",
+    make_lent=Some(fn(_st : String, o : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
+      let pid = cj_string(p, "id").unwrap_or("")
+      seen_partial.push(pid + ":" + mn_join(fr, "+"))
+      let keep = if pid == "p1" { ["m1"] } else { fr }
+      station_models(cj_with(o, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(keep))])), 0L, "en", include_accounts=false, sort=false)
+    }),
+    station_prep=Some(fn(_s, _ov) { prep }),
+  )
+  cbp_must(out_partial.length() == 2, "partial p1 + p2 lend both models")
+  let mut m1_p = ""
+  let mut m2_p = ""
+  for opt in out_partial {
+    if cj_string(opt, "model") == Some("m1") { m1_p = cj_string(cj_at(opt, "borrow"), "profile").unwrap_or("") }
+    if cj_string(opt, "model") == Some("m2") { m2_p = cj_string(cj_at(opt, "borrow"), "profile").unwrap_or("") }
+  }
+  cbp_must(m1_p == "p1" && m2_p == "p2", "m1 from p1 and m2 from p2: " + m1_p + "/" + m2_p)
+  cbp_must(mn_join(seen_partial, ",") == "p1:m1+m2,p2:m2", "p3 sets empty_groups and p4 skips without make_lent: " + mn_join(seen_partial, ","))
+}
+
+test "borrow_station_prep respects joined here and unique model_group encoding without delimiter collision" {
+  let ov_delim = cbp_parse(#|{"sharing":true,"profiles":[{"id":"p1","runtime":"claude","runtimes":["claude"],"models":["a;1:b"]},{"id":"p2","runtime":"claude","runtimes":["claude"],"models":["a","b"]}]}
+  )
+  let stations = [cbp_st("st1", "Here", cbp_parse("{\"sharing\":true,\"profiles\":[]}")), cbp_st("st2", "Two", ov_delim)]
+  let prep = make_borrow_station_prep(stations[1], ov_delim, "en")
+  cbp_must(prep.key_groups.length() == 2, "length-prefixed signature avoids delimiter collision")
+  let out = borrowable_options(stations, "ws/st1", [], None, 0L, "en", station_prep=Some(fn(_s, _ov) { prep }))
+  let ref_out = cbp_ref_borrowable(stations, "ws/st1", [], None, 0L, "en")
+  cbp_must(out.length() == 3 && base_codec::json_stringify(base_codec::json_arr(out)) == base_codec::json_stringify(base_codec::json_arr(ref_out)), "all 3 models preserved")
+  let joined = [cbp_st("st1", "Here", cbp_parse("{}"), joined=true), stations[1]]
+  cbp_must(borrowable_options(joined, "ws/st1", [], None, 0L, "en", station_prep=Some(fn(_s, _ov) { prep })).length() == 0, "joined here borrows nothing")
+}

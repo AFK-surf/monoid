@@ -638,18 +638,21 @@ fn pending_batches_read(
   held~ : Map[String, HeldRunner] = Map::new(),
   apart~ : Map[String, Bool] = Map::new(),
   given~ : Map[String, Bool] = Map::new(),
+  only_keys~ : Option[Array[String]] = None,
+  explicit_input_keys~ : Map[String, Bool] = Map::new(),
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
-  let found = inbox_batches(db, notices, on_said, active, bots, data, people, held, given~)?
+  let found = inbox_batches(db, notices, on_said, active, bots, data, people, held, given~, explicit_input_keys~)?
   let mut back = false
   let mut locked = false
   for b in found.0 {
     if b.person.is_none() { continue }
     let key = text_column(b.session, "key")
+    if let Some(ks) = only_keys && !ks.contains(key) { continue }
     // (locked by another writer: so it is for each of them)
     if locked { apart.set(key, true); continue }
     match station_store::put_back(db, key) { Ok(any) => if any { back = true }; Err(err) => { apart.set(key, true); locked = sql_db::is_busy(err) } }
   }
-  if back { inbox_batches(db, notices, None, active, bots, data, people, held, given~) } else { Ok(found) }
+  if back { inbox_batches(db, notices, None, active, bots, data, people, held, given~, explicit_input_keys~) } else { Ok(found) }
 }
 
 // `asked`: the one chat read (`waiting_batch`), with no wait for the index of older edits (`last_edit_in`, which fills
@@ -666,6 +669,7 @@ fn inbox_batches(
   asked~ : String = "",
   walked~ : Map[Int64, Map[Int64, String]] = Map::new(),
   given~ : Map[String, Bool] = Map::new(),
+  explicit_input_keys~ : Map[String, Bool] = Map::new(),
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   db.savepoint_swallow_err(
     "pending_batches_read",
@@ -842,7 +846,7 @@ fn inbox_batches(
         }
         match row {
           // (none of them begins a turn by itself: notices_rest.pion)
-          Some(_) if !active.contains(key) && !notices.rouses(key) => ()
+          Some(_) if !active.contains(key) && !notices.rouses(key) && !explicit_input_keys.contains(key) => ()
           Some(s) => {
             let b = InputBatch::{session:s,deliveries:[],person_marks:[],delivery_held_turns:Map::new(),messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],behind:[],unresolved_remote_users:[],has_deferred_human:false,deferred_marks:[]}
             b.add_notices(fresh)
@@ -983,9 +987,16 @@ fn deliver_pending_prepare(
   owner : TurnOwner,
   start_prep : (String, host_runtime::CancelToken, host_runtime::Mailbox[Request]) -> Unit,
   apart~ : Map[String, Bool] = Map::new(),
+  only_keys~ : Option[Array[String]] = None,
 ) -> Result[Array[InputBatch], String] {
   owner.borrow.reconcile_slots(owner)
-  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~, given=owner.failover.owed.given_refs()) {
+  let explicit_input_keys : Map[String, Bool] = Map::new()
+  for k in owner.failover.explicit_target.keys() {
+    if let Some(lock) = owner.failover.explicit_target.get(k) && lock.input_newest.is_some() {
+      explicit_input_keys.set(k, true)
+    }
+  }
+  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~, given=owner.failover.owed.given_refs(), only_keys~, explicit_input_keys~) {
     Ok(v) => v
     Err(err) => return Err(err.message)
   }
@@ -1010,6 +1021,13 @@ fn slash_invoked(texts : Array[String]) -> Bool {
   false
 }
 
+enum TargetedDeliveryOutcome {
+  Started
+  RecordedTurnFailure
+  ParkedWait
+  NotAccepted
+}
+
 fn deliver_pending_with(
   s : Scope,
   db : sql_db::Db,
@@ -1028,7 +1046,7 @@ fn deliver_pending_with(
   on_skills~ : Option[(Map[String, base_codec::Json]) -> Array[station_sessions::ResolvedSkill]] = None,
   // (a command asked of the actor to be done; one its mailbox did not take is asked again the next round)
   on_command~ : Option[(String, ThreadCommand, InputMark) -> Unit] = None,
-  on_idle_ready_trigger~ : Option[(Map[String, base_codec::Json], String, String, String, Bool, Bool, Option[Int64]) -> Bool] = None,
+  on_idle_ready_trigger~ : Option[(Map[String, base_codec::Json], String, String, String, Bool, Bool, Option[Int64], String) -> Bool] = None,
   // (what a person said in a held chat, when: stopped_notice.pion)
   on_stopped~ : Option[(String, Int64) -> Unit] = None,
   // (a message of a chat given to the turn under way: its thread and ts, working_status.pion)
@@ -1039,6 +1057,8 @@ fn deliver_pending_with(
   pressed~ : String = "",
   // (false when `run_waiting_wake` already chose this single session and must not drain other queued sessions)
   drain_queue~ : Bool = true,
+  // (explicit single-session outcome reporter for `reassign_session` targeted delivery)
+  pressed_outcome~ : Option[Array[TargetedDeliveryOutcome]] = None,
 ) -> Result[Unit, String] {
   let catch_up = owner.failover.catch_up
   let queue = owner.failover.cap_queue
@@ -1050,7 +1070,7 @@ fn deliver_pending_with(
   // (here and not in `deliver_pending_prepare`, which those that only look ask too, one within a transaction. A chat it is
   // still owed of is passed over below)
   let _ = settle_owed_given(db, owner, owner.failover.owed, owner.mono_ms())
-  let read = deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { preps.push((db_path, stop, box)) }, apart~)?
+  let read = deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { preps.push((db_path, stop, box)) }, apart~, only_keys=if drain_queue { None } else { only_keys })?
   for prep in preps { on_legacy_prep(s, prep.0, prep.1, prep.2) }
   let batches = cap_order_batches(db, owner, read, keep_places=true, pressed~, has_auto=on_auto.is_some(), drain_queue~, skip_hydrate_failed=true)
   match step { Some(st) => st.was_read(owner.mono_ms()); None => () }
@@ -1114,8 +1134,8 @@ fn deliver_pending_with(
       }
       _ => ()
     }
-    // (what 取消 left waits for a person: retry_now.pion)
-    if key != pressed && (match hold_left(db, owner, key, batch) { Ok(false) => false; Ok(true) => { stays(); true }; Err(_) => { look_failed(owner); true } }) { continue }
+    // (what 取消 or an explicit switch/retry left waits for a person: retry_now.pion)
+    if key != pressed && !owner.failover.explicit_target.contains(key) && (match hold_left(db, owner, key, batch) { Ok(false) => false; Ok(true) => { stays(); true }; Err(_) => { look_failed(owner); true } }) { continue }
     if !hydrate_restored_retry_wait(db, owner, key, newest, batch=Some(batch)) { continue }
     let failed_held = match owner.failed_input.get(key) {
       Some(held_newest) => held_newest == newest || (owner.notices.failed.contains(key) && batch.newest_said() != "[[]," && held_newest.starts_with(batch.newest_said()))
@@ -1156,15 +1176,34 @@ fn deliver_pending_with(
       }
       let mirror_external = human_trigger_thread.is_some()
       let ready = match on_idle_ready_trigger {
-        Some(f) => f(row, key, rt, prof_id, pinned, mirror_external, human_trigger_thread)
+        Some(f) => f(row, key, rt, prof_id, pinned, mirror_external, human_trigger_thread, newest)
         None => on_idle_ready(row, key, rt, prof_id, pinned)
       }
-      if !ready { continue }
+      if !ready {
+        if pressed != "" && key == pressed {
+          if let Some(out) = pressed_outcome {
+            if out.is_empty() { out.push(TargetedDeliveryOutcome::NotAccepted) }
+          }
+        }
+        continue
+      }
     }
     // (a turn to start on a local Claude login being read is not made: its messages wait for the login, given as it is
     // read, actor.pion `ClaudeHanded`; the login looked at here is the one its start is made with, deliver_pending)
     match (running, on_login) {
-      (None, Some(look)) => match look(row) { Some(LoginWaiting) => { held("login"); continue }; _ => () }
+      (None, Some(look)) => match look(row) {
+        Some(LoginWaiting) => {
+          if pressed != "" && key == pressed {
+            if let Some(out) = pressed_outcome {
+              out.clear()
+              out.push(TargetedDeliveryOutcome::ParkedWait)
+            }
+          }
+          held("login")
+          continue
+        }
+        _ => ()
+      }
       _ => ()
     }
     let keyarg = base_codec::json_str(key)
@@ -1297,7 +1336,20 @@ fn preturn_prepare_turn(
   trigger_thread~ : Option[Int64] = None,
   preloaded~ : Option[(base_codec::Json, Option[String])] = None,
   asked~ : Bool = false,
+  batch_newest~ : String = "",
+  outcome_out~ : Option[Array[TargetedDeliveryOutcome]] = None,
 ) -> Bool {
+  let parked = fn() -> Bool {
+    if let Some(out) = outcome_out {
+      out.clear()
+      out.push(TargetedDeliveryOutcome::ParkedWait)
+    }
+    false
+  }
+  if let Some(out) = outcome_out {
+    out.clear()
+    out.push(TargetedDeliveryOutcome::NotAccepted)
+  }
   // (what its messages wait for where no turn is made: send_spans.pion)
   let wait_for = fn(why : String) -> Bool { owner.failover.spans.sends.held(key, why); false }
   let (cfg, home) = match preloaded {
@@ -1307,50 +1359,127 @@ fn preturn_prepare_turn(
       failover_home_ws(w_opt, owner.data),
     )
   }
-  // Turn-start local exhaustion trigger: O(1) eligibility + 30s failure cooldown fast-path before exhaustion check.
-  let can_handoff = handoff_auto_eligible(db, owner, row, key, pinned, now_ms)
-  // (a failed pre-turn handoff's next pick here is made once without asking another station again)
-  let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
-  if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
-  // A subscription's session asks another station for a subscription before any billed-per-use key here
-  // (handoff_subscription.pion); one already on such a key, or that cannot be handed off, picks as before.
-  let sub_first = can_handoff && skip_mark != "skip" && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof_in, rt_in)
-  let (rt, prof_next) = if sub_first {
-    let (rt_sub, prof_sub) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned, only_paid=true)
-    if !handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt_sub, prof_sub, pinned, only_paid=true) {
-      (rt_sub, prof_sub)
-    } else {
-      match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None, subscription_only=true) {
-        Ok(_) => return wait_for("handoff")
-        Err(e) => {
-          log_handoff_refusal(w_opt, key, "pre_turn_exhausted_subscription_only", e)
-          // (it cannot be handed off now: a billed-per-use key here runs it rather than none)
-          maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_sub, prof_sub, pinned)
-        }
-      }
+  let explicit_lock = owner.failover.explicit_target.get(key)
+  let release_explicit_lock = fn(lock : ExplicitTargetLock) -> Unit {
+    let _ = owner.failover.explicit_target.remove(key)
+    let _ = owner.waiting.remove(key)
+    let _ = owner.failover.looked_after.remove(key)
+    let _ = owner.failover.cap_queue.remove(key)
+    let _ = owner.failover.cap_queue.jumped_turns.remove(key)
+    owner.borrow.drop_parked_of(key)
+    borrow_cancel_wait(owner, key)
+    if !owner.active.contains(key) {
+      owner.release_slot(key)
+      owner.unclaim(key)
+      owner.borrow.sync_local_active(owner)
     }
-  } else {
-    let (rt_any, prof_any) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
-    if can_handoff && skip_mark != "skip" && handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt_any, prof_any, pinned) {
-      match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None) {
-        Ok(_) => return wait_for("handoff")
-        Err(e) => log_handoff_refusal(w_opt, key, "pre_turn_exhausted", e)
-      }
-    }
-    (rt_any, prof_any)
+    if batch_newest != "" { fail_input(owner, key, batch_newest) } else if let Some(n) = lock.input_newest { fail_input(owner, key, n) }
   }
-  let (rt, prof_next) = leave_team_account(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_next, pinned)
+  let (rt, prof_next) = match explicit_lock {
+    Some(lock) => {
+      if prof_in != lock.profile {
+        release_explicit_lock(lock)
+        return wait_for("account")
+      }
+      let ok = select_profile_with_config(
+        w_opt, db, owner, cfg, home, now_ms, rt_in,
+        optional(text_column(row, "model")),
+        optional(text_column(row, "ws")),
+        [lock.profile], [], true,
+        only_paid=lock.only_paid,
+        exclude_key=key,
+        speed=kept_speed(row),
+      ).is_ok()
+      if !ok {
+        release_explicit_lock(lock)
+        return wait_for("account")
+      }
+      (rt_in, lock.profile)
+    }
+    None => {
+      // Turn-start local exhaustion trigger: O(1) eligibility + 30s failure cooldown fast-path before exhaustion check.
+      let can_handoff = handoff_auto_eligible(db, owner, row, key, pinned, now_ms)
+      // (a failed pre-turn handoff's next pick here is made once without asking another station again)
+      let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
+      if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
+      // A subscription's session asks another station for a subscription before any billed-per-use key here
+      // (handoff_subscription.pion); one already on such a key, or that cannot be handed off, picks as before.
+      let sub_first = can_handoff && skip_mark != "skip" && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof_in, rt_in)
+      let (rt_picked, prof_picked) = if sub_first {
+        let (rt_sub, prof_sub) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned, only_paid=true)
+        if !handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt_sub, prof_sub, pinned, only_paid=true) {
+          (rt_sub, prof_sub)
+        } else {
+          match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None, subscription_only=true) {
+            Ok(_) => return wait_for("handoff")
+            Err(e) => {
+              log_handoff_refusal(w_opt, key, "pre_turn_exhausted_subscription_only", e)
+              // (it cannot be handed off now: a billed-per-use key here runs it rather than none)
+              maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_sub, prof_sub, pinned)
+            }
+          }
+        }
+      } else {
+        let (rt_any, prof_any) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
+        if can_handoff && skip_mark != "skip" && handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt_any, prof_any, pinned) {
+          match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None) {
+            Ok(_) => return wait_for("handoff")
+            Err(e) => log_handoff_refusal(w_opt, key, "pre_turn_exhausted", e)
+          }
+        }
+        (rt_any, prof_any)
+      }
+      leave_team_account(w_opt, db, owner, cfg, home, now_ms, row, key, rt_picked, prof_picked, pinned)
+    }
+  }
   // (only what a person says, or asks for now by 重试, runs on a Gemini Team account whose limit stands)
   if !asked && !is_persons_word(key, mirror_external) && team_holds_input(w_opt, db, owner, key, prof_next, rt, text_column(row, "model"), now_ms) { return wait_for("account") }
-  let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms, mirror_external~, trigger_thread~) { Some(p) => p; None => return wait_for("account") }
+  let cap_pinned = pinned || explicit_lock.is_some()
+  let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, cap_pinned, now_ms, mirror_external~, trigger_thread~, forbid_enqueue=explicit_lock.is_some()) {
+    Some(p) => p
+    None => {
+      if let Some(lock) = explicit_lock {
+        let waiting_slot = owner.borrow.slot_asking.get(key) is Some((p, _)) && p == lock.profile
+        if waiting_slot { let _ = parked() } else { release_explicit_lock(lock) }
+      }
+      return wait_for("account")
+    }
+  }
+  if let Some(lock) = explicit_lock {
+    if prof_id != lock.profile {
+      release_explicit_lock(lock)
+      return wait_for("account")
+    }
+  }
   match w_opt {
     Some(w) => {
       // (a chat its platform's user began waits a while for whose it is: starter_email.pion)
-      if starter_email_waits(owner, db, row, now_ms) { return false }
-      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) { return wait_for("account") }
-      if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return wait_for("login") }
+      if starter_email_waits(owner, db, row, now_ms) { return parked() }
+      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) { let _ = parked(); return wait_for("account") }
+      if let Some(lock) = explicit_lock {
+        if owner.borrow.slot_ready.get(key) is Some((p, Err(_))) && p == prof_id {
+          release_explicit_lock(lock)
+          return wait_for("account")
+        }
+      }
+      if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { let _ = parked(); return wait_for("login") }
+      if let Some(lock) = explicit_lock {
+        let lk = lend_key(prof_id, text_column(row, "ws"))
+        if owner.borrow.lent.get(lk) is Some(Err(_)) {
+          release_explicit_lock(lock)
+          return wait_for("account")
+        }
+        if takes_local_login(rt) && !borrowed_profile(w, owner.data, prof_id) {
+          if let Some((dir, machine)) = local_claude_login(w, owner.data, prof_id) {
+            if owner.borrow.claude_login(w, owner, prof_id, dir, machine, tui=int_column(row, "tui") == 1L) is LoginRefused(_) {
+              release_explicit_lock(lock)
+              return wait_for("account")
+            }
+          }
+        }
+      }
       owner.failover.spans.sends.lent(key, owner.borrow.lent_waited.get(lend_key(prof_id, text_column(row, "ws"))))
-      if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return wait_for("server") }
+      if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { let _ = parked(); return wait_for("server") }
     }
     None => ()
   }
@@ -1363,7 +1492,7 @@ fn pending_failover_started(e : SessionEngine, keyarg : base_codec::Json) -> Res
   Ok(true)
 }
 
-fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None, pressed~ : String = "", drain_queue~ : Bool = true) -> Result[Unit,String] {
+fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None, pressed~ : String = "", drain_queue~ : Bool = true, pressed_outcome~ : Option[Array[TargetedDeliveryOutcome]] = None) -> Result[Unit,String] {
   // (each chat this lets go of the timer or the place of is looked after all the same: own_start.pion)
   waits_noted(owner)
   // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
@@ -1436,7 +1565,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~, begins=Some(pending)) }) {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
-          if thawing.is_none() {
+          if thawing.is_none() && !owner.failover.explicit_target.contains(key) {
             match handle_open_failure_failover_outcome(Some(w), Some(s), e, db, owner, row, key, turn, prompt, err, Some(pending), tid_live, batch.trigger_ts, owner.wall_ms(w), fail_kind=failure[0]) {
               OpenFailoverOutcome::Launched => return pending_failover_started(e, keyarg)
               OpenFailoverOutcome::DeferredWithoutPrompt => {
@@ -1447,10 +1576,17 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
               OpenFailoverOutcome::NotHandled => ()
             }
           }
-          if thawing.is_none() && borrow_open_failed(Some(w), e, db, owner, key, turn, Some(pending), err, owner.wall_ms(w), owner.mono_ms()) {
+          if thawing.is_none() && !owner.failover.explicit_target.contains(key) && borrow_open_failed(Some(w), e, db, owner, key, turn, Some(pending), err, owner.wall_ms(w), owner.mono_ms()) {
+            if pressed != "" && key == pressed {
+              if let Some(out) = pressed_outcome {
+                out.clear()
+                out.push(TargetedDeliveryOutcome::RecordedTurnFailure)
+              }
+            }
             emit_zero_output_failed_log(Some(w), owner, key, turn, text_column(row, "profile"), "borrow_not_lent", err, false, 0, 0, 0, 0)
             return Ok(false)
           }
+          let _ = owner.failover.explicit_target.remove(key)
           borrow_forget(owner, key)
           owner.release_slot(key)
           owner.borrow.sync_local_active(owner)
@@ -1465,6 +1601,12 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           let user_err = if is_missing_or_disabled_profile_error(err) {
             format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
           } else { err }
+          if pressed != "" && key == pressed {
+            if let Some(out) = pressed_outcome {
+              out.clear()
+              out.push(TargetedDeliveryOutcome::RecordedTurnFailure)
+            }
+          }
           if let Err(failure) = finish(w, e, db, key, turn, Some(user_err), fail_kind=failure[0], group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner), owe=true) {
             let _ = pending_failover_started(e, keyarg)
             return Err(failure)
@@ -1472,6 +1614,13 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           return Ok(false)
         }
         Ok(_) => {
+          let _ = owner.failover.explicit_target.remove(key)
+          if pressed != "" && key == pressed {
+            if let Some(out) = pressed_outcome {
+              out.clear()
+              out.push(TargetedDeliveryOutcome::Started)
+            }
+          }
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
           owner.active[key].pending = Some(pending)
           owner.active[key].thread_id = tid_live
@@ -1495,8 +1644,21 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let at = match (station_store::json_i64(mark.thread), station_store::json_i64(mark.n)) { (Some(t), Some(n)) => (t, n); _ => (0L, 0L) }
       owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
     }),
-    on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
-      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()), asked=key == pressed)
+    on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64], batch_newest : String) -> Bool {
+      if !in_workspace(row) {
+        if let Some(lock) = owner.failover.explicit_target.get(key) {
+          match own_turn(db, owner, key) {
+            OwnTurn::Away | OwnTurn::Gone => {
+              abort_locked_async_attempt(owner, key)
+              if batch_newest != "" { fail_input(owner, key, batch_newest) } else if let Some(n) = lock.input_newest { fail_input(owner, key, n) }
+            }
+            OwnTurn::NotYet(why, _) => if why != "" { look_failed(owner) }
+            OwnTurn::May(_, _) => ()
+          }
+        }
+        return false
+      }
+      preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()), asked=key == pressed, batch_newest~, outcome_out=if pressed != "" && key == pressed { pressed_outcome } else { None })
     }),
     on_stopped=Some(fn(key : String, human_at : Int64) -> Unit { say_stopped(w, db, owner, key, human_at, owner.wall_ms(w)) }),
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {
@@ -1505,6 +1667,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     step~,
     pressed~,
     drain_queue~,
+    pressed_outcome~,
   ) }) }
   let given = look_on(s, owner, db, only_keys.is_none() && !owner.failover.catch_up.on, fn(s : Scope) -> Result[Unit, String] {
     if only_keys.is_some() { return give(s, None) }
@@ -1512,6 +1675,24 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     owner.failover.catch_up.within_scope(s, fn() -> Int64 { owner.mono_ms() }, give)
   })
   // (who gives a few chats' alone has more to do for them yet)
-  if only_keys.is_none() { waits_looked_after(db, owner) }
+  if only_keys.is_none() {
+    let locked_keys : Array[String] = []
+    for k in owner.failover.explicit_target.keys() { locked_keys.push(k) }
+    for k in locked_keys {
+      if owner.active.contains(k) { continue }
+      match own_turn(db, owner, k) {
+        OwnTurn::Away | OwnTurn::Gone => {
+          let lock = owner.failover.explicit_target.get(k)
+          abort_locked_async_attempt(owner, k)
+          if let Some(l) = lock {
+            if let Some(n) = l.input_newest { fail_input(owner, k, n) }
+          }
+        }
+        OwnTurn::NotYet(why, _) => if why != "" { look_failed(owner) }
+        OwnTurn::May(_, _) => ()
+      }
+    }
+    waits_looked_after(db, owner)
+  }
   given
 }

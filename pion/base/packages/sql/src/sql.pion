@@ -33,6 +33,7 @@ pub struct Sql {
   watches : Map[String, TableWatch]
   mut next_scope : Int64
   pub row_caches : Map[String, (Int64, Map[String, (Option[Int64], String)])]
+  pub row_sets : Map[String, Map[String, FlatRowSet]]
   pub list_caches : Map[String, (Int64, Array[(String, Option[Int64], String)])]
   /// What a caller parsed of a row (a document's JSON), by its own key, with the table generation it was read at:
   /// dropped wherever `row_caches` are.
@@ -101,7 +102,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, tx_open: false, initializing: false, init_error: None, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, tx_open: false, initializing: false, init_error: None, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), row_sets: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
@@ -608,6 +609,7 @@ pub fn Sql::invalidate_caches(self : Sql) -> Unit {
   self.any_table_gen += 1L
   self.watches.clear()
   self.row_caches.clear()
+  self.row_sets.clear()
   self.list_caches.clear()
   self.json_caches.clear()
 }
@@ -1092,6 +1094,7 @@ pub fn Sql::close(self : Sql) -> Unit {
   self.on_write = None
   self.watches.clear()
   self.row_caches.clear()
+  self.row_sets.clear()
   self.list_caches.clear()
   self.json_caches.clear()
   if self.use_native {

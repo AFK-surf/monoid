@@ -302,6 +302,7 @@ fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : 
   let stations = auto_outside(agg, self.choose_station_metas(choose_scope_of(station)), station)
   let overview = self.choose_model_overview_or_null(station)
   let out = if agg.is_some() { own } else { present::sourced_options(own, overview, stations, self.lang) }
+  let edited = self.profile_edit_stations()
   let more = present::borrowable_options(
     stations,
     station,
@@ -312,7 +313,8 @@ fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : 
     make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
       self.choose_lent_models(st, ov, p, fr, sort=false)
     }),
-    overview_of=Some(fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }),
+    overview_of=Some(fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for_with(station, overview, st, edited) }),
+    station_prep=Some(fn(s : present::ChooseStation, ov : base_codec::Json) -> present::BorrowStationPrep { self.choose_borrow_station_prep_with(s, ov, edited) }),
   )
   for i in 0..<more.length() {
     out.push(more[i])
@@ -1098,6 +1100,64 @@ fn same_borrow_stations(a : Array[present::ChooseStation], b : Array[present::Ch
   true
 }
 
+fn ClientCore::choose_borrow_station_prep_sharing(
+  self : ClientCore,
+  s : present::ChooseStation,
+  ov : base_codec::Json,
+  has_edits : Bool,
+) -> present::BorrowStationPrep {
+  if has_edits {
+    return present::make_borrow_station_prep(s, ov, self.lang)
+  }
+  match self.choose.borrow_station_prep.get(s.station) {
+    Some(c) if c.lang == self.lang && c.name == s.name && c.emoji == s.emoji && c.icon == s.icon && physical_equal(c.raw_ov, ov) =>
+    return c.prep
+    _ => ()
+  }
+  let prep = present::make_borrow_station_prep(s, ov, self.lang)
+  if !self.choose.borrow_station_prep.contains(s.station) && self.choose.borrow_station_prep.length() >= CHOOSE_BORROW_PREP_CAP {
+    return prep
+  }
+  self.choose.borrow_station_prep.set(s.station, ChooseBorrowStationPrep::{
+    lang: self.lang,
+    name: s.name,
+    emoji: s.emoji,
+    icon: s.icon,
+    raw_ov: ov,
+    prep,
+  })
+  prep
+}
+
+fn ClientCore::choose_borrow_station_prep_with(
+  self : ClientCore,
+  s : present::ChooseStation,
+  ov : base_codec::Json,
+  edited : Option[Map[String, Bool]],
+) -> present::BorrowStationPrep {
+  if !present::cj_true(ov, "sharing") {
+    if self.choose.borrow_station_prep.contains(s.station) {
+      self.choose.borrow_station_prep.remove(s.station)
+    }
+    return present::not_sharing_borrow_station_prep()
+  }
+  self.choose_borrow_station_prep_sharing(s, ov, edited_stations_has(edited, s.station))
+}
+
+fn ClientCore::choose_borrow_station_prep(
+  self : ClientCore,
+  s : present::ChooseStation,
+  ov : base_codec::Json,
+) -> present::BorrowStationPrep {
+  if !present::cj_true(ov, "sharing") {
+    if self.choose.borrow_station_prep.contains(s.station) {
+      self.choose.borrow_station_prep.remove(s.station)
+    }
+    return present::not_sharing_borrow_station_prep()
+  }
+  self.choose_borrow_station_prep_sharing(s, ov, self.station_has_profile_edits(s.station))
+}
+
 fn ClientCore::choose_borrowable(
   self : ClientCore,
   scope_ws : String,
@@ -1106,6 +1166,19 @@ fn ClientCore::choose_borrowable(
   stations : Array[present::ChooseStation],
   runtime : Option[String],
   read : (String) -> base_codec::Json,
+) -> Array[base_codec::Json] {
+  self.choose_borrowable_with(scope_ws, station, own, stations, runtime, read, self.profile_edit_stations())
+}
+
+fn ClientCore::choose_borrowable_with(
+  self : ClientCore,
+  scope_ws : String,
+  station : String,
+  own : Array[base_codec::Json],
+  stations : Array[present::ChooseStation],
+  runtime : Option[String],
+  read : (String) -> base_codec::Json,
+  edited : Option[Map[String, Bool]],
 ) -> Array[base_codec::Json] {
   let key = scope_ws + "\u{1}" + station
   let now = self.choose_now()
@@ -1145,6 +1218,7 @@ fn ClientCore::choose_borrowable(
       reads.push((st, ov))
       ov
     }),
+    station_prep=Some(fn(s : present::ChooseStation, ov : base_codec::Json) -> present::BorrowStationPrep { self.choose_borrow_station_prep_with(s, ov, edited) }),
   )
   if self.choose.borrow_made.length() >= 64 { self.choose.borrow_made.clear() }
   self.choose.borrow_made.set(key, ChooseBorrowMade::{ minute, lang: self.lang, runtime, own: keys, stations, order, reads, list })

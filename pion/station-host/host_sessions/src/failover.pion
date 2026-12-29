@@ -662,27 +662,6 @@ fn select_profile_across_with_config(
   }
 }
 
-fn select_profile_across(
-  w : World,
-  db : sql_db::Db,
-  owner : TurnOwner,
-  runtime : String,
-  model : Option[String],
-  ws : Option[String],
-  listed : Array[String],
-  tried : Array[String],
-  strict : Bool,
-  only_paid~ : Bool = false,
-  exclude_key~ : String = "", moving~ : Bool = false,
-  snap~ : Option[ProfileStatusSnapshot] = None,
-  speed~ : String = "", require_ultrafast~ : Bool = false,
-) -> Result[(String, station_drivers::Profile), String] {
-  let cfg = disk_json(w, owner.data + "/config.json")?
-  let home = home_workspace(w, owner.data)
-  let now_ms = owner.wall_ms(w)
-  select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, exclude_key~, moving~, snap~, speed~, require_ultrafast~)
-}
-
 // `among`: the session's runtime's profiles of its workspace (`workspace_runtime_candidates`): its own no longer
 // running its model while one of them does (`pool.ts` `fitsModel`, accounts.ts `runOn`'s `keeps`), it goes.
 // `snap`: the profiles' checks the caller read for this turn; none: this profile's row alone is read, once.

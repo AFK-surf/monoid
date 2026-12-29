@@ -1,7 +1,8 @@
 // A Comma Router's write to a chat that is out of the lists (lifecycle.ts `say`'s `checkChat`): one archived by hand is
 // refused, asked by this station's own connect or by another station's, in the words a member's message is, and nothing
 // of it is kept, since nothing brings its agents back. What needs none of them (a key answered before, a card closed
-// without a word) is answered as ever, and a chat that the station archived by itself comes back with the message.
+// without a word) is answered as ever, and a chat that the station archived by itself comes back with the message. One
+// that every agent left is refused as well, as a member's message to it is.
 
 import "base_codec"
 import "host_connects"
@@ -13,9 +14,10 @@ import "station_sys"
 
 let CRA_REFUSED : String = "This chat was archived manually and can't receive messages. Restore it from the archive first."
 
-// The write of `text` under `key` to chat `chat` as the store takes it: its number, or why not.
-fn cra_write(db : sql_db::Db, data : String, chat : Int64, key : String, text : String, card~ : Option[Int64] = None) -> String {
-  match comma_router_say_in_db(db, data, "ws1", chat, "cm", "st1/cm", text, "cm:" + key, "Lin", card.is_some(), card, "lin@example.com", 1000L) {
+// The write of `text` under `key` to chat `chat` as the store takes it, one that closes `card` or (`reply`) answers it:
+// its number, or why not.
+fn cra_write(db : sql_db::Db, data : String, chat : Int64, key : String, text : String, card~ : Option[Int64] = None, reply~ : Bool = false) -> String {
+  match comma_router_say_in_db(db, data, "ws1", chat, "cm", "st1/cm", text, "cm:" + key, "Lin", card.is_some() && !reply, card, "lin@example.com", 1000L) {
     Ok((n, _, once)) => {
       match once { Some(id) => debug_assert(comma_router_complete_once(db, id, key).is_ok(), "answered"); None => () }
       n.to_string()
@@ -31,6 +33,14 @@ fn cra_rows(db : sql_db::Db) -> Array[Int] {
     out.push(br_count(db, "SELECT COUNT(*) AS n FROM " + table))
   }
   out
+}
+
+// A card is closed without a word wherever chat 1 is: no agent is woken by it.
+fn cra_closes(db : sql_db::Db, data : String, tag : String) -> Unit {
+  let card = "{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Go on\",\"action\":\"reply\"},{\"label\":\"Leave it\",\"action\":\"close\"}]}"
+  let _ = da_ok(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,10,'message','agent','a','Go on?',?1,300)", [base_codec::json_str(card)]), "card")
+  let closed = cra_write(db, data, 1L, tag + " card", "Leave it", card=Some(10L))
+  debug_assert(closed == "10", tag + ": its card: " + closed)
 }
 
 test "a Router's write to a chat archived by hand is refused by both routes, nothing kept" (w : World) {
@@ -108,11 +118,38 @@ test "a Router's write goes by who archived the chat, and by whether any of its 
     debug_assert(said == (if given == "" { CRA_REFUSED } else { "1" }), tag + ": " + said)
     let to = match db.first("SELECT COALESCE(group_concat(session),'') AS to_ FROM (SELECT session FROM deliveries WHERE thread=1 ORDER BY session)", []) { Ok(Some(r)) => text_column(r, "to_"); _ => panic(tag) }
     debug_assert(to == given, tag + " given to " + to)
-    // A card is closed without a word wherever the chat is: no agent is woken by it.
-    let card = "{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Go on\",\"action\":\"reply\"},{\"label\":\"Leave it\",\"action\":\"close\"}]}"
-    let _ = da_ok(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,10,'message','agent','a','Go on?',?1,300)", [base_codec::json_str(card)]), "card")
-    let closed = cra_write(db, root, 1L, tag + " card", "Leave it", card=Some(10L))
-    debug_assert(closed == "10", tag + ": its card: " + closed)
+    cra_closes(db, root, tag)
+    db.close()
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "a Router's write to a chat that none of its agents hears any more is refused, nothing kept" (w : World) {
+  station_sys::set_world(w)
+  let root = scratch("comma-router-nobody")
+  debug_assert(station_sys::mkdir_p(root + "/mesh"), "mesh dir")
+  ds_write(root + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st1\"}")
+  ds_write(root + "/config.json", "{\"language\":\"en\"}")
+  // `a` left its chat; `b`, a guest there: "" takes part, "left", or archived by whom; the agents given the message.
+  for r in [("left", ""), (station_store::MANUAL, ""), (station_store::AUTO, "b"), ("", "b")] {
+    let (b_is, given) = r
+    let tag = "a left, b '" + b_is + "'"
+    let db = da_store()
+    let _ = da_ok(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'b','ember',2,CASE WHEN ?1='left' THEN 50 END)", [base_codec::json_str(b_is)]), "b")
+    let _ = da_ok(db.run("UPDATE thread_sessions SET left_at=50 WHERE thread=1 AND session='a'", []), "a left")
+    if b_is == station_store::MANUAL || b_is == station_store::AUTO { let _ = da_ok(station_store::archive_session(db, "b", 100L, by=b_is), "archived") }
+    let kept = cra_rows(db)
+    // (a card that waits no longer is said first, as the Router asks for it to be shown again)
+    let stale = cra_write(db, root, 1L, tag + " stale", "please check", card=Some(9L), reply=true)
+    debug_assert(stale.starts_with("stale_card: ") && cra_rows(db) == kept, tag + ": an old card: " + stale)
+    let said = cra_write(db, root, 1L, tag, "please check")
+    let to = match db.first("SELECT COALESCE(group_concat(session),'') AS to_ FROM deliveries WHERE thread=1", []) { Ok(Some(r)) => text_column(r, "to_"); _ => panic(tag) }
+    if given == "" {
+      debug_assert(said == NO_AGENT_WORDS && cra_rows(db) == kept, tag + ": " + said + ", given to " + to)
+    } else {
+      debug_assert(said == "1" && to == given, tag + ": " + said + ", given to " + to)
+    }
+    cra_closes(db, root, tag)
     db.close()
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)

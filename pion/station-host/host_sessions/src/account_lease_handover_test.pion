@@ -12,6 +12,7 @@ fn alh_start_share(
   dir : String,
   ws : String,
   slot_events : Channel[(String, String)],
+  claims~ : Bool = false,
 ) -> (host_upkeep::ShareHandle, host_mesh::PlaneInbox) {
   let plane = host_mesh::PlaneInbox::new()
   let ready : Channel[Bool] = Channel::new(1)
@@ -27,7 +28,7 @@ fn alh_start_share(
         Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
           let body = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
           let method = field(body, "method")
-          if method == "share.slotRenew" || method == "share.slotRelease" {
+          if (claims && method == "share.slotClaim") || method == "share.slotRenew" || method == "share.slotRelease" {
             let _ = slot_events.send((method, raw))
           }
           reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))

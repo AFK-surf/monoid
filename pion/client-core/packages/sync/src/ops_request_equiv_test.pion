@@ -60,6 +60,7 @@ test "ops_request_equiv: session, chat and station admin ops" {
     ("session.cancelRetry", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"thread\":1,\"seq\":2}", "POST", "/sessions/a%2Fb%3Fc%23d/cancel-retry", "{\"thread\":1,\"seq\":2}", eff_proc),
     ("session.retry", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"thread\":3,\"seq\":4}", "POST", "/sessions/a%2Fb%3Fc%23d/retry", "{\"thread\":3,\"seq\":4}", eff_proc),
     ("session.reassign", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"thread\":5,\"seq\":6}", "POST", "/sessions/a%2Fb%3Fc%23d/reassign", "{\"thread\":5,\"seq\":6}", eff_proc),
+    ("session.reassign", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"thread\":5,\"seq\":6,\"unpin\":true,\"profile\":\"p2\",\"profiles\":[\"p1\",\"p2\"],\"allowProfile\":true,\"retryOwn\":true}", "POST", "/sessions/a%2Fb%3Fc%23d/reassign", "{\"thread\":5,\"seq\":6,\"unpin\":true,\"profile\":\"p2\",\"profiles\":[\"p1\",\"p2\"],\"allowProfile\":true,\"retryOwn\":true}", eff_proc),
     ("session.handoff", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\",\"to\":\"st2\",\"unlockAuto\":true}", "POST", "/sessions/a%2Fb%3Fc%23d/handoff", "{\"to\":\"st2\",\"unlockAuto\":true}", eff_sess),
     ("session.warm", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "POST", "/sessions/a%2Fb%3Fc%23d/warm", "null", eff_none),
     ("session.evict", "{\"station\":\"ws1/st1\",\"key\":\"a/b?c#d\"}", "POST", "/sessions/a%2Fb%3Fc%23d/evict", "null", eff_proc),

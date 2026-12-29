@@ -12,7 +12,7 @@ import "station_ops"
 
 enum QueuedAutoTurn {
   WaitingWake(Map[String, base_codec::Json], Int64)
-  ResumeWake(Int64, String, Bool, Option[PendingInput], String)
+  ResumeWake(Int64, String, Bool, Option[PendingInput], String, Option[(String, Bool)])
 }
 
 struct CapPausedInfo {
@@ -433,10 +433,11 @@ fn cap_check_and_enqueue(
   mirror_external~ : Bool = true,
   trigger_thread~ : Option[Int64] = None,
   auto~ : Option[QueuedAutoTurn] = None,
+  forbid_enqueue~ : Bool = false,
 ) -> Option[String] {
   // (asked for a wait or a turn that failed too, with no look at the inbox under way)
   let hears = hear_failed(owner, db)
-  let admitted = cap_decide(w_opt, db, owner, cfg, home, row, key, rt, prof_id, pinned, now_ms, mirror_external~, trigger_thread~, auto~)
+  let admitted = cap_decide(w_opt, db, owner, cfg, home, row, key, rt, prof_id, pinned, now_ms, mirror_external~, trigger_thread~, auto~, forbid_enqueue~)
   if hears { heard_out(owner, db) }
   match admitted {
     Some(id) => owner.claim_profile(key, id)
@@ -470,6 +471,7 @@ fn cap_decide(
   mirror_external~ : Bool = true,
   trigger_thread~ : Option[Int64] = None,
   auto~ : Option[QueuedAutoTurn] = None,
+  forbid_enqueue~ : Bool = false,
 ) -> Option[String] {
   let queue = owner.failover.cap_queue
   let eff_mirror = mirror_external && (trigger_thread.is_some() || !(sql_db::row_val(row, "letter") is Num(n, _) && n == 1.0))
@@ -508,14 +510,18 @@ fn cap_decide(
     let thread_id = cap_notice_thread(db, row, key, trigger_thread)
     match hourly_cap_res {
       Err(e) => {
-        rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "unavailable", 0, 0, e, now_ms, mirror=eff_mirror, auto~)
+        if !forbid_enqueue {
+          rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "unavailable", 0, 0, e, now_ms, mirror=eff_mirror, auto~)
+        }
         return None
       }
       Ok(Some(limit)) => {
         let hsnap = owner.failover.hourly_calls.enable_and_request(now_ms)
         if !hsnap.ready {
-          let why = if hsnap.error != "" { hsnap.error } else { "waiting for hourly call count" }
-          rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "unavailable", 0, limit, why, now_ms, mirror=eff_mirror, auto~)
+          if !forbid_enqueue {
+            let why = if hsnap.error != "" { hsnap.error } else { "waiting for hourly call count" }
+            rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "unavailable", 0, limit, why, now_ms, mirror=eff_mirror, auto~)
+          }
           return None
         }
         let snap_h = owner.failover.pass_status.load(db)
@@ -540,7 +546,9 @@ fn cap_decide(
               _ => ()
             }
           }
-          rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "paused", used, limit, "", now_ms, mirror=eff_mirror, auto~)
+          if !forbid_enqueue {
+            rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "paused", used, limit, "", now_ms, mirror=eff_mirror, auto~)
+          }
           return None
         }
         if queue.rate_cap_kind(key).is_some() { queue.set_rate_cap_kind(key, "") }
@@ -644,7 +652,7 @@ fn cap_decide(
       _ => ()
     }
   }
-  if queued.is_some() { return None }
+  if queued.is_some() || forbid_enqueue { return None }
   let offered = !pinned && returning && cap_alternative(w_opt, db, owner, cfg, home, row, rt, prof_id, now_ms).is_some()
   cap_pause(db, owner, cfg, row, key, prof_id, prof_name, active, cap_opt, protection, offered, now_ms, auto, mirror_external=eff_mirror, trigger_thread~)
   None
@@ -731,7 +739,7 @@ fn pause_for_alternative(w : Option[World], db : sql_db::Db, owner : TurnOwner, 
   remember_cap_group(owner, row, key)
 }
 
-fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], row : Map[String, base_codec::Json], key : String, pinned : Bool, now : Int64, intent : QueuedAutoTurn) -> Bool {
+fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], row : Map[String, base_codec::Json], key : String, pinned : Bool, now : Int64, intent : QueuedAutoTurn, forbid_enqueue~ : Bool = false) -> Bool {
   let rt = text_column(row, "runtime")
   let profile = text_column(row, "profile")
   // (a command of its chat yet to be done goes first, and a `-stop` lets go of the place this waits in. Not read, whether there
@@ -739,12 +747,15 @@ fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::J
   match waiting_batch(db, owner, key) {
     Ok(Some(b)) if b.commands.length() == 0 => ()
     Ok(None) => ()
-    _ => { own_start_put_off(db, owner, key, profile, intent); return false }
+    _ => {
+      if !forbid_enqueue { own_start_put_off(db, owner, key, profile, intent) }
+      return false
+    }
   }
   let model = optional(text_column(row, "model"))
   // An interrupted turn need not have a rate-limit timer. If failover
   // stayed on a spent account, check for a full but otherwise usable pool.
-  if !pinned && cap_any_configured(owner.borrow.slots_snapshot(), cfg) && profile_needs_preturn_failover_with_config(db, owner, cfg, now, rt, profile, model) {
+  if !pinned && !forbid_enqueue && cap_any_configured(owner.borrow.slots_snapshot(), cfg) && profile_needs_preturn_failover_with_config(db, owner, cfg, now, rt, profile, model) {
     let blocked : Array[String] = []
     let at = session_refills_at_with_config(db, cfg, collect_active_profile_counts(owner, exclude_key=key), profile, rt, model, now, now,
       fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now) },
@@ -754,9 +765,11 @@ fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::J
       return false
     }
   }
-  if cap_check_and_enqueue(Some(w), db, owner, cfg, home, row, key, rt, profile, pinned, now, mirror_external=false, auto=Some(intent)).is_some() { return true }
-  keep_auto(db, owner, key, text_column(row, "profile"), intent)
-  remember_cap_group(owner, row, key)
+  if cap_check_and_enqueue(Some(w), db, owner, cfg, home, row, key, rt, profile, pinned, now, mirror_external=false, auto=Some(intent), forbid_enqueue~).is_some() { return true }
+  if !forbid_enqueue {
+    keep_auto(db, owner, key, text_column(row, "profile"), intent)
+    remember_cap_group(owner, row, key)
+  }
   false
 }
 

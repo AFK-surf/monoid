@@ -1014,6 +1014,8 @@ struct DebugLogs {
   mut half_open : Bool
   pose_asked : signals::Signal[Int]
   buttons_held : collections::OrderedMap[String, Bool]
+  mut button_tok : Int
+  buttons_release : collections::OrderedMap[String, (Int, () -> Unit)]
 }
 
 ///|
@@ -1086,6 +1088,7 @@ fn DebugLogs::reset_device(self : DebugLogs) -> Unit {
   self.half_open = false
   self.pose_asked.set(-1)
   self.buttons_held.clear()
+  self.buttons_release.clear()
 }
 
 ///|
@@ -1161,6 +1164,8 @@ fn debug_logs_new() -> DebugLogs {
     half_open: false,
     pose_asked: signals::signal(-1, same=fn(a, b) { a == b }),
     buttons_held: collections::ordered_map_new(),
+    button_tok: 0,
+    buttons_release: collections::ordered_map_new(),
   }
 }
 

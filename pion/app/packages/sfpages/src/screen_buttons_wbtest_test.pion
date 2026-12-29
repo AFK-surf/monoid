@@ -248,3 +248,630 @@ test "a controller's state goes as it changes, a stick held over 60 times a seco
   r.t.set_gamepads([])
   mouse_done(r)
 }
+
+///|
+test "mouse drag with Shift clears state cleanly on control loss (including handed_to_window) and unmount" {
+  for both in [false, true] {
+    let r = mouse_rig(); r.live(others=[])
+    let m = r.ui().mouse
+    let (ax, ay) = r.at(0.4, 0.4); let (bx, by) = r.at(0.55, 0.5); let (cx, cy) = r.at(0.6, 0.5)
+    r.t.hold_mods(ui::mod_shift_key); r.t.move_to(ax, ay)
+    if both { r.t.button_down(ax, ay, 2) }
+    r.t.press_at(ax, ay); r.t.hold_mods(0); r.t.move_to(bx, by)
+    let at_loss = r.inputs().length(); let mut wid = 0
+    if both {
+      r.t.set_window_opens(true); r.t.set_windows_in_process(true); ui::set_window_tree(fn(_, _) { fn(_) { () } })
+      if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) || !sfbase::window_has_screen("ws-1/st-1", "browser:tab-1") { panic("open_window/handoff failed") }
+      wid = r.t.windows_beside()[0].0
+    }
+    r.state("live", control=false, others=[]); r.t.draw()
+    if !(r.inputs().length() == at_loss) || m.down || m.sent_down || m.extra != 0 || m.mods != 0 || m.over.untracked() { panic("loss leak (\{both})") }
+    if both { r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw() }
+    r.state("live", control=true, others=[]); r.t.draw()
+    if !m.over.untracked() { panic("regain did not restore m.over") }
+    let from_move = r.inputs().length(); r.t.move_to(cx, cy)
+    let moves = pointers_since(r, from_move)
+    if !(moves.length() == 1 && kind_of_input(moves[0]) == "move" && settings::number(Some(moves[0]), "buttons") == 0.0) { panic("regain move not move0") }
+    mouse_done(r)
+  }
+  let r = mouse_rig()
+  r.live(others=[])
+  let (s, u) = (r.sess(), r.ui())
+  let (px, py) = r.at(0.65, 0.55)
+  let evs = fn(i : Int) { collections::arr_map(({ let xs = r.inputs(); collections::array_slice_clamp(xs, i, xs.length()) }), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int()) }) }
+  r.tap_label(tr("web-pages.screen.panel")); r.t.run_for(sf::later_ms)
+  let (fx, fy) = collections::opt_unwrap(r.labelled("全屏"))
+  r.t.move_to(fx, fy)
+  r.state("live", control=false, others=[]); r.t.draw()
+  r.state("live", control=true, others=[]); r.t.draw()
+  if u.mouse.over.untracked() { panic("occluded panel regain set m.over") }
+  r.t.tap(10.0, 10.0); r.t.run_for(sf::later_ms)
+  let from_off = r.inputs().length()
+  r.t.press_at(px, py); r.t.touch(3, 0.0, 0.0); r.t.draw()
+  let off = pointers_since(r, from_off)
+  if !(off.length() == 2 && kind_of_input(off[1]) == "up" && close_to(settings::number(Some(off[1]), "x"), 0.65) && close_to(settings::number(Some(off[1]), "y"), 0.55)) { panic("DragIs::Off did not reuse m.at") }
+  r.t.hold_mods(ui::mod_shift_key); r.t.button_down(px, py, 2); r.t.press_at(px, py); r.t.hold_mods(0)
+  let from = r.inputs().length()
+  u.full.set(true); r.t.draw()
+  if !(evs(from) == [("pointer", "up", 2), ("pointer", "up", 0), ("key", "up", 0)]) || u.mouse.mods != 0 || u.mouse.sent_down || u.mouse.extra != 0 { panic("unmount release mismatch") }
+  r.t.hold_mods(ui::mod_shift_key); r.t.press_at(px, py); r.t.hold_mods(0)
+  let from_f = r.inputs().length()
+  screen_left_force(s.src, screen_key(s.station, s.screen))
+  if !(evs(from_f) == [("pointer", "up", 0), ("key", "up", 0)]) { panic("screen_left_force did not release mouse+Shift") }
+  mouse_done(r)
+}
+
+///|
+test "dual-window unmount or close never interrupts the other window's active mouse drag" {
+  for close_w1 in [false, true] {
+    let r = screen_rig(w=800.0, h=600.0, platform=0, in_tab=true)
+    r.live(others=[])
+    let (s, u) = (r.sess(), r.ui())
+    r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+    ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+    if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+    let wid = r.t.windows_beside()[0].0
+    r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+    let (ax, ay) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    if close_w1 { r.t.press_at(ax, ay); r.t.close_window_beside(wid) } else { r.t.in_window(wid, fn() { r.t.press_at(ax, ay) }); sfbase::app.nav.pop() |> ignore; nav_rested(r.t) }
+    r.t.draw()
+    if !u.mouse.sent_down || !(pointers_since(r, from).length() == 1) { panic("other window drag interrupted (close_w1=\{close_w1})") }
+    if !close_w1 { r.t.close_window_beside(wid) }
+    ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+    mouse_done(r)
+  }
+}
+
+///|
+test "dual-window per-button ownership: departing window releases its Shift+Right/Middle without breaking surviving Left drag" {
+  for btn in [2, 3] {
+    let r = screen_rig(w=800.0, h=600.0, platform=0, in_tab=true)
+    r.live(others=[])
+    let (s, u) = (r.sess(), r.ui())
+    let m = u.mouse
+    r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+    ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+    if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+    let wid = r.t.windows_beside()[0].0
+    r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+    let (ax, ay) = r.at(0.4, 0.4)
+    let (bx, by) = r.at(0.55, 0.5)
+    let (cx, cy) = r.at(0.65, 0.55)
+    r.t.hold_mods(ui::mod_shift_key); r.t.move_to(ax, ay); r.t.button_down(ax, ay, btn); r.t.hold_mods(0)
+    r.t.in_window(wid, fn() { r.t.press_at(ax, ay) })
+    let from_unmount = r.inputs().length()
+    sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+    r.t.in_window(wid, fn() {
+      r.t.move_to(bx, by)
+      r.t.release(bx, by)
+      r.t.move_to(cx, cy)
+    })
+    let evs = collections::arr_map(({ let xs = r.inputs(); collections::array_slice_clamp(xs, from_unmount, xs.length()) }), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int(), settings::text(Some(j), "key")) })
+    let want = [("pointer", "up", 1, ""), ("pointer", "move", 1, ""), ("pointer", "up", 0, ""), ("key", "up", 0, "Shift"), ("pointer", "move", 0, "")]
+    if !(evs == want) || m.extra != 0 || m.mods != 0 || m.sent_down {
+      panic("btn=\{btn} unmount mismatch: extra=\{m.extra} mods=\{m.mods} sent_down=\{m.sent_down} evs_len=\{evs.length()}")
+    }
+    r.t.close_window_beside(wid)
+    ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+    mouse_done(r)
+  }
+}
+
+///|
+test "dual-window per-button ownership: closing secondary/middle holder or foreign DragIs::Off keeps surviving Left+Shift drag" {
+  for btn in [2, 3] {
+    let r = screen_rig(w=800.0, h=600.0, platform=0, in_tab=true)
+    r.live(others=[])
+    let (s, u) = (r.sess(), r.ui())
+    let m = u.mouse
+    r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+    ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+    if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+    let wid = r.t.windows_beside()[0].0
+    r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+    let (ax, ay) = r.at(0.4, 0.4)
+    let (bx, by) = r.at(0.55, 0.5)
+    r.t.hold_mods(ui::mod_shift_key); r.t.move_to(ax, ay); r.t.press_at(ax, ay); r.t.hold_mods(0)
+    r.t.in_window(wid, fn() { r.t.button_down(ax, ay, btn) })
+    let from_close = r.inputs().length()
+    r.t.close_window_beside(wid)
+    ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+    let after_close = collections::arr_map(({ let xs = r.inputs(); collections::array_slice_clamp(xs, from_close, xs.length()) }), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int()) })
+    if !(after_close == [("pointer", "up", 1)]) || !m.sent_down || m.mods != mod_shift || m.extra != 0 || !m.over.untracked() {
+      panic("btn=\{btn} close broke W0: sent_down=\{m.sent_down} mods=\{m.mods} extra=\{m.extra} over=\{m.over.untracked()} len=\{after_close.length()}")
+    }
+    let from_w0 = r.inputs().length()
+    r.t.move_to(bx, by)
+    r.t.release(bx, by)
+    let w0_evs = collections::arr_map(({ let xs = r.inputs(); collections::array_slice_clamp(xs, from_w0, xs.length()) }), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int(), settings::text(Some(j), "key")) })
+    if !(w0_evs == [("pointer", "move", 1, ""), ("pointer", "up", 0, ""), ("key", "up", 0, "Shift")]) || m.mods != 0 || m.sent_down {
+      panic("btn=\{btn} W0 lift mismatch: len=\{w0_evs.length()} mods=\{m.mods}")
+    }
+    mouse_done(r)
+  }
+  // Reverse order: W0 holds Shift+Right/Middle, W1 holds Left and closes -> W0 keeps Right/Middle+Shift and moves/lifts cleanly
+  for btn in [2, 3] {
+    let want_bit = if btn == 2 { 2 } else { 4 }
+    let r = screen_rig(w=800.0, h=600.0, platform=0, in_tab=true)
+    r.live(others=[])
+    let (s, u) = (r.sess(), r.ui())
+    let m = u.mouse
+    r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+    ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+    if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+    let wid = r.t.windows_beside()[0].0
+    r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+    let (ax, ay) = r.at(0.4, 0.4)
+    let (bx, by) = r.at(0.55, 0.5)
+    r.t.hold_mods(ui::mod_shift_key); r.t.move_to(ax, ay); r.t.button_down(ax, ay, btn); r.t.hold_mods(0)
+    r.t.in_window(wid, fn() { r.t.press_at(ax, ay) })
+    let from_close = r.inputs().length()
+    r.t.close_window_beside(wid)
+    ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+    let after_close = collections::arr_map(({ let xs = r.inputs(); collections::array_slice_clamp(xs, from_close, xs.length()) }), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int()) })
+    if !(after_close == [("pointer", "up", want_bit)]) || m.sent_down || m.extra != want_bit || m.mods != mod_shift || !m.over.untracked() {
+      panic("reverse btn=\{btn} close broke W0: sent_down=\{m.sent_down} extra=\{m.extra} mods=\{m.mods} over=\{m.over.untracked()} len=\{after_close.length()}")
+    }
+    let from_w0 = r.inputs().length()
+    r.t.move_to(bx, by)
+    r.t.button_up(bx, by, btn)
+    let w0_evs = collections::arr_map(({ let xs = r.inputs(); collections::array_slice_clamp(xs, from_w0, xs.length()) }), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int(), settings::text(Some(j), "key")) })
+    if !(w0_evs == [("pointer", "move", want_bit, ""), ("pointer", "up", 0, ""), ("key", "up", 0, "Shift")]) || m.extra != 0 || m.mods != 0 {
+      panic("reverse btn=\{btn} W0 lift mismatch: len=\{w0_evs.length()} extra=\{m.extra} mods=\{m.mods}")
+    }
+    mouse_done(r)
+  }
+  // W1 DragIs::Off does not release W0's Left drag
+  let r = screen_rig(w=800.0, h=600.0, platform=0, in_tab=true)
+  r.live(others=[])
+  let (s, u) = (r.sess(), r.ui())
+  let m = u.mouse
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  let (ax, ay) = r.at(0.4, 0.4)
+  r.t.hold_mods(ui::mod_shift_key); r.t.move_to(ax, ay); r.t.press_at(ax, ay); r.t.hold_mods(0)
+  let from_off = r.inputs().length()
+  r.t.in_window(wid, fn() { r.t.press_at(ax, ay); r.t.touch(3, 0.0, 0.0); r.t.draw() })
+  if !(r.inputs().length() == from_off) || !m.sent_down || m.mods != mod_shift {
+    panic("W1 DragIs::Off released W0 drag: sent_down=\{m.sent_down} mods=\{m.mods}")
+  }
+  r.t.close_window_beside(wid)
+  ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  mouse_done(r)
+}
+
+///|
+test "blank-area press in another window or after pointer-mode switch keeps held drag+mods; let_go clears standalone mods" {
+  let r = screen_rig(w=800.0, h=600.0, platform=3, in_tab=true)
+  r.live(others=[])
+  let (s, u) = (r.sess(), r.ui())
+  let m = u.mouse
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  let (ax, ay) = r.at(0.4, 0.4)
+  let shown = u.shown(r.t.ctx())
+  let (sx, sy) = u.stage_xy()
+  let lb_x = sx + shown.x + shown.w / 2.0
+  let lb_y = sy + sf::dmax(4.0, shown.y / 2.0)
+  if !(lb_y < sy + shown.y) { panic("expected top letterbox band") }
+  r.t.hold_mods(ui::mod_shift_key); r.t.move_to(ax, ay); r.t.press_at(ax, ay); r.t.hold_mods(0)
+  if !m.sent_down || m.mods != mod_shift { panic("expected Shift+Left held") }
+  // Blank-area/letterbox click in W1 must not clobber m.sent_down or orphan m.mods
+  r.t.in_window(wid, fn() { r.t.press_at(lb_x, lb_y); r.t.release(lb_x, lb_y) })
+  if !m.sent_down || m.mods != mod_shift {
+    panic("W1 letterbox click clobbered drag: sent_down=\{m.sent_down} mods=\{m.mods}")
+  }
+  // Real touchscreen Mouse -> Finger -> Mouse path: a finger tap in W1 flips global pointing() to Finger
+  // while W0 still holds Shift+Left; W0's host-untagged Up arrives under pointer_rests() == false and must
+  // cleanly release W0's Shift+Left instead of stranding m.sent_down=true and blocking later clicks.
+  r.t.host_says_finger(Some(true))
+  r.t.in_window(wid, fn() { r.t.press_at(lb_x, lb_y); r.t.release(lb_x, lb_y) })
+  if sf::pointer_rests() || !m.sent_down || m.mods != mod_shift {
+    r.t.host_says_finger(Option::None)
+    panic("W1 finger tap failed to switch pointing cleanly: rests=\{sf::pointer_rests()} sent_down=\{m.sent_down} mods=\{m.mods}")
+  }
+  let from_switch = r.inputs().length()
+  r.t.host_says_finger(Option::None)
+  r.t.release(ax, ay)
+  let switch_evs = collections::arr_map(({ let xs = r.inputs(); collections::array_slice_clamp(xs, from_switch, xs.length()) }), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int(), settings::text(Some(j), "key")) })
+  if m.sent_down || m.mods != 0 || !(switch_evs == [("pointer", "up", 0, ""), ("key", "up", 0, "Shift")]) {
+    r.t.host_says_finger(Option::None)
+    panic("Mouse->Finger Up stranded drag: sent_down=\{m.sent_down} mods=\{m.mods} len=\{switch_evs.length()}")
+  }
+  r.t.host_says_finger(Some(false))
+  // Subsequent clicks in W1 and W0 must emit normal down1/up0 pairs
+  let from_w1 = r.inputs().length()
+  r.t.in_window(wid, fn() { r.t.press_at(ax, ay); r.t.release(ax, ay) })
+  let w1_evs = collections::arr_map(pointers_since(r, from_w1), fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons").to_int()) })
+  if !(w1_evs == [("down", 1), ("up", 0)]) {
+    panic("W1 click after Mouse->Finger->Mouse broken: len=\{w1_evs.length()}")
+  }
+  r.t.close_window_beside(wid)
+  ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  let from_w0 = r.inputs().length()
+  r.t.press_at(ax, ay); r.t.release(ax, ay)
+  let w0_evs = collections::arr_map(pointers_since(r, from_w0), fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons").to_int()) })
+  if !(w0_evs == [("down", 1), ("up", 0)]) {
+    panic("W0 click after Mouse->Finger->Mouse broken: len=\{w0_evs.length()}")
+  }
+  // Verify standalone m.mods != 0 and held extra buttons are cleared by unconditional screen_buttons_let_go
+  m.mods = mod_shift
+  let from_mod = r.inputs().length()
+  screen_buttons_let_go(s, m)
+  let mod_evs = collections::arr_map(({ let xs = r.inputs(); collections::array_slice_clamp(xs, from_mod, xs.length()) }), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::text(Some(j), "key")) })
+  if m.mods != 0 || !(mod_evs == [("key", "up", "Shift")]) {
+    panic("unconditional screen_buttons_let_go did not clear standalone mods: mods=\{m.mods} len=\{mod_evs.length()}")
+  }
+  r.t.move_to(ax, ay); r.t.button_down(ax, ay, 2); r.t.button_down(ax, ay, 3)
+  let from_extra = r.inputs().length()
+  screen_buttons_let_go(s, m)
+  let extra_evs = collections::arr_map(pointers_since(r, from_extra), fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons").to_int()) })
+  if m.extra != 0 || !(extra_evs == [("up", 4), ("up", 0)]) {
+    panic("unconditional screen_buttons_let_go did not release secondary/middle: extra=\{m.extra} len=\{extra_evs.length()}")
+  }
+  mouse_done(r)
+}
+
+///|
+test "dual-window letterbox down_stage and unified over_stage invariants" {
+  // 1. W0 holds letterbox press -> idle W1 closes -> W0 keeps m.down=true, moving into picture sends no move0, lift clears m.down
+  let r = screen_rig(w=800.0, h=600.0, platform=0, in_tab=true)
+  r.live(others=[])
+  let (s, u) = (r.sess(), r.ui())
+  let m = u.mouse
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  let shown = u.shown(r.t.ctx())
+  let (sx, sy) = u.stage_xy()
+  let lb_x = sx + shown.x + shown.w / 2.0
+  let lb_y = sy + sf::dmax(4.0, shown.y / 2.0)
+  let (px, py) = r.at(0.5, 0.5)
+  r.t.press_at(lb_x, lb_y)
+  if !m.down || m.sent_down { panic("expected W0 letterbox press down without sent_down") }
+  r.t.close_window_beside(wid)
+  ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if !m.down { panic("closing idle W1 cleared W0 letterbox m.down") }
+  let from_mv = r.inputs().length()
+  r.t.move_to(px, py)
+  if !pointers_since(r, from_mv).is_empty() {
+    panic("moving into picture after idle W1 close during W0 letterbox press emitted pointer move")
+  }
+  r.t.release(px, py)
+  if m.down { panic("W0 letterbox lift did not clear m.down") }
+  mouse_done(r)
+
+  // 2a. W0 holds Left, W1 presses+releases Right and leaves -> m.over stays true (owned by W0); when W0 lifts, m.over clears
+  let r = screen_rig(w=800.0, h=600.0, platform=0, in_tab=true)
+  r.live(others=[])
+  let (s, u) = (r.sess(), r.ui())
+  let m = u.mouse
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  let (ax, ay) = r.at(0.45, 0.5)
+  let shown = u.shown(r.t.ctx())
+  let (sx, sy) = u.stage_xy()
+  let lb_x = sx + shown.x + shown.w / 2.0
+  let lb_y = sy + sf::dmax(4.0, shown.y / 2.0)
+  r.t.move_to(ax, ay); r.t.press_at(ax, ay)
+  r.t.in_window(wid, fn() {
+    r.t.move_to(ax, ay)
+    r.t.button_down(ax, ay, 2)
+    r.t.button_up(ax, ay, 2)
+    r.t.leave()
+    r.t.draw()
+  })
+  if !m.over.untracked() { panic("W1 Right up+leave cleared m.over while W0 held Left") }
+  r.t.release(ax, ay)
+  r.t.move_to(lb_x, lb_y)
+  r.t.draw()
+  if m.over.untracked() || !s.cursor_drawn {
+    panic("letterbox hover after W0 lift did not clear m.over/restore cursor_drawn: over=\{m.over.untracked()} drawn=\{s.cursor_drawn}")
+  }
+  // 2b. W1 drags outside + releases + leaves -> W0 letterbox hover clears m.over and restores cursor_drawn=true
+  let (ox, oy) = r.at(0.5, 1.3)
+  r.t.in_window(wid, fn() {
+    r.t.move_to(ax, ay)
+    r.t.press_at(ax, ay)
+    r.t.move_to(ox, oy)
+    r.t.release(ox, oy)
+    r.t.leave()
+    r.t.draw()
+  })
+  r.t.move_to(lb_x, lb_y)
+  r.t.draw()
+  if m.over.untracked() || !s.cursor_drawn {
+    panic("W0 letterbox hover after W1 drag-out release did not clear m.over/restore cursor_drawn: over=\{m.over.untracked()} drawn=\{s.cursor_drawn} sent_down=\{m.sent_down} extra=\{m.extra} pstage=\{m.primary_stage} ostage=\{m.over_stage} dstage=\{m.down_stage} down=\{m.down}")
+  }
+  r.t.close_window_beside(wid)
+  ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  // 3. Secondary and middle drag to top letterbox + release in place (no follow-up move) clears m.over and restores cursor_drawn
+  for btn in [2, 3] {
+    r.t.move_to(ax, ay)
+    r.t.button_down(ax, ay, btn)
+    r.t.move_to(lb_x, lb_y)
+    r.t.button_up(lb_x, lb_y, btn)
+    r.t.run_for(150.0)
+    if m.extra != 0 || m.over.untracked() || m.over_stage != 0 || !s.cursor_drawn {
+      panic("btn=\{btn} letterbox release in place leaked over: extra=\{m.extra} over=\{m.over.untracked()} ostage=\{m.over_stage} drawn=\{s.cursor_drawn}")
+    }
+    // Control: releasing inside picture keeps m.over=true
+    r.t.move_to(ax, ay)
+    r.t.button_down(ax, ay, btn)
+    r.t.button_up(ax, ay, btn)
+    r.t.draw()
+    if m.extra != 0 || !m.over.untracked() {
+      panic("btn=\{btn} in-picture release cleared m.over: extra=\{m.extra} over=\{m.over.untracked()}")
+    }
+  }
+  mouse_done(r)
+}
+
+///|
+test "idle departing window unmount preserves surviving window pointer lock until that window closes" {
+  let r = screen_rig(w=800.0, h=600.0, platform=0, in_tab=true)
+  r.live(others=[])
+  let s = r.sess()
+  r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("pointerLock", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  let (ax, ay) = r.at(0.5, 0.5)
+  // W0 acquires pointer lock while focused; mounting an unfocused W1 (at_start wanted=false) must NOT drop W0's lock
+  r.t.set_window_state(0, true, true)
+  r.t.draw()
+  r.t.move_to(ax, ay); r.t.press_at(ax, ay); r.t.release(ax, ay)
+  if !(r.t.pointer_locked().0 == true) { panic("W0 failed to acquire pointer lock") }
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.set_window_state(wid, true, false)
+  r.t.in_window(wid, fn() { r.t.draw() })
+  if !(r.t.pointer_locked().0 == true) { panic("mounting unfocused W1 released W0 pointer lock") }
+  // Transfer focus to W1 -> W0 releases lock -> W1 acquires lock
+  r.t.set_window_state(wid, true, true)
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  r.t.in_window(wid, fn() { r.t.move_to(ax, ay); r.t.press_at(ax, ay); r.t.release(ax, ay) })
+  if !(r.t.pointer_locked().0 == true) { panic("W1 failed to acquire pointer lock") }
+  // Idle W0 unmounts -> W1 pointer lock must stay active
+  sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+  if !(r.t.pointer_locked().0 == true) { panic("idle W0 unmount released W1 pointer lock") }
+  // Blurring W1 itself releases pointer lock
+  r.t.set_window_state(wid, true, false)
+  r.t.in_window(wid, fn() { r.t.draw() })
+  if !(r.t.pointer_locked().0 == false) { panic("blurring W1 did not release pointer lock") }
+  r.t.close_window_beside(wid)
+  ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  mouse_done(r)
+}
+
+///|
+test "mid-drag pointer mode switch routes full drag and button continuations to originating owner" {
+  // Mouse -> Finger mid-drag (Moved + Up or Off) across prior_touch x end_off x trackpad/direct
+  for touch_mode in ["", "direct"] {
+    for prior_touch in [false, true] {
+      for end_off in [false, true] {
+        let r = screen_rig(w=800.0, h=600.0, platform=3, touch=touch_mode, in_tab=true)
+        r.live(others=[])
+        let u = r.ui()
+        let m = u.mouse
+        let (ax, ay) = r.at(0.4, 0.4)
+        if prior_touch {
+          r.t.host_says_finger(Some(true))
+          r.t.press_at(ax, ay)
+          r.t.release(ax, ay)
+          r.t.draw()
+          r.t.host_says_finger(Some(false))
+          r.t.run_for(screen_double_tap_ms + ripple_ms + 20.0)
+        }
+        r.t.host_says_finger(Some(false))
+        r.t.hold_mods(ui::mod_shift_key)
+        r.t.move_to(ax, ay)
+        r.t.press_at(ax, ay)
+        r.t.hold_mods(0)
+        if !m.sent_down || m.mods != mod_shift {
+          r.t.host_says_finger(Option::None)
+          panic("touch=\{touch_mode} prior=\{prior_touch} off=\{end_off}: expected Shift+Left held")
+        }
+        let from_switch = r.inputs().length()
+        ui::set_pointing(Some(ui::Pointing::Finger))
+        r.t.host_says_finger(Option::None)
+        if sf::pointer_rests() {
+          ui::set_pointing(Option::None)
+          panic("touch=\{touch_mode} prior=\{prior_touch} off=\{end_off}: expected Finger pointing")
+        }
+        r.t.move_to(ax + 36.0, ay)
+        if end_off {
+          r.t.touch(3, 0.0, 0.0)
+          r.t.draw()
+        } else {
+          r.t.release(ax + 36.0, ay)
+        }
+        r.t.draw()
+        let evs = collections::arr_map(r.inputs_since(from_switch), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int(), settings::text(Some(j), "key")) })
+        let want = [("pointer", "move", 1, ""), ("pointer", "up", 0, ""), ("key", "up", 0, "Shift")]
+        if !u.gesture.fingers.is_empty() || m.sent_down || m.mods != 0 || !(evs == want) {
+          ui::set_pointing(Option::None)
+          r.t.host_says_finger(Option::None)
+          panic("touch=\{touch_mode} prior=\{prior_touch} off=\{end_off}: leaked drag fingers=\{u.gesture.fingers.length()} sent_down=\{m.sent_down} mods=\{m.mods} evs_len=\{evs.length()}")
+        }
+        ui::set_pointing(Option::None)
+        r.t.host_says_finger(Some(true))
+        let from_tap = r.inputs().length()
+        r.t.press_at(ax, ay)
+        r.t.run_for(40.0)
+        r.t.release(ax, ay)
+        r.t.draw()
+        let tap_evs = collections::arr_map(pointers_since(r, from_tap), fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons").to_int()) })
+        if !(tap_evs == [("down", 1), ("up", 1)]) {
+          r.t.host_says_finger(Option::None)
+          let s = collections::arr_map(tap_evs, fn(e) { e.0 + ":" + e.1.to_string() }).join(",")
+          panic("touch=\{touch_mode} prior=\{prior_touch} off=\{end_off}: follow-up finger tap broken len=\{tap_evs.length()} [\{s}]")
+        }
+        r.t.host_says_finger(Option::None)
+        mouse_done(r)
+      }
+    }
+  }
+  // Real same-window Mouse -> Finger preemption: a fresh finger Down cancels the active mouse drag
+  // with DragIs::Off after pointing() already flipped to Finger, then starts finger 0 cleanly.
+  {
+    let r = screen_rig(w=800.0, h=600.0, platform=3, in_tab=true)
+    r.live(others=[])
+    let u = r.ui()
+    let m = u.mouse
+    let (ax, ay) = r.at(0.4, 0.4)
+    r.t.host_says_finger(Some(false))
+    r.t.hold_mods(ui::mod_shift_key)
+    r.t.move_to(ax, ay)
+    r.t.press_at(ax, ay)
+    r.t.hold_mods(0)
+    if !m.sent_down || m.mods != mod_shift {
+      r.t.host_says_finger(Option::None)
+      panic("same-window Mouse->Finger: expected Shift+Left held")
+    }
+    let from_preempt = r.inputs().length()
+    r.t.host_says_finger(Some(true))
+    r.t.press_at(ax, ay)
+    let preempt_evs = collections::arr_map(r.inputs_since(from_preempt), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int(), settings::text(Some(j), "key")) })
+    if m.sent_down || m.mods != 0 || u.gesture.fingers.length() != 1 || !(preempt_evs == [("pointer", "up", 0, ""), ("key", "up", 0, "Shift")]) {
+      r.t.host_says_finger(Option::None)
+      panic("same-window Mouse->Finger Down preempt failed: sent_down=\{m.sent_down} mods=\{m.mods} fingers=\{u.gesture.fingers.length()} evs_len=\{preempt_evs.length()}")
+    }
+    r.t.release(ax, ay)
+    r.t.draw()
+    if !u.gesture.fingers.is_empty() || m.sent_down || m.mods != 0 {
+      r.t.host_says_finger(Option::None)
+      panic("same-window Mouse->Finger release stranded state: fingers=\{u.gesture.fingers.length()} sent_down=\{m.sent_down} mods=\{m.mods}")
+    }
+    r.t.host_says_finger(Option::None)
+    mouse_done(r)
+  }
+  // Reverse: Finger -> Mouse mid-drag ignores stray mouse moves (no move:0 or m.over leak) and finishes finger 0 cleanly
+  for touch_mode in ["", "direct"] {
+    for end_off in [false, true] {
+      let r = screen_rig(w=800.0, h=600.0, platform=3, touch=touch_mode, in_tab=true)
+      r.live(others=[])
+      let u = r.ui()
+      let m = u.mouse
+      let (ax, ay) = r.at(0.4, 0.4)
+      let (bx, by) = r.at(0.7, 0.7)
+      r.t.host_says_finger(Some(true))
+      r.t.press_at(ax, ay)
+      r.t.draw()
+      if u.gesture.fingers.is_empty() || m.sent_down {
+        r.t.host_says_finger(Option::None)
+        panic("Finger->Mouse touch=\{touch_mode} off=\{end_off}: expected finger 0 active without mouse drag")
+      }
+      let from_mv = r.inputs().length()
+      ui::set_pointing(Some(ui::Pointing::Mouse))
+      r.t.move_to(bx, by)
+      r.t.draw()
+      if !sf::pointer_rests() || m.over.untracked() || !pointers_since(r, from_mv).is_empty() {
+        ui::set_pointing(Option::None)
+        r.t.host_says_finger(Option::None)
+        panic("Finger->Mouse touch=\{touch_mode} off=\{end_off}: mouse move leaked rests=\{sf::pointer_rests()} over=\{m.over.untracked()} ptrs=\{pointers_since(r, from_mv).length()}")
+      }
+      if end_off {
+        r.t.touch(3, 0.0, 0.0)
+      } else {
+        r.t.release(bx, by)
+      }
+      r.t.draw()
+      ui::set_pointing(Option::None)
+      if !u.gesture.fingers.is_empty() || m.sent_down || m.down || m.mods != 0 || m.extra != 0 {
+        r.t.host_says_finger(Option::None)
+        panic("Finger->Mouse touch=\{touch_mode} off=\{end_off}: mid-drag leaked fingers=\{u.gesture.fingers.length()} sent_down=\{m.sent_down} down=\{m.down} mods=\{m.mods} extra=\{m.extra}")
+      }
+      r.t.host_says_finger(Some(false))
+      let from_click = r.inputs().length()
+      r.t.move_to(ax, ay)
+      r.t.press_at(ax, ay)
+      r.t.release(ax, ay)
+      r.t.draw()
+      let click_evs = collections::arr_map(pointers_since(r, from_click), fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons").to_int()) })
+      if !(click_evs == [("move", 0), ("down", 1), ("up", 0)]) {
+        r.t.host_says_finger(Option::None)
+        panic("Finger->Mouse touch=\{touch_mode} off=\{end_off}: follow-up mouse click broken len=\{click_evs.length()}")
+      }
+      r.t.host_says_finger(Option::None)
+      mouse_done(r)
+    }
+  }
+  // Real same-window Finger -> Mouse preemption: a fresh mouse Down cancels finger 0 via DragIs::Off
+  // after pointing() flipped to Mouse, then completes the mouse click cleanly.
+  {
+    let r = screen_rig(w=800.0, h=600.0, platform=3, in_tab=true)
+    r.live(others=[])
+    let u = r.ui()
+    let m = u.mouse
+    let (ax, ay) = r.at(0.4, 0.4)
+    r.t.host_says_finger(Some(true))
+    r.t.press_at(ax, ay)
+    if u.gesture.fingers.length() != 1 || m.sent_down {
+      r.t.host_says_finger(Option::None)
+      panic("same-window Finger->Mouse: expected finger 0 active")
+    }
+    let from_preempt = r.inputs().length()
+    r.t.host_says_finger(Some(false))
+    r.t.press_at(ax, ay)
+    if !u.gesture.fingers.is_empty() || !m.sent_down {
+      r.t.host_says_finger(Option::None)
+      panic("same-window Finger->Mouse Down preempt failed: fingers=\{u.gesture.fingers.length()} sent_down=\{m.sent_down}")
+    }
+    r.t.release(ax, ay)
+    let evs = collections::arr_map(pointers_since(r, from_preempt), fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons").to_int()) })
+    if !u.gesture.fingers.is_empty() || m.sent_down || !(evs == [("down", 1), ("up", 0)]) {
+      r.t.host_says_finger(Option::None)
+      panic("same-window Finger->Mouse release broken: fingers=\{u.gesture.fingers.length()} sent_down=\{m.sent_down} evs_len=\{evs.length()}")
+    }
+    r.t.host_says_finger(Option::None)
+    mouse_done(r)
+  }
+  // Sibling .on_buttons: Mouse -> Finger while holding Shift+Right / Shift+Middle routes move + up cleanly
+  for btn in [2, 3] {
+    let want_bit = if btn == 2 { 2 } else { 4 }
+    let r = screen_rig(w=800.0, h=600.0, platform=3, in_tab=true)
+    r.live(others=[])
+    let m = r.ui().mouse
+    let (ax, ay) = r.at(0.4, 0.4)
+    r.t.host_says_finger(Some(false))
+    r.t.hold_mods(ui::mod_shift_key)
+    r.t.move_to(ax, ay)
+    r.t.button_down(ax, ay, btn)
+    r.t.hold_mods(0)
+    if m.extra != want_bit || m.mods != mod_shift {
+      r.t.host_says_finger(Option::None)
+      panic("btn=\{btn}: expected extra=\{want_bit} and Shift held")
+    }
+    let from_switch = r.inputs().length()
+    ui::set_pointing(Some(ui::Pointing::Finger))
+    r.t.host_says_finger(Option::None)
+    if sf::pointer_rests() {
+      ui::set_pointing(Option::None)
+      panic("btn=\{btn}: expected Finger pointing")
+    }
+    r.t.move_to(ax + 36.0, ay)
+    r.t.button_up(ax + 36.0, ay, btn)
+    r.t.draw()
+    ui::set_pointing(Option::None)
+    let evs = collections::arr_map(r.inputs_since(from_switch), fn(j) { (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons").to_int(), settings::text(Some(j), "key")) })
+    let want = [("pointer", "move", want_bit, ""), ("pointer", "up", 0, ""), ("key", "up", 0, "Shift")]
+    if m.extra != 0 || m.mods != 0 || m.sent_down || !(evs == want) {
+      r.t.host_says_finger(Option::None)
+      panic("btn=\{btn}: Mouse->Finger button continuation stranded extra=\{m.extra} mods=\{m.mods} sent_down=\{m.sent_down} evs_len=\{evs.length()}")
+    }
+    r.t.host_says_finger(Option::None)
+    mouse_done(r)
+  }
+}

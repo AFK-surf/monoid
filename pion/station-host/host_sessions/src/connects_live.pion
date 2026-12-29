@@ -287,6 +287,15 @@ fn restore_session_conversation_in_tx(
   Ok(())
 }
 
+/// Shows chat `tid` of session `key` again, whoever archived it, as new words name its agent (hub.ts `acceptInTurn`).
+fn show_mentioned_in_tx(t : sql_db::Db, tid : Int64, key : String, ws : String, home_ws : String, now : Int64) -> Result[Unit, sql_db::SqlError] {
+  if t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NOT NULL", [base_codec::json_str(key)])?.is_some() {
+    restore_session_conversation_in_tx(t, key, ws, home_ws, now)?
+  }
+  let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2 AND hidden_at IS NOT NULL", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
+  Ok(())
+}
+
 /// Checks if `message_ts` already exists on `thread_id`; returns `Some((n, at))` if present.
 fn existing_entry_ts_in_tx(
   t : sql_db::Db,

@@ -32,7 +32,7 @@ fn fb260_run_deliver(
       Ok(true)
     },
     now_ms,
-    on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt : String, prof : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
+    on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt : String, prof : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64], batch_newest : String) -> Bool {
       preturn_prepare_turn(None, db, owner, row, key, rt, prof, pinned, now_ms, mirror_external~, trigger_thread~)
     }),
   )
@@ -247,7 +247,7 @@ test "fb260(3): admit_auto and pause_for_alternative hitting cap stay internal w
   fb260_insert_session(db, dir, "handoff:auto1", "fs_demo_1", "cc", 1)
   fb260_insert_feishu_thread(db, 30L, "oc_demo_1", "om_demo_30", "handoff:auto1", "fs_demo_1")
   let row1 = match db.first("SELECT * FROM sessions WHERE key='handoff:auto1'", []) { Ok(Some(r)) => r; _ => panic("row1") }
-  let ok1 = admit_auto(w, db, owner, cfg, Some("W1"), row1, "handoff:auto1", true, now_ms, QueuedAutoTurn::ResumeWake(30L, "resume", true, None, "t-prev1"))
+  let ok1 = admit_auto(w, db, owner, cfg, Some("W1"), row1, "handoff:auto1", true, now_ms, QueuedAutoTurn::ResumeWake(30L, "resume", true, None, "t-prev1", None))
   debug_assert(!ok1, "admit_auto must queue when capped")
   debug_assert(take_station_said(db).length() == 0, "admit_auto must not mirror to Feishu")
   debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(30L))), "admit_auto emits thread row")
@@ -256,7 +256,7 @@ test "fb260(3): admit_auto and pause_for_alternative hitting cap stay internal w
   fb260_insert_session(db, dir, "handoff:auto2", "fs_demo_1", "cc", 1)
   fb260_insert_feishu_thread(db, 31L, "oc_demo_1", "om_demo_31", "handoff:auto2", "fs_demo_1")
   let row2 = match db.first("SELECT * FROM sessions WHERE key='handoff:auto2'", []) { Ok(Some(r)) => r; _ => panic("row2") }
-  pause_for_alternative(Some(w), db, owner, cfg, row2, "handoff:auto2", "cc", now_ms + 1L, QueuedAutoTurn::ResumeWake(31L, "resume", true, None, "t-prev2"))
+  pause_for_alternative(Some(w), db, owner, cfg, row2, "handoff:auto2", "cc", now_ms + 1L, QueuedAutoTurn::ResumeWake(31L, "resume", true, None, "t-prev2", None))
   debug_assert(take_station_said(db).length() == 0, "pause_for_alternative must not mirror to Feishu")
   debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(31L))), "pause_for_alternative emits thread row")
 

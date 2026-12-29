@@ -88,7 +88,6 @@ fn p3c_run_hist(
 test "p3c collect fast: line-by-line oracle parity and end-to-end hist_step_prod parity" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
-  builders_search::clear_history_prefilter_cache()
   let root = station_sys::tmpdir()
   let dir = p3c_tmp("parity")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
@@ -303,9 +302,7 @@ test "p3c collect fast: line-by-line oracle parity and end-to-end hist_step_prod
   ]
   for i in 0..<queries.length() {
     let (words, expect_fast, label) = queries[i]
-    builders_search::clear_history_prefilter_cache()
     let (ro, fo, _) = p3c_run_hist(db, dir, words, false)
-    builders_search::clear_history_prefilter_cache()
     let (rn, fn_cnt, _) = p3c_run_hist(db, dir, words, true)
     let so = p3c_res_str(ro)
     let sn = p3c_res_str(rn)
@@ -347,9 +344,7 @@ test "p3c collect fast: line-by-line oracle parity and end-to-end hist_step_prod
       ).is_ok(),
       "seed bad " + rt,
     )
-    builders_search::clear_history_prefilter_cache()
     let (ro, _, _) = p3c_run_hist(err_db, dir, ["needle"], false)
-    builders_search::clear_history_prefilter_cache()
     let (rn, fn_cnt, _) = p3c_run_hist(err_db, dir, ["needle"], true)
     debug_assert(p3c_res_str(ro) == "ERR:Invalid time value", rt + " oracle err: " + p3c_res_str(ro))
     debug_assert(p3c_res_str(rn) == "ERR:Invalid time value", rt + " fast err preserved: " + p3c_res_str(rn))
@@ -397,9 +392,7 @@ test "p3c collect fast: line-by-line oracle parity and end-to-end hist_step_prod
       ).is_ok(),
       "seed p1 " + rt,
     )
-    builders_search::clear_history_prefilter_cache()
     let (ro, fo, _) = p3c_run_hist(p1_db, dir, ["foo"], false)
-    builders_search::clear_history_prefilter_cache()
     let (rn, fn_cnt, _) = p3c_run_hist(p1_db, dir, ["foo"], true)
     let so = p3c_res_str(ro)
     let sn = p3c_res_str(rn)
@@ -429,9 +422,7 @@ test "p3c collect fast: line-by-line oracle parity and end-to-end hist_step_prod
     ).is_ok(),
     "seed r3 cx",
   )
-  builders_search::clear_history_prefilter_cache()
   let (r3o, r3fo, _) = p3c_run_hist(r3_db, dir, ["idxneedle"], false)
-  builders_search::clear_history_prefilter_cache()
   let (r3n, r3fn, _) = p3c_run_hist(r3_db, dir, ["idxneedle"], true)
   let r3so = p3c_res_str(r3o)
   let r3sn = p3c_res_str(r3n)
@@ -497,9 +488,7 @@ test "p3c collect fast: line-by-line oracle parity and end-to-end hist_step_prod
   ]
   for fi in 0..<p3f_cases.length() {
     let (words, expect_fast, expect_hit, label) = p3f_cases[fi]
-    builders_search::clear_history_prefilter_cache()
     let (ro, fo, sto) = p3c_run_hist(p3f_db, dir, words, false)
-    builders_search::clear_history_prefilter_cache()
     let (rn, fn_cnt, stn) = p3c_run_hist(p3f_db, dir, words, true)
     let so = p3c_res_str(ro)
     let sn = p3c_res_str(rn)

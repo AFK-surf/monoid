@@ -522,7 +522,7 @@ fn sw_resume_waits(rig : StopWindowRig, how : String, key : String, unread : Boo
           fn(_row : Map[String, base_codec::Json], _words : String, _pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { panic("not begun") }, 2000L)
         "loan" => owner.retries.borrow_queue_set(BorrowQueueKind::AutoResume, key, BorrowRetry::{ key, host: "h", cache: "c", turn, tid, due_mono_ms: 9000L, scheduled_at: 0L })
         "workspace" => owner.failover.unbound_resumes.set(key, (turn, tid))
-        "place" => keep_auto(rig.db, owner, key, "cc", ResumeWake(tid, cut_off_words(rig.db, owner, key), true, None, turn))
+        "place" => keep_auto(rig.db, owner, key, "cc", ResumeWake(tid, cut_off_words(rig.db, owner, key), true, None, turn, None))
         _ => panic("its room is in use: " + key)
       }
     },
@@ -577,7 +577,7 @@ test "stop window: a restart's resume that waited at its account's cap first, th
   for key in keys {
     sw_must(rig.told(key), "aborted", key + " told nothing more")
     debug_assert(!rig.owner.interrupted.contains(key), key + ": no person is asked")
-    let goes_on = match next.failover.cap_queue.get(key) { Some(info) => info.queued_auto is Some(ResumeWake(_, words, true, None, turn)) && turn == "t-" + key && words.contains("The station restarted"); None => false }
+    let goes_on = match next.failover.cap_queue.get(key) { Some(info) => info.queued_auto is Some(ResumeWake(_, words, true, None, turn, _)) && turn == "t-" + key && words.contains("The station restarted"); None => false }
     debug_assert(goes_on, key + ": goes on from its place")
   }
   debug_assert(rig.next_goes_on(4000L).length() == 0, "by that alone")

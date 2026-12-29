@@ -255,6 +255,14 @@ struct FailoverState {
   mut pending_held_stamp_due_ms : Int64
   // Optional observer callback for structured zero-output rate_limit / borrow_not_lent failure logs.
   mut on_zero_output_failed : Option[(Array[(String, base_codec::Json)]) -> Unit]
+  // session_key -> explicit account/billing lock carried across async borrow/login waits for reassign_session.
+  explicit_target : Map[String, ExplicitTargetLock]
+}
+
+struct ExplicitTargetLock {
+  profile : String
+  only_paid : Bool
+  input_newest : Option[String]
 }
 
 fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> FailoverState {
@@ -375,6 +383,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     pending_held_stamps: Map::new(),
     pending_held_stamp_due_ms: 0L,
     on_zero_output_failed: None,
+    explicit_target: Map::new(),
   }
 }
 

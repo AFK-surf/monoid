@@ -1192,19 +1192,19 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 
 // A `resume` turn of session `key` (its row `srow`) told `words`, in `thread` (actor.ts `startTurn("resume", ...)`): its
 // launch planned before the store is written, so one that cannot start leaves no turn and says why in the chat.
-fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "", failed_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
-  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, park_item~, settle_action~, restart_turn~, failed_turn~)
+fn resume_turn_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, locked_target~ : Option[(String, Bool)] = None, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "", failed_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+  let result = try_resume_turn(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, locked_target~, pending~, park_item~, settle_action~, restart_turn~, failed_turn~)
   match result {
-    Err(_) => owner.release_slot(key)
+    Err(_) => { owner.release_slot(key); let _ = owner.failover.explicit_target.remove(key) }
     // (a notice may have waited to be given in it: that is looked at anew)
-    Ok(ResumeTurnOutcome::TerminalNotice) => { owner.release_slot(key); owner.inbox_changed = true }
-    Ok(ResumeTurnOutcome::Started) => owner.unclaim(key)
-    _ => ()
+    Ok(ResumeTurnOutcome::TerminalNotice) => { owner.release_slot(key); owner.inbox_changed = true; let _ = owner.failover.explicit_target.remove(key) }
+    Ok(ResumeTurnOutcome::Started) => { owner.unclaim(key); let _ = owner.failover.explicit_target.remove(key) }
+    Ok(ResumeTurnOutcome::Waiting) => ()
   }
   result
 }
 
-fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "", failed_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, locked_target~ : Option[(String, Bool)] = None, pending~ : Option[PendingInput] = None, park_item~ : Option[Parked] = None, settle_action~ : Option[(station_store::HubInboxScope, Int)] = None, restart_turn~ : String = "", failed_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
   // (its process may still act on messages it holds, which begin the next turn once it is over: written_held.pion)
   if owner.failover.held_runners.contains(key) { return Err((409, "session is busy")) }
   if owner.leaving() { return Err((503, STATION_STOPPING)) }
@@ -1227,21 +1227,43 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   let cfg = base_codec::json_obj(read_config_obj(w, owner.data))
   let home = home_workspace(w, owner.data)
   let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
-  let _ = refill_failover(Some(w), db, owner, cfg, home, owner.wall_ms(w), srow, key, pinned)
+  match locked_target {
+    None => {
+      let _ = refill_failover(Some(w), db, owner, cfg, home, owner.wall_ms(w), srow, key, pinned)
+    }
+    Some((target_prof, only_paid)) => {
+      let cur_prof = text_column(srow, "profile")
+      let cur_rt = text_column(srow, "runtime")
+      let ok = cur_prof != "" && cur_prof == target_prof && select_profile_with_config(
+        Some(w), db, owner, cfg, home, owner.wall_ms(w), cur_rt,
+        optional(text_column(srow, "model")),
+        optional(text_column(srow, "ws")),
+        [target_prof], [], true,
+        only_paid=only_paid,
+        exclude_key=key,
+        speed=kept_speed(srow),
+      ).is_ok()
+      if !ok { return Err((409, "selected account is not available")) }
+    }
+  }
   if park_item.is_none() {
-    let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn)
+    let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn, locked_target)
     let pinned_now = row_flag(srow, "profile_pinned").unwrap_or(false)
-    if !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, owner.wall_ms(w), intent) { return Ok(ResumeTurnOutcome::Waiting) }
+    if !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now || locked_target.is_some(), owner.wall_ms(w), intent, forbid_enqueue=locked_target.is_some()) {
+      if locked_target.is_some() { return Err((409, "selected account is busy")) }
+      return Ok(ResumeTurnOutcome::Waiting)
+    }
     let profile = text_column(srow, "profile")
     if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(srow, "ws"), model=text_column(srow, "model")) {
       keep_auto(db, owner, key, profile, intent)
       return Ok(ResumeTurnOutcome::Waiting)
     }
   }
-  let park_work = park_item.unwrap_or(ParkedResume(key, ResumeInThread(thread, words)))
+  let park_work = park_item.unwrap_or(ParkedResume(key, ResumeInThread(thread, words, fail_on_plan_err, locked_target)))
+  let allow_async_login_wait = !fail_on_plan_err || locked_target.is_some()
   // (a borrowed login being lent: resumed in its thread as it comes, claude_handed.pion; the auto-resume keeps its own
   // entry before it gets here, adopt_turn.pion; its place not held, it is not kept: told in its thread as below)
-  if !fail_on_plan_err && owner.borrow.waits(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), local=false) && park_for_loan(owner, text_column(srow, "profile"), text_column(srow, "ws"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
+  if allow_async_login_wait && owner.borrow.waits(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), local=false) && park_for_loan(owner, text_column(srow, "profile"), text_column(srow, "ws"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
   // Preflight launch plan before writing SQLite so fail-before-spawn never fabricates a turn row.
   let (lent, renews) = match owner.borrow.take_login(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), tui=int_column(srow, "tui") == 1L) {
     Ok(v) => v
@@ -1249,7 +1271,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     // keeps its own entry before it gets here, adopt_turn.pion, and one getting here all the same is left to be resumed
     // by hand as its other failures are)
     // (its place not held, it is not kept: told in its thread as below)
-    Err(err) if err == CLAUDE_LOGIN_WAITING && !fail_on_plan_err && park_for_login(owner, text_column(srow, "profile"), key, "", park_work) => return Ok(ResumeTurnOutcome::Waiting)
+    Err(err) if err == CLAUDE_LOGIN_WAITING && allow_async_login_wait && park_for_login(owner, text_column(srow, "profile"), key, "", park_work) => return Ok(ResumeTurnOutcome::Waiting)
     Err(err) => if fail_on_plan_err {
       return Err((500, err))
     } else {
@@ -1269,7 +1291,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   // (a Kimi sign-in's token due: renewed off this actor first, this resume kept and gone on with as it is, claude_handed.pion
   // `kimi_waiting`; its place not held, it is not kept and says the sign-in's words below)
   if kimi_waiting(w, owner, plan_row) {
-    if !fail_on_plan_err && park_for_login(owner, text_column(plan_row, "profile"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
+    if allow_async_login_wait && park_for_login(owner, text_column(plan_row, "profile"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
     let said_in = host_upkeep::config_lang(w, owner.data)
     let signin = said_in.tr("station.profile.kimiSignInAgain", [])
     if fail_on_plan_err { return Err((500, signin)) }
@@ -1280,7 +1302,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   }
   // (the directory someone named for it looked at first, this resume kept meanwhile the same way: launch_dir.pion; its
   // place not held, it goes on as if it had not been asked)
-  if launch_dir_waiting(owner, plan_row) && !fail_on_plan_err && park_for_login(owner, text_column(plan_row, "profile"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
+  if launch_dir_waiting(owner, plan_row) && allow_async_login_wait && park_for_login(owner, text_column(plan_row, "profile"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
   if let Err(why) = launch_dir_refusal(owner, plan_row) {
     if fail_on_plan_err { return Err((500, why)) }
     return match post_retry_failure_notice_checked(w, db, key, thread, why, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
@@ -1293,7 +1315,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   let failure = [TurnFailKind::Other]
   let mut plan_res = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, failure~, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=planned_mcp_mounts, lent_renews=renews, plugin_tools=claude_plugins_mounted(db, owner, plan_row), console_only=is_console_only_mode(owner.borrow.share))
   match plan_res {
-    Err(err) if is_missing_or_disabled_profile_error(err) => {
+    Err(err) if locked_target.is_none() && is_missing_or_disabled_profile_error(err) => {
       // Unpinned sessions whose bound profile was removed/disabled auto-failover to a healthy local profile before failing.
       let now_ms = owner.wall_ms(w)
       let can_cross_station = !fail_on_plan_err && settle_action.is_some()
@@ -1329,9 +1351,12 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       if let Some(switched) = local_switched {
         if can_cross_station && skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
         active_srow = switched
-        let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn)
+        let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn, locked_target)
         let pinned_now = row_flag(active_srow, "profile_pinned").unwrap_or(false)
-        if !admit_auto(w, db, owner, cfg, home, active_srow, key, pinned_now, now_ms, intent) { return Ok(ResumeTurnOutcome::Waiting) }
+        if !admit_auto(w, db, owner, cfg, home, active_srow, key, pinned_now || locked_target.is_some(), now_ms, intent, forbid_enqueue=locked_target.is_some()) {
+          if locked_target.is_some() { return Err((409, "selected account is busy")) }
+          return Ok(ResumeTurnOutcome::Waiting)
+        }
         match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
           Ok(Some(refreshed)) => active_srow = refreshed
           _ => ()
@@ -1437,11 +1462,11 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   }
 }
 
-fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
-  let result = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, pending~, restart_turn~)
+fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, locked_target~ : Option[(String, Bool)] = None, pending~ : Option[PendingInput] = None, restart_turn~ : String = "") -> Result[ResumeTurnOutcome, (Int, String)] {
+  let result = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared, fail_on_plan_err~, locked_target~, pending~, restart_turn~)
   match result {
     Ok(outcome) => Ok(outcome)
-    Err((_, err)) if restart_turn != "" && is_share_not_lent_error(err) => {
+    Err((_, err)) if locked_target.is_none() && restart_turn != "" && is_share_not_lent_error(err) => {
       let tried = borrow_resume_tried(owner, key, text_column(srow, "profile"))
       match switch_unlent_profile(Some(w), db, owner, srow, key, err, tried, owner.wall_ms(w)) {
         Some(updated) => {
