@@ -782,7 +782,7 @@ fn execute_native_chat_handoff_with(
     if !rebind && (!may_move || !session_stations_admits(kept_to, job.here, c.0)) {
       if job.explicit_to == "" { continue }
       if !kept_to.valid() { return fail_why("this chat has an invalid station scope. Check the station selector and labels.", "no_target") }
-      if job.reason == "manual" && kept_to.stations.length() < readops_views::SESSION_STATIONS_MOST && !kept_to.stations.contains(c.0) {
+      if job.reason == "manual" && kept_to.stations.length() > 0 && kept_to.stations.length() < readops_views::SESSION_STATIONS_MOST && !kept_to.stations.contains(c.0) {
         return fail_why("target station " + c.0 + " is outside this chat's station list. Choose a listed station or set unlockAuto to add this one.", "no_target")
       }
       return fail_why("target station " + c.0 + " is outside this chat's station scope. Choose an allowed station.", "no_target")

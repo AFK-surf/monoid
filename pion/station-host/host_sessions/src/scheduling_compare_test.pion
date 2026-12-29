@@ -295,11 +295,20 @@ test "scheduling policy compare: an unmodeled label condition cannot hide a chan
   }
   sched_must(cover("session_handoff", SCHED_HANDOFF_FIELDS).is_none(), "label selectors require a label map, not a string list")
   sched_must(cover("chat_placement", SCHED_CHAT_FIELDS).is_some(), "other kinds cannot match handoff labels")
-  sched_must(sct_made(w, before, after).is_err(), "incomplete coverage cannot authorize enforcement")
-  match sct_made(w, before, sct_policy("shadow", rules("nowhere"))) {
-    Ok(card) => sched_must(card.contains(spt_words().tr("station.scheduling.card.cut", [])) && !card.contains(spt_words().tr("station.scheduling.card.routesSame", [])), card)
-    Err(e) => panic(e)
+  for made in [
+    sct_made(w, SchedPolicy::none(), after),
+    sct_made(w, before, after),
+    sct_made(w, before, sct_policy("enforce", rules("").replace("\"data\":\"private\"", "\"data\":\"internal\""))),
+    sct_made(w, before, sct_policy("enforce", filtered + "," + sct_atlas(""))),
+    sct_made(w, before, sct_policy("enforce", sct_any())),
+    sct_made(w, before, sct_policy("shadow", rules("nowhere"))),
+  ] {
+    match made {
+      Ok(card) => sched_must(card.contains(spt_words().tr("station.scheduling.card.cut", [])) && !card.contains(spt_words().tr("station.scheduling.card.routesSame", [])), card)
+      Err(e) => panic(e)
+    }
   }
+  sct_refused(sct_made(w, before, sct_policy("enforce", filtered + "," + sct_atlas("nowhere"))), "atlas", "a chat still needs a place")
 }
 
 test "scheduling policy compare: a chat that could go to another station as its account runs out, and no longer can, is said, never refused" (w : World) {
