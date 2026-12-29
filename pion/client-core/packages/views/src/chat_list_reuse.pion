@@ -315,6 +315,28 @@ fn RowsMemo::touch_lists_for_key(self : RowsMemo, station : String, id : String)
   }
 }
 
+/// Drop cached list `body` for any list whose `opener_keys` names `(station, id)` in `ids`
+/// (keeping `window`, `counts`, and `group_sums`). Returns `true` if any list was invalidated.
+pub fn RowsMemo::touch_opener_keys(self : RowsMemo, station : String, ids : Array[String]) -> Bool {
+  if ids.length() == 0 { return false }
+  let mut touched = false
+  for key in self.list_keys {
+    if self.lists.get(key) is Some(list) && list.opener_keys.length() > 0 {
+      for id in ids {
+        if list.opener_keys.contains(memo_key(station, id)) {
+          list.body = None
+          touched = true
+          break
+        }
+      }
+    }
+  }
+  touched
+}
+
+/// True when any list with tracked `opener_keys` was evicted from the 8-slot cache or used a temporary `ListReads`.
+pub fn RowsMemo::has_untracked_openers(self : RowsMemo) -> Bool { self.evicted_opener }
+
 /// True when `m.guard_.gens[3]` (`BODY_TABLES[3] == "moved"`) still matches the DB's current `moved` generation.
 fn moved_gen_matches(m : ListMade, db : sql::Sql) -> Bool {
   physical_equal(m.db, db) && m.guard_.is_current_at(db, 3)

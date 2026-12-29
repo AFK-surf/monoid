@@ -147,6 +147,7 @@ pub struct RowsMemo {
   overlays : ListOverlayMemo
   list_keys : Array[String]
   mut next_list : Int
+  mut evicted_opener : Bool
   pub mut whole : String
   scope_wholes : Map[String, String]
   rows : Map[String, MemoEntry]
@@ -176,7 +177,7 @@ let memo_max_entries : Int = 1024
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
     fleet: FleetRuns::new(), filed: FiledKept::new(), projects: None, overlays: ListOverlayMemo::new(),
-    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(), archive_filters: ArchiveFiltersCache::new(),
+    lists: Map::new(), list_keys: [], next_list: 0, evicted_opener: false, archive_counts: Map::new(), archive_search: Map::new(), archive_filters: ArchiveFiltersCache::new(),
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),
@@ -185,12 +186,8 @@ pub fn RowsMemo::new() -> RowsMemo {
     pending_listed: Map::new(),
     lru_keys: [], lru_gen: Map::new(), lru_clock: 0,
     lru_head: 0,
-    rows_made: 0,
-    rows_reused: 0,
-    json_reads: 0,
-    listed_prefix_builds: 0,
-    laps: None,
-    pause: None,
+    rows_made: 0, rows_reused: 0, json_reads: 0, listed_prefix_builds: 0,
+    laps: None, pause: None,
   }
 }
 
@@ -1411,6 +1408,7 @@ pub fn project_chats(
           Some(op) => {
             if op.station.length() > 0 && op.session.length() > 0 {
               list.opener_keys.set(memo_key(op.station, op.session), true)
+              if tag_changes.length() > 0 && filter.tag.is_some() { memo.evicted_opener = true }
             }
           }
           None => ()

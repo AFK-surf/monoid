@@ -868,6 +868,7 @@ test "direct-read batch B structs preserve vault, decision, standing, and linked
   let lc = core_bus::TypedLinkedChat::{
     href: "https://app.still.fail/o/ws1/st1/s2",
     title: "T",
+    untitled: Option::None,
     archived: Option::None,
     note: Option::None,
     thread: Some(7L),

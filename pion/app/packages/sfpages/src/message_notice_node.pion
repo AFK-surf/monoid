@@ -189,8 +189,9 @@ fn opened_chat_target(m : sfbase::Message) -> (String, String, Option[core_bus::
   if m.chats.length() > 0 {
     let l = m.chats[0]
     if l.href != "" {
-      let title = if l.title != "" { l.title } else { chat_link_title_in(m.notice_words, l.href) }
-      let shown = if title != "" { title } else { opened_strip_prefix(m.notice_words) }
+      let named = if l.untitled != Some(true) && l.title != "" { l.title } else { "" }
+      let title = if named != "" { named } else { chat_link_title_in(m.notice_words, l.href) }
+      let shown = if title != "" { title } else if l.title != "" { l.title } else { opened_strip_prefix(m.notice_words) }
       return (l.href, shown, Some(l), sfbase::linked_chat_agents(l), for_person)
     }
     let (fb_href, fb_title) = match opened_chat_first_mention(m.notice_words) {
@@ -198,10 +199,12 @@ fn opened_chat_target(m : sfbase::Message) -> (String, String, Option[core_bus::
       hit => hit
     }
     let matched = if fb_href != "" { collections::arr_iter(m.chats).find_first(fn(c) { c.href == fb_href }) } else { Option::None }
-    let shown = if l.title != "" {
+    let shown = if l.untitled != Some(true) && l.title != "" {
       l.title
     } else if fb_title != "" {
       fb_title
+    } else if l.title != "" {
+      l.title
     } else {
       opened_strip_prefix(m.notice_words)
     }

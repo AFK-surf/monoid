@@ -335,6 +335,7 @@ pub struct ClientCore {
   pending_drawn_pages_by_station : Map[String, Map[String, Bool]]
   linked_meta_asks : LinkedMetaAsks
   subchats_deps : Map[String, SubchatsDeps]
+  history_lm_deps : Map[String, Map[String, Bool]]
   mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
   mut event_sink : Option[(protocol::CoreEvent, Option[protocol::WireOutGen]) -> Bool]
   // (a subscription's frame offered the host by its topic first: one it hands the app typed, `set_sub_event_sink`)
@@ -901,6 +902,7 @@ pub fn ClientCore::new(
     pending_drawn_pages_by_station: Map::new(),
     linked_meta_asks: LinkedMetaAsks::new(),
     subchats_deps: Map::new(),
+    history_lm_deps: Map::new(),
     wire_sink: None,
     event_sink: None,
     sub_event_sink: None,

@@ -622,6 +622,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
   LinkedChat: struct([
     ["href", "String", { doc: "The link as it is written in the message." }],
     ["title", "String", { said: true, doc: "The chat's title as its list says it: what a link to it written bare reads as." }],
+    ["untitled", opt("bool"), { doc: "True when `title` is the generic untitled fallback rather than a resolved chat title. Absent when titled." }],
     ["archived", opt("bool"), { doc: "It is archived (its station's archivedRows). Absent otherwise." }],
     ["note", opt("String"), { doc: "Where it stands in words, where its list's row is not there to say it: 已归档. Absent otherwise." }],
     ["thread", opt("i64"), { client: opt("I54"), doc: "Its thread, for a link to one of its messages (`messagePeek`). Absent for a chat with none." }],

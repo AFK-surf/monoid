@@ -550,6 +550,10 @@ test "a chat linked by its thread and handed to another station is asked of that
   let _ = rt.run_ready()
   let said = laa_chats(laa_draw(core, view, memo))
   laa_must(said.contains("42:archived=[{\"runtime\":\"codex\",\"maker\":\"openai\"}]") && said.contains("t:42:archived=[{\"runtime\":\"codex\",\"maker\":\"openai\"}]"), "both links drawn: " + said)
+  laa_must(core.chat_title_of_link("https://app.still.fail/o/ws/a/42", "ws/a") == Some("moved"), "chat_title_of_link follows moved thread 42 -> t:77")
+  laa_must(core.chat_title_of_link("https://app.still.fail/o/ws/a/t:42", "ws/a") == Some("moved"), "chat_title_of_link follows moved thread t:42 -> t:77")
+  laa_must(core.chat_title_at("ws/a", "42") == Some("moved"), "chat_title_at follows moved thread 42 -> t:77")
+  laa_must(core.chat_title_at("ws/a", "t:42") == Some("moved"), "chat_title_at follows moved thread t:42 -> t:77")
   s.dispose()
 }
 
@@ -723,5 +727,597 @@ test "legacy chat_linked_meta row with NULL title self-heals on show and stops r
   let _ = rt.run_ready()
   laa_must(titles.contains("legacy-1=Healed Subchat Title"), "healed title drawn: " + titles)
   laa_must(laa_asked(station, "/chats?archived=1").length() == 1, "no refetch after healing")
+  s.dispose()
+}
+
+test "LinkedChat untitled flag marks None and empty titles and clears when real title arrives" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _station) = laa_core(rt, s, "laa-untitled-flag")
+  let now = rt.now()
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = laa_ok(store::put_linked_meta_in_burst(b, "ws/a", "u-null", store::ChatLinkedMeta::archived_of("u-null", None, Some(10), "{\"~slim\":1}", now, provisional=false)))
+    let _ = laa_ok(store::put_linked_meta_in_burst(b, "ws/a", "u-empty", store::ChatLinkedMeta::archived_of("u-empty", Some(""), Some(11), "{\"~slim\":1}", now, provisional=false)))
+    store::put_linked_meta_in_burst(b, "ws/a", "u-named", store::ChatLinkedMeta::archived_of("u-named", Some("Real Title"), Some(12), "{\"~slim\":1}", now, provisional=false))
+  }))
+  let view = laa_view(["u-null", "u-empty", "u-named"])
+  let memo = DrawReads::new()
+  let first = laa_draw(core, view, memo)
+  let flags = fn(drawn : base_codec::Json) -> String {
+    let out : Array[String] = []
+    let ms = match base_codec::json_get(drawn, "messages") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    if ms.length() > 0 {
+      let cs = match base_codec::json_get(ms[0], "chats") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+      for c in cs {
+        let u = match base_codec::json_get(c, "untitled") { Some(base_codec::Json::Bool(b)) => b.to_string(); _ => "-" }
+        out.push(j_str(c, "href").replace("https://app.still.fail/o/ws/a/", "") + ":" + j_str(c, "title") + ":" + u)
+      }
+    }
+    out.join("|")
+  }
+  let got1 = flags(first)
+  laa_must(got1.contains("u-null:New chat:true"), "null title untitled flag: " + got1)
+  laa_must(got1.contains("u-empty:New chat:true"), "empty title untitled flag: " + got1)
+  laa_must(got1.contains("u-named:Real Title:-"), "named title has no untitled flag: " + got1)
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "u-null", store::ChatLinkedMeta::archived_of("u-null", Some("Resolved Title"), Some(10), "{\"~slim\":1}", now + 1000L, provisional=false))
+  }))
+  let got2 = flags(laa_draw(core, view, memo))
+  laa_must(got2.contains("u-null:Resolved Title:-"), "resolved title redraws and clears untitled: " + got2)
+  s.dispose()
+}
+
+test "topics_live, lineage, openers, and opened fall back to local chat_linked_meta when evicted from chat table" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, station) = laa_core(rt, s, "laa-local-meta-fallbacks")
+  let now = rt.now()
+  let slim = store::chat_archived_slim_from_json(base_codec::json_obj([
+    ("id", base_codec::json_str("ev-1")),
+    ("session", base_codec::json_str("ev-1")),
+    ("thread", base_codec::json_int(77)),
+    ("archived", base_codec::json_obj([("at", base_codec::json_int64(1_790_000_000_000L))])),
+    ("agents", base_codec::json_arr([laa_agent("codex", "gpt-6.3-astra")])),
+  ]))
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = laa_ok(store::put_linked_meta_in_burst(b, "ws/a", "ev-1", store::ChatLinkedMeta::archived_of("ev-1", Some("Archived Evicted Title"), Some(77), slim, now, provisional=false)))
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-empty", store::ChatLinkedMeta::archived_of("ev-empty", Some(""), Some(78), "{\"~slim\":1}", now, provisional=false))
+  }))
+  let ev_href = "https://app.still.fail/o/ws/a/ev-1"
+  let empty_href = "https://app.still.fail/o/ws/a/ev-empty"
+  laa_must(core.chat_title_of_link(ev_href, "ws/a") == Some("Archived Evicted Title"), "chat_title_of_link uses linked_meta")
+  laa_must(core.chat_title_at("ws/a", "ev-1") == Some("Archived Evicted Title"), "chat_title_at uses linked_meta")
+  laa_must(core.chat_title_of_link(empty_href, "ws/a").is_none(), "chat_title_of_link ignores blank linked_meta title")
+  laa_must(core.chat_title_at("ws/a", "ev-empty").is_none(), "chat_title_at ignores blank linked_meta title")
+
+  // Lineage (opener) falls back to local chat_linked_meta when opener is absent from chat table.
+  let view = st_view_of(base_codec::json_obj([("messages", base_codec::json_arr([]))]))
+  let row = base_codec::json_obj([
+    ("id", base_codec::json_str("child-1")),
+    ("session", base_codec::json_str("child-1")),
+    ("opener", base_codec::json_obj([
+      ("session", base_codec::json_str("ev-1")),
+      ("title", base_codec::json_str("")),
+      ("led", base_codec::json_bool(true)),
+    ])),
+  ])
+  let with_lin = core.with_chat_lineage(view, "ws/a", row, "en", Some(DrawReads::new()))
+  match with_lin.opener {
+    Some(op) => laa_must(op.title == "Archived Evicted Title" && op.archived == Some(true), "lineage opener from linked_meta: " + op.title)
+    None => panic("missing opener from with_chat_lineage")
+  }
+
+  // chat_list_openers batch falls back to local chat_linked_meta.
+  let item = core_bus::TypedChatItem::{
+    ..core_bus::TypedChatItem::empty("child-1", "child-1", "ws/a", "a", "Child", false),
+    opener: Some(core_bus::TypedOpener::{
+      station: "",
+      session: "ev-1",
+      title: "",
+      text: "",
+      led: Some(true),
+      archived: None,
+      note: None,
+    }),
+  }
+  let listed = core.chat_list_openers([item], "en")
+  match listed[0].opener {
+    Some(op) => laa_must(op.title == "Archived Evicted Title" && op.archived == Some(true), "chat_list_openers from linked_meta: " + op.title)
+    None => panic("missing opener from chat_list_openers")
+  }
+
+  // Opened subchats list falls back to local chat_linked_meta (with archived flag and title).
+  let parent_row = base_codec::json_obj([
+    ("id", base_codec::json_str("parent-1")),
+    ("session", base_codec::json_str("parent-1")),
+    ("opened", base_codec::json_arr([
+      base_codec::json_obj([("session", base_codec::json_str("ev-1")), ("title", base_codec::json_str(""))]),
+    ])),
+  ])
+  let opened = core.chat_opened_cached("ws/a", parent_row, "en")
+  laa_must(opened.items.length() == 1, "one opened item")
+  laa_must(opened.items[0].title == "Archived Evicted Title" && opened.items[0].archived == Some(true), "opened item from linked_meta: " + opened.items[0].title)
+  laa_must(laa_asked(station, "/chats").length() == 0, "no network fetch for local linked_meta fallback")
+
+  // Updating chat_linked_meta title column alone (production slim JSON without title) invalidates the cached opened entry.
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-1", store::ChatLinkedMeta::archived_of("ev-1", Some("Renamed Archived"), Some(77), slim, now + 2000L, provisional=false))
+  }))
+  let opened2 = core.chat_opened_cached("ws/a", parent_row, "en")
+  laa_must(opened2.items[0].title == "Renamed Archived", "opened cache invalidated on linked_meta update: " + opened2.items[0].title)
+
+  // Moved station resolution for chat_title_of_link / chat_title_at.
+  let moved_href = "https://app.still.fail/o/ws/old/ev-1"
+  let _ = laa_ok(core.db.run(
+    "INSERT OR REPLACE INTO moved (station, session, there_station) VALUES ('ws/old', 'ev-1', 'ws/a')",
+  ))
+  laa_must(core.chat_title_of_link(moved_href, "ws/old") == Some("Renamed Archived"), "chat_title_of_link follows moved station")
+  laa_must(core.chat_title_at("ws/old", "ev-1") == Some("Renamed Archived"), "chat_title_at follows moved station")
+  s.dispose()
+}
+
+test "linked_meta_redraw pushes updates to from_pack chat, chatSubchats, matching history only, and chats opener" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _station) = laa_core(rt, s, "laa-redraw-all")
+  let now = rt.now()
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = laa_ok(store::put_linked_meta_in_burst(b, "ws/a", "ev-sub", store::ChatLinkedMeta::archived_of("ev-sub", Some("Sub v1"), Some(70), "{\"~slim\":1}", now, provisional=false)))
+    let _ = laa_ok(store::put_linked_meta_in_burst(b, "ws/a", "ev-opener", store::ChatLinkedMeta::archived_of("ev-opener", Some("Opener v1"), Some(73), "{\"~slim\":1}", now, provisional=false)))
+    let _ = laa_ok(store::put_linked_meta_in_burst(b, "ws/a", "ev-a", store::ChatLinkedMeta::archived_of("ev-a", Some("Alpha v1"), Some(71), "{\"~slim\":1}", now, provisional=false)))
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-b", store::ChatLinkedMeta::archived_of("ev-b", Some("Beta v1"), Some(72), "{\"~slim\":1}", now, provisional=false))
+  }))
+  let got_ids : Array[Int64] = []
+  let got_json : Array[base_codec::Json] = []
+  core.event_sink = Some(fn(ev : protocol::CoreEvent, _g : Option[protocol::WireOutGen]) -> Bool {
+    match ev {
+      protocol::CoreEvent::View(id, core_bus::TypedView::Chat(v)) => {
+        got_ids.push(id)
+        got_json.push(st_view_json(v))
+      }
+      protocol::CoreEvent::View(id, core_bus::TypedView::Chats(v)) => {
+        got_ids.push(id)
+        got_json.push(base_codec::json_str(core_bus::view_text(core_bus::TypedView::Chats(v)).1))
+      }
+      protocol::CoreEvent::View(id, core_bus::TypedView::History(v)) => {
+        got_ids.push(id)
+        got_json.push(base_codec::json_str(core_bus::view_text(core_bus::TypedView::History(v)).1))
+      }
+      protocol::CoreEvent::Value(id, v, _) => {
+        got_ids.push(id)
+        got_json.push(v)
+      }
+      protocol::CoreEvent::Delta(id, ops, _, _) => {
+        got_ids.push(id)
+        got_json.push(base_codec::json_arr(ops))
+      }
+      protocol::CoreEvent::View(id, _) => {
+        got_ids.push(id)
+        got_json.push(base_codec::Json::Null)
+      }
+      _ => ()
+    }
+    true
+  })
+  // 1) Parent chat on thread 9 with 32 opened children (ev-sub ONLY in opened; ev-opener ONLY in opener; none in body links).
+  let kids : Array[base_codec::Json] = [base_codec::json_obj([("session", base_codec::json_str("ev-sub")), ("title", base_codec::json_str("Old Sub"))])]
+  for i in 1..<32 {
+    kids.push(base_codec::json_obj([("session", base_codec::json_str("pk-" + i.to_string())), ("title", base_codec::json_str("P" + i.to_string()))]))
+  }
+  let parent_chat_json = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str("p-sub")),
+    ("session", base_codec::json_str("p-sub")),
+    ("title", base_codec::json_str("Parent Sub")),
+    ("thread", base_codec::json_int(9)),
+    ("~opened", base_codec::json_arr([base_codec::json_int(32), base_codec::json_int(0), base_codec::json_int(0)])),
+    ("opener", base_codec::json_obj([("session", base_codec::json_str("ev-opener")), ("title", base_codec::json_str("Old Opener")), ("led", base_codec::json_bool(true))])),
+  ]))
+  let _ = laa_ok(core.db.run_typed(
+    "INSERT INTO chat (station, id, session, title, thread, archived, archived_mark, ord, mine, json) VALUES ('ws/a', 'p-sub', 'p-sub', 'Parent Sub', 9, 0, 0, 1, 0, ?1)",
+    params=[sql::SqlParam::Text(parent_chat_json)],
+  ))
+  let _ = laa_ok(core.db.run_typed(
+    "INSERT INTO chat_opened (station, id, archived, json) VALUES ('ws/a', 'p-sub', 0, ?1)",
+    params=[sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(kids)))],
+  ))
+  let _ = core.events.apply_thread_entries(9, base_codec::json_obj([
+    ("last", base_codec::json_int(1)),
+    ("entries", base_codec::json_arr([base_codec::json_obj([
+      ("n", base_codec::json_int(1)), ("thread", base_codec::json_int(9)), ("ts", base_codec::json_str("9.1")),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("human")), ("author", base_codec::json_str("me")),
+      ("text", base_codec::json_str("no link here")), ("at", base_codec::json_int64(1_790_000_001_000L)),
+    ])])),
+  ]))
+  let _ = core.db.flush_soon()
+  let parent_row = base_codec::json_obj([
+    ("id", base_codec::json_str("p-sub")),
+    ("session", base_codec::json_str("p-sub")),
+    ("~opened", base_codec::json_arr([base_codec::json_int(32), base_codec::json_int(0), base_codec::json_int(0)])),
+  ])
+  let _ = core.chat_opened_cached("ws/a", parent_row, core.lang)
+  let _ = laa_ok(core.opened_meta.flush(core.db))
+  core.opened_pack.flush(core.db)
+  core.opened_kept.entries.clear()
+  core.opened_kept.order.clear()
+  core.opened_kept.raw_rows.clear()
+  core.linked_meta_asks.kept.clear()
+
+  // Seed real transcripts for hist-a (links ev-a) and hist-b (links ev-b) so history_lm_deps populates naturally.
+  let _ = laa_ok(store::transcript_put(core.db, "ws/a", "hist-a", [
+    (0, base_codec::json_obj([
+      ("kind", base_codec::json_str("tool_call")),
+      ("tool", base_codec::json_str("chat_read")),
+      ("text", base_codec::json_str("{\"chat\":\"https://app.still.fail/o/ws/a/ev-a\"}")),
+      ("at", base_codec::json_int64(1_790_000_001_000L)),
+    ])),
+  ], None))
+  let _ = laa_ok(store::transcript_put(core.db, "ws/a", "hist-b", [
+    (0, base_codec::json_obj([
+      ("kind", base_codec::json_str("tool_call")),
+      ("tool", base_codec::json_str("chat_read")),
+      ("text", base_codec::json_str("{\"chat\":\"https://app.still.fail/o/ws/a/ev-b\"}")),
+      ("at", base_codec::json_int64(1_790_000_001_000L)),
+    ])),
+  ], None))
+
+  // Subscribe chat (id=10) so it restores from pack (from_pack == true).
+  let chat_topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str("ws/a")), ("thread", base_codec::json_int(9))] }
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(10L, chat_topic, false, None, None, protocol::SubGen::none()))
+  let pk = chat_page_key("ws/a", 9)
+  match core.chat_pages.get(pk) {
+    Some(p) => laa_must(p.draw.opened_missing.contains("ws/a\u{1}ev-sub"), "from_pack chat page recorded opened_missing for ev-sub")
+    None => panic("missing chat page after subscribe")
+  }
+  // 2) Subscribe chatSubchats (id=11) with places=true.
+  let sub_topic = protocol::Topic::{ name: "chatSubchats", params: [("station", base_codec::json_str("ws/a")), ("session", base_codec::json_str("p-sub")), ("places", base_codec::json_bool(true))] }
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(11L, sub_topic, false, None, None, protocol::SubGen::none()))
+  // 3) Subscribe two history topics (deps populated naturally via read_history_view).
+  let h_a_topic = protocol::Topic::{ name: "history", params: [("station", base_codec::json_str("ws/a")), ("key", base_codec::json_str("hist-a"))] }
+  let h_b_topic = protocol::Topic::{ name: "history", params: [("station", base_codec::json_str("ws/a")), ("key", base_codec::json_str("hist-b"))] }
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(12L, h_a_topic, false, None, None, protocol::SubGen::none()))
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(13L, h_b_topic, false, None, None, protocol::SubGen::none()))
+  laa_must(match core.history_lm_deps.get(protocol::topic_key(h_a_topic)) { Some(d) => d.contains("ws/a\u{1}ev-a"); None => false }, "hist-a recorded ev-a dep naturally")
+  laa_must(match core.history_lm_deps.get(protocol::topic_key(h_b_topic)) { Some(d) => d.contains("ws/a\u{1}ev-b"); None => false }, "hist-b recorded ev-b dep naturally")
+  // 4) Subscribe chats list (id=14).
+  let chats_topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str("ws"))] }
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(14L, chats_topic, false, None, None, protocol::SubGen::none()))
+
+  let saw_text = fn(sub_id : Int64, needle : String) -> Bool {
+    for i in 0..<got_ids.length() {
+      if got_ids[i] == sub_id && base_codec::json_stringify(got_json[i]).contains(needle) { return true }
+    }
+    false
+  }
+
+  // Update ev-sub -> Sub v2: pushes from_pack chat (10) and chatSubchats (11), NOT history (12/13) or chats (14).
+  got_ids.clear()
+  got_json.clear()
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-sub", store::ChatLinkedMeta::archived_of("ev-sub", Some("Sub v2"), Some(70), "{\"~slim\":1}", now + 5000L, provisional=false))
+  }))
+  core.linked_meta_redraw("ws/a", ["ev-sub"])
+  laa_must(saw_text(10L, "Sub v2"), "from_pack chat page pushed Sub v2")
+  laa_must(saw_text(11L, "Sub v2"), "chatSubchats pushed Sub v2")
+  laa_must(!got_ids.contains(12L) && !got_ids.contains(13L), "history NOT pushed on ev-sub update")
+
+  // Update ev-a -> Alpha v2: pushes matching hist-a (12) with Alpha v2, NOT unrelated hist-b (13).
+  got_ids.clear()
+  got_json.clear()
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-a", store::ChatLinkedMeta::archived_of("ev-a", Some("Alpha v2"), Some(71), "{\"~slim\":1}", now + 6000L, provisional=false))
+  }))
+  core.linked_meta_redraw("ws/a", ["ev-a"])
+  laa_must(got_ids.contains(12L), "matching history hist-a pushed on ev-a update")
+  laa_must(saw_text(12L, "Alpha v2"), "matching history hist-a contains Alpha v2")
+  laa_must(!got_ids.contains(13L), "unrelated history hist-b NOT pushed on ev-a update")
+
+  // Update ev-opener -> Opener v2: pushes chats list (14) with Opener v2.
+  got_ids.clear()
+  got_json.clear()
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-opener", store::ChatLinkedMeta::archived_of("ev-opener", Some("Opener v2"), Some(73), "{\"~slim\":1}", now + 7000L, provisional=false))
+  }))
+  core.linked_meta_redraw("ws/a", ["ev-opener"])
+  laa_must(saw_text(14L, "Opener v2"), "chats list pushed Opener v2 opener title")
+
+  // Unsubscribing last history holder clears history_lm_deps; account reset clears the rest.
+  let _ = core.handle_request(protocol::CoreRequest::Unsubscribe(12L, true, false))
+  laa_must(!core.history_lm_deps.contains(protocol::topic_key(h_a_topic)), "unsubscribing hist-a clears its history_lm_deps")
+  laa_must(core.history_lm_deps.contains(protocol::topic_key(h_b_topic)), "hist-b dep kept while subscribed")
+  core.clear_account_scoped_runtime_state()
+  laa_must(core.history_lm_deps.length() == 0, "account reset clears history_lm_deps")
+  s.dispose()
+}
+
+test "linked_meta_fetched notifies runtime-held chat (from_pack) and chats opener via outbox overlays" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, station) = laa_core(rt, s, "laa-runtime-holders")
+  let now = rt.now()
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = laa_ok(store::put_linked_meta_in_burst(b, "ws/a", "rt-sub", store::ChatLinkedMeta::archived_of("rt-sub", Some("RT Sub v1"), Some(80), "{\"~slim\":1}", now - 90_000_000L, provisional=false)))
+    store::put_linked_meta_in_burst(b, "ws/a", "rt-op", store::ChatLinkedMeta::archived_of("rt-op", Some("RT Op v1"), Some(81), "{\"~slim\":1}", now - 90_000_000L, provisional=false))
+  }))
+  let kids : Array[base_codec::Json] = [base_codec::json_obj([("session", base_codec::json_str("rt-sub")), ("title", base_codec::json_str("Old RT Sub"))])]
+  for i in 1..<32 {
+    kids.push(base_codec::json_obj([("session", base_codec::json_str("rk-" + i.to_string())), ("title", base_codec::json_str("R" + i.to_string()))]))
+  }
+  let parent_chat_json = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str("p-rt")),
+    ("session", base_codec::json_str("p-rt")),
+    ("title", base_codec::json_str("Parent RT")),
+    ("thread", base_codec::json_int(12)),
+    ("~opened", base_codec::json_arr([base_codec::json_int(32), base_codec::json_int(0), base_codec::json_int(0)])),
+    ("opener", base_codec::json_obj([("session", base_codec::json_str("rt-op")), ("title", base_codec::json_str("Old RT Op")), ("led", base_codec::json_bool(true))])),
+  ]))
+  let _ = laa_ok(core.db.run_typed(
+    "INSERT INTO chat (station, id, session, title, thread, archived, archived_mark, ord, mine, json) VALUES ('ws/a', 'p-rt', 'p-rt', 'Parent RT', 12, 0, 0, 1, 0, ?1)",
+    params=[sql::SqlParam::Text(parent_chat_json)],
+  ))
+  let _ = laa_ok(core.db.run_typed(
+    "INSERT INTO chat_opened (station, id, archived, json) VALUES ('ws/a', 'p-rt', 0, ?1)",
+    params=[sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(kids)))],
+  ))
+  let _ = core.events.apply_thread_entries(12, base_codec::json_obj([
+    ("last", base_codec::json_int(1)),
+    ("entries", base_codec::json_arr([base_codec::json_obj([
+      ("n", base_codec::json_int(1)), ("thread", base_codec::json_int(12)), ("ts", base_codec::json_str("12.1")),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("human")), ("author", base_codec::json_str("me")),
+      ("text", base_codec::json_str("no link here")), ("at", base_codec::json_int64(1_790_000_001_000L)),
+    ])])),
+  ]))
+  let _ = core.db.flush_soon()
+  let parent_row = base_codec::json_obj([
+    ("id", base_codec::json_str("p-rt")),
+    ("session", base_codec::json_str("p-rt")),
+    ("~opened", base_codec::json_arr([base_codec::json_int(32), base_codec::json_int(0), base_codec::json_int(0)])),
+  ])
+  let _ = core.chat_opened_cached("ws/a", parent_row, core.lang)
+  let _ = laa_ok(core.opened_meta.flush(core.db))
+  core.opened_pack.flush(core.db)
+  core.opened_kept.entries.clear()
+  core.opened_kept.order.clear()
+  core.opened_kept.raw_rows.clear()
+  core.linked_meta_asks.kept.clear()
+
+  // Register ONLY runtime holders (NOT in core.router).
+  let chat_topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str("ws/a")), ("thread", base_codec::json_int(12))] }
+  let chats_topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str("ws"))] }
+  core.runtime_chat_held(51L, Some(chat_topic))
+  let _ = core.answer_chat_topic(51L, chat_topic, core.own_topic_host())
+  let _ = core.answer_chats_topic(52L, chats_topic, core.own_topic_host())
+  let _ = core.outbox.take()
+
+  // Simulate linked_meta_fetched returning updated titles for both rt-sub and rt-op.
+  let rows = [
+    laa_record("rt-sub", "RT Sub v2", 80, laa_agent("codex", "gpt-6.3-astra"), true),
+    laa_record("rt-op", "RT Op v2", 81, laa_agent("codex", "gpt-6.3-astra"), true),
+  ]
+  core.linked_meta_fetched("ws/a", ["rt-sub", "rt-op"], true, effect::Exit::Succeeded(Some(rows)))
+  let _ = rt.run_ready()
+
+  let events = core.outbox.take()
+  let mut saw_chat_overlay = false
+  let mut saw_openers_overlay = false
+  let st_tally = StationTally::new()
+  let ch_tally = ChatTally::new()
+  for ev in events {
+    match ev {
+      CoreEvent::OverlayApplied(at, target, "chat_window") if at == "ws/a" && target == "thread:12" => saw_chat_overlay = true
+      CoreEvent::OverlayApplied(at, _, "linked_meta_openers") if at == "ws/a" => saw_openers_overlay = true
+      _ => ()
+    }
+    let _ = core.tally_station_event(st_tally, ch_tally, ev)
+  }
+  laa_must(saw_chat_overlay, "outbox emitted chat_window overlay for thread:12")
+  laa_must(saw_openers_overlay, "outbox emitted linked_meta_openers overlay")
+  let refreshes = core.station_tally_refresh(st_tally, ch_tally, [])
+  let mut saw_chat_refresh = false
+  let mut saw_chats_topic_refresh = false
+  let mut saw_chats_all_refresh = false
+  let mut saw_unrelated_topic = false
+  for r in refreshes {
+    match r {
+      ChatRefresh::Chat(Some(threads), _) if threads.contains(chat_thread_key("ws/a", 12)) => saw_chat_refresh = true
+      ChatRefresh::Chats(None) => saw_chats_all_refresh = true
+      ChatRefresh::Topic("chats", pred) => {
+        if pred(chats_topic) { saw_chats_topic_refresh = true }
+      }
+      ChatRefresh::Topic(name, _) => {
+        if name == "chatSubchats" || name == "search" || name == "projects" || name == "tags" || name == "plugins" || name == "profiles" {
+          saw_unrelated_topic = true
+        }
+      }
+      _ => ()
+    }
+  }
+  laa_must(saw_chat_refresh, "station_tally_refresh produced ChatRefresh::Chat for thread:12")
+  laa_must(saw_chats_topic_refresh, "station_tally_refresh produced ChatRefresh::Topic(\"chats\", ...)")
+  laa_must(!saw_chats_all_refresh, "linked_meta_openers did NOT produce ChatRefresh::Chats(None)")
+  laa_must(!saw_unrelated_topic, "linked_meta_openers did NOT fan out to unrelated topics")
+
+  let after_chat = match core.answer_chat_topic(51L, chat_topic, core.own_topic_host()) {
+    Some(ev) => base_codec::json_stringify(st_ev_json(ev))
+    None => ""
+  }
+  let after_chats = match core.answer_chats_topic(52L, chats_topic, core.own_topic_host()) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) => core_bus::view_text(core_bus::TypedView::Chats(v)).1
+    Some(ev) => base_codec::json_stringify(st_ev_json(ev))
+    None => ""
+  }
+  laa_must(after_chat.contains("RT Sub v2"), "re-evaluated runtime chat contains RT Sub v2")
+  laa_must(after_chats.contains("RT Op v2"), "re-evaluated runtime chats contains RT Op v2")
+  core.runtime_chat_held(51L, None)
+  let _ = laa_asked(station, "/chats")
+  s.dispose()
+}
+
+test "chat_opened_pack restore handles rename, negative, delete, read error, and delayed flush" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _station) = laa_core(rt, s, "laa-pack-restore-meta")
+  let now = rt.now()
+  let slim = store::chat_archived_slim_from_json(base_codec::json_obj([
+    ("id", base_codec::json_str("ev-pack")),
+    ("session", base_codec::json_str("ev-pack")),
+    ("thread", base_codec::json_int(99)),
+    ("archived", base_codec::json_obj([("at", base_codec::json_int64(1_790_000_000_000L))])),
+  ]))
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-pack", store::ChatLinkedMeta::archived_of("ev-pack", Some("Pack Initial Title"), Some(99), slim, now, provisional=false))
+  }))
+  let kids : Array[base_codec::Json] = [base_codec::json_obj([("session", base_codec::json_str("ev-pack")), ("title", base_codec::json_str("Original Fallback"))])]
+  for i in 1..<32 {
+    kids.push(base_codec::json_obj([("session", base_codec::json_str("k-" + i.to_string())), ("title", base_codec::json_str("K" + i.to_string()))]))
+  }
+  let _ = laa_ok(core.db.run(
+    "INSERT INTO chat_opened (station, id, archived, json) VALUES ('ws/a', 'p-pack', 0, ?1)",
+    params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(kids)))],
+  ))
+  let parent_row = base_codec::json_obj([
+    ("id", base_codec::json_str("p-pack")),
+    ("session", base_codec::json_str("p-pack")),
+    ("~opened", base_codec::json_arr([base_codec::json_int(32), base_codec::json_int(0), base_codec::json_int(0)])),
+  ])
+  let first = core.chat_opened_cached("ws/a", parent_row, "en")
+  laa_must(first.items.length() == 32, "32 items built")
+  let title_of = fn(v : core_bus::Rows[core_bus::TypedOpenedChat]) -> (String, Bool) {
+    for it in v.items { if it.session == "ev-pack" { return (it.title, it.archived == Some(true)) } }
+    ("", false)
+  }
+  laa_must(title_of(first) == ("Pack Initial Title", true), "initial title from linked_meta")
+
+  // Delayed write: update linked_meta BEFORE flushing pack; pack must still flush with clean edge.
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-pack", store::ChatLinkedMeta::archived_of("ev-pack", Some("Pack Delayed Title"), Some(99), slim, now + 1000L, provisional=false))
+  }))
+  let _ = laa_ok(core.opened_meta.flush(core.db))
+  core.opened_pack.flush(core.db)
+  let (brand_name, parent_id, _, parent_key) = core.opened_parent_keys("ws/a", parent_row, "en")
+  let pkey = pack_key("ws/a", parent_id, "en", brand_name)
+  laa_must(om_int(core.db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id='p-pack'") == 1, "pack row persisted")
+  laa_must(om_int(core.db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id='p-pack' AND sub_req_id='ev-pack'") == 1, "target edge row persisted")
+  match store::opened_pack_dirty(core.db, pkey) {
+    Some(d) => laa_must(!d.contains("ws/a\u{1}ev-pack"), "pack edge is clean after flush")
+    None => panic("opened_pack_dirty returned None instead of clean map")
+  }
+
+  let clear_mem = fn() -> Unit {
+    core.opened_kept.entries.clear()
+    core.opened_kept.order.clear()
+    core.opened_kept.raw_rows.clear()
+    core.linked_meta_asks.kept.clear()
+  }
+  let assert_from_pack = fn(label : String) -> Unit {
+    match core.opened_kept.entries.get(parent_key) {
+      Some(e) => laa_must(e.from_pack, label + " restored from_pack == true")
+      None => panic(label + " missing entry for " + parent_key)
+    }
+  }
+
+  // Case 1: Delayed write cold restore reads new title.
+  clear_mem()
+  let d1 = core.chat_opened_cached("ws/a", parent_row, "en")
+  assert_from_pack("delayed write")
+  laa_must(title_of(d1) == ("Pack Delayed Title", true), "delayed write cold restore: " + title_of(d1).0)
+
+  // Case 2: Rename A -> B after pack flush.
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-pack", store::ChatLinkedMeta::archived_of("ev-pack", Some("Pack Renamed Title"), Some(99), slim, now + 2000L, provisional=false))
+  }))
+  clear_mem()
+  let d2 = core.chat_opened_cached("ws/a", parent_row, "en")
+  assert_from_pack("rename")
+  laa_must(title_of(d2) == ("Pack Renamed Title", true), "rename restore: " + title_of(d2).0)
+
+  // Case 3: Turn negative (found=0) restores original fallback and clears archived flag.
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-pack", store::ChatLinkedMeta::none_at(now + 3000L))
+  }))
+  clear_mem()
+  let d3 = core.chat_opened_cached("ws/a", parent_row, "en")
+  assert_from_pack("negative")
+  laa_must(title_of(d3) == ("Original Fallback", false), "negative restore: " + title_of(d3).0)
+
+  // Case 4: Restore archived row then delete row -> restores original fallback and clears archived flag.
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-pack", store::ChatLinkedMeta::archived_of("ev-pack", Some("Pack Before Delete"), Some(99), slim, now + 4000L, provisional=false))
+  }))
+  clear_mem()
+  let _ = core.chat_opened_cached("ws/a", parent_row, "en")
+  let _ = laa_ok(core.db.run("DELETE FROM chat_linked_meta WHERE station='ws/a' AND req_id='ev-pack'"))
+  clear_mem()
+  let d4 = core.chat_opened_cached("ws/a", parent_row, "en")
+  assert_from_pack("delete")
+  laa_must(title_of(d4) == ("Original Fallback", false), "deleted row restore: " + title_of(d4).0)
+
+  // Case 5: Real SQL read error on chat_linked_meta discards the pack (read_opened_pack returns None).
+  let raw_kids = core.chat_opened_raw("ws/a", parent_row)
+  let raw_sigs = opened_raw_prefix_of(raw_kids, None)
+  clear_mem()
+  let healthy = core.read_opened_pack("ws/a", parent_key, pkey, raw_kids, raw_sigs, core.db.table_generation("chat"), core.db.table_generation("moved"), core.db.table_generation("workspace"))
+  laa_must(healthy.is_some(), "read_opened_pack returns Some when chat_linked_meta is readable")
+  let _ = laa_ok(core.db.run("ALTER TABLE chat_linked_meta RENAME TO chat_linked_meta_bak"))
+  clear_mem()
+  let discarded = core.read_opened_pack("ws/a", parent_key, pkey, raw_kids, raw_sigs, core.db.table_generation("chat"), core.db.table_generation("moved"), core.db.table_generation("workspace"))
+  laa_must(discarded.is_none(), "read_opened_pack returns None on SQL read error")
+  let _ = laa_ok(core.db.run("ALTER TABLE chat_linked_meta_bak RENAME TO chat_linked_meta"))
+  s.dispose()
+}
+
+test "chats opener refreshes even after RowsMemo evicts the first list slot" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _station) = laa_core(rt, s, "laa-opener-evicted")
+  let now = rt.now()
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-op-slot0", store::ChatLinkedMeta::archived_of("ev-op-slot0", Some("Op Slot0 v1"), Some(90), "{\"~slim\":1}", now, provisional=false))
+  }))
+  let parent_chat_json = base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str("p-slot0")),
+    ("session", base_codec::json_str("p-slot0")),
+    ("title", base_codec::json_str("Parent Slot0")),
+    ("thread", base_codec::json_int(21)),
+    ("opener", base_codec::json_obj([("session", base_codec::json_str("ev-op-slot0")), ("title", base_codec::json_str("Old Op")), ("led", base_codec::json_bool(true))])),
+  ]))
+  let _ = laa_ok(core.db.run_typed(
+    "INSERT INTO chat (station, id, session, title, thread, archived, archived_mark, ord, mine, json) VALUES ('ws/a', 'p-slot0', 'p-slot0', 'Parent Slot0', 21, 0, 0, 1, 0, ?1)",
+    params=[sql::SqlParam::Text(parent_chat_json)],
+  ))
+  let got_ids : Array[Int64] = []
+  let got_json : Array[base_codec::Json] = []
+  core.event_sink = Some(fn(ev : protocol::CoreEvent, _g : Option[protocol::WireOutGen]) -> Bool {
+    match ev {
+      protocol::CoreEvent::View(id, core_bus::TypedView::Chats(v)) => {
+        got_ids.push(id)
+        got_json.push(base_codec::json_str(core_bus::view_text(core_bus::TypedView::Chats(v)).1))
+      }
+      protocol::CoreEvent::Delta(id, ops, _, _) => {
+        got_ids.push(id)
+        got_json.push(base_codec::json_arr(ops))
+      }
+      _ => ()
+    }
+    true
+  })
+  let first_topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str("ws"))] }
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(61L, first_topic, false, None, None, protocol::SubGen::none()))
+  // Read 8 distinct filtered chats lists without the opener to evict slot 0 from RowsMemo.
+  for i in 0..<8 {
+    let t = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str("ws-evict-" + i.to_string()))] }
+    let _ = core.answer_chats_topic(70L + i.to_int64(), t, core.own_topic_host())
+  }
+  laa_must(core.rows_memo.has_untracked_openers(), "RowsMemo marked evicted_opener after evicting slot 0")
+  got_ids.clear()
+  got_json.clear()
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "ev-op-slot0", store::ChatLinkedMeta::archived_of("ev-op-slot0", Some("Op Slot0 v2"), Some(90), "{\"~slim\":1}", now + 1000L, provisional=false))
+  }))
+  core.linked_meta_redraw("ws/a", ["ev-op-slot0"])
+  let mut saw_v2 = false
+  for i in 0..<got_ids.length() {
+    if got_ids[i] == 61L && base_codec::json_stringify(got_json[i]).contains("Op Slot0 v2") { saw_v2 = true }
+  }
+  laa_must(saw_v2, "first chats list still refreshed with Op Slot0 v2 after RowsMemo eviction")
   s.dispose()
 }
