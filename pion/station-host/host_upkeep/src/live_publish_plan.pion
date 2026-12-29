@@ -243,10 +243,15 @@ fn live_build_plan(
     }
   }
   let stored_refs = snap.view.refs(heads).stored
-  let existing : Map[String, Bool] = if originals && base.is_some() { stored_refs.copy() } else { Map::new() }
+  let receipt_assumed = originals && base.is_some()
+  let existing : Map[String, Bool] = if receipt_assumed { stored_refs.copy() } else { Map::new() }
+  let verified_existing : Map[String, Bool] = Map::new()
   if proven.length() > 0 {
     for hash in stored_refs.keys() {
-      if proven.contains(hash) { existing.set(hash, true) }
+      if proven.contains(hash) {
+        existing.set(hash, true)
+        if receipt_assumed { verified_existing.set(hash, true) }
+      }
     }
   }
   let mut step_reused_present = 0
@@ -257,6 +262,7 @@ fn live_build_plan(
         for hash in stored_refs.keys() {
           if !vp.step.present.contains(hash) { continue }
           if !step_partial || live_step_present_same(snap.cat, vp.step.pages, hash) {
+            if receipt_assumed { verified_existing.set(hash, true) }
             if !existing.contains(hash) {
               existing.set(hash, true)
               if wanted.contains(hash) { step_reused_present += 1 }
@@ -299,10 +305,11 @@ fn live_build_plan(
     }
     for b in stale_buckets { let _ = init_pages.remove(b) }
   }
+  let seed_base = if receipt_assumed { verified_existing } else { existing }
   let seed_existing : Map[String, Bool] = if step_present.length() == 0 {
-    existing
+    seed_base
   } else {
-    let merged = existing.copy()
+    let merged = seed_base.copy()
     for hash in step_present.keys() { merged.set(hash, true) }
     merged
   }
@@ -376,7 +383,7 @@ fn live_build_plan(
     verified_c_pages: inv_state.verified_c_pages, verified_b_pages: inv_state.verified_b_pages,
     confirmed_broken_paths: inv_state.confirmed_broken_paths,
     confirmed_broken_locators: inv_state.confirmed_broken_locators,
-    existing: existing, step_present: step_present, init_pages: init_pages, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq,
+    existing: existing, step_present: step_present, receipt_assumed: receipt_assumed, verified_existing: verified_existing, init_pages: init_pages, mod_seq: init.mod_seq, sweep_seq: init.sweep_seq,
     inv_refreshed: inv_refreshed, inv_absent: inv_absent,
   }))
 }

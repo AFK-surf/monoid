@@ -55,6 +55,12 @@ fn live_step_err_clears(e : String) -> Bool {
   e != LIVE_STEP_YIELDED && e != live_stale && !is_local_copy_change(e)
 }
 
+fn live_plan_hash_receipt_only(plan : LivePlan, h : String) -> Bool {
+  plan.receipt_assumed && plan.existing.contains(h) &&
+  !plan.verified_existing.contains(h) && !plan.step_present.contains(h) &&
+  !plan.verified_cas.contains(h) && !plan.verified_small.contains(h)
+}
+
 fn live_clear_step_on_err(vp : Option[LiveVerifiedPacks], e : String) -> String {
   if live_step_err_clears(e) {
     if let Some(v) = vp { v.step.clear() }
@@ -533,12 +539,13 @@ fn live_seed_step_reuse_from_plan(
   let absent_keep : Map[String, Bool] = Map::new()
   if !plan.inv_refreshed {
     for h in plan.inv.present.keys() {
-      if !plan.inv.broken.contains(h) { present_keep.set(h, true) }
+      if !plan.inv.broken.contains(h) && !live_plan_hash_receipt_only(plan, h) { present_keep.set(h, true) }
     }
     for h in plan.inv_absent {
       if !present_keep.contains(h) && !plan.inv.broken.contains(h) { absent_keep.set(h, true) }
     }
   } else {
+    let trusted_existing = if plan.receipt_assumed { plan.verified_existing } else { plan.existing }
     for h in plan.inv.present.keys() {
       if plan.inv.broken.contains(h) { continue }
       let ok = if plan.verified_cas.contains(h) {
@@ -546,7 +553,7 @@ fn live_seed_step_reuse_from_plan(
       } else if plan.verified_small.contains(h) {
         live_same_page(plan.cat, "c:" + h, plan.verified_c_pages, h) &&
         live_same_page(plan.cat, "b:s:" + h, plan.verified_b_pages, h)
-      } else if plan.existing.contains(h) || plan.step_present.contains(h) {
+      } else if trusted_existing.contains(h) || plan.step_present.contains(h) {
         live_step_present_same(plan.cat, plan.init_pages, h)
       } else {
         false
@@ -594,7 +601,7 @@ fn live_update_step_reuse(
   }
   let present_keep : Map[String, Bool] = Map::new()
   for h in inv_present.keys() {
-    if !cat.released.contains("c:" + h) { present_keep.set(h, true) }
+    if !cat.released.contains("c:" + h) && !live_plan_hash_receipt_only(plan, h) { present_keep.set(h, true) }
   }
   live_store_step_reuse(vp, cat.committed_hash, cat.pages, present_keep, absent_keep, now_mono_ms)
 }

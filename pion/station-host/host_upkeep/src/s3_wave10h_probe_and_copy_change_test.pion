@@ -370,9 +370,11 @@ test "s3_wave10l2: non-replay live_stale keeps vp.step for hit and hit:partial w
   debug_assert(leaf_gets == 0 && lists == 0,
     "step 3a must not rescan unchanged buckets (gets=" + leaf_gets.to_string() + " lists=" + lists.to_string() + ")")
 
-  // 3b) Mutating a single bucket causes next plan to hit step_reuse=hit:partial with minimal leaf GETs.
+  // 3b) Mutating a single split child leaf bucket causes next plan to hit step_reuse=hit:partial
+  //     with >0 and <total reread and leaf GETs.
   let side = w10d_open_pinned(plain_level.client, pin_box)
-  let _ = w8d_mutate_buckets(side, ["B0"], "w10l2-one-bucket", 1700000005000L)
+  let target_bucket = side.bucket("c:" + p1_hs[0])
+  let _ = w10f_commit_marker_in_bucket(target, base_send, side, target_bucket, "w10l2-one-leaf", 1700000005000L, pin_box=Some(pin_box))
   known_roots.set(w10d_root_id(plain_level.client), true)
   let ss4 = S3StepStats::new()
   let cat4 = w10d_open_pinned(level.client, pin_box)
@@ -389,10 +391,10 @@ test "s3_wave10l2: non-replay live_stale keeps vp.step for hit and hit:partial w
     PlanRetry(_) => panic("step 3b unexpected PlanRetry")
   }
   track_gets = false
-  debug_assert(ss4.step_reuse == "hit:partial" && ss4.step_reused > 0 && ss4.step_reread < all_chunks.length(),
-    "step 3b expected hit:partial, got " + ss4.step_reuse + " reused=" + ss4.step_reused.to_string() + " reread=" + ss4.step_reread.to_string())
-  debug_assert(leaf_gets < saved_pages,
-    "step 3b expected fewer leaf GETs than saved pages (gets=" + leaf_gets.to_string() + " pages=" + saved_pages.to_string() + ")")
+  debug_assert(ss4.step_reuse == "hit:partial" && ss4.step_reused > 0 && ss4.step_reread > 0 && ss4.step_reread < all_chunks.length(),
+    "step 3b expected hit:partial with partial reread, got " + ss4.step_reuse + " reused=" + ss4.step_reused.to_string() + " reread=" + ss4.step_reread.to_string())
+  debug_assert(leaf_gets > 0 && leaf_gets < saved_pages,
+    "step 3b expected 0 < leaf_gets < saved_pages (gets=" + leaf_gets.to_string() + " pages=" + saved_pages.to_string() + ")")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked after hit:partial")
   brd_rm_rf(rig.root)
 
@@ -448,5 +450,88 @@ test "s3_wave10l2: non-replay live_stale keeps vp.step for hit and hit:partial w
   debug_assert(vp_sync.packs.length() == 0 && vp_sync.step.pin == "" && vp_sync.step.pages.length() == 0 && vp_sync.step.present.length() == 0,
     "replay live_stale must clear both vp.packs and vp.step")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked after replay live_stale")
+  srig.close()
+}
+
+test "s3_wave10l2: hot-append live_stale never poisons vp.step with unverified receipt CAS attachment" (w : World) {
+  station_sys::set_world(w)
+  let srig = W8hRig::new("w10l2-hot-receipt-p1")
+  lpv_write_config(srig)
+  let b0 = srig.write_batch(1L, 1L, "w10l2-p1-b0", 128)
+  let b1 = srig.write_batch(2L, 2L, "w10l2-p1-b1", 128)
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  let big_h = lpv_add_file(srig, "w10l2-p1-cas", 614400, files, paths, hashes)
+  let h1 = test_head(1L, [b0], files.copy())
+  let h2 = test_head(2L, [b0, b1], files.copy())
+
+  let vp = LiveVerifiedPacks::new()
+  let receipts : Array[LiveReceipt] = []
+  let base_send = srig.bucket.send(srig.target.bucket)
+  let mut bump_on_log_put = false
+  let mut bumped = false
+  let mut cas_puts = 0
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(srig.target.bucket, url)
+    if method == "PUT" && key.contains("/objects/cas/") { cas_puts += 1 }
+    if bump_on_log_put && !bumped && method == "PUT" && key.contains("/objects/log/") {
+      bumped = true
+      live_ok(catalog_sql(station_store::mark_retire_old_gens_in_tx(srig.db, "w1", 345678L, invalidate_only=true)))
+    }
+    base_send(method, url, headers, body)
+  }
+  let level = lpu_level(srig.target, send)
+
+  // 1) Initial full sync publishes large standalone CAS attachment A and records real prior receipt.
+  debug_assert(lpv_ok(live_sync_with(
+    srig.db, srig.root, level, h1, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    fn(_) {}, fn(_) {}, None, fn(r) { receipts.push(r) },
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L },
+  )) == 0, "seed h1 with large CAS attachment")
+  debug_assert(receipts.length() == 1 && vp.step.pin == "", "got receipt and vp.step empty after full commit")
+
+  let (_, held1) = srig.held()
+  let cat1 = srig.open()
+  let cas_stored = held1.meta[big_h].stored_sha256
+  let cas_path = live_ok(live_key(cat1, "cas", live_ok(cat1.get("c:" + cas_stored)).unwrap_or("")))
+  let objs = srig.bucket.objects_in(srig.target.bucket)
+  debug_assert(cas_path.contains("/objects/cas/") && objs.contains(cas_path), "standalone CAS object exists before delete")
+
+  // 2) Delete only A's CAS object from S3 (catalog/pages/pin remain intact).
+  let _ = objs.remove(cas_path)
+  debug_assert(!objs.contains(cas_path), "deleted CAS object from bucket")
+
+  // 3) Hot-append sync with prior receipt: local delete watermark advances on log PUT -> Err(live_stale).
+  //    Unverified receipt-assumed A must NEVER be seeded into vp.step.present.
+  let prior_r = receipts[receipts.length() - 1]
+  bump_on_log_put = true
+  match live_sync_with(
+    srig.db, srig.root, level, h2, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    fn(_) {}, fn(_) {}, Some(prior_r), fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1500L },
+  ) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "expected live_stale refresh, got " + f.reason + ": " + f.why)
+    Ok(_) => panic("expected live_stale on hot-append log PUT watermark bump")
+  }
+  bump_on_log_put = false
+  debug_assert(bumped && !vp.step.present.contains(cas_stored) && !vp.step.present.contains(big_h) && vp.step.pin == "",
+    "hot-append live_stale must not poison vp.step with unverified receipt CAS attachment (pin=" + vp.step.pin + ")")
+
+  // 4) Same-gen full retry (prior=None, fresh stamp, same vp) detects missing CAS, re-uploads it, and restores exact bytes.
+  cas_puts = 0
+  debug_assert(lpv_ok(live_sync_with(
+    srig.db, srig.root, level, h2, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    fn(_) {}, fn(_) {}, None, fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 2000L },
+  )) == 0, "same-gen retry succeeds")
+  let (view2, held2) = srig.held()
+  let cat2 = srig.open()
+  let cas_stored2 = held2.meta[big_h].stored_sha256
+  let cas_path2 = live_ok(live_key(cat2, "cas", live_ok(cat2.get("c:" + cas_stored2)).unwrap_or("")))
+  debug_assert(cas_puts > 0 && objs.contains(cas_path2), "retry must re-upload missing CAS object (cas_puts=" + cas_puts.to_string() + ")")
+  let got = live_ok(view2.read(held2, "", big_h)).unwrap_or(Bytes::new(0))
+  debug_assert(crypto::sha256_hex(got) == big_h, "restored bytes must match original attachment hash")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   srig.close()
 }

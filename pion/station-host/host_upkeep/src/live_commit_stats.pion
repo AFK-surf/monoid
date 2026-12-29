@@ -94,7 +94,7 @@ fn live_post_head_finish(
     live_record_committed_packs(verified_packs, adopted_bundles, target, ws, origin, sweep_seq, sweep_skip, now_mono_ms)
     live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, keep_step, now_mono_ms)
   }
-  for hash in inv.present.keys() { if !cat.released.contains("c:" + hash) { proven.set(hash, true) } }
+  for hash in inv.present.keys() { if !cat.released.contains("c:" + hash) && !live_plan_hash_receipt_only(plan, hash) { proven.set(hash, true) } }
   if notify_landed { on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written)) }
   on_released(live_released_chunks(cat, inv))
   if carry_mode == 1 { carry.cas.clear(); carry.bundle_entries.clear(); carry.bundles.clear() }

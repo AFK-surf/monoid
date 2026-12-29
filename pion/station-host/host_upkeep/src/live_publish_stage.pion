@@ -332,7 +332,7 @@ struct LivePlan {
   verified_b_pages : Map[String, String]
   confirmed_broken_paths : Map[String, String]
   confirmed_broken_locators : Map[String, String]
-  existing : Map[String, Bool]; step_present : Map[String, Bool]
+  existing : Map[String, Bool]; step_present : Map[String, Bool]; receipt_assumed : Bool; verified_existing : Map[String, Bool]
   init_pages : Map[String, String]
   mod_seq : Int; sweep_seq : Int
   inv_refreshed : Bool; inv_absent : Array[String]
