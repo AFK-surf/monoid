@@ -21,7 +21,7 @@ import { DirectoryError, sockets, type Delivery } from "../src/directory";
 import type { Role, WorkspaceView } from "../src/types";
 import { forgetEdgeChangelog, serveChangelog } from "../src/changelog";
 import { NOTES_HEADER, noted } from "../src/tracing";
-import { pushTrace } from "../src/push";
+import { pushStationMissedSchedule, pushTrace } from "../src/push";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
 // Generation-scoped isolation for reusing one workerd/Miniflare instance across sequential test harnesses
@@ -471,18 +471,35 @@ export class OpenDirectory extends CoreDirectory {
   }
 }
 
+const testDirHosts = new WeakMap<object, { tell: (subs: Iterable<string>, ...events: any[]) => void }>();
+
 export class Directory extends ProductionDirectory {
   #signIn?: { sub: string; proof?: string };
-  #credentialChecks: Array<{ sub: string; workspace: string; ctx?: CredentialDeviceContext }> = [];
+  #credentialChecks: Array<{ sub: string; workspace: string; ctx?: CredentialDeviceContext; sid?: string }> = [];
   #credentialPolicy?: { role?: Role; expiresAt?: number; noDownload?: boolean; error?: string };
+  #ssoPolicy?: {
+    workspaces: Record<string, { org: string; label: string }>;
+    verified: Record<string, string[]>;
+    hubExpiresAt?: number;
+  };
+  #revokedSessions: Array<{ sub: string; sids: string[] | null }> = [];
+  #hubFilterSids: Array<{ sub: string; sid?: string; requested: boolean; rows: string[] }> = [];
+  #ssoChecks = 0;
   // Delegate to super.createEnterprise so the enterprise overlay keeps its real DirectoryEnterprise in pre-deploy tests.
   protected override createEnterprise(...args: [never, never]): DirectoryEnterprise {
+    testDirHosts.set(this, args[1] as unknown as { tell: (subs: Iterable<string>, ...events: any[]) => void });
     const enterprise = (super.createEnterprise as (...a: unknown[]) => DirectoryEnterprise)(...args);
+    const ssoFor = (sub: string, sid: string | undefined, workspace: string) => {
+      const policy = this.#ssoPolicy?.workspaces[workspace];
+      if (!policy) return null;
+      const verified = this.#ssoPolicy?.verified[`${sub}\0${workspace}`] ?? [];
+      return sid !== undefined && verified.includes(sid) ? null : policy;
+    };
     return {
       ...enterprise,
       onUserSignIn: (sub, email, proof) => { this.#signIn = { sub, proof }; enterprise.onUserSignIn(sub, email, proof); },
-      checkCredentialAllowed: (sub, workspace, ctx) => {
-        this.#credentialChecks.push({ sub, workspace, ctx });
+      checkCredentialAllowed: (sub, workspace, ctx, sid) => {
+        this.#credentialChecks.push({ sub, workspace, ctx, ...(sid !== undefined ? { sid } : {}) });
         if (this.#credentialPolicy) {
           if (this.#credentialPolicy.error) throw new DirectoryError(403, this.#credentialPolicy.error);
           return {
@@ -491,9 +508,70 @@ export class Directory extends ProductionDirectory {
             ...(this.#credentialPolicy.noDownload !== undefined ? { noDownload: this.#credentialPolicy.noDownload } : {}),
           };
         }
-        return enterprise.checkCredentialAllowed(sub, workspace, ctx);
+        return enterprise.checkCredentialAllowed(sub, workspace, ctx, sid);
+      },
+      checkWorkspaceSso: (sub, sid, workspace) => {
+        this.#ssoChecks++;
+        return this.#ssoPolicy ? ssoFor(sub, sid, workspace) : (enterprise.checkWorkspaceSso?.(sub, sid, workspace) ?? null);
+      },
+      workspaceSsoBlocks: (sub, sid, workspaces) => {
+        if (!this.#ssoPolicy) return enterprise.workspaceSsoBlocks?.(sub, sid, workspaces) ?? new Map();
+        const out = new Map<string, { org: string; label: string }>();
+        for (const ws of workspaces) {
+          const hit = ssoFor(sub, sid, ws);
+          if (hit) out.set(ws, hit);
+        }
+        return out;
+      },
+      verifiedSidsForWorkspace: (sub, workspace) => {
+        if (!this.#ssoPolicy) return enterprise.verifiedSidsForWorkspace?.(sub, workspace) ?? null;
+        if (!this.#ssoPolicy.workspaces[workspace]) return null;
+        return [...(this.#ssoPolicy.verified[`${sub}\0${workspace}`] ?? [])];
+      },
+      onSessionsRevokedTx: (sub, sids) => {
+        this.#revokedSessions.push({ sub, sids });
+        enterprise.onSessionsRevokedTx?.(sub, sids);
+      },
+      hubUserWorkspaceFilter: (sub, rows, iat, requested, sid) => {
+        this.#hubFilterSids.push({ sub, sid, requested, rows: rows.map((r) => String(r.id)) });
+        const base = enterprise.hubUserWorkspaceFilter(sub, rows, iat, requested, sid);
+        if (this.#ssoPolicy?.hubExpiresAt !== undefined) {
+          return { ...base, expiresAt: this.#ssoPolicy.hubExpiresAt };
+        }
+        return base;
       },
     };
+  }
+  setSsoPolicy(policy: { workspaces: Record<string, { org: string; label: string }>; verified: Record<string, string[]>; hubExpiresAt?: number } | null) {
+    this.#ssoPolicy = policy ?? undefined;
+  }
+  takeRevokedSessions() {
+    const out = this.#revokedSessions;
+    this.#revokedSessions = [];
+    return out;
+  }
+  takeSsoChecks() {
+    const n = this.#ssoChecks;
+    this.#ssoChecks = 0;
+    return n;
+  }
+  takeHubFilterSids() {
+    const out = this.#hubFilterSids;
+    this.#hubFilterSids = [];
+    return out;
+  }
+  tellWorkspaceEvent(subs: string[], workspace: string, includeList = true) {
+    testDirHosts.get(this)!.tell(subs, ...(includeList ? [{ type: "workspaces" as const }] : []), { type: "workspace" as const, id: workspace, set: { name: "Updated Acme" } });
+  }
+  tellWorkspaceSummaryEvent(subs: string[], workspace: string, includeList = true) {
+    testDirHosts.get(this)!.tell(
+      subs,
+      ...(includeList ? [{ type: "workspaces" as const }] : []),
+      {
+        type: "workspaces" as const,
+        entry: { id: workspace, name: "Secret WS", role: "owner" as const, created_at: 1, stations: 2, members: 5 },
+      },
+    );
   }
   setCredentialPolicy(policy: { role?: Role; expiresAt?: number; noDownload?: boolean; error?: string } | null) {
     this.#credentialPolicy = policy ?? undefined;
@@ -2179,9 +2257,9 @@ if (defaultCache) {
 }
 
 const openWorker = createCloudWorker(NO_CLOUD_ENTERPRISE);
+const ssoWorker = createCloudWorker({ ...NO_CLOUD_ENTERPRISE, ssoEnabled: true });
 export default {
-  async fetch(request: Request, env: Env & { TEST_OPEN_CORE?: string }, ctx: ExecutionContext): Promise<Response> {
-    const worker = env.TEST_OPEN_CORE ? openWorker : productionWorker;
+  async fetch(request: Request, env: Env & { TEST_OPEN_CORE?: string; TEST_SSO_ENABLED?: string }, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === "/__test/reset") {
       const body = (await readJson(request)) as { gen?: string; env?: Record<string, unknown>; clear?: string[] };
@@ -2217,6 +2295,7 @@ export default {
       return reply({ ok: true });
     }
     env = withFailingBucket(withTestMail(isolatedEnv(env)));
+    const worker = env.TEST_OPEN_CORE ? openWorker : env.TEST_SSO_ENABLED === "1" ? ssoWorker : productionWorker;
     ctx = waitedOn(ctx);
     if (path === "/__test/bucket") {
       // The next calls of the releases bucket fail, as many of each method as said; answers those asked since last set.
@@ -2284,6 +2363,11 @@ export default {
       return reply({ ok: true });
     }
     if (path === "/__test/devices") return reply(deviceRequests);
+    if (path === "/__test/push-missed-schedule") {
+      const { station, dueGen } = (await readJson(request)) as { station: string; dueGen: number };
+      const outcome = await pushStationMissedSchedule(env, station, dueGen, () => true);
+      return reply({ outcome });
+    }
     if (path === "/__test/sockets") {
       const { where } = (await readJson(request)) as { where: "objects" | "primary" };
       socketsAt(where);

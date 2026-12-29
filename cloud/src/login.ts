@@ -7,6 +7,7 @@ import { appleAccount, appleAuthorizeUrl, appleConfigured, appleIdentity, appleN
 import { mailConfigured, sendCode } from "./mail";
 import { API_KEY_RATE } from "./limits";
 import { passwordAccounts, passwordIdentity } from "./password";
+import { orgSsoRateKey } from "./org-oidc";
 export { devicePage } from "./page";
 
 /** An Android app's package (its intent's scheme and package): letters, digits and underscores, dotted. */
@@ -92,6 +93,18 @@ type Attempt = {
   lang?: Lang;
   /** Custom OIDC authorization_endpoint origin present in the last rendered page's CSP `form-action`. */
   oidcOrigin?: string;
+  /** Enterprise org SSO step-up attempt (reuses LoginAttempt without altering Account Session/Claims). */
+  orgSso?: {
+    org: string;
+    gen: number;
+    sub: string;
+    sid: string;
+    issuer: string;
+    redirect: string;
+    verifier: string;
+    nonce: string;
+    purpose?: "verify" | "test";
+  };
 };
 
 /** Google's "G", in its own colours, before 使用 Google 账号继续 (as Google's sign-in buttons have it). */
@@ -669,7 +682,7 @@ export class LoginAttempt extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       const value = cookieOf(request, this.#env.PUBLIC_ORIGIN, id);
-      if (!attempt || attempt.provider !== provider || (attempt.origin && attempt.origin !== new URL(request.url).origin) || attempt.expires <= nowSeconds() || attempt.phase !== "started" || !validSecret(value) || (await digest(value)) !== attempt.browserHash) return reply({ error: "invalid_login_state" }, 400);
+      if (!attempt || attempt.orgSso || attempt.provider !== provider || (attempt.origin && attempt.origin !== new URL(request.url).origin) || attempt.expires <= nowSeconds() || attempt.phase !== "started" || !validSecret(value) || (await digest(value)) !== attempt.browserHash) return reply({ error: "invalid_login_state" }, 400);
       // Consume before any external I/O; a repeated callback cannot replay Google.
       attempt.phase = "callback";
       this.ctx.storage.kv.put("attempt", attempt);
@@ -1185,11 +1198,96 @@ export class LoginAttempt extends DurableObject<Env> {
     }));
   }
 
+  /** Starts a single-use enterprise org SSO step-up attempt bound to `(org, gen, sub, sid, redirect)`. */
+  async beginOrgSso(
+    id: string,
+    input: { org: string; gen: number; sub: string; sid: string; issuer: string; redirect: string; verifier: string; nonce: string; purpose?: "verify" | "test" },
+    origin?: string,
+  ): Promise<Response> {
+    return this.ctx.blockConcurrencyWhile(() => this.#as(origin, async () => {
+      if (this.ctx.storage.kv.get("attempt")) return reply({ error: "login_exists" }, 409);
+      if (
+        !validSecret(id) ||
+        !input.org ||
+        !Number.isInteger(input.gen) || input.gen < 1 ||
+        !input.sub ||
+        !input.sid ||
+        !input.issuer ||
+        !input.verifier ||
+        !input.nonce ||
+        !validRedirect(this.#env, input.redirect)
+      ) {
+        return reply({ error: "invalid_login" }, 400);
+      }
+      const expires = nowSeconds() + LOGIN_TTL_SEC;
+      const attempt: Attempt = {
+        redirect: input.redirect,
+        state: id,
+        challenge: "",
+        name: "",
+        browserHash: "",
+        nonce: input.nonce,
+        googleVerifier: input.verifier,
+        expires,
+        phase: "started",
+        origin: this.#env.PUBLIC_ORIGIN,
+        orgSso: {
+          org: input.org,
+          gen: input.gen,
+          sub: input.sub,
+          sid: input.sid,
+          issuer: input.issuer,
+          redirect: input.redirect,
+          verifier: input.verifier,
+          nonce: input.nonce,
+          ...(input.purpose ? { purpose: input.purpose } : {}),
+        },
+      };
+      this.ctx.storage.kv.put("attempt", attempt);
+      await this.ctx.storage.setAlarm(expires * 1000); // timer: a deadline, when the SSO step-up attempt expires and is deleted
+      return reply({ ok: true, state: id, expires_at: expires });
+    }));
+  }
+
+  /** Non-consuming read for `GET /v1/auth/sso/callback` so the initiator's finish step remains single-use. */
+  async peekOrgSso(state: string): Promise<{ org: string; redirect: string; issuer: string } | null> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
+      if (!attempt?.orgSso || attempt.state !== state || attempt.phase !== "started" || attempt.expires <= nowSeconds()) return null;
+      return { org: attempt.orgSso.org, redirect: attempt.orgSso.redirect, issuer: attempt.orgSso.issuer };
+    });
+  }
+
+  /** Atomically consumes an org SSO step-up attempt only when `(state, org, sub, sid)` (and optional `redirect`) all match.
+   * Distinguishes `expired` (stop retrying) from `mismatch` (leaves the record intact for the owning session). */
+  async takeOrgSso(input: { state: string; org: string; sub: string; sid: string; redirect?: string }): Promise<
+    | { ok: true; record: NonNullable<Attempt["orgSso"]> }
+    | { ok: false; reason: "expired" | "mismatch" }
+  > {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
+      if (!attempt?.orgSso || attempt.state !== input.state || attempt.phase !== "started" || attempt.expires <= nowSeconds()) {
+        return { ok: false as const, reason: "expired" as const };
+      }
+      const sso = attempt.orgSso;
+      if (sso.org !== input.org || sso.sub !== input.sub || sso.sid !== input.sid) {
+        return { ok: false as const, reason: "mismatch" as const };
+      }
+      if (input.redirect !== undefined && sso.redirect !== input.redirect) {
+        return { ok: false as const, reason: "mismatch" as const };
+      }
+      attempt.phase = "used";
+      this.ctx.storage.kv.put("attempt", attempt);
+      return { ok: true as const, record: { ...sso } };
+    });
+  }
+
   async exchange(secret: string, verifier: string, redirectUri: string): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(this.#kept(), async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       if (
         !attempt ||
+        attempt.orgSso ||
         attempt.device ||
         attempt.phase !== "complete" ||
         attempt.expires <= nowSeconds() ||
@@ -1339,4 +1437,9 @@ export async function googleStart(env: Env, request: Request, provider?: "apple"
 export async function consumeLoginRate(env: Env, request: Request): Promise<boolean> {
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:${ip}`)).consume();
+}
+
+/** Per-`(org, sub)` rate bucket so employees behind a shared corporate NAT do not exhaust each other's SSO quota. */
+export async function consumeOrgSsoRate(env: Env, org: string, sub: string): Promise<boolean> {
+  return env.LOGIN_LIMITS.getByName(await digest(orgSsoRateKey(env.AUTH_SIGNING_KEY, org, sub))).consume();
 }

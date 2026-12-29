@@ -41,6 +41,8 @@ export interface Env {
   TELEMETRY_LIMITS: DurableObjectNamespace<TelemetryLimiter>;
   /** The web app's and the API's origin; every link the cloud makes is on it. */
   PUBLIC_ORIGIN: string;
+  /** Unrewritten canonical Cloud origin preserved across `asOrigin` guest requests (used for IdP-registered callback URIs). */
+  CANONICAL_ORIGIN?: string;
   /** Older origins of the same (comma-separated): answered like PUBLIC_ORIGIN, never linked to (compat.ts). */
   PUBLIC_ORIGIN_ALIASES?: string;
   /** The other product's origins this cloud answers as that product (guests.ts): a JSON list of {origin, org?, beta?,

@@ -72,7 +72,7 @@ import type { BillingEnv } from "./types";
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
   workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, install_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404, pairing_not_found: 404, pairing_busy: 503,
-  forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403,
+  forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403, sso_required: 403,
   already_member: 409, invalid_name: 400, invalid_emoji: 400, invalid_icon: 400, invalid_role: 400, invalid_email: 400, invalid_relay: 400, invalid_relays: 400, invalid_way: 400, last_relay: 409,
   last_owner: 409, sole_owner: 409, locked_workspace: 409, not_before_owner: 409, rig_enrollment: 409, station_enrollment: 409, station_in_others: 409, last_station: 409, not_alone: 409, stations_changed: 409,
   too_many_workspaces: 429, too_many_invitations: 429, too_many_members: 429, too_many_stations: 429, too_many_rigs: 429,
@@ -216,6 +216,9 @@ const isDirectoryRefusal = (error: unknown): boolean =>
 export const readDirectory = <T>(env: Env, call: (dir: DurableObjectStub<Directory>) => Promise<T> | T): Promise<T> =>
   onceMore(async () => call(env.DIRECTORY.getByName("primary")), isDirectoryRefusal);
 
+const readDirectoryUnion = <T>(env: Env, call: (dir: DurableObjectStub<Directory>) => unknown): Promise<T> =>
+  onceMore(async () => (await call(env.DIRECTORY.getByName("primary"))) as T, isDirectoryRefusal);
+
 function errorStatus(code: string): number | undefined {
   if (Object.hasOwn(STATUS, code)) return STATUS[code];
   const extra = cloudEnterprise().extraErrorStatus;
@@ -234,6 +237,12 @@ export async function revokeRetiredBestEffort(env: Env): Promise<void> {
     console.error("revokeRetired: failed after delete", error);
   }
 }
+
+const ssoRequiredReply = (sso: { org: string; label: string }) =>
+  reply({ error: "sso_required", org: sso.org, label: sso.label }, 403);
+
+const isSsoRequired = (value: unknown): value is { sso_required: { org: string; label: string } } =>
+  Boolean(value && typeof value === "object" && "sso_required" in value && (value as { sso_required?: unknown }).sso_required);
 
 export async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
   try {
@@ -1094,10 +1103,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     // An operator is noted, to be told when the console's lists change (directory.ts `noteOperator`).
     const onConsole = adminOrigins(env).includes(new URL(request.url).origin);
     const operator = onConsole && (await consoleAdmin(request, env, claims.email, sub));
+    const includeSso = url.searchParams.get("sso") === "1";
     return directory(async () => {
       const note = operator ? noteOperatorOnce(sub, claims.email, () => readDirectory(env, (d) => d.noteOperator(sub, claims.email)), () => clock.now()) : undefined;
       const [me, invitations, classic, experimental] = await Promise.all([
-        readDirectory(env, (d) => d.me(sub)),
+        readDirectory(env, (d) => d.me(sub, claims.sid, includeSso)),
         readDirectory(env, (d) => d.invitationsFor(claims.email)),
         onceMore(() => env.ACCOUNTS.getByName(sub).classicState()),
         onceMore(() => env.ACCOUNTS.getByName(sub).experimentalState()),
@@ -1123,7 +1133,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const requestedWs = typeof input.workspace === "string" && input.workspace !== "" ? input.workspace : null;
     const pkSha256 = input.pk_sha256 as string;
     return directory(async () => {
-      const ctx = await readDirectory(env, (d) => d.hubTokenContextForUser(sub, requestedWs));
+      const ctx = await readDirectoryUnion<ReturnType<Directory["hubTokenContextForUser"]>>(env, (d) => d.hubTokenContextForUser(sub, requestedWs, claims.sid));
+      if (isSsoRequired(ctx)) return ssoRequiredReply(ctx.sso_required);
       const clientId = `cli-${pkSha256.slice(0, 16)}`;
       const signed = signHubJwtWithSeed(ctx.seed, {
         role: "client",
@@ -1144,6 +1155,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         ...(signed.org_workspaces ? { org_workspaces: signed.org_workspaces, org_exp: signed.org_exp } : {}),
         workspaces: ctx.workspaces,
         read_only: ctx.readOnly === true,
+        ...(ctx.ssoBlocked && ctx.ssoBlocked.length > 0 ? { sso_blocked: ctx.ssoBlocked } : {}),
       };
     });
   }
@@ -1533,12 +1545,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   const byId = /^\/v1\/invitations\/([0-9A-HJKMNP-TV-Z]{26})\/(accept|decline)$/.exec(path);
   if (byId && method === "POST") {
-    if (byId[2] === "accept") return directory(() => dir.acceptById(sub, claims.email, byId[1]!));
+    if (byId[2] === "accept") return directory(async () => await (dir.acceptById(sub, claims.email, byId[1]!, claims.sid) as unknown as Promise<unknown>));
     return directory(() => dir.declineById(claims.email, byId[1]!));
   }
   if (path === "/v1/workspaces" && method === "POST") return directory(() => dir.createWorkspace(sub, text("name"), isAdmin(env, claims.email, sub), input.invite_code));
   if (path === "/v1/invitations/preview" && method === "POST") return directory(() => dir.previewInvitation(text("token"), claims.email));
-  if (path === "/v1/invitations/accept" && method === "POST") return directory(() => dir.acceptInvitation(sub, claims.email, text("token")));
+  if (path === "/v1/invitations/accept" && method === "POST") return directory(async () => await (dir.acceptInvitation(sub, claims.email, text("token"), claims.sid) as unknown as Promise<unknown>));
 
   let parts: string[];
   try {
@@ -1548,6 +1560,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   const [ws, kind, target, action] = parts;
   if (!ws || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(ws)) return reply({ error: "not_found" }, 404);
+  // Unified org SSO gate across every /v1/workspaces/:ws/** subroute (pairings, enrollments, provision-keys, rigs, l4es,
+  // garden, lock, members, invitations, etc.). Hot paths (GET workspace view and POST credential) pass `claims.sid`
+  // inside their existing single Directory RPC to avoid an extra RTT.
+  const isHotWsRoute = (!kind && method === "GET") || (kind === "credential" && !target && method === "POST");
+  if (!isHotWsRoute && cloudEnterprise().ssoEnabled) {
+    const sso = await readDirectory(env, (d) => d.checkWorkspaceSso(sub, claims.sid, ws));
+    if (sso) return ssoRequiredReply(sso);
+  }
   // A picture sent as the icon, kept in the bucket once the caller and other fields pass checks (icons.ts).
   const icon = async (station?: string) => {
     if (typeof input.icon !== "string" || !input.icon.startsWith("data:")) return input.icon;
@@ -1557,7 +1577,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return keptIcon(env, input.icon);
   };
   if (!kind) {
-    if (method === "GET") return directory(() => readDirectory(env, (d) => d.workspace(sub, ws)));
+    if (method === "GET") return directory(async () => {
+      const view = await readDirectoryUnion<ReturnType<Directory["workspace"]>>(env, (d) => d.workspace(sub, ws, claims.sid));
+      if (isSsoRequired(view)) return ssoRequiredReply(view.sso_required);
+      return view;
+    });
     if (method === "PATCH") return directory(async () => dir.updateWorkspace(sub, ws, { name: input.name, emoji: input.emoji, icon: await icon() }));
     if (method === "DELETE") return directory(async () => {
       await dir.deleteWorkspace(sub, ws);
@@ -1668,7 +1692,9 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       // (one call of the Directory, not two: every ask of every device waits its turn there)
       const said = { base, kind: input.kind === "app" || input.kind === "web" ? input.kind : undefined, label: typeof input.label === "string" ? input.label.slice(0, 120) : undefined };
       const ip = request.headers.get("cf-connecting-ip")?.trim() || undefined;
-      const { role, issued_at, account, credential_expires_at, no_download, ...told } = await readDirectory(env, (d) => d.credentialDevice(sub, ws, input.device as string, said, ip));
+      const result = await readDirectoryUnion<ReturnType<Directory["credentialDevice"]>>(env, (d) => d.credentialDevice(sub, ws, input.device as string, said, ip, claims.sid));
+      if (isSsoRequired(result)) return ssoRequiredReply(result.sso_required);
+      const { role, issued_at, account, credential_expires_at, no_download, ...told } = result;
       // (the token's own where the Directory is still the one from before, as a deploy goes out, which gives no `issued_at`
       // either: then it is issued as it is signed)
       const { email, name } = account ?? { email: claims.email, name: claims.name ?? "" };

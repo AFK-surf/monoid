@@ -9,6 +9,8 @@ import type { AdminRouteScope } from "./admin";
 type Enrollment = { into: "workspace"; by: string; org: string; workspace: string; name: string; actor: string };
 type Teams<T> = { paths: T; byId: Map<string, string> };
 
+export type SsoRequirement = { org: string; label: string };
+
 export type CredentialDeviceContext = {
   device: string;
   base?: string;
@@ -32,7 +34,18 @@ export interface DirectoryEnterprise {
   checkWorkspaceWritable(workspace: string): void;
   checkWorkspaceNotOrgManaged(workspace: string): void;
   checkWorkspaceNoLock(workspace: string): void;
-  checkCredentialAllowed(sub: string, workspace: string, ctx?: CredentialDeviceContext): { role: Role; expiresAt?: number; noDownload?: boolean } | undefined;
+  checkCredentialAllowed(sub: string, workspace: string, ctx?: CredentialDeviceContext, sid?: string): { role: Role; expiresAt?: number; noDownload?: boolean } | undefined;
+  checkWorkspaceSso?(sub: string, sid: string | undefined, workspace: string): SsoRequirement | null;
+  workspaceSsoBlocks?(sub: string, sid: string | undefined, workspaces: readonly string[]): Map<string, SsoRequirement>;
+  verifiedSidsForWorkspace?(sub: string, workspace: string): string[] | null;
+  /**
+   * Called inside `Directory.revokeSessions`'s SQLite transaction to clear SSO proofs for revoked sessions.
+   * Contracts:
+   * - Missing/empty `sid` on callers of `checkWorkspaceSso` / `workspaceSsoBlocks` / `verifiedSidsForWorkspace` is treated as unverified.
+   * - `onSessionsRevokedTx` must never throw.
+   * - Must not schedule Durable Object alarms inside the SQLite transaction.
+   */
+  onSessionsRevokedTx?(sub: string, sids: string[] | null): void;
   checkAdmits(workspace: string, emails: string[], subs: string[], role?: Role): void;
   checkMemberRoleChange(workspace: string, sub: string, role: Role): void;
   checkMemberRemoval(workspace: string, sub: string): { orgId: string | null };
@@ -80,7 +93,7 @@ export interface DirectoryEnterprise {
   };
 
   isWorkspaceHubActive(workspace: string): boolean;
-  hubUserWorkspaceFilter(sub: string, rows: Row[], iat: number, requested: boolean): { enabled: Row[]; expiresAt?: number };
+  hubUserWorkspaceFilter(sub: string, rows: Row[], iat: number, requested: boolean, sid?: string): { enabled: Row[]; expiresAt?: number };
   hubStationWorkspaceFilter(rows: Row[]): Row[];
   adminTargetName(kind: string, id: string): string | null;
   adminWorkspacesEnrich(ids: readonly string[]): Map<string, Row>;
@@ -143,6 +156,8 @@ export const NO_ENTERPRISE: DirectoryEnterprise = {
 
 type Route = (request: Request, env: Env, url: URL) => Promise<Response | null>;
 export interface CloudEnterprise {
+  /** Enables the non-hot `/v1/workspaces/:ws/**` preflight `checkWorkspaceSso` RPC (keep false when no SSO overlay is active). */
+  readonly ssoEnabled?: boolean;
   extraErrorStatus?: Readonly<Record<string, number>>;
   isOrgProvisionKey?(key: string): boolean;
   handleOrgProvisionKey?(request: Request, env: Env, url: URL, hash: string): Promise<Response>;
@@ -156,7 +171,7 @@ export interface CloudEnterprise {
   allowsOrgOrigin?(env: Env, url: URL, method: string, consoleCall: boolean): boolean | undefined;
 }
 
-export const NO_CLOUD_ENTERPRISE: CloudEnterprise = {};
+export const NO_CLOUD_ENTERPRISE: CloudEnterprise = { ssoEnabled: false };
 
 // Keep nested RPC error handling, route authorization and tracing on the same Worker configuration.
 export const cloudContext = new AsyncLocalStorage<CloudEnterprise>();

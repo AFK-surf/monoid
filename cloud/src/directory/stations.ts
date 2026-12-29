@@ -711,18 +711,21 @@ export class DirectoryStations {
       const { sid } = ws.deserializeAttachment() as { sid?: string };
       if (ws.readyState === WebSocket.OPEN && (sids === null || sid === undefined || sids.includes(sid))) ws.close(1008, "session ended");
     }
-    if (sids === null) {
-      this.#db.run("DELETE FROM push WHERE sub = ?", sub);
-      this.#db.run("DELETE FROM activity_push WHERE sub = ?", sub);
-    } else for (const sid of sids) {
-      this.#db.run("DELETE FROM push WHERE sub = ? AND sid = ?", sub, sid);
-      this.#db.run("DELETE FROM activity_push WHERE sub = ? AND sid = ?", sub, sid);
-    }
-    for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) {
-      const workspace = row.workspace as string;
-      if (sids === null) this.revoke(workspace, "sub", sub);
-      else for (const sid of sids) this.revoke(workspace, "sid", sid);
-    }
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#db.enterprise.onSessionsRevokedTx?.(sub, sids);
+      if (sids === null) {
+        this.#db.run("DELETE FROM push WHERE sub = ?", sub);
+        this.#db.run("DELETE FROM activity_push WHERE sub = ?", sub);
+      } else for (const sid of sids) {
+        this.#db.run("DELETE FROM push WHERE sub = ? AND sid = ?", sub, sid);
+        this.#db.run("DELETE FROM activity_push WHERE sub = ? AND sid = ?", sub, sid);
+      }
+      for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) {
+        const workspace = row.workspace as string;
+        if (sids === null) this.revoke(workspace, "sub", sub);
+        else for (const sid of sids) this.revoke(workspace, "sid", sid);
+      }
+    });
     await this.#host.delivered();
   }
 
@@ -962,6 +965,23 @@ export class DirectoryStations {
       ...Object.values(normalDevices),
       ...(normalManagers ? [normalManagers] : []),
     ]);
+    const verifiedBySub = new Map<string, string[] | null>();
+    const markSso = (list: PushRegistration[] | undefined) => {
+      if (!list) return;
+      for (const d of list) {
+        if (!d.sub) continue;
+        let verified = verifiedBySub.get(d.sub);
+        if (verified === undefined) {
+          verified = this.#db.enterprise.verifiedSidsForWorkspace?.(d.sub, workspace) ?? null;
+          verifiedBySub.set(d.sub, verified);
+        }
+        if (verified !== null && (!d.sid || !verified.includes(d.sid))) d.sso_required = true;
+      }
+    };
+    for (const list of Object.values(devices)) markSso(list);
+    markSso(managers);
+    for (const list of Object.values(normalDevices)) markSso(list);
+    markSso(normalManagers);
     const stationName = includeManagers
       ? this.#db.one("SELECT name FROM station_members WHERE workspace = ? AND station = ?", workspace, station)?.name
       : undefined;

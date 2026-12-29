@@ -32,6 +32,7 @@ import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken, providerConfigured } from "./auth";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
+import { orgSsoCallback } from "./org-oidc";
 import { CHECK_ICON, escape, identityPage } from "./page";
 import { mailConfigured } from "./mail";
 import { privacyPage } from "./privacy";
@@ -432,7 +433,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (!CONSOLE_CALLS.has(path)) return notFound();
   }
   // A browser signing in on an old host, or on the test channel's, goes on to the new one, which Google and Apple call back.
-  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
+  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || path === "/v1/auth/sso/callback" || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
   if (path === "/v1/auth/google/start" && request.method === "GET") {
     return googleStart(env, request);
   }
@@ -507,6 +508,9 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (!token || !claims) return denied();
     const login = env.LOGINS.getByName(body.id);
     return path.endsWith("/revoke") ? login.revokeApproval(body.code_challenge, token, claims.sub) : login.approveDevice(body.code_challenge, token, claims.sub);
+  }
+  if (path === "/v1/auth/sso/callback" && request.method === "GET") {
+    return orgSsoCallback(url, env);
   }
   if ((path === "/v1/auth/google/callback" || path === "/v1/auth/afk/callback") && request.method === "GET") {
     const state = url.searchParams.get("state");

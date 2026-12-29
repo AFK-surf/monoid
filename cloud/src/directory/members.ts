@@ -1,8 +1,16 @@
 import { ulid } from "ulid";
 import { digest, nowSeconds, randomSecret } from "../auth";
 import type { PendingInvitation, Role, WorkspaceView } from "../types";
+import type { SsoRequirement } from "../enterprise";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { ADDED_MAIL_EVERY_SEC, INVITATION_TTL_SEC, LIMITS, LIST, MANAGERS, ROLES, emailsOf, fail, type AddedMail, type ChangedView } from "./types";
+
+export type SsoAcceptedWorkspace = {
+  id: string;
+  name: string;
+  role: Role;
+  sso_required: SsoRequirement;
+};
 
 // ── members, invitations, roles, and account deletion ───────────────────
 
@@ -272,7 +280,7 @@ export class DirectoryMembers {
     return { workspace: row!.workspace as string, name: row!.name as string, role: row!.role as Role, inviter, email };
   }
 
-  async acceptInvitation(sub: string, email: string, token: string): Promise<WorkspaceView> {
+  async acceptInvitation(sub: string, email: string, token: string, sid?: string): Promise<WorkspaceView | SsoAcceptedWorkspace> {
     const hash = await digest(token);
     const row = this.#db.one("SELECT id, workspace, role, email FROM invitations WHERE token_hash = ? AND expires_at > ?", hash, nowSeconds());
     if (!row) fail(404, "invitation_not_found");
@@ -293,8 +301,12 @@ export class DirectoryMembers {
     // taken here, the cloud's role would part from the one the stations take; the invitation is left as it is.
     if (existing && raises) this.#noRaiseLocked(workspace);
     else if (!existing) this.#checkLockedRole(this.#host.lockMembers(workspace), role, sub, email);
-    if (row!.email === null && !raises) return this.#host.view(sub, workspace);
-    return this.#commitInvitation(row!.id as string, workspace, sub, role, Boolean(existing), raises);
+    if (row!.email === null && !raises) {
+      const sso = this.#db.enterprise.checkWorkspaceSso?.(sub, sid, workspace) ?? null;
+      if (sso) return this.#minimalAccepted(workspace, existing!.role as Role, sso);
+      return this.#host.view(sub, workspace);
+    }
+    return this.#commitInvitation(row!.id as string, workspace, sub, role, Boolean(existing), raises, sid);
   }
 
   /** Invitations waiting for this email: what someone sees right after signing in. */
@@ -305,7 +317,7 @@ export class DirectoryMembers {
   }
 
   /** Accepts an invitation addressed to this account's email, by id (no link needed). */
-  async acceptById(sub: string, email: string, id: string): Promise<WorkspaceView> {
+  async acceptById(sub: string, email: string, id: string, sid?: string): Promise<WorkspaceView | SsoAcceptedWorkspace> {
     const row = this.#db.one("SELECT id, workspace, role, email FROM invitations WHERE id = ? AND expires_at > ?", id, nowSeconds());
     if (!row) fail(404, "invitation_not_found");
     if ((row!.email as string | null) !== email.toLowerCase()) fail(403, "invitation_for_other_email");
@@ -323,10 +335,15 @@ export class DirectoryMembers {
     // (as with the invitation's link: a higher role in a locked workspace is the lock's to give first)
     if (existing && raises) this.#noRaiseLocked(workspace);
     else if (!existing) this.#checkLockedRole(this.#host.lockMembers(workspace), role, sub, email);
-    return this.#commitInvitation(id, workspace, sub, role, Boolean(existing), raises);
+    return this.#commitInvitation(id, workspace, sub, role, Boolean(existing), raises, sid);
   }
 
-  async #commitInvitation(id: string, workspace: string, sub: string, role: Role, existing: boolean, raises: boolean): Promise<WorkspaceView> {
+  #minimalAccepted(workspace: string, role: Role, sso: SsoRequirement): SsoAcceptedWorkspace {
+    const w = this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace);
+    return { id: workspace, name: String(w?.name ?? ""), role, sso_required: sso };
+  }
+
+  async #commitInvitation(id: string, workspace: string, sub: string, role: Role, existing: boolean, raises: boolean, sid?: string): Promise<WorkspaceView | SsoAcceptedWorkspace> {
     const promoted = existing && raises;
     const at = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
@@ -349,6 +366,11 @@ export class DirectoryMembers {
     if (ownerJoined) this.#host.notifyStationPeers(workspace);
     if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
     if (promoted) await this.#host.delivered();
+    const sso = this.#db.enterprise.checkWorkspaceSso?.(sub, sid, workspace) ?? null;
+    if (sso) {
+      const actualRole = raises ? role : ((this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub)?.role as Role | undefined) ?? role);
+      return this.#minimalAccepted(workspace, actualRole, sso);
+    }
     return this.#host.view(sub, workspace, kept);
   }
 

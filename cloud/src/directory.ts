@@ -46,7 +46,7 @@ const L4ES_TOKEN_PURPOSE = "monoid-l4es-token";
 const GARDEN_TOKEN_PURPOSE = "garden-token";
 const GARDEN_GRANT_PURPOSE = "garden-grant";
 import { DirectoryRelays } from "./directory/relays";
-import { NO_ENTERPRISE, type DirectoryEnterprise } from "./enterprise";
+import { NO_ENTERPRISE, type DirectoryEnterprise, type SsoRequirement } from "./enterprise";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
@@ -384,9 +384,9 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#workspaces.joinBySignIn(email, role);
   }
 
-  me(sub: string): { user: MeView | null; workspaces: WorkspaceSummary[]; feedback_latest: Record<string, string>; classic_rev: number } & ReturnType<typeof relays> {
-    const view = this.#workspaces.me(sub);
-    return { ...view, feedback_latest: this.#feedback.feedbackLatestFor(view.workspaces.map((w) => w.id)) };
+  me(sub: string, sid?: string, includeSso = false): { user: MeView | null; workspaces: WorkspaceSummary[]; feedback_latest: Record<string, string>; classic_rev: number } & ReturnType<typeof relays> {
+    const view = this.#workspaces.me(sub, sid, includeSso);
+    return { ...view, feedback_latest: this.#feedback.feedbackLatestFor(view.workspaces.filter((w) => !w.sso_required).map((w) => w.id)) };
   }
 
   createWorkspace(sub: string, name: string, admin: boolean, code: unknown): WorkspaceView {
@@ -403,7 +403,19 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#referrals.claim(sub, code, admin);
   }
 
-  workspace(sub: string, id: string): WorkspaceView {
+  #checkWorkspaceSso(sub: string, sid: string | undefined, workspace: string): SsoRequirement | null {
+    // Check membership first so non-members never learn an org id or SSO label.
+    if (!this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, sub)) return null;
+    return this.enterprise.checkWorkspaceSso?.(sub, sid, workspace) ?? null;
+  }
+
+  checkWorkspaceSso(sub: string, sid: string | undefined, workspace: string): SsoRequirement | null {
+    return this.#checkWorkspaceSso(sub, sid, workspace);
+  }
+
+  workspace(sub: string, id: string, sid?: string): WorkspaceView | { sso_required: SsoRequirement } {
+    const sso = this.#checkWorkspaceSso(sub, sid, id);
+    if (sso) return { sso_required: sso };
     return this.#workspaces.workspace(sub, id);
   }
 
@@ -453,16 +465,16 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.previewInvitation(token, viewerEmail);
   }
 
-  acceptInvitation(sub: string, email: string, token: string): Promise<WorkspaceView> {
-    return this.#members.acceptInvitation(sub, email, token);
+  acceptInvitation(sub: string, email: string, token: string, sid?: string): Promise<WorkspaceView | { id: string; name: string; role: Role; sso_required: SsoRequirement }> {
+    return this.#members.acceptInvitation(sub, email, token, sid);
   }
 
   invitationsFor(email: string): PendingInvitation[] {
     return this.#members.invitationsFor(email);
   }
 
-  acceptById(sub: string, email: string, id: string): Promise<WorkspaceView> {
-    return this.#members.acceptById(sub, email, id);
+  acceptById(sub: string, email: string, id: string, sid?: string): Promise<WorkspaceView | { id: string; name: string; role: Role; sso_required: SsoRequirement }> {
+    return this.#members.acceptById(sub, email, id, sid);
   }
 
   declineById(email: string, id: string): void {
@@ -597,10 +609,12 @@ export class CoreDirectory extends DurableObject<Env> {
    * `issued_at`: when the credential is issued, whenever the Worker signs it (stations.ts `credentialIssuedAt`).
    * `account`: the asker's email and name as they are now, which the credential names (its access token may be from
    * before they changed). */
-  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }, ip?: string): { role: Role; issued_at: number; account?: { email: string; name: string }; credential_expires_at?: number; no_download?: true } & ReturnType<typeof relays> {
+  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }, ip?: string, sid?: string): ({ role: Role; issued_at: number; account?: { email: string; name: string }; credential_expires_at?: number; no_download?: true } & ReturnType<typeof relays>) | { sso_required: SsoRequirement } {
     const role = this.#stations.memberRole(sub, workspace);
+    const sso = this.enterprise.checkWorkspaceSso?.(sub, sid, workspace) ?? null;
+    if (sso) return { sso_required: sso };
     const kind = said.kind === "app" || said.kind === "web" ? said.kind : undefined;
-    const limit = this.enterprise.checkCredentialAllowed(sub, workspace, { device, base: said.base, kind, label: said.label, ip });
+    const limit = this.enterprise.checkCredentialAllowed(sub, workspace, { device, base: said.base, kind, label: said.label, ip }, sid);
     // (once the rules answered: they may take back what the person held)
     const issued_at = this.#stations.credentialIssuedAt(sub, workspace);
     const user = this.#db.one("SELECT email, name FROM users WHERE sub = ?", sub);
@@ -1252,8 +1266,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#admin.setWorkspaceL4es(workspace, enabled);
   }
 
-  hubTokenContextForUser(sub: string, requestedWs: string | null): HubTokenMaterial {
-    return this.#hub.tokenMaterialForUser(sub, requestedWs);
+  hubTokenContextForUser(sub: string, requestedWs: string | null, sid?: string): HubTokenMaterial | { sso_required: SsoRequirement } {
+    return this.#hub.tokenMaterialForUser(sub, requestedWs, sid);
   }
 
   hubTokenContextForStation(station: string): HubTokenMaterial {

@@ -56,6 +56,7 @@ export function asOrigin(env: Env, origin: string): Env {
   const aliases = [env.PUBLIC_ORIGIN, ...(env.PUBLIC_ORIGIN_ALIASES ?? "").split(",")].map((o) => o.trim()).filter((o) => o && o !== guest.origin);
   const served: Partial<Env> = {
     PUBLIC_ORIGIN: guest.origin,
+    CANONICAL_ORIGIN: env.CANONICAL_ORIGIN ?? env.PUBLIC_ORIGIN,
     ORG_ORIGIN: guest.org ?? "",
     PUBLIC_ORIGIN_ALIASES: aliases.join(","),
     BETA_ORIGIN: guest.beta ?? "",

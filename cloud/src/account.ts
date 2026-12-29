@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { header } from "./compat";
 import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
+import type { ScopedFrame } from "./directory/types";
 import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
 import { normalizeClassicPrefs } from "./classic";
@@ -98,7 +99,7 @@ export class Account extends DurableObject<Env> {
   #betaTold = 0;
   /** Events sockets opening now (the Directory counts them already: `events`), and what it was told for them meanwhile. */
   #opening = 0;
-  #toldMeanwhile: string[] = [];
+  #toldMeanwhile: Array<{ frame: string; sids?: string[] }> = [];
   /**
    * When the Directory last noted a socket opening here (`events`), while one is open; and the noting under way, which
    * a socket opening meanwhile waits on rather than noting again. Each noting is a write on the Directory, which every
@@ -560,7 +561,7 @@ export class Account extends DurableObject<Env> {
   #broadcastEvent(event: { type: "personal_lock"; head: LockHead | null } | { type: "classic"; classic: ClassicPrefs; rev: number } | { type: "experimental"; experimental: ExperimentalPrefs; rev: number } | { type: "login_sessions" }): void {
     const frame = JSON.stringify(event);
     for (const ws of this.#liveSockets()) this.#send(ws, [frame]);
-    if (this.#opening > 0) this.#toldMeanwhile.push(frame);
+    if (this.#opening > 0) this.#toldMeanwhile.push({ frame });
   }
 
   /** A new access credential for the session. */
@@ -988,10 +989,18 @@ export class Account extends DurableObject<Env> {
       this.#betaTold++;
       this.ctx.storage.kv.put("beta", body.beta);
     }
+    const frames = body.frames ?? [];
+    const scoped = body.scopedFrames ?? [];
     const open = this.#liveSockets();
-    for (const ws of open) this.#send(ws, body.frames ?? []);
+    for (const ws of open) {
+      this.#send(ws, frames);
+      if (scoped.length > 0) this.#sendScoped(ws, scoped);
+    }
     // One opening is told as it opens, and is a socket already to the Directory, which would else stop telling it.
-    if (this.#opening > 0) this.#toldMeanwhile.push(...(body.frames ?? []));
+    if (this.#opening > 0) {
+      for (const frame of frames) this.#toldMeanwhile.push({ frame });
+      for (const sf of scoped) this.#toldMeanwhile.push({ frame: sf.frame, sids: sf.sids });
+    }
     return { live: open.length > 0 || this.#opening > 0 };
   }
 
@@ -1016,6 +1025,19 @@ export class Account extends DurableObject<Env> {
     for (const frame of frames) {
       try {
         ws.send(frame);
+      } catch {
+        // Closing already; its device reconnects and reads it all again.
+      }
+    }
+  }
+
+  #sendScoped(ws: WebSocket, scoped: ScopedFrame[]): void {
+    const att = ws.deserializeAttachment() as { sub?: string; sid?: string } | null;
+    if (att?.sid === undefined) return;
+    for (const sf of scoped) {
+      if (!sf.sids.includes(att.sid)) continue;
+      try {
+        ws.send(sf.frame);
       } catch {
         // Closing already; its device reconnects and reads it all again.
       }
@@ -1075,7 +1097,10 @@ export class Account extends DurableObject<Env> {
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     pair[1].serializeAttachment({ sub: claims.sub, sid: claims.sid });
-    this.#send(pair[1], this.#toldMeanwhile);
+    this.#send(
+      pair[1],
+      this.#toldMeanwhile.filter((item) => item.sids === undefined || item.sids.includes(claims.sid)).map((item) => item.frame),
+    );
     if (this.#opening === 0) this.#toldMeanwhile = [];
     return new Response(null, { status: 101, webSocket: pair[0], headers: { "sec-websocket-protocol": header(request, "protocol") ?? EVENTS_PROTOCOLS[0] } });
   }

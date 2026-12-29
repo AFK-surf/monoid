@@ -567,7 +567,7 @@ export class DirectoryWorkspaces {
     });
   }
 
-  me(sub: string): { user: MeView | null; workspaces: WorkspaceSummary[]; classic_rev: number } & ReturnType<typeof relays> {
+  me(sub: string, sid?: string, includeSso = false): { user: MeView | null; workspaces: WorkspaceSummary[]; classic_rev: number } & ReturnType<typeof relays> {
     const row = this.#db.one(`SELECT sub, email, name, ${SHOWN_PICTURE} AS picture, own_picture, beta, created_at, classic_rev FROM users WHERE sub = ?`, sub);
     // beta and own_picture only when set: clients from before them know no such field, and an account without them says
     // nothing.
@@ -580,28 +580,51 @@ export class DirectoryWorkspaces {
         g.origin AS garden_origin, g.tenant_slug AS garden_tenant_slug, g.handle AS garden_handle, g.updated_at AS garden_updated_at, g.files AS garden_files,
         t.rev AS rev
       FROM members m JOIN workspaces w ON w.id = m.workspace LEFT JOIN workspace_garden g ON g.workspace = w.id LEFT JOIN told t ON t.workspace = w.id WHERE m.sub = ? ORDER BY w.created_at`, sub);
+    const ssoBlocks = this.#db.enterprise.workspaceSsoBlocks?.(sub, sid, rows.map((r) => r.id as string)) ?? new Map();
+    const visibleRows = includeSso ? rows : rows.filter((r) => !ssoBlocks.has(r.id as string));
+    const unblockedRows = visibleRows.filter((r) => !ssoBlocks.has(r.id as string));
     // (the departments the account is in read only where a policy names some: once, for every org that does)
-    const policies = rows.map((r) => parseUiPolicy(r.ui_config));
-    const refs = this.#db.enterprise.workspaceOrgRefs(rows.map((r) => r.id as string));
-    const orgWsIds = rows.flatMap((r) => (refs.has(r.id as string) ? [r.id as string] : []));
+    const policies = unblockedRows.map((r) => parseUiPolicy(r.ui_config));
+    const policyById = new Map(unblockedRows.map((r, i) => [r.id as string, policies[i]!]));
+    const refs = this.#db.enterprise.workspaceOrgRefs(visibleRows.map((r) => r.id as string));
+    const orgWsIds = unblockedRows.flatMap((r) => (refs.has(r.id as string) ? [r.id as string] : []));
     const onewayRigs = orgWsIds.length === 0
       ? new Map<string, number>()
       : this.#db.enterprise.orgOnewayRigCounts
         ? this.#db.enterprise.orgOnewayRigCounts(orgWsIds)
         : new Map(orgWsIds.map((id) => [id, this.#db.enterprise.orgOnewayRigViews(id).length]));
-    const teams = this.#db.enterprise.readerTeams(sub, rows.flatMap((r, i) => {
+    const teams = this.#db.enterprise.readerTeams(sub, unblockedRows.flatMap((r, i) => {
       const org = refs.get(r.id as string);
       return org && namesTeams(policies[i]) ? [org.id] : [];
     }));
-    const hubUrls = this.#host.hubUrlsForWorkspaces(rows.map((r) => ({ id: r.id as string, hub_enabled: r.hub_enabled })));
-    const workspaces = rows.map(({ rigs: ownRigs, rev, relays: wsRelays, ways_off, emoji, icon, hub_enabled, transport_mode, ui_config: _, garden_origin, garden_tenant_slug, garden_handle, garden_updated_at, garden_files, ...w }, i) => {
+    const hubUrls = this.#host.hubUrlsForWorkspaces(unblockedRows.map((r) => ({ id: r.id as string, hub_enabled: r.hub_enabled })));
+    const workspaces = visibleRows.map(({ rigs: ownRigs, rev, relays: wsRelays, ways_off, emoji, icon, hub_enabled, transport_mode, ui_config: _, garden_origin, garden_tenant_slug, garden_handle, garden_updated_at, garden_files, ...w }) => {
+        const org = refs.get(w.id as string);
+        const sso = ssoBlocks.get(w.id as string);
+        if (sso) {
+          return {
+            id: w.id as string,
+            name: w.name as string,
+            ...marks(emoji, icon),
+            role: w.role as Role,
+            created_at: w.created_at as number,
+            stations: 0,
+            rigs: 0,
+            members: 0,
+            relays: [],
+            ways_off: [],
+            locked: false,
+            hub_enabled: false,
+            ...(org ? { org } : {}),
+            sso_required: { org: sso.org, label: sso.label },
+          };
+        }
         const hubUrl = hubUrls.get(w.id as string);
         const garden = typeof garden_origin === "string" && garden_origin
           ? { origin: garden_origin, tenant_slug: garden_tenant_slug as string, handle: garden_handle as string, updated_at: garden_updated_at as number, ...(typeof garden_files === "number" ? { files: garden_files === 1 } : {}) }
           : null;
-        const org = refs.get(w.id as string);
         const transportMode = org && hubUrl && transport_mode === "hub_only" ? ("hub_only" as const) : undefined;
-        const ui = resolveUiConfig(policies[i], { manager: MANAGERS.includes(w.role as Role), sub, teamPaths: teams.paths, teamPathById: teams.byId, org: Boolean(org) });
+        const ui = resolveUiConfig(policyById.get(w.id as string) ?? null, { manager: MANAGERS.includes(w.role as Role), sub, teamPaths: teams.paths, teamPathById: teams.byId, org: Boolean(org) });
         // (`org` only for a workspace of one: clients from before orgs know no such field)
         return { ...w, ...(typeof rev === "number" ? { rev } : {}), rigs: (ownRigs as number) + (onewayRigs.get(w.id as string) ?? 0), relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(hubUrl ? { hub_url: hubUrl } : {}), ...(transportMode ? { transport_mode: transportMode } : {}), ...(garden ? { garden } : {}), ...(org ? { org } : {}), ...(ui ? { ui_config: ui } : {}) };
       }) as unknown as WorkspaceSummary[];
