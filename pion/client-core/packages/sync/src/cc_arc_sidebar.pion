@@ -1183,12 +1183,11 @@ fn arc_row_now(r : store::ArcApartRow, row : RowTold, folder : String, judged : 
 }
 
 /// `store::sql_filed_whole` of a chat just written, of its record as told (`unread` beside it, its column's) and its
-/// counts.
+/// counts. Inherited `mine` rows are checked lazily in `views::RowsMemo::filed_pick` for stub candidates only.
 fn arc_filed_whole(after : base_codec::Json, c : views::ListCountRow) -> Bool {
   let state = session_state::row_state(session_state::raw_sessions_of_row(after))
   let stands = match state { Some(s) => s != "run"; None => false }
-  stands || c.ask || c.pinned_at.unwrap_or(0L) != 0L || !(base_codec::json_get(after, "unread") is Some(base_codec::Json::Bool(_))) ||
-  (c.unread && c.mine && !c.run && !(base_codec::json_get(after, "mine") is Some(base_codec::Json::Bool(true))))
+  stands || c.ask || c.pinned_at.unwrap_or(0L) != 0L || !(base_codec::json_get(after, "unread") is Some(base_codec::Json::Bool(_)))
 }
 
 fn arc_json_at(doc : base_codec::Json, path : Array[String]) -> base_codec::Json {

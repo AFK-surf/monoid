@@ -1,9 +1,11 @@
 // Which filed chats of the personal Arc list are read and made whole, and what the others are listed by.
 // The list shows a window of its rows, but its folders say how many chats they hold and how those stand, so every filed
-// chat takes part in it. Only the rows that can be shown, and those whose columns leave open how they show
-// (`store::ArcApartRow::whole`), are read of their records. Each other one is a stub: a row of what its columns say
-// (`filed_stub`), which goes through the same counts, order and groups as a whole row. Choosing which rows are stubs
-// (`FiledAsk::pick`) is all that differs from a list made whole: a stub is never told to a page (`PersonalArcMade`).
+// chat takes part in it. Only the rows that can be shown, those whose columns leave open how they show
+// (`store::ArcApartRow::whole`), and unread `mine` rows without `state='run'` whose record omits `"mine": true`
+// (`FILED_MINE_CHECK`, checked lazily only for stub candidates past the shown window or in a `Status` cutoff folder)
+// are read of their records. Each other one is a stub: a row of what its columns say (`filed_stub`), which goes
+// through the same counts, order and groups as a whole row. Choosing which rows are stubs (`FiledAsk::pick`) is all
+// that differs from a list made whole: a stub is never told to a page (`PersonalArcMade`).
 
 import "base_codec" as b
 import "core_bus"
@@ -36,12 +38,15 @@ fn FiledAsk::same(self : FiledAsk, other : FiledAsk) -> Bool {
 /// `stubs` is never mutated and `personal_arc_made` sees the same placed/loose split as `FiledChoice::past` (critical
 /// for `updated:asc`, where losing a `client_key` would move a row to the end of `loose` and promote it).
 /// `named`: chosen by the keys some were asked under too (`FiledChoice::named`), which the rows do not say.
+/// `mine_checked`: chosen after checking `$.mine` on stub candidates (`FiledChoice::check_mine`), which `ask.rows`
+/// does not say (an unchanged column projection can reuse the same `ask.rows` array across a JSON-only `$.mine` edit).
 struct FiledPick {
   rows : Array[store::ArcApartRow]
   stubs : Array[Option[core_bus::TypedChatItem]]
   slim : Map[String, Int]
   aliases : Map[Int64, String]
   named : Bool
+  mine_checked : Bool
 }
 
 /// The stubs made last, each beside the row it was made of, and the choice made last with all it was made by.
@@ -59,10 +64,17 @@ struct FiledKept {
   mut picked : Option[FiledPick]
   /// The `(rowid, client_key)` pairs a folder's manual order names by key (`FiledChoice::named`), as `chat` stands.
   named : store::DbKeyedCache[Array[(Int64, String)]]
+  /// Whether a candidate row (`!whole && unread && mine && run == 0`) lacks `"mine": true` in `chat.json` (inherited
+  /// `mine`), keyed by `rowid.to_string()`, as `chat` stands.
+  mine_check : store::DbKeyedCache[Bool]
 }
 
 fn FiledKept::new() -> FiledKept {
-  FiledKept::{ rows: [], stubs: [], asked: None, paging: "", picked: None, named: store::DbKeyedCache::new(["chat"], max_entries=16) }
+  FiledKept::{
+    rows: [], stubs: [], asked: None, paging: "", picked: None,
+    named: store::DbKeyedCache::new(["chat"], max_entries=16),
+    mine_check: store::DbKeyedCache::new(["chat"], max_entries=4096),
+  }
 }
 
 /// What this device lays over the rows: the chats made here by their stations (`project_chats`' `made_here`), the
@@ -173,18 +185,24 @@ fn RowsMemo::filed_for(self : RowsMemo, db : sql::Sql, filed : Option[FiledAsk],
 
 /// The choice for `ask` with `over` laid over its rows. A row is made whole where its columns leave open how it shows,
 /// a mark or a change of this device names it, it is the chat open, it can be among the rows shown (`FiledChoice::page`),
-/// or folders are ordered by state and its columns do not say which (`filed_state_open`).
+/// folders are ordered by state and its columns do not say which (`filed_state_open`), or it is an unread `mine` row
+/// with `state IS NULL` whose record lacks `"mine": true` (`FiledChoice::check_mine`).
 fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : GroupPaging, marks : ViewerMarks, over : FiledOver, stations : Array[StationBrief]) -> sql::SqlResult[FiledPick] {
   let kept = self.filed
   let plain = marks.pins.length() == 0 && over.none()
   let paging = personal_arc_paging(pg) + "|" + filed_stations_key(stations)
-  // (one chosen by keys looked up is let go of once `chat` moved, before any other choice looks some up again)
-  if kept.picked is Some(p) && p.named && !kept.named.is_current(db) { kept.picked = None }
+  // (one chosen by keys or `$.mine` looked up is let go of once `chat` moved, before any other choice looks again)
+  if kept.picked is Some(p) && ((p.named && !kept.named.is_current(db)) || (p.mine_checked && !kept.mine_check.is_current(db))) {
+    kept.picked = None
+  }
   if plain && kept.asked is Some(a) && kept.picked is Some(p) && a.same(ask) && kept.paging == paging {
     return sql::SqlResult::Ok(p)
   }
   let by_state = store::folder_sort_parse(pg.folder_sort) is Status(_)
-  let choice = FiledChoice::{ rows: ask.rows, stubs: kept.stubs_of(ask.rows), by: Map::new(), aliases: Map::new(), looked: false }
+  let choice = FiledChoice::{
+    rows: ask.rows, stubs: kept.stubs_of(ask.rows), by: Map::new(), aliases: Map::new(),
+    looked: false, looked_mine: false, checked_mine: Map::new(),
+  }
   let folders = b::json_get(ask.doc, "folders").unwrap_or(b::json_obj([]))
   let live : Map[String, Bool] = Map::new()
   let seen_rowids : Map[Int64, Bool] = Map::new()
@@ -204,13 +222,26 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
     }
     match choice.by.get(r.folder) { Some(at) => at.push(i); None => choice.by.set(r.folder, [i]) }
   }
-  match choice.page(self, db, kept.named, ask, folders, pg, stations) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  match choice.page(self, db, kept.named, kept.mine_check, by_state, ask, folders, pg, stations) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+  if self.gave_way() { return self.stopped() }
+  let remaining : Array[Int] = []
+  for f in choice.by.keys() {
+    for i in choice.by.get(f).unwrap_or([]) {
+      if (remaining.length() & 63) == 0 && self.stops() { return self.stopped() }
+      remaining.push(i)
+    }
+  }
+  let has_inh = match choice.check_mine(self, db, kept.mine_check, remaining) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(h) => h
+  }
   if self.gave_way() { return self.stopped() }
   let slim : Map[String, Int] = Map::new()
-  for f in choice.by.keys() {
-    for i in choice.by.get(f).unwrap_or([]) { slim.set(memo_key(ask.rows[i].station, ask.rows[i].id), i) }
+  for i in remaining {
+    if has_inh && choice.checked_mine.get(ask.rows[i].rowid) == Some(true) { continue }
+    slim.set(memo_key(ask.rows[i].station, ask.rows[i].id), i)
   }
-  let picked = FiledPick::{ rows: ask.rows, stubs: choice.stubs, slim, aliases: choice.aliases, named: choice.looked }
+  let picked = FiledPick::{ rows: ask.rows, stubs: choice.stubs, slim, aliases: choice.aliases, named: choice.looked, mine_checked: choice.looked_mine }
   if plain {
     kept.asked = Some(ask)
     kept.paging = paging
@@ -226,6 +257,24 @@ fn filed_stations_key(stations : Array[StationBrief]) -> String {
     sb.write_string(stations[i].address)
   }
   sb.to_string()
+}
+
+/// Maps `memo_key(station, id) -> rowid` for filed rows whose `$.mine` JSON may need checking if a later folder
+/// fold turns them into stub candidates (`!whole && unread && mine && run == 0`), so `project_chats` can seed
+/// `mine_check` from already-parsed `chat.json` payloads with 0 extra SQL.
+fn filed_mine_cands(filed : Option[FiledAsk]) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  match filed {
+    Some(ask) => {
+      for r in ask.rows {
+        if !r.whole && r.unread && r.mine && r.run == 0 && store::arc_overlaid_keeps(r, ask.keeps) {
+          out.set(memo_key(r.station, r.id), r.rowid)
+        }
+      }
+    }
+    None => ()
+  }
+  out
 }
 
 /// Whether only the record of `r` says its state as folders are ordered by it (`folder_row_status`): at work or waiting; with
@@ -272,6 +321,10 @@ struct FiledChoice {
   mut aliases : Map[Int64, String]
   /// Whether a key was looked up (`named`).
   mut looked : Bool
+  /// Whether `$.mine` was checked on at least one stub candidate (`check_mine`).
+  mut looked_mine : Bool
+  /// Per-call `rowid -> inherited_mine` results so a row checked in `Status` cutoff is never re-queried post-`page`.
+  checked_mine : Map[Int64, Bool]
 }
 
 /// Take out the rows that can be among those shown. The list shows its first rows, folder by folder as `arc_groups`
@@ -279,7 +332,18 @@ struct FiledChoice {
 /// before one of these only makes it show fewer of them, and the order among them is the same whatever else is there.
 /// One the list leaves out is not among them (`filed_pick`): counted, it would keep the place of one that is shown. So
 /// the first that many of them, none of a folder folded, hold every one shown.
-fn FiledChoice::page(self : FiledChoice, memo : RowsMemo, db : sql::Sql, named : store::DbKeyedCache[Array[(Int64, String)]], ask : FiledAsk, folders : b::Json, pg : GroupPaging, stations : Array[StationBrief]) -> sql::SqlResult[Unit] {
+fn FiledChoice::page(
+  self : FiledChoice,
+  memo : RowsMemo,
+  db : sql::Sql,
+  named : store::DbKeyedCache[Array[(Int64, String)]],
+  mine_cache : store::DbKeyedCache[Bool],
+  by_state : Bool,
+  ask : FiledAsk,
+  folders : b::Json,
+  pg : GroupPaging,
+  stations : Array[StationBrief],
+) -> sql::SqlResult[Unit] {
   let order = b::json_get(ask.doc, "order").unwrap_or(b::json_obj([]))
   let manual = b::json_get(order, "byFolder").unwrap_or(b::json_obj([]))
   let at : Array[String] = []
@@ -301,13 +365,37 @@ fn FiledChoice::page(self : FiledChoice, memo : RowsMemo, db : sql::Sql, named :
     let rows = self.by.get(fid).unwrap_or([])
     if rows.length() > left {
       let by_hand = j_arr(manual, fid)
-      let aliases = match self.named(memo, db, named, rows, by_hand, pg.folder_sort, left) {
+      let use_rows = if by_state {
+        let has_inh = match self.check_mine(memo, db, mine_cache, rows) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(h) => h
+        }
+        if memo.gave_way() { return memo.stopped() }
+        if !has_inh {
+          rows
+        } else {
+          let kept_rows : Array[Int] = []
+          for i in rows {
+            if self.checked_mine.get(self.rows[i].rowid) != Some(true) { kept_rows.push(i) }
+          }
+          // Inherited rows remain live in `fid` and still consume `rows.length() > left` slots, so stop here
+          // while removing all of `fid` from `self.by` (every row in `fid` is read whole).
+          if kept_rows.length() <= left {
+            self.by.remove(fid)
+            break
+          }
+          kept_rows
+        }
+      } else {
+        rows
+      }
+      let aliases = match self.named(memo, db, named, use_rows, by_hand, pg.folder_sort, left) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(a) => a
       }
       if memo.gave_way() { return memo.stopped() }
       self.aliases = aliases
-      self.by.set(fid, self.past(rows, by_hand, pg.folder_sort, left, aliases, stations))
+      self.by.set(fid, self.past(use_rows, by_hand, pg.folder_sort, left, aliases, stations))
       break
     }
     left -= rows.length()
@@ -364,6 +452,83 @@ pub let FILED_NAMED : String = "SELECT c.rowid, c.client_key FROM json_each(?1) 
 
 /// Fallback when `chat_client` is deferred or unverified: probe only this folder's rowids (no `json`, no `INDEXED BY`).
 pub let FILED_NAMED_FALLBACK : String = "SELECT c.rowid, c.station, c.client_key FROM json_each(?1) AS r CROSS JOIN chat AS c ON c.rowid = r.value WHERE c.client_key IS NOT NULL"
+
+/// Stub candidates with `unread && mine && run == 0` (`!whole` implies `state IS NULL` whenever `run == 0`) that do
+/// not explicitly say `"mine": true` in `chat.json` (inherited `mine`). Probed by `rowid` alone, never for shown rows.
+pub let FILED_MINE_CHECK : String = "SELECT c.rowid FROM json_each(?1) AS r CROSS JOIN chat AS c ON c.rowid = r.value WHERE json_type(c.json, '$.mine') IS NOT 'true'"
+
+/// Checks which rows in `candidates` matching `unread && mine && run == 0` have inherited `mine` (`$.mine` is not
+/// `true`). Returns `Ok(true)` iff at least one candidate in `candidates` is inherited. When no candidate qualifies,
+/// runs 0 SQL and leaves `looked_mine` untouched.
+fn FiledChoice::check_mine(
+  self : FiledChoice,
+  memo : RowsMemo,
+  db : sql::Sql,
+  mine_cache : store::DbKeyedCache[Bool],
+  candidates : Array[Int],
+) -> sql::SqlResult[Bool] {
+  let qual : Array[Int64] = []
+  for idx in 0..<candidates.length() {
+    if (idx & 63) == 0 && memo.stops() { return memo.stopped() }
+    let r = self.rows[candidates[idx]]
+    if r.unread && r.mine && r.run == 0 {
+      qual.push(r.rowid)
+    }
+  }
+  if qual.length() == 0 { return sql::SqlResult::Ok(false) }
+  self.looked_mine = true
+  let can_cache = mine_cache.settle(db)
+  let misses : Array[Int64] = []
+  let seen_miss : Map[Int64, Bool] = Map::new()
+  for idx in 0..<qual.length() {
+    if (idx & 63) == 0 && memo.stops() { return memo.stopped() }
+    let rid = qual[idx]
+    if self.checked_mine.contains(rid) { continue }
+    if can_cache {
+      match mine_cache.get(rid.to_string()) {
+        Some(is_inh) => {
+          self.checked_mine.set(rid, is_inh)
+          continue
+        }
+        None => ()
+      }
+    }
+    if !seen_miss.contains(rid) {
+      seen_miss.set(rid, true)
+      misses.push(rid)
+    }
+  }
+  if misses.length() > 0 {
+    sort_chat_rows(misses, fn(a : Int64, b : Int64) -> Bool { a < b })
+    let rids : Array[b::Json] = []
+    for idx in 0..<misses.length() {
+      if (idx & 63) == 0 && memo.stops() { return memo.stopped() }
+      rids.push(b::json_int64(misses[idx]))
+    }
+    let rids_key = b::json_stringify(b::json_arr(rids))
+    let inherited : Map[Int64, Bool] = Map::new()
+    let qres = memo.reading(db, fn() {
+      db.query_each(FILED_MINE_CHECK, [sql::SqlParam::Text(rids_key)], fn(r : sql::SqlRow) -> Bool {
+        inherited.set(r.col_int64(0), true)
+        true
+      })
+    })
+    if memo.gave_way() { return memo.stopped() }
+    if qres is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    let write_cache = can_cache && !memo.gave_way() && mine_cache.is_current(db)
+    for idx in 0..<misses.length() {
+      if (idx & 63) == 0 && memo.stops() { return memo.stopped() }
+      let rid = misses[idx]
+      let is_inh = inherited.contains(rid)
+      self.checked_mine.set(rid, is_inh)
+      if write_cache { mine_cache.put(rid.to_string(), is_inh) }
+    }
+  }
+  for rid in qual {
+    if self.checked_mine.get(rid) == Some(true) { return sql::SqlResult::Ok(true) }
+  }
+  sql::SqlResult::Ok(false)
+}
 
 /// Candidate row keys for finding whether an `Updated`/`Status` tie crosses the `left` cutoff.
 struct TieCandidate {
