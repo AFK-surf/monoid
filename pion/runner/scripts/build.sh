@@ -92,6 +92,7 @@ case "$target" in
     if [ "$target" = "linux-x64" ]; then qbe_target="amd64_sysv"; else qbe_target="arm64"; fi
     if [ "${RUNNER_HOST_CC:-0}" = "1" ] && [ "$target" = "$default_target" ]; then
       cc=(cc)
+      if [ "$target" = linux-x64 ]; then cc+=(-march=x86-64); fi
       cc_extra=(-ffunction-sections -fdata-sections)
     else
       zig="$(ensure_zig)" || exit 1
@@ -121,17 +122,17 @@ case "$target" in
 esac
 
 # Compile the runtime for the target. The supplied runtime is for the host.
+rt_extra=()
+if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
+"${cc[@]}" -std=c11 -g0 "$opt" "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -DPION_RT_WITH_BUDGET_STUB -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+
 cat > "$work/cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
-# The CC wrapper hides Zig from pionc. Use its archiver to index ARM64 COFF before pionc checks the archive.
-if [ "$target" = win32-arm64 ]; then export AR="${cc[0]}"; fi
-sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" \
-  "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/librunner.a" "$RUNNER_DIR/packages/stillfail_runner"
-rt_extra=()
-if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
-"${cc[@]}" -std=c11 "$opt" "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -DPION_RT_WITH_BUDGET_STUB -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --build-staticlib "$target" "$qbe_target" \
+  "$work/librunner.a" "$RUNNER_DIR/packages/stillfail_runner" "${cc_extra[*]}" "${cc[@]}"
+if [ "$target" = linux-x64 ] && [ "${cc[1]:-}" = cc ]; then libs+=("$work/provenance.o" -Wl,-u,pion_prov_anchor); fi
 native="$RUNNER_DIR/packages/stillfail_runner/native"
 for name in vt "$platform"; do
   "${cc[@]}" -std=c11 "$opt" "${cc_extra[@]}" -Wall -Wextra -Werror -c "$native/runner_$name.c" -o "$work/$name.o"
@@ -187,4 +188,5 @@ case "$target" in
     ;;
 esac
 
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --verify-staticlib "$target" "$out" "$work/librunner.a" "$work/pion_rt.o" "$work/vt.o" "$work/$platform.o"
 echo "$out"

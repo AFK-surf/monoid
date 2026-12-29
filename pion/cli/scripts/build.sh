@@ -102,6 +102,7 @@ case "$target" in
     if [ "$target" = "linux-x64" ]; then qbe_target="amd64_sysv"; else qbe_target="arm64"; fi
     if [ "${CLI_HOST_CC:-0}" = "1" ] && [ "$target" = "$default_target" ]; then
       cc=(cc)
+      if [ "$target" = linux-x64 ]; then cc+=(-march=x86-64); fi
       cc_extra=(-ffunction-sections -fdata-sections)
     else
       zig="$(ensure_zig)" || exit 1
@@ -128,17 +129,17 @@ esac
 
 # pionc compiles every package's C sources (std/os, std/proc) with this compiler into the static library; the runtime
 # is compiled here for the target (the toolchain's libpionrt.a is the build machine's).
+rt_extra=()
+if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
+"${cc[@]}" -std=c11 -g0 -Os "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -DPION_RT_WITH_BUDGET_STUB -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+
 cat > "$work/cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
-# The CC wrapper hides Zig from pionc. Use its archiver to index ARM64 COFF before pionc checks the archive.
-if [ "$target" = win32-arm64 ]; then export AR="${cc[0]}"; fi
-sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" \
-  "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libcli.a" "$CLI_DIR/packages/stillfail_cli"
-rt_extra=()
-if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
-"${cc[@]}" -std=c11 -Os "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -DPION_RT_WITH_BUDGET_STUB -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --build-staticlib "$target" "$qbe_target" \
+  "$work/libcli.a" "$CLI_DIR/packages/stillfail_cli" "${cc_extra[*]}" "${cc[@]}"
+if [ "$target" = linux-x64 ] && [ "${cc[1]:-}" = cc ]; then libs+=("$work/provenance.o" -Wl,-u,pion_prov_anchor); fi
 mkdir -p "$(dirname "$out")"
 "${cc[@]}" -Os "${cc_extra[@]}" -o "$out" "$work/libcli.a" "$work/pion_rt.o" "${libs[@]}"
 if [ "$target" = "darwin-arm64" ]; then
@@ -197,4 +198,5 @@ esac
 size="$(wc -c < "$out" | tr -d ' ')"
 [ "$size" -le "$most" ] || fail "is $size bytes, more than $target's $most"
 echo "build.sh: $target $size bytes (at most $most)" >&2
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --verify-staticlib "$target" "$out" "$work/libcli.a" "$work/pion_rt.o"
 echo "$out"

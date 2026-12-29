@@ -134,6 +134,8 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/pion-station-harness-build-$target.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$(dirname "$out")"
 
+PION_RT_SIMD_LIB=$(sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --build-simd "$target" "$work" "${cc[@]}")
+export PION_RT_SIMD_LIB PION_NO_PREBUILT_STD_C=1
 cat > "$work/target-cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
@@ -159,7 +161,7 @@ fi
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
   -c "$STATION_PION_DIR/packages/sqlite_ffi/native/station_sqlite.c" -o "$work/station_sqlite.o"
 
-extra_objs=()
+objs=("$work/lib${pkg_name}.a" "$work/pion_rt.o" "$work/station_host.o" "$work/station_sqlite.o")
 if [ "$mode" != "readops" ]; then
   "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
     -c "$MAIN_DIR/packages/station_sys/native/station_sys.c" -o "$work/station_sys.o"
@@ -167,16 +169,14 @@ if [ "$mode" != "readops" ]; then
     -c "$STATION_PION_DIR/packages/builders_replica/native/carry_fs.c" -o "$work/carry_fs.o"
   "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
     -c "$HARNESS_DIR/packages/station_test_harness/native/harness_posix.c" -o "$work/harness_posix.o"
-  extra_objs=("$work/station_sys.o" "$work/carry_fs.o" "$work/harness_posix.o")
+  objs+=("$work/station_sys.o" "$work/carry_fs.o" "$work/harness_posix.o")
 fi
 
-"${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" \
-  "$work/lib${pkg_name}.a" \
-  "$work/pion_rt.o" \
-  "$work/station_host.o" \
-  "$work/station_sqlite.o" \
-  ${extra_objs[@]+"${extra_objs[@]}"} \
+"${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "${objs[@]}" \
   "$shell_lib" \
   "${libs[@]}"
 
+if [ "$target" = linux-x64 ]; then
+  sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --verify-linux-x64 "$out" "${objs[@]}"
+fi
 echo "$out"
