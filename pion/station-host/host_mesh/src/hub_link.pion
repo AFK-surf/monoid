@@ -250,8 +250,12 @@ fn Plane::hub_load_durable_cursor(self : Plane) -> Bool {
     Ok(pending) => {
       let seqs : Array[Int64] = []
       let unreplayed : Array[(Int64, String)] = []
+      let held : Array[(Int64, String)] = []
+      for one in pending { held.push((one.0, one.1)) }
+      if !self.hub_inbox_drop_left(held, clock_monotonic_us() / 1000L, host_shim::wall_ms() / 1000L) { return false }
       for i in 0..<pending.length() {
         let (pseq, pws, pmsg_id) = pending[i]
+        if self.hub_left(pws) { continue }
         seqs.push(pseq)
         unreplayed.push((pseq, pws))
         self.hub.machine.inbox.note_msg_id(pseq, pws, pmsg_id)

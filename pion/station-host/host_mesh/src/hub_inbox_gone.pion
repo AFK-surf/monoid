@@ -5,7 +5,7 @@
 // The Hub sends a connection each message it has after the `lastInboxSeq` of its hello once, by rising seq, all
 // workspaces of the station in one numbering, new ones after those stored. So once seq S came, a pending seq below S
 // that did not come on this connection is not at the Hub. It passes over the messages of a workspace the hello did not
-// name without a word: one of those stays pending.
+// name without a word: one of those stays pending, unless the station left that workspace.
 
 /// Seq `seq` came on this connection: the pending messages before it the Hub passed by are dropped. False when that
 /// could not be kept: the inbox is halted, and `seq` is left to come again.
@@ -18,16 +18,45 @@ fn Plane::hub_inbox_drop_gone(self : Plane, seq : Int64, now : Int64, secs : Int
     if one.0 < seq && h.announced.contains(one.1) { gone.push(one) }
   }
   if gone.length() == 0 { return true }
+  self.hub_inbox_drop(gone, "no longer at the Hub", now, secs)
+}
+
+/// Whether this station is in `ws` no more, by the workspaces it was last told. Of one it is in and does not name to
+/// the Hub now (its lock pending, say) this is false, and of any while they are not known.
+fn Plane::hub_left(self : Plane, ws : String) -> Bool {
+  let store = self.client.store
+  match store.state {
+    Some(st) if st.workspace != "" && store.peers_current && !store.removed() => {
+      if ws == st.workspace { return false }
+      for j in st.joined { if j.workspace == ws { return false } }
+      true
+    }
+    _ => false
+  }
+}
+
+/// Drops the messages of `pending`, by rising seq, of the workspaces this station left: the Hub sends none of them
+/// again, and one that came now would be refused. False when that could not be kept: the inbox is halted.
+fn Plane::hub_inbox_drop_left(self : Plane, pending : Array[(Int64, String)], now : Int64, secs : Int64) -> Bool {
+  let left : Array[(Int64, String)] = []
+  for one in pending { if self.hub_left(one.1) { left.push(one) } }
+  left.length() == 0 || self.hub_inbox_drop(left, "of a workspace this station left", now, secs)
+}
+
+// They get no receipt: none was applied, and one sent again under its msgId is handled.
+fn Plane::hub_inbox_drop(self : Plane, gone : Array[(Int64, String)], what : String, now : Int64, secs : Int64) -> Bool {
+  let h = self.hub
+  let seqs : Array[Int64] = []
+  for one in gone { seqs.push(one.0) }
+  let said = "Hub inbox: " + gone.length().to_string() + " pending (seq " + seqs[0].to_string() + " to " + seqs[seqs.length() - 1].to_string() + ") " + what
   match h.inbox_store.drop_pending(h.hub_effective_id(), self.client.key.id, gone) {
     Ok(_) => ()
     Err(why) => {
-      self.hub_inbox_halt("Hub inbox drop of pending messages gone from the Hub failed before seq " + seq.to_string() + ": " + why, now, secs)
+      self.hub_inbox_halt(said + ", not dropped: " + why, now, secs)
       return false
     }
   }
-  let seqs : Array[Int64] = []
-  for one in gone { seqs.push(one.0) }
   h.machine.inbox.resolve_matched(0L, "", "", seqs)
-  self.said.push("Hub inbox: " + gone.length().to_string() + " pending (seq " + seqs[0].to_string() + " to " + seqs[seqs.length() - 1].to_string() + ") no longer at the Hub, dropped")
+  self.said.push(said + ", dropped")
   true
 }

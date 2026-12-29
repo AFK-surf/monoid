@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "sql_db"
+import "station_cloud"
 import "station_mesh"
 import "station_store"
 import "station_sys"
@@ -84,11 +85,12 @@ test "a pending mailbox message the Hub may still have stays pending" (w : World
   let db_path = dir + "/stillfail.db"
   let biz = hid_open_biz_db(db_path)
   let st = hss_hex_id(62)
-  // 10 and 14 are one message under two seqs; 11 is of a workspace this connection does not name, passed by unsaid.
+  // 10 and 14 are one message under two seqs; 11 is of a workspace the station is in and does not name here, passed by unsaid.
   for key in [hgn_key(st, HGN_WS, 10L, "twice"), hgn_key(st, HGN_OTHER, 11L, "other"), hgn_key(st, HGN_WS, 14L, "twice")] {
     hid_must(station_store::hub_inbox_record_transient_if_unreceipted(biz, key, "busy", 1000L) is Ok(true), "pending")
   }
   let (p, q) = hid_make_plane(st, HGN_WS, HGN_HUB, db_path, dir)
+  hgn_joined(p, [HGN_OTHER])
   p.hub_peer_welcome(200L)
   let _ = hp_drain_outbox(p)
   hid_must(hgn_applied(p, q, 12L, "m12", 200L), "12 handled")
@@ -113,6 +115,78 @@ test "a pending mailbox message gone from the Hub that cannot be dropped halts t
   hid_must(!hgn_applied(p, q, 12L, "m12", 200L), "12 left to come again")
   hid_must(p.hub.inbox_store.is_halted() && p.hub.machine.inbox.acked == 0L, "halted, nothing acknowledged")
   hid_must(hgn_pending(biz, st) == [10L], "10 still pending")
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+// The station is in `HGN_WS` and the workspaces of `joined` as its store says from now on.
+fn hgn_joined(p : Plane, joined : Array[String]) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  for ws in joined { rows.push(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("peers", base_codec::json_arr([]))])) }
+  let store = p.client.store
+  let cloud = match (store.fs.read_text)(station_cloud::state_path(store.data)) { Ok(Some(text)) => decoded(text); _ => panic("no cloud.json") }
+  let fields : Array[(String, base_codec::Json)] = []
+  match cloud { Obj(all) => { for one in all { if one.0 != "joined" { fields.push(one) } } }; _ => panic("no cloud state") }
+  fields.push(("joined", base_codec::json_arr(rows)))
+  hid_must((store.fs.write_private_text)(station_cloud::state_path(store.data), base_codec::json_stringify(base_codec::json_obj(fields))).is_ok(), "written")
+  hid_must(store.reload(), "read again")
+  store.peers_current = true
+}
+
+test "a pending mailbox message of a workspace the station left no longer holds back what came after it" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("gone-left")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let st = hss_hex_id(64)
+  hid_must(station_store::hub_inbox_record_transient_if_unreceipted(biz, hgn_key(st, HGN_OTHER, 10L, "m10"), "busy", 1000L) is Ok(true), "pending")
+  let (p, q) = hid_make_plane(st, HGN_WS, HGN_HUB, db_path, dir)
+  let connects = fn(secs : Int64) -> Unit {
+    p.hub_disconnect(secs, secs, "reconnecting")
+    p.hub.handle = Some(1)
+    p.hub.announced = [HGN_WS]
+    p.hub.machine.connectors = true
+    p.hub.machine.connected(secs)
+    p.hub.machine.welcomed = true
+    p.hub_peer_welcome(secs)
+  }
+  // Still in it, though the hello did not name it (its lock is pending, say): it may be named again.
+  hgn_joined(p, [HGN_OTHER])
+  connects(100L)
+  hid_must(hgn_applied(p, q, 12L, "m12", 100L), "12 handled")
+  hid_must(p.hub.machine.inbox.acked == 0L && hgn_pending(biz, st) == [10L], "kept while the station is in the workspace")
+  // Not known to be in it, the roster of an earlier run not confirmed yet: kept.
+  hgn_joined(p, [])
+  p.client.store.peers_current = false
+  connects(200L)
+  hid_must(hgn_pending(biz, st) == [10L], "kept until the workspaces are known")
+  // Left.
+  p.client.store.peers_current = true
+  connects(300L)
+  let _ = hp_drain_outbox(p)
+  hid_must(hgn_pending(biz, st).length() == 0, "dropped")
+  hid_must(!hgn_applied(p, q, 12L, "m12", 300L), "12 not handled twice")
+  hid_must(p.hub.machine.inbox.acked == 12L && hid_max_acked_in_outbox(p) == 12L, "acknowledged through 12, got " + p.hub.machine.inbox.acked.to_string())
+  hid_must(hid_receipt_outcome(biz, hgn_key(st, HGN_OTHER, 10L, "m10")) == "", "no receipt of what was not applied")
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "a pending mailbox message of a workspace the station left that cannot be dropped keeps the inbox halted" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("gone-left-halt")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let st = hss_hex_id(65)
+  hid_must(station_store::hub_inbox_record_transient_if_unreceipted(biz, hgn_key(st, HGN_OTHER, 10L, "m10"), "busy", 1000L) is Ok(true), "pending")
+  hid_must(biz.exec("CREATE TRIGGER keep BEFORE DELETE ON hub_inbox_pending BEGIN SELECT RAISE(ABORT, 'no'); END;").is_ok(), "deletes refused")
+  let (p, q) = hid_make_plane(st, HGN_WS, HGN_HUB, db_path, dir)
+  p.hub_peer_welcome(200L)
+  let _ = hp_drain_outbox(p)
+  hid_must(!hgn_applied(p, q, 12L, "m12", 200L), "12 left to come again")
+  hid_must(p.hub.inbox_store.is_halted() && p.hub.machine.inbox.acked == 0L && hgn_pending(biz, st) == [10L], "halted, nothing acknowledged")
   p.hub.inbox_store.close()
   biz.close()
   hid_cleanup(dir)
