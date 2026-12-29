@@ -1701,6 +1701,19 @@ case "$(uname -s)" in
         chmod +x "$d/rescue/bin/current/stillfail-rescue"
       }
 
+      make_host_update_meta() {
+        local d="$1"
+        local run_id="$2"
+        local script="${3:-$d/run/host-fallback.sh}"
+        mkdir -p "$d/run"
+        if [ ! -e "$script" ]; then
+          printf '#!/bin/sh\nexit 0\n' > "$script"
+          chmod +x "$script"
+        fi
+        printf '{"run":"%s","at":%s}\n' "$run_id" "$run_id" > "$d/run/update.started"
+        printf '{"script":"%s","given":[],"version":"0.1.101","at":%s,"run":"%s"}\n' "$script" "$run_id" "$run_id" > "$d/run/update.fallback.$run_id.json"
+      }
+
       start_fake_launcher() {
         local src_c="$1" data_dir="$2" run_dir="$3" started="$4" mode="$5" sig_mark="${6:-}"
         local fake_bin="$data_dir/app/stillfail-station-fake"
@@ -1757,7 +1770,7 @@ int main(int argc, char **argv) {
   while (!g_stop) {
     if (g_usr2) {
       g_usr2 = 0;
-      if (sig_mark) write_file_atomic(sig_mark, "usr2\n");
+      if (sig_mark && strcmp(mode, "die_fake_pid") != 0) write_file_atomic(sig_mark, "usr2\n");
       if (strcmp(mode, "ok") == 0) {
         write_receipt(run_dir, init_started + 1);
       } else if (strcmp(mode, "fail") == 0) {
@@ -1781,6 +1794,25 @@ int main(int argc, char **argv) {
           write_file_atomic(sig_mark, pbuf);
         }
         for (int k = 0; k < 200 && !g_stop; k++) usleep(50000);
+        return 0;
+      } else if (strcmp(mode, "die_fake_pid") == 0) {
+        long long fake_pid = 0;
+        if (sig_mark) {
+          FILE *fp = fopen(sig_mark, "rb");
+          if (fp) {
+            char pbuf[64];
+            if (fgets(pbuf, sizeof(pbuf), fp)) fake_pid = atoll(pbuf);
+            fclose(fp);
+          }
+        }
+        if (fake_pid > 0) {
+          char path[4096];
+          char body[256];
+          snprintf(path, sizeof(path), "%s/station.json", run_dir);
+          snprintf(body, sizeof(body), "{\"pid\":%lld,\"startedAt\":%lld,\"handoff\":1,\"renew\":1}\n",
+                   fake_pid, init_started + 99);
+          write_file_atomic(path, body);
+        }
         return 0;
       }
     }
@@ -1822,6 +1854,7 @@ EOF
       chmod +x "$T22/data/node/v22.14.0/bin/node"
       make_station_tar "$T22/src" "$T22/stillfail-handed.e2e/stillfail.tar" "0.1.101" "22.14.0"
       SHA1="$(sa_sha256 "$T22/stillfail-handed.e2e/stillfail.tar")"
+      make_host_update_meta "$T22/data" 1001
       start_fake_launcher "$T22/launcher.c" "$T22/data" "$T22/data/run" 1000 "ok" "$T22/sig1"
       "$BIN" station-apply \
         --data "$T22/data" --app "$T22/data/app" \
@@ -1853,6 +1886,7 @@ EOF
       printf '0.1.100\n' > "$T23/data/app/VERSION"
       make_station_tar "$T23/src" "$T23/release.tar" "0.1.101"
       SHA2="$(sa_sha256 "$T23/release.tar")"
+      make_host_update_meta "$T23/data" 1002
       start_fake_launcher "$T23/launcher.c" "$T23/data" "$T23/data/run" 2000 "fail"
       set +e
       "$BIN" station-apply \
@@ -1880,6 +1914,7 @@ EOF
       printf '0.1.100\n' > "$T23B/data/app/VERSION"
       make_station_tar "$T23B/src" "$T23B/release.tar" "0.1.101"
       SHA2B="$(sa_sha256 "$T23B/release.tar")"
+      make_host_update_meta "$T23B/data" 1022
       start_fake_launcher "$T23B/launcher.c" "$T23B/data" "$T23B/data/run" 2100 "ignore"
       set +e
       "$BIN" station-apply \
@@ -2038,13 +2073,15 @@ EOF
       sa_assert_clean "$T23C3/data"
       echo "E2E 4n-2c PASS: dead-station exit 76 sets post-swap base, honors --write-exit/--log, survives unwritable log, preserves app.old/archive"
 
-      # 4n-2d: Shared mismatch preserves B, startedAt=0 fake-alive heals, and late healthy station skips fallback
+      # 4n-2d: Shared mismatch blocked before swap (B preserved), startedAt=0 fake-alive heals,
+      # late healthy station skips fallback, and live non-station PID still heals.
       T23D="$sa_work/e2e-sa-dead-mismatch"
       mkdir -p "$T23D/data/app" "$T23D/data/run"
       make_fake_rescue "$T23D/data"
       printf '0.1.100\n' > "$T23D/data/app/VERSION"
       make_station_tar "$T23D/src" "$T23D/release.tar" "0.1.101"
       SHA2D="$(sa_sha256 "$T23D/release.tar")"
+      printf '{"run":"1024","at":1024}\n' > "$T23D/data/run/update.started"
       printf '#!/bin/sh\necho bad > "%s/ran"\n' "$T23D" > "$T23D/fallback.sh"
       chmod +x "$T23D/fallback.sh"
       cat > "$T23D/data/run/update.fallback.json" <<EOF
@@ -2060,8 +2097,9 @@ EOF
       rc2d=$?
       set -e
       sa_cleanup
-      [ "$rc2d" = "76" ] || { echo "FAIL 4n-2d: expected rc=76, got $rc2d" >&2; exit 1; }
-      [ "$(cat "$T23D/data/run/update.exit")" = "76" ]
+      [ "$rc2d" = "75" ] || { echo "FAIL 4n-2d: expected rc=75, got $rc2d" >&2; cat "$T23D/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23D/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T23D/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2d: app was swapped with mismatched shared fallback" >&2; exit 1; }
       [ -e "$T23D/data/run/update.fallback.json" ] || { echo "FAIL 4n-2d: mismatched shared fallback B must stay" >&2; exit 1; }
       grep -q '"run":"9999"' "$T23D/data/run/update.fallback.json"
       [ ! -e "$T23D/ran" ] || { echo "FAIL 4n-2d: mismatched fallback ran" >&2; exit 1; }
@@ -2090,10 +2128,6 @@ EOF
       rc2d2=$?
       set -e
       sa_cleanup
-      if [ -s "$T23D2/zero-pid" ]; then
-        zpid="$(cat "$T23D2/zero-pid")"
-        kill "$zpid" 2>/dev/null || true
-      fi
       [ "$rc2d2" = "0" ] || { echo "FAIL 4n-2d(zero): expected rc=0, got $rc2d2" >&2; cat "$T23D2/data/run/update.log" >&2 || true; exit 1; }
       wait_file_eq "$T23D2/data/run/update.exit" "0" 60 0.05
       wait_file_eq "$T23D2/healed" "healed-zero" 40 0.05
@@ -2133,7 +2167,37 @@ EOF
       [ "$(cat "$T23D3/data/run/update.exit")" = "0" ]
       [ ! -e "$T23D3/ran" ] || { echo "FAIL 4n-2d(late): healthy late station must not trigger fallback" >&2; exit 1; }
       sa_assert_clean "$T23D3/data"
-      echo "E2E 4n-2d PASS: shared mismatch preserved, startedAt=0 heals, and late healthy station skips fallback"
+
+      # 4n-2d (4): Reused live non-station PID with changed positive startedAt must not skip fallback.
+      T23D4="$sa_work/e2e-sa-fake-pid"
+      mkdir -p "$T23D4/data/app" "$T23D4/data/run"
+      make_fake_rescue "$T23D4/data"
+      printf '0.1.100\n' > "$T23D4/data/app/VERSION"
+      make_station_tar "$T23D4/src" "$T23D4/release.tar" "0.1.101"
+      SHA2D4="$(sa_sha256 "$T23D4/release.tar")"
+      printf '{"run":"10244","at":10244}\n' > "$T23D4/data/run/update.started"
+      printf '#!/bin/sh\necho healed-fake-pid > "%s/healed"\n' "$T23D4" > "$T23D4/fallback.sh"
+      chmod +x "$T23D4/fallback.sh"
+      cat > "$T23D4/data/run/update.fallback.10244.json" <<EOF
+{"script":"$T23D4/fallback.sh","given":[],"version":"0.1.101","at":10244,"run":"10244"}
+EOF
+      printf '%s\n' "$$" > "$T23D4/fake-pid"
+      start_fake_launcher "$T23D4/launcher.c" "$T23D4/data" "$T23D4/data/run" 2300 "die_fake_pid" "$T23D4/fake-pid"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23D4/data" --app "$T23D4/data/app" \
+        --archive "$T23D4/release.tar" --sha256 "$SHA2D4" \
+        --channel stable --run 10244 --handoff-wait-ms 300 --poll-ms 25 \
+        --log "$T23D4/data/run/update.log" --write-exit
+      rc2d4=$?
+      set -e
+      sa_cleanup
+      [ "$rc2d4" = "0" ] || { echo "FAIL 4n-2d(fake-pid): expected rc=0, got $rc2d4" >&2; cat "$T23D4/data/run/update.log" >&2 || true; exit 1; }
+      wait_file_eq "$T23D4/data/run/update.exit" "0" 60 0.05
+      wait_file_eq "$T23D4/healed" "healed-fake-pid" 40 0.05
+      grep -q '"startedAt":2399' "$T23D4/data/run/station.json"
+      sa_assert_clean "$T23D4/data"
+      echo "E2E 4n-2d PASS: shared mismatch blocked with B preserved, startedAt=0 heals, late healthy station skips fallback, and live non-station PID heals"
 
       # 4n-2e: Real abi=2;rev=1 (0.1.19411) pass-1 -> abi=4 pass-2 relay:
       # (1) detached fallback outlives short pass-1 outer timeout and uniquely writes update.exit=0;
@@ -2277,14 +2341,13 @@ EOF
       [ "$(cat "$T23E/case1b/data/app/VERSION")" = "0.9.999" ]
       sa_assert_clean "$T23E/case1b/data"
 
-      # 4n-2e (2): update.started present but fallback record missing -> abi=2->4 refuses BEFORE swap with exit 75.
+      # 4n-2e (2): update.started and fallback record both missing with --write-exit --run -> abi=2->4 refuses BEFORE swap with exit 75.
       # Use handoff-wait-ms=3000 so synthetic pass-1 timeout (3500ms; real abi=2 is +180000ms) exceeds the 2000ms Step 8.5 wait.
       mkdir -p "$T23E/case2/data/app/station" "$T23E/case2/data/run"
       make_fake_rescue "$T23E/case2/data"
       printf '0.1.100\n' > "$T23E/case2/data/app/VERSION"
       cp "$OLD2_BIN" "$T23E/case2/data/app/station/stillfail-updater"
       cp "$OLD2_BIN" "$T23E/case2/data/run/stillfail-apply"
-      printf '{"run":"1026","at":1026}\n' > "$T23E/case2/data/run/update.started"
       start_fake_launcher "$T23E/case2/launcher.c" "$T23E/case2/data" "$T23E/case2/data/run" 2410 "ok" "$T23E/case2/sig"
       set +e
       "$T23E/case2/data/run/stillfail-apply" station-apply \
@@ -2301,7 +2364,7 @@ EOF
       [ "$(cat "$T23E/case2/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2e(2): app was swapped without fallback record" >&2; exit 1; }
       [ ! -e "$T23E/case2/sig" ] || { echo "FAIL 4n-2e(2): SIGUSR2 sent without fallback record" >&2; exit 1; }
       grep -q 'relaying to staged updater' "$T23E/case2/data/run/update.log"
-      grep -q 'pending fallback record missing before swap' "$T23E/case2/data/run/update.log"
+      grep -q 'pending fallback record or update.started missing before swap' "$T23E/case2/data/run/update.log"
       sa_assert_clean "$T23E/case2/data"
 
       # 4n-2e (3): update.started overwritten by B while Step 8.5 polls -> yield before swap (rc=0, app untouched,
@@ -2513,6 +2576,7 @@ EOF
       chmod +x "$T28/src/stillfail/station/stillfail-updater"
       tar -cf "$T28/release.tar" -C "$T28/src" stillfail
       SHA7="$(sa_sha256 "$T28/release.tar")"
+      make_host_update_meta "$T28/data" 1007
       start_fake_launcher "$T28/launcher.c" "$T28/data" "$T28/data/run" 7000 "ok" "$T28/sig7"
       "$BIN" station-apply \
         --data "$T28/data" --app "$T28/data/app" \
@@ -2545,6 +2609,7 @@ EOF
       chmod +x "$T29/src/stillfail/station/stillfail-updater"
       tar -cf "$T29/release.tar" -C "$T29/src" stillfail
       SHA8="$(sa_sha256 "$T29/release.tar")"
+      make_host_update_meta "$T29/data" 1008
       start_fake_launcher "$T29/launcher.c" "$T29/data" "$T29/data/run" 8000 "ok"
       set +e
       "$BIN" station-apply \
@@ -2573,6 +2638,7 @@ EOF
       chmod +x "$T30/data/node/v20.11.0/bin/node"
       make_station_tar "$T30/src" "$T30/release.tar" "0.1.101"
       SHA9="$(sa_sha256 "$T30/release.tar")"
+      make_host_update_meta "$T30/data" 1009
       start_fake_launcher "$T30/launcher.c" "$T30/data" "$T30/data/run" 9000 "ok"
       "$BIN" station-apply \
         --data "$T30/data" --app "$T30/data/app" --archive "$T30/release.tar" --sha256 "$SHA9" \
@@ -2597,6 +2663,7 @@ EOF
       ln -s "$T31/data/node/v22.14.0" "$T31/data/app/node"
       make_station_tar "$T31/src" "$T31/release.tar" "0.1.101"
       SHA10="$(sa_sha256 "$T31/release.tar")"
+      make_host_update_meta "$T31/data" 1010
       start_fake_launcher "$T31/launcher.c" "$T31/data" "$T31/data/run" 9100 "ok"
       "$BIN" station-apply \
         --data "$T31/data" --app "$T31/data/app" --archive "$T31/release.tar" --sha256 "$SHA10" \
@@ -2619,6 +2686,7 @@ EOF
       printf '#!/bin/sh\necho v20.11.0\n' > "$T31/data/node/v20.11.0/bin/node"
       chmod +x "$T31/data/node/v20.11.0/bin/node"
       SHA11="$(sa_sha256 "$T31/release2.tar")"
+      make_host_update_meta "$T31/data" 1011
       start_fake_launcher "$T31/launcher.c" "$T31/data" "$T31/data/run" 9200 "ok"
       "$BIN" station-apply \
         --data "$T31/data" --app "$T31/data/app" --archive "$T31/release2.tar" --sha256 "$SHA11" \
@@ -2679,6 +2747,7 @@ PY
       chmod +x "$T32/src/stillfail/station/stillfail-station-pion" "$T32/src/stillfail/station/stillfail-updater"
       tar -cf "$T32/release1.tar" -C "$T32/src" stillfail
       SHA12A="$(sa_sha256 "$T32/release1.tar")"
+      make_host_update_meta "$T32/data" 1012
       start_fake_launcher "$T32/launcher.c" "$T32/data" "$T32/data/run" 9300 "ok"
       "$T32/data/run/stillfail-apply" station-apply \
         --data "$T32/data" --app "$T32/data/app" --archive "$T32/release1.tar" --sha256 "$SHA12A" \
@@ -2699,6 +2768,7 @@ PY
       printf '#!/bin/sh\necho v20.11.0\n' > "$T32/data/node/v20.11.0/bin/node"
       chmod +x "$T32/data/node/v20.11.0/bin/node"
       SHA12B="$(sa_sha256 "$T32/release2.tar")"
+      make_host_update_meta "$T32/data" 1013
       start_fake_launcher "$T32/launcher.c" "$T32/data" "$T32/data/run" 9400 "ok"
       "$T32/data/app/station/stillfail-updater" station-apply \
         --data "$T32/data" --app "$T32/data/app" --archive "$T32/release2.tar" --sha256 "$SHA12B" \

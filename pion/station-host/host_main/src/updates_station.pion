@@ -463,43 +463,56 @@ fn Updates::look_follow_with(
   let mut fallback_failed = false
   match (code, self.native_fallback) {
     (Some(c), Some(fb)) if (c == "75" || c == "76") && (self.following_run == Some(fb.run) || (self.following_run is None && fb.run == "")) => {
-      // Strictly one-shot across processes: claim the on-disk record atomically before starting legacy.
+      // Strictly one-shot across processes: verify update.started still belongs to this run,
+      // then claim the on-disk record atomically before starting legacy.
       self.native_fallback = None
       let target_run = self.following_run.unwrap_or(fb.run)
-      match claim_pending_fallback(w, self.data, target_run) {
-        Some(claimed_fb) => {
-          clear_pending_fallback(w, self.data, run=target_run)
-          let _ = fs_remove(w, ended_in)
-          let _ = fs_remove(w, dir + "/update.exit")
-          let _ = fs_remove(w, dir + "/update.step")
-          let legacy_given : Array[(String, String)] = []
-          for kv in claimed_fb.given { legacy_given.push(kv) }
-          if c == "76" {
-            let mut replaced = false
-            for i in 0..<legacy_given.length() {
-              if legacy_given[i].0 == "STILLFAIL_FORCE_RESTART" {
-                legacy_given[i] = ("STILLFAIL_FORCE_RESTART", "1")
-                replaced = true
+      let started_matches_run = if target_run == "" {
+        true
+      } else {
+        match fs_read(w, dir + "/update.started") {
+          Ok(text) => text.trim() == "" || text.contains("\"run\":\"" + target_run + "\"")
+          Err(_) => true
+        }
+      }
+      if !started_matches_run {
+        host_upkeep::station_log_info(w, "updates", "update.started belongs to another run; skipping legacy fallback", [("code", base_codec::json_str(c)), ("run", base_codec::json_str(target_run))])
+      } else {
+        match claim_pending_fallback(w, self.data, target_run) {
+          Some(claimed_fb) => {
+            clear_pending_fallback(w, self.data, run=target_run)
+            let _ = fs_remove(w, ended_in)
+            let _ = fs_remove(w, dir + "/update.exit")
+            let _ = fs_remove(w, dir + "/update.step")
+            let legacy_given : Array[(String, String)] = []
+            for kv in claimed_fb.given { legacy_given.push(kv) }
+            if c == "76" {
+              let mut replaced = false
+              for i in 0..<legacy_given.length() {
+                if legacy_given[i].0 == "STILLFAIL_FORCE_RESTART" {
+                  legacy_given[i] = ("STILLFAIL_FORCE_RESTART", "1")
+                  replaced = true
+                }
+              }
+              if !replaced { legacy_given.push(("STILLFAIL_FORCE_RESTART", "1")) }
+            }
+            host_upkeep::station_log_info(w, "updates", "falling back to legacy station installer", [("code", base_codec::json_str(c)), ("to", base_codec::json_str(claimed_fb.version))])
+            let next_at = if now > claimed_fb.at { now } else { claimed_fb.at + 1L }
+            match legacy_starter(claimed_fb.script, legacy_given, claimed_fb.version, next_at) {
+              Ok(next_st) => {
+                self.follow(w, next_st)
+                self.follow_at = now + FOLLOW_LOOK_MS
+                return
+              }
+              Err(why) => {
+                failed = Some(why)
+                fallback_failed = true
               }
             }
-            if !replaced { legacy_given.push(("STILLFAIL_FORCE_RESTART", "1")) }
           }
-          host_upkeep::station_log_info(w, "updates", "falling back to legacy station installer", [("code", base_codec::json_str(c)), ("to", base_codec::json_str(claimed_fb.version))])
-          let next_at = if now > claimed_fb.at { now } else { claimed_fb.at + 1L }
-          match legacy_starter(claimed_fb.script, legacy_given, claimed_fb.version, next_at) {
-            Ok(next_st) => {
-              self.follow(w, next_st)
-              self.follow_at = now + FOLLOW_LOOK_MS
-              return
-            }
-            Err(why) => {
-              failed = Some(why)
-              fallback_failed = true
-            }
+          None => {
+            host_upkeep::station_log_info(w, "updates", "pending fallback already claimed or missing; skipping duplicate legacy fallback", [("code", base_codec::json_str(c)), ("run", base_codec::json_str(target_run))])
           }
-        }
-        None => {
-          host_upkeep::station_log_info(w, "updates", "pending fallback already claimed or missing; skipping duplicate legacy fallback", [("code", base_codec::json_str(c)), ("run", base_codec::json_str(target_run))])
         }
       }
     }

@@ -600,4 +600,31 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
   debug_assert(fs_exists(w, u6.data + "/run/update.step"), "loser must preserve winner B update.step")
   debug_assert(fs_read(w, u6.data + "/run/update.started").unwrap_or("").contains("\"run\":\"" + at6b.to_string() + "\""), "winner B run intact")
   close_native_test_fixture(u6)
+
+  // Case 7: A's per-run fallback file is STILL on disk, but winner B already overwrote
+  // update.started/update.step; late exit 76 for A must NOT claim/launch legacy or delete B's files.
+  let at7 = base_at + 6L
+  let run7 = at7.to_string()
+  let at7b = at7 + 20L
+  let u7 = native_test_fixture(w, at7)
+  let fb7_path = u7.data + pending_fallback_file_name(run7)
+  let fb7 = PendingFallback::{
+    script: u7.data + "/install.sh",
+    given: ImmArray::new(),
+    version: "1.0.8",
+    at: at7,
+    run: run7,
+  }
+  debug_assert(write_pending_fallback(u7.data, fb7), "write A per-run fallback")
+  u7.started(w, at7, Ok(StartedUpdate::{ version: "1.0.8", from: Some("1.0.0"), at: at7 }), fallback=Some(fb7))
+  let winner7_started = update_started_json(at7b, Some("1.0.0"), Some("boot-1"), to=Some("1.0.9"), run=Some(at7b))
+  debug_assert(station_sys::write_file_atomic(u7.data + "/run/update.started", base_codec::json_stringify(winner7_started).to_bytes()), "write winner B update.started (case 7)")
+  debug_assert(station_sys::write_file_atomic(u7.data + "/run/update.step", "download\n".to_bytes()), "write winner B update.step (case 7)")
+  debug_assert(station_sys::write_file_atomic(u7.data + "/run/update.exit." + run7, "76\n".to_bytes()), "write late A exit 76 (case 7)")
+  u7.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("stale A must not launch legacy when update.started is B") })
+  debug_assert(!fs_exists(w, fb7_path), "A's own fallback cleaned on finish")
+  debug_assert(fs_exists(w, u7.data + "/run/update.started"), "winner B update.started preserved (case 7)")
+  debug_assert(fs_exists(w, u7.data + "/run/update.step"), "winner B update.step preserved (case 7)")
+  debug_assert(fs_read(w, u7.data + "/run/update.started").unwrap_or("").contains("\"run\":\"" + at7b.to_string() + "\""), "winner B run intact (case 7)")
+  close_native_test_fixture(u7)
 }
