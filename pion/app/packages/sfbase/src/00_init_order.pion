@@ -5950,6 +5950,9 @@ pub let folder_prompt_most : Int = 4000
 
 // origin: folders.pion
 let new_chat_folder_now : signals::Signal[Option[(String, String)]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+let new_chat_tags_now : ui::WindowSlot[signals::Signal[Option[(String, Array[String])]]] = ui::WindowSlot::new(fn() { signals::signal(Option::None) })
+let new_chat_tag_watcher_seq : ui::WindowSlot[signals::Ref[Int]] = ui::WindowSlot::new(fn() { signals::ref_new(0) })
+let new_chat_tag_watchers : ui::WindowSlot[Array[(Int, () -> Unit)]] = ui::WindowSlot::new(fn() { [] })
 
 // origin: folder_order.pion
 // monoid-process-global: the device's prefs (listDisplay) said ahead of the core, one for every window as the prefs are

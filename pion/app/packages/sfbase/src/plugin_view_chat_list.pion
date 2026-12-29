@@ -40,6 +40,50 @@ pub fn plugin_chat_list_data_budget(v : PluginView, layout_w : Int, layout_h : I
 }
 
 ///|
+/// Validated optional prefill parameters accepted by `chat.new`.
+#derive(Eq)
+pub struct PluginNewChatPrefill {
+  pub station : String
+  pub title : String
+  pub prompt : String
+  pub folder : String
+  pub tags : Array[String]
+}
+
+fn pv_new_chat_prefill_empty(p : PluginNewChatPrefill) -> Bool {
+  p.station == "" && p.title == "" && p.prompt == "" && p.folder == "" && p.tags.length() == 0
+}
+
+let pending_new_chat_prefill : ui::WindowSlot[signals::Signal[Option[PluginNewChatPrefill]]] = ui::WindowSlot::new(fn() { signals::signal(Option::None) })
+
+///|
+/// Save a pending `chat.new` prefill to be consumed when `Page::NewChat` opens or reacts while open.
+pub fn set_new_chat_prefill(p : PluginNewChatPrefill) -> Unit {
+  if pv_new_chat_prefill_empty(p) {
+    pending_new_chat_prefill.get().set(Option::None)
+  } else {
+    pending_new_chat_prefill.get().set(Some(p))
+  }
+}
+
+///|
+/// Whether a pending `chat.new` prefill is waiting to be consumed (reactive).
+pub fn has_new_chat_prefill() -> Bool {
+  pending_new_chat_prefill.get().get() is Some(_)
+}
+
+///|
+/// Take and clear any pending `chat.new` prefill saved when opening `Page::NewChat`.
+pub fn take_new_chat_prefill() -> Option[PluginNewChatPrefill] {
+  let sig = pending_new_chat_prefill.get()
+  let got = signals::untracked(fn() { sig.get() })
+  if got is Some(_) {
+    sig.set(Option::None)
+  }
+  got
+}
+
+///|
 /// Build the `chatListPluginData` topic query parameters for a `chat_list` plugin view.
 pub fn plugin_chat_list_data_asked(v : PluginView, max_bytes~ : Int = 15360) -> (String, collections::OrderedMap[String, codec::Json]) {
   let clamped = if max_bytes < 256 { 256 } else if max_bytes > 15360 { 15360 } else { max_bytes }
@@ -51,12 +95,26 @@ pub fn plugin_chat_list_data_asked(v : PluginView, max_bytes~ : Int = 15360) -> 
   if q_codec is codec::Json::Object(qo) && qo.length() > 0 {
     params.set("query", q_codec)
   }
-  let include_title = match v.manifest {
-    Some(m) => m.capabilities.workspace_read.contains("chats.title")
-    Option::None => false
+  let has_read = fn(cap_scope : String) -> Bool {
+    match v.manifest {
+      Some(m) => m.capabilities.workspace_read.contains(cap_scope)
+      Option::None => false
+    }
   }
-  if include_title {
+  if has_read("chats.meta") {
+    params.set("includeMeta", codec::Json::True)
+  }
+  if has_read("chats.title") {
     params.set("includeTitle", codec::Json::True)
+  }
+  if has_read("stations.meta") {
+    params.set("includeStations", codec::Json::True)
+  }
+  if has_read("members.public") {
+    params.set("includePeople", codec::Json::True)
+  }
+  if has_read("folders.read") {
+    params.set("includeFolders", codec::Json::True)
   }
   ("chatListPluginData", params)
 }
@@ -198,11 +256,7 @@ pub fn plugin_view_fail_data(v : PluginView, msg : String) -> Unit {
   v.state.set(PluginViewState::Failed(msg))
 }
 
-///|
-/// Refresh `v.live_chats` from the workspace's `chats` topic value and rebuild `v.authorized_chats`
-/// (merged with `v.host_rows`). Handles both native typed bus (`chats_typed_of`) and JSON shapes.
-pub fn plugin_view_sync_authorized_chats(v : PluginView, chats_val : Option[codec::Json]) -> Unit {
-  let next : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+fn pv_collect_chats_from_val(chats_val : Option[codec::Json], next : collections::OrderedMap[String, ChatItem]) -> Unit {
   let add_item = fn(item : ChatItem) {
     let key_id = if item.session != "" { item.session } else { item.id }
     if key_id != "" {
@@ -266,6 +320,212 @@ pub fn plugin_view_sync_authorized_chats(v : PluginView, chats_val : Option[code
     }
     Option::None => ()
   }
+}
+
+fn pv_station_allowed(src : Source, ws : String, st : String) -> Bool {
+  let (_, sparams) = station_rows_ask(ws)
+  let st_topic = src.topic("stations", sparams).untracked()
+  match st_topic.value {
+    Some(codec::Json::Array(_)) => {
+      for s in stations_of(st_topic.value) {
+        if s.address != "" && s.address == st {
+          return true
+        }
+      }
+      false
+    }
+    _ => true
+  }
+}
+
+fn pv_match_authorized_in(
+  src : Source,
+  ws : String,
+  found : collections::OrderedMap[String, ChatItem],
+  key : String,
+) -> Option[ChatItem] {
+  match collections::ordered_map_get_mapkey(found, key) {
+    Some(item) if pv_station_allowed(src, ws, item.station) => return Some(item)
+    _ => ()
+  }
+  let it = collections::ordered_map_iter_lazy(found)
+  while true {
+    match (it.next)() {
+      Some((_, item)) =>
+      if item.id != "" && item.station + "/" + item.id == key && pv_station_allowed(src, ws, item.station) {
+        return Some(item)
+      }
+      None => break
+    }
+  }
+  Option::None
+}
+
+fn pv_resolve_authorized_chat_sync(v : PluginView, key : String) -> Option[ChatItem] {
+  if key == "" {
+    return Option::None
+  }
+  match collections::ordered_map_get_mapkey(v.authorized_chats, key) {
+    Some(item) => return Some(item)
+    Option::None => ()
+  }
+  guard v.src is Some(src) && v.ws != "" else { return Option::None }
+  let found : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  let (cparams, _) = chats_asked_said(v.ws, "all")
+  pv_collect_chats_from_val(src.topic("chats", cparams).untracked().value, found)
+  match pv_match_authorized_in(src, v.ws, found, key) {
+    Some(item) => return Some(item)
+    Option::None => ()
+  }
+  let (aparams, _) = chats_asked_said(v.ws, "archived")
+  if aparams != cparams {
+    let arch_found : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+    pv_collect_chats_from_val(src.topic("chats", aparams).untracked().value, arch_found)
+    match pv_match_authorized_in(src, v.ws, arch_found, key) {
+      Some(item) => return Some(item)
+      Option::None => ()
+    }
+  }
+  Option::None
+}
+
+fn pv_lookup_params_for_key(ws : String, key : String) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([
+    ("scope", codec::Json::String(ws)),
+    ("maxBytes", codec::Json::Number(4096.0, Option::None)),
+    ("includeMeta", codec::Json::True),
+    ("includeTitle", codec::Json::True),
+    ("includeStations", codec::Json::True),
+    ("query", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key))]))),
+  ])
+}
+
+fn pv_match_lookup_host_row(src : Source, ws : String, dv : codec::Json, key : String) -> Option[ChatItem] {
+  match pv_clp_decode(dv) {
+    Ok(dec) => {
+      for hr in dec.host_rows {
+        let key_id = if hr.session != "" { hr.session } else { hr.id }
+        let matched = hr.station + "/" + key_id == key || (hr.id != "" && hr.station + "/" + hr.id == key)
+        if matched && pv_station_allowed(src, ws, hr.station) {
+          return Some(hr)
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  Option::None
+}
+
+///|
+/// Resolve a chat key against `v.authorized_chats`, falling back for non-`chat_list` slots
+/// (`sidebar_applet`, `main_page`) to workspace-scoped `chats(all)` / `chats(archived)` and an
+/// O(1) `chatListPluginData` point-lookup (`query.key`) via `v.src`.
+/// Strictly rejects missing, cross-workspace, or unauthorized keys.
+pub fn pv_resolve_authorized_chat(v : PluginView, key : String) -> Option[ChatItem] {
+  match pv_resolve_authorized_chat_sync(v, key) {
+    Some(item) => return Some(item)
+    Option::None => ()
+  }
+  guard key != "" && v.src is Some(src) && v.ws != "" else { return Option::None }
+  match src.topic("chatListPluginData", pv_lookup_params_for_key(v.ws, key)).untracked().value {
+    Some(dv) => pv_match_lookup_host_row(src, v.ws, dv, key)
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Resolve a chat key synchronously when already known (`v.authorized_chats`, `chats(all)`,
+/// `chats(archived)`), or otherwise hold an O(1) `chatListPluginData` point-lookup (`query.key`)
+/// until it settles so a cold first action in `main_page` / `sidebar_applet` runs exactly once
+/// instead of failing prematurely with `unauthorized`.
+pub fn pv_with_authorized_chat(
+  v : PluginView,
+  action : String,
+  key : String,
+  run : (ChatItem) -> Unit,
+) -> Unit {
+  if key == "" {
+    pv_keep(v.refused, action + ": unauthorized")
+    return
+  }
+  match pv_resolve_authorized_chat_sync(v, key) {
+    Some(item) => {
+      run(item)
+      return
+    }
+    Option::None => ()
+  }
+  guard v.src is Some(src) && v.ws != "" else {
+    pv_keep(v.refused, action + ": unauthorized")
+    return
+  }
+  v.auth_lookup_seq += 1
+  let lookup_id = v.auth_lookup_seq
+  let orig_ws = v.ws
+  let orig_gen = v.auth_gen
+  let scope_ = "pv-auth/" + v.key + "/" + lookup_id.to_string()
+  let lookup_params = pv_lookup_params_for_key(orig_ws, key)
+  let prev_owner = signals::set_owner(Option::None)
+  let sub = hold(src, scope_, "chatListPluginData", lookup_params)
+  let stopped = signals::ref_new(false)
+  let dispose : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+  let stop = fn() {
+    if stopped.v {
+      return
+    }
+    stopped.v = true
+    collections::arr_retain(v.auth_stops, fn(entry) { entry.0 != lookup_id })
+    match dispose.v {
+      Some(off) => {
+        dispose.v = Option::None
+        off()
+      }
+      Option::None => ()
+    }
+    let_go(src, scope_)
+  }
+  v.auth_stops.push((lookup_id, stop))
+  let off = signals::effect(fn() {
+    if stopped.v {
+      return
+    }
+    if v.ws != orig_ws || v.auth_gen != orig_gen {
+      stop()
+      return
+    }
+    let t = sub.get()
+    match (t.value, t.error) {
+      (Option::None, Option::None) => ()
+      (_, Some(_)) => {
+        stop()
+        pv_keep(v.refused, action + ": unauthorized")
+      }
+      (Some(dv), Option::None) => {
+        stop()
+        if v.ws != orig_ws || v.auth_gen != orig_gen {
+          return
+        }
+        match pv_match_lookup_host_row(src, orig_ws, dv, key) {
+          Some(hr) => run(hr)
+          Option::None => pv_keep(v.refused, action + ": unauthorized")
+        }
+      }
+    }
+  })
+  signals::set_owner(prev_owner) |> ignore
+  if stopped.v {
+    off()
+  } else {
+    dispose.v = Some(off)
+  }
+}
+
+///|
+/// Refresh `v.live_chats` from the workspace's `chats` topic value and rebuild `v.authorized_chats`
+/// (merged with `v.host_rows`). Handles both native typed bus (`chats_typed_of`) and JSON shapes.
+pub fn plugin_view_sync_authorized_chats(v : PluginView, chats_val : Option[codec::Json]) -> Unit {
+  let next : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  pv_collect_chats_from_val(chats_val, next)
   v.live_chats.clear()
   let it_l = collections::ordered_map_iter_lazy(next)
   while true {
@@ -720,10 +980,10 @@ fn pv_run_ui_action(v : PluginView, action : String, payload : proto::Json) -> U
       _ => Option::None
     }
   }
-  let notify_action = fn() {
+  let notify_action = fn(out_payload : proto::Json) {
     match v.on_chat_action {
       Some(f) => {
-        f(action, payload)
+        f(action, out_payload)
         true
       }
       Option::None => false
@@ -732,28 +992,90 @@ fn pv_run_ui_action(v : PluginView, action : String, payload : proto::Json) -> U
   match action {
     "chat.open" => {
       let key = p_str("key")
-      guard key != "" && collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else {
-        pv_keep(v.refused, "chat.open: unauthorized")
-        return
+      pv_with_authorized_chat(v, "chat.open", key, fn(item) {
+        let beside = match p_field("beside") {
+          Some(proto::Json::Bool(b)) => b
+          Option::None => true
+          Some(_) => {
+            pv_keep(v.refused, "chat.open: beside must be bool")
+            return
+          }
+        }
+        let _ = notify_action(payload)
+        v.selected_chat.set(key)
+        match v.on_chat_open {
+          Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }, beside)
+          Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })
+        }
+      })
+    }
+    "chat.new" => {
+      let opt_str_checked = fn(name : String) -> Result[String, String] {
+        match p_field(name) {
+          Option::None | Some(proto::Json::Null) => Ok("")
+          Some(proto::Json::Str(s)) => Ok(s)
+          Some(_) => Err("chat.new: " + name + " must be string")
+        }
       }
-      let beside = match p_field("beside") {
-        Some(proto::Json::Bool(b)) => b
-        Option::None => true
+      let station = match opt_str_checked("station") {
+        Ok(s) => s
+        Err(e) => { pv_keep(v.refused, e); return }
+      }
+      let title = match opt_str_checked("title") {
+        Ok(s) => s
+        Err(e) => { pv_keep(v.refused, e); return }
+      }
+      let prompt = match opt_str_checked("prompt") {
+        Ok(s) => s
+        Err(e) => { pv_keep(v.refused, e); return }
+      }
+      let folder = match opt_str_checked("folder") {
+        Ok(s) => s
+        Err(e) => { pv_keep(v.refused, e); return }
+      }
+      let tags : Array[String] = []
+      match p_field("tags") {
+        Option::None | Some(proto::Json::Null) => ()
+        Some(proto::Json::Arr(xs)) => {
+          for x in xs {
+            match x {
+              proto::Json::Str(t) if t != "" => tags.push(t)
+              _ => {
+                pv_keep(v.refused, "chat.new: invalid tags entry")
+                return
+              }
+            }
+          }
+        }
         Some(_) => {
-          pv_keep(v.refused, "chat.open: beside must be bool")
+          pv_keep(v.refused, "chat.new: tags must be array")
           return
         }
       }
-      let _ = notify_action()
-      v.selected_chat.set(key)
-      match v.on_chat_open {
-        Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }, beside)
-        Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })
+      let out_fields : Array[(String, proto::Json)] = []
+      if station != "" { out_fields.push(("station", proto::js(station))) }
+      if title != "" { out_fields.push(("title", proto::js(title))) }
+      if prompt != "" { out_fields.push(("prompt", proto::js(prompt))) }
+      if folder != "" { out_fields.push(("folder", proto::js(folder))) }
+      if tags.length() > 0 {
+        let ts : Array[proto::Json] = []
+        for t in tags { ts.push(proto::js(t)) }
+        out_fields.push(("tags", proto::Json::Arr(ts)))
       }
-    }
-    "chat.new" => {
-      if notify_action() {
+      let prefill = PluginNewChatPrefill::{ station, title, prompt, folder, tags }
+      let out_payload = proto::obj(out_fields)
+      if notify_action(out_payload) {
         return
+      }
+      match v.on_new_chat_prefill {
+        Some(f) => {
+          f(prefill)
+          return
+        }
+        Option::None => ()
+      }
+      if !pv_new_chat_prefill_empty(prefill) {
+        set_new_chat_prefill(prefill)
       }
       match v.on_new_chat {
         Some(f) => f()
@@ -762,149 +1084,150 @@ fn pv_run_ui_action(v : PluginView, action : String, payload : proto::Json) -> U
     }
     "chat.archive" => {
       let key = p_str("key")
-      guard key != "" && collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else {
-        pv_keep(v.refused, "chat.archive: unauthorized")
-        return
-      }
-      guard p_opt_bool("archived") is Some(archived) else {
-        pv_keep(v.refused, "chat.archive: missing bool archived")
-        return
-      }
-      if notify_action() {
-        return
-      }
-      guard v.src is Some(src) else { return }
-      let body = collections::ordered_map_from_array([
-        ("station", codec::Json::String(item.station)),
-        ("session", codec::Json::String(item.session)),
-        ("archived", if archived { codec::Json::True } else { codec::Json::False }),
-      ])
-      match item.thread {
-        Some(th) => body.set("thread", codec::Json::Number(th, Option::None))
-        Option::None => ()
-      }
-      (src.call)("chat.archive", codec::Json::Object(body), fn(res) {
-        match res {
-          Err(e) => pv_report_action_error(v, "chat.archive: " + settings::text(Some(e), "message"))
-          Ok(_) => ()
+      pv_with_authorized_chat(v, "chat.archive", key, fn(item) {
+        guard p_opt_bool("archived") is Some(archived) else {
+          pv_keep(v.refused, "chat.archive: missing bool archived")
+          return
         }
+        if notify_action(payload) {
+          return
+        }
+        guard v.src is Some(src) else { return }
+        let body = collections::ordered_map_from_array([
+          ("station", codec::Json::String(item.station)),
+          ("session", codec::Json::String(item.session)),
+          ("archived", if archived { codec::Json::True } else { codec::Json::False }),
+        ])
+        match item.thread {
+          Some(th) => body.set("thread", codec::Json::Number(th, Option::None))
+          Option::None => ()
+        }
+        (src.call)("chat.archive", codec::Json::Object(body), fn(res) {
+          match res {
+            Err(e) => pv_report_action_error(v, "chat.archive: " + settings::text(Some(e), "message"))
+            Ok(_) => ()
+          }
+        })
       })
     }
     "chat.pin" => {
       let key = p_str("key")
-      guard key != "" && collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else {
-        pv_keep(v.refused, "chat.pin: unauthorized")
-        return
-      }
-      guard p_opt_bool("pinned") is Some(pinned) else {
-        pv_keep(v.refused, "chat.pin: missing bool pinned")
-        return
-      }
-      if notify_action() {
-        return
-      }
-      guard v.src is Some(src) else { return }
-      chat_pin(src, item, pinned)
+      pv_with_authorized_chat(v, "chat.pin", key, fn(item) {
+        guard p_opt_bool("pinned") is Some(pinned) else {
+          pv_keep(v.refused, "chat.pin: missing bool pinned")
+          return
+        }
+        let folder_opt : Option[String] = match p_field("folder") {
+          Option::None => Option::None
+          Some(proto::Json::Null) => Some("")
+          Some(proto::Json::Str(fid)) => Some(fid)
+          Some(_) => {
+            pv_keep(v.refused, "chat.pin: invalid folder")
+            return
+          }
+        }
+        if notify_action(payload) {
+          return
+        }
+        guard v.src is Some(src) else { return }
+        pin_session(src, item.station, item.session, pinned, folder?=folder_opt)
+      })
     }
     "chat.mark_read" => {
       let key = p_str("key")
-      guard key != "" && collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else {
-        pv_keep(v.refused, "chat.mark_read: unauthorized")
-        return
-      }
-      guard (item.thread, item.last_seq) is (Some(th), Some(seq)) else {
-        pv_keep(v.refused, "chat.mark_read: missing thread/seq")
-        return
-      }
-      if notify_action() {
-        return
-      }
-      guard v.src is Some(src) else { return }
-      let body = collections::ordered_map_from_array([
-        ("station", codec::Json::String(item.station)),
-        ("thread", codec::Json::Number(th, Option::None)),
-        ("seq", codec::Json::Number(seq, Option::None)),
-      ])
-      (src.call)("chat.read", codec::Json::Object(body), fn(res) {
-        match res {
-          Err(e) => pv_report_action_error(v, "chat.mark_read: " + settings::text(Some(e), "message"))
-          Ok(_) => ()
+      pv_with_authorized_chat(v, "chat.mark_read", key, fn(item) {
+        guard (item.thread, item.last_seq) is (Some(th), Some(seq)) else {
+          pv_keep(v.refused, "chat.mark_read: missing thread/seq")
+          return
         }
+        if notify_action(payload) {
+          return
+        }
+        guard v.src is Some(src) else { return }
+        let body = collections::ordered_map_from_array([
+          ("station", codec::Json::String(item.station)),
+          ("thread", codec::Json::Number(th, Option::None)),
+          ("seq", codec::Json::Number(seq, Option::None)),
+        ])
+        (src.call)("chat.read", codec::Json::Object(body), fn(res) {
+          match res {
+            Err(e) => pv_report_action_error(v, "chat.mark_read: " + settings::text(Some(e), "message"))
+            Ok(_) => ()
+          }
+        })
       })
     }
     "chat.set_tags" => {
       let key = p_str("key")
-      guard key != "" && collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else {
-        pv_keep(v.refused, "chat.set_tags: unauthorized")
-        return
-      }
-      guard item.thread is Some(th) else {
-        pv_keep(v.refused, "chat.set_tags: missing thread")
-        return
-      }
-      let adds : Array[String] = []
-      let rems : Array[String] = []
-      match p_field("add") {
-        Option::None => ()
-        Some(proto::Json::Arr(xs)) => {
-          for x in xs {
-            match x {
-              proto::Json::Str(t) if t != "" => adds.push(t)
-              _ => {
-                pv_keep(v.refused, "chat.set_tags: invalid add entry")
-                return
+      pv_with_authorized_chat(v, "chat.set_tags", key, fn(item) {
+        guard item.thread is Some(th) else {
+          pv_keep(v.refused, "chat.set_tags: missing thread")
+          return
+        }
+        let adds : Array[String] = []
+        let rems : Array[String] = []
+        match p_field("add") {
+          Option::None => ()
+          Some(proto::Json::Arr(xs)) => {
+            for x in xs {
+              match x {
+                proto::Json::Str(t) if t != "" => adds.push(t)
+                _ => {
+                  pv_keep(v.refused, "chat.set_tags: invalid add entry")
+                  return
+                }
               }
             }
           }
+          Some(_) => {
+            pv_keep(v.refused, "chat.set_tags: add must be array")
+            return
+          }
         }
-        Some(_) => {
-          pv_keep(v.refused, "chat.set_tags: add must be array")
-          return
-        }
-      }
-      match p_field("remove") {
-        Option::None => ()
-        Some(proto::Json::Arr(xs)) => {
-          for x in xs {
-            match x {
-              proto::Json::Str(t) if t != "" => rems.push(t)
-              _ => {
-                pv_keep(v.refused, "chat.set_tags: invalid remove entry")
-                return
+        match p_field("remove") {
+          Option::None => ()
+          Some(proto::Json::Arr(xs)) => {
+            for x in xs {
+              match x {
+                proto::Json::Str(t) if t != "" => rems.push(t)
+                _ => {
+                  pv_keep(v.refused, "chat.set_tags: invalid remove entry")
+                  return
+                }
               }
             }
           }
+          Some(_) => {
+            pv_keep(v.refused, "chat.set_tags: remove must be array")
+            return
+          }
         }
-        Some(_) => {
-          pv_keep(v.refused, "chat.set_tags: remove must be array")
+        if notify_action(payload) {
           return
         }
-      }
-      if notify_action() {
-        return
-      }
-      guard v.src is Some(src) else { return }
-      let tkey = item.station + "\u{1}" + th.to_int().to_string()
-      let (base, base_live, sent_sets, visit) = classify_tag_base(tkey, item.tags)
-      let next_tags = base.copy()
-      for t in adds {
-        if !next_tags.contains(t) {
-          next_tags.push(t)
+        guard v.src is Some(src) else { return }
+        let tkey = item.station + "\u{1}" + th.to_int().to_string()
+        let (base, base_live, sent_sets, visit) = classify_tag_base(tkey, item.tags)
+        let next_tags = base.copy()
+        for t in adds {
+          if !next_tags.contains(t) {
+            next_tags.push(t)
+          }
         }
-      }
-      if rems.length() > 0 {
-        collections::arr_retain(next_tags, fn(t) { !rems.contains(t) })
-      }
-      if next_tags.length() > tags_max {
-        pv_report_action_error(v, "chat.set_tags: too many tags")
-        return
-      }
-      sent_sets.push(next_tags.copy())
-      classify_desired_tags.set(tkey, DesiredTagsState::{ desired: next_tags.copy(), base_live, sent_sets, visit })
-      chat_classify(src, item.station, th, next_tags, on_done=fn(res) {
-        if !res.ok {
-          pv_report_action_error(v, "chat.set_tags: " + res.error)
+        if rems.length() > 0 {
+          collections::arr_retain(next_tags, fn(t) { !rems.contains(t) })
         }
+        if next_tags.length() > tags_max {
+          pv_report_action_error(v, "chat.set_tags: too many tags")
+          return
+        }
+        sent_sets.push(next_tags.copy())
+        classify_desired_tags.set(tkey, DesiredTagsState::{ desired: next_tags.copy(), base_live, sent_sets, visit })
+        chat_classify(src, item.station, th, next_tags, on_done=fn(res) {
+          if !res.ok {
+            pv_report_action_error(v, "chat.set_tags: " + res.error)
+          }
+        })
       })
     }
     _ => pv_keep(v.refused, "ui_action: " + action)

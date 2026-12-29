@@ -171,10 +171,18 @@ pub struct PluginView {
   /// Stable host content width/height reported to `views.chat_list` (avoids per-frame animation calls).
   pub host_layout_w : signals::Signal[Int]
   pub host_layout_h : signals::Signal[Int]
+  /// Generation counter bumped whenever auth lookups are cancelled (stop/clear/reload/leave).
+  pub mut auth_gen : Int
+  /// Monotonic ID counter for pending cross-slot `query.key` authorization lookups.
+  pub mut auth_lookup_seq : Int
+  /// Active cross-slot authorization lookup cancel callbacks `(lookup_id, stop)`.
+  pub auth_stops : Array[(Int, () -> Unit)]
   /// Optional host hook invoked when opening a chat (`(ref, beside)`).
   pub mut on_chat_open : Option[(ChatRef, Bool) -> Unit]
   /// Optional host hook invoked for `chat.new`.
   pub mut on_new_chat : Option[() -> Unit]
+  /// Optional host hook invoked for `chat.new` when validated prefill fields are supplied.
+  pub mut on_new_chat_prefill : Option[(PluginNewChatPrefill) -> Unit]
   /// Optional host hook invoked when closing/clearing any host split pane.
   pub mut on_split_clear : Option[() -> Unit]
   /// Optional host hook invoked when a `UiAction` RPC fails.
@@ -338,8 +346,12 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     selected_chat: signals::signal(""),
     host_layout_w: signals::signal(0),
     host_layout_h: signals::signal(0),
+    auth_gen: 0,
+    auth_lookup_seq: 0,
+    auth_stops: [],
     on_chat_open: Option::None,
     on_new_chat: Option::None,
+    on_new_chat_prefill: Option::None,
     on_split_clear: Option::None,
     on_action_error: Option::None,
     on_chat_action: Option::None,
@@ -405,7 +417,19 @@ fn plugin_view_drop(v : PluginView) -> Unit {
   }
 }
 
+fn plugin_view_cancel_auth_lookups(v : PluginView) -> Unit {
+  v.auth_gen += 1
+  if v.auth_stops.length() > 0 {
+    let active = v.auth_stops.copy()
+    v.auth_stops.clear()
+    for entry in active {
+      (entry.1)()
+    }
+  }
+}
+
 fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = false) -> Unit {
+  plugin_view_cancel_auth_lookups(v)
   v.selected_chat.set("")
   v.last_data_sig = ""
   v.data_query = proto::obj([])
@@ -427,6 +451,7 @@ fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = f
   if clear_callbacks {
     v.on_chat_open = Option::None
     v.on_new_chat = Option::None
+    v.on_new_chat_prefill = Option::None
     v.on_split_clear = Option::None
     v.on_action_error = Option::None
     v.on_chat_action = Option::None
