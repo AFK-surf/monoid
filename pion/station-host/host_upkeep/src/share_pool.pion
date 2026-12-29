@@ -927,7 +927,7 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
   let leases : Map[String, Array[(String, base_codec::Json)]] = Map::new()
   for l in leases_in {
     match l { Obj(_) => (); _ => return Err("a lease is an object") }
-    pool_only(l, ["lease_id", "profile_id", "share_id", "targets"], "lease")?
+    pool_only(l, ["lease_id", "profile_id", "share_id", "targets", "max_concurrent_sessions"], "lease")?
     let pid = match jget(l, "profile_id") { Str(s) if pool_is_id(s, true) => s; _ => return Err("lease: profile_id must be a profile id") }
     let sid = match jget(l, "share_id") { Null => ""; Str(s) if pool_is_share(s) => s; _ => return Err("lease: share_id must be null or sh-…") }
     let lid = match jget(l, "lease_id") { Null => ""; Str(s) if pool_is_id(s, true) => s; _ => return Err("lease: lease_id must be an id") }
@@ -940,6 +940,16 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
         leases.set(pid, x)
         x
       }
+    }
+    match jget(l, "max_concurrent_sessions") {
+      Null => ()
+      Num(n, _) if n >= 1.0 && n <= 64.0 && n == n.floor() => {
+        match base_codec::json_obj_get(lease, "max_concurrent_sessions") {
+          Some(Num(had, _)) if had != n => return Err("lease: conflicting max_concurrent_sessions for " + pid)
+          _ => base_codec::json_obj_set(lease, "max_concurrent_sessions", base_codec::json_int(n.to_int()))
+        }
+      }
+      _ => return Err("lease: max_concurrent_sessions must be an integer from 1 to 64 or null")
     }
     if lid != "" && base_codec::json_obj_get(lease, "lease_id").is_none() { base_codec::json_obj_set(lease, "lease_id", base_codec::json_str(lid)) }
     if sid != "" {
@@ -1487,6 +1497,7 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
     match jget(l, "lease_id") { Str(s) => fields.push(("lease_id", base_codec::json_str(s))); _ => () }
     fields.push(("profile_id", base_codec::json_str(pid)))
     fields.push(("share_id", base_codec::json_str(share)))
+    if let Some(cap) = lease_cap(l) { fields.push(("max_concurrent_sessions", base_codec::json_int(cap))) }
     fields.push(("targets", jget(l, "targets")))
     leases.push(base_codec::json_obj(fields))
   }
@@ -1687,6 +1698,7 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
   if entered_console_only { let _ = self.drop_peer_borrowed_profiles(w) }
   let _ = self.drop_untrusted_pool(w)
   self.pass(w)
+  self.push_changed_lease_caps(before, w)
   if !kept { return Err(POOL_NOT_KEPT) }
   Ok(self.pool_state(w))
 }
@@ -1778,7 +1790,13 @@ fn pool_same_target(a : base_codec::Json, b : base_codec::Json) -> Bool { jstr(a
 
 // What both of two pool configs allow (index.ts `poolMeet`): a lease's targets in both, the hosts trusted in both, with
 // `next`'s gones owed and `before`'s revision.
-fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::Json {
+fn pool_meet(before : base_codec::Json, next : base_codec::Json, profiles~ : Array[base_codec::Json] = []) -> base_codec::Json {
+  let local : Map[String, Int] = Map::new()
+  for p in profiles {
+    if let Some(n) = whole_from(jget(p, "maxConcurrentSessions"), 1.0) {
+      local.set(jstr(p, "id"), n.to_int())
+    }
+  }
   let leases : Array[base_codec::Json] = []
   if jstr(next, "role") == "pool" && jstr(before, "role") == "pool" {
     for l in pool_array(next, "leases") {
@@ -1792,6 +1810,18 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
         }
         let fields = obj_fields(l).copy()
         base_codec::json_obj_set(fields, "targets", base_codec::json_arr(targets))
+        // A missing lease limit means the local profile limit on that side of the write.
+        let fallback = local.get(jstr(l, "profile_id"))
+        let a = match lease_cap(had) { Some(c) => Some(c); None => fallback }
+        let b = match lease_cap(l) { Some(c) => Some(c); None => fallback }
+        let limit = match (a, b) {
+          (Some(x), Some(y)) => Some(if x < y { x } else { y })
+          (Some(x), None) => Some(x)
+          _ => b
+        }
+        if let Some(c) = limit {
+          base_codec::json_obj_set(fields, "max_concurrent_sessions", base_codec::json_int(c))
+        }
         leases.push(base_codec::json_obj(fields))
       }
     }
@@ -1989,6 +2019,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   let pool_engines : Array[base_codec::Json] = []
   for eng in pool_browser_engines() { pool_engines.push(base_codec::json_str(eng)) }
   let out = base_codec::json_obj([
+    ("lease_max_concurrent_supported", base_codec::json_bool(true)),
     ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("egress_unbound_shares_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("account_egress_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("login_launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("pool_move_supported", base_codec::json_bool(true)), ("pool_browser_engines", base_codec::json_arr(pool_engines)), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
     ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
@@ -2088,7 +2119,7 @@ fn Sharing::serve_pool(self : Sharing, w : Option[World], req : host_mesh::PeerR
   let quota = match self.state.hosted.get(id) { Some(h) => base_codec::json_obj_get(h, "quotaRevision").unwrap_or(base_codec::json_int(0)); None => base_codec::json_int(0) }
   let idx = self.build_slot_index(include_pool=false)
   let ak = self.slots.account_key(self.data, p)
-  let cap = profile_cap(self.slots, p, idx.account_cap.get(ak).unwrap_or(None))
+  let cap = idx.cap_for(self.slots, p, ak)
   idx.count_remote(self.slots, sh_now(w))
   let other_active = idx.other_active(ak, req.peer)
   self.slots.answered(id, req.peer, slot_sig(other_active, cap))
