@@ -6428,3 +6428,99 @@ exit 1
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("pipeline plan uses full-tree pack seed, undone history on non-main, and build_number only when needed", () => {
+  const planSteps = docs[".github/workflows/pipeline.yml"]!.jobs!.plan!.steps!;
+  const histStep = planSteps.find((s) => String(s.run ?? "").includes("git-history.sh"))!;
+  assert.match(histStep.run ?? "", /bash scripts\/git-history\.sh --tags main/);
+  assert.match(histStep.run ?? "", /bash scripts\/git-history\.sh --undone main/);
+
+  const planRun = planSteps.find((s) => s.id === "plan")!.run!;
+  assert.match(planRun, /grep -qx 'release_smoke=true' "\$RUNNER_TEMP\/plan"/);
+  assert.match(planRun, /bash scripts\/git-history\.sh main/);
+  assert.match(planRun, /build_number=\$\(git rev-list --count HEAD\)/);
+
+  const restore = planSteps.find((s) => s.id === "full-pack-seed")!;
+  assert.equal(restore.uses, "actions/cache/restore@v6");
+  assert.equal(restore.with?.path, ".git-pack-seed");
+  assert.equal(restore.with?.enableCrossOsArchive, true);
+  assert.equal(restore.with?.["restore-keys"], "pion-full-pack-seed-v1-");
+  assert.equal(restore["continue-on-error"], true);
+  assert.equal(restore.if, "github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' && steps.plan.outputs.check_linux == 'false'");
+
+  const keyStep = planSteps.find((s) => s.id === "full-pack-seed-key")!;
+  const checkStep = planSteps.find((s) => s.id === "full-pack-seed-check")!;
+  const buildStep = planSteps.find((s) => s.id === "full-pack-seed-build")!;
+  const saveStep = planSteps.find((s) => s.uses === "actions/cache/save@v6" && s.with?.path === ".git-pack-seed")!;
+  for (const [label, step] of [["key", keyStep], ["check", checkStep], ["build", buildStep], ["save", saveStep]] as const) {
+    assert.ok(step, `missing full-pack-seed ${label} step`);
+    assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, label);
+    assert.match(step.if ?? "", /github\.event_name == 'schedule'/, label);
+  }
+  assert.equal(buildStep.run?.trim(), "bash scripts/build-full-pack-seed.sh");
+  assert.equal(checkStep.with?.["lookup-only"], true);
+  assert.equal(saveStep.with?.key, "${{ steps.full-pack-seed-key.outputs.key }}");
+  const buildScript = readFileSync(join(import.meta.dirname, "../scripts/build-full-pack-seed.sh"), "utf8");
+  assert.doesNotMatch(buildScript, /\bgit\s+(?:-C\s+\S+\s+)?gc\b/);
+  assert.match(buildScript, /gc\.auto 0/);
+
+  // Verify plan-inline-guards.sh seeded path: 0 missing (no lazy fetch, no fetch), >0 missing (delta sparse-checkout retry).
+  const repoRoot = join(import.meta.dirname, "..");
+  for (const [label, missingOut, failFirst] of [["zero-missing", "aaa\nbbb\n", false], ["delta-missing", "aaa\n?ccc\n", true]] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "plan-seeded-"));
+    try {
+      const seedDir = join(dir, "seed");
+      const packDir = join(dir, "packs");
+      const runnerTemp = join(dir, "tmp");
+      mkdirSync(seedDir, { recursive: true });
+      mkdirSync(packDir, { recursive: true });
+      mkdirSync(runnerTemp, { recursive: true });
+      writeFileSync(join(seedDir, "pack-test.pack"), "p");
+      writeFileSync(join(seedDir, "pack-test.idx"), "i");
+      const traceFile = join(dir, "trace");
+      const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
+        source scripts/plan-inline-guards.sh
+        sleep() { :; }
+        timeout() { shift 3; "$@"; }
+        git() {
+          if [ "$1" = rev-parse ] && [ "$2" = --git-path ]; then echo "$PACK_DIR"; return 0; fi
+          if [ "$1" = rev-list ]; then printf '%b' "$MISSING_OUT"; return 0; fi
+          if [ "$1" = -c ]; then
+            while [ "\${1:-}" = -c ]; do shift 2; done
+            if [ "$1" = fetch ]; then echo fetch >> "$TRACE"; return 9; fi
+            if [ "$1" = sparse-checkout ] && [ "$2" = disable ]; then
+              echo "sparse:lazy=\${GIT_NO_LAZY_FETCH:-}" >> "$TRACE"
+              if [ "$FAIL_FIRST" = true ] && [ ! -e "$RUNNER_TEMP/retried" ]; then
+                : > "$RUNNER_TEMP/retried"
+                return 1
+              fi
+              return 0
+            fi
+          fi
+          return 0
+        }
+        sh() { echo "check:$*" >> "$TRACE"; return 0; }
+        plan_guards_start true false
+        plan_guards_finish base..head
+      `], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: { ...process.env, SEED_DIR: seedDir, PACK_DIR: packDir, RUNNER_TEMP: runnerTemp, MISSING_OUT: missingOut, FAIL_FIRST: String(failFirst), TRACE: traceFile },
+      });
+      assert.equal(r.status, 0, `${label}: ${r.stdout}\n${r.stderr}`);
+      assert.equal(existsSync(seedDir), false, `${label}: seed dir cleaned`);
+      assert.equal(existsSync(join(packDir, "pack-test.pack")), true, `${label}: pack copied`);
+      assert.equal(existsSync(join(packDir, "pack-test.idx")), true, `${label}: idx copied`);
+      assert.equal(existsSync(join(packDir, "pack-test.promisor")), true, `${label}: promisor written`);
+      const trace = readFileSync(traceFile, "utf8").trim().split("\n");
+      assert.ok(!trace.includes("fetch"), `${label}: must not run full tree-fetch`);
+      if (label === "zero-missing") {
+        assert.deepEqual(trace, ["sparse:lazy=1", "check:scripts/check.sh full base..head"]);
+      } else {
+        assert.deepEqual(trace, ["sparse:lazy=", "sparse:lazy=", "check:scripts/check.sh full base..head"]);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

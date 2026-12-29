@@ -1351,6 +1351,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/app-station.ts",
     "scripts/beta-deadline-test.sh",
     "scripts/brand-words.allow",
+    "scripts/build-full-pack-seed.sh",
     "scripts/build-git-pack-seed.sh",
     "scripts/build-ui-pack-seed.sh",
     "scripts/build-sw.mjs",
