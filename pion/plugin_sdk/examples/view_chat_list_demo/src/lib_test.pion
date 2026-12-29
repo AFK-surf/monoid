@@ -120,7 +120,7 @@ test "view_chat_list_demo: 200 distinct stations cap at 16 columns with overflow
   ])
   let out = hh.call(proto::OP_UI_DATA, req)
   ck(out.is_done(), "done")
-  let tree = hh.ui_tree.unwrap()
+  let tree = hh.ui_trees[0]
   let text = proto::json_text(tree)
   ck(text.contains("显示 200/1000"), "window badge reflects 200/1000: " + text)
   let children = proto::jarr(tree, "children")

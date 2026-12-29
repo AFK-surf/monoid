@@ -77,25 +77,25 @@ test "api gate: an agent's package none of whose surfaces runs here is not asked
   ck(ask_rows(db, "SELECT COUNT(*) AS n FROM plugin_asks") == 0, "nothing kept")
   // Unshipped view-only (`views.chat_list` has no shipped host yet) must be refused by ask_install.
   let chat_list_only =
-    "{\"schema\":\"monoid-plugin-v1\",\"id\":\"acme.chat-list-only\",\"name\":\"Chat List\",\"version\":\"0.1.0\"," +
-    "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
-    "\"contributes\":{\"views\":[{\"id\":\"cl\",\"title\":\"CL\",\"slot\":\"chat_list\"}]}," +
-    "\"apiVersions\":{\"views.chat_list\":\"v1alpha1\"}}"
+  "{\"schema\":\"monoid-plugin-v1\",\"id\":\"acme.chat-list-only\",\"name\":\"Chat List\",\"version\":\"0.1.0\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
+  "\"contributes\":{\"views\":[{\"id\":\"cl\",\"title\":\"CL\",\"slot\":\"chat_list\"}]}," +
+  "\"apiVersions\":{\"views.chat_list\":\"v1alpha1\"}}"
   refused(ask_install(db, d, WS, "s1", chat_list_only, w, "r", T0), "api_unsupported_point", "unshipped views.chat_list alone")
   ck(ask_rows(db, "SELECT COUNT(*) AS n FROM plugin_asks") == 0, "unshipped view-only kept nothing")
   // Shipped app-view-only (`views.sidebar_applet`) is still delegated to the app and accepted.
   let sidebar_only =
-    "{\"schema\":\"monoid-plugin-v1\",\"id\":\"acme.sidebar-only\",\"name\":\"Sidebar\",\"version\":\"0.1.0\"," +
-    "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
-    "\"contributes\":{\"views\":[{\"id\":\"sb\",\"title\":\"SB\",\"slot\":\"sidebar_applet\"}]}," +
-    "\"apiVersions\":{\"views.sidebar_applet\":\"v1alpha1\"}}"
+  "{\"schema\":\"monoid-plugin-v1\",\"id\":\"acme.sidebar-only\",\"name\":\"Sidebar\",\"version\":\"0.1.0\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
+  "\"contributes\":{\"views\":[{\"id\":\"sb\",\"title\":\"SB\",\"slot\":\"sidebar_applet\"}]}," +
+  "\"apiVersions\":{\"views.sidebar_applet\":\"v1alpha1\"}}"
   let _ = must(ask_install(db, d, WS, "s1", sidebar_only, w, "r", T0), "shipped sidebar view-only accepted")
   // Mixed package (`views.chat_list` + runnable station `tools`) is accepted because its tool runs here.
   let mixed =
-    "{\"schema\":\"monoid-plugin-v1\",\"id\":\"acme.mixed-chat-list\",\"name\":\"Mixed\",\"version\":\"0.1.0\"," +
-    "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
-    "\"contributes\":{\"views\":[{\"id\":\"cl\",\"title\":\"CL\",\"slot\":\"chat_list\"}],\"tools\":[{\"name\":\"ping\",\"description\":\"Pings.\"}]}," +
-    "\"apiVersions\":{\"views.chat_list\":\"v1alpha1\",\"tools\":\"v1.0\"}}"
+  "{\"schema\":\"monoid-plugin-v1\",\"id\":\"acme.mixed-chat-list\",\"name\":\"Mixed\",\"version\":\"0.1.0\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
+  "\"contributes\":{\"views\":[{\"id\":\"cl\",\"title\":\"CL\",\"slot\":\"chat_list\"}],\"tools\":[{\"name\":\"ping\",\"description\":\"Pings.\"}]}," +
+  "\"apiVersions\":{\"views.chat_list\":\"v1alpha1\",\"tools\":\"v1.0\"}}"
   let _ = must(ask_install(db, d, WS, "s1", mixed, w, "r", T0), "mixed unshipped view + runnable tool accepted")
   let _ = must(ask_install(db, d, WS, "s1", vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, "r", T0), "v2.0 asked")
   db.close()

@@ -219,7 +219,10 @@ fn on_data(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   let state = proto::jget(req, "state").unwrap_or(proto::Json::Null)
   let g = group_by_of(state)
   let chats = chats_of(req)
-  let total = proto::jint(req, "totalChats").map(fn(n) { n.to_int() }).unwrap_or(chats.length())
+  let total = match proto::jint(req, "totalChats") {
+    Some(n) => n.to_int()
+    None => chats.length()
+  }
   let truncated = proto::jbool(req, "truncated").unwrap_or(chats.length() > MAX_WINDOW_CHATS)
   let fx = sdk::effects()
   fx.ui_tree(render_tree_windowed(g, chats, total, truncated))
