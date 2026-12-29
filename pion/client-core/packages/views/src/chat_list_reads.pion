@@ -345,6 +345,7 @@ fn RowsMemo::list_for(self : RowsMemo, key : String) -> ListReads {
   match self.lists.get(key) { Some(list) => return list; None => () }
   let list = ListReads::new()
   if self.list_keys.length() == 8 {
+    if self.lists.get(self.list_keys[self.next_list]) is Some(old) && old.opener_keys.length() > 0 { self.evicted_opener = true }
     self.lists.remove(self.list_keys[self.next_list])
     self.list_keys[self.next_list] = key
     self.next_list = (self.next_list + 1) % 8

@@ -230,6 +230,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.linked_meta_asks.inflight.clear()
   self.linked_meta_asks.failed.clear()
   self.subchats_deps.clear()
+  self.history_lm_deps.clear()
   self.profile_pace_reads.clear()
   self.pace_slots.clear()
   self.link_cards.clear()

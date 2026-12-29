@@ -184,6 +184,9 @@ pub struct DrawReads {
   mut opened_summary_stations : Map[String, Bool]
   mut opened_summary : Map[String, Bool]
   mut opened : NamedFacts
+  mut opened_missing : Map[String, Bool]
+  mut opened_missing_id : Int64
+  mut opened_missing_gen : Int64
   mut opened_cache_id : Int64
   mut opened_chat_gen : Int64
   mut lineage : NamedFacts
@@ -206,7 +209,7 @@ pub struct DrawReads {
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ msg_hrefs: Map::new(), msg_drawn: Map::new(), msg_cards: Map::new(), msg_placed: Map::new(), stations: Map::new(), opened_summary: Map::new(), opened_summary_stations: Map::new(), opened: NamedFacts::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_db: None, linked_meta_guard: store::DbGuard::new([store::CHAT_LINKED_META]), held: Map::new(), originals: Map::new() }
+  DrawReads::{ msg_hrefs: Map::new(), msg_drawn: Map::new(), msg_cards: Map::new(), msg_placed: Map::new(), stations: Map::new(), opened_summary: Map::new(), opened_summary_stations: Map::new(), opened: NamedFacts::new(), opened_missing: Map::new(), opened_missing_id: -1L, opened_missing_gen: -1L, opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_db: None, linked_meta_guard: store::DbGuard::new([store::CHAT_LINKED_META]), held: Map::new(), originals: Map::new() }
 }
 
 /// The chats `targets` name, as `chat.draw`'s links (`links`: their columns alone) or `chat.with_opened`'s opened list
@@ -777,9 +780,11 @@ fn draw_message_fields(m : core_bus::TypedChatMessage, lang : String, patches : 
         }
         if la.length() > 0 { Some(core_bus::Rows::of(la)) } else { None }
       } else { None }
+      let resolved = views::chat_title_candidate(c.title)
       arr.push(core_bus::TypedLinkedChat::{
         href: link.href,
-        title: views::chat_title_or_new(c.title, lang),
+        title: match resolved { Some(t) => t; None => views::chat_untitled(lang) },
+        untitled: if resolved.is_some() { None } else { Some(true) },
         archived: if c.archived { Some(true) } else { None },
         note: if c.archived { Some(i18n::tr(lang, "core-views.search.archived")) } else { None },
         thread: match c.thread { Some(t) => Some(t.to_int64()); None => None },

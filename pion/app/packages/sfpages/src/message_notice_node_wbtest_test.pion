@@ -972,3 +972,24 @@ test "a picture of the chat offers nothing: each notice a fact, what its agent w
   if nt_drawn(t) != words + " | 四项都查完了，等你确认上线时间。" { panic("drawn: " + nt_drawn(t)) }
   if t.all(.Button).length() != 0 { panic("something to press in a picture") }
 }
+
+///|
+test "opened_chat_target and chat_link_title_of prefer link text over untitled fallback but keep explicit 新对话 title" {
+  let href = "https://app.still.fail/o/ws1/st1/s-sub"
+  let with_label = "已创建对话：[真实标题](\{href})"
+  let bare_notice = "已创建对话：\{href}"
+  let untitled_lc = core_bus::TypedLinkedChat::{ href, title: "新对话", untitled: Some(true), archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None }
+  let named_new_lc = core_bus::TypedLinkedChat::{ href, title: "新对话", untitled: Option::None, archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None }
+
+  let m_untitled_label = sfbase::Message::{ ..nt_msg(words=with_label), text: with_label, chats: [untitled_lc] }
+  let m_untitled_bare = sfbase::Message::{ ..nt_msg(words=bare_notice), text: bare_notice, chats: [untitled_lc] }
+  let m_named_new = sfbase::Message::{ ..nt_msg(words=with_label), text: with_label, chats: [named_new_lc] }
+
+  if opened_chat_target(m_untitled_label).1 != "真实标题" { panic("untitled notice should prefer link label, got: " + opened_chat_target(m_untitled_label).1) }
+  if opened_chat_target(m_untitled_bare).1 != "新对话" { panic("untitled bare notice should fall back to 新对话, got: " + opened_chat_target(m_untitled_bare).1) }
+  if opened_chat_target(m_named_new).1 != "新对话" { panic("explicitly named 新对话 must be kept, got: " + opened_chat_target(m_named_new).1) }
+
+  if chat_link_title_of(m_untitled_label, href) != "真实标题" { panic("chat_link_title_of untitled should prefer link label, got: " + chat_link_title_of(m_untitled_label, href)) }
+  if chat_link_title_of(m_untitled_bare, href) != "新对话" { panic("chat_link_title_of bare untitled should fall back to 新对话, got: " + chat_link_title_of(m_untitled_bare, href)) }
+  if chat_link_title_of(m_named_new, href) != "新对话" { panic("chat_link_title_of explicit 新对话 must be kept, got: " + chat_link_title_of(m_named_new, href)) }
+}

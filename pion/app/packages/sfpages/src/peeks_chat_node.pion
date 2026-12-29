@@ -166,7 +166,7 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
     match s {
       ChatShows::Archived => {
         let l = fn() {
-          linked().unwrap_or(core_bus::TypedLinkedChat::{ href: "", title: "", archived: Some(true), note: Option::None, thread: Option::None, agents: Option::None })
+          linked().unwrap_or(core_bus::TypedLinkedChat::{ href: "", title: "", untitled: Option::None, archived: Some(true), note: Option::None, thread: Option::None, agents: Option::None })
         }
         let has_note = fn() {
           let note = l().note.unwrap_or("")
@@ -181,7 +181,15 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
         }
         sfbase::peek_rich_node(b, fn(rich) {
           // (the core's title, never empty once its link is read (`titles_view.pion`); its link's own label till then)
-          let head = fn() { if l().title != "" { l().title } else { link_label() } }
+          let head = fn() {
+            if l().untitled != Some(true) && l().title != "" {
+              l().title
+            } else if link_label() != "" {
+              link_label()
+            } else {
+              l().title
+            }
+          }
           sfbase::peek_chat_head_node(rich, head, loc="src/sfpages/peeks_chat_node.pion@stillfail")
           sfbase::peek_chat_where_node(rich, fn() { true }, fn() { false }, fn() { "" }, fn() { "" }, fn() { "" }, archived=fn() { true }, archived_words=fn() { sf::t("android-chat.search.archived") }, at_bottom=fn() { !has_note() && message() is None })
           rich.show(has_note, fn(n) { sfbase::peek_excerpt_node(n, fn() { l().note.unwrap_or("") }, loc="src/sfpages/peeks_chat_node.pion@stillfail") }, loc="src/sfpages/peeks_chat_node.pion@stillfail")
@@ -227,7 +235,7 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
             }
             _ => Option::None
           }
-        }, src, scope_)
+        }, src, scope_, link_label=link_label)
       }
     }
   }, loc="src/sfpages/peeks_chat_node.pion@stillfail")
@@ -241,7 +249,8 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
 /// chat an agent opened was handed (its first message); at its foot its agents, each its maker's mark and its model as
 /// the core names it (`agentText`). At work with nothing it stands at to say, its mark leaves its title for its agents'
 /// first line's end, saying it works.
-fn chat_card_of_node(parent : view::View, item : () -> sfbase::ChatItem, archived : () -> Bool, elsewhere : () -> Bool, history : () -> Bool, message : () -> Option[(String, Double, Double)], src : sfbase::Source, scope_ : String) -> Unit {
+fn chat_card_of_node(parent : view::View, item : () -> sfbase::ChatItem, archived : () -> Bool, elsewhere : () -> Bool, history : () -> Bool, message : () -> Option[(String, Double, Double)], src : sfbase::Source, scope_ : String, link_label? : () -> String) -> Unit {
+  let link_label = match link_label { Some(v) => v, None => fn() { "" } }
   sfbase::peek_rich_node(parent, fn(rich) {
     let tone = fn() { sfbase::row_tone(item()) }
     // (where it stands: what it waits on, its card)
@@ -277,7 +286,11 @@ fn chat_card_of_node(parent : view::View, item : () -> sfbase::ChatItem, archive
     // (at work with nothing it stands at to say, its agents named: its mark at their first line's end, saying it works;
     // else by its title, as ever; none archived, as chat_mark's 0)
     let working = fn() { !archived() && tone() == "busy" && stands() == "" && agents().length() > 0 }
-    sfbase::peek_chat_head_node(rich, fn() { item().title }, marked=fn() { !archived() && !working() && ((match tone() { "busy" | "waiting" | "done" | "alert" | "wait" => true, _ => false })) }, mark=fn(m) { chat_mark_node(m, tone) }, ago=fn() { item().ago }, loc="src/sfpages/peeks_chat_node.pion@stillfail")
+    let head = fn() {
+      let i = item()
+      if i.untitled && link_label() != "" { link_label() } else { i.title }
+    }
+    sfbase::peek_chat_head_node(rich, head, marked=fn() { !archived() && !working() && ((match tone() { "busy" | "waiting" | "done" | "alert" | "wait" => true, _ => false })) }, mark=fn(m) { chat_mark_node(m, tone) }, ago=fn() { item().ago }, loc="src/sfpages/peeks_chat_node.pion@stillfail")
     sfbase::peek_chat_where_node(rich, fn() { archived() || elsewhere() || history() }, elsewhere, fn() { item().station_emoji }, fn() { item().station_icon }, fn() { if elsewhere() { item().station_name } else { "" } }, archived=archived, archived_words=fn() { sf::t("android-chat.search.archived") }, history=history, history_words=fn() { sf::t("web-main.chatRef.previewHistory") }, at_bottom=fn() { message() is Option::None && said() == "" && agents().length() == 0 })
     message_said_node(rich, src, scope_, message)
     rich.show(fn() { message() is Option::None && said() != "" }, fn(e) { sfbase::peek_excerpt_node(e, said, loc="src/sfpages/peeks_chat_node.pion@stillfail") }, loc="src/sfpages/peeks_chat_node.pion@stillfail")

@@ -99,8 +99,12 @@ fn chat_link_title_in(text : String, href : String) -> String {
 ///|
 /// The title a chat link `href` of message `m` is copied with: the core's for a bare one, else its mention's words.
 fn chat_link_title_of(m : sfbase::Message, href : String) -> String {
-  match chat_title_of(m)(href) {
-    Some(title) => title
+  match m.linked(href) {
+    Some(l) if l.untitled != Some(true) && l.title != "" => l.title
+    Some(l) => {
+      let in_text = chat_link_title_in(m.text, href)
+      if in_text != "" { in_text } else { l.title }
+    }
     Option::None => chat_link_title_in(m.text, href)
   }
 }

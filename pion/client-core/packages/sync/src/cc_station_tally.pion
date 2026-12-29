@@ -236,6 +236,12 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     s.now.push(("archive", self.archives_moved()))
   } else if kind == "history_threads" {
     s.now.push(("chat", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
+  } else if kind == "linked_meta_openers" {
+    let ws = self.membership.station_workspace(at, fallback_ws=self.workspace)
+    s.now.push(("chats", fn(topic : protocol::Topic) -> Bool {
+      let sc = topic_text(topic, "scope")
+      sc == "" || sc == ws
+    }))
   } else if kind == "history_catching" || kind == "counts_running" || kind == "chats_listed" {
     // In-memory counts can change placement without an overview write.
     if kind == "counts_running" { s.running_changed.push(at) }

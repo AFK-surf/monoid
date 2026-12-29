@@ -292,6 +292,152 @@ fn linked_meta_named(m : store::ChatLinkedMeta) -> store::ChatNamed {
   store::ChatNamed::{ id: m.id, marked: m.marked, json: m.json, title: m.title, thread: m.thread, archived: m.archived, mine: false, creator: None }
 }
 
+/// Current `chat_linked_meta` table generation, or `-1` before the table is verified or when the cache is untrusted.
+fn ClientCore::linked_meta_gen_now(self : ClientCore) -> Int64 {
+  if !self.db.verified_tables.contains(store::CHAT_LINKED_META) || !self.linked_meta_asks.kept.settle(self.db) {
+    return -1L
+  }
+  self.linked_meta_asks.kept.guard_.gen_at(0)
+}
+
+/// Read-only local `chat_linked_meta` fallback for targets missing from `found`. Never initiates network requests.
+fn ClientCore::linked_meta_named_fallback(
+  self : ClientCore,
+  pairs : Array[(String, String)],
+  found : Map[String, store::ChatNamed],
+  failed : Option[Array[Bool]] = None,
+) -> Option[Map[String, store::ChatNamed]] {
+  if pairs.length() == 0 || !self.db.verified_tables.contains(store::CHAT_LINKED_META) {
+    return None
+  }
+  let ask : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for p in pairs {
+    let k = p.0 + "\u{1}" + p.1
+    if !found.contains(k) && !seen.contains(k) {
+      seen.set(k, true)
+      ask.push(p)
+    }
+  }
+  if ask.length() == 0 {
+    return None
+  }
+  let kept = match self.linked_meta_kept_read(ask) {
+    Some(m) => m
+    None => {
+      match failed {
+        Some(f) => f[0] = true
+        None => ()
+      }
+      return None
+    }
+  }
+  let mut out : Option[Map[String, store::ChatNamed]] = None
+  for p in ask {
+    let k = p.0 + "\u{1}" + p.1
+    match kept.get(k) {
+      Some(Some(lm)) if lm.found => {
+        let map = match out {
+          Some(m) => m
+          None => {
+            let m : Map[String, store::ChatNamed] = Map::new()
+            out = Some(m)
+            m
+          }
+        }
+        map.set(k, linked_meta_named(lm))
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn linked_meta_hit(fb : Option[Map[String, store::ChatNamed]], key : String) -> Option[store::ChatNamed] {
+  match fb {
+    Some(m) => m.get(key)
+    None => None
+  }
+}
+
+/// Read-only local `chat_linked_meta` titles for `(station, id)` pairs, resolving `station_now_cached`,
+/// `linked_threads_now` and `moved_stations_cached` first. Keyed by each original `station \u{1} id`;
+/// skips blank or `found == false` rows. When `deps_out` is given, records each resolved `station \u{1} id`
+/// key queried in `chat_linked_meta`.
+fn ClientCore::linked_meta_titles_resolved(
+  self : ClientCore,
+  pairs : Array[(String, String)],
+  deps_out~ : Option[Map[String, Bool]] = None,
+) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  if pairs.length() == 0 || !self.db.verified_tables.contains(store::CHAT_LINKED_META) {
+    return out
+  }
+  let st_cache : Map[String, String] = Map::new()
+  let origins : Array[(String, String)] = []
+  let resolved_first : Array[(String, String, String)] = []
+  for p in pairs {
+    let st1 = match st_cache.get(p.0) {
+      Some(s) => s
+      None => match self.station_now_cached(p.0) {
+        sql::SqlResult::Ok(s) => { st_cache.set(p.0, s); s }
+        sql::SqlResult::Err(_) => { st_cache.set(p.0, p.0); p.0 }
+      }
+    }
+    resolved_first.push((p.0 + "\u{1}" + p.1, st1, p.1))
+    origins.push((st1, p.1))
+  }
+  let by_thread = self.linked_threads_now(resolved_first)
+  let moved = self.moved_stations_cached(origins)
+  let ask : Array[(String, String)] = []
+  let ask_seen : Map[String, Bool] = Map::new()
+  let mapped : Array[(String, String)] = []
+  for item in resolved_first {
+    let orig_k = item.1 + "\u{1}" + item.2
+    let (st, id) = match by_thread.get(orig_k) {
+      Some(pair) => pair
+      None => (moved.get(orig_k).unwrap_or(item.1), item.2)
+    }
+    if !self.can_read_station_key(st, "chats:" + st) {
+      continue
+    }
+    let tk = st + "\u{1}" + id
+    mapped.push((item.0, tk))
+    if !ask_seen.contains(tk) {
+      ask_seen.set(tk, true)
+      ask.push((st, id))
+      match deps_out {
+        Some(d) => d.set(tk, true)
+        None => ()
+      }
+    }
+  }
+  if ask.length() == 0 {
+    return out
+  }
+  match self.linked_meta_kept_read(ask) {
+    Some(kept) => {
+      for m in mapped {
+        match kept.get(m.1) {
+          Some(Some(lm)) if lm.found => {
+            if views::chat_title_candidate(lm.title) is Some(t) {
+              out.set(m.0, t)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+/// Read-only local `chat_linked_meta` title for one `(station, id)` if `found` is true and the title is non-blank.
+fn ClientCore::linked_meta_title_at(self : ClientCore, station : String, id : String, deps_out~ : Option[Map[String, Bool]] = None) -> Option[String] {
+  self.linked_meta_titles_resolved([(station, id)], deps_out=deps_out).get(station + "\u{1}" + id)
+}
+
 /// What a station's row of chat `id` says as `chat_linked_meta` keeps it, as of `at`.
 /// Unresolved titles are stored as `Some("")` so legacy `NULL` rows stay distinguishable for self-healing.
 fn linked_meta_of_row(r : base_codec::Json, id : String, at : Int64, lang : String) -> store::ChatLinkedMeta {
@@ -533,30 +679,82 @@ fn ClientCore::linked_meta_fetched(
   }
 }
 
-/// Draws again the chat pages whose links name one of station `st`'s chats `ids` (a page is kept by its thread: a chat
-/// not made yet draws no links).
+/// Draws again active `chat` pages (`linked`, `lineage`, `opened`, `opened_missing`), `chatSubchats`,
+/// `history` subscriptions matching their recorded `history_lm_deps`, and `chats` lists whose cached
+/// `opener_keys` name `(st, id)` (emitting outbox overlays for `core_runtime`-held subscriptions too).
 fn ClientCore::linked_meta_redraw(self : ClientCore, st : String, ids : Array[String]) -> Unit {
+  if ids.length() == 0 {
+    return
+  }
+  let canon_st = match self.station_now_cached(st) {
+    sql::SqlResult::Ok(s) => s
+    sql::SqlResult::Err(_) => st
+  }
+  let id_set : Map[String, Bool] = Map::new()
+  let key_set : Map[String, Bool] = Map::new()
+  for id in ids {
+    id_set.set(id, true)
+    key_set.set(st + "\u{1}" + id, true)
+    if canon_st != st { key_set.set(canon_st + "\u{1}" + id, true) }
+  }
   let touched : Map[String, Bool] = Map::new()
   for pk in self.chat_pages.keys() {
     let page = match self.chat_pages.get(pk) { Some(p) => p; None => continue }
     for id in ids {
-      if page.draw.linked.holds(st + "\u{1}" + id) {
+      let k = st + "\u{1}" + id
+      let ck = canon_st + "\u{1}" + id
+      if page.draw.linked.holds(k) || page.draw.lineage.holds(k) || page.draw.opened.holds(k) || page.draw.opened_missing.contains(k) ||
+      (ck != k && (page.draw.linked.holds(ck) || page.draw.lineage.holds(ck) || page.draw.opened.holds(ck) || page.draw.opened_missing.contains(ck))) {
         touched.set(pk, true)
         break
       }
     }
   }
-  if touched.length() == 0 {
-    return
+  for pk in touched.keys() {
+    let sep = pk.index_of("\u{1}")
+    if sep > 0 {
+      let page_st = pk.slice(0, sep)
+      let page_th = pk.slice(sep + 1, pk.length())
+      self.outbox.tell(CoreEvent::OverlayApplied(page_st, "thread:" + page_th, "chat_window"))
+    }
   }
   for sub in self.router.active_subs_snapshot() {
     let (sid, t) = sub
-    if t.name != "chat" {
-      continue
-    }
-    let hit = match self.chat_sub_resolved_target(sid) {
-      Some((rs, Some(th))) => touched.contains(chat_page_key(rs, th))
-      _ => false
+    let hit = if t.name == "chat" {
+      match self.chat_sub_resolved_target(sid) {
+        Some((rs, Some(th))) => touched.contains(chat_page_key(rs, th))
+        _ => false
+      }
+    } else if t.name == "chatSubchats" {
+      match self.subchats_deps.get(protocol::topic_key(t)) {
+        None => false
+        Some(deps) => {
+          let mut found = false
+          for child in deps.children {
+            if (child.0 == st || child.0 == canon_st) && id_set.contains(child.1) {
+              found = true
+              break
+            }
+          }
+          found
+        }
+      }
+    } else if t.name == "history" {
+      match self.history_lm_deps.get(protocol::topic_key(t)) {
+        None => false
+        Some(deps) => {
+          let mut found = false
+          for k in key_set.keys() {
+            if deps.contains(k) {
+              found = true
+              break
+            }
+          }
+          found
+        }
+      }
+    } else {
+      false
     }
     if !hit {
       continue
@@ -566,6 +764,14 @@ fn ClientCore::linked_meta_redraw(self : ClientCore, st : String, ids : Array[St
       Some((topic, ev)) => self.emit_sub_out(topic, ev)
       None => ()
     }
+  }
+  let mut touched_lists = self.rows_memo.touch_opener_keys(st, ids)
+  if canon_st != st && self.rows_memo.touch_opener_keys(canon_st, ids) {
+    touched_lists = true
+  }
+  if touched_lists || self.rows_memo.has_untracked_openers() {
+    self.outbox.tell(CoreEvent::OverlayApplied(st, "", "linked_meta_openers"))
+    self.refresh_chats_after_station_rows(st, [])
   }
 }
 
