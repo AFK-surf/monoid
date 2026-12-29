@@ -1374,3 +1374,14 @@ test "instant save accepts an edit before options are available" {
   let result = ch_ok(core, 1, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"session:unknown\",\"model\":\"claude-opus-5-5\",\"canSave\":true}")
   ch_must(ch_s(result, "canSave") == "false", base_codec::json_stringify(result))
 }
+
+test "board draft agyFileInput defaults off even when workspaceSettings.agyFileInput is true" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  ch_overview(core, "st1", "{\"features\":[\"sessionAgyFileInput\"],\"profiles\":[{\"id\":\"g1\",\"name\":\"Gem\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"workspaceSettings\":{\"agyFileInput\":true}}")
+  let _ = ch_ok(core, 1, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"board:b1\",\"runtime\":\"agy\",\"model\":\"gemini-4-neon\"}")
+  let view = ch_pick(core, 2, ch_st("st1"), "board:b1")
+  ch_must(ch_s(view, "agyFileInputAvailable") == "true", "board agyFileInputAvailable: " + base_codec::json_stringify(view))
+  ch_must(ch_text(view, ["draft", "agyFileInput"]) == "false", "board draft defaults off: " + base_codec::json_stringify(view))
+}

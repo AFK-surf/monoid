@@ -302,7 +302,7 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
       "  thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT," +
       "  author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT," +
       "  declared TEXT, at INTEGER NOT NULL, client TEXT, profile TEXT, runtime TEXT, options TEXT," +
-      "  card TEXT, proposal TEXT, agent_identity TEXT, change TEXT, letter TEXT, notice TEXT, from_bot INTEGER, PRIMARY KEY (thread, n)" +
+      "  card TEXT, proposal TEXT, agent_identity TEXT, change TEXT, letter TEXT, notice TEXT, from_bot INTEGER, agy_text TEXT, PRIMARY KEY (thread, n)" +
       ");",
     ),
   )
@@ -1070,6 +1070,8 @@ fn core_column_fatal_prefix(table : String, column : String) -> String {
     "handed_over vault_owners"
   } else if table == "entries" && column == "from_bot" {
     "entries from_bot"
+  } else if table == "entries" && column == "agy_text" {
+    "entries agy_text"
   } else {
     ""
   }
@@ -1632,6 +1634,7 @@ pub fn reconcile_core_schema(db : sql_db::Db) -> Result[Array[String], sql_db::S
     col_queries.push(("merged", "agent_identity"))
     col_queries.push(("merged", "letter"))
     col_queries.push(("merged", "from_bot"))
+    col_queries.push(("merged", "agy_text"))
   }
   let mut need_merged_rebuild = false
   let mut col_found : Array[Bool] = []
@@ -1642,7 +1645,8 @@ pub fn reconcile_core_schema(db : sql_db::Db) -> Result[Array[String], sql_db::S
         !col_found[merged_col_start] ||
         !col_found[merged_col_start + 1] ||
         !col_found[merged_col_start + 2] ||
-        !col_found[merged_col_start + 3]
+        !col_found[merged_col_start + 3] ||
+        !col_found[merged_col_start + 4]
       )
     }
     Err(e) =>
@@ -1800,14 +1804,15 @@ pub fn reconcile_core_schema(db : sql_db::Db) -> Result[Array[String], sql_db::S
     }
   }
 
-  // Phase 2.5: rebuild stale `merged` view once `entries` carries all four projected columns.
+  // Phase 2.5: rebuild stale `merged` view once `entries` carries all five projected columns.
   if need_merged_rebuild {
     attempted += 1
     let entries_ready = entries_created_in_phase1 || (
       entries_cols.contains("client") &&
       entries_cols.contains("agent_identity") &&
       entries_cols.contains("letter") &&
-      entries_cols.contains("from_bot")
+      entries_cols.contains("from_bot") &&
+      entries_cols.contains("agy_text")
     )
     if entries_ready {
       match with_write_tx(db, "st_reconcile_merged", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -1825,7 +1830,7 @@ pub fn reconcile_core_schema(db : sql_db::Db) -> Result[Array[String], sql_db::S
         }
       }
     } else {
-      warns.push("merged: entries lacks client/agent_identity/letter/from_bot")
+      warns.push("merged: entries lacks client/agent_identity/letter/from_bot/agy_text")
     }
   }
 
@@ -1856,7 +1861,7 @@ pub fn reconcile_core_schema(db : sql_db::Db) -> Result[Array[String], sql_db::S
   Ok(warns)
 }
 
-pub let MERGED_VIEW_SQL : String = "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter, m.from_bot FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) WHERE m.kind = 'message';"
+pub let MERGED_VIEW_SQL : String = "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter, m.from_bot, m.agy_text FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) WHERE m.kind = 'message';"
 
 /// Parse a letter heading (`来自 [title](link)：`, `From <link|title>:`, or plain title).
 /// Matches `station/src/store/schema.ts` `headedFrom`.

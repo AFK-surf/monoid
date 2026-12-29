@@ -1200,7 +1200,7 @@ pub fn project_chats(
           }
           _ => made()
         }
-        if db.verified_tables.contains("chat_row") && !row_overlaid && !entry.answered && by_source.contains(memo_key(wr.station, wr.id)) {
+        if db.verified_tables.contains("chat_row") && !row_overlaid && !entry.answered && by_source.contains(memo_key(wr.station, wr.id)) && !entry_agy_unhydrated(entry.raw_json, entry.row, lang) {
           match listed_prefixes.get(wr.station) {
             Some(prefix) => memo.queue_listed(wr, listed_key(prefix, wr, thread_opt, marks, db_unread), entry)
             None => ()

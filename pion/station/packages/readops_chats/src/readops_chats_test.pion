@@ -626,9 +626,9 @@ test "agy_file_of_last emits exact agyFile attachment metadata only for empty-te
   let valid_name = "pasted-text-a9f10000-1111-4222-8333-444444444444.txt"
   let valid_path = "/srv/w/.stillfail/uploads/" + valid_name
   let bad_name = "pasted-text-a9f10000-1111-3222-8333-444444444444.txt"
-  assert(is_agy_file_input_name(valid_name))
-  assert(!is_agy_file_input_name(bad_name))
-  assert(!is_agy_file_input_name("notes.txt"))
+  assert(readops_core::is_agy_file_input_name(valid_name))
+  assert(!readops_core::is_agy_file_input_name(bad_name))
+  assert(!readops_core::is_agy_file_input_name("notes.txt"))
   let last_ok = base_codec::json_obj([
     ("authorKind", base_codec::json_str("person")),
     ("text", base_codec::json_str("")),
@@ -654,4 +654,17 @@ test "agy_file_of_last emits exact agyFile attachment metadata only for empty-te
     ])),
   ])
   assert(agy_file_of_last(last_bad, "") is None)
+}
+
+test "readops_core::message_view and readops_views entry emit agyText when non-empty" {
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("n", base_codec::json_int(1))
+  row.set("kind", base_codec::json_str("message"))
+  row.set("author_kind", base_codec::json_str("person"))
+  row.set("author", base_codec::json_str("lin@example.com"))
+  row.set("text", base_codec::json_str(""))
+  row.set("agy_text", base_codec::json_str("hello-agy"))
+  let msg = readops_core::to_message(row)
+  assert(base_codec::json_eq(readops_core::json_val_or_null(msg, "agyText"), base_codec::json_str("hello-agy")))
+  assert(base_codec::json_eq(readops_core::json_val_or_null(msg, "text"), base_codec::json_str("")))
 }

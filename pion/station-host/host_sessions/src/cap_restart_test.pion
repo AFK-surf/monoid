@@ -145,7 +145,7 @@ fn cr_pool_new(name : String) -> CrPool {
   cr_assert_table_cols(db, "sessions", 36)
   cr_assert_table_cols(db, "threads", 24)
   cr_assert_table_cols(db, "thread_sessions", 5)
-  cr_assert_table_cols(db, "entries", 23)
+  cr_assert_table_cols(db, "entries", 24)
   cr_assert_table_cols(db, "profile_status", 5)
   cr_assert_table_cols(db, "scheduling_policy", 4)
   CrPool::{

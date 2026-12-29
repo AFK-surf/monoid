@@ -1,5 +1,5 @@
-// An Antigravity chat's messages sent as a file it reads (per-session `agyFileInput` when set, falling back to
-// device default for new chats or the workspace setting for older unset chats), 1:1 with `client/core-ts/src/agy-file-input.ts` (`AgyFileTexts`) and
+// An Antigravity chat's messages sent as a file it reads (per-session `agyFileInput` when set; new chats default off
+// unless overridden by device default, and only older unset sessions fall back to the workspace setting), 1:1 with `client/core-ts/src/agy-file-input.ts` (`AgyFileTexts`) and
 // `client/core-ts/src/views/calls.ts` (`#agyTarget`, `#asFile`): a message to such a chat goes up as a pasted text's
 // file (`local_outbox_upload.pion`), the words kept here by the path its station keeps that file at, so every page shows
 // them in its place (`views::agy_words_of`), read once of the device or the station where they are not here
@@ -28,18 +28,40 @@ struct AgyTexts {
   order : Array[String]
   /// Being read, or not to be read again this run.
   asked : Map[String, Bool]
+  /// Chats waiting for an unhydrated file: `agy_key -> (chat_id -> last_active)`.
+  waiting_chats : Map[String, Map[String, Int64]]
   mut loaded : Bool
 }
 
 fn AgyTexts::new() -> AgyTexts {
-  AgyTexts::{ texts: Map::new(), order: [], asked: Map::new(), loaded: false }
+  AgyTexts::{ texts: Map::new(), order: [], asked: Map::new(), waiting_chats: Map::new(), loaded: false }
 }
 
 fn AgyTexts::clear(self : AgyTexts) -> Unit {
   self.texts.clear()
   self.order.clear()
   self.asked.clear()
+  self.waiting_chats.clear()
   self.loaded = false
+}
+
+fn ClientCore::note_agy_waiting_chat(self : ClientCore, station : String, path : String, chat_id : String, last_active : Int64) -> Unit {
+  if chat_id.length() == 0 {
+    return
+  }
+  let k = agy_key(station, path)
+  let chats = match self.agy_texts.waiting_chats.get(k) {
+    Some(m) => m
+    None => {
+      let m : Map[String, Int64] = Map::new()
+      self.agy_texts.waiting_chats.set(k, m)
+      m
+    }
+  }
+  let prev = chats.get(chat_id).unwrap_or(0L)
+  if last_active > prev || !chats.contains(chat_id) {
+    chats.set(chat_id, if last_active > 0L { last_active } else { prev })
+  }
 }
 
 /// The name a station keeps an upload under: the last part of its path.
@@ -139,14 +161,39 @@ fn ClientCore::agy_text_put(self : ClientCore, station : String, path : String, 
       self.forget_older_things(tk)
     }
   }
-  self.rows_memo.invalidate_station(station)
-  self.pending_dirty_stations.set(station, true)
   self.opened_kept.clear()
-  if self.chat_find_kept() {
-    if store::chat_find_mark_agy(self.db, station, kept_name(path)) is sql::SqlResult::Ok(n) && n > 0 {
-      self.station_searches.find_checked = -1L
-      self.station_searches.find_left = true
+  match self.agy_texts.waiting_chats.get(key) {
+    Some(waiting) => {
+      self.agy_texts.waiting_chats.remove(key)
+      let keep_find = self.chat_find_kept()
+      let mut marked_any = false
+      for cid in waiting.keys() {
+        self.rows_memo.drop_row_preview(station, cid)
+        if self.db.verified_tables.contains("chat_row") {
+          let _ = self.db.run_typed("DELETE FROM chat_row WHERE station = ?1 AND id = ?2", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(cid)])
+        }
+        self.mark_row_dirty(station, cid)
+        if keep_find {
+          let mut la = waiting.get(cid).unwrap_or(0L)
+          if la <= 0L {
+            if store::get_chat_pinned_cols(self.db, station, cid) is sql::SqlResult::Ok(Some((_, row_la))) {
+              la = row_la
+            }
+          }
+          if la > 0L && store::chat_find_mark_one(sql::Burst::in_step(self.db), station, cid, la) is sql::SqlResult::Ok(_) {
+            marked_any = true
+          }
+        }
+      }
+      if marked_any {
+        self.station_searches.find_checked = -1L
+        self.station_searches.find_left = true
+      }
     }
+    None => ()
+  }
+  for name in ["chat", "chats", "chatThings", "chatOutline", "messagePeek", "search", "history"] {
+    self.device_touch(name)
   }
   self.push_subs_where(
     fn(topic : protocol::Topic) -> Bool {
@@ -160,18 +207,26 @@ fn ClientCore::agy_text_put(self : ClientCore, station : String, path : String, 
 }
 
 /// Resolve the owner session key for an Antigravity file path among `agents`.
+/// Accepts both top-level `{ key, workspace }` and nested `{ session: { key, workspace } }` agent entries.
 fn agy_owner_session(agents : Array[base_codec::Json], path : String) -> Option[String] {
+  let agent_obj = fn(a : base_codec::Json) -> base_codec::Json {
+    match base_codec::json_get(a, "session") {
+      Some(s) if s is base_codec::Json::Obj(_) => s
+      _ => a
+    }
+  }
   for i in 0..<agents.length() {
-    let ws = match base_codec::json_get(agents[i], "workspace") {
+    let a = agent_obj(agents[i])
+    let ws = match base_codec::json_get(a, "workspace") {
       Some(base_codec::Json::Str(w)) => w
       _ => "\u{0}"
     }
     if path.starts_with(ws + "/") {
-      return cj_string(agents[i], "key")
+      return cj_string(a, "key")
     }
   }
   if agents.length() > 0 {
-    return cj_string(agents[0], "key")
+    return cj_string(agent_obj(agents[0]), "key")
   }
   None
 }
@@ -212,6 +267,11 @@ fn ClientCore::resolve_agy_entry(
     }
     rest.push(atts[i])
   }
+  match base_codec::json_get(raw, "agyText") {
+    Some(base_codec::Json::Str(words)) if words.length() > 0 =>
+    return (present::cj_with(present::cj_with(raw, "text", base_codec::json_str(words)), "attachments", base_codec::json_arr(rest)), false)
+    _ => ()
+  }
   match self.agy_text_of(st, path) {
     Some(words) => (present::cj_with(present::cj_with(raw, "text", base_codec::json_str(words)), "attachments", base_codec::json_arr(rest)), false)
     None => {
@@ -230,6 +290,8 @@ fn ClientCore::agy_text_of_last(
   agents : Array[base_codec::Json],
   thread : Option[Int],
   last_obj : base_codec::Json,
+  chat_id~ : String = "",
+  last_active~ : Int64 = 0L,
 ) -> Option[(String, Bool)] {
   match present::cj_text(last_obj, "authorKind") {
     Some(k) if k != "person" => return None
@@ -282,6 +344,7 @@ fn ClientCore::agy_text_of_last(
   match self.agy_text_of(st, path) {
     Some(words) => Some((words, false))
     None => {
+      self.note_agy_waiting_chat(st, path, chat_id, last_active)
       self.agy_text_wanted(st, path, agy_owner_session(agents, path))
       Some(("", true))
     }
@@ -289,7 +352,13 @@ fn ClientCore::agy_text_of_last(
 }
 
 /// Resolve hydrated text for a chat record JSON's `last` message (returns `Some(words)` only when hydrated).
-fn ClientCore::resolve_agy_last_text(self : ClientCore, st : String, raw : base_codec::Json) -> Option[String] {
+fn ClientCore::resolve_agy_last_text(
+  self : ClientCore,
+  st : String,
+  raw : base_codec::Json,
+  chat_id~ : String = "",
+  last_active~ : Int64 = 0L,
+) -> Option[String] {
   let last_obj = match base_codec::json_get(raw, "last") {
     Some(l) => l
     None => return None
@@ -299,16 +368,35 @@ fn ClientCore::resolve_agy_last_text(self : ClientCore, st : String, raw : base_
     Some(n) if n >= 1.0 && n == n.floor() => Some(n.to_int())
     _ => None
   }
-  match self.agy_text_of_last(st, agents, th, last_obj) {
+  let cid = if chat_id.length() > 0 {
+    chat_id
+  } else {
+    cj_string(raw, "id").unwrap_or(cj_string(raw, "key").unwrap_or(cj_string(raw, "session").unwrap_or("")))
+  }
+  let la = if last_active > 0L {
+    last_active
+  } else {
+    match present::cj_num(raw, "lastActiveAt") {
+      Some(n) if n > 0.0 => n.to_int64()
+      _ => 0L
+    }
+  }
+  match self.agy_text_of_last(st, agents, th, last_obj, chat_id=cid, last_active=la) {
     Some((words, false)) => Some(words)
     _ => None
   }
 }
 
 /// Return `raw` with `last.text` hydrated when its last message is a cached Antigravity file input.
-fn ClientCore::with_agy_last_row(self : ClientCore, st : String, raw : base_codec::Json) -> base_codec::Json {
+fn ClientCore::with_agy_last_row(
+  self : ClientCore,
+  st : String,
+  raw : base_codec::Json,
+  chat_id~ : String = "",
+  last_active~ : Int64 = 0L,
+) -> base_codec::Json {
   views::with_agy_last_text(st, raw, fn(s : String, r : base_codec::Json) -> Option[String] {
-    self.resolve_agy_last_text(s, r)
+    self.resolve_agy_last_text(s, r, chat_id~, last_active~)
   })
 }
 
@@ -419,6 +507,14 @@ fn ClientCore::agy_texts_drop_stations(self : ClientCore, ws : String, stations 
   for i in 0..<asked.length() {
     if asked[i].starts_with(ws + "/") {
       t.asked.remove(asked[i])
+    }
+  }
+  let waiting_keys = t.waiting_chats.keys()
+  for i in 0..<waiting_keys.length() {
+    let at = waiting_keys[i].index_of("\u{0}")
+    let st = if at >= 0 { waiting_keys[i].slice(0, at) } else { waiting_keys[i] }
+    if stations.contains(st) || st.starts_with(ws + "/") {
+      t.waiting_chats.remove(waiting_keys[i])
     }
   }
   if any {

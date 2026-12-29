@@ -268,6 +268,43 @@ fn RowsMemo::drop_memo_key(self : RowsMemo, scoped_key : String) -> Unit {
   if n <= 1 { self.memo_dks.remove(dk) } else { self.memo_dks.set(dk, n - 1) }
 }
 
+/// True when a row carries `last.agyFile` and its projected preview is still the unhydrated file placeholder.
+fn entry_agy_unhydrated(raw_json : String, row : core_bus::TypedChatItem, lang : String) -> Bool {
+  if !raw_json.contains("\"agyFile\"") { return false }
+  match row.last {
+    Some(l) => l.preview == i18n::tr(lang, "core-views.file")
+    None => false
+  }
+}
+
+/// Drop cached row entries for `(station, id)` across all workspace scopes and clear cached list bodies
+/// touching `station` (preserving `window`, `counts`, `group_sums`, and all other rows' memos).
+pub fn RowsMemo::drop_row_preview(self : RowsMemo, station : String, id : String) -> Unit {
+  let dk = memo_key(station, id)
+  if self.memo_dks.get(dk).unwrap_or(0) > 0 {
+    let suffix = "\u{01}" + dk
+    let gone : Array[String] = []
+    for k in self.rows.keys() {
+      if k.ends_with(suffix) { gone.push(k) }
+    }
+    for k in gone {
+      self.rows.remove(k)
+      self.drop_memo_key(k)
+      self.lru_gen.remove(k)
+    }
+  }
+  self.record_touch(station, id)
+  for key in self.list_keys {
+    if self.lists.get(key) is Some(list) {
+      match list.query {
+        Some(q) if q.stations.contains(station) => { list.made = None; list.body = None; list.clear_told() }
+        None => { list.made = None; list.body = None; list.clear_told() }
+        _ => ()
+      }
+    }
+  }
+}
+
 /// Handle direct `touch_row` calls without `row_told`:
 /// Contract: direct `touch_row` (without `row_told`) is ONLY for archived keys
 /// (e.g. `sync/src/cc_station_hooks.pion`); active row writes must go through `row_told`

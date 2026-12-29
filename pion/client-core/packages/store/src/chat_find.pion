@@ -1121,17 +1121,6 @@ pub fn chat_find_all_made(db : sql::Sql, key : String) -> Bool {
   }
 }
 
-/// Mark any live `chat_find` rows on `station` whose `chat.json` references `agy_name` dirty so searches re-index them.
-pub fn chat_find_mark_agy(db : sql::Sql, station : String, agy_name : String) -> sql::SqlResult[Int] {
-  if agy_name.length() == 0 {
-    return sql::SqlResult::Ok(0)
-  }
-  db.run_typed(
-    "UPDATE chat_find SET key = '' WHERE station = ?1 AND key <> '' AND id IN (SELECT id FROM chat WHERE station = ?1 AND archived = 0 AND json LIKE ?2)",
-    params=[sql::SqlParam::Text(station), sql::SqlParam::Text("%" + agy_name + "%")],
-  )
-}
-
 /// The records of `owners` as a search shows them (`SearchChatHit`), in one statement by their keys.
 pub fn chat_find_records(db : sql::Sql, owners : Array[(String, String)]) -> sql::SqlResult[Array[SearchChatHit]] {
   if owners.length() == 0 { return sql::SqlResult::Ok([]) }

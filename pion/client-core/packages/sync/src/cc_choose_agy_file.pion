@@ -186,6 +186,7 @@ fn ClientCore::panel_agy_file_state(
   can_context : Bool,
   is_new : Bool,
   is_preset : Bool,
+  is_board : Bool,
   bound_model : Bool,
   draft : base_codec::Json,
   value : base_codec::Json,
@@ -195,11 +196,11 @@ fn ClientCore::panel_agy_file_state(
     Some(a) => a.offers(mid, on_name, "agyFileInput", lang)
     None => store::station_has_agy_file_input(overview)
   }
-  let needs_ws = available && !is_new && !is_preset
+  let needs_ws = available && !is_new && !is_preset && !is_board
   let ws_agy_file = if needs_ws { self.agy_file_input(scope_ws) } else { false }
   let device_agy_file = self.choose_record("defaultAgyFileInput") is Some(base_codec::Json::Bool(true))
   let new_agy_file = panel_new_agy_file(is_new, can_context, bound_model, self.choose.next.get(scope_ws), device_agy_file)
-  let fallback = if is_new || is_preset { device_agy_file } else { ws_agy_file }
+  let fallback = if is_new || is_preset || is_board { device_agy_file } else { ws_agy_file }
   let resolved = resolve_panel_agy_file_input(available, draft, value, new_agy_file, fallback)
   (available, device_agy_file, new_agy_file, resolved, fallback)
 }
@@ -208,7 +209,7 @@ fn ClientCore::panel_agy_file_state(
 /// - `draft.agyFileInput` if explicitly changed in this panel session
 /// - pending new chat override (for `new` without a bound preset model)
 /// - `value.agyFileInput` if explicitly set on the session/preset
-/// - `fallback` (`device_agy_file` for `new` including presets omitting it, else `ws_agy_file`)
+/// - `fallback` (`device_agy_file` for `new` / `preset` / `board` omitting it, else `ws_agy_file`)
 fn resolve_panel_agy_file_input(
   available : Bool,
   draft : base_codec::Json,
