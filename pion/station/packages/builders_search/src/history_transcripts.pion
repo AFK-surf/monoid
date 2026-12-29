@@ -79,10 +79,6 @@ pub fn TranscriptCache::new() -> TranscriptCache {
   }
 }
 
-pub fn TranscriptCache::has_unpacked(self : TranscriptCache) -> Bool {
-  self.unpacked.is_some()
-}
-
 /// The whole of a put-away file, unpacked by `read` where it is not what was unpacked last. Kept only under a stamp: with
 /// none (its read broke off), nothing says that the file is still the one it was.
 fn TranscriptCache::unpacked_of(
