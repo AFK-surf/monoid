@@ -251,9 +251,6 @@ fn ClientCore::vault_keep_took(self : ClientCore, ws : String) -> Unit {
   let next : Array[(String, base_codec::Json)] = []
   for f in h.map("vaults") {
     let v = f.1
-    if vj_true(v, "deleted") {
-      continue
-    }
     let id = vj_text(v, "id")
     let epoch = vj_num(v, "epoch").to_string()
     let keep : Array[(String, base_codec::Json)] = []

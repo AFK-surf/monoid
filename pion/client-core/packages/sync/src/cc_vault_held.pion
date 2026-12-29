@@ -43,10 +43,25 @@ pub struct VaultHost {
   fetch : (String, String, Array[(String, String)], Bytes, (Result[(Int, Bytes), String]) -> Unit) -> Unit
 }
 
-/// A vault's key unsealed here (`mem.keys`): until when, and the capability it was unsealed under.
+/// A vault's key unsealed here (`mem.keys`): until when, the capability it was unsealed under, and the exact vault
+/// wraps/signature it belongs to so a competing same-epoch record cannot reuse a mismatched key.
 struct VaultKeyHeld {
   key : Bytes
   until : Int64
+  cap : VaultCapability
+  vault_id : String
+  epoch : Int64
+  device_wrap : Option[String]
+  recovery_wrap : Option[String]
+  sig : String
+}
+
+/// A caller's in-flight same-key vault write so a `"vault"` SSE arriving before HTTP 200 refreshes the cached key's
+/// wraps and signature instead of evicting it.
+struct VaultPendingSameKey {
+  vault_id : String
+  sig : String
+  key : Bytes
   cap : VaultCapability
 }
 
@@ -54,6 +69,10 @@ struct VaultKeyHeld {
 struct VaultMem {
   /// `<ws>/<vault>/<epoch>` to its key.
   keys : Map[String, VaultKeyHeld]
+  pending_same_key : Map[String, VaultPendingSameKey]
+  /// `<ws>/<vault>` prompts currently in flight (`(token, cap)`) so concurrent scans/retries do not double-prompt.
+  rekey_prompting : Map[String, (Int64, VaultCapability)]
+  mut rekey_prompt_seq : Int64
   /// This device's box key's public half as read (`mem.box`): None while not read, Some(None) where none is kept.
   mut box : Option[Option[String]]
   mut shown_signer : Option[String]
@@ -190,7 +209,7 @@ struct VaultUsesRead {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None, field_writes: Map::new(), copied: Map::new() }
+  VaultMem::{ keys: Map::new(), pending_same_key: Map::new(), rekey_prompting: Map::new(), rekey_prompt_seq: 0L, box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None, field_writes: Map::new(), copied: Map::new() }
 }
 
 pub fn ClientCore::set_vault_peek_pub_key(
@@ -387,6 +406,7 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
       // (the teammates' chains and roles a person's own lock is read with may have moved: nothing found before kept)
       self.vault.clear_lock_views()
       self.vault_keep_took(ws)
+      self.vault_evict_workspace_keys(ws, h, written)
       self.vault_touched(ws)
       self.note_vault_write(h, copied, e.held, from)
       true
@@ -744,13 +764,82 @@ fn vault_is_ws(v : base_codec::Json) -> Bool {
 
 // ── the keys unsealed here ──
 
+/// Maximum safe integer representable without precision loss in JSON doubles (2^53 - 1).
+let VAULT_MAX_SAFE_INT : Int64 = 9007199254740991L
+
+/// The wrapped key blob for `device` in vault `v`, or None when absent or empty.
+fn vault_device_wrapped(v : base_codec::Json, device : String) -> Option[String] {
+  if device.length() == 0 {
+    return None
+  }
+  for entry in vault_keys(v) {
+    match base_codec::json_get(entry, "cert") {
+      Some(cert) if vj_field(cert, "device") == Some(device) => {
+        let w = vj_text(entry, "wrapped")
+        return if w.length() > 0 { Some(w) } else { None }
+      }
+      _ => ()
+    }
+  }
+  None
+}
+
+/// The recovery wrap blob in vault `v`, or None when absent or empty.
+fn vault_recovery_wrapped(v : base_codec::Json) -> Option[String] {
+  match vj_field(v, "recovery") {
+    Some(r) if r.length() > 0 => Some(r)
+    _ => None
+  }
+}
+
+/// Whether cached key `held` belongs to vault record `v` (same signature, same device wrap, or same recovery wrap).
+fn vault_key_matches_vault(held : VaultKeyHeld, v : base_codec::Json, device : String) -> Bool {
+  let sig = vj_sig(v)
+  if sig.length() > 0 && held.sig == sig {
+    return true
+  }
+  match (held.device_wrap, vault_device_wrapped(v, device)) {
+    (Some(a), Some(b)) if a == b => return true
+    _ => ()
+  }
+  match (held.recovery_wrap, vault_recovery_wrapped(v)) {
+    (Some(a), Some(b)) if a == b => return true
+    _ => ()
+  }
+  false
+}
+
+/// Whether workspace `ws` currently holds vault `id` with exact signature `sig`.
+fn ClientCore::vault_held_is_sig(self : ClientCore, ws : String, id : String, sig : String) -> Bool {
+  if sig.length() == 0 {
+    return false
+  }
+  match self.vault_held(ws) {
+    Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
+      Some(cur) => vj_sig(cur) == sig
+      None => false
+    }
+    Err(_) => false
+  }
+}
+
 fn vault_key_slot(ws : String, id : String, epoch : Int64) -> String {
   ws + "/" + id + "/" + epoch.to_string()
 }
 
-/// A vault's key unsealed here still (`keptKey`): not past its time, its capability standing.
+/// A vault's key unsealed here still (`keptKey`): not past its time, its capability standing, and matching `v`.
 fn ClientCore::vault_kept_key(self : ClientCore, ws : String, v : base_codec::Json) -> Option[Bytes] {
-  self.vault_kept_key_at(ws, vj_text(v, "id"), vj_num(v, "epoch"))
+  let id = vj_text(v, "id")
+  let epoch = vj_num(v, "epoch")
+  match self.vault.keys.get(vault_key_slot(ws, id, epoch)) {
+    Some(k) =>
+    if k.until <= self.rt.now() || !k.cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) || k.cap.workspace != ws || k.cap.vault_id != id || !vault_key_matches_vault(k, v, self.device_id) {
+      None
+    } else {
+      Some(k.key)
+    }
+    None => None
+  }
 }
 
 fn ClientCore::vault_kept_key_at(self : ClientCore, ws : String, id : String, epoch : Int64) -> Option[Bytes] {
@@ -768,18 +857,32 @@ fn ClientCore::vault_kept_key_at(self : ClientCore, ws : String, id : String, ep
 /// A vault's key kept unsealed a while (`#keep`), only while `cap` stands: then the pages told and, as its time
 /// ends, wiped and the vault's generation moved on (a key made since kept). False where it was not kept (the key is
 /// the caller's to wipe then).
-fn ClientCore::vault_keep_key(self : ClientCore, ws : String, v : base_codec::Json, key : Bytes, cap : VaultCapability) -> Bool {
+fn ClientCore::vault_keep_key(self : ClientCore, ws : String, v : base_codec::Json, key : Bytes, cap : VaultCapability, allow_history : Bool = false) -> Bool {
   let id = vj_text(v, "id")
   if cap.workspace != ws || cap.vault_id != id || !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
     return false
   }
-  let slot = vault_key_slot(ws, id, vj_num(v, "epoch"))
+  let epoch = vj_num(v, "epoch")
+  let bind = match self.vault_keep_bind(ws, id, v, epoch, allow_history) {
+    Some(b) => b
+    None => return false
+  }
+  let slot = vault_key_slot(ws, id, epoch)
   match self.vault.keys.get(slot) {
     Some(had) => if !physical_equal(had.key, key) { vault_core::zero_bytes(had.key) }
     None => ()
   }
   let until = self.rt.now() + VAULT_UNLOCK_MS
-  self.vault.keys.set(slot, VaultKeyHeld::{ key: key, until: until, cap: cap })
+  self.vault.keys.set(slot, VaultKeyHeld::{
+    key: key,
+    until: until,
+    cap: cap,
+    vault_id: id,
+    epoch: epoch,
+    device_wrap: vault_device_wrapped(bind, self.device_id),
+    recovery_wrap: vault_recovery_wrapped(bind),
+    sig: vj_sig(bind),
+  })
   self.vault_touched(ws)
   // timer: an unsealed vault key's end (`UNLOCK_MS`), after which it is wiped and its vault locked again
   self.rt.after_with(VAULT_UNLOCK_MS.to_int(), fn() -> Unit {
@@ -791,7 +894,6 @@ fn ClientCore::vault_keep_key(self : ClientCore, ws : String, v : base_codec::Js
         // it let go of with it)
         let now = self.rt.now()
         let prefix = ws + "/" + id + "/"
-        let epoch = vj_num(v, "epoch")
         let mut newer = false
         let older : Array[String] = []
         let slots = self.vault.keys.keys()
@@ -876,6 +978,12 @@ fn ClientCore::vault_prune_keys(self : ClientCore, except : Option[String] = Non
       _ => ()
     }
   }
+  for slot in self.vault.pending_same_key.keys() {
+    match self.vault.pending_same_key.get(slot) {
+      Some(p) if except != Some(p.cap.workspace) && !self.vault_cap_ok(p.cap, self.account_epoch) => self.vault.pending_same_key.remove(slot)
+      _ => ()
+    }
+  }
   for slot in self.vault.keys.keys() {
     match self.vault.keys.get(slot) {
       Some(key) if except != Some(key.cap.workspace) &&
@@ -904,6 +1012,12 @@ fn ClientCore::vault_wipe_keys(self : ClientCore, ws : Option[String]) -> Unit {
       _ => ()
     }
   }
+  for slot in self.vault.pending_same_key.keys() {
+    match self.vault.pending_same_key.get(slot) {
+      Some(p) if ws.is_none() || ws == Some(p.cap.workspace) => self.vault.pending_same_key.remove(slot)
+      _ => ()
+    }
+  }
   let ks = self.vault.keys.keys()
   for i in 0..<ks.length() {
     let mine = match ws {
@@ -923,6 +1037,7 @@ fn ClientCore::vault_wipe_keys(self : ClientCore, ws : Option[String]) -> Unit {
 /// `vault.lock`: every key unsealed here let go of, every vault's generation moved on and the pages told.
 fn ClientCore::vault_lock_all(self : ClientCore, ws : String) -> Unit {
   self.vault_wipe_keys(None)
+  self.vault.out.clear()
   self.vault_bump_all_vaults()
   let _ = ws
   // The boundary has already sent fresh values for topics carrying vaultGen.
@@ -951,6 +1066,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.decided.clear()
   self.vault.out.clear()
   self.vault.before_out.clear()
+  self.vault.rekey_prompting.clear()
   self.vault.clear_lock_views()
   self.vault.held_kept.clear()
   self.vault.grants.clear()
@@ -1174,7 +1290,10 @@ fn ClientCore::vault_box_next(self : ClientCore) -> Unit {
 
 /// This device's box key's private half, the person asked saying `reason` (`#boxKey`): the caller wipes it. None kept,
 /// or not of 32 bytes, is `vault_not_set_up`.
-fn ClientCore::vault_box_key_k(self : ClientCore, reason : String, k : (Result[Bytes, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::vault_box_key_k(
+  self : ClientCore, reason : String, k : (Result[Bytes, protocol::CoreError]) -> Unit,
+  still_ok~ : () -> Bool = fn() -> Bool { true },
+) -> Unit {
   let host = match self.vault.host {
     Some(h) => h
     None => {
@@ -1186,6 +1305,10 @@ fn ClientCore::vault_box_key_k(self : ClientCore, reason : String, k : (Result[B
   // (the public half kept as the private one is asked for, taken before: a key that fails is the key it was then,
   // never one made since by another that failed alongside it, `#boxKey`'s `kept`)
   host.storage_get(VAULT_BOX_PUB, fn(kept : Result[Option[Bytes], String]) -> Unit {
+    if !still_ok() {
+      k(Err(self.vault_stale()))
+      return
+    }
     let dead : Result[Option[String], String] = match kept {
       Ok(Some(b)) => Ok(Some(bytes_to_str(b)))
       Ok(None) => Ok(None)
@@ -1226,6 +1349,32 @@ fn ClientCore::vault_box_key_k(self : ClientCore, reason : String, k : (Result[B
       }
     })
   })
+}
+
+fn ClientCore::vault_rekey_prompt_active(self : ClientCore, ws : String, id : String) -> Bool {
+  match self.vault.rekey_prompting.get(ws + "/" + id) {
+    Some((_, cap)) => self.vault_cap_ok(cap, self.account_epoch)
+    None => false
+  }
+}
+
+fn ClientCore::vault_rekey_prompt_enter(self : ClientCore, ws : String, ids_caps : Array[(String, VaultCapability)]) -> Int64 {
+  self.vault.rekey_prompt_seq += 1L
+  let tok = self.vault.rekey_prompt_seq
+  for pair in ids_caps {
+    self.vault.rekey_prompting.set(ws + "/" + pair.0, (tok, pair.1))
+  }
+  tok
+}
+
+fn ClientCore::vault_rekey_prompt_leave(self : ClientCore, ws : String, ids : Array[String], tok : Int64) -> Unit {
+  for id in ids {
+    let slot = ws + "/" + id
+    match self.vault.rekey_prompting.get(slot) {
+      Some((t, _)) if t == tok => self.vault.rekey_prompting.remove(slot)
+      _ => ()
+    }
+  }
 }
 
 fn ClientCore::vault_word(self : ClientCore, key : String) -> String {

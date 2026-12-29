@@ -689,6 +689,12 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
       }
       let lf = vj_fields(base_codec::json_get(item, "listing")).copy()
       base_codec::json_obj_set(lf, "mine", base_codec::json_bool(true))
+      if !self.vault_key_current_ok(ws, v, key) {
+        vault_core::zero_bytes(priv_key)
+        vault_core::zero_bytes(bytes)
+        k(Err(self.vault_stale()))
+        return
+      }
       match self.vault_item_signed(ws, vid, iid, vj_num(item, "version") + 1L, vj_num(v, "epoch"), key, bytes, Some(base_codec::json_obj(lf))) {
         Err(e) => {
           vault_core::zero_bytes(priv_key)
@@ -849,6 +855,11 @@ fn ClientCore::vault_renewed_k(
     }
   }
   let text = base_codec::json_stringify(plain).to_bytes()
+  if !self.vault_key_current_ok(ws, v, key) {
+    vault_core::zero_bytes(text)
+    k(bytes, item)
+    return
+  }
   match self.vault_item_signed(ws, vj_text(v, "id"), vj_text(item, "id"), vj_num(item, "version") + 1L, vj_num(v, "epoch"), key, text, base_codec::json_get(item, "listing")) {
     Err(_) => {
       vault_core::zero_bytes(text)

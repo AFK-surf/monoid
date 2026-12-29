@@ -602,7 +602,11 @@ fn ClientCore::vault_reanchor_k(
 /// The next version of `v` re-anchored (`signedNext`) and its key, of the epoch after.
 fn ClientCore::vault_reanchored_next(self : ClientCore, r : VaultRecovering, v : base_codec::Json, key : Bytes, cert : base_codec::Json) -> Result[(base_codec::Json, Bytes, Int64), protocol::CoreError] {
   let id = vj_text(v, "id")
-  let next_epoch = vj_num(v, "epoch") + 1L
+  let prev_epoch = vj_num(v, "epoch")
+  if prev_epoch >= VAULT_MAX_SAFE_INT {
+    return Err(vault_err("vault_invalid", "vault epoch overflow"))
+  }
+  let next_epoch = prev_epoch + 1L
   let new_key = match vault_core::recovery_next_key(r.entropy, key, r.ws, id, next_epoch) {
     Ok(x) => x
     Err(e) => return Err(vault_err("vault_invalid", e))
@@ -821,7 +825,7 @@ fn ClientCore::vault_reanchored_k(
   }
   let old_kept = vault_bytes_copy(key)
   let new_kept = vault_bytes_copy(ckey)
-  let kept_old = self.vault_keep_key(r.ws, v, old_kept, v_cap)
+  let kept_old = self.vault_keep_key(r.ws, v, old_kept, v_cap, allow_history=true)
   let kept_new = self.vault_keep_key(r.ws, committed, new_kept, v_cap)
   if !kept_old || !kept_new {
     if !kept_old {
