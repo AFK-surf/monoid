@@ -415,6 +415,7 @@ const SUBSCRIPTION_LIST_MAX_PAGES = 5;
 export async function listCustomerSubscriptions(envCfg: StripeEnvConfig, customerId: string): Promise<StripeSubscription[]> {
   const results: StripeSubscription[] = [];
   let startingAfter: string | null = null;
+  let hasMore = false;
   for (let page = 0; page < SUBSCRIPTION_LIST_MAX_PAGES; page++) {
     const query = new URLSearchParams({ customer: customerId, status: "all", limit: "20" });
     if (startingAfter) query.set("starting_after", startingAfter);
@@ -424,8 +425,12 @@ export async function listCustomerSubscriptions(envCfg: StripeEnvConfig, custome
       .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && !Array.isArray(entry)))
       .map(parseSubscription);
     results.push(...items);
-    if (data.has_more !== true || items.length === 0) break;
+    hasMore = data.has_more === true;
+    if (!hasMore || items.length === 0) break;
     startingAfter = items[items.length - 1]!.id;
+  }
+  if (hasMore) {
+    throw new StripeApiError(502, "stripe_subscription_list_truncated");
   }
   return results;
 }

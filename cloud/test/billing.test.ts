@@ -427,14 +427,17 @@ test("dual-env isolation and admin billing-env scope enforcement", async () => {
     assert.equal(liveStatus.plan, "free");
     assert.deepEqual(await (await bob("DELETE", "/v1/me")).json(), { deleted: true });
 
-    // Real live subscription still blocks deletion even if admin switches user to test env.
+    // Real live subscription blocks switching user to test env (409 active_subscription) and still blocks deletion.
     const daveTokens = await h.login("dave");
     const dave = h.as(daveTokens);
     const daveCheckout = (await (await dave("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
     h.stripe!.completeCheckout("live", daveCheckout.session_id);
     await dave("POST", "/v1/billing/sync", { session_id: daveCheckout.session_id });
-    assert.equal((await admin("POST", `/v1/admin/users/${daveTokens.subject}/billing-env`, { env: "test" })).status, 200);
-    assert.equal(((await (await dave("GET", "/v1/billing/status")).json()) as any).plan, "free");
+    assert.deepEqual(
+      await errOf(await admin("POST", `/v1/admin/users/${daveTokens.subject}/billing-env`, { env: "test" })),
+      [409, "active_subscription"],
+    );
+    assert.equal(((await (await dave("GET", "/v1/billing/status")).json()) as any).plan, "pro");
     assert.deepEqual(await errOf(await dave("DELETE", "/v1/me")), [409, "active_subscription"]);
   } finally {
     await h.close();
@@ -692,5 +695,176 @@ test("rig cap 31st rejected, sync checks client_reference_id, referral rejects p
     assert.deepEqual(await errOf(await bob("POST", "/v1/billing/sync", { session_id: badSessId })), [403, "forbidden"]);
   } finally {
     await h.close();
+  }
+});
+
+test("concurrent checkout mutex, creating lease blocks delete, missing STRIPE_CONFIG fail-closed, >100 sub truncation, and optimistic version conflict", async () => {
+  const token = "afk-r2-test-token-1234567890";
+  const h = await harness({ stripe: true, afkCanDeleteToken: token });
+  try {
+    const canDelete = (sub: string) =>
+      h.fetch("/v1/internal/afk/can-delete", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sub }),
+      });
+
+    // 1. Truly concurrent checkout calls create at most 1 Stripe Checkout session.
+    const bobTokens = await h.login("bob");
+    const bob = h.as(bobTokens);
+    const [r1, r2] = await Promise.all([
+      bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" }),
+      bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" }),
+    ]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    assert.ok(statuses[0] === 200 || statuses[0] === 409, `unexpected first status: ${statuses[0]}`);
+    assert.equal(statuses[1] === 200 || statuses[1] === 409, true, `unexpected second status: ${statuses[1]}`);
+    assert.ok(statuses.includes(200), "at least one concurrent checkout succeeds");
+    assert.equal(h.stripe!.stores.get("live")!.sessions.size, 1, "only one Stripe session created under concurrency");
+    if (r1.status === 409) assert.equal(((await r1.json()) as any).error, "checkout_in_progress");
+    if (r2.status === 409) assert.equal(((await r2.json()) as any).error, "checkout_in_progress");
+
+    // 2. Direct DELETE /v1/me and can-delete after payment (without calling checkout again).
+    const firstSessId = [...h.stripe!.stores.get("live")!.sessions.keys()][0]!;
+    h.stripe!.completeCheckout("live", firstSessId);
+    assert.deepEqual(await (await canDelete(bobTokens.subject)).json(), {
+      allowed: false,
+      billing_portal_url: `${h.origin}/?settings=account`,
+    });
+    assert.deepEqual(await errOf(await bob("DELETE", "/v1/me")), [409, "active_subscription"]);
+
+    // 3. Active 'creating' lease blocks concurrent checkout and both deletion paths.
+    const carolTokens = await h.login("carol");
+    const carol = h.as(carolTokens);
+    const dir = (await h.object("DIRECTORY", "primary")) as any;
+    const lease = await dir.billingReserveCheckout(carolTokens.subject, "live", "month");
+    assert.equal(lease.kind, "reserved");
+    assert.deepEqual(await errOf(await carol("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })), [
+      409,
+      "checkout_in_progress",
+    ]);
+    assert.deepEqual(await errOf(await carol("DELETE", "/v1/me")), [409, "active_subscription"]);
+    assert.deepEqual(await (await canDelete(carolTokens.subject)).json(), {
+      allowed: false,
+      billing_portal_url: `${h.origin}/?settings=account`,
+    });
+    await dir.billingReleasePendingCheckout(carolTokens.subject, "live", lease.attemptId);
+    assert.deepEqual(await (await carol("DELETE", "/v1/me")).json(), { deleted: true });
+
+    // 4. Optimistic concurrency version conflict refuses stale overwrite and does not burn event_id.
+    const eveTokens = await h.login("eve");
+    const eveCus = "cus_live_occ_1";
+    const eveSub = "sub_live_occ_1";
+    await dir.billingSetCustomer(eveTokens.subject, "live", eveCus);
+    const v1 = await dir.billingApplyStripeSync({
+      env: "live",
+      eventId: "evt_occ_1",
+      subscriptionId: eveSub,
+      customerId: eveCus,
+      metadataSub: eveTokens.subject,
+      plan: "pro",
+      interval: "month",
+      status: "trialing",
+      currentPeriodEnd: h.now() + 86400,
+      cancelAt: null,
+      cancelAtPeriodEnd: false,
+      endedAt: null,
+      expectedVersion: 0,
+    });
+    assert.equal(v1.sync_version, 1);
+    const v2 = await dir.billingApplyStripeSync({
+      env: "live",
+      eventId: "evt_occ_2",
+      subscriptionId: eveSub,
+      customerId: eveCus,
+      metadataSub: eveTokens.subject,
+      plan: "pro",
+      interval: "year",
+      status: "active",
+      currentPeriodEnd: h.now() + 365 * 86400,
+      cancelAt: null,
+      cancelAtPeriodEnd: false,
+      endedAt: null,
+      expectedVersion: 1,
+    });
+    assert.equal(v2.sync_version, 2);
+    const stale = await dir.billingApplyStripeSync({
+      env: "live",
+      eventId: "evt_occ_stale",
+      subscriptionId: eveSub,
+      customerId: eveCus,
+      metadataSub: eveTokens.subject,
+      plan: "pro",
+      interval: "month",
+      status: "past_due",
+      currentPeriodEnd: h.now() + 86400,
+      cancelAt: null,
+      cancelAtPeriodEnd: false,
+      endedAt: null,
+      expectedVersion: 1,
+    });
+    assert.deepEqual(
+      { ok: stale.ok, conflict: stale.conflict, sync_version: stale.sync_version },
+      { ok: true, conflict: true, sync_version: 2 },
+    );
+    const eveStatus = (await (await h.as(eveTokens)("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(eveStatus.subscription.status, "active");
+    assert.equal(eveStatus.subscription.interval, "year");
+
+    // 5. >100 subscriptions triggers truncation error (fail-closed on sync, delete, can-delete).
+    const frankTokens = await h.login("frank");
+    const frank = h.as(frankTokens);
+    const frankCheckout = (await (await frank("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const frankCus = h.stripe!.stores.get("live")!.sessions.get(frankCheckout.session_id)!.customer;
+    // Expire checkout session so listCustomerSubscriptions truncation is hit directly.
+    h.stripe!.stores.get("live")!.sessions.get(frankCheckout.session_id)!.status = "expired";
+    for (let i = 1; i <= 105; i++) {
+      h.stripe!.setSubscription("live", {
+        id: `sub_trunc_${String(i).padStart(3, "0")}`,
+        customer: frankCus,
+        status: "canceled",
+        price_id: "price_live_pro_month",
+        current_period_end: h.now() - i * 86400,
+        cancel_at: null,
+        cancel_at_period_end: false,
+        ended_at: h.now() - i * 86400,
+        metadata: { monoid_sub: frankTokens.subject },
+      });
+    }
+    assert.deepEqual(await errOf(await frank("POST", "/v1/billing/sync", {})), [502, "stripe_error"]);
+    assert.deepEqual(await errOf(await frank("DELETE", "/v1/me")), [502, "stripe_error"]);
+    assert.deepEqual(await (await canDelete(frankTokens.subject)).json(), {
+      allowed: false,
+      billing_portal_url: `${h.origin}/?settings=account`,
+    });
+  } finally {
+    await h.close();
+  }
+
+  // 6. Unconfigured STRIPE_CONFIG allows normal user deletion, but fails closed for users with billing_customers.
+  const h2 = await harness({ afkCanDeleteToken: token });
+  try {
+    const canDelete2 = (sub: string) =>
+      h2.fetch("/v1/internal/afk/can-delete", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sub }),
+      });
+    const plainTokens = await h2.login("alice");
+    const plain = h2.as(plainTokens);
+    assert.deepEqual(await (await canDelete2(plainTokens.subject)).json(), { allowed: true });
+    assert.deepEqual(await (await plain("DELETE", "/v1/me")).json(), { deleted: true });
+
+    const billedTokens = await h2.login("bob");
+    const billed = h2.as(billedTokens);
+    const dir2 = (await h2.object("DIRECTORY", "primary")) as any;
+    await dir2.billingSetCustomer(billedTokens.subject, "live", "cus_live_legacy_1");
+    assert.deepEqual(await (await canDelete2(billedTokens.subject)).json(), {
+      allowed: false,
+      billing_portal_url: `${h2.origin}/?settings=account`,
+    });
+    assert.deepEqual(await errOf(await billed("DELETE", "/v1/me")), [502, "stripe_error"]);
+  } finally {
+    await h2.close();
   }
 });

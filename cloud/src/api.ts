@@ -82,7 +82,7 @@ const STATUS: Record<string, number> = {
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
   hub_not_configured: 404, hub_kick_cooldown: 503, credential_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_not_enabled: 403, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_expired: 409, garden_not_started: 409, garden_not_connected: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
   invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
-  active_subscription: 409, already_subscribed: 409, no_billing_customer: 404, billing_customer_conflict: 409, billing_not_configured: 503, invalid_return_url: 400, invalid_plan: 400, invalid_billing_env: 400,
+  active_subscription: 409, already_subscribed: 409, checkout_in_progress: 409, no_billing_customer: 404, billing_customer_conflict: 409, billing_not_configured: 503, invalid_return_url: 400, invalid_plan: 400, invalid_billing_env: 400,
 };
 
 /** A provisioning key as directory/stations.ts makes it: `sfpk_` and 32 bytes, base64url. */
@@ -390,6 +390,7 @@ async function applyStripeSubscriptionObject(
   envCfg: StripeEnvConfig,
   sub: StripeSubscription,
   eventId: string | null,
+  expectedVersion?: number,
 ): Promise<SyncTaskResult> {
   const mapped = priceToPlan(envCfg, sub.price_id);
   return dir.billingApplyStripeSync({
@@ -405,6 +406,7 @@ async function applyStripeSubscriptionObject(
     cancelAt: sub.cancel_at,
     cancelAtPeriodEnd: sub.cancel_at_period_end,
     endedAt: sub.ended_at,
+    ...(expectedVersion !== undefined ? { expectedVersion } : {}),
   });
 }
 
@@ -421,6 +423,8 @@ function serializeSub<T>(envName: BillingEnv, subscriptionId: string, fn: () => 
   return run;
 }
 
+const SYNC_CONFLICT_RETRIES = 2;
+
 function syncStripeSub(
   dir: DurableObjectStub<Directory>,
   envName: BillingEnv,
@@ -429,8 +433,13 @@ function syncStripeSub(
   eventId: string | null,
 ): Promise<SyncTaskResult> {
   return serializeSub(envName, subscriptionId, async () => {
-    const sub = await getSubscription(envCfg, subscriptionId);
-    return applyStripeSubscriptionObject(dir, envName, envCfg, sub, eventId);
+    for (let attempt = 0; attempt <= SYNC_CONFLICT_RETRIES; attempt++) {
+      const expectedVersion = await dir.billingSubscriptionVersion(envName, subscriptionId);
+      const sub = await getSubscription(envCfg, subscriptionId);
+      const result = await applyStripeSubscriptionObject(dir, envName, envCfg, sub, eventId, expectedVersion);
+      if (!result.conflict) return result;
+    }
+    throw new StripeApiError(502, "stripe_sync_conflict");
   });
 }
 
@@ -442,11 +451,7 @@ async function syncCustomerSubs(
 ): Promise<void> {
   const subs = await listCustomerSubscriptions(envCfg, customerId);
   for (const item of subs) {
-    const contended = syncQueues.has(`${envName}:${item.id}`);
-    await serializeSub(envName, item.id, async () => {
-      const latest = contended ? await getSubscription(envCfg, item.id) : item;
-      await applyStripeSubscriptionObject(dir, envName, envCfg, latest, null);
-    });
+    await syncStripeSub(dir, envName, envCfg, item.id, null);
   }
 }
 
@@ -456,10 +461,17 @@ async function verifyBillingBeforeDelete(
   ctx: BillingDeleteContext,
   mode: "delete" | "check",
 ): Promise<{ blocked: boolean }> {
-  if (!config || (ctx.pending.length === 0 && ctx.customers.length === 0)) {
+  if (ctx.pending.length === 0 && ctx.customers.length === 0) {
     return { blocked: false };
   }
+  if (!config) {
+    if (mode === "delete") throw new StripeApiError(502, "stripe_not_configured");
+    return { blocked: true };
+  }
   for (const pending of ctx.pending) {
+    if (pending.state === "creating") {
+      return { blocked: true };
+    }
     const envCfg = config.envs[pending.env];
     if (!envCfg) {
       if (mode === "delete") throw new StripeApiError(502, "stripe_env_missing");
@@ -568,7 +580,13 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     try {
       const dir = env.DIRECTORY.getByName("primary");
       const result = await syncStripeSub(dir, resolved.env, resolved.cfg, subscriptionId, eventId);
-      return reply(result);
+      return reply({
+        ok: result.ok,
+        ...(result.duplicate ? { duplicate: true } : {}),
+        ...(result.ignored ? { ignored: true } : {}),
+        ...(result.reason ? { reason: result.reason } : {}),
+        ...(result.sub ? { sub: result.sub } : {}),
+      });
     } catch (error) {
       if (error instanceof StripeApiError) return reply({ error: "stripe_error" }, 502);
       throw error;
@@ -588,17 +606,15 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return directory(async () => {
       const portalUrl = `${env.PUBLIC_ORIGIN}/?settings=account`;
       const dir = env.DIRECTORY.getByName("primary");
+      const targets = await readDirectory(env, (d) => d.afkDeleteTargets(targetSub));
       const config = parseStripeConfig(env);
-      if (config) {
-        const targets = await readDirectory(env, (d) => d.afkDeleteTargets(targetSub));
-        for (const ctx of targets) {
-          try {
-            const checked = await verifyBillingBeforeDelete(dir, config, ctx, "check");
-            if (checked.blocked) return { allowed: false, billing_portal_url: portalUrl };
-          } catch (error) {
-            if (error instanceof StripeApiError) return { allowed: false, billing_portal_url: portalUrl };
-            throw error;
-          }
+      for (const ctx of targets) {
+        try {
+          const checked = await verifyBillingBeforeDelete(dir, config, ctx, "check");
+          if (checked.blocked) return { allowed: false, billing_portal_url: portalUrl };
+        } catch (error) {
+          if (error instanceof StripeApiError) return { allowed: false, billing_portal_url: portalUrl };
+          throw error;
         }
       }
       const allowed = await readDirectory(env, (d) => d.afkCanDelete(targetSub));
@@ -1066,74 +1082,103 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const userEnv = await readDirectory(env, (d) => d.billingUserEnv(sub));
       const resolved = resolveStripeEnv(config, userEnv);
       if (!resolved) return fail(503, "billing_not_configured");
-      if (await readDirectory(env, (d) => d.hasBlockingSubscription(sub, resolved.env))) return fail(409, "already_subscribed");
-      const pending = await readDirectory(env, (d) => d.billingPendingCheckout(sub, resolved.env));
-      if (pending) {
-        const existingSession = await getCheckoutSession(resolved.cfg, pending.session_id);
+      const customIdempotencyKey =
+        typeof input.idempotency_key === "string" && input.idempotency_key.trim().length > 0 && input.idempotency_key.length <= 200
+          ? input.idempotency_key.trim()
+          : undefined;
+      let reserved = await dir.billingReserveCheckout(sub, resolved.env, interval, { idempotencyKey: customIdempotencyKey });
+      let checkedOpenPending = false;
+      if (reserved.kind === "open") {
+        checkedOpenPending = true;
+        const existingSession = await getCheckoutSession(resolved.cfg, reserved.pending.session_id);
         if (existingSession.status === "complete") {
           if (existingSession.subscription) {
             await syncStripeSub(dir, resolved.env, resolved.cfg, existingSession.subscription, null);
           }
-          await dir.billingClearPendingCheckout(sub, resolved.env, pending.session_id);
+          await dir.billingClearPendingCheckout(sub, resolved.env, reserved.pending.session_id);
           if (await readDirectory(env, (d) => d.hasBlockingSubscription(sub, resolved.env))) {
             return fail(409, "already_subscribed");
           }
+          reserved = await dir.billingReserveCheckout(sub, resolved.env, interval, {
+            replaceSessionId: reserved.pending.session_id,
+            idempotencyKey: customIdempotencyKey,
+          });
         } else if (existingSession.status === "open") {
-          if (pending.interval === interval) {
-            return { url: existingSession.url ?? pending.url, session_id: existingSession.id };
+          if (reserved.pending.interval === interval) {
+            return { url: existingSession.url ?? reserved.pending.url, session_id: existingSession.id };
           }
           try {
-            await expireCheckoutSession(resolved.cfg, pending.session_id);
+            await expireCheckoutSession(resolved.cfg, reserved.pending.session_id);
           } catch (error) {
             if (!(error instanceof StripeApiError)) throw error;
-            const refreshed = await getCheckoutSession(resolved.cfg, pending.session_id);
+            const refreshed = await getCheckoutSession(resolved.cfg, reserved.pending.session_id);
             if (refreshed.status === "complete") {
               if (refreshed.subscription) {
                 await syncStripeSub(dir, resolved.env, resolved.cfg, refreshed.subscription, null);
               }
-              await dir.billingClearPendingCheckout(sub, resolved.env, pending.session_id);
+              await dir.billingClearPendingCheckout(sub, resolved.env, reserved.pending.session_id);
               return fail(409, "already_subscribed");
             }
             if (refreshed.status !== "expired") throw error;
           }
-          await dir.billingClearPendingCheckout(sub, resolved.env, pending.session_id);
+          reserved = await dir.billingReserveCheckout(sub, resolved.env, interval, {
+            replaceSessionId: reserved.pending.session_id,
+            idempotencyKey: customIdempotencyKey,
+          });
         } else {
-          await dir.billingClearPendingCheckout(sub, resolved.env, pending.session_id);
+          reserved = await dir.billingReserveCheckout(sub, resolved.env, interval, {
+            replaceSessionId: reserved.pending.session_id,
+            idempotencyKey: customIdempotencyKey,
+          });
+        }
+        if (reserved.kind !== "reserved") {
+          return reserved.pending.interval === interval
+            ? { url: reserved.pending.url, session_id: reserved.pending.session_id }
+            : fail(409, "checkout_in_progress");
         }
       }
-      let customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
-      if (!customerId) {
-        const info = (await readDirectory(env, (d) => d.billingUserInfo(sub))) ?? { email: claims.email, name: claims.name ?? "" };
-        const created = await createCustomer(resolved.cfg, {
+      try {
+        let customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
+        if (!customerId) {
+          const info = (await readDirectory(env, (d) => d.billingUserInfo(sub))) ?? { email: claims.email, name: claims.name ?? "" };
+          const created = await createCustomer(resolved.cfg, {
+            sub,
+            email: info.email,
+            name: info.name,
+            idempotencyKey: `customer:${resolved.env}:${sub}`,
+          });
+          customerId = await dir.billingSetCustomer(sub, resolved.env, created.id);
+        } else if (!checkedOpenPending) {
+          await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
+          if (await readDirectory(env, (d) => d.hasBlockingSubscription(sub, resolved.env))) {
+            return fail(409, "already_subscribed");
+          }
+        }
+        const priceId = interval === "year" ? resolved.cfg.prices.pro_yearly : resolved.cfg.prices.pro_monthly;
+        const session = await createCheckoutSession(resolved.cfg, {
+          customerId,
+          priceId,
           sub,
-          email: info.email,
-          name: info.name,
-          idempotencyKey: `customer:${resolved.env}:${sub}`,
+          successUrl: withCheckoutQuery(returnUrl, "billing=success&session_id={CHECKOUT_SESSION_ID}"),
+          cancelUrl: withCheckoutQuery(returnUrl, "billing=canceled"),
+          idempotencyKey: reserved.idempotencyKey,
         });
-        customerId = await dir.billingSetCustomer(sub, resolved.env, created.id);
+        if (!session.url) throw new StripeApiError(502, "stripe_missing_checkout_url");
+        const now = nowSeconds();
+        const expiresAt = typeof session.expires_at === "number" && session.expires_at > now ? session.expires_at : now + 86400;
+        const finalized = await dir.billingFinalizePendingCheckout(sub, resolved.env, {
+          attemptId: reserved.attemptId,
+          interval,
+          sessionId: session.id,
+          url: session.url,
+          expiresAt,
+        });
+        if (!finalized) return fail(409, "checkout_in_progress");
+        return { url: session.url, session_id: session.id };
+      } catch (error) {
+        await dir.billingReleasePendingCheckout(sub, resolved.env, reserved.attemptId).catch(() => {});
+        throw error;
       }
-      const priceId = interval === "year" ? resolved.cfg.prices.pro_yearly : resolved.cfg.prices.pro_monthly;
-      const idempotencyKey = typeof input.idempotency_key === "string" && input.idempotency_key.trim().length > 0 && input.idempotency_key.length <= 200
-        ? input.idempotency_key.trim()
-        : `checkout:${resolved.env}:${sub}:${interval}:${crypto.randomUUID()}`;
-      const session = await createCheckoutSession(resolved.cfg, {
-        customerId,
-        priceId,
-        sub,
-        successUrl: withCheckoutQuery(returnUrl, "billing=success&session_id={CHECKOUT_SESSION_ID}"),
-        cancelUrl: withCheckoutQuery(returnUrl, "billing=canceled"),
-        idempotencyKey,
-      });
-      if (!session.url) throw new StripeApiError(502, "stripe_missing_checkout_url");
-      const now = nowSeconds();
-      const expiresAt = typeof session.expires_at === "number" && session.expires_at > now ? session.expires_at : now + 86400;
-      await dir.billingSetPendingCheckout(sub, resolved.env, {
-        interval,
-        sessionId: session.id,
-        url: session.url,
-        expiresAt,
-      });
-      return { url: session.url, session_id: session.id };
     });
   }
   if (path === "/v1/billing/portal" && method === "POST") {
@@ -1180,11 +1225,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // Deleting the account: the Directory first (it may refuse: 409 sole_owner), then its sessions, and revoke any linked Sign in with Apple tokens.
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
+      const billingCtx = await readDirectory(env, (d) => d.billingDeleteContext(sub));
       const config = parseStripeConfig(env);
-      if (config) {
-        const billingCtx = await readDirectory(env, (d) => d.billingDeleteContext(sub));
-        await verifyBillingBeforeDelete(dir, config, billingCtx, "delete");
-      }
+      const checked = await verifyBillingBeforeDelete(dir, config, billingCtx, "delete");
+      if (checked.blocked) return fail(409, "active_subscription");
       const { appleTokens } = await dir.deleteAccount(sub);
       await env.ACCOUNTS.getByName(sub).erase();
       // (the workspaces it was alone in went with it, and their L4ES tokens to give back; the minute cron retries)
