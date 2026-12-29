@@ -1,5 +1,7 @@
 import "station_sys"
 
+extern "C" fn hm_test_tmpdir_sweep(base : Ptr) -> Int
+
 test "the test process owns a private temporary directory and leaves a read-only tree for exit cleanup" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
@@ -13,6 +15,14 @@ test "the test process owns a private temporary directory and leaves a read-only
   tmpdir_require(station_sys::write_file_mode(nested + "/file", "test".to_bytes(), 256, false), "write")
   tmpdir_require(station_sys::chmod(nested, 320), "chmod nested")
   tmpdir_require(station_sys::chmod(root + "/readonly", 320), "chmod parent")
+}
+
+test "a test process removes the old trees that killed ones left, never one still held, young or of another name" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/sweep"
+  tmpdir_require(station_sys::mkdir_p(base), "mkdir")
+  let failed = unsafe { hm_test_tmpdir_sweep(base.as_cstr()) }
+  tmpdir_require(failed == 0, "sweep step " + failed.to_string())
 }
 
 fn tmpdir_require(ok : Bool, what : String) -> Unit {
