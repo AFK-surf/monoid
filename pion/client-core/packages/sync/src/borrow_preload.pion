@@ -279,7 +279,7 @@ fn ClientCore::preload_liked_profiles(self : ClientCore, stations : Array[String
   }
 }
 
-/// Batch negative answers on the first cold lender, then batch profiles if the search reaches a second.
+/// Batch negative answers on the first cold lender, then batch profiles if the search reaches a second sharing one.
 fn ClientCore::choose_borrow_overview_lazy(
   self : ClientCore,
   here : String,
@@ -288,6 +288,7 @@ fn ClientCore::choose_borrow_overview_lazy(
   stage : Array[Int],
   edited : Option[Map[String, Bool]],
 ) -> base_codec::Json {
+  let mut cold_first = false
   if stage[0] < 3 && st.length() > 0 && self.can_read_station_key(st, "chats:" + st) {
     self.sync_borrow_cache()
     let c = self.overview_cache
@@ -295,9 +296,11 @@ fn ClientCore::choose_borrow_overview_lazy(
     if cold() {
       if stage[0] == 0 { stage[0] = 1; self.preload_borrow_lazy(here, stations) }
       if cold() {
-        if stage[0] == 1 { stage[0] = 2 } else if stage[0] == 2 { stage[0] = 3; self.preload_borrow_overviews(here, stations) }
+        if stage[0] == 1 { cold_first = true } else if stage[0] == 2 { stage[0] = 3; self.preload_borrow_overviews(here, stations) }
       }
     }
   }
-  self.choose_borrow_overview_with(st, edited)
+  let ov = self.choose_borrow_overview_with(st, edited)
+  if cold_first && present::cj_true(ov, "sharing") { stage[0] = 2 }
+  ov
 }
