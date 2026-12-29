@@ -121,18 +121,18 @@ test("full upgrade lifecycle: free -> checkout -> webhook -> authoritative re-fe
       {
         plan: "pro",
         interval: "month",
-        amount_cents: 500,
+        amount_cents: 800,
         currency: "usd",
         limits: { ...PLANS.pro },
-        cloud_station: { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 100, storage_gib: 50 },
+        cloud_station: { included: 1, vcpus: 2, ram_gib: 4, storage_gib: 50 },
       },
       {
         plan: "pro",
         interval: "year",
-        amount_cents: 4900,
+        amount_cents: 7900,
         currency: "usd",
         limits: { ...PLANS.pro },
-        cloud_station: { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 100, storage_gib: 50 },
+        cloud_station: { included: 1, vcpus: 2, ram_gib: 4, storage_gib: 50 },
       },
       {
         plan: "team",
@@ -140,7 +140,7 @@ test("full upgrade lifecycle: free -> checkout -> webhook -> authoritative re-fe
         amount_cents: 2900,
         currency: "usd",
         limits: { ...PLANS.team },
-        cloud_station: { included: 3, vcpus: 4, ram_gib: 8, active_hours_per_month: 400, storage_gib: 500 },
+        cloud_station: { included: 3, vcpus: 4, ram_gib: 8, storage_gib: 500 },
       },
       {
         plan: "team",
@@ -148,7 +148,7 @@ test("full upgrade lifecycle: free -> checkout -> webhook -> authoritative re-fe
         amount_cents: 29000,
         currency: "usd",
         limits: { ...PLANS.team },
-        cloud_station: { included: 3, vcpus: 4, ram_gib: 8, active_hours_per_month: 400, storage_gib: 500 },
+        cloud_station: { included: 3, vcpus: 4, ram_gib: 8, storage_gib: 500 },
       },
     ]);
 
@@ -1144,7 +1144,7 @@ test("final audit: strict Stripe key/price validation, default_env off, expected
       plan: "pro",
       interval: "month",
       expected_env: "live",
-      expected_amount_cents: 500,
+      expected_amount_cents: 800,
       expected_currency: "usd",
     })).json()) as any;
     assert.equal(typeof checkout.attempt_id, "string");
@@ -2308,6 +2308,93 @@ test("R5 review fixes: instanceId erase survives single-session logout and re-lo
     // Late erase(oldInstanceId) must be a no-op and leave C untouched.
     await xAcc.erase(oldInstanceId);
     assert.equal((await xC("GET", "/v1/me")).status, 200, "late erase(oldInstanceId) must not wipe recreated account");
+  } finally {
+    await h.close();
+  }
+});
+
+test("R6 review fixes: users.instance_id single source of truth across ensureIdentityUser, stale beginDeleteAccount, and legacy backfill", async () => {
+  const h = await harness({ stripe: true });
+  try {
+    const dir = (await h.object("DIRECTORY", "primary")) as any;
+
+    // 1. After deleteAccount (before first erase), ensureIdentityUser recreates users row with a new instance_id;
+    //    subsequent login sees mismatch vs old Account DO -> invalidates old session B, clears prefs, and late erase no-ops.
+    const aTokens = await h.login("r6-ensure");
+    const bTokens = await h.login("r6-ensure");
+    const a = h.as(aTokens);
+    const b = h.as(bTokens);
+    assert.equal((await a("PATCH", "/v1/me/classic", { classic: { autoScroll: true } })).status, 200);
+    const aSid = (JSON.parse(Buffer.from(aTokens.access_token.split(".")[1]!, "base64url").toString("utf8")) as { sid: string }).sid;
+    const acc = (await h.object("ACCOUNTS", aTokens.subject)) as {
+      instanceIdForSession(sid: string): Promise<string | null>;
+      erase(expectedInstanceId?: string): Promise<void>;
+      clearAccountInstanceId(): Promise<void>;
+      identityStatus(): Promise<{ blocked: boolean; name: string; picture: string; instanceId?: string } | null>;
+    };
+    const oldInstanceId = await acc.instanceIdForSession(aSid);
+    assert.ok(oldInstanceId);
+
+    await dir.deleteAccount(aTokens.subject);
+    // Recreate users row via monoid.link's ensureIdentityUser path (not upsertUser).
+    await dir.ensureIdentityUser(
+      { sub: aTokens.subject, email: "r6-ensure@example.test", name: "New R6", picture: "" },
+      { matchEmail: false },
+    );
+    const ensuredProfile = await dir.identityProfile(aTokens.subject);
+    assert.ok(ensuredProfile?.instanceId);
+    assert.notEqual(ensuredProfile.instanceId, oldInstanceId, "ensureIdentityUser must mint a fresh users.instance_id");
+
+    // Stale delete retry carrying oldInstanceId must be rejected 401 unauthorized before touching the new row.
+    const staleBegin = await dir.billingCallOutcome("beginDeleteAccount", [aTokens.subject, "stale-tok", oldInstanceId]);
+    assert.deepEqual(
+      { ok: staleBegin.ok, status: staleBegin.status, error: staleBegin.error },
+      { ok: false, status: 401, error: "unauthorized" },
+    );
+
+    // Normal login after ensureIdentityUser detects stale Account DO via instance_id mismatch.
+    const cTokens = await h.login("r6-ensure");
+    const c = h.as(cTokens);
+    assert.equal((await b("GET", "/v1/auth/session")).status, 401, "old session B must be invalidated immediately");
+    const cClassic = (await (await c("GET", "/v1/me/classic")).json()) as { classic: Record<string, unknown>; rev: number };
+    assert.equal(cClassic.rev, 0, "recreated account must not inherit old preferences after ensureIdentityUser");
+    assert.deepEqual(cClassic.classic, {});
+    // Late erase(oldInstanceId) must be a no-op and leave C completely untouched.
+    await acc.erase(oldInstanceId);
+    assert.equal((await c("GET", "/v1/me")).status, 200);
+
+    // 2. Legacy account (users.instance_id IS NULL and AccountData.instanceId undefined) backfills smoothly
+    //    while keeping existing sessions and preferences intact.
+    const l1Tokens = await h.login("r6-legacy");
+    const l1 = h.as(l1Tokens);
+    assert.equal((await l1("PATCH", "/v1/me/classic", { classic: { autoScroll: true } })).status, 200);
+    const lAcc = (await h.object("ACCOUNTS", l1Tokens.subject)) as {
+      clearAccountInstanceId(): Promise<void>;
+      identityStatus(): Promise<{ blocked: boolean; name: string; picture: string; instanceId?: string } | null>;
+    };
+    await dir.clearUserInstanceId(l1Tokens.subject);
+    await lAcc.clearAccountInstanceId();
+    assert.equal((await dir.identityProfile(l1Tokens.subject))?.instanceId, undefined);
+    assert.equal((await lAcc.identityStatus())?.instanceId, undefined);
+
+    // Login on legacy account keeps existing session l1 and prefs, and binds both sides to one instance_id.
+    const l2Tokens = await h.login("r6-legacy");
+    assert.equal(l2Tokens.subject, l1Tokens.subject);
+    assert.equal((await l1("GET", "/v1/auth/session")).status, 200, "legacy login must preserve existing session");
+    const lClassic = (await (await l1("GET", "/v1/me/classic")).json()) as { classic: Record<string, unknown>; rev: number };
+    assert.equal(lClassic.rev, 1, "legacy login must preserve preferences");
+    const dirId = (await dir.identityProfile(l1Tokens.subject))?.instanceId;
+    const accId = (await lAcc.identityStatus())?.instanceId;
+    assert.ok(dirId);
+    assert.equal(accId, dirId);
+
+    // Also test legacy delete path (NULL users.instance_id + undefined AccountData.instanceId).
+    await dir.clearUserInstanceId(l1Tokens.subject);
+    await lAcc.clearAccountInstanceId();
+    const lDel = await l1("DELETE", "/v1/me");
+    assert.equal(lDel.status, 200);
+    assert.deepEqual(await lDel.json(), { deleted: true });
+    assert.equal((await l1("GET", "/v1/me")).status, 401);
   } finally {
     await h.close();
   }

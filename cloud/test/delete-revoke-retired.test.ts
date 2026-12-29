@@ -124,7 +124,7 @@ function makeEnv(options: {
 }) {
   const dir = {
     checkDeleteAccount: async (_sub: string) => ({ ok: true as const }),
-    beginDeleteAccount: async (_sub: string, _token: string) => ({ alreadyDeleted: false, wasDeleting: false }),
+    beginDeleteAccount: async (_sub: string, _token: string, _expectedInstanceId?: string) => ({ alreadyDeleted: false, wasDeleting: false }),
     renewDeleteAccount: async (_sub: string, _token: string) => ({ ok: true as const }),
     releaseDeleteAccount: async (_sub: string, _token: string, _keep: boolean) => ({ ok: true as const }),
     deleteAccount: async (sub: string) => {

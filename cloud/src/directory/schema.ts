@@ -12,7 +12,7 @@ import { feedbackChatWorkspace } from "./types";
  */
 export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }, initEnterprise?: (db: DirectoryDb) => void): LateIndex[] {
   db.ctx.storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER, deleting_at INTEGER, deleting_token TEXT, deleting_lease_at INTEGER);
+      CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER, deleting_at INTEGER, deleting_token TEXT, deleting_lease_at INTEGER, instance_id TEXT);
       CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS workspaces_by_creator ON workspaces (created_by);
       CREATE TABLE IF NOT EXISTS told (workspace TEXT PRIMARY KEY, rev INTEGER NOT NULL, view TEXT NOT NULL);
@@ -99,7 +99,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // production gains them here.
   const columns = new Set(db.rows("PRAGMA table_info(users)").map((r) => r.name as string));
   // (and its email lowered as JavaScript lowers it, which SQLite's lower() does not past ASCII: emailLowers)
-  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER", "email_lower TEXT", "classic TEXT", "classic_rev INTEGER", "billing_env TEXT", "deleting_at INTEGER", "deleting_token TEXT", "deleting_lease_at INTEGER"]) {
+  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER", "email_lower TEXT", "classic TEXT", "classic_rev INTEGER", "billing_env TEXT", "deleting_at INTEGER", "deleting_token TEXT", "deleting_lease_at INTEGER", "instance_id TEXT"]) {
     if (!columns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE users ADD COLUMN ${column}`);
   }
   // Nor its referral code (made as it is first asked for), when it first enrolled a whole station, whether the admin

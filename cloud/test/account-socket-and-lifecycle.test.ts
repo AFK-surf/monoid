@@ -183,7 +183,8 @@ function makeHarness(opts?: {
   };
   const dir = {
     identityProfile: async () => null,
-    upsertUser: async () => ({ created: false }),
+    userInstanceId: async () => "inst-1",
+    upsertUser: async () => ({ created: false, instanceId: "inst-1" }),
     revokeSessions: async (sub: string, sids: string[] | null) => {
       opts?.onRevokeSessions?.(sub, sids);
     },

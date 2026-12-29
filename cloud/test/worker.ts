@@ -1036,7 +1036,7 @@ export class Directory extends ProductionDirectory {
       if (this.#revokingSub === sub) this.#revokingSub = null;
     }
   }
-  override upsertUser(identity: Parameters<ProductionDirectory["upsertUser"]>[0], proof?: Parameters<ProductionDirectory["upsertUser"]>[1]): { created: boolean } {
+  override upsertUser(identity: Parameters<ProductionDirectory["upsertUser"]>[0], proof?: Parameters<ProductionDirectory["upsertUser"]>[1]): { created: boolean; instanceId: string } {
     if (this.#revokingSub === identity.sub) this.#upsertDuringRevoke = true;
     return super.upsertUser(identity, proof);
   }
@@ -1195,6 +1195,10 @@ export class Directory extends ProductionDirectory {
       const e = error as { status?: number; code?: string; message?: string };
       return { ok: false, status: typeof e.status === "number" ? e.status : null, error: e.code ?? e.message ?? String(error) };
     }
+  }
+  /** Clears `users.instance_id` to simulate a legacy pre-migration account row. */
+  clearUserInstanceId(sub: string): void {
+    this.ctx.storage.sql.exec("UPDATE users SET instance_id = NULL WHERE sub = ?", sub);
   }
   /** Updates `users.deleting_lease_at` directly to simulate an expired 60s delete lease in fencing-token tests. */
   setUserDeleteLeaseAt(sub: string, leaseAt: number): void {
@@ -1855,6 +1859,13 @@ const accountBlocking = new Map<string, number>();
 export class Account extends ProductionAccount {
   storedProof() {
     return Object.hasOwn(this.ctx.storage.kv.get<object>("account")!, "proof");
+  }
+  /** Strips `instanceId` from stored account state to simulate a legacy pre-migration Account DO. */
+  clearAccountInstanceId(): void {
+    const data = this.ctx.storage.kv.get<Record<string, unknown>>("account");
+    if (!data) return;
+    delete data.instanceId;
+    this.ctx.storage.kv.put("account", data);
   }
   /** When this account's session alarm is set to go off (ms), or null. */
   alarmAt() {

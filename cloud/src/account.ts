@@ -610,7 +610,7 @@ export class Account extends DurableObject<Env> {
         const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
         if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
       }
-      let data = existing ?? { ...identity, blocked: false, sessions: [], instanceId: crypto.randomUUID() };
+      let data = existing ?? { ...identity, blocked: false, sessions: [] };
       if (data.sub !== identity.sub || !validId(id) || name.length > 80) return denied();
       if (data.blocked) return reply({ error: "account_blocked" }, 403);
       await this.prune(data);
@@ -627,7 +627,14 @@ export class Account extends DurableObject<Env> {
       // (a code of its own, not `limited`: waiting makes no room, only signing out a device does)
       if (data.sessions.length >= LIMITS.sessions) return reply({ error: "too_many_sessions" }, 429);
       const upsert = await this.env.DIRECTORY.getByName("primary").upsertUser(identity, proof);
-      if (existing && upsert?.created === true) {
+      const dirInstanceId = upsert?.instanceId;
+      const stale = Boolean(
+        existing && (
+          upsert?.created === true
+          || (existing.instanceId !== undefined && dirInstanceId !== undefined && existing.instanceId !== dirInstanceId)
+        ),
+      );
+      if (stale) {
         const oldSids = data.sessions.map((s) => s.id);
         this.#betaTold++;
         await this.ctx.storage.deleteAlarm();
@@ -639,14 +646,14 @@ export class Account extends DurableObject<Env> {
         this.#presenceMinute = { minute: -1, count: 0 };
         this.#liveSockets();
         if (oldSids.length > 0) {
-          await this.env.DIRECTORY.getByName("primary").revokeSessions(existing.sub, oldSids);
+          await this.env.DIRECTORY.getByName("primary").revokeSessions(existing!.sub, oldSids);
         }
-        data = { ...identity, blocked: false, sessions: [], instanceId: crypto.randomUUID() };
+        data = { ...identity, blocked: false, sessions: [], instanceId: dirInstanceId ?? crypto.randomUUID() };
       } else {
         data.email = identity.email;
         data.name = identity.name || data.name;
         data.picture = identity.picture || data.picture;
-        if (!data.instanceId) data.instanceId = crypto.randomUUID();
+        if (!data.instanceId && dirInstanceId) data.instanceId = dirInstanceId;
       }
       const session: Session = {
         id,
@@ -831,13 +838,14 @@ export class Account extends DurableObject<Env> {
     });
   }
 
-  /** Returns this account instance's ID if `sid` is currently present (lazily initializing `instanceId` for legacy accounts), or `null`. */
+  /** Returns this account instance's ID if `sid` is currently present (binding legacy accounts to `users.instance_id`), or `null`. */
   async instanceIdForSession(sid: string): Promise<string | null> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const data = this.data();
       if (!data || !data.sessions.some((s) => s.id === sid)) return null;
       if (!data.instanceId) {
-        data.instanceId = crypto.randomUUID();
+        const dirId = await this.env.DIRECTORY.getByName("primary").userInstanceId(data.sub);
+        data.instanceId = dirId ?? `deleted:${crypto.randomUUID()}`;
         this.save(data);
       }
       return data.instanceId;
@@ -922,10 +930,15 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Read-only status and profile for scoped identity assertions (never creates an account or session). */
-  identityStatus(): { blocked: boolean; name: string; picture: string } | null {
+  identityStatus(): { blocked: boolean; name: string; picture: string; instanceId?: string } | null {
     const data = this.data();
     if (!data) return null;
-    return { blocked: data.blocked, name: data.name ?? "", picture: data.picture ?? "" };
+    return {
+      blocked: data.blocked,
+      name: data.name ?? "",
+      picture: data.picture ?? "",
+      ...(data.instanceId ? { instanceId: data.instanceId } : {}),
+    };
   }
 
   /** Whether an access token's session is still live, not charged to the account's requests a minute: for what has

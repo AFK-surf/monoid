@@ -1489,7 +1489,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const accountInstanceId = await env.ACCOUNTS.getByName(sub).instanceIdForSession(claims.sid);
       if (!accountInstanceId) return denied();
       const deleteToken = crypto.randomUUID();
-      const begun = await dir.beginDeleteAccount(sub, deleteToken);
+      const begun = await dir.beginDeleteAccount(sub, deleteToken, accountInstanceId);
       if (begun.alreadyDeleted) {
         await env.ACCOUNTS.getByName(sub).erase(accountInstanceId);
         return { deleted: true };

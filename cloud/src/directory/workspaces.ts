@@ -198,10 +198,28 @@ export class DirectoryWorkspaces {
   }
 
   /** Read-only profile and blocked state for scoped identity assertions (never includes email or mutates rows). */
-  identityProfile(sub: string): { blocked: boolean; name: string; picture: string } | null {
-    const row = this.#db.one(`SELECT blocked, name, ${SHOWN_PICTURE} AS picture FROM users WHERE sub = ?`, sub);
+  identityProfile(sub: string): { blocked: boolean; name: string; picture: string; instanceId?: string } | null {
+    const row = this.#db.one(`SELECT blocked, name, ${SHOWN_PICTURE} AS picture, instance_id FROM users WHERE sub = ?`, sub);
     if (!row) return null;
-    return { blocked: Boolean(row.blocked), name: String(row.name ?? ""), picture: String(row.picture ?? "") };
+    const instanceId = typeof row.instance_id === "string" && row.instance_id.length > 0 ? row.instance_id : undefined;
+    return {
+      blocked: Boolean(row.blocked),
+      name: String(row.name ?? ""),
+      picture: String(row.picture ?? ""),
+      ...(instanceId ? { instanceId } : {}),
+    };
+  }
+
+  /** Returns `users.instance_id` for `sub`, lazily backfilling a new UUID if the legacy row has none; returns `null` when absent. */
+  userInstanceId(sub: string): string | null {
+    return this.#db.ctx.storage.transactionSync(() => {
+      const row = this.#db.one("SELECT instance_id FROM users WHERE sub = ?", sub);
+      if (!row) return null;
+      if (typeof row.instance_id === "string" && row.instance_id.length > 0) return row.instance_id;
+      const id = crypto.randomUUID();
+      this.#db.run("UPDATE users SET instance_id = ? WHERE sub = ?", id, sub);
+      return id;
+    });
   }
 
   /**
@@ -235,7 +253,7 @@ export class DirectoryWorkspaces {
       }
       const now = nowSeconds();
       this.#db.run(
-        "INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen, instance_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         identity.sub,
         identity.email,
         identity.email.toLowerCase(),
@@ -243,6 +261,7 @@ export class DirectoryWorkspaces {
         identity.picture,
         now,
         now,
+        crypto.randomUUID(),
       );
       return { sub: identity.sub, name: identity.name, picture: identity.picture, blocked: false };
     });
@@ -336,26 +355,29 @@ export class DirectoryWorkspaces {
     );
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof): { created: boolean } {
-    const old = this.#db.one("SELECT email, name, picture FROM users WHERE sub = ?", identity.sub);
+  upsertUser(identity: Identity, proof?: EmailProof): { created: boolean; instanceId: string } {
+    const old = this.#db.one("SELECT email, name, picture, instance_id FROM users WHERE sub = ?", identity.sub);
     const nextName = identity.name || ((old?.name as string | undefined) ?? "");
     const nextPicture = identity.picture || ((old?.picture as string | undefined) ?? "");
+    const nextInstanceId = crypto.randomUUID();
     this.#db.run(
-      `INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen, instance_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (sub) DO UPDATE SET
          email = excluded.email,
          email_lower = excluded.email_lower,
          name = CASE WHEN excluded.name != '' THEN excluded.name ELSE users.name END,
          picture = CASE WHEN excluded.picture != '' THEN excluded.picture ELSE users.picture END,
-         last_seen = excluded.last_seen`,
-      identity.sub, identity.email, identity.email.toLowerCase(), identity.name, identity.picture, nowSeconds(), nowSeconds(),
+         last_seen = excluded.last_seen,
+         instance_id = COALESCE(NULLIF(users.instance_id, ''), excluded.instance_id)`,
+      identity.sub, identity.email, identity.email.toLowerCase(), identity.name, identity.picture, nowSeconds(), nowSeconds(), nextInstanceId,
     );
+    const instanceId = typeof old?.instance_id === "string" && old.instance_id.length > 0 ? old.instance_id : nextInstanceId;
     const validProof = proof === "code" || proof === "google_workspace" ? proof : undefined;
     this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof);
     this.#joinAdded(identity.sub, identity.email);
     this.#takePending(identity.sub, identity.email);
     if (!old || old.email !== identity.email || old.name !== nextName || old.picture !== nextPicture) this.#host.adminChanged("users");
-    if (!old || (old.email === identity.email && old.name === nextName && old.picture === nextPicture)) return { created: !old };
+    if (!old || (old.email === identity.email && old.name === nextName && old.picture === nextPicture)) return { created: !old, instanceId };
     // Members lists show them; invitations they sent show their name; a new email has other invitations.
     const identityChanged = old.email !== identity.email || old.name !== nextName;
     for (const row of this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", identity.sub)) {
@@ -367,7 +389,7 @@ export class DirectoryWorkspaces {
     }
     const invited = this.#db.rows("SELECT i.email FROM invitations i WHERE i.created_by = ? AND i.expires_at > ?", identity.sub, nowSeconds()).flatMap((r) => this.#db.byEmail(r.email as string));
     this.#host.tell([...invited, ...(old.email === identity.email ? [] : [identity.sub])], LIST);
-    return { created: !old };
+    return { created: !old, instanceId };
   }
 
   /**

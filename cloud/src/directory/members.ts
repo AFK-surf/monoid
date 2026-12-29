@@ -499,11 +499,19 @@ export class DirectoryMembers {
    * Returns `{ alreadyDeleted: true, wasDeleting: true }` when the `users` row is already gone
    * so callers can idempotently retry `ACCOUNTS.erase()`.
    */
-  beginDeleteAccount(sub: string, token: string): { alreadyDeleted: boolean; wasDeleting: boolean } {
+  beginDeleteAccount(sub: string, token: string, expectedInstanceId?: string): { alreadyDeleted: boolean; wasDeleting: boolean } {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync(() => {
-      const row = this.#db.one("SELECT deleting_at, deleting_token, deleting_lease_at FROM users WHERE sub = ?", sub);
+      const row = this.#db.one("SELECT deleting_at, deleting_token, deleting_lease_at, instance_id FROM users WHERE sub = ?", sub);
       if (!row) return { alreadyDeleted: true, wasDeleting: true };
+      let currentInstanceId = typeof row.instance_id === "string" && row.instance_id.length > 0 ? row.instance_id : "";
+      if (!currentInstanceId) {
+        currentInstanceId = crypto.randomUUID();
+        this.#db.run("UPDATE users SET instance_id = ? WHERE sub = ?", currentInstanceId, sub);
+      }
+      if (expectedInstanceId !== undefined && currentInstanceId !== expectedInstanceId) {
+        fail(401, "unauthorized");
+      }
       const activeToken = row.deleting_token as string | null | undefined;
       const leaseAt = row.deleting_lease_at as number | null | undefined;
       if (activeToken !== null && activeToken !== undefined && activeToken !== token && leaseAt !== null && leaseAt !== undefined && leaseAt > now - 60) {

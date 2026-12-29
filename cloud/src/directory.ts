@@ -344,8 +344,12 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#workspaces.accountFor(sub, email);
   }
 
-  identityProfile(sub: string): { blocked: boolean; name: string; picture: string } | null {
+  identityProfile(sub: string): { blocked: boolean; name: string; picture: string; instanceId?: string } | null {
     return this.#workspaces.identityProfile(sub);
+  }
+
+  userInstanceId(sub: string): string | null {
+    return this.#workspaces.userInstanceId(sub);
   }
 
   ensureIdentityUser(identity: Identity, opts: { matchEmail: boolean }): { sub: string; name: string; picture: string; blocked: boolean } {
@@ -364,7 +368,7 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#workspaces.linkApple(appleSub, userSub, email, refreshToken);
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof): { created: boolean } {
+  upsertUser(identity: Identity, proof?: EmailProof): { created: boolean; instanceId: string } {
     return this.#workspaces.upsertUser(identity, proof);
   }
 
@@ -493,8 +497,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return { ok: true };
   }
 
-  beginDeleteAccount(sub: string, token: string): { alreadyDeleted: boolean; wasDeleting: boolean } {
-    return this.#members.beginDeleteAccount(sub, token);
+  beginDeleteAccount(sub: string, token: string, expectedInstanceId?: string): { alreadyDeleted: boolean; wasDeleting: boolean } {
+    return this.#members.beginDeleteAccount(sub, token, expectedInstanceId);
   }
 
   renewDeleteAccount(sub: string, token: string): { ok: true } {
