@@ -340,7 +340,7 @@ test "handoff_call_off: a chat called off at a station from before goes on here 
       let said = hco_looks(w, a, again, id, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
         if end == "it let go" { handoff_handle_abort(b.db, b.owner, b.dir, a.id, "ws-1", req) } else { Err("origin station mismatch") }
       })
-      debug_assert(said == "aborted " + LR_KEY + " " + id && hco_asked_back(again) == "", end + ": " + said)
+      debug_assert(said == "aborted " + LR_KEY + " " + id && hco_asked_back(again) == "" && again.failover.handoff_recover_next_mono == 0L, end + ": " + said)
       if end == "it let go" { debug_assert(lr_one(b, "SELECT ws AS v FROM sessions WHERE key=?1") == "none", "nothing of it there") }
     }
     goes(again, end, true)

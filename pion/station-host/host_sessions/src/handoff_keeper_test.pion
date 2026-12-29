@@ -312,7 +312,7 @@ test "handoff_keeper: a move that a restart cut short is settled by who keeps it
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "handoff_keeper: a move of threads that the other station did not answer is called off at once, and nothing of it is taken there any more" (w : World) {
+test "handoff_keeper: a move of threads that the other station did not answer is called off at once, and that one asked till it let go of it" (w : World) {
   station_sys::set_world(w)
   // (nor what is no answer. So it is where its record here cannot say that its threads go: none of them does. "no keeper": theirs is silent
   // since, and st2 lets go as it is asked)
@@ -348,18 +348,55 @@ test "handoff_keeper: a move of threads that the other station did not answer is
     let id = field(asked[0], "handoffId")
     let kept = handoff_read_json(handoff_abandoned_path(m.dir, id)).unwrap_or(base_codec::json_null())
     debug_assert(field(kept, "session") == "s-1" && field(kept, "to") == "st2", what + ": kept of it: " + base_codec::json_stringify(kept))
-    let asks = match hk_next_job(owner) {
-      Some(HandoffPoolJob::AbortChat(j)) if j.to == "st2" => handoff_abort_request(j.ws, j.handoff_id, j.session)
-      _ => panic("that station is not told")
-    }
-    // (a station from before lets go of no thread's half that it is told `once` of)
-    debug_assert(field(asks, "handoffId") == id && prop(asks, "over") is Bool(true) && prop(asks, "once") is Null, what + ": told: " + base_codec::json_stringify(asks))
-    debug_assert(m.asked(w, asks).is_ok() && hg_has(m.st2.db) == "none: nothing", what + ": let go of there: " + hg_has(m.st2.db))
+    debug_assert(hk_next_job(owner) is None && owner.failover.handoff_recover_next_mono == 1L, what + ": that station is asked next")
+    // (it does not hear that before this station starts again, which has another move of the chat under way then)
+    let told : Array[base_codec::Json] = []
+    let first = m.look(w, engine, owner, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { told.push(req); Err("station is offline") })
+    debug_assert(first == "1 left" && !moving_here(owner, "s-1") && owner.failover.handoff_recover_next_mono > 1L, what + ": not heard: " + first)
+    let later = hs_owner(m.dir)
+    later.failover.handoff_in_flight.set("s-1", 9L)
+    later.failover.handoff_active_jobs.set("s-1", true)
+    later.inbox_changed = false
+    let hears = fn(req : base_codec::Json) -> Result[base_codec::Json, String] { told.push(req); m.asked(w, req) }
+    let heard = [m.look(w, engine, later, hears), m.look(w, engine, later, hears)].join("; ")
+    debug_assert(heard == "called off; " && later.failover.handoff_recover_next_mono == 0L && hg_has(m.st2.db) == "none: nothing", what + ": let go of there: " + heard + ", " + hg_has(m.st2.db))
+    debug_assert(later.failover.handoff_in_flight.get("s-1") == Some(9L) && !later.inbox_changed, what + ": the other move of it is as it was")
+    // (a station from before lets go of no thread's half that it is told `once` of, and may take what comes late: the next move there asks too)
+    let next = handoff_let_go_there(m.dir, "ws1", ["s-1"], "st2", fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] { told.push(req); Ok(base_codec::json_obj([])) })
+    debug_assert(next.is_ok() && told.length() == 3, what + ": asked " + told.length().to_string() + " times")
+    for asks in told { debug_assert(base_codec::json_stringify(asks) == base_codec::json_stringify(handoff_abort_request("ws1", id, "")) && prop(asks, "over") is Bool(true) && prop(asks, "once") is Null, what + ": told: " + base_codec::json_stringify(asks)) }
     let again = match m.asked(w, asked[0]) { Ok(_) => "taken"; Err(e) => e }
     debug_assert(again == "refused: the handoff is over" && hg_has(m.st2.db) == "none: nothing", what + ": it comes again: " + again + ", " + hg_has(m.st2.db))
     engine.close()
     m.end()
   }
+}
+
+test "handoff_keeper: who may have something of a move called off is asked for a day, till it is kept that it let go of it" (w : World) {
+  station_sys::set_world(w)
+  let m = hg_move("asked")
+  let at = 1700000000000L
+  let path = handoff_abandoned_path(m.dir, "h-1")
+  let looks = fn(now : Int64, answered : () -> Unit) -> String {
+    let owner = br_clock_owner(hs_owner(m.dir), ActorClock::new(now, 0L))
+    let engine = r2_test_engine(m.dir, owner.events)
+    let found = m.look(w, engine, owner, fn(_ : base_codec::Json) -> Result[base_codec::Json, String] { answered(); Ok(base_codec::json_obj([])) })
+    engine.close()
+    found + (if owner.failover.handoff_recover_next_mono > 0L { ", and again" } else { "" })
+  }
+  let as_it_is = fn() -> Unit { () }
+  // (a chat of still.fail itself, which nobody is asked about here)
+  debug_assert(handoff_keep_abandoned(m.dir, "h-1", "s-1", at).is_ok() && looks(at, as_it_is) == "", "nobody has anything of it")
+  debug_assert(handoff_keep_abandoned(m.dir, "h-1", "s-1", at, to="st2", ws="ws1").is_ok() && looks(at + HANDOFF_ID_STALE_MS, as_it_is) == "", "a day went by")
+  let mut read_again : Option[() -> Unit] = None
+  let unkept = looks(at + HANDOFF_ID_STALE_MS - 1L, fn() -> Unit { read_again = Some(hn_unread(path)) })
+  debug_assert(unkept == "called off, and again", "what it said cannot be kept: " + unkept)
+  let unread = looks(at, as_it_is)
+  debug_assert(unread == ", and again", "nor be read who is to be asked: " + unread)
+  match read_again { Some(f) => f(); None => panic("not asked") }
+  let then = [looks(at, as_it_is), looks(at, as_it_is)].join("; ")
+  debug_assert(then == "called off; ", then)
+  m.end()
 }
 
 test "handoff_keeper: a move whose first step was not answered is held till its threads are said to be this station's, and goes on if they are not" (w : World) {
@@ -423,15 +460,15 @@ test "handoff_keeper: a move whose last switch was not answered goes on, or is t
   // (whose the last is then, what comes of the move, what each station has, and whose the last and the first are)
   for row in [
     ("st2", "goes on", "handed:ws1: nothing", "ws1: 1 2", "st2 st2"),
-    ("st1", "taken back", "ws1: 2", "none: nothing", "st1 st1"),
+    ("st1", "called off", "ws1: 2", "none: nothing", "st1 st1"),
     ("?", "held", "ws1: 2", "ws1: nothing", "st1 st2"),
     // (both went to yet another station, by whatever: st2 alone can say whether by this move)
     ("st3", "held", "ws1: 2", "ws1: nothing", "st3 st3"),
     // (another move takes it to st2 as this one asks: its keeper says no, and it stays there)
-    ("st2 since", "taken back", "ws1: 2", "none: nothing", "st2 st1"),
+    ("st2 since", "called off", "ws1: 2", "none: nothing", "st2 st1"),
     // (it was st2's before, or its keeper does not say whose it is: nothing of the chat goes there)
-    ("st2 before", "nothing", "ws1: 2", "none: nothing", "st2 st1"),
-    ("? before", "nothing", "ws1: 2", "none: nothing", "st1 st1"),
+    ("st2 before", "", "ws1: 2", "none: nothing", "st2 st1"),
+    ("? before", "", "ws1: 2", "none: nothing", "st1 st1"),
   ] {
     let (last, comes, here, there, whose) = row
     let m = hg_move("unanswered")
@@ -461,9 +498,8 @@ test "handoff_keeper: a move whose last switch was not answered goes on, or is t
     scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, m.store.db, owner, m.dir, None, out) })
     let came = match hk_next_job(owner) {
       Some(HandoffPoolJob::Activate(j)) => { debug_assert(m.asked(w, handoff_threads_request(sched_j(j.record))).is_ok(), "told"); "goes on" }
-      Some(HandoffPoolJob::AbortChat(j)) => { debug_assert(m.asked(w, handoff_abort_request(j.ws, j.handoff_id, j.session)).is_ok(), "told"); "taken back" }
       Some(_) => "another job"
-      None => if moving_here(owner, "s-1") { "held" } else { "nothing" }
+      None => if moving_here(owner, "s-1") { "held" } else { m.looks(w, engine, owner) }
     }
     debug_assert(came == comes && hg_has(m.store.db) == here && hg_has(m.st2.db) == there, last + ": " + came + "; here " + hg_has(m.store.db) + "; there " + hg_has(m.st2.db))
     let at = m.at.get("om_1").unwrap_or("") + " " + m.at.get("om_2").unwrap_or("")

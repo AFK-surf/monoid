@@ -73,33 +73,30 @@ fn HgMove::routes(self : HgMove) -> HandoffRoutes {
   }
 }
 
+/// st1 takes one look at what is on its way from there, and what it asks st2 is answered by `asks`: what came of it. "": there is nothing.
+fn HgMove::look(self : HgMove, w : World, engine : SessionEngine, owner : TurnOwner, asks : (base_codec::Json) -> Result[base_codec::Json, String]) -> String {
+  maybe_submit_handoff_recover(self.store.db, owner, "st1", 1000L)
+  let job = match hrc_job(owner) { Some(j) => j; None => return "" }
+  let id = field(sched_j(job.moves[0]), "handoffId")
+  let one = handoff_recover_outgoing_core(
+    job.here, job.moves,
+    fn(_ : base_codec::Json) -> Result[HandoffRoutes, String] { Ok(self.routes()) },
+    fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] { asks(req) },
+  )
+  // (no turn begins here with what waits)
+  host_runtime::cancel(owner.stop)
+  hrc_settled(w, engine, self.store.db, owner, one)
+  debug_assert(one.went.length() == 0 || owner.failover.handoff_recover_next_mono > 0L, "looked at again by itself, for its target to be told")
+  csh_found(one).replace(" s-1 " + id, "").replace("aborted  " + id, "called off")
+}
+
 /// st1 looks at what is on its way from there till nothing is, and st2 hears what it is told of: what came of it, step by step.
 fn HgMove::looks(self : HgMove, w : World, engine : SessionEngine, owner : TurnOwner) -> String {
-  let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
   let found : Array[String] = []
-  let its = " s-1 " + field(self.rec(), "handoffId")
-  for i in 0..<5 {
-    maybe_submit_handoff_recover(self.store.db, owner, "st1", 1000L * (i + 1).to_int64())
-    let job = match model_pool_take(pool) {
-      Some(Job::HandoffWork(HandoffPoolJob::Recover(j))) => j
-      Some(Job::HandoffWork(HandoffPoolJob::AbortChat(j))) => {
-        debug_assert(self.asked(w, handoff_abort_request(j.ws, j.handoff_id, j.session)).is_ok(), "it lets go of it")
-        found.push("called off")
-        continue
-      }
-      Some(_) => panic("another job")
-      None => break
-    }
-    let one = handoff_recover_outgoing_core(
-      job.here, job.moves,
-      fn(_ : base_codec::Json) -> Result[HandoffRoutes, String] { Ok(self.routes()) },
-      fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] { self.asked(w, req) },
-    )
-    // (no turn begins here with what waits)
-    host_runtime::cancel(owner.stop)
-    hrc_settled(w, engine, self.store.db, owner, one)
-    debug_assert(one.went.length() == 0 || owner.failover.handoff_recover_next_mono > 0L, "looked at again by itself, for its target to be told")
-    found.push(csh_found(one).replace(its, ""))
+  for _ in 0..<5 {
+    let one = self.look(w, engine, owner, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { self.asked(w, req) })
+    if one == "" { break }
+    found.push(one)
   }
   found.join(", then ")
 }
@@ -124,6 +121,8 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
     ("staged there, its threads too", "went, then completed", "handed:ws1: nothing", "ws1: 2=two 3b 4"),
     ("none switched", "aborted, then called off", "ws1: 3b 4", "none: nothing"),
     ("one switched", "aborted, then called off", "ws1: 3b 4", "none: nothing"),
+    // (its record alone is there still: nobody is asked about it again)
+    ("called off", "called off", "ws1: 3b 4", "none: nothing"),
     ("switched", "went, then completed", "handed:ws1: nothing", "ws1: 2=two 3b 4 5"),
     ("kept", "completed", "handed:ws1: nothing", "ws1: 2=two 3b 4 5"),
     ("let go of", "completed", "handed:ws1: nothing", "ws1: 2=two 3b 4"),
@@ -151,7 +150,7 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
         said
       },
       fn(_ : String, _ : String, ts : String, station : String, from : String) -> Result[Unit, String] {
-        if station == "st1" || stops == "none switched" || (stops == "one switched" && ts == "om_1") { return Err("station is offline") }
+        if station == "st1" || stops == "none switched" || stops == "called off" || (stops == "one switched" && ts == "om_1") { return Err("station is offline") }
         debug_assert(m.at.get(ts) == Some(from), "whose it was")
         m.at.set(ts, station)
         Ok(())
@@ -160,6 +159,7 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
     let goes = !finds.ends_with("called off")
     let done = goes && !stops.starts_with("staged there")
     debug_assert(out.ok == done && !(m.rec() is Null), stops + ": the job: " + out.error)
+    if stops == "called off" { debug_assert(handoff_keep_abandoned(m.dir, field(m.rec(), "handoffId"), "s-1", owner.wall_ms(w), to="st2", ws="ws1").is_ok(), stops) }
     if goes && !done { for ts in ["om_1", "om_2"] { m.at.set(ts, "st2") } }
     if stops == "kept" { jno_must_run(db, "CREATE TRIGGER no_way BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'no way'); END", []) }
     if done && stops != "switched" {
