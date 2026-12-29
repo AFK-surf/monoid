@@ -122,7 +122,8 @@ fn maybe_submit_handoff_recover(db : sql_db::Db, owner : TurnOwner, here : Strin
 enum HandoffFound {
   // Its target has it, and was told all that was owed.
   Completed
-  // Its target has all of its threads, and its session is to be let go of here (`handoff_threads_go`) before that is told.
+  // Its target has all of its threads, or began with them, and its session is to be let go of here (`handoff_threads_go`) before
+  // that is told.
   Went
   // It did not go, and its target let go of what it staged.
   Aborted
@@ -166,7 +167,12 @@ fn handoff_recover_threads(
     }
   }
   for pair in there { if rollback_route_fn(ws, cid, pair.0, pair.1, here, to).is_err() { return Left } }
-  match ask_fn(ws, to, handoff_threads_request(rec, HANDOFF_ABORT)) { Ok(_) => Aborted; Err(_) => Left }
+  match ask_fn(ws, to, handoff_threads_request(rec, HANDOFF_ABORT)) {
+    // (it began there by itself, before this station could write that they went, and went on since)
+    Ok(said) if prop(said, "active") is Bool(true) => Went
+    Ok(_) => Aborted
+    Err(_) => Left
+  }
 }
 
 /// Unified Fence 5 recovery core (shared by `run_handoff_recover_job` and unit tests; never reads a record nor writes anything).

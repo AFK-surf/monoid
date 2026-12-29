@@ -131,6 +131,8 @@ test "handoff_recover: how the move of a platform's threads stands is told by wh
     ("routing", ["a"], done, offline, "left: abort"),
     ("routing", ["a", "?"], done, ok, "left"),
     ("routing", ["a", "c"], done, ok, "aborted: abort"),
+    // (it began there by itself, and went on since)
+    ("routing", ["c"], done, Ok(base_codec::json_obj([("active", base_codec::json_bool(true))])), "went: abort"),
     ("preparing", ["?"], done, ok, "left"),
     // (its session is let go of here: it only goes forward)
     ("activating", ["?"], done, ok, "left"),

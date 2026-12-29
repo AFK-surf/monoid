@@ -450,6 +450,8 @@ struct ConnectPostJob {
   args_str : String
   signin : Option[(String,String)]
   runtime_settle : Option[(String,String)]
+  // When its agent asked for it, by the clock that what it is given is noted by. 0: none did.
+  asked_at : Int64
   rid : String
   done : host_http::Pending
 }
@@ -618,9 +620,7 @@ fn WaitPool::run_worker(
       }
     }
     if next_job.is_none() {
-      if lazy_exit {
-        lazy.with_lock(fn(st) { st.spawned = st.spawned - 1 })
-      }
+      if lazy_exit { lazy.with_lock(fn(st) { st.spawned = st.spawned - 1 }) }
       break
     }
     lazy.with_lock(fn(st) { st.queued = st.queued - 1 })

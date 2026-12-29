@@ -312,6 +312,16 @@ fn connect_post_record_turn_state_in_tx(
   Ok(ConnectPostCommitted::{ ..out, text: out.text + post_titled(t, None, default_tid, parsed_args) + offered })
 }
 
+// The state that `job` said is number `seq` of its turn. It is about what its agent had as it asked for that, which its platform may
+// have taken long to take: what the turn was given since came after it, and the state is let go of for that (`undeclare_read`).
+fn came_since_asked_in_tx(t : sql_db::Db, job : ConnectPostJob, seq : Int64) -> Result[Unit, sql_db::SqlError] {
+  if job.asked_at <= 0L || !t.has_column("deliveries", "turn_seq")? { return Ok(()) }
+  let (turn, key) = (base_codec::json_str(job.turn_id), base_codec::json_str(job.session))
+  let came = t.run("UPDATE deliveries SET turn_seq=?4 WHERE session=?1 AND delivered_at>=?2 AND turn=?3", [key, sql_db::int64_to_json(job.asked_at), turn, sql_db::int64_to_json(seq)])?
+  if came > 0 { let _ = t.run_outflow_session(UNDECLARE_SQL, [turn, key], job.session)? }
+  Ok(())
+}
+
 fn connect_post_record_state_in_tx(
   t : sql_db::Db,
   job : ConnectPostJob,
@@ -428,6 +438,7 @@ fn connect_post_record_state_in_tx(
         decl_seq = match sql_db::row_val(sr, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L }
         progress_seq = match sql_db::row_val(sr, "progress_seq") { Num(d, _) => d.to_int64(); _ => 0L }
         state_recorded = true
+        came_since_asked_in_tx(t, job, decl_seq)?
       }
       None => return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but the turn ended before its state was recorded.", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid: default_tid })
     }

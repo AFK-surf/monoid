@@ -1597,6 +1597,7 @@ fn try_post_connect_async(
   active_turn_id~ : String = "",
   // (run_changed.pion `posts_as`)
   run_as~ : Option[String] = None,
+  asked_at~ : Int64 = 0L,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -1754,9 +1755,7 @@ fn try_post_connect_async(
     held_id: held_id,
     identity: identity,
     is_progress: kind == "",
-    args_str: base_codec::json_stringify(args),
-    signin,
-    runtime_settle: None,
+    args_str: base_codec::json_stringify(args), signin, runtime_settle: None, asked_at,
     rid: rid,
     done: done,
   }
