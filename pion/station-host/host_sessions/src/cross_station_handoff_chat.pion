@@ -41,6 +41,9 @@ let HANDOFF_CHAT_LETTERS_FLAG : String = "sessionChatHandoffLetters"
 /// Advertised in `connect.describe` by a target that takes a chat on the very model and settings a person picked
 /// (`reason` "model_change") or refuses it: one from before would take it and drop some of them.
 let HANDOFF_CHAT_MODEL_FLAG : String = "sessionChatHandoffModel"
+/// Advertised in `connect.describe` by a target that knows each move of a chat by its name, and so lets go of nothing but what that
+/// very move brought. One from before lets go of the chat itself (`handoff_owed_back`).
+let HANDOFF_CHAT_NAMED_FLAG : String = "sessionChatHandoffNamed"
 /// The tables whose rows of a native chat go as pages (`handoff_chat_export_pages_ro`), each put in by its target
 /// (`handoff_chat_insert_row_in_tx`). station/test/handoff-chat-tables.test.ts names the tables whose rows its target
 /// makes of the prepare and activate requests, and those that stay where they are, each for a reason: it fails on a
@@ -210,6 +213,7 @@ fn handoff_check_native_chat_eligibility(
   move_turn~ : Bool = false,
 ) -> Result[NativeChatEligible, String] {
   if owner.failover.handoff_in_flight.contains(key) || (!move_turn && (station_moving_here(owner, key) || owner.rooms.is_exclusive(key))) { return Err("session is already moving") }
+  if handoff_waits_back(owner, key)? { return Err("session is already moving") }
   let row = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return Err("unknown session " + key)
@@ -980,6 +984,8 @@ fn execute_native_chat_handoff_with(
     let sent = handoff_chat_sent(pages)
     // (each station asked is given a hand-over of its own)
     let handoff_id = handoff_new_id(job.here, job.key, job.token, job.now_ms)
+    let mut to_desc = base_codec::json_null()
+    for pair in probed { if pair.0 == to_id { to_desc = pair.1; break } }
     let write_out = fn(state : String, tb : Int64, t_link : String) -> Bool {
       handoff_write_json(out_path, base_codec::json_obj([
         ("kind", base_codec::json_str("chat")),
@@ -996,6 +1002,7 @@ fn execute_native_chat_handoff_with(
         (HANDOFF_SENT, sent),
         ("targetLink", if t_link != "" { base_codec::json_str(t_link) } else { base_codec::json_null() }),
         ("state", base_codec::json_str(state)),
+        (HANDOFF_CHAT_NAMED_FLAG, prop(to_desc, HANDOFF_CHAT_NAMED_FLAG)),
         ("workspaceAnchor", anchor),
         ("chain", base_codec::json_arr(trimmed_chain)),
       ]))
@@ -1062,22 +1069,11 @@ fn execute_native_chat_handoff_with(
     if thread_b <= 0L { return given("target station returned invalid thread id", "") }
     // (what this adds, the outcome says too)
     let _ = write_out("staging", thread_b, target_link)
-    let mut target_has_mentions = false
-    let mut target_has_opened = false
-    let mut target_has_letters = false
-    for pair in probed {
-      if pair.0 == to_id {
-        target_has_mentions = prop(pair.1, "threadMentions") is Bool(true)
-        target_has_opened = prop(pair.1, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)
-        target_has_letters = prop(pair.1, HANDOFF_CHAT_LETTERS_FLAG) is Bool(true)
-        break
-      }
-    }
     let batches = pack_handoff_chat_row_batches(
       pages,
-      target_has_mentions~,
-      target_has_opened~,
-      target_has_letters~,
+      target_has_mentions=prop(to_desc, "threadMentions") is Bool(true),
+      target_has_opened=prop(to_desc, HANDOFF_CHAT_OPENED_FLAG) is Bool(true),
+      target_has_letters=prop(to_desc, HANDOFF_CHAT_LETTERS_FLAG) is Bool(true),
     )
     let mut rows_err = ""
     for b_idx in 0..<batches.length() {

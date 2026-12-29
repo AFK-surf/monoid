@@ -4,10 +4,13 @@
 // it answers at all: the chat goes on. What the other was given is no one's then: it is asked once to let go of it. One
 // that did not hear that asks here by itself (`session.handoff.chat.status`), and names what it still has to the next
 // move of the chat, which lets go of it first.
+// A station from before lets go of the chat itself, by whichever move that came there since. So it is asked till it says that it did, and
+// the chat, which goes on here all the same, goes nowhere till then (`handoff_owed_back`).
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "sql_db"
+import "station_jobs"
 import "station_sys"
 
 /// Chat ?1 is station ?2's by hand-over ?3 ("": by any). A row from before names none, and stands for whichever is asked for.
@@ -69,10 +72,27 @@ fn handoff_chat_status_request(ws : String, handoff_id : String, session : Strin
   with_key(handoff_abort_request(ws, handoff_id, session), "method", base_codec::json_str(HANDOFF_CHAT_STATUS))
 }
 
+/// Whether the target of the move that record `rec` says, called off, is one from before (`HANDOFF_CHAT_NAMED_FLAG`), which has to say
+/// that it let go. For a day: it may never be back.
+fn handoff_owed_back(owner : TurnOwner, rec : base_codec::Json) -> Bool {
+  if prop(rec, HANDOFF_CHAT_NAMED_FLAG) is Bool(true) { return false }
+  match (station_jobs::sys_fs().lstat)(handoff_out_path(owner.data, field(rec, "session"))) {
+    Some(st) => owner.wall_ms_opt(None) - st.mtime_ms < HANDOFF_ID_STALE_MS
+    None => true
+  }
+}
+
+/// Whether chat `key` goes nowhere yet, as its last move is still owed back: the record of that stays till it is not.
+fn handoff_waits_back(owner : TurnOwner, key : String) -> Result[Bool, String] {
+  Ok(match handoff_record(handoff_out_path(owner.data, key))? { Some(rec) => handoff_owed_back(owner, rec); None => false })
+}
+
 /// Calls hand-over `handoff_id` of chat `key` to `to` off, which did not commit ("": nothing of it was given yet).
 fn handoff_call_off(owner : TurnOwner, key : String, ws : String, to : String, handoff_id : String) -> Unit {
+  let given = to != "" && handoff_id != ""
+  if given && !(handoff_waits_back(owner, key) is Ok(false)) { handoff_schedule_recover_backoff(owner, owner.mono_ms()); return }
   let _ = station_sys::unlink(handoff_out_path(owner.data, key))
-  if to == "" || handoff_id == "" { return }
+  if !given { return }
   match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
     (Some(pool), Some(plane)) => {
       let _ = pool.submit(Job::HandoffWork(HandoffPoolJob::AbortChat(HandoffAbortJob::{ ws, to, handoff_id, session: key, stop: owner.stop, plane })))

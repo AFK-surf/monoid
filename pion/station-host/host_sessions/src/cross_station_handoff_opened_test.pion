@@ -48,6 +48,7 @@ fn cso_describe(opened : Bool) -> base_codec::Json {
     ("sessionHandoff", base_codec::json_bool(true)),
     ("sessionChatHandoff", base_codec::json_bool(true)),
     (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(opened)),
+    (HANDOFF_CHAT_NAMED_FLAG, base_codec::json_bool(true)),
     ("threadMentions", base_codec::json_bool(true)),
     ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
       base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true)), ("maxSessions", base_codec::json_int(4)), ("activeSessions", base_codec::json_int(0))]),

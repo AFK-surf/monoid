@@ -38,21 +38,23 @@ fn handoff_outgoing(data : String) -> (Array[base_codec::Json], Bool) {
   (found, whole)
 }
 
-/// The move that record `rec` says, for the recovery to go on with. None: a chat's that did not commit, called off here. That
-/// is told on the sessions actor alone, where a move commits: what another thread read of it may be from before.
+/// The move that record `rec` says, for the recovery to go on with. None: a chat's that did not commit, called off here ("over": and
+/// owed back, `handoff_owed_back`). That is told on the sessions actor alone, where a move commits: what another thread read of it may be
+/// from before.
 fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json) -> Result[Option[base_codec::Json], String] {
   let (key, to, handoff_id) = (field(rec, "session"), field(rec, "to"), field(rec, "handoffId"))
   if field(rec, "kind") != "chat" { return Ok(Some(rec)) }
   if !handoff_went(db, key, to, handoff_id)? {
+    if handoff_owed_back(owner, rec) { return Ok(Some(with_key(rec, "state", base_codec::json_str("over")))) }
     handoff_call_off(owner, key, field(rec, "workspace"), to, handoff_id)
     return Ok(None)
   }
   Ok(Some(handoff_chat_with_deltas(db, rec, rec)?))
 }
 
-/// Session `key` is held for its move no more: what came for it meanwhile is looked at.
-fn handoff_release(owner : TurnOwner, key : String) -> Unit {
-  let _ = station_sys::unlink(handoff_out_path(owner.data, key))
+/// Session `key` is held for its move no more: what came for it meanwhile is looked at. `kept`: its record stays.
+fn handoff_release(owner : TurnOwner, key : String, kept~ : Bool = false) -> Unit {
+  if !kept { let _ = station_sys::unlink(handoff_out_path(owner.data, key)) }
   let _ = owner.failover.handoff_in_flight.remove(key)
   clear_handoff_stage(owner, key)
   owner.inbox_changed = true
@@ -69,7 +71,10 @@ fn handoff_take_up_outgoing(db : sql_db::Db, owner : TurnOwner) -> (Array[String
     if owner.failover.handoff_active_jobs.contains(key) { continue }
     match handoff_move_of(db, owner, rec) {
       Ok(None) => { handoff_release(owner, key); continue }
-      Ok(Some(one)) => moves.push(base_codec::json_stringify(one))
+      Ok(Some(one)) => {
+        moves.push(base_codec::json_stringify(one))
+        if field(one, "state") == "over" { if owner.failover.handoff_in_flight.contains(key) { handoff_release(owner, key, kept=true) }; continue }
+      }
       Err(_) => whole = false
     }
     if !owner.failover.handoff_in_flight.contains(key) { owner.failover.handoff_in_flight.set(key, -1L) }
@@ -174,9 +179,19 @@ fn handoff_recover_outgoing_core(
     let rec = match base_codec::json_parse(one) { Ok(r) => r; Err(_) => continue }
     let name = (field(rec, "session"), field(rec, "handoffId"))
     let stands = if field(rec, "kind") == "chat" {
-      // (only what says that it has the chat ends this: what it may have lost stays here till then)
-      let ws = field(rec, "workspace")
-      if ask_fn(ws, field(rec, "to"), handoff_chat_activate_request(ws, name.1, name.0, rec)).is_ok() { HandoffFound::Completed } else { HandoffFound::Left }
+      let (ws, to) = (field(rec, "workspace"), field(rec, "to"))
+      if field(rec, "state") == "over" {
+        match ask_fn(ws, to, handoff_abort_request(ws, name.1, name.0)) {
+          Ok(_) => HandoffFound::Aborted
+          // (what it has of the chat is of another station's move)
+          Err(e) => if e.contains("origin station mismatch") { HandoffFound::Aborted } else { HandoffFound::Left }
+        }
+      } else if ask_fn(ws, to, handoff_chat_activate_request(ws, name.1, name.0, rec)).is_ok() {
+        // (only what says that it has the chat ends this: what it may have lost stays here till then)
+        HandoffFound::Completed
+      } else {
+        HandoffFound::Left
+      }
     } else {
       handoff_recover_threads(here, rec, read_route_fn, rollback_route_fn, ask_fn)
     }

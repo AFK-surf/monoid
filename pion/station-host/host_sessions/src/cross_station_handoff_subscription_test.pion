@@ -86,8 +86,9 @@ fn hs_preturn(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : S
   preturn_prepare_turn(w_opt, db, owner, row, key, text_column(row, "runtime"), text_column(row, "profile"), false, now)
 }
 
-// A peer's `describe`: `billing` of its one bucket ("" none said), `modern` saying `sessionSubscriptionHandoff`.
-fn hs_desc(billing : String, modern~ : Bool = true, zone~ : String = "", open~ : Bool = false) -> base_codec::Json {
+// A peer's `describe`: `billing` of its one bucket ("" none said), `modern` saying `sessionSubscriptionHandoff`, `named` that it
+// knows a chat's move by its name.
+fn hs_desc(billing : String, modern~ : Bool = true, zone~ : String = "", open~ : Bool = false, named~ : Bool = true) -> base_codec::Json {
   let bucket : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true)), ("usableCount", base_codec::json_int(1))]
   if billing != "" { bucket.push(("billing", base_codec::json_str(billing))) }
   if open { bucket.push(("circuit", base_codec::json_str("open"))) }
@@ -103,6 +104,7 @@ fn hs_desc(billing : String, modern~ : Bool = true, zone~ : String = "", open~ :
     ("scheduling", base_codec::json_obj(sched)),
   ]
   if modern { fs.push(("sessionSubscriptionHandoff", base_codec::json_bool(true))) }
+  if named { fs.push((HANDOFF_CHAT_NAMED_FLAG, base_codec::json_bool(true))) }
   base_codec::json_obj(fs)
 }
 

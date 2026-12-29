@@ -54,8 +54,9 @@ fn lr_stage(w : World, from : LrStation, to : LrStation, now : Int64, old~ : Boo
 }
 
 /// Asks the stations of `among`, the first first, to take the chat of `from`; a person asks one alone. `resume`: and to go on
-/// there with what was said last, if nobody answered it. `refused`: and told who refused it (`refused_carry`).
-fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, old~ : Bool = false, reason~ : String = "manual", resume~ : Bool = false, refused~ : String = "") -> NativeChatHandoffOutcome {
+/// there with what was said last, if nobody answered it. `refused`: and told who refused it (`refused_carry`). `before`: the
+/// station that knows no move by its name yet.
+fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, old~ : Bool = false, reason~ : String = "manual", resume~ : Bool = false, refused~ : String = "", before~ : String = "") -> NativeChatHandoffOutcome {
   let tid = match from.db.first("SELECT id FROM threads WHERE home=?1", [base_codec::json_str(LR_KEY)]) { Ok(Some(r)) => int_column(r, "id"); _ => panic("no thread") }
   let cands : Array[(String, String)] = []
   for s in among { cands.push((s.id, s.id)) }
@@ -69,6 +70,7 @@ fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, ol
     if m == CONNECT_DESCRIBE_METHOD {
       return Ok(base_codec::json_obj([
         ("sessionHandoff", base_codec::json_bool(true)), ("sessionChatHandoff", base_codec::json_bool(true)), (HANDOFF_CHAT_LETTERS_FLAG, base_codec::json_bool(true)), (REFUSED_FLAG, base_codec::json_bool(true)),
+        (HANDOFF_CHAT_NAMED_FLAG, base_codec::json_bool(to.id != before)),
         ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
           base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true))]),
         ]))])),
