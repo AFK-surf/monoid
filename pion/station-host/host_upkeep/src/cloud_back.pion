@@ -384,6 +384,7 @@ fn worker_archive(
     disk_low_evict_every_ms: CLOUD_DISK_LOW_EVICT_EVERY_MS,
   })
   holder.push(archive)
+  archive.retry_sleep = Some(fn(ms : Int) -> Bool { s3_pace_sleep(w, stop, ms.to_double()) })
   archive
 }
 
