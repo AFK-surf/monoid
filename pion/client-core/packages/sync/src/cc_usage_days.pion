@@ -28,32 +28,36 @@ fn station_doc_or_db(
   store::get_station_doc(db, st, kind=kind)
 }
 
-fn ClientCore::preload_usage_station_docs(
+fn ClientCore::usage_sim_misses(
   self : ClientCore,
   reqs : Array[(String, Bool)],
   can_trust_gen : Bool,
-) -> Option[PreloadedUsageDocs] {
-  let need : Array[(String, Bool)] = []
-  let seen : Map[String, Bool] = Map::new()
+  will_put : Option[Map[String, Bool]],
+) -> Array[(String, Bool)] {
+  if !can_trust_gen {
+    return reqs
+  }
   let sim_lru : Array[String] = []
   let sim_has : Map[String, Bool] = Map::new()
-  if can_trust_gen {
-    for k in self.usage_memo.doc_lru {
-      sim_lru.push(k)
-      if self.usage_memo.docs.contains(k) {
-        sim_has.set(k, true)
-      }
+  for k in self.usage_memo.doc_lru {
+    sim_lru.push(k)
+    if self.usage_memo.docs.contains(k) {
+      sim_has.set(k, true)
     }
   }
+  let out : Array[(String, Bool)] = []
   for req in reqs {
-    let (st, offline) = req
-    if seen.contains(st) { continue }
-    seen.set(st, true)
-    if can_trust_gen {
-      if sim_has.contains(st) {
-        lru_touch(sim_lru, st)
-        continue
-      }
+    let st = req.0
+    if sim_has.contains(st) {
+      lru_touch(sim_lru, st)
+      continue
+    }
+    out.push(req)
+    let inserts = match will_put {
+      None => true
+      Some(m) => m.get(st).unwrap_or(false)
+    }
+    if inserts {
       while sim_has.length() >= USAGE_MEMO_CAP {
         match lru_pop_oldest(sim_lru) {
           Some(old) => sim_has.remove(old)
@@ -63,23 +67,66 @@ fn ClientCore::preload_usage_station_docs(
       sim_has.set(st, true)
       sim_lru.push(st)
     }
-    need.push((st, offline))
   }
-  if need.length() <= 1 { return None }
+  out
+}
+
+fn ClientCore::preload_usage_station_docs(
+  self : ClientCore,
+  reqs : Array[(String, Bool)],
+  can_trust_gen : Bool,
+) -> Option[PreloadedUsageDocs] {
+  if reqs.length() <= 1 { return None }
+  if can_trust_gen {
+    let mut any_miss = false
+    for req in reqs {
+      if !self.usage_memo.docs.contains(req.0) {
+        any_miss = true
+        break
+      }
+    }
+    if !any_miss { return None }
+  }
+  let cand = self.usage_sim_misses(reqs, can_trust_gen, None)
   let index_pairs : Array[(String, String)] = []
-  for req in need {
-    index_pairs.push((req.0, "usage_index"))
+  let seen_p1 : Map[String, Bool] = Map::new()
+  for req in cand {
+    let st = req.0
+    if !seen_p1.contains(st) {
+      seen_p1.set(st, true)
+      index_pairs.push((st, "usage_index"))
+    }
   }
+  if index_pairs.length() <= 1 { return None }
   let rows = match store::get_station_docs_many(self.db, index_pairs) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => return None
   }
   let docs : Map[String, Option[store::StationDocRow]] = Map::new()
-  for p in index_pairs {
-    let k = store::station_doc_key(p.0, p.1)
-    docs.set(k, rows.get(k))
-  }
   let indexes : Map[String, Option[base_codec::Json]] = Map::new()
+  let will_put : Map[String, Bool] = Map::new()
+  for p in index_pairs {
+    let st = p.0
+    let k = store::station_doc_key(st, p.1)
+    let row_opt = rows.get(k)
+    docs.set(k, row_opt)
+    match row_opt {
+      None => {
+        indexes.set(st, Some(base_codec::Json::Null))
+        will_put.set(st, true)
+      }
+      Some(row) => {
+        let index = cctu_parse_or_null(row.json)
+        if j_str(index, "scope").length() != 64 || !(present::cj_at(index, "blocks") is base_codec::Json::Arr(_)) {
+          indexes.set(st, None)
+          will_put.set(st, false)
+        } else {
+          indexes.set(st, Some(index))
+          will_put.set(st, j_bool(index, "complete"))
+        }
+      }
+    }
+  }
   let phase2_pairs : Array[(String, String)] = []
   let seen_p2 : Map[String, Bool] = Map::new()
   let want_p2 = fn(st : String, kind : String) -> Unit {
@@ -89,31 +136,23 @@ fn ClientCore::preload_usage_station_docs(
       phase2_pairs.push((st, kind))
     }
   }
-  for req in need {
+  for req in self.usage_sim_misses(reqs, can_trust_gen, Some(will_put)) {
     let (st, offline) = req
-    match rows.get(store::station_doc_key(st, "usage_index")) {
-      None => {
-        indexes.set(st, Some(base_codec::Json::Null))
-        want_p2(st, "usage")
-      }
-      Some(row) => {
-        let index = cctu_parse_or_null(row.json)
-        if j_str(index, "scope").length() != 64 || !(present::cj_at(index, "blocks") is base_codec::Json::Arr(_)) {
-          indexes.set(st, None)
-        } else {
-          indexes.set(st, Some(index))
-          if j_bool(index, "complete") {
-            want_p2(st, j_str(index, "head"))
-          } else if offline {
-            let prev = present::cj_at(index, "previous")
-            if present::cj_is_obj(prev) {
-              want_p2(st, j_str(prev, "head"))
-            } else {
-              want_p2(st, "usage")
-            }
+    match indexes.get(st) {
+      Some(Some(base_codec::Json::Null)) => want_p2(st, "usage")
+      Some(Some(index)) => {
+        if j_bool(index, "complete") {
+          want_p2(st, j_str(index, "head"))
+        } else if offline {
+          let prev = present::cj_at(index, "previous")
+          if present::cj_is_obj(prev) {
+            want_p2(st, j_str(prev, "head"))
+          } else {
+            want_p2(st, "usage")
           }
         }
       }
+      _ => ()
     }
   }
   if phase2_pairs.length() > 0 {
