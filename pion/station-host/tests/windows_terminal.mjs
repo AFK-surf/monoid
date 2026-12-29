@@ -80,7 +80,7 @@ async function place(name, env, late) {
     },
     async terminals() { return JSON.parse((await here.ask("GET", "/terminals")).text).terminals; },
     /** The files of its runners. */
-    async files() { return (await Promise.all(["runners", "terminals"].map((d) => readdir(join(data, "run", d)).catch(() => [])))).flat(); },
+    async files() { return (await Promise.all(["runners", "terminals"].map(async (d) => (await readdir(join(data, "run", d)).catch(() => [])).map((f) => `${d}/${f}`)))).flat(); },
   };
   await here.serve(await start());
   return here;
