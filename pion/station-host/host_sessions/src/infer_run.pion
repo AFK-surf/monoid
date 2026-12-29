@@ -25,7 +25,8 @@ struct Attempt {
 }
 
 fn attempt_failed(reason : String, message : String) -> Attempt {
-  let retryable = ["auth","refused","blocked","denied","rate_limit","overloaded","model","exited"].contains(reason)
+  let restricted = station_drivers::provider_account_restricted(message)
+  let retryable = !restricted && ["auth","rate_limit","overloaded","model","exited"].contains(reason)
   Attempt::{reason:reason,message:message,retryable:retryable,skip:reason != "model",timeout:false}
 }
 

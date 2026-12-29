@@ -1167,6 +1167,9 @@ fn handle_turn_ended_failover_with(
   if !(fail_kind is TurnFailKind::Network) { let _ = owner.failover.overloaded_retries.remove(key) }
   // (a provider's 5xx says nothing of the model: it counts against the account's circuit, circuit_breaker.pion)
   if upstream_failed(fail_kind, error_msg) { return false }
+  if station_drivers::provider_account_restricted(error_msg) {
+    return handle_auth_failure_ended(w_opt, group_opt, engine, db, owner, key, run, error_msg, now_ms, on_start, fail_kind)
+  }
   match reason {
     // Only explicit model_unsupported (handled above) moves to another account and poisons the negative model
     // cache (matching Node actor_run_turn / hub.ts); catch-all FailureReason::Model errors (stalls, Empty prompt,

@@ -243,10 +243,10 @@ fn wire_failover_profile_hooks(
     let gen_num = profiles.tokens.login_generation_of(id)
     let gen = "gen:" + gen_num.to_string()
     last_recheck_gen.set(id, gen_num)
-    if profiles.is_borrow_unavailable(db, id) && !station_drivers::account_restricted(reason) {
+    if profiles.is_borrow_unavailable(db, id) && !station_drivers::provider_account_restricted(reason) {
       return "failed"
     }
-    if station_drivers::account_restricted(reason) {
+    if station_drivers::provider_account_restricted(reason) {
       return profiles.handle_restricted_report(w_opt, db, id, reason, now_ms)
     }
     let prof_opt = profile_from_config(w_opt, profiles.data, id)
@@ -612,18 +612,18 @@ fn auth_recheck_decision(db : sql_db::Db, done : ProfileDone, accepted : Bool, p
         // from config, settle all waiters regardless of login_gen.
         Some((pid, false, !profile_missing))
       } else {
-        let (chk, _) = status_of(db, pid)
+        let (chk, q) = status_of(db, pid)
         let st = match chk { Some(c) => field(c, "state"); None => "" }
-        Some((pid, st == "ok", false))
+        Some((pid, st == "ok" && !stored_is_restricted_blocked(q), false))
       }
     }
     Given(_, pid) => Some((pid, true, false))
     HostSaid(_, pid, _, _, why, is_recheck) => {
       if !is_recheck { return None }
       if why != "" { return Some((pid, false, false)) }
-      let (chk, _) = status_of(db, pid)
+      let (chk, q) = status_of(db, pid)
       let st = match chk { Some(c) => field(c, "state"); None => "" }
-      Some((pid, st == "ok", false))
+      Some((pid, st == "ok" && !stored_is_restricted_blocked(q), false))
     }
     _ => None
   }

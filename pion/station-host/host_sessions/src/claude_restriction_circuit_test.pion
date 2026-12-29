@@ -1,0 +1,285 @@
+// Adversarial tests for PR-A1:
+// 1. Claude restriction recognition (`provider_account_restricted`) across `failover_recheck`,
+//    `share_status_host`, and `failover` (even under `Refused`/`Denied`/`Blocked`/`Model`/`Other`).
+// 2. Non-restricted 403 `Refused`/`Denied`/`Blocked` trips circuit breaker without permanent block.
+// 3. Poke `attempt_failed` stops candidate traversal on restricted accounts and hard refusals.
+// 4. Restricted short-circuits: skip `ensure_privacy`, skip `check_quota_full`, and `auth_recheck_decision`
+//    refuses to wake suspended turns when stored quota is restricted-blocked.
+// 5. Claude subscription `models_due` polls every 24h while non-Claude subscriptions stay hourly.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+let PR_A1_ORG_DISABLED : String = "API Error: 403 {\"type\":\"error\",\"error\":{\"type\":\"permission_error\",\"message\":\"This organization has been disabled.\"}}"
+let PR_A1_ON_HOLD : String = "Your account is on hold due to a billing or policy review."
+
+test "claude_restriction_circuit: failover_recheck, share_status_host, and failover catch provider_account_restricted under Denied/Refused/Blocked/Model/Other" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr-a1-restricted")
+  ssr_write_cloud(dir, "st-host", "Host-Station")
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("workspaces", base_codec::json_arr([base_codec::json_str("ws1")])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-a")),
+        ("name", base_codec::json_str("a@example.com")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-a")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ("share", base_codec::json_obj([("id", base_codec::json_str("sh-cc-a"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-b")),
+        ("name", base_codec::json_str("b@example.com")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-b")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let (door, _pool) = br_make_door(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  wire_failover_profile_hooks(db, owner, door, now_fn=fn() -> Int64 { 10000L })
+
+  let ok_chk = "{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"],\"checkedAt\":1000}"
+  let ok_q = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":10}],\"checkedAt\":1000}"
+  fo_set_status(db, "cc-a", ok_chk, ok_q)
+  fo_set_status(db, "cc-b", ok_chk, ok_q)
+
+  // 1. Direct recheck_profile_state with Claude org-disabled error immediately blocks.
+  let st = recheck_profile_state(db, owner, "cc-a", false, PR_A1_ORG_DISABLED, 10000L)
+  debug_assert(st == "blocked", "recheck_profile_state must return blocked for org disabled, got " + st)
+  debug_assert(stored_is_restricted_blocked(status_of(db, "cc-a").1), "cc-a quota marked restricted blocked")
+
+  // 2. Host share.status ask with Claude account-on-hold error blocks host profile and replies blocked.
+  fo_set_status(db, "cc-a", ok_chk, ok_q)
+  let ans_p = host_mesh::PlaneInbox::new()
+  let req = host_mesh::PeerRequest::local("ws1", "st-borrower", "{}", ans_p)
+  debug_assert(owner.borrow.share_events.try_push_status_ask("cc-a", false, PR_A1_ON_HOLD, req), "enqueue status ask")
+  let changed = door.drain_share_events_at(None, db, owner, 11000L)
+  debug_assert(changed, "share_status_host must mutate state on provider_account_restricted")
+  debug_assert(stored_is_restricted_blocked(status_of(db, "cc-a").1), "share_status_host blocked cc-a")
+  let reply = match ssr_take_answer(ans_p) {
+    Some(Ok(a)) => base_codec::json_stringify(a.json())
+    _ => panic("expected PeerAnswer")
+  }
+  debug_assert(reply.contains("\"blocked\"") && reply.contains("\"restricted\":true"), "host reply carries blocked+restricted")
+
+  // 3. handle_turn_ended_failover_with catches provider_account_restricted even when fail_kind is
+  //    Denied / Refused / Blocked / Model / Other, blocking cc-a and failing over to cc-b.
+  let kinds : Array[(String, TurnFailKind)] = [
+    ("denied", TurnFailKind::Denied),
+    ("refused", TurnFailKind::Refused),
+    ("blocked", TurnFailKind::Blocked),
+    ("model", TurnFailKind::Model),
+    ("other", TurnFailKind::Other),
+  ]
+  for item in kinds {
+    let (tag, kind) = item
+    let skey = "s-" + tag
+    fo_set_status(db, "cc-a", ok_chk, ok_q)
+    fo_set_status(db, "cc-b", ok_chk, ok_q)
+    fo_seed_session(db, skey, "claude", "cc-a", 0, "NULL", "claude-sonnet-4-6")
+    let switched_to : Array[String] = []
+    let on_start = Some(fn(row : Map[String, base_codec::Json], _t : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] {
+      switched_to.push(text_column(row, "profile"))
+      Ok(())
+    })
+    let run = r2_make_run("cc-a", "t-" + tag, [])
+    let handled = handle_turn_ended_failover_with(
+      None, None, eng, db, owner, skey, run, PR_A1_ORG_DISABLED, 12000L, 12000L,
+      on_start=on_start, fail_kind=kind,
+    )
+    debug_assert(handled, tag + ": handle_turn_ended_failover_with must handle provider_account_restricted")
+    debug_assert(stored_is_restricted_blocked(status_of(db, "cc-a").1), tag + ": cc-a must be blocked in DB")
+    debug_assert(switched_to.length() == 1 && switched_to[0] == "cc-b" && fo_session_profile(db, skey) == "cc-b", tag + ": must fail over to cc-b")
+  }
+
+  unwire_failover_profile_hooks(owner, door)
+  store.close()
+  rl_rm_tree(dir)
+}
+
+test "claude_restriction_circuit: non-restricted 403 Refused/Denied/Blocked trips circuit breaker without permanent block" (w : World) {
+  station_sys::set_world(w)
+  let (db, owner, cfg) = cb_station("refused-403")
+  let err_refused = "API Error: 403 Request not allowed"
+  let err_blocked = "HTTP 403 <html><title>Just a moment...</title>Cloudflare</html>"
+
+  // upstream_failed stays false so failure_detail does not mislabel 403 as overloaded.
+  sched_must(!upstream_failed(TurnFailKind::Refused, err_refused), "upstream_failed false for Refused")
+  sched_must(!upstream_failed(TurnFailKind::Denied, "403 Forbidden"), "upstream_failed false for Denied")
+  sched_must(!upstream_failed(TurnFailKind::Blocked, err_blocked), "upstream_failed false for Blocked")
+  sched_must(circuit_counts_failure(TurnFailKind::Refused, err_refused), "circuit_counts_failure true for Refused")
+  sched_must(circuit_counts_failure(TurnFailKind::Denied, "403 Forbidden"), "circuit_counts_failure true for Denied")
+  sched_must(circuit_counts_failure(TurnFailKind::Blocked, err_blocked), "circuit_counts_failure true for Blocked")
+  sched_must(circuit_counts_failure(TurnFailKind::Other, err_refused), "circuit_counts_failure true for text-classified 403")
+  sched_must(!circuit_counts_failure(TurnFailKind::Denied, PR_A1_ORG_DISABLED), "circuit_counts_failure false for restricted")
+
+  // Three non-restricted 403 failures open the circuit for acct-a (shared account sub-1)
+  // so select_profile_with_config routes away to acct-b, without permanently blocking acct-a in DB.
+  circuit_turn_ended(None, db, owner, "s1", "acct-a", Some(err_refused), TurnFailKind::Refused, false, CB_T0)
+  circuit_turn_ended(None, db, owner, "s1", "acct-a", Some("403 Forbidden"), TurnFailKind::Denied, false, CB_T0 + 1000L)
+  sched_must(!account_circuit(owner, "acct-a", "sub-1", None, CB_T0 + 1000L).open(), "two 403s still closed")
+  circuit_turn_ended(None, db, owner, "s1", "acct-a", Some(err_blocked), TurnFailKind::Blocked, false, CB_T0 + 2000L)
+  sched_must(account_circuit(owner, "acct-a", "sub-1", None, CB_T0 + 2000L).open(), "three 403s open the circuit")
+  sched_must(!stored_is_restricted_blocked(status_of(db, "acct-a").1), "403 circuit trip must NOT permanently block acct-a")
+  sched_must(cb_pick(db, owner, cfg, ["acct-a", "acct-b"], CB_T0 + 2000L) == "acct-b", "open 403 circuit routes to acct-b")
+
+  // Restricted 403 does NOT double-count into circuit breaker (handled by permanent restriction path).
+  circuit_turn_ended(None, db, owner, "s1", "acct-b", Some(PR_A1_ORG_DISABLED), TurnFailKind::Denied, false, CB_T0 + 3000L)
+  sched_must(!owner.failover.breaker.circuits.contains("sub-2"), "restricted error does not record circuit failure")
+  db.close()
+}
+
+test "claude_restriction_circuit: Poke attempt_failed stops candidate traversal on restricted or Refused/Denied/Blocked" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(!attempt_failed("auth", PR_A1_ORG_DISABLED).retryable, "restricted auth not retryable")
+  debug_assert(!attempt_failed("exited", PR_A1_ON_HOLD).retryable, "restricted exited not retryable")
+  debug_assert(!attempt_failed("refused", "403 Request not allowed").retryable, "refused not retryable")
+  debug_assert(!attempt_failed("denied", "403 Forbidden").retryable, "denied not retryable")
+  debug_assert(!attempt_failed("blocked", "Cloudflare block page").retryable, "blocked not retryable")
+  debug_assert(attempt_failed("rate_limit", "429 Too Many Requests").retryable, "rate_limit stays retryable")
+  debug_assert(attempt_failed("overloaded", "529 Overloaded").retryable, "overloaded stays retryable")
+
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("pr-a1-poke")
+  let cfg = ij_claude_cfg([
+    ("c1", "\"claude-haiku-5-5\""),
+    ("c2", "\"claude-haiku-5-5\""),
+  ])
+  let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
+  let cands = pick_candidates_at(db, data, cfg, [ij_session_row("s1", "claude", "c1", "")], Some("w1"), 1800000000000L, allow_all)
+  debug_assert(cands.length() >= 2, "two claude candidates")
+
+  for fail_att in [attempt_failed("auth", PR_A1_ORG_DISABLED), attempt_failed("refused", "403 Request not allowed")] {
+    let tried : Array[String] = []
+    let stop = host_runtime::CancelToken::new()
+    let res = run_intent_candidates(
+      cands,
+      stop,
+      fn() -> Int64 { 1000L },
+      50000000L,
+      fn(c : Candidate, _u : Int64) -> Result[String, Attempt] {
+        tried.push(c.ip.p.id)
+        Err(fail_att)
+      },
+      fn(_c : Candidate, _a : Attempt) -> Unit { () },
+    )
+    debug_assert(res is Err("failed"), "must fail immediately without exhausting pool")
+    debug_assert(tried.length() == 1 && tried[0] == "c1", "must not retry c2 after restricted/refused, tried=" + tried.join(","))
+  }
+  db.close()
+  lrm_rm_dir(data)
+}
+
+test "claude_restriction_circuit: restricted short-circuits skip ensure_privacy and auth_recheck_decision refuses wake" (w : World) {
+  station_sys::set_world(w)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+
+  // 1. claude_subscription_check_core skips ensure_privacy when live_restricted != "".
+  let mut privacy_calls_restricted = 0
+  let chk_restricted = claude_subscription_check_core(
+    words,
+    1000L,
+    false,
+    false,
+    fn() { Some((true, "lin@example.com", "max", "default_claude_max_5x")) },
+    fn(_) { Ok("tok-live") },
+    fn() { "tok-live" },
+    fn(_) { (200, ["claude-sonnet-4-6"]) },
+    fn() { ("", "") },
+    live_profile=Some(fn(_) { ("max", "default_claude_max_5x", PR_A1_ORG_DISABLED) }),
+    ensure_privacy=fn(_) { privacy_calls_restricted += 1 },
+  )
+  debug_assert(privacy_calls_restricted == 0, "restricted account must skip ensure_privacy, got " + privacy_calls_restricted.to_string())
+  debug_assert(field(chk_restricted, "_restricted") == PR_A1_ORG_DISABLED, "_restricted preserved on check")
+
+  let mut privacy_calls_ok = 0
+  let chk_ok = claude_subscription_check_core(
+    words,
+    1000L,
+    false,
+    false,
+    fn() { Some((true, "lin@example.com", "max", "default_claude_max_5x")) },
+    fn(_) { Ok("tok-live") },
+    fn() { "tok-live" },
+    fn(_) { (200, ["claude-sonnet-4-6"]) },
+    fn() { ("", "") },
+    live_profile=Some(fn(_) { ("max", "default_claude_max_5x", "") }),
+    ensure_privacy=fn(_) { privacy_calls_ok += 1 },
+  )
+  debug_assert(privacy_calls_ok == 1, "healthy account calls ensure_privacy once, got " + privacy_calls_ok.to_string())
+  debug_assert(field(chk_ok, "_restricted") == "", "healthy account has no _restricted")
+
+  // 2. should_fetch_recheck_quota skips check_quota_full when check carries non-empty _restricted.
+  let claude_prof = base_codec::json_obj([
+    ("id", base_codec::json_str("cc1")),
+    ("runtime", base_codec::json_str("claude")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  debug_assert(!should_fetch_recheck_quota(claude_prof, true, chk_restricted), "restricted check must skip check_quota_full")
+  debug_assert(should_fetch_recheck_quota(claude_prof, true, chk_ok), "healthy check allows check_quota_full on recheck")
+  debug_assert(!should_fetch_recheck_quota(claude_prof, false, chk_ok), "non-recheck skips check_quota_full")
+
+  // 3. auth_recheck_decision does not wake suspended turn when check=ok but quota is restricted-blocked.
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  fo_set_status(
+    db,
+    "cc1",
+    "{\"state\":\"ok\",\"checkedAt\":2000}",
+    "{\"state\":\"blocked\",\"restricted\":true,\"detail\":\"org disabled\",\"checkedAt\":2000}",
+  )
+  let done_chk = ProfileDone::Checked(1L, "cc1", "{}", false, 1L, "gen:1", "")
+  let done_host = ProfileDone::HostSaid(1L, "cc1", true, "{}", "", true)
+  debug_assert(auth_recheck_decision(db, done_chk, true) == Some(("cc1", false, false)), "Checked must not wake restricted account")
+  debug_assert(auth_recheck_decision(db, done_host, true) == Some(("cc1", false, false)), "HostSaid must not wake restricted account")
+  store.close()
+}
+
+test "claude_restriction_circuit: Claude subscription models_due uses 24h while non-Claude stays 1h" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr-a1-models-24h")
+  let (door, _) = br_make_door(dir)
+  let db = sched_db()
+  let claude_p = base_codec::json_obj([
+    ("id", base_codec::json_str("cc-own")),
+    ("name", base_codec::json_str("cc-own")),
+    ("runtime", base_codec::json_str("claude")),
+    ("home", base_codec::json_str("homes/cc-own")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let codex_p = mr_profile("cx-own", false)
+  let start = 1800000000000L
+  keep_checked_at(db, "cc-own", mr_ok(["claude-sonnet-4-6"]), "", false, start)
+  keep_checked_at(db, "cx-own", mr_ok(["gpt-6.2"]), "", false, start)
+
+  // At +1h: codex is due, claude is NOT due.
+  debug_assert(door.models_due(db, codex_p, start + MODELS_EVERY_MS), "codex due at 1h")
+  debug_assert(!door.models_due(db, claude_p, start + MODELS_EVERY_MS), "claude NOT due at 1h")
+  // At +24h - 1ms: claude is still NOT due.
+  debug_assert(CLAUDE_MODELS_EVERY_MS == 86400000L, "CLAUDE_MODELS_EVERY_MS is 24h")
+  debug_assert(!door.models_due(db, claude_p, start + CLAUDE_MODELS_EVERY_MS - 1L), "claude NOT due before 24h")
+  // At +24h: claude IS due.
+  debug_assert(door.models_due(db, claude_p, start + CLAUDE_MODELS_EVERY_MS), "claude due at 24h")
+
+  db.close()
+  rl_rm_tree(dir)
+}
