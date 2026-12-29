@@ -260,9 +260,14 @@ test "parse_station_receipt, is_valid_run_id, stand_down, and rollback predicate
 
   // Boundary: without a manual-stop marker in `<data>/run/`, a missing `update.started` permits
   // self-heal only when `<app>` still matches the post-swap fingerprint.
-  let _ = updater_sys::rm_rf(join_path(run_dir, "update.started"))
-  debug_assert(is_superseded(run_dir, app, "202", fp), "missing update.started with changed app fingerprint is superseded")
-  debug_assert(!is_superseded(run_dir, app, "202", app_fingerprint(app)), "missing update.started with matching app fingerprint is not superseded")
+  let started_path = join_path(run_dir, "update.started")
+  debug_assert(updater_sys::rm_rf(started_path), "remove update.started")
+  debug_assert(!updater_sys::exists(started_path), "update.started removed")
+  debug_assert(is_superseded(run_dir, app, "202", fp), "missing update.started with stale fp is superseded")
+  debug_assert(!is_superseded(run_dir, app, "202", app_fingerprint(app)), "missing update.started with current fp not superseded")
+  // Contrast with active different-run update.started: even matching current app fp is superseded.
+  debug_assert(updater_sys::write_text_atomic(started_path, "{\"run\":\"303\",\"ts\":2}\n"), "write foreign update.started")
+  debug_assert(is_superseded(run_dir, app, "202", app_fingerprint(app)), "foreign update.started with current fp is superseded")
 
   debug_assert(!should_rollback_after_handoff_failure("pipe err", false, false, 0L, 100L), "notify err with dead launcher skips rollback")
   debug_assert(should_rollback_after_handoff_failure("pipe err", false, true, 100L, 100L), "notify err with live launcher rolls back")
@@ -284,6 +289,54 @@ test "parse_station_receipt, is_valid_run_id, stand_down, and rollback predicate
   debug_assert(!is_prelaunch_spawn_err("No child processes"), "echild not prelaunch")
   debug_assert(!is_prelaunch_spawn_err(""), "empty err not prelaunch")
 
+  let _ = updater_sys::rm_rf(dir)
+}
+
+test "service disabled detection helpers are exact and fail open" {
+  let unit = "[Service]\nEnvironment=STILLFAIL_DATA=/home/u/.stillfail\n"
+  let unit_q = "[Service]\nEnvironment=\"STILLFAIL_DATA=/home/u/.stillfail\"\n"
+  let unit_other = "[Service]\nEnvironment=STILLFAIL_DATA=/home/u/.stillfail-other\n"
+  debug_assert(systemd_unit_owns_data_sa(unit, "/home/u/.stillfail"), "plain env owns data")
+  debug_assert(systemd_unit_owns_data_sa(unit_q, "/home/u/.stillfail"), "quoted env owns data")
+  debug_assert(!systemd_unit_owns_data_sa(unit_other, "/home/u/.stillfail"), "prefix path does not own data")
+  debug_assert(!systemd_unit_owns_data_sa(unit, ""), "empty data never owns unit")
+
+  debug_assert(parse_systemd_is_enabled_output("disabled\n"), "systemd disabled")
+  debug_assert(parse_systemd_is_enabled_output("  masked \r\n"), "systemd masked")
+  debug_assert(!parse_systemd_is_enabled_output("enabled\n"), "systemd enabled")
+  debug_assert(!parse_systemd_is_enabled_output("enabled-runtime\n"), "systemd enabled-runtime")
+  debug_assert(!parse_systemd_is_enabled_output("static\n"), "systemd static")
+  debug_assert(!parse_systemd_is_enabled_output("not-found\n"), "systemd not-found")
+  debug_assert(!parse_systemd_is_enabled_output("Failed to connect to bus\n"), "systemd error fails open")
+  debug_assert(!parse_systemd_is_enabled_output(""), "systemd empty fails open")
+
+  let plist = "<plist><dict><key>Label</key><string>fail.still.station</string><key>EnvironmentVariables</key><dict><key>STILLFAIL_DATA</key>\n  <string>/Users/a&amp;b/.stillfail</string></dict></dict></plist>"
+  debug_assert(parse_launchd_plist_owned_label(plist, "/Users/a&b/.stillfail") == "fail.still.station", "plist owned label extracted")
+  debug_assert(parse_launchd_plist_owned_label(plist, "/Users/a&b/.stillfail-other") == "", "plist prefix path ignored")
+  let disabled_out = "disabled services = {\n\t\"fail.still.station.extra\" => disabled\n\t\"fail.still.station\" => disabled\n}\n"
+  debug_assert(parse_launchd_disabled_output(disabled_out, "fail.still.station"), "launchd exact disabled")
+  debug_assert(parse_launchd_disabled_output("\t\"fail.still.station\" => true\n", "fail.still.station"), "launchd exact true")
+  debug_assert(!parse_launchd_disabled_output("\t\"fail.still.station.extra\" => disabled\n", "fail.still.station"), "launchd prefix does not match")
+  debug_assert(!parse_launchd_disabled_output("\t\"fail.still.station\" => enabled\n", "fail.still.station"), "launchd enabled")
+  debug_assert(!parse_launchd_disabled_output("", "fail.still.station"), "launchd empty fails open")
+
+  debug_assert(parse_windows_task_disabled_output("disabled\r\n"), "win disabled")
+  debug_assert(!parse_windows_task_disabled_output("enabled\r\n"), "win enabled")
+  debug_assert(!parse_windows_task_disabled_output(""), "win empty fails open")
+
+  let dir = join_path(default_work_dir(), "sa-fb-clean-" + updater_sys::random_hex(6))
+  let run_dir = join_path(dir, "run")
+  debug_assert(updater_sys::mkdir_p(run_dir), "mkdir run_dir")
+  let own_run_fb = join_path(run_dir, "update.fallback.501.json")
+  let shared_fb = join_path(run_dir, "update.fallback.json")
+  debug_assert(updater_sys::write_text_atomic(own_run_fb, "{\"run\":\"501\",\"script\":\"/nope\"}\n"), "write run fb")
+  debug_assert(updater_sys::write_text_atomic(shared_fb, "{\"run\":\"999\",\"script\":\"/nope\"}\n"), "write foreign shared fb")
+  remove_run_fallback_records(run_dir, "501", false)
+  debug_assert(!updater_sys::exists(own_run_fb), "own run fallback deleted")
+  debug_assert(updater_sys::exists(shared_fb), "foreign shared fallback preserved")
+  debug_assert(updater_sys::write_text_atomic(shared_fb, "{\"run\":\"501\",\"script\":\"/nope\"}\n"), "write matching shared fb")
+  remove_run_fallback_records(run_dir, "501", false)
+  debug_assert(!updater_sys::exists(shared_fb), "matching shared fallback deleted")
   let _ = updater_sys::rm_rf(dir)
 }
 

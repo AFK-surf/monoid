@@ -1742,6 +1742,31 @@ try {
 # over runs on as its task started it.
 $byTask = $true
 if (-not $handed) {
+  if ($runId -and $forceRestart -and $haveTask) {
+    $existingTask = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+    if ($existingTask) {
+      $dn = $data.TrimEnd('\\', '/')
+      $an = $app.TrimEnd('\\', '/')
+      $taskOwned = $false
+      foreach ($ac in @($existingTask.Actions)) {
+        $wd = ([string]$ac.WorkingDirectory).TrimEnd('\\', '/')
+        $ex = [string]$ac.Execute
+        $ar = [string]$ac.Arguments
+        if (($dn -and $wd -and $wd.Equals($dn, [StringComparison]::OrdinalIgnoreCase)) -or
+            ($dn -and [regex]::IsMatch($ar, [regex]::Escape($dn) + '(?=[\\\\/"''\\s]|$)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)) -or
+            ($an -and [regex]::IsMatch($ar, [regex]::Escape($an) + '(?=[\\\\/"''\\s]|$)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)) -or
+            ($an -and $ex -and $ex.StartsWith($an + '\\', [StringComparison]::OrdinalIgnoreCase))) {
+          $taskOwned = $true
+          break
+        }
+      }
+      if ($taskOwned -and (([string]$existingTask.State -eq 'Disabled') -or ($existingTask.Settings -and $existingTask.Settings.Enabled -eq $false))) {
+        Say ('Scheduled task "' + $task + '" is explicitly disabled; skipping restart.')
+        $tells.end = 'done'
+        exit 0
+      }
+    }
+  }
   $startedProc = $null
   $usedTask = $false
   try {

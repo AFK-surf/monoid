@@ -346,7 +346,9 @@ test "try_start_native_updater_result_with reuses matching ABI copy in place, re
     Err(e) => panic("expected abi4 rev refresh success: " + e)
   }
 
-  // 6) app_abi > run_abi -> triggers atomic refresh.
+  // 6) app_abi > run_abi -> triggers atomic refresh (re-seed abi2_a so this tests 2->3, not 4->3).
+  debug_assert(station_sys::write_file_atomic(copy_bin, abi2_a), "re-seed copy_bin abi2_a before case 6")
+  debug_assert(station_sys::chmod(copy_bin, 493), "chmod copy_bin abi2_a before case 6")
   debug_assert(station_sys::write_file_atomic(updater, abi3), "write updater abi3")
   let mut upgrade_writes = 0
   match try_start_native_updater_result_with(

@@ -2197,6 +2197,12 @@ if [ -n "$handed" ]; then
   name_station
   ensure_rescue
 elif use_launchd; then
+  if [ -n "$run_id" ] && [ -n "$force_restart" ] && [ -f "$plist" ]; then
+    if launchctl print-disabled "gui/$(id -u)" 2>/dev/null | awk -v lbl="\\"$label\\"" '$1 == lbl && $2 == "=>" && ($3 == "disabled" || $3 == "true") { found = 1 } END { exit !found }'; then
+      echo "Service $label is explicitly disabled; skipping restart."
+      exit 0
+    fi
+  fi
   mkdir -p "$(dirname "$plist")" || rollback_restart "failed to create LaunchAgents directory"
   if ! ready_launcher || ! put_plist "$tmp/service" "$plist"; then
     rollback_restart "failed to write LaunchAgent plist"
@@ -2220,6 +2226,15 @@ elif use_launchd; then
   fi
 else
   if user_systemd; then
+    if [ -n "$run_id" ] && [ -n "$force_restart" ] && [ -f "$unit_dir/$unit" ]; then
+      unit_enabled=$(systemctl --user is-enabled "$unit" 2>/dev/null || true)
+      case "$unit_enabled" in
+        disabled|masked)
+          echo "Service $unit is explicitly disabled ($unit_enabled); skipping restart."
+          exit 0
+          ;;
+      esac
+    fi
     mkdir -p "$unit_dir" || rollback_restart "failed to create systemd user directory"
     if ! cp "$tmp/service" "$unit_dir/$unit"; then
       rollback_restart "failed to write systemd unit"

@@ -215,5 +215,107 @@ test("Windows installer reads and clears STILLFAIL_FORCE_RESTART, forwards on ha
     assert.match(script, /WriteAllText\(\$revTmp, \$rev \+ "`n",/);
     assert.match(script, /\$existingOld = Get-ChildItem -LiteralPath \$data -Directory -Filter 'app\.old-\*' -ErrorAction SilentlyContinue \| Where-Object \{ \$_\.Name -match '\^app\\\.old-\\d\{10\}\(-\[0-9a-f\]\+\)\?\$' -and \(Test-Path -LiteralPath \(Join-Path \$_\.FullName 'VERSION'\)\) -and \(\(Get-Content \(Join-Path \$_\.FullName 'VERSION'\) -Raw\)\.Trim\(\) -ne \$newVer\) \} \| Sort-Object LastWriteTimeUtc -Descending \| Select-Object -First 1/);
     assert.match(script, /\$swap\.aside = \$existingOld\.FullName/);
+    assert.match(script, /if \(\$runId -and \$forceRestart -and \$haveTask\)/);
+    assert.match(script, /is explicitly disabled; skipping restart\./);
   }
+});
+
+test("Unix auto-update self-heal respects explicitly disabled systemd services while manual reinstall still enables", () => {
+  const { m, data, base, stop } = setupSameVersionLinuxStation();
+  try {
+    const unitDir = join(m.home, ".config", "systemd", "user");
+    mkdirSync(unitDir, { recursive: true });
+    writeFileSync(
+      join(unitDir, "stillfail-station.service"),
+      `[Service]\nEnvironment=STILLFAIL_DATA=${data}\n`,
+    );
+    writeFileSync(join(base, "stillfail", "VERSION"), "new-v2\n");
+    execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
+    for (const state of ["disabled", "masked"]) {
+      writeFileSync(
+        join(m.root, "stub", "systemctl"),
+        `#!/bin/sh
+echo "systemctl $*" >> "$HOME/said"
+if [ "$1" = "--user" ] && [ "$2" = "is-enabled" ]; then
+  echo "${state}"
+  exit 1
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      writeFileSync(join(m.home, "said"), "");
+      writeFileSync(join(data, "run", "update.started"), '{"run":"501","at":501}\n');
+      const healed = m.run([], {
+        STILLFAIL_UPDATE_RUN: "501",
+        STILLFAIL_FORCE_RESTART: "1",
+        STILLFAIL_HANDOFF_WAIT: "1",
+      });
+      assert.equal(healed.status, 0, healed.out);
+      assert.match(healed.out, new RegExp(`explicitly disabled \\(${state}\\); skipping restart\\.`));
+      assert.doesNotMatch(healed.said, /systemctl --user enable/);
+      assert.doesNotMatch(healed.said, /systemctl --user restart/);
+      assert.equal(existsSync(join(data, "run", "install.lock")), false, "install.lock released on exit 0");
+
+      // Manual reinstall (no STILLFAIL_UPDATE_RUN) must still enable and restart even when disabled.
+      writeFileSync(join(m.home, "said"), "");
+      const manual = m.run([], { STILLFAIL_FORCE_RESTART: "1", STILLFAIL_HANDOFF_WAIT: "1" });
+      assert.equal(manual.status, 0, manual.out);
+      assert.match(manual.said, /systemctl --user enable stillfail-station\.service/);
+      assert.match(manual.said, /systemctl --user restart stillfail-station\.service/);
+    }
+  } finally {
+    stop();
+    m.done();
+  }
+});
+
+test("Unix launchd auto-update self-heal guard matches exact disabled or true labels", () => {
+  const src = installScript("https://ember.test");
+  const m = src.match(/if \[ -n "\$run_id" \] && \[ -n "\$force_restart" \] && \[ -f "\$plist" \]; then[\s\S]*?exit 0\n    fi\n  fi/);
+  assert.ok(m, "launchd disabled guard block exists in install.ts");
+  const snippet = m[0];
+  const runGuard = (printOut: string, runId: string, forceRestart: string) => {
+    const res = execFileSync(
+      "sh",
+      [
+        "-c",
+        `set -eu
+id() { echo 501; }
+launchctl() { printf '%s\\n' "$PRINT_OUT"; }
+label="fail.still.station"
+plist="${join(process.cwd(), "package.json")}"
+run_id="$RUN_ID"
+force_restart="$FORCE_RESTART"
+${snippet}
+echo "continued"
+`,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PRINT_OUT: printOut, RUN_ID: runId, FORCE_RESTART: forceRestart },
+      },
+    );
+    return res.trim();
+  };
+  assert.match(
+    runGuard('disabled services = {\n\t"fail.still.station" => disabled\n}', "501", "1"),
+    /Service fail\.still\.station is explicitly disabled; skipping restart\./,
+  );
+  assert.match(
+    runGuard('disabled services = {\n\t"fail.still.station" => true\n}', "501", "1"),
+    /Service fail\.still\.station is explicitly disabled; skipping restart\./,
+  );
+  assert.equal(
+    runGuard('disabled services = {\n\t"fail.still.station.extra" => disabled\n}', "501", "1"),
+    "continued",
+  );
+  assert.equal(
+    runGuard('disabled services = {\n\t"fail.still.station" => enabled\n}', "501", "1"),
+    "continued",
+  );
+  assert.equal(
+    runGuard('disabled services = {\n\t"fail.still.station" => disabled\n}', "", "1"),
+    "continued",
+  );
 });

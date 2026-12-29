@@ -111,6 +111,19 @@ wait_file_grep() {
   return 1
 }
 
+wait_file_pid() {
+  local path="$1" tries="${2:-20}" step="${3:-0.05}"
+  local _i
+  for _i in $(seq 1 "$tries"); do
+    if [ -s "$path" ] && grep -Eq '^[0-9]+$' "$path" 2>/dev/null; then
+      return 0
+    fi
+    sleep "$step"
+  done
+  echo "FAIL: $path did not contain a PID (contents: $(cat "$path" 2>/dev/null || echo '<missing>'))" >&2
+  return 1
+}
+
 
 FAKE_LAUNCHER_BIN=""
 case "$(uname -s)" in
@@ -187,7 +200,7 @@ int main(int argc, char **argv) {
       } else if (strcmp(mode, "die_change_app") == 0) {
         char p_started[4096], p_ver[4096];
         snprintf(p_started, sizeof(p_started), "%s/update.started", run_dir);
-        unlink(p_started);
+        if (unlink(p_started) != 0) _exit(9);
         snprintf(p_ver, sizeof(p_ver), "%s/../app/VERSION", run_dir);
         write_file_atomic(p_ver, "0.9.999\n");
         return 0;
@@ -233,6 +246,7 @@ int main(int argc, char **argv) {
 EOF
     "${CC:-cc}" -O2 -Wall -Wextra -Werror -o "$FAKE_LAUNCHER_BIN" "$work/fake-launcher.c"
     cat > "$work/launcher-reaper.c" <<'EOF'
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -287,9 +301,15 @@ int main(int argc, char **argv) {
     usleep(5000);
   }
   kill(child, SIGTERM);
-  waitpid(child, &status, 0);
-  write_file_atomic(reaped, "reaped\n");
-  return 0;
+  pid_t r;
+  do {
+    r = waitpid(child, &status, 0);
+  } while (r < 0 && errno == EINTR);
+  if (r == child) {
+    write_file_atomic(reaped, "reaped\n");
+    return 0;
+  }
+  return 4;
 }
 EOF
     LAUNCHER_REAPER_BIN="$work/launcher-reaper-bin"
@@ -2949,7 +2969,10 @@ EOF
         "$T23F1/kill-trigger" "$T23F1/reaped" "$T23F1/launcher.pid" &
       REAPER_PID=$!
       wait_file_grep "$T23F1/data/run/station.json" '"startedAt":2500' 40 0.05
+      wait_file_pid "$T23F1/launcher.pid" 40 0.05
       DEAD_PID="$(cat "$T23F1/launcher.pid")"
+      JSON_PID="$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$T23F1/data/run/station.json")"
+      [ "$DEAD_PID" = "$JSON_PID" ] || { echo "FAIL 4n-2f(1): launcher.pid ($DEAD_PID) != station.json pid ($JSON_PID)" >&2; exit 1; }
       REAL_CKSUM_F1="$(command -v cksum)"
       cat > "$T23F1/bin/cksum" <<EOF
 #!/bin/sh
@@ -2981,6 +3004,7 @@ EOF
       wait_file_eq "$T23F1/healed" "healed-notify-err" 40 0.05
       sa_assert_clean "$T23F1/data"
 
+      ran_2f2=0
       if [ -n "${FAIL_SIGUSR2_SO:-}" ]; then
         T23F2="$sa_work/e2e-sa-notify-live"
         mkdir -p "$T23F2/data/app" "$T23F2/data/run"
@@ -3014,6 +3038,7 @@ EOF
         [ ! -e "$T23F2/healed" ] || { echo "FAIL 4n-2f(2): fallback must not run when old launcher is alive" >&2; exit 1; }
         [ -e "$T23F2/data/run/update.fallback.1031.json" ] || { echo "FAIL 4n-2f(2): fallback record must not be consumed on rollback" >&2; exit 1; }
         sa_assert_clean "$T23F2/data"
+        ran_2f2=1
       fi
 
       T23F3="$sa_work/e2e-sa-dead-superseded"
@@ -3043,6 +3068,7 @@ EOF
       [ "$(cat "$T23F3/data/run/update.exit")" = "77" ] || { echo "FAIL 4n-2f(3): main update.exit overwritten" >&2; exit 1; }
       [ "$(cat "$T23F3/data/run/update.exit.1032")" = "0" ]
       [ ! -e "$T23F3/healed" ] || { echo "FAIL 4n-2f(3): superseded dead station spawned fallback" >&2; exit 1; }
+      [ -d "$T23F3/data/app.old" ] || { echo "FAIL 4n-2f(3): expected app.old preserved on post-swap supersede" >&2; exit 1; }
       [ -e "$T23F3/data/run/update.fallback.1032.json" ] || { echo "FAIL 4n-2f(3): superseded dead station consumed fallback" >&2; exit 1; }
       grep -q 'superseded after swap before dead-station self-heal; exiting 0' "$T23F3/data/run/update.log"
       sa_assert_clean "$T23F3/data"
@@ -3074,13 +3100,15 @@ EOF
       [ "$(cat "$T23F3B/data/run/update.exit")" = "77" ] || { echo "FAIL 4n-2f(3b): main update.exit overwritten" >&2; exit 1; }
       [ "$(cat "$T23F3B/data/run/update.exit.1033")" = "0" ]
       [ "$(cat "$T23F3B/data/app/VERSION")" = "0.9.999" ]
+      [ ! -e "$T23F3B/data/run/update.started" ] || { echo "FAIL 4n-2f(3b): expected update.started unlinked" >&2; exit 1; }
+      [ -d "$T23F3B/data/app.old" ] || { echo "FAIL 4n-2f(3b): expected app.old preserved on post-swap app change" >&2; exit 1; }
       [ ! -e "$T23F3B/healed" ] || { echo "FAIL 4n-2f(3b): app-changed dead station spawned fallback" >&2; exit 1; }
       [ -e "$T23F3B/data/run/update.fallback.1033.json" ]
       grep -q 'superseded after swap before dead-station self-heal; exiting 0' "$T23F3B/data/run/update.log"
       sa_assert_clean "$T23F3B/data"
 
       T23F4="$sa_work/e2e-sa-relay-copy-fail"
-      mkdir -p "$T23F4/data/app" "$T23F4/data/run/stillfail-apply-next/blocker"
+      mkdir -p "$T23F4/data/app" "$T23F4/data/run/stillfail-apply-next/blocker" "$T23F4/stillfail-handed.1034"
       make_fake_rescue "$T23F4/data"
       printf '0.1.100\n' > "$T23F4/data/app/VERSION"
       mkdir -p "$T23F4/src/stillfail/station"
@@ -3089,14 +3117,14 @@ EOF
       chmod +x "$T23F4/src/stillfail/station/stillfail-station-pion"
       printf '#!/bin/sh\n# stillfail-station-apply-abi=99;rev=1;\nexit 99\n' > "$T23F4/src/stillfail/station/stillfail-updater"
       chmod +x "$T23F4/src/stillfail/station/stillfail-updater"
-      tar -cf "$T23F4/release.tar" -C "$T23F4/src" stillfail
-      SHA2F4="$(sa_sha256 "$T23F4/release.tar")"
+      tar -cf "$T23F4/stillfail-handed.1034/release.tar" -C "$T23F4/src" stillfail
+      SHA2F4="$(sa_sha256 "$T23F4/stillfail-handed.1034/release.tar")"
       make_host_update_meta "$T23F4/data" 1034
       start_fake_launcher "$T23F4/launcher.c" "$T23F4/data" "$T23F4/data/run" 2540 "ok" "$T23F4/sig"
       set +e
       "$BIN" station-apply \
         --data "$T23F4/data" --app "$T23F4/data/app" \
-        --archive "$T23F4/release.tar" --sha256 "$SHA2F4" \
+        --archive "$T23F4/stillfail-handed.1034/release.tar" --sha256 "$SHA2F4" \
         --channel stable --run 1034 --handoff-wait-ms 500 --poll-ms 25 \
         --log "$T23F4/data/run/update.log" --write-exit
       rc2f4=$?
@@ -3106,10 +3134,201 @@ EOF
       [ "$(cat "$T23F4/data/run/update.exit")" = "75" ]
       [ "$(cat "$T23F4/data/run/update.exit.1034")" = "75" ]
       [ "$(cat "$T23F4/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2f(4): app was modified on pass-1 copy failure" >&2; exit 1; }
+      [ -f "$T23F4/stillfail-handed.1034/release.tar" ] || { echo "FAIL 4n-2f(4): handed archive missing on pass-1 copy failure" >&2; exit 1; }
+      [ -f "$T23F4/data/run/update.fallback.1034.json" ] || { echo "FAIL 4n-2f(4): fallback record missing on pass-1 copy failure" >&2; exit 1; }
       [ ! -e "$T23F4/sig" ] || { echo "FAIL 4n-2f(4): SIGUSR2 sent on pass-1 copy failure" >&2; exit 1; }
       grep -q 'fallback(75): self-upgrade copy failed:' "$T23F4/data/run/update.log"
       sa_assert_clean "$T23F4/data"
-      echo "E2E 4n-2f PASS: notify_err dead-station heals, live-launcher notify_err rolls back, post-swap supersede skips fallback, and pass-1 copy failure exits 75"
+      if [ "$ran_2f2" = "1" ]; then
+        echo "E2E 4n-2f PASS: notify_err dead-station heals, live-launcher notify_err=ran (rolled back), post-swap supersede skips fallback, and pass-1 copy failure exits 75"
+      else
+        echo "E2E 4n-2f PASS: notify_err dead-station heals, live-launcher notify_err=skipped (no FAIL_SIGUSR2_SO), post-swap supersede skips fallback, and pass-1 copy failure exits 75"
+      fi
+
+      # 4n-2g: P1 regressions for OS service-disabled guard before dead-station self-heal.
+      if [ "$(uname -s)" = "Linux" ]; then
+        T23GA="$sa_work/e2e-sa-service-enabled-dead"
+        mkdir -p "$T23GA/data/app" "$T23GA/data/run" "$T23GA/bin" "$T23GA/xdg/systemd/user"
+        make_fake_rescue "$T23GA/data"
+        printf '0.1.100\n' > "$T23GA/data/app/VERSION"
+        printf '[Service]\nEnvironment=STILLFAIL_DATA=%s/data\n' "$T23GA" > "$T23GA/xdg/systemd/user/stillfail-station.service"
+        cat > "$T23GA/bin/systemctl" <<EOF
+#!/bin/sh
+echo "systemctl \$*" >> "$T23GA/systemctl.log"
+if [ "\$1" = "--user" ] && [ "\$2" = "is-enabled" ] && [ "\$3" = "stillfail-station.service" ]; then
+  echo "enabled"
+  exit 0
+fi
+exit 1
+EOF
+        chmod +x "$T23GA/bin/systemctl"
+        make_station_tar "$T23GA/src" "$T23GA/release.tar" "0.1.101"
+        SHA2GA="$(sa_sha256 "$T23GA/release.tar")"
+        printf '{"run":"1040","at":1040}\n' > "$T23GA/data/run/update.started"
+        printf '#!/bin/sh\necho healed-enabled > "%s/healed"\n' "$T23GA" > "$T23GA/fallback.sh"
+        chmod +x "$T23GA/fallback.sh"
+        cat > "$T23GA/data/run/update.fallback.1040.json" <<EOF
+{"script":"$T23GA/fallback.sh","given":[],"version":"0.1.101","at":1040,"run":"1040"}
+EOF
+        cp "$FAKE_LAUNCHER_BIN" "$T23GA/data/app/stillfail-station-fake"
+        chmod +x "$T23GA/data/app/stillfail-station-fake"
+        "$LAUNCHER_REAPER_BIN" "$T23GA/data/app/stillfail-station-fake" "$T23GA/data/run" 2600 \
+          "$T23GA/kill-trigger" "$T23GA/reaped" "$T23GA/launcher.pid" &
+        REAPER_PID=$!
+        wait_file_grep "$T23GA/data/run/station.json" '"startedAt":2600' 40 0.05
+        wait_file_pid "$T23GA/launcher.pid" 40 0.05
+        DEAD_PID="$(cat "$T23GA/launcher.pid")"
+        JSON_PID="$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$T23GA/data/run/station.json")"
+        [ "$DEAD_PID" = "$JSON_PID" ] || { echo "FAIL 4n-2g(A): pid mismatch" >&2; exit 1; }
+        REAL_CKSUM_GA="$(command -v cksum)"
+        cat > "$T23GA/bin/cksum" <<EOF
+#!/bin/sh
+printf 'kill\n' > "$T23GA/kill-trigger"
+end=\$(( \$(date +%s) + 5 ))
+while [ ! -f "$T23GA/reaped" ]; do
+  [ "\$(date +%s)" -ge "\$end" ] && break
+  sleep 0.02
+done
+exec "$REAL_CKSUM_GA" "\$@"
+EOF
+        chmod +x "$T23GA/bin/cksum"
+        set +e
+        XDG_CONFIG_HOME="$T23GA/xdg" PATH="$T23GA/bin:$PATH" "$BIN" station-apply \
+          --data "$T23GA/data" --app "$T23GA/data/app" \
+          --archive "$T23GA/release.tar" --sha256 "$SHA2GA" \
+          --channel stable --run 1040 --handoff-wait-ms 500 --poll-ms 25 \
+          --log "$T23GA/data/run/update.log" --write-exit
+        rc2ga=$?
+        set -e
+        wait "$REAPER_PID" 2>/dev/null || true
+        [ "$rc2ga" = "0" ] || { echo "FAIL 4n-2g(A): expected rc=0, got $rc2ga" >&2; cat "$T23GA/data/run/update.log" >&2 || true; exit 1; }
+        grep -qF "SIGUSR2 failed for pid $DEAD_PID" "$T23GA/data/run/update.log"
+        grep -qF "systemctl --user is-enabled stillfail-station.service" "$T23GA/systemctl.log"
+        wait_file_eq "$T23GA/healed" "healed-enabled" 40 0.05
+        wait_file_eq "$T23GA/data/run/update.exit" "0" 60 0.05
+        wait_file_eq "$T23GA/data/run/update.exit.1040" "0" 40 0.05
+        [ "$(cat "$T23GA/data/app/VERSION")" = "0.1.101" ]
+        sa_assert_clean "$T23GA/data"
+
+        T23GB1="$sa_work/e2e-sa-service-disabled-notify"
+        mkdir -p "$T23GB1/data/app" "$T23GB1/data/run" "$T23GB1/bin" "$T23GB1/xdg/systemd/user" "$T23GB1/stillfail-handed.1041"
+        make_fake_rescue "$T23GB1/data"
+        printf '0.1.100\n' > "$T23GB1/data/app/VERSION"
+        printf '[Service]\nEnvironment=STILLFAIL_DATA=%s/data\n' "$T23GB1" > "$T23GB1/xdg/systemd/user/stillfail-station.service"
+        cat > "$T23GB1/bin/systemctl" <<EOF
+#!/bin/sh
+echo "systemctl \$*" >> "$T23GB1/systemctl.log"
+if [ "\$1" = "--user" ] && [ "\$2" = "is-enabled" ] && [ "\$3" = "stillfail-station.service" ]; then
+  echo "disabled"
+  exit 1
+fi
+exit 1
+EOF
+        chmod +x "$T23GB1/bin/systemctl"
+        make_station_tar "$T23GB1/src" "$T23GB1/stillfail-handed.1041/release.tar" "0.1.101"
+        SHA2GB1="$(sa_sha256 "$T23GB1/stillfail-handed.1041/release.tar")"
+        printf '{"run":"1041","at":1041}\n' > "$T23GB1/data/run/update.started"
+        printf '#!/bin/sh\necho bad > "%s/healed"\n' "$T23GB1" > "$T23GB1/fallback.sh"
+        chmod +x "$T23GB1/fallback.sh"
+        cat > "$T23GB1/data/run/update.fallback.1041.json" <<EOF
+{"script":"$T23GB1/fallback.sh","given":[],"version":"0.1.101","at":1041,"run":"1041"}
+EOF
+        cat > "$T23GB1/data/run/update.fallback.json" <<EOF
+{"script":"$T23GB1/fallback.sh","given":[],"version":"0.1.101","at":9999,"run":"9999"}
+EOF
+        cp "$FAKE_LAUNCHER_BIN" "$T23GB1/data/app/stillfail-station-fake"
+        chmod +x "$T23GB1/data/app/stillfail-station-fake"
+        "$LAUNCHER_REAPER_BIN" "$T23GB1/data/app/stillfail-station-fake" "$T23GB1/data/run" 2610 \
+          "$T23GB1/kill-trigger" "$T23GB1/reaped" "$T23GB1/launcher.pid" &
+        REAPER_PID=$!
+        wait_file_grep "$T23GB1/data/run/station.json" '"startedAt":2610' 40 0.05
+        wait_file_pid "$T23GB1/launcher.pid" 40 0.05
+        DEAD_PID="$(cat "$T23GB1/launcher.pid")"
+        JSON_PID="$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$T23GB1/data/run/station.json")"
+        [ "$DEAD_PID" = "$JSON_PID" ] || { echo "FAIL 4n-2g(B1): pid mismatch" >&2; exit 1; }
+        REAL_CKSUM_GB1="$(command -v cksum)"
+        cat > "$T23GB1/bin/cksum" <<EOF
+#!/bin/sh
+printf 'kill\n' > "$T23GB1/kill-trigger"
+end=\$(( \$(date +%s) + 5 ))
+while [ ! -f "$T23GB1/reaped" ]; do
+  [ "\$(date +%s)" -ge "\$end" ] && break
+  sleep 0.02
+done
+exec "$REAL_CKSUM_GB1" "\$@"
+EOF
+        chmod +x "$T23GB1/bin/cksum"
+        set +e
+        XDG_CONFIG_HOME="$T23GB1/xdg" PATH="$T23GB1/bin:$PATH" "$BIN" station-apply \
+          --data "$T23GB1/data" --app "$T23GB1/data/app" \
+          --archive "$T23GB1/stillfail-handed.1041/release.tar" --sha256 "$SHA2GB1" \
+          --channel stable --run 1041 --handoff-wait-ms 500 --poll-ms 25 \
+          --log "$T23GB1/data/run/update.log" --write-exit
+        rc2gb1=$?
+        set -e
+        wait "$REAPER_PID" 2>/dev/null || true
+        [ "$rc2gb1" = "0" ] || { echo "FAIL 4n-2g(B1): expected rc=0, got $rc2gb1" >&2; cat "$T23GB1/data/run/update.log" >&2 || true; exit 1; }
+        grep -qF "SIGUSR2 failed for pid $DEAD_PID" "$T23GB1/data/run/update.log"
+        grep -qF "service explicitly disabled by user (" "$T23GB1/data/run/update.log"
+        grep -qF "skipping dead-station self-heal" "$T23GB1/data/run/update.log"
+        grep -qF "systemctl --user is-enabled stillfail-station.service" "$T23GB1/systemctl.log"
+        [ ! -e "$T23GB1/healed" ] || { echo "FAIL 4n-2g(B1): disabled service spawned fallback" >&2; exit 1; }
+        [ ! -e "$T23GB1/data/run/update.fallback.1041.json" ] || { echo "FAIL 4n-2g(B1): run fallback record not removed" >&2; exit 1; }
+        [ -f "$T23GB1/data/run/update.fallback.json" ] || { echo "FAIL 4n-2g(B1): foreign shared fallback record lost" >&2; exit 1; }
+        [ ! -e "$T23GB1/stillfail-handed.1041" ] || { echo "FAIL 4n-2g(B1): handed archive dir not cleaned" >&2; exit 1; }
+        [ "$(cat "$T23GB1/data/run/update.exit")" = "0" ] || { echo "FAIL 4n-2g(B1): expected update.exit=0" >&2; exit 1; }
+        [ "$(cat "$T23GB1/data/run/update.exit.1041")" = "0" ] || { echo "FAIL 4n-2g(B1): expected update.exit.1041=0" >&2; exit 1; }
+        [ "$(cat "$T23GB1/data/app/VERSION")" = "0.1.101" ]
+        sa_assert_clean "$T23GB1/data"
+
+        T23GB2="$sa_work/e2e-sa-service-masked-timeout"
+        mkdir -p "$T23GB2/data/app" "$T23GB2/data/run" "$T23GB2/bin" "$T23GB2/xdg/systemd/user"
+        make_fake_rescue "$T23GB2/data"
+        printf '0.1.100\n' > "$T23GB2/data/app/VERSION"
+        printf '[Service]\nEnvironment=STILLFAIL_DATA=%s/data\n' "$T23GB2" > "$T23GB2/xdg/systemd/user/stillfail-station.service"
+        cat > "$T23GB2/bin/systemctl" <<EOF
+#!/bin/sh
+echo "systemctl \$*" >> "$T23GB2/systemctl.log"
+if [ "\$1" = "--user" ] && [ "\$2" = "is-enabled" ] && [ "\$3" = "stillfail-station.service" ]; then
+  echo "masked"
+  exit 1
+fi
+exit 1
+EOF
+        chmod +x "$T23GB2/bin/systemctl"
+        make_station_tar "$T23GB2/src" "$T23GB2/release.tar" "0.1.101"
+        SHA2GB2="$(sa_sha256 "$T23GB2/release.tar")"
+        printf '{"run":"1042","at":1042}\n' > "$T23GB2/data/run/update.started"
+        printf '#!/bin/sh\necho bad > "%s/healed"\n' "$T23GB2" > "$T23GB2/fallback.sh"
+        chmod +x "$T23GB2/fallback.sh"
+        cat > "$T23GB2/data/run/update.fallback.1042.json" <<EOF
+{"script":"$T23GB2/fallback.sh","given":[],"version":"0.1.101","at":1042,"run":"1042"}
+EOF
+        start_fake_launcher "$T23GB2/launcher.c" "$T23GB2/data" "$T23GB2/data/run" 2620 "die"
+        set +e
+        XDG_CONFIG_HOME="$T23GB2/xdg" PATH="$T23GB2/bin:$PATH" "$BIN" station-apply \
+          --data "$T23GB2/data" --app "$T23GB2/data/app" \
+          --archive "$T23GB2/release.tar" --sha256 "$SHA2GB2" \
+          --channel stable --run 1042 --handoff-wait-ms 500 --poll-ms 25 \
+          --log "$T23GB2/data/run/update.log" --write-exit
+        rc2gb2=$?
+        set -e
+        sa_cleanup
+        [ "$rc2gb2" = "0" ] || { echo "FAIL 4n-2g(B2): expected rc=0, got $rc2gb2" >&2; cat "$T23GB2/data/run/update.log" >&2 || true; exit 1; }
+        grep -qF "handoff timed out" "$T23GB2/data/run/update.log"
+        grep -qF "service explicitly disabled by user (" "$T23GB2/data/run/update.log"
+        grep -qF "skipping dead-station self-heal" "$T23GB2/data/run/update.log"
+        grep -qF "systemctl --user is-enabled stillfail-station.service" "$T23GB2/systemctl.log"
+        [ ! -e "$T23GB2/healed" ] || { echo "FAIL 4n-2g(B2): masked service spawned fallback" >&2; exit 1; }
+        [ ! -e "$T23GB2/data/run/update.fallback.1042.json" ] || { echo "FAIL 4n-2g(B2): run fallback record not removed" >&2; exit 1; }
+        [ "$(cat "$T23GB2/data/run/update.exit")" = "0" ] || { echo "FAIL 4n-2g(B2): expected update.exit=0" >&2; exit 1; }
+        [ "$(cat "$T23GB2/data/run/update.exit.1042")" = "0" ] || { echo "FAIL 4n-2g(B2): expected update.exit.1042=0" >&2; exit 1; }
+        [ "$(cat "$T23GB2/data/app/VERSION")" = "0.1.101" ]
+        sa_assert_clean "$T23GB2/data"
+        echo "E2E 4n-2g PASS: enabled service heals once; disabled/masked services skip self-heal, delete run fallback, and exit 0"
+      else
+        echo "E2E 4n-2g SKIP: Linux systemctl test"
+      fi
 
       # 4n-12: Real abi=3;rev=1 -> abi=4;rev=2 first upgrade relays to new updater and preserves <app>/node + <data>/node/v*;
       # a second upgrade run directly by the new abi=4 updater keeps them and prunes stale v20.11.0.
