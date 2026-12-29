@@ -5579,6 +5579,7 @@ let words_keys : String =
 "web-pages.vault.discover.title\u{1e}" +
 "web-pages.vault.editor.saveTo\u{1e}" +
 "web-pages.vault.hide\u{1e}" +
+"web-pages.vault.joinRequestsCount\u{1e}" +
 "web-pages.vault.legacyStationsCount\u{1e}" +
 "web-pages.vault.lockCodeCopied\u{1e}" +
 "web-pages.vault.lockCodeNote\u{1e}" +
@@ -5622,6 +5623,8 @@ let words_keys : String =
 "web-pages.vault.partialNote\u{1e}" +
 "web-pages.vault.partialNoteOffline\u{1e}" +
 "web-pages.vault.partialTitle\u{1e}" +
+"web-pages.vault.personalInSettings\u{1e}" +
+"web-pages.vault.personalInSettingsNote\u{1e}" +
 "web-pages.vault.recoverReplaced.recover\u{1e}" +
 "web-pages.vault.recoverReplaced.title\u{1e}" +
 "web-pages.vault.recoveredPartialUnrecoverable\u{1e}" +
@@ -5661,6 +5664,7 @@ let words_keys : String =
 "web-pages.vault.setupConfirm.tofuStatusWeb\u{1e}" +
 "web-pages.vault.setupConfirm.warning\u{1e}" +
 "web-pages.vault.setupConfirm.warningExisting\u{1e}" +
+"web-pages.vault.sharedItems\u{1e}" +
 "web-pages.vault.thisDeviceCodeHint\u{1e}" +
 "web-pages.vault.thisDeviceCodeLabel\u{1e}" +
 "web-pages.vault.tofuConfirm.accept\u{1e}" +
@@ -5697,6 +5701,7 @@ let words_keys : String =
 "web-pages.vault.workspaceCreateWhat\u{1e}" +
 "web-pages.vault.workspaceCreated\u{1e}" +
 "web-pages.vault.workspaceVault\u{1e}" +
+"web-pages.vault.wsLead\u{1e}" +
 "web-pages.viz.buttonLabel\u{1e}" +
 "web-pages.viz.detailsTitle\u{1e}" +
 "web-pages.viz.diffAdded\u{1e}" +
@@ -11365,6 +11370,7 @@ let zh_packed : String =
 "尚未加入此团队密钥库\u{1e}" +
 "保存到\u{1e}" +
 "隐藏\u{1e}" +
+"{n} 人申请加入\u{1f}{n} 人申请加入\u{1e}" +
 "{n} 台站点需升级\u{1e}" +
 "已复制密钥库核对码\u{1e}" +
 "其他预登记设备确认加入时请核对此码\u{1e}" +
@@ -11408,6 +11414,8 @@ let zh_packed : String =
 "升级以下站点后将自动同步密钥库重置。\u{1e}" +
 "以下站点上线后将自动同步密钥库重置。\u{1e}" +
 "站点需升级\u{1e}" +
+"个人密钥\u{1e}" +
+"在个人设置中管理\u{1e}" +
 "用恢复词找回\u{1e}" +
 "找回之前的个人密钥库\u{1e}" +
 "已恢复 {n} 个库，另有 {u} 条受损或无法验证的旧密钥未能迁移\u{1e}" +
@@ -11447,6 +11455,7 @@ let zh_packed : String =
 "网页端，需开启后单独批准\u{1e}" +
 "下一步将生成 24 词恢复码，确认保存后将无法再次查看；所有设备丢失时仅能靠它找回。\u{1e}" +
 "将沿用此前保存的 24 个词恢复码，不再重新生成。若所有受信任设备丢失或重置，仅能用该恢复码找回此个人密钥库。\u{1e}" +
+"共享密钥\u{1e}" +
 "（请在已授权设备上核对一致后再点授权）\u{1e}" +
 "本机核对码：\u{1e}" +
 "确认并解锁\u{1e}" +
@@ -11483,6 +11492,7 @@ let zh_packed : String =
 "创建 Workspace 密钥库\u{1e}" +
 "已创建 Workspace 密钥库\u{1e}" +
 "Workspace 密钥库\u{1e}" +
+"本 Workspace 的团队共享密钥与生效授权\u{1e}" +
 "操作\u{1e}" +
 "详情\u{1e}" +
 "新增\u{1e}" +
@@ -17151,6 +17161,7 @@ let zh_tw_packed : String =
 "尚未加入此團隊金鑰庫\u{1e}" +
 "儲存到\u{1e}" +
 "隱藏\u{1e}" +
+"{n} 人申請加入\u{1f}{n} 人申請加入\u{1e}" +
 "{n} 台站點需升級\u{1e}" +
 "已複製金鑰庫核對碼\u{1e}" +
 "其他預先登記裝置確認加入時請核對此碼\u{1e}" +
@@ -17194,6 +17205,8 @@ let zh_tw_packed : String =
 "升級以下站點後將自動同步金鑰庫重設。\u{1e}" +
 "以下站點上線後將自動同步金鑰庫重設。\u{1e}" +
 "站點需升級\u{1e}" +
+"個人金鑰\u{1e}" +
+"在個人設定中管理\u{1e}" +
 "用恢復詞找回\u{1e}" +
 "找回先前的個人金鑰庫\u{1e}" +
 "已恢復 {n} 個庫，另有 {u} 條受損或無法驗證的舊金鑰未能遷移\u{1e}" +
@@ -17233,6 +17246,7 @@ let zh_tw_packed : String =
 "網頁端，需開啟後單獨核准\u{1e}" +
 "下一步將產生 24 詞復原碼，確認儲存後將無法再次檢視；所有裝置遺失時僅能靠它找回。\u{1e}" +
 "將沿用先前儲存的 24 個詞復原碼，不再重新產生。若所有受信任裝置遺失或重設，僅能用該復原碼找回此個人金鑰庫。\u{1e}" +
+"共用金鑰\u{1e}" +
 "（請在已授權裝置上核對一致後再點選授權）\u{1e}" +
 "本機核對碼：\u{1e}" +
 "確認並解鎖\u{1e}" +
@@ -17269,6 +17283,7 @@ let zh_tw_packed : String =
 "建立 Workspace 金鑰庫\u{1e}" +
 "已建立 Workspace 金鑰庫\u{1e}" +
 "Workspace 金鑰庫\u{1e}" +
+"本 Workspace 的團隊共用金鑰與生效授權\u{1e}" +
 "操作\u{1e}" +
 "詳情\u{1e}" +
 "新增\u{1e}" +
@@ -22937,6 +22952,7 @@ let en_packed : String =
 "Not in this workspace vault yet\u{1e}" +
 "Save to\u{1e}" +
 "Hide\u{1e}" +
+"{n} join requests\u{1f}{n} join request\u{1e}" +
 "{n} station(s) need an update\u{1e}" +
 "Vault code copied\u{1e}" +
 "Compare this code when confirming on your other devices\u{1e}" +
@@ -22980,6 +22996,8 @@ let en_packed : String =
 "Update these stations to sync the vault reset.\u{1e}" +
 "These stations will sync the vault reset once online.\u{1e}" +
 "Station Update Needed\u{1e}" +
+"Personal secrets\u{1e}" +
+"Managed in Personal settings\u{1e}" +
 "Restore with recovery words\u{1e}" +
 "Recover your previous personal vault\u{1e}" +
 "Recovered {n} vault(s); {u} damaged or unverified earlier secret(s) could not be migrated\u{1e}" +
@@ -23019,6 +23037,7 @@ let en_packed : String =
 "Web browser — approve separately after setup\u{1e}" +
 "Next generates 24 recovery words (unavailable once you confirm saving them)—the only way to recover if all devices are lost.\u{1e}" +
 "This reuses your previously saved 24 recovery words without generating new ones. If all trusted devices are lost or reset, only those words can recover this personal vault.\u{1e}" +
+"Shared secrets\u{1e}" +
 " (match this on an authorized device before approving)\u{1e}" +
 "This device code: \u{1e}" +
 "Confirm and unlock\u{1e}" +
@@ -23055,6 +23074,7 @@ let en_packed : String =
 "create workspace vault\u{1e}" +
 "Workspace vault created\u{1e}" +
 "Workspace vault\u{1e}" +
+"Shared secrets and active grants for this workspace\u{1e}" +
 "Action\u{1e}" +
 "Details\u{1e}" +
 "Added\u{1e}" +
@@ -28723,6 +28743,7 @@ let ja_packed : String =
 "このワークスペースのキー保管庫に未参加です\u{1e}" +
 "保存先\u{1e}" +
 "非表示\u{1e}" +
+"{n} 件の参加申請\u{1f}{n} 件の参加申請\u{1e}" +
 "{n} 台のステーションの更新が必要です\u{1e}" +
 "キー保管庫の確認コードをコピーしました\u{1e}" +
 "他の事前登録デバイスで参加を確認する際にこのコードを照合してください\u{1e}" +
@@ -28766,6 +28787,8 @@ let ja_packed : String =
 "以下のステーションを更新するとリセットが自動同期されます。\u{1e}" +
 "以下のステーションはオンラインになるとリセットを自動同期します。\u{1e}" +
 "ステーションの更新が必要\u{1e}" +
+"個人シークレット\u{1e}" +
+"個人設定で管理\u{1e}" +
 "リカバリーワードで復元\u{1e}" +
 "以前の個人キー庫を復元\u{1e}" +
 "{n} 件の保管庫を復元しました（破損または検証できない旧シークレット {u} 件は移行できませんでした）\u{1e}" +
@@ -28805,6 +28828,7 @@ let ja_packed : String =
 "Web ブラウザ — 有効化後に個別で承認してください\u{1e}" +
 "次のステップで 24 個のリカバリーワードが生成されます（保存を確認すると再表示できません）。すべてのデバイスを紛失した場合、これだけが唯一の復元手段となります。\u{1e}" +
 "以前保存した 24 個のリカバリーワードがそのまま引き継がれ、新しく生成されることはありません。すべての信頼済みデバイスを紛失またはリセットした場合、そのリカバリーワードでのみこの個人キー保管庫を復元できます。\u{1e}" +
+"共有シークレット\u{1e}" +
 "（承認済みデバイスで一致を確認してから承認してください）\u{1e}" +
 "このデバイスの確認コード：\u{1e}" +
 "確認してロック解除\u{1e}" +
@@ -28841,6 +28865,7 @@ let ja_packed : String =
 "ワークスペースのキー保管庫の作成\u{1e}" +
 "ワークスペースのキー保管庫を作成しました\u{1e}" +
 "ワークスペースのキー保管庫\u{1e}" +
+"このワークスペースの共有シークレットと有効な許可\u{1e}" +
 "操作\u{1e}" +
 "詳細\u{1e}" +
 "追加\u{1e}" +
@@ -34509,6 +34534,7 @@ let ko_packed : String =
 "아직 이 워크스페이스 키 보관함에 참여하지 않음\u{1e}" +
 "저장 위치\u{1e}" +
 "숨기기\u{1e}" +
+"참여 요청 {n}건\u{1f}참여 요청 {n}건\u{1e}" +
 "스테이션 {n}대 업데이트 필요\u{1e}" +
 "키 보관함 확인 코드 복사됨\u{1e}" +
 "다른 기기에서 참여를 확인할 때 이 코드를 대조하세요\u{1e}" +
@@ -34552,6 +34578,8 @@ let ko_packed : String =
 "다음 스테이션을 업데이트하면 재설정이 자동으로 동기화됩니다.\u{1e}" +
 "다음 스테이션이 온라인 상태가 되면 재설정이 자동으로 동기화됩니다.\u{1e}" +
 "스테이션 업데이트 필요\u{1e}" +
+"개인 시크릿\u{1e}" +
+"개인 설정에서 관리\u{1e}" +
 "복구 단어로 복구\u{1e}" +
 "이전 개인 키 볼트 복구\u{1e}" +
 "{n}개의 보관함을 복구했습니다(손상되었거나 검증할 수 없는 이전 비밀 {u}개는 마이그레이션하지 못했습니다)\u{1e}" +
@@ -34591,6 +34619,7 @@ let ko_packed : String =
 "웹 브라우저 — 설정 후 별도 승인 필요\u{1e}" +
 "다음 단계에서 24개 복구 단어가 생성되며, 저장을 확인한 뒤에는 다시 볼 수 없습니다. 모든 기기를 분실했을 때 복구할 수 있는 유일한 수단입니다.\u{1e}" +
 "이전에 저장한 24개 복구 단어를 그대로 사용하며 새로 생성하지 않습니다. 모든 신뢰할 수 있는 기기를 분실하거나 초기화한 경우 이 복구 단어로만 개인 키 보관함을 복구할 수 있습니다.\u{1e}" +
+"공유 시크릿\u{1e}" +
 " (권한이 부여된 기기에서 코드가 일치하는지 확인한 후 승인하세요)\u{1e}" +
 "이 기기 확인 코드: \u{1e}" +
 "확인 및 잠금 해제\u{1e}" +
@@ -34627,6 +34656,7 @@ let ko_packed : String =
 "워크스페이스 키 보관함 만들기\u{1e}" +
 "워크스페이스 키 보관함이 생성되었습니다\u{1e}" +
 "워크스페이스 키 보관함\u{1e}" +
+"이 워크스페이스의 공유 시크릿과 활성 권한\u{1e}" +
 "작업\u{1e}" +
 "상세 정보\u{1e}" +
 "추가\u{1e}" +

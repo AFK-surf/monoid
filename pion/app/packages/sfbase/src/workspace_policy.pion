@@ -253,7 +253,7 @@ pub fn route_feature(r : settings::Route) -> String {
     .Stations | .StationsOverview | .Station(_) | .StationMove(_) | .Hub | .Scheduling => "stations"
     .Archive => "archive"
     .Profiles(_) | .ProfilesOverview | .ProfilesManage(_) | .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) => "profiles"
-    .Vault | .VaultItems | .VaultItem(_, _) | .VaultGrants => "vault"
+    .Vault | .VaultItems | .VaultItem(_, _, _) | .WsVault | .WsVaultItems | .WsVaultItem(_, _) | .VaultGrants => "vault"
     .Connects(_) | .Connect(_, _) => "connects"
     .McpServers => "mcp"
     .Jobs => "jobs"
@@ -283,13 +283,52 @@ pub fn page_feature(p : Page) -> String {
 }
 
 ///|
+/// Whether personal vault pages (`Route::Vault` / `Route::VaultItems`) stay allowed while viewing `ws`:
+/// true when any workspace in the same account as `ws` allows `vault`, falling back to
+/// `workspace_feature_allowed(ws, "vault")` if the `workspaces` roster is not loaded or lacks `ws`.
+pub fn account_vault_allowed(src : Source, ws : String) -> Bool {
+  let _ = workspace_ui_config_version.get()
+  match workspaces_view_of(src.topic("workspaces", collections::ordered_map_new()).get().value) {
+    Some(wv) => {
+      for account in wv.accounts.items {
+        let mut has_ws = false
+        for w in account.workspaces.items {
+          if w.id == ws {
+            has_ws = true
+          }
+        }
+        if has_ws {
+          for w in account.workspaces.items {
+            if workspace_feature_allowed(w.id, "vault") {
+              return true
+            }
+          }
+          return false
+        }
+      }
+    }
+    Option::None => ()
+  }
+  workspace_feature_allowed(ws, "vault")
+}
+
+///|
 /// Where the stack must go back to as workspace `ws` in view hides a page on it from the person (its org's
 /// `ui_config.hidden` changed while it showed): the depth of the pages under the first such page (0: none is left,
 /// Home in its place), or None where every page on it shows.
-pub fn pages_hidden_from(ws : String, pages : Array[Page]) -> Option[Int] {
+pub fn pages_hidden_from(ws : String, pages : Array[Page], personal_vault_allowed? : Bool) -> Option[Int] {
+  let pv_allowed = match personal_vault_allowed { Some(x) => x, Option::None => workspace_feature_allowed(ws, "vault") }
   for i in 0..<pages.length() {
-    let key = page_feature(pages[i])
-    if key != "" && !workspace_feature_allowed(ws, key) {
+    let allowed = match pages[i] {
+      .Setting(.Vault) | .Setting(.VaultItems) => pv_allowed
+      .Setting(.VaultItem(target_ws, _, _)) =>
+      workspace_feature_allowed(if target_ws != "" { target_ws } else { ws }, "vault")
+      p => {
+        let key = page_feature(p)
+        key == "" || workspace_feature_allowed(ws, key)
+      }
+    }
+    if !allowed {
       return Some(i)
     }
   }
@@ -299,8 +338,8 @@ pub fn pages_hidden_from(ws : String, pages : Array[Page]) -> Option[Int] {
 ///|
 /// The stack gone back off every page workspace `ws` hides from the person now (pages_hidden_from): to the page under
 /// the first, or Home where it was the first of all; never left on a page the org just hid.
-pub fn pages_fall_back(ws : String) -> Unit {
-  match pages_hidden_from(ws, app.nav.pages()) {
+pub fn pages_fall_back(ws : String, personal_vault_allowed? : Bool) -> Unit {
+  match pages_hidden_from(ws, app.nav.pages(), personal_vault_allowed?=personal_vault_allowed) {
     Some(0) => {
       app.nav.pop_to(1) |> ignore
       app.nav.replace(Page::Home)

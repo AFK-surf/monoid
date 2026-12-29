@@ -3003,7 +3003,7 @@ test "wide: 字体's 本机字体 lists the families installed here; one chosen 
 test "wide: 密钥's waiting request is its card as in its chat (Vault.tsx Request): 使用「…」, its command, 允许 for the chat, 拒绝, 打开对话" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
-  sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Vault))
+  sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::WsVault))
   t.run_for(ui::move_most_ms)
   for w in ["使用 GitHub token", "git push origin main", "允许", "本对话内", "打开对话"] {
     if !(t.find(w) is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2916: " + w) }

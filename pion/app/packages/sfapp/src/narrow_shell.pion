@@ -815,6 +815,10 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("members", fn(p, core, here, frame, stint, _acts) { sfpages::members_node(p, core, here, on_back=core.pop, frame=frame, stint=stint) })
     .Setting(.VaultItems) =>
     made("vault-items", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_items_node(p, core, here, on_back=core.pop, frame=frame) })
+    .Setting(.WsVault) =>
+    made("ws-vault", fn(p, core, here, frame, _stint, _acts) { sfpages::ws_vault_node(p, core, here, on_back=core.pop, frame=frame) })
+    .Setting(.WsVaultItems) =>
+    made("ws-vault-items", fn(p, core, here, frame, _stint, _acts) { sfpages::ws_vault_items_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.VaultGrants) =>
     made("vault-grants", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_grants_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.KeptFiles) => made("kept", fn(p, core, _here, frame, _stint, _acts) { settings::kept_node(p, core, on_back=core.pop, frame=frame) })
@@ -845,10 +849,13 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       sfpages::plugin_view_page_node(p, src, core, here, plugin, view, over=true, on_back=core.pop, frame=frame)
     })
     .Setting(settings::Route::Vault) => made("vault", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_node(p, core, here, on_back=core.pop, frame=frame) })
-    // (by its vault and item: another's another page)
-    // (by its vault and item: another's another page)
-    .Setting(.VaultItem(vault, item)) =>
-    made("vault-item/" + vault + "/" + item, fn(p, core, here, frame, stint, _acts) {
+    // (by its workspace, vault and item: another's another page)
+    .Setting(.VaultItem(target_ws, vault, item)) =>
+    made("vault-item/" + target_ws + "/" + vault + "/" + item, fn(p, core, here, frame, stint, _acts) {
+      sfpages::vault_item_node(p, core, here, vault, item, target_ws=target_ws, on_back=core.pop, frame=frame, active=fn() { sfbase::app.nav.top_stay().1 == stint() }, stay=fn() { sfbase::app.nav.top_stay().1 })
+    })
+    .Setting(.WsVaultItem(vault, item)) =>
+    made("ws-vault-item/" + vault + "/" + item, fn(p, core, here, frame, stint, _acts) {
       sfpages::vault_item_node(p, core, here, vault, item, on_back=core.pop, frame=frame, active=fn() { sfbase::app.nav.top_stay().1 == stint() }, stay=fn() { sfbase::app.nav.top_stay().1 })
     })
     // (by its station: another station's another page; as a place of the bottom bar's, its ＋ the bar's notch:

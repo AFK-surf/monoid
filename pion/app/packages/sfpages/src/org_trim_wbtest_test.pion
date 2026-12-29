@@ -35,14 +35,14 @@ fn ot_hide(ws : String, hidden : Array[String]) -> Unit {
 ///|
 test "settings' groups: rows of what an org hid left out, a group left with none not shown at all" {
   sfbase::reset()
-  let rows = collections::arr_map(["me", "workspace", "members", "vault", "stations", "connects", "profiles", "presets", "mcp", "usage", "backup", "general"], ot_row)
+  let rows = collections::arr_map(["me", "workspace", "members", "vault", "ws-vault", "stations", "connects", "profiles", "presets", "mcp", "usage", "backup", "general"], ot_row)
   let keys = fn(ws : String) -> String {
     let shown = settings_rows_shown(rows, ws)
     let parts = settings_scoped(shown, false, .Mine, [], false)
     parts.extend(settings_scoped(shown, false, .Theirs, [], false))
     collections::arr_map(parts, fn(p) { p.key + ":" + collections::arr_map(p.rows, fn(r) { r.key }).join(",") }).join(" ")
   }
-  let all = "who:me device:general space:workspace,members run:stations,connects,profiles,usage work:presets,mcp access:vault,backup"
+  let all = "who:me device:general follows:vault space:workspace,members run:stations,connects,profiles,usage work:presets,mcp access:ws-vault,backup"
   ot_must(keys("corp") == all, "nothing hidden: every row, in its scope's order: " + keys("corp"))
   ot_hide("corp", ["usage", "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup"])
   let shown = keys("corp")

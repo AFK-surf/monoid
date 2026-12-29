@@ -16,12 +16,13 @@ import "view"
 // each of one list found by their words, and 添加 through the presenters.
 
 ///|
-test "密钥, at each width and with either hand: the request's card, encrypted, the longest grant; its secrets a page under it" {
+test "密钥, at each width and with either hand: personal vault shows encrypted, default lasts, devices, and 全部密钥 without workspace requests" {
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(settings::Route::Vault, w, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    if !(t.find("git push origin main") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:12: " + at) }
+    if !(t.find("git push origin main") is Option::None) { panic("personal vault must not show workspace request: " + at) }
+    if !(t.find("当前授权") is Option::None) { panic("personal vault must not show grants row: " + at) }
     // (what it keeps: a page under it, adding there)
     if !(t.find("部署机") is Option::None) { panic("assertion failed at vault_wbtest.mbt:14: " + at) }
     if !(page_add(t) is Option::None) { panic("assertion failed at vault_wbtest.mbt:15: " + at) }
@@ -40,13 +41,17 @@ test "密钥, at each width and with either hand: the request's card, encrypted,
     if !(t.find("每次使用都要你批准一次") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:28: " + at) }
     sf::close_presented()
     t.frame()
-    // 全部密钥 pressed: its page (made once as nodes, which this old view's Tester does not draw: what it holds, and 添加,
-    // its own test's)
+    // 全部密钥 pressed: its page
     scrolled_to(t, w, "全部密钥")
     (match tap_words(t, "全部密钥") { Ok(v) => v, Err(e) => panic((e).to_string()) })
     t.frame()
     t.run_for(ui::move_most_ms)
     if !(sfbase::app.nav.top() == sfbase::Page::Setting(.VaultItems)) { panic("assertion failed at vault_wbtest.mbt:37: " + at) }
+    // Workspace 密钥 shows pending requests and 当前授权
+    let tw = setting_tester(settings::Route::WsVault, w, platform=platform)
+    if !(tw.find("git push origin main") is Some(_)) { panic("ws-vault must show request: " + at) }
+    scrolled_to(tw, w, "当前授权")
+    if !(tw.find("当前授权") is Some(_)) { panic("ws-vault must show grants row: " + at) }
   }
 }
 
@@ -105,7 +110,7 @@ test "密钥, at each width and with either hand, this device to be verified onc
     answers[0](Ok(codec::Json::Null))
     t.run_for(ui::move_most_ms)
     if !(t.find("此设备需完成一次验证后才能使用密钥库") is Option::None) { panic("assertion failed at vault_wbtest.mbt:97: " + at) }
-    if !(t.find("git push origin main") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:98: " + at) }
+    if !(t.find("默认最长授权") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:98: " + at) }
   }
 }
 
@@ -125,33 +130,26 @@ test "密钥, at each width and with either hand, the members still syncing: wha
 }
 
 ///|
-test "全部密钥, at each width and with either hand: 添加 asks what; every secret a row of one list, its kind and what is worth knowing of it under its name; the profiles' accounts folded at its foot; found by any of their words" {
+test "全部密钥, at each width and with either hand: 添加 asks personal kinds only; personal secrets without workspace profiles; 共享密钥 holds profiles folded" {
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(.VaultItems, w, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    // 添加 at its head asks what (through the presenters)
+    // 添加 at its head asks personal kinds (Slack / Token / ...; no workspace Profile accounts)
     if sf::presenting() { panic("assertion failed at vault_wbtest.mbt:124: " + at) }
     let (x, y, bw, bh) = collections::opt_unwrap(page_add(t)).rect
     t.tap(x + bw / 2.0, y + bh / 2.0)
     t.frame()
     if !(sf::presenting()) { panic("assertion failed at vault_wbtest.mbt:128: " + at) }
+    if !(t.find("订阅和 API Key") is Option::None) { panic("personal add must not offer Profile: " + at) }
     sf::close_presented()
     t.frame()
     t.run_for(ui::move_most_ms)
-    // (a secret: its kind, how an agent gets it, when and where it was last used)
-    for words in ["GitHub token", "Token · 代理 · api.github.com · 昨天在「修 CI」用过", "SSH 密钥 · ssh-agent", "订阅和 API Key", "Claude 主账号、ChatGPT 团队、备用 key"] {
+    // (a secret: its kind, how an agent gets it, when and where it was last used; no workspace profile accounts)
+    for words in ["GitHub token", "Token · 代理 · api.github.com · 昨天在「修 CI」用过", "SSH 密钥 · ssh-agent"] {
       if !(t.find(words) is Some(_)) { panic("assertion failed at vault_wbtest.mbt:134: \{at}: \{words}") }
     }
-    // the accounts folded till their row (naming them) is pressed: no row of theirs
-    if !(t.find("Claude 订阅 · Willow 可用") is Option::None) { panic("assertion failed at vault_wbtest.mbt:137: " + at) }
-    scrolled_to(t, w, "订阅和 API Key")
-    (match tap_words(t, "订阅和 API Key") { Ok(v) => v, Err(e) => panic((e).to_string()) })
-    t.frame()
-    scrolled_to(t, w, "Claude 订阅 · Willow 可用")
-    for words in ["Claude 主账号", "Claude 订阅 · Willow 可用"] {
-      if !(t.find(words) is Some(_)) { panic("assertion failed at vault_wbtest.mbt:143: \{at}: \{words}") }
-    }
+    if !(t.find("订阅和 API Key") is Option::None) { panic("personal VaultItems must not show workspace accounts: " + at) }
     // found: 部署机 by its way, nothing else
     t.wheel(w / 2.0, 450.0, -3000.0)
     t.frame()
@@ -159,7 +157,6 @@ test "全部密钥, at each width and with either hand: 添加 asks what; every 
     t.tap(fx + 4.0, fy + 4.0)
     t.frame()
     t.type_text("ssh")
-    // (what is not found closing where it was, the rest coming up as it does: @sf.group_rows)
     t.run_for(ui::move_most_ms)
     if !(t.find("部署机") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:154: " + at) }
     for gone in ["GitHub token", "Claude", "订阅和 API Key"] {
@@ -168,6 +165,21 @@ test "全部密钥, at each width and with either hand: 添加 asks what; every 
     t.type_text("zz")
     t.frame()
     if !(t.find("没有找到「sshzz」") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:160: " + at) }
+    // Workspace 共享密钥 holds the folded Profile accounts
+    vault_find.set("")
+    let tw = setting_tester(.WsVaultItems, w, platform=platform)
+    tw.run_for(ui::move_most_ms)
+    for words in ["订阅和 API Key", "Claude 主账号、ChatGPT 团队、备用 key"] {
+      if !(tw.find(words) is Some(_)) { panic("ws-vault-items missing profiles: \{at}: \{words}") }
+    }
+    if !(tw.find("Claude 订阅 · Willow 可用") is Option::None) { panic("ws-vault-items profiles start folded: " + at) }
+    scrolled_to(tw, w, "订阅和 API Key")
+    (match tap_words(tw, "订阅和 API Key") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    tw.frame()
+    scrolled_to(tw, w, "Claude 订阅 · Willow 可用")
+    for words in ["Claude 主账号", "Claude 订阅 · Willow 可用"] {
+      if !(tw.find(words) is Some(_)) { panic("ws-vault-items unfolded profile missing: \{at}: \{words}") }
+    }
   }
 }
 
@@ -175,7 +187,7 @@ test "全部密钥, at each width and with either hand: 添加 asks what; every 
 test "a secret's page, at each width and with either hand: what it is and where, its content masked, how agents use it, 编辑" {
   for case in page_cases {
     let (w, platform) = case
-    let t = setting_tester(.VaultItem("v1", "it1"), w, platform=platform)
+    let t = setting_tester(.VaultItem("ws1", "v1", "it1"), w, platform=platform)
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find("GitHub token") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:170: " + at) }
     if !(t.find("内容") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:171: " + at) }
@@ -303,7 +315,8 @@ test "not set up here: 密钥库未开启 only while no vault of theirs is on an
   let row = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("v1")), ("name", codec::Json::String("个人")), ("keyed", codec::Json::False)]; collections::ordered_map_from_array(pairs) }))
   let elsewhere = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("canSign", codec::Json::True), ("setUp", codec::Json::False), ("vaults", codec::Json::Array([row]))]; collections::ordered_map_from_array(pairs) }))
   if !(vault_first_keys("ws1", Some(elsewhere)) is Option::None) { panic("assertion failed at vault_wbtest.mbt:301: expected true") }
-  if !(vault_library_keys(Some(elsewhere)).contains("no-key/v1")) { panic("assertion failed at vault_wbtest.mbt:302: expected true") }
+  let unkeyed_ws = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("available", codec::Json::True), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("vw")), ("name", codec::Json::String("团队")), ("scope", codec::Json::String("workspace")), ("keyed", codec::Json::False)]; collections::ordered_map_from_array(entries) }))]))]; collections::ordered_map_from_array(pairs) }))
+  if !(ws_vault_keys("ws1", Some(unkeyed_ws)).contains("no-key/vw")) { panic("ws_vault_keys must surface no-key/vw for unkeyed workspace vault") }
   // (on the page: the vault under its name, 申请授权 there; never 密钥库未开启, nor 开启密钥库)
   for case in page_cases {
     let (w, platform) = case
@@ -339,7 +352,21 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
     ("vaults", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("vw")), ("name", codec::Json::String("团队")), ("scope", codec::Json::String("workspace")), ("keyed", codec::Json::True)]; collections::ordered_map_from_array(entries) }))])),
   ]; collections::ordered_map_from_array(pairs) }))
   if !(vault_first_keys("ws1", Some(with_ws_vault)) is Option::None) { panic("assertion failed at vault_wbtest.mbt:341: expected true") }
-  if !(vault_library_keys(Some(with_ws_vault)).contains("recover-replaced")) { panic("assertion failed at vault_wbtest.mbt:342: expected true") }
+  let frame_rr = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+  let here_rr = fn() { settings::Here::{ workspace: "ws1", name: "星火工作室", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
+  let t_ws_rr = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(with_ws_vault), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  }, fn(root, core) {
+    vault_node(root, core, here_rr, on_back=fn() { }, frame=frame_rr, width=fn() { 1100.0 })
+  })
+  t_ws_rr.run_for(ui::move_most_ms)
+  if !(t_ws_rr.find("用恢复词找回") is Some(_)) { panic("vault_node with canRecoverReplaced and workspace vault must surface recover-replaced") }
   // Post-restart unfinished re-anchor state: personal vault is already keyed on new root, yet `canRecoverReplaced: true`
   // keeps a quiet `recover-replaced` entry row at the bottom of the library view so the user can finish migration.
   let post_restart_resume = codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [
@@ -350,7 +377,19 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
     ("vaults", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("id", codec::Json::String("vp")), ("name", codec::Json::String("个人密钥库")), ("keyed", codec::Json::True)]; collections::ordered_map_from_array(entries) }))])),
   ]; collections::ordered_map_from_array(pairs) }))
   if !(vault_first_keys("ws1", Some(post_restart_resume)) is Option::None) { panic("assertion failed at vault_wbtest.mbt:354: expected true") }
-  if !(vault_library_keys(Some(post_restart_resume)).contains("recover-replaced")) { panic("assertion failed at vault_wbtest.mbt:355: expected true") }
+  let t_post_rr = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(post_restart_resume), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  }, fn(root, core) {
+    vault_node(root, core, here_rr, on_back=fn() { }, frame=frame_rr, width=fn() { 1100.0 })
+  })
+  t_post_rr.run_for(ui::move_most_ms)
+  if !(t_post_rr.find("用恢复词找回") is Some(_)) { panic("vault_node post-restart resume must keep recover-replaced row") }
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(settings::Route::Vault, w, platform=platform, mode="settings-vault-recover-replaced")
@@ -373,7 +412,7 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
 ///|
 test "workspace vault create card asks for confirmation before emitting vault.create with scope workspace" {
   let calls : Array[(String, codec::Json)] = []
-  let t = setting_tester(settings::Route::Vault, 1100.0, platform=0, mode="settings-vault-workspace-create", over=fn(base) {
+  let t = setting_tester(settings::Route::WsVault, 1100.0, platform=0, mode="settings-vault-workspace-create", over=fn(base) {
     sfbase::Source::{ ..base, call: fn(name, params, done) {
       calls.push((name, params))
       (base.call)(name, params, done)
@@ -411,7 +450,7 @@ test "workspace vault create card asks for confirmation before emitting vault.cr
 ///|
 test "workspace vault members dialog shows 3 groups (requests/joined/unjoined), approves/invites/removes atomically, and passes audit across widths and 1.3x" {
   let calls : Array[(String, codec::Json)] = []
-  let t = setting_tester(settings::Route::Vault, 1100.0, platform=0, mode="settings-vault-workspace-requests", over=fn(base) {
+  let t = setting_tester(settings::Route::WsVault, 1100.0, platform=0, mode="settings-vault-workspace-requests", over=fn(base) {
     sfbase::Source::{ ..base, call: fn(name, params, done) {
       calls.push((name, params))
       (base.call)(name, params, done)
@@ -444,7 +483,7 @@ test "workspace vault members dialog shows 3 groups (requests/joined/unjoined), 
   // Audit open 3-group dialog on narrow phone & 320px @ 1.3x font scale
   for size in [(390.0, 844.0, 2, 1.0), (390.0, 844.0, 2, 1.3), (320.0, 640.0, 2, 1.3)] {
     let (w, h, platform, scale) = size
-    let t2 = setting_tester(settings::Route::Vault, w, platform=platform, mode="settings-vault-workspace-requests", h=h)
+    let t2 = setting_tester(settings::Route::WsVault, w, platform=platform, mode="settings-vault-workspace-requests", h=h)
     t2.set_font_scale(scale)
     t2.frame()
     t2.run_for(ui::move_most_ms)
@@ -458,17 +497,21 @@ test "workspace vault members dialog shows 3 groups (requests/joined/unjoined), 
 }
 
 ///|
-test "discoverable workspace vault shown for unjoined member (setUp=false and setUp=true), supports requestJoin/cancelJoin, and preserves vault.setup for recovery words" {
-  // 1. setUp=false + availableWorkspaceVaults: Vault page shows off + discover card; VaultItems stays off only.
+test "discoverable workspace vault shown for unjoined member on WsVault, hidden on personal Vault, supports requestJoin/cancelJoin, and preserves vault.setup" {
+  // 1. Personal Vault page shows off only (no discover card); WsVault shows discover card.
+  let tp = setting_tester(settings::Route::Vault, 1100.0, platform=0, mode="settings-vault-discover")
+  tp.run_for(ui::move_most_ms)
+  if !(tp.find("密钥库未开启") is Some(_)) { panic("personal vault must show off") }
+  if !(tp.find("尚未加入此团队密钥库") is Option::None) { panic("personal vault must not show discover card") }
   let calls : Array[(String, codec::Json)] = []
-  let t = setting_tester(settings::Route::Vault, 1100.0, platform=0, mode="settings-vault-discover", over=fn(base) {
+  let t = setting_tester(settings::Route::WsVault, 1100.0, platform=0, mode="settings-vault-discover", over=fn(base) {
     sfbase::Source::{ ..base, call: fn(name, params, done) {
       calls.push((name, params))
       (base.call)(name, params, done)
     } }
   })
   t.run_for(ui::move_most_ms)
-  for words in ["密钥库未开启", "Workspace 密钥库", "尚未加入此团队密钥库", "申请加入"] {
+  for words in ["Workspace 密钥库", "尚未加入此团队密钥库", "申请加入", "当前授权", "个人密钥"] {
     if !(t.find(words) is Some(_)) { panic("assertion failed at vault_wbtest.mbt:483: discover missing: \{words}") }
   }
   let f0 = t.audit()
@@ -478,14 +521,13 @@ test "discoverable workspace vault shown for unjoined member (setUp=false and se
   let reqs = collections::arr_filter(calls, fn(c) { c.0 == "vault.requestJoin" })
   if !(reqs.length() == 1) { panic("assert_eq failed at vault_wbtest.mbt:490") }
   if !(reqs[0].1 == codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("vault", codec::Json::String("v-ws"))]))) { panic("assert_eq failed at vault_wbtest.mbt:491") }
-  // Now setUp=true without recovery words: card switches to pending + cancel button, and none card calls vault.setup!
   scrolled_to(t, 1100.0, "已申请加入")
   if !(t.find("已申请加入") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:494: expected true") }
   if !(t.find("取消申请") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:495: expected true") }
   t.click(.Button, label="取消申请")
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(calls, fn(c) { c.0 == "vault.cancelJoin" }).length() == 1) { panic("assert_eq failed at vault_wbtest.mbt:498") }
-  // 2. setUp=true without hasRecovery: clicking personal vault "开启密钥库" on none card confirms first, then calls vault.setup (not vault.create).
+  // 2. setUp=true without hasRecovery: clicking personal vault "开启密钥库" on Vault confirms first, then calls vault.setup (not vault.create).
   let calls2 : Array[(String, codec::Json)] = []
   let t_pending = setting_tester(settings::Route::Vault, 1100.0, platform=0, mode="settings-vault-discover-pending", over=fn(base) {
     sfbase::Source::{ ..base, call: fn(name, params, done) {
@@ -503,11 +545,11 @@ test "discoverable workspace vault shown for unjoined member (setUp=false and se
   t_pending.run_for(ui::move_most_ms)
   if !(collections::arr_filter(calls2, fn(c) { c.0 == "vault.setup" }).length() == 1) { panic("assert_eq failed at vault_wbtest.mbt:518") }
   if !(collections::arr_filter(calls2, fn(c) { c.0 == "vault.create" }).length() == 0) { panic("assert_eq failed at vault_wbtest.mbt:519") }
-  // 3. Audit both discover states across phone 390, narrow 320 @ 1.3x, and desktop 1280.
+  // 3. Audit both discover states on WsVault across phone 390, narrow 320 @ 1.3x, and desktop 1280.
   for mode in ["settings-vault-discover", "settings-vault-discover-pending"] {
     for size in [(390.0, 844.0, 2, 1.0), (320.0, 640.0, 2, 1.3), (1280.0, 800.0, 0, 1.0)] {
       let (w, h, platform, scale) = size
-      let td = setting_tester(settings::Route::Vault, w, platform=platform, mode=mode, h=h)
+      let td = setting_tester(settings::Route::WsVault, w, platform=platform, mode=mode, h=h)
       td.set_font_scale(scale)
       td.frame()
       td.run_for(ui::move_most_ms)
@@ -518,9 +560,9 @@ test "discoverable workspace vault shown for unjoined member (setUp=false and se
 }
 
 ///|
-test "vault editor dialog switches target to workspace vault and emits vault.putItem for v-ws" {
+test "WsVaultItems add dialog saves directly to workspace vault v-ws without offering personal vault" {
   let calls : Array[(String, codec::Json)] = []
-  let t = setting_tester(.VaultItems, 1100.0, platform=0, mode="settings-vault-workspace", over=fn(base) {
+  let t = setting_tester(.WsVaultItems, 1100.0, platform=0, mode="settings-vault-workspace", over=fn(base) {
     sfbase::Source::{ ..base, call: fn(name, params, done) {
       calls.push((name, params))
       (base.call)(name, params, done)
@@ -534,9 +576,7 @@ test "vault editor dialog switches target to workspace vault and emits vault.put
   (match tap_words(t, "Token") { Ok(v) => v, Err(e) => panic((e).to_string()) })
   t.frame()
   presented_in(t)
-  if !(t.find("保存到") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:554: expected true") }
-  (match tap_words(t, "Workspace 密钥库") { Ok(v) => v, Err(e) => panic((e).to_string()) })
-  t.frame()
+  if !(t.find("保存到") is Option::None) { panic("single workspace vault should not show target picker") }
   t.click(.TextField, label="名称")
   t.frame()
   t.type_text("Team API Key")
@@ -590,7 +630,7 @@ test "vault editor: an about of two lines is kept with its line break" {
 ///|
 test "vault page save card defaults to personal vault and switches to workspace vault on chooser pick" {
   let calls : Array[(String, codec::Json)] = []
-  let t = setting_tester(settings::Route::Vault, 1100.0, platform=0, mode="settings-vault-workspace", over=fn(base) {
+  let t = setting_tester(settings::Route::WsVault, 1100.0, platform=0, mode="settings-vault-workspace", over=fn(base) {
     sfbase::Source::{ ..base, call: fn(name, params, done) {
       calls.push((name, params))
       (base.call)(name, params, done)
@@ -616,7 +656,7 @@ test "vault page save card defaults to personal vault and switches to workspace 
 ///|
 test "vault devices row opens per-device dialog, authorizes single device by exact id, and passes audit across widths and 1.3x" {
   let calls : Array[(String, codec::Json)] = []
-  let t = setting_tester(settings::Route::Vault, 1100.0, platform=0, mode="settings-vault-workspace", over=fn(base) {
+  let t = setting_tester(settings::Route::WsVault, 1100.0, platform=0, mode="settings-vault-workspace", over=fn(base) {
     sfbase::Source::{ ..base, call: fn(name, params, done) {
       calls.push((name, params))
       (base.call)(name, params, done)
@@ -648,7 +688,7 @@ test "vault devices row opens per-device dialog, authorizes single device by exa
   // narrow and 1.3x audit on the open dialog
   for size in [(390.0, 844.0, 2, 1.0), (390.0, 844.0, 2, 1.3)] {
     let (w, h, platform, scale) = size
-    let t2 = setting_tester(settings::Route::Vault, w, platform=platform, mode="settings-vault-workspace", h=h)
+    let t2 = setting_tester(settings::Route::WsVault, w, platform=platform, mode="settings-vault-workspace", h=h)
     t2.set_font_scale(scale)
     t2.frame()
     t2.run_for(ui::move_most_ms)
@@ -693,7 +733,7 @@ test "vault no-key card displays thisDeviceCode and passes audit across widths a
   // Workspace no-key vault passes its vault id and notifies vault admins.
   let ws_calls : Array[(String, codec::Json)] = []
   let ws_vaults : codec::Json = settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("thisDeviceCode", settings::str("M5J-TK5")), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v-ws")), ("name", settings::str("Workspace 密钥库")), ("scope", settings::str("workspace")), ("mine", codec::Json::False), ("manages", codec::Json::False), ("keyed", codec::Json::False), ("recoverable", codec::Json::False), ("items", codec::Json::Number(0.0, Option::None)), ("devices", codec::Json::Number(1.0, Option::None))])])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))])
-  let t_ws = setting_tester(settings::Route::Vault, 1100.0, platform=0, mode="settings-vault-no-key-code", over=fn(base) {
+  let t_ws = setting_tester(settings::Route::WsVault, 1100.0, platform=0, mode="settings-vault-no-key-code", over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "vaults" {
         sfbase::Topic::{ value: Some(ws_vaults), error: Option::None, version: 1 }
@@ -730,7 +770,7 @@ test "workspace vault no-key card supports 1-click single target and multi-targe
     make_ws_vaults_ex(members, asked_to, false)
   }
   let run_with = fn(w : Double, h : Double, platform : Int, scale : Double, vaults_json : codec::Json, calls : Array[(String, codec::Json)]) {
-    let t = setting_tester(settings::Route::Vault, w, platform=platform, mode="settings-vault-no-key-code", h=h, over=fn(base) {
+    let t = setting_tester(settings::Route::WsVault, w, platform=platform, mode="settings-vault-no-key-code", h=h, over=fn(base) {
       sfbase::Source::{ ..base, topic_read: fn(name, params) {
         if name == "vaults" {
           sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
@@ -934,7 +974,11 @@ test "PR-B0: two concurrent VaultItem instances isolate plaintext, opening spinn
   let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let show_a : signals::Signal[Bool] = signals::signal(true)
   let show_b : signals::Signal[Bool] = signals::signal(true)
-  let t = vault_isolation_tester(pending, w=1200.0, fn(root, core) {
+  let t = vault_isolation_tester(pending, w=1200.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      (base.topic_read)(name, params)
+    } }
+  }, fn(root, core) {
     let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
     let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
     root.row(.Is(true), loc="src/sfpages/vault_wbtest.mbt:1200:5-1200:23@stillfail").grow(.Is(1.0), loc="src/sfpages/vault_wbtest.mbt:1200:5-1200:37@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/vault_wbtest.mbt:1200:5-1200:63@stillfail") |> ignore
@@ -993,7 +1037,7 @@ test "PR-B0: two concurrent VaultItem instances isolate plaintext, opening spinn
   if !(t.find("ghp_inst_b") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:1247: expected true") }
   // Closing Instance A (and notifying settings.left) must NOT clear Instance B
   show_a.set(false)
-  settings::left(.VaultItem("v1", "it1"))
+  settings::left(.VaultItem("ws1", "v1", "it1"))
   t.draw()
   if !(t.find("ghp_inst_a") is Option::None) { panic("assertion failed at vault_wbtest.mbt:1252: Instance A plaintext should clear on close") }
   if !(t.find("ghp_inst_b") is Some(_)) { panic("assertion failed at vault_wbtest.mbt:1253: Closing Instance A must not clear Instance B") }
@@ -1060,7 +1104,7 @@ test "PR-B0: stack cover and return reuses page instance but invalidates pending
 ///|
 test "PR-B0: leave and immediately reopen same item under same account rejects late vault.open without writing or clearing new instance" {
   let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-  let t = setting_tester(.VaultItem("v1", "it1"), 1100.0, platform=0, over=fn(base) {
+  let t = setting_tester(.VaultItem("ws1", "v1", "it1"), 1100.0, platform=0, over=fn(base) {
     sfbase::Source::{ ..base, call: fn(name, params, done) {
       if name == "vault.open" {
         pending.push(done)
@@ -1076,7 +1120,7 @@ test "PR-B0: leave and immediately reopen same item under same account rejects l
   // Leave stack and immediately reopen the same VaultItem("v1", "it1")
   sfbase::app.nav.pop() |> ignore
   t.draw()
-  sfbase::app.nav.push(sfbase::Page::Setting(.VaultItem("v1", "it1")))
+  sfbase::app.nav.push(sfbase::Page::Setting(.VaultItem("ws1", "v1", "it1")))
   t.draw()
   // Sub-case A: late callback from Instance 1 arrives before Instance 2 requests open
   pending[0](vault_open_ok("ghp_from_first"))
@@ -1090,7 +1134,7 @@ test "PR-B0: leave and immediately reopen same item under same account rejects l
   if !(pending.length() == 2) { panic("assert_eq failed at vault_wbtest.mbt:1353") }
   sfbase::app.nav.pop() |> ignore
   t.draw()
-  sfbase::app.nav.push(sfbase::Page::Setting(.VaultItem("v1", "it1")))
+  sfbase::app.nav.push(sfbase::Page::Setting(.VaultItem("ws1", "v1", "it1")))
   t.draw()
   t.click(.Button, label="显示")
   t.draw()
@@ -1115,7 +1159,11 @@ test "PR-B0: account switch, workspace switch, and vault lock immediately clear 
   let vault_open : signals::Signal[Bool] = signals::signal(true)
   let t = vault_isolation_tester(pending, w=1100.0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
-      let read = (base.topic_read)(name, params)
+      let read = if name == "vaults" {
+        (base.topic_read)(name, collections::ordered_map_from_array([("workspace", settings::str("ws1"))]))
+      } else {
+        (base.topic_read)(name, params)
+      }
       if name == "vaults" {
         let open_now = vault_open.get()
         match read.value {
@@ -1238,7 +1286,15 @@ test "PR-B0: account switch, workspace switch, and vault lock immediately clear 
 test "PR-B0: explicit vault.lock clears all workspaces while single-vault lock clears only that vault" {
   let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let captured_core : signals::Ref[Option[settings::Core]] = signals::ref_new(Option::None)
-  let t = vault_isolation_tester(pending, w=1200.0, fn(root, core) {
+  let t = vault_isolation_tester(pending, w=1200.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" {
+        (base.topic_read)(name, collections::ordered_map_from_array([("workspace", settings::str("ws1"))]))
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  }, fn(root, core) {
     captured_core.v = Some(core)
     let here_ws1 = fn() -> settings::Here {
       settings::Here::{ workspace: "ws1", name: "WS1", sub: "u1", email: "u1@example.com", person: "User", picture: "" }
@@ -1314,7 +1370,7 @@ test "PR-B0: real Nav cover and same-batch cover+return invalidate plaintext, la
   let built_count : signals::Ref[Int] = signals::ref_new(0)
   let t = vault_isolation_tester(pending, w=1100.0, fn(root, core) {
     sfbase::app.nav.push(sfbase::Page::Settings)
-    sfbase::app.nav.push(sfbase::Page::Setting(.VaultItem("v1", "it1")))
+    sfbase::app.nav.push(sfbase::Page::Setting(.VaultItem("ws1", "v1", "it1")))
     let vault_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
     let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
     let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: collections::opt_map(sfbase::app.nav.under(), sfbase::back_label), top: 0.0, foot: 0.0, named: false } }
@@ -1510,7 +1566,11 @@ test "PR-B0: invalidating or closing VaultItem does not steal keyboard focus fro
   let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let show_vault : signals::Signal[Bool] = signals::signal(true)
   let other_field = ui::Field::new()
-  let t = vault_isolation_tester(pending, w=1200.0, fn(root, core) {
+  let t = vault_isolation_tester(pending, w=1200.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      (base.topic_read)(name, params)
+    } }
+  }, fn(root, core) {
     let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
     let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
     root.row(.Is(true), loc="src/sfpages/vault_wbtest.mbt:1838:5-1838:23@stillfail").grow(.Is(1.0), loc="src/sfpages/vault_wbtest.mbt:1838:5-1838:37@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/vault_wbtest.mbt:1838:5-1838:63@stillfail") |> ignore
@@ -1662,9 +1722,9 @@ test "PR-B0: deleteItem pops back to VaultItems regardless of whether vaultItems
         }
       } }
     })
-    sfbase::app.nav.push(sfbase::Page::Setting(.VaultItem("v1", "it1")))
+    sfbase::app.nav.push(sfbase::Page::Setting(.VaultItem("ws1", "v1", "it1")))
     t.draw()
-    if !(sfbase::app.nav.top() == sfbase::Page::Setting(.VaultItem("v1", "it1"))) { panic("assertion failed at vault_wbtest.mbt:2033: expected true") }
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(.VaultItem("ws1", "v1", "it1"))) { panic("assertion failed at vault_wbtest.mbt:2033: expected true") }
     // Open editor -> click 删除 -> confirm 删除
     t.click(.Button, label="编辑")
     t.draw()
@@ -2349,7 +2409,7 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
   let tr = setting_tester(settings::Route::Vault, 1280.0, platform=0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
-      if name == "vaults" {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
         sfbase::Topic::{ ..read, value: Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::True), ("setupPending", settings::str("resume")), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]),), error: Option::None }
       } else {
         read
@@ -2378,7 +2438,7 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
   let tp = setting_tester(settings::Route::Vault, 1280.0, platform=0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
-      if name == "vaults" {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
         let fields : Array[(String, codec::Json)] = [("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::True), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v1")), ("name", settings::str("个人密钥库")), ("keyed", codec::Json::True), ("mine", codec::Json::True), ("items", codec::Json::Number(0.0, Option::None))])])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]
         if !confirmed.get() {
           fields.push(("setupPending", settings::str("confirm_recovery")))
@@ -2421,7 +2481,7 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
   let tl = setting_tester(settings::Route::Vault, 1280.0, platform=0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
-      if name == "vaults" {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
         sfbase::Topic::{ ..read, value: Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::False), ("setupPending", settings::str("resume")), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]),), error: Option::None }
       } else {
         read
@@ -2448,7 +2508,7 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
   let tr2 = setting_tester(settings::Route::Vault, 1280.0, platform=0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
-      if name == "vaults" {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
         let fields : Array[(String, codec::Json)] = [("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::False), ("setUp", codec::Json::False), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]
         if !replaced_confirmed.get() {
           fields.push(("setupPending", settings::str("confirm_recovery_unverified")))
@@ -2493,7 +2553,7 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
   let t5 = setting_tester(settings::Route::Vault, 1280.0, platform=0, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
-      if name == "vaults" {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
         sfbase::Topic::{ ..read, value: Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::False), ("recoveryLost", codec::Json::True), ("setupPending", settings::str("confirm_recovery_unverified")), ("thisDeviceText", settings::str("MacBook Pro")), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v1")), ("name", settings::str("个人密钥库")), ("keyed", codec::Json::True), ("mine", codec::Json::True), ("items", codec::Json::Number(0.0, Option::None))])])), ("requests", codec::Json::Array([])), ("refused", codec::Json::Array([]))]),), error: Option::None }
       } else {
         read
@@ -2555,9 +2615,9 @@ test "vault page unkeyed personal vault with pending save shows noKey note witho
   ])
   for screen in [(390.0, 2, 1.0), (390.0, 2, 1.3), (1280.0, 0, 1.0)] {
     let (w, plat, scale) = screen
-    let t = setting_tester(settings::Route::Vault, w, platform=plat, over=fn(base) {
+    let t = setting_tester(settings::Route::WsVault, w, platform=plat, over=fn(base) {
       sfbase::Source::{ ..base, topic_read: fn(name, params) {
-        if name == "vaults" {
+        if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
           sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
         } else {
           (base.topic_read)(name, params)
@@ -2567,22 +2627,36 @@ test "vault page unkeyed personal vault with pending save shows noKey note witho
     t.set_font_scale(scale)
     t.frame()
     t.run_for(ui::move_most_ms)
-    if !(t.find("这台设备未获授权") is Some(_)) { panic("vault page pending save must show noKey note") }
-    if !(t.find("打开对话") is Some(_)) { panic("vault page pending save must keep 打开对话") }
-    if !(t.find("开启密钥库") is Option::None) { panic("vault page pending save must not show 开启密钥库") }
-    if !(t.find("前往授权") is Option::None) { panic("vault page pending save must not show 前往授权") }
-    if !(t.find("申请授权") is Some(_)) { panic("vault page must still show Personal 申请授权 below") }
+    if !(t.find("此设备未获此库授权") is Some(_)) { panic("ws-vault page pending save must show noKey note: " + t.drawn_text()) }
+    if !(t.find("打开对话") is Some(_)) { panic("ws-vault page pending save must keep 打开对话") }
+    if !(t.find("开启密钥库") is Option::None) { panic("ws-vault page with existing personal vault must not expose ws-off setup card") }
+    if !(t.find("前往授权") is Some(_)) { panic("ws-vault page pending personal save must show 前往授权") }
+    if !(t.find("申请授权") is Option::None) { panic("ws-vault page must not show personal 申请授权") }
     let faults = t.audit()
-    if !(faults.is_empty()) { panic("vault page unkeyed save audit: " + faults.join(" | ")) }
-    // Defense-in-depth: re-opening Route::Vault when already on Route::Vault must not grow the stack.
+    if !(faults.is_empty()) { panic("ws-vault page unkeyed save audit: " + faults.join(" | ")) }
+    // Personal Vault page shows personal 申请授权 without pending request card, and re-opening Route::Vault must not grow stack.
+    let tp = setting_tester(settings::Route::Vault, w, platform=plat, over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+          sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      } }
+    })
+    tp.set_font_scale(scale)
+    tp.frame()
+    tp.run_for(ui::move_most_ms)
+    if !(tp.find("申请授权") is Some(_)) { panic("personal vault page must still show Personal 申请授权") }
+    if !(tp.find("Router OpenWrt root 登录") is Option::None) { panic("personal vault page must not show pending request card") }
     let depth_before = sfbase::app.nav.depth()
     sfbase::open_page(.Setting(settings::Route::Vault))
-    t.run_for(ui::move_most_ms)
+    tp.run_for(ui::move_most_ms)
     if !(sfbase::app.nav.depth() == depth_before) { panic("re-opening Route::Vault must not push duplicate stack frame") }
   }
 
-  // Workspace-vault-only edge case (no personal vault yet, setUp=false): tapping 开启密钥库 on Vault page
-  // opens the setup confirmation dialog in place instead of pushing another Route::Vault.
+  // Workspace-vault-only edge case (no personal vault yet, setUp=false): WsVault surfaces the ws-off setup card
+  // and tapping 开启密钥库 on the pending save card keeps Route::WsVault and opens setup in place.
   let ws_only_vault = settings::obj([
     ("id", settings::str("v-ws")),
     ("name", settings::str("团队密钥库")),
@@ -2616,21 +2690,31 @@ test "vault page unkeyed personal vault with pending save shows noKey note witho
     ("requests", codec::Json::Array([ws_only_req])),
     ("refused", codec::Json::Array([])),
   ])
-  let t_ws = setting_tester(settings::Route::Vault, 390.0, platform=2, over=fn(base) {
+  let ws_calls : Array[String] = []
+  let t_ws = setting_tester(settings::Route::WsVault, 390.0, platform=2, over=fn(base) {
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
-      if name == "vaults" {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
         sfbase::Topic::{ value: Some(ws_only_json), error: Option::None, version: 1 }
       } else {
         (base.topic_read)(name, params)
       }
+    }, call: fn(name, params, done) {
+      ws_calls.push(name)
+      (base.call)(name, params, done)
     } }
   })
   t_ws.run_for(ui::move_most_ms)
-  let ws_depth = sfbase::app.nav.depth()
-  t_ws.click(.Button, label="开启密钥库")
-  t_ws.run_for(ui::move_most_ms)
-  if !(sfbase::app.nav.depth() == ws_depth) { panic("tapping 开启密钥库 on Vault page must not push Route::Vault") }
-  if !(t_ws.find("确认开启") is Some(_)) { panic("tapping 开启密钥库 on Vault page must open setup confirmation dialog") }
+  if !(t_ws.find("密钥库未开启") is Some(_)) { panic("ws-vault with shared vault and setUp=false must surface ws-off setup card") }
+  let turn_on_btns = t_ws.all(.Button, label="开启密钥库")
+  if turn_on_btns.length() != 2 { panic("expected 2 开启密钥库 buttons (save card + ws-off card), got " + turn_on_btns.length().to_string()) }
+  let btn0 = turn_on_btns[0]
+  t_ws.tap(btn0.rect.0 + btn0.rect.2 / 2.0, btn0.rect.1 + btn0.rect.3 / 2.0)
+  t_ws.frame()
+  presented_in(t_ws)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::WsVault)) { panic("tapping 开启密钥库 on WsVault personal save card with setUp=false must stay on Route::WsVault") }
+  if !(sf::presenting()) { panic("tapping 开启密钥库 on WsVault must open setup confirmation dialog") }
+  if !(t_ws.find("确认开启") is Some(_)) { panic("setup confirmation dialog on WsVault must show 确认开启") }
+  if ws_calls.contains("vault.setup") { panic("setup confirmation must not call vault.setup before confirmation") }
 }
 
 ///|
@@ -2783,13 +2867,13 @@ test "an item of a vault whose mine is not the viewer's to change: no 我的对�
 test "settings-vault-item-mine and settings-vault-mine, as their screens are driven: 编辑 shows 我的对话共用授权; r1's card offers 我在这台 station 上的对话都可用 on itself, ticked, how long still chosen" {
   for w in [1100.0, 390.0] {
     let at = dmath::format_double_shortest(w)
-    let t = setting_tester(settings::Route::VaultItem("v1", "it1"), w, platform=if w < 600.0 { 2 } else { 0 }, mode="settings-vault-item-mine")
+    let t = setting_tester(settings::Route::VaultItem("ws1", "v1", "it1"), w, platform=if w < 600.0 { 2 } else { 0 }, mode="settings-vault-item-mine")
     t.run_for(ui::move_most_ms)
     t.click(.Button, label="编辑")
     t.run_for(ui::move_most_ms)
     presented_in(t)
     if !(t.find("我的对话共用授权") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-item-mine 编辑") }
-    let c = setting_tester(settings::Route::Vault, w, platform=if w < 600.0 { 2 } else { 0 }, mode="settings-vault-mine")
+    let c = setting_tester(settings::Route::WsVault, w, platform=if w < 600.0 { 2 } else { 0 }, mode="settings-vault-mine")
     c.run_for(ui::move_most_ms)
     scrolled_to(c, w, "我在这台 station 上的对话都可用")
     if !(c.find("我在这台 station 上的对话都可用") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-mine's row on the card") }
@@ -2900,4 +2984,1189 @@ test "vault editor: a PEM key pasted as a token's value is kept with its line br
   if !(put.length() == 1) { panic("kept \{put.length()} times") }
   let fields = settings::field(settings::field(Some(put[0].1), "plain"), "fields")
   if !(settings::text(fields, "value") == pem) { panic("another key kept: " + settings::text(fields, "value")) }
+}
+
+///|
+fn split_ws_roster(accounts : codec::Json) -> codec::Json { accounts }
+
+///|
+test "personal vault cross-workspace aggregation: 0, 1, 2 personal vaults, target_ws writes, and multi-account isolation" {
+  let multi_accounts = codec::parse_json("[{\"account\":{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"林\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"星火工作室\",\"role\":\"owner\"},{\"id\":\"ws2\",\"name\":\"个人\",\"role\":\"owner\"}]},{\"account\":{\"sub\":\"u2\",\"email\":\"other@example.com\",\"name\":\"Other\"},\"workspaces\":[{\"id\":\"ws-u2\",\"name\":\"其他账号空间\",\"role\":\"owner\"}]}]").unwrap_or(codec::Json::Null)
+  let p_row = fn(id : String, name : String, open : Bool) -> codec::Json {
+    settings::obj([
+      ("id", settings::str(id)),
+      ("name", settings::str(name)),
+      ("scope", settings::str("personal")),
+      ("mine", codec::Json::True),
+      ("keyed", codec::Json::True),
+      ("open", (if open { codec::Json::True } else { codec::Json::False })),
+      ("devices", codec::Json::Number(2.0, Option::None)),
+      ("lasts", settings::str("chat")),
+      ("items", codec::Json::Number(1.0, Option::None)),
+    ])
+  }
+  let empty_v = fn(extra : Array[(String, codec::Json)]) -> codec::Json {
+    let base_f : Array[(String, codec::Json)] = [
+      ("available", codec::Json::True),
+      ("locked", codec::Json::False),
+      ("canSign", codec::Json::True),
+      ("setUp", codec::Json::True),
+      ("hasRecovery", codec::Json::True),
+      ("vaults", codec::Json::Array([])),
+      ("requests", codec::Json::Array([])),
+      ("refused", codec::Json::Array([])),
+    ]
+    for kv in extra { base_f.push(kv) }
+    settings::obj(base_f)
+  }
+  let item_json = fn(id : String, name : String) -> codec::Json {
+    settings::obj([
+      ("id", settings::str(id)),
+      ("name", settings::str(name)),
+      ("kind", settings::str("token")),
+      ("listed", codec::Json::True),
+      ("modes", codec::Json::Array([settings::str("proxy")])),
+      ("hosts", codec::Json::Array([settings::str("api.example.com")])),
+      ("kindText", settings::str("Token")),
+      ("shut", codec::Json::Array([settings::obj([("key", settings::str("value")), ("label", settings::str("值")), ("value", settings::str("••••••••"))])])),
+      ("agentText", settings::str("允许 agent 申请")),
+      ("lineText", settings::str("代理 · api.example.com")),
+      ("howText", settings::str("代理 · 限 api.example.com")),
+      ("lastsText", settings::str("跟随默认")),
+    ])
+  }
+  // 0 personal vaults: ws2 has pending recovery -> personal_pick_target_ws picks ws2 and renders recovery card.
+  let seen_0 : Array[String] = []
+  let t0 = setting_tester(settings::Route::Vault, 1100.0, platform=0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let req_ws = settings::text(Some(codec::Json::Object(params)), "workspace")
+      if name == "workspaces" {
+        sfbase::Topic::{ value: Some(split_ws_roster(multi_accounts)), error: Option::None, version: 1 }
+      } else if name == "vaults" {
+        seen_0.push(req_ws)
+        if req_ws == "ws2" {
+          sfbase::Topic::{ value: Some(empty_v([("setupPending", settings::str("confirm_recovery"))])), error: Option::None, version: 1 }
+        } else {
+          sfbase::Topic::{ value: Some(empty_v([("setUp", codec::Json::False), ("hasRecovery", codec::Json::False)])), error: Option::None, version: 1 }
+        }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  })
+  t0.run_for(ui::move_most_ms)
+  if !(t0.find("尚未确认保存恢复码") is Some(_)) { panic("0 personal vaults must pick ws2 with pending recovery") }
+  if seen_0.contains("ws-u2") { panic("account u2 workspace must never be queried by account u1") }
+
+  // 1 personal vault in ws1 while here().workspace == ws2: renders ws1 vault & routes writes to ws1.
+  let calls_1 : Array[(String, codec::Json)] = []
+  let seen_1 : Array[String] = []
+  let base_src = sffixture::fixture("settings")
+  let src_1 = sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+    let req_ws = settings::text(Some(codec::Json::Object(params)), "workspace")
+    if name == "workspaces" {
+      sfbase::Topic::{ value: Some(multi_accounts), error: Option::None, version: 1 }
+    } else if name == "vaults" {
+      seen_1.push(req_ws)
+      if req_ws == "ws1" {
+        sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v1", "林的库一", true)]))])), error: Option::None, version: 1 }
+      } else if req_ws == "ws-u2" {
+        sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v-u2", "SECRET-U2-VAULT", true)]))])), error: Option::None, version: 1 }
+      } else {
+        sfbase::Topic::{ value: Some(empty_v([])), error: Option::None, version: 1 }
+      }
+    } else if name == "vaultItems" {
+      let vid = settings::text(Some(codec::Json::Object(params)), "vault")
+      if req_ws == "ws1" && vid == "v1" {
+        sfbase::Topic::{ value: Some(settings::obj([("open", codec::Json::True), ("items", codec::Json::Array([item_json("it-alpha", "Alpha key")]))])), error: Option::None, version: 1 }
+      } else if req_ws == "ws-u2" {
+        sfbase::Topic::{ value: Some(settings::obj([("open", codec::Json::True), ("items", codec::Json::Array([item_json("it-u2", "SECRET-U2-ITEM")]))])), error: Option::None, version: 1 }
+      } else {
+        sfbase::Topic::{ value: Some(settings::obj([("open", codec::Json::False), ("items", codec::Json::Array([]))])), error: Option::None, version: 1 }
+      }
+    } else {
+      (base_src.topic_read)(name, params)
+    }
+  }, call: fn(name, params, done) {
+    calls_1.push((name, params))
+    done(Ok(settings::obj([("ok", codec::Json::True)])))
+  } }
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let core_1 = sfbase::settings_core(src_1, rig_workspace)
+  let here_ws2 = fn() { settings::Here::{ workspace: "ws2", name: "个人", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
+  let frame_1 = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+  let t1 = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+  }, w=1100.0, h=900.0, platform=0, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    vault_node(root, core_1, here_ws2, on_back=fn() { }, frame=frame_1, width=fn() { 1100.0 })
+    sf::presented_nodes(root, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+  }, around=fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c); sf::presented(c) })
+  })
+  t1.draw()
+  t1.run_for(ui::move_most_ms)
+  if seen_1.contains("ws-u2") { panic("vault_node must never read account u2 workspace") }
+  if !(t1.find("SECRET-U2-VAULT") is Option::None) { panic("vault_node must never leak account u2 vault") }
+  if !(t1.find("默认最长授权") is Some(_)) { panic("vault_node on ws2 must surface ws1 personal vault") }
+  (match tap_words(t1, "锁定") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t1.run_for(ui::move_most_ms)
+  let locks_1 = collections::arr_filter(calls_1, fn(c) { c.0 == "vault.lock" })
+  if !(locks_1.length() == 1 && settings::text(Some(locks_1[0].1), "workspace") == "ws1") {
+    panic("lock on cross-ws single personal vault must target ws1")
+  }
+  // vault_items_node on ws2 shows ws1's item, hides 订阅和 API Key, pushes VaultItem("ws1", "v1", "it-alpha").
+  sfbase::app.nav.push(.Setting(.VaultItems))
+  let t1i = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+  }, w=1100.0, h=900.0, platform=0, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    vault_items_node(root, core_1, here_ws2, on_back=fn() { }, frame=frame_1, width=fn() { 1100.0 })
+    sf::presented_nodes(root, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+  }, around=fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c); sf::presented(c) })
+  })
+  t1i.draw()
+  t1i.run_for(ui::move_most_ms)
+  if !(t1i.find("Alpha key") is Some(_)) { panic("vault_items_node on ws2 must show ws1 personal item") }
+  if !(t1i.find("订阅和 API Key") is Option::None) { panic("personal vault_items_node must not show 订阅和 API Key") }
+  if !(t1i.find("SECRET-U2-ITEM") is Option::None) { panic("vault_items_node must not leak account u2 item") }
+  (match tap_words(t1i, "Alpha key") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t1i.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(.VaultItem("ws1", "v1", "it-alpha"))) {
+    panic("clicking cross-ws personal item must push VaultItem(ws1, v1, it-alpha)")
+  }
+  // vault_item_node with target_ws="ws1" while here().workspace == "ws2" opens from ws1.
+  let open_calls : Array[(String, codec::Json)] = []
+  let src_1d = sfbase::Source::{ ..src_1, call: fn(name, params, done) {
+    open_calls.push((name, params))
+    done(vault_open_ok("ghp_cross_ws1"))
+  } }
+  let core_1d = sfbase::settings_core(src_1d, rig_workspace)
+  let t1d = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+  }, w=1100.0, h=900.0, platform=0, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    vault_item_node(root, core_1d, here_ws2, "v1", "it-alpha", target_ws="ws1", on_back=fn() { }, frame=frame_1, width=fn() { 1100.0 })
+    sf::presented_nodes(root, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+  }, around=fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c); sf::presented(c) })
+  })
+  t1d.draw()
+  t1d.run_for(ui::move_most_ms)
+  t1d.click(.Button, label="显示")
+  t1d.run_for(ui::move_most_ms)
+  let opens = collections::arr_filter(open_calls, fn(c) { c.0 == "vault.open" })
+  if !(opens.length() == 1 && settings::text(Some(opens[0].1), "workspace") == "ws1") {
+    panic("vault_item_node with target_ws=ws1 must call vault.open on ws1")
+  }
+  if !(t1d.find("ghp_cross_ws1") is Some(_)) { panic("vault_item_node cross-ws open must reveal secret") }
+
+  // 2 personal vaults across ws1 and ws2: labels include workspace names, lock hits both, add picker writes to ws2.
+  let calls_2 : Array[(String, codec::Json)] = []
+  let t2 = setting_tester(settings::Route::Vault, 1100.0, platform=0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let req_ws = settings::text(Some(codec::Json::Object(params)), "workspace")
+      if name == "workspaces" {
+        sfbase::Topic::{ value: Some(multi_accounts), error: Option::None, version: 1 }
+      } else if name == "vaults" {
+        if req_ws == "ws1" {
+          sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v1", "林的库一", true)]))])), error: Option::None, version: 1 }
+        } else if req_ws == "ws2" {
+          sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v2", "林的库二", true)]))])), error: Option::None, version: 1 }
+        } else {
+          sfbase::Topic::{ value: Some(empty_v([])), error: Option::None, version: 1 }
+        }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    }, call: fn(name, params, done) {
+      calls_2.push((name, params))
+      done(Ok(settings::obj([("ok", codec::Json::True)])))
+    } }
+  })
+  t2.run_for(ui::move_most_ms)
+  if !(t2.find("林的库一 · 星火工作室") is Some(_)) || !(t2.find("林的库二 · 个人") is Some(_)) {
+    panic("multi-ws personal vault rows must include workspace names")
+  }
+  (match tap_words(t2, "锁定") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t2.run_for(ui::move_most_ms)
+  let locked_ws = collections::arr_map(collections::arr_filter(calls_2, fn(c) { c.0 == "vault.lock" }), fn(c) { settings::text(Some(c.1), "workspace") })
+  if locked_ws.length() != 1 || (!locked_ws.contains("ws1") && !locked_ws.contains("ws2")) {
+    panic("lock all open personal vaults must call vault.lock exactly once, got: " + locked_ws.join(","))
+  }
+  let calls_add : Array[(String, codec::Json)] = []
+  let t2i = setting_tester(.VaultItems, 1100.0, platform=0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let req_ws = settings::text(Some(codec::Json::Object(params)), "workspace")
+      if name == "workspaces" {
+        sfbase::Topic::{ value: Some(multi_accounts), error: Option::None, version: 1 }
+      } else if name == "vaults" {
+        if req_ws == "ws1" {
+          sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v1", "林的库一", true)]))])), error: Option::None, version: 1 }
+        } else if req_ws == "ws2" {
+          sfbase::Topic::{ value: Some(empty_v([("vaults", codec::Json::Array([p_row("v2", "林的库二", true)]))])), error: Option::None, version: 1 }
+        } else {
+          sfbase::Topic::{ value: Some(empty_v([])), error: Option::None, version: 1 }
+        }
+      } else if name == "vaultItems" {
+        let vid = settings::text(Some(codec::Json::Object(params)), "vault")
+        if req_ws == "ws1" && vid == "v1" {
+          sfbase::Topic::{ value: Some(settings::obj([("open", codec::Json::True), ("items", codec::Json::Array([item_json("it1", "One")]))])), error: Option::None, version: 1 }
+        } else if req_ws == "ws2" && vid == "v2" {
+          sfbase::Topic::{ value: Some(settings::obj([("open", codec::Json::True), ("items", codec::Json::Array([item_json("it2", "Two")]))])), error: Option::None, version: 1 }
+        } else {
+          sfbase::Topic::{ value: Some(settings::obj([("open", codec::Json::False), ("items", codec::Json::Array([]))])), error: Option::None, version: 1 }
+        }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    }, call: fn(name, params, done) {
+      calls_add.push((name, params))
+      done(Ok(settings::obj([("id", settings::str("it-new"))])))
+    } }
+  })
+  t2i.run_for(ui::move_most_ms)
+  if !(t2i.find("星火工作室") is Some(_)) || !(t2i.find("个人") is Some(_)) {
+    panic("multi-ws VaultItems rows must label workspace names")
+  }
+  let (ax, ay, aw, ah) = collections::opt_unwrap(page_add(t2i)).rect
+  t2i.tap(ax + aw / 2.0, ay + ah / 2.0)
+  t2i.frame()
+  presented_in(t2i)
+  if !(t2i.find("订阅和 API Key") is Option::None) { panic("personal add picker must not offer 订阅和 API Key") }
+  (match tap_words(t2i, "Token") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t2i.frame()
+  presented_in(t2i)
+  if !(t2i.find("保存到") is Some(_)) { panic("multi-ws personal editor must show 保存到 picker") }
+  (match tap_words(t2i, "林的库一 · 星火工作室") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t2i.run_for(ui::move_most_ms)
+  (match tap_words(t2i, "林的库二 · 个人") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  t2i.run_for(ui::move_most_ms)
+  t2i.click(.TextField, label="名称")
+  t2i.frame()
+  t2i.type_text("Personal WS2 Key")
+  t2i.click(.TextField, label="值")
+  t2i.frame()
+  t2i.type_text("tok_ws2")
+  t2i.run_for(ui::move_most_ms)
+  t2i.click(.Button, label="保存")
+  t2i.run_for(ui::move_most_ms)
+  let puts = collections::arr_filter(calls_add, fn(c) { c.0 == "vault.putItem" })
+  if !(puts.length() == 1 && settings::text(Some(puts[0].1), "workspace") == "ws2" && settings::text(Some(puts[0].1), "vault") == "v2") {
+    panic("personal editor picking ws2 vault must call vault.putItem with workspace=ws2 vault=v2")
+  }
+}
+
+///|
+test "ws-vault and ws-vault-items isolate shared vault from personal vault and link empty state to personal Vault" {
+  let p_vault = settings::obj([("id", settings::str("v1")), ("name", settings::str("个人机密库")), ("scope", settings::str("personal")), ("mine", codec::Json::True), ("keyed", codec::Json::True), ("devices", codec::Json::Number(2.0, Option::None))])
+  let s_vault = settings::obj([("id", settings::str("v-ws")), ("name", settings::str("团队共享库")), ("scope", settings::str("workspace")), ("mine", codec::Json::False), ("manages", codec::Json::True), ("keyed", codec::Json::True), ("devices", codec::Json::Number(3.0, Option::None))])
+  let req = settings::obj([("id", settings::str("r1")), ("vault", settings::str("v-ws")), ("vaultName", settings::str("团队共享库")), ("item", settings::str("it-s")), ("itemName", settings::str("Shared API Key")), ("session", settings::str("s-c1")), ("station", settings::str("st1")), ("chat", settings::str("c1")), ("mode", settings::str("proxy")), ("reason", settings::str("部署")), ("command", settings::str("git push origin main")), ("hosts", codec::Json::Array([settings::str("api.github.com")])), ("howText", settings::str("代理 · api.github.com")), ("at", codec::Json::Number(0.0, Option::None))])
+  let refused_row = settings::obj([("station", settings::str("st2")), ("name", settings::str("Maple")), ("code", settings::str("vault_needs_lock"))])
+  let mixed_v = settings::obj([
+    ("available", codec::Json::True),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("canCreateWorkspace", codec::Json::False),
+    ("vaults", codec::Json::Array([p_vault, s_vault])),
+    ("requests", codec::Json::Array([req])),
+    ("refused", codec::Json::Array([refused_row])),
+  ])
+  let t = setting_tester(settings::Route::WsVault, 1100.0, platform=0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(mixed_v), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  for want in ["团队共享库", "git push origin main", "当前授权", "共享密钥", "Maple"] {
+    scrolled_to(t, 1100.0, want)
+    if !(t.find(want) is Some(_)) { panic("ws-vault missing: " + want) }
+  }
+  for forbid in ["个人机密库", "仅你的设备可解密"] {
+    if !(t.find(forbid) is Option::None) { panic("ws-vault must not show personal vault content: " + forbid) }
+  }
+  let ti = setting_tester(settings::Route::WsVaultItems, 1100.0, platform=0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(mixed_v), error: Option::None, version: 1 }
+      } else if name == "vaultItems" {
+        let vid = settings::text(Some(codec::Json::Object(params)), "vault")
+        let it_name = if vid == "v-ws" { "Shared API Key" } else { "Personal Secret" }
+        let it_id = if vid == "v-ws" { "it-s" } else { "it-p" }
+        sfbase::Topic::{ value: Some(settings::obj([("open", codec::Json::True), ("items", codec::Json::Array([settings::obj([
+          ("id", settings::str(it_id)),
+          ("name", settings::str(it_name)),
+          ("kind", settings::str("token")),
+          ("listed", codec::Json::True),
+          ("modes", codec::Json::Array([settings::str("proxy")])),
+          ("hosts", codec::Json::Array([settings::str("api.example.com")])),
+          ("kindText", settings::str("Token")),
+          ("shut", codec::Json::Array([settings::obj([("key", settings::str("value")), ("label", settings::str("值")), ("value", settings::str("••••••••"))])])),
+          ("agentText", settings::str("允许 agent 申请")),
+          ("lineText", settings::str("代理 · api.example.com")),
+          ("howText", settings::str("代理 · 限 api.example.com")),
+          ("lastsText", settings::str("跟随默认")),
+        ])]))])), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  })
+  ti.run_for(ui::move_most_ms)
+  if !(ti.find("Shared API Key") is Some(_)) { panic("ws-vault-items must show shared item") }
+  if !(ti.find("订阅和 API Key") is Some(_)) { panic("ws-vault-items must keep 订阅和 API Key") }
+  if !(ti.find("Personal Secret") is Option::None) { panic("ws-vault-items must not show personal item") }
+  // Member empty state: no shared vault, cannot create, no discover -> quiet grants + link to personal Vault.
+  let empty_ws_v = settings::obj([
+    ("available", codec::Json::True),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("canCreateWorkspace", codec::Json::False),
+    ("vaults", codec::Json::Array([p_vault])),
+    ("requests", codec::Json::Array([])),
+    ("refused", codec::Json::Array([])),
+  ])
+  let te = setting_tester(settings::Route::WsVault, 1100.0, platform=0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(empty_ws_v), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  })
+  te.run_for(ui::move_most_ms)
+  if !(te.find("当前授权") is Some(_)) { panic("empty ws-vault must keep 当前授权") }
+  if !(te.find("个人密钥") is Some(_)) { panic("empty ws-vault must link to 个人密钥") }
+  if !(te.find("在个人设置中管理") is Some(_)) { panic("empty ws-vault must show personal settings note") }
+  if !(te.find("个人机密库") is Option::None) { panic("empty ws-vault must not show personal vault") }
+  (match tap_words(te, "个人密钥") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  te.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Vault)) {
+    panic("tapping 个人密钥 on empty ws-vault must push Route::Vault")
+  }
+}
+
+///|
+test "vault_ask_node routes SetUp and NoKey to WsVault for shared targets and Vault for personal targets" {
+  let vaults_json = settings::obj([
+    ("available", codec::Json::True),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("vaults", codec::Json::Array([
+      settings::obj([("id", settings::str("v1")), ("scope", settings::str("personal"))]),
+      settings::obj([("id", settings::str("v-ws")), ("scope", settings::str("workspace"))]),
+    ])),
+    ("availableWorkspaceVaults", codec::Json::Array([
+      settings::obj([("id", settings::str("v-disc"))]),
+    ])),
+    ("requests", codec::Json::Array([
+      settings::obj([("id", settings::str("r-ws")), ("vault", settings::str("v-ws"))]),
+      settings::obj([("id", settings::str("r-disc")), ("vault", settings::str("v-disc"))]),
+      settings::obj([("id", settings::str("r-p")), ("vault", settings::str("v1"))]),
+      settings::obj([("id", settings::str("r-save-ws")), ("vault", settings::str(""))]),
+    ])),
+    ("refused", codec::Json::Array([])),
+  ])
+  let cases : Array[(String, settings::Answer, Bool, String, settings::Route)] = [
+    ("r-ws", .SetUp, false, "开启密钥库", .WsVault),
+    ("r-disc", .SetUp, false, "开启密钥库", .WsVault),
+    ("r-p", .SetUp, false, "开启密钥库", .Vault),
+    ("r-save-ws", .SetUp, true, "开启密钥库", .WsVault),
+    ("r-ws", .NoKey, false, "前往授权", .WsVault),
+    ("r-disc", .NoKey, false, "前往授权", .WsVault),
+    ("r-p", .NoKey, false, "前往授权", .Vault),
+    ("r-save-ws", .NoKey, true, "前往授权", .WsVault),
+  ]
+  for c in cases {
+    let (req_id, ans, save_shared, btn_label, want) = c
+    let pushed : Array[settings::Route] = []
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let base_src = sffixture::fixture("settings")
+    let src = sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
+      } else {
+        (base_src.topic_read)(name, params)
+      }
+    } }
+    let base_core = sfbase::settings_core(src, rig_workspace)
+    let core = settings::Core::{
+      ..base_core,
+      push: fn(r) { pushed.push(r) },
+      open_vault_ask: fn(ask_ws, req, is_setup, save_shared) {
+        let v = (base_core.topic)("vaults", collections::ordered_map_from_array([("workspace", settings::str(ask_ws))])).get().value
+        pushed.push(settings::vault_route_for_ask_value(v, req, is_setup, save_shared))
+      },
+    }
+    let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::presented_nodes(root, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+    }, w=600.0, h=400.0, platform=0, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      settings::vault_foot_node(root, core, fn() { "ws1" }, fn() { req_id }, fn() { Some(ans) }, fn() { save_shared }, fn() { Option::None }, fn() { ("", 0) }, foot=true, save_shared=fn() { save_shared })
+      sf::presented_nodes(root, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+    }, around=fn(ctx) {
+      sf::begin(ctx) |> ignore
+      ctx.with_theme(sf::ui_theme(), fn() { ui::old_views_here(ctx); sf::presented(ctx) })
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=btn_label)
+    t.run_for(ui::move_most_ms)
+    if !(pushed == [want]) {
+      panic("vault_ask_node routing mismatch for " + req_id + " " + btn_label)
+    }
+  }
+}
+
+///|
+test "Route::VaultItems honors read-only and orphaned gates when personal vaults are non-empty" {
+  let personal_row = settings::obj([
+    ("id", settings::str("v1")),
+    ("name", settings::str("林的库")),
+    ("scope", settings::str("personal")),
+    ("keyed", codec::Json::True),
+    ("mine", codec::Json::True),
+  ])
+  let ro_vaults = settings::obj([
+    ("available", codec::Json::False),
+    ("plain", codec::Json::False),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("vaults", codec::Json::Array([personal_row])),
+    ("requests", codec::Json::Array([])),
+  ])
+  let tro = setting_tester(.VaultItems, 390.0, platform=2, over=fn(base_src) {
+    sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+      if name == "vaults" {
+        sfbase::Topic::{ value: Some(ro_vaults), error: Option::None, version: 1 }
+      } else {
+        (base_src.topic_read)(name, params)
+      }
+    } }
+  })
+  tro.run_for(ui::move_most_ms)
+  if !(tro.find("网页端仅显示名称，请在客户端查看和批准") is Some(_)) {
+    panic("web read-only Route::VaultItems must show read-only notice: " + tro.drawn_text())
+  }
+  if !(page_add(tro) is Option::None) {
+    panic("web read-only Route::VaultItems must hide + 添加")
+  }
+  let orphaned_vaults = settings::obj([
+    ("available", codec::Json::True),
+    ("plain", codec::Json::False),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("state", settings::str("orphaned")),
+    ("tombstoneOnly", codec::Json::False),
+    ("vaults", codec::Json::Array([personal_row])),
+    ("requests", codec::Json::Array([])),
+  ])
+  let tor = setting_tester(.VaultItems, 390.0, platform=2, over=fn(base_src) {
+    sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(orphaned_vaults), error: Option::None, version: 1 }
+      } else {
+        (base_src.topic_read)(name, params)
+      }
+    } }
+  })
+  tor.run_for(ui::move_most_ms)
+  if !(tor.find("恢复密钥库") is Some(_)) {
+    panic("orphaned Route::VaultItems must show orphaned gate: " + tor.drawn_text())
+  }
+  if !(page_add(tor) is Option::None) {
+    panic("orphaned Route::VaultItems must hide + 添加")
+  }
+}
+
+///|
+test "multi-ws decoupled gates keep usable personal vault alongside B off/orphaned/resetting/not-signer, expose WsVault setup, and open_security targets ws2" {
+  let roster = codec::Json::Array([
+    settings::obj([
+      ("loaded", codec::Json::True),
+      ("account", settings::obj([("sub", settings::str("u1")), ("email", settings::str("lin@example.com"))])),
+      ("workspaces", codec::Json::Array([
+        settings::obj([("id", settings::str("ws1")), ("name", settings::str("星火工作室")), ("role", settings::str("owner"))]),
+        settings::obj([("id", settings::str("ws2")), ("name", settings::str("个人")), ("role", settings::str("owner"))]),
+      ])),
+    ]),
+  ])
+  let v_a = settings::obj([
+    ("available", codec::Json::True),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("hasRecovery", codec::Json::True),
+    ("vaults", codec::Json::Array([
+      settings::obj([("id", settings::str("v1")), ("name", settings::str("林的库一")), ("scope", settings::str("personal")), ("mine", codec::Json::True), ("keyed", codec::Json::True), ("devices", codec::Json::Number(2.0, Option::None)), ("lasts", settings::str("chat"))]),
+    ])),
+    ("requests", codec::Json::Array([])),
+  ])
+  let here_ws1 = fn() { settings::Here::{ workspace: "ws1", name: "星火工作室", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
+  let here_ws2 = fn() { settings::Here::{ workspace: "ws2", name: "个人", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
+  let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+  let states : Array[(String, codec::Json, String, Bool, Bool)] = [
+    ("off", settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::False), ("hasRecovery", codec::Json::False), ("canCreateWorkspace", codec::Json::False), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([]))]), "密钥库未开启", true, false),
+    ("orphaned", settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::True), ("state", settings::str("orphaned")), ("tombstoneOnly", codec::Json::False), ("canCreateWorkspace", codec::Json::False), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([]))]), "恢复密钥库", true, true),
+    ("resetting", settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::True), ("state", settings::str("resetting")), ("canCreateWorkspace", codec::Json::False), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([]))]), "密钥库重置未完成", true, true),
+    ("not-signer", settings::obj([("available", codec::Json::True), ("locked", codec::Json::True), ("canSign", codec::Json::False), ("setUp", codec::Json::False), ("hasRecovery", codec::Json::False), ("canCreateWorkspace", codec::Json::False), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([]))]), "去安全设置", true, false),
+    ("not-signer-with-vault", settings::obj([("available", codec::Json::True), ("locked", codec::Json::True), ("canSign", codec::Json::False), ("setUp", codec::Json::True), ("hasRecovery", codec::Json::True), ("canCreateWorkspace", codec::Json::False), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v2")), ("name", settings::str("林的库二")), ("scope", settings::str("personal")), ("mine", codec::Json::True), ("keyed", codec::Json::False), ("devices", codec::Json::Number(1.0, Option::None)), ("lasts", settings::str("chat"))])])), ("requests", codec::Json::Array([]))]), "去安全设置", false, true),
+  ]
+  for st in states {
+    let (label, v_b, want_text, check_ws_vault, expect_on_personal) = st
+    let opened_sec : Array[String] = []
+    let t = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        let req_ws = settings::text(Some(codec::Json::Object(params)), "workspace")
+        if name == "workspaces" {
+          sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
+        } else if name == "vaults" && req_ws == "ws1" {
+          sfbase::Topic::{ value: Some(v_a), error: Option::None, version: 1 }
+        } else if name == "vaults" && req_ws == "ws2" {
+          sfbase::Topic::{ value: Some(v_b), error: Option::None, version: 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      } }
+    }, fn(root, base_core) {
+      let core = settings::Core::{ ..base_core, open_security: fn(w) { opened_sec.push(w) } }
+      vault_node(root, core, here_ws1, on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
+    })
+    t.run_for(ui::move_most_ms)
+    if !(t.find("全部密钥") is Some(_)) || !(t.find("默认最长授权") is Some(_)) {
+      panic("Route::Vault must keep A usable when B is " + label + ": " + t.drawn_text())
+    }
+    if expect_on_personal {
+      if !(t.find("个人") is Some(_)) || !(t.find(want_text) is Some(_)) {
+        panic("Route::Vault must show B workspace heading and card for " + label + ": " + t.drawn_text())
+      }
+    } else if t.find(want_text) is Some(_) {
+      panic("Route::Vault must not show 密钥库未开启 for B off when A has a usable personal vault")
+    }
+    if label == "not-signer-with-vault" {
+      if !(t.find("申请授权") is Option::None) {
+        panic("Route::Vault must suppress duplicate p-no-key card when ws2 already shows not-signer gate: " + t.drawn_text())
+      }
+      t.click(.Button, label="去安全设置")
+      t.run_for(ui::move_most_ms)
+      if opened_sec != ["ws2"] {
+        panic("clicking 去安全设置 on B not-signer card must call open_security(ws2), got: " + opened_sec.join(","))
+      }
+    }
+    if check_ws_vault {
+      let tw = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+        sfbase::Source::{ ..base, topic_read: fn(name, params) {
+          let req_ws = settings::text(Some(codec::Json::Object(params)), "workspace")
+          if name == "workspaces" {
+            sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
+          } else if name == "vaults" && req_ws == "ws2" {
+            sfbase::Topic::{ value: Some(v_b), error: Option::None, version: 1 }
+          } else {
+            (base.topic_read)(name, params)
+          }
+        } }
+      }, fn(root, core) {
+        ws_vault_node(root, core, here_ws2, on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
+      })
+      tw.run_for(ui::move_most_ms)
+      if !(tw.find(want_text) is Some(_)) {
+        panic("WsVault on B must show " + want_text + " for " + label + ": " + tw.drawn_text())
+      }
+    }
+  }
+}
+
+///|
+test "Route::VaultItems hides + 添加 when no keyed or plain personal vault exists" {
+  let unkeyed = settings::obj([
+    ("available", codec::Json::True),
+    ("plain", codec::Json::False),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("vaults", codec::Json::Array([
+      settings::obj([("id", settings::str("v1")), ("name", settings::str("未授权库")), ("scope", settings::str("personal")), ("keyed", codec::Json::False), ("mine", codec::Json::True)]),
+    ])),
+    ("requests", codec::Json::Array([])),
+  ])
+  let t = setting_tester(.VaultItems, 390.0, platform=2, over=fn(base_src) {
+    sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(unkeyed), error: Option::None, version: 1 }
+      } else {
+        (base_src.topic_read)(name, params)
+      }
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  if !(page_add(t) is Option::None) {
+    panic("Route::VaultItems must hide + 添加 when no keyed or plain personal vault exists")
+  }
+}
+
+///|
+test "WsVault shows pre-gate card when shared vault exists with !canSign, and shows lock action when shared vault is open" {
+  let shared_row = fn(open : Bool) -> codec::Json {
+    settings::obj([("id", settings::str("v-ws")), ("name", settings::str("团队共享库")), ("scope", settings::str("workspace")), ("mine", codec::Json::False), ("manages", codec::Json::True), ("keyed", codec::Json::True), ("open", if open { codec::Json::True } else { codec::Json::False }), ("devices", codec::Json::Number(2.0, Option::None))])
+  }
+  let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+  let here_ws1 = fn() { settings::Here::{ workspace: "ws1", name: "星火工作室", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
+  let gated_ws = settings::obj([
+    ("available", codec::Json::True),
+    ("plain", codec::Json::False),
+    ("locked", codec::Json::True),
+    ("canSign", codec::Json::False),
+    ("setUp", codec::Json::True),
+    ("vaults", codec::Json::Array([shared_row(false)])),
+    ("requests", codec::Json::Array([])),
+  ])
+  let tg = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(gated_ws), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  }, fn(root, core) {
+    ws_vault_node(root, core, here_ws1, on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
+  })
+  tg.run_for(ui::move_most_ms)
+  if !(tg.find("去安全设置") is Some(_)) || !(tg.find("团队共享库") is Some(_)) {
+    panic("WsVault with shared vault and !canSign must show gate card AND keep shared vault visible: " + tg.drawn_text())
+  }
+  let calls : Array[(String, codec::Json)] = []
+  let open_ws = settings::obj([
+    ("available", codec::Json::True),
+    ("plain", codec::Json::False),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("vaults", codec::Json::Array([shared_row(true)])),
+    ("requests", codec::Json::Array([])),
+  ])
+  let to = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(open_ws), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    }, call: fn(name, params, done) {
+      calls.push((name, params))
+      done(Ok(settings::obj([("ok", codec::Json::True)])))
+    } }
+  }, fn(root, core) {
+    ws_vault_node(root, core, here_ws1, on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
+  })
+  to.run_for(ui::move_most_ms)
+  (match tap_words(to, "锁定") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  to.run_for(ui::move_most_ms)
+  let locks = collections::arr_filter(calls, fn(c) { c.0 == "vault.lock" })
+  if locks.length() != 1 || settings::text(Some(locks[0].1), "workspace") != "ws1" {
+    panic("WsVault lock row must call vault.lock once on ws1")
+  }
+}
+
+///|
+test "WsVault shows 前往授权 for a personal NoKey request and pushes Route::Vault" {
+  let mixed_v = settings::obj([
+    ("available", codec::Json::True),
+    ("plain", codec::Json::False),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("vaults", codec::Json::Array([
+      settings::obj([("id", settings::str("v-p")), ("name", settings::str("个人库")), ("scope", settings::str("personal")), ("keyed", codec::Json::False), ("mine", codec::Json::True)]),
+      settings::obj([("id", settings::str("v-ws")), ("name", settings::str("团队共享库")), ("scope", settings::str("workspace")), ("keyed", codec::Json::True)]),
+    ])),
+    ("requests", codec::Json::Array([
+      settings::obj([("id", settings::str("r-p")), ("vault", settings::str("v-p")), ("vaultName", settings::str("个人库")), ("item", settings::str("it1")), ("itemName", settings::str("Personal token")), ("mode", settings::str("proxy")), ("reason", settings::str("测试")), ("command", settings::str("curl example.com")), ("hosts", codec::Json::Array([settings::str("example.com")])), ("howText", settings::str("代理 · example.com")), ("noKey", codec::Json::True), ("at", codec::Json::Number(0.0, Option::None))]),
+    ])),
+  ])
+  let pushed : Array[settings::Route] = []
+  let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+  let here_ws1 = fn() { settings::Here::{ workspace: "ws1", name: "星火工作室", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
+  let t = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(mixed_v), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  }, fn(root, base_core) {
+    let core = settings::Core::{
+      ..base_core,
+      push: fn(r) { pushed.push(r) },
+      open_vault_ask: fn(ask_ws, req, is_setup, save_shared) {
+        let v = (base_core.topic)("vaults", collections::ordered_map_from_array([("workspace", settings::str(ask_ws))])).get().value
+        pushed.push(settings::vault_route_for_ask_value(v, req, is_setup, save_shared))
+      },
+    }
+    ws_vault_node(root, core, here_ws1, on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
+  })
+  t.run_for(ui::move_most_ms)
+  if !(t.find("前往授权") is Some(_)) {
+    panic("WsVault personal NoKey request must show 前往授权: " + t.drawn_text())
+  }
+  t.click(.Button, label="前往授权")
+  t.run_for(ui::move_most_ms)
+  if pushed != [settings::Route::Vault] {
+    panic("tapping 前往授权 on WsVault personal NoKey request must push Route::Vault")
+  }
+}
+
+///|
+test "web read-only multi-ws Route::Vault lists personal vault names from both workspaces" {
+  let roster = codec::Json::Array([
+    settings::obj([
+      ("loaded", codec::Json::True),
+      ("account", settings::obj([("sub", settings::str("u1")), ("email", settings::str("lin@example.com"))])),
+      ("workspaces", codec::Json::Array([
+        settings::obj([("id", settings::str("ws1")), ("name", settings::str("星火工作室")), ("role", settings::str("owner"))]),
+        settings::obj([("id", settings::str("ws2")), ("name", settings::str("个人")), ("role", settings::str("owner"))]),
+      ])),
+    ]),
+  ])
+  let ro = fn(vid : String, vname : String) -> codec::Json {
+    settings::obj([
+      ("available", codec::Json::False),
+      ("plain", codec::Json::False),
+      ("locked", codec::Json::False),
+      ("canSign", codec::Json::True),
+      ("setUp", codec::Json::True),
+      ("vaults", codec::Json::Array([
+        settings::obj([("id", settings::str(vid)), ("name", settings::str(vname)), ("scope", settings::str("personal")), ("keyed", codec::Json::False), ("mine", codec::Json::True)]),
+      ])),
+      ("requests", codec::Json::Array([])),
+    ])
+  }
+  let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+  let here_ws1 = fn() { settings::Here::{ workspace: "ws1", name: "星火工作室", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
+  let t = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let req_ws = settings::text(Some(codec::Json::Object(params)), "workspace")
+      if name == "workspaces" {
+        sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
+      } else if name == "vaults" && req_ws == "ws1" {
+        sfbase::Topic::{ value: Some(ro("v1", "林的库一")), error: Option::None, version: 1 }
+      } else if name == "vaults" && req_ws == "ws2" {
+        sfbase::Topic::{ value: Some(ro("v2", "林的库二")), error: Option::None, version: 1 }
+      } else if name == "vaultItems" {
+        sfbase::Topic::{ value: Some(settings::obj([("items", codec::Json::Array([]))])), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  }, fn(root, core) {
+    vault_node(root, core, here_ws1, on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
+  })
+  t.run_for(ui::move_most_ms)
+  if !(t.find("林的库一 · 星火工作室") is Some(_)) || !(t.find("林的库二 · 个人") is Some(_)) {
+    panic("web read-only multi-ws Route::Vault must list vaults from both A and B: " + t.drawn_text())
+  }
+}
+
+///|
+test "org policy hiding vault in current ws keeps personal vault entry visible and excludes hidden ws vaults" {
+  let roster = codec::Json::Array([
+    settings::obj([
+      ("loaded", codec::Json::True),
+      ("account", settings::obj([("sub", settings::str("u1")), ("email", settings::str("lin@example.com"))])),
+      ("workspaces", codec::Json::Array([
+        settings::obj([("id", settings::str("ws-ok")), ("name", settings::str("个人")), ("role", settings::str("owner"))]),
+        settings::obj([
+          ("id", settings::str("ws-org")),
+          ("name", settings::str("企业")),
+          ("role", settings::str("member")),
+          ("org", settings::obj([("id", settings::str("acme")), ("name", settings::str("Acme"))])),
+          ("ui_config", settings::obj([("hidden", codec::Json::Array([settings::str("vault")]))])),
+        ]),
+      ])),
+    ]),
+  ])
+  let seen : Array[String] = []
+  let here_org = fn() { settings::Here::{ workspace: "ws-org", name: "企业", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
+  let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+  let t = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let req_ws = settings::text(Some(codec::Json::Object(params)), "workspace")
+      if name == "workspaces" {
+        let parsed = sfbase::workspaces_of(Some(roster))
+        let _ = parsed
+        sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
+      } else if name == "vaults" {
+        seen.push(req_ws)
+        if req_ws == "ws-ok" {
+          sfbase::Topic::{ value: Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v-ok")), ("name", settings::str("个人库A")), ("scope", settings::str("personal")), ("mine", codec::Json::True), ("keyed", codec::Json::True), ("devices", codec::Json::Number(2.0, Option::None))])])), ("requests", codec::Json::Array([]))])), error: Option::None, version: 1 }
+        } else {
+          sfbase::Topic::{ value: Some(settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v-org")), ("name", settings::str("ORG-HIDDEN-VAULT")), ("scope", settings::str("personal")), ("mine", codec::Json::True), ("keyed", codec::Json::True)])])), ("requests", codec::Json::Array([]))])), error: Option::None, version: 1 }
+        }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  }, fn(root, core) {
+    let rows = settings_rows_of(core, here_org(), bars=false, kept="")
+    if !collections::arr_iter(rows).any(fn(r) { r.key == "vault" }) {
+      panic("personal vault row must remain visible when another ws allows vault")
+    }
+    seen.clear()
+    vault_node(root, core, here_org, on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
+  })
+  t.run_for(ui::move_most_ms)
+  if seen.contains("ws-org") {
+    panic("vault_node must not query org workspace where vault is hidden")
+  }
+  if !(t.find("ORG-HIDDEN-VAULT") is Option::None) {
+    panic("vault_node must not aggregate vault from hidden org workspace")
+  }
+  if !(t.find("全部密钥") is Some(_)) {
+    panic("vault_node on hidden org ws must still render allowed personal vault")
+  }
+}
+
+///|
+test "vault_card_node waits for cold vaults read before routing SetUp and NoKey" {
+  let empty_ask = settings::Asked::{
+    name: "Deploy Token",
+    reason: "测试冷读路由",
+    timeout_kind: "",
+    timeout_seconds: 0,
+    approved_timeout_kind: "",
+    approved_timeout_seconds: 0,
+    mode: "proxy",
+    command: "curl example.com",
+    how_text: "代理 · example.com",
+    save_kind: "",
+    save_vault_name: "",
+    save_shared: false,
+    save_targets: [],
+    username: "",
+    filename: "",
+    typed: false,
+    oauth: "",
+    station: "",
+    describe: false,
+    new_name: "",
+    new_about: "",
+    was_about: "",
+    remove: false,
+    browse: false,
+    browse_hint: "",
+    browse_workspaces: 0,
+    browse_items: 0,
+    cross_workspace: "",
+    cross_workspace_name: "",
+    cross_vault_name: "",
+    hosts: ["example.com"],
+    save_plain: false,
+    mine: false,
+    mine_ask: false,
+  }
+  let v_b_off = settings::obj([
+    ("available", codec::Json::True),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::False),
+    ("vaults", codec::Json::Array([])),
+    ("requests", codec::Json::Array([settings::obj([("id", settings::str("r-save-b")), ("vault", settings::str(""))])])),
+    ("refused", codec::Json::Array([])),
+  ])
+  let v_b_shared = settings::obj([
+    ("available", codec::Json::True),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v-ws")), ("scope", settings::str("workspace"))])])),
+    ("requests", codec::Json::Array([settings::obj([("id", settings::str("r-ws")), ("vault", settings::str("v-ws"))])])),
+    ("refused", codec::Json::Array([])),
+  ])
+  let v_b_browse = settings::obj([
+    ("available", codec::Json::True),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::False),
+    ("vaults", codec::Json::Array([])),
+    ("requests", codec::Json::Array([settings::obj([("id", settings::str("r-browse")), ("vault", settings::str(""))])])),
+    ("refused", codec::Json::Array([])),
+  ])
+  let cases : Array[(String, settings::Asked, settings::Answer, String, codec::Json, settings::Route)] = [
+    ("r-save-b", settings::Asked::{ ..empty_ask, save_kind: "secret" }, .SetUp, "开启密钥库", v_b_off, .WsVault),
+    ("r-ws", empty_ask, .NoKey, "前往授权", v_b_shared, .WsVault),
+    ("r-browse", settings::Asked::{ ..empty_ask, browse: true }, .NoKey, "前往授权", v_b_browse, .Vault),
+  ]
+  for c in cases {
+    let (req_id, asked, ans, btn_label, reply, want) = c
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    let vaults_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let ver_sig : signals::Signal[Int] = signals::signal(0)
+    let base_src = sffixture::fixture("settings")
+    let src = sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws2" {
+        sfbase::Topic::{ value: vaults_sig.get(), error: Option::None, version: ver_sig.get() }
+      } else {
+        (base_src.topic_read)(name, params)
+      }
+    } }
+    let core = sfbase::settings_core(src, rig_workspace)
+    let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::presented_nodes(root, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+    }, w=600.0, h=400.0, platform=0, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      settings::vault_card_node(root, core, fn() { "ws2" }, fn() { req_id }, fn() { asked }, fn() { ans }, fn() { Option::None })
+      sf::presented_nodes(root, loc="src/sfpages/vault_wbtest_test.pion@stillfail")
+    }, around=fn(ctx) {
+      sf::begin(ctx) |> ignore
+      ctx.with_theme(sf::ui_theme(), fn() { ui::old_views_here(ctx); sf::presented(ctx) })
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=btn_label)
+    t.frame()
+    if sfbase::app.nav.top() == sfbase::Page::Setting(want) {
+      panic("vault_card_node routed before cold vaults reply arrived for " + req_id)
+    }
+    vaults_sig.set(Some(reply))
+    ver_sig.set(1)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(want)) {
+      panic("vault_card_node cold-read routing mismatch for " + req_id)
+    }
+  }
+}
+
+///|
+test "multi-ws simultaneous vault-locked deduplicates approve/reset cards and lists all workspace names in reset dialog" {
+  let roster = codec::Json::Array([
+    settings::obj([
+      ("loaded", codec::Json::True),
+      ("account", settings::obj([("sub", settings::str("u1")), ("email", settings::str("lin@example.com"))])),
+      ("workspaces", codec::Json::Array([
+        settings::obj([("id", settings::str("ws1")), ("name", settings::str("星火工作室")), ("role", settings::str("owner"))]),
+        settings::obj([("id", settings::str("ws2")), ("name", settings::str("个人")), ("role", settings::str("owner"))]),
+        settings::obj([("id", settings::str("ws3")), ("name", settings::str("可用空间")), ("role", settings::str("owner"))]),
+      ])),
+    ]),
+  ])
+  // Real client-core payload on an untrusted new device: setUp=false, vaults=[], state="locked", no hasRecovery.
+  let locked_new_device = settings::obj([
+    ("available", codec::Json::True),
+    ("plain", codec::Json::False),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::False),
+    ("setUp", codec::Json::False),
+    ("state", settings::str("locked")),
+    ("thisDeviceText", settings::str("Lin 的笔记本")),
+    ("vaults", codec::Json::Array([])),
+    ("requests", codec::Json::Array([])),
+  ])
+  let usable_v = settings::obj([
+    ("available", codec::Json::True),
+    ("plain", codec::Json::False),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::True),
+    ("setUp", codec::Json::True),
+    ("hasRecovery", codec::Json::True),
+    ("vaults", codec::Json::Array([
+      settings::obj([("id", settings::str("v3")), ("name", settings::str("林的库三")), ("scope", settings::str("personal")), ("mine", codec::Json::True), ("keyed", codec::Json::True), ("devices", codec::Json::Number(1.0, Option::None)), ("lasts", settings::str("chat"))]),
+    ])),
+    ("requests", codec::Json::Array([])),
+  ])
+  let calls : Array[(String, codec::Json)] = []
+  let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+  let here_ws1 = fn() { settings::Here::{ workspace: "ws1", name: "星火工作室", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
+  let t = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let req_ws = settings::text(Some(codec::Json::Object(params)), "workspace")
+        if name == "workspaces" {
+          sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
+        } else if name == "vaults" && (req_ws == "ws1" || req_ws == "ws2") {
+          sfbase::Topic::{ value: Some(locked_new_device), error: Option::None, version: 1 }
+        } else if name == "vaults" && req_ws == "ws3" {
+          sfbase::Topic::{ value: Some(usable_v), error: Option::None, version: 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (base.call)(name, params, done)
+      },
+    }
+  }, fn(root, core) {
+    vault_node(root, core, here_ws1, on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
+  })
+  t.run_for(ui::move_most_ms)
+  let approve_label = sf::t("web-pages.vault.approveOnOtherDevice")
+  let recover_label = sf::t("web-pages.vault.unlockWithRecovery")
+  let reset_label = sf::t("web-pages.vault.resetLostLink")
+  let count_word = fn(target : String) -> Int {
+    let mut n = 0
+    for w in t.words() {
+      if w.0 == target {
+        n += 1
+      }
+    }
+    n
+  }
+  let all_words = fn() -> String {
+    collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+  }
+  if count_word(approve_label) != 1 {
+    panic("expected exactly 1 approve button across 2 locked workspaces, got " + count_word(approve_label).to_string() + ": " + all_words())
+  }
+  if count_word(reset_label) != 1 {
+    panic("expected exactly 1 reset button across 2 locked workspaces, got " + count_word(reset_label).to_string() + ": " + all_words())
+  }
+  // Recover button picks only among truly locked workspaces (ws1, ws2), excluding usable ws3.
+  t.click(.Button, label=recover_label)
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.MenuItem, label="星火工作室") is Some(_)) {
+    panic("recover picker must include locked ws1: " + all_words())
+  }
+  if !(t.query(.MenuItem, label="个人") is Some(_)) {
+    panic("recover picker must include locked ws2: " + all_words())
+  }
+  if !(t.query(.MenuItem, label="可用空间") is Option::None) {
+    panic("recover picker must exclude usable ws3")
+  }
+  t.click(.MenuItem, label="个人")
+  t.run_for(ui::move_most_ms)
+  let want_recover_title = sf::t("web-pages.vault.recover") + " · 个人"
+  if !(t.find(want_recover_title) is Some(_)) {
+    panic("recover dialog must open for chosen ws2 (" + want_recover_title + "): " + t.drawn_text())
+  }
+  t.click(.Button, label=sf::t("common.cancel"))
+  t.run_for(ui::move_most_ms)
+  // Reset button also picks only among truly locked workspaces (ws1, ws2), excluding usable ws3.
+  t.click(.Button, label=reset_label)
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.MenuItem, label="星火工作室") is Some(_)) {
+    panic("reset picker must include locked ws1: " + all_words())
+  }
+  if !(t.query(.MenuItem, label="个人") is Some(_)) {
+    panic("reset picker must include locked ws2: " + all_words())
+  }
+  if !(t.query(.MenuItem, label="可用空间") is Option::None) {
+    panic("reset picker must exclude usable ws3")
+  }
+  t.click(.MenuItem, label="个人")
+  t.run_for(ui::move_most_ms)
+  if !sf::presenting() {
+    panic("selecting ws2 in reset picker must open reset confirmation dialog")
+  }
+  if !(t.find(sf::t("web-main.projects.scope")) is Some(_)) {
+    panic("reset dialog must show affected scope row: " + t.drawn_text())
+  }
+  if !(t.find("星火工作室, 个人, 可用空间") is Some(_)) {
+    panic("reset dialog must list all affected workspace names: " + t.drawn_text())
+  }
+  if !(t.find(sf::t("common.confirmFact.workspace")) is Some(_)) {
+    panic("reset dialog must show new vault workspace row: " + t.drawn_text())
+  }
+  if !(t.find("个人") is Some(_)) {
+    panic("reset dialog must show chosen ws2 location: " + t.drawn_text())
+  }
+  t.click(.Button, label=sf::t("web-pages.vault.resetDialogAction"))
+  t.run_for(ui::move_most_ms)
+  let resets = collections::arr_filter(calls, fn(c) { c.0 == "vault.reset" })
+  if resets.length() != 1 || settings::text(Some(resets[0].1), "workspace") != "ws2" {
+    panic("reset dialog must invoke vault.reset on chosen ws2, got " + resets.length().to_string())
+  }
+}
+
+///|
+test "ws_vault vault-locked reset dialog lists all account workspaces" {
+  let roster = codec::Json::Array([
+    settings::obj([
+      ("loaded", codec::Json::True),
+      ("account", settings::obj([("sub", settings::str("u1")), ("email", settings::str("lin@example.com"))])),
+      ("workspaces", codec::Json::Array([
+        settings::obj([("id", settings::str("ws1")), ("name", settings::str("星火工作室")), ("role", settings::str("owner"))]),
+        settings::obj([("id", settings::str("ws2")), ("name", settings::str("个人")), ("role", settings::str("owner"))]),
+      ])),
+    ]),
+  ])
+  let locked_v = settings::obj([
+    ("available", codec::Json::True),
+    ("plain", codec::Json::False),
+    ("locked", codec::Json::False),
+    ("canSign", codec::Json::False),
+    ("setUp", codec::Json::False),
+    ("state", settings::str("locked")),
+    ("thisDeviceText", settings::str("Lin 的笔记本")),
+    ("vaults", codec::Json::Array([])),
+    ("requests", codec::Json::Array([])),
+  ])
+  let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+  let here_ws1 = fn() { settings::Here::{ workspace: "ws1", name: "星火工作室", sub: "u1", email: "lin@example.com", person: "林", picture: "" } }
+  let t = vault_isolation_tester([], w=1100.0, h=900.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "workspaces" {
+        sfbase::Topic::{ value: Some(split_ws_roster(roster)), error: Option::None, version: 1 }
+      } else if name == "vaults" {
+        sfbase::Topic::{ value: Some(locked_v), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  }, fn(root, core) {
+    ws_vault_node(root, core, here_ws1, on_back=fn() { }, frame=frame, width=fn() { 1100.0 })
+  })
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.vault.resetLostLink"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("web-main.projects.scope")) is Some(_)) {
+    panic("ws_vault reset dialog must show scope row: " + t.drawn_text())
+  }
+  if !(t.find("星火工作室, 个人") is Some(_)) {
+    panic("ws_vault reset dialog must list all account workspaces: " + t.drawn_text())
+  }
+  if !(t.find(sf::t("common.confirmFact.workspace")) is Some(_)) {
+    panic("ws_vault reset dialog must show workspace row: " + t.drawn_text())
+  }
 }

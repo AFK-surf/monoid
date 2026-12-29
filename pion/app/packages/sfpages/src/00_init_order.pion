@@ -10000,7 +10000,9 @@ fn settings_search_side() -> ui::Style {
 let settings_words_security : String = "安全模式 个人锁 生物识别 指纹 面容 配对 批准 security safe mode lock biometric touch id face id pairing"
 
 // origin: settings_list.mbt:824:1:37:37
-let settings_words_vault : String = "密码 凭证 令牌 密钥库 vault secret token api key password credential"
+let settings_words_vault : String = "密码 凭证 令牌 密钥库 个人密钥 vault secret token api key password credential personal" // non-ui: search words
+
+let settings_words_ws_vault : String = "密码 凭证 令牌 密钥库 共享密钥 当前授权 团队 vault secret token api key shared grants workspace" // non-ui: search words
 
 // origin: settings_list.mbt:827:1:40:40
 let settings_words_stations : String = "机器 服务器 节点 主机 算力 沙箱 station server host machine node rig sandbox"
@@ -19000,7 +19002,7 @@ let vt_no_mark_w : Double = 16.0
 let vt_word_gap : Double = 8.0
 
 // origin: vault_dialogs.mbt:87:1:75:94
-let active_vault_editors : collections::OrderedMap[Int, (String, () -> String, () -> Unit)] = collections::ordered_map_new()
+let active_vault_editors : collections::OrderedMap[Int, (() -> String, () -> String, () -> Unit)] = collections::ordered_map_new()
 
 // origin: vault_dialogs.mbt:91:1:39:51
 let next_vault_editor_id : signals::Ref[Int] = signals::ref_new(0)

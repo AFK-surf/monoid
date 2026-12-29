@@ -480,13 +480,15 @@ test "profiles, connects, the vault: their lists" {
   if !(t2.find("星火助手") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:431: expected true") }
   if !(t2.find("星火") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:432: expected true") }
   if !(t2.find("值班机器人") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:433: expected true") }
-  // 密钥: the request waiting on the viewer, its secrets a page under it (全部密钥)
+  // 个人密钥: 不展示当前 workspace 的待批准请求；其条目在 VaultItems
   let t3 = settings_tester("vault")
-  if !(t3.find("git push origin main") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:436: expected true") }
+  if !(t3.find("git push origin main") is Option::None) { panic("personal vault must not show workspace requests") }
   if !(t3.find("部署机") is Option::None) { panic("assertion failed at settings_wbtest.mbt:437: expected true") }
   // the bottom bar going out of the way, on its own springs and glides, to where it rests
   t3.run_for(bar.rest() - t3.time())
   t3.assert_idle()
+  // Workspace 密钥: 待批准请求在此
+  if !(settings_tester("ws-vault").find("git push origin main") is Some(_)) { panic("ws-vault must show workspace request") }
   // (read last: a Tester made after t3 is the one every read reads)
   if !(settings_tester("vault-items").find("部署机") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:442: expected true") }
 }
