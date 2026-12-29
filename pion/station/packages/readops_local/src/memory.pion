@@ -1101,11 +1101,11 @@ pub fn memory_cached(
           match memory_fingerprint(client, data, sep, cm, clm, entry.ws_id, entry.home, entry.shares) {
             Some(fp) => {
               if fp == entry.fingerprint {
-                memory_cache_touch(cache, hit_idx)
-                cache.hits = cache.hits + 1
                 if client.going() is Err(e) {
                   return Err(readops_core::ReadError::App(e))
                 }
+                memory_cache_touch(cache, hit_idx)
+                cache.hits = cache.hits + 1
                 return Ok(entry.result)
               }
             }

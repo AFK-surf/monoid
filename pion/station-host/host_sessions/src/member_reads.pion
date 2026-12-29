@@ -246,12 +246,17 @@ pub fn answer_read_at_with_cancel(
     ("names", base_codec::json_arr(named)), ("processes", base_codec::json_arr(states)), ("clientKeys", base_codec::json_arr(cks)),
   ])
   let reader = reader_data::Reader::new(builders_core::ShellClient::new(stopped=fn() -> Bool { host_runtime::cancelled(cancel) }, stops_sync=true), data, peer_path_sep(), memory_cache=Some(conn.memory_cache))
-  // (the reads that price calls price them as the catalog says too, as read/pool.ts hands each reader `catalog`)
-  if op == "usage" || op == "outflowUsage" || op == "usageRecap" { load_catalog_into_reader_state(reader.state, data) }
   let mut got : Result[reader_data::ReadResult, readops_core::ReadError] = Err(readops_core::ReadError::App("not read"))
   let mut signals = readops_core::ReadSignals::new()
   if host_runtime::cancelled(cancel) {
     return generic(503, "read cancelled")
+  }
+  // (the reads that price calls price them as the catalog says too, as read/pool.ts hands each reader `catalog`)
+  if op == "usage" || op == "outflowUsage" || op == "usageRecap" {
+    load_catalog_into_reader_state(reader.state, data)
+    if host_runtime::cancelled(cancel) {
+      return generic(503, "read cancelled")
+    }
   }
   let path = conn.file()
   if READ_INDEXES_MADE.load() == 0 {

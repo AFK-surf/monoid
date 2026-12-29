@@ -581,11 +581,13 @@ pub fn timeline(
   let limit = min_d(max_d(raw_limit, 1.0), 1000.0)
   let key_json = readops_core::json_val_or_null(args, "key")
   readops_core::cloud_transcripts_pending(db, key_json)?
-  let got_tx = transcripts_of(db, state, data, key_json)
-  if state.client.going() is Err(e) { return Err(readops_core::ReadError::App(e)) }
-  let (runtime, paths) = match got_tx {
-    Ok(Some(res)) => res
+  let (runtime, paths) = match transcripts_of(db, state, data, key_json) {
+    Ok(Some(res)) => {
+      if state.client.going() is Err(e) { return Err(readops_core::ReadError::App(e)) }
+      res
+    }
     Ok(None) => {
+      if state.client.going() is Err(e) { return Err(readops_core::ReadError::App(e)) }
       return Ok(
         base_codec::json_obj([
           ("start", base_codec::json_int(0)),
@@ -663,11 +665,15 @@ pub fn transcript_state(
   args : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let key_json = readops_core::json_val_or_null(args, "key")
-  let got_tx = transcripts_of(db, state, data, key_json)
-  if state.client.going() is Err(e) { return Err(readops_core::ReadError::App(e)) }
-  let (_, paths) = match got_tx {
-    Ok(Some(res)) => res
-    Ok(None) => return Ok(base_codec::json_obj([("states", base_codec::json_null())]))
+  let (_, paths) = match transcripts_of(db, state, data, key_json) {
+    Ok(Some(res)) => {
+      if state.client.going() is Err(e) { return Err(readops_core::ReadError::App(e)) }
+      res
+    }
+    Ok(None) => {
+      if state.client.going() is Err(e) { return Err(readops_core::ReadError::App(e)) }
+      return Ok(base_codec::json_obj([("states", base_codec::json_null())]))
+    }
     Err(e) => return Err(e)
   }
   let db_anew = session_db_anew(db, key_json)

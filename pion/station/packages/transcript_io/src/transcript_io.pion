@@ -195,6 +195,7 @@ fn stream_frame_zstd(
   end : Option[Int64],
   check_size : Bool,
   take : (Bytes) -> Result[Bool, String],
+  require_all~ : Bool = false,
 ) -> Result[Bool, String] {
   if f.packed == 0.to_int64() {
     if check_size && f.size != 0.to_int64() {
@@ -232,7 +233,7 @@ fn stream_frame_zstd(
       Ok(Some(b)) => b
       Ok(None) => {
         close_stream()
-        if check_size {
+        if check_size || require_all {
           return Err("not there")
         }
         return Ok(true)
@@ -243,6 +244,10 @@ fn stream_frame_zstd(
       }
     }
     if piece.length() == 0 {
+      if check_size || require_all {
+        close_stream()
+        return Err("not there")
+      }
       break
     }
     pos = pos + piece.length().to_int64()
@@ -366,6 +371,57 @@ fn stream_frame_zstd(
     return Err("a put-away transcript frame has the wrong size")
   }
   Ok(true)
+}
+
+/// Stream-decompress an unseekable `.zst` transcript in bounded chunks so cancellation stops
+/// between chunks instead of running whole-file synchronous `op_bytes(zstd=true)`.
+pub fn unpack_zstd_stream(
+  client : builders_core::ShellClient,
+  path : String,
+) -> Result[Option[Bytes], String] {
+  client.going()?
+  let size = match meta_size(client, path) {
+    Some(s) => s
+    None => {
+      client.going()?
+      return Ok(None)
+    }
+  }
+  if size == 0.to_int64() {
+    client.going()?
+    return Ok(Some(Bytes::new(0)))
+  }
+  let pieces : Array[Bytes] = []
+  let mut total = 0
+  let frame = PackedFrame::{ at: 0.to_int64(), packed: size, from: 0.to_int64(), size: 0.to_int64() }
+  match stream_frame_zstd(
+    client,
+    path,
+    frame,
+    0.to_int64(),
+    None,
+    false,
+    fn(chunk : Bytes) -> Result[Bool, String] {
+      client.going()?
+      pieces.push(chunk)
+      total = total + chunk.length()
+      Ok(true)
+    },
+    require_all=true,
+  ) {
+    Ok(true) => {
+      client.going()?
+      let raw = Bytes::new(total)
+      let mut at = 0
+      for p in pieces {
+        p.blit_to(raw, 0, at, p.length())
+        at = at + p.length()
+      }
+      Ok(Some(raw))
+    }
+    Ok(false) => Err("a put-away transcript frame ended early")
+    Err(e) => Err(e)
+  }
 }
 
 /// Stream decompressed segments from `from` (up to `end` if `Some`), calling `take` for each slice

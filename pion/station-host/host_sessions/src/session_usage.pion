@@ -1,5 +1,6 @@
 import "base_codec"
 import "builders_core"
+import "host_runtime"
 import "readops_core"
 import "readops_local"
 import "sql_db"
@@ -148,18 +149,22 @@ fn session_usage_text(db : sql_db::Db, state : readops_core::ReaderState, key : 
 }
 
 // session_usage on a wait pool thread: the reads are bounded, the price catalog may be read from disk.
-fn session_usage_tool(data : String, key : String, stop~ : Option[IndexStop] = None) -> Result[String,String] {
+fn session_usage_tool(data : String, key : String, stop~ : Option[IndexStop] = None, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[String,String] {
+  match read_stop_reason(stop, cancel) { Some(reason) => return Err(reason); None => () }
   let db = stopped_store_open(data,5000,stop)?
-  let out = session_usage_on(db,data,key,stop)
+  let out = session_usage_on(db,data,key,stop,cancel~)
   db.close()
+  match read_stop_reason(stop, cancel) { Some(reason) => return Err(reason); None => () }
   out
 }
 
-// (`db` stopped on `stop`'s word: a read it cut short is answered as the station stopping, never as the calls there are)
-fn session_usage_on(db : sql_db::Db, data : String, key : String, stop : Option[IndexStop]) -> Result[String,String] {
-  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(stopped=fn() -> Bool { index_stop_said(stop) }, stops_sync=true),"/")
+// (`db` stopped on `stop`'s word or `cancel`: a read it cut short is answered as stopping/cancelled, never as the calls there are)
+fn session_usage_on(db : sql_db::Db, data : String, key : String, stop : Option[IndexStop], cancel~ : Option[host_runtime::CancelToken] = None) -> Result[String,String] {
+  match read_stop_reason(stop, cancel) { Some(reason) => return Err(reason); None => () }
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(stopped=fn() -> Bool { read_stop_reason(stop, cancel).is_some() }, stops_sync=true),"/")
   load_catalog_into_reader_state(state,data)
+  match read_stop_reason(stop, cancel) { Some(reason) => return Err(reason); None => () }
   let out = session_usage_text(db,state,key)
-  if index_stop_said(stop) { return Err(READ_STOPPED) }
+  match read_stop_reason(stop, cancel) { Some(reason) => return Err(reason); None => () }
   match out { Ok(t) => Ok(t); Err(e) => Err(e.message) }
 }

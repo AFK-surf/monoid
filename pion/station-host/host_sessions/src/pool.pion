@@ -1086,7 +1086,7 @@ fn StationTool::stepped(self : StationTool, w : World, reads~ : Option[IndexStop
   if ["chat_list","chat_read","chat_archive","session_history","chat_configure","search","chat_create","session_send"].contains(self.name) {
     return peer_tool(w,self,home,params,reads~)
   }
-  if self.name == "session_usage" { return Ok(ToolSaid(session_usage_tool(self.data,self.session,stop=reads))) }
+  if self.name == "session_usage" { return Ok(ToolSaid(session_usage_tool(self.data,self.session,stop=reads,cancel=Some(self.stop)))) }
   if self.name == "feedback_send" { return Ok(ToolSaid(feedback_send_tool(w,self.stop,self.data,self.session,params))) }
   if self.name == "feedback_reply" { return Ok(ToolSaid(feedback_reply_tool(w,self.stop,self.data,self.session,params))) }
   if self.name == "relays" { return Ok(ToolSaid(relays_tool(w,self,home,params))) }

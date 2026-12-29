@@ -79,6 +79,10 @@ pub fn TranscriptCache::new() -> TranscriptCache {
   }
 }
 
+pub fn TranscriptCache::has_unpacked(self : TranscriptCache) -> Bool {
+  self.unpacked.is_some()
+}
+
 /// The whole of a put-away file, unpacked by `read` where it is not what was unpacked last. Kept only under a stamp: with
 /// none (its read broke off), nothing says that the file is still the one it was.
 fn TranscriptCache::unpacked_of(
@@ -1291,7 +1295,7 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
     match transcript_io::packed_written_size(client, disk) {
       Ok(Some(w)) => size = w
       Ok(None) => {
-        match tr_bytes_of(client, disk, zstd=true) {
+        match transcript_io::unpack_zstd_stream(client, disk) {
           Ok(Some(b)) => {
             whole = Some(b)
             size = b.length().to_int64()
@@ -2049,7 +2053,7 @@ fn read_between(
           return out
         }
         let bytes = match cache.unpacked_of(path, m.state.packed_stamp, fn() {
-          match tr_bytes_of(client, disk, zstd=true) { Ok(Some(v)) => Ok(v); Ok(None) => Err("not there"); Err(e) => Err(e) }
+          match transcript_io::unpack_zstd_stream(client, disk) { Ok(Some(v)) => Ok(v); Ok(None) => Err("not there"); Err(e) => Err(e) }
         }) { Ok(b) => b; Err(_) => Bytes::new(0) }
         if client.going_sync().is_err() {
           return out

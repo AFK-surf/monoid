@@ -1708,4 +1708,41 @@ test "Finder rollouts_walk and Claude walk stop mid-flight without setting done 
   expect_loc(ti_finder.transcript_in_fs("claude", "/claude", "s1", true, true, ti_fs).is_none(), "transcript_in_fs returns None on stop")
   expect_loc(ti_finder.elsewhere.get(at).is_none(), "transcript_in_fs must not record miss on stop")
   expect_loc(!ti_saw_other && ti_stats == 2, "transcript_in_fs stopped after first project's kept_fs (.jsonl + .zst): " + ti_stats.to_string())
+
+  // 5. resume_rollouts_fs does not advance next_idx or left when stopped during stat or realpath.
+  let mut stop_rs = false
+  let rs_client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop_rs }, stops_sync=true)
+  let rs_finder = Finder::new(rs_client, "/", cache_dirs=true)
+  let rs_fs_stat = LocateFs::{
+    stat: fn(_p : String) -> Option[String] { stop_rs = true; Some("dir") },
+    stat_checked: fn(_p : String) -> Result[Option[String], String] { Ok(None) },
+    entries: fn(_p : String) -> Option[Array[String]] { None },
+    typed_entries: fn(_p : String) -> Option[Array[(String, String)]] { None },
+    typed_entries_quiet: fn(_p : String) -> Result[Option[Array[(String, String)]], String] { Ok(None) },
+    real: fn(p : String) -> Option[String] { Some(p) },
+  }
+  let rs = rs_finder.init_rollouts("/codex", rs_fs_stat)
+  rs.stack[0].entries = Some([("d1", "unknown"), ("d2", "dir")])
+  let rs_left0 = rs.left
+  expect_loc(rs_finder.resume_rollouts_fs(rs, None, rs_fs_stat).is_none(), "resume_rollouts_fs stat stop")
+  expect_loc(!rs.done && rs.stack[0].next_idx == 0 && rs.left == rs_left0, "stat stop must not advance cursor")
+
+  let mut stop_rr = false
+  let rr_client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop_rr }, stops_sync=true)
+  let rr_finder = Finder::new(rr_client, "/", cache_dirs=true)
+  let rr_fs_real = LocateFs::{
+    stat: fn(_p : String) -> Option[String] { Some("dir") },
+    stat_checked: fn(_p : String) -> Result[Option[String], String] { Ok(None) },
+    entries: fn(_p : String) -> Option[Array[String]] { None },
+    typed_entries: fn(_p : String) -> Option[Array[(String, String)]] { None },
+    typed_entries_quiet: fn(_p : String) -> Result[Option[Array[(String, String)]], String] { Ok(None) },
+    real: fn(p : String) -> Option[String] { stop_rr = true; Some(p) },
+  }
+  let rr = rr_finder.init_rollouts("/codex", rr_fs_real)
+  // init_rollouts called real once for the root; reset stop_rr so only the child entry triggers stop.
+  stop_rr = false
+  rr.stack[0].entries = Some([("d1", "dir"), ("d2", "dir")])
+  let rr_left0 = rr.left
+  expect_loc(rr_finder.resume_rollouts_fs(rr, None, rr_fs_real).is_none(), "resume_rollouts_fs real stop")
+  expect_loc(!rr.done && rr.stack[0].next_idx == 0 && rr.left == rr_left0 && rr.stack.length() == 1, "real stop must not advance cursor")
 }

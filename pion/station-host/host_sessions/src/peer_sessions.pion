@@ -422,7 +422,7 @@ fn PeerRead::run(
     "session.read" => {
       let args = prop(request,"args")
       let name = field(args,"chat").trim()
-      if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args,reads~) }
+      if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args,reads~,cancel=Some(self.stop)) }
     }
     "session.file" => {
       let ans = peer_file(db,self.data,cloud,ws,request)
@@ -446,7 +446,12 @@ fn PeerRead::run(
     other => Err(reject("unknown peer read method " + other))
   }
   db.close()
-  reply_peer(self.ask,match op { _ if index_stop_said(reads) => Err(READ_STOPPED); Ok(v) => Ok(v); Err(e) => Err(e.message) })
+  reply_peer(self.ask,match op {
+    _ if index_stop_said(reads) => Err(READ_STOPPED)
+    _ if host_runtime::cancelled(self.stop) => Err("request cancelled")
+    Ok(v) => Ok(v)
+    Err(e) => Err(e.message)
+  })
 }
 
 fn finish_peer_list(db : sql_db::Db, ask : host_mesh::PeerRequest, cloud : base_codec::Json, ws : String, request : base_codec::Json, reads~ : Option[IndexStop] = None) -> Unit {

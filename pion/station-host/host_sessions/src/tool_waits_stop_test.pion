@@ -733,3 +733,239 @@ test "tool-waits-stop: builders_core, transcript_io, locate, builders_search, an
 
   uc_rm_rf(dir)
 }
+
+test "tool-waits-stop: unseekable zstd stream, request cancel token, catalog guard, and timeline 404" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let (dir, _tpath) = tws_transcript_dir()
+  let cloud = base_codec::json_obj([("workspace", base_codec::json_str("ws1")), ("station", base_codec::json_str("st-a"))])
+
+  // 1. P1(1): Legacy unseekable .jsonl.zst (no seek-table footer) streams in chunks via unpack_zstd_stream.
+  let uz_dir = dir + "/uz"
+  let mdir_uz = dir + "/uz_marks"
+  debug_assert(station_sys::mkdir_p(uz_dir) && station_sys::mkdir_p(mdir_uz), "mkdir uz")
+  let uz_logical = uz_dir + "/uz1.jsonl"
+  let uz_path = uz_logical + ".zst"
+  // 131072 bytes = 2 * STREAM_CHUNK so chunk 1 completes while pos < f.packed.
+  debug_assert(station_sys::write_file_atomic(uz_path, Bytes::new(131072)), "write unseekable zst")
+  let uz_mark = mdir_uz + "/" + transcript_io::sha1_utf8_hex(uz_logical) + ".json"
+  let line1 = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"uz one\"}}\n"
+  let line2 = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"uz two\"}}\n"
+
+  // 1a. Missing file returns Ok(None).
+  match transcript_io::unpack_zstd_stream(builders_core::ShellClient::new(), uz_dir + "/missing.jsonl.zst") {
+    Ok(None) => ()
+    _ => panic("unpack_zstd_stream missing file must return Ok(None)")
+  }
+
+  // 1b. chain_of stops after 1st zstd.push: Err("station stopping"), 1 push, 1 close, no mark file, no cache.unpacked.
+  let mut uz_stop = false
+  let mut uz_pushes = 0
+  let mut uz_closes = 0
+  let c_uz_stop = builders_core::ShellClient::new(
+    routed=Some(fn(op : String, _args : String, _payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
+      if op == "zstd.open" { return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{\"id\":21}", bytes: None }) }
+      if op == "zstd.push" {
+        uz_pushes += 1
+        uz_stop = true
+        return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{\"whole\":false,\"more\":false}", bytes: Some(line1.to_bytes()) })
+      }
+      if op == "zstd.close" {
+        uz_closes += 1
+        return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{}", bytes: None })
+      }
+      Err(builders_core::shell_error("unexpected " + op))
+    }),
+    stopped=fn() -> Bool { uz_stop },
+    stops_sync=true,
+  )
+  let cache_uz = builders_search::TranscriptCache::new()
+  match builders_search::chain_of(cache_uz, c_uz_stop, "/", [(uz_logical, "claude")], Some(mdir_uz)) {
+    Err(e) => debug_assert(e == "station stopping", "unseekable chain_of err: " + e)
+    Ok(_) => panic("unseekable chain_of must stop after 1st zstd.push")
+  }
+  debug_assert(uz_pushes == 1 && uz_closes == 1, "unseekable chain_of counts: p=" + uz_pushes.to_string() + " c=" + uz_closes.to_string())
+  debug_assert(station_sys::stat_raw(uz_mark).is_none(), "unseekable chain_of must not write mark file")
+  debug_assert(!cache_uz.has_unpacked(), "unseekable chain_of must not populate cache.unpacked")
+
+  // 1c. Normal 2-chunk full decode succeeds and returns expected entries via chain_of + entries_of_checked.
+  let mut ok_pushes = 0
+  let mut ok_closes = 0
+  let c_uz_ok = builders_core::ShellClient::new(
+    routed=Some(fn(op : String, _args : String, _payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
+      if op == "zstd.open" { return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{\"id\":22}", bytes: None }) }
+      if op == "zstd.push" {
+        ok_pushes += 1
+        let json = if ok_pushes == 1 { "{\"whole\":false,\"more\":false}" } else { "{\"whole\":true,\"more\":false}" }
+        let chunk = if ok_pushes == 1 { line1.to_bytes() } else { line2.to_bytes() }
+        return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: json, bytes: Some(chunk) })
+      }
+      if op == "zstd.close" {
+        ok_closes += 1
+        return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{}", bytes: None })
+      }
+      Err(builders_core::shell_error("unexpected " + op))
+    }),
+    stopped=fn() -> Bool { false },
+    stops_sync=true,
+  )
+  let cache_ok = builders_search::TranscriptCache::new()
+  let uz_chain = match builders_search::chain_of(cache_ok, c_uz_ok, "/", [(uz_logical, "claude")], None) {
+    Ok(c) => c
+    Err(e) => panic("unseekable chain_of ok failed: " + e)
+  }
+  debug_assert(ok_pushes == 2 && ok_closes == 1, "unseekable chain_of ok counts")
+  ok_pushes = 0
+  ok_closes = 0
+  let (uz_entries, uz_ok) = builders_search::entries_of_checked(cache_ok, c_uz_ok, "claude", uz_chain, 0.0, 2.0, false)
+  debug_assert(uz_ok && uz_entries.length() == 2, "unseekable entries_of_checked ok: " + uz_entries.length().to_string())
+  debug_assert(ok_pushes == 2 && ok_closes == 1 && cache_ok.has_unpacked(), "unseekable entries_of_checked cached full decode")
+
+  // 1d. Mid-read stop in entries_of_checked -> read_between -> unpack_zstd_stream leaves cache.unpacked empty.
+  let mut mid_stop = false
+  let mut mid_pushes = 0
+  let mut mid_closes = 0
+  let c_uz_mid = builders_core::ShellClient::new(
+    routed=Some(fn(op : String, _args : String, _payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
+      if op == "zstd.open" { return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{\"id\":23}", bytes: None }) }
+      if op == "zstd.push" {
+        mid_pushes += 1
+        mid_stop = true
+        return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{\"whole\":false,\"more\":false}", bytes: Some(line1.to_bytes()) })
+      }
+      if op == "zstd.close" {
+        mid_closes += 1
+        return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{}", bytes: None })
+      }
+      Err(builders_core::shell_error("unexpected " + op))
+    }),
+    stopped=fn() -> Bool { mid_stop },
+    stops_sync=true,
+  )
+  let cache_mid = builders_search::TranscriptCache::new()
+  let (mid_entries, mid_ok) = builders_search::entries_of_checked(cache_mid, c_uz_mid, "claude", uz_chain, 0.0, 2.0, false)
+  debug_assert(!mid_ok && mid_entries.length() == 0, "unseekable entries_of_checked stopped")
+  debug_assert(mid_pushes == 1 && mid_closes == 1 && !cache_mid.has_unpacked(), "unseekable entries_of_checked mid-stop counts/cache")
+
+  // 1e. Truncated frame (whole=false at EOF) returns Err, closes once, and never caches.
+  let mut tr_closes = 0
+  let c_uz_trunc = builders_core::ShellClient::new(
+    routed=Some(fn(op : String, _args : String, _payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
+      if op == "zstd.open" { return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{\"id\":24}", bytes: None }) }
+      if op == "zstd.push" {
+        return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{\"whole\":false,\"more\":false}", bytes: Some(line1.to_bytes()) })
+      }
+      if op == "zstd.close" {
+        tr_closes += 1
+        return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{}", bytes: None })
+      }
+      Err(builders_core::shell_error("unexpected " + op))
+    }),
+    stopped=fn() -> Bool { false },
+    stops_sync=true,
+  )
+  match transcript_io::unpack_zstd_stream(c_uz_trunc, uz_path) {
+    Err(e) => debug_assert(e == "a put-away transcript frame ended early", "truncated err: " + e)
+    Ok(_) => panic("truncated unpack_zstd_stream must return Err")
+  }
+  debug_assert(tr_closes == 1, "truncated unpack_zstd_stream close count")
+  tr_closes = 0
+  let cache_trunc = builders_search::TranscriptCache::new()
+  let (trunc_entries, _trunc_ok) = builders_search::entries_of_checked(cache_trunc, c_uz_trunc, "claude", uz_chain, 0.0, 2.0, false)
+  debug_assert(trunc_entries.length() == 0 && tr_closes == 1 && !cache_trunc.has_unpacked(), "truncated entries_of_checked must not cache")
+
+  // 2. P1(2): Request-level cancel token stops reads without flipping shared IndexStop.
+  let free_reads = IndexStop::new()
+  let db_req = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let req_cancel = host_runtime::CancelToken::new()
+  let mut req_fired = false
+  db_req.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    if rows >= 0 && !req_fired && sql.contains("runtime_session_id") {
+      req_fired = true
+      host_runtime::cancel(req_cancel)
+    }
+  }))
+  match peer_execution_history(db_req, dir, cloud, "ws1", "s1", base_codec::json_obj([]), reads=Some(free_reads), cancel=Some(req_cancel)) {
+    Err(e) => debug_assert(e.message == "request cancelled", "peer_execution_history cancel err: " + e.message)
+    Ok(v) => panic("peer_execution_history must cancel, got: " + field(v, "text"))
+  }
+  debug_assert(req_fired && !free_reads.said(), "peer_execution_history left shared IndexStop live")
+
+  let ch_req : Channel[host_http::Reply] = Channel::new(1)
+  let tool_cancel = host_runtime::CancelToken::new()
+  host_runtime::cancel(tool_cancel)
+  let tool_req = StationTool::{
+    name: "session_history", stop: tool_cancel, data: dir, assets: "", session: "s1", workspace: Some("ws1"),
+    plane: None, upkeep: None, xshare: None, id: "2", args: "{\"chat\":\"s1\"}", done: host_http::Pending::waiting(ch_req), box: None,
+  }
+  match tool_req.run(w, reads=Some(free_reads)) {
+    Err(e) => debug_assert(e == "request cancelled", "StationTool cancel err: " + e)
+    Ok(v) => panic("StationTool must return request cancelled, got: " + v)
+  }
+  debug_assert(!free_reads.said(), "StationTool cancel left shared IndexStop live")
+
+  let plane_req = host_mesh::PlaneInbox::new()
+  let peer_cancel = host_runtime::CancelToken::new()
+  host_runtime::cancel(peer_cancel)
+  PeerRead::{
+    ask: host_mesh::PeerRequest::local("ws1", "st-b", "{\"method\":\"session.read\",\"tool\":\"session_history\",\"args\":{\"chat\":\"s1\"}}", plane_req),
+    data: dir, assets: "", stop: peer_cancel, plane: None, poster_flight: PosterFlight::new(),
+  }.run(w, PeerForwards::new(), reads=Some(free_reads))
+  match plane_req.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => debug_assert(e == "request cancelled", "PeerRead cancel err: " + e)
+    _ => panic("PeerRead must answer request cancelled")
+  }
+  debug_assert(!free_reads.said(), "PeerRead cancel left shared IndexStop live")
+
+  let su_cancel = host_runtime::CancelToken::new()
+  host_runtime::cancel(su_cancel)
+  match session_usage_tool(dir, "s1", stop=Some(free_reads), cancel=Some(su_cancel)) {
+    Err(e) => debug_assert(e == "request cancelled", "session_usage_tool cancel err: " + e)
+    Ok(v) => panic("session_usage_tool must cancel, got: " + v)
+  }
+  let su_mid_cancel = host_runtime::CancelToken::new()
+  let mut su_fired = false
+  db_req.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    if rows >= 0 && !su_fired {
+      su_fired = true
+      host_runtime::cancel(su_mid_cancel)
+    }
+  }))
+  match session_usage_on(db_req, dir, "s1", Some(free_reads), cancel=Some(su_mid_cancel)) {
+    Err(e) => debug_assert(e == "request cancelled", "session_usage_on cancel err: " + e)
+    Ok(v) => panic("session_usage_on must cancel, got: " + v)
+  }
+  debug_assert(su_fired && !free_reads.said(), "session_usage_on cancel left shared IndexStop live")
+  db_req.close()
+
+  // load_catalog_into_reader_state skips read/parse when cancelled.
+  let cat = "{\"models\":{\"custom-catalog-model\":{\"cost\":{\"input\":5.0,\"output\":20.0,\"cacheRead\":0.5}}}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", cat.to_bytes()), "write model-catalog.json")
+  let st_cancelled = readops_core::ReaderState::new(builders_core::ShellClient::new(stopped=fn() -> Bool { true }, stops_sync=true), "/")
+  load_catalog_into_reader_state(st_cancelled, dir)
+  debug_assert(readops_local::price(st_cancelled, "custom-catalog-model").is_none(), "cancelled catalog load must skip")
+  let st_live = readops_core::ReaderState::new(builders_core::ShellClient::new(stops_sync=true), "/")
+  load_catalog_into_reader_state(st_live, dir)
+  debug_assert(readops_local::price(st_live, "custom-catalog-model").is_some(), "live catalog load must succeed")
+
+  // 3. P2: readops_local::timeline preserves 404 station.refused.chat.gone even when stop fires during lookup.
+  let db_404 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut stop_404 = false
+  db_404.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    if rows >= 0 { stop_404 = true }
+  }))
+  let st_404 = readops_core::ReaderState::new(builders_core::ShellClient::new(stopped=fn() -> Bool { stop_404 }, stops_sync=true), "/")
+  let q_404 = base_codec::json_obj([("args", base_codec::json_obj([
+    ("key", base_codec::json_str("no-such-session")), ("before", base_codec::json_str("10")), ("limit", base_codec::json_str("10")),
+  ]))])
+  match readops_local::timeline(db_404, st_404, dir, q_404) {
+    Err(readops_core::ReadError::RefusedCoded(404, msg, code)) => {
+      debug_assert(field(code, "key") == "station.refused.chat.gone" && msg.contains("no-such-session"), "404 code: " + sql_db::stringify_json(code))
+    }
+    Err(e) => panic("expected coded 404, got: " + readops_core::read_error_message(e))
+    Ok(_) => panic("expected coded 404 for unknown session")
+  }
+  db_404.close()
+
+  uc_rm_rf(dir)
+}
