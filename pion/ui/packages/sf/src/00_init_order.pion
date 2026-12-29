@@ -4403,6 +4403,7 @@ let opaque_layer_stacks : ui::WindowSlot[Array[Int]] = ui::WindowSlot::new(fn() 
 
 // origin: presenters.mbt:357:1:33:45
 let presented_last : signals::Ref[Int] = signals::ref_new(0)
+let presented_last_window : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: presenters.mbt:365:1:71:83
 let presented_said : signals::Ref[signals::Signal[Array[(Int, Bool, Bool)]]] = signals::ref_new(presented_said_new())
@@ -8658,6 +8659,7 @@ let window_hover_root : signals::Ref[Option[(view::View, String)]] = signals::re
 // origin: presented_windows.mbt:6:1:9:49
 let init_presented_windows : Unit = {
   ui::window_kept_ref(presented_now, fn() { [] })
+  ui::window_kept_ref(presented_last_window, fn() { 0 })
   ui::window_kept_ref(presented_said, presented_said_new)
   ui::window_kept_map(presented_items_said)
   ui::window_kept_map(took_place)

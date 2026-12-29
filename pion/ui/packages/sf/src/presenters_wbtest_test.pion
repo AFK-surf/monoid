@@ -2388,3 +2388,86 @@ test "a menu without cascading adds one level per choice and pops just that leve
     dismissed_now(p.serial)
   }
 }
+
+///|
+test "last_presented_in tracks overlays per window, keeps serial across menu close, and returns 0 after window close" {
+  presenters_reset()
+  let t = ui::Tester::tree(fn(root) {
+    presented_nodes(root, loc="src/controls/presenters_wbtest_test.pion@ui")
+  }, w=900.0, h=640.0, windows_beside=true, theme=ui_theme_now, platform=3, loc="src/controls/presenters_wbtest_test.pion:last_in@ui")
+  t.check_looks(false)
+  ui::set_window_tree(fn(_, _) {
+    fn(root) {
+      presented_nodes(root, loc="src/controls/presenters_wbtest_test.pion@ui")
+    }
+  })
+  t.set_window_beside_size(1, 520.0, 480.0)
+  menu([Some(menu_item_of("Main item", fn() { }))], from=at_point(20.0, 20.0))
+  t.run_for(ui::move_most_ms)
+  let main_serial = last_presented_in(0)
+  if main_serial <= 0 {
+    panic("expected positive main serial, got \{main_serial}")
+  }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms * 2.0)
+  if last_presented_in(0) != main_serial {
+    panic("closing main menu must keep last_presented_in(0)==\{main_serial}, got \{last_presented_in(0)}")
+  }
+  for i in 0..<8 {
+    let child = ui::window_open_here("ephemeral-\{i}")
+    if child <= 0 {
+      panic("failed to open child window \{i}")
+    }
+    t.run_for(ui::move_most_ms)
+    t.in_window(child, fn() {
+      menu([Some(menu_item_of("Child item", fn() { }))], from=at_point(20.0, 20.0))
+    })
+    t.run_for(ui::move_most_ms)
+    let child_serial = last_presented_in(child)
+    if child_serial <= 0 || child_serial == main_serial {
+      panic("expected distinct positive serial for child \{child}, got \{child_serial} (main=\{main_serial})")
+    }
+    if last_presented_in(0) != main_serial {
+      panic("child overlay overwrote main window serial: expected \{main_serial}, got \{last_presented_in(0)}")
+    }
+    t.in_window(child, fn() { t.key(ui::key_escape) })
+    t.run_for(ui::move_most_ms * 2.0)
+    if last_presented_in(child) != child_serial {
+      panic("closing child menu must keep last_presented_in(\{child})==\{child_serial}, got \{last_presented_in(child)}")
+    }
+    t.close_window_beside(child)
+    t.run_for(ui::move_most_ms)
+    if last_presented_in(child) != 0 {
+      panic("closed child window must return last_presented_in(\{child})==0, got \{last_presented_in(child)}")
+    }
+    if last_presented_in(0) != main_serial {
+      panic("closing child window altered main serial: expected \{main_serial}, got \{last_presented_in(0)}")
+    }
+  }
+  // Verify menu_push_level updates only the owning window's last_presented_in.
+  let c2 = ui::window_open_here("submenu-check")
+  t.run_for(ui::move_most_ms)
+  t.in_window(c2, fn() {
+    menu([Some(menu_item_of("Sub", further=true, fn() {
+      menu([Some(menu_item_of("Leaf", fn() { }))], from=at_point(40.0, 20.0))
+    }))], from=at_point(20.0, 20.0))
+  })
+  t.run_for(ui::move_most_ms)
+  let c2_serial = last_presented_in(c2)
+  menu([Some(menu_item_of("Main2", fn() { }))], from=at_point(20.0, 20.0))
+  t.run_for(ui::move_most_ms)
+  let main2 = last_presented_in(0)
+  t.in_window(c2, fn() { t.tap_text("Sub") })
+  t.run_for(ui::move_most_ms)
+  if last_presented_in(c2) != c2_serial || last_presented_in(0) != main2 {
+    panic("menu_push_level cross-talk: c2=\{last_presented_in(c2)} (want \{c2_serial}), main=\{last_presented_in(0)} (want \{main2})")
+  }
+  t.close_window_beside(c2)
+  t.run_for(ui::move_most_ms)
+  if last_presented_in(c2) != 0 || last_presented_in(0) != main2 {
+    panic("after closing c2: c2=\{last_presented_in(c2)} (want 0), main=\{last_presented_in(0)} (want \{main2})")
+  }
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+  presenters_reset()
+}

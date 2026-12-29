@@ -1126,6 +1126,9 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     self.choose.records_by_topic.remove(key)
     self.made.topic_gone(key)
     if topic.name == "project" || topic.name == "projects" || topic.name == "tags" { self.rows_memo.forget_projects() }
+    if topic.name == "pick" && topic.param("summary") is Some(base_codec::Json::Bool(true)) {
+      self.choose.summary_other_deps.remove(choose_pick_key(topic_text(topic, "station"), topic_text(topic, "of")))
+    }
   }
   if topic.name == "profilesOverview" { self.profiles_overview_hidden(topic) }
   if topic.name == "profiles" { self.profile_rows_hidden(topic) }

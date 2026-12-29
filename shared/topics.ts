@@ -131,7 +131,7 @@ export const TOPICS = {
   /// them (cc_ws_records.pion).
   wsRecords: { workspace: S, kinds: ["string", "def"] },
   shareIn: { scope: S, source: S, query: ["string", "def"] },
-  pick: { station: S, of: S },
+  pick: { station: S, of: S, summary: ["bool", "skipFalse"] },
   chatJobs: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], compact: ["bool", "skipFalse"], summary: ["bool", "skipFalse"] },
   chatGpus: { station: S, thread: ["u64", "opt"], session: ["string", "opt"] },
   chatLetters: { station: S, thread: ["u64", "req"] },

@@ -8,9 +8,10 @@ import "view"
 // panel waiting for its `pick` (sfpages' model_triple), an account's page waiting for what it shows
 // (account_open.mbt), the add page's choice of station waiting for that station's flow (sfpages new_profile.mbt).
 // The rule held here, once for all of them: such a press waits
-// only while what it was pressed in stays as it was (the page on top's stay, Nav::top_stay: the page not left, the
-// workspace not switched; a window of its own's page, lone_shown, no other put in its place; and nothing else put up by
-// the presenters since, last_presented), and lets go of what it
+// only while what it was pressed in stays as it was (for a host or standalone workspace window, the page on top's stay,
+// Nav::top_stay: the page not left, the workspace not switched; for an independent page window whose `lone_shown` is
+// Some(_), only its own `lone_shown`, never subscribing to the shared host `app.nav`; and nothing else put up by the
+// presenters in its own window since, last_presented_in), and lets go of what it
 // asked when it stops waiting without opening anything. Once answered while it is so, it does what it waited for, in
 // the frame the answer comes, or at once where it is answered already. Pressed as a menu's item, the menu stays open as
 // it was while it waits (@sf.choice_held), and what it opens comes in its place, a level of it, as one opened at once
@@ -149,7 +150,7 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
     let_go: let_go,
     stay: signals::untracked(fn() { app.nav.top_stay() }),
     alone: lone_shown.v.untracked(),
-    shown: sf::last_presented(),
+    shown: sf::last_presented_in(wid),
     wid: wid,
     did: did,
     dgen: dgen,
@@ -313,10 +314,17 @@ fn PressWait::answered(self : PressWait) -> Unit {
 }
 
 ///|
-/// Whether what it was pressed in is as it was then (its `stay`, `alone`, `shown`), but for the menu it holds
-/// (PressWait::still).
+/// Whether what it was pressed in is as it was then (its `alone` for an independent page window without reading the
+/// shared host `app.nav.top_stay()`, or `stay` and `alone` otherwise, plus `shown` in its own window), but for the
+/// menu it holds (PressWait::still).
 fn PressWait::still_pressed(self : PressWait) -> Bool {
-  self.in_origin(false, fn() { app.nav.top_stay() == self.stay && lone_shown.v.get() == self.alone && sf::last_presented() == self.shown })
+  self.in_origin(false, fn() {
+    let page_same = match self.alone {
+      Some(_) => lone_shown.v.get() == self.alone
+      Option::None => app.nav.top_stay() == self.stay && lone_shown.v.get() == self.alone
+    }
+    page_same && sf::last_presented_in(self.wid) == self.shown
+  })
 }
 
 ///|

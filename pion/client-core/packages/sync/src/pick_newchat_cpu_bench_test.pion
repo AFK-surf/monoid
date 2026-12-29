@@ -483,6 +483,46 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
   }
   pnb_say("3b-pick-s1-warm", pick_s1_warm, extra="bytes=" + pick_s1_bytes.to_string() + " hash=" + pick_s1_hash)
 
+  // 3b-sum) evaluate_pick_topic(of="session:s1", summary=true) cold & warm
+  let pick_s1_sum_topic = protocol::Topic::{
+    name: "pick",
+    params: [("station", base_codec::json_str(addr)), ("of", base_codec::json_str("session:s1")), ("summary", base_codec::json_bool(true))],
+  }
+  let pick_s1_sum_key = protocol::topic_key(pick_s1_sum_topic)
+  let pick_s1_sum_cold : Array[Int64] = []
+  let mut pick_s1_sum_bytes = 0
+  let mut pick_s1_sum_hash = ""
+  for _r in 0..<rounds {
+    core.choose.models_made.clear()
+    core.pick_forget(pick_s1_sum_key)
+    let t = clock_monotonic_us()
+    let ev = core.evaluate_pick_topic(22L, pick_s1_sum_topic)
+    pick_s1_sum_cold.push(clock_monotonic_us() - t)
+    match ev {
+      Some(protocol::CoreEvent::Value(_, v, _)) => {
+        let s = base_codec::json_stringify(v)
+        pick_s1_sum_bytes = s.to_bytes().length()
+        pick_s1_sum_hash = crypto::sha256_hex(s.to_bytes())
+      }
+      _ => panic("pick cpu bench: session:s1 summary cold failed")
+    }
+  }
+  pnb_say("3b-sum-pick-s1-cold", pick_s1_sum_cold, extra="bytes=" + pick_s1_sum_bytes.to_string() + " hash=" + pick_s1_sum_hash)
+
+  let pick_s1_sum_warm : Array[Int64] = []
+  for _r in 0..<rounds {
+    core.pick_forget(pick_s1_sum_key)
+    let t = clock_monotonic_us()
+    let ev = core.evaluate_pick_topic(23L, pick_s1_sum_topic)
+    pick_s1_sum_warm.push(clock_monotonic_us() - t)
+    match ev {
+      Some(protocol::CoreEvent::Value(_, warm, _)) => ch_must(crypto::sha256_hex(base_codec::json_stringify(warm).to_bytes()) == pick_s1_sum_hash, "warm summary pick parity")
+      _ => panic("pick cpu bench: session:s1 summary warm failed")
+    }
+  }
+  pnb_say("3b-sum-pick-s1-warm", pick_s1_sum_warm, extra="bytes=" + pick_s1_sum_bytes.to_string() + " hash=" + pick_s1_sum_hash)
+  ch_must(pick_s1_sum_bytes < 2048, "summary pick payload must be < 2048 bytes, got " + pick_s1_sum_bytes.to_string())
+
   // 3c) Stage breakdown for warm evaluate_pick_topic(of="session:s1")
   let st_now : Array[Int64] = []
   let st_ov_ix : Array[Int64] = []
