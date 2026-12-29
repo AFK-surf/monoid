@@ -420,6 +420,7 @@ test "Missing local transcript chunk emits non-PII branch diagnostics, stepped/r
   logs.clear()
   let b2 = rig.write_batch(3L, 3L, "diag-b2", 128)
   let state_s = s3_keeping_new(s3.retry_gate, "w1", target, "id-w9a-step", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  state_s.committed_since_boot = true // Steady-state post-boot stepped log and pin retention.
   let h_s1 = station_replica::Head::{ ..test_head(3L, [b0, b1, b2], Map::new()), transcript_files: Some(tf) }
   let h_s2 = station_replica::Head::{ ..test_head(4L, [b0, b1, b2], Map::new()), transcript_files: Some(tf) }
   let h_s2_stamps = base_codec::json_obj([(slot, base_codec::json_str(stamp))])

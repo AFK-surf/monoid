@@ -333,6 +333,7 @@ test "multi-round cold slicing yields twice with zero log/head PUTs and commits 
   let handle = rw3_make_handle(rig.root)
   let s3 = handle.s3
   let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-sl2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  state.committed_since_boot = true // Wave 10L-1 gates cold inv_yield; exercise steady-state multi-round slicing here.
   let base_send = rig.bucket.send(rig.target.bucket)
   let pack_gets : Map[String, Int] = Map::new()
   let mut log_puts = 0

@@ -550,6 +550,7 @@ fn s3_finish_stepped(
   if state.step_window_start_mono_ms < 0L && now_mono_ms >= 0L { state.step_window_start_mono_ms = now_mono_ms }
   state.step_yields += 1
   if stats.made_progress() { state.zero_progress_yields = 0 } else { state.zero_progress_yields += 1 }
+  if stats.commit_count > 0 || stats.made_progress() { state.committed_since_boot = true }
   s3_log_stepped(log_err, target_id, state.step_yields, elapsed_ms, stats=Some(stats), now_mono_ms=now_mono_ms, final_exit=true)
   state.live = None
   state.known = None

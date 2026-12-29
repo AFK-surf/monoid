@@ -179,6 +179,7 @@ test "verified_packs persists on cancel and inv_yield (stepped)" (w : World) {
     s3_y.pending.with_lock(fn(p) { p.push(base_codec::json_stringify(pending_doc)) })
     let mut yielded = false
     let state_y1 = s3_keeping_new(s3_y.retry_gate, "w1", target_y, "vp-y1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    state_y1.committed_since_boot = true // Steady-state post-boot inv_yield persistence.
     s3_y.sync(
       Some(w), rig_y.root, exports, host_runtime::CancelToken::new(), head_y1, target_y, state_y1,
       slot_y, 0.0, UploadPace::new(), stamp=stamp_y, send=Some(rig_y.bucket.send(target_y.bucket)),
