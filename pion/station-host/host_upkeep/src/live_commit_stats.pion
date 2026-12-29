@@ -1,3 +1,5 @@
+import "station_replica"
+
 // Mutually exclusive timing breakdown for `live_publish_commit` slow-lock logs.
 struct LiveCommitStats {
   mut contended : Bool
@@ -8,6 +10,7 @@ struct LiveCommitStats {
   mut logs_ms : Int64
   mut sweep_ms : Int64
   mut head_ms : Int64
+  mut post_head_ms : Int64
   mut cat : Option[Catalog]
 }
 
@@ -21,6 +24,7 @@ fn LiveCommitStats::new() -> LiveCommitStats {
     logs_ms: 0L,
     sweep_ms: 0L,
     head_ms: 0L,
+    post_head_ms: 0L,
     cat: None,
   }
 }
@@ -34,7 +38,8 @@ fn LiveCommitStats::detail(self : LiveCommitStats) -> String {
   " adopt_ms=" + self.adopt_ms.to_string() +
   " logs_ms=" + self.logs_ms.to_string() +
   " sweep_ms=" + self.sweep_ms.to_string() +
-  " head_ms=" + self.head_ms.to_string() + tail
+  " head_ms=" + self.head_ms.to_string() +
+  " post_head_ms=" + self.post_head_ms.to_string() + tail
 }
 
 fn live_cs_lap(cs : Option[LiveCommitStats], seg : Int, t0 : Int64) -> Int64 {
@@ -68,4 +73,30 @@ fn live_cs_settle_exit(cs : Option[LiveCommitStats], seg_kind : Int, t_enter : I
     let _ = live_cs_lap(cs, seg_kind, t_seg)
   }
   if let Some(s) = cs { s.pre_head_ms = clock_monotonic_us() / 1000L - t_enter }
+}
+
+fn live_run_or_defer(post_commit_out : Option[Array[() -> Unit]], f : () -> Unit) -> Unit {
+  match post_commit_out { Some(out) => out.push(f); None => f() }
+}
+
+fn live_post_head_finish(
+  record : Bool, verified_packs : Option[LiveVerifiedPacks],
+  adopted_bundles : Array[(LiveStagedBundle, Array[String])],
+  target : station_replica::NormalizedS3Target, ws : String, origin : String,
+  sweep_seq : Int, sweep_skip : Bool, plan : LivePlan, inv : LiveInventory,
+  cat : Catalog, contended : Bool, obj_swept : Bool, keep_step : Bool,
+  tf : Map[String, Int64], stager : LiveStagedPass, proven : Map[String, Bool],
+  on_landed : (Array[String]) -> Unit, on_released : (Array[String]) -> Unit,
+  notify_landed : Bool, carry : LiveCarry, carry_mode : Int,
+  now_mono_ms : () -> Int64,
+) -> Unit {
+  if record {
+    live_record_committed_packs(verified_packs, adopted_bundles, target, ws, origin, sweep_seq, sweep_skip, now_mono_ms)
+    live_update_step_reuse(verified_packs, plan, inv.present, cat, contended, obj_swept, keep_step, now_mono_ms)
+  }
+  for hash in inv.present.keys() { if !cat.released.contains("c:" + hash) { proven.set(hash, true) } }
+  if notify_landed { on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written)) }
+  on_released(live_released_chunks(cat, inv))
+  if carry_mode == 1 { carry.cas.clear(); carry.bundle_entries.clear(); carry.bundles.clear() }
+  else if carry_mode == 2 { carry.clear() }
 }
