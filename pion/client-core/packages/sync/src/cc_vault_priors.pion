@@ -523,7 +523,7 @@ fn vault_gone(p : base_codec::Json, cur : base_codec::Json) -> Bool {
 
 /// Trigger automatic deadlock-free convergence rekey (§3.5) in a forked task.
 fn ClientCore::vault_converge_epochs_soon(self : ClientCore, ws : String) -> Unit {
-  if !self.vault_able() || !self.can_read_workspace(ws) { return }
+  if !self.vault_able() || !self.can_read_workspace(ws) || self.vault.recovering_ws.contains(ws) { return }
   match self.vault_held(ws) {
     Ok(x) => {
       let h = VaultHeldEdit::of(x)
@@ -596,11 +596,9 @@ fn ClientCore::vault_converge_target_epoch(
     return None
   }
   if max_epoch - cur_epoch > 1024L {
-    let _ = ws
     return None
   }
   if max_epoch >= VAULT_MAX_SAFE_INT || vj_num(cur, "seq") >= VAULT_MAX_SAFE_INT {
-    let _ = ws
     return None
   }
   Some((max_epoch + 1L, triggers))
@@ -693,13 +691,13 @@ fn ClientCore::vault_converge_one_k(self : ClientCore, ws : String, vid : String
     self.vault.converging_dirty.set(ckey, true)
     return
   }
-  if !self.vault_cap_ok(cap, epoch) {
+  if !self.vault_cap_ok(cap, epoch) || self.vault.recovering_ws.contains(ws) {
     self.vault_converge_clear(ckey)
     return
   }
   self.vault.converging_active.set(ckey, true)
   self.vault_giving_k(ws, vid, fn(end : () -> Unit) -> Unit {
-    if !self.vault_cap_ok(cap, epoch) {
+    if !self.vault_cap_ok(cap, epoch) || self.vault.recovering_ws.contains(ws) {
       self.vault_converge_clear(ckey)
       end()
       return
@@ -757,7 +755,7 @@ fn ClientCore::vault_converge_one_k(self : ClientCore, ws : String, vid : String
     }
     let next_seq = vj_num(cur, "seq") + 1L
     let build_and_send = fn(local_rec : Array[(String, String)]) -> Unit {
-      if !self.vault_cap_ok(cap, epoch) {
+      if !self.vault_cap_ok(cap, epoch) || self.vault.recovering_ws.contains(ws) {
         self.vault_converge_clear(ckey)
         end()
         return
@@ -975,6 +973,7 @@ fn ClientCore::vault_converge_send_copy_s1(self : ClientCore, s : ConvergeSend, 
     (s.on_done)(false, false, "")
     return
   }
+  if self.vault_converge_abort_recovering(s) { return }
   let st = s.s1_list[idx]
   let addr = s.ws + "/" + st
   let sent = self.vault_send(addr, "PUT", "/vault/vaults?copy=1", s.next, fn(code : Int, said : base_codec::Json) -> Unit {
@@ -998,14 +997,14 @@ fn ClientCore::vault_converge_send_copy_s1(self : ClientCore, s : ConvergeSend, 
       self.vault_converge_send_copy_s1(s, idx + 1)
     }
   }, on_drop=fn() -> Unit {
-    if self.vault_cap_ok(s.cap, s.epoch) {
+    if self.vault_cap_ok(s.cap, s.epoch) && !self.vault.recovering_ws.contains(s.ws) {
       self.vault_converge_send_copy_s1(s, idx + 1)
     } else {
       vault_core::zero_bytes(s.new_key)
       self.vault_converge_clear(s.ckey)
       (s.end)()
     }
-  }, may=fn() -> Bool { self.vault_cap_ok(s.cap, s.epoch) })
+  }, may=fn() -> Bool { self.vault_cap_ok(s.cap, s.epoch) && !self.vault.recovering_ws.contains(s.ws) })
   if !sent { self.vault_converge_send_copy_s1(s, idx + 1) }
 }
 
@@ -1014,6 +1013,7 @@ fn ClientCore::vault_converge_send_normal_s2(self : ClientCore, s : ConvergeSend
     self.vault_converge_send_copy_s1(s, 0)
     return
   }
+  if self.vault_converge_abort_recovering(s) { return }
   let st = s.s2_list[idx]
   let addr = s.ws + "/" + st
   let sent = self.vault_send(addr, "PUT", "/vault/vaults", s.next, fn(code : Int, said : base_codec::Json) -> Unit {
@@ -1037,14 +1037,14 @@ fn ClientCore::vault_converge_send_normal_s2(self : ClientCore, s : ConvergeSend
       self.vault_converge_send_normal_s2(s, idx + 1)
     }
   }, on_drop=fn() -> Unit {
-    if self.vault_cap_ok(s.cap, s.epoch) {
+    if self.vault_cap_ok(s.cap, s.epoch) && !self.vault.recovering_ws.contains(s.ws) {
       self.vault_converge_send_normal_s2(s, idx + 1)
     } else {
       vault_core::zero_bytes(s.new_key)
       self.vault_converge_clear(s.ckey)
       (s.end)()
     }
-  }, may=fn() -> Bool { self.vault_cap_ok(s.cap, s.epoch) })
+  }, may=fn() -> Bool { self.vault_cap_ok(s.cap, s.epoch) && !self.vault.recovering_ws.contains(s.ws) })
   if !sent { self.vault_converge_send_normal_s2(s, idx + 1) }
 }
 
@@ -1485,6 +1485,7 @@ fn ClientCore::vault_open_priors_unlocked_k(
     })
     return
   }
+  self.vault_touch_if_recovery_prior(ws, lock, h, v, device, pub_box)
   vault_core::zero_bytes(priv_key)
   if !any_box_match {
     k(Err(no_key))

@@ -645,7 +645,7 @@ test "what is kept on the device is read fail-closed and written back as the Typ
   }
   let sig = "{\"key\":\"" + signer_id() + "\",\"alg\":\"Ed25519\",\"sig\":\"" + rep("ab", 64) + "\"}"
   let v1 = "{\"v\":1,\"ws\":\"ws1\",\"id\":\"v1\",\"seq\":2,\"owner\":\"lin@example.com\",\"name\":\"V\",\"members\":[\"lin@example.com\"],\"epoch\":3,\"keys\":[],\"at\":5,\"sig\":" + sig + ",\"lasts\":\"hour\",\"laterField\":{\"x\":1}}"
-  let kept = "{\"vaults\":{\"v1\":" + v1 + "},\"keeps\":[\"st1\"],\"future\":{\"x\":1,\"big\":12345678901234567890,\"f\":1.50},\"on\":{\"v1\":{\"st1\":{\"seq\":2,\"items\":{\"i\":1}}}},\"pendingPersonRecovery\":[{\"wsTag\":\"t\",\"root\":\"r\",\"pub\":\"p\",\"sig\":\"s\"}],\"reanchorBefore\":{\"v1\":{\"3\":" + v1 + "}},\"x\":{\"$__pion_num__\":\"Inf\"}}"
+  let kept = "{\"vaults\":{\"v1\":" + v1 + "},\"keeps\":[\"st1\"],\"future\":{\"x\":1,\"big\":12345678901234567890,\"f\":1.50},\"on\":{\"v1\":{\"st1\":{\"seq\":2,\"items\":{\"i\":1}}}},\"pendingPersonRecovery\":[{\"wsTag\":\"t\",\"root\":\"r\",\"pub\":\"p\",\"sig\":\"s\"}],\"reanchorBefore\":{\"v1\":{\"3\":" + v1 + "}},\"incompleteWordRecovery\":{\"v1\":true},\"recoveredByWords\":{\"v1\":true},\"saveFailedStations\":{\"st1\":true},\"unrecoverableReanchor\":{\"v1\":{\"i_old\":2}},\"unrecoverableSigs\":{\"v1\":{\"i_old\":\"abc\"}},\"x\":{\"$__pion_num__\":\"Inf\"}}"
   let h = match held_of("ws1", Some(kept)) {
     Ok(h) => h
     Err(e) => panic(e.to_string())
@@ -657,7 +657,7 @@ test "what is kept on the device is read fail-closed and written back as the Typ
   vc_must(h.text() == kept && h2.text() != kept, "a copy")
   for bad in [
     "{", "[1]", "\"x\"", "null", "{\"vaults\":[]}", "{\"keeps\":[1]}", "{\"hidden\":{\"d\":\"x\"}}", "{\"pendingPersonRecovery\":[{\"wsTag\":\"t\"}]}",
-    "{\"reanchorBefore\":{\"v1\":{\"3\":1}}}", "{\"incompleteReanchor\":{\"v1\":1}}", "{\"unrecoverableReanchor\":{\"v1\":{\"i\":\"x\"}}}",
+    "{\"reanchorBefore\":{\"v1\":{\"3\":1}}}", "{\"incompleteReanchor\":{\"v1\":1}}", "{\"incompleteWordRecovery\":{\"v1\":1}}", "{\"recoveredByWords\":{\"v1\":1}}", "{\"saveFailedStations\":{\"st1\":1}}", "{\"unrecoverableReanchor\":{\"v1\":{\"i\":\"x\"}}}", "{\"unrecoverableReanchor\":{\"v1\":{\"i\":{\"version\":1,\"sig\":\"s\"}}}}", "{\"unrecoverableSigs\":{\"v1\":{\"i\":1}}}", "{\"unrecoverableSigs\":{\"v1\":\"s\"}}",
     "{\"vaults\":{\"v1\":{}}}", "{\"vaults\":{\"v1\":" + swap_text(v1, "\"seq\":2", "\"seq\":\"2\"") + "}}",
     "{\"vaults\":{\"v1\":" + swap_text(v1, "\"v\":1", "\"v\":2") + "}}", "{\"vaults\":{\"v1\":" + swap_text(v1, "\"ws\":\"ws1\"", "\"ws\":\"ws2\"") + "}}",
     "{\"vaults\":{\"v2\":" + v1 + "}}", "{\"vaults\":{\"v1\":" + swap_text(v1, sig, "{}") + "}}", "{\"later\":{\"v1\":" + swap_text(v1, sig, "{}") + "}}",

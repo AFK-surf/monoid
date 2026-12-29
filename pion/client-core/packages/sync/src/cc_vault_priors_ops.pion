@@ -405,14 +405,13 @@ fn ClientCore::vault_snapshot_carry_allowed(self : ClientCore, ws : String, only
   }
 }
 
-/// Clear stale `unrecoverableReanchor` markers across any vault that genuinely gained a new prior sig in `written`.
-/// Steady-state writes that do not add a prior sig perform zero DB reads and zero writes.
-fn ClientCore::vault_clear_unrec_for_new_priors(self : ClientCore, ws : String, old_h : vault_core::VaultHeld, new_h : vault_core::VaultHeld) -> Unit {
+/// Clear stale `unrecoverableReanchor` / `unrecoverableSigs` in place inside `vault_change` for any vault that
+/// genuinely gained a new prior sig compared with `old_h`. Steady-state writes perform zero DB reads and zero edits.
+fn ClientCore::vault_clear_unrec_in_edit(self : ClientCore, ws : String, old_h : vault_core::VaultHeld, e : VaultHeldEdit) -> Unit {
   let old_e = VaultHeldEdit::of(old_h)
-  let new_e = VaultHeldEdit::of(new_h)
-  for f in new_e.map("priors") {
+  for f in e.map("priors") {
     let vid = f.0
-    if new_e.get_in("unrecoverableReanchor", vid).is_none() { continue }
+    if e.get_in("unrecoverableReanchor", vid).is_none() { continue }
     let old_ps = vj_fields(old_e.get_in("priors", vid))
     let added_epochs : Array[Int64] = []
     for pe in vj_fields(Some(f.1)) {
@@ -422,32 +421,165 @@ fn ClientCore::vault_clear_unrec_for_new_priors(self : ClientCore, ws : String, 
       }
     }
     if added_epochs.length() == 0 { continue }
-    let items = match self.vault_items(ws, vid) {
-      Ok(xs) => xs
-      Err(_) => continue
-    }
-    let unrec = vj_fields(new_e.get_in("unrecoverableReanchor", vid))
-    let next_unrec : Array[(String, base_codec::Json)] = []
-    let mut cleared = false
-    for u in unrec {
-      let mut item_ep : Option[Int64] = None
-      for it in items {
-        if it.0 == u.0 && !vj_true(it.1, "deleted") {
-          item_ep = Some(vj_num(it.1, "epoch"))
-          break
+    match self.vault_items(ws, vid) {
+      Err(_) => {
+        e.set_in("unrecoverableReanchor", vid, None)
+        e.set_in("unrecoverableSigs", vid, None)
+      }
+      Ok(items) => {
+        let unrec = vj_fields(e.get_in("unrecoverableReanchor", vid))
+        let next_unrec : Array[(String, base_codec::Json)] = []
+        let cleared_ids : Array[String] = []
+        for u in unrec {
+          let mut item_ep : Option[Int64] = None
+          for it in items {
+            if it.0 == u.0 && !vj_true(it.1, "deleted") {
+              item_ep = Some(vj_num(it.1, "epoch"))
+              break
+            }
+          }
+          match item_ep {
+            Some(ep) if added_epochs.contains(ep) => cleared_ids.push(u.0)
+            _ => next_unrec.push(u)
+          }
+        }
+        if cleared_ids.length() > 0 {
+          e.set_in("unrecoverableReanchor", vid, if next_unrec.length() > 0 { Some(base_codec::json_obj(next_unrec)) } else { None })
+          let next_sigs : Array[(String, base_codec::Json)] = []
+          for s in vj_fields(e.get_in("unrecoverableSigs", vid)) {
+            if !cleared_ids.contains(s.0) { next_sigs.push(s) }
+          }
+          e.set_in("unrecoverableSigs", vid, if next_sigs.length() > 0 { Some(base_codec::json_obj(next_sigs)) } else { None })
         }
       }
-      match item_ep {
-        Some(ep) if added_epochs.contains(ep) => cleared = true
-        _ => next_unrec.push(u)
-      }
-    }
-    if cleared {
-      let _ = self.vault_change(ws, fn(hh : VaultHeldEdit) -> Unit {
-        hh.set_in("unrecoverableReanchor", vid, if next_unrec.length() > 0 { Some(base_codec::json_obj(next_unrec)) } else { None })
-      })
     }
   }
+}
+
+/// Abort an unsent background convergence PUT while recovery owns `s.ws`.
+fn ClientCore::vault_converge_abort_recovering(self : ClientCore, s : ConvergeSend) -> Bool {
+  if !self.vault.recovering_ws.contains(s.ws) {
+    return false
+  }
+  vault_core::zero_bytes(s.new_key)
+  self.vault_converge_clear(s.ckey)
+  (s.end)()
+  true
+}
+
+/// Persist any in-memory save-failed stations belonging to `ws` (and still in `ws`) into `saveFailedStations`.
+fn ClientCore::vault_flush_save_failed_into(self : ClientCore, ws : String, h : VaultHeldEdit) -> Unit {
+  let prefix = ws + "/"
+  for sid in self.vault_station_ids(ws) {
+    if self.vault.station_save_failed.get(prefix + sid) == Some(true) {
+      match h.get_in("saveFailedStations", sid) {
+        Some(base_codec::Json::Bool(true)) => ()
+        _ => h.set_in("saveFailedStations", sid, Some(base_codec::json_bool(true)))
+      }
+    }
+  }
+}
+
+/// `vault_id`'s items read of every station holding it and every other reachable non-refused one, one after the other;
+/// with `require_primary`, a failure of the primary fails it; else that is `(false, [])`. Returns failed non-primary
+/// station IDs (excluding `vault_unknown`). What the call was asked under moving fails it, whichever.
+fn ClientCore::vault_read_all_items_sids_k(
+  self : ClientCore,
+  ws : String,
+  vault_id : String,
+  require_primary : Bool,
+  k : (Result[(Bool, Array[String]), protocol::CoreError]) -> Unit,
+) -> Unit {
+  let hosts = self.vault_write_hosts(ws, vault_id)
+  if hosts.length() == 0 {
+    k(Ok((true, [])))
+    return
+  }
+  let primary = hosts[0]
+  self.vault_read_items_r_k(ws + "/" + primary, vault_id, fn(first : Result[Unit, protocol::CoreError]) -> Unit {
+    match first {
+      Err(e) => {
+        k(if require_primary || vault_rec_ended(e) { Err(e) } else { Ok((false, [])) })
+        return
+      }
+      Ok(_) => ()
+    }
+    let online : Array[String] = []
+    match self.vault_ws_view(ws) {
+      Some(view) => {
+        for st in vj_arr(base_codec::json_get(view, "stations")) {
+          match base_codec::json_get(st, "online") {
+            Some(base_codec::Json::Bool(true)) => match vj_field(st, "id") { Some(s) => online.push(s); None => () }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+    let extra : Array[String] = []
+    for i in 1..<hosts.length() {
+      if hosts[i] != primary && !extra.contains(hosts[i]) {
+        extra.push(hosts[i])
+      }
+    }
+    for s in online {
+      if s != primary && !extra.contains(s) {
+        extra.push(s)
+      }
+    }
+    let failed_sids : Array[String] = []
+    self.vault_read_others_sids_k(ws, vault_id, extra, 0, failed_sids, fn(failed : Result[Array[String], protocol::CoreError]) -> Unit {
+      match failed {
+        Ok(xs) => k(Ok((true, xs)))
+        Err(e) => k(Err(e))
+      }
+    })
+  })
+}
+
+fn ClientCore::vault_read_all_items_k(self : ClientCore, ws : String, vault_id : String, require_primary : Bool, k : (Result[(Bool, Int), protocol::CoreError]) -> Unit) -> Unit {
+  self.vault_read_all_items_sids_k(ws, vault_id, require_primary, fn(res : Result[(Bool, Array[String]), protocol::CoreError]) -> Unit {
+    match res {
+      Ok((ok, xs)) => k(Ok((ok, xs.length())))
+      Err(e) => k(Err(e))
+    }
+  })
+}
+
+fn ClientCore::vault_read_others_sids_k(
+  self : ClientCore,
+  ws : String,
+  vault_id : String,
+  ids : Array[String],
+  i : Int,
+  failed : Array[String],
+  k : (Result[Array[String], protocol::CoreError]) -> Unit,
+) -> Unit {
+  if i >= ids.length() {
+    k(Ok(failed))
+    return
+  }
+  let s = ids[i]
+  let h_opt = match self.vault_held(ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+  if !self.vault_recover_station_expected(ws, s, h_opt) {
+    self.vault_read_others_sids_k(ws, vault_id, ids, i + 1, failed, k)
+    return
+  }
+  self.vault_read_items_r_k(ws + "/" + s, vault_id, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    match r {
+      Err(e) => {
+        if vault_rec_ended(e) {
+          k(Err(e))
+          return
+        }
+        if e.code != "vault_unknown" && !failed.contains(s) {
+          failed.push(s)
+        }
+      }
+      Ok(_) => ()
+    }
+    self.vault_read_others_sids_k(ws, vault_id, ids, i + 1, failed, k)
+  })
 }
 
 /// Signer guard: background/opportunistic carry checks `v_cur` (NOT `pv`!) or exact `(vid, iid, sig)` in `vaultCarryAllowed`.
@@ -821,8 +953,58 @@ fn vault_zero_recover_cands(cands : Array[(base_codec::Json, Bytes, vault::LockV
   }
 }
 
+/// Persist or clear `incompleteWordRecovery[id]` under full `fence()` so ordinary and safe-mode word recovery
+/// stay isolated from lock-replacement re-anchoring (`incompleteReanchor`).
+fn ClientCore::vault_incomplete_word_flag(
+  self : ClientCore,
+  r : VaultRecovering,
+  fence : () -> Option[protocol::CoreError],
+  id : String,
+  incomplete : Bool,
+) -> Option[protocol::CoreError] {
+  match fence() {
+    Some(e) => return Some(e)
+    None => ()
+  }
+  let wrote = self.vault_change(r.ws, fn(h : VaultHeldEdit) -> Unit {
+    if incomplete {
+      h.set_in("incompleteWordRecovery", id, Some(base_codec::json_bool(true)))
+      self.vault_flush_save_failed_into(r.ws, h)
+    } else if h.get_in("incompleteWordRecovery", id).is_some() {
+      h.set_in("incompleteWordRecovery", id, None)
+    }
+  })
+  if wrote { None } else { Some(self.vault_unwritten()) }
+}
+
+/// Whether ordinary or safe-mode 24-word recovery should perform a full station discovery and prior scan for `now`.
+fn ClientCore::vault_recover_should_scan(self : ClientCore, r : VaultRecovering, h0 : VaultHeldEdit, now : base_codec::Json) -> Bool {
+  let id = vj_text(now, "id")
+  let now_sig = vj_sig(now)
+  let now_ep = vj_num(now, "epoch")
+  if r.init_read_incomplete || self.vault_ws_save_failed_count(r.ws, Some(h0)) > 0 || vault_incomplete_word(h0, id) {
+    return true
+  }
+  for p in vault_all_prior_candidates(h0, id, exclude_sig=now_sig) {
+    if vj_field(p, "recovery").is_some() {
+      return true
+    }
+  }
+  match self.vault_items(r.ws, id) {
+    Ok(items0) => {
+      for pair in items0 {
+        if !vj_true(pair.1, "deleted") && vj_num(pair.1, "epoch") != now_ep {
+          return true
+        }
+      }
+      false
+    }
+    Err(_) => true
+  }
+}
+
 /// Migrate eligible items under `priors ∪ before` (same-epoch and earlier) while `r.rpriv` is in memory.
-/// Not gated on `hasResumableReanchor`.
+/// Not gated on `hasResumableReanchor`. Reuses `pre_read` when provided to avoid duplicate station reads.
 fn ClientCore::vault_recover_migrate_priors_k(
   self : ClientCore,
   r : VaultRecovering,
@@ -832,62 +1014,41 @@ fn ClientCore::vault_recover_migrate_priors_k(
   fence : () -> Option[protocol::CoreError],
   then : () -> Unit,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  pre_read~ : Option[(Int, Bool)] = None,
+  skip_ids~ : Option[Map[String, Bool]] = None,
 ) -> Unit {
   let id = vj_text(now, "id")
   let now_sig = vj_sig(now)
   let now_ep = vj_num(now, "epoch")
-  let h0 = match self.vault_held(r.ws) {
-    Ok(x) => VaultHeldEdit::of(x)
-    Err(_) => { r.incomplete += 1; then(); return }
-  }
-  let mut should_scan = r.init_read_incomplete
-  for p in vault_all_prior_candidates(h0, id, exclude_sig=now_sig) {
-    if vj_field(p, "recovery").is_some() {
-      should_scan = true
-      break
+  let inc_before = r.incomplete
+  let finish = fn(missed_for_flag : Int) -> Unit {
+    let h_cur = match self.vault_held(r.ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+    let live_sf = self.vault_ws_save_failed_count(r.ws, h_cur)
+    match self.vault_incomplete_word_flag(r, fence, id, r.incomplete > inc_before || missed_for_flag > 0 || live_sf > 0) {
+      Some(e) => k(Err(e))
+      None => then()
     }
-  }
-  if !should_scan {
-    match self.vault_items(r.ws, id) {
-      Ok(items0) => {
-        for pair in items0 {
-          if !vj_true(pair.1, "deleted") && vj_num(pair.1, "epoch") != now_ep {
-            should_scan = true
-            break
-          }
-        }
-      }
-      Err(_) => { r.incomplete += 1; then(); return }
-    }
-  }
-  if !should_scan {
-    then()
-    return
   }
   let sids = self.vault_station_ids(r.ws)
-  let answered : Array[String] = []
-  self.vault_recover_read_k(r.ws, sids, 0, answered, fn() -> Unit {
+  let run_after_read = fn(missed_n : Int, all_read_ok : Bool, from_pre : Bool) -> Unit {
     if fence() is Some(e) {
       k(Err(e))
       return
     }
-    let stationless = sids.length() == 0 && self.vault_stationless(r.ws, id)
-    let all_read_ok = stationless || (sids.length() > 0 && answered.length() == sids.length())
     let h = match self.vault_held(r.ws) {
       Ok(x) => VaultHeldEdit::of(x)
-      Err(_) => { r.incomplete += 1; then(); return }
+      Err(_) => { r.incomplete += 1; finish(missed_n); return }
     }
-    let mut expected_missed = !stationless && sids.length() == 0
-    for sid in sids {
-      if !answered.contains(sid) && self.vault_recover_station_expected(r.ws, sid, Some(h)) {
-        expected_missed = true
-        break
-      }
-    }
-    if expected_missed {
-      r.incomplete += 1
+    if !from_pre && missed_n > 0 {
+      r.incomplete += missed_n
     }
     let cands : Array[(base_codec::Json, Bytes, vault::LockView)] = []
+    let unopened_cands : Array[(base_codec::Json, vault::LockView)] = []
+    let seen_prior_sigs : Map[String, Bool] = Map::new()
+    for p in vault_all_prior_candidates(h, id) {
+      let sig = vj_sig(p)
+      if sig.length() > 0 { seen_prior_sigs.set(sig, true) }
+    }
     for p in vault_all_prior_candidates(h, id, exclude_sig=now_sig) {
       let pe = vj_num(p, "epoch")
       if pe > now_ep { continue }
@@ -903,22 +1064,25 @@ fn ClientCore::vault_recover_migrate_priors_k(
       let pl = match p_lock { Some(l) => l; None => continue }
       match vault_core::open_seal(r.rpriv, seal, vault_core::key_context(r.ws, id, pe), kem=self.vault_kem()) {
         Ok(pk) => cands.push((p, pk, pl))
-        Err(_) => ()
+        Err(_) => unopened_cands.push((p, pl))
       }
     }
     let items = match self.vault_items(r.ws, id) {
       Ok(xs) => xs
-      Err(_) => { vault_zero_recover_cands(cands); r.incomplete += 1; then(); return }
+      Err(_) => { vault_zero_recover_cands(cands); r.incomplete += 1; finish(missed_n); return }
     }
     let unrec_fields = vj_fields(h.get_in("unrecoverableReanchor", id))
+    let unrec_sigs = vj_fields(h.get_in("unrecoverableSigs", id))
     let todo : Array[(base_codec::Json, Bytes)] = []
+    let new_unrec : Array[(String, Int64, String, Int64)] = []
     for pair in items {
       let it = pair.1
-      if vj_true(it, "deleted") { continue }
-      let unrec_same_ver = match base_codec::json_obj_get(unrec_fields, pair.0) {
-        Some(base_codec::Json::Num(nv, _)) => nv.to_int64() == vj_num(it, "version")
-        _ => false
+      let skip_it = match skip_ids {
+        Some(mp) => mp.contains(pair.0)
+        None => false
       }
+      if vj_true(it, "deleted") || skip_it { continue }
+      let unrec_same_ver = vault_unrec_matches(base_codec::json_obj_get(unrec_fields, pair.0), base_codec::json_obj_get(unrec_sigs, pair.0), it)
       let ie = vj_num(it, "epoch")
       if ie > now_ep {
         r.incomplete += 1
@@ -945,34 +1109,148 @@ fn ClientCore::vault_recover_migrate_priors_k(
         }
       }
       // Only count `r.unrecoverable` when every workspace station completed a full read (vaults/priors and items)
-      // and decryption still failed; otherwise keep it in `r.incomplete`.
-      if !found_cand && (!saw_epoch_cand || saw_trusted_cand) && !unrec_same_ver {
-        if all_read_ok {
-          r.unrecoverable += 1
-        } else {
-          r.incomplete += 1
+      // and decryption still failed (including valid items under priors sealed to other recovery words); otherwise
+      // keep it in `r.incomplete`.
+      if !found_cand && !unrec_same_ver {
+        let mut saw_unopened_trusted = false
+        if !saw_trusted_cand {
+          for uc in unopened_cands {
+            if vj_num(uc.0, "epoch") != ie { continue }
+            if vault::item_ok(uc.1, codec_to_form(uc.0), None, codec_to_form(it), true, self.vault_verify_crypto()).is_none() {
+              saw_unopened_trusted = true
+              break
+            }
+          }
         }
+        if !saw_epoch_cand || saw_trusted_cand || saw_unopened_trusted {
+          if all_read_ok {
+            if saw_trusted_cand || saw_unopened_trusted {
+              new_unrec.push((pair.0, vj_num(it, "version"), vj_sig(it), ie))
+            }
+            r.unrecoverable += 1
+          } else {
+            r.incomplete += 1
+          }
+        }
+      }
+    }
+    if new_unrec.length() > 0 {
+      if fence() is Some(e) {
+        vault_zero_recover_cands(cands)
+        k(Err(e))
+        return
+      }
+      let dropped_unrec = [0]
+      let wrote = self.vault_change(r.ws, fn(h_ed : VaultHeldEdit) -> Unit {
+        let ws_sf = self.vault_ws_save_failed_count(r.ws, Some(h_ed)) > 0
+        let fs = vj_fields(h_ed.get_in("unrecoverableReanchor", id)).copy()
+        let ss = vj_fields(h_ed.get_in("unrecoverableSigs", id)).copy()
+        let mut wrote_any = false
+        let mut wrote_sig = false
+        let mut dropped = 0
+        for u in new_unrec {
+          if ws_sf || vault_epoch_has_new_prior(h_ed, id, u.3, seen_prior_sigs) {
+            dropped += 1
+            continue
+          }
+          base_codec::json_obj_set(fs, u.0, base_codec::json_int64(u.1))
+          wrote_any = true
+          if u.2.length() > 0 {
+            base_codec::json_obj_set(ss, u.0, base_codec::json_str(u.2))
+            wrote_sig = true
+          }
+        }
+        if wrote_any {
+          h_ed.set_in("unrecoverableReanchor", id, Some(base_codec::json_obj(fs)))
+        }
+        if wrote_sig {
+          h_ed.set_in("unrecoverableSigs", id, Some(base_codec::json_obj(ss)))
+        }
+        dropped_unrec[0] = dropped
+      })
+      if !wrote {
+        vault_zero_recover_cands(cands)
+        k(Err(self.vault_unwritten()))
+        return
+      }
+      if dropped_unrec[0] > 0 {
+        r.unrecoverable -= dropped_unrec[0]
+        r.incomplete += dropped_unrec[0]
       }
     }
     if todo.length() == 0 {
       vault_zero_recover_cands(cands)
-      then()
+      finish(missed_n)
       return
     }
-    let mig = RecoverPriorMig::{ r, now, key, cap, fence, cands, todo, then, k }
+    let mig = RecoverPriorMig::{ r, now, key, cap, fence, cands, todo, then: fn() -> Unit { finish(missed_n) }, k }
     self.vault_recover_migrate_step_k(mig, 0)
-  })
+  }
+  match pre_read {
+    Some((missed_n, all_read_ok)) => {
+      run_after_read(missed_n, all_read_ok, true)
+      return
+    }
+    None => ()
+  }
+  let h0 = match self.vault_held(r.ws) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(_) => { r.incomplete += 1; finish(0); return }
+  }
+  if !self.vault_recover_should_scan(r, h0, now) {
+    finish(0)
+    return
+  }
+  let answered : Array[String] = []
+  let save_failed : Array[String] = []
+  self.vault_recover_read_k(r.ws, sids, 0, answered, fn() -> Unit {
+    let h_opt = match self.vault_held(r.ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+    let missed_n = self.vault_recover_pre_read_missed(r.ws, id, sids, answered, save_failed, h_opt)
+    let stationless = sids.length() == 0 && self.vault_stationless(r.ws, id)
+    let all_read_ok = stationless || (sids.length() > 0 && answered.length() == sids.length() && self.vault_ws_save_failed_count(r.ws, h_opt) == 0)
+    run_after_read(missed_n, all_read_ok, false)
+  }, save_failed=Some(save_failed))
+}
+
+/// Refresh `vaults` after a failed `vault.open` when a word-recovered personal vault carries an unkeyed recovery prior.
+fn ClientCore::vault_touch_if_recovery_prior(
+  self : ClientCore,
+  ws : String,
+  lock : vault::LockView,
+  h : VaultHeldEdit,
+  v : base_codec::Json,
+  device : String,
+  pub_box : String,
+) -> Unit {
+  if pub_box.length() == 0 || vj_true(v, "deleted") || vault_is_ws(v) {
+    return
+  }
+  let id = vj_text(v, "id")
+  match h.get_in("recoveredByWords", id) {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => return
+  }
+  let cur_ep = vj_num(v, "epoch")
+  for p in vault_all_prior_candidates(h, id, exclude_sig=vj_sig(v)) {
+    if vj_num(p, "epoch") <= cur_ep &&
+    vj_field(p, "recovery").is_some() &&
+    !vault_keyed_to(p, device, pub_box) &&
+    (self.vault_trusted(lock, p) || self.vault_took_as(ws, p).is_some()) {
+      self.vault_vaults_touched()
+      return
+    }
+  }
 }
 
 fn ClientCore::vault_recover_migrate_step_k(self : ClientCore, m : RecoverPriorMig, idx : Int) -> Unit {
-  if idx >= m.todo.length() {
-    vault_zero_recover_cands(m.cands)
-    (m.then)()
-    return
-  }
   if (m.fence)() is Some(e) {
     vault_zero_recover_cands(m.cands)
     (m.k)(Err(e))
+    return
+  }
+  if idx >= m.todo.length() {
+    vault_zero_recover_cands(m.cands)
+    (m.then)()
     return
   }
   let (it, skey) = m.todo[idx]
@@ -1057,6 +1335,11 @@ fn ClientCore::vault_recover_migrate_step_k(self : ClientCore, m : RecoverPriorM
         let host = self.vault_host_of(ws, vid)
         if e.code == "vault_conflict" && host.length() > 0 {
           self.vault_read_items_r_k(ws + "/" + host, vid, fn(read_r : Result[Unit, protocol::CoreError]) -> Unit {
+            if (m.fence)() is Some(fe) {
+              vault_zero_recover_cands(m.cands)
+              (m.k)(Err(fe))
+              return
+            }
             let still_unmigrated = match read_r {
               Err(_) => true
               Ok(_) =>

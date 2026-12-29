@@ -1,0 +1,2338 @@
+// Deterministic tests for ordinary/safe-mode 24-word recovery re-entry, HTTP-200 SQLite write failures
+// on offline-marked stations, dialog-dismiss persistence of `incompleteReanchor`,
+// same-epoch divergent-key re-entry (including post-restart `vault.open`), normal-device negative guard,
+// and offline/safe-mode current-epoch-only recovery.
+// Every assertion uses `vt_must` (`panic`), never `debug_assert`.
+
+import "base_codec"
+import "effect"
+import "form"
+import "protocol"
+import "sql"
+import "vault"
+import "vault_core"
+
+/// Build a second device certificate owned by Alice with a distinct device/box key so priors keyed only
+/// to this cert satisfy `!vault_keyed_to(p, device, here_box)`.
+fn w2_other_alice_cert(keys : LwKeys, dev_seed_n : Int, box_seed_n : Int, at : Int) -> (String, base_codec::Json) {
+  let other_base = lw_seed(dev_seed_n)
+  let other_dev = lw_pub_hex(other_base)
+  let other_box_pub = match vault_core::box_public(lw_seed(box_seed_n)) { Ok(p) => p; Err(e) => panic(e) }
+  let rec = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", lw_s(LW_WS)),
+    ("device", lw_s(other_dev)),
+    ("box", lw_s(other_box_pub)),
+    ("at", form::Json::Num(at.to_double())),
+  ])
+  let cert = match vault_core::sign_record(keys.a1_sign, vault_core::tag_box, rec) {
+    Ok(r) => form_to_codec(r)
+    Err(e) => panic("other cert: " + e)
+  }
+  (other_dev, cert)
+}
+
+/// Set up a safe-mode (`locked: true`) workspace with two stations `[LW_ST, LW_ST2]` and Alice's owner key.
+fn wre_safe_two_station(rt : effect::Runtime, name : String, keys : LwKeys) -> (ClientCore, L2Station, L2Station, VtHost) {
+  let s1_raw = VtStation::new()
+  let s2_raw = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, name, s1_raw, host)
+  let s1 = l2_station(s1_raw, core, true)
+  let s2 = l2_station(s2_raw, core, true)
+  let g = lw_genesis(keys, LW_WS)
+  let e_st2 = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "station", form::Json::Obj([
+    ("key", lw_s(LW_ST2)),
+    ("name", lw_s("Secondary")),
+  ]))
+  match core.apply_lock_chain([g, e_st2], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("wre_safe_two_station lock: " + e)
+  }
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"Team\",\"locked\":true,\"members\":[" +
+  "{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}]," +
+  "\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Primary\",\"online\":true},{\"id\":\"" + LW_ST2 + "\",\"name\":\"Secondary\",\"online\":true}]}"
+  match core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  l2_attach(core, LW_WS + "/" + LW_ST, s1)
+  l2_attach(core, LW_WS + "/" + LW_ST2, s2)
+  vt_must(core.vault_safe(LW_WS), "workspace must be in safe mode")
+  vt_must(core.vault_person_root(LW_WS, W2_SUB).is_none(), "safe mode must have no personal lock root")
+  (core, s1, s2, host)
+}
+
+fn wre_add_secondary_online(core : ClientCore, rt : effect::Runtime, s2 : L2Station, online : Bool) -> Unit {
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[" +
+  "{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}]," +
+  "\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Primary\",\"online\":true}," +
+  "{\"id\":\"" + LW_ST2 + "\",\"name\":\"Secondary\",\"online\":" + (if online { "true" } else { "false" }) + "}]}"
+  match core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, s2.transport(), workspace=LW_WS)
+  if online {
+    core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  } else {
+    core.station_links.set(LW_WS + "/" + LW_ST2, link_seen("offline", None, None, 1, None, Some(rt.now())))
+  }
+}
+
+fn wre_read_station(core : ClientCore, rt : effect::Runtime, sid : String) -> Unit {
+  let done = [false]
+  core.vault_read_station_k(LW_WS + "/" + sid, true, fn() -> Unit { done[0] = true })
+  let _ = rt.run_ready()
+  vt_must(done[0], "station read completed: " + sid)
+}
+
+test "vault_word_reentry 4a: offline-marked station HTTP 200 with failed vaultItems write returns incomplete and keeps canRecoverReplaced" {
+  let rt_rp = effect::Runtime::new()
+  let w_rp = w2_core(rt_rp, "wre-4a-offline-save-fail")
+  let s_rp = l2_station(w_rp.st, w_rp.core, true)
+  l2_attach(w_rp.core, LW_WS + "/" + LW_ST, s_rp)
+  let (words_rp, rpub_rp, _, _) = w2_words(701)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(702); let k1 = lw_seed(703)
+  let v0_rp = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="RP0", at=100L, rec_pub=Some(rpub_rp))
+  let v1_rp = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="RP1", at=110L, rec_pub=Some(rpub_rp))
+  let iid_rp = "i_01J0000000000000000000WR4A"
+  let i0_rp = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_rp, 0L, 0L, k0, "remote-prior-offline-save-fail")
+  w_rp.st.boxes.push(c_alice)
+  w_rp.st.vaults.set(W2_VAULT, v1_rp)
+  let _ = s_rp.archive_prior(W2_VAULT, v0_rp, 1L)
+  w_rp.st.items.set(W2_VAULT + "/" + iid_rp, i0_rp)
+  let _ = w_rp.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_rp))
+  })
+  let _ = rt_rp.run_ready()
+  // Mark station link offline while station itself keeps serving HTTP 200.
+  w_rp.core.station_links.set(LW_WS + "/" + LW_ST, link_seen("offline", None, None, 1, None, Some(rt_rp.now())))
+  w_rp.st.down = false
+  w_rp.st.seen.clear()
+  w_rp.sim.fail_pref_key = "vaultItems:" + W2_VAULT
+  let rec1 = vt_call(w_rp.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words_rp + "\"}")
+  let rec1_s = base_codec::json_stringify(rec1)
+  let mut requested_items = false
+  for req in w_rp.st.seen {
+    if req.contains("/vault/items") { requested_items = true }
+  }
+  vt_must(requested_items, "recovery must force-read /vault/items even when link is marked offline")
+  vt_must(vt_code(rec1) == "vault_recovery_incomplete", "HTTP 200 with failed vaultItems write must return vault_recovery_incomplete: " + rec1_s)
+  let st1 = vt_ok(b6b3b_call(w_rp.core, 2, "vault.state", LW_WS))
+  vt_must(vj_true(st1, "canRecoverReplaced"), "canRecoverReplaced must stay true after incomplete write: " + base_codec::json_stringify(st1))
+  vt_must(match w2_held(w_rp.core).get_in("incompleteWordRecovery", W2_VAULT) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "incompleteWordRecovery must persist")
+  vt_must(w2_held(w_rp.core).get_in("incompleteReanchor", W2_VAULT).is_none(), "ordinary recovery must not set incompleteReanchor")
+  // Simulate restart after user dismisses the incomplete modal.
+  w_rp.core.stop()
+  let w_rp2 = w2_core(rt_rp, "wre-4a-offline-save-fail", kept=Some((w_rp.sim, w_rp.st, w_rp.h, w_rp.ph)))
+  let s_rp2 = l2_station(w_rp2.st, w_rp2.core, true)
+  let _ = s_rp2.archive_prior(W2_VAULT, v0_rp, 1L)
+  l2_attach(w_rp2.core, LW_WS + "/" + LW_ST, s_rp2)
+  let st_after_restart = vt_ok(b6b3b_call(w_rp2.core, 3, "vault.state", LW_WS))
+  vt_must(vj_true(st_after_restart, "canRecoverReplaced"), "canRecoverReplaced must survive restart after modal dismissal: " + base_codec::json_stringify(st_after_restart))
+  w_rp2.sim.fail_pref_key = ""
+  let rec2 = vt_call(w_rp2.core, 4, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words_rp + "\"}")
+  let rec2_s = base_codec::json_stringify(rec2)
+  vt_must(vj_num(vt_ok(rec2), "unrecoverable") == 0L, "retry after clearing write failure must succeed: " + rec2_s)
+  let migrated = match w_rp2.st.items.get(W2_VAULT + "/" + iid_rp) { Some(x) => x; None => panic("missing migrated item") }
+  vt_must(vj_num(migrated, "epoch") == 1L && vault_core::decrypt(k1, vj_text(migrated, "ct"), vault_core::item_context(LW_WS, W2_VAULT, iid_rp, 1L, 1L)).is_ok(), "i0@e0 migrated to e1")
+  vt_must(w2_held(w_rp2.core).get_in("incompleteWordRecovery", W2_VAULT).is_none(), "incompleteWordRecovery must clear after clean retry")
+  let st_done = vt_ok(b6b3b_call(w_rp2.core, 5, "vault.state", LW_WS))
+  vt_must(!vj_true(st_done, "canRecoverReplaced"), "canRecoverReplaced must be false once migrated: " + base_codec::json_stringify(st_done))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 4b-1: personal lock ordinary recovery offers re-entry when offline S2 returns with exclusive prior" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-4b-personal")
+  let s1 = l2_station(w.st, w.core, true)
+  let s2_raw = VtStation::new()
+  let s2 = l2_station(s2_raw, w.core, true)
+  l2_attach(w.core, LW_WS + "/" + LW_ST, s1)
+  wre_add_secondary_online(w.core, rt, s2, false)
+  s2_raw.down = true
+  let (words, rpub, _, _) = w2_words(711)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let (_, c_other) = w2_other_alice_cert(keys, 712, 713, 90)
+  let k0 = lw_seed(714); let k1 = lw_seed(715)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_other], name="Pers", at=100L, rec_pub=Some(rpub))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="Pers", at=110L, rec_pub=Some(rpub))
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v1)
+  let _ = rt.run_ready()
+  let rec1 = vt_ok(b6b3b_recover(w, 1, words))
+  vt_must(vj_num(rec1, "recovered") == 1L, "initial ordinary recovery succeeds with S2 offline: " + base_codec::json_stringify(rec1))
+  vt_must(match w2_held(w.core).get_in("recoveredByWords", W2_VAULT) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "recoveredByWords recorded")
+  // S2 comes back with exclusive v0 prior (unkeyed to this device) and i0@e0.
+  let iid = "i_01J0000000000000000000WR4B"
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "returning-s2-personal")
+  s2_raw.down = false
+  s2_raw.boxes.push(c_alice)
+  s2_raw.boxes.push(c_other)
+  s2_raw.vaults.set(W2_VAULT, v1)
+  let _ = s2.archive_prior(W2_VAULT, v0, 1L)
+  s2_raw.items.set(W2_VAULT + "/" + iid, i0)
+  w.core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  wre_read_station(w.core, rt, LW_ST2)
+  let st_back = vt_ok(b6b3b_call(w.core, 2, "vault.state", LW_WS))
+  vt_must(vj_true(st_back, "canRecoverReplaced"), "returning S2 prior+i0@e0 must enable canRecoverReplaced: " + base_codec::json_stringify(st_back))
+  let rec2 = vt_ok(b6b3b_recover(w, 3, words))
+  vt_must(vj_num(rec2, "recovered") == 1L, "second recovery succeeds: " + base_codec::json_stringify(rec2))
+  vt_must(w2_opened(w.core, 4, iid).contains("returning-s2-personal"), "i0 opens cleanly after second recovery")
+  let st_done = vt_ok(b6b3b_call(w.core, 5, "vault.state", LW_WS))
+  vt_must(!vj_true(st_done, "canRecoverReplaced"), "canRecoverReplaced cleared after recovery: " + base_codec::json_stringify(st_done))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 4b-2: safe mode offers re-entry when offline S2 returns with exclusive prior" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let (core, s1, s2, _host) = wre_safe_two_station(rt, "wre-4b-safe", keys)
+  s2.st.down = true
+  core.station_links.set(LW_WS + "/" + LW_ST2, link_seen("offline", None, None, 1, None, Some(rt.now())))
+  let (words, rpub, _, _) = w2_words(721)
+  let c_alice = vt_cert(keys, 100)
+  let (_, c_other) = w2_other_alice_cert(keys, 722, 723, 90)
+  let k0 = lw_seed(724); let k1 = lw_seed(725)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_other], name="Safe", at=100L, rec_pub=Some(rpub))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="Safe", at=110L, rec_pub=Some(rpub))
+  s1.st.boxes.push(c_alice)
+  s1.st.vaults.set(W2_VAULT, v1)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+  })
+  let _ = rt.run_ready()
+  let rec1 = vt_ok(b6b3b_call(core, 1, "vault.recover", LW_WS, ",\"words\":\"" + words + "\""))
+  vt_must(vj_num(rec1, "recovered") == 1L, "safe-mode first recovery succeeds: " + base_codec::json_stringify(rec1))
+  let iid = "i_01J0000000000000000000WR4S"
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "returning-s2-safe")
+  s2.st.down = false
+  s2.st.boxes.push(c_alice)
+  s2.st.boxes.push(c_other)
+  s2.st.vaults.set(W2_VAULT, v1)
+  let _ = s2.archive_prior(W2_VAULT, v0, 1L)
+  s2.st.items.set(W2_VAULT + "/" + iid, i0)
+  core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  wre_read_station(core, rt, LW_ST2)
+  let st_back = vt_ok(b6b3b_call(core, 2, "vault.state", LW_WS))
+  vt_must(vj_true(st_back, "canRecoverReplaced"), "safe mode must show canRecoverReplaced for returning S2 prior+i0@e0: " + base_codec::json_stringify(st_back))
+  let rec2 = vt_ok(b6b3b_call(core, 3, "vault.recover", LW_WS, ",\"words\":\"" + words + "\""))
+  vt_must(vj_num(rec2, "recovered") == 1L, "safe mode second recovery succeeds: " + base_codec::json_stringify(rec2))
+  let opened = vt_ok(vt_call(core, 4, "vault.open", "{\"workspace\":\"" + LW_WS + "\",\"vault\":\"" + W2_VAULT + "\",\"item\":\"" + iid + "\"}"))
+  vt_must(base_codec::json_stringify(opened).contains("returning-s2-safe"), "safe mode item opens after second recovery")
+  let st_done = vt_ok(b6b3b_call(core, 5, "vault.state", LW_WS))
+  vt_must(!vj_true(st_done, "canRecoverReplaced"), "safe mode canRecoverReplaced clears after recovery: " + base_codec::json_stringify(st_done))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 4b-3: same-epoch divergent-key item sets canRecoverReplaced before and after vault.open" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-4b-same-epoch")
+  let s1 = l2_station(w.st, w.core, true)
+  l2_attach(w.core, LW_WS + "/" + LW_ST, s1)
+  let (words, rpub, _, _) = w2_words(731)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let (_, c_other) = w2_other_alice_cert(keys, 732, 733, 90)
+  let k_a = lw_seed(734); let k_b = lw_seed(735)
+  let v_a = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k_a, [c_other], name="DivA", at=100L, rec_pub=Some(rpub))
+  let v_b = vrr_competing_vault(l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k_b, [c_alice], name="DivB", at=110L, rec_pub=Some(rpub)), keys.a1_sign, LW_WS, k_b, [c_alice])
+  // Ensure v_b carries recovery wrap for `rpub` too (competing_vault copies fields from v_b).
+  w.st.boxes.push(c_alice)
+  w.st.boxes.push(c_other)
+  w.st.vaults.set(W2_VAULT, v_b)
+  let _ = rt.run_ready()
+  let rec1 = vt_ok(b6b3b_recover(w, 1, words))
+  vt_must(vj_num(rec1, "recovered") == 1L, "initial recovery of v_b succeeds")
+  // Divergent same-epoch prior v_a and item i_a@e1 arrive later.
+  let iid = "i_01J0000000000000000000WR4E"
+  let i_a = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 1L, k_a, "same-epoch-divergent")
+  // Block vault-header writes while reading v_a so v_b stays at epoch 1 and genuinely exercises the ie == cur_ep branch.
+  w.st.routes.set("PUT /vault/vaults", (503, "{\"error\":\"busy\"}"))
+  let _ = s1.archive_prior(W2_VAULT, v_a, 1L)
+  w.st.items.set(W2_VAULT + "/" + iid, i_a)
+  wre_read_station(w.core, rt, LW_ST)
+  let cur_v_after_read = match w2_held(w.core).get_in("vaults", W2_VAULT) { Some(v) => v; None => panic("missing v_b") }
+  vt_must(vj_num(cur_v_after_read, "epoch") == 1L, "v_b stays at epoch 1 so i_a exercises ie == cur_ep branch: " + base_codec::json_stringify(cur_v_after_read))
+  let st_warm = vt_ok(b6b3b_call(w.core, 2, "vault.state", LW_WS))
+  vt_must(vj_true(st_warm, "canRecoverReplaced"), "same-epoch divergent item must set canRecoverReplaced when k_cur is kept: " + base_codec::json_stringify(st_warm))
+  // Simulate restart: wipe in-memory key, subscribe to vaults, then fail `vault.open` to verify refresh.
+  w.core.vault_wipe_keys(None)
+  let sub_id = 90L
+  w.core.vault_touched(LW_WS)
+  let _ = vt_topic(w.core, sub_id.to_int(), "vaults", "")
+  let _ = rt.run_ready()
+  let told : Array[String] = []
+  w.core.event_sink = Some(fn(ev : protocol::CoreEvent, _g : Option[protocol::WireOutGen]) -> Bool {
+    let sub = match ev {
+      protocol::CoreEvent::Value(i, _, _) => i
+      protocol::CoreEvent::Delta(i, _, _, _) => i
+      _ => -1L
+    }
+    if sub == sub_id { told.push(protocol::encode_core_event(ev).0) }
+    false
+  })
+  let open_err = vt_call(w.core, 3, "vault.open", "{\"workspace\":\"" + LW_WS + "\",\"vault\":\"" + W2_VAULT + "\",\"item\":\"" + iid + "\"}")
+  w.core.event_sink = None
+  vt_must(vt_code(open_err) != "", "vault.open fails for unkeyed divergent prior: " + base_codec::json_stringify(open_err))
+  let mut saw_can_recover = false
+  for msg in told {
+    if msg.contains("\"canRecoverReplaced\":true") { saw_can_recover = true }
+  }
+  vt_must(told.length() > 0 && saw_can_recover, "failed vault.open must emit vaults refresh with canRecoverReplaced=true; told=" + told.join(" | "))
+  let st_after_open = vt_ok(b6b3b_call(w.core, 4, "vault.state", LW_WS))
+  vt_must(vj_true(st_after_open, "canRecoverReplaced"), "vault.state must show canRecoverReplaced after vault.open unseals k_cur and fails decrypt: " + base_codec::json_stringify(st_after_open))
+  w.st.routes.remove("PUT /vault/vaults")
+  let rec2 = vt_ok(b6b3b_recover(w, 5, words))
+  vt_must(vj_num(rec2, "recovered") == 1L, "second recovery migrates divergent item: " + base_codec::json_stringify(rec2))
+  let opened_ok = w2_opened(w.core, 6, iid)
+  vt_must(opened_ok.contains("same-epoch-divergent"), "i_a opens cleanly after migration: " + opened_ok)
+  let migrated = match w.st.items.get(W2_VAULT + "/" + iid) { Some(x) => x; None => panic("missing migrated i_a") }
+  vt_must(vj_num(migrated, "version") >= 1L && vj_num(migrated, "epoch") >= 1L, "i_a migrated to version >= 1: " + base_codec::json_stringify(migrated))
+  let st_done = vt_ok(b6b3b_call(w.core, 7, "vault.state", LW_WS))
+  vt_must(!vj_true(st_done, "canRecoverReplaced"), "canRecoverReplaced cleared after migrating divergent item")
+  vault_core::zero_bytes(k_a); vault_core::zero_bytes(k_b)
+}
+
+test "vault_word_reentry 4b-4: normally joined device never shows canRecoverReplaced for prior items" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-4b-negative-guard")
+  let s1 = l2_station(w.st, w.core, true)
+  l2_attach(w.core, LW_WS + "/" + LW_ST, s1)
+  let (_, rpub, _, _) = w2_words(741)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let (_, c_other) = w2_other_alice_cert(keys, 742, 743, 90)
+  let k0 = lw_seed(744); let k1 = lw_seed(745)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_other], name="Join0", at=100L, rec_pub=Some(rpub))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="Join1", at=110L, rec_pub=Some(rpub))
+  let iid = "i_01J0000000000000000000WR4N"
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "normal-joined-device")
+  w.st.boxes.push(c_alice)
+  w.st.boxes.push(c_other)
+  w.st.vaults.set(W2_VAULT, v1)
+  let _ = s1.archive_prior(W2_VAULT, v0, 1L)
+  w.st.items.set(W2_VAULT + "/" + iid, i0)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    vault_put_prior(LW_WS, h, v0, 1L)
+  })
+  wre_read_station(w.core, rt, LW_ST)
+  vt_must(w2_held(w.core).get_in("recoveredByWords", W2_VAULT).is_none(), "normal joined device has no recoveredByWords")
+  let st = vt_ok(b6b3b_call(w.core, 1, "vault.state", LW_WS))
+  vt_must(!vj_true(st, "canRecoverReplaced"), "normal joined device must never show canRecoverReplaced: " + base_codec::json_stringify(st))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 4c: offline-marked station_down and safe-mode any_stale succeed with current-epoch items" {
+  // Case 1: personal lock mode, connected S2 marked offline (`link_seen("offline", ...)`) + `st.down = true`.
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-4c-personal-offline")
+  let s1 = l2_station(w.st, w.core, true)
+  let s2_raw = VtStation::new()
+  let s2 = l2_station(s2_raw, w.core, true)
+  l2_attach(w.core, LW_WS + "/" + LW_ST, s1)
+  wre_add_secondary_online(w.core, rt, s2, false)
+  s2_raw.down = true
+  let (words, rpub, _, _) = w2_words(751)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(752); let k1 = lw_seed(753)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="C1", at=100L, rec_pub=Some(rpub))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="C1", at=110L, rec_pub=Some(rpub))
+  let iid = "i_01J0000000000000000000WR4C"
+  let i1 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 1L, k1, "current-only-personal")
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v1)
+  w.st.items.set(W2_VAULT + "/" + iid, i1)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    vault_put_prior(LW_WS, h, v0, 1L)
+  })
+  let _ = w.core.vault_take_items(LW_WS, W2_VAULT, [i1])
+  let _ = rt.run_ready()
+  let rec1 = vt_ok(b6b3b_recover(w, 1, words))
+  vt_must(vj_num(rec1, "recovered") == 1L && vj_num(rec1, "unrecoverable") == 0L, "personal mode offline station_down with current-epoch items succeeds: " + base_codec::json_stringify(rec1))
+
+  // Case 2: safe mode (`any_stale` branch) with offline S2 and current-epoch-only items.
+  let rt_s = effect::Runtime::new()
+  let (core_s, s1_s, s2_s, _host_s) = wre_safe_two_station(rt_s, "wre-4c-safe-any-stale", keys)
+  s2_s.st.down = true
+  core_s.station_links.set(LW_WS + "/" + LW_ST2, link_seen("offline", None, None, 1, None, Some(rt_s.now())))
+  core_s.vault.station_read_fresh.set(LW_WS + "/" + LW_ST2, false)
+  let (words_s, rpub_s, _, _) = w2_words(754)
+  let v0_s = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="C2", at=100L, rec_pub=Some(rpub_s))
+  let v1_s = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="C2", at=110L, rec_pub=Some(rpub_s))
+  let i1_s = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 1L, k1, "current-only-safe")
+  s1_s.st.boxes.push(c_alice)
+  s1_s.st.vaults.set(W2_VAULT, v1_s)
+  s1_s.st.items.set(W2_VAULT + "/" + iid, i1_s)
+  let _ = core_s.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_s))
+    vault_put_prior(LW_WS, h, v0_s, 1L)
+  })
+  let _ = core_s.vault_take_items(LW_WS, W2_VAULT, [i1_s])
+  let _ = rt_s.run_ready()
+  let rec2 = vt_ok(b6b3b_call(core_s, 1, "vault.recover", LW_WS, ",\"words\":\"" + words_s + "\""))
+  vt_must(vj_num(rec2, "recovered") == 1L && vj_num(rec2, "unrecoverable") == 0L, "safe mode any_stale with offline S2 and current-epoch items succeeds: " + base_codec::json_stringify(rec2))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 5a: init HTTP-200 save failure stays incomplete even if station drops on second read and when no vaults are held" {
+  // Part 1: empty local held vaults + init save failure must return vault_recovery_incomplete, not vault_not_set_up.
+  let rt0 = effect::Runtime::new()
+  let w0 = w2_core(rt0, "wre-5a-empty-init-fail")
+  let s0 = l2_station(w0.st, w0.core, true)
+  l2_attach(w0.core, LW_WS + "/" + LW_ST, s0)
+  let (words0, rpub0, _, _) = w2_words(761)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(762); let k1 = lw_seed(763)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="E0", at=100L, rec_pub=Some(rpub0))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="E1", at=110L, rec_pub=Some(rpub0))
+  w0.st.boxes.push(c_alice)
+  w0.st.vaults.set(W2_VAULT, v1)
+  let _ = rt0.run_ready()
+  w0.sim.fail_pref_key = "vault"
+  let r_empty = vt_call(w0.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words0 + "\"}")
+  w0.sim.fail_pref_key = ""
+  vt_must(vt_code(r_empty) == "vault_recovery_incomplete", "empty held + init save fail must not say vault_not_set_up: " + base_codec::json_stringify(r_empty))
+  let v_ws = l2_vault("v_01J0000000000000000000WS5A", keys.a1_sign, "", "workspace", 1L, 1L, ["u-alice"], k0, [c_alice], name="WS", at=105L)
+  let _ = w0.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("vaults", "v_01J0000000000000000000WS5A", Some(v_ws)) })
+  w0.sim.fail_pref_key = "vault"
+  let r_ws_only = vt_call(w0.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words0 + "\"}")
+  w0.sim.fail_pref_key = ""
+  vt_must(vt_code(r_ws_only) == "vault_recovery_incomplete", "workspace-vault-only held + init save fail must not return vault_not_set_up or recovered 0: " + base_codec::json_stringify(r_ws_only))
+  let ent0 = lw_seed(764)
+  let (rpub_u, rpriv_u) = match vault_core::recovery_pair(ent0) { Ok(p) => p; Err(e) => panic(e) }
+  let (spub_u, sseed_u) = match vault_core::recovery_sign_pair(ent0) { Ok(p) => p; Err(e) => panic(e) }
+  let lock0 = match w0.core.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let vr0 = vrr_empty_recovering(w0.core, lock0, c_alice, ent0, rpub_u, rpriv_u, spub_u, sseed_u)
+  w0.core.vault.station_save_failed.set(LW_WS + "/" + LW_ST, true)
+  vt_must(match w0.core.vault_recovered(vr0) { Err(e) => e.code == "vault_recovery_incomplete"; Ok(_) => false }, "vault_recovered must report vault_recovery_incomplete when station_save_failed is non-empty")
+  w0.core.vault.station_save_failed.remove(LW_WS + "/" + LW_ST)
+  vault_core::zero_bytes(ent0)
+
+  // Part 2: init read gets HTTP 200 and fails vaultItems write, then station goes offline on second read.
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-5a-init-then-offline")
+  let s1 = l2_station(w.st, w.core, true)
+  let iid = "i_01J0000000000000000000WR5A"
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "init-fail-then-offline")
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v1)
+  let _ = s1.archive_prior(W2_VAULT, v0, 1L)
+  w.st.items.set(W2_VAULT + "/" + iid, i0)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+  })
+  let vault_reads = [0]
+  let drop_on_second = [true]
+  let base_tr = s1.transport()
+  let wrapped = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        vault_reads[0] += 1
+        if vault_reads[0] == 2 && drop_on_second[0] {
+          w.sim.fail_pref_key = ""
+          w.st.down = true
+          w.core.station_links.set(LW_WS + "/" + LW_ST, link_seen("offline", None, None, 1, None, Some(rt.now())))
+        }
+      }
+      if m == "GET" && p.starts_with("/vault/joins") && vault_reads[0] == 1 {
+        w.sim.fail_pref_key = "vaultItems:" + W2_VAULT
+      }
+      (base_tr.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr.stream_k,
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let _ = rt.run_ready()
+  let rec1 = vt_call(w.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words0 + "\"}")
+  vt_must(vt_code(rec1) == "vault_recovery_incomplete", "init save failure must survive second-round offline station: " + base_codec::json_stringify(rec1))
+  vt_must(match w2_held(w.core).get_in("incompleteWordRecovery", W2_VAULT) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "incompleteWordRecovery persisted")
+  vt_must(match w2_held(w.core).get_in("saveFailedStations", LW_ST) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "saveFailedStations persisted")
+  vt_must(vj_true(vt_ok(b6b3b_call(w.core, 10, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced stays true while saveFailedStations set")
+  // Repeated retry in same session while station stays offline still reports incomplete.
+  let rec1b = vt_call(w.core, 11, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words0 + "\"}")
+  vt_must(vt_code(rec1b) == "vault_recovery_incomplete", "repeated offline retry stays incomplete: " + base_codec::json_stringify(rec1b))
+  vt_must(vj_true(vt_ok(b6b3b_call(w.core, 12, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced stays true after repeated offline retry")
+  // Simulated restart (clearing in-memory caches) still reports incomplete from persisted saveFailedStations.
+  w.core.vault.station_save_failed.clear()
+  w.core.vault.station_read_fresh.clear()
+  w.core.vault.held_kept.clear()
+  let rec1c = vt_call(w.core, 13, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words0 + "\"}")
+  vt_must(vt_code(rec1c) == "vault_recovery_incomplete", "restarted offline retry stays incomplete: " + base_codec::json_stringify(rec1c))
+  vt_must(vj_true(vt_ok(b6b3b_call(w.core, 14, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced stays true after restart")
+  drop_on_second[0] = false
+  w.sim.fail_pref_key = ""
+  w.st.down = false
+  w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let rec2 = vt_ok(b6b3b_recover(w, 2, words0))
+  vt_must(vj_num(rec2, "unrecoverable") == 0L, "clean retry succeeds: " + base_codec::json_stringify(rec2))
+  vt_must(w2_held(w.core).get_in("incompleteWordRecovery", W2_VAULT).is_none(), "incompleteWordRecovery cleared on retry")
+  vt_must(w2_held(w.core).get_in("saveFailedStations", LW_ST).is_none(), "saveFailedStations cleared on clean read")
+  vt_must(w2_opened(w.core, 3, iid).contains("init-fail-then-offline"), "item migrated after retry")
+  // Part 3: pure-offline peer with no prior save failure still succeeds.
+  let s2_raw = VtStation::new()
+  let s2 = l2_station(s2_raw, w.core, true)
+  wre_add_secondary_online(w.core, rt, s2, false)
+  s2_raw.down = true
+  w.core.station_links.set(LW_WS + "/S2", link_seen("offline", None, None, 1, None, Some(rt.now())))
+  let rec3 = vt_ok(b6b3b_recover(w, 15, words0))
+  vt_must(vj_num(rec3, "recovered") == 1L && w2_held(w.core).get_in("saveFailedStations", "S2").is_none(), "pure offline control succeeds")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 5b: ownChains write failure during vault_take_chains returns (false, true) and leaves station stale" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-5b-own-chains-fail")
+  let s1 = l2_station(w.st, w.core, true)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k1 = lw_seed(772)
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="OC", at=110L)
+  let old_chain = w2_chain_a(None)
+  w.st.boxes.push(c_alice)
+  w.st.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(old_chain)])))
+  w.st.vaults.set(W2_VAULT, v1)
+  let base_tr = s1.transport()
+  let armed = [false]
+  let wrapped = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if armed[0] && m == "GET" && p.starts_with("/vault/joins") {
+        w.sim.fail_pref_key = "vault"
+      }
+      if armed[0] && m == "GET" && p.starts_with("/vault/uses") {
+        w.sim.fail_pref_key = ""
+      }
+      (base_tr.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr.stream_k,
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let _ = rt.run_ready()
+  armed[0] = true
+  let got : Array[(Bool, Bool)] = []
+  w.core.vault_read_station_status_k(LW_WS + "/" + LW_ST, true, fn(ok_this : Bool, save_failed : Bool) -> Unit {
+    got.push((ok_this, save_failed))
+  })
+  let _ = rt.run_ready()
+  w.sim.fail_pref_key = ""
+  vt_must(got.length() == 1 && !got[0].0 && got[0].1, "vault_take_chains write failure must report (false, true)")
+  vt_must(w.core.vault.station_read_fresh.get(LW_WS + "/" + LW_ST) != Some(true), "station_read_fresh must not be true after ownChains save failure")
+  vault_core::zero_bytes(k1)
+}
+
+fn wre_signed_item_at(signer : Bytes, ws : String, vid : String, item_id : String, version : Int64, epoch : Int64, key : Bytes, secret : String, at : Int64) -> base_codec::Json {
+  let plain = "{\"kind\":\"token\",\"name\":\"Token\",\"fields\":{\"value\":\"" + secret + "\"}}"
+  let ct = match vault_core::encrypt_with(key, plain.to_bytes(), vault_core::item_context(ws, vid, item_id, version, epoch), lw_seed(46).slice(0, 12)) {
+    Ok(s) => s
+    Err(e) => panic("encrypt item: " + e)
+  }
+  let rec = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", lw_s(ws)),
+    ("id", lw_s(item_id)),
+    ("vault", lw_s(vid)),
+    ("version", form::Json::Num(version.to_double())),
+    ("epoch", form::Json::Num(epoch.to_double())),
+    ("at", form::Json::Num(at.to_double())),
+    ("ct", lw_s(ct)),
+  ])
+  match vault_core::sign_record(signer, vault_core::tag_item, rec) {
+    Ok(s) => form_to_codec(s)
+    Err(e) => panic("sign item: " + e)
+  }
+}
+
+test "vault_word_reentry 5c: same-version different-sig winner clears unrecoverableReanchor while replay keeps it" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-5c-unrec-clear")
+  let s1 = l2_station(w.st, w.core, true)
+  l2_attach(w.core, LW_WS + "/" + LW_ST, s1)
+  let (words, rpub, _, _) = w2_words(781)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let (_, c_other) = w2_other_alice_cert(keys, 782, 783, 90)
+  let k0 = lw_seed(784); let k1 = lw_seed(785)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_other], name="U0", at=100L, rec_pub=Some(rpub))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="U1", at=110L, rec_pub=Some(rpub))
+  let iid = "i_01J0000000000000000000WR5C"
+  let i_a = wre_signed_item_at(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "losing-a", 100L)
+  let i_b = wre_signed_item_at(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "winning-b", 200L)
+  vt_must(vj_sig(i_a) != vj_sig(i_b), "distinct signatures for same-version items")
+  w.st.boxes.push(c_alice)
+  w.st.boxes.push(c_other)
+  w.st.vaults.set(W2_VAULT, v1)
+  let _ = s1.archive_prior(W2_VAULT, v0, 1L)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    vault_put_prior(LW_WS, h, v0, 1L)
+  })
+  let _ = rt.run_ready()
+  let _ = vt_ok(b6b3b_recover(w, 1, words))
+  w.st.items.set(W2_VAULT + "/" + iid, i_a)
+  wre_read_station(w.core, rt, LW_ST)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("unrecoverableReanchor", W2_VAULT, Some(base_codec::json_obj([(iid, base_codec::json_int64(vj_num(i_a, "version")))])))
+    h.set_in("unrecoverableSigs", W2_VAULT, Some(base_codec::json_obj([(iid, base_codec::json_str(vj_sig(i_a)))])))
+  })
+  vt_must(w.core.vault_take_items(LW_WS, W2_VAULT, [i_a]), "replay i_a")
+  let st_replay = vt_ok(b6b3b_call(w.core, 2, "vault.state", LW_WS))
+  vt_must(!vj_true(st_replay, "canRecoverReplaced"), "same-item replay keeps unrecoverableReanchor and canRecoverReplaced=false")
+  vt_must(match base_codec::json_obj_get(vj_fields(w2_held(w.core).get_in("unrecoverableReanchor", W2_VAULT)), iid) { Some(base_codec::Json::Num(n, _)) => n.to_int64() == 0L; _ => false }, "unrecoverableReanchor stays numeric on disk")
+  vt_must(match base_codec::json_obj_get(vj_fields(w2_held(w.core).get_in("unrecoverableSigs", W2_VAULT)), iid) { Some(base_codec::Json::Str(s)) => s == vj_sig(i_a); _ => false }, "unrecoverableSigs stores sig A")
+  // Same-version different-sig winner B replaces A even when vault pref write fails (no cross-table clear needed).
+  w.sim.fail_pref_key = "vault"
+  vt_must(w.core.vault_take_items(LW_WS, W2_VAULT, [i_b]), "take winner i_b")
+  w.sim.fail_pref_key = ""
+  vt_must(base_codec::json_obj_get(vj_fields(w2_held(w.core).get_in("unrecoverableReanchor", W2_VAULT)), iid).is_some(), "unrecoverableReanchor entry scoped to sig A remains")
+  let st_win = vt_ok(b6b3b_call(w.core, 3, "vault.state", LW_WS))
+  vt_must(vj_true(st_win, "canRecoverReplaced"), "winner B restores canRecoverReplaced=true without cross-table clear")
+  vt_must(w.core.vault_take_items(LW_WS, W2_VAULT, [i_b]), "replay winner i_b")
+  vt_must(vj_true(vt_ok(b6b3b_call(w.core, 4, "vault.state", LW_WS)), "canRecoverReplaced"), "replaying winner B keeps canRecoverReplaced=true")
+  w.st.items.set(W2_VAULT + "/" + iid, i_b)
+  let rec_b = vt_ok(b6b3b_recover(w, 5, words))
+  vt_must(vj_num(rec_b, "unrecoverable") == 0L, "winner B migrates cleanly")
+  vt_must(w2_opened(w.core, 6, iid).contains("winning-b"), "winner B readable after recovery")
+  // Legacy numeric-only entry (without unrecoverableSigs) returns false so it can be re-evaluated once.
+  vt_must(!vault_unrec_matches(Some(base_codec::json_int64(0L)), None, i_a), "legacy numeric-only entry forces re-evaluation")
+  vt_must(vault_unrec_matches(Some(base_codec::json_int64(0L)), Some(base_codec::json_str(vj_sig(i_a))), i_a), "matching version+sig matches")
+  vt_must(!vault_unrec_matches(Some(base_codec::json_int64(0L)), Some(base_codec::json_str(vj_sig(i_a))), i_b), "same version different sig does not match")
+  // Check actual disk re-evaluation fills unrecoverableSigs for an unreadable legacy numeric-only record.
+  let rt_leg = effect::Runtime::new()
+  let w_leg = w2_core(rt_leg, "wre-5c-legacy-num")
+  let s_leg = l2_station(w_leg.st, w_leg.core, true)
+  l2_attach(w_leg.core, LW_WS + "/" + LW_ST, s_leg)
+  let (_, rpub_other, _, _) = w2_words(786)
+  let v0_other = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_other], name="LO", at=100L, rec_pub=Some(rpub_other))
+  let iid_leg = "i_01J0000000000000000000W5C1"
+  let i_leg = wre_signed_item_at(keys.a1_sign, LW_WS, W2_VAULT, iid_leg, 0L, 0L, k0, "legacy-unrec", 100L)
+  w_leg.st.boxes.push(c_alice); w_leg.st.boxes.push(c_other)
+  w_leg.st.vaults.set(W2_VAULT, v1)
+  let _ = s_leg.archive_prior(W2_VAULT, v0_other, 1L)
+  w_leg.st.items.set(W2_VAULT + "/" + iid_leg, i_leg)
+  let _ = w_leg.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+    h.set_in("unrecoverableReanchor", W2_VAULT, Some(base_codec::json_obj([(iid_leg, base_codec::json_int64(0L))])))
+    vault_put_prior(LW_WS, h, v0_other, 1L)
+  })
+  wre_read_station(w_leg.core, rt_leg, LW_ST)
+  vt_must(vj_true(vt_ok(b6b3b_call(w_leg.core, 7, "vault.state", LW_WS)), "canRecoverReplaced"), "legacy numeric-only entry keeps canRecoverReplaced=true for re-evaluation")
+  let rec_leg = vt_ok(b6b3b_recover(w_leg, 8, words))
+  vt_must(vj_num(rec_leg, "unrecoverable") == 1L, "re-evaluation classifies unreadable item as unrecoverable")
+  vt_must(match base_codec::json_obj_get(vj_fields(w2_held(w_leg.core).get_in("unrecoverableReanchor", W2_VAULT)), iid_leg) { Some(base_codec::Json::Num(n, _)) => n.to_int64() == 0L; _ => false }, "re-evaluation keeps numeric version")
+  vt_must(match base_codec::json_obj_get(vj_fields(w2_held(w_leg.core).get_in("unrecoverableSigs", W2_VAULT)), iid_leg) { Some(base_codec::Json::Str(s)) => s == vj_sig(i_leg); _ => false }, "re-evaluation backfills unrecoverableSigs")
+  vt_must(!vj_true(vt_ok(b6b3b_call(w_leg.core, 9, "vault.state", LW_WS)), "canRecoverReplaced"), "backfilled sig clears canRecoverReplaced")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 5d: reanchorBefore-only vault with unrelated offline peer still migrates online station item" {
+  let rt = effect::Runtime::new()
+  let original = w2_core(rt, "wre-5d-reanchor-before-only")
+  let (words, rpub, spub, sseed) = w2_words(791)
+  let key = lw_seed(792)
+  let old = w2_chain_a(Some((spub, sseed)))
+  w2_replaced(original, old, key, rpub, [("i_01J00000000000000000005D01", "already-synced")])
+  let first = vt_ok(b6b3b_recover(original, 10, words))
+  vt_must(vj_num(first, "recovered") == 1L, "initial reanchor succeeds")
+  let current = match original.st.vaults.get(W2_VAULT) { Some(v) => v; None => panic("missing reanchored vault") }
+  let only_online = "i_01J00000000000000000005D02"
+  original.st.items.set(W2_VAULT + "/" + only_online, w2_item(key, only_online, 0L, "online-reanchor-item"))
+  let s2_raw = VtStation::new()
+  let s2 = l2_station(s2_raw, original.core, true)
+  wre_add_secondary_online(original.core, rt, s2, false)
+  s2_raw.down = true
+  let _ = original.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("before", W2_VAULT, None)
+    h.set_in("vaults", W2_VAULT, Some(current))
+  })
+  vt_must(w2_held(original.core).get_in("reanchorBefore", W2_VAULT).is_some(), "reanchorBefore retained")
+  let _ = vt_call(original.core, 11, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(w2_opened(original.core, 12, only_online).contains("online-reanchor-item"), "vault_resume_reanchor_k migrates online item despite offline peer")
+  vault_core::zero_bytes(key)
+}
+
+test "vault_word_reentry 5e: incompleteWordRecovery retry with one corrupt item counts unrecoverable once" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-5e-no-double-count")
+  let s1 = l2_station(w.st, w.core, true)
+  l2_attach(w.core, LW_WS + "/" + LW_ST, s1)
+  let (words, rpub, _, _) = w2_words(801)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(802); let k1 = lw_seed(803); let k_lost = lw_seed(804)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="NC0", at=100L, rec_pub=Some(rpub))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="NC1", at=110L, rec_pub=Some(rpub))
+  let iid_bad = "i_01J0000000000000000000WR5E"
+  let i_bad = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_bad, 0L, 0L, k_lost, "corrupt-item")
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v1)
+  let _ = s1.archive_prior(W2_VAULT, v0, 1L)
+  w.st.items.set(W2_VAULT + "/" + iid_bad, i_bad)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+    h.set_in("incompleteWordRecovery", W2_VAULT, Some(base_codec::json_bool(true)))
+    vault_put_prior(LW_WS, h, v0, 1L)
+  })
+  let _ = rt.run_ready()
+  let rec = vt_ok(b6b3b_recover(w, 1, words))
+  vt_must(vj_num(rec, "unrecoverable") == 1L, "corrupt item must be counted exactly once, got: " + base_codec::json_stringify(rec))
+  vt_must(w2_held(w.core).get_in("incompleteWordRecovery", W2_VAULT).is_none(), "incompleteWordRecovery cleared")
+  vt_must(w2_held(w.core).get_in("incompleteReanchor", W2_VAULT).is_none(), "incompleteReanchor untouched")
+  vt_must(base_codec::json_obj_get(vj_fields(w2_held(w.core).get_in("unrecoverableReanchor", W2_VAULT)), iid_bad).is_some(), "unrecoverableReanchor persisted")
+  let st = vt_ok(b6b3b_call(w.core, 2, "vault.state", LW_WS))
+  vt_must(!vj_true(st, "canRecoverReplaced"), "canRecoverReplaced cleared once corrupt item recorded unrecoverable: " + base_codec::json_stringify(st))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1); vault_core::zero_bytes(k_lost)
+}
+
+test "vault_word_reentry 5f: stale fence on held 409 reread returns auth_stale and writes no incompleteWordRecovery" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-5f-409-fence")
+  let s1 = l2_station(w.st, w.core, true)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let ent = lw_seed(811)
+  let (rpub, rpriv) = match vault_core::recovery_pair(ent) { Ok(p) => p; Err(e) => panic(e) }
+  let (spub, sseed) = match vault_core::recovery_sign_pair(ent) { Ok(p) => p; Err(e) => panic(e) }
+  let k0 = lw_seed(812); let k1 = lw_seed(813)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="F0", at=100L, rec_pub=Some(rpub))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="F1", at=110L, rec_pub=Some(rpub))
+  let iid = "i_01J0000000000000000000WR5F"
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "held-409-item")
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v1)
+  let _ = s1.archive_prior(W2_VAULT, v0, 1L)
+  w.st.items.set(W2_VAULT + "/" + iid, i0)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    vault_put_prior(LW_WS, h, v0, 1L)
+  })
+  let _ = w.core.vault_take_items(LW_WS, W2_VAULT, [i0])
+  let get_after_put = [0]
+  let held_reread : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let base_tr = s1.transport()
+  let wrapped = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p.starts_with("/vault/items") {
+        get_after_put[0] = 1
+        k(vrr_refuse(409, "vault_conflict", "conflict"))
+        return
+      }
+      if get_after_put[0] > 0 && m == "GET" && p.starts_with("/vault/items?vault=") {
+        let n = get_after_put[0]
+        get_after_put[0] = n + 1
+        // Let vault_item_put_answered's own reread pass; hold the migration step's 409 reread.
+        if n == 2 {
+          held_reread.push(k)
+          return
+        }
+      }
+      (base_tr.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr.stream_k,
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let lock = match w.core.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let vr = vrr_empty_recovering(w.core, lock, c_alice, ent, rpub, rpriv, spub, sseed)
+  let gen = [0]
+  let fence = fn() -> Option[protocol::CoreError] {
+    if gen[0] == 0 { None } else { Some(w.core.vault_stale()) }
+  }
+  let err_code = [""]
+  let called_then = [false]
+  w.core.vault_recover_migrate_priors_k(vr, v1, k1, w.core.vault_cap(LW_WS, W2_VAULT), fence, fn() -> Unit {
+    called_then[0] = true
+  }, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match res {
+      Err(e) => err_code[0] = e.code
+      Ok(_) => ()
+    }
+  })
+  let _ = rt.run_ready()
+  vt_must(held_reread.length() == 1, "409 reread must be held in flight")
+  gen[0] = 1
+  held_reread[0](vt_reply(200, base_codec::json_obj([("items", base_codec::json_arr([]))])))
+  let _ = rt.run_ready()
+  vt_must(!called_then[0] && err_code[0] == "auth_stale", "fenced 409 callback must abort with auth_stale")
+  vt_must(w2_held(w.core).get_in("incompleteWordRecovery", W2_VAULT).is_none(), "fenced 409 callback must not persist incompleteWordRecovery")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1); vault_core::zero_bytes(sseed); vault_core::zero_bytes(ent)
+}
+
+test "vault_word_reentry 5g: vault delete clears flags and prior sealed to other words marks unrecoverable" {
+  // Part 1: deletion clears both recoveredByWords and incompleteWordRecovery.
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-5g-delete-clears")
+  let s1 = l2_station(w.st, w.core, true)
+  l2_attach(w.core, LW_WS + "/" + LW_ST, s1)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k1 = lw_seed(822)
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="D1", at=110L)
+  let v2_del = vrr_sign_vault_over(keys.a1_sign, v1, [
+    ("seq", form::Json::Num(2.0)),
+    ("epoch", form::Json::Num(2.0)),
+    ("keys", form::Json::Arr([])),
+    ("deleted", form::Json::Bool(true)),
+  ])
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v2_del)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+    h.set_in("incompleteWordRecovery", W2_VAULT, Some(base_codec::json_bool(true)))
+  })
+  wre_read_station(w.core, rt, LW_ST)
+  vt_must(w2_held(w.core).get_in("recoveredByWords", W2_VAULT).is_none(), "delete clears recoveredByWords")
+  vt_must(w2_held(w.core).get_in("incompleteWordRecovery", W2_VAULT).is_none(), "delete clears incompleteWordRecovery")
+
+  // Part 2: valid prior sealed to different 24 words records unrecoverableReanchor and clears canRecoverReplaced.
+  let rt2 = effect::Runtime::new()
+  let w2 = w2_core(rt2, "wre-5g-other-words")
+  let s2 = l2_station(w2.st, w2.core, true)
+  l2_attach(w2.core, LW_WS + "/" + LW_ST, s2)
+  let (words_cur, rpub_cur, _, _) = w2_words(823)
+  let (_, rpub_other, _, _) = w2_words(824)
+  let (_, c_other) = w2_other_alice_cert(keys, 825, 826, 90)
+  let k0 = lw_seed(827)
+  let v0_other = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_other], name="OW0", at=100L, rec_pub=Some(rpub_other))
+  let v1_cur = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="OW1", at=110L, rec_pub=Some(rpub_cur))
+  let iid = "i_01J0000000000000000000WR5G"
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "sealed-to-other-words")
+  w2.st.boxes.push(c_alice)
+  w2.st.boxes.push(c_other)
+  w2.st.vaults.set(W2_VAULT, v1_cur)
+  let _ = s2.archive_prior(W2_VAULT, v0_other, 1L)
+  w2.st.items.set(W2_VAULT + "/" + iid, i0)
+  let _ = w2.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_cur))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+    vault_put_prior(LW_WS, h, v0_other, 1L)
+  })
+  wre_read_station(w2.core, rt2, LW_ST)
+  let _ = rt2.run_ready()
+  let st_before = vt_ok(b6b3b_call(w2.core, 1, "vault.state", LW_WS))
+  vt_must(vj_true(st_before, "canRecoverReplaced"), "before recovery attempt canRecoverReplaced is true")
+  let rec = vt_ok(b6b3b_recover(w2, 2, words_cur))
+  vt_must(vj_num(rec, "unrecoverable") == 1L, "other-words prior item counted unrecoverable: " + base_codec::json_stringify(rec))
+  vt_must(base_codec::json_obj_get(vj_fields(w2_held(w2.core).get_in("unrecoverableReanchor", W2_VAULT)), iid).is_some(), "other-words prior item marked in unrecoverableReanchor")
+  let st_after = vt_ok(b6b3b_call(w2.core, 3, "vault.state", LW_WS))
+  vt_must(!vj_true(st_after, "canRecoverReplaced"), "canRecoverReplaced cleared after marking other-words item unrecoverable: " + base_codec::json_stringify(st_after))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 6a: same-call retry read discovers and recovers newly seen vault B" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6a-discover-b")
+  let s1 = l2_station(w.st, w.core, true)
+  let (words, rpub, _, _) = w2_words(831)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let (_, c_other) = w2_other_alice_cert(keys, 832, 833, 90)
+  let k_a = lw_seed(834); let k_b = lw_seed(835)
+  let vid_b = "v_01J0000000000000000000WR6B"
+  let iid_b = "i_01J0000000000000000000WR6B"
+  let v_a = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k_a, [c_alice], name="VA", at=100L, rec_pub=Some(rpub))
+  let v_b = l2_vault(vid_b, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k_b, [c_alice], name="VB", at=110L, rec_pub=Some(rpub))
+  let i_b = vrr_signed_item(keys.a1_sign, LW_WS, vid_b, iid_b, 0L, 1L, k_b, "secret-in-b")
+  w.st.boxes.push(c_alice)
+  w.st.boxes.push(c_other)
+  w.st.vaults.set(W2_VAULT, v_a)
+  w.st.vaults.set(vid_b, v_b)
+  w.st.items.set(vid_b + "/" + iid_b, i_b)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v_a))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+  })
+  let vault_reads = [0]
+  let base_tr = s1.transport()
+  let wrapped = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        vault_reads[0] += 1
+        if vault_reads[0] == 2 {
+          w.sim.fail_pref_key = ""
+        }
+      }
+      if m == "GET" && p.starts_with("/vault/joins") && vault_reads[0] == 1 {
+        w.sim.fail_pref_key = "vault"
+      }
+      (base_tr.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr.stream_k,
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let _ = rt.run_ready()
+  vault_reads[0] = 0
+  vt_must(w2_held(w.core).get_in("vaults", vid_b).is_none(), "vault B not held before recovery")
+  let rec = vt_ok(b6b3b_recover(w, 1, words))
+  vt_must(vj_num(rec, "recovered") == 2L, "same call must discover and recover vault B: " + base_codec::json_stringify(rec))
+  let open_b = vt_call(w.core, 2, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid_b + "\",\"item\":\"" + iid_b + "\"}")
+  vt_must(base_codec::json_stringify(open_b).contains("secret-in-b"), "vault B item readable after same-call discovery: " + base_codec::json_stringify(open_b))
+
+  // Part 2: old unrecoverable vault B held before A is skipped; retry read for A updates B to recoverable version.
+  let rt2 = effect::Runtime::new()
+  let w2 = w2_core(rt2, "wre-6a-skip-then-update-b")
+  let s2 = l2_station(w2.st, w2.core, true)
+  let (_, rpub_other, _, _) = w2_words(836)
+  let v_b_old = l2_vault(vid_b, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k_b, [c_other], name="VBold", at=90L, rec_pub=Some(rpub_other))
+  let v_b_new = l2_vault(vid_b, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k_b, [c_alice], name="VBnew", at=120L, rec_pub=Some(rpub))
+  w2.st.boxes.push(c_alice)
+  w2.st.boxes.push(c_other)
+  w2.st.vaults.set(W2_VAULT, v_a)
+  w2.st.vaults.set(vid_b, v_b_new)
+  w2.st.items.set(vid_b + "/" + iid_b, i_b)
+  let _ = w2.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", vid_b, Some(v_b_old))
+    h.set_in("vaults", W2_VAULT, Some(v_a))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+  })
+  let vr2 = [0]
+  let base_tr2 = s2.transport()
+  let wrapped2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        vr2[0] += 1
+        if vr2[0] == 2 { w2.sim.fail_pref_key = "" }
+      }
+      if m == "GET" && p.starts_with("/vault/joins") && vr2[0] == 1 {
+        w2.sim.fail_pref_key = "vault"
+      }
+      (base_tr2.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr2.stream_k,
+  }
+  w2.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped2, workspace=LW_WS)
+  w2.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let _ = rt2.run_ready()
+  vr2[0] = 0
+  let rec2 = vt_ok(b6b3b_recover(w2, 3, words))
+  vt_must(vj_num(rec2, "recovered") == 2L, "updated previously skipped vault B must be recovered in same call: " + base_codec::json_stringify(rec2))
+  let open_b2 = vt_call(w2.core, 4, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid_b + "\",\"item\":\"" + iid_b + "\"}")
+  vt_must(base_codec::json_stringify(open_b2).contains("secret-in-b"), "updated vault B item readable: " + base_codec::json_stringify(open_b2))
+
+  // Part 3: old-root vault B ordered before A has unchanged record; initial read misses ownStationChains,
+  // A's retry read fetches ownStationChains -> same call re-queues B and recovers both with unverified == 0.
+  let rt3 = effect::Runtime::new()
+  let w3 = w2_core(rt3, "wre-6a-requeue-unverified-b")
+  let (words3, rpub3, spub3, sseed3) = w2_words(837)
+  let old3 = w2_chain_a(Some((spub3, sseed3)))
+  let k_b3 = lw_seed(838); let k_a3 = lw_seed(839)
+  w2_replaced(w3, old3, k_a3, rpub3, [])
+  let vid_b3 = "v_01J00000000000000000006A0B"
+  let iid_b3 = "i_01J00000000000000000006A0B"
+  let v_b3 = l2_vault(vid_b3, w2_old_sign(), "u-alice", "", 1L, 1L, ["u-alice"], k_b3, [c_other], name="VB3", at=100L, rec_pub=Some(rpub3))
+  let i_b3 = vrr_signed_item(w2_old_sign(), LW_WS, vid_b3, iid_b3, 0L, 1L, k_b3, "requeued-b-secret")
+  let v_a3 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 2L, 2L, ["u-alice"], k_a3, [c_alice], name="VA3", at=120L, rec_pub=Some(rpub3))
+  w3.st.boxes_more.clear()
+  w3.st.vaults.set(vid_b3, v_b3)
+  w3.st.vaults.set(W2_VAULT, v_a3)
+  w3.st.items.set(vid_b3 + "/" + iid_b3, i_b3)
+  let _ = w3.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.put("ownStationChains", base_codec::json_obj([]))
+    h.put("vaults", base_codec::json_obj([(vid_b3, v_b3), (W2_VAULT, v_a3)]))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+  })
+  let box_reads3 = [0]
+  let s3 = l2_station(w3.st, w3.core, true)
+  let base_tr3 = s3.transport()
+  let wrapped3 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/boxes") {
+        box_reads3[0] += 1
+        if box_reads3[0] == 2 {
+          w3.st.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(old3)])))
+        }
+      }
+      (base_tr3.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr3.stream_k,
+  }
+  w3.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped3, workspace=LW_WS)
+  w3.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let _ = rt3.run_ready()
+  box_reads3[0] = 0
+  let _ = w3.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.put("ownStationChains", base_codec::json_obj([]))
+    h.put("vaults", base_codec::json_obj([(vid_b3, v_b3), (W2_VAULT, v_a3)]))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+    h.set_in("incompleteWordRecovery", W2_VAULT, Some(base_codec::json_bool(true)))
+  })
+  w3.st.boxes_more.clear()
+  let rec3 = vt_ok(b6b3b_recover(w3, 5, words3))
+  vt_must(box_reads3[0] >= 2, "A retry read must fetch /vault/boxes with ownChains: reads=" + box_reads3[0].to_string())
+  vt_must(vj_num(rec3, "recovered") == 2L, "requeued old-root vault B must recover in same call: " + base_codec::json_stringify(rec3))
+  vt_must(!base_codec::json_stringify(rec3).contains("unverified"), "no unverified vault remains: " + base_codec::json_stringify(rec3))
+  let open_b3 = vt_call(w3.core, 6, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid_b3 + "\",\"item\":\"" + iid_b3 + "\"}")
+  vt_must(base_codec::json_stringify(open_b3).contains("requeued-b-secret"), "requeued vault B item readable: " + base_codec::json_stringify(open_b3))
+
+  // Part 4: only local old-root vault B (no took/ownChains); sole chain-supplying station fails init read (503)
+  // then returns 200 with ownChains -> bounded pre-dispatch catch-up recovers B with unverified == 0.
+  let rt4 = effect::Runtime::new()
+  let w4 = w2_core(rt4, "wre-6a-sole-catchup-b")
+  let (words4, rpub4, spub4, sseed4) = w2_words(830)
+  let old4 = w2_chain_a(Some((spub4, sseed4)))
+  let k_b4 = lw_seed(829)
+  let vid_b4 = "v_01J00000000000000000006A4B"
+  let iid_b4 = "i_01J00000000000000000006A4B"
+  let v_b4 = l2_vault(vid_b4, w2_old_sign(), "u-alice", "", 1L, 1L, ["u-alice"], k_b4, [c_other], name="VB4", at=100L, rec_pub=Some(rpub4))
+  let i_b4 = vrr_signed_item(w2_old_sign(), LW_WS, vid_b4, iid_b4, 0L, 1L, k_b4, "catchup-b-secret")
+  w4.st.boxes.push(c_other)
+  w4.st.vaults.set(vid_b4, v_b4)
+  w4.st.items.set(vid_b4 + "/" + iid_b4, i_b4)
+  let s4 = l2_station(w4.st, w4.core, true)
+  let v_reads4 = [0]
+  let fail_first4 = [true]
+  let base_tr4 = s4.transport()
+  let wrapped4 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        v_reads4[0] += 1
+        if fail_first4[0] {
+          fail_first4[0] = false
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"down\"}".to_bytes() }))
+          return
+        }
+        w4.st.boxes_more.clear()
+        w4.st.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(old4)])))
+      }
+      (base_tr4.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr4.stream_k,
+  }
+  w4.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped4, workspace=LW_WS)
+  w4.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let _ = rt4.run_ready()
+  w4.st.boxes_more.clear()
+  let _ = w4.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.put("ownStationChains", base_codec::json_obj([]))
+    h.put("vaults", base_codec::json_obj([(vid_b4, v_b4)]))
+  })
+  v_reads4[0] = 0
+  fail_first4[0] = true
+  let rec4 = vt_ok(b6b3b_recover(w4, 7, words4))
+  vt_must(v_reads4[0] >= 2, "bounded catch-up read ran: reads=" + v_reads4[0].to_string())
+  vt_must(vj_num(rec4, "recovered") == 1L && !base_codec::json_stringify(rec4).contains("unverified"), "catch-up recovers lone old-root vault B: " + base_codec::json_stringify(rec4))
+  let open_b4 = vt_call(w4.core, 8, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid_b4 + "\",\"item\":\"" + iid_b4 + "\"}")
+  vt_must(base_codec::json_stringify(open_b4).contains("catchup-b-secret"), "caught-up vault B item readable: " + base_codec::json_stringify(open_b4))
+  vault_core::zero_bytes(k_a); vault_core::zero_bytes(k_b); vault_core::zero_bytes(k_b3); vault_core::zero_bytes(k_a3); vault_core::zero_bytes(k_b4)
+}
+
+test "vault_word_reentry 6b: reanchor with fresh=false still performs full discovery for online exclusive epoch-0 item" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6b-reanchor-discover")
+  let (words, rpub, spub, sseed) = w2_words(841)
+  let keys = lw_keys()
+  let (_, c_old) = w2_other_alice_cert(keys, 842, 843, 80)
+  let k0 = lw_seed(844); let k1 = lw_seed(845)
+  let old = w2_chain_a(Some((spub, sseed)))
+  w2_replaced(w, old, k1, rpub, [("i_01J00000000000000000006B01", "initial")])
+  let first = vt_ok(b6b3b_recover(w, 10, words))
+  vt_must(vj_num(first, "recovered") == 1L, "initial reanchor succeeds")
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_old], name="R0", at=90L, rec_pub=Some(rpub))
+  let iid_e0 = "i_01J00000000000000000006B02"
+  let i_e0 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_e0, 0L, 0L, k0, "exclusive-e0-item")
+  let s1 = l2_station(w.st, w.core, true)
+  let _ = s1.archive_prior(W2_VAULT, v0, 2L)
+  w.st.items.set(W2_VAULT + "/" + iid_e0, i_e0)
+  let saw_vaults_get = [0]
+  let base_tr = s1.transport()
+  let wrapped = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        saw_vaults_get[0] += 1
+      }
+      (base_tr.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr.stream_k,
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  w.core.vault.station_read_fresh.set(LW_WS + "/" + LW_ST, true)
+  saw_vaults_get[0] = 0
+  let rec = vt_ok(b6b3b_recover(w, 11, words))
+  vt_must(saw_vaults_get[0] >= 1, "unified pre-discovery must GET /vault/vaults even when fresh=false")
+  vt_must(vj_num(rec, "unrecoverable") == 0L, "no false unrecoverable: " + base_codec::json_stringify(rec))
+  vt_must(w2_opened(w.core, 12, iid_e0).contains("exclusive-e0-item"), "exclusive epoch-0 item migrated")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 6c: wrong local reanchorBefore falls back to online prior, and unfinished reanchor still migrates same-epoch item" {
+  // Part 1: wrong local reanchorBefore[1] candidate + correct online epoch-1 prior.
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6c-wrong-local-cand")
+  let (words, rpub, spub, sseed) = w2_words(851)
+  let keys = lw_keys()
+  let (_, c_other) = w2_other_alice_cert(keys, 852, 853, 90)
+  let k_real = lw_seed(854); let k_wrong = lw_seed(855)
+  let old = w2_chain_a(Some((spub, sseed)))
+  w2_replaced(w, old, k_real, rpub, [("i_01J00000000000000000006C01", "seed")])
+  w.st.vaults.set(W2_VAULT, w2_vault(k_real, rpub, 1L, 1L))
+  let _ = vt_topic(w.core, 9, "vaults", "")
+  let _ = rt.run_ready()
+  let _ = vt_ok(b6b3b_recover(w, 10, words))
+  let v1_real = w2_vault(k_real, rpub, 1L, 1L)
+  let v1_wrong = w2_vault(k_wrong, rpub, 1L, 1L)
+  let iid_real = "i_01J00000000000000000006C02"
+  let i_real = vrr_signed_item(w2_old_sign(), LW_WS, W2_VAULT, iid_real, 0L, 1L, k_real, "real-e1-item")
+  let s1 = l2_station(w.st, w.core, true)
+  let _ = s1.archive_prior(W2_VAULT, v1_real, 2L)
+  l2_attach(w.core, LW_WS + "/" + LW_ST, s1)
+  w.st.items.set(W2_VAULT + "/" + iid_real, i_real)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("reanchorBefore", W2_VAULT, Some(base_codec::json_obj([("1", v1_wrong)])))
+  })
+  let rec = vt_ok(b6b3b_recover(w, 11, words))
+  vt_must(vj_num(rec, "unrecoverable") == 0L, "real online epoch-1 prior recovers despite wrong local reanchorBefore: " + base_codec::json_stringify(rec))
+  vt_must(w2_opened(w.core, 12, iid_real).contains("real-e1-item"), "real epoch-1 item migrated")
+
+  // Part 2: unfinished reanchor (offline online-marked peer) still migrates same-epoch divergent-key item.
+  let rt2 = effect::Runtime::new()
+  let w2 = w2_core(rt2, "wre-6c-reanchor-and-same-ep")
+  let (words2, rpub2, spub2, sseed2) = w2_words(856)
+  let k_cur = lw_seed(857); let k_alt = lw_seed(858)
+  let old2 = w2_chain_a(Some((spub2, sseed2)))
+  w2_replaced(w2, old2, k_cur, rpub2, [("i_01J00000000000000000006C03", "seed2")])
+  let _ = vt_ok(b6b3b_recover(w2, 20, words2))
+  let current2 = match w2.st.vaults.get(W2_VAULT) { Some(v) => v; None => panic("missing v2") }
+  let cur_ep = vj_num(current2, "epoch")
+  let v_alt = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", vj_num(current2, "seq"), cur_ep, ["u-alice"], k_alt, [c_other], name="ALT", at=90L, rec_pub=Some(rpub2))
+  let iid_same = "i_01J00000000000000000006C04"
+  let i_same = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_same, 0L, cur_ep, k_alt, "same-ep-migrated")
+  let s2_main = l2_station(w2.st, w2.core, true)
+  let _ = s2_main.archive_prior(W2_VAULT, v_alt, cur_ep + 1L)
+  l2_attach(w2.core, LW_WS + "/" + LW_ST, s2_main)
+  w2.st.boxes.push(c_other)
+  w2.st.items.set(W2_VAULT + "/" + iid_same, i_same)
+  let s2_peer_raw = VtStation::new()
+  let s2_peer = l2_station(s2_peer_raw, w2.core, true)
+  let s3_off_raw = VtStation::new()
+  let s3_off = l2_station(s3_off_raw, w2.core, true)
+  let s4_ref_raw = VtStation::new()
+  let s4_ref = l2_station(s4_ref_raw, w2.core, true)
+  let raw_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[" +
+  "{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}]," +
+  "\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Primary\",\"online\":true}," +
+  "{\"id\":\"" + LW_ST2 + "\",\"name\":\"Secondary\",\"online\":true}," +
+  "{\"id\":\"S3\",\"name\":\"OfflineOnline\",\"online\":true}," +
+  "{\"id\":\"S4\",\"name\":\"Refused\",\"online\":true}]}"
+  match w2.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw_ws), base_codec::json_int64(2000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  w2.core.attach_station_transport(LW_WS + "/" + LW_ST2, s2_peer.transport(), workspace=LW_WS)
+  w2.core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  w2.core.attach_station_transport(LW_WS + "/S3", s3_off.transport(), workspace=LW_WS)
+  w2.core.station_links.set(LW_WS + "/S3", link_seen("offline", None, None, 1, None, Some(rt2.now())))
+  w2.core.attach_station_transport(LW_WS + "/S4", s4_ref.transport(), workspace=LW_WS)
+  w2.core.note_station_link(LW_WS + "/S4", ConnectionState::Connected)
+  let _ = w2.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("refused", "S4", Some(base_codec::json_str("forbidden")))
+  })
+  s2_peer_raw.down = true
+  s3_off_raw.down = true
+  s4_ref_raw.down = true
+  let rec2 = vt_call(w2.core, 21, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words2 + "\"}")
+  let rec2_s = base_codec::json_stringify(rec2)
+  vt_must(vt_code(rec2) == "vault_recovery_incomplete", "failing online peer leaves recovery incomplete: " + rec2_s)
+  vt_must(rec2_s.contains("1 条密钥") || rec2_s.contains("1 secret(s)"), "single failing reachable peer must count as 1 (not double-counted, offline/refused ignored): " + rec2_s)
+  vt_must(match w2_held(w2.core).get_in("incompleteReanchor", W2_VAULT) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "incompleteReanchor set")
+  vt_must(match w2_held(w2.core).get_in("incompleteWordRecovery", W2_VAULT) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "incompleteWordRecovery set")
+  vt_must(vj_true(vt_ok(b6b3b_call(w2.core, 22, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced stays true")
+  vt_must(w2_opened(w2.core, 23, iid_same).contains("same-ep-migrated"), "same-epoch item still migrated despite unfinished reanchor")
+
+  // Part 3: after a clean first-time reanchor, a late same-epoch divergent item sets canRecoverReplaced before manual recovery and after restart vault.open.
+  let rt3 = effect::Runtime::new()
+  let w3 = w2_core(rt3, "wre-6c-late-same-ep")
+  let (words3, rpub3, spub3, sseed3) = w2_words(859)
+  let old3 = w2_chain_a(Some((spub3, sseed3)))
+  w2_replaced(w3, old3, k_cur, rpub3, [("i_01J00000000000000000006C05", "seed3")])
+  let first3 = vt_ok(b6b3b_recover(w3, 30, words3))
+  vt_must(vj_num(first3, "recovered") == 1L, "initial reanchor succeeds cleanly")
+  vt_must(w2_held(w3.core).get_in("incompleteReanchor", W2_VAULT).is_none() && w2_held(w3.core).get_in("incompleteWordRecovery", W2_VAULT).is_none(), "no incomplete flags after clean reanchor")
+  vt_must(match w2_held(w3.core).get_in("recoveredByWords", W2_VAULT) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "first-time reanchor marks recoveredByWords")
+  let cur3 = match w3.st.vaults.get(W2_VAULT) { Some(v) => v; None => panic("missing v3") }
+  let cur_ep3 = vj_num(cur3, "epoch")
+  let v_alt3 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", vj_num(cur3, "seq"), cur_ep3, ["u-alice"], k_alt, [c_other], name="ALT3", at=90L, rec_pub=Some(rpub3))
+  let iid_late = "i_01J00000000000000000006C06"
+  let i_late = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_late, 0L, cur_ep3, k_alt, "late-reanchor-same-ep")
+  let s3_main = l2_station(w3.st, w3.core, true)
+  let _ = s3_main.archive_prior(W2_VAULT, v_alt3, cur_ep3 + 1L)
+  l2_attach(w3.core, LW_WS + "/" + LW_ST, s3_main)
+  w3.st.boxes.push(c_other)
+  w3.st.items.set(W2_VAULT + "/" + iid_late, i_late)
+  wre_read_station(w3.core, rt3, LW_ST)
+  vt_must(vj_true(vt_ok(b6b3b_call(w3.core, 31, "vault.state", LW_WS)), "canRecoverReplaced"), "late same-epoch item after first-time reanchor enables canRecoverReplaced")
+  w3.core.vault_wipe_keys(None)
+  let open_err3 = vt_call(w3.core, 32, "vault.open", "{\"workspace\":\"" + LW_WS + "\",\"vault\":\"" + W2_VAULT + "\",\"item\":\"" + iid_late + "\"}")
+  vt_must(vt_code(open_err3) != "", "vault.open fails for unkeyed divergent item after restart")
+  vt_must(vj_true(vt_ok(b6b3b_call(w3.core, 33, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced stays true after restart vault.open failure")
+  vault_core::zero_bytes(k_real); vault_core::zero_bytes(k_wrong); vault_core::zero_bytes(k_cur); vault_core::zero_bytes(k_alt)
+}
+
+test "vault_word_reentry 6d: state-2 non-CAS pre-read HTTP-200 save failure returns vault_recovery_incomplete" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6d-state2-save-fail")
+  let (words, rpub, _, _) = w2_words(861)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k1 = lw_seed(862)
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="S2", at=100L, rec_pub=Some(rpub))
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v1)
+  w.core.lock_writes.personal.non_cas_head = Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+  let s1 = l2_station(w.st, w.core, true)
+  let base_tr = s1.transport()
+  let wrapped = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/joins") {
+        w.sim.fail_pref_key = "vault"
+      }
+      (base_tr.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr.stream_k,
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let _ = rt.run_ready()
+  let res = vt_call(w.core, 1, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  w.sim.fail_pref_key = ""
+  vt_must(vt_code(res) == "vault_recovery_incomplete", "state-2 pre-read save fail must return vault_recovery_incomplete, got: " + base_codec::json_stringify(res))
+  vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 6e: reanchor 409 reread error under stale fence returns auth_stale and incompleteWordRecovery blocks prior pruning" {
+  // Part 1: stale fence on reanchor 409 reread error aborts with auth_stale and writes no incompleteReanchor.
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6e-reanchor-409-fence")
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let ent = lw_seed(871)
+  let (rpub, rpriv) = match vault_core::recovery_pair(ent) { Ok(p) => p; Err(e) => panic(e) }
+  let (spub, sseed) = match vault_core::recovery_sign_pair(ent) { Ok(p) => p; Err(e) => panic(e) }
+  let k0 = lw_seed(872); let k1 = lw_seed(873)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="RE0", at=100L, rec_pub=Some(rpub))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="RE1", at=110L, rec_pub=Some(rpub))
+  let iid = "i_01J0000000000000000000WR6E"
+  let i0 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid, 0L, 0L, k0, "reanchor-409")
+  w.st.boxes.push(c_alice)
+  w.st.vaults.set(W2_VAULT, v1)
+  w.st.items.set(W2_VAULT + "/" + iid, i0)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    h.set_in("boxes", vj_text(c_alice, "device"), Some(c_alice))
+    h.set_in("on", W2_VAULT, Some(base_codec::json_obj([(LW_ST, base_codec::json_obj([("seq", base_codec::json_int(1)), ("items", base_codec::json_obj([]))]))])))
+    vault_put_prior(LW_WS, h, v0, 1L)
+  })
+  let _ = w.core.vault_take_items(LW_WS, W2_VAULT, [i0])
+  let s1 = l2_station(w.st, w.core, true)
+  let get_after_put = [0]
+  let held_reread : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let base_tr = s1.transport()
+  let wrapped = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p.starts_with("/vault/items") {
+        get_after_put[0] = 1
+        k(vrr_refuse(409, "vault_conflict", "conflict"))
+        return
+      }
+      if get_after_put[0] > 0 && m == "GET" && p.starts_with("/vault/items?vault=") {
+        let n = get_after_put[0]
+        get_after_put[0] = n + 1
+        if n == 2 {
+          held_reread.push(k)
+          return
+        }
+      }
+      (base_tr.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr.stream_k,
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let lock = match w.core.vault_lock_of(LW_WS) { Ok(l) => l; Err(e) => panic(e.message) }
+  let vr = vrr_empty_recovering(w.core, lock, c_alice, ent, rpub, rpriv, spub, sseed)
+  let gen = [0]
+  let fence = fn() -> Option[protocol::CoreError] {
+    if gen[0] == 0 { None } else { Some(w.core.vault_stale()) }
+  }
+  let mig_err = [""]
+  w.core.vault_migrate_earlier_k(vr, v1, k1, [(0L, v0, k0, lock)], w.core.vault_cap(LW_WS, W2_VAULT), fence, 1L, fn(res : Result[(Int, Int), protocol::CoreError]) -> Unit {
+    match res {
+      Err(e) => mig_err[0] = e.code
+      Ok(_) => ()
+    }
+  })
+  let _ = rt.run_ready()
+  vt_must(held_reread.length() == 1, "reanchor 409 reread held")
+  gen[0] = 1
+  held_reread[0](vrr_refuse(500, "internal", "boom"))
+  let _ = rt.run_ready()
+  vt_must(mig_err[0] == "auth_stale", "stale fence on reanchor 409 reread error must return auth_stale, got: " + mig_err[0])
+  vt_must(match w.core.vault_incomplete_flag(vr, fence, W2_VAULT, true) { Some(e) => e.code == "auth_stale"; None => false }, "vault_incomplete_flag honors full fence")
+  vt_must(w2_held(w.core).get_in("incompleteReanchor", W2_VAULT).is_none(), "incompleteReanchor not written under stale fence")
+
+  // Part 2: incompleteWordRecovery prevents vault_settle_before_with from pruning unmigrated priors.
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("incompleteWordRecovery", W2_VAULT, Some(base_codec::json_bool(true)))
+    h.set_in("servesPriors", LW_ST, Some(base_codec::json_bool(true)))
+    h.set_in("on", W2_VAULT, Some(base_codec::json_obj([(LW_ST, base_codec::json_obj([("seq", base_codec::json_int(1)), ("items", base_codec::json_obj([]))]))])))
+  })
+  w.core.vault.station_read_fresh.set(LW_WS + "/" + LW_ST, true)
+  vt_must(w.core.vault_settle_before_with(LW_WS, W2_VAULT, []), "settle_before_with ok")
+  vt_must(vj_fields(w2_held(w.core).get_in("priors", W2_VAULT)).length() > 0, "incompleteWordRecovery prevents pruning priors")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1); vault_core::zero_bytes(sseed); vault_core::zero_bytes(ent)
+}
+
+test "vault_word_reentry 6f: first-time reanchor honors init_all_read_ok and saveFailedStations" {
+  // Part 1: S2 exclusively holds owned vault B and returns 503 on /vault/vaults while /vault/items?vault=A returns 200
+  // -> stays incomplete with canRecoverReplaced=true; once /vault/vaults recovers, retry discovers and recovers B.
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6f-init-not-all-ok")
+  let (words, rpub, spub, sseed) = w2_words(881)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k_v1 = lw_seed(882); let k_wrong = lw_seed(883); let k_real = lw_seed(884); let k_b = lw_seed(886)
+  let old = w2_chain_a(Some((spub, sseed)))
+  w2_replaced(w, old, k_v1, rpub, [])
+  let v1 = w2_vault(k_v1, rpub, 1L, 1L)
+  let vid_b = "v_01J00000000000000000006FBB"
+  let iid_b = "i_01J00000000000000000006FBB"
+  let v_b = l2_vault(vid_b, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k_b, [c_alice], name="VB", at=110L, rec_pub=Some(rpub))
+  let i_b = vrr_signed_item(keys.a1_sign, LW_WS, vid_b, iid_b, 0L, 1L, k_b, "s2-exclusive-b")
+  w.st.vaults.set(W2_VAULT, v1)
+  let s2_raw = VtStation::new()
+  let s2 = l2_station(s2_raw, w.core, true)
+  s2_raw.boxes.push(c_alice)
+  s2_raw.vaults.set(W2_VAULT, v1)
+  s2_raw.vaults.set(vid_b, v_b)
+  s2_raw.items.set(vid_b + "/" + iid_b, i_b)
+  let s2_fail_vaults = [true]
+  let base_tr1 = s2.transport()
+  let wrapped1 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if s2_fail_vaults[0] && m == "GET" && p.starts_with("/vault/vaults") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"timeout\"}".to_bytes() }))
+        return
+      }
+      (base_tr1.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr1.stream_k,
+  }
+  let raw_ws1 = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[" +
+  "{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}]," +
+  "\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Primary\",\"online\":true}," +
+  "{\"id\":\"" + LW_ST2 + "\",\"name\":\"Secondary\",\"online\":true}]}"
+  match w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw_ws1), base_codec::json_int64(2000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST2, wrapped1, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  let res1 = vt_call(w.core, 40, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(res1) == "vault_recovery_incomplete", "S2 /vault/vaults 503 yields incomplete: " + base_codec::json_stringify(res1))
+  vt_must(match w2_held(w.core).get_in("incompleteReanchor", W2_VAULT) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "incompleteReanchor persisted")
+  vt_must(vj_true(vt_ok(b6b3b_call(w.core, 43, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced stays true while vault B undiscovered")
+  vt_must(w2_held(w.core).get_in("vaults", vid_b).is_none(), "vault B not yet discovered")
+  s2_fail_vaults[0] = false
+  let res1b = vt_ok(vt_call(w.core, 44, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(res1b, "recovered") == 2L, "retry discovers and recovers vault B: " + base_codec::json_stringify(res1b))
+  vt_must(w2_held(w.core).get_in("incompleteReanchor", W2_VAULT).is_none(), "incompleteReanchor cleared after vault B recovered")
+  vt_must(!vj_true(vt_ok(b6b3b_call(w.core, 45, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced cleared")
+  let open_b1 = vt_call(w.core, 46, "vault.open", "{" + vt_ws() + ",\"vault\":\"" + vid_b + "\",\"item\":\"" + iid_b + "\"}")
+  vt_must(base_codec::json_stringify(open_b1).contains("s2-exclusive-b"), "vault B item readable: " + base_codec::json_stringify(open_b1))
+
+  // Part 1b: S2 fails /vault/vaults while per-vault /vault/items succeeds -> item on S1 must not be marked unrecoverable.
+  let rt1b = effect::Runtime::new()
+  let w1b = w2_core(rt1b, "wre-6f-no-false-unrec")
+  let (words1b, rpub1b, spub1b, sseed1b) = w2_words(887)
+  let old1b = w2_chain_a(Some((spub1b, sseed1b)))
+  w2_replaced(w1b, old1b, k_v1, rpub1b, [])
+  let v1_1b = w2_vault(k_v1, rpub1b, 1L, 1L)
+  let v0_wrong = w2_vault(k_wrong, rpub1b, 0L, 0L)
+  let iid_e0 = "i_01J00000000000000000006F01"
+  let i_e0 = vrr_signed_item(w2_old_sign(), LW_WS, W2_VAULT, iid_e0, 0L, 0L, k_real, "needs-s2-prior")
+  w1b.st.vaults.set(W2_VAULT, v1_1b)
+  w1b.st.items.set(W2_VAULT + "/" + iid_e0, i_e0)
+  let _ = w1b.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("before", W2_VAULT, Some(base_codec::json_obj([("0", v0_wrong)])))
+  })
+  let s2_1b_raw = VtStation::new()
+  let s2_1b = l2_station(s2_1b_raw, w1b.core, true)
+  s2_1b_raw.vaults.set(W2_VAULT, v1_1b)
+  let base_tr1b = s2_1b.transport()
+  let wrapped1b = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"timeout\"}".to_bytes() }))
+        return
+      }
+      (base_tr1b.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr1b.stream_k,
+  }
+  match w1b.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw_ws1), base_codec::json_int64(2000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  w1b.core.attach_station_transport(LW_WS + "/" + LW_ST2, wrapped1b, workspace=LW_WS)
+  w1b.core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  let res1c = vt_call(w1b.core, 47, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words1b + "\"}")
+  vt_must(vt_code(res1c) == "vault_recovery_incomplete", "init /vault/vaults failure yields incomplete: " + base_codec::json_stringify(res1c))
+  vt_must(w2_held(w1b.core).get_in("unrecoverableReanchor", W2_VAULT).is_none(), "must not mark unrecoverableReanchor when init_all_read_ok=false")
+  vt_must(w2_held(w1b.core).get_in("unrecoverableSigs", W2_VAULT).is_none(), "must not mark unrecoverableSigs when init_all_read_ok=false")
+
+  // Part 2: S2 retains saveFailedStations while per-vault read succeeds and no old items remain -> persisted on disk
+  // and stays incomplete across restart with S2 offline until S2 completes a clean save.
+  let rt2 = effect::Runtime::new()
+  let w2 = w2_core(rt2, "wre-6f-save-failed-reanchor")
+  let (words2, rpub2, spub2, sseed2) = w2_words(885)
+  let old2 = w2_chain_a(Some((spub2, sseed2)))
+  w2_replaced(w2, old2, k_v1, rpub2, [])
+  let v1_2 = w2_vault(k_v1, rpub2, 1L, 1L)
+  w2.st.vaults.set(W2_VAULT, v1_2)
+  let s2_b_raw = VtStation::new()
+  let s2_b = l2_station(s2_b_raw, w2.core, true)
+  s2_b_raw.vaults.set(W2_VAULT, v1_2)
+  let base_tr2 = s2_b.transport()
+  let wrapped2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/joins") {
+        w2.sim.fail_pref_key = "vault"
+      }
+      if m == "GET" && p.starts_with("/vault/items?vault=") {
+        w2.sim.fail_pref_key = ""
+      }
+      (base_tr2.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr2.stream_k,
+  }
+  let raw_ws2 = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[" +
+  "{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}]," +
+  "\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Primary\",\"online\":true}," +
+  "{\"id\":\"" + LW_ST2 + "\",\"name\":\"Secondary\",\"online\":true}]}"
+  match w2.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw_ws2), base_codec::json_int64(2000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  w2.core.attach_station_transport(LW_WS + "/" + LW_ST2, wrapped2, workspace=LW_WS)
+  w2.core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  let res2 = vt_call(w2.core, 41, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words2 + "\"}")
+  w2.sim.fail_pref_key = ""
+  vt_must(vt_code(res2) == "vault_recovery_incomplete", "saveFailedStations on S2 must keep first-time reanchor incomplete: " + base_codec::json_stringify(res2))
+  vt_must(match w2_held(w2.core).get_in("saveFailedStations", LW_ST2) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "saveFailedStations[LW_ST2] flushed to disk once writable")
+  vt_must(match w2_held(w2.core).get_in("incompleteReanchor", W2_VAULT) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "incompleteReanchor stays true")
+  vt_must(vj_true(vt_ok(b6b3b_call(w2.core, 42, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced stays true")
+  // Simulate restart with S2 offline: persisted saveFailedStations still blocks completion.
+  let rt2r = effect::Runtime::new()
+  let w2r = w2_core(rt2r, "wre-6f-save-failed-reanchor", kept=Some((w2.sim, w2.st, w2.h, w2.ph)))
+  let s2_br = l2_station(s2_b_raw, w2r.core, true)
+  s2_b_raw.down = true
+  wre_add_secondary_online(w2r.core, rt2r, s2_br, false)
+  let res2r = vt_call(w2r.core, 48, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words2 + "\"}")
+  vt_must(vt_code(res2r) == "vault_recovery_incomplete", "restart with S2 offline stays incomplete: " + base_codec::json_stringify(res2r))
+  vt_must(vj_true(vt_ok(b6b3b_call(w2r.core, 49, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced stays true after restart")
+  // Bring S2 back online with clean writes -> clears saveFailedStations and completes recovery.
+  s2_b_raw.down = false
+  wre_add_secondary_online(w2r.core, rt2r, s2_br, true)
+  let res2c = vt_ok(vt_call(w2r.core, 50, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words2 + "\"}"))
+  vt_must(vj_num(res2c, "recovered") >= 1L, "clean S2 save completes recovery: " + base_codec::json_stringify(res2c))
+  vt_must(w2_held(w2r.core).get_in("saveFailedStations", LW_ST2).is_none(), "saveFailedStations[LW_ST2] cleared after clean save")
+  vt_must(w2_held(w2r.core).get_in("incompleteReanchor", W2_VAULT).is_none(), "incompleteReanchor cleared after clean save")
+  vt_must(!vj_true(vt_ok(b6b3b_call(w2r.core, 51, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced cleared after clean save")
+
+  // Part 3: S1 holds old-root A@1 (epoch=1, seq=1); S2 fails init read (503) then catch-up returns current-root A@3 -> 0 PUT /vault/vaults on either station.
+  let rt3 = effect::Runtime::new()
+  let w3 = w2_core(rt3, "wre-6f-catchup-a3")
+  let (words3, rpub3, spub3, sseed3) = w2_words(888)
+  let old3 = w2_chain_a(Some((spub3, sseed3)))
+  let k_a1 = lw_seed(889); let k_a3 = lw_seed(890)
+  w2_replaced(w3, old3, k_a1, rpub3, [])
+  let v_a1 = w2_vault(k_a1, rpub3, 1L, 1L)
+  w3.st.vaults.set(W2_VAULT, v_a1)
+  let _ = w3.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit { h.set_in("vaults", W2_VAULT, Some(v_a1)) })
+  let v_a3 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 3L, 3L, ["u-alice"], k_a3, [c_alice], name="A3", at=700L, rec_pub=Some(rpub3))
+  let s1_3 = l2_station(w3.st, w3.core, true)
+  let vault_puts_3 = [0]
+  let copy_non_a3_3 = [0]
+  let put_log_3 : Array[String] = []
+  let base_s1_3 = s1_3.transport()
+  let wrap_s1_3 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p.starts_with("/vault/vaults") {
+        let body = b.to_string()
+        put_log_3.push("S1 " + p + " " + body)
+        if p == "/vault/vaults" { vault_puts_3[0] += 1 } else if !body.contains("\"epoch\":3") { copy_non_a3_3[0] += 1 }
+      }
+      (base_s1_3.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_s1_3.stream_k,
+  }
+  w3.core.attach_station_transport(LW_WS + "/" + LW_ST, wrap_s1_3, workspace=LW_WS)
+  w3.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let s2_3_raw = VtStation::new()
+  let s2_3 = l2_station(s2_3_raw, w3.core, true)
+  s2_3_raw.boxes.push(c_alice)
+  s2_3_raw.vaults.set(W2_VAULT, v_a3)
+  let s2_3_reads = [0]
+  let base_s2_3 = s2_3.transport()
+  let wrap_s2_3 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p.starts_with("/vault/vaults") {
+        let body = b.to_string()
+        put_log_3.push("S2 " + p + " " + body)
+        if p == "/vault/vaults" { vault_puts_3[0] += 1 } else if !body.contains("\"epoch\":3") { copy_non_a3_3[0] += 1 }
+      }
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        s2_3_reads[0] += 1
+        if s2_3_reads[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"timeout\"}".to_bytes() }))
+          return
+        }
+      }
+      (base_s2_3.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_s2_3.stream_k,
+  }
+  match w3.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw_ws1), base_codec::json_int64(2000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  w3.core.attach_station_transport(LW_WS + "/" + LW_ST2, wrap_s2_3, workspace=LW_WS)
+  w3.core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  let res3 = vt_ok(vt_call(w3.core, 52, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words3 + "\"}"))
+  vt_must(vj_num(res3, "recovered") == 1L, "catch-up A@3 recovers cleanly: " + base_codec::json_stringify(res3))
+  vt_must(vault_puts_3[0] == 0, "must not send non-copy PUT /vault/vaults to S1 or S2 after catch-up delivers A@3: " + put_log_3.join(" | "))
+  vt_must(copy_non_a3_3[0] == 0, "any copy PUT must carry A@3 only: " + put_log_3.join(" | "))
+  vt_must(vj_num(vj_or_null(w2_held(w3.core).get_in("vaults", W2_VAULT)), "epoch") == 3L, "vault stays on epoch 3")
+
+  // Part 4: local old-root A and old chain without `on`/`at`; catch-up learns holding station and computes host after item reads.
+  let rt4 = effect::Runtime::new()
+  let w4 = w2_core(rt4, "wre-6f-no-on-at")
+  let (words4, rpub4, spub4, sseed4) = w2_words(897)
+  let old4 = w2_chain_a(Some((spub4, sseed4)))
+  w2_replaced(w4, old4, k_a1, rpub4, [])
+  let s1_4 = l2_station(w4.st, w4.core, true)
+  let s1_4_reads = [0]
+  let put_hosts4 = [0]
+  let base_s1_4 = s1_4.transport()
+  let wrap_s1_4 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        s1_4_reads[0] += 1
+        if s1_4_reads[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"timeout\"}".to_bytes() }))
+          return
+        }
+      }
+      if m == "PUT" && p.starts_with("/vault/vaults") {
+        put_hosts4[0] += 1
+      }
+      (base_s1_4.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_s1_4.stream_k,
+  }
+  w4.core.attach_station_transport(LW_WS + "/" + LW_ST, wrap_s1_4, workspace=LW_WS)
+  w4.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let _ = w4.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("on", W2_VAULT, None)
+    h.set_in("at", W2_VAULT, None)
+  })
+  let res4 = vt_ok(vt_call(w4.core, 53, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words4 + "\"}"))
+  vt_must(vj_num(res4, "recovered") == 1L && put_hosts4[0] >= 1, "reanchor learns host via catch-up and PUTs: puts=" + put_hosts4[0].to_string() + " res=" + base_codec::json_stringify(res4))
+
+  // Part 5: S2 catalog succeeds, then S2 goes offline in-flight during per-vault /vault/items?vault= -> no incompleteReanchor.
+  let rt5 = effect::Runtime::new()
+  let w5 = w2_core(rt5, "wre-6f-s2-drops-inflight")
+  let (words5, rpub5, spub5, sseed5) = w2_words(898)
+  let old5 = w2_chain_a(Some((spub5, sseed5)))
+  w2_replaced(w5, old5, k_a1, rpub5, [])
+  let v1_5 = w2_vault(k_a1, rpub5, 1L, 1L)
+  w5.st.vaults.set(W2_VAULT, v1_5)
+  let s2_5_raw = VtStation::new()
+  let s2_5 = l2_station(s2_5_raw, w5.core, true)
+  s2_5_raw.vaults.set(W2_VAULT, v1_5)
+  let base_s2_5 = s2_5.transport()
+  let wrap_s2_5 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/items?vault=") {
+        w5.core.station_links.set(LW_WS + "/" + LW_ST2, link_seen("offline", None, None, 1, None, Some(rt5.now())))
+        k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"offline\"}".to_bytes() }))
+        return
+      }
+      (base_s2_5.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_s2_5.stream_k,
+  }
+  match w5.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw_ws1), base_codec::json_int64(2000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  w5.core.attach_station_transport(LW_WS + "/" + LW_ST2, wrap_s2_5, workspace=LW_WS)
+  w5.core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  let res5 = vt_ok(vt_call(w5.core, 54, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words5 + "\"}"))
+  vt_must(vj_num(res5, "recovered") == 1L, "in-flight offline non-primary peer does not block completion: " + base_codec::json_stringify(res5))
+  vt_must(w2_held(w5.core).get_in("incompleteReanchor", W2_VAULT).is_none(), "no incompleteReanchor set")
+  vault_core::zero_bytes(k_v1); vault_core::zero_bytes(k_wrong); vault_core::zero_bytes(k_real); vault_core::zero_bytes(k_b); vault_core::zero_bytes(k_a1); vault_core::zero_bytes(k_a3)
+}
+
+test "vault_word_reentry 6g: real vault.recover enforces same-epoch eviction and cross-epoch advance fences" {
+  // Part 1: first-time reanchor 409 reread held while same-epoch rival evicts cached key -> auth_stale, no incompleteReanchor.
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6g-reanchor-same-ep-fence")
+  let (words, rpub, spub, sseed) = w2_words(891)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let k0 = lw_seed(892); let k_rival = lw_seed(893)
+  let old = w2_chain_a(Some((spub, sseed)))
+  w2_replaced(w, old, k0, rpub, [("i_01J00000000000000000006G01", "reanchor-fence")])
+  let s1 = l2_station(w.st, w.core, true)
+  let get_after_put = [0]
+  let held_reread : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let base_tr = s1.transport()
+  let wrapped = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p.starts_with("/vault/items") {
+        get_after_put[0] = 1
+        k(vrr_refuse(409, "vault_conflict", "conflict"))
+        return
+      }
+      if get_after_put[0] > 0 && m == "GET" && p.starts_with("/vault/items?vault=") {
+        let n = get_after_put[0]
+        get_after_put[0] = n + 1
+        if n == 2 {
+          held_reread.push(k)
+          return
+        }
+      }
+      (base_tr.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr.stream_k,
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let _ = w.core.handle_wire("{\"id\":45,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  vt_must(held_reread.length() == 1, "first-time reanchor 409 reread must be held in flight")
+  let cur_re = match w2_held(w.core).get_in("vaults", W2_VAULT) { Some(v) => v; None => panic("missing reanchored vault") }
+  let rival = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", vj_num(cur_re, "seq") + 1L, vj_num(cur_re, "epoch"), ["u-alice"], k_rival, [c_alice], name="Rival", at=vj_num(cur_re, "at") + 10L, rec_pub=Some(rpub))
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(rival))
+  })
+  held_reread[0](vrr_refuse(500, "internal", "boom"))
+  let _ = rt.run_ready()
+  let reply = vr_answer(w.core, 45)
+  vt_must(reply.contains("\"code\":\"auth_stale\""), "same-epoch eviction during reanchor 409 reread must return auth_stale: " + reply)
+  vt_must(w2_held(w.core).get_in("incompleteReanchor", W2_VAULT).is_none(), "fenced reanchor must not write incompleteReanchor")
+
+  // Part 2: ordinary recovery unified pre-read advances A@1 -> A@2 -> returns auth_stale instead of succeeding with old A@1.
+  let rt2 = effect::Runtime::new()
+  let w2 = w2_core(rt2, "wre-6g-cross-epoch-fence")
+  let (words2, rpub2, _, _) = w2_words(894)
+  let k1 = lw_seed(895); let k2 = lw_seed(896)
+  let v0 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="A0", at=100L, rec_pub=Some(rpub2))
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="A1", at=110L, rec_pub=Some(rpub2))
+  let v2 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 2L, 2L, ["u-alice"], k2, [c_alice], name="A2", at=120L, rec_pub=Some(rpub2))
+  w2.st.boxes.push(c_alice)
+  w2.st.vaults.set(W2_VAULT, v1)
+  let iid_e0 = "i_01J00000000000000000006G02"
+  let i0_e0 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_e0, 0L, 0L, k0, "keep-prior-alive")
+  w2.st.items.set(W2_VAULT + "/" + iid_e0, i0_e0)
+  let s2 = l2_station(w2.st, w2.core, true)
+  let _ = s2.archive_prior(W2_VAULT, v0, 1L)
+  let _ = w2.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    vault_put_prior(LW_WS, h, v0, 1L)
+  })
+  let vault_reads = [0]
+  let advanced = [false]
+  let base_tr2 = s2.transport()
+  let wrapped2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        vault_reads[0] = vault_reads[0] + 1
+        if vault_reads[0] == 2 && !advanced[0] {
+          advanced[0] = true
+          w2.st.vaults.set(W2_VAULT, v2)
+        }
+      }
+      (base_tr2.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr2.stream_k,
+  }
+  w2.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped2, workspace=LW_WS)
+  w2.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  w2.core.vault.station_read_fresh.set(LW_WS + "/" + LW_ST, true)
+  let res2 = vt_call(w2.core, 46, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words2 + "\"}")
+  vt_must(advanced[0], "must advance A@1 -> A@2 during vault_recover_one unified pre-read, reads=" + vault_reads[0].to_string())
+  vt_must(vt_code(res2) == "auth_stale", "cross-epoch advance A@1 -> A@2 during pre-read must return auth_stale: " + base_codec::json_stringify(res2))
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1); vault_core::zero_bytes(k2); vault_core::zero_bytes(k_rival)
+}
+
+test "vault_word_reentry 6h: ordinary current-lock prior does not expand max_re and settles as unrecoverable" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6h-no-max-re-expand")
+  let (words, rpub, spub, sseed) = w2_words(901)
+  let (_, rpub_other, _, _) = w2_words(902)
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let (_, c_other) = w2_other_alice_cert(keys, 903, 904, 90)
+  let k0 = lw_seed(905); let k1_other = lw_seed(906); let k2 = lw_seed(907)
+  let old = w2_chain_a(Some((spub, sseed)))
+  w2_replaced(w, old, k0, rpub, [])
+  let v0 = w2_vault(k0, rpub, 0L, 0L)
+  let v1_other = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1_other, [c_other], name="Ord1", at=110L, rec_pub=Some(rpub_other))
+  let v2 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 2L, 2L, ["u-alice"], k2, [c_alice], name="Cur2", at=120L, rec_pub=Some(rpub))
+  let iid_e1 = "i_01J00000000000000000006H01"
+  let i1 = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_e1, 0L, 1L, k1_other, "ordinary-other-words-e1")
+  let s1 = l2_station(w.st, w.core, true)
+  w.st.boxes.push(c_alice)
+  w.st.boxes.push(c_other)
+  w.st.vaults.set(W2_VAULT, v2)
+  let _ = s1.archive_prior(W2_VAULT, v1_other, 2L)
+  w.st.items.set(W2_VAULT + "/" + iid_e1, i1)
+  l2_attach(w.core, LW_WS + "/" + LW_ST, s1)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v2))
+    h.set_in("reanchorBefore", W2_VAULT, Some(base_codec::json_obj([("0", v0)])))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+    vault_put_prior(LW_WS, h, v1_other, 2L)
+  })
+  let _ = rt.run_ready()
+  let rec = vt_ok(b6b3b_recover(w, 50, words))
+  vt_must(vj_num(rec, "unrecoverable") == 1L, "epoch-1 ordinary other-words prior item must settle as unrecoverable instead of retry: " + base_codec::json_stringify(rec))
+  vt_must(w2_held(w.core).get_in("incompleteReanchor", W2_VAULT).is_none() && w2_held(w.core).get_in("incompleteWordRecovery", W2_VAULT).is_none(), "no incomplete flags remain")
+  vt_must(match base_codec::json_obj_get(vj_fields(w2_held(w.core).get_in("unrecoverableReanchor", W2_VAULT)), iid_e1) { Some(base_codec::Json::Num(n, _)) => n.to_int64() == 0L; _ => false }, "numeric version stored in unrecoverableReanchor")
+  vt_must(match base_codec::json_obj_get(vj_fields(w2_held(w.core).get_in("unrecoverableSigs", W2_VAULT)), iid_e1) { Some(base_codec::Json::Str(s)) => s == vj_sig(i1); _ => false }, "sig stored in unrecoverableSigs")
+  vt_must(!vj_true(vt_ok(b6b3b_call(w.core, 51, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced clears")
+  vault_core::zero_bytes(k0); vault_core::zero_bytes(k1_other); vault_core::zero_bytes(k2)
+}
+
+test "vault_word_reentry 6i: safe-mode concurrent background save failure during pre-read stays incomplete" {
+  let rt = effect::Runtime::new()
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let (_, c_other) = w2_other_alice_cert(keys, 912, 913, 90)
+  let (words, rpub, _, _) = w2_words(911)
+  let k1 = lw_seed(914)
+  let (core, s1, s2, _) = wre_safe_two_station(rt, "wre-6i-safe-bg-sf", keys)
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="Safe6i", at=100L, rec_pub=Some(rpub))
+  let iid_new = "i_01J00000000000000000006I01"
+  let i_new = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_new, 0L, 1L, k1, "bg-new-item")
+  s1.st.boxes.push(c_alice)
+  s1.st.boxes.push(c_other)
+  s1.st.vaults.set(W2_VAULT, v1)
+  s2.st.boxes.push(c_alice)
+  s2.st.vaults.set(W2_VAULT, v1)
+  let held_s2 : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let hold_s2 = [true]
+  let base_tr2 = s2.transport()
+  let wrapped2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if hold_s2[0] && m == "GET" && p.starts_with("/vault/vaults") {
+        hold_s2[0] = false
+        held_s2.push(k)
+        return
+      }
+      (base_tr2.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr2.stream_k,
+  }
+  core.attach_station_transport(LW_WS + "/" + LW_ST2, wrapped2, workspace=LW_WS)
+  core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  // Trigger initial safe-mode vault state with vault already recovered by words, and separately verify normal-device guard.
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+  })
+  core.vault.station_read_fresh.set(LW_WS + "/" + LW_ST, true)
+  core.vault.station_read_fresh.set(LW_WS + "/" + LW_ST2, true)
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("saveFailedStations", LW_ST, Some(base_codec::json_bool(true)))
+  })
+  vt_must(!vj_true(vt_ok(b6b3b_call(core, 60, "vault.state", LW_WS)), "canRecoverReplaced"), "normal joined device ignores saveFailedStations")
+  let _ = core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("saveFailedStations", LW_ST, None)
+    h.set_in("incompleteWordRecovery", W2_VAULT, Some(base_codec::json_bool(true)))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+  })
+  let _ = core.handle_wire("{\"id\":61,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  vt_must(held_s2.length() == 1, "S2 pre-read held in flight")
+  // Simulate S1 background full read receiving a new item whose local vaultItems write fails while S2 is held.
+  s1.st.items.set(W2_VAULT + "/" + iid_new, i_new)
+  let _ = store::put_workspace_pref(core.db, LW_WS, "vaultItems:" + W2_VAULT, "{corrupt")
+  wre_read_station(core, rt, LW_ST)
+  let _ = store::put_workspace_pref(core.db, LW_WS, "vaultItems:" + W2_VAULT, "{}")
+  // Release S2 cleanly.
+  held_s2[0](effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"vaults\":[],\"cursor\":\"\"}".to_bytes() }))
+  let _ = rt.run_ready()
+  let reply = vr_answer(core, 61)
+  vt_must(reply.contains("vault_recovery_incomplete"), "concurrent S1 background save failure keeps safe-mode recovery incomplete: " + reply)
+  vt_must(match w2_held(core).get_in("incompleteWordRecovery", W2_VAULT) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "incompleteWordRecovery persisted")
+  vt_must(match w2_held(core).get_in("saveFailedStations", LW_ST) { Some(base_codec::Json::Bool(true)) => true; _ => false }, "saveFailedStations[LW_ST] persisted")
+  vt_must(vj_true(vt_ok(b6b3b_call(core, 62, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced stays true")
+
+  // Part 2: foreground S1 pre-read fails saving, S2 held; before S2 returns, S1 background full read saves cleanly
+  // and increments read_ok -> incompleteWordRecovery clears and recovery succeeds.
+  let rt2 = effect::Runtime::new()
+  let (core2, s1_2, s2_2, _) = wre_safe_two_station(rt2, "wre-6i-bg-catchup-ok", keys)
+  let v1_2 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k1, [c_alice], name="Safe6i2", at=100L, rec_pub=Some(rpub))
+  s1_2.st.boxes.push(c_alice)
+  s1_2.st.vaults.set(W2_VAULT, v1_2)
+  s2_2.st.boxes.push(c_alice)
+  s2_2.st.vaults.set(W2_VAULT, v1_2)
+  let fail_s1_once = [true]
+  let base_s1_2 = s1_2.transport()
+  let wrap_s1_2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if fail_s1_once[0] && m == "GET" && p.starts_with("/vault/vaults") {
+        fail_s1_once[0] = false
+        let _ = store::put_workspace_pref(core2.db, LW_WS, "vaultItems:" + W2_VAULT, "{corrupt")
+      }
+      (base_s1_2.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_s1_2.stream_k,
+  }
+  core2.attach_station_transport(LW_WS + "/" + LW_ST, wrap_s1_2, workspace=LW_WS)
+  core2.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let held_s2_2 : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let hold_s2_2 = [true]
+  let base_s2_2 = s2_2.transport()
+  let wrap_s2_2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if hold_s2_2[0] && m == "GET" && p.starts_with("/vault/vaults") {
+        hold_s2_2[0] = false
+        held_s2_2.push(k)
+        return
+      }
+      (base_s2_2.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_s2_2.stream_k,
+  }
+  core2.attach_station_transport(LW_WS + "/" + LW_ST2, wrap_s2_2, workspace=LW_WS)
+  core2.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  let _ = core2.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_2))
+    h.set_in("incompleteWordRecovery", W2_VAULT, Some(base_codec::json_bool(true)))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+  })
+  core2.vault.station_read_fresh.set(LW_WS + "/" + LW_ST, true)
+  core2.vault.station_read_fresh.set(LW_WS + "/" + LW_ST2, true)
+  let _ = core2.handle_wire("{\"id\":63,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt2.run_ready()
+  vt_must(held_s2_2.length() == 1, "S2 pre-read held in flight")
+  vt_must(core2.vault_station_save_failed(LW_WS, LW_ST, Some(w2_held(core2))), "S1 foreground pre-read recorded save failure")
+  // Repair storage and run S1 background full read to clear save failure and bump read_ok before S2 returns.
+  let _ = store::put_workspace_pref(core2.db, LW_WS, "vaultItems:" + W2_VAULT, "{}")
+  wre_read_station(core2, rt2, LW_ST)
+  vt_must(!core2.vault_station_save_failed(LW_WS, LW_ST, Some(w2_held(core2))), "S1 background full read cleared save failure")
+  held_s2_2[0](effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"vaults\":[],\"cursor\":\"\"}".to_bytes() }))
+  let _ = rt2.run_ready()
+  let reply2 = vr_answer(core2, 63)
+  vt_must(reply2.contains("\"recovered\":1"), "caught-up S1 clears incomplete and succeeds: " + reply2)
+  vt_must(w2_held(core2).get_in("incompleteWordRecovery", W2_VAULT).is_none(), "incompleteWordRecovery cleared")
+  vt_must(w2_held(core2).get_in("saveFailedStations", LW_ST).is_none(), "saveFailedStations cleared")
+  vault_core::zero_bytes(k1)
+}
+
+test "vault_word_reentry 6j: background convergence defers unsent PUT while recovery owns workspace" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6j-converge-defer")
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let (_, c_other) = w2_other_alice_cert(keys, 922, 923, 90)
+  let (words, rpub, _, _) = w2_words(921)
+  let k1 = lw_seed(924); let k_alt = lw_seed(925)
+  let v1 = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 2L, 1L, ["u-alice"], k1, [c_alice], name="Conv1", at=100L, rec_pub=Some(rpub))
+  let v1_alt = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 2L, ["u-alice"], k_alt, [c_other], name="ConvAlt", at=90L, rec_pub=Some(rpub))
+  let s1 = l2_station(w.st, w.core, true)
+  w.st.boxes.push(c_alice)
+  w.st.boxes.push(c_other)
+  w.st.vaults.set(W2_VAULT, v1)
+  let _ = s1.archive_prior(W2_VAULT, v1_alt, 2L)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1))
+    vault_put_prior(LW_WS, h, v1_alt, 1L)
+  })
+  let vault_puts = [0]
+  let hold_rec_read = [false]
+  let held_rec_read : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let base_tr = s1.transport()
+  let wrapped = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p.starts_with("/vault/vaults") {
+        vault_puts[0] += 1
+      }
+      if hold_rec_read[0] && m == "GET" && p.starts_with("/vault/vaults") {
+        hold_rec_read[0] = false
+        held_rec_read.push(k)
+        return
+      }
+      (base_tr.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_tr.stream_k,
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST, wrapped, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  // Populate `on[W2_VAULT]`, `serves_priors`, and fresh station state while holding convergence storage_get.
+  w.h.hold_get = true
+  w.h.hold_only = Some(vault_core::pending_recovery_cert_key(W2_SUB, LW_WS))
+  wre_read_station(w.core, rt, LW_ST)
+  w.core.vault_converge_epochs_soon(LW_WS)
+  let _ = rt.run_ready()
+  vt_must(w.h.held.length() >= 1 && w.core.vault.converging_active.get(LW_WS + "\n" + W2_VAULT) == Some(true), "convergence paused at storage_get")
+  hold_rec_read[0] = true
+  let _ = w.core.handle_wire("{\"id\":65,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  vt_must(held_rec_read.length() == 1, "vault.recover paused at pre-read")
+  // Release convergence storage_get while recovering_ws owns workspace -> no PUT sent.
+  w.h.hold_get = false
+  vr_release(rt, w.h.held)
+  let _ = rt.run_ready()
+  vt_must(vault_puts[0] == 0, "background convergence must not PUT /vault/vaults during recovery: puts=" + vault_puts[0].to_string())
+  // Release recovery pre-read -> recovery completes cleanly and reschedules convergence.
+  let body_v1 = base_codec::json_stringify(base_codec::json_obj([("vaults", base_codec::json_arr([v1])), ("cursor", base_codec::json_str(""))]))
+  held_rec_read[0](effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body_v1.to_bytes() }))
+  let _ = rt.run_ready()
+  let reply = vr_answer(w.core, 65)
+  vt_must(reply.contains("\"recovered\":1"), "vault.recover completes cleanly: " + reply)
+  vt_must(vault_puts[0] >= 1, "convergence rescheduled after recovery exit: puts=" + vault_puts[0].to_string())
+  vault_core::zero_bytes(k1); vault_core::zero_bytes(k_alt)
+}
+
+test "vault_word_reentry 6k: vault stream event atomically persists new prior and clears unrecoverable markers" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6k-atomic-prior-clear")
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let (_, c_other) = w2_other_alice_cert(keys, 932, 933, 90)
+  let (words, rpub, _, _) = w2_words(931)
+  let k_alt = lw_seed(934); let k_cur = lw_seed(935)
+  let v1_alt = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 1L, 1L, ["u-alice"], k_alt, [c_other], name="Alt1", at=100L, rec_pub=Some(rpub))
+  let v1_cur = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 2L, 1L, ["u-alice"], k_cur, [c_alice], name="Cur1", at=120L, rec_pub=Some(rpub))
+  let iid_alt = "i_01J00000000000000000006K01"
+  let i_alt = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, iid_alt, 0L, 1L, k_alt, "atomic-prior-secret")
+  let s1 = l2_station(w.st, w.core, true)
+  w.st.boxes.push(c_alice)
+  w.st.boxes.push(c_other)
+  w.st.vaults.set(W2_VAULT, v1_cur)
+  let _ = s1.archive_prior(W2_VAULT, v1_alt, 1L)
+  w.st.items.set(W2_VAULT + "/" + iid_alt, i_alt)
+  let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_alt))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+    h.set_in("unrecoverableReanchor", W2_VAULT, Some(base_codec::json_obj([(iid_alt, base_codec::json_int64(0L))])))
+    h.set_in("unrecoverableSigs", W2_VAULT, Some(base_codec::json_obj([(iid_alt, base_codec::json_str(vj_sig(i_alt)))])))
+  })
+  let _ = w.core.vault_take_items(LW_WS, W2_VAULT, [i_alt])
+  // Initial vault write failure commits neither new prior nor cleared markers.
+  w.sim.fail_pref_key = "vault"
+  w.core.vault_heard(LW_WS + "/" + LW_ST, "vault", v1_cur)
+  vt_must(w2_held(w.core).get_in("unrecoverableReanchor", W2_VAULT).is_some(), "failed write keeps unrecoverableReanchor")
+  vt_must(vj_fields(w2_held(w.core).get_in("priors", W2_VAULT)).length() == 0, "failed write stores no prior")
+  // Clear failure, replay same vault event, and restart.
+  w.sim.fail_pref_key = ""
+  w.core.vault_heard(LW_WS + "/" + LW_ST, "vault", v1_cur)
+  let _ = rt.run_ready()
+  let rt_r = effect::Runtime::new()
+  let w_r = w2_core(rt_r, "wre-6k-atomic-prior-clear", kept=Some((w.sim, w.st, w.h, w.ph)))
+  vt_must(w2_held(w_r.core).get_in("unrecoverableReanchor", W2_VAULT).is_none(), "atomic commit clears unrecoverableReanchor")
+  vt_must(w2_held(w_r.core).get_in("unrecoverableSigs", W2_VAULT).is_none(), "atomic commit clears unrecoverableSigs")
+  vt_must(vj_fields(w2_held(w_r.core).get_in("priors", W2_VAULT)).length() > 0, "atomic commit persists new prior")
+  let _ = w_r.core.vault_keep_key(LW_WS, v1_cur, vault_bytes_copy(k_cur), w_r.core.vault_cap(LW_WS, W2_VAULT))
+  vt_must(vj_true(vt_ok(b6b3b_call(w_r.core, 70, "vault.state", LW_WS)), "canRecoverReplaced"), "canRecoverReplaced true after replay and restart")
+  let rec = vt_ok(b6b3b_recover(w_r, 71, words))
+  vt_must(vj_num(rec, "recovered") == 1L, "recovery succeeds after atomic replay: " + base_codec::json_stringify(rec))
+  vt_must(w2_opened(w_r.core, 72, iid_alt).contains("atomic-prior-secret"), "divergent item recovered")
+
+  // Sub-part: vaultItems read error conservatively clears both unrecoverable markers in the same write.
+  let rt2 = effect::Runtime::new()
+  let w2 = w2_core(rt2, "wre-6k-items-read-err")
+  w2.st.boxes.push(c_alice)
+  w2.st.boxes.push(c_other)
+  w2.st.vaults.set(W2_VAULT, v1_cur)
+  let _ = w2.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", W2_VAULT, Some(v1_alt))
+    h.set_in("recoveredByWords", W2_VAULT, Some(base_codec::json_bool(true)))
+    h.set_in("unrecoverableReanchor", W2_VAULT, Some(base_codec::json_obj([(iid_alt, base_codec::json_int64(0L))])))
+    h.set_in("unrecoverableSigs", W2_VAULT, Some(base_codec::json_obj([(iid_alt, base_codec::json_str(vj_sig(i_alt)))])))
+  })
+  let _ = store::put_workspace_pref(w2.core.db, LW_WS, "vaultItems:" + W2_VAULT, "{not json")
+  w2.core.vault_heard(LW_WS + "/" + LW_ST, "vault", v1_cur)
+  vt_must(w2_held(w2.core).get_in("unrecoverableReanchor", W2_VAULT).is_none(), "items read error conservatively clears unrecoverableReanchor")
+  vt_must(w2_held(w2.core).get_in("unrecoverableSigs", W2_VAULT).is_none(), "items read error conservatively clears unrecoverableSigs")
+  vt_must(vj_fields(w2_held(w2.core).get_in("priors", W2_VAULT)).length() > 0, "new prior still persisted atomically")
+
+  // Part 3: during first-time reanchor item migration, a vault event delivers a new same-epoch prior while item #1 PUT
+  // is held -> item #2 must not be marked unrecoverableReanchor/unrecoverableSigs.
+  let rt3 = effect::Runtime::new()
+  let w3 = w2_core(rt3, "wre-6k-no-lost-on-mid-prior")
+  let (words3, rpub3, spub3, sseed3) = w2_words(936)
+  let old3 = w2_chain_a(Some((spub3, sseed3)))
+  let k0_3 = lw_seed(937); let k0_div = lw_seed(938)
+  let iid_1 = "i_01J00000000000000000006K11"
+  let iid_2 = "i_01J00000000000000000006K12"
+  w2_replaced(w3, old3, k0_3, rpub3, [(iid_1, "item-one")])
+  let i_2 = vrr_signed_item(w2_old_sign(), LW_WS, W2_VAULT, iid_2, 0L, 0L, k0_div, "item-two-div")
+  let v0_div = l2_vault(W2_VAULT, w2_old_sign(), "u-alice", "", 1L, 0L, ["u-alice"], k0_div, [c_other], name="Div0", at=400L, rec_pub=Some(rpub3))
+  let s1_3 = l2_station(w3.st, w3.core, true)
+  w3.st.boxes.push(c_other)
+  w3.st.items.set(W2_VAULT + "/" + iid_2, i_2)
+  let held_put : Array[(String, String, Array[(String, String)], Bytes, (effect::Exit[HttpReply]) -> Unit)] = []
+  let hold_put = [true]
+  let base_s1_3 = s1_3.transport()
+  let wrap_s1_3 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if hold_put[0] && m == "PUT" && p.starts_with("/vault/items") && b.to_string().contains(iid_1) {
+        hold_put[0] = false
+        held_put.push((m, p, h, b, k))
+        return
+      }
+      (base_s1_3.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_s1_3.stream_k,
+  }
+  w3.core.attach_station_transport(LW_WS + "/" + LW_ST, wrap_s1_3, workspace=LW_WS)
+  w3.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let _ = w3.core.handle_wire("{\"id\":73,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words3 + "\"}}")
+  let _ = rt3.run_ready()
+  vt_must(held_put.length() == 1, "item #1 PUT held in flight")
+  // Deliver a same-epoch divergent prior via vault event before item #2 reaches vault_mark_lost.
+  w3.core.vault_heard(LW_WS + "/" + LW_ST, "vault", v0_div)
+  let req1 = held_put[0]
+  (base_s1_3.request_k)(req1.0, req1.1, req1.2, req1.3, req1.4)
+  let _ = rt3.run_ready()
+  let rep3 = vr_answer(w3.core, 73)
+  vt_must(rep3.contains("vault_recovery_incomplete"), "mid-migration prior arrival defers item #2 as incomplete: " + rep3)
+  let it1_after = match w3.st.items.get(W2_VAULT + "/" + iid_1) { Some(x) => x; None => panic("missing item #1") }
+  let it2_after = match w3.st.items.get(W2_VAULT + "/" + iid_2) { Some(x) => x; None => panic("missing item #2") }
+  vt_must(vj_num(it1_after, "epoch") == 1L, "item #1 migrated to epoch 1 via real receipt")
+  vt_must(vj_num(it2_after, "epoch") == 0L, "only item #2 remains unmigrated")
+  vt_must(w2_held(w3.core).get_in("unrecoverableReanchor", W2_VAULT).is_none(), "must not mark unrecoverableReanchor when new epoch prior arrived")
+  vt_must(w2_held(w3.core).get_in("unrecoverableSigs", W2_VAULT).is_none(), "must not mark unrecoverableSigs when new epoch prior arrived")
+  let rt3_r = effect::Runtime::new()
+  let w3_r = w2_core(rt3_r, "wre-6k-no-lost-on-mid-prior", kept=Some((w3.sim, w3.st, w3.h, w3.ph)))
+  vt_must(w2_held(w3_r.core).get_in("unrecoverableReanchor", W2_VAULT).is_none(), "restart keeps item #2 unmarked")
+  vt_must(w2_held(w3_r.core).get_in("unrecoverableSigs", W2_VAULT).is_none(), "restart keeps unrecoverableSigs empty")
+  let rec_retry = vt_ok(vt_call(w3_r.core, 74, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words3 + "\"}"))
+  vt_must(vj_num(rec_retry, "recovered") == 1L, "follow-up recovery migrates item #2: " + base_codec::json_stringify(rec_retry))
+  let opened2 = vt_ok(vt_call(w3_r.core, 75, "vault.open", "{\"workspace\":\"" + LW_WS + "\",\"vault\":\"" + W2_VAULT + "\",\"item\":\"" + iid_2 + "\"}"))
+  vt_must(base_codec::json_stringify(opened2).contains("item-two-div"), "item #2 opens after follow-up recovery: " + base_codec::json_stringify(opened2))
+  vault_core::zero_bytes(k_alt); vault_core::zero_bytes(k_cur); vault_core::zero_bytes(k0_3); vault_core::zero_bytes(k0_div)
+}
+
+test "vault_word_reentry 6l: second old root learned on catch-up gets cloud succession before vault B PUT" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6l-second-root-succession")
+  let (words, rpub, spub, sseed) = w2_words(941)
+  // Build independent root X (w2_old_sign) and root Y (y_sign) pinning the same recovery words.
+  let chain_x = w2_chain_a(Some((spub, sseed)))
+  let y_key = lw_seed(944)
+  let y_sign = lw_seed(945)
+  let y_id = lw_pub_hex(lw_seed(949))
+  let y_dev = form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(y_key))),
+    ("id", lw_s(y_id)),
+    ("label", lw_s("Old Mac Y")),
+    ("sign_key", lw_s(ed25519_key_id(y_sign))),
+  ])
+  let y_gen = lw_entry(y_key, "person:" + W2_SUB, 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s(W2_SUB)), ("device", y_dev)]))
+  let y_hash = lw_hash(y_gen)
+  let y_sig = match vault_core::sign_person_recovery_pub(sseed, W2_SUB, w2_tag(), y_hash) { Ok(s) => s; Err(e) => panic(e) }
+  let y_rp = form::Json::Obj([("t", lw_s(w2_tag())), ("pub", lw_s(spub)), ("sig", lw_s(y_sig))])
+  let y_dev_rp = form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(y_key))),
+    ("id", lw_s(y_id)),
+    ("label", lw_s("Old Mac Y")),
+    ("sign_key", lw_s(ed25519_key_id(y_sign))),
+    ("recovery_pub", y_rp),
+  ])
+  let chain_y = [y_gen, lw_entry(y_key, "person:" + W2_SUB, 1, Some(y_hash), 1.0, "device", y_dev_rp)]
+  let y_box_pub = match vault_core::box_public(lw_seed(946)) { Ok(p) => p; Err(e) => panic(e) }
+  let y_cert = match vault_core::sign_record(y_sign, vault_core::tag_box, form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("device", lw_s(y_id)), ("box", lw_s(y_box_pub)), ("at", form::Json::Num(60.0)),
+  ])) { Ok(r) => form_to_codec(r); Err(e) => panic(e) }
+  let k_a = lw_seed(947); let k_b = lw_seed(948)
+  w2_replaced(w, chain_x, k_a, rpub, [])
+  let vid_b = "v_01J00000000000000000006A0B"
+  let v_b = l2_vault(vid_b, y_sign, W2_SUB, "", 1L, 1L, [W2_SUB], k_b, [y_cert], name="VB-Y", at=520L, rec_pub=Some(rpub))
+  let s2_raw = VtStation::new()
+  let s2 = l2_station(s2_raw, w.core, true)
+  s2_raw.boxes.push(y_cert)
+  s2_raw.vaults.set(vid_b, v_b)
+  let s2_reads = [0]
+  let saw_y_before_b_put = [false]
+  let base_s2 = s2.transport()
+  let wrap_s2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        s2_reads[0] += 1
+        if s2_reads[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"timeout\"}".to_bytes() }))
+          return
+        }
+        s2_raw.boxes_more.clear()
+        s2_raw.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(chain_y)])))
+      }
+      if m == "PUT" && p.starts_with("/vault/vaults") && b.to_string().contains(vid_b) {
+        for post in w.posts {
+          if post.contains(y_hash) { saw_y_before_b_put[0] = true }
+        }
+      }
+      (base_s2.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_s2.stream_k,
+  }
+  let raw_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[" +
+  "{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}]," +
+  "\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Primary\",\"online\":true}," +
+  "{\"id\":\"" + LW_ST2 + "\",\"name\":\"Secondary\",\"online\":true}]}"
+  match w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw_ws), base_codec::json_int64(2000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST2, wrap_s2, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  let rec = vt_ok(vt_call(w.core, 80, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(rec, "recovered") == 2L, "both vaults recovered: " + base_codec::json_stringify(rec))
+  vt_must(saw_y_before_b_put[0], "cloud personal lock recorded succession covering root Y before vault B PUT: posts=" + w.posts.join(" | "))
+  // Part 2: two-phase succession; first CAS records only root X while vault A re-anchors, then root Y and vault B
+  // arrive during vault A's PUT so a second CAS covering root Y must precede vault B's PUT.
+  let rt2 = effect::Runtime::new()
+  let w2 = w2_core(rt2, "wre-6l-two-phase-succession")
+  let x_hash = lw_hash(chain_x[0])
+  w2_replaced(w2, chain_x, k_a, rpub, [])
+  w2.st.boxes.push(y_cert)
+  let injected_y = [false]
+  let saw_x_only_at_a = [false]
+  let saw_second_y_before_b = [false]
+  let posts_at_a = [0]
+  let s1_2 = l2_station(w2.st, w2.core, true)
+  let base_s1_2 = s1_2.transport()
+  let wrap_s1_2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "PUT" && p.starts_with("/vault/vaults") {
+        let body = b.to_string()
+        if !injected_y[0] && body.contains(W2_VAULT) {
+          injected_y[0] = true
+          posts_at_a[0] = w2.posts.length()
+          let mut has_x = false
+          let mut has_y = false
+          for post in w2.posts {
+            if post.contains(x_hash) { has_x = true }
+            if post.contains(y_hash) { has_y = true }
+          }
+          saw_x_only_at_a[0] = has_x && !has_y
+          w2.st.vaults.set(vid_b, v_b)
+          let _ = w2.core.vault_take_chains(LW_WS, W2_SUB, base_codec::json_obj([("ownChains", base_codec::json_arr([w2_codec_chain(chain_y)]))]))
+          w2.core.vault_heard(LW_WS + "/" + LW_ST, "vault", v_b)
+        } else if body.contains(vid_b) {
+          if w2.posts.length() > posts_at_a[0] {
+            for j in posts_at_a[0]..<w2.posts.length() {
+              if w2.posts[j].contains(y_hash) { saw_second_y_before_b[0] = true }
+            }
+          }
+        }
+      }
+      (base_s1_2.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_s1_2.stream_k,
+  }
+  w2.core.attach_station_transport(LW_WS + "/" + LW_ST, wrap_s1_2, workspace=LW_WS)
+  w2.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+  let rec2 = vt_ok(vt_call(w2.core, 81, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(rec2, "recovered") == 2L, "two-phase succession recovers both vaults: " + base_codec::json_stringify(rec2))
+  vt_must(saw_x_only_at_a[0], "first CAS recorded root X without Y before vault A PUT: posts=" + w2.posts.join(" | "))
+  vt_must(saw_second_y_before_b[0], "second CAS recorded root Y before vault B PUT: posts=" + w2.posts.join(" | "))
+  vault_core::zero_bytes(k_a); vault_core::zero_bytes(k_b)
+}
+
+test "vault_word_reentry 6m: offline station keeps init_missed_sids whether historical read_ok is 0 or 1" {
+  let run_case = fn(name : String, warm_s2 : Bool) -> Unit {
+    let rt = effect::Runtime::new()
+    let w = w2_core(rt, name)
+    let (words, rpub, spub, sseed) = w2_words(951)
+    let chain_a = w2_chain_a(Some((spub, sseed)))
+    let k0 = lw_seed(952); let k1 = lw_seed(953)
+    let iid = "i_01J00000000000000000006M01"
+    w2_replaced(w, chain_a, k1, rpub, [])
+    let v_a1 = w2_vault(k1, rpub, 1L, 1L)
+    w.st.vaults.set(W2_VAULT, v_a1)
+    let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
+      h.set_in("vaults", W2_VAULT, Some(v_a1))
+      h.set_in("priors", W2_VAULT, None)
+    })
+    w.st.items.set(W2_VAULT + "/" + iid, w2_item(k0, iid, 0L, "needs-s2-prior"))
+    let s1_raw = w.st
+    let s2_raw = VtStation::new()
+    let raw_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[" +
+    "{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}]," +
+    "\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Primary\",\"online\":true}," +
+    "{\"id\":\"" + LW_ST2 + "\",\"name\":\"Secondary\",\"online\":true}]}"
+    match w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw_ws), base_codec::json_int64(2000L)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+    let s1 = l2_station(s1_raw, w.core, true)
+    let s2 = l2_station(s2_raw, w.core, true)
+    let s1_reads = [0]
+    let base_s1 = s1.transport()
+    let wrap_s1 = StationTransport::{
+      request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        if m == "GET" && p.starts_with("/vault/vaults") {
+          s1_reads[0] += 1
+          if s1_reads[0] == 1 {
+            k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"timeout\"}".to_bytes() }))
+            return
+          }
+        }
+        (base_s1.request_k)(m, p, h, b, k)
+      },
+      stream_k: base_s1.stream_k,
+    }
+    w.core.attach_station_transport(LW_WS + "/" + LW_ST, wrap_s1, workspace=LW_WS)
+    w.core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Connected)
+    w.core.attach_station_transport(LW_WS + "/" + LW_ST2, s2.transport(), workspace=LW_WS)
+    w.core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+    if warm_s2 {
+      wre_read_station(w.core, rt, LW_ST2)
+      vt_must((match w.core.vault.read_ok.get(LW_WS + "/" + LW_ST2) { Some(n) => n; None => 0 }) >= 1, "S2 warmed read_ok >= 1")
+    } else {
+      vt_must((match w.core.vault.read_ok.get(LW_WS + "/" + LW_ST2) { Some(n) => n; None => 0 }) == 0, "S2 read_ok == 0")
+    }
+    s2_raw.down = true
+    w.core.station_links.set(LW_WS + "/" + LW_ST2, link_seen("offline", None, None, 1, None, Some(rt.now())))
+    let res = vt_call(w.core, 82, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+    let res_s = base_codec::json_stringify(res)
+    vt_must(s1_reads[0] >= 2, name + ": S1 catch-up read ran: " + s1_reads[0].to_string())
+    vt_must(res_s.contains("vault_recovery_incomplete"), name + ": offline S2 keeps recovery incomplete: " + res_s)
+    vt_must(w2_held(w.core).get_in("unrecoverableReanchor", W2_VAULT).is_none(), name + ": unrecoverableReanchor stays empty")
+    vt_must(w2_held(w.core).get_in("unrecoverableSigs", W2_VAULT).is_none(), name + ": unrecoverableSigs stays empty")
+    vault_core::zero_bytes(k0); vault_core::zero_bytes(k1)
+  }
+  run_case("wre-6m-read-ok-0", false)
+  run_case("wre-6m-read-ok-1", true)
+}
+
+test "vault_word_reentry 6n: failover fence stops second station PUT when same-root A@3 supersedes source" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6n-same-root-a3-failover")
+  let keys = lw_keys()
+  let c_alice = vt_cert(keys, 100)
+  let st_b = VtStation::new()
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"},{\"id\":\"" + VR5_ST_B + "\",\"name\":\"Station Two\"}]}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)])
+  w.core.attach_station_transport(LW_WS + "/" + VR5_ST_B, st_b.transport(), workspace=LW_WS)
+  let (words, rpub, spub, sseed) = w2_words(961)
+  let key = lw_seed(962); let k_a3 = lw_seed(963)
+  let chain_a = w2_chain_a(Some((spub, sseed)))
+  w.st.boxes.push(c_alice)
+  st_b.boxes.push(c_alice)
+  st_b.vaults.set(W2_VAULT, w2_vault(key, rpub, 0L, 0L))
+  st_b.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(chain_a)])))
+  w2_replaced(w, chain_a, key, rpub, [])
+  w.st.hold = true
+  st_b.hold = true
+  let _ = w.core.handle_wire("{\"id\":83,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  let mut rounds = 0
+  while w.st.count("PUT /vault/vaults") + st_b.count("PUT /vault/vaults") == 0 {
+    let from = if w.st.held.length() > 0 { w.st.held } else { st_b.held }
+    vt_must(from.length() > 0 && rounds < 400, "stalled: " + w.st.seen.join(" | "))
+    let f = from[0]
+    let rest = from.copy()
+    from.clear()
+    for i in 1..<rest.length() { from.push(rest[i]) }
+    f()
+    let _ = rt.run_ready()
+    rounds += 1
+  }
+  let (first, other) = if w.st.count("PUT /vault/vaults") > 0 { (w.st, st_b) } else { (st_b, w.st) }
+  // Deliver current-root A@3 locally without bumping root, members, or vault capability.
+  let v_a3 = l2_vault(W2_VAULT, keys.a1_sign, W2_SUB, "", 3L, 3L, [W2_SUB], k_a3, [c_alice], name="A3", at=700L, rec_pub=Some(rpub))
+  w.core.vault_heard(LW_WS + "/" + LW_ST, "vault", v_a3)
+  vt_must(vj_num(vj_or_null(w2_held(w.core).get_in("vaults", W2_VAULT)), "epoch") == 3L, "A@3 accepted locally")
+  other.hold = false
+  first.held.clear()
+  rt.advance(VAULT_WRITE_TRY_MS + 1)
+  let _ = rt.run_ready()
+  let mut other_non_copy_puts = 0
+  for req in other.seen {
+    if req.starts_with("PUT /vault/vaults") && !req.contains("copy=1") { other_non_copy_puts += 1 }
+  }
+  vt_must(other_non_copy_puts == 0, "second station must receive 0 non-copy PUT /vault/vaults: " + other.seen.join(" | "))
+  vt_must(first.count("PUT /vault/vaults") == 1, "only first station saw the initial PUT")
+  let said = vr_answer(w.core, 83)
+  vt_must(said.contains("auth_stale"), "expected auth_stale on failover fence: " + said)
+  vault_core::zero_bytes(key); vault_core::zero_bytes(k_a3)
+}
+
+test "vault_word_reentry 6o: vault.lock during catch-up blocks succession POST and vault PUT" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "wre-6o-lock-during-catchup")
+  let (words, rpub, spub, sseed) = w2_words(971)
+  let chain_x = w2_chain_a(Some((spub, sseed)))
+  let k_a = lw_seed(972)
+  w2_replaced(w, chain_x, k_a, rpub, [])
+  let s2_raw = VtStation::new()
+  let s2 = l2_station(s2_raw, w.core, true)
+  let s2_reads = [0]
+  let held_catchup : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let base_s2 = s2.transport()
+  let wrap_s2 = StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "GET" && p.starts_with("/vault/vaults") {
+        s2_reads[0] += 1
+        if s2_reads[0] == 1 {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"timeout\"}".to_bytes() }))
+          return
+        }
+        if s2_reads[0] == 2 {
+          held_catchup.push(k)
+          return
+        }
+      }
+      (base_s2.request_k)(m, p, h, b, k)
+    },
+    stream_k: base_s2.stream_k,
+  }
+  let raw_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[" +
+  "{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}]," +
+  "\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Primary\",\"online\":true}," +
+  "{\"id\":\"" + LW_ST2 + "\",\"name\":\"Secondary\",\"online\":true}]}"
+  match w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw_ws), base_codec::json_int64(2000L)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  w.core.attach_station_transport(LW_WS + "/" + LW_ST2, wrap_s2, workspace=LW_WS)
+  w.core.note_station_link(LW_WS + "/" + LW_ST2, ConnectionState::Connected)
+  let _ = w.core.handle_wire("{\"id\":84,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  vt_must(held_catchup.length() == 1, "S2 catch-up GET held in flight")
+  let posts_before = w.posts.length()
+  let puts_before = w.st.count("PUT /vault/vaults") + s2_raw.count("PUT /vault/vaults")
+  let _ = vt_ok(b6b3b_call(w.core, 85, "vault.lock", LW_WS))
+  held_catchup[0](effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"vaults\":[],\"cursor\":\"\"}".to_bytes() }))
+  let _ = rt.run_ready()
+  let mut new_succ = 0
+  for j in posts_before..<w.posts.length() {
+    if w.posts[j].contains("recovery_succeeds") { new_succ += 1 }
+  }
+  let puts_after = w.st.count("PUT /vault/vaults") + s2_raw.count("PUT /vault/vaults")
+  vt_must(new_succ == 0, "no recovery_succeeds POST after vault.lock during catch-up: posts=" + w.posts.join(" | "))
+  vt_must(puts_after == puts_before, "no PUT /vault/vaults after vault.lock during catch-up")
+  let said = vr_answer(w.core, 84)
+  vt_must(said.contains("auth_stale"), "expected auth_stale after vault.lock during catch-up: " + said)
+  vault_core::zero_bytes(k_a)
+}

@@ -268,6 +268,12 @@ fn vrr_empty_recovering(core : ClientCore, lock : vault::LockView, cert : base_c
     unverified: 0,
     key_err: None,
     init_read_incomplete: false,
+    init_missed_sids: [],
+    catchup_done: false,
+    seen_ids: Map::new(),
+    done_ids: Map::new(),
+    skipped_sigs: Map::new(),
+    unverified_ids: Map::new(),
   }
 }
 
