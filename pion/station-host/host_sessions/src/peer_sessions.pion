@@ -45,6 +45,7 @@ let PEER_CHAT_WRITES : ImmArray[String] = [
   "session.archive","session.notice","session.notice.owed","session.left","session.configure","thread.classify",
   "session.handoff","session.handoff.activate","session.handoff.abort",
   "session.handoff.chat.prepare","session.handoff.chat.rows","session.handoff.chat.activate","session.handoff.chat.status",
+  LEFT_JOB_NOTICE_METHOD,LEFT_JOB_WAKE_DONE_METHOD,LEFT_JOBS_LIST_METHOD,LEFT_JOBS_CONTROL_METHOD,HANDOFF_MOVE_POST_METHOD,
 ]
 
 fn inbound_ctrl_write_guard(method : String, request : base_codec::Json) -> Option[String] {
@@ -226,6 +227,66 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
         Err(reject("not a full station of this workspace"))
       } else {
         peer_left(self.db,field(cloud,"workspace"),ws,req.peer,request,clock_now_ms(w))
+      }
+    }
+    "session.job.notice" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        match peer_job_notice_at(self.db, self.notices, field(cloud, "workspace"), ws, req.peer, request, clock_now_ms(w)) {
+          Ok((ans, pushed)) => {
+            if pushed {
+              self.notified = true
+              let sk = field(request, "session").trim()
+              match deliver_pending(w, s, engine, self.db, owner, only_keys=if sk != "" { Some([sk]) } else { None }) {
+                Err(e) => io_eprintln(w, e)
+                _ => ()
+              }
+            }
+            Ok(ans)
+          }
+          Err(e) => Err(e)
+        }
+      }
+    }
+    "session.job.wakeDone" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        peer_job_wake_done_at(self.db, Some(self.jobs), field(cloud, "workspace"), ws, request, clock_now_ms(w))
+      }
+    }
+    "session.leftJobs.list" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        peer_left_jobs_list_at(self.db, self.jobs, field(cloud, "station"), field(cloud, "name"), field(cloud, "workspace"), ws, request)
+      }
+    }
+    "session.leftJobs.control" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        peer_left_jobs_control_at(self.db, self.jobs, field(cloud, "workspace"), ws, request, clock_now_ms(w))
+      }
+    }
+    "session.handoff.movePost" => {
+      if req.outside || req.allow_rig || req.inbound_controller {
+        Err(reject("not a full station of this workspace"))
+      } else {
+        match peer_handoff_move_post_at(Some(w), self.db, owner, self.data, field(cloud, "workspace"), ws, request, clock_now_ms(w)) {
+          Ok((ans, woke)) => {
+            if woke {
+              let sk = field(request, "session").trim()
+              match deliver_pending(w, s, engine, self.db, owner, only_keys=if sk != "" { Some([sk]) } else { None }) {
+                Err(e) => io_eprintln(w, e)
+                _ => ()
+              }
+            }
+            Ok(ans)
+          }
+          Err(e) => Err(e)
+        }
       }
     }
     "thread.classify" => classify_peer(w,self,cloud,ws,request)

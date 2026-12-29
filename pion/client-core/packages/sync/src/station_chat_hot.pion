@@ -224,7 +224,7 @@ fn chat_json_diff_label(prev : Option[base_codec::Json], next : base_codec::Json
   let top = obj_diff_label(of, nf, chat_diff_top_key)
   // (all of it equal and yet written: the same said in other words, named where the agents' are)
   let reworded = top == "same" && match (base_codec::json_obj_get(of, "agents"), base_codec::json_obj_get(nf, "agents")) {
-    (Some(x), Some(y)) => base_codec::json_stringify(x) != base_codec::json_stringify(y)
+    (Some(x), Some(y)) => !base_codec::json_stringify_equal(x, y)
     _ => false
   }
   if top == "agents" || reworded {

@@ -60,21 +60,21 @@ fn precise_time_until(ms : Double, now : Int64, lang : String) -> String {
     return i18n::tr(lang, "core-logic.format.until.minute")
   }
   if minutes < 60L {
-    return i18n::tr(lang, "core-logic.format.until.minutes", args=[("n", minutes.to_string())])
+    return i18n::tr1(lang, "core-logic.format.until.minutes", "n", minutes.to_string())
   }
   let hours = minutes / 60L
   if hours < 24L {
     return if minutes % 60L == 0L {
-      i18n::tr(lang, "core-logic.format.until.hours", args=[("n", hours.to_string())])
+      i18n::tr1(lang, "core-logic.format.until.hours", "n", hours.to_string())
     } else {
-      i18n::tr(lang, "core-logic.format.until.hours_minutes", args=[("h", hours.to_string()), ("m", (minutes % 60L).to_string())])
+      i18n::tr2(lang, "core-logic.format.until.hours_minutes", "h", hours.to_string(), "m", (minutes % 60L).to_string())
     }
   }
   let days = hours / 24L
   if hours % 24L == 0L {
-    i18n::tr(lang, "core-logic.format.until.days", args=[("n", days.to_string())])
+    i18n::tr1(lang, "core-logic.format.until.days", "n", days.to_string())
   } else {
-    i18n::tr(lang, "core-logic.format.until.days_hours", args=[("n", days.to_string()), ("h", (hours % 24L).to_string())])
+    i18n::tr2(lang, "core-logic.format.until.days_hours", "n", days.to_string(), "h", (hours % 24L).to_string())
   }
 }
 
@@ -100,15 +100,15 @@ fn refills_in(ms : Double, now : Int64, lang : String) -> String {
     return i18n::tr(lang, "core-logic.format.refill.now")
   }
   if minutes < 60L {
-    return i18n::tr(lang, "core-logic.format.refill.minutes", args=[("n", minutes.to_string())])
+    return i18n::tr1(lang, "core-logic.format.refill.minutes", "n", minutes.to_string())
   }
   let hours = minutes / 60L
   if hours < 24L {
     let m = minutes % 60L
     return if m == 0L {
-      i18n::tr(lang, "core-logic.format.refill.hours", args=[("n", hours.to_string())])
+      i18n::tr1(lang, "core-logic.format.refill.hours", "n", hours.to_string())
     } else {
-      i18n::tr(lang, "core-logic.format.refill.hours_minutes", args=[("h", hours.to_string()), ("m", m.to_string())])
+      i18n::tr2(lang, "core-logic.format.refill.hours_minutes", "h", hours.to_string(), "m", m.to_string())
     }
   }
   refills_in_days(minutes, lang)
@@ -118,9 +118,9 @@ fn refills_in_days(minutes : Int64, lang : String) -> String {
   let hours = minutes / 60L
   let h = hours % 24L
   if h == 0L {
-    i18n::tr(lang, "core-logic.format.refill.days", args=[("n", (hours / 24L).to_string())])
+    i18n::tr1(lang, "core-logic.format.refill.days", "n", (hours / 24L).to_string())
   } else {
-    i18n::tr(lang, "core-logic.format.refill.days_hours", args=[("n", (hours / 24L).to_string()), ("h", h.to_string())])
+    i18n::tr2(lang, "core-logic.format.refill.days_hours", "n", (hours / 24L).to_string(), "h", h.to_string())
   }
 }
 
@@ -136,7 +136,7 @@ pub fn reauth_text(reauth_at : Double, c : PresentClock) -> String {
   if at <= c.now {
     i18n::tr(c.lang, "core-views.present.profile.reauth_due")
   } else {
-    i18n::tr(c.lang, "core-views.present.profile.reauth_at", args=[("time", views::format_date_clock(at, c.offset_min, c.lang))])
+    i18n::tr1(c.lang, "core-views.present.profile.reauth_at", "time", views::format_date_clock(at, c.offset_min, c.lang))
   }
 }
 
@@ -152,7 +152,7 @@ pub fn reauth_short(reauth_at : Double, c : PresentClock) -> String {
       let (_, month, day, _, _, _) = views::local_parts(at, c.offset_min)
       month.to_string() + "/" + day.to_string()
     }
-    i18n::tr(c.lang, "core-views.present.profile.reauth_short", args=[("date", date)])
+    i18n::tr1(c.lang, "core-views.present.profile.reauth_short", "date", date)
   }
 }
 
@@ -209,7 +209,7 @@ fn pt_windows_fit(list : Array[base_codec::Json]) -> Array[base_codec::Json] {
 /// sorted by their order (a stable sort).
 fn pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_codec::Json] {
   let marks = views::window_marks_for(list, c.lang)
-  let made : Array[(Int, base_codec::Json)] = []
+  let made : Array[(Int, base_codec::Json)] = Array::with_capacity(list.length())
   for i in 0..<list.length() {
     let w = list[i]
     let used = match cj_num(w, "usedPercent") {
@@ -218,21 +218,83 @@ fn pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_co
     }
     let (mark, order) = marks[i]
     let (left, level) = pt_left_level(used)
-    let mut out = w
-    out = cj_with(out, "label", base_codec::json_str(views::window_name_for(w, c.lang)))
-    out = cj_with(out, "mark", base_codec::json_str(mark))
-    out = cj_with(out, "order", base_codec::json_int(order))
-    out = cj_with(out, "left", base_codec::json_int64(left))
-    out = cj_with(out, "level", base_codec::json_str(level))
-    out = kept_window_refills(out, c)
-    made.push((order, out))
+    let label_val = base_codec::json_str(views::window_name_for(w, c.lang))
+    let mark_val = base_codec::json_str(mark)
+    let order_val = base_codec::json_int(order)
+    let left_val = base_codec::json_int64(left)
+    let level_val = base_codec::json_str(level)
+    let mut refills_val = base_codec::Json::Null
+    let mut set_short = false
+    let mut short_val = base_codec::Json::Null
+    match cj_num(w, "resetsAt") {
+      Some(at) => {
+        refills_val = base_codec::json_str(refills_in(at, c.now, c.lang))
+        if left == 0L {
+          set_short = true
+          short_val = base_codec::json_str(refill_short(at, c.now))
+        }
+      }
+      None => ()
+    }
+    let mut put_label = false
+    let mut put_mark = false
+    let mut put_order = false
+    let mut put_left = false
+    let mut put_level = false
+    let mut put_refills = false
+    let mut put_short = false
+    let fs_out : Array[(String, base_codec::Json)] = match w {
+      base_codec::Json::Obj(fs) => {
+        let a : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 7)
+        for j in 0..<fs.length() {
+          match fs[j].0 {
+            "label" => {
+              a.push(("label", label_val))
+              put_label = true
+            }
+            "mark" => {
+              a.push(("mark", mark_val))
+              put_mark = true
+            }
+            "order" => {
+              a.push(("order", order_val))
+              put_order = true
+            }
+            "left" => {
+              a.push(("left", left_val))
+              put_left = true
+            }
+            "level" => {
+              a.push(("level", level_val))
+              put_level = true
+            }
+            "refills" => {
+              a.push(("refills", refills_val))
+              put_refills = true
+            }
+            "refillShort" if set_short => {
+              a.push(("refillShort", short_val))
+              put_short = true
+            }
+            _ => a.push(fs[j])
+          }
+        }
+        a
+      }
+      _ => Array::with_capacity(7)
+    }
+    if !put_label { fs_out.push(("label", label_val)) }
+    if !put_mark { fs_out.push(("mark", mark_val)) }
+    if !put_order { fs_out.push(("order", order_val)) }
+    if !put_left { fs_out.push(("left", left_val)) }
+    if !put_level { fs_out.push(("level", level_val)) }
+    if !put_refills { fs_out.push(("refills", refills_val)) }
+    if set_short && !put_short { fs_out.push(("refillShort", short_val)) }
+    made.push((order, base_codec::json_obj(fs_out)))
   }
   // (a stable sort by `order`: `u64(order) ?? 1`)
-  let out : Array[base_codec::Json] = []
-  let taken : Array[Bool] = []
-  for i in 0..<made.length() {
-    taken.push(false)
-  }
+  let out : Array[base_codec::Json] = Array::with_capacity(made.length())
+  let taken : Array[Bool] = Array::make(made.length(), false)
   // (each round the first not taken of the least order: a stable sort)
   for _ in 0..<made.length() {
     let mut best = -1
@@ -286,7 +348,7 @@ fn pt_reset_ends(count : Double, expiries : base_codec::Json, c : PresentClock) 
   }
   if future.length() > 0 {
     let sep = i18n::tr(c.lang, "core-views.present.resets_separator")
-    out.push(i18n::tr(c.lang, "core-views.present.resets_expire", args=[("when", pt_join(future, sep))]))
+    out.push(i18n::tr1(c.lang, "core-views.present.resets_expire", "when", pt_join(future, sep)))
   }
   out
 }
@@ -317,7 +379,7 @@ fn pt_join(xs : Array[String], sep : String) -> String {
 
 /// `resetsText`: so many resets left, and when they end.
 fn pt_resets_text(count : Double, expiries : base_codec::Json, c : PresentClock) -> String {
-  let parts = [i18n::tr(c.lang, "core-views.present.resets_left", args=[("n", ch_num_text(count))])]
+  let parts = [i18n::tr1(c.lang, "core-views.present.resets_left", "n", ch_num_text(count))]
   let ends = pt_reset_ends(count, expiries, c)
   for i in 0..<ends.length() {
     parts.push(ends[i])
@@ -327,13 +389,12 @@ fn pt_resets_text(count : Double, expiries : base_codec::Json, c : PresentClock)
 
 /// `RESET_KINDS`: a kind's name and what one gives back (`credit` says nothing of it), the model put in.
 fn pt_reset_words(kind : String, model : String, lang : String) -> (String, Option[String]) {
-  let m = [("model", model)]
   match kind {
-    "session" => (i18n::tr(lang, "core-views.present.reset.session", args=m), Some(i18n::tr(lang, "core-views.present.reset.refills.session", args=m)))
-    "weekly" => (i18n::tr(lang, "core-views.present.reset.weekly", args=m), Some(i18n::tr(lang, "core-views.present.reset.refills.weekly", args=m)))
-    "full" => (i18n::tr(lang, "core-views.present.reset.full", args=m), Some(i18n::tr(lang, "core-views.present.reset.refills.full", args=m)))
-    "model" => (i18n::tr(lang, "core-views.present.reset.model", args=m), Some(i18n::tr(lang, "core-views.present.reset.refills.model", args=m)))
-    _ => (i18n::tr(lang, "core-views.present.reset.credit", args=m), None)
+    "session" => (i18n::tr1(lang, "core-views.present.reset.session", "model", model), Some(i18n::tr1(lang, "core-views.present.reset.refills.session", "model", model)))
+    "weekly" => (i18n::tr1(lang, "core-views.present.reset.weekly", "model", model), Some(i18n::tr1(lang, "core-views.present.reset.refills.weekly", "model", model)))
+    "full" => (i18n::tr1(lang, "core-views.present.reset.full", "model", model), Some(i18n::tr1(lang, "core-views.present.reset.refills.full", "model", model)))
+    "model" => (i18n::tr1(lang, "core-views.present.reset.model", "model", model), Some(i18n::tr1(lang, "core-views.present.reset.refills.model", "model", model)))
+    _ => (i18n::tr1(lang, "core-views.present.reset.credit", "model", model), None)
   }
 }
 
@@ -353,7 +414,7 @@ fn pt_present_reset(r : base_codec::Json, c : PresentClock) -> base_codec::Json 
     None => 0.0
   }
   let usable = !cj_false(r, "usable")
-  let out : Array[(String, base_codec::Json)] = []
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(9)
   match cj_string(r, "id") {
     Some(id) => out.push(("id", base_codec::json_str(id)))
     None => ()
@@ -380,7 +441,7 @@ fn pt_present_reset(r : base_codec::Json, c : PresentClock) -> base_codec::Json 
   }
   out.push(("usable", base_codec::json_bool(usable)))
   out.push(("title", base_codec::json_str(title)))
-  out.push(("leftText", base_codec::json_str(i18n::tr(c.lang, "core-views.present.reset.left", args=[("n", ch_num_text(left))]))))
+  out.push(("leftText", base_codec::json_str(i18n::tr1(c.lang, "core-views.present.reset.left", "n", ch_num_text(left)))))
   let text = pt_reset_ends(left, expiries, c)
   if !usable {
     text.push(i18n::tr(c.lang, "core-views.present.reset.needsLimit"))
@@ -454,8 +515,8 @@ fn pt_present_machine(m : base_codec::Json, checked_at : Option[Double], lang : 
         i18n::tr(lang, "core-views.present.machine.cpu")
       } else {
         match pt_tpu_name(g) {
-          Some(tpu) => i18n::tr(lang, "core-views.present.machine.tpu", args=[("tpu", tpu)])
-          None => i18n::tr(lang, "core-views.present.machine.gpu", args=[("gpu", g)])
+          Some(tpu) => i18n::tr1(lang, "core-views.present.machine.tpu", "tpu", tpu)
+          None => i18n::tr1(lang, "core-views.present.machine.gpu", "gpu", g)
         }
       }
       None => i18n::tr(lang, "core-views.present.machine.cpu")
@@ -466,7 +527,7 @@ fn pt_present_machine(m : base_codec::Json, checked_at : Option[Double], lang : 
     (Some(k), Some(g)) => {
       parts.push(g)
       match k.1 {
-        Some(gb) => parts.push(i18n::tr(lang, "core-views.present.machine.vram", args=[("gb", gb)]))
+        Some(gb) => parts.push(i18n::tr1(lang, "core-views.present.machine.vram", "gb", gb))
         None => ()
       }
     }
@@ -490,20 +551,20 @@ fn pt_present_machine(m : base_codec::Json, checked_at : Option[Double], lang : 
       if minutes < 1.0 {
         usage.push(i18n::tr(lang, "core-views.present.machine.ranUnderMinute"))
       } else {
-        usage.push(i18n::tr(lang, "core-views.present.machine.ran", args=[("time", br_minutes_words(minutes, lang))]))
+        usage.push(i18n::tr1(lang, "core-views.present.machine.ran", "time", br_minutes_words(minutes, lang)))
       }
       match rate {
-        Some(r) => usage.push(i18n::tr(lang, "core-views.present.machine.used", args=[("cu", js_fixed2(r * ms / 3600000.0))]))
+        Some(r) => usage.push(i18n::tr1(lang, "core-views.present.machine.used", "cu", js_fixed2(r * ms / 3600000.0)))
         None => ()
       }
     }
     None => ()
   }
   match rate {
-    Some(r) => usage.push(i18n::tr(lang, "core-views.present.machine.rate", args=[("cu", js_fixed2(r))]))
+    Some(r) => usage.push(i18n::tr1(lang, "core-views.present.machine.rate", "cu", js_fixed2(r)))
     None => ()
   }
-  let out : Array[(String, base_codec::Json)] = []
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(9)
   out.push(("id", base_codec::json_str(match cj_string(m, "id") { Some(s) => s; None => "" })))
   out.push(("gpu", match gpu { Some(g) => base_codec::json_str(g); None => base_codec::json_null() }))
   out.push(("highRam", base_codec::json_bool(high_ram)))
@@ -735,7 +796,9 @@ fn pt_stamp(ms : Double, c : PresentClock, made : PtMade, fit : Bool, int_map~ :
     }
     None => {
       let st = if fit { present_stamp_unsaid(ms, c) } else { present_stamp(ms, c) }
-      made.stamps = Some([(ms, st)])
+      let list : Array[(Double, base_codec::Json)] = Array::with_capacity(8)
+      list.push((ms, st))
+      made.stamps = Some(list)
       st
     }
   }
@@ -786,6 +849,9 @@ fn pt_times(value : base_codec::Json, c : PresentClock, made : PtMade, mode : In
       let sib = (mode & PT_SIBLINGS) != 0
       let mut prev_out = base_codec::Json::Null
       for i in 0..<xs.length() {
+        if !(xs[i] is base_codec::Json::Obj(_)) && !(xs[i] is base_codec::Json::Arr(_)) {
+          continue
+        }
         let orig = xs[i]
         let next = match orig {
           base_codec::Json::Arr(_) => pt_times(orig, c, made, mode, int_map=int_map)
@@ -851,6 +917,9 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     if drop_scoped && kl == 6 && from[i].0 == "scoped" {
       continue
     }
+    if from[i].1 is base_codec::Json::Str(_) || from[i].1 is base_codec::Json::Bool(_) || from[i].1 is base_codec::Json::Null {
+      continue
+    }
     match from[i].1 {
       base_codec::Json::Num(num, _) => {
         if num > 0.0 {
@@ -859,15 +928,15 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
           }
           let kind = pt_time_kind(from[i].0)
           if kind != 0 {
-            let st = match stamps {
-              Some(s) => s
+            let st_val = pt_stamp(if kind == 1 { num * 1000.0 } else { num }, c, made, (mode & PT_FIT) != 0, int_map=int_map)
+            match stamps {
+              Some(s) => base_codec::json_obj_set(s, from[i].0, st_val)
               None => {
-                let s : Array[(String, base_codec::Json)] = []
+                let s : Array[(String, base_codec::Json)] = Array::with_capacity(1)
+                s.push((from[i].0, st_val))
                 stamps = Some(s)
-                s
               }
             }
-            base_codec::json_obj_set(st, from[i].0, pt_stamp(if kind == 1 { num * 1000.0 } else { num }, c, made, (mode & PT_FIT) != 0, int_map=int_map))
           }
         }
         continue
@@ -875,16 +944,14 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
       base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => ()
       _ => continue
     }
-    let key = from[i].0
-    let v = from[i].1
-    if (mode & PT_SKIP_DRAWN_AST) != 0 && ((kl == 2 && key == "md") || (kl == 5 && key == "words")) && v is base_codec::Json::Arr(_) { continue }
-    if key == "windows" {
+    if (mode & PT_SKIP_DRAWN_AST) != 0 && ((kl == 2 && from[i].0 == "md") || (kl == 5 && from[i].0 == "words")) && from[i].1 is base_codec::Json::Arr(_) { continue }
+    if from[i].0 == "windows" {
       if !windows_arr_checked {
         windows_arr_checked = true
         windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
       }
-      if windows_is_arr && (pt_any_used(v) || pt_any_used(cj_at(obj, "scoped"))) {
-        let all = cj_arr_of(v)
+      if windows_is_arr && (pt_any_used(from[i].1) || pt_any_used(cj_at(obj, "scoped"))) {
+        let all = cj_arr_of(from[i].1)
         let list : Array[base_codec::Json] = []
         for j in 0..<all.length() {
           list.push(all[j])
@@ -901,11 +968,11 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
             a
           }
         }
-        base_codec::json_obj_set(arr, key, base_codec::json_arr(if (mode & PT_FIT) != 0 { pt_windows_fit(list) } else { pt_windows(list, c) }))
+        base_codec::json_obj_set(arr, from[i].0, base_codec::json_arr(if (mode & PT_FIT) != 0 { pt_windows_fit(list) } else { pt_windows(list, c) }))
         drop_scoped = true
       } else {
-        let next = pt_times(v, c, made, mode & (PT_SIBLINGS | PT_FIT), int_map=int_map)
-        if !physical_equal(next, v) {
+        let next = pt_times(from[i].1, c, made, mode & (PT_SIBLINGS | PT_FIT), int_map=int_map)
+        if !physical_equal(next, from[i].1) {
           let arr = match out {
             Some(a) => a
             None => {
@@ -914,17 +981,17 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
               a
             }
           }
-          arr[i] = (key, next)
+          arr[i] = (from[i].0, next)
         }
       }
-    } else if key == "scoped" {
+    } else if from[i].0 == "scoped" {
       if !windows_arr_checked {
         windows_arr_checked = true
         windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
       }
       if !windows_is_arr {
-        let next = pt_times(v, c, made, mode & (PT_SIBLINGS | PT_FIT), int_map=int_map)
-        if !physical_equal(next, v) {
+        let next = pt_times(from[i].1, c, made, mode & (PT_SIBLINGS | PT_FIT), int_map=int_map)
+        if !physical_equal(next, from[i].1) {
           let arr = match out {
             Some(a) => a
             None => {
@@ -933,15 +1000,15 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
               a
             }
           }
-          arr[i] = (key, next)
+          arr[i] = (from[i].0, next)
         }
       }
-    } else if key != "time" {
-      if sib && pt_big(v) && pt_sib_kept(v, key, i, n, prev_out) {
+    } else if from[i].0 != "time" {
+      if sib && pt_big(from[i].1) && pt_sib_kept(from[i].1, from[i].0, i, n, prev_out) {
         continue
       }
-      let next = pt_times(v, c, made, mode & (PT_SIBLINGS | PT_FIT), int_map=int_map)
-      if !physical_equal(next, v) {
+      let next = pt_times(from[i].1, c, made, mode & (PT_SIBLINGS | PT_FIT), int_map=int_map)
+      if !physical_equal(next, from[i].1) {
         let arr = match out {
           Some(a) => a
           None => {
@@ -950,7 +1017,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
             a
           }
         }
-        arr[i] = (key, next)
+        arr[i] = (from[i].0, next)
       }
     }
   }
@@ -983,11 +1050,13 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     }
     None => ()
   }
+  let st_extra = if stamps is Some(_) { 1 } else { 0 }
   if reauth {
     let empty = base_codec::json_str("")
-    fields = pt_with(fields, owned, "reauthText", if (mode & PT_FIT) != 0 { empty } else { base_codec::json_str(reauth_text(reauth_at, c)) })
+    let extra = 2 + (if has_windows && has_state { 2 } else { 0 }) + st_extra
+    fields = pt_with(fields, owned, "reauthText", if (mode & PT_FIT) != 0 { empty } else { base_codec::json_str(reauth_text(reauth_at, c)) }, extra)
     owned = true
-    fields = pt_with(fields, owned, "reauthShort", if (mode & PT_FIT) != 0 { empty } else { base_codec::json_str(reauth_short(reauth_at, c)) })
+    fields = pt_with(fields, owned, "reauthShort", if (mode & PT_FIT) != 0 { empty } else { base_codec::json_str(reauth_short(reauth_at, c)) }, 0)
     owned = true
   }
   if has_windows && has_state {
@@ -995,7 +1064,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     if has_last {
       match base_codec::json_obj_get(fields, "last") {
         Some(base_codec::Json::Obj(lf)) => {
-          fields = pt_with(fields, owned, "last", quota_last_said(base_codec::Json::Obj(lf), c))
+          fields = pt_with(fields, owned, "last", quota_last_said(base_codec::Json::Obj(lf), c), 2 + st_extra)
           owned = true
         }
         _ => ()
@@ -1003,7 +1072,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     }
     match base_codec::json_obj_get(fields, "credits") {
       Some(base_codec::Json::Obj(cf)) => {
-        fields = pt_with(fields, owned, "creditsText", base_codec::json_str(if (mode & PT_FIT) != 0 { "" } else { views::credits_text(base_codec::Json::Obj(cf), c.lang) }))
+        fields = pt_with(fields, owned, "creditsText", base_codec::json_str(if (mode & PT_FIT) != 0 { "" } else { views::credits_text(base_codec::Json::Obj(cf), c.lang) }), 2 + st_extra)
         owned = true
       }
       _ => ()
@@ -1014,7 +1083,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
           Some(e) => e
           None => base_codec::Json::Null
         }
-        fields = pt_with(fields, owned, "resetText", base_codec::json_str(if (mode & PT_FIT) != 0 { "" } else { pt_resets_text(count, expiries, c) }))
+        fields = pt_with(fields, owned, "resetText", base_codec::json_str(if (mode & PT_FIT) != 0 { "" } else { pt_resets_text(count, expiries, c) }), 1 + st_extra)
         owned = true
         let kinds : Array[base_codec::Json] = []
         match base_codec::json_obj_get(fields, "resets") {
@@ -1040,7 +1109,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         for j in 0..<kinds.length() {
           shown.push(pt_present_reset(kinds[j], c))
         }
-        fields = pt_with(fields, owned, "resets", base_codec::json_arr(shown))
+        fields = pt_with(fields, owned, "resets", base_codec::json_arr(shown), 1 + st_extra)
         owned = true
       }
       None => ()
@@ -1060,7 +1129,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
               shown.push(pt_present_machine(ms[j], checked_at, c.lang))
             }
           }
-          fields = pt_with(fields, owned, "machines", base_codec::json_arr(shown))
+          fields = pt_with(fields, owned, "machines", base_codec::json_arr(shown), st_extra)
           owned = true
         }
         _ => ()
@@ -1079,7 +1148,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
         }
         _ => base_codec::json_obj(st)
       }
-      fields = pt_with(fields, owned, "time", merged)
+      fields = pt_with(fields, owned, "time", merged, 1)
       owned = true
     }
     None => ()
@@ -1088,8 +1157,8 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
 }
 
 /// `cj_with` of the object `fs` is: `k` put where it was (each place, a key again), else last; in `fs` itself where it
-/// is the object's own copy (`owned`), else in a copy made of it.
-fn pt_with(fs : Array[(String, base_codec::Json)], owned : Bool, k : String, x : base_codec::Json) -> Array[(String, base_codec::Json)] {
+/// is the object's own copy (`owned`), else in a copy made of it with `extra` spare slots.
+fn pt_with(fs : Array[(String, base_codec::Json)], owned : Bool, k : String, x : base_codec::Json, extra : Int) -> Array[(String, base_codec::Json)] {
   let n = fs.length()
   let mut put = false
   if owned {
@@ -1104,7 +1173,7 @@ fn pt_with(fs : Array[(String, base_codec::Json)], owned : Bool, k : String, x :
     }
     return fs
   }
-  let out : Array[(String, base_codec::Json)] = Array::with_capacity(n + 4)
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(n + extra)
   for i in 0..<n {
     if fs[i].0 == k {
       out.push((k, x))
@@ -1138,8 +1207,8 @@ pub fn colab_gpu_short(gpu : Option[String], lang : String) -> String {
       "H100"
     } else {
       match pt_tpu_name(g) {
-        Some(tpu) => i18n::tr(lang, "core-views.present.machine.tpu", args=[("tpu", tpu)])
-        None => i18n::tr(lang, "core-views.present.machine.gpu", args=[("gpu", g)])
+        Some(tpu) => i18n::tr1(lang, "core-views.present.machine.tpu", "tpu", tpu)
+        None => i18n::tr1(lang, "core-views.present.machine.gpu", "gpu", g)
       }
     }
   }
@@ -1229,7 +1298,7 @@ pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> core_b
     let info_parts : Array[String] = []
     if compact_duration.length() > 0 { info_parts.push(compact_duration) }
     match rate {
-      Some(r) => info_parts.push(i18n::tr(lang, "core-views.present.machine.rate", args=[("cu", js_fixed2(r))]))
+      Some(r) => info_parts.push(i18n::tr1(lang, "core-views.present.machine.rate", "cu", js_fixed2(r)))
       None => ()
     }
     let info_end = pt_join(info_parts, " · ")
@@ -1265,7 +1334,7 @@ pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> core_b
       info_end: rows[0].item.info_end,
     }
   }
-  let count_text = i18n::tr(lang, "core-views.present.machine.count", args=[("n", rows.length().to_string())])
+  let count_text = i18n::tr1(lang, "core-views.present.machine.count", "n", rows.length().to_string())
   let mut all_rates = true
   let mut total_rate = 0.0
   for r in rows {
@@ -1275,7 +1344,7 @@ pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> core_b
     }
   }
   let info_end = if all_rates {
-    count_text + " · " + i18n::tr(lang, "core-views.present.machine.rate", args=[("cu", js_fixed2(total_rate))])
+    count_text + " · " + i18n::tr1(lang, "core-views.present.machine.rate", "cu", js_fixed2(total_rate))
   } else {
     count_text
   }
@@ -1286,7 +1355,7 @@ pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> core_b
 pub fn present_pick_times(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
   guard value is base_codec::Json::Obj(from) else { return present_times_siblings(value, c) }
   let made = pt_made_new()
-  let out : Array[(String, base_codec::Json)] = []
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(9)
   for pair in from {
     let (key, x) = pair
     if key == "borrowOption" || key == "next" { continue }
@@ -1312,7 +1381,7 @@ fn present_preview_msg_row(row : base_codec::Json, c : PresentClock, made : PtMa
           _ => []
         }
         base_codec::json_obj_set(times, "createdAt", pt_stamp(at, c, made, false, int_map=int_map))
-        base_codec::json_obj(pt_with(fs, false, "time", base_codec::json_obj(times)))
+        base_codec::json_obj(pt_with(fs, false, "time", base_codec::json_obj(times), 1))
       } else {
         row
       }

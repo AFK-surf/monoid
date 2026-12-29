@@ -504,8 +504,7 @@ fn call_devices_or_connects_tool(
           Ok(t) => t
           Err(e) => return Some(Some(text_result(e, true)))
         }
-        let resolved_id = target.id
-        let method_arg = field(args, "method").trim()
+        let (resolved_id, method_arg) = (target.id, field(args, "method").trim())
         let params_obj = base_codec::json_get(args, "params").unwrap_or(base_codec::json_obj([]))
         let (slack_ch, slack_tts) = if is_slack {
           let bots = workspace_slack_bots(data, want_ws, home_ws)
@@ -524,6 +523,7 @@ fn call_devices_or_connects_tool(
           remote_station: target.station,
           data: data,
           session: session,
+          call: match owner.active.get(session) { Some(r) => (r.turn, r.queue.asked); None => ("", 0L) },
           workspace_dir: session_workspace_dir(db, session),
           connect_id: resolved_id,
           want_ws: want_ws,

@@ -662,6 +662,7 @@ let words_keys : String =
 "core-logic.jobs.word.paused\u{1e}" +
 "core-logic.refs.untitled\u{1e}" +
 "core-misc.auth.stale\u{1e}" +
+"core-misc.cloud.reason_too_long\u{1e}" +
 "core-misc.connect.feishu.denied\u{1e}" +
 "core-misc.connect.feishu.expired\u{1e}" +
 "core-misc.connect.feishu.failed\u{1e}" +
@@ -1025,8 +1026,26 @@ let words_keys : String =
 "web-main.chat.switchStation.dismiss\u{1e}" +
 "web-main.chat.switchStation.elsewhere\u{1e}" +
 "web-main.chat.switchStation.go\u{1e}" +
+"web-main.chat.switchStation.jobsMode.label\u{1e}" +
+"web-main.chat.switchStation.jobsMode.leaveNote\u{1e}" +
+"web-main.chat.switchStation.jobsMode.leaveNotePaused\u{1e}" +
+"web-main.chat.switchStation.jobsMode.leaveTitle\u{1e}" +
+"web-main.chat.switchStation.jobsMode.moveNotePaused\u{1e}" +
+"web-main.chat.switchStation.jobsMode.moveNoteRunning\u{1e}" +
+"web-main.chat.switchStation.jobsMode.moveNoteSchedules\u{1e}" +
+"web-main.chat.switchStation.jobsMode.moveNoteServices\u{1e}" +
+"web-main.chat.switchStation.jobsMode.moveTitle\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.mixed\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.pausedSchedules\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.ports\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.running\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.runningAndPorts\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.schedules\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.schedulesMixed\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.total\u{1e}" +
 "web-main.chat.switchStation.menuSwitch\u{1e}" +
 "web-main.chat.switchStation.menuUnlock\u{1e}" +
+"web-main.chat.switchStation.movingWithJobs\u{1e}" +
 "web-main.chat.switchStation.noModel\u{1e}" +
 "web-main.chat.switchStation.nowhere\u{1e}" +
 "web-main.chat.switchStation.reason.auth\u{1e}" +
@@ -1048,6 +1067,7 @@ let words_keys : String =
 "web-main.chat.switchStation.stage.transferring\u{1e}" +
 "web-main.chat.switchStation.stage.transferringProgress\u{1e}" +
 "web-main.chat.switchStation.switched\u{1e}" +
+"web-main.chat.switchStation.targetOldVersion\u{1e}" +
 "web-main.chat.switchStation.unlocked\u{1e}" +
 "web-main.chat.switchStation.unread\u{1e}" +
 "web-main.chat.title\u{1e}" +
@@ -3044,6 +3064,11 @@ let words_keys : String =
 "web-pages.connect.feishu.scanNote\u{1e}" +
 "web-pages.connect.feishu.secretSaved\u{1e}" +
 "web-pages.connect.feishu.section\u{1e}" +
+"web-pages.connect.feishu.shared\u{1e}" +
+"web-pages.connect.feishu.sharedNote\u{1e}" +
+"web-pages.connect.feishu.sharedOff\u{1e}" +
+"web-pages.connect.feishu.sharedOn\u{1e}" +
+"web-pages.connect.feishu.sharedReadonly\u{1e}" +
 "web-pages.connect.feishu.slackNote\u{1e}" +
 "web-pages.connect.feishu.update\u{1e}" +
 "web-pages.connect.feishu.verified\u{1e}" +
@@ -3289,6 +3314,35 @@ let words_keys : String =
 "web-pages.connects.wizard.platform\u{1e}" +
 "web-pages.connects.wizard.platformLead\u{1e}" +
 "web-pages.connects.wizard.stationNote\u{1e}" +
+"web-pages.deviceAccess.duration\u{1e}" +
+"web-pages.deviceAccess.durationDays\u{1e}" +
+"web-pages.deviceAccess.durationHours\u{1e}" +
+"web-pages.deviceAccess.expiredLead\u{1e}" +
+"web-pages.deviceAccess.expiredTitle\u{1e}" +
+"web-pages.deviceAccess.filesLead\u{1e}" +
+"web-pages.deviceAccess.filesTitle\u{1e}" +
+"web-pages.deviceAccess.form\u{1e}" +
+"web-pages.deviceAccess.notApprovedLead\u{1e}" +
+"web-pages.deviceAccess.notApprovedTitle\u{1e}" +
+"web-pages.deviceAccess.offNetworkBack\u{1e}" +
+"web-pages.deviceAccess.offNetworkLead\u{1e}" +
+"web-pages.deviceAccess.offNetworkStill\u{1e}" +
+"web-pages.deviceAccess.offNetworkTitle\u{1e}" +
+"web-pages.deviceAccess.pendingLead\u{1e}" +
+"web-pages.deviceAccess.pendingStill\u{1e}" +
+"web-pages.deviceAccess.pendingTitle\u{1e}" +
+"web-pages.deviceAccess.readOnlyBar\u{1e}" +
+"web-pages.deviceAccess.reason\u{1e}" +
+"web-pages.deviceAccess.reasonPlaceholder\u{1e}" +
+"web-pages.deviceAccess.recheck\u{1e}" +
+"web-pages.deviceAccess.refresh\u{1e}" +
+"web-pages.deviceAccess.rejected\u{1e}" +
+"web-pages.deviceAccess.revokedLead\u{1e}" +
+"web-pages.deviceAccess.revokedTitle\u{1e}" +
+"web-pages.deviceAccess.submit\u{1e}" +
+"web-pages.deviceAccess.submitted\u{1e}" +
+"web-pages.deviceAccess.unread\u{1e}" +
+"web-pages.deviceAccess.viewOnly\u{1e}" +
 "web-pages.devices.detailTitle\u{1e}" +
 "web-pages.devices.label.name\u{1e}" +
 "web-pages.devices.revokeTitle\u{1e}" +
@@ -3742,6 +3796,7 @@ let words_keys : String =
 "web-pages.plugins.ws.perm.secretSignin\u{1e}" +
 "web-pages.plugins.ws.perm.secretSigninNote\u{1e}" +
 "web-pages.plugins.ws.perm.tool\u{1e}" +
+"web-pages.plugins.ws.perm.uiActions\u{1e}" +
 "web-pages.plugins.ws.perm.uiFile\u{1e}" +
 "web-pages.plugins.ws.perm.uiService\u{1e}" +
 "web-pages.plugins.ws.perm.uiView\u{1e}" +
@@ -6467,6 +6522,7 @@ let zh_packed : String =
 "已暂停\u{1e}" +
 "对话\u{1e}" +
 "授权或锁定状态已变化，请重试\u{1e}" +
+"申请理由最多 500 个字符，请精简后重试。\u{1e}" +
 "已在飞书中拒绝授权\u{1e}" +
 "二维码已过期\u{1e}" +
 "无法创建机器人\u{1e}" +
@@ -6826,12 +6882,30 @@ let zh_packed : String =
 "正在切换到「{station}」…\u{1e}" +
 "有 {n} 个后台任务，暂不可切换\u{1e}" +
 "正在查询额度…\u{1e}" +
-"以后账号用不了时，自动切换到其他 station\u{1e}" +
+"账号用不了时，自动切换 station\u{1e}" +
 "忽略\u{1e}" +
 "在其他 station 继续\u{1e}" +
 "切换并继续\u{1e}" +
+"后台任务处理方式\u{1e}" +
+"继续运行，结果自动发回，文件保留\u{1e}" +
+"保持暂停，文件保留\u{1e}" +
+"留在原 station\u{1e}" +
+"迁移后保持暂停\u{1e}" +
+"运行中的任务会停止，不会自动重跑\u{1e}" +
+"迁移后按原计划运行\u{1e}" +
+"运行中的任务和服务会停止，不会自动重跑\u{1e}" +
+"连文件一起迁移\u{1e}" +
+"{running} 个运行中任务，{schedules} 个定时任务\u{1e}" +
+"{n} 个已暂停的定时任务\u{1e}" +
+"{n} 个端口服务运行中\u{1e}" +
+"{n} 个后台任务运行中\u{1e}" +
+"{jobs} 个运行中任务，{ports} 个端口服务\u{1e}" +
+"{n} 个定时任务\u{1e}" +
+"定时任务：{running} 个运行中，{paused} 个已暂停\u{1e}" +
+"{n} 个后台任务\u{1e}" +
 "切换到其他 station\u{1e}" +
 "允许自动交接\u{1e}" +
+"正在连同文件和后台任务迁移到「{station}」…\u{1e}" +
 "没有能用当前模型的账号\u{1e}" +
 "暂时没有可以切换的 station\u{1e}" +
 "账号的登录失效了\u{1e}" +
@@ -6853,6 +6927,7 @@ let zh_packed : String =
 "正在传输记录…\u{1e}" +
 "正在传输记录（{done}/{total}）…\u{1e}" +
 "已切换到「{station}」继续\u{1e}" +
+"版本过旧，暂不支持带后台任务切换\u{1e}" +
 "已解锁自动交接\u{1e}" +
 "额度未知\u{1e}" +
 "标题\u{1e}" +
@@ -8849,6 +8924,11 @@ let zh_packed : String =
 "用飞书扫码，自动创建并配置机器人\u{1e}" +
 "已更换 App Secret，正在重新连接\u{1e}" +
 "应用\u{1e}" +
+"通用助手\u{1e}" +
+"开启后，本工作区受隔离限制的会话可共享此飞书助手。\u{1e}" +
+"已关闭通用助手\u{1e}" +
+"已开启通用助手\u{1e}" +
+"本工作区受隔离限制的会话可共享此飞书助手。由管理员设置。\u{1e}" +
 "在 Slack 的频道和私信中使用\u{1e}" +
 "更新此 station 后可用\u{1e}" +
 "已验证：{bot} · {tenant}\u{1e}" +
@@ -9094,6 +9174,35 @@ let zh_packed : String =
 "选择平台\u{1e}" +
 "先选要接入的平台，再选它在哪里运行。\u{1e}" +
 "在此 Station 上运行\u{1e}" +
+"访问时长\u{1e}" +
+"{n} 天\u{1e}" +
+"{n} 小时\u{1e}" +
+"如需继续访问 {name}，请重新申请。\u{1e}" +
+"此设备的访问期限已到\u{1e}" +
+"按企业策略，此设备不能打开或下载文件。\u{1e}" +
+"当前设备仅限浏览\u{1e}" +
+"申请个人设备访问\u{1e}" +
+"{name} 只允许已批准的设备访问，由管理员审批。\u{1e}" +
+"此设备尚未获准访问\u{1e}" +
+"接入公司网络后自动恢复。\u{1e}" +
+"按企业策略暂不允许访问 {name}。\u{1e}" +
+"仍处于公司网络外\u{1e}" +
+"当前处于公司网络外\u{1e}" +
+"管理员批准后，点「刷新状态」即可进入。\u{1e}" +
+"管理员尚未处理此申请\u{1e}" +
+"等待管理员审批\u{1e}" +
+"企业策略：当前设备仅限浏览，已禁止下载文件\u{1e}" +
+"申请理由\u{1e}" +
+"例如：出差期间需要查看项目进展\u{1e}" +
+"重新检查\u{1e}" +
+"刷新状态\u{1e}" +
+"上一次申请未获批准，可修改后重新提交。\u{1e}" +
+"管理员已撤销此设备对 {name} 的访问权限。如需访问，请重新申请。\u{1e}" +
+"此设备的访问权限已撤销\u{1e}" +
+"提交申请\u{1e}" +
+"已提交申请\u{1e}" +
+"无法读取申请记录，请检查网络后重试。\u{1e}" +
+"个人设备获批后仅限浏览，不支持下载文件。\u{1e}" +
 "设备详情\u{1e}" +
 "名称\u{1e}" +
 "收回设备权限\u{1e}" +
@@ -9547,6 +9656,7 @@ let zh_packed : String =
 "使用各人自己的账号\u{1e}" +
 "{site}，只发往 {hosts}，登录只留在本人的设备上\u{1e}" +
 "向智能体提供工具\u{1e}" +
+"执行工作区操作\u{1e}" +
 "嵌入 Station 静态文件\u{1e}" +
 "嵌入 Station Web 服务\u{1e}" +
 "显示界面\u{1e}" +
@@ -12272,6 +12382,7 @@ let zh_tw_packed : String =
 "已暫停\u{1e}" +
 "對話\u{1e}" +
 "授權或鎖定狀態已變更，請重試\u{1e}" +
+"申請理由最多 500 個字元，請精簡後重試。\u{1e}" +
 "已在飛書中拒絕授權\u{1e}" +
 "QR Code 已過期\u{1e}" +
 "無法建立機器人\u{1e}" +
@@ -12631,12 +12742,30 @@ let zh_tw_packed : String =
 "正在切換到「{station}」…\u{1e}" +
 "有 {n} 個背景任務，暫不可切換\u{1e}" +
 "正在查詢額度…\u{1e}" +
-"以後帳號無法使用時，自動切換到其他 station\u{1e}" +
+"帳號用不了時，自動切換 station\u{1e}" +
 "忽略\u{1e}" +
 "在其他 station 繼續\u{1e}" +
 "切換並繼續\u{1e}" +
+"背景任務處理方式\u{1e}" +
+"繼續執行，結果自動發回，檔案保留\u{1e}" +
+"保持暫停，檔案保留\u{1e}" +
+"留在原 station\u{1e}" +
+"遷移後保持暫停\u{1e}" +
+"執行中的任務會停止，不會自動重跑\u{1e}" +
+"遷移後按原計畫執行\u{1e}" +
+"執行中的任務和服務會停止，不會自動重跑\u{1e}" +
+"連檔案一起遷移\u{1e}" +
+"{running} 個執行中任務，{schedules} 個排程任務\u{1e}" +
+"{n} 個已暫停的排程任務\u{1e}" +
+"{n} 個連接埠服務執行中\u{1e}" +
+"{n} 個背景任務執行中\u{1e}" +
+"{jobs} 個執行中任務，{ports} 個連接埠服務\u{1e}" +
+"{n} 個排程任務\u{1e}" +
+"排程任務：{running} 個執行中，{paused} 個已暫停\u{1e}" +
+"{n} 個背景任務\u{1e}" +
 "切換到其他 station\u{1e}" +
 "允許自動交接\u{1e}" +
+"正在連同檔案和背景任務遷移到「{station}」…\u{1e}" +
 "沒有能用目前模型的帳號\u{1e}" +
 "暫時沒有可以切換的 station\u{1e}" +
 "帳號的登入失效了\u{1e}" +
@@ -12658,6 +12787,7 @@ let zh_tw_packed : String =
 "正在傳輸紀錄…\u{1e}" +
 "正在傳輸紀錄（{done}/{total}）…\u{1e}" +
 "已切換到「{station}」繼續\u{1e}" +
+"版本過舊，暫不支援帶背景任務切換\u{1e}" +
 "已解鎖自動交接\u{1e}" +
 "額度未知\u{1e}" +
 "標題\u{1e}" +
@@ -14654,6 +14784,11 @@ let zh_tw_packed : String =
 "使用飛書掃碼，自動建立並設定機器人\u{1e}" +
 "已更換 App Secret，正在重新連線\u{1e}" +
 "應用程式\u{1e}" +
+"通用助手\u{1e}" +
+"開啟後，本工作區受隔離限制的對話可共用此飛書助手。\u{1e}" +
+"已關閉通用助手\u{1e}" +
+"已開啟通用助手\u{1e}" +
+"本工作區受隔離限制的對話可共用此飛書助手。由管理員設定。\u{1e}" +
 "在 Slack 的頻道與私訊中使用\u{1e}" +
 "更新此 station 後可用\u{1e}" +
 "已驗證：{bot} · {tenant}\u{1e}" +
@@ -14899,6 +15034,35 @@ let zh_tw_packed : String =
 "選擇平台\u{1e}" +
 "先選要接入的平台，再選它在哪裡執行。\u{1e}" +
 "在此 Station 上執行\u{1e}" +
+"存取時長\u{1e}" +
+"{n} 天\u{1e}" +
+"{n} 小時\u{1e}" +
+"如需繼續存取 {name}，請重新申請。\u{1e}" +
+"此裝置的存取期限已到\u{1e}" +
+"依企業政策，此裝置無法開啟或下載檔案。\u{1e}" +
+"目前裝置僅限瀏覽\u{1e}" +
+"申請個人裝置存取\u{1e}" +
+"{name} 只允許已核准的裝置存取，由管理員審核。\u{1e}" +
+"此裝置尚未獲准存取\u{1e}" +
+"連上公司網路後自動恢復。\u{1e}" +
+"依企業政策暫不允許存取 {name}。\u{1e}" +
+"仍處於公司網路外\u{1e}" +
+"目前處於公司網路外\u{1e}" +
+"管理員核准後，點「重新整理狀態」即可進入。\u{1e}" +
+"管理員尚未處理此申請\u{1e}" +
+"等待管理員審核\u{1e}" +
+"企業政策：目前裝置僅限瀏覽，已禁止下載檔案\u{1e}" +
+"申請理由\u{1e}" +
+"例如：出差期間需要查看專案進展\u{1e}" +
+"重新檢查\u{1e}" +
+"重新整理狀態\u{1e}" +
+"上一次申請未獲核准，可修改後重新提交。\u{1e}" +
+"管理員已撤銷此裝置對 {name} 的存取權限。如需存取，請重新申請。\u{1e}" +
+"此裝置的存取權限已撤銷\u{1e}" +
+"提交申請\u{1e}" +
+"已提交申請\u{1e}" +
+"無法讀取申請紀錄，請檢查網路後重試。\u{1e}" +
+"個人裝置獲准後僅限瀏覽，不支援下載檔案。\u{1e}" +
 "裝置詳情\u{1e}" +
 "名稱\u{1e}" +
 "收回裝置權限\u{1e}" +
@@ -15352,6 +15516,7 @@ let zh_tw_packed : String =
 "使用各人自己的帳號\u{1e}" +
 "{site}，只送往 {hosts}，登入只留在本人的裝置上\u{1e}" +
 "向智慧體提供工具\u{1e}" +
+"執行工作區操作\u{1e}" +
 "嵌入 Station 靜態檔案\u{1e}" +
 "嵌入 Station Web 服務\u{1e}" +
 "顯示介面\u{1e}" +
@@ -18077,6 +18242,7 @@ let en_packed : String =
 "Paused\u{1e}" +
 "Chat\u{1e}" +
 "Authorization or lock state changed; please retry\u{1e}" +
+"The reason can be up to 500 characters. Shorten it and try again.\u{1e}" +
 "Authorization was declined in Feishu\u{1e}" +
 "QR code expired\u{1e}" +
 "Couldn't create the bot\u{1e}" +
@@ -18436,12 +18602,30 @@ let en_packed : String =
 "Switching to “{station}”…\u{1e}" +
 "{n} active jobs running, can’t switch yet\u{1e}" +
 "Checking quota…\u{1e}" +
-"Switch stations automatically when the account can’t be used\u{1e}" +
+"Auto-switch stations if the account can’t be used\u{1e}" +
 "Dismiss\u{1e}" +
 "Use another station\u{1e}" +
 "Switch and continue\u{1e}" +
+"Background jobs\u{1e}" +
+"Jobs run here and report back; files stay\u{1e}" +
+"Schedules stay paused; files stay\u{1e}" +
+"Keep here\u{1e}" +
+"Schedules stay paused after the move\u{1e}" +
+"Running jobs stop and won’t auto-restart\u{1e}" +
+"Schedules keep running after the move\u{1e}" +
+"Running jobs and services stop and won’t auto-restart\u{1e}" +
+"Move with files\u{1e}" +
+"Running jobs: {running}, schedules: {schedules}\u{1e}" +
+"Paused schedules: {n}\u{1e}" +
+"Running port services: {n}\u{1e}" +
+"Running background jobs: {n}\u{1e}" +
+"Running jobs: {jobs}, port services: {ports}\u{1e}" +
+"Active schedules: {n}\u{1e}" +
+"Active schedules: {running}, paused: {paused}\u{1e}" +
+"Background jobs: {n}\u{1e}" +
 "Switch to another station\u{1e}" +
 "Allow auto-handoff\u{1e}" +
+"Moving files and background jobs to “{station}”…\u{1e}" +
 "No account runs this model\u{1e}" +
 "No station to switch to right now\u{1e}" +
 "Account signed out\u{1e}" +
@@ -18463,6 +18647,7 @@ let en_packed : String =
 "Transferring chat…\u{1e}" +
 "Transferring chat ({done}/{total})…\u{1e}" +
 "Continuing on “{station}”\u{1e}" +
+"Older station version, can’t switch with active jobs\u{1e}" +
 "Auto-handoff unlocked\u{1e}" +
 "Quota unknown\u{1e}" +
 "Title\u{1e}" +
@@ -20459,6 +20644,11 @@ let en_packed : String =
 "Scan with Feishu to create and set up the bot\u{1e}" +
 "App Secret replaced, reconnecting\u{1e}" +
 "App\u{1e}" +
+"Shared assistant\u{1e}" +
+"When on, isolated conversations in this workspace can also use this Feishu assistant.\u{1e}" +
+"Shared assistant off\u{1e}" +
+"Shared assistant on\u{1e}" +
+"Isolated conversations in this workspace can also use this Feishu assistant. Set by an administrator.\u{1e}" +
 "Use it in Slack channels and DMs\u{1e}" +
 "Available after updating this station\u{1e}" +
 "Verified: {bot} · {tenant}\u{1e}" +
@@ -20704,6 +20894,35 @@ let en_packed : String =
 "Choose a platform\u{1e}" +
 "Pick the platform first, then where it runs.\u{1e}" +
 "Runs on this station\u{1e}" +
+"Access for\u{1e}" +
+"{n} days\u{1e}" +
+"{n} hours\u{1e}" +
+"To keep using {name}, submit a new request.\u{1e}" +
+"This device's access has expired\u{1e}" +
+"Company policy doesn't allow opening or downloading files on this device.\u{1e}" +
+"This device is view-only\u{1e}" +
+"Request access for a personal device\u{1e}" +
+"{name} only allows approved devices. An administrator reviews each request.\u{1e}" +
+"This device isn't approved yet\u{1e}" +
+"Access returns once you're on the company network.\u{1e}" +
+"Company policy doesn't allow access to {name} from here.\u{1e}" +
+"Still outside the company network\u{1e}" +
+"You're outside the company network\u{1e}" +
+"Once an administrator approves it, select “Refresh status” to continue.\u{1e}" +
+"An administrator hasn't reviewed this request yet\u{1e}" +
+"Waiting for approval\u{1e}" +
+"Company policy: view-only device, downloads off\u{1e}" +
+"Reason\u{1e}" +
+"For example: checking progress while away\u{1e}" +
+"Check again\u{1e}" +
+"Refresh status\u{1e}" +
+"Your last request wasn't approved. You can change it and submit again.\u{1e}" +
+"An administrator revoked this device's access to {name}. Submit a new request if you still need it.\u{1e}" +
+"This device's access was revoked\u{1e}" +
+"Submit request\u{1e}" +
+"Request submitted\u{1e}" +
+"Couldn't load your requests. Check your connection and try again.\u{1e}" +
+"Approved personal devices are view-only. Files can’t be downloaded.\u{1e}" +
 "Device details\u{1e}" +
 "Name\u{1e}" +
 "Revoke access\u{1e}" +
@@ -21157,6 +21376,7 @@ let en_packed : String =
 "Use each person's own account\u{1e}" +
 "{site}, sent only to {hosts}, kept on the person's own devices\u{1e}" +
 "Tools for agents\u{1e}" +
+"Run workspace actions\u{1e}" +
 "Embeds station static files\u{1e}" +
 "Embeds station web services\u{1e}" +
 "Shows its own views\u{1e}" +
@@ -23882,6 +24102,7 @@ let ja_packed : String =
 "一時停止中\u{1e}" +
 "チャット\u{1e}" +
 "認可またはロックの状態が変わりました。もう一度お試しください\u{1e}" +
+"申請の理由は 500 文字までです。短くしてもう一度お試しください。\u{1e}" +
 "Feishu で認可が拒否されました\u{1e}" +
 "QR コードの有効期限が切れました\u{1e}" +
 "ボットを作成できませんでした\u{1e}" +
@@ -24239,14 +24460,32 @@ let ja_packed : String =
 "{n} 回連続、{ago}\u{1e}" +
 "入力する：{words}\u{1e}" +
 "「{station}」に切り替え中…\u{1e}" +
-"実行中の処理が {n} 件あるため切り替えられません\u{1e}" +
+"実行中の処理 {n} 件のため切替不可\u{1e}" +
 "残量を確認中…\u{1e}" +
-"今後アカウントが使えないときは自動で別の station に切り替える\u{1e}" +
+"アカウント使用不可時は自動切替\u{1e}" +
 "非表示\u{1e}" +
 "別の station で続行\u{1e}" +
 "切り替えて続行\u{1e}" +
+"バックグラウンド処理の扱い\u{1e}" +
+"続行して結果を自動返送、ファイルは保持\u{1e}" +
+"一時停止のまま、ファイルは保持\u{1e}" +
+"元の場所に残す\u{1e}" +
+"移行後も一時停止のままです\u{1e}" +
+"実行中の処理は停止し、自動再開しません\u{1e}" +
+"移行後も予定どおり続きます\u{1e}" +
+"処理とサービスは停止し、自動再開しません\u{1e}" +
+"ファイルも移行\u{1e}" +
+"実行中の処理 {running} 件、定期処理 {schedules} 件\u{1e}" +
+"一時停止中の定期処理 {n} 件\u{1e}" +
+"実行中のポートサービス {n} 件\u{1e}" +
+"実行中の処理 {n} 件\u{1e}" +
+"実行中：処理 {jobs} 件、サービス {ports} 件\u{1e}" +
+"定期処理 {n} 件\u{1e}" +
+"定期処理：稼働 {running} 件、一時停止 {paused} 件\u{1e}" +
+"バックグラウンド処理 {n} 件\u{1e}" +
 "別の station に切り替え\u{1e}" +
 "自動引き継ぎを許可\u{1e}" +
+"ファイルと処理を「{station}」へ移行中…\u{1e}" +
 "現在のモデルを使えるアカウントがありません\u{1e}" +
 "切り替えられる station は今ありません\u{1e}" +
 "アカウントのログインが無効です\u{1e}" +
@@ -24268,6 +24507,7 @@ let ja_packed : String =
 "履歴を転送中…\u{1e}" +
 "履歴を転送中（{done}/{total}）…\u{1e}" +
 "「{station}」で続行します\u{1e}" +
+"旧バージョンは処理付き切替に未対応\u{1e}" +
 "自動引き継ぎを解除しました\u{1e}" +
 "残量不明\u{1e}" +
 "タイトル\u{1e}" +
@@ -26264,6 +26504,11 @@ let ja_packed : String =
 "Feishu でスキャンしてボットを自動作成・設定\u{1e}" +
 "App Secret を更新しました。再接続中\u{1e}" +
 "アプリ\u{1e}" +
+"共有アシスタント\u{1e}" +
+"オンにすると、このワークスペースで分離制限を受けている会話でもこの Feishu アシスタントを使えます。\u{1e}" +
+"共有アシスタントをオフにしました\u{1e}" +
+"共有アシスタントをオンにしました\u{1e}" +
+"このワークスペースで分離制限を受けている会話でもこの Feishu アシスタントを使えます。管理者が設定します。\u{1e}" +
 "Slack のチャンネルと DM で使用\u{1e}" +
 "この station をアップデートすると利用できます\u{1e}" +
 "検証済み：{bot} · {tenant}\u{1e}" +
@@ -26509,6 +26754,35 @@ let ja_packed : String =
 "プラットフォームを選択\u{1e}" +
 "接続するプラットフォームを選んでから、実行場所を選びます。\u{1e}" +
 "この Station で実行\u{1e}" +
+"アクセス期間\u{1e}" +
+"{n} 日間\u{1e}" +
+"{n} 時間\u{1e}" +
+"{name} を引き続き利用するには、もう一度申請してください。\u{1e}" +
+"このデバイスのアクセス期限が切れました\u{1e}" +
+"企業ポリシーにより、このデバイスではファイルを開いたりダウンロードしたりできません。\u{1e}" +
+"このデバイスは閲覧のみです\u{1e}" +
+"個人デバイスのアクセスを申請\u{1e}" +
+"{name} は承認済みのデバイスだけがアクセスできます。申請は管理者が確認します。\u{1e}" +
+"このデバイスはまだ承認されていません\u{1e}" +
+"社内ネットワークに接続すると自動的に再開します。\u{1e}" +
+"企業ポリシーにより、ここから {name} にはアクセスできません。\u{1e}" +
+"まだ社内ネットワークに接続されていません\u{1e}" +
+"社内ネットワークの外にいます\u{1e}" +
+"管理者が承認したら「状態を更新」を押してください。\u{1e}" +
+"管理者はまだこの申請を確認していません\u{1e}" +
+"管理者の承認待ち\u{1e}" +
+"企業ポリシー：閲覧のみ、ファイルのダウンロード不可\u{1e}" +
+"申請の理由\u{1e}" +
+"例：出張中にプロジェクトの進捗を確認するため\u{1e}" +
+"もう一度確認\u{1e}" +
+"状態を更新\u{1e}" +
+"前回の申請は承認されませんでした。内容を変更してもう一度申請できます。\u{1e}" +
+"管理者がこのデバイスの {name} へのアクセス権を取り消しました。必要な場合はもう一度申請してください。\u{1e}" +
+"このデバイスのアクセス権は取り消されました\u{1e}" +
+"申請を送信\u{1e}" +
+"申請を送信しました\u{1e}" +
+"申請の記録を読み込めませんでした。ネットワークを確認して、もう一度お試しください。\u{1e}" +
+"承認された個人デバイスは閲覧のみで、ファイルのダウンロードはできません。\u{1e}" +
 "デバイスの詳細\u{1e}" +
 "名前\u{1e}" +
 "アクセス権を取り消す\u{1e}" +
@@ -26962,6 +27236,7 @@ let ja_packed : String =
 "各自のアカウントを使用\u{1e}" +
 "{site}、送信先は {hosts} のみ、本人のデバイスにだけ保存\u{1e}" +
 "エージェント向けツール\u{1e}" +
+"ワークスペース操作を実行\u{1e}" +
 "Station の静的ファイルを埋め込む\u{1e}" +
 "Station の Web サービスを埋め込む\u{1e}" +
 "独自の画面を表示\u{1e}" +
@@ -29687,6 +29962,7 @@ let ko_packed : String =
 "일시 중지됨\u{1e}" +
 "대화\u{1e}" +
 "권한 또는 잠금 상태가 변경되었습니다. 다시 시도하세요\u{1e}" +
+"신청 사유는 최대 500자입니다. 줄여서 다시 시도하세요.\u{1e}" +
 "Feishu에서 권한 부여가 거부되었습니다\u{1e}" +
 "QR 코드가 만료되었습니다\u{1e}" +
 "봇을 만들 수 없습니다\u{1e}" +
@@ -30044,14 +30320,32 @@ let ko_packed : String =
 "{n}번 연속, {ago}\u{1e}" +
 "입력하기: {words}\u{1e}" +
 "“{station}”(으)로 전환 중…\u{1e}" +
-"백그라운드 작업 {n}개가 실행 중이라 전환할 수 없음\u{1e}" +
+"백그라운드 작업 {n}개 실행 중, 전환 불가\u{1e}" +
 "한도 확인 중…\u{1e}" +
-"앞으로 계정을 쓸 수 없으면 다른 station으로 자동 전환\u{1e}" +
+"계정을 쓸 수 없으면 station 자동 전환\u{1e}" +
 "무시\u{1e}" +
 "다른 station에서 계속\u{1e}" +
 "전환하고 계속\u{1e}" +
+"백그라운드 작업 처리\u{1e}" +
+"계속 실행하고 결과를 자동 전달, 파일은 유지\u{1e}" +
+"일시중지 상태로 두고 파일은 유지\u{1e}" +
+"기존 위치에 유지\u{1e}" +
+"이동 후에도 일시중지 유지\u{1e}" +
+"실행 중인 작업은 중단되며 자동 재시작 안 함\u{1e}" +
+"이동 후에도 예정대로 실행\u{1e}" +
+"작업과 서비스는 중단되며 자동 재시작 안 함\u{1e}" +
+"파일도 이동\u{1e}" +
+"실행 중인 작업 {running}개, 예약 작업 {schedules}개\u{1e}" +
+"일시중지된 예약 작업 {n}개\u{1e}" +
+"실행 중인 포트 서비스 {n}개\u{1e}" +
+"실행 중인 백그라운드 작업 {n}개\u{1e}" +
+"실행 중인 작업 {jobs}개, 포트 서비스 {ports}개\u{1e}" +
+"예약 작업 {n}개\u{1e}" +
+"예약 작업: 활성 {running}개, 일시중지 {paused}개\u{1e}" +
+"백그라운드 작업 {n}개\u{1e}" +
 "다른 station으로 전환\u{1e}" +
 "자동 인계 허용\u{1e}" +
+"파일과 백그라운드 작업을 「{station}」(으)로 이동 중…\u{1e}" +
 "현재 모델을 쓸 수 있는 계정이 없습니다\u{1e}" +
 "지금 전환할 수 있는 station이 없습니다\u{1e}" +
 "계정 로그인이 만료되었습니다\u{1e}" +
@@ -30073,6 +30367,7 @@ let ko_packed : String =
 "기록 전송 중…\u{1e}" +
 "기록 전송 중 ({done}/{total})…\u{1e}" +
 "“{station}”에서 계속합니다\u{1e}" +
+"구버전이라 백그라운드 작업 전환 불가\u{1e}" +
 "자동 인계를 해제했습니다\u{1e}" +
 "한도 알 수 없음\u{1e}" +
 "제목\u{1e}" +
@@ -32069,6 +32364,11 @@ let ko_packed : String =
 "Feishu로 스캔하여 봇을 자동으로 생성 및 설정\u{1e}" +
 "App Secret 교체됨, 다시 연결하는 중\u{1e}" +
 "앱\u{1e}" +
+"공용 어시스턴트\u{1e}" +
+"켜면 이 워크스페이스에서 격리 제한을 받는 대화도 이 Feishu 어시스턴트를 함께 쓸 수 있습니다.\u{1e}" +
+"공용 어시스턴트 꺼짐\u{1e}" +
+"공용 어시스턴트 켜짐\u{1e}" +
+"이 워크스페이스에서 격리 제한을 받는 대화도 이 Feishu 어시스턴트를 함께 쓸 수 있습니다. 관리자가 설정합니다.\u{1e}" +
 "Slack 채널 및 DM에서 사용\u{1e}" +
 "이 station을 업데이트한 후 사용 가능\u{1e}" +
 "검증됨: {bot} · {tenant}\u{1e}" +
@@ -32314,6 +32614,35 @@ let ko_packed : String =
 "플랫폼 선택\u{1e}" +
 "연결할 플랫폼을 고른 뒤 실행 위치를 고릅니다.\u{1e}" +
 "이 Station에서 실행\u{1e}" +
+"접근 기간\u{1e}" +
+"{n}일\u{1e}" +
+"{n}시간\u{1e}" +
+"{name}을(를) 계속 이용하려면 다시 신청하세요.\u{1e}" +
+"이 기기의 접근 기간이 끝났습니다\u{1e}" +
+"기업 정책에 따라 이 기기에서는 파일을 열거나 다운로드할 수 없습니다.\u{1e}" +
+"이 기기는 보기 전용입니다\u{1e}" +
+"개인 기기 접근 신청\u{1e}" +
+"{name}은(는) 승인된 기기만 접근할 수 있습니다. 신청은 관리자가 검토합니다.\u{1e}" +
+"이 기기는 아직 승인되지 않았습니다\u{1e}" +
+"회사 네트워크에 연결하면 자동으로 다시 열립니다.\u{1e}" +
+"기업 정책에 따라 여기서는 {name}에 접근할 수 없습니다.\u{1e}" +
+"아직 회사 네트워크 밖입니다\u{1e}" +
+"회사 네트워크 밖입니다\u{1e}" +
+"관리자가 승인하면 ‘상태 새로고침’을 누르세요.\u{1e}" +
+"관리자가 아직 이 신청을 처리하지 않았습니다\u{1e}" +
+"관리자 승인 대기 중\u{1e}" +
+"기업 정책: 보기 전용 기기, 파일 다운로드 불가\u{1e}" +
+"신청 사유\u{1e}" +
+"예: 출장 중 프로젝트 진행 상황 확인\u{1e}" +
+"다시 확인\u{1e}" +
+"상태 새로고침\u{1e}" +
+"지난 신청은 승인되지 않았습니다. 내용을 고쳐 다시 신청할 수 있습니다.\u{1e}" +
+"관리자가 이 기기의 {name} 접근 권한을 취소했습니다. 필요하면 다시 신청하세요.\u{1e}" +
+"이 기기의 접근 권한이 취소되었습니다\u{1e}" +
+"신청 제출\u{1e}" +
+"신청을 보냈습니다\u{1e}" +
+"신청 기록을 불러오지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.\u{1e}" +
+"승인된 개인 기기는 보기 전용이며 파일을 다운로드할 수 없습니다.\u{1e}" +
 "기기 상세 정보\u{1e}" +
 "이름\u{1e}" +
 "접근 권한 철회\u{1e}" +
@@ -32767,6 +33096,7 @@ let ko_packed : String =
 "각자의 계정 사용\u{1e}" +
 "{site}, {hosts}에만 전송, 본인 기기에만 저장\u{1e}" +
 "에이전트용 도구\u{1e}" +
+"워크스페이스 작업 실행\u{1e}" +
 "Station 정적 파일 임베드\u{1e}" +
 "Station 웹 서비스 임베드\u{1e}" +
 "자체 화면 표시\u{1e}" +

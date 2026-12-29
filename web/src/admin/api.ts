@@ -31,6 +31,7 @@ const WORDS = errorWords([
   "core-misc.cloud.l4es_refused",
   "core-misc.cloud.l4es_in_use",
   "core-misc.cloud.l4es_not_connected",
+  "core-misc.cloud.l4es_not_enabled",
   "core-misc.cloud.hub_not_configured",
   "core-misc.cloud.station_image_unavailable",
   "core-misc.cloud.l4es_images_full",
@@ -227,9 +228,14 @@ export const admin = {
   /** Its limits; `reset` back to its creator's plan (no limits of its own). */
   setLimits: (sub: string, workspace: string, limits: { members: number; stations: number } | { reset: true }) =>
     post<{ members: number; stations: number; reset?: true }>(sub, `/v1/admin/workspaces/${at(workspace)}/limits`, pick(limits as Record<string, unknown>)),
-  /** Owners put in by the admin, not in it: members made owners, others joined or added till they sign in. */
+  /**
+   * Owners put in by the admin, not in it: members made owners, others joined or added till they sign in. An
+   * organization's workspace takes none (`invalid_role`; it may have joined one since its page was read): said with
+   * where to give access instead.
+   */
   addOwners: (sub: string, workspace: string, emails: string[]) =>
-    post<{ joined: string[]; added: string[]; already: string[]; unmailed: string[] }>(sub, `/v1/admin/workspaces/${at(workspace)}/owners`, { emails }, (a) => texts(a.joined) && texts(a.added) && texts(a.already) && texts(a.unmailed)),
+    post<{ joined: string[]; added: string[]; already: string[]; unmailed: string[] }>(sub, `/v1/admin/workspaces/${at(workspace)}/owners`, { emails }, (a) => texts(a.joined) && texts(a.added) && texts(a.already) && texts(a.unmailed))
+      .catch((e: unknown) => { throw e instanceof ApiError && e.code === "invalid_role" ? new ApiError(e.code, t("web-pages.admin.ws.orgOwners"), e.status) : e; }),
   /** An email added that has not signed in yet, taken back. */
   removeAdded: (sub: string, workspace: string, email: string) => post<{ ok: true }>(sub, `/v1/admin/workspaces/${at(workspace)}/added/remove`, { email }),
   /** A station's enrollment for any workspace, the admin not in it: its install command in the person's language. */
@@ -262,6 +268,9 @@ export const admin = {
   /** Enables or disables Monoid Hub for a workspace on the allowlist. */
   workspaceSetHub: (sub: string, workspace: string, enabled: boolean) =>
     post<{ id: string; hub_enabled: boolean }>(sub, `/v1/admin/workspaces/${at(workspace)}/hub`, { enabled }),
+  /** Enables or disables L4ES compute for a workspace on the allowlist. */
+  workspaceSetL4es: (sub: string, workspace: string, enabled: boolean) =>
+    post<{ id: string; l4es_enabled: boolean }>(sub, `/v1/admin/workspaces/${at(workspace)}/l4es`, { enabled }),
   /** Turns a workspace's app switches on or off for its members, merged into what it has (`false` turns one off). */
   workspaceSetUiConfig: (sub: string, workspace: string, patch: { chats_mine_only?: boolean }) =>
     post<{ id: string; ui_config: { chats_mine_only?: true } | null }>(sub, `/v1/admin/workspaces/${at(workspace)}/ui-config`, patch),

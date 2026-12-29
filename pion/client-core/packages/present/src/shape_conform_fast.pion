@@ -1,0 +1,167 @@
+// Zero-RC primitive and struct-list fast paths for `shape_conform.pion`.
+// Kept in a sibling file so `shape_conform.pion` stays well below the 1,500-line structure gate.
+
+import "base_codec"
+
+/// Primitive kind of `Kind(k)`/`Prim(name)` for `0..=11`; `-1` for composite, named, or out-of-range kinds.
+fn sh_prim_kind(ty : SchTy) -> Int {
+  match ty {
+    SchTy::Kind(k) => if k >= 0 && k <= 11 { k } else { -1 }
+    SchTy::Prim(name) => sh_kind_of(name)
+    _ => -1
+  }
+}
+
+/// Bit-exact integer bounds check matching `sh_kind_fits` for kinds `4..=10` (`i64`..`usize`).
+/// `NaN` fails `n == n.floor()`, `±Inf` fails bounds, `-0.0` passes just as in `sh_kind_fits`.
+fn sh_int_fits(n : Double, k : Int) -> Bool {
+  k >= 4 && k <= 10 && n == n.floor() && n >= sh_kind_lo(k) && n <= sh_kind_hi(k)
+}
+
+/// Returns true iff every item of `xs` fits primitive kind `k` (`1..=10`).
+fn sh_vec_all_prim(xs : Array[base_codec::Json], k : Int) -> Bool {
+  let n = xs.length()
+  for i in 0..<n {
+    let ok = match xs[i] {
+      base_codec::Json::Str(_) => k == 1
+      base_codec::Json::Bool(_) => k == 2
+      base_codec::Json::Num(num, _) => if k == 3 { true } else { sh_int_fits(num, k) }
+      _ => false
+    }
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Walks a list whose element type is already resolved to a `Shape::Struct(fields, all_default)`,
+/// avoiding per-element `sh_find` lookups and `sh_walk` dispatch.
+fn sh_walk_vec_ref(
+  v : base_codec::Json,
+  xs : Array[base_codec::Json],
+  fields : Array[SchField],
+  all_default : Bool,
+  ctx : ShCtx,
+) -> base_codec::Json {
+  let n = xs.length()
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i in 0..<n {
+    let mut x = base_codec::Json::Null
+    match xs[i] {
+      base_codec::Json::Obj(fs) => {
+        x = sh_walk_struct_ordered(fs, fields, all_default, ctx)
+        if ctx.status == 4 {
+          ctx.status = 0
+          match out {
+            Some(o) => o.push(xs[i])
+            None => ()
+          }
+          continue
+        }
+        if ctx.status == 3 {
+          ctx.status = 0
+          x = sh_walk_struct_any(fs, fields, all_default, ctx)
+        }
+      }
+      _ => x = sh_wrong(ctx)
+    }
+    if ctx.status == 0 {
+      match out {
+        Some(o) => o.push(x)
+        None =>
+        if !physical_equal(x, xs[i]) {
+          let o = sh_items_upto(xs, i, n)
+          o.push(x)
+          out = Some(o)
+        }
+      }
+    } else if ctx.status == 2 && !ctx.tolerant {
+      return base_codec::Json::Null
+    } else {
+      ctx.status = 0
+      if out is None {
+        out = Some(sh_items_upto(xs, i, n))
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_arr(o)
+    None => v
+  }
+}
+
+/// Walks a shape already resolved to `SH_SHAPES[idx]` (caller guarantees `0 <= idx < SH_SHAPES.length()`).
+fn sh_walk_shape_idx(v : base_codec::Json, idx : Int, ctx : ShCtx) -> base_codec::Json {
+  sh_walk_shape(v, SH_SHAPES[idx], ctx)
+}
+
+/// A list's items: an item of an unknown word (or a wrong one, where tolerated) is left out, a wrong one otherwise
+/// makes the list wrong. Made only from the first item that walks to other than itself.
+fn sh_walk_vec(v : base_codec::Json, inner : SchTy, ctx : ShCtx) -> base_codec::Json {
+  let xs = match v {
+    base_codec::Json::Arr(xs) => xs
+    _ => return sh_wrong(ctx)
+  }
+  let n = xs.length()
+  if n == 0 {
+    return v
+  }
+  // Fast paths: Value, primitive kinds 1..10, and struct refs resolved once outside the loop.
+  let k = sh_prim_kind(inner)
+  if k == 0 {
+    return v
+  }
+  if k >= 1 && k <= 10 && sh_vec_all_prim(xs, k) {
+    return v
+  }
+  match inner {
+    SchTy::Ref(id) => {
+      let idx = sh_find_idx(id, "")
+      if idx >= 0 {
+        match SH_SHAPES[idx] {
+          Shape::Struct(fields, all_default) => return sh_walk_vec_ref(v, xs, fields, all_default, ctx)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let mut out : Option[Array[base_codec::Json]] = None
+  for i in 0..<n {
+    let x = sh_walk(xs[i], inner, ctx)
+    if ctx.status == 0 {
+      match out {
+        Some(o) => o.push(x)
+        None =>
+        if !physical_equal(x, xs[i]) {
+          out = Some(sh_items_upto(xs, i, n))
+          match out {
+            Some(o) => o.push(x)
+            None => ()
+          }
+        }
+      }
+    } else if ctx.status == 2 && !ctx.tolerant {
+      return base_codec::Json::Null
+    } else {
+      ctx.status = 0
+      if out is None {
+        out = Some(sh_items_upto(xs, i, n))
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_arr(o)
+    None => v
+  }
+}
+
+/// A list's first `upto` items as they were, with room for `n`.
+fn sh_items_upto(xs : Array[base_codec::Json], upto : Int, n : Int) -> Array[base_codec::Json] {
+  let o : Array[base_codec::Json] = Array::with_capacity(n)
+  for k in 0..<upto {
+    o.push(xs[k])
+  }
+  o
+}

@@ -168,7 +168,7 @@ fn slack_app_changed(input : base_codec::Json, from : base_codec::Json) -> base_
   for i in 0..<given.length() {
     let (k, v) = given[i]
     let same = match was(k) {
-      Some(w) => base_codec::json_stringify(w) == base_codec::json_stringify(v)
+      Some(w) => base_codec::json_stringify_equal(w, v)
       None => false
     }
     if k == "icon" || !same {

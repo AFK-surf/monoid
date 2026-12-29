@@ -150,6 +150,8 @@ pub struct Harness {
   pub ui_patches : Array[proto::Json]
   pub drafts : Array[String]
   pub ui_embeds : Array[(String, String, String, String)]
+  pub ui_actions : Array[(String, proto::Json)]
+  pub ui_queries : Array[proto::Json]
   pub rpcs : Array[(String, proto::Json)]
   mut rpc_reply : proto::Json
   /// How the next sign-in of a `signin` secret ends (`answer_signin_with`): the token the person's site gives, or a failure's code.
@@ -205,6 +207,8 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     ui_patches: [],
     drafts: [],
     ui_embeds: [],
+    ui_actions: [],
+    ui_queries: [],
     rpcs: [],
     rpc_reply: proto::Json::Null,
     signin_ends: Map([]),
@@ -457,6 +461,7 @@ fn Harness::envelope(self : Harness, op : Int, req : proto::Json) -> proto::Json
       }
       with_fields(req, base)
     }
+    proto::OpClass::Ui if op == proto::OP_UI_DATA => with_fields(req, [("nowMs", proto::Json::Int(self.now))])
     _ => with_fields(req, [("nowMs", proto::Json::Int(self.now)), ("config", self.config)])
   }
 }
@@ -784,7 +789,16 @@ fn Harness::perform_all(self : Harness, cls : proto::OpClass, op : Int, effects 
   for e in effects {
     let id = proto::effect_id(e)
     let allowed = match proto::check_effect_with(self.manifest, cls, e, self.net_opts) {
-      Ok(_) => proto::check_signin_press(op, e)
+      Ok(_) =>
+      match proto::check_signin_press(op, e) {
+        Ok(_) =>
+        match e {
+          proto::Effect::UiAction(action, _) => proto::check_ui_action_in_op(self.manifest, op, action)
+          proto::Effect::UiQuery(query) => proto::check_ui_query_in_op(self.manifest, op, query)
+          _ => Ok(())
+        }
+        Err(pe) => Err(pe)
+      }
       Err(pe) => Err(pe)
     }
     match allowed {
@@ -1141,6 +1155,14 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
     }
     proto::Effect::UiEmbed(ek, station, target, root) => {
       self.ui_embeds.push((ek, station, target, root))
+      proto::AsyncResult::Ack(0L)
+    }
+    proto::Effect::UiAction(action, payload) => {
+      self.ui_actions.push((action, payload))
+      proto::AsyncResult::Ack(0L)
+    }
+    proto::Effect::UiQuery(query) => {
+      self.ui_queries.push(query)
       proto::AsyncResult::Ack(0L)
     }
     proto::Effect::UiSignin(id, key, action) => self.signed(id, key, action)

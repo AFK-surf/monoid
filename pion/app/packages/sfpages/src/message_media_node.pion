@@ -173,7 +173,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
         if reveal is Some(_) {
           items.push(reveal)
         }
-        if shown != "" && shown != "!" {
+        if shown != "" && shown != "!" && !only_read(here) {
           items.push(Some(sf::menu_item_of(sf::t("desktop.contextMenu.copyImage"), fn() { menu_doing.untracked().image.set(shown) }, icon="copy")))
         }
         message_items_after(items, place.share)

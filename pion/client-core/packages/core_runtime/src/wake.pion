@@ -228,6 +228,7 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
   }
   if wake.station == "" {
     sess.core.fresh_wake(wake.away, wake.network, wake.retry)
+    if counts { device_access_recheck(sess) }
   }
   if !stagger {
     for st in ordered {

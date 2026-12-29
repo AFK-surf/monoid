@@ -140,18 +140,22 @@ fn PeerNotifyTracker::owed(self : PeerNotifyTracker, ws : String, peer : String)
   match self.owed_by_ws.get(ws) { Some(of) => of.get(peer); None => None }
 }
 
-// One `comma.changed` to one station: its workspace, what it says (`told`) and the message.
+// One `comma.changed` to one station: its workspace, what it says (`told`) and the message. `asleep`: set by the
+// sender when the station did not take it because it is asleep (`host_mesh::PEER_ASLEEP`).
 struct NotifyTarget {
   ws : String
   peer : String
   told : PeerNotifyPending
   msg : String
+  mut asleep : Bool
 }
 
 // One telling (`gen`) of what the keeper put (`wss`, `deltas`) to every workspace's stations, all at once: rosters read
 // (`lookup_roster`, None: not read), messages made (`build_msg`, None: nothing for that station), every station told at
 // once (`send_all`: which took it), those that did not told again after `retry_ms`, until a newer telling (`current`)
-// or the stop (`sleep_delay` false) takes over. What a station has not taken is kept for it alone in `tracker`.
+// or the stop (`sleep_delay` false) takes over. What a station has not taken is kept for it alone in `tracker`. A
+// station asleep (`send_all` marks its target) is not told again: the hub keeps no `comma.changed` for it and no try
+// reaches it before it wakes, so it is owed at once what its tries spent would owe it.
 fn notify_round(
   tracker : PeerNotifyTracker,
   wss : Array[String],
@@ -217,14 +221,18 @@ fn notify_round(
           }
         }
         // (nothing for this station: none of what moved is this workspace's, nothing spent, and no read to tell)
-        match msg { Some(m) => remaining.push(NotifyTarget::{ ws, peer, told, msg: m }); None => () }
+        match msg { Some(m) => remaining.push(NotifyTarget::{ ws, peer, told, msg: m, asleep: false }); None => () }
       }
       match tracker.owed_by_ws.get(ws) { Some(of) => if of.length() == 0 { let _ = tracker.owed_by_ws.remove(ws) }; None => () }
     }
     if remaining.length() > 0 && current.load() == gen {
       let took = send_all(remaining)
       let left : Array[NotifyTarget] = []
-      for i in 0..<remaining.length() { if !(i < took.length() && took[i]) { left.push(remaining[i]) } }
+      for i in 0..<remaining.length() {
+        if i < took.length() && took[i] { continue }
+        let t = remaining[i]
+        if t.asleep { tracker.owe(t.ws, t.peer, t.told.spent()) } else { left.push(t) }
+      }
       remaining = left
     }
     if remaining.length() == 0 && rosters.length() == 0 { return }
@@ -395,7 +403,12 @@ fn index_notice(w : World, p : host_mesh::PlaneInbox, notice : IndexNotice, curr
           Ok(Some(r)) => {
             left = left - 1
             let i = r.token.to_int()
-            if i >= 0 && i < took.length() && r.result is Ok(_) { took[i] = true }
+            if i >= 0 && i < took.length() {
+              match r.result {
+                Ok(_) => took[i] = true
+                Err(e) => if r.unreached && e == host_mesh::PEER_ASLEEP { targets[i].asleep = true }
+              }
+            }
           }
           Ok(None) => break
           Err(_) => ()

@@ -156,6 +156,7 @@ fn tmj_notice(
   if n.compact_session is Some(v) { fs.push(("compactSession", base_codec::json_str(v))) }
   if n.link_at is Some(v) { fs.push(("linkAt", tmj_i64(v))) }
   if n.profile_action is Some(v) { fs.push(("profileAction", base_codec::json_str(v))) }
+  if n.proxy_action is Some(v) { fs.push(("proxyAction", base_codec::json_str(v))) }
   if n.software is Some(v) { fs.push(("software", typed_to_json(v))) }
   if n.detail is Some(v) { fs.push(("detail", base_codec::json_str(v))) }
   if n.lines is Some(v) { fs.push(("lines", tmj_str_rows(v))) }

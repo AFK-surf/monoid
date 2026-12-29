@@ -30,12 +30,18 @@ fn schedule_session_state(db : sql_db::Db, session : String) -> Result[job_runs:
     return Ok(job_runs::ScheduleSessionState::Coming)
   }
   if ws.starts_with("handed:") || ws.starts_with("retired:") {
+    if is_left_jobs_session(db, session)? {
+      return Ok(job_runs::ScheduleSessionState::Live)
+    }
     return Ok(job_runs::ScheduleSessionState::Handed)
   }
   if db.has_schema("table", "handed_over")? && db.first(
     "SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1",
     [base_codec::json_str(session)],
   )?.is_some() {
+    if is_left_jobs_session(db, session)? {
+      return Ok(job_runs::ScheduleSessionState::Live)
+    }
     return Ok(job_runs::ScheduleSessionState::Handed)
   }
   Ok(job_runs::ScheduleSessionState::Live)
@@ -226,7 +232,14 @@ fn schedule_wakes_retold(
     match st {
       job_runs::ScheduleSessionState::Live => schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
       job_runs::ScheduleSessionState::Coming => ()
-      job_runs::ScheduleSessionState::Handed | job_runs::ScheduleSessionState::Ended => stale.push((f.job_id, f.session, f.run_id))
+      job_runs::ScheduleSessionState::Handed => {
+        if left_job_notice_holds_run(db, f.session, f.run_id) {
+          ()
+        } else {
+          stale.push((f.job_id, f.session, f.run_id))
+        }
+      }
+      job_runs::ScheduleSessionState::Ended => stale.push((f.job_id, f.session, f.run_id))
     }
   }
   if stale.length() > 0 {

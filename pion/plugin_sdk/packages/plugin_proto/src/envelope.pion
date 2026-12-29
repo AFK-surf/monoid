@@ -29,6 +29,7 @@ pub let OP_SCHED_DECIDE : Int = 0x0103
 pub let OP_UI_INIT : Int = 0x0201
 pub let OP_UI_EVENT : Int = 0x0202
 pub let OP_UI_RPC_REPLY : Int = 0x0203
+pub let OP_UI_DATA : Int = 0x0204
 pub let OP_TOOL_CALL : Int = 0x0301
 pub let OP_CONNECT_START : Int = 0x0401
 pub let OP_CONNECT_STOP : Int = 0x0402
@@ -84,7 +85,7 @@ pub fn op_class(op : Int) -> OpClass {
   let hi = op >> 8
   if hi == 1 && (op == OP_SCHED_FILTER || op == OP_SCHED_SCORE || op == OP_SCHED_DECIDE) {
     OpClass::Sched
-  } else if hi == 2 && op >= OP_UI_INIT && op <= OP_UI_RPC_REPLY {
+  } else if hi == 2 && op >= OP_UI_INIT && op <= OP_UI_DATA {
     OpClass::Ui
   } else if op == OP_TOOL_CALL {
     OpClass::Tool
@@ -152,6 +153,8 @@ pub enum Effect {
   UiDraftFollowup(String)
   UiStationRpc(Int64, String, Json) // id, op, payload
   UiEmbed(String, String, String, String) // embed_kind ("service"|"file"), station, target (jobName|path), root (""|root)
+  UiAction(String, Json) // action (from UI_ACTIONS), payload object
+  UiQuery(Json) // bounded query object for views.chat_list (`OP_UI_DATA` refresh)
   UiSignin(Int64, String, String) // id, secret key, action ("status"|"begin"|"out")
   EmitTranscript(Int64, Int64, String, Bool) // id, segment, text, final
   RuntimeIoWrite(Int64, String) // id, raw frame written to external runtime transport
@@ -199,6 +202,8 @@ pub fn effect_id(e : Effect) -> Int64 {
     Effect::UiDraftFollowup(_) => 0L
     Effect::UiStationRpc(id, _, _) => id
     Effect::UiEmbed(_, _, _, _) => 0L
+    Effect::UiAction(_, _) => 0L
+    Effect::UiQuery(_) => 0L
     Effect::UiSignin(id, _, _) => id
     Effect::EmitTranscript(id, _, _, _) => id
     Effect::RuntimeIoWrite(id, _) => id
@@ -230,6 +235,8 @@ pub fn effect_kind(e : Effect) -> String {
     Effect::UiDraftFollowup(_) => "ui_draft"
     Effect::UiStationRpc(_, _, _) => "ui_rpc"
     Effect::UiEmbed(_, _, _, _) => "ui_embed"
+    Effect::UiAction(_, _) => "ui_action"
+    Effect::UiQuery(_) => "ui_query"
     Effect::UiSignin(_, _, _) => "ui_signin"
     Effect::EmitTranscript(_, _, _, _) => "emit_transcript"
     Effect::RuntimeIoWrite(_, _) => "runtime_io_write"
@@ -303,6 +310,8 @@ pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
       Effect::UiDraftFollowup(_) => true
       Effect::UiStationRpc(_, _, _) => true
       Effect::UiEmbed(_, _, _, _) => true
+      Effect::UiAction(_, _) => true
+      Effect::UiQuery(_) => true
       _ => false
     }
     OpClass::Connect =>
@@ -312,6 +321,8 @@ pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
       Effect::UiDraftFollowup(_) => false
       Effect::UiStationRpc(_, _, _) => false
       Effect::UiEmbed(_, _, _, _) => false
+      Effect::UiAction(_, _) => false
+      Effect::UiQuery(_) => false
       Effect::UiSignin(_, _, _) => false
       _ => true
     }
@@ -413,6 +424,8 @@ pub fn effect_json(e : Effect) -> Json {
     } else {
       obj([("kind", kind), ("embedKind", js(ek)), ("station", js(station)), ("jobName", js(target))])
     }
+    Effect::UiAction(action, payload) => obj([("kind", kind), ("action", js(action)), ("payload", payload)])
+    Effect::UiQuery(query) => obj([("kind", kind), ("query", query)])
     Effect::UiSignin(_, key, action) => obj([("id", ji(id)), ("kind", kind), ("key", js(key)), ("action", js(action))])
     Effect::EmitTranscript(_, segment, text, fin) =>
     obj([("id", ji(id)), ("kind", kind), ("segment", ji(segment)), ("text", js(text)), ("final", Json::Bool(fin))])
@@ -472,6 +485,22 @@ pub fn effect_of_json(j : Json) -> Result[Effect, String] {
       return Ok(Effect::UiEmbed("file", station, need_s(j, "path")?, need_s(j, "root")?))
     }
     return Err("effect field `embedKind` must be `service` or `file`")
+  }
+  if kind == "ui_action" {
+    let action = need_s(j, "action")?
+    let payload = match jget(j, "payload") {
+      Some(Json::Obj(m)) => Json::Obj(m)
+      None | Some(Json::Null) => Json::Obj([])
+      Some(_) => return Err("effect field `payload` must be an object")
+    }
+    return Ok(Effect::UiAction(action, payload))
+  }
+  if kind == "ui_query" {
+    let query = match jget(j, "query") {
+      Some(Json::Obj(fs)) => Json::Obj(fs)
+      _ => return Err("effect field `query` must be an object")
+    }
+    return Ok(Effect::UiQuery(query))
   }
   let id = need_i(j, "id")?
   if id <= 0L {

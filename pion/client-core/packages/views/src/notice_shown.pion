@@ -280,6 +280,7 @@ fn notice_typed_of(j : base_codec::Json) -> core_bus::TypedNoticeShown {
     compact_session: None,
     link_at: tv_i64(j, "linkAt"),
     profile_action: tv_str(j, "profileAction"),
+    proxy_action: tv_str(j, "proxyAction"),
     software: None,
     detail: tv_str(j, "detail"),
     lines: tv_rows_str(base_codec::json_get(j, "lines")),
@@ -394,9 +395,10 @@ pub fn settle_notices(
       true
     }
     let profile_action = if was.profile_action.unwrap_or("") != "" && still("profile " + m.profile.unwrap_or("")) { was.profile_action } else { None }
+    let proxy_action = if was.proxy_action.unwrap_or("") != "" && still("proxy") { was.proxy_action } else { None }
     let install = match m.install { Some(iv) if still("install " + iv.runtime) => Some(iv); _ => None }
     let software = match was.software { Some(sw) if still("software " + sw.runtime) => Some(sw); _ => None }
-    let mut notice = core_bus::TypedNoticeShown::{ ..was, then: None, profile_action, software }
+    let mut notice = core_bus::TypedNoticeShown::{ ..was, then: None, profile_action, proxy_action, software }
     let offers = install.is_some() || notice_offers(notice)
     if stands {
       if (match notice.standing { Some(st) => st.state == "stopped"; None => false }) && !offers && notice.note.unwrap_or("") == "" {
@@ -413,7 +415,7 @@ pub fn settle_notices(
 /// Whether a notice offers anything to press of its own.
 fn notice_offers(n : core_bus::TypedNoticeShown) -> Bool {
   if n.software.is_some() { return true }
-  for offer in [n.profile_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session] {
+  for offer in [n.profile_action, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session] {
     if offer.unwrap_or("") != "" { return true }
   }
   false

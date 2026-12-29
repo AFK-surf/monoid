@@ -1,0 +1,600 @@
+// What goes along as the threads of a session on Slack or Feishu move to another station (handoff_owed.pion): what is owed there,
+// each message once and as it reads by then, wherever this station stops in between.
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+/// Message `n` of thread `tid`, `text`, said to session s-1 by a person or by what else `by` is: it waits. Its entry is number 10n there,
+/// so what is said till the next one has a number between them.
+fn ho_said(db : sql_db::Db, tid : Int, n : Int, text : String, at : Int64, by~ : String = "person") -> Unit {
+  let (t, m) = (base_codec::json_int(tid), base_codec::json_int(10 * n))
+  jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,?2,'message','m-'||(?2/10),?5,'lin@example.com',?3,?4)", [t, m, base_codec::json_str(text), sql_db::int64_to_json(at), base_codec::json_str(by)])
+  jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(?1,?2,'s-1')", [t, m])
+}
+
+/// A store where session s-1 of a connect has two threads of it, om_1 (1) and om_2 (2), and a chat of still.fail itself (3).
+fn ho_store(tag : String) -> (String, station_store::Store) {
+  let dir = hs_dir("owed-" + tag)
+  hs_config(dir, false, false)
+  let store = hs_store(dir)
+  hs_seed_connect(store.db, "s-1", "a", "om_1")
+  jno_must_run(store.db, "DELETE FROM entries", [])
+  jno_must_run(store.db, "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(2,'feishu:feishu-1','oc_1','om_2','T','lin@example.com',1),(3,'chat','CHAT','3.1','T','lin@example.com',1)", [])
+  jno_must_run(store.db, "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(2,'s-1','feishu-1',1,NULL),(3,'s-1','',1,NULL)", [])
+  (dir, store)
+}
+
+/// What happens in s-1, word by word. "2": message 2 is said in its first thread, "2b": in the other, "2c": in its chat, "2*": by
+/// another agent, "2:-stop": that text, "2!-stop": a command that is taken at once, "2=new": message 2 is edited, "2=!-stop": into a
+/// command that is taken at once, "2-": a station from before puts it aside. "(": a turn begins with all that waits, "(job": one of that
+/// kind, "old(": at a station from before. ")done" and so on end it, ")stopped" as the station does itself, "old)stopped" as one from
+/// before did for a person. "switched": it goes on on another account, "restarted": at the next station, "newer": at this one, which
+/// was one from before till then, "older": at one from before again.
+/// "says": its agent posts, "done": it says that it is done, "waits": that it waits. "asks": it asks for a post that comes later,
+/// "sent": that is in its thread, and be it that its turn is over by then, "posted": the same, and says that it is done. "card": the
+/// station puts one of its cards there, in its agent's name. "read": it reads what waits, or a notice where nothing does, "heard": the
+/// same, and the store does not take it yet, "noted": it does now. "agy": its runtime does not say when it reads.
+/// "context": its agent has one. "stop": a person stops it, "clear": they clear its context, "cancelled": they cancel its wait,
+/// "asked": they ask for that again, "again": they press 重试, and no turn begins yet. "dismissed": they let be what a restart cut off,
+/// "old=dismissed": at a station from before. "left": the other thread is no more its own. "back": the clock is set back,
+/// "slips": by less than its turn took so far.
+fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
+  let j = base_codec::json_str
+  let mut clock = 100000L
+  let mut runtime = "claude"
+  let mut q = steer_queue(runtime)
+  // (its number, and whose agent asked)
+  let mut asked = (0L, "")
+  let mut heard : Array[InputMark] = []
+  let mut turns = 0
+  let mut before = false
+  let ends = fn(at : Int64, outcome : String, declared : String, detail : String) -> Unit {
+    jno_must_run(
+      db, "UPDATE turns SET ended_at=COALESCE(ended_at,?1),outcome=?2,declared=COALESCE(NULLIF(?3,''),declared),detail=NULLIF(?4,'') WHERE rowid=(SELECT MAX(rowid) FROM turns)",
+      [sql_db::int64_to_json(at), j(outcome), j(declared), j(detail)],
+    )
+  }
+  let under_way = fn() -> String { chr_text(db, "SELECT COALESCE((SELECT id FROM turns WHERE ended_at IS NULL),'') AS v", []) }
+  // (as this station begins or ends a turn: sessions_actors' store)
+  let marked = fn(turn : String, over : Bool) -> Unit { debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { turn_marked_in_tx(t, turn, over) }).is_ok(), "marked") }
+  for word in story.split(" ") {
+    clock += 10L
+    let at = sql_db::int64_to_json(clock)
+    // (the last turn, under way or not)
+    let turn = "t-" + turns.to_string()
+    if word.contains("(") {
+      turns += 1
+      before = word.starts_with("old")
+      let begun = "t-" + turns.to_string()
+      let kind = if word.ends_with("(") { "message" } else { word.slice(word.index_of("(") + 1, word.length()) }
+      if word == "(resume" { debug_assert(stands_asked_again(db, "s-1").is_ok(), "goes on") }
+      jno_must_run(
+        db, "INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES(?1,'s-1',?2,?3,COALESCE((SELECT thread FROM deliveries WHERE delivered_at IS NULL ORDER BY rowid LIMIT 1),1))",
+        [j(begun), j(kind), at],
+      )
+      if !before { marked(begun, false) }
+      q = steer_queue(runtime, asked=calls_before(db, owner, begun))
+      jno_must_run(db, "UPDATE deliveries SET delivered_at=?1+1" + (if before { "" } else { ",turn='" + begun + "',turn_seq=" + q.given_at().to_string() }) + " WHERE delivered_at IS NULL", [at])
+      continue
+    }
+    match word {
+      ")done" => ends(clock, "completed", "all_done", "")
+      ")waits" => ends(clock, "completed", "waiting", "")
+      ")silent" => ends(clock, "completed", "", "")
+      ")failed" => ends(clock, "failed", "", "rate_limit: 429")
+      ")broke" => ends(clock, "failed", "", "other: it broke")
+      ")cut" => ends(clock, "aborted", "", "other: cut off by restart")
+      ")stopped" => ends(clock, "aborted", "", "other: stopped")
+      "old)stopped" => {
+        jno_must_run(db, "UPDATE deliveries SET delivered_at=?1 WHERE delivered_at IS NULL", [at])
+        ends(clock, "aborted", "", "other: stopped")
+      }
+      "switched" | "restarted" | "newer" => {
+        // (the next station knows of no call but what the store tells)
+        if word != "switched" { owner.failover.turn_ends.calls = 0L }
+        before = false
+        q = steer_queue(runtime, asked=calls_before(db, owner, turn))
+      }
+      "older" => before = true
+      "agy" => runtime = word
+      "asks" => { owner.called(q); asked = (q.asked, turn) }
+      "says" | "sent" => {
+        if word == "says" { owner.called(q) }
+        if before { jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT t.thread,(SELECT MAX(e.n)+1 FROM entries e WHERE e.thread=t.thread),'message','a-'||?1,'agent','s-1','said',?1 FROM turns t ORDER BY t.rowid DESC LIMIT 1", [at]) } else {
+          let (seq, whose) = if word == "says" { (q.asked, turn) } else { asked }
+          let _ = ho_posts(db, owner, whose, "", seq, clock)
+        }
+      }
+      "card" => { let _ = ho_posts(db, owner, turn, "", 0L, clock) }
+      "posted" => { let _ = ho_posts(db, owner, asked.1, "all_done", asked.0, clock) }
+      "done" => { let _ = ho_says(db, owner, q, turn, "all_done") }
+      "waits" => { let _ = ho_says(db, owner, q, turn, "waiting") }
+      "read" | "heard" | "noted" => {
+        // (a station from before notes when, and no more)
+        if before { jno_must_run(db, "UPDATE deliveries SET delivered_at=?1 WHERE delivered_at IS NULL", [at]); continue }
+        if word != "noted" {
+          heard = []
+          for r in match db.all("SELECT thread,n FROM deliveries WHERE delivered_at IS NULL ORDER BY rowid", []) { Ok(rows) => rows; Err(e) => panic(e.message) } {
+            heard.push(InputMark::{ letter: false, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") })
+          }
+          q.heard_read()
+        }
+        if word != "heard" {
+          let run = Running::{ ..r2_make_run("a", turn, []), queue: q }
+          debug_assert(commit_pending_input(db, owner.notices, "s-1", PendingInput::{ ..br_pending(), deliveries: heard }, clock, turn~, read_at=q.given_at()).is_ok(), "read")
+          undeclare_read(db, owner, "s-1", run, stood=false)
+        }
+      }
+      "context" => jno_must_run(db, "UPDATE sessions SET runtime_session_id='rt-1' WHERE key='s-1'", [])
+      "stop" => {
+        let turn = under_way()
+        debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          let _ = stop_wait_in_db(t, "s-1", turn~)?
+          let _ = drop_pending_in_tx(t, "s-1", clock)?
+          Ok(())
+        }).is_ok(), "stop")
+        if turn != "" { ends(clock, "aborted", "", "other: stopped") }
+      }
+      "clear" => ho_clears(db, owner, clock, under_way() != "")
+      "cancelled" => debug_assert(stop_wait_in_db(db, "s-1", held=Some(owner)) is Ok(true), "cancelled")
+      "asked" => debug_assert(standing_turn(db, "s-1") is Ok(Some(last)) && left_asked(db, owner, "s-1", last) is Ok(true), "asked")
+      "again" => debug_assert(stands_asked_again(db, "s-1").is_ok(), "again")
+      "dismissed" => let_cut_off_be(db, ["s-1"], clock)
+      "old=dismissed" => jno_must_run(db, CUT_OFF_LET_BE_SQL, [j("s-1"), at])
+      "left" => jno_must_run(db, "UPDATE thread_sessions SET left_at=1 WHERE thread=2", [])
+      "back" => clock -= 5000L
+      "slips" => clock -= 40L
+      _ => {
+        let n = word.code_unit_at(0) - 48
+        let its = base_codec::json_int(10 * n)
+        let how = word.slice(1, word.length())
+        if how.starts_with("=") {
+          let taken = how.starts_with("=!")
+          let text = how.slice(if taken { 2 } else { 1 }, how.length())
+          jno_must_run(db, "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) SELECT 1,MAX(n)+1,'edit',?1,'person','lin@example.com',?2,?3 FROM entries WHERE thread=1", [its, j(text), at])
+          if taken { ho_command(db, owner, thread_command(text), (10 * n).to_int64(), clock, under_way() != "") }
+          continue
+        }
+        if how == "-" { jno_must_run(db, "UPDATE deliveries SET delivered_at=-?1 WHERE n=?2", [at, its]); continue }
+        let tid = if how == "b" { 2 } else if how == "c" { 3 } else { 1 }
+        ho_said(db, tid, n, if how.length() < 2 { word } else { how.slice(1, how.length()) }, clock, by=if how == "*" { "agent" } else { "person" })
+        if how.starts_with("!") { ho_command(db, owner, thread_command(how.slice(1, how.length())), (10 * n).to_int64(), clock, under_way() != "") }
+      }
+    }
+    if word.starts_with(")") && !before { marked(chr_text(db, "SELECT id AS v FROM turns ORDER BY rowid DESC LIMIT 1", []), true) }
+  }
+}
+
+/// What `SAYS_STATE_SQL` takes first of the state `kind`: nothing else is said with it, but how long it waits.
+fn said_state(kind : String, seconds~ : Int = 60) -> Array[base_codec::Json] {
+  let none = base_codec::json_null()
+  [base_codec::json_str(kind), none, if kind == "waiting" { base_codec::json_int(seconds) } else { none }, none, none, none, none, none]
+}
+
+/// The agent of `turn`, whose queue is `q`, says the state `kind`, and it stands: the number of that.
+fn ho_says(db : sql_db::Db, owner : TurnOwner, q : SteerQueue, turn : String, kind : String, key~ : String = "s-1") -> Int64 {
+  owner.called(q)
+  match says_state_in_tx(db, key, turn, said_state(kind), q.asked) { Ok(Stands(at, _)) => at; _ => panic("not said: " + kind) }
+}
+
+/// The platform took at `at` what the agent of `turn` asked for with its call `asked`: a post in the thread of its last turn, which says
+/// the state `kind`, "" none.
+fn ho_posts(db : sql_db::Db, owner : TurnOwner, turn : String, kind : String, asked : Int64, at : Int64) -> ConnectPostCommitted {
+  let tid = chr_text(db, "SELECT CAST(thread AS TEXT) AS v FROM turns ORDER BY rowid DESC LIMIT 1", [])
+  let state = if kind == "all_done" { "final" } else { kind }
+  let job = ConnectPostJob::{ ..fpr_post_job(owner.data, "s-1", "feishu-1", "ws1", if tid == "2" { 2L } else { 1L }, "oc_1", Some("om_" + tid), "oc_1/om_" + tid, "posted", turn_id=turn, kind~, state~), asked }
+  match with_turn_seq_tx(db, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] { connect_post_commit_in_tx(t, job, base_codec::json_obj([("seconds", base_codec::json_int(60))]), "p-" + at.to_string(), None, at) }) {
+    Ok(posted) => posted
+    Err(e) => panic("posted: " + e.message)
+  }
+}
+
+/// The command `cmd`, entry `n` of the first thread of s-1, taken and done, or refused, as the station does it. `at_work`: a turn is.
+fn ho_command(db : sql_db::Db, owner : TurnOwner, cmd : Option[ThreadCommand], n : Int64, at : Int64, at_work : Bool) -> Unit {
+  let stops = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { let _ = stop_in_store(t, owner, "s-1", 1L, n, at)?; Ok(()) }
+  debug_assert(take_thread_command(db, "s-1", 1L, n, at, with_it=if cmd is Some(Stop) { Some(stops) } else { None }), "taken")
+  if cmd is Some(Clear) { ho_clears(db, owner, at, at_work) }
+}
+
+fn ho_clears(db : sql_db::Db, owner : TurnOwner, at : Int64, at_work : Bool) -> Unit {
+  if at_work { debug_assert(owner.rooms.start("s-1", true), "at work") }
+  let _ = clear_session_at(db, owner, "s-1", false, at, "busy", "empty", "Cleared", fn() -> Result[Unit, (Int, String)] { Ok(()) })
+  if at_work { owner.rooms.end("s-1") }
+}
+
+/// The messages `list`: each by what it says, and by its number first where it says something else than at first.
+fn ho_told(list : Array[base_codec::Json]) -> String {
+  let out : Array[String] = []
+  for m in list {
+    let own = field(m, "ts").slice(2, field(m, "ts").length()) + (if field(m, "threadTs") == "om_2" { "b" } else { "" })
+    out.push(if field(m, "text") == own { own } else { own + "=" + field(m, "text") })
+  }
+  out.join(" ")
+}
+
+fn ho_owed(db : sql_db::Db, waiting_only~ : Bool = false) -> String {
+  match handoff_owed(db, "s-1", waiting_only~) { Ok(list) => ho_told(list); Err(e) => "error: " + e }
+}
+
+test "handoff_owed: what was given and is not settled goes along, with what waits, and nothing that was answered or put to rest" (w : World) {
+  station_sys::set_world(w)
+  for row in [
+    // (the turn that is handed on is open still)
+    ("1 (", "1"),
+    ("1 ( )done", ""),
+    ("1 ( )done 2 3b ( )failed 4", "2 3b 4"),
+    ("1 ( )failed 2 ( )failed", "1 2"),
+    ("1 ( )failed 2 ( )done 3", "3"),
+    // (once a turn said that it is done, it is, however that turn ends. What it reads after that is not, till it says so again)
+    ("1 ( done", ""),
+    ("1 ( done 2 )failed", "2"),
+    ("1 ( done )cut 2 ( )failed", "2"),
+    ("1 ( )failed 2 ( done )stopped 3 ( )broke", "3"),
+    ("1 ( done 2b read )failed", "2b"),
+    ("1 ( done read )failed", ""),
+    // (where the station itself said what it ended in, it closed all of it)
+    ("1 ( done 2 read )done", ""),
+    ("1 ( 2b read )failed", "1 2b"),
+    ("1 ( done 2 read done 3 read )failed", "3"),
+    ("1 ( )failed 2 ( done 3 read )failed 4", "3 4"),
+    ("1 ( done 2 read )failed 3 ( )done 4", "4"),
+    // (a state said in a post is about what it had as it asked for that, not about what it was given till its platform took it, and
+    // whether that state is recorded or not)
+    ("1 ( asks 2 read posted )failed", "2"),
+    ("1 ( 2 read asks posted )failed", ""),
+    ("1 ( asks posted 2 read )failed", "2"),
+    ("1 ( asks 2b read posted done )failed", ""),
+    ("1 ( done asks 2 read posted 3 read )failed", "2 3"),
+    // (that it waits settles nothing till its turn ends so)
+    ("1 ( waits", "1"),
+    ("1 ( waits )failed", "1"),
+    ("1 2b ( waits )failed", "1 2b"),
+    ("1 ( waits 2 read )failed", "1 2"),
+    ("1 ( done 2 read waits )failed", "2"),
+    ("1 ( done 2 read waits )waits 3", "3"),
+    ("1 ( )done (title 2 read )done", ""),
+    ("1 ( )done (title 2 read )failed", "2"),
+    // (how it ended tells nothing else: a restart cut it off, the station stopped it itself, or one from before does not say who did)
+    ("1 ( )cut", "1"),
+    ("1 ( 2 )stopped 3", "1 2 3"),
+    ("1b ( )failed 2 ( )stopped (resume )failed 3b", "1b 2 3b"),
+    ("1 old( 2 old)stopped 3", "1 2 3"),
+    // (nor does an end with neither a word nor a state, nor a word before another end)
+    ("1 ( says )silent 2", "2"),
+    ("1 ( )silent", "1"),
+    ("1 ( )silent 2 ( )silent", "1 2"),
+    ("1 ( )failed (nudge )silent", "1"),
+    ("1 ( )silent 2 ( says )failed", "1 2"),
+    // (a word answers what was given before it, in the thread it was said in, by this agent and no other)
+    ("1 ( says 2 read )silent", "2"),
+    ("1 ( 2 says read )silent", "2"),
+    ("1 ( 2 read says )silent", ""),
+    ("1 ( says done 2 read )silent", "2"),
+    ("1 ( done 2 read says )silent", ""),
+    ("1 2b ( says )silent", "2b"),
+    ("1 ( 2* )silent", "1"),
+    ("1 ( )done (job )silent", ""),
+    ("1 ( )failed (job says )silent", ""),
+    // (as it had it when it asked for the post, however late its platform takes that, and none where it never did)
+    ("1 ( asks 2 read sent )silent", "2"),
+    ("1 ( 2 read asks sent )silent", ""),
+    ("1 ( asks 2 read sent )silent (nudge )silent", "2"),
+    ("1 ( asks 2 read sent says )silent", ""),
+    ("1 ( asks 2 read sent done )failed", ""),
+    ("1 ( asks 2 read says sent )silent", ""),
+    ("1 ( asks )silent sent", ""),
+    ("1 ( asks )silent", "1"),
+    // (nor what comes into the thread while a turn is under way and is no word of its agent's in that turn: the late post of the turn
+    // before it, one of the station's cards, or a word that another turn said when the clock says that this one was under way)
+    ("1 ( asks )failed 2 ( sent )silent", "1 2"),
+    ("1 ( asks )failed 2 ( sent says )silent", ""),
+    ("1 ( card )silent", "1"),
+    ("1 ( card says )silent", ""),
+    ("1 ( )silent 2 ( slips says )failed", "1 2"),
+    // (and as its agent read it, however late the store takes that)
+    ("1 ( asks 2 heard sent noted )silent", "2"),
+    ("1 ( 2 heard asks noted sent )silent", ""),
+    ("1 ( done 2 heard )done noted", "2"),
+    ("1 ( 2 heard done )done noted", ""),
+    ("1 ( 2 heard done noted )failed", ""),
+    // (where it does not say when it reads, its next calls were made before it saw the message, or to answer it: they count where the
+    // turn ends as it should alone)
+    ("agy 1 ( asks 2 read sent )silent", "2"),
+    ("agy 1 ( 2 read says )silent", ""),
+    ("agy 1 ( 2 read says )failed", "1 2"),
+    ("agy 1 ( 2 read done )done", ""),
+    ("agy 1 ( 2 read done )failed", "2"),
+    ("agy 1 ( 2 read done", "2"),
+    ("agy 1 ( 2 read done done )failed", "2"),
+    ("agy 1 ( 2 read says done )failed 3 ( )done", ""),
+    ("agy 1 ( done 2 read )silent", "2"),
+    // (a turn that goes on on another account, or at the next station, goes on counting)
+    ("1 ( asks switched 2 read sent )silent", "2"),
+    ("1 ( asks 2 read done restarted 3 read )failed", "3"),
+    ("1 ( says restarted 2 read )silent", "2"),
+    ("1 ( 2 read restarted says )silent", ""),
+    ("1 ( asks waits restarted 2 read )silent", "1 2"),
+    ("1 ( asks asks 2 read restarted says )silent", ""),
+    // (the next turn there counts from the start again: what it says is after all that a turn before it was given)
+    ("1 ( asks asks 2 read )failed restarted (job says )silent", ""),
+    // (one that a station from before ran does not say where its agent posted, and goes by when)
+    ("1 ( )failed old(job says )silent", ""),
+    ("1 ( )failed old(job )silent", "1"),
+    ("1 2b old( says )silent", "2b"),
+    ("1 old( 2* )silent", "1"),
+    ("1 old( 2 says read )silent", "2"),
+    ("1 old( )silent 2 old( says )failed", "1 2"),
+    ("1 ( says )silent 2 old( )failed", "2"),
+    // (so does one that such a station began or ended, but for what it was given here where it ended here)
+    ("1 old( says newer )silent", ""),
+    ("1 old( newer 2 asks read sent )silent", "2"),
+    ("1 ( )failed old( says newer )silent", ""),
+    ("1 ( says 2 read older says )silent", ""),
+    ("1 old( )failed ( asks )failed ( sent )silent", "1"),
+    ("1 old( )failed ( says )silent", ""),
+    // (a person stopped it, or its wait: what waited then was let go of, or put aside. One that is asked for again, 重试, is owed)
+    ("1 ( 2 stop 3", "3"),
+    ("1 ( )waits 2 cancelled 3", "3"),
+    ("1 ( )failed 1- 2", "2"),
+    ("1 ( )failed 2 cancelled 3", "3"),
+    ("1 ( )failed 2 cancelled asked 3", "1 2 3"),
+    // (nor is anything owed that was given before a stop of what rests, a `-stop` or a clear, or before they let it be. A `-clear`
+    // that was refused changed nothing. A command that waits is done there)
+    ("1 ( )done 2 ( )broke stop 3", "3"),
+    ("1 ( )broke 2 3!-stop 4", "4"),
+    ("1 ( )failed 2!-stop 3", "3"),
+    ("1 ( )waits 2 ( )broke 3!-stop", ""),
+    ("1 old( )broke 2!-stop 3 old( )broke", "3"),
+    ("context 1 ( )broke clear 2 ( )failed", "2"),
+    ("context 1 ( )broke 2!-clear 3 ( )failed", "3"),
+    ("1 ( )broke 2!-clear 3", "1 3"),
+    ("context 1 ( 2!-clear )failed 3", "1 3"),
+    ("1 ( )cut dismissed 2 ( )failed", "2"),
+    ("1 ( )cut old=dismissed 2 ( )failed", "2"),
+    ("1 ( )cut old=dismissed 2 ( )broke stop 3 ( )failed", "3"),
+    ("1 ( )cut stop 2 ( )failed", "2"),
+    ("1 ( )failed 2!-compact 3", "1 3"),
+    ("1 ( )failed 2:-stop 3", "1 2=-stop 3"),
+    // (one edited into words before it was done was given as those, and words edited into one were done. What a station from before
+    // gave goes by its first words)
+    ("1:-stop 1=one ( )failed", "1=one"),
+    ("1 ( )failed 2 2=!-compact 3", "1 3"),
+    ("1 2:-compact old( )failed 3", "1 3"),
+    ("1 ( )waits 2:-compact old( )failed", "1"),
+    // (but where they asked for it again, 重试, it is, and nothing that was before)
+    ("1 ( )broke 2!-stop (resume )failed", "1"),
+    ("1 ( 2 stop (resume )failed", "1"),
+    ("1 ( )broke stop 2 ( )broke stop (resume )failed", "2"),
+    ("1 ( )broke stop 2 ( )failed (resume )failed", "2"),
+    // (from when they ask for it, whether or not a turn begins or that stands: it is of the turn this one stands by, not of one that
+    // only named it. At a station from before, the next turn tells)
+    ("1 ( )broke 2!-stop again", "1"),
+    ("1 ( )broke 2!-stop again 3!-stop", ""),
+    ("1 ( )broke (resume )broke stop again", "1"),
+    ("1 ( )broke stop 2 ( )broke again", "2"),
+    ("1 ( )broke stop (title )silent again", "1"),
+    ("1 ( )broke (title )silent stop again", "1"),
+    ("1 ( )cut dismissed again", "1"),
+    ("1 ( )cut old=dismissed again", "1"),
+    ("1 ( )cut old=dismissed old(resume )failed", "1"),
+    // (what an agent waits for stays here: the next one goes on from the last it was told, in the thread of its turn first)
+    ("1 ( )waits", "1"),
+    ("1 ( )waits 2", "2"),
+    ("1 ( )waits (job )silent", "1"),
+    ("1 ( )waits old( )failed", "1"),
+    ("1 ( )waits 2!-compact", "1"),
+    ("1 ( )done 2b ( )waits 3!-compact", "2b"),
+    ("1 2b ( )waits", "1"),
+    ("1 ( done 2 read waits", "2"),
+    ("1 ( done read waits", "1"),
+    ("1 ( )broke stop ( )waits", ""),
+    // (not where a turn since answered it. A word said before it began to wait answers nothing)
+    ("1 ( )waits 2 ( says )silent (nudge )failed", ""),
+    ("1 ( )waits (resume says )silent (nudge )failed", ""),
+    ("1 ( )waits (job says )silent", ""),
+    ("1 2b ( )waits (job says )silent", ""),
+    ("1 ( )waits 2b ( says )silent (nudge )failed", "1"),
+    ("1 ( says )waits", "1"),
+    ("1 ( )waits 2 ( says )waits", "2"),
+    ("1 ( )broke stop 2 ( )done ( )waits", "2"),
+    // (nothing is owed where it is no more, or in its chat here, or to another agent)
+    ("1b ( )failed 2 left", "2"),
+    ("1c 2* ( )failed 3c 4* 5", "5"),
+    // (as it reads now)
+    ("1 ( )failed 2 1=one 2=two 1=uno", "1=uno 2=two"),
+    // (by its turn and its number there, whatever the clock said. One that a station from before gave says none: it goes by when)
+    ("1 ( )done back 2 ( )failed", "2"),
+    ("1 ( says )silent back 2 ( )failed", "2"),
+    ("1 ( asks back 2 read sent )silent", "2"),
+    ("1 ( 2 read back says )silent", ""),
+    ("1 ( 2 read back done )failed", ""),
+    ("1 ( )done back 2 ( stop 3 ( )failed", "3"),
+    ("1 ( )done back 2 ( )cut dismissed 3 ( )failed", "3"),
+    ("1 old( says slips 2 read )silent", "2"),
+    ("1 old( )done 2 old( )failed 3", "2 3"),
+  ] {
+    let (dir, store) = ho_store("story")
+    ho_happens(store.db, wt_test_owner(dir), row.0)
+    let got = ho_owed(store.db)
+    debug_assert(got == row.1, row.0 + ": owed " + got + ", wanted " + row.1)
+    store.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+  // (a store that could not gain the counts as it was opened, and no turn began since: all goes by when, and by how its turns ended)
+  for row in [("1 old( )done 2 old( 3 read )failed 4", "2 3 4"), ("1 old( )failed 2b old( says )silent", "1"), ("1 old( )waits", "1"), ("1 old( )failed 2 stop 3", "3"), ("1 old( )cut old=dismissed 2", "2"), ("1 old( )cut old=dismissed old(resume )failed", "1")] {
+    let (dir, store) = ho_store("without")
+    let columns = ["deliveries turn", "deliveries turn_seq", "turns read_seq", "turns posted", "turns end_seq", "turns let_be"]
+    for column in columns { jno_must_run(store.db, "ALTER TABLE " + column.replace(" ", " DROP COLUMN "), []) }
+    ho_happens(store.db, wt_test_owner(dir), row.0)
+    let got = ho_owed(store.db)
+    debug_assert(got == row.1, row.0 + ", without the counts: owed " + got + ", wanted " + row.1)
+    for column in columns { let its = column.split(" "); debug_assert(store.db.has_column(its[0], its[1]) is Ok(true), "gained as it was asked: " + column) }
+    store.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+  let (dir, store) = ho_store("waits")
+  ho_happens(store.db, wt_test_owner(dir), "1 ( )failed 2 3b")
+  debug_assert(ho_owed(store.db, waiting_only=true) == "2 3b", "what waits alone: " + ho_owed(store.db, waiting_only=true))
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_owed: a state said in a post is not recorded where its agent read something since it asked for that, and arms no wait" (w : World) {
+  station_sys::set_world(w)
+  // (its state, whether it read message 2 before that was posted, and whether anybody asked: the station's own words are no agent's)
+  for kind in ["all_done", "waiting"] { for since in [true, false] { for asked in [true, false] {
+    let (dir, store) = ho_store("posted")
+    let (db, owner) = (store.db, wt_test_owner(dir))
+    ho_happens(db, owner, "1 ( asks 2" + (if since { " read 3b" } else { " 3b" }))
+    owner.active.set("s-1", r2_make_run("a", "t-1", []))
+    let posted = ho_posts(db, owner, "t-1", kind, if asked { 2L } else { 0L }, 200020L)
+    let stands = !since || !asked
+    debug_assert(posted.state_recorded == stands && posted.text.contains("state was not recorded: you were given something since you asked for it.") != stands, kind + ": " + posted.text)
+    apply_state_write_post_commit(owner, "s-1", "t-1", if stands { kind } else { "" }, 60L, false, 5000L, true, false, decl_seq=posted.decl_seq, progress_seq=posted.progress_seq, db=Some(db))
+    let got = chr_text(db, "SELECT COALESCE(declared,'none')||' '||COALESCE(wait_seconds,'none')||' '||COALESCE(state_seq,'none')||' '||COALESCE(end_seq,'none')||(SELECT group_concat(' '||(n/10)||':'||COALESCE(turn_seq,'none'),'') FROM (SELECT n,turn_seq FROM deliveries ORDER BY n)) AS v FROM turns", [])
+    // (what nobody asked for has the next number of all there are)
+    let at = if asked { "2" } else if since { "4" } else { "1" }
+    let want = (if !stands { "none none none" } else if kind == "waiting" { "waiting 60 " + at } else { "final 60 " + at }) + (if kind == "waiting" { " none" } else { " " + at }) + " 1:1 2:" + (if since { "3" } else { "none" }) + " 3:none"
+    debug_assert(got == want, kind + ": " + got + ", wanted " + want)
+    debug_assert(owner.retries.mid_waits.snapshot(5000L).contains("s-1") == (stands && kind == "waiting"), kind + ": its wait")
+    store.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  } } }
+}
+
+test "handoff_owed: a post that a platform is to take goes with the number of the call its agent asked for it with" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = ho_store("asks")
+  let admin : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let engine = match admin { Ok(m) => match attach(dir, m) { Ok(e) => e; Err(e) => panic(e) }; Err(e) => panic(e) }
+  let owner = wt_test_owner(dir)
+  ho_happens(store.db, owner, "1 (")
+  let run = r2_make_run("a", "t-1", [])
+  owner.active.set("s-1", run)
+  for _ in 0..<2 { owner.called(run.queue) }
+  let posts = WaitPool::new(1, 4)
+  let answer : Channel[host_http::Reply] = Channel::new(1)
+  let args = base_codec::json_obj([("to", base_codec::json_str("oc_1/om_1")), ("text", base_codec::json_str("it is done")), ("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("all of it"))])
+  let said = dispatch_chat_post(w, host_runtime::CancelToken::new(), posts, WaitPool::new(1, 4), store.db, owner, rk_remote(w, engine, store.db, owner), "s-1", Some("ws1"), base_codec::json_int(1), args, host_http::Pending::waiting(answer))
+  debug_assert(said.is_none() && match posts.queue.try_recv() { Ok(Some(Job::ConnectPost(job))) => job.turn_id == "t-1" && job.asked == 4L; _ => false }, "as it was asked")
+  engine.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_owed: all of it goes, or as much of the newest as one request takes" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = ho_store("much")
+  let numbers : Array[String] = []
+  for n in 1..<121 { ho_said(store.db, 1, n, n.to_string(), 1000L); numbers.push(n.to_string()) }
+  debug_assert(ho_owed(store.db) == numbers.join(" "), "all of them: " + ho_owed(store.db))
+  jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(50000)) WHERE n>1170", [])
+  let last = match handoff_owed(store.db, "s-1") { Ok(list) => list; Err(e) => panic(e) }
+  let size = base_codec::json_stringify(base_codec::json_arr(last)).to_bytes().length()
+  debug_assert(last.length() == 2 && field(last[0], "ts") == "m-119" && field(last[1], "ts") == "m-120" && size <= HANDOFF_CHAT_DELTA_MAX_BYTES, "the newest: " + last.length().to_string() + ", " + size.to_string())
+  jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(150000)) WHERE n=1200", [])
+  debug_assert(match handoff_owed(store.db, "s-1") { Ok(list) => list.length() == 1; Err(_) => false }, "the newest one always")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_owed: a message says which turn it was given to, and one that a stop let go of that it was given to none" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = ho_store("turn")
+  let owner = hs_owner(dir)
+  ho_happens(store.db, owner, "1 2 3b")
+  let given = PendingInput::{ ..br_pending(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(10) }] }
+  debug_assert(commit_pending_input(store.db, owner.notices, "s-1", given, 5000L, turn="t-7") is Ok(Some(left)) && left.count == 2L, "given")
+  debug_assert(drop_pending(store.db, "s-1", 6000L) is Ok(true), "let go of")
+  let got = chr_text(store.db, "SELECT group_concat(v,' ') AS v FROM (SELECT (n/10)||':'||COALESCE(turn,'none')||'@'||delivered_at AS v FROM deliveries ORDER BY rowid)", [])
+  debug_assert(got == "1:t-7@5000 2:@6000 3:@6000", got)
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_owed: what a turn declared goes with the write that notes what its agent read since, and stays where that was not read yet" (w : World) {
+  station_sys::set_world(w)
+  for row in [(true, "none 3"), (false, "all_done none")] {
+    let (dir, store) = ho_store("undeclares")
+    let owner = wt_test_owner(dir)
+    ho_happens(store.db, owner, "1 ( done 2")
+    let given = PendingInput::{ ..br_pending(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(20) }] }
+    debug_assert(commit_pending_input(store.db, owner.notices, "s-1", given, 5000L, turn="t-1", read=row.0, read_at=if row.0 { 3L } else { 0L }).is_ok(), "noted")
+    let got = chr_text(store.db, "SELECT COALESCE(declared,'none')||' '||COALESCE(read_seq,'none') AS v FROM turns", [])
+    debug_assert(got == row.1, got + ", wanted " + row.1)
+    store.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+/// What turn t1 of `ar_asked` was given: each message, its turn, and its number there. That of the last state it said to end in, and what
+/// stands.
+fn ho_given(db : sql_db::Db) -> String {
+  chr_text(db, "SELECT (SELECT group_concat(v,' ') FROM (SELECT n||':'||COALESCE(turn,'none')||'@'||COALESCE(turn_seq,'none') AS v FROM deliveries ORDER BY n))||(SELECT ' end '||COALESCE(end_seq,'none')||COALESCE(' '||declared,'') FROM turns WHERE id='t1') AS v", [])
+}
+
+/// The store takes no note of a message given, till what is given back is called.
+fn ho_unnoted(db : sql_db::Db) -> () -> Unit {
+  co_put(db, "CREATE TRIGGER ho_unnoted BEFORE UPDATE OF delivered_at ON deliveries BEGIN SELECT RAISE(ABORT,'refused'); END", [])
+  fn() -> Unit { co_put(db, "DROP TRIGGER ho_unnoted", []) }
+}
+
+test "handoff_owed: what a turn read since it said that it is done is known from what it had before, however late it is heard to read it" (w : World) {
+  // ("refused": the store takes no note of it at first. "says": it says once more that it is done)
+  for runtime in ["claude", "codex", "agy"] { for heard in ["written, read", "read, written", "read, says, written", "refused, read", "refused, says, read"] { for notice in [false, true] {
+    // (one of Claude Code says what it read of what it said was written. A notice alone is always taken)
+    if runtime == "claude" && heard.starts_with("read") || notice && heard.starts_with("refused") { continue }
+    let at = runtime + ", " + heard + (if notice { ", a notice: " } else { ": " })
+    let (engine, db, owner, told) = ar_asked(w, "done " + at, runtime, begins=true)
+    co_put(db, "INSERT INTO deliveries(thread,n,session,delivered_at,turn,turn_seq) VALUES(5,1,?1,1400,'t1',1)", [base_codec::json_str(CO_KEY)])
+    let says = fn() -> Unit { let _ = ho_says(db, owner, owner.active[CO_KEY].queue, "t1", "all_done", key=CO_KEY) }
+    says()
+    let _ = ar_writes(w, db, owner, 2, notice, at)
+    let before = told.length()
+    // (after its first call, or with its next one where it does not say when it reads)
+    let (waits, read) = if notice { ("", "") } else { (" 2:none@none", if runtime == "agy" { " 2:t1@4" } else { " 2:t1@3" }) }
+    if heard.starts_with("read") {
+      cac_check(ar_says(db, owner, true) && ho_given(db) == "1:t1@1" + waits + " end 2", at + "read, not known to be written: " + ho_given(db))
+      if heard.contains("says") { says() }
+      cac_check(ar_says(db, owner, false), at + "written")
+    } else {
+      cac_check(ar_says(db, owner, false) && ho_given(db) == "1:t1@1" + waits + " end 2 all_done", at + "written: " + ho_given(db))
+      if heard.starts_with("refused") {
+        let takes = ho_unnoted(db)
+        cac_check(!ar_says(db, owner, true) && ho_given(db) == "1:t1@1" + waits + " end 2 all_done", at + "refused: " + ho_given(db))
+        takes()
+        if heard.contains("says") { says() }
+        ar_again(db, owner)
+      } else { cac_check(ar_says(db, owner, true), at + "read") }
+    }
+    let end = if heard.contains("says") { " end 4 all_done" } else { " end 2" }
+    cac_check(ho_given(db) == "1:t1@1" + read + end && ar_noted(db, owner, 2, notice), at + "in the end: " + ho_given(db))
+    let tells = if heard == "refused, says, read" { 0 } else { 1 }
+    cac_check(told.length() == before + tells, at + "its apps told " + (told.length() - before).to_string() + " times")
+    engine.close()
+  } } }
+}
+
+test "handoff_owed: a turn had what it began with before it said anything, however late that is heard or noted" (w : World) {
+  for runtime in ["claude", "codex", "agy"] { for refused in [false, true] {
+    let at = runtime + (if refused { ", refused: " } else { ": " })
+    let (engine, db, owner, _) = ar_asked(w, "opening " + at, runtime, begins=true)
+    co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,1,?1)", [base_codec::json_str(CO_KEY)])
+    let begins = PendingInput::{ ..br_pending(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(5), n: base_codec::json_int(1) }] }
+    owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], opening: true, pending: Some(begins) })
+    let _ = ho_says(db, owner, owner.active[CO_KEY].queue, "t1", "all_done", key=CO_KEY)
+    let takes = if refused { ho_unnoted(db) } else { fn() -> Unit { } }
+    let heard = handle_turn_written(db, owner, CO_KEY, "t1", 1700L).is_ok()
+    takes()
+    cac_check(heard != refused && (heard || handle_turn_written(db, owner, CO_KEY, "t1", 1800L).is_ok()), at + "written")
+    cac_check(ho_given(db) == "1:t1@1 end 2 all_done", at + ho_given(db))
+    // (what it reads after that is told from it as ever)
+    let _ = ar_writes(w, db, owner, 2, false, at)
+    cac_check(ar_says(db, owner, false) && ar_says(db, owner, true) && ho_given(db) == "1:t1@1 2:t1@" + (if runtime == "agy" { "4" } else { "3" }) + " end 2", at + "it reads another: " + ho_given(db))
+    engine.close()
+  } }
+}

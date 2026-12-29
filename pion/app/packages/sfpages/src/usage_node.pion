@@ -2433,7 +2433,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     })
   }
   let can_share = fn() { match value() { Some(uv) => !uv.empty; Option::None => false } }
-  let can_export_csv = fn() { !usage_pick.summary.get() && can_share() }
+  let can_export_csv = fn() { !usage_pick.summary.get() && can_share() && !sfbase::workspace_view_only(here().workspace) }
   let has_bar_actions = bar_actions is Some(_)
   // Single source of truth for whether the top bar has room for `share` and `export` (mutually exclusive with inline
   // card actions so each button appears in exactly one place at every width and font scale):

@@ -1975,7 +1975,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
   // 复制: the whole picture on the clipboard, a check a moment after; one too big to show
   // too, once read
-  row.show(fn() { whole() && vw.shown_kind() == Some(KImage) }, fn(r) {
+  row.show(fn() { !vw.view_only() && whole() && vw.shown_kind() == Some(KImage) }, fn(r) {
     watch_focus(sf::copy_tool_node(r, ink, corner, fn() { vw.ask_copy() }, tip=tips, loc="src/sfbase/viewer_tree.pion@stillfail"))
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
   // 移到侧边: where the shell has a side panel for the page under it, a file that opens there (beside_offered): the
@@ -1991,7 +1991,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   let is_mini_app = fn() { vw.shown_kind() == Some(KWidget) || is_widget_viz(vw.file.name) }
   // 分享 on a phone (shares_out): what is here handed to the system's share sheet; one told of, read whole first. Not
   // beside 预览 / 源码 (a table, a page) or for a `.mbui` mini-program: a phone's floating bar has no room for both with the name (words at 1.3)
-  row.show(fn() { !is_mini_app() && shares_out() && !vw.coming() && !downloading(dl()) && (whole() || vw.told_of()) && !(whole() && vf_has_source(vw)) }, fn(r) {
+  row.show(fn() { !vw.view_only() && !is_mini_app() && shares_out() && !vw.coming() && !downloading(dl()) && (whole() || vw.told_of()) && !(whole() && vf_has_source(vw)) }, fn(r) {
     watch_focus(sf::tool_node(r, fn() {
       let here = vw.bytes.get() is Some(_) || ((vw.told_of() || vw.flows()) && !vw.asked_now())
       sf::ToolSaid::{ icon: "share", label: sf::t("android-misc.drive.share"), on: false, disabled: !here }
@@ -2022,7 +2022,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
     watch_focus(sf::tool_node(r, fn() { sf::ToolSaid::{ icon: "folder", label: reveal_words(), on: false, disabled: false } }, ink, corner, fn() { vw.reveal_saved() }, tip=tips, loc="src/sfbase/viewer_tree.pion@stillfail"))
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
   // download: what is here saved at once; one told of, read whole first; a ring while the core downloads it (none for a `.mbui` mini-program)
-  row.show(fn() { !is_mini_app() && !vw.coming() }, fn(r) {
+  row.show(fn() { !vw.view_only() && !is_mini_app() && !vw.coming() }, fn(r) {
     watch_focus(sf::tool_node(r, fn() {
       let saving = vw.bytes.get() is Some(_) || ((vw.told_of() || vw.flows()) && !vw.asked_now())
       sf::ToolSaid::{ icon: "download", label: sf::t("web-main.preview.download"), on: false, disabled: !saving }
@@ -2589,7 +2589,7 @@ fn viewer_player(n : view::View, src : Source, vw : Viewer, sides : () -> (Doubl
             vw.vzoom.natural(nw, nh, at=at)
           }
         })
-        let on_share = if shares_out() { Some(fn() { vw.ask_share() }) } else { Option::None }
+        let on_share = if shares_out() && !vw.view_only() { Some(fn() { vw.ask_share() }) } else { Option::None }
         sf::player_node(s, m, vw.player_file(), stage, copy_video?=vw.video_copy_action(src), share?=on_share, back_label=fn() { vw.desk_back(src) }, on_back=fn() { vw.shut_tree() }, still=fn() { if vw.shown_kind() == Some(KVideo) { vw.still(src) } else { "" } }, flying=fn() { tree_flies() }, going=fn() {
           vw.said_flying()
           vw.closing && !vw.tree_way.get()
@@ -2630,6 +2630,7 @@ fn Viewer::player_file(self : Viewer) -> sf::ViewerFile {
     place: fn() { .NeverLeft },
     keep_place: fn(_, _) { },
     save: fn() { v.save_tree() },
+    saves: !signals::untracked(fn() { v.view_only() }),
     facts: sf::FileFacts::{ width: v.file.width, height: v.file.height, duration: v.file.duration, frames: v.file.frames },
   }
 }
@@ -2807,6 +2808,11 @@ fn viewer_facts_node(f : view::View, src : Source, vw : Viewer) -> Unit {
         (Some((loaded, _)), Some(n)) => reading_words + " " + (sf::dmin(1.0, loaded / n) * 100.0).floor().to_int().to_string() + "%"
         _ => reading_words
       }
+    }
+    // (only read on this device: nothing to save, share or install, and why)
+    if signals::untracked(fn() { vw.view_only() }) {
+      words(r, fn() { sf::t("web-pages.deviceAccess.readOnlyBar") }, fn() { sf::theme().t.ui }, 400, fn() { p().muted })
+      return
     }
     let has_saved = fn() { vw.saved_path() != "" }
     if apk {

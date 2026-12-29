@@ -647,6 +647,7 @@ test "a switch of the settings whose turning is on its way till it is answered (
     ("connect.hubUpsert", sf::t("web-pages.connect.auto"), page(.Connect("hub", "k1"), "settings-connect-hub-auto")),
     ("connect.hubUpsert", sf::t("web-pages.connect.auto"), page(.Connect("hub", "k1"), "settings-connect-hub-auto-on")),
     ("connect.hubUpsert", sf::t("web-pages.connect.feishu.directThreads"), fn(core) { aw_open(core, .Connect("hub", "k1"), "settings-connect-hub-hosted", over=aw_feishu) }),
+    ("connect.put", sf::t("web-pages.connect.feishu.shared"), fn(core) { aw_open(core, .Connect("ws1/st1", "k1"), "settings-connect-feishu", ready=fn() { settings::fixture_feishu_shared.v = Some(false) }) }),
     ("connect.put", sf::t("web-pages.connect.auto"), page(.Connect("ws1/st1", "k1"), "settings-connect-auto")),
     ("connect.put", sf::t("web-pages.connect.auto"), page(.Connect("ws1/st1", "k1"), "settings-connect-auto-on")),
     ("connect.put", sf::t("web-pages.connect.workerAuto"), page(.Connect("ws1/st1", "k1"), "settings-connect-comma-auto-worker")),

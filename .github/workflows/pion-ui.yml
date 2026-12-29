@@ -49,6 +49,7 @@ on:
       - "pion/fullstack/**"
       # (the station's store and reads the app's full-stack test runs over, and its SQLite bridge)
       - "pion/station/packages/**"
+      - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station-main/packages/station_store/**"
       - "pion/station-main/packages/station_ops/**"
       - "pion/station-main/packages/station_common/**"
@@ -4549,6 +4550,7 @@ jobs:
             /pion/station/pion.toml
             /pion/station/pion.lock
             /pion/station/TOOLCHAIN
+            /pion/station/scripts/ensure-pionc.sh
             /pion/plugin_registry/pion.toml
             /pion/plugin_registry/pion.lock
             /pion/plugin_sdk/pion.toml
@@ -4814,7 +4816,7 @@ jobs:
           # then run sffilm (zero downstream deps) in parallel with stillfail_host tests + Linux link +
           # terminal check + prebuilt-verify (passing STILLFAIL_UI_LIB to avoid re-archiving the 241 MB .a).
           T0="$(date +%s)"
-          "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/libstillfail_host_linux.a" pion/app/packages/stillfail_host
+          STILLFAIL_STATICLIB=1 sh pion/app/scripts/build-stillfail.sh linux "$RUNNER_TEMP/libstillfail_host_linux.a"
           T_HOST="$(date +%s)"
           echo "Phase stillfail_host staticlib build: $((T_HOST - T0))s"
           # Verify key zero-Hermes host + core_runtime symbols in parallel with sffilm and the Linux host lane;

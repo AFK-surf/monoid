@@ -269,8 +269,7 @@ test "fb293 pr1: async native handoff failure settles with single waiter, honest
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "peer unreachable", failure_reason: "target_unreachable",
     turn: "t-worked", error_msg: "You've hit your usage limit",
-    fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: false,
-  }
+    fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, outcome)
   })
@@ -301,7 +300,7 @@ test "fb293 pr1: no_target vs target_unreachable distinction in handoff executio
     described_json: "{\"workspace\":\"ws1\",\"kind\":\"feishu\",\"mode\":\"multi-session\"}", policy_json: "", plugins: None,
     title: "T", created_by: "lin@example.com", runtime: "claude", model: "opus", effort: "", speed: "",
     fast: None, tui: None, agy_file_input: None, context: "", workspace_path: "/w", origin_link: "", origin_message_count: 1L,
-    threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    threads: ImmArray::from_array([]), owed: "[]",
     candidates: ImmArray::from_array([("st2", "Station 2")]),
     now_ms: fb293_clock_ms(), stop: host_runtime::CancelToken::new(), plane: None, box,
     turn: "t-1", error_msg: "rate limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None,
@@ -429,7 +428,7 @@ test "fb293 pr1: paid fallback success emits no stuck notice and arms no waiting
     deferred: false, resolved_runtime: "", choice: None, token: 77L, key: "s-fb", ws: "ws1", reason: "rate_limit",
     ok: false, retain_in_flight: false, to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
     error: "no eligible peer station available for handoff", failure_reason: "no_target",
-    threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    threads: ImmArray::from_array([]), record: "",
     turn: "t-fb", error_msg: "You've hit your usage limit", fail_kind: TurnFailKind::RateLimit,
     pending_reply: None, subscription_only: true,
   }
@@ -516,7 +515,7 @@ test "fb293 pr1: v3 review regressions (model_change guard, job-start blocks, co
     deferred: false, resolved_runtime: "", choice: None, token: 91L, key: "s-unread", ws: "ws1", reason: "rate_limit",
     ok: false, retain_in_flight: false, to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
     error: "no eligible peer station available for handoff", failure_reason: "no_target",
-    threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    threads: ImmArray::from_array([]), record: "",
     turn: "t-u", error_msg: "You've hit your usage limit", fail_kind: TurnFailKind::RateLimit,
     pending_reply: None, subscription_only: false,
   }
@@ -606,7 +605,7 @@ test "fb293 pr1: v4 review regressions (AdoptSchedule guard, retire fail retains
     local: HandoffLocal::{ input: "", account: "" }, policy_json: "", plugins: None,
     title: "t", created_by: "u", runtime: "claude", model: "sonnet", effort: "", speed: "",
     fast: None, tui: None, agy_file_input: None, context: "", workspace_path: dir, origin_link: "", origin_message_count: 1L,
-    threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    threads: ImmArray::from_array([]), owed: "[]",
     candidates: ImmArray::from_array([("st-b", "B")]), now_ms: now, stop: host_runtime::CancelToken::new(),
     plane: None, box: owner.box, turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None,
     subscription_only: false, refused: "", jobs_block: "the chat has 2 active background jobs",
@@ -694,7 +693,8 @@ test "fb293 pr1: v4 review regressions (AdoptSchedule guard, retire fail retains
   let out_ret_fail = CrossStationHandoffOutcome::{
     deferred: false, resolved_runtime: "", choice: None, token: 61L, key: "s-ret-fail", ws: "ws1", reason: "rate_limit",
     ok: true, retain_in_flight: false, to: "st-b", to_name: "B", target_session: "s-b", target_link: "", handoff_id: "h-rf",
-    error: "", failure_reason: "", threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+    error: "", failure_reason: "", threads: ImmArray::from_array([]),
+    record: base_codec::json_stringify(with_key(csh_went("s-ret-fail", "h-rf", "s-b", "11.3", []), "workspace", base_codec::json_str("ws1"))),
     turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
   }
   scope(w, fn(s : Scope) -> Unit {
@@ -712,19 +712,24 @@ test "fb293 pr1: v4 review regressions (AdoptSchedule guard, retire fail retains
     ("workspace", base_codec::json_str("ws1")),
   ]))
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([("s-ret-fail", "h-rf")]), ImmArray::from_array([]), 0)
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([("s-ret-fail", "h-rf")]), ImmArray::from_array([]), 0)
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, [], [], 0, went=[("s-ret-fail", "h-rf")])
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, [], [], 0, went=[("s-ret-fail", "h-rf")])
   })
   debug_assert(handoff_read_json(out_rec).is_some(), "out-*.json must remain while retire keeps failing")
   debug_assert(owner.failover.handoff_in_flight.get("s-ret-fail") == Some(61L), "handoff_in_flight must remain across repeated retire failures")
   debug_assert(owner.failover.handoff_recover_next_mono > 0L, "backoff must remain armed after repeated retire failures")
   // Restore thread_sessions table and simulate another session scheduling a fresh backoff before recovery returns
   debug_assert(db.run("CREATE TABLE thread_sessions(thread INTEGER, session TEXT, left_at INTEGER)", []).is_ok(), "recreate thread_sessions")
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, [], [], 0, went=[("s-ret-fail", "h-rf")])
+  })
+  let ws_rf = match db.first("SELECT ws FROM sessions WHERE key='s-ret-fail'", []) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
+  debug_assert(ws_rf == "handed:ws1" && handoff_read_json(out_rec).is_some() && owner.failover.handoff_in_flight.contains("s-ret-fail"), "retired, and held until its target is told: " + ws_rf)
   owner.failover.handoff_recover_next_mono = 9_999_999L
   scope(w, fn(s : Scope) -> Unit {
     handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([("s-ret-fail", "h-rf")]), ImmArray::from_array([]), 0)
   })
-  debug_assert(handoff_read_json(out_rec).is_none(), "out-*.json must be unlinked once actor retire succeeds")
+  debug_assert(handoff_read_json(out_rec).is_none(), "out-*.json must be unlinked once its target is told")
   debug_assert(!owner.failover.handoff_in_flight.contains("s-ret-fail"), "handoff_in_flight must clear once retire succeeds")
   debug_assert(owner.failover.handoff_recover_next_mono == 9_999_999L, "completed recovery must not clobber concurrent session's new backoff")
 
@@ -748,12 +753,12 @@ test "fb293 pr1: v4 review regressions (AdoptSchedule guard, retire fail retains
   owner.failover.handoff_in_flight.set("s-null-ws", 62L)
   owner.failover.handoff_recover_next_mono = 0L
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([("s-null-ws", "h-nw")]), ImmArray::from_array([]), 0)
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, [], [], 0, went=[("s-null-ws", "h-nw")])
   })
   debug_assert(owner.failover.handoff_in_flight.get("s-null-ws") == Some(62L), "missing ws everywhere must fail-closed and retain handoff_in_flight")
   debug_assert(handoff_read_json(out_null_ws).is_some(), "missing ws everywhere must keep out-*.json")
   debug_assert(owner.failover.handoff_recover_next_mono > 0L, "missing ws everywhere must schedule recovery backoff")
-  // Now provide workspace in out-*.json -> actor retires using out-*.json workspace, unlinks out-*.json, and clears handoff_in_flight
+  // Now provide workspace in out-*.json -> actor retires using out-*.json workspace, then unlinks out-*.json and clears handoff_in_flight once its target is told
   let _ = handoff_write_json(out_null_ws, base_codec::json_obj([
     ("session", base_codec::json_str("s-null-ws")),
     ("handoffId", base_codec::json_str("h-nw")),
@@ -761,6 +766,7 @@ test "fb293 pr1: v4 review regressions (AdoptSchedule guard, retire fail retains
     ("workspace", base_codec::json_str("ws-out")),
   ]))
   scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, [], [], 0, went=[("s-null-ws", "h-nw")])
     handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([("s-null-ws", "h-nw")]), ImmArray::from_array([]), 0)
   })
   let ws_after = match db.first("SELECT ws FROM sessions WHERE key='s-null-ws'", []) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }

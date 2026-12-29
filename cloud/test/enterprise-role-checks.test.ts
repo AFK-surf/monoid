@@ -29,6 +29,8 @@ function makeFixture(
   const host = {
     meshRelays: () => [],
     hubUrlFor: () => undefined,
+    hubUrlForWorkspace: () => undefined,
+    hubUrlsForWorkspaces: () => new Map(),
     lockHead: () => null,
     locked: () => false,
     lockMembers: (workspace: string) => opts?.lockMembers?.(workspace) ?? null,

@@ -1,0 +1,80 @@
+// The whole build after the hub link came back (comma_indexes.pion `keeper_rejoin`, `rejoin_spread_ms`), and what the
+// first welcome reads (`keeper_first_welcome`).
+
+test "comma-rejoin: a link that came back brings the hour's whole build forward, once, and no oftener than REJOIN_EVERY_MS" {
+  let hour = 3600000L
+  let t0 = 1700000000000L
+  let settle = REJOIN_SETTLE_MS
+  // Built whole at t0: without a welcome the next whole build is an hour away.
+  let x = us_index()
+  x.whole_at = t0
+  x.hourly_at = t0 + hour
+  let lost = t0 + 1000000L
+  keeper_rejoin(x, settle, REJOIN_EVERY_MS, lost)
+  debug_assert(x.hourly_at == lost + settle, "read again once the link settled, not at the hour: " + (x.hourly_at - t0).to_string())
+  // The link flaps before that build began: still the one build, not put off.
+  keeper_rejoin(x, settle, REJOIN_EVERY_MS, lost + 5000L)
+  debug_assert(x.hourly_at == lost + settle, "one build for a link that came back twice")
+  // That build began (`IndexKeeper::due`); the link comes back again right after.
+  let built = lost + settle
+  x.whole_at = built
+  x.hourly_at = built + hour
+  keeper_rejoin(x, settle, REJOIN_EVERY_MS, built + 1000L)
+  debug_assert(x.hourly_at == built + REJOIN_EVERY_MS, "a link coming back again and again: no oftener than REJOIN_EVERY_MS")
+  keeper_rejoin(x, settle, REJOIN_EVERY_MS, built + 2000L)
+  debug_assert(x.hourly_at == built + REJOIN_EVERY_MS, "nor put off by the next")
+  x.db.close()
+}
+
+test "comma-rejoin: an index not followed is left alone, and one just followed keeps the wait of its start" {
+  let t0 = 1700000000000L
+  let idle = us_index()
+  idle.started = false
+  keeper_rejoin(idle, REJOIN_SETTLE_MS, REJOIN_EVERY_MS, t0)
+  debug_assert(idle.hourly_at == 0L, "no build of an index no connect follows")
+  idle.db.close()
+  // Followed at t0 with indexes built before: its whole build waits FIRST_BUILD_SETTLE_MS, whatever the link does.
+  let x = us_index()
+  x.whole_at = t0
+  x.hourly_at = t0 + FIRST_BUILD_SETTLE_MS
+  keeper_rejoin(x, REJOIN_SETTLE_MS, REJOIN_EVERY_MS, t0 + 1000L)
+  debug_assert(x.hourly_at == t0 + FIRST_BUILD_SETTLE_MS, "the start's own reading still goes first")
+  x.db.close()
+}
+
+test "comma-rejoin: each station has its own share of the spread, the same each time" {
+  let a = rejoin_spread_ms("station-a")
+  let b = rejoin_spread_ms("station-b")
+  debug_assert(a == rejoin_spread_ms("station-a") && a != b, "by the station's id: " + a.to_string() + " " + b.to_string())
+  for id in ["", "station-a", "station-b", "st-e2e"] {
+    let ms = rejoin_spread_ms(id)
+    debug_assert(ms >= 0L && ms < REJOIN_SPREAD_MS, "within the spread: " + ms.to_string())
+  }
+}
+
+test "comma-rejoin: a first welcome that came late reads the stations left unread, their tries begun anew, and reads nothing on a start that reached its hub" {
+  // The station started with no hub: its build left the others unread, and every try of them was spent before the
+  // hub was reached.
+  let late = us_index()
+  late.has_unread = true
+  late.attempts = UNREAD_RETRY_MAX_ATTEMPTS
+  late.retry_at = 0L
+  debug_assert(keeper_first_welcome(late) && late.attempts == 0, "read now, not at the hour")
+  late.db.close()
+  // A try of them is under way: it reads them.
+  let trying = us_index()
+  trying.has_unread = true
+  trying.attempts = 2
+  trying.retry_at = 1700000005000L
+  debug_assert(!keeper_first_welcome(trying) && trying.attempts == 2, "the try under way is left to it")
+  trying.db.close()
+  // The start that reached its hub at once: none unread.
+  let read = us_index()
+  debug_assert(!keeper_first_welcome(read), "nothing unread, nothing read")
+  read.db.close()
+  let idle = us_index()
+  idle.started = false
+  idle.has_unread = true
+  debug_assert(!keeper_first_welcome(idle), "no build of an index no connect follows")
+  idle.db.close()
+}

@@ -233,6 +233,8 @@ fn give_held_now(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
       Err(err) => return Some(Err(RetryFailedErr::RetryTransient(500, err)))
     }
   }
+  // (with it, what the turn they press was given is asked for again, whenever one begins: handoff_owed.pion)
+  if let Err(err) = stands_asked_again(db, key) { return Some(Err(RetryFailedErr::RetryTransient(500, err.message))) }
   // (what a turn given up on may have read is given again too: held_said.pion)
   let (held, said) = (owner.failed_input.get(key), owner.failover.held_said.get(key))
   let _ = owner.failover.held_said.remove(key)
@@ -328,7 +330,7 @@ fn left_asked(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[Strin
   let ask = fn(t : sql_db::Db, back : Bool) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run_outflow_session("UPDATE turns SET detail='other: stopped' WHERE id=?1 AND outcome='failed' AND detail='other: stopped while waiting'", [sql_db::row_val(last, "id")], key)?
     if back { let _ = station_store::put_back(t, key, ended=Some(ended))? }
-    Ok(())
+    stands_asked_again(t, key)
   }
   let any = db.tx_err(fn(t : sql_db::Db) -> Result[Bool, String] {
     let back = match station_store::aside_gives(t, key, ended) { Ok(b) => b; Err(err) => return Err(err.message) }

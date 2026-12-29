@@ -439,6 +439,8 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
       }
     }
     Effect::UiEmbed(ek, station, target, root) => check_ui_embed(m, ek, station, target, root)
+    Effect::UiAction(action, _) => check_ui_action(m, action)
+    Effect::UiQuery(query) => check_ui_query(m, query)
     Effect::UiSignin(_, key, action) =>
     if signin_of(m, key).is_none() {
       Err(policy_err("signin_unknown", "no `signin` secret `" + key + "` in the manifest"))
@@ -476,6 +478,136 @@ fn has_main_page_view(m : Manifest) -> Bool {
     }
   }
   false
+}
+
+fn has_chat_list_view(m : Manifest) -> Bool {
+  for v in m.contributes.views {
+    if v.slot == "chat_list" {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether `action` mutates workspace or chat state (every action except read-only `chat.open`).
+pub fn ui_action_is_mutating(action : String) -> Bool {
+  action != "chat.open"
+}
+
+/// Checks a `UiAction` emitted while serving `op`: mutating actions are only allowed during
+/// `OP_UI_EVENT`, never during `OP_UI_INIT` or `OP_UI_DATA`.
+pub fn check_ui_action_in_op(m : Manifest, op : Int, action : String) -> Result[Unit, PolicyError] {
+  check_ui_action(m, action)?
+  if ui_action_is_mutating(action) && op != OP_UI_EVENT {
+    return Err(policy_err("ui_action_event_only", "mutating ui action `" + action + "` is only allowed during OP_UI_EVENT"))
+  }
+  Ok(())
+}
+
+/// Checks a `UiQuery` emitted while serving `op`: only `OP_UI_INIT` and `OP_UI_EVENT` may issue queries.
+pub fn check_ui_query_in_op(m : Manifest, op : Int, query : Json) -> Result[Unit, PolicyError] {
+  if op != OP_UI_INIT && op != OP_UI_EVENT {
+    return Err(policy_err("ui_query_op", "ui_query is only allowed during OP_UI_INIT or OP_UI_EVENT"))
+  }
+  check_ui_query(m, query)
+}
+
+fn check_ui_action(m : Manifest, action : String) -> Result[Unit, PolicyError] {
+  if m.contributes.views.length() == 0 {
+    return Err(policy_err("ui_action", "ui_action is only allowed for plugins contributing a view"))
+  }
+  if action.length() == 0 {
+    return Err(policy_err("ui_action", "ui_action requires a non-empty action"))
+  }
+  for a in m.capabilities.ui_actions {
+    if a == action {
+      return Ok(())
+    }
+  }
+  Err(policy_err("ui_action", "ui action `" + action + "` is not in capabilities.uiActions"))
+}
+
+fn check_ui_query(m : Manifest, query : Json) -> Result[Unit, PolicyError] {
+  if !has_chat_list_view(m) {
+    return Err(policy_err("ui_query", "ui_query is only allowed for `views.chat_list` views"))
+  }
+  let fields = match query {
+    Json::Obj(fs) => fs
+    _ => return Err(policy_err("ui_query", "ui_query `query` must be a JSON object"))
+  }
+  let mut has_since = false
+  let mut since_ms = 0L
+  let mut has_until = false
+  let mut until_ms = 0L
+  for f in fields {
+    let k = f.0
+    let fv = f.1
+    if k == "scope" {
+      match fv {
+        Json::Str(s) if s == "all" || s == "mine" || s == "watching" || s == "archived" => ()
+        _ => return Err(policy_err("ui_query", "ui_query `scope` must be all|mine|watching|archived"))
+      }
+    } else if k == "tags" {
+      match fv {
+        Json::Arr(xs) if xs.length() > 0 && xs.length() <= 16 => {
+          for x in xs {
+            match x {
+              Json::Str(t) if t.length() > 0 => ()
+              _ => return Err(policy_err("ui_query", "ui_query `tags` entries must be non-empty strings"))
+            }
+          }
+        }
+        _ => return Err(policy_err("ui_query", "ui_query `tags` must be a non-empty array of at most 16 strings"))
+      }
+    } else if k == "tagMode" {
+      match fv {
+        Json::Str(s) if s == "any" || s == "all" => ()
+        _ => return Err(policy_err("ui_query", "ui_query `tagMode` must be any|all"))
+      }
+    } else if k == "unread" {
+      match fv {
+        Json::Bool(_) => ()
+        _ => return Err(policy_err("ui_query", "ui_query `unread` must be a boolean"))
+      }
+    } else if k == "sinceMs" {
+      match fv {
+        Json::Int(n) if n >= 0L => {
+          has_since = true
+          since_ms = n
+        }
+        _ => return Err(policy_err("ui_query", "ui_query `sinceMs` must be a non-negative integer"))
+      }
+    } else if k == "untilMs" {
+      match fv {
+        Json::Int(n) if n >= 0L => {
+          has_until = true
+          until_ms = n
+        }
+        _ => return Err(policy_err("ui_query", "ui_query `untilMs` must be a non-negative integer"))
+      }
+    } else if k == "sort" {
+      match fv {
+        Json::Str(s) if s == "active" || s == "created" => ()
+        _ => return Err(policy_err("ui_query", "ui_query `sort` must be active|created"))
+      }
+    } else if k == "limit" {
+      match fv {
+        Json::Int(n) if n >= 1L && n <= CHAT_LIST_WINDOW_MAX_CHATS.to_int64() => ()
+        _ => return Err(policy_err("ui_query", "ui_query `limit` must be 1.." + CHAT_LIST_WINDOW_MAX_CHATS.to_string()))
+      }
+    } else if k == "cursor" {
+      match fv {
+        Json::Str(_) | Json::Null => ()
+        _ => return Err(policy_err("ui_query", "ui_query `cursor` must be a string or null"))
+      }
+    } else {
+      return Err(policy_err("ui_query", "unknown ui_query key `" + k + "`"))
+    }
+  }
+  if has_since && has_until && since_ms > until_ms {
+    return Err(policy_err("ui_query", "ui_query `sinceMs` must be <= `untilMs`"))
+  }
+  Ok(())
 }
 
 fn check_ui_embed(

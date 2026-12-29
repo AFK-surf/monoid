@@ -9,6 +9,7 @@
 import "base_codec"
 import "effect"
 import "mesh"
+import "protocol"
 import "sync"
 
 /// The relays the pairing endpoint homes on: those of every station the workspaces of every account signed in here
@@ -253,6 +254,7 @@ fn pair_credential_ask_k(
 
 /// The core's pairing hooks: randomness, credentials and the dialer.
 fn wire_pair_hooks(sess : RuntimeSession) -> Unit {
+  sess.core.set_device_access_ask(Some(fn(ws : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit { device_access_ask_k(sess, ws, k) }))
   sess.core.set_pair_random(fn(n : Int) -> Bytes { sess.sh.random(n) })
   sess.core.set_pair_host(sync::PairHost::new(
     fn(ws : String, k : (Result[String, sync::PairCredError]) -> Unit) -> Unit { pair_credential_k(sess, ws, k) },

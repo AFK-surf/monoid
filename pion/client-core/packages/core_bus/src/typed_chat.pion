@@ -176,12 +176,14 @@ pub struct TypedChatAsk {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedChatSwitchStationTarget {
   pub id : String
   pub name : String
   pub fit : String
   pub profile : Option[String]
   pub left : Option[Int64]
+  pub handoff_active_jobs : Option[Bool]
 }
 
 #derive(Eq, Json)
@@ -207,6 +209,7 @@ pub struct TypedChatSwitchStation {
   pub reset_at_source : Option[String]
   pub retry_at : Option[Int64]
   pub active_jobs : Option[TypedTurnActiveJobs]
+  pub active_jobs_handoff : Option[Bool]
   pub local_accounts : Option[Rows[TypedChatSwitchLocalAccount]]
   pub own_recovered : Option[Bool]
   pub profile_pinned : Option[Bool]

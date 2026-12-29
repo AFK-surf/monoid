@@ -40,8 +40,7 @@ pub fn json_obj(fields : Array[(String, Json)]) -> Json { Json::Obj(fields) }
 /// Update or append a field in an object's key-value list, preserving first-seen key order.
 pub fn json_obj_set(fields : Array[(String, Json)], key : String, value : Json) -> Unit {
   for i in 0..<fields.length() {
-    let (k, _) = fields[i]
-    if k == key {
+    if fields[i].0 == key {
       fields[i] = (key, value)
       return
     }
@@ -73,9 +72,8 @@ fn obj_places(fields : Array[(String, Json)]) -> Map[String, Int] {
 
 pub fn json_obj_get(fields : Array[(String, Json)], key : String) -> Option[Json] {
   for i in 0..<fields.length() {
-    let (k, v) = fields[i]
-    if k == key {
-      return Some(v)
+    if fields[i].0 == key {
+      return Some(fields[i].1)
     }
   }
   None

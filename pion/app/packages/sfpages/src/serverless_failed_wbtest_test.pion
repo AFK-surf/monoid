@@ -90,16 +90,19 @@ test "first-station L4ES onboarding connects, switches to inline create on bind,
             value: Some(settings::obj([("doing", codec::Json::Array([settings::obj([("call", settings::str("workspace.connectL4es")), ("params", settings::obj([("workspace", settings::str("ws1"))])), ("stage", settings::str("running"))])]))])),
           }
         }
-        if name == "workspace" && bound.get() {
+        if name == "workspace" {
           match tp.value {
             Some(codec::Json::Object(fields)) => {
               let next = fields.copy()
-              next.set("l4es", settings::obj([
-                ("url", settings::str("https://l4es.afk.surf")),
-                ("org_id", codec::Json::Number(21.0, Option::None)),
-                ("org_name", settings::str("星火实验室")),
-                ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
-              ]))
+              let _ = next.set("l4es_allowed", codec::Json::True)
+              if bound.get() {
+                let _ = next.set("l4es", settings::obj([
+                  ("url", settings::str("https://l4es.afk.surf")),
+                  ("org_id", codec::Json::Number(21.0, Option::None)),
+                  ("org_name", settings::str("星火实验室")),
+                  ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
+                ]))
+              }
               return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(next)) }
             }
             _ => ()
@@ -258,7 +261,7 @@ test "first-station L4ES pending starting and failed states, l4es_unreachable fo
     panic("member must not see delete or connect L4ES actions")
   }
 
-  // 3. Org workspace hides L4ES card completely and keeps original BYOD lead
+  // 3. Org workspace hides L4ES card completely even when allowlisted, and keeps original BYOD lead
   let t_org = setting_tester(.Stations, 1280.0, platform=0, mode="settings-first-station", over=fn(base) {
     sfbase::Source::{
       ..base,
@@ -268,6 +271,7 @@ test "first-station L4ES pending starting and failed states, l4es_unreachable fo
           match tp.value {
             Some(codec::Json::Object(fields)) => {
               let next = fields.copy()
+              let _ = next.set("l4es_allowed", codec::Json::True)
               next.set("org", settings::obj([("id", settings::str("org1")), ("name", settings::str("Acme"))]))
               return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(next)) }
             }
@@ -284,6 +288,73 @@ test "first-station L4ES pending starting and failed states, l4es_unreachable fo
   }
   if t_org.find("agent 运行在你的电脑或服务器上，先接入一台机器即可开始使用。") is None {
     panic("org workspace must keep original firstNote")
+  }
+
+  // 4. Ordinary personal workspace without l4es_allowed keeps Zanwei v2 layout, hides L4ES card and legacy firstNote
+  let t_personal = setting_tester(.Stations, 1280.0, platform=0, mode="settings-first-station")
+  t_personal.run_for(ui::move_most_ms)
+  if t_personal.find("L4ES 无服务器 Station") is Some(_) || t_personal.find("连接 L4ES") is Some(_) {
+    panic("personal workspace without l4es_allowed must hide L4ES onboarding card")
+  }
+  if t_personal.find("agent 运行在你的电脑或服务器上，先接入一台机器即可开始使用。") is Some(_) {
+    panic("personal workspace without l4es_allowed must use Zanwei v2 layout without legacy firstNote")
+  }
+  if t_personal.find("其他方式") is None || t_personal.find("添加这台 Mac") is None {
+    panic("personal workspace without l4es_allowed must keep Zanwei v2 card and Other ways")
+  }
+
+  // 5. Toggling l4es_allowed live shows/hides the L4ES card without resetting onboarding command state
+  let allowed = signals::signal(false)
+  let pair_calls : Array[String] = []
+  let t_toggle = setting_tester(.Stations, 1280.0, platform=0, mode="settings-first-station", over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        let tp = base.topic(name, params).get().snapshot()
+        if name == "workspace" {
+          match tp.value {
+            Some(codec::Json::Object(fields)) => {
+              let next = fields.copy()
+              if allowed.get() {
+                let _ = next.set("l4es_allowed", codec::Json::True)
+              }
+              return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(next)) }
+            }
+            _ => ()
+          }
+        }
+        tp
+      },
+      call: fn(name, params, done) {
+        if name == "station.pair" { pair_calls.push(name) }
+        (base.call)(name, params, done)
+      },
+    }
+  })
+  t_toggle.run_for(ui::move_most_ms)
+  if t_toggle.find("L4ES 无服务器 Station") is Some(_) {
+    panic("L4ES card must be hidden while l4es_allowed is false")
+  }
+  t_toggle.tap_text("添加其他电脑或服务器")
+  t_toggle.run_for(ui::move_most_ms)
+  if pair_calls.length() != 1 || t_toggle.find("K7M") is None {
+    panic("command steps must open and show pairing code before toggling l4es_allowed")
+  }
+  allowed.set(true)
+  t_toggle.run_for(ui::move_most_ms)
+  if t_toggle.find("L4ES 无服务器 Station") is None {
+    panic("L4ES card must appear when l4es_allowed flips true")
+  }
+  if pair_calls.length() != 1 || t_toggle.find("K7M") is None {
+    panic("command steps must stay open without re-calling station.pair when l4es_allowed flips true")
+  }
+  allowed.set(false)
+  t_toggle.run_for(ui::move_most_ms)
+  if t_toggle.find("L4ES 无服务器 Station") is Some(_) {
+    panic("L4ES card must hide again when l4es_allowed flips false")
+  }
+  if pair_calls.length() != 1 || t_toggle.find("K7M") is None {
+    panic("command steps must stay open without re-calling station.pair when l4es_allowed flips false")
   }
 }
 

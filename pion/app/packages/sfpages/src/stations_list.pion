@@ -453,12 +453,12 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
   // (where the workspace's org binds its stations itself, no first one asked for over what says so under it: that
   // there is none, no lead)
   let byod = fn() { settings::station_byod_here(core, here()) }
-  let l4es_offered = fn() { byod() && !ws_org(ws().value) && settings::manages(core, here()) == Some(true) }
+  let v2_first = fn() { byod() && !ws_org(ws().value) && settings::manages(core, here()) == Some(true) }
   b.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
   sf::section_heading_node(b, fn() {
     if byod() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") }
   }, note=fn() {
-    if byod() && !l4es_offered() { sf::t("android-settings.station.firstNote") } else { "" }
+    if byod() && !v2_first() { sf::t("android-settings.station.firstNote") } else { "" }
   }, loc="src/sfpages/stations_list.pion@stillfail")
   b.pick(fn() {
     if ws().value is Option::None {
@@ -478,9 +478,10 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
           cloud=fn(slot, connect_ink) { first_station_l4es_node(slot, core, here, connect_ink=connect_ink) },
           cloud_bound=fn() { l4es_bound(core, here()) },
           cloud_pending=fn() { !serverless_pending(core, here()).is_empty() },
+          cloud_shown=fn() { ws_l4es_offered(ws().value) },
         )
       }
-      Some((_, true, _, _, true)) => settings::first_station_steps_node(e, core, signals::untracked(here))
+      Some((_, true, _, _, _)) => settings::first_station_steps_node(e, core, signals::untracked(here))
       Some((_, false, true, _, org)) => {
         e.gap(.Is(ui::Space::px(.S4)), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
         if !org {

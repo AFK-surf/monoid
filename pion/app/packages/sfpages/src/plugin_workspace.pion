@@ -97,6 +97,7 @@ fn plugin_grant_words(key : String) -> String {
     "ui.view" => sf::t("web-pages.plugins.ws.perm.uiView")
     "ui.service" => sf::t("web-pages.plugins.ws.perm.uiService")
     "ui.file" => sf::t("web-pages.plugins.ws.perm.uiFile")
+    "ui.actions" => sf::t("web-pages.plugins.ws.perm.uiActions")
     _ => sf::t("web-pages.plugins.ws.perm.other", args=[("key", key)])
   }
 }

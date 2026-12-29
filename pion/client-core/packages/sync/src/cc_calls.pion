@@ -344,6 +344,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
       None => ()
     }
   }
+  if is_device_access_call(call_name) { return self.call_device_access(id, call_name, params) }
   if is_folder_call(call_name) { return self.call_folder(id,call_name,params) }
   if is_organize_call(call_name) {
     return self.call_organize(id, call_name, params)

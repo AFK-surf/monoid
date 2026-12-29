@@ -248,9 +248,9 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       dui.job_tab = if mode == "chat-job-schedule-config" { 1 } else { 0 }
       open_job(src, r, "j-sched")
     }
-    "chat-stuck-unified-dialog" | "chat-stuck-unified-remote-dialog" => {
+    "chat-stuck-unified-dialog" | "chat-stuck-unified-remote-dialog" | "chat-stuck-jobs-leave-dialog" | "chat-stuck-jobs-move-dialog" | "chat-stuck-jobs-paused-dialog" => {
       sf::set_words(sfbase::fill)
-      sfpages::open_chat_stuck_switch_fixture(src, r)
+      sfpages::open_chat_stuck_switch_fixture(src, r, initial_job_mode=if mode == "chat-stuck-jobs-move-dialog" { "move" } else { "leave" })
     }
     _ => ()
   }
@@ -1315,6 +1315,8 @@ pub fn fixture_corner_modes() -> Array[String] {
     "player-failed", "player-opening", "player-video", "service", "service-restart", "service-sized", "service-stopped", "share-in",
     "share-in-files", "share-in-stations", "lock-checking", "lock-confirming", "lock-code", "lock-failed", "lock-finding", "lock-nocode",
     "lock-none", "lock-security", "lock-upgrade", "lock-waiting", "lock-wrong",
+    // (a device its organization keeps out: its network, the form, one turned down, one waiting; let in to read alone)
+    "device-off-network", "device-request", "device-expired", "device-revoked", "device-rejected", "device-pending", "device-unread", "chat-view-only",
     // (a web page left out of an upgraded workspace that nobody can approve there: its waiting page, its 安全)
     "lock-needs-app", "lock-needs-app-security", "lock-out", "lock-out-security",
     // (its person's own lock: none of their devices answering, 我的其它设备都不在了 offered; made their only trusted

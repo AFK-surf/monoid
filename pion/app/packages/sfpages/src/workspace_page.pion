@@ -167,14 +167,16 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
     // switch a workspace bound to a legacy still.fail origin over to monoid (`lock.switchToMonoid`), root owner only
     "l4es" =>
     sf::group_node(b, fn(g) {
-      g.box(fn(row) {
-        sf::link_row_node(row, fn() { sf::t("web-pages.settings.l4es.title") }, fn() {
-          ws_l4es_panel(core, signals::untracked(here), .Node(row))
-        }, lead=.LeadIcon("cpu"), value_wraps=true, value=fn() {
-          let name = settings::text(settings::field(view(), "l4es"), "org_name")
-          if name == "" { sf::t("web-pages.settings.l4es.unbound") } else { name }
-        })
-      }) |> ignore
+      g.show(fn() { ws_l4es_offered(view()) }, fn(sub) {
+        sub.box(fn(row) {
+          sf::link_row_node(row, fn() { sf::t("web-pages.settings.l4es.title") }, fn() {
+            ws_l4es_panel(core, signals::untracked(here), .Node(row))
+          }, lead=.LeadIcon("cpu"), value_wraps=true, value=fn() {
+            let name = settings::text(settings::field(view(), "l4es"), "org_name")
+            if name == "" { sf::t("web-pages.settings.l4es.unbound") } else { name }
+          })
+        }) |> ignore
+      }, loc="src/sfpages/workspace_page.pion@stillfail")
       g.box(fn(row) {
         sf::link_row_node(row, fn() { sf::t("web-pages.settings.provisionKeys.title") }, fn() {
           ws_provision_keys_panel(core, signals::untracked(here), .Node(row))

@@ -18,6 +18,7 @@ fn declared_read_wait(db : sql_db::Db, owner : TurnOwner, at : Int64) -> Unit {
     ("for", base_codec::json_str("fixture")),
     ("seconds", base_codec::json_int(900)),
   ])
+  owner.called(owner.active["chat:read"].queue)
   let result = post_state_at(db, owner, "chat:read", args, false, at, now_mono_ms=at)
   debug_assert(!(prop(result, "isError") is Bool(true)), base_codec::json_stringify(result))
   let row = declared_read_row(db)
@@ -111,7 +112,7 @@ fn declared_read_claude(w : World, steer : Bool, carried~ : Bool = false) -> Uni
   let row = declared_read_row(db)
   let state = text_column(row, "declared")
   let seconds = int_column(row, "wait_seconds")
-  let seq = int_column(row, "state_seq")
+  let since = int_column(row, "state_seq") > int_column(row, "read_seq")
   let recover = match db.first("SELECT 1 FROM session_recover_waits w JOIN session_awake_deadlines d ON d.session=w.session AND d.deadline=w.awake_deadline WHERE w.session='chat:read' AND w.awake_deadline=902000", []) {
     Ok(r) => r.is_some()
     Err(e) => panic(e.message)
@@ -122,9 +123,9 @@ fn declared_read_claude(w : World, steer : Bool, carried~ : Bool = false) -> Uni
   engine.close()
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
-  debug_assert(settled && seq == (if steer { 2L } else { 1L }) && text_column(row, "wait_for") == "fixture", "original turn settled once")
+  debug_assert(settled && since && text_column(row, "wait_for") == "fixture", "original turn settled once")
   debug_assert(kept && state == "waiting" && seconds == 900L && recover && timer,
-    "requesting lost wait: " + trace.join(",") + " seq=" + seq.to_string() + " declared=" + state + " seconds=" + seconds.to_string() + " timer=" + timer.to_string() + " recover=" + recover.to_string())
+    "requesting lost wait: " + trace.join(",") + " declared=" + state + " seconds=" + seconds.to_string() + " timer=" + timer.to_string() + " recover=" + recover.to_string())
 }
 
 test "declared read: Claude requesting after a tool preserves the wait through completion" (w : World) {
@@ -246,6 +247,7 @@ fn declared_read_delivery(w : World, letter : Bool, reverse : Bool = false) -> U
     debug_assert(matches_null(sql_db::row_val(cleared, "declared")) && matches_null(sql_db::row_val(cleared, "wait_seconds")))
   }
   let done = base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("finished"))])
+  owner.called(run.queue)
   let _ = post_state_at(db, owner, key, done, false, 1600L, now_mono_ms=1600L)
   debug_assert(handle_turn_read(db, owner, key, "t", at_ms=1600L) is Ok(true), "a duplicate may still wake the queue")
   debug_assert(text_column(declared_read_row(db), "declared") == "all_done" && stamp() == 1400L, "same input cannot cancel twice")

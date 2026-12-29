@@ -53,6 +53,41 @@ export type LoadIroh = () => Promise<{
 
 const end = '{"end":true}';
 class ShellError extends Error {}
+
+const IROH_ERROR_LABELS: readonly [RegExp, string][] = [
+  [/stream\s+reset\s+by\s+peer|reset\s+by\s+peer|stream\s+reset/i, "stream reset by peer"],
+  [/stopped\s+by\s+peer|stream\s+stopped/i, "stopped by peer"],
+  [/connection\s+lost/i, "connection lost"],
+  [/application\s+closed/i, "application closed"],
+  [/connection\s+closed/i, "connection closed"],
+  [/connection\s+refused|econnrefused/i, "connection refused"],
+  [/timed?\s*out|timeout|etimedout/i, "timed out"],
+  [/endpoint\s+closed/i, "endpoint closed"],
+  [/endpoint\s+unavailable/i, "endpoint unavailable"],
+  [/relay\s+unavailable/i, "relay unavailable"],
+  [/no\s+route|ehostunreach|enetunreach|unreachable/i, "no route"],
+  [/\bdns\b|enotfound|eai_again|failed\s+to\s+lookup/i, "dns error"],
+  [/\btls\b|certificate/i, "tls error"],
+  [/handshake/i, "handshake failed"],
+  [/0-?rtt/i, "0-rtt rejected"],
+  [/transport\s+reset/i, "transport reset"],
+];
+
+function classifyIrohError(raw: string): string {
+  for (const [pattern, label] of IROH_ERROR_LABELS) {
+    if (pattern.test(raw)) return label;
+  }
+  return "";
+}
+
+function formatIrohError(error: unknown, fallback: string): Error {
+  if (error instanceof ShellError) return error;
+  if (error instanceof Error) {
+    const label = classifyIrohError(error.message);
+    if (label) return new Error(`${fallback}: ${label}`);
+  }
+  return new Error(fallback);
+}
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new ShellError("no handle");
   return value;
@@ -137,7 +172,7 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
       }
       throw new ShellError("unsupported iroh operation");
     } catch (error) {
-      throw error instanceof ShellError ? error : new Error("iroh query failed");
+      throw formatIrohError(error, "iroh query failed");
     }
   }
 
@@ -393,7 +428,7 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
     ask,
     call(op: string, args: Args, body: Uint8Array | undefined, call: NetworkCall) {
       void operate(op, args, body, call).catch(error => {
-        call.fail(error instanceof ShellError ? error : new Error("iroh operation failed"));
+        call.fail(formatIrohError(error, "iroh operation failed"));
       });
     },
     shutdown() {

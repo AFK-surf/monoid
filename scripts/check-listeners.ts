@@ -106,6 +106,7 @@ type Value =
 
 /// The classes a source declares with a `listen(` method of their own (whose calls inside are read where they are).
 export function listenClasses(raw: string): string[] {
+  if (!/\bclass\b/.test(raw) || !/\blisten\b/.test(raw)) return [];
   const ts = typescript();
   const sf = ts.createSourceFile("x.ts", raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const out: string[] = [];
@@ -352,7 +353,7 @@ export function scanOther(file: string, raw: string): Hit[] {
 }
 
 export function scanFile(file: string, raw: string, ownClasses: ReadonlySet<string> = new Set()): Hit[] {
-  if (/\.(ts|tsx|js|mjs|cjs)$/.test(file)) return /listen|bind|serve|Server/.test(raw) ? scanTs(file, raw, ownClasses) : [];
+  if (/\.(ts|tsx|js|mjs|cjs)$/.test(file)) return /\b(?:listen|bind|serve|Server|WebSocketServer)\b/.test(raw) ? scanTs(file, raw, ownClasses) : [];
   if (file.endsWith(".rs")) return scanRust(file, raw);
   if (/\.(swift|c|h|m|mm|cc|cpp)$/.test(file)) return scanOther(file, raw);
   return [];
@@ -391,7 +392,7 @@ if (import.meta.main) {
   const hits: Hit[] = [];
   const texts = files.map((f) => [f, readFileSync(join(root, f))] as const).filter(([, b]) => !b.includes(0)).map(([f, b]) => [f, b.toString("utf8")] as const);
   // (TypeScript's parser only for the files that could hold such a call)
-  const ownClasses = new Set(texts.filter(([f, raw]) => /\.(ts|tsx|js|mjs|cjs)$/.test(f) && raw.includes("listen")).flatMap(([, raw]) => listenClasses(raw)));
+  const ownClasses = new Set(texts.filter(([f]) => /\.(ts|tsx|js|mjs|cjs)$/.test(f)).flatMap(([, raw]) => listenClasses(raw)));
   for (const [f, raw] of texts) hits.push(...scanFile(f, raw, ownClasses), ...scanTunnels(f, raw));
   for (const h of hits) console.log(`${h.file}:${h.line}: ${h.why}`);
   if (hits.length > 0) {

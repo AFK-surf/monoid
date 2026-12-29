@@ -17,6 +17,13 @@ fn js_must(ok : Bool, why : String) -> Unit {
   if !ok { panic(why) }
 }
 
+fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : String, name : String, command : String, cwd : String, carried : base_codec::Json, now : Int64, owner~ : Option[TurnOwner] = None) -> Result[String, String] {
+  match schedule_adopt_with_meta(db, jobs, session, name, command, cwd, carried, now, owner=owner) {
+    Ok((id, _, _)) => Ok(id)
+    Err(e) => Err(e)
+  }
+}
+
 fn js_tool(db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, dir : String, tool : String, args : Array[(String, base_codec::Json)], now : Int64) -> String {
   let ch : Channel[host_http::Reply] = Channel::new(1)
   match job_tool_with(now, fn(_p : Int) -> Bool { false }, db, jobs, schedule, RoomUses::new(), "live", tool, base_codec::json_obj(args), base_codec::json_int(1), host_http::Pending::waiting(ch)) {

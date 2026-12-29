@@ -755,7 +755,9 @@ test "L4ES workspace settings open a panel that begins connecting, with no token
   for case in page_cases {
     let (width, platform) = case
     let calls : Array[(String, codec::Json)] = []
-    let t = setting_tester(.Workspace, width, platform=platform, h=844.0, over=fn(src) { ws_changing(src, calls) })
+    let t = setting_tester(.Workspace, width, platform=platform, h=844.0, over=fn(src) {
+      ws_changing(src, calls, workspace=fn(v) { ws_said(v, "l4es_allowed", codec::Json::True) })
+    })
     t.tap_text("L4ES 算力")
     t.run_for(ui::move_most_ms)
     if !sf::presenting() { panic("the workspace row must open a panel") }
@@ -765,6 +767,22 @@ test "L4ES workspace settings open a panel that begins connecting, with no token
     let begun = collections::arr_filter(calls, fn(entry) { entry.0 == "workspace.connectL4es" })
     if begun.length() != 1 { panic("connecting must call the core once") }
     if settings::text(Some(begun[0].1), "workspace") != "ws1" { panic("connecting names the workspace") }
+    sf::presenters_reset()
+  }
+}
+
+test "ordinary personal workspace settings hide L4ES while keeping deployment keys and Monoid Garden" {
+  for case in page_cases {
+    let (width, platform) = case
+    let t = setting_tester(.Workspace, width, platform=platform, h=1200.0)
+    if t.find("L4ES 算力") is Some(_) { panic("ordinary personal workspace must hide L4ES row") }
+    if t.find("配置密钥") is None { panic("ordinary personal workspace must keep deployment keys row") }
+    if t.find("Monoid Garden") is None { panic("ordinary personal workspace must keep Monoid Garden row") }
+    sf::presenters_reset()
+
+    let tb = setting_tester(.Workspace, width, platform=platform, h=1200.0, mode="settings-workspace-l4es-bound")
+    if tb.find("L4ES 算力") is None { panic("bound workspace must show L4ES row") }
+    if tb.find("配置密钥") is None || tb.find("Monoid Garden") is None { panic("bound workspace must keep sibling rows") }
     sf::presenters_reset()
   }
 }

@@ -407,6 +407,16 @@ fn pv_is_view_id(s : String) -> Bool {
 pub fn plugin_tier_of_grant(key : String, params : Array[String]) -> String {
   match key {
     "ui.view" => if params.length() > 0 && params[0] == "message_card" { "Tier0Ephemeral" } else { "Tier1PureWorkspace" }
+    "ui.actions" => {
+      let mut mutating = false
+      for act in params {
+        if proto::ui_action_is_mutating(act) {
+          mutating = true
+          break
+        }
+      }
+      if mutating { "Tier2Networked" } else { "Tier1PureWorkspace" }
+    }
     "sched.hooks" | "kv" | "workspace.read" | "ui.file" => "Tier1PureWorkspace"
     "provider" => if params.length() > 0 && params[0] == "runtime" { "Tier2Networked" } else { "Tier1PureWorkspace" }
     "tool" | "hooks.events" | "sched.signal" | "net.http" | "net.ws" | "secret.inject" | "secret.signin" | "connect" | "ui.service" => "Tier2Networked"

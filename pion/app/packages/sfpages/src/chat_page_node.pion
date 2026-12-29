@@ -25,7 +25,8 @@ import "view"
 /// what is read told the core while `shows` (chat_read_node). `cover_to`: how tall what covers it comes to be, as
 /// chat_body_node takes it.
 pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips~ : sf::TipLayer, stint~ : () -> Int, shows~ : () -> Bool, visible? : () -> Bool, cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, on_stack? : () -> Bool, top_fade? : Double, prewarmer? : () -> ui::RichPrewarmer) -> Unit {
-  let cover = match cover { Some(v3) => v3, None => fn() { bar_foot } }
+  let bar_cover = match cover { Some(v3) => v3, None => fn() { bar_foot } }
+  let bar_cover_to = cover_to
   let room = match room { Some(v3) => v3, None => list_room }
   let foot = match foot { Some(v3) => v3, None => fn() { list_foot } }
   let foot_clear_extra = match foot_clear_extra { Some(v3) => v3, None => fn() { 0.0 } }
@@ -283,8 +284,16 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       })
       Option::None => ()
     }
-    b.pick(at_once=true, fn() { read.get() is Some(_) && sfbase::workspace_joined(src, ws) }, fn(o, loaded) {
-      guard loaded else {
+    // (and whether this device only reads the workspace, asked here with it: the line that says so binds nothing of its own
+    // anywhere else)
+    b.pick(at_once=true, fn() {
+      (read.get() is Some(_) && sfbase::workspace_joined(src, ws), sfbase::view_only_at(r.station))
+    }, fn(o, picked) {
+      // (the list's rows start under that line, view_only_note_node; elsewhere under the bar as it says it)
+      let lowered = fn(under : () -> Double) -> () -> Double { if picked.1 { fn() { under() + view_only_note_h(o, width) } } else { under } }
+      let cover = lowered(bar_cover)
+      let cover_to = collections::opt_map(bar_cover_to, lowered)
+      guard picked.0 else {
         let joined = signals::untracked(fn() { sfbase::workspace_joined(src, ws) })
         // (not in its workspace: why and what to do in the middle of the room, nothing waited for, nothing to write)
         if !joined {
@@ -429,6 +438,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
         }
       })
       |> ignore
+      if picked.1 { view_only_note_node(o, bar_cover, width) }
     }, loc="src/sfpages/chat_page_node.pion@stillfail")
   }, loc="src/sfpages/chat_page_node.pion@stillfail")
   .grow(.Is(1.0), loc="src/sfpages/chat_page_node.pion@stillfail")

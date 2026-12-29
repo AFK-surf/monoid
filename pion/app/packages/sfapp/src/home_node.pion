@@ -212,14 +212,16 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
     // the filter, and the archive in its menu: nothing to narrow or look back on with no station; on the board as on
     // the list (its menu the board's: 全部会话 or 我参与的 on it, 已隐藏 and 已归档 off it: home_filter_go). Before
     // `chats` arrives, fall back to the workspace's known station count so the filter button does not pop in late.
+    // (none of it either while the workspace's org keeps this device out)
     let keyed = fn() {
-      sfbase::board_on_now(src) ||
-      (match view() {
-        Some(v) => v.stations > 0
-        Option::None =>
-        chats_err() is Option::None &&
-        collections::opt_map(workspace(), fn(w) { sfbase::workspace_stations_hint(w.id) > 0 }).unwrap_or(false)
-      })
+      !collections::opt_map(workspace(), fn(w) { sfbase::workspace_device_out(w.id) }).unwrap_or(false) &&
+      (sfbase::board_on_now(src) ||
+        (match view() {
+          Some(v) => v.stations > 0
+          Option::None =>
+          chats_err() is Option::None &&
+          collections::opt_map(workspace(), fn(w) { sfbase::workspace_stations_hint(w.id) > 0 }).unwrap_or(false)
+      }))
     }
     let stations_said = fn() {
       match workspace() {

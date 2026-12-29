@@ -151,7 +151,7 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
       Some(w) => page_ready(src, w, page)
       Option::None => true
     }
-  }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false))
+  }, most=page_local_ms, made=fn(page) { covered_parked(src, narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false))
   // (a page pushed that waits for what it shows timed as a wait of the interaction that pushed it)
   sfbase::stack_waits_timed(v, src, fn(page) {
     match sfbase::workspace_in_view(src).0 {
@@ -441,7 +441,7 @@ fn narrow_made(src : sfbase::Source, page : sfbase::Page) -> Option[(String, (vi
 /// the connects', the vaults' and the workspace's lists, and Home under a chat each of the chats', each message parsed
 /// on the frame's thread while the page on top scrolled (sfapp_realsize's scroll_scale_test). Through the slide both
 /// pages are drawn whole. Replays of traces from before keep each held (`STILLFAIL_COVERED_PARK`).
-fn covered_parked(made : Option[(String, (view::View, () -> sfbase::Page, Option[sfbase::Page], () -> Int, Int) -> Unit)]) -> Option[(String, (view::View, () -> sfbase::Page, Option[sfbase::Page], () -> Int, Int) -> Unit)] {
+fn covered_parked(src : sfbase::Source, made : Option[(String, (view::View, () -> sfbase::Page, Option[sfbase::Page], () -> Int, Int) -> Unit)]) -> Option[(String, (view::View, () -> sfbase::Page, Option[sfbase::Page], () -> Int, Int) -> Unit)] {
   match made {
     Some((kind, f)) if (sfbase::covered_park_enabled.v)() =>
     Some(
@@ -449,6 +449,7 @@ fn covered_parked(made : Option[(String, (view::View, () -> sfbase::Page, Option
         kind,
         fn(outer : view::View, page : () -> sfbase::Page, under : Option[sfbase::Page], stint : () -> Int, serial : Int) {
           // nav_view keeps the outer page's holds while its entry stays on the stack.
+          let out = device_covers(src, page)
           let left_gen = signals::ref_new(0)
           outer.on_rest(fn() { left_gen.v += 1 }) |> ignore
           let stack_active = signals::signal(false)
@@ -483,9 +484,20 @@ fn covered_parked(made : Option[(String, (view::View, () -> sfbase::Page, Option
             stack_listeners.set(id, cb)
             fn() { stack_listeners.remove(id) }
           }
-          outer.each(fn() { if sfbase::app.nav.shows(serial) { [serial] } else { [] } }, fn(k) { k }, fn(m, _) {
+          // (what covers it while its org keeps this device out, its other row: no node of its own where nothing does)
+          let cover_key = -1 - serial
+          outer.each(fn() {
+            let shown = if sfbase::app.nav.shows(serial) { [serial] } else { [] }
+            if out() { shown.push(cover_key) }
+            shown
+          }, fn(k) { k }, fn(m, key) {
+            if key.untracked() == cover_key {
+              device_cover_node(m, src, serial)
+              return
+            }
             // (the whole of the page's room and no more, as the page is in it: what scrolls in it a window of it)
             m.grow(view::Live::Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").shrink(view::Live::Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").basis(view::Live::Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(view::Live::Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+            m.laid_nowhere(.By(out), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
             m.lends(sfbase::covered_park_lent, sfbase::CoveredPark::{ left_gen, on_active_stack: fn() {
               sfbase::app.nav.has_active_serial(serial) && !sfbase::app.nav.is_kept_left(serial)
             }, stack_active, on_stack_active }) |> ignore
@@ -494,8 +506,40 @@ fn covered_parked(made : Option[(String, (view::View, () -> sfbase::Page, Option
         },
       ),
     )
-    _ => made
+    Some((kind, f)) =>
+    Some((kind, fn(outer : view::View, page : () -> sfbase::Page, under : Option[sfbase::Page], stint : () -> Int, serial : Int) {
+      f(outer, page, under, stint, serial)
+      outer.show(at_once=true, device_covers(src, page), fn(c) { device_cover_node(c, src, serial) }, loc="src/sfapp/narrow_shell.pion@stillfail")
+    }))
+    Option::None => Option::None
   }
+}
+
+///|
+/// Whether the org of the workspace in view keeps this device out of page `page` of it (sfbase's device_out_of): the
+/// page kept as it is under what says so, laid out nowhere (none of it drawn, pressed or read out), and there again as
+/// the device is let in. Home says it in its own place (workspace_gate_node).
+fn device_covers(src : sfbase::Source, page : () -> sfbase::Page) -> () -> Bool {
+  fn() {
+    match sfbase::workspace_in_view(src).0 {
+      Some(w) if sfbase::workspace_device_out(w.id) => page() != .Home && sfbase::device_out_of(page(), w.id) is Some(_)
+      _ => false
+    }
+  }
+}
+
+///|
+/// What keeps this device out over a page of the stack, all of it, in `c`, under Home's top bar: its workspace switch and
+/// the settings' gear, the ways out.
+fn device_cover_node(c : view::View, src : sfbase::Source, serial : Int) -> Unit {
+  guard signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) is Some(w) else { return }
+  c.over(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/narrow_shell.pion@stillfail").presses(.Is(true)).focus_returns() |> ignore
+  workspace_gate_node(c, src, sfbase::settings_core(src, w), .Device)
+  c.box(fn(bar) {
+    bar.over(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail").lies_along(.Is(.Start), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+    home_top_bar_node(bar, src, sf::TipLayer::new(fn() { Option::None }), fn() { sfbase::workspace_in_view(src).0 }, fn() { Option::None }, bell=fn() { false }, shown=fn() { sfbase::app.nav.shows(serial) })
+  }, loc="src/sfapp/narrow_shell.pion@stillfail")
+  |> ignore
 }
 
 ///|

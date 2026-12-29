@@ -142,16 +142,32 @@ case "$PLATFORM" in
     ;;
 
   linux)
+    case "$(uname -m)" in
+      x86_64|amd64)  SHELL_TARGET="linux-x64" ;;
+      arm64|aarch64) SHELL_TARGET="linux-arm64" ;;
+      *) echo "build-stillfail.sh: unsupported Linux arch: $(uname -m)" >&2; exit 1 ;;
+    esac
+    work=$(mktemp -d "${TMPDIR:-/tmp}/stillfail-linux.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    rt_dir="${PION_RT_DIR:-$(dirname "$(readlink -f "$(command -v "$PIONC_BIN")")")/../share/pion/runtime}"
+    rt_src="${PION_RT_SRC:-$rt_dir/pion_rt.c}"
+    compiler="$REPO_ROOT/pion/station/scripts/ensure-pionc.sh"
+    CC="${CC:-cc}"
+    # shellcheck disable=SC2086 # CC is the compiler and its target flags.
+    PION_RT_SIMD_LIB=$(PION_RT_DIR="$(dirname "$rt_src")" sh "$compiler" --build-simd "$SHELL_TARGET" "$work" $CC)
+    if [ "$SHELL_TARGET" = linux-x64 ]; then
+      # shellcheck disable=SC2086
+      CC="$CC $(sh "$compiler" --linux-x64-cpu $CC)"
+    fi
+    export CC PION_RT_SIMD_LIB PION_NO_PREBUILT_STD_C=1
     if [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
       build_staticlib linux
       exit 0
     fi
-    ARCH="$(uname -m)"
-    case "$ARCH" in
-      x86_64|amd64)  SHELL_TARGET="linux-x64" ;;
-      arm64|aarch64) SHELL_TARGET="linux-arm64" ;;
-      *) echo "build-stillfail.sh: unsupported Linux arch: $ARCH" >&2; exit 1 ;;
-    esac
+    # In the standalone build pionc also links the main runtime itself.
+    export PION_RT_LIB="$work/pion_rt.o"
+    # shellcheck disable=SC2086
+    $CC -O3 -DPION_RT_WITH_MATH -DPION_RT_WITH_BUDGET_STUB -c "$rt_src" -o "$PION_RT_LIB"
     OUT="${OUT_ARG:-$OUT_ROOT/stillfail-linux}"
     mkdir -p "$(dirname "$OUT")"
     SHELL_DIR="$(resolve_shell_dir shell "$SHELL_TARGET")"
@@ -159,6 +175,9 @@ case "$PLATFORM" in
       "$PIONC_BIN" build $BUILD_MODE "$HOST_PKG" \
       -l stillfail_shell \
       -o "$OUT"
+    if [ "$SHELL_TARGET" = linux-x64 ]; then
+      sh "$compiler" --verify-linux-x64 "$OUT" "$PION_RT_LIB" "$PION_RT_SIMD_LIB"
+    fi
     echo "Built pure-Pion Linux client: $OUT (run with LD_LIBRARY_PATH=$SHELL_DIR)"
     ;;
 

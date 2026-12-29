@@ -285,3 +285,58 @@ test "json_canon_eq: deeply nested arrays and objects" {
   jce_check_eq(max_arr_parsed, max_arr, "max depth eq")
   jce_check_eq(max_arr_parsed, jce_nested_arr(JSON_PARSE_MAX_DEPTH, json_num(1.0)), "max depth neq")
 }
+
+test "json_canon_eq: match_json_string_at SROA fast path and slow path boundaries" {
+  // Unescaped quote, backslash, and every control byte 0x00..0x1F inside matching raw quotes must fail fast path.
+  for b in 0..<0x20 {
+    let ch = jce_byte_str(b)
+    for s in [ch, ch + "tail", "head" + ch, "head" + ch + "tail", ch + ch] {
+      jce_check_match(json_str(s), "\"" + s + "\"", "raw ctrl reject " + b.to_string())
+      jce_check_match(json_obj([(s, json_int(1))]), "{\"" + s + "\":1}", "raw ctrl key reject " + b.to_string())
+    }
+  }
+  for special in ["\"", "\\", "\"\"", "\\\\", "\\\"", "\"\\", "a\"b", "a\\b", "a\\", "\\a", "a\""] {
+    let j = json_str(special)
+    jce_check_match(j, "\"" + special + "\"", "raw unescaped special reject")
+    let canon = json_stringify(j)
+    jce_check_match(j, canon, "escaped special exact")
+    jce_check_match(j, canon.slice(0, canon.length() - 1), "escaped special trunc")
+    jce_check_match(j, canon + "\"", "escaped special extra quote")
+    jce_check_match(json_obj([(special, json_str(special))]), "{\"" + special + "\":\"" + special + "\"}", "raw special obj reject")
+  }
+  // Empty and boundary truncation cases.
+  for raw in ["", "\"", "\"\"", "\"a", "\"a\"", "\"a\"\"", "\"a\\\"\""] {
+    jce_check_match(json_str(""), raw, "empty str vs raw")
+    jce_check_match(json_str("a"), raw, "single char vs raw")
+  }
+  // Non-ASCII UTF-8 and decoded surrogate-pair emoji (4-byte UTF-8) plus U+FFFD replacement sequence.
+  let emoji_parsed = match json_parse("\"\\ud83d\\ude00-\\ud800-中文-Ω-é\"") {
+    JsonParseResult::Ok(v) => v
+    JsonParseResult::Err(e) => panic("emoji parse failed: " + e)
+  }
+  let emoji_canon = json_stringify(emoji_parsed)
+  jce_check_match(emoji_parsed, emoji_canon, "surrogate pair decoded exact")
+  jce_check_match(emoji_parsed, "\"\\ud83d\\ude00-\\ud800-中文-Ω-é\"", "surrogate pair raw escape mismatch")
+  jce_check_match(emoji_parsed, emoji_canon.slice(0, emoji_canon.length() - 1), "emoji trunc")
+  jce_check_match(emoji_parsed, emoji_canon + " ", "emoji trailing space")
+  // Long 64 KiB plain string: exact match, single-byte diffs, truncation, extra byte, and single escape at edges/mid.
+  let sb = StringBuilder::new()
+  for i in 0..<2048 {
+    sb.write_string("0123456789abcdefABCDEF_-./:;=+@#")
+    let _ = i
+  }
+  let long_s = sb.to_string()
+  let long_j = json_str(long_s)
+  let long_raw = "\"" + long_s + "\""
+  jce_check_match(long_j, long_raw, "long 64K exact")
+  jce_check_match(long_j, "\"X" + long_s.slice(1, long_s.length()) + "\"", "long 64K flip head")
+  jce_check_match(long_j, "\"" + long_s.slice(0, 32768) + "X" + long_s.slice(32769, long_s.length()) + "\"", "long 64K flip mid")
+  jce_check_match(long_j, "\"" + long_s.slice(0, long_s.length() - 1) + "X\"", "long 64K flip tail")
+  jce_check_match(long_j, long_raw.slice(0, long_raw.length() - 1), "long 64K missing quote")
+  jce_check_match(long_j, long_raw + "x", "long 64K trailing byte")
+  for pos_esc in ["\n" + long_s, long_s.slice(0, 32768) + "\n" + long_s.slice(32768, long_s.length()), long_s + "\n"] {
+    let ej = json_str(pos_esc)
+    jce_check_match(ej, json_stringify(ej), "long 64K escaped exact")
+    jce_check_match(ej, "\"" + pos_esc + "\"", "long 64K unescaped newline reject")
+  }
+}

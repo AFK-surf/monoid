@@ -96,6 +96,7 @@ pub struct StateWriteRetryJob {
   unposted_text : Bool
   // (run_changed.pion `posts_as`)
   run_as : Option[String]
+  asked : Int64
 }
 
 // (what it writes is stamped by the clock the actor writes the turns by, `hooks`'; its own deadline runs on the wall)
@@ -155,6 +156,7 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
       out_posted=Some(posted),
       unposted_text=self.unposted_text,
       run_as=self.run_as,
+      asked=self.asked,
     )
     wdb.close()
     match res {
@@ -172,8 +174,9 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
           // arms/cancels `owner.retries.mid_waits` and updates `progress_post`, falling back to direct send
           // only if the actor mailbox has already stopped.
           let is_posted = self.post && field(args, "withdraw") == ""
+          let said = if decl_seq > 0L { kind } else { "" }
           let held_id = if is_posted { self.held_id } else { "" }
-          if self.box.send(Request::StateWriteDone(self.session, self.turn_id, kind, raw_secs, is_watch, field(args, "withdraw") == "", is_posted, decl_seq, prog_seq, held_id, Some((self.done, rep)))) {
+          if self.box.send(Request::StateWriteDone(self.session, self.turn_id, said, raw_secs, is_watch, is_posted || said != "", is_posted, decl_seq, prog_seq, held_id, Some((self.done, rep)))) {
             // (what was said, told to the devices as the store wrote it: `post_state_core`'s thread change). The actor takes
             // one request a wake, so each sent has its own: one wake for both left the next request asked behind it.
             wake()
@@ -301,7 +304,8 @@ fn post_state_async(
     return Some(text_result("no active turn", true))
   }
   let unposted_text = !post && has_unposted_said(owner, key, turn_id)
-  match post_state_core(db, Some(owner), owner.data, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), try_now=true, expected_turn=turn_id, allow_sync_prep=false, unposted_text=unposted_text) {
+  let asked = call_of(owner, key)
+  match post_state_core(db, Some(owner), owner.data, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), try_now=true, expected_turn=turn_id, allow_sync_prep=false, unposted_text=unposted_text, asked~) {
     Ok(res) => Some(res)
     Err(why) if why == "SQLITE_BUSY" || why.starts_with("PENDING_PREP:") => {
       let job = StateWriteRetryJob::{
@@ -319,6 +323,7 @@ fn post_state_async(
         deadline_ms: 30000L,
         unposted_text: unposted_text,
         run_as: posts_as(owner, key),
+        asked,
       }
       if waits.submit(Job::StateWriteRetry(job, owner.hooks)) {
         return None
@@ -331,7 +336,7 @@ fn post_state_async(
 
 fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, now_ms : Int64, now_mono_ms : Int64 = -1L, places : Option[host_connects::Places] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
   let unposted_text = !post && match owner.active.get(key) { Some(r) => has_unposted_said(owner, key, r.turn); None => false }
-  match post_state_core(db, Some(owner), owner.data, key, args, post, now_ms, now_mono_ms=now_mono_ms, try_now=false, expected_turn="", allow_sync_prep=true, places=places, pre_staged=pre_staged, unposted_text=unposted_text) {
+  match post_state_core(db, Some(owner), owner.data, key, args, post, now_ms, now_mono_ms=now_mono_ms, try_now=false, expected_turn="", allow_sync_prep=true, places=places, pre_staged=pre_staged, unposted_text=unposted_text, asked=match pre_staged { Some(ps) => ps.asked; None => 0L }) {
     Ok(res) => res
     Err(why) => text_result(why, true)
   }
@@ -355,6 +360,8 @@ fn post_state_core(
   out_posted : Option[Array[base_codec::Json]] = None,
   unposted_text : Bool = false,
   run_as~ : Option[String] = None,
+  // (`says_state_in_tx`)
+  asked~ : Int64 = 0L,
 ) -> Result[base_codec::Json, String] {
   let posted_as = match owner_opt { Some(o) => posts_as(o,key); None => run_as }
   let sender = base_codec::json_str(key)
@@ -412,6 +419,7 @@ fn post_state_core(
         let mut number = base_codec::json_null()
         let mut stamp = base_codec::json_null()
         let mut offered = ""
+        let mut not_said = ""
         let mut post_tid = base_codec::json_null()
         let mut post_num = 0L
         let mut post_identity = ""
@@ -622,16 +630,16 @@ fn post_state_core(
         }
         if kind != "" {
           let turn_row = match turn { Some(r) => r; None => return Err(reject("no active turn")) }
-          let id = sql_db::row_val(turn_row, "id")
+          let id = text_column(turn_row, "id")
           if let Some(ps) = pre_staged {
             match ps.expected_turn {
-              TurnExpectation::ActiveTurn(exp) => if text_column(turn_row, "id") != exp {
+              TurnExpectation::ActiveTurn(exp) => if id != exp {
                 return Err(reject("turn already ended"))
               }
               TurnExpectation::NoActiveTurn => return Err(reject("no active turn"))
             }
           }
-          turn_box.push(text_column(turn_row, "id"))
+          turn_box.push(id)
           match about_target {
             Some(r) => { thread=sql_db::row_val(r,"thread"); number=sql_db::row_val(r,"n"); stamp=sql_db::row_val(r,"ts") }
             None if clear_about_null => {
@@ -641,34 +649,25 @@ fn post_state_core(
             }
             None => ()
           }
-          match t.first_outflow_session("UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=COALESCE(state_seq,0)+1,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL RETURNING state_seq,progress_seq",[base_codec::json_str(state),base_codec::json_str(why),wait_seconds,prop(args,"for"),prop(args,"watch"),thread,number,stamp,id], key)? {
-            Some(sr) => {
-              seq_box.push(match sql_db::row_val(sr, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
-              seq_box.push(match sql_db::row_val(sr, "progress_seq") { Num(d, _) => d.to_int64(); _ => 0L })
+          match says_state_in_tx(t, key, id, [base_codec::json_str(state),base_codec::json_str(why),wait_seconds,prop(args,"for"),prop(args,"watch"),thread,number,stamp], asked)? {
+            Stands(at, progress) => { seq_box.push(at); seq_box.push(progress) }
+            Over => return Err(reject("no active turn"))
+            other => {
+              not_said = other.why_not()
+              if post { seq_box.push(0L); seq_box.push(bump_turn_progress_seq_in_tx(t, id)?) }
             }
-            None => return Err(reject("no active turn"))
           }
-        } else if post {
-          match turn {
-            Some(r) => {
-              turn_box.push(text_column(r, "id"))
-              match t.first("UPDATE turns SET progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?1 AND ended_at IS NULL RETURNING progress_seq", [sql_db::row_val(r, "id")])? {
-                Some(sr) => {
-                  seq_box.push(0L)
-                  seq_box.push(match sql_db::row_val(sr, "progress_seq") { Num(d, _) => d.to_int64(); _ => 0L })
-                }
-                None => ()
-              }
-            }
-            None => ()
-          }
+        } else if post && turn is Some(r) {
+          turn_box.push(text_column(r, "id"))
+          seq_box.push(0L)
+          seq_box.push(bump_turn_progress_seq_in_tx(t, text_column(r, "id"))?)
         }
         if post {
           // (a title it gave told with what was posted, once committed: never from inside this transaction)
           let titled = post_titled(t, None, post_num, args)
           if titled.starts_with(TITLED_PREFIX) { posted.push(comma_thread_row(sql_db::int64_to_json(post_num))) }
-          Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." }) + titled + offered)
-        } else { Ok("Recorded state "+kind+".") }
+          Ok("Posted to "+to+ (if kind == "" { "." } else if not_said != "" { ", but state was not recorded: "+not_said } else { ", and recorded state "+kind+"." }) + titled + offered)
+        } else { Ok(if not_said != "" { "State not recorded: "+not_said } else { "Recorded state "+kind+"." }) }
       })
     }
     result = if try_now { station_store::try_now_db(db, run_tx) } else { run_tx() }
@@ -751,6 +750,7 @@ fn post_state_core(
       }
       let committed_seq = if seq_box.length() > 0 { seq_box[0] } else { 0L }
       let committed_prog_seq = if seq_box.length() > 1 { seq_box[1] } else { 0L }
+      let said = if committed_seq > 0L { kind } else { "" }
       let committed_turn = if turn_box.length() > 0 { turn_box[0] } else { expected_turn }
       match out_seq { Some(a) => { a.push(committed_seq); a.push(committed_prog_seq) }; None => () }
       let no_turn_staged = match pre_staged { Some(ps) => ps.expected_turn is TurnExpectation::NoActiveTurn; None => false }
@@ -765,12 +765,12 @@ fn post_state_core(
             owner,
             key,
             committed_turn,
-            kind,
+            said,
             raw_secs,
             is_watch,
             now_mono_ms,
-            !no_turn_staged && field(args, "withdraw") == "",
-            kind == "",
+            !no_turn_staged && field(args, "withdraw") == "" && (post || said != ""),
+            said == "",
             decl_seq=committed_seq,
             progress_seq=committed_prog_seq,
             db=Some(db),

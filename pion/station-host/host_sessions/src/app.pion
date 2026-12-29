@@ -75,9 +75,13 @@ fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication], 
   }
   let store = fn(gen : sessions_core::HubGen) -> Option[sessions_actors::StoreDb] {
     match gen.resources.db {
-      Some(db) => Some(sessions_actors::StoreDb::from_db(db, schedule_result=Some(fn(t : sql_db::Db, id : String, outcome : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
-        job_check_schedule_result(t, id, outcome, at, data)
-      })))
+      Some(db) => Some(sessions_actors::StoreDb::from_db(
+        db,
+        schedule_result=Some(fn(t : sql_db::Db, id : String, outcome : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+          job_check_schedule_result(t, id, outcome, at, data)
+        }),
+        turn_marked=Some(fn(t : sql_db::Db, turn : String, over : Bool) -> Result[Unit, sql_db::SqlError] { turn_marked_in_tx(t, turn, over) }),
+      ))
       None => None
     }
   }

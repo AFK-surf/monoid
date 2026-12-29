@@ -24,6 +24,30 @@ fn wire(op : Int, point : String, request : Array[String], data : Array[String],
   OpWire::{ op, point, request, optional, data }
 }
 
+/// Bounded window limits for `OP_UI_DATA` (`views.chat_list`): hosts deliver at most one
+/// dictionary-normalized window per call (with `page: {total, truncated, cursor}` metadata when a
+/// workspace holds more chats). `plugin_sdk` enforces both `CHAT_LIST_WINDOW_MAX_BYTES` (O(1) before
+/// parsing) and bounded parsing (`parse_json_bounded_array_kept`) that aborts immediately when
+/// top-level `chats` exceeds `CHAT_LIST_WINDOW_MAX_CHATS` so full 16 KiB worst-case payloads stay
+/// well under 10M fuel and oversized short-item floods abort below 500k fuel (normal views default
+/// to 2M fuel; `view_chat_list_demo` explicitly requests 10M fuel).
+///
+/// Normalized `OP_UI_DATA` schema:
+/// - `layout`: `{"width": Int, "height": Int, "compact": Bool}`
+/// - `policy`: `{"mineOnly": Bool, "canWrite": Bool}`
+/// - `page`: `{"total": Int, "truncated": Bool, "cursor": String?}`
+/// - `stations`: `[{"id": String, "name": String, "emoji"?: String, "icon"?: String}]`
+/// - `people`: `[{"id": String, "name": String}]`
+/// - `tags`: `[String]`
+/// - `folders`: `[{"id": String, "name": String}]`
+/// - `chats[]`: `{"k": String, "s": Int (-1 unassigned), "st": "need_human"|"working"|"waiting"|"watching"|"done",
+///   "p": [Int], "t": [Int], "ca": Int64, "at": Int64, "parent": String?, "u": Bool, "m": Bool,
+///   "pin": Bool, "f": String?, "title": String? (only with `workspaceRead: ["chats.title"]`, <=48B)}`
+pub let CHAT_LIST_WINDOW_MAX_CHATS : Int = 200
+pub let CHAT_LIST_WINDOW_MAX_BYTES : Int = 16384
+pub let CHAT_LIST_MAX_COLUMNS : Int = 16
+pub let CHAT_LIST_MAX_KEYS_PER_COLUMN : Int = 40
+
 /// Every operation of `monoid-plugin-v1` and its wire. (A function, not a package `let`, which a guest would build as
 /// it starts.)
 pub fn op_wires() -> Array[OpWire] {
@@ -53,6 +77,7 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_UI_INIT, "views.sidebar_applet", ["state", "hostApi", "capabilities", "nowMs"], [], optional=["locale"]),
     wire(OP_UI_EVENT, "views.sidebar_applet", ["event", "nowMs"], []),
     wire(OP_UI_RPC_REPLY, "views.sidebar_applet", ["reply", "nowMs"], []),
+    wire(OP_UI_DATA, "views.chat_list", ["rev", "chats", "state", "nowMs"], [], optional=["layout", "policy", "stations", "people", "tags", "folders", "selectedChat", "page"]),
     wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], [], optional=["wsConns"]),
     wire(OP_CONNECT_START, "connect", start, []),
     wire(OP_CONNECT_STOP, "connect", connect([]), []),
@@ -116,13 +141,31 @@ pub fn op_wire(op : Int) -> Option[OpWire] {
   None
 }
 
-/// The point operation `op` of `m` serves: its table's, but a connect operation of a plugin with no connect (a signal
-/// provider, started and told its timers as a connect is) serves `provider.signal`. "" where it serves none.
-pub fn op_point(m : Manifest, op : Int) -> String {
+/// The point operation `op` of `m` serves when invoked on a specific view `slot` (non-empty for UI views).
+pub fn op_point_for_slot(m : Manifest, op : Int, slot : String) -> String {
   match op_wire(op) {
     Some(w) =>
     if w.point == "connect" && m.contributes.connect.is_none() && m.contributes.provider == Some("signal") {
       "provider.signal"
+    } else if w.point == "views.sidebar_applet" {
+      if slot.length() > 0 {
+        "views." + slot
+      } else {
+        let mut only_slot = ""
+        let mut mixed = false
+        for v in m.contributes.views {
+          if only_slot.length() == 0 {
+            only_slot = v.slot
+          } else if only_slot != v.slot {
+            mixed = true
+          }
+        }
+        if !mixed && only_slot.length() > 0 {
+          "views." + only_slot
+        } else {
+          w.point
+        }
+      }
     } else {
       w.point
     }
@@ -130,12 +173,21 @@ pub fn op_point(m : Manifest, op : Int) -> String {
   }
 }
 
+/// The point operation `op` of `m` serves: its table's, but a connect operation of a plugin with no connect (a signal
+/// provider, started and told its timers as a connect is) serves `provider.signal`, and a single-slot view manifest
+/// resolves shared UI ops to `views.<slot>`. "" where it serves none.
+pub fn op_point(m : Manifest, op : Int) -> String {
+  op_point_for_slot(m, op, "")
+}
+
 /// What operations of class `cls` may do for `m` (its effective manifest) on this host, each a tag: `net.http`,
 /// `net.ws` (a connect's, a chat's or a speech-to-text session's own sockets alone), `secret.inject` (added to either, where a request of that class may carry
 /// one), `secret.signin` (a view's person may sign in with their own account), `timer`, `kv`, `kv.chat` (the calling chat's own store), `chat.wake` (the manifest's sentences for the chat's agent), `chat.show` (how the chat stands, for its member's app), `connect.message`, `sched.signal`, `ui.tree` and `ui.patch_state` (what a view's host draws),
 /// `stt.transcript` (what a speech-to-text session says it heard), and `workspace.read:<scope>` for each scope granted,
 /// to a hook alone (what reads the workspace: a chat's title under `chats.meta`). A tag is said only where the class may ask for the effect and the manifest grants what it needs.
-pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
+/// What operations of class `cls` may do for `m` (its effective manifest) on view `slot` (or across
+/// all contributed views when `slot` is `""`), each a tag.
+pub fn surface_capabilities_for_slot(m : Manifest, cls : OpClass, slot : String) -> Array[String] {
   let out : Array[String] = []
   let caps = m.capabilities
   let may = fn(e : Effect) -> Bool { effect_allowed_for(m, cls, e) }
@@ -200,24 +252,36 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
     out.push("ui.tree")
     out.push("ui.patch_state")
   }
-  if may(Effect::UiEmbed("service", "", "", "")) {
-    let mut has_main_page = false
-    for v in m.contributes.views {
+  let mut has_main_page = false
+  let mut has_chat_list = false
+  for v in m.contributes.views {
+    if slot.length() == 0 || v.slot == slot {
       if v.slot == "main_page" {
         has_main_page = true
       }
-    }
-    if has_main_page {
-      if caps.ui_services.length() > 0 {
-        out.push("ui.service")
-      }
-      if caps.ui_files.length() > 0 {
-        out.push("ui.file")
+      if v.slot == "chat_list" {
+        has_chat_list = true
       }
     }
   }
-  // (a hook alone is told of the workspace: a chat's title under `chats.meta`)
-  if cls == OpClass::Hook {
+  if may(Effect::UiEmbed("service", "", "", "")) && has_main_page {
+    if caps.ui_services.length() > 0 {
+      out.push("ui.service")
+    }
+    if caps.ui_files.length() > 0 {
+      out.push("ui.file")
+    }
+  }
+  if may(Effect::UiAction("", Json::Null)) && m.contributes.views.length() > 0 {
+    for act in caps.ui_actions {
+      out.push("ui.action:" + act)
+    }
+  }
+  if may(Effect::UiQuery(Json::Obj([]))) && has_chat_list {
+    out.push("ui.query")
+  }
+  // (a hook or a chat_list view is told of the workspace: e.g. chats.meta / stations.meta)
+  if cls == OpClass::Hook || (cls == OpClass::Ui && has_chat_list) {
     for w in caps.workspace_read {
       out.push("workspace.read:" + w)
     }
@@ -225,11 +289,21 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
   out
 }
 
-/// What a host speaking `supported` at `op`'s point tells `m` (its effective manifest) as it asks it: `hostApi` where
-/// the surface runs here at the version `m` says, then `capabilities` (`surface_capabilities`).
-pub fn handshake_fields(m : Manifest, op : Int, supported : Array[SurfaceApiSupport], allow_alpha : Bool) -> Array[(String, Json)] {
+pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
+  surface_capabilities_for_slot(m, cls, "")
+}
+
+/// What a host speaking `supported` at `op`'s point for view `slot` tells `m` (its effective manifest) as it asks it:
+/// `hostApi` where the surface runs here at the version `m` says, then `capabilities` (`surface_capabilities_for_slot`).
+pub fn handshake_fields_for_slot(
+  m : Manifest,
+  op : Int,
+  slot : String,
+  supported : Array[SurfaceApiSupport],
+  allow_alpha : Bool,
+) -> Array[(String, Json)] {
   let out : Array[(String, Json)] = []
-  let point = op_point(m, op)
+  let point = op_point_for_slot(m, op, slot)
   match check_surface_api(m, point, supported, allow_alpha) {
     ApiCompat::Compatible(v) =>
     match api_host_version(supported, Some(v)) {
@@ -239,11 +313,17 @@ pub fn handshake_fields(m : Manifest, op : Int, supported : Array[SurfaceApiSupp
     _ => ()
   }
   let caps : Array[Json] = []
-  for c in surface_capabilities(m, op_class(op)) {
+  for c in surface_capabilities_for_slot(m, op_class(op), slot) {
     caps.push(js(c))
   }
   out.push(("capabilities", Json::Arr(caps)))
   out
+}
+
+/// What a host speaking `supported` at `op`'s point tells `m` (its effective manifest) as it asks it: `hostApi` where
+/// the surface runs here at the version `m` says, then `capabilities` (`surface_capabilities`).
+pub fn handshake_fields(m : Manifest, op : Int, supported : Array[SurfaceApiSupport], allow_alpha : Bool) -> Array[(String, Json)] {
+  handshake_fields_for_slot(m, op, "", supported, allow_alpha)
 }
 
 /// Whether an `OP_RUNTIME_STEER` `Done` payload strictly confirms acceptance of the steer input.

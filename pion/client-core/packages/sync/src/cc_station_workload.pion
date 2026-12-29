@@ -522,7 +522,7 @@ fn ClientCore::fetch_station_workload(
             }
             let fallback = base_codec::json_obj([("unsupported", base_codec::json_bool(true))])
             let same = match self.station_workloads.get(k) {
-              Some(prev) => base_codec::json_stringify(prev) == base_codec::json_stringify(fallback)
+              Some(prev) => base_codec::json_stringify_equal(prev, fallback)
               None => false
             }
             if !same {
@@ -538,12 +538,12 @@ fn ClientCore::fetch_station_workload(
                     self.station_workloads_live.set(k, true)
                   }
                   self.note_workload_tag(k, workload_header_of(reply.headers, "etag"))
-                  let canon = base_codec::json_stringify(doc)
                   let same = match self.station_workloads.get(k) {
-                    Some(prev) => base_codec::json_stringify(prev) == canon
+                    Some(prev) => base_codec::json_stringify_equal(prev, doc)
                     None => false
                   }
                   if !same {
+                    let canon = base_codec::json_stringify(doc)
                     self.put_station_workload(station, from_ms, to_ms, step_ms, doc)
                     let wl_key = workload_mem_key_cc(from_ms, to_ms, step_ms)
                     let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {

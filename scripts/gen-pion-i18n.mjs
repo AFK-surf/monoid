@@ -9,10 +9,10 @@
 //   writes, and no file outgrows check-structure.mjs's limit (it fails a file past `CLIENT_CORE_MAX_LINES` lines),
 //   and every `station.json` and `station.refused.json` key with the words `client/i18n/notice-codes.json` says a notice with: a station's
 //   notice code may be of any of them, nested in another too (`client/i18n/notice-code.ts`). What that table says of
-//   each key is `station_codes_gen.pion` beside the catalog (`notice_code_class`). Every key a `tr(lang, "<key>", …)` / `tr_branded(lang, "<key>", …)` call names
+//   each key is `station_codes_gen.pion` beside the catalog (`notice_code_class`). Every key a `tr` / `tr1` / `tr2` / `tr_branded` call names
 //   must be in the catalog, and a key built by concatenation in such a call is refused: name each key whole (a table
 //   or a `match`), so scanning the sources finds every key said. A key whose words name still.fail (or `stillfail`)
-//   in any language is refused in a production plain `tr` call: it is said with `tr_branded`. `core_gate` (the
+//   in any language is refused in a production plain `tr` / `tr1` / `tr2` call: it is said with `tr_branded`. `core_gate` (the
 //   gate driver) names no keys.
 //
 // Neither flag: both. `--check`: exit 1 when a target is missing or differs from what would be generated.
@@ -248,9 +248,9 @@ function lex(src, file, strsOnly, say) {
   }
 }
 
-const TR_CALLS = new Set(["tr", "tr_branded"]);
+const TR_CALLS = new Set(["tr", "tr_branded", "tr1", "tr2"]);
 /// Matches every source with an identifier of `TR_CALLS`, and few others (one in a comment or a string).
-const NAMES_TR = /(?<![A-Za-z_])tr(?:_branded)?(?![A-Za-z0-9_])/;
+const NAMES_TR = /(?<![A-Za-z_])tr(?:_branded|[12])?(?![A-Za-z0-9_])/;
 const OPEN = new Set(["(", "[", "{"]);
 const CLOSE = new Set([")", "]", "}"]);
 
@@ -350,7 +350,7 @@ export function clientCoreKeys(catalog, sources) {
     const { literals, calls } = scanSource(src, path, catalog.parts);
     for (const c of calls) {
       if (c.key !== null && !has(c.key)) problems.push(`${path}:${c.line}: key ${c.key} is not in ${CATALOG_DIR}`);
-      else if (!test && c.key !== null && c.fn === "tr" && namesBrand(catalog, c.key)) {
+      else if (!test && c.key !== null && c.fn !== "tr_branded" && namesBrand(catalog, c.key)) {
         problems.push(`${path}:${c.line}: key ${c.key} names still.fail; say it with tr_branded(lang, key, cloud_origin)`);
       }
     }

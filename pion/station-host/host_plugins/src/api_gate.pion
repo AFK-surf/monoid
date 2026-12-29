@@ -62,9 +62,19 @@ pub fn api_refusal(m : proto::Manifest, point : String) -> String {
   }
 }
 
-/// Each surface of `m` this station runs and cannot run at the version `m` says.
+/// Each surface of `m` this station runs (or no host in this build ships) and cannot run at the version `m` says.
 pub fn api_issues(m : proto::Manifest) -> Array[proto::Issue] {
-  proto::plugin_api_issues(m, proto::station_api_points(), station_alpha_enabled())
+  let station_points = proto::station_api_points()
+  let out = proto::plugin_api_issues(m, station_points, station_alpha_enabled())
+  for p in proto::api_points_used(m) {
+    if !station_points.contains(p) && proto::api_supports_of(p).length() == 0 {
+      match proto::api_compat_issue(proto::check_point_api(m, p, station_alpha_enabled())) {
+        Some(i) => out.push(i)
+        None => ()
+      }
+    }
+  }
+  out
 }
 
 /// `api_issues` as `GET /plugins` says them: each its `path`, `code` and `message`.
@@ -77,13 +87,17 @@ pub fn api_issues_json(m : proto::Manifest) -> base_codec::Json {
 }
 
 /// Why an agent's package may not be asked to install here ("" : it may): every surface it contributes that this
-/// build knows is one this station runs (it has no view, which the app judges), and none runs at the version it says;
-/// a point this build does not know runs nowhere here, so a package of such points alone is not asked either.
+/// build knows is one this station runs (it has no shipped view, which the app judges), and none runs at the version
+/// it says; a point this build does not ship runs nowhere here, so a package of such points alone is not asked either.
 pub fn api_install_refusal(m : proto::Manifest) -> String {
+  let station_points = proto::station_api_points()
   let mut runs = 0
   for p in proto::api_points_used(m) {
-    if !proto::station_api_points().contains(p) {
-      return ""
+    if !station_points.contains(p) {
+      if proto::api_supports_of(p).length() > 0 {
+        return ""
+      }
+      continue
     }
     if api_refusal(m, p) == "" {
       runs = runs + 1

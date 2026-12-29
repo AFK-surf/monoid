@@ -181,6 +181,7 @@ test "refused accounts: an automatic handoff submitted off a spent subscription 
     fo_seed_session(store.db, "s-" + reason, "claude", "a", 0, "NULL", "opus")
     ss_keep_auto(store.db, "s-" + reason)
     hs_seed_connect(store.db, "c-" + reason, "a", "om_" + reason)
+    hs_message(store.db, "c-" + reason)
     for key in ["s-" + reason, "c-" + reason] {
       // ("plain": its ordinary subscription alone is spent)
       if reason != "plain" { refused_set(owner.failover.team_refused, key, [RefusedAccount::{ ids: ["team"], group: "gemini", until: HR_NOW + 60000L, told: HR_NOW }], HR_NOW) }
