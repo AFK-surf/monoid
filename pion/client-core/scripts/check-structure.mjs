@@ -3466,7 +3466,19 @@ function jsonStringifyEqCalls(text) {
         } else if (/^[A-Z]/.test(word)) {
           let pre = ws;
           while (pre >= 0 && /\s/.test(code[pre])) pre--;
-          if (pre >= 0 && code[pre] === ".") break;
+          if (pre >= 0 && code[pre] === ".") {
+            let rec = pre - 1;
+            while (rec >= 0 && /\s/.test(code[rec])) rec--;
+            const sameLineDot = rec >= 0 && !code.slice(rec + 1, pre).includes("\n");
+            let hasReceiver = false;
+            if (sameLineDot && /[A-Za-z0-9_\]\)]/.test(code[rec])) {
+              let rs = rec;
+              while (rs >= 0 && /[A-Za-z0-9_]/.test(code[rs])) rs--;
+              const rword = code.slice(rs + 1, rec + 1);
+              hasReceiver = !R27_GROUP_KEYWORDS.has(rword);
+            }
+            if (!hasReceiver) break;
+          }
         }
       }
       exprStart = gl;
@@ -4802,6 +4814,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(jsonStringifyEqCalls('0 == base_codec::json_stringify(j)\n. length()').length === 0, "rule 27: cross-line dot with space before method still continues");
     assert(jsonStringifyEqCalls('0 == base_codec::json_stringify(j)\n. // comment\nlength()').length === 0, "rule 27: cross-line dot with comment before method still continues");
     assert(jsonStringifyEqCalls('.Some\n(base_codec::json_stringify(j)) == expected').length === 0, "rule 27: leading-dot variant with next-line arg keeps parens");
+    assert(jsonStringifyEqCalls('return .Some\n(base_codec::json_stringify(j)) == expected').length === 0, "rule 27: leading-dot variant after keyword keeps parens");
+    assert(jsonStringifyEqCalls('row.Text\n(json_stringify(x)) == a').join() === "2", "rule 27: member access with receiver unwraps next-line grouping parens");
     assert(jsonStringifyEqCalls('guard (base_codec::json_stringify(j)) == raw else { return false }').join() === "1", "rule 27: guard unwraps outer grouping parens");
     assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n+ "1"').length === 0, "rule 27: cross-line + still continues");
   }

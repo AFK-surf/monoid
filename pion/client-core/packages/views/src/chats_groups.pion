@@ -1200,7 +1200,7 @@ fn ListReads::open_row(self : ListReads, db : sql::Sql, wq : store::ChatWindowQu
   let key = open_key_of(pg.open_station, pg.open_thread, pg.open_session)
   match (self.window, self.open_read) {
     (Some(w), Some(r)) if r.key == key && physical_equal(w, r.window) && physical_equal(db, r.db) && r.tag == f.tag &&
-    (r.guard_.is_current(db) || (r.guard_.same_db(db) && r.guard_.usable(db) && r.guard_.losses == db.soon_rollback_count() && key == open_key_of(self.open_chat_station, self.open_chat_thread, self.open_chat_session))) => return sql::SqlResult::Ok(r.row)
+    (r.guard_.is_current(db) || (r.guard_.same_epoch(db) && key == open_key_of(self.open_chat_station, self.open_chat_thread, self.open_chat_session))) => return sql::SqlResult::Ok(r.row)
     _ => ()
   }
   let g = store::DbGuard::new(if f.tag.is_some() { ["chat", "chat_tag"] } else { ["chat"] })

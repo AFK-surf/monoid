@@ -214,14 +214,6 @@ test "w223 ChatOpenHeld entry_max and preload: hot hit, write, soon_rollback, re
   db.set_read_only(false)
 
   // Symmetric independent SqliteShell collision on (db.id, gens, losses).
-  let (s2, core2, _) = w223_open_plain(rt, "w223-held-max-2")
-  w223_seed_thread(core2.db, W223_ST, th, 20)
-  w223_seed_entries(core2.db, W223_ST, th, 1, 20)
-  let h_col = ChatOpenHeld::new()
-  w223_must(w223_ok_int(held_entry_max_read(db, Some(h_col), W223_ST, th), "col db1") == 21, "col db1 max 21")
-  let g_col = h_col.entry_max[0].3
-  let g_probe = store::DbGuard::new(["entry"])
-  w223_must(g_probe.settle(core2.db) is store::DbSettle::Reset, "probe settled")
   // Align entry counts on db1 and db2 so even gens match (1 write each after open).
   let (sa, core_a, _) = w223_open_plain(rt, "w223-held-sym-a")
   let (sb, core_b, _) = w223_open_plain(rt, "w223-held-sym-b")
@@ -241,8 +233,6 @@ test "w223 ChatOpenHeld entry_max and preload: hot hit, write, soon_rollback, re
   w223_must(h_sym.last_entry_max(core_b.db, W223_ST, th).is_none(), "physical handle isolates entry_max")
   w223_must(w223_ok_int(held_entry_max_read(core_b.db, Some(h_sym), W223_ST, th), "sym b") == 9, "sym b reads 9")
   w223_must(h_sym.last_entry_max(core_b.db, W223_ST, th) == Some(9), "sym b hits before close")
-  // Suppress unused variable warning for g_col / g_probe.
-  w223_must(g_col.is_valid() && g_probe.is_valid(), "col probes valid")
 
   // Closed handles reject last_entry_max (both previously warm B and isolated A).
   core_a.stop()
@@ -254,9 +244,6 @@ test "w223 ChatOpenHeld entry_max and preload: hot hit, write, soon_rollback, re
   sa.dispose()
   sb.dispose()
 
-  core2.stop()
-  core2.db.close()
-  s2.dispose()
   core.stop()
   db.close()
   s.dispose()
@@ -1070,6 +1057,118 @@ test "w223 said_mine_step refuses reusing stale planned page on mid-read entry w
   let _ = rt.run_ready()
   let want_after = entries_path(9, TRead::After(7))
   w223_must(remote.asked.length() == 3 && remote.asked[2].1 == want_after, "next turn after thread update asked " + want_after + ", got: " + (if remote.asked.length() > 2 { remote.asked[2].1 } else { "none" }))
+
+  db_cell[0] = None
+  w223_drain_remote(rt, remote)
+  core.stop()
+  db.close()
+  sm.dispose()
+}
+
+test "w223 notice_entry_step on read-only handle runs entry_present only once" {
+  let rt = effect::Runtime::new()
+  let (s, core, remote) = w223_open_plain(rt, "w223-notice-ro")
+  let db = core.db
+  let th = 7
+  w223_seed_thread(db, W223_ST, th, 10)
+  w223_seed_entries(db, W223_ST, th, 1, 5)
+  let fence = (core.account_epoch, W223_WS, core.auth.workspace_auth_gen(W223_WS))
+  let present_sql = "SELECT 1 FROM entry WHERE station = ? AND thread = ? AND n = ?"
+  db.set_read_only(true)
+  let walk = core.entry_walk(W223_ST)
+  let at0 = s.ran.length()
+  let res = core.notice_entry_step(Some((1L, None)), W223_ST, th, Some(8), 8, fence, walk)
+  rt.tick()
+  let _ = rt.run_ready()
+  let present_hits = w223_ran_count(s, at0, present_sql)
+  w223_must(res.is_none() && remote.asked.length() == 1, "read-only notice_entry_step dispatched 1 GET")
+  w223_must(present_hits == 1, "read-only handle ran entry_present exactly once, got " + present_hits.to_string())
+  w223_must(walk.maximum.is_none(), "read-only handle did not populate walk.maximum")
+  db.set_read_only(false)
+  w223_drain_remote(rt, remote)
+  core.stop()
+  db.close()
+  s.dispose()
+}
+
+test "w223 said_mine_step detects entry_last and entry_top mid-read mutation before sync dispatch" {
+  let rt = effect::Runtime::new()
+  let sm = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sm, "w223-said-walk-mid")
+  let mode = [""]
+  let fired = [false]
+  let mutated = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let target_th = [7]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = sm.answer(op, args)
+      if mode[0] != "" && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        match (mode[0], db_cell[0]) {
+          ("max_insert", Some(d)) if q == w223_max_sql() => {
+            mode[0] = ""
+            fired[0] = true
+            if w223_ok_int(w223_insert_entry(d, W223_ST, target_th[0], 4, "four"), "mid max ins") == 1 {
+              mutated[0] = true
+            }
+          }
+          ("last_update", Some(d)) if q == w223_last_sql() => {
+            mode[0] = ""
+            fired[0] = true
+            match d.run("UPDATE thread SET last = 10 WHERE station = ? AND id = ?", params=[
+              base_codec::json_str(W223_ST),
+              base_codec::json_int(target_th[0]),
+            ]) {
+              sql::SqlResult::Ok(1) => mutated[0] = true
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let remote = ChStation::new()
+  let core = w223_open_core(rt, sh, sm, "w223-said-walk-mid", remote)
+  let db = core.db
+  db_cell[0] = Some(db)
+  let gen = core.auth.workspace_auth_gen(W223_WS)
+
+  // 1) Mutate entry inside entry_top (w223_max_sql): must defer instead of issuing stale Range(1, 4).
+  w223_seed_thread(db, W223_ST, 7, 7)
+  w223_seed_entries(db, W223_ST, 7, 5, 7)
+  db.row_caches.clear()
+  target_th[0] = 7
+  mode[0] = "max_insert"
+  fired[0] = false
+  mutated[0] = false
+  let r1 = core.said_mine_step(1L, W223_ST, 7, None, None, core.account_epoch, W223_WS, gen, core.entry_walk(W223_ST))
+  w223_must(fired[0] && mutated[0], "w223_max_sql insert fired")
+  w223_must(r1.is_none() && remote.asked.length() == 0, "entry_top mutation sent no sync request")
+  rt.tick()
+  let _ = rt.run_ready()
+  w223_must(remote.asked.length() == 1 && remote.asked[0].1 == "/threads/7/entries?from=1&to=3", "next turn replanned from=1&to=3, got: " + (if remote.asked.length() > 0 { remote.asked[0].1 } else { "none" }))
+
+  // 2) Mutate thread.last inside entry_last (w223_last_sql): must defer and next turn asks After(7).
+  w223_seed_thread(db, W223_ST, 8, 7)
+  w223_seed_entries(db, W223_ST, 8, 5, 7)
+  db.row_caches.clear()
+  target_th[0] = 8
+  mode[0] = "last_update"
+  fired[0] = false
+  mutated[0] = false
+  let r2 = core.said_mine_step(2L, W223_ST, 8, None, None, core.account_epoch, W223_WS, gen, core.entry_walk(W223_ST))
+  w223_must(fired[0] && mutated[0], "w223_last_sql update fired")
+  w223_must(r2.is_none() && remote.asked.length() == 1, "entry_last mutation sent no sync request")
+  rt.tick()
+  let _ = rt.run_ready()
+  let want_after = entries_path(8, TRead::After(7))
+  w223_must(remote.asked.length() == 2 && remote.asked[1].1 == want_after, "next turn replanned " + want_after + ", got: " + (if remote.asked.length() > 1 { remote.asked[1].1 } else { "none" }))
 
   db_cell[0] = None
   w223_drain_remote(rt, remote)

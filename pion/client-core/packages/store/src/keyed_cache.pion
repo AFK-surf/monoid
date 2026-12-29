@@ -58,6 +58,24 @@ pub fn DbGuard::same_db(self : DbGuard, db : sql::Sql) -> Bool {
   self.valid && self.db_id == db.id
 }
 
+pub fn DbGuard::same_epoch(self : DbGuard, db : sql::Sql) -> Bool {
+  self.same_db(db) && self.usable(db) && self.losses == db.soon_rollback_count()
+}
+
+pub fn DbGuard::gen_at(self : DbGuard, index : Int) -> Int64 {
+  if !self.valid || index < 0 || index >= self.gens.length() { return -1L }
+  self.gens[index]
+}
+
+/// Carry one tracked table generation forward across an accounted write while the handle, usability, and rollback epoch stand.
+pub fn DbGuard::carry(self : DbGuard, db : sql::Sql, index : Int, before : Int64, after : Int64) -> Bool {
+  if !self.same_epoch(db) || index < 0 || index >= self.gens.length() || self.gens[index] != before {
+    return false
+  }
+  self.gens[index] = after
+  true
+}
+
 pub fn DbGuard::matches_gens(self : DbGuard, db : sql::Sql, expected : Array[Int64]) -> Bool {
   if !self.usable(db) || expected.length() != self.tables.length() { return false }
   for i in 0..<self.tables.length() {

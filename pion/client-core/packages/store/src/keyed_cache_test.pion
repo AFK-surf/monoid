@@ -183,3 +183,90 @@ test "keyed cache: DbGuard::for_table projects single table and rejects out-of-r
   db2.close()
   m.dispose()
 }
+
+test "keyed cache: DbGuard::same_epoch, carry, and gen_at" {
+  let m1 = RowCacheMockDb::new()
+  let db = rc_open(m1)
+  let sh2 = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, _ : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(2))]))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db2 = match sql::Sql::open(sh2, "rc-epoch-2") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open db2 failed: " + e.message)
+  }
+  db2.verified_tables.set("station_fit", true)
+  let untrusted = rc_open(RowCacheMockDb::new(), trusted=false)
+  let untrusted2 = match sql::Sql::open(sh2, "rc-epoch-untrusted-2") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open untrusted2 failed: " + e.message)
+  }
+
+  // Unsettled guard: gen_at returns -1L, same_epoch and carry return false.
+  let g = DbGuard::new(["thread", "entry"])
+  rc_must(g.gen_at(0) == -1L && g.gen_at(-1) == -1L && g.gen_at(2) == -1L, "unsettled gen_at")
+  rc_must(!g.same_epoch(db) && !g.carry(db, 0, 0L, 1L), "unsettled same_epoch/carry")
+
+  // Settled multi-table guard: gen_at reads exact entries and rejects bounds; same_epoch tolerates table writes.
+  rc_must(g.settle(db) is DbSettle::Reset, "settle multi")
+  let g0 = g.gen_at(0)
+  let g1 = g.gen_at(1)
+  rc_must(g0 == g.gens[0] && g1 == g.gens[1] && g.gen_at(-1) == -1L && g.gen_at(2) == -1L, "settled gen_at bounds")
+  rc_must(g.same_epoch(db), "same_epoch true when settled")
+  let _ = unwrap_s(db.run("UPDATE entry SET n = n WHERE 0", []))
+  let g1_after = g1 + 1L
+  rc_must(g.same_epoch(db) && !g.is_current(db), "same_epoch survives entry write while is_current falls")
+
+  // carry rejects out-of-range indices and mismatched `before` without mutating.
+  rc_must(!g.carry(db, -1, g1, g1_after) && !g.carry(db, 2, g1, g1_after), "carry out of bounds")
+  rc_must(!g.carry(db, 1, g1 + 99L, g1_after) && g.gen_at(1) == g1, "carry wrong before keeps gen")
+  // carry advances only the requested index when same_epoch and `before` match.
+  rc_must(g.carry(db, 1, g1, g1_after) && g.gen_at(0) == g0 && g.gen_at(1) == g1_after && g.is_current(db), "carry updates index 1 only")
+
+  // Distinct db handle fails closed even with distinct sql.open id.
+  rc_must(!g.same_epoch(db2) && !g.carry(db2, 1, g1_after, g1_after + 1L) && g.gen_at(1) == g1_after, "other db handle")
+
+  // Read-only fails closed without mutating.
+  db.set_read_only(true)
+  rc_must(!g.same_epoch(db) && !g.carry(db, 1, g1_after, g1_after + 1L) && g.gen_at(1) == g1_after, "read-only fails")
+  db.set_read_only(false)
+  rc_must(g.same_epoch(db), "writable restores same_epoch")
+
+  // Untrusted handle rejected when require_trusted=true, allowed when require_trusted=false.
+  rc_must(!g.same_epoch(untrusted) && !g.carry(untrusted, 0, g0, g0 + 1L), "trusted rejects untrusted")
+  let gu = DbGuard::new(["entry"], require_trusted=false)
+  rc_must(gu.settle(untrusted) is DbSettle::Reset && gu.same_epoch(untrusted), "untrusted guard accepts writable untrusted")
+  rc_must(!gu.same_epoch(untrusted2) && !gu.carry(untrusted2, 0, gu.gen_at(0), gu.gen_at(0) + 1L), "untrusted guard rejects different handle")
+  let gu_before = gu.gen_at(0)
+  rc_must(gu.carry(untrusted, 0, gu_before, gu_before + 1L) && gu.gen_at(0) == gu_before + 1L, "untrusted carry works")
+  untrusted.set_read_only(true)
+  rc_must(!gu.same_epoch(untrusted) && !gu.carry(untrusted, 0, gu_before + 1L, gu_before + 2L), "untrusted read-only fails")
+  untrusted.set_read_only(false)
+
+  // Deferred rollback breaks same_epoch and carry.
+  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE account_doc SET id = id WHERE 0", [])
+  })
+  db.rollback_soon()
+  rc_must(!g.same_epoch(db) && !g.carry(db, 1, g1_after, g1_after + 1L) && g.gen_at(1) == g1_after, "rollback breaks same_epoch/carry")
+
+  // Re-settle, then clear and close checks.
+  rc_must(g.settle(db) is DbSettle::Reset && g.same_epoch(db), "resettle after rollback")
+  let g_cl = g.gen_at(0)
+  db.close()
+  rc_must(!g.same_epoch(db) && !g.carry(db, 0, g_cl, g_cl + 1L) && g.gen_at(0) == g_cl, "closed breaks same_epoch/carry")
+  g.clear()
+  rc_must(g.gen_at(0) == -1L && !g.same_epoch(db), "clear invalidates gen_at/same_epoch")
+
+  db2.close()
+  untrusted.close()
+  untrusted2.close()
+  m1.dispose()
+}

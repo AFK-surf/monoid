@@ -538,21 +538,20 @@ fn ClientCore::notice_entry_step(self : ClientCore, reply : Option[(Int64, Optio
   // During the first descent the indexed maximum is recorded after
   // the point miss. An unchanged guard proves that same miss.
   let mut checked_miss = false
-  let mut miss_db = self.db
+  let miss_db = self.db
   let miss_guard = store::DbGuard::new(["entry"], require_trusted=false)
   let mut miss_ok = false
   match (seq, walk.maximum) {
     (Some(_), Some((guard_, _))) if physical_equal(self.db, walk.db) && guard_.is_current(self.db) => ()
     (Some(n), _) => {
       checked_miss = true
-      miss_db = self.db
       miss_ok = miss_guard.settle(miss_db) is store::DbSettle::Reset
       if self.entry_present(st, th, n, n) != Some(false) { return answer(false) }
     }
     _ => ()
   }
   let top = match self.entry_top(st, th, walk) { Some(n) => n; None => return answer(false) }
-  if checked_miss && (!miss_ok || !physical_equal(miss_db, self.db) || !miss_guard.is_current(self.db)) {
+  if checked_miss && (!physical_equal(miss_db, self.db) || (miss_ok && !miss_guard.is_current(self.db))) {
     walk.maximum = None
     if !self.notice_stands(st, fence) || !self.entry_current(st, walk) { return answer(true) }
     match seq {
