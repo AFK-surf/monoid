@@ -1164,8 +1164,9 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     Some(old) => {
       let model = claude_retuned(spec,tui,old.signature,signed)
       if !fresh && (old.signature == signed || model is Some(_)) && !host_runtime::cancelled(old.stop) && !warm_runner_outlived(old, clock_now_ms(w)) {
+        let prev_told = owner.failover.stopped_told.get(key)
         let next = background_noted(owner,key,first,false,clock_now_ms(w))
-        if old.box.send(if model is Some(_) { WarmTurn::{ ..next, mar: model } } else { next }) {
+        if old.box.try_send(if model is Some(_) { WarmTurn::{ ..next, mar: model } } else { next }) {
           old.idle_at = -1L
           if model is Some(_) {
             old.signature = signed
@@ -1174,6 +1175,10 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
             if runner > 0 { match write_who(dir,old.id,runner,spec,signature,profile_id=profile_id) { Err(e) => io_eprintln(w,e); Ok(_) => () } }
           }
           return Ok(())
+        }
+        match prev_told {
+          Some(v) => owner.failover.stopped_told.set(key, v)
+          None => { let _ = owner.failover.stopped_told.remove(key) }
         }
       }
       host_runtime::cancel(old.stop)

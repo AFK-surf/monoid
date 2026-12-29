@@ -61,13 +61,13 @@ fn stkt_claim_and_lend(s : Sharing, t0 : Int64, slot_reply : host_runtime::WaitC
   let req = base_codec::json_obj([("method", base_codec::json_str("share.lend")), ("id", base_codec::json_str("sh-1"))])
   let lend_reply = host_mesh::Reply::{ queue: lend_q, token: 77L, wake: 0L }
   let gen = s.lending.gens.get("sh-1").unwrap_or(0)
-  s.ask("st-peer", Some("w1"), req, LendUp("p1", "st-peer", "sh-1", gen, rejected, lend_reply, false))
+  s.ask("st-peer", Some("w1"), req, LendUp("p1", "st-peer", "sh-1", gen, rejected, lend_reply, false, false, t0))
   (claim_tok, s.next, stkt_pop_reply(s.plane))
 }
 
 fn stkt_already_replied(s : Sharing, tok : Int64) -> Bool {
   match s.asks.get(tok) {
-    Some(LendUp(_, _, _, _, _, _, replied)) => replied
+    Some(LendUp(_, _, _, _, _, _, replied, _, _)) => replied
     _ => panic("missing LendUp tok")
   }
 }
@@ -223,4 +223,159 @@ test "slot timeout kept: <10m, unclean, rejected, claude, stale gen, and closed 
   debug_assert(sr6.try_recv() == Ok(Some(Err(HOST_DISABLED))), "closed host returns Err(HOST_DISABLED)")
   debug_assert(lq6.try_recv().is_err() && !stkt_already_replied(s6, lt6), "closed host must NOT UseKept")
   let _ = remove_tree_under_root(station_sys::tmpdir(), r6)
+}
+
+test "slot timeout kept: real borrow_lend late R1 Ok never rolls back newer R2 Ok or clears unclean" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  let deadline = t0 + SLOT_CLAIM_WAIT_MS
+
+  // Case 1: R1 timed out -> R2 Ok(3600s) writes disk -> late R1 Ok(2700s) must NOT overwrite disk or double-reply.
+  let (root1, home1, s1) = stkt_setup("stale-r1-ok", "agy")
+  stkt_write_agy_token(home1, "old-tok", deadline + KEEP_AGY_MS)
+  let sr1 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  s1.claim_borrowed_slot(t0, "p1", "s1", false, sr1)
+  let _ = stkt_pop_reply(s1.plane)
+  let q1 = host_mesh::ReplyQueue::new(4)
+  s1.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q1, token: 11L, wake: 0L })
+  let tok1 = s1.next
+  let req1 = stkt_pop_reply(s1.plane)
+  s1.slots_due(None, deadline)
+  debug_assert(sr1.try_recv() is Ok(Some(Ok(_))), "r1 slot fallback")
+  debug_assert(match q1.try_recv() { Ok(Some(r)) => r.result is Ok(_); _ => false }, "r1 early kept reply")
+  debug_assert(stkt_already_replied(s1, tok1), "r1 marked already_replied")
+
+  let q2 = host_mesh::ReplyQueue::new(4)
+  s1.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q2, token: 22L, wake: 0L })
+  let tok2 = s1.next
+  let req2 = stkt_pop_reply(s1.plane)
+  debug_assert(tok2 > tok1, "r2 has newer monotonic ask_tok")
+
+  let exp_new = deadline + 3600000L
+  req2.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("tok-3600s", exp_new), exp_new), None)))
+  s1.handle_heard(None, stkt_pop_heard(s1))
+  debug_assert(match q2.try_recv() { Ok(Some(r)) => r.result is Ok(_); _ => false }, "r2 replied once")
+  debug_assert(q2.try_recv().is_err(), "r2 no double reply")
+  match stkt_read_agy_token(home1) {
+    Some(txt) => debug_assert(txt.contains("tok-3600s"), "disk has newer R2 token")
+    None => panic("missing token after R2")
+  }
+
+  let exp_old = deadline + 2700000L
+  req1.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("tok-2700s", exp_old), exp_old), None)))
+  s1.handle_heard(None, stkt_pop_heard(s1))
+  debug_assert(q1.try_recv().is_err(), "r1 no double reply")
+  match stkt_read_agy_token(home1) {
+    Some(txt) => debug_assert(txt.contains("tok-3600s") && !txt.contains("tok-2700s"), "late R1 Ok rolled back newer R2 token on disk: " + txt)
+    None => panic("missing token after late R1")
+  }
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root1)
+
+  // Case 2: R1 timed out -> unclean set -> late R1 Ok must NOT write disk or clear unclean.
+  let (root2, home2, s2) = stkt_setup("unclean-late-ok", "agy")
+  stkt_write_agy_token(home2, "old-tok", deadline + KEEP_AGY_MS)
+  let sr2 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  s2.claim_borrowed_slot(t0, "p1", "s1", false, sr2)
+  let _ = stkt_pop_reply(s2.plane)
+  let qu = host_mesh::ReplyQueue::new(4)
+  s2.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: qu, token: 33L, wake: 0L })
+  let toku = s2.next
+  let requ = stkt_pop_reply(s2.plane)
+  s2.slots_due(None, deadline)
+  debug_assert(match qu.try_recv() { Ok(Some(r)) => r.result is Ok(_); _ => false }, "unclean case: early kept reply")
+  debug_assert(stkt_already_replied(s2, toku), "unclean case: already_replied")
+  s2.state.unclean.set("sh-1", true)
+  let fresh_exp = deadline + 3600000L
+  requ.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("should-not-write", fresh_exp), fresh_exp), None)))
+  s2.handle_heard(None, stkt_pop_heard(s2))
+  debug_assert(qu.try_recv().is_err(), "unclean case: no double reply")
+  debug_assert(s2.state.unclean.contains("sh-1"), "unclean must NOT be cleared by late already_replied Ok")
+  match stkt_read_agy_token(home2) {
+    Some(txt) => debug_assert(!txt.contains("should-not-write") && txt.contains("old-tok"), "late already_replied Ok must NOT overwrite disk while unclean")
+    None => panic("missing token in unclean case")
+  }
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root2)
+}
+
+test "slot claim answers: NOT_SHARED, NOT_THERE, moving, and unknown RPC all set fallback:true" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1700000000000L
+  let cases = [
+    ("not-shared", NOT_SHARED, "{\"ok\":true,\"fallback\":true}"),
+    ("not-there", NOT_THERE, "{\"ok\":true,\"fallback\":true}"),
+    ("moving", "the login is being moved to another pool machine", "{\"ok\":true,\"fallback\":true}"),
+    ("legacy", "unknown share request share.slotClaim", SLOT_LEGACY),
+  ]
+  for c in cases {
+    let (tag, err_msg, expect_raw) = c
+    let (root, _, s) = stkt_setup("claim-fb-" + tag, "agy")
+    let reply : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    s.claim_borrowed_slot(t0, "p1", "s1", false, reply)
+    let claim_tok = s.next
+    let _ = stkt_pop_reply(s.plane)
+    s.slot_claim_answered(None, claim_tok, Err(err_msg), false)
+    debug_assert(reply.try_recv() == Ok(Some(Ok(expect_raw))), tag + ": unexpected slot_claim_answered reply")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+}
+
+test "slot timeout kept: S1 timeout does not early-release later allowlist S2 LendUp while releasing paired S1 LendUp" (w : World) {
+  station_sys::set_world(w)
+  let t0 = sh_now(None)
+  let deadline = t0 + SLOT_CLAIM_WAIT_MS
+  let (root, home, s) = stkt_setup("cross-policy", "agy")
+  stkt_write_agy_token(home, "old-tok", deadline + KEEP_AGY_MS)
+
+  // S1 starts at t=0 with ordinary config (no allowlist) and a paired LendUp at t=0..100ms.
+  let sr1 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  s.claim_borrowed_slot(t0, "p1", "s1", false, sr1)
+  let _ = stkt_pop_reply(s.plane)
+  let q1 = host_mesh::ReplyQueue::new(4)
+  s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q1, token: 101L, wake: 0L })
+  let tok1 = s.next
+  let _ = stkt_pop_reply(s.plane)
+
+  // At t=2500ms, config flips to modelPolicy=allowlist and S2 starts slotClaim (closed=true) + borrow_lend.
+  let t2 = t0 + 2500L
+  let cfg_allow = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"agy\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"},\"modelPolicy\":\"allowlist\",\"models\":[\"gemini-4-neon\"],\"share\":{\"id\":\"sh-1\",\"host\":\"st-peer\",\"borrowed\":true,\"workspaces\":[\"w1\"]}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg_allow.to_bytes(), mode=384), "write allowlist config")
+  let sr2 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  s.claim_borrowed_slot(t2, "p1", "s2", false, sr2)
+  let _ = stkt_pop_reply(s.plane)
+  let q2 = host_mesh::ReplyQueue::new(4)
+  s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q2, token: 102L, wake: 0L })
+  let tok2 = s.next
+  let _ = stkt_pop_reply(s.plane)
+
+  // At t=3000ms S1 times out: S2 (allowlist + started 2.5s later) must NOT be early-released.
+  s.slots_due(None, deadline)
+  debug_assert(sr1.try_recv() is Ok(Some(Ok(_))), "s1 slot timed out open")
+  debug_assert(q2.try_recv().is_err() && !stkt_already_replied(s, tok2), "allowlist/later S2 LendUp must NOT be early-released")
+  let _ = tok1
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+
+  // Ordinary config: paired S1 LendUp started at t0+100ms releases normally at deadline, while S2 LendUp started at t0+501ms does not.
+  let (r_ord, h_ord, s_ord) = stkt_setup("paired-window", "agy")
+  stkt_write_agy_token(h_ord, "old-tok", deadline + KEEP_AGY_MS)
+  let sr_ord : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  s_ord.claim_borrowed_slot(t0, "p1", "s1", false, sr_ord)
+  let _ = stkt_pop_reply(s_ord.plane)
+  let req = base_codec::json_obj([("method", base_codec::json_str("share.lend")), ("id", base_codec::json_str("sh-1"))])
+  let lq_ok = host_mesh::ReplyQueue::new(4)
+  s_ord.ask("st-peer", Some("w1"), req, LendUp("p1", "st-peer", "sh-1", 0, false, host_mesh::Reply::{ queue: lq_ok, token: 201L, wake: 0L }, false, false, t0 + 100L))
+  let tok_ok = s_ord.next
+  let _ = stkt_pop_reply(s_ord.plane)
+  let lq_late = host_mesh::ReplyQueue::new(4)
+  s_ord.ask("st-peer", Some("w1"), req, LendUp("p1", "st-peer", "sh-1", 0, false, host_mesh::Reply::{ queue: lq_late, token: 202L, wake: 0L }, false, false, t0 + 501L))
+  let tok_late = s_ord.next
+  let _ = stkt_pop_reply(s_ord.plane)
+  let lq_closed = host_mesh::ReplyQueue::new(4)
+  s_ord.ask("st-peer", Some("w1"), req, LendUp("p1", "st-peer", "sh-1", 0, false, host_mesh::Reply::{ queue: lq_closed, token: 203L, wake: 0L }, false, true, t0))
+  let tok_closed = s_ord.next
+  let _ = stkt_pop_reply(s_ord.plane)
+  s_ord.slots_due(None, deadline)
+  debug_assert(match lq_ok.try_recv() { Ok(Some(r)) => r.result is Ok(_); _ => false } && stkt_already_replied(s_ord, tok_ok), "paired ordinary LendUp at +100ms releases")
+  debug_assert(lq_late.try_recv().is_err() && !stkt_already_replied(s_ord, tok_late), "later LendUp at +501ms must NOT release")
+  debug_assert(lq_closed.try_recv().is_err() && !stkt_already_replied(s_ord, tok_closed), "closed (allowlist at creation) LendUp at t0 must NOT release")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), r_ord)
 }

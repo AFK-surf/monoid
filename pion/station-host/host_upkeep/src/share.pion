@@ -137,7 +137,7 @@ enum Asked {
   Get(String,String,Int)
   // A lend for a process here: the profile, its host, share id and the copy's generation when asked, whether the one
   // before was refused.
-  LendUp(String,String,String,Int,Bool,host_mesh::Reply,Bool)
+  LendUp(String,String,String,Int,Bool,host_mesh::Reply,Bool,Bool,Int64)
   // The plane's word on the stations asked again before a login is lent (`share.lend`, a lend that waited).
   Fresh(Lending_)
   // This station's word on itself told (`share.autoChats`).
@@ -481,7 +481,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   self.pool_c.waiters.clear()
   for token in self.asks.keys() {
     match self.asks[token] {
-      LendUp(_,_,_,_,_,to,already_replied) => if !already_replied { to.tell(Err("station stopping")) }
+      LendUp(_,_,_,_,_,to,already_replied,_,_) => if !already_replied { to.tell(Err("station stopping")) }
       Fresh(Asked(req,_,_)) => req.answer(Err("station stopping"))
       Fresh(Waited(pl)) => pl.req.answer(Err("station stopping"))
       Borrow(_,_,_,_,_,reply) | BorrowPolicy(_,_,_,_,_,_,reply,_) => { let _ = reply.send(Err("station stopping")) }
@@ -909,20 +909,20 @@ fn Sharing::handle_heard(self : Sharing, w : Option[World], r : host_mesh::PeerR
       if reached {
         self.note_host_reachability_seq(asked_peer, false, started_seq)
       }
-      self.answered(w, a, r.result, r.unreached, refused=r.refused, started_seq=Some(started_seq), asked_peer=asked_peer, already_reached=reached)
+      self.answered(w, a, r.result, r.unreached, refused=r.refused, started_seq=Some(started_seq), asked_peer=asked_peer, already_reached=reached, ask_tok=r.token)
     }
     None => ()
   }
 }
 
-fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, refused~ : Bool = false, started_seq~ : Option[Int64] = None, asked_peer~ : String = "", already_reached~ : Bool = false) -> Unit {
+fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, refused~ : Bool = false, started_seq~ : Option[Int64] = None, asked_peer~ : String = "", already_reached~ : Bool = false, ask_tok~ : Int64 = 0L) -> Unit {
   let _ = asked_peer
   let reach_seq = started_seq.unwrap_or(self.slots.host_reach_seq)
   match asked {
-    LendUp(id,host,share,gen,rejected,to,already_replied) => {
+    LendUp(id,host,share,gen,rejected,to,already_replied,_,_) => {
       let stale_or_busy = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       let local_cancel = result.is_err() && !unreached && !refused
-      self.lent_here(w,id,host,share,gen,rejected,to,result,unreached,suppress_mark=stale_or_busy || local_cancel,already_replied=already_replied)
+      self.lent_here(w,id,host,share,gen,rejected,to,result,unreached,suppress_mark=stale_or_busy || local_cancel,already_replied=already_replied,ask_tok=ask_tok)
       return
     }
     Fresh(what) => { self.fresh(w,what,result); return }

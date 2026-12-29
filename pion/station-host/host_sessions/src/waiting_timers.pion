@@ -998,8 +998,9 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let prof_now = text_column(srow, "profile")
   let force_slot = asked || pinned_now || cap_admitted(db, key) == prof_now
   let ws_now = text_column(srow, "ws")
-  let skip_warm_agy = warm_agy_can_skip_lend(w, db, owner, srow, key, prof_now, rt, ws_now)
+  let warm_agy_reusable = warm_agy_can_skip_lend(w, db, owner, srow, key, prof_now, rt, ws_now)
   let slot_wait = owner.borrow.waits_slot(w, owner, key, prof_now, force_slot, ws=ws_now, model=text_column(srow, "model"))
+  let skip_warm_agy = warm_agy_reusable && (slot_wait || owner.borrow.has_confirmed_slot(key, prof_now))
   let slot_capped = owner.borrow.is_slot_capped(clock_now_ms(w), key, prof_now)
   let login_wait = if !skip_warm_agy && !slot_capped && (!slot_wait || borrows_login(profile_entry_json(w, owner.data, prof_now))) {
     owner.borrow.waits(w, owner, prof_now, rt, ws_now, local=false)

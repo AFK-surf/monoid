@@ -85,9 +85,11 @@ struct Lending {
   mut pre_renew_held : Bool
   // What the kept file says of `lent_active` (share_lent_kept.pion).
   lent_said : Map[String,Int64]
+  // Monotonic `ask_tok` of the newest `share.lend` `Ok` written to disk per share (guards late `already_replied` replies).
+  latest_lend_ok_tok : Map[String,Int64]
 }
 
-fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,keep_refused:Map::new(),gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new(),pre_renew_held:false,lent_said:Map::new()} }
+fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,keep_refused:Map::new(),gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new(),pre_renew_held:false,lent_said:Map::new(),latest_lend_ok_tok:Map::new()} }
 
 fn Lending::delay(self : Lending, now : Int64) -> Int64 {
   let mut best = if self.mar_due < 0L { -1L } else if self.mar_due > now { self.mar_due-now } else { 0L }
@@ -475,7 +477,7 @@ fn Sharing::borrow_lend(
           ("caps", model_policy_caps()), ("policyFingerprint", base_codec::json_str(policy_fingerprint(p)))]
         if rejected != "" { fields.push(("rejected",base_codec::json_str(rejected))) }
         let request = self.pool_decorate_request(base_codec::json_obj(fields), pick_as)
-        self.ask(host,Some(host_ws),request,LendUp(id,host,share,self.lending.gens.get(share).unwrap_or(0),rejected != "",to,false))
+        self.ask(host,Some(host_ws),request,LendUp(id,host,share,self.lending.gens.get(share).unwrap_or(0),rejected != "",to,false,jstr(p,"modelPolicy") != "",sh_now(w)))
         return
       }
       None => {
@@ -516,7 +518,7 @@ fn Sharing::borrow_lend(
     ("caps", model_policy_caps()), ("policyFingerprint", base_codec::json_str(policy_fingerprint(p)))]
   if rejected != "" { fields.push(("rejected",base_codec::json_str(rejected))) }
   let request = base_codec::json_obj(fields)
-  self.ask(host,Some(at),request,LendUp(id,host,share,self.lending.gens.get(share).unwrap_or(0),rejected != "",to,false))
+  self.ask(host,Some(at),request,LendUp(id,host,share,self.lending.gens.get(share).unwrap_or(0),rejected != "",to,false,jstr(p,"modelPolicy") != "",sh_now(w)))
 }
 
 // Whether a lend asked of `host` for copy `id` still stands: the copy kept, the same host, no lend generation since.
@@ -539,7 +541,7 @@ fn lend_workspace(ws : String, rosters : Rosters, serves : Array[String], theirs
   ""
 }
 
-fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, suppress_mark~ : Bool = false, already_replied~ : Bool = false) -> Unit {
+fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : String, share : String, gen : Int, rejected : Bool, to : host_mesh::Reply, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, suppress_mark~ : Bool = false, already_replied~ : Bool = false, ask_tok~ : Int64 = 0L) -> Unit {
   // (the copy as it is now: the same host's same share, nothing since that takes a lent login away, or nothing is used
   // of the answer; its host telling of it again, a new version, leaves the lend standing)
   let p = match borrowed_of(w,self.data,id) { Some((p,h,s)) if h == host && s == share && self.lend_stands(share,host,gen) => p; _ => { if !already_replied { to.tell(Err(self.not_lent(w))) }; return } }
@@ -547,6 +549,11 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
   let now = sh_now(w)
   match result {
     Ok(a) => {
+      if already_replied && (self.state.unclean.contains(share) || ask_tok < self.lending.latest_lend_ok_tok.get(share).unwrap_or(0L)) { return }
+      let note_ok = fn() -> Unit {
+        let prev = self.lending.latest_lend_ok_tok.get(share).unwrap_or(0L)
+        if ask_tok > prev { self.lending.latest_lend_ok_tok.set(share, ask_tok) }
+      }
       let got = a.json()
       match (jstr(got,"runtime"),jstr(p,"runtime")) {
         ("codex","codex") => {
@@ -558,16 +565,16 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
             if write_private(home+"/mar-codex.token",jstr(jget(got,"tokens"),"access_token")).is_err() { if !already_replied { to.tell(Err("Cannot update MAR login")) }; return }
           }
           match write_private(home + "/auth.json",base_codec::json_stringify(auth) + "\n") {
-            Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
+            Ok(_) => { note_ok(); if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
             Err(e) => if !already_replied { to.tell(Err(e)) }
           }
         }
         ("agy","agy") => match agy_lent_here(w,home,got) {
-          Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
+          Ok(_) => { note_ok(); if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
           Err(e) => if !already_replied { to.tell(Err(e)) }
         }
         ("vibe","vibe") => match vibe_lent_here(w,home,got) {
-          Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
+          Ok(_) => { note_ok(); if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
           Err(e) => if !already_replied { to.tell(Err(e)) }
         }
         ("claude","claude") => if !already_replied { to.tell(Ok(lent_told(got,fields=[("token",jget(got,"token"))]))) }
