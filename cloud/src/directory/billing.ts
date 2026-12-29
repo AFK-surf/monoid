@@ -54,7 +54,7 @@ export interface PendingCheckoutView {
 }
 
 export type ReserveCheckoutResult =
-  | { kind: "reserved"; attemptId: string; idempotencyKey: string }
+  | { kind: "reserved"; attemptId: string; leaseId: string; idempotencyKey: string }
   | { kind: "open"; pending: PendingCheckoutView };
 
 export interface BillingDeleteContext {
@@ -458,11 +458,12 @@ export class DirectoryBilling {
         return fail(409, "already_subscribed");
       }
       const attemptId = opts?.attemptId ?? crypto.randomUUID();
+      const leaseId = crypto.randomUUID();
       const idempotencyKey = opts?.idempotencyKey ?? `checkout:${env}:${sub}:${plan}:${interval}:${attemptId}`;
       this.#db.run(
         `INSERT INTO billing_pending_checkouts
-          (sub, env, plan, interval, price_id, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id)
-         VALUES (?, ?, ?, ?, ?, '', '', ?, ?, 'creating', ?, ?)`,
+          (sub, env, plan, interval, price_id, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id, lease_id)
+         VALUES (?, ?, ?, ?, ?, '', '', ?, ?, 'creating', ?, ?, ?)`,
         sub,
         env,
         plan,
@@ -472,8 +473,9 @@ export class DirectoryBilling {
         now + CREATING_LEASE_SEC,
         idempotencyKey,
         attemptId,
+        leaseId,
       );
-      return { kind: "reserved", attemptId, idempotencyKey };
+      return { kind: "reserved", attemptId, leaseId, idempotencyKey };
     });
   }
 
@@ -481,24 +483,26 @@ export class DirectoryBilling {
   finalizePendingCheckout(
     sub: string,
     env: BillingEnv,
-    pending: { attemptId: string; plan: PaidPlan; interval: "month" | "year"; priceId: string; sessionId: string; url: string; expiresAt: number },
+    pending: { attemptId: string; leaseId?: string; plan: PaidPlan; interval: "month" | "year"; priceId: string; sessionId: string; url: string; expiresAt: number },
   ): boolean {
     const now = nowSeconds();
+    const matchCol = pending.leaseId !== undefined ? "lease_id" : "attempt_id";
+    const matchVal = pending.leaseId ?? pending.attemptId;
     return this.#db.ctx.storage.transactionSync(() => {
       if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
       this.#pruneExpiredPendingTx(now);
       const current = this.#db.one(
         `SELECT 1 AS x FROM billing_pending_checkouts
-         WHERE sub = ? AND env = ? AND state = 'creating' AND attempt_id = ?`,
+         WHERE sub = ? AND env = ? AND state = 'creating' AND ${matchCol} = ?`,
         sub,
         env,
-        pending.attemptId,
+        matchVal,
       );
       if (!current) return false;
       this.#db.run(
         `UPDATE billing_pending_checkouts
          SET plan = ?, interval = ?, price_id = ?, session_id = ?, url = ?, created_at = ?, expires_at = ?, state = 'open'
-         WHERE sub = ? AND env = ? AND state = 'creating' AND attempt_id = ?`,
+         WHERE sub = ? AND env = ? AND state = 'creating' AND ${matchCol} = ?`,
         pending.plan,
         pending.interval,
         pending.priceId,
@@ -508,19 +512,20 @@ export class DirectoryBilling {
         pending.expiresAt,
         sub,
         env,
-        pending.attemptId,
+        matchVal,
       );
       return true;
     });
   }
 
-  /** Releases a `'creating'` reservation if Stripe Checkout session creation failed or was aborted. */
-  releasePendingCheckout(sub: string, env: BillingEnv, attemptId: string): void {
+  /** Releases a `'creating'` reservation if Stripe Checkout session creation failed or was aborted (matches `lease_id`). */
+  releasePendingCheckout(sub: string, env: BillingEnv, leaseId: string): void {
     this.#db.run(
-      "DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ? AND state = 'creating' AND attempt_id = ?",
+      "DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ? AND state = 'creating' AND (lease_id = ? OR (lease_id = '' AND attempt_id = ?))",
       sub,
       env,
-      attemptId,
+      leaseId,
+      leaseId,
     );
   }
 
@@ -600,6 +605,7 @@ export class DirectoryBilling {
     userEnv: BillingEnv | null;
     hasCustomer: boolean;
     activeInEnv: boolean;
+    hasAnyNonTerminal: boolean;
     subscription: BillingSubscriptionView | null;
     pendingCheckout: { attempt_id: string; plan: PaidPlan; interval: "month" | "year"; expires_at: number } | null;
   } {
@@ -609,6 +615,7 @@ export class DirectoryBilling {
     const target = env ?? userEnv ?? defaultBillingEnv(this.#db.env);
     const hasCustomer = env ? this.customer(sub, env) !== null : false;
     const activeInEnv = env ? this.hasBlockingSubscription(sub, env) : false;
+    const hasAnyNonTerminal = this.hasBlockingSubscriptionAnyEnv(sub) || this.hasUnexpiredPendingCheckoutAnyEnv(sub);
     const now = nowSeconds();
     const pendingRow = env
       ? this.#db.one(
@@ -656,7 +663,7 @@ export class DirectoryBilling {
           updated_at: row.updated_at as number,
         }
       : null;
-    return { caps, userEnv, hasCustomer, activeInEnv, subscription, pendingCheckout };
+    return { caps, userEnv, hasCustomer, activeInEnv, hasAnyNonTerminal, subscription, pendingCheckout };
   }
 
   /**

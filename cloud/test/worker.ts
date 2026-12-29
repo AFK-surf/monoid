@@ -1185,7 +1185,7 @@ export class Directory extends ProductionDirectory {
   /** Calls billing/delete methods inside the DO so tests receive the real `DirectoryError` status/code
    * instead of Miniflare 5's proxy bug that drops `MF-Op-Result-Type: Promise` when an RPC method throws. */
   async billingCallOutcome(
-    method: "deleteAccount" | "beginDeleteAccount" | "releaseDeleteAccount" | "createManaged" | "adminSetBillingEnv" | "billingReserveCheckout" | "billingSetCustomer" | "billingFinalizePendingCheckout",
+    method: "deleteAccount" | "beginDeleteAccount" | "renewDeleteAccount" | "releaseDeleteAccount" | "createManaged" | "adminSetBillingEnv" | "billingReserveCheckout" | "billingSetCustomer" | "billingFinalizePendingCheckout" | "billingReleasePendingCheckout",
     args: unknown[],
   ): Promise<{ ok: true } | { ok: false; status: number | null; error: string }> {
     try {
@@ -1195,6 +1195,24 @@ export class Directory extends ProductionDirectory {
       const e = error as { status?: number; code?: string; message?: string };
       return { ok: false, status: typeof e.status === "number" ? e.status : null, error: e.code ?? e.message ?? String(error) };
     }
+  }
+  /** Updates `users.deleting_lease_at` directly to simulate an expired 60s delete lease in fencing-token tests. */
+  setUserDeleteLeaseAt(sub: string, leaseAt: number): void {
+    this.ctx.storage.sql.exec("UPDATE users SET deleting_lease_at = ? WHERE sub = ?", leaseAt, sub);
+  }
+  /** Starts `createManaged` (incrementing `#creatingManaged`), then immediately calls `removeMember(targetSub, workspace, targetSub)` before it resolves. */
+  async raceRemoveMemberWithCreatingManaged(creatorSub: string, workspace: string, targetSub: string): Promise<{ ok: true } | { ok: false; status: number | null; error: string }> {
+    const creating = this.createManaged(creatorSub, workspace, "standard", "linux").catch(() => null);
+    let outcome: { ok: true } | { ok: false; status: number | null; error: string };
+    try {
+      await this.removeMember(targetSub, workspace, targetSub);
+      outcome = { ok: true };
+    } catch (error) {
+      const e = error as { status?: number; code?: string; message?: string };
+      outcome = { ok: false, status: typeof e.status === "number" ? e.status : null, error: e.code ?? e.message ?? String(error) };
+    }
+    await creating;
+    return outcome;
   }
   /** Reads `users.deleting_at`, `deleting_token`, and `deleting_lease_at` directly for delete-lease regression tests. */
   userDeleteState(sub: string): { deleting_at: number | null; deleting_token: string | null; deleting_lease_at: number | null } | null {

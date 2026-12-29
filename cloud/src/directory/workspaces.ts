@@ -6,6 +6,7 @@ import { allRelayUrls, MAX_RELAYS, parseRelays, relays, sameUrl, WAY_KINDS, ways
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceOrgRef, WorkspaceSummary, WorkspaceUiConfig, WorkspaceUiPolicy, WorkspaceView } from "../types";
 import { isWorkspaceL4esAllowed, managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
 import { readWorkspaceGarden } from "./garden";
+import { deletingInvariantOk, workspaceMembersWithDeleting } from "./members";
 import { activeProvisionKeys } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
@@ -402,21 +403,13 @@ export class DirectoryWorkspaces {
     }
   }
 
-  #hasDeletingSoloOwner(workspace: string): boolean {
-    if (this.#db.enterprise.workspaceOrgRefs([workspace]).has(workspace)) return false;
-    const members = this.#db.rows(
-      "SELECT u.deleting_at FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ?",
-      workspace,
-    );
-    return members.length === 1 && members[0]!.deleting_at !== null && members[0]!.deleting_at !== undefined;
-  }
-
   /** An account whose email was added to workspaces: a member of each from now on. */
   #joinAdded(sub: string, email: string): void {
     const address = email.toLowerCase();
     const candidates = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", address).flatMap((row) => {
       const ws = row.workspace as string;
-      if (this.#hasDeletingSoloOwner(ws)) return [];
+      const current = workspaceMembersWithDeleting(this.#db, ws);
+      if (!deletingInvariantOk(this.#db, this.#host, ws, [...current, { sub, role: "member", deleting_at: null }])) return [];
       const signed = this.#host.lockMembers(ws);
       // Under a linear lock, align first join with the signed lock role so stale `added.role` cannot diverge.
       const memberRole: Role = signed === null
@@ -430,7 +423,8 @@ export class DirectoryWorkspaces {
     this.#db.ctx.storage.transactionSync(() => {
       for (const entry of candidates) {
         const { workspace: ws, memberRole } = entry;
-        if (this.#hasDeletingSoloOwner(ws)) continue;
+        const current = workspaceMembersWithDeleting(this.#db, ws);
+        if (!deletingInvariantOk(this.#db, this.#host, ws, [...current, { sub, role: "member", deleting_at: null }])) continue;
         joined.push(entry);
         if (!this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", ws, sub)) newlyJoined.push(ws);
         this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", ws, sub, memberRole, nowSeconds());
@@ -483,14 +477,8 @@ export class DirectoryWorkspaces {
             if (signed !== null && signed.get(m.sub as string) !== role) continue;
             const owners = this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", workspace)!.n as number;
             if (m.role === "owner" && owners <= 1) continue;
-            if (m.role === "owner" && role !== "owner" && !this.#db.enterprise.workspaceOrgRefs([workspace]).has(workspace)) {
-              const otherOwners = this.#db.rows(
-                "SELECT u.deleting_at FROM members om LEFT JOIN users u ON u.sub = om.sub WHERE om.workspace = ? AND om.sub <> ? AND om.role = 'owner'",
-                workspace,
-                m.sub,
-              );
-              if (otherOwners.length === 1 && otherOwners[0]!.deleting_at !== null && otherOwners[0]!.deleting_at !== undefined) continue;
-            }
+            const after = workspaceMembersWithDeleting(this.#db, workspace).map((x) => (x.sub === m.sub ? { ...x, role } : x));
+            if (!deletingInvariantOk(this.#db, this.#host, workspace, after)) continue;
             if (!this.#canChangeRole(workspace, m.sub as string, role)) continue;
             this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, m.sub);
             // (the credentials it holds name its old role, as setRole's)

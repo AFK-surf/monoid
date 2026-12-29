@@ -497,12 +497,16 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.beginDeleteAccount(sub, token);
   }
 
+  renewDeleteAccount(sub: string, token: string): { ok: true } {
+    return this.#members.renewDeleteAccount(sub, token);
+  }
+
   releaseDeleteAccount(sub: string, token: string, keepDeletingLock: boolean): { ok: true } {
     return this.#members.releaseDeleteAccount(sub, token, keepDeletingLock);
   }
 
-  deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
-    return this.#members.deleteAccount(sub);
+  deleteAccount(sub: string, token?: string): Promise<{ appleTokens: string[] }> {
+    return this.#members.deleteAccount(sub, token);
   }
 
   // ── workspace locks ─────────────────────────────────────────────────────
@@ -928,13 +932,13 @@ export class CoreDirectory extends DurableObject<Env> {
   billingFinalizePendingCheckout(
     sub: string,
     env: BillingEnv,
-    pending: { attemptId: string; plan: PaidPlan; interval: "month" | "year"; priceId: string; sessionId: string; url: string; expiresAt: number },
+    pending: { attemptId: string; leaseId?: string; plan: PaidPlan; interval: "month" | "year"; priceId: string; sessionId: string; url: string; expiresAt: number },
   ): boolean {
     return this.#billing.finalizePendingCheckout(sub, env, pending);
   }
 
-  billingReleasePendingCheckout(sub: string, env: BillingEnv, attemptId: string): void {
-    this.#billing.releasePendingCheckout(sub, env, attemptId);
+  billingReleasePendingCheckout(sub: string, env: BillingEnv, leaseId: string): void {
+    this.#billing.releasePendingCheckout(sub, env, leaseId);
   }
 
   billingClearPendingCheckoutBySession(sub: string, env: BillingEnv, sessionId: string): void {
@@ -974,6 +978,7 @@ export class CoreDirectory extends DurableObject<Env> {
     userEnv: BillingEnv | null;
     hasCustomer: boolean;
     activeInEnv: boolean;
+    hasAnyNonTerminal: boolean;
     subscription: BillingSubscriptionView | null;
     pendingCheckout: { attempt_id: string; plan: PaidPlan; interval: "month" | "year"; expires_at: number } | null;
   } {

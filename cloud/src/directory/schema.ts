@@ -89,7 +89,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE TABLE IF NOT EXISTS billing_customers (sub TEXT NOT NULL, env TEXT NOT NULL, customer_id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (sub, env), UNIQUE (env, customer_id));
       CREATE TABLE IF NOT EXISTS billing_subscriptions (env TEXT NOT NULL, subscription_id TEXT NOT NULL, sub TEXT NOT NULL, customer_id TEXT NOT NULL, plan TEXT NOT NULL, interval TEXT NOT NULL, status TEXT NOT NULL, current_period_end INTEGER, cancel_at INTEGER, cancel_at_period_end INTEGER NOT NULL DEFAULT 0, ended_at INTEGER, updated_at INTEGER NOT NULL, sync_version INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (env, subscription_id));
       CREATE INDEX IF NOT EXISTS billing_subscriptions_by_sub ON billing_subscriptions (sub, status);
-      CREATE TABLE IF NOT EXISTS billing_pending_checkouts (sub TEXT NOT NULL, env TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'pro', interval TEXT NOT NULL, price_id TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL, url TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open', idempotency_key TEXT NOT NULL DEFAULT '', attempt_id TEXT NOT NULL DEFAULT '', PRIMARY KEY (sub, env));
+      CREATE TABLE IF NOT EXISTS billing_pending_checkouts (sub TEXT NOT NULL, env TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'pro', interval TEXT NOT NULL, price_id TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL, url TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open', idempotency_key TEXT NOT NULL DEFAULT '', attempt_id TEXT NOT NULL DEFAULT '', lease_id TEXT NOT NULL DEFAULT '', PRIMARY KEY (sub, env));
       CREATE TABLE IF NOT EXISTS billing_stripe_events (env TEXT NOT NULL, event_id TEXT NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY (env, event_id));
       CREATE INDEX IF NOT EXISTS billing_stripe_events_by_received ON billing_stripe_events (received_at);
     `);
@@ -125,6 +125,9 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   }
   if (!db.rows("PRAGMA table_info(billing_pending_checkouts)").some((r) => r.name === "price_id")) {
     db.run("ALTER TABLE billing_pending_checkouts ADD COLUMN price_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!db.rows("PRAGMA table_info(billing_pending_checkouts)").some((r) => r.name === "lease_id")) {
+    db.run("ALTER TABLE billing_pending_checkouts ADD COLUMN lease_id TEXT NOT NULL DEFAULT ''");
   }
   // Nor had invite codes the test channel to give with them (1), before they could.
   if (!db.rows("PRAGMA table_info(invite_codes)").some((r) => r.name === "beta")) db.run("ALTER TABLE invite_codes ADD COLUMN beta INTEGER");
