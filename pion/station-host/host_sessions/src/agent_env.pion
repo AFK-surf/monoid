@@ -702,77 +702,7 @@ pub fn profile_http_request(
   proxy_url~ : Option[String] = None,
   most~ : Int = 16 * 1024 * 1024,
 ) -> Result[(Int, String, String), String] {
-  if let Some(u) = proxy_url {
-    if !host_upkeep::pool_is_proxy_url(u) {
-      return Err("invalid egress proxy URL: " + host_upkeep::pool_redact_proxy_url(u))
-    }
-    return host_connects::http_request_cancel_proxy(
-      w,
-      stop,
-      method,
-      url,
-      headers,
-      body,
-      timeout_ms,
-      host_connects::HttpProxyMode::Proxy(u),
-      most~,
-    )
-  }
-  let raw_profile = if data != "" && profile_id != "" { profile_entry_json(w, data, profile_id) } else { base_codec::json_null() }
-  if data != "" && profile_id != "" {
-    let share_id = field(prop(raw_profile, "share"), "id")
-    let pool_borrowed = match raw_profile {
-      Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
-      _ => None
-    }
-    match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
-      host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
-        if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
-          return host_connects::http_request_cancel_proxy(
-            w,
-            stop,
-            method,
-            url,
-            headers,
-            body,
-            timeout_ms,
-            host_connects::HttpProxyMode::Proxy(upstream_url),
-            most~,
-          )
-        }
-      }
-      host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt, hosts) => {
-        if host_upkeep::pool_egress_url_matches_hosts(url, hosts) {
-          return host_connects::http_request_cancel_bound(
-            w,
-            stop,
-            method,
-            url,
-            headers,
-            body,
-            timeout_ms,
-            source_ip,
-            dns_opt.unwrap_or(""),
-            most~,
-          )
-        }
-      }
-      host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
-      host_upkeep::PoolEgressRoute::EgressCgroup(_) => return Err(host_upkeep::egress_cgroup_refusal(data))
-      host_upkeep::PoolEgressRoute::EgressDefault => ()
-    }
-  }
-  host_connects::http_request_cancel_proxy(
-    w,
-    stop,
-    method,
-    url,
-    headers,
-    body,
-    timeout_ms,
-    profile_proxy_mode_for_url(w, data, url, entry=raw_profile)?,
-    most~,
-  )
+  profile_http_request_with(w, stop, data, method, url, headers, body, timeout_ms, profile_id=profile_id, proxy_url=proxy_url, most=most)
 }
 
 /// `profile_http_request` as the account logic takes its transport: (method, url, headers, body) -> (status, body).

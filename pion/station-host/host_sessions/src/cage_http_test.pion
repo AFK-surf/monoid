@@ -1,0 +1,433 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_jobs"
+import "station_ops"
+import "station_sys"
+
+test "cage_http: clean env keeps allowlist and strips proxy and launch vars" {
+  let fake : Map[String, String] = Map::new()
+  fake.set("PATH", "/usr/bin:/bin")
+  fake.set("HOME", "/home/station")
+  fake.set("TZ", "Asia/Tokyo")
+  fake.set("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt")
+  fake.set("NODE_EXTRA_CA_CERTS", "/etc/ssl/extra.pem")
+  fake.set("HTTP_PROXY", "http://127.0.0.1:8080")
+  fake.set("HTTPS_PROXY", "http://127.0.0.1:8080")
+  fake.set("ALL_PROXY", "socks5://127.0.0.1:1080")
+  fake.set("NO_PROXY", "*")
+  fake.set("STILLFAIL_LAUNCH_SOCKET", "/run/old.sock")
+  fake.set("STILLFAIL_LAUNCH_KEY", "old-key")
+  fake.set("STILLFAIL_POOL_CGROUP_PATH", "/sys/fs/cgroup/old")
+  fake.set("SECRET_TOKEN", "should-not-leak")
+
+  let clean = cage_http_clean_env(env_reader=Some(fn(k : String) -> String { fake.get(k).unwrap_or("") }))
+  debug_assert(clean.get("PATH") == Some("/usr/bin:/bin"), "PATH kept")
+  debug_assert(clean.get("HOME") == Some("/home/station"), "HOME kept")
+  debug_assert(clean.get("TZ") == Some("Asia/Tokyo"), "TZ kept")
+  debug_assert(clean.get("SSL_CERT_FILE") == Some("/etc/ssl/certs/ca-certificates.crt"), "SSL_CERT_FILE kept")
+  debug_assert(clean.get("NODE_EXTRA_CA_CERTS") == Some("/etc/ssl/extra.pem"), "NODE_EXTRA_CA_CERTS kept")
+  for k in POOL_ALL_PROXY_ENV_KEYS {
+    debug_assert(!clean.contains(k), "proxy var stripped: " + k)
+  }
+  debug_assert(!clean.contains(POOL_LAUNCH_SOCKET_ENV_KEY), "STILLFAIL_LAUNCH_SOCKET stripped")
+  debug_assert(!clean.contains(POOL_LAUNCH_KEY_ENV_KEY), "STILLFAIL_LAUNCH_KEY stripped")
+  debug_assert(!clean.contains(POOL_CGROUP_ENV_KEY), "STILLFAIL_POOL_CGROUP_PATH stripped")
+  debug_assert(!clean.contains("SECRET_TOKEN"), "unrelated env stripped")
+}
+
+test "cage_http: profile_http_request routes launch_socket via cage_runner, fails closed, and respects hosts and os" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-cage-http-route-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir + "/share"), "mkdir share")
+  let sock = "/run/monoid-launch/spawn.sock"
+  let pool_json = "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{" +
+  "\"prof-cage\":{\"proxy_url\":\"http://u:p@127.0.0.1:1\",\"launch_socket\":\"" + sock + "\",\"hosts\":[\"api.anthropic.com\"]}," +
+  "\"prof-move\":{\"source_ip\":\"198.51.100.10\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"mv-0123456789abcdef\"}," +
+  "\"prof-bad\":{\"proxy_url\":\"http://u:p@127.0.0.1:1\",\"launch_socket\":\"/run/../bad.sock\"}" +
+  "}}\n"
+  debug_assert(station_sys::write_file_mode(dir + "/share/pool.json", pool_json.to_bytes(), 384), "write pool.json")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"profiles\":[]}\n".to_bytes(), 384), "write config.json")
+
+  let mut called = 0
+  let mut got_sock = ""
+  let mut got_key = ""
+  let mut got_url = ""
+  let runner = Some(fn(
+    _w : World,
+    _stop : host_runtime::CancelToken,
+    _data : String,
+    s : String,
+    k : String,
+    _method : String,
+    u : String,
+    _hdrs : Array[(String, String)],
+    _body : String,
+    _timeout_ms : Int,
+    _most : Int,
+  ) -> Result[(Int, String, String), String] {
+    called += 1
+    got_sock = s
+    got_key = k
+    got_url = u
+    Ok((200, "cage-ok", "\"et1\""))
+  })
+
+  // 1. Linux + matching host -> routes through cage_runner with default entry key
+  match profile_http_request_with(
+    w,
+    host_runtime::CancelToken::new(),
+    dir,
+    "POST",
+    "https://api.anthropic.com/v1/oauth/token",
+    [],
+    "k=v",
+    5000,
+    profile_id="prof-cage",
+    os_name="linux",
+    cage_runner=runner,
+  ) {
+    Ok((st, body, etag)) => debug_assert(st == 200 && body == "cage-ok" && etag == "\"et1\"", "cage response returned")
+    Err(e) => panic("expected cage success, got: " + e)
+  }
+  debug_assert(called == 1 && got_sock == sock && got_key == "prof-cage" && got_url == "https://api.anthropic.com/v1/oauth/token", "captured cage call")
+
+  // 2. Entry with explicit launch_key (move_accept.egress) -> passes mv-<hex> key
+  match profile_http_request_with(
+    w,
+    host_runtime::CancelToken::new(),
+    dir,
+    "GET",
+    "https://api.openai.com/v1/me",
+    [],
+    "",
+    5000,
+    profile_id="prof-move",
+    os_name="linux",
+    cage_runner=runner,
+  ) {
+    Ok((st, _, _)) => debug_assert(st == 200, "move entry cage ok")
+    Err(e) => panic("expected move entry cage ok, got: " + e)
+  }
+  debug_assert(called == 2 && got_key == "mv-0123456789abcdef", "explicit launch_key forwarded")
+
+  // 3. Active POOL_LOGIN_EGRESS_OVERRIDE with (launch_socket, launch_key) -> routes via lg-<hex>
+  host_upkeep::pool_login_egress_override_set(
+    dir,
+    "prof-cage",
+    "",
+    launch_socket=Some(sock),
+    launch_key=Some("lg-fedcba9876543210"),
+  )
+  match profile_http_request_with(
+    w,
+    host_runtime::CancelToken::new(),
+    dir,
+    "GET",
+    "https://api.anthropic.com/v1/usage",
+    [],
+    "",
+    5000,
+    profile_id="prof-cage",
+    os_name="linux",
+    cage_runner=runner,
+  ) {
+    Ok((st, _, _)) => debug_assert(st == 200, "override cage ok")
+    Err(e) => panic("expected override cage ok, got: " + e)
+  }
+  debug_assert(called == 3 && got_key == "lg-fedcba9876543210", "login override launch_key forwarded")
+  host_upkeep::pool_login_egress_override_clear(dir, "prof-cage")
+
+  // 4. Fail-closed when cage_runner returns Err (must NOT fall back to Proxy)
+  let fail_runner = Some(fn(
+    _w : World,
+    _stop : host_runtime::CancelToken,
+    _data : String,
+    _s : String,
+    _k : String,
+    _method : String,
+    _u : String,
+    _hdrs : Array[(String, String)],
+    _body : String,
+    _timeout_ms : Int,
+    _most : Int,
+  ) -> Result[(Int, String, String), String] {
+    Err("cage rpc refused")
+  })
+  match profile_http_request_with(
+    w,
+    host_runtime::CancelToken::new(),
+    dir,
+    "POST",
+    "https://api.anthropic.com/v1/oauth/token",
+    [],
+    "",
+    5000,
+    profile_id="prof-cage",
+    os_name="linux",
+    cage_runner=fail_runner,
+  ) {
+    Ok(_) => panic("cage failure must fail closed")
+    Err(e) => debug_assert(e == "cage rpc refused", "exact fail-closed error: " + e)
+  }
+
+  // 5. Fail-closed when launch_socket in pool.json is invalid (never downgrades to Proxy)
+  match profile_http_request_with(
+    w,
+    host_runtime::CancelToken::new(),
+    dir,
+    "GET",
+    "https://api.anthropic.com/v1/usage",
+    [],
+    "",
+    5000,
+    profile_id="prof-bad",
+    os_name="linux",
+    cage_runner=runner,
+  ) {
+    Ok(_) => panic("invalid launch_socket must fail closed")
+    Err(e) => debug_assert(e.contains("invalid launch_socket"), "invalid launch_socket error: " + e)
+  }
+  debug_assert(called == 3, "invalid launch_socket never invokes runner")
+
+  // 6. URL not matching hosts whitelist -> does NOT invoke cage_runner
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "tcp_listen for bypass check")
+  let port = tcp_local_port(w, lfd)
+  let mut direct_resp : Result[(Int, String, String), String] = Err("not run")
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let cfd = tcp_accept(w, lfd)
+      if cfd < 0 { return }
+      let _ = tcp_read(w, cfd, 4096)
+      let _ = tcp_write(w, cfd, "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndirect")
+      let _ = tcp_close(w, cfd)
+    })
+    direct_resp = profile_http_request_with(
+      w,
+      host_runtime::CancelToken::new(),
+      dir,
+      "GET",
+      "http://127.0.0.1:" + port.to_string() + "/local",
+      [],
+      "",
+      5000,
+      profile_id="prof-cage",
+      os_name="linux",
+      cage_runner=runner,
+    )
+  })
+  let _ = tcp_close(w, lfd)
+  match direct_resp {
+    Ok((st, body, _)) => debug_assert(st == 200 && body == "direct", "non-matching host takes default path")
+    Err(e) => panic("non-matching host failed: " + e)
+  }
+  debug_assert(called == 3, "non-matching host must NOT call cage_runner")
+
+  // 7. Non-Linux (darwin) does NOT invoke cage_runner even when launch_socket is configured
+  let darwin_res = profile_http_request_with(
+    w,
+    host_runtime::CancelToken::new(),
+    dir,
+    "GET",
+    "https://api.anthropic.com/v1/usage",
+    [],
+    "",
+    1000,
+    profile_id="prof-cage",
+    os_name="darwin",
+    cage_runner=runner,
+  )
+  debug_assert(darwin_res.is_err(), "darwin uses Proxy(127.0.0.1:1) which fails connect")
+  debug_assert(called == 3, "darwin must NOT call cage_runner")
+
+  host_upkeep::pool_login_egress_override_clear_all(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and cancellation" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-cage-http-spawn-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let env_set = cage_http_clean_env()
+
+  // 1. Success JSON response reading request from stdin
+  let ok_res = cage_http_run_spawn(
+    w,
+    host_runtime::CancelToken::new(),
+    ["/bin/sh", "-c", "cat >/dev/null; printf '{\"ok\":true,\"status\":202,\"body\":\"hello\",\"etag\":\"e9\"}\\n'"],
+    dir,
+    env_set,
+    "{\"method\":\"GET\",\"url\":\"http://127.0.0.1:1/x\"}",
+    5000,
+    65536,
+  )
+  match ok_res {
+    Ok((st, body, etag)) => debug_assert(st == 202 && body == "hello" && etag == "e9", "spawn ok response")
+    Err(e) => panic("expected spawn ok, got: " + e)
+  }
+
+  // 2. Explicit error JSON response
+  let err_res = cage_http_run_spawn(
+    w,
+    host_runtime::CancelToken::new(),
+    ["/bin/sh", "-c", "cat >/dev/null; printf '{\"ok\":false,\"error\":\"upstream refused\"}\\n'"],
+    dir,
+    env_set,
+    "{\"method\":\"GET\",\"url\":\"http://127.0.0.1:1/x\"}",
+    5000,
+    65536,
+  )
+  match err_res {
+    Ok(_) => panic("expected Err")
+    Err(e) => debug_assert(e == "upstream refused", "error string propagated: " + e)
+  }
+
+  // 3. Non-zero exit fails closed
+  let nz_res = cage_http_run_spawn(
+    w,
+    host_runtime::CancelToken::new(),
+    ["/bin/sh", "-c", "echo 'socket connect failed' >&2; exit 2"],
+    dir,
+    env_set,
+    "{}",
+    5000,
+    65536,
+  )
+  match nz_res {
+    Ok(_) => panic("non-zero exit must fail closed")
+    Err(e) => debug_assert(e.contains("code 2") && e.contains("socket connect failed"), "stderr included: " + e)
+  }
+
+  // 4. Invalid JSON stdout fails closed
+  let bad_json_res = cage_http_run_spawn(
+    w,
+    host_runtime::CancelToken::new(),
+    ["/bin/sh", "-c", "printf 'not-json\\n'"],
+    dir,
+    env_set,
+    "{}",
+    5000,
+    65536,
+  )
+  debug_assert(bad_json_res.is_err(), "invalid JSON must fail closed")
+
+  // 5. Cancellation kills helper tree promptly
+  let stop = host_runtime::CancelToken::new()
+  let mut cancel_res : Result[(Int, String, String), String] = Ok((0, "", ""))
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      sleep_ms(w, 60)
+      host_runtime::cancel(stop)
+    })
+    cancel_res = cage_http_run_spawn(
+      w,
+      stop,
+      ["/bin/sh", "-c", "sleep 30"],
+      dir,
+      env_set,
+      "{}",
+      10000,
+      65536,
+    )
+  })
+  match cancel_res {
+    Ok(_) => panic("cancelled helper must return Err")
+    Err(e) => debug_assert(e.contains("cancelled"), "expected cancelled error: " + e)
+  }
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cage_http: profile_logins save_settled_profile writes launch_socket override for fresh login" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-cage-fresh-ov-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir + "/share"), "mkdir share")
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"profiles\":[]}\n".to_bytes(), 384), "write config.json")
+  debug_assert(station_sys::write_file_mode(dir + "/share/pool.json", "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{}}\n".to_bytes(), 384), "write pool.json")
+
+  let logins = open_profile_logins(dir)
+  let sock = "/run/monoid-launch/spawn.sock"
+  let lkey = "lg-1122334455667788"
+  let p = plt_login("login-cage1", true, dir + "/homes/login-cage1", "done", 1L)
+  logins.login_egress_timezone.set(p.id, "Asia/Tokyo")
+  logins.login_launch_socket.set(p.id, sock)
+  logins.login_launch_key.set(p.id, lkey)
+
+  let dest = dir + "/homes/prof-new"
+  debug_assert(station_sys::mkdir_p(dest), "mkdir dest")
+  let made = base_codec::json_obj([
+    ("id", base_codec::json_str("prof-new")),
+    ("name", base_codec::json_str("prof-new")),
+    ("runtime", base_codec::json_str("claude")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("home", base_codec::json_str("homes/prof-new")),
+  ])
+  logins.save_settled_profile(w, p, "prof-new", dest, made, false)
+  debug_assert(p.created == Some("prof-new"), "profile created")
+  debug_assert(logins.login_launch_socket.get(p.id).is_none() && logins.login_launch_key.get(p.id).is_none(), "login maps cleared after settle")
+
+  // Verify POOL_LOGIN_EGRESS_OVERRIDE now serves (lkey, sock) for prof-new!
+  match host_upkeep::pool_egress_launch_socket_for(Some(w), dir, "prof-new", now_ms=1000L) {
+    Ok(Some((k, s))) => debug_assert(k == lkey && s == sock, "fresh login override serves launch_key and launch_socket")
+    Ok(None) => panic("expected Some from fresh login override, got None")
+    Err(e) => panic("expected Some from fresh login override, got Err: " + e)
+  }
+  debug_assert(host_upkeep::pool_egress_timezone_for(Some(w), dir, "prof-new", now_ms=1000L) == Some("Asia/Tokyo"), "timezone preserved in override")
+
+  host_upkeep::pool_login_egress_override_clear_all(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cage_http: pool_logins pool_end marks launch_socket-only override done or clears on failure" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-cage-relogin-ov-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir + "/share"), "mkdir share")
+  debug_assert(station_sys::write_file_mode(dir + "/share/pool.json", "{\"revision\":1,\"role\":\"pool\",\"account_egress\":{}}\n".to_bytes(), 384), "write pool.json")
+
+  let logins = open_profile_logins(dir)
+  let sock = "/run/monoid-launch/spawn.sock"
+  let lkey = "lg-aabbccddeeff0011"
+
+  // Simulate re-login with launch_socket + launch_key (and no egress_proxy_url)
+  host_upkeep::pool_login_egress_override_set(dir, "prof-re", "", launch_socket=Some(sock), launch_key=Some(lkey))
+  let p = plt_login("prof-re", false, dir + "/homes/prof-re", "done", 1L)
+  let entry = PoolLoginEntry::{
+    ..plt_entry("plg_re_1", p),
+    profile: "prof-re",
+    launch_socket: Some(sock),
+    launch_key: Some(lkey),
+  }
+  // Done -> marks override done (remains active until TTL or synced account_egress)
+  let done_snap = pool_snapshot_json("plg_re_1", "claude", "prof-re", "done", None, None, None, 100L, 200L, 0L)
+  logins.pool_end(entry, done_snap, keep=false)
+  let now = host_shim::wall_ms()
+  match host_upkeep::pool_egress_launch_socket_for(Some(w), dir, "prof-re", now_ms=now) {
+    Ok(Some((k, s))) => debug_assert(k == lkey && s == sock, "override stays active after done")
+    _ => panic("expected active override after done")
+  }
+  match host_upkeep::pool_egress_launch_socket_for(Some(w), dir, "prof-re", now_ms=now + host_upkeep::POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS + 1L) {
+    Ok(None) => ()
+    _ => panic("expected override to expire after TTL once marked done")
+  }
+
+  // Failed -> clears override immediately
+  host_upkeep::pool_login_egress_override_set(dir, "prof-re2", "", launch_socket=Some(sock), launch_key=Some(lkey))
+  let p2 = plt_login("prof-re2", false, dir + "/homes/prof-re2", "failed", 2L)
+  let entry2 = PoolLoginEntry::{
+    ..plt_entry("plg_re_2", p2),
+    profile: "prof-re2",
+    launch_socket: Some(sock),
+    launch_key: Some(lkey),
+  }
+  let fail_snap = pool_snapshot_json("plg_re_2", "claude", "prof-re2", "failed", None, None, Some("failed"), 100L, 200L, 0L)
+  logins.pool_end(entry2, fail_snap, keep=false)
+  match host_upkeep::pool_egress_launch_socket_for(Some(w), dir, "prof-re2", now_ms=now) {
+    Ok(None) => ()
+    _ => panic("expected override cleared on failed login")
+  }
+
+  host_upkeep::pool_login_egress_override_clear_all(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

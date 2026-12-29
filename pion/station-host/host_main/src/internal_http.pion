@@ -1,0 +1,186 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_shim"
+
+// Short-lived internal HTTP helper (`--internal-http`): reads one bounded JSON request from stdin,
+// performs the request with `HttpProxyMode::ExplicitDirect` (ignoring proxy env vars so traffic
+// inside `monoid-cage` goes directly through TCP/DNS for eBPF interception), and writes one JSON
+// response line to stdout.
+
+let INTERNAL_HTTP_STDIN_MAX : Int = 32 * 1024 * 1024
+let INTERNAL_HTTP_TIMEOUT_MIN : Int = 1
+let INTERNAL_HTTP_TIMEOUT_MAX : Int = 300000
+let INTERNAL_HTTP_TIMEOUT_DEFAULT : Int = 30000
+let INTERNAL_HTTP_MOST_MIN : Int = 1
+let INTERNAL_HTTP_MOST_MAX : Int = 67108864
+let INTERNAL_HTTP_MOST_DEFAULT : Int = 16777216
+
+struct InternalHttpReq {
+  method : String
+  url : String
+  headers : Array[(String, String)]
+  body : String
+  timeout_ms : Int
+  most : Int
+}
+
+fn internal_http_parse_int_range(v : Option[base_codec::Json], fallback : Int, min_v : Int, max_v : Int, name : String) -> Result[Int, String] {
+  match v {
+    None | Some(Null) => Ok(fallback)
+    Some(Num(n, _)) => {
+      let i = n.to_int()
+      if i.to_double() != n || i < min_v || i > max_v {
+        return Err(name + " must be an integer between " + min_v.to_string() + " and " + max_v.to_string())
+      }
+      Ok(i)
+    }
+    _ => Err(name + " must be an integer")
+  }
+}
+
+fn parse_internal_http_req(raw : String) -> Result[InternalHttpReq, String] {
+  let doc = match base_codec::json_parse(raw) {
+    Ok(Obj(f)) => base_codec::json_obj(f)
+    Ok(_) => return Err("request must be a JSON object")
+    Err(_) => return Err("invalid request JSON")
+  }
+  let method = match base_codec::json_get(doc, "method") {
+    Some(Str(s)) => {
+      let m = s.trim()
+      if m == "" || m.contains("\r") || m.contains("\n") || m.contains(" ") {
+        return Err("invalid HTTP method")
+      }
+      m
+    }
+    _ => return Err("method is required")
+  }
+  let url = match base_codec::json_get(doc, "url") {
+    Some(Str(s)) if (s.starts_with("http://") || s.starts_with("https://")) && !s.contains("\r") && !s.contains("\n") => s
+    _ => return Err("url must start with http:// or https://")
+  }
+  let headers : Array[(String, String)] = []
+  match base_codec::json_get(doc, "headers") {
+    None | Some(Null) => ()
+    Some(Arr(items)) => {
+      for item in items {
+        match item {
+          Arr(pair) if pair.length() == 2 => {
+            match (pair[0], pair[1]) {
+              (Str(k), Str(v)) => {
+                if k == "" || k.contains("\r") || k.contains("\n") || k.contains("\u{0}") || v.contains("\r") || v.contains("\n") || v.contains("\u{0}") {
+                  return Err("invalid HTTP header")
+                }
+                headers.push((k, v))
+              }
+              _ => return Err("each header must be a [name, value] string pair")
+            }
+          }
+          _ => return Err("each header must be a [name, value] pair")
+        }
+      }
+    }
+    _ => return Err("headers must be an array")
+  }
+  let body = match base_codec::json_get(doc, "body") {
+    None | Some(Null) => ""
+    Some(Str(s)) => s
+    _ => return Err("body must be a string")
+  }
+  let timeout_ms = internal_http_parse_int_range(
+    base_codec::json_get(doc, "timeout_ms"),
+    INTERNAL_HTTP_TIMEOUT_DEFAULT,
+    INTERNAL_HTTP_TIMEOUT_MIN,
+    INTERNAL_HTTP_TIMEOUT_MAX,
+    "timeout_ms",
+  )?
+  let most = internal_http_parse_int_range(
+    base_codec::json_get(doc, "most"),
+    INTERNAL_HTTP_MOST_DEFAULT,
+    INTERNAL_HTTP_MOST_MIN,
+    INTERNAL_HTTP_MOST_MAX,
+    "most",
+  )?
+  Ok(InternalHttpReq::{ method, url, headers, body, timeout_ms, most })
+}
+
+fn encode_internal_http_ok(status : Int, body : String, etag : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("status", base_codec::json_int(status)),
+    ("body", base_codec::json_str(body)),
+    ("etag", base_codec::json_str(etag)),
+  ]))
+}
+
+fn encode_internal_http_err(err : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("ok", base_codec::json_bool(false)),
+    ("error", base_codec::json_str(err)),
+  ]))
+}
+
+fn execute_internal_http_json(w : World, raw_json : String) -> String {
+  let req = match parse_internal_http_req(raw_json) {
+    Ok(r) => r
+    Err(e) => return encode_internal_http_err(e)
+  }
+  match host_connects::http_request_cancel_proxy(
+    w,
+    host_runtime::CancelToken::new(),
+    req.method,
+    req.url,
+    req.headers,
+    req.body,
+    req.timeout_ms,
+    host_connects::HttpProxyMode::ExplicitDirect,
+    most=req.most,
+  ) {
+    Ok((status, body, etag)) => encode_internal_http_ok(status, body, etag)
+    Err(e) => encode_internal_http_err(e)
+  }
+}
+
+fn read_internal_http_stdin_bounded(limit : Int) -> Result[String, String] {
+  if !host_shim::start("", true) {
+    return Err("failed to initialize stdin reader")
+  }
+  let chunks : Array[Bytes] = []
+  let mut total = 0
+  let mut overflow = false
+  while true {
+    match host_shim::wait(1000L) {
+      Some(host_shim::HostEvent::StdinData(b)) => {
+        if total + b.length() > limit {
+          overflow = true
+          break
+        }
+        chunks.push(b)
+        total = total + b.length()
+      }
+      Some(host_shim::HostEvent::StdinEof) => break
+      _ => ()
+    }
+  }
+  host_shim::stop()
+  if overflow {
+    return Err("internal-http request exceeds " + limit.to_string() + " bytes")
+  }
+  if total == 0 {
+    return Err("empty internal-http request")
+  }
+  let sb = StringBuilder::new()
+  for c in chunks {
+    for j in 0..<c.length() { sb.write_byte(c[j]) }
+  }
+  Ok(sb.to_string())
+}
+
+fn run_internal_http(w : World) -> Int {
+  let out = match read_internal_http_stdin_bounded(INTERNAL_HTTP_STDIN_MAX) {
+    Ok(raw) => execute_internal_http_json(w, raw)
+    Err(e) => encode_internal_http_err(e)
+  }
+  io_println(w, out)
+  0
+}

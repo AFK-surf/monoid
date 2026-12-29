@@ -130,17 +130,33 @@ pub let POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS : Int64 = 60000L
 struct PoolLoginEgressOverride {
   proxy_url : String
   timezone : Option[String]
+  launch_socket : Option[String]
+  launch_key : Option[String]
   prev_config_url : String
   mut done : Bool
   mut finished_at_ms : Int64
 }
 
 let POOL_EGRESS_LIVE : Mutex[Map[String, String]] = Mutex::new(Map::new())
-// Temporary per-profile `proxy_url` override active during fresh-login / re-login (takes priority over stale `account_egress`).
+// Temporary per-profile `proxy_url` / `launch_socket` override active during fresh-login / re-login (takes priority over stale `account_egress`).
 let POOL_LOGIN_EGRESS_OVERRIDE : Mutex[Map[String, Map[String, PoolLoginEgressOverride]]] = Mutex::new(Map::new())
 
-pub fn pool_login_egress_override_set(data : String, profile_id : String, proxy_url : String, timezone~ : Option[String] = None) -> Unit {
-  if data == "" || profile_id == "" || !pool_is_proxy_url(proxy_url) { return }
+pub fn pool_login_egress_override_set(
+  data : String,
+  profile_id : String,
+  proxy_url : String,
+  timezone~ : Option[String] = None,
+  launch_socket~ : Option[String] = None,
+  launch_key~ : Option[String] = None,
+) -> Unit {
+  if data == "" || profile_id == "" { return }
+  let (ls_opt, lk_opt) : (Option[String], Option[String]) = match (launch_socket, launch_key) {
+    (Some(sock), Some(lkey)) if pool_is_launch_socket(sock) && pl_is_id(lkey, true) && lkey.length() <= 128 => (Some(sock), Some(lkey))
+    _ => (None, None)
+  }
+  let valid_proxy = pool_is_proxy_url(proxy_url)
+  if !valid_proxy && ls_opt.is_none() { return }
+  let stored_proxy = if valid_proxy { proxy_url } else { "" }
   let tz_opt : Option[String] = match timezone {
     Some(raw) => {
       let trimmed = raw.trim()
@@ -166,7 +182,18 @@ pub fn pool_login_egress_override_set(data : String, profile_id : String, proxy_
         m
       }
     }
-    inner.set(profile_id, PoolLoginEgressOverride::{ proxy_url, timezone: tz_opt, prev_config_url, done: false, finished_at_ms: -1L })
+    inner.set(
+      profile_id,
+      PoolLoginEgressOverride::{
+        proxy_url: stored_proxy,
+        timezone: tz_opt,
+        launch_socket: ls_opt,
+        launch_key: lk_opt,
+        prev_config_url,
+        done: false,
+        finished_at_ms: -1L,
+      },
+    )
   })
 }
 
@@ -205,7 +232,7 @@ pub fn pool_login_egress_override_clear_all(data : String) -> Unit {
   POOL_LOGIN_EGRESS_OVERRIDE.with_lock(fn(outer) { let _ = outer.remove(data) })
 }
 
-fn pool_login_egress_override_entry(data : String, key : String, now_ms : Int64) -> Option[(String, Option[String])] {
+fn pool_login_egress_override_full(data : String, key : String, now_ms : Int64) -> Option[(String, Option[String], Option[String], Option[String])] {
   if data == "" || key == "" { return None }
   POOL_LOGIN_EGRESS_OVERRIDE.with_lock(fn(outer) {
     match outer.get(data) {
@@ -216,7 +243,7 @@ fn pool_login_egress_override_entry(data : String, key : String, now_ms : Int64)
             if inner.length() == 0 { let _ = outer.remove(data) }
             None
           } else {
-            Some((entry.proxy_url, entry.timezone))
+            Some((entry.proxy_url, entry.timezone, entry.launch_socket, entry.launch_key))
           }
         }
         None => None
@@ -224,6 +251,13 @@ fn pool_login_egress_override_entry(data : String, key : String, now_ms : Int64)
       None => None
     }
   })
+}
+
+fn pool_login_egress_override_entry(data : String, key : String, now_ms : Int64) -> Option[(String, Option[String])] {
+  match pool_login_egress_override_full(data, key, now_ms) {
+    Some((u, tz, _, _)) => Some((u, tz))
+    None => None
+  }
 }
 
 fn pool_login_egress_override_get(data : String, key : String, now_ms : Int64) -> Option[String] {
@@ -243,19 +277,28 @@ fn pool_login_egress_override_prune_synced(data : String, account_egress : base_
         for pid in inner.keys() {
           let entry = inner[pid]
           if !entry.done || entry.finished_at_ms < 0L { continue }
-          let current_url = match base_codec::json_get(account_egress, pid) {
-            Some(Obj(_)) => jstr(jget(account_egress, pid), "proxy_url")
-            _ => ""
+          let current_opt = base_codec::json_get(account_egress, pid)
+          let is_obj = match current_opt { Some(Obj(_)) => true; _ => false }
+          let current_url = if is_obj { jstr(jget(account_egress, pid), "proxy_url") } else { "" }
+          let current_tz : Option[String] = if is_obj {
+            let raw = jstr(jget(account_egress, pid), "timezone").trim()
+            if pool_is_timezone(raw) { Some(raw) } else { None }
+          } else {
+            None
           }
-          let current_tz : Option[String] = match base_codec::json_get(account_egress, pid) {
-            Some(Obj(_)) => {
-              let raw = jstr(jget(account_egress, pid), "timezone").trim()
-              if pool_is_timezone(raw) { Some(raw) } else { None }
+          let current_has_ls = if is_obj {
+            match base_codec::json_get(jget(account_egress, pid), "launch_socket") {
+              Some(Str(sock)) if pool_is_launch_socket(sock) => true
+              _ => false
             }
-            _ => None
+          } else {
+            false
           }
-          let independent_rotation = current_url != "" && current_url != entry.prev_config_url && current_url != entry.proxy_url
-          if (current_url == entry.proxy_url && current_tz == entry.timezone) || independent_rotation || ts - entry.finished_at_ms >= POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS {
+          let independent_rotation = entry.proxy_url != "" && current_url != "" && current_url != entry.prev_config_url && current_url != entry.proxy_url
+          let url_ok = if entry.proxy_url != "" { current_url == entry.proxy_url } else { is_obj }
+          let ls_ok = if entry.launch_socket.is_some() { current_has_ls } else { true }
+          let synced = url_ok && current_tz == entry.timezone && ls_ok
+          if synced || independent_rotation || ts - entry.finished_at_ms >= POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS {
             drop.push(pid)
           }
         }
@@ -467,8 +510,9 @@ pub fn pool_egress_for(
   if profile_id != "" { keys.push(profile_id) }
   if share_id != "" && share_id != profile_id { keys.push(share_id) }
   for k in keys {
-    match pool_login_egress_override_get(data, k, now) {
-      Some(u) if pool_is_proxy_url(u) => return PoolEgressRoute::EgressProxy(u, [])
+    match pool_login_egress_override_full(data, k, now) {
+      Some((u, _, _, _)) if pool_is_proxy_url(u) => return PoolEgressRoute::EgressProxy(u, [])
+      Some(("", _, Some(_), Some(_))) if station_sys::os_name() == "linux" => return PoolEgressRoute::EgressDefault
       Some(_) => return PoolEgressRoute::EgressRefused("invalid login egress override proxy_url for " + k)
       None => ()
     }
@@ -632,8 +676,10 @@ pub fn pool_egress_launch_socket_for(
   if profile_id != "" { keys.push(profile_id) }
   if share_id != "" && share_id != profile_id { keys.push(share_id) }
   for k in keys {
-    if pool_login_egress_override_get(data, k, now).is_some() {
-      return Ok(None)
+    match pool_login_egress_override_full(data, k, now) {
+      Some((_, _, Some(sock), Some(lkey))) => return Ok(Some((lkey, sock)))
+      Some(_) => return Ok(None)
+      None => ()
     }
   }
   let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
@@ -659,8 +705,19 @@ pub fn pool_egress_launch_socket_for(
       Some(Obj(_)) => {
         let entry = jget(egress_map, k)
         match base_codec::json_get(entry, "launch_socket") {
-          Some(Null) | None => ()
-          Some(Str(sock)) if pool_is_launch_socket(sock) => return Ok(Some((k, sock)))
+          Some(Null) | None => {
+            match base_codec::json_get(entry, "launch_key") {
+              Some(Null) | None => ()
+              Some(_) => return Err("account_egress." + k + ": launch_key requires launch_socket")
+            }
+          }
+          Some(Str(sock)) if pool_is_launch_socket(sock) => {
+            match base_codec::json_get(entry, "launch_key") {
+              Some(Null) | None => return Ok(Some((k, sock)))
+              Some(Str(lkey)) if pl_is_id(lkey, true) && lkey.length() <= 128 => return Ok(Some((lkey, sock)))
+              Some(_) => return Err("account_egress." + k + ": invalid launch_key")
+            }
+          }
           Some(_) => return Err("account_egress." + k + ": invalid launch_socket")
         }
       }
@@ -1135,7 +1192,7 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
 
 fn parse_pool_egress_entry(raw : base_codec::Json, what : String) -> Result[base_codec::Json, String] {
   match raw { Obj(_) => (); _ => return Err(what + ": entry must be an object") }
-  pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts", "cgroup_path", "launch_socket", "timezone"], what)?
+  pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts", "cgroup_path", "launch_socket", "launch_key", "timezone"], what)?
   let efields : Array[(String, base_codec::Json)] = []
   let mut has_proxy = false
   match jget(raw, "proxy_url") {
@@ -1160,10 +1217,24 @@ fn parse_pool_egress_entry(raw : base_codec::Json, what : String) -> Result[base
     Str(cg) if pool_is_cgroup_path(cg) => efields.push(("cgroup_path", base_codec::json_str(cg)))
     _ => return Err(what + ": cgroup_path must be a valid /sys/fs/cgroup/ path")
   }
+  let mut has_launch_socket = false
   match jget(raw, "launch_socket") {
     Null => ()
-    Str(sock) if pool_is_launch_socket(sock) => efields.push(("launch_socket", base_codec::json_str(sock)))
+    Str(sock) if pool_is_launch_socket(sock) => {
+      has_launch_socket = true
+      efields.push(("launch_socket", base_codec::json_str(sock)))
+    }
     _ => return Err(what + ": launch_socket must be a valid absolute Unix socket path")
+  }
+  match jget(raw, "launch_key") {
+    Null => ()
+    Str(k) if pl_is_id(k, true) && k.length() <= 128 => {
+      if !has_launch_socket {
+        return Err(what + ": launch_key requires launch_socket")
+      }
+      efields.push(("launch_key", base_codec::json_str(k)))
+    }
+    _ => return Err(what + ": launch_key must be an id of at most 128 characters")
   }
   if !has_proxy && src_ip == "" {
     return Err(what + ": entry must specify proxy_url or source_ip")
@@ -1822,7 +1893,7 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
         match base_codec::json_get(next_map, pid) {
           Some(Obj(_)) => {
             let n_val = jget(next_map, pid)
-            if jstr(b_val, "proxy_url") == jstr(n_val, "proxy_url") && jstr(b_val, "source_ip") == jstr(n_val, "source_ip") && jstr(b_val, "dns_server") == jstr(n_val, "dns_server") && jstr(b_val, "launch_socket") == jstr(n_val, "launch_socket") && jstr(b_val, "timezone") == jstr(n_val, "timezone") && pool_egress_same_hosts(b_val, n_val) {
+            if jstr(b_val, "proxy_url") == jstr(n_val, "proxy_url") && jstr(b_val, "source_ip") == jstr(n_val, "source_ip") && jstr(b_val, "dns_server") == jstr(n_val, "dns_server") && jstr(b_val, "launch_socket") == jstr(n_val, "launch_socket") && jstr(b_val, "launch_key") == jstr(n_val, "launch_key") && jstr(b_val, "timezone") == jstr(n_val, "timezone") && pool_egress_same_hosts(b_val, n_val) {
               both.push((pid, pool_clone(b_val)))
             }
           }
@@ -1989,7 +2060,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   let pool_engines : Array[base_codec::Json] = []
   for eng in pool_browser_engines() { pool_engines.push(base_codec::json_str(eng)) }
   let out = base_codec::json_obj([
-    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("egress_unbound_shares_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("account_egress_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("login_launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("pool_move_supported", base_codec::json_bool(true)), ("pool_browser_engines", base_codec::json_arr(pool_engines)), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
+    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("egress_unbound_shares_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("account_egress_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("login_launch_socket_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("egress_launch_key_supported", base_codec::json_bool(station_sys::os_name() == "linux")), ("pool_move_supported", base_codec::json_bool(true)), ("pool_browser_engines", base_codec::json_arr(pool_engines)), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
     ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
     ("origin", if origin == "" { base_codec::json_null() } else { base_codec::json_str(origin) }),
