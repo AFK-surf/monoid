@@ -558,7 +558,7 @@ fn Running::steer(self : Running, line : String, now_ms : Int64) -> Bool { self.
 
 fn Running::try_steer(self : Running, line : String, now_ms : Int64) -> Bool { self.input.try_send(inbound_timed_line(line, now_ms)) }
 
-fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = [], begins~ : Option[PendingInput] = None) -> Result[Unit,String] {
+fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = [], begins~ : Option[PendingInput] = None, skipped_lend~ : Bool = false) -> Result[Unit,String] {
   let profile_id = text_column(row,"profile")
   disarm_waiting(owner, key)
   // (what is given in a turn says it already: deliver_pending)
@@ -575,7 +575,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let _ = written_ids_begin(db, key, turn)
   // (a terminal is typed its prompt: it has no name there)
   let uuid = match begins { Some(p) if text_column(row, "runtime") == "claude" && !claude_tui_row(row) => written_id_for(db, key, turn, p, owner.wall_ms(w)); _ => "" }
-  let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long, mark: written_mark(turn, begins, first=true, uuid~) }, preplanned, None, login=login, failure~)
+  let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long, mark: written_mark(turn, begins, first=true, uuid~) }, preplanned, None, login=login, failure~, skipped_lend=skipped_lend)
   if started.is_err() { owner.release_slot(key) }
   started
 }
@@ -584,7 +584,77 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 // login once it is read (`kept`: the opening run it was held under, claude_handed.pion `wait_login_start`), whose
 // input, thread and trigger its caller set go on with the run made now.
 // `login`: its local Claude login as its caller looked at it already (deliver_pending), taken as it is, not read again.
-fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, st : LoginStart, preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])], kept : Option[Running], login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
+// Attempts to reuse a live, unexpired ProcessBound warm `agy` runner without issuing `share.lend`.
+// Returns `Some(res)` only when reuse succeeded (or failed non-fallback `claude_tui_startable`/mailbox/marks).
+// Returns `None` with ZERO side effects to `owner.warm`, `owner.active`, `st.prior`, `kept`, or SQLite when
+// any reuse condition fails, so the caller MUST fall back to `owner.borrow.waits` + `wait_login_start` / `take_login`.
+fn try_commit_warm_agy_reuse(
+  w : World,
+  e : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  st : LoginStart,
+  kept : Option[Running],
+  spec : station_drivers::DriverLaunchSpec,
+  home : String,
+  instructions : String,
+  mcp_mounts : Array[String],
+  fresh : Bool,
+  failure : Array[TurnFailKind],
+) -> Option[Result[Unit, String]] {
+  let row = st.row
+  let key = st.key
+  let turn = st.turn
+  let profile_id = text_column(row, "profile")
+  if st.compact || fresh { return None }
+  let (_, signed) = warm_runner_signature(w, owner, row, key, spec, profile_id, mcp_mounts)
+  if !warm_agy_can_reuse_spec(w, owner, key, profile_id, spec, signed, fresh) { return None }
+  if let Err(err) = claude_tui_startable(w, owner, spec, profile_id, text_column(row, "ws"), failure) {
+    return Some(Err(err))
+  }
+  let stop = host_runtime::CancelToken::new()
+  let steer : host_runtime::Mailbox[String] = match host_runtime::Mailbox::new(4) {
+    Ok(m) => m
+    Err(err) => return Some(Err(err))
+  }
+  let base_q = steer_queue(text_column(row, "runtime"))
+  let q = SteerQueue::{ ..base_q, id: mark_name(st.mark) }
+  let tried_next = st.prior.copy()
+  tried_next.push(profile_id)
+  let steerable = is_steerable_runtime(spec.runtime, text_column(row, "runtime"), st.compact)
+  let made = Running::{ queue: q, progress_post: false, progress_seq: 0L, pending: None, tried: tried_next, profile: profile_id, prompt: st.given, steerable: steerable, stop: stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: 0L, trigger_ts: "", opening: true, direct_ack: 0, compact: st.compact }
+  let run = match kept { Some(k) => Running::{ ..made, pending: k.pending, thread_id: k.thread_id, trigger_ts: k.trigger_ts }; None => made }
+  let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
+  let input = RunnerInput::{ mark: st.mark, compact: st.compact, data: owner.data, mid_turn_waits: Some(owner.retries.mid_waits), profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: instructions, skills_dir: skills_dir, ws: text_column(row, "ws"), share: owner.borrow.share, resume: st.resume_id, sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: stop }
+  let first = WarmTurn::{ mar: None, input: input, prompt: st.prompt, warm_only: false }
+  if let Err(err) = marks_running(e, key, st.compact) {
+    steer.release(w)
+    return Some(Err(err))
+  }
+  let warm_stop = match warm_try_reuse_agy(w, owner, key, profile_id, spec, signed, fresh, first) {
+    Some(s) => s
+    None => {
+      steer.release(w)
+      return None
+    }
+  }
+  match kept { Some(k) => k.input.release(w); None => () }
+  runtime_session_opening(db, key, row, owner.wall_ms(w))
+  owner.failover.cloud_notifier.resumed(text_column(row, "ws"), key, owner.wall_ms(w))
+  cmft_turn_started(w, db, owner, key, row, st.cmft_prepared, turn_id=turn)
+  turn_span_started(db, owner, key, turn, text_column(row, "runtime"), text_column(row, "model"))
+  circuit_turn_started(Some(w), db, owner, key, profile_id, text_column(row, "runtime"), owner.wall_ms(w))
+  team_try_begun(Some(w), db, owner, key, profile_id, text_column(row, "runtime"), text_column(row, "model"), owner.wall_ms(w))
+  st.prior.push(profile_id)
+  let _ = owner.failover.turn_ends.changed_runs.remove(key)
+  if st.pending_long { owner.long_chat_pending.set(key, turn) }
+  owner.active_put(key, if turn_cancels(spec.runtime) { run } else { Running::{ ..run, stop: warm_stop } })
+  sync_owner_read_procs(owner)
+  owner.borrow.sync_local_active(owner)
+  Some(Ok(()))
+}
+
+fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, st : LoginStart, preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])], kept : Option[Running], login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = [], skipped_lend~ : Bool = false) -> Result[Unit,String] {
   let row = st.row
   let key = st.key
   let turn = st.turn
@@ -598,39 +668,82 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   let prompt = st.prompt
   let pending_long = st.pending_long
   let read_back = row_reads_back(db, owner, row, key)
+  let fresh = afresh_note.is_some() || owner.read_back.get(key).unwrap_or(false) || read_back
   let profile_id = text_column(row,"profile")
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
   let (spec, home, instructions, mcp_mounts) = match preplanned {
-    Some(p) => p
-    None => {
-      let taken = match login {
-        Some(LoginReady(t, renews)) => Ok((t, renews))
-        Some(LoginRefused(why)) => Err(why)
-        Some(LoginWaiting) => return wait_login_start(e, owner, st)
-        None => {
-          // A nudge or a restart can come straight here, without the pending input queue.
-          // Keep the opening turn until its own workspace gets an answer, including a refusal.
-          let rt = text_column(row,"runtime")
-          let ws = text_column(row,"ws")
-          if owner.borrow.waits(w, owner, profile_id, rt, ws, local=false) { return wait_login_start(e, owner, st) }
-          owner.borrow.take_login(w,owner,profile_id,rt,ws,tui=int_column(row,"tui")==1L)
+    Some(p) => {
+      if skipped_lend {
+        if let Some(res) = try_commit_warm_agy_reuse(w, e, db, owner, st, kept, p.0, p.1, p.2, p.3, fresh, failure) {
+          return res
         }
+        // Fallback: never cold-start a new borrowed agy process without a valid share.lend.
+        let rt = text_column(row, "runtime")
+        let ws = text_column(row, "ws")
+        if owner.borrow.waits(w, owner, profile_id, rt, ws, local=false) { return wait_login_start(e, owner, st) }
+        let (lent, renews) = match owner.borrow.take_login(w, owner, profile_id, rt, ws, tui=int_column(row, "tui") == 1L) {
+          Ok(v) => v
+          Err(err) if err == CLAUDE_LOGIN_WAITING => return wait_login_start(e, owner, st)
+          Err(err) => return Err(err)
+        }
+        let mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
+        let (spec, home, instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,failure~,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=mcp_mounts,lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row),console_only=is_console_only_mode(owner.borrow.share))?
+        (spec, home, instructions, mcp_mounts)
+      } else {
+        p
       }
-      let (lent, renews) = match taken {
-        Ok(v) => v
-        // (its local Claude login being read: held as an opening run until it is, claude_handed.pion)
-        Err(err) if err == CLAUDE_LOGIN_WAITING => return wait_login_start(e, owner, st)
-        Err(err) => return Err(err)
+    }
+    None => {
+      let rt = text_column(row,"runtime")
+      let ws = text_column(row,"ws")
+      let can_skip_warm_agy = login.is_none() && kept.is_none() && !compact && !fresh && warm_agy_can_skip_lend_row(w, owner, row, key, profile_id, rt, ws)
+      if can_skip_warm_agy {
+        if kimi_waiting(w, owner, plan_row) { return wait_login_start(e, owner, st) }
+        if launch_dir_waiting(owner, plan_row) { return wait_login_start(e, owner, st) }
+        launch_dir_refusal(owner, plan_row)?
+        let warm_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
+        let (wspec, whome, winstr) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,None,failure~,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=warm_mcp_mounts,lent_renews=true,plugin_tools=claude_plugins_mounted(db,owner,plan_row),console_only=is_console_only_mode(owner.borrow.share))?
+        if let Some(res) = try_commit_warm_agy_reuse(w, e, db, owner, st, kept, wspec, whome, winstr, warm_mcp_mounts, fresh, failure) {
+          return res
+        }
+        // Fallback: old warm runner exited/cancelled/outlived/signature-changed/send-failed; borrow login before cold start.
+        if owner.borrow.waits(w, owner, profile_id, rt, ws, local=false) { return wait_login_start(e, owner, st) }
+        let (lent, renews) = match owner.borrow.take_login(w, owner, profile_id, rt, ws, tui=int_column(row, "tui") == 1L) {
+          Ok(v) => v
+          Err(err) if err == CLAUDE_LOGIN_WAITING => return wait_login_start(e, owner, st)
+          Err(err) => return Err(err)
+        }
+        let mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
+        let (spec, home, instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,failure~,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=mcp_mounts,lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row),console_only=is_console_only_mode(owner.borrow.share))?
+        (spec, home, instructions, mcp_mounts)
+      } else {
+        let taken = match login {
+          Some(LoginReady(t, renews)) => Ok((t, renews))
+          Some(LoginRefused(why)) => Err(why)
+          Some(LoginWaiting) => return wait_login_start(e, owner, st)
+          None => {
+            // A nudge or a restart can come straight here, without the pending input queue.
+            // Keep the opening turn until its own workspace gets an answer, including a refusal.
+            if owner.borrow.waits(w, owner, profile_id, rt, ws, local=false) { return wait_login_start(e, owner, st) }
+            owner.borrow.take_login(w,owner,profile_id,rt,ws,tui=int_column(row,"tui")==1L)
+          }
+        }
+        let (lent, renews) = match taken {
+          Ok(v) => v
+          // (its local Claude login being read: held as an opening run until it is, claude_handed.pion)
+          Err(err) if err == CLAUDE_LOGIN_WAITING => return wait_login_start(e, owner, st)
+          Err(err) => return Err(err)
+        }
+        // (a Kimi sign-in's token due: renewed off this actor first, this start held until it is, claude_handed.pion
+        // `kimi_waiting`; actor.ts `keyReady`)
+        if kimi_waiting(w, owner, plan_row) { return wait_login_start(e, owner, st) }
+        // (the directory someone named for it looked at first, held for it the same way: launch_dir.pion)
+        if launch_dir_waiting(owner, plan_row) { return wait_login_start(e, owner, st) }
+        launch_dir_refusal(owner, plan_row)?
+        let mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
+        let (spec, home, instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,failure~,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=mcp_mounts,lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row),console_only=is_console_only_mode(owner.borrow.share))?
+        (spec, home, instructions, mcp_mounts)
       }
-      // (a Kimi sign-in's token due: renewed off this actor first, this start held until it is, claude_handed.pion
-      // `kimi_waiting`; actor.ts `keyReady`)
-      if kimi_waiting(w, owner, plan_row) { return wait_login_start(e, owner, st) }
-      // (the directory someone named for it looked at first, held for it the same way: launch_dir.pion)
-      if launch_dir_waiting(owner, plan_row) { return wait_login_start(e, owner, st) }
-      launch_dir_refusal(owner, plan_row)?
-      let mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row)
-      let (spec, home, instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,failure~,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=mcp_mounts,lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,plan_row),console_only=is_console_only_mode(owner.borrow.share))?
-      (spec, home, instructions, mcp_mounts)
     }
   }
   claude_tui_startable(w,owner,spec,profile_id,text_column(row,"ws"),failure)?
@@ -1139,7 +1252,7 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
     None => ParkedRetry(key, raw_body)
   }
   if local_claude_reading(w, owner, text_column(srow, "profile"), text_column(srow, "runtime")) && park_for_login(owner, text_column(srow, "profile"), key, "", park_item) { return Ok(RetryFailedOutcome::Waiting) }
-  if owner.borrow.waits(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), local=false) {
+  if !(!auth_failed && warm_agy_can_skip_lend(w, db, owner, srow, key, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"))) && owner.borrow.waits(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), local=false) {
     if park_for_loan(owner, text_column(srow, "profile"), text_column(srow, "ws"), key, "", park_item) { return Ok(RetryFailedOutcome::Waiting) }
     return Err(RetryFailedErr::RetryBusy(409, "the account's login is being lent by its station; retry again in a moment"))
   }
@@ -1228,37 +1341,60 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   let home = home_workspace(w, owner.data)
   let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   let _ = refill_failover(Some(w), db, owner, cfg, home, owner.wall_ms(w), srow, key, pinned)
+  let park_work = park_item.unwrap_or(ParkedResume(key, ResumeInThread(thread, words)))
+  let mut skip_warm_agy = false
   if park_item.is_none() {
     let intent = ResumeWake(thread, words, fail_on_plan_err, pending, restart_turn)
     let pinned_now = row_flag(srow, "profile_pinned").unwrap_or(false)
     if !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, owner.wall_ms(w), intent) { return Ok(ResumeTurnOutcome::Waiting) }
     let profile = text_column(srow, "profile")
-    if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(srow, "ws"), model=text_column(srow, "model")) {
+    let rt = text_column(srow, "runtime")
+    let ws = text_column(srow, "ws")
+    skip_warm_agy = !fail_on_plan_err && warm_agy_can_skip_lend(w, db, owner, srow, key, profile, rt, ws)
+    let slot_wait = owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=ws, model=text_column(srow, "model"))
+    let slot_capped = owner.borrow.is_slot_capped(clock_now_ms(w), key, profile)
+    if !fail_on_plan_err && !skip_warm_agy && !slot_capped && (!slot_wait || borrows_login(profile_entry_json(w, owner.data, profile))) {
+      // (while waiting on a slot, start `share.lend` concurrently without calling `park_for_loan` so FIFO stays intact)
+      if owner.borrow.waits(w, owner, profile, rt, ws, local=false) && !slot_wait && park_for_loan(owner, profile, ws, key, "", park_work) {
+        return Ok(ResumeTurnOutcome::Waiting)
+      }
+    }
+    if slot_wait {
       keep_auto(db, owner, key, profile, intent)
       return Ok(ResumeTurnOutcome::Waiting)
     }
+  } else {
+    let profile = text_column(srow, "profile")
+    let rt = text_column(srow, "runtime")
+    let ws = text_column(srow, "ws")
+    skip_warm_agy = !fail_on_plan_err && warm_agy_can_skip_lend(w, db, owner, srow, key, profile, rt, ws)
+    // (a borrowed login being lent: resumed in its thread as it comes, claude_handed.pion; the auto-resume keeps its own
+    // entry before it gets here, adopt_turn.pion; its place not held, it is not kept: told in its thread as below)
+    if !fail_on_plan_err && !skip_warm_agy && owner.borrow.waits(w, owner, profile, rt, ws, local=false) && park_for_loan(owner, profile, ws, key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
   }
-  let park_work = park_item.unwrap_or(ParkedResume(key, ResumeInThread(thread, words)))
-  // (a borrowed login being lent: resumed in its thread as it comes, claude_handed.pion; the auto-resume keeps its own
-  // entry before it gets here, adopt_turn.pion; its place not held, it is not kept: told in its thread as below)
-  if !fail_on_plan_err && owner.borrow.waits(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), local=false) && park_for_loan(owner, text_column(srow, "profile"), text_column(srow, "ws"), key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
   // Preflight launch plan before writing SQLite so fail-before-spawn never fabricates a turn row.
-  let (lent, renews) = match owner.borrow.take_login(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), tui=int_column(srow, "tui") == 1L) {
-    Ok(v) => v
-    // (its local Claude login being read: resumed in its thread as it is read, claude_handed.pion; the auto-resume
-    // keeps its own entry before it gets here, adopt_turn.pion, and one getting here all the same is left to be resumed
-    // by hand as its other failures are)
-    // (its place not held, it is not kept: told in its thread as below)
-    Err(err) if err == CLAUDE_LOGIN_WAITING && !fail_on_plan_err && park_for_login(owner, text_column(srow, "profile"), key, "", park_work) => return Ok(ResumeTurnOutcome::Waiting)
-    Err(err) => if fail_on_plan_err {
-      return Err((500, err))
-    } else {
-      return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
-        Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
-        Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
+  let login_init : (Option[String], Bool) = if skip_warm_agy {
+    (None, true)
+  } else {
+    match owner.borrow.take_login(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws"), tui=int_column(srow, "tui") == 1L) {
+      Ok(v) => v
+      // (its local Claude login being read: resumed in its thread as it is read, claude_handed.pion; the auto-resume
+      // keeps its own entry before it gets here, adopt_turn.pion, and one getting here all the same is left to be resumed
+      // by hand as its other failures are)
+      // (its place not held, it is not kept: told in its thread as below)
+      Err(err) if err == CLAUDE_LOGIN_WAITING && !fail_on_plan_err && park_for_login(owner, text_column(srow, "profile"), key, "", park_work) => return Ok(ResumeTurnOutcome::Waiting)
+      Err(err) => if fail_on_plan_err {
+        return Err((500, err))
+      } else {
+        return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
+          Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
+          Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
+        }
       }
     }
   }
+  let mut lent = login_init.0
+  let mut renews = login_init.1
   // (an afresh not rotated yet: rotated first; while it cannot be, nothing starts in the old context)
   match ensure_pending_afresh(Some(w), db, owner, srow, key, owner.wall_ms(w)) {
     Err(err) => return Err((409, err))
@@ -1337,9 +1473,35 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           _ => ()
         }
         let profile = text_column(active_srow, "profile")
-        if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(active_srow, "ws"), model=text_column(active_srow, "model")) {
+        let rt2 = text_column(active_srow, "runtime")
+        let ws2 = text_column(active_srow, "ws")
+        let switched_from_skip = skip_warm_agy
+        skip_warm_agy = false
+        let slot_wait2 = owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=ws2, model=text_column(active_srow, "model"))
+        if switched_from_skip && !fail_on_plan_err && !owner.borrow.is_slot_capped(clock_now_ms(w), key, profile) && (!slot_wait2 || borrows_login(profile_entry_json(w, owner.data, profile))) {
+          if owner.borrow.waits(w, owner, profile, rt2, ws2, local=false) && !slot_wait2 && park_for_loan(owner, profile, ws2, key, "", park_work) {
+            return Ok(ResumeTurnOutcome::Waiting)
+          }
+        }
+        if slot_wait2 {
           keep_auto(db, owner, key, profile, intent)
           return Ok(ResumeTurnOutcome::Waiting)
+        }
+        if switched_from_skip {
+          let (l2, r2) = match owner.borrow.take_login(w, owner, profile, rt2, ws2, tui=int_column(active_srow, "tui") == 1L) {
+            Ok(v) => v
+            Err(err) if err == CLAUDE_LOGIN_WAITING && !fail_on_plan_err && park_for_login(owner, profile, key, "", park_work) => return Ok(ResumeTurnOutcome::Waiting)
+            Err(err) => if fail_on_plan_err {
+              return Err((500, err))
+            } else {
+              return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
+                Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
+                Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
+              }
+            }
+          }
+          lent = l2
+          renews = r2
         }
         let (_, _, plan_row2) = turn_afresh_plan(db, owner, active_srow, key, false)
         planned_mcp_mounts = claude_mcp_servers_for(w, db, owner, plan_row2)
@@ -1349,7 +1511,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     }
     _ => ()
   }
-  let (planned_spec, planned_home, planned_instructions) = match plan_res {
+  let planned_init = match plan_res {
     Ok(p) => p
     Err(err) => {
       let user_err = if is_missing_or_disabled_profile_error(err) {
@@ -1363,6 +1525,52 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
         }
       }
+    }
+  }
+  let mut planned_spec = planned_init.0
+  let mut planned_home = planned_init.1
+  let mut planned_instructions = planned_init.2
+  if skip_warm_agy {
+    let active_prof = text_column(active_srow, "profile")
+    let (afresh_chk, _, plan_row_chk) = turn_afresh_plan(db, owner, active_srow, key, false)
+    let fresh_chk = afresh_chk.is_some() || owner.read_back.get(key).unwrap_or(false) || row_reads_back(db, owner, active_srow, key)
+    let (_, signed_chk) = warm_runner_signature(w, owner, active_srow, key, planned_spec, active_prof, planned_mcp_mounts)
+    if !warm_agy_can_reuse_spec(w, owner, key, active_prof, planned_spec, signed_chk, fresh_chk) {
+      let rt_chk = text_column(active_srow, "runtime")
+      let ws_chk = text_column(active_srow, "ws")
+      if !fail_on_plan_err && owner.borrow.waits(w, owner, active_prof, rt_chk, ws_chk, local=false) && park_for_loan(owner, active_prof, ws_chk, key, "", park_work) {
+        return Ok(ResumeTurnOutcome::Waiting)
+      }
+      let (l_fb, r_fb) = match owner.borrow.take_login(w, owner, active_prof, rt_chk, ws_chk, tui=int_column(active_srow, "tui") == 1L) {
+        Ok(v) => v
+        Err(err) if err == CLAUDE_LOGIN_WAITING && !fail_on_plan_err && park_for_login(owner, active_prof, key, "", park_work) => return Ok(ResumeTurnOutcome::Waiting)
+        Err(err) => if fail_on_plan_err {
+          return Err((500, err))
+        } else {
+          return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
+            Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
+            Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
+          }
+        }
+      }
+      failure[0] = TurnFailKind::Other
+      let (s_fb, h_fb, i_fb) = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row_chk, l_fb, failure~, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key), mcp_servers=planned_mcp_mounts, lent_renews=r_fb, plugin_tools=claude_plugins_mounted(db, owner, plan_row_chk), console_only=is_console_only_mode(owner.borrow.share)) {
+        Ok(p) => p
+        Err(err) => {
+          let user_err = if is_missing_or_disabled_profile_error(err) {
+            format_missing_profile_user_error(Some(w), owner.data, key, rt_chk, active_prof, err)
+          } else { err }
+          if fail_on_plan_err { return Err((500, user_err)) }
+          return match post_retry_failure_notice_checked(w, db, key, thread, user_err, settle_action~, fail_kind=failure[0], language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
+            Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
+            Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
+          }
+        }
+      }
+      planned_spec = s_fb
+      planned_home = h_fb
+      planned_instructions = i_fb
+      skip_warm_agy = false
     }
   }
   let planned = (planned_spec, planned_home, planned_instructions, planned_mcp_mounts)
@@ -1388,7 +1596,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       return Err((store_code, err))
     }
   }
-  match start_runner(w, s, e, db, owner, active_srow, key, turn_id, user_line(words), false, preplanned=Some(planned), failure~, cmft_prepared=cmft_prep, begins=pending) {
+  match start_runner(w, s, e, db, owner, active_srow, key, turn_id, user_line(words), false, preplanned=Some(planned), failure~, cmft_prepared=cmft_prep, begins=pending, skipped_lend=skip_warm_agy) {
     Err(err) => {
       let now = owner.wall_ms(w)
       let user_err = if is_missing_or_disabled_profile_error(err) {

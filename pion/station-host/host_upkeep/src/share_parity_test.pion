@@ -242,10 +242,10 @@ test "share parity (PR #10298 & adopt): slow host slotClaim falls back after 3s,
   sharing.claim_borrowed_slot(t0, "sub-b", "s-slow", false, reply)
   let tok = sharing.next
   // Before 3 s: still waiting, no reply yet
-  sharing.slots_due(t0 + SLOT_CLAIM_WAIT_MS - 1L)
+  sharing.slots_due(None, t0 + SLOT_CLAIM_WAIT_MS - 1L)
   debug_assert(reply.try_recv().is_err(), "still waiting before 3s")
   // At 3 s: falls back immediately under local cap, holds slot, does NOT mark host unsupported/unreachable
-  sharing.slots_due(t0 + SLOT_CLAIM_WAIT_MS + 10L)
+  sharing.slots_due(None, t0 + SLOT_CLAIM_WAIT_MS + 10L)
   debug_assert(reply.try_recv() == Ok(Some(Ok("{\"ok\":true,\"fallback\":true}"))), "fallback after 3s")
   debug_assert(sharing.slots.borrowed_held.contains("s-slow"), "slot held while turn runs")
   debug_assert(!sharing.slots.unsupported_hosts.contains("st-host"), "slow host not marked unsupported")

@@ -1063,8 +1063,7 @@ fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_cod
   base_codec::json_stringify(base_codec::json_arr(fields))
 }
 
-fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json], binary : String, spec : station_drivers::DriverLaunchSpec, fresh : Bool, first : WarmTurn, mcp_mounts~ : Array[String] = [], left_only~ : Bool = false) -> Result[Unit,String] {
-  let key = first.input.key
+fn warm_runner_signature(w : World, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, spec : station_drivers::DriverLaunchSpec, profile_id : String, mcp_mounts : Array[String]) -> (String, String) {
   let claude_artifacts = spec.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1")
   let git = match spec.env_var("STILLFAIL_GIT_MEMBER") {
     Some(member) => {
@@ -1074,7 +1073,6 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     }
     None => ""
   }
-  let profile_id = text_column(row,"profile")
   let base_signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.no_local_tools,cmft_mounts=owner.cmft.shadowed_servers(key),mcp_mounts=mcp_mounts,agy_cap=if spec.runtime is Agy { spec.env_var("AGY_CLI_AUTO_COMPACT_OVERRIDE") } else { None })
   let signature = if spec.runtime is Acp {
     let plugin_fp = match generic_runtime_plugin(spec) {
@@ -1094,8 +1092,72 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   } else {
     base_signature
   }
+  (signature, signed_as(signature, claude_tuned(spec)))
+}
+
+fn warm_agy_runner_alive(w : World, owner : TurnOwner, key : String, prof_id : String) -> Bool {
+  match owner.warm.get(key) {
+    Some(r) =>
+    r.id == station_drivers::runner_id(station_drivers::RuntimeKind::Agy, key) &&
+    !host_runtime::cancelled(r.stop) &&
+    !warm_runner_outlived(r, clock_now_ms(w)) &&
+    match r.lease {
+      Some(lease) => lease.profile_id == prof_id && !lease.is_hot_reloadable() && match lease.expires_at_ms { Some(exp) => exp > 0L; None => false }
+      None => false
+    }
+    None => false
+  }
+}
+
+fn warm_agy_can_skip_lend_row(w : World, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, prof_id : String, rt : String, ws : String) -> Bool {
+  if rt != "agy" || prof_id != text_column(row, "profile") || rt != text_column(row, "runtime") { return false }
+  if !borrows_login(profile_entry_json(w, owner.data, prof_id)) { return false }
+  if owner.borrow.lent.get(lend_key(prof_id, ws)) is Some(Err(_)) { return false }
+  let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
+  if has_in_proc { return false }
+  match runner_binary_state(w, owner.assets) {
+    RunnerSourceState::RunnerFound(b) if b != "" => ()
+    _ => return false
+  }
+  warm_agy_runner_alive(w, owner, key, prof_id)
+}
+
+fn warm_agy_can_skip_lend(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, prof_id : String, rt : String, ws : String) -> Bool {
+  if !warm_agy_can_skip_lend_row(w, owner, row, key, prof_id, rt, ws) { return false }
+  if owner.read_back.get(key).unwrap_or(false) || row_reads_back(db, owner, row, key) { return false }
+  turn_afresh_plan(db, owner, row, key, false).0.is_none()
+}
+
+fn warm_agy_can_reuse_spec(w : World, owner : TurnOwner, key : String, prof_id : String, spec : station_drivers::DriverLaunchSpec, signed : String, fresh : Bool) -> Bool {
+  if fresh || !(spec.runtime is station_drivers::RuntimeKind::Agy) { return false }
+  if !warm_agy_runner_alive(w, owner, key, prof_id) { return false }
+  match owner.warm.get(key) {
+    Some(old) => old.signature == signed
+    None => false
+  }
+}
+
+fn warm_try_reuse_agy(w : World, owner : TurnOwner, key : String, prof_id : String, spec : station_drivers::DriverLaunchSpec, signed : String, fresh : Bool, first : WarmTurn) -> Option[host_runtime::CancelToken] {
+  if !warm_agy_can_reuse_spec(w, owner, key, prof_id, spec, signed, fresh) { return None }
+  let old = match owner.warm.get(key) { Some(r) => r; None => return None }
+  let prev_told = owner.failover.stopped_told.get(key)
+  let next = background_noted(owner, key, first, false, clock_now_ms(w))
+  if old.box.try_send(next) {
+    old.idle_at = -1L
+    return Some(old.stop)
+  }
+  match prev_told {
+    Some(v) => owner.failover.stopped_told.set(key, v)
+    None => { let _ = owner.failover.stopped_told.remove(key) }
+  }
+  None
+}
+
+fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json], binary : String, spec : station_drivers::DriverLaunchSpec, fresh : Bool, first : WarmTurn, mcp_mounts~ : Array[String] = [], left_only~ : Bool = false) -> Result[Unit,String] {
+  let key = first.input.key
+  let profile_id = text_column(row,"profile")
+  let (signature, signed) = warm_runner_signature(w, owner, row, key, spec, profile_id, mcp_mounts)
   let tuned = claude_tuned(spec)
-  let signed = signed_as(signature,tuned)
   let tui = claude_tui_row(row)
   let previous = owner.warm.get(key)
   match previous {

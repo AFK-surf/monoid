@@ -1,0 +1,226 @@
+// Mechanism C: when a borrowed slotClaim times out at SLOT_CLAIM_WAIT_MS and falls back open (!p.closed),
+// matching in-flight LendUp RPCs are immediately released via try_kept_lend when eligible, while staying
+// tracked with already_replied=true so late Ok refreshes disk tokens and late Withdrawn cleans up without
+// double-replying `to`.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_sys"
+
+fn stkt_agy_json(access : String, expires_ms : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("auth_method", base_codec::json_str("consumer")),
+    ("id_token_email", base_codec::json_str("lin@example.com")),
+    ("token", base_codec::json_obj([
+      ("access_token", base_codec::json_str(access)),
+      ("token_type", base_codec::json_str("Bearer")),
+      ("expiry", base_codec::json_str(iso_ms(expires_ms))),
+    ])),
+  ])
+}
+
+fn stkt_setup(name : String, rt : String) -> (String, String, Sharing) {
+  let root = station_sys::tmpdir() + "/slot-timeout-kept-" + name + "-" + clock_monotonic_us().to_string()
+  let home = root + "/homes/p1"
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir share")
+  debug_assert(station_sys::mkdir_p(home + "/agy/.gemini/antigravity-cli"), "mkdir agy home")
+  let cfg = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"" + rt + "\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"host\":\"st-peer\",\"borrowed\":true,\"workspaces\":[\"w1\"]}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384), "write config")
+  let s0 = sp_sharing(root)
+  let rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-b\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-peer\",\"st-b\"]}]}"))
+  let s = Sharing::{ ..s0, rosters: rosters }
+  s.state.borrowed.set("sh-1", [("host", base_codec::json_str("st-peer"))])
+  (root, home, s)
+}
+
+fn stkt_write_agy_token(home : String, access : String, expires_ms : Int64) -> Unit {
+  let body = base_codec::json_stringify(stkt_agy_json(access, expires_ms))
+  debug_assert(station_sys::write_file_atomic(agy_token_file(home), body.to_bytes(), mode=384), "write agy token")
+}
+
+fn stkt_read_agy_token(home : String) -> Option[String] {
+  match station_sys::read_file_strict(agy_token_file(home)) {
+    Ok(b) => Some(b.to_string())
+    Err(_) => None
+  }
+}
+
+fn stkt_pop_reply(plane : host_mesh::PlaneInbox) -> host_mesh::Reply {
+  match sr_pop_reply(plane) { Ok(r) => r; Err(e) => panic("pop_reply: " + e) }
+}
+
+fn stkt_pop_heard(s : Sharing) -> host_mesh::PeerReply {
+  match sr_pop_heard(s) { Ok(r) => r; Err(e) => panic("pop_heard: " + e) }
+}
+
+fn stkt_claim_and_lend(s : Sharing, t0 : Int64, slot_reply : host_runtime::WaitChan[Result[String, String]], lend_q : host_mesh::ReplyQueue, rejected : Bool) -> (Int64, Int64, host_mesh::Reply) {
+  s.claim_borrowed_slot(t0, "p1", "s1", false, slot_reply)
+  let claim_tok = s.next
+  let _ = stkt_pop_reply(s.plane)
+  let req = base_codec::json_obj([("method", base_codec::json_str("share.lend")), ("id", base_codec::json_str("sh-1"))])
+  let lend_reply = host_mesh::Reply::{ queue: lend_q, token: 77L, wake: 0L }
+  let gen = s.lending.gens.get("sh-1").unwrap_or(0)
+  s.ask("st-peer", Some("w1"), req, LendUp("p1", "st-peer", "sh-1", gen, rejected, lend_reply, false))
+  (claim_tok, s.next, stkt_pop_reply(s.plane))
+}
+
+fn stkt_already_replied(s : Sharing, tok : Int64) -> Bool {
+  match s.asks.get(tok) {
+    Some(LendUp(_, _, _, _, _, _, replied)) => replied
+    _ => panic("missing LendUp tok")
+  }
+}
+
+test "slot timeout kept: agy >=10m releases slot and LendUp at 3s, late Ok refreshes disk without double reply" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1700000000000L
+  let deadline = t0 + SLOT_CLAIM_WAIT_MS
+  let (root, home, s) = stkt_setup("late-ok", "agy")
+  stkt_write_agy_token(home, "old-tok", deadline + KEEP_AGY_MS)
+  let slot_reply : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  let lend_q = host_mesh::ReplyQueue::new(4)
+  let (_, lend_tok, lend_req) = stkt_claim_and_lend(s, t0, slot_reply, lend_q, false)
+
+  // Before 3s: neither slot nor LendUp is released.
+  s.slots_due(None, deadline - 1L)
+  debug_assert(slot_reply.try_recv().is_err(), "slot still waiting before 3s")
+  debug_assert(lend_q.try_recv().is_err(), "lend still waiting before 3s")
+  debug_assert(!stkt_already_replied(s, lend_tok), "already_replied still false before 3s")
+
+  // At 3s: slot falls back open and in-flight LendUp releases via try_kept_lend simultaneously.
+  s.slots_due(None, deadline)
+  debug_assert(slot_reply.try_recv() == Ok(Some(Ok("{\"ok\":true,\"fallback\":true}"))), "slot fallback at 3s")
+  match lend_q.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Ok(a) => debug_assert(match jget(a.json(), "expiresAt") { Num(n, _) => n.to_int64() == deadline + KEEP_AGY_MS; _ => false }, "kept expiresAt returned")
+      Err(e) => panic("expected UseKept Ok, got Err: " + e)
+    }
+    _ => panic("expected LendUp released at 3s")
+  }
+  debug_assert(stkt_already_replied(s, lend_tok), "LendUp marked already_replied=true and stays tracked")
+
+  // Late Ok: writes fresher token to disk, clears unclean, does NOT reply `to` a second time.
+  let fresh_exp = deadline + 3600000L
+  let fresh_payload = agy_lent(stkt_agy_json("fresh-tok", fresh_exp), fresh_exp)
+  lend_req.tell(Ok(host_mesh::PeerAnswer::of(fresh_payload, None)))
+  s.handle_heard(None, stkt_pop_heard(s))
+  debug_assert(lend_q.try_recv().is_err(), "late Ok must NOT double-reply")
+  debug_assert(!s.asks.contains(lend_tok), "late Ok cleared ask entry")
+  match stkt_read_agy_token(home) {
+    Some(txt) => debug_assert(txt.contains("fresh-tok"), "late Ok wrote fresh token to disk")
+    None => panic("missing token file after late Ok")
+  }
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "slot timeout kept: late NOT_FOR_IT, HOST_DISABLED, and unreached never double-reply; Withdrawn still cleans up" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1700000000000L
+  let deadline = t0 + SLOT_CLAIM_WAIT_MS
+  for err_msg in [NOT_FOR_IT, HOST_DISABLED] {
+    let tag = if err_msg == NOT_FOR_IT { "not-for-it" } else { "host-disabled" }
+    let (root, home, s) = stkt_setup(tag, "agy")
+    stkt_write_agy_token(home, "old-tok", deadline + KEEP_AGY_MS)
+    let slot_reply : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    let lend_q = host_mesh::ReplyQueue::new(4)
+    let (_, lend_tok, lend_req) = stkt_claim_and_lend(s, t0, slot_reply, lend_q, false)
+    s.slots_due(None, deadline)
+    debug_assert(slot_reply.try_recv() is Ok(Some(Ok(_))), tag + ": slot released")
+    debug_assert(match lend_q.try_recv() { Ok(Some(r)) => r.result is Ok(_); _ => false }, tag + ": kept lend released")
+    debug_assert(stkt_already_replied(s, lend_tok), tag + ": marked already_replied")
+
+    // Late Withdrawn: removes token on disk, marks share stale, does NOT double-reply.
+    lend_req.tell(Err(err_msg))
+    s.handle_heard(None, stkt_pop_heard(s))
+    debug_assert(lend_q.try_recv().is_err(), tag + ": late Withdrawn must NOT double-reply")
+    debug_assert(stkt_read_agy_token(home).is_none(), tag + ": late Withdrawn unlent token file")
+    let stale = match s.state.borrowed.get("sh-1") { Some(had) => jtrue(base_codec::json_obj(had), "stale"); None => false }
+    debug_assert(stale, tag + ": late Withdrawn marked share stale")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+
+  // Late unreached error after already_replied=true: no double-reply, token kept.
+  let (root_u, home_u, su) = stkt_setup("late-unreached", "agy")
+  stkt_write_agy_token(home_u, "old-tok", deadline + KEEP_AGY_MS)
+  let sr_u : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  let lq_u = host_mesh::ReplyQueue::new(4)
+  let (_, _, lreq_u) = stkt_claim_and_lend(su, t0, sr_u, lq_u, false)
+  su.slots_due(None, deadline)
+  debug_assert(match lq_u.try_recv() { Ok(Some(r)) => r.result is Ok(_); _ => false }, "unreached case: kept lend released")
+  lreq_u.tell_unreached("dial timeout")
+  su.handle_heard(None, stkt_pop_heard(su))
+  debug_assert(lq_u.try_recv().is_err(), "late unreached must NOT double-reply")
+  debug_assert(stkt_read_agy_token(home_u).is_some(), "late unreached keeps token file")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root_u)
+}
+
+test "slot timeout kept: <10m, unclean, rejected, claude, stale gen, and closed host do not trigger UseKept" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1700000000000L
+  let deadline = t0 + SLOT_CLAIM_WAIT_MS
+
+  // 1. Remaining < 10m
+  let (r1, h1, s1) = stkt_setup("short-exp", "agy")
+  stkt_write_agy_token(h1, "old-tok", deadline + KEEP_AGY_MS - 1L)
+  let sr1 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  let lq1 = host_mesh::ReplyQueue::new(4)
+  let (_, lt1, _) = stkt_claim_and_lend(s1, t0, sr1, lq1, false)
+  s1.slots_due(None, deadline)
+  debug_assert(sr1.try_recv() is Ok(Some(Ok(_))), "short-exp: slot falls back")
+  debug_assert(lq1.try_recv().is_err() && !stkt_already_replied(s1, lt1), "short-exp: must NOT UseKept")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), r1)
+
+  // 2. unclean == true
+  let (r2, h2, s2) = stkt_setup("unclean", "agy")
+  stkt_write_agy_token(h2, "old-tok", deadline + KEEP_AGY_MS)
+  s2.state.unclean.set("sh-1", true)
+  let sr2 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  let lq2 = host_mesh::ReplyQueue::new(4)
+  let (_, lt2, _) = stkt_claim_and_lend(s2, t0, sr2, lq2, false)
+  s2.slots_due(None, deadline)
+  debug_assert(lq2.try_recv().is_err() && !stkt_already_replied(s2, lt2), "unclean: must NOT UseKept")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), r2)
+
+  // 3. rejected == true
+  let (r3, h3, s3) = stkt_setup("rejected", "agy")
+  stkt_write_agy_token(h3, "old-tok", deadline + KEEP_AGY_MS)
+  let sr3 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  let lq3 = host_mesh::ReplyQueue::new(4)
+  let (_, lt3, _) = stkt_claim_and_lend(s3, t0, sr3, lq3, true)
+  s3.slots_due(None, deadline)
+  debug_assert(lq3.try_recv().is_err() && !stkt_already_replied(s3, lt3), "rejected: must NOT UseKept")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), r3)
+
+  // 4. claude (keep = -1L)
+  let (r4, _, s4) = stkt_setup("claude", "claude")
+  let sr4 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  let lq4 = host_mesh::ReplyQueue::new(4)
+  let (_, lt4, _) = stkt_claim_and_lend(s4, t0, sr4, lq4, false)
+  s4.slots_due(None, deadline)
+  debug_assert(lq4.try_recv().is_err() && !stkt_already_replied(s4, lt4), "claude: must NOT UseKept")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), r4)
+
+  // 5. lend_gen bumped while in flight (!lend_stands)
+  let (r5, h5, s5) = stkt_setup("stale-gen", "agy")
+  stkt_write_agy_token(h5, "old-tok", deadline + KEEP_AGY_MS)
+  let sr5 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  let lq5 = host_mesh::ReplyQueue::new(4)
+  let (_, lt5, _) = stkt_claim_and_lend(s5, t0, sr5, lq5, false)
+  s5.bump_lend("sh-1")
+  s5.slots_due(None, deadline)
+  debug_assert(lq5.try_recv().is_err() && !stkt_already_replied(s5, lt5), "stale-gen: must NOT UseKept")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), r5)
+
+  // 6. p.closed == true (host disabled share)
+  let (r6, h6, s6) = stkt_setup("closed-host", "agy")
+  stkt_write_agy_token(h6, "old-tok", deadline + KEEP_AGY_MS)
+  let sr6 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  let lq6 = host_mesh::ReplyQueue::new(4)
+  let (claim_tok6, lt6, _) = stkt_claim_and_lend(s6, t0, sr6, lq6, false)
+  s6.slots.pending_claims.set(claim_tok6, PendingSlotClaim::{ ..s6.slots.pending_claims[claim_tok6], closed: true })
+  s6.slots_due(None, deadline)
+  debug_assert(sr6.try_recv() == Ok(Some(Err(HOST_DISABLED))), "closed host returns Err(HOST_DISABLED)")
+  debug_assert(lq6.try_recv().is_err() && !stkt_already_replied(s6, lt6), "closed host must NOT UseKept")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), r6)
+}

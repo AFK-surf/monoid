@@ -472,7 +472,11 @@ fn br_hold_message(w : World, engine : SessionEngine, db : sql_db::Db, owner : T
 fn br_ready(owner : TurnOwner) -> Unit {
   let _ = owner.borrow.slot_asking.remove("s1")
   owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{\"ok\":true}")))
-  owner.borrow.lent.set(bpr_loan(), Ok(""))
+  let loan = bpr_loan()
+  let done : Array[Int64] = []
+  for tok in owner.borrow.asked.keys() { if owner.borrow.asked[tok] == loan { done.push(tok) } }
+  for tok in done { let _ = owner.borrow.asked.remove(tok); let _ = owner.borrow.topping.remove(tok) }
+  owner.borrow.lent.set(loan, Ok(""))
 }
 
 fn br_received(w : World, db : sql_db::Db, owner : TurnOwner, told : Channel[String]) -> Unit {

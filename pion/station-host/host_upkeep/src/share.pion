@@ -137,7 +137,7 @@ enum Asked {
   Get(String,String,Int)
   // A lend for a process here: the profile, its host, share id and the copy's generation when asked, whether the one
   // before was refused.
-  LendUp(String,String,String,Int,Bool,host_mesh::Reply)
+  LendUp(String,String,String,Int,Bool,host_mesh::Reply,Bool)
   // The plane's word on the stations asked again before a login is lent (`share.lend`, a lend that waited).
   Fresh(Lending_)
   // This station's word on itself told (`share.autoChats`).
@@ -462,7 +462,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
     self.pool_keep_due(w,now)
     self.pool_list_due(w,now)
     self.pool_moves_drive(w,now)
-    self.slots_due(now)
+    self.slots_due(w,now)
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
   match self.save_slots(w,sh_now(w)) { Ok(_) => (); Err(why) => sh_log(w,"share: the slots granted not kept: " + why) }
@@ -481,7 +481,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   self.pool_c.waiters.clear()
   for token in self.asks.keys() {
     match self.asks[token] {
-      LendUp(_,_,_,_,_,to) => to.tell(Err("station stopping"))
+      LendUp(_,_,_,_,_,to,already_replied) => if !already_replied { to.tell(Err("station stopping")) }
       Fresh(Asked(req,_,_)) => req.answer(Err("station stopping"))
       Fresh(Waited(pl)) => pl.req.answer(Err("station stopping"))
       Borrow(_,_,_,_,_,reply) | BorrowPolicy(_,_,_,_,_,_,reply,_) => { let _ = reply.send(Err("station stopping")) }
@@ -919,10 +919,10 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
   let _ = asked_peer
   let reach_seq = started_seq.unwrap_or(self.slots.host_reach_seq)
   match asked {
-    LendUp(id,host,share,gen,rejected,to) => {
+    LendUp(id,host,share,gen,rejected,to,already_replied) => {
       let stale_or_busy = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       let local_cancel = result.is_err() && !unreached && !refused
-      self.lent_here(w,id,host,share,gen,rejected,to,result,unreached,suppress_mark=stale_or_busy || local_cancel)
+      self.lent_here(w,id,host,share,gen,rejected,to,result,unreached,suppress_mark=stale_or_busy || local_cancel,already_replied=already_replied)
       return
     }
     Fresh(what) => { self.fresh(w,what,result); return }

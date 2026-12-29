@@ -607,8 +607,19 @@ fn cap_decide(
   }
   if !denied && !local_full && prof.borrowed && (full || queued.is_some()) {
     // The host's cached count might be stale. A real, non-forced grant wins over it.
-    match owner.borrow.cap_slot(now_ms, key, prof_id, ws=text_column(row, "ws")) {
-      SlotWaiting => return None
+    let ws = text_column(row, "ws")
+    match owner.borrow.cap_slot(now_ms, key, prof_id, ws=ws) {
+      SlotWaiting => {
+        if !full {
+          match w_opt {
+            Some(w) if !warm_agy_can_skip_lend(w, db, owner, row, key, prof_id, rt, ws) && !owner.borrow.is_slot_capped(clock_now_ms(w), key, prof_id) && borrows_login(profile_entry_json(w, owner.data, prof_id)) => {
+              let _ = owner.borrow.waits(w, owner, prof_id, rt, ws)
+            }
+            _ => ()
+          }
+        }
+        return None
+      }
       SlotGranted => { let _ = queue.remove(key); return Some(prof_id) }
       SlotRefused => if let Some(info) = queued {
         if let Some(choice) = info.choice {

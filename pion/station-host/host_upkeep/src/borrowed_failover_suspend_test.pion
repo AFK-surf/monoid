@@ -16,7 +16,7 @@ test "borrowed_failover_suspend: release before a claim reply also releases the 
   let tok = sharing.next
   debug_assert(sharing.slots.pending_claims.contains(tok), "claim pending")
   sharing.release_borrowed_slot("s")
-  sharing.slots_due(100L + SLOT_CLAIM_WAIT_MS)
+  sharing.slots_due(None, 100L + SLOT_CLAIM_WAIT_MS)
   debug_assert(reply.try_recv().is_err() && !sharing.slots.borrowed_held.contains("s"), "no fallback after stop")
   sharing.slot_claim_answered_ok(5000L, tok, share_json("{\"ok\":true}"))
   debug_assert(sharing.next > tok && !sharing.slots.borrowed_held.contains("s"), "release late grant")

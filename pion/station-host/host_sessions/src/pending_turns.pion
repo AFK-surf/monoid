@@ -1347,9 +1347,17 @@ fn preturn_prepare_turn(
     Some(w) => {
       // (a chat its platform's user began waits a while for whose it is: starter_email.pion)
       if starter_email_waits(owner, db, row, now_ms) { return false }
-      if owner.borrow.waits_slot(w, owner, key, prof_id, pinned || cap_admitted(db, key) == prof_id, ws=text_column(row, "ws"), model=text_column(row, "model")) { return wait_for("account") }
-      if owner.borrow.waits(w, owner, prof_id, rt, text_column(row, "ws")) { return wait_for("login") }
-      owner.failover.spans.sends.lent(key, owner.borrow.lent_waited.get(lend_key(prof_id, text_column(row, "ws"))))
+      let force_slot = pinned || cap_admitted(db, key) == prof_id
+      let ws = text_column(row, "ws")
+      let skip_warm_agy = warm_agy_can_skip_lend(w, db, owner, row, key, prof_id, rt, ws)
+      let slot_wait = owner.borrow.waits_slot(w, owner, key, prof_id, force_slot, ws=ws, model=text_column(row, "model"))
+      let slot_capped = owner.borrow.is_slot_capped(clock_now_ms(w), key, prof_id)
+      let login_wait = if !skip_warm_agy && !slot_capped && (!slot_wait || borrows_login(profile_entry_json(w, owner.data, prof_id))) {
+        owner.borrow.waits(w, owner, prof_id, rt, ws)
+      } else { false }
+      if slot_wait { return wait_for("account") }
+      if login_wait { return wait_for("login") }
+      owner.failover.spans.sends.lent(key, if skip_warm_agy { None } else { owner.borrow.lent_waited.get(lend_key(prof_id, ws)) })
       if model_server_waits_for_turn(w, db, owner, cfg, key, rt, prof_id, optional(text_column(row, "model"))) { return wait_for("server") }
     }
     None => ()

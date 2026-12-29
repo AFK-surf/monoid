@@ -996,7 +996,15 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let rt = text_column(srow, "runtime")
   if !asked && !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, now_ms, WaitingWake(last, secs)) { return true }
   let prof_now = text_column(srow, "profile")
-  let borrow_blocked = owner.borrow.waits_slot(w, owner, key, prof_now, asked || pinned_now || cap_admitted(db, key) == prof_now, ws=text_column(srow, "ws"), model=text_column(srow, "model")) || owner.borrow.waits(w, owner, prof_now, rt, text_column(srow, "ws"), local=false)
+  let force_slot = asked || pinned_now || cap_admitted(db, key) == prof_now
+  let ws_now = text_column(srow, "ws")
+  let skip_warm_agy = warm_agy_can_skip_lend(w, db, owner, srow, key, prof_now, rt, ws_now)
+  let slot_wait = owner.borrow.waits_slot(w, owner, key, prof_now, force_slot, ws=ws_now, model=text_column(srow, "model"))
+  let slot_capped = owner.borrow.is_slot_capped(clock_now_ms(w), key, prof_now)
+  let login_wait = if !skip_warm_agy && !slot_capped && (!slot_wait || borrows_login(profile_entry_json(w, owner.data, prof_now))) {
+    owner.borrow.waits(w, owner, prof_now, rt, ws_now, local=false)
+  } else { false }
+  let borrow_blocked = slot_wait || login_wait
   // (a local Claude login being read is waited for by its start, its place held: deferred here, it would hold none)
   if defer_due_waiting_if_blocked(owner, key, secs, now_mono_ms, borrow_blocked) {
     return true

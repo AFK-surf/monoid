@@ -887,7 +887,33 @@ fn Sharing::release_borrowed_slot(self : Sharing, session : String) -> Unit {
   }
 }
 
-fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
+// When a slot claim times out at SLOT_CLAIM_WAIT_MS and falls back open (!p.closed), release any matching
+// in-flight `LendUp` immediately via `try_kept_lend` so the caller does not wait another full RPC timeout.
+// The RPC remains tracked with `already_replied = true` so late `Ok` still refreshes disk tokens and late
+// `Withdrawn` still cleans up without double-replying `to`.
+fn Sharing::release_kept_lends_for_timeout(self : Sharing, w : Option[World], host : String, share_id : String, now : Int64) -> Unit {
+  for ask_tok in self.asks.keys() {
+    match self.asks[ask_tok] {
+      LendUp(id, l_host, l_share, gen, rejected, to, false) if l_host == host && l_share == share_id => {
+        if !self.lend_stands(l_share, l_host, gen) || rejected { continue }
+        let prof = match borrowed_of(w, self.data, id) {
+          Some((pr, h, s)) if h == l_host && s == l_share => pr
+          _ => continue
+        }
+        match self.try_kept_lend(w, prof, id, l_share, rejected, now, "slot claim timed out") {
+          Some(ans) => {
+            self.asks.set(ask_tok, LendUp(id, l_host, l_share, gen, rejected, to, true))
+            to.tell(ans)
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+fn Sharing::slots_due(self : Sharing, w : Option[World], now : Int64) -> Unit {
   let freed = self.slots.prune_expired(now)
   if freed.length() > 0 {
     let idx = self.build_slot_index()
@@ -908,6 +934,7 @@ fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
       if self.slots.next_renew_at < 0L { self.slots.next_renew_at = now + SLOT_RENEW_MS }
       let _ = p.reply.send(Ok("{\"ok\":true,\"fallback\":true}"))
       self.wake_sessions()
+      self.release_kept_lends_for_timeout(w, p.host, p.share_id, now)
     }
   }
   if self.slots.next_renew_at >= 0L && self.slots.next_renew_at <= now && self.slots.borrowed_held.length() > 0 {
