@@ -39,12 +39,12 @@ let HANDOFF_LAST_SETTLED : String = "SELECT rowid AS at,id,thread,declared,outco
 let HANDOFF_GIVEN : String = "d.delivered_at>0 AND (d.turn IN (SELECT id FROM turns WHERE session_key=?1 AND rowid>=?2) OR d.turn=?3 AND d.turn_seq>=CASE WHEN d.turn_seq%2=0 THEN ?5 ELSE ?4 END OR d.turn IS NULL AND d.delivered_at>=(SELECT started_at FROM turns WHERE session_key=?1 AND rowid>=?2 ORDER BY rowid LIMIT 1))"
 
 /// That its agent, which had it by then, answered in its thread, in a turn later than the one at `after` that ended as it should. A turn
-/// that ended here says so by its numbers, for what it was given itself, and for what an earlier one was given if it began here too: what
+/// that ended here says so by its numbers, for what it was given itself, and for what was given before it if it began here too: what
 /// else came into the thread meanwhile, a late post of the turn before it or a card in its agent's name, answers nothing. Of any other
 /// turn (a station from before ran some of it, or it came here from another one) what the thread has since tells.
 fn handoff_answered(after : String) -> String {
   "EXISTS (SELECT 1 FROM turns u INDEXED BY turns_by_session WHERE u.session_key=?1 AND u.rowid>" + after + " AND u.rowid>=COALESCE((SELECT rowid FROM turns WHERE id=d.turn),0) AND u.outcome='completed' AND (d.turn IS NOT NULL OR u.ended_at>=d.delivered_at)" +
-  " AND CASE WHEN json_extract(u.posted,'$.over')=0 AND (u.id=d.turn OR json_extract(u.posted,'$.begun')=0)" +
+  " AND CASE WHEN json_extract(u.posted,'$.over')=0 AND (u.id=d.turn OR json_extract(u.posted,'$.begun')=0 AND (d.turn IS NOT NULL OR u.started_at>=d.delivered_at))" +
   " THEN json_extract(u.posted,'$.\"'||d.thread||'\"')>=CASE WHEN u.id=d.turn THEN d.turn_seq ELSE 0 END" +
   " ELSE EXISTS (SELECT 1 FROM entries a WHERE a.thread=d.thread AND a.n>d.n AND a.kind='message' AND a.author_kind='agent' AND a.author=?1 AND a.at>=d.delivered_at AND a.at BETWEEN u.started_at AND u.ended_at) END)"
 }

@@ -1333,14 +1333,14 @@ fn deliver_pending_with(
     // (its chat moved here: said once, after the projects and before the rest, actor.ts `handedWithChoices`)
     let after_moved = choices_prefix + body_text + widget_suffix
     let mut sent_moved = false
-    if let Some(r) = running {
-      for b in r.queue.written { if b.pending.moved { sent_moved = true } }
-    }
+    if let Some(r) = running { for b in r.queue.written { if b.pending.moved { sent_moved = true } } }
     let moved = if sent_moved { "" } else { untold_of_move(db, key, now_ms) }
     let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
     let prompt = user_line(notes_prefix + tags_prefix + moved_prefix + after_moved)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest, deferred_marks: batch.deferred_marks }
     match running {
+      // (a turn that was only to name its chat does more from here on: noted first, or it is given nothing yet, name_untitled.pion)
+      Some(r) if names_no_more(db, r.turn) is Err(_) => look_failed(owner)
       Some(r) => {
         cancel_waiting(owner, key)
         let uuid = if r.queue.exact { written_id_for(db, key, r.turn, pending, now_ms) } else { "" }
