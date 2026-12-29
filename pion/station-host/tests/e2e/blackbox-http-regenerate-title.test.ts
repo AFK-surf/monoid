@@ -352,7 +352,7 @@ rl.on("close", () => {
         d.close();
       }
     };
-    // (the station notes that the agent has read its prompt as it hears from the agent, which may be after `turn-started`)
+    // (the station writes the prompt to the agent, then notes that the agent has it: `turn-started` may come before the note)
     await given("the main turn's prompt noted as read", () => turnsOf()[0]?.read_seq != null, station.err);
     const turnsBefore = turnsOf();
     assert.equal(turnsBefore.length, 1, JSON.stringify(turnsBefore));
