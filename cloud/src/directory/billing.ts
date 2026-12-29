@@ -43,6 +43,7 @@ export interface PendingCheckoutView {
   env: BillingEnv;
   plan: PaidPlan;
   interval: "month" | "year";
+  price_id: string;
   session_id: string;
   url: string;
   created_at: number;
@@ -194,6 +195,18 @@ export class DirectoryBilling {
     );
   }
 
+  /** Whether `sub` has any non-terminal subscription in either `live` or `test`, ignoring effective env. */
+  hasBlockingSubscriptionAnyEnv(sub: string): boolean {
+    return Boolean(
+      this.#db.one(
+        `SELECT 1 AS x FROM billing_subscriptions
+         WHERE sub = ? AND env IN ('live', 'test') AND status IN (${NON_TERMINAL_SQL})
+         LIMIT 1`,
+        sub,
+      ),
+    );
+  }
+
   /**
    * Batch-returns highest active paid plan (`team` > `pro`) for subs (of `subs`, or all when null)
    * in their own effective env (`COALESCE(users.billing_env, default_env)`). Single query (no N+1).
@@ -282,6 +295,21 @@ export class DirectoryBilling {
     );
   }
 
+  /** Whether `sub` has any unexpired pending checkout in either `live` or `test`, ignoring effective env. */
+  hasUnexpiredPendingCheckoutAnyEnv(sub: string): boolean {
+    const now = nowSeconds();
+    this.#pruneExpiredPendingTx(now);
+    return Boolean(
+      this.#db.one(
+        `SELECT 1 AS x FROM billing_pending_checkouts
+         WHERE sub = ? AND env IN ('live', 'test') AND expires_at > ?
+         LIMIT 1`,
+        sub,
+        now,
+      ),
+    );
+  }
+
   #pruneExpiredPendingTx(now: number): void {
     this.#db.run("DELETE FROM billing_pending_checkouts WHERE expires_at <= ?", now);
   }
@@ -292,6 +320,7 @@ export class DirectoryBilling {
       env: row.env as BillingEnv,
       plan: row.plan === "team" ? "team" : "pro",
       interval: row.interval === "year" ? "year" : "month",
+      price_id: typeof row.price_id === "string" ? row.price_id : "",
       session_id: row.session_id as string,
       url: row.url as string,
       created_at: row.created_at as number,
@@ -316,7 +345,9 @@ export class DirectoryBilling {
   setUserBillingEnv(sub: string, env: unknown): { sub: string; billing_env: BillingEnv | null } {
     if (env !== null && !isBillingEnv(env)) return fail(400, "invalid_billing_env");
     const billingEnv: BillingEnv | null = env === null ? null : (env as BillingEnv);
-    if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
+    const user = this.#db.one("SELECT deleting_at FROM users WHERE sub = ?", sub);
+    if (!user) return fail(404, "user_not_found");
+    if (user.deleting_at !== null && user.deleting_at !== undefined) return fail(409, "account_deleting");
     const nextEnv = billingEnv ?? defaultBillingEnv(this.#db.env);
     if (nextEnv !== "live" && (this.hasBlockingSubscription(sub, "live") || this.hasUnexpiredPendingCheckout(sub, "live"))) {
       return fail(409, "active_subscription");
@@ -363,7 +394,7 @@ export class DirectoryBilling {
       if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
       this.#pruneExpiredPendingTx(now);
       const row = this.#db.one(
-        `SELECT sub, env, plan, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id
+        `SELECT sub, env, plan, interval, price_id, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id
          FROM billing_pending_checkouts
          WHERE sub = ? AND env = ? AND expires_at > ?`,
         sub,
@@ -384,11 +415,14 @@ export class DirectoryBilling {
     env: BillingEnv,
     plan: PaidPlan,
     interval: "month" | "year",
+    priceId: string,
     opts?: { replaceSessionId?: string; idempotencyKey?: string; expectedAttemptId?: string },
   ): ReserveCheckoutResult {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync((): ReserveCheckoutResult => {
-      if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
+      const user = this.#db.one("SELECT deleting_at FROM users WHERE sub = ?", sub);
+      if (!user) return fail(404, "user_not_found");
+      if (user.deleting_at !== null && user.deleting_at !== undefined) return fail(409, "account_deleting");
       if (this.effectiveEnv(sub) !== env) return fail(409, "billing_env_changed");
       this.#pruneExpiredPendingTx(now);
       const hasHardBlock = Boolean(
@@ -402,7 +436,7 @@ export class DirectoryBilling {
       );
       if (hasHardBlock) return fail(409, "already_subscribed");
       const existing = this.#db.one(
-        `SELECT sub, env, plan, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id
+        `SELECT sub, env, plan, interval, price_id, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id
          FROM billing_pending_checkouts
          WHERE sub = ? AND env = ? AND expires_at > ?`,
         sub,
@@ -427,12 +461,13 @@ export class DirectoryBilling {
       const idempotencyKey = opts?.idempotencyKey ?? `checkout:${env}:${sub}:${plan}:${interval}:${attemptId}`;
       this.#db.run(
         `INSERT INTO billing_pending_checkouts
-          (sub, env, plan, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id)
-         VALUES (?, ?, ?, ?, '', '', ?, ?, 'creating', ?, ?)`,
+          (sub, env, plan, interval, price_id, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id)
+         VALUES (?, ?, ?, ?, ?, '', '', ?, ?, 'creating', ?, ?)`,
         sub,
         env,
         plan,
         interval,
+        priceId,
         now,
         now + CREATING_LEASE_SEC,
         idempotencyKey,
@@ -446,7 +481,7 @@ export class DirectoryBilling {
   finalizePendingCheckout(
     sub: string,
     env: BillingEnv,
-    pending: { attemptId: string; plan: PaidPlan; interval: "month" | "year"; sessionId: string; url: string; expiresAt: number },
+    pending: { attemptId: string; plan: PaidPlan; interval: "month" | "year"; priceId: string; sessionId: string; url: string; expiresAt: number },
   ): boolean {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync(() => {
@@ -462,10 +497,11 @@ export class DirectoryBilling {
       if (!current) return false;
       this.#db.run(
         `UPDATE billing_pending_checkouts
-         SET plan = ?, interval = ?, session_id = ?, url = ?, created_at = ?, expires_at = ?, state = 'open'
+         SET plan = ?, interval = ?, price_id = ?, session_id = ?, url = ?, created_at = ?, expires_at = ?, state = 'open'
          WHERE sub = ? AND env = ? AND state = 'creating' AND attempt_id = ?`,
         pending.plan,
         pending.interval,
+        pending.priceId,
         pending.sessionId,
         pending.url,
         now,
@@ -507,8 +543,8 @@ export class DirectoryBilling {
     this.#db.run("DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ?", sub, env);
   }
 
-  /** Customers and non-expired pending checkouts relevant to deletion protection (`live` + `test` by default; `live` + effective env when `includeAllEnvs` is false). */
-  deleteContext(sub: string, includeAllEnvs = true): BillingDeleteContext {
+  /** Customers and non-expired pending checkouts relevant to deletion protection (`live` + `test` by default; `live` + effective env when `includeAllEnvs` is false). When `readOnly` is true, never mutates storage (no pruning). */
+  deleteContext(sub: string, includeAllEnvs = true, readOnly = false): BillingDeleteContext {
     const userEnv = this.userBillingEnv(sub);
     const eff = userEnv ?? defaultBillingEnv(this.#db.env);
     const envs: BillingEnv[] = includeAllEnvs
@@ -518,7 +554,7 @@ export class DirectoryBilling {
         : ["live", eff];
     const envJson = JSON.stringify(envs);
     const now = nowSeconds();
-    this.#pruneExpiredPendingTx(now);
+    if (!readOnly) this.#pruneExpiredPendingTx(now);
     const customers = this.#db
       .rows(
         `SELECT env, customer_id FROM billing_customers
@@ -546,7 +582,7 @@ export class DirectoryBilling {
     return { sub, userEnv, effectiveEnv: eff, customers, pending };
   }
 
-  /** Resolves all matching `users.sub` rows for an AFK ID deletion check and returns their billing contexts. */
+  /** Resolves all matching `users.sub` rows for an AFK ID deletion check and returns their strictly read-only billing contexts. */
   afkDeleteTargets(externalOrDirectSub: string): BillingDeleteContext[] {
     const rows = this.#db.rows(
       `SELECT sub FROM users WHERE sub = ?
@@ -555,7 +591,7 @@ export class DirectoryBilling {
       externalOrDirectSub,
       externalOrDirectSub,
     );
-    return rows.map((r) => this.deleteContext(r.sub as string, false));
+    return rows.map((r) => this.deleteContext(r.sub as string, false, true));
   }
 
   /** Subscription, customer presence, and effective caps for `GET /v1/billing/status`. */

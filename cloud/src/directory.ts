@@ -132,7 +132,9 @@ export class CoreDirectory extends DurableObject<Env> {
       activePaidPlans: (subs) => this.#billing.activePaidPlans(subs),
       hasActiveSubscription: (sub) => this.#billing.hasActiveSubscription(sub),
       hasBlockingSubscription: (sub) => this.#billing.hasBlockingSubscription(sub),
+      hasBlockingSubscriptionAnyEnv: (sub) => this.#billing.hasBlockingSubscriptionAnyEnv(sub),
       hasUnexpiredPendingCheckout: (sub) => this.#billing.hasUnexpiredPendingCheckout(sub),
+      hasUnexpiredPendingCheckoutAnyEnv: (sub) => this.#billing.hasUnexpiredPendingCheckoutAnyEnv(sub),
       activeSubscriptionSubs: (subs) => this.#billing.activeSubscriptionSubs(subs),
       deleteUserBillingTx: (sub) => this.#billing.deleteUserBillingTx(sub),
       activateReferral: (invitee, station) => this.#referrals.activate(invitee, station),
@@ -146,7 +148,10 @@ export class CoreDirectory extends DurableObject<Env> {
       notifyEmailsAdded: (workspace, role, joined, joinedSubs) => this.#members.notifyEmailsAdded(workspace, role, joined, joinedSubs),
       toMail: (by, workspace, joined, added, already, reportsSent) => this.#members.toMail(by, workspace, joined, added, already, reportsSent),
       forgetMailRetry: (workspace, email) => this.#members.forgetMailRetry(workspace, email),
-      enrollment: (sub, workspace, name, rig) => this.#stations.enrollment(sub, workspace, name, rig),
+      enrollment: (sub, workspace, name, rig) => {
+        this.#assertWorkspaceNotDeletingSoloOwner(workspace);
+        return this.#stations.enrollment(sub, workspace, name, rig);
+      },
       left: (station, home) => this.#stations.left(station, home),
       rigsGone: (workspace, sub) => this.#stations.rigsGone(workspace, sub),
       isStation: (station) => this.isStation(station),
@@ -470,9 +475,28 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.removeMember(sub, workspace, target);
   }
 
+  #assertWorkspaceNotDeletingSoloOwner(workspace: string): void {
+    if (this.enterprise.workspaceOrgRefs([workspace]).has(workspace)) return;
+    const members = this.#db.rows(
+      "SELECT u.deleting_at FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ?",
+      workspace,
+    );
+    if (members.length === 1 && members[0]!.deleting_at !== null && members[0]!.deleting_at !== undefined) {
+      fail(409, "account_deleting");
+    }
+  }
+
   checkDeleteAccount(sub: string): { ok: true } {
     this.#members.checkDeleteAccount(sub);
     return { ok: true };
+  }
+
+  beginDeleteAccount(sub: string): { ok: true } {
+    return this.#members.beginDeleteAccount(sub);
+  }
+
+  abortDeleteAccount(sub: string): { ok: true } {
+    return this.#members.abortDeleteAccount(sub);
   }
 
   deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
@@ -868,8 +892,16 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#billing.hasBlockingSubscription(sub, env);
   }
 
+  hasBlockingSubscriptionAnyEnv(sub: string): boolean {
+    return this.#billing.hasBlockingSubscriptionAnyEnv(sub);
+  }
+
   hasUnexpiredPendingCheckout(sub: string, env?: BillingEnv): boolean {
     return this.#billing.hasUnexpiredPendingCheckout(sub, env);
+  }
+
+  hasUnexpiredPendingCheckoutAnyEnv(sub: string): boolean {
+    return this.#billing.hasUnexpiredPendingCheckoutAnyEnv(sub);
   }
 
   billingSubscriptionVersion(env: BillingEnv, subscriptionId: string): number {
@@ -885,15 +917,16 @@ export class CoreDirectory extends DurableObject<Env> {
     env: BillingEnv,
     plan: PaidPlan,
     interval: "month" | "year",
+    priceId: string,
     opts?: { replaceSessionId?: string; idempotencyKey?: string; expectedAttemptId?: string },
   ): ReserveCheckoutResult {
-    return this.#billing.reserveCheckout(sub, env, plan, interval, opts);
+    return this.#billing.reserveCheckout(sub, env, plan, interval, priceId, opts);
   }
 
   billingFinalizePendingCheckout(
     sub: string,
     env: BillingEnv,
-    pending: { attemptId: string; plan: PaidPlan; interval: "month" | "year"; sessionId: string; url: string; expiresAt: number },
+    pending: { attemptId: string; plan: PaidPlan; interval: "month" | "year"; priceId: string; sessionId: string; url: string; expiresAt: number },
   ): boolean {
     return this.#billing.finalizePendingCheckout(sub, env, pending);
   }
@@ -1140,6 +1173,7 @@ export class CoreDirectory extends DurableObject<Env> {
   }
 
   createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem) {
+    this.#assertWorkspaceNotDeletingSoloOwner(workspace);
     return this.#compute.createManaged(sub, workspace, size, system);
   }
 

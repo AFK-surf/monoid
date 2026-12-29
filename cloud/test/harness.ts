@@ -1097,6 +1097,7 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: (
   const configEnvs: Record<string, unknown> = {};
   const requests: { env: "live" | "test"; method: string; path: string; stripeVersion: string | null; idempotencyKey: string | null }[] = [];
   let failAll = false;
+  let interceptor: ((env: "live" | "test", method: string, path: string, request: Request) => Promise<Response | null> | Response | null) | null = null;
 
   for (const env of enabledEnvs) {
     const store: StripeEnvStore = {
@@ -1175,6 +1176,10 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: (
       idempotencyKey: request.headers.get("idempotency-key"),
     });
     if (failAll) return MFResponse.json({ error: { message: "stripe_down" } }, { status: 500 }) as unknown as Response;
+    if (interceptor) {
+      const custom = await interceptor(env, request.method, url.pathname, request);
+      if (custom) return custom;
+    }
 
     if (request.method === "POST" && url.pathname === "/v1/customers") {
       const form = new URLSearchParams(await request.text());
@@ -1258,7 +1263,7 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: (
     }
     if (request.method === "DELETE" && subMatch) {
       const sub = store.subscriptions.get(decodeURIComponent(subMatch[1]!));
-      if (!sub) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      if (!sub) return MFResponse.json({ error: { code: "resource_missing", message: "not_found" } }, { status: 404 }) as unknown as Response;
       sub.status = "canceled";
       sub.cancel_at_period_end = false;
       sub.ended_at = sub.ended_at ?? now();
@@ -1298,6 +1303,12 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: (
     },
     setFail(next: boolean) {
       failAll = next;
+    },
+    setInterceptor(next: typeof interceptor) {
+      interceptor = next;
+    },
+    jsonResponse(body: unknown, status = 200) {
+      return MFResponse.json(body, { status }) as unknown as Response;
     },
   };
 }

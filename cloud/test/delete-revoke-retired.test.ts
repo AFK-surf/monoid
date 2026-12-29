@@ -124,6 +124,8 @@ function makeEnv(options: {
 }) {
   const dir = {
     checkDeleteAccount: async (_sub: string) => ({ ok: true as const }),
+    beginDeleteAccount: async (_sub: string) => ({ ok: true as const }),
+    abortDeleteAccount: async (_sub: string) => ({ ok: true as const }),
     deleteAccount: async (sub: string) => {
       options.events.push(`deleteAccount:${sub}`);
       return { appleTokens: options.appleTokens ?? [] };

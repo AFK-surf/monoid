@@ -58,6 +58,35 @@ class BillingSecrets(unittest.TestCase):
                 off_cfg = {**cfg, "default_env": "off"}
                 stripe_path.write_text(json.dumps(off_cfg))
                 self.assertEqual(json.loads(deploy.stripe()["STRIPE_CONFIG"]), off_cfg)
+                rk_cfg = {
+                    "default_env": "live",
+                    "envs": {
+                        "live": {
+                            "secret_key": "rk_live_123",
+                            "webhook_secret": "whsec_live_123",
+                            "api_url": "https://stripe.example.test",
+                            "prices": {
+                                "pro_monthly": "price_pm",
+                                "pro_yearly": "price_py",
+                                "team_monthly": "price_tm",
+                                "team_yearly": "price_ty",
+                            },
+                        },
+                        "test": {
+                            "secret_key": "rk_test_123",
+                            "webhook_secret": "whsec_test_123",
+                            "prices": {
+                                "pro_monthly": "price_tpm",
+                                "pro_yearly": "price_tpy",
+                                "team_monthly": "price_ttm",
+                                "team_yearly": "price_tty",
+                            },
+                        },
+                    },
+                }
+                stripe_path.write_text(json.dumps(rk_cfg))
+                self.assertEqual(json.loads(deploy.stripe()["STRIPE_CONFIG"]), rk_cfg)
+                valid_test_prices = cfg["envs"]["test"]["prices"]
                 for invalid in [
                     "{",
                     "[]",
@@ -71,6 +100,14 @@ class BillingSecrets(unittest.TestCase):
                         "default_env": "test",
                         "envs": {"test": {"secret_key": "sk_test_123", "webhook_secret": "whsec_123", "prices": {"pro_monthly": "price_same", "pro_yearly": "price_same", "team_monthly": "price_tm", "team_yearly": "price_ty"}}},
                     }),
+                    json.dumps({"default_env": "test", "envs": {"test": {"secret_key": "sk_live_123", "webhook_secret": "whsec_123", "prices": valid_test_prices}}}),
+                    json.dumps({"default_env": "live", "envs": {"live": {"secret_key": "sk_test_123", "webhook_secret": "whsec_123", "prices": valid_test_prices}}}),
+                    json.dumps({"default_env": "live", "envs": {"live": {"secret_key": "pk_live_123", "webhook_secret": "whsec_123", "prices": valid_test_prices}}}),
+                    json.dumps({"default_env": "test", "envs": {"test": {"secret_key": "sk_test_123", "webhook_secret": "   ", "prices": valid_test_prices}}}),
+                    json.dumps({"default_env": "test", "envs": {"test": {"secret_key": "sk_test_123", "webhook_secret": "whsec_123", "api_url": "http://stripe.example.test", "prices": valid_test_prices}}}),
+                    json.dumps({"default_env": "test", "envs": {"test": {"secret_key": "sk_test_123", "webhook_secret": "whsec_123", "api_url": "https://user:pass@stripe.example.test", "prices": valid_test_prices}}}),
+                    json.dumps({"default_env": "test", "envs": {"test": {"secret_key": "sk_test_123", "webhook_secret": "whsec_123", "api_url": "https://stripe.example.test?a=1", "prices": valid_test_prices}}}),
+                    json.dumps({"default_env": "test", "envs": {"test": {"secret_key": "sk_test_123", "webhook_secret": "whsec_123", "api_url": "https://stripe.example.test#frag", "prices": valid_test_prices}}}),
                 ]:
                     with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                         stripe_path.write_text(invalid)

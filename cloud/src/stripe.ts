@@ -235,10 +235,12 @@ export function withCheckoutQuery(returnUrl: string, params: string): string {
 export class StripeApiError extends Error {
   readonly status: number;
   readonly httpStatus: number | null;
-  constructor(status: number, message: string, httpStatus: number | null = null) {
+  readonly errorCode: string | null;
+  constructor(status: number, message: string, httpStatus: number | null = null, errorCode: string | null = null) {
     super(message);
     this.status = status;
     this.httpStatus = httpStatus;
+    this.errorCode = errorCode;
   }
 }
 
@@ -297,7 +299,16 @@ async function stripeRequest(
   }
   const text = await readBoundedText(response, MAX_STRIPE_RESPONSE_BYTES);
   if (!response.ok) {
-    throw new StripeApiError(502, `stripe_http_${response.status}`, response.status);
+    let errorCode: string | null = null;
+    try {
+      const errBody = JSON.parse(text) as { error?: { code?: unknown } };
+      if (typeof errBody?.error?.code === "string" && errBody.error.code.trim() !== "") {
+        errorCode = errBody.error.code.trim();
+      }
+    } catch {
+      errorCode = null;
+    }
+    throw new StripeApiError(502, `stripe_http_${response.status}`, response.status, errorCode);
   }
   let parsed: unknown;
   try {
@@ -441,7 +452,7 @@ export async function getSubscription(envCfg: StripeEnvConfig, subscriptionId: s
   return parseSubscription(data);
 }
 
-/** Immediately cancels a Stripe subscription. Returns `null` if Stripe reports 404 (already gone). */
+/** Immediately cancels a Stripe subscription. Returns `null` only if Stripe reports 404 with `error.code === "resource_missing"`. */
 export async function cancelStripeSubscription(
   envCfg: StripeEnvConfig,
   subscriptionId: string,
@@ -457,7 +468,7 @@ export async function cancelStripeSubscription(
     );
     return parseSubscription(data);
   } catch (error) {
-    if (error instanceof StripeApiError && error.httpStatus === 404) return null;
+    if (error instanceof StripeApiError && error.httpStatus === 404 && error.errorCode === "resource_missing") return null;
     throw error;
   }
 }

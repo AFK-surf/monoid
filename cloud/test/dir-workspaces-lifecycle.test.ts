@@ -71,6 +71,8 @@ function makeUnitHarness() {
     wakePersonLocks: () => {},
     activePaidPlan: () => null,
     hasActiveSubscription: () => false,
+    hasBlockingSubscriptionAnyEnv: () => false,
+    hasUnexpiredPendingCheckoutAnyEnv: () => false,
   } as unknown as DirectoryHost;
 
   const workspaces = new DirectoryWorkspaces(db, host);

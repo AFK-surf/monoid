@@ -92,8 +92,32 @@ export class DirectoryMembers {
     if (!this.#mailRecipient(workspace, email)) this.#db.run("DELETE FROM added_mail_retries WHERE workspace = ? AND email = ?", workspace, email.toLowerCase());
   }
 
+  /** True when `workspace` is non-org and its sole current member has started account deletion. */
+  #workspaceHasDeletingSoloOwner(workspace: string): boolean {
+    if (this.#db.enterprise.workspaceOrgRefs([workspace]).has(workspace)) return false;
+    const members = this.#db.rows(
+      "SELECT m.sub, u.deleting_at FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ?",
+      workspace,
+    );
+    return members.length === 1 && members[0]!.deleting_at !== null && members[0]!.deleting_at !== undefined;
+  }
+
+  /** True when removing or demoting `target` from a non-org workspace would leave a deleting account as its sole owner with other members. */
+  #wouldLeaveDeletingSoleOwner(workspace: string, target: string, demoting = false): boolean {
+    if (this.#db.enterprise.workspaceOrgRefs([workspace]).has(workspace)) return false;
+    const all = this.#db.rows(
+      "SELECT m.sub, m.role, u.deleting_at FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ?",
+      workspace,
+    );
+    const remainingCount = demoting ? all.length : all.filter((r) => r.sub !== target).length;
+    if (remainingCount <= 1) return false;
+    const owners = all.filter((r) => r.sub !== target && r.role === "owner");
+    return owners.length === 1 && owners[0]!.deleting_at !== null && owners[0]!.deleting_at !== undefined;
+  }
+
   /** Pure DB mutation for adding emails to a workspace; must run inside the caller's `transactionSync`. */
   addEmailsTx(by: string, workspace: string, role: Role, wanted: string[]): { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] } {
+    if (this.#workspaceHasDeletingSoloOwner(workspace)) fail(409, "account_deleting");
     const joined: string[] = [];
     const joinedSubs: string[] = [];
     const added: string[] = [];
@@ -233,7 +257,10 @@ export class DirectoryMembers {
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
     // A link to anyone opened by one already in it, giving them nothing more, is left for whom it was meant.
     const raises = !existing || ROLES.indexOf(role) < ROLES.indexOf(existing.role as Role);
-    if (!existing) this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    if (!existing) {
+      if (this.#workspaceHasDeletingSoloOwner(workspace)) fail(409, "account_deleting");
+      this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    }
     else if (raises) this.#db.enterprise.checkMemberRoleChange(workspace, sub, role);
     else this.#db.enterprise.checkWorkspaceWritable(workspace);
     if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
@@ -261,7 +288,10 @@ export class DirectoryMembers {
     const role = row!.role as Role;
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
     const raises = !existing || ROLES.indexOf(role) < ROLES.indexOf(existing.role as Role);
-    if (!existing) this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    if (!existing) {
+      if (this.#workspaceHasDeletingSoloOwner(workspace)) fail(409, "account_deleting");
+      this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    }
     else if (raises) this.#db.enterprise.checkMemberRoleChange(workspace, sub, role);
     else this.#db.enterprise.checkWorkspaceWritable(workspace);
     if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
@@ -322,7 +352,10 @@ export class DirectoryMembers {
       fail(404, "member_not_found");
     }
     this.#db.enterprise.checkMemberRoleChange(workspace, target, role);
-    if (current!.role === "owner" && role !== "owner") this.#keepAnOwner(workspace);
+    if (current!.role === "owner" && role !== "owner") {
+      this.#keepAnOwner(workspace);
+      if (this.#wouldLeaveDeletingSoleOwner(workspace, target, true)) fail(409, "account_deleting");
+    }
     // A linear lock on signs each member's role: the cloud's follows it, never the other way (the stations take the
     // lower of the two, and the roster shown would part from them). Asked again with the role the lock now says (a
     // device signing it after the cloud's role was given), it answers as done.
@@ -375,6 +408,7 @@ export class DirectoryMembers {
       if (this.#host.lockMembers(workspace)?.has(target)) fail(409, "lock_member_required");
     }
     if (row!.role === "owner") this.#keepAnOwner(workspace);
+    if (this.#wouldLeaveDeletingSoleOwner(workspace, target)) fail(409, "account_deleting");
     let unnamed = false;
     let droppedRequests = false;
     const at = nowSeconds();
@@ -418,6 +452,22 @@ export class DirectoryMembers {
     return { memberships, alone, aloneSet };
   }
 
+  /** Atomically validates deletion preconditions and marks `users.deleting_at` (idempotent if already deleting). */
+  beginDeleteAccount(sub: string): { ok: true } {
+    this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) fail(404, "user_not_found");
+      this.checkDeleteAccount(sub);
+      this.#db.run("UPDATE users SET deleting_at = COALESCE(deleting_at, ?) WHERE sub = ?", nowSeconds(), sub);
+    });
+    return { ok: true };
+  }
+
+  /** Clears `users.deleting_at` when deletion fails strictly before any Stripe write. */
+  abortDeleteAccount(sub: string): { ok: true } {
+    this.#db.run("UPDATE users SET deleting_at = NULL WHERE sub = ?", sub);
+    return { ok: true };
+  }
+
   /**
    * The account deletes itself (DELETE /v1/me; its sessions end in its own object): the workspaces only it is in go as
    * deleteWorkspace takes them, it leaves the others, and what is kept of it goes: its row, push registrations, devices,
@@ -426,7 +476,7 @@ export class DirectoryMembers {
    * while it is the only owner of a workspace others are in: they would be left with no one to manage it.
    */
   async deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
-    if (this.#host.hasBlockingSubscription(sub) || this.#host.hasUnexpiredPendingCheckout(sub)) fail(409, "active_subscription");
+    if (this.#host.hasBlockingSubscriptionAnyEnv(sub) || this.#host.hasUnexpiredPendingCheckoutAnyEnv(sub)) fail(409, "active_subscription");
     const email = this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | undefined;
     const { memberships, alone, aloneSet } = this.checkDeleteAccount(sub);
     for (const workspace of alone) {
@@ -492,7 +542,7 @@ export class DirectoryMembers {
           }
         }
       }
-      if (this.#host.hasBlockingSubscription(sub) || this.#host.hasUnexpiredPendingCheckout(sub)) fail(409, "active_subscription");
+      if (this.#host.hasBlockingSubscriptionAnyEnv(sub) || this.#host.hasUnexpiredPendingCheckoutAnyEnv(sub)) fail(409, "active_subscription");
       this.#host.forgetReferrals(sub);
       this.#host.deleteUserBillingTx(sub);
       this.#db.run("DELETE FROM users WHERE sub = ?", sub);

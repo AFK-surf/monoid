@@ -617,6 +617,20 @@ def stripe() -> dict:
     for env_name, entry in data["envs"].items():
         if env_name not in ("live", "test") or not isinstance(entry, dict):
             sys.exit(f"{STRIPE_CONFIG}: envs keys must be live|test objects")
+        secret_key = entry.get("secret_key")
+        valid_prefixes = ("sk_live_", "rk_live_") if env_name == "live" else ("sk_test_", "rk_test_")
+        if not isinstance(secret_key, str) or not secret_key.strip().startswith(valid_prefixes):
+            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.secret_key must start with {' or '.join(valid_prefixes)}")
+        webhook_secret = entry.get("webhook_secret")
+        if not isinstance(webhook_secret, str) or not webhook_secret.strip():
+            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.webhook_secret must be a non-empty string")
+        api_url = entry.get("api_url")
+        if api_url is not None and api_url != "":
+            if not isinstance(api_url, str):
+                sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.api_url must be a valid https:// URL")
+            parsed_url = urllib.parse.urlparse(api_url.strip())
+            if parsed_url.scheme != "https" or not parsed_url.netloc or parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment:
+                sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.api_url must be a valid https:// URL")
         prices = entry.get("prices")
         if not isinstance(prices, dict):
             sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.prices must be an object")

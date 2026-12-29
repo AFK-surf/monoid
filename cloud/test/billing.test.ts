@@ -810,7 +810,7 @@ test("concurrent checkout mutex, creating lease blocks delete, missing STRIPE_CO
     const carolTokens = await h.login("carol");
     const carol = h.as(carolTokens);
     const dir = (await h.object("DIRECTORY", "primary")) as any;
-    const lease = await dir.billingReserveCheckout(carolTokens.subject, "live", "pro", "month");
+    const lease = await dir.billingReserveCheckout(carolTokens.subject, "live", "pro", "month", "price_live_pro_month");
     assert.equal(lease.kind, "reserved");
     assert.deepEqual(await errOf(await carol("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })), [
       409,
@@ -966,7 +966,7 @@ test("R3: open pending checkout blocks deleteAccount/afkCanDelete, deleted user 
     const carolTokens = await h.login("carol");
     const carol = h.as(carolTokens);
     assert.deepEqual(await (await carol("DELETE", "/v1/me")).json(), { deleted: true });
-    const reserveDeleted = await dir.billingCallOutcome("billingReserveCheckout", [carolTokens.subject, "live", "pro", "month"]);
+    const reserveDeleted = await dir.billingCallOutcome("billingReserveCheckout", [carolTokens.subject, "live", "pro", "month", "price_live_pro_month"]);
     assert.deepEqual({ ok: reserveDeleted.ok, status: reserveDeleted.status, error: reserveDeleted.error }, { ok: false, status: 404, error: "user_not_found" });
     const customerDeleted = await dir.billingCallOutcome("billingSetCustomer", [carolTokens.subject, "live", "cus_ghost_1"]);
     assert.deepEqual({ ok: customerDeleted.ok, status: customerDeleted.status, error: customerDeleted.error }, { ok: false, status: 404, error: "user_not_found" });
@@ -1008,7 +1008,7 @@ test("R5: reserveCheckout rejects stale env, finalizePendingCheckout rejects del
 
     // 1. User switches from live to test; a stale reserveCheckout("live") must fail 409 billing_env_changed without writing a live row.
     assert.equal((await admin("POST", `/v1/admin/users/${bobTokens.subject}/billing-env`, { env: "test" })).status, 200);
-    const staleReserve = await dir.billingCallOutcome("billingReserveCheckout", [bobTokens.subject, "live", "pro", "month"]);
+    const staleReserve = await dir.billingCallOutcome("billingReserveCheckout", [bobTokens.subject, "live", "pro", "month", "price_live_pro_month"]);
     assert.deepEqual(
       { ok: staleReserve.ok, status: staleReserve.status, error: staleReserve.error },
       { ok: false, status: 409, error: "billing_env_changed" },
@@ -1026,6 +1026,7 @@ test("R5: reserveCheckout rejects stale env, finalizePendingCheckout rejects del
         attemptId: "attempt_ghost_1",
         plan: "pro",
         interval: "month",
+        priceId: "price_live_pro_month",
         sessionId: "cs_ghost_1",
         url: "https://checkout.stripe.example/pay/cs_ghost_1",
         expiresAt: h.now() + 3600,
@@ -1136,7 +1137,7 @@ test("final audit: strict Stripe key/price validation, default_env off, expected
     );
     assert.equal(hRk.stripe!.requests.length, 0);
 
-    // Valid checkout writes /account?billing=success&session_id={CHECKOUT_SESSION_ID} and /account?billing=cancel.
+    // Valid checkout writes /account?billing=success&session_id={CHECKOUT_SESSION_ID} and /account?billing=cancel&attempt_id=...
     const checkout = (await (await bob("POST", "/v1/billing/checkout", {
       plan: "pro",
       interval: "month",
@@ -1144,9 +1145,11 @@ test("final audit: strict Stripe key/price validation, default_env off, expected
       expected_amount_cents: 500,
       expected_currency: "usd",
     })).json()) as any;
+    assert.equal(typeof checkout.attempt_id, "string");
+    assert.ok(checkout.attempt_id.length > 0);
     const storedSess = hRk.stripe!.stores.get("live")!.sessions.get(checkout.session_id)!;
     assert.equal(storedSess.success_url, `${hRk.origin}/account?billing=success&session_id={CHECKOUT_SESSION_ID}`);
-    assert.equal(storedSess.cancel_url, `${hRk.origin}/account?billing=cancel`);
+    assert.equal(storedSess.cancel_url, `${hRk.origin}/account?billing=cancel&attempt_id=${encodeURIComponent(checkout.attempt_id)}`);
   } finally {
     await hRk.close();
   }
@@ -1378,15 +1381,30 @@ test("dual paid tiers: team caps/offers, team > pro precedence, plan-switch pend
     const stTeamPending = (await (await bob("GET", "/v1/billing/status")).json()) as any;
     assert.equal(stTeamPending.pending_checkout?.plan, "team");
 
-    // 2. Switching back team -> pro (same interval) also expires team session; re-sending team reuses.
+    // 2. Switching back team -> pro (same interval) expires team session; then switch to team and verify reuse.
+    const proAgainCo = (await (await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as {
+      session_id: string;
+      attempt_id: string;
+    };
+    assert.notEqual(proAgainCo.session_id, teamCo.session_id, "switching team -> pro must not reuse team checkout");
+    assert.equal(h.stripe!.stores.get("live")!.sessions.get(teamCo.session_id)!.status, "expired");
+    assert.equal(h.stripe!.stores.get("live")!.sessions.get(proAgainCo.session_id)!.price_id, "price_live_pro_month");
+    const teamCo2 = (await (await bob("POST", "/v1/billing/checkout", { plan: "team", interval: "month" })).json()) as {
+      session_id: string;
+      attempt_id: string;
+    };
+    assert.notEqual(teamCo2.session_id, proAgainCo.session_id);
+    assert.equal(h.stripe!.stores.get("live")!.sessions.get(proAgainCo.session_id)!.status, "expired");
     const teamReuse = (await (await bob("POST", "/v1/billing/checkout", { plan: "team", interval: "month" })).json()) as {
       session_id: string;
+      attempt_id: string;
     };
-    assert.equal(teamReuse.session_id, teamCo.session_id);
+    assert.equal(teamReuse.session_id, teamCo2.session_id);
+    assert.equal(teamReuse.attempt_id, teamCo2.attempt_id);
 
     // 3. Complete team checkout and verify team quotas (10 ws, 20 members, 30 stations, 30 rigs) + admin views.
-    const teamSub = h.stripe!.completeCheckout("live", teamCo.session_id);
-    const syncRes = await bob("POST", "/v1/billing/sync", { session_id: teamCo.session_id });
+    const teamSub = h.stripe!.completeCheckout("live", teamCo2.session_id);
+    const syncRes = await bob("POST", "/v1/billing/sync", { session_id: teamCo2.session_id });
     assert.equal(syncRes.status, 200);
     const teamStatus = (await syncRes.json()) as any;
     assert.equal(teamStatus.plan, "team");
@@ -1493,5 +1511,292 @@ test("dual paid tiers: team caps/offers, team > pro precedence, plan-switch pend
     assert.deepEqual(await errOf(await user("DELETE", "/v1/me")), [409, "active_subscription"]);
   } finally {
     await hMissingEnv.close();
+  }
+});
+
+test("review P1/P2 fixes: deleting_at lock, two-phase dual-env delete, read-only can-delete, price_id binding, expectedAttemptId expiry, and 404 code check", async () => {
+  const token = "afk-review-fixes-token-1234567890";
+  const h = await harness({ stripe: true, afkCanDeleteToken: token });
+  try {
+    const canDelete = (sub: string) =>
+      h.fetch("/v1/internal/afk/can-delete", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sub }),
+      });
+    const admin = h.as(await h.login("alice"), "admin");
+    const dir = (await h.object("DIRECTORY", "primary")) as any;
+
+    // P1-1: While DELETE /v1/me is suspended inside Stripe DELETE, deleting_at blocks concurrent writes that would break deletion preconditions or add billing.
+    const bobTokens = await h.login("bob-del");
+    const bob = h.as(bobTokens);
+    const carolTokens = await h.login("carol-del");
+    const carol = h.as(carolTokens);
+    const daveDelTokens = await h.login("dave-del");
+    const bobCo = (await (await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const bobSub = h.stripe!.completeCheckout("live", bobCo.session_id);
+    await bob("POST", "/v1/billing/sync", { session_id: bobCo.session_id });
+
+    const soloWs = (await createWorkspace(bob, "BobSolo")) as string;
+    const sharedWs = (await createWorkspace(bob, "BobShared")) as string;
+    assert.equal((await bob("POST", `/v1/workspaces/${sharedWs}/members`, { role: "owner", emails: ["carol-del@example.test"] })).status, 200);
+    // Also create a 2-owner workspace (no 3rd member) to verify demoting the other owner is blocked too.
+    const twoOwnerWs = (await createWorkspace(bob, "BobTwoOwners")) as string;
+    assert.equal((await bob("POST", `/v1/workspaces/${twoOwnerWs}/members`, { role: "owner", emails: ["carol-del@example.test"] })).status, 200);
+    assert.equal((await bob("POST", `/v1/workspaces/${sharedWs}/members`, { role: "member", emails: ["dave-del@example.test"] })).status, 200);
+    assert.ok(daveDelTokens.subject);
+    const inviteRes = await bob("POST", `/v1/workspaces/${soloWs}/invitations`, { role: "member" });
+    assert.equal(inviteRes.status, 200);
+    const inviteToken = ((await inviteRes.json()) as { token: string }).token;
+
+    let releaseStripeDelete!: () => void;
+    let enteredStripeDelete!: () => void;
+    const stripeDeleteEntered = new Promise<void>((r) => { enteredStripeDelete = r; });
+    const stripeDeleteGate = new Promise<void>((r) => { releaseStripeDelete = r; });
+    h.stripe!.setInterceptor(async (env, method, path) => {
+      if (env === "live" && method === "DELETE" && path === `/v1/subscriptions/${bobSub.id}`) {
+        enteredStripeDelete();
+        await stripeDeleteGate;
+      }
+      return null;
+    });
+
+    const deletePromise = bob("DELETE", "/v1/me");
+    let deleteRes: Awaited<typeof deletePromise>;
+    try {
+      await stripeDeleteEntered;
+      assert.ok(await dir.userDeletingAt(bobTokens.subject), "deleting_at must be set while DELETE /v1/me is in flight");
+
+      // Concurrent invite accept, addMembers, removeMember (3-member shared ws), setRole (2-owner ws), createManaged, checkout, and billing-env switch all fail 409 account_deleting.
+      assert.deepEqual(await errOf(await carol("POST", "/v1/invitations/accept", { token: inviteToken })), [409, "account_deleting"]);
+      assert.deepEqual(
+        await errOf(await bob("POST", `/v1/workspaces/${soloWs}/members`, { role: "member", emails: ["carol-del@example.test"] })),
+        [409, "account_deleting"],
+      );
+      assert.deepEqual(
+        await errOf(await carol("DELETE", `/v1/workspaces/${sharedWs}/members/${carolTokens.subject}`)),
+        [409, "account_deleting"],
+      );
+      assert.deepEqual(
+        await errOf(await carol("PATCH", `/v1/workspaces/${twoOwnerWs}/members/${carolTokens.subject}`, { role: "member" })),
+        [409, "account_deleting"],
+      );
+      const managedBlocked = await dir.billingCallOutcome("createManaged", [bobTokens.subject, soloWs, "standard", "linux"]);
+      assert.deepEqual(
+        { ok: managedBlocked.ok, status: managedBlocked.status, error: managedBlocked.error },
+        { ok: false, status: 409, error: "account_deleting" },
+      );
+      assert.deepEqual(
+        await errOf(await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })),
+        [409, "account_deleting"],
+      );
+      const envBlocked = await dir.billingCallOutcome("adminSetBillingEnv", [bobTokens.subject, "test"]);
+      assert.deepEqual(
+        { ok: envBlocked.ok, status: envBlocked.status, error: envBlocked.error },
+        { ok: false, status: 409, error: "account_deleting" },
+      );
+      assert.deepEqual(
+        await errOf(await admin("POST", `/v1/admin/users/${bobTokens.subject}/billing-env`, { env: "test" })),
+        [409, "active_subscription"],
+      );
+    } finally {
+      releaseStripeDelete();
+      h.stripe!.setInterceptor(null);
+      deleteRes = await deletePromise;
+    }
+    assert.equal(deleteRes.status, 200);
+    assert.deepEqual(await deleteRes.json(), { deleted: true });
+    assert.equal(h.stripe!.stores.get("live")!.subscriptions.get(bobSub.id)!.status, "canceled");
+
+    // P1-2: Dual-env delete Phase A failure on test MUST send zero DELETE calls to live and clear deleting_at.
+    const daveTokens = await h.login("dave-2p");
+    const dave = h.as(daveTokens);
+    const daveCo = (await (await dave("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const daveLiveSub = h.stripe!.completeCheckout("live", daveCo.session_id);
+    await dave("POST", "/v1/billing/sync", { session_id: daveCo.session_id });
+    await dir.billingSetCustomer(daveTokens.subject, "test", "cus_test_preflight_fail");
+
+    h.stripe!.requests.length = 0;
+    h.stripe!.setInterceptor((env, method, path) => {
+      if (env === "test" && method === "GET" && path === "/v1/subscriptions") {
+        return h.stripe!.jsonResponse({ error: { message: "test_env_outage" } }, 500);
+      }
+      return null;
+    });
+    assert.deepEqual(await errOf(await dave("DELETE", "/v1/me")), [502, "stripe_error"]);
+    assert.equal(
+      h.stripe!.requests.filter((r) => r.method === "DELETE").length,
+      0,
+      "Phase A failure on test must not send any DELETE to live",
+    );
+    assert.equal(h.stripe!.stores.get("live")!.subscriptions.get(daveLiveSub.id)!.status, "active");
+    assert.equal(await dir.userDeletingAt(daveTokens.subject), null, "deleting_at must be cleared on pre-write Phase A failure");
+    h.stripe!.setInterceptor(null);
+
+    // P1-3: POST /v1/internal/afk/can-delete is strictly read-only (no pruning, no subscription sync/mutation).
+    const eveTokens = await h.login("eve-ro");
+    const eve = h.as(eveTokens);
+    const eveCo = (await (await eve("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const eveSub = h.stripe!.completeCheckout("live", eveCo.session_id);
+    await eve("POST", "/v1/billing/sync", { session_id: eveCo.session_id });
+    // Put an expired pending checkout row on live and mutate Stripe sub status to canceled without syncing locally.
+    await dir.billingSeedPendingRow({
+      sub: eveTokens.subject,
+      env: "live",
+      plan: "pro",
+      interval: "month",
+      priceId: "price_live_pro_month",
+      sessionId: "cs_live_expired_ro",
+      url: "https://checkout.stripe.example/pay/cs_live_expired_ro",
+      expiresAt: h.now() - 10,
+      state: "open",
+      attemptId: "att_live_expired_ro",
+    });
+    eveSub.status = "canceled";
+    eveSub.ended_at = h.now();
+    const beforeSnap = await dir.billingTableSnapshot(eveTokens.subject);
+    assert.equal(beforeSnap.pending.length, 1);
+    assert.equal(beforeSnap.subscriptions[0].status, "active");
+    const roRes = await canDelete(eveTokens.subject);
+    assert.equal(roRes.status, 200);
+    // Fails closed because local DB still holds active and can-delete is strictly read-only (never syncs Stripe).
+    assert.deepEqual(await roRes.json(), { allowed: false, billing_portal_url: `${h.origin}/account` });
+    const afterSnap = await dir.billingTableSnapshot(eveTokens.subject);
+    assert.equal(JSON.stringify(afterSnap), JSON.stringify(beforeSnap), "can-delete must not prune pending rows or update subscription rows/sync_version");
+
+    // Once synced locally to canceled, re-seed the expired pending row and verify can-delete allows deletion while NOT pruning it.
+    await eve("POST", "/v1/billing/sync", {});
+    await dir.billingSeedPendingRow({
+      sub: eveTokens.subject,
+      env: "live",
+      plan: "pro",
+      interval: "month",
+      priceId: "price_live_pro_month",
+      sessionId: "cs_live_expired_ro_2",
+      url: "https://checkout.stripe.example/pay/cs_live_expired_ro_2",
+      expiresAt: h.now() - 10,
+      state: "open",
+      attemptId: "att_live_expired_ro_2",
+    });
+    const beforeSnap2 = await dir.billingTableSnapshot(eveTokens.subject);
+    assert.equal(beforeSnap2.pending.length, 1);
+    assert.equal(beforeSnap2.subscriptions[0].status, "canceled");
+    assert.deepEqual(await (await canDelete(eveTokens.subject)).json(), { allowed: true });
+    assert.equal(JSON.stringify(await dir.billingTableSnapshot(eveTokens.subject)), JSON.stringify(beforeSnap2), "can-delete must not prune expired pending rows");
+
+    // P1-4: Stale or legacy empty price_id prevents reusing open pending checkout and forces expire + recreate.
+    const frankTokens = await h.login("frank-price");
+    const frank = h.as(frankTokens);
+    const frankCo1 = (await (await frank("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    await dir.billingSetPendingPriceId(frankTokens.subject, "live", "price_live_old_amount");
+    const frankCo2 = (await (await frank("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    assert.notEqual(frankCo2.session_id, frankCo1.session_id);
+    assert.equal(h.stripe!.stores.get("live")!.sessions.get(frankCo1.session_id)!.status, "expired");
+    assert.equal(h.stripe!.stores.get("live")!.sessions.get(frankCo2.session_id)!.price_id, "price_live_pro_month");
+    assert.equal(typeof frankCo2.attempt_id, "string");
+    assert.equal(
+      h.stripe!.stores.get("live")!.sessions.get(frankCo2.session_id)!.cancel_url,
+      `${h.origin}/account?billing=cancel&attempt_id=${encodeURIComponent(frankCo2.attempt_id)}`,
+    );
+    await dir.billingSetPendingPriceId(frankTokens.subject, "live", "");
+    const frankCo3 = (await (await frank("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    assert.notEqual(frankCo3.session_id, frankCo2.session_id);
+    assert.equal(h.stripe!.stores.get("live")!.sessions.get(frankCo2.session_id)!.status, "expired");
+
+    // P1-5: expected_attempt_id with expired session clears only that row and returns 409 billing_env_changed without creating a new session.
+    const graceTokens = await h.login("grace-exp");
+    const grace = h.as(graceTokens);
+    const graceCo = (await (await grace("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const sessionsBefore = h.stripe!.stores.get("live")!.sessions.size;
+    h.stripe!.stores.get("live")!.sessions.get(graceCo.session_id)!.status = "expired";
+    assert.deepEqual(
+      await errOf(
+        await grace("POST", "/v1/billing/checkout", {
+          plan: "pro",
+          interval: "month",
+          expected_attempt_id: graceCo.attempt_id,
+        }),
+      ),
+      [409, "billing_env_changed"],
+    );
+    assert.equal(h.stripe!.stores.get("live")!.sessions.size, sessionsBefore, "must not create a replacement session when expected_attempt_id expired");
+    assert.equal(await dir.billingPendingCheckout(graceTokens.subject, "live"), null);
+
+    // P1-5b: Unknown Stripe checkout session status fails closed with 502 stripe_error.
+    const heidiTokens = await h.login("heidi-unk");
+    const heidi = h.as(heidiTokens);
+    const heidiCo = (await (await heidi("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    h.stripe!.setInterceptor((env, method, path) => {
+      if (env === "live" && method === "GET" && path === `/v1/checkout/sessions/${heidiCo.session_id}`) {
+        return h.stripe!.jsonResponse({
+          ...h.stripe!.stores.get("live")!.sessions.get(heidiCo.session_id)!,
+          status: "awaiting_magic",
+        });
+      }
+      return null;
+    });
+    assert.deepEqual(await errOf(await heidi("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })), [502, "stripe_error"]);
+    h.stripe!.setInterceptor(null);
+
+    // P2: DELETE /v1/subscriptions/:id returning 404 without error.code === "resource_missing" fails closed;
+    // with error.code === "resource_missing" succeeds and deletes the account.
+    const ivanTokens = await h.login("ivan-404");
+    const ivan = h.as(ivanTokens);
+    const ivanCo = (await (await ivan("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const ivanSub = h.stripe!.completeCheckout("live", ivanCo.session_id);
+    await ivan("POST", "/v1/billing/sync", { session_id: ivanCo.session_id });
+
+    h.stripe!.setInterceptor((env, method, path) => {
+      if (env === "live" && method === "DELETE" && path === `/v1/subscriptions/${ivanSub.id}`) {
+        return h.stripe!.jsonResponse({ error: { message: "route_not_found" } }, 404);
+      }
+      return null;
+    });
+    assert.deepEqual(await errOf(await ivan("DELETE", "/v1/me")), [502, "stripe_error"]);
+
+    h.stripe!.setInterceptor((env, method, path) => {
+      if (env === "live" && method === "DELETE" && path === `/v1/subscriptions/${ivanSub.id}`) {
+        return h.stripe!.jsonResponse({ error: { code: "resource_missing", message: "No such subscription" } }, 404);
+      }
+      return null;
+    });
+    assert.deepEqual(await (await ivan("DELETE", "/v1/me")).json(), { deleted: true });
+    h.stripe!.setInterceptor(null);
+  } finally {
+    await h.close();
+  }
+
+  // P1-2b: Active live sub + local active test sub when test env is missing from STRIPE_CONFIG -> 409 active_subscription,
+  // zero DELETE calls to live, and deleting_at cleared.
+  const hMissingTest = await harness({ stripe: { defaultEnv: "live", envs: ["live"] } });
+  try {
+    const userTokens = await hMissingTest.login("missing-test-2p");
+    const user = hMissingTest.as(userTokens);
+    const dir = (await hMissingTest.object("DIRECTORY", "primary")) as any;
+    const co = (await (await user("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const liveSub = hMissingTest.stripe!.completeCheckout("live", co.session_id);
+    await user("POST", "/v1/billing/sync", { session_id: co.session_id });
+    await dir.billingSetCustomer(userTokens.subject, "test", "cus_test_missing_2p");
+    await dir.billingApplyStripeSync({
+      env: "test",
+      eventId: "evt_test_missing_2p",
+      subscriptionId: "sub_test_missing_2p",
+      customerId: "cus_test_missing_2p",
+      metadataSub: userTokens.subject,
+      plan: "pro",
+      interval: "month",
+      status: "active",
+      currentPeriodEnd: hMissingTest.now() + 86400,
+      cancelAt: null,
+      cancelAtPeriodEnd: false,
+      endedAt: null,
+    });
+    hMissingTest.stripe!.requests.length = 0;
+    assert.deepEqual(await errOf(await user("DELETE", "/v1/me")), [409, "active_subscription"]);
+    assert.equal(hMissingTest.stripe!.requests.filter((r) => r.method === "DELETE").length, 0);
+    assert.equal(hMissingTest.stripe!.stores.get("live")!.subscriptions.get(liveSub.id)!.status, "active");
+    assert.equal(await dir.userDeletingAt(userTokens.subject), null);
+  } finally {
+    await hMissingTest.close();
   }
 });

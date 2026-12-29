@@ -1185,7 +1185,7 @@ export class Directory extends ProductionDirectory {
   /** Calls billing/delete methods inside the DO so tests receive the real `DirectoryError` status/code
    * instead of Miniflare 5's proxy bug that drops `MF-Op-Result-Type: Promise` when an RPC method throws. */
   async billingCallOutcome(
-    method: "deleteAccount" | "billingReserveCheckout" | "billingSetCustomer" | "billingFinalizePendingCheckout",
+    method: "deleteAccount" | "beginDeleteAccount" | "abortDeleteAccount" | "createManaged" | "adminSetBillingEnv" | "billingReserveCheckout" | "billingSetCustomer" | "billingFinalizePendingCheckout",
     args: unknown[],
   ): Promise<{ ok: true } | { ok: false; status: number | null; error: string }> {
     try {
@@ -1195,6 +1195,45 @@ export class Directory extends ProductionDirectory {
       const e = error as { status?: number; code?: string; message?: string };
       return { ok: false, status: typeof e.status === "number" ? e.status : null, error: e.code ?? e.message ?? String(error) };
     }
+  }
+  /** Reads `users.deleting_at` directly for delete-lock regression tests. */
+  userDeletingAt(sub: string): number | null {
+    const row = this.ctx.storage.sql.exec("SELECT deleting_at FROM users WHERE sub = ?", sub).toArray()[0] as { deleting_at: number | null } | undefined;
+    return row ? row.deleting_at : null;
+  }
+  /** Reads raw billing rows for strict read-only `can-delete` assertions. */
+  billingTableSnapshot(sub: string): { pending: Record<string, unknown>[]; subscriptions: Record<string, unknown>[] } {
+    const pending = this.ctx.storage.sql
+      .exec("SELECT sub, env, attempt_id, plan, interval, price_id, session_id, url, state, created_at, expires_at FROM billing_pending_checkouts WHERE sub = ? ORDER BY env, session_id", sub)
+      .toArray();
+    const subscriptions = this.ctx.storage.sql
+      .exec("SELECT subscription_id, sub, env, customer_id, plan, interval, status, sync_version, current_period_end, cancel_at, cancel_at_period_end, ended_at, updated_at FROM billing_subscriptions WHERE sub = ? ORDER BY env, subscription_id", sub)
+      .toArray();
+    return { pending, subscriptions };
+  }
+  /** Inserts or replaces a raw `billing_pending_checkouts` row (e.g. an expired row) for read-only `can-delete` assertions. */
+  billingSeedPendingRow(row: { sub: string; env: string; plan: string; interval: string; priceId: string; sessionId: string; url: string; expiresAt: number; state?: string; attemptId?: string }): void {
+    const now = nowSeconds();
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO billing_pending_checkouts
+       (sub, env, plan, interval, price_id, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+      row.sub,
+      row.env,
+      row.plan,
+      row.interval,
+      row.priceId,
+      row.sessionId,
+      row.url,
+      now - 60,
+      row.expiresAt,
+      row.state ?? "open",
+      row.attemptId ?? "att_expired_ro",
+    );
+  }
+  /** Updates `billing_pending_checkouts.price_id` directly to simulate legacy migrated rows or stale prices. */
+  billingSetPendingPriceId(sub: string, env: string, priceId: string): void {
+    this.ctx.storage.sql.exec("UPDATE billing_pending_checkouts SET price_id = ? WHERE sub = ? AND env = ?", priceId, sub, env);
   }
   /** Starts an operator's `createProvisionKey` (`allowOperatorProvision`), then blocks `sub` or turns the workspace's
    * `operator_provision` off before `await digest` resolves. */

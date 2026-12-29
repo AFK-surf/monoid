@@ -352,7 +352,9 @@ export interface DirectoryHost {
   activePaidPlan(sub: string): PaidPlan | null;
   hasActiveSubscription(sub: string): boolean;
   hasBlockingSubscription(sub: string): boolean;
+  hasBlockingSubscriptionAnyEnv(sub: string): boolean;
   hasUnexpiredPendingCheckout(sub: string): boolean;
+  hasUnexpiredPendingCheckoutAnyEnv(sub: string): boolean;
   activePaidPlans(subs?: readonly string[] | null): Map<string, PaidPlan>;
   activeSubscriptionSubs(subs?: readonly string[] | null): Set<string>;
   deleteUserBillingTx(sub: string): void;
