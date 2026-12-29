@@ -21,6 +21,10 @@ import "station_sys"
 // A stream with nothing to tell hears this often that it is alive.
 let PING_MS : Int64 = 25000L
 
+// Keep `/events` openings and pushed overview frames well below `host_mesh::STREAM_BEHIND` (4 MiB)
+// so neither direct mesh streams nor Hub SSE streams are reset before headers or mid-stream.
+let EVENTS_STREAM_FRAME_MAX : Int = host_mesh::STREAM_BEHIND / 2
+
 // What of config.json the shared chat list is made with (`station/src/read/views.ts` `rowsMadeWith`):
 // connects' `{id, name}` (botName or id, never tokens).
 // A change of anything else in config.json (profiles, tokens, shares) leaves this fingerprint identical.
@@ -222,20 +226,12 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let profile_patch = query_param(ask.path, "profilePatch") == Some("1")
   let resume_patch = query_param(ask.path, "overviewResumePatch") == Some("1")
   let tag = query_param(ask.path, "overviewTag")
-  let (first,resumes) = self.first_told_ready(ask.viewer,lang,since,had_shared,overview_of, profile_patch=profile_patch, overview_resume_patch=resume_patch, overview_tag=tag, headers=ask.headers)
-  let headers = [("content-type","text/event-stream"),("cache-control","no-store"),("stillfail-usage-days","1")]
-  if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())); headers.push(("stillfail-replay-end","1")) }
+  let (first, initial_resumes) = self.first_told_ready(ask.viewer,lang,since,had_shared,overview_of, profile_patch=profile_patch, overview_resume_patch=resume_patch, overview_tag=tag, headers=ask.headers)
+  let mut resumes = initial_resumes
   let running = query_param(ask.path,"running") == Some("1")
   let spare = running && query_param(ask.path,"spare") == Some("1")
   let rates = spare && query_param(ask.path,"rates") == Some("1")
   let live = if spare { spare_open_keys(self, ask.viewer, ask.path) } else { query_params(ask.path,"live") }
-  if running {
-    headers.push(("stillfail-follows","running"))
-    // (its opening says what each one followed writes now, and a quiet one is told 0: events.ts `LIVE_RATES`)
-    headers.push(("stillfail-live-rates","1"))
-    if rates { headers.push(("stillfail-spare-rates","1")) }
-    if spare { headers.push(("stillfail-spared","1")) }
-  }
   let client = EventClient::{
     ask, lang, noping: query_param(ask.path,"noping") == Some("1"), running, spare, rates, live, live_subs: [],
     host: query_param(ask.path, "host") == Some("1"), logs: self.job_follows(ask), logins: login_follows(ask),
@@ -249,7 +245,30 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let opening = StringBuilder::new()
   opening.write_string(first)
   self.opening_live(client, opening)
-  if !ask.try_stream(200,headers,project_sse_piece(compat, opening.to_string())) {
+  let mut opening_wire = project_sse_piece(compat, opening.to_string())
+  let mut omitted_live = false
+  if opening_wire.to_bytes().length() > EVENTS_STREAM_FRAME_MAX {
+    let fallback = StringBuilder::new()
+    fallback.write_string("retry: 3000\n\nevent: made\ndata: {\"rows\":true," + "\"marks\":true,\"shared\":true}\n\n")
+    if since.is_some() { fallback.write_string("event: missed\ndata: {}\n\n") }
+    fallback.write_string("id: " + self.log.at() + "\n\n")
+    self.remove_told_overview(overview_key(ask.viewer, lang))
+    resumes = false
+    omitted_live = true
+    opening_wire = project_sse_piece(compat, fallback.to_string())
+  }
+  let headers = [("content-type","text/event-stream"),("cache-control","no-store"),("stillfail-usage-days","1")]
+  if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())); headers.push(("stillfail-replay-end","1")) }
+  if running {
+    headers.push(("stillfail-follows","running"))
+    // (its opening says what each one followed writes now, and a quiet one is told 0: events.ts `LIVE_RATES`)
+    if !omitted_live {
+      headers.push(("stillfail-live-rates","1"))
+      if rates { headers.push(("stillfail-spare-rates","1")) }
+    }
+    if spare { headers.push(("stillfail-spared","1")) }
+  }
+  if !ask.try_stream(200,headers,opening_wire) {
     self.overview_disconnected(overview_key(ask.viewer, lang), events_now())
     return false
   }
@@ -499,33 +518,60 @@ fn live_clear(key : String) -> String { "{\"type\":\"clear\",\"key\":" + base_co
 // What a member's stream opening is told first, and whether it goes on from where it was. Fails closed (`None`)
 // if the initial shared baseline read fails; otherwise returns the initial SSE block and resumed flag.
 fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : Option[String], had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}") -> (String,Bool) {
-  let first = StringBuilder::new()
-  first.write_string("retry: 3000\n\nevent: made\ndata: {\"rows\":true," + "\"marks\":true,\"shared\":true}\n\n")
-  let resumes = had_shared && match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
-  match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
+  let preamble = "retry: 3000\n\nevent: made\ndata: {\"rows\":true," + "\"marks\":true,\"shared\":true}\n\n"
+  let mut resumes = had_shared && match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
+  let mut replay_text = ""
+  let mut resume_ov : Option[String] = None
+  let mut ov_too_large = false
   if resumes {
+    let replay_end = "event: replay-end\ndata: {}\n\n"
+    let mut bytes = preamble.to_bytes().length() + replay_end.to_bytes().length()
+    let replay = StringBuilder::new()
     let slim = match base_codec::json_parse(headers) { Ok(h) => header_ci_opt(h, "stillfail-shared-slim") == Some("1"); _ => false }
     for e in self.log.after(since.unwrap_or("")) {
-      if self.replays(viewer,lang,e) { first.write_string(if slim { slim_shared_frame(e.text, None) } else { e.text }) }
+      if self.replays(viewer,lang,e) {
+        let piece = if slim { slim_shared_frame(e.text, None) } else { e.text }
+        let piece_bytes = piece.to_bytes().length()
+        if bytes + piece_bytes > EVENTS_STREAM_FRAME_MAX {
+          resumes = false
+          break
+        }
+        replay.write_string(piece)
+        bytes += piece_bytes
+      }
     }
-    first.write_string("event: replay-end\ndata: {}\n\n")
+    if resumes {
+      let room = EVENTS_STREAM_FRAME_MAX - bytes
+      let ov_overflow : Array[Bool] = []
+      let ov = self.overview_on_resume(viewer, lang, since.unwrap_or(""), overview_of, profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers, max_bytes=Some(room), overflow=ov_overflow)
+      if ov_overflow.length() > 0 {
+        resumes = false
+        ov_too_large = true
+      } else {
+        replay_text = replay.to_string()
+        resume_ov = ov
+      }
+    }
   }
+  let first = StringBuilder::new()
+  first.write_string(preamble)
+  match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
   // Read afresh: where the log is, an id alone. Coming back, none: what comes on it says where it is, and
   // `stillfail-head` with `replay-end` where the replay ended (events.ts `open`).
-  if !resumes {
+  if resumes {
+    first.write_string(replay_text)
+    first.write_string("event: replay-end\ndata: {}\n\n")
+    if let Some(frame) = resume_ov { first.write_string(frame) }
+  } else {
     first.write_string("id: " + self.log.at() + "\n\n")
     let key = overview_key(viewer, lang)
-    let keep = if overview_resume_patch && overview_tag.unwrap_or("") != "" {
+    let keep = if !ov_too_large && overview_resume_patch && overview_tag.unwrap_or("") != "" {
       match overview_of(viewer) {
         Some(payload) => overview_tag_hit(viewer, headers, payload, overview_tag) && self.seed_overview(key, payload)
         None => false
       }
     } else { false }
     if !keep { self.remove_told_overview(key) }
-  } else {
-    if let Some(frame) = self.overview_on_resume(viewer, lang, since.unwrap_or(""), overview_of, profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers) {
-      first.write_string(frame)
-    }
   }
   (first.to_string(),resumes)
 }
@@ -577,6 +623,13 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     if c.profile_patch { key_rows.set(key, true) } else { key_table.set(key, true) }
   }
   let next_baseline : Map[String, OverviewDoc] = Map::new()
+  let oversized_next : Map[String, OverviewDoc] = Map::new()
+  let oversized_same = fn(key : String, payload : OverviewDoc) -> Bool {
+    match self.overviews.oversized_told.get(key) {
+      Some(prev) => prev.same(payload) || compare.change(view_of[key], prev, payload).equal
+      None => false
+    }
+  }
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
@@ -591,17 +644,35 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
           let change = compare.change(view_of[key], before, payload)
           match change.patch(c.profile_patch, mixed) {
             Some((patch_json, applied)) => {
-              let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n", Some(patch_json), !mixed || c.profile_patch))
-              let _ = c.ask.try_more(frame, false)
-              next_baseline.set(key, applied)
+              let est = project_sse_piece(c.compat, "id: " + self.log.at() + "0\nevent: overview-patch\ndata: " + patch_json + "\n\n")
+              if est.to_bytes().length() > EVENTS_STREAM_FRAME_MAX {
+                if !oversized_same(key, payload) {
+                  let missed_frame = with_id(key, "event: missed\ndata: {}\n\n", None, false)
+                  let _ = c.ask.try_more(missed_frame, false)
+                  oversized_next.set(key, payload)
+                }
+              } else {
+                let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n", Some(patch_json), !mixed || c.profile_patch))
+                let _ = c.ask.try_more(frame, false)
+                next_baseline.set(key, applied)
+              }
             }
             None => ()
           }
         }
         _ => {
-          let frame = project_sse_piece(c.compat, with_id(key, "event: overview\ndata: " + payload.text() + "\n\n", None, true))
-          let _ = c.ask.try_more(frame, false)
-          next_baseline.set(key, payload)
+          let est = project_sse_piece(c.compat, "id: " + self.log.at() + "0\nevent: overview\ndata: " + payload.text() + "\n\n")
+          if est.to_bytes().length() > EVENTS_STREAM_FRAME_MAX {
+            if !oversized_same(key, payload) {
+              let missed_frame = with_id(key, "event: missed\ndata: {}\n\n", None, false)
+              let _ = c.ask.try_more(missed_frame, false)
+              oversized_next.set(key, payload)
+            }
+          } else {
+            let frame = project_sse_piece(c.compat, with_id(key, "event: overview\ndata: " + payload.text() + "\n\n", None, true))
+            let _ = c.ask.try_more(frame, false)
+            next_baseline.set(key, payload)
+          }
         }
       }
       None => ()
@@ -611,6 +682,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
   // unsent far-future jitter on untouched profiles is still delivered when those profiles cross `now`).
   let next_told : Map[String, OverviewDoc] = Map::new()
   for key in made.keys() {
+    if oversized_next.contains(key) || (self.overviews.oversized_told.contains(key) && !next_baseline.contains(key)) { continue }
     match made[key] {
       Some(payload) => match next_baseline.get(key) {
         Some(updated) => next_told.set(key, updated)
@@ -621,6 +693,10 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       }
       None => ()
     }
+  }
+  for key in oversized_next.keys() {
+    self.remove_told_overview(key)
+    self.overviews.oversized_told.set(key, oversized_next[key])
   }
   for key in next_told.keys() {
     self.set_told_overview(key, next_told[key])

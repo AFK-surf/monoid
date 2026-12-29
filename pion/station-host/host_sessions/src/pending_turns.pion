@@ -356,6 +356,53 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
       }
     }
   }
+  let said : Array[String] = []
+  for note in notes_before(db, row) { said.push(self.words_of(db, note, None, bots, data, people)) }
+  said.push(self.words_of(db, row, before_ts, bots, data, people))
+  self.messages.push(said.join("\n"))
+}
+
+// What other chats' agents posted to the person of a Feishu chat since the words before `row`, that person's words there: its
+// agent reads it right before them, as they may answer it (hub.ts `acceptInTurn`). Each is a letter kept there for nobody
+// (`append_letter`'s `note`), found by the message it came after (`note_place`), in the log alone: with no clock asked, nor
+// anything said of it having been given, a chat that moves or comes back from its cloud archive has it with the same words.
+// The newest 20, of the newest 200 letters there.
+fn notes_before(db : sql_db::Db, row : Map[String,base_codec::Json]) -> Array[Map[String,base_codec::Json]] {
+  if !text_column(row, "incoming_surface").starts_with("feishu") || text_column(row, "incoming_kind") != "person" { return [] }
+  let thread = sql_db::row_val(row, "thread")
+  let here = sql_db::row_val(row, "n")
+  let mut since = here
+  while true {
+    match db.first("SELECT n,text FROM entries WHERE thread=?1 AND n<?2 AND kind='message' AND author_kind='person' ORDER BY n DESC LIMIT 1", [thread, since]) {
+      Ok(Some(before)) => {
+        since = sql_db::row_val(before, "n")
+        // (a command among them is no word to the agent: what came before it is still to be read)
+        if thread_command(text_column(before, "text")).is_none() { break }
+      }
+      Ok(None) => { since = base_codec::json_int(0); break }
+      Err(_) => return []
+    }
+  }
+  let out : Array[Map[String,base_codec::Json]] = []
+  for note in db.all(
+    "WITH newest AS (SELECT n,ts,author_kind,author,text,at,letter,attachments,CASE WHEN json_valid(letter) THEN json_extract(letter,'$.note') END AS note FROM letters WHERE thread=?1 ORDER BY n DESC LIMIT 200)," +
+    "placed AS (SELECT *,CASE typeof(note) WHEN 'text' THEN (SELECT e.n FROM entries e WHERE e.thread=?1 AND e.ts=note) ELSE note END AS place FROM newest)" +
+    "SELECT * FROM (SELECT * FROM placed WHERE place>=?2 AND place<?3 ORDER BY n DESC LIMIT 20) ORDER BY n",
+    [thread, since, here],
+  ).unwrap_or([]) {
+    let one = row.copy()
+    for kv in [("letter", base_codec::json_int(1)), ("n", sql_db::row_val(note, "n")), ("trigger_ts", sql_db::row_val(note, "ts")), ("incoming_kind", base_codec::json_str("")), ("incoming_author", base_codec::json_str("")), ("incoming_from_bot", base_codec::json_int(0)), ("incoming_client", base_codec::json_str("")), ("incoming_quotes", base_codec::json_str("")), ("incoming", sql_db::row_val(note, "text")), ("incoming_at", sql_db::row_val(note, "at")), ("incoming_attachments", sql_db::row_val(note, "attachments")), ("letter_kind", sql_db::row_val(note, "author_kind")), ("letter_author", sql_db::row_val(note, "author")), ("letter_json", sql_db::row_val(note, "letter"))] {
+      one.set(kv.0, kv.1)
+    }
+    out.push(one)
+  }
+  out
+}
+
+// One message or letter, `row`, as its agent reads it.
+fn InputBatch::words_of(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json], before_ts : Option[String], bots : Map[String, (String, String)], data : String, people : Option[host_connects::PeopleNames]) -> String {
+  let mark = input_mark_of(row)
+  let seen = text_column(row, "trigger_ts")
   let key = text_column(row, "key")
   let surface = text_column(row, "incoming_surface")
   let connect = text_column(row, "incoming_connect")
@@ -427,7 +474,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   let ended = if person && !mark.letter {
     match delivery_card_change(db, key, address, mark.thread, mark.n) { Some(c) => "\n" + inbound_card_state_xml(c); None => "" }
   } else { "" }
-  self.messages.push(said + ended)
+  said + ended
 }
 
 fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Unit {
@@ -465,7 +512,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
       let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
-      let left = match commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,said_upto=run.queue.read_seq) { Ok(n) => n; Err(e) => { read_not_taken(db, key, run); return Err(e) } }
+      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,read_at=run.queue.given_at())?
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
       let cmft_frames : Array[CmftFrameToken] = []
@@ -526,9 +573,9 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         r.clear_direct_read()
         return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
-      let asked = r.unread && turn_asks(db, key, turn) is Ok(true)
+      let stood = r.unread && turn_said_state(db, key, turn)
+      if r.unread && !again { r.queue.heard = r.queue.hears() }
       if !r.opening && r.unread && r.has_steer_written() {
-        if !again && !r.queue.untold { r.queue.read_seq = None }
         acknowledge(db, owner, key, r, at_ms)?
         r.clear_steer_written()
         borrow_forget(owner, key)
@@ -537,7 +584,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         background_told(owner, key, turn)
       }
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
-      if r.unread { r.clear_unread(); undeclare_read(db, owner, key, r, asked~) }
+      if r.unread { r.clear_unread(); undeclare_read(db, owner, key, r, stood~) }
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)
@@ -567,31 +614,42 @@ fn handle_turn_steer_rejected(db : sql_db::Db, owner : TurnOwner, key : String, 
 // that transaction, where messages or letters were taken (store.ts `markDelivered`), else none. The job runs whose notices
 // were handed in are bound to the turn `turn` took them (settled as it ends: job_runs). `after`: the notices through that
 // one were not handed in with it. `read` false: its process has yet to read them, so what is owed of them stays owed
-// (opener_owed.pion). `name`: what it was written under, "" not known. `said_upto`: as `SteerQueue::read_seq`.
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "", said_upto~ : Option[Int64] = None) -> Result[Option[LeftToTake],sql_db::SqlError] {
+// (opener_owed.pion). `name`: what it was written under, "" not known. `read_at`: the number it was read with (turn_order.pion), 0 not known.
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "", read_at~ : Int64 = 0L) -> Result[Option[LeftToTake],sql_db::SqlError] {
   let (now, k) = (sql_db::int64_to_json(at), base_codec::json_str(key))
   let held = notices.snapshot_through(key,pending.notices_upto,after~)
   let notes = if read { held } else { [] }
+  let all_runs = notices.runs_through(key, pending.notices_upto, after~)
+  let local_runs : Array[String] = []
+  let remote_runs : Array[String] = []
+  for r in all_runs {
+    if r.starts_with(REMOTE_RUN_PREFIX) { remote_runs.push(r) } else { local_runs.push(r) }
+  }
   let owes = owes_through(notes)
   let rows = kept_rows(notes)
-  let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 || (read && turn_asks(db,key,turn)?)
+  let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 || remote_runs.length()>0 || (read && turn_said_state(db,key,turn))
   let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[LeftToTake],sql_db::SqlError] {
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
     let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
+    // (kept with it: its turn, and the number it was read with there. A move to another station goes by both, handoff_owed.pion)
+    if !t.has_column("deliveries", "turn_seq")? { station_store::ensure_turn_seq_columns(t)? }
+    read_in_tx(t, key, turn, read_at)?
     for item in pending.deliveries {
       if item.letter {
         let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1" + clear_l + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
       } else {
-        let _ = t.run_thread_entry_json("UPDATE deliveries SET delivered_at=?1" + clear_d + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n],item.thread)?
+        let args = [now,k,item.thread,item.n,base_codec::json_str(turn),sql_db::int64_to_json(read_at)]
+        let _ = t.run_thread_entry_json("UPDATE deliveries SET delivered_at=?1" + clear_d + ", turn=NULLIF(?5,''), turn_seq=?6 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",args,item.thread)?
       }
     }
     for choice in pending.choices {
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
-    if read { ask_read_over(t, key, turn, said_upto)? }
+    if read { ask_read_over(t, key, turn, read_at)? }
     for o in owes { o.taken(t, turn, name, at)? }
     if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, at)? }
+    if remote_runs.length() > 0 { bind_remote_schedule_runs_in_tx(t, key, turn, remote_runs)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     if pending.moved {
       station_store::mark_moved_note_told(t, key, at)?
@@ -601,7 +659,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     if pending.deliveries.length() > 0 { Ok(Some(left_to_take(t, key)?)) } else { Ok(None) }
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
-  job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db),notices.runs_through(key,pending.notices_upto,after~),turn,at)?
+  job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db), local_runs, turn, at)?
   if read { notices.handed(key,notes,turn,name,at,saved=writes) } else { notices.left_with(key,held) }
   notices.ack(key,pending.notices_upto,after~)
   Ok(left)
@@ -855,6 +913,7 @@ fn inbox_batches(
           None => notices.clear(key)
         }
       }
+      for b in ordered { mark_chat_away(sp_db, b.session) }
       Ok((ordered, unprepared_keys.length() > 0))
     },
     fn(e : sql_db::SqlError) -> sql_db::SqlError { e },

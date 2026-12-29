@@ -3,6 +3,7 @@
 
 import "film"
 import "hostapi"
+import "settings"
 import "sf"
 import "sfapp"
 import "sfbase"
@@ -76,6 +77,12 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
         sffixture::fix_mine_only_said(arg("STILLFAIL_FIX_MINE_ONLY"))
         // (the first workspace an org's as an org's starts: STILLFAIL_FIX_ORG=1)
         sffixture::fix_org_said(arg("STILLFAIL_FIX_ORG"))
+        // (the Feishu connect says whether its workspace shares it: STILLFAIL_FIX_FEISHU_SHARED=on|off)
+        match arg("STILLFAIL_FIX_FEISHU_SHARED") {
+          "on" => settings::fixture_feishu_shared.v = Some(true)
+          "off" => settings::fixture_feishu_shared.v = Some(false)
+          _ => ()
+        }
         // (a picture of a screen of the film's own: STILLFAIL_SCREEN_JPEG, its size STILLFAIL_SCREEN_SIZE as WxH)
         if arg("STILLFAIL_SCREEN_JPEG") != "" {
           match film::read_file_bytes(arg("STILLFAIL_SCREEN_JPEG")) {

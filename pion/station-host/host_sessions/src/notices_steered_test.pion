@@ -84,7 +84,7 @@ test "notices steered: one read while no station followed its turn is not told a
           let what = runtime + (if alone { ", alone" } else { ", with a letter" }) + (if killed { ", killed" } else { ", updated" }) + ", read " + when + ": "
           let (dir, db, owner, _) = hu_written(w, "notice-away", runtime)
           ns_keeps(owner, db)
-          if !alone { dreg_insert_incoming(db, WS_KEY, true, 101, "a letter", 2110L) }
+          if !alone { dreg_insert_incoming(db, WS_KEY, true, 101, "a letter", 2110L); dreg_insert_incoming(db, WS_KEY, false, 102, "a message", 2110L) }
           debug_assert(owner.notices.push(db, WS_KEY, NS_TOLD, 2110L) is Ok(true) && pt_deliver(w, db, owner, WS_KEY, [], [], 2120L).is_ok(), what + "written")
           let raw = wm_taken(owner.active[WS_KEY])
           debug_assert(steer_mark(raw) != "", what + "its runner names it")
@@ -92,6 +92,7 @@ test "notices steered: one read while no station followed its turn is not told a
           debug_assert(batch_receipt(db, owner, WS_KEY, "t", 2, BatchReceipt::Took("42"), 2130L).is_ok(), what + "taken")
           if !killed { reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime)) }
           let (next, run) = wo_next(w, dir, db, runtime)
+          run.queue.asked = 4L
           ns_keeps(next, db)
           let _ = unread_taken_up(db, next.notices, WS_KEY, run, wm_log)
           let _ = written_marks_told(db, next, WS_KEY, "t", ns_marks(mark, read), 2350L, wm_log)
@@ -104,7 +105,15 @@ test "notices steered: one read while no station followed its turn is not told a
           ns_over(db, next, UnreadEnded)
           let left = ns_waiting(next.notices)
           debug_assert(if when == "never" { left.ends_with(NS_TOLD) && !left.contains("|") && nk_rows(db) == 1 } else { left == "" && nk_rows(db) == 0 }, what + left)
-          if !alone { debug_assert((dreg_stamp_of(db, WS_KEY, true, "a letter") == -1L) == (when == "never"), what + "the letter goes with it") }
+          // (read, as far as this station can tell, after the last call that its agent had made: turn_order.pion. One of the station's own
+          // that a station which was killed had not handed on is not noted so)
+          let at = chr_text(db, "SELECT CAST(COALESCE(read_seq,'none') AS TEXT) AS v FROM turns WHERE id='t'", [])
+          debug_assert(at == (if when == "never" || read && killed && alone { "none" } else { "5" }), what + "read as number " + at)
+          if !alone {
+            debug_assert((dreg_stamp_of(db, WS_KEY, true, "a letter") == -1L) == (when == "never"), what + "the letter goes with it")
+            let its = chr_text(db, "SELECT CAST(COALESCE(turn_seq,'none') AS TEXT) AS v FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.text='a message'", [])
+            debug_assert(its == (if when == "never" { "none" } else { "5" }), what + "the message has the number " + its)
+          }
           ws_close(dir, db)
         }
       }

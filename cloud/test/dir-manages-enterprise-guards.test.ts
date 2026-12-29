@@ -24,6 +24,8 @@ function makeFixture(enterprise: Partial<DirectoryEnterprise>) {
   const host = {
     meshRelays: () => [],
     hubUrlFor: () => undefined,
+    hubUrlForWorkspace: () => undefined,
+    hubUrlsForWorkspaces: () => new Map(),
     lockHead: () => null,
     locked: () => false,
     lockMembers: () => null,

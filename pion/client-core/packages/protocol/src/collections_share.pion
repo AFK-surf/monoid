@@ -210,16 +210,22 @@ fn share_obj(prev : base_codec::Json, old : Array[(String, base_codec::Json)], s
     let old_i = if old_lined && !again { i } else { obj_find_key(old, key) }
     let src_i = if old_i < 0 { -1 } else if src_lined && !again { i } else { obj_find_key(src, key) }
     if old_i >= 0 && src_i >= 0 {
-      let was = old[old_i].1
-      let child = match spec { Some(s) => spec_field_get(s, key); None => None }
-      let kept = share_node(was, src[src_i].1, fields[i].1, child, work)
-      if equal && !physical_equal(was, kept) {
-        equal = false
-        out = Some(share_fields_before(fields, old, i, plain))
-      }
-      match out {
-        Some(xs) => xs.push((key, kept))
-        None => ()
+      if physical_equal(old[old_i].1, fields[i].1) || physical_equal(src[src_i].1, fields[i].1) {
+        match out {
+          Some(xs) => xs.push((key, old[old_i].1))
+          None => ()
+        }
+      } else {
+        let child = match spec { Some(s) => spec_field_get(s, key); None => None }
+        let kept = share_node(old[old_i].1, src[src_i].1, fields[i].1, child, work)
+        if equal && !physical_equal(old[old_i].1, kept) {
+          equal = false
+          out = Some(share_fields_before(fields, old, i, plain))
+        }
+        match out {
+          Some(xs) => xs.push((key, kept))
+          None => ()
+        }
       }
     } else {
       if equal {

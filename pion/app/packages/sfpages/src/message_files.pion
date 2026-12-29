@@ -253,8 +253,16 @@ fn quote_of(here : MessageHere, a : sfbase::Attachment, owner : String, by : Opt
 }
 
 ///|
+/// Whether the files of messages of `here` are only read on this device (sfbase's view_only_at): none of what takes one
+/// out of the app offered in its menu.
+fn only_read(here : MessageHere) -> Bool {
+  signals::untracked(fn() { sfbase::view_only_at(file_station(here)) })
+}
+
+///|
 /// Download this attachment through the core, with the chat and original attachment so the transfer leads back here.
 fn download_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
+  guard !only_read(here) else { return Option::None }
   let st = file_station(here)
   let (station, name, size) = (st, stored_name(a.path), a.size)
   let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
@@ -267,7 +275,7 @@ fn download_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachm
 /// Share this attachment through the core (system share sheet on iOS/Android/macOS/web), matching Drive's folder menu.
 fn share_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
   // Windows (3) and Linux (5) hosts do not implement native file sharing (`ui::share` returns false).
-  guard ui::platform() != 3 && ui::platform() != 5 else { return Option::None }
+  guard ui::platform() != 3 && ui::platform() != 5 && !only_read(here) else { return Option::None }
   let st = file_station(here)
   let (station, name, size) = (st, stored_name(a.path), a.size)
   let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)
@@ -293,7 +301,7 @@ fn download_from(here : MessageHere, a : sfbase::Attachment) -> codec::Json {
 /// 在默认浏览器中打开 of a message's web page (an .html file), where this device hands a file of its own to the
 /// system's browser (@sfbase.opens_in_browser): the file here, downloaded here first where it is not.
 fn browser_option(src : sfbase::Source, here : MessageHere, a : sfbase::Attachment, owner : String) -> Option[sf::MenuItem] {
-  guard sfbase::opens_in_browser() && sfbase::preview_kind(a.name).0 == Some(sfbase::KHtml) else { return Option::None }
+  guard sfbase::opens_in_browser() && !only_read(here) && sfbase::preview_kind(a.name).0 == Some(sfbase::KHtml) else { return Option::None }
   let st = file_station(here)
   let (station, name) = (st, stored_name(a.path))
   let going_up = a.upload != "" && a.path == sfbase::upload_path(a.upload)

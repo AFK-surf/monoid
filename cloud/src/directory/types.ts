@@ -159,7 +159,7 @@ for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", 
   "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
   "adminKeys", "createAdminKey", "createScopedAdminKey", "revokeAdminKey", "verifyAdminKey",
-  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminSetWorkspaceUiConfig", "adminRotateHubWakeToken",
+  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminSetWorkspaceL4es", "adminSetWorkspaceUiConfig", "adminRotateHubWakeToken",
   "adminOverview", "adminLocks", "adminUsersPage", "adminWorkspacesPage", "adminInviteCodesPage", "adminUser", "adminWorkspace"]) FAMILIES[name] = "admin";
 for (const name of ["orgsOf", "org", "orgRead", "updateOrg", "orgTeams", "createTeam", "updateTeam", "deleteTeam", "setTeamMember", "orgGrants", "addGrant", "removeGrant",
   "orgWorkspaces", "createOrgWorkspace", "updateOrgWorkspace", "deleteOrgWorkspace", "adoptWorkspace", "claimOrgStations", "accessRules", "addAccess", "removeAccess", "accessReview",
@@ -278,7 +278,7 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean, ui
   const was = before as unknown as Record<string, unknown>;
   const is = now as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(was), ...Object.keys(is)])) {
-    if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "provision_keys" || key === "operator_provision")) || key in KEYED) continue;
+    if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "l4es_allowed" || key === "provision_keys" || key === "operator_provision")) || key in KEYED) continue;
     if (key === "ui_config" || key === "ui_policy") continue;
     if (!(key in is)) told.unset.push(key);
     else if (JSON.stringify(was[key]) !== JSON.stringify(is[key])) told.set[key] = is[key];

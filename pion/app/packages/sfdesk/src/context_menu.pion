@@ -408,7 +408,7 @@ fn context_items() -> Array[Option[sf::MenuItem]] {
   if link != "" {
     item("desktop.contextMenu.copyLink", "link", fn() { sfbase::copy_out(link) }, false)
   }
-  if context.image != "" {
+  if context.image != "" && !signals::untracked(fn() { sfbase::workspace_view_only(sfbase::shell_workspace_now()) }) {
     group()
     let image = context.image
     item("desktop.contextMenu.copyImage", "copy", fn() { context_copying.v.set(image) }, false)

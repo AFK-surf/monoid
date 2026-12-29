@@ -42,9 +42,9 @@ pub fn window_name(label : String, lang : String) -> String {
       Some(t) => {
         if !fv_ends_line(t) {
           let words = if hours {
-            i18n::tr(lang, "core-logic.format.window.hours", args=[("n", n)])
+            i18n::tr1(lang, "core-logic.format.window.hours", "n", n)
           } else {
-            i18n::tr(lang, "core-logic.format.window.days", args=[("n", n)])
+            i18n::tr1(lang, "core-logic.format.window.days", "n", n)
           }
           return words + t
         }
@@ -96,9 +96,9 @@ fn fv_window_base_name(w : base_codec::Json, lang : String) -> Option[String] {
         _ => return None
       }
       if minutes <= 360.0 {
-        Some(i18n::tr(lang, "core-logic.format.window.hours", args=[("n", round_half_away(minutes / 60.0).to_string())]))
+        Some(i18n::tr1(lang, "core-logic.format.window.hours", "n", round_half_away(minutes / 60.0).to_string()))
       } else {
-        Some(i18n::tr(lang, "core-logic.format.window.days", args=[("n", round_half_away(minutes / 60.0 / 24.0).to_string())]))
+        Some(i18n::tr1(lang, "core-logic.format.window.days", "n", round_half_away(minutes / 60.0 / 24.0).to_string()))
       }
     }
     "weekly" => Some(i18n::tr(lang, "core-logic.format.window.weekly"))
@@ -281,26 +281,106 @@ pub fn window_order(marks : Array[(String, Int)]) -> Array[Int] {
 /// The marks of an allowance's windows (`format.ts` `windowMarksFor`): two of one group told apart by their length,
 /// and on an allowance whose every window is a group's, each group's windows together in the order the groups appear.
 pub fn window_marks_for(windows : Array[base_codec::Json], lang : String) -> Array[(String, Int)] {
-  let raw : Array[(String, Int)] = []
-  for i in 0..<windows.length() {
+  let n = windows.length()
+  if n == 0 {
+    return []
+  }
+  let raw : Array[(String, Int)] = Array::with_capacity(n)
+  for i in 0..<n {
     raw.push(window_mark_for(windows[i], lang))
   }
+  if n <= 8 {
+    let mut dup = false
+    for i in 0..<n {
+      for j in (i + 1)..<n {
+        if raw[i].0 == raw[j].0 {
+          dup = true
+          break
+        }
+      }
+      if dup {
+        break
+      }
+    }
+    if !dup {
+      return raw
+    }
+    let mut every = true
+    for i in 0..<n {
+      if fv_window_group_of(windows[i], lang).length() == 0 {
+        every = false
+        break
+      }
+    }
+    let out : Array[(String, Int)] = Array::with_capacity(n)
+    for i in 0..<n {
+      let (m, order) = raw[i]
+      let mut cnt = 0
+      let mut first_at = i
+      for j in 0..<n {
+        if raw[j].0 == m {
+          if j < first_at {
+            first_at = j
+          }
+          cnt += 1
+        }
+      }
+      if !every && cnt <= 1 {
+        out.push((m, order))
+        continue
+      }
+      let mut g = 0
+      for j in 0..<first_at {
+        let mj = raw[j].0
+        let mut seen = false
+        for k in 0..<j {
+          if raw[k].0 == mj {
+            seen = true
+            break
+          }
+        }
+        if seen {
+          continue
+        }
+        if every {
+          g += 1
+        } else {
+          let mut cj = 1
+          for k in (j + 1)..<n {
+            if raw[k].0 == mj {
+              cj += 1
+            }
+          }
+          if cj > 1 {
+            g += 1
+          }
+        }
+      }
+      if !every && fv_window_group_of(windows[i], lang).length() == 0 {
+        out.push((m, order))
+      } else {
+        let (len, _) = fv_window_length_mark(windows[i], lang)
+        out.push((m + " " + len, g * 10 + order))
+      }
+    }
+    return out
+  }
   let counts : Map[String, Int] = Map::new()
-  for i in 0..<raw.length() {
+  for i in 0..<n {
     let m = raw[i].0
-    counts.set(m, match counts.get(m) { Some(n) => n + 1; None => 1 })
+    counts.set(m, match counts.get(m) { Some(c) => c + 1; None => 1 })
   }
   let groups : Map[String, Int] = Map::new()
   let mut size = 0
-  for i in 0..<raw.length() {
+  for i in 0..<n {
     let m = raw[i].0
-    if match counts.get(m) { Some(n) => n > 1; None => false } && groups.get(m).is_none() {
+    if match counts.get(m) { Some(c) => c > 1; None => false } && groups.get(m).is_none() {
       groups.set(m, size)
       size += 1
     }
   }
   let mut every = true
-  for i in 0..<windows.length() {
+  for i in 0..<n {
     if fv_window_group_of(windows[i], lang).length() == 0 {
       every = false
     }
@@ -309,7 +389,7 @@ pub fn window_marks_for(windows : Array[base_codec::Json], lang : String) -> Arr
   let mut all_size = 0
   let regrouped = size > 0 && every
   if regrouped {
-    for i in 0..<raw.length() {
+    for i in 0..<n {
       let m = raw[i].0
       if all.get(m).is_none() {
         all.set(m, all_size)
@@ -317,8 +397,8 @@ pub fn window_marks_for(windows : Array[base_codec::Json], lang : String) -> Arr
       }
     }
   }
-  let out : Array[(String, Int)] = []
-  for i in 0..<windows.length() {
+  let out : Array[(String, Int)] = Array::with_capacity(n)
+  for i in 0..<n {
     let (m, order) = raw[i]
     let at = if regrouped { all.get(m) } else { groups.get(m) }
     match at {

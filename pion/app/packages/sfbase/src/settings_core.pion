@@ -251,6 +251,8 @@ pub fn reporting_state(src : Source) -> (Option[Bool], Bool) {
 #derive(Eq)
 pub enum PaneGate {
   None
+  /// Its org keeps this device out (workspace_device_block): over everything else that may wait there.
+  Device
   Lock
   NoStation
 }
@@ -258,6 +260,9 @@ pub enum PaneGate {
 ///|
 /// The workspace's own pages share one gate. Settings and the global inbox remain reachable.
 pub fn workspace_gate(src : Source, w : Workspace) -> PaneGate {
+  if workspace_device_out(w.id) {
+    return .Device
+  }
   let core = settings_core(src, w)
   if settings::lock_waiting(core, w.id) {
     .Lock

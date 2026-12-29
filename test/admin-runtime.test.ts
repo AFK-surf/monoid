@@ -306,6 +306,18 @@ test("the console sends each write once, with the cloud's path, method and field
   }
 });
 
+test("owners refused by an organization's workspace: said with where to give access, other refusals as they are", async () => {
+  const { idb } = browser();
+  const { api } = await signedIn(idb, [account()]);
+  const { t } = await import("../web/ui/src/words.ts");
+  let code = "invalid_role";
+  answer = (c) => (c.method === "POST" ? json({ error: code }, 400) : json({}));
+  await assert.rejects(() => api.admin.addOwners("op", "w", ["o@x"]), (e: { code?: string; message?: string; status?: number }) =>
+    e.code === "invalid_role" && e.status === 400 && e.message === t("web-pages.admin.ws.orgOwners") && e.message.includes("工作区管理员"));
+  code = "invalid_name";
+  await assert.rejects(() => api.admin.addOwners("op", "w", ["o@x"]), (e: { message?: string }) => e.message === t("core-misc.cloud.invalid_name"));
+});
+
 // ── whose console it is ─────────────────────────────────────────────────────
 
 test("an invite code made with no link to it is not taken for made", async () => {

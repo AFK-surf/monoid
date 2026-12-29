@@ -1213,6 +1213,8 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       }
     }
   }
+  // (asked for from here on, whenever its turn begins: handoff_owed.pion)
+  if let Err(err) = stands_asked_again(db, key) { return Err((500, err.message)) }
   if (is_explicit || wants_own) && last_turn_id != "" {
     let _ = ensure_held_columns_ready(db, Some(owner))
   }

@@ -1,11 +1,13 @@
 import "codec"
 import "collections"
 import "core_bus"
+import "motion"
 import "settings"
 import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "view"
 
 // A chat whose agent is stuck on its account (its quota spent, rate limited, signed out, disabled) going on at another
 // station: which one asked in a dialog. That it may, and why, its agent's row says (message_standing_node).
@@ -26,12 +28,67 @@ fn switch_station_reason_key(reason : String) -> String {
 ///|
 /// What is known of the quota at station `t` a stuck chat may go on at, its account's reading being asked again
 /// (`asking`): how much is left, or why it may not do.
-fn switch_target_words(t : core_bus::TypedChatSwitchStationTarget, asking : Bool) -> String {
+fn switch_target_words(t : core_bus::TypedChatSwitchStationTarget, asking : Bool, jobs_need_cap : Bool = false) -> String {
+  if jobs_need_cap && t.handoff_active_jobs != Some(true) {
+    return sf::t("web-main.chat.switchStation.targetOldVersion")
+  }
   if t.profile.unwrap_or("") != "" && t.fit != "ready" { return sf::t("web-main.chat.switchStation.noModel") }
   match t.left {
     Some(left) => sf::t("web-main.quota.leftAlone", args=[("left", left.to_int().to_string())])
     Option::None => if asking { sf::t("web-main.chat.switchStation.asking") } else { sf::t("web-main.chat.switchStation.unread") }
   }
+}
+
+///|
+/// What the choice of the background jobs is about, on one line over it: what runs, what is scheduled, what is paused.
+fn switch_jobs_summary_words(j : core_bus::TypedTurnActiveJobs) -> String {
+  let running = j.running_jobs
+  let ports = j.port_services
+  let sched_run = j.running_schedules
+  let sched_paused = j.paused_schedules
+  let has_run = running + ports > 0L
+  let has_sched = sched_run + sched_paused > 0L
+  if has_run && has_sched {
+    sf::t("web-main.chat.switchStation.jobsSummary.mixed", args=[("running", (running + ports).to_string()), ("schedules", (sched_run + sched_paused).to_string())])
+  } else if has_run {
+    if ports > 0L && running == 0L {
+      sf::t("web-main.chat.switchStation.jobsSummary.ports", args=[("n", ports.to_string())])
+    } else if ports > 0L && running > 0L {
+      sf::t("web-main.chat.switchStation.jobsSummary.runningAndPorts", args=[("jobs", running.to_string()), ("ports", ports.to_string())])
+    } else {
+      sf::t("web-main.chat.switchStation.jobsSummary.running", args=[("n", running.to_string())])
+    }
+  } else if sched_run > 0L {
+    if sched_paused > 0L {
+      sf::t("web-main.chat.switchStation.jobsSummary.schedulesMixed", args=[("running", sched_run.to_string()), ("paused", sched_paused.to_string())])
+    } else {
+      sf::t("web-main.chat.switchStation.jobsSummary.schedules", args=[("n", sched_run.to_string())])
+    }
+  } else if sched_paused > 0L {
+    sf::t("web-main.chat.switchStation.jobsSummary.pausedSchedules", args=[("n", sched_paused.to_string())])
+  } else {
+    sf::t("web-main.chat.switchStation.jobsSummary.total", args=[("n", j.total.to_string())])
+  }
+}
+
+///|
+/// What the way chosen for the background jobs comes to, on one line under the choice (`moving`: they go with the chat,
+/// else they stay): a command or a service running stops with a move and is not run again by itself, and a paused
+/// schedule is never said to go on running.
+fn switch_jobs_note_words(j : core_bus::TypedTurnActiveJobs, moving~ : Bool) -> String {
+  let has_run = j.running_jobs + j.port_services > 0L
+  let only_paused = !has_run && j.running_schedules == 0L && j.paused_schedules > 0L
+  sf::t(if !moving {
+    if only_paused { "web-main.chat.switchStation.jobsMode.leaveNotePaused" } else { "web-main.chat.switchStation.jobsMode.leaveNote" }
+  } else if j.port_services > 0L {
+    "web-main.chat.switchStation.jobsMode.moveNoteServices"
+  } else if only_paused {
+    "web-main.chat.switchStation.jobsMode.moveNotePaused"
+  } else if !has_run && j.running_schedules > 0L {
+    "web-main.chat.switchStation.jobsMode.moveNoteSchedules"
+  } else {
+    "web-main.chat.switchStation.jobsMode.moveNoteRunning"
+  })
 }
 
 ///|
@@ -50,9 +107,10 @@ fn switch_stage_words(st : Option[core_bus::TypedChatHandoffStage]) -> String {
 ///|
 /// Which of `sw`'s stations a stuck chat goes on at, asked in a dialog: the stations as cards, each with the quota left
 /// there (probed on demand when an unread target is picked), the best one picked till the person picks, and whether the
-/// chat may change station by itself from now on (defaulting to off). Active background jobs block switching and show a
-/// concise notice above the station cards.
-fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : core_bus::TypedChatSwitchStation) -> Unit {
+/// chat may change station by itself from now on (defaulting to off). Where it has background jobs, whether they stay or
+/// go with it is a second, quieter choice under the cards (a segmented control, what the chosen way comes to under it);
+/// stations that cannot take them block switching, said over the cards.
+fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : core_bus::TypedChatSwitchStation, initial_job_mode~ : String = "leave") -> Unit {
   let loc = "src/sfpages/chat_switch_station_node.pion@stillfail"
   let sw_targets = sfbase::switch_targets(sw)
   guard sw_targets.length() > 0 else { return }
@@ -61,6 +119,7 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
   let picked : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
   let asking : signals::Signal[Array[String]] = signals::signal([])
   let probed : Array[String] = []
+  let job_mode : signals::Signal[String] = signals::signal(if initial_job_mode == "move" { "move" } else { "leave" }, same=fn(a, b) { a == b })
   let auto_on : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   let running : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
   let last_stage : signals::Signal[Option[core_bus::TypedChatHandoffStage]] = signals::signal(Option::None, same=fn(a, b) {
@@ -86,16 +145,43 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
       Option::None => []
     }
   }
-  let active_jobs_count = fn() -> Int64 {
+  let live_active_jobs = fn() -> Option[core_bus::TypedTurnActiveJobs] {
     match live_sw() {
-      Some(now) => match now.active_jobs {
-        Some(j) => j.total
-        Option::None => 0L
-      }
+      Some(now) => now.active_jobs
+      Option::None => Option::None
+    }
+  }
+  let active_jobs_count = fn() -> Int64 {
+    match live_active_jobs() {
+      Some(j) => j.total
       Option::None => 0L
     }
   }
-  let remote_blocked = fn() -> Bool { active_jobs_count() > 0L }
+  let source_supports_active_jobs = fn() -> Bool {
+    match live_sw() {
+      Some(now) => now.active_jobs_handoff == Some(true)
+      Option::None => sw.active_jobs_handoff == Some(true)
+    }
+  }
+  let target_eligible = fn(t : core_bus::TypedChatSwitchStationTarget) -> Bool {
+    active_jobs_count() == 0L || t.handoff_active_jobs == Some(true)
+  }
+  let has_eligible_target = fn() -> Bool {
+    collections::arr_iter(targets()).find_first(fn(t) { target_eligible(t) }) is Some(_)
+  }
+  // Fail-closed: if active jobs exist and either source or ALL targets lack `handoffActiveJobs`, stay locked.
+  let remote_blocked = fn() -> Bool {
+    active_jobs_count() > 0L && (!source_supports_active_jobs() || !has_eligible_target())
+  }
+  let show_jobs_choice = fn() -> Bool {
+    active_jobs_count() > 0L && !remote_blocked()
+  }
+  let target_id_eligible = fn(id : String) -> Bool {
+    match collections::arr_iter(targets()).find_first(fn(t) { t.id == id }) {
+      Some(t) => target_eligible(t)
+      Option::None => false
+    }
+  }
   let live_station_auto = fn() -> Option[Bool] {
     match live_sw() {
       Some(now) => now.station_auto
@@ -107,23 +193,23 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
     let now = targets()
     let mine = picked.get()
     if mine != "" {
-      if collections::arr_iter(now).find_first(fn(t) { t.id == mine }) is Some(_) {
+      if collections::arr_iter(now).find_first(fn(t) { t.id == mine && target_eligible(t) }) is Some(_) {
         return mine
       }
       return ""
     }
-    if now.length() > 0 {
-      now[0].id
-    } else {
-      ""
+    match collections::arr_iter(now).find_first(fn(t) { target_eligible(t) }) {
+      Some(t) => t.id
+      Option::None => ""
     }
   }
   // (in the places they opened in, one come since at the end: none moves from under a finger)
   let options = fn() -> Array[(String, String, String)] {
     let now = targets()
+    let need_cap = show_jobs_choice()
     let out : Array[(String, String, String)] = []
     let put = fn(t : core_bus::TypedChatSwitchStationTarget) {
-      out.push((t.id, if t.name != "" { t.name } else { t.id }, switch_target_words(t, asking.get().contains(t.id))))
+      out.push((t.id, if t.name != "" { t.name } else { t.id }, switch_target_words(t, asking.get().contains(t.id), jobs_need_cap=need_cap)))
     }
     for was in sw_targets {
       match collections::arr_iter(now).find_first(fn(t) { t.id == was.id }) {
@@ -136,10 +222,11 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
     }
     out
   }
-  // On-demand single-target quota probe ONLY when the user selects an unread target (no open-time fan-out).
+  // On-demand single-target quota probe ONLY when the user selects an unread eligible target (no open-time fan-out).
   let probe_selected = fn(sid : String) {
     guard !signals::untracked(remote_blocked) else { return }
     guard collections::arr_iter(signals::untracked(targets)).find_first(fn(t) { t.id == sid }) is Some(t) else { return }
+    guard signals::untracked(fn() { target_eligible(t) }) else { return }
     guard t.left is Option::None else { return }
     let prof = t.profile.unwrap_or("")
     guard prof != "" else { return }
@@ -178,17 +265,23 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
     last_stage.set(Option::None)
     running.set(true)
     let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
-    (src.call)("session.handoff", settings::obj([
+    let params : Array[(String, codec::Json)] = [
       ("station", settings::str(th_st)),
       ("key", settings::str(sw.session)),
       ("to", settings::str(to)),
       ("unlockAuto", if signals::untracked(fn() { auto_on.get() }) { codec::Json::True } else { codec::Json::False }),
       ("resumeUnanswered", codec::Json::True),
-    ]), fn(res) {
+    ]
+    if signals::untracked(show_jobs_choice) {
+      params.push(("activeJobs", settings::str(signals::untracked(fn() { job_mode.get() }))))
+    }
+    (src.call)("session.handoff", settings::obj(params), fn(res) {
       match res {
         Ok(v) => {
           ui::haptic(.Confirm)
-          let key = if settings::flag(Some(v), "activating") {
+          let key = if settings::flag(Some(v), "moving") {
+            "web-main.chat.switchStation.movingWithJobs"
+          } else if settings::flag(Some(v), "activating") {
             "web-main.chat.switchStation.activating"
           } else {
             "web-main.chat.switchStation.switched"
@@ -225,12 +318,18 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
     }
     switch_stage_words(chosen_stage)
   }
+  // (what stands on no card of its own starts where the cards' words and the tick row's box do)
+  let on_words_column = fn(b : view::View) -> ui::Style {
+    sf::panel_card_out_node(b).then(ui::style(px=sf::room_of(sf::card_pad_now())))
+  }
   open_dialog_nodes(sf::t("web-main.chat.switchStation.elsewhere"), fn(v, _) {
     v.reacts(fn() { (remote_blocked(), targets().length()) }, at_start=true, fn(pair) {
       if !pair.0 && pair.1 > 0 && !initial_bound.v {
         let first = signals::untracked(fn() {
-          let now = targets()
-          if now.length() > 0 { now[0].id } else { "" }
+          match collections::arr_iter(targets()).find_first(fn(t) { target_eligible(t) }) {
+            Some(t) => t.id
+            Option::None => ""
+          }
         })
         if first != "" {
           initial_bound.v = true
@@ -251,20 +350,57 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
     })
     v.show(remote_blocked, fn(n) {
       n.box(made_for=loc, fn(note_box) {
-        sf::style_node(note_box, fn() { sf::panel_card_out_node(note_box).then(ui::style(pb=.S2)) }, loc=loc)
+        sf::style_node(note_box, fn() { on_words_column(note_box) }, loc=loc)
         sf::words_node(note_box, fn() { sf::t("web-main.chat.switchStation.activeJobsBlocked", args=[("n", active_jobs_count().to_string())]) }, fn() { sf::ask_note }, loc=loc) |> ignore
       }, loc=loc)
       |> ignore
     }, loc=loc)
     v.show(fn() { options().length() > 0 }, fn(n) {
       sf::choices_node(n, chosen, options, fn(id) {
+        if !signals::untracked(fn() { target_id_eligible(id) }) { return }
         picked.set(id)
         probe_selected(id)
       }, label=fn() { sf::t("web-main.chat.switchStation.elsewhere") }, icon=fn(m, id) {
         m.pick(fn() { sfbase::station_mark_in(sfbase::station_marks(src, ws), ws + "/" + id) }, fn(at, mark) {
           sf::choice_mark_node(at, sfbase::station_choice_mark(mark.0, mark.1, address=ws + "/" + id), sf::theme().items.mark, loc=loc)
         }, loc=loc)
-      }, disabled=fn(_) { running.get() || remote_blocked() }, loc=loc)
+      }, disabled=fn(id) { running.get() || remote_blocked() || !target_id_eligible(id) }, loc=loc)
+    }, loc=loc)
+    v.show(show_jobs_choice, fn(n) {
+      n.box(made_for=loc, fn(part) {
+        sf::style_node(part, fn() { on_words_column(part) }, loc=loc)
+        sf::field_node(part, fn() {
+          match live_active_jobs() {
+            Some(j) => switch_jobs_summary_words(j)
+            Option::None => ""
+          }
+        }, hint=fn() {
+          match live_active_jobs() {
+            Some(j) => switch_jobs_note_words(j, moving=job_mode.get() == "move")
+            Option::None => ""
+          }
+        }, fn(f) {
+          // (as wide as its options on a wide page, the line's width on a narrow one; faint and unpressed on the way, as
+          // the cards are)
+          f.box(fn(line) {
+            let dim = motion::NodeWay::new(1.0)
+            line.reacts(fn() { running.get() }, at_start=false, fn(on) { dim.go_ms(line, if on { 0.55 } else { 1.0 }, sf::dur_ms, loc=loc) })
+            line.row(.Is(true), loc=loc).presses(.By(fn() { !running.get() })).alpha(.By(fn() { dim.shown(line) }), loc=loc) |> ignore
+            line.box(fn(slot) {
+              sf::segmented_node(slot, fn() {
+                [sf::t("web-main.chat.switchStation.jobsMode.leaveTitle"), sf::t("web-main.chat.switchStation.jobsMode.moveTitle")]
+              }, fn() { if job_mode.get() == "move" { 1 } else { 0 } }, fn(i) {
+                job_mode.set(if i == 1 { "move" } else { "leave" })
+                // (its line may take another row: a sheet follows it)
+                sf::panel_reshaped_node(n)
+              }, said=signals::untracked(fn() { sf::t("web-main.chat.switchStation.jobsMode.label") }), loc=loc)
+            }, loc=loc)
+            |> ignore
+          }, loc=loc)
+          |> ignore
+        }, loc=loc)
+      }, loc=loc)
+      |> ignore
     }, loc=loc)
     v.show(fn() { options().length() == 0 }, fn(n) {
       sf::words_node(n, fn() { sf::t("web-main.chat.switchStation.nowhere") }, fn() { sf::ask_note }, loc=loc) |> ignore
@@ -281,7 +417,7 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
     }
     v.show(fn() { slot_words() != "" }, fn(slot) {
       slot.box(made_for=loc, fn(note_box) {
-        sf::style_node(note_box, fn() { sf::panel_card_out_node(note_box).then(ui::style(pt=.S2)) }, loc=loc)
+        sf::style_node(note_box, fn() { on_words_column(note_box).then(ui::style(pt=.S2)) }, loc=loc)
         sf::words_node(note_box, slot_words, slot_style, loc=loc) |> ignore
       }, loc=loc)
       |> ignore
@@ -297,8 +433,8 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
 }
 
 ///|
-/// Open the unified stuck-chat switch dialog directly for fixture screenshots (`chat-stuck-unified-dialog`).
-pub fn open_chat_stuck_switch_fixture(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
+/// Open the unified stuck-chat switch dialog directly for fixture screenshots (`chat-stuck-unified-dialog`, `chat-stuck-jobs-*`).
+pub fn open_chat_stuck_switch_fixture(src : sfbase::Source, r : sfbase::ChatRef, initial_job_mode~ : String = "leave") -> Unit {
   let view_fn = fn() -> sfbase::ChatView {
     match sfbase::chat_view_now(src, r) {
       Some(v) => v
@@ -316,7 +452,7 @@ pub fn open_chat_stuck_switch_fixture(src : sfbase::Source, r : sfbase::ChatRef)
     jump: Option::None,
     picture: Option::None,
   }
-  open_chat_stuck_switch(src, here, sw)
+  open_chat_stuck_switch(src, here, sw, initial_job_mode~)
 }
 
 ///|

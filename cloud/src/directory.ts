@@ -168,7 +168,9 @@ export class CoreDirectory extends DurableObject<Env> {
       resetRelays: () => this.#relays.resetRelays(),
       resetLocks: () => this.#locks.resetLocks(),
       flushDevices: (force) => this.#locks.flushDevices(force),
-      hubUrlFor: (hubEnabled) => this.#hub.urlForWorkspace(hubEnabled),
+      hubUrlFor: (hubEnabled) => this.#hub.urlFor(hubEnabled),
+      hubUrlForWorkspace: (workspace, hubEnabled) => this.#hub.urlForWorkspace(workspace, hubEnabled),
+      hubUrlsForWorkspaces: (rows) => this.#hub.urlsForWorkspaces(rows),
       enableHub: (workspace) => void this.#hub.setWorkspaceHub(workspace, true),
       managedEnrolled: (enrollment, station) => this.#compute.enrolled(enrollment, station),
       managedWakeTarget: (workspace, station) => this.#compute.wakeTarget(workspace, station),
@@ -1075,6 +1077,10 @@ export class CoreDirectory extends DurableObject<Env> {
 
   adminSetWorkspaceHub(workspace: string, enabled: boolean, transportMode?: unknown) {
     return this.#hub.setWorkspaceHub(workspace, enabled, transportMode);
+  }
+
+  adminSetWorkspaceL4es(workspace: string, enabled: boolean) {
+    return this.#admin.setWorkspaceL4es(workspace, enabled);
   }
 
   hubTokenContextForUser(sub: string, requestedWs: string | null): HubTokenMaterial {

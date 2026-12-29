@@ -388,10 +388,38 @@ fn Remoting::close_room(self : Remoting, room : String, dirs : base_codec::Json,
 }
 
 // A notice to an agent is kept apart from the conversation its people read.
+fn Remoting::notify_checked(self : Remoting, session : String, text : String, kept~ : Bool = true) -> Result[Bool, String] {
+  self.last_notify_err = ""
+  let now = remote_now()
+  let waking = self.notices.waking
+  match self.notices.push(self.db,session,text,now,kept~) {
+    Ok(true) => { self.notified = true; Ok(true) }
+    Ok(false) => {
+      // If the session was handed off (not archived), durably enqueue for cross-station forwarding.
+      let cloud = self.cloud_state()
+      let here = field(cloud, "station")
+      let home_ws = field(cloud, "workspace")
+      self.left_job_seq = self.left_job_seq + 1L
+      match enqueue_left_job_notice(self.db, here, home_ws, session, text, now, waking, seq=self.left_job_seq) {
+        Ok(true) => { self.pump_left_job_notices(now); Ok(true) }
+        Ok(false) => Ok(false)
+        Err(e) => {
+          self.last_notify_err = "could not enqueue left job notice: " + e
+          Err(self.last_notify_err)
+        }
+      }
+    }
+    Err(e) => {
+      self.last_notify_err = "could not queue station notice: " + e.message
+      Err(self.last_notify_err)
+    }
+  }
+}
+
 fn Remoting::notify(self : Remoting, session : String, text : String, kept~ : Bool = true) -> Unit {
-  match self.notices.push(self.db,session,text,remote_now(),kept~) {
-    Ok(pushed) => if pushed { self.notified = true }
-    Err(e) => match self.w { Some(ww) => io_eprintln(ww,"could not queue station notice: "+e.message); None => () }
+  match self.notify_checked(session, text, kept~) {
+    Ok(_) => ()
+    Err(e) => match self.w { Some(ww) => io_eprintln(ww, e); None => () }
   }
 }
 

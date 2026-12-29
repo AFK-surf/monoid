@@ -850,6 +850,7 @@ fn carried_of_up(session : String, up : base_codec::Json) -> base_codec::Json {
     ("name", base_codec::json_str(field(up, "name"))),
     ("command", base_codec::json_str(field(up, "command"))),
   ]
+  if field(up, "id") != "" { fs.push(("id", base_codec::json_str(field(up, "id")))) }
   if field(up, "cwd") != "" { fs.push(("cwd", base_codec::json_str(field(up, "cwd")))) }
   match prop(up, "port") { Num(p, _) => fs.push(("port", base_codec::json_int(p.to_int()))); _ => () }
   if prop(up, "watch") is Bool(true) { fs.push(("watch", base_codec::json_bool(true))) }

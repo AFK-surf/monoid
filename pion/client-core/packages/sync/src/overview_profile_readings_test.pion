@@ -832,12 +832,19 @@ test "overview profile readings w2-143 (a)(b): overlay ref stability hits #15109
   let live1 = [ChooseAutoPoolLive::{ row: row_a, addr: st, joined: true, raw: ov1 }]
   let pool_key = choose_auto_pool_cache_key(CH_WS, live1)
   match o.core.choose_cached_sourced_for(st, CH_WS, true, ov2, minute, stations) {
-    Some((cached_opts, _, _)) => opr_must(physical_equal(cached_opts, auto1.sources[0].options), "sourced_made hit returns same options array")
+    Some((cached_opts, _, _)) => opr_must(physical_equal(cached_opts, auto1.sources[0].options), "sourced_made hit returns same thin options array")
     None => panic("overview profile readings: expected choose_cached_sourced_for hit on ov2")
   }
+  opr_must(o.core.choose_cached_sourced_for(st, CH_WS, true, ov2, minute, stations, allow_thin=false).is_none(), "auto pool thin cache must not satisfy full sourced_made lookup")
   let (opts_v1, mk_v1) = o.core.choose_models_of_keyed(st, ov2, CH_WS, Some(true))
   let (tracked_opts, _) = o.core.choose_sourced_options_tracked(st, CH_WS, true, opts_v1, ov2, stations, models_key=mk_v1)
-  opr_must(physical_equal(tracked_opts, auto1.sources[0].options), "choose_sourced_options_tracked hit returns same options array")
+  opr_must(!physical_equal(tracked_opts, auto1.sources[0].options), "full choose_sourced_options_tracked must not reuse thin auto pool options")
+  opr_must(tracked_opts.length() == auto1.sources[0].options.length(), "tracked and thin option counts match")
+  opr_must(match o.core.choose.models_made.get(mk_v1) { Some(mm) => mm.has_accounts; None => false }, "choose_models_of_keyed upgraded models_made entry to has_accounts=true")
+  if tracked_opts.length() > 0 {
+    opr_must(present::cj_arr(present::cj_at(tracked_opts[0], "accounts"), "claude").length() > 0, "full choose_sourced_options_tracked carries populated accounts")
+    opr_must(present::cj_arr(present::cj_at(auto1.sources[0].options[0], "accounts"), "claude").length() == 0, "auto pool source options omit eager accounts")
+  }
   match o.core.choose_auto_pool_cache_get(pool_key, minute, live1, stations, pool, choice) {
     Some(hit) => opr_must(physical_equal(hit.options, auto1.options), "auto_pool_made hit returns same options array")
     None => panic("overview profile readings: expected choose_auto_pool_cache_get hit on ov1")

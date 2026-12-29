@@ -391,6 +391,11 @@ let fx_station_back : signals::Ref[String] = signals::ref_new("")
 // origin: fixture.pion fixture_cascade_call: what the made-up core says of deleting an archived chat with its sub-chats
 pub let fixture_cascade : signals::Ref[String] = signals::ref_new("")
 
+///|
+// Whether the made-up Feishu connect (settings-connect-feishu) is shared with every conversation of its workspace, as its
+// station says where an organization keeps each to its own (sffilm's STILLFAIL_FIX_FEISHU_SHARED); None: says none of it
+pub let fixture_feishu_shared : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+
 // origin: fixture.mbt:665:1:39:51
 let fx_station_override : signals::Ref[Bool] = signals::ref_new(false)
 

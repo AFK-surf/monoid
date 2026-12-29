@@ -51,7 +51,7 @@ fn csh_recover(
 /// What a recovery found: "completed s-1 h-1; aborted s-3 h-3; 1 left", as far as there is any.
 fn csh_found(found : HandoffsRecovered) -> String {
   let out : Array[String] = []
-  for kind in [("completed ", found.completed), ("aborted ", found.aborted)] {
+  for kind in [("completed ", found.completed), ("aborted ", found.aborted), ("went ", found.went)] {
     for one in kind.1 { out.push(kind.0 + one.0 + " " + one.1) }
   }
   if found.remaining > 0 { out.push(found.remaining.to_string() + " left") }
@@ -61,7 +61,7 @@ fn csh_found(found : HandoffsRecovered) -> String {
 /// What it found is settled.
 fn hrc_settled(w : World, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, found : HandoffsRecovered) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, engine, db, owner, ImmArray::from_array(found.completed), ImmArray::from_array(found.aborted), found.remaining)
+    handle_cross_station_handoff_recovered(w, s, engine, db, owner, ImmArray::from_array(found.completed), ImmArray::from_array(found.aborted), found.remaining, went=ImmArray::from_array(found.went))
   })
 }
 
@@ -88,18 +88,26 @@ test "handoff_recover: a recovery is about the moves there were as it was asked 
   debug_assert(handoff_write_json(handoff_out_path(dir, since), its), "its record")
   owner.failover.handoff_in_flight.set(since, 9L)
   owner.failover.handoff_active_jobs.set(since, true)
-  let did : Array[String] = []
-  let found = handoff_recover_outgoing_core(
-    job.here, job.moves,
-    fn(_ws : String, _c : String, _ch : String, ts : String) -> Result[String, String] { did.push("whose " + ts); Ok("station-b") },
-    fn(_ws : String, _c : String, _ch : String, ts : String, _st : String, _exp : String) -> Result[Unit, String] { did.push("back " + ts); Ok(()) },
-    fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] { did.push(field(req, "method")); Ok(base_codec::json_obj([])) },
-  )
-  let want = "completed " + before + " h-" + before
-  debug_assert(csh_found(found) == want && did.join(", ") == "whose om-" + before + ", " + HANDOFF_ACTIVATE, "found: " + csh_found(found) + ", did: " + did.join(", "))
-  hrc_settled(w, engine, store.db, owner, found)
+  let look = fn(job : HandoffRecoverJob) -> String {
+    let did : Array[String] = []
+    let found = handoff_recover_outgoing_core(
+      job.here, job.moves,
+      fn(_ws : String, _c : String, _ch : String, ts : String) -> Result[String, String] { did.push("whose " + ts); Ok("station-b") },
+      fn(_ws : String, _c : String, _ch : String, ts : String, _st : String, _exp : String) -> Result[Unit, String] { did.push("back " + ts); Ok(()) },
+      fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] { did.push(field(req, "method")); Ok(base_codec::json_obj([])) },
+    )
+    hrc_settled(w, engine, store.db, owner, found)
+    csh_found(found) + ": " + did.join(", ")
+  }
   let left = fn(key : String) -> String { chr_text(store.db, "SELECT ws AS v FROM sessions WHERE key=?1", [base_codec::json_str(key)]) }
-  debug_assert(left(before) == "handed:ws1" && !moving_here(owner, before) && handoff_read_json(handoff_out_path(dir, before)).is_none(), "let go of here: " + left(before))
+  let says = fn(key : String) -> String { match handoff_read_json(handoff_out_path(dir, key)) { Some(r) => field(r, "state"); None => "nothing" } }
+  let found = look(job)
+  debug_assert(found == "went " + before + " h-" + before + ": whose om-" + before, "found: " + found)
+  debug_assert(left(before) == "handed:ws1" && moving_here(owner, before) && says(before) == "activating", "let go of here, and held till its target is told: " + left(before) + ", " + says(before))
+  maybe_submit_handoff_recover(store.db, owner, "st1", owner.failover.handoff_recover_next_mono)
+  let found = match hrc_job(owner) { Some(j) => look(j); None => "not looked at again" }
+  debug_assert(found == "completed " + before + " h-" + before + ": whose om-" + before + ", " + HANDOFF_ACTIVATE, "found then: " + found)
+  debug_assert(!moving_here(owner, before) && says(before) == "nothing", "settled: " + says(before))
   let held = owner.failover.handoff_in_flight.get(since) == Some(9L) && match handoff_read_json(handoff_out_path(dir, since)) { Some(r) => base_codec::json_stringify(r) == base_codec::json_stringify(its); None => false }
   debug_assert(held && left(since) == "ws1", "the other as it was")
   engine.close()
@@ -115,13 +123,19 @@ test "handoff_recover: how the move of a platform's threads stands is told by wh
   // (its state, whose each thread is, what switching one back answers and what the other station answers, and what the recovery
   // finds: what it did for that)
   for row in [
-    ("routing", ["b"], done, ok, "completed: activate"),
-    ("routing", ["b", "b"], done, offline, "left: activate"),
+    // (its session is let go of here first)
+    ("routing", ["b"], done, ok, "went"),
+    ("routing", ["b", "b"], done, offline, "went"),
     ("routing", ["b", "a"], done, ok, "aborted: 0 back, abort"),
     ("routing", ["b", "a"], lost, ok, "left: 0 back"),
     ("routing", ["a"], done, offline, "left: abort"),
     ("routing", ["a", "?"], done, ok, "left"),
     ("routing", ["a", "c"], done, ok, "aborted: abort"),
+    // (it began there by itself, and went on since. A session that is active there holds nothing of the threads that are here: they stay)
+    ("routing", ["c"], done, Ok(base_codec::json_obj([("active", base_codec::json_bool(true))])), "went: abort"),
+    ("routing", ["b", "c"], done, Ok(base_codec::json_obj([("active", base_codec::json_bool(true))])), "aborted: 0 back, abort"),
+    ("routing", ["b", "a"], done, Ok(base_codec::json_obj([("active", base_codec::json_bool(true))])), "aborted: 0 back, abort"),
+    ("routing", ["a", "a"], done, Ok(base_codec::json_obj([("active", base_codec::json_bool(true))])), "aborted: abort"),
     ("preparing", ["?"], done, ok, "left"),
     // (its session is let go of here: it only goes forward)
     ("activating", ["?"], done, ok, "left"),
@@ -150,7 +164,7 @@ test "handoff_recover: how the move of a platform's threads stands is told by wh
       },
       fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] { did.push(if field(req, "method") == HANDOFF_ABORT { "abort" } else { "activate" }); answer },
     )
-    let got = match found { Completed => "completed"; Aborted => "aborted"; Left => "left" } + (if did.length() == 0 { "" } else { ": " + did.join(", ") })
+    let got = match found { Completed => "completed"; Aborted => "aborted"; Went => "went"; Left => "left" } + (if did.length() == 0 { "" } else { ": " + did.join(", ") })
     debug_assert(got == want, state + " " + at.join(",") + ", wanted " + want + ", got " + got)
   }
 }

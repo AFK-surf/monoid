@@ -305,6 +305,7 @@ test "hetero: a chat switched to a model no account here runs is handed to a sta
   let (dir, store, owner) = het_handoff_station("hetero-switch", "{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"],\"maxConcurrentSessions\":1}")
   let db = store.db
   hs_seed_connect(db, "het-s1", "a", "om_het_1")
+  hs_message(db, "het-s1")
   // On the model its account runs: its turn starts here, nothing is asked of another station.
   het_must(hs_preturn(Some(w), db, owner, "het-s1", now) && hs_take_job(owner).is_none(), "its own model: runs here")
   // Switched to a model no account here runs: handed off before its turn, never started here to fail.
@@ -321,6 +322,7 @@ test "hetero: a chat switched to a model no account here runs is handed to a sta
   het_must(hs_preturn(Some(w), db, owner, "het-s1", now) && hs_take_job(owner).is_none(), "no station runs it: here, as before")
   // To another runtime with no account here too (its profile no longer its runtime's).
   hs_seed_connect(db, "het-s2", "a", "om_het_2")
+  hs_message(db, "het-s2")
   het_must(db.run("UPDATE sessions SET runtime='codex', model='gpt-6' WHERE key='het-s2'", []) is Ok(_), "the runtime switched")
   het_must(!hs_preturn(Some(w), db, owner, "het-s2", now) && hs_take_job(owner) is Some(("pre_turn_exhausted", _, false)), "another runtime: handed off")
   let _ = owner.failover.handoff_in_flight.remove("het-s2")
@@ -367,6 +369,7 @@ test "hetero: a chat switched to a model no account here runs is handed to a sta
   let sub = "{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"sonnet\"]}"
   let (_, key_store, key_owner) = het_handoff_station("hetero-key", sub + ",{\"id\":\"or\",\"name\":\"OpenRouter\",\"runtime\":\"claude\",\"home\":\"homes/or\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-or\"},\"models\":[\"opus\"]}")
   hs_seed_connect(key_store.db, "het-key", "a", "om_het_key")
+  hs_message(key_store.db, "het-key")
   het_must(key_store.db.run("UPDATE sessions SET model='sonnet' WHERE key='het-key'", []) is Ok(_), "on its subscription's model")
   het_must(hs_preturn(Some(w), key_store.db, key_owner, "het-key", now) && hs_take_job(key_owner).is_none(), "its subscription's model: runs here")
   het_must(key_store.db.run("UPDATE sessions SET model='opus' WHERE key='het-key'", []) is Ok(_), "switched to the key's model")
@@ -380,6 +383,7 @@ test "hetero: a chat switched to a model no account here runs is handed to a sta
   // keeps the model out.
   let (out_dir, out_store, out_owner) = het_handoff_station("hetero-out", sub + ",{\"id\":\"b\",\"name\":\"b\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}")
   hs_seed_connect(out_store.db, "het-out", "a", "om_het_out")
+  hs_message(out_store.db, "het-out")
   het_must(out_store.db.run("UPDATE sessions SET model='opus' WHERE key='het-out'", []) is Ok(_), "switched to the other account's model")
   hs_spend(out_store.db, out_owner, out_dir, "b", now)
   het_must(!hs_preturn(Some(w), out_store.db, out_owner, "het-out", now) && hs_take_job(out_owner) is Some(("pre_turn_exhausted", _, false)), "its only account for the model is spent: handed off")

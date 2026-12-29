@@ -260,7 +260,7 @@ test "wave10j1: cloud_archives receipt change between phase 1 and phase 2 falls 
   ca_cleanup(rig_b.root)
 }
 
-test "wave10j1: contended catalog advancement after root prewrite falls back without orphans" (w : World) {
+test "wave10j12: contended catalog advancement after root prewrite retries prewrite and hits fast path" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
   let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
@@ -277,7 +277,7 @@ test "wave10j1: contended catalog advancement after root prewrite falls back wit
     let key = dcu_url_key("kept", url)
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       pw_n += 1
-      pw_root = key
+      if !injected { pw_root = key }
       return base_send(method, url, headers, body)
     }
     if !in_side && !injected && pw_n >= 2 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
@@ -291,13 +291,57 @@ test "wave10j1: contended catalog advancement after root prewrite falls back wit
   let failed : Map[Int64, String] = Map::new()
   let stats = dbpr_new_stats()
   live_ok(cloud.delete_batch(rig.db, jobs, failed, stats_out=Some(stats)))
-  debug_assert(injected && pw_n >= 2, "concurrent mutation injected after root prewrite")
-  debug_assert(!stats.reuse_pw && stats.mark_detail.contains("reuse_pw=0"), "must fall back with reuse_pw=0: " + stats.mark_detail)
-  debug_assert(!rig.bucket.objects.contains(pw_root), "unadopted prewritten root cleaned: " + pw_root)
-  let vc = cmcp_assert_markers(rig, t, markers, "dbpr contended")
-  debug_assert(live_ok(vc.get("a:" + r_multi.archive_id)).is_none(), "s_multi removed after fallback")
+  debug_assert(injected && pw_n >= 4, "concurrent mutation injected on attempt=0 and retried prewrite")
+  debug_assert(stats.attempts == 2, "must retry once and commit on attempt 2: " + stats.attempts.to_string())
+  debug_assert(stats.reuse_pw && stats.mark_detail.contains("reuse_pw=1"), "retry must hit reuse_pw=1: " + stats.mark_detail)
+  debug_assert(stats.pw_root == "hit" && stats.leaf_gets == 0, "retry must hit pw_root with zero leaf_gets: pw_root=" + stats.pw_root + " leaf_gets=" + stats.leaf_gets.to_string())
+  debug_assert(!rig.bucket.objects.contains(pw_root), "unadopted attempt=0 prewritten root cleaned: " + pw_root)
+  let vc = cmcp_assert_markers(rig, t, markers, "dbpr contended retry")
+  debug_assert(live_ok(vc.get("a:" + r_multi.archive_id)).is_none(), "s_multi removed after retry")
   rhp_assert_no_idx_head_orphans(vc, rig.bucket.objects, "dbpr-contend", baseline=base_objs)
   dbpr_no_orphan_bundles(vc, rig.bucket.objects, bundles_before.length(), "dbpr-contend")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave10j12: persistent contention on all 3 attempts falls back in-lock on attempt 2 without catalog_busy" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let base_objs = rhp_snapshot_keys(rig.bucket.objects)
+  let (r_multi, jobs) = w8d_seed_multi_bucket_delete(rig, t, ["B0", "B1"], "dbpr-persist")
+  let bundles_before = archive_bundle_keys(rig.bucket.objects)
+  let base_send = rig.bucket.send("kept")
+  let mut in_side = false
+  let mut inj_n = 0
+  let mut pw_roots : Array[String] = []
+  let all_markers : Array[(String, String)] = []
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      pw_roots.push(key)
+      return base_send(method, url, headers, body)
+    }
+    if !in_side && inj_n < 3 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      inj_n += 1
+      in_side = true
+      let ms = cmcp_side_mutate_b0(rig, t, "dbpr-persist-side-" + inj_n.to_string())
+      for m in ms { all_markers.push(m) }
+      in_side = false
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let failed : Map[Int64, String] = Map::new()
+  let stats = dbpr_new_stats()
+  live_ok(cloud.delete_batch(rig.db, jobs, failed, stats_out=Some(stats)))
+  debug_assert(inj_n == 3, "concurrent mutation injected on all 3 attempts: " + inj_n.to_string())
+  debug_assert(stats.attempts == 3, "must exhaust retries and commit on attempt 3: " + stats.attempts.to_string())
+  debug_assert(!stats.reuse_pw && stats.mark_detail.contains("reuse_pw=0"), "attempt 2 must fall back with reuse_pw=0: " + stats.mark_detail)
+  let vc = cmcp_assert_markers(rig, t, all_markers, "dbpr persistent contention")
+  debug_assert(live_ok(vc.get("a:" + r_multi.archive_id)).is_none(), "s_multi removed on attempt 2 fallback")
+  rhp_assert_no_idx_head_orphans(vc, rig.bucket.objects, "dbpr-persist", baseline=base_objs)
+  dbpr_no_orphan_bundles(vc, rig.bucket.objects, bundles_before.length(), "dbpr-persist")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   rig.db.close()
   ca_cleanup(rig.root)

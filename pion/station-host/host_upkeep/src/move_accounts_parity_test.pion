@@ -132,7 +132,7 @@ test "move-accounts parity: lend_to refuses unshared and non-allowed targets wit
     copilot_exchanger: CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() },
     borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(),
     local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0),
-    skill_watch: None, watched: Map::new(), sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,pool_moves_inflight:Map::new(),pool_move_retries:Map::new(),
+    skill_watch: None, watched: Map::new(), sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS, tell_retry: Map::new(), tell_deferred_at: -1L,pool_retry_at:0L,pool_c:PoolConsumer::new(),status_db:None,pool_moves_inflight:Map::new(),pool_move_retries:Map::new(),
   }
 
   // 1) lend_to on unshared cc1 -> REFUSED without creating any share!

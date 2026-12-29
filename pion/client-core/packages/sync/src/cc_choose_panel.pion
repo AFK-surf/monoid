@@ -330,7 +330,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   // (going to its station, the account it runs on here is not kept)
   let goes = option is Some(x) && present::elsewhere_route(x) != ""
-  let pool_accounts = match agg { Some(a) => a.accounts_for(match option { Some(x) => cj_string(x, "model"); None => None }, on_name, lang); None => accounts }
+  let pool_accounts = match agg { Some(a) if !goes && asked.length() > 0 => a.accounts_for(match option { Some(x) => cj_string(x, "model"); None => None }, on_name, lang); _ => if agg.is_some() { [] } else { accounts } }
   let (p0, ps0, dropped_local) = present::resolve_accounts(accounts, if goes { [] } else { asked }, multi)
   let dropped = if agg.is_some() { present::resolve_accounts(pool_accounts, if goes { [] } else { asked }, multi).2 } else { dropped_local }
   let (profile, profiles) = present::lock_acp_account(on, option, accounts, p0, ps0)

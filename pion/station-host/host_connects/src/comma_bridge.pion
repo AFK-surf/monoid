@@ -171,6 +171,12 @@ pub fn CommaBridge::nudge_rows(self : CommaBridge, rows : Array[base_codec::Json
   self.nudge_index(true)
 }
 
+// The rosters changed, the hub having welcomed this station's socket `welcomes` times by then: the keeper told, which
+// reads the other stations whole again once the link came back (comma_indexes.pion `rejoined`).
+pub fn CommaBridge::hub_welcomed(self : CommaBridge, welcomes : Int) -> Unit {
+  if self.index_kept.load() > 0 { let _ = self.index_in.send(CommaIndexAsk::HubWelcomed(welcomes)) }
+}
+
 // Request an explicit rebuild of every chat.
 pub fn CommaBridge::nudge_all(self : CommaBridge) -> Unit {
   self.keep_moved(base_codec::json_obj([("all", base_codec::json_bool(true))]))

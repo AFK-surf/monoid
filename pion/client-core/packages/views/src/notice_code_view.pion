@@ -245,7 +245,7 @@ pub fn notice_from_code(
   let mut note = if entry.note == "why" && nc_why(of) is Some(base_codec::Json::Str(_)) && mh_units(why) > NC_RAW_NOTE_MOST { "" } else { why }
   let mut action = ""
   let mut link_at = -1
-  if profiled {
+  if profiled || entry.profile_action == "refused" {
     match entry.profile_action {
       "auth" => {
         match profile_name {
@@ -287,7 +287,7 @@ pub fn notice_from_code(
     out.push(("said", base_codec::json_str(said)))
   }
   if action != "" {
-    out.push(("profileAction", base_codec::json_str(action)))
+    out.push((if entry.profile_action == "refused" { "proxyAction" } else { "profileAction" }, base_codec::json_str(action)))
   }
   if link_at >= 0 {
     out.push(("linkAt", base_codec::json_int(link_at)))

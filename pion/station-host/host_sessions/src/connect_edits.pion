@@ -57,6 +57,19 @@ fn insert_edit_entry_in_tx(
   Ok(next_n)
 }
 
+/// What message `n` of `thread` says now, by its last edit: its text, attachments and quotes. None: as it was written.
+fn last_edit(db : sql_db::Db, thread : base_codec::Json, n : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let edits_ready = match builders_legacy::merged_read_ready(db) {
+    Ok(b) => b
+    Err(builders_core::StepError::Sql(e)) => return Err(e)
+    Err(_) => false
+  }
+  db.first(
+    if edits_ready { "SELECT text, attachments, quotes FROM merged WHERE thread=?1 AND n=?2" } else { "SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND target=?2 ORDER BY n DESC LIMIT 1" },
+    [thread, n],
+  )
+}
+
 /// Whether an edit was written.
 fn edit_inbound_in_db(
   db : sql_db::Db,
@@ -96,15 +109,7 @@ fn edit_inbound_in_db(
         None => return Ok(false)
       }
       let target_n = row_id(orig, "n")?
-      let edits_ready = match builders_legacy::merged_read_ready(t) {
-        Ok(b) => b
-        Err(builders_core::StepError::Sql(e)) => return Err(e)
-        Err(_) => false
-      }
-      let latest_row = t.first(
-        if edits_ready { "SELECT text, attachments, quotes FROM merged WHERE thread=?1 AND n=?2" } else { "SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND target=?2 ORDER BY n DESC LIMIT 1" },
-        [tid_j, sql_db::int64_to_json(target_n)],
-      )?
+      let latest_row = last_edit(t, tid_j, sql_db::int64_to_json(target_n))?
       let now_text = match latest_row {
         Some(lr) => text_column(lr, "text")
         None => text_column(orig, "text")

@@ -1,0 +1,533 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.example.view-chat-list",
+#|  "version": "0.1.0",
+#|  "name": "Chat board view",
+#|  "summary": "A chat list view plugin supporting board, calendar, and gantt views over normalized OP_UI_DATA windows.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.chat_list": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "views": [{ "slot": "chat_list", "id": "status_board", "title": "状态分栏", "icon": "boxes" }]
+#|  },
+#|  "capabilities": {
+#|    "workspaceRead": ["chats.meta", "stations.meta", "members.public"],
+#|    "uiActions": ["chat.open", "chat.archive", "chat.new", "chat.set_tags"]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn h() -> harness::Harness {
+  harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+}
+
+let BASE_WEEK : Int64 = 1704067200000L // 2024-01-01T00:00:00Z (Monday)
+
+fn sample_req(state : proto::Json, now_ms : Int64) -> proto::Json {
+  proto::obj([
+    ("rev", proto::ji(1L)),
+    ("state", state),
+    ("nowMs", proto::ji(now_ms)),
+    (
+      "stations",
+      proto::Json::Arr([
+        proto::obj([("id", proto::js("st_nas")), ("name", proto::js("NAS"))]),
+        proto::obj([("id", proto::js("st_dev")), ("name", proto::js("DevBox"))]),
+        proto::obj([("id", proto::js("st_dev2")), ("name", proto::js("DevBox"))]),
+      ]),
+    ),
+    (
+      "people",
+      proto::Json::Arr([
+        proto::obj([("id", proto::js("p1")), ("name", proto::js("Lin"))]),
+        proto::obj([("id", proto::js("p2")), ("name", proto::js("Mei"))]),
+      ]),
+    ),
+    ("tags", proto::Json::Arr([proto::js("bug"), proto::js("ui")])),
+    (
+      "chats",
+      proto::Json::Arr([
+        proto::obj([
+          ("k", proto::js("nas/c1")),
+          ("s", proto::ji(0L)),
+          ("st", proto::js("need_human")),
+          ("p", proto::Json::Arr([proto::ji(0L)])),
+          ("t", proto::Json::Arr([proto::ji(0L), proto::ji(1L)])),
+          ("ca", proto::ji(BASE_WEEK + 3600000L)),
+          ("at", proto::ji(BASE_WEEK + 7200000L)),
+        ]),
+        proto::obj([
+          ("k", proto::js("dev/c2")),
+          ("s", proto::ji(1L)),
+          ("st", proto::js("working")),
+          ("p", proto::Json::Arr([proto::ji(1L)])),
+          ("t", proto::Json::Arr([proto::ji(1L)])),
+          ("ca", proto::ji(BASE_WEEK + DAY_MS + 3600000L)),
+          ("at", proto::ji(BASE_WEEK + DAY_MS + 5400000L)),
+        ]),
+        proto::obj([
+          ("k", proto::js("dev2/c4")),
+          ("s", proto::ji(2L)),
+          ("st", proto::js("watching")),
+          ("p", proto::Json::Arr([])),
+          ("t", proto::Json::Arr([])),
+          ("ca", proto::ji(BASE_WEEK + 3L * DAY_MS)),
+          ("at", proto::ji(BASE_WEEK + 3L * DAY_MS + 1800000L)),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+test "view_chat_list_demo: board supports state, station, person, and multi-tag columns" {
+  let hh = h()
+  ck(hh.call(proto::OP_UI_INIT, proto::obj([("state", proto::obj([]))])).is_done(), "init")
+  ck(proto::json_text(hh.ui_patches[0]) == "{\"mode\":\"board\",\"groupBy\":\"state\"}", "init patches mode+groupBy")
+
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([("mode", proto::js("board")), ("groupBy", proto::js("state"))]), BASE_WEEK + 1000L)).is_done(), "state board")
+  let t_state = proto::json_text(hh.ui_trees[1])
+  ck(t_state.contains("\"type\":\"lanes\"") && t_state.contains("\"type\":\"chat_section\"") && t_state.contains("\"variant\":\"card\""), "lanes + card section")
+  ck(t_state.contains("\"id\":\"watching\"") && t_state.contains("dev2/c4"), "watching column present")
+
+  // Event switches grouping with patch only (0 UiSetTree)
+  let trees_before = hh.ui_trees.length()
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("group_station"))])), ("nowMs", proto::ji(1001L))])).is_done(), "switch station")
+  ck(hh.ui_trees.length() == trees_before, "patch only on group switch")
+
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([("mode", proto::js("board")), ("groupBy", proto::js("station"))]), BASE_WEEK + 1002L)).is_done(), "station board")
+  let t_st = proto::json_text(hh.ui_trees[2])
+  ck(t_st.contains("\"id\":\"station:id:st_nas\"") && t_st.contains("\"id\":\"station:id:st_dev\"") && t_st.contains("\"id\":\"station:id:st_dev2\""), "same-named stations isolated by namespaced id")
+
+  // Tag board puts multi-tag chat nas/c1 in BOTH tag:id:bug and tag:id:ui
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([("mode", proto::js("board")), ("groupBy", proto::js("tag"))]), BASE_WEEK + 1003L)).is_done(), "tag board")
+  let cols = proto::jarr(proto::jarr(hh.ui_trees[3], "children")[1], "columns")
+  ck(cols.length() == 3, "bug, ui, untagged: " + cols.length().to_string())
+  ck(proto::jstr_or(cols[0], "id", "") == "tag:id:bug" && proto::jstr_or(cols[1], "id", "") == "tag:id:ui" && proto::jstr_or(cols[2], "id", "") == "tag:_untagged", "orthogonal tag ids")
+  ck(proto::json_text(cols[0]).contains("nas/c1") && proto::json_text(cols[1]).contains("nas/c1"), "multi-tag chat in both columns")
+
+  // Person board
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([("mode", proto::js("board")), ("groupBy", proto::js("person"))]), BASE_WEEK + 1004L)).is_done(), "person board")
+  let pcols = proto::jarr(proto::jarr(hh.ui_trees[4], "children")[1], "columns")
+  ck(pcols.length() == 3 && proto::jstr_or(pcols[0], "id", "") == "person:id:p1" && proto::json_text(pcols[0]).contains("Lin"), "person columns")
+}
+
+test "view_chat_list_demo: calendar renders 7-day grid with chips and emits UiQuery on mode/week shift" {
+  let hh = h()
+  hh.set_now(BASE_WEEK + 1000L)
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([("mode", proto::js("calendar")), ("weekStartMs", proto::ji(BASE_WEEK))]), BASE_WEEK + 1000L)).is_done(), "calendar data")
+  let cal = proto::json_text(hh.ui_trees[0])
+  ck(cal.contains("\"type\":\"grid\"") && cal.contains("\"cols\":7") && cal.contains("\"variant\":\"chip\""), "7-day grid + chip")
+  ck(cal.contains("\"id\":\"day_0\"") && cal.contains("nas/c1") && cal.contains("\"id\":\"day_1\"") && cal.contains("dev/c2"), "chats bucketed by day")
+
+  // Switching into calendar emits current-week UiQuery; switching back to board/gantt resets it.
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("mode_calendar"))]))])).is_done(), "mode_calendar")
+  ck(hh.ui_queries.length() == 1 && proto::jint(hh.ui_queries[0], "sinceMs") == Some(BASE_WEEK) && proto::jstr_or(hh.ui_queries[0], "sort", "") == "created", "mode_calendar emits week query")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("mode_board"))]))])).is_done(), "mode_board")
+  ck(hh.ui_queries.length() == 2 && proto::jget(hh.ui_queries[1], "sinceMs") is None && proto::jstr_or(hh.ui_queries[1], "sort", "") == "active", "mode_board resets week filter")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("mode_gantt"))]))])).is_done(), "mode_gantt")
+  ck(hh.ui_queries.length() == 3 && proto::jget(hh.ui_queries[2], "sinceMs") is None && proto::jstr_or(hh.ui_queries[2], "sort", "") == "active", "mode_gantt resets week filter")
+
+  // Next week emits patch + UiQuery
+  ck(
+    hh.call(
+      proto::OP_UI_EVENT,
+      proto::obj([("event", proto::obj([("id", proto::js("week_next")), ("state", proto::obj([("weekStartMs", proto::ji(BASE_WEEK))]))])), ("nowMs", proto::ji(BASE_WEEK + 1000L))]),
+    ).is_done(),
+    "week_next",
+  )
+  ck(hh.ui_queries.length() == 4, "four ui_queries emitted")
+  ck(proto::jint(hh.ui_queries[3], "sinceMs") == Some(BASE_WEEK + WEEK_MS), "next week sinceMs")
+  ck(proto::jint(hh.ui_queries[3], "untilMs") == Some(BASE_WEEK + 2L * WEEK_MS - 1L), "next week untilMs")
+  ck(hh.violations.length() == 0, "no policy violations")
+}
+
+test "view_chat_list_demo: gantt renders scroll + range_bar, groups stably, and avoids 1970 fallback" {
+  let hh = h()
+  let now = BASE_WEEK + 2L * DAY_MS
+  hh.set_now(now)
+  let req = proto::obj([
+    ("rev", proto::ji(1L)),
+    ("state", proto::obj([("mode", proto::js("gantt")), ("groupBy", proto::js("person"))])),
+    ("nowMs", proto::ji(now)),
+    (
+      "people",
+      proto::Json::Arr([
+        proto::obj([("id", proto::js("p1")), ("name", proto::js("Lin"))]),
+        proto::obj([("id", proto::js("p2")), ("name", proto::js("Mei"))]),
+      ]),
+    ),
+    (
+      "chats",
+      proto::Json::Arr([
+        proto::obj([("k", proto::js("unassigned/zero")), ("s", proto::ji(-1L)), ("st", proto::js("done")), ("p", proto::Json::Arr([])), ("ca", proto::ji(0L)), ("at", proto::ji(0L))]),
+        proto::obj([("k", proto::js("dev/c2")), ("s", proto::ji(0L)), ("st", proto::js("working")), ("p", proto::Json::Arr([proto::ji(1L)])), ("ca", proto::ji(BASE_WEEK + DAY_MS)), ("at", proto::ji(BASE_WEEK + DAY_MS + 1000L))]),
+        proto::obj([("k", proto::js("nas/c1")), ("s", proto::ji(0L)), ("st", proto::js("done")), ("p", proto::Json::Arr([proto::ji(0L)])), ("ca", proto::ji(BASE_WEEK)), ("at", proto::ji(BASE_WEEK + 3600000L))]),
+      ]),
+    ),
+  ])
+  ck(hh.call(proto::OP_UI_DATA, req).is_done(), "gantt data")
+  let body = proto::jarr(hh.ui_trees[0], "children")[1]
+  ck(proto::jstr_or(body, "type", "") == "scroll" && proto::jstr_or(body, "axis", "") == "x", "horizontal scroll")
+  let bar = proto::jarr(body, "children")[0]
+  ck(proto::jstr_or(bar, "type", "") == "range_bar", "range_bar")
+  ck(proto::jint(bar, "min") == Some(BASE_WEEK), "zero timestamps fall back to nowMs, never 1970")
+  let lanes = proto::jarr(bar, "lanes")
+  ck(lanes.length() == 3, "three gantt bars")
+  ck(proto::jstr_or(lanes[0], "chatKey", "") == "nas/c1", "p1 sorted first")
+  ck(proto::jstr_or(lanes[1], "chatKey", "") == "dev/c2" && proto::jint(lanes[1], "end") == Some(now), "p2 second and working bar extends to nowMs")
+  ck(proto::jstr_or(lanes[2], "chatKey", "") == "unassigned/zero" && proto::jint(lanes[2], "start") == Some(now), "unassigned last and falls back to nowMs")
+}
+
+test "view_chat_list_demo: events use plugin_view_host fields (id/key/value) and reject invalid payloads" {
+  let hh = h()
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("open_chat")), ("key", proto::js("nas/c1")), ("value", proto::Json::Bool(true))]))])).is_done(), "open_chat")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("archive_chat")), ("key", proto::js("dev/c2")), ("value", proto::Json::Bool(true))]))])).is_done(), "archive_chat")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("new_chat"))]))])).is_done(), "new_chat")
+  ck(
+    hh.call(
+      proto::OP_UI_EVENT,
+      proto::obj([("event", proto::obj([("id", proto::js("set_tags")), ("key", proto::js("nas/c1")), ("value", proto::obj([("add", proto::Json::Arr([proto::js("bug")])), ("remove", proto::Json::Arr([proto::js("old")]))]))]))]),
+    ).is_done(),
+    "set_tags",
+  )
+  ck(hh.ui_actions.length() == 4, "four ui actions recorded")
+  ck(hh.ui_actions[0].0 == "chat.open" && proto::jbool(hh.ui_actions[0].1, "beside") == Some(true), "chat.open beside from value")
+  ck(hh.ui_actions[1].0 == "chat.archive" && proto::jbool(hh.ui_actions[1].1, "archived") == Some(true), "chat.archive archived from value")
+  ck(
+    hh.ui_actions[3].0 == "chat.set_tags" &&
+    proto::jstr_or(hh.ui_actions[3].1, "key", "") == "nas/c1" &&
+    proto::jarr(hh.ui_actions[3].1, "add").length() == 1 &&
+    proto::jarr(hh.ui_actions[3].1, "remove").length() == 1,
+    "chat.set_tags payload matches v1alpha1 spec",
+  )
+  // Missing or invalid value rejected with bad_event.
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("archive_chat")), ("key", proto::js("dev/c2"))]))])).result is proto::InvokeResult::Err("bad_event", _), "archive_chat missing value refused")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("set_tags")), ("key", proto::js("nas/c1"))]))])).result is proto::InvokeResult::Err("bad_event", _), "set_tags missing value refused")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("set_tags")), ("key", proto::js("nas/c1")), ("value", proto::obj([("add", proto::Json::Arr([]))]))]))])).result is proto::InvokeResult::Err("bad_event", _), "set_tags empty add refused")
+  ck(hh.violations.length() == 0, "no violations")
+}
+
+test "view_chat_list_demo: ungranted ui action is refused by policy" {
+  let no_actions = MANIFEST.replace("\"uiActions\": [\"chat.open\", \"chat.archive\", \"chat.new\", \"chat.set_tags\"]", "\"uiActions\": []")
+  let hh = harness::Harness::of_text(no_actions, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  let out = hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("new_chat"))]))]))
+  ck(out.is_done() && hh.violations.length() == 1 && hh.ui_actions.length() == 0, "refused when not granted")
+}
+
+test "view_chat_list_demo: column caps, id collisions, dedup, and unique badge count" {
+  let hh = h()
+  // 1) 16 used groups + 1 unassigned -> station/person/tag ALL cap at 16 columns (14 named + unassigned + other).
+  let stations : Array[proto::Json] = []
+  let people : Array[proto::Json] = []
+  let tags : Array[proto::Json] = []
+  let chats : Array[proto::Json] = []
+  for i in 0..<16 {
+    stations.push(proto::obj([("id", proto::js("st_" + i.to_string())), ("name", proto::js("S" + i.to_string()))]))
+    people.push(proto::obj([("id", proto::js("p_" + i.to_string())), ("name", proto::js("P" + i.to_string()))]))
+    tags.push(proto::js(if i == 0 { "other" } else { "t_" + i.to_string() }))
+    chats.push(proto::obj([
+      ("k", proto::js("c_" + i.to_string())),
+      ("s", proto::ji(i.to_int64())),
+      ("st", proto::js("working")),
+      ("p", proto::Json::Arr([proto::ji(i.to_int64())])),
+      ("t", proto::Json::Arr([proto::ji(i.to_int64())])),
+    ]))
+  }
+  // Extra 17th tag so overflow triggers alongside literal tag "other" and two overflow tags on one chat.
+  tags.push(proto::js("overflow_extra"))
+  chats.push(proto::obj([
+    ("k", proto::js("c_un")),
+    ("s", proto::ji(-1L)),
+    ("st", proto::js("done")),
+    ("p", proto::Json::Arr([])),
+    ("t", proto::Json::Arr([])),
+  ]))
+  chats.push(proto::obj([
+    ("k", proto::js("c_dup_overflow")),
+    ("s", proto::ji(0L)),
+    ("st", proto::js("done")),
+    ("p", proto::Json::Arr([proto::ji(0L), proto::ji(0L)])),
+    ("t", proto::Json::Arr([proto::ji(15L), proto::ji(16L)])),
+  ]))
+  for gb in ["station", "person", "tag"] {
+    let req = proto::obj([
+      ("rev", proto::ji(1L)),
+      ("stations", proto::Json::Arr(stations)),
+      ("people", proto::Json::Arr(people)),
+      ("tags", proto::Json::Arr(tags)),
+      ("chats", proto::Json::Arr(chats)),
+      ("state", proto::obj([("mode", proto::js("board")), ("groupBy", proto::js(gb))])),
+      ("nowMs", proto::ji(BASE_WEEK)),
+    ])
+    ck(hh.call(proto::OP_UI_DATA, req).is_done(), gb + " done")
+    let tree = hh.ui_trees[hh.ui_trees.length() - 1]
+    let cols = proto::jarr(proto::jarr(tree, "children")[1], "columns")
+    ck(cols.length() == MAX_COLUMNS, gb + " must cap at 16 cols, got " + cols.length().to_string())
+    if gb == "tag" {
+      // Literal "other" tag uses tag:id:other; overflow uses tag:_other; c_dup_overflow counted once in tag:_other.
+      ck(proto::jstr_or(cols[0], "id", "") == "tag:id:other", "real tag 'other' namespaced")
+      let last = cols[cols.length() - 1]
+      ck(proto::jstr_or(last, "id", "") == "tag:_other", "overflow tag namespaced")
+      ck(proto::jint(last, "count") == Some(3L), "overflow counts c_14 + c_15 + c_dup_overflow once each, got " + proto::json_text(last))
+      ck(proto::jarr(proto::jarr(last, "children")[0], "keys").length() == 3, "overflow keys deduplicated")
+    }
+    if gb == "person" {
+      ck(proto::jint(cols[0], "count") == Some(2L), "duplicate person index [0,0] counted once")
+    }
+  }
+
+  // 2) Single station with 45 chats -> badge "显示 40/45"
+  let chats45 : Array[proto::Json] = []
+  for i in 0..<45 {
+    chats45.push(proto::obj([("k", proto::js("k" + i.to_string())), ("s", proto::ji(0L)), ("st", proto::js("working"))]))
+  }
+  let req45 = proto::obj([
+    ("rev", proto::ji(2L)),
+    ("stations", proto::Json::Arr([proto::obj([("id", proto::js("only")), ("name", proto::js("Only"))])])),
+    ("chats", proto::Json::Arr(chats45)),
+    ("state", proto::obj([("mode", proto::js("board")), ("groupBy", proto::js("station"))])),
+    ("nowMs", proto::ji(BASE_WEEK)),
+  ])
+  ck(hh.call(proto::OP_UI_DATA, req45).is_done(), "45 done")
+  ck(proto::json_text(hh.ui_trees[hh.ui_trees.length() - 1]).contains("显示 40/45"), "single station 45 shows 40/45")
+
+  // 3) 1 chat in 2 tag columns with total=2 (one chat unemitted via empty key) -> badge "显示 1/2", NOT "显示 2/2"
+  let req_badge = proto::obj([
+    ("rev", proto::ji(3L)),
+    ("tags", proto::Json::Arr([proto::js("a"), proto::js("b")])),
+    ("chats", proto::Json::Arr([
+      proto::obj([("k", proto::js("c1")), ("t", proto::Json::Arr([proto::ji(0L), proto::ji(1L)]))]),
+      proto::obj([("k", proto::js("")), ("t", proto::Json::Arr([]))]),
+    ])),
+    ("state", proto::obj([("mode", proto::js("board")), ("groupBy", proto::js("tag"))])),
+    ("nowMs", proto::ji(BASE_WEEK)),
+  ])
+  ck(hh.call(proto::OP_UI_DATA, req_badge).is_done(), "badge done")
+  let btxt = proto::json_text(hh.ui_trees[hh.ui_trees.length() - 1])
+  ck(btxt.contains("显示 1/2") && !btxt.contains("显示 2/2"), "multi-column badge counts unique chats: " + btxt)
+}
+
+test "view_chat_list_demo: 200 distinct stations cap at 16 columns with overflow and page.total badge" {
+  let hh = h()
+  let stations : Array[proto::Json] = []
+  let chats : Array[proto::Json] = []
+  for i in 0..<200 {
+    stations.push(proto::obj([("id", proto::js("st_" + i.to_string())), ("name", proto::js("Station " + i.to_string()))]))
+    chats.push(proto::obj([("k", proto::js("chat_" + i.to_string())), ("s", proto::ji(i.to_int64())), ("st", proto::js("working"))]))
+  }
+  let req = proto::obj([
+    ("rev", proto::ji(2L)),
+    ("stations", proto::Json::Arr(stations)),
+    ("chats", proto::Json::Arr(chats)),
+    ("state", proto::obj([("mode", proto::js("board")), ("groupBy", proto::js("station"))])),
+    ("page", proto::obj([("total", proto::ji(1000L)), ("truncated", proto::Json::Bool(true))])),
+    ("nowMs", proto::ji(BASE_WEEK)),
+  ])
+  ck(hh.call(proto::OP_UI_DATA, req).is_done(), "done")
+  let tree = hh.ui_trees[0]
+  let text = proto::json_text(tree)
+  ck(text.contains("显示 55/1000"), "window badge reflects emitted 55/1000: " + text)
+  let cols = proto::jarr(proto::jarr(tree, "children")[1], "columns")
+  ck(cols.length() == MAX_COLUMNS, "columns capped at 16, got " + cols.length().to_string())
+  let last = cols[cols.length() - 1]
+  ck(proto::jstr_or(last, "id", "") == "station:_other", "overflow column is station:_other")
+  ck(proto::jint(last, "count") == Some(185L), "overflow count is 200 - 15 = 185")
+}
+
+test "view_chat_list_demo: OP_UI_DATA rejects >16KiB and 1500 short chats before full parse" {
+  let p = plugin()
+  let pad = StringBuilder::new()
+  for _ in 0..<(proto::CHAT_LIST_WINDOW_MAX_BYTES + 1) {
+    pad.write_string(" ")
+  }
+  let big_res = p.handle(proto::OP_UI_DATA, pad.to_string())
+  ck(big_res.contains("payload_too_large"), "oversized payload rejected before parse: " + big_res)
+  let sb = StringBuilder::new()
+  sb.write_string("{\"rev\":1,\"chats\":[")
+  for i in 0..<1500 {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"k\":\"c\"}")
+  }
+  sb.write_string("],\"state\":{},\"nowMs\":1}")
+  let payload = sb.to_string()
+  ck(payload.length() < proto::CHAT_LIST_WINDOW_MAX_BYTES, "1500 short chats fit inside 16 KiB: " + payload.length().to_string())
+  let count_res = p.handle(proto::OP_UI_DATA, payload)
+  ck(count_res.contains("payload_too_large"), "1500 short chats rejected: " + count_res)
+}
+
+test "view_chat_list_demo: 80 chats sharing 6 groups stay all visible via first non-full column" {
+  let hh = h()
+  for spec in [("tag", 6), ("tag", 16), ("person", 6), ("person", 16)] {
+    let (gb, dict_n) = spec
+    let people : Array[proto::Json] = []
+    let tags : Array[proto::Json] = []
+    for i in 0..<dict_n {
+      people.push(proto::obj([("id", proto::js("p" + i.to_string())), ("name", proto::js("P" + i.to_string()))]))
+      tags.push(proto::js("t" + i.to_string()))
+    }
+    let chats : Array[proto::Json] = []
+    let shared = proto::Json::Arr([proto::ji(0L), proto::ji(1L), proto::ji(2L), proto::ji(3L), proto::ji(4L), proto::ji(5L)])
+    for i in 0..<80 {
+      chats.push(proto::obj([("k", proto::js("c" + i.to_string())), ("st", proto::js("working")), ("p", shared), ("t", shared)]))
+    }
+    let req = proto::obj([
+      ("rev", proto::ji(1L)),
+      ("people", proto::Json::Arr(people)),
+      ("tags", proto::Json::Arr(tags)),
+      ("chats", proto::Json::Arr(chats)),
+      ("state", proto::obj([("mode", proto::js("board")), ("groupBy", proto::js(gb))])),
+      ("nowMs", proto::ji(BASE_WEEK)),
+    ])
+    ck(hh.call(proto::OP_UI_DATA, req).is_done(), gb + "/" + dict_n.to_string() + " done")
+    let tree = hh.ui_trees[hh.ui_trees.length() - 1]
+    let text = proto::json_text(tree)
+    ck(!text.contains("显示 "), gb + "/" + dict_n.to_string() + " shows all 80 with no truncation badge: " + text)
+    let cols = proto::jarr(proto::jarr(tree, "children")[1], "columns")
+    let mut total_keys = 0
+    let seen : Map[String, Bool] = Map([])
+    for col in cols {
+      let ks = proto::jarr(proto::jarr(col, "children")[0], "keys")
+      ck(ks.length() <= MAX_KEYS_PER_COLUMN, gb + "/" + dict_n.to_string() + " column <= 40 keys")
+      total_keys += ks.length()
+      for k in ks {
+        match k {
+          proto::Json::Str(s) => seen.set(s, true)
+          _ => ()
+        }
+      }
+    }
+    ck(total_keys <= MAX_TOTAL_KEYS, gb + "/" + dict_n.to_string() + " total keys <= 200")
+    ck(seen.length() == 80, gb + "/" + dict_n.to_string() + " all 80 unique chats visible, got " + seen.length().to_string())
+  }
+}
+
+test "view_chat_list_demo: use_mask preserves input order for [1,0] vs [0] across n=15,16,30,31" {
+  let hh = h()
+  let check_case = fn(gb : String, dict_n : Int, cover_all : Bool) -> Unit {
+    let people : Array[proto::Json] = []
+    let tags : Array[proto::Json] = []
+    for i in 0..<dict_n {
+      people.push(proto::obj([("id", proto::js("p" + i.to_string())), ("name", proto::js("P" + i.to_string()))]))
+      tags.push(proto::js("t" + i.to_string()))
+    }
+    let chats : Array[proto::Json] = []
+    let both = proto::Json::Arr([proto::ji(1L), proto::ji(0L)])
+    let only0 = proto::Json::Arr([proto::ji(0L)])
+    for i in 0..<40 {
+      chats.push(proto::obj([("k", proto::js("a" + i.to_string())), ("st", proto::js("working")), ("p", both), ("t", both)]))
+    }
+    for i in 0..<40 {
+      chats.push(proto::obj([("k", proto::js("b" + i.to_string())), ("st", proto::js("working")), ("p", only0), ("t", only0)]))
+    }
+    let mut expected = 80
+    if cover_all {
+      // Reference remaining indices 2..15 so identity_mask triggers on n=16 (94/94 total).
+      for j in 2..<16 {
+        let single = proto::Json::Arr([proto::ji(j.to_int64())])
+        chats.push(proto::obj([("k", proto::js("r" + j.to_string())), ("st", proto::js("working")), ("p", single), ("t", single)]))
+        expected += 1
+      }
+    }
+    let req = proto::obj([
+      ("rev", proto::ji(1L)),
+      ("people", proto::Json::Arr(people)),
+      ("tags", proto::Json::Arr(tags)),
+      ("chats", proto::Json::Arr(chats)),
+      ("state", proto::obj([("mode", proto::js("board")), ("groupBy", proto::js(gb))])),
+      ("nowMs", proto::ji(BASE_WEEK)),
+    ])
+    let tag = gb + "/n=" + dict_n.to_string() + (if cover_all { "/all16" } else { "" })
+    ck(hh.call(proto::OP_UI_DATA, req).is_done(), tag + " done")
+    let tree = hh.ui_trees[hh.ui_trees.length() - 1]
+    let text = proto::json_text(tree)
+    ck(!text.contains("显示 "), tag + " shows all " + expected.to_string() + " with no truncation badge: " + text)
+    let cols = proto::jarr(proto::jarr(tree, "children")[1], "columns")
+    let seen : Map[String, Bool] = Map([])
+    for col in cols {
+      let ks = proto::jarr(proto::jarr(col, "children")[0], "keys")
+      for k in ks {
+        match k {
+          proto::Json::Str(s) => seen.set(s, true)
+          _ => ()
+        }
+      }
+    }
+    ck(seen.length() == expected, tag + " expected " + expected.to_string() + " unique chats, got " + seen.length().to_string())
+  }
+  for gb in ["tag", "person"] {
+    for n in [15, 16, 30, 31] {
+      check_case(gb, n, false)
+    }
+    check_case(gb, 16, true)
+  }
+}
+
+test "view_chat_list_demo: 6+ overflow indices before [1,0] preserve exact input order (120/120)" {
+  let hh = h()
+  for gb in ["tag", "person"] {
+    for n in [21, 30, 31] {
+      let people : Array[proto::Json] = []
+      let tags : Array[proto::Json] = []
+      for i in 0..<n {
+        people.push(proto::obj([("id", proto::js("p" + i.to_string())), ("name", proto::js("P" + i.to_string()))]))
+        tags.push(proto::js("t" + i.to_string()))
+      }
+      let chats : Array[proto::Json] = []
+      // 0..12: [15, i+2] (references columns 2..14 and overflow 15)
+      for i in 0..<13 {
+        let arr = proto::Json::Arr([proto::ji(15L), proto::ji((i + 2).to_int64())])
+        chats.push(proto::obj([("k", proto::js("h" + i.to_string())), ("st", proto::js("working")), ("p", arr), ("t", arr)]))
+      }
+      // 13..39: [15] (fills overflow column SLOT_OTHER to 40)
+      let ov = proto::Json::Arr([proto::ji(15L)])
+      for i in 13..<40 {
+        chats.push(proto::obj([("k", proto::js("o" + i.to_string())), ("st", proto::js("working")), ("p", ov), ("t", ov)]))
+      }
+      // 40..79: [15,16,17,18,19,20,1,0] (6 overflow indices collapse into full SLOT_OTHER, must pick column 1)
+      let long_ov = proto::Json::Arr([proto::ji(15L), proto::ji(16L), proto::ji(17L), proto::ji(18L), proto::ji(19L), proto::ji(20L), proto::ji(1L), proto::ji(0L)])
+      for i in 40..<80 {
+        chats.push(proto::obj([("k", proto::js("m" + i.to_string())), ("st", proto::js("working")), ("p", long_ov), ("t", long_ov)]))
+      }
+      // 80..119: [0] (column 0 must remain free for all 40 chats)
+      let c0 = proto::Json::Arr([proto::ji(0L)])
+      for i in 80..<120 {
+        chats.push(proto::obj([("k", proto::js("z" + i.to_string())), ("st", proto::js("working")), ("p", c0), ("t", c0)]))
+      }
+      let req = proto::obj([
+        ("rev", proto::ji(1L)),
+        ("people", proto::Json::Arr(people)),
+        ("tags", proto::Json::Arr(tags)),
+        ("chats", proto::Json::Arr(chats)),
+        ("state", proto::obj([("mode", proto::js("board")), ("groupBy", proto::js(gb))])),
+        ("nowMs", proto::ji(BASE_WEEK)),
+      ])
+      let label = gb + "/n=" + n.to_string()
+      ck(hh.call(proto::OP_UI_DATA, req).is_done(), label + " done")
+      let tree = hh.ui_trees[hh.ui_trees.length() - 1]
+      let text = proto::json_text(tree)
+      ck(!text.contains("显示 "), label + " shows all 120 with no truncation badge: " + text)
+      let cols = proto::jarr(proto::jarr(tree, "children")[1], "columns")
+      let seen : Map[String, Bool] = Map([])
+      for col in cols {
+        let ks = proto::jarr(proto::jarr(col, "children")[0], "keys")
+        for k in ks {
+          match k {
+            proto::Json::Str(s) => seen.set(s, true)
+            _ => ()
+          }
+        }
+      }
+      ck(seen.length() == 120, label + " expected 120 unique chats, got " + seen.length().to_string())
+    }
+  }
+}

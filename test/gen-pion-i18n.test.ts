@@ -266,6 +266,55 @@ test("a test may only say keys production says", () => {
   assert.throws(() => generateClientCore(root), /view_test\.pion:2: key core-views\.new_chat is said by no production file/);
 });
 
+test("tr1 and tr2 are checked for missing keys, brand words, dynamic keys, and test-only keys", () => {
+  // Missing keys
+  for (const call of [
+    `i18n::tr1(lang, "core-views.missing", "n", "1")`,
+    `i18n::tr2(lang, "core-views.missing", "a", "1", "b", "2")`,
+  ]) {
+    const root = repo({ [VIEW]: `fn f() -> String {\n  ${call}\n}\n` });
+    assert.throws(() => generateClientCore(root), /view\.pion:2: key core-views\.missing is not in client\/i18n\/catalog/, call);
+  }
+  // Brand words must use tr_branded, not tr1/tr2
+  for (const [fnName, call] of [
+    ["tr1", `i18n::tr1(lang, "core-views.reset", "n", "1")`],
+    ["tr2", `tr2(lang, "core-views.site", "n", "2", "x", "y")`],
+  ]) {
+    const root = repo({ [VIEW]: `fn f() -> String {\n  ${call}\n}\n` });
+    assert.throws(() => generateClientCore(root), /names still\.fail; say it with tr_branded/, fnName);
+  }
+  // Concatenated dynamic keys are refused
+  for (const [fnName, call] of [
+    ["tr1", `i18n::tr1(lang, "core-views." + kind, "n", "1")`],
+    ["tr2", `tr2(lang, "core-views." + kind, "a", "1", "b", "2")`],
+  ]) {
+    const root = repo({ [VIEW]: `fn f() -> String { ${call} }\n` });
+    assert.throws(() => generateClientCore(root), new RegExp(`view\\.pion:1: ${fnName}\\(\\) builds its key`), fnName);
+  }
+  // Test-only keys refused
+  for (const [fnName, call] of [
+    ["tr1", `i18n::tr1("ja", "core-views.new_chat", "n", "1")`],
+    ["tr2", `tr2("en", "core-views.new_chat", "a", "1", "b", "2")`],
+  ]) {
+    const root = repo({
+      [VIEW]: SAYS,
+      "pion/client-core/packages/views/src/view_test.pion": `test "t" {\n  ${call}\n}\n`,
+    });
+    assert.throws(() => generateClientCore(root), /view_test\.pion:2: key core-views\.new_chat is said by no production file/, fnName);
+  }
+  // scanSource collects tr1/tr2 literal keys with exact fn names
+  const scanned = scanSource(
+    `let a = i18n::tr1(l, "core-views.offline", "name", "x")\nlet b = tr2(l, "core-views.count", "n", "2", "x", "y")\n`,
+    "f.pion",
+    ["core-views"],
+  );
+  assert.deepEqual(scanned.calls, [
+    { key: "core-views.offline", line: 1, fn: "tr1" },
+    { key: "core-views.count", line: 2, fn: "tr2" },
+  ]);
+  assert.deepEqual(scanned.literals.map((l: { key: string }) => l.key), ["core-views.offline", "core-views.count"]);
+});
+
 test("the five languages hold the same parts, keys and names", () => {
   assert.throws(() => loadCatalog(repo({}, (lang, p) => lang === "ja" && delete part(p, "core-views")["core-views.unused"])), /ja\/core-views\.json differs from zh \(missing: core-views\.unused/);
   assert.throws(() => loadCatalog(repo({}, (lang, p) => lang === "ko" && (part(p, "core-views")["core-views.extra"] = "x"))), /ko\/core-views\.json differs from zh \(missing: none; extra: core-views\.extra\)/);

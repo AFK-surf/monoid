@@ -32,6 +32,18 @@ let workspace_hidden_known : collections::OrderedMap[String, Array[String]] = co
 let workspace_features_known : collections::OrderedMap[String, Array[(String, Bool)]] = collections::ordered_map_new()
 
 ///|
+// kept across runs: cleared in reset
+// monoid-process-global: Which workspaces let this device read alone belongs to workspace IDs across all windows of the
+// account: only those that do are held.
+let workspace_view_only_known : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+///|
+// kept across runs: cleared in reset
+// monoid-process-global: Which workspaces' org keeps this device out belongs to workspace IDs across all windows of the
+// account: only those that do are held.
+let workspace_device_blocks : collections::OrderedMap[String, core_bus::TypedDeviceBlocked] = collections::ordered_map_new()
+
+///|
 /// Every feature a workspace's org can hide from its people (`ClientFeatureKey`, cloud `types.ts`).
 // monoid-process-global: a table of constants, never written.
 pub let client_feature_keys : Array[String] = [
@@ -86,6 +98,18 @@ fn workspace_policy_note(ws : String, w : core_bus::TypedWorkspaceSummary) -> (B
     if said.is_empty() { workspace_features_known.remove(ws) } else { workspace_features_known.set(ws, said) }
     hidden_moved = true
   }
+  let view_only = w.no_download == Some(true)
+  if view_only != collections::ordered_map_contains_mapkey(workspace_view_only_known, ws) {
+    if view_only { workspace_view_only_known.set(ws, true) } else { workspace_view_only_known.remove(ws) }
+    hidden_moved = true
+  }
+  if collections::ordered_map_get_mapkey(workspace_device_blocks, ws) != w.device_blocked {
+    match w.device_blocked {
+      Some(b) => workspace_device_blocks.set(ws, b)
+      Option::None => workspace_device_blocks.remove(ws)
+    }
+    hidden_moved = true
+  }
   (org_moved, hidden_moved)
 }
 
@@ -105,13 +129,23 @@ fn workspace_policy_keep(seen : Map[String, Bool]) -> (Bool, Bool) {
   for id in told {
     workspace_features_known.remove(id)
   }
-  (!orgs.is_empty(), !hid.is_empty() || !told.is_empty())
+  let only = collections::ordered_map_keys_iter(workspace_view_only_known).filter(fn(id) { seen.get(id).is_none() }).collect()
+  for id in only {
+    workspace_view_only_known.remove(id)
+  }
+  let out = collections::ordered_map_keys_iter(workspace_device_blocks).filter(fn(id) { seen.get(id).is_none() }).collect()
+  for id in out {
+    workspace_device_blocks.remove(id)
+  }
+  (!orgs.is_empty(), !hid.is_empty() || !told.is_empty() || !only.is_empty() || !out.is_empty())
 }
 
 ///|
 /// As at the start: nothing held of any workspace's org or hidden features; whether anything was.
 fn workspace_policy_reset() -> Bool {
-  let had = !workspace_org_meta.is_empty() || !workspace_hidden_known.is_empty() || !workspace_features_known.is_empty()
+  let had = !workspace_org_meta.is_empty() || !workspace_hidden_known.is_empty() || !workspace_features_known.is_empty() || !workspace_view_only_known.is_empty() || !workspace_device_blocks.is_empty()
+  workspace_device_blocks.clear()
+  workspace_view_only_known.clear()
   workspace_features_known.clear()
   workspace_org_meta.clear()
   workspace_hidden_known.clear()
@@ -209,16 +243,78 @@ pub fn workspace_org_allow_external_xshare(ws : String) -> Bool {
 
 ///|
 /// Whether feature `key` (`client_feature_keys`) shows in workspace `ws`: always with no workspace in view, else
-/// unless its org hid it from the person.
+/// unless its org hid it from the person, keeps this device out (every one: workspace_device_block), or lets this
+/// device read alone (its `files`: workspace_view_only).
 pub fn workspace_feature_allowed(ws : String, key : String) -> Bool {
   let _ = workspace_ui_config_version.get()
   if ws == "" {
     return true
   }
+  if collections::ordered_map_contains_mapkey(workspace_device_blocks, ws) {
+    return false
+  }
+  if key == "files" && collections::ordered_map_contains_mapkey(workspace_view_only_known, ws) {
+    return false
+  }
   match collections::ordered_map_get_mapkey(workspace_hidden_known, ws) {
     Some(hidden) => !hidden.contains(key)
     Option::None => true
   }
+}
+
+///|
+/// Whether workspace `ws`'s org lets this device read alone: nothing of it saved, shared out or opened in another app
+/// (the member credential's `no_download`, as the core says it). Never where the org says none of it, nor for a
+/// workspace of no org.
+pub fn workspace_view_only(ws : String) -> Bool {
+  let _ = workspace_ui_config_version.get()
+  ws != "" && collections::ordered_map_contains_mapkey(workspace_view_only_known, ws)
+}
+
+///|
+/// What keeps this device out of workspace `ws`, by its org's device policy, as the cloud said it: nothing of the
+/// workspace kept here is shown meanwhile. None where it lets it in, nor ever for a workspace of no org.
+pub fn workspace_device_block(ws : String) -> Option[core_bus::TypedDeviceBlocked] {
+  let _ = workspace_ui_config_version.get()
+  if workspace_device_blocks.is_empty() { return Option::None }
+  collections::ordered_map_get_mapkey(workspace_device_blocks, ws)
+}
+
+///|
+/// Whether workspace `ws`'s org keeps this device out (workspace_device_block).
+pub fn workspace_device_out(ws : String) -> Bool {
+  workspace_device_block(ws) is Some(_)
+}
+
+///|
+/// The workspace whose org keeps this device out of page `p`, the workspace `here` in view: the one its station is in
+/// (a chat opened from a notice is of its own), else the one in view. None where it may show, the app's own settings
+/// always.
+pub fn device_out_of(p : Page, here : String) -> Option[String] {
+  let ws = match p {
+    .Settings => return Option::None
+    .Setting(r) if route_feature(r) == "" => return Option::None
+    .Place("monoid-link") => return Option::None
+    _ => match page_workspace(p) { "" => here, own => own }
+  }
+  if workspace_device_out(ws) { Some(ws) } else { Option::None }
+}
+
+///|
+/// workspace_view_only of the workspace station `station` is in.
+pub fn view_only_at(station : String) -> Bool {
+  workspace_view_only(settings::workspace_of(station))
+}
+
+///|
+/// Whether a file of station `station` is kept on this device alone to be read, said so as it is asked for (a press's
+/// handler: what saves, shares or hands a file on asks this first, whichever control it came from).
+pub fn view_only_refuses(station : String) -> Bool {
+  let held = signals::untracked(fn() { view_only_at(station) })
+  if held {
+    toast_later(sf::t("web-pages.deviceAccess.readOnlyBar"))
+  }
+  held
 }
 
 ///|
@@ -319,6 +415,12 @@ pub fn account_vault_allowed(src : Source, ws : String) -> Bool {
 pub fn pages_hidden_from(ws : String, pages : Array[Page], personal_vault_allowed? : Bool) -> Option[Int] {
   let pv_allowed = match personal_vault_allowed { Some(x) => x, Option::None => workspace_feature_allowed(ws, "vault") }
   for i in 0..<pages.length() {
+    // (a page of another workspace, a notice's chat over this one's, whose org keeps this device out: what says so shows
+    // with that workspace in view alone)
+    let of = page_workspace(pages[i])
+    if of != "" && of != ws && workspace_device_out(of) {
+      return Some(i)
+    }
     let allowed = match pages[i] {
       .Setting(.Vault) | .Setting(.VaultItems) => pv_allowed
       .Setting(.VaultItem(target_ws, _, _)) =>
@@ -336,10 +438,34 @@ pub fn pages_hidden_from(ws : String, pages : Array[Page], personal_vault_allowe
 }
 
 ///|
+/// Why page `p` of another workspace than `ws` in view does not show: its org keeps this device out.
+fn device_out_words(p : Page, ws : String) -> Option[String] {
+  let of = page_workspace(p)
+  guard of != "" && of != ws else { return Option::None }
+  match signals::untracked(fn() { workspace_device_block(of) }) {
+    Some(b) => Some(match b.code {
+      "device_off_network_blocked" => sf::t("web-pages.deviceAccess.offNetworkTitle")
+      "device_revoked" => sf::t("web-pages.deviceAccess.revokedTitle")
+      "device_exception_expired" => sf::t("web-pages.deviceAccess.expiredTitle")
+      _ => sf::t("web-pages.deviceAccess.notApprovedTitle")
+    })
+    Option::None => Option::None
+  }
+}
+
+///|
 /// The stack gone back off every page workspace `ws` hides from the person now (pages_hidden_from): to the page under
 /// the first, or Home where it was the first of all; never left on a page the org just hid.
 pub fn pages_fall_back(ws : String, personal_vault_allowed? : Bool) -> Unit {
-  match pages_hidden_from(ws, app.nav.pages(), personal_vault_allowed?=personal_vault_allowed) {
+  let from = pages_hidden_from(ws, app.nav.pages(), personal_vault_allowed?=personal_vault_allowed)
+  match from {
+    Some(i) if device_out_words(app.nav.pages()[i], ws) is Some(words) => toast_later(words)
+    // (a link or a history entry into its files: said why, never left with a page gone and no word)
+    Some(i) if page_feature(app.nav.pages()[i]) == "files" && signals::untracked(fn() { workspace_view_only(ws) }) =>
+    toast_later(sf::t("web-pages.deviceAccess.filesLead"))
+    _ => ()
+  }
+  match from {
     Some(0) => {
       app.nav.pop_to(1) |> ignore
       app.nav.replace(Page::Home)

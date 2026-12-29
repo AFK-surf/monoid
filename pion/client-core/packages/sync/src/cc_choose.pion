@@ -154,7 +154,9 @@ fn ChoosePresetsHeld::get(self : ChoosePresetsHeld, id : String) -> Option[base_
 struct ChooseModelsMade {
   raw : base_codec::Json
   minute : Int64
+  now : Int64
   lang : String
+  has_accounts : Bool
   list : Array[base_codec::Json]
 }
 
@@ -1354,8 +1356,8 @@ fn ClientCore::choose_models_of(self : ClientCore, addr : String, raw : base_cod
   self.choose_models_of_keyed(addr, raw, ws, joined).0
 }
 
-fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : base_codec::Json, ws : String, joined : Option[Bool]) -> (Array[base_codec::Json], String) {
-  let effective_joined = match joined {
+fn choose_effective_joined(raw : base_codec::Json, ws : String, joined : Option[Bool]) -> Option[Bool] {
+  match joined {
     Some(j) => {
       let profiles = present::cj_arr(raw, "profiles")
       let mut unserved = false
@@ -1369,30 +1371,51 @@ fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : ba
     }
     None => None
   }
+}
+
+fn choose_models_key(addr : String, ws : String, effective_joined : Option[Bool]) -> String {
+  addr + "\u{1}" + ws + "\u{1}" + (match effective_joined { Some(true) => "1"; Some(false) => "0"; None => "-" })
+}
+
+fn choose_served_overview(raw : base_codec::Json, ws : String, effective_joined : Option[Bool]) -> base_codec::Json {
+  match effective_joined {
+    Some(j) => present::serving_in(raw, ws, j)
+    None => raw
+  }
+}
+
+fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : base_codec::Json, ws : String, joined : Option[Bool]) -> (Array[base_codec::Json], String) {
+  let effective_joined = choose_effective_joined(raw, ws, joined)
   let now = self.choose_now()
   let minute = now / 60000L
-  let key = addr + "\u{1}" + ws + "\u{1}" + (match effective_joined { Some(true) => "1"; Some(false) => "0"; None => "-" })
+  let key = choose_models_key(addr, ws, effective_joined)
+  let mut same_thin = false
+  let mut use_now = now
   match self.choose.models_made.get(key) {
     Some(m) if m.minute == minute && m.lang == self.lang => {
-      if physical_equal(m.raw, raw) {
-        return (m.list, key)
-      }
-      if json_text_same(m.raw, raw) {
-        self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute: m.minute, lang: m.lang, list: m.list })
-        return (m.list, key)
+      if m.has_accounts {
+        if physical_equal(m.raw, raw) {
+          return (m.list, key)
+        }
+        if json_text_same(m.raw, raw) {
+          self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute: m.minute, now: m.now, lang: m.lang, has_accounts: true, list: m.list })
+          return (m.list, key)
+        }
+      } else if physical_equal(m.raw, raw) || json_text_same(m.raw, raw) {
+        same_thin = true
+        use_now = m.now
       }
     }
     _ => ()
   }
   self.choose.models_made.remove(key)
-  self.evict_auto_caches_for_models_key(key)
-  self.choose.models_runs += 1
-  let served = match effective_joined {
-    Some(j) => present::serving_in(raw, ws, j)
-    None => raw
+  if !same_thin {
+    self.evict_auto_caches_for_models_key(key)
   }
-  let list = present::station_models(served, now, self.lang)
-  self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute, lang: self.lang, list })
+  self.choose.models_runs += 1
+  let served = choose_served_overview(raw, ws, effective_joined)
+  let list = present::station_models(served, use_now, self.lang)
+  self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute, now: use_now, lang: self.lang, has_accounts: true, list })
   (list, key)
 }
 

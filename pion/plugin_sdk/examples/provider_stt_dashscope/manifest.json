@@ -6,7 +6,7 @@
   "summary": "Turns speech into text as it is spoken with Alibaba Cloud Model Studio's real-time Fun-ASR and Paraformer models.",
   "abi": "monoid-plugin-v1",
   "apiVersions": { "provider.stt": "v1alpha1" },
-  "wasm": { "file": "plugin.wasm", "sha256": "49833d9cc27e1a151383486782bf4b1257e59ef8f5b742e72ed0db854c54a93b", "profile": "core1+bulk+signext" },
+  "wasm": { "file": "plugin.wasm", "sha256": "651ecdd19b4884aace1ea99f4de2cb7604e00ce7c07d6d859255411f99b6469f", "profile": "core1+bulk+signext" },
   "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
   "capabilities": {
     "ws": { "outbound": ["wss://dashscope.aliyuncs.com/api-ws/v1/inference", "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference"], "allowPrivateIp": false },

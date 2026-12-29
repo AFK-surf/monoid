@@ -3,7 +3,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { digest } from "../src/auth.ts";
 import { DirectoryDb, type DirectoryHost } from "../src/directory/db.ts";
-import { DirectoryCompute, managedViews, SEALED, type L4esSealer } from "../src/directory/l4es.ts";
+import { DirectoryCompute, isWorkspaceL4esAllowed, managedViews, SEALED, type L4esSealer } from "../src/directory/l4es.ts";
 import { initSchema } from "../src/directory/schema.ts";
 import type { Env } from "../src/env.ts";
 
@@ -40,7 +40,7 @@ function setup(t: TestContext) {
   };
   const db = new DirectoryDb({ storage } as unknown as DurableObjectState, {} as Env);
   initSchema(db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });
-  db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, 'Team', ?, ?)", WS, OWNER, NOW);
+  db.run("INSERT INTO workspaces (id, name, created_by, created_at, l4es_enabled) VALUES (?, 'Team', ?, ?, 1)", WS, OWNER, NOW);
   db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'owner', ?)", WS, OWNER, NOW);
 
   const sealer: L4esSealer = {
@@ -51,12 +51,15 @@ function setup(t: TestContext) {
     hubUrl: "https://hub.example" as string | undefined,
     hubEnabled: 0,
     changedCalls: 0,
+    hubChangedCalls: [] as string[],
     removedStations: [] as string[],
     enrollmentSeq: 0,
     onEnrollment: null as null | (() => void),
   };
-  const host: Pick<DirectoryHost, "hubUrlFor" | "enrollment" | "enableHub" | "changed"> = {
+  const host: Pick<DirectoryHost, "hubUrlFor" | "hubUrlForWorkspace" | "hubChanged" | "enrollment" | "enableHub" | "changed"> = {
     hubUrlFor: () => state.hubUrl,
+    hubUrlForWorkspace: () => (state.hubUrl && db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", WS) ? state.hubUrl : undefined),
+    hubChanged: (workspace) => { state.hubChangedCalls.push(workspace); },
     async enrollment(sub, workspace, name) {
       const token = `tok-${++state.enrollmentSeq}`;
       const hash = await digest(token);
@@ -167,6 +170,13 @@ test("managedFailed does not corrupt or delete a managed station that already en
   assert.equal(failedRow.failed, true);
   assert.equal(failedRow.failed_code, "ended");
   assert.equal(state.changedCalls, 0);
+
+  // Removing the last managed_stations row via managedFailed(false) when that drops Hub eligibility calls hubChanged.
+  db.run("DELETE FROM managed_stations WHERE workspace = ?", WS);
+  const third = await compute.createManaged(OWNER, WS, "standard", "linux");
+  state.hubChangedCalls = [];
+  compute.managedFailed(WS, third.managed.id, false);
+  assert.deepEqual(state.hubChangedCalls, [WS]);
 });
 
 test("createManaged deletes its minted enrollment when post-await checks fail", async (t) => {
@@ -230,4 +240,21 @@ test("deleted emits a workspace change when the station was already removed from
   assert.deepEqual(state.removedStations, [station2]);
   assert.equal(db.one("SELECT COUNT(*) AS n FROM station_members WHERE station = ?", station2)?.n, 0);
   assert.equal(state.changedCalls, 1);
+});
+
+test("isWorkspaceL4esAllowed admits org and enterprise workspaces while keeping personal ones gated", (t) => {
+  const { db } = setup(t);
+  db.run("INSERT INTO workspaces (id, name, created_by, created_at, l4es_enabled) VALUES ('ws-personal', 'Personal', 'u1', ?, 0)", NOW);
+  assert.equal(isWorkspaceL4esAllowed(db, "ws-personal"), false);
+
+  // Enterprise dual-limit workspace is allowed without l4es_enabled.
+  db.run("INSERT INTO workspaces (id, name, created_by, created_at, l4es_enabled, max_members, max_stations) VALUES ('ws-ent', 'Enterprise', 'u1', ?, 0, 20, 10)", NOW);
+  assert.equal(isWorkspaceL4esAllowed(db, "ws-ent"), true);
+
+  // Org workspace is allowed once org schema exists (checkByod still enforces BYOD separately).
+  db.run("ALTER TABLE workspaces ADD COLUMN org TEXT");
+  db.enterprise = { ...db.enterprise, hasOrgSchema: true };
+  db.run("INSERT INTO workspaces (id, name, created_by, created_at, l4es_enabled, org) VALUES ('ws-org', 'Org', 'u1', ?, 0, 'org_1')", NOW);
+  assert.equal(isWorkspaceL4esAllowed(db, "ws-org"), true);
+  assert.equal(isWorkspaceL4esAllowed(db, "ws-personal"), false);
 });

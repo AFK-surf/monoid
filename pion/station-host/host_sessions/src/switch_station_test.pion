@@ -415,8 +415,7 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
     thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "h-stale",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "stale", failure_reason: "", turn: "", error_msg: "",
-    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
-  }
+    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, stale)
   })
@@ -437,7 +436,7 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
   handoff_batch_finished(Some(w), db, owner, "chat:r1", token=Some(999999L))
   debug_assert(owner.failover.handoff_batch_active.get("chat:r1") == Some(tok_r1), "handoff_batch_finished ignores stale token")
   // 3. Matching token failure releases r1's slot and drains r3.
-  let fail_r1 = NativeChatHandoffOutcome::{ ..stale, token: tok_r1, error: "target unreachable" }
+  let fail_r1 = NativeChatHandoffOutcome::{ ..stale, token: tok_r1, error: "target unreachable", allow_active_jobs_leave: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, fail_r1)
   })
@@ -453,8 +452,7 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
     thread_a: 1L, thread_b: 2L, target_link: "", handoff_id: "h-r2",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
-    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
-  }
+    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, committed_r2)
   })
@@ -642,8 +640,7 @@ test "switch_station: post-acceptance async batch drain retries on pool-full and
     thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "h-pr1",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "target unreachable", failure_reason: "", turn: "", error_msg: "",
-    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
-  }
+    fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,allow_active_jobs_leave: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, fail_pr1)
   })
@@ -651,7 +648,7 @@ test "switch_station: post-acceptance async batch drain retries on pool-full and
   debug_assert(owner.failover.handoff_batch_active.length() == 1 && owner.failover.handoff_batch_queue.length() == 2, "still 1 active and 2 queued")
   debug_assert(owner.failover.handoff_batch_retry_next_mono == 0L && owner.failover.handoff_batch_retry_count == 0, "no backoff timer while active > 0")
   // Complete pr2 so active drops to 0 while pool is still full -> backoff retry scheduled.
-  let fail_pr2 = NativeChatHandoffOutcome::{ ..fail_pr1, token: tok_pr2, key: "chat:pr2", handoff_id: "h-pr2" }
+  let fail_pr2 = NativeChatHandoffOutcome::{ ..fail_pr1, token: tok_pr2, key: "chat:pr2", handoff_id: "h-pr2", allow_active_jobs_leave: false}
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, fail_pr2)
   })

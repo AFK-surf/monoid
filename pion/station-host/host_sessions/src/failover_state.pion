@@ -112,6 +112,9 @@ struct FailoverState {
   // What the workspace's plugins signalled to the scheduler (host_plugins signals.pion), read from memory by the pick
   // (`pick_among`) on the sessions actor, never a plugin run there. None: the station runs no plugins.
   mut sched_signals : Option[host_plugins::SignalStore]
+  // Shared memory-pressure watch from `host_upkeep`, read on the sessions actor to tighten the warm pool cap to 0 under
+  // `high`/`critical` pressure without touching test `TurnOwner` literals.
+  mut memory_pressure : Option[host_upkeep::MemoryWatch]
   // Per-TurnOwner FIFO queue for sessions paused by per-account `maxConcurrentSessions` caps.
   in_flight_claims : Map[String, (String, Int64)]
   cap_queue : CapQueue
@@ -302,6 +305,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     codex_updates: CodexUpdates::new(),
     last_recheck_gen: Map::new(),
     sched_signals: None,
+    memory_pressure: None,
     in_flight_claims: Map::new(),
     cap_queue: CapQueue::new(),
     pass_status: PassStatus::new(),

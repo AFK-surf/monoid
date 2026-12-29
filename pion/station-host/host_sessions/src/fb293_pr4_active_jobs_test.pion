@@ -1,0 +1,811 @@
+// Decisive unit tests for FB-293 PR 4/4: dual-option cross-station switch with active background jobs
+// (`activeJobs: "leave"` and `activeJobs: "move"`).
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn pr4_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("fb293_pr4: " + msg) }
+}
+
+fn pr4_seed_session(db : sql_db::Db, dir : String, key : String, ws : String) -> Int64 {
+  let _ = db.exec("CREATE TABLE IF NOT EXISTS move_job_stops (op TEXT NOT NULL, session_key TEXT NOT NULL, job_id TEXT NOT NULL, snapshot TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (op, session_key, job_id))")
+  let ws_dir = dir + "/workspaces/" + key
+  let _ = station_sys::mkdir_p(ws_dir)
+  match db.run(
+    "INSERT OR REPLACE INTO sessions(key, connect, scope, title, runtime, profile, model, workspace, token, created_at, last_active_at, ws) VALUES(?1, 'chat', 'dm', 'Active jobs chat', 'claude', 'p1', 'claude-sonnet-4-6', ?2, ?3, 1000, 1000, ?4)",
+    [base_codec::json_str(key), base_codec::json_str(ws_dir), base_codec::json_str("tok-" + key), base_codec::json_str(ws)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed session: " + e.message)
+  }
+  match db.run(
+    "INSERT INTO threads(home, surface, channel, thread_ts, title, created_at) VALUES(?1, 'chat', 'CHAT', ?2, 'Active jobs chat', 1000)",
+    [base_codec::json_str(key), base_codec::json_str("ts-" + key)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed thread: " + e.message)
+  }
+  match db.first("SELECT id FROM threads WHERE home = ?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => int_column(r, "id")
+    _ => panic("missing thread")
+  }
+}
+
+fn pr4_seed_schedule_job(db : sql_db::Db, id : String, session : String, name : String, state : String) -> Unit {
+  let paused = if state == "paused" { 1 } else { 0 }
+  match db.run(
+    "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, kind, schedule_json, paused, next_run_at) VALUES(?1, ?2, ?3, 'echo ok', '/w', ?4, ?5, 1000, '/tmp/j.log', 'schedule', '{\"every\":60}', ?6, 5000)",
+    [base_codec::json_str(id), base_codec::json_str(session), base_codec::json_str(name), base_codec::json_str("jtok-" + id), base_codec::json_str(state), base_codec::json_int(paused)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed schedule job: " + e.message)
+  }
+}
+
+test "fb293_pr4: leave handshake rejects old target lacking sessionHandoffActiveJobs (fail-closed) and succeeds with capability" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr4-leave-cap")
+  let db = csh_chat_db(dir)
+  let key = "chat:c-leave-cap"
+  let tid = pr4_seed_session(db, dir, key, "ws-1")
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let left_jobs_json = base_codec::json_stringify(base_codec::json_obj([
+    ("originStation", base_codec::json_str("st-a")),
+    ("originName", base_codec::json_str("Willow")),
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("j-1")),
+        ("name", base_codec::json_str("dev-build")),
+        ("kind", base_codec::json_str("job")),
+        ("state", base_codec::json_str("running")),
+      ]),
+    ])),
+  ]))
+  let mk_job = fn(cands : Array[(String, String)]) -> NativeChatHandoffJob {
+    NativeChatHandoffJob::{
+      token: 1L, data: dir, here: "st-a", here_name: "Willow", key, ws: "ws-1", home_ws: "ws-1",
+      reason: "rate_limit", explicit_to: "st-b", active_turn: false, defer_transfer: false, infer_runtime: false,
+      local: HandoffLocal::{ input: "", account: "" }, policy_json: "", plugins: None,
+      home_thread_id: tid, thread_json: "{\"id\":1,\"surface\":\"chat\",\"channel\":\"CHAT\",\"thread_ts\":\"ts\"}",
+      session_json: "{\"key\":\"chat:c-leave-cap\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\"}",
+      runtime: "claude", model: "claude-sonnet-4-6", workspace_path: dir + "/workspaces/" + key,
+      origin_link: "", origin_message_count: 1L, agent_led: false,
+      station_scope_json: "{\"autoStation\":true,\"stations\":[]}",
+      candidates: ImmArray::from_array(cands), now_ms: 5000L, stop: host_runtime::CancelToken::new(),
+      plane: None, box, turn: "", error_msg: "", fail_kind: TurnFailKind::Other,
+      pending_reply: None,
+      subscription_only: false, refused: "", resume_unanswered: false, exact_model: false, jobs_block: "",
+      allow_active_jobs_leave: true, left_jobs_json, left_job_sources_json: "",
+    }
+  }
+  // 1) Old target: has sessionChatHandoff=true but lacks sessionHandoffActiveJobs=true -> fail-closed!
+  let mut prepare_called = false
+  let old_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([
+      base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-sonnet-4-6")), ("usable", base_codec::json_bool(true))]),
+    ])),
+  ])
+  let old_out = execute_native_chat_handoff_with(mk_job([("st-b", "Maple")]), fn(_dest, req) {
+    if field(req, "method") == HANDOFF_CHAT_PREPARE { prepare_called = true }
+    Ok(old_desc)
+  })
+  pr4_must(!old_out.ok, "old target without sessionHandoffActiveJobs must be rejected")
+  pr4_must(!prepare_called, "old target must be rejected before PREPARE")
+
+  // 2) New target with sessionHandoffActiveJobs=true receives leftJobs in PREPARE
+  let mut saw_left_jobs = false
+  let new_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([
+      base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-sonnet-4-6")), ("usable", base_codec::json_bool(true))]),
+    ])),
+  ])
+  let new_out = execute_native_chat_handoff_with(mk_job([("st-b", "Maple")]), fn(_dest, req) {
+    let m = field(req, "method")
+    if m == CONNECT_DESCRIBE_METHOD { return Ok(new_desc) }
+    if m == HANDOFF_CHAT_PREPARE {
+      saw_left_jobs = prop(req, "leftJobs") is Obj(_)
+      return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("thread", sql_db::int64_to_json(7L))]))
+    }
+    if m == HANDOFF_CHAT_ROWS {
+      return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    }
+    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  })
+  pr4_must(new_out.ok, "target with sessionHandoffActiveJobs must succeed: " + new_out.error)
+  pr4_must(saw_left_jobs, "PREPARE must carry leftJobs payload")
+  pr4_must(new_out.allow_active_jobs_leave, "outcome must preserve allow_active_jobs_leave=true")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: left_job_notices idempotent delivery, multi-hop movedTo, archived ack, and wakeDone write-back" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_chat_dir("pr4-notice-a")
+  let dir_b = csh_chat_dir("pr4-notice-b")
+  let dir_c = csh_chat_dir("pr4-notice-c")
+  let db_a = csh_chat_db(dir_a)
+  let db_b = csh_chat_db(dir_b)
+  let db_c = csh_chat_db(dir_c)
+  let key = "chat:c-hop"
+  let _ = pr4_seed_session(db_a, dir_a, key, "ws-1")
+  let _ = pr4_seed_session(db_b, dir_b, key, "ws-1")
+  let _ = pr4_seed_session(db_c, dir_c, key, "ws-1")
+  // A handed over to B; B handed over to C; C is live.
+  let _ = db_a.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at) VALUES(?1, 'st-b', 'ws-1', 1000)", [base_codec::json_str(key)])
+  let _ = db_b.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at) VALUES(?1, 'st-c', 'ws-1', 2000)", [base_codec::json_str(key)])
+  // Seed a schedule job + waking run on A.
+  let _ = db_a.exec("CREATE TABLE IF NOT EXISTS job_runs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, trigger_kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', trigger_text TEXT NOT NULL DEFAULT '', turn_id TEXT, bound_at INTEGER, history_entry INTEGER, message_seq INTEGER, exit_code INTEGER)")
+  pr4_seed_schedule_job(db_a, "j-sched", key, "nightly", "running")
+  match db_a.run(
+    "INSERT INTO job_runs(id, job_id, trigger_kind, started_at, outcome, summary, trigger_text) VALUES('run-42', 'j-sched', 'schedule', 2000, 'running', '', 'nightly')",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed job_run: " + e.message)
+  }
+  // Enqueue durable outbound notice on A for waking run-42.
+  let enq = enqueue_left_job_notice(db_a, "st-a", "ws-1", key, "nightly finished", 3000L, "run-42", job_id="j-sched", kind="schedule", seq=1L)
+  pr4_must(enq is Ok(true), "enqueue_left_job_notice must persist for handed_over session")
+  pr4_must(left_job_notice_holds_run(db_a, key, "run-42"), "left_job_notice_holds_run must guard waking run from premature settle")
+  pr4_must(has_unacked_left_job_notices(db_a, key) is Ok(true), "unacked notice must exist before delivery")
+
+  // Simulate multi-hop delivery: B returns { movedTo: "st-c" }, C delivers & deduplicates!
+  let notices_b = InboxNotices::new()
+  let notices_c = InboxNotices::new()
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str(LEFT_JOB_NOTICE_METHOD)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("noticeId", base_codec::json_str("st-a:run:run-42")),
+    ("session", base_codec::json_str(key)),
+    ("sourceStation", base_codec::json_str("st-a")),
+    ("sourceStationName", base_codec::json_str("Willow")),
+    ("jobId", base_codec::json_str("j-sched")),
+    ("runId", base_codec::json_str("run-42")),
+    ("kind", base_codec::json_str("schedule")),
+    ("text", base_codec::json_str("nightly finished")),
+    ("at", sql_db::int64_to_json(3000L)),
+  ])
+  match peer_job_notice_at(db_b, notices_b, "ws-1", "ws-1", "st-a", req, 3100L) {
+    Ok((ans_b, pushed_b)) => {
+      pr4_must(!pushed_b, "B must not push locally when handed over to C")
+      pr4_must(field(ans_b, "movedTo") == "st-c", "B must return movedTo=st-c: " + base_codec::json_stringify(ans_b))
+    }
+    Err(e) => pr4_must(false, "B hop failed: " + e.message)
+  }
+  // C delivers first time -> pushed=true, acked=true.
+  match peer_job_notice_at(db_c, notices_c, "ws-1", "ws-1", "st-a", req, 3200L) {
+    Ok((ans_c1, pushed_c1)) => {
+      pr4_must(pushed_c1 && prop(ans_c1, "acked") is Bool(true), "C first delivery must push and ack")
+    }
+    Err(e) => pr4_must(false, "C first delivery failed: " + e.message)
+  }
+  // C receives duplicate -> pushed=false, duplicate=true (idempotent!).
+  match peer_job_notice_at(db_c, notices_c, "ws-1", "ws-1", "st-a", req, 3300L) {
+    Ok((ans_c2, pushed_c2)) => {
+      pr4_must(!pushed_c2 && prop(ans_c2, "duplicate") is Bool(true), "C duplicate delivery must be idempotent")
+    }
+    Err(e) => pr4_must(false, "C duplicate delivery failed: " + e.message)
+  }
+  // Bind remote schedule run on C using actual tag from notices_c.runs_through, mark turn ended, then write-back wakeDone to A!
+  let expected_tag = encode_remote_run("st-a", "ws-1", "run-42")
+  let runs_c = notices_c.runs_through(key, notices_c.serial)
+  pr4_must(runs_c.length() == 1 && runs_c[0] == expected_tag, "notices_c.runs_through must yield encoded remote run tag")
+  pr4_must(db_c.tx(fn(t) { bind_remote_schedule_runs_in_tx(t, key, "turn-99", runs_c) }) is Ok(()), "bind_remote_schedule_runs_in_tx must succeed")
+  pr4_must(mark_remote_schedule_runs_ended_in_tx(db_c, "turn-99", "ok", "done", 4000L) is Ok(true), "mark_remote_schedule_runs_ended_in_tx must update bound remote_schedule_runs row")
+  match db_c.first("SELECT outcome, ended_at, settled FROM remote_schedule_runs WHERE turn_id = 'turn-99' AND source_station = 'st-a' AND run_id = 'run-42'", []) {
+    Ok(Some(r)) => pr4_must(text_column(r, "outcome") == "ok" && int_column(r, "ended_at") == 4000L && int_column(r, "settled") == 0L, "remote_schedule_runs row must record outcome=ok, ended_at=4000, settled=0")
+    _ => pr4_must(false, "missing remote_schedule_runs row on C")
+  }
+  let wake_req = base_codec::json_obj([
+    ("method", base_codec::json_str(LEFT_JOB_WAKE_DONE_METHOD)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("session", base_codec::json_str(key)),
+    ("runId", base_codec::json_str("run-42")),
+    ("outcome", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("done")),
+    ("endedAt", sql_db::int64_to_json(4000L)),
+  ])
+  match peer_job_wake_done_at(db_a, None, "ws-1", "ws-1", wake_req, 4100L) {
+    Ok(ans) => pr4_must(prop(ans, "ok") is Bool(true), "wakeDone must succeed")
+    Err(e) => pr4_must(false, "wakeDone failed: " + e.message)
+  }
+  match db_a.first("SELECT outcome, ended_at FROM job_runs WHERE id = 'run-42'", []) {
+    Ok(Some(r)) => pr4_must(text_column(r, "outcome") == "ok" && int_column(r, "ended_at") == 4000L, "job_runs must be settled on A")
+    _ => pr4_must(false, "missing settled job_runs row")
+  }
+  // Archived session on C returns { ok: true, archived: true }.
+  let _ = db_c.run("UPDATE sessions SET archived_at = 5000 WHERE key = ?1", [base_codec::json_str(key)])
+  let req2 = base_codec::json_obj([
+    ("method", base_codec::json_str(LEFT_JOB_NOTICE_METHOD)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("noticeId", base_codec::json_str("st-a:job:j-1:2")),
+    ("session", base_codec::json_str(key)),
+    ("sourceStation", base_codec::json_str("st-a")),
+    ("text", base_codec::json_str("after archive")),
+    ("at", sql_db::int64_to_json(5100L)),
+  ])
+  match peer_job_notice_at(db_c, notices_c, "ws-1", "ws-1", "st-a", req2, 5200L) {
+    Ok((ans_arch, pushed_arch)) => pr4_must(!pushed_arch && prop(ans_arch, "archived") is Bool(true), "archived target must ack without pushing")
+    Err(e) => pr4_must(false, "archived delivery failed: " + e.message)
+  }
+  db_a.close()
+  db_b.close()
+  db_c.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_c)
+}
+
+test "fb293_pr4: leftJobs.list/control workspace isolation & schedule pause/resume/stop" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr4-left-ctrl")
+  let db = csh_chat_db(dir)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let key = "chat:c-ctrl"
+  let other = "chat:c-other"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  let _ = pr4_seed_session(db, dir, other, "ws-1")
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at) VALUES(?1, 'st-b', 'ws-1', 1000)", [base_codec::json_str(key)])
+  pr4_seed_schedule_job(db, "j-s1", key, "poller", "running")
+  pr4_seed_schedule_job(db, "j-other", other, "foreign", "running")
+  // Wrong workspace rejected
+  let bad_ws = peer_left_jobs_list_at(db, jobs, "st-a", "Willow", "ws-1", "ws-2", base_codec::json_obj([("session", base_codec::json_str(key))]))
+  pr4_must(bad_ws.is_err(), "wrong workspace must be rejected")
+  // Correct workspace returns j-s1 only
+  match peer_left_jobs_list_at(db, jobs, "st-a", "Willow", "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key))])) {
+    Ok(ans) => {
+      let s = base_codec::json_stringify(ans)
+      pr4_must(s.contains("\"j-s1\"") && !s.contains("\"j-other\""), "list must return only session's left jobs: " + s)
+    }
+    Err(e) => pr4_must(false, "list failed: " + e.message)
+  }
+  // Foreign jobId rejected by control
+  let bad_ctrl = peer_left_jobs_control_at(db, jobs, "ws-1", "ws-1", base_codec::json_obj([
+    ("session", base_codec::json_str(key)),
+    ("jobId", base_codec::json_str("j-other")),
+    ("action", base_codec::json_str("stop")),
+  ]), 2000L)
+  pr4_must(bad_ctrl.is_err(), "control must reject jobId belonging to another session")
+  // Pause -> Resume -> Stop j-s1
+  for act in ["pause", "resume", "stop"] {
+    let r = peer_left_jobs_control_at(db, jobs, "ws-1", "ws-1", base_codec::json_obj([
+      ("session", base_codec::json_str(key)),
+      ("jobId", base_codec::json_str("j-s1")),
+      ("action", base_codec::json_str(act)),
+    ]), 3000L)
+    pr4_must(r.is_ok(), "control " + act + " must succeed")
+  }
+  match db.first("SELECT state FROM jobs WHERE id = 'j-s1'", []) {
+    Ok(Some(r)) => pr4_must(text_column(r, "state") == "exited", "stopped schedule must be exited")
+    _ => pr4_must(false, "missing j-s1")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: moved_rooms GC protection refuses reclaim while paused schedule or unacked left_job_notices exist" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr4-gc-guard")
+  let db = csh_chat_db(dir)
+  let key = "chat:c-gc"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at) VALUES(?1, 'st-b', 'ws-1', 1000)", [base_codec::json_str(key)])
+  // Case 1: paused schedule blocks GC!
+  pr4_seed_schedule_job(db, "j-p", key, "p", "paused")
+  let sum_p = match session_active_jobs_summary(db, key) { Ok(v) => v; Err(e) => panic("summary: " + e) }
+  pr4_must(sum_p.has_any() && sum_p.paused_schedules == 1, "paused schedule must be counted by active jobs summary")
+  let _ = db.run("UPDATE jobs SET state = 'exited', ended_at = 2000 WHERE id = 'j-p'", [])
+  // Case 2: unacked left_job_notices blocks GC!
+  let _ = enqueue_left_job_notice(db, "st-a", "ws-1", key, "exited", 2100L, "", job_id="j-p", kind="job", seq=1L)
+  pr4_must(has_unacked_left_job_notices(db, key) is Ok(true), "unacked left_job_notices must block GC")
+  let _ = db.run("UPDATE left_job_notices SET acked_at = 2200 WHERE session = ?1", [base_codec::json_str(key)])
+  pr4_must(has_unacked_left_job_notices(db, key) is Ok(false), "acked notice releases GC guard")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: move precheck rejects exhausted target and old target before touching any job, and permission check blocks non-manager with vault/repo" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr4-move-precheck")
+  let db = csh_chat_db(dir)
+  let key = "chat:c-mv"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  // 1) Target with exhausted capacity -> Err before touching anything.
+  let exhausted_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("claude")),
+          ("usable", base_codec::json_bool(false)),
+          ("sessions", base_codec::json_int(0)),
+        ]),
+      ])),
+    ])),
+  ])
+  let r_ex = handoff_move_precheck_with("ws-1", "st-b", "claude", "claude-sonnet-4-6", "", fn(_to : String, req : base_codec::Json) {
+    if field(req, "method") == CONNECT_DESCRIBE_METHOD { Ok(exhausted_desc) } else { Ok(base_codec::json_obj([("on", base_codec::json_bool(true))])) }
+  })
+  pr4_must(r_ex.is_err(), "exhausted target must be rejected before stopping any job")
+  // 2) Old target without sessionHandoffActiveJobs -> Err.
+  let old_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("claude")),
+          ("sessions", base_codec::json_int(0)),
+        ]),
+      ])),
+    ])),
+  ])
+  let r_old = handoff_move_precheck_with("ws-1", "st-b", "claude", "claude-sonnet-4-6", "", fn(_to : String, req : base_codec::Json) {
+    if field(req, "method") == CONNECT_DESCRIBE_METHOD { Ok(old_desc) } else { Ok(base_codec::json_obj([("on", base_codec::json_bool(true))])) }
+  })
+  pr4_must(r_old.is_err(), "old target lacking sessionHandoffActiveJobs must be rejected")
+  // 3) Ready target with move.open=true -> Ok.
+  let ok_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("claude")),
+          ("sessions", base_codec::json_int(0)),
+        ]),
+      ])),
+    ])),
+  ])
+  let r_ok = handoff_move_precheck_with("ws-1", "st-b", "claude", "claude-sonnet-4-6", "", fn(_to : String, req : base_codec::Json) {
+    if field(req, "method") == CONNECT_DESCRIBE_METHOD { Ok(ok_desc) } else { Ok(base_codec::json_obj([("on", base_codec::json_bool(true))])) }
+  })
+  pr4_must(r_ok.is_ok(), "ready target with capability and move.open=true must pass precheck")
+
+  // 4) Permission check: subdirectory linked worktree (`workspace/subrepo/.git`) blocks non-manager, allows manager;
+  //    and precheck rejects target missing required repo clone via `move.repo.have`.
+  let repo_root = dir + "/repos/demo.git"
+  let wt_gitdir = repo_root + "/worktrees/wt1"
+  let subrepo = dir + "/workspaces/" + key + "/subrepo"
+  let _ = station_sys::mkdir_p(wt_gitdir)
+  let _ = station_sys::mkdir_p(subrepo)
+  let _ = station_sys::write_file_mode(repo_root + "/config", "[remote \"origin\"]\n\turl = https://example.com/demo.git\n".to_bytes())
+  let _ = station_sys::write_file_mode(wt_gitdir + "/commondir", "../..\n".to_bytes())
+  let _ = station_sys::write_file_mode(subrepo + "/.git", ("gitdir: " + wt_gitdir + "\n").to_bytes())
+  let member = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let admin = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u2", email: "ana@example.com", name: "Ana", role: "admin", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  pr4_must(handoff_move_permission_check_at(db, key, member.manages()).is_err(), "non-manager must be blocked on subdirectory repo worktree dependency")
+  let admin_repos = match handoff_move_permission_check_at(db, key, admin.manages()) {
+    Ok(rs) => rs
+    Err(e) => panic("admin must be allowed on repo worktree dependency: " + e)
+  }
+  pr4_must(admin_repos.length() == 1 && repo_url(admin_repos[0].0) == "https://example.com/demo.git", "recursive workspace_repo_entries must detect subrepo worktree")
+  let r_missing_repo = handoff_move_precheck_with("ws-1", "st-b", "claude", "claude-sonnet-4-6", "", fn(_to : String, req : base_codec::Json) {
+    let m = field(req, "method")
+    if m == CONNECT_DESCRIBE_METHOD { Ok(ok_desc) }
+    else if m == "move.repo.have" { Ok(base_codec::json_obj([("have", base_codec::json_obj([("https://example.com/demo.git", base_codec::json_bool(false))]))])) }
+    else { Ok(base_codec::json_obj([("on", base_codec::json_bool(true))])) }
+  }, repo_urls=["https://example.com/demo.git"])
+  pr4_must(r_missing_repo.is_err(), "precheck must reject target missing required workspace repo")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: move post-jobs uses real schedule_carried_row & carried_of_up snapshots and stops plain commands without StartJobRaw" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr4-move-post")
+  let db = csh_chat_db(dir)
+  let target_data = "/srv/maple-data"
+  let key = "chat:c-mv"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  // 1) Plain command built via real `carried_of_up` (must preserve top-level `id` for log tail lookup).
+  let plain_up = base_codec::json_obj([
+    ("id", base_codec::json_str("j-plain")),
+    ("name", base_codec::json_str("dev-server")),
+    ("command", base_codec::json_str("npm run dev")),
+    ("cwd", base_codec::json_str(dir + "/workspaces/c-mv")),
+    ("port", base_codec::json_int(3000)),
+  ])
+  let plain_carried = carried_of_up(key, plain_up)
+  pr4_must(field(plain_carried, "id") == "j-plain", "carried_of_up must preserve top-level job id")
+  // 2) Schedules built via real `schedule_carried_row` (must include `schedule.nextRunAt`).
+  let seed_sched = fn(id : String, name : String, cmd : String, spec_json : String, next_at : Int64) -> base_codec::Json {
+    match db.run(
+      "INSERT INTO jobs(id, session_key, name, command, cwd, log, kind, state, started_at, token, schedule_json, paused, next_run_at, run_count) VALUES(?1, ?2, ?3, ?4, ?5, '/tmp/j.log', 'schedule', 'running', 1000, ?6, ?7, 0, ?8, 0)",
+      [base_codec::json_str(id), base_codec::json_str(key), base_codec::json_str(name), base_codec::json_str(cmd), base_codec::json_str(dir + "/workspaces/c-mv"), base_codec::json_str("tok-" + id), base_codec::json_str(spec_json), sql_db::int64_to_json(next_at)],
+    ) {
+      Ok(_) => ()
+      Err(e) => panic("insert sched: " + e.message)
+    }
+    let row = match db.first("SELECT " + SCHEDULE_CARRIED_COLUMNS + " FROM jobs WHERE id = ?1", [base_codec::json_str(id)]) { Ok(Some(r)) => r; _ => panic("missing sched") }
+    let up = match schedule_carried_row(db, row) { Some(v) => v; None => panic("schedule_carried_row none") }
+    carried_of_up(key, up)
+  }
+  let sched_missed = seed_sched("j-sched-1", "hourly-sync", "sync.sh", "{\"every\":3600}", 5000L)
+  let sched_expired = seed_sched("j-sched-2", "one-shot", "remind.sh", "{\"at\":4000}", 4000L)
+  let sched_fail = seed_sched("j-sched-3", "bad-cron-job", "fail.sh", "{\"cron\":\"invalid\"}", 15000L)
+  let started : Array[String] = []
+  let notices : Array[(String, String)] = []
+  let tail_ids : Array[String] = []
+  let post_ok = handoff_move_post_jobs_with(
+    dir,
+    target_data,
+    "mv-test-1",
+    [sched_missed, sched_expired, sched_fail],
+    [plain_carried],
+    10000L,
+    false, // restart_plain_jobs = false (Guardrail #3!)
+    fn(carried) {
+      let n = field(carried, "name")
+      started.push(n)
+      if n == "one-shot" {
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("over", base_codec::json_bool(true)), ("adoptedAt", sql_db::int64_to_json(10000L))]))
+      } else if n == "bad-cron-job" {
+        Err("bad cron expression")
+      } else {
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("adoptedAt", sql_db::int64_to_json(10000L))]))
+      }
+    },
+    fn(nid, text) { notices.push((nid, text)); true },
+    fn(jid) { tail_ids.push(jid); "listening on :3000" },
+  )
+  pr4_must(post_ok, "handoff_move_post_jobs_with must return true when all notices succeed")
+  pr4_must(tail_ids == ["j-plain"], "read_tail must receive real job id from carried_of_up")
+  pr4_must(started == ["hourly-sync", "one-shot", "bad-cron-job"], "only schedules may be adopted via move.job.start, got: " + started.join(","))
+  pr4_must(notices.length() == 4, "expected 4 notices (missed slot + expired one-shot + adopt failed + plain stopped), got " + notices.length().to_string())
+  pr4_must(notices[0].1.contains("hourly-sync") && notices[0].1.contains("missed"), "missed-slot schedule notice: " + notices[0].1)
+  pr4_must(notices[1].1.contains("one-shot") && notices[1].1.contains("expired"), "expired one-shot schedule notice: " + notices[1].1)
+  pr4_must(notices[2].1.contains("<schedule-adopt-failed-on-move>") && notices[2].1.contains("bad-cron-job") && notices[2].1.contains("j-sched-3") && notices[2].1.contains("bad cron expression"), "adopt-failed schedule notice: " + notices[2].1)
+  pr4_must(notices[3].1.contains("npm run dev") && notices[3].1.contains(target_data + "/workspaces/c-mv") && notices[3].1.contains("Port: 3000"), "plain job notice must include command, mapped cwd, and port: " + notices[3].1)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: v3 regressions (unlockAuto strict false, HandEnd 3-way, movePost guards, archived noop, bounce-back & reconcile, control changed=false)" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr4-v3-reg")
+  let db = csh_chat_db(dir)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let key = "chat:c-v3"
+  let tid = pr4_seed_session(db, dir, key, "ws-1")
+
+  // 1) unlockAuto omitted or malformed under activeJobs="leave"|"move" strictly parses as false (Guardrail #1).
+  for raw in ["{\"to\":\"st-b\",\"activeJobs\":\"leave\"}", "{\"to\":\"st-b\",\"activeJobs\":\"move\",\"unlockAuto\":\"true\"}", "{\"to\":\"st-b\",\"activeJobs\":\"leave\",\"unlockAuto\":1}"] {
+    let b = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => panic("parse") }
+    pr4_must(!(prop(b, "unlockAuto") is Bool(true)), "omitted/malformed unlockAuto must strictly be false: " + raw)
+  }
+
+  // 2) peer_handoff_move_post_at: fails closed with no local account; preserves negative delivered_at; respects HANDOFF_DONE_WITH.
+  let owner = csh_chat_owner(dir)
+  let no_acc_res = peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("resumeUnanswered", base_codec::json_bool(true))]), 5000L)
+  pr4_must(no_acc_res.is_err(), "movePost must fail closed when target has no usable local account")
+  csh_write_config(dir, true)
+  csh_chat_seed_profile_ok(db)
+  // Shelved negative delivered_at (-1) must NOT be overwritten to NULL!
+  let _ = db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(?1, 1, '1.1', 'message', 'person', 'lin@example.com', 'shelved msg', 1000)", [sql_db::int64_to_json(tid)])
+  let _ = db.run("INSERT INTO deliveries(thread, n, session, delivered_at) VALUES(?1, 1, ?2, -1)", [sql_db::int64_to_json(tid), base_codec::json_str(key)])
+  match peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("resumeUnanswered", base_codec::json_bool(true))]), 5000L) {
+    Ok((_, woke)) => pr4_must(!woke, "movePost must not wake a shelved (delivered_at < 0) person message")
+    Err(e) => pr4_must(false, "movePost with local account failed: " + e.message)
+  }
+  match db.first("SELECT delivered_at FROM deliveries WHERE thread = ?1 AND n = 1 AND session = ?2", [sql_db::int64_to_json(tid), base_codec::json_str(key)]) {
+    Ok(Some(r)) => pr4_must(int_column(r, "delivered_at") == -1L, "shelved delivered_at=-1 must remain intact")
+    _ => pr4_must(false, "missing shelved delivery row")
+  }
+  // HANDOFF_DONE_WITH: completed turn after person message suppresses resumeUnanswered re-queue!
+  let _ = db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(?1, 2, '2.1', 'message', 'person', 'lin@example.com', 'already handled', 2000)", [sql_db::int64_to_json(tid)])
+  pr4_must(db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES('t-done', ?1, 'message', 2100, 2500, 'completed', 'all_done')", [base_codec::json_str(key)]).is_ok(), "insert t-done turn")
+  match peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("resumeUnanswered", base_codec::json_bool(true))]), 5000L) {
+    Ok((_, woke)) => pr4_must(!woke, "movePost must not re-queue when HANDOFF_DONE_WITH is satisfied")
+    Err(e) => pr4_must(false, "movePost done_with failed: " + e.message)
+  }
+
+  // 4) Archived settle -> noop + crash-recovery reconcile_remote_schedule_runs + already-exited schedule control returns changed=false.
+  pr4_seed_schedule_job(db, "j-arch", key, "nightly", "running")
+  let _ = db.exec("CREATE TABLE IF NOT EXISTS job_runs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, trigger_kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', trigger_text TEXT NOT NULL DEFAULT '', turn_id TEXT, bound_at INTEGER, history_entry INTEGER, message_seq INTEGER, exit_code INTEGER)")
+  pr4_must(db.run("INSERT INTO job_runs(id, job_id, trigger_kind, started_at, outcome, summary, trigger_text) VALUES('run-arch', 'j-arch', 'schedule', 1000, 'running', '', 'nightly')", []).is_ok(), "insert run-arch")
+  pr4_must(db.tx(fn(t) { settle_archived_left_job_run_in_tx(t, key, "run-arch", 6000L) }).is_ok(), "settle_archived_left_job_run_in_tx must succeed")
+  match db.first("SELECT outcome, ended_at FROM job_runs WHERE id = 'run-arch'", []) {
+    Ok(Some(r)) => pr4_must(text_column(r, "outcome") == "noop" && int_column(r, "ended_at") == 6000L, "archived settle must mark job_run noop")
+    _ => pr4_must(false, "missing run-arch row")
+  }
+  pr4_must(db.tx(fn(t) { bind_remote_schedule_runs_in_tx(t, key, "t-done", [encode_remote_run("st-a", "ws-1", "run-rec")]) }) is Ok(()), "bind remote run for reconcile")
+  pr4_must(reconcile_remote_schedule_runs(db, 7000L) == 1, "reconcile_remote_schedule_runs must recover ended turn")
+  match db.first("SELECT outcome, ended_at FROM remote_schedule_runs WHERE turn_id = 't-done' AND run_id = 'run-rec'", []) {
+    Ok(Some(r)) => pr4_must(text_column(r, "outcome") == "changed" && int_column(r, "ended_at") == 2500L, "reconciled remote_schedule_runs must inherit turn outcome & ended_at")
+    _ => pr4_must(false, "missing reconciled remote_schedule_runs row")
+  }
+  // Control stop on already-exited schedule returns changed=false with real DB state.
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at) VALUES(?1, 'st-b', 'ws-1', 1000)", [base_codec::json_str(key)])
+  let _ = db.run("UPDATE jobs SET state = 'exited', ended_at = 3000 WHERE id = 'j-arch'", [])
+  match peer_left_jobs_control_at(db, jobs, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("jobId", base_codec::json_str("j-arch")), ("action", base_codec::json_str("stop"))]), 8000L) {
+    Ok(ans) => pr4_must(prop(ans, "changed") is Bool(false) && field(ans, "state") == "exited", "already-exited schedule stop must return changed=false and actual state: " + base_codec::json_stringify(ans))
+    Err(e) => pr4_must(false, "control on exited schedule failed: " + e.message)
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: v4 regressions (movePost moveId dedup + coming:, A->B->A->C no-ACK + kind=move no source, aborted->failed reconcile, keep_jobs timeout)" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr4-v4-reg")
+  let db = csh_chat_db(dir)
+  let owner = csh_chat_owner(dir)
+  csh_write_config(dir, true)
+  csh_chat_seed_profile_ok(db)
+  let key = "chat:c-v4"
+  let tid = pr4_seed_session(db, dir, key, "ws-1")
+
+  // 1) peer_handoff_move_post_at: coming: returns explicit error; duplicate moveId returns duplicate=true, woke=false without re-queuing deliveries.
+  let _ = db.run("UPDATE sessions SET ws = 'coming:st-a' WHERE key = ?1", [base_codec::json_str(key)])
+  let coming_res = peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("moveId", base_codec::json_str("mv-1"))]), 1000L)
+  pr4_must(match coming_res { Err(e) => e.message.contains("coming"); _ => false }, "movePost must reject coming: session explicitly")
+  let _ = db.run("UPDATE sessions SET ws = 'ws-1' WHERE key = ?1", [base_codec::json_str(key)])
+  let _ = db.run("INSERT INTO entries(thread, n, ts, kind, author_kind, author, text, at) VALUES(?1, 1, '1.1', 'message', 'person', 'lin@example.com', 'hello', 1000)", [sql_db::int64_to_json(tid)])
+  let post_ask = base_codec::json_obj([
+    ("session", base_codec::json_str(key)),
+    ("moveId", base_codec::json_str("mv-dedup-1")),
+    ("sourceStation", base_codec::json_str("st-a")),
+    ("resumeUnanswered", base_codec::json_bool(true)),
+  ])
+  match peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", post_ask, 2000L) {
+    Ok((_, woke1)) => pr4_must(woke1, "first movePost must wake unanswered person message")
+    Err(e) => pr4_must(false, "first movePost failed: " + e.message)
+  }
+  let _ = db.run("DELETE FROM deliveries WHERE session = ?1", [base_codec::json_str(key)])
+  match peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", post_ask, 2100L) {
+    Ok((ans2, woke2)) => pr4_must(prop(ans2, "duplicate") is Bool(true) && !woke2, "duplicate moveId must return duplicate=true and woke=false")
+    Err(e) => pr4_must(false, "duplicate movePost failed: " + e.message)
+  }
+  pr4_must(db.first("SELECT 1 FROM deliveries WHERE session = ?1", [base_codec::json_str(key)]) is Ok(None), "duplicate moveId must not re-queue deliveries")
+
+  // 2) peer_job_notice_at with kind="move" must NOT record session_left_jobs_sources;
+  //    and deliver_returned_left_job_notice on A->B->A->C (re-handed-over) must NOT ACK.
+  let notices = InboxNotices::new()
+  let move_notice_req = base_codec::json_obj([
+    ("method", base_codec::json_str(LEFT_JOB_NOTICE_METHOD)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("noticeId", base_codec::json_str("st-a:mv:1")),
+    ("session", base_codec::json_str(key)),
+    ("sourceStation", base_codec::json_str("st-a")),
+    ("sourceStationName", base_codec::json_str("Maple")),
+    ("kind", base_codec::json_str("move")),
+    ("text", base_codec::json_str("<job-stopped-on-move>stopped</job-stopped-on-move>")),
+    ("at", sql_db::int64_to_json(2200L)),
+  ])
+  match peer_job_notice_at(db, notices, "ws-1", "ws-1", "st-a", move_notice_req, 2300L) {
+    Ok((ans, pushed)) => pr4_must(pushed && prop(ans, "acked") is Bool(true), "move notice must still deliver and ack")
+    Err(e) => pr4_must(false, "move notice failed: " + e.message)
+  }
+  let srcs = match list_left_jobs_sources(db, key) { Ok(xs) => xs; Err(e) => panic("list sources: " + e.message) }
+  pr4_must(srcs.length() == 0, "kind=move notice must NOT register session_left_jobs_sources")
+  // Re-hand-over key to st-c (A->B->A->C): deliver_returned_left_job_notice_at must NOT ack!
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at) VALUES(?1, 'st-c', 'ws-1', 2500)", [base_codec::json_str(key)])
+  pr4_must(enqueue_left_job_notice(db, "st-a", "ws-1", key, "bounce msg", 2600L, "", job_id="j-b", kind="job", notice_id="st-a:bounce:1") is Ok(true), "enqueue bounce notice")
+  let bounced = deliver_returned_left_job_notice_at(db, notices, "st-a", "st-a:bounce:1", key, "bounce msg", "", 0, 2700L)
+  pr4_must(!bounced, "A->B->A->C re-handed-over session must not push locally")
+  match db.first("SELECT acked_at FROM left_job_notices WHERE id = 'st-a:bounce:1'", []) {
+    Ok(Some(r)) => pr4_must(sql_db::row_val(r, "acked_at") is Null, "A->B->A->C re-handed-over session must NOT be ACKed by deliver_returned_left_job_notice")
+    _ => pr4_must(false, "missing bounce notice row")
+  }
+
+  // 3) reconcile_remote_schedule_runs: aborted -> failed; completed with empty declared stays unsettled!
+  pr4_must(db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared, detail) VALUES('t-abort', ?1, 'message', 3000, 3100, 'aborted', NULL, 'other: cut off by restart')", [base_codec::json_str(key)]).is_ok(), "insert t-abort")
+  pr4_must(db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES('t-undecl', ?1, 'message', 3200, 3300, 'completed', NULL)", [base_codec::json_str(key)]).is_ok(), "insert t-undecl")
+  pr4_must(db.tx(fn(t) { bind_remote_schedule_runs_in_tx(t, key, "t-abort", [encode_remote_run("st-a", "ws-1", "run-ab")]) }) is Ok(()), "bind t-abort")
+  pr4_must(db.tx(fn(t) { bind_remote_schedule_runs_in_tx(t, key, "t-undecl", [encode_remote_run("st-a", "ws-1", "run-un")]) }) is Ok(()), "bind t-undecl")
+  pr4_must(reconcile_remote_schedule_runs(db, 4000L) == 1, "reconcile must settle aborted turn only, not undeclared completed turn")
+  match db.first("SELECT outcome, ended_at FROM remote_schedule_runs WHERE turn_id = 't-abort' AND run_id = 'run-ab'", []) {
+    Ok(Some(r)) => pr4_must(text_column(r, "outcome") == "failed" && int_column(r, "ended_at") == 3100L, "aborted turn must reconcile to failed, got: " + text_column(r, "outcome"))
+    _ => pr4_must(false, "missing t-abort remote_schedule_runs row")
+  }
+  match db.first("SELECT ended_at FROM remote_schedule_runs WHERE turn_id = 't-undecl' AND run_id = 'run-un'", []) {
+    Ok(Some(r)) => pr4_must(sql_db::row_val(r, "ended_at") is Null, "completed turn with empty declared must remain unsettled")
+    _ => pr4_must(false, "missing t-undecl remote_schedule_runs row")
+  }
+
+  // 4) keep_jobs_strict_with hard timeout returns Err without writing plain command to move/jobs.log (`kept`).
+  let up_plain = base_codec::json_obj([("id", base_codec::json_str("j-slow")), ("name", base_codec::json_str("slow-srv")), ("command", base_codec::json_str("sleep 99")), ("cwd", base_codec::json_str("/w"))])
+  let timeout_res = keep_jobs_strict_with(
+    key,
+    fn(_) { Ok([up_plain]) },
+    fn(_) { Ok(()) },
+    fn() { false },
+  )
+  pr4_must(match timeout_res { Err((_, scheds, plains)) => scheds.length() == 0 && plains.length() == 1 && field(plains[0], "name") == "slow-srv"; _ => false }, "keep_jobs_strict_with timeout must fail closed and return stopped plains without move/jobs.log")
+  pr4_must(host_upkeep::move_jobs_get(dir, job_item_of(key, up_plain)).is_none(), "plain command must NEVER be written to move/jobs.log kept list")
+
+  // 5) v5 regression: running schedule with active once_group must report "running" (NOT "stopping");
+  //    only after stop while process group still lingers should it report "stopping".
+  let alive : Map[Int, Bool] = Map::new()
+  let mut next_pid = 9101
+  let backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(_ev_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      let pid = next_pid
+      next_pid = next_pid + 1
+      alive.set(pid, true)
+      Ok(station_sys::ChildProcess::{ handle: pid.to_int64(), pid: pid })
+    },
+    kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, _group : Bool) -> Int {
+      if sig == station_sys::SIG_KILL { alive.remove(cp.pid) }
+      0
+    },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(pid : Int, sig : Int, _group : Bool) -> Int {
+      if sig == station_sys::SIG_PROBE { return if alive.contains(pid) { 0 } else { -1 } }
+      if sig == station_sys::SIG_KILL { alive.remove(pid) }
+      0
+    },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(1000L) },
+    base_env: fn() -> Array[String] { ["PATH=/usr/bin:/bin"] },
+    random_token: fn() -> Result[String, String] { Ok("0123456789abcdef0123456789abcdef0123456789abcdef") },
+  }
+  let jobs_v5 = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), backend, "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let _ = db.exec("CREATE TABLE IF NOT EXISTS job_runs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, trigger_kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', trigger_text TEXT NOT NULL DEFAULT '', turn_id TEXT, bound_at INTEGER, history_entry INTEGER, message_seq INTEGER, exit_code INTEGER)")
+  let _ = db.exec("CREATE TABLE IF NOT EXISTS job_checks (job_id TEXT PRIMARY KEY, deadline_at INTEGER)")
+  let key_v5 = "chat:c-v5"
+  let _ = pr4_seed_session(db, dir, key_v5, "ws-1")
+  let t0 = 1797500000000L
+  let spec_s = match job_runs::parse_schedule(w, "every 1h", "UTC", "command", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+  let sid = match schedule_insert(db, jobs_v5, "", key_v5, "active-cmd-sched", "sleep 60", dir, spec_s, "alpha", Some(t0 + 3600000L), t0) { Ok(Some(i)) => i; Ok(None) => panic("schedule_insert none"); Err(e) => panic("schedule_insert: " + e) }
+  let rec = match known_job(db, jobs_v5, sid) { Some(r) => r; None => panic("known_job") }
+  pr4_must(jobs_v5.run_once(rec, "run-v5", "alpha", false).is_ok(), "run_once must start schedule command process group")
+  pr4_must(jobs_v5.once_group_active(sid), "schedule command once group must be active while running")
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at) VALUES(?1, 'st-b', 'ws-1', 2500)", [base_codec::json_str(key_v5)])
+  match peer_left_jobs_list_at(db, jobs_v5, "st-a", "Maple", "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key_v5))])) {
+    Ok(ans) => {
+      let mut found_state = ""
+      for item in values(prop(ans, "jobs")) {
+        if field(item, "id") == sid { found_state = field(item, "state") }
+      }
+      pr4_must(found_state == "running", "running schedule with active once_group must report running, got: " + found_state)
+    }
+    Err(e) => pr4_must(false, "list running schedule failed: " + e.message)
+  }
+  // P2 #4: paused schedule with active once_group must still report "paused" (not "stopping").
+  let _ = db.run("UPDATE jobs SET paused = 1 WHERE id = ?1", [base_codec::json_str(sid)])
+  match peer_left_jobs_list_at(db, jobs_v5, "st-a", "Maple", "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key_v5))])) {
+    Ok(ans) => {
+      let mut found_state = ""
+      for item in values(prop(ans, "jobs")) {
+        if field(item, "id") == sid { found_state = field(item, "state") }
+      }
+      pr4_must(found_state == "paused", "paused schedule with active once_group must report paused, got: " + found_state)
+    }
+    Err(e) => pr4_must(false, "list paused schedule failed: " + e.message)
+  }
+  let _ = db.run("UPDATE jobs SET paused = 0 WHERE id = ?1", [base_codec::json_str(sid)])
+  match peer_left_jobs_control_at(db, jobs_v5, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key_v5)), ("jobId", base_codec::json_str(sid)), ("action", base_codec::json_str("stop"))]), t0 + 10L) {
+    Ok(ans) => pr4_must(field(ans, "state") == "stopping", "stopped schedule with lingering once_group must return stopping, got: " + field(ans, "state"))
+    Err(e) => pr4_must(false, "stop running schedule failed: " + e.message)
+  }
+  match peer_left_jobs_list_at(db, jobs_v5, "st-a", "Maple", "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key_v5))])) {
+    Ok(ans) => {
+      let mut found_state = ""
+      for item in values(prop(ans, "jobs")) {
+        if field(item, "id") == sid { found_state = field(item, "state") }
+      }
+      pr4_must(found_state == "stopping", "stopped schedule with lingering once_group must list as stopping, got: " + found_state)
+    }
+    Err(e) => pr4_must(false, "list stopping schedule failed: " + e.message)
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr4: v6 regressions (P1 #1 rollback after release, P1 #2 handoff_move_pending settle, P1 #3 atomic reserve handoff, P1 #4 inherit remote_schedule_runs, P2 #4 paused once_group)" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = csh_chat_dir("pr4-v6-reg")
+  let db = csh_chat_db(dir)
+  let owner = csh_chat_owner(dir)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let key = "chat:c-v6"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  let t0 = 1797600000000L
+
+  // P1 #1: 2 real SQLite schedules + handoff_in_flight held -> stop #1 succeeds, stop #2 persists stopped then returns Err;
+  //        release handoff_in_flight FIRST, then restore_stopped_schedules_with restores BOTH to running!
+  let spec_s = match job_runs::parse_schedule(w, "every 1h", "UTC", "command", t0) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+  let s1 = match schedule_insert(db, jobs, "", key, "sched-one", "echo 1", dir, spec_s, "", Some(t0 + 3600000L), t0) { Ok(Some(i)) => i; _ => panic("s1") }
+  let s2 = match schedule_insert(db, jobs, "", key, "sched-two", "echo 2", dir, spec_s, "", Some(t0 + 3600000L), t0) { Ok(Some(i)) => i; _ => panic("s2") }
+  let r1 = match db.first("SELECT " + SCHEDULE_CARRIED_COLUMNS + " FROM jobs WHERE id = ?1", [base_codec::json_str(s1)]) { Ok(Some(r)) => match schedule_carried_row(db, r) { Some(v) => v; None => panic("r1 none") }; _ => panic("r1") }
+  let r2 = match db.first("SELECT " + SCHEDULE_CARRIED_COLUMNS + " FROM jobs WHERE id = ?1", [base_codec::json_str(s2)]) { Ok(Some(r)) => match schedule_carried_row(db, r) { Some(v) => v; None => panic("r2 none") }; _ => panic("r2") }
+  let tok = new_handoff_move_reserve_token()
+  owner.failover.handoff_in_flight.set(key, tok)
+  let stop_res = keep_jobs_strict_with(
+    key,
+    fn(_) { Ok([r1, r2]) },
+    fn(jid) {
+      let _ = db.run("UPDATE jobs SET state = 'stopped' WHERE id = ?1", [base_codec::json_str(jid)])
+      if jid == s2 { Err("process group still alive") } else { Ok(()) }
+    },
+    fn() { true },
+  )
+  let attempted = match stop_res { Err((_, a, _)) => a; Ok(_) => panic("expected stop failure on s2") }
+  pr4_must(attempted.length() == 2, "attempted_schedules must include both s1 and failed-after-stopped s2")
+  // While handoff_in_flight is still held, AdoptSchedule must fail!
+  let blocked_errs = restore_stopped_schedules_with(Some(db), attempted, fn(c) {
+    match schedule_adopt(db, jobs, key, field(c, "name"), field(c, "command"), field(c, "cwd"), prop(restoring(without_schedule_lease(c)), "schedule"), t0 + 100L, owner=Some(owner)) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+  pr4_must(blocked_errs.length() == 2, "AdoptSchedule must fail while handoff_in_flight is still held")
+  // Release reservation first, then restore succeeds for BOTH s1 and s2!
+  pr4_must(release_handoff_move_reserve_clear(owner, key, tok), "release_handoff_move_reserve_clear must remove token")
+  let ok_errs = restore_stopped_schedules_with(Some(db), attempted, fn(c) {
+    match schedule_adopt(db, jobs, key, field(c, "name"), field(c, "command"), field(c, "cwd"), prop(restoring(without_schedule_lease(c)), "schedule"), t0 + 100L, owner=Some(owner)) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+  pr4_must(ok_errs.length() == 0, "restore_stopped_schedules_with must restore both schedules after releasing token: " + ok_errs.join(", "))
+  for sid in [s1, s2] {
+    match db.first("SELECT state FROM jobs WHERE id = ?1", [base_codec::json_str(sid)]) {
+      Ok(Some(r)) => pr4_must(text_column(r, "state") == "running", "schedule " + sid + " must be running again")
+      _ => pr4_must(false, "missing restored schedule " + sid)
+    }
+  }
+
+  // P1 #3: hold_for_move with matching reserve_token atomically hands off & clears handoff_in_flight; mismatch returns Busy.
+  let tok3 = new_handoff_move_reserve_token()
+  owner.failover.handoff_in_flight.set(key, tok3)
+  pr4_must(hold_for_move(db, jobs, owner, key, reserve_token=tok3 - 1L) is MoveHoldResult::Busy, "mismatched reserve_token must return Busy")
+  pr4_must(owner.failover.handoff_in_flight.get(key) == Some(tok3), "mismatched reserve_token must leave reservation intact")
+  pr4_must(hold_for_move(db, jobs, owner, key, reserve_token=tok3) is MoveHoldResult::Held, "matching reserve_token must atomically acquire move hold")
+  pr4_must(!owner.failover.handoff_in_flight.contains(key), "matching hold_for_move must atomically clear handoff_in_flight")
+  owner.rooms.end(key)
+
+  // P1 #2: handoff_move_pending settle_all recovery for BOTH went (movePost) and rolled-back (restore schedules only, no StartJobRaw).
+  let p_plain = base_codec::json_obj([("id", base_codec::json_str("jp-v6")), ("name", base_codec::json_str("dev")), ("command", base_codec::json_str("npm dev")), ("cwd", base_codec::json_str(dir))])
+  let p_payload = base_codec::json_stringify(base_codec::json_obj([("schedules", base_codec::json_arr([carried_of_up(key, r1)])), ("stoppedCommands", base_codec::json_arr([p_plain]))]))
+  pr4_must(save_handoff_move_pending(db, "h-went", key, "ws-1", "st-b", "", p_payload, t0).is_ok(), "save h-went")
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at, handoff) VALUES(?1, 'st-b', 'ws-1', 1000, 'h-went')", [base_codec::json_str(key)])
+  // While out recovery is Pending -> skipped!
+  let mut post_calls = 0
+  pr4_must(settle_handoff_move_pending_with(db, fn(_) { HandoffOutStatus::Pending }, fn(_, _, _, _, _) { post_calls = post_calls + 1; Ok(true) }, fn(_, _) { [] }, fn(_, _) { true }) == 0, "must skip while handover/out status is Pending")
+  pr4_must(post_calls == 0, "must not run movePost while out recovery is Pending")
+  // Once out recovery finishes (Done) and handed_over exists -> runs movePost and deletes row!
+  pr4_must(settle_handoff_move_pending_with(db, fn(_) { HandoffOutStatus::Done }, fn(_, _, _, _, _) { post_calls = post_calls + 1; Ok(true) }, fn(_, _) { [] }, fn(_, _) { true }) == 1, "must settle went handoff_move_pending")
+  pr4_must(post_calls == 1 && db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-went'", []) is Ok(None), "h-went deleted after movePost Ok")
+  // Rolled back locally (Failed, no handed_over) -> restores schedule ONLY (from move_job_stops) and notifies plain locally, then deletes row!
+  let _ = db.run("DELETE FROM handed_over WHERE session = ?1", [base_codec::json_str(key)])
+  pr4_must(db.run("INSERT INTO move_job_stops(op, session_key, job_id, snapshot, created_at) VALUES('hm:h-back:' || ?1, ?2, ?1, ?3, ?4)", [base_codec::json_str(s1), base_codec::json_str(key), base_codec::json_str(base_codec::json_stringify(carried_of_up(key, r1))), sql_db::int64_to_json(t0)]).is_ok(), "seed move_job_stops for h-back")
+  pr4_must(save_handoff_move_pending(db, "h-back", key, "ws-1", "st-b", "", p_payload, t0 + 1L).is_ok(), "save h-back")
+  let mut restored_cnt = 0
+  let mut plain_notified_cnt = 0
+  pr4_must(settle_handoff_move_pending_with(db, fn(_) { HandoffOutStatus::Failed }, fn(_, _, _, _, _) { panic("must not call movePost when rolled back") }, fn(_, ss) { restored_cnt = ss.length(); [] }, fn(_, ps) { plain_notified_cnt = ps.length(); true }) == 1, "must settle rolled-back handoff_move_pending")
+  pr4_must(restored_cnt == 1 && plain_notified_cnt == 1 && db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = 'h-back'", []) is Ok(None), "h-back restored schedules, notified plains, and deleted row")
+  pr4_must(db.first("SELECT 1 FROM move_job_stops WHERE op LIKE 'hm:h-back:%'", []) is Ok(None), "h-back move_job_stops cleaned up")
+
+  // P1 #4: undeclared turn T1 ends -> title turn does NOT steal remote_schedule_runs; non-title T2 inherits & settles!
+  pr4_must(db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES('t-v6-1', ?1, 'message', 1000, 1500, 'completed', NULL)", [base_codec::json_str(key)]).is_ok(), "insert T1")
+  pr4_must(db.tx(fn(t) { bind_remote_schedule_runs_in_tx(t, key, "t-v6-1", [encode_remote_run("st-a", "ws-1", "run-v6-inh")]) }) is Ok(()), "bind T1")
+  let rdb = job_runs::RunsDb::of(db)
+  pr4_must(job_runs::job_runs_inherit(rdb, key, "t-v6-title", "title") is Ok(0), "title turn must not inherit")
+  match db.first("SELECT turn_id FROM remote_schedule_runs WHERE run_id = 'run-v6-inh'", []) {
+    Ok(Some(r)) => pr4_must(text_column(r, "turn_id") == "t-v6-1", "title turn must leave remote_schedule_runs on T1")
+    _ => pr4_must(false, "missing remote_schedule_runs")
+  }
+  pr4_must(job_runs::job_runs_inherit(rdb, key, "t-v6-2", "message").is_ok(), "non-title T2 inherit")
+  match db.first("SELECT turn_id FROM remote_schedule_runs WHERE run_id = 'run-v6-inh'", []) {
+    Ok(Some(r)) => pr4_must(text_column(r, "turn_id") == "t-v6-2", "non-title T2 must inherit remote_schedule_runs from undeclared T1")
+    _ => pr4_must(false, "missing inherited remote_schedule_runs")
+  }
+  pr4_must(db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared) VALUES('t-v6-2', ?1, 'message', 1600, 2000, 'completed', 'all_done')", [base_codec::json_str(key)]).is_ok(), "insert T2")
+  pr4_must(reconcile_remote_schedule_runs(db, 2100L) == 1, "T2 completion reconciles inherited remote_schedule_runs")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

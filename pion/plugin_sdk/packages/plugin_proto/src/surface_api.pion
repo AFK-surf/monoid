@@ -65,7 +65,7 @@ pub let MAX_API_VERSIONS : Int = 32
 /// build as it starts.)
 pub fn api_points() -> Array[String] {
   [
-    "sched", "tools", "hooks", "views.sidebar_applet", "views.main_page", "views.message_card", "views.settings_panel", "connect", "chat",
+    "sched", "tools", "hooks", "views.sidebar_applet", "views.main_page", "views.chat_list", "views.message_card", "views.settings_panel", "connect", "chat",
     "provider.credentials", "provider.signal", "provider.stt", "provider.runtime",
   ]
 }
@@ -90,7 +90,7 @@ fn alpha(major : Int64, pre : Int64) -> SurfaceApiSupport {
 }
 
 /// What a host of this build speaks at `point` (empty: no such point, or one no host of this build runs yet:
-/// `views.message_card`, `views.settings_panel`). `sched` is `SCHED_PROTOCOL`.
+/// `views.chat_list`, `views.message_card`, `views.settings_panel`). `sched` is `SCHED_PROTOCOL`.
 pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
   match point {
     "sched" => [ga(SCHED_PROTOCOL, 1L)]

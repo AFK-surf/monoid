@@ -28,14 +28,14 @@ struct SteerQueue {
   // Whether a message was steered into the turn, on any runtime (sessions_actors `had_steered`); a notice alone is none.
   mut said : Bool
   // What of it the agent read, each write by itself: all through `read` (a runtime that says how far it read), and those it
-  // named one by one (`echoes`). One before them it never spoke of holds none of them back. `untold`: it read something
-  // since what the turn declared was last let go of for that.
+  // named one by one. One before them it never spoke of holds none of them back. `echoes`: the number each was read with
+  // (turn_order.pion). `untold`: it read something since what the turn declared was last let go of for that.
   mut read : Int
-  echoes : Map[Int, Bool]
+  echoes : Map[Int, Int64]
   mut untold : Bool
-  // Of a read the store did not take: the turn's `state_seq` as it was heard. What the turn says after that stands once it
-  // is noted, whoever wrote it (-1, which could not be known: all it said does). None: heard now, all it said is before it.
-  mut read_seq : Option[Int64]
+  // The number of the last call its agent made in the turn, and that of what it read last (0: as it is noted).
+  mut asked : Int64
+  mut heard : Int64
   mut text : String
   // What the turn's `pending` was written under, as `WrittenInput::id`: the turn's beginning too.
   mut id : String
@@ -50,18 +50,17 @@ struct SteerQueue {
   mut ask_due : Bool
 }
 
-fn steer_queue(runtime : String = "") -> SteerQueue {
+// (`asked`: what the turn counts on from, turn_order.pion)
+fn steer_queue(runtime : String = "", asked~ : Int64 = 0L) -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, read_seq: None, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "", ask_due: false }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, asked, heard: asked + 1L, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "", ask_due: false }
 }
 
 // What Vibe is to know the next write by, for it says of that alone that it read it. "": another runtime's.
 fn SteerQueue::new_name(self : SteerQueue) -> String { if self.enabled && !self.apart { acp_new_id("vibe") } else { "" } }
 
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
-
-fn SteerQueue::heard_read(self : SteerQueue) -> Unit { self.untold = true; self.read_seq = None }
 
 fn Running::refresh_unread(self : Running) -> Unit {
   self.clear_unread()
@@ -92,7 +91,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
     let named = owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact)
-    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }, said_upto=q.read_seq) {
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }, read_at=q.read_at(b.seq)) {
       Ok(v) => v
       Err(e) => {
         failure = Some(e)
@@ -121,8 +120,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     background_told(owner, key, r.turn)
     r.refresh_unread()
   }
-  if let Some(e) = (if failure.is_some() { failure } else { owes }) { read_not_taken(db, key, r); return Err(e) }
-  Ok(())
+  match (if failure.is_some() { failure } else { owes }) { Some(e) => Err(e); None => Ok(()) }
 }
 
 fn same_input_row(row : Map[String, base_codec::Json], thread : base_codec::Json, n : base_codec::Json) -> Bool {
@@ -184,7 +182,7 @@ fn steer_mark(raw : String) -> String {
 
 fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : String = "", id~ : String = "") -> Bool {
   let q = self.queue
-  if !q.numbered { q.read_seq = None; return self.steer(prompt, now) }
+  if !q.numbered { q.heard = 0L; return self.steer(prompt, now) }
   let line = inbound_timed_line(prompt, now)
   let text = if q.codex { match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line } } else { "" }
   if q.codex {
@@ -254,8 +252,11 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       owner.notices.unread_over(db, key, turn, UnreadNotTaken([name]))?
       return Ok(false)
     }
-    Through => if seq > q.read { q.read = seq; q.heard_read() }
-    Echo => if !q.was_read(seq) { q.echoes.set(seq, true); q.heard_read() }
+    Through => {
+      for n in (q.read + 1)..<(seq + 1) { if !q.echoes.contains(n) { q.echoes.set(n, q.hears()); q.heard_read() } }
+      if seq > q.read { q.read = seq }
+    }
+    Echo => if !q.was_read(seq) { q.echoes.set(seq, q.hears()); q.heard_read() }
   }
   steers_read(db, owner, key, r, at)?
   Ok(should_deliver_after_turn_ack(db, owner, key, r))
@@ -263,41 +264,20 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
 
 // What the agent read delivered, and what the turn declared before it did let go of.
 fn steers_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at : Int64) -> Result[Unit, sql_db::SqlError] {
-  let asked = r.queue.untold && turn_asks(db, key, r.turn) is Ok(true)
+  let stood = r.queue.untold && turn_said_state(db, key, r.turn)
   commit_read_steers(db, owner, key, r, at)?
   if r.queue.untold {
     r.queue.untold = false
     r.refresh_unread()
-    undeclare_read(db, owner, key, r, asked~)
+    undeclare_read(db, owner, key, r, stood~)
   }
   Ok(())
 }
 
-// The store did not take what was read: how far the turn had said its state by then is kept, once, for when it does.
-fn read_not_taken(db : sql_db::Db, key : String, r : Running) -> Unit {
-  if r.queue.read_seq.is_some() { return }
-  r.queue.read_seq = Some(match db.first("SELECT COALESCE(state_seq,0) AS n FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(r.turn), base_codec::json_str(key)]) {
-    Ok(Some(row)) => int_column(row, "n")
-    _ => -1L
-  })
-}
-
-// What the turn declared before its agent read something is let go of. (Where that is told before the write it read is, what
-// the turn says from now on stands once that is noted: `commit_pending_input`.) `asked`: it asked for a new conversation,
-// which was taken back as what was read was noted.
-fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, asked~ : Bool = false) -> Unit {
-  let upto = r.queue.read_seq
-  // (what is being written and was read already is yet to be noted, as far as was said by then)
-  let left = r.pending.is_some() && r.queue.was_read(r.queue.seq)
-  if !r.queue.untold && !left { r.queue.read_seq = None }
-  let sql = "UPDATE turns SET declared=NULL, wait_seconds=NULL, need=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL"
-  let args = [base_codec::json_str(r.turn), base_codec::json_str(key)]
-  let updated = match upto {
-    None => { cancel_mid_turn_wait(owner, key); db.run_outflow_session(sql, args, key) }
-    Some(n) => { args.push(sql_db::int64_to_json(n)); db.run_outflow_session(sql + " AND COALESCE(state_seq,0)<=?3", args, key) }
-  }
-  if left { read_not_taken(db, key, r) }
-  let undeclared = updated is Ok(n) && n > 0
-  if undeclared && upto.is_some() { cancel_mid_turn_wait(owner, key) }
-  if undeclared || asked { told_rows(owner, [comma_session_row(key)]) }
+// What the turn declared before its agent read something is let go of, where that was not noted with a message. `stood`: it had
+// declared something, which may have gone as what was read was noted.
+fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, stood~ : Bool) -> Unit {
+  let at = r.queue.given_at()
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { read_in_tx(t, key, r.turn, at) })
+  if stood && (done.is_err() || !turn_said_state(db, key, r.turn)) { cancel_mid_turn_wait(owner, key); told_rows(owner, [comma_session_row(key)]) }
 }

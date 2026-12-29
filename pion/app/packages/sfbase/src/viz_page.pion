@@ -698,14 +698,16 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
     let (on, close, download) = said
     if on && sf::native_over_up(full.name, alive=alive, owner="viz", over=1) {
       sf::native_over_act("close", close, "close", fn() { viz_close_full() }, lead=true)
-      sf::native_over_act("download", download, "download", fn() {
-        if html.starts_with("wasm:base64:") {
-          let b64 = utf16::substr(html, start=12, end=utf16::len(html))
-          keep_bytes_now(full.name, "application/wasm", viz_base64_decode(b64).unwrap_or("".to_bytes()))
-        } else {
-          keep_bytes_now(full.name, "text/html", utf16::encode_utf8(html))
-        }
-      })
+      if !view_only_at(full.station) {
+        sf::native_over_act("download", download, "download", fn() {
+          if html.starts_with("wasm:base64:") {
+            let b64 = utf16::substr(html, start=12, end=utf16::len(html))
+            keep_bytes_now(full.name, "application/wasm", viz_base64_decode(b64).unwrap_or("".to_bytes()))
+          } else {
+            keep_bytes_now(full.name, "text/html", utf16::encode_utf8(html))
+          }
+        })
+      }
     }
   })
   // (the window's width for what is told by it (its layout, the bar's kind); its bar's own, less the window's sides)

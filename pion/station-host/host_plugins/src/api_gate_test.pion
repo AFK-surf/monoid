@@ -67,15 +67,38 @@ test "api gate: GET /plugins says each surface that does not run here, [] where 
   remove_tree(d)
 }
 
-test "api gate: an agent's package none of whose surfaces runs here is not asked; one with a view is" (w : World) {
+test "api gate: an agent's package none of whose surfaces runs here is not asked; one with a shipped view is, an unshipped view alone is refused" (w : World) {
   station_sys::set_world(w)
-  let (d, db) = asks_data("api-ask", 1)
+  let (d, db) = asks_data("api-ask", 2)
   let w = plugin_module("vn", 64)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0").replace(",\"protocol\":2", "")
   let newer = m.slice(0, m.length() - 1) + ",\"apiVersions\":{\"sched\":\"v3.0\"}}"
   refused(ask_install(db, d, WS, "s1", newer, w, "r", T0), "no surface of this plugin runs on this station", "sched v3.0")
   ck(ask_rows(db, "SELECT COUNT(*) AS n FROM plugin_asks") == 0, "nothing kept")
-  let _ = must(ask_install(db, d, WS, "s1", vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, "r", T0), "v2.0 asked")
+  // Unshipped view-only (`views.chat_list` has no shipped host yet) must be refused by ask_install.
+  let chat_list_only =
+  "{\"schema\":1,\"abi\":\"monoid-plugin-v1\",\"id\":\"acme.chat-list-only\",\"name\":\"Chat List\",\"version\":\"0.1.0\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
+  "\"contributes\":{\"views\":[{\"id\":\"cl\",\"title\":\"CL\",\"slot\":\"chat_list\"}]}," +
+  "\"apiVersions\":{\"views.chat_list\":\"v1alpha1\"}}"
+  refused(ask_install(db, d, WS, "s1", chat_list_only, w, "r", T0), "api_unsupported_point", "unshipped views.chat_list alone")
+  ck(ask_rows(db, "SELECT COUNT(*) AS n FROM plugin_asks") == 0, "unshipped view-only kept nothing")
+  // Shipped app-view-only (`views.sidebar_applet`) is still delegated to the app and accepted.
+  let sidebar_only =
+  "{\"schema\":1,\"abi\":\"monoid-plugin-v1\",\"id\":\"acme.sidebar-only\",\"name\":\"Sidebar\",\"version\":\"0.1.0\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
+  "\"contributes\":{\"views\":[{\"id\":\"sb\",\"title\":\"SB\",\"slot\":\"sidebar_applet\"}]}," +
+  "\"apiVersions\":{\"views.sidebar_applet\":\"v1alpha1\"}}"
+  let _ = must(ask_install(db, d, WS, "s1", sidebar_only, w, "r", T0), "shipped sidebar view-only accepted")
+  // Mixed package (`views.chat_list` + runnable station `tools`) is accepted because its tool runs here.
+  let mixed =
+  "{\"schema\":1,\"abi\":\"monoid-plugin-v1\",\"id\":\"acme.mixed-chat-list\",\"name\":\"Mixed\",\"version\":\"0.1.0\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(w) + "\"}," +
+  "\"contributes\":{\"views\":[{\"id\":\"cl\",\"title\":\"CL\",\"slot\":\"chat_list\"}],\"tools\":[{\"name\":\"ping\",\"description\":\"Pings.\"}]}," +
+  "\"apiVersions\":{\"views.chat_list\":\"v1alpha1\",\"tools\":\"v1.0\"}}"
+  let _ = must(ask_install(db, d, WS, "s1", mixed, w, "r", T0), "mixed unshipped view + runnable tool accepted")
+  // Use a second chat ("s2") so we stay within asks_store's 2-pending-ask-per-chat limit.
+  let _ = must(ask_install(db, d, WS, "s2", vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, "r", T0), "v2.0 asked")
   db.close()
   remove_tree(d)
 }

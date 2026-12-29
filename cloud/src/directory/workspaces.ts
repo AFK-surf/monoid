@@ -4,7 +4,7 @@ import { clock, nowSeconds, type EmailProof, type Identity } from "../auth";
 import { publicOrigins } from "../compat";
 import { allRelayUrls, MAX_RELAYS, parseRelays, relays, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceOrgRef, WorkspaceSummary, WorkspaceUiConfig, WorkspaceUiPolicy, WorkspaceView } from "../types";
-import { managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
+import { isWorkspaceL4esAllowed, managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
 import { readWorkspaceGarden } from "./garden";
 import { activeProvisionKeys } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
@@ -147,12 +147,13 @@ export class DirectoryWorkspaces {
     const ownRelays = parseRelays(w.relays);
     const waysOff = parseRelays(w.ways_off);
     const l4es = includeManager ? readWorkspaceL4es(this.#db, id) : null;
+    const l4esAllowed = includeManager && isWorkspaceL4esAllowed(this.#db, id);
     const garden = readWorkspaceGarden(this.#db, id);
     const managed = managedViews(this.#db, id);
     const provisionKeys = includeManager ? activeProvisionKeys(this.#db, id) : [];
-    const hubUrl = this.#host.hubUrlFor(w.hub_enabled);
+    const hubUrl = this.#host.hubUrlForWorkspace(id, w.hub_enabled);
     const transportMode = org && hubUrl && w.transport_mode === "hub_only" ? ("hub_only" as const) : undefined;
-    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(garden ? { garden } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...(includeManager && w.operator_provision === 1 ? { operator_provision: true as const } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(org ? { org } : {}), ...(transportMode ? { transport_mode: transportMode } : {}), ...policyField(w.ui_config), rigs: org ? [...this.#db.rigViews(id), ...this.#db.enterprise.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
+    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(l4esAllowed ? { l4es_allowed: true as const } : {}), ...(garden ? { garden } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...(includeManager && w.operator_provision === 1 ? { operator_provision: true as const } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(org ? { org } : {}), ...(transportMode ? { transport_mode: transportMode } : {}), ...policyField(w.ui_config), rigs: org ? [...this.#db.rigViews(id), ...this.#db.enterprise.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
   }
 
   /**
@@ -174,7 +175,7 @@ export class DirectoryWorkspaces {
     const rev: [number, number] = [was, kept && moved ? was + 1 : was];
     if (moved) this.#db.run("INSERT INTO told (workspace, rev, view) VALUES (?, ?, ?) ON CONFLICT (workspace) DO UPDATE SET rev = excluded.rev, view = excluded.view", workspace, rev[1], text);
     const { members, stations, rigs, ...rest } = now;
-    const hubUrl = this.#host.hubUrlFor(alike.hubEnabled);
+    const hubUrl = this.#host.hubUrlForWorkspace(workspace, alike.hubEnabled);
     return {
       before,
       now,
@@ -551,8 +552,9 @@ export class DirectoryWorkspaces {
       const org = refs.get(r.id as string);
       return org && namesTeams(policies[i]) ? [org.id] : [];
     }));
+    const hubUrls = this.#host.hubUrlsForWorkspaces(rows.map((r) => ({ id: r.id as string, hub_enabled: r.hub_enabled })));
     const workspaces = rows.map(({ rigs: ownRigs, rev, relays: wsRelays, ways_off, emoji, icon, hub_enabled, transport_mode, ui_config: _, garden_origin, garden_tenant_slug, garden_handle, garden_updated_at, garden_files, ...w }, i) => {
-        const hubUrl = this.#host.hubUrlFor(hub_enabled);
+        const hubUrl = hubUrls.get(w.id as string);
         const garden = typeof garden_origin === "string" && garden_origin
           ? { origin: garden_origin, tenant_slug: garden_tenant_slug as string, handle: garden_handle as string, updated_at: garden_updated_at as number, ...(typeof garden_files === "number" ? { files: garden_files === 1 } : {}) }
           : null;
@@ -691,7 +693,7 @@ export class DirectoryWorkspaces {
     const memberships = includeMemberships && manager ? this.#db.stationMemberships(id) : undefined;
     const now = kept?.now ?? this.#alike(id, manager)!;
     // (a view kept before policies says `ui_config`; neither it nor the policy is the reader's to see)
-    const { rigs, invitations, added, l4es, provision_keys, operator_provision, ui_policy: _, ui_config: __, ...alike } = now as AlikeView & { ui_config?: unknown };
+    const { rigs, invitations, added, l4es, l4es_allowed, provision_keys, operator_provision, ui_policy: _, ui_config: __, ...alike } = now as AlikeView & { ui_config?: unknown };
     const policy = policyOfView(now);
     const teams = now.org && namesTeams(policy) ? this.#db.enterprise.readerTeams(sub, [now.org.id]) : null;
     const ui = resolveUiConfig(policy, { manager, sub, teamPaths: teams?.paths ?? [], teamPathById: teams?.byId ?? new Map(), org: Boolean(now.org) });
@@ -701,6 +703,7 @@ export class DirectoryWorkspaces {
       ...alike,
       ...(ui ? { ui_config: ui } : {}),
       ...(manager && l4es ? { l4es } : {}),
+      ...(manager && l4es_allowed ? { l4es_allowed } : {}),
       ...(manager && provision_keys && provision_keys.length > 0 ? { provision_keys } : {}),
       ...(manager && operator_provision ? { operator_provision } : {}),
       role,

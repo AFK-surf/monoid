@@ -23,6 +23,8 @@ pub enum Command {
   StartJobRaw(String, String, String, String, Option[Int], Bool)
   ListSessionJobs(String)
   UpJobsIn(String)
+  CheckHandoffMoveReady(String, String, Int64)
+  PushLocalNotice(String, String)
   StopSessionJobs(String)
   StopAllJobs(String)
   ListJobs
@@ -106,7 +108,7 @@ pub enum Request {
   NativeChatHandoffPrepared(NativeChatHandoffOutcome)
   HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64)
   CancelHandoff(String)
-  CrossStationHandoffRecovered(ImmArray[(String, String)], ImmArray[(String, String)], Int)
+  CrossStationHandoffRecovered(ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String)], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, String, Bool, Bool, String)
   HandoffActivateDone(String, Bool)
@@ -287,6 +289,8 @@ pub enum Request {
   // A chat held for a hand-over: its warm runner ended, no turn starts (false: it is in one).
   Hold(String,Channel[Bool])
   HoldAllOrWait(String,Channel[HoldOutcome])
+  HoldAllOrWaitWithReserve(String,Int64,Channel[HoldOutcome])
+  ReleaseHandoffMoveReserve(String,Int64,Channel[Bool])
   PruneTurnWaiter(String,Int64)
   // A chat held because it arrived stopped (orthogonal to Hold/Release; idempotent).
   HoldStopped(String,Channel[Bool])

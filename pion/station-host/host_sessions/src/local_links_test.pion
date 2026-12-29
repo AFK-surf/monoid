@@ -325,7 +325,7 @@ test "inline preview in staged and direct chat posts reaches thread events and p
     }
     let pre = if staged {
       match prepare_post_payload_with(root, dir, names, text, places, session_key="s1") {
-        Ok((body, json)) => Some(PreStagedPost::{ text: body, attachments_json: json, expected_turn: TurnExpectation::NoActiveTurn, send_id: "" })
+        Ok((body, json)) => Some(PreStagedPost::{ text: body, attachments_json: json, expected_turn: TurnExpectation::NoActiveTurn, send_id: "", asked: 0L })
         Err(e) => panic(e)
       }
     } else { None }

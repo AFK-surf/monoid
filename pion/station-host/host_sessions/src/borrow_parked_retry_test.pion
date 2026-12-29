@@ -91,7 +91,7 @@ fn bpr_pool_new(w : World, name : String, sessions : Array[String]) -> BprPool {
   cr_assert_table_cols(db, "threads", 24)
   cr_assert_table_cols(db, "thread_sessions", 5)
   cr_assert_table_cols(db, "entries", 23)
-  cr_assert_table_cols(db, "turns", 21)
+  cr_assert_table_cols(db, "turns", 25)
   let base_triggers : Map[String, Bool] = Map::new()
   match db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {
     Ok(rows) => { for r in rows { base_triggers.set(text_column(r, "name"), true) } }
@@ -286,7 +286,7 @@ fn bpr_pool_reset(pool : BprPool) -> Unit {
         let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','1.1','person','lin@example.com','hi',1)", [tid])?
       }
     }
-    // Check turns (all 21 columns).
+    // Check turns (all 23 columns).
     let mut tu_ok = match t.first("SELECT COUNT(*) AS c FROM turns", [])? {
       Some(r) => int_column(r, "c") == ns
       None => false
@@ -296,7 +296,7 @@ fn bpr_pool_reset(pool : BprPool) -> Unit {
         let k = sessions[i]
         let tid = sql_db::int64_to_json((i + 1).to_int64())
         let ok = t.first(
-          "SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND kind='input' AND started_at=10 AND ended_at=20 AND outcome='failed' AND detail='rate_limit:quota' AND declared IS NULL AND wait_seconds IS NULL AND wait_for IS NULL AND need IS NULL AND about_thread=?3 AND about_n=1 AND about_ts IS NULL AND wait_watch IS NULL AND profile=?4 AND person IS NULL AND thread=?3 AND state_seq IS NULL AND progress_seq IS NULL AND held_stamped IS NULL",
+          "SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND kind='input' AND started_at=10 AND ended_at=20 AND outcome='failed' AND detail='rate_limit:quota' AND declared IS NULL AND wait_seconds IS NULL AND wait_for IS NULL AND need IS NULL AND about_thread=?3 AND about_n=1 AND about_ts IS NULL AND wait_watch IS NULL AND profile=?4 AND person IS NULL AND thread=?3 AND state_seq IS NULL AND progress_seq IS NULL AND held_stamped IS NULL AND end_seq IS NULL AND let_be IS NULL",
           [base_codec::json_str("t-" + k), base_codec::json_str(k), tid, base_codec::json_str(BPR_PROFILE)],
         )?.is_some()
         if !ok { tu_ok = false; break }
@@ -410,6 +410,15 @@ fn bpr_said(db : sql_db::Db, thread : Int64) -> Array[String] {
   out
 }
 
+// A person let be what the last turn of `key` was given.
+fn bpr_let_be(db : sql_db::Db, key : String) -> Unit {
+  debug_assert(stands_let_be(db, key).is_ok() && bpr_is_let_be(db, key), "let be")
+}
+
+fn bpr_is_let_be(db : sql_db::Db, key : String) -> Bool {
+  match db.first("SELECT let_be FROM turns WHERE id=?1", [base_codec::json_str("t-" + key)]) { Ok(Some(r)) => int_column(r, "let_be") == 1L; _ => panic("its turn") }
+}
+
 fn bpr_body(thread : Int64) -> String { "{\"thread\":" + thread.to_string() + ",\"seq\":1}" }
 
 fn bpr_run(w : World, name : String, sessions : Array[String], body : (Scope, SessionEngine, sql_db::Db, TurnOwner, Channel[String]) -> Unit) -> Unit {
@@ -430,8 +439,11 @@ fn bpr_run(w : World, name : String, sessions : Array[String], body : (Scope, Se
 
 test "borrowed retry: kept with its place held while lent, gone on with once lent" (w : World) {
   bpr_run(w, "retry-lent", ["s1"], fn(s, engine, db, owner, told) {
+    // (they had let it be, and it goes along to another station again as soon as they press: handoff_owed.pion)
+    bpr_let_be(db, "s1")
     match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((c, why)) => panic("refused: " + c.to_string() + " " + why) }
     debug_assert(bpr_kept(owner, "s1") && bpr_asks(owner) == 1, "kept for the loan, its place held, the loan asked once")
+    debug_assert(!bpr_is_let_be(db, "s1"), "asked for again")
     debug_assert(bpr_launched(told).length() == 0 && bpr_said(db, 1L).length() == 0, "nothing started or said meanwhile")
     match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Err((409, _)) => (); _ => panic("a second press finds it busy") }
     bpr_answered(w, s, engine, db, owner, Ok(""))
@@ -440,6 +452,17 @@ test "borrowed retry: kept with its place held while lent, gone on with once len
     debug_assert(launched[0].contains(station_drivers::GO_ON_AFTER_CONTINUE), "told to go on: " + launched[0])
     debug_assert(!owner.borrow.lent.contains(bpr_loan()) && owner.borrow.parked.length() == 0 && !owner.failover.login_holds.contains("s1"), "the loan taken, nothing kept")
     debug_assert(match owner.active.get("s1") { Some(r) => !r.opening || r.turn != ""; None => false }, "its run in its place")
+  })
+}
+
+test "borrowed retry: what waits is given by the press, and what its turn was given is asked for again with it" (w : World) {
+  bpr_run(w, "retry-held", ["s1"], fn(s, engine, db, owner, told) {
+    debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','1.2','person','lin@example.com','more',15)").is_ok(), "said as its turn went on")
+    debug_assert(db.exec("INSERT INTO deliveries(thread,n,session) VALUES(1,2,'s1')").is_ok(), "and not read by it")
+    fail_input(owner, "s1", fb293_newest(db, owner, "s1"))
+    bpr_let_be(db, "s1")
+    debug_assert(retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)).is_ok() && !owner.failed_input.contains("s1"), "the press gives it")
+    debug_assert(bpr_launched(told).length() == 0 && !bpr_is_let_be(db, "s1"), "asked for again, no turn begun yet")
   })
 }
 
@@ -490,8 +513,10 @@ test "borrowed compaction and resume: kept while lent, done as the loan comes" (
     match compact_chat(w, s, engine, db, owner, "s1") { Ok(_) => (); Err(why) => panic("compaction refused: " + why.text()) }
     debug_assert(bpr_kept(owner, "s1"), "the compaction kept")
     let row = match db.first("SELECT * FROM sessions WHERE key='s2'", []) { Ok(Some(r)) => r; _ => panic("row") }
+    bpr_let_be(db, "s2")
     match resume_turn(w, s, engine, db, owner, row, "s2", 2L, station_drivers::GO_ON_AFTER_SWITCH) { Ok(_) => (); Err((_, why)) => panic("resume refused: " + why) }
     debug_assert(owner.borrow.slot_asking.contains("s2") && owner.failover.cap_queue.is_queued("s2") && !owner.active.contains("s2"), "resume waits for a slot before the loan")
+    debug_assert(!bpr_is_let_be(db, "s2"), "gone on with")
     let (queued, _) = owner.failover.cap_queue.counts()
     debug_assert(queued == 0, "pending grant is already counted as active")
     keep_auto(db, owner, "later", BPR_PROFILE, ResumeWake(3L, "next", false, None, "", None))

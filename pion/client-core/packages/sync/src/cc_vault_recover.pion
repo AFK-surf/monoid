@@ -999,16 +999,20 @@ fn ClientCore::vault_recover_one(
         return
       }
     }
-    self.vault_put_vault_k(r.ws, signed, self.vault_host_of(r.ws, id), v_cap, true, fence~, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    self.vault_put_vault_k(r.ws, signed, self.vault_host_of(r.ws, id), v_cap, true, fence~, same_key=true, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match p {
         Err(e) => k(Err(e))
-        Ok(updated) =>
-        published(fn() -> Unit {
-          if heal {
-            self.vault_flush_pending_cert_soon(r.ws, r.sub, Some(r.rpub), Some(id))
+        Ok(updated) => {
+          if vj_sig(updated) == vj_sig(signed) && self.vault_held_is_sig(r.ws, id, vj_sig(signed)) && self.vault_owns_key(r.ws, id, vj_num(updated, "epoch"), key) {
+            let _ = self.vault_keep_key(r.ws, updated, key, v_cap)
           }
-          done(updated)
-        })
+          published(fn() -> Unit {
+            if heal {
+              self.vault_flush_pending_cert_soon(r.ws, r.sub, Some(r.rpub), Some(id))
+            }
+            done(updated)
+          })
+        }
       }
     })
   }

@@ -644,7 +644,7 @@ test "rhp: delete_batch and compact steady-state hit pw_root and contended fallb
     let key = dcu_url_key("kept", url)
     if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       d2_pw_n += 1
-      d2_pw_root = key
+      if !d2_injected { d2_pw_root = key }
       return base2(method, url, headers, body)
     }
     if !d2_injected && d2_pw_n >= 2 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
@@ -660,7 +660,7 @@ test "rhp: delete_batch and compact steady-state hit pw_root and contended fallb
     base2(method, url, headers, body)
   }, fn() {})
   ca_round_must(live_ok(c2.drain_delete_queue(rig2.db)) == 1 && d2_injected, "delete_batch contended drained: pw_n=" + d2_pw_n.to_string() + " target=" + d_pw_total.to_string())
-  ca_round_must(d2_locked_idx >= 1, "delete_batch contended must rewrite C1 under lock, got " + d2_locked_idx.to_string())
+  ca_round_must(d2_locked_idx == 0 && d2_pw_n >= 4, "delete_batch contended must retry prewrite without locked /idx/ PUTs, got locked=" + d2_locked_idx.to_string() + " pw_n=" + d2_pw_n.to_string())
   ca_round_must(!rig2.bucket.objects.contains(d2_pw_root), "delete_batch unadopted pw_root leaked")
   let vc2 = live_ok(rig2.cloud().catalog(rig2.db, t2, "ws", CA_ORIGIN))
   ca_round_must(live_ok(vc2.get(d2_race_k)) == Some(d2_race_v), "delete_batch concurrent write survived")

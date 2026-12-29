@@ -3030,6 +3030,7 @@ pub fn Viewer::image_loading(self : Viewer) -> Bool {
 /// install apps asked for (its page opened), 允许 still.fail 安装应用后，再次点击安装; a failure, 无法安装：…. Asked by
 /// a node of the window's tree (its press, its bytes come: viewer_tree.mbt), as that is done, once.
 pub fn Viewer::ask_install(self : Viewer) -> Unit {
+  if self.view_only_refused() { return }
   if ui::platform() != 2 { return }
   self.bytes.get() |> ignore
   match self.whole_here() {
@@ -3070,6 +3071,19 @@ pub fn Viewer::ask_save(self : Viewer) -> Unit {
 }
 
 ///|
+/// Whether what it shows is of a workspace that lets this device read alone (view_only_at): none of its ways out
+/// (download, share, copy, install) offered.
+pub fn Viewer::view_only(self : Viewer) -> Bool {
+  view_only_at(match self.drive { Some(d) => d.station, None => self.station })
+}
+
+///|
+/// Viewer::view_only as one of its ways out is asked for all the same (a key, one pressed as the policy came), said so.
+fn Viewer::view_only_refused(self : Viewer) -> Bool {
+  view_only_refuses(match self.drive { Some(d) => d.station, None => self.station })
+}
+
+///|
 /// Whether a file a preview shows is offered to other apps from it (分享): on a phone (iOS, Android), where the
 /// system's share sheet is how a picture or a file goes on to another app (WeChat, Files); beside download, which
 /// keeps it on the phone. Asked for 2026-11-11 (「建议图片和文件支持ios分享功能」, then Android's too).
@@ -3082,6 +3096,7 @@ pub fn shares_out() -> Bool {
 /// told of (as Viewer::ask_install's, then handed on as it comes: share_after); 本机没有可打开此文件的应用 when
 /// nothing takes it.
 pub fn Viewer::ask_share(self : Viewer) -> Unit {
+  if self.view_only_refused() { return }
   match self.whole_here() {
     Some(b) => {
       let (name, mime) = self.export_file()
@@ -3121,6 +3136,7 @@ pub fn Viewer::request_whole(self : Viewer) -> Unit {
 ///|
 /// 复制: put the whole image on the clipboard, or fetch the whole image first while a preview shows.
 pub fn Viewer::ask_copy(self : Viewer) -> Bool {
+  if self.view_only_refused() { return false }
   match self.whole_here() {
     Some(b) => {
       let side = self.copy_natural_side()
@@ -3188,6 +3204,7 @@ pub fn Viewer::marks_finish_came(self : Viewer) -> Unit {
 /// 下载 pressed on a node of the window's tree (a tab's tools beside a chat: viewer_tab.mbt), outside any build: as
 /// Viewer::ask_save, what is here handed to the host at once (keep_now).
 pub fn Viewer::save_now(self : Viewer) -> Unit {
+  if self.view_only_refused() { return }
   self.bytes.get() |> ignore
   match self.whole_here() {
     Some(b) => {
@@ -3289,6 +3306,8 @@ pub fn Viewer::shown_picture(self : Viewer, c : ui::Ctx, src : Source, r : (Doub
 /// The picture's own menu at (`x`, `y`).
 /// (a handler's: what it does is asked of the host as its item is chosen)
 fn Viewer::picture_menu_at(self : Viewer, x : Double, y : Double) -> Unit {
+  // (every row of it is a way out)
+  if signals::untracked(fn() { self.view_only() }) { return }
   let (label, glyph) = sf::picture_out_way()
   let out = fn() {
     if sf::picture_to_album() {

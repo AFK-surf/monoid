@@ -950,7 +950,7 @@ fn ClientCore::push_registered_k(
       Some(base_codec::Json::Str(l)) => l == code
       _ => false
     }
-    if !same_lang || base_codec::json_stringify(was_shows) != base_codec::json_stringify(shows) {
+    if !same_lang || !base_codec::json_stringify_equal(was_shows, shows) {
       with.clear()
     }
     let reg = match registration {

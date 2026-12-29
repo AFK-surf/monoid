@@ -290,6 +290,7 @@ describe("a call reads no more as the rows of others grow", () => {
   test("an L4ES authorization begun: those run out dropped", (t) => flat(t.name, {
     others: [["l4es_grants (state, workspace, sub, url, verifier, expires_at)", `'b' || i, 'b' || i, 'cat', 'https://l4es.example.test', 'v', ${now} + 600`]],
     own: [
+      ["UPDATE workspaces SET l4es_enabled = 1 WHERE id = 'w'"],
       ["DELETE FROM l4es_grants WHERE workspace = 'w'"],
       ["INSERT INTO l4es_grants (state, workspace, sub, url, verifier, expires_at) VALUES ('over', 'w', 'ann', 'https://l4es.example.test', 'v', ?), ('open', 'w', 'ann', 'https://l4es.example.test', 'v', ?)", now, now + 1],
     ],
@@ -303,6 +304,7 @@ describe("a call reads no more as the rows of others grow", () => {
   test("an L4ES authorization come back: taken, those run out dropped", (t) => flat(t.name, {
     others: [["l4es_grants (state, workspace, sub, url, verifier, expires_at)", `'t' || i, 't' || i, 'cat', 'https://l4es.example.test', 'v', ${now} + 600`]],
     own: [
+      ["UPDATE workspaces SET l4es_enabled = 1 WHERE id = 'w'"],
       ["DELETE FROM l4es_grants WHERE workspace = 'w'"],
       ["INSERT INTO l4es_grants (state, workspace, sub, url, verifier, expires_at) VALUES ('over', 'w', 'ann', 'https://l4es.example.test', 'v', ?), ('open', 'w', 'ann', 'https://l4es.example.test', 'v', ?), ('back', 'w', 'ann', 'https://l4es.example.test', 'mine', ?)", now, now + 1, now + 1],
     ],

@@ -847,3 +847,205 @@ test("L4ES calls reject JSON redirects, accept empty JSON 204/401 replies, and r
   const okRes = await owner("DELETE", `${root}/serverless-stations/${managed.id}`);
   assert.equal(okRes.status, 200);
 });
+
+test("L4ES admission gates ordinary personal workspaces while protecting admin-created, allowlisted, and existing bound workspaces", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const aliceTokens = await h.login("alice");
+  const admin = h.as(aliceTokens, "admin");
+  const alice = h.as(aliceTokens);
+  const bobTokens = await h.login("bob");
+  const bob = h.as(bobTokens);
+  const carolTokens = await h.login("carol");
+  const carol = h.as(carolTokens);
+
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "allowlist", url: "wss://hub.example.test/" })).status, 200);
+  const image = { file: `l4es/monoid-station-${"a".repeat(64)}.erofs.zst`, sha256: "a".repeat(64), verity: { root_hash: "b".repeat(64), salt: "c".repeat(64), data_blocks: 289100 } };
+  const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+  await bucket.put("l4es/monoid-station.json", JSON.stringify(image));
+
+  // Platform admin's workspace defaults to l4es_allowed: true.
+  const adminWs = ((await (await alice("POST", "/v1/workspaces", { name: "Admin WS" })).json()) as { id: string }).id;
+  assert.equal(((await (await alice("GET", `/v1/workspaces/${adminWs}`)).json()) as { l4es_allowed?: true }).l4es_allowed, true);
+
+  // Ordinary personal workspace (bob, non-admin) has no l4es_allowed and is rejected with 403 l4es_not_enabled without unlocking Hub.
+  const bobWs = ((await (await bob("POST", "/v1/workspaces", { name: "Bob Personal" })).json()) as { id: string }).id;
+  assert.equal((await bob("POST", `/v1/workspaces/${bobWs}/members`, { emails: ["carol@example.test"], role: "member" })).status, 200);
+  const bobRoot = `/v1/workspaces/${bobWs}`;
+  assert.equal("l4es_allowed" in ((await (await bob("GET", bobRoot)).json()) as object), false);
+  for (const [path, body] of [
+    ["/l4es/connect", undefined],
+    ["/serverless-stations", { size: "standard" }],
+  ] as const) {
+    const r = await bob("POST", bobRoot + path, body);
+    assert.equal(r.status, 403, path);
+    assert.deepEqual(await r.json(), { error: "l4es_not_enabled" }, path);
+  }
+  const adminWsBefore = (((await (await admin("GET", "/v1/admin/workspaces")).json()) as { workspaces: Array<{ id: string; hub_enabled: boolean; l4es_enabled: boolean }> }).workspaces).find((w) => w.id === bobWs)!;
+  assert.equal(adminWsBefore.hub_enabled, false);
+  assert.equal(adminWsBefore.l4es_enabled, false);
+
+  // Admin rejects non-boolean body on /l4es.
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${bobWs}/l4es`, { enabled: "yes" })).status, 400);
+
+  // Admin enables allowlist -> manager immediately sees l4es_allowed: true, member never does.
+  const enableRes = await admin("POST", `/v1/admin/workspaces/${bobWs}/l4es`, { enabled: true });
+  assert.equal(enableRes.status, 200);
+  assert.deepEqual(await enableRes.json(), { id: bobWs, l4es_enabled: true });
+  assert.equal(((await (await bob("GET", bobRoot)).json()) as { l4es_allowed?: true }).l4es_allowed, true);
+  assert.equal("l4es_allowed" in ((await (await carol("GET", bobRoot)).json()) as object), false);
+  const adminWsOn = (((await (await admin("GET", "/v1/admin/workspaces")).json()) as { workspaces: Array<{ id: string; l4es_enabled: boolean }> }).workspaces).find((w) => w.id === bobWs)!;
+  assert.equal(adminWsOn.l4es_enabled, true);
+
+  // Revoking allowlist mid-OAuth blocks /l4es/finish with 403 l4es_not_enabled.
+  l4es.state.code = "the-code";
+  const midBegun = await bob("POST", bobRoot + "/l4es/connect");
+  assert.equal(midBegun.status, 200);
+  const midState = new URL((await midBegun.json() as { authorize_url: string }).authorize_url).searchParams.get("state")!;
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${bobWs}/l4es`, { enabled: false })).status, 200);
+  const midFinish = await bob("POST", bobRoot + "/l4es/finish", { code: "the-code", state: midState });
+  assert.equal(midFinish.status, 403);
+  assert.deepEqual(await midFinish.json(), { error: "l4es_not_enabled" });
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${bobWs}/l4es`, { enabled: true })).status, 200);
+
+  // Connect and create a serverless station while allowlisted.
+  await authorize(h, bob, bobRoot, l4es, (state) => ({ code: "the-code", state }));
+  const madeRes = await bob("POST", bobRoot + "/serverless-stations", { size: "standard" });
+  assert.equal(madeRes.status, 200);
+  const { managed } = (await madeRes.json()) as { managed: { id: string } };
+
+  // Turn allowlist off: existing binding + managed station keep l4es_allowed: true and management/delete/disconnect still work.
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${bobWs}/l4es`, { enabled: false })).status, 200);
+  assert.equal(((await (await bob("GET", bobRoot)).json()) as { l4es_allowed?: true }).l4es_allowed, true);
+  assert.equal((await bob("DELETE", `${bobRoot}/serverless-stations/${managed.id}`)).status, 200);
+  // Still bound to workspace_l4es -> still allowed.
+  assert.equal(((await (await bob("GET", bobRoot)).json()) as { l4es_allowed?: true }).l4es_allowed, true);
+  assert.equal((await bob("DELETE", bobRoot + "/l4es")).status, 200);
+  // Once completely disconnected and with no managed stations -> l4es_allowed disappears and new connects are rejected again.
+  assert.equal("l4es_allowed" in ((await (await bob("GET", bobRoot)).json()) as object), false);
+  const afterDisconnect = await bob("POST", bobRoot + "/l4es/connect");
+  assert.equal(afterDisconnect.status, 403);
+  assert.deepEqual(await afterDisconnect.json(), { error: "l4es_not_enabled" });
+
+  // Setting enterprise dual limits enables l4es_allowed live; resetting them disables it again.
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${bobWs}/limits`, { members: 12, stations: 6 })).status, 200);
+  assert.equal(((await (await bob("GET", bobRoot)).json()) as { l4es_allowed?: true }).l4es_allowed, true);
+  assert.equal((await bob("POST", bobRoot + "/l4es/connect")).status, 200);
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${bobWs}/limits`, { reset: true })).status, 200);
+  assert.equal("l4es_allowed" in ((await (await bob("GET", bobRoot)).json()) as object), false);
+  const afterReset = await bob("POST", bobRoot + "/l4es/connect");
+  assert.equal(afterReset.status, 403);
+  assert.deepEqual(await afterReset.json(), { error: "l4es_not_enabled" });
+});
+
+test("deleting the last managed record in mode=all pushes live Hub removal to online member and station", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const aliceTokens = await h.login("alice");
+  const admin = h.as(aliceTokens, "admin");
+  const bobTokens = await h.login("bob");
+  const bob = h.as(bobTokens);
+  const hubUrl = "wss://hub.example.test/v1/hub/ws";
+  assert.equal((await admin("POST", "/v1/admin/hub", { url: "https://hub.example.test", mode: "all" })).status, 200);
+
+  // Publish the station image so serverless-stations POST proceeds to L4ES.
+  const image = { file: `l4es/monoid-station-${"a".repeat(64)}.erofs.zst`, sha256: "a".repeat(64), verity: { root_hash: "b".repeat(64), salt: "c".repeat(64), data_blocks: 289100 } };
+  const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+  await bucket.put("l4es/monoid-station.json", JSON.stringify(image));
+
+  // Ordinary personal workspace (no enterprise limits, bob is not a platform admin).
+  const bobWs = ((await (await bob("POST", "/v1/workspaces", { name: "Bob Live Push" })).json()) as { id: string }).id;
+  const bobRoot = `/v1/workspaces/${bobWs}`;
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${bobWs}/l4es`, { enabled: true })).status, 200);
+
+  // Enroll an ordinary full BYOD station.
+  const enr = (await (await bob("POST", `${bobRoot}/enrollments`, { name: "byod-st" })).json()) as { token: string };
+  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const stId = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+  const sign = async (msg: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(msg)));
+  const enrollSig = await sign(`stillfail-station-enroll-v1:${h.origin}:${enr.token}:${stId}`);
+  assert.equal((await h.fetch("/v1/stations/enroll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: enr.token, station: stId, signature: enrollSig, version: "0.5.0" }),
+  })).status, 200);
+
+  // Bind L4ES and leave one failed (unenrolled) managed_stations record.
+  l4es.state.code = "the-code";
+  await authorize(h, bob, bobRoot, l4es, (state) => ({ code: "the-code", state }));
+  l4es.state.create = { status: 500, body: '{"error":"database timeout"}' };
+  assert.equal((await bob("POST", `${bobRoot}/serverless-stations`, { size: "standard" })).status, 502);
+  const kept = ((await (await bob("GET", bobRoot)).json()) as { managed: { id: string; failed?: true }[] }).managed;
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0]!.failed, true);
+
+  // Clear explicit hub_enabled so Hub eligibility rests solely on the managed_stations row.
+  const dir = await h.object("DIRECTORY", "primary");
+  await dir.sqlRun("UPDATE workspaces SET hub_enabled = NULL WHERE id = ?", bobWs);
+
+  // Connect online full station WS and online member event stream WS.
+  const ts = h.now();
+  const stRes = await h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": stId,
+      "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": await sign(`stillfail-station-connect-v1:${h.origin}:${stId}:${ts}`),
+      "x-stillfail-version": "0.5.0",
+    },
+  });
+  assert.equal(stRes.status, 101);
+  const stationWs = stRes.webSocket!;
+  const stateFrames: Array<{ type?: string; hub?: { url: string; workspaces: string[] } }> = [];
+  stationWs.addEventListener("message", (ev) => {
+    try {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.type === "state") stateFrames.push(msg);
+    } catch {}
+  });
+  stationWs.accept();
+  t.after(() => stationWs.close());
+
+  const evRes = await h.fetch("/v1/events", {
+    headers: {
+      upgrade: "websocket",
+      "sec-websocket-protocol": `stillfail-events, stillfail-token.${bobTokens.access_token}`,
+    },
+  });
+  assert.equal(evRes.status, 101);
+  const bobWsSocket = evRes.webSocket!;
+  const bobEvents: Array<{ type?: string }> = [];
+  bobWsSocket.addEventListener("message", (ev) => {
+    try {
+      const msg = JSON.parse(String(ev.data));
+      bobEvents.push(msg);
+    } catch {}
+  });
+  bobWsSocket.accept();
+  t.after(() => bobWsSocket.close());
+
+  await h.settled();
+  await h.heard(stationWs);
+  await h.heard(bobWsSocket);
+  assert.deepEqual(stateFrames.at(-1)?.hub?.workspaces, [bobWs]);
+  const meBefore = (await (await bob("GET", "/v1/me")).json()) as { workspaces: Array<{ id: string; hub_url?: string }> };
+  assert.equal(meBefore.workspaces.find((w) => w.id === bobWs)?.hub_url, hubUrl);
+
+  // Deleting the last managed_stations row via the real DELETE endpoint drops Hub and pushes both sockets live.
+  const stateCountBefore = stateFrames.length;
+  const wsEventsBefore = bobEvents.filter((e) => e.type === "workspaces").length;
+  assert.equal((await bob("DELETE", `${bobRoot}/serverless-stations/${kept[0]!.id}`)).status, 200);
+  await h.settled();
+  await h.heard(stationWs);
+  await h.heard(bobWsSocket);
+
+  const newStates = stateFrames.slice(stateCountBefore);
+  assert.ok(newStates.length >= 1, "online station must receive a new state frame");
+  assert.equal(newStates.at(-1)?.hub, undefined, "new state frame must drop Hub routing for the workspace");
+  const wsEventsAfter = bobEvents.filter((e) => e.type === "workspaces").length;
+  assert.ok(wsEventsAfter > wsEventsBefore, "online member must receive a workspaces list push");
+  const meAfter = (await (await bob("GET", "/v1/me")).json()) as { workspaces: Array<{ id: string; hub_url?: string }> };
+  assert.equal(meAfter.workspaces.find((w) => w.id === bobWs)?.hub_url, undefined);
+});

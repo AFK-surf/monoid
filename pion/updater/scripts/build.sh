@@ -115,7 +115,7 @@ case "$target" in
   linux-x64)
     qbe_target="amd64_sysv"
     if [ "${UPDATER_HOST_CC:-0}" = "1" ] && [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]; then
-      cc=(cc)
+      cc=(cc -march=x86-64)
       cc_extra=(-ffunction-sections -fdata-sections)
     else
       zig_exe="$(ensure_zig)"
@@ -151,27 +151,23 @@ case "$target" in
     ;;
 esac
 
-cat > "$work/target-cc.sh" <<EOF
-#!/bin/sh
-exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
-EOF
-
-# The CC wrapper hides Zig from pionc. Use its archiver to index ARM64 COFF before pionc checks the archive.
-if [ "$target" = win32-arm64 ]; then export AR="${cc[0]}"; fi
-sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/target-cc.sh" \
-  "$PIONC" build --release --target "$qbe_target" \
-  --emit-staticlib "$work/libupdater_cli.a" \
-  "$UPDATER_DIR/packages/updater_cli"
-
 rt_extra=()
 if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then
   rt_extra+=('-D__builtin_cpu_supports(x)=0')
 fi
 
-"${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" \
+"${cc[@]}" -std=c11 -g0 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" \
   -DPION_RT_WITH_MATH -DPION_RT_WITH_BUDGET_STUB -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 
-# The archive also carries `updater_sys`'s natives (its pion.toml's `c_sources`), compiled by the same `target-cc.sh`.
+cat > "$work/cc.sh" <<EOF
+#!/bin/sh
+exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
+EOF
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --build-staticlib "$target" "$qbe_target" \
+  "$work/libupdater_cli.a" "$UPDATER_DIR/packages/updater_cli" "${cc_extra[*]}" "${cc[@]}"
+if [ "$target" = linux-x64 ] && [ "${cc[1]:-}" = cc ]; then libs+=("$work/provenance.o" -Wl,-u,pion_prov_anchor); fi
+
+# The archive also carries `updater_sys`'s natives (its pion.toml's `c_sources`), compiled with the same target flags.
 objs=("$work/libupdater_cli.a" "$work/pion_rt.o")
 
 case "$target" in win32-*) is_win=1 ;; *) is_win=0 ;; esac
@@ -222,4 +218,5 @@ if [ "$is_win" = 1 ]; then
     exit 1
   }
 fi
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --verify-staticlib "$target" "$out" "${objs[@]}"
 echo "$out"

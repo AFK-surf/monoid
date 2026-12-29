@@ -364,6 +364,8 @@ fn run_runtime(h : RuntimePlugin, op : Int, ctx : Ctx, req : proto::Json) -> pro
 pub struct Plugin {
   pub sched : Option[SchedPlugin]
   pub ui : Option[UiPlugin]
+  /// Handles `OP_UI_DATA` for a `views.chat_list` view (`with_ui_data`).
+  pub ui_data : Option[(Ctx, proto::Json) -> proto::InvokeResult]
   pub tool : Option[ToolPlugin]
   pub connect : Option[ConnectPlugin]
   pub hook : Option[HookPlugin]
@@ -384,6 +386,7 @@ pub fn Plugin::new() -> Plugin {
   Plugin::{
     sched: None,
     ui: None,
+    ui_data: None,
     tool: None,
     connect: None,
     hook: None,
@@ -405,6 +408,11 @@ pub fn Plugin::with_sched(self : Plugin, h : SchedPlugin) -> Plugin {
 
 pub fn Plugin::with_ui(self : Plugin, h : UiPlugin) -> Plugin {
   Plugin::{ ..self, ui: Some(h) }
+}
+
+/// Registers the `OP_UI_DATA` handler for a `views.chat_list` view.
+pub fn Plugin::with_ui_data(self : Plugin, f : (Ctx, proto::Json) -> proto::InvokeResult) -> Plugin {
+  Plugin::{ ..self, ui_data: Some(f) }
 }
 
 /// The long lists right under its view's state are handed to the view as text (`proto::Json::Kept`): for one whose state is
@@ -685,6 +693,11 @@ pub fn Plugin::dispatch(self : Plugin, op : Int, req : proto::Json) -> proto::In
           (h.init)(ctx)
         } else if op == proto::OP_UI_EVENT {
           (h.event)(ctx, proto::jget(req, "event").unwrap_or(proto::Json::Null))
+        } else if op == proto::OP_UI_DATA {
+          match self.ui_data {
+            Some(f) => f(ctx, req)
+            None => unsupported(op)
+          }
         } else {
           (h.rpc_reply)(ctx, proto::jget(req, "reply").unwrap_or(proto::Json::Null))
         },
@@ -761,9 +774,16 @@ pub fn Plugin::handle(self : Plugin, op : Int, req_text : String) -> String {
       None => proto::result_text(unsupported(op))
     }
   }
+  // Enforce OP_UI_DATA byte-size ceiling before parsing so oversized payloads fail in O(1),
+  // then pre-scan top-level `chats` before AST allocation while honoring `lists_as_text`.
+  if op == proto::OP_UI_DATA && req_text.length() > proto::CHAT_LIST_WINDOW_MAX_BYTES {
+    return proto::result_text(err("payload_too_large", "OP_UI_DATA payload exceeds CHAT_LIST_WINDOW_MAX_BYTES"))
+  }
   let text = if req_text.length() == 0 { "{}" } else { req_text }
   let parsed = if proto::op_class(op) is proto::OpClass::Sched {
     proto::parse_json_memo(text, SCHED_MEMO)
+  } else if op == proto::OP_UI_DATA {
+    proto::parse_json_bounded_array_kept(text, "chats", proto::CHAT_LIST_WINDOW_MAX_CHATS, self.lists_as_text)
   } else if self.lists_as_text && (proto::op_class(op) is proto::OpClass::Ui || proto::op_class(op) is proto::OpClass::Async) {
     // (a view that said so reads its lists as it asks for them. No other surface's request is read so. A resumed step does not say whose it is before it is read, but nothing of another surface's is kept in it: its
     // own `state` is a string, and a `view` is told by a view's host alone)
@@ -773,7 +793,15 @@ pub fn Plugin::handle(self : Plugin, op : Int, req_text : String) -> String {
   }
   let req = match parsed {
     Ok(j) => j
-    Err(e) => return proto::result_text(err("bad_request", e))
+    Err(e) =>
+    if op == proto::OP_UI_DATA && e.starts_with("array_too_large") {
+      return proto::result_text(err("payload_too_large", "OP_UI_DATA chats exceed CHAT_LIST_WINDOW_MAX_CHATS"))
+    } else {
+      return proto::result_text(err("bad_request", e))
+    }
+  }
+  if op == proto::OP_UI_DATA && proto::jarr(req, "chats").length() > proto::CHAT_LIST_WINDOW_MAX_CHATS {
+    return proto::result_text(err("payload_too_large", "OP_UI_DATA chats exceed CHAT_LIST_WINDOW_MAX_CHATS"))
   }
   match (proto::op_class(op), self.sched) {
     (proto::OpClass::Sched, Some(h)) => sched_answer_text(h, op, req)

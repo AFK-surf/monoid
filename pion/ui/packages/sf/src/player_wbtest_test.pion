@@ -39,6 +39,7 @@ fn film(name : String, kind? : String, facts? : FileFacts) -> ViewerFile {
     place: fn() { .NeverLeft },
     keep_place: fn(_, _) { },
     save: fn() { },
+    saves: true,
     facts: facts,
   }
 }

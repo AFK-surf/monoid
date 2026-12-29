@@ -264,6 +264,22 @@ fn dcu_select_prepared_mark(
   Ok(Some(plan))
 }
 
+fn dcu_delete_retry_skip_reason(
+  contended : Bool,
+  warm : DeleteWarmup,
+  cat : Catalog,
+  attempt : Int,
+) -> Option[(String, Bool)] {
+  let stale_pw = catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN
+  if (contended && warm.prewrite_aborted) || stale_pw {
+    return Some((if stale_pw { "prewrite_stale" } else { "prewrite_aborted" }, true))
+  }
+  if contended && attempt < 2 && (warm.prepared.is_some() || warm.prewritten_root.is_some()) {
+    return Some((if warm.prepared.is_some() { "prepared_contended" } else { "root_contended" }, false))
+  }
+  None
+}
+
 fn dcu_apply_prepared_mark(cat : Catalog, plan : DeletePreparedMark) -> Unit {
   for p in plan.dirty_pages.keys() {
     let _ = cat.shared_leaves.remove(p)

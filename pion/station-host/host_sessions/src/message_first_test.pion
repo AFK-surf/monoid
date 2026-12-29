@@ -428,7 +428,7 @@ test "message first: one refused moves nothing and takes nothing from one taken 
 test "message first: what speaks for the turn is left alone in the station's own lists, never in plugins' or a server's" (w : World) {
   let dir = mf_dir(w, "{\"profiles\":[]}")
   let owner = wt_test_owner(dir)
-  let _ = mf_running(owner, "claude")
+  let run = mf_running(owner, "claude")
   let none = base_codec::json_obj([])
   for name in ["chat_post", "chat_state", "station_move"] {
     for c in [("", false), ("core", false), ("plugins", true), ("x:other", true)] {
@@ -440,5 +440,6 @@ test "message first: what speaks for the turn is left alone in the station's own
       }
     }
   }
+  debug_assert(run.queue.asked == 48L && owner.failover.turn_ends.calls == 48L, "each counted (turn_order.pion): " + run.queue.asked.to_string())
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

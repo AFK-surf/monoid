@@ -56,6 +56,7 @@ fn pane_gate_node(g : view::View, src : sfbase::Source, tips : sf::TipLayer) -> 
     let core = sfbase::settings_core(src, w)
     let here = fn() { settings::here_of(core, w.id, w.name) }
     let content = match gate {
+      Some((_, sfbase::PaneGate::Device)) => sfpages::device_access_node(p, core, here(), clear=fn() { sf::wide_bar_h() + sf::window_keys_bar_over_now() })
       Some((_, sfbase::PaneGate::Lock)) => sfpages::lock_wait_node(p, core, here())
       Some((_, sfbase::PaneGate::NoStation)) => sfpages::first_station_gate_node(p, core, here, clear=fn() { if sf::native_on() { sf::wide_bar_h() + sf::window_keys_bar_over_now() } else { sf::wide_bar_h() + sf::window_keys_bar_over_now() + 16.0 } })
       _ => return

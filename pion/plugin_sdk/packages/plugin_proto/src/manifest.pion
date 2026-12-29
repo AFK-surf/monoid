@@ -53,7 +53,9 @@ pub let MAX_CONCURRENT_OPS : Int64 = 16L
 pub let DEFAULT_CONCURRENT_OPS : Int64 = 4L
 pub let MAX_KV_BYTES : Int64 = 16777216L
 
-pub let VIEW_SLOTS : ImmArray[String] = ["message_card", "sidebar_applet", "main_page", "settings_panel"]
+pub let VIEW_SLOTS : ImmArray[String] = ["message_card", "sidebar_applet", "main_page", "chat_list", "settings_panel"]
+/// Host actions a view may request via `capabilities.uiActions` and `Effect::UiAction`.
+pub let UI_ACTIONS : ImmArray[String] = ["chat.open", "chat.archive", "chat.new", "chat.pin", "chat.mark_read", "chat.set_tags"]
 /// Built-in rail icon names a plugin view may declare (`ViewContrib.icon`).
 pub let VIEW_ICONS : ImmArray[String] = [
   "boxes", "chart", "watch", "terminal", "folder", "file", "monitor", "server", "plug", "quota", "star", "bell", "list",
@@ -63,7 +65,7 @@ pub let UI_FILE_EXTS : ImmArray[String] = [".html", ".htm", ".md", ".markdown", 
 pub let HOOK_EVENTS : ImmArray[String] = [
   "chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered",
 ]
-pub let WORKSPACE_READ : ImmArray[String] = ["projects", "chats.meta", "members.public", "stations.meta"]
+pub let WORKSPACE_READ : ImmArray[String] = ["projects", "chats.meta", "chats.title", "members.public", "stations.meta"]
 pub let PROVIDER_KINDS : ImmArray[String] = ["credentials", "signal", "stt", "runtime"]
 /// How a runtime provider talks to its external agent process (`stdio` subprocess or `http_sse` HTTP stream).
 pub let RUNTIME_TRANSPORTS : ImmArray[String] = ["stdio", "http_sse"]
@@ -249,6 +251,7 @@ pub struct Capabilities {
   pub identity_claim : Bool
   pub ui_services : Array[UiServiceTarget]
   pub ui_files : Array[UiFileTarget]
+  pub ui_actions : Array[String]
 }
 
 pub struct Limits {
@@ -820,7 +823,7 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
             v.add(p + ".slot", "invalid", "unknown slot `" + slot + "`")
           }
           let id = opt_str(v, x, "id", p, "")
-          if (slot == "sidebar_applet" || slot == "main_page") && id.length() == 0 {
+          if (slot == "sidebar_applet" || slot == "main_page" || slot == "chat_list") && id.length() == 0 {
             v.add(p + ".id", "missing", "a " + slot + " view names its id")
           } else if id.length() > 0 && !is_ident(id) {
             v.add(p + ".id", "invalid", "must match [a-z][a-z0-9_]{0,63}")
@@ -1222,6 +1225,7 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     identity_claim: false,
     ui_services: [],
     ui_files: [],
+    ui_actions: [],
   }
   let c = match j {
     None => return none
@@ -1232,7 +1236,7 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     v,
     c,
     path,
-    ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim", "uiServices", "uiFiles"],
+    ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim", "uiServices", "uiFiles", "uiActions"],
   ) {
     return none
   }
@@ -1432,7 +1436,31 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     Some(_) => v.add("capabilities.uiFiles", "type", "must be an array")
     None => ()
   }
-  Capabilities::{ http, ws, kv, secrets, workspace_read, sched_signal_prefix, identity_claim, ui_services, ui_files }
+  let ui_actions : Array[String] = []
+  match jget(c, "uiActions") {
+    Some(Json::Arr(all)) => {
+      let xs = capped(v, all, "capabilities.uiActions", 16)
+      let seen : Map[String, Bool] = Map::new()
+      for i, x in xs {
+        let p = "capabilities.uiActions[" + i.to_string() + "]"
+        match x {
+          Json::Str(act) =>
+          if !contains_str(UI_ACTIONS, act) {
+            v.add(p, "invalid", "unknown ui action `" + act + "`")
+          } else if seen.get(act).is_some() {
+            v.add(p, "duplicate", "duplicate ui action `" + act + "`")
+          } else {
+            seen.set(act, true)
+            ui_actions.push(act)
+          }
+          _ => v.add(p, "type", "must be a string")
+        }
+      }
+    }
+    Some(_) => v.add("capabilities.uiActions", "type", "must be an array")
+    None => ()
+  }
+  Capabilities::{ http, ws, kv, secrets, workspace_read, sched_signal_prefix, identity_claim, ui_services, ui_files, ui_actions }
 }
 
 fn host_reachable(http : NetCap, ws : NetCap, host : String) -> Bool {
@@ -1611,6 +1639,9 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
       let p = if capabilities.ui_services.length() > 0 { "capabilities.uiServices" } else { "capabilities.uiFiles" }
       v.add(p, "unused", "host-mediated service/file embeds require a `main_page` view")
     }
+  }
+  if capabilities.ui_actions.length() > 0 && unknown_points.length() == 0 && contributes.views.length() == 0 {
+    v.add("capabilities.uiActions", "unused", "ui actions require a view")
   }
   let m = Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions, unknown_points }
   match contributes.sched {

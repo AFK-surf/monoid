@@ -153,6 +153,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   for (const column of ["max_members INTEGER", "max_stations INTEGER", "hub_enabled INTEGER", "ui_config TEXT", "operator_provision INTEGER", "transport_mode TEXT"]) {
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
+  if (!marked.has("l4es_enabled")) db.run("ALTER TABLE workspaces ADD COLUMN l4es_enabled INTEGER");
   db.ctx.storage.sql.exec(`
     CREATE TABLE IF NOT EXISTS hub_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),

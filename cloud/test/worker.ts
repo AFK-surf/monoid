@@ -6,6 +6,7 @@ import { NO_CLOUD_ENTERPRISE, type CredentialDeviceContext, type DirectoryEnterp
 import { DurableObject } from "cloudflare:workers";
 import * as productionEntry from "../src/index";
 import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, Pairing as ProductionPairing, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
+import { resetAfkCacheForTests } from "../src/afk";
 import { forgetChangelogFixes } from "../src/admin-isolate";
 import { resetNotedForTests } from "../src/admin-noted";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
@@ -2102,6 +2103,7 @@ export default {
       socketsAt("objects");
       forgetEdgeChangelog();
       forgetChangelogFixes();
+      resetAfkCacheForTests();
       resetNotedForTests();
       if (defaultCache && cachedDefaultUrls.size > 0) {
         const urls = [...cachedDefaultUrls];

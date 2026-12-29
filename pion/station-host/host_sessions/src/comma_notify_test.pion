@@ -72,6 +72,61 @@ test "comma-notify: a station down past its tries is told any chat alone, round 
   nt_is(nt_tell(tr, cur, [6], false, both, []), ["off=[6]", "ok=[6]"], "then by key again")
 }
 
+test "comma-notify: a station asleep is asked once a telling and never tried again; owed any chat, it reads whole once it is back" {
+  let tr = PeerNotifyTracker::new()
+  let cur = AtomicInt::new(0)
+  // One telling of `ts`: `asleep` did not take it and is marked asleep, `off` did not take it either, `ok` did.
+  let tell = fn(ts : Array[Int], asleep : Bool) -> (Array[String], Int) {
+    let sent : Array[String] = []
+    let mut waits = 0
+    notify_round(
+      tr,
+      ["ws"],
+      nt_deltas(ts, false),
+      cur,
+      cur.fetch_add(1) + 1,
+      [1L, 2L],
+      fn(_ws : String) -> Option[Array[String]] { Some(["asleep", "off", "ok"]) },
+      notify_message,
+      fn(targets : Array[NotifyTarget]) -> Array[Bool] {
+        let took : Array[Bool] = []
+        for t in targets {
+          sent.push(t.peer + "=" + nt_said(t.msg))
+          if asleep && t.peer == "asleep" { t.asleep = true }
+          took.push(t.peer == "ok" || (!asleep && t.peer == "asleep"))
+        }
+        took
+      },
+      fn(_ms : Int64) -> Bool { waits += 1; true },
+    )
+    (sent, waits)
+  }
+  let (sent, waits) = tell([1], true)
+  nt_is(sent, ["asleep=[1]", "off=[1]", "ok=[1]", "off=[1]", "off=[1]"], "the station asleep asked once; the one down, until its tries were spent")
+  debug_assert(waits == 2, "the tries of the station down alone are waited for")
+  let (sent, _) = tell([2], true)
+  debug_assert(sent.contains("asleep=any") && !sent.contains("asleep=[2]"), "still asleep: any chat, as one whose tries were spent")
+  let mut asked = 0
+  for g in sent { if g.starts_with("asleep=") { asked += 1 } }
+  debug_assert(asked == 1, "asked once a telling while asleep, " + asked.to_string() + " times")
+  // A telling where every station that did not take it is asleep waits for nothing.
+  let alone = PeerNotifyTracker::new()
+  let mut slept = 0
+  notify_round(
+    alone, ["ws"], nt_deltas([7], false), cur, cur.fetch_add(1) + 1, [1L, 2L],
+    fn(_ws : String) -> Option[Array[String]] { Some(["asleep"]) },
+    notify_message,
+    fn(targets : Array[NotifyTarget]) -> Array[Bool] { for t in targets { t.asleep = true }; [false] },
+    fn(_ms : Int64) -> Bool { slept += 1; true },
+  )
+  debug_assert(slept == 0 && alone.owed("ws", "asleep") is Some(_), "no wait, and the station asleep is owed")
+  // Awake again: any chat once, then by key.
+  let (sent, _) = tell([3], false)
+  debug_assert(sent.contains("asleep=any"), "back: any chat once")
+  let (sent, _) = tell([4], false)
+  debug_assert(sent.contains("asleep=[4]"), "then by key again")
+}
+
 test "comma-notify: a station that took a telling is not told it again when a newer one takes over while another is still hung" {
   let tr = PeerNotifyTracker::new()
   let cur = AtomicInt::new(0)

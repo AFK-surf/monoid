@@ -94,6 +94,7 @@ case "$target" in
     if [ "$target" = "linux-x64" ]; then qbe_target="amd64_sysv"; else qbe_target="arm64"; fi
     if [ "${LAUNCHER_HOST_CC:-0}" = "1" ] && [ "$target" = "$default_target" ]; then
       cc=(cc)
+      if [ "$target" = linux-x64 ]; then cc+=(-march=x86-64); fi
       cc_extra=(-ffunction-sections -fdata-sections)
     else
       zig="$(ensure_zig)" || exit 1
@@ -121,18 +122,18 @@ esac
 
 # pionc compiles the target's C adapter with this compiler into the static library; the runtime
 # is compiled here for the target (the toolchain's libpionrt.a is the build machine's).
+rt_extra=()
+if [[ "$target" == linux-* ]]; then rt_extra+=(-Dmmap=sf_mmap); fi
+if [ "$target" = "linux-x64" ] || [ "$target" = win32-x64 ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
+"${cc[@]}" -std=c11 -g0 "${LAUNCHER_OPT:--Os}" "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -DPION_RT_WITH_BUDGET_STUB -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+
 cat > "$work/cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@" "${LAUNCHER_OPT:--Os}"
 EOF
-# The CC wrapper hides Zig from pionc. Use its archiver to index ARM64 COFF before pionc checks the archive.
-if [ "$target" = win32-arm64 ]; then export AR="${cc[0]}"; fi
-sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" \
-  "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/liblauncher.a" "$LAUNCHER_DIR/launcher"
-rt_extra=()
-if [[ "$target" == linux-* ]]; then rt_extra+=(-Dmmap=sf_mmap); fi
-if [ "$target" = "linux-x64" ] || [ "$target" = win32-x64 ]; then rt_extra+=('-D__builtin_cpu_supports(x)=0'); fi
-"${cc[@]}" -std=c11 "${LAUNCHER_OPT:--Os}" "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -DPION_RT_WITH_BUDGET_STUB -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --build-staticlib "$target" "$qbe_target" \
+  "$work/liblauncher.a" "$LAUNCHER_DIR/launcher" "${cc_extra[*]} ${LAUNCHER_OPT:--Os}" "${cc[@]}"
+if [ "$target" = linux-x64 ] && [ "${cc[1]:-}" = cc ]; then libs+=("$work/provenance.o" -Wl,-u,pion_prov_anchor); fi
 mkdir -p "$(dirname "$out")"
 "${cc[@]}" "${LAUNCHER_OPT:--Os}" "${cc_extra[@]}" -o "$out" "$work/liblauncher.a" "$work/pion_rt.o" "${libs[@]}"
 if [ "$target" = "darwin-arm64" ]; then
@@ -198,4 +199,5 @@ PYTHON
     fi
     ;;
 esac
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --verify-staticlib "$target" "$out" "$work/liblauncher.a" "$work/pion_rt.o"
 echo "$out"
