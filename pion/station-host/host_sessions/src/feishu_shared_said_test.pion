@@ -1,5 +1,5 @@
 // What a Feishu connect's row says of being shared (`feishu_shared_said`), which an app offers its switch by: said off
-// too where the workspace's organization keeps each conversation to its own Feishu, and nothing added anywhere else.
+// too where the workspace's organization keeps each conversation to its own Feishu, and nothing of it anywhere else.
 
 import "base_codec"
 
@@ -13,13 +13,31 @@ fn fss_said(row : Array[(String, base_codec::Json)]) -> String {
 
 test "feishu shared: off is said where nothing was, what an admin set stands, another platform's connect has none" {
   let plain = fss_row("feishu", [("appId", base_codec::json_str("cli_1"))])
-  feishu_shared_said(plain)
+  feishu_shared_said(plain, true)
   debug_assert(fss_said(plain) == "false" && prop(prop(base_codec::json_obj(plain), "feishu"), "appId") is Str(_), "off, the rest kept: " + fss_said(plain))
   let on = fss_row("feishu", [("shared", base_codec::json_bool(true))])
-  feishu_shared_said(on)
+  feishu_shared_said(on, true)
   debug_assert(fss_said(on) == "true", "on stands: " + fss_said(on))
   let slack = fss_row("slack", [("team", base_codec::json_str("T1"))])
   let before = base_codec::json_stringify(base_codec::json_obj(slack))
-  feishu_shared_said(slack)
+  feishu_shared_said(slack, true)
   debug_assert(base_codec::json_stringify(base_codec::json_obj(slack)) == before, "a Slack connect untouched")
+}
+
+test "feishu shared: shared, then the limit turned off, it is said no more, the rest of the row as one never shared" {
+  let cloud = fn(own_feishu : Bool) -> base_codec::Json {
+    base_codec::json_obj([("workspace", base_codec::json_str("ws_org")), ("agent_limits", base_codec::json_obj([
+      ("own_chats", base_codec::json_bool(false)), ("own_feishu", base_codec::json_bool(own_feishu)), ("rev", base_codec::json_int(2)),
+    ]))])
+  }
+  let row = fss_row("feishu", [("appId", base_codec::json_str("cli_1")), ("shared", base_codec::json_bool(true)), ("domain", base_codec::json_str("feishu"))])
+  feishu_shared_said(row, ws_own_feishu_enabled(cloud(true), "ws_org"))
+  debug_assert(fss_said(row) == "true", "said while the limit is on: " + fss_said(row))
+  let kept = prop(base_codec::json_obj(row), "feishu")
+  feishu_shared_said(row, ws_own_feishu_enabled(cloud(false), "ws_org"))
+  let never = base_codec::json_stringify(base_codec::json_obj(fss_row("feishu", [("appId", base_codec::json_str("cli_1")), ("domain", base_codec::json_str("feishu"))])))
+  debug_assert(base_codec::json_stringify(base_codec::json_obj(row)) == never, "as one never shared: " + base_codec::json_stringify(base_codec::json_obj(row)))
+  debug_assert(prop(kept, "shared") is Bool(true), "what was set is not changed where it is kept")
+  feishu_shared_said(row, ws_own_feishu_enabled(base_codec::json_obj([("workspace", base_codec::json_str("ws_plain"))]), "ws_plain"))
+  debug_assert(base_codec::json_stringify(base_codec::json_obj(row)) == never, "nothing added in a workspace of no organization")
 }

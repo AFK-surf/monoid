@@ -11,6 +11,7 @@ import "signals"
 // - device-request, device-expired, device-revoked: nothing asked yet, the days of one over, one taken back: the form
 // - device-rejected: the last one asked for turned down, the form under it
 // - device-pending: one waiting on an administrator; asked again it still waits
+// - device-unread: its requests not to be had (no network), so nothing said of them but that, and 重试
 // - chat-view-only: let in to read, nothing downloaded; its first chat open
 
 ///|
@@ -60,7 +61,7 @@ fn fix_device_code(mode : String) -> String {
   if fix_device_let_in.v { return "" }
   match mode {
     "device-off-network" => "device_off_network_blocked"
-    "device-request" | "device-rejected" | "device-pending" => "device_not_approved"
+    "device-request" | "device-rejected" | "device-pending" | "device-unread" => "device_not_approved"
     "device-expired" => "device_exception_expired"
     "device-revoked" => "device_revoked"
     _ => ""
@@ -107,6 +108,10 @@ fn fix_device_request(status : String, reason : String, hours : Double, at : Dou
 /// What the cloud says to the page's asks in `mode`, a moment later, or None for any other call.
 fn fix_device_call(f : Fixture, name : String, params : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
   match name {
+    "org.device_request.mine" if f.mode == "device-unread" => {
+      fix_later(120.0, fn() { done(Err(settings::obj([("code", settings::str("offline")), ("message", settings::str("offline"))]))) })
+      true
+    }
     "org.device_request.mine" => {
       let before = match f.mode {
         "device-pending" => [fix_device_request("pending", "出差期间用自己的笔记本查看上线进度，回公司后不再需要。", 168.0, 1.0)]

@@ -737,6 +737,7 @@ let real_size_change_known : collections::OrderedMap[String, (Int, Int, Int, Int
 ("wide device-rejected longJobs/job", (0, 0, 0, 0, 0, 0)),
 ("wide device-request longJobs/job", (0, 0, 0, 0, 0, 0)),
 ("wide device-revoked longJobs/job", (0, 0, 0, 0, 0, 0)),
+("wide device-unread longJobs/job", (0, 0, 0, 0, 0, 0)),
 ])
 
 // origin: real_size_known_test.mbt:138:1:54:73
@@ -915,12 +916,14 @@ let real_size_known : collections::OrderedMap[String, (Int, Int, Int)] = collect
 ("phone device-rejected", (119, 67, 12)),
 ("phone device-request", (119, 67, 11)),
 ("phone device-revoked", (119, 67, 11)),
+("phone device-unread", (119, 67, 4)),
 ("wide device-expired", (290, 160, 11)),
 ("wide device-off-network", (299, 168, 5)),
 ("wide device-pending", (290, 160, 7)),
 ("wide device-rejected", (290, 160, 12)),
 ("wide device-request", (290, 160, 11)),
 ("wide device-revoked", (290, 160, 11)),
+("wide device-unread", (290, 160, 4)),
 ])
 
 // origin: real_size_new_chat_send_test.mbt:12:1:38:38

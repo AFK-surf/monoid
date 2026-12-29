@@ -13,7 +13,9 @@ import "view"
 // company's network it says so and asks again on a press; the core asks again by itself as the network, the cloud's
 // events or a link come back, and what was under it shows as it was. A device not approved, one whose days are over and
 // one taken back are asked for here: why and for how long, then waiting on an administrator. Nothing here asks on a
-// timer: the person's requests are read as the page shows and each time the core asked again (`device_blocked.checks`).
+// timer: the person's requests are read as the page shows and each time the core asked again (`device_blocked.checks`),
+// there alone, so a press that has the core ask again reads them once. Only the newest read's answer is taken, and one
+// that failed takes nothing back: with none known yet it is said so, never shown as nothing asked for.
 
 ///|
 /// How long a personal device may be asked for, in hours: a day, a week, a month.
@@ -112,37 +114,77 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
   let code = fn() { match block() { Some(b) => b.code, None => "" } }
   let of_org = fn() { match signals::untracked(block) { Some(b) => b.org, None => "" } }
   let mine : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
-  // (its requests answered, or not to be had: the form then, the cloud saying itself of one that waits already)
-  let read = signals::signal(false)
-  let ask = fn() { match block() { Some(b) if b.code != device_off_network => device_ask_of(mine.get(), b.device_key), _ => .Unasked } }
-  let read_mine = fn(then : () -> Unit) {
-    (core.call)("org.device_request.mine", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("org", codec::Json::String(of_org()))])), fn(r) {
-      match r {
-        Ok(v) => mine.set(Some(v))
-        Err(_) => ()
+  // (this device's request as it was just taken, by the key it was asked for: what stands till the requests are read
+  // again, so what waits shows whether that read comes through or not)
+  let sent : signals::Signal[Option[(String, DeviceAsk)]] = signals::signal(Option::None)
+  let known = fn() {
+    match (block(), sent.get()) {
+      (Some(b), Some((key, a))) if key == b.device_key => Some(a)
+      (Some(b), _) => match mine.get() { Some(v) => Some(device_ask_of(Some(v), b.device_key)), None => None }
+      _ => None
+    }
+  }
+  let ask = fn() { known().unwrap_or(.Unasked) }
+  let reading = signals::signal(false)
+  // (the last read failed)
+  let unread = signals::signal(false)
+  let newest = signals::ref_new(0)
+  // (`checks` as the last read answered had it)
+  let read_at = signals::ref_new(-1)
+  // (what a press that asked again is still owed, once the read it brought is answered)
+  let owed : signals::Ref[Option[String]] = signals::ref_new(Option::None)
+  let checks = fn() { match block() { Some(b) => b.checks, None => 0 } }
+  let say_owed = fn() {
+    match owed.v {
+      Some(still) => {
+        owed.v = Option::None
+        if signals::untracked(fn() { unread.get() }) {
+          (core.say)(sf::t("web-pages.deviceAccess.unread"))
+        } else if signals::untracked(ask) is .Waits(_, _) {
+          // (turned down meanwhile: the form says so itself)
+          (core.say)(still)
+        }
       }
-      read.set(true)
-      then()
+      None => ()
+    }
+  }
+  let read_mine = fn(then : (Bool) -> Unit) {
+    newest.v += 1
+    let turn = newest.v
+    let at = signals::untracked(checks)
+    reading.set(true)
+    (core.call)("org.device_request.mine", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("org", codec::Json::String(of_org()))])), fn(r) {
+      then(r is Ok(_))
+      if turn != newest.v { return }
+      match r {
+        Ok(v) => {
+          mine.set(Some(v))
+          sent.set(Option::None)
+          unread.set(false)
+        }
+        Err(_) => unread.set(true)
+      }
+      read_at.v = at
+      reading.set(false)
+      say_owed()
     })
   }
   let checking = signals::signal(false)
   // (asked again: let in, the page goes with what kept the device out; still kept out, said so, or the press would seem
-  // to do nothing)
+  // to do nothing. The core's `checks` moves with its answer, before or after it, and that alone reads the requests)
   let check = fn(what : String, still : String) {
     if signals::untracked(fn() { checking.get() }) { return }
     checking.set(true)
+    let before = signals::untracked(checks)
     settings::act(core, what, "workspace.deviceCheck", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws))])), then=fn(v) {
-      let stays = settings::flag(Some(v), "blocked")
-      if stays && signals::untracked(code) != device_off_network {
-        read_mine(fn() {
-          checking.set(false)
-          // (turned down meanwhile: the form says so itself)
-          if signals::untracked(ask) is .Waits(_, _) { (core.say)(still) }
-        })
-      } else {
-        checking.set(false)
-        if stays { (core.say)(still) }
+      checking.set(false)
+      if !settings::flag(Some(v), "blocked") { return }
+      if signals::untracked(code) == device_off_network {
+        (core.say)(still)
+        return
       }
+      owed.v = Some(still)
+      if read_at.v > before && !signals::untracked(fn() { reading.get() }) { say_owed() }
     }, failed=fn() { checking.set(false) })
   }
   let finger = signals::untracked(sf::native_input) is .Finger
@@ -152,7 +194,7 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
         Some(b) if b.code != device_off_network => Some((b.device_key, b.checks))
         _ => Option::None
       }
-    }, fn(of) { if of is Some(_) { read_mine(fn() { }) } })
+    }, fn(of) { if of is Some(_) { read_mine(fn(_) { }) } })
     sf::style_node(room, fn() { ui::style(w=.Full, h=.Full) }, loc="src/sfpages/device_access_node.pion@stillfail")
     room.scrolls(view::Scroll::list(), fill=true, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), top_covered=clear, fn(body) {
       body
@@ -171,7 +213,7 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
         col.padding(.Is((24.0, 0.0, 24.0, 0.0)), loc="src/sfpages/device_access_node.pion@stillfail").gap(.Is(24.0), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
         // (nothing said of how the device stands till its requests are known: a form that turned into a wait as they
         // came would be a page shown and taken back)
-        col.show(at_once=true, fn() { code() != "" && code() != device_off_network && !read.get() }, fn(w) {
+        col.show(at_once=true, fn() { code() != "" && code() != device_off_network && known() is None && !unread.get() }, fn(w) {
           w.lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
           sf::spinner_node(w, size=20.0, loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/device_access_node.pion@stillfail")
@@ -179,8 +221,7 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
           match code() {
             "" => 0
             c if c == device_off_network => 1
-            _ if !read.get() => 0
-            _ => match ask() { .Waits(_, _) => 2, _ => 3 }
+            _ => match known() { Some(.Waits(_, _)) => 2, Some(_) => 3, None => if unread.get() { 4 } else { 0 } }
           }
         }, fn(p, step) {
           if step == 0 { return }
@@ -191,7 +232,15 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
             sf::button_node(p, fn() { sf::t("web-pages.deviceAccess.recheck") }, fn() { check(sf::t("web-pages.deviceAccess.recheck"), sf::t("web-pages.deviceAccess.offNetworkStill")) }, tone=.Primary, busy=fn() { checking.get() }, loc="src/sfpages/device_access_node.pion@stillfail").lined_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail")
             |> ignore
             2 => device_waits_node(p, ask, checking, fn() { check(sf::t("web-pages.deviceAccess.refresh"), sf::t("web-pages.deviceAccess.pendingStill")) })
-            _ => device_form_node(p, core, ws, of_org, fn() { ask() is .TurnedDown }, fn() { read_mine(fn() { }) })
+            3 =>
+            device_form_node(p, core, ws, of_org, fn() { ask() is .TurnedDown }, fn(why, hours) {
+              // (a read asked before this was taken says nothing of it)
+              newest.v += 1
+              reading.set(false)
+              unread.set(false)
+              match signals::untracked(block) { Some(b) => sent.set(Some((b.device_key, .Waits(why, hours)))), None => () }
+            }, read_mine)
+            _ => device_unread_node(p, fn() { reading.get() }, fn() { read_mine(fn(_) { }) })
           }
         }, at_once=true, loc="src/sfpages/device_access_node.pion@stillfail")
       }, loc="src/sfpages/device_access_node.pion@stillfail")
@@ -204,7 +253,7 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
 
 ///|
 /// What keeps the device out, over the step: the mark, the title and what it means for the person (`step`: 1 the
-/// network's, 2 waiting, 3 the form; `code` the cloud's, as it changes).
+/// network's, 2 waiting, 3 the form, 4 its requests not read; `code` the cloud's, as it changes).
 fn device_head_node(parent : view::View, here : settings::Here, step : Int, code : () -> String) -> Unit {
   parent.box(fn(h) {
     h.lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
@@ -278,9 +327,21 @@ fn device_waits_node(parent : view::View, ask : () -> DeviceAsk, checking : sign
 }
 
 ///|
+/// The person's requests could not be read, none known yet: said so, and 重试 (`busy` while it reads).
+fn device_unread_node(parent : view::View, busy : () -> Bool, retry : () -> Unit) -> Unit {
+  parent.box(fn(b) {
+    b.gap(.Is(16.0), loc="src/sfpages/device_access_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+    sf::words_node(b, fn() { sf::t("web-pages.deviceAccess.unread") }, fn() { device_lead }, loc="src/sfpages/device_access_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+    sf::button_node(b, fn() { sf::t("common.retry") }, retry, busy=busy, loc="src/sfpages/device_access_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/device_access_node.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// 申请个人设备访问: why, for how long, what an approved device may do, and 提交申请. `turned_down`: the last one was,
-/// said over it. `sent`: the person's requests read again, so that what waits shows in the form's place.
-fn device_form_node(parent : view::View, core : settings::Core, ws : String, of_org : () -> String, turned_down : () -> Bool, sent : () -> Unit) -> Unit {
+/// said over it. `sent`: one the cloud took, as it answered it (why, for how many hours), to show as waiting at once.
+/// `read`: the person's requests read again, for one that waits already.
+fn device_form_node(parent : view::View, core : settings::Core, ws : String, of_org : () -> String, turned_down : () -> Bool, sent : (String, Int) -> Unit, read : ((Bool) -> Unit) -> Unit) -> Unit {
   let why = ui::Field::new()
   let span = signals::signal(0)
   let sending = signals::signal(false)
@@ -290,18 +351,29 @@ fn device_form_node(parent : view::View, core : settings::Core, ws : String, of_
     let ready = signals::untracked(fn() { !sending.get() && len() > 0 && !too_long() })
     if !ready { return }
     sending.set(true)
+    let reason = why.commit_composing().trim()
+    let hours = device_spans()[signals::untracked(fn() { span.get() })]
     let params = codec::Json::Object(collections::ordered_map_from_array([
       ("workspace", codec::Json::String(ws)),
       ("org", codec::Json::String(of_org())),
-      ("reason", codec::Json::String(why.commit_composing().trim())),
-      ("duration_hours", codec::Json::Number(device_spans()[signals::untracked(fn() { span.get() })].to_double(), Option::None)),
+      ("reason", codec::Json::String(reason)),
+      ("duration_hours", codec::Json::Number(hours.to_double(), Option::None)),
     ]))
     (core.call)("org.device_request.create", params, fn(r) {
-      sending.set(false)
       match r {
-        // (one that waits already, asked from another window or before this page read it: shown, not refused)
-        Err(e) if settings::text(Some(e), "code") == "device_request_already_pending" => sent()
-        _ => settings::act_answer(core, sf::t("web-pages.deviceAccess.submit"), r, done=sf::t("web-pages.deviceAccess.submitted"), then=fn(_) { sent() })
+        // (one that waits already, asked from another window or before this page read it: read and shown, not refused)
+        Err(e) if settings::text(Some(e), "code") == "device_request_already_pending" =>
+        read(fn(ok) {
+          sending.set(false)
+          if !ok { (core.say)(sf::t("web-pages.deviceAccess.unread")) }
+        })
+        _ => {
+          sending.set(false)
+          settings::act_answer(core, sf::t("web-pages.deviceAccess.submit"), r, done=sf::t("web-pages.deviceAccess.submitted"), then=fn(v) {
+            let (kept, asked) = (settings::text(Some(v), "reason"), settings::number(Some(v), "requested_duration_hours").to_int())
+            sent(if kept != "" { kept } else { reason }, if asked > 0 { asked } else { hours })
+          })
+        }
       }
     })
   }

@@ -60,6 +60,7 @@ test "kept out by its organization: each refusal in its own words over the chat 
       ("device-expired", "此设备的访问期限已到", "提交申请"),
       ("device-revoked", "此设备的访问权限已撤销", "提交申请"),
       ("device-pending", "等待管理员审批", "刷新状态"),
+      ("device-unread", "无法读取申请记录", "重试"),
     ] {
       let (mode, title, act) = m
       let t = device_tester([], mode, win)
@@ -116,6 +117,122 @@ test "a device asked for: a reason and a time, then what waits; 刷新状态 let
     t.click(.Button, label="刷新状态")
     t.run_for(2000.0)
     device_must(t, t.find("等待管理员审批") is Option::None && t.find(device_kept) is Some(_), "approved: the chat as it was")
+  }
+}
+
+///|
+/// `mode`'s window as device_tester's, but for the person's requests: each read of them is held in `reads` for the test
+/// to answer. The tester, and its source as the made-up core answers it.
+fn device_tester_held(calls : Array[Made], reads : Array[Made], mode : String, win : (Double, Double, Int)) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  let base = sffixture::fixture(mode)
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    let made = Made::{ name, params, bytes: Option::None, done }
+    calls.push(made)
+    if name == "org.device_request.mine" { reads.push(made) } else { (base.call)(name, params, done) }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win.0, h=win.1, platform=win.2, loc="src/sfapp/device_gate_wbtest_test.pion:71:11-71:110@stillfail")
+  t.run_for(400.0)
+  (t, base)
+}
+
+///|
+/// What the cloud says of the person's requests: one of this device, as it stands.
+fn device_mine(status : String, reason : String) -> Result[codec::Json, codec::Json] {
+  Ok(settings::obj([("requests", codec::Json::Array([settings::obj([
+    ("device_key", settings::str("dk-lin-laptop")), ("status", settings::str(status)), ("reason", settings::str(reason)),
+    ("requested_duration_hours", codec::Json::Number(24.0, Option::None)), ("created_at", codec::Json::Number(1.0, Option::None)),
+  ])]))]))
+}
+
+///|
+fn device_none_asked() -> Result[codec::Json, codec::Json] {
+  Ok(settings::obj([("requests", codec::Json::Array([]))]))
+}
+
+///|
+fn device_offline() -> Result[codec::Json, codec::Json] {
+  Err(settings::obj([("code", settings::str("offline")), ("message", settings::str("offline"))]))
+}
+
+///|
+test "a request taken waits at once, whatever a read of the requests says after or said of before" {
+  for win in device_windows {
+    let calls : Array[Made] = []
+    let reads : Array[Made] = []
+    let (t, base) = device_tester_held(calls, reads, "device-request", win)
+    device_must(t, reads.length() == 1 && t.find("提交申请") is Option::None, "nothing said of a request till they are read")
+    (reads[0].done)(device_none_asked())
+    t.run_for(400.0)
+    let (fx, fy) = collections::opt_unwrap(t.find("例如：出差期间需要查看项目进展"))
+    t.tap(fx, fy)
+    t.type_text("出差期间查看上线进度")
+    t.tap_text("7 天")
+    // (read again, as the core asked again by itself, before the request is taken)
+    (base.call)("workspace.deviceCheck", settings::obj([("workspace", settings::str("ws1"))]), fn(_) { })
+    t.run_for(1000.0)
+    device_must(t, reads.length() == 2, "read again")
+    t.click(.Button, label="提交申请")
+    t.run_for(1000.0)
+    let waits = fn(what : String) {
+      device_must(t, t.find("等待管理员审批") is Some(_) && t.find("出差期间查看上线进度") is Some(_) && t.find("7 天") is Some(_) && !device_whole(t, "提交申请"), what)
+    }
+    waits("taken: waiting, with no read of the requests after")
+    device_must(t, reads.length() == 2, "no read needed")
+    (reads[1].done)(device_none_asked())
+    t.run_for(400.0)
+    waits("a read asked before it was taken")
+    t.click(.Button, label="刷新状态")
+    t.run_for(1200.0)
+    device_must(t, reads.length() == 3, "one read a press")
+    (reads[2].done)(device_offline())
+    t.run_for(400.0)
+    waits("a read that failed")
+    device_must(t, t.find("无法读取申请记录") is Some(_) && t.find("管理员尚未处理此申请") is Option::None, "not read: said so, never that nobody has looked at it")
+  }
+}
+
+///|
+test "刷新状态 reads the requests once, and only the newest read's answer is taken" {
+  for win in device_windows {
+    let calls : Array[Made] = []
+    let reads : Array[Made] = []
+    let (t, base) = device_tester_held(calls, reads, "device-pending", win)
+    (reads[0].done)(device_mine("pending", "第一次读到的理由"))
+    t.run_for(400.0)
+    device_must(t, t.find("第一次读到的理由") is Some(_), "waiting")
+    t.click(.Button, label="刷新状态")
+    t.run_for(1200.0)
+    device_must(t, device_asked(calls, "workspace.deviceCheck").length() == 1 && reads.length() == 2, "one check, one read")
+    device_must(t, t.find("管理员尚未处理此申请") is Option::None, "nothing said before the requests are read")
+    // (the core asks again by itself with that read still out)
+    (base.call)("workspace.deviceCheck", settings::obj([("workspace", settings::str("ws1"))]), fn(_) { })
+    t.run_for(1000.0)
+    device_must(t, reads.length() == 3, "read again")
+    (reads[2].done)(device_mine("pending", "最后一次读到的理由"))
+    t.run_for(400.0)
+    device_must(t, t.find("最后一次读到的理由") is Some(_) && t.find("管理员尚未处理此申请") is Some(_), "the newest, and the press answered by it")
+    (reads[1].done)(device_mine("rejected", "第一次读到的理由"))
+    t.run_for(400.0)
+    device_must(t, t.find("最后一次读到的理由") is Some(_) && t.find("上一次申请未获批准") is Option::None, "an older answer come late changes nothing")
+  }
+}
+
+///|
+test "requests that could not be read are said so with 重试, never shown as none asked for" {
+  for win in device_windows {
+    let calls : Array[Made] = []
+    let reads : Array[Made] = []
+    let (t, _) = device_tester_held(calls, reads, "device-pending", win)
+    (reads[0].done)(device_offline())
+    t.run_for(400.0)
+    device_must(t, t.find("无法读取申请记录，请检查网络后重试。") is Some(_) && t.query(.Button, label="重试") is Some(_) && t.find("提交申请") is Option::None, "not read, and no form")
+    t.click(.Button, label="重试")
+    t.run_for(400.0)
+    device_must(t, reads.length() == 2, "read again")
+    (reads[1].done)(device_mine("pending", "出差期间查看上线进度"))
+    t.run_for(400.0)
+    device_must(t, t.find("等待管理员审批") is Some(_) && t.find("出差期间查看上线进度") is Some(_) && t.find("无法读取申请记录") is Option::None, "read: what waits")
   }
 }
 

@@ -45,13 +45,19 @@ fn ws_own_feishu_enabled(cloud : base_codec::Json, ws : String) -> Bool {
   }
 }
 
-/// A Feishu connect of a workspace whose organization keeps each conversation to its own Feishu (`own_feishu`) says
-/// whether its administrators share it, off too, so an app offers them the switch there alone.
-fn feishu_shared_said(connect : Array[(String, base_codec::Json)]) -> Unit {
-  let shown = base_codec::json_obj(connect)
-  match base_codec::json_get(shown, "feishu") {
-    Some(Obj(f)) if base_codec::json_get(base_codec::json_obj(f), "shared").is_none() => {
-      base_codec::json_obj_set(connect, "feishu", with_key(base_codec::json_obj(f), "shared", base_codec::json_bool(false)))
+/// What a connect's row says of being shared (`feishu.shared`), which an app offers its switch by: only where the
+/// workspace's organization keeps each conversation to its own Feishu (`own_feishu`), said off there too. Anywhere else
+/// it is left out, one an admin set before included: the config keeps it for when the limit is back on.
+fn feishu_shared_said(connect : Array[(String, base_codec::Json)], own_feishu : Bool) -> Unit {
+  match base_codec::json_get(base_codec::json_obj(connect), "feishu") {
+    Some(Obj(f)) => {
+      let feishu = base_codec::json_obj(f)
+      let said = base_codec::json_get(feishu, "shared").is_some()
+      if own_feishu && !said {
+        base_codec::json_obj_set(connect, "feishu", with_key(feishu, "shared", base_codec::json_bool(false)))
+      } else if !own_feishu && said {
+        base_codec::json_obj_set(connect, "feishu", without_key(feishu, "shared"))
+      }
     }
     _ => ()
   }
