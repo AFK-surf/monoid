@@ -54,6 +54,15 @@ pub fn DbGuard::is_current(self : DbGuard, db : sql::Sql) -> Bool {
   self.same_db(db) && self.losses == db.soon_rollback_count() && self.matches_gens(db, self.gens)
 }
 
+pub fn DbGuard::dirty_tables(self : DbGuard, db : sql::Sql) -> Option[Array[String]] {
+  if !self.same_db(db) || !self.usable(db) || self.losses != db.soon_rollback_count() || self.gens.length() != self.tables.length() { return None }
+  let dirty : Array[String] = []
+  for i in 0..<self.tables.length() {
+    if self.gens[i] != db.table_generation(self.tables[i]) { dirty.push(self.tables[i]) }
+  }
+  Some(dirty)
+}
+
 /// Keeps a single-table guard valid across writes explicitly accounted for under watch `key`.
 pub fn DbGuard::keep_watched(self : DbGuard, db : sql::Sql, key : String) -> Bool {
   if self.is_current(db) { return true }
