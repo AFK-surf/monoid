@@ -628,7 +628,7 @@ fn ClientCore::page_md(self : ClientCore, st : String, th : Int) -> (String) -> 
 }
 
 fn PageEntryRun::usable(self : PageEntryRun, db : sql::Sql) -> Bool {
-  physical_equal(self.db, db) && !db.is_closed() && !db.is_read_only() && self.entry_guard.same_db(db) && self.entry_guard.losses == db.soon_rollback_count()
+  physical_equal(self.db, db) && self.entry_guard.same_epoch(db)
 }
 
 fn ClientCore::current_entry_run(self : ClientCore, st : String, th : Int) -> Option[PageEntryRun] {
@@ -681,12 +681,33 @@ fn ClientCore::page_entry_run(self : ClientCore, st : String, th : Int, through 
 
 fn ClientCore::outline_people_cached(self : ClientCore, st : String, th : Int, of : Int) -> Array[present::PersonMeta] {
   if of <= 0 { return [] }
+  // Check an active run first so latest == bound hot hits allocate no DbGuard arrays.
+  let cached = self.current_entry_run(st, th)
+  match cached {
+    Some(r) => {
+      let bound = if of < r.through { of } else { r.through }
+      if bound <= 0 { return [] }
+      let (latest, metas) = match r.people { Some(p) => p; None => (0, []) }
+      if latest >= bound {
+        self.chat_page_reads.entry_tick += 1L
+        r.used = self.chat_page_reads.entry_tick
+        if latest == bound { return metas }
+        let prefix : Array[present::PersonMeta] = []
+        for m in metas {
+          if m.seq > bound { break }
+          prefix.push(m)
+        }
+        return prefix
+      }
+    }
+    None => ()
+  }
   let snap_db = self.db
   let snap_guard = store::DbGuard::new(["entry"], require_trusted=false)
   let snap_ok = snap_guard.settle(snap_db) is store::DbSettle::Reset
   // The summary and a caller's ceiling can run ahead of SQLite. The run
   // tracks the actual end even when this reader asks for a shorter prefix.
-  let held_last = match self.current_entry_run(st, th) {
+  let held_last = match cached {
     Some(r) => r.through
     None => match store::log_max_n(snap_db, "entry", st, th) {
       sql::SqlResult::Ok(n) => n

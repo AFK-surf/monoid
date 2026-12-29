@@ -69,8 +69,7 @@ fn ClientCore::wire_station_hooks(
     for pair in numbers {
       let key = station + "\u{1}" + pair.0.to_string()
       match reads.entry_runs.get(key) {
-        Some(c) if c.usable(db) && (c.entry_guard.gens[0] == before || c.entry_guard.gens[0] == after) && c.through < 2147483647 && pair.1 == c.through + 1 => {
-          c.entry_guard.gens[0] = after
+        Some(c) if c.usable(db) && c.through < 2147483647 && pair.1 == c.through + 1 && (c.entry_guard.carry(db, 0, before, after) || c.entry_guard.gen_at(0) == after) => {
           c.through = pair.1
           match c.span {
             Some((n, lo, _)) => c.span = Some((n + 1, if n == 0 { pair.1 } else { lo }, pair.1))
@@ -89,13 +88,13 @@ fn ClientCore::wire_station_hooks(
     for th in threads {
       let key = station + "\u{1}" + th.to_string()
       match reads.entry_runs.get(key) {
-        Some(c) if after > before && c.usable(db) && c.entry_guard.gens[0] == after => ()
+        Some(c) if after > before && c.usable(db) && c.entry_guard.gen_at(0) == after => ()
         _ => reads.entry_runs.remove(key)
       }
     }
     for key in reads.entry_runs.keys() {
       match reads.entry_runs.get(key) {
-        Some(c) if c.usable(db) && c.entry_guard.gens[0] == before => c.entry_guard.gens[0] = after
+        Some(c) if c.usable(db) && c.entry_guard.carry(db, 0, before, after) => ()
         _ => ()
       }
     }

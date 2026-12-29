@@ -558,7 +558,7 @@ test "w222 KeptWorkspace: write, same-text re-arm, soon_rollback, read-only/clos
     "KeptWorkspace",
     fn() -> Bool { physical_equal(k_rb.db, db_rb) && k_rb.guard_.is_current(db_rb) },
     during_cb=fn() -> Unit {
-      db_rb.invalidate_caches()
+      db_rb.row_caches.clear()
       let at_during = sh_rb.ran.length()
       let k_during = match core_rb.station_searches.workspace_kept(db_rb, ws) {
         sql::SqlResult::Ok(k) => k
@@ -1070,9 +1070,11 @@ test "w222 marks_replay: cold 304 discards torn soon_tx read on rollback and ref
   )
   w222_must(w222_mark_val(db, SMF_ST, "pin", "c-1") == Some("1001"), "DB stays at 1001 after unconditional refetch")
 
-  // 5. Subsequent warm 304 replays 1001 with valid guard.
+  // 5. Subsequent warm 304 replays 1001 with valid guard and 0 SMF_FULL SQL.
+  let at_warm = s.ran.length()
   smf_fetch(rt, cold_sched)
   w222_must(st.log.length() == 4 && st.log[3].0 && st.log[3].1 == 304, "next read hits warm 304")
+  w222_must(w222_ran_count(s, at_warm, SMF_FULL) == 0, "warm 304 after recovery ran 0 SMF_FULL SQL")
   w222_must(w222_mark_val(db, SMF_ST, "pin", "c-1") == Some("1001"), "warm 304 kept 1001")
   match cold_sched.ev.marks_replay(SMF_ME, (SMF_TAG, cold_sched.ev.marks_sync_scope(SMF_ME))) {
     Some((j_ok, Some(rg_ok))) => w222_must(w222_pin_in_json(j_ok, "c-1") == Some(1001) && shared_mark_guard_matches(rg_ok, db), "warm marks_replay returns 1001 with valid guard")

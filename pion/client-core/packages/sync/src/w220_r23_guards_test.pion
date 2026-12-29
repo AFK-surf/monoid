@@ -488,14 +488,20 @@ test "w220 PrefsReadGuard: cur_db re-reads after account_doc write or rollback_s
   let reads_a = count_prefs_reads(at_a)
   w220_must(reads_a == 1, "scenario A expected 1 account_doc read (unsettled only, cached_db hit for cur_db), got " + reads_a.to_string())
 
-  // Scenario B: account_doc write during on_prefs_saved invalidates cached_db and cur_db re-reads ws_b.
+  // Scenario B: account_doc write during on_prefs_saved invalidates cached_db and cur_db re-reads ws_b from SQLite.
   w220_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush after scenario A")
   db.invalidate_caches()
   let _ = store::get_account_doc(db, "prefs:overlay")
-  let at_b = sh.ran.length()
+  let at_b_after_hook = [0]
   core.on_prefs_saved = Some(fn(_doc : base_codec::Json, _ws_exp : Bool) -> Result[Unit, String] {
     match store::put_device_prefs_doc(db, base_codec::json_obj([("workspace", base_codec::json_str(ws_b))])) {
-      sql::SqlResult::Ok(_) => Ok(())
+      sql::SqlResult::Ok(_) => {
+        // Clear write-through row_caches so cur_db must execute a real SQL SELECT for "prefs".
+        db.row_caches.clear()
+        let _ = store::get_account_doc(db, "prefs:overlay")
+        at_b_after_hook[0] = sh.ran.length()
+        Ok(())
+      }
       sql::SqlResult::Err(e) => Err(e.message)
     }
   })
@@ -503,9 +509,8 @@ test "w220 PrefsReadGuard: cur_db re-reads after account_doc write or rollback_s
     Ok(doc) => w220_must(proto_str(doc, "workspace") == Some(ws_b), "scenario B re-read ws_b: " + base_codec::json_stringify(doc))
     Err(e) => panic("w220_r23_guards_test: scenario B commit: " + e)
   }
-  // `put_device_prefs_doc` is write-through in store's row_cache, so the fresh `get_device_prefs` reads `ws_b`
-  // from store without necessarily issuing a second SQL SELECT; the returned `ws_b` proves `unsettled` was not reused.
-  w220_must(count_prefs_reads(at_b) >= 1, "scenario B read account_doc")
+  let reads_b_cur = count_prefs_reads(at_b_after_hook[0])
+  w220_must(reads_b_cur == 1, "scenario B expected invalidated cached_db to trigger 1 SQL account_doc SELECT for cur_db after clearing row_caches, got " + reads_b_cur.to_string())
 
   // Scenario C: rollback_soon during on_prefs_saved invalidates cached_db and cur_db re-reads committed ws_a.
   match store::put_device_prefs_doc(db, base_codec::json_obj([("workspace", base_codec::json_str(ws_a))])) {
