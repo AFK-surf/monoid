@@ -3188,13 +3188,23 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
           sf::dmax(sf::node_words_w(direct, meta, weight=500), sf::node_words_w(as_file, meta, weight=500)).ceil()
         }
       }, fn(c) {
-        let active = signals::untracked(now)
-        let default_on = settings::flag(signals::untracked(v), "defaultAgyFileInput")
-        sf::menu([Some(sf::menu_item_of(direct, fn() { pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("agyFileInput", codec::Json::False)]; collections::ordered_map_from_array(pairs) })) }, chosen=active == direct)), Some(sf::menu_item_of(as_file, fn() { pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("agyFileInput", codec::Json::True)]; collections::ordered_map_from_array(pairs) })) }, chosen=active == as_file)), Option::None, Some(sf::menu_item_of(sf::t("web-main.model.defaultAgyFileInput"), fn() {
-          (src.call)("pick.defaultAgyFileInput", codec::Json::Object(collections::ordered_map_from_array([("agyFileInput", (if (!default_on) { codec::Json::True } else { codec::Json::False }))])), fn(res) {
-            if res is Err(e) { sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))])) }
-          })
-        }, checked=default_on)), Some(sf::menu_item_of(sf::t("web-main.model.agyFileInputNote"), fn() {}, heading=true))], from=.Node(c), title=head)
+        let chosen = if settings::flag(settings::field(signals::untracked(v), "draft"), "agyFileInput") { "on" } else { "off" }
+        let choices = [
+          sf::choice("off", direct),
+          sf::choice("on", as_file, note=sf::t("web-main.model.agyFileInputNote")),
+        ]
+        sf::pick(head, choices, chosen, fn(k) {
+          pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("agyFileInput", if k == "on" { codec::Json::True } else { codec::Json::False })]; collections::ordered_map_from_array(pairs) }))
+        }, from=.Node(c), search=false, tick=sf::pick_tick(
+          sf::t("web-main.model.defaultAgyFileInput"),
+          fn() { settings::flag(v(), "defaultAgyFileInput") },
+          fn(next) {
+            (src.call)("pick.defaultAgyFileInput", codec::Json::Object(collections::ordered_map_from_array([("agyFileInput", if next { codec::Json::True } else { codec::Json::False })])), fn(res) {
+              if res is Err(e) { sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))])) }
+            })
+          },
+          note=fn() { "" },
+        ))
       })
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")

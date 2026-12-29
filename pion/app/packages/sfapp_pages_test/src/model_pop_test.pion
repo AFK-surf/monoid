@@ -2485,10 +2485,8 @@ test "AGY model panel shows send mode on desktop and phone sheet, toggles direct
   cl_must(!sffixture::new_fix.default_agy_file_input, "default toggled off")
   cl_must(collections::arr_iter(calls).any(fn(c) { c.0 == "pick.defaultAgyFileInput" }), "called pick.defaultAgyFileInput")
 
-  // Instant mode saves immediately
+  // Instant mode saves immediately (pick_tick stays open; pick "开" right from the open menu)
   cl_set(t, src, ["modelInstant"], true)
-  t.click(.Button, label="抗审核 关")
-  t.run_for(ui::move_most_ms)
   t.click(.MenuItemRadio, label="开")
   t.run_for(ui::move_most_ms)
   cl_must(sffixture::new_fix.agy_file_input == Some(true), "instant mode saved agyFileInput")
