@@ -190,8 +190,8 @@ export function billingOffers(enabled: boolean): BillingOffer[] {
   if (!enabled) return [];
   const proLimits = { ...PLANS.pro };
   const teamLimits = { ...PLANS.team };
-  const proCloudStation = { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 150, storage_gib: 50 };
-  const teamCloudStation = { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 300, storage_gib: 200 };
+  const proCloudStation = { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 100, storage_gib: 50 };
+  const teamCloudStation = { included: 3, vcpus: 4, ram_gib: 8, active_hours_per_month: 400, storage_gib: 500 };
   return [
     { plan: "pro", interval: "month", amount_cents: 500, currency: "usd", limits: proLimits, cloud_station: proCloudStation },
     { plan: "pro", interval: "year", amount_cents: 4900, currency: "usd", limits: proLimits, cloud_station: proCloudStation },

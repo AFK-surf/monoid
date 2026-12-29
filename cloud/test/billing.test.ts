@@ -123,7 +123,7 @@ test("full upgrade lifecycle: free -> checkout -> webhook -> authoritative re-fe
         amount_cents: 500,
         currency: "usd",
         limits: { ...PLANS.pro },
-        cloud_station: { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 150, storage_gib: 50 },
+        cloud_station: { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 100, storage_gib: 50 },
       },
       {
         plan: "pro",
@@ -131,7 +131,7 @@ test("full upgrade lifecycle: free -> checkout -> webhook -> authoritative re-fe
         amount_cents: 4900,
         currency: "usd",
         limits: { ...PLANS.pro },
-        cloud_station: { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 150, storage_gib: 50 },
+        cloud_station: { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 100, storage_gib: 50 },
       },
       {
         plan: "team",
@@ -139,7 +139,7 @@ test("full upgrade lifecycle: free -> checkout -> webhook -> authoritative re-fe
         amount_cents: 2900,
         currency: "usd",
         limits: { ...PLANS.team },
-        cloud_station: { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 300, storage_gib: 200 },
+        cloud_station: { included: 3, vcpus: 4, ram_gib: 8, active_hours_per_month: 400, storage_gib: 500 },
       },
       {
         plan: "team",
@@ -147,7 +147,7 @@ test("full upgrade lifecycle: free -> checkout -> webhook -> authoritative re-fe
         amount_cents: 29000,
         currency: "usd",
         limits: { ...PLANS.team },
-        cloud_station: { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 300, storage_gib: 200 },
+        cloud_station: { included: 3, vcpus: 4, ram_gib: 8, active_hours_per_month: 400, storage_gib: 500 },
       },
     ]);
 
