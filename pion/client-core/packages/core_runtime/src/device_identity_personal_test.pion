@@ -739,6 +739,23 @@ fn dp_all_handed_wiped(d : DpKeep) -> Bool {
   true
 }
 
+fn dp_drain_held(d : DpKeep) -> Unit {
+  let held = d.held.copy()
+  d.held.clear()
+  for h in held {
+    h()
+  }
+}
+
+fn dp_verify_handle(id : DeviceIdentity, h : Int, seed : Bytes, label : String) -> Unit {
+  let msg = ("verify:" + label).to_bytes()
+  let (pk, _) = mesh::ed25519_sign(seed, msg)
+  match id.sign_personal(h, msg) {
+    Some(sig) => dp_must(mesh::ed25519_verify(pk, msg, sig), label + " signature matches expected seed")
+    None => panic(label + " missing signature")
+  }
+}
+
 fn dp_nonzero(tag : Int) -> Bytes {
   let b = Bytes::new(32)
   for i in 0..<32 {
@@ -749,8 +766,11 @@ fn dp_nonzero(tag : Int) -> Bytes {
 
 test "personal key: unseal_personal_with_k keeps get_sealed single-key path, dispatches strict/many, and clears fresh_personal" {
   // 1) extra=[] && !strict -> get_sealed only, clears fresh_personal.
+  let f1 = FakeKeep::new()
+  let s1 = dp_seed(101)
+  f1.drawn = copy_bytes(s1)
   let d1 = DpKeep::new()
-  let id1 = dp_identity(FakeKeep::new(), d1)
+  let id1 = dp_identity(f1, d1)
   let k1 : Array[String] = []
   id1.make_personal_k(None, fn(r) {
     match r { Ok((k, Some(h))) => { k1.push(k); id1.release_personal(h) }; _ => panic("make k1") }
@@ -758,9 +778,16 @@ test "personal key: unseal_personal_with_k keeps get_sealed single-key path, dis
   dp_must(id1.personal_fresh == Some(k1[0]), "quiet key starts fresh")
   let ok1 : Array[Bool] = []
   id1.unseal_personal_with_k("act", [], fn(r) {
-    match r { Ok((h, extra)) => { ok1.push(extra.length() == 0); id1.release_personal(h) }; Err(e) => panic(e) }
+    match r {
+      Ok((h, extra)) => {
+        dp_verify_handle(id1, h, s1, "single")
+        ok1.push(extra.length() == 0)
+        id1.release_personal(h)
+      }
+      Err(e) => panic(e)
+    }
   })
-  dp_must(ok1 == [true], "single-key unseal succeeded")
+  dp_must(ok1 == [true], "single-key unseal succeeded exactly once")
   dp_must(d1.get_sealed_calls == 1 && d1.get_sealed_many_calls == 0 && d1.get_sealed_strict_calls == 0, "extra=[] && !strict uses get_sealed")
   dp_must(id1.personal_fresh.is_none() && id1.personal_fresh_seed.is_none(), "single-key unseal cleared fresh_personal")
   let gone1 : Array[Bool] = []
@@ -768,38 +795,56 @@ test "personal key: unseal_personal_with_k keeps get_sealed single-key path, dis
   dp_must(gone1 == [false], "cannot forget after single-key unseal")
 
   // 2) extra=[] && strict -> get_sealed_strict only, clears fresh_personal.
+  let f2 = FakeKeep::new()
+  let s2 = dp_seed(102)
+  f2.drawn = copy_bytes(s2)
   let d2 = DpKeep::new()
-  let id2 = dp_identity(FakeKeep::new(), d2)
+  let id2 = dp_identity(f2, d2)
   let k2 : Array[String] = []
   id2.make_personal_k(None, fn(r) {
     match r { Ok((k, Some(h))) => { k2.push(k); id2.release_personal(h) }; _ => panic("make k2") }
   }, quietly=true)
+  let ok2 : Array[Bool] = []
   id2.unseal_personal_with_k("act", [], fn(r) {
-    match r { Ok((h, extra)) => { dp_must(extra.length() == 0, "no extra"); id2.release_personal(h) }; Err(e) => panic(e) }
+    match r {
+      Ok((h, extra)) => {
+        dp_verify_handle(id2, h, s2, "strict")
+        ok2.push(extra.length() == 0)
+        id2.release_personal(h)
+      }
+      Err(e) => panic(e)
+    }
   }, strict=true)
+  dp_must(ok2 == [true], "strict unseal succeeded exactly once")
   dp_must(d2.get_sealed_calls == 0 && d2.get_sealed_many_calls == 0 && d2.get_sealed_strict_calls == 1, "extra=[] && strict uses get_sealed_strict")
   dp_must(id2.personal_fresh.is_none() && id2.personal_fresh_seed.is_none(), "strict unseal cleared fresh_personal")
 
   // 3) extra!=[] && !strict -> get_sealed_many only, preserves returned extra bytes and clears fresh_personal.
+  let f3 = FakeKeep::new()
+  let s3 = dp_seed(103)
+  f3.drawn = copy_bytes(s3)
   let d3 = DpKeep::new()
-  let id3 = dp_identity(FakeKeep::new(), d3)
+  let id3 = dp_identity(f3, d3)
   let k3 : Array[String] = []
   id3.make_personal_k(None, fn(r) {
     match r { Ok((k, Some(h))) => { k3.push(k); id3.release_personal(h) }; _ => panic("make k3") }
   }, quietly=true)
   let box3 = dp_nonzero(3)
   d3.sealed.set("vault-box", box3)
+  let ok3 : Array[Bool] = []
   id3.unseal_personal_with_k("act", ["vault-box"], fn(r) {
     match r {
       Ok((h, extra)) => {
         dp_must(extra.length() == 1, "one extra returned")
         match extra[0] { Some(b) => dp_must(!dp_all_zero(b) && b == box3, "extra preserved on success"); None => panic("missing extra") }
-        dp_must(id3.sign_personal(h, Bytes::new(8)).is_some(), "handle signs")
+        dp_verify_handle(id3, h, s3, "many")
+        ok3.push(true)
         id3.release_personal(h)
       }
       Err(e) => panic(e)
     }
   })
+  dp_must(ok3 == [true], "many unseal succeeded exactly once")
   dp_must(d3.get_sealed_calls == 0 && d3.get_sealed_many_calls == 1 && d3.get_sealed_strict_calls == 0, "extra!=[] && !strict uses get_sealed_many")
   dp_must(id3.personal_fresh.is_none() && id3.personal_fresh_seed.is_none(), "many unseal cleared fresh_personal")
 }
@@ -811,16 +856,16 @@ test "personal key: unseal_personal_with_k wipes all bytes on mismatch, length e
   let extra_b = dp_nonzero(51)
 
   for strict in [false, true] {
-    let cases : Array[(String, Result[Array[Option[Bytes]], String], String)] = [
-      ("short", Ok([Some(valid)]), "personal_no_key"),
-      ("long", Ok([Some(valid), Some(extra_a), Some(extra_b)]), "personal_no_key"),
-      ("bad-key", Ok([Some(other), Some(extra_a)]), "personal_no_key"),
-      ("none-first", Ok([None, Some(extra_a)]), "personal_no_key"),
-      ("empty", Ok([]), "personal_no_key"),
-      ("store-err", Err("key_invalidated"), "key_invalidated"),
+    let cases : Array[(String, Result[Array[Option[Bytes]], String], String, Int)] = [
+      ("short", Ok([Some(valid)]), "personal_no_key", 1),
+      ("long", Ok([Some(valid), Some(extra_a), Some(extra_b)]), "personal_no_key", 3),
+      ("bad-key", Ok([Some(other), Some(extra_a)]), "personal_no_key", 2),
+      ("none-first", Ok([None, Some(extra_a)]), "personal_no_key", 1),
+      ("empty", Ok([]), "personal_no_key", 0),
+      ("store-err", Err("key_invalidated"), "key_invalidated", 0),
     ]
     for c in cases {
-      let (label, resp, want_err) = c
+      let (label, resp, want_err, want_handed) = c
       let f = FakeKeep::new()
       f.drawn = copy_bytes(valid)
       let d = DpKeep::new()
@@ -829,11 +874,19 @@ test "personal key: unseal_personal_with_k wipes all bytes on mismatch, length e
         match r { Ok((_, Some(h))) => id.release_personal(h); _ => panic("make") }
       })
       d.override_many = Some(resp)
+      let single_before = d.get_sealed_calls
+      let many_before = d.get_sealed_many_calls
+      let strict_before = d.get_sealed_strict_calls
+      let handed_before = d.handed_sealed.length()
       let got_err : Array[String] = []
       id.unseal_personal_with_k("act", ["vault-box"], fn(r) {
         match r { Err(e) => got_err.push(e); Ok(_) => panic("should fail: " + label) }
       }, strict=strict)
       dp_must(got_err == [want_err], label + " err: " + got_err.join(","))
+      dp_must(d.get_sealed_calls == single_before, label + " skips get_sealed")
+      dp_must(d.get_sealed_many_calls == many_before + (if strict { 0 } else { 1 }), label + " many count")
+      dp_must(d.get_sealed_strict_calls == strict_before + (if strict { 1 } else { 0 }), label + " strict count")
+      dp_must(d.handed_sealed.length() - handed_before == want_handed, label + " handed count")
       dp_must(dp_all_handed_wiped(d), label + " wiped all handed bytes")
     }
 
@@ -854,12 +907,14 @@ test "personal key: unseal_personal_with_k wipes all bytes on mismatch, length e
     dp_must(dc.held.length() == 1 && closed_err.length() == 0, "sealed read held")
     idc.forget()
     dc.hold_sealed = false
-    (dc.held[0])()
+    dp_drain_held(dc)
+    dp_must(dc.held.length() == 0, "close-during-read drained held")
+    dp_must(dc.get_sealed_calls == 0 && dc.get_sealed_many_calls == (if strict { 0 } else { 1 }) && dc.get_sealed_strict_calls == (if strict { 1 } else { 0 }), "close-during-read dispatch")
     dp_must(closed_err == ["closed"], "close-during-read returns closed")
     dp_must(dc.handed_sealed.length() == 2 && dp_all_handed_wiped(dc), "close-during-read wiped all bytes")
   }
 
-  // Close while queued behind a held op: returns "closed" without reading sealed keys.
+  // Close while queued behind a held op: answers "closed" immediately before releasing the held op.
   let fq = FakeKeep::new()
   fq.drawn = copy_bytes(valid)
   let dq = DpKeep::new()
@@ -871,13 +926,26 @@ test "personal key: unseal_personal_with_k wipes all bytes on mismatch, length e
     match r { Err(e) => q_err.push(e); Ok(_) => panic("queued closed succeeded") }
   })
   idq.forget()
-  let held = dq.held.copy()
-  dq.held.clear()
-  for h in held {
-    h()
-  }
-  dp_must(q_err == ["closed"], "close-while-queued returns closed: " + q_err.join(","))
+  dp_must(q_err == ["closed"], "close-while-queued answers closed before draining held make: " + q_err.join(","))
+  dp_drain_held(dq)
+  dp_must(dq.held.length() == 0 && q_err == ["closed"], "close-while-queued stays answered once after drain")
   dp_must(dq.get_sealed_calls == 0 && dq.get_sealed_many_calls == 0 && dq.get_sealed_strict_calls == 0, "close-while-queued skips sealed read")
+
+  // Close while personal_id_read_k is in flight: answers "closed" without reading sealed keys.
+  let fp = FakeKeep::new()
+  let dp = DpKeep::new()
+  let idp = dp_identity(fp, dp)
+  dp.hold_get_plain = true
+  let p_err : Array[String] = []
+  idp.unseal_personal_with_k("act", ["vault-box"], fn(r) {
+    match r { Err(e) => p_err.push(e); Ok(_) => panic("id-read closed succeeded") }
+  })
+  dp_must(dp.held.length() == 1 && p_err.length() == 0, "get_plain held")
+  idp.forget()
+  dp.hold_get_plain = false
+  dp_drain_held(dp)
+  dp_must(dp.held.length() == 0 && p_err == ["closed"], "close-during-id-read returns closed once: " + p_err.join(","))
+  dp_must(dp.get_sealed_calls == 0 && dp.get_sealed_many_calls == 0 && dp.get_sealed_strict_calls == 0, "close-during-id-read skips sealed read")
 
   // Single-key path (extra=[] && !strict) wipes seed on mismatch and close-before-callback.
   let fs1 = FakeKeep::new()
@@ -892,7 +960,7 @@ test "personal key: unseal_personal_with_k wipes all bytes on mismatch, length e
   ids1.unseal_personal_with_k("act", [], fn(r) {
     match r { Err(e) => s1_err.push(e); Ok(_) => panic("single mismatch succeeded") }
   })
-  dp_must(s1_err == ["personal_no_key"] && ds1.get_sealed_calls == 1 && dp_all_handed_wiped(ds1), "single mismatch wiped")
+  dp_must(s1_err == ["personal_no_key"] && ds1.get_sealed_calls == 1 && ds1.handed_sealed.length() == 1 && dp_all_handed_wiped(ds1), "single mismatch wiped")
 
   let fs2 = FakeKeep::new()
   fs2.drawn = copy_bytes(valid)
@@ -908,6 +976,7 @@ test "personal key: unseal_personal_with_k wipes all bytes on mismatch, length e
   })
   ids2.forget()
   ds2.hold_sealed = false
-  (ds2.held[0])()
+  dp_drain_held(ds2)
+  dp_must(ds2.held.length() == 0, "single close drained held")
   dp_must(s2_err == ["closed"] && ds2.get_sealed_calls == 1 && ds2.handed_sealed.length() == 1 && dp_all_handed_wiped(ds2), "single close wiped")
 }
