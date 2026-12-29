@@ -54,6 +54,7 @@ struct UcqRun {
 /// left; the first's transcript is of several pieces, a call in every 12 KB or so.
 fn ucq_store(root : String, dir : String, body : Bytes, kept : UcqKept) -> Unit {
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   debug_assert(counter_schema(db, 1L).is_ok(), "counter_schema")
   for i in 0..<2 {
@@ -87,6 +88,8 @@ fn ucq_body(calls : Int) -> Bytes {
 /// A process's first pass, told to stop at its `at`-th place (0: never), and whether it said it was whole.
 fn ucq_process(dir : String, at : Int, run : UcqRun) -> Bool {
   let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let _ = db.set_no_ckpt_on_close(true)
   let stop = host_runtime::CancelToken::new()
   let reached = fn() -> Unit { if run.events.fetch_add(1) + 1 == at { host_runtime::cancel(stop) } }
   let real = builders_core::ShellClient::new()
