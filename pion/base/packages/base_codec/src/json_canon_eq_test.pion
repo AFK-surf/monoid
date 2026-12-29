@@ -1,0 +1,287 @@
+// Exhaustive equivalence tests for `json_stringify_equal` and `json_matches_canonical`.
+// Uses `panic` instead of `debug_assert` so assertions remain active in `--release` builds.
+
+fn jce_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn jce_check_eq(a : Json, b : Json, label : String) -> Unit {
+  let want = json_stringify(a) == json_stringify(b)
+  let got_ab = json_stringify_equal(a, b)
+  let got_ba = json_stringify_equal(b, a)
+  jce_must(got_ab == want, label + " (a,b): got " + got_ab.to_string() + ", want " + want.to_string())
+  jce_must(got_ba == want, label + " (b,a): got " + got_ba.to_string() + ", want " + want.to_string())
+}
+
+fn jce_check_match(j : Json, raw : String, label : String) -> Unit {
+  let want = json_stringify(j) == raw
+  let got = json_matches_canonical(j, raw)
+  jce_must(got == want, label + ": got " + got.to_string() + ", want " + want.to_string() + " for raw=" + raw)
+}
+
+fn jce_byte_str(b : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_byte(b as Byte)
+  sb.to_string()
+}
+
+fn jce_nested_arr(depth : Int, leaf : Json) -> Json {
+  let mut cur = leaf
+  for _ in 0..<depth {
+    cur = json_arr([cur])
+  }
+  cur
+}
+
+fn jce_nested_obj(depth : Int, leaf : Json) -> Json {
+  let mut cur = leaf
+  for i in 0..<depth {
+    cur = json_obj([("k" + (i % 7).to_string(), cur)])
+  }
+  cur
+}
+
+test "json_canon_eq: control chars 0x00..0x1F, quotes, backslashes, DEL, UTF-8 and emoji" {
+  // Every single control byte 0x00..0x1F individually and concatenated.
+  let all_ctrl = StringBuilder::new()
+  for b in 0..<0x20 {
+    let one = jce_byte_str(b)
+    all_ctrl.write_byte(b as Byte)
+    let j = json_str(one)
+    let canon = json_stringify(j)
+    jce_check_match(j, canon, "ctrl exact " + b.to_string())
+    jce_check_match(j, canon + " ", "ctrl trailing " + b.to_string())
+    jce_check_match(j, canon.slice(0, canon.length() - 1), "ctrl trunc " + b.to_string())
+    jce_check_match(j, "\"" + one + "\"", "ctrl raw " + b.to_string())
+    // Also check uppercase hex variant mismatch for \u00xx escapes.
+    if canon.contains("\\u00") {
+      jce_check_match(j, canon.replace("a", "A").replace("b", "B").replace("c", "C").replace("d", "D").replace("e", "E").replace("f", "F"), "ctrl upper hex " + b.to_string())
+    }
+    // Check wrong \u00xx form for short escapes (\b \f \n \r \t).
+    let hex_hi = json_hex_lower((b >> 4) & 0xF)
+    let hex_lo = json_hex_lower(b & 0xF)
+    let uform = StringBuilder::new()
+    uform.write_string("\"\\u00")
+    uform.write_byte(hex_hi)
+    uform.write_byte(hex_lo)
+    uform.write_byte(34 as Byte)
+    jce_check_match(j, uform.to_string(), "ctrl uform " + b.to_string())
+    // Also test as object key.
+    let jk = json_obj([(one, json_int(b))])
+    let ck = json_stringify(jk)
+    jce_check_match(jk, ck, "ctrl key exact " + b.to_string())
+    jce_check_match(jk, "{\"" + one + "\":" + b.to_string() + "}", "ctrl key raw " + b.to_string())
+  }
+  let all_j = json_str(all_ctrl.to_string())
+  let all_canon = json_stringify(all_j)
+  jce_check_match(all_j, all_canon, "all ctrl concat")
+  jce_check_match(all_j, all_canon.slice(0, all_canon.length() - 2), "all ctrl concat trunc")
+
+  let texts = [
+    "",
+    "a",
+    "abc",
+    "abcd",
+    "abcde",
+    "\"",
+    "\\",
+    "\"\\",
+    "\\\"",
+    "/",
+    "\\/",
+    "line1\nline2\r\n\t\x08\x0c\"\\",
+    "中文测试",
+    "日本語テスト",
+    "emoji 😀🔥🚀🎉👨‍👩‍👧‍👦",
+    "mix\u{0}a\"b\\c\n中😀\u{1f}end",
+    "del\u{7f}char",
+    "latin-é-ñ-ü-Ω-Ж",
+  ]
+  for s in texts {
+    let j = json_str(s)
+    let c = json_stringify(j)
+    jce_check_match(j, c, "text exact: " + c)
+    jce_check_match(j, " " + c, "text leading ws: " + c)
+    jce_check_match(j, c + " ", "text trailing ws: " + c)
+    jce_check_match(j, c.slice(0, c.length() - 1), "text trunc quote: " + c)
+    jce_check_match(j, c + "x", "text extra char: " + c)
+    jce_check_match(j, c.replace("/", "\\/"), "text escaped slash: " + c)
+    jce_check_match(j, c.replace("\\\"", "\\u0022"), "text u0022: " + c)
+    jce_check_match(j, c.replace("a", "\\u0061"), "text u0061: " + c)
+    jce_check_eq(j, json_str(s), "text self copy")
+    jce_check_eq(j, json_str(s + " "), "text diff")
+  }
+}
+
+test "json_canon_eq: numbers with and without repr, specials, Int64 bounds, and cross-type repr" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  let neg_zero = -0.0
+
+  let values : Array[Json] = [
+    json_null(),
+    json_bool(true),
+    json_bool(false),
+    json_num(0.0),
+    json_num(neg_zero),
+    json_num(1.0),
+    json_num(-1.0),
+    json_num(100000.0),
+    json_num(1.5),
+    json_num(-0.25),
+    json_num(1e25),
+    json_num(1e-25),
+    json_num(1.7976931348623157e308),
+    json_num(2.2250738585072014e-308),
+    json_num(5e-324),
+    json_num(nan),
+    json_num(inf),
+    json_num(neg_inf),
+    json_int64(9007199254740991L),
+    json_int64(-9007199254740991L),
+    json_int64(9007199254740992L),
+    json_int64(-9007199254740992L),
+    json_int64(9007199254740993L),
+    json_int64(-9007199254740993L),
+    json_int64(9223372036854775807L),
+    json_int64(-9223372036854775808L),
+    Json::Num(0.0, "0"),
+    Json::Num(0.0, "-0"),
+    Json::Num(0.0, "00"),
+    Json::Num(1.0, "1"),
+    Json::Num(1.0, "1.0"),
+    Json::Num(1.0, "1e0"),
+    Json::Num(100000.0, "1e5"),
+    Json::Num(100000.0, "100000"),
+    Json::Num(1.5, "1.5"),
+    Json::Num(1.5, "1.50"),
+    Json::Num(9007199254740992.0, "9007199254740992"),
+    Json::Num(9007199254740992.0, "9007199254740993"),
+    Json::Num(nan, "null"),
+    Json::Num(0.0, "null"),
+    Json::Num(0.0, "true"),
+    Json::Num(0.0, "false"),
+    Json::Num(0.0, "\"hi\""),
+    Json::Num(0.0, "[]"),
+    Json::Num(0.0, "{}"),
+    Json::Num(0.0, "{\"a\":1}"),
+    Json::Num(0.0, "[1,2]"),
+    json_str("hi"),
+    json_str("0"),
+    json_str("null"),
+    json_arr([]),
+    json_arr([json_int(1), json_int(2)]),
+    json_obj([]),
+    json_obj([("a", json_int(1))]),
+  ]
+
+  // Check every single pair in the full Cartesian product!
+  for i in 0..<values.length() {
+    let a = values[i]
+    jce_check_eq(a, a, "self " + i.to_string())
+    let sa = json_stringify(a)
+    jce_check_match(a, sa, "canon self " + i.to_string())
+    jce_check_match(a, "", "empty raw " + i.to_string())
+    jce_check_match(a, sa + " ", "trailing space " + i.to_string())
+    jce_check_match(a, " " + sa, "leading space " + i.to_string())
+    jce_check_match(a, sa.slice(0, sa.length() - 1), "truncated " + i.to_string())
+    jce_check_match(a, sa + "0", "trailing digit " + i.to_string())
+    for j in 0..<values.length() {
+      jce_check_eq(a, values[j], "pair " + i.to_string() + "," + j.to_string())
+      jce_check_match(a, json_stringify(values[j]), "match " + i.to_string() + "," + j.to_string())
+    }
+  }
+}
+
+test "json_canon_eq: duplicate keys, key order, whitespace, truncation, and trailing bytes" {
+  let obj_ab = json_obj([("a", json_int(1)), ("b", json_int(2))])
+  let obj_ba = json_obj([("b", json_int(2)), ("a", json_int(1))])
+  let obj_dup = json_obj([("a", json_int(1)), ("a", json_int(2))])
+  let obj_dup_last = json_obj([("a", json_int(2))])
+  jce_check_eq(obj_ab, obj_ba, "reordered keys")
+  jce_check_eq(obj_dup, obj_dup_last, "manual dup keys")
+  jce_check_eq(obj_dup, json_obj([("a", json_int(1)), ("a", json_int(2))]), "same manual dup keys")
+
+  let raws = [
+    "{\"a\":1,\"b\":2}",
+    "{\"b\":2,\"a\":1}",
+    "{ \"a\":1,\"b\":2}",
+    "{\"a\": 1,\"b\":2}",
+    "{\"a\":1 ,\"b\":2}",
+    "{\"a\":1,\"b\":2 }",
+    "{\"a\":1,\"b\":2}\n",
+    "{\"a\":1,\"b\":2",
+    "{\"a\":1,\"b\":",
+    "{\"a\":1,\"a\":2}",
+    "{\"a\":2}",
+    "{\"\\u0061\":1,\"b\":2}",
+    "{\"a\":1.0,\"b\":2}",
+    "{\"a\":1,\"b\":2,\"c\":3}",
+    "{\"a\":1}",
+    "[]",
+    "{}",
+    "null",
+    "",
+  ]
+  for j in [obj_ab, obj_ba, obj_dup, obj_dup_last, json_obj([]), json_arr([])] {
+    for raw in raws {
+      jce_check_match(j, raw, "obj vs raw")
+    }
+  }
+
+  // Parsed duplicate-key JSON vs original raw string.
+  let dup_raw = "{\"k\":1,\"k\":2}"
+  match json_parse(dup_raw) {
+    JsonParseResult::Ok(parsed) => {
+      jce_must(!json_matches_canonical(parsed, dup_raw), "parsed dup key must not match raw")
+      jce_must(json_matches_canonical(parsed, "{\"k\":2}"), "parsed dup key matches canonical")
+      jce_check_eq(parsed, json_obj([("k", json_int(2))]), "parsed dup eq canonical")
+    }
+    JsonParseResult::Err(e) => panic("unexpected parse error: " + e)
+  }
+
+  // Parsed whitespace and non-canonical escape JSON vs original raw.
+  for raw in [" { \"a\" : 1 } ", "{\"\\u0061\":1}", "{\"a\":\"\\/\"}", "{\"a\":1e0}"] {
+    match json_parse(raw) {
+      JsonParseResult::Ok(parsed) => jce_check_match(parsed, raw, "parsed non-canon: " + raw)
+      JsonParseResult::Err(e) => panic("unexpected parse error: " + e)
+    }
+  }
+}
+
+test "json_canon_eq: deeply nested arrays and objects" {
+  let deep_arr = jce_nested_arr(64, json_obj([("leaf", json_str("ok\n\t\"中😀"))]))
+  let deep_arr_s = json_stringify(deep_arr)
+  let deep_arr2 = jce_nested_arr(64, json_obj([("leaf", json_str("ok\n\t\"中😀"))]))
+  let deep_arr_diff = jce_nested_arr(64, json_obj([("leaf", json_str("ok\n\t\"中😃"))]))
+  jce_check_match(deep_arr, deep_arr_s, "deep arr 64 exact")
+  jce_check_match(deep_arr, deep_arr_s.slice(0, deep_arr_s.length() - 1), "deep arr 64 trunc")
+  jce_check_match(deep_arr, deep_arr_s + "]", "deep arr 64 extra")
+  jce_check_eq(deep_arr, deep_arr2, "deep arr 64 equal")
+  jce_check_eq(deep_arr, deep_arr_diff, "deep arr 64 diff leaf")
+
+  let deep_obj = jce_nested_obj(64, json_int64(-9223372036854775808L))
+  let deep_obj_s = json_stringify(deep_obj)
+  let deep_obj2 = jce_nested_obj(64, json_int64(-9223372036854775808L))
+  let deep_obj_diff = jce_nested_obj(64, json_int64(-9223372036854775807L))
+  jce_check_match(deep_obj, deep_obj_s, "deep obj 64 exact")
+  jce_check_match(deep_obj, deep_obj_s.slice(0, deep_obj_s.length() - 1), "deep obj 64 trunc")
+  jce_check_match(deep_obj, deep_obj_s + "}", "deep obj 64 extra")
+  jce_check_eq(deep_obj, deep_obj2, "deep obj 64 equal")
+  jce_check_eq(deep_obj, deep_obj_diff, "deep obj 64 diff leaf")
+
+  // Max parse depth (JSON_PARSE_MAX_DEPTH = 512).
+  let max_arr = jce_nested_arr(JSON_PARSE_MAX_DEPTH, json_num(0.0))
+  let max_arr_s = json_stringify(max_arr)
+  let max_arr_parsed = match json_parse(max_arr_s) {
+    JsonParseResult::Ok(v) => v
+    JsonParseResult::Err(e) => panic("max depth parse failed: " + e)
+  }
+  jce_check_match(max_arr_parsed, max_arr_s, "max depth exact")
+  jce_check_match(max_arr_parsed, max_arr_s.replace("0", "1"), "max depth diff")
+  jce_check_eq(max_arr_parsed, max_arr, "max depth eq")
+  jce_check_eq(max_arr_parsed, jce_nested_arr(JSON_PARSE_MAX_DEPTH, json_num(1.0)), "max depth neq")
+}
