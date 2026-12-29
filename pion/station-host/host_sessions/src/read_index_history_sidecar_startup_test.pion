@@ -1,0 +1,474 @@
+// Regression tests for Wave P5-PR4:
+// 1. Startup immediate verification eliminates the startup `not_verified` gap on unsealed
+//    published generations (including when sessions have no transcript files or uncheckpointed
+//    committed WAL frames remain), logs `outcome=verified reason=startup_unsealed` with verify
+//    duration, and restores `.seal` when the scan finishes.
+// 2. Clean cold restart with a valid `.seal` skips re-sealing (`seal_count == 0`,
+//    `skip_seal_count >= 1`, zero `startup_unsealed` logs).
+// 3. Startup verification detects foreign `.seal` owners on step 1 and fails closed on tampered
+//    unsealed DB bytes, scheduling a clean generation rotation without trusting the tampered DB.
+// 4. `load_history_scan_profiles` distinguishes missing `config.json` (silent) from malformed,
+//    non-array `profiles`, or oversized `config.json` (`config_parse_error` / `config_read_error`),
+//    deduplicated across `reset_scan()` wakeups by zero-PII stat signature.
+
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn rhss_seed_multi_sessions(w : World, dir : String, db : sql_db::Db) -> Unit {
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      ("{\"profiles\":[{\"id\":\"cc\",\"home\":\"" + prof + "\"}]}").to_bytes(),
+    ),
+    "write config.json",
+  )
+  for i in 1..<4 {
+    let sid = "sess" + i.to_string()
+    let fpath = prof + "/projects/-w-s/" + sid + ".jsonl"
+    rhs_write(fpath, rhs_make_line("2026-10-18T08:00:00Z", "startup verify marker STARTUP_TOK_" + i.to_string()))
+    debug_assert(
+      db.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+        "VALUES('" + sid + "','ember','t','claude','cc','/w/s','tok" + i.to_string() + "',1," + (10 + i).to_string() + ",'" + sid + "','W');",
+      ).is_ok(),
+      "insert session " + sid,
+    )
+  }
+  let _ = w
+}
+
+fn rhss_replace_with_fresh_inode(w : World, path : String) -> Unit {
+  let tmp = path + ".fresh"
+  rhsv9_copy_file(w, path, tmp)
+  debug_assert(sql_db::unlink_file(path), "unlink original " + path)
+  match fs::rename(w, tmp, path) {
+    Ok(()) => ()
+    Err(e) => panic("rename fresh inode: " + e.message)
+  }
+}
+
+test "history sidecar startup: unsealed valid gen with zero transcript files verifies in 1 step and restores seal" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhss-unsealed")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  rhss_seed_multi_sessions(w, dir, db)
+
+  let wall = host_shim::wall_ms() + 10000L
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+
+  // Initial cold build produces and seals history-v2-1.db.
+  let st0 = HistorySidecarWorkerState::new()
+  let logs0 : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "initial build must create seal")
+
+  // Remove all transcript files so background scan finds 0 files (baseline-failing case:
+  // without startup check, the writer is never opened during scan so open_fast stays not_verified).
+  let prof = dir + "/prof/projects/-w-s"
+  for i in 1..<4 {
+    let fpath = prof + "/sess" + i.to_string() + ".jsonl"
+    debug_assert(sql_db::unlink_file(fpath), "unlink transcript " + fpath)
+  }
+
+  // Simulate hard restart / shutdown SEAL_BUSY: fresh inode (empty in-process trust cache) + no .seal.
+  debug_assert(sql_db::unlink_file(seal1), "unlink seal1")
+  rhss_replace_with_fresh_inode(w, g1)
+  let fid_fresh = sql_db::file_id_of(g1).unwrap_or("")
+  debug_assert(fid_fresh != "", "fresh inode file id")
+  debug_assert(!builders_search::history_sidecar_seal_valid_for_file(g1, fid_fresh, wall_ms=wall), "seal absent before restart")
+  match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) {
+    Err("not_verified") => ()
+    Err(e) => panic("expected not_verified before step 1, got: " + e)
+    Ok(r) => { r.close(); panic("fresh unsealed inode must not open_fast before startup check") }
+  }
+
+  // Run exactly 1 step: must verify immediately while scan_done == false.
+  let st1 = HistorySidecarWorkerState::new()
+  let logs1 : Array[String] = []
+  let log_fn = Some(fn(m : String) -> Unit { logs1.push(m) })
+  let wall_fn = Some(fn() -> Int64 { wall })
+  match b.step_history_sidecar(Some(db), st1, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn) {
+    Ok(false) => ()
+    Ok(true) => panic("step 1 must return Ok(false) after startup verify")
+    Err(_) => panic("step 1 returned error")
+  }
+  debug_assert(!st1.scan_done, "scan_done must still be false after step 1")
+  debug_assert(st1.startup_seal_checked, "startup_seal_checked must be true after step 1")
+  debug_assert(!st1.opened_had_seal, "opened_had_seal must remain false so close re-seals")
+  let mut saw_verified = false
+  for m in logs1 {
+    if m.contains("outcome=verified") && m.contains("reason=startup_unsealed") { saw_verified = true }
+  }
+  debug_assert(saw_verified, "expected outcome=verified reason=startup_unsealed after step 1")
+  let rd = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) {
+    Ok(r) => r
+    Err(e) => panic("open_fast must succeed right after step 1 (0 not_verified), got: " + e)
+  }
+  rd.close()
+
+  // Complete background scan: seal must be restored and valid even with zero transcript files.
+  rhs_run_builder_to_idle(b, db, st1, w, wall, logs1)
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid_fresh, wall_ms=wall), "seal must be restored after scan closes")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history sidecar startup: clean cold restart skips re-sealing and emits no startup_unsealed log" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhss-clean")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  rhss_seed_multi_sessions(w, dir, db)
+
+  let wall = host_shim::wall_ms() + 10000L
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+
+  // Initial cold build seals history-v2-1.db.
+  let st0 = HistorySidecarWorkerState::new()
+  let logs0 : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "initial build must create seal")
+
+  // Clean cold restart on a fresh inode (not in HISTORY_INPROC_SEALS) with a matching valid .seal.
+  let seal_raw = match fs::read_file(w, seal1) {
+    Ok(bytes) => bytes.to_string()
+    Err(e) => panic("read seal1: " + e.message)
+  }
+  let mut meta_crc = ""
+  for line in seal_raw.split("\n") {
+    if line.starts_with("meta_crc=") { meta_crc = line.slice(9, line.length()).trim() }
+  }
+  debug_assert(meta_crc != "", "missing meta_crc in seal1")
+  rhss_replace_with_fresh_inode(w, g1)
+  let _ = rhsv9_write_seal_for_copy(w, g1, meta_crc)
+  let seal_stat_before = sql_db::file_stat_of(seal1)
+  let fid1 = sql_db::file_id_of(g1).unwrap_or("")
+  debug_assert(fid1 != "", "fresh inode file id")
+  debug_assert(!builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall), "fresh inode must bypass HISTORY_INPROC_SEALS shortcut")
+
+  let st1 = HistorySidecarWorkerState::new()
+  let logs1 : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st1, w, wall, logs1)
+  debug_assert(st1.seal_count == 0, "clean cold restart must not re-seal, got seal_count=" + st1.seal_count.to_string())
+  debug_assert(st1.skip_seal_count >= 1, "clean cold restart must skip seal at least once, got " + st1.skip_seal_count.to_string())
+  for m in logs1 {
+    debug_assert(!m.contains("startup_unsealed"), "clean cold restart must not emit startup_unsealed: " + m)
+  }
+  debug_assert(sql_db::file_stat_of(seal1) == seal_stat_before, "seal file must not be rewritten on clean cold restart")
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall), "seal stays valid")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history sidecar startup: skips startup verify when resumable compaction gen exists with no transcripts" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhss-compact-skip")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  rhss_seed_multi_sessions(w, dir, db)
+
+  let wall = host_shim::wall_ms() + 10000L
+  let wall_fn = Some(fn() -> Int64 { wall })
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+
+  // Initial build publishes and seals g=1.
+  let st0 = HistorySidecarWorkerState::new()
+  let logs0 : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+
+  // Start an unpublished compaction candidate g=2 with 1 file indexed, then stop before completion.
+  let _ = st0.schedule_rotation(dir, host_shim::now_ms(), false)
+  let _ = b.step_history_sidecar(Some(db), st0, wall_override=wall_fn, w_opt=Some(w), log_fn=Some(fn(m : String) { logs0.push(m) }))
+  let g2 = builders_search::history_sidecar_db_path(dir, 2L)
+  debug_assert(st0.active_gen == 2L && st0.active_is_new && st0.cnt_indexed == 1 && !st0.scan_done, "gen 2 partially built")
+  st0.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w), log_fn=Some(fn(m : String) { logs0.push(m) }), reason="stop")
+  debug_assert(match builders_search::probe_history_sidecar_resumable(g2) { Ok(true) => true; _ => false }, "gen 2 must be resumable")
+
+  // Remove all transcript files and unseal g=1 so step 1 would have entered startup verify if unguarded.
+  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  let _ = sql_db::unlink_file(seal1)
+  let prof = dir + "/prof/projects/-w-s"
+  for i in 1..<4 {
+    debug_assert(sql_db::unlink_file(prof + "/sess" + i.to_string() + ".jsonl"), "unlink transcript " + i.to_string())
+  }
+
+  let st1 = HistorySidecarWorkerState::new()
+  let logs1 : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st1, w, wall, logs1)
+  match builders_search::read_history_sidecar_current_status(dir) {
+    builders_search::HistoryCurrentRead::V2(1L) => ()
+    _ => panic("history-current must still point to V2(1L)")
+  }
+  for m in logs1 {
+    debug_assert(!m.contains("startup_unsealed"), "must not emit startup_unsealed when resumable compaction gen exists: " + m)
+  }
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history sidecar startup: unsealed DB with uncheckpointed committed WAL frames verifies on step 1" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhss-wal")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  rhss_seed_multi_sessions(w, dir, db)
+
+  let wall = host_shim::wall_ms() + 10000L
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+
+  let st0 = HistorySidecarWorkerState::new()
+  let logs0 : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
+
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  let wal1 = g1 + "-wal"
+
+  // Index an extra file via HistorySidecarWriter and close without calling write_seal,
+  // leaving uncheckpointed committed WAL frames (wal_autocheckpoint=0).
+  let extra = dir + "/prof/projects/-w-s/wal_extra.jsonl"
+  rhs_write(extra, rhs_make_line("2026-10-18T08:00:00Z", "wal frame marker WAL_EXTRA_TOK"))
+  let wr = match builders_search::HistorySidecarWriter::open(g1, db_path) {
+    Ok(x) => x
+    Err(e) => panic("open writer for wal test: " + e)
+  }
+  match wr.index_file(extra, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("expected IndexedFull for wal_extra")
+    Err(e) => panic("index_file wal_extra failed: " + e)
+  }
+  // Snapshot DB + WAL before closing `wr` to simulate a hard crash leaving uncheckpointed
+  // committed WAL frames (`wal_autocheckpoint=0`) and fresh inodes (empty trust cache).
+  let wal_sz = match sql_db::file_stat_of(wal1) {
+    Some(s) => s.1
+    None => 0L
+  }
+  debug_assert(wal_sz > 0L, "expected non-empty uncheckpointed -wal while writer is open, got " + wal_sz.to_string())
+  let tmp_db = g1 + ".fresh"
+  let tmp_wal = tmp_db + "-wal"
+  rhsv9_copy_file(w, g1, tmp_db)
+  rhsv9_copy_file(w, wal1, tmp_wal)
+  wr.close()
+  debug_assert(sql_db::unlink_file(seal1), "unlink seal1")
+  debug_assert(sql_db::unlink_file(g1), "unlink g1")
+  let _ = sql_db::unlink_file(wal1)
+  match fs::rename(w, tmp_db, g1) { Ok(()) => (); Err(e) => panic("rename tmp_db: " + e.message) }
+  match fs::rename(w, tmp_wal, wal1) { Ok(()) => (); Err(e) => panic("rename tmp_wal: " + e.message) }
+  let fid_fresh = sql_db::file_id_of(g1).unwrap_or("")
+  debug_assert(fid_fresh != "", "fresh wal db file id")
+  match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) {
+    Err("not_verified") => ()
+    Err(e) => panic("expected not_verified before step 1 on wal db, got: " + e)
+    Ok(r) => { r.close(); panic("fresh unsealed wal db must not open_fast before startup check") }
+  }
+
+  let st1 = HistorySidecarWorkerState::new()
+  let logs1 : Array[String] = []
+  match b.step_history_sidecar(Some(db), st1, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) { logs1.push(m) })) {
+    Ok(false) => ()
+    Ok(true) => panic("wal step 1 must return Ok(false)")
+    Err(_) => panic("wal step 1 failed")
+  }
+  debug_assert(!st1.scan_done && st1.startup_seal_checked, "wal step 1 state")
+  let mut saw_verified = false
+  for m in logs1 {
+    if m.contains("outcome=verified") && m.contains("reason=startup_unsealed") { saw_verified = true }
+  }
+  debug_assert(saw_verified, "wal step 1 must log startup_unsealed")
+  let rd = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall) {
+    Ok(r) => r
+    Err(e) => panic("open_fast must succeed after wal step 1, got: " + e)
+  }
+  rd.close()
+
+  rhs_run_builder_to_idle(b, db, st1, w, wall, logs1)
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid_fresh, wall_ms=wall), "wal seal restored")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history sidecar startup: tampered unsealed DB and foreign seal fail closed and rotate" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhss-tamper")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  rhss_seed_multi_sessions(w, dir, db)
+
+  let wall = host_shim::wall_ms() + 10000L
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st0 = HistorySidecarWorkerState::new()
+  let logs0 : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
+
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  debug_assert(sql_db::unlink_file(seal1), "unlink seal1")
+
+  // Case A: Foreign .seal on valid DB must trigger immediate foreign_seal rotation on step 1.
+  let foreign_body = "v=1\nfile_id=foreign-inode-0000\nfile_size=1\nmtime_ns=1\nmeta_crc=0\n"
+  match fs::write_file(w, seal1, foreign_body.to_bytes()) {
+    Ok(()) => ()
+    Err(e) => panic("write foreign seal: " + e.message)
+  }
+  let st_f = HistorySidecarWorkerState::new()
+  let logs_f : Array[String] = []
+  match b.step_history_sidecar(Some(db), st_f, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) { logs_f.push(m) })) {
+    Ok(false) => ()
+    Ok(true) => panic("foreign seal step 1 expected Ok(false)")
+    Err(_) => panic("foreign seal step 1 failed")
+  }
+  debug_assert(st_f.force_new_gen && st_f.startup_seal_checked, "foreign seal must schedule rotation and mark checked")
+  let mut saw_foreign_rot = false
+  for m in logs_f { if m.contains("outcome=rotated") && m.contains("reason=foreign_seal") { saw_foreign_rot = true } }
+  debug_assert(saw_foreign_rot, "expected outcome=rotated reason=foreign_seal")
+  debug_assert(sql_db::unlink_file(seal1), "unlink foreign seal1")
+
+  // Case B: Unsealed fresh inode with corrupted bytes inside DB must fail closed and rotate to gen 2.
+  let raw = match fs::read_file(w, g1) { Ok(b) => b; Err(e) => panic("read g1: " + e.message) }
+  let tampered = raw.slice(0, raw.length())
+  // Corrupt bytes inside the second page (offset 4096..4128) while keeping the SQLite header intact.
+  let off = if tampered.length() > 4130 { 4096 } else { 100 }
+  for i in 0..<32 { tampered[off + i] = (tampered[off + i].to_int() ^ 0xFF).to_byte() }
+  debug_assert(sql_db::unlink_file(g1), "unlink g1 before tamper")
+  match fs::write_file(w, g1, tampered) { Ok(()) => (); Err(e) => panic("write tampered g1: " + e.message) }
+
+  let st_t = HistorySidecarWorkerState::new()
+  let logs_t : Array[String] = []
+  let wall_fn = Some(fn() -> Int64 { wall })
+  let log_fn = Some(fn(m : String) -> Unit { logs_t.push(m) })
+  match b.step_history_sidecar(Some(db), st_t, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn) {
+    Ok(false) => ()
+    Ok(true) => panic("tampered step 1 expected Ok(false)")
+    Err(_) => panic("tampered step 1 failed")
+  }
+  debug_assert(st_t.force_new_gen && st_t.startup_seal_checked, "tampered DB must schedule rotation and mark checked")
+  let mut saw_tamper_rot = false
+  for m in logs_t { if m.contains("outcome=rotated") { saw_tamper_rot = true } }
+  debug_assert(saw_tamper_rot, "expected rotated log for tampered DB")
+  debug_assert(builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall).is_err(), "tampered DB must fail closed")
+
+  // Subsequent steps must build and publish gen 2 cleanly.
+  rhs_run_builder_to_idle(b, db, st_t, w, wall, logs_t)
+  match builders_search::read_history_sidecar_current_status(dir) {
+    builders_search::HistoryCurrentRead::V2(g) => debug_assert(g >= 2L, "expected published gen >= 2, got " + g.to_string())
+    _ => panic("expected published V2 generation after tamper rotation")
+  }
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history sidecar scan: bad config.json deduplicates across reset_scan and catches non-array profiles" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhss-cfg")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let wall = host_shim::wall_ms() + 10000L
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+
+  // 1) Missing config.json: returns empty with no diagnostic error.
+  let (empty_p, empty_err) = load_history_scan_profiles(dir)
+  debug_assert(empty_p.length() == 0 && empty_err.is_none(), "missing config.json must be silent")
+
+  // 2) Malformed config.json with secret marker across multiple main-DB commits and reset_scan() wakeups:
+  //    logs config_parse_error EXACTLY once, zero PII.
+  let canary = "SUPER_SECRET_CONFIG_CANARY_98765"
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/config.json", ("{\"broken\":" + canary).to_bytes()),
+    "write invalid config.json",
+  )
+  let st_bad = HistorySidecarWorkerState::new()
+  let logs_bad : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st_bad, w, wall, logs_bad)
+  for k in 1..<4 {
+    debug_assert(
+      db.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+        "VALUES('cfg" + k.to_string() + "','ember','t','claude','cc','/w/s','ct" + k.to_string() + "',1," + k.to_string() + ",'cfg" + k.to_string() + "','W');",
+      ).is_ok(),
+      "insert session for wakeup " + k.to_string(),
+    )
+    rhs_run_builder_to_idle(b, db, st_bad, w, wall, logs_bad)
+  }
+  let mut parse_err_cnt = 0
+  for m in logs_bad {
+    debug_assert(!m.contains(canary) && !m.contains(dir), "config error log must be zero PII: " + m)
+    if m.contains("outcome=error") && m.contains("reason=config_parse_error") {
+      parse_err_cnt = parse_err_cnt + 1
+    }
+  }
+  debug_assert(parse_err_cnt == 1, "expected exactly 1 config_parse_error across reset_scan wakeups, got " + parse_err_cnt.to_string())
+
+  // 3) Non-array profiles (`{"profiles":{}}`) triggers config_parse_error (and stat signature change logs it once).
+  let (obj_p, obj_err) = {
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":{}}".to_bytes()), "write object profiles")
+    load_history_scan_profiles(dir)
+  }
+  debug_assert(obj_p.length() == 0 && obj_err == Some("config_parse_error"), "object profiles must return config_parse_error")
+  let st_obj = HistorySidecarWorkerState::new()
+  let logs_obj : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st_obj, w, wall, logs_obj)
+  let mut obj_err_cnt = 0
+  for m in logs_obj {
+    debug_assert(!m.contains(dir), "object profiles log must be zero PII: " + m)
+    if m.contains("outcome=error") && m.contains("reason=config_parse_error") {
+      obj_err_cnt = obj_err_cnt + 1
+    }
+  }
+  debug_assert(obj_err_cnt == 1, "expected exactly 1 config_parse_error for object profiles, got " + obj_err_cnt.to_string())
+
+  // 4) Oversized config.json (>1 MiB): logs config_read_error once, zero PII.
+  let chunk = "                                                                "
+  let sb = StringBuilder::new()
+  for _ in 0..<16400 { sb.write_string(chunk) }
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", sb.to_string().to_bytes()), "write oversized config.json")
+  let st_big = HistorySidecarWorkerState::new()
+  let logs_big : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st_big, w, wall, logs_big)
+  let mut read_err_cnt = 0
+  for m in logs_big {
+    debug_assert(!m.contains(dir), "config read error log must be zero PII: " + m)
+    if m.contains("outcome=error") && m.contains("reason=config_read_error") {
+      read_err_cnt = read_err_cnt + 1
+    }
+  }
+  debug_assert(read_err_cnt == 1, "expected exactly 1 config_read_error log, got " + read_err_cnt.to_string())
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

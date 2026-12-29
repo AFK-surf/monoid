@@ -670,6 +670,7 @@ pub fn run_local_search_with(
     jobs_idx_delta_rows : Int,
     hist_idx_status : String,
     deadline_truncated : Bool,
+    trunc_kinds : (Bool, Bool, Bool, Bool, Bool),
     more_hits : Bool,
     kind_ms : (Int64, Int64, Int64, Int64, Int64, Int64),
     extra_cpu_ns : Int64,
@@ -703,6 +704,7 @@ pub fn run_local_search_with(
         jobs_idx_delta_rows~,
         hist_idx_status~,
         deadline_truncated~,
+        trunc_kinds~,
         more_hits~,
         idx_eligible=eff_eligible,
         kind_ms~,
@@ -722,7 +724,7 @@ pub fn run_local_search_with(
   match typing {
     Some((_, tok)) if host_runtime::cancelled(tok) => {
       if host_runtime::cancelled(stop) { return Err("search cancelled") }
-      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
+      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, (false, false, false, false, false), false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
       return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
     }
     _ => ()
@@ -810,7 +812,7 @@ pub fn run_local_search_with(
     match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
     let sorted = search_sort_groups(reused_groups)
     let (truncated, hits) = summarize_search_groups(sorted)
-    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
+    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, (false, false, false, false, false), truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
     return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
   }
@@ -941,7 +943,7 @@ pub fn run_local_search_with(
     Err(e) => {
       match typing {
         Some((_, tok)) if e == "search cancelled" && host_runtime::cancelled(tok) && !host_runtime::cancelled(stop) => {
-          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
+          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, "disabled", 0, 0, "disabled", false, (false, false, false, false, false), false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None, None)
           return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
         }
         _ => return Err(e)
@@ -1022,6 +1024,7 @@ pub fn run_local_search_with(
       jobs_t_delta_rows,
       eff_hist_idx_status,
       q_obs.deadline_truncated,
+      (q_obs.trunc_threads, q_obs.trunc_jobs, q_obs.trunc_memory, q_obs.trunc_history, q_obs.trunc_file),
       q_obs.more_hits || reused_more,
       (q_obs.msg_ms, q_obs.chat_ms, q_obs.history_ms, q_obs.file_ms, q_obs.job_ms, q_obs.other_ms),
       q_obs.extra_cpu_ns,

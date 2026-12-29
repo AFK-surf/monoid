@@ -254,16 +254,17 @@ fn history_resolve_profile_home(data : String, home : String) -> String {
   }
 }
 
-fn load_history_scan_profiles(data : String) -> Array[(String, String)] {
+fn load_history_scan_profiles(data : String) -> (Array[(String, String)], Option[String]) {
   let out : Array[(String, String)] = []
   let cfg_path = data + "/config.json"
   let raw = match station_sys::read_file_strict_capped(cfg_path, 1048576L) {
     Ok(bytes) => bytes.to_string()
-    Err(_) => return out
+    Err(station_sys::StrictReadErr::NotFound) => return (out, None)
+    Err(_) => return (out, Some("config_read_error"))
   }
   let parsed = match base_codec::json_parse(raw) {
     Ok(v) => v
-    Err(_) => return out
+    Err(_) => return (out, Some("config_parse_error"))
   }
   match base_codec::json_get(parsed, "profiles") {
     Some(base_codec::Json::Arr(arr)) => {
@@ -279,9 +280,10 @@ fn load_history_scan_profiles(data : String) -> Array[(String, String)] {
         out.push((id, history_resolve_profile_home(data, home)))
       }
     }
-    _ => ()
+    None | Some(base_codec::Json::Null) => ()
+    _ => return (out, Some("config_parse_error"))
   }
-  out
+  (out, None)
 }
 
 fn load_hot_sessions_ro(main_db : sql_db::Db) -> Result[Array[(String, String, String)], String] {
@@ -408,6 +410,9 @@ struct HistorySidecarWorkerState {
   // Cached hot-session scan cursor (strictly read-only against `stillfail.db`).
   mut scan_initialized : Bool
   mut scan_done : Bool
+  mut startup_seal_checked : Bool
+  mut logged_scan_err : Bool
+  mut logged_cfg_err_sig : String
   mut scan_sessions : Array[(String, String, String)]
   mut scan_sess_idx : Int
   mut scan_paths : Array[(String, String)]
@@ -476,6 +481,9 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     backoff_until_ms: 0L,
     scan_initialized: false,
     scan_done: false,
+    startup_seal_checked: false,
+    logged_scan_err: false,
+    logged_cfg_err_sig: "",
     scan_sessions: [],
     scan_sess_idx: 0,
     scan_paths: [],
@@ -520,6 +528,8 @@ fn HistorySidecarWorkerState::reset_counters(self : HistorySidecarWorkerState) -
 fn HistorySidecarWorkerState::reset_scan(self : HistorySidecarWorkerState) -> Unit {
   self.scan_initialized = false
   self.scan_done = false
+  self.startup_seal_checked = false
+  self.logged_scan_err = false
   self.scan_sessions = []
   self.scan_sess_idx = 0
   self.scan_paths = []
