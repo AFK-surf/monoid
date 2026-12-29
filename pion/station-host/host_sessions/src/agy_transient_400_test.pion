@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "station_drivers"
 import "station_sys"
 
@@ -96,29 +97,28 @@ test "agy_transient_400: acp_agy_terminal_error marks only non-expired bare INVA
   let bare = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."
   let bare_vs16 = "⚠\u{fe0f} INVALID_ARGUMENT (code 400): Request contains an invalid argument."
 
-  // Bare 400 (plain and VS16, with or without prose before it) gets retry marker and stays TurnFailKind::Other.
+  // Bare 400 (plain and VS16, with or without prose before it) emits TurnFailKind::AgyTransient400 and pure text.
   let fk1 = [TurnFailKind::Other]
   let msg1 = acp_agy_terminal_error(None, agy_400_make_proc("\n" + bare + "\n"), fk1, on_exit=false)
-  debug_assert(msg1 == Some(ACP_AGY_TRANSIENT_400_REOPEN + bare), "bare 400 gets retry prefix")
-  debug_assert(fk1[0] is TurnFailKind::Other, "bare 400 stays TurnFailKind::Other")
-  debug_assert(auth_reopen_message(msg1.unwrap_or("")) == bare, "auth_reopen_message strips bare 400 prefix")
+  debug_assert(msg1 == Some(bare), "bare 400 keeps raw message without prefix")
+  debug_assert(fk1[0] is TurnFailKind::AgyTransient400, "bare 400 sets TurnFailKind::AgyTransient400")
 
   let fk2 = [TurnFailKind::Other]
   let msg2 = acp_agy_terminal_error(None, agy_400_make_proc("Thinking...\n" + bare_vs16 + "\n"), fk2, on_exit=true)
-  debug_assert(msg2 == Some(ACP_AGY_TRANSIENT_400_REOPEN + bare_vs16), "VS16 bare 400 after prose gets retry prefix on exit")
-  debug_assert(fk2[0] is TurnFailKind::Other, "VS16 bare 400 stays TurnFailKind::Other")
+  debug_assert(msg2 == Some(bare_vs16), "VS16 bare 400 after prose keeps raw message on exit")
+  debug_assert(fk2[0] is TurnFailKind::AgyTransient400, "VS16 bare 400 sets TurnFailKind::AgyTransient400")
 
-  // Field-detail 400 and context-length 400 must NOT get retry prefix.
+  // Field-detail 400 and context-length 400 must NOT become AgyTransient400.
   let multi = bare + "\n* GenerateContentRequest.tools[0].function_declarations[0]: invalid schema"
   let fk_multi = [TurnFailKind::Other]
   let msg_multi = acp_agy_terminal_error(None, agy_400_make_proc(multi), fk_multi, on_exit=false)
-  debug_assert(msg_multi == Some(multi), "field-detail 400 is not marked for retry")
+  debug_assert(msg_multi == Some(multi), "field-detail 400 keeps raw message")
   debug_assert(fk_multi[0] is TurnFailKind::Other, "field-detail 400 stays TurnFailKind::Other")
 
   let ctx_err = "⚠ INVALID_ARGUMENT (code 400): Prompt is too long: exceeds maximum context length."
   let fk_ctx = [TurnFailKind::Other]
   let msg_ctx = acp_agy_terminal_error(None, agy_400_make_proc(ctx_err), fk_ctx, on_exit=false)
-  debug_assert(msg_ctx == Some(ctx_err), "context-length 400 is not marked for retry")
+  debug_assert(msg_ctx == Some(ctx_err), "context-length 400 keeps raw message")
   debug_assert(fk_ctx[0] is TurnFailKind::Context, "context-length 400 stays TurnFailKind::Context")
 
   // Expired borrowed sign-in must NOT be masked as a retryable bare 400.
@@ -130,8 +130,8 @@ test "agy_transient_400: acp_agy_terminal_error marks only non-expired bare INVA
     fk_exp,
     on_exit=false,
   )
-  debug_assert(msg_exp == Some(bare), "expired login bare 400 does not get retry prefix")
-  debug_assert(!msg_exp.unwrap_or("").starts_with(ACP_AGY_TRANSIENT_400_REOPEN), "expired login never retries as bare 400")
+  debug_assert(msg_exp == Some(bare), "expired login bare 400 keeps raw message")
+  debug_assert(!(fk_exp[0] is TurnFailKind::AgyTransient400), "expired login never classifies as AgyTransient400")
 
   // Existing expired sign-in banner still maps to Auth + ACP_LENT_REOPEN.
   let fk_auth = [TurnFailKind::Other]
@@ -148,15 +148,18 @@ test "agy_transient_400: acp_agy_terminal_error marks only non-expired bare INVA
   debug_assert(fk_auth[0] is TurnFailKind::Auth, "terminated banner with expired login stays Auth")
   debug_assert(msg_auth == Some(ACP_LENT_REOPEN + "Antigravity CLI sign-in expired"), "terminated banner keeps ACP_LENT_REOPEN")
 
-  // Circuit breaker must not classify bare 400 (with or without prefix) as an upstream provider failure.
-  debug_assert(!upstream_failed(TurnFailKind::Other, ACP_AGY_TRANSIENT_400_REOPEN + bare), "prefixed bare 400 is not upstream_failed")
-  debug_assert(!upstream_failed(TurnFailKind::Other, bare), "plain bare 400 is not upstream_failed")
+  // Downstream classification matches Other/Model without tripping circuit breaker or rate-limit handling.
+  debug_assert(!upstream_failed(TurnFailKind::AgyTransient400, bare), "AgyTransient400 is not upstream_failed")
+  debug_assert(!is_rate_limit_failure(TurnFailKind::AgyTransient400, bare), "AgyTransient400 is not rate limit")
+  debug_assert(turn_fail_reason(TurnFailKind::AgyTransient400, bare) is station_drivers::FailureReason::Model, "AgyTransient400 maps to Model reason")
+  debug_assert(failure_detail(TurnFailKind::AgyTransient400, bare) == "model: " + bare, "AgyTransient400 failure_detail is model: <raw>")
+  debug_assert(stop_cuts(bare, TurnFailKind::AgyTransient400), "stop_cuts recognizes AgyTransient400")
+  debug_assert(!stop_cuts(bare, TurnFailKind::Other), "stop_cuts still ignores plain bare 400 with Other")
 }
 
-test "agy_transient_400: actor retries up to 2 times, strips prefix on exhaustion, resets on success, and ignores non-bare 400" (w : World) {
+test "agy_transient_400: actor retries up to 2 times, reports raw failure notice on exhaustion, resets on success, and ignores non-bare 400" (w : World) {
   station_sys::set_world(w)
   let bare = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."
-  let marked = ACP_AGY_TRANSIENT_400_REOPEN + bare
   let (st, owner, engine) = agy_400_fixture("agy-400-retry")
   let db = st.db
   let key = "s"
@@ -167,10 +170,14 @@ test "agy_transient_400: actor retries up to 2 times, strips prefix on exhaustio
     Ok(())
   })
 
+  // limit_asked must never hold AgyTransient400 for a 60s quota recheck.
+  debug_assert(!limit_asked(owner, key, "t", Some(bare), TurnFailKind::AgyTransient400, 1000L, fn(_ : String) -> Option[Bool] { panic("quota recheck must not be asked for AgyTransient400") }), "limit_asked skips AgyTransient400")
+
   // 1st bare 400 after Written (!opening): cancels old warm runner and resumes with GO_ON_AFTER_TRANSIENT_400.
   owner.active[key].opening = false
   let wstop1 = agy_400_attach_warm(owner, key)
-  let retried1 = actor_handle_ended_with(None, None, engine, db, owner, key, "t", Some(marked), owner.data, 1000L, 1000L,
+  let retried1 = actor_handle_ended_with(None, None, engine, db, owner, key, "t", Some(bare), owner.data, 1000L, 1000L,
+    fail_kind=TurnFailKind::AgyTransient400,
     on_suspended=fn() { panic("1st bare 400 should reopen immediately") },
     on_start=starts)
   debug_assert(retried1, "1st bare 400 retried")
@@ -188,7 +195,8 @@ test "agy_transient_400: actor retries up to 2 times, strips prefix on exhaustio
   // 2nd bare 400: retries again (hits limit AGY_BARE_400_REOPEN_MOST = 2).
   owner.active[key].opening = false
   let wstop2 = agy_400_attach_warm(owner, key)
-  let retried2 = actor_handle_ended_with(None, None, engine, db, owner, key, t_resume1, Some(marked), owner.data, 2000L, 2000L,
+  let retried2 = actor_handle_ended_with(None, None, engine, db, owner, key, t_resume1, Some(bare), owner.data, 2000L, 2000L,
+    fail_kind=TurnFailKind::AgyTransient400,
     on_suspended=fn() { panic("2nd bare 400 should reopen immediately") },
     on_start=starts)
   debug_assert(retried2, "2nd bare 400 retried")
@@ -198,9 +206,10 @@ test "agy_transient_400: actor retries up to 2 times, strips prefix on exhaustio
   debug_assert(prompts.length() == 2 && prompts[1] == user_line(station_drivers::GO_ON_AFTER_TRANSIENT_400), "2nd retry uses GO_ON_AFTER_TRANSIENT_400")
   let t_resume2 = owner.active[key].turn
 
-  // 3rd consecutive bare 400: exhausted -> does NOT retry, strips prefix, persists model: <bare>.
+  // 3rd consecutive bare 400: exhausted -> does NOT retry, persists model: <bare> and real station notice.
   owner.active[key].opening = false
-  let retried3 = actor_handle_ended_with(None, None, engine, db, owner, key, t_resume2, Some(marked), owner.data, 3000L, 3000L,
+  let retried3 = actor_handle_ended_with(None, None, engine, db, owner, key, t_resume2, Some(bare), owner.data, 3000L, 3000L,
+    fail_kind=TurnFailKind::AgyTransient400,
     on_start=starts)
   debug_assert(!retried3, "3rd consecutive bare 400 does not retry")
   agy_400_drain_events(owner)
@@ -211,13 +220,20 @@ test "agy_transient_400: actor retries up to 2 times, strips prefix on exhaustio
   }
   debug_assert(text_column(r3, "outcome") == "failed", "exhausted bare 400 fails")
   let expected_detail = "model: " + bare
-  debug_assert(text_column(r3, "detail") == expected_detail, "exhausted bare 400 strips prefix: " + text_column(r3, "detail"))
-  debug_assert(!text_column(r3, "detail").contains(ACP_AGY_TRANSIENT_400_REOPEN), "detail never leaks retry prefix")
-  let bad_notice = match db.first("SELECT text FROM entries WHERE kind='notice' AND text LIKE '%agy_400_retry%'", []) {
-    Ok(Some(_)) => true
-    _ => false
+  debug_assert(text_column(r3, "detail") == expected_detail, "exhausted bare 400 detail: " + text_column(r3, "detail"))
+  let notice_row = match db.first(
+    "SELECT e.text, COALESCE(e.notice,'') AS notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id=?1 AND e.kind='message' AND e.author_kind='station'",
+    [base_codec::json_str(t_resume2)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => panic("expected station failure notice for exhausted bare 400")
+    Err(e) => panic("failure notice query failed: " + e.message)
   }
-  debug_assert(!bad_notice, "notice text never leaks retry prefix")
+  let n_text = text_column(notice_row, "text")
+  let n_code = text_column(notice_row, "notice")
+  debug_assert(n_text.contains("INVALID_ARGUMENT (code 400)"), "notice text keeps raw INVALID_ARGUMENT 400: " + n_text)
+  debug_assert(n_code.contains("INVALID_ARGUMENT (code 400)"), "notice payload keeps raw INVALID_ARGUMENT 400: " + n_code)
+  debug_assert(!n_text.contains("agy_400_retry") && !n_code.contains("agy_400_retry"), "notice never leaks internal marker")
 
   // A successful turn clears auth_reopens so a future bare 400 can retry again.
   r2_seed_turn(db, key, "t-ok", "old", "message", 4000L)
@@ -231,13 +247,14 @@ test "agy_transient_400: actor retries up to 2 times, strips prefix on exhaustio
   let run_after = r2_make_run("old", "t-after-ok", ["old"])
   run_after.opening = false
   owner.active.set(key, run_after)
-  let retried_after_ok = actor_handle_ended_with(None, None, engine, db, owner, key, "t-after-ok", Some(marked), owner.data, 5500L, 5500L,
+  let retried_after_ok = actor_handle_ended_with(None, None, engine, db, owner, key, "t-after-ok", Some(bare), owner.data, 5500L, 5500L,
+    fail_kind=TurnFailKind::AgyTransient400,
     on_start=starts)
   agy_400_drain_events(owner)
   debug_assert(retried_after_ok && owner.failover.auth_reopens.get(key) == Some(1), "bare 400 retries again after success")
   debug_assert(prompts.length() == 3, "new retry launched after success")
 
-  // Non-bare 400 (with field details) is NEVER retried.
+  // Non-bare 400 (with field details, TurnFailKind::Other) is NEVER retried.
   let t_non_bare = "t-non-bare"
   r2_seed_turn(db, key, t_non_bare, "old", "message", 6000L)
   let run_nb = r2_make_run("old", t_non_bare, ["old"])
@@ -245,6 +262,7 @@ test "agy_transient_400: actor retries up to 2 times, strips prefix on exhaustio
   owner.active.set(key, run_nb)
   let multi = bare + "\n* GenerateContentRequest.tools[0].function_declarations[0]: invalid schema"
   let retried_nb = actor_handle_ended_with(None, None, engine, db, owner, key, t_non_bare, Some(multi), owner.data, 6500L, 6500L,
+    fail_kind=TurnFailKind::Other,
     on_start=starts)
   agy_400_drain_events(owner)
   debug_assert(!retried_nb, "non-bare 400 is never retried")
@@ -263,7 +281,6 @@ test "agy_transient_400: actor retries up to 2 times, strips prefix on exhaustio
 test "agy_transient_400: opening resend preserves original prompt and rejects empty opening prompt" (w : World) {
   station_sys::set_world(w)
   let bare = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."
-  let marked = ACP_AGY_TRANSIENT_400_REOPEN + bare
 
   // opening=true with non-empty prompt resends run.prompt verbatim.
   let (st1, owner1, engine1) = agy_400_fixture("agy-400-open")
@@ -271,7 +288,8 @@ test "agy_transient_400: opening resend preserves original prompt and rejects em
   let run1 = owner1.active["s"]
   owner1.active.set("s", Running::{ ..run1, opening: true, prompt: "original prompt" })
   let prompts1 : Array[String] = []
-  let retried1 = actor_handle_ended_with(None, None, engine1, db1, owner1, "s", "t", Some(marked), owner1.data, 100L, 10L,
+  let retried1 = actor_handle_ended_with(None, None, engine1, db1, owner1, "s", "t", Some(bare), owner1.data, 100L, 10L,
+    fail_kind=TurnFailKind::AgyTransient400,
     on_start=Some(fn(row, turn, prompt, tried) {
       prompts1.push(prompt)
       owner1.active.set("s", r2_make_run(text_column(row, "profile"), turn, tried))
@@ -288,7 +306,8 @@ test "agy_transient_400: opening resend preserves original prompt and rejects em
   let run2 = owner2.active["s"]
   owner2.active.set("s", Running::{ ..run2, opening: true, prompt: "" })
   let prompts2 : Array[String] = []
-  let retried2 = actor_handle_ended_with(None, None, engine2, db2, owner2, "s", "t", Some(marked), owner2.data, 100L, 10L,
+  let retried2 = actor_handle_ended_with(None, None, engine2, db2, owner2, "s", "t", Some(bare), owner2.data, 100L, 10L,
+    fail_kind=TurnFailKind::AgyTransient400,
     on_start=Some(fn(row, turn, prompt, tried) {
       prompts2.push(prompt)
       owner2.active.set("s", r2_make_run(text_column(row, "profile"), turn, tried))
@@ -303,7 +322,6 @@ test "agy_transient_400: opening resend preserves original prompt and rejects em
 test "agy_transient_400: trailing bare 400 after declared state preserves completed state and closes warm runner" (w : World) {
   station_sys::set_world(w)
   let bare = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."
-  let marked = ACP_AGY_TRANSIENT_400_REOPEN + bare
   let (st, owner, engine) = agy_400_fixture("agy-400-trailing")
   let db = st.db
   let key = "s"
@@ -314,13 +332,14 @@ test "agy_transient_400: trailing bare 400 after declared state preserves comple
     Ok(())
   })
 
-  for item in [("t-done", "all_done"), ("t-need", "need_human")] {
+  for item in [("t-done", "all_done"), ("t-need", "need_human"), ("t-wait", "waiting")] {
     let (tid, decl) = item
     r2_seed_turn(db, key, tid, "old", "message", 1000L)
     let _ = db.run("UPDATE turns SET declared=?1 WHERE id=?2", [base_codec::json_str(decl), base_codec::json_str(tid)])
     owner.active.set(key, r2_make_run("old", tid, ["old"]))
     let wstop = agy_400_attach_warm(owner, key)
-    let retried = actor_handle_ended_with(None, None, engine, db, owner, key, tid, Some(marked), owner.data, 2000L, 2000L,
+    let retried = actor_handle_ended_with(None, None, engine, db, owner, key, tid, Some(bare), owner.data, 2000L, 2000L,
+      fail_kind=TurnFailKind::AgyTransient400,
       on_start=starts)
     debug_assert(!retried, "trailing bare 400 after " + decl + " does not retry")
     debug_assert(host_runtime::cancelled(wstop), "trailing bare 400 after " + decl + " cancels warm runner")
@@ -333,6 +352,136 @@ test "agy_transient_400: trailing bare 400 after declared state preserves comple
   }
   debug_assert(prompts.length() == 0, "no retry turn started for trailing declared bare 400")
   debug_assert(!owner.failover.auth_reopens.contains(key), "trailing declared clears auth_reopens")
+
+  engine.close()
+  st.close()
+  jno_rm_dir(owner.data)
+}
+
+test "agy_transient_400: mid-stream exit keeps raw transcript error without prefix" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let bare = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."
+  let sid = "22222222-2222-4222-8222-222222222222"
+  let dir = rl_temp_dir("agy-400-cut")
+  let home = dir + "/home"
+  debug_assert(station_sys::mkdir_p(home), "mkdir home")
+  let script =
+  "#!/bin/sh\n" +
+  "while IFS= read -r line; do\n" +
+  "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
+  "  case \"$line\" in\n" +
+  "    *'\"method\":\"initialize\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"protocolVersion\":1}}\\n' \"$id\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"session/new\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"sessionId\":\"" + sid + "\",\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-medium\",\"name\":\"Gemini\"}]}}}\\n' \"$id\"\n" +
+  "      ;;\n" +
+  "    *'\"method\":\"session/prompt\"'*)\n" +
+  "      printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"" + sid + "\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.\"}}}}\\n'\n" +
+  "      exit 0\n" +
+  "      ;;\n" +
+  "  esac\n" +
+  "done\n"
+  let stop = host_runtime::CancelToken::new()
+  let (cp, io) = rdl_spawn_script_io(982040L, dir, "fake-agy-400-exit.sh", script, stop)
+  let (input, _, _) = rdl_make_input(home, "k-agy-400", "t-1", "", "", "", "", false, stop)
+  let spec = acp_live_spec(station_drivers::RuntimeKind::Agy, dir, None)
+  let p = AcpProcess::new(io, spec, input, AgyState::unwatched())
+  let fk = [TurnFailKind::Other]
+  let res = acp_exchange(None, p, spec, rdl_prompt_json("hi"), input, stop, fail_kind=fk)
+  let _ = cp.close()
+  let err = match res {
+    Err(e) => e
+    Ok(_) => panic("expected mid-stream bare 400 exit to fail")
+  }
+  debug_assert(fk[0] is TurnFailKind::AgyTransient400, "mid-stream exit sets AgyTransient400")
+  debug_assert(err == bare, "mid-stream exit returns raw bare 400: " + err)
+  p.kept.cut_short(false, err, on_live=acp_emit_live(input, AcpRun::of(spec, input).secrets))
+  let tp = match kept_path(home, "agy", sid) { Some(v) => v; None => panic("missing kept_path") }
+  let body = read_text_strict(tp)
+  debug_assert(!body.contains("agy_400_retry"), "transcript never contains internal retry prefix")
+  let mut saw_end_err = false
+  for line in body.split("\n") {
+    let trimmed = line.trim()
+    if trimmed == "" { continue }
+    match base_codec::json_parse(trimmed) {
+      Ok(j) if field(j, "type") == "end" => {
+        saw_end_err = true
+        debug_assert(field(prop(j, "error"), "message") == bare, "end.error.message keeps raw bare 400")
+      }
+      _ => ()
+    }
+  }
+  debug_assert(saw_end_err, "transcript recorded end error line")
+  jno_rm_dir(dir)
+}
+
+test "agy_transient_400: direct-launch acp_init_initial_lease prevents expired borrowed login from retrying as 400" (w : World) {
+  station_sys::set_world(w)
+  let bare = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."
+  let (st, owner, engine) = agy_400_fixture("agy-400-direct-lease")
+  let home = owner.data + "/homes/copy"
+  let tok_dir = home + "/agy/.gemini/antigravity-cli"
+  debug_assert(station_sys::mkdir_p(tok_dir), "mkdir lent token dir")
+  let tok_json = "{\"token\":{\"access_token\":\"ya29.lent\",\"expiry\":\"2020-01-01T00:00:00.000Z\"}}\n"
+  debug_assert(station_sys::write_file_atomic(tok_dir + "/antigravity-oauth-token", tok_json.to_bytes()), "write expired lent token")
+  let stop = host_runtime::CancelToken::new()
+  let (input_raw, _, _) = rdl_make_input(home, "k-agy-lease", "t-1", "", "", "", "", false, stop)
+  let input = RunnerInput::{ ..input_raw, data: owner.data }
+  let spec = acp_live_spec(station_drivers::RuntimeKind::Agy, owner.data, None)
+  let p_borrowed = agy_400_make_proc(bare)
+  let now_ms = clock_now_ms(w)
+  acp_init_initial_lease(w, p_borrowed, spec, input, "copy")
+  debug_assert(p_borrowed.sign_in_until == Some(1577836800000L), "borrowed direct launch reads ISO expiry")
+  debug_assert(p_borrowed.sign_in_opened_at == Some(now_ms), "borrowed direct launch records open time")
+  debug_assert(p_borrowed.outlived(now_ms), "expired borrowed direct launch is outlived")
+  let fk_exp = [TurnFailKind::Other]
+  let msg_exp = acp_agy_terminal_error(Some(w), p_borrowed, fk_exp, on_exit=false)
+  debug_assert(msg_exp == Some(bare) && !(fk_exp[0] is TurnFailKind::AgyTransient400), "expired borrowed direct launch does not classify as AgyTransient400")
+  let p_auth = agy_400_make_proc("⚠ Agent execution terminated due to error.", sign_in_until=p_borrowed.sign_in_until, sign_in_opened_at=Some(now_ms - station_drivers::AGY_LENT_MIN_RUN_MS - 1_000L))
+  let fk_auth = [TurnFailKind::Other]
+  let msg_auth = acp_agy_terminal_error(Some(w), p_auth, fk_auth, on_exit=false)
+  debug_assert(fk_auth[0] is TurnFailKind::Auth && msg_auth == Some(ACP_LENT_REOPEN + "Antigravity CLI sign-in expired"), "expired borrowed direct launch maps terminated banner to Auth reopen")
+
+  let p_own = agy_400_make_proc(bare)
+  acp_init_initial_lease(w, p_own, spec, input, "old")
+  debug_assert(p_own.sign_in_until.is_none() && p_own.sign_in_opened_at.is_none(), "non-borrowed direct launch leaves lease unset")
+
+  engine.close()
+  st.close()
+  jno_rm_dir(owner.data)
+}
+
+test "agy_transient_400: handover preserves suspending semantics without failure notice or owed end" (w : World) {
+  station_sys::set_world(w)
+  let bare = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."
+  let (st, owner, engine) = agy_400_fixture("agy-400-suspend-handover")
+  let db = st.db
+  let key = "s"
+  owner.suspending.set(key, "t")
+  debug_assert(owner.box.send(Request::Ended(key, "t", Some(bare), TurnFailKind::AgyTransient400)), "enqueue Ended")
+  owner.box.stop()
+  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2000L }, wait_ms=0L)
+
+  let turn_row = match db.first("SELECT outcome, detail FROM turns WHERE id='t'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing suspended turn")
+  }
+  debug_assert(text_column(turn_row, "outcome") == "aborted", "suspended handover turn outcome is aborted")
+  debug_assert(text_column(turn_row, "detail") == "cut_off: the station left its workspace", "suspended handover turn detail matches left-workspace")
+  let sess_row = match db.first("SELECT running FROM sessions WHERE key='s'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing session row")
+  }
+  debug_assert(int_column(sess_row, "running") == 1L, "suspended handover keeps sessions.running=1")
+  let notices = match db.first("SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'", []) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => panic("notice count query failed")
+  }
+  debug_assert(notices == 0L, "suspended handover emits 0 station failure notices")
+  debug_assert(!engine.owed.by.contains(key), "suspended handover records 0 owed ends")
+  debug_assert(!owner.suspending.contains(key), "suspended handover clears suspending entry")
 
   engine.close()
   st.close()

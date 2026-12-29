@@ -1464,6 +1464,19 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
     // rows left for the next station, which gives it once that process is over: written_steers.pion `written_steers_left`)
     let back = fn() -> Result[Unit, sql_db::SqlError] { written_steers_back(db, key, run.turn, held=true) }
     match if noted { back() } else { station_store::try_now_db(db, back) } { Ok(_) => (); Err(err) => log_err("handover: messages not read not given back: " + err.message) }
+    if owner.suspending.get(key) == Some(run.turn) {
+      host_runtime::cancel(run.stop)
+      let _ = told.remove(key)
+      let _ = owner.stopping.remove(key)
+      let _ = owner.switching.remove(key)
+      let _ = owner.clearing.remove(key)
+      let _ = handle_suspended_turn_ended(e, db, owner, key, run.turn, run.compact, wall_now())
+      owner.active_drop(key)
+      sync_owner_read_procs(owner)
+      wake_turn_waiters(owner, key)
+      match w_opt { Some(w) => run.input.release(w); None => () }
+      return
+    }
     if owner.stopping.get(key) == Some(run.turn) {
       host_runtime::cancel(run.stop)
       let _ = told.remove(key)

@@ -23,7 +23,7 @@ fn turn_fail_reason(fail_kind : TurnFailKind, error_msg : String) -> station_dri
     TurnFailKind::Exited => station_drivers::FailureReason::Exited
     TurnFailKind::OpenTimeout | TurnFailKind::Silent => station_drivers::FailureReason::Network
     TurnFailKind::RuntimeMissing(_) | TurnFailKind::Unanswered => station_drivers::FailureReason::Other
-    TurnFailKind::Model | TurnFailKind::Other => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
+    TurnFailKind::Model | TurnFailKind::AgyTransient400 | TurnFailKind::Other => station_drivers::failure_of(error_msg, station_drivers::FailureWords::empty())
   }
 }
 
@@ -31,7 +31,7 @@ fn is_rate_limit_failure(fail_kind : TurnFailKind, msg : String) -> Bool {
   if upstream_failed(fail_kind, msg) { return false }
   match fail_kind {
     TurnFailKind::RateLimit => true
-    TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Network | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered | TurnFailKind::Silent => false
+    TurnFailKind::Auth | TurnFailKind::Refused | TurnFailKind::Blocked | TurnFailKind::Denied | TurnFailKind::Network | TurnFailKind::Context | TurnFailKind::Exited | TurnFailKind::ModelUnsupported | TurnFailKind::Overloaded | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered | TurnFailKind::Silent | TurnFailKind::AgyTransient400 => false
     _ => station_drivers::failure_of(msg, station_drivers::FailureWords::empty()) is station_drivers::FailureReason::RateLimit
   }
 }
