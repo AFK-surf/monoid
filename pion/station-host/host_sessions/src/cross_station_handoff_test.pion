@@ -346,7 +346,7 @@ test "cross_station_handoff: Fence 4 mayHaveRun stops failover to C + Fence 5 cr
   let ok_elig = match handoff_check_eligibility(db_a, dir_a, "s-ok", "ws-1") { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(ok_elig.origin_message_count == 25L, "origin_message_count must be 25")
 
-  // Fence 4: mayHaveRun timeout on B calls the handoff to B off and NEVER tries C!
+  // Fence 4: mayHaveRun timeout on B calls the handoff to B off, its thread A's still, and NEVER tries C!
   let job = csh_make_job(dir_a, "s-ok", "rate_limit", [("station-b", "B"), ("station-c", "C")], now)
   let mut c_prepared = false
   let out = execute_cross_station_handoff_with(
@@ -374,6 +374,7 @@ test "cross_station_handoff: Fence 4 mayHaveRun stops failover to C + Fence 5 cr
       Err("unexpected")
     },
     fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+    read_fn=Some(fn(_ch : String, _ts : String) -> Result[String, String] { Ok("station-a") }),
   )
   debug_assert(!out.ok, "mayHaveRun must fail handoff")
   debug_assert(!out.retain_in_flight && out.to == "station-b" && out.handoff_id != "", "the sessions actor must have B let go of it, S_A held for that no longer: " + out.to + " " + out.handoff_id)

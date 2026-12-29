@@ -82,7 +82,7 @@ test "session handoff: local stay or queue, reject, exclude refused peer and sto
       }
     },fn(_connect,_channel,_ts,_station,_expected) { Ok(()) },plugins=Some(sp))
     if uncertain {
-      debug_assert(!out.ok && !out.retain_in_flight && out.handoff_id != "" && attempts.length() == 1,"uncertain: " + out.error)
+      debug_assert(!out.ok && out.retain_in_flight && attempts.length() == 1,"uncertain: " + out.error)
     } else {
       debug_assert(out.ok && attempts.length() == 2 && attempts[0] != attempts[1],"retry: " + out.error)
       let _ = station_sys::unlink(handoff_out_path(dir,"retry"))

@@ -125,64 +125,6 @@ test "handoff_recover: a recovery is about the moves there were as it was asked 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "handoff_recover: how the move of a platform's threads stands is told by whose they are now, and by nothing that could not be asked" {
-  let done : Result[Unit, String] = Ok(())
-  let lost : Result[Unit, String] = Err("network error")
-  let ok : Result[base_codec::Json, String] = Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-  let offline : Result[base_codec::Json, String] = Err("station is offline")
-  // (its state, whose each thread is, what switching one back answers and what the other station answers, and what the recovery
-  // finds: what it did for that. Nobody waits for the other station to let go of anything: the sessions actor asks for that)
-  for row in [
-    // (its session is let go of here first)
-    ("routing", ["b"], done, ok, "went"),
-    ("routing", ["b", "b"], done, offline, "went"),
-    ("routing", ["b", "a"], done, offline, "aborted: 0 back"),
-    ("routing", ["b", "a"], lost, ok, "left: 0 back"),
-    ("routing", ["a"], done, offline, "aborted"),
-    ("routing", ["a", "?"], done, ok, "left"),
-    ("routing", ["a", "c"], done, ok, "aborted"),
-    // (one that is elsewhere by now went there first)
-    ("routing", ["c"], done, ok, "went"),
-    ("routing", ["b", "c"], done, ok, "went"),
-    ("routing", ["b", "c", "a"], done, ok, "aborted: 0 back"),
-    ("preparing", ["?"], done, ok, "left"),
-    // (its session is let go of here: it only goes forward)
-    ("activating", ["?"], done, ok, "completed: activate"),
-    ("activating", ["a"], done, ok, "completed: activate"),
-    ("activating", ["b"], done, offline, "left: activate"),
-    // (it began there, and went on since: that station has no such hand-over any more)
-    ("activating", ["c"], done, Err("handoff metadata mismatch"), "completed: activate"),
-    ("activating", ["b", "c"], done, Err("unknown handoff session"), "completed: activate"),
-    ("activating", ["c"], done, offline, "left: activate"),
-    ("activating", ["b"], done, Err("unknown handoff session"), "left: activate"),
-    ("activating", ["b"], done, Err("handoff metadata mismatch"), "left: activate"),
-    ("activating", ["?"], done, Err("unknown handoff session"), "left: activate"),
-    ("routing", [], done, ok, "aborted"),
-  ] {
-    let (state, at, back, answer, want) = row
-    let threads : Array[base_codec::Json] = []
-    for i in 0..<at.length() { threads.push(base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str(i.to_string()))])) }
-    let rec = with_key(with_key(csh_went("s-1", "h-1", "there", "", []), "state", base_codec::json_str(state)), "threads", base_codec::json_arr(threads))
-    let did : Array[String] = []
-    let found = handoff_recover_threads(
-      "station-a", rec,
-      HandoffRoutes::{
-        read: fn(_ch : String, ts : String) -> Result[String, String] {
-          for i in 0..<at.length() { if ts == i.to_string() && at[i] != "?" { return Ok("station-" + at[i]) } }
-          Err("cannot be read")
-        },
-        switch: fn(_ch : String, ts : String, to : String, from : String) -> Result[Unit, String] {
-          did.push(ts + (if to == "station-a" && from == "station-b" { " back" } else { " from " + from + " to " + to }))
-          back
-        },
-      },
-      fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] { did.push(if field(req, "method") == HANDOFF_ABORT { "abort" } else { "activate" }); answer },
-    )
-    let got = match found { Completed => "completed"; Aborted => "aborted"; Went => "went"; Left => "left" } + (if did.length() == 0 { "" } else { ": " + did.join(", ") })
-    debug_assert(got == want, state + " " + at.join(",") + ", wanted " + want + ", got " + got)
-  }
-}
-
 test "handoff_recover: moves that cannot be listed, or asked about yet, are held and looked at again" (w : World) {
   station_sys::set_world(w)
   let dir = hs_dir("rec-unread")

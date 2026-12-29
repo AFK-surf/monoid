@@ -43,7 +43,7 @@ test "handoff_keeper: a move of threads stands as who keeps their routes says of
   for row in [
     ("b b", false, "there: b b"),
     ("c b", false, "there: c b"),
-    ("c c", false, "there: c c"),
+    ("c c", false, "elsewhere: c c"),
     ("a a", false, "here: a a"),
     ("b a", false, "here: a a"),
     ("b -", false, "here: a -"),
@@ -63,8 +63,75 @@ test "handoff_keeper: a move of threads stands as who keeps their routes says of
     for i in 0..<at.length() { threads.push(base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str((i + 1).to_string()))])) }
     // (it begins only where each is this station's)
     debug_assert(handoff_threads_ours("a", threads, hk_routes(at).read).is_ok() == (before == "a a"), before + ": whether it may begin")
-    let stands = match handoff_threads_stand("a", "b", threads, hk_routes(at), refused~) { There => "there: "; Here => "here: "; Untold => "untold: " }
+    let stands = match handoff_threads_stand("a", "b", threads, hk_routes(at), refused~) { There => "there: "; Here => "here: "; Elsewhere => "elsewhere: "; Untold => "untold: " }
     debug_assert(stands + at.join(" ") == want, before + (if refused { ", one refused" } else { "" }) + ": " + stands + at.join(" "))
+  }
+}
+
+test "handoff_keeper: how a move that a restart cut short stands is told by whose its threads are now, and by nothing that could not be asked" {
+  let done : Result[Unit, String] = Ok(())
+  let lost : Result[Unit, String] = Err("network error")
+  let ok : Result[base_codec::Json, String] = Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  let began : Result[base_codec::Json, String] = Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("active", base_codec::json_bool(true))]))
+  let offline : Result[base_codec::Json, String] = Err("station is offline")
+  // (its state, whose each thread is, what switching one back answers and what the other station answers, and what the recovery
+  // finds: what it did for that. Nobody waits for the other station to let go of anything: the sessions actor asks for that)
+  for row in [
+    // (its session is let go of here first)
+    ("routing", ["b"], done, ok, "went"),
+    ("routing", ["b", "b"], done, offline, "went"),
+    ("routing", ["b", "a"], done, offline, "aborted: 0 back"),
+    ("routing", ["b", "a"], lost, ok, "left: 0 back"),
+    ("routing", ["a"], done, offline, "aborted"),
+    ("routing", ["a", "?"], done, ok, "left"),
+    ("routing", ["a", "c"], done, ok, "aborted"),
+    // (one that is elsewhere by now went there first, where another is there still)
+    ("routing", ["b", "c"], done, offline, "went"),
+    ("routing", ["b", "c", "a"], done, ok, "aborted: 0 back"),
+    // (none of them is either's: the other station says whether they came there by it, and is waited for)
+    ("routing", ["c"], done, began, "went: abort"),
+    ("routing", ["c", "c"], done, ok, "aborted: abort"),
+    ("routing", ["c"], done, offline, "left: abort"),
+    // (no switch was asked for yet: that station's word will do as well)
+    ("preparing", ["a", "a"], done, offline, "aborted"),
+    ("preparing", ["b", "b"], done, offline, "went"),
+    ("preparing", ["?"], done, ok, "aborted: abort"),
+    ("preparing", ["a", "?"], done, began, "went: abort"),
+    ("preparing", ["?"], done, offline, "left: abort"),
+    // (its session is let go of here: it only goes forward)
+    ("activating", ["?"], done, ok, "completed: activate"),
+    ("activating", ["a"], done, ok, "completed: activate"),
+    ("activating", ["b"], done, offline, "left: activate"),
+    // (it began there, and went on since: that station has no such hand-over any more)
+    ("activating", ["c"], done, Err("handoff metadata mismatch"), "completed: activate"),
+    ("activating", ["b", "c"], done, Err("unknown handoff session"), "completed: activate"),
+    ("activating", ["c"], done, offline, "left: activate"),
+    ("activating", ["b"], done, Err("unknown handoff session"), "left: activate"),
+    ("activating", ["b"], done, Err("handoff metadata mismatch"), "left: activate"),
+    ("activating", ["?"], done, Err("unknown handoff session"), "left: activate"),
+    ("routing", [], done, ok, "aborted"),
+  ] {
+    let (state, at, back, answer, want) = row
+    let threads : Array[base_codec::Json] = []
+    for i in 0..<at.length() { threads.push(base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str(i.to_string()))])) }
+    let rec = with_key(with_key(csh_went("s-1", "h-1", "there", "", []), "state", base_codec::json_str(state)), "threads", base_codec::json_arr(threads))
+    let did : Array[String] = []
+    let found = handoff_recover_threads(
+      "station-a", rec,
+      HandoffRoutes::{
+        read: fn(_ch : String, ts : String) -> Result[String, String] {
+          for i in 0..<at.length() { if ts == i.to_string() && at[i] != "?" { return Ok("station-" + at[i]) } }
+          Err("cannot be read")
+        },
+        switch: fn(_ch : String, ts : String, to : String, from : String) -> Result[Unit, String] {
+          did.push(ts + (if to == "station-a" && from == "station-b" { " back" } else { " from " + from + " to " + to }))
+          back
+        },
+      },
+      fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] { did.push(if field(req, "method") == HANDOFF_ABORT { "abort" } else { "activate" }); answer },
+    )
+    let got = match found { Completed => "completed"; Aborted => "aborted"; Went => "went"; Left => "left" } + (if did.length() == 0 { "" } else { ": " + did.join(", ") })
+    debug_assert(got == want, state + " " + at.join(",") + ", wanted " + want + ", got " + got)
   }
 }
 
@@ -83,8 +150,8 @@ test "handoff_keeper: a route that this station keeps itself is told by nobody w
     let done : Channel[Bool] = Channel::new(1)
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
-        match box.receive() {
-          Some(Request::HandoffLocalRouteCas("feishu-1", "oc_1", "om_1", "station-a", "station-b", answer)) => {
+        match box.recv_timeout(20000L) {
+          Ok(Some(Request::HandoffLocalRouteCas("feishu-1", "oc_1", "om_1", "station-a", "station-b", answer))) => {
             // (it does not come to it in time)
             if answers { let _ = answer.send(Err("thread route conflict")) } else { answer.close() }
           }
@@ -269,6 +336,7 @@ test "handoff_keeper: a move of threads that the other station did not answer is
         }
       },
       fn(_, _, _, _, _) { panic("no thread goes") },
+      read_fn=Some(m.routes().read),
     )
     if how == "not kept" { let _ = (station_jobs::sys_fs().remove_dir_all)(record) }
     let what = how + ", " + out.error
@@ -294,6 +362,53 @@ test "handoff_keeper: a move of threads that the other station did not answer is
   }
 }
 
+test "handoff_keeper: a move whose first step was not answered is held till its threads are said to be this station's, and goes on if they are not" (w : World) {
+  station_sys::set_world(w)
+  // (whose they are said to be then, what comes of the move once there is a keeper to ask again, and what each station has. This station and
+  // their keeper lost the network together: a person may give the connect to another one, which hears who has its threads from st2 alone)
+  for row in [
+    ("no answer", "st1", "aborted, then called off; ws1: 2", "none: nothing"),
+    ("no answer", "st2", "went, then completed; handed:ws1: nothing", "ws1: 1 2"),
+    ("st2", "st2", "went, then completed; handed:ws1: nothing", "ws1: 1 2"),
+  ] {
+    let (at_once, whose, here, there) = row
+    let what = at_once + ", then " + whose
+    let m = hg_move("unsaid")
+    let owner = hs_owner(m.dir)
+    let engine = r2_test_engine(m.dir, owner.events)
+    ho_happens(m.store.db, owner, "1 ( 2")
+    let mut lost = false
+    let out = execute_cross_station_handoff_with(
+      m.job(w, owner),
+      fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        let said = m.asked(w, req)
+        if field(req, "method") != HANDOFF_PREPARE { return said }
+        lost = true
+        Err("peer request timed out; execution may have happened")
+      },
+      fn(_, _, _, _, _) { panic("no thread goes") },
+      read_fn=Some(fn(ch : String, ts : String) -> Result[String, String] { if !lost { (m.routes().read)(ch, ts) } else if at_once == "st2" { Ok(at_once) } else { Err(at_once) } }),
+    )
+    // (no turn begins here with what waits)
+    host_runtime::cancel(owner.stop)
+    scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, m.store.db, owner, m.dir, None, out) })
+    debug_assert(hk_next_job(owner) is None && moving_here(owner, "s-1") && owner.failover.handoff_recover_next_mono > 0L, what + ": held, and looked at again: " + out.error)
+    debug_assert(hg_has(m.store.db) == "ws1: 2" && hg_has(m.st2.db) == "ws1: nothing", what + ": here " + hg_has(m.store.db) + "; there " + hg_has(m.st2.db))
+    if whose == "st2" {
+      // (what was staged there begins)
+      for ts in ["om_1", "om_2"] { m.at.set(ts, "st2") }
+      let half = chr_text(m.st2.db, "SELECT key AS v FROM sessions", [])
+      let engine2 = r2_test_engine(m.there, m.owner2.events)
+      scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine2, m.st2.db, m.owner2, m.there, half, field(m.rec(), "handoffId"), true, false) })
+      engine2.close()
+    }
+    let found = m.looks(w, engine, owner) + "; " + hg_has(m.store.db)
+    debug_assert(found == here && hg_has(m.st2.db) == there && !moving_here(owner, "s-1"), what + ": " + found + "; there " + hg_has(m.st2.db))
+    engine.close()
+    m.end()
+  }
+}
+
 test "handoff_keeper: a move whose last switch was not answered goes on, or is taken back, as soon as their keeper says whose the threads are" (w : World) {
   station_sys::set_world(w)
   // (whose the last is then, what comes of the move, what each station has, and whose the last and the first are)
@@ -301,6 +416,8 @@ test "handoff_keeper: a move whose last switch was not answered goes on, or is t
     ("st2", "goes on", "handed:ws1: nothing", "ws1: 1 2", "st2 st2"),
     ("st1", "taken back", "ws1: 2", "none: nothing", "st1 st1"),
     ("?", "held", "ws1: 2", "ws1: nothing", "st1 st2"),
+    // (both went to yet another station, by whatever: st2 alone can say whether by this move)
+    ("st3", "held", "ws1: 2", "ws1: nothing", "st3 st3"),
     // (another move takes it to st2 as this one asks: its keeper says no, and it stays there)
     ("st2 since", "taken back", "ws1: 2", "none: nothing", "st2 st1"),
     // (it was st2's before, or its keeper does not say whose it is: nothing of the chat goes there)
@@ -325,6 +442,7 @@ test "handoff_keeper: a move whose last switch was not answered goes on, or is t
           return (routes.switch)(ch, ts, station, from)
         }
         if ts == "om_2" || last == "st2" { (routes.switch)(ch, ts, station, from)? }
+        if ts == "om_1" && last == "st3" { for each in ["om_1", "om_2"] { m.at.set(each, last) } }
         if ts == "om_2" { Ok(()) } else { Err("peer request timed out; execution may have happened") }
       },
       read_fn=Some(fn(ch : String, ts : String) -> Result[String, String] { if last == "? before" || last == "?" && asked { Err("no answer") } else { (routes.read)(ch, ts) } }),
@@ -341,6 +459,10 @@ test "handoff_keeper: a move whose last switch was not answered goes on, or is t
     debug_assert(came == comes && hg_has(m.store.db) == here && hg_has(m.st2.db) == there, last + ": " + came + "; here " + hg_has(m.store.db) + "; there " + hg_has(m.st2.db))
     let at = m.at.get("om_1").unwrap_or("") + " " + m.at.get("om_2").unwrap_or("")
     debug_assert(at == whose, last + ": whose they are: " + at)
+    if came == "held" {
+      let found = m.looks(w, engine, owner) + "; " + hg_has(m.store.db) + "; " + hg_has(m.st2.db)
+      debug_assert(found == "aborted, then called off; ws1: 2; none: nothing" && !moving_here(owner, "s-1"), last + ", once it can be told: " + found)
+    }
     engine.close()
     m.end()
   }

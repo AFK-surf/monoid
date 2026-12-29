@@ -709,8 +709,7 @@ fn MoveHandle::run_handoff_move(
     fn(_k : String) -> Result[Array[String], (String, Array[String])] { Ok([]) },
     fn(_kept : Array[String]) -> Unit {},
     fn(o : host_upkeep::HandOut, connects_to_carry : Array[base_codec::Json]) -> Result[Unit, String] {
-      handoff_let_go_there(data, spec.ws, o.keys, spec.to, fn(st : String, req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, spec.ws, st, req, None) })?
-      let ha = Some(self.hold_all_for_move(box, lang, false, reserve_token=reserve_tok))
+      let ha = Some(self.hold_all_to_hand(data, plane, box, lang, spec.ws, spec.to, false, reserve_token=reserve_tok))
       host_upkeep::hand_over(w, o, hooks_for(data, box), fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
         let _ = connects_to_carry
         ask_chat(lang, plane, spec.ws, spec.to, req, bytes)

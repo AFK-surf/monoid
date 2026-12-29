@@ -1,8 +1,9 @@
 // What a restart, a lost answer or a failed write left of the moves on their way from here (Fence 5), settled. The sessions
 // actor names each move there is to settle, and it alone reads their records (`out-*.json`) and the store for that: a job off
 // it never sees a move that another job is at, nor one begun since. A chat's move is told by its `handed_over` row, there and
-// then. A platform's thread is whose its route says: the job asks who keeps that (handoff_keeper.pion), and waits for no other
-// station. What cannot be read or asked settles nothing: its session stays held, and it is looked at again.
+// then. A platform's thread is whose its route says: the job asks who keeps that (handoff_keeper.pion), and the other station only
+// where they are neither's, or where nobody says whose they are and none was to be switched yet. What cannot be read or asked
+// settles nothing: its session stays held, and it is looked at again.
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
@@ -37,16 +38,13 @@ fn handoff_outgoing(data : String) -> (Array[base_codec::Json], Bool) {
   (found, whole)
 }
 
-/// The move that record `rec` says, for the recovery to go on with. None: a chat's that did not commit ("over": and owed back,
-/// `handoff_owed_back`), or a platform's none of whose threads was to be switched yet: called off here. A chat's is told on the sessions
-/// actor alone, where a move commits: what another thread read of it may be from before.
+/// The move that record `rec` says, for the recovery to go on with. None: a chat's that did not commit, called off here ("over": and
+/// owed back, `handoff_owed_back`). That is told on the sessions actor alone, where a move commits: what another thread read of it may
+/// be from before. (A platform's is asked about however far it came: its threads may have gone without a word of this station, to a
+/// new keeper of theirs that heard from the other one what is staged there.)
 fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json) -> Result[Option[base_codec::Json], String] {
   let (key, to, handoff_id) = (field(rec, "session"), field(rec, "to"), field(rec, "handoffId"))
   if field(rec, "kind") != "chat" {
-    if field(rec, "state") == "preparing" {
-      handoff_threads_call_off(owner, key, field(rec, "workspace"), to, handoff_id, owner.wall_ms_opt(None))?
-      return Ok(None)
-    }
     // (it only goes forward, and its session was not let go of here yet)
     let here = field(rec, "state") == "activating" && match handoff_ws_of(db, key)? { Some(at) => !handoff_ws_is_inactive(at); None => false }
     return Ok(Some(if here { handoff_threads_go(db, owner, rec, owner.wall_ms_opt(None))? } else { rec }))
@@ -154,7 +152,15 @@ fn handoff_recover_threads(
   let threads = values(prop(rec, "threads"))
   if threads.length() == 0 { return Aborted }
   if field(rec, "state") != "activating" {
-    return match handoff_threads_stand(here, to, threads, routes) { There => HandoffFound::Went; Here => HandoffFound::Aborted; Untold => HandoffFound::Left }
+    return match handoff_threads_stand(here, to, threads, routes) {
+      There => HandoffFound::Went
+      Here => HandoffFound::Aborted
+      Untold if field(rec, "state") != "preparing" => HandoffFound::Left
+      Elsewhere | Untold => match ask_fn(field(rec, "workspace"), to, handoff_abort_request(field(rec, "workspace"), field(rec, "handoffId"), "")) {
+        Ok(said) => if prop(said, "active") is Bool(true) { HandoffFound::Went } else { HandoffFound::Aborted }
+        Err(_) => HandoffFound::Left
+      }
+    }
   }
   match ask_fn(field(rec, "workspace"), to, handoff_threads_request(rec)) {
     Ok(_) => return Completed

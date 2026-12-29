@@ -494,6 +494,11 @@ fn execute_cross_station_handoff_with(
   let handoff_id = handoff_new_id(job.here, job.key, job.token, job.now_ms)
   // It did not go, and `to` may have something of it: the sessions actor calls it off (`handoff_threads_call_off`).
   let called_off = fn(err : String, why : String, to : String) -> CrossStationHandoffOutcome { CrossStationHandoffOutcome::{ ..fail_why(err, false, why), to, handoff_id } }
+  // (what became of a step that was not answered is told by whose the threads are then)
+  let routes = HandoffRoutes::{
+    read: read_fn.unwrap_or(fn(_ : String, _ : String) -> Result[String, String] { Err("not known") }),
+    switch: fn(ch : String, tts : String, station : String, from : String) -> Result[Unit, String] { route_fn(job.connect, ch, tts, station, from) },
+  }
   let threads_json : Array[base_codec::Json] = []
   for t in job.threads {
     threads_json.push(base_codec::json_obj([
@@ -609,10 +614,13 @@ fn execute_cross_station_handoff_with(
       Ok(v) => v
       Err(e) => {
         last_err = e
-        // (what was asked may have come there all the same: the chat goes on here, and no other station is asked)
+        // (what was asked may have come there all the same: no other station is asked, and the chat goes on here once its threads are said to
+        // be this station's still. A new keeper of theirs may have heard who has them from that station alone)
         let cancelled = host_runtime::cancelled(job.stop)
         if cancelled || may_have_run_handoff_error(e) {
-          return called_off("handoff to " + to_id + (if cancelled { " cancelled: " } else { " uncertain: " }) + e, "target_unreachable", to_id)
+          let err = "handoff to " + to_id + (if cancelled { " cancelled: " } else { " uncertain: " }) + e
+          let ours = handoff_threads_stand(job.here, to_id, threads_json, routes) is HandoffStand::Here
+          return if ours { called_off(err, "target_unreachable", to_id) } else { fail_why(err, true, "target_unreachable") }
         }
         if is_handoff_transport_unreachable(e) { contact_failed = contact_failed + 1 }
         let _ = station_sys::unlink(out_path)
@@ -633,14 +641,10 @@ fn execute_cross_station_handoff_with(
     }
     if route_err != "" {
       let conflict = is_route_conflict_error(route_err)
-      let routes = HandoffRoutes::{
-        read: read_fn.unwrap_or(fn(_ : String, _ : String) -> Result[String, String] { Err("not known") }),
-        switch: fn(ch : String, tts : String, station : String, from : String) -> Result[Unit, String] { route_fn(job.connect, ch, tts, station, from) },
-      }
       match handoff_threads_stand(job.here, to_id, if conflict { switched } else { threads_json }, routes, refused=conflict) {
         There => ()
         Here => return called_off("route switch failed: " + route_err, if conflict { "" } else { "target_unreachable" }, to_id)
-        Untold => return fail("route switch failed (pending recovery): " + route_err, true)
+        Elsewhere | Untold => return fail("route switch failed (pending recovery): " + route_err, true)
       }
     }
     return CrossStationHandoffOutcome::{

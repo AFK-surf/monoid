@@ -119,7 +119,9 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
   // (where it stops, what it finds as it starts again, and what it and the other station have then)
   for row in [
     ("", "", "handed:ws1: nothing", "ws1: 2=two 3b 4"),
-    ("staged there", "called off", "ws1: 3b 4", "none: nothing"),
+    ("staged there", "aborted, then called off", "ws1: 3b 4", "none: nothing"),
+    // (their keeper is a new one by then, which heard from the other station alone who has them)
+    ("staged there, its threads too", "went, then completed", "handed:ws1: nothing", "ws1: 2=two 3b 4"),
     ("none switched", "aborted, then called off", "ws1: 3b 4", "none: nothing"),
     ("one switched", "aborted, then called off", "ws1: 3b 4", "none: nothing"),
     ("switched", "went, then completed", "handed:ws1: nothing", "ws1: 2=two 3b 4 5"),
@@ -143,7 +145,7 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
         if field(req, "method") == HANDOFF_PREPARE {
           // (an edit and a message, as it is under way)
           ho_happens(db, owner, "2=2=two 4")
-          if stops == "staged there" { host_runtime::cancel(job.stop); return Err("station stopping") }
+          if stops.starts_with("staged there") { host_runtime::cancel(job.stop); return Err("station stopping") }
           if stops == "its turn stopped" { debug_assert(stop_moving_turn(owner, "s-1"), stops) }
         }
         said
@@ -156,9 +158,11 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
       },
     )
     let goes = !finds.ends_with("called off")
-    debug_assert(out.ok == goes && !(m.rec() is Null), stops + ": the job: " + out.error)
+    let done = goes && !stops.starts_with("staged there")
+    debug_assert(out.ok == done && !(m.rec() is Null), stops + ": the job: " + out.error)
+    if goes && !done { for ts in ["om_1", "om_2"] { m.at.set(ts, "st2") } }
     if stops == "kept" { jno_must_run(db, "CREATE TRIGGER no_way BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'no way'); END", []) }
-    if goes && stops != "switched" {
+    if done && stops != "switched" {
       let told = m.done(w, engine, owner, out)
       debug_assert(told.is_some() == (stops != "kept"), stops + ": told only once it is let go of here")
       if let Some(req) = told && stops != "let go of" {
@@ -227,7 +231,7 @@ test "handoff_threads_go: no thread goes, and nothing of it is let go of here, b
     if what != "preparing" {
       debug_assert(owner.failover.handoff_recover_next_mono > 0L, what + ": looked at again")
       let found = m.looks(w, engine, owner) + "; " + hg_has(db) + "; " + hg_has(m.st2.db)
-      debug_assert(found == (if what == "routing" { "called off; ws1: 2b; none: nothing" } else { "went, then completed; handed:ws1: nothing; ws1: 1 2b" }), what + ", once they can be: " + found)
+      debug_assert(found == (if what == "routing" { "aborted, then called off; ws1: 2b; none: nothing" } else { "went, then completed; handed:ws1: nothing; ws1: 1 2b" }), what + ", once they can be: " + found)
       debug_assert(!moving_here(owner, "s-1"), what + ": held no longer")
     }
     engine.close()

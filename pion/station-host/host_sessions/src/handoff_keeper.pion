@@ -119,8 +119,10 @@ fn handoff_routes(
 
 /// Whose the threads of a move are that did not go as asked.
 enum HandoffStand {
-  // Its target's, or another's since: it went.
+  // Its target's, or gone on from there: it went.
   There
+  // Others', none of them its target's: only that one can say whether they went by it, or without it.
+  Elsewhere
   // This station's, each that was switched too: that was taken back.
   Here
   // Their keeper did not say.
@@ -149,7 +151,7 @@ fn handoff_threads_stand(here : String, to : String, threads : Array[base_codec:
       Err(_) => return HandoffStand::Untold
     }
   }
-  if !refused && !ours { return HandoffStand::There }
+  if !refused && !ours { return if there.length() > 0 { HandoffStand::There } else { HandoffStand::Elsewhere } }
   for one in there { if (routes.switch)(one.0, one.1, here, to).is_err() { return HandoffStand::Untold } }
   HandoffStand::Here
 }

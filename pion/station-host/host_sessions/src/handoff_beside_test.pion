@@ -130,6 +130,61 @@ test "handoff_beside: what is said in the thread of a chat that came with its fi
   } }
 }
 
+test "handoff_beside: a chat that goes with its files is held here before that station lets go of what a move of it left there, and goes on if it does not" (w : World) {
+  station_sys::set_world(w)
+  // (whether it can be held, whether that station answers, and what is done for it. A move of it that was under way is called off as this
+  // one waits for the chat: what may be left of that there is known only then)
+  for row in [
+    (true, true, "s-1 s-2 held, st2 lets go of h-1: goes"),
+    (true, false, "s-1 s-2 held, st2 lets go of h-1, s-1 goes on, s-2 goes on: stays"),
+    (false, true, "not held: stays"),
+  ] {
+    let (can, answers, want) = row
+    let dir = csh_test_dir("held-first")
+    csh_write_config(dir, true)
+    let owner = hs_owner(dir)
+    let (box, plane) = (owner.box, match owner.failover.handoff_plane { Some(p) => p; None => panic("no plane") })
+    let did : Channel[String] = Channel::new(16)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        while true {
+          match box.recv_timeout(20000L) {
+            Ok(Some(Request::HoldAllOrWait(keys, answer))) => {
+              if can { debug_assert(handoff_keep_abandoned(dir, "h-1", "s-1", 1000L, to="st2").is_ok(), "called off") }
+              let _ = did.send(if can { keys.replace("\n", " ") + " held" } else { "not held" })
+              let _ = answer.send(if can { HoldOutcome::Held } else { HoldOutcome::Missing("s-1") })
+            }
+            Ok(Some(Request::Release(key))) => { let _ = did.send(if key == "" { key } else { key + " goes on" }) }
+            _ => break
+          }
+        }
+      })
+      spawn(s, fn() -> Unit {
+        while true {
+          match plane.input.recv() {
+            Some(host_mesh::PlaneMessage::Ask(Some("ws-1"), to, raw, _, _, reply)) => {
+              debug_assert(field(sched_j(raw), "method") == HANDOFF_ABORT, raw)
+              let _ = did.send(to + " lets go of " + field(sched_j(raw), "handoffId"))
+              reply.tell(if answers { Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)) } else { Err("no answer") })
+            }
+            _ => break
+          }
+        }
+      })
+      let goes = MoveHandle::new_inert(dir).hold_all_to_hand(dir, plane, box, hhp_words(), "ws-1", "st2", false)(["s-1", "s-2"]).is_ok()
+      // (what the sessions actor was told before this, it heard by then)
+      let _ = box.send(Request::Release(""))
+      let steps : Array[String] = []
+      while true { match did.recv() { Some(one) if one != "" => steps.push(one); _ => break } }
+      let got = steps.join(", ") + (if goes { ": goes" } else { ": stays" })
+      debug_assert(got == want, "wanted " + want + ", got " + got)
+      plane.input.close()
+      box.stop()
+    })
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
 test "handoff_beside: a chat that comes lets go of what is staged in its own threads by its own connect alone, and is shown beside none that stays" (w : World) {
   station_sys::set_world(w)
   // (the connect and the thread of what is staged; what more there is to it; whether it goes)
