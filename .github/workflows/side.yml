@@ -109,10 +109,10 @@ jobs:
         run: cd cloud && pnpm install --frozen-lockfile
       # (E2E_MOVE_ONLY: the move drill's parts that fit this job's 10-minute limit. A single-chat move never auto-lends
       # an unshared login (`station.move.why.accountNeedsShare`): part 2 checks the refusal and then shares the login,
-      # and each other part that moves a single chat shares it with its target station and unshares it on exit so any
-      # E2E_MOVE_ONLY subset runs on its own. Run the full suite by hand with `sh scripts/side.sh move`. E2E_MOVE_LIMIT:
-      # past it the drill fails saying what it waited for, and what it kept is uploaded; a job cut at its own limit
-      # leaves neither)
+      # part 2k moves its non-shareable login first, and each positive single-chat move part that needs the target
+      # station to borrow A's Claude login shares it first and unshares it on exit. CI runs `1 2 7` (including `2k`),
+      # and the other parts run by hand with `sh scripts/side.sh move`. E2E_MOVE_LIMIT: past it the drill fails saying
+      # what it waited for, and what it kept is uploaded; a job cut at its own limit leaves neither)
       - name: side (${{ matrix.part }})
         env: { E2E_MOVE_ONLY: "1 2 7", E2E_MOVE_LIMIT: "420" }
         run: sh scripts/side.sh ${{ matrix.part }}

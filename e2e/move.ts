@@ -646,21 +646,34 @@ function shareLoginFor(label: string, to: Name, onShare?: (id: string) => void, 
     onShare?.(share);
   });
 }
-/// Unshare A's login (profile.share off) and wait until live `peers` drop their borrowed copy.
-async function unshareLoginFor(label: string, peers: Name[], login = "cc"): Promise<void> {
-  if (!existsSync(`${DATA.A}/config.json`) || !alive("A")) return;
-  if (!claudeLogins("A").some((p) => p.id === login && p.share !== null)) return;
-  const livePeers = peers.filter((n) => existsSync(`${DATA[n]}/config.json`) && alive(n));
-  await check(`${label}: end: A's login unshared (profile.share off)${livePeers.length > 0 ? `: ${livePeers.join(", ")} keeps no copy of it` : ""}`, async () => {
-    await a.call("profile.share", { station: A, id: login, on: false });
-    if (livePeers.length > 0) log(`  waiting for ${livePeers.join(", ")} to let go of its copy`);
+/// Unshare A's login (profile.share off) and verify A still hosts it unshared and required peers drop their copy.
+async function unshareLoginFor(label: string, peers: Name[], share: string, opts?: { login?: string; destroyedPeers?: Name[] }): Promise<void> {
+  if (share === "") return;
+  const login = opts?.login ?? "cc";
+  const destroyed = new Set(opts?.destroyedPeers ?? []);
+  const requiredPeers = peers.filter((n) => !destroyed.has(n));
+  const stationsText = () => (["A" as Name, ...requiredPeers]).map((n) => `${n}'s ${existsSync(`${DATA[n]}/config.json`) ? brief(claudeLogins(n)) : "missing config.json"}${alive(n) ? "" : " (down)"}`).join("; ");
+  await check(`${label}: end: A's login unshared (profile.share off)${requiredPeers.length > 0 ? `: ${requiredPeers.join(", ")} keeps no copy of it` : ""}`, async () => {
+    if (!existsSync(`${DATA.A}/config.json`) || !alive("A")) throw new Error(`A is not running or missing config.json while unsharing ${share}: ${stationsText()}`);
+    const row = claudeLogins("A").find((p) => p.id === login);
+    if (row === undefined || row.share?.borrowed === true) throw new Error(`A lost host login ${login} while unsharing ${share}: ${stationsText()}`);
+    for (const n of requiredPeers) {
+      if (!existsSync(`${DATA[n]}/config.json`) || !alive(n)) throw new Error(`${n} is not running or missing config.json while verifying unshare of ${share}: ${stationsText()}`);
+    }
+    if (row.share !== null) await a.call("profile.share", { station: A, id: login, on: false });
+    if (requiredPeers.length > 0) log(`  waiting for ${requiredPeers.join(", ")} to let go of its copy`);
     await whenChanged(
-      [DATA.A, ...livePeers.map((n) => DATA[n])],
-      () => [...claudeLogins("A").filter((p) => p.id === login), ...livePeers.flatMap((n) => claudeLogins(n))].every((p) => p.share === null),
+      [DATA.A, ...requiredPeers.map((n) => DATA[n])],
+      () => {
+        if (!existsSync(`${DATA.A}/config.json`) || !alive("A")) return false;
+        const here = claudeLogins("A").find((p) => p.id === login);
+        if (here === undefined || here.share?.borrowed === true || here.share !== null) return false;
+        return requiredPeers.every((n) => existsSync(`${DATA[n]}/config.json`) && alive(n) && claudeLogins(n).every((p) => p.share === null));
+      },
       30_000,
-      () => `still shared or borrowed: ${(["A" as Name, ...livePeers]).map((n) => `${n}'s ${brief(claudeLogins(n))}`).join("; ")}`,
+      () => `still shared or unavailable (share ${share}): ${stationsText()}`,
     );
-    log(`  ${(["A" as Name, ...livePeers]).map((n) => `${n}'s ${brief(claudeLogins(n))}`).join("; ")}`);
+    log(`  ${stationsText()}`);
   });
 }
 /// Run a part with A's login explicitly shared with `to`, then unshared on exit so each E2E_MOVE_ONLY part stands alone.
@@ -669,7 +682,7 @@ async function withShared(label: string, to: Name, body: (share: string) => Prom
   try {
     if (await shareLoginFor(label, to, (id) => { share = id; })) await body(share);
   } finally {
-    await unshareLoginFor(label, [to]);
+    await unshareLoginFor(label, [to], share);
   }
 }
 const outcome = (l: J) => `done [${(l?.done ?? []).map(named).join(", ")}]${(l?.lent ?? []).length > 0 ? ` lent [${l.lent.map(named).join(", ")}]` : ""} refused [${(l?.refused ?? []).map((r: J) => `${named(r.item)}: ${r.why}`).join(" | ")}] failed ${failuresOf(l).length > 0 ? failuresOf(l).map((f) => `${f.item}: ${f.error}`).join(" | ") : "none"}${l?.stoppedBy !== undefined ? ` stoppedBy ${l.stoppedBy}` : ""}`;
@@ -1720,7 +1733,7 @@ try {
         await up("B");
       }
     });
-    if (failedLent !== null) await check("3a: the failed turn neither lends nor moves the login; A still hosts it and B still borrows it", () => notAutoLent(failedLent, "B", share));
+    if (failedLent !== null) await check("3a: the failed turn neither lends nor moves the login; A still hosts it and B still borrows it", async () => { notAutoLent(failedLent, "B", share); });
     if (key !== "") await endsWell("3a", key);
   });
   if (part("3b") && (limit("3b", 900), await clean("3b"))) await withShared("3b", "B", async () => {
@@ -1849,7 +1862,7 @@ try {
               if (free < freeBefore - 20 * 1048576) throw new Error(`C has ${((freeBefore - free) / 1048576).toFixed(0)} MB less free than before`);
               tooBig = l;
             });
-            if (tooBig !== null) await check("3e: the too-big chat's failed turn neither lends nor moves the login; A still hosts it and C still borrows it", () => notAutoLent(tooBig, "C", share));
+            if (tooBig !== null) await check("3e: the too-big chat's failed turn neither lends nor moves the login; A still hosts it and C still borrows it", async () => { notAutoLent(tooBig, "C", share); });
             if (key !== "") {
               await check("3e: the chat answers on A, listed once there", async () => {
                 await listedOnceOn(key, "A");
@@ -1924,7 +1937,7 @@ try {
         });
       }
     } finally {
-      await unshareLoginFor("3e", ["C"]);
+      await unshareLoginFor("3e", ["C"], share, { destroyedPeers: ["C"] });
     }
   }
   // ── 3h: C's disk filled while a chat's files are going (the floor looks only before they go) ──
@@ -2035,7 +2048,11 @@ try {
         }
       }
     } finally {
-      rmSync(filler(), { force: true });
+      try {
+        rmSync(filler(), { force: true });
+      } catch (e) {
+        log(`  filler not removed: ${String(e).slice(0, 300)}`);
+      }
       if (cId !== "") {
         const t0 = Date.now();
         await a.call("move.back", { station: A, from: cId, all: true }).then(() => turnEnds("A", t0, 120_000)).then((l) => log(`  what moved to C brought back: ${outcome(l)}`), (e) => log(`  what moved to C not brought back: ${String(e).slice(0, 300)}`));
@@ -2055,7 +2072,7 @@ try {
         log(`  C's end: ${String(e).slice(0, 300)}`);
       }
       cId = "";
-      await unshareLoginFor("3h", ["C"]);
+      await unshareLoginFor("3h", ["C"], share, { destroyedPeers: ["C"] });
     }
   }
   if (part("3f") && (limit("3f", 900), await clean("3f"))) await withShared("3f", "B", async () => {
@@ -2677,6 +2694,7 @@ try {
         const t0 = Date.now();
         await a.call("move.start", { station: B, to: aId, module: "chats", item: k, withNeeds: true });
         const l = await turnEnds("B", t0);
+        if (standing("A", k) !== "live") throw new Error(`${k} not back on A: ${standings(k)}; ${outcome(l)}`);
         if (chatsOn("B", k.split(":")[0]!).includes(k)) throw new Error(`${k} still on B: ${outcome(l)}`);
         if ((l.lent ?? []).length > 0) throw new Error(`moving ${k} back to A listed lent: ${outcome(l)}`);
       }
@@ -2686,7 +2704,7 @@ try {
       if (sharedWith("B") !== share4s) throw new Error(`explicit share changed after all chats returned (expected ${share4s}): ${loginsText("B")}`);
     });
     } finally {
-      await unshareLoginFor("4s", ["B"]);
+      await unshareLoginFor("4s", ["B"], share4s);
     }
     log("SKIP 4s: a Comma connect moved: not built, the harness has no Comma stand-in (and Feishu's routed connect is Slack's path with another platform's client, not driven here)");
 
@@ -3295,9 +3313,9 @@ try {
         });
       } finally {
         await within(d.close(), 5000).catch(() => {});
-        if (bDown) await up("B").catch((e) => log(`  B not up again: ${e.message}`));
-        if (aDown) await up("A").catch((e) => log(`  A not up again: ${e.message}`));
-        if (k8 !== "") await home(k8).catch((e) => log(`  ${k8.slice(-8)} not brought home: ${e.message}`));
+        if (bDown) await up("B").catch((e) => fail(`${round.id}: B back up`, e));
+        if (aDown) await up("A").catch((e) => fail(`${round.id}: A back up`, e));
+        if (k8 !== "") await home(k8).catch((e) => fail(`${round.id}: ${k8.slice(-8)} brought home`, e));
       }
       }
     });
@@ -3478,7 +3496,7 @@ try {
   };
   /// What a batch's moves came to: moved at the first ask, failed in words (then moved on a second ask, held below),
   /// refused (409: a turn under way).
-  const tally = (moved: Moved[]) => ({ first: moved.filter((m) => m.failed === null).length, failed: moved.filter((m) => m.failed !== null && !m.refused).length, refused: moved.filter((m) => m.refused).length });
+  const tallyBatch = (moved: Moved[]) => ({ first: moved.filter((m) => m.failed === null).length, failed: moved.filter((m) => m.failed !== null && !m.refused).length, refused: moved.filter((m) => m.refused).length });
   /// The properties after a batch (`moved`, of `keys`, whose handovers took at most `tookMost` ms): reasons it failed.
   const held9 = async (label: string, keys: string[], moved: Moved[], tookMost: number): Promise<string[]> => {
     const why: string[] = [];
@@ -3526,7 +3544,7 @@ try {
       }
       const met = metWindow(keys, t0);
       met9 += met.onA + met.onB;
-      const t = tally(moved);
+      const t = tallyBatch(moved);
       tallies.push(`9 both, again and again: ${t.first} moved at the first ask, ${t.failed} failed in words, ${t.refused} refused`);
       measured(`9 both: ${loops.map((l) => `${l.n} handed over ${l.took.length} times`).join(", ")}; hand-overs begun on A with its next process started ${met.onA} of ${met.outs}, come to B so ${met.onB}; ${t.first} moved at the first ask, ${t.failed} failed in words, ${t.refused} refused`);
       const why = await held9("9 both", keys, moved, Math.max(...loops.flatMap((l) => l.took), 0));
@@ -3545,7 +3563,7 @@ try {
           const moved = await batchMoves(keys, { index: 2, phase, fire: async () => { const t = Date.now(); await fire(); took = Date.now() - t; } });
           const met = metWindow(keys, t0);
           met9 += met.onA + met.onB;
-          const t = tally(moved);
+          const t = tallyBatch(moved);
           tallies.push(`${label} (begun at ${moved.firedAt ?? "?"}): ${t.first} moved at the first ask, ${t.failed} failed in words, ${t.refused} refused`);
           measured(`${label}: begun at ${moved.firedAt ?? "?"}, handover ${took} ms; ${t.first} moved at the first ask, ${t.failed} failed in words, ${t.refused} refused; begun on A with its next started ${met.onA}, come to B so ${met.onB}`);
           const why = await held9(label, keys, moved, Math.max(took, 1));

@@ -52,8 +52,10 @@ networks made up at random) is the side run's: `sh scripts/side.sh` (each packag
 `#[ignore = "side: …"]`; the locks and a rig end to end, `scripts/e2e-local.sh locks-all` and
 `rigs-all`; a station's things moved to another and back with faults, `move-all`: CI runs the parts of it that fit a
 job, `E2E_MOVE_ONLY`, the rest by hand, as they take hours), every four hours on main in CI (`.github/workflows/side.yml`, each
-part on a runner of its own; run it by hand with `gh workflow run side --ref <branch>`), blocking nothing. Each single-chat move
-part shares the required login with its target station and unshares it on exit, so any `E2E_MOVE_ONLY` subset runs on its own. A side failure goes to an agent, which reproduces it as a test CI runs, failing the same way every
+part on a runner of its own; run it by hand with `gh workflow run side --ref <branch>`), blocking nothing. Part 2 checks
+the unshared-login refusal, part 2k moves its non-shareable login first, and each positive single-chat move part that
+needs the target station to borrow A's Claude login shares it first and unshares it on exit. CI runs `1 2 7`
+(including `2k`), and the remaining parts run by hand. A side failure goes to an agent, which reproduces it as a test CI runs, failing the same way every
 time, and fixes it; one it cannot reproduce is let be. Never a retry, a longer deadline or a looser bound to make a
 test pass. A failed locks, rigs or move leaves its logs (the cloud's, the relay's, each station's apart), each device's record
 of what its links did, what its agents were handed and answered, and the stations' locks as the run's artifact `side-<part>-<run>-<attempt>`, kept 3 days
