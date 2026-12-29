@@ -484,10 +484,13 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
   ]), None))
 }
 
-/// Update the host's offset used to project days and usage windows.
+/// Update the timezone for open chats, day labels and usage windows.
 pub fn ClientCore::set_utc_offset(self : ClientCore, offset : Int) -> Unit {
   if self.utc_offset_min == offset { return }
   self.utc_offset_min = offset
+  // The runtime and the standalone core each own their chat subscriptions.
+  self.device_touch("chat")
+  self.push_topic_changes("chat")
   self.queue_view_refresh(fn(_t) { true })
   self.archive_topics_moved(protocol::Topic::{ name: "fleet", params: [] })
 }

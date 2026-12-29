@@ -71,6 +71,46 @@ test "chat failure notice: the bell and the stopped turn have one key" {
   cfn_check(cfn_open(core, 1), key, false)
 }
 
+test "quota notice: the open chat follows the device across time zones" {
+  let core = cfn_core()
+  core.set_row_language("zh")
+  core.set_utc_offset(480)
+  cfn_seed(core, 1, cfn_agent("k", 1, 5000, detail="rate_limit: 429"))
+  // The station sent this on December 29, 2026. Both clocks are in January 2027.
+  let entry = b6a_q("{'thread':8,'n':1,'kind':'message','ts':'t1','authorKind':'ember','author':'station','at':1798553400000," +
+    "'text':'⚠️ Out of quota.\\n\\n```\\n429 at 12:00 UTC\\n```','noticeCode':{'key':'station.notice.rateLimitWithWhy','failed':true," +
+    "'args':{'why':{'key':'station.rateLimit.why.activeJobs'},'when':{'key':'station.rateLimit.when.resetAndRetry'," +
+    "'args':{'reset':'01-04 12:00 UTC','retry':'01-03 15:00 UTC'}}}}}")
+  io_put_entry(core, 8, 1, b6a_json(entry))
+  let page = cfn_open(core, 1)
+  let first = cfn_notice(page)
+  let words = "额度已用完。后台任务仍在本站运行，未自动换站。预计 01-04 20:00 恢复，将于 01-03 23:00 自动重试" // non-ui: expected notice in Chinese
+  imt_must(cj_string(first, "words") == Some(words), b6a_json(first))
+  imt_must(cj_string(first, "detail") == Some("429 at 12:00 UTC"), "the provider detail stays intact")
+  let _ = ops_frames(core)
+  let _ = core.take_device_touched()
+  core.set_utc_offset(-480)
+  imt_must(core.take_device_touched().contains("chat"), "the runtime must also refresh the open chat")
+  let next = cfn_notice(b6a_follow(page, ops_frames(core), 1))
+  imt_must(cj_string(next, "words") == Some(words.replace("20:00", "04:00").replace("23:00", "07:00")), b6a_json(next))
+  imt_must(base_codec::json_eq(present::cj_at(first, "standing"), present::cj_at(next, "standing")), "the same turn still waits")
+}
+
+test "quota notice: each clock uses the device offset at its own instant" {
+  let core = cfn_core()
+  core.set_row_language("en")
+  core.set_utc_offset(-300)
+  // New York changed to daylight time at 07:00 UTC on March 8, 2026.
+  core.utc_offset_at = Some(fn(at) { if at < 1772953200000L { -300 } else { -240 } })
+  cfn_seed(core, 1, cfn_agent("k", 1, 5000, detail="rate_limit: 429"))
+  let entry = b6a_q("{'thread':8,'n':1,'kind':'message','ts':'t1','authorKind':'ember','author':'station','at':1772949600000," +
+    "'text':'⚠️ Out of quota','noticeCode':{'key':'station.notice.rateLimitWhen','failed':true," +
+    "'args':{'when':{'key':'station.rateLimit.when.resetAndRetry','args':{'reset':'07:30 UTC','retry':'06:30 UTC'}}}}}")
+  io_put_entry(core, 8, 1, b6a_json(entry))
+  let words = present::cj_text(cfn_notice(cfn_open(core, 1)), "words").unwrap_or("")
+  imt_must(words.contains("03-08 03:30") && words.contains("03-08 01:30") && !words.contains("UTC"), words)
+}
+
 fn cfn_write(core : ClientCore, id : Int, inbox : Bool, key : String) -> Unit {
   if inbox {
     imt_ok(core, id, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:" + key + "\"}")

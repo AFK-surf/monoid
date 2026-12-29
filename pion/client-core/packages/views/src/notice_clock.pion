@@ -1,0 +1,81 @@
+// A quota notice keeps each clock in a separate argument. Read only those arguments.
+// A provider's error or a person's message can contain arbitrary dates and time zones.
+
+import "base_codec"
+
+fn quota_pair(s : String, i : Int) -> Int {
+  let a = s.code_unit_at(i) - 48
+  let b = s.code_unit_at(i + 1) - 48
+  if a < 0 || a > 9 || b < 0 || b > 9 { -1 } else { a * 10 + b }
+}
+
+/// The station's `format_clock_utc` sends HH:MM UTC for the day it writes the entry.
+/// MM-DD HH:MM UTC refers to the next occurrence of that UTC date, even across New Year.
+fn quota_instant(s : String, sent : Int64) -> Option[Int64] {
+  if sent <= 0L || sent > 253402300799999L || !s.ends_with(" UTC") { return None }
+  let i = s.length() - 9
+  if (i != 0 && i != 6) || s.code_unit_at(i + 2) != 58 { return None }
+  let h = quota_pair(s, i)
+  let m = quota_pair(s, i + 3)
+  if h < 0 || h > 23 || m < 0 || m > 59 { return None }
+  let mut day = local_day(sent, 0)
+  if i == 6 {
+    if s.code_unit_at(2) != 45 || s.code_unit_at(5) != 32 { return None }
+    let month = quota_pair(s, 0)
+    let date = quota_pair(s, 3)
+    if month < 1 || month > 12 || date < 1 || date > 31 { return None }
+    let (y, mm, dd, _, _, _) = local_parts(sent, 0)
+    let year = if month < mm || (month == mm && date <= dd) { y + 1 } else { y }
+    day = days_from_civil(year, month, date)
+    let (_, check, _, _, _, _) = local_parts(day * fv_day_ms, 0)
+    if check != month { return None }
+  }
+  Some(day * fv_day_ms + (h * 60 + m).to_int64() * fv_min_ms)
+}
+
+fn quota_clock(at : Int64, offset : Int, today : Int64) -> String {
+  if local_day(at, offset) == today { return format_clock(at, offset) }
+  let (_, month, day, _, h, m) = local_parts(at, offset)
+  fv_pad2(month) + "-" + fv_pad2(day) + " " + fv_clock_of(h, m)
+}
+
+/// Localize the two instants independently. A clock change can fall between them.
+/// Keep the stored code intact so the next reader can use a different zone.
+fn quota_code_for_reader(code : base_codec::Json, sent : Int64, now : Int64, offset_min : Int, offset_at : Option[(Int64) -> Int]) -> base_codec::Json {
+  let args = base_codec::json_get(code, "args").unwrap_or(base_codec::Json::Null)
+  let when = base_codec::json_get(args, "when").unwrap_or(base_codec::Json::Null)
+  let names = match j_str(when, "key") {
+    "station.rateLimit.when.resetAuto" | "station.rateLimit.when.resetOnly" => ["reset"]
+    "station.rateLimit.when.retryOnly" => ["retry"]
+    "station.rateLimit.when.resetAndRetry" => ["reset", "retry"]
+    _ => return code
+  }
+  let clocks = base_codec::json_get(when, "args").unwrap_or(base_codec::Json::Null)
+  let today = local_day(now, device_offset(offset_at, offset_min, now))
+  let mut shown = clocks
+  for name in names {
+    // Preserve both arguments if either has a format we do not know.
+    let at = match quota_instant(j_str(clocks, name), sent) {
+      Some(t) => t
+      None => return code
+    }
+    let local = quota_clock(at, device_offset(offset_at, offset_min, at), today)
+    shown = nv_set(shown, name, base_codec::json_str(local))
+  }
+  nv_set(code, "args", nv_set(args, "when", nv_set(when, "args", shown)))
+}
+
+/// An edit that changes the words supplies its own notice code and date.
+fn notice_code_for_reader(raw : base_codec::Json, now : Int64, offset_min : Int, offset_at : Option[(Int64) -> Int]) -> Option[base_codec::Json] {
+  let code = match base_codec::json_get(raw, "noticeCode") {
+    Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
+    _ => return None
+  }
+  match j_str(code, "key") {
+    "station.notice.rateLimitWithWhy" | "station.notice.rateLimitWhen" => {
+      let sent = nv_int(raw, "editedAt").unwrap_or(nv_int(raw, "at").unwrap_or(0L))
+      Some(quota_code_for_reader(code, sent, now, offset_min, offset_at))
+    }
+    _ => Some(code)
+  }
+}
