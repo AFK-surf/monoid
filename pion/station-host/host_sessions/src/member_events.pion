@@ -246,6 +246,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   opening.write_string(first)
   self.opening_live(client, opening)
   let mut opening_wire = project_sse_piece(compat, opening.to_string())
+  let mut omitted_live = false
   if opening_wire.to_bytes().length() > EVENTS_STREAM_FRAME_MAX {
     let fallback = StringBuilder::new()
     fallback.write_string("retry: 3000\n\nevent: made\ndata: {\"rows\":true," + "\"marks\":true,\"shared\":true}\n\n")
@@ -253,6 +254,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
     fallback.write_string("id: " + self.log.at() + "\n\n")
     self.remove_told_overview(overview_key(ask.viewer, lang))
     resumes = false
+    omitted_live = true
     opening_wire = project_sse_piece(compat, fallback.to_string())
   }
   let headers = [("content-type","text/event-stream"),("cache-control","no-store"),("stillfail-usage-days","1")]
@@ -260,8 +262,10 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   if running {
     headers.push(("stillfail-follows","running"))
     // (its opening says what each one followed writes now, and a quiet one is told 0: events.ts `LIVE_RATES`)
-    headers.push(("stillfail-live-rates","1"))
-    if rates { headers.push(("stillfail-spare-rates","1")) }
+    if !omitted_live {
+      headers.push(("stillfail-live-rates","1"))
+      if rates { headers.push(("stillfail-spare-rates","1")) }
+    }
     if spare { headers.push(("stillfail-spared","1")) }
   }
   if !ask.try_stream(200,headers,opening_wire) {
@@ -538,8 +542,9 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
     }
     if resumes {
       let room = EVENTS_STREAM_FRAME_MAX - bytes
-      let (ov, too_large) = self.overview_on_resume_bounded(viewer, lang, since.unwrap_or(""), overview_of, profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers, max_bytes=room)
-      if too_large {
+      let ov_overflow : Array[Bool] = []
+      let ov = self.overview_on_resume(viewer, lang, since.unwrap_or(""), overview_of, profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers, max_bytes=Some(room), overflow=ov_overflow)
+      if ov_overflow.length() > 0 {
         resumes = false
         ov_too_large = true
       } else {
@@ -618,7 +623,13 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     if c.profile_patch { key_rows.set(key, true) } else { key_table.set(key, true) }
   }
   let next_baseline : Map[String, OverviewDoc] = Map::new()
-  let drop_told : Map[String, Bool] = Map::new()
+  let oversized_next : Map[String, OverviewDoc] = Map::new()
+  let oversized_same = fn(key : String, payload : OverviewDoc) -> Bool {
+    match self.overviews.oversized_told.get(key) {
+      Some(prev) => prev.same(payload) || compare.change(view_of[key], prev, payload).equal
+      None => false
+    }
+  }
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
@@ -633,11 +644,15 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
           let change = compare.change(view_of[key], before, payload)
           match change.patch(c.profile_patch, mixed) {
             Some((patch_json, applied)) => {
-              let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n", Some(patch_json), !mixed || c.profile_patch))
-              if frame.to_bytes().length() > EVENTS_STREAM_FRAME_MAX {
-                let _ = c.ask.try_more("event: missed\ndata: {}\n\n", false)
-                drop_told.set(key, true)
+              let est = project_sse_piece(c.compat, "id: " + self.log.at() + "0\nevent: overview-patch\ndata: " + patch_json + "\n\n")
+              if est.to_bytes().length() > EVENTS_STREAM_FRAME_MAX {
+                if !oversized_same(key, payload) {
+                  let missed_frame = with_id(key, "event: missed\ndata: {}\n\n", None, false)
+                  let _ = c.ask.try_more(missed_frame, false)
+                  oversized_next.set(key, payload)
+                }
               } else {
+                let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n", Some(patch_json), !mixed || c.profile_patch))
                 let _ = c.ask.try_more(frame, false)
                 next_baseline.set(key, applied)
               }
@@ -646,11 +661,15 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
           }
         }
         _ => {
-          let frame = project_sse_piece(c.compat, with_id(key, "event: overview\ndata: " + payload.text() + "\n\n", None, true))
-          if frame.to_bytes().length() > EVENTS_STREAM_FRAME_MAX {
-            let _ = c.ask.try_more("event: missed\ndata: {}\n\n", false)
-            drop_told.set(key, true)
+          let est = project_sse_piece(c.compat, "id: " + self.log.at() + "0\nevent: overview\ndata: " + payload.text() + "\n\n")
+          if est.to_bytes().length() > EVENTS_STREAM_FRAME_MAX {
+            if !oversized_same(key, payload) {
+              let missed_frame = with_id(key, "event: missed\ndata: {}\n\n", None, false)
+              let _ = c.ask.try_more(missed_frame, false)
+              oversized_next.set(key, payload)
+            }
           } else {
+            let frame = project_sse_piece(c.compat, with_id(key, "event: overview\ndata: " + payload.text() + "\n\n", None, true))
             let _ = c.ask.try_more(frame, false)
             next_baseline.set(key, payload)
           }
@@ -663,7 +682,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
   // unsent far-future jitter on untouched profiles is still delivered when those profiles cross `now`).
   let next_told : Map[String, OverviewDoc] = Map::new()
   for key in made.keys() {
-    if drop_told.contains(key) { continue }
+    if oversized_next.contains(key) || (self.overviews.oversized_told.contains(key) && !next_baseline.contains(key)) { continue }
     match made[key] {
       Some(payload) => match next_baseline.get(key) {
         Some(updated) => next_told.set(key, updated)
@@ -675,8 +694,9 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       None => ()
     }
   }
-  for key in drop_told.keys() {
+  for key in oversized_next.keys() {
     self.remove_told_overview(key)
+    self.overviews.oversized_told.set(key, oversized_next[key])
   }
   for key in next_told.keys() {
     self.set_told_overview(key, next_told[key])

@@ -37,3 +37,14 @@ test "hub_member: hub_result over STREAM_BEHIND emits WARN before HUB_OVERFLOW r
   let last = hub_test_last(p)
   debug_assert(last.id == 7L && match last.payload { Reset(code, _) => code == station_mesh::HUB_OVERFLOW; _ => false }, "reset with HUB_OVERFLOW")
 }
+
+test "local_member: local_stream_open over STREAM_BEHIND cuts stream and emits WARN" (w : World) {
+  station_sys::set_world(w)
+  let p = hub_test_plane()
+  let reply = LocalReply::new()
+  p.members.local.set(88L, LocalAsked::{ reply, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0), deadline: 0L, streaming: false })
+  let big = hqb_make_bytes(STREAM_BEHIND + 64, 3)
+  debug_assert(p.local_stream_open(88L, 200, "{\"content-type\":\"text/event-stream\"}", big), "local_stream_open handled")
+  debug_assert(!p.members.local.contains(88L), "oversized local stream cut")
+  debug_assert(p.said.length() == 1 && p.said[0].contains("member stream cut behind via=local"), "local overflow emits WARN: " + p.said.join("|"))
+}

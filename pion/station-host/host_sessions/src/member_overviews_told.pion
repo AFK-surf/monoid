@@ -21,6 +21,9 @@ struct OverviewsTold {
   // By device and language (`overview_key`): the log's number the overview or patch was last told with.
   patch_rings : Map[String, OverviewPatchRing]
   seqs : Map[String,Int64]
+  // Last oversized overview doc that degraded a live push to `event: missed`, used strictly for dedup
+  // (never as an `overview-patch` baseline).
+  oversized_told : Map[String, OverviewDoc]
   mut emails : Map[String, ProfileEmail]
   // When the member overviews were last made (0: never). This and the two below are on `overview_now`'s clock, in memory
   // alone: a monotonic clock means nothing to another process, and a hand-over carries none of them (`hand_over`).
@@ -42,10 +45,11 @@ struct OverviewsTold {
 // The clock the overviews are paced by: the wall's can be set back, and a deadline kept on it then waits for hours.
 fn overview_now() -> Int64 { clock_monotonic_us() / 1000L }
 
-fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L, rest_until: 0L, told_bytes: 0, cost: OverviewMade::new(AtomicInt::new(0)), source: fn() -> String { "" }, sources: OverviewSources::new(), segments: OverviewSegments::new() } }
+fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), oversized_told: Map::new(), told_at: 0L, due: -1L, rest_until: 0L, told_bytes: 0, cost: OverviewMade::new(AtomicInt::new(0)), source: fn() -> String { "" }, sources: OverviewSources::new(), segments: OverviewSegments::new() } }
 
 // What a device was told of its overview kept, its bytes counted once (what it was told before taken off first).
 fn MemberEvents::set_told_overview(self : MemberEvents, key : String, payload : OverviewDoc) -> Unit {
+  let _ = self.overviews.oversized_told.remove(key)
   match self.told_overviews.get(key) { Some(before) => self.overviews.told_bytes -= before.length(); None => () }
   self.told_overviews.set(key, payload)
   self.overviews.told_bytes += payload.length()
@@ -55,6 +59,7 @@ fn MemberEvents::remove_told_overview(self : MemberEvents, key : String) -> Unit
   let _ = self.overviews.gone_at.remove(key)
   let _ = self.overviews.seqs.remove(key)
   let _ = self.overviews.patch_rings.remove(key)
+  let _ = self.overviews.oversized_told.remove(key)
   match self.told_overviews.get(key) {
     Some(before) => {
       self.overviews.told_bytes -= before.length()
@@ -68,6 +73,7 @@ fn MemberEvents::clear_told_overviews(self : MemberEvents) -> Unit {
   self.overviews.gone_at.clear()
   self.overviews.seqs.clear()
   self.overviews.patch_rings.clear()
+  self.overviews.oversized_told.clear()
   self.told_overviews.clear()
   self.overviews.told_bytes = 0
 }
@@ -252,7 +258,11 @@ fn overview_patch_frame(id : String, patch : String) -> String {
   "id: " + id + "\nevent: overview-patch\ndata: " + patch + "\n\n"
 }
 
-fn MemberEvents::resume_patch(self : MemberEvents, key : String, since_n : Int64, told_seq : Int64, diff : OverviewChange, payload : String, profile_patch : Bool, max_bytes~ : Int = 0) -> (Option[String], Bool) {
+fn exceeds_frame_budget(bytes : Int, max_bytes : Option[Int]) -> Bool {
+  match max_bytes { Some(cap) => bytes > cap; None => false }
+}
+
+fn MemberEvents::resume_patch(self : MemberEvents, key : String, since_n : Int64, told_seq : Int64, diff : OverviewChange, payload : String, profile_patch : Bool, max_bytes~ : Option[Int] = None) -> (Option[String], Bool) {
   let patches : Array[String] = []
   if told_seq > since_n {
     let ring = match self.overviews.patch_rings.get(key) { Some(r) => r; None => return (None, false) }
@@ -284,12 +294,12 @@ fn MemberEvents::resume_patch(self : MemberEvents, key : String, since_n : Int64
   let merged = if told_seq > since_n {
     match merge_overview_patches(patches) { Some(json) if json.to_bytes().length() < payload.to_bytes().length() => json; _ => return (None, false) }
   } else { patches[0] }
+  if exceeds_frame_budget(overview_patch_frame(self.log.at() + "0", merged).to_bytes().length(), max_bytes) {
+    return (None, true)
+  }
   let n = self.log.next_seq()
   let id = self.log.run + "." + n.to_string()
   let frame = overview_patch_frame(id, merged)
-  if max_bytes > 0 && frame.to_bytes().length() > max_bytes {
-    return (None, true)
-  }
   // Catching up alone must not advance the device or tell its siblings old changes.
   if let Some((patch, applied)) = current {
     self.set_told_overview(key, applied)
@@ -298,7 +308,7 @@ fn MemberEvents::resume_patch(self : MemberEvents, key : String, since_n : Int64
     for c in siblings {
       if let Some((body, _)) = diff.patch(c.profile_patch, mixed) {
         let piece = project_sse_piece(c.compat, overview_patch_frame(id, body))
-        let _ = c.ask.try_more(if piece.to_bytes().length() > EVENTS_STREAM_FRAME_MAX { "event: missed\ndata: {}\n\n" } else { piece }, false)
+        let _ = c.ask.try_more(if piece.to_bytes().length() > EVENTS_STREAM_FRAME_MAX { "id: " + id + "\nevent: missed\ndata: {}\n\n" } else { piece }, false)
       }
     }
   }
@@ -306,12 +316,8 @@ fn MemberEvents::resume_patch(self : MemberEvents, key : String, since_n : Int64
 }
 
 // Full fallback preserves untouched profile timestamps, including on a legacy stream.
-fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : String, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}") -> Option[String] {
-  self.overview_on_resume_bounded(viewer, lang, since, overview_of, profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers, max_bytes=0).0
-}
-
-fn MemberEvents::overview_on_resume_bounded(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : String, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}", max_bytes~ : Int = 0) -> (Option[String], Bool) {
-  let payload = match overview_of(viewer) { Some(p) => p; None => return (None, false) }
+fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : String, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}", max_bytes~ : Option[Int] = None, overflow~ : Array[Bool] = []) -> Option[String] {
+  let payload = match overview_of(viewer) { Some(p) => p; None => return None }
   let fresh = OverviewDoc::read(payload)
   let key = overview_key(viewer, lang)
   let since_n = self.log.seq_of(since).unwrap_or(0L)
@@ -320,23 +326,26 @@ fn MemberEvents::overview_on_resume_bounded(self : MemberEvents, viewer : host_m
   let now = Some(events_now())
   let (changed, told) = match self.told_overviews.get(key) {
     Some(before) => {
-      if before.same(fresh) && !missed { return (None, false) }
+      if before.same(fresh) && !missed { return None }
       let diff = OverviewCompare::new(now).compare(before, fresh)
-      if diff.equal && (!missed || (overview_resume_patch && overview_tag_hit(viewer, headers, payload, overview_tag))) { return (None, false) }
+      if diff.equal && (!missed || (overview_resume_patch && overview_tag_hit(viewer, headers, payload, overview_tag))) { return None }
       if overview_resume_patch {
         let (frame, too_large) = self.resume_patch(key, since_n, told_seq, diff, payload, profile_patch, max_bytes=max_bytes)
-        if too_large { return (None, true) }
-        if let Some(f) = frame { return (Some(f), false) }
+        if too_large { overflow.push(true); return None }
+        if let Some(f) = frame { return Some(f) }
       }
       if diff.equal { (false, before) } else { (true, diff.stabilized_after(now).unwrap_or(fresh)) }
     }
     None => (true, fresh)
   }
-  let n = self.log.next_seq()
-  let frame = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + told.text() + "\n\n"
-  if max_bytes > 0 && frame.to_bytes().length() > max_bytes {
-    return (None, true)
+  let est_bytes = ("id: " + self.log.at() + "0\nevent: overview\ndata: " + told.text() + "\n\n").to_bytes().length()
+  if exceeds_frame_budget(est_bytes, max_bytes) {
+    overflow.push(true)
+    return None
   }
+  let n = self.log.next_seq()
+  let id = self.log.run + "." + n.to_string()
+  let frame = "id: " + id + "\nevent: overview\ndata: " + told.text() + "\n\n"
   self.set_told_overview(key, told)
   self.overviews.seqs.set(key, n)
   self.reset_overview_patch_ring(key, n)
@@ -345,9 +354,9 @@ fn MemberEvents::overview_on_resume_bounded(self : MemberEvents, viewer : host_m
       let c = self.clients[token]
       if overview_key(c.ask.viewer, c.lang) == key {
         let piece = project_sse_piece(c.compat, frame)
-        let _ = c.ask.try_more(if piece.to_bytes().length() > EVENTS_STREAM_FRAME_MAX { "event: missed\ndata: {}\n\n" } else { piece }, false)
+        let _ = c.ask.try_more(if piece.to_bytes().length() > EVENTS_STREAM_FRAME_MAX { "id: " + id + "\nevent: missed\ndata: {}\n\n" } else { piece }, false)
       }
     }
   }
-  (Some(frame), false)
+  Some(frame)
 }

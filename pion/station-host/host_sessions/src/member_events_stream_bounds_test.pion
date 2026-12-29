@@ -15,11 +15,20 @@ fn mesb_take_streamed(inbox : host_mesh::PlaneInbox) -> (Int, String, String) {
   }
 }
 
-fn mesb_take_more(inbox : host_mesh::PlaneInbox) -> String {
+fn mesb_take_more_opt(inbox : host_mesh::PlaneInbox) -> Option[String] {
   match inbox.input.try_recv() {
-    Ok(Some(More(_, text, _))) => text
-    _ => panic("expected PlaneMessage::More")
+    Ok(Some(More(_, text, _))) => Some(text)
+    Ok(None) => None
+    Err(_) => None
+    _ => panic("unexpected PlaneMessage")
   }
+}
+
+fn mesb_extract_id(frame : String) -> String {
+  ds_must(frame.starts_with("id: "), "frame starts with id: " + frame)
+  let nl = frame.index_of("\n")
+  ds_must(nl > 4, "frame has newline after id")
+  frame.slice(4, nl)
 }
 
 test "events: oversized EventLog replay past EVENTS_STREAM_FRAME_MAX degrades to 200 missed instead of exceeding STREAM_BEHIND" (w : World) {
@@ -38,7 +47,7 @@ test "events: oversized EventLog replay past EVENTS_STREAM_FRAME_MAX degrades to
   ds_must(ev.log.seq_of(since).is_some(), "since cursor is still within EventLog retention")
 
   let inbox = host_mesh::PlaneInbox::new()
-  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?since=" + since, "{}", "", 1L, inbox)
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?lang=en&since=" + since, "{}", "", 1L, inbox)
   ds_must(ev.open_ready(ask, true, fn(_) { Some("{\"station\":\"s1\"}") }), "open_ready succeeds")
   let (status, headers, first) = mesb_take_streamed(inbox)
   ds_must(status == 200, "HTTP 200")
@@ -48,7 +57,7 @@ test "events: oversized EventLog replay past EVENTS_STREAM_FRAME_MAX degrades to
   ds_must(!first.contains("event: replay-end"), "no replay-end on missed fallback")
   ds_must(!first.contains("event: overview"), "no overview attached to missed opening")
   ds_must(first.to_bytes().length() < 512, "opening stays tiny: " + first.to_bytes().length().to_string())
-  ds_must(!ev.told_overviews.contains(overview_key(viewer, "")), "told_overviews cleared on missed")
+  ds_must(!ev.told_overviews.contains(overview_key(viewer, "en")), "told_overviews cleared on missed")
   ev.gone(1L)
   ev.db.close()
 }
@@ -63,7 +72,7 @@ test "events: oversized overview_on_resume degrades to 200 missed without attach
   ds_must(huge_ov.to_bytes().length() > EVENTS_STREAM_FRAME_MAX, "overview exceeds EVENTS_STREAM_FRAME_MAX")
 
   let inbox = host_mesh::PlaneInbox::new()
-  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?since=" + since, "{}", "", 2L, inbox)
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?lang=en&since=" + since, "{}", "", 2L, inbox)
   ds_must(ev.open_ready(ask, true, fn(_) { Some(huge_ov) }), "open_ready succeeds")
   let (status, headers, first) = mesb_take_streamed(inbox)
   ds_must(status == 200, "HTTP 200")
@@ -71,25 +80,67 @@ test "events: oversized overview_on_resume degrades to 200 missed without attach
   ds_must(first.contains("event: missed\ndata: {}\n\n"), "emits event: missed")
   ds_must(!first.contains("event: overview"), "does not attach oversized overview")
   ds_must(first.to_bytes().length() < 512, "opening stays tiny: " + first.to_bytes().length().to_string())
-  ds_must(!ev.told_overviews.contains(overview_key(viewer, "")), "told_overviews stays absent")
+  ds_must(!ev.told_overviews.contains(overview_key(viewer, "en")), "told_overviews stays absent")
   ev.gone(2L)
   ev.db.close()
 }
 
-test "events: live tell_member_overviews degrades oversized overview frame to event: missed" (w : World) {
+test "events: zero-budget overview_on_resume strictly overflows without advancing seq or mutating told_overviews" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("stream-bounds-zero-budget")
+  let viewer = viewer_of("w1", true, "member")
+  let since = ev.log.at()
+  let overflow : Array[Bool] = []
+  let res = ev.overview_on_resume(viewer, "en", since, fn(_) { Some("{\"station\":\"s1\"}") }, max_bytes=Some(0), overflow=overflow)
+  ds_must(res.is_none(), "zero budget rejects non-empty overview")
+  ds_must(overflow.length() == 1 && overflow[0], "overflow flag recorded")
+  ds_must(ev.log.at() == since, "log seq not advanced on zero-budget overflow")
+  ds_must(!ev.told_overviews.contains(overview_key(viewer, "en")), "told_overviews not mutated")
+  ev.db.close()
+}
+
+test "events: live tell_member_overviews emits id-bearing missed, deduplicates identical oversized docs, and re-emits on change" (w : World) {
   station_sys::set_world(w)
   let ev = lr_events("stream-bounds-live-ov")
   let viewer = viewer_of("w1", true, "member")
+  let key = overview_key(viewer, "en")
   let inbox = host_mesh::PlaneInbox::new()
-  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events", "{}", "", 3L, inbox)
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?lang=en", "{}", "", 3L, inbox)
   ds_must(ev.open_ready(ask, true, fn(_) { None }), "open_ready succeeds")
   let _ = mesb_take_streamed(inbox)
 
-  let huge_ov = OverviewDoc::read("{\"station\":\"s1\",\"pad\":\"" + mesb_repeat("c", 2200000) + "\"}")
-  ev.tell_member_overviews(fn(_) { Some(huge_ov) })
-  let pushed = mesb_take_more(inbox)
-  ds_must(pushed == "event: missed\ndata: {}\n\n", "oversized live overview degrades to event: missed, got len=" + pushed.to_bytes().length().to_string())
-  ds_must(!ev.told_overviews.contains(overview_key(viewer, "")), "told_overviews cleared after missed fallback")
+  let huge_v1 = "{\"station\":\"s1\",\"rev\":1,\"pad\":\"" + mesb_repeat("c", 2200000) + "\"}"
+  let doc_v1 = OverviewDoc::read(huge_v1)
+  // 1st oversized push -> emits `id: <run>.<n>\nevent: missed\ndata: {}\n\n`.
+  ev.tell_member_overviews(fn(_) { Some(doc_v1) })
+  let first_missed = match mesb_take_more_opt(inbox) { Some(s) => s; None => panic("expected first missed") }
+  ds_must(first_missed.ends_with("\nevent: missed\ndata: {}\n\n"), "first missed carries event: missed: " + first_missed)
+  let id1 = mesb_extract_id(first_missed)
+  ds_must(!ev.told_overviews.contains(key), "told_overviews stays absent for oversized doc")
+  ds_must(ev.overviews.oversized_told.contains(key), "oversized_told tracks dedup doc")
+
+  // 2nd oversized push with identical doc -> deduplicated (no duplicate missed).
+  ev.tell_member_overviews(fn(_) { Some(OverviewDoc::read(huge_v1)) })
+  ds_must(mesb_take_more_opt(inbox).is_none(), "identical oversized doc does not emit duplicate missed")
+  ds_must(!ev.told_overviews.contains(key), "told_overviews remains absent after dedup skip")
+
+  // 3rd oversized push with changed doc -> emits new id-bearing missed.
+  let huge_v2 = "{\"station\":\"s1\",\"rev\":2,\"pad\":\"" + mesb_repeat("d", 2200000) + "\"}"
+  ev.tell_member_overviews(fn(_) { Some(OverviewDoc::read(huge_v2)) })
+  let second_missed = match mesb_take_more_opt(inbox) { Some(s) => s; None => panic("expected second missed on change") }
+  ds_must(second_missed.ends_with("\nevent: missed\ndata: {}\n\n"), "second missed carries event: missed: " + second_missed)
+  let id2 = mesb_extract_id(second_missed)
+  ds_must(id2 != id1, "changed oversized doc advances missed id")
+
+  // Reconnecting with `since=<id2>` cleanly returns 200 missed without oversized payload or loop.
+  let inbox2 = host_mesh::PlaneInbox::new()
+  let ask2 = host_mesh::MemberAsk::new(viewer, "GET", "/events?since=" + id2, "{}", "", 4L, inbox2)
+  ds_must(ev.open_ready(ask2, true, fn(_) { Some(huge_v2) }), "reconnect succeeds")
+  let (status2, headers2, first2) = mesb_take_streamed(inbox2)
+  ds_must(status2 == 200 && !headers2.contains("stillfail-resumed"), "reconnect degrades cleanly to 200 missed")
+  ds_must(first2.contains("event: missed\ndata: {}\n\n") && first2.to_bytes().length() < 512, "reconnect opening stays tiny")
+
   ev.gone(3L)
+  ev.gone(4L)
   ev.db.close()
 }

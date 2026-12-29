@@ -52,31 +52,39 @@ export type LoadIroh = () => Promise<{
 }>;
 
 const end = '{"end":true}';
-const IROH_ERROR_MAX_CHARS = 200;
 class ShellError extends Error {}
 
-function sanitizeIrohDetail(raw: string): string {
-  const redacted = raw
-    .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, "<url>")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer <…>")
-    .replace(/[A-Za-z0-9+/=_-]{16,}/g, token => {
-      if (token.length >= 40) return "<…>";
-      if (/^[0-9a-fA-F]+$/.test(token)) return "<…>";
-      if (/[A-Z]/.test(token) && /[0-9]/.test(token)) return "<…>";
-      return token;
-    })
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!redacted) return "";
-  if (!/[a-zA-Z0-9]/.test(redacted.replace(/<(?:url|…)>/g, ""))) return "";
-  return redacted.length > IROH_ERROR_MAX_CHARS ? redacted.slice(0, IROH_ERROR_MAX_CHARS).trimEnd() : redacted;
+const IROH_ERROR_LABELS: readonly [RegExp, string][] = [
+  [/stream\s+reset\s+by\s+peer|reset\s+by\s+peer|stream\s+reset/i, "stream reset by peer"],
+  [/stopped\s+by\s+peer|stream\s+stopped/i, "stopped by peer"],
+  [/connection\s+lost/i, "connection lost"],
+  [/application\s+closed/i, "application closed"],
+  [/connection\s+closed/i, "connection closed"],
+  [/connection\s+refused|econnrefused/i, "connection refused"],
+  [/timed?\s*out|timeout|etimedout/i, "timed out"],
+  [/endpoint\s+closed/i, "endpoint closed"],
+  [/endpoint\s+unavailable/i, "endpoint unavailable"],
+  [/relay\s+unavailable/i, "relay unavailable"],
+  [/no\s+route|ehostunreach|enetunreach|unreachable/i, "no route"],
+  [/\bdns\b|enotfound|eai_again|failed\s+to\s+lookup/i, "dns error"],
+  [/\btls\b|certificate/i, "tls error"],
+  [/handshake/i, "handshake failed"],
+  [/0-?rtt/i, "0-rtt rejected"],
+  [/transport\s+reset/i, "transport reset"],
+];
+
+function classifyIrohError(raw: string): string {
+  for (const [pattern, label] of IROH_ERROR_LABELS) {
+    if (pattern.test(raw)) return label;
+  }
+  return "";
 }
 
 function formatIrohError(error: unknown, fallback: string): Error {
   if (error instanceof ShellError) return error;
   if (error instanceof Error) {
-    const detail = sanitizeIrohDetail(error.message);
-    if (detail) return new Error(`${fallback}: ${detail}`);
+    const label = classifyIrohError(error.message);
+    if (label) return new Error(`${fallback}: ${label}`);
   }
   return new Error(fallback);
 }
