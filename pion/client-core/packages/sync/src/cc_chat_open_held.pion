@@ -10,14 +10,14 @@ import "store"
 import "views"
 
 struct ChatOpenHeld {
-  entry_max : Array[(String, Int, Int64, Int)]
+  entry_max : Array[(String, Int, sql::Sql, store::DbGuard, Int)]
   thread : Array[store::ThreadRead]
   active : Array[store::OpenChatRead]
   chat : Array[views::ThreadChatRead]
   // (the JSON of `thread`'s last record, as parsed for that read: `None` where it does not parse)
   parsed : Array[(store::ThreadRead, Option[base_codec::Json])]
-  // (a weighted window at a place as its opening read it, by chat and `entry`'s generation: `cc_chat_open_at.pion`)
-  at_window : Array[(String, Int, Int64, store::WeightedAtWindow)]
+  // (a weighted window at a place as its opening read it, by chat and `entry` guard: `cc_chat_open_at.pion`)
+  at_window : Array[(String, Int, sql::Sql, store::DbGuard, store::WeightedAtWindow)]
 }
 
 fn ChatOpenHeld::new() -> ChatOpenHeld {
@@ -79,9 +79,9 @@ fn ClientCore::page_thread(self : ClientCore, st : String, th : Int, held : Opti
 
 // Held only for one projection, on its account's handle.
 fn ChatOpenHeld::last_entry_max(self : ChatOpenHeld, db : sql::Sql, st : String, th : Int) -> Option[Int] {
-  if self.entry_max.length() == 0 || db.is_closed() || !store::row_cache_trusted(db) { return None }
+  if self.entry_max.length() == 0 { return None }
   let r = self.entry_max[self.entry_max.length() - 1]
-  if r.0 == st && r.1 == th && r.2 == db.table_generation("entry") { Some(r.3) } else { None }
+  if r.0 == st && r.1 == th && physical_equal(db, r.2) && r.3.is_current(db) { Some(r.4) } else { None }
 }
 
 fn held_entry_max_read(db : sql::Sql, held : Option[ChatOpenHeld], st : String, th : Int) -> sql::SqlResult[Int] {
@@ -90,13 +90,14 @@ fn held_entry_max_read(db : sql::Sql, held : Option[ChatOpenHeld], st : String, 
     None => return store::log_max_n(db, "entry", st, th)
   }
   if h.last_entry_max(db, st, th) is Some(n) { return sql::SqlResult::Ok(n) }
-  let gen = db.table_generation("entry")
+  let entry_guard = store::DbGuard::new(["entry"])
+  let guard_ok = entry_guard.settle(db) is store::DbSettle::Reset
   match store::log_max_n(db, "entry", st, th) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => {
-      if !db.is_closed() && store::row_cache_trusted(db) && db.table_generation("entry") == gen {
-        h.entry_max.clear()
-        h.entry_max.push((st, th, gen, n))
+      h.entry_max.clear()
+      if guard_ok && entry_guard.is_current(db) {
+        h.entry_max.push((st, th, db, entry_guard, n))
       }
       sql::SqlResult::Ok(n)
     }
@@ -151,8 +152,10 @@ fn ClientCore::held_entry_min_n(self : ClientCore, st : String, th : Int) -> Int
 fn ClientCore::preload_chat_open_head(self : ClientCore, held : Option[ChatOpenHeld], st : String, th : Int) -> Unit {
   guard held is Some(h) && h.thread.is_empty() && h.entry_max.is_empty() && h.active.is_empty() else { return }
   let ws = self.chat_place_workspace(st)
-  if store::read_chat_open_head(self.db, st, th, h.active, place_ws=ws, place_key=chat_place_pref_key(st, th)) is Some((tr, n, gen)) {
+  let db = self.db
+  if store::read_chat_open_head(db, st, th, h.active, place_ws=ws, place_key=chat_place_pref_key(st, th)) is Some((tr, n, entry_guard)) &&
+  physical_equal(db, self.db) && entry_guard.is_current(self.db) {
     h.thread.push(tr)
-    h.entry_max.push((st, th, gen, n))
+    h.entry_max.push((st, th, db, entry_guard, n))
   }
 }

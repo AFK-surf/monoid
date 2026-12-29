@@ -34,21 +34,21 @@ enum GapSuffix {
 // The generation proof advances only on known upserts. The interval is private to
 // this walk: a competing read at a different ceiling must never reset its progress.
 struct EntryWalk {
-  db_id : Int
+  db : sql::Sql
   run_epoch : Int64
   station_epoch : Int64
-  mut last : Option[(Int64, Int)]
-  mut maximum : Option[(Int64, Int)]
+  mut last : Option[(store::DbGuard, Int)]
+  mut maximum : Option[(store::DbGuard, Int)]
   mut proof : Option[EntrySuffix]
   mut cursor : Option[EntrySuffix]
 }
 
 fn ClientCore::entry_walk(self : ClientCore, st : String) -> EntryWalk {
-  EntryWalk::{ db_id: self.db.id, run_epoch: self.run_epoch, station_epoch: self.local_outbox.station_epoch(st), last: None, maximum: None, proof: None, cursor: None }
+  EntryWalk::{ db: self.db, run_epoch: self.run_epoch, station_epoch: self.local_outbox.station_epoch(st), last: None, maximum: None, proof: None, cursor: None }
 }
 
 fn ClientCore::entry_current(self : ClientCore, st : String, walk : EntryWalk) -> Bool {
-  self.run_epoch == walk.run_epoch && self.db.id == walk.db_id && self.local_outbox.station_epoch(st) == walk.station_epoch
+  self.run_epoch == walk.run_epoch && physical_equal(self.db, walk.db) && self.local_outbox.station_epoch(st) == walk.station_epoch
 }
 
 fn ClientCore::entry_present(self : ClientCore, st : String, th : Int, lo : Int, hi : Int) -> Option[Bool] {
@@ -83,45 +83,56 @@ fn ClientCore::entry_progress(self : ClientCore, st : String, th : Int, read : T
 }
 
 fn ClientCore::entry_last(self : ClientCore, st : String, th : Int, walk : EntryWalk) -> Option[Int] {
-  let gen = self.db.table_generation("thread")
-  match walk.last {
-    Some((stamp, n)) if stamp == gen => return Some(n)
-    _ => ()
+  if walk.last is Some((g, n)) && physical_equal(self.db, walk.db) && g.is_current(self.db) { return Some(n) }
+  let db = self.db
+  let g = store::DbGuard::new(["thread"], require_trusted=false)
+  let guard_ok = g.settle(db) is store::DbSettle::Reset
+  let last = store::history_thread_last_read(db, st, th)
+  match last {
+    Some(n) if guard_ok && physical_equal(db, self.db) && physical_equal(db, walk.db) && g.is_current(self.db) => walk.last = Some((g, n))
+    _ => walk.last = None
   }
-  let last = store::history_thread_last_read(self.db, st, th)
-  match last { Some(n) => walk.last = Some((gen, n)); None => () }
   last
 }
 
 fn ClientCore::entry_top(self : ClientCore, st : String, th : Int, walk : EntryWalk) -> Option[Int] {
-  let gen = self.db.table_generation("entry")
-  match walk.maximum {
-    Some((stamp, n)) if stamp == gen => return Some(n)
-    _ => ()
-  }
+  if walk.maximum is Some((g, n)) && physical_equal(self.db, walk.db) && g.is_current(self.db) { return Some(n) }
+  let db = self.db
+  let g = store::DbGuard::new(["entry"], require_trusted=false)
+  let guard_ok = g.settle(db) is store::DbSettle::Reset
   let top = self.entry_max(st, th)
   match top {
-    Some(n) => walk.maximum = Some((gen, n))
-    None => ()
+    Some(n) if guard_ok && physical_equal(db, self.db) && physical_equal(db, walk.db) && g.is_current(self.db) => walk.maximum = Some((g, n))
+    _ => walk.maximum = None
   }
   top
 }
 
 fn ClientCore::entry_max(self : ClientCore, st : String, th : Int) -> Option[Int] {
-  match self.entry_span_cached(st, th) {
-    Some(Some((_, hi, _))) => return Some(hi)
-    Some(None) => return Some(-1)
-    None => ()
+  let db = self.db
+  let g = store::DbGuard::new(["entry"], require_trusted=false)
+  let guard_ok = g.settle(db) is store::DbSettle::Reset
+  if guard_ok {
+    match self.entry_span_cached(st, th) {
+      Some(Some((_, hi, _))) => return Some(hi)
+      Some(None) => return Some(-1)
+      None => ()
+    }
   }
-  match store::log_max_n(self.db, "entry", st, th) {
+  match store::log_max_n(db, "entry", st, th) {
     sql::SqlResult::Err(_) => None
-    sql::SqlResult::Ok(0) => match self.entry_present(st, th, 0, 0) {
-      Some(true) => Some(0)
-      Some(false) => {
-        self.entry_span_put(st, th, self.db.table_generation("entry"), None)
-        Some(-1)
+    sql::SqlResult::Ok(0) => {
+      if !physical_equal(db, self.db) { return None }
+      match self.entry_present(st, th, 0, 0) {
+        Some(true) => Some(0)
+        Some(false) => {
+          if guard_ok && physical_equal(db, self.db) && g.is_current(self.db) {
+            self.entry_span_put(st, th, g.gens[0], None)
+          }
+          Some(-1)
+        }
+        None => None
       }
-      None => None
     }
     sql::SqlResult::Ok(n) => Some(n)
   }
