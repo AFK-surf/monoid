@@ -49,6 +49,8 @@ struct FiledPick {
   mine_checked : Bool
 }
 
+let FILED_MINE_MAX_STATIONS : Int = 128
+
 /// The stubs made last, each beside the row it was made of, and the choice made last with all it was made by.
 /// Owner: the account's `RowsMemo`, let go of with it (another account, another database). Bound: the rows of the one
 /// list asked last (one stub each at most); another list's take their place, so nothing is ever let go of for room.
@@ -64,12 +66,14 @@ struct FiledKept {
   mut picked : Option[FiledPick]
   /// The `(rowid, client_key)` pairs a folder's manual order names by key (`FiledChoice::named`), as `chat` stands.
   named : store::DbKeyedCache[Array[(Int64, String)]]
-  /// Guards `mine_vals` against database switches, rollbacks, and untracked `chat` writes.
+  /// Guards `mine_by_st` against database switches, rollbacks, and untracked `chat` writes.
   mine_guard : store::DbGuard
-  /// `(rowid, is_inherited)` for candidate rows (`!whole && unread && mine && run == 0`), keyed by
-  /// `memo_key(station, id)` and naturally bounded by the current list (`ask.rows`), advanced across tracked `chat`
-  /// writes so unrelated writes stay O(1) at any folder size.
-  mut mine_vals : Map[String, (Int64, Bool)]
+  /// `station -> (id -> (rowid, is_inherited))` for candidate rows (`!whole && unread && mine && run == 0`),
+  /// bucketed by station (max `FILED_MINE_MAX_STATIONS`, matching `arc_folders`) and pruned only for the stations a
+  /// request queries so concurrent workspaces keep their cached `$.mine` entries intact.
+  mine_by_st : Map[String, Map[String, (Int64, Bool)]]
+  mut mine_st_order : Array[String]
+  mut mine_st_head : Int
 }
 
 fn FiledKept::new() -> FiledKept {
@@ -77,40 +81,81 @@ fn FiledKept::new() -> FiledKept {
     rows: [], stubs: [], asked: None, paging: "", picked: None,
     named: store::DbKeyedCache::new(["chat"], max_entries=16),
     mine_guard: store::DbGuard::new(["chat"]),
-    mine_vals: Map::new(),
+    mine_by_st: Map::new(),
+    mine_st_order: [],
+    mine_st_head: 0,
+  }
+}
+
+fn FiledKept::clear_mine(self : FiledKept) -> Unit {
+  self.mine_by_st.clear()
+  self.mine_st_order = []
+  self.mine_st_head = 0
+}
+
+fn FiledKept::drop_mine_station(self : FiledKept, st : String) -> Unit {
+  self.mine_by_st.remove(st)
+  if self.mine_by_st.length() == 0 {
+    self.mine_st_order = []
+    self.mine_st_head = 0
+  }
+}
+
+fn FiledKept::get_mine(self : FiledKept, st : String, id : String) -> Option[(Int64, Bool)] {
+  match self.mine_by_st.get(st) {
+    Some(m) => m.get(id)
+    None => None
   }
 }
 
 fn FiledKept::settle_mine(self : FiledKept, db : sql::Sql) -> Bool {
   match self.mine_guard.settle(db) {
     store::DbSettle::Kept => true
-    store::DbSettle::Reset => { self.mine_vals.clear(); true }
-    store::DbSettle::Unusable => { self.mine_vals.clear(); false }
+    store::DbSettle::Reset => { self.clear_mine(); true }
+    store::DbSettle::Unusable => { self.clear_mine(); false }
   }
 }
 
-fn FiledKept::put_mine(self : FiledKept, key : String, rowid : Int64, is_inh : Bool) -> Unit {
-  self.mine_vals.set(key, (rowid, is_inh))
-}
-
-fn FiledKept::drop_mine_prefix(self : FiledKept, prefix : String) -> Unit {
-  let drop : Array[String] = []
-  for k in self.mine_vals.keys() {
-    if k.starts_with(prefix) { drop.push(k) }
+fn FiledKept::put_mine(self : FiledKept, st : String, id : String, rowid : Int64, is_inh : Bool) -> Unit {
+  match self.mine_by_st.get(st) {
+    Some(m) => { m.set(id, (rowid, is_inh)); return }
+    None => ()
   }
-  for k in drop { self.mine_vals.remove(k) }
+  while self.mine_by_st.length() >= FILED_MINE_MAX_STATIONS && self.mine_st_head < self.mine_st_order.length() {
+    let old = self.mine_st_order[self.mine_st_head]
+    self.mine_st_head += 1
+    if self.mine_by_st.contains(old) {
+      self.mine_by_st.remove(old)
+      // Evicting a live station means a later write to that station cannot detect a hit here, so drop `picked`.
+      if self.picked is Some(p) && p.mine_checked { self.picked = None }
+    }
+  }
+  let m : Map[String, (Int64, Bool)] = Map::new()
+  m.set(id, (rowid, is_inh))
+  self.mine_by_st.set(st, m)
+  self.mine_st_order.push(st)
+  if self.mine_st_order.length() > FILED_MINE_MAX_STATIONS * 2 {
+    let kept_order : Array[String] = []
+    for i in self.mine_st_head..<self.mine_st_order.length() {
+      let s = self.mine_st_order[i]
+      if self.mine_by_st.contains(s) { kept_order.push(s) }
+    }
+    self.mine_st_order = kept_order
+    self.mine_st_head = 0
+  }
 }
 
 /// Drop cached `$.mine` checks and any `picked` selection that depended on them.
 pub fn RowsMemo::clear_filed_mine(self : RowsMemo) -> Unit {
   let kept = self.filed
   kept.mine_guard.clear()
-  kept.mine_vals.clear()
+  kept.clear_mine()
   if kept.picked is Some(p) && p.mine_checked { kept.picked = None }
 }
 
-/// Advance `mine_vals` across `[before] -> [after]` for writes in `st`, keeping entries untouched by `touched`
-/// (and `kept.picked` when no cached entry was hit).
+/// Advance `mine_by_st` across `[before] -> [after]` for writes in `st`, keeping entries untouched by `touched`
+/// (and `kept.picked` when no cached entry was hit). With `drop_station=true`, drops `st` in O(1) (or clears all when
+/// `st == ""`); with `drop_station=false` and `touched=[]`, advances the guard while preserving live entries.
 pub fn RowsMemo::advance_filed_mine(
   self : RowsMemo,
   db : sql::Sql,
@@ -122,12 +167,12 @@ pub fn RowsMemo::advance_filed_mine(
 ) -> Unit {
   let kept = self.filed
   let picked_checked = kept.picked is Some(p) && p.mine_checked
-  if kept.mine_vals.length() == 0 {
+  if kept.mine_by_st.length() == 0 {
     if picked_checked { kept.picked = None }
     return
   }
   if !kept.mine_guard.advance(db, [before], [after]) {
-    kept.mine_vals.clear()
+    kept.clear_mine()
     if picked_checked { kept.picked = None }
     return
   }
@@ -135,32 +180,39 @@ pub fn RowsMemo::advance_filed_mine(
     if st == "" {
       self.clear_filed_mine()
     } else {
-      kept.drop_mine_prefix(st + "\u{01}")
+      kept.drop_mine_station(st)
       if picked_checked { kept.picked = None }
     }
     return
   }
+  let st_map = kept.mine_by_st.get(st)
   let mut hit = false
   for id in touched {
     if id == "" {
       if st == "" {
         self.clear_filed_mine()
       } else {
-        kept.drop_mine_prefix(st + "\u{01}")
+        kept.drop_mine_station(st)
         if picked_checked { kept.picked = None }
       }
       return
     }
-    let k = memo_key(st, id)
-    if kept.mine_vals.contains(k) {
-      kept.mine_vals.remove(k)
-      hit = true
+    match st_map {
+      Some(m) if m.contains(id) => {
+        m.remove(id)
+        hit = true
+      }
+      _ => ()
     }
+  }
+  match st_map {
+    Some(m) if m.length() == 0 => kept.drop_mine_station(st)
+    _ => ()
   }
   if hit && picked_checked { kept.picked = None }
 }
 
-/// Advance `mine_vals` once across `[before] -> [after]` and drop every station in `stations`.
+/// Advance `mine_by_st` once across `[before] -> [after]` and drop every station in `stations` in O(|stations|).
 pub fn RowsMemo::advance_filed_mine_stations(
   self : RowsMemo,
   db : sql::Sql,
@@ -170,38 +222,21 @@ pub fn RowsMemo::advance_filed_mine_stations(
 ) -> Unit {
   let kept = self.filed
   let picked_checked = kept.picked is Some(p) && p.mine_checked
-  if kept.mine_vals.length() == 0 {
+  if kept.mine_by_st.length() == 0 {
     if picked_checked { kept.picked = None }
     return
   }
   if !kept.mine_guard.advance(db, [before], [after]) {
-    kept.mine_vals.clear()
+    kept.clear_mine()
     if picked_checked { kept.picked = None }
     return
   }
-  let prefixes : Array[String] = []
   for st in stations {
     if st == "" {
       self.clear_filed_mine()
       return
     }
-    prefixes.push(st + "\u{01}")
-  }
-  if prefixes.length() > 0 {
-    let kept_vals : Map[String, (Int64, Bool)] = Map::new()
-    for k in kept.mine_vals.keys() {
-      let mut drop = false
-      for p in prefixes {
-        if k.starts_with(p) { drop = true; break }
-      }
-      if !drop {
-        match kept.mine_vals.get(k) {
-          Some(v) => kept_vals.set(k, v)
-          None => ()
-        }
-      }
-    }
-    kept.mine_vals = kept_vals
+    kept.drop_mine_station(st)
   }
   if picked_checked { kept.picked = None }
 }
@@ -335,10 +370,12 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
   let folders = b::json_get(ask.doc, "folders").unwrap_or(b::json_obj([]))
   let live : Map[String, Bool] = Map::new()
   let seen_rowids : Map[Int64, Bool] = Map::new()
+  let st_counts : Map[String, Int] = Map::new()
   for i in 0..<ask.rows.length() {
     let r = ask.rows[i]
     if seen_rowids.contains(r.rowid) { continue }
     seen_rowids.set(r.rowid, true)
+    st_counts.set(r.station, st_counts.get(r.station).unwrap_or(0) + 1)
     let shown = match live.get(r.folder) {
       Some(l) => l
       None => { let l = folder_is_live(folders, r.folder); live.set(r.folder, l); l }
@@ -351,23 +388,56 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
     }
     match choice.by.get(r.folder) { Some(at) => at.push(i); None => choice.by.set(r.folder, [i]) }
   }
-  // Keep `mine_vals` naturally bounded to the current list (zero work on steady-state passes).
-  if kept.mine_vals.length() > ask.rows.length() {
-    let live_keys : Map[String, Bool] = Map::new()
-    for i in 0..<ask.rows.length() {
-      let r = ask.rows[i]
-      live_keys.set(memo_key(r.station, r.id), true)
-    }
-    let trimmed : Map[String, (Int64, Bool)] = Map::new()
-    for k in kept.mine_vals.keys() {
-      if live_keys.contains(k) {
-        match kept.mine_vals.get(k) {
-          Some(v) => trimmed.set(k, v)
-          None => ()
+  // Prune only stations queried by this request so concurrent workspaces keep their cached `$.mine` entries.
+  let need_prune : Array[String] = []
+  let seen_st : Map[String, Bool] = Map::new()
+  for s in stations {
+    let st = s.address
+    if seen_st.contains(st) { continue }
+    seen_st.set(st, true)
+    match kept.mine_by_st.get(st) {
+      Some(m) => {
+        let live_n = st_counts.get(st).unwrap_or(0)
+        if live_n == 0 {
+          kept.drop_mine_station(st)
+        } else if m.length() > live_n {
+          need_prune.push(st)
         }
       }
+      None => ()
     }
-    kept.mine_vals = trimmed
+  }
+  if need_prune.length() > 0 {
+    let live_by_st : Map[String, Map[String, Bool]] = Map::new()
+    for st in need_prune { live_by_st.set(st, Map::new()) }
+    for i in 0..<ask.rows.length() {
+      let r = ask.rows[i]
+      match live_by_st.get(r.station) {
+        Some(ids) => ids.set(r.id, true)
+        None => ()
+      }
+    }
+    for st in need_prune {
+      match (kept.mine_by_st.get(st), live_by_st.get(st)) {
+        (Some(m), Some(ids)) => {
+          let trimmed : Map[String, (Int64, Bool)] = Map::new()
+          for id in m.keys() {
+            if ids.contains(id) {
+              match m.get(id) {
+                Some(v) => trimmed.set(id, v)
+                None => ()
+              }
+            }
+          }
+          if trimmed.length() == 0 {
+            kept.drop_mine_station(st)
+          } else {
+            kept.mine_by_st.set(st, trimmed)
+          }
+        }
+        _ => ()
+      }
+    }
   }
   match choice.page(self, db, kept, by_state, ask, folders, pg, stations) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
   if self.gave_way() { return self.stopped() }
@@ -406,16 +476,16 @@ fn filed_stations_key(stations : Array[StationBrief]) -> String {
   sb.to_string()
 }
 
-/// Maps `memo_key(station, id) -> rowid` for filed rows whose `$.mine` JSON may need checking if a later folder
-/// fold turns them into stub candidates (`!whole && unread && mine && run == 0`), so `project_chats` can seed
-/// `mine_vals` from already-parsed `chat.json` payloads with 0 extra SQL.
-fn filed_mine_cands(filed : Option[FiledAsk]) -> Map[String, Int64] {
-  let out : Map[String, Int64] = Map::new()
+/// Maps `memo_key(station, id) -> (station, id, rowid)` for filed rows whose `$.mine` JSON may need checking if a later
+/// folder fold turns them into stub candidates (`!whole && unread && mine && run == 0`), so `project_chats` can seed
+/// `mine_by_st` from already-parsed `chat.json` payloads with 0 extra SQL.
+fn filed_mine_cands(filed : Option[FiledAsk]) -> Map[String, (String, String, Int64)] {
+  let out : Map[String, (String, String, Int64)] = Map::new()
   match filed {
     Some(ask) => {
       for r in ask.rows {
         if !r.whole && r.unread && r.mine && r.run == 0 && store::arc_overlaid_keeps(r, ask.keeps) {
-          out.set(memo_key(r.station, r.id), r.rowid)
+          out.set(memo_key(r.station, r.id), (r.station, r.id, r.rowid))
         }
       }
     }
@@ -613,25 +683,25 @@ fn FiledChoice::check_mine(
   kept : FiledKept,
   candidates : Array[Int],
 ) -> sql::SqlResult[Bool] {
-  let qual : Array[(Int64, String)] = []
+  let qual : Array[(Int64, String, String)] = []
   for idx in 0..<candidates.length() {
     if (idx & 63) == 0 && memo.stops() { return memo.stopped() }
     let r = self.rows[candidates[idx]]
     if r.unread && r.mine && r.run == 0 {
-      qual.push((r.rowid, memo_key(r.station, r.id)))
+      qual.push((r.rowid, r.station, r.id))
     }
   }
   if qual.length() == 0 { return sql::SqlResult::Ok(false) }
   self.looked_mine = true
   let can_cache = kept.settle_mine(db)
-  let misses : Array[(Int64, String)] = []
+  let misses : Array[(Int64, String, String)] = []
   let seen_miss : Map[Int64, Bool] = Map::new()
   for idx in 0..<qual.length() {
     if (idx & 63) == 0 && memo.stops() { return memo.stopped() }
-    let (rid, k) = qual[idx]
+    let (rid, st, id) = qual[idx]
     if self.checked_mine.contains(rid) { continue }
     if can_cache {
-      match kept.mine_vals.get(k) {
+      match kept.get_mine(st, id) {
         Some((cached_rid, is_inh)) if cached_rid == rid => {
           self.checked_mine.set(rid, is_inh)
           continue
@@ -641,11 +711,11 @@ fn FiledChoice::check_mine(
     }
     if !seen_miss.contains(rid) {
       seen_miss.set(rid, true)
-      misses.push((rid, k))
+      misses.push((rid, st, id))
     }
   }
   if misses.length() > 0 {
-    sort_chat_rows(misses, fn(a : (Int64, String), b : (Int64, String)) -> Bool { a.0 < b.0 })
+    sort_chat_rows(misses, fn(a : (Int64, String, String), b : (Int64, String, String)) -> Bool { a.0 < b.0 })
     let rids : Array[b::Json] = []
     for idx in 0..<misses.length() {
       if (idx & 63) == 0 && memo.stops() { return memo.stopped() }
@@ -664,10 +734,10 @@ fn FiledChoice::check_mine(
     let write_cache = can_cache && !memo.gave_way() && kept.mine_guard.is_current(db)
     for idx in 0..<misses.length() {
       if (idx & 63) == 0 && memo.stops() { return memo.stopped() }
-      let (rid, k) = misses[idx]
+      let (rid, st, id) = misses[idx]
       let is_inh = inherited.contains(rid)
       self.checked_mine.set(rid, is_inh)
-      if write_cache { kept.put_mine(k, rid, is_inh) }
+      if write_cache { kept.put_mine(st, id, rid, is_inh) }
     }
   }
   for pair in qual {

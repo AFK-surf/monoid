@@ -182,7 +182,7 @@ test "filed rows: collapsed and tail inherited mine rows match whole across sort
     let (_, _, warm_sql, warm_mine) = st_ask(core, shell, 3, false, reset=false)
     gp_must(warm_sql == 0 && warm_mine == 0, sort + ": warm 2nd render sql=" + warm_sql.to_string() + " mine=" + warm_mine.to_string())
     let (repk, _, _, repk_mine) = st_ask(core, shell, 4, false, reset=false)
-    gp_must(repk_mine == 0, sort + ": warm repick hit mine_vals cache, got mine=" + repk_mine.to_string())
+    gp_must(repk_mine == 0, sort + ": warm repick hit mine_by_st cache, got mine=" + repk_mine.to_string())
     let (whole, _, _, _) = st_ask(core, shell, 3, true)
     gp_must(narrow == whole, sort + ": narrow vs whole: " + fc_differ(narrow, whole))
     let (whole4, _, _, _) = st_ask(core, shell, 4, true)
@@ -322,7 +322,7 @@ fn st_emit_shared(core : ClientCore, rt : effect::Runtime, row : base_codec::Jso
   let _ = core.drain_frame()
 }
 
-test "filed rows: unrelated chat-shared title edit keeps mine_vals O(1) at N=100 and N=300" {
+test "filed rows: unrelated chat-shared title edit keeps mine_by_st O(1) at N=100 and N=300" {
   for n in [100, 300] {
     let rows : Array[base_codec::Json] = []
     rows.push(present::cj_with(fn_row("other", 1, "", FC_NOW, FC_NOW, unread=false), "mine", base_codec::json_bool(false)))
@@ -441,7 +441,7 @@ test "filed rows: target chat-shared mine flip (bits 3->6->3 and null) invalidat
   gp_must(inh_param == f0_param, "bits 3->6 param expected " + f0_param + ", got " + inh_param)
   gp_must(inh_steps * 4L < full_steps, "bits 3->6 must probe only f0, not all 100 rows: target=" + inh_steps.to_string() + " full=" + full_steps.to_string())
   gp_must(after_inh == whole_inh, "bits 3->6 matches whole: " + fc_differ(after_inh, whole_inh))
-  // Step 2: flip f0 back to explicit mine=true (bits=3) — mine_vals still holds f1..f99.
+  // Step 2: flip f0 back to explicit mine=true (bits=3) — mine_by_st still holds f1..f99.
   let from_exp = shell.ran.length()
   st_emit_shared(core, rt, fn_row("f0", 1, "f1", f0_at, f0_at, unread=true))
   let (after_exp, p_exp, _, _) = st_ask(core, shell, 30, false, reset=false)
@@ -461,4 +461,97 @@ test "filed rows: target chat-shared mine flip (bits 3->6->3 and null) invalidat
   gp_must(fresh_null_jreads == base_jreads + 1, "$.mine null dropped f1 from slim: got " + fresh_null_jreads.to_string() + " vs " + (base_jreads + 1).to_string())
   gp_must(after_null == whole_null && fresh_null == whole_null, "$.mine null matches whole: " + fc_differ(after_null, whole_null))
   shell.dispose()
+}
+
+fn st_ask_ws(core : ClientCore, shell : sqlite_shell::SqliteShell, ws : String, window : Int, whole : Bool, reset~ : Bool = true) -> (String, String, Int, Int) {
+  if reset {
+    core.rows_memo = views::RowsMemo::new()
+    core.chats_windows.forget_made()
+  }
+  core.chats_windows.filed_whole = whole
+  let params = [("scope", base_codec::json_str(ws)), ("groupBy", base_codec::json_str("arc"))]
+  let from = shell.ran.length()
+  let work = ChatListWork::new(fn() -> Int64 { 0L })
+  let value = match core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, core.own_topic_host(), window=Some(window), work=Some(work)) {
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+    _ => panic("no list for " + ws)
+  }
+  let sql_count = shell.ran.length() - from
+  let (mine_sql, _, _) = fn_count_stmt(shell, from, views::FILED_MINE_CHECK)
+  core.chats_windows.filed_whole = false
+  (value, CHATS_PATHS[work.path], sql_count, mine_sql)
+}
+
+test "filed rows: dual-workspace subscriptions preserve X mine_by_st across Y refreshes and push X renames" {
+  let ws_y = "01WS_Y"
+  for n in [100, 300] {
+    let rows_x : Array[base_codec::Json] = []
+    rows_x.push(present::cj_with(fn_row("other", 1, "", FC_NOW, FC_NOW, unread=false), "mine", base_codec::json_bool(false)))
+    for i in 0..<n {
+      let at = FC_NOW - (i + 1).to_int64() * 1000L
+      rows_x.push(fn_row("f" + i.to_string(), i + 2, "f1", at, at, unread=true))
+    }
+    let (core, shell, rt) = fn_setup([rows_x], ["f1"])
+    let f0_rid = st_rowid(core, "f0")
+    let f0_param = "[" + f0_rid.to_string() + "]"
+    let st_y = ws_y + "/st2"
+    let _ = store::upsert_workspace(
+      core.db,
+      ws_y,
+      "{\"id\":\"" + ws_y + "\",\"name\":\"Y\",\"rev\":2,\"members\":[],\"stations\":[{\"id\":\"st2\",\"online\":true}]}",
+      confirmed=Some(2000L),
+    )
+    core.attach_station_transport(st_y, FileStation::new().transport(), workspace=ws_y)
+    match core.station_events(st_y) {
+      Some(ev) => {
+        let y0 = present::cj_with(fn_row("y0", 1, "fy", FC_NOW - 5000L, FC_NOW - 5000L, unread=false), "mine", base_codec::json_bool(false))
+        let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([y0]))]))
+      }
+      None => panic("no station y")
+    }
+    let _ = gp_call(core, 510, "folder.create", "{\"scope\":\"" + ws_y + "\",\"id\":\"fy\",\"name\":\"fy\"}")
+    pa_collapse(core, 988, "\\\"folder:f1\\\"")
+    let _ = gp_call(core, 989, "chats.window", "{\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\",\"rows\":30}")
+    let _ = gp_call(core, 990, "chats.window", "{\"scope\":\"" + ws_y + "\",\"groupBy\":\"arc\",\"rows\":30}")
+    let _ = core.handle_wire("{\"id\":9,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}")
+    let _ = core.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + ws_y + "\",\"groupBy\":\"arc\"}}")
+    let _ = core.drain_frame()
+    let _ = core.drain_pending_wire_events()
+    let (_, path_x0, _, cold_mine_x) = st_ask_ws(core, shell, OPS_WS, 30, false)
+    let (_, path_y0, _, cold_mine_y) = st_ask_ws(core, shell, ws_y, 30, false, reset=false)
+    gp_must(path_x0 == "narrow" && cold_mine_x == 1, "N=" + n.to_string() + " cold X path=" + path_x0 + " mine=" + cold_mine_x.to_string())
+    gp_must(path_y0 == "narrow" && cold_mine_y == 0, "N=" + n.to_string() + " cold Y path=" + path_y0 + " mine=" + cold_mine_y.to_string())
+    // Querying Y (1 filed row) must not trim X's bucket.
+    let (_, _, _, warm_mine_x) = st_ask_ws(core, shell, OPS_WS, 30, false, reset=false)
+    gp_must(warm_mine_x == 0, "N=" + n.to_string() + " X stayed cached after Y query, got mine=" + warm_mine_x.to_string())
+    for label in ["Other Renamed 1", "Other Renamed 2"] {
+      let from = shell.ran.length()
+      let renamed = present::cj_with(fn_row("other", 1, "", FC_NOW, FC_NOW, unread=false), "title", base_codec::json_str(label))
+      let renamed = present::cj_with(renamed, "mine", base_codec::json_bool(false))
+      st_emit_shared(core, rt, renamed)
+      let events = core.drain_pending_wire_events()
+      let mut x_pushed = false
+      for ev in events {
+        if ev.0.contains("\"id\":9") && ev.0.contains(label) { x_pushed = true }
+      }
+      gp_must(x_pushed, "N=" + n.to_string() + " X subscription push stream must include " + label)
+      let (_, _, _, _) = st_ask_ws(core, shell, ws_y, 30, false, reset=false)
+      let (after_x, px, _, _) = st_ask_ws(core, shell, OPS_WS, 30, false, reset=false)
+      let (mine_sql, _, _) = fn_count_stmt(shell, from, views::FILED_MINE_CHECK)
+      gp_must(px == "narrow" && mine_sql == 0, "N=" + n.to_string() + " " + label + " Y->X must run 0 FILED_MINE_CHECK, got " + mine_sql.to_string())
+      gp_must(after_x.contains(label), "N=" + n.to_string() + " X output missing " + label)
+    }
+    let from_flip = shell.ran.length()
+    let f0_at = FC_NOW - 1000L
+    let flip_row = with_field(fn_row("f0", 2, "f1", f0_at, f0_at, unread=true), "mine", None)
+    st_emit_shared(core, rt, flip_row)
+    let _ = core.drain_pending_wire_events()
+    let (after_flip, p_flip, _, _) = st_ask_ws(core, shell, OPS_WS, 30, false, reset=false)
+    let (flip_sql, _, flip_param) = fn_count_stmt(shell, from_flip, views::FILED_MINE_CHECK)
+    gp_must(p_flip == "narrow" && flip_sql == 1, "N=" + n.to_string() + " f0 flip must run 1 FILED_MINE_CHECK, got " + flip_sql.to_string())
+    gp_must(flip_param == f0_param, "N=" + n.to_string() + " f0 flip param expected " + f0_param + ", got " + flip_param)
+    let whole_flip = st_ask_whole_keep(core, shell, 30)
+    gp_must(after_flip == whole_flip, "N=" + n.to_string() + " f0 flip matches whole: " + fc_differ(after_flip, whole_flip))
+    shell.dispose()
+  }
 }
