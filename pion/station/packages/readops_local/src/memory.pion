@@ -1103,6 +1103,9 @@ pub fn memory_cached(
               if fp == entry.fingerprint {
                 memory_cache_touch(cache, hit_idx)
                 cache.hits = cache.hits + 1
+                if client.going() is Err(e) {
+                  return Err(readops_core::ReadError::App(e))
+                }
                 return Ok(entry.result)
               }
             }
@@ -1118,12 +1121,18 @@ pub fn memory_cached(
     Ok(v) => v
     Err(e) => return Err(e)
   }
+  if client.going() is Err(e) {
+    return Err(readops_core::ReadError::App(e))
+  }
   match meta_sig(client, data, true) {
     MetaSig::Ok(_) => {
       match (meta_sig(client, config_path, false), meta_sig(client, cloud_path, false)) {
         (MetaSig::Ok(cm), MetaSig::Ok(clm)) => {
           match memory_fingerprint(client, data, sep, cm, clm, ws_id, home, shares) {
             Some(fp) => {
+              if client.going() is Err(e) {
+                return Err(readops_core::ReadError::App(e))
+              }
               memory_cache_put(
                 cache,
                 MemoryCacheEntry::{
@@ -1145,6 +1154,9 @@ pub fn memory_cached(
       }
     }
     MetaSig::Unsupported => ()
+  }
+  if client.going() is Err(e) {
+    return Err(readops_core::ReadError::App(e))
   }
   Ok(result)
 }

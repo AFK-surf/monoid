@@ -153,6 +153,9 @@ pub fn ShellClient::shell_call_wait(
   args : base_codec::Json,
   payload : Option[Bytes],
 ) -> Result[(Option[base_codec::Json], Option[Bytes]), ShellError] {
+  if self.stops_sync && op != "text.close" && op != "zstd.close" && (self.stopped)() {
+    return Err(shell_error("station stopping"))
+  }
   match self.routed {
     Some(call) => return decode_completion(call(op,sql_db::stringify_json(args),payload)?)
     None => ()

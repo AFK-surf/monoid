@@ -27,6 +27,10 @@ fn Finder::walk_rollouts_rec_fs(
   if state.stopped || depth > LOCATE_ROLLOUT_MAX_DEPTH || state.left <= 0 {
     return
   }
+  if self.client.going().is_err() {
+    state.stopped = true
+    return
+  }
   let entries = match (fs.typed_entries)(dir) {
     Some(es) => es
     None => {
@@ -35,6 +39,10 @@ fn Finder::walk_rollouts_rec_fs(
     }
   }
   for i in 0..<entries.length() {
+    if self.client.going().is_err() {
+      state.stopped = true
+      return
+    }
     if state.stopped || state.left <= 0 {
       return
     }
@@ -106,6 +114,9 @@ fn Finder::resume_rollouts_fs(
   let jsonl_suf = match match_id { Some(id) => id + ".jsonl"; None => "" }
   let zst_suf = match match_id { Some(id) => id + ".jsonl.zst"; None => "" }
   while !r.done {
+    if self.client.going().is_err() {
+      return None
+    }
     if r.left <= 0 || r.stack.length() == 0 {
       r.done = true
       return None
@@ -125,6 +136,9 @@ fn Finder::resume_rollouts_fs(
           es
         }
         None => {
+          if self.client.going().is_err() {
+            return None
+          }
           r.failed.push(frame.dir)
           let _ = r.stack.pop()
           continue
@@ -133,6 +147,9 @@ fn Finder::resume_rollouts_fs(
     }
     let mut descended = false
     while frame.next_idx < entries.length() {
+      if self.client.going().is_err() {
+        return None
+      }
       if r.left <= 0 {
         r.done = true
         return None
@@ -182,6 +199,9 @@ fn Finder::rollout_fs(
   id : String,
   fs : LocateFs,
 ) -> Option[String] {
+  if self.client.going().is_err() {
+    return None
+  }
   if self.cache_dirs {
     let found = match self.rollout_cache.get(dir) {
       Some(known) => {

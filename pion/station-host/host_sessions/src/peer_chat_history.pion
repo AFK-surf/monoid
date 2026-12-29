@@ -116,11 +116,16 @@ fn peer_execution_history(db : sql_db::Db, data : String, cloud : base_codec::Js
   let query = base_codec::json_obj([("args",base_codec::json_obj([
     ("key",target),("before",base_codec::json_str(before.to_string())),("limit",base_codec::json_str(limit.to_string())),
   ]))])
-  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(stopped=fn() -> Bool { index_stop_said(reads) }),"/")
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(stopped=fn() -> Bool { index_stop_said(reads) }, stops_sync=true),"/")
+  if index_stop_said(reads) { return Err(reject(READ_STOPPED)) }
   let page = match readops_local::timeline(db,state,data,query) {
     Ok(p) => p
-    Err(e) => return Err(reject(readops_core::read_error_message(e)))
+    Err(e) => {
+      if index_stop_said(reads) { return Err(reject(READ_STOPPED)) }
+      return Err(reject(readops_core::read_error_message(e)))
+    }
   }
+  if index_stop_said(reads) { return Err(reject(READ_STOPPED)) }
   Ok(peer_text(history_page_text(key,row,page,before,max_chars)))
 }
 

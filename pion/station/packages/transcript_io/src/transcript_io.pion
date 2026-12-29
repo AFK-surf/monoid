@@ -222,6 +222,10 @@ fn stream_frame_zstd(
   let mut last_whole = false
   let mut stopped = false
   while pos < f.packed {
+    if client.going() is Err(e) {
+      close_stream()
+      return Err(e)
+    }
     let rem = f.packed - pos
     let n = if rem < STREAM_CHUNK { rem } else { STREAM_CHUNK }
     let piece = match bytes_of(client, path, f.at + pos, Some(n), false, true) {
@@ -245,6 +249,10 @@ fn stream_frame_zstd(
     let mut next_input = piece
     let mut draining = true
     while draining {
+      if client.going() is Err(e) {
+        close_stream()
+        return Err(e)
+      }
       let push_args = if check_size {
         let left = if f.size > out_off { f.size - out_off } else { 0.to_int64() }
         base_codec::json_obj([
@@ -309,6 +317,10 @@ fn stream_frame_zstd(
             let mut cur = lo64.to_int()
             let lim = hi64.to_int()
             while cur < lim {
+              if client.going() is Err(e) {
+                close_stream()
+                return Err(e)
+              }
               let next_end = if cur + MAX_PIECE < lim { cur + MAX_PIECE } else { lim }
               let slice = host_shim::slice_bytes_range(b, cur, next_end)
               match take(slice) {
@@ -369,6 +381,7 @@ pub fn packed_read_segments(
   check_size : Bool,
   take : (Bytes) -> Result[Bool, String],
 ) -> Result[Bool, String] {
+  client.going()?
   let frames = match packed_frames_of(client, path) {
     Ok(Some(fs)) => fs
     Ok(None) => return Ok(false)
@@ -388,6 +401,7 @@ pub fn packed_read_segments(
     }
   }
   for i in lo..<frames.length() {
+    client.going()?
     let f = frames[i]
     if f.from + f.size <= from {
       continue

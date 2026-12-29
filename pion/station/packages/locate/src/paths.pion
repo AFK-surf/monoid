@@ -923,6 +923,9 @@ fn Finder::claude_index_fs(
   let projects = match (fs.typed_entries)(dir) {
     Some(ps) => ps
     None => {
+      if self.client.going().is_err() {
+        return None
+      }
       self.claude_cache.set(dir, None)
       return None
     }
@@ -936,6 +939,9 @@ fn Finder::claude_index_fs(
     has_non_ascii_project_name: false,
   }
   for i in 0..<projects.length() {
+    if self.client.going().is_err() {
+      return None
+    }
     let (project, pkind) = projects[i]
     if has_non_ascii_byte(project) {
       index.has_non_ascii_project_name = true
@@ -951,6 +957,9 @@ fn Finder::claude_index_fs(
     let names = match (fs.typed_entries)(project_dir) {
       Some(ns) => ns
       None => {
+        if self.client.going().is_err() {
+          return None
+        }
         index.failed.push((i, project_dir))
         continue
       }
@@ -958,6 +967,9 @@ fn Finder::claude_index_fs(
     let mut has_non_ascii = false
     let added_in_proj : Map[String, Bool] = Map::new()
     for j in 0..<names.length() {
+      if self.client.going().is_err() {
+        return None
+      }
       let (name, kind) = names[j]
       if has_non_ascii_byte(name) {
         has_non_ascii = true
@@ -986,6 +998,9 @@ fn Finder::claude_index_fs(
       index.non_ascii_projects.push((i, project_dir))
     }
   }
+  if self.client.going().is_err() {
+    return None
+  }
   self.claude_cache.set(dir, Some(index))
   Some(index)
 }
@@ -1010,6 +1025,9 @@ fn Finder::claude_indexed_fs(
   let failed = index.failed
   if has_non_ascii_byte(id) {
     for i in 0..<index.all_projects.length() {
+      if self.client.going().is_err() {
+        return None
+      }
       let (_, project_dir) = index.all_projects[i]
       let path = self.join([project_dir, id + ".jsonl"])
       if kept_fs(path, fs) {
@@ -1017,7 +1035,7 @@ fn Finder::claude_indexed_fs(
         return Some(path)
       }
     }
-    if placed && failed.length() == 0 {
+    if placed && failed.length() == 0 && self.client.going().is_ok() {
       self.set_elsewhere(at, None)
     }
     return None
@@ -1032,6 +1050,9 @@ fn Finder::claude_indexed_fs(
   let mut fi = 0
   let mut ni = 0
   while ci < cands.length() || fi < failed.length() || ni < non_ascii.length() {
+    if self.client.going().is_err() {
+      return None
+    }
     let mut best_idx = -1
     let mut best_dir = ""
     if ci < cands.length() {
@@ -1077,7 +1098,7 @@ fn Finder::claude_indexed_fs(
       return Some(path)
     }
   }
-  if placed && failed.length() == 0 {
+  if placed && failed.length() == 0 && self.client.going().is_ok() {
     self.set_elsewhere(at, None)
   }
   None
@@ -1130,6 +1151,9 @@ fn Finder::transcript_in_fs(
       None => return None
     }
     for i in 0..<projects.length() {
+      if self.client.going().is_err() {
+        return None
+      }
       let path = self.join([dir, projects[i], id + ".jsonl"])
       if kept_fs(path, fs) {
         self.set_elsewhere(at, Some(path))
@@ -1271,6 +1295,9 @@ fn Finder::transcript_path_fs(
   anywhere : Bool,
   fs : LocateFs,
 ) -> Option[String] {
+  if self.client.going().is_err() {
+    return None
+  }
   if runtime == "mar" {
     let parts = self.mar_segments_fs(data, id, fs)
     return if parts.length() > 0 { Some(parts[parts.length()-1]) } else { None }
@@ -1283,6 +1310,9 @@ fn Finder::transcript_path_fs(
       match self.said.get(id) {
         Some(group) => {
           for i in -1..<sd.ways.length() {
+            if self.client.going().is_err() {
+              return None
+            }
             let dir = if i < 0 { sd.shared } else { sd.ways[i] }
             let known : Option[Said] = match group.dirs.get(dir) {
               Some(s) => Some(s)
@@ -1319,6 +1349,9 @@ fn Finder::transcript_path_fs(
     if runtime == "claude" {
       let mut i = 0
       while true {
+        if self.client.going().is_err() {
+          return None
+        }
         match search_dir_at_fs(sd, i, fs) {
           Some(dir) => {
             match self.placed_in_fs(runtime, dir, id, places, fs) {
@@ -1333,6 +1366,9 @@ fn Finder::transcript_path_fs(
     if found.is_none() {
       let mut i = 0
       while true {
+        if self.client.going().is_err() {
+          return None
+        }
         match search_dir_at_fs(sd, i, fs) {
           Some(dir) => {
             match self.transcript_in_fs(runtime, dir, id, placed, anywhere, fs) {
@@ -1405,6 +1441,9 @@ fn Finder::transcript_path_fs(
   let in_dirs = fn(look : (String) -> Option[String]) -> Option[String] {
     let mut i = 0
     while true {
+      if self.client.going().is_err() {
+        return None
+      }
       match dir_at(i) {
         Some(dir) => {
           match look(dir) {
@@ -1419,6 +1458,9 @@ fn Finder::transcript_path_fs(
   }
   if runtime == "codex" {
     for i in 0..<said_dirs.length() {
+      if self.client.going().is_err() {
+        return None
+      }
       let dir = said_dirs[i]
       let known : Option[Said] = match self.said.get(id) {
         Some(group) => {
@@ -1489,6 +1531,9 @@ pub fn Finder::sources(
   let paths : Array[(String, String)] = []
   let mut current = false
   for i in 0..<sources.length() {
+    if self.client.going().is_err() {
+      return (paths, false)
+    }
     let source = sources[i]
     if !runtime_kind(source.runtime) {
       current = false
@@ -1515,6 +1560,9 @@ pub fn Finder::sources(
       }
       None => current = false
     }
+  }
+  if self.client.going().is_err() {
+    return (paths, false)
   }
   (paths, current)
 }
@@ -1689,6 +1737,9 @@ fn Finder::mar_segments_fs(self : Finder, data : String, id : String, fs : Locat
   let dir = self.join([data, "transcripts", "mar", id, "segments"])
   let parts : Map[String, Bool] = Map::new()
   for name in (fs.entries)(dir).unwrap_or([]) {
+    if self.client.going().is_err() {
+      return []
+    }
     if transcript_io::mar_file(id, "segments", name) { parts.set(self.join([dir, name.slice(0, 22)]), true) }
   }
   let names = parts.keys()

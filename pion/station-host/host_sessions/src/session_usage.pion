@@ -157,7 +157,7 @@ fn session_usage_tool(data : String, key : String, stop~ : Option[IndexStop] = N
 
 // (`db` stopped on `stop`'s word: a read it cut short is answered as the station stopping, never as the calls there are)
 fn session_usage_on(db : sql_db::Db, data : String, key : String, stop : Option[IndexStop]) -> Result[String,String] {
-  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(),"/")
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(stopped=fn() -> Bool { index_stop_said(stop) }, stops_sync=true),"/")
   load_catalog_into_reader_state(state,data)
   let out = session_usage_text(db,state,key)
   if index_stop_said(stop) { return Err(READ_STOPPED) }
