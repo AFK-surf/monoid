@@ -437,16 +437,7 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.row_epoch += 1L
   self.row_versions.clear()
   self.invalidated_tables.clear()
-  self.station_rows.rows.clear()
-  self.station_rows.homes.clear()
-  self.station_rows.fits_checked.clear()
-  self.station_rows.kept_by_ws.clear()
-  self.station_rows.choose_row_parts.clear()
-  self.station_rows.chat_parts.clear()
-  self.station_rows.chat_parts_absent.clear()
-  self.station_rows.last_seen_kept.clear()
-  self.station_rows.last_seen_db_id = -1
-  self.station_rows.last_seen_gen = -1L
+  self.station_rows.clear()
 }
 
 pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
@@ -506,16 +497,7 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
   for st in self.invalidated_tables.keys() { if owns(st) { self.invalidated_tables.remove(st) } }
   self.row_epoch += 1L
-  self.station_rows.rows.clear()
-  self.station_rows.homes.clear()
-  self.station_rows.fits_checked.clear()
-  self.station_rows.kept_by_ws.clear()
-  self.station_rows.choose_row_parts.clear()
-  self.station_rows.chat_parts.clear()
-  self.station_rows.chat_parts_absent.clear()
-  self.station_rows.last_seen_kept.clear()
-  self.station_rows.last_seen_db_id = -1
-  self.station_rows.last_seen_gen = -1L
+  self.station_rows.clear()
   for ws in self.new_chat_reads.keys() {
     match self.new_chat_reads.get(ws) {
       Some(m) => {
@@ -599,7 +581,7 @@ fn ClientCore::choose_stations_answer(self : ClientCore, scope_ws : String) -> O
   }
   // (making it may keep a station's missing fit, a write: what is held is of the database as it stands after)
   self.sync_overview_cache()
-  if scoped {
+  if scoped && made is Some(protocol::CoreEvent::Value(_, _, _)) {
     self.overview_cache.stations_answers.set(scope_ws, made)
   }
   made
