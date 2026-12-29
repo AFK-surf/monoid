@@ -278,18 +278,134 @@ test "choose_borrow_overview isolates per-station profile edits and puts without
   cfa_must(physical_equal(match core.choose.borrow_station_prep.get(st3) { Some(c) => c.prep.profiles; None => panic("p3 gone") }, p3_stable), "st3 prep reused during st2 put")
   cfa_must(physical_equal(match core.choose.borrow_station_prep.get(st2) { Some(c) => c.prep.profiles; None => panic("p2 gone") }, p2_stable), "st2 stable prep untouched during put")
 
-  // Stale auth_gen profile put is ignored; removing both puts restores untouched stable cache.
+  // Stale auth_gen profile put stays in puts.shown across a real drop_station(st2):
+  // run() must revert to P0, keep neighbor st3 physically cached, and cache P0 cleanly for st2.
   core.puts.shown.set(put_key, PutShown::{ at: put_at, ws: CH_WS, gen: core.auth.workspace_auth_gen(CH_WS) - 1, fields: name_fields })
-  cfa_must(!core.station_has_profile_edits(st2), "stale auth_gen ignored")
+  core.overview_cache.drop_station(st2)
+  cfa_must(!core.station_has_profile_edits(st2) && !edited_stations_has(core.profile_edit_stations(), st2), "stale auth_gen ignored")
+  seen.clear()
+  let stale_out = run()
+  let gem_stale = match find_model(stale_out, "gemini-a") { Some(x) => x; None => panic("missing gemini-a stale") }
+  cfa_must(cj_string(present::cj_at(gem_stale, "borrow"), "profileName") == Some("P0"), "stale auth_gen reverted to P0 while kept in puts.shown")
+  cfa_must(present::mn_join(seen, ",") == all4 + "," + all4, "stale auth_gen run observes all 4")
+  cfa_must(physical_equal(match core.overview_cache.borrow_overviews.get(st3) { Some(v) => v; None => panic("ov3 gone") }, ov3_stable), "st3 borrow_overviews untouched during stale drop")
+  cfa_must(physical_equal(match core.choose.borrow_station_prep.get(st3) { Some(c) => c.prep.profiles; None => panic("p3 gone") }, p3_stable), "st3 prep reused during stale drop")
+  let ov2_after_stale = match core.overview_cache.borrow_overviews.get(st2) { Some(v) => v; None => panic("ov2 not recached after stale drop") }
+  cfa_must(cj_string(present::cj_arr(ov2_after_stale, "profiles")[0], "name") == Some("P0"), "st2 borrow_overviews cached P0 cleanly")
+
   core.puts.shown.remove(put_key)
   core.puts.shown.remove(root_key)
+  let p2_after_stale = match core.choose.borrow_station_prep.get(st2) { Some(c) => c.prep.profiles; None => panic("p2 gone after stale") }
   seen.clear()
   let post_put = run()
   let gem_post = match find_model(post_put, "gemini-a") { Some(x) => x; None => panic("missing gemini-a post") }
   cfa_must(cj_string(present::cj_at(gem_post, "borrow"), "profileName") == Some("P0"), "reverted to P0")
-  cfa_must(present::mn_join(seen, ",") == all4 + "," + all4, "post-put observes all 4")
-  cfa_must(physical_equal(match core.choose.borrow_station_prep.get(st2) { Some(c) => c.prep.profiles; None => panic("p2 gone") }, p2_stable), "st2 stable prep hit after put")
+  cfa_must(present::mn_join(seen, ",") == all4, "post-put warm hit observes all 4")
+  cfa_must(physical_equal(match core.choose.borrow_station_prep.get(st2) { Some(c) => c.prep.profiles; None => panic("p2 gone") }, p2_after_stale), "st2 stable prep hit after put")
   cfa_must(physical_equal(match core.choose.borrow_station_prep.get(st3) { Some(c) => c.prep.profiles; None => panic("p3 gone") }, p3_stable), "st3 stable prep hit after put")
+}
+
+test "profile_edit_stations batches 26 edited and 26 unedited stations without poisoning stable caches" {
+  let core = cf_small(true)
+  core.set_choose_host(fn(_s : String) -> Bool { true }, fn() -> Int64 { 60000L })
+  let here = ch_st("st1")
+  let here_ov = core.choose_model_overview_or_null(here)
+  let stations : Array[present::ChooseStation] = [cbps_station(here, "Here")]
+  let addrs : Array[String] = []
+  for i in 0..<52 {
+    let sid = "b" + i.to_string()
+    let addr = ch_st(sid)
+    addrs.push(addr)
+    core.attach_station_transport(addr, ChStation::new().transport(), workspace=CH_WS)
+    ch_overview(
+      core,
+      sid,
+      "{\"sharing\":true,\"profiles\":[{\"id\":\"p0\",\"name\":\"P0-" + i.to_string() + "\",\"runtime\":\"agy\",\"runtimes\":[\"agy\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"m-" + i.to_string() + "\"],\"check\":{\"state\":\"ok\"}}]}",
+    )
+    stations.push(cbps_station(addr, "B" + i.to_string()))
+  }
+  cfa_must(core.profile_edit_stations().is_none(), "no edits returns None")
+  let edited0 = core.profile_edit_stations()
+  let base_out = core.choose_borrowable_with(CH_WS, here, [], stations, None, fn(id : String) -> base_codec::Json {
+    core.choose_borrow_overview_for_with(here, here_ov, id, edited0)
+  }, edited0)
+  let ov_snap : Array[base_codec::Json] = []
+  let prep_snap : Array[Array[present::BorrowProfilePrep]] = []
+  for i in 0..<52 {
+    let addr = addrs[i]
+    ov_snap.push(match core.overview_cache.borrow_overviews.get(addr) { Some(v) => v; None => panic("missing ov " + i.to_string()) })
+    prep_snap.push(match core.choose.borrow_station_prep.get(addr) { Some(c) => c.prep.profiles; None => panic("missing prep " + i.to_string()) })
+  }
+  cfa_must(base_out.length() == 52, "base lends 52 models")
+
+  // 26 edited stations (13 profile_models.edits + 13 active profile puts) + 26 unedited (with root & stale-auth noise).
+  for i in 0..<52 {
+    let addr = addrs[i]
+    if i % 2 == 0 {
+      if i < 26 {
+        core.profile_models.edits.set(pm_key(addr, "p0"), [pk_json("{\"addModels\":[\"extra-" + i.to_string() + "\"]}")])
+      } else {
+        let fields : Map[String, Array[PutField]] = Map::new()
+        fields.set("name", [PutField::{ value: base_codec::json_str("P0-Temp-" + i.to_string()), how: PUT_EQ, seq: i + 1, state: 0, known_by: 0 }])
+        let at = PutAt::Item("profiles", "p0")
+        core.puts.shown.set(puts_key(addr, at), PutShown::{ at, ws: CH_WS, gen: core.auth.workspace_auth_gen(CH_WS), fields })
+      }
+    } else if i == 1 || i == 3 {
+      let fields : Map[String, Array[PutField]] = Map::new()
+      fields.set("enabled", [PutField::{ value: base_codec::json_bool(true), how: PUT_EQ, seq: i + 1, state: 0, known_by: 0 }])
+      let at = PutAt::Root("search")
+      core.puts.shown.set(puts_key(addr, at), PutShown::{ at, ws: CH_WS, gen: core.auth.workspace_auth_gen(CH_WS), fields })
+    } else if i == 5 {
+      let fields : Map[String, Array[PutField]] = Map::new()
+      fields.set("name", [PutField::{ value: base_codec::json_str("Stale"), how: PUT_EQ, seq: i + 1, state: 0, known_by: 0 }])
+      let at = PutAt::Item("profiles", "p0")
+      core.puts.shown.set(puts_key(addr, at), PutShown::{ at, ws: CH_WS, gen: core.auth.workspace_auth_gen(CH_WS) - 1, fields })
+    }
+  }
+  let edited = core.profile_edit_stations()
+  let edited_map = match edited { Some(m) => m; None => panic("expected 26 edited stations") }
+  cfa_must(edited_map.length() == 26, "exactly 26 edited stations collected")
+  for i in 0..<52 {
+    cfa_must(edited_stations_has(edited, addrs[i]) == (i % 2 == 0), "edited set mismatch at " + i.to_string())
+  }
+  let batch_out = core.choose_borrowable_with(CH_WS, here, [], stations, None, fn(id : String) -> base_codec::Json {
+    core.choose_borrow_overview_for_with(here, here_ov, id, edited)
+  }, edited)
+  let by_model : Map[String, base_codec::Json] = Map::new()
+  for opt in batch_out {
+    match cj_string(opt, "model") { Some(m) => by_model.set(m, opt); None => () }
+  }
+  for i in 0..<52 {
+    let addr = addrs[i]
+    let ov_now = match core.overview_cache.borrow_overviews.get(addr) { Some(v) => v; None => panic("ov dropped " + i.to_string()) }
+    let prep_now = match core.choose.borrow_station_prep.get(addr) { Some(c) => c.prep.profiles; None => panic("prep dropped " + i.to_string()) }
+    cfa_must(physical_equal(ov_now, ov_snap[i]), "stable ov preserved at " + i.to_string())
+    cfa_must(physical_equal(prep_now, prep_snap[i]), "stable prep preserved at " + i.to_string())
+    let ov_with = base_codec::json_stringify(core.choose_borrow_overview_with(addr, edited))
+    let ov_single = base_codec::json_stringify(core.choose_borrow_overview(addr))
+    cfa_must(ov_with == ov_single, "choose_borrow_overview_with matches single at " + i.to_string())
+    if i % 2 == 0 && i < 26 {
+      cfa_must(by_model.contains("extra-" + i.to_string()), "edit visible at " + i.to_string())
+    } else if i % 2 == 0 {
+      let opt = match by_model.get("m-" + i.to_string()) { Some(v) => v; None => panic("missing m-" + i.to_string()) }
+      cfa_must(cj_string(present::cj_at(opt, "borrow"), "profileName") == Some("P0-Temp-" + i.to_string()), "put visible at " + i.to_string())
+    } else {
+      let opt = match by_model.get("m-" + i.to_string()) { Some(v) => v; None => panic("missing m-" + i.to_string()) }
+      cfa_must(cj_string(present::cj_at(opt, "borrow"), "profileName") == Some("P0-" + i.to_string()), "unedited clean at " + i.to_string())
+    }
+  }
+  let ref_uncached = present::borrowable_options(
+    stations,
+    here,
+    [],
+    None,
+    60000L,
+    core.lang,
+    overview_of=Some(fn(id : String) -> base_codec::Json {
+      if id == here { here_ov } else { core.choose_borrow_overview(id) }
+    }),
+  )
+  cfa_must(base_codec::json_stringify(base_codec::json_arr(batch_out)) == base_codec::json_stringify(base_codec::json_arr(ref_uncached)), "batch matches uncached byte-for-byte")
 }
 
 test "choose_with_workspace uses borrow_station_prep and matches uncached output" {

@@ -105,20 +105,17 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     (check_m.is_some() && present::option_of(here_options, check_m, lang).is_none()) ||
     (check_lead_m.is_some() && check_lead_m != check_m && present::option_of(here_options, check_lead_m, lang).is_none()) ||
     (value_model_str.is_some() && present::option_of(here_options, value_model_str, lang).is_none()))
-  let borrow_ov = fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }
+  let edited = self.profile_edit_stations()
+  let borrow_ov = fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for_with(station, overview, st, edited) }
   let mut any_borrowable = false
   let mut options : Array[base_codec::Json] = if need_borrowable {
     self.preload_borrow_overviews(station, stations)
-    let borrowed = self.choose_borrowable(scope_ws, station, own, stations, fixed_rt, borrow_ov)
+    let borrowed = self.choose_borrowable_with(scope_ws, station, own, stations, fixed_rt, borrow_ov, edited)
     any_borrowable = borrowed.length() > 0
     if borrowed.length() > 0 {
       let all : Array[base_codec::Json] = []
-      for i in 0..<here_options.length() {
-        all.push(here_options[i])
-      }
-      for i in 0..<borrowed.length() {
-        all.push(borrowed[i])
-      }
+      for i in 0..<here_options.length() { all.push(here_options[i]) }
+      for i in 0..<borrowed.length() { all.push(borrowed[i]) }
       all
     } else {
       here_options
@@ -126,7 +123,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   } else {
     let preloaded = [false]
     any_borrowable = full && !is_hub && present::has_borrowable_options_lazy(stations, station, borrow_ov(station), own, fixed_rt, fn(st : String) -> base_codec::Json {
-      self.choose_borrow_overview_lazy(station, stations, st, preloaded)
+      self.choose_borrow_overview_lazy(station, stations, st, preloaded, edited)
     })
     here_options
   }

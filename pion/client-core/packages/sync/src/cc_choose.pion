@@ -1333,6 +1333,20 @@ fn ClientCore::choose_borrow_overview_for(
   }
 }
 
+fn ClientCore::choose_borrow_overview_for_with(
+  self : ClientCore,
+  here : String,
+  here_overview : base_codec::Json,
+  station : String,
+  edited : Option[Map[String, Bool]],
+) -> base_codec::Json {
+  if station == here {
+    if self.overview_readable_cached(here) == Some(false) { base_codec::Json::Null } else { here_overview }
+  } else {
+    self.choose_borrow_overview_with(station, edited)
+  }
+}
+
 /// The models station `addr` runs of overview `raw` (`stationModels`), as the chats of `ws` run on it where `joined`
 /// says how it was joined (`servingIn`), else of the overview as it is: made once while the overview, the minute and
 /// the language stay, for each station, workspace and `joined` (`servingIn`'s one object, `stationModels`' cache).
