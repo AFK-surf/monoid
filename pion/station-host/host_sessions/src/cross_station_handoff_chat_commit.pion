@@ -223,6 +223,7 @@ fn handoff_chat_commit_source_db_deltas(
   stopped~ : Bool = false,
   jobs~ : Option[station_jobs::JobManager] = None,
   stands~ : base_codec::Json = base_codec::json_null(),
+  allow_active_jobs_leave~ : Bool = false,
 ) -> Result[base_codec::Json, String] {
   if handoff_id != "" && handoff_is_abandoned(data, handoff_id)? { return Err("handoff was already abandoned") }
   handoff_step(db, fn(t : sql_db::Db) -> Result[base_codec::Json, String] {
@@ -247,7 +248,7 @@ fn handoff_chat_commit_source_db_deltas(
       Ok(None) => ()
     }
     match session_active_jobs_summary(t, key, jobs=jobs) {
-      Ok(sum) if sum.has_any() => return Err("active_jobs: session has " + sum.total().to_string() + " active background jobs")
+      Ok(sum) if sum.has_any() && !allow_active_jobs_leave => return Err("active_jobs: session has " + sum.total().to_string() + " active background jobs")
       Err(e) => return Err("query_error: " + e)
       Ok(_) => ()
     }
@@ -263,6 +264,9 @@ fn handoff_chat_commit_source_db_deltas(
     ) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
+    }
+    if allow_active_jobs_leave {
+      ix(mark_left_jobs_session_in_tx(t, key, now_ms))?
     }
     ix(station_store::handed_in_left(t, key))?
     // (among the rows that go with it, and only if it goes)
@@ -310,8 +314,10 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
     }
     handoff_cleared(t.run(station_store::ASIDE_GONE_SQL, [base_codec::json_str(key), sql_db::int64_to_json(now_ms)]))?
     handoff_cleared(written_ids_forget(t, key))?
-    // (nor do its schedules run here meanwhile)
-    ix(job_runs::suspend_handed_schedules_in_tx(t, key, now_ms))?
+    // (nor do its schedules run here meanwhile, unless left behind with `activeJobs: "leave"`)
+    if !ix(is_left_jobs_session(t, key))? {
+      ix(job_runs::suspend_handed_schedules_in_tx(t, key, now_ms))?
+    }
     Ok(true)
   })?
   enqueue_usage_maintenance()
@@ -470,7 +476,7 @@ fn handle_native_chat_handoff_prepared(
   }
   // (asked before: of one that went, the store says no more what goes on by itself)
   let committed = match handoff_stands_by(db, owner, outcome.key, outcome.thread_a, outcome.turn, outcome.reason, now_ms) {
-    Ok(stands) => handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key), stopped~, jobs~, stands~)
+    Ok(stands) => handoff_chat_commit_source_db_deltas(db, data, outcome.handoff_id, outcome.key, outcome.to, outcome.thread_a, outcome.thread_b, outcome.exported_max_n, outcome.exported_max_letter_n, now_ms, in_link_room=owner.link.inside(outcome.key), stopped~, jobs~, stands~, allow_active_jobs_leave=outcome.allow_active_jobs_leave)
     Err(e) => Err(e)
   }
   let deltas = match committed { Ok(d) => d; Err(e) => { fail_cleanup(s, e); return } }

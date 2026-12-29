@@ -363,6 +363,19 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       return clear_ended_jobs_async(db, jobs, remoting.events, key, pool, ClearAnswer::Member(ask))
     }
   }
+  if ask.method == "GET" && parts.length() == 4 && parts[1] == "sessions" && parts[3] == "left-jobs" {
+    let key = http::url_decode(parts[2].replace("+","%2B"))
+    if key != "" {
+      return handle_member_left_jobs_list(db, owner, pool, remoting.plane, ask, key)
+    }
+  }
+  if ask.method == "POST" && parts.length() == 6 && parts[1] == "sessions" && parts[3] == "left-jobs" && parts[5] == "control" {
+    let key = http::url_decode(parts[2].replace("+","%2B"))
+    let job_id = http::url_decode(parts[4].replace("+","%2B"))
+    if key != "" && job_id != "" {
+      return handle_member_left_jobs_control(db, owner, pool, remoting.plane, ask, key, job_id)
+    }
+  }
   Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out,lengths=lengths,sched_set=fn(ws : String, p : SchedPolicy) -> Unit { remoting.sched_stands(ws,p,by_person=true); remoting.sched_sync(Some(ws)) }))
 }
 

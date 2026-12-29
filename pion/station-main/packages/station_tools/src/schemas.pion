@@ -633,8 +633,8 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "job_stop",
-      "Stop a background job (a service is then not started again).",
-      s_obj([("id", s_str(""))], ["id"]),
+      "Stop a background job (a service is not restarted).",
+      s_obj([("id", s_str("")), ("station", s_str(""))], ["id"]),
     ),
   )
   out.push(
@@ -650,6 +650,7 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
           ("schedule", s_str("For update: its new schedule.")),
           ("tz", s_str("")),
           ("prompt", s_str("")),
+          ("station", s_str("")),
         ],
         ["id", "action"],
       ),

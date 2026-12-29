@@ -355,6 +355,7 @@ fn ClientCore::with_chat_station(
       host,
       auth_actions=store::station_acts_on_auth(overview),
       rate_limit_actions=store::station_acts_on_rate_limit(overview),
+      active_jobs_handoff=store::station_handoffs_active_jobs(overview),
     )
     out = match sw_opt {
       Some(sw) => core_bus::TypedChatView::{ ..next_out, switch_station: Some(sw) }

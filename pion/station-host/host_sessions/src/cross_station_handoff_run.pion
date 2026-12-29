@@ -752,6 +752,7 @@ fn try_submit_cross_station_handoff(
   // (asked by the mover's own turn, which says the chat moving already)
   move_turn~ : Bool = false,
   jobs~ : Option[station_jobs::JobManager] = None,
+  allow_active_jobs_leave~ : Bool = false,
 ) -> Result[Int64, String] {
   if owner.failover.handoff_in_flight.contains(key) { return Err("handoff already in progress for this session") }
   if !move_turn && (station_moving_here(owner, key) || owner.rooms.is_exclusive(key)) { return Err("session is already moving") }
@@ -787,7 +788,7 @@ fn try_submit_cross_station_handoff(
     return try_submit_native_chat_handoff(
       db, owner, cloud, here, here_name, home_ws, pool, plane, key, reason, explicit_to,
       now_ms, turn, error_msg, fail_kind, pending_reply, change, active_turn~, defer_transfer~, infer_runtime~, subscription_only~,
-      unlock_auto~, resume_unanswered~, allow_pinned_manual~, move_turn~, w_opt~, jobs_block~,
+      unlock_auto~, resume_unanswered~, allow_pinned_manual~, move_turn~, w_opt~, jobs_block~, jobs~, allow_active_jobs_leave~,
     )
   }
   let eff_allow_pinned = reason == "manual" && allow_pinned_manual

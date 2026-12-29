@@ -1026,8 +1026,26 @@ let words_keys : String =
 "web-main.chat.switchStation.dismiss\u{1e}" +
 "web-main.chat.switchStation.elsewhere\u{1e}" +
 "web-main.chat.switchStation.go\u{1e}" +
+"web-main.chat.switchStation.jobsMode.label\u{1e}" +
+"web-main.chat.switchStation.jobsMode.leaveNote\u{1e}" +
+"web-main.chat.switchStation.jobsMode.leaveNotePaused\u{1e}" +
+"web-main.chat.switchStation.jobsMode.leaveTitle\u{1e}" +
+"web-main.chat.switchStation.jobsMode.moveNotePaused\u{1e}" +
+"web-main.chat.switchStation.jobsMode.moveNoteRunning\u{1e}" +
+"web-main.chat.switchStation.jobsMode.moveNoteSchedules\u{1e}" +
+"web-main.chat.switchStation.jobsMode.moveNoteServices\u{1e}" +
+"web-main.chat.switchStation.jobsMode.moveTitle\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.mixed\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.pausedSchedules\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.ports\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.running\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.runningAndPorts\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.schedules\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.schedulesMixed\u{1e}" +
+"web-main.chat.switchStation.jobsSummary.total\u{1e}" +
 "web-main.chat.switchStation.menuSwitch\u{1e}" +
 "web-main.chat.switchStation.menuUnlock\u{1e}" +
+"web-main.chat.switchStation.movingWithJobs\u{1e}" +
 "web-main.chat.switchStation.noModel\u{1e}" +
 "web-main.chat.switchStation.nowhere\u{1e}" +
 "web-main.chat.switchStation.reason.auth\u{1e}" +
@@ -1049,6 +1067,7 @@ let words_keys : String =
 "web-main.chat.switchStation.stage.transferring\u{1e}" +
 "web-main.chat.switchStation.stage.transferringProgress\u{1e}" +
 "web-main.chat.switchStation.switched\u{1e}" +
+"web-main.chat.switchStation.targetOldVersion\u{1e}" +
 "web-main.chat.switchStation.unlocked\u{1e}" +
 "web-main.chat.switchStation.unread\u{1e}" +
 "web-main.chat.title\u{1e}" +
@@ -6859,12 +6878,30 @@ let zh_packed : String =
 "正在切换到「{station}」…\u{1e}" +
 "有 {n} 个后台任务，暂不可切换\u{1e}" +
 "正在查询额度…\u{1e}" +
-"以后账号用不了时，自动切换到其他 station\u{1e}" +
+"账号用不了时，自动切换 station\u{1e}" +
 "忽略\u{1e}" +
 "在其他 station 继续\u{1e}" +
 "切换并继续\u{1e}" +
+"后台任务处理方式\u{1e}" +
+"继续运行，结果自动发回，文件保留\u{1e}" +
+"保持暂停，文件保留\u{1e}" +
+"留在原 station\u{1e}" +
+"迁移后保持暂停\u{1e}" +
+"运行中的任务会停止，不会自动重跑\u{1e}" +
+"迁移后按原计划运行\u{1e}" +
+"运行中的任务和服务会停止，不会自动重跑\u{1e}" +
+"连文件一起迁移\u{1e}" +
+"{running} 个运行中任务，{schedules} 个定时任务\u{1e}" +
+"{n} 个已暂停的定时任务\u{1e}" +
+"{n} 个端口服务运行中\u{1e}" +
+"{n} 个后台任务运行中\u{1e}" +
+"{jobs} 个运行中任务，{ports} 个端口服务\u{1e}" +
+"{n} 个定时任务\u{1e}" +
+"定时任务：{running} 个运行中，{paused} 个已暂停\u{1e}" +
+"{n} 个后台任务\u{1e}" +
 "切换到其他 station\u{1e}" +
 "允许自动交接\u{1e}" +
+"正在连同文件和后台任务迁移到「{station}」…\u{1e}" +
 "没有能用当前模型的账号\u{1e}" +
 "暂时没有可以切换的 station\u{1e}" +
 "账号的登录失效了\u{1e}" +
@@ -6886,6 +6923,7 @@ let zh_packed : String =
 "正在传输记录…\u{1e}" +
 "正在传输记录（{done}/{total}）…\u{1e}" +
 "已切换到「{station}」继续\u{1e}" +
+"版本过旧，暂不支持带后台任务切换\u{1e}" +
 "已解锁自动交接\u{1e}" +
 "额度未知\u{1e}" +
 "标题\u{1e}" +
@@ -12696,12 +12734,30 @@ let zh_tw_packed : String =
 "正在切換到「{station}」…\u{1e}" +
 "有 {n} 個背景任務，暫不可切換\u{1e}" +
 "正在查詢額度…\u{1e}" +
-"以後帳號無法使用時，自動切換到其他 station\u{1e}" +
+"帳號用不了時，自動切換 station\u{1e}" +
 "忽略\u{1e}" +
 "在其他 station 繼續\u{1e}" +
 "切換並繼續\u{1e}" +
+"背景任務處理方式\u{1e}" +
+"繼續執行，結果自動發回，檔案保留\u{1e}" +
+"保持暫停，檔案保留\u{1e}" +
+"留在原 station\u{1e}" +
+"遷移後保持暫停\u{1e}" +
+"執行中的任務會停止，不會自動重跑\u{1e}" +
+"遷移後按原計畫執行\u{1e}" +
+"執行中的任務和服務會停止，不會自動重跑\u{1e}" +
+"連檔案一起遷移\u{1e}" +
+"{running} 個執行中任務，{schedules} 個排程任務\u{1e}" +
+"{n} 個已暫停的排程任務\u{1e}" +
+"{n} 個連接埠服務執行中\u{1e}" +
+"{n} 個背景任務執行中\u{1e}" +
+"{jobs} 個執行中任務，{ports} 個連接埠服務\u{1e}" +
+"{n} 個排程任務\u{1e}" +
+"排程任務：{running} 個執行中，{paused} 個已暫停\u{1e}" +
+"{n} 個背景任務\u{1e}" +
 "切換到其他 station\u{1e}" +
 "允許自動交接\u{1e}" +
+"正在連同檔案和背景任務遷移到「{station}」…\u{1e}" +
 "沒有能用目前模型的帳號\u{1e}" +
 "暫時沒有可以切換的 station\u{1e}" +
 "帳號的登入失效了\u{1e}" +
@@ -12723,6 +12779,7 @@ let zh_tw_packed : String =
 "正在傳輸紀錄…\u{1e}" +
 "正在傳輸紀錄（{done}/{total}）…\u{1e}" +
 "已切換到「{station}」繼續\u{1e}" +
+"版本過舊，暫不支援帶背景任務切換\u{1e}" +
 "已解鎖自動交接\u{1e}" +
 "額度未知\u{1e}" +
 "標題\u{1e}" +
@@ -18533,12 +18590,30 @@ let en_packed : String =
 "Switching to “{station}”…\u{1e}" +
 "{n} active jobs running, can’t switch yet\u{1e}" +
 "Checking quota…\u{1e}" +
-"Switch stations automatically when the account can’t be used\u{1e}" +
+"Auto-switch stations if the account can’t be used\u{1e}" +
 "Dismiss\u{1e}" +
 "Use another station\u{1e}" +
 "Switch and continue\u{1e}" +
+"Background jobs\u{1e}" +
+"Jobs run here and report back; files stay\u{1e}" +
+"Schedules stay paused; files stay\u{1e}" +
+"Keep here\u{1e}" +
+"Schedules stay paused after the move\u{1e}" +
+"Running jobs stop and won’t auto-restart\u{1e}" +
+"Schedules keep running after the move\u{1e}" +
+"Running jobs and services stop and won’t auto-restart\u{1e}" +
+"Move with files\u{1e}" +
+"Running jobs: {running}, schedules: {schedules}\u{1e}" +
+"Paused schedules: {n}\u{1e}" +
+"Running port services: {n}\u{1e}" +
+"Running background jobs: {n}\u{1e}" +
+"Running jobs: {jobs}, port services: {ports}\u{1e}" +
+"Active schedules: {n}\u{1e}" +
+"Active schedules: {running}, paused: {paused}\u{1e}" +
+"Background jobs: {n}\u{1e}" +
 "Switch to another station\u{1e}" +
 "Allow auto-handoff\u{1e}" +
+"Moving files and background jobs to “{station}”…\u{1e}" +
 "No account runs this model\u{1e}" +
 "No station to switch to right now\u{1e}" +
 "Account signed out\u{1e}" +
@@ -18560,6 +18635,7 @@ let en_packed : String =
 "Transferring chat…\u{1e}" +
 "Transferring chat ({done}/{total})…\u{1e}" +
 "Continuing on “{station}”\u{1e}" +
+"Older station version, can’t switch with active jobs\u{1e}" +
 "Auto-handoff unlocked\u{1e}" +
 "Quota unknown\u{1e}" +
 "Title\u{1e}" +
@@ -24368,14 +24444,32 @@ let ja_packed : String =
 "{n} 回連続、{ago}\u{1e}" +
 "入力する：{words}\u{1e}" +
 "「{station}」に切り替え中…\u{1e}" +
-"実行中の処理が {n} 件あるため切り替えられません\u{1e}" +
+"実行中の処理 {n} 件のため切替不可\u{1e}" +
 "残量を確認中…\u{1e}" +
-"今後アカウントが使えないときは自動で別の station に切り替える\u{1e}" +
+"アカウント使用不可時は自動切替\u{1e}" +
 "非表示\u{1e}" +
 "別の station で続行\u{1e}" +
 "切り替えて続行\u{1e}" +
+"バックグラウンド処理の扱い\u{1e}" +
+"続行して結果を自動返送、ファイルは保持\u{1e}" +
+"一時停止のまま、ファイルは保持\u{1e}" +
+"元の場所に残す\u{1e}" +
+"移行後も一時停止のままです\u{1e}" +
+"実行中の処理は停止し、自動再開しません\u{1e}" +
+"移行後も予定どおり続きます\u{1e}" +
+"処理とサービスは停止し、自動再開しません\u{1e}" +
+"ファイルも移行\u{1e}" +
+"実行中の処理 {running} 件、定期処理 {schedules} 件\u{1e}" +
+"一時停止中の定期処理 {n} 件\u{1e}" +
+"実行中のポートサービス {n} 件\u{1e}" +
+"実行中の処理 {n} 件\u{1e}" +
+"実行中：処理 {jobs} 件、サービス {ports} 件\u{1e}" +
+"定期処理 {n} 件\u{1e}" +
+"定期処理：稼働 {running} 件、一時停止 {paused} 件\u{1e}" +
+"バックグラウンド処理 {n} 件\u{1e}" +
 "別の station に切り替え\u{1e}" +
 "自動引き継ぎを許可\u{1e}" +
+"ファイルと処理を「{station}」へ移行中…\u{1e}" +
 "現在のモデルを使えるアカウントがありません\u{1e}" +
 "切り替えられる station は今ありません\u{1e}" +
 "アカウントのログインが無効です\u{1e}" +
@@ -24397,6 +24491,7 @@ let ja_packed : String =
 "履歴を転送中…\u{1e}" +
 "履歴を転送中（{done}/{total}）…\u{1e}" +
 "「{station}」で続行します\u{1e}" +
+"旧バージョンは処理付き切替に未対応\u{1e}" +
 "自動引き継ぎを解除しました\u{1e}" +
 "残量不明\u{1e}" +
 "タイトル\u{1e}" +
@@ -30205,14 +30300,32 @@ let ko_packed : String =
 "{n}번 연속, {ago}\u{1e}" +
 "입력하기: {words}\u{1e}" +
 "“{station}”(으)로 전환 중…\u{1e}" +
-"백그라운드 작업 {n}개가 실행 중이라 전환할 수 없음\u{1e}" +
+"백그라운드 작업 {n}개 실행 중, 전환 불가\u{1e}" +
 "한도 확인 중…\u{1e}" +
-"앞으로 계정을 쓸 수 없으면 다른 station으로 자동 전환\u{1e}" +
+"계정을 쓸 수 없으면 station 자동 전환\u{1e}" +
 "무시\u{1e}" +
 "다른 station에서 계속\u{1e}" +
 "전환하고 계속\u{1e}" +
+"백그라운드 작업 처리\u{1e}" +
+"계속 실행하고 결과를 자동 전달, 파일은 유지\u{1e}" +
+"일시중지 상태로 두고 파일은 유지\u{1e}" +
+"기존 위치에 유지\u{1e}" +
+"이동 후에도 일시중지 유지\u{1e}" +
+"실행 중인 작업은 중단되며 자동 재시작 안 함\u{1e}" +
+"이동 후에도 예정대로 실행\u{1e}" +
+"작업과 서비스는 중단되며 자동 재시작 안 함\u{1e}" +
+"파일도 이동\u{1e}" +
+"실행 중인 작업 {running}개, 예약 작업 {schedules}개\u{1e}" +
+"일시중지된 예약 작업 {n}개\u{1e}" +
+"실행 중인 포트 서비스 {n}개\u{1e}" +
+"실행 중인 백그라운드 작업 {n}개\u{1e}" +
+"실행 중인 작업 {jobs}개, 포트 서비스 {ports}개\u{1e}" +
+"예약 작업 {n}개\u{1e}" +
+"예약 작업: 활성 {running}개, 일시중지 {paused}개\u{1e}" +
+"백그라운드 작업 {n}개\u{1e}" +
 "다른 station으로 전환\u{1e}" +
 "자동 인계 허용\u{1e}" +
+"파일과 백그라운드 작업을 「{station}」(으)로 이동 중…\u{1e}" +
 "현재 모델을 쓸 수 있는 계정이 없습니다\u{1e}" +
 "지금 전환할 수 있는 station이 없습니다\u{1e}" +
 "계정 로그인이 만료되었습니다\u{1e}" +
@@ -30234,6 +30347,7 @@ let ko_packed : String =
 "기록 전송 중…\u{1e}" +
 "기록 전송 중 ({done}/{total})…\u{1e}" +
 "“{station}”에서 계속합니다\u{1e}" +
+"구버전이라 백그라운드 작업 전환 불가\u{1e}" +
 "자동 인계를 해제했습니다\u{1e}" +
 "한도 알 수 없음\u{1e}" +
 "제목\u{1e}" +

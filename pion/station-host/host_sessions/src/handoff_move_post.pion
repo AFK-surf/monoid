@@ -1,0 +1,744 @@
+// Post-move job disposition, durable `handoff_move_pending` recovery, schedule rollback,
+// and target-side `session.handoff.movePost` handler for Backend Path B (`activeJobs: "move"`).
+import "base_codec"
+import "host_shim"
+import "host_upkeep"
+import "job_runs"
+import "nodepath"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+/// Recursively checks that `ws_dir`, its non-symlink subdirectories, `.git` pointer files, and
+/// referenced external `gitdir/commondir/config` files are readable (distinguishing ENOENT from IO errors).
+fn verify_workspace_repo_tree_readable(ws_dir : String) -> Result[Unit, String] {
+  let sep = peer_path_sep()
+  let stack : Array[String] = [ws_dir]
+  while true {
+    let dir = match stack.pop() { Some(d) => d; None => break }
+    let entries = match station_sys::read_dir_kinds(dir) {
+      Some(es) => es
+      None => return Err("failed to read workspace directory: " + dir)
+    }
+    for e in entries {
+      let (name, kind) = e
+      let child = local_slashes(nodepath::join(sep, [dir, name]))
+      if name == ".git" {
+        if kind != 1 {
+          let raw = match station_sys::read_file_strict(child) {
+            Ok(b) => b.to_string().trim()
+            Err(_) => return Err("failed to read gitdir file " + child)
+          }
+          if raw.starts_with("gitdir:") {
+            let gd_raw = raw.slice(7, raw.length()).trim()
+            let gd = local_slashes(if nodepath::is_absolute(sep, gd_raw) { gd_raw } else { nodepath::join(sep, [dir, gd_raw]) })
+            match station_sys::stat_raw_err(gd) {
+              Ok(_) => {
+                let common_p = local_slashes(nodepath::join(sep, [gd, "commondir"]))
+                let repo_dir = match station_sys::stat_raw_err(common_p) {
+                  Ok(_) => {
+                    let rel = match station_sys::read_file_strict(common_p) {
+                      Ok(b) => b.to_string().trim()
+                      Err(_) => return Err("failed to read commondir " + common_p)
+                    }
+                    local_slashes(if nodepath::is_absolute(sep, rel) { rel } else { nodepath::join(sep, [gd, rel]) })
+                  }
+                  Err(-2) => gd
+                  Err(code) => return Err("failed to stat commondir " + common_p + " (errno " + code.to_string() + ")")
+                }
+                let cfg_p = local_slashes(nodepath::join(sep, [repo_dir, "config"]))
+                match station_sys::stat_raw_err(cfg_p) {
+                  Ok(_) => if station_sys::read_file_strict(cfg_p) is Err(_) { return Err("failed to read git config " + cfg_p) }
+                  Err(-2) => ()
+                  Err(code) => return Err("failed to stat git config " + cfg_p + " (errno " + code.to_string() + ")")
+                }
+              }
+              Err(-2) => ()
+              Err(code) => return Err("failed to stat gitdir " + gd + " (errno " + code.to_string() + ")")
+            }
+          }
+        }
+        continue
+      }
+      if kind == 1 && name != "node_modules" && name != "target" && name != ".build" {
+        stack.push(child)
+      }
+    }
+  }
+  Ok(())
+}
+
+let APPLIED_HANDOFF_MOVES_DDL : String = "CREATE TABLE IF NOT EXISTS applied_handoff_moves(move_id TEXT PRIMARY KEY, session TEXT NOT NULL, source_station TEXT NOT NULL, at INTEGER NOT NULL)"
+
+enum HandoffOutStatus {
+  Absent
+  Pending
+  Done
+  Failed
+}
+
+/// Inspects `<data>/replica/handover/out/<hid>.json` to distinguish absent, still-pending, done, and failed handovers.
+/// `step == "failed"` is ALWAYS `Failed` (even when `dropOwed == true`, since the session stayed local while remote drop retries).
+/// Any non-ENOENT stat error, read error, or JSON parse error fails closed as `Pending`.
+fn handoff_out_status(data : String, hid : String) -> HandoffOutStatus {
+  let path = data + "/replica/handover/out/" + hid + ".json"
+  match station_sys::stat_raw_err(path) {
+    Err(-2) => HandoffOutStatus::Absent
+    Err(_) => HandoffOutStatus::Pending
+    Ok(_) => match station_sys::read_file_strict(path) {
+      Err(station_sys::StrictReadErr::NotFound) => HandoffOutStatus::Absent
+      Err(_) => HandoffOutStatus::Pending
+      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+        Err(_) => HandoffOutStatus::Pending
+        Ok(meta) => {
+          let owed = prop(meta, "dropOwed") is Bool(true)
+          let step = field(meta, "step")
+          if step == "failed" {
+            HandoffOutStatus::Failed
+          } else if !owed && step == "done" {
+            HandoffOutStatus::Done
+          } else {
+            HandoffOutStatus::Pending
+          }
+        }
+      }
+    }
+  }
+}
+
+enum HandoffMoveDecision {
+  Wait
+  RunMovePost
+  DropStale
+  RollbackLocal
+}
+
+/// Shared ownership decision for both synchronous failure and `settle_all` recovery.
+/// Any DB error fails closed as `Wait`.
+fn decide_handoff_move_ownership(
+  db : sql_db::Db,
+  out_st : HandoffOutStatus,
+  session : String,
+  target : String,
+  hid : String,
+) -> HandoffMoveDecision {
+  if out_st is HandoffOutStatus::Pending { return HandoffMoveDecision::Wait }
+  let this_handed_over = match is_this_handoff_handed_over(db, session, target, hid) {
+    Ok(v) => v
+    Err(_) => return HandoffMoveDecision::Wait
+  }
+  let any_handed_over = match db.first("SELECT 1 FROM handed_over WHERE session = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(_) => return HandoffMoveDecision::Wait
+  }
+  if this_handed_over {
+    HandoffMoveDecision::RunMovePost
+  } else if (out_st is HandoffOutStatus::Done) || any_handed_over {
+    HandoffMoveDecision::DropStale
+  } else {
+    HandoffMoveDecision::RollbackLocal
+  }
+}
+
+fn applied_handoff_schedule_lookup_in_tx(
+  t : sql_db::Db,
+  move_id : String,
+  job_id : String,
+) -> Result[Option[(Bool, Int64)], sql_db::SqlError] {
+  if move_id == "" || job_id == "" || !t.has_schema("table", "applied_handoff_schedules")? { return Ok(None) }
+  match t.first(
+    "SELECT over, adopted_at FROM applied_handoff_schedules WHERE move_id = ?1 AND job_id = ?2 LIMIT 1",
+    [base_codec::json_str(move_id), base_codec::json_str(job_id)],
+  )? {
+    Some(r) => Ok(Some((int_column(r, "over") != 0L, int_column(r, "adopted_at"))))
+    None => Ok(None)
+  }
+}
+
+fn applied_handoff_schedule_record_in_tx(
+  t : sql_db::Db,
+  move_id : String,
+  job_id : String,
+  over : Bool,
+  adopted_at : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  if move_id == "" || job_id == "" { return Ok(()) }
+  if !t.has_schema("table", "applied_handoff_schedules")? { t.exec(APPLIED_HANDOFF_SCHEDULES_DDL)? }
+  let _ = t.run(
+    "INSERT OR IGNORE INTO applied_handoff_schedules(move_id, job_id, over, adopted_at) VALUES(?1, ?2, ?3, ?4)",
+    [
+      base_codec::json_str(move_id),
+      base_codec::json_str(job_id),
+      sql_db::int64_to_json(if over { 1L } else { 0L }),
+      sql_db::int64_to_json(adopted_at),
+    ],
+  )?
+  Ok(())
+}
+
+/// Injects `handoffMoveId` into a carried schedule object so target adoption / local rollback is transactionally idempotent.
+fn with_handoff_move_id(carried : base_codec::Json, move_id : String) -> base_codec::Json {
+  if move_id == "" { return carried }
+  match carried {
+    Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        if f.0 == "schedule" {
+          match f.1 {
+            Obj(sfields) => {
+              let sout : Array[(String, base_codec::Json)] = []
+              for sf in sfields { if sf.0 != "handoffMoveId" { sout.push(sf) } }
+              sout.push(("handoffMoveId", base_codec::json_str(move_id)))
+              out.push(("schedule", base_codec::json_obj(sout)))
+            }
+            other => out.push(("schedule", other))
+          }
+        } else if f.0 != "handoffMoveId" {
+          out.push(f)
+        }
+      }
+      out.push(("handoffMoveId", base_codec::json_str(move_id)))
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
+/// Schedule adoption returning `(id, over, adopted_at)` directly from the transactional write/idempotency lookup.
+fn schedule_adopt_with_meta(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  session : String,
+  name : String,
+  command : String,
+  cwd : String,
+  carried : base_codec::Json,
+  now : Int64,
+  owner~ : Option[TurnOwner] = None,
+) -> Result[(String, Bool, Int64), String] {
+  let w = match host_shim::world() { Some(w) => w; None => return Err("the station is stopping") }
+  let spec = match job_runs::schedule_of_json(field(carried, "json")) { Some(s) => s; None => return Err("its schedule cannot be read here") }
+  let source = field(carried, "id")
+  let handoff_move_id = {
+    let top = field(carried, "handoffMoveId")
+    if top != "" { top } else { field(prop(carried, "schedule"), "handoffMoveId") }
+  }
+  let next = job_runs::next_run_after(w, spec, now)
+  let paused = base_codec::json_get(carried, "paused") is Some(Bool(true))
+  let is_over = !paused && next.is_none()
+  let runs = match base_codec::json_get(carried, "runs") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  let run_count = match base_codec::json_get(carried, "runCount") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+  let meta : Array[(Bool, Int64)] = []
+  match schedule_insert(
+    db, jobs, source, session, name, command, cwd, job_runs::schedule_json(spec), field(carried, "prompt"), next, now,
+    summary=field(carried, "summary"), paused=paused,
+    last_slot=field(carried, "lastSlot"), run_count=run_count, runs=runs, over=is_over,
+    restore=base_codec::json_get(carried, "restore") is Some(Bool(true)), move_lease=field(carried, "lease"),
+    owner=owner, handoff_move_id=handoff_move_id, applied_meta=Some(meta),
+  ) {
+    Ok(Some(id)) => Ok((id, is_over, now))
+    Ok(None) => if meta.length() > 0 { Ok((source, meta[0].0, meta[0].1)) } else { Ok((source, false, now)) }
+    Err(e) => Err(e)
+  }
+}
+
+/// Checks whether this exact handover `(session, target, hid)` committed to `handed_over`.
+fn is_this_handoff_handed_over(
+  db : sql_db::Db,
+  session : String,
+  target : String,
+  hid : String,
+) -> Result[Bool, sql_db::SqlError] {
+  Ok(db.first(
+    "SELECT 1 FROM handed_over WHERE session = ?1 AND station = ?2 AND handoff = ?3 LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(target), base_codec::json_str(hid)],
+  )?.is_some())
+}
+
+fn save_handoff_move_pending(
+  db : sql_db::Db,
+  handover_id : String,
+  session : String,
+  ws : String,
+  target : String,
+  target_account : String,
+  payload_json : String,
+  now : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    ensure_left_job_tables(t)?
+    let _ = t.run(
+      "INSERT OR REPLACE INTO handoff_move_pending(handover_id, session, ws, target, target_account, payload_json, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      [
+        base_codec::json_str(handover_id),
+        base_codec::json_str(session),
+        base_codec::json_str(ws),
+        base_codec::json_str(target),
+        base_codec::json_str(target_account),
+        base_codec::json_str(payload_json),
+        sql_db::int64_to_json(now),
+      ],
+    )?
+    Ok(())
+  })
+}
+
+fn load_handoff_stopped_schedules(
+  db : sql_db::Db,
+  hid : String,
+  session : String,
+) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+  if hid == "" || session == "" || !db.has_schema("table", "move_job_stops")? { return Ok([]) }
+  let rows = db.all(
+    "SELECT snapshot FROM move_job_stops WHERE op LIKE ('hm:' || ?1 || ':%') AND session_key = ?2 ORDER BY rowid ASC",
+    [base_codec::json_str(hid), base_codec::json_str(session)],
+  )?
+  let out : Array[base_codec::Json] = []
+  for r in rows {
+    match base_codec::json_parse(text_column(r, "snapshot")) {
+      Ok(j) => out.push(j)
+      Err(_) => return Err(sql_db::sql_error(-1, "corrupt move_job_stops snapshot"))
+    }
+  }
+  Ok(out)
+}
+
+fn delete_handoff_move_pending(db : sql_db::Db, handover_id : String) -> Unit {
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if t.has_schema("table", "handoff_move_pending")? {
+      let _ = t.run("DELETE FROM handoff_move_pending WHERE handover_id = ?1", [base_codec::json_str(handover_id)])?
+    }
+    if t.has_schema("table", "move_job_stops")? {
+      let _ = t.run("DELETE FROM move_job_stops WHERE op LIKE ('hm:' || ?1 || ':%')", [base_codec::json_str(handover_id)])?
+    }
+    Ok(())
+  })
+}
+
+/// Restores attempted schedules after `handoff_in_flight` has been released.
+/// Skips any schedule whose DB row is already `running`, and returns any failure messages (never swallows errors).
+fn restore_stopped_schedules_with(
+  db_opt : Option[sql_db::Db],
+  schedules : Array[base_codec::Json],
+  restore_schedule : (base_codec::Json) -> Result[Unit, String],
+  handoff_move_id~ : String = "",
+) -> Array[String] {
+  let errs : Array[String] = []
+  for carried in schedules {
+    let sched = prop(carried, "schedule")
+    if !(sched is Obj(_)) { continue }
+    let sid = field(sched, "id")
+    if sid != "" {
+      match db_opt {
+        Some(db) => match db.first("SELECT state FROM jobs WHERE id = ?1 LIMIT 1", [base_codec::json_str(sid)]) {
+          Ok(Some(r)) if text_column(r, "state") == "running" => continue
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    let tagged = with_handoff_move_id(carried, handoff_move_id)
+    match restore_schedule(tagged) {
+      Ok(_) => ()
+      Err(e) => errs.push((if sid != "" { sid } else { field(carried, "name") }) + ": " + e)
+    }
+  }
+  errs
+}
+
+/// Sends local `<job-stopped-on-move>` notices for plain commands that were actually stopped
+/// (skipping any command whose DB row is still `running`). Returns `true` iff every notice succeeded.
+fn notify_local_stopped_with(
+  db_opt : Option[sql_db::Db],
+  session : String,
+  plains : Array[base_codec::Json],
+  read_tail : (String) -> String,
+  push_notice : (String, String) -> Bool,
+) -> Bool {
+  let mut all_ok = true
+  for c in plains {
+    let jid = field(c, "id")
+    if jid != "" {
+      match db_opt {
+        Some(db) => match db.first("SELECT state FROM jobs WHERE id = ?1 LIMIT 1", [base_codec::json_str(jid)]) {
+          Ok(Some(r)) if text_column(r, "state") == "running" => continue
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    let text = format_stopped_plain_job_notice(c, field(c, "cwd"), read_tail(jid))
+    if !push_notice(session, text) { all_ok = false }
+  }
+  all_ok
+}
+
+/// Stops all active jobs of `session` WITHOUT writing plain commands to `move/jobs.log` (`kept`),
+/// and WITHOUT rolling back in place (caller must first release `handoff_in_flight` before restoring schedules).
+/// - Calls `on_snapshot(all_schedules, all_plains)` BEFORE the first `stop_job` so durable recovery state is written first.
+/// - Records every schedule/plain in attempted lists BEFORE calling `stop_job`, so even a job whose DB state
+///   was persisted `stopped` before `stop_job` returned an error is guaranteed to be restored/notified on rollback.
+/// - Checks `deadline_ok()` before each item so an expired budget never stops additional jobs.
+fn keep_jobs_strict_with(
+  session : String,
+  jobs_up_of : (String) -> Result[Array[base_codec::Json], String],
+  stop_job : (String) -> Result[Unit, String],
+  wait_exited : () -> Bool,
+  deadline_ok~ : () -> Bool = fn() -> Bool { true },
+  on_snapshot~ : (Array[base_codec::Json], Array[base_codec::Json]) -> Result[Unit, String] = fn(_, _) { Ok(()) },
+  stop_schedule~ : Option[(String) -> Result[Option[base_codec::Json], String]] = None,
+) -> Result[(Array[base_codec::Json], Array[base_codec::Json]), (String, Array[base_codec::Json], Array[base_codec::Json])] {
+  let attempted_schedules : Array[base_codec::Json] = []
+  let attempted_plains : Array[base_codec::Json] = []
+  let ups = match jobs_up_of(session) {
+    Ok(xs) => xs
+    Err(e) => return Err((e, attempted_schedules, attempted_plains))
+  }
+  let all_scheds : Array[base_codec::Json] = []
+  let all_plains : Array[base_codec::Json] = []
+  let items : Array[(String, Bool, base_codec::Json)] = []
+  for up in ups {
+    let jid = field(up, "id")
+    let name = field(up, "name")
+    if jid == "" || name == "" { continue }
+    let carried = carried_of_up(session, up)
+    let is_sched = prop(carried, "schedule") is Obj(_)
+    if is_sched { all_scheds.push(carried) } else { all_plains.push(carried) }
+    items.push((jid, is_sched, carried))
+  }
+  if on_snapshot(all_scheds, all_plains) is Err(e) {
+    return Err((e, attempted_schedules, attempted_plains))
+  }
+  for item in items {
+    if !deadline_ok() {
+      return Err(("timed out stopping active background jobs before migration", attempted_schedules, attempted_plains))
+    }
+    let (jid, is_sched, carried) = item
+    if is_sched {
+      match stop_schedule {
+        Some(stop_s) => match stop_s(jid) {
+          Ok(Some(snap)) => attempted_schedules.push(snap)
+          Ok(None) => ()
+          Err(e) => {
+            attempted_schedules.push(carried)
+            return Err((e, attempted_schedules, attempted_plains))
+          }
+        }
+        None => {
+          attempted_schedules.push(carried)
+          if stop_job(jid) is Err(e) { return Err((e, attempted_schedules, attempted_plains)) }
+        }
+      }
+    } else {
+      attempted_plains.push(carried)
+      if stop_job(jid) is Err(e) { return Err((e, attempted_schedules, attempted_plains)) }
+    }
+  }
+  if (attempted_schedules.length() > 0 || attempted_plains.length() > 0) && !wait_exited() {
+    return Err(("timed out waiting for active background jobs to exit before migration", attempted_schedules, attempted_plains))
+  }
+  Ok((attempted_schedules, attempted_plains))
+}
+
+/// Formats a structured station notice for a plain command or port service stopped during `activeJobs: "move"`
+/// (Guardrail #3: never silently replay side-effectful commands).
+fn format_stopped_plain_job_notice(
+  carried : base_codec::Json,
+  mapped_cwd : String,
+  log_tail : String,
+) -> String {
+  let name = field(carried, "name")
+  let cmd = field(carried, "command")
+  let port_line = match prop(carried, "port") {
+    Num(p, _) => "\n- Port: " + p.to_int().to_string()
+    _ => ""
+  }
+  let tail_block = if log_tail.trim() != "" {
+    "\n- Last log output:\n```\n" + log_tail.trim() + "\n```"
+  } else {
+    ""
+  }
+  "<job-stopped-on-move>Background job \"" + name + "\" was stopped before moving this chat and was not restarted automatically (to avoid replaying commands with side effects).\n" +
+  "- Command: `" + cmd + "`\n" +
+  "- Working directory: `" + mapped_cwd + "`" + port_line + tail_block +
+  "\nDecide whether to start it again on this station.</job-stopped-on-move>"
+}
+
+/// Formats an explicit notice when a moved schedule missed a trigger slot or a one-shot expired during the move window.
+fn format_missed_schedule_notice(name : String, id : String, expired_once : Bool) -> String {
+  if expired_once {
+    "<schedule-missed-on-move>Scheduled one-shot job \"" + name + "\" (" + id + ") expired during the station migration window and was not run retroactively.</schedule-missed-on-move>"
+  } else {
+    "<schedule-missed-on-move>Scheduled job \"" + name + "\" (" + id + ") missed a scheduled trigger slot during the station migration window; it was adopted on this station without retroactive catch-up and will run at its next scheduled time.</schedule-missed-on-move>"
+  }
+}
+
+/// Formats an explicit notice when adopting a moved schedule fails on the target station.
+fn format_adopt_schedule_failed_notice(name : String, id : String, err : String) -> String {
+  "<schedule-adopt-failed-on-move>Scheduled job \"" + name + "\" (" + id + ") could not be adopted on the new station after migration (" + err + "). Review and recreate it if needed.</schedule-adopt-failed-on-move>"
+}
+
+/// Post-move job disposition (`restart_plain_jobs == false`):
+/// - Schedules: sent to `adopt_schedule` (`move.job.start` -> `AdoptSchedule`); uses target `adoptedAt`
+///   (fallback `now`) to detect missed trigger slots or expired one-shots.
+/// - Plain commands & port services: NEVER calls `start_plain_job` / `StartJobRaw` and NEVER enters `move/jobs.log`;
+///   sends structured station notice with mapped `cwd`, `port`, and log tail.
+/// - Uses deterministic `move_id`-based notice IDs; returns `true` iff every required notice was persisted/ACKed.
+fn handoff_move_post_jobs_with(
+  data : String,
+  target_data : String,
+  move_id : String,
+  schedules : Array[base_codec::Json],
+  stopped_plains : Array[base_codec::Json],
+  now : Int64,
+  restart_plain_jobs : Bool,
+  adopt_schedule : (base_codec::Json) -> Result[base_codec::Json, String],
+  send_notice : (String, String) -> Bool,
+  read_tail : (String) -> String,
+) -> Bool {
+  let mut all_ok = true
+  let mut idx = 0
+  for carried in schedules {
+    idx = idx + 1
+    let sched = prop(carried, "schedule")
+    if !(sched is Obj(_)) { continue }
+    let sched_id = field(sched, "id")
+    let sched_name = field(carried, "name")
+    let item_key = if sched_id != "" { sched_id } else { "s" + idx.to_string() }
+    let prev_next = match prop(sched, "nextRunAt") { Num(n, _) => n.to_int64(); _ => 0L }
+    let paused = prop(sched, "paused") is Bool(true)
+    match adopt_schedule(carried) {
+      Ok(ans) => {
+        let adopted_at = match prop(ans, "adoptedAt") { Num(n, _) if n > 0.0 => n.to_int64(); _ => now }
+        let expired_once = prop(ans, "over") is Bool(true)
+        let missed_slot = !paused && prev_next > 0L && prev_next <= adopted_at
+        if expired_once || missed_slot {
+          if !send_notice(
+            move_id + ":sched:" + item_key,
+            format_missed_schedule_notice(sched_name, sched_id, expired_once),
+          ) {
+            all_ok = false
+          }
+        }
+      }
+      Err(err) => {
+        if !send_notice(
+          move_id + ":sched-err:" + item_key,
+          format_adopt_schedule_failed_notice(sched_name, sched_id, err),
+        ) {
+          all_ok = false
+        }
+      }
+    }
+  }
+  if !restart_plain_jobs {
+    let mut pidx = 0
+    for carried in stopped_plains {
+      pidx = pidx + 1
+      let jid = field(carried, "id")
+      let item_key = if jid != "" { jid } else { "p" + pidx.to_string() }
+      let raw_cwd = field(carried, "cwd")
+      let mapped_cwd = if target_data != "" && raw_cwd != "" {
+        station_store::moved_path(raw_cwd, data, target_data)
+      } else {
+        raw_cwd
+      }
+      let log_tail = read_tail(jid)
+      if !send_notice(
+        move_id + ":job:" + item_key,
+        format_stopped_plain_job_notice(carried, mapped_cwd, log_tail),
+      ) {
+        all_ok = false
+      }
+    }
+  }
+  all_ok
+}
+
+/// Scans `handoff_move_pending` after `handover_out_recovery::settle` completes:
+/// - `Pending` -> skips until handover-out recovery finishes.
+/// - `Done` or exact `handed_over(session, target, hid)` -> runs idempotent `run_move_post`, deleting row on Ok(true).
+/// - `Failed` or `Absent` (and not this handover) -> restores schedules ONLY (never `StartJobRaw` plain commands)
+///   and emits local `<job-stopped-on-move>` notices, deleting row ONLY when `r_errs.length() == 0 && notified`.
+fn settle_handoff_move_pending_with(
+  db : sql_db::Db,
+  out_status : (String) -> HandoffOutStatus,
+  run_move_post : (String, String, String, String, base_codec::Json) -> Result[Bool, String],
+  restore_schedules : (String, Array[base_codec::Json]) -> Array[String],
+  notify_local_stopped : (String, Array[base_codec::Json]) -> Bool,
+) -> Int {
+  if !(db.has_schema("table", "handoff_move_pending") is Ok(true)) { return 0 }
+  let rows = match db.all(
+    "SELECT handover_id, session, ws, target, target_account, payload_json FROM handoff_move_pending ORDER BY created_at ASC",
+    [],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return 0
+  }
+  let mut settled = 0
+  for r in rows {
+    let hid = text_column(r, "handover_id")
+    if hid == "" { continue }
+    let session = text_column(r, "session")
+    let ws = text_column(r, "ws")
+    let target = text_column(r, "target")
+    let payload = match base_codec::json_parse(text_column(r, "payload_json")) {
+      Ok(j) => j
+      Err(_) => base_codec::json_obj([])
+    }
+    match decide_handoff_move_ownership(db, out_status(hid), session, target, hid) {
+      HandoffMoveDecision::Wait => ()
+      HandoffMoveDecision::DropStale => {
+        delete_handoff_move_pending(db, hid)
+        settled = settled + 1
+      }
+      HandoffMoveDecision::RunMovePost => match run_move_post(hid, session, ws, target, payload) {
+        Ok(true) => {
+          delete_handoff_move_pending(db, hid)
+          settled = settled + 1
+        }
+        _ => ()
+      }
+      HandoffMoveDecision::RollbackLocal => {
+        let scheds = match load_handoff_stopped_schedules(db, hid, session) {
+          Ok(xs) => xs
+          Err(_) => continue
+        }
+        let plains = values(prop(payload, "stoppedCommands"))
+        let r_errs = restore_schedules("rollback:" + hid, scheds)
+        let notified = if plains.length() > 0 { notify_local_stopped(session, plains) } else { true }
+        if r_errs.length() == 0 && notified {
+          delete_handoff_move_pending(db, hid)
+          settled = settled + 1
+        }
+      }
+    }
+  }
+  settled
+}
+
+/// Target-side handler for `session.handoff.movePost`:
+/// - Rejects sessions still in `coming:` with an explicit retryable error.
+/// - Deduplicates retries transactionally by `(move_id, session, source_station)` via `applied_handoff_moves`
+///   (`duplicate: true, woke: false`, rejecting mismatched session/source_station for same `move_id`).
+/// - Strictly admits a local usable account matching runtime + speed (`exact=true`), failing closed if none.
+/// - Applies `unlockAuto` (ONLY when explicitly `true`) and carries `leftJobSources`.
+/// - Resumes unanswered person message or incoming letter only when not `HANDOFF_DONE_WITH`, preserving negative `delivered_at`.
+fn peer_handoff_move_post_at(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  home_ws : String,
+  ws : String,
+  ask : base_codec::Json,
+  now : Int64,
+) -> Result[(base_codec::Json, Bool), sql_db::SqlError] {
+  let key = field(ask, "session").trim()
+  if key == "" { return Err(reject("session is required")) }
+  let move_id = field(ask, "moveId").trim()
+  let source_station = field(ask, "sourceStation").trim()
+  let srow = match db.first("SELECT * FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)])? {
+    Some(r) => r
+    None => return Err(reject("unknown session " + key))
+  }
+  let sws = text_column(srow, "ws")
+  if sws.starts_with("coming:") {
+    return Err(reject("session is still arriving (coming)"))
+  }
+  let eff_ws = if sws != "" { sws } else { home_ws }
+  if eff_ws != ws { return Err(reject("session is not in this workspace")) }
+  if move_id != "" && db.has_schema("table", "applied_handoff_moves")? {
+    match db.first("SELECT session, source_station FROM applied_handoff_moves WHERE move_id = ?1 LIMIT 1", [base_codec::json_str(move_id)])? {
+      Some(er) => {
+        if text_column(er, "session") != key || (source_station != "" && text_column(er, "source_station") != "" && text_column(er, "source_station") != source_station) {
+          return Err(reject("moveId conflict with different session or source station"))
+        }
+        return Ok((base_codec::json_obj([("ok", base_codec::json_bool(true)), ("duplicate", base_codec::json_bool(true)), ("dataDir", base_codec::json_str(data))]), false))
+      }
+      None => ()
+    }
+  }
+  let unlock_auto = prop(ask, "unlockAuto") is Bool(true)
+  let resume_unanswered = prop(ask, "resumeUnanswered") is Bool(true)
+  let rt = { let r = text_column(srow, "runtime"); if r != "" { r } else { "claude" } }
+  let model_opt = optional(text_column(srow, "model"))
+  let speed = handoff_speed(rt, handoff_row_to_json(srow))
+  let cfg = base_codec::json_obj(read_config_fields_local(data))
+  let local_prof = match handoff_admit_local(w_opt, db, owner, cfg, optional(home_ws), now, rt, model_opt, ws, speed=speed, exact=true, by_person=true) {
+    Ok((_, p)) => p.id
+    Err(e) => return Err(reject("no usable local account on target station: " + e))
+  }
+  let here_id = match w_opt { Some(w) => field(read_cloud_doc(w, data), "station"); None => "" }
+  let mut woke = false
+  let dup = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if move_id != "" {
+      if !t.has_schema("table", "applied_handoff_moves")? { t.exec(APPLIED_HANDOFF_MOVES_DDL)? }
+      let inserted = t.run(
+        "INSERT OR IGNORE INTO applied_handoff_moves(move_id, session, source_station, at) VALUES(?1, ?2, ?3, ?4)",
+        [base_codec::json_str(move_id), base_codec::json_str(key), base_codec::json_str(source_station), sql_db::int64_to_json(now)],
+      )?
+      if inserted == 0 {
+        match t.first("SELECT session, source_station FROM applied_handoff_moves WHERE move_id = ?1 LIMIT 1", [base_codec::json_str(move_id)])? {
+          Some(er) if text_column(er, "session") != key || (source_station != "" && text_column(er, "source_station") != "" && text_column(er, "source_station") != source_station) => {
+            return Err(reject("moveId conflict with different session or source station"))
+          }
+          _ => return Ok(true)
+        }
+      }
+    }
+    if unlock_auto {
+      session_stations_write_in_tx(t, key, SessionStations::{ auto: true, stations: [] })?
+    }
+    if station_store::set_session_profile(t, key, local_prof, false, allow_pinned=true)? == 0 {
+      return Err(reject("failed to bind local account on target station"))
+    }
+    for src in values(prop(ask, "leftJobSources")) {
+      let st = field(src, "station").trim()
+      if st != "" && st != here_id { record_left_jobs_source_in_tx(t, key, st, field(src, "stationName").trim(), now)? }
+    }
+    if resume_unanswered && !station_store::has_pending_db(t, key)? {
+      if let Some(tr) = t.first("SELECT id FROM threads WHERE home = ?1 AND surface IN ('chat','stillfail','ember') ORDER BY id ASC LIMIT 1", [base_codec::json_str(key)])? {
+        let tid = int_column(tr, "id")
+        let done_with = t.first(HANDOFF_DONE_WITH, [base_codec::json_str(key), sql_db::int64_to_json(tid)])?.is_some()
+        if !done_with {
+          let mut person_n = 0L
+          let mut person_at = 0L
+          if let Some(nr) = t.first("SELECT n, at FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind = 'person' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid)])? {
+            person_n = int_column(nr, "n")
+            person_at = int_column(nr, "at")
+          }
+          let mut letter_n = 0L
+          let mut letter_at = 0L
+          if let Some(lr) = t.first(
+            "SELECT n, at FROM letters WHERE thread = ?1 AND CASE WHEN json_valid(letter) THEN json_extract(letter, '$.way') END = 'in' ORDER BY n DESC LIMIT 1",
+            [sql_db::int64_to_json(tid)],
+          )? {
+            letter_n = int_column(lr, "n")
+            letter_at = int_column(lr, "at")
+          }
+          if letter_n > 0L && (person_n == 0L || letter_at >= person_at) {
+            let answered = t.first("SELECT 1 FROM entries WHERE thread = ?1 AND at > ?2 AND kind = 'message' AND author_kind = 'agent' LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(letter_at)])?.is_some()
+            if !answered {
+              let n = t.run("INSERT OR REPLACE INTO letter_deliveries(thread, n, session, delivered_at) VALUES(?1, ?2, ?3, NULL)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(letter_n), base_codec::json_str(key)])?
+              if n > 0 { woke = true }
+            }
+          } else if person_n > 0L {
+            let answered = t.first("SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND author_kind = 'agent' LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(person_n)])?.is_some()
+            if !answered {
+              let n = t.run("INSERT OR REPLACE INTO deliveries(thread, n, session, delivered_at) SELECT ?1, ?2, ?3, NULL WHERE NOT EXISTS(SELECT 1 FROM deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3 AND delivered_at < 0)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(person_n), base_codec::json_str(key)])?
+              if n > 0 { woke = true }
+            }
+          }
+        }
+      }
+    }
+    Ok(false)
+  })?
+  if dup {
+    return Ok((base_codec::json_obj([("ok", base_codec::json_bool(true)), ("duplicate", base_codec::json_bool(true)), ("dataDir", base_codec::json_str(data))]), false))
+  }
+  Ok((base_codec::json_obj([("ok", base_codec::json_bool(true)), ("dataDir", base_codec::json_str(data))]), woke))
+}

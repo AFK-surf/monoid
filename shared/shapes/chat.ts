@@ -488,6 +488,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["fit", "String", { doc: "Suitability ranking: ready | compatible | unknown | other." }],
     ["profile", opt("String"), { doc: "Its account that takes the chat best, whose quota is read again as the station is offered (`profile.quota`). Absent when its accounts are not known." }],
     ["left", opt("i64"), { client: opt("I54"), doc: "How much of that account's quota is left for the chat's model, in whole percent. Absent when not known." }],
+    ["handoffActiveJobs", opt("bool"), { doc: "True when the target station advertises `handoffActiveJobs`." }],
   ], { doc: "Candidate peer station for switching a stuck native chat." }),
   ChatSwitchLocalAccount: struct([
     ["id", "String", { doc: "Local profile id on the current station." }],
@@ -507,6 +508,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["resetAtSource", opt("String"), { doc: "Source of resetAt (upstream | quota). Absent when resetAt is absent." }],
     ["retryAt", opt("i64"), { client: opt("I54"), doc: "Actual next automatic retry timestamp (ms) when a waiting timer is armed. Absent otherwise." }],
     ["activeJobs", opt("TurnActiveJobs"), { doc: "Active background jobs/schedules summary on the source station. Absent when 0 or on older stations." }],
+    ["activeJobsHandoff", opt("bool"), { doc: "True when the source station advertises `handoffActiveJobs`." }],
     ["localAccounts", opt(vec("ChatSwitchLocalAccount")), { doc: "Usable local accounts on the current station within the same billing scope (best-fit first, then most quota left). Absent on older stations." }],
     ["ownRecovered", opt("bool"), { doc: "True when the session's current account is freshly verified usable again." }],
     ["profilePinned", opt("bool"), { doc: "True when the session is currently pinned to its profile." }],

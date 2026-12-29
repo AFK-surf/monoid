@@ -89,6 +89,17 @@ fn moved_ms(answer : base_codec::Json, name : String) -> Int64 {
 // What is next for what chat `key` left here at `left_at`, by what its station said; it is asked where that is not known,
 // and told what the worker's look found.
 fn Remoting::moved_next(self : Remoting, key : String, left_at : Int64, ws : String, age : Int64, now : Int64, look : MovedLook) -> MovedNext {
+  // Never clear or send `<files-left>` while active jobs (including paused schedules / port services) or
+  // unacked outbound left-job notices remain on this station (fail-closed on SQL error).
+  match session_active_jobs_summary(self.db, key, jobs=Some(self.jobs)) {
+    Ok(sum) if sum.has_any() => return MovedNext::Wait(false)
+    Err(_) => return MovedNext::Wait(false)
+    Ok(_) => ()
+  }
+  match has_unacked_left_job_notices(self.db, key) {
+    Ok(true) | Err(_) => return MovedNext::Wait(false)
+    Ok(false) => ()
+  }
   let say = match look {
     NotYet => match self.moved_words.get(key) {
       Some(word) => {

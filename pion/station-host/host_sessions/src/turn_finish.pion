@@ -132,6 +132,38 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     }
   }
   if keep_running { return Ok(None) }
+  let decl_core = text_column(row, "declared")
+  let detail_str = match detail { Str(s) => s; _ => text_column(row, "need") }
+  let remote_settle : Option[(String, String)] = match error {
+    Some(em) => Some(("failed", em))
+    None if status == "failed" || status == "aborted" => Some(("failed", detail_str))
+    None => if decl_core != "" {
+      Some((if decl_core == "all_done" || decl_core == "final" { "changed" } else { "ok" }, text_column(row, "need")))
+    } else {
+      None
+    }
+  }
+  match remote_settle {
+    Some((remote_outcome, remote_detail)) => {
+      let has_bound = match db.has_schema("table", "remote_schedule_runs") {
+        Ok(true) => match db.first(
+          "SELECT 1 FROM remote_schedule_runs WHERE turn_id = ?1 AND settled = 0 AND ended_at IS NULL LIMIT 1",
+          [base_codec::json_str(turn)],
+        ) {
+          Ok(Some(_)) => true
+          _ => false
+        }
+        _ => false
+      }
+      if has_bound {
+        let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+          let _ = mark_remote_schedule_runs_ended_in_tx(t, turn, remote_outcome, remote_detail, now_ms)?
+          Ok(())
+        })
+      }
+    }
+    None => ()
+  }
   Ok(Some(row))
 }
 
