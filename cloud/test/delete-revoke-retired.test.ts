@@ -127,6 +127,13 @@ function makeEnv(options: {
       options.events.push(`deleteAccount:${sub}`);
       return { appleTokens: options.appleTokens ?? [] };
     },
+    billingDeleteContext: async (sub: string) => ({
+      sub,
+      userEnv: null,
+      effectiveEnv: "live" as const,
+      customers: [],
+      pending: [],
+    }),
     deleteWorkspace: async (sub: string, ws: string) => {
       options.events.push(`deleteWorkspace:${sub}:${ws}`);
     },

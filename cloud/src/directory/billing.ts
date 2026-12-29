@@ -198,14 +198,15 @@ export class DirectoryBilling {
     return row && isBillingEnv(row.billing_env) ? row.billing_env : null;
   }
 
-  /** Whether `sub` currently holds an unexpired checkout creation lease (`state = 'creating'`). */
-  hasCreatingCheckout(sub: string, env?: BillingEnv): boolean {
+  /** Whether `sub` currently holds any unexpired pending checkout (`state = 'creating'` or `'open'`). */
+  hasUnexpiredPendingCheckout(sub: string, env?: BillingEnv): boolean {
     const now = nowSeconds();
+    this.#pruneExpiredPendingTx(now);
     if (env) {
       return Boolean(
         this.#db.one(
           `SELECT 1 AS x FROM billing_pending_checkouts
-           WHERE sub = ? AND env = ? AND state = 'creating' AND expires_at > ?
+           WHERE sub = ? AND env = ? AND expires_at > ?
            LIMIT 1`,
           sub,
           env,
@@ -217,7 +218,7 @@ export class DirectoryBilling {
     return Boolean(
       this.#db.one(
         `SELECT 1 AS x FROM billing_pending_checkouts
-         WHERE sub = ? AND (env = 'live' OR env = ?) AND state = 'creating' AND expires_at > ?
+         WHERE sub = ? AND (env = 'live' OR env = ?) AND expires_at > ?
          LIMIT 1`,
         sub,
         target,
@@ -260,7 +261,8 @@ export class DirectoryBilling {
     if (env !== null && !isBillingEnv(env)) return fail(400, "invalid_billing_env");
     const billingEnv: BillingEnv | null = env === null ? null : (env as BillingEnv);
     if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
-    if (billingEnv === "test" && this.hasBlockingSubscription(sub, "live")) {
+    const nextEnv = billingEnv ?? defaultBillingEnv(this.#db.env);
+    if (nextEnv !== "live" && (this.hasBlockingSubscription(sub, "live") || this.hasUnexpiredPendingCheckout(sub, "live"))) {
       return fail(409, "active_subscription");
     }
     this.#db.run("UPDATE users SET billing_env = ? WHERE sub = ?", billingEnv, sub);
@@ -282,6 +284,7 @@ export class DirectoryBilling {
   setCustomer(sub: string, env: BillingEnv, customerId: string): string {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
       const existing = this.#db.one("SELECT customer_id FROM billing_customers WHERE sub = ? AND env = ?", sub, env);
       if (typeof existing?.customer_id === "string") return existing.customer_id;
       const owner = this.#db.one("SELECT sub FROM billing_customers WHERE env = ? AND customer_id = ?", env, customerId);
@@ -301,6 +304,7 @@ export class DirectoryBilling {
   pendingCheckout(sub: string, env: BillingEnv): PendingCheckoutView | null {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
       this.#pruneExpiredPendingTx(now);
       const row = this.#db.one(
         `SELECT sub, env, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id
@@ -327,6 +331,7 @@ export class DirectoryBilling {
   ): ReserveCheckoutResult {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync((): ReserveCheckoutResult => {
+      if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
       this.#pruneExpiredPendingTx(now);
       if (this.hasBlockingSubscription(sub, env)) return fail(409, "already_subscribed");
       const existing = this.#db.one(
@@ -370,6 +375,7 @@ export class DirectoryBilling {
   ): boolean {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
       this.#pruneExpiredPendingTx(now);
       const current = this.#db.one(
         `SELECT 1 AS x FROM billing_pending_checkouts
@@ -696,12 +702,11 @@ export class DirectoryBilling {
       externalOrDirectSub,
     );
     if (row) return false;
-    const creating = this.#db.one(
+    const pending = this.#db.one(
       `SELECT 1 AS x
        FROM billing_pending_checkouts pc
        JOIN users u ON u.sub = pc.sub
-       WHERE pc.state = 'creating'
-         AND pc.expires_at > ?
+       WHERE pc.expires_at > ?
          AND (pc.env = 'live' OR pc.env = COALESCE(u.billing_env, ?))
          AND u.sub IN (
            SELECT sub FROM users WHERE sub = ?
@@ -714,6 +719,6 @@ export class DirectoryBilling {
       externalOrDirectSub,
       externalOrDirectSub,
     );
-    return !creating;
+    return !pending;
   }
 }

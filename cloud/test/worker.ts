@@ -1182,6 +1182,20 @@ export class Directory extends ProductionDirectory {
       await outcome(() => this.revokeProvisionKey(sub, workspace, "none", true, "test", true)),
     ];
   }
+  /** Calls billing/delete methods inside the DO so tests receive the real `DirectoryError` status/code
+   * instead of Miniflare 5's proxy bug that drops `MF-Op-Result-Type: Promise` when an RPC method throws. */
+  async billingCallOutcome(
+    method: "deleteAccount" | "billingReserveCheckout" | "billingSetCustomer",
+    args: unknown[],
+  ): Promise<{ ok: true } | { ok: false; status: number | null; error: string }> {
+    try {
+      await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args);
+      return { ok: true };
+    } catch (error) {
+      const e = error as { status?: number; code?: string; message?: string };
+      return { ok: false, status: typeof e.status === "number" ? e.status : null, error: e.code ?? e.message ?? String(error) };
+    }
+  }
   /** Starts an operator's `createProvisionKey` (`allowOperatorProvision`), then blocks `sub` or turns the workspace's
    * `operator_provision` off before `await digest` resolves. */
   async raceOperatorProvisionKey(sub: string, workspace: string, what: "block" | "off"): Promise<string> {

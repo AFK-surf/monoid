@@ -1871,7 +1871,26 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   const billingEnv = /^\/v1\/admin\/users\/([A-Za-z0-9_-]{1,128})\/billing-env$/.exec(path);
   if (billingEnv && method === "POST") {
     if (input.env !== null && input.env !== "test" && input.env !== "live") return reply({ error: "invalid_billing_env" }, 400);
-    return audited(env, by, "user.billing_env", `user:${billingEnv[1]!}`, input.env === null ? "default" : input.env, () => directory(() => dir.adminSetBillingEnv(billingEnv[1]!, input.env)));
+    const targetSub = billingEnv[1]!;
+    return audited(env, by, "user.billing_env", `user:${targetSub}`, input.env === null ? "default" : input.env, () =>
+      directory(async () => {
+        const config = parseStripeConfig(env);
+        const nextEnv = input.env ?? config?.default_env ?? "live";
+        if (nextEnv !== "live") {
+          const ctx = await readDirectory(env, (d) => d.billingDeleteContext(targetSub));
+          const liveCtx: BillingDeleteContext = {
+            ...ctx,
+            customers: ctx.customers.filter((c) => c.env === "live"),
+            pending: ctx.pending.filter((p) => p.env === "live"),
+          };
+          if (liveCtx.customers.length > 0 || liveCtx.pending.length > 0) {
+            const checked = await verifyBillingBeforeDelete(dir, config, liveCtx, "check");
+            if (checked.blocked) return fail(409, "active_subscription");
+          }
+        }
+        return dir.adminSetBillingEnv(targetSub, input.env);
+      }),
+    );
   }
   // Blocks an account (signs it out everywhere) or lets it back: { on: boolean }. Not the operator's own, nor ADMIN_EMAIL's
   // (with Access, others of the team operate the console too).

@@ -868,3 +868,60 @@ test("concurrent checkout mutex, creating lease blocks delete, missing STRIPE_CO
     await h2.close();
   }
 });
+
+test("R3: open pending checkout blocks deleteAccount/afkCanDelete, deleted user rejects billing writes, and leaving live env checks live state", async () => {
+  const h = await harness({ stripe: true });
+  try {
+    const admin = h.as(await h.login("alice"), "admin");
+    const bobTokens = await h.login("bob");
+    const bob = h.as(bobTokens);
+    const dir = (await h.object("DIRECTORY", "primary")) as any;
+
+    // 1. Unexpired 'open' pending checkout blocks deleteAccount & afkCanDelete even directly on DO.
+    await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" });
+    const delBlocked = await dir.billingCallOutcome("deleteAccount", [bobTokens.subject]);
+    assert.deepEqual({ ok: delBlocked.ok, status: delBlocked.status, error: delBlocked.error }, { ok: false, status: 409, error: "active_subscription" });
+    assert.equal(await dir.afkCanDelete(bobTokens.subject), false);
+
+    // 2. Open live checkout blocks switching user to test env.
+    assert.deepEqual(
+      await errOf(await admin("POST", `/v1/admin/users/${bobTokens.subject}/billing-env`, { env: "test" })),
+      [409, "active_subscription"],
+    );
+
+    // 3. Deleted user cannot reserve checkout or bind a Stripe customer.
+    const carolTokens = await h.login("carol");
+    const carol = h.as(carolTokens);
+    assert.deepEqual(await (await carol("DELETE", "/v1/me")).json(), { deleted: true });
+    const reserveDeleted = await dir.billingCallOutcome("billingReserveCheckout", [carolTokens.subject, "live", "month"]);
+    assert.deepEqual({ ok: reserveDeleted.ok, status: reserveDeleted.status, error: reserveDeleted.error }, { ok: false, status: 404, error: "user_not_found" });
+    const customerDeleted = await dir.billingCallOutcome("billingSetCustomer", [carolTokens.subject, "live", "cus_ghost_1"]);
+    assert.deepEqual({ ok: customerDeleted.ok, status: customerDeleted.status, error: customerDeleted.error }, { ok: false, status: 404, error: "user_not_found" });
+  } finally {
+    await h.close();
+  }
+
+  // 4. default_env === "test": active live subscription blocks clearing billing_env to null (falls back to test).
+  const hTestDefault = await harness({ stripe: { defaultEnv: "test" } });
+  try {
+    const admin = hTestDefault.as(await hTestDefault.login("alice"), "admin");
+    const daveTokens = await hTestDefault.login("dave");
+    const dave = hTestDefault.as(daveTokens);
+    assert.equal((await admin("POST", `/v1/admin/users/${daveTokens.subject}/billing-env`, { env: "live" })).status, 200);
+    const checkout = (await (await dave("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    hTestDefault.stripe!.completeCheckout("live", checkout.session_id);
+    // Unsynced payment on live still blocks clearing back to default test env.
+    assert.deepEqual(
+      await errOf(await admin("POST", `/v1/admin/users/${daveTokens.subject}/billing-env`, { env: null })),
+      [409, "active_subscription"],
+    );
+    // Once synced, active live subscription also blocks clearing back to default test env.
+    await dave("POST", "/v1/billing/sync", { session_id: checkout.session_id });
+    assert.deepEqual(
+      await errOf(await admin("POST", `/v1/admin/users/${daveTokens.subject}/billing-env`, { env: null })),
+      [409, "active_subscription"],
+    );
+  } finally {
+    await hTestDefault.close();
+  }
+});

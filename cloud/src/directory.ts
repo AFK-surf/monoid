@@ -130,7 +130,7 @@ export class CoreDirectory extends DurableObject<Env> {
       accountCaps: (sub, admin) => this.#workspaces.accountCaps(sub, admin),
       hasActiveSubscription: (sub) => this.#billing.hasActiveSubscription(sub),
       hasBlockingSubscription: (sub) => this.#billing.hasBlockingSubscription(sub),
-      hasCreatingCheckout: (sub) => this.#billing.hasCreatingCheckout(sub),
+      hasUnexpiredPendingCheckout: (sub) => this.#billing.hasUnexpiredPendingCheckout(sub),
       activeSubscriptionSubs: (subs) => this.#billing.activeSubscriptionSubs(subs),
       deleteUserBillingTx: (sub) => this.#billing.deleteUserBillingTx(sub),
       activateReferral: (invitee, station) => this.#referrals.activate(invitee, station),
@@ -857,8 +857,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#billing.hasBlockingSubscription(sub, env);
   }
 
-  hasCreatingCheckout(sub: string, env?: BillingEnv): boolean {
-    return this.#billing.hasCreatingCheckout(sub, env);
+  hasUnexpiredPendingCheckout(sub: string, env?: BillingEnv): boolean {
+    return this.#billing.hasUnexpiredPendingCheckout(sub, env);
   }
 
   billingSubscriptionVersion(env: BillingEnv, subscriptionId: string): number {
