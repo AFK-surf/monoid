@@ -7,15 +7,16 @@
 import "plugin_proto" as proto
 import "plugin_sdk" as sdk
 
-pub let GROUP_BY : String = "groupBy"
-pub let SHOW_EMPTY : String = "showEmpty"
-pub let SCOPE : String = "scope"
-pub let UNREAD_ONLY : String = "unreadOnly"
-pub let NEXT_CURSOR : String = "nextCursor"
-pub let AT_START : String = "atStart"
-pub let LOCALE : String = "locale"
-pub let COL_OFFSETS : String = "colOffsets"
-pub let FOCUS_COL : String = "focusCol"
+pub let GROUP_BY : String = "__kb_groupBy"
+pub let SHOW_EMPTY : String = "__kb_showEmpty"
+pub let SCOPE : String = "__kb_scope"
+pub let UNREAD_ONLY : String = "__kb_unreadOnly"
+pub let NEXT_CURSOR : String = "__kb_nextCursor"
+pub let AT_START : String = "__kb_atStart"
+pub let LOCALE : String = "__kb_locale"
+pub let COL_OFFSETS : String = "__kb_colOffsets"
+pub let FOCUS_COL : String = "__kb_focusCol"
+pub let RESET_BANNER : String = "__kb_resetBanner"
 pub let MAX_WINDOW_CHATS : Int = proto::CHAT_LIST_WINDOW_MAX_CHATS
 pub let MAX_COLUMNS : Int = proto::CHAT_LIST_MAX_COLUMNS
 pub let MAX_KEYS_PER_COLUMN : Int = proto::CHAT_LIST_MAX_KEYS_PER_COLUMN
@@ -185,6 +186,12 @@ fn tr(lang : String, key : String) -> String {
     ("ko", "col.more") => "더 보기"
     (_, "col.more") => "More"
 
+    ("zh", "empty.none") => "暂无符合条件的对话"
+    ("zh-TW", "empty.none") => "暫無符合條件的對話"
+    ("ja", "empty.none") => "一致するチャットはありません"
+    ("ko", "empty.none") => "일치하는 대화가 없습니다"
+    (_, "empty.none") => "No matching chats"
+
     _ => key
   }
 }
@@ -297,29 +304,21 @@ fn chat_section(keys : Array[String]) -> proto::Json {
   ])
 }
 
-fn arr_contains(xs : Array[String], target : String) -> Bool {
-  for x in xs {
-    if x == target {
-      return true
-    }
-  }
-  false
-}
-
-fn push_unique(xs : Array[String], key : String) -> Unit {
-  if !arr_contains(xs, key) {
+fn push_unique_last(xs : Array[String], key : String) -> Unit {
+  let n = xs.length()
+  if n == 0 || xs[n - 1] != key {
     xs.push(key)
   }
 }
 
-fn dict_strings(data : proto::Json, field : String) -> Array[String] {
-  let out : Array[String] = []
+fn dict_string_entries(data : proto::Json, field : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
   match proto::jget(data, field) {
     Some(proto::Json::Arr(xs)) => {
       for x in xs {
         match x {
-          proto::Json::Str(s) => out.push(s)
-          _ => out.push("")
+          proto::Json::Str(s) => out.push((s, s))
+          _ => out.push(("", ""))
         }
       }
     }
@@ -328,17 +327,76 @@ fn dict_strings(data : proto::Json, field : String) -> Array[String] {
   out
 }
 
-fn dict_names(data : proto::Json, field : String, key_field : String) -> Array[String] {
-  let out : Array[String] = []
+fn dict_named_entries(data : proto::Json, field : String, key_field : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
   match proto::jget(data, field) {
     Some(proto::Json::Arr(xs)) => {
       for x in xs {
         let name = proto::jstr_or(x, "name", "")
         let id = proto::jstr_or(x, key_field, "")
-        out.push(if name.length() > 0 { name } else { id })
+        let label = if name.length() > 0 { name } else { id }
+        let stable_id = if id.length() > 0 { id } else { label }
+        out.push((stable_id, label))
       }
     }
     _ => ()
+  }
+  out
+}
+
+fn hex_nibble(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  digits.slice(n, n + 1)
+}
+
+fn hex_encode(s : String) -> String {
+  let mut out = ""
+  for i = 0; i < s.length(); i = i + 1 {
+    let ch = s[i]
+    out = out + hex_nibble((ch / 4096) % 16) + hex_nibble((ch / 256) % 16) + hex_nibble((ch / 16) % 16) + hex_nibble(ch % 16)
+  }
+  out
+}
+
+fn safe_col_id(prefix : String, raw : String, fallback_idx : Int) -> String {
+  if raw.length() == 0 {
+    return prefix + "_idx_" + fallback_idx.to_string()
+  }
+  prefix + "_k_" + hex_encode(raw)
+}
+
+fn dedup_chats(chats : Array[proto::Json]) -> Array[proto::Json] {
+  // Open-addressing hash table (512 slots > 3x MAX_WINDOW_CHATS) for O(1) snapshot key dedup.
+  let cap = 512
+  let slots : Array[String] = Array::make(cap, "")
+  let out : Array[proto::Json] = []
+  let mut seen = 0
+  for c in chats {
+    if seen >= MAX_WINDOW_CHATS { break }
+    seen = seen + 1
+    let key = proto::jstr_or(c, "k", "")
+    if key.length() == 0 { continue }
+    let mut h = 0x811C9DC5
+    for i = 0; i < key.length(); i = i + 1 {
+      h = (h * 16777619) ^ key[i]
+    }
+    let mut idx = h & (cap - 1)
+    let mut dup = false
+    for _step = 0; _step < cap; _step = _step + 1 {
+      let cur = slots[idx]
+      if cur.length() == 0 {
+        slots[idx] = key
+        break
+      }
+      if cur == key {
+        dup = true
+        break
+      }
+      idx = (idx + 1) & (cap - 1)
+    }
+    if !dup {
+      out.push(c)
+    }
   }
   out
 }
@@ -450,15 +508,15 @@ fn state_columns_raw(chats : Array[proto::Json], show_empty : Bool, lang : Strin
     if key.length() == 0 { continue }
     let st = proto::jstr_or(c, "st", "done")
     if st == "need_human" {
-      push_unique(need, key)
+      push_unique_last(need, key)
     } else if st == "working" {
-      push_unique(working, key)
+      push_unique_last(working, key)
     } else if st == "waiting" {
-      push_unique(waiting, key)
+      push_unique_last(waiting, key)
     } else if st == "watching" {
-      push_unique(watching, key)
+      push_unique_last(watching, key)
     } else {
-      push_unique(done, key)
+      push_unique_last(done, key)
     }
   }
   let defs : Array[(String, String, Array[String])] = [
@@ -479,7 +537,7 @@ fn state_columns_raw(chats : Array[proto::Json], show_empty : Bool, lang : Strin
 
 fn grouped_columns_raw(
   chats : Array[proto::Json],
-  labels : Array[String],
+  entries : Array[(String, String)],
   field : String,
   multi : Bool,
   empty_title : String,
@@ -487,6 +545,8 @@ fn grouped_columns_raw(
   prefix : String,
 ) -> Array[(String, String, Array[String])] {
   // Bucket indices: 0..n-1 map to dictionary indices (up to MAX_COLUMNS-2 when overflow exists).
+  // Chats in a window have unique keys and are processed one at a time, so O(1) tail deduplication
+  // (`push_unique_last`) deduplicates repeated tags/people and `Other` overflow per chat without O(N^2) scans.
   let max_named = MAX_COLUMNS - 2
   let bucket_ids : Array[Int] = []
   let bucket_keys : Array[Array[String]] = []
@@ -494,8 +554,8 @@ fn grouped_columns_raw(
   let un_keys : Array[String] = []
 
   let add_to_idx = fn(idx : Int, key : String) {
-    if idx < 0 || idx >= labels.length() {
-      push_unique(un_keys, key)
+    if idx < 0 || idx >= entries.length() {
+      push_unique_last(un_keys, key)
       return
     }
     let mut found = -1
@@ -506,12 +566,12 @@ fn grouped_columns_raw(
       }
     }
     if found >= 0 {
-      push_unique(bucket_keys[found], key)
+      push_unique_last(bucket_keys[found], key)
     } else if bucket_ids.length() < max_named {
       bucket_ids.push(idx)
       bucket_keys.push([key])
     } else {
-      push_unique(overflow_keys, key)
+      push_unique_last(overflow_keys, key)
     }
   }
 
@@ -549,14 +609,15 @@ fn grouped_columns_raw(
   let out : Array[(String, String, Array[String])] = []
   for i = 0; i < bucket_ids.length(); i = i + 1 {
     let idx = bucket_ids[i]
-    let title = if idx >= 0 && idx < labels.length() && labels[idx].length() > 0 { labels[idx] } else { empty_title }
-    out.push((prefix + "_" + idx.to_string(), title, bucket_keys[i]))
+    let (stable_id, label) = if idx >= 0 && idx < entries.length() { entries[idx] } else { ("", "") }
+    let title = if label.length() > 0 { label } else { empty_title }
+    out.push((safe_col_id(prefix, stable_id, idx), title, bucket_keys[i]))
   }
   if overflow_keys.length() > 0 {
-    out.push((prefix + "_other", other_title, overflow_keys))
+    out.push((prefix + "_sys_other", other_title, overflow_keys))
   }
   if un_keys.length() > 0 {
-    out.push((prefix + "_none", empty_title, un_keys))
+    out.push((prefix + "_sys_none", empty_title, un_keys))
   }
   out
 }
@@ -578,16 +639,24 @@ fn build_query(chat_scope : String, unread_only : Bool, cursor : String) -> prot
   proto::Json::Obj(fields)
 }
 
+fn reset_banner_of(state : proto::Json) -> Bool {
+  match proto::jget(state, RESET_BANNER) {
+    Some(proto::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
 fn render_tree(state : proto::Json, data : proto::Json, lang : String) -> (proto::Json, String, Bool) {
   let group_by = group_by_of(state)
   let show_empty = show_empty_of(state)
   let chat_scope = scope_of(state)
   let unread_only = unread_only_of(state)
   let at_start = at_start_of(state)
-  let chats = match proto::jget(data, "chats") {
+  let raw_chats = match proto::jget(data, "chats") {
     Some(proto::Json::Arr(xs)) => xs
     _ => []
   }
+  let chats = dedup_chats(raw_chats)
   let page = proto::jget(data, "page").unwrap_or(proto::Json::Null)
   let total = proto::jint_or(page, "total", chats.length().to_int64()).to_int()
   let truncated = match proto::jget(page, "truncated") {
@@ -599,18 +668,22 @@ fn render_tree(state : proto::Json, data : proto::Json, lang : String) -> (proto
     Some(proto::Json::Bool(b)) => b
     _ => false
   }
+  let show_reset_banner = reset || reset_banner_of(state)
   let next_cursor = if truncated && cursor.length() > 0 { cursor } else { "" }
 
   let raw_cols = if group_by == "station" {
-    grouped_columns_raw(chats, dict_names(data, "stations", "id"), "s", false, tr(lang, "fallback.station"), tr(lang, "fallback.other"), "st")
+    grouped_columns_raw(chats, dict_named_entries(data, "stations", "id"), "s", false, tr(lang, "fallback.station"), tr(lang, "fallback.other"), "st")
   } else if group_by == "person" {
-    grouped_columns_raw(chats, dict_names(data, "people", "id"), "p", true, tr(lang, "fallback.person"), tr(lang, "fallback.other"), "pe")
+    grouped_columns_raw(chats, dict_named_entries(data, "people", "id"), "p", true, tr(lang, "fallback.person"), tr(lang, "fallback.other"), "pe")
   } else if group_by == "tag" {
-    grouped_columns_raw(chats, dict_strings(data, "tags"), "t", true, tr(lang, "fallback.tag"), tr(lang, "fallback.other"), "tg")
+    grouped_columns_raw(chats, dict_string_entries(data, "tags"), "t", true, tr(lang, "fallback.tag"), tr(lang, "fallback.other"), "tg")
   } else {
     state_columns_raw(chats, show_empty, lang)
   }
-  let cols = emit_columns(raw_cols, state, lang)
+  // When `page.reset == true`, render this frame with cleared column offsets/focus immediately so stale
+  // `Showing 41-68` never appears alongside "List refreshed from start".
+  let col_state = if reset { proto::obj([]) } else { state }
+  let cols = emit_columns(raw_cols, col_state, lang)
 
   let v_of = fn(g : String) { if group_by == g { "primary" } else { "secondary" } }
   let controls : Array[proto::Json] = [
@@ -631,17 +704,21 @@ fn render_tree(state : proto::Json, data : proto::Json, lang : String) -> (proto
     ("wrap", proto::Json::Bool(true)),
     ("children", proto::Json::Arr(controls)),
   ])
-  let body_children : Array[proto::Json] = [
-    header,
-    proto::obj([
-      ("type", proto::js("lanes")),
-      ("columns", proto::Json::Arr(cols)),
-    ]),
-  ]
+  let body_children : Array[proto::Json] = [header]
+  if cols.length() == 0 {
+    body_children.push(caption_text(tr(lang, "empty.none")))
+  } else {
+    body_children.push(
+      proto::obj([
+        ("type", proto::js("lanes")),
+        ("columns", proto::Json::Arr(cols)),
+      ]),
+    )
+  }
   let show_first = !at_start && !reset
-  if next_cursor.length() > 0 || show_first || reset {
+  if next_cursor.length() > 0 || show_first || show_reset_banner {
     let footer : Array[proto::Json] = [caption_text(tr_loaded(lang, chats.length(), total))]
-    if reset {
+    if show_reset_banner {
       footer.push(caption_text(tr(lang, "page.reset")))
     }
     if show_first {
@@ -729,7 +806,7 @@ fn with_col_offset(st : proto::Json, col_id : String, off : Int) -> proto::Json 
 
 fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
   let state = proto::jget(ctx.request, "state").unwrap_or(proto::Json::Null)
-  let lang = norm_locale(proto::jstr_or(ctx.request, LOCALE, proto::jstr_or(state, LOCALE, "en")))
+  let lang = norm_locale(proto::jstr_or(ctx.request, "locale", locale_of(state)))
   let group_by = group_by_of(state)
   let show_empty = show_empty_of(state)
   let chat_scope = scope_of(state)
@@ -747,8 +824,13 @@ fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
       (AT_START, proto::Json::Bool(true)),
       (COL_OFFSETS, proto::obj([])),
       (FOCUS_COL, proto::js("")),
+      (RESET_BANNER, proto::Json::Bool(false)),
     ]),
   )
+  // Re-sync persisted filter selections (e.g. Mine / Unread) after reload or stop/re-init.
+  if chat_scope != "all" || unread_only {
+    fx.ui_query(build_query(chat_scope, unread_only, ""))
+  }
   fx.ui_tree(tree)
   fx.finish()
 }
@@ -756,21 +838,23 @@ fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
 fn on_data(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   ignore(ctx)
   let state = proto::jget(req, "state").unwrap_or(proto::Json::Null)
-  let lang = locale_of(state)
+  let lang = norm_locale(proto::jstr_or(req, "locale", locale_of(state)))
   let (tree, next_cursor, reset) = render_tree(state, req, lang)
   let fx = sdk::effects()
   fx.ui_tree(tree)
   if reset {
     fx.ui_patch(
       proto::obj([
+        (LOCALE, proto::js(lang)),
         (NEXT_CURSOR, proto::js(next_cursor)),
         (AT_START, proto::Json::Bool(true)),
         (COL_OFFSETS, proto::obj([])),
         (FOCUS_COL, proto::js("")),
+        (RESET_BANNER, proto::Json::Bool(true)),
       ]),
     )
   } else {
-    fx.ui_patch(proto::obj([(NEXT_CURSOR, proto::js(next_cursor))]))
+    fx.ui_patch(proto::obj([(LOCALE, proto::js(lang)), (NEXT_CURSOR, proto::js(next_cursor))]))
   }
   fx.finish()
 }
@@ -782,41 +866,41 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
   let fx = sdk::effects()
   if id == "group_state" || id == "group_station" || id == "group_person" || id == "group_tag" {
     let g = if id == "group_station" { "station" } else if id == "group_person" { "person" } else if id == "group_tag" { "tag" } else { "state" }
-    fx.ui_patch(proto::obj([(GROUP_BY, proto::js(g)), (COL_OFFSETS, proto::obj([])), (FOCUS_COL, proto::js(""))]))
+    fx.ui_patch(proto::obj([(GROUP_BY, proto::js(g)), (COL_OFFSETS, proto::obj([])), (FOCUS_COL, proto::js("")), (RESET_BANNER, proto::Json::Bool(false))]))
     return fx.finish()
   }
   if id == "toggle_empty" {
-    fx.ui_patch(proto::obj([(SHOW_EMPTY, proto::Json::Bool(!show_empty_of(st)))]))
+    fx.ui_patch(proto::obj([(SHOW_EMPTY, proto::Json::Bool(!show_empty_of(st))), (RESET_BANNER, proto::Json::Bool(false))]))
     return fx.finish()
   }
   if id == "toggle_scope" {
     let next = if scope_of(st) == "mine" { "all" } else { "mine" }
-    fx.ui_patch(proto::obj([(SCOPE, proto::js(next)), (NEXT_CURSOR, proto::js("")), (AT_START, proto::Json::Bool(true)), (COL_OFFSETS, proto::obj([])), (FOCUS_COL, proto::js(""))]))
+    fx.ui_patch(proto::obj([(SCOPE, proto::js(next)), (NEXT_CURSOR, proto::js("")), (AT_START, proto::Json::Bool(true)), (COL_OFFSETS, proto::obj([])), (FOCUS_COL, proto::js("")), (RESET_BANNER, proto::Json::Bool(false))]))
     fx.ui_query(build_query(next, unread_only_of(st), ""))
     return fx.finish()
   }
   if id == "toggle_unread" {
     let next = !unread_only_of(st)
-    fx.ui_patch(proto::obj([(UNREAD_ONLY, proto::Json::Bool(next)), (NEXT_CURSOR, proto::js("")), (AT_START, proto::Json::Bool(true)), (COL_OFFSETS, proto::obj([])), (FOCUS_COL, proto::js(""))]))
+    fx.ui_patch(proto::obj([(UNREAD_ONLY, proto::Json::Bool(next)), (NEXT_CURSOR, proto::js("")), (AT_START, proto::Json::Bool(true)), (COL_OFFSETS, proto::obj([])), (FOCUS_COL, proto::js("")), (RESET_BANNER, proto::Json::Bool(false))]))
     fx.ui_query(build_query(scope_of(st), next, ""))
     return fx.finish()
   }
   if id == "load_more" {
     let cur = proto::jstr_or(st, NEXT_CURSOR, "")
     if cur.length() > 0 {
-      fx.ui_patch(proto::obj([(AT_START, proto::Json::Bool(false)), (COL_OFFSETS, proto::obj([])), (FOCUS_COL, proto::js(""))]))
+      fx.ui_patch(proto::obj([(AT_START, proto::Json::Bool(false)), (COL_OFFSETS, proto::obj([])), (FOCUS_COL, proto::js("")), (RESET_BANNER, proto::Json::Bool(false))]))
       fx.ui_query(build_query(scope_of(st), unread_only_of(st), cur))
     }
     return fx.finish()
   }
   if id == "first_page" {
-    fx.ui_patch(proto::obj([(NEXT_CURSOR, proto::js("")), (AT_START, proto::Json::Bool(true)), (COL_OFFSETS, proto::obj([])), (FOCUS_COL, proto::js(""))]))
+    fx.ui_patch(proto::obj([(NEXT_CURSOR, proto::js("")), (AT_START, proto::Json::Bool(true)), (COL_OFFSETS, proto::obj([])), (FOCUS_COL, proto::js("")), (RESET_BANNER, proto::Json::Bool(false))]))
     fx.ui_query(build_query(scope_of(st), unread_only_of(st), ""))
     return fx.finish()
   }
   match parse_col_page(id) {
     Some((col_id, off)) => {
-      fx.ui_patch(proto::obj([(COL_OFFSETS, with_col_offset(st, col_id, off)), (FOCUS_COL, proto::js(col_id))]))
+      fx.ui_patch(proto::obj([(COL_OFFSETS, with_col_offset(st, col_id, off)), (FOCUS_COL, proto::js(col_id)), (RESET_BANNER, proto::Json::Bool(false))]))
       return fx.finish()
     }
     None => ()

@@ -428,11 +428,13 @@ fn plugin_view_cancel_auth_lookups(v : PluginView) -> Unit {
   }
 }
 
-fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = false) -> Unit {
+fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = false, clear_query~ : Bool = true) -> Unit {
   plugin_view_cancel_auth_lookups(v)
   v.selected_chat.set("")
   v.last_data_sig = ""
-  v.data_query = proto::obj([])
+  if clear_query {
+    v.data_query = proto::obj([])
+  }
   v.data_topic_failed = false
   v.store.active_lane.set("")
   v.host_rows.clear()
@@ -523,7 +525,9 @@ pub fn plugin_view_left(v : PluginView) -> Unit {
   v.mounts -= 1
   v.left = v.mounts <= 0
   if v.mounts <= 0 {
-    plugin_view_reset_chat_list_state(v, clear_callbacks=true)
+    // Preserve `v.data_query` alongside `v.store` across unmount/re-mount so active filters/paging
+    // stay in sync with the host's `chatListPluginData` query when the user re-enters the view.
+    plugin_view_reset_chat_list_state(v, clear_callbacks=true, clear_query=false)
     if v.inst is Some(_) {
       plugin_view_drop(v)
       v.released = v.bytes is Some(_)

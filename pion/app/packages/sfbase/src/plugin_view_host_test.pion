@@ -583,3 +583,53 @@ test "plugin view: an answer told again as too large goes on from the step it ca
   pvt_must(pv_go(v, c, proto::OP_ASYNC_COMPLETE, "{}") is Err(_) && c.results[0] is proto::AsyncResult::Failed(_, "http_too_large", _), "told once more")
   pvt_must(c.steps > 3L && c.steps < 30L, "steps counted twice: " + c.steps.to_string())
 }
+
+test "plugin view: plugin_view_left preserves chat_list data_query across re-mount while stop clears it, and reset strips stale cursor" {
+  plugin_views_clear()
+  let (v, _) = pvt_view("ws-q-keep", "")
+  v.mounts = 1
+  v.data_query = proto::obj([
+    ("scope", proto::js("mine")),
+    ("unread", proto::Json::Bool(true)),
+    ("cursor", proto::js("c1:old:154:71")),
+  ])
+  plugin_view_left(v)
+  pvt_must(proto::jstr_or(v.data_query, "scope", "") == "mine" && proto::jstr_or(v.data_query, "cursor", "") == "c1:old:154:71", "data_query preserved across plugin_view_left")
+  match pv_query_clear_cursor(v.data_query) {
+    Some(cleaned) =>
+    pvt_must(proto::jstr_or(cleaned, "scope", "") == "mine" && proto::jstr_or(cleaned, "cursor", "") == "", "cursor stripped while keeping scope")
+    Option::None => panic("expected cursor to be stripped")
+  }
+  let reset_json = match codec::parse_json("{\"page\":{\"reset\":true}}") {
+    Ok(j) => j
+    Err(_) => panic("bad json")
+  }
+  match pv_clp_decode(reset_json) {
+    Ok(dec) => pvt_must(pv_fields_page_is_reset(dec.fields), "pv_fields_page_is_reset detects JSON reset=true")
+    Err(e) => panic("decode reset_json failed: " + e)
+  }
+  let typed_snap = core_bus::TypedChatListPluginDataView::{
+    stations: core_bus::Rows::of([]),
+    people: core_bus::Rows::of([]),
+    tags: core_bus::Rows::of([]),
+    folders: core_bus::Rows::of([]),
+    chats: core_bus::Rows::of([]),
+    page: core_bus::TypedClpPage::{ total: 68, truncated: false, cursor: Option::None, reset: Some(true) },
+    policy: core_bus::TypedClpPolicy::{ mineOnly: false, canWrite: true },
+    hostRows: Option::None,
+    qfp: Option::None,
+    snapVer: Option::None,
+    startOffset: Option::None,
+  }
+  let head = codec::Json::String("view 99")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(x) { if physical_equal(x, head) { Some(core_bus::TypedView::ChatListPluginData(typed_snap)) } else { Option::None } }
+  let decoded_typed = pv_clp_decode(head)
+  chats_typed_lookup.v = was
+  match decoded_typed {
+    Ok(dec) => pvt_must(pv_fields_page_is_reset(dec.fields), "pv_fields_page_is_reset detects typed view_mark head reset=true")
+    Err(e) => panic("decode typed_reset failed: " + e)
+  }
+  plugin_view_stop(v, "off")
+  pvt_must(proto::jstr_or(v.data_query, "scope", "") == "", "plugin_view_stop clears data_query")
+}
