@@ -1033,14 +1033,15 @@ fn fix_ui_config_into(w : collections::OrderedMap[String, codec::Json], mode : S
     Some(on) => w.set("features", on)
     Option::None => if fix_plugins_on(mode) { w.set("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::True)]))) }
   }
+  fix_device_into(w, mode)
   w
 }
 
 ///|
 /// The fixture's view of workspace `ws1` (`value`) as an org's where `fix_org` says it is: its org, each member in it by
 /// the org's rules (`source: iam`), each station the org's (`managed: org`).
-pub fn fix_org_workspace(value : Option[codec::Json]) -> Option[codec::Json] {
-  guard fix_org.v > 0 else { return value }
+pub fn fix_org_workspace(mode : String, value : Option[codec::Json]) -> Option[codec::Json] {
+  guard fix_org.v > 0 || fix_device_of_org(mode) else { return value }
   match value {
     Some(codec::Json::Object(o)) if o.get("id") is Some(codec::Json::String("ws1")) => {
       let m = o.copy()
@@ -3852,7 +3853,7 @@ fn fix_chat_gpus(mode : String) -> codec::Json {
 ///|
 /// The fixture's `lock` of workspace `ws1` (`value`, asked with `params`) as an org's where `fix_org` says it is one:
 /// none and none to begin, as the cloud keeps none for an org's workspace.
-pub fn fix_org_lock(params : collections::OrderedMap[String, codec::Json], value : Option[codec::Json]) -> Option[codec::Json] {
-  guard fix_org.v > 0 && params.get("workspace") is Some(codec::Json::String("ws1")) else { return value }
+pub fn fix_org_lock(mode : String, params : collections::OrderedMap[String, codec::Json], value : Option[codec::Json]) -> Option[codec::Json] {
+  guard (fix_org.v > 0 || fix_device_of_org(mode)) && params.get("workspace") is Some(codec::Json::String("ws1")) else { return value }
   Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("available", codec::Json::False)])))
 }

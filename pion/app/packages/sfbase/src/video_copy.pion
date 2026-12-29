@@ -33,7 +33,7 @@ struct VideoCopy {
 pub fn video_copy_offered(station : String, key : String, name : String, file : Attachment) -> Bool {
   let platform = ui::platform()
   (platform == 0 || platform == 3 || platform == 5) &&
-  station != "" && key != "" && name != "" && file.path != "" &&
+  station != "" && !view_only_at(station) && key != "" && name != "" && file.path != "" &&
   !file.path.starts_with("draft:") && (file.upload == "" || file.path != upload_path(file.upload)) &&
   preview_kind(file.name).0 == Some(KVideo) && hostapi::host().clipboard_files_supported()
 }

@@ -958,7 +958,7 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
   })
   // 复制: the whole picture on the clipboard, a check a moment after (as the whole window's bar has it: image_tools)
   let copy_image = fn() { vw.ask_copy() }
-  slot(tab_keys_drop_copy, fn() { (gives || !vw.upgrading()) && vw.bytes.get() is Some(_) && vw.shown_kind() == Some(KImage) }, fn() { Some(sf::menu_item_of(sf::t("common.copy"), fn() { copy_image() |> ignore }, icon="copy")) }, fn(x) { sf::copy_tool_node(x, ink, corner, copy_image, tip=tips, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore })
+  slot(tab_keys_drop_copy, fn() { !vw.view_only() && (gives || !vw.upgrading()) && vw.bytes.get() is Some(_) && vw.shown_kind() == Some(KImage) }, fn() { Some(sf::menu_item_of(sf::t("common.copy"), fn() { copy_image() |> ignore }, icon="copy")) }, fn(x) { sf::copy_tool_node(x, ink, corner, copy_image, tip=tips, loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore })
   // (whether a video's copy is offered, as the keys are made (what it shows then): a creation snapshot, untracked)
   if signals::untracked(fn() { vw.video_copy_action(src) }) is Some(copy) {
     slot(tab_keys_drop_copy, fn() { gives || !vw.upgrading() }, fn() { Some(sf::menu_item_of(sf::t("web-main.preview.copyVideo"), copy, icon="copy")) }, fn(x) {
@@ -976,7 +976,7 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
     // (a film or a song played as it comes, or text and code read a part at a time: read whole as it is asked)
     vw.bytes.get() is Some(_) || ((vw.told_of() || vw.played() || vw.flows()) && !vw.asked_now())
   }
-  slot(tab_keys_drop_download, fn() { (gives || !vw.upgrading()) && !vw.coming() }, fn() {
+  slot(tab_keys_drop_download, fn() { !vw.view_only() && (gives || !vw.upgrading()) && !vw.coming() }, fn() {
     Some(sf::menu_item_of(sf::t("web-main.preview.download"), fn() { vw.save_now() }, icon="download", disabled=!signals::untracked(saving)),)
   }, fn(x) {
     sf::tool_node(x, fn() { sf::ToolSaid::{ icon: "download", label: sf::t("web-main.preview.download"), on: false, disabled: !saving() } }, ink, corner, fn() { vw.save_now() }, tip=tips, progress=fn() { match dl() { Some(d) if d.active => Some(d.progress); _ => Option::None } }, loc="src/sfbase/viewer_tab.pion@stillfail")

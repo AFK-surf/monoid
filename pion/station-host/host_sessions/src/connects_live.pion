@@ -1852,12 +1852,6 @@ fn resolve_feishu_post_connect_id(
   let bots : Array[(String, String, String, String)] = []
   let seen : Map[String, Bool] = Map::new()
   if own_feishu {
-    for c in starter_owned_feishu_connects(db, data, session, want_ws, home_ws) {
-      if !seen.contains(c.id) {
-        seen.set(c.id, true)
-        bots.push((c.id, c.bind_profile, c.bind_runtime, field(c.bind_json, "model")))
-      }
-    }
     for s in shared_feishu_connects(data, want_ws, home_ws) {
       if !seen.contains(s.id) {
         seen.set(s.id, true)

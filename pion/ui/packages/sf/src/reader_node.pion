@@ -772,8 +772,10 @@ fn reader_desk_chrome(parent : view::View, r : Reading, file : ViewerFile, back_
       |> ignore
       Option::None => ()
     }
-    tool_node(row, fn() { ToolSaid::{ icon: "download", label: t("web-main.preview.download"), on: false, disabled: false } }, ink, corner, fn() { (file.save)() }, tip=tips, loc="src/controls/reader_node.pion@ui")
-    |> ignore
+    if file.saves {
+      tool_node(row, fn() { ToolSaid::{ icon: "download", label: t("web-main.preview.download"), on: false, disabled: false } }, ink, corner, fn() { (file.save)() }, tip=tips, loc="src/controls/reader_node.pion@ui")
+      |> ignore
+    }
     // (none where the window's own buttons are the app's: 移回主窗口 is among them, window_keys_node's `dock`)
     match back_to_main {
       Some(f) =>
@@ -1522,12 +1524,14 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
             |> ignore
             Option::None => ()
           }
-          headless::button(end_pill, fn() { t("web-main.preview.download") }, fn(_) { (file.save)() }, fn(b, s) {
-            style_end_btn(b)
-            reader_lit_over(b, s)
-            icon_node(b, "download", viewer_back_icon, .By(fn() { paper().ink }), loc="src/controls/reader_node.pion@ui") |> ignore
-          }, loc="src/controls/reader_node.pion@ui")
-          |> ignore
+          if file.saves {
+            headless::button(end_pill, fn() { t("web-main.preview.download") }, fn(_) { (file.save)() }, fn(b, s) {
+              style_end_btn(b)
+              reader_lit_over(b, s)
+              icon_node(b, "download", viewer_back_icon, .By(fn() { paper().ink }), loc="src/controls/reader_node.pion@ui") |> ignore
+            }, loc="src/controls/reader_node.pion@ui")
+            |> ignore
+          }
         }, loc="src/controls/reader_node.pion@ui")
         |> ignore
       }, loc="src/controls/reader_node.pion@ui")

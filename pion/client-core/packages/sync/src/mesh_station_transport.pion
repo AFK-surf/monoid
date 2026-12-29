@@ -546,6 +546,13 @@ pub fn MeshStationTransport::clear_lock_admission_block(self : MeshStationTransp
   }
 }
 
+/// The admission driver's wait before its next dial ended, for a caller about to drive it again now; one dialling is let be.
+pub fn MeshStationTransport::end_admission_wait(self : MeshStationTransport) -> Unit {
+  if self.admission_drive_sleeping {
+    self.cancel_admission_drive()
+  }
+}
+
 /// Cancel any active scoped admission reconnect driver fiber.
 pub fn MeshStationTransport::cancel_admission_drive(self : MeshStationTransport) -> Unit {
   self.admission_drive_gen += 1L

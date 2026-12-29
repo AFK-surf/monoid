@@ -240,7 +240,7 @@ pub fn directory_connect_of(claim : DirectoryClaim, lang : String) -> core_bus::
 
 /// The app of a Feishu (`feishu`) or Lark (`lark`) connect whose keys are not said.
 pub fn connect_feishu_of(domain : String, threads : Bool, direct_threads : Bool) -> core_bus::TypedFeishuApp {
-  core_bus::TypedFeishuApp::{ app_id: "", app_secret: "", domain, threads: Some(threads), direct_threads: Some(direct_threads), console: None }
+  core_bus::TypedFeishuApp::{ app_id: "", app_secret: "", domain, threads: Some(threads), direct_threads: Some(direct_threads), shared: None, console: None }
 }
 
 /// `offlineOf`: the down station's connect a page names, by the id its holder names it, else by `<id>@<origin>`, never

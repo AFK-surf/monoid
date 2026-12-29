@@ -168,6 +168,18 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
       let org = match p_at(params, "org") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
       make_cloud_op(params, "POST", "/v1/orgs/" + org + "/provision-keys", Some(p_pick(params, ["name", "mode", "workspace", "pool", "days"])))
     }
+    // This device's way into an organization's workspaces, asked of its administrators, and this account's devices and
+    // requests there (cloud enterprise): both answered while the device is kept out.
+    "org.device_request.create" => {
+      let org = match p_at(params, "org") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+      match op_str(params, "device_key") { Ok(_) => (); Err(e) => return OpResult::Invalid(e) }
+      match op_str(params, "reason") { Ok(_) => (); Err(e) => return OpResult::Invalid(e) }
+      make_cloud_op(params, "POST", "/v1/orgs/" + org + "/devices/requests", Some(p_pick(params, ["device_key", "key_kind", "kind", "label", "reason", "duration_hours"])))
+    }
+    "org.device_request.mine" => {
+      let org = match p_at(params, "org") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+      make_cloud_op(params, "GET", "/v1/orgs/" + org + "/devices/mine", None)
+    }
     "workspace.createProvisionKey" => make_ws_cloud_op(params, "POST", "/provision-keys", Some(p_pick(params, ["name", "days"])))
     "workspace.revokeProvisionKey" => make_ws_cloud_op_at(params, "key", "DELETE", "/provision-keys/", "", None)
     "workspace.revokeOperatorProvision" => make_ws_cloud_op(params, "DELETE", "/operator-provision", None)

@@ -141,7 +141,7 @@ fn chat_picked_words(p : ui::WordsPicked, m : sfbase::Message, whole : Bool) -> 
 /// in what `v` holds has the page's bar over it instead (@sf.pick_bar_node: 引用, 复制, 全选, the message's own items, its
 /// MessageShare in the chat `here` is: message_share_of).
 fn chat_share_ok(r : sfbase::ChatRef) -> Bool {
-  sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "chat_share")
+  sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "chat_share") && !sfbase::view_only_at(r.station)
 }
 
 ///|
