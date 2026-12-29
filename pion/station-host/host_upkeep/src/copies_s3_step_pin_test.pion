@@ -272,7 +272,7 @@ test "stepped pin releases cleanly on refresh, failed, cancel, empty transcript_
         }
         raw_send(m, u, hdrs, body)
       }
-      s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_step, target, state, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_step), on_yield=fn() { yielded = true }, step_ms=0L, step_staged=16777216L)
+      s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_step, target, state, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_step), on_yield=fn() { yielded = true }, step_ms=0L, step_staged=16777216L, step_yield_min_commits=1)
       w9a_barrier(exports)
       debug_assert(yielded && !(state.pin_ticket is S3PinTicket::NotSent), label + ": seeded stepped state with active pin")
       debug_assert(active.with_lock(fn(m) { m.length() == 1 }), label + ": pin held after stepped")

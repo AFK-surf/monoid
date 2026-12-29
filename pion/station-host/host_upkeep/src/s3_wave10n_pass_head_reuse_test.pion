@@ -180,6 +180,49 @@ test "wave10n: live_publish reuses native heads across Committed(partial) and St
     debug_assert(head_gets.get(pk).unwrap_or(0) == 0, "newly committed current-gen head must have 0 GETs in pass>=1: " + pk)
   }
   rig.close()
+
+  // Same-gen existing complete (partial=false) head multi-step `Stepped(true)` path (`live_publish_stage.pion:627-655`).
+  let rig_whole = W8hRig::new("w10n-reuse-whole")
+  let w_old1_key = w10n_seed_native_head(rig_whole, "aa1-00000001", 10L, 1L)
+  let w_old2_key = w10n_seed_native_head(rig_whole, "aa2-00000002", 20L, 2L)
+  let wb0 = rig_whole.write_batch(1L, 1L, "w10n-whole-b0", 128)
+  let w_seed_head = test_head(1L, [wb0], Map::new())
+  let w_seed_res = live_publish(
+    rig_whole.level, rig_whole.root, w_seed_head, fn() { Ok(rig_whole.open()) },
+    fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+  )
+  debug_assert(w_seed_res == Ok(0), "seed complete head on GEN")
+  let (_, w_seed_held) = rig_whole.held()
+  let w_seed_key = w_seed_held.key
+  debug_assert(!w_seed_held.head.partial && !w_seed_held.legacy, "seeded GEN head is complete native")
+  let (w_tf, w_srcs) = w10n_make_chunks(rig_whole.root, "w10n-w", 3, 614400)
+  let w_next_head = station_replica::Head::{ ..test_head(2L, [wb0], Map::new()), transcript_files: Some(w_tf) }
+  let w_gets : Map[String, Int] = Map::new()
+  let w_pub_keys : Array[String] = []
+  let w_gets_at_commit : Array[Int] = []
+  let (w_level, w_open_cat) = w10n_counted_level(rig_whole, w_gets, fn(_n, clean) {
+    w_pub_keys.push(clean)
+    w_gets_at_commit.push(w10n_sum_gets(w_gets))
+  })
+  let w_ss = S3StepStats::new()
+  let w_res = live_publish(
+    w_level, rig_whole.root, w_next_head, w_open_cat,
+    fn(hs) { let out : Map[String, String] = Map::new(); for h in hs { if let Some(p) = w_srcs.get(h) { out.set(h, p) } }; Ok(out) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=0L, step_staged=1L, step_stats=Some(w_ss),
+  )
+  debug_assert(w_res == Ok(0) && w_ss.commit_count == 3 && w_ss.commit_retries == 0,
+    "whole-head multi-step publish succeeded in 3 commits: count=" + w_ss.commit_count.to_string() + " retries=" + w_ss.commit_retries.to_string())
+  let w_gets_str : Array[String] = []
+  for x in w_gets_at_commit { w_gets_str.push(x.to_string()) }
+  debug_assert(w_gets_at_commit.length() == 3 && w_gets_at_commit[0] == 3 && w_gets_at_commit[1] == 3 && w_gets_at_commit[2] == 3,
+    "whole-head Stepped(true) pass>=1 must perform 0 head GETs: gets_at_commit=" + w_gets_str.join(","))
+  debug_assert(w10n_gets_for(w_gets, w_old1_key) == 1 && w10n_gets_for(w_gets, w_old2_key) == 1 && w10n_gets_for(w_gets, w_seed_key) == 1,
+    "whole-head initial native heads read once")
+  for pk in w_pub_keys {
+    debug_assert(w_gets.get(pk).unwrap_or(0) == 0, "newly claimed whole-head step must have 0 GETs in pass>=1: " + pk)
+  }
+  rig_whole.close()
 }
 
 test "wave10n: live_publish never caches legacy v1 heads and re-reads rotated native head keys" (w : World) {
@@ -213,21 +256,25 @@ test "wave10n: live_publish never caches legacy v1 heads and re-reads rotated na
   let head_r = station_replica::Head::{ ..test_head(3L, [b1], Map::new()), transcript_files: Some(tf_r) }
   let gets_r : Map[String, Int] = Map::new()
   let mut k2 = ""
+  let mut rotated = false
   let mut rotated_seen_gen = false
-  let (level_r, open_r) = w10n_counted_level(rig_rot, gets_r, fn(n, _) {
-    if n == 1 {
-      // Simulate another writer rotating aa1-00000001 between pass 0 commit and pass 1 plan.
-      k2 = w10n_seed_native_head(rig_rot, "aa1-00000001", 10L, 2L)
-    }
-  })
+  let (level_r, open_r) = w10n_counted_level(rig_rot, gets_r, fn(_, _) {})
   let ss_r = S3StepStats::new()
   let res_r = live_publish(
     level_r, rig_rot.root, head_r, open_r,
     fn(hs) { let out : Map[String, String] = Map::new(); for h in hs { if let Some(p) = srcs_r.get(h) { out.set(h, p) } }; Ok(out) },
     fn(_) {}, false, fn(g) { if g == "aa1-00000001" { rotated_seen_gen = true } }, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, step_stats=Some(ss_r),
+    published_partial=Some(fn(_) {
+      if !rotated {
+        rotated = true
+        // Rotate aa1-00000001 strictly between pass 0 commit and pass 1 plan.
+        k2 = w10n_seed_native_head(rig_rot, "aa1-00000001", 10L, 2L)
+      }
+    }),
   )
-  debug_assert(res_r == Ok(0) && ss_r.commit_count == 3, "rotated-head publish succeeded")
+  debug_assert(res_r == Ok(0) && ss_r.commit_count == 3 && ss_r.commit_retries == 0,
+    "rotated-head publish succeeded with 0 retries: count=" + ss_r.commit_count.to_string() + " retries=" + ss_r.commit_retries.to_string())
   debug_assert(k2 != "" && k2 != k1 && rotated_seen_gen, "other gen rotated to new key")
   debug_assert(w10n_gets_for(gets_r, k1) == 1 && w10n_gets_for(gets_r, k2) == 1,
     "old key read once on pass 0 and new key fetched on pass 1: k1=" + w10n_gets_for(gets_r, k1).to_string() + " k2=" + w10n_gets_for(gets_r, k2).to_string())
@@ -262,11 +309,12 @@ test "wave10n: S3Backup::sync respects S3_STEP_YIELD_MIN_COMMITS, cold start, wi
   pred_state.step_window_start_mono_ms = 0L
   debug_assert(!s3_should_step_yield(pred_state, ss, 600000L, 600000L, S3_STEP_YIELD_MIN_COMMITS), "window expired denied")
 
-  // (a) Cold start with 4-chunk backlog and continuous newer heads: lands exactly 3 commits before yielding.
+  // (a) Cold start with 6-chunk backlog and continuous newer heads: lands exactly 3 commits before yielding
+  //     (4 chunks remain so window expiry test (b) distinguishes open vs expired window).
   let rig_c = W8hRig::new("w10n-sync-cold")
   lpv_write_config(rig_c)
   let cb0 = rig_c.write_batch(1L, 1L, "w10n-cb0", 128)
-  let (tf_c, srcs_c) = w10n_make_chunks(rig_c.root, "w10n-sc", 4, 614400)
+  let (tf_c, srcs_c) = w10n_make_chunks(rig_c.root, "w10n-sc", 6, 614400)
   let ch1 = station_replica::Head::{ ..test_head(2L, [cb0], Map::new()), transcript_files: Some(tf_c) }
   let ch2 = station_replica::Head::{ ..test_head(3L, [cb0], Map::new()), transcript_files: Some(tf_c) }
   let stamp_c = rig_c.stamp()
