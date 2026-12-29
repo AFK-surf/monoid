@@ -1,7 +1,9 @@
 import "base_codec"
 import "host_connects"
 import "host_upkeep"
+import "readops_core"
 import "sql_db"
+import "station_store"
 
 // What this station's copies are told of the store (replica/module.ts `store.subscribe` → copies.ts `told`): the
 // sessions program's own changes go as it says them (remote.pion); what this actor writes is noticed by the store's
@@ -166,13 +168,32 @@ fn told_session(owner : TurnOwner, key : String) -> Unit {
   }
 }
 
+// What a session has yet to take: how many messages and letters, and which messages (`readops_core::waits_of`; None:
+// nothing waits, more do than are said, or the store did not say which).
+struct LeftToTake {
+  count : Int64
+  waits : Option[base_codec::Json]
+}
+
+// (which ones is for the devices to see: a store that cannot say it holds up nothing of the transaction it is read in)
+fn LeftToTake::of(t : sql_db::Db, key : String, count : Int64) -> LeftToTake {
+  let waits = if count > 0L { match readops_core::waits_of(t, [key]) { Ok(w) => w.get(key); Err(_) => None } } else { None }
+  LeftToTake::{ count, waits }
+}
+
+// `key`'s, read in the transaction that took some of it.
+fn left_to_take(t : sql_db::Db, key : String) -> Result[LeftToTake, sql_db::SqlError] {
+  Ok(LeftToTake::of(t, key, station_store::count_pending_in_tx(t, key)?))
+}
+
 // What a session has yet to take, told as its messages are taken (store.ts `markDelivered`: `{ type: "session", key,
 // pending }`, a `session-pending` on members' streams): its copies are not told, a session's row is not changed by it
 // (move/station.ts `#usesMayEnd` skips it too).
-fn told_session_pending(owner : TurnOwner, key : String, pending : Int64, running~ : Bool = false) -> Unit {
+fn told_session_pending(owner : TurnOwner, key : String, left : LeftToTake, running~ : Bool = false) -> Unit {
   match owner.told {
     Some(f) => {
-      let fields = [("type", base_codec::json_str("session")), ("key", base_codec::json_str(key)), ("pending", base_codec::json_int64(pending))]
+      let fields = [("type", base_codec::json_str("session")), ("key", base_codec::json_str(key)), ("pending", base_codec::json_int64(left.count))]
+      if let Some(w) = left.waits { fields.push(("waits", w)) }
       if running { fields.push(("running", base_codec::json_bool(true))) }
       f([base_codec::json_obj(fields)])
     }

@@ -52,14 +52,15 @@ fn own_turn(db : sql_db::Db, owner : TurnOwner, key : String) -> OwnTurn {
 
 // Whether a `-stop` of `key` is yet to be done as `run`, its turn under way, ends: nothing more of it begins then. That turn
 // ends as if it had been stopped just before, its chat told so once for both, but for one that said its state, or whose reply
-// is its answer, and ended with no error: it ends as it said, and is asked for no more. One not read is none: a turn's end
-// waits for nothing, and what begins after it is that `-stop`'s to end. A compaction, and a turn cut off as its station left
-// its workspace, end as they are, whatever waits.
+// is its answer, and ended with no error: it ends as it said, and is asked for no more (stopped for its account's hour it did
+// not end so, and would only wait for that). One not read is none: a turn's end waits for nothing, and what begins after it is
+// that `-stop`'s to end. A compaction, and a turn cut off as its station left its workspace, end as they are, whatever waits.
 fn stop_yet_to_do(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String]) -> Bool {
   if run.compact || owner.suspending.get(key) == Some(run.turn) { return false }
   let mut stop = ""
   if waiting_batch(db, owner, key) is Ok(Some(b)) { for c in b.commands { if c.1 is Stop { stop = input_mark_key(c.0) } } }
-  if stop != "" && (error.is_some() || !(turn_said_state(db, key, run.turn) || is_no_mcp_runtime_turn(owner, key, run.turn))) {
+  let hour = owner.failover.rate_cap_stops.get(key) is Some((turn, _, _, _)) && turn == run.turn
+  if stop != "" && (hour || error.is_some() || !(turn_said_state(db, key, run.turn) || is_no_mcp_runtime_turn(owner, key, run.turn))) {
     goes_on_no_more(owner, key)
     owner.stopping.set(key, run.turn)
     owner.failover.turn_ends.stops_told.set(key, stop)

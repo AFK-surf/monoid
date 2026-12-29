@@ -702,6 +702,8 @@ fn comma_router_say_in_db(
       silent_closed = true
       return Ok(closed_n)
     }
+    // (lifecycle.ts `say`'s `checkChat`: a message there would wait for an agent that nothing brings back)
+    if archived_by_hand(t, tid)? { return Err(reject(ARCHIVED_BY_HAND_WORDS)) }
     match expected_card_seq {
       Some(want) => match pending {
         Some((pn, _, _, _)) if pn == want => ()
@@ -778,6 +780,7 @@ fn comma_router_say_in_db(
       }
       Ok((n, should_deliver, complete_once_id))
     }
+    Err(e) if e.message == ARCHIVED_BY_HAND_WORDS => Err(host_upkeep::words_at(data).tr("station.chat.archived", []))
     Err(e) => if comma_router_is_busy(e.message) { Err(comma_router_busy_error(scoped_key)) } else { Err(e.message) }
   }
 }

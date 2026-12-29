@@ -625,9 +625,28 @@ fn ln_command_again(w : World, older : String) -> Unit {
   // gives, or does: a "command" alone, or its turn "alone"; and whether the first ask waits still. `older`: in a store of before
   // that reads no edits yet, each said some other way first. "its edits first": an edit is numbered before its message, as
   // two threads made one may leave it. "edited there": its platform says so before that index is made)
-  let pool = if older == "" { Some(bpr_pool_new(w, "left-command-again", ["s1", "s2"])) } else { None }
+  let pool = bpr_pool_new(w, "left-command-again", ["s1", "s2"])
   let run_one = fn(body : (Scope, SessionEngine, sql_db::Db, TurnOwner, Channel[String]) -> Unit) -> Unit {
-    match pool { Some(p) => bpr_pool_run(p, body); None => bpr_run(w, "left-command-again", ["s1", "s2"], body) }
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
+      body(s, engine, db, base, told)
+      if older != "" {
+        debug_assert(db.exec(
+          "DROP TRIGGER IF EXISTS legacy_edit_before_insert;" +
+          "DROP TRIGGER IF EXISTS legacy_edit_before_insert_conflict;" +
+          "DROP TRIGGER IF EXISTS legacy_edit_before_update;" +
+          "DROP TRIGGER IF EXISTS legacy_edit_before_delete;" +
+          "DROP TABLE IF EXISTS legacy_edit_meta;" +
+          "DROP TABLE IF EXISTS legacy_edit_build;" +
+          "DROP TABLE IF EXISTS legacy_edit_dirty;" +
+          "DROP TABLE IF EXISTS legacy_edit_targets;" +
+          "DROP INDEX IF EXISTS entries_target;" +
+          "DROP VIEW IF EXISTS merged;" +
+          "CREATE INDEX IF NOT EXISTS entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL;" +
+          "DELETE FROM progress_last_post;",
+        ).is_ok(), "drop legacy edit state")
+        debug_assert(station_store::init_schema(db, 1).is_ok(), "restore merged view")
+      }
+    })
   }
   for scene in [
     ("", ["-clear"], 2L, "command", true),
@@ -694,7 +713,7 @@ fn ln_command_again(w : World, older : String) -> Unit {
       })
     }
   }
-  match pool { Some(p) => bpr_pool_close(p); None => () }
+  bpr_pool_close(pool)
 }
 
 test "left: a command is nothing a person said to a 取消 before any look at it, and a stop lets go of nothing 取消 left after that" (w : World) {

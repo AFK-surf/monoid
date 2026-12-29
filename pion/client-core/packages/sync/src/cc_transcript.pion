@@ -1172,6 +1172,23 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
   }
 }
 
+/// Clean up per-window state and trim any expanded retained timeline once the last reader leaves.
+fn ClientCore::transcript_unwatched_cleanup(self : ClientCore, st : String, key : String) -> Unit {
+  if self.transcript_watched(st, key) { return }
+  let tkey = tk(st, key)
+  self.transcripts.firsts.remove(tkey)
+  self.transcripts.olders.remove(tkey)
+  let tr_gen = self.station_searches.transcript_table_gen.gen
+  match self.transcripts.timelines.get(tkey) {
+    Some(cached) if cached.db_id != self.db.id || cached.tr_gen != tr_gen => self.transcripts.timelines.remove(tkey)
+    Some(cached) if cached.end - cached.from > TRANSCRIPT_PAGE => {
+      self.transcripts.timelines.set(tkey, slice_live_timeline(cached, cached.end - TRANSCRIPT_PAGE, cached.used))
+    }
+    _ => ()
+  }
+  self.clear_anew_for(st, key, Ok(0))
+}
+
 /// A topic no longer shown: the streams ask for the live events of the sessions still shown; its first item shown and
 /// its page before let go of (`topics.ts` `stop`).
 fn ClientCore::transcripts_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
@@ -1190,13 +1207,7 @@ fn ClientCore::transcripts_hidden(self : ClientCore, topic : protocol::Topic) ->
     if st.length() > 0 {
       self.transcript_room_opened(st, key, false)
     }
-    if !self.transcript_watched(st, key) {
-      let tkey = tk(st, key)
-      self.transcripts.firsts.remove(tkey)
-      self.transcripts.olders.remove(tkey)
-      self.transcripts.timelines.remove(tkey)
-      self.clear_anew_for(st, key, Ok(0))
-    }
+    self.transcript_unwatched_cleanup(st, key)
     self.transcript_wants_again(st)
   }
 }
@@ -1404,11 +1415,10 @@ fn ClientCore::transcript_older_step(self : ClientCore, st : String, key : Strin
     go_on()
     return
   }
-  let revision = self.transcript_revision(st, key)
   self.transcript_read_k(st, key, TRead::Before(before), true, fn(r : Result[Int, protocol::CoreError]) -> Unit {
     match r {
-      // (what is shown begins elsewhere now, another writing of its record in its place: gone back from there next)
-      Ok(_) if revision != self.transcript_revision(st, key) && self.transcripts.firsts.get(tkey) != Some(before) => done(Ok(true))
+      // Stop if the window moved, was rewritten, or was hidden while this older read was in flight.
+      Ok(_) if self.transcripts.firsts.get(tkey) != Some(before) => done(Ok(true))
       Ok(_) =>
       if store::transcript_count(self.db, st, key, before - 1, before - 1) == 1 {
         go_on()

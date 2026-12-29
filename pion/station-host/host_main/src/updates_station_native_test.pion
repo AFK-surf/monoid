@@ -238,6 +238,19 @@ test "try_start_native_updater_result_with reuses matching ABI copy in place, re
       debug_assert(find_env_pair(env_set, "STILLFAIL_DATA") == Some(u.data), "STILLFAIL_DATA set")
       debug_assert(find_env_pair(env_set, "STILLFAIL_HANDOFF_WAIT") == Some("45"), "HANDOFF_WAIT forwarded")
       debug_assert(find_env_pair(env_set, "STILLFAIL_NO_RESCUE") == Some("1"), "NO_RESCUE forwarded")
+      debug_assert(fs_exists(w, run_dir + "/update.fallback.200.json"), "per-run update.fallback.200.json persisted before spawn")
+      debug_assert(!fs_exists(w, run_dir + "/update.fallback.json"), "shared update.fallback.json not written for numeric run")
+      match read_pending_fallback(w, u.data, run="200") {
+        Some(fb) => {
+          debug_assert(fb.run == "200" && fb.script == script && fb.version == "1.0.1", "pre-spawn fallback fields")
+          let mut has_archive = false
+          for kv in fb.given {
+            if kv.0 == "STILLFAIL_ARCHIVE" && kv.1 == archive { has_archive = true }
+          }
+          debug_assert(has_archive, "pre-spawn fallback preserves STILLFAIL_ARCHIVE")
+        }
+        None => panic("update.fallback.200.json unreadable during spawn")
+      }
       for k in ["STILLFAIL_ARCHIVE", "STILLFAIL_INSTALLER_HANDED", "STILLFAIL_UPDATER_HANDED", "STILLFAIL_RELEASE_BUILD", "STILLFAIL_FORCE_RESTART", "STILLFAIL_APPLY_BASE"] {
         let mut found = false
         for x in env_unset { if x == k { found = true } }
@@ -371,28 +384,61 @@ test "try_start_native_updater_result_with reuses matching ABI copy in place, re
     Err(e) => panic("expected symlink refresh success: " + e)
   }
 
-  // 8) Spawn failure removes both update.started and copy_bin and returns Err("spawn_failed").
+  // 8) Spawn failure removes per-run update.fallback.204.json, update.started, and copy_bin and returns Err("spawn_failed").
   match try_start_native_updater_result_with(
     w, "linux", u.data, None, u.data, u.app, script, given, "1.0.5", 204L,
     exists_fn, read_fn, read_bytes_fn, lstat_fn,
     fn(path, data, mode) -> Bool { station_sys::write_file_atomic(path, data, mode=mode) },
     chmod_fn,
-    fn(_p, _a, _s, _u, _l) -> Bool { false },
+    fn(_p, _a, _s, _u, _l) -> Bool {
+      debug_assert(fs_exists(w, run_dir + "/update.fallback.204.json"), "update.fallback.204.json present before failing spawn")
+      match read_pending_fallback(w, u.data, run="204") {
+        Some(fb) => debug_assert(fb.run == "204", "pre-spawn fallback run matches failing spawn")
+        None => panic("update.fallback.204.json unreadable before failing spawn")
+      }
+      false
+    },
   ) {
     Err(r) => debug_assert(r == "spawn_failed", "spawn failure reason: " + r)
     Ok(_) => panic("expected spawn_failed")
   }
+  debug_assert(!fs_exists(w, run_dir + "/update.fallback.204.json"), "update.fallback.204.json cleaned on spawn failure")
   debug_assert(!fs_exists(w, run_dir + "/update.started"), "update.started cleaned on spawn failure")
   debug_assert(!fs_exists(w, copy_bin), "copy_bin cleaned on spawn failure")
+
+  // 9) write_pending_fallback failure refuses native launch, cleans own update.started, and never calls spawn_fn.
+  let blocked_fb = run_dir + "/update.fallback.205.json"
+  debug_assert(station_sys::mkdir_p(blocked_fb), "block fallback path with dir")
+  match try_start_native_updater_result_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.6", 205L,
+    exists_fn, read_fn, read_bytes_fn, lstat_fn,
+    fn(path, data, mode) -> Bool { station_sys::write_file_atomic(path, data, mode=mode) },
+    chmod_fn,
+    fn(_p, _a, _s, _u, _l) -> Bool { panic("spawn must not run when fallback write fails") },
+  ) {
+    Err(r) => debug_assert(r == "fallback_write_failed", "fallback write fail reason: " + r)
+    Ok(_) => panic("expected fallback_write_failed")
+  }
+  debug_assert(!fs_exists(w, run_dir + "/update.started"), "own update.started cleaned on fallback write failure")
+  let _ = station_sys::rmdir(blocked_fb)
+
+  // 9b) clear_update_started_if_run preserves another run's update.started.
+  let foreign_started = update_started_json(999L, Some("1.0.0"), Some("boot-1"), to=Some("2.0.0"), run=Some(999L))
+  debug_assert(station_sys::write_file_atomic(run_dir + "/update.started", base_codec::json_stringify(foreign_started).to_bytes()), "write foreign update.started")
+  clear_update_started_if_run(w, run_dir + "/update.started", "205")
+  debug_assert(fs_exists(w, run_dir + "/update.started"), "foreign update.started preserved")
+  clear_update_started_if_run(w, run_dir + "/update.started", "999")
+  debug_assert(!fs_exists(w, run_dir + "/update.started"), "matching update.started removed")
   close_native_test_fixture(u)
 }
 
 test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.follow, mismatches, and errors" (w : World) {
   let base_at = clock_now_ms(w)
-  // Case 1: exit 75 persists fallback across restart, falls back without STILLFAIL_FORCE_RESTART,
-  // calls self.follow (reads fresh update.started), deletes fallback file, and never loops on a second 75.
+  // Case 1: Updates::started must NOT rewrite fallback (single write point); exit 75 restores
+  // per-run fallback across restart, claims atomically, calls self.follow, and never loops.
   let u1 = native_test_fixture(w, base_at)
   let run1 = base_at.to_string()
+  let fb1_path = u1.data + pending_fallback_file_name(run1)
   let fb1 = PendingFallback::{
     script: u1.data + "/install.sh",
     given: [("STILLFAIL_ARCHIVE", "/tmp/a.tar.gz")].to_imm(),
@@ -401,7 +447,9 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
     run: run1,
   }
   u1.started(w, base_at, Ok(StartedUpdate::{ version: "1.0.1", from: Some("1.0.0"), at: base_at }), fallback=Some(fb1))
-  debug_assert(fs_exists(w, u1.data + PENDING_FALLBACK_FILE), "update.fallback.json written on started")
+  debug_assert(!fs_exists(w, fb1_path) && !fs_exists(w, u1.data + PENDING_FALLBACK_FILE), "Updates::started must not write fallback file")
+  debug_assert(write_pending_fallback(u1.data, fb1), "persist per-run fallback")
+  debug_assert(fs_exists(w, fb1_path), "per-run fallback persisted")
   // Simulate restart before 75 is observed: clear in-memory fallback and recover via follow_started.
   u1.native_fallback = None
   u1.follow_started(w, current_boot_id=Some("boot-1"))
@@ -419,7 +467,7 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
     Ok(StartedUpdate::{ version: version, from: Some("1.0.0"), at: at })
   })
   debug_assert(calls1 == 1 && u1.native_fallback is None && u1.following is Some(_), "75 fell back once")
-  debug_assert(!fs_exists(w, u1.data + PENDING_FALLBACK_FILE), "update.fallback.json removed on fallback")
+  debug_assert(!fs_exists(w, fb1_path), "per-run fallback removed on fallback")
   debug_assert(u1.following_run == Some(next_at1.to_string()), "75 uses fresh following_run via follow()")
   debug_assert(u1.items["station"].updating == Some(next_at1), "75 updated item.updating via follow()")
   debug_assert(station_sys::write_file_atomic(u1.data + "/run/update.exit." + next_at1.to_string(), "75\n".to_bytes()), "write second 75")
@@ -427,10 +475,11 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
   debug_assert(u1.following is None && u1.items["station"].failed is Some(_), "second 75 fails normally")
   close_native_test_fixture(u1)
 
-  // Case 2: exit 76 sets STILLFAIL_FORCE_RESTART=1, and completion with 0 cleans up update.fallback.json.
+  // Case 2: exit 76 sets STILLFAIL_FORCE_RESTART=1, and completion with 0 cleans up per-run fallback.
   let at2 = base_at + 1L
   let run2 = at2.to_string()
   let u2 = native_test_fixture(w, at2)
+  let fb2_path = u2.data + pending_fallback_file_name(run2)
   let fb2 = PendingFallback::{
     script: u2.data + "/install.sh",
     given: [("STILLFAIL_ARCHIVE", "/tmp/a.tar.gz"), ("STILLFAIL_FORCE_RESTART", "0")].to_imm(),
@@ -438,6 +487,7 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
     at: at2,
     run: run2,
   }
+  debug_assert(write_pending_fallback(u2.data, fb2), "write fb2")
   u2.started(w, at2, Ok(StartedUpdate::{ version: "1.0.2", from: Some("1.0.0"), at: at2 }), fallback=Some(fb2))
   debug_assert(station_sys::write_file_atomic(u2.data + "/run/update.exit." + run2, "76\n".to_bytes()), "write 76")
   let mut calls2 = 0
@@ -455,10 +505,10 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
   debug_assert(u2.following_run == Some(next_at2.to_string()), "76 uses fresh following_run")
   debug_assert(station_sys::write_file_atomic(u2.data + "/run/update.exit." + next_at2.to_string(), "0\n".to_bytes()), "write 0")
   u2.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("unexpected fallback on 0") })
-  debug_assert(!fs_exists(w, u2.data + PENDING_FALLBACK_FILE), "fallback file absent after 0")
+  debug_assert(!fs_exists(w, fb2_path), "fallback file absent after 0")
   close_native_test_fixture(u2)
 
-  // Case 3: mismatched fb.run is ignored (and not restored across restart); legacy_starter Err preserves error.
+  // Case 3: mismatched shared update.fallback.json belonging to run "999" is ignored on restart AND preserved on finish.
   let at3 = base_at + 2L
   let run3 = at3.to_string()
   let u3 = native_test_fixture(w, at3)
@@ -469,6 +519,14 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
     at: at3,
     run: "999",
   }
+  let bad_json = base_codec::json_stringify(base_codec::json_obj([
+    ("script", base_codec::json_str(bad_fb.script)),
+    ("given", base_codec::json_arr([])),
+    ("version", base_codec::json_str(bad_fb.version)),
+    ("at", base_codec::json_int64(bad_fb.at)),
+    ("run", base_codec::json_str(bad_fb.run)),
+  ]))
+  debug_assert(station_sys::write_file_atomic(u3.data + PENDING_FALLBACK_FILE, bad_json.to_bytes()), "write foreign shared fallback")
   u3.started(w, at3, Ok(StartedUpdate::{ version: "1.0.3", from: Some("1.0.0"), at: at3 }), fallback=Some(bad_fb))
   u3.native_fallback = None
   u3.follow_started(w, current_boot_id=Some("boot-1"))
@@ -476,12 +534,14 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
   debug_assert(station_sys::write_file_atomic(u3.data + "/run/update.exit." + run3, "75\n".to_bytes()), "write 75 mismatch")
   u3.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("mismatched run must not fall back") })
   debug_assert(u3.following is None && u3.items["station"].failed is Some(_), "mismatched run fails normally")
-  debug_assert(!fs_exists(w, u3.data + PENDING_FALLBACK_FILE), "mismatched fallback removed on finish")
+  debug_assert(fs_exists(w, u3.data + PENDING_FALLBACK_FILE), "foreign shared fallback preserved on finish")
   close_native_test_fixture(u3)
 
+  // Case 4: legacy_starter Err preserves exact error and clears state.
   let at4 = base_at + 3L
   let run4 = at4.to_string()
   let u4 = native_test_fixture(w, at4)
+  let fb4_path = u4.data + pending_fallback_file_name(run4)
   let err_fb = PendingFallback::{
     script: u4.data + "/install.sh",
     given: ImmArray::new(),
@@ -489,6 +549,7 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
     at: at4,
     run: run4,
   }
+  debug_assert(write_pending_fallback(u4.data, err_fb), "write fb4")
   u4.started(w, at4, Ok(StartedUpdate::{ version: "1.0.4", from: Some("1.0.0"), at: at4 }), fallback=Some(err_fb))
   debug_assert(station_sys::write_file_atomic(u4.data + "/run/update.exit." + run4, "76\n".to_bytes()), "write 76 err")
   u4.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { Err(host_upkeep::Said::Text("legacy-boom")) })
@@ -496,6 +557,74 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
     Some(Text("legacy-boom")) => ()
     _ => panic("expected exact legacy starter error")
   }
-  debug_assert(u4.following is None && u4.native_fallback is None && !fs_exists(w, u4.data + PENDING_FALLBACK_FILE), "failed fallback clears state")
+  debug_assert(u4.following is None && u4.native_fallback is None && !fs_exists(w, fb4_path), "failed fallback clears state")
   close_native_test_fixture(u4)
+
+  // Case 5: already-claimed fallback file on disk prevents duplicate legacy_starter invocation on exit 76.
+  let at5 = base_at + 4L
+  let run5 = at5.to_string()
+  let u5 = native_test_fixture(w, at5)
+  let gone_fb = PendingFallback::{
+    script: u5.data + "/install.sh",
+    given: ImmArray::new(),
+    version: "1.0.5",
+    at: at5,
+    run: run5,
+  }
+  u5.started(w, at5, Ok(StartedUpdate::{ version: "1.0.5", from: Some("1.0.0"), at: at5 }), fallback=Some(gone_fb))
+  debug_assert(station_sys::write_file_atomic(u5.data + "/run/update.exit." + run5, "76\n".to_bytes()), "write 76 claimed")
+  u5.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("already-claimed fallback must not launch legacy") })
+  debug_assert(u5.following is None && u5.native_fallback is None && u5.items["station"].failed is Some(_), "already-claimed 76 does not relaunch legacy")
+  close_native_test_fixture(u5)
+
+  // Case 6: two-follower race — loser fails to claim A's fallback after winner started B and rewrote
+  // update.started/update.step; loser must NOT delete B's update.started or update.step.
+  let at6 = base_at + 5L
+  let run6 = at6.to_string()
+  let at6b = at6 + 10L
+  let u6 = native_test_fixture(w, at6)
+  let race_fb = PendingFallback::{
+    script: u6.data + "/install.sh",
+    given: ImmArray::new(),
+    version: "1.0.6",
+    at: at6,
+    run: run6,
+  }
+  u6.started(w, at6, Ok(StartedUpdate::{ version: "1.0.6", from: Some("1.0.0"), at: at6 }), fallback=Some(race_fb))
+  let winner_started = update_started_json(at6b, Some("1.0.0"), Some("boot-1"), to=Some("1.0.7"), run=Some(at6b))
+  debug_assert(station_sys::write_file_atomic(u6.data + "/run/update.started", base_codec::json_stringify(winner_started).to_bytes()), "write winner B update.started")
+  debug_assert(station_sys::write_file_atomic(u6.data + "/run/update.step", "download\n".to_bytes()), "write winner B update.step")
+  debug_assert(station_sys::write_file_atomic(u6.data + "/run/update.exit." + run6, "76\n".to_bytes()), "write loser A 76")
+  u6.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("loser must not launch legacy") })
+  debug_assert(fs_exists(w, u6.data + "/run/update.started"), "loser must preserve winner B update.started")
+  debug_assert(fs_exists(w, u6.data + "/run/update.step"), "loser must preserve winner B update.step")
+  debug_assert(fs_read(w, u6.data + "/run/update.started").unwrap_or("").contains("\"run\":\"" + at6b.to_string() + "\""), "winner B run intact")
+  close_native_test_fixture(u6)
+
+  // Case 7: A's per-run fallback file is STILL on disk, but winner B already overwrote
+  // update.started/update.step; late exit 76 for A must NOT claim/launch legacy or delete B's files.
+  let at7 = base_at + 6L
+  let run7 = at7.to_string()
+  let at7b = at7 + 20L
+  let u7 = native_test_fixture(w, at7)
+  let fb7_path = u7.data + pending_fallback_file_name(run7)
+  let fb7 = PendingFallback::{
+    script: u7.data + "/install.sh",
+    given: ImmArray::new(),
+    version: "1.0.8",
+    at: at7,
+    run: run7,
+  }
+  debug_assert(write_pending_fallback(u7.data, fb7), "write A per-run fallback")
+  u7.started(w, at7, Ok(StartedUpdate::{ version: "1.0.8", from: Some("1.0.0"), at: at7 }), fallback=Some(fb7))
+  let winner7_started = update_started_json(at7b, Some("1.0.0"), Some("boot-1"), to=Some("1.0.9"), run=Some(at7b))
+  debug_assert(station_sys::write_file_atomic(u7.data + "/run/update.started", base_codec::json_stringify(winner7_started).to_bytes()), "write winner B update.started (case 7)")
+  debug_assert(station_sys::write_file_atomic(u7.data + "/run/update.step", "download\n".to_bytes()), "write winner B update.step (case 7)")
+  debug_assert(station_sys::write_file_atomic(u7.data + "/run/update.exit." + run7, "76\n".to_bytes()), "write late A exit 76 (case 7)")
+  u7.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("stale A must not launch legacy when update.started is B") })
+  debug_assert(!fs_exists(w, fb7_path), "A's own fallback cleaned on finish")
+  debug_assert(fs_exists(w, u7.data + "/run/update.started"), "winner B update.started preserved (case 7)")
+  debug_assert(fs_exists(w, u7.data + "/run/update.step"), "winner B update.step preserved (case 7)")
+  debug_assert(fs_read(w, u7.data + "/run/update.started").unwrap_or("").contains("\"run\":\"" + at7b.to_string() + "\""), "winner B run intact (case 7)")
+  close_native_test_fixture(u7)
 }

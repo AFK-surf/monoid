@@ -20,14 +20,14 @@ fn switch_session_profile(db : sql_db::Db, key : String, row : Map[String, base_
 // it ran in recorded with the account it ran on first, its model kept, its effort where the runtime offers it for that
 // model, its Fast where the account runs it and context cap where the runtime has one, kept to no set of accounts, its
 // context noted before let go of. Only while still on `from` where one is given. Rows changed.
-fn switch_session_runtime(db : sql_db::Db, cfg : base_codec::Json, key : String, row : Map[String, base_codec::Json], runtime : String, profile : String, at : Int64, from~ : Option[String] = None, allow_pinned~ : Bool = false) -> Result[Int, sql_db::SqlError] {
+fn switch_session_runtime(db : sql_db::Db, cfg : base_codec::Json, key : String, row : Map[String, base_codec::Json], runtime : String, profile : String, at : Int64, profiles~ : Option[Option[Array[String]]] = Some(None), from~ : Option[String] = None, allow_pinned~ : Bool = false, retire_turn~ : Option[(String, String)] = None, retire_held_marks~ : Array[(Bool, base_codec::Json, base_codec::Json)] = []) -> Result[Int, sql_db::SqlError] {
   let model = optional(text_column(row, "model"))
   let effort = match optional(text_column(row, "effort")) {
     Some(e) if model_efforts_for_connect(cfg, profile_checks_from_db(db), runtime, model, None).contains(e) => Some(e)
     _ => None
   }
   let rsid = text_column(row, "runtime_session_id")
-  // (the three writes as one: one cut between them, or a switch the guard let write nothing, leaves none of them)
+  // (the writes as one: one cut between them, or a switch the guard let write nothing, leaves none of them)
   let body = fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
     if rsid != "" { let _ = station_store::ran_in(t, key, rsid, Some(text_column(row, "profile")), at)? }
     let changed = station_store::set_session_runtime(
@@ -40,17 +40,24 @@ fn switch_session_runtime(db : sql_db::Db, cfg : base_codec::Json, key : String,
       effort,
       kept_row_fast_on(cfg, runtime, profile, row),
       if runtime == "claude" || runtime == "codex" || runtime == "agy" || runtime == "mar" { row_whole(row, "context") } else { None },
-      profiles=Some(None),
+      profiles~,
       from=from,
       allow_pinned~,
     )?
     if changed == 0 { return Err(sql_db::sql_error(SWITCHED_NOTHING, "the session was not on the account it was to leave")) }
     let _ = t.run("UPDATE sessions SET context_before = NULL WHERE key = ?1", [base_codec::json_str(key)])?
+    if let Some((tid, detail)) = retire_turn {
+      if tid != "" {
+        if station_store::retire_wait_turn_in_tx(t, key, tid, detail, held_marks=retire_held_marks)? == 0 {
+          return Err(sql_db::sql_error(SWITCHED_NOTHING, "wait turn state changed"))
+        }
+      }
+    }
     Ok(changed)
   }
   let done = if db.autocommit() { db.tx(body) } else { db.savepoint_err("switch_runtime", body, fn(e : sql_db::SqlError) -> sql_db::SqlError { e }) }
   match done {
-    Err(e) if e.code == SWITCHED_NOTHING => Ok(0)
+    Err(e) if e.code == SWITCHED_NOTHING || e.code == station_store::RETIRE_TURN_MISMATCH => Ok(0)
     other => other
   }
 }

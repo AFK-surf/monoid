@@ -34,7 +34,7 @@ fn handoff_stands_by(db : sql_db::Db, owner : TurnOwner, key : String, thread : 
     if reason == "auth" { station_drivers::GO_ON_AFTER_FAILOVER } else { station_drivers::GO_ON_AFTER_SPENT }
   } else {
     match ix(goes_on_in_store(db, owner, key))? {
-      Some((ResumeWake(_, words, _, _, _), _)) => if words == "" { cut_off_words(db, owner, key) } else { words }
+      Some((ResumeWake(_, words, _, _, _, _), _)) => if words == "" { cut_off_words(db, owner, key) } else { words }
       _ => ""
     }
   }

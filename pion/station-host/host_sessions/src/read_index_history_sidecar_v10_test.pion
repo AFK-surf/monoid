@@ -25,9 +25,15 @@ import "sql_db"
 import "station_sys"
 
 fn rhsv10_repeat_bytes(ch : Byte, n : Int) -> Bytes {
+  if n <= 0 { return Bytes::new(0) }
   let out = Bytes::new(n)
-  for i in 0..<n {
-    out[i] = ch
+  let seed = if n < 64 { n } else { 64 }
+  for i in 0..<seed { out[i] = ch }
+  let mut filled = seed
+  while filled < n {
+    let take = if filled < n - filled { filled } else { n - filled }
+    out.blit_to(out, 0, filled, take)
+    filled = filled + take
   }
   out
 }
@@ -48,12 +54,13 @@ fn rhsv10_write_streaming_line(
   suffix : String,
 ) -> Unit {
   rhsv10_append_bytes(w, f, prefix.to_bytes())
-  let chunk = rhsv10_repeat_bytes(fill_byte, 262144)
+  let chunk_sz = 1048576
+  let chunk = rhsv10_repeat_bytes(fill_byte, chunk_sz)
   let mut rem = fill_len
   while rem > 0 {
-    if rem >= 262144 {
+    if rem >= chunk_sz {
       rhsv10_append_bytes(w, f, chunk)
-      rem = rem - 262144
+      rem = rem - chunk_sz
     } else {
       rhsv10_append_bytes(w, f, rhsv10_repeat_bytes(fill_byte, rem))
       rem = 0
@@ -209,6 +216,18 @@ test "history_sidecar_v10: >32 MiB noise, base64 image, and searchable tool_resu
     builders_search::HistorySidecarCollectResult::Fallback(r) => panic("noise collect fallback: " + r)
   }
 
+  wr.close()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v10: >32 MiB base64 image line preserves index and recall" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("v10-plain-img")
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(db_path, main_db) { Ok(x) => x; Err(e) => panic(e) }
+  let pad34m = 35651584 // 34 MiB
   // 2. >32 MiB Claude base64 image line + small text needle sandwiched between normal lines.
   let f_img = dir + "/img34m.jsonl"
   let i0 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:01:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"before_img_tok_11\"}]}}\n"
@@ -255,6 +274,18 @@ test "history_sidecar_v10: >32 MiB noise, base64 image, and searchable tool_resu
     builders_search::HistorySidecarCollectResult::Fallback(r) => panic("after img fallback: " + r)
   }
 
+  wr.close()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v10: >32 MiB searchable tool_result line preserves index and recall" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("v10-plain-tr")
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(db_path, main_db) { Ok(x) => x; Err(e) => panic(e) }
+  let pad34m = 35651584 // 34 MiB
   // 3. >32 MiB Claude searchable tool_result line sandwiched between normal lines.
   let f_tr = dir + "/tr34m.jsonl"
   let t0 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:02:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"before_tr_tok_31\"}]}}\n"
@@ -351,6 +382,21 @@ test "history_sidecar_v10: multi-frame .jsonl.zst >32 MiB lines, fail-closed gua
     builders_search::HistorySidecarCollectResult::Fallback(r) => panic("zst miss fallback: " + r)
   }
 
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v10: multi-frame .jsonl.zst >32 MiB searchable tool_result line" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("v10-zst-tr")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(db_path, main_db) { Ok(x) => x; Err(e) => panic(e) }
+  let part12m = rhsv10_repeat_bytes(b'B', 12582912) // 12 MiB x 3 = 36 MiB > 32 MiB
   // 2. Multi-frame .jsonl.zst containing a >32 MiB searchable tool_result line.
   let ztr_base = dir + "/zst_tr34m.jsonl"
   let ztr_pre = "{\"type\":\"user\",\"timestamp\":\"2026-10-18T08:03:10Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"zt1\",\"content\":\"ZST_TR_NEEDLE_66 "
@@ -377,6 +423,18 @@ test "history_sidecar_v10: multi-frame .jsonl.zst >32 MiB lines, fail-closed gua
     builders_search::HistorySidecarCollectResult::Fallback(r) => panic("zst tr hit fallback: " + r)
   }
 
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v10: fail-closed >32 MiB guards and EOF tail drop" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("v10-guards-eof")
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(db_path, main_db) { Ok(x) => x; Err(e) => panic(e) }
   // 3. Strict fail-closed >32 MiB cases on real files: codex exec, >4 KiB key, 64 KiB ws+tail, >4 MiB skeleton.
   let pad34m = 35651584
   let f_exec = dir + "/fail_codex_exec.jsonl"

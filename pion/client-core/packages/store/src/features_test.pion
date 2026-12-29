@@ -60,6 +60,9 @@ test "features: stationHasCapability of an overview's features" {
   ft_must(!station_has_capability(ft_parse("{\"features\":\"projects\"}"), "projects"), "not a list")
   ft_must(!station_has_capability(ft_parse("{}"), "terminal") && !station_has_capability(base_codec::Json::Null, "terminal"), "none")
   ft_must(!station_has_capability(ft_parse("[\"projects\"]"), "projects"), "not an object")
+  ft_must(station_acts_on_rate_limit(ft_parse("{\"features\":[\"authActions\",\"rateLimitActions\"]}")), "rateLimitActions listed")
+  ft_must(!station_acts_on_rate_limit(ft_parse("{\"features\":[\"authActions\"]}")), "rateLimitActions absent")
+  ft_must(!station_acts_on_rate_limit(base_codec::Json::Null), "rateLimitActions null")
 }
 
 test "prefs.set: experimental takes only the registry's ids as booleans, false lets one go, graduated ones are not kept on" {

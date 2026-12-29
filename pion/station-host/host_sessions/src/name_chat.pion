@@ -98,19 +98,19 @@ fn chat_post_title_alone(db : sql_db::Db, owner : TurnOwner, session : String, a
   }
   let tid = int_column(row, "id")
   // (store.ts `manuallyArchived`)
-  if is_manually_archived(db, tid) { return refused(to + " was archived by hand: it takes no messages until someone restores it") }
+  if archived_by_hand(db, tid) is Ok(true) { return refused(to + " was archived by hand: it takes no messages until someone restores it") }
   let said = name_chat(db, Some(owner.box), tid, given).trim()
   Some(text_result(if said == "" { "The chat already has that title." } else { said }, false))
 }
 
 // store.ts `manuallyArchived`: a chat out of every list (hidden, or none of its sessions shown) that was archived by hand.
-fn is_manually_archived(db : sql_db::Db, thread : Int64) -> Bool {
-  let t = sql_db::int64_to_json(thread)
-  let row = match db.first("SELECT hidden_at, COALESCE(hidden_by,'') AS hidden_by FROM threads WHERE id=?1", [t]) { Ok(Some(r)) => r; _ => return false }
-  let out = !(sql_db::row_val(row, "hidden_at") is Null) || match db.first("SELECT 1 FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.thread=?1 AND s.archived_at IS NULL LIMIT 1", [t]) { Ok(Some(_)) => false; _ => true }
-  if !out { return false }
-  if text_column(row, "hidden_by") == "manual" { return true }
-  match db.first("SELECT 1 FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.thread=?1 AND s.archived_by='manual' LIMIT 1", [t]) { Ok(Some(_)) => true; _ => false }
+fn archived_by_hand(db : sql_db::Db, thread : Int64) -> Result[Bool, sql_db::SqlError] {
+  let t = [sql_db::int64_to_json(thread)]
+  let row = match db.first("SELECT hidden_at, COALESCE(hidden_by,'') AS hidden_by FROM threads WHERE id=?1", t)? { Some(r) => r; None => return Ok(false) }
+  let shown = sql_db::row_val(row, "hidden_at") is Null && db.first("SELECT 1 FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.thread=?1 AND s.archived_at IS NULL LIMIT 1", t)?.is_some()
+  if shown { return Ok(false) }
+  if text_column(row, "hidden_by") == "manual" { return Ok(true) }
+  Ok(db.first("SELECT 1 FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.thread=?1 AND s.archived_by='manual' LIMIT 1", t)?.is_some())
 }
 
 // opened.ts `makeChat`, store.ts `nameOpenedChat`: a chat an agent opened is named as an agent names it (`auto_title`),

@@ -92,6 +92,10 @@ const execFileAsync = promisify(execFile);
 const q = (s: string) => s.replaceAll("'", "''");
 const psValue = (v: string | undefined) => (v === undefined || v === "" ? "$null" : `'${q(v)}'`);
 
+// Removes the directory that a test ran programs from. Windows can hold a program's file for a moment after the program
+// ended, and Node tries again then only where `maxRetries` says so.
+const removeRun = (dir: string): void => rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+
 // First in a script a new PowerShell runs. Windows PowerShell finds the module of a cmdlet it has not loaded by reading
 // every module of the machine, unless a cache of them is there: 17-33 s on GitHub's Windows. By name it reads none.
 const loadCmdlets = "Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility";
@@ -1315,7 +1319,7 @@ $app = $new; $data = Join-Path '${dir}' 'busy'; TurnsRun
     const ran = await runSharedPs(powershell!, { file });
     assert.equal(ran.status, 0, ran.stderr);
     assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ["2", "0", "-1", "0", "-1"]);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeRun(dir); }
 });
 
 test("TurnsRun prefers stillfail-station-pion.exe in zero-Node installs, avoids TurnsHeld drain and keeps runnersBefore, and falls back to node.exe", { skip: !powershell && "no PowerShell" }, async () => {
@@ -1555,7 +1559,7 @@ ${saidBlock}
       "say monoid station updated; running agents weren't interrupted",
     ]);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeRun(dir);
   }
 });
 
@@ -1628,7 +1632,7 @@ TurnsRun`,
     assert.equal(existsSync(corruptDbPath + "-shm"), false);
   } finally {
     try { writer?.close(); } catch {}
-    rmSync(dir, { recursive: true, force: true });
+    removeRun(dir);
   }
 });
 
@@ -1678,10 +1682,16 @@ test("zero-Node Windows real-PE and real-Pion two-hop upgrade from 0.1.19411 lay
     mkdirSync(dataDir, { recursive: true });
     const dbPath = join(dataDir, "stillfail.db");
     const db = new DatabaseSync(dbPath);
-    db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
-    db.exec("CREATE TABLE sessions (running INTEGER, archived_at INTEGER);");
-    db.prepare("INSERT INTO sessions VALUES (1, NULL), (1, NULL), (0, NULL), (1, 5)").run();
-    assert.ok(existsSync(dbPath + "-wal") && statSync(dbPath + "-wal").size > 0, `committed rows must stay in WAL: ${dbPath}`);
+    try {
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+      db.exec("CREATE TABLE sessions (running INTEGER, archived_at INTEGER);");
+      db.prepare("INSERT INTO sessions VALUES (1, NULL), (1, NULL), (0, NULL), (1, 5)").run();
+      assert.ok(existsSync(dbPath + "-wal") && statSync(dbPath + "-wal").size > 0, `committed rows must stay in WAL: ${dbPath}`);
+    } catch (e) {
+      // (left open, it would keep Windows from removing the directory, and that error would take the place of this one)
+      db.close();
+      throw e;
+    }
     return { db, dbPath };
   };
   const copyPionRelease = (releaseDir: string, build: string) => {
@@ -1905,7 +1915,7 @@ if ($hasAppNode) {
   } finally {
     try { writer1?.close(); } catch {}
     try { writer2?.close(); } catch {}
-    rmSync(dir, { recursive: true, force: true });
+    removeRun(dir);
   }
 });
 

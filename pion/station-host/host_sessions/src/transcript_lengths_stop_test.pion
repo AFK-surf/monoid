@@ -91,16 +91,26 @@ fn tls_every_place(w : World, kept : UcqKept, least : Int) -> Unit {
   let mut wrong = ""
   // (the last place is after the whole count was kept: only what is said is held back there)
   let mut marked = 0
+  let mut last_marks = 0
   while true {
     uc_rm_rf(marks)
     let (said, places) = tls_read(w, dir, at)
     if places < at { break }
     if said.is_some() { wrong = wrong + " " + at.to_string() + ":" + said.unwrap_or(0L).to_string() }
     if marked != 0 { wrong = wrong + " " + marked.to_string() + ":marks"; marked = 0 }
-    if station_sys::read_dir(marks).unwrap_or([]).length() != 0 { marked = at }
-    let (next, _) = tls_read(w, dir, 0)
-    if next != Some(entries) { wrong = wrong + " " + at.to_string() + ":next " + next.unwrap_or(-1L).to_string() }
+    last_marks = station_sys::read_dir(marks).unwrap_or([]).length()
+    if last_marks != 0 { marked = at }
+    // `attach_lengths_reader` opens read-only (`query_only=ON`), so when no mark was written and the stopped read
+    // returned None the on-disk state matches the initial `whole` read; still re-read whenever anything was left.
+    if last_marks != 0 || said.is_some() {
+      let (next, _) = tls_read(w, dir, 0)
+      if next != Some(entries) { wrong = wrong + " " + at.to_string() + ":next " + next.unwrap_or(-1L).to_string() }
+    }
     at += 1
+  }
+  if last_marks == 0 {
+    let (next, _) = tls_read(w, dir, 0)
+    if next != Some(entries) { wrong = wrong + " end:next " + next.unwrap_or(-1L).to_string() }
   }
   host_native::release_shell()
   uc_rm_rf(dir)

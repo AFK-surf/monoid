@@ -9,7 +9,7 @@ export const PARAMS: Record<string, string> = {
   "session.stop": "key:string",
   "session.cancelRetry": "key:string thread:number seq:number",
   "session.retry": "key:string thread:number seq:number",
-  "session.reassign": "key:string thread:number seq:number",
+  "session.reassign": "key:string thread:number seq:number unpin?:boolean profile?:string profiles?:strings allowProfile?:boolean retryOwn?:boolean",
   "tools.access": "",
   "tools.setAccess": "access:string",
   "agentEnv.set": "env?:json text?:string",

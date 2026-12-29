@@ -277,7 +277,7 @@ test "unread words: a turn cut off that waits at its account's cap is told so af
       let _ = owner.failover.cap_queue.remove("s1")
       let _ = owner.failover.words_out.remove("s1")
       restore_cap_waits(db, owner, Map::new(), 2800L, 200L)
-      let words = match owner.failover.cap_queue.get("s1") { Some(info) => match info.queued_auto { Some(ResumeWake(_, said, _, _, _)) => said; _ => panic("nothing goes on") }; None => panic("not queued again") }
+      let words = match owner.failover.cap_queue.get("s1") { Some(info) => match info.queued_auto { Some(ResumeWake(_, said, _, _, _, _)) => said; _ => panic("nothing goes on") }; None => panic("not queued again") }
       debug_assert(words.contains(READ_CHAT_FIRST) == out, "goes on with: " + words)
     })
   }

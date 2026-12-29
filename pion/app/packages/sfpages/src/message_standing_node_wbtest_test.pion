@@ -35,7 +35,7 @@ fn st_install(state : String, title : String, action : String, percent~ : Int = 
 fn st_switch(two~ : Bool = false) -> core_bus::TypedChatSwitchStation {
   let maple = core_bus::TypedChatSwitchStationTarget::{ id: "ws1/st2", name: "Maple", fit: "ready", profile: Some("Maple 团队号"), left: Some(84L) }
   let birch = core_bus::TypedChatSwitchStationTarget::{ id: "ws1/st3", name: "Birch", fit: "ready", profile: Some("Willow 个人号"), left: Some(40L) }
-  core_bus::TypedChatSwitchStation::{ session: "s-c1", reason: "limit", at: 9L, targets: core_bus::Rows::of(if two { [maple, birch] } else { [maple] }), handoff_skip_reason: None, reset_at: None, reset_at_source: None, retry_at: None, active_jobs: None }
+  core_bus::TypedChatSwitchStation::{ session: "s-c1", reason: "limit", at: 9L, targets: core_bus::Rows::of(if two { [maple, birch] } else { [maple] }), handoff_skip_reason: None, reset_at: None, reset_at_source: None, retry_at: None, active_jobs: None, local_accounts: None, own_recovered: None, profile_pinned: None, station_auto: None, about_thread: None, about_seq: None }
 }
 
 ///|
@@ -52,6 +52,7 @@ fn st_line(s : Standing) -> String {
     .Retries(at) => " (retries \{at.to_int()})"
     .GoesOn(at) => " (goes on \{at.to_int()})"
     .Refills(at) => " (refills \{at.to_int()})"
+    .GoesOnOrRefills(rt, rs) => " (goes on \{rt.to_int()} / refills \{rs.to_int()})"
   }
   let goes = if s.goes == "" { "" } else { ", " + s.goes }
   let note = if s.note == "" { "" } else { " / " + s.note.split("\n").join(" / ") }
@@ -124,6 +125,36 @@ test "each notice's row says how its agent stands and offers one way on where a 
   // (and a chat whose agent may go on elsewhere where no notice says why)
   let alone = st_line(standing_of(Option::None, Some(st_switch()), nt_view()))
   if alone != "stopped: 额度用完了 / Maple 还有 84% 额度，可以现在过去接着做 [去 Maple 接着做] 忽略" { wrong.push("alone: " + alone) }
+  // FB-293 PR 3: single-layer station button, active_jobs skip note, 0-target no empty button, and strict resetAt vs retryAt clock
+  let sw_unified = core_bus::TypedChatSwitchStation::{
+    ..st_switch(two=true),
+    handoff_skip_reason: Some("active_jobs"),
+    active_jobs: Some(core_bus::TypedTurnActiveJobs::{ total: 2L, running_jobs: 2L, port_services: 0L, running_schedules: 0L, paused_schedules: 0L }),
+    reset_at: Some(9000000L),
+    retry_at: Option::None,
+  }
+  let unified_line = st_line(standing_of(Option::None, Some(sw_unified), nt_view()))
+  if !unified_line.contains("(refills 9000000)") || !unified_line.contains("有 2 个后台任务，未自动切换") || !unified_line.contains("[在其他 station 继续]") {
+    wrong.push("unified_line: " + unified_line)
+  }
+  let sw_single = core_bus::TypedChatSwitchStation::{
+    ..st_switch(),
+    handoff_skip_reason: Some("pinned"),
+  }
+  let single_line = st_line(standing_of(Option::None, Some(sw_single), nt_view()))
+  if !single_line.contains("[去 Maple 接着做]") || !single_line.contains("已固定当前账号，未自动切换") {
+    wrong.push("single_line: " + single_line)
+  }
+  let sw_no_target = core_bus::TypedChatSwitchStation::{
+    ..st_switch(),
+    targets: core_bus::Rows::of([]),
+    handoff_skip_reason: Some("single_station"),
+    reset_at: Some(9000000L),
+  }
+  let no_target_line = st_line(standing_of(Option::None, Some(sw_no_target), nt_view()))
+  if no_target_line.contains("[") || !no_target_line.contains("(refills 9000000)") || !no_target_line.contains("已固定在当前 station，未自动切换") {
+    wrong.push("no_target_line: " + no_target_line)
+  }
   if !wrong.is_empty() { panic(wrong.join("\n")) }
 }
 

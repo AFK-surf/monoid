@@ -292,14 +292,21 @@ fn hi_inputs_equal(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> 
   true
 }
 
-fn HistoryMemo::take_page(self : HistoryMemo, held : Array[base_codec::Json], from : Int, cx : HistoryContext, log : Option[TimelineLog]) -> Option[HistoryPage] {
-  let sig = history_signature(cx)
+fn HistoryMemo::take_page(
+  self : HistoryMemo,
+  held : Array[base_codec::Json],
+  from : Int,
+  cx : HistoryContext,
+  log : Option[TimelineLog],
+  sig : base_codec::Json,
+  sig_same : Bool,
+) -> Option[HistoryPage] {
   let day = match cx.now { Some(ms) => Some(fmt_local_day(ms, cx.offset_min)); None => None }
   let unchanged = match log {
     Some(source) => self.scan.continues(source, cx.lang) && self.scan.carried + self.scan.entries.length() == held.length()
     None => match self.held { Some(old) => hi_inputs_equal(old, held); None => false }
   }
-  if !base_codec::json_eq(sig, self.signature) {
+  if !sig_same {
     self.prefix = None
     self.items.clear()
   } else if self.from == from && self.day == day && unchanged {
@@ -313,7 +320,7 @@ fn HistoryMemo::take_page(self : HistoryMemo, held : Array[base_codec::Json], fr
     if same { return self.page }
   }
   if self.day != day || self.from != from { self.prefix = None }
-  self.signature = sig
+  if !sig_same { self.signature = sig }
   self.from = from
   self.day = day
   // The caller can grow its timeline array between calls.

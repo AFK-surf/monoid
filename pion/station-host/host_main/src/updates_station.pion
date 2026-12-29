@@ -355,14 +355,14 @@ fn Updates::started(self : Updates, w : World, at : Int64, outcome : Result[Star
       self.tried = Some(st.version)
       self.native_fallback = fallback
       match fallback {
-        Some(fb) => { let _ = write_pending_fallback(self.data, fb) }
-        None => clear_pending_fallback(w, self.data)
+        Some(_) => ()
+        None => clear_pending_fallback(w, self.data, run=at.to_string())
       }
       self.follow(w, st)
     }
     Err(why) => {
       self.native_fallback = None
-      clear_pending_fallback(w, self.data)
+      clear_pending_fallback(w, self.data, run=at.to_string())
       let words = config_lang(w, self.data)
       match waiting {
         // (a plan refused is the asker's to see, the station not left updating)
@@ -390,19 +390,16 @@ fn Updates::follow_started(self : Updates, w : World, current_boot_id~ : Option[
     (Some(prev), Some(cur)) => cur != "" && prev != cur && !has_exit
     _ => false
   }
+  let active_run = run_in(j)
   if installer_stalled(dir, at, clock_now_ms(w)) || stale_boot {
     if stale_boot { host_upkeep::station_log_info(w, "updates", "dropping stale update.started from a previous boot", []) }
     let _ = fs_remove(w, dir + "/update.started")
     let _ = fs_remove(w, dir + "/update.step")
-    clear_pending_fallback(w, self.data)
+    clear_pending_fallback(w, self.data, run=active_run.unwrap_or(""))
     return
   }
   if to != "" { self.tried = Some(to) }
-  let active_run = run_in(j)
-  self.native_fallback = match read_pending_fallback(w, self.data) {
-    Some(fb) if fb.run == "" || active_run == Some(fb.run) => Some(fb)
-    _ => None
-  }
+  self.native_fallback = read_pending_fallback(w, self.data, run=active_run.unwrap_or(""))
   host_upkeep::station_log_info(w, "updates", "following the station's update started before this process", [])
   self.follow(w, StartedUpdate::{ version: to, from: from, at: at })
 }
@@ -465,36 +462,57 @@ fn Updates::look_follow_with(
   let mut done : Option[host_upkeep::Said] = None
   let mut fallback_failed = false
   match (code, self.native_fallback) {
-    (Some(c), Some(fb)) if (c == "75" || c == "76") && (fb.run == "" || self.following_run == Some(fb.run)) => {
-      // Strictly one-shot so a fallback can never loop back into itself.
+    (Some(c), Some(fb)) if (c == "75" || c == "76") && (self.following_run == Some(fb.run) || (self.following_run is None && fb.run == "")) => {
+      // Strictly one-shot across processes: verify update.started still belongs to this run,
+      // then claim the on-disk record atomically before starting legacy.
       self.native_fallback = None
-      clear_pending_fallback(w, self.data)
-      let _ = fs_remove(w, ended_in)
-      let _ = fs_remove(w, dir + "/update.exit")
-      let _ = fs_remove(w, dir + "/update.step")
-      let legacy_given : Array[(String, String)] = []
-      for kv in fb.given { legacy_given.push(kv) }
-      if c == "76" {
-        let mut replaced = false
-        for i in 0..<legacy_given.length() {
-          if legacy_given[i].0 == "STILLFAIL_FORCE_RESTART" {
-            legacy_given[i] = ("STILLFAIL_FORCE_RESTART", "1")
-            replaced = true
-          }
+      let target_run = self.following_run.unwrap_or(fb.run)
+      let started_matches_run = if target_run == "" {
+        true
+      } else {
+        match fs_read(w, dir + "/update.started") {
+          Ok(text) => text.trim() == "" || text.contains("\"run\":\"" + target_run + "\"")
+          Err(_) => true
         }
-        if !replaced { legacy_given.push(("STILLFAIL_FORCE_RESTART", "1")) }
       }
-      host_upkeep::station_log_info(w, "updates", "falling back to legacy station installer", [("code", base_codec::json_str(c)), ("to", base_codec::json_str(fb.version))])
-      let next_at = if now > fb.at { now } else { fb.at + 1L }
-      match legacy_starter(fb.script, legacy_given, fb.version, next_at) {
-        Ok(next_st) => {
-          self.follow(w, next_st)
-          self.follow_at = now + FOLLOW_LOOK_MS
-          return
-        }
-        Err(why) => {
-          failed = Some(why)
-          fallback_failed = true
+      if !started_matches_run {
+        host_upkeep::station_log_info(w, "updates", "update.started belongs to another run; skipping legacy fallback", [("code", base_codec::json_str(c)), ("run", base_codec::json_str(target_run))])
+      } else {
+        match claim_pending_fallback(w, self.data, target_run) {
+          Some(claimed_fb) => {
+            clear_pending_fallback(w, self.data, run=target_run)
+            let _ = fs_remove(w, ended_in)
+            let _ = fs_remove(w, dir + "/update.exit")
+            let _ = fs_remove(w, dir + "/update.step")
+            let legacy_given : Array[(String, String)] = []
+            for kv in claimed_fb.given { legacy_given.push(kv) }
+            if c == "76" {
+              let mut replaced = false
+              for i in 0..<legacy_given.length() {
+                if legacy_given[i].0 == "STILLFAIL_FORCE_RESTART" {
+                  legacy_given[i] = ("STILLFAIL_FORCE_RESTART", "1")
+                  replaced = true
+                }
+              }
+              if !replaced { legacy_given.push(("STILLFAIL_FORCE_RESTART", "1")) }
+            }
+            host_upkeep::station_log_info(w, "updates", "falling back to legacy station installer", [("code", base_codec::json_str(c)), ("to", base_codec::json_str(claimed_fb.version))])
+            let next_at = if now > claimed_fb.at { now } else { claimed_fb.at + 1L }
+            match legacy_starter(claimed_fb.script, legacy_given, claimed_fb.version, next_at) {
+              Ok(next_st) => {
+                self.follow(w, next_st)
+                self.follow_at = now + FOLLOW_LOOK_MS
+                return
+              }
+              Err(why) => {
+                failed = Some(why)
+                fallback_failed = true
+              }
+            }
+          }
+          None => {
+            host_upkeep::station_log_info(w, "updates", "pending fallback already claimed or missing; skipping duplicate legacy fallback", [("code", base_codec::json_str(c)), ("run", base_codec::json_str(target_run))])
+          }
         }
       }
     }
@@ -528,9 +546,8 @@ fn Updates::look_follow_with(
   self.following = None
   self.follow_at = -1L
   self.native_fallback = None
-  clear_pending_fallback(w, self.data)
-  let _ = fs_remove(w, dir + "/update.started")
-  let _ = fs_remove(w, dir + "/update.step")
+  clear_pending_fallback(w, self.data, run=self.following_run.unwrap_or(""))
+  clear_update_started_and_step_if_run(w, dir, self.following_run.unwrap_or(""))
   if self.following_run is Some(_) { let _ = fs_remove(w, ended_in) }
   // (once: begun again and refused again, it is a failure like any other)
   if !fallback_failed && code == Some(NEEDS_RIGHTS) && !self.rights_tried {

@@ -241,6 +241,12 @@ test "chat_head_same detects every ChatView head field and ignores messages" {
     reset_at_source: None,
     retry_at: None,
     active_jobs: None,
+    local_accounts: None,
+    own_recovered: None,
+    profile_pinned: None,
+    station_auto: None,
+    about_thread: None,
+    about_seq: None,
   }
   let moving = chat_moving_of(Some(head_json("{\"to\":\"st2\",\"text\":\"moving\",\"held\":false}")))
   if moving is None { panic("moving fixture failed to decode") }

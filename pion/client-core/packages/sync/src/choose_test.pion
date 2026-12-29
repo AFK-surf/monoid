@@ -59,12 +59,12 @@ fn ChStation::body_of(self : ChStation, method : String, path : String) -> Strin
   ""
 }
 
-fn ChStation::answer(self : ChStation, method : String, path : String, status : Int, body : String) -> Unit {
+fn ChStation::answer(self : ChStation, method : String, path : String, status : Int, body : String, headers : Array[(String, String)] = []) -> Unit {
   for i in 0..<self.asked.length() {
     let (m, p, _, k) = self.asked[i]
     if !self.answered[i] && m == method && p == path {
       self.answered[i] = true
-      k(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: body.to_bytes() }))
+      k(effect::Exit::Succeeded(HttpReply::{ status, headers, body: body.to_bytes() }))
       return
     }
   }

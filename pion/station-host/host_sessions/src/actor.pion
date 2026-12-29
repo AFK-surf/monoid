@@ -869,7 +869,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             _ => None
           }
-          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed && rate_stopped.is_none(),lengths=Some(lengths)) { Err(e) => io_eprintln(w,e); _ => () }
+          match finish_stopped(w,engine,db,data,key,turn,say=!owner.failover.turn_ends.take_stop_told(key,turn) && !switched && !afreshed && rate_stopped.is_none(),lengths=Some(lengths)) { Err(e) => io_eprintln(w,e); _ => () }
           match rate_stopped {
             Some((p, used, lim)) => rate_cap_pause_after_stop(w,db,owner,key,run.thread_id,p,used,lim,owner.wall_ms(w),turn=turn)
             None => ()
@@ -2528,7 +2528,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           run_publish_overview(serving, true)
         }
         match owner.rooms.take_pending_thread_command() {
-          Some((key, cmd, thread, n)) => run_thread_command(w, s, engine, db, owner, remoting.jobs, key, cmd, thread, n)
+          Some((key, _, _, _)) => run_thread_command(w, s, engine, db, owner, remoting.jobs, key)
           None => ()
         }
         match owner.mcp { Some(m) => m.poll_completed(w, db, owner.data); None => () }

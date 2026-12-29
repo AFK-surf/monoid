@@ -332,6 +332,25 @@ pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double
   if ar_str(quota, "state") == Some("blocked") {
     return true
   }
+  // PR 2 live limit-hit projection (`limitHitAt` + optional `limitScope`):
+  // - If `limitScope` is set (e.g. Agy `"gemini"` vs `"3p"`), only treat models covered by that scope as exhausted,
+  //   preserving healthy sibling model groups.
+  // - Otherwise, when `state == "unavailable"` with `limitHitAt`, the whole account is exhausted.
+  match ar_num(quota, "limitHitAt") {
+    Some(hit_at) if hit_at > 0.0 => match ar_str(quota, "limitScope") {
+      Some(sc) if sc.trim() != "" => {
+        let trimmed = sc.trim()
+        let is_group = trimmed == "gemini" || trimmed == "3p"
+        if window_applies_to_model(Some(trimmed), model, is_group) {
+          return true
+        }
+      }
+      _ => if ar_str(quota, "state") == Some("unavailable") {
+        return true
+      }
+    }
+    _ => ()
+  }
   if overage_credits_json(quota) {
     return false
   }
@@ -594,16 +613,18 @@ pub fn local_usable_accounts(
       continue
     }
     let is_own = own_profile != "" && id == own_profile
+    let is_rl = reason == "rate_limit" || reason == "limit"
     let fresh = if own_profile == "" || is_own {
-      match reason {
-        "rate_limit" | "limit" => quota_fresh_or_reset(quota, model, last_turn_at, now_ms)
-        _ => profile_check_fresh(p, last_turn_at)
+      if is_rl {
+        quota_fresh_or_reset(quota, model, last_turn_at, now_ms)
+      } else {
+        profile_check_fresh(p, last_turn_at)
       }
     } else {
       quota_fresh_or_reset(quota, model, last_turn_at, now_ms) || (ar_str(quota, "state") != Some("ok") && profile_check_fresh(p, last_turn_at))
     }
     if fresh {
-      if own_profile == "" || is_own {
+      if is_own || (!is_rl && own_profile == "") {
         own_ok = true
       } else {
         other_ok = true
@@ -614,4 +635,108 @@ pub fn local_usable_accounts(
     }
   }
   LocalUsable::{ own_ok, other_ok }
+}
+
+/// Whether a profile JSON from station overview is billed per use (mirrors `station_drivers::billed_per_use`,
+/// preferring the authoritative station-projected `billedPerUse` boolean and falling back to `access` for older stations).
+pub fn profile_is_billed_per_use(p : base_codec::Json) -> Bool {
+  match base_codec::json_get(p, "billedPerUse") {
+    Some(base_codec::Json::Bool(b)) => return b
+    _ => ()
+  }
+  let access = ar_at(p, "access")
+  let kind = ar_str(access, "kind").unwrap_or("")
+  match kind {
+    "anthropic-api" => true
+    "env" | "api-provider" => {
+      let prov = ar_str(access, "provider").unwrap_or("")
+      prov != "kimi-code" && prov != "kimi-code-global"
+    }
+    _ => false
+  }
+}
+
+/// Candidate local account on the current station for a rate-limited native chat.
+#derive(Eq)
+pub struct LocalSwitchCandidate {
+  pub id : String
+  pub name : String
+  pub rank : Int
+  pub fit : String
+  pub left : Option[Double]
+  pub pinned_blocked : Bool
+  pub list_blocked : Bool
+}
+
+/// List usable local candidate accounts on the current station within the same billing scope
+/// (subscription sessions never include billed-per-use accounts), sorted by:
+/// unblocked first, best rank, most quota left (known before unknown), then display name.
+pub fn local_switch_candidates(
+  profiles : Array[base_codec::Json],
+  own_profile : String,
+  profile_pinned : Bool,
+  kept : Array[String],
+  runtime : String,
+  model : String,
+  ws : String,
+  now_ms : Double,
+  quota_of : (base_codec::Json) -> base_codec::Json,
+  team_refuses : (base_codec::Json, String) -> Bool,
+) -> Array[LocalSwitchCandidate] {
+  let mut own_is_billed = false
+  if own_profile != "" {
+    for p in profiles {
+      if ar_str(p, "id") == Some(own_profile) {
+        own_is_billed = profile_is_billed_per_use(p)
+        break
+      }
+    }
+  }
+  let out : Array[LocalSwitchCandidate] = []
+  for p in profiles {
+    let id = ar_str(p, "id").unwrap_or("")
+    if id == "" || id == own_profile {
+      continue
+    }
+    if !own_is_billed && profile_is_billed_per_use(p) {
+      continue
+    }
+    let rank = match profile_runs_rank(p, runtime, model, ws~) {
+      Some(r) => r
+      None => continue
+    }
+    let quota = quota_of(p)
+    if quota_exhausted(quota, model, now_ms) {
+      continue
+    }
+    if team_refuses(p, model) {
+      continue
+    }
+    let left = quota_left_percent(quota, model, now_ms)
+    let single_pinned_own = profile_pinned && own_profile != "" && kept.length() == 1 && kept[0] == own_profile
+    let pinned_blocked = profile_pinned && own_profile != "" && id != own_profile
+    let list_blocked = kept.length() > 0 && !kept.contains(id) && !single_pinned_own
+    let raw_name = ar_str(p, "name").unwrap_or("")
+    let name = if raw_name != "" { raw_name } else { id }
+    let fit = if rank == 0 { "ready" } else { "compatible" }
+    out.push(LocalSwitchCandidate::{ id, name, rank, fit, left, pinned_blocked, list_blocked })
+  }
+  let before = fn(a : LocalSwitchCandidate, b : LocalSwitchCandidate) -> Bool {
+    let ab = a.pinned_blocked || a.list_blocked
+    let bb = b.pinned_blocked || b.list_blocked
+    if ab != bb { return !ab }
+    if a.rank != b.rank { return a.rank < b.rank }
+    let (la, lb) = (a.left.unwrap_or(-1.0), b.left.unwrap_or(-1.0))
+    if la != lb { la > lb } else { a.name < b.name }
+  }
+  for i in 1..<out.length() {
+    let cur = out[i]
+    let mut j = i
+    while j > 0 && before(cur, out[j - 1]) {
+      out[j] = out[j - 1]
+      j -= 1
+    }
+    out[j] = cur
+  }
+  out
 }

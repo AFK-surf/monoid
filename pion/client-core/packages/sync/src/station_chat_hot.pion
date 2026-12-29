@@ -151,6 +151,8 @@ fn obj_diff_label(a : Array[(String, base_codec::Json)], b : Array[(String, base
 fn chat_diff_agent_key(k : String) -> String {
   match k {
     "key" | "runtime" | "model" | "effort" | "process" | "pending" | "lastTurn" | "startFailed" | "watch" | "waitingAsync" => k
+    // (which messages wait moves with how many)
+    "waits" => "pending"
     _ => "other"
   }
 }

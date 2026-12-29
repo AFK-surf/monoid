@@ -1893,14 +1893,15 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     "station-host": ["runner", "mesh", "cli", "launcher"],
     "station-host-sessions": ["runner", "cli", "archive-rs"],
     "station-host-upkeep": ["runner", "archive-rs"],
+    "station-host-connects": ["runner"],
     "station-host-engines": ["launcher", "mesh", "runner"],
     "station-host-rows-parity": ["launcher", "mesh", "runner"],
     "station-host-token": ["shell", "runner", "mesh", "launcher", "iroh-relay"],
   };
-  const buildsHost = new Set(["station-host", "station-host-sessions", "station-host-upkeep"]);
+  const buildsHost = new Set(["station-host", "station-host-sessions", "station-host-upkeep", "station-host-connects"]);
   const detachedNatives = new Set(["station-host-rows-parity"]);
   const prefetchesToken = new Set(["station-host-token"]);
-  const hasPionToken = new Set(["station-host", "station-host-sessions", "station-host-upkeep", "station-host-token", "station-host-engines", "station-host-rows-parity"]);
+  const hasPionToken = new Set(["station-host", "station-host-sessions", "station-host-upkeep", "station-host-connects", "station-host-token", "station-host-engines", "station-host-rows-parity"]);
   for (const [job, parts] of Object.entries(jobs)) {
     const start = mainPion.indexOf(`\n  ${job}:\n`);
     assert.ok(start >= 0, `missing ${job} job`);
@@ -2065,6 +2066,9 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
       const firstBuild = body.search(/pionc build /);
       if (job === "station-host-sessions") {
         assert.ok(otherAt >= 0 && firstBuild > body.indexOf("id: start-natives\n") && otherAt > firstBuild, `${job}: prefetch starts before the build and miss fallback stays after pion-cas/toolchain`);
+      } else if (job === "station-host-upkeep") {
+        assert.equal(firstBuild, -1, `${job}: runs host_upkeep unit tests alone after natives ready`);
+        assert.ok(otherAt >= 0 && readyAt > otherAt, `${job}: natives are waited for after p_other starts`);
       } else {
         assert.ok(otherAt >= 0 && firstBuild > otherAt && readyAt > firstBuild, `${job}: the build starts beside the natives, before they are waited for`);
       }

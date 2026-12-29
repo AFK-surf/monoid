@@ -16,3 +16,23 @@ test "selecting fields validates siblings, delimiters and whitespace like the fu
     }
   }
 }
+
+test "selecting fields returns None when a selected field has a malformed or too-deep value" {
+  let deep = nested("[", "]", JSON_PARSE_MAX_DEPTH)
+  for bad in [
+    "[1,{\"a\":1.}]",
+    "{\"a\":tru}",
+    "\"unterminated",
+    "1e",
+    deep,
+  ] {
+    let raw = "{\"x\":" + bad + ",\"y\":2}"
+    if json_parse_fields(raw, ["x", "y"]).is_some() {
+      panic("accepted malformed selected field: " + bad)
+    }
+  }
+  match json_parse_fields("{\"x\":[1,{\"a\":2}],\"skip\":0,\"y\":true}", ["x", "y"]) {
+    Some(j) if json_stringify(j) == "{\"x\":[1,{\"a\":2}],\"y\":true}" => ()
+    _ => panic("lost valid selected fields")
+  }
+}

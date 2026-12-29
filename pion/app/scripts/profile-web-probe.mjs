@@ -40,7 +40,7 @@ export function observeWasm(mode, readProfile) {
   const status = globalThis.splitStatus = { attempts: [], resumes: 0, links: 0, slots: 0 };
   const slots = new WeakMap();
   let indices, primary, runtime;
-  if (mode === "replay") {
+  if (mode === "replay" || mode === "calibrate") {
     WebAssembly.Suspending = new Proxy(WebAssembly.Suspending, {
       construct(Target, [callback]) {
         const marker = new Target(function (...args) {
@@ -48,7 +48,7 @@ export function observeWasm(mode, readProfile) {
           status.firstDemandAt ??= performance.timeOrigin + performance.now();
           status.attempts.push(slots.get(marker));
           // Also leave a trace before starting fetch, even if the host exits.
-          if (status.attempts.length === 1) console.debug("First deferred call " +
+          if (mode === "replay" && status.attempts.length === 1) console.debug("First deferred call " +
             (typeof document === "undefined" ? "core" : "web") + " " + status.attempts[0]);
           return callback(...args).then(value => { status.resumes++; return value; });
         });
@@ -91,6 +91,8 @@ export function observeWasm(mode, readProfile) {
     };
   }
   globalThis.takeProfile = () => {
+    // A cold call that is not back yet has no counters to read. Its caller waits.
+    if (status.attempts.length > status.resumes) return undefined;
     if (mode === "calibrate" && primary && !status.links) return null;
     if (!take) throw Error("No instrumented instance");
     const bytes = take();
@@ -123,6 +125,7 @@ export function replies(data, scene) {
     if (sub?.topic === "accounts") seen.accountsSent = performance.now();
     if (m?.unsubscribe) pending.delete(m.id);
     if (m?.call === "auth.begin") seen.signIn = true;
+    if (m?.call === "link.parse") pending.set(m.id, { topic: "link" });
     if (m?.call === "composer.text" && m.params.key === key && m.params.text === draft + "z") {
       pending.set(m.id, { topic: "edit" });
     }
@@ -259,7 +262,33 @@ export function holdList(worker, seen, pending) {
   };
 }
 
-export function observePage(sample, data, replies, loginOpening, loginReady, holdLogin, holdList) {
+// A chat's address opens in three steps, and each looks different when it is slow.
+// Until link.parse is back, the page shows a blank New chat, whose composer then
+// moves to the chat. With every station offline, a reply for the new chat would
+// take that composer away. Until the chat is back, for more than 400 ms
+// (sf::later_ms), its page shows made-up messages. A draft that comes after the
+// composer is there changes its words. Hold the real replies of each.
+export function holdChat(worker, seen, pending) {
+  const queues = { link: [], chat: [], composer: [] };
+  function hold(event) {
+    const topic = pending.get(event.data?.id)?.topic;
+    const step = topic === "newChat" ? "chat" : topic;
+    if (!Object.hasOwn(queues, step)) return;
+    event.stopImmediatePropagation();
+    queues[step].push(event.data);
+    seen[topic + "HeldAt"] ??= performance.now();
+  }
+  worker.addEventListener("message", hold);
+  return step => {
+    if (!queues[step] || !(performance.now() - seen[step + "HeldAt"] > 400)) throw Error("Missed slow " + step);
+    const queue = queues[step];
+    delete queues[step];
+    seen[step + "ReleasedAt"] = performance.now();
+    for (const data of queue) worker.dispatchEvent(new MessageEvent("message", { data }));
+  };
+}
+
+export function observePage(sample, data, replies, loginOpening, loginReady, holdLogin, holdList, holdChat) {
   const scene = sample.split("-")[0];
   const { seen, sent, received, titles, pending } = replies(data, scene);
   globalThis.checkpoint = seen;
@@ -281,6 +310,7 @@ export function observePage(sample, data, replies, loginOpening, loginReady, hol
       if (seen.worker) seen.error = "Second core worker";
       seen.worker = true;
       if (sample === "list-slow") globalThis.releaseList = holdList(this, seen, pending);
+      if (sample === "chat-slow") globalThis.releaseChat = holdChat(this, seen, pending);
       // After the signed-out checkpoint, change a local preference and read
       // it back through a fresh subscription. This invokes the real worker.
       if (scene === "login" || scene === "migrate" || scene === "chat") {

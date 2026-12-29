@@ -197,6 +197,13 @@ pub fn station_retries_waiting(overview : base_codec::Json) -> Bool {
   station_has_capability(overview, "retryWaiting")
 }
 
+/// Whether `session.reassign` accepts `rate_limit:` failures with `(thread, seq)` race checks and atomic
+/// `unpin`/`profile`/`profiles` updates; older stations ignore `rate_limit:` or unknown fields, so clients expose
+/// the unified local-switch entry only where this is listed.
+pub fn station_acts_on_rate_limit(overview : base_codec::Json) -> Bool {
+  station_has_capability(overview, "rateLimitActions")
+}
+
 /// `stationFeatureIds`: the `beta` features a station decides (`station: true`).
 pub fn station_feature_ids(registry : Array[FeatureSpec] = features()) -> Array[String] {
   let out : Array[String] = []

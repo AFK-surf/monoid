@@ -64,16 +64,45 @@ fn wt_in_workspace(data : String) -> Unit {
   debug_assert(station_sys::mkdir_p(data + "/mesh") && station_sys::write_file_atomic(data + "/mesh/cloud.json", LA_PLACES.to_bytes(), 384), "cloud.json")
 }
 
-fn wt_setup_db(data : String) -> sql_db::Db {
-  debug_assert(station_sys::mkdir_p(data), "mkdir")
-  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.exec("PRAGMA synchronous = OFF;")
+let WT_DB_TEMPLATE : Mutex[Array[String]] = Mutex::new([])
+
+fn wt_build_template(first : String) -> Unit {
+  let db0 = match sql_db::Db::create(first) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db0.exec("PRAGMA synchronous = OFF;")
   debug_assert(
-    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    db0.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       t.exec(station_store::core_schema_ddl() + "CREATE INDEX IF NOT EXISTS sessions_conv ON sessions (conv, key);")
     }).is_ok(),
     "schema",
   )
+  db0.close()
+  debug_assert(station_sys::lstat_raw(first + "-wal").is_none(), "wt template in one file")
+}
+
+fn wt_setup_db(data : String) -> sql_db::Db {
+  debug_assert(station_sys::mkdir_p(data), "mkdir")
+  let path = data + "/stillfail.db"
+  let existed = station_sys::lstat_raw(path).is_some()
+  if !existed {
+    WT_DB_TEMPLATE.with_lock(fn(slot : Array[String]) -> Unit {
+      if slot.length() == 0 {
+        let first = scratch("wt-db-template") + "/stillfail.db"
+        wt_build_template(first)
+        slot.push(first)
+      }
+      debug_assert(station_sys::clone_file(slot[0], path, true).is_ok(), "clone wt template")
+    })
+  }
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  if existed {
+    debug_assert(
+      db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        t.exec(station_store::core_schema_ddl() + "CREATE INDEX IF NOT EXISTS sessions_conv ON sessions (conv, key);")
+      }).is_ok(),
+      "schema",
+    )
+  }
   db
 }
 

@@ -342,7 +342,7 @@ fn resume_waits(db : sql_db::Db, owner : TurnOwner, key : String, turn : String,
     OwnTurn::May(_, _) | OwnTurn::Gone => false
     OwnTurn::Away => { owner.failover.unbound_resumes.set(key, (turn, tid)); true }
     OwnTurn::NotYet(_, ms) => {
-      if !owner.active.contains(key) && !has_suspended_turn(owner, key) { cap_look_at(owner, key, Some(ResumeWake(tid, "", true, None, turn)), owner.mono_ms() + ms) }
+      if !owner.active.contains(key) && !has_suspended_turn(owner, key) { cap_look_at(owner, key, Some(ResumeWake(tid, "", true, None, turn, None)), owner.mono_ms() + ms) }
       true
     }
   }

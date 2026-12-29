@@ -976,7 +976,24 @@ fn ClientCore::advance_arc_over_chat_writes(self : ClientCore, st : String, rows
   let folders = self.chats_windows.arc_folders
   let tops = self.chats_windows.arc_tops
   let pinned = self.chats_windows.arc_pinned
-  if st == "" { folders.clear(); tops.clear(); pinned.clear(); self.chats_windows.reset_arc_refs(-1); return }
+  if st == "" {
+    folders.clear(); tops.clear(); pinned.clear(); self.chats_windows.reset_arc_refs(-1)
+    self.rows_memo.clear_filed_mine()
+    return
+  }
+  if archived.touched {
+    self.rows_memo.advance_filed_mine(self.db, span.0, span.1, st, [], drop_station=true)
+  } else {
+    let ids : Array[String] = []
+    let seen_id : Map[String, Bool] = Map::new()
+    for row in rows {
+      if !seen_id.contains(row.id) { seen_id.set(row.id, true); ids.push(row.id) }
+    }
+    for k in touched.keys() {
+      if !seen_id.contains(k) { seen_id.set(k, true); ids.push(k) }
+    }
+    self.rows_memo.advance_filed_mine(self.db, span.0, span.1, st, ids)
+  }
   if folders.length() > 0 && folders.advance(self.db, [span.0], [span.1]) {
     if archived.touched || !self.arc_folders_carried(st, rows) {
       arc_folder_drop_station(self.chats_windows, st)
@@ -1013,6 +1030,7 @@ fn ClientCore::advance_arc_over_untracked(self : ClientCore, st : String, span :
     self.chats_windows.arc_folders.clear()
     self.chats_windows.arc_tops.clear()
     self.chats_windows.arc_pinned.clear()
+    self.rows_memo.clear_filed_mine()
   }
 }
 
@@ -1021,6 +1039,7 @@ fn ClientCore::advance_arc_over_undo_unread(self : ClientCore, stations : Array[
   let folders = self.chats_windows.arc_folders
   let tops = self.chats_windows.arc_tops
   self.chats_windows.arc_pinned.clear()
+  self.rows_memo.advance_filed_mine_stations(self.db, before, after, stations)
   if folders.length() > 0 && folders.advance(self.db, [before], [after]) {
     for st in stations { arc_folder_drop_station(self.chats_windows, st) }
   }
@@ -1041,11 +1060,13 @@ fn ClientCore::advance_arc_over_unread(self : ClientCore, st : String, c : store
   let tops = self.chats_windows.arc_tops
   let pinned = self.chats_windows.arc_pinned
   if st != "" && c.changed == 0 && c.legacy == 0 {
+    self.rows_memo.advance_filed_mine(self.db, c.gen_before, c.gen_after, st, [])
     if folders.length() > 0 { let _ = folders.advance(self.db, [c.gen_before], [c.gen_after]) }
     if tops.length() > 0 { let _ = tops.advance(self.db, [c.gen_before], [c.gen_after]) }
     if pinned.length() > 0 { let _ = pinned.advance(self.db, [c.gen_before], [c.gen_after]) }
   } else if thread is Some(th) && c.legacy == 0 && st != "" {
     pinned.clear()
+    self.rows_memo.advance_filed_mine(self.db, c.gen_before, c.gen_after, st, [])
     let target = Some(th.to_int64())
     let carried_folders = folders.length() > 0 && folders.advance(self.db, [c.gen_before], [c.gen_after])
     let carried_tops = tops.length() > 0 && tops.advance(self.db, [c.gen_before], [c.gen_after])
@@ -1057,6 +1078,7 @@ fn ClientCore::advance_arc_over_unread(self : ClientCore, st : String, c : store
 
 fn ClientCore::advance_arc_over_archived_only(self : ClientCore, before : Int64, after : Int64) -> Unit {
   if before < 0L || after <= before { return }
+  self.rows_memo.advance_filed_mine(self.db, before, after, "", [], drop_station=false)
   let folders = self.chats_windows.arc_folders
   let tops = self.chats_windows.arc_tops
   let pinned = self.chats_windows.arc_pinned
@@ -1183,12 +1205,11 @@ fn arc_row_now(r : store::ArcApartRow, row : RowTold, folder : String, judged : 
 }
 
 /// `store::sql_filed_whole` of a chat just written, of its record as told (`unread` beside it, its column's) and its
-/// counts.
+/// counts. Inherited `mine` rows are checked lazily in `views::RowsMemo::filed_pick` for stub candidates only.
 fn arc_filed_whole(after : base_codec::Json, c : views::ListCountRow) -> Bool {
   let state = session_state::row_state(session_state::raw_sessions_of_row(after))
   let stands = match state { Some(s) => s != "run"; None => false }
-  stands || c.ask || c.pinned_at.unwrap_or(0L) != 0L || !(base_codec::json_get(after, "unread") is Some(base_codec::Json::Bool(_))) ||
-  (c.unread && c.mine && !c.run && !(base_codec::json_get(after, "mine") is Some(base_codec::Json::Bool(true))))
+  stands || c.ask || c.pinned_at.unwrap_or(0L) != 0L || !(base_codec::json_get(after, "unread") is Some(base_codec::Json::Bool(_)))
 }
 
 fn arc_json_at(doc : base_codec::Json, path : Array[String]) -> base_codec::Json {

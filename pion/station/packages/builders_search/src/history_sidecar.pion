@@ -79,7 +79,9 @@ pub let HISTORY_BITMAP_PAYLOAD_BYTES : Int = 65
 
 pub let HISTORY_BITMAP_BYTES : Int = 69
 
-let HISTORY_WRITER_CACHE_KIB : Int = 32768
+let HISTORY_WRITER_CACHE_KIB : Int = 8192
+
+let HISTORY_WAL_PASSIVE_CKPT_BYTES : Int64 = 33554432L
 
 let HISTORY_WRITER_JOURNAL_SIZE_LIMIT : Int64 = 67108864L
 
@@ -143,13 +145,35 @@ let HISTORY_META_CRC_DOMAIN : String = "history-sidecar-meta-v2"
 let HISTORY_SUSPECT_FIDS : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 
 // Bounded in-process registry of recent `(commit_gen, meta_crc, w0, w1, w2, w3)` entries written
-// or verified by this process's own handles (at most 64 file_ids, 8 commits each), bound to the
-// 256-bit `file_stamp` vector so an unrecorded edit by another connection cannot bypass verification.
+// or verified by this process's own handles (at most 64 file_ids, 16 entries each), bound to the
+// 256-bit `file_stamp` vector so an unrecorded edit by another connection cannot bypass verification
+// while mode-3, mode-2, and post-checkpoint stamps for the same `commit_gen` coexist safely.
 let HISTORY_TRUSTED_COMMITS : Mutex[Map[String, Array[(Int64, String, Int64, Int64, Int64, Int64)]]] = Mutex::new(Map::new())
 
 let HISTORY_TRUSTED_MAX_FIDS : Int = 64
 
-let HISTORY_TRUSTED_PER_FID : Int = 8
+let HISTORY_TRUSTED_PER_FID : Int = 16
+
+// Process-wide count of in-flight `HistorySidecarCore::write_tx_err` transactions per `file_id`
+// (bounded at 256 entries, removed when count drops to 0). Lets concurrent readers fall back to
+// the main-DB mode-3 stamp while SQLite spills uncommitted pages into `-wal` before `COMMIT`
+// (while `-shm` still has `is_init != 1` or `szPage == 0`).
+let HISTORY_ACTIVE_WRITE_TXS : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+
+let HISTORY_ACTIVE_WRITE_TXS_MAX : Int = 256
+
+struct HistoryCommitGate {
+  lock : Mutex[Int]
+  seq : AtomicInt
+  in_commit : AtomicInt
+}
+
+// Per-`file_id` commit/checkpoint registration gate (bounded at 256 entries). Held across the
+// sub-millisecond `COMMIT` (or checkpoint) -> `record_trusted_commit_if_stable` transition so
+// concurrent readers wait strictly OUTSIDE their SQLite read snapshot (zero deadlock) and retry.
+let HISTORY_COMMIT_GATES : Mutex[Map[String, HistoryCommitGate]] = Mutex::new(Map::new())
+
+let HISTORY_COMMIT_GATES_MAX : Int = 256
 
 // Bounded in-process registry of seals just written by this process's own `HistorySidecarWriter`
 // (`file_id -> (file_size, mtime_ns, meta_crc)`, at most 64 entries) so newly opened or resident
@@ -267,7 +291,8 @@ fn history_record_trusted_commit(
     }
     let next : Array[(Int64, String, Int64, Int64, Int64, Int64)] = []
     for item in list {
-      if item.0 != commit_gen {
+      if item.0 != commit_gen || item.1 != meta_crc ||
+      item.2 != stamp.0 || item.3 != stamp.1 || item.4 != stamp.2 || item.5 != stamp.3 {
         next.push(item)
       }
     }
@@ -307,6 +332,123 @@ fn history_clear_trusted_commits(fid : String) -> Unit {
   HISTORY_TRUSTED_COMMITS.with_lock(fn(m) {
     let _ = m.remove(fid)
   })
+}
+
+fn history_active_write_tx_enter(fid : String) -> Bool {
+  if fid == "" { return false }
+  HISTORY_ACTIVE_WRITE_TXS.with_lock(fn(m) {
+    match m.get(fid) {
+      Some(n) => {
+        m.set(fid, n + 1)
+        true
+      }
+      None => {
+        if m.length() >= HISTORY_ACTIVE_WRITE_TXS_MAX {
+          false
+        } else {
+          m.set(fid, 1)
+          true
+        }
+      }
+    }
+  })
+}
+
+fn history_active_write_tx_exit(fid : String) -> Unit {
+  if fid == "" { return }
+  HISTORY_ACTIVE_WRITE_TXS.with_lock(fn(m) {
+    match m.get(fid) {
+      Some(n) if n > 1 => m.set(fid, n - 1)
+      Some(_) => { let _ = m.remove(fid) }
+      None => ()
+    }
+  })
+}
+
+fn history_has_active_write_tx(fid : String) -> Bool {
+  if fid == "" { return false }
+  HISTORY_ACTIVE_WRITE_TXS.with_lock(fn(m) {
+    m.get(fid).unwrap_or(0) > 0
+  })
+}
+
+fn history_commit_gate_peek(fid : String) -> Option[HistoryCommitGate] {
+  if fid == "" { return None }
+  HISTORY_COMMIT_GATES.with_lock(fn(m) {
+    m.get(fid)
+  })
+}
+
+fn history_commit_gate_for(fid : String) -> Option[HistoryCommitGate] {
+  if fid == "" { return None }
+  HISTORY_COMMIT_GATES.with_lock(fn(m) {
+    match m.get(fid) {
+      Some(g) => Some(g)
+      None => {
+        if m.length() >= HISTORY_COMMIT_GATES_MAX {
+          let mut evict : Option[String] = None
+          for k in m.keys() {
+            match m.get(k) {
+              Some(existing) if existing.in_commit.load() == 0 => {
+                evict = Some(k)
+                break
+              }
+              _ => ()
+            }
+          }
+          match evict {
+            Some(k) => { let _ = m.remove(k) }
+            None => return None
+          }
+        }
+        let g = HistoryCommitGate::{
+          lock: Mutex::new(0),
+          seq: AtomicInt::new(0),
+          in_commit: AtomicInt::new(0),
+        }
+        m.set(fid, g)
+        Some(g)
+      }
+    }
+  })
+}
+
+fn history_commit_gate_barrier(fid : String) -> Unit {
+  match history_commit_gate_peek(fid) {
+    Some(g) => {
+      let _ = g.lock.lock()
+      g.lock.unlock()
+    }
+    None => ()
+  }
+}
+
+fn history_with_commit_gate[T](fid : String, f : () -> T) -> T {
+  let gate_opt = history_commit_gate_for(fid)
+  match gate_opt {
+    Some(g) => {
+      let _ = g.in_commit.fetch_add(1)
+      let _ = g.lock.lock()
+      let out = f()
+      let _ = g.seq.fetch_add(1)
+      let _ = g.in_commit.fetch_add(-1)
+      g.lock.unlock()
+      out
+    }
+    None => f()
+  }
+}
+
+fn history_wal_size_bytes(db_path : String) -> Int64 {
+  if !is_real_file_path(db_path) { return 0L }
+  let w = match host_shim::world() {
+    Some(x) => x
+    None => return 0L
+  }
+  match fs::lstat(w, db_path + "-wal") {
+    Ok(m) if m.kind == fs::FileKind::File && m.size >= 0L => m.size
+    _ => 0L
+  }
 }
 
 /// Rejects symlinks and non-regular files at the final path component (using `lstat`, so parent
@@ -1446,31 +1588,151 @@ fn HistorySidecarCore::file_identity_matches(self : HistorySidecarCore) -> Bool 
   sql_db::file_id_of(self.db_path) == Some(self.file_id)
 }
 
-fn HistorySidecarCore::trusted_commit_stamp(self : HistorySidecarCore) -> Option[(Int64, Int64, Int64, Int64)] {
+fn history_is_mode2_zero_frame_stamp(stamp : (Int64, Int64, Int64, Int64)) -> Bool {
+  ((stamp.0 >> 32) & 0xFFFFFFFFL) == 2L && ((stamp.1 >> 32) & 0xFFFFFFFFL) == 0L
+}
+
+fn HistorySidecarCore::main_db_mode3_stamp(self : HistorySidecarCore) -> Option[(Int64, Int64, Int64, Int64)] {
+  if self.closed || !is_real_file_path(self.db_path) || !self.file_identity_matches() {
+    return None
+  }
+  let (live_fid, db_sz, db_mt) = match sql_db::file_stat_of(self.db_path) {
+    Some(s) if s.0 == self.file_id => s
+    _ => return None
+  }
+  let _ = live_fid
+  let (ct_ms, ct_ns) = match history_file_ctime_of(self.db_path) {
+    Ok(c) => c
+    Err(_) => return None
+  }
+  let w0 = (3L << 32) | (ct_ns.to_int64() & 0xFFFFFFFFL)
+  Some((w0, db_sz, db_mt, ct_ms))
+}
+
+fn HistorySidecarCore::trusted_commit_stamp(
+  self : HistorySidecarCore,
+  allow_active_uncommitted_wal~ : Bool = false,
+) -> Option[(Int64, Int64, Int64, Int64)] {
   if self.closed || !is_real_file_path(self.db_path) || !self.file_identity_matches() {
     return None
   }
   match self.db.file_stamp_bound() {
-    Some(s) => Some(s)
+    Some(s) => {
+      // After a checkpoint reaches `nBackfill == mxFrame`, the next in-process write tx calls
+      // SQLite `walRestartHdr()`, changing `(iChange, aSalt)` and setting `mxFrame = 0` in `-shm`
+      // BEFORE `COMMIT` (zero committed frames in `-wal`, so readers read 100% from the main DB).
+      // While an in-process write tx is active, resolve `mode-2 && mxFrame == 0` to the main-DB
+      // mode-3 stamp; it only succeeds if a complete checkpoint (`ckpt == log`) already recorded
+      // that exact `(cgen, crc, mode3)` stamp. With no active in-process write tx, return `Some(s)`
+      // so external `walRestartHdr()` tampering fails closed with `not_verified`.
+      if allow_active_uncommitted_wal &&
+      history_is_mode2_zero_frame_stamp(s) &&
+      history_has_active_write_tx(self.file_id) {
+        return self.main_db_mode3_stamp()
+      }
+      Some(s)
+    }
     None => {
-      // A freshly opened WAL-mode DB with an empty/absent `-wal` has `szPage == 0` in `-shm`
-      // until the first write tx, so `file_stamp_bound()` returns `None`. Bind an empty-WAL
-      // mode-3 stamp (disjoint from C modes 1 and 2) to `(file_id, empty_wal, size, mtime_ns, ctime)`.
-      if !history_wal_absent_or_empty(self.db_path) {
+      // A freshly opened or freshly sealed WAL-mode DB has `is_init != 1` or `szPage == 0` in
+      // `-shm` until the first write tx commits, so `file_stamp_bound()` returns `None`. Bind a
+      // mode-3 stamp (disjoint from C modes 1 and 2) to `(file_id, size, mtime_ns, ctime)` when
+      // `-wal` is absent/empty, or (when `allow_active_uncommitted_wal=true`) while an in-process
+      // write tx has spilled uncommitted pages to `-wal` before `COMMIT`.
+      //
+      // Safety (external tamper stays fail-closed):
+      // - If an external process committed frames to `-wal`, the reader's `BEGIN`/`SELECT`
+      //   recovers `-shm` so `file_stamp_bound()` returns `Some(mode2)` with `mxFrame > 0`,
+      //   failing closed unless that exact mode-2 stamp is trusted.
+      // - Direct tampering with the main DB alters `(size, mtime_ns, ctime)`, invalidating the
+      //   mode-3 stamp match against `HISTORY_TRUSTED_COMMITS`.
+      // - With no in-process write tx active, any non-empty `-wal` is still rejected fail-closed.
+      // - Callers recording new stamps keep `allow_active_uncommitted_wal=false`, so a mode-3
+      //   stamp is never minted over a non-empty `-wal` except after a verified `ckpt == log`.
+      let wal_ok = history_wal_absent_or_empty(self.db_path) ||
+      (allow_active_uncommitted_wal && history_has_active_write_tx(self.file_id))
+      if !wal_ok {
         return None
       }
-      let (live_fid, db_sz, db_mt) = match sql_db::file_stat_of(self.db_path) {
-        Some(s) if s.0 == self.file_id => s
-        _ => return None
-      }
-      let _ = live_fid
-      let (ct_ms, ct_ns) = match history_file_ctime_of(self.db_path) {
-        Ok(c) => c
-        Err(_) => return None
-      }
-      let w0 = (3L << 32) | (ct_ns.to_int64() & 0xFFFFFFFFL)
-      Some((w0, db_sz, db_mt, ct_ms))
+      self.main_db_mode3_stamp()
     }
+  }
+}
+
+fn HistorySidecarCore::write_tx_err[T, E](
+  self : HistorySidecarCore,
+  f : (sql_db::Db, () -> Unit) -> Result[T, E],
+  map_sql : (sql_db::SqlError) -> E,
+  after_commit : (T) -> Unit,
+) -> Result[T, E] {
+  let fid = if is_real_file_path(self.db_path) { self.file_id } else { "" }
+  let gate_opt = if fid != "" { history_commit_gate_for(fid) } else { None }
+  let mut gate_held = false
+  let enter_commit = fn() -> Unit {
+    if gate_held { return }
+    match gate_opt {
+      Some(g) => {
+        let _ = g.in_commit.fetch_add(1)
+        let _ = g.lock.lock()
+        gate_held = true
+      }
+      None => ()
+    }
+  }
+  let leave_commit = fn() -> Unit {
+    if !gate_held { return }
+    gate_held = false
+    match gate_opt {
+      Some(g) => {
+        let _ = g.seq.fetch_add(1)
+        let _ = g.in_commit.fetch_add(-1)
+        g.lock.unlock()
+      }
+      None => ()
+    }
+  }
+  let entered_active = if fid != "" { history_active_write_tx_enter(fid) } else { false }
+  let res = self.db.tx_err(
+    fn(tx : sql_db::Db) -> Result[T, E] { f(tx, enter_commit) },
+    map_sql,
+  )
+  match res {
+    Ok(v) => after_commit(v)
+    Err(_) => ()
+  }
+  if entered_active {
+    history_active_write_tx_exit(fid)
+  }
+  leave_commit()
+  res
+}
+
+fn HistorySidecarCore::record_verified_trusted_commit(
+  self : HistorySidecarCore,
+  record_mode3~ : Bool = false,
+) -> Unit {
+  if self.verified_dv >= 0L && self.verified_commit_gen >= 0L && self.verified_meta_crc != "" {
+    self.record_trusted_commit_if_stable(
+      Some(self.verified_dv),
+      self.verified_commit_gen,
+      self.verified_meta_crc,
+      record_mode3=record_mode3,
+    )
+  }
+}
+
+fn HistorySidecarCore::run_passive_ckpt_and_release(self : HistorySidecarCore) -> Unit {
+  let fid = if is_real_file_path(self.db_path) { self.file_id } else { "" }
+  history_with_commit_gate(fid, fn() -> Unit {
+    let (rc, log, ckpt) = self.db.wal_checkpoint_passive()
+    self.record_verified_trusted_commit(record_mode3=(rc == 0 && ckpt == log))
+  })
+  self.db.release_memory()
+}
+
+fn HistorySidecarCore::maybe_ckpt_if_wal_large(self : HistorySidecarCore) -> Unit {
+  if self.closed || !is_real_file_path(self.db_path) { return }
+  if history_wal_size_bytes(self.db_path) >= HISTORY_WAL_PASSIVE_CKPT_BYTES {
+    self.run_passive_ckpt_and_release()
   }
 }
 
@@ -1479,13 +1741,15 @@ fn HistorySidecarCore::record_trusted_commit_if_stable(
   pre_dv_opt : Option[Int64],
   cgen : Int64,
   crc : String,
+  record_mode3~ : Bool = false,
 ) -> Unit {
   if self.closed || self.is_suspect() || !self.file_identity_matches() {
     return
   }
-  let pre_st = match self.trusted_commit_stamp() {
-    Some(s) => s
-    None => return
+  let pre_st = self.trusted_commit_stamp()
+  let pre_m3 = if record_mode3 { self.main_db_mode3_stamp() } else { None }
+  if pre_st.is_none() && pre_m3.is_none() {
+    return
   }
   let check_live = fn() -> Result[Bool, String] {
     match pre_dv_opt {
@@ -1513,8 +1777,17 @@ fn HistorySidecarCore::record_trusted_commit_if_stable(
       Err(_) => false
     }
   }
-  if ok && self.file_identity_matches() && self.trusted_commit_stamp() == Some(pre_st) {
-    history_record_trusted_commit(self.file_id, cgen, crc, pre_st)
+  if ok && self.file_identity_matches() {
+    match (pre_st, self.trusted_commit_stamp()) {
+      (Some(s1), Some(s2)) if s1 == s2 => history_record_trusted_commit(self.file_id, cgen, crc, s1)
+      _ => ()
+    }
+    if record_mode3 {
+      match (pre_m3, self.main_db_mode3_stamp()) {
+        (Some(m1), Some(m2)) if m1 == m2 => history_record_trusted_commit(self.file_id, cgen, crc, m1)
+        _ => ()
+      }
+    }
   }
 }
 
@@ -1954,7 +2227,16 @@ fn HistorySidecarCore::run_verified_read[T](
       Some(r) => return Err(r)
       None => ()
     }
-    let pre_st = if is_real { self.trusted_commit_stamp() } else { None }
+    let gate_opt = if is_real && self.file_id != "" {
+      history_commit_gate_peek(self.file_id)
+    } else {
+      None
+    }
+    let pre_commit_seq = match gate_opt {
+      Some(g) => g.seq.load()
+      None => 0
+    }
+    let pre_st = if is_real { self.trusted_commit_stamp(allow_active_uncommitted_wal=true) } else { None }
     let mut retry_stamp_race = false
     let mut bridge_trusted : Option[(Int64, Int64, String)] = None
     let snap_res = self.read_snapshot_with_budget(
@@ -2003,7 +2285,7 @@ fn HistorySidecarCore::run_verified_read[T](
         if is_real && !self.file_identity_matches() {
           return Err("sidecar_file_replaced")
         }
-        let post_st = if is_real { self.trusted_commit_stamp() } else { None }
+        let post_st = if is_real { self.trusted_commit_stamp(allow_active_uncommitted_wal=true) } else { None }
         let gen_ok = self.verified_dv < 0L ||
         meta.commit_gen > self.verified_commit_gen ||
         (meta.commit_gen == self.verified_commit_gen && crc == self.verified_meta_crc)
@@ -2021,11 +2303,17 @@ fn HistorySidecarCore::run_verified_read[T](
         }
         if !allow_full_verify {
           if snap_try < 2 && id_ok && gen_ok {
-            match (pre_st, post_st) {
-              (Some(s1), Some(s2)) if s1 != s2 => {
-                retry_stamp_race = true
-              }
-              _ => ()
+            let gate_now = if is_real && self.file_id != "" {
+              history_commit_gate_peek(self.file_id)
+            } else {
+              None
+            }
+            let in_commit_or_advanced = match gate_now {
+              Some(g) => g.in_commit.load() != 0 || g.seq.load() != pre_commit_seq
+              None => false
+            }
+            if pre_st != post_st || in_commit_or_advanced {
+              retry_stamp_race = true
             }
           }
           return Err("not_verified")
@@ -2051,6 +2339,11 @@ fn HistorySidecarCore::run_verified_read[T](
       },
     )
     if retry_stamp_race {
+      // Wait strictly outside the SQLite read snapshot so writers finishing COMMIT/checkpoint
+      // registration cannot deadlock with readers.
+      if is_real && self.file_id != "" {
+        history_commit_gate_barrier(self.file_id)
+      }
       snap_try = snap_try + 1
       continue
     }
@@ -2972,14 +3265,16 @@ pub fn HistorySidecarWriter::open(
   }
   match apply_sidecar_pragmas(db, true) {
     Ok(_) => {
-      match db.set_cache_size_kib(HISTORY_WRITER_CACHE_KIB) {
-        Ok(_) => ()
-        Err(e) => {
-          let _ = db.close()
-          return Err(e.message)
-        }
-      }
-      match db.set_journal_size_limit(HISTORY_WRITER_JOURNAL_SIZE_LIMIT) {
+      let eff_wait_ms = if wait_ms < 0 { 0 } else { wait_ms }
+      // Disable implicit `wal_autocheckpoint` (default 1000 pages) so COMMIT never blocks for
+      // seconds before `record_trusted_commit_if_stable()` runs; explicit non-blocking PASSIVE
+      // checkpoints run after commit registration in `maybe_ckpt_after_seal` / `maybe_ckpt_if_wal_large`.
+      match db.set_store_open_pragmas(
+        eff_wait_ms,
+        HISTORY_WRITER_CACHE_KIB,
+        0,
+        HISTORY_WRITER_JOURNAL_SIZE_LIMIT.to_int(),
+      ) {
         Ok(_) => ()
         Err(e) => {
           let _ = db.close()
@@ -3099,37 +3394,48 @@ fn classify_history_seal_checkpoint(rc : Int, log : Int, ckpt : Int, post_seal :
   Err("seal_checkpoint_failed:" + rc.to_string())
 }
 
-fn HistorySidecarWriter::record_verified_trusted_commit(self : HistorySidecarWriter) -> Unit {
-  if self.core.verified_dv >= 0L && self.core.verified_commit_gen >= 0L && self.core.verified_meta_crc != "" {
-    self.core.record_trusted_commit_if_stable(
-      Some(self.core.verified_dv),
-      self.core.verified_commit_gen,
-      self.core.verified_meta_crc,
-    )
-  }
+fn HistorySidecarWriter::record_verified_trusted_commit(
+  self : HistorySidecarWriter,
+  record_mode3~ : Bool = false,
+) -> Unit {
+  self.core.record_verified_trusted_commit(record_mode3=record_mode3)
 }
 
 pub fn HistorySidecarWriter::wal_checkpoint_truncate_checked(self : HistorySidecarWriter) -> Result[Unit, String] {
   self.core.check_usable()?;
-  let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
-  let res = classify_history_seal_checkpoint(rc, log, ckpt, false)
-  match res {
-    Ok(()) | Err("seal_checkpoint_busy") => self.record_verified_trusted_commit()
-    Err(_) => ()
-  }
+  let fid = if is_real_file_path(self.core.db_path) { self.core.file_id } else { "" }
+  let res = history_with_commit_gate(fid, fn() -> Result[Unit, String] {
+    let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
+    let r = classify_history_seal_checkpoint(rc, log, ckpt, false)
+    match r {
+      Ok(()) => self.record_verified_trusted_commit(record_mode3=true)
+      Err("seal_checkpoint_busy") => self.record_verified_trusted_commit()
+      Err(_) => ()
+    }
+    r
+  })
+  self.core.db.release_memory()
   res
 }
 
 fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, sealed_any : Bool) -> Result[Unit, String] {
-  if !sealed_any || !self.sync_off {
-    return Ok(())
+  if sealed_any && self.sync_off {
+    let fid = if is_real_file_path(self.core.db_path) { self.core.file_id } else { "" }
+    let res = history_with_commit_gate(fid, fn() -> Result[Unit, String] {
+      let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
+      let r = classify_history_seal_checkpoint(rc, log, ckpt, true)
+      if r.is_ok() {
+        self.record_verified_trusted_commit(record_mode3=true)
+      }
+      r
+    })
+    self.core.db.release_memory()
+    return res
   }
-  let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
-  let res = classify_history_seal_checkpoint(rc, log, ckpt, true)
-  if res.is_ok() {
-    self.record_verified_trusted_commit()
+  if !self.sync_off && (sealed_any || history_wal_size_bytes(self.core.db_path) >= HISTORY_WAL_PASSIVE_CKPT_BYTES) {
+    self.core.run_passive_ckpt_and_release()
   }
-  res
+  Ok(())
 }
 
 pub fn HistorySidecarWriter::close(self : HistorySidecarWriter) -> Unit {
@@ -4688,8 +4994,8 @@ fn HistorySidecarWriter::ensure_initialized(
       self.core.invalidate()
       return Err("sidecar_corrupt")
     }
-    let init_res = self.core.db.tx_err(
-      fn(tx : sql_db::Db) -> Result[(HistorySidecarMeta, Bool, Int64, Int64), String] {
+    let init_res = self.core.write_tx_err(
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(HistorySidecarMeta, Bool, Int64, Int64), String] {
         let (is_empty, tx_has_meta, tx_has_other) = history_check_schema_ownership(tx)?
         if !is_empty && tx_has_meta {
           // Another writer finished initial creation before we acquired BEGIN IMMEDIATE; never overwrite its meta.
@@ -4706,17 +5012,26 @@ fn HistorySidecarWriter::ensure_initialized(
         let empty = history_empty_meta()
         write_history_meta_all(tx, empty)?;
         let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(e.message) }
+        enter_commit()
         Ok((empty, true, dv, tx.total_changes()))
       },
       fn(e : sql_db::SqlError) -> String { e.message },
-    )
-    match init_res {
-      Ok((meta, created, dv, tc)) => {
+      fn(v : (HistorySidecarMeta, Bool, Int64, Int64)) -> Unit {
+        let (meta, created, dv, tc) = v
         if created {
           let crc = compute_history_meta_crc(meta).to_string()
           self.core.initialized = true
           self.core.record_verified_vals(dv, tc, meta.commit_gen, crc)
           self.core.record_trusted_commit_if_stable(Some(dv), meta.commit_gen, crc)
+        }
+      },
+    )
+    match init_res {
+      Ok((meta, created, _, _)) => {
+        if created {
+          if !self.sync_off {
+            self.core.maybe_ckpt_if_wal_large()
+          }
           return Ok(meta)
         }
         match self.core.verify_and_record_in_snapshot()? {
@@ -4819,8 +5134,8 @@ fn commit_history_blocks_batch_tx(
   let mut attempt = 0
   while attempt < 2 {
     core.check_usable()?;
-    let tx_res = core.db.tx_err(
-      fn(tx : sql_db::Db) -> Result[(Int64, Int, Int64, Bool, Bool, Int64, Int64, String), TxAbort] {
+    let tx_res = core.write_tx_err(
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int, Int64, Bool, Bool, Int64, Int64, String), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
           Ok(m) => m
           Err(e) => return Err(TxAbort::Err(e))
@@ -5022,17 +5337,21 @@ fn commit_history_blocks_batch_tx(
             }
             let post_tc = tx.total_changes()
             let post_crc = compute_history_meta_crc(next_meta).to_string()
+            enter_commit()
             Ok((assigned_fid, blocks_added, next_commit_gen, new_sealed > old_sealed, seal_limit > new_sealed, post_dv, post_tc, post_crc))
           }
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
       tx_abort_sql,
-    )
-    match tx_res {
-      Ok((afid, added, cgen, sealed_any, has_more, pdv, ptc, pcrc)) => {
+      fn(v : (Int64, Int, Int64, Bool, Bool, Int64, Int64, String)) -> Unit {
+        let (_, _, cgen, _, _, pdv, ptc, pcrc) = v
         core.record_verified_vals(pdv, ptc, cgen, pcrc)
         core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
+      },
+    )
+    match tx_res {
+      Ok((afid, added, cgen, sealed_any, has_more, _, _, _)) => {
         return Ok((afid, added, cgen, sealed_any, has_more))
       }
       Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
@@ -5062,8 +5381,8 @@ fn cleanup_staged_file_tx(
   expected_commit_gen : Int64,
 ) -> Unit {
   if staged_fid <= 0L || core.closed || core.suspect { return }
-  let res = core.db.tx_err(
-    fn(tx : sql_db::Db) -> Result[(Int64, Int64, Int64, String), TxAbort] {
+  let res = core.write_tx_err(
+    fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, String), TxAbort] {
       let raw_cur = match meta_get_all(tx) {
         Ok(m) => m
         Err(e) => return Err(TxAbort::Err(e))
@@ -5110,18 +5429,21 @@ fn cleanup_staged_file_tx(
       match write_history_meta_all(tx, next_meta) {
         Ok(()) => {
           let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+          enter_commit()
           Ok((next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string()))
         }
         Err(e) => Err(TxAbort::Err(e)),
       }
     },
     tx_abort_sql,
-  )
-  match res {
-    Ok((gen, dv, tc, crc)) => {
+    fn(v : (Int64, Int64, Int64, String)) -> Unit {
+      let (gen, dv, tc, crc) = v
       core.record_verified_vals(dv, tc, gen, crc)
       core.record_trusted_commit_if_stable(Some(dv), gen, crc)
-    }
+    },
+  )
+  match res {
+    Ok(_) => core.maybe_ckpt_if_wal_large()
     Err(TxAbort::Rebuild(_)) => core.invalidate()
     _ => ()
   }
@@ -5134,8 +5456,8 @@ fn HistorySidecarWriter::catch_up_sealed_chunks(
   let mut steps = 0
   while steps < max_tx {
     self.core.check_usable()?;
-    let tx_res = self.core.db.tx_err(
-      fn(tx : sql_db::Db) -> Result[(Bool, Bool, Int64, Int64, Int64, String), TxAbort] {
+    let tx_res = self.core.write_tx_err(
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Bool, Bool, Int64, Int64, Int64, String), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
           Ok(m) => m
           Err(e) => return Err(TxAbort::Err(e))
@@ -5184,18 +5506,24 @@ fn HistorySidecarWriter::catch_up_sealed_chunks(
         match write_history_meta_all(tx, next_meta) {
           Ok(()) => {
             let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            enter_commit()
             Ok((true, seal_limit > new_sealed, next_commit_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string()))
           }
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
       tx_abort_sql,
-    )
-    match tx_res {
-      Ok((sealed_any, has_more, cgen, pdv, ptc, pcrc)) => {
+      fn(v : (Bool, Bool, Int64, Int64, Int64, String)) -> Unit {
+        let (sealed_any, _, cgen, pdv, ptc, pcrc) = v
         if sealed_any {
           self.core.record_verified_vals(pdv, ptc, cgen, pcrc)
           self.core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
+        }
+      },
+    )
+    match tx_res {
+      Ok((sealed_any, has_more, _, _, _, _)) => {
+        if sealed_any {
           self.maybe_ckpt_after_seal(true)?;
         }
         if !has_more { return Ok(()) }
@@ -5224,8 +5552,8 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(self : HistorySidecarWriter)
   let mut attempt = 0
   while attempt < 2 {
     self.core.check_usable()?;
-    let tx_res = self.core.db.tx_err(
-      fn(tx : sql_db::Db) -> Result[(Int, Int64, Int64, Int64, String), TxAbort] {
+    let tx_res = self.core.write_tx_err(
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int, Int64, Int64, Int64, String), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
           Ok(m) => m
           Err(e) => return Err(TxAbort::Err(e))
@@ -5287,18 +5615,25 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(self : HistorySidecarWriter)
         match write_history_meta_all(tx, next_meta) {
           Ok(()) => {
             let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            enter_commit()
             Ok((stale.length(), next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string()))
           }
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
       tx_abort_sql,
-    )
-    match tx_res {
-      Ok((removed, gen, dv, tc, crc)) => {
+      fn(v : (Int, Int64, Int64, Int64, String)) -> Unit {
+        let (_, gen, dv, tc, crc) = v
         self.core.record_verified_vals(dv, tc, gen, crc)
         self.core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+      },
+    )
+    match tx_res {
+      Ok((removed, _, _, _, _)) => {
         self.in_session_staged_fids.clear()
+        if removed > 0 && !self.sync_off {
+          self.core.maybe_ckpt_if_wal_large()
+        }
         return Ok(removed)
       }
       Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
@@ -5329,8 +5664,8 @@ fn delete_stale_file_tx(
   let mut attempt = 0
   while attempt < 2 {
     core.check_usable()?;
-    let tx_res = core.db.tx_err(
-      fn(tx : sql_db::Db) -> Result[(Int64, Int64, Int64, String), TxAbort] {
+    let tx_res = core.write_tx_err(
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, String), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
           Ok(m) => m
           Err(e) => return Err(TxAbort::Err(e))
@@ -5378,17 +5713,22 @@ fn delete_stale_file_tx(
         match write_history_meta_all(tx, next_meta) {
           Ok(()) => {
             let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            enter_commit()
             Ok((next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string()))
           }
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
       tx_abort_sql,
-    )
-    match tx_res {
-      Ok((gen, dv, tc, crc)) => {
+      fn(v : (Int64, Int64, Int64, String)) -> Unit {
+        let (gen, dv, tc, crc) = v
         core.record_verified_vals(dv, tc, gen, crc)
         core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+      },
+    )
+    match tx_res {
+      Ok(_) => {
+        core.maybe_ckpt_if_wal_large()
         return Ok(())
       }
       Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
@@ -5421,8 +5761,8 @@ fn refresh_file_dev_tx(
   let mut attempt = 0
   while attempt < 2 {
     core.check_usable()?;
-    let tx_res = core.db.tx_err(
-      fn(tx : sql_db::Db) -> Result[(Int64, Int64, Int64, Int64, String), TxAbort] {
+    let tx_res = core.write_tx_err(
+      fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int64, Int64, Int64, Int64, String), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
           Ok(m) => m
           Err(e) => return Err(TxAbort::Err(e))
@@ -5479,17 +5819,22 @@ fn refresh_file_dev_tx(
         match write_history_meta_all(tx, next_meta) {
           Ok(()) => {
             let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            enter_commit()
             Ok((old_rec.fid, next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string()))
           }
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
       tx_abort_sql,
-    )
-    match tx_res {
-      Ok((fid, gen, dv, tc, crc)) => {
+      fn(v : (Int64, Int64, Int64, Int64, String)) -> Unit {
+        let (_, gen, dv, tc, crc) = v
         core.record_verified_vals(dv, tc, gen, crc)
         core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+      },
+    )
+    match tx_res {
+      Ok((fid, _, _, _, _)) => {
+        core.maybe_ckpt_if_wal_large()
         return Ok(fid)
       }
       Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
@@ -6405,6 +6750,7 @@ fn HistorySidecarWriter::index_plain_file(
               updated_at: now_ms,
             }
             let _ = commit_history_blocks_batch_tx(self.core, existing_opt, 0L, obs_rec, [], true, true, true)?
+            self.maybe_ckpt_after_seal(false)?
             match staged_opt {
               Some(srec) => { let _ = self.in_session_staged_fids.remove(srec.fid) }
               None => ()

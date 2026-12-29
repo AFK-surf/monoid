@@ -1,0 +1,93 @@
+// FB-293 PR 3 regression tests for `switch_station_apply` unified local + remote entry:
+// - `stationAuto=true` no longer hides `rate_limit` / `limit`
+// - local accounts & `own_recovered` surfaced with `rateLimitActions`
+// - 0 remote stations still produces `switchStation` when local accounts or own recovery exist
+// - subscription sessions never list billed-per-use (`api_key`) local accounts
+// - old stations without `rateLimitActions` keep conservative fallback
+// - `auth` gates remain unchanged
+
+import "base_codec"
+import "effect"
+import "store"
+
+fn fb293_sw_run(
+  local_accounts : Array[String],
+  peer_accounts : String,
+  agent_extra : String,
+  detail : String,
+  station_auto : Bool,
+  rate_limit_actions : Bool,
+  now_ms~ : Int64 = 10000L,
+  last_turn_extra~ : String = "",
+) -> String {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, peer_accounts != "", if peer_accounts != "" { peer_accounts } else { "[]" })
+  sws_put_accounts(core, "st1", "Willow", local_accounts)
+  let agent_json = sws_stuck("k-fb293", agent_extra, detail=detail, about=last_turn_extra)
+  sws_seed_chat(core, DL_ST, "k-fb293", agent_json)
+  let agent = match base_codec::json_parse(agent_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad agent json")
+  }
+  let out = base_codec::json_obj([
+    ("connect", base_codec::json_str("chat")),
+    ("agents", base_codec::json_arr([base_codec::json_obj([
+      ("stationAuto", base_codec::json_bool(station_auto)),
+      ("session", agent),
+    ])])),
+  ])
+  let host = TopicHost::{ ..core.own_topic_host(), now_ms: now_ms, is_online: Some(fn(_) { true }) }
+  let (_, sw_opt) = core.switch_station_apply(DL_ST, st_view_of(out), [agent], host, rate_limit_actions~)
+  match sw_opt {
+    Some(sw) => base_codec::json_stringify(st_json(sw))
+    None => ""
+  }
+}
+
+test "fb293_pr3 switch_station: stationAuto=true on rate_limit still shows switchStation, 0 remote + local works, billing boundary enforced, old station and auth unchanged" {
+  let own_spent = "{\"id\":\"p1\",\"name\":\"Sub One\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":4000000000000}]}}"
+  let own_fresh = "{\"id\":\"p1\",\"name\":\"Sub One\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":10,\"resetsAt\":4000000000000}]}}"
+  let sub_p2 = "{\"id\":\"p2\",\"name\":\"Sub Two\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":20,\"resetsAt\":4000000000000}]}}"
+  let api_p3 = "{\"id\":\"p-api\",\"name\":\"API Key\",\"access\":{\"kind\":\"anthropic-api\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"unsupported\",\"checkedAt\":9000,\"windows\":[]}}"
+  let env_or = "{\"id\":\"p-or\",\"name\":\"OpenRouter\",\"access\":{\"kind\":\"env\",\"provider\":\"openrouter\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"unsupported\",\"checkedAt\":9000,\"windows\":[]}}"
+  let env_kimi = "{\"id\":\"p-kimi\",\"name\":\"Kimi Code\",\"access\":{\"kind\":\"env\",\"provider\":\"kimi-code\"},\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":35,\"resetsAt\":4000000000000}]}}"
+  let peer = "[{\"id\":\"peer-p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"check\":{\"state\":\"ok\",\"checkedAt\":9000},\"quota\":{\"state\":\"ok\",\"checkedAt\":9000,\"windows\":[{\"usedPercent\":10,\"resetsAt\":4000000000000}]}}]"
+
+  // 1) stationAuto=true on rate_limit with rateLimitActions=true emits switchStation, allows env+kimi-code, blocks anthropic-api & env+openrouter
+  let s1 = fb293_sw_run([own_spent, sub_p2, api_p3, env_or, env_kimi], peer, ",\"profile\":\"p1\",\"stationAuto\":true", "rate_limit:quota exhausted", true, true)
+  sws_must(s1.contains("\"stationAuto\":true"), "stationAuto=true preserved: " + s1)
+  sws_must(s1.contains("\"id\":\"p2\""), "local subscription candidate p2 listed: " + s1)
+  sws_must(s1.contains("\"id\":\"p-kimi\""), "env+kimi-code candidate listed: " + s1)
+  sws_must(!s1.contains("\"id\":\"p-api\"") && !s1.contains("\"id\":\"p-or\""), "subscription session must NOT list anthropic-api or env+openrouter: " + s1)
+  sws_must(s1.contains("\"id\":\"st2\""), "peer st2 listed alongside local: " + s1)
+
+  // 2) 0 remote stations + single-pinned local account with rateLimitActions=true marks ONLY pinnedBlocked (not listBlocked)
+  let s2 = fb293_sw_run([own_spent, sub_p2], "", ",\"profile\":\"p1\",\"profilePinned\":true,\"profiles\":[\"p1\"]", "rate_limit:quota exhausted", true, true)
+  sws_must(s2.contains("\"id\":\"p2\"") && s2.contains("\"pinnedBlocked\":true") && !s2.contains("\"listBlocked\":true"), "single-pinned candidate marks only pinnedBlocked: " + s2)
+  sws_must(s2.contains("\"targets\":[]"), "targets empty when 0 remote stations: " + s2)
+
+  // 3) Own account freshly recovered + 0 remote stations -> ownRecovered=true surfaced
+  let s3 = fb293_sw_run([own_fresh], "", ",\"profile\":\"p1\"", "rate_limit:quota exhausted", false, true)
+  sws_must(s3.contains("\"ownRecovered\":true"), "ownRecovered=true surfaced: " + s3)
+
+  // 4) Old station (rateLimitActions=false) keeps conservative behavior: hides when local usable AND never relaxes stationAuto=true
+  let s4 = fb293_sw_run([own_spent, sub_p2], peer, ",\"profile\":\"p1\"", "rate_limit:quota exhausted", false, false)
+  sws_must(s4 == "", "old station without rateLimitActions keeps hiding switchStation when local usable: " + s4)
+  let s4b = fb293_sw_run([own_spent], peer, ",\"profile\":\"p1\",\"stationAuto\":true", "rate_limit:quota exhausted", true, false)
+  sws_must(s4b == "", "old station without rateLimitActions must NOT relax stationAuto=true: " + s4b)
+
+  // 5) Non-rate_limit (auth) keeps existing gates: stationAuto=true still hides switchStation
+  let s5 = fb293_sw_run([own_spent], peer, ",\"profile\":\"p1\",\"stationAuto\":true", "auth:sign-in expired", true, true)
+  sws_must(s5 == "", "auth with stationAuto=true must still hide switchStation: " + s5)
+
+  // 6) 0 remote targets + 0 local usable accounts + handoffSkipReason/resetAt preserves switchStation with empty targets
+  let s6 = fb293_sw_run([own_spent], "", ",\"profile\":\"p1\"", "rate_limit:quota exhausted", false, true, last_turn_extra=",\"handoffSkipReason\":\"no_target\",\"resetAt\":9000000")
+  sws_must(s6.contains("\"targets\":[]"), "0-target skip/clock preserves empty targets: " + s6)
+  sws_must(s6.contains("\"handoffSkipReason\":\"no_target\""), "0-target preserves handoffSkipReason: " + s6)
+  sws_must(s6.contains("\"resetAt\":9000000"), "0-target preserves resetAt: " + s6)
+  // Without skip reason or clock, 0 remote + 0 local still returns None
+  let s6_empty = fb293_sw_run([own_spent], "", ",\"profile\":\"p1\"", "rate_limit:quota exhausted", false, true)
+  sws_must(s6_empty == "", "0-target without skip/clock still returns None: " + s6_empty)
+}

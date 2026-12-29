@@ -144,10 +144,9 @@ pub fn json_parse_fields(text : String, names : Array[String]) -> Option[Json] {
       if p.peek() != 58 { return None }
       p.pos += 1
       if names.contains(key) {
-        match p.parse_value() {
-          JsonParseResult::Ok(v) => json_obj_set(fields, key, v)
-          JsonParseResult::Err(_) => return None
-        }
+        let v = p.parse_value()
+        if p.err != "" { return None }
+        json_obj_set(fields, key, v)
       } else if !p.skip_value() { return None }
       p.skip_ws()
       if p.peek() == 125 { break }

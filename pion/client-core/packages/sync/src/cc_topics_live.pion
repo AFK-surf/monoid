@@ -45,6 +45,61 @@ pub struct LiveTimeline {
   mut published : Bool
 }
 
+/// Build a tail-window slice `[new_from, cached.end)` reusing existing `Json` handles (0 SQL, 0 `json_parse`).
+/// Caller guarantees `cached.from < new_from && new_from <= cached.end`.
+fn slice_live_timeline(cached : LiveTimeline, new_from : Int, used : Int64) -> LiveTimeline {
+  let log = present::TimelineLog::new(new_from)
+  let start_idx = new_from - cached.from
+  let count = cached.end - new_from
+  for i in 0..<count {
+    let _ = log.put(i, cached.log.entry_at(start_idx + i))
+  }
+  LiveTimeline::{
+    db_id: cached.db_id,
+    tr_gen: cached.tr_gen,
+    from: new_from,
+    end: cached.end,
+    used,
+    log,
+    timeline: [],
+    published: false,
+  }
+}
+
+fn sort_indexed_items(xs : Array[(Int, base_codec::Json)]) -> Unit {
+  let n = xs.length()
+  if n <= 1 { return }
+  // In-place heapsort: O(n log n) worst-case, zero recursion, zero extra heap allocation.
+  let sift_down = fn(start : Int, end : Int) -> Unit {
+    let mut root = start
+    while root * 2 + 1 < end {
+      let left = root * 2 + 1
+      let right = left + 1
+      let mut swap = root
+      if xs[swap].0 < xs[left].0 { swap = left }
+      if right < end && xs[swap].0 < xs[right].0 { swap = right }
+      if swap == root { return }
+      let tmp = xs[root]
+      xs[root] = xs[swap]
+      xs[swap] = tmp
+      root = swap
+    }
+  }
+  let mut start = n / 2 - 1
+  while start >= 0 {
+    sift_down(start, n)
+    start -= 1
+  }
+  let mut end = n - 1
+  while end > 0 {
+    let tmp = xs[0]
+    xs[0] = xs[end]
+    xs[end] = tmp
+    sift_down(0, end)
+    end -= 1
+  }
+}
+
 /// Update the cached live timeline incrementally when `transcript_put_db` commits without a cut or gap.
 fn ClientCore::transcript_timeline_committed(
   self : ClientCore,
@@ -78,26 +133,63 @@ fn ClientCore::transcript_timeline_committed(
     cached.tr_gen = after_tr
     return
   }
-  if self.transcripts.firsts.get(k) != Some(cached.from) {
-    self.transcripts.timelines.remove(k)
+  let hidden = match self.transcripts.firsts.get(k) {
+    Some(f) => {
+      if f != cached.from {
+        self.transcripts.timelines.remove(k)
+        return
+      }
+      false
+    }
+    None => true
+  }
+  // Ignore backfills strictly before `cached.from`; validate the in-window items before mutating the log.
+  // SQLite compares each write with the original row, so a repeated index may not store the last value.
+  let relevant : Array[(Int, base_codec::Json)] = []
+  let mut sorted = true
+  let mut has_prev = false
+  let mut prev = 0
+  for item in items {
+    if item.0 < cached.from {
+      continue
+    }
+    if has_prev {
+      if item.0 == prev {
+        self.transcripts.timelines.remove(k)
+        return
+      }
+      if item.0 < prev {
+        sorted = false
+      }
+    }
+    prev = item.0
+    has_prev = true
+    relevant.push(item)
+  }
+  if relevant.length() == 0 {
+    cached.tr_gen = after_tr
     return
   }
-  // Validate before changing the log. SQLite compares each write with the
-  // original row, so the last item for a repeated index may not be stored.
+  if !sorted {
+    sort_indexed_items(relevant)
+  }
   let mut end = cached.end
-  for i in 0..<items.length() {
-    let at = items[i].0
-    if at < cached.from || at > end || (i > 0 && at <= items[i - 1].0) {
+  for i in 0..<relevant.length() {
+    let at = relevant[i].0
+    if (i > 0 && at == relevant[i - 1].0) || at > end {
       self.transcripts.timelines.remove(k)
       return
     }
     if at == end { end += 1 }
   }
-  for item in items {
+  for item in relevant {
     if cached.log.put(item.0 - cached.from, item.1) { cached.published = false }
   }
   cached.end = end
   cached.tr_gen = after_tr
+  if hidden && cached.end - cached.from > TRANSCRIPT_PAGE * 2 {
+    self.transcripts.timelines.set(k, slice_live_timeline(cached, cached.end - TRANSCRIPT_PAGE, cached.used))
+  }
 }
 
 fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) -> LiveTimeline {
@@ -112,7 +204,6 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
     }
     _ => ()
   }
-  self.transcripts.timeline_reads += 1
   let span = self.transcript_ends_cached(st, key)
   let end = match span { Some((_, max)) => max + 1; None => 0 }
   let first = match self.transcripts.firsts.get(k) {
@@ -120,11 +211,27 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
     None => {
       let a = end - TRANSCRIPT_PAGE
       let b = match span { Some((min, _)) => min; None => 0 }
-      let f = if a > b { a } else { b }
-      self.transcripts.firsts.set(k, f)
-      f
+      let default_first = if a > b { a } else { b }
+      match self.transcripts.timelines.get(k) {
+        Some(cached) if cached.db_id == self.db.id && cached.tr_gen == tr_gen && cached.end == end && cached.from <= default_first && default_first <= cached.end => {
+          self.transcripts.firsts.set(k, default_first)
+          self.transcripts.timeline_clock += 1L
+          let now_tick = self.transcripts.timeline_clock
+          if cached.from == default_first {
+            cached.used = now_tick
+            return cached
+          }
+          let sliced = slice_live_timeline(cached, default_first, now_tick)
+          self.transcripts.timelines.set(k, sliced)
+          return sliced
+        }
+        _ => ()
+      }
+      self.transcripts.firsts.set(k, default_first)
+      default_first
     }
   }
+  self.transcripts.timeline_reads += 1
   let items = store::transcript_range(self.db, st, key, first, end - 1)
   let mut from = end
   while from > first && items.get(from - 1).is_some() {
@@ -627,6 +734,18 @@ pub fn ClientCore::live_forgotten(self : ClientCore, at : (String) -> Bool, sess
         self.transcript_bring(p.0, p.1, false)
       }
       None => ()
+    }
+  }
+  // Drop retained timelines for hidden sessions without waking or fetching them.
+  for k in self.transcripts.timelines.keys() {
+    let i = k.index_of("\n")
+    if i < 0 {
+      continue
+    }
+    let st = k.slice(0, i)
+    let key = k.slice(i + 1, k.length())
+    if of_it(st, key) {
+      self.transcripts.timelines.remove(k)
     }
   }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { shows_transcript(t) && of_it(topic_text(t, "station"), topic_text(t, "key")) })

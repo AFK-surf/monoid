@@ -310,6 +310,16 @@ fn stop_moving_turn(owner : TurnOwner, key : String) -> Bool {
   }
 }
 
+/// `key` was stopped on its way to another station (`stop_moving_turn`), its chat told so at once (`told`) or not: its turn,
+/// which ends as that does, tells of this stop only where it was not (`TurnEnds::stop_taken`).
+fn moving_stop_told(db : sql_db::Db, owner : TurnOwner, key : String, told : Bool) -> Unit {
+  let turn = match standing_turn(db, key) {
+    Ok(Some(last)) if told && sql_db::row_val(last, "ended_at") is Null => Some(text_column(last, "id"))
+    _ => None
+  }
+  owner.failover.turn_ends.stop_taken(key, turn)
+}
+
 /// Whether a person stopped the turn held for handoff `token` of session `key`, the mark taken out.
 fn take_stopped_handoff(owner : TurnOwner, key : String, token : Int64) -> Bool {
   match owner.failover.handoff_stopped_tokens.get(key) {
@@ -339,7 +349,7 @@ fn rate_limit_handoff_failed_settle(
   // (no station had one free: none is asked again for a while, `handoff_in_cooldown`)
   if subscription_only && !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
-    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, say=!owner.failover.turn_ends.take_stop_told(key, turn)) { Err(e) => io_eprintln(w, e); Ok(_) => () }
     return true
   }
   if !subscription_only || retain_in_flight { return false }
@@ -419,7 +429,7 @@ fn auth_handoff_failed_settle(
 ) -> Bool {
   if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
-    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, say=!owner.failover.turn_ends.take_stop_told(key, turn)) { Err(e) => io_eprintln(w, e); Ok(_) => () }
     return true
   }
   if !subscription_only || retain_in_flight { return false }

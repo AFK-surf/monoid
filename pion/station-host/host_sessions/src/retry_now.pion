@@ -62,15 +62,27 @@ fn hold_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   }
 }
 
-// What waits for `key`, up to `batch`, held where 取消 left it so and no mark here says it.
-// Returns `Ok(true)` while held, `Ok(false)` when not stopped-while-waiting or when new input arrived.
+// Persisted turn detail written atomically when an explicit switch/retry retires a prior wait:
+// prevents ordinary refill timers and post-restart/post-notice `refill_failover` while allowing
+// new person messages to resume normally.
+let SWITCH_HELD_DETAIL : String = "other: switch held"
+
+fn is_switch_held(last : Map[String, base_codec::Json]) -> Bool {
+  text_column(last, "outcome") == "failed" && text_column(last, "detail") == SWITCH_HELD_DETAIL
+}
+
+// What waits for `key`, up to `batch`, held where 取消 (`was_left`) or an explicit switch/retry (`is_switch_held`)
+// left it so and no in-memory mark says it.
+// Returns `Ok(true)` while held, `Ok(false)` when neither applies or when new input arrived.
 fn hold_left(db : sql_db::Db, owner : TurnOwner, key : String, batch : InputBatch) -> Result[Bool, sql_db::SqlError] {
   if owner.active.contains(key) { return Ok(false) }
   let last = match standing_turn(db, key)? {
     Some(r) => r
     None => return Ok(false)
   }
-  if !was_left(last) { return Ok(false) }
+  let left = was_left(last)
+  let switch_held = !left && is_switch_held(last)
+  if !left && !switch_held { return Ok(false) }
   let ref_ = turn_hold_ref_of(last)
   let pending_held = if !ref_.stamped && ref_.turn_id != "" {
     match owner.failover.pending_held_stamps.get(key) {
@@ -79,6 +91,55 @@ fn hold_left(db : sql_db::Db, owner : TurnOwner, key : String, batch : InputBatc
     }
   } else {
     None
+  }
+  if switch_held {
+    // Explicit switch/retry holds original deliveries and notices across restart, new background
+    // notices, and incoming agent letters: only a new non-bot person message (or absence of any
+    // owned original input) releases the hold.
+    let held = if (ref_.stamped && ref_.turn_id != "") || pending_held.is_some() {
+      let held_set = match pending_held {
+        Some(p) => pending_held_mark_set(p.marks)
+        None => Map::new()
+      }
+      let mut has_owned = false
+      for m in batch.deliveries {
+        if batch.held_turn_of(m) == ref_.turn_id || held_set.contains(input_mark_key(m)) {
+          has_owned = true
+          break
+        }
+      }
+      if !has_owned {
+        for n in owner.notices.pending.get(key).unwrap_or([]) {
+          if owner.notices.rests(key, n.told()) || (ref_.ended_at > 0L && n.told() > 0L && n.told() <= ref_.ended_at) {
+            has_owned = true
+            break
+          }
+        }
+      }
+      let mut has_new_person = false
+      for m in batch.person_marks {
+        if batch.held_turn_of(m) != ref_.turn_id && !held_set.contains(input_mark_key(m)) {
+          has_new_person = true
+          break
+        }
+      }
+      if !has_new_person && batch.has_deferred_human && batch.behind.length() == 0 {
+        has_new_person = person_input_arrived_after(db, key, ref_.ended_at, held_turn=ref_.turn_id, stamped=ref_.stamped, pending_held~)?
+      }
+      has_owned && !has_new_person
+    } else {
+      let has_owned = batch.deliveries.length() > 0 || owner.notices.pending.get(key).unwrap_or([]).length() > 0
+      let has_new_person = person_input_arrived_after(db, key, ref_.ended_at)?
+      has_owned && !has_new_person
+    }
+    if held {
+      let newest = batch.newest()
+      if owner.failed_input.get(key) != Some(newest) {
+        fail_input(owner, key, newest)
+      }
+      return Ok(true)
+    }
+    return Ok(false)
   }
   let has_new = if (ref_.stamped && ref_.turn_id != "") || pending_held.is_some() {
     let held_set = match pending_held {
@@ -223,6 +284,7 @@ fn wait_let_go(owner : TurnOwner, key : String) -> Unit {
   own_try_over(owner, key)
   let _ = owner.failover.cap_queue.remove(key)
   let _ = owner.failover.cap_queue.jumped_turns.remove(key)
+  let _ = owner.failover.explicit_target.remove(key)
   if !owner.active.contains(key) { owner.release_slot(key) }
   owner.inbox_changed = true
 }

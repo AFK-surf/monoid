@@ -72,21 +72,50 @@ fn standing_title_words(words : String) -> String {
 }
 
 ///|
-/// Where the chat may go on (`sw`'s stations, the best first): the button's words, and what is known of the quota there.
+/// Why automatic station handoff was skipped for `sw`, in plain words (empty when none).
+fn standing_skip_note(sw : core_bus::TypedChatSwitchStation) -> String {
+  match sw.handoff_skip_reason {
+    Some("active_jobs") => match sw.active_jobs {
+      Some(j) if j.total > 0L => sf::t("web-main.chat.switchStation.skip.activeJobs", args=[("n", j.total.to_string())])
+      _ => sf::t("web-main.chat.switchStation.skip.activeJobsAny")
+    }
+    Some("pinned") => sf::t("web-main.chat.switchStation.skip.pinned")
+    Some("profile_list") => sf::t("web-main.chat.switchStation.skip.profileList")
+    Some("single_station") => sf::t("web-main.chat.switchStation.skip.singleStation")
+    Some("no_target") => sf::t("web-main.chat.switchStation.skip.noTarget")
+    Some("cooldown") => sf::t("web-main.chat.switchStation.skip.cooldown")
+    Some("query_error") => sf::t("web-main.chat.switchStation.skip.queryError")
+    Some("target_unreachable") => sf::t("web-main.chat.switchStation.skip.targetUnreachable")
+    _ => ""
+  }
+}
+
+///|
+/// Where the chat may go on (`sw`'s peer stations, the best first): the button's words (empty when no peer station is
+/// available), and what is known of the quota or auto-handoff skip reason.
 fn standing_elsewhere(sw : core_bus::TypedChatSwitchStation) -> (String, String) {
   let ts = sfbase::switch_targets(sw)
-  guard ts.length() > 0 else { return (sf::t("web-main.chat.switchStation.elsewhere"), "") }
+  let has_jobs = match sw.active_jobs { Some(j) => j.total > 0L, Option::None => false }
+  let skip_note = standing_skip_note(sw)
+  if ts.length() == 0 {
+    return ("", skip_note)
+  }
   let best = ts[0]
   let words = if ts.length() == 1 && best.name != "" {
     sf::t("web-main.chat.standing.goTo", args=[("station", best.name)])
   } else {
     sf::t("web-main.chat.switchStation.elsewhere")
   }
-  match best.left {
-    Some(left) if best.fit == "ready" && best.name != "" =>
-    (words, sf::t("web-main.chat.standing.room", args=[("station", best.name), ("left", left.to_int().to_string())]))
-    _ => (words, "")
+  let room_note = if !has_jobs {
+    match best.left {
+      Some(left) if best.fit == "ready" && best.name != "" =>
+      sf::t("web-main.chat.standing.room", args=[("station", best.name), ("left", left.to_int().to_string())])
+      _ => ""
+    }
+  } else {
+    ""
   }
+  (words, collections::arr_filter([skip_note, room_note], fn(x) { x != "" }).join("\n"))
 }
 
 ///|
@@ -146,7 +175,7 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[core_bus::TypedChatSwitc
     Some(s) => standing_elsewhere(s)
     Option::None => ("", "")
   }
-  let elsewhere = if sw is Some(_) { Some(StandingAct::Elsewhere(room.0)) } else { Option::None }
+  let elsewhere = if room.0 != "" { Some(StandingAct::Elsewhere(room.0)) } else { Option::None }
   let let_go = StandingAct::Dismiss(sf::t("web-main.chat.switchStation.dismiss"))
   guard m is Some(n) else {
     let (key, reason) = match sw {
@@ -154,13 +183,22 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[core_bus::TypedChatSwitc
       Option::None => ("", "")
     }
     let agent = standing_agent(m, key, v)
+    let sw_clock : StandingClock = match sw {
+      Some(s) => match (s.retry_at, s.reset_at) {
+        (Some(rt), Some(rs)) => .GoesOnOrRefills(rt.to_double(), rs.to_double())
+        (Some(at), Option::None) => .GoesOn(at.to_double())
+        (Option::None, Some(at)) => .Refills(at.to_double())
+        _ => .NoClock
+      }
+      Option::None => .NoClock
+    }
     return Standing::{
       face: standing_face(m, agent),
       who: standing_who(agent, v),
       ring: .Stopped,
       title: sf::t(switch_station_reason_key(reason)),
       goes: "",
-      clock: .NoClock,
+      clock: sw_clock,
       note: room.1,
       main: elsewhere,
       others: if sw is Some(_) { [let_go] } else { [] },
@@ -197,14 +235,23 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[core_bus::TypedChatSwitc
     // (a wait stopped puts the offer away too: nothing more to say it with)
     ways.push(let_go)
   }
-  let clock : StandingClock = match stands {
-    Some(st) => match (st.state, st.at) {
-      ("retry", Some(at)) => .Retries(at.to_double())
-      ("refill", Some(at)) => .GoesOn(at.to_double())
-      ("stopped", Some(at)) => .Refills(at.to_double())
+  let clock : StandingClock = match sw {
+    Some(s) if (s.reason == "limit" || s.reason == "rate_limit") && (s.retry_at is Some(_) || s.reset_at is Some(_)) =>
+    match (s.retry_at, s.reset_at) {
+      (Some(rt), Some(rs)) => .GoesOnOrRefills(rt.to_double(), rs.to_double())
+      (Some(at), Option::None) => .GoesOn(at.to_double())
+      (Option::None, Some(at)) => .Refills(at.to_double())
       _ => .NoClock
     }
-    Option::None => .NoClock
+    _ => match stands {
+      Some(st) => match (st.state, st.at) {
+        ("retry", Some(at)) => .Retries(at.to_double())
+        ("refill", Some(at)) => .GoesOn(at.to_double())
+        ("stopped", Some(at)) => .Refills(at.to_double())
+        _ => .NoClock
+      }
+      Option::None => .NoClock
+    }
   }
   let (title, percent, note) = standing_under_way(n).unwrap_or((n.notice_words, Option::None, n.notice_note))
   let agent = standing_agent(m, key, v)

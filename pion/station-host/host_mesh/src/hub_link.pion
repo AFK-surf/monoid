@@ -14,6 +14,8 @@ let HUB_OUTPUT_SOFT_FRAMES : Int = HUB_OUTBOX_FRAMES / 2
 // Matches Node `station/src/mesh/hub-client.ts` `HUB_MAX_PAYLOAD_BYTES` (32 MiB),
 // within the shell's `WS_MAX_BYTES_RANGE` (64 KiB..64 MiB).
 let HUB_MAX_PAYLOAD_BYTES : Int = 33554432
+// How long a link stands after its welcome before its loss is taken as a new trouble, waited for from the start.
+let HUB_SETTLED_MS : Int64 = 30000L
 let HUB_RECONFIGURE_DRAIN_MS : Int64 = 2000L
 let HUB_SEED_PREFIX : String = "3034020100300b060960864801650304031304228020"
 
@@ -72,6 +74,8 @@ struct HubRuntime {
   mut reconfigure_by : Int64
   mut retry : Int64
   mut backoff : Int64
+  // When the hub welcomed this connection, 0 while it has not.
+  mut welcomed_at : Int64
   mut outbox : Array[HubOut]
   mut out_at : Int
   mut out_bytes : Int
@@ -131,7 +135,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
   HubRuntime::{
     fs, data, config_path: path, env_url, env_mode, wake_handle_file, wake_handle_env, sbx_workspace, sbx_sandbox, on_sleep, sleep_committed: false, dscp, dscp_refused, settings: None, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
     cursor_path: "", cursor_station_id: "", hello_sent_seq: 0L, machine: station_mesh::HubLinkMachine::new(cursor), key: None, token: None, handle: None, drop_warn_at: -1L, drop_suppressed: 0, opening: 0L, stale_open: false,
-    reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L,
+    reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L, welcomed_at: 0L,
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
@@ -430,6 +434,16 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
 }
 
+// The wait before the next try: a half to one and a half of `backoff`, by the station's id, so that the stations a hub
+// lost together do not all come back at once.
+fn hub_retry_delay(backoff : Int64, station : String) -> Int64 {
+  let share = match base_codec::hex_decode(crypto::sha256_hex(station.to_bytes()).slice(0, 4)) {
+    Some(b) if b.length() == 2 => b[0].to_int() * 256 + b[1].to_int()
+    _ => 0
+  }
+  backoff / 2L + backoff * share.to_int64() / 65536L
+}
+
 fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) -> Unit {
   self.inbox.set_hub_connectors(false)
   let h = self.hub
@@ -470,8 +484,11 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   self.hub_connector_streams_lost(why)
   self.hub_close_members()
   self.hub_peer_lost(now, secs, why)
+  // A welcome alone does not end the backoff: a link lost right after each one would be opened again every second.
+  if h.welcomed_at != 0L && now - h.welcomed_at >= HUB_SETTLED_MS { h.backoff = 0L }
+  h.welcomed_at = 0L
   h.backoff = if h.backoff == 0L { station_mesh::HUB_RECONNECT_MS } else { hub_smaller64(h.backoff * 2L, station_mesh::HUB_RECONNECT_MOST_MS) }
-  h.retry = now + h.backoff
+  h.retry = now + hub_retry_delay(h.backoff, self.client.key.id)
 }
 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
@@ -723,7 +740,7 @@ fn hub_refusal_words(error : String, token : String) -> String {
 fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, secs : Int64) -> Unit {
   match input {
     Challenge(nonce) => self.hub_challenge(nonce, now, secs)
-    Welcome => { self.inbox.set_hub_connectors(self.hub.machine.connectors); self.hub.backoff = 0L; let _ = self.hub_sync_carried(secs); self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.reset_records_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
+    Welcome => { self.inbox.set_hub_connectors(self.hub.machine.connectors); self.hub.welcomed_at = now; let _ = self.hub_sync_carried(secs); self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.reset_records_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
     Send(json) => self.hub_send_text(json)
     Control(json) => self.hub_peer_frame(json, now, secs)
     Stream(frame) if frame.id >= station_mesh::HUB_CONNECTOR_STREAM_START => self.hub_connector_frame(frame, now, secs)

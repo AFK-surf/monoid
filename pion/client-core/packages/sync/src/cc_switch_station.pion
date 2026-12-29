@@ -386,6 +386,7 @@ fn ClientCore::switch_station_apply(
   row_agents : Array[base_codec::Json],
   host : TopicHost,
   auth_actions~ : Bool = false,
+  rate_limit_actions~ : Bool = false,
 ) -> (core_bus::TypedChatView, Option[core_bus::TypedChatSwitchStation]) {
   if out.archived || out.offline || out.moving.is_some() {
     return (out, None)
@@ -398,6 +399,7 @@ fn ClientCore::switch_station_apply(
   let mut sess_key = ""
   let mut own_profile = ""
   let mut profile_pinned = false
+  let mut matched_st_auto : Option[Bool] = None
   let mut kept : Array[String] = []
   let mut runtime = ""
   let mut model = ""
@@ -415,6 +417,9 @@ fn ClientCore::switch_station_apply(
     let k2 = present::ch_strings(present::cj_arr(b, "profiles"))
     if k2.length() > 0 { return k2 }
     present::ch_strings(present::cj_arr(c, "profiles"))
+  }
+  let is_rate_limit_reason = fn(r : String) -> Bool {
+    r == "rate_limit" || r == "limit"
   }
   let resolve_candidate_turn = fn(key : String, r_turn : Option[base_codec::Json], fb_opt : Option[base_codec::Json], rt_in : String, md_in : String) -> Option[(String, Double, String, String, base_codec::Json, base_codec::Json)] {
     let mut rt = rt_in
@@ -473,10 +478,20 @@ fn ClientCore::switch_station_apply(
         Some(b) => Some(b)
         None => switch_opt_bool(row_j, "stationAuto")
       }
-      if st_auto == Some(true) {
-        continue
-      }
       let r_turn = switch_obj_or_none(row_j, "lastTurn")
+      if st_auto == Some(true) {
+        // Only relax `stationAuto == true` when station supports `rateLimitActions` and turn failed with rate_limit/limit.
+        if !rate_limit_actions {
+          continue
+        }
+        match r_turn {
+          Some(lt) => match account_rules::stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")) {
+            Some(r) if is_rate_limit_reason(r) => ()
+            _ => continue
+          }
+          None => continue
+        }
+      }
       // When `stationAuto` is absent on both `out.agents` and `row_agents`, only touch SQLite
       // if `lastTurn` is already a stuck local-account failure (zero extra reads on healthy chats).
       let mut fb_src : Option[base_codec::Json] = None
@@ -498,7 +513,7 @@ fn ClientCore::switch_station_apply(
           None => continue
         }
       }
-      if st_auto != Some(false) {
+      if st_auto.is_none() {
         continue
       }
       // Native check: sess.connect -> r.connect -> fb_src.connect;
@@ -532,6 +547,9 @@ fn ClientCore::switch_station_apply(
       let md0 = match sess.model { Some(m) if m != "" => m; _ => cj_string(row_j, "model").unwrap_or("") }
       match resolve_candidate_turn(a_key, r_turn, fb_src, rt0, md0) {
         Some((r, at, rt, md, about, lt_j)) => {
+          if st_auto == Some(true) && (!rate_limit_actions || !is_rate_limit_reason(r)) {
+            continue
+          }
           let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
           sess_key = a_key
           own_profile = first_non_empty([
@@ -540,6 +558,7 @@ fn ClientCore::switch_station_apply(
             cj_string(fb_j, "profile").unwrap_or(""),
           ])
           profile_pinned = sess.profile_pinned == Some(true) || present::cj_true(row_j, "profilePinned") || present::cj_true(fb_j, "profilePinned")
+          matched_st_auto = st_auto
           kept = first_kept(match sess.profiles { Some(ps) => ps.items.to_array(); None => [] }, row_j, fb_j)
           reason = r
           last_turn_at = at
@@ -560,10 +579,19 @@ fn ClientCore::switch_station_apply(
         continue
       }
       let mut st_auto = switch_opt_bool(r, "stationAuto")
-      if st_auto == Some(true) {
-        continue
-      }
       let r_turn = switch_obj_or_none(r, "lastTurn")
+      if st_auto == Some(true) {
+        if !rate_limit_actions {
+          continue
+        }
+        match r_turn {
+          Some(lt) => match account_rules::stuck_reason(cj_string(lt, "outcome").unwrap_or(""), cj_string(lt, "detail").unwrap_or("")) {
+            Some(rs) if is_rate_limit_reason(rs) => ()
+            _ => continue
+          }
+          None => continue
+        }
+      }
       let mut fb_src : Option[base_codec::Json] = None
       if st_auto.is_none() {
         match r_turn {
@@ -583,7 +611,7 @@ fn ClientCore::switch_station_apply(
           None => continue
         }
       }
-      if st_auto != Some(false) {
+      if st_auto.is_none() {
         continue
       }
       let fb_conn = match fb_src {
@@ -606,6 +634,9 @@ fn ClientCore::switch_station_apply(
       let md0 = cj_string(r, "model").unwrap_or("")
       match resolve_candidate_turn(r_key, r_turn, fb_src, rt0, md0) {
         Some((rs, at, rt, md, about, lt_j)) => {
+          if st_auto == Some(true) && (!rate_limit_actions || !is_rate_limit_reason(rs)) {
+            continue
+          }
           let fb_j = fb_src.unwrap_or(base_codec::Json::Null)
           sess_key = r_key
           own_profile = first_non_empty([
@@ -613,6 +644,7 @@ fn ClientCore::switch_station_apply(
             cj_string(fb_j, "profile").unwrap_or(""),
           ])
           profile_pinned = present::cj_true(r, "profilePinned") || present::cj_true(fb_j, "profilePinned")
+          matched_st_auto = st_auto
           kept = first_kept([], r, fb_j)
           reason = rs
           last_turn_at = at
@@ -636,12 +668,31 @@ fn ClientCore::switch_station_apply(
   let ws = choose_scope_of(station)
   let here_id = present::choose_station_id(station)
   let now_ms = host.now_ms.to_double()
-  // Do not suggest another station when this station already has a freshly verified usable account for the session.
+  let is_rl = is_rate_limit_reason(reason)
+  let local_accounts_arr : Array[core_bus::TypedChatSwitchLocalAccount] = []
+  let mut own_recovered : Option[Bool] = None
+  // Do not suggest another station when this station already has a freshly verified usable account for the session,
+  // unless `rateLimitActions` is advertised on a rate_limit/limit failure (unified local + remote switch entry).
   self.transcripts.chat_accounts.reading.set(self.page_station(station), true)
   match self.choose_readable_profiles(station) {
     Some(local_profiles) => {
       let usable = account_rules::local_usable_accounts(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms, present::profile_quota, present::team_refuses)
-      if usable.own_ok || usable.other_ok {
+      if is_rl && rate_limit_actions {
+        if usable.own_ok && own_profile != "" {
+          own_recovered = Some(true)
+        }
+        let cands = account_rules::local_switch_candidates(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, now_ms, present::profile_quota, present::team_refuses)
+        for c in cands {
+          local_accounts_arr.push(core_bus::TypedChatSwitchLocalAccount::{
+            id: c.id,
+            name: c.name,
+            fit: c.fit,
+            left: match c.left { Some(l) => Some(l.to_int64()); None => None },
+            pinned_blocked: if c.pinned_blocked { Some(true) } else { None },
+            list_blocked: if c.list_blocked { Some(true) } else { None },
+          })
+        }
+      } else if usable.own_ok || usable.other_ok {
         let next_out = if reason == "auth" && auth_actions {
           mark_auth_local_notice(out, sess_key, last_turn_about, usable.own_ok, usable.other_ok, self.lang)
         } else {
@@ -689,7 +740,19 @@ fn ClientCore::switch_station_apply(
     }
     ranked.push((name, id, fit))
   }
-  if ranked.length() == 0 {
+  let opt_i64 = fn(j : base_codec::Json, k : String) -> Option[Int64] {
+    match present::cj_num(j, k) {
+      Some(n) => Some(n.to_int64())
+      None => None
+    }
+  }
+  let has_local = is_rl && rate_limit_actions && (local_accounts_arr.length() > 0 || own_recovered == Some(true))
+  let has_skip_or_clock = is_rl && rate_limit_actions && (
+    cj_string(last_turn_json, "handoffSkipReason").unwrap_or("") != "" ||
+    opt_i64(last_turn_json, "resetAt") is Some(_) ||
+    opt_i64(last_turn_json, "retryAt") is Some(_)
+  )
+  if ranked.length() == 0 && !has_local && !has_skip_or_clock {
     return (out, None)
   }
   // Stable insertion sort: the best fit, then the most quota left (known before unknown), then by name.
@@ -719,10 +782,10 @@ fn ClientCore::switch_station_apply(
       left: match t.2.left { Some(l) => Some(l.to_int64()); None => None },
     })
   }
-  let opt_i64 = fn(j : base_codec::Json, k : String) -> Option[Int64] {
+  let pos_i64 = fn(j : base_codec::Json, k : String) -> Option[Int64] {
     match present::cj_num(j, k) {
-      Some(n) => Some(n.to_int64())
-      None => None
+      Some(n) if n > 0.0 => Some(n.to_int64())
+      _ => None
     }
   }
   let aj_opt = match base_codec::json_get(last_turn_json, "activeJobs") {
@@ -750,6 +813,12 @@ fn ClientCore::switch_station_apply(
       reset_at_source: cj_string(last_turn_json, "resetAtSource"),
       retry_at: opt_i64(last_turn_json, "retryAt"),
       active_jobs: aj_opt,
+      local_accounts: if is_rl && rate_limit_actions && local_accounts_arr.length() > 0 { Some(core_bus::Rows::of(local_accounts_arr)) } else { None },
+      own_recovered: if is_rl && rate_limit_actions { own_recovered } else { None },
+      profile_pinned: if is_rl && rate_limit_actions && profile_pinned { Some(true) } else { None },
+      station_auto: if is_rl && rate_limit_actions { matched_st_auto } else { None },
+      about_thread: if is_rl && rate_limit_actions { pos_i64(last_turn_about, "thread") } else { None },
+      about_seq: if is_rl && rate_limit_actions { pos_i64(last_turn_about, "seq") } else { None },
     }),
   )
 }

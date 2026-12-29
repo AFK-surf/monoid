@@ -19,11 +19,33 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
+let HR_DB_TEMPLATE : Mutex[Array[String]] = Mutex::new([])
+
+fn hr_build_template(first : String) -> Unit {
+  let db0 = match sql_db::Db::create(first) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db0.exec("PRAGMA synchronous = OFF;")
+  debug_assert(station_store::init_schema(db0, 1).is_ok(), "init_schema")
+  db0.close()
+  debug_assert(station_sys::lstat_raw(first + "-wal").is_none(), "hr template in one file")
+}
+
 fn hr_open_db(dir : String) -> sql_db::Db {
   debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
-  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let path = dir + "/stillfail.db"
+  let existed = station_sys::lstat_raw(path).is_some()
+  if !existed {
+    HR_DB_TEMPLATE.with_lock(fn(slot : Array[String]) -> Unit {
+      if slot.length() == 0 {
+        let first = scratch("hr-db-template") + "/stillfail.db"
+        hr_build_template(first)
+        slot.push(first)
+      }
+      debug_assert(station_sys::clone_file(slot[0], path, true).is_ok(), "clone hr template")
+    })
+  }
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("PRAGMA synchronous = OFF;")
-  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  if existed { debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema") }
   db
 }
 

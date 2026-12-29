@@ -252,3 +252,71 @@ fn record_sweep(db : sql_db::Db,cat : Catalog,now : Int64) -> Result[Unit,String
     [sql_db::int64_to_json(now),base_codec::json_str(delete_target_scope(t)),base_codec::json_str(cat.ws),base_codec::json_str(cat.origin),base_codec::json_str(hash)]))?
   Ok(())
 }
+
+fn dcu_compact_noop_clean(
+  arch : CloudArchive,
+  db : sql_db::Db,
+  t : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  cat : Catalog,
+  mod_seq0 : Int,
+  force : Bool,
+) -> Result[Bool, String] {
+  if force { return Ok(false) }
+  let st = match cat.state { Some(s) => s; None => return Ok(false) }
+  if st.pin.owner != arch.cfg.origin { return Ok(false) }
+  if origin != arch.cfg.origin && !(arch.cfg.formerly)().contains(origin) { return Ok(false) }
+  let binding = delete_target_scope(t)
+  let mut target_ok = false
+  for bt in (arch.cfg.backup)().s3 {
+    if bt.id == t.id && station_replica::reads_ws(bt, ws) && delete_target_scope(bt) == binding {
+      target_ok = true
+      break
+    }
+  }
+  if !target_ok { return Ok(false) }
+  let fence = local_fence(t, ws, origin)?
+  let domain = crypto::sha256_hex((station_replica::target_namespace(t) + "\n" + fence.base).to_bytes())
+  let lp = match catalog_sql(read_catalog_pin(db, domain, binding, ws, origin))? {
+    Some(p) => p
+    None => return Ok(false)
+  }
+  if lp.hash != st.pin.hash { return Ok(false) }
+  if cat.unconfirmed_previous(st.pin.hash).length() != 0 && cat.drained_previous_pin != st.pin.hash {
+    return Ok(false)
+  }
+  let row = catalog_sql(db.first(
+    "SELECT pending_legacy, pending_compaction FROM cloud_catalog_upkeep WHERE target_scope=?1 AND ws=?2 AND origin=?3",
+    [base_codec::json_str(binding), base_codec::json_str(ws), base_codec::json_str(origin)],
+  ))?
+  let (pl, pc) = match row {
+    Some(r) => (row_i64_opt_j(r, "pending_legacy").unwrap_or(-1L), row_i64_opt_j(r, "pending_compaction").unwrap_or(-1L))
+    None => return Ok(false)
+  }
+  let base = cat.base_pending_work()
+  let want_l = if base.legacy { 1L } else { 0L }
+  let want_c = if base.compaction { 1L } else { 0L }
+  if pl != want_l || pc != want_c { return Ok(false) }
+  Ok(catalog_mod_seq(t, ws, origin) == mod_seq0)
+}
+
+fn dcu_compact_slow_detail(
+  contended : Bool,
+  attempt : Int,
+  pending : Bool,
+  skip_reason : String,
+  open_ms : Int64,
+  mark_ms : Int64,
+  mark_stats : ArchiveMarkStats,
+  compact_ms : Int64,
+  locked_cat : Option[Catalog],
+) -> String {
+  let prelist = match locked_cat { Some(c) => c.last_stats.prelist; None => "none" }
+  let tail = match locked_cat { Some(c) => " " + c.commit_detail(); None => "" }
+  "contended=" + contended.to_string() + " attempt=" + attempt.to_string() +
+  " pending=" + pending.to_string() + " skip_reason=" + skip_reason +
+  " open_ms=" + open_ms.to_string() + " mark_ms=" + mark_ms.to_string() +
+  " " + mark_stats.detail() + " prelist=" + prelist +
+  " compact_ms=" + compact_ms.to_string() + tail
+}

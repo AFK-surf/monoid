@@ -48,10 +48,10 @@ test "a chat stuck on its quota is one row: 立即重试, 停止等待, and 在�
     if !(t.find(now) is Some(_)) { panic("not said: " + now) }
   }
   stuck_faults(t, "ways on")
-  // which station, asked over the chat, and let go of
+  // which station, asked over the chat, and let go of (PR 3: zero open-time profile.quota fan-out!)
   stuck_press(t, "在其他 station 继续")
   let read = collections::arr_map(stuck_called(calls, "profile.quota"), fn(c) { settings::text(Some(c.params), "station") + " " + settings::text(Some(c.params), "id") })
-  if !(read == ["ws1/st2 p-maple", "ws1/st3 p-cedar"]) { panic("the quotas not read again as it opens: " + read.join(", ")) }
+  if read.length() != 0 { panic("open-time profile.quota fan-out must be 0, got: " + read.join(", ")) }
   for now in ["切换并继续", "取消", "Cedar", "剩余 84%", "剩余 31%", "以后账号用不了时，自动切换到其他 station"] {
     if !(t.find(now) is Some(_)) { panic("not asked: " + now) }
   }
@@ -60,17 +60,17 @@ test "a chat stuck on its quota is one row: 立即重试, 停止等待, and 在�
   stuck_press(t, "取消")
   if !(t.query(.Button, label="停止等待") is Some(_)) || t.find("切换并继续") is Some(_) { panic("取消 does not shut the dialog") }
   if stuck_called(calls, "session.handoff").length() != 0 { panic("switched before it was confirmed") }
-  // switched, as asked
+  // switched, as asked (PR 3: unlockAuto defaults to false!)
   stuck_press(t, "在其他 station 继续")
   stuck_press(t, "切换并继续")
   let asked = stuck_called(calls, "session.handoff")
   if asked.length() != 1 { panic("session.handoff not asked once") }
   let p = Some(asked[0].params)
-  if !(settings::text(p, "key") == "s-c1" && settings::text(p, "to") == "st2" && settings::flag(p, "unlockAuto") && settings::flag(p, "resumeUnanswered")) { panic("session.handoff asked otherwise") }
+  if !(settings::text(p, "key") == "s-c1" && settings::text(p, "to") == "st2" && !settings::flag(p, "unlockAuto") && settings::flag(p, "resumeUnanswered")) { panic("session.handoff asked otherwise") }
 }
 
 ///|
-test "a stuck chat's row: moved once without letting it move by itself; 停止等待 stops waiting and lets the offer go" {
+test "a stuck chat's row: ticking unlockAuto enables it; 停止等待 stops waiting and lets the offer go" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-stuck", wide=true)
   t.run_for(ui::move_most_ms)
@@ -80,7 +80,7 @@ test "a stuck chat's row: moved once without letting it move by itself; 停止�
   stuck_press(t, "切换并继续")
   let asked = stuck_called(calls, "session.handoff")
   if asked.length() != 1 { panic("session.handoff not asked once") }
-  if settings::flag(Some(asked[0].params), "unlockAuto") { panic("unticked, it may still move by itself") }
+  if !settings::flag(Some(asked[0].params), "unlockAuto") { panic("ticked, unlockAuto must be true") }
   if settings::text(Some(asked[0].params), "to") != "st3" { panic("switched to another station than the one picked") }
   let stops : Array[Made] = []
   let s = decide_core(stops, "chat-stuck", wide=true)
@@ -88,6 +88,306 @@ test "a stuck chat's row: moved once without letting it move by itself; 停止�
   stuck_press(s, "停止等待")
   if stuck_called(stops, "session.cancelRetry").length() != 1 { panic("停止等待 does not stop the wait") }
   if stuck_called(stops, "chat.dismissSwitchStation").length() != 1 { panic("停止等待 leaves the switch offered") }
+}
+
+///|
+test "fb293_pr3 single-layer station dialog: active_jobs blocks cards & primary button, 0-job defaults unlockAuto=false, zero quota fan-out" {
+  let calls : Array[Made] = []
+  let t = decide_core(calls, "chat-stuck-unified", wide=true)
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="在其他 station 继续") is Some(_)) { panic("missing button 在其他 station 继续; words=" + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+  if !(t.find("有 2 个后台任务，未自动切换") is Some(_)) { panic("missing active_jobs skip note") }
+  stuck_faults(t, "unified bar")
+  stuck_press(t, "在其他 station 继续")
+  if stuck_called(calls, "profile.quota").length() != 0 { panic("dialog must not fan out profile.quota on open") }
+  for want in ["在其他 station 继续", "有 2 个后台任务，暂不可切换", "Maple", "Cedar", "切换并继续"] {
+    if !(t.find(want) is Some(_)) { panic("dialog missing: " + want + "; words=" + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+  }
+  if !t.get(.Button, label="切换并继续").disabled { panic("active_jobs>0 must disable primary button 切换并继续") }
+  if stuck_called(calls, "session.handoff").length() != 0 { panic("active_jobs>0 must not trigger session.handoff") }
+  // 0 active jobs: default picks Maple, unlockAuto defaults to false, clicking 切换并继续 sends session.handoff(unlockAuto=false)
+  let rcalls : Array[Made] = []
+  let tr = decide_core(rcalls, "chat-stuck-unified-remote-dialog", wide=true)
+  tr.run_for(ui::move_most_ms)
+  if stuck_called(rcalls, "profile.quota").length() != 0 { panic("0-job dialog must not fan out profile.quota on open") }
+  if tr.get(.Button, label="切换并继续").disabled { panic("0-job dialog must enable primary button 切换并继续") }
+  if !(tr.find("以后账号用不了时，自动切换到其他 station") is Some(_)) { panic("0-job dialog missing unlockAuto checkbox") }
+  stuck_press(tr, "切换并继续")
+  let handoffs = stuck_called(rcalls, "session.handoff")
+  if handoffs.length() != 1 { panic("expected 1 session.handoff call, got \{handoffs.length()}") }
+  let hp = Some(handoffs[0].params)
+  if !(settings::text(hp, "to") == "st2" && !settings::flag(hp, "unlockAuto") && settings::flag(hp, "resumeUnanswered")) {
+    panic("0-job switch must default to st2 with unlockAuto=false and resumeUnanswered=true")
+  }
+}
+
+///|
+test "fb293_pr3 single-layer station dialog at 320x568: both active-jobs and 0-job states unclipped above footer with zero corner faults" {
+  // 1) Active-jobs blocked state
+  let t = screen_in("chat-stuck-unified-dialog", ("small", 320.0, 568.0, 2, ""), "zh", loc="src/sfapp/switch_station_wbtest_test.pion:122@stillfail")
+  let blocked_label = "有 2 个后台任务，暂不可切换"
+  let (_, by, _, bh) = match t.rect_of(blocked_label) {
+    Some(r) => r
+    Option::None => panic("320x568 missing activeJobsBlocked: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))
+  }
+  for r in t.text_runs() {
+    if r.text.contains("有 2 个后台任务") && r.text.contains("…") {
+      panic("320x568 activeJobsBlocked truncated: " + r.text)
+    }
+  }
+  let (_, maple_y, _, _) = match t.rect_of("Maple") {
+    Some(r) => r
+    Option::None => panic("320x568 missing Maple card")
+  }
+  if !(by + bh < maple_y) {
+    panic("320x568 activeJobsBlocked bottom \{by + bh} must sit above Maple card top \{maple_y}")
+  }
+  let cancel_y = t.get(.Button, label="取消").rect.1
+  let go_y = t.get(.Button, label="切换并继续").rect.1
+  let foot_top = if cancel_y < go_y { cancel_y } else { go_y }
+  if !(by + bh < foot_top) {
+    panic("320x568 activeJobsBlocked bottom \{by + bh} overlaps footer top \{foot_top}")
+  }
+  if !t.get(.Button, label="切换并继续").disabled { panic("320x568 activeJobs>0 primary button must be disabled") }
+  let cf = t.corner_faults().join("; ")
+  if cf != "" { panic("320x568 blocked corner_faults: " + cf) }
+  let audit = t.audit().join("; ")
+  if audit != "" { panic("320x568 blocked audit: " + audit) }
+  stuck_faults(t, "320x568 blocked dialog")
+  // 2) 0-job ready state
+  let tr = screen_in("chat-stuck-unified-remote-dialog", ("small", 320.0, 568.0, 2, ""), "zh", loc="src/sfapp/switch_station_wbtest_test.pion:158@stillfail")
+  for want in ["Maple", "Cedar", "以后账号用不了时，自动切换到其他 station", "切换并继续"] {
+    if !(tr.find(want) is Some(_)) { panic("320x568 0-job missing: " + want) }
+  }
+  if tr.get(.Button, label="切换并继续").disabled { panic("320x568 0-job primary button must be enabled") }
+  let cfr = tr.corner_faults().join("; ")
+  if cfr != "" { panic("320x568 0-job corner_faults: " + cfr) }
+  let auditr = tr.audit().join("; ")
+  if auditr != "" { panic("320x568 0-job audit: " + auditr) }
+  stuck_faults(tr, "320x568 0-job dialog")
+}
+
+///|
+test "fb293_pr3 hand-picked target disappearing disables primary button instead of falling back to first station" {
+  let drop_cedar : signals::Signal[Bool] = signals::signal(false)
+  let handoffs : Array[codec::Json] = []
+  let base = fixture_app("chat-stuck")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let top = (base.topic_read)(name, params)
+      if name != "chat" || !drop_cedar.get() { return top }
+      match top.value {
+        Some(codec::Json::Object(m)) => {
+          let o = m.copy()
+          match collections::ordered_map_get_mapkey(o, "switchStation") {
+            Some(codec::Json::Object(swm)) => {
+              let swo = swm.copy()
+              match collections::ordered_map_get_mapkey(swo, "targets") {
+                Some(codec::Json::Array(ts)) => {
+                  let kept = collections::arr_filter(ts, fn(t) { settings::text(Some(t), "id") != "st3" })
+                  swo.set("targets", codec::Json::Array(kept))
+                }
+                _ => ()
+              }
+              o.set("switchStation", codec::Json::Object(swo))
+            }
+            _ => ()
+          }
+          sfbase::Topic::{ ..top, value: Some(codec::Json::Object(o)) }
+        }
+        _ => top
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "session.handoff" {
+        handoffs.push(params)
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  open_fixture_over("chat-stuck", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/switch_station_wbtest_test.pion:170@stillfail")
+  t.run_for(ui::move_most_ms)
+  stuck_press(t, "在其他 station 继续")
+  stuck_press(t, "Cedar")
+  if t.get(.Button, label="切换并继续").disabled { panic("primary button should be enabled while Cedar exists") }
+  drop_cedar.set(true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !t.get(.Button, label="切换并继续").disabled { panic("hand-picked target disappearing must disable primary button instead of falling back to Maple") }
+  stuck_press(t, "切换并继续")
+  if handoffs.length() != 0 { panic("clicking disabled primary button must not invoke session.handoff, got \{handoffs.length()}") }
+  // Re-picking Maple re-enables primary button
+  stuck_press(t, "Maple")
+  if t.get(.Button, label="切换并继续").disabled { panic("re-picking Maple must re-enable primary button") }
+}
+
+///|
+test "fb293_pr3 on-demand quota probe: probes only selected unread target without fan-out, works for single unread target, 0 calls when known" {
+  let strip_left = fn(top : sfbase::Topic, only_first : Bool) -> sfbase::Topic {
+    match top.value {
+      Some(codec::Json::Object(m)) => {
+        let o = m.copy()
+        match collections::ordered_map_get_mapkey(o, "switchStation") {
+          Some(codec::Json::Object(swm)) => {
+            let swo = swm.copy()
+            match collections::ordered_map_get_mapkey(swo, "targets") {
+              Some(codec::Json::Array(ts)) => {
+                let next : Array[codec::Json] = []
+                for i, t in ts {
+                  if only_first && i > 0 { break }
+                  match t {
+                    codec::Json::Object(tm) => {
+                      let to = tm.copy()
+                      to.remove("left") |> ignore
+                      next.push(codec::Json::Object(to))
+                    }
+                    _ => next.push(t)
+                  }
+                }
+                swo.set("targets", codec::Json::Array(next))
+              }
+              _ => ()
+            }
+            o.set("switchStation", codec::Json::Object(swo))
+          }
+          _ => ()
+        }
+        sfbase::Topic::{ ..top, value: Some(codec::Json::Object(o)) }
+      }
+      _ => top
+    }
+  }
+  // (a) 2 unread targets: opening probes ONLY the default first target (st2), tapping Cedar probes st3
+  let probes_two : Array[String] = []
+  let base2 = fixture_app("chat-stuck")
+  let src2 : sfbase::Source = sfbase::Source::{
+    ..base2,
+    topic_read: fn(name, params) {
+      let top = (base2.topic_read)(name, params)
+      if name == "chat" { strip_left(top, false) } else { top }
+    },
+    call: fn(name, params, done) {
+      if name == "profile.quota" {
+        probes_two.push(settings::text(Some(params), "station") + " " + settings::text(Some(params), "id"))
+      } else {
+        (base2.call)(name, params, done)
+      }
+    },
+  }
+  open_fixture_over("chat-stuck", src2)
+  let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=1280.0, h=800.0, platform=0, loc="src/sfapp/switch_station_wbtest_test.pion:265@stillfail")
+  t2.run_for(ui::move_most_ms)
+  stuck_press(t2, "在其他 station 继续")
+  if probes_two != ["ws1/st2 p-maple"] {
+    panic("2 unread targets must probe only default first target on open, got: " + probes_two.join(", "))
+  }
+  stuck_press(t2, "Cedar")
+  if probes_two != ["ws1/st2 p-maple", "ws1/st3 p-cedar"] {
+    panic("picking second unread target must probe st3 on demand, got: " + probes_two.join(", "))
+  }
+  // (b) 1 unread target: opening probes that single target once
+  let probes_one : Array[String] = []
+  let base1 = fixture_app("chat-stuck")
+  let src1 : sfbase::Source = sfbase::Source::{
+    ..base1,
+    topic_read: fn(name, params) {
+      let top = (base1.topic_read)(name, params)
+      if name == "chat" { strip_left(top, true) } else { top }
+    },
+    call: fn(name, params, done) {
+      if name == "profile.quota" {
+        probes_one.push(settings::text(Some(params), "station") + " " + settings::text(Some(params), "id"))
+      } else {
+        (base1.call)(name, params, done)
+      }
+    },
+  }
+  open_fixture_over("chat-stuck", src1)
+  let t1 = ui::Tester::new(fn(c) { view(c, src1) }, tree=app_tree(src1), w=1280.0, h=800.0, platform=0, loc="src/sfapp/switch_station_wbtest_test.pion:295@stillfail")
+  t1.run_for(ui::move_most_ms)
+  stuck_press(t1, "去 Maple 接着做")
+  if probes_one != ["ws1/st2 p-maple"] {
+    panic("1 unread target must probe that single target on open, got: " + probes_one.join(", "))
+  }
+  // (c) Known quota (Maple 84%): 0 probes on open
+  let calls_known : Array[Made] = []
+  let tk = decide_core(calls_known, "chat-stuck-unified-remote-dialog", wide=true)
+  tk.run_for(ui::move_most_ms)
+  if stuck_called(calls_known, "profile.quota").length() != 0 {
+    panic("known-quota dialog must issue 0 profile.quota calls on open")
+  }
+  // (d) Initial unread target disappearing after open must NOT cascade-probe the next target or auto-select it
+  let drop_maple : signals::Signal[Bool] = signals::signal(false)
+  let probes_cascade : Array[String] = []
+  let base_c = fixture_app("chat-stuck")
+  let src_c : sfbase::Source = sfbase::Source::{
+    ..base_c,
+    topic_read: fn(name, params) {
+      let top = (base_c.topic_read)(name, params)
+      if name != "chat" { return top }
+      let stripped = strip_left(top, false)
+      if !drop_maple.get() { return stripped }
+      match stripped.value {
+        Some(codec::Json::Object(m)) => {
+          let o = m.copy()
+          match collections::ordered_map_get_mapkey(o, "switchStation") {
+            Some(codec::Json::Object(swm)) => {
+              let swo = swm.copy()
+              match collections::ordered_map_get_mapkey(swo, "targets") {
+                Some(codec::Json::Array(ts)) => {
+                  swo.set("targets", codec::Json::Array(collections::arr_filter(ts, fn(t) { settings::text(Some(t), "id") != "st2" })))
+                }
+                _ => ()
+              }
+              o.set("switchStation", codec::Json::Object(swo))
+            }
+            _ => ()
+          }
+          sfbase::Topic::{ ..stripped, value: Some(codec::Json::Object(o)) }
+        }
+        _ => stripped
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "profile.quota" {
+        probes_cascade.push(settings::text(Some(params), "station") + " " + settings::text(Some(params), "id"))
+      } else {
+        (base_c.call)(name, params, done)
+      }
+    },
+  }
+  open_fixture_over("chat-stuck", src_c)
+  let tc = ui::Tester::new(fn(c) { view(c, src_c) }, tree=app_tree(src_c), w=390.0, h=844.0, platform=2, loc="src/sfapp/switch_station_wbtest_test.pion:315@stillfail")
+  tc.run_for(ui::move_most_ms)
+  stuck_press(tc, "在其他 station 继续")
+  if probes_cascade != ["ws1/st2 p-maple"] {
+    panic("initial open must probe only Maple, got: " + probes_cascade.join(", "))
+  }
+  drop_maple.set(true)
+  tc.draw()
+  tc.run_for(ui::move_most_ms)
+  if probes_cascade != ["ws1/st2 p-maple"] {
+    panic("dropping Maple must NOT cascade-probe Cedar, got: " + probes_cascade.join(", "))
+  }
+  if !tc.get(.Button, label="切换并继续").disabled {
+    panic("dropping initial target Maple must disable primary button until user explicitly picks Cedar")
+  }
+  match collections::arr_iter(tc.words()).find_first(fn(w) { w.0 == "Cedar" }) {
+    Some((_, x, y, w, h, _)) => {
+      tc.tap(x + w / 2.0, y + h / 2.0)
+      tc.run_for(ui::move_most_ms)
+    }
+    Option::None => panic("missing Cedar radio card after dropping Maple")
+  }
+  if probes_cascade != ["ws1/st2 p-maple", "ws1/st3 p-cedar"] {
+    panic("explicitly picking Cedar must probe Cedar on demand, got: " + probes_cascade.join(", "))
+  }
+  if tc.get(.Button, label="切换并继续").disabled {
+    panic("explicitly picking Cedar must re-enable primary button")
+  }
 }
 
 ///|

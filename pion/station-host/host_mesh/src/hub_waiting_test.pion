@@ -1,0 +1,160 @@
+import "base_codec"
+import "station_mesh"
+import "station_sys"
+
+fn hw_plane(name : String) -> (Plane, PeerQueue) {
+  let p = stream_test_plane(name, "st-peer", true)
+  hw_link(p, 1)
+  let q = PeerQueue::new()
+  p.serve(["connect.event"], base_codec::json_null(), q, 0L, [], "", None)
+  (p, q)
+}
+
+fn hw_link(p : Plane, handle : Int) -> Unit {
+  p.hub.handle = Some(handle)
+  p.hub.sending = 1L
+  p.hub.announced = ["w1"]
+  p.hub.machine.welcomed = true
+  p.hub.machine.connectors = true
+}
+
+fn hw_event(p : Plane, seq : Int, now : Int64, text : String = "", msg : String = "") -> Unit {
+  p.hub_peer_in(base_codec::json_obj([
+    ("workspace", base_codec::json_str("w1")), ("from", base_codec::json_str("hub")), ("seq", base_codec::json_int(seq)),
+    ("msgId", base_codec::json_str(if msg != "" { msg } else { "m" + seq.to_string() })),
+    ("request", base_codec::json_obj([("type", base_codec::json_str("connect.event")), ("event", base_codec::json_obj([("n", base_codec::json_int(seq)), ("text", base_codec::json_str(text))]))])),
+  ]), true, now, 1L)
+}
+
+fn hw_taken(q : PeerQueue) -> Array[(Int64, Int64)] {
+  let out : Array[(Int64, Int64)] = []
+  while true {
+    match q.try_take() {
+      Some(r) => out.push((r.token, hub_number(base_codec::json_get(decoded(r.request), "event").unwrap_or(base_codec::json_null()), "n")))
+      None => break
+    }
+  }
+  out
+}
+
+test "a burst of connector events past the 64 at once is handled whole and in order on one link" (w : World) {
+  station_sys::set_world(w)
+  let (p, q) = hw_plane("/hub-wait-burst")
+  for seq in 1..=200 { hw_event(p, seq, 10L) }
+  debug_assert(p.hub.handle == Some(1), "the link is kept")
+  let load = p.hub_inbound_load()
+  debug_assert(load.running == MAX_EXCHANGES && load.waiting == 200 - MAX_EXCHANGES && !p.hub_idle(), "64 run, the rest wait")
+  let mut now = 20L
+  let mut next = 1L
+  while next <= 200L {
+    let batch = hw_taken(q)
+    debug_assert(batch.length() > 0 && batch.length() <= MAX_EXCHANGES, "no more than 64 at once")
+    for item in batch {
+      let (token, n) = item
+      debug_assert(n == next, "in order: " + n.to_string() + " for " + next.to_string())
+      next += 1L
+      p.answered(token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+    }
+    now += 1L
+    p.hub_peer_tick(now, 1L)
+  }
+  debug_assert(p.hub.machine.inbox.acked == 200L && p.hub.inbound.length() == 0 && p.hub.handle == Some(1), "all acknowledged")
+}
+
+test "an event coming while others wait goes behind them, though a slot is free" (w : World) {
+  station_sys::set_world(w)
+  let (p, q) = hw_plane("/hub-wait-order")
+  for seq in 1..=(MAX_EXCHANGES + 1) { hw_event(p, seq, 10L) }
+  for item in hw_taken(q) { p.answered(item.0, Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }
+  hw_event(p, MAX_EXCHANGES + 2, 11L)
+  debug_assert(hw_taken(q).length() == 0, "it waits its turn")
+  p.hub_peer_tick(12L, 1L)
+  let seqs : Array[Int64] = []
+  for item in hw_taken(q) { seqs.push(item.1) }
+  debug_assert(seqs == [(MAX_EXCHANGES + 1).to_int64(), (MAX_EXCHANGES + 2).to_int64()], "the older first")
+}
+
+test "a message given again under a newer number while it waits is handled once, both numbers acknowledged or neither" (w : World) {
+  station_sys::set_world(w)
+  let last = MAX_EXCHANGES + 1
+  for lost in [false, true] {
+    let (p, q) = hw_plane("/hub-wait-again")
+    for seq in 1..=last { hw_event(p, seq, 0L) }
+    hw_event(p, last + 1, 0L, msg="m" + last.to_string())
+    debug_assert(p.hub_inbound_load().waiting == 1, "joined to the one that waits")
+    for item in hw_taken(q) { p.answered(item.0, Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }
+    if lost {
+      p.hub_disconnect(1L, 1L, "lost")
+      debug_assert(p.hub.inbound.length() == 0, "nothing waits past the link")
+    }
+    p.hub_peer_tick(2L, 1L)
+    let taken = hw_taken(q)
+    debug_assert(taken.length() == (if lost { 0 } else { 1 }), "handled once, or left to the hub")
+    for item in taken { p.answered(item.0, Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }
+    let acked = if lost { MAX_EXCHANGES } else { last + 1 }
+    debug_assert(p.hub.machine.inbox.acked == acked.to_int64(), "acknowledged up to " + p.hub.machine.inbox.acked.to_string())
+  }
+}
+
+test "an event that waited has the whole time of a handler once handed on" (w : World) {
+  station_sys::set_world(w)
+  let (p, q) = hw_plane("/hub-wait-deadline")
+  for seq in 1..=(MAX_EXCHANGES + 1) { hw_event(p, seq, 10L) }
+  // Those that ran go unanswered: they expire, and the one that waited is handed on then.
+  let _ = hw_taken(q)
+  let later = 10L + HANDLE_MS
+  p.hub_peer_tick(later, 1L)
+  debug_assert(hw_taken(q).length() == 1, "handed on")
+  p.hub_peer_tick(later + HANDLE_MS - 1L, 1L)
+  debug_assert(p.hub_inbound_load().running == 1, "its own time")
+}
+
+test "events past what may wait close the link, none of them acknowledged" (w : World) {
+  station_sys::set_world(w)
+  let (p, _) = hw_plane("/hub-wait-most")
+  for seq in 1..=(MAX_EXCHANGES + HUB_WAITING_MOST) { hw_event(p, seq, 10L) }
+  debug_assert(p.hub.handle == Some(1), "as many as may wait")
+  hw_event(p, MAX_EXCHANGES + HUB_WAITING_MOST + 1, 11L)
+  debug_assert(p.hub.handle.is_none() && p.hub.machine.inbox.acked == 0L && p.hub_inbound_load().waiting == 0, "closed for a replay")
+  let (b, _) = hw_plane("/hub-wait-bytes")
+  let mut big = "x"
+  while big.length() < HUB_WAITING_BYTES / 4 { big = big + big }
+  big = big.slice(0, HUB_WAITING_BYTES / 4)
+  for seq in 1..=(MAX_EXCHANGES + 3) { hw_event(b, seq, 10L, text=if seq > MAX_EXCHANGES { big } else { "" }) }
+  debug_assert(b.hub.handle == Some(1), "within the bytes")
+  hw_event(b, MAX_EXCHANGES + 4, 11L, text=big)
+  debug_assert(b.hub.handle.is_none(), "past the bytes")
+}
+
+test "a link lost soon after its welcome waits longer each time, one that stood starts over" (w : World) {
+  station_sys::set_world(w)
+  let (p, _) = hw_plane("/hub-wait-backoff")
+  let waits : Array[Int64] = []
+  let mut now = 1000L
+  for i in 0..<4 {
+    hw_link(p, i + 1)
+    p.hub_input(station_mesh::HubInput::Welcome, now, 1L)
+    now += 100L
+    p.hub_disconnect(now, 1L, "lost")
+    waits.push(p.hub.backoff)
+    now = p.hub.retry
+  }
+  debug_assert(waits == [1000L, 2000L, 4000L, 8000L], "each longer")
+  hw_link(p, 9)
+  p.hub_input(station_mesh::HubInput::Welcome, now, 1L)
+  now += HUB_SETTLED_MS
+  p.hub_disconnect(now, 1L, "lost")
+  debug_assert(p.hub.backoff == 1000L, "a link that stood")
+}
+
+test "stations a hub lost together come back spread over the backoff" (w : World) {
+  station_sys::set_world(w)
+  let quarters = [0, 0, 0, 0]
+  for i in 0..<200 {
+    let d = hub_retry_delay(1000L, "station-" + i.to_string())
+    debug_assert(d >= 500L && d < 1500L, "bounds: " + d.to_string())
+    quarters[((d - 500L) / 250L).to_int()] += 1
+  }
+  for n in quarters { debug_assert(n >= 25, "each quarter of the time: " + n.to_string()) }
+  debug_assert(hub_retry_delay(1000L, "station-1") == hub_retry_delay(1000L, "station-1"), "the same for one station")
+}

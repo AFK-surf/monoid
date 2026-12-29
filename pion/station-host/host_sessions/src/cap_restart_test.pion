@@ -349,7 +349,7 @@ fn cr_rounds(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owne
 
 // The commands asked of the chats by now, done as the actor's loop does them.
 fn cr_commands(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, dir : String) -> Unit {
-  while owner.rooms.take_pending_thread_command() is Some((key, cmd, thread, n)) { run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key, cmd, thread, n) }
+  while owner.rooms.take_pending_thread_command() is Some((key, _, _, _)) { run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key) }
 }
 
 // How many turns `chat` was told of and how many notices it has, and whether anything of it is queued, waits or runs.
@@ -800,9 +800,9 @@ test "cap restart: what a pause goes on with is what the turn before it says, as
         None => if owner.waiting.get("chat") is Some(t) { if t.due_mono_ms == 1100L && t.seconds == 60L { "later" } else { "at another time" } } else { "none" }
         Some(info) => match info.queued_auto {
           Some(WaitingWake(_, _)) => "waits"
-          Some(ResumeWake(1L, words, false, _, "")) if words == station_drivers::GO_ON_AFTER_CAP => "reads back"
-          Some(ResumeWake(1L, words, true, _, turn)) if words == station_drivers::RESUME_AFTER_RESTART => turn
-          Some(ResumeWake(1L, words, true, _, turn)) if words == with_unread_words(station_drivers::RESUME_AFTER_RESTART, true) => turn + ", unread"
+          Some(ResumeWake(1L, words, false, _, "", _)) if words == station_drivers::GO_ON_AFTER_CAP => "reads back"
+          Some(ResumeWake(1L, words, true, _, turn, _)) if words == station_drivers::RESUME_AFTER_RESTART => turn
+          Some(ResumeWake(1L, words, true, _, turn, _)) if words == with_unread_words(station_drivers::RESUME_AFTER_RESTART, true) => turn + ", unread"
           _ => "something else"
         }
       }

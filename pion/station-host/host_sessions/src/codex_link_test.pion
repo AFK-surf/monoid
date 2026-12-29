@@ -10,6 +10,44 @@ import "station_drivers"
 import "station_sys"
 
 extern "C" fn shutdown(fd : Int, how : Int) -> Int
+extern "C" fn setsockopt(fd : Int, level : Int, optname : Int, optval : Ptr, optlen : Int) -> Int
+
+fn clk_fast_sndtimeo(link : RunnerSocket) -> Unit {
+  let os = station_sys::os_name()
+  let (level, opt_t, opt_b) = if os == "darwin" { (65535, 4101, 4097) } else if os == "linux" { (1, 21, 7) } else { return }
+  let buf = unsafe { ptr_alloc(16L) }
+  unsafe {
+    ptr_write_i64(buf, 0L, 4096L)
+  }
+  let rc_b = unsafe { setsockopt(link.fd, level, opt_b, buf, 4) }
+  unsafe {
+    ptr_write_i64(buf, 0L, 0L)
+    ptr_write_i64(buf, 8L, 150000L)
+  }
+  let rc_t = unsafe { setsockopt(link.fd, level, opt_t, buf, 16) }
+  unsafe { ptr_free(buf) }
+  debug_assert(rc_b == 0 && rc_t == 0, "setsockopt SO_SNDBUF/SO_SNDTIMEO")
+}
+
+let CLK_BIG_WORDS_CACHE : Mutex[Array[String]] = Mutex::new([])
+
+fn clk_big_words() -> String {
+  CLK_BIG_WORDS_CACHE.with_lock(fn(slot : Array[String]) -> String {
+    if slot.length() > 0 { return slot[0] }
+    let mut s = "words "
+    let out = StringBuilder::new()
+    // 240 KB exceeds both SO_SNDBUF=4096 (8-12 KB) and Linux default wmem_default (212 KB).
+    let mut rem = 40000
+    while rem > 0 {
+      if (rem & 1) == 1 { out.write_string(s) }
+      rem = rem >> 1
+      if rem > 0 { s = s + s }
+    }
+    let big = out.to_string()
+    slot.push(big)
+    big
+  })
+}
 
 // (station_sys.h `STS_SIG_STOP`, `STS_SIG_CONT`)
 let CLK_STOP : Int = 103
@@ -129,11 +167,10 @@ fn clk_broke(link : RunnerSocket) -> RunnerBreak {
 test "link: a write that fails says whether its line can have arrived" (w : World) {
   let r = match clk_runner(w, "codex-write") { Some(r) => r; None => return }
   let link = match runner_link(w, r.ready.socket, r.ready.runner, host_runtime::CancelToken::new()) { Ok(l) => l; Err(e) => panic(e) }
+  clk_fast_sndtimeo(link)
   r.signal(CLK_STOP)
   debug_assert(link.send(clk_line("small")).is_ok() && link.broke.is_none(), "a small line goes")
-  let big = StringBuilder::new()
-  for _ in 0..<200000 { big.write_string("words ") }
-  debug_assert(link.send(clk_line(big.to_string())).is_err(), "a big one does not")
+  debug_assert(link.send(clk_line(clk_big_words())).is_err(), "a big one does not")
   let broke = clk_broke(link)
   debug_assert(broke.unsent && broke.cut && broke.late, "part of it went, not in time")
   r.signal(station_sys::SIG_KILL)
@@ -160,12 +197,17 @@ fn clk_gone(state : CodexState, turn : String) -> Int {
 
 // An app-server's loop on `r` with turn t-1 at work on it, until it loses the runner or is let go. `before`: what comes
 // first, with the account and the turn's mailbox.
-fn clk_hosted(w : World, r : ClkRunner, before : (AccountRunner, host_runtime::Mailbox[String]) -> Unit) -> ClkEnd {
+fn clk_hosted(w : World, r : ClkRunner, before : (AccountRunner, host_runtime::Mailbox[String]) -> Unit, stop_after_attach~ : Bool = false) -> ClkEnd {
   let made : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
   let account = AccountRunner::new(match made { Ok(m) => m; Err(e) => panic(e) }, host_runtime::CancelToken::new(), Channel::new(2), id=r.id)
   let input = warm_input("thr-1")
   let state = arh_codex_state(input)
   let link = match runner_link(w, r.ready.socket, r.ready.runner, account.stop) { Ok(l) => l; Err(e) => panic(e) }
+  clk_fast_sndtimeo(link)
+  if stop_after_attach {
+    debug_assert(link.attach_told(w, 2000L).is_ok() && link.told, "attached before stop")
+    r.signal(CLK_STOP)
+  }
   before(account, input.inbox)
   let _ = codex_hosted(w, account, state, None, link, CodexRun::on(link, [(handover_codex_request(input), "tu-1")], false), r.runners)
   let mut given = false
@@ -183,15 +225,12 @@ fn clk_hosted(w : World, r : ClkRunner, before : (AccountRunner, host_runtime::M
 }
 
 fn clk_more(inbox : host_runtime::Mailbox[String]) -> Unit {
-  let big = StringBuilder::new()
-  for _ in 0..<200000 { big.write_string("words ") }
-  debug_assert(inbox.send(big.to_string()), "more said")
+  debug_assert(inbox.send(clk_big_words()), "more said")
 }
 
 test "link: a runner that takes no input is ended, and the turn at work on it goes on by itself" (w : World) {
   let r = match clk_runner(w, "codex-late") { Some(r) => r; None => return }
-  r.signal(CLK_STOP)
-  let got = clk_hosted(w, r, fn(_ : AccountRunner, inbox : host_runtime::Mailbox[String]) -> Unit { clk_more(inbox) })
+  let got = clk_hosted(w, r, fn(_ : AccountRunner, inbox : host_runtime::Mailbox[String]) -> Unit { clk_more(inbox) }, stop_after_attach=true)
   debug_assert(got.end is Some((_, TurnFailKind::Network)), "nothing is left at work beside it")
   debug_assert(got.handed.length() == 0 && !r.alive(), "its runner ended")
   debug_assert(station_sys::stat_raw_err(r.runners + "/" + r.id + ".json").is_err(), "its files gone")
@@ -262,11 +301,10 @@ test "link: what has a runner's pid once its agent was ended is not ended for it
 
 test "link: a planned hand-over leaves the runner, though its last write fails" (w : World) {
   let r = match clk_runner(w, "codex-plan") { Some(r) => r; None => return }
-  r.signal(CLK_STOP)
   let got = clk_hosted(w, r, fn(account : AccountRunner, inbox : host_runtime::Mailbox[String]) -> Unit {
     clk_more(inbox)
     host_runtime::cancel(account.leave)
-  })
+  }, stop_after_attach=true)
   debug_assert(r.alive(), "its runner goes on")
   debug_assert(got.end.is_none() && got.handed.length() == 1 && got.handed[0].1 == "t-1", "its turn handed over")
   r.over()
@@ -380,6 +418,7 @@ test "link: turns go on by themselves once their app-server is known to be gone,
     let asked = warm_input("thr-asked")
     let state = arh_codex_state(asked)
     let link = match runner_link(w, r.ready.socket, r.ready.runner, account.stop) { Ok(l) => l; Err(e) => panic(e) }
+    clk_fast_sndtimeo(link)
     let heard = CodexLink::{ lost: false, closed: false }
     let io = heard.over(link_io(w, link), link)
     let agent = runner_agent(r.runners, r.id, link.pid)
@@ -403,9 +442,7 @@ test "link: turns go on by themselves once their app-server is known to be gone,
         debug_assert(station_sys::write_file_atomic(path, info.replace("\"startedAt\":", "\"startedAt\":1").to_bytes()), "written")
       }
       r.signal(CLK_STOP)
-      let big = StringBuilder::new()
-      for _ in 0..<200000 { big.write_string("words ") }
-      debug_assert((io.write)(big.to_string() + "\n").is_err(), "it takes no more")
+      debug_assert((io.write)(clk_big_words() + "\n").is_err(), "it takes no more")
     }
     let result = codex_link_lost(w, account, state, CodexRun::none(), link, heard, r.runners, Err("gone"))
     codex_actor_cleanup(account, state, result~)

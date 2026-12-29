@@ -26,11 +26,16 @@ import "sql_db"
 import "station_sys"
 
 fn rhsv9_repeat(unit : String, n : Int) -> String {
-  let sb = StringBuilder::new()
-  for _ in 0..<n {
-    sb.write_string(unit)
+  if n <= 0 { return "" }
+  let out = StringBuilder::new()
+  let mut s = unit
+  let mut rem = n
+  while rem > 0 {
+    if (rem & 1) == 1 { out.write_string(s) }
+    rem = rem >> 1
+    if rem > 0 { s = s + s }
   }
-  sb.to_string()
+  out.to_string()
 }
 
 fn rhsv9_make_multi3_line(idx : Int, tag : String) -> String {
@@ -514,20 +519,11 @@ test "history_sidecar_v9: trust mid-rewrite reject, 3-entry stage boundary, resu
   debug_assert(mid_idx0 > 65536L, "staged offset well past 4 KiB head anchor")
   let mid_bytes = match fs::read_file(w, f_mid) { Ok(b) => b; Err(_) => panic("read f_mid") }
   let mid_str = mid_bytes.to_string()
-  let mut patch_off = -1
   let target_tok = "V9_MID_HEAD_01"
   let _ = target_tok
   // Find offset of a fill token strictly between 16 KiB and mid_idx0 - 16 KiB so 4 KiB anchors remain untouched.
   let needle_m = "fill r200 "
-  let mut pos_s = 0
-  let n_m = mid_str.length() - needle_m.length()
-  while pos_s <= n_m {
-    if mid_str.slice(pos_s, pos_s + needle_m.length()) == needle_m {
-      patch_off = pos_s
-      break
-    }
-    pos_s = pos_s + 1
-  }
+  let patch_off = mid_str.index_of(needle_m)
   debug_assert(patch_off > 16384 && patch_off.to_int64() < mid_idx0 - 16384L, "patch_off strictly inside anchors")
   let new_mid_tok = "V9_MID_NEW"
   debug_assert(new_mid_tok.length() == needle_m.length(), "same-length mid rewrite")
@@ -543,6 +539,20 @@ test "history_sidecar_v9: trust mid-rewrite reject, 3-entry stage boundary, resu
   rhsv8_assert_hit(rd_mid, w, f_mid, "v9_mid_new", wall, true)
   rd_mid.close()
 
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v9: 3-entry stage boundary preserves exact counts and boundary hit" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v9-guard-multi3")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
   // 3-entry-per-line JSONL stage boundary preserves exact entry count and last line before staged_idx.
   let f_m3 = dir + "/multi3.jsonl"
   let m3_lines : Array[String] = []
@@ -588,6 +598,28 @@ test "history_sidecar_v9: trust mid-rewrite reject, 3-entry stage boundary, resu
   rhsv8_assert_hit(rd_m3, w, f_m3, boundary_tok, wall, true)
   rd_m3.close()
 
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v9: resumed_staged append keeps same fid with 0 dead bids" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v9-guard-grow")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  // Initialize sidecar schema/meta before taking baseline snapshot.
+  let f_warm = dir + "/warm.jsonl"
+  debug_assert(fs::write_file(w, f_warm, rhs_make_line("2026-10-18T08:00:00Z", "warmup").to_bytes()).is_ok(), "write warmup")
+  match wr.index_file(f_warm, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    _ => panic("expected warmup IndexedFull")
+  }
   // resumed_staged file grows via in-place append before resume -> resumes same fid, 0 dead bids, recalls appended token.
   let f_gr = dir + "/staged_grow.jsonl"
   let _ = rhsv8_write_rich(f_gr, 4718592L, "V9_GR_HEAD", "V9_GR_MID", "V9_GR_TAIL")
@@ -613,6 +645,20 @@ test "history_sidecar_v9: trust mid-rewrite reject, 3-entry stage boundary, resu
   rhsv8_assert_hit(rd_gr, w, f_gr, "v9_gr_appended_99", wall, true)
   rd_gr.close()
 
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v9: same-length inode swap rejects staged resume with 0 orphan blocks" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v9-guard-eqswap")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
   // Same-length inode swap (identical size & anchors, new inode) rejects staged resume with 0 orphan blocks.
   let f_eq = dir + "/eq_swap.jsonl"
   let eq_sz = rhsv8_write_rich(f_eq, 4718592L, "V9_EQ_HEAD", "V9_EQ_MID_OLD", "V9_EQ_TAIL")
@@ -624,18 +670,9 @@ test "history_sidecar_v9: trust mid-rewrite reject, 3-entry stage boundary, resu
   let eq_old_fid = rhsv8_read_rows_for_path(hp, f_eq)[0].0
   let eq_raw = match fs::read_file(w, f_eq) { Ok(b) => b; Err(_) => panic("read eq_swap") }
   let eq_str = eq_raw.to_string()
-  let mut eq_pos = -1
   let eq_old = "V9_EQ_MID_OLD"
   let eq_new = "V9_EQ_MID_NEW"
-  let eq_lim = eq_str.length() - eq_old.length()
-  let mut ep = 0
-  while ep <= eq_lim {
-    if eq_str.slice(ep, ep + eq_old.length()) == eq_old {
-      eq_pos = ep
-      break
-    }
-    ep = ep + 1
-  }
+  let eq_pos = eq_str.index_of(eq_old)
   debug_assert(eq_pos > 0, "found V9_EQ_MID_OLD")
   let replaced = eq_str.slice(0, eq_pos) + eq_new + eq_str.slice(eq_pos + eq_old.length(), eq_str.length())
   debug_assert(replaced.length().to_int64() == eq_sz, "same byte length for inode swap")

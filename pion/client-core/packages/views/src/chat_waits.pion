@@ -1,0 +1,40 @@
+// Which of a chat's messages no agent has taken yet, as the words under a person's message say. A station names them
+// (`waits`, by thread, beside `pending`: how much its session has yet to take). That number alone does not tell: other
+// agents' letters and what waits in the session's other chats are in it too, so a message taken long ago was shown as
+// waiting while a letter waited.
+
+import "base_codec"
+import "session_state"
+
+/// The numbers of `thread`'s messages that one of its `agents` has yet to take. Where the station does not say which (it
+/// is from before `waits`, or more wait than it says), the newest messages of people (`of_person`) among `said`, the
+/// chat's entries in order, as many as an agent has to take.
+fn messages_waiting(
+  agents : Array[session_state::RawSession],
+  thread : Int,
+  said : Array[(Int, base_codec::Json)],
+  of_person : (Int, base_codec::Json) -> Bool,
+) -> Map[Int, Bool] {
+  let out : Map[Int, Bool] = Map::new()
+  let mut unnamed = 0
+  for a in agents {
+    let left = j_opt_int(a.as_json(), "pending").unwrap_or(0)
+    if left <= 0 { continue }
+    match base_codec::json_get(a.as_json(), "waits") {
+      Some(waits) if waits is base_codec::Json::Obj(_) => {
+        for n in j_arr(waits, thread.to_string()) { if n is base_codec::Json::Num(v, _) { out.set(v.to_int(), true) } }
+      }
+      _ => if left > unnamed { unnamed = left }
+    }
+  }
+  let mut i = said.length()
+  while unnamed > 0 && i > 0 {
+    i -= 1
+    let (n, raw) = said[i]
+    if of_person(n, raw) {
+      out.set(n, true)
+      unnamed -= 1
+    }
+  }
+  out
+}

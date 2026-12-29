@@ -1,0 +1,536 @@
+// Tests for bounded LiveTimeline retention across hide/reopen, incremental updates
+// while hidden or receiving out-of-order/backfill batches, and invalidation guards.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn hr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_retain_test failed: " + msg)
+  }
+}
+
+fn hr_items(from : Int, count : Int, prefix : String) -> Array[(Int, base_codec::Json)] {
+  let out : Array[(Int, base_codec::Json)] = []
+  for i in 0..<count {
+    let idx = from + i
+    out.push((idx, tr_log_text(prefix + idx.to_string())))
+  }
+  out
+}
+
+fn hr_sql_contains(ran : Array[String], from : Int, needle : String) -> Bool {
+  for i in from..<ran.length() {
+    if ran[i].contains(needle) { return true }
+  }
+  false
+}
+
+fn hr_sub_history(core : ClientCore, st : String, id : Int, key : String) -> Unit {
+  let _ = tr_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"history\",\"station\":\"" + st + "\",\"key\":\"" + key + "\"}}")
+}
+
+fn hr_unsub(core : ClientCore, id : Int) -> Unit {
+  let _ = tr_wire(core, "{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+}
+
+fn hr_history_text(core : ClientCore, st : String, key : String) -> String {
+  core_bus::view_text(core_bus::TypedView::History(core.read_history_view(st, key, raw_md_bus=true))).1
+}
+
+test "history_retain: hide and reopen reuses timeline (0 SQL) and HistoryMemo items" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = tub_open(rt, sh, "hr-reuse", [])
+  let st = TUB_ST
+  let key = "k-reuse"
+  let k = tk(st, key)
+  core.transcript_put_db(st, key, hr_items(0, 40, "msg-"), None)
+
+  hr_sub_history(core, st, 1, key)
+  let _ = rt.run_ready()
+  let first_hist = hr_history_text(core, st, key)
+  hr_must(first_hist.contains("msg-39"), "initial history missing tail")
+  let reads_after_open = core.transcripts.timeline_reads
+  let memo_made_open = match core.transcripts.histories.get(k) { Some(m) => m.made; None => panic("memo missing") }
+  let before_log = match core.transcripts.timelines.get(k) { Some(t) => t.log; None => panic("timeline missing") }
+
+  hr_unsub(core, 1)
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.firsts.get(k).is_none(), "hide must clear firsts")
+  hr_must(core.transcripts.olders.get(k).is_none(), "hide must clear olders")
+  hr_must(core.transcripts.timelines.get(k).is_some(), "hide must retain timeline")
+
+  let sql_before_reopen = sh.ran.length()
+  hr_sub_history(core, st, 2, key)
+  let _ = rt.run_ready()
+  let reopen_hist = hr_history_text(core, st, key)
+  let sql_reopen = sh.ran.length() - sql_before_reopen
+  hr_must(core.transcripts.timeline_reads == reads_after_open, "reopen must do 0 timeline_reads")
+  let after_log = match core.transcripts.timelines.get(k) { Some(t) => t.log; None => panic("timeline missing after reopen") }
+  hr_must(physical_equal(before_log, after_log), "reopen must preserve TimelineLog identity for HistoryMemo")
+  let memo_made_reopen = match core.transcripts.histories.get(k) { Some(m) => m.made; None => panic("memo missing after reopen") }
+  hr_must(memo_made_reopen == memo_made_open, "reopen must reuse HistoryMemo items without rebuilding: " + memo_made_open.to_string() + " -> " + memo_made_reopen.to_string())
+  hr_must(core.transcripts.firsts.get(k) == Some(0), "reopen must restore firsts")
+  hr_must(reopen_hist == first_hist, "reopen history diverged")
+  hr_must(!hr_sql_contains(sh.ran, sql_before_reopen, "SELECT i, json FROM transcript "), "reopen must not read transcript payloads, sql_delta=" + sql_reopen.to_string())
+  core.stop()
+}
+
+test "history_retain: hiding after history.older trims immediately to TRANSCRIPT_PAGE and reopens at tail with 0 SQL" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = tub_open(rt, sh, "hr-trim-older", [])
+  let st = TUB_ST
+  let key = "k-older"
+  let k = tk(st, key)
+  core.transcript_put_db(st, key, hr_items(0, 650, "e-"), None)
+
+  hr_sub_history(core, st, 1, key)
+  let _ = rt.run_ready()
+  let _ = core.live_value(st, key)
+  hr_must(core.transcripts.firsts.get(k) == Some(450), "initial window starts at 450")
+  // Expand window via history.older twice: 450 -> 250 -> 50 (600 items in memory).
+  for _ in 0..<2 {
+    let mut got : Option[Result[Bool, protocol::CoreError]] = None
+    core.transcript_older_k(st, key, fn(r) -> Unit { got = Some(r) })
+    let _ = rt.run_ready()
+    hr_must(match got { Some(Ok(true)) => true; _ => false }, "history.older failed")
+  }
+  let expanded = core.live_timeline_of(st, key)
+  hr_must(expanded.from == 50 && expanded.end == 650 && expanded.log.entry_count() == 600, "expanded window mismatch")
+  let _ = core.live_value(st, key)
+  hr_must(expanded.published && expanded.timeline.length() == 600, "expanded snapshot not published")
+
+  hr_unsub(core, 1)
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.firsts.get(k).is_none(), "hide must clear firsts")
+  let trimmed = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("trimmed timeline missing") }
+  hr_must(trimmed.from == 450 && trimmed.end == 650 && trimmed.log.entry_count() == TRANSCRIPT_PAGE, "hide must trim window to TRANSCRIPT_PAGE")
+  hr_must(!trimmed.published && trimmed.timeline.length() == 0, "hide trim must drop expanded flat snapshot")
+
+  let reads_before = core.transcripts.timeline_reads
+  let sql_before = sh.ran.length()
+  let reopened = core.live_timeline_of(st, key)
+  hr_must(!hr_sql_contains(sh.ran, sql_before, "FROM transcript "), "live_timeline_of reopen after trim must do 0 transcript SQL")
+  hr_sub_history(core, st, 2, key)
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.timeline_reads == reads_before, "reopen after older trim must do 0 timeline_reads")
+  hr_must(reopened.from == 450 && reopened.end == 650 && reopened.log.entry_count() == TRANSCRIPT_PAGE, "reopen must start at latest page")
+  hr_must(core.transcripts.firsts.get(k) == Some(450), "reopen must set firsts to latest page")
+  hr_must(physical_equal(reopened, trimmed), "reopen must return trimmed entry directly")
+  hr_must(present::hw_s(reopened.log.entry_at(0), "text") == "e-450", "trimmed first entry mismatch")
+  hr_must(present::hw_s(reopened.log.entry_at(TRANSCRIPT_PAGE - 1), "text") == "e-649", "trimmed last entry mismatch")
+  hr_must(!hr_sql_contains(sh.ran, sql_before, "SELECT i, json FROM transcript "), "reopen after trim read transcript payloads")
+  core.stop()
+}
+
+test "history_retain: hidden tail appends stay fresh (<=page, >page slice, >2*page trim) with 0 SQL on reopen" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = tub_open(rt, sh, "hr-hidden-append", [])
+  let st = TUB_ST
+  let key = "k-append"
+  let k = tk(st, key)
+  core.transcript_put_db(st, key, hr_items(0, 180, "a-"), None)
+
+  hr_sub_history(core, st, 1, key)
+  let _ = rt.run_ready()
+  let _ = hr_history_text(core, st, key)
+  let memo_made_init = match core.transcripts.histories.get(k) { Some(m) => m.made; None => panic("memo missing") }
+  let reads_init = core.transcripts.timeline_reads
+
+  // Case A: hidden append stays within TRANSCRIPT_PAGE (180 + 10 = 190).
+  hr_unsub(core, 1)
+  let _ = rt.run_ready()
+  core.transcript_put_db(st, key, hr_items(180, 10, "a-"), None)
+  let kept_a = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("hidden append dropped cache") }
+  hr_must(kept_a.from == 0 && kept_a.end == 190, "case A bounds")
+  hr_sub_history(core, st, 2, key)
+  let _ = rt.run_ready()
+  let reopen_a = core.live_timeline_of(st, key)
+  hr_must(core.transcripts.timeline_reads == reads_init && physical_equal(reopen_a, kept_a), "case A reopen must reuse with 0 SQL")
+  let hist_a = hr_history_text(core, st, key)
+  hr_must(hist_a.contains("a-189"), "case A history missing new tail")
+  let memo_made_a = match core.transcripts.histories.get(k) { Some(m) => m.made; None => panic("memo missing") }
+  hr_must(memo_made_a == memo_made_init + 10, "case A should only build new entries: " + memo_made_init.to_string() + " -> " + memo_made_a.to_string())
+
+  // Case B: hidden append crosses TRANSCRIPT_PAGE (190 + 30 = 220, <= 400 -> slices on reopen).
+  hr_unsub(core, 2)
+  let _ = rt.run_ready()
+  core.transcript_put_db(st, key, hr_items(190, 30, "a-"), None)
+  let kept_b = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("case B dropped cache") }
+  hr_must(kept_b.from == 0 && kept_b.end == 220, "case B hidden bounds")
+  hr_sub_history(core, st, 3, key)
+  let _ = rt.run_ready()
+  let reopen_b = core.live_timeline_of(st, key)
+  hr_must(core.transcripts.timeline_reads == reads_init, "case B reopen must do 0 SQL")
+  hr_must(reopen_b.from == 20 && reopen_b.end == 220 && reopen_b.log.entry_count() == TRANSCRIPT_PAGE, "case B reopen must slice to [20, 220)")
+  hr_must(present::hw_s(reopen_b.log.entry_at(0), "text") == "a-20" && present::hw_s(reopen_b.log.entry_at(199), "text") == "a-219", "case B slice contents")
+
+  // Case C: hidden append exceeds 2 * TRANSCRIPT_PAGE (220 + 250 = 470 -> trimmed immediately while hidden).
+  hr_unsub(core, 3)
+  let _ = rt.run_ready()
+  core.transcript_put_db(st, key, hr_items(220, 250, "a-"), None)
+  let kept_c = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("case C dropped cache") }
+  hr_must(kept_c.from == 270 && kept_c.end == 470 && kept_c.log.entry_count() == TRANSCRIPT_PAGE, "case C must trim immediately to TRANSCRIPT_PAGE: from=" + kept_c.from.to_string() + " end=" + kept_c.end.to_string())
+  hr_sub_history(core, st, 4, key)
+  let _ = rt.run_ready()
+  let reopen_c = core.live_timeline_of(st, key)
+  hr_must(core.transcripts.timeline_reads == reads_init && physical_equal(reopen_c, kept_c), "case C reopen must reuse trimmed entry with 0 SQL")
+  hr_must(present::hw_s(reopen_c.log.entry_at(0), "text") == "a-270" && present::hw_s(reopen_c.log.entry_at(199), "text") == "a-469", "case C contents")
+  core.stop()
+}
+
+test "history_retain: unordered history.detail replace and backfill before cached.from keep cache and update TimelineScan" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = tub_open(rt, sh, "hr-detail-backfill", [])
+  let st = TUB_ST
+  let key = "k-detail"
+  let k = tk(st, key)
+  // Start window at [10, 30) so index 5..9 are < cached.from.
+  core.transcript_put_db(st, key, hr_items(10, 20, "orig-"), None)
+  hr_sub_history(core, st, 1, key)
+  let _ = rt.run_ready()
+  let orig_hist = hr_history_text(core, st, key)
+  hr_must(orig_hist.contains("orig-12") && orig_hist.contains("orig-15"), "initial detail content")
+  let reads = core.transcripts.timeline_reads
+  let cache = core.live_timeline_of(st, key)
+  hr_must(cache.from == 10 && cache.end == 30, "expected [10, 30)")
+
+  // Mixed batch: backfill < cached.from (5, 9) + unordered distinct in-place replacements (15, 12) + tail append (30).
+  core.transcript_put_db(st, key, [
+    (5, tr_log_text("bf-5")),
+    (15, tr_log_text("detail-15")),
+    (30, tr_log_text("tail-30")),
+    (12, tr_log_text("detail-12")),
+    (9, tr_log_text("bf-9")),
+  ], None)
+  let after_cache = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("mixed detail/backfill evicted cache") }
+  hr_must(physical_equal(after_cache, cache) && core.transcripts.timeline_reads == reads, "mixed batch must update in place with 0 SQL")
+  hr_must(after_cache.from == 10 && after_cache.end == 31, "bounds after mixed batch")
+  let updated_hist = hr_history_text(core, st, key)
+  hr_must(updated_hist.contains("detail-12") && updated_hist.contains("detail-15") && updated_hist.contains("tail-30"), "TimelineScan missed replaced/appended entries")
+  hr_must(!updated_hist.contains("orig-12") && !updated_hist.contains("orig-15"), "TimelineScan kept stale replaced entries")
+
+  // Pure backfill < cached.from keeps cache (0 eviction, 0 SQL) when visible.
+  core.transcript_put_db(st, key, [(8, tr_log_text("bf-8"))], None)
+  hr_must(core.transcripts.timelines.get(k).is_some() && core.transcripts.timeline_reads == reads, "pure backfill evicted visible cache")
+  // Hiding and reopening when min moved below cached.from (default_first = 5 < cached.from = 10) falls back to SQLite.
+  hr_unsub(core, 1)
+  let _ = rt.run_ready()
+  let reopened = core.live_timeline_of(st, key)
+  hr_must(core.transcripts.timeline_reads == reads + 1, "reopen with min < cached.from must fall back to SQLite")
+  hr_must(reopened.from == 8 && reopened.end == 31, "reopen after backfill picked wrong unbroken span: from=" + reopened.from.to_string() + " end=" + reopened.end.to_string())
+  core.stop()
+}
+
+test "history_retain: negative guards (non-adjacent dup, gap, cut_after, anew, stale hide, live_forgotten)" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = tub_open(rt, sh, "hr-guards", [])
+  let st = TUB_ST
+
+  // 1) Non-adjacent duplicate index in unsorted batch must evict.
+  let k1 = "k-dup"
+  core.transcript_put_db(st, k1, hr_items(0, 4, "d-"), None)
+  let _ = core.live_timeline_of(st, k1)
+  core.transcript_put_db(st, k1, [(0, tr_log_text("X")), (2, tr_log_text("Y")), (0, tr_log_text("Z"))], None)
+  hr_must(core.transcripts.timelines.get(tk(st, k1)).is_none(), "non-adjacent dup index must evict")
+
+  // 2) Gap while hidden must evict.
+  let k2 = "k-gap"
+  core.transcript_put_db(st, k2, hr_items(0, 4, "g-"), None)
+  hr_sub_history(core, st, 1, k2)
+  let _ = rt.run_ready()
+  let _ = core.live_timeline_of(st, k2)
+  hr_unsub(core, 1)
+  let _ = rt.run_ready()
+  core.transcript_put_db(st, k2, [(5, tr_log_text("gap"))], None)
+  hr_must(core.transcripts.timelines.get(tk(st, k2)).is_none(), "gap while hidden must evict")
+
+  // 3) cut_after while hidden must evict.
+  let k3 = "k-cut"
+  core.transcript_put_db(st, k3, hr_items(0, 4, "c-"), None)
+  hr_sub_history(core, st, 2, k3)
+  let _ = rt.run_ready()
+  let _ = core.live_timeline_of(st, k3)
+  hr_unsub(core, 2)
+  let _ = rt.run_ready()
+  core.transcript_put_db(st, k3, [], Some(1))
+  hr_must(core.transcripts.timelines.get(tk(st, k3)).is_none(), "cut_after while hidden must evict")
+
+  // 4) anew while hidden must evict.
+  let k4 = "k-anew"
+  core.transcript_put_db(st, k4, hr_items(0, 4, "n-"), None)
+  hr_sub_history(core, st, 3, k4)
+  let _ = rt.run_ready()
+  let _ = core.live_timeline_of(st, k4)
+  hr_unsub(core, 3)
+  let _ = rt.run_ready()
+  let _ = core.transcript_put_db_checked(st, k4, hr_items(0, 2, "new-"), None, anew=Some(1234L))
+  hr_must(core.transcripts.timelines.get(tk(st, k4)).is_none(), "anew while hidden must evict")
+
+  // 5) Direct SQL bypass advancing tr_gen causes hide to drop stale cached entry immediately.
+  let k5 = "k-stale"
+  core.transcript_put_db(st, k5, hr_items(0, 4, "s-"), None)
+  hr_sub_history(core, st, 4, k5)
+  let _ = rt.run_ready()
+  let _ = core.live_timeline_of(st, k5)
+  let _ = store::transcript_put(core.db, st, k5, [(0, tr_log_text("direct"))], None)
+  hr_unsub(core, 4)
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.timelines.get(tk(st, k5)).is_none(), "stale tr_gen must be dropped on hide")
+
+  // 6) live_forgotten: open session evicted + refetched (reloaded on push), hidden session evicted without transcript_bring.
+  let station = TrStation::new()
+  let (core2, _) = tr_core(rt, station)
+  let st2 = tr_st()
+  core2.transcript_put_db(st2, "open-s", hr_items(0, 3, "o-"), None)
+  core2.transcript_put_db(st2, "hidden-s", hr_items(0, 3, "h-"), None)
+  let _ = tr_sub(core2, 10, "history", "open-s")
+  let _ = tr_sub(core2, 11, "history", "hidden-s")
+  let _ = rt.run_ready()
+  let before_open_tl = core2.live_timeline_of(st2, "open-s")
+  let _ = core2.live_timeline_of(st2, "hidden-s")
+  // Hide hidden-s only; open-s stays subscribed.
+  let _ = tr_wire(core2, "{\"id\":11,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  hr_must(core2.transcripts.timelines.get(tk(st2, "open-s")).is_some(), "open-s cached")
+  hr_must(core2.transcripts.timelines.get(tk(st2, "hidden-s")).is_some(), "hidden-s retained")
+  let before_reqs = station.asked.length()
+  let before_reads = core2.transcripts.timeline_reads
+  // Clear stored rows first (as cache.clear does) so transcript_bring issues a fetch for open-s only.
+  let _ = core2.db.run("DELETE FROM transcript WHERE station = ?", params=[base_codec::json_str(st2)])
+  core2.live_forgotten(fn(s : String) -> Bool { s == st2 }, None)
+  let _ = rt.run_ready()
+  let after_open_tl = match core2.transcripts.timelines.get(tk(st2, "open-s")) { Some(t) => t; None => panic("open-s should reload on push") }
+  hr_must(!physical_equal(before_open_tl, after_open_tl) && core2.transcripts.timeline_reads == before_reads + 1, "live_forgotten must drop and reload open-s")
+  hr_must(core2.transcripts.timelines.get(tk(st2, "hidden-s")).is_none(), "live_forgotten must drop hidden-s")
+  let mut brought_open = false
+  let mut brought_hidden = false
+  for i in before_reqs..<station.asked.length() {
+    let req = station.asked[i].1
+    if req.contains("/sessions/open-s/timeline") { brought_open = true }
+    if req.contains("/sessions/hidden-s/timeline") { brought_hidden = true }
+  }
+  hr_must(brought_open, "live_forgotten must re-bring open-s")
+  hr_must(!brought_hidden, "live_forgotten must NOT re-bring hidden-s")
+  core2.stop()
+  core.stop()
+}
+
+fn hr_page_text(start : Int, count : Int, end : Int, prefix : String) -> String {
+  let parts : Array[String] = []
+  for i in 0..<count {
+    let idx = start + i
+    parts.push("{\"kind\":\"assistant\",\"text\":\"" + prefix + idx.to_string() + "\"}")
+  }
+  "{\"start\":" + start.to_string() + ",\"end\":" + end.to_string() + ",\"entries\":[" + parts.join(",") + "]}"
+}
+
+fn hr_sub_raw(core : ClientCore, line : String) -> String {
+  match core.handle_wire(line) {
+    Some((txt, _)) => txt
+    None => ""
+  }
+}
+
+fn hr_expand_to_600(rt : effect::Runtime, core : ClientCore, st : String, key : String) -> Unit {
+  let k = tk(st, key)
+  core.transcript_put_db(st, key, hr_items(400, 600, "e-"), None)
+  let _ = hr_sub_raw(core, "{\"id\":1,\"subscribe\":{\"topic\":\"history\",\"station\":\"" + st + "\",\"key\":\"" + key + "\"}}")
+  let _ = rt.run_ready()
+  let _ = core.live_timeline_of(st, key)
+  hr_must(core.transcripts.firsts.get(k) == Some(800), "initial window starts at 800")
+  for _ in 0..<2 {
+    let mut got : Option[Result[Bool, protocol::CoreError]] = None
+    core.transcript_older_k(st, key, fn(r) -> Unit { got = Some(r) })
+    let _ = rt.run_ready()
+    hr_must(match got { Some(Ok(true)) => true; _ => false }, "local history.older failed")
+  }
+  let expanded = core.live_timeline_of(st, key)
+  hr_must(expanded.from == 400 && expanded.end == 1000 && expanded.log.entry_count() == 600, "expected expanded [400, 1000)")
+}
+
+fn hr_tr_core_sqlite(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String, station : TrStation) -> ClientCore {
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(o) => o.db
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  tr_core_on(rt, station, db)
+}
+
+test "history_retain R1: hide history then chat_reads_hidden trims 600->200 and handles delayed Before(400) on real resubscribe" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let station = TrStation::new()
+  let core = hr_tr_core_sqlite(rt, sh, "hr-r1-chat-hidden", station)
+  let st = tr_st()
+  let key = "k-r1-chat"
+  let k = tk(st, key)
+  hr_expand_to_600(rt, core, st, key)
+
+  // Hold a real chat subscription whose chat_reads watches (st, key).
+  let chat_topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7))] }
+  let _ = hr_sub_raw(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":7}}")
+  core.chat_reads_now(chat_ident(chat_topic), [(st, key)])
+  let _ = rt.run_ready()
+
+  // Trigger a remote history.older read Before(400) and leave its reply held in TrStation.
+  let mut older_done = false
+  core.transcript_older_k(st, key, fn(_r) -> Unit { older_done = true })
+  let _ = rt.run_ready()
+  let before_path = "/sessions/" + key + "/timeline?before=400&limit=200&brief=1"
+  hr_must(station.count(before_path) == 1 && !older_done, "expected pending Before(400) request")
+
+  // Step 1: unsubscribe history while chat still reads -> must stay expanded at [400, 1000).
+  hr_unsub(core, 1)
+  let _ = rt.run_ready()
+  hr_must(core.transcript_watched(st, key), "chat must keep transcript watched")
+  hr_must(core.transcripts.firsts.get(k) == Some(400), "firsts must remain while chat watches")
+  let still_600 = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("missing timeline while chat watches") }
+  hr_must(still_600.from == 400 && still_600.end == 1000 && still_600.log.entry_count() == 600, "must not trim while chat watches")
+
+  // Step 2: unsubscribe chat (chat_reads_hidden) -> must immediately clear firsts/olders and trim to [800, 1000).
+  hr_unsub(core, 2)
+  let _ = rt.run_ready()
+  hr_must(!core.transcript_watched(st, key), "transcript must be unwatched after chat hide")
+  hr_must(core.transcripts.firsts.get(k).is_none(), "chat_reads_hidden must clear firsts")
+  hr_must(core.transcripts.olders.get(k).is_none(), "chat_reads_hidden must clear olders")
+  let trimmed = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("missing trimmed timeline") }
+  hr_must(trimmed.from == 800 && trimmed.end == 1000 && trimmed.log.entry_count() == TRANSCRIPT_PAGE, "chat_reads_hidden must trim to [800, 1000)")
+
+  // Step 3: release delayed Before(400) reply [200, 400) into SQLite.
+  station.answer(before_path, 200, hr_page_text(200, 200, 1000, "e-"))
+  let _ = rt.run_ready()
+  hr_must(store::transcript_range(core.db, st, key, 200, 200).get(200).is_some(), "delayed backfill must persist in SQLite")
+  hr_must(core.transcripts.firsts.get(k).is_none(), "delayed backfill must not resurrect firsts")
+  let after_bf = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("trimmed timeline evicted by backfill") }
+  hr_must(after_bf.from == 800 && after_bf.end == 1000 && after_bf.log.entry_count() == TRANSCRIPT_PAGE, "delayed backfill must keep trimmed [800, 1000)")
+
+  // Step 4: resubscribe directly via history topic (no live_timeline_of pre-warm) and inspect pushed payload.
+  let reads_before = core.transcripts.timeline_reads
+  let sql_before = sh.ran.length()
+  let pushed = hr_sub_raw(core, "{\"id\":3,\"subscribe\":{\"topic\":\"history\",\"station\":\"" + st + "\",\"key\":\"" + key + "\"}}")
+  hr_must(core.transcripts.timeline_reads == reads_before, "resubscribe must do 0 timeline_reads")
+  hr_must(!hr_sql_contains(sh.ran, sql_before, "SELECT i, json FROM transcript "), "resubscribe must not read transcript payloads")
+  hr_must(core.transcripts.firsts.get(k) == Some(800), "resubscribe must set firsts to 800")
+  hr_must(pushed.contains("e-800") && pushed.contains("e-999"), "pushed history missing [800, 1000) bounds")
+  hr_must(!pushed.contains("e-799") && !pushed.contains("e-400") && !pushed.contains("e-200"), "pushed history leaked pre-tail entries")
+  let _ = rt.run_ready()
+  core.stop()
+}
+
+test "history_retain R1: reverse order (chat_reads_hidden then hide history) trims 600->200" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let station = TrStation::new()
+  let core = hr_tr_core_sqlite(rt, sh, "hr-r1-reverse", station)
+  let st = tr_st()
+  let key = "k-r1-rev"
+  let k = tk(st, key)
+  hr_expand_to_600(rt, core, st, key)
+
+  let chat_topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(8))] }
+  let _ = hr_sub_raw(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":8}}")
+  core.chat_reads_now(chat_ident(chat_topic), [(st, key)])
+  let _ = rt.run_ready()
+
+  // Unsubscribe chat first while history stays open -> must stay expanded at [400, 1000).
+  hr_unsub(core, 2)
+  let _ = rt.run_ready()
+  hr_must(core.transcript_watched(st, key), "history must keep transcript watched")
+  hr_must(core.transcripts.firsts.get(k) == Some(400), "firsts must remain while history open")
+  let open_600 = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("missing timeline") }
+  hr_must(open_600.from == 400 && open_600.end == 1000 && open_600.log.entry_count() == 600, "must not trim while history open")
+
+  // Unsubscribe history -> clears firsts/olders and trims to [800, 1000).
+  hr_unsub(core, 1)
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.firsts.get(k).is_none() && core.transcripts.olders.get(k).is_none(), "history hide must clear firsts/olders")
+  let trimmed = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("missing trimmed timeline") }
+  hr_must(trimmed.from == 800 && trimmed.end == 1000 && trimmed.log.entry_count() == TRANSCRIPT_PAGE, "history hide must trim to [800, 1000)")
+  core.stop()
+}
+
+test "history_retain R1: chat_reads_now switching away last reader trims 600->200" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let station = TrStation::new()
+  let core = hr_tr_core_sqlite(rt, sh, "hr-r1-switch", station)
+  let st = tr_st()
+  let key = "k-r1-switch"
+  let k = tk(st, key)
+  hr_expand_to_600(rt, core, st, key)
+
+  let chat_topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(9))] }
+  let ident = chat_ident(chat_topic)
+  let _ = hr_sub_raw(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":9}}")
+  core.chat_reads_now(ident, [(st, key)])
+  let _ = rt.run_ready()
+
+  hr_unsub(core, 1)
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.firsts.get(k) == Some(400), "chat still holds old source")
+
+  // Switching chat source away from key drops the last reader and trims immediately.
+  core.chat_reads_now(ident, [(st, "other-source")])
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.firsts.get(k).is_none() && core.transcripts.olders.get(k).is_none(), "chat_reads_now must clear firsts/olders")
+  let trimmed = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("missing trimmed timeline") }
+  hr_must(trimmed.from == 800 && trimmed.end == 1000 && trimmed.log.entry_count() == TRANSCRIPT_PAGE, "chat_reads_now must trim to [800, 1000)")
+  core.stop()
+}
+
+test "history_retain R1: set_chat_watch_sources switch and unsubscribe trim 600->200" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let station = TrStation::new()
+  let core = hr_tr_core_sqlite(rt, sh, "hr-r1-watch", station)
+  let st = tr_st()
+  let key = "k-r1-watch"
+  let k = tk(st, key)
+  hr_expand_to_600(rt, core, st, key)
+
+  // Case A: watch source switches to another key after history closes.
+  let watch_topic = protocol::Topic::{ name: "chatWatch", params: [("station", base_codec::json_str(st)), ("session", base_codec::json_str("w-chat"))] }
+  let _ = hr_sub_raw(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st + "\",\"session\":\"w-chat\"}}")
+  core.set_chat_watch_sources(watch_topic, st, [key])
+  let _ = rt.run_ready()
+  hr_unsub(core, 1)
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.firsts.get(k) == Some(400), "chatWatch keeps transcript watched")
+  core.set_chat_watch_sources(watch_topic, st, ["other-watch"])
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.firsts.get(k).is_none() && core.transcripts.olders.get(k).is_none(), "watch switch must clear firsts/olders")
+  let trimmed_a = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("missing trimmed timeline A") }
+  hr_must(trimmed_a.from == 800 && trimmed_a.end == 1000 && trimmed_a.log.entry_count() == TRANSCRIPT_PAGE, "watch switch must trim to [800, 1000)")
+
+  // Case B: watch unsubscribes while being the last reader of an expanded window.
+  let _ = hr_sub_raw(core, "{\"id\":1,\"subscribe\":{\"topic\":\"history\",\"station\":\"" + st + "\",\"key\":\"" + key + "\"}}")
+  let _ = rt.run_ready()
+  for _ in 0..<2 {
+    let mut got : Option[Result[Bool, protocol::CoreError]] = None
+    core.transcript_older_k(st, key, fn(r) -> Unit { got = Some(r) })
+    let _ = rt.run_ready()
+    hr_must(match got { Some(Ok(true)) => true; _ => false }, "re-expand history.older failed")
+  }
+  core.set_chat_watch_sources(watch_topic, st, [key])
+  let _ = rt.run_ready()
+  hr_unsub(core, 1)
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.firsts.get(k) == Some(400), "chatWatch still watches before unsub")
+  hr_unsub(core, 2)
+  let _ = rt.run_ready()
+  hr_must(core.transcripts.firsts.get(k).is_none() && core.transcripts.olders.get(k).is_none(), "chatWatch unsub must clear firsts/olders")
+  let trimmed_b = match core.transcripts.timelines.get(k) { Some(t) => t; None => panic("missing trimmed timeline B") }
+  hr_must(trimmed_b.from == 800 && trimmed_b.end == 1000 && trimmed_b.log.entry_count() == TRANSCRIPT_PAGE, "chatWatch unsub must trim to [800, 1000)")
+  core.stop()
+}

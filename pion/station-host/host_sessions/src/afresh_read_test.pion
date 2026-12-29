@@ -5,8 +5,127 @@
 import "base_codec"
 import "host_runtime"
 import "sql_db"
+import "station_jobs"
 import "station_store"
 import "station_sys"
+
+struct CoPool {
+  dir : String
+  engine : SessionEngine
+  db : sql_db::Db
+  base_triggers : Map[String, Bool]
+  mut uses : Int
+}
+
+fn co_pool_new(w : World, name : String) -> CoPool {
+  station_sys::set_world(w)
+  let (engine, db, _, _) = co_station("pool-" + name, CO_LIMIT_8, 3)
+  let dir = match db.path() { p => if p.ends_with("/stillfail.db") { p.slice(0, p.length() - 13) } else { p } }
+  let _ = db.exec("DELETE FROM latest_thread_change_ids")
+  cr_assert_table_cols(db, "sessions", 35)
+  cr_assert_table_cols(db, "threads", 24)
+  cr_assert_table_cols(db, "thread_sessions", 5)
+  cr_assert_table_cols(db, "entries", 23)
+  cr_assert_table_cols(db, "turns", 21)
+  let base_triggers : Map[String, Bool] = Map::new()
+  match db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {
+    Ok(rows) => { for r in rows { base_triggers.set(text_column(r, "name"), true) } }
+    Err(e) => panic("co base triggers: " + e.message)
+  }
+  CoPool::{ dir, engine, db, base_triggers, uses: 0 }
+}
+
+fn co_pool_close(pool : CoPool) -> Unit {
+  pool.engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(pool.dir)
+}
+
+fn co_pool_asked(pool : CoPool, w : World, at : String, runtime : String, begins~ : Bool = false) -> (SessionEngine, sql_db::Db, TurnOwner, Array[String]) {
+  station_sys::set_world(w)
+  let db = pool.db
+  let n = pool.uses
+  pool.uses = n + 1
+  if n > 0 {
+    let _ = db.exec("PRAGMA query_only=0")
+    db.set_query_observer(None)
+    db.set_timing_hook(None)
+    db.lock_waits_most(-1L, fn() -> Int64 { 0L })
+    let _ = db.set_busy_timeout_ms(5000)
+    if let Some(own) = pool.engine.app.gen().resources.db {
+      own.lock_waits_most(-1L, fn() -> Int64 { 0L })
+      let _ = own.set_busy_timeout_ms(5000)
+      own.set_timing_hook(None)
+    }
+    cr_reset_engine(pool.engine)
+    cr_drop_temp_objects(db)
+    let cur_trigs = match db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {
+      Ok(rs) => rs
+      Err(e) => panic("co triggers: " + e.message)
+    }
+    if cur_trigs.length() > pool.base_triggers.length() {
+      for r in cur_trigs {
+        let nm = text_column(r, "name")
+        if !pool.base_triggers.contains(nm) {
+          cac_check(db.exec("DROP TRIGGER IF EXISTS \"" + nm + "\"").is_ok(), "drop trigger " + nm)
+        }
+      }
+    }
+    let run_dir = pool.dir + "/run"
+    if station_sys::lstat_raw(run_dir).is_some() { let _ = (station_jobs::sys_fs().remove_dir_all)(run_dir) }
+    if cr_file_text(pool.dir + "/config.json") != CO_LIMIT_8 { cac_config(pool.dir, CO_LIMIT_8) }
+    let existing = match db.all("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deliveries','letter_deliveries','letters','moved_notes','station_notices','notices_rest','written_steers','opener_owed','opened_chats','handed_over','card_choices','usage','session_work','usage_chat_dirty','usage_chat_dirty_scope')", []) {
+      Ok(rs) => rs
+      Err(e) => panic("co tables: " + e.message)
+    }
+    let has_tbl : Map[String, Bool] = Map::new()
+    for r in existing { has_tbl.set(text_column(r, "name"), true) }
+    let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for tbl in ["deliveries", "letter_deliveries", "letters", "moved_notes", "station_notices", "notices_rest", "written_steers", "opener_owed", "opened_chats", "handed_over", "card_choices", "usage", "session_work"] {
+        if has_tbl.contains(tbl) && t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
+          let _ = t.run("DELETE FROM " + tbl, [])?
+        }
+      }
+      let _ = t.run("DELETE FROM turns", [])?
+      let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t1',?1,'input',100)", [base_codec::json_str(CO_KEY)])?
+      let _ = t.run("DELETE FROM sessions", [])?
+      let orig_rt = if runtime == "agy" { base_codec::json_null() } else { base_codec::json_str("agy") }
+      let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,original_runtime,profile,workspace,token,created_at,last_active_at,running,runtime_session_id,compactions) VALUES(?1,'ember',?1,?2,?3,'p','/w','t',0,0,0,'rs-1',8)", [base_codec::json_str(CO_KEY), base_codec::json_str(runtime), orig_rt])?
+      let _ = t.run("DELETE FROM thread_sessions", [])?
+      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,?1,'ember',0)", [base_codec::json_str(CO_KEY)])?
+      let _ = t.run("DELETE FROM threads", [])?
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(5,'chat','CHAT','100.000001',0,?1)", [base_codec::json_str(CO_KEY)])?
+      let e_ok = t.first("SELECT COUNT(*) AS c FROM entries", [])?.is_some() &&
+      int_column(t.first("SELECT COUNT(*) AS c FROM entries", [])?.unwrap_or(Map::new()), "c") == 3L &&
+      t.first("SELECT 1 FROM entries WHERE thread=5 AND n IN (1,2,3) AND text='msg' LIMIT 1", [])?.is_some()
+      if !e_ok {
+        let _ = t.run("DELETE FROM entries", [])?
+        for m in 1..<4 {
+          let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(5,?1,'message','person','lin@example.com','msg',?1)", [base_codec::json_int(m)])?
+        }
+      }
+      // Clear derived dirty/scratch tables populated by DELETE/INSERT triggers above.
+      for tbl in ["usage_chat_dirty", "usage_chat_dirty_scope"] {
+        if has_tbl.contains(tbl) && t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
+          let _ = t.run("DELETE FROM " + tbl, [])?
+        }
+      }
+      let _ = t.run("DELETE FROM latest_thread_change_ids", [])?
+      Ok(())
+    })
+    cac_check(res.is_ok(), "co_pool_asked reset")
+  } else {
+    co_put(db, "UPDATE sessions SET runtime=?1", [base_codec::json_str(runtime)])
+  }
+  let made = wt_test_owner(pool.dir)
+  let run = waiting_run("t1", host_runtime::CancelToken::new())
+  made.active.set(CO_KEY, run)
+  let told : Array[String] = []
+  let row = base_codec::json_stringify(comma_session_row(CO_KEY))
+  let owner = TurnOwner::{ ..made, told: Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { if base_codec::json_stringify(r) == row { told.push(row) } } }) }
+  owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], queue: steer_queue(runtime) })
+  if !begins { ar_asks(w, db, owner, at) }
+  (pool.engine, db, owner, told)
+}
 
 // The store does not take that what the turn's row says in `part` of an ask is let go of, till what is given back is called.
 fn co_keeps(db : sql_db::Db, part : String) -> () -> Unit {
@@ -74,9 +193,10 @@ fn ar_noted(db : sql_db::Db, owner : TurnOwner, n : Int, notice : Bool) -> Bool 
 }
 
 test "what a turn reads after it asked takes the ask back whole, in the write that notes it as read" (w : World) {
+  let pool = co_pool_new(w, "reads")
   for runtime in ["codex", "agy"] { for notice in [false, true] { for part in ["need", "declared"] { for since in [false, true] {
     let at = runtime + (if notice { ", a notice" } else { "" }) + ", " + part + " kept" + (if since { ", asked since: " } else { ": " })
-    let (engine, db, owner, told) = ar_asked(w, at, runtime)
+    let (_, db, owner, told) = co_pool_asked(pool, w, at, runtime)
     let _ = ar_writes(w, db, owner, 1, notice, at)
     cac_check(ar_says(db, owner, false) && co_leaves(db, owner), at + "written to it, not read")
     let takes = co_keeps(db, part)
@@ -94,14 +214,15 @@ test "what a turn reads after it asked takes the ask back whole, in the write th
     // (the next is read by itself, whatever became of this one)
     let _ = ar_writes(w, db, owner, 2, notice, at)
     cac_check(ar_says(db, owner, false) && co_leaves(db, owner) && ar_says(db, owner, true) && ar_noted(db, owner, 2, notice) && co_stands(db) == "-|-|-|-|0", at + "the next read: " + co_stands(db))
-    engine.close()
   } } } }
+  co_pool_close(pool)
 }
 
 test "a read told before the write it read takes back what was asked till then, noted now or with the write" (w : World) {
+  let pool = co_pool_new(w, "first")
   for runtime in ["codex", "agy"] { for refused in [false, true] { for since in [false, true] {
     let at = runtime + (if refused { ", refused" } else { "" }) + (if since { ", asked since: " } else { ": " })
-    let (engine, db, owner, _) = ar_asked(w, "first " + at, runtime)
+    let (_, db, owner, _) = co_pool_asked(pool, w, "first " + at, runtime)
     let _ = ar_writes(w, db, owner, 1, false, at)
     let takes = if refused { co_keeps(db, "need") } else { fn() -> Unit { } }
     cac_check(ar_says(db, owner, true) && !ar_noted(db, owner, 1, false) && co_leaves(db, owner) == refused, at + "read: " + co_stands(db))
@@ -113,14 +234,15 @@ test "a read told before the write it read takes back what was asked till then, 
     if !since { ar_asks(w, db, owner, at) }
     let _ = ar_writes(w, db, owner, 2, false, at)
     cac_check(ar_says(db, owner, false) && co_leaves(db, owner) && ar_says(db, owner, true) && !co_leaves(db, owner), at + "the next read: " + co_stands(db))
-    engine.close()
   } } }
+  co_pool_close(pool)
 }
 
 test "a read told before the write it read takes back no more as another one is noted late" (w : World) {
+  let pool = co_pool_new(w, "two-reads")
   for runtime in ["codex", "claude", "mar"] {
     let at = runtime + ": "
-    let (engine, db, owner, _) = ar_asked(w, "two reads " + runtime, runtime)
+    let (_, db, owner, _) = co_pool_asked(pool, w, "two reads " + runtime, runtime)
     let _ = ar_writes(w, db, owner, 1, false, at)
     cac_check(ar_says(db, owner, false), at + "the first written")
     let _ = ar_writes(w, db, owner, 2, false, at)
@@ -135,16 +257,16 @@ test "a read told before the write it read takes back no more as another one is 
     cac_check(ar_says(db, owner, false) && ar_noted(db, owner, 2, false) && co_leaves(db, owner), at + "the second written: " + co_stands(db))
     let _ = ar_writes(w, db, owner, 3, false, at)
     cac_check(ar_says(db, owner, false) && ar_says(db, owner, true) && !co_leaves(db, owner), at + "the next read: " + co_stands(db))
-    engine.close()
   }
+  co_pool_close(pool)
 }
 
 // The next station, the turn `t1` taken up on its runner, which says `marks` of what it was written.
-fn ar_next(db : sql_db::Db, dir : String, runtime : String, marks : String) -> (SessionEngine, TurnOwner, Running) {
+fn ar_next(db : sql_db::Db, dir : String, runtime : String, marks : String, reuse~ : Option[SessionEngine] = None) -> (SessionEngine, TurnOwner, Running) {
   let over = hu_claimed(dir, key=CO_KEY, turn="t1")
   reconcile_claimed_handover(db, over)
   let next = wt_test_owner(dir)
-  let engine = owe_no_wait(r2_test_engine(dir, next.events))
+  let engine = match reuse { Some(e) => owe_no_wait(e); None => owe_no_wait(r2_test_engine(dir, next.events)) }
   next.failover.owed = engine.owed
   engine.owed.take_up(over.owed_ends)
   settle_owed_ends(None, engine, db, next, 4000L, all=true)
@@ -158,19 +280,20 @@ fn ar_next(db : sql_db::Db, dir : String, runtime : String, marks : String) -> (
 }
 
 test "what a turn read as its station went takes back what it had asked by then, whichever station notes it, and nothing else" (w : World) {
+  let pool = co_pool_new(w, "over")
   for runtime in ["codex", "claude"] { for notice in [false, true] { for noted in ["as told", "as it goes", "by the next", "not read", "not read, kept late"] { for since in [false, true] { for named in [true, false] {
     let read = !noted.starts_with("not read")
     // (one written as the store took nothing is known by its runner's word alone)
     if !read && (since || !named) { continue }
     let at = runtime + (if notice { ", a notice" } else { "" }) + ", " + noted + (if since { ", asked since" } else { "" }) + (if named { ", named: " } else { ": " })
-    let (engine, db, owner, _) = ar_asked(w, "over " + at, runtime)
+    let (engine, db, owner, _) = co_pool_asked(pool, w, "over " + at, runtime)
     cac_check(db.set_busy_timeout_ms(0).is_ok(), "no wait for a lock")
     // (beside it goes a note that is noted as written, whether it was read or not)
     let beside = noted == "not read" || (!read && !notice)
     if beside { cac_check(station_store::set_moved_note(db, CO_KEY, "<chat-moved>moved here</chat-moved>").is_ok(), at + "a note") }
     let line = ar_writes(w, db, owner, 1, notice, at)
     cac_check(line.contains("moved here") == beside, at + "with the note: " + line)
-    let goes = fn() -> Unit { cac_check(hu_stops(w, owner.data, db, owner, runtime, key=CO_KEY, turn="t1"), at + "handed over") }
+    let goes = fn() -> Unit { cac_check(hu_stops(w, owner.data, db, owner, runtime, key=CO_KEY, turn="t1", reuse=Some(engine)), at + "handed over") }
     let mark = if runtime == "codex" { mark_known(steer_mark(line), "41", text=codex_text_name(wo_text(line))) } else { steer_mark(line) }
     if noted == "as told" || noted == "not read" { let _ = ar_says(db, owner, false) }
     match noted {
@@ -181,22 +304,22 @@ test "what a turn read as its station went takes back what it had asked by then,
       "not read" => goes()
       _ => owe_locked(db, fn() -> Unit { let _ = ar_says(db, owner, false); goes() })
     }
-    let (after, next, run) = ar_next(db, owner.data, runtime, if !named { "" } else { wm_marks([if read { mark_read(mark) } else { mark }]) })
+    let (_, next, run) = ar_next(db, owner.data, runtime, if !named { "" } else { wm_marks([if read { mark_read(mark) } else { mark }]) }, reuse=Some(engine))
     let stands = asks_to_leave(db, next, CO_KEY, "rs-1") is Ok(true)
     cac_check(stands == (since || !read), at + "mark " + mark + ", it stands: " + co_stands(db))
     cac_check(notice || ar_noted(db, next, 1, false) == read, at + "delivered")
     cac_check(pt_deliver(w, db, next, CO_KEY, [], [], 5200L).is_ok() && wm_taken(run) == "", at + "not written again")
     cac_check(next.retries.mid_waits.is_empty() && poll_mid_turn_waits(db, next, 6250L) == 0 && wm_taken(run) == "", at + "told of no wait")
-    after.close()
-    engine.close()
   } } } } }
+  co_pool_close(pool)
 }
 
 test "what a station takes for read as it goes takes the ask back, however late the one before it was noted" (w : World) {
+  let pool = co_pool_new(w, "gone")
   // (the next station hears a Codex say what it read: nothing is taken for read there)
   for runtime in ["agy", "devin", "codex"] { for late in ["told first", "refused"] {
     let at = runtime + ", " + late + ": "
-    let (engine, db, owner, _) = ar_asked(w, "gone " + at, runtime)
+    let (engine, db, owner, _) = co_pool_asked(pool, w, "gone " + at, runtime)
     let _ = ar_writes(w, db, owner, 1, false, at)
     if late == "told first" { cac_check(ar_says(db, owner, true) && ar_says(db, owner, false), at + "read") } else {
       let takes = co_keeps(db, "need")
@@ -208,15 +331,16 @@ test "what a station takes for read as it goes takes the ask back, however late 
     ar_asks(w, db, owner, at)
     let _ = ar_writes(w, db, owner, 2, false, at)
     cac_check(ar_says(db, owner, false) && co_leaves(db, owner), at + "the next written, not read")
-    cac_check(hu_stops(w, owner.data, db, owner, runtime, key=CO_KEY, turn="t1"), at + "handed over")
+    cac_check(hu_stops(w, owner.data, db, owner, runtime, key=CO_KEY, turn="t1", reuse=Some(engine)), at + "handed over")
     cac_check(ar_noted(db, owner, 2, false) == (runtime != "codex") && co_leaves(db, owner) == (runtime == "codex"), at + "as it goes: " + co_stands(db))
-    engine.close()
   } }
+  co_pool_close(pool)
 }
 
 test "what a turn began with, noted late, takes back nothing that it asked since" (w : World) {
+  let pool = co_pool_new(w, "begins")
   for runtime in ["codex", "claude", "agy"] {
-    let (engine, db, owner, _) = ar_asked(w, "begins " + runtime, runtime, begins=true)
+    let (_, db, owner, _) = co_pool_asked(pool, w, "begins " + runtime, runtime, begins=true)
     co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,1,?1)", [base_codec::json_str(CO_KEY)])
     let with = PendingInput::{ ..no_input(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(5), n: base_codec::json_int(1) }] }
     owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], opening: true, pending: Some(with) })
@@ -226,8 +350,8 @@ test "what a turn began with, noted late, takes back nothing that it asked since
     ar_asks(w, db, owner, runtime + ": ")
     ar_again(db, owner)
     cac_check(ar_noted(db, owner, 1, false) && co_leaves(db, owner), runtime + ": " + co_stands(db))
-    engine.close()
   }
+  co_pool_close(pool)
 }
 
 test "what a turn read in the station before is noted by this one with the ask it takes back, or neither is" (w : World) {
