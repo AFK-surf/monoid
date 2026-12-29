@@ -187,6 +187,8 @@ test "handoff_heir: what a station owes still goes after its threads, to whoever
     ("st3", "asked", "away", "completed", "gone; gone; 3 1 2b 6c 7@"),
     ("st3", "asked", "its chat deleted", "completed", "gone; -; 3 1 2b 6c 7@"),
     ("st3", "asked", "its record lost", "completed", "gone; gone; 3 1 2b 6c 7@"),
+    // (a day passed: it knows the move by its session alone)
+    ("st3", "", "its name forgotten", "went, completed", "gone; gone; 3 1 2b 6c 7@"),
     ("st1", "asked", "", "back", "gone + 3 1 2b 6c 7@; gone; -"),
     ("st1", "asked", "away", "back", "gone + 3 1 2b 6c 7@; gone; -"),
     // (its record says still that they may be this station's)
@@ -214,6 +216,10 @@ test "handoff_heir: what a station owes still goes after its threads, to whoever
     for to in path.split(" ") { at = (to, all.goes(w, at.0, to, at.1)) }
     if st2 == "away" { all.away = "st2" }
     if st2 == "its record lost" { debug_assert(station_sys::unlink(handoff_in_path(all.dirs[1], there)), what) }
+    if st2 == "its name forgotten" {
+      let id = match handoff_read_json(handoff_in_path(all.dirs[1], there)) { Some(rec) => field(rec, "handoffId"); None => "" }
+      debug_assert(station_sys::unlink(handoff_id_path(all.dirs[1], id)), what)
+    }
     if st2 == "its chat deleted" { all.deletes("st2", there) }
     let found = all.looks(w, "st1")
     debug_assert(found == finds && all.has() == want, what + found + "; " + all.has())

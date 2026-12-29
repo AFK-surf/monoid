@@ -705,11 +705,11 @@ fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOw
   if look { owner.failover.handoff_sweep_next_mono = 1L }
 }
 
-/// Off-actor route-truth verifier for `prepared` S_B (Fence 4): verifies ALL threads belong to `here` before activating,
-/// and verifies NONE belong to `here` before allowing expired orphan cleanup (P2-A).
+/// Off-actor route-truth verifier for `prepared` S_B (Fence 4): it is this station's once ONE of its threads belongs to `here`, as its last
+/// station takes none back then, and has the others follow (`handoff_threads_stand`). It verifies that NONE does before allowing expired
+/// orphan cleanup (P2-A).
 fn run_handoff_verify_prepared_job(job : HandoffVerifyPreparedJob) -> Unit {
-  let mut all_on_here = job.threads.length() > 0
-  let mut none_on_here = true
+  let mut is_here = false
   let mut told = false
   // (a connect that nobody runs tells nothing of its threads)
   if let Ok(Some(keeper)) = handoff_keeper_of(job.data, job.here, job.ws, job.connect) {
@@ -717,10 +717,10 @@ fn run_handoff_verify_prepared_job(job : HandoffVerifyPreparedJob) -> Unit {
     told = true
     for pair in job.threads {
       match (routes.read)(pair.0, pair.1) {
-        Ok(at) => if at == job.here { none_on_here = false } else { all_on_here = false }
+        Ok(at) => if at == job.here { is_here = true; break }
         Err(_) => { told = false; break }
       }
     }
   }
-  if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, told && all_on_here, told && none_on_here, "")) { wake() }
+  if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, is_here, told && !is_here, "")) { wake() }
 }

@@ -118,8 +118,8 @@ fn handoff_long_here(owner : TurnOwner, name : String) -> Bool {
 }
 
 /// Sessions-actor handler for `Request::HandoffPreparedVerified`, what became of hand-over `handoff_id`: activates ONLY
-/// when all threads are routed here; cleans up ONLY when expired AND no thread is routed here (`none_on_here`, P2-A), a
-/// platform's once its last station has had time to switch them too (`HANDOFF_SWITCHED_MS`).
+/// when the chat is this station's (`is_here`: a platform's once one of its threads is routed here); cleans up ONLY when expired AND
+/// it is said not to be (`not_here`, P2-A), a platform's once its last station has had time to switch one too (`HANDOFF_SWITCHED_MS`).
 /// `answer`: what the origin of a chat that is this station's said of it. One that does not say what came for the chat meanwhile
 /// is of a station from before, whose own `activate` does: that is waited for a while, for begun without it the chat would
 /// give the numbers of those messages to others.
@@ -132,8 +132,8 @@ fn handle_handoff_prepared_verified(
   data : String,
   session_key : String,
   handoff_id : String,
-  all_on_here : Bool,
-  none_on_here : Bool,
+  is_here : Bool,
+  not_here : Bool,
   answer~ : String = "",
   remoting~ : Option[Remoting] = None,
 ) -> Unit {
@@ -147,7 +147,7 @@ fn handle_handoff_prepared_verified(
   if field(meta, "handoffId") != handoff_id { return }
   let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
   if field(meta, "state") != "prepared" { handoff_settle_prepared(owner, session_key); return }
-  if all_on_here {
+  if is_here {
     if field(meta, "kind") == "chat" {
       let told = match base_codec::json_parse(answer) { Ok(said) => !(prop(said, HANDOFF_DELTAS[0]) is Null); Err(_) => false }
       if !told && owner.mono_ms() < owner.failover.handoff_prepared.get(session_key).unwrap_or(0L) + HANDOFF_OWED_MS { look_again(); return }
@@ -168,7 +168,7 @@ fn handle_handoff_prepared_verified(
     return
   }
   let good = owner.failover.handoff_prepared.get(session_key).unwrap_or(0L)
-  if none_on_here && owner.mono_ms() >= (if field(meta, "kind") == "chat" { good } else { good + HANDOFF_SWITCHED_MS }) {
+  if not_here && owner.mono_ms() >= (if field(meta, "kind") == "chat" { good } else { good + HANDOFF_SWITCHED_MS }) {
     let _ = handoff_cleanup_staged(db, owner, data, session_key, meta)
   } else {
     look_again()

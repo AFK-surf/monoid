@@ -652,15 +652,13 @@ fn execute_cross_station_handoff_with(
     let routing = record("routing", target_session, target_link)
     if !handoff_write_json(out_path, routing) { return called_off(not_kept, "", to_id) }
     let mut route_err = ""
-    let switched : Array[base_codec::Json] = []
     for t in job.threads {
-      match route_fn(t.connect, t.channel, t.thread_ts, to_id, job.here) { Ok(_) => switched.push(threads_json[switched.length()]); Err(e) => { route_err = e; break } }
+      if let Err(e) = route_fn(t.connect, t.channel, t.thread_ts, to_id, job.here) { route_err = e; break }
     }
     if route_err != "" {
-      let conflict = is_route_conflict_error(route_err)
-      match handoff_threads_stand(job.here, to_id, if conflict { switched } else { threads_json }, routes, refused=conflict) {
+      match handoff_threads_stand(job.here, to_id, threads_json, routes) {
         There => ()
-        Here => return called_off("route switch failed: " + route_err, if conflict { "" } else { "target_unreachable" }, to_id)
+        Here => return called_off("route switch failed: " + route_err, if is_route_conflict_error(route_err) { "" } else { "target_unreachable" }, to_id)
         Elsewhere | Untold => return fail("route switch failed (pending recovery): " + route_err, true)
       }
     }
