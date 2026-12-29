@@ -294,6 +294,8 @@ const STATION_ROW_WRITERS = {
   "packages/sync/src/station_events.pion": 1,
   // (2 `store::sql_station_page_clean_put()` calls: `keep_overview_fit_value_in_burst` writes `OVERVIEW_FIT_KEY` alongside `OverviewChanged`, and `keep_overview_fit_checked` bumps `station_fit_row_written` using `table_generation("station_fit")`)
   "packages/sync/src/overview_fit.pion": 2,
+  // (1 batched `station_fit` upsert writing `OVERVIEW_FIT_KEY`/`PAGE_CLEAN_KEY` rows under `DbGuard` + `data_version`; relies on `station_fit` table gen)
+  "packages/sync/src/overview_fit_backfill.pion": 1,
   // (a station's updates kept: `overview_changed` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/cc_calls_software.pion": 1,
   // (an overview a call answered with: `OverlayApplied(…, "overview", "overview")` told, its tally lets it go + `rows_account_step`)
