@@ -299,9 +299,10 @@ test "let go: more said lets a message past the calls of its account's hour, tha
 }
 
 test "let go: what a person says first goes past the calls of its account's hour, where the chat waited for those by itself" (w : World) {
-  // (its notice said that a reply does. "started": the station started since)
+  // (its notice said that a reply does: a person's, no bot's. "started": the station started since; "taken back": it is, its place not
+  // lent yet, and what the chat waited with goes on by itself)
   let pool = bpr_pool_new(w, "let-go-itself", ["s1"])
-  for what in ["network", "agent"] { for how in ["here", "started"] {
+  for what in ["network", "agent"] { for how in ["here", "started", "taken back"] {
     bpr_pool_run(pool, fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let before = br_clock_owner(base, clock)
@@ -319,8 +320,20 @@ test "let go: what a person says first goes past the calls of its account's hour
         restore_waiting_timers(db, owner, Map::new(), clock.now_wall(), clock.now_mono())
         lg_calls(w, db, owner, 12)
       }
+      hs_say(db, 30, "an alert")
+      jno_must_run(db, "UPDATE entries SET from_bot=1 WHERE n=30", [])
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": a bot heard")
+      for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+      debug_assert(owner.failover.cap_queue.rate_cap_kind("s1") == Some("rate_cap") && bpr_launched(told).length() == 0, at + ": it waits with the rest")
       hs_say(db, 31, "hi, go on now")
       debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": heard")
+      if how == "taken back" {
+        jno_must_run(db, "UPDATE deliveries SET delivered_at=40", [])
+        lg_hour(w, s, engine, db, owner, clock)
+        let sent = bpr_launched(told)
+        debug_assert(sent.length() == 1 && !sent[0].contains("hi, go on now") && lg_told(db) == 1, at + ": goes on, once: " + sent.join("|"))
+        return
+      }
       for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
       lg_given(w, db, owner, told, at)
       debug_assert(lg_told(db) == 1, at + ": told no more")

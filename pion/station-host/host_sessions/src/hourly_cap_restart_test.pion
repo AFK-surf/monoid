@@ -290,6 +290,32 @@ test "hourly cap restart: a pause told on another account is no word of this one
   engine.close()
 }
 
+test "hourly cap: a person's word that goes past it and is taken back, its turn refused by the store, leaves what goes on by itself to go on, once" (w : World) {
+  station_sys::set_world(w)
+  let pool = cr_pool_new("past-back")
+  for has in ["switched", "cut off", "a wait"] {
+    let at = has + ": "
+    let (dir, engine, db) = cr_pool_use(pool, true)
+    cl_has(db, has)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let owner = cr_start(db, dir, clock, launches)
+      cl_put_off(w, s, engine, db, owner, clock, true, has, at)
+      hcr_says(db, "take this back")
+      cl_none_begins(db)
+      sched_must(deliver_pending(w, s, engine, db, owner).is_err(), at + "refused")
+      cr_takes(db)
+      sched_must(cr_goes_on(db) && has_pending_delivery(db, "chat") && bpr_launched(launched).length() == 0, at + "said: " + cr_stands(db, owner))
+      sched_must(db.exec("UPDATE deliveries SET delivered_at=40").is_ok(), "taken back")
+      clock.advance(CAP_LOOK_MS)
+      cr_rounds(w, s, engine, db, owner, clock, true, false)
+      let went = bpr_launched(launched)
+      sched_must(went.length() == 1 && went[0].contains(cl_words(has)) && cr_stands(db, owner) == "3 turns, 1 told, runs", at + "once: " + cr_stands(db, owner) + ", " + went.join("|"))
+    })
+  }
+  cr_pool_close(pool)
+}
+
 test "hourly cap pause: whoever looks for the turn before passes over it, as over one at the cap of sessions" (w : World) {
   station_sys::set_world(w)
   for detail in ["other: session_cap", RATE_CAP_DETAIL, RATE_CAP_UNAVAILABLE_DETAIL] {
