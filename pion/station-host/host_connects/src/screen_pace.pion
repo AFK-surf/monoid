@@ -77,7 +77,7 @@ struct TrendSample { x : Double; y : Double }
 struct ScreenPacer {
   mut outstanding : Array[TrackedFlight]
   mut trips : Array[PaceSample]
-  mut clean_trips : Array[PaceSample]
+  mut lower_trips : Array[PaceSample]
   mut viewer_waits : Array[PaceSample]
   mut delivered : Array[PaceSample]
   mut sent : Array[PaceSample]
@@ -125,7 +125,7 @@ fn pace_min(a : Double, b : Double) -> Double { if a < b { a } else { b } }
 fn pace_max(a : Double, b : Double) -> Double { if a > b { a } else { b } }
 
 fn ScreenPacer::new(rate : Double, fps : Int) -> ScreenPacer {
-  ScreenPacer::{outstanding:[],trips:[],clean_trips:[],viewer_waits:[],delivered:[],sent:[],latest_ack:-1L,last_ack_at:PACE_NEVER,
+  ScreenPacer::{outstanding:[],trips:[],lower_trips:[],viewer_waits:[],delivered:[],sent:[],latest_ack:-1L,last_ack_at:PACE_NEVER,
     last_trip:None,last_trend_trip:None,jitter:0.0,smooth_queue:0.0,queue_streak:0,
     trend_samples:[],trend_first_at:None,trend_acc_delay:0.0,trend_smooth_delay:0.0,trend_num_deltas:0,
     trend_slope:0.0,trend_prev:0.0,trend_threshold:PACE_TRENDLINE_INIT_THRESHOLD,trend_last_update_at:PACE_NEVER,
@@ -162,10 +162,10 @@ fn ScreenPacer::rtt(self : ScreenPacer) -> Option[Double] {
   Some(best)
 }
 
-fn ScreenPacer::clean_rtt(self : ScreenPacer) -> Option[Double] {
-  if self.clean_trips.length() == 0 { return None }
-  let mut best = self.clean_trips[0].value
-  for trip in self.clean_trips { best = pace_min(best,trip.value) }
+fn ScreenPacer::lower_rtt(self : ScreenPacer) -> Option[Double] {
+  if self.lower_trips.length() == 0 { return None }
+  let mut best = self.lower_trips[0].value
+  for trip in self.lower_trips { best = pace_min(best,trip.value) }
   Some(best)
 }
 
@@ -223,12 +223,7 @@ fn ScreenPacer::log_unheard(self : ScreenPacer, w : World, screen : String) -> U
 
 /// Read-only check: whether the 2 s ACK-loss fail-open allows clearing `outstanding`.
 fn ScreenPacer::ack_stalled(self : ScreenPacer, now : Double, stalled : Double = 0.0) -> Bool {
-  let fail_open_rtt = match (self.clean_rtt(), self.rtt()) {
-    (Some(clean), Some(any)) => pace_min(clean, any)
-    (Some(clean), None) => clean
-    _ => 0.0
-  }
-  self.ack_quiet(now,stalled) >= pace_max(self.stall_fail_open_ms, 8.0 * fail_open_rtt)
+  self.ack_quiet(now,stalled) >= pace_max(self.stall_fail_open_ms, 8.0 * self.lower_rtt().unwrap_or(0.0))
 }
 
 /// Read-only check: whether sending is allowed now (no side effects).
@@ -316,16 +311,17 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
   if self.first_ack.is_none() { self.first_ack = Some(now) }
   self.delivered = pace_window(self.delivered,now-PACE_DELIVERY_WINDOW)
   let clock_backward = self.last_ack_at != PACE_NEVER && now < self.last_ack_at
+  let monotonic_sample = !clock_backward && now >= newest.at
   let stall_delta = pace_max(0.0, stalled - newest_tracked.stall)
   let raw = pace_max(0.0, now - newest.at)
   let viewer = if viewer_ms > 0.0 && viewer_ms <= raw { viewer_ms } else { 0.0 }
-  if !clock_backward {
+  if monotonic_sample {
     self.viewer_waits.push(PaceSample::{at:now,value:viewer})
   }
   self.viewer_waits = pace_window(self.viewer_waits,now-PACE_RTT_WINDOW,keep_tail=true)
   let net = pace_max(0.0, raw - viewer)
   let trip = pace_max(0.0, net - stall_delta)
-  let sample_clean = stall_delta == 0.0 && !clock_backward && now >= newest.at
+  let sample_clean = stall_delta == 0.0 && monotonic_sample
   let baseline = self.rtt()
   if sample_clean {
     let prev_trip = self.last_trip
@@ -334,15 +330,15 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
       self.jitter += 0.125*(pace_min(delta,50.0)-self.jitter)
     }
     self.last_trip = Some(trip)
-    self.clean_trips.push(PaceSample::{at:now,value:trip})
   }
-  if !clock_backward && now >= newest.at {
+  if monotonic_sample {
     self.trips.push(PaceSample::{at:now,value:net})
+    self.lower_trips.push(PaceSample::{at:now,value:trip})
   }
   self.trips = pace_window(self.trips,now-PACE_RTT_WINDOW,keep_tail=true)
-  self.clean_trips = pace_window(self.clean_trips,now-PACE_RTT_WINDOW)
-  if clock_backward {
-    self.reset_trendline(self.last_ack_at)
+  self.lower_trips = pace_window(self.lower_trips,now-PACE_RTT_WINDOW,keep_tail=true)
+  if !monotonic_sample {
+    self.reset_trendline(if clock_backward { self.last_ack_at } else { now })
     self.last_trend_trip = None
   }
   if let Some(base) = baseline {
@@ -354,22 +350,28 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
     self.queue_streak = if queue > budget { self.queue_streak+1 } else { 0 }
     let severe = queue > pace_severe(budget)
     let mut trend_overuse = false
-    if !clock_backward {
-      if !sample_clean {
-        self.reset_trendline(now)
-        self.last_trend_trip = None
-      } else if behind_key {
+    if monotonic_sample {
+      if behind_key {
         self.last_trend_trip = None
         self.trend_overuse_ms = -1.0
         self.trend_overuse_count = 0
         if dt > PACE_TRENDLINE_IDLE_RESET_MS { self.reset_trendline(now) }
+      } else if dt > PACE_TRENDLINE_IDLE_RESET_MS {
+        self.reset_trendline(now)
+        self.last_trend_trip = if sample_clean { Some(trip) } else { None }
       } else {
         let over_half = queue > budget * 0.5
         let prev_trend_trip = self.last_trend_trip
-        self.last_trend_trip = Some(trip)
         trend_overuse = match prev_trend_trip {
-          Some(before) => self.update_trendline(now, dt, trip - before, over_half) && over_half && self.trendline_active(now)
-          None => false
+          Some(before) => {
+            let trend_trip = pace_min(net, pace_max(trip, before))
+            self.last_trend_trip = Some(trend_trip)
+            self.update_trendline(now, dt, trend_trip - before, over_half) && over_half && self.trendline_active(now)
+          }
+          None => {
+            if sample_clean { self.last_trend_trip = Some(trip) }
+            false
+          }
         }
       }
     }
