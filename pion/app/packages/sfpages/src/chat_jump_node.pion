@@ -65,6 +65,7 @@ struct ChatJump {
   mut ask_to : Double
   asked_card : signals::Signal[String]
   flashed : signals::Signal[(String, Double, String)]
+  flashed_notice : signals::Signal[(String, String, Double)]
   mut outline_at : Option[view::View]
   reader : signals::Signal[(Double, Bool)]
   mut rail_at : Option[view::View]
@@ -117,6 +118,7 @@ fn ChatJump::new() -> ChatJump {
     ask_to: -1.0,
     asked_card: signals::signal("", same=fn(a, b) { a == b }),
     flashed: signals::signal(("", -1.0, ""), same=fn(a, b) { a == b }),
+    flashed_notice: signals::signal(("", "", -1.0), same=fn(a, b) { a == b }),
     outline_at: Option::None,
     reader: signals::signal((-1.0, true), same=fn(a, b) { a == b }),
     rail_at: Option::None,
@@ -729,6 +731,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             find_open_found(chat, words, -1.0)
           }
           let at = v.cause_at()
+          jump.flashed_notice.set(("", "", -1.0))
           jump.flashed.set((sk, at, ""))
           sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
           place.bring(sk, offset=sfbase::kept_place_under(off, c), glide=in_sight)
@@ -759,7 +762,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               }
             }
             match picked {
-              Some((idx, m)) => Some((k, m, row, Some((g.first_ts, g.count, idx))))
+              Some((idx, m)) => Some((k, m, row, Some((g.first_ts, g.count, idx, g.opened_chats))))
               Option::None => None
             }
           }
@@ -800,21 +803,26 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     }
     match at {
       Some((k, m, row, group_hit)) => {
-        // Jumping to a notice inside a collapsed NoticeGroup automatically expands it to a bounded <=20 window holding target and marks target sought.
+        // Jumping to a notice inside a collapsed NoticeGroup marks target sought; only groups with a collapse toggle
+        // (> notice_run_whole) persist open/window state so 2-3 item jumps never lock open when a 4th item arrives.
         match group_hit {
-          Some((first_ts, count, idx)) => {
-            let gk = "ng:" + first_ts
-            let win_start = if idx + notice_group_page <= count {
-              idx - idx % notice_group_page
-            } else if count > notice_group_page {
-              count - notice_group_page
-            } else {
-              0
-            }
-            let win_end = if win_start + notice_group_page < count { win_start + notice_group_page } else { -1 }
-            notice_group_windows.put(gk, (win_start, win_end))
+          Some((first_ts, count, idx, opened_chats)) => {
+            let gk = notice_group_state_key(chat, first_ts, opened_chats)
             notice_group_sought.put(gk, m.ts)
-            notices_open.put(gk, true)
+            if count > notice_run_whole {
+              let win_start = if idx + notice_group_page <= count {
+                idx - idx % notice_group_page
+              } else if count > notice_group_page {
+                count - notice_group_page
+              } else {
+                0
+              }
+              let win_end = if win_start + notice_group_page < count { win_start + notice_group_page } else { -1 }
+              view::answering(fn() {
+                notice_group_windows.put(gk, (win_start, win_end))
+                notices_open.put(gk, true)
+              })
+            }
           }
           Option::None => ()
         }
@@ -886,7 +894,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         // (where it is put, as kept: a message gone to with what is read in it at the list's top, under the bar and its
         // room, the room over its block over that; a slice after its first has none over it)
         let c = signals::untracked(cover)
-        let gap = if pk == 0 { chat_body_gap_room(row.gap, signals::untracked(width)) } else { 0.0 }
+        let gap = if pk == 0 && group_hit is Option::None { chat_body_gap_room(row.gap, signals::untracked(width)) } else { 0.0 }
         let off = match back {
           Some(off) => off
           Option::None => sfbase::kept_place_of(signals::untracked(top) - c - gap, c)
@@ -919,13 +927,23 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
         jump.asked_card.set(if card { k } else { "" })
         if back is Option::None && !finds {
           if words.length() > 0 {
+            jump.flashed_notice.set(("", "", -1.0))
             find_open_found(chat, words, m.seq)
           } else {
             let at = v.cause_at()
             // (a chat just put in a window of its own by a notice or 下一条, nothing of it seen before: it stands at that
             // message, nothing to tell apart; lit, a long one would have the whole window grey with each press)
             if !(came && jump.sight.untracked() is None && v.lent(sfbase::standalone_chat_lent) is Some(_)) {
-              jump.flashed.set((k, at, passage))
+              match group_hit {
+                Some((_, _, _, true)) => {
+                  jump.flashed.set(("", -1.0, ""))
+                  jump.flashed_notice.set((k, m.ts, at))
+                }
+                _ => {
+                  jump.flashed_notice.set(("", "", -1.0))
+                  jump.flashed.set((k, at, passage))
+                }
+              }
               sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
             }
             // (the chat's reading told the message gone to and what of it is lit, as the old page's list tells it:
@@ -934,6 +952,8 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             rd.flash = m.ts
             rd.flash_passage = passage
           }
+        } else {
+          jump.flashed_notice.set(("", "", -1.0))
         }
         jump.put.set(1)
         chat_stand(jump, place, k, stand_at, c, slice=pk, glide=back is Option::None && in_sight && group_hit is Option::None, sought=back is Option::None)

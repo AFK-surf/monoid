@@ -487,10 +487,22 @@ fn chat_msg_notice_stands(m : TypedChatMessage) -> Bool {
   m.profile.unwrap_or("") != "" && n.profile_action.unwrap_or("") != ""
 }
 
-/// Whether `m` may fold into a run of notices (sfbase `notice_group_foldable_raw`): a fact alone, but one that says a chat
-/// was opened, and what a person asked.
+/// What folding run a system notice belongs to (sfbase `notice_fold_kind_raw`):
+/// 0 = never folds, 1 = plain fact, 2 = openedChat notice.
+pub fn chat_msg_notice_fold_kind(m : TypedChatMessage) -> Int {
+  if !m.system || m.asked == Some(true) || chat_msg_notice_stands(m) {
+    return 0
+  }
+  if m.notice is Some(n) && n.opened_chat == Some(true) {
+    return 2
+  }
+  1
+}
+
+/// Whether `m` may fold into a run of plain-fact notices (sfbase `notice_group_foldable_raw`): a fact alone, but one that
+/// says a chat was opened, and what a person asked.
 pub fn chat_msg_notice_foldable(m : TypedChatMessage) -> Bool {
-  m.system && m.asked != Some(true) && !(m.notice is Some(n) && n.opened_chat == Some(true)) && !chat_msg_notice_stands(m)
+  chat_msg_notice_fold_kind(m) == 1
 }
 
 /// Whether `m.card` renders inline in place of `m.text` (excluding `pluginAsk`).

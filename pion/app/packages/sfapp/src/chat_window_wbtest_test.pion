@@ -91,8 +91,9 @@ fn long_value(base : codec::Json, l : LongChat) -> codec::Json {
     }
     m.set("md", md)
     if l.notices {
-      // Standalone non-foldable notices (openedChat) remain the shortest un-folded row (34pt) for window-height sizing.
-      m.set("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", md), ("openedChat", codec::Json::True)])))
+      // Standalone non-foldable notices (asked) remain the shortest un-folded row (34pt) for window-height sizing.
+      m.set("asked", codec::Json::True)
+      m.set("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", md)])))
     }
     m.set("joined", (if (n > first && (l.notices || n % 4 != 1)) { codec::Json::True } else { codec::Json::False }))
     if l.mine_last > 0 && n == long_count {

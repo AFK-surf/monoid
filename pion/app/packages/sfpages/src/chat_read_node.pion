@@ -50,17 +50,21 @@ struct ChatRead {
 }
 
 ///|
-/// Highest message sequence at or before `idx` in `rs`, walking across any trailing `joined` rows
-/// (such as standalone approval cards placed after a higher-seq same-turn reply) to include their head.
-fn chat_read_max_seq_through(rs : ChatBodyNow, idx : Int) -> Double {
+/// Highest message sequence at or before `idx` in `rs`, walking across any trailing `joined` or non-message rows
+/// (such as `.Working` or standalone approval cards), returning both the sequence and the `NoticeGroup` key that
+/// contributed it (or `""` when another entry did).
+fn chat_read_max_seq_and_group_through(rs : ChatBodyNow, idx : Int) -> (Double, String) {
   let mut best = -1.0
+  let mut group_key = ""
   let mut i = idx
   while i >= 0 {
-    match rs.get(rs.keys[i]) {
+    let k = rs.keys[i]
+    match rs.get(k) {
       Option::Some(at) => match at.entry {
         .Said(m) => {
           if m.notice_last_seq > best {
             best = m.notice_last_seq
+            group_key = if sfbase::notice_fold_kind(m) > 0 { k } else { "" }
           }
           if !m.joined {
             break
@@ -70,6 +74,7 @@ fn chat_read_max_seq_through(rs : ChatBodyNow, idx : Int) -> Double {
         .NoticeGroup(g) => {
           if g.last_notice_seq > best {
             best = g.last_notice_seq
+            group_key = k
           }
           break
         }
@@ -78,13 +83,20 @@ fn chat_read_max_seq_through(rs : ChatBodyNow, idx : Int) -> Double {
       _ => i = i - 1
     }
   }
-  best
+  (best, group_key)
 }
 
 ///|
-/// Last wholly-read message sequence at or before the last occurrence of `w` in `rs`.
-/// A multi-slice message at `w` counts only when `whole_slice` reaches its last slice.
-fn chat_read_whole_seq(rs : ChatBodyNow, w : String, whole_slice : Int) -> Double {
+/// Highest message sequence at or before `idx` in `rs`, walking across any trailing `joined` rows
+/// (such as standalone approval cards placed after a higher-seq same-turn reply) to include their head.
+fn chat_read_max_seq_through(rs : ChatBodyNow, idx : Int) -> Double {
+  chat_read_max_seq_and_group_through(rs, idx).0
+}
+
+///|
+/// Last wholly-read message sequence at or before the last occurrence of `w` in `rs`, plus the contributing
+/// `NoticeGroup` key (or `""`). A multi-slice message at `w` counts only when `whole_slice` reaches its last slice.
+fn chat_read_whole_seq_and_group(rs : ChatBodyNow, w : String, whole_slice : Int) -> (Double, String) {
   let mut i = rs.last_index_of(w).unwrap_or(-1)
   while i >= 0 {
     match rs.get(rs.keys[i]) {
@@ -92,15 +104,22 @@ fn chat_read_whole_seq(rs : ChatBodyNow, w : String, whole_slice : Int) -> Doubl
         .Said(_) => if rs.keys[i] == w && whole_slice < rs.slices(w) - 1 {
           i = i - 1
         } else {
-          return chat_read_max_seq_through(rs, i)
+          return chat_read_max_seq_and_group_through(rs, i)
         }
-        .NoticeGroup(_) => return chat_read_max_seq_through(rs, i)
+        .NoticeGroup(_) => return chat_read_max_seq_and_group_through(rs, i)
         _ => i = i - 1
       }
       _ => i = i - 1
     }
   }
-  -1.0
+  (-1.0, "")
+}
+
+///|
+/// Last wholly-read message sequence at or before the last occurrence of `w` in `rs`.
+/// A multi-slice message at `w` counts only when `whole_slice` reaches its last slice.
+fn chat_read_whole_seq(rs : ChatBodyNow, w : String, whole_slice : Int) -> Double {
+  chat_read_whole_seq_and_group(rs, w, whole_slice).0
 }
 
 ///|
@@ -158,6 +177,9 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   // what is in sight taken as it changes, the hand on it or not, as the old page's list read it each frame (sfbase's
   // read_place): where it is (where it was left, to the pixel, as it is left there: chat_read_left) and the last
   // message seen whole
+  // Track the `NoticeGroup` keys that actually contributed `endSeq` and `whole` in the laid-out sight (including across
+  // trailing non-message rows such as `.Working`), reusing the backward walk with zero extra `rs.get` calls.
+  let sight_group_keys : signals::Signal[(String, String)] = signals::signal(("", ""), same=fn(a, b) { a == b })
   let taken = fn(s : view::Sight[String]) {
     let rs = signals::untracked(fn() { rows.read() })
     let cv = signals::untracked(view)
@@ -173,10 +195,11 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     // (the last message laid out in this Sight `s` itself — anchored at `s.last`, never `rs.keys`'s tail — so a newer
     // ChatView arriving before a stale `on_sight` callback never advances `endSeq` past what was actually laid out;
     // folded notices carry `notice_last_seq`)
-    a.sight_end_seq = match rs.index_of(s.last) {
-      Some(idx) => chat_read_max_seq_through(rs, idx)
-      Option::None => -1.0
+    let (end_seq, g_last) = match rs.index_of(s.last) {
+      Some(idx) => chat_read_max_seq_and_group_through(rs, idx)
+      Option::None => (-1.0, "")
     }
+    a.sight_end_seq = end_seq
     // the message at the top, its top under the list's: where the reader is (chat_reader_at: what is read under the bar,
     // not a tail of what was over it, nor a row of no message), as a go-to and the outline take it (else as it was)
     match chat_reader_at(s, rs, place, signals::untracked(cover), signals::untracked(top)) {
@@ -185,15 +208,18 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     }
     // the last message seen whole: the message the last key wholly in sight is, or the last before it; a slice of a
     // long message seen whole is not the message seen whole but where it is its last
+    let mut g_whole = ""
     match s.whole {
       Some(w) if !cv.newer => {
-        let seq = chat_read_whole_seq(rs, w, s.whole_slice)
+        let (seq, gk) = chat_read_whole_seq_and_group(rs, w, s.whole_slice)
+        g_whole = gk
         if seq > a.whole {
           a.whole = seq
         }
       }
       _ => ()
     }
+    sight_group_keys.set((g_last, g_whole))
   }
   // told once the frame (or the change between frames) that took it is over, as the old page told it once its
   // frame's builds were over (sfbase's after_build_or_scroll): what is in sight then, the last of what its passes
@@ -272,6 +298,40 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   place.on_sight(seen)
   // (put by now: between on_rest and its wake)
   let resting = signals::ref_new(false)
+  // Never advance `a.sight_end_seq` or `a.whole` synchronously before layout from stale `a.sight` + new `rows`.
+  // When a visible contributing `NoticeGroup` changes membership or tail seq, schedule one deduplicated post-draw
+  // re-check that reads the newly laid-out Sight from `place.sight_now()` (falling back to `place.sight_live()`).
+  let rechecking = signals::ref_new(false)
+  v.reacts(fn() {
+    let (g_last, g_whole) = sight_group_keys.get()
+    if g_last == "" && g_whole == "" {
+      return (0, (-1.0, -1.0), (-1.0, -1.0))
+    }
+    let gv = rows.groups_ver()
+    let s_last = if g_last != "" { (rows.seqs.read)(g_last).unwrap_or((-1.0, -1.0)) } else { (-1.0, -1.0) }
+    let s_whole = if g_whole != "" && g_whole != g_last { (rows.seqs.read)(g_whole).unwrap_or((-1.0, -1.0)) } else { s_last }
+    (gv, s_last, s_whole)
+  }, fn(_) {
+    guard !rechecking.v else { return }
+    rechecking.v = true
+    ui::after_drawn_frame(fn() {
+      rechecking.v = false
+      guard v_.alive() && live() && !resting.v else { return }
+      let cur_s = match place.sight_now() {
+        Some(s) => s
+        Option::None => match place.sight_live() {
+          Some(s) => s
+          Option::None => return
+        }
+      }
+      let prev_end = a.sight_end_seq
+      let prev_whole = a.whole
+      taken(cur_s)
+      if a.sight_end_seq != prev_end || a.whole != prev_whole {
+        tell()
+      }
+    })
+  }, at_start=false)
   // (what it has in sight this moment while the list still goes by itself (a fling's glide, a notch easing in) or is in
   // the hand: what was last told is where it was let go, not where it is. At rest what was last told is where it is,
   // taken as it came to rest: read again as the page goes, it would be read off a list laid out for leaving; skipped
