@@ -282,13 +282,13 @@ fn dcu_warm_delete_batch(
     match cat.get("x:" + id) {
       Ok(_) => ()
       Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
-      Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "scan") }
+      Err(e) => return Ok(DeleteWarmup::{ ..empty(), cat: Some(cat), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "scan", abort_err: e })
     }
     if job.manifest_sha256 != "" {
       match cat.get("u:" + id + ":" + job.manifest_sha256) {
         Ok(_) => ()
         Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
-        Err(_) => { prewrite_aborted = true; abort_reason = dcu_note_abort(abort_reason, "scan") }
+        Err(e) => return Ok(DeleteWarmup::{ ..empty(), cat: Some(cat), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "scan", abort_err: e })
       }
     }
   }
