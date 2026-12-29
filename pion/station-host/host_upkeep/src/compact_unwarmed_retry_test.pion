@@ -35,6 +35,7 @@ test "hotfix5: compact retries unlocked when concurrent write flips compact_due 
   let dp = d_val.split(" ")
   let due_val = dp[0] + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
 
+  let mut warm_bumped = false
   let mut injected = false
   let mut in_side = false
   let mut inj_root = ""
@@ -55,6 +56,10 @@ test "hotfix5: compact retries unlocked when concurrent write flips compact_due 
   let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
     if !in_side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !in_side && !warm_bumped && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") {
+      warm_bumped = true
+      catalog_note_mod(t, "ws", CA_ORIGIN)
+    }
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
       if r2 && key.contains("/objects/bundle/") { r2_unlocked_bundle_puts += 1 }
       if w8b_is_idx_enc(key) { all_pw_puts.push(key) }
@@ -215,6 +220,7 @@ test "hotfix5: compact does not retry when non-contended or when v:pending is se
   let rig_nc = CaRig::new()
   let (t_nc, _, _, _, _, orphan_nc, _) = dcu_seed_split_fixture(rig_nc, true, true)
   let _ = hf5_reset_non_due_dirty(rig_nc, t_nc)
+  cb_run(rig_nc.db, "UPDATE cloud_catalog_upkeep SET pending_legacy=1")
   let mut nc_inj = false
   let mut nc_was_locked = false
   let mut nc_entries = 0
@@ -240,6 +246,7 @@ test "hotfix5: compact does not retry when non-contended or when v:pending is se
   let rig_vp = CaRig::new()
   let (t_vp, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_vp, true, false)
   let _ = hf5_reset_non_due_dirty(rig_vp, t_vp)
+  let mut vp_warm_bumped = false
   let mut vp_inj = false
   let mut vp_in_side = false
   let mut vp_was_locked = false
@@ -248,6 +255,10 @@ test "hotfix5: compact does not retry when non-contended or when v:pending is se
   let cloud_vp = esu_cloud_with_hooks(rig_vp, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_write_locks_held() > 0
+    if !vp_in_side && !vp_warm_bumped && !locked && method == "GET" && key.ends_with("/fence.enc") {
+      vp_warm_bumped = true
+      catalog_note_mod(t_vp, "ws", CA_ORIGIN)
+    }
     if !vp_inj && !vp_in_side && locked && method == "GET" && key.ends_with("/fence.enc") {
       vp_inj = true
       vp_in_side = true

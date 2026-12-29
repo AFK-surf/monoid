@@ -345,6 +345,7 @@ test "matrix: compact retries unlocked under v:pending + unwarmed dirty with 0 l
   let due_val = dp[0] + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
   let bundles_before = archive_bundle_keys(rig.bucket.objects)
 
+  let mut warm_bumped = false
   let mut injected = false
   let mut in_side = false
   let mut r1_lock = false
@@ -356,6 +357,10 @@ test "matrix: compact retries unlocked under v:pending + unwarmed dirty with 0 l
   let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
     if !in_side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !in_side && !warm_bumped && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") {
+      warm_bumped = true
+      catalog_note_mod(t, "ws", CA_ORIGIN)
+    }
     if !in_side && !injected && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
       injected = true
       in_side = true

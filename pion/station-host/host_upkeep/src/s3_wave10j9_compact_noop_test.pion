@@ -1,0 +1,283 @@
+// Wave 10J-9 regression tests (zero sleep):
+// 1. Clean non-due `d:` row (pending_compaction=1, fresh swept_at, drained previous)
+//    takes `skip_noop`: 0 write-lock acquisitions / 0 locked S3 requests, keeps pending_compaction=1.
+// 2. Due `d:` (now + 72_000_000L), `force=true`, and `sweep_due` (now + 86_400_000L)
+//    still enter the lock and complete compaction/sweep normally.
+// 3. `pending_compaction=1` caused only by unconfirmed `previous` (no `d:` row)
+//    enters the lock once and clears `pending_compaction` to 0.
+// 4. Remote pin advance (stale local `cloud_fence_pins.hash`) or `mod_seq` bump
+//    during warmup bypasses `skip_noop` and enters the lock to sync/recheck.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+test "s3_wave10j9: non-due dirty row skips write lock and keeps pending_compaction=1" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new()
+  let (t, _, shared_sha, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let _ = hf5_reset_non_due_dirty(rig, t)
+  // Also cover drained non-empty `previous` by leaving a retired object via real `defer_delete=true` commit.
+  let c_prev = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let stale_path = c_prev.base + "/objects/cas/" + crypto::sha256_hex("w10j9-prev".to_bytes()) + ".enc"
+  live_ok(ca_s3_put(c_prev.client, stale_path, "p".to_bytes()))
+  c_prev.retired.set(stale_path, true)
+  live_ok(c_prev.commit([], rig.now_ref[0], defer_delete=true))
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_legacy=0, pending_compaction=1, swept_at=" + rig.now_ref[0].to_string())
+  cdr_clear_confirmed_cache()
+
+  let mut unlocked_fence_gets = 0
+  let mut locked_s3 = 0
+  let mut was_locked = false
+  let mut lock_entries = 0
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked {
+      locked_s3 += 1
+      if !was_locked { lock_entries += 1 }
+    } else if method == "GET" && key.ends_with("/fence.enc") {
+      unlocked_fence_gets += 1
+    }
+    was_locked = locked
+    base_send(method, url, headers, body)
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(unlocked_fence_gets >= 1, "must open catalog unlocked when pending_compaction=1")
+  debug_assert(lock_entries == 0 && locked_s3 == 0,
+    "clean non-due dirty row must skip write lock: entries=" + lock_entries.to_string() +
+    " locked_s3=" + locked_s3.to_string())
+  let (pl, pc, swept) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pl == 0L && pc == 1L && swept == Some(rig.now_ref[0]),
+    "pending_compaction must remain 1: pl=" + pl.to_string() + " pc=" + pc.to_string())
+  debug_assert(!rig.bucket.objects.contains(stale_path), "previous drained unlocked")
+  debug_assert(rig.bucket.objects.contains(old_pack), "non-due dirty pack stays intact")
+  let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vc.entries("d:")).length() == 1, "dirty marker retained")
+  let ref_key = live_ok(vc.get("c:" + shared_sha)).unwrap_or("")
+  debug_assert(live_ok(vc.read_small(ref_key)) == "dcu-shared-small-live-item".to_bytes(), "shared item intact")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "s3_wave10j9: due, force, and sweep_due bypass skip_noop and complete normally" (w : World) {
+  station_sys::set_world(w)
+  // 2a) Due at t0 + 72_000_000L.
+  cdr_clear_confirmed_cache()
+  let rig_due = CaRig::new()
+  let (t_due, _, shared_due, _, old_pack_due, _, _) = dcu_seed_split_fixture(rig_due, true, false)
+  let _ = hf5_reset_non_due_dirty(rig_due, t_due)
+  let t0_due = rig_due.now_ref[0]
+  let due_at = t0_due + 72_000_000L
+  cb_run(rig_due.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + due_at.to_string())
+  let mut locked_due = 0
+  let base_due = rig_due.bucket.send("kept")
+  let cloud_due = esu_cloud_with_hooks(rig_due, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 { locked_due += 1 }
+    base_due(method, url, headers, body)
+  }, fn() {})
+  rig_due.now_ref[0] = due_at
+  live_ok(cloud_due.compact(rig_due.db, due_at, false, workspace="ws"))
+  debug_assert(locked_due >= 1, "due compact must enter lock")
+  debug_assert(!rig_due.bucket.objects.contains(old_pack_due), "old pack compacted at +72_000_000ms")
+  let vc_due = live_ok(rig_due.cloud().catalog(rig_due.db, t_due, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vc_due.entries("d:")).length() == 0, "dirty row cleared on due compact")
+  let ref_due = live_ok(vc_due.get("c:" + shared_due)).unwrap_or("")
+  debug_assert(live_ok(vc_due.read_small(ref_due)) == "dcu-shared-small-live-item".to_bytes(), "shared item intact")
+  rig_due.db.close()
+  ca_cleanup(rig_due.root)
+
+  // 2b) force=true bypasses skip_noop even for non-due d: row.
+  cdr_clear_confirmed_cache()
+  let rig_f = CaRig::new()
+  let (t_f, _, shared_f, _, old_pack_f, _, _) = dcu_seed_split_fixture(rig_f, true, false)
+  let _ = hf5_reset_non_due_dirty(rig_f, t_f)
+  let mut locked_f = 0
+  let base_f = rig_f.bucket.send("kept")
+  let cloud_f = esu_cloud_with_hooks(rig_f, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 { locked_f += 1 }
+    base_f(method, url, headers, body)
+  }, fn() {})
+  live_ok(cloud_f.compact(rig_f.db, rig_f.now_ref[0], true, workspace="ws"))
+  debug_assert(locked_f >= 1, "force=true must enter lock")
+  debug_assert(!rig_f.bucket.objects.contains(old_pack_f), "old pack compacted on force=true")
+  let vc_f = live_ok(rig_f.cloud().catalog(rig_f.db, t_f, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vc_f.entries("d:")).length() == 0, "dirty row cleared on force=true")
+  let ref_f = live_ok(vc_f.get("c:" + shared_f)).unwrap_or("")
+  debug_assert(live_ok(vc_f.read_small(ref_f)) == "dcu-shared-small-live-item".to_bytes(), "shared item intact")
+  rig_f.db.close()
+  ca_cleanup(rig_f.root)
+
+  // 2c) sweep_due at t0 + 86_400_000L while d: row itself is still non-due.
+  cdr_clear_confirmed_cache()
+  let rig_s = CaRig::new()
+  let (t_s, _, _, _, old_pack_s, orphan_s, _) = dcu_seed_split_fixture(rig_s, true, true)
+  let swept0 = rig_s.now_ref[0]
+  let sweep_at = swept0 + 86_400_000L
+  let c_s = live_ok(rig_s.cloud().catalog(rig_s.db, t_s, "ws", CA_ORIGIN))
+  let d_s = live_ok(c_s.entries("d:"))[0]
+  let dp_s = d_s.1.split(" ")
+  let fresh_val_s = (sweep_at - 1000L).to_string() + " 0 " + dp_s[2] + " " + dp_s[3] + " " + dp_s[4] + " " + dp_s[5]
+  live_ok(c_s.set(d_s.0, Some(fresh_val_s)))
+  live_ok(c_s.commit([], sweep_at - 1000L))
+  cb_run(rig_s.db, "UPDATE cloud_catalog_upkeep SET pending_legacy=0, pending_compaction=1, swept_at=" + swept0.to_string())
+  let mut locked_s = 0
+  let base_s = rig_s.bucket.send("kept")
+  let cloud_s = esu_cloud_with_hooks(rig_s, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 { locked_s += 1 }
+    base_s(method, url, headers, body)
+  }, fn() {})
+  rig_s.now_ref[0] = sweep_at
+  live_ok(cloud_s.compact(rig_s.db, sweep_at, false, workspace="ws"))
+  debug_assert(locked_s >= 1, "sweep_due must enter lock")
+  debug_assert(!rig_s.bucket.objects.contains(orphan_s), "aged orphan swept at +86_400_000ms")
+  debug_assert(rig_s.bucket.objects.contains(old_pack_s), "non-due pack stays untouched during sweep-only round")
+  let (_, pc_s, swept_after) = cdr_upkeep_row(rig_s.db, t_s, "ws", CA_ORIGIN)
+  debug_assert(pc_s == 1L && swept_after == Some(sweep_at), "swept_at updated and pending_compaction kept")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_s.db.close()
+  ca_cleanup(rig_s.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "s3_wave10j9: previous-only pending_compaction=1 enters lock once and clears to 0" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let c = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let prev_obj = c.base + "/objects/cas/" + crypto::sha256_hex("w10j9-prev-only".to_bytes()) + ".enc"
+  live_ok(ca_s3_put(c.client, prev_obj, "old".to_bytes()))
+  c.retired.set(prev_obj, true)
+  live_ok(c.commit([], rig.now_ref[0], defer_delete=true))
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_legacy=0, pending_compaction=1, swept_at=" + rig.now_ref[0].to_string())
+  cdr_clear_confirmed_cache()
+  let (pl0, pc0, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pl0 == 0L && pc0 == 1L, "seeded previous-only pending_compaction=1")
+
+  let mut lock_entries = 0
+  let mut locked_s3 = 0
+  let mut was_locked = false
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let locked = catalog_write_locks_held() > 0
+    if locked {
+      locked_s3 += 1
+      if !was_locked { lock_entries += 1 }
+    }
+    was_locked = locked
+    base_send(method, url, headers, body)
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  // Assert BEFORE any reopen so compact itself must have cleared pending_compaction to 0.
+  let (pl1, pc1, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(lock_entries == 1 && locked_s3 >= 1,
+    "previous-only pending_compaction must enter lock once: entries=" + lock_entries.to_string() +
+    " locked_s3=" + locked_s3.to_string())
+  debug_assert(pl1 == 0L && pc1 == 0L,
+    "previous-only pending_compaction must clear to 0: pl=" + pl1.to_string() + " pc=" + pc1.to_string())
+  debug_assert(!rig.bucket.objects.contains(prev_obj), "retired previous object removed")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "s3_wave10j9: remote pin advance and warmup mod_seq change bypass skip_noop" (w : World) {
+  station_sys::set_world(w)
+  // 4a) Remote pin advances while local cloud_fence_pins.hash lags behind.
+  cdr_clear_confirmed_cache()
+  let rig_pin = CaRig::new()
+  let (t_pin, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_pin, true, false)
+  let _ = hf5_reset_non_due_dirty(rig_pin, t_pin)
+  let old_pin = cdr_pin_hash(rig_pin.db, t_pin, "ws", CA_ORIGIN)
+  debug_assert(old_pin != "", "initial local pin exists")
+  let remote_acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+  let remote_cat = live_ok(Catalog::open(rig_pin.cloud().client_of(t_pin), "ws", CA_ORIGIN, Some(remote_acc)))
+  live_ok(remote_cat.set("x:" + crypto::sha256_hex("w10j9-remote".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("rv".to_bytes()))))
+  live_ok(remote_cat.commit([], rig_pin.now_ref[0] + 1L))
+  let new_remote_pin = remote_cat.committed_hash
+  debug_assert(new_remote_pin != "" && new_remote_pin != old_pin, "remote fence advanced")
+  debug_assert(cdr_pin_hash(rig_pin.db, t_pin, "ws", CA_ORIGIN) == old_pin, "local pin still lags behind")
+
+  let mut locked_pin = 0
+  let base_pin = rig_pin.bucket.send("kept")
+  let cloud_pin = esu_cloud_with_hooks(rig_pin, fn(method, url, headers, body) {
+    if catalog_write_locks_held() > 0 { locked_pin += 1 }
+    base_pin(method, url, headers, body)
+  }, fn() {})
+  live_ok(cloud_pin.compact(rig_pin.db, rig_pin.now_ref[0], false, workspace="ws"))
+  debug_assert(locked_pin >= 1, "stale local pin must bypass skip_noop and enter lock")
+  debug_assert(cdr_pin_hash(rig_pin.db, t_pin, "ws", CA_ORIGIN) == new_remote_pin, "local pin synced to remote fence")
+  rig_pin.db.close()
+  ca_cleanup(rig_pin.root)
+
+  // 4b) Local mod_seq changes during unlocked warmup.
+  cdr_clear_confirmed_cache()
+  let rig_mod = CaRig::new()
+  let (t_mod, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_mod, true, false)
+  let _ = hf5_reset_non_due_dirty(rig_mod, t_mod)
+  let mut bumped = false
+  let mut locked_mod = 0
+  let base_mod = rig_mod.bucket.send("kept")
+  let cloud_mod = esu_cloud_with_hooks(rig_mod, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked {
+      locked_mod += 1
+    } else if !bumped && method == "GET" && key.ends_with("/fence.enc") {
+      bumped = true
+      catalog_note_mod(t_mod, "ws", CA_ORIGIN)
+    }
+    base_mod(method, url, headers, body)
+  }, fn() {})
+  live_ok(cloud_mod.compact(rig_mod.db, rig_mod.now_ref[0], false, workspace="ws"))
+  debug_assert(bumped && locked_mod >= 1, "mod_seq bump during warmup must bypass skip_noop and enter lock")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_mod.db.close()
+  ca_cleanup(rig_mod.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "s3_wave10j9: skip_noop warm contract, access.check parity, and slow_detail open_ms" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let _ = hf5_reset_non_due_dirty(rig, t)
+  let cloud = rig.cloud()
+  let mod0 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let warm = live_ok(dcu_warm_compact(cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), mod0))
+  debug_assert(warm.skip_noop && warm.cat.is_none() && warm.snap.is_none() && !warm.prewrite_aborted && !warm.warm_roots_aborted,
+    "dcu_warm_compact must return skip_noop=true with released caches")
+
+  let cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  // origin != arch.cfg.origin and not in formerly -> must return false.
+  let other_origin = crypto::sha256_hex("w10j9-other-origin".to_bytes())
+  debug_assert(!live_ok(dcu_compact_noop_clean(cloud, rig.db, t, "ws", other_origin, cat, mod0, false)),
+    "origin outside owner/formerly must not skip_noop")
+  // Target removed from backup().s3 -> must return false.
+  let empty_cloud = CloudArchive::{
+    ..cloud,
+    cfg: CloudArchiveConfig::{ ..cloud.cfg, backup: fn() { station_replica::NormalizedBackupConfig::{ ..(cloud.cfg.backup)(), s3: [] } } },
+  }
+  debug_assert(!live_ok(dcu_compact_noop_clean(empty_cloud, rig.db, t, "ws", CA_ORIGIN, cat, mod0, false)),
+    "removed backup target must not skip_noop")
+
+  let ms = ArchiveMarkStats::new()
+  ms.roots_ms = 5L
+  let detail = dcu_compact_slow_detail(false, 0, false, "none", 42L, 7L, ms, 3L, None)
+  debug_assert(detail.contains("contended=false attempt=0 pending=false skip_reason=none open_ms=42 mark_ms=7 "),
+    "slow_detail must include open_ms right after skip_reason: " + detail)
+  debug_assert(detail.contains(" prelist=none compact_ms=3"),
+    "slow_detail must preserve prelist and compact_ms: " + detail)
+  cat.release_caches()
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
