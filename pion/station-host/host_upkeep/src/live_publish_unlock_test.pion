@@ -678,10 +678,12 @@ test "wave7b: steady-state live_publish and fallback LiveView::publish write hea
   let sleeps_all : Array[Double] = []
   let floor_pace = fn(taken : Array[Int], sleeps : Array[Double]) -> station_replica::S3Pace {
     station_replica::S3Pace::{
-      take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double {
+      wait_prior: fn(_c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double { 0.0 },
+      reserve: fn(n : Int, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Result[station_replica::PaceTicket, station_replica::S3ErrorKind] {
         taken.push(n)
-        5000.0
+        Ok(station_replica::PaceTicket::{ epoch: 0L, target: n.to_double() })
       },
+      wait_ticket: fn(_t : station_replica::PaceTicket, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double { 5000.0 },
       rate: fn() -> Double { 1000000.0 },
       now_ms: fn() -> Double { 0.0 },
       rtts: fn() -> Array[station_replica::RttSample] { [] },

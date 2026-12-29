@@ -599,9 +599,9 @@ pub struct S3DeleteResult {
 /// Optional upload pacer attached to `S3Client` (1:1 with `S3ClientOptions.pace` in `s3.ts`).
 /// `sleep` returns `true` when the wait completes, or `false` if cancelled.
 pub struct S3Pace {
-  /// The shared `Pace::take_wait_ms` (every upload of a backup takes from one rate: the copies' and the cloud
-  /// archive's alike, from their own threads).
-  pub take_wait : (Int, Double, Double, Array[RttSample]) -> Double
+  pub wait_prior : (Double, Double, Array[RttSample]) -> Double
+  pub reserve : (Int, Double, Double, Array[RttSample]) -> Result[PaceTicket, S3ErrorKind]
+  pub wait_ticket : (PaceTicket, Double, Double, Array[RttSample]) -> Double
   pub rate : () -> Double
   pub now_ms : () -> Double
   pub rtts : () -> Array[RttSample]
@@ -679,51 +679,71 @@ fn s3_status_error(status : Int, body : Bytes) -> S3ErrorKind {
   }
 }
 
-fn pace_request_body(
-  pace : Option[S3Pace],
-  method_name : String,
-  body_len : Int,
-  abort_send~ : Option[() -> Bool] = None,
-  // false: a small control request (a fence, a deletion, a completion) is counted in the shared rate but never sleeps
-  // for it, so a commit that holds the catalog lock is not held behind uploads at the pace's floor.
-  wait~ : Bool = true,
+fn pace_sends_body(method_name : String, body_len : Int) -> Bool {
+  method_name != "GET" && method_name != "HEAD" && method_name != "DELETE" && body_len > 0
+}
+
+fn pace_wait_loop(
+  p : S3Pace,
+  abort_send : Option[() -> Bool],
+  query_wait_ms : (Double, Double, Array[RttSample]) -> Double,
 ) -> Result[Unit, S3ErrorKind] {
-  let sends = method_name != "GET" && method_name != "HEAD" && method_name != "DELETE"
-  if !sends || body_len <= 0 {
-    return Ok(())
-  }
-  let p = match pace {
-    Some(v) => v
-    None => return Ok(())
-  }
-  let mut rem = body_len
-  while rem > 0 {
-    match abort_send {
-      Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
-      _ => ()
-    }
+  while true {
+    match abort_send { Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled); _ => () }
     let ceiling = (p.rate)()
-    if !(ceiling > 0.0) {
+    let t0 = (p.now_ms)()
+    let wait_ms = query_wait_ms(ceiling, t0, (p.rtts)())
+    if !(wait_ms > 0.0) { return Ok(()) }
+    let step = if wait_ms > pace_adjust_ms { pace_adjust_ms } else { wait_ms }
+    if !(p.sleep)(step) { return Err(S3ErrorKind::Cancelled) }
+    match abort_send { Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled); _ => () }
+    let t1 = (p.now_ms)()
+    if t1 <= t0 {
+      let rem = wait_ms - step
+      if rem > 0.0 {
+        if !(p.sleep)(rem) { return Err(S3ErrorKind::Cancelled) }
+        match abort_send { Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled); _ => () }
+      }
       return Ok(())
     }
-    let chunk = if rem > pace_slice { pace_slice } else { rem }
-    let wait_ms = (p.take_wait)(chunk, ceiling, (p.now_ms)(), (p.rtts)())
-    if wait && wait_ms > 0.0 {
-      if !(p.sleep)(wait_ms) {
-        return Err(S3ErrorKind::Cancelled)
-      }
-      match abort_send {
-        Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
-        _ => ()
-      }
-    }
-    rem = rem - chunk
   }
   Ok(())
 }
 
-fn S3Client::pace_body(self : S3Client, method_name : String, body_len : Int, wait~ : Bool = true) -> Result[Unit, S3ErrorKind] {
-  pace_request_body(self.pace, method_name, body_len, wait=wait)
+fn pace_wait_prior_body(
+  pace : Option[S3Pace],
+  method_name : String,
+  body_len : Int,
+  abort_send~ : Option[() -> Bool] = None,
+) -> Result[Unit, S3ErrorKind] {
+  if !pace_sends_body(method_name, body_len) { return Ok(()) }
+  match pace { Some(p) => pace_wait_loop(p, abort_send, p.wait_prior); None => Ok(()) }
+}
+
+fn pace_reserve_body(
+  pace : Option[S3Pace],
+  method_name : String,
+  body_len : Int,
+  abort_send~ : Option[() -> Bool] = None,
+) -> Result[PaceTicket, S3ErrorKind] {
+  match abort_send { Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled); _ => () }
+  if !pace_sends_body(method_name, body_len) { return Ok(PaceTicket::none()) }
+  match pace {
+    Some(p) => (p.reserve)(body_len, (p.rate)(), (p.now_ms)(), (p.rtts)())
+    None => Ok(PaceTicket::none())
+  }
+}
+
+fn pace_wait_ticket_body(
+  pace : Option[S3Pace],
+  ticket : PaceTicket,
+  abort_send~ : Option[() -> Bool] = None,
+) -> Result[Unit, S3ErrorKind] {
+  if ticket.epoch < 0L { return Ok(()) }
+  match pace {
+    Some(p) => pace_wait_loop(p, abort_send, fn(c, now, r) { (p.wait_ticket)(ticket, c, now, r) })
+    None => Ok(())
+  }
 }
 
 fn S3Client::request(
@@ -748,8 +768,22 @@ fn S3Client::request(
   if method_name == "PUT" || method_name == "POST" {
     hdrs.set("content-length", body.length().to_string())
   }
-  self.pace_body(method_name, body.length(), wait=wait)?
-  self.send_with_retry(method_name, key, query, body, hdrs, limit)
+  if wait { pace_wait_prior_body(self.pace, method_name, body.length())? }
+  let mut ticket = PaceTicket::none()
+  let res = self.send_with_retry(
+    method_name,
+    key,
+    query,
+    body,
+    hdrs,
+    limit,
+    on_first_send=Some(fn() {
+      ticket = pace_reserve_body(self.pace, method_name, body.length())?
+      Ok(())
+    }),
+  )?
+  if wait { pace_wait_ticket_body(self.pace, ticket)? }
+  Ok(res)
 }
 
 fn S3Client::abort_multipart(self : S3Client, key : String, upload_id : String) -> Unit {

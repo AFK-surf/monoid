@@ -1,7 +1,6 @@
 // Shared backup upload rate limiter with LEDBAT-style queuing-delay backoff over peer RTTs.
 // 1:1 aligned with `station/src/replica/pace.ts`.
 
-pub let pace_slice : Int = 65536
 pub let pace_burst_ms : Double = 250.0
 pub let pace_target_ms : Double = 60.0
 pub let pace_adjust_ms : Double = 250.0
@@ -28,9 +27,21 @@ struct RttBase {
   mut before : Double
 }
 
+pub struct PaceTicket {
+  pub epoch : Int64
+  pub target : Double
+}
+
+pub fn PaceTicket::none() -> PaceTicket { PaceTicket::{ epoch: -1L, target: 0.0 } }
+
 pub struct Pace {
-  mut free_at : Double
-  mut has_free : Bool
+  mut budget_bytes : Double
+  mut spent_bytes : Double
+  mut has_spent : Bool
+  mut epoch : Int64
+  mut last_at : Double
+  mut has_budget : Bool
+  mut active_rate : Double
   mut cur_rate : Option[Double]
   mut adjusted_at : Double
   mut has_adjusted : Bool
@@ -43,8 +54,13 @@ pub struct Pace {
 
 pub fn Pace::new() -> Pace {
   Pace::{
-    free_at: 0.0,
-    has_free: false,
+    budget_bytes: 0.0,
+    spent_bytes: 0.0,
+    has_spent: false,
+    epoch: 0L,
+    last_at: 0.0,
+    has_budget: false,
+    active_rate: 0.0,
     cur_rate: None,
     adjusted_at: 0.0,
     has_adjusted: false,
@@ -168,18 +184,98 @@ pub fn Pace::rate(self : Pace, ceiling : Double, now : Double, rtts : Array[RttS
   r
 }
 
-/// Computes how many milliseconds a caller sending `n` bytes must wait under `ceiling` (0.0 if unpaced or immediate).
-pub fn Pace::take_wait_ms(self : Pace, n : Int, ceiling : Double, now : Double, rtts : Array[RttSample]) -> Double {
-  if !(ceiling > 0.0) || n <= 0 {
+fn Pace::integrate(self : Pace, now : Double) -> Unit {
+  if !self.has_budget {
+    self.last_at = now
+    self.has_budget = true
+    return
+  }
+  let dt = now - self.last_at
+  if dt > 0.0 {
+    if self.active_rate > 0.0 {
+      self.budget_bytes = self.budget_bytes + self.active_rate * dt / 1000.0
+    }
+    self.last_at = now
+  }
+}
+
+fn Pace::reset_unpaced(self : Pace) -> Unit {
+  if self.active_rate > 0.0 || self.cur_rate.is_some() || self.has_spent {
+    self.epoch = self.epoch + 1L
+  }
+  self.spent_bytes = self.budget_bytes
+  self.has_spent = false
+  self.active_rate = 0.0
+  self.cur_rate = None
+  self.has_adjusted = false
+}
+
+fn Pace::advance(self : Pace, now : Double, ceiling : Double, rtts : Array[RttSample]) -> Double {
+  self.integrate(now)
+  if !(ceiling > 0.0) {
+    self.reset_unpaced()
     return 0.0
   }
   let r = self.rate(ceiling, now, rtts)
-  let burst_floor = now - pace_burst_ms
-  let start = if self.has_free && self.free_at > burst_floor { self.free_at } else { burst_floor }
-  self.free_at = start + (n.to_double() * 1000.0) / r
-  self.has_free = true
-  let wait = self.free_at - now
-  if wait > 0.0 { wait } else { 0.0 }
+  self.active_rate = r
+  r
+}
+
+/// Accounts for a dynamic ceiling change at `now` while preserving LEDBAT slow start.
+pub fn Pace::note_ceiling(self : Pace, ceiling : Double, now : Double) -> Unit {
+  if !self.has_budget { return }
+  self.integrate(now)
+  if !(ceiling > 0.0) {
+    self.reset_unpaced()
+    return
+  }
+  match self.cur_rate {
+    None => ()
+    Some(prev) => {
+      let next = if ceiling < prev {
+        ceiling
+      } else if self.last_samples == 0 {
+        ceiling
+      } else {
+        prev
+      }
+      self.cur_rate = Some(next)
+      self.active_rate = next
+    }
+  }
+}
+
+/// Milliseconds until debt accumulated prior to a new send has drained (0.0 if unpaced or clear).
+pub fn Pace::wait_prior_ms(self : Pace, ceiling : Double, now : Double, rtts : Array[RttSample]) -> Double {
+  let r = self.advance(now, ceiling, rtts)
+  if !(r > 0.0) || !self.has_spent {
+    return 0.0
+  }
+  let debt = self.spent_bytes - self.budget_bytes
+  if debt > 0.0 { debt * 1000.0 / r } else { 0.0 }
+}
+
+/// Reserves `n` bytes right before sending and returns the ticket for post-send wait.
+pub fn Pace::reserve(self : Pace, n : Int, ceiling : Double, now : Double, rtts : Array[RttSample]) -> PaceTicket {
+  let r = self.advance(now, ceiling, rtts)
+  if n <= 0 || !(r > 0.0) {
+    return PaceTicket::none()
+  }
+  let burst_floor = self.budget_bytes - r * pace_burst_ms / 1000.0
+  let base = if self.has_spent && self.spent_bytes > burst_floor { self.spent_bytes } else { burst_floor }
+  self.spent_bytes = base + n.to_double()
+  self.has_spent = true
+  PaceTicket::{ epoch: self.epoch, target: self.spent_bytes }
+}
+
+/// Remaining milliseconds to wait for a previously reserved `ticket` (0.0 if drained, unpaced, or stale epoch).
+pub fn Pace::wait_ticket_ms(self : Pace, ticket : PaceTicket, ceiling : Double, now : Double, rtts : Array[RttSample]) -> Double {
+  let r = self.advance(now, ceiling, rtts)
+  if !(r > 0.0) || ticket.epoch < 0L || ticket.epoch != self.epoch {
+    return 0.0
+  }
+  let rem = ticket.target - self.budget_bytes
+  if rem > 0.0 { rem * 1000.0 / r } else { 0.0 }
 }
 
 /// The rate the last adjustment left (None: not worked out yet), under no ceiling.
@@ -239,9 +335,15 @@ pub fn Pace::try_take(self : Pace, n : Int, ceiling : Double, now : Double, rtts
     bases.set(key,RttBase::{first:b.first,half:b.half,least:b.least,before:b.before})
   }
   let trial = Pace::{ ..self, bases: bases }
-  if trial.take_wait_ms(n,ceiling,now,rtts) > 0.0 { return false }
-  self.free_at = trial.free_at
-  self.has_free = trial.has_free
+  let ticket = trial.reserve(n, ceiling, now, rtts)
+  if trial.wait_ticket_ms(ticket, ceiling, now, rtts) > 0.0 { return false }
+  self.budget_bytes = trial.budget_bytes
+  self.spent_bytes = trial.spent_bytes
+  self.has_spent = trial.has_spent
+  self.epoch = trial.epoch
+  self.last_at = trial.last_at
+  self.has_budget = trial.has_budget
+  self.active_rate = trial.active_rate
   self.cur_rate = trial.cur_rate
   self.adjusted_at = trial.adjusted_at
   self.has_adjusted = trial.has_adjusted
