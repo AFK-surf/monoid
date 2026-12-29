@@ -515,16 +515,17 @@ fn settle_login_holds_for_handover(db : sql_db::Db, owner : TurnOwner, at : Int6
   }
 }
 
-// A local read wakes one profile. A loan wakes only starts whose workspace has a reply.
-// Each start checks again when it runs, as another start may just have taken the reply.
+// A local read wakes one profile. A loan wakes starts whose workspace has a reply
+// or was snapshotted before replay_parked consumed it. Each start checks again when it runs.
 fn ready_login_starts(owner : TurnOwner, local : Option[String]) -> Array[String] {
   let keys : Array[String] = []
   for k in owner.failover.login_starts.keys() {
-    let row = owner.failover.login_starts[k].row
+    let st = owner.failover.login_starts[k]
+    let row = st.row
     let profile = text_column(row, "profile")
     match local {
       Some(id) => if profile == id { keys.push(k) }
-      None => if owner.borrow.lent.contains(lend_key(profile, text_column(row, "ws"))) { keys.push(k) }
+      None => if owner.borrow.lent.contains(lend_key(profile, text_column(row, "ws"))) || owner.borrow.woken_login_starts.get(k) == Some(st.turn) { keys.push(k) }
     }
   }
   keys
@@ -535,7 +536,9 @@ fn ready_login_starts(owner : TurnOwner, local : Option[String]) -> Array[String
 // (`settle`, as runner_copies.pion `handle_runner_ready`'s).
 fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : Option[String], settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
   if owner.leaving() { return }
-  for key in ready_login_starts(owner, profile) {
+  let keys = ready_login_starts(owner, profile)
+  if profile is None { owner.borrow.woken_login_starts.clear() }
+  for key in keys {
     let st = match owner.failover.login_starts.get(key) { Some(start) => start; None => continue }
     let _ = owner.failover.login_starts.remove(key)
     let cur = match owner.active.get(key) { Some(r) if r.turn == st.turn && r.opening => r; _ => continue }
