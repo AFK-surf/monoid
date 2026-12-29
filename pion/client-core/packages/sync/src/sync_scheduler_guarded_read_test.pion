@@ -338,7 +338,8 @@ test "sgr auth=Some exhausted stale with changed transport_epoch does not requeu
     }
   }, auth=Some(tracker))
   sched_box[0] = Some(env.sched)
-  // Pre-seed pending_refresh to prove take_auth_stale_retry clears stale flag even when not requeuing.
+  // Pre-seed pending_refresh: cleared by the outer fetch_thread_k take_auth_stale_retry without requeuing.
+  // (Standalone epoch-change proof for run_guarded_k and take_auth_stale_retry is below.)
   env.sched.pending_refresh.set(env.sched.task_key("thread:13"), true)
 
   let res = [""]
@@ -779,6 +780,20 @@ test "sgr prefetch_idle_k real preemption preserves pending_refresh until retry 
   sgr_close(env)
 }
 
+fn sgr_single_entry(thread : Int, n : Int) -> String {
+  let ns = n.to_string()
+  "{\"last\":" + ns + ",\"entries\":[{\"thread\":" + thread.to_string() + ",\"n\":" + ns + ",\"kind\":\"msg\",\"text\":\"e" + ns + "\",\"createdAt\":" + ns + "}]}"
+}
+
+fn sgr_assert_only_entry_one(db : sql::Sql, label : String) -> Unit {
+  match store::log_range(db, "entry", "ws/st", 31, 1, 3) {
+    sql::SqlResult::Ok(rows) => {
+      sgr_must(rows.length() == 1 && rows[0].0 == 1, label + ": expected only entry n=1, got " + rows.length().to_string())
+    }
+    sql::SqlResult::Err(e) => panic(label + ": store::log_range failed: " + e.to_string())
+  }
+}
+
 test "sgr ReadLinkMark::capture preserves non-zero link and account identity" {
   let tracker = AuthGenTracker::new()
   tracker.ensure_workspace("ws")
@@ -787,12 +802,16 @@ test "sgr ReadLinkMark::capture preserves non-zero link and account identity" {
   let mode_box = ["ok"]
   let env = sgr_open("sgr-read-link-mark", fn(_m : String, path : String, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
     if path.starts_with("/threads/31/entries") {
-      if mode_box[0] == "flip_link" {
+      let n = if mode_box[0] == "flip_link" {
         link_box[0] = (42, 77L)
+        2
       } else if mode_box[0] == "flip_acct" {
         acct_box[0] = 94L
+        3
+      } else {
+        1
       }
-      rk(sgr_reply(sgr_empty_entries()))
+      rk(sgr_reply(sgr_single_entry(31, n)))
     } else {
       rk(sgr_reply("{}", status=404))
     }
@@ -827,10 +846,12 @@ test "sgr ReadLinkMark::capture preserves non-zero link and account identity" {
   })
   let _ = env.rt.run_ready()
   sgr_must(ok_res[0] == "ok", "valid non-zero mark read succeeded: " + ok_res[0])
+  sgr_assert_only_entry_one(env.db, "ok")
   sgr_must(env.confirmed.length() == 2 && env.confirmed[1].0 == "chat:ws/st/31" && env.confirmed[1].1 == 2L && env.confirmed[1].2 == 77L, "confirmed exact non-zero (cap_gen=2, admitted=77)")
   sgr_must(env.sched.completed_tasks().length() == 1, "completed_order recorded once")
 
-  // Switch only link_uid mid-IO -> must fail admitted_cred_epoch_stale, 0 commit, 0 confirm.
+  // Switch only link_uid mid-IO -> must fail admitted_cred_epoch_stale, 0 SQLite write, dirty preserved, 0 confirm.
+  env.sched.events.dirty_threads.set(31, true)
   mode_box[0] = "flip_link"
   let link_res = [""]
   let _ = env.rt.fork(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -841,10 +862,13 @@ test "sgr ReadLinkMark::capture preserves non-zero link and account identity" {
   })
   let _ = env.rt.run_ready()
   sgr_must(link_res[0] == "err:admitted_cred_epoch_stale", "link_uid switch rejected: " + link_res[0])
+  sgr_assert_only_entry_one(env.db, "flip_link")
+  sgr_must(env.sched.events.dirty_threads.get(31).is_some(), "link_uid switch must preserve dirty_threads[31]")
   sgr_must(env.sched.completed_tasks().length() == 1 && env.confirmed.length() == 2, "link_uid switch did not commit or confirm")
 
-  // Restore link_uid, switch only account_epoch mid-IO -> must fail admitted_cred_epoch_stale, 0 commit, 0 confirm.
+  // Restore link_uid, switch only account_epoch mid-IO -> must fail admitted_cred_epoch_stale, 0 SQLite write, dirty preserved, 0 confirm.
   link_box[0] = (41, 77L)
+  env.sched.events.dirty_threads.set(31, true)
   mode_box[0] = "flip_acct"
   let acct_res = [""]
   let _ = env.rt.fork(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -855,6 +879,8 @@ test "sgr ReadLinkMark::capture preserves non-zero link and account identity" {
   })
   let _ = env.rt.run_ready()
   sgr_must(acct_res[0] == "err:admitted_cred_epoch_stale", "account_epoch switch rejected: " + acct_res[0])
+  sgr_assert_only_entry_one(env.db, "flip_acct")
+  sgr_must(env.sched.events.dirty_threads.get(31).is_some(), "account_epoch switch must preserve dirty_threads[31]")
   sgr_must(env.sched.completed_tasks().length() == 1 && env.confirmed.length() == 2, "account_epoch switch did not commit or confirm")
   sgr_close(env)
 }
@@ -892,5 +918,9 @@ test "sgr prefetch_idle_k malformed payload fails without confirm and take_auth_
   let stale : effect::Exit[Int] = effect::Exit::Failed(effect::EffectError::Custom("auth_stale"))
   let r2 = env.sched.take_auth_stale_retry(k, env.sched.transport_epoch, stale)
   sgr_must(r2 && env.sched.pending_refresh.get(k).is_none(), "take_auth_stale_retry returns true and clears key")
+
+  // Matching auth_stale + same epoch WITHOUT pending_refresh key returns false.
+  let r3 = env.sched.take_auth_stale_retry(k, env.sched.transport_epoch, stale)
+  sgr_must(!r3 && env.sched.pending_refresh.get(k).is_none(), "take_auth_stale_retry returns false when pending_refresh key is absent")
   sgr_close(env)
 }
