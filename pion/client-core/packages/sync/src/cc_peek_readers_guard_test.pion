@@ -1,0 +1,219 @@
+// Guard regression tests for `PeekReaders` backed by `store::DbGuard` (`cc_peek_readers.pion`).
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "sqlite_shell"
+
+fn pg_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("cc_peek_readers_guard_test: " + msg)
+  }
+}
+
+fn pg_moved_to(dest : String) -> store::MovedTo {
+  store::MovedTo::{ station: dest, thread: Some(7), there: Some(9), at: Some(1000L), came: false }
+}
+
+fn pg_open_db(rt : effect::Runtime, name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  shell.seed_empty_account(name)
+  let db = match store::open_account_db(shell.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  (shell, db)
+}
+
+fn pg_count_moved_reads[T](db : sql::Sql, f : () -> T) -> (Int, T) {
+  let mut reads = 0
+  let out = db.with_read_trace(fn(stmt : String) -> Unit {
+    if stmt.contains("moved") { reads += 1 }
+  }, f)
+  (reads, out)
+}
+
+test "peek readers guard: reuse, moved write reset, account clear, epoch change and close" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = pg_open_db(rt, "peek-guard-1")
+  let c = ch_core_db(rt, ChStation::new(), db)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let d = ch_st("st3")
+  pg_must(store::put_moved(db, a, "k", Some(pg_moved_to(b))) is sql::SqlResult::Ok(true), "seed move a->b")
+  let _ = c.router.handle(lifetime_sub(1L, lifetime_topic("chatPeek", a, 7)))
+
+  // Clear `moved_target` row cache so SQL read counts directly prove whether PeekReaders called SQLite.
+  db.row_caches.remove("moved_target")
+  let (r1, held1) = pg_count_moved_reads(db, fn() { c.peek_destination_held(b, "k", None) })
+  pg_must(held1 && r1 > 0 && c.peek_readers.guard_.is_valid(), "initial resolve queries moved and arms guard")
+  pg_must(c.peek_db is Some(prev) && physical_equal(prev, db), "peek_db tracks active writable handle")
+  pg_must(c.peek_readers.pending.all.length() == 0, "reader moved to resolved")
+
+  // Same handle and same generation: reuses cached route without querying `moved`, even with `moved_target` cold.
+  db.row_caches.remove("moved_target")
+  let (r2, held2) = pg_count_moved_reads(db, fn() { c.peek_destination_held(b, "k", None) })
+  pg_must(held2 && r2 == 0, "same db and generation reuse cached route with 0 moved reads")
+
+  // Writing `moved` advances generation, resets cached routes, and resolves the new destination.
+  pg_must(store::put_moved(db, a, "k", Some(pg_moved_to(d))) is sql::SqlResult::Ok(true), "update move a->d")
+  db.row_caches.remove("moved_target")
+  let (r3, held3_old) = pg_count_moved_reads(db, fn() { c.peek_destination_held(b, "k", None) })
+  pg_must(!held3_old && r3 > 0 && c.peek_destination_held(d, "k", None), "moved write resets stale route to d")
+
+  // Changing only account_epoch forces recomputation even when db handle and generation match.
+  c.account_epoch = c.account_epoch + 1L
+  db.row_caches.remove("moved_target")
+  let (r4, held4) = pg_count_moved_reads(db, fn() { c.peek_destination_held(d, "k", None) })
+  pg_must(held4 && r4 > 0, "account_epoch change triggers re-query")
+
+  // Account-scoped reset clears guard and peek_db so next lookup re-resolves from db.
+  c.clear_account_scoped_runtime_state()
+  pg_must(!c.peek_readers.guard_.is_valid() && c.peek_db.is_none() && c.peek_readers.resolved.length() == 0, "account reset clears guard, peek_db and routes")
+  db.row_caches.remove("moved_target")
+  let (r5, held5) = pg_count_moved_reads(db, fn() { c.peek_destination_held(d, "k", None) })
+  pg_must(held5 && r5 > 0 && c.peek_readers.guard_.is_valid(), "post-clear resolve re-queries and rearms guard")
+
+  // Closed handle invalidates guard and clears peek_db rather than retaining a closed handle.
+  db.close()
+  let _ = c.peek_destination_held(d, "k", None)
+  pg_must(!c.peek_readers.guard_.is_valid() && c.peek_db.is_none(), "closed handle invalidates guard and clears peek_db")
+
+  c.drop_router_sub(1L)
+  sh.dispose()
+}
+
+test "peek readers guard: db.id collision across independent shells resets routes both ways" {
+  let rt = effect::Runtime::new()
+  let (sh1, db1) = pg_open_db(rt, "peek-guard-coll-1")
+  let (sh2, db2) = pg_open_db(rt, "peek-guard-coll-2")
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let d = ch_st("st3")
+  pg_must(store::put_moved(db1, a, "k", Some(pg_moved_to(b))) is sql::SqlResult::Ok(true), "seed move a->b on db1")
+  pg_must(store::put_moved(db2, a, "k", Some(pg_moved_to(d))) is sql::SqlResult::Ok(true), "seed move a->d on db2")
+
+  let g1 = store::DbGuard::new(["moved"], require_trusted=false)
+  let g2 = store::DbGuard::new(["moved"], require_trusted=false)
+  pg_must(g1.settle(db1) is store::DbSettle::Reset, "probe db1 moved gen")
+  pg_must(g2.settle(db2) is store::DbSettle::Reset, "probe db2 moved gen")
+  pg_must(db1.id == db2.id, "independent shells collide on db.id")
+  pg_must(g1.gens[0] == g2.gens[0], "independent shells collide on moved generation")
+  pg_must(db1.soon_rollback_count() == db2.soon_rollback_count(), "independent shells collide on soon_rollback_count")
+
+  let c = ch_core_db(rt, ChStation::new(), db1)
+  let _ = c.router.handle(lifetime_sub(1L, lifetime_topic("chatPeek", a, 7)))
+  db1.row_caches.remove("moved_target")
+  let (r0, held0) = pg_count_moved_reads(db1, fn() { c.peek_destination_held(b, "k", None) })
+  pg_must(held0 && r0 > 0 && c.peek_readers.guard_.is_valid(), "warm route on db1")
+  let epoch0 = c.account_epoch
+  let station0 = c.station
+
+  // Switch db1 -> db2 with identical (db.id, moved gen, soon_rollback_count, epoch, station).
+  c.db = db2
+  db2.row_caches.remove("moved_target")
+  pg_must(c.account_epoch == epoch0 && c.station == station0, "epoch and station unchanged on db1->db2")
+  let (r1, held1_old) = pg_count_moved_reads(db2, fn() { c.peek_destination_held(b, "k", None) })
+  pg_must(r1 > 0 && !held1_old && c.peek_destination_held(d, "k", None), "db1->db2 resets route despite colliding guard state")
+
+  // Switch db2 -> db1 with identical (db.id, moved gen, soon_rollback_count, epoch, station).
+  c.db = db1
+  db1.row_caches.remove("moved_target")
+  pg_must(c.account_epoch == epoch0 && c.station == station0, "epoch and station unchanged on db2->db1")
+  let (r2, held2_old) = pg_count_moved_reads(db1, fn() { c.peek_destination_held(d, "k", None) })
+  pg_must(r2 > 0 && !held2_old && c.peek_destination_held(b, "k", None), "db2->db1 resets route despite colliding guard state")
+
+  c.drop_router_sub(1L)
+  db1.close()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "peek readers guard: soon rollback resets routes and updates recorded loss count" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = pg_open_db(rt, "peek-guard-rollback")
+  let c = ch_core_db(rt, ChStation::new(), db)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let d = ch_st("st3")
+  pg_must(store::put_moved(db, a, "k", Some(pg_moved_to(b))) is sql::SqlResult::Ok(true), "seed move a->b")
+  let _ = c.router.handle(lifetime_sub(1L, lifetime_topic("chatPeek", a, 7)))
+  pg_must(c.peek_destination_held(b, "k", None), "initial route resolved to b")
+  let losses_before = db.soon_rollback_count()
+  pg_must(c.peek_readers.guard_.losses == losses_before, "guard captured initial loss count")
+
+  // Open a deferred transaction that writes `moved` and roll it back.
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    match tx.run_typed(store::sql_moved_put(), [
+      sql::SqlParam::Text(a),
+      sql::SqlParam::Text("k"),
+      sql::SqlParam::Text(d),
+      sql::SqlParam::Int(7),
+      sql::SqlParam::Int(9),
+      sql::SqlParam::Int64(1000L),
+      sql::SqlParam::Int(0),
+    ]) {
+      sql::SqlResult::Ok(n) => sql::SqlResult::Ok(n)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  // Even before rollback, an in-tx read resolved against the dirty write must not stay valid after rollback.
+  pg_must(c.peek_destination_held(d, "k", None), "dirty deferred write visible before rollback")
+  db.rollback_soon()
+  pg_must(db.soon_rollback_count() == losses_before + 1L, "rollback incremented soon_rollback_count")
+
+  let (reads, held_old) = pg_count_moved_reads(db, fn() { c.peek_destination_held(d, "k", None) })
+  pg_must(!held_old && reads > 0 && c.peek_destination_held(b, "k", None), "rollback invalidated dirty route and restored b")
+  pg_must(c.peek_readers.guard_.losses == db.soon_rollback_count(), "guard recorded updated loss count")
+
+  c.drop_router_sub(1L)
+  db.close()
+  sh.dispose()
+}
+
+test "peek readers guard: read-only handle never retains stale routes" {
+  let rt = effect::Runtime::new()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  shell.seed_empty_account("peek-guard-ro")
+  let db_rw = match store::open_account_db(shell.sh, "peek-guard-ro") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let db_ro = match store::open_account_db(shell.sh, "peek-guard-ro") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  db_ro.set_read_only(true)
+  let c = ch_core_db(rt, ChStation::new(), db_rw)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let d = ch_st("st3")
+  pg_must(store::put_moved(db_rw, a, "k", Some(pg_moved_to(b))) is sql::SqlResult::Ok(true), "seed move a->b")
+  let _ = c.router.handle(lifetime_sub(1L, lifetime_topic("chatPeek", a, 7)))
+  pg_must(c.peek_destination_held(b, "k", None) && c.peek_readers.guard_.is_valid(), "warm route on writable handle")
+
+  // Switch to a read-only handle: guard becomes unusable and drops cached routes and peek_db.
+  c.db = db_ro
+  let (r1, held1) = pg_count_moved_reads(db_ro, fn() { c.peek_destination_held(b, "k", None) })
+  pg_must(held1 && r1 > 0 && !c.peek_readers.guard_.is_valid() && c.peek_db.is_none(), "read-only handle clears guard, peek_db and re-queries")
+
+  // Mutate the underlying database through the writable handle without touching db_ro's generation.
+  pg_must(store::put_moved(db_rw, a, "k", Some(pg_moved_to(d))) is sql::SqlResult::Ok(true), "update move a->d externally")
+  let (r2, held_old) = pg_count_moved_reads(db_ro, fn() { c.peek_destination_held(b, "k", None) })
+  pg_must(!held_old && r2 > 0 && c.peek_destination_held(d, "k", None), "read-only handle does not retain stale route b")
+  pg_must(!c.peek_readers.guard_.is_valid() && c.peek_db.is_none(), "guard and peek_db remain cleared while read-only")
+
+  // Same handle toggled read-only also refuses to keep stale routes.
+  c.db = db_rw
+  pg_must(c.peek_destination_held(d, "k", None) && c.peek_readers.guard_.is_valid(), "re-armed on writable handle")
+  db_rw.set_read_only(true)
+  let (r3, held3) = pg_count_moved_reads(db_rw, fn() { c.peek_destination_held(d, "k", None) })
+  pg_must(held3 && r3 > 0 && !c.peek_readers.guard_.is_valid() && c.peek_db.is_none(), "toggled read-only clears guard, peek_db and re-queries")
+  db_rw.set_read_only(false)
+
+  c.drop_router_sub(1L)
+  db_ro.close()
+  db_rw.close()
+  shell.dispose()
+}

@@ -154,6 +154,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.inflight_confirm_refresh.clear()
   self.chat_peeks.clear()
   self.peek_db = None
+  self.peek_readers.guard_.clear()
   self.peek_readers.reset_routes()
   self.station_searches.clear()
   // (the workspaces' records as read last, and the stations' overview parts kept parsed, are the account's)

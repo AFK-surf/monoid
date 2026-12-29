@@ -44,19 +44,16 @@ fn StationContact::queue(self : StationContact, now : Int64, later : (() -> Unit
   let loss = self.db.soon_rollback_count()
   match self.last {
     Some(at) if self.active && (self.queued != Some(at) || self.written_under != loss) => {
-      let before_gen = self.db.table_generation("station")
-      match self.db.run_soon(store::sql_station_doc_put(), [
-        base_codec::json_str(self.address),
-        base_codec::json_str(CONTACT_DOC),
-        base_codec::json_str(at.to_string()),
-        base_codec::json_int64(now),
-      ], later, deadline_ms=Some(self.db.shell.rt.now() + CONTACT_SOON_MS.to_int64())) {
+      match store::station_write_preserving_all(self.db, fn() -> sql::SqlResult[Int] {
+        self.db.run_soon(store::sql_station_doc_put(), [
+          base_codec::json_str(self.address),
+          base_codec::json_str(CONTACT_DOC),
+          base_codec::json_str(at.to_string()),
+          base_codec::json_int64(now),
+        ], later, deadline_ms=Some(self.db.shell.rt.now() + CONTACT_SOON_MS.to_int64()))
+      }) {
         sql::SqlResult::Ok(_) => {
           self.last_seen_kept.remove(self.address)
-          store::station_brief_cache_preserved(self.db, before_gen)
-          store::station_usage_cache_preserved(self.db, before_gen)
-          store::station_last_seen_cache_preserved(self.db, before_gen)
-          store::station_overview_row_preserved(self.db, before_gen)
           self.queued = Some(at)
           self.written_ms = Some(now)
           self.written_under = loss
