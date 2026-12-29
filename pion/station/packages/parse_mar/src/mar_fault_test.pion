@@ -7,10 +7,30 @@ test "MAR nonfatal fault leaves the active turn intact until its terminal event"
   if done.length() != 1 || s.busy { panic("terminal event lost") }
 }
 
-test "MAR rate limits retain model and reset without echoing provider text" {
+test "MAR rate limits retain model, reset, HTTP status, and redacted detail" {
   let failed = outcome(frame("{\"outcome\":\"failed\",\"failure_reason\":\"rate_limit\",\"detail\":\"You have hit your Opus 5.5 limit. Resets at 17:30 UTC. Bearer private\"}"))
   let msg = word(failed,"message")
-  if !msg.contains("hit your Opus 5.5 limit") || !msg.contains("17:30") || msg.contains("private") { panic("unsafe limit detail") }
+  if !msg.contains("hit your Opus 5.5 limit") || !msg.contains("17:30") || msg.contains("private") { panic("unsafe limit detail: " + msg) }
+
+  let rpm = outcome(frame("{\"outcome\":\"failed\",\"failure_reason\":\"rate_limit\",\"status_code\":429,\"detail\":\"Rate limit reached for requests per minute (RPM).\\nRetry after 15s. sk-live-999\"}"))
+  let rpm_msg = word(rpm,"message")
+  if !rpm_msg.contains("Monoid Agent Runtime failed (rate_limit): HTTP 429 — Rate limit reached for requests per minute (RPM). Retry after 15s.") {
+    panic("missing 429 rate limit detail: " + rpm_msg)
+  }
+  if rpm_msg.contains("sk-live-999") || rpm_msg.contains("\n") {
+    panic("unredacted or multiline rate limit detail: " + rpm_msg)
+  }
+
+  let quota = outcome(frame("{\"outcome\":\"failed\",\"failure_reason\":\"rate_limit\",\"status_code\":402,\"message\":\"insufficient_quota: credit balance is too low\"}"))
+  let quota_msg = word(quota,"message")
+  if !quota_msg.contains("Monoid Agent Runtime failed (rate_limit): HTTP 402 — insufficient_quota: credit balance is too low") {
+    panic("missing 402 quota detail: " + quota_msg)
+  }
+
+  let status_only = outcome(frame("{\"outcome\":\"failed\",\"failure_reason\":\"rate_limit\",\"status_code\":429}"))
+  if word(status_only,"message") != "Monoid Agent Runtime failed (rate_limit): HTTP 429" {
+    panic("unexpected status-only rate limit message: " + word(status_only,"message"))
+  }
 }
 
 test "MAR model failures include HTTP status and redacted detail" {
