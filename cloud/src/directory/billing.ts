@@ -366,7 +366,16 @@ export class DirectoryBilling {
       if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
       if (this.effectiveEnv(sub) !== env) return fail(409, "billing_env_changed");
       this.#pruneExpiredPendingTx(now);
-      if (this.hasBlockingSubscription(sub, env)) return fail(409, "already_subscribed");
+      const hasHardBlock = Boolean(
+        this.#db.one(
+          `SELECT 1 AS x FROM billing_subscriptions
+           WHERE sub = ? AND env = ? AND status IN ('active', 'trialing', 'past_due', 'unpaid', 'paused')
+           LIMIT 1`,
+          sub,
+          env,
+        ),
+      );
+      if (hasHardBlock) return fail(409, "already_subscribed");
       const existing = this.#db.one(
         `SELECT sub, env, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id
          FROM billing_pending_checkouts
@@ -381,6 +390,8 @@ export class DirectoryBilling {
           return { kind: "open", pending: this.#pendingRowView(existing) };
         }
         this.#db.run("DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ? AND session_id = ?", sub, env, opts.replaceSessionId);
+      } else if (this.hasBlockingSubscription(sub, env)) {
+        return fail(409, "already_subscribed");
       }
       const attemptId = crypto.randomUUID();
       const idempotencyKey = opts?.idempotencyKey ?? `checkout:${env}:${sub}:${interval}:${attemptId}`;
@@ -445,15 +456,20 @@ export class DirectoryBilling {
     );
   }
 
+  /** Clears a pending checkout only if it matches `sessionId` (never deletes a newer concurrent session). */
+  clearPendingCheckoutBySession(sub: string, env: BillingEnv, sessionId: string): void {
+    this.#db.run(
+      "DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ? AND session_id = ?",
+      sub,
+      env,
+      sessionId,
+    );
+  }
+
   /** Clears a pending checkout for `(sub, env)` (optionally matching `sessionId`). */
   clearPendingCheckout(sub: string, env: BillingEnv, sessionId?: string): void {
     if (sessionId) {
-      this.#db.run(
-        "DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ? AND session_id = ?",
-        sub,
-        env,
-        sessionId,
-      );
+      this.clearPendingCheckoutBySession(sub, env, sessionId);
       return;
     }
     this.#db.run("DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ?", sub, env);
@@ -512,6 +528,7 @@ export class DirectoryBilling {
     hasCustomer: boolean;
     activeInEnv: boolean;
     subscription: BillingSubscriptionView | null;
+    pendingCheckout: { interval: "month" | "year"; expires_at: number } | null;
   } {
     const admin = isAdmin(this.#db.env, email, sub);
     const caps = this.#host.accountCaps(sub, admin);
@@ -519,6 +536,24 @@ export class DirectoryBilling {
     const target = env ?? userEnv ?? defaultBillingEnv(this.#db.env);
     const hasCustomer = env ? this.customer(sub, env) !== null : false;
     const activeInEnv = env ? this.hasBlockingSubscription(sub, env) : false;
+    const now = nowSeconds();
+    this.#pruneExpiredPendingTx(now);
+    const pendingRow = env
+      ? this.#db.one(
+          `SELECT interval, expires_at FROM billing_pending_checkouts
+           WHERE sub = ? AND env = ? AND state = 'open' AND expires_at > ?
+           LIMIT 1`,
+          sub,
+          env,
+          now,
+        )
+      : null;
+    const pendingCheckout = pendingRow
+      ? {
+          interval: (pendingRow.interval === "year" ? "year" : "month") as "month" | "year",
+          expires_at: pendingRow.expires_at as number,
+        }
+      : null;
     const row = target
       ? this.#db.one(
           `SELECT env, subscription_id, plan, interval, status, current_period_end, cancel_at, cancel_at_period_end, ended_at, updated_at
@@ -544,7 +579,7 @@ export class DirectoryBilling {
           updated_at: row.updated_at as number,
         }
       : null;
-    return { caps, userEnv, hasCustomer, activeInEnv, subscription };
+    return { caps, userEnv, hasCustomer, activeInEnv, subscription, pendingCheckout };
   }
 
   /**
@@ -690,7 +725,7 @@ export class DirectoryBilling {
         now,
         nextVersion,
       );
-      if (isNonTerminal) {
+      if (isActiveBillingStatus(input.status)) {
         this.#db.run("DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ?", sub, input.env);
       }
       recordEvent();

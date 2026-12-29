@@ -71,6 +71,7 @@ test("unconfigured Stripe disables billing and fails closed", async () => {
       plan: "free",
       limits: { ...PLANS.free },
       subscription: null,
+      pending_checkout: null,
       can_manage: false,
       offers: [],
     });
@@ -1160,5 +1161,71 @@ test("final audit: strict Stripe key/price validation, default_env off, expected
     assert.equal(((await claimRes.json()) as any).ok, true);
   } finally {
     await hStatus.close();
+  }
+});
+
+test("R3 final: incomplete keeps open pending_checkout reusable, and sync { cancel: true } expires session and unblocks deletion", async () => {
+  const token = "afk-r3-cancel-token-1234567890";
+  const h = await harness({ stripe: true, afkCanDeleteToken: token });
+  try {
+    const canDelete = (sub: string) =>
+      h.fetch("/v1/internal/afk/can-delete", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sub }),
+      });
+
+    const userTokens = await h.login("inc-user");
+    const user = h.as(userTokens);
+    const co = (await (await user("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const store = h.stripe!.stores.get("live")!;
+    const sess = store.sessions.get(co.session_id)!;
+    // Keep checkout session open while Stripe emits an incomplete subscription.
+    const incSub = {
+      id: "sub_live_incomplete_open_1",
+      customer: sess.customer,
+      status: "incomplete",
+      price_id: sess.price_id,
+      current_period_end: h.now() + 30 * 86400,
+      cancel_at: null,
+      cancel_at_period_end: false,
+      ended_at: null,
+      metadata: { monoid_sub: userTokens.subject },
+    };
+    h.stripe!.setSubscription("live", incSub);
+    sess.subscription = incSub.id;
+
+    const wh = await sendWebhook(h, "live", {
+      id: "evt_inc_open_1",
+      type: "customer.subscription.created",
+      data: { object: { id: incSub.id } },
+    });
+    assert.equal(wh.status, 200);
+
+    // Status keeps pending_checkout visible and checkout reuses the exact open session.
+    const st1 = (await (await user("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(st1.plan, "free");
+    assert.equal(st1.subscription?.status, "incomplete");
+    assert.deepEqual(st1.pending_checkout, { interval: "month", expires_at: sess.expires_at });
+
+    const reused = (await (await user("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    assert.equal(reused.session_id, co.session_id);
+    assert.equal(reused.url, co.url);
+
+    // Pre-delete hook blocks deletion while incomplete checkout is still open.
+    assert.deepEqual(await (await canDelete(userTokens.subject)).json(), {
+      allowed: false,
+      billing_portal_url: `${h.origin}/account`,
+    });
+
+    // Explicit cancel via POST /v1/billing/sync { cancel: true } expires session, clears pending_checkout,
+    // syncs incomplete -> incomplete_expired, and unblocks account deletion.
+    const canceled = (await (await user("POST", "/v1/billing/sync", { cancel: true })).json()) as any;
+    assert.equal(store.sessions.get(co.session_id)!.status, "expired");
+    assert.equal(canceled.pending_checkout, null);
+    assert.equal(canceled.subscription?.status, "incomplete_expired");
+    assert.deepEqual(await (await canDelete(userTokens.subject)).json(), { allowed: true });
+  } finally {
+    await h.close();
   }
 });

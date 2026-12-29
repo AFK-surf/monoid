@@ -1208,6 +1208,10 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: (
         return MFResponse.json({ error: { message: `cannot expire session in status ${session.status}` } }, { status: 400 }) as unknown as Response;
       }
       session.status = "expired";
+      if (session.subscription) {
+        const sub = store.subscriptions.get(session.subscription);
+        if (sub && sub.status === "incomplete") sub.status = "incomplete_expired";
+      }
       return MFResponse.json(session) as unknown as Response;
     }
     const csMatch = /^\/v1\/checkout\/sessions\/([^/]+)$/.exec(url.pathname);

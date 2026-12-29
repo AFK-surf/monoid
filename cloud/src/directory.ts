@@ -890,6 +890,10 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#billing.releasePendingCheckout(sub, env, attemptId);
   }
 
+  billingClearPendingCheckoutBySession(sub: string, env: BillingEnv, sessionId: string): void {
+    this.#billing.clearPendingCheckoutBySession(sub, env, sessionId);
+  }
+
   billingClearPendingCheckout(sub: string, env: BillingEnv, sessionId?: string): void {
     this.#billing.clearPendingCheckout(sub, env, sessionId);
   }
@@ -924,6 +928,7 @@ export class CoreDirectory extends DurableObject<Env> {
     hasCustomer: boolean;
     activeInEnv: boolean;
     subscription: BillingSubscriptionView | null;
+    pendingCheckout: { interval: "month" | "year"; expires_at: number } | null;
   } {
     return this.#billing.statusData(sub, email, env);
   }
