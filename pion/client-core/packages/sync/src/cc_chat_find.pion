@@ -348,12 +348,16 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
         sql::Within::Out(_) => return store::MaintStepped::Out
         sql::Within::Refused(why) => return store::MaintStepped::Refused(why)
         sql::Within::Failed(e) => return store::maint_failed(e)
-        sql::Within::Done(row) => {
-          let same = match (run.plan.made, row) {
-            (None, Some((_, _, None))) => true
-            (Some(m), Some((th, la, Some(j)))) =>
-            store::chat_find_made_eq(m, views::listed_search_find(m.station, m.id, th, la, views::parse_chat_find_doc(j), self.lang))
-            _ => false
+        sql::Within::Done(rows) => {
+          let same = if rows.length() == 1 {
+            let r = rows[0]
+            match (run.plan.made, r.json) {
+              (None, None) => true
+              (Some(m), Some(j)) => m == views::listed_search_find(m.station, m.id, r.thread, r.last_active, views::parse_chat_find_doc(j), self.lang)
+              _ => false
+            }
+          } else {
+            false
           }
           if same {
             run.gen = s.chat_table_gen.gen
