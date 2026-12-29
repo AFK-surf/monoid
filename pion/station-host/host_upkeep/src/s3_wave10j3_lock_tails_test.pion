@@ -267,8 +267,8 @@ test "wave10j3: delete_batch 0-dirty-page enforces fail-closed guards" (w : Worl
   rig_b.db.close()
   ca_cleanup(rig_b.root)
 
-  // Part C: same-process side commit advances mod_seq so `contended` rejects reuse in delete_batch;
-  // the base_pin check itself with contended=false is covered by the unit assertion above.
+  // Part C: same-process side commit advances mod_seq so `contended` retries prewrite in delete_batch
+  // and commits on the fast path; the base_pin check itself with contended=false is covered above.
   let rig_c = CaRig::new()
   let (t_c, _, _, _) = w10j3_seed_multipage_a_rig(rig_c)
   let jobs_c = w10j3_enqueue_absent_withdraw(rig_c, t_c, "33333333333333333333333333333333", "absent-guard-c")
@@ -288,8 +288,8 @@ test "wave10j3: delete_batch 0-dirty-page enforces fail-closed guards" (w : Worl
   }, fn() {})
   let stats_c = dbpr_new_stats()
   live_ok(cloud_c.delete_batch(rig_c.db, jobs_c, Map::new(), stats_out=Some(stats_c)))
-  debug_assert(inj_c && !stats_c.reuse_pw && stats_c.mark_detail.contains("reuse_pw=0"),
-    "guard C: advanced base_pin must force reuse_pw=0: " + stats_c.mark_detail)
+  debug_assert(inj_c && stats_c.attempts == 2 && stats_c.reuse_pw && stats_c.mark_detail.contains("reuse_pw=1"),
+    "guard C: advanced base_pin must retry prewrite and hit reuse_pw=1: " + stats_c.mark_detail)
   let vc = live_ok(rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN))
   for pair in markers_c { debug_assert(live_ok(vc.get(pair.0)) == Some(pair.1), "guard C: concurrent marker preserved") }
   let tag_c = live_ok(catalog_s3(vc.fence.session_tag("absent-guard-c", 1L)))

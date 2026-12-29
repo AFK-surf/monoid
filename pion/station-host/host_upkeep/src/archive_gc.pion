@@ -150,13 +150,11 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
         let cat = self.catalog(db,t,first.ws,origin)?
         del_cat = Some(cat)
         let contended = dcu_catalog_changed(t,first.ws,origin,mod_seq0,warm.cat,cat)
-        let stale_pw = catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN
-        if (contended && warm.prewrite_aborted) || stale_pw {
-          del_skip_reason = if stale_pw { "prewrite_stale" } else { "prewrite_aborted" }
+        if let Some((reason, busy_on_exhaust)) = dcu_delete_retry_skip_reason(contended, warm, cat, attempt) {
+          del_skip_reason = reason
           cat.release_caches()
           if attempt < 2 { return Err(DCU_RETRY_PREWRITE) }
-          del_skip_reason = del_skip_reason + "_exhausted"
-          return Err(catalog_busy)
+          if busy_on_exhaust { del_skip_reason = del_skip_reason + "_exhausted"; return Err(catalog_busy) }
         }
         cat.loaded_limit = DCU_LOADED_LIMIT
         cat.ensure_warm_loaded_capacity()
