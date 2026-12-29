@@ -416,18 +416,54 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
       }
     }
   }
-  let fail_batch_keep_dirty_retry = fn(code : String, msg : String) -> Unit {
+  let finish_batch = fn(outcome : MeOutcome, schedule_next : Bool) -> Unit {
+    let waiters = MeReconciler::drain_waiters_from(batch)
+    self.me_rec.running = None
+    self.me_rec.running_fiber = None
+    if schedule_next {
+      self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+    }
+    notify_me_waiters(waiters, outcome)
+  }
+  let finish_batch_dirty = fn(
+    outcome : MeOutcome,
+    fail : Option[(String, String)],
+    retry : Bool,
+    force_next : Bool,
+  ) -> Unit {
     let waiters = MeReconciler::drain_waiters_from(batch)
     self.me_rec.running = None
     self.me_rec.running_fiber = None
     self.me_rec.merge_pending(batch.full, false, None)
-    self.report_me_failure(code, msg)
-    if self.me_rec.pending_is_user_asked() {
+    match fail {
+      Some((code, msg)) => self.report_me_failure(code, msg)
+      None => ()
+    }
+    if force_next || self.me_rec.pending_is_user_asked() {
       self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-    } else {
+    } else if retry {
       self.arm_me_transient_retry(orig_sub, orig_session, orig_gen, rec_gen)
     }
-    notify_me_waiters(waiters, MeOutcome::TransientError(msg))
+    notify_me_waiters(waiters, outcome)
+  }
+  let finish_batch_terminal = fn(outcome : MeOutcome, fail : Option[(String, String)]) -> Unit {
+    let waiters = MeReconciler::drain_waiters_from(batch)
+    match self.me_rec.pending {
+      Some(p) => {
+        for w in MeReconciler::drain_waiters_from(p) {
+          waiters.push(w)
+        }
+      }
+      None => ()
+    }
+    self.me_rec.running = None
+    self.me_rec.running_fiber = None
+    self.me_rec.pending = None
+    match fail {
+      Some((code, msg)) => self.report_me_failure(code, msg)
+      None => ()
+    }
+    notify_me_waiters(waiters, outcome)
   }
   let f = self.sh.rt.fork_quiet_named("cloud-refresh-me", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.resolve_token_in_fiber_k(fn(tex : effect::Exit[Result[String, protocol::CoreError]]) -> Unit {
@@ -437,29 +473,19 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
         return
       }
       if self.token.length() == 0 {
-        let waiters = MeReconciler::drain_waiters_from(batch)
-        self.me_rec.running = None
-        self.me_rec.running_fiber = None
-        notify_me_waiters(waiters, MeOutcome::Cancelled)
+        finish_batch(MeOutcome::Cancelled, false)
         fk(effect::Exit::Succeeded(()))
         return
       }
       let cur_token = match tex {
         effect::Exit::Interrupted => {
-          let waiters = MeReconciler::drain_waiters_from(batch)
-          self.me_rec.running = None
-          self.me_rec.running_fiber = None
-          self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-          notify_me_waiters(waiters, MeOutcome::Cancelled)
+          finish_batch(MeOutcome::Cancelled, true)
           fk(effect::Exit::Interrupted)
           return
         }
         effect::Exit::Succeeded(Ok(t)) if t.length() > 0 => t
         effect::Exit::Succeeded(Err(ce)) if ce.code == "signed_out" => {
-          let waiters = MeReconciler::drain_waiters_from(batch)
-          self.me_rec.running = None
-          self.me_rec.running_fiber = None
-          notify_me_waiters(waiters, MeOutcome::Cancelled)
+          finish_batch(MeOutcome::Cancelled, false)
           fk(effect::Exit::Succeeded(()))
           return
         }
@@ -468,14 +494,7 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
       // Recheck `LimitGate` immediately before HTTP send for background rounds (including 401 retry)
       // in case another read on this account closed the gate during async token resolution.
       if !batch.user_asked && self.me_gate_blocks() {
-        let waiters = MeReconciler::drain_waiters_from(batch)
-        self.me_rec.running = None
-        self.me_rec.running_fiber = None
-        self.me_rec.merge_pending(batch.full, false, None)
-        if self.me_rec.pending_is_user_asked() {
-          self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-        }
-        notify_me_waiters(waiters, MeOutcome::RateLimited(None))
+        finish_batch_dirty(MeOutcome::RateLimited(None), None, false, false)
         fk(effect::Exit::Succeeded(()))
         return
       }
@@ -498,18 +517,14 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
           }
           match tex_me {
             effect::Exit::Interrupted => {
-              let waiters = MeReconciler::drain_waiters_from(batch)
-              self.me_rec.running = None
-              self.me_rec.running_fiber = None
-              self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-              notify_me_waiters(waiters, MeOutcome::Cancelled)
+              finish_batch(MeOutcome::Cancelled, true)
             }
             effect::Exit::Failed(e) => {
               let msg = effect_error_text(e)
-              fail_batch_keep_dirty_retry("cloud_error", msg)
+              finish_batch_dirty(MeOutcome::TransientError(msg), Some(("cloud_error", msg)), true, false)
             }
             effect::Exit::Succeeded(None) => {
-              fail_batch_keep_dirty_retry("timeout", "timeout")
+              finish_batch_dirty(MeOutcome::TransientError("timeout"), Some(("timeout", "timeout")), true, false)
             }
             effect::Exit::Succeeded(Some(Ok(me))) => {
               match self.on_me_answered_ok {
@@ -543,36 +558,19 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
                 Err(msg) => {
                   let recoverable = msg == "database or disk is full" || msg == "disk I/O error" ||
                   msg.starts_with("SQLITE_FULL") || msg.starts_with("SQLITE_IOERR")
-                  let waiters = MeReconciler::drain_waiters_from(batch)
-                  self.me_rec.running = None
-                  self.me_rec.running_fiber = None
                   if recoverable {
-                    self.me_rec.merge_pending(batch.full, false, None)
-                    if self.me_rec.pending_is_user_asked() {
-                      self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-                    } else {
-                      self.arm_me_transient_retry(orig_sub, orig_session, orig_gen, rec_gen)
-                    }
+                    finish_batch_dirty(MeOutcome::CommitFailed(msg), None, true, false)
                   } else {
-                    self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                    finish_batch(MeOutcome::CommitFailed(msg), true)
                   }
-                  notify_me_waiters(waiters, MeOutcome::CommitFailed(msg))
                 }
                 Ok(false) => {
                   self.me_rec.retry_attempt = 0
-                  let waiters = MeReconciler::drain_waiters_from(batch)
-                  self.me_rec.running = None
-                  self.me_rec.running_fiber = None
-                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-                  notify_me_waiters(waiters, MeOutcome::Stale)
+                  finish_batch(MeOutcome::Stale, true)
                 }
                 Ok(true) => {
                   self.me_rec.retry_attempt = 0
-                  let waiters = MeReconciler::drain_waiters_from(batch)
-                  self.me_rec.running = None
-                  self.me_rec.running_fiber = None
-                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-                  notify_me_waiters(waiters, MeOutcome::Applied(me))
+                  finish_batch(MeOutcome::Applied(me), true)
                 }
               }
             }
@@ -582,12 +580,7 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
                   // Stale bearer received 403 not_beta after token rotation: do not clear membership
                   // or poison the new bearer with error backoff, but keep this reconcile's work dirty
                   // so the current bearer confirms membership immediately.
-                  let waiters = MeReconciler::drain_waiters_from(batch)
-                  self.me_rec.running = None
-                  self.me_rec.running_fiber = None
-                  self.me_rec.merge_pending(batch.full, false, None)
-                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-                  notify_me_waiters(waiters, MeOutcome::Stale)
+                  finish_batch_dirty(MeOutcome::Stale, None, false, true)
                 } else {
                   let nb_res = self.invoke_me_not_beta(orig_sub, req_seq)
                   if !still_valid() {
@@ -601,27 +594,11 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
                         Some(cb) => cb()
                         None => ()
                       }
-                      let waiters = MeReconciler::drain_waiters_from(batch)
-                      match self.me_rec.pending {
-                        Some(p) => {
-                          for w in MeReconciler::drain_waiters_from(p) {
-                            waiters.push(w)
-                          }
-                        }
-                        None => ()
-                      }
-                      self.me_rec.running = None
-                      self.me_rec.running_fiber = None
-                      self.me_rec.pending = None
-                      notify_me_waiters(waiters, MeOutcome::NotBeta)
+                      finish_batch_terminal(MeOutcome::NotBeta, None)
                     }
                     Ok(false) => {
                       // Preempted by a newer local replay or network commit: preserve any follow-up in `pending`.
-                      let waiters = MeReconciler::drain_waiters_from(batch)
-                      self.me_rec.running = None
-                      self.me_rec.running_fiber = None
-                      self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-                      notify_me_waiters(waiters, MeOutcome::Stale)
+                      finish_batch(MeOutcome::Stale, true)
                     }
                     Err(msg) => {
                       let waiters = MeReconciler::drain_waiters_from(batch)
@@ -645,15 +622,7 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
                   return
                 }
                 // Release ONLY this batch's waiters; preserve any queued foreground `pending` batch intact.
-                let waiters = MeReconciler::drain_waiters_from(batch)
-                self.me_rec.running = None
-                self.me_rec.running_fiber = None
-                self.me_rec.merge_pending(batch.full, false, None)
-                self.report_me_failure("rate_limited", herr.message)
-                if self.me_rec.pending_is_user_asked() {
-                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-                }
-                notify_me_waiters(waiters, MeOutcome::RateLimited(herr.retry_after_ms))
+                finish_batch_dirty(MeOutcome::RateLimited(herr.retry_after_ms), Some(("rate_limited", herr.message)), false, false)
               } else if herr.status == 401 && !retried {
                 let handle_refresh = fn(res : MeRefreshResult) -> Unit {
                   if !still_valid() {
@@ -665,49 +634,18 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
                       self.start_me_batch_fiber(batch, true)
                     }
                     MeRefreshResult::SessionInvalidated(why) => {
-                      let waiters = MeReconciler::drain_waiters_from(batch)
-                      match self.me_rec.pending {
-                        Some(p) => {
-                          for w in MeReconciler::drain_waiters_from(p) {
-                            waiters.push(w)
-                          }
-                        }
-                        None => ()
-                      }
-                      self.me_rec.running = None
-                      self.me_rec.running_fiber = None
-                      self.me_rec.pending = None
-                      self.report_me_failure("unauthorized", why)
-                      notify_me_waiters(waiters, MeOutcome::Unauthorized(why))
+                      finish_batch_terminal(MeOutcome::Unauthorized(why), Some(("unauthorized", why)))
                     }
                     MeRefreshResult::TransientFailed(why) => {
                       // Transient token-refresh failure (e.g., refresh endpoint 503/timeout):
                       // keep `pending` dirty and schedule capped backoff retry so foreground
                       // sessions on a healthy WS still recover once refresh succeeds.
-                      let waiters = MeReconciler::drain_waiters_from(batch)
-                      self.me_rec.running = None
-                      self.me_rec.running_fiber = None
-                      self.me_rec.merge_pending(batch.full, false, None)
-                      self.report_me_failure("unauthorized", why)
-                      if self.me_rec.pending_is_user_asked() {
-                        self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-                      } else {
-                        self.arm_me_transient_retry(orig_sub, orig_session, orig_gen, rec_gen)
-                      }
-                      notify_me_waiters(waiters, MeOutcome::Unauthorized(why))
+                      finish_batch_dirty(MeOutcome::Unauthorized(why), Some(("unauthorized", why)), true, false)
                     }
                     _ => {
                       // Refresh returned unchanged token: keep `pending` dirty without spinning a
                       // timer against the same rejected token; wake/rotation/events-open can re-drive.
-                      let waiters = MeReconciler::drain_waiters_from(batch)
-                      self.me_rec.running = None
-                      self.me_rec.running_fiber = None
-                      self.me_rec.merge_pending(batch.full, false, None)
-                      self.report_me_failure("unauthorized", herr.message)
-                      if self.me_rec.pending_is_user_asked() {
-                        self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-                      }
-                      notify_me_waiters(waiters, MeOutcome::Unauthorized(herr.message))
+                      finish_batch_dirty(MeOutcome::Unauthorized(herr.message), Some(("unauthorized", herr.message)), false, false)
                     }
                   }
                 }
@@ -747,36 +685,21 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
                         return
                       }
                       // No async refresh hook wired: keep `pending` dirty without spinning a timer.
-                      let waiters = MeReconciler::drain_waiters_from(batch)
-                      self.me_rec.running = None
-                      self.me_rec.running_fiber = None
-                      self.me_rec.merge_pending(batch.full, false, None)
-                      self.report_me_failure("unauthorized", herr.message)
-                      if self.me_rec.pending_is_user_asked() {
-                        self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-                      }
-                      notify_me_waiters(waiters, MeOutcome::Unauthorized(herr.message))
+                      finish_batch_dirty(MeOutcome::Unauthorized(herr.message), Some(("unauthorized", herr.message)), false, false)
                     }
                   }
                 }
               } else if herr.status == 401 {
                 // Already retried once with a fresh token and still got 401: keep `pending` dirty
                 // without spinning a timer; token rotation / wake / events open can re-drive.
-                let waiters = MeReconciler::drain_waiters_from(batch)
-                self.me_rec.running = None
-                self.me_rec.running_fiber = None
-                self.me_rec.merge_pending(batch.full, false, None)
-                self.report_me_failure("unauthorized", herr.message)
-                if self.me_rec.pending_is_user_asked() {
-                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
-                }
-                notify_me_waiters(waiters, MeOutcome::Unauthorized(herr.message))
+                finish_batch_dirty(MeOutcome::Unauthorized(herr.message), Some(("unauthorized", herr.message)), false, false)
               } else if is_transient_cloud_http_status(herr.status) {
-                fail_batch_keep_dirty_retry("cloud_error", herr.message)
+                finish_batch_dirty(MeOutcome::TransientError(herr.message), Some(("cloud_error", herr.message)), true, false)
               } else {
                 // Unexpected non-terminal HTTP error (e.g., transient 4xx):
                 // keep `pending` dirty with capped backoff instead of silently dropping the reconcile.
-                fail_batch_keep_dirty_retry(if herr.code.length() > 0 { herr.code } else { "cloud_error" }, herr.message)
+                let code = if herr.code.length() > 0 { herr.code } else { "cloud_error" }
+                finish_batch_dirty(MeOutcome::TransientError(herr.message), Some((code, herr.message)), true, false)
               }
             }
           }
