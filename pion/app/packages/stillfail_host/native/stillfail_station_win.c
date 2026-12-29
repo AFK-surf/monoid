@@ -1114,25 +1114,75 @@ static WCHAR *own_open(const WCHAR *data) {
 }
 
 // Remember a person's stop (<data>\stopped) so background auto-update self-heal leaves the station stopped until
-// they start, restart, or open it again. Only written when <data> exists as a directory (as `uninstalled`).
-static void local_stopped_write(const WCHAR *data) {
-  if (!data || !*data) return;
-  DWORD attrs = GetFileAttributesW(data);
-  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) return;
-  WCHAR path[MAX_PATH * 2];
-  _snwprintf(path, MAX_PATH * 2, L"%ls\\stopped", data);
-  path[MAX_PATH * 2 - 1] = 0;
-  HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, NULL);
-  if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+// they start, restart, or open it again. Follows a moved <data> symlink/junction, never follows a reparse point named
+// `stopped`, and never recursively removes a directory named `stopped`. Returns NULL on success (or absent/non-dir).
+static int local_stopped_path(const WCHAR *data, WCHAR *out, size_t cap) {
+  if (!data || !*data || !cap) return 0;
+  int n = _snwprintf(out, cap, L"%ls\\stopped", data);
+  if (n < 0 || (size_t)n >= cap) {
+    out[cap - 1] = 0;
+    return 0;
+  }
+  return 1;
 }
 
-static void local_stopped_clear(const WCHAR *data) {
-  if (!data || !*data) return;
+static WCHAR *local_stopped_err(DWORD code) {
+  WCHAR buf[64];
+  _snwprintf(buf, 64, L"stopped: %lu", (unsigned long)code);
+  buf[63] = 0;
+  return _wcsdup(buf);
+}
+
+static WCHAR *local_stopped_write(const WCHAR *data) {
+  if (!data || !*data) return NULL;
+  HANDLE dh = CreateFileW(data, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                          FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (dh == INVALID_HANDLE_VALUE) {
+    DWORD err = GetLastError();
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return NULL;
+    return local_stopped_err(err);
+  }
+  BY_HANDLE_FILE_INFORMATION dinfo;
+  DWORD derr = GetFileInformationByHandle(dh, &dinfo) ? 0 : GetLastError();
+  CloseHandle(dh);
+  if (derr) return local_stopped_err(derr);
+  if (!(dinfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return NULL;
   WCHAR path[MAX_PATH * 2];
-  _snwprintf(path, MAX_PATH * 2, L"%ls\\stopped", data);
-  path[MAX_PATH * 2 - 1] = 0;
-  DeleteFileW(path);
+  if (!local_stopped_path(data, path, MAX_PATH * 2)) return _wcsdup(L"stopped: path too long");
+  DWORD attrs = GetFileAttributesW(path);
+  if (attrs != INVALID_FILE_ATTRIBUTES) {
+    if (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return local_stopped_err(ERROR_ACCESS_DENIED);
+  } else {
+    DWORD err = GetLastError();
+    if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return local_stopped_err(err);
+  }
+  HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_NEW,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    DWORD err = GetLastError();
+    if (err != ERROR_FILE_EXISTS && err != ERROR_ALREADY_EXISTS) return local_stopped_err(err);
+    h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return local_stopped_err(GetLastError());
+  }
+  BY_HANDLE_FILE_INFORMATION info;
+  WCHAR *failed = NULL;
+  if (!GetFileInformationByHandle(h, &info)) failed = local_stopped_err(GetLastError());
+  else if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) failed = local_stopped_err(ERROR_ACCESS_DENIED);
+  else if (!SetEndOfFile(h)) failed = local_stopped_err(GetLastError());
+  CloseHandle(h);
+  return failed;
+}
+
+static WCHAR *local_stopped_clear(const WCHAR *data) {
+  if (!data || !*data) return NULL;
+  WCHAR path[MAX_PATH * 2];
+  if (!local_stopped_path(data, path, MAX_PATH * 2)) return _wcsdup(L"stopped: path too long");
+  if (!DeleteFileW(path)) {
+    DWORD err = GetLastError();
+    if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return local_stopped_err(err);
+  }
+  return NULL;
 }
 
 // start, stop or restart: by the installer's task where it has one (the Task Scheduler asked here, on the act's own
@@ -1150,7 +1200,8 @@ static WCHAR *local_decide(local_job *j) {
   j->data = _wcsdup(data);
   if (open) {
     own_watch(data);
-    local_stopped_clear(data);
+    WCHAR *stopped_err = local_stopped_clear(data);
+    if (stopped_err) return stopped_err;
     // whichever there is made to run: up, let be; stopped, its task run; none, the app's own (own_open)
     _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
     jv up = local_json(path);
@@ -1171,7 +1222,8 @@ static WCHAR *local_decide(local_job *j) {
     if (!stop) {
       _snwprintf(path, MAX_PATH * 2, L"%ls\\uninstalled", data);
       DeleteFileW(path);
-      local_stopped_clear(data);
+      WCHAR *stopped_err = local_stopped_clear(data);
+      if (stopped_err) return stopped_err;
     }
     j->command = (WCHAR *)calloc(512, sizeof(WCHAR));
     const WCHAR *t = task_name;
@@ -1222,7 +1274,10 @@ static WCHAR *local_join(local_job *j) {
 // person who stops it all that works for it. Started again, its agents go on: their runners are no children of it.
 static WCHAR *local_act(local_job *j) {
   int stop = !strcmp(j->verb, "stop");
-  if (stop) local_stopped_write(j->data);
+  if (stop) {
+    WCHAR *stopped_err = local_stopped_write(j->data);
+    if (stopped_err) return stopped_err;
+  }
   if (!strcmp(j->verb, "restart")) {
     local_held launcher = local_launcher(j->data);
     if (launcher.h) local_end_held(&launcher, 1);

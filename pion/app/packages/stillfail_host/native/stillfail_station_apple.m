@@ -5,11 +5,15 @@
 #include <TargetConditionals.h>
 #if !TARGET_OS_IPHONE
 #import <Cocoa/Cocoa.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <pwd.h>
 #include <signal.h>
 #include <libproc.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
+#include <unistd.h>
 #include "post_api.h"
 #include "mini_json.h"
 #include "station_calls_utf8.h"  // the UTF-8 calls handed to the host
@@ -502,17 +506,32 @@ static NSString *local_uninstall(NSString *data, station_target t) {
 }
 
 // Remember a person's stop (<data>/stopped) so background auto-update self-heal leaves the station stopped until
-// they start, restart, or open it again. Only written when <data> exists as a directory (as `uninstalled`).
-static void local_stopped_write(NSString *data) {
-  NSFileManager *fm = NSFileManager.defaultManager;
-  BOOL isDir = NO;
-  if ([fm fileExistsAtPath:data isDirectory:&isDir] && isDir) {
-    [fm createFileAtPath:[data stringByAppendingPathComponent:@"stopped"] contents:[NSData data] attributes:nil];
+// they start, restart, or open it again. Follows a moved <data> symlink, never follows a symlink named `stopped`,
+// and never recursively removes a directory named `stopped`. Returns nil on success (or absent/non-dir <data>).
+static NSString *local_stopped_write(NSString *data) {
+  const char *dir = data.fileSystemRepresentation;
+  if (!dir || !*dir) return @"stopped: invalid path";
+  struct stat st;
+  if (stat(dir, &st) != 0) {
+    if (errno == ENOENT || errno == ENOTDIR) return nil;
+    return [NSString stringWithFormat:@"stopped: %s", strerror(errno)];
   }
+  if (!S_ISDIR(st.st_mode)) return nil;
+  const char *path = [data stringByAppendingPathComponent:@"stopped"].fileSystemRepresentation;
+  if (!path || !*path) return @"stopped: invalid path";
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) return [NSString stringWithFormat:@"stopped: %s", strerror(errno)];
+  if (close(fd) != 0) return [NSString stringWithFormat:@"stopped: %s", strerror(errno)];
+  return nil;
 }
 
-static void local_stopped_clear(NSString *data) {
-  [NSFileManager.defaultManager removeItemAtPath:[data stringByAppendingPathComponent:@"stopped"] error:nil];
+static NSString *local_stopped_clear(NSString *data) {
+  const char *path = [data stringByAppendingPathComponent:@"stopped"].fileSystemRepresentation;
+  if (!path || !*path) return @"stopped: invalid path";
+  if (unlink(path) != 0 && errno != ENOENT && errno != ENOTDIR) {
+    return [NSString stringWithFormat:@"stopped: %s", strerror(errno)];
+  }
+  return nil;
 }
 
 // The service started (or, `again`, restarted): nil when it did, else why not.
@@ -521,7 +540,8 @@ static NSString *local_service_start(NSString *data, NSString *service, BOOL aga
   NSString *service_target = [NSString stringWithFormat:@"%@/%@", domain, service];
   // started again: no longer taken away or stopped, and enabled (stopped here, it was disabled)
   [NSFileManager.defaultManager removeItemAtPath:[data stringByAppendingPathComponent:@"uninstalled"] error:nil];
-  local_stopped_clear(data);
+  NSString *stopped_err = local_stopped_clear(data);
+  if (stopped_err) return stopped_err;
   local_launchctl(@[ @"enable", service_target ]);
   if (!local_launchctl(again ? @[ @"kickstart", @"-k", service_target ] : @[ @"kickstart", service_target ])) return nil;
   // not loaded (stopped here, or never since login): loaded, which starts it (RunAtLoad)
@@ -541,7 +561,8 @@ static NSString *local_open(NSString *data, NSString *service) {
   const char *dir = data.fileSystemRepresentation;
   NSString *version = nil;
   station_own_watch(dir, local_own_changed);
-  local_stopped_clear(data);
+  NSString *stopped_err = local_stopped_clear(data);
+  if (stopped_err) return stopped_err;
   pid_t up = local_pid(data, &version);
   if (up != 0 && station_own_door_or_end(dir, 5000, up) >= 0) return nil;
   if (service) {
@@ -681,19 +702,21 @@ static void sf_station_act(NSString *a) {
       NSString *service_target = [NSString stringWithFormat:@"%@/%@", domain, service];
       if ([a isEqualToString:@"stop"]) {
         // for good: disabled, launchd starts it at no next login (RunAtLoad) until it is started from here again
-        local_stopped_write(data);
-        local_launchctl(@[ @"disable", service_target ]);
-        failed = local_launchctl(@[ @"bootout", service_target ]);
-        // (not loaded, nothing running: stopped already)
-        if (failed && pid == 0) failed = nil;
+        failed = local_stopped_write(data);
+        if (!failed) {
+          local_launchctl(@[ @"disable", service_target ]);
+          failed = local_launchctl(@[ @"bootout", service_target ]);
+          // (not loaded, nothing running: stopped already)
+          if (failed && pid == 0) failed = nil;
+        }
       } else {
         failed = local_service_start(data, service, [a isEqualToString:@"restart"]);
       }
     } else if (pid != 0) {
       // started by hand (`stillfail start`): only stopped from here, it has nothing to start it again
       if ([a isEqualToString:@"stop"]) {
-        local_stopped_write(data);
-        if (kill(pid, SIGTERM) != 0) failed = [NSString stringWithUTF8String:strerror(errno)];
+        failed = local_stopped_write(data);
+        if (!failed && kill(pid, SIGTERM) != 0) failed = [NSString stringWithUTF8String:strerror(errno)];
       } else {
         failed = @"byHand";
       }

@@ -246,55 +246,177 @@ static void stopped(void) {
   ended("a runner that has another's pid", other.hProcess, 0);
   ended("a program that has a runner's pid", plain.hProcess, 0);
   over(&other), over(&plain), over(&another);
-  local_stopped_clear(data);
+  WCHAR *clear_err = local_stopped_clear(data);
+  if (clear_err) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: clear after stopped failed: %ls\n", clear_err);
+    free(clear_err);
+  }
 }
 
 static int sentinel_is_empty(const WCHAR *data) {
   WCHAR path[MAX_PATH * 2];
-  _snwprintf(path, MAX_PATH * 2, L"%ls\\stopped", data);
-  path[MAX_PATH * 2 - 1] = 0;
+  if (!local_stopped_path(data, path, MAX_PATH * 2)) return 0;
   HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                         FILE_ATTRIBUTE_NORMAL, NULL);
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
   LARGE_INTEGER size;
-  int ok = h != INVALID_HANDLE_VALUE && GetFileSizeEx(h, &size) && size.QuadPart == 0;
+  BY_HANDLE_FILE_INFORMATION info;
+  int ok = h != INVALID_HANDLE_VALUE && GetFileInformationByHandle(h, &info) &&
+           !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+           GetFileSizeEx(h, &size) && size.QuadPart == 0;
   if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
   return ok;
 }
 
+static void expect_err(const char *what, WCHAR *err) {
+  if (err) {
+    free(err);
+    return;
+  }
+  bad = 1;
+  printf("stillfail_station_win_test: FAIL: expected error: %s\n", what);
+}
+
+static void expect_ok(const char *what, WCHAR *err) {
+  if (!err) return;
+  bad = 1;
+  printf("stillfail_station_win_test: FAIL: %s: %ls\n", what, err);
+  free(err);
+}
+
 // Stopping writes an empty <data>\stopped sentinel before running the stop command (or ending the launcher), only when
-// <data> exists as a directory; clearing deletes it and tolerates a missing file.
+// <data> exists as a directory; clearing deletes it non-recursively and tolerates a missing file.
 static void stopped_sentinel(void) {
-  WCHAR data[MAX_PATH], missing[MAX_PATH], file_path[MAX_PATH], cmd[MAX_PATH * 3];
+  WCHAR data[MAX_PATH], missing[MAX_PATH], file_path[MAX_PATH], cmd[MAX_PATH * 3], stopped_dir[MAX_PATH * 2],
+      keep_path[MAX_PATH * 2], ran_path[MAX_PATH * 2];
+  int n;
   profile();
-  _snwprintf(missing, MAX_PATH, L"%ls\\.missing", home);
-  local_stopped_write(missing);
+  n = _snwprintf(missing, MAX_PATH, L"%ls\\.missing", home);
+  if (n < 0 || n >= MAX_PATH) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: missing path truncated\n");
+    return;
+  }
+  expect_ok("write missing dir is no-op", local_stopped_write(missing));
   if (GetFileAttributesW(missing) != INVALID_FILE_ATTRIBUTES) {
     bad = 1;
     printf("stillfail_station_win_test: FAIL: stopped sentinel created missing data dir\n");
   }
-  local_stopped_clear(missing);
+  expect_ok("clear missing dir is no-op", local_stopped_clear(missing));
 
-  _snwprintf(file_path, MAX_PATH, L"%ls\\.file", home);
+  n = _snwprintf(file_path, MAX_PATH, L"%ls\\.file", home);
+  if (n < 0 || n >= MAX_PATH) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: file_path truncated\n");
+    return;
+  }
   HANDLE f = CreateFileW(file_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (f == INVALID_HANDLE_VALUE) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: could not create regular file data path\n");
+    return;
+  }
+  DWORD wrote = 0;
+  WriteFile(f, "x", 1, &wrote, NULL);
+  CloseHandle(f);
+  expect_ok("write regular file data path is no-op", local_stopped_write(file_path));
+  f = CreateFileW(file_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  char ch = 0;
+  DWORD got = 0;
+  int same = f != INVALID_HANDLE_VALUE && ReadFile(f, &ch, 1, &got, NULL) && got == 1 && ch == 'x';
   if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-  local_stopped_write(file_path);
+  if (!same) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: regular file data path changed\n");
+  }
+  expect_ok("clear regular file data path is no-op", local_stopped_clear(file_path));
   DeleteFileW(file_path);
 
   dir(L".monoid\\run");
-  _snwprintf(data, MAX_PATH, L"%ls\\.monoid", home);
+  n = _snwprintf(data, MAX_PATH, L"%ls\\.monoid", home);
+  if (n < 0 || n >= MAX_PATH) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: data path truncated\n");
+    return;
+  }
   // Prove the sentinel exists on disk before the stop command runs.
-  _snwprintf(cmd, MAX_PATH * 3, L"cmd.exe /c if not exist \"%ls\\stopped\" exit 9", data);
+  n = _snwprintf(cmd, MAX_PATH * 3, L"cmd.exe /c if not exist \"%ls\\stopped\" exit 9", data);
+  if (n < 0 || n >= MAX_PATH * 3) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: cmd path truncated\n");
+    return;
+  }
   acted("stop", data, cmd);
   if (!sentinel_is_empty(data)) {
     bad = 1;
     printf("stillfail_station_win_test: FAIL: stop did not write empty stopped sentinel\n");
   }
-  local_stopped_clear(data);
+  // Stale non-empty sentinel is truncated to empty on stop.
+  if (local_stopped_path(data, stopped_dir, MAX_PATH * 2)) {
+    f = CreateFileW(stopped_dir, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+      WriteFile(f, "stale", 5, &wrote, NULL);
+      CloseHandle(f);
+    }
+  }
+  acted("stop", data, cmd);
+  if (!sentinel_is_empty(data)) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: stop did not truncate existing stopped sentinel\n");
+  }
+  expect_ok("clear existing stopped sentinel", local_stopped_clear(data));
   if (local_has(data, L"stopped")) {
     bad = 1;
     printf("stillfail_station_win_test: FAIL: local_stopped_clear did not remove stopped sentinel\n");
   }
-  local_stopped_clear(data);
+  expect_ok("clear absent stopped sentinel", local_stopped_clear(data));
+
+  // If <data>\stopped is a directory, both write and clear fail without deleting it, and stop does not run command.
+  if (!local_stopped_path(data, stopped_dir, MAX_PATH * 2) || !CreateDirectoryW(stopped_dir, NULL)) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: could not create stopped dir\n");
+    return;
+  }
+  n = _snwprintf(keep_path, MAX_PATH * 2, L"%ls\\keep", stopped_dir);
+  if (n < 0 || n >= MAX_PATH * 2) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: keep_path truncated\n");
+    return;
+  }
+  f = CreateFileW(keep_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+  expect_err("write refuses directory sentinel", local_stopped_write(data));
+  expect_err("clear refuses directory sentinel", local_stopped_clear(data));
+  if (GetFileAttributesW(keep_path) == INVALID_FILE_ATTRIBUTES) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: clear deleted directory sentinel contents\n");
+  }
+  n = _snwprintf(ran_path, MAX_PATH * 2, L"%ls\\ran", data);
+  if (n < 0 || n >= MAX_PATH * 2) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: ran_path truncated\n");
+    return;
+  }
+  n = _snwprintf(cmd, MAX_PATH * 3, L"cmd.exe /c echo bad > \"%ls\"", ran_path);
+  if (n < 0 || n >= MAX_PATH * 3) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: ran cmd truncated\n");
+    return;
+  }
+  local_job j;
+  memset(&j, 0, sizeof j);
+  strcpy(j.verb, "stop");
+  j.data = data;
+  j.command = cmd;
+  j.channel = L"";
+  expect_err("local_act stop fails when sentinel is directory", local_act(&j));
+  if (GetFileAttributesW(ran_path) != INVALID_FILE_ATTRIBUTES) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: stop ran command despite sentinel write failure\n");
+    DeleteFileW(ran_path);
+  }
+  DeleteFileW(keep_path);
+  RemoveDirectoryW(stopped_dir);
 }
 
 // one with no door any more as it is first watched (it was closing as the app opened): its end is told
