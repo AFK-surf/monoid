@@ -1529,6 +1529,38 @@ function PutBack([string]$why) {
   }
 }
 
+function Test-AutoHealTaskDisabled {
+  if (-not $runId -or -not $forceRestart) { return $false }
+  try {
+    $t = Get-ScheduledTask -TaskPath '\\' -TaskName $task -ErrorAction SilentlyContinue
+    if (-not $t) { return $false }
+    $dn = $data.Replace('/', '\\').TrimEnd('\\')
+    $an = $app.Replace('/', '\\').TrimEnd('\\')
+    $hasPath = {
+      param([string]$hay, [string]$target)
+      if (-not $hay -or -not $target) { return $false }
+      $esc = [regex]::Escape($target)
+      return ($hay -imatch ('"' + $esc + '(\\\\|"|$)')) -or ($hay -imatch ('(^|[\\s=])' + $esc + '(\\\\|\\s+--|$)'))
+    }
+    $owned = $false
+    foreach ($ac in @($t.Actions)) {
+      $wd = ([string]$ac.WorkingDirectory).Replace('/', '\\').TrimEnd('\\')
+      $ex = ([string]$ac.Execute).Replace('/', '\\')
+      $ar = ([string]$ac.Arguments).Replace('/', '\\')
+      if (($dn -and $wd -and $wd.Equals($dn, [StringComparison]::OrdinalIgnoreCase)) -or
+          ($an -and $ex -and ($ex.Equals($an, [StringComparison]::OrdinalIgnoreCase) -or $ex.StartsWith($an + '\\', [StringComparison]::OrdinalIgnoreCase))) -or
+          (& $hasPath $ar $dn) -or
+          (& $hasPath $ar $an)) {
+        $owned = $true
+        break
+      }
+    }
+    return [bool]($owned -and (([string]$t.State -eq 'Disabled') -or ($t.Settings -and $t.Settings.Enabled -eq $false)))
+  } catch {
+    return $false
+  }
+}
+
 function RollbackRestart([string]$why) {
   if (($swap.aside -and (Test-Path -LiteralPath $swap.aside)) -or $stoppedPrev) {
     if ($haveTask -or $registeredNewTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
@@ -1537,6 +1569,11 @@ function RollbackRestart([string]$why) {
       Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
     }
     PutBack $why
+    if (Test-AutoHealTaskDisabled) {
+      Say ('Scheduled task "' + $task + '" is explicitly disabled; restored previous release and skipping restart.')
+      $tells.end = 'done'
+      exit 0
+    }
     $restartErr = $null
     $restarted = $false
     if ($prevTaskXml) {
@@ -1742,30 +1779,10 @@ try {
 # over runs on as its task started it.
 $byTask = $true
 if (-not $handed) {
-  if ($runId -and $forceRestart -and $haveTask) {
-    $existingTask = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
-    if ($existingTask) {
-      $dn = $data.TrimEnd('\\', '/')
-      $an = $app.TrimEnd('\\', '/')
-      $taskOwned = $false
-      foreach ($ac in @($existingTask.Actions)) {
-        $wd = ([string]$ac.WorkingDirectory).TrimEnd('\\', '/')
-        $ex = [string]$ac.Execute
-        $ar = [string]$ac.Arguments
-        if (($dn -and $wd -and $wd.Equals($dn, [StringComparison]::OrdinalIgnoreCase)) -or
-            ($dn -and [regex]::IsMatch($ar, [regex]::Escape($dn) + '(?=[\\\\/"''\\s]|$)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)) -or
-            ($an -and [regex]::IsMatch($ar, [regex]::Escape($an) + '(?=[\\\\/"''\\s]|$)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)) -or
-            ($an -and $ex -and $ex.StartsWith($an + '\\', [StringComparison]::OrdinalIgnoreCase))) {
-          $taskOwned = $true
-          break
-        }
-      }
-      if ($taskOwned -and (([string]$existingTask.State -eq 'Disabled') -or ($existingTask.Settings -and $existingTask.Settings.Enabled -eq $false))) {
-        Say ('Scheduled task "' + $task + '" is explicitly disabled; skipping restart.')
-        $tells.end = 'done'
-        exit 0
-      }
-    }
+  if (Test-AutoHealTaskDisabled) {
+    Say ('Scheduled task "' + $task + '" is explicitly disabled; skipping restart.')
+    $tells.end = 'done'
+    exit 0
   }
   $startedProc = $null
   $usedTask = $false

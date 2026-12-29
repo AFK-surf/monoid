@@ -949,6 +949,17 @@ fn remove_run_fallback_records(run_dir : String, run_id : String, is_win : Bool)
     if updater_sys::path_kind(fb_path) != updater_sys::PathKind::File {
       continue
     }
+    if is_shared {
+      // Peek shared `update.fallback.json` before renaming so foreign consumers never observe a
+      // transient missing file while another run owns it (aligned with `updates_station_native.pion`).
+      match updater_sys::read_file_text(fb_path) {
+        Some(peek_text) => match json_string_run_field(peek_text) {
+          Some(r) if r == run_id => ()
+          _ => continue
+        }
+        None => continue
+      }
+    }
     let rand = updater_sys::random_hex(4)
     let suffix = if rand.length() > 0 { rand } else { updater_sys::pid().to_string() }
     let claim_path = fb_path + ".claim-" + updater_sys::wall_unix().to_string() + "-" + suffix
@@ -1123,6 +1134,49 @@ fn parse_launchd_plist_owned_label(text : String, data : String) -> String {
   label
 }
 
+fn is_launchd_station_plist_name(name : String) -> Bool {
+  name == "fail.still.station.plist" ||
+  name == "fail.still.plist" ||
+  name == "build.monoid.station.plist" ||
+  name == "build.monoid.plist" ||
+  name == "surf.comma.station.plist" ||
+  name == "surf.comma.plist" ||
+  name == "org.3720.ember.station.plist"
+}
+
+fn find_owned_launchd_station_labels(entries : Array[(String, String)], data : String) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<entries.length() {
+    let name = entries[i].0
+    let text = entries[i].1
+    if !is_launchd_station_plist_name(name) {
+      continue
+    }
+    let label = parse_launchd_plist_owned_label(text, data)
+    if label.length() > 0 && !label.ends_with(".rescue") {
+      out.push(label)
+    }
+  }
+  out
+}
+
+fn is_launchd_station_disabled(
+  entries : Array[(String, String)],
+  data : String,
+  print_disabled_out : String,
+) -> Bool {
+  let owned = find_owned_launchd_station_labels(entries, data)
+  if owned.length() == 0 {
+    return false
+  }
+  for i in 0..<owned.length() {
+    if !parse_launchd_disabled_output(print_disabled_out, owned[i]) {
+      return false
+    }
+  }
+  true
+}
+
 fn parse_launchd_disabled_output(raw : String, label : String) -> Bool {
   if label.length() == 0 {
     return false
@@ -1149,17 +1203,22 @@ fn is_service_explicitly_disabled(data : String, app : String, is_win : Bool, ps
   if is_win {
     let (task, _, _) = read_windows_task_config(data)
     let ps_cmd =
-    "$t = Get-ScheduledTask -TaskName " + ps_quote(task) + " -ErrorAction SilentlyContinue; " +
+    "$t = Get-ScheduledTask -TaskPath '\\' -TaskName " + ps_quote(task) + " -ErrorAction SilentlyContinue; " +
     "if (-not $t) { exit 0 }; " +
-    "$dn = " + ps_quote(data) + ".TrimEnd('\\', '/'); $an = " + ps_quote(app) + ".TrimEnd('\\', '/'); " +
+    "$dn = " + ps_quote(data) + ".Replace('/', '\\').TrimEnd('\\'); " +
+    "$an = " + ps_quote(app) + ".Replace('/', '\\').TrimEnd('\\'); " +
+    "$hasPath = { param([string]$hay, [string]$target) " +
+    "if (-not $hay -or -not $target) { return $false }; " +
+    "$esc = [regex]::Escape($target); " +
+    "return ($hay -imatch ('\"' + $esc + '(\\\\|\"|$)')) -or ($hay -imatch ('(^|[\\s=])' + $esc + '(\\\\|\\s+--|$)')) }; " +
     "$owned = $false; " +
     "foreach ($ac in @($t.Actions)) { " +
-    "$wd = ([string]$ac.WorkingDirectory).TrimEnd('\\', '/'); " +
-    "$ex = [string]$ac.Execute; $ar = [string]$ac.Arguments; " +
+    "$wd = ([string]$ac.WorkingDirectory).Replace('/', '\\').TrimEnd('\\'); " +
+    "$ex = ([string]$ac.Execute).Replace('/', '\\'); " +
+    "$ar = ([string]$ac.Arguments).Replace('/', '\\'); " +
     "if (($dn -and $wd -and $wd.Equals($dn, [StringComparison]::OrdinalIgnoreCase)) -or " +
-    "($dn -and [regex]::IsMatch($ar, [regex]::Escape($dn) + '(?=[\\\\/\"''\\s]|$)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)) -or " +
-    "($an -and [regex]::IsMatch($ar, [regex]::Escape($an) + '(?=[\\\\/\"''\\s]|$)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)) -or " +
-    "($an -and $ex -and $ex.StartsWith($an + '\\', [StringComparison]::OrdinalIgnoreCase))) " +
+    "($an -and $ex -and ($ex.Equals($an, [StringComparison]::OrdinalIgnoreCase) -or $ex.StartsWith($an + '\\', [StringComparison]::OrdinalIgnoreCase))) -or " +
+    "(& $hasPath $ar $dn) -or (& $hasPath $ar $an)) " +
     "{ $owned = $true; break } }; " +
     "if ($owned -and (([string]$t.State -eq 'Disabled') -or ($t.Settings -and $t.Settings.Enabled -eq $false))) { 'disabled' }"
     return match updater_sys::run_capture(
@@ -1181,24 +1240,19 @@ fn is_service_explicitly_disabled(data : String, app : String, is_win : Bool, ps
     if !updater_sys::is_dir(dir) {
       return false
     }
-    let owned_labels : Array[String] = []
+    let plist_entries : Array[(String, String)] = []
     let entries = updater_sys::list_entries(dir)
     for i in 0..<entries.length() {
       let name = entries[i]
-      if !name.ends_with(".plist") {
+      if !is_launchd_station_plist_name(name) {
         continue
       }
       match updater_sys::read_file_text(join_path(dir, name)) {
-        Some(text) => {
-          let label = parse_launchd_plist_owned_label(text, data)
-          if label.length() > 0 {
-            owned_labels.push(label)
-          }
-        }
+        Some(text) => plist_entries.push((name, text))
         None => ()
       }
     }
-    if owned_labels.length() == 0 {
+    if find_owned_launchd_station_labels(plist_entries, data).length() == 0 {
       return false
     }
     let uid = match updater_sys::run_capture(
@@ -1220,12 +1274,7 @@ fn is_service_explicitly_disabled(data : String, app : String, is_win : Bool, ps
       Ok(cap) if cap.exit_code == 0 => cap.output.to_string()
       _ => return false
     }
-    for i in 0..<owned_labels.length() {
-      if !parse_launchd_disabled_output(out, owned_labels[i]) {
-        return false
-      }
-    }
-    return true
+    return is_launchd_station_disabled(plist_entries, data, out)
   }
   let config_base = {
     let xdg = env_nonempty("XDG_CONFIG_HOME")

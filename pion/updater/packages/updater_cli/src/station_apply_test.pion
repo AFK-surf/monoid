@@ -320,6 +320,25 @@ test "service disabled detection helpers are exact and fail open" {
   debug_assert(!parse_launchd_disabled_output("\t\"fail.still.station\" => enabled\n", "fail.still.station"), "launchd enabled")
   debug_assert(!parse_launchd_disabled_output("", "fail.still.station"), "launchd empty fails open")
 
+  // Dual plist (station + rescue sharing STILLFAIL_DATA): rescue state never affects station decision.
+  let rescue_plist = "<plist><dict><key>Label</key><string>fail.still.rescue</string><key>EnvironmentVariables</key><dict><key>STILLFAIL_DATA</key><string>/Users/a&amp;b/.stillfail</string></dict></dict></plist>"
+  let dual = [
+    ("fail.still.station.plist", plist),
+    ("fail.still.rescue.plist", rescue_plist),
+  ]
+  debug_assert(
+    is_launchd_station_disabled(dual, "/Users/a&b/.stillfail", "\"fail.still.station\" => disabled\n\"fail.still.rescue\" => enabled\n"),
+    "station disabled with rescue enabled counts as disabled",
+  )
+  debug_assert(
+    !is_launchd_station_disabled(dual, "/Users/a&b/.stillfail", "\"fail.still.station\" => enabled\n\"fail.still.rescue\" => disabled\n"),
+    "only rescue disabled does not count as station disabled",
+  )
+  debug_assert(
+    !is_launchd_station_disabled([("fail.still.rescue.plist", rescue_plist)], "/Users/a&b/.stillfail", "\"fail.still.rescue\" => disabled\n"),
+    "rescue-only plist ignored",
+  )
+
   debug_assert(parse_windows_task_disabled_output("disabled\r\n"), "win disabled")
   debug_assert(!parse_windows_task_disabled_output("enabled\r\n"), "win enabled")
   debug_assert(!parse_windows_task_disabled_output(""), "win empty fails open")

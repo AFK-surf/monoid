@@ -3165,7 +3165,7 @@ EOF
         make_station_tar "$T23GA/src" "$T23GA/release.tar" "0.1.101"
         SHA2GA="$(sa_sha256 "$T23GA/release.tar")"
         printf '{"run":"1040","at":1040}\n' > "$T23GA/data/run/update.started"
-        printf '#!/bin/sh\necho healed-enabled > "%s/healed"\n' "$T23GA" > "$T23GA/fallback.sh"
+        printf '#!/bin/sh\necho healed-enabled >> "%s/healed.count"\n' "$T23GA" > "$T23GA/fallback.sh"
         chmod +x "$T23GA/fallback.sh"
         cat > "$T23GA/data/run/update.fallback.1040.json" <<EOF
 {"script":"$T23GA/fallback.sh","given":[],"version":"0.1.101","at":1040,"run":"1040"}
@@ -3204,7 +3204,9 @@ EOF
         [ "$rc2ga" = "0" ] || { echo "FAIL 4n-2g(A): expected rc=0, got $rc2ga" >&2; cat "$T23GA/data/run/update.log" >&2 || true; exit 1; }
         grep -qF "SIGUSR2 failed for pid $DEAD_PID" "$T23GA/data/run/update.log"
         grep -qF "systemctl --user is-enabled stillfail-station.service" "$T23GA/systemctl.log"
-        wait_file_eq "$T23GA/healed" "healed-enabled" 40 0.05
+        wait_file_eq "$T23GA/healed.count" "healed-enabled" 40 0.05
+        sleep 0.15
+        [ "$(wc -l < "$T23GA/healed.count" | tr -d ' ')" = "1" ] || { echo "FAIL 4n-2g(A): expected exactly 1 self-heal, got $(cat "$T23GA/healed.count")" >&2; exit 1; }
         wait_file_eq "$T23GA/data/run/update.exit" "0" 60 0.05
         wait_file_eq "$T23GA/data/run/update.exit.1040" "0" 40 0.05
         [ "$(cat "$T23GA/data/app/VERSION")" = "0.1.101" ]
