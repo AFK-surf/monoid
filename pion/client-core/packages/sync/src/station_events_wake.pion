@@ -505,10 +505,9 @@ fn StationEvents::sse_applied(self : StationEvents, evs : Array[ParsedSseEvent],
 
 /// Wire-level compatibility wrapper over `prepare_sse_chunk_parsed` for tests inspecting `Array[wire::Event]`.
 fn StationEvents::prepare_sse_chunk(self : StationEvents, raw_evs : Array[wire::Event]) -> Array[wire::Event] {
-  let parsed = self.prepare_sse_chunk_parsed(raw_evs)
   let out : Array[wire::Event] = []
-  for i in 0..<parsed.length() {
-    out.push(parsed_sse_event_to_wire(parsed[i]))
+  for item in self.prepare_sse_chunk_parsed(raw_evs) {
+    out.push(parsed_sse_event_to_wire(item))
   }
   out
 }
@@ -1106,6 +1105,13 @@ fn StationEvents::wait_or_wake_k(
 ///   when an earlier `event: lock` in the SAME chunk bumped `authGen`), subsequent data events
 ///   are dropped with 0 SQLite writes and without advancing `last_event_id`, returning `Ok(false)`
 ///   so the stream immediately reconnects with a fresh `WorkspaceCapability`.
+fn StationEvents::cap_is_stale(self : StationEvents, stream_cap : Option[WorkspaceCapability]) -> Bool {
+  match (self.auth, stream_cap) {
+    (Some(tracker), Some(cap)) => !cap.is_valid(tracker)
+    _ => false
+  }
+}
+
 fn StationEvents::process_sse_chunk_with_cap_parsed(
   self : StationEvents,
   evs : Array[ParsedSseEvent],
@@ -1114,24 +1120,7 @@ fn StationEvents::process_sse_chunk_with_cap_parsed(
   already_coalesced : Bool = false,
 ) -> Result[Bool, String] {
   let is_stale = fn() -> Bool {
-    if !self.is_admitted_for_current_auth() {
-      return true
-    }
-    if expected_link_uid != 0 && self.current_serving_link_uid() != expected_link_uid {
-      return true
-    }
-    match (self.auth, stream_cap) {
-      (Some(tracker), Some(cap)) => !cap.is_valid(tracker)
-      _ => false
-    }
-  }
-  let has_meaningful_data = fn(seg : Array[ParsedSseEvent]) -> Bool {
-    for i in 0..<seg.length() {
-      if seg[i].ev.data.length() > 0 || seg[i].payload.is_some() || seg[i].ev.id.is_some() {
-        return true
-      }
-    }
-    false
+    !self.is_admitted_for_current_auth() || (expected_link_uid != 0 && self.current_serving_link_uid() != expected_link_uid) || self.cap_is_stale(stream_cap)
   }
   let segment : Array[ParsedSseEvent] = []
   let mut need_reconnect = false
@@ -1140,33 +1129,34 @@ fn StationEvents::process_sse_chunk_with_cap_parsed(
       return Ok(())
     }
     if need_reconnect || is_stale() {
-      if has_meaningful_data(segment) {
-        need_reconnect = true
+      if !need_reconnect {
+        for item in segment {
+          if item.ev.data.length() > 0 || item.payload.is_some() || item.ev.id.is_some() {
+            need_reconnect = true
+            break
+          }
+        }
       }
       segment.clear()
       return Ok(())
     }
-    match self.apply_sse_batch_parsed(segment, already_coalesced=already_coalesced) {
+    let res = self.apply_sse_batch_parsed(segment, already_coalesced=already_coalesced)
+    segment.clear()
+    match res {
       sql::SqlResult::Ok(_) => {
         self.woke.sql_replay_wait_ms = 0
-        segment.clear()
         Ok(())
       }
       sql::SqlResult::Err(e) => {
         self.woke.sql_failed_in_stream = true
-        segment.clear()
         Err(e.to_string())
       }
     }
   }
-  for i in 0..<evs.length() {
-    let item = evs[i]
+  for item in evs {
     let ev = item.ev
     if ev.name == "lock" {
-      match flush_segment() {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      if flush_segment() is Err(e) { return Err(e) }
       // A lock control frame queues its own read. Keep the in-run cursor, with its durable checkpoint left to a
       // normal batch, and never move past a data segment the old capability could not commit.
       if !need_reconnect && !is_stale() {
@@ -1179,11 +1169,7 @@ fn StationEvents::process_sse_chunk_with_cap_parsed(
         }
       }
       self.dispatch_lock_sse_event(ev)
-    } else if need_reconnect {
-      if ev.data.length() > 0 || item.payload.is_some() || ev.id.is_some() {
-        need_reconnect = true
-      }
-    } else {
+    } else if !need_reconnect {
       segment.push(item)
     }
   }
@@ -1201,8 +1187,8 @@ fn StationEvents::process_sse_chunk_with_cap(
   already_coalesced : Bool = false,
 ) -> Result[Bool, String] {
   let parsed : Array[ParsedSseEvent] = []
-  for i in 0..<evs.length() {
-    parsed.push(ParsedSseEvent::{ ev: evs[i], payload: None })
+  for ev in evs {
+    parsed.push(ParsedSseEvent::{ ev, payload: None })
   }
   self.process_sse_chunk_with_cap_parsed(parsed, stream_cap, expected_link_uid=expected_link_uid, already_coalesced=already_coalesced)
 }
@@ -1226,12 +1212,15 @@ fn StationEvents::drain_sse_burst_k(
   pre_deferred : Bool = false,
 ) -> Unit {
   let clear = fn() -> Unit { pending_evs.clear(); pending_head[0] = 0; burst_draining[0] = false }
-  if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
+  let is_live = fn() -> Bool {
+    !aborted[0] && !self.stopped && self.stream_epoch == my_epoch && self.current_account_epoch() == stream_account_epoch
+  }
+  if !is_live() {
     clear()
     k(effect::Exit::Succeeded(()))
     return
   }
-  if pending_evs.length() - pending_head[0] <= 0 {
+  if pending_head[0] >= pending_evs.length() {
     clear()
     on_drained()
     k(effect::Exit::Succeeded(()))
@@ -1275,7 +1264,24 @@ fn StationEvents::drain_sse_burst_k(
           burst_told[0] += take
           on_slice()
         }
-        Ok(false) | Err(_) => {
+        res => {
+          // Only authGen rotation (still admitted, same link/epoch/account) dispatches trailing `lock` frames;
+          // SQL errors, revoked admission, link swaps, stop, and epoch changes stop immediately.
+          let can_stale_lock = fn() -> Bool {
+            is_live() && self.is_admitted_for_current_auth() && (expected_uid == 0 || self.current_serving_link_uid() == expected_uid) && self.cap_is_stale(stream_cap)
+          }
+          if res is Ok(false) && can_stale_lock() {
+            let end = pending_evs.length()
+            let mut i = pending_head[0]
+            let mut dispatched = 0
+            while i < end && i < pending_evs.length() && dispatched < limit && can_stale_lock() {
+              if pending_evs[i].ev.name == "lock" {
+                self.dispatch_lock_sse_event(pending_evs[i].ev)
+                dispatched += 1
+              }
+              i += 1
+            }
+          }
           clear()
           on_abort()
           k(effect::Exit::Succeeded(()))
@@ -1292,12 +1298,18 @@ fn StationEvents::drain_sse_burst_k(
   if pending_head[0] < pending_evs.length() && (yielded_early || processed >= limit || cut) {
     if pending_head[0] >= 64 && pending_head[0] * 2 >= pending_evs.length() {
       let tail : Array[ParsedSseEvent] = []
-      for i in pending_head[0]..<pending_evs.length() { tail.push(pending_evs[i]) }
+      for i in pending_head[0]..<pending_evs.length() {
+        tail.push(pending_evs[i])
+      }
       pending_evs.clear()
-      for item in tail { pending_evs.push(item) }
+      for item in tail {
+        pending_evs.push(item)
+      }
       pending_head[0] = 0
     }
-    if pending_evs.length() > self.woke.burst_max_queue_len { self.woke.burst_max_queue_len = pending_evs.length() }
+    if pending_evs.length() > self.woke.burst_max_queue_len {
+      self.woke.burst_max_queue_len = pending_evs.length()
+    }
     if processed > 0 {
       match self.woke.on_burst_yield {
         Some(cb) => cb(burst_told[0], store::heard_read(self.db, self.workspace, self.heard_address()))

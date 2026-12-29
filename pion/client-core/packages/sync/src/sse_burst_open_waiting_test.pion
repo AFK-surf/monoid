@@ -25,6 +25,8 @@ fn sbw_make_ev(
   tracker : Option[AuthGenTracker] = None,
   note_apply_kind : Option[(String, Int64, Int64) -> Unit] = None,
   entry_writes : Array[Int] = [0],
+  paths : Array[String] = [],
+  fail_sql : Array[Bool] = [false],
 ) -> (StationEvents, sql::Sql) {
   let sim = SimAccountDb::new(rt)
   let sh = shell::Shell::stood_in(
@@ -34,6 +36,9 @@ fn sbw_make_ev(
       if op == "sql.run" {
         match base_codec::json_get(args, "sql") {
           Some(base_codec::Json::Str(s)) => {
+            if fail_sql[0] && s.contains("INTO entry ") {
+              return shell::AskResult::Err(shell::ShellError::{ message: "disk full" })
+            }
             if s.contains("INTO station ") { ov_writes[0] += 1 }
             if s.contains("INTO entry ") { entry_writes[0] += 1 }
           }
@@ -51,7 +56,8 @@ fn sbw_make_ev(
   let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
   let tr = StationTransport::{
     request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
-    stream_k: fn(_p, _h, on_chunk, k) -> Unit {
+    stream_k: fn(p, _h, on_chunk, k) -> Unit {
+      paths.push(p)
       stream_on_chunk[0] = Some(on_chunk)
       stream_on_done[0] = Some(k)
     },
@@ -289,6 +295,7 @@ test "sse_burst_open_waiting [5]: stop, authGen rotation, and EOF during pre_def
   ev_c.start(rt_c)
   let _ = rt_c.run_ready()
   sbw_chunk(chunk_c)(sbw_burst(3, "c"))
+  let _ = rt_c.run_ready()
   sbw_done(done_c)(effect::Exit::Succeeded(()))
   let _ = rt_c.run_ready()
   sbw_must(entries_c[0] == 0, "EOF during pre_deferred keeps backlog queued")
@@ -297,6 +304,162 @@ test "sse_burst_open_waiting [5]: stop, authGen rotation, and EOF during pre_def
   let _ = rt_c.run_ready()
   sbw_must(entries_c[0] == 3 && ev_c.last_event_id == Some("c.3"), "EOF finished after draining backlog to c.3")
   sbw_must(store::heard_read(db_c, "ws", "ws/sbw-5c") == Some("c.3"), "heard persisted at c.3 after EOF drain")
+  ev_c.stop()
+  let _ = rt_c.run_ready()
+}
+
+test "sse_burst_open_waiting [6]: stale authGen on overview-patch slice still dispatches trailing lock and reconnects from abcdef.7" {
+  let rt = effect::Runtime::new()
+  let tracker = AuthGenTracker::new()
+  tracker.ensure_workspace("ws")
+  let notes : Array[String] = []
+  let ov_writes : Array[Int] = [0]
+  let paths : Array[String] = []
+  let lock_seen : Array[Int] = [0]
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let on_done_box : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev, db) = sbw_make_ev(rt, "sbw-6", fn() -> Bool { false }, notes, ov_writes, on_chunk_box, on_done_box, tracker=Some(tracker), paths=paths)
+  ev.set_hooks(
+    fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn() {},
+    fn(_p) { lock_seen[0] += 1 },
+  )
+  ev.start(rt)
+  let _ = rt.run_ready()
+  // Seed established stream at abcdef.7 with an initial overview.
+  sbw_chunk(on_chunk_box)("id: abcdef.7\nevent: overview\ndata: {\"counts\":{\"sessions\":1,\"running\":0}}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  sbw_must(ev.last_event_id == Some("abcdef.7"), "seeded at abcdef.7")
+  ov_writes[0] = 0
+  // Rotate authGen while still admitted, same link/epoch/account.
+  let _ = tracker.bump_workspace("ws")
+  let chunk = (
+    "id: abcdef.8\nevent: overview-patch\ndata: {\"set\":{\"counts\":{\"sessions\":2,\"running\":1}},\"del\":[]}\n\n" +
+    "id: abcdef.9\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":\"h9\"}\n\n"
+  ).to_bytes()
+  sbw_chunk(on_chunk_box)(chunk)
+  let _ = rt.run_ready()
+  sbw_must(lock_seen[0] == 1, "trailing lock must be dispatched on stale authGen, got " + lock_seen[0].to_string())
+  sbw_must(ov_writes[0] == 0, "stale overview-patch must not write SQL, got " + ov_writes[0].to_string())
+  sbw_must(ev.last_event_id == Some("abcdef.7"), "cursor must stay at abcdef.7, got " + ev.last_event_id.unwrap_or("none"))
+  sbw_must(store::heard_read(db, "ws", "ws/sbw-6") == Some("abcdef.7"), "heard must stay at abcdef.7")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  sbw_must(paths.length() >= 2 && paths[1].contains("since=abcdef.7"), "reconnect must resume from since=abcdef.7, got " + paths.join(","))
+  ev.stop()
+  let _ = rt.run_ready()
+}
+
+test "sse_burst_open_waiting [7]: authGen bump during open_waiting pre-deferral still dispatches trailing lock and reconnects from abcdef.7" {
+  let rt = effect::Runtime::new()
+  let tracker = AuthGenTracker::new()
+  tracker.ensure_workspace("ws")
+  let waiting : Array[Bool] = [false]
+  let notes : Array[String] = []
+  let ov_writes : Array[Int] = [0]
+  let entry_writes : Array[Int] = [0]
+  let paths : Array[String] = []
+  let lock_seen : Array[Int] = [0]
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let on_done_box : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev, db) = sbw_make_ev(rt, "sbw-7", fn() -> Bool { waiting[0] }, notes, ov_writes, on_chunk_box, on_done_box, tracker=Some(tracker), entry_writes=entry_writes, paths=paths)
+  ev.set_hooks(
+    fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn() {},
+    fn(_p) { lock_seen[0] += 1 },
+  )
+  ev.start(rt)
+  let _ = rt.run_ready()
+  sbw_chunk(on_chunk_box)("id: abcdef.7\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":7,\"kind\":\"msg\",\"text\":\"seed\"}]}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  sbw_must(ev.last_event_id == Some("abcdef.7"), "seeded at abcdef.7")
+  entry_writes[0] = 0
+  // t0: open_waiting=true causes pre-deferral before applying abcdef.8.
+  waiting[0] = true
+  let chunk = (
+    "id: abcdef.8\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":8,\"kind\":\"msg\",\"text\":\"stale\"}]}\n\n" +
+    "id: abcdef.9\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":\"h9\"}\n\n"
+  ).to_bytes()
+  sbw_chunk(on_chunk_box)(chunk)
+  let _ = rt.run_ready()
+  sbw_must(entry_writes[0] == 0 && lock_seen[0] == 0, "nothing applied at t0 while pre-deferred")
+  // Rotate authGen while pre-deferred (still admitted), then advance to t1.
+  let _ = tracker.bump_workspace("ws")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sbw_must(lock_seen[0] == 1, "trailing lock must be dispatched at t1 after authGen bump, got " + lock_seen[0].to_string())
+  sbw_must(entry_writes[0] == 0, "stale thread entry must not write SQL, got " + entry_writes[0].to_string())
+  sbw_must(ev.last_event_id == Some("abcdef.7"), "cursor must stay at abcdef.7, got " + ev.last_event_id.unwrap_or("none"))
+  sbw_must(store::heard_read(db, "ws", "ws/sbw-7") == Some("abcdef.7"), "heard must stay at abcdef.7")
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  sbw_must(paths.length() >= 2 && paths[1].contains("since=abcdef.7"), "reconnect must resume from since=abcdef.7, got " + paths.join(","))
+  ev.stop()
+  let _ = rt.run_ready()
+}
+
+test "sse_burst_open_waiting [8]: revoked admission, link swap, and SQL error never dispatch trailing lock" {
+  // 8a: revoked admission
+  let rt_a = effect::Runtime::new()
+  let tracker_a = AuthGenTracker::new()
+  tracker_a.ensure_workspace("ws")
+  let admitted : Array[Bool] = [true]
+  let lock_a : Array[Int] = [0]
+  let chunk_a : Array[Option[(Bytes) -> Unit]] = [None]
+  let done_a : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev_a, _db_a) = sbw_make_ev(rt_a, "sbw-8a", fn() -> Bool { false }, [], [0], chunk_a, done_a, tracker=Some(tracker_a))
+  ev_a.set_admitted_gate(fn() -> Bool { admitted[0] })
+  ev_a.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck) { sql::SqlResult::Ok(()) }, fn() {}, fn(_p) { lock_a[0] += 1 })
+  ev_a.start(rt_a)
+  let _ = rt_a.run_ready()
+  admitted[0] = false
+  let _ = tracker_a.bump_workspace("ws")
+  sbw_chunk(chunk_a)(("id: abcdef.8\nevent: overview-patch\ndata: {\"set\":{\"counts\":{\"sessions\":2}}}\n\n" + "id: abcdef.9\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":\"h9\"}\n\n").to_bytes())
+  let _ = rt_a.run_ready()
+  sbw_must(lock_a[0] == 0, "revoked admission must not dispatch trailing lock")
+  ev_a.stop()
+  let _ = rt_a.run_ready()
+
+  // 8b: link swap
+  let rt_b = effect::Runtime::new()
+  let tracker_b = AuthGenTracker::new()
+  tracker_b.ensure_workspace("ws")
+  let uid : Array[Int] = [1]
+  let lock_b : Array[Int] = [0]
+  let chunk_b : Array[Option[(Bytes) -> Unit]] = [None]
+  let done_b : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev_b, _db_b) = sbw_make_ev(rt_b, "sbw-8b", fn() -> Bool { false }, [], [0], chunk_b, done_b, tracker=Some(tracker_b))
+  ev_b.set_serving_link_getter(Some(fn() -> (Int, Int64) { (uid[0], 1L) }))
+  ev_b.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck) { sql::SqlResult::Ok(()) }, fn() {}, fn(_p) { lock_b[0] += 1 })
+  ev_b.start(rt_b)
+  let _ = rt_b.run_ready()
+  uid[0] = 2
+  let _ = tracker_b.bump_workspace("ws")
+  sbw_chunk(chunk_b)(("id: abcdef.8\nevent: overview-patch\ndata: {\"set\":{\"counts\":{\"sessions\":2}}}\n\n" + "id: abcdef.9\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":\"h9\"}\n\n").to_bytes())
+  let _ = rt_b.run_ready()
+  sbw_must(lock_b[0] == 0, "link swap must not dispatch trailing lock")
+  ev_b.stop()
+  let _ = rt_b.run_ready()
+
+  // 8c: SQL error
+  let rt_c = effect::Runtime::new()
+  let tracker_c = AuthGenTracker::new()
+  tracker_c.ensure_workspace("ws")
+  let fail_sql : Array[Bool] = [true]
+  let lock_c : Array[Int] = [0]
+  let chunk_c : Array[Option[(Bytes) -> Unit]] = [None]
+  let done_c : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev_c, _db_c) = sbw_make_ev(rt_c, "sbw-8c", fn() -> Bool { true }, [], [0], chunk_c, done_c, tracker=Some(tracker_c), fail_sql=fail_sql)
+  ev_c.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck) { sql::SqlResult::Ok(()) }, fn() {}, fn(_p) { lock_c[0] += 1 })
+  ev_c.start(rt_c)
+  let _ = rt_c.run_ready()
+  sbw_chunk(chunk_c)(("id: abcdef.8\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":8,\"kind\":\"msg\",\"text\":\"boom\"}]}\n\n" + "id: abcdef.9\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":\"h9\"}\n\n").to_bytes())
+  let _ = rt_c.run_ready()
+  rt_c.advance(1)
+  let _ = rt_c.run_ready()
+  sbw_must(lock_c[0] == 0, "SQL error must not dispatch trailing lock")
   ev_c.stop()
   let _ = rt_c.run_ready()
 }
