@@ -49,6 +49,7 @@ test "remote job: new_job uses jobs.fs.sep for log_path and spawn_job delegates 
   let root = ds_tmp("remote-job-win-spawn")
   let st = ds_open_station("jobs", root + "/data", [1700000000000L], 0L, 1L)
   let spawned : Array[String] = []
+  let spawned_logs : Array[String] = []
   let base_backend = station_jobs::real_proc_backend()
   let backend = station_jobs::ProcBackend::{
     ..base_backend,
@@ -56,6 +57,11 @@ test "remote job: new_job uses jobs.fs.sep for log_path and spawn_job delegates 
       spawned.push(opts.program)
       Err("stubbed spawn")
     },
+    spawn_proc_log: Some(fn(_event : Int64, opts : station_sys::SpawnOptions, lp : String) -> Result[station_sys::ChildProcess, String] {
+      spawned.push(opts.program)
+      spawned_logs.push(lp)
+      Err("stubbed spawn")
+    }),
   }
   let win_data = root + "/win"
   let _ = station_sys::mkdir_p(win_data)
@@ -102,6 +108,9 @@ test "remote job: new_job uses jobs.fs.sep for log_path and spawn_job delegates 
     }
   })
   debug_assert(spawned.length() == 1 && spawned[0] == "/bin/sh", "expected backend.spawn_proc to be called once with /bin/sh")
+  if station_sys::os_name() == "win32" {
+    debug_assert(spawned_logs.length() == 1 && spawned_logs[0] == want_log, "expected Windows spawn_proc_log to receive " + want_log)
+  }
   debug_assert(spawn_err == "spawn job failed: stubbed spawn", "unexpected spawn error: " + spawn_err)
   st.close()
   ds_rm_rf(root)

@@ -519,11 +519,118 @@ static void test_win_info(void) {
     printf("  [PASS] win env + machine/usage + signals\n");
 }
 
+static void test_win_proc_log_path_and_group_alive(void) {
+    drain_queue();
+    char dir[256], log_path[320];
+    win_make_temp_dir(dir, sizeof(dir));
+    snprintf(log_path, sizeof(log_path), "%s\\job_append.log", dir);
+
+    // 1. Spawn with log_path + stdin pipe (no ping/sleep): stdout & stderr share one pure
+    //    FILE_APPEND_DATA handle (verifies PROC_THREAD_ATTRIBUTE_HANDLE_LIST dedup). Child writes
+    //    line 1, pauses on stdin while parent truncates the log in place via SetFileInformationByHandle,
+    //    then writes line 2 -> verifies zero NUL bytes after truncation and clean group_alive accounting.
+    const uint8_t args[] = "/c\0echo line-one & echo err-one 1>&2 & set /p _w= & echo after-trunc\0";
+    int64_t pid = 0;
+    char err[256] = "";
+    int64_t h = sts_proc_spawn_with_log(
+        501,
+        "cmd.exe",
+        args,
+        (int64_t)(sizeof(args) - 1),
+        NULL,
+        0,
+        dir,
+        STS_PROC_NEW_PGID | STS_PROC_PIPE_STDIN,
+        log_path,
+        &pid,
+        err,
+        sizeof(err));
+    assert(h > 0 && pid > 0);
+    assert(sts_proc_group_alive_handle(h) == 1);
+    assert(sts_file_has_open_handles(log_path) == 1);
+
+    // Wait until line-one and err-one are flushed to log_path.
+    int saw_before = 0;
+    ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 5000ULL) {
+        HANDLE rf = CreateFileA(log_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (rf != INVALID_HANDLE_VALUE) {
+            char buf[512];
+            DWORD got = 0;
+            if (ReadFile(rf, buf, sizeof(buf) - 1, &got, NULL)) {
+                buf[got] = '\0';
+                if (contains_substr(buf, got, "line-one") && contains_substr(buf, got, "err-one")) {
+                    saw_before = 1;
+                }
+            }
+            CloseHandle(rf);
+        }
+        if (saw_before) break;
+        SwitchToThread();
+    }
+    assert(saw_before == 1);
+
+    // Truncate in place to 0 using SetFileInformationByHandle(FileEndOfFileInfo=0).
+    HANDLE tf = CreateFileA(log_path, FILE_WRITE_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(tf != INVALID_HANDLE_VALUE);
+    FILE_END_OF_FILE_INFO eof_info;
+    eof_info.EndOfFile.QuadPart = 0;
+    assert(SetFileInformationByHandle(tf, FileEndOfFileInfo, &eof_info, sizeof(eof_info)) != 0);
+    CloseHandle(tf);
+
+    // Release child on stdin so it writes "after-trunc" and exits.
+    const uint8_t go[] = "go\r\n";
+    assert(sts_proc_write_stdin(h, go, (int64_t)(sizeof(go) - 1)) == 1);
+    assert(sts_proc_close_stdin(h) == 1);
+
+    int saw_exit = 0;
+    for (int i = 0; i < 100 && !saw_exit; i++) {
+        int64_t elen = 0;
+        uint8_t *ev = (uint8_t *)sth_wait(100, &elen);
+        if (ev == NULL) continue;
+        if (elen >= 14 && ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 501 && ev[9] == STS_EV_PROC_EXIT) {
+            saw_exit = 1;
+        }
+        sth_free(ev);
+    }
+    assert(saw_exit == 1);
+    int zeroed = 0;
+    ULONGLONG t1 = GetTickCount64();
+    while (GetTickCount64() - t1 < 2000ULL) {
+        if (sts_proc_group_alive_handle(h) == 0) {
+            zeroed = 1;
+            break;
+        }
+        SwitchToThread();
+    }
+    assert(zeroed == 1);
+    assert(sts_proc_close(h) == 1);
+    assert(sts_file_has_open_handles(log_path) == 0);
+
+    // Verify post-truncation log contains "after-trunc" with ZERO NUL bytes.
+    HANDLE rf2 = CreateFileA(log_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(rf2 != INVALID_HANDLE_VALUE);
+    char buf2[512];
+    DWORD got2 = 0;
+    assert(ReadFile(rf2, buf2, sizeof(buf2) - 1, &got2, NULL));
+    CloseHandle(rf2);
+    buf2[got2] = '\0';
+    assert(contains_substr(buf2, got2, "after-trunc"));
+    for (DWORD i = 0; i < got2; i++) assert(buf2[i] != '\0');
+
+    // Nonexistent file returns 0 from sts_file_has_open_handles.
+    assert(DeleteFileA(log_path));
+    assert(sts_file_has_open_handles(log_path) == 0);
+    assert(RemoveDirectoryA(dir));
+    printf("  [PASS] win proc log_path FILE_APPEND_DATA, zero-NUL post-truncate & group_alive\n");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_win_fs_watch();
     test_win_proc_and_pty();
     test_win_symlink_and_proc_kill();
+    test_win_proc_log_path_and_group_alive();
     test_win_info();
     test_win_replica_dirs();
     assert(sts_wait_detached_for_test(5000) == 1);
@@ -1783,6 +1890,30 @@ int main(int argc, char **argv) {
         assert(err[0] != '\0');
 
         printf("  [PASS] Windows batch cmdline quoting blocks BatBadBut & %%VAR%% expansion\n");
+    }
+    {
+        // POSIX sts_proc_group_alive_handle & sts_file_has_open_handles smoke check (stdin-gated, no sleep).
+        const uint8_t sargs[] = "-c\0read _x\0";
+        int64_t pid = 0;
+        char err[128] = "";
+        int64_t h = sts_proc_spawn_with_log(
+            9901, "/bin/sh", sargs, (int64_t)(sizeof(sargs) - 1), NULL, 0, NULL, STS_PROC_NEW_PGID | STS_PROC_PIPE_STDIN, NULL, &pid, err, sizeof(err));
+        assert(h > 0 && pid > 0);
+        assert(sts_proc_group_alive_handle(h) == 1);
+        assert(sts_file_has_open_handles("/dev/null") == 0);
+        assert(sts_proc_close_stdin(h) == 1);
+        int saw = 0;
+        for (int i = 0; i < 100 && !saw; i++) {
+            int64_t elen = 0;
+            uint8_t *ev = (uint8_t *)sth_wait(100, &elen);
+            if (ev == NULL) continue;
+            if (elen >= 14 && ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 9901 && ev[9] == STS_EV_PROC_EXIT) saw = 1;
+            sth_free(ev);
+        }
+        assert(saw == 1);
+        assert(sts_proc_close(h) == 1);
+        assert(sts_proc_group_alive_handle(h) == -1);
+        printf("  [PASS] POSIX proc group_alive_handle & spawn_with_log\n");
     }
 
 #ifdef __APPLE__

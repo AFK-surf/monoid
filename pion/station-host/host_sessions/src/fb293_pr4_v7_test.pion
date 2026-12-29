@@ -472,10 +472,12 @@ test "fb293_pr4: v10 hm: Gone waits for active once_group exit (200 gone) and re
       alive.set(pid, true)
       Ok(station_sys::ChildProcess::{ handle: pid.to_int64(), pid })
     },
+    spawn_proc_log: None,
     kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_KILL && !immortal { alive.remove(cp.pid) }
       0
     },
+    group_alive_handle: None,
     close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
     kill_pid: fn(pid : Int, sig : Int, _group : Bool) -> Int {
       if sig == station_sys::SIG_PROBE { return if alive.contains(pid) { 0 } else { -1 } }

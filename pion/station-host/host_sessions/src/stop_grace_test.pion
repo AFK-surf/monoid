@@ -12,7 +12,8 @@ test "a stop waits for its group: answered at once where it is gone, as its end 
   let killed : Array[Int] = []
   let live : Map[Int, Bool] = Map::new()
   let alive_fn = fn(g : Int) -> Bool { live.contains(g) }
-  let signal = fn(g : Int, sig : Int) -> Unit { if sig == station_sys::SIG_KILL { killed.push(g) } }
+  let alive_for = fn(_id : String, g : Int) -> Bool { live.contains(g) }
+  let signal = fn(_id : String, g : Int, sig : Int) -> Unit { if sig == station_sys::SIG_KILL { killed.push(g) } }
   let mut done = 0
   let answer = fn() -> Unit { done += 1 }
   let stop = fn(g : Int, running : Array[station_sessions_host::RunningJob]) -> Unit {
@@ -25,18 +26,18 @@ test "a stop waits for its group: answered at once where it is gone, as its end 
   debug_assert(done == 2 && pending.length() == 0, "another job's group let be")
   // Its end taken in while a child of its is left: still waited for, then answered with no kill.
   stop(42, [])
-  settle_ended_group(pending, 42, alive_fn)
+  settle_ended_group(pending, "j", 42, alive_for)
   debug_assert(done == 2 && pending.length() == 1, "a child left is waited for")
   live.remove(42)
-  settle_ended_group(pending, 42, alive_fn)
+  settle_ended_group(pending, "j", 42, alive_for)
   debug_assert(done == 3 && pending.length() == 0 && killed.length() == 0, "ended by itself")
   // One that never ends: let be through its grace, then killed, both who asked answered.
   live.set(43, true)
   stop(43, [])
   stop(43, [])
-  tick_left_behind_jobs(db, pending, 5999L, alive_fn, signal)
+  tick_left_behind_jobs(db, pending, 5999L, alive_for, signal)
   debug_assert(done == 3 && killed.length() == 0 && pending.length() == 1, "its grace")
-  tick_left_behind_jobs(db, pending, 6000L, alive_fn, signal)
+  tick_left_behind_jobs(db, pending, 6000L, alive_for, signal)
   debug_assert(done == 5 && killed.length() == 1 && killed[0] == 43 && pending.length() == 0, "killed after it")
   db.close()
 }

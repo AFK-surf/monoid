@@ -1,5 +1,5 @@
 // station/test/jobs.test.ts: "a job stopped from the pages tells its agent who did", "… does not wake an idle agent",
-// through the members' `POST /jobs/:id/stop`.
+// through the members' `POST /jobs/:id/stop` (waiting asynchronously until the process exits and `stopped` is persisted).
 
 import "base_codec"
 import "host_shim"
@@ -27,6 +27,7 @@ test "a job stopped from the pages tells the agent at work who did, and wakes no
   session("idle", 0, 360000L)
   session("at-work", 1, 360000L)
   let told : Array[(String, String)] = []
+  let schedule = JobSchedule::new()
   let jobs = station_jobs::JobManager::new(
     data,
     station_jobs::sys_fs(),
@@ -35,13 +36,39 @@ test "a job stopped from the pages tells the agent at work who did, and wakes no
     fn(session : String, text : String) -> Unit { told.push((session, text)) },
     fn(_j : station_jobs::JobRecord) -> Unit {},
   )
+  jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = persist_job_state(db, schedule, j, jobs=Some(jobs))
+  }
   let stop = fn(session : String, name : String, port : Option[Int]) -> String {
     let job = match jobs.start(station_jobs::JobStartRequest::{ session, name, command: "sleep 60", cwd: work, port, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, now) {
       Ok(j) => j
       Err(e) => panic(e)
     }
     debug_assert(station_store::insert_job(db, saved_job(job)).is_ok(), "keep the job")
-    let r = member_stop_job(w, db, jobs, data, ask, job.id)
+    let mut got : Option[host_http::Reply] = None
+    let told_before = told.length()
+    match member_stop_job_async(w, db, jobs, Some(schedule), None, data, ask, job.id, fn(rep : host_http::Reply) -> Unit { got = Some(rep) }) {
+      Some(rep) => got = Some(rep)
+      None => {
+        // Still stopping: must not have persisted `stopped` or notified the agent yet.
+        debug_assert(job_store_state(db, job.id) != "stopped", "must not persist stopped before process exits")
+        debug_assert(told.length() == told_before, "must not notify agent before stopped is persisted")
+        let deadline = host_shim::now_ms() + 10000L
+        while got is None && host_shim::now_ms() < deadline {
+          match host_shim::wait(100L) {
+            Some(host_shim::HostEvent::Sys(ev_id, bytes)) => {
+              match station_sys::decode_sys_event(bytes) {
+                Some(ev) => { let _ = jobs.handle_sys_event(ev_id, ev, clock_now_ms(w)) }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+          let _ = jobs.tick_stops(clock_now_ms(w))
+        }
+      }
+    }
+    let r = match got { Some(rep) => rep; None => panic("member stop did not complete") }
     debug_assert(r.status == 200, r.body)
     debug_assert(job_store_state(db, job.id) == "stopped", "stopped")
     job.id

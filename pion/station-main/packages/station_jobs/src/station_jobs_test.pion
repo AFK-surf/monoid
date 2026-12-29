@@ -504,6 +504,8 @@ fn make_test_backend_with_starts(
       start_times.set(pid, default_start_ms)
       Ok(station_sys::ChildProcess::{ handle: pid.to_int64(), pid: pid })
     },
+    spawn_proc_log: None,
+    group_alive_handle: None,
     kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, _group : Bool) -> Int {
       killed_sigs.push((cp.pid, sig))
       if sig == station_sys::SIG_KILL {
