@@ -2396,7 +2396,39 @@ EOF
       [ "$(cat "$T23E/case3/data/run/update.exit.1027")" = "0" ] || { echo "FAIL 4n-2e(3): update.exit.1027 != 0" >&2; exit 1; }
       grep -q 'superseded while waiting for pending fallback' "$T23E/case3/data/run/update.log" || grep -q 'superseded before swap' "$T23E/case3/data/run/update.log"
       sa_assert_clean "$T23E/case3/data"
-      echo "E2E 4n-2e PASS: abi=2->abi=4 detached self-heal, post-swap stand_down, missing fallback exit 75, and Step 8.5 supersede yield verified"
+
+      # 4n-2e (4): staged STILLFAIL_UPDATE_BASE failure under restricted PATH (mkdir only) aborts BEFORE swap with exit 75.
+      mkdir -p "$T23E/case4/data/app/station" "$T23E/case4/data/run/.stage-r5/stillfail/station" "$T23E/case4/bin"
+      ln -s "$(command -v mkdir)" "$T23E/case4/bin/mkdir"
+      make_fake_rescue "$T23E/case4/data"
+      printf '0.1.100\n' > "$T23E/case4/data/app/VERSION"
+      printf '0.1.101\n' > "$T23E/case4/data/run/.stage-r5/stillfail/VERSION"
+      printf '#!/bin/sh\nexit 0\n' > "$T23E/case4/data/run/.stage-r5/stillfail/station/stillfail-station-pion"
+      chmod +x "$T23E/case4/data/run/.stage-r5/stillfail/station/stillfail-station-pion"
+      printf '#!/bin/sh\nexit 0\n' > "$T23E/case4/fallback.sh"
+      chmod +x "$T23E/case4/fallback.sh"
+      printf '{"run":"1028","at":1028}\n' > "$T23E/case4/data/run/update.started"
+      cat > "$T23E/case4/data/run/update.fallback.1028.json" <<EOF
+{"script":"$T23E/case4/fallback.sh","given":[],"version":"0.1.101","at":1028,"run":"1028"}
+EOF
+      start_fake_launcher "$T23E/case4/launcher.c" "$T23E/case4/data" "$T23E/case4/data/run" 2430 "ok" "$T23E/case4/sig"
+      set +e
+      env PATH="$T23E/case4/bin" "$BIN" station-apply \
+        --data "$T23E/case4/data" --app "$T23E/case4/data/app" \
+        --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" --staged "$T23E/case4/data/run/.stage-r5/stillfail" \
+        --channel stable --run 1028 --handoff-wait-ms 500 --poll-ms 25 \
+        --log "$T23E/case4/data/run/update.log" --write-exit
+      rc2e4=$?
+      set -e
+      sa_cleanup
+      [ "$rc2e4" = "75" ] || { echo "FAIL 4n-2e(4): expected rc=75, got $rc2e4" >&2; cat "$T23E/case4/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23E/case4/data/run/update.exit")" = "75" ]
+      [ "$(cat "$T23E/case4/data/run/update.exit.1028")" = "75" ]
+      [ "$(cat "$T23E/case4/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2e(4): app was swapped after staged base failure" >&2; exit 1; }
+      [ ! -e "$T23E/case4/sig" ] || { echo "FAIL 4n-2e(4): SIGUSR2 sent after staged base failure" >&2; exit 1; }
+      grep -q 'failed computing staged STILLFAIL_UPDATE_BASE before swap' "$T23E/case4/data/run/update.log"
+      sa_assert_clean "$T23E/case4/data"
+      echo "E2E 4n-2e PASS: abi=2->abi=4 detached self-heal, post-swap stand_down, missing fallback exit 75, Step 8.5 supersede yield, and staged base failure exit 75 verified"
 
       # 4n-3: SHA-256 mismatch fail-closed (no extraction, app untouched, handed archive cleaned)
       T24="$sa_work/e2e-sa-sha"

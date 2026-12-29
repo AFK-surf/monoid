@@ -435,13 +435,30 @@ test "parse_pending_fallback, station liveness, wrappers, sweep, and claim_pendi
   let ps_default = windows_powershell_candidates("")
   debug_assert(ps_default.length() == 1 && ps_default[0] == "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "default powershell path")
 
+  let (pin_b, pin_s) = planned_release_pin([
+    ("STILLFAIL_RELEASE_BUILD", "19661"),
+    ("STILLFAIL_RELEASE_SHA256", "aaa111plan"),
+    ("STILLFAIL_ARCHIVE", "C:\\tmp\\handed\\stillfail.zip"),
+    ("STILLFAIL_RELEASE_SHA256", "bbb222delta"),
+  ])
+  debug_assert(pin_b == "19661" && pin_s == "aaa111plan", "planned_release_pin keeps first plan.env build and sha, not delta sha")
+  let (empty_b, empty_s) = planned_release_pin([("STILLFAIL_ARCHIVE", "C:\\tmp\\r.zip")])
+  debug_assert(empty_b == "" && empty_s == "", "planned_release_pin returns empty without plan.env entries")
+
   let ps_body = build_windows_fallback_script(
     "C:\\Users\\a'b\\.monoid",
     "C:\\Users\\a'b\\.monoid\\app",
     "C:\\Users\\a'b\\.monoid\\run",
     "1023",
     "C:\\tmp\\install.ps1",
-    [("STILLFAIL_ARCHIVE", "C:\\tmp\\r.zip"), ("STILLFAIL_FORCE_RESTART", "0"), ("STILLFAIL_UPDATE_BASE", "stale")],
+    [
+      ("STILLFAIL_RELEASE_BUILD", "19661"),
+      ("STILLFAIL_RELEASE_SHA256", "aaa111plan"),
+      ("STILLFAIL_ARCHIVE", "C:\\tmp\\r.zip"),
+      ("STILLFAIL_RELEASE_SHA256", "bbb222delta"),
+      ("STILLFAIL_FORCE_RESTART", "0"),
+      ("STILLFAIL_UPDATE_BASE", "stale"),
+    ],
     "C:\\Users\\a'b\\.monoid\\run\\update-fallback-1023.ps1",
     "C:\\Users\\a'b\\.monoid\\run\\install-1023.ps1",
     "Monoid station",
@@ -452,6 +469,8 @@ test "parse_pending_fallback, station liveness, wrappers, sweep, and claim_pendi
     "C:\\Users\\a'b\\.monoid\\run\\update.fallback.1023.json.claim-1",
     true,
     "12345|1.0.1|100|0",
+    pin_b,
+    pin_s,
   )
   debug_assert(ps_body.starts_with(ps_bom() + "param([switch]$Elevated)\r\ntry {\r\n"), "ps1 puts all init inside outer try")
   debug_assert(ps_body.contains("a''b"), "ps_quote escapes single quote")
@@ -459,7 +478,11 @@ test "parse_pending_fallback, station liveness, wrappers, sweep, and claim_pendi
   debug_assert(ps_body.contains("'STILLFAIL_UPDATE_RUN', $runId"), "ps1 sets STILLFAIL_UPDATE_RUN")
   debug_assert(ps_body.contains("'STILLFAIL_UPDATE_BASE', $updateBase") && ps_body.contains("$updateBase = '12345|1.0.1|100|0'"), "ps1 sets post-swap STILLFAIL_UPDATE_BASE")
   debug_assert(ps_body.contains("'STILLFAIL_INSTALLER_HANDED', 'STILLFAIL_UPDATER_HANDED'"), "ps1 clears handed vars")
-  debug_assert(ps_body.contains("if ($env:STILLFAIL_ARCHIVE -and -not (Test-Path -LiteralPath $env:STILLFAIL_ARCHIVE)) { foreach ($k in 'STILLFAIL_ARCHIVE', 'STILLFAIL_RELEASE_SHA256', 'STILLFAIL_RELEASE_BUILD')"), "ps1 clears consumed archive and delta release vars")
+  debug_assert(ps_body.contains("$plannedBuild = '19661'") && ps_body.contains("$plannedSha = 'aaa111plan'"), "ps1 embeds planned release pin")
+  debug_assert(ps_body.contains("Remove-Item -LiteralPath 'Env:STILLFAIL_ARCHIVE'"), "ps1 removes missing STILLFAIL_ARCHIVE")
+  debug_assert(!ps_body.contains("Env:STILLFAIL_RELEASE_SHA256") && !ps_body.contains("Env:STILLFAIL_RELEASE_BUILD") && !ps_body.contains("'STILLFAIL_RELEASE_SHA256', 'STILLFAIL_RELEASE_BUILD'"), "ps1 never strips planned release pin vars")
+  debug_assert(ps_body.contains("[Environment]::SetEnvironmentVariable('STILLFAIL_RELEASE_BUILD', $plannedBuild, 'Process')") && ps_body.contains("[Environment]::SetEnvironmentVariable('STILLFAIL_RELEASE_SHA256', $plannedSha, 'Process')"), "ps1 restores planned release pin when archive is missing")
+  debug_assert(ps_body.contains("if (-not $plannedBuild -or -not $plannedSha)") && ps_body.contains("refusing unpinned fallback install") && ps_body.contains("if (-not (Repair-MissingArchive)) { return }"), "ps1 refuses unpinned fallback install when pin is incomplete")
   debug_assert(ps_body.contains("install-1023.ps1") && ps_body.contains("Copy-Item -LiteralPath $fbScript -Destination $installCopy -Force -ErrorAction Stop"), "ps1 uses per-run install copy with checked Copy-Item")
   debug_assert(ps_body.contains("elevated fallback task failed, falling back to direct run"), "ps1 degrades when admin task registration fails")
   debug_assert(ps_body.contains("$code -eq 77") && ps_body.contains("Start-ScheduledTask -TaskName $stationTask"), "ps1 starts existing station task on exit 77")
@@ -490,8 +513,10 @@ test "parse_pending_fallback, station liveness, wrappers, sweep, and claim_pendi
     "",
     false,
     "",
+    "",
+    "",
   )
-  debug_assert(ps_no_exit.contains("$writeExit = $false") && ps_no_exit.contains("Remove-Item -LiteralPath 'Env:STILLFAIL_UPDATE_BASE'"), "ps1 clears base when empty and passes writeExit=false")
+  debug_assert(ps_no_exit.contains("$writeExit = $false") && ps_no_exit.contains("Remove-Item -LiteralPath 'Env:STILLFAIL_UPDATE_BASE'") && ps_no_exit.contains("$plannedBuild = ''") && ps_no_exit.contains("$plannedSha = ''"), "ps1 clears base when empty, embeds empty pin, and passes writeExit=false")
 
   // Valid matching run and empty-to-empty run.
   match parse_pending_fallback(make_fallback_json("/tmp/a.sh", [("K1", "V1"), ("K2", "V2")], "100"), "100") {
@@ -575,6 +600,18 @@ test "parse_pending_fallback, station liveness, wrappers, sweep, and claim_pendi
     debug_assert(updater_sys::write_text_atomic(shared_fb, make_fallback_json(script_link, [], "100")), "write symlink script fb")
     debug_assert(claim_pending_fallback(run_dir, "100", is_win).is_err(), "symlink script rejected")
   }
+
+  // Same-volume rename preserves compute_post_swap_base across staged -> app.
+  let base_staged = join_path(dir, "base-staged")
+  let base_app = join_path(dir, "base-app")
+  debug_assert(updater_sys::mkdir_p(base_staged), "mkdir base_staged")
+  debug_assert(updater_sys::write_text_atomic(join_path(base_staged, "VERSION"), "0.1.101\n"), "write staged VERSION")
+  debug_assert(updater_sys::write_text_atomic(join_path(base_staged, "BUILD"), "101\n"), "write staged BUILD")
+  let ps_exe = if is_win { resolve_windows_powershell() } else { "" }
+  let b1 = compute_post_swap_base(base_staged, is_win, ps_exe)
+  debug_assert(updater_sys::rename(base_staged, base_app), "rename staged to app")
+  let b2 = compute_post_swap_base(base_app, is_win, ps_exe)
+  debug_assert(b1.length() > 0 && b1 == b2, "same-volume rename preserves compute_post_swap_base: " + b1 + " vs " + b2)
 
   // Missing archive and app-local script missing from staged tree are rejected before swap.
   let app_script = join_path(app_dir, "bin/install.sh")

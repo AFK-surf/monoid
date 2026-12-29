@@ -796,16 +796,31 @@ fn is_forced_fallback_env_key(key : String) -> Bool {
   key == "STILLFAIL_UPDATE_BASE"
 }
 
+fn planned_release_pin(given : Array[(String, String)]) -> (String, String) {
+  let mut build = ""
+  let mut sha = ""
+  for i in 0..<given.length() {
+    let k = given[i].0
+    let v = updater::trim_ascii(given[i].1)
+    if k == "STILLFAIL_RELEASE_BUILD" && build.length() == 0 && v.length() > 0 {
+      build = v
+    } else if k == "STILLFAIL_RELEASE_SHA256" && sha.length() == 0 && v.length() > 0 {
+      sha = v
+    }
+  }
+  (build, sha)
+}
+
 fn compute_post_swap_base(app : String, is_win : Bool, ps_exe : String) -> String {
   if is_win {
-    let ps_cmd = "$a=" + ps_quote(app) + "; $at=[string](Get-Item -LiteralPath $a -Force -ErrorAction SilentlyContinue).CreationTimeUtc.Ticks; $w=foreach($n in 'VERSION','BUILD','OVERRIDE'){try{[IO.File]::ReadAllText((Join-Path $a $n)).Trim()}catch{''}}; (($at+'|'+($w -join '|')) -replace '\\s+',' ')"
-    match updater_sys::run_capture(ps_exe, [ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps_cmd], 5000L) {
+    let ps_cmd = "$a=" + ps_quote(app) + "; $it=Get-Item -LiteralPath $a -Force -ErrorAction SilentlyContinue; if (-not $it) { exit 1 }; $at=[string]$it.CreationTimeUtc.Ticks; $w=foreach($n in 'VERSION','BUILD','OVERRIDE'){try{[IO.File]::ReadAllText((Join-Path $a $n)).Trim()}catch{''}}; (($at+'|'+($w -join '|')) -replace '\\s+',' ')"
+    match updater_sys::run_capture(ps_exe, [ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps_cmd], 10000L) {
       Ok(cap) if cap.exit_code == 0 => updater::trim_ascii(cap.output.to_string())
       _ => ""
     }
   } else {
-    let cmd = "printf '%s:%s' \"$(ls -di \"$1\" 2>/dev/null | awk '{print $1}')\" \"$(cat \"$1/VERSION\" \"$1/BUILD\" \"$1/OVERRIDE\" 2>/dev/null | cksum)\""
-    match updater_sys::run_capture("/bin/sh", ["/bin/sh", "-c", cmd, "--", app], 5000L) {
+    let cmd = "inode=$(ls -di \"$1\" 2>/dev/null | awk '{print $1}'); ck=$(cat \"$1/VERSION\" \"$1/BUILD\" \"$1/OVERRIDE\" 2>/dev/null | cksum); [ -n \"$inode\" ] && [ -n \"$ck\" ] && printf '%s:%s' \"$inode\" \"$ck\""
+    match updater_sys::run_capture("/bin/sh", ["/bin/sh", "-c", cmd, "--", app], 10000L) {
       Ok(cap) if cap.exit_code == 0 => updater::trim_ascii(cap.output.to_string())
       _ => ""
     }
@@ -976,6 +991,8 @@ fn build_windows_fallback_script(
   claim_path : String,
   write_exit : Bool,
   post_swap_base : String,
+  planned_build : String,
+  planned_sha : String,
 ) -> String {
   let sb = StringBuilder::new()
   sb.write_string(ps_bom())
@@ -1000,6 +1017,8 @@ fn build_windows_fallback_script(
   sb.write_string("  $claimPath = " + ps_quote(claim_path) + "\r\n")
   sb.write_string("  $writeExit = " + (if write_exit { "$true" } else { "$false" }) + "\r\n")
   sb.write_string("  $updateBase = " + ps_quote(post_swap_base) + "\r\n")
+  sb.write_string("  $plannedBuild = " + ps_quote(planned_build) + "\r\n")
+  sb.write_string("  $plannedSha = " + ps_quote(planned_sha) + "\r\n")
   sb.write_string("  function Write-LogLine([string]$msg) { try { if ($log) { Add-Content -LiteralPath $log -Value $msg -Encoding UTF8 } } catch {} }\r\n")
   sb.write_string("  function Write-AtomicText([string]$dst, [string]$val) {\r\n")
   sb.write_string("    $tmp = $dst + '.writing.' + $PID\r\n")
@@ -1059,8 +1078,29 @@ fn build_windows_fallback_script(
   } else {
     sb.write_string("  Remove-Item -LiteralPath 'Env:STILLFAIL_UPDATE_BASE' -ErrorAction SilentlyContinue\r\n")
   }
+  sb.write_string("  function Repair-MissingArchive {\r\n")
+  sb.write_string("    if ($env:STILLFAIL_ARCHIVE -and -not (Test-Path -LiteralPath $env:STILLFAIL_ARCHIVE)) {\r\n")
+  sb.write_string("      Remove-Item -LiteralPath 'Env:STILLFAIL_ARCHIVE' -ErrorAction SilentlyContinue\r\n")
+  sb.write_string("      if (-not $plannedBuild -or -not $plannedSha) {\r\n")
+  sb.write_string("        Write-LogLine 'STILLFAIL_ARCHIVE missing and planned release pin incomplete; refusing unpinned fallback install'\r\n")
+  sb.write_string("        try {\r\n")
+  sb.write_string("          Start-ScheduledTask -TaskName $stationTask -ErrorAction Stop\r\n")
+  sb.write_string("          Write-LogLine ('started existing station task after missing archive pin: ' + $stationTask)\r\n")
+  sb.write_string("        } catch {\r\n")
+  sb.write_string("          Write-LogLine ('Start-ScheduledTask failed after missing archive pin for ' + $stationTask + ': ' + ($_ | Out-String))\r\n")
+  sb.write_string("        }\r\n")
+  sb.write_string("        $script:exitWritten = $true\r\n")
+  sb.write_string("        Write-FallbackExit 76\r\n")
+  sb.write_string("        return $false\r\n")
+  sb.write_string("      }\r\n")
+  sb.write_string("      [Environment]::SetEnvironmentVariable('STILLFAIL_RELEASE_BUILD', $plannedBuild, 'Process')\r\n")
+  sb.write_string("      [Environment]::SetEnvironmentVariable('STILLFAIL_RELEASE_SHA256', $plannedSha, 'Process')\r\n")
+  sb.write_string("      Write-LogLine ('STILLFAIL_ARCHIVE missing; restored planned release pin build=' + $plannedBuild)\r\n")
+  sb.write_string("    }\r\n")
+  sb.write_string("    return $true\r\n")
+  sb.write_string("  }\r\n")
   sb.write_string("  foreach ($k in 'STILLFAIL_INSTALLER_HANDED', 'STILLFAIL_UPDATER_HANDED') { Remove-Item -LiteralPath \"Env:$k\" -ErrorAction SilentlyContinue }\r\n")
-  sb.write_string("  if ($env:STILLFAIL_ARCHIVE -and -not (Test-Path -LiteralPath $env:STILLFAIL_ARCHIVE)) { foreach ($k in 'STILLFAIL_ARCHIVE', 'STILLFAIL_RELEASE_SHA256', 'STILLFAIL_RELEASE_BUILD') { Remove-Item -LiteralPath \"Env:$k\" -ErrorAction SilentlyContinue } }\r\n")
+  sb.write_string("  if (-not (Repair-MissingArchive)) { return }\r\n")
   sb.write_string("  if ($startAdmin -and -not $Elevated) {\r\n")
   sb.write_string("    try {\r\n")
   sb.write_string("      Start-ElevatedFallbackTask $taskName\r\n")
@@ -1072,7 +1112,7 @@ fn build_windows_fallback_script(
   sb.write_string("  }\r\n")
   sb.write_string("  $targetScript = $fbScript\r\n")
   sb.write_string("  if ($Elevated -and (Test-Path -LiteralPath $installCopy)) { $targetScript = $installCopy }\r\n")
-  sb.write_string("  if ($env:STILLFAIL_ARCHIVE -and -not (Test-Path -LiteralPath $env:STILLFAIL_ARCHIVE)) { foreach ($k in 'STILLFAIL_ARCHIVE', 'STILLFAIL_RELEASE_SHA256', 'STILLFAIL_RELEASE_BUILD') { Remove-Item -LiteralPath \"Env:$k\" -ErrorAction SilentlyContinue } }\r\n")
+  sb.write_string("  if (-not (Repair-MissingArchive)) { return }\r\n")
   sb.write_string("  $outTmp = Join-Path $run ('update-fallback.' + $PID + '.out')\r\n")
   sb.write_string("  $errTmp = Join-Path $run ('update-fallback.' + $PID + '.err')\r\n")
   sb.write_string("  $code = 1\r\n")
@@ -2518,8 +2558,11 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   }
 
   // 8.5. Under lock before swapping `<app>`, whenever `--write-exit` and `--run` are set, yield if
-  // superseded (cleaning stage and handed archive dir) and wait up to 2 s for matching `update.started`
-  // plus a valid pending fallback record (and regular-file archive / staged app-local script).
+  // superseded (cleaning stage and handed archive dir), wait up to 2 s for matching `update.started`
+  // plus a valid pending fallback record (and regular-file archive / staged app-local script), and
+  // compute the post-swap STILLFAIL_UPDATE_BASE on `staged` (same-volume rename preserves inode / ticks).
+  let ps_exe = if is_win { resolve_windows_powershell() } else { "" }
+  let mut post_swap_base = ""
   if opts.write_exit && opts.run_id.length() > 0 {
     if is_superseded(run_dir, opts.app, opts.run_id, opts.base) {
       sa_log(opts, "superseded before swap")
@@ -2566,6 +2609,16 @@ fn cmd_station_apply(args : Array[String]) -> Int {
         stage_root,
         Some(lk),
         "pending fallback record or update.started missing before swap",
+      )
+    }
+    post_swap_base = compute_post_swap_base(staged, is_win, ps_exe)
+    if post_swap_base.length() == 0 {
+      return fallback_exit(
+        opts,
+        run_dir,
+        stage_root,
+        Some(lk),
+        "failed computing staged STILLFAIL_UPDATE_BASE before swap",
       )
     }
   }
@@ -2679,21 +2732,13 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     if is_dead_station(prev_alive, cur_alive) {
       match claim_pending_fallback(run_dir, opts.run_id, is_win) {
         Ok((fb, claim_path)) => {
-          // Compute exact post-swap STILLFAIL_UPDATE_BASE while still holding install.lock so the
-          // fallback installer stands down if another update replaces `<app>` after unlock.
+          // Reuse STILLFAIL_UPDATE_BASE computed on `staged` in Step 8.5 before swap (same-volume rename
+          // preserves inode / CreationTimeUtc.Ticks); standalone runs without --write-exit compute it here.
           // Delete claim_path inside the detached wrapper after startup, not here.
-          let ps_exe = if is_win { resolve_windows_powershell() } else { "" }
-          let post_swap_base = compute_post_swap_base(opts.app, is_win, ps_exe)
-          if opts.run_id.length() > 0 && post_swap_base.length() == 0 {
-            let emsg = "dead-station exit 76 failed computing post-swap STILLFAIL_UPDATE_BASE (claim kept: " + claim_path + ")"
-            sa_log(opts, emsg)
-            updater_sys::write_stderr("station-apply: " + emsg + "\n")
-            if opts.write_exit {
-              write_update_exit(run_dir, opts.run_id, EX_NEEDS_RESTART)
-            }
-            cleanup_stage_if_owned(opts.data, stage_root)
-            release_install_lock(lk)
-            return EX_NEEDS_RESTART
+          let effective_base = if post_swap_base.length() > 0 {
+            post_swap_base
+          } else {
+            compute_post_swap_base(opts.app, is_win, ps_exe)
           }
           let fb_log_path = if opts.log_path.length() > 0 { opts.log_path } else { join_path(run_dir, "update.log") }
           sa_log(opts, "no live station after exit 76 (" + fail_reason + "); spawning detached fallback installer")
@@ -2703,6 +2748,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
             let (station_task, task_name, start_admin) = read_windows_task_config(opts.data)
             let wrapper_path = windows_fallback_wrapper_path(run_dir, opts.run_id)
             let install_copy_path = windows_fallback_install_copy_path(run_dir, opts.run_id)
+            let (planned_build, planned_sha) = planned_release_pin(fb.given)
             let ps_body = build_windows_fallback_script(
               opts.data,
               opts.app,
@@ -2719,7 +2765,9 @@ fn cmd_station_apply(args : Array[String]) -> Int {
               fb_log_path,
               claim_path,
               opts.write_exit,
-              post_swap_base,
+              effective_base,
+              planned_build,
+              planned_sha,
             )
             if !write_text(wrapper_path, ps_body) {
               let emsg = "dead-station exit 76 failed writing Windows fallback wrapper (claim kept: " + claim_path + ")"
@@ -2750,7 +2798,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
               }
             }
           } else {
-            match set_fallback_env(fb.given, opts.data, opts.run_id, post_swap_base) {
+            match set_fallback_env(fb.given, opts.data, opts.run_id, effective_base) {
               Ok(_) => ()
               Err(e) => {
                 let emsg = "dead-station exit 76 " + e + " (claim kept: " + claim_path + ")"
