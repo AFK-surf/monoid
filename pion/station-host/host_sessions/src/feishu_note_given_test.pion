@@ -1,6 +1,6 @@
-// What an agent of another chat posted into a person's Feishu chat is given to that chat's own agent as the person writes
-// there, ahead of their words, and once (hub.ts `acceptInTurn`), wherever the chat is by then. Until then it is kept there,
-// and wakes nobody.
+// What an agent of another chat posted into a person's Feishu chat is read by that chat's own agent with what the person
+// writes next there, ahead of their words, and once (hub.ts `acceptInTurn`), wherever the chat is by then. Until then it is
+// kept there, and wakes nobody.
 
 import "base_codec"
 import "host_connects"
@@ -64,9 +64,13 @@ fn fng_says(db : sql_db::Db, dir : String, ts : String, text : String, now : Int
 fn fng_given(db : sql_db::Db, said : Array[String]) -> String {
   let out : Array[String] = []
   for b in da_ok(pending_batches(db, InboxNotices::new()), "what waits") {
+    efc_check(b.messages.length() == b.deliveries.length(), "one string for each that waits")
     for m in b.messages {
-      for s in said {
-        if m.contains(s) { out.push(text_column(b.session, "key") + ": " + s) }
+      let places : Array[Int] = []
+      for s in said { if m.contains(s) { places.push(m.index_of(s)) } }
+      places.sort()
+      for at in places {
+        for s in said { if m.index_of(s) == at { out.push(text_column(b.session, "key") + ": " + s) } }
       }
     }
   }
@@ -103,6 +107,8 @@ test "an agent is given what another chat's agent posted in its Feishu chat, onc
   fng_note(db, dir, "om_root", "the first note", 2000L)
   efc_check(fng_given(db, said) == "", "nobody woken by the first note")
   efc_check(fng_says(db, dir, "om_a1", "the first answer", 2100L), "the first answer")
+  let read = da_ok(pending_batches(db, InboxNotices::new()), "what waits")[0].messages[0]
+  efc_check(read.contains("from=\"Weekly report\" bot ts=\"om_root\">"), "as a letter from that chat: " + read)
   let first = fng_given(db, said)
   efc_check(first == "fs-hub:oc_dm:om_root: the first note | fs-hub:oc_dm:om_root: the first answer", "the note, then the answer: " + first)
   // To a chat that has its agent.
@@ -127,19 +133,39 @@ test "an agent is given what another chat's agent posted in its Feishu chat, onc
   let _ = da_ok(append_letter(db, there, "fs-hub:oc_dm:om_root", "its own letter", "out", "Weekly report", 2800L), "sent")
   let _ = da_ok(append_letter(db, there, "chat:sender", "for another agent", "in", "Weekly report", 2810L, to=["chat:sender"]), "given to another")
   let last = fn(thread : Int64) -> Int { fpr_count(db, "SELECT COALESCE(MAX(n),0) AS n FROM letters WHERE thread=" + thread.to_string()) }
-  while last(1L) < last(chat) { let _ = da_ok(append_letter(db, base_codec::json_int(1), "chat:other", "in another chat", "in", "Weekly report", 2820L, aside=true), "kept there") }
+  while last(1L) < last(chat) { let _ = da_ok(append_letter(db, base_codec::json_int(1), "chat:other", "in another chat", "in", "Weekly report", 2820L, note=true), "kept there") }
   let _ = fng_given(db, said)
   efc_check(fng_says(db, dir, "om_a5", "the fourth answer", 2900L), "the fourth answer")
   let fourth = fng_given(db, ["its own letter", "for another agent", "in another chat", "the fourth answer"])
   efc_check(fourth == "fs-hub:oc_dm:om_root: the fourth answer", "neither: " + fourth)
+  // Another agent's letter to this one is given alone, and a command of the person's answers nothing: a note waits for
+  // their words.
+  fng_note(db, dir, "om_note_5", "a waiting note", 2910L)
+  let _ = da_ok(append_letter(db, there, "chat:sender", "a letter to it", "in", "Weekly report", 2920L, to=["fs-hub:oc_dm:om_root"]), "sent to it")
+  let letter = fng_given(db, ["a waiting note", "a letter to it"])
+  efc_check(letter == "fs-hub:oc_dm:om_root: a letter to it", "the letter alone: " + letter)
+  let _ = fng_says(db, dir, "om_stop", "-stop", 2930L)
+  let stop = fng_given(db, ["a waiting note", "-stop"])
+  efc_check(stop == "", "nothing with a command: " + stop)
+  efc_check(fng_says(db, dir, "om_a5b", "the words after it", 2940L), "the words after it")
+  let after = fng_given(db, ["a waiting note", "the words after it"])
+  efc_check(after == "fs-hub:oc_dm:om_root: a waiting note | fs-hub:oc_dm:om_root: the words after it", "the note with them: " + after)
+  // (one that came in the very moment of their words is given with them, and once)
+  fng_note(db, dir, "om_note_6", "a note at once", 2950L)
+  efc_check(fng_says(db, dir, "om_a5c", "words at once", 2950L), "words at once")
+  let at_once = fng_given(db, ["a note at once", "words at once"])
+  efc_check(at_once == "fs-hub:oc_dm:om_root: a note at once | fs-hub:oc_dm:om_root: words at once", "both: " + at_once)
+  efc_check(fng_says(db, dir, "om_a5d", "words after them", 2960L), "words after them")
+  let later = fng_given(db, ["a note at once", "words after them"])
+  efc_check(later == "fs-hub:oc_dm:om_root: words after them", "the words alone: " + later)
   // Of many notes, the newest 20.
   for i in 10..<31 { fng_note(db, dir, "om_note_" + i.to_string(), "note number " + i.to_string(), 3000L + i.to_int64()) }
   efc_check(fng_says(db, dir, "om_a6", "the fifth answer", 4000L), "the fifth answer")
   let many = fng_given(db, ["note number 10", "note number 11", "note number 30", "the fifth answer"])
   efc_check(many == "fs-hub:oc_dm:om_root: note number 11 | fs-hub:oc_dm:om_root: note number 30 | fs-hub:oc_dm:om_root: the fifth answer", "the newest 20: " + many)
-  // Other letters that came since count among those 20; what its agent wrote does not, but no more than 200 are looked at.
+  // Other letters that came or went since are not counted among those 20, but no more than 200 are looked at.
   let mut at = 4010L
-  for since in [("in", 19, true), ("in", 20, false), ("out", 199, true), ("out", 200, false)] {
+  for since in [("in", 199, true), ("in", 200, false), ("out", 199, true), ("out", 200, false)] {
     let (way, count, gives) = since
     let name = way + " " + count.to_string()
     fng_note(db, dir, "om_note_" + name, "an older note", at)
@@ -167,7 +193,7 @@ test "an agent is given what another chat's agent posted in its Feishu chat, onc
   // A letter that lies in a thread of another platform is no such note.
   efc_check(fng_says(db, dir, "50.1", "the first word", 5000L, slack=true), "the first word")
   let elsewhere = match db.first("SELECT id FROM threads WHERE thread_ts='50.1'", []) { Ok(Some(r)) => da_ok(row_id(r, "id"), "id"); _ => panic("the Slack thread") }
-  let _ = da_ok(append_letter(db, sql_db::int64_to_json(elsewhere), "chat:sender", "a letter there", "in", "Weekly report", 5100L, aside=true), "kept")
+  let _ = da_ok(append_letter(db, sql_db::int64_to_json(elsewhere), "chat:sender", "a letter there", "in", "Weekly report", 5100L, note=true), "kept")
   efc_check(fng_says(db, dir, "50.2", "the second word", 5200L, slack=true), "the second word")
   let words = fng_given(db, ["the first word", "a letter there", "the second word"])
   efc_check(words == "sl-hub:C1:50.1: the first word | sl-hub:C1:50.1: the second word", "no note there: " + words)
@@ -220,4 +246,43 @@ test "a note goes along with its chat to another station and back, and is given 
   efc_check(back == "the fourth answer", "back here, no note is left: " + back)
   a.close()
   b.close()
+}
+
+test "a note kept in the cloud archive of its chat is given with what the person writes next there" (w : World) {
+  host_shim::set_world(w)
+  let (dir, db) = fng_station("fng-cold")
+  let key = "fs-hub:oc_dm:om_root"
+  let said = ["the first answer", "the first note", "the second note", "the third note", "the second answer", "the third answer"]
+  let given = fn() -> String { fng_given(db, said).replace(key + ": ", "") }
+  efc_check(fng_says(db, dir, "om_root", "the first answer", 2000L), "the first answer")
+  efc_check(given() == "the first answer", "given")
+  fng_note(db, dir, "om_note_1", "the first note", 2100L)
+  fng_note(db, dir, "om_note_2", "the second note", 2200L)
+  // Its chat goes to the archive, and later to its cloud archive (host_upkeep), which leaves its last letter alone here.
+  let _ = da_ok(station_store::archive_session(db, key, 2300L, by=station_store::AUTO), "archived")
+  let conv = da_ok(station_store::cloud_conversation(db, key), "its conversation")
+  let held : Array[(String, base_codec::Json)] = []
+  let kept = station_store::cloud_rows(db, conv, fn(rows : Array[station_store::CloudRow]) -> Result[Unit, String] {
+    for r in rows { held.push((r.table, r.row)) }
+    Ok(())
+  })
+  efc_check(kept.is_ok(), "its archive")
+  let plan = station_store::CloudEvictPlan::{
+    anchor: key, members: [key], threads: conv.threads, max_archived_at: conv.max_archived_at, max_n: conv.max_n, targets: [],
+    evicted_threads: [], evicted_sessions: [], max_touched_at: da_ok(station_store::cloud_max_touched_at(db, key), "touched"), transcripts: [], receipt: None,
+  }
+  efc_check(da_ok(station_store::cloud_evict(db, plan, 2400L), "put away"), "in its cloud archive")
+  efc_check(fpr_count(db, "SELECT COUNT(*) AS n FROM letters WHERE ts='om_note_1'") == 1, "the first note is with its sender alone")
+  // One more comes there, then the person writes: the turn waits until the others are back (`files_wait`).
+  fng_note(db, dir, "om_note_3", "the third note", 2500L)
+  efc_check(fng_says(db, dir, "om_a2", "the second answer", 2600L), "the second answer")
+  let _ = da_ok(station_store::cloud_restore_rows(db, conv.threads, held), "its rows")
+  let _ = da_ok(station_store::cloud_chat_back(db, conv.threads), "its chat")
+  let _ = da_ok(station_store::cloud_transcripts_back(db, [key]), "its transcripts")
+  let second = given()
+  efc_check(second == "the first note | the second note | the third note | the second answer", "all three, then the answer: " + second)
+  efc_check(fng_says(db, dir, "om_a3", "the third answer", 2700L), "the third answer")
+  let third = given()
+  efc_check(third == "the third answer", "each once: " + third)
+  db.close()
 }

@@ -356,6 +356,42 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
       }
     }
   }
+  let said : Array[String] = []
+  for note in notes_before(db, row) { said.push(self.words_of(db, note, None, bots, data, people)) }
+  said.push(self.words_of(db, row, before_ts, bots, data, people))
+  self.messages.push(said.join("\n"))
+}
+
+// What other chats' agents posted to the person of a Feishu chat since the words before `row`, that person's words there: its
+// agent reads it right before them, as they may answer it (hub.ts `acceptInTurn`). Each is a letter kept there for nobody
+// (`append_letter`'s `note`), found by when it came, in the log alone: with nothing said of it having been given, a chat
+// that moves or comes back from its cloud archive has it with the same words. The newest 20, of the newest 200 letters there.
+fn notes_before(db : sql_db::Db, row : Map[String,base_codec::Json]) -> Array[Map[String,base_codec::Json]] {
+  if !text_column(row, "incoming_surface").starts_with("feishu") || text_column(row, "incoming_kind") != "person" { return [] }
+  let thread = sql_db::row_val(row, "thread")
+  let mut since = 0L
+  // (a command among them is no word to the agent: what came before it is still to be read)
+  for before in db.all("SELECT at,text FROM entries WHERE thread=?1 AND n<?2 AND kind='message' AND author_kind='person' ORDER BY n DESC LIMIT 20", [thread, sql_db::row_val(row, "n")]).unwrap_or([]) {
+    if thread_command(text_column(before, "text")).is_none() { since = int_column(before, "at"); break }
+  }
+  let out : Array[Map[String,base_codec::Json]] = []
+  for note in db.all(
+    "SELECT * FROM (SELECT * FROM (SELECT n,ts,author_kind,author,text,at,letter,attachments FROM letters WHERE thread=?1 ORDER BY n DESC LIMIT 200) WHERE at>?2 AND at<=?3 AND CASE WHEN json_valid(letter) THEN json_extract(letter,'$.note') END IS NOT NULL ORDER BY n DESC LIMIT 20) ORDER BY n",
+    [thread, sql_db::int64_to_json(since), sql_db::row_val(row, "incoming_at")],
+  ).unwrap_or([]) {
+    let one = row.copy()
+    for kv in [("letter", base_codec::json_int(1)), ("n", sql_db::row_val(note, "n")), ("trigger_ts", sql_db::row_val(note, "ts")), ("incoming_kind", base_codec::json_str("")), ("incoming_author", base_codec::json_str("")), ("incoming_from_bot", base_codec::json_int(0)), ("incoming_client", base_codec::json_str("")), ("incoming_quotes", base_codec::json_str("")), ("incoming", sql_db::row_val(note, "text")), ("incoming_at", sql_db::row_val(note, "at")), ("incoming_attachments", sql_db::row_val(note, "attachments")), ("letter_kind", sql_db::row_val(note, "author_kind")), ("letter_author", sql_db::row_val(note, "author")), ("letter_json", sql_db::row_val(note, "letter"))] {
+      one.set(kv.0, kv.1)
+    }
+    out.push(one)
+  }
+  out
+}
+
+// One message or letter, `row`, as its agent reads it.
+fn InputBatch::words_of(self : InputBatch, db : sql_db::Db, row : Map[String,base_codec::Json], before_ts : Option[String], bots : Map[String, (String, String)], data : String, people : Option[host_connects::PeopleNames]) -> String {
+  let mark = input_mark_of(row)
+  let seen = text_column(row, "trigger_ts")
   let key = text_column(row, "key")
   let surface = text_column(row, "incoming_surface")
   let connect = text_column(row, "incoming_connect")
@@ -427,7 +463,7 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
   let ended = if person && !mark.letter {
     match delivery_card_change(db, key, address, mark.thread, mark.n) { Some(c) => "\n" + inbound_card_state_xml(c); None => "" }
   } else { "" }
-  self.messages.push(said + ended)
+  said + ended
 }
 
 fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Unit {

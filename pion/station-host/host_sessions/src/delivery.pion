@@ -332,11 +332,11 @@ fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlErr
 // Writes a letter into `thread`'s own log of them (store.ts `insertLetter`) and gives it to the sessions `to`. Those that
 // the station archived by itself come back with their chats, as for a message: an archived chat's agent is given nothing,
 // and the sender would be told that the letter was sent. One given to nobody (its sender's own copy, a note to a person)
-// brings nothing back; `aside`, it waits for its chat's person to write (`give_notes_in_tx`). The letter and what came back
-// are put in `told`, for members' streams once committed.
-fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "", ts : String = "", to : Array[String] = [], aside~ : Bool = false, told~ : Array[base_codec::Json] = []) -> Result[Unit,sql_db::SqlError] {
+// brings nothing back; `note`, its chat's agent reads it with what the person writes next there (`notes_before`). The letter
+// and what came back are put in `told`, for members' streams once committed.
+fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "", ts : String = "", to : Array[String] = [], note~ : Bool = false, told~ : Array[base_codec::Json] = []) -> Result[Unit,sql_db::SqlError] {
   let fields = [("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",nullable_text(link))]
-  if aside { fields.push((station_store::LETTER_ASIDE,base_codec::json_bool(true))) }
+  if note { fields.push(("note",base_codec::json_bool(true))) }
   let metadata = base_codec::json_obj(fields)
   let count = match db.first("SELECT COALESCE(MAX(n),0)+1 next FROM letters WHERE thread=?",[thread])? { Some(r) => row_id(r,"next")?; None => 1L }
   let eff_ts = if ts != "" { ts } else { station_store::format_message_ts(now,count) }
@@ -350,22 +350,6 @@ fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, te
     told.extend(archive_change_rows(back.threads,back.sessions,back.leaders,opened_parents=back.opened_parents))
   }
   told.push(base_codec::json_obj([("type",base_codec::json_str("letters")),("id",thread),("letters",base_codec::json_arr([readops_views::letter_entry_view(kept)]))]))
-  Ok(())
-}
-
-// What another chat's agent posted to a person in their Feishu chat `thread` (connects_post_state.pion) is kept there as a
-// letter put aside (station_store `LETTER_ASIDE`): `session`, its agent, gets it as the person writes there, whose words may
-// answer it. Looked for among the newest 20 letters that came there (store.ts `deliverUndeliveredIncomingLetters`), of the
-// newest 200 of either way: what its agent wrote since is never read through to its end.
-let NOTES_ASIDE_SQL : String = "SELECT n FROM (SELECT n,letter FROM (SELECT n,letter FROM letters WHERE thread=?1 ORDER BY n DESC LIMIT 200) WHERE json_extract(letter,'$.way')='in' ORDER BY n DESC LIMIT 20) WHERE " + station_store::LETTER_ASIDE_SQL + " ORDER BY n"
-
-fn give_notes_in_tx(t : sql_db::Db, thread : Int64, session : String, now : Int64) -> Result[Unit,sql_db::SqlError] {
-  if !t.has_schema("table","letters")? { return Ok(()) }
-  for note in t.all(NOTES_ASIDE_SQL,[sql_db::int64_to_json(thread)])? {
-    let n = row_id(note,"n")?
-    let _ = station_store::deliver_letter_in_tx(t,thread,n,session,now)?
-    station_store::letter_given_in_tx(t,thread,n)?
-  }
   Ok(())
 }
 

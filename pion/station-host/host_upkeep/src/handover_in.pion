@@ -228,8 +228,6 @@ fn letters_for(t : sql_db::Db, state : station_store::HandoverImportState, rows 
       if tm.remote_id != remote { continue }
       let mut here = n
       for p in tm.ls { let (a,b) = p; if a == n { here = b } }
-      // (given there after the letter itself went, which was put aside till then)
-      station_store::letter_given_there(t,state,tm.local_id,here)?
       // (what it put in, kept for its drop to take out; one left here as the chat went waits again)
       let whose = [("thread",sql_db::int64_to_json(tm.local_id)),("n",sql_db::int64_to_json(here)),("session",sql_db::row_val(r,"session"))]
       let inserted = if has_held {
