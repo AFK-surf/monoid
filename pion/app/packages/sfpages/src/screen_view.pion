@@ -68,6 +68,7 @@ struct ScreenUi {
   mut paste_owed : Option[(Option[(String, Int)])]
   mut pasted_v : Bool
   down_with : collections::OrderedMap[String, (String, String, Int, Int)]
+  mut down_call : Int
   mut awake : Bool
   mut sideways_told : Bool
   mut turnable : Bool
@@ -88,6 +89,7 @@ struct ScreenUi {
   mut narrow_bar : Bool
   typing : signals::Signal[Bool]
   mut catcher : Option[view::View]
+  mut catchers : Array[view::View]
   mut stage_node : Option[view::View]
   mut drops_card : Option[view::View]
   mut mouse_pair : Option[view::View]
@@ -168,6 +170,7 @@ fn screen_ui(key : String) -> ScreenUi {
         paste_owed: Option::None,
         pasted_v: false,
         down_with: collections::ordered_map_new(),
+        down_call: 0,
         awake: false,
         sideways_told: false,
         turnable: false,
@@ -188,6 +191,7 @@ fn screen_ui(key : String) -> ScreenUi {
         narrow_bar: false,
         typing: signals::signal(false, same=fn(a, b) { a == b }),
         catcher: Option::None,
+        catchers: [],
         stage_node: Option::None,
         drops_card: Option::None,
         mouse_pair: Option::None,
@@ -299,9 +303,49 @@ fn ScreenPage::sim_wide(self : ScreenPage, v : view::View) -> Bool {
 }
 
 ///|
+fn screen_same_catcher(a : view::View, b : view::View) -> Bool {
+  a.id() == b.id() && a.tree_id() == b.tree_id()
+}
+
+///|
+/// The key catcher mounted in window `wid`, falling back to `u.catcher` only when `u.catcher` is not bound to a
+/// different registered window.
+fn screen_catcher_for_window(u : ScreenUi, wid : Int) -> Option[view::View] {
+  let mut i = u.catchers.length() - 1
+  while i >= 0 {
+    let k = u.catchers[i]
+    if ui::window_of_view(k) == Some(wid) {
+      return Some(k)
+    }
+    i = i - 1
+  }
+  match u.catcher {
+    Some(k) if ui::window_of_view(k) is Option::None => Some(k)
+    _ => Option::None
+  }
+}
+
+///|
+/// The key catcher mounted in the same tree (or window) as `at`.
+fn screen_catcher_for(u : ScreenUi, at : view::View) -> Option[view::View] {
+  let mut i = u.catchers.length() - 1
+  while i >= 0 {
+    let k = u.catchers[i]
+    if k.tree_id() == at.tree_id() {
+      return Some(k)
+    }
+    i = i - 1
+  }
+  match ui::window_of_view(at) {
+    Some(wid) => screen_catcher_for_window(u, wid)
+    Option::None => Option::None
+  }
+}
+
+///|
 /// Whether the keyboard's input goes to the screen now (the page's key catcher has the focus), followed.
 fn ScreenPage::catching(self : ScreenPage) -> Bool {
-  match self.u.catcher {
+  match screen_catcher_for_window(self.u, ui::reactive_window_id()) {
     Some(k) => ui::key_catcher_focused(k)
     Option::None => false
   }
@@ -756,18 +800,24 @@ fn mouse_shown_now(s : ScreenSess) -> Bool {
 fn screen_catcher_node(root : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
+  let my_catcher : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   root.box(fn(o) {
     // (no room of its own: over the page's top left, of no size, so it is over nothing drawn)
     o.over(.Is(true), loc="src/sfpages/screen_view.pion@stillfail").width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
     // (its name to a screen reader, said in the words in use as it is made: a creation snapshot, untracked)
     ui::key_catcher_node(o, signals::untracked(fn() { sf::t("android-misc.screen.title") }), fn(k) { screen_keys_in(pg, k) }, on=.By(fn() { s.driving_now() }), catch_close=true, fn(k) {
       k.width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
+      my_catcher.v = Some(k)
+      u.catchers.push(k)
       u.catcher = Some(k)
       // (the focus gone elsewhere (another field, the system's own): nothing typed here any more, its row away)
       let was_focused : signals::Ref[Bool] = signals::ref_new(false)
       k.reacts(fn() { ui::key_catcher_focused(k) }, fn(focused) {
         if was_focused.v && !focused {
-          u.typing.set(false)
+          let other_focused = collections::arr_iter(u.catchers).any(fn(c) { !screen_same_catcher(c, k) && signals::untracked(fn() { ui::key_catcher_focused(c) }) })
+          if !other_focused {
+            u.typing.set(false)
+          }
         }
         was_focused.v = focused
       })
@@ -786,8 +836,10 @@ fn screen_catcher_node(root : view::View, pg : ScreenPage) -> Unit {
       // the input method by what is being typed on: where the mouse last pressed, the screen's own caret not being
       // known here (screen_mouse)
       k.owns(fn() {
+        u.catchers = collections::arr_filter(u.catchers, fn(c) { !screen_same_catcher(c, k) })
         match u.catcher {
-          Some(c) if c.id() == k.id() => u.catcher = Option::None
+          Some(c) if screen_same_catcher(c, k) =>
+          u.catcher = if u.catchers.is_empty() { Option::None } else { Some(u.catchers[u.catchers.length() - 1]) }
           _ => ()
         }
       })
@@ -799,12 +851,13 @@ fn screen_catcher_node(root : view::View, pg : ScreenPage) -> Unit {
   // no longer driving it (只看, the view ended): the keyboard goes, and as it stops, the modifiers held on the keys row
   root.reacts(fn() { s.driving_now() }, fn(driving) {
     if !driving {
-      match u.catcher {
+      match my_catcher.v {
         Some(k) => ui::key_catcher_focus_set(k, false)
         Option::None => ()
       }
       u.held.clear()
       u.down_with.clear()
+      u.down_call = 0
       u.typing.set(false)
     } else {
       // driving it on a page of its own with a keyboard (a window's, or 远程's workbench pane where no chat field sits
@@ -819,7 +872,7 @@ fn screen_catcher_node(root : view::View, pg : ScreenPage) -> Unit {
       !sf::soft_keyboard() &&
       u.address_asked.untracked() == 0 &&
       !addr_focused {
-        match u.catcher {
+        match my_catcher.v {
           Some(k) => ui::key_catcher_focus_set(k, true)
           Option::None => ()
         }
@@ -1573,12 +1626,23 @@ fn screen_revoke_keys(drop_keys : Array[String]) -> Unit {
       Some(u) => {
         u.covered.set(true)
         screen_lock_give(u.mouse)
+        let to_blur = u.catchers.copy()
         match u.catcher {
-          Some(k) => ui::key_catcher_focus_set(k, false)
+          Some(k) =>
+          if !collections::arr_iter(to_blur).any(fn(c) { screen_same_catcher(c, k) }) {
+            to_blur.push(k)
+          }
           Option::None => ()
         }
+        u.catchers.clear()
+        u.catcher = Option::None
         u.held.clear()
         u.down_with.clear()
+        u.down_call = 0
+        u.pasted_v = false
+        for k in to_blur {
+          ui::key_catcher_focus_set(k, false)
+        }
         screen_panels_close(u)
         if u.fulled && ui::full_screen() {
           hostapi::set_full_screen(false)
@@ -1699,6 +1763,44 @@ fn screen_workspace_switched(prev_ws : String, _next_ws : String) -> Unit {
 }
 
 ///|
+/// Computes the modifier bits for releasing a held key `(code -> dk/dc/dm)` with soft-modifier bits `extra`.
+fn screen_key_up_mods(s : ScreenSess, code : String, dk : String, dc : String, dm : Int, extra : Int) -> Int {
+  let (_, mapped_code, mapped_mods) = remap_screen_key(s, dk, code, 0)
+  (if dc != mapped_code { dm } else { mapped_mods }) | extra
+}
+
+///|
+/// Releases all keyboard keys tracked as held in `u.down_with` for the currently active `s.call`.
+/// Does not clear `u.pasted_v` so a transient pause/reopen while `V` stays held still swallows its release.
+fn screen_keys_let_go(s : ScreenSess, u : ScreenUi) -> Unit {
+  if u.down_with.is_empty() {
+    u.down_call = 0
+    return
+  }
+  let had_call = u.down_call
+  let held : Array[(String, (String, String, Int, Int))] = []
+  {
+    let it = collections::ordered_map_iter_lazy(u.down_with)
+    while true {
+      match (it.next)() {
+        Some(entry) => held.push(entry)
+        None => break
+      }
+    }
+  }
+  u.down_with.clear()
+  u.down_call = 0
+  if had_call == 0 || had_call != s.call {
+    return
+  }
+  for entry in held {
+    let (code, inner) = entry
+    let (dk, dc, dm, extra) = inner
+    s.input(s.src, key_input("up", dk, dc, screen_key_up_mods(s, code, dk, dc, dm, extra)))
+  }
+}
+
+///|
 /// Unconditionally close and tear down screen `key` (marks `revoked` and clears pending clipboard queue so late RPC
 /// callbacks such as `screen.screenshot` can never write to the device clipboard after permanent close).
 fn screen_left_force(src : sfbase::Source, key : String) -> Unit {
@@ -1710,6 +1812,8 @@ fn screen_left_force(src : sfbase::Source, key : String) -> Unit {
       left_let_go(s, u, Option::None)
       screen_buttons_let_go(s, u.mouse)
       u.fling.stop()
+      screen_keys_let_go(s, u)
+      u.pasted_v = false
     }
     _ => ()
   }
@@ -2097,6 +2201,19 @@ fn screen_keys_in(pg : ScreenPage, k : ui::KeyIn) -> Unit {
       // typed there (what a voice input put on the clipboard and pasted). Its V let go of after ⌘/Ctrl, taken here too.
       if (down && is_paste_key(s, mapped_code, mods, mapped_mods)) || (!down && u.pasted_v && code == "KeyV") {
         if down {
+          // Release any non-paste KeyV held on this call before switching to paste suppression.
+          if u.down_call == s.call {
+            match collections::ordered_map_get_mapkey(u.down_with, code) {
+              Some((dk, dc, dm, extra)) => {
+                u.down_with.remove(code)
+                if u.down_with.is_empty() {
+                  u.down_call = 0
+                }
+                send(key_input("up", dk, dc, (if dc != mapped_code { dm } else { mapped_mods }) | extra))
+              }
+              Option::None => ()
+            }
+          }
           u.pasted_v = true
           let held_mods = mapped_mods | u.held.consume_once()
           paste_asked(s, u, from_key=if s.pastes() { Option::None } else { Some((mapped_key, held_mods)) })
@@ -2106,18 +2223,42 @@ fn screen_keys_in(pg : ScreenPage, k : ui::KeyIn) -> Unit {
         return
       }
       if down {
+        if !s.is_active_principal() || !s.input_goes() {
+          return
+        }
+        if code == "KeyV" {
+          u.pasted_v = false
+        }
+        if !u.down_with.is_empty() && u.down_call != s.call {
+          u.down_with.clear()
+          u.down_call = 0
+        }
+        match collections::ordered_map_get_mapkey(u.down_with, code) {
+          Some((old_k, old_c, old_m, old_extra)) if old_c != mapped_code =>
+          send(key_input("up", old_k, old_c, screen_key_up_mods(s, code, old_k, old_c, old_m, old_extra)))
+          _ => ()
+        }
         let extra = u.held.consume_once()
+        u.down_call = s.call
         u.down_with.set(code, (mapped_key, mapped_code, mapped_mods, extra))
         send(key_input("down", mapped_key, mapped_code, mapped_mods | extra))
       } else {
-        let (up_key, up_code, up_mods) = match collections::ordered_map_get_mapkey(u.down_with, code) {
+        if u.down_call != s.call {
+          u.down_with.clear()
+          u.down_call = 0
+          return
+        }
+        match collections::ordered_map_get_mapkey(u.down_with, code) {
           Some((dk, dc, dm, extra)) => {
             u.down_with.remove(code)
-            (dk, dc, (if dc != mapped_code { dm } else { mapped_mods }) | extra)
+            if u.down_with.is_empty() {
+              u.down_call = 0
+            }
+            let up_mods = (if dc != mapped_code { dm } else { mapped_mods }) | extra
+            send(key_input("up", dk, dc, up_mods))
           }
-          Option::None => (mapped_key, mapped_code, mapped_mods)
+          Option::None => return
         }
-        send(key_input("up", up_key, up_code, up_mods))
       }
     }
   }
@@ -2132,7 +2273,7 @@ fn keyboard_toggled(pg : ScreenPage) -> Unit {
   screen_panels_close(u)
   u.tools_open.set(false)
   let on = signals::untracked(fn() { pg.typing_on() })
-  match u.catcher {
+  match screen_catcher_for_window(u, ui::reactive_window_id()) {
     Some(k) => ui::key_catcher_focus_set(k, !on)
     Option::None => ()
   }
@@ -2142,13 +2283,13 @@ fn keyboard_toggled(pg : ScreenPage) -> Unit {
 }
 
 ///|
-/// Put the soft keyboard away, whether it types into the screen (`u.catcher`) or another field of this page (such as
-/// the remote browser's address bar): releases focus on both and clears `u.typing`.
+/// Put the soft keyboard away, whether it types into the screen (this window's catcher) or another field of this page
+/// (such as the remote browser's address bar): releases focus on both and clears `u.typing`.
 fn keyboard_dismiss(pg : ScreenPage) -> Unit {
   let u = pg.u
   screen_panels_close(u)
   u.tools_open.set(false)
-  match u.catcher {
+  match screen_catcher_for_window(u, ui::reactive_window_id()) {
     Some(k) => ui::key_catcher_focus_set(k, false)
     Option::None => ()
   }
