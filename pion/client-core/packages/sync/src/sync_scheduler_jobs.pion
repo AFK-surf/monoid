@@ -18,12 +18,8 @@ pub fn SyncScheduler::prefetch_idle_k(
     key,
     effect::priority_idle(),
     fn(preempt : effect::Preempt, tk : (effect::Exit[Int]) -> Unit) -> Unit {
-      if self.transport_epoch != enqueue_epoch {
-        tk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-        return
-      }
-      if self.current_cred_epoch() != enqueue_cred_epoch {
-        tk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+      if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
+        tk(ex)
         return
       }
       if preempt.is_preempted() {
@@ -93,14 +89,8 @@ pub fn SyncScheduler::prefetch_idle_k(
         )
       }
       let apply_idle = fn(cap_gen : Int64, j : base_codec::Json) -> Result[Int, String] {
-        if self.transport_epoch != enqueue_epoch {
-          return Err("transport_epoch_changed")
-        }
-        if self.current_cred_epoch() != enqueue_cred_epoch {
-          return Err("cred_epoch_changed")
-        }
-        if !self.is_admitted_for_commit(start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
-          return Err("admitted_cred_epoch_stale")
+        if let Some(msg) = self.commit_epoch_err(enqueue_epoch, enqueue_cred_epoch, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
+          return Err(msg)
         }
         if !is_valid_thread_entries_payload(j, thread) {
           return Err("malformed_thread_entries")
@@ -337,23 +327,10 @@ fn SyncScheduler::run_single_flight_jobs_k(
     fn(_preempt : effect::Preempt, tk : (effect::Exit[Int]) -> Unit) -> Unit {
       let run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int, again : (Int64, Int) -> Unit) -> Unit {
         let on_attempt_done = fn(ex : effect::Exit[Int]) -> Unit {
-          match ex {
-            effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
-              if retries_left > 0 && self.transport_epoch == enqueue_epoch {
-                again(self.current_cred_epoch(), retries_left - 1)
-                return
-              }
-              tk(ex)
-            }
-            _ => tk(ex)
-          }
+          self.finish_cred_retry(enqueue_epoch, retries_left, ex, again, tk)
         }
-        if self.transport_epoch != enqueue_epoch {
-          on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-          return
-        }
-        if self.current_cred_epoch() != enqueue_cred_epoch {
-          on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+        if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
+          on_attempt_done(ex)
           return
         }
         let start_link_uid_box : Array[Int] = [0]
@@ -373,14 +350,9 @@ fn SyncScheduler::run_single_flight_jobs_k(
           on_attempt_done(ex)
         }
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-          if self.transport_epoch != enqueue_epoch {
+          if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
             release_cut()
-            fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-            return
-          }
-          if self.current_cred_epoch() != enqueue_cred_epoch {
-            release_cut()
-            fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+            fk(ex)
             return
           }
           let (suid, sadm) = self.serving_link_identity()
@@ -404,14 +376,9 @@ fn SyncScheduler::run_single_flight_jobs_k(
             None => []
           }
           req_fn("GET", "/jobs?chats=0", req_headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
-            if self.transport_epoch != enqueue_epoch {
+            if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch) {
               release_cut()
-              fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
-              return
-            }
-            if self.current_cred_epoch() != enqueue_cred_epoch {
-              release_cut()
-              fk(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+              fk(ex)
               return
             }
             match ex {
@@ -489,17 +456,9 @@ fn SyncScheduler::run_single_flight_jobs_k(
         let apply_json = fn(cap_gen : Int64, j : base_codec::Json) -> Result[Int, String] {
           let cut_gen = cut_gen_box[0]
           let cut_seq = cut_seq_box[0]
-          if self.transport_epoch != enqueue_epoch {
+          if let Some(msg) = self.commit_epoch_err(enqueue_epoch, enqueue_cred_epoch, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
             release_cut()
-            return Err("transport_epoch_changed")
-          }
-          if self.current_cred_epoch() != enqueue_cred_epoch {
-            release_cut()
-            return Err("cred_epoch_changed")
-          }
-          if !self.is_admitted_for_commit(start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
-            release_cut()
-            return Err("admitted_cred_epoch_stale")
+            return Err(msg)
           }
           if !is_valid_jobs_payload(j) {
             release_cut()
