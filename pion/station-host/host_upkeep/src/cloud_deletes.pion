@@ -195,7 +195,7 @@ fn wake_manual_compaction() -> Unit {
       if notify { flags.push(true) }
       notify
     })
-    if notify { let _ = c.send(true) }
+    if notify { let _ = c.try_send(true) }
   }
 }
 

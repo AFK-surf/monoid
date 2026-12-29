@@ -1,0 +1,89 @@
+// Per-boot gate so periodic CLOUD_ARCHIVE_KICKS wait for the first real live_publish
+// catalog commit (up to a 20m fail-open cap, persisted across restarts), avoiding
+// catalog_mod_seq churn during catch-up.
+
+let CLOUD_ARCHIVE_LIVE_COMMITTED : Mutex[Array[Bool]] = Mutex::new([false])
+pub let CLOUD_ARCHIVE_WAIT_LIVE_CAP_MS : Int64 = 1_200_000L
+let CLOUD_ARCHIVE_WAIT_FILE : String = "/cloud-archive-wait.ms"
+
+fn cloud_archive_note_live_commit() -> Unit {
+  let flipped = CLOUD_ARCHIVE_LIVE_COMMITTED.with_lock(fn(flag) {
+    if flag[0] { false } else { flag[0] = true; true }
+  })
+  if flipped {
+    let wake = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+      if wakes.length() > 0 { Some(wakes[0]) } else { None }
+    })
+    match wake {
+      Some(c) => { let _ = c.try_send(true) }
+      None => ()
+    }
+  }
+}
+
+fn cloud_archive_has_writable_live_target(w : World, data : String) -> Bool {
+  let s3 = backup_config(w, data).s3
+  if s3.length() == 0 { return false }
+  let active = full_workspaces(w, data)
+  for ws in active {
+    for t in s3 {
+      if station_replica::takes_ws(t, ws) { return true }
+    }
+  }
+  false
+}
+
+fn cloud_archive_wait_since_ms(data : String, now_wall_ms : Int64) -> Int64 {
+  if data == "" { return 0L }
+  let path = data + CLOUD_ARCHIVE_WAIT_FILE
+  match station_sys::read_file_strict(path) {
+    Ok(b) => {
+      match base_codec::parse_int64_str(b.to_string().trim()) {
+        Some(v) if v > 0L && v <= now_wall_ms => return v
+        _ => ()
+      }
+    }
+    Err(_) => ()
+  }
+  let _ = station_sys::write_file_atomic(path, now_wall_ms.to_string().to_bytes())
+  now_wall_ms
+}
+
+fn cloud_archive_clear_wait_file(data : String) -> Unit {
+  if data != "" { let _ = station_sys::unlink(data + CLOUD_ARCHIVE_WAIT_FILE) }
+}
+
+fn cloud_archive_can_pop_kick(
+  data : String,
+  boot_mono_ms : Int64,
+  now_mono_ms : Int64,
+  now_wall_ms : Int64,
+  kick_ts : Int64,
+  last_probe_ms : Array[Int64],
+  last_kick_ts : Array[Int64],
+  disk_low : () -> Bool,
+  has_live_target : () -> Bool,
+) -> Bool {
+  if now_mono_ms - boot_mono_ms >= CLOUD_ARCHIVE_WAIT_LIVE_CAP_MS {
+    cloud_archive_clear_wait_file(data); return true
+  }
+  if CLOUD_ARCHIVE_LIVE_COMMITTED.with_lock(fn(flag) { flag[0] }) {
+    cloud_archive_clear_wait_file(data); return true
+  }
+  if disk_low() {
+    cloud_archive_clear_wait_file(data); return true
+  }
+  if kick_ts == last_kick_ts[0] && last_probe_ms[0] >= 0L && now_mono_ms - last_probe_ms[0] < 5_000L {
+    return false
+  }
+  last_kick_ts[0] = kick_ts
+  last_probe_ms[0] = now_mono_ms
+  if !has_live_target() {
+    cloud_archive_clear_wait_file(data); return true
+  }
+  let wait_since = cloud_archive_wait_since_ms(data, now_wall_ms)
+  if wait_since > 0L && now_wall_ms - wait_since >= CLOUD_ARCHIVE_WAIT_LIVE_CAP_MS {
+    cloud_archive_clear_wait_file(data); return true
+  }
+  false
+}
