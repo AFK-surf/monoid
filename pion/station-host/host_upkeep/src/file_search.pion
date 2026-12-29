@@ -1088,12 +1088,13 @@ fn file_search_query(
           used_spot = true
           searched = true
           let st0 = clock_monotonic_us()
-          let (sp, sl, sto) = file_search_run_spot_runner(runner, world, home, protect, pinned, words, writer, helper, eff_tok, combined_cancelled, time_ok, in_time, ask_ms)
+          let (sp, sl, sc, sto) = file_search_run_spot_runner(runner, world, home, protect, pinned, words, writer, helper, eff_tok, combined_cancelled, time_ok, in_time, ask_ms)
           let sms = (clock_monotonic_us() - st0) / 1000L
           spot_ms = if sms < 0L { 0L } else { sms }
           spot_timed_out = sto
-          spot_end_timed_out = !sl && until_ms.is_some() && walk_left() <= 0L
-          if sl { left = true; cut = true }
+          spot_end_timed_out = !sc && until_ms.is_some() && walk_left() <= 0L
+          if sl { left = true }
+          if sc { cut = true }
           for p in sp { raw_paths.push(p) }
         }
         None => match spotlight {
