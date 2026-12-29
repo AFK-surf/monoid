@@ -43,3 +43,16 @@ test "history_sidecar_interrupt: history_tx_abort_sql maps interrupt to cancelle
   hsi_expect(match history_tx_abort_sql(e_pre) { TxAbort::Err("cancelled") => true; _ => false }, "preempted -> cancelled")
   hsi_expect(match history_tx_abort_sql(e_busy) { TxAbort::Err("database is locked") => true; _ => false }, "busy preserved")
 }
+
+test "history_sidecar_interrupt: history_committed_wal_bytes_from_stamp handles WAL and non-WAL modes" {
+  let w2 = 2L << 32L
+  let w1 = 1L << 32L
+  let w0 = 0L
+  let w3 = 3L << 32L
+  hsi_expect(history_committed_wal_bytes_from_stamp(w2, 0L) == Some(0L), "mode=2 mxFrame=0 -> 0")
+  hsi_expect(history_committed_wal_bytes_from_stamp(w2, 1L << 32L) == Some(4120L), "mode=2 mxFrame=1 -> 4120")
+  hsi_expect(history_committed_wal_bytes_from_stamp(w2, 100L << 32L) == Some(412000L), "mode=2 mxFrame=100 -> 412000")
+  hsi_expect(history_committed_wal_bytes_from_stamp(w1, 100L << 32L) == None, "mode=1 -> None")
+  hsi_expect(history_committed_wal_bytes_from_stamp(w0, 100L << 32L) == None, "mode=0 -> None")
+  hsi_expect(history_committed_wal_bytes_from_stamp(w3, 100L << 32L) == None, "mode=3 -> None")
+}

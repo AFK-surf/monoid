@@ -140,6 +140,7 @@ test "history_sidecar_v12: writer stop_word interrupts open/prune/verify without
     Ok(s) => s
     Err(e) => panic("meta_snapshot rich_mid: " + e)
   }
+  debug_assert(snap_mid.blocks_count > 50L, "expected >50 blocks, got " + snap_mid.blocks_count.to_string())
   debug_assert(snap_mid.active_postings_count > 1000L, "expected >1000 active_postings, got " + snap_mid.active_postings_count.to_string())
   wr_seed.close()
 
@@ -161,7 +162,7 @@ test "history_sidecar_v12: writer stop_word interrupts open/prune/verify without
     Err(e) => panic("expected cancelled from mid-statement BY_STOP, got: " + e)
     Ok(ok) => panic("mid-statement BY_STOP must not return Ok(" + ok.to_string() + ")")
   }
-  debug_assert(mid_calls[0] >= 50 && mid_calls[0] < snap_mid.active_postings_count.to_int(), "interrupted strictly inside active row scan, calls=" + mid_calls[0].to_string())
+  debug_assert(mid_calls[0] >= 50 && mid_calls[0] < snap_mid.blocks_count.to_int(), "interrupted strictly inside blocks row scan, calls=" + mid_calls[0].to_string() + " blocks=" + snap_mid.blocks_count.to_string())
   debug_assert(!builders_search::is_history_sidecar_suspect(g1, fid1), "mid-statement BY_STOP must not mark suspect")
   wr_mid.close_no_ckpt()
 

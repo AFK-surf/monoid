@@ -471,6 +471,16 @@ pub fn history_sidecar_wal_bytes(db_path : String) -> Int64 {
   history_wal_size_bytes(db_path)
 }
 
+fn history_committed_wal_bytes_from_stamp(w0 : Int64, w1 : Int64) -> Option[Int64] {
+  let mask32 = (1L << 32L) - 1L
+  if ((w0 >> 32L) & mask32) == 2L {
+    let mx_frame = (w1 >> 32L) & mask32
+    Some(mx_frame * 4120L)
+  } else {
+    None
+  }
+}
+
 /// Rejects symlinks and non-regular files at the final path component (using `lstat`, so parent
 /// directory symlinks such as `/var` remain allowed).
 fn history_check_path_not_symlink(path : String, allow_missing : Bool) -> Result[Unit, String] {
@@ -3414,6 +3424,19 @@ pub fn HistorySidecarWriter::used_sync_off(self : HistorySidecarWriter) -> Bool 
 
 pub fn HistorySidecarWriter::has_in_session_staged(self : HistorySidecarWriter) -> Bool {
   self.in_session_staged_fids.length() > 0
+}
+
+pub fn HistorySidecarWriter::committed_wal_bytes(self : HistorySidecarWriter) -> Int64 {
+  if !self.core.closed {
+    match self.core.db.file_stamp_bound() {
+      Some((w0, w1, _, _)) => match history_committed_wal_bytes_from_stamp(w0, w1) {
+        Some(n) => return n
+        None => ()
+      }
+      None => ()
+    }
+  }
+  history_wal_size_bytes(self.core.db_path)
 }
 
 pub fn HistorySidecarWriter::last_committed_while_growing(self : HistorySidecarWriter) -> Bool {
@@ -7004,7 +7027,7 @@ fn HistorySidecarWriter::index_plain_file(
       }
     }
     Err(e) => {
-      if !first_batch && cur_fid > 0L {
+      if !history_is_interrupt_msg(e) && !first_batch && cur_fid > 0L {
         self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       Err(e)
