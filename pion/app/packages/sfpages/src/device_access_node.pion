@@ -154,8 +154,12 @@ pub fn device_access_node(parent : view::View, core : settings::Core, here : set
     let at = signals::untracked(checks)
     reading.set(true)
     (core.call)("org.device_request.mine", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("org", codec::Json::String(of_org()))])), fn(r) {
+      if turn != newest.v {
+        // (one a newer read took the place of: what waits on it goes on, and nothing is said of its own failing)
+        then(true)
+        return
+      }
       then(r is Ok(_))
-      if turn != newest.v { return }
       match r {
         Ok(v) => {
           mine.set(Some(v))

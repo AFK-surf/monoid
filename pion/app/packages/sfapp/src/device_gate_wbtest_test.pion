@@ -122,14 +122,18 @@ test "a device asked for: a reason and a time, then what waits; 刷新状态 let
 
 ///|
 /// `mode`'s window as device_tester's, but for the person's requests: each read of them is held in `reads` for the test
-/// to answer. The tester, and its source as the made-up core answers it.
-fn device_tester_held(calls : Array[Made], reads : Array[Made], mode : String, win : (Double, Double, Int)) -> (ui::Tester, sfbase::Source) {
+/// to answer, and what asks for the device is refused with `refused` where one is given. The tester, and its source as
+/// the made-up core answers it.
+fn device_tester_held(calls : Array[Made], reads : Array[Made], mode : String, win : (Double, Double, Int), refused? : String) -> (ui::Tester, sfbase::Source) {
   new_run()
   let base = sffixture::fixture(mode)
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     let made = Made::{ name, params, bytes: Option::None, done }
     calls.push(made)
-    if name == "org.device_request.mine" { reads.push(made) } else { (base.call)(name, params, done) }
+    match refused {
+      Some(code) if name == "org.device_request.create" => done(Err(settings::obj([("code", settings::str(code)), ("message", settings::str(code))])))
+      _ => if name == "org.device_request.mine" { reads.push(made) } else { (base.call)(name, params, done) }
+    }
   } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win.0, h=win.1, platform=win.2, loc="src/sfapp/device_gate_wbtest_test.pion:71:11-71:110@stillfail")
   t.run_for(400.0)
@@ -215,6 +219,34 @@ test "刷新状态 reads the requests once, and only the newest read's answer is
     (reads[1].done)(device_mine("rejected", "第一次读到的理由"))
     t.run_for(400.0)
     device_must(t, t.find("最后一次读到的理由") is Some(_) && t.find("上一次申请未获批准") is Option::None, "an older answer come late changes nothing")
+  }
+}
+
+///|
+test "one that waits already is read and shown, and a read a newer one took the place of says nothing as it fails" {
+  for newer in [true, false] {
+    let calls : Array[Made] = []
+    let reads : Array[Made] = []
+    let (t, base) = device_tester_held(calls, reads, "device-request", device_windows[0], refused="device_request_already_pending")
+    (reads[0].done)(device_none_asked())
+    t.run_for(400.0)
+    let (fx, fy) = collections::opt_unwrap(t.find("例如：出差期间需要查看项目进展"))
+    t.tap(fx, fy)
+    t.type_text("出差期间查看上线进度")
+    t.click(.Button, label="提交申请")
+    t.run_for(400.0)
+    device_must(t, reads.length() == 2, "refused as one waits: read")
+    if newer {
+      (base.call)("workspace.deviceCheck", settings::obj([("workspace", settings::str("ws1"))]), fn(_) { })
+      t.run_for(1000.0)
+      device_must(t, reads.length() == 3, "read again")
+      (reads[2].done)(device_mine("pending", "另一个窗口提交的理由"))
+      t.run_for(400.0)
+    }
+    (reads[1].done)(device_offline())
+    t.run_for(400.0)
+    device_must(t, (t.find("无法读取申请记录") is Some(_)) == !newer, "said only of the newest read")
+    device_must(t, (t.find("另一个窗口提交的理由") is Some(_)) == newer, "what waits stays")
   }
 }
 
