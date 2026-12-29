@@ -102,4 +102,9 @@ test "the answer to an older slot push than the last says nothing of a station a
   s.last_told.set(tkey, "1:1")
   s.pushed(1000L, tkey, "0:1", Err(host_mesh::PEER_ASLEEP))
   debug_assert(s.last_told.get(tkey) == Some("1:1") && !s.asleep_now(tkey, 1001L), "told, and not held asleep")
+  // A push taken says the station is awake, though an older one was refused as asleep just before.
+  s.pushed(2000L, tkey, "1:1", Err(host_mesh::PEER_ASLEEP))
+  debug_assert(s.asleep_now(tkey, 2001L), "the last push refused: held asleep")
+  s.pushed(2002L, tkey, "0:1", Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+  debug_assert(!s.asleep_now(tkey, 2003L), "a push taken: no longer held asleep")
 }

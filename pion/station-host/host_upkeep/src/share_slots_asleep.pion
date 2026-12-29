@@ -17,7 +17,8 @@ import "host_mesh"
 // A push answered. Not taken: forgotten as told, so that it is told again; of a station asleep, not at every change.
 // (An answer to an older push than the last is of counts no longer said: it changes nothing.)
 fn SlotBook::pushed(self : SlotBook, now : Int64, tkey : String, sig : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
-  let why = match result { Ok(_) => return; Err(e) => e }
+  // (it took a push: awake, whatever an older push was answered)
+  let why = match result { Ok(_) => { let _ = self.asleep.remove(tkey); return }; Err(e) => e }
   if self.last_told.get(tkey) != Some(sig) { return }
   let _ = self.last_told.remove(tkey)
   if why == host_mesh::PEER_ASLEEP { self.asleep.set(tkey, now + SLOT_ASLEEP_AGAIN_MS) }
