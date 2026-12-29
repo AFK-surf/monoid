@@ -228,10 +228,9 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
         if i > 0 {
           sb.write_byte(44 as Byte)
         }
-        let (k, v) = fields[i]
-        json_write_string_to(sb, k)
+        json_write_string_to(sb, fields[i].0)
         sb.write_byte(58 as Byte) // ':'
-        write_json(sb, v)
+        write_json(sb, fields[i].1)
       }
       sb.write_byte(125 as Byte) // '}'
     }
@@ -241,7 +240,9 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
 /// The most `json_stringify` takes ahead for what it writes; past it the builder grows as it must.
 let JSON_CAP_MOST : Int = 1048576
 /// How many of a container's first items `json_size_guess` looks at, taking the rest to write as much as they do.
-let JSON_GUESS_ITEMS : Int = 8
+let JSON_GUESS_ITEMS : Int = 16
+/// How many of a root object's first fields `json_size_guess_root` looks at before scaling to the full field count.
+let JSON_GUESS_ROOT_OBJ : Int = 64
 /// How deep `json_size_guess` looks; below it a container is taken at `JSON_GUESS_ITEM` bytes an item.
 let JSON_GUESS_DEPTH : Int = 4
 let JSON_GUESS_ITEM : Int = 24
@@ -280,11 +281,33 @@ fn json_size_guess(j : Json, depth : Int) -> Int {
       let k = if n < JSON_GUESS_ITEMS { n } else { JSON_GUESS_ITEMS }
       let mut sum = 0
       for i in 0..<k {
-        let (key, v) = fs[i]
-        sum += key.length() + 4 + json_size_guess(v, depth - 1)
+        sum += fs[i].0.length() + 4 + json_size_guess(fs[i].1, depth - 1)
       }
       json_cap_scaled(sum, n, k)
     }
+  }
+}
+
+/// Root-level size guess: samples up to `JSON_GUESS_ROOT_OBJ` top-level fields on an object before scaling, so wide
+/// envelopes see late fields without scanning arbitrarily large objects linearly.
+fn json_size_guess_root(j : Json, depth : Int) -> Int {
+  match j {
+    Json::Obj(fs) => {
+      let n = fs.length()
+      if n == 0 {
+        return 2
+      }
+      if depth == 0 {
+        return json_cap_min(2 + n * (JSON_GUESS_ITEM + 12))
+      }
+      let k = if n < JSON_GUESS_ROOT_OBJ { n } else { JSON_GUESS_ROOT_OBJ }
+      let mut sum = 0
+      for i in 0..<k {
+        sum += fs[i].0.length() + 4 + json_size_guess(fs[i].1, depth - 1)
+      }
+      json_cap_scaled(sum, n, k)
+    }
+    _ => json_size_guess(j, depth)
   }
 }
 
@@ -300,24 +323,20 @@ fn json_cap_scaled(sum : Int, n : Int, k : Int) -> Int {
   json_cap_min(2 + sum * n / k)
 }
 
+/// Serialize `j` into a JSON string. Every non-empty top-level object or array uses `json_builder_guessed` so small
+/// envelopes carrying large nested arrays or strings avoid repeated builder growth.
 pub fn json_stringify(j : Json) -> String {
   let sb = match j {
-    Json::Obj(fs) if fs.length() > JSON_GUESS_FROM => json_builder_guessed(j)
-    Json::Arr(xs) if xs.length() > JSON_GUESS_FROM => json_builder_guessed(j)
-    Json::Obj(fs) if fs.length() > 4 => StringBuilder::with_capacity(256)
-    Json::Arr(xs) if xs.length() > 4 => StringBuilder::with_capacity(256)
+    Json::Obj(fs) if fs.length() > 0 => json_builder_guessed(j)
+    Json::Arr(xs) if xs.length() > 0 => json_builder_guessed(j)
     _ => StringBuilder::new()
   }
   write_json(sb, j)
   sb.to_string()
 }
 
-/// A container of more items than this has its size guessed before it is written; one of fewer writes little, and
-/// guessing would cost more than its builder grows (past 4 items it takes 256 bytes at once).
-let JSON_GUESS_FROM : Int = 8
-
 fn json_builder_guessed(j : Json) -> StringBuilder {
-  let guess = json_size_guess(j, JSON_GUESS_DEPTH)
+  let guess = json_size_guess_root(j, JSON_GUESS_DEPTH)
   StringBuilder::with_capacity(json_cap_min(guess + guess / 8 + 16))
 }
 

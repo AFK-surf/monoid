@@ -562,3 +562,107 @@ test "json parse: exact error messages, nested error propagation, trailing text,
   let _ = p.parse_value()
   jn_assert(p.depth == 0 && p.err == "invalid fraction", "depth must unwind symmetrically on nested error")
 }
+
+fn jsg_check_roundtrip(j : Json, want : String, label : String) -> Unit {
+  let got = json_stringify(j)
+  jn_assert(js_bytes_eq(got, want), label + ": stringify bytes mismatch")
+  let parsed = jn_must_parse(got)
+  jn_assert(json_eq(parsed, j), label + ": roundtrip json_eq mismatch")
+  jn_assert(js_bytes_eq(json_stringify(parsed), want), label + ": re-stringify bytes mismatch")
+}
+
+test "json stringify: root size guess covers lengths 0, 1, 2, 4, 8, 9, 65, escapes, nested payloads, and cap bounds" {
+  let big_str = js_repeat("ab\"\\\n\t\u{1}中😀", 200)
+  let big_str_ref = ref_json_string(big_str)
+  let big_arr_items : Array[Json] = []
+  let big_arr_want = StringBuilder::new()
+  big_arr_want.write_byte(91 as Byte)
+  for i in 0..<120 {
+    if i > 0 {
+      big_arr_want.write_byte(44 as Byte)
+    }
+    let s = "item\"" + i.to_string() + "\n"
+    big_arr_items.push(json_str(s))
+    big_arr_want.write_string(ref_json_string(s))
+  }
+  big_arr_want.write_byte(93 as Byte)
+  let big_arr = json_arr(big_arr_items)
+  let big_arr_ref = big_arr_want.to_string()
+
+  for len in [0, 1, 2, 4, 8, 9, 65] {
+    let fields : Array[(String, Json)] = []
+    let items : Array[Json] = []
+    let obj_want = StringBuilder::new()
+    let arr_want = StringBuilder::new()
+    obj_want.write_byte(123 as Byte)
+    arr_want.write_byte(91 as Byte)
+    for i in 0..<len {
+      if i > 0 {
+        obj_want.write_byte(44 as Byte)
+        arr_want.write_byte(44 as Byte)
+      }
+      let key = "k\"" + i.to_string() + "\\\t"
+      let v = if len <= 8 && i == len - 1 {
+        big_str
+      } else if len <= 8 && i == len - 2 {
+        "mid\n"
+      } else {
+        "v" + i.to_string() + "\u{1}"
+      }
+      let jv = if len <= 8 && i == 0 && len >= 2 { big_arr } else { json_str(v) }
+      let v_ref = if len <= 8 && i == 0 && len >= 2 { big_arr_ref } else if len <= 8 && i == len - 1 { big_str_ref } else { ref_json_string(v) }
+      fields.push((key, jv))
+      items.push(jv)
+      obj_want.write_string(ref_json_string(key))
+      obj_want.write_byte(58 as Byte)
+      obj_want.write_string(v_ref)
+      arr_want.write_string(v_ref)
+    }
+    obj_want.write_byte(125 as Byte)
+    arr_want.write_byte(93 as Byte)
+    let obj = json_obj(fields)
+    let arr = json_arr(items)
+    jsg_check_roundtrip(obj, obj_want.to_string(), "obj len=" + len.to_string())
+    jsg_check_roundtrip(arr, arr_want.to_string(), "arr len=" + len.to_string())
+    let og = json_size_guess_root(obj, JSON_GUESS_DEPTH)
+    let ag = json_size_guess_root(arr, JSON_GUESS_DEPTH)
+    jn_assert(og > 0 && og <= JSON_CAP_MOST, "obj guess in bounds len=" + len.to_string())
+    jn_assert(ag > 0 && ag <= JSON_CAP_MOST, "arr guess in bounds len=" + len.to_string())
+  }
+
+  // Over 64 keys: field 64 is huge, so root guess stops at JSON_GUESS_ROOT_OBJ (64) and scales from the first 64 fields,
+  // while stringify still produces exact bytes after growing the builder.
+  let wide_fields : Array[(String, Json)] = []
+  let wide_want = StringBuilder::new()
+  wide_want.write_byte(123 as Byte)
+  for i in 0..<64 {
+    if i > 0 {
+      wide_want.write_byte(44 as Byte)
+    }
+    let k = "k" + i.to_string()
+    wide_fields.push((k, json_str("a")))
+    wide_want.write_string(ref_json_string(k))
+    wide_want.write_string(":\"a\"")
+  }
+  let tail = js_repeat("z\"", 5000)
+  wide_fields.push(("tail", json_str(tail)))
+  wide_want.write_string(",\"tail\":")
+  wide_want.write_string(ref_json_string(tail))
+  wide_want.write_byte(125 as Byte)
+  let wide_obj = json_obj(wide_fields)
+  let wide_guess = json_size_guess_root(wide_obj, JSON_GUESS_DEPTH)
+  jn_assert(wide_guess > 0 && wide_guess < 10000, "wide obj guess must cap sampling at 64 fields, got " + wide_guess.to_string())
+  jsg_check_roundtrip(wide_obj, wide_want.to_string(), "wide obj len=65 with late huge field")
+
+  // Upper bound never overflows past JSON_CAP_MOST.
+  let huge_val = json_str(js_repeat("x", 50000))
+  let huge_fields : Array[(String, Json)] = []
+  for i in 0..<65 {
+    huge_fields.push(("h" + i.to_string(), huge_val))
+  }
+  jn_assert(json_size_guess_root(json_obj(huge_fields), JSON_GUESS_DEPTH) == JSON_CAP_MOST, "huge obj guess capped at JSON_CAP_MOST")
+  jn_assert(json_size_guess_root(json_obj(huge_fields), 0) > 0 && json_size_guess_root(json_obj(huge_fields), 0) <= JSON_CAP_MOST, "depth 0 guess in bounds")
+  jn_assert(json_size_guess_root(json_obj([]), JSON_GUESS_DEPTH) == 2, "empty obj guess")
+  jn_assert(json_size_guess_root(json_arr([]), JSON_GUESS_DEPTH) == 2, "empty arr guess")
+  jn_assert(json_size_guess_root(json_null(), JSON_GUESS_DEPTH) == 4, "scalar delegates to json_size_guess")
+}
