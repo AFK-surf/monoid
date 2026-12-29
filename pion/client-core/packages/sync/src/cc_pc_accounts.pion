@@ -93,6 +93,7 @@ struct PcSoon {
 /// was read in this run (marked as it first is). The account's, let go of with it.
 pub struct PcState {
   mut hidden : Bool
+  mut whole_seq : Int64
   rosters : Map[String, PcRoster]
   scheduled : Map[String, PcSoon]
   building : Map[String, String]
@@ -169,6 +170,7 @@ struct PcParsed {
 pub fn PcState::new() -> PcState {
   PcState::{
     hidden: false,
+    whole_seq: 0L,
     rosters: Map::new(),
     scheduled: Map::new(),
     building: Map::new(),

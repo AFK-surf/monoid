@@ -470,6 +470,7 @@ pub struct PwWhole {
   by_key : Map[String, base_codec::Json]
   waiting : Array[String]
   offers : Array[(String, String, base_codec::Json)]
+  seq : Int64
   shaped : Map[String, (Array[String], base_codec::Json)]
 }
 
@@ -650,7 +651,8 @@ fn ClientCore::pw_whole_made(self : ClientCore, ws : String, roster : PcRoster, 
   for x in p.items {
     by_key.set(x.0, x.1)
   }
-  Some(PwWhole::{ stamp: p.stamp, ident, made, touched: Map::new(), items: p.items, by_key, waiting, offers: p.offers, shaped })
+  self.pc.whole_seq += 1L
+  Some(PwWhole::{ stamp: p.stamp, ident, made, touched: Map::new(), items: p.items, by_key, waiting, offers: p.offers, seq: self.pc.whole_seq, shaped })
 }
 
 /// The `profiles` list whole of what is kept, where it is whole now (`fresh`): none where it is not, or the workspace
@@ -677,33 +679,18 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
     None => return None
   }
   let clock = self.station_clock()
-  let items : Array[base_codec::Json] = []
-  let mut looks = 0
-  let mut fresh = 0
-  for x in whole.items {
-    // (each row shaped is held by the list: one gone on with shapes none of them again)
-    if fresh >= PROFILES_SLICE {
-      fresh = 0
-      if self.profiles_give_way_after() {
-        self.profiles_gave_way(whole.stamp, true)
-        return None
-      }
-    }
-    let before = whole.shaped.get(x.0)
-    let row = pw_shaped(x.0, x.1, clock, whole.shaped)
-    if !(before is Some(b) && physical_equal(b.1, row)) { fresh += 1 }
-    if !present::cj_none(row) {
-      if present::cj_true(row, "look") {
-        looks += 1
-      }
-      items.push(row)
-    }
-  }
   let offers = whole.offers
-  let logins = match self.profiles_logins_said("profiles", ws, whole.stamp, offers.length(), fn(i : Int) -> Option[base_codec::Json] { self.pw_offer_said(offers[i]) }) {
+  let items = match self.profiles_said("profiles:pw", ws, whole.stamp, whole.seq, clock, whole.items.length(), fn(i, c) {
+    let x = whole.items[i]
+    let r = pw_shaped(x.0, x.1, c, whole.shaped)
+    if present::cj_none(r) { None } else { Some(r) }
+  }, hold=offers.length() > PROFILES_SLICE) { Some(xs) => xs; None => return None }
+  let logins = match self.profiles_said("profiles", ws, whole.stamp, whole.seq, clock, offers.length(), fn(i, _) { self.pw_offer_said(offers[i]) }, drop="profiles:pw") {
     Some(xs) => xs
     None => return None
   }
+  let mut looks = 0
+  for r in items { if present::cj_true(r, "look") { looks += 1 } }
   let role = present::cj_string(self.workspace_doc_json(ws), "role")
   Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
     ("items", base_codec::json_arr(items)),
