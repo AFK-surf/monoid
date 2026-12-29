@@ -1,0 +1,524 @@
+// Release-active equivalence and boundary tests for `shape_conform_fast.pion`, `shape_conform_map.pion`,
+// `shape_table.pion` (`sh_find_idx`), and `sh_walk_struct_ordered`'s primitive fast path and `status == 4` reuse sentinel.
+// Uses `panic` helpers (never `debug_assert`) so every assertion executes under `pionc test --release`.
+
+import "base_codec"
+
+fn sfe_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("shape_fastpath_equiv: " + msg)
+  }
+}
+
+fn sfe_walk_kind_oracle(v : base_codec::Json, k : Int, ctx : ShCtx) -> base_codec::Json {
+  if sh_kind_fits(v, k) { v } else { sh_wrong(ctx) }
+}
+
+/// Unoptimized oracle mirroring pre-fast-path `sh_walk` semantics verbatim.
+fn sfe_walk_oracle(v : base_codec::Json, ty : SchTy, ctx : ShCtx) -> base_codec::Json {
+  match ty {
+    SchTy::Kind(k) => sfe_walk_kind_oracle(v, k, ctx)
+    SchTy::Prim(name) => sfe_walk_kind_oracle(v, sh_kind_of(name), ctx)
+    SchTy::Ref(id) =>
+    match sh_find(id, "") {
+      Some(shape) => sfe_walk_shape_oracle(v, shape, ctx)
+      None => sh_wrong(ctx)
+    }
+    SchTy::Named(name) =>
+    match shape_of(name) {
+      Some(shape) => sfe_walk_shape_oracle(v, shape, ctx)
+      None => sh_wrong(ctx)
+    }
+    SchTy::Opt(inner) => {
+      if v is base_codec::Json::Null { return v }
+      let x = sfe_walk_oracle(v, inner, ctx)
+      if ctx.status == 1 || (ctx.status == 2 && ctx.tolerant) {
+        ctx.status = 0
+        return base_codec::Json::Null
+      }
+      x
+    }
+    SchTy::Vec(inner) => {
+      let xs = match v {
+        base_codec::Json::Arr(xs) => xs
+        _ => return sh_wrong(ctx)
+      }
+      let out : Array[base_codec::Json] = []
+      for i in 0..<xs.length() {
+        let x = sfe_walk_oracle(xs[i], inner, ctx)
+        if ctx.status == 0 {
+          out.push(x)
+        } else if ctx.status == 2 && !ctx.tolerant {
+          return base_codec::Json::Null
+        } else {
+          ctx.status = 0
+        }
+      }
+      base_codec::json_arr(out)
+    }
+    SchTy::Map(inner) => {
+      let fs = match v {
+        base_codec::Json::Obj(fs) => fs
+        _ => return sh_wrong(ctx)
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        let (k, x) = fs[i]
+        let y = sfe_walk_oracle(x, inner, ctx)
+        if ctx.status != 0 {
+          if ctx.status == 2 && !ctx.tolerant {
+            return base_codec::Json::Null
+          }
+          ctx.status = 0
+          continue
+        }
+        base_codec::json_obj_set(out, k, y)
+      }
+      base_codec::json_obj(out)
+    }
+    SchTy::Tuple(ts) => {
+      let xs = match v {
+        base_codec::Json::Arr(xs) => xs
+        _ => return sh_wrong(ctx)
+      }
+      if xs.length() != ts.length() { return sh_wrong(ctx) }
+      let out : Array[base_codec::Json] = []
+      for i in 0..<ts.length() {
+        let x = sfe_walk_oracle(xs[i], ts[i], ctx)
+        if ctx.status != 0 { return base_codec::Json::Null }
+        out.push(x)
+      }
+      base_codec::json_arr(out)
+    }
+  }
+}
+
+fn sfe_walk_shape_oracle(v : base_codec::Json, shape : Shape, ctx : ShCtx) -> base_codec::Json {
+  match shape {
+    Shape::Words(values, _, open) =>
+    match v {
+      base_codec::Json::Str(s) => {
+        for w in values {
+          if w == s { return v }
+        }
+        ctx.status = if open { 1 } else { 2 }
+        base_codec::Json::Null
+      }
+      _ => sh_wrong(ctx)
+    }
+    Shape::Tagged(tag, content, variants) => {
+      let fs = match v {
+        base_codec::Json::Obj(fs) => fs
+        _ => return sh_wrong(ctx)
+      }
+      let word = match base_codec::json_obj_get(fs, tag) {
+        Some(base_codec::Json::Str(s)) => s
+        _ => return sh_wrong(ctx)
+      }
+      let vty = match sh_variant(variants, word) {
+        Some(t) => t
+        None => return sh_wrong(ctx)
+      }
+      let inner = match base_codec::json_obj_get(fs, content) {
+        Some(x) => x
+        None => return sh_wrong(ctx)
+      }
+      let x = sfe_walk_oracle(inner, vty, ctx)
+      if ctx.status != 0 { return base_codec::Json::Null }
+      base_codec::json_obj([(tag, base_codec::json_str(word)), (content, x)])
+    }
+    Shape::Struct(fields, all_default) =>
+    match v {
+      base_codec::Json::Obj(fs) => {
+        let keys : Array[String] = []
+        for f in fs {
+          if !keys.contains(f.0) { keys.push(f.0) }
+        }
+        keys.sort()
+        let read : Array[(String, base_codec::Json)] = []
+        for key in keys {
+          for f in fields {
+            if f.name == key {
+              let y = sfe_walk_oracle(base_codec::json_obj_get(fs, key).unwrap_or(base_codec::Json::Null), f.ty, ctx)
+              if ctx.status != 0 { return base_codec::Json::Null }
+              read.push((key, y))
+            }
+          }
+        }
+        let out : Array[(String, base_codec::Json)] = []
+        for f in fields {
+          let value = match base_codec::json_obj_get(read, f.name) {
+            Some(y) => y
+            None =>
+            if f.dflt || all_default {
+              sch_default(f.ty)
+            } else {
+              match f.ty {
+                SchTy::Opt(_) => base_codec::Json::Null
+                _ => return sh_wrong(ctx)
+              }
+            }
+          }
+          if f.skip_none && value is base_codec::Json::Null { continue }
+          out.push((f.name, value))
+        }
+        base_codec::json_obj(out)
+      }
+      _ => sh_wrong(ctx)
+    }
+  }
+}
+
+fn sfe_eq_walk(v : base_codec::Json, ty : SchTy, tolerant : Bool, label : String) -> base_codec::Json {
+  let c_fast = ShCtx::{ tolerant, status: 0 }
+  let r_fast = sh_walk(v, ty, c_fast)
+  let c_ref = ShCtx::{ tolerant, status: 0 }
+  let r_ref = sfe_walk_oracle(v, ty, c_ref)
+  sfe_must(c_fast.status == c_ref.status, label + ": status " + c_fast.status.to_string() + " != " + c_ref.status.to_string())
+  let s_fast = base_codec::json_stringify(r_fast)
+  let s_ref = base_codec::json_stringify(r_ref)
+  sfe_must(s_fast == s_ref, label + ": " + s_fast + " != " + s_ref)
+  r_fast
+}
+
+fn sfe_eq_struct(v : base_codec::Json, fields : Array[SchField], all_default : Bool, tolerant : Bool, label : String) -> base_codec::Json {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => panic("expected Obj: " + label)
+  }
+  let c_fast = ShCtx::{ tolerant, status: 0 }
+  let r_fast = sh_walk_struct_of(v, fs, fields, all_default, c_fast)
+  let c_ref = ShCtx::{ tolerant, status: 0 }
+  let r_ref = sfe_walk_shape_oracle(v, Shape::Struct(fields, all_default), c_ref)
+  sfe_must(c_fast.status == c_ref.status, label + ": status " + c_fast.status.to_string() + " != " + c_ref.status.to_string())
+  let s_fast = base_codec::json_stringify(r_fast)
+  let s_ref = base_codec::json_stringify(r_ref)
+  sfe_must(s_fast == s_ref, label + ": " + s_fast + " != " + s_ref)
+  r_fast
+}
+
+test "fast path: Value and Opt(Value) with Null respect skip_none in both modes" {
+  let cases : Array[(String, SchTy, Bool)] = [
+    ("val_skip", SchTy::Kind(0), true),
+    ("val_keep", SchTy::Kind(0), false),
+    ("val_prim_skip", SchTy::Prim("Value"), true),
+    ("opt_val_skip", SchTy::Opt(SchTy::Kind(0)), true),
+    ("opt_val_keep", SchTy::Opt(SchTy::Kind(0)), false),
+    ("opt_val_prim_skip", SchTy::Opt(SchTy::Prim("Value")), true),
+  ]
+  for c in cases {
+    let (tag, ty, skip_none) = c
+    let fields = [
+      sh_field("lead", SchTy::Kind(1), false, false),
+      sh_field("v", ty, false, skip_none),
+      sh_field("tail", SchTy::Kind(2), false, false),
+    ]
+    let null_obj = base_codec::json_obj([
+      ("lead", base_codec::json_str("a")),
+      ("v", base_codec::Json::Null),
+      ("tail", base_codec::json_bool(true)),
+    ])
+    let val_obj = base_codec::json_obj([
+      ("lead", base_codec::json_str("a")),
+      ("v", base_codec::json_int(42)),
+      ("tail", base_codec::json_bool(true)),
+    ])
+    for tolerant in [false, true] {
+      let r_null = sfe_eq_struct(null_obj, fields, false, tolerant, tag + "/null/" + tolerant.to_string())
+      if skip_none {
+        sfe_must(base_codec::json_get(r_null, "v") is None, tag + ": null must be omitted when skip_none=true")
+      } else {
+        sfe_must(physical_equal(r_null, null_obj), tag + ": keep null must reuse original object")
+      }
+      let r_val = sfe_eq_struct(val_obj, fields, false, tolerant, tag + "/val/" + tolerant.to_string())
+      sfe_must(physical_equal(r_val, val_obj), tag + ": non-null Value must reuse original object")
+    }
+    // Also verify when `out` is already allocated before the Value/Opt(Value) field.
+    let fields_after = [
+      sh_field("pre", SchTy::Opt(SchTy::Kind(1)), false, true),
+      sh_field("v", ty, false, skip_none),
+      sh_field("tail", SchTy::Kind(2), false, false),
+    ]
+    let pre_null_obj = base_codec::json_obj([
+      ("pre", base_codec::Json::Null),
+      ("v", base_codec::Json::Null),
+      ("tail", base_codec::json_bool(false)),
+    ])
+    let pre_val_obj = base_codec::json_obj([
+      ("pre", base_codec::Json::Null),
+      ("v", base_codec::json_str("ok")),
+      ("tail", base_codec::json_bool(false)),
+    ])
+    for tolerant in [false, true] {
+      let _ = sfe_eq_struct(pre_null_obj, fields_after, false, tolerant, tag + "/pre_null/" + tolerant.to_string())
+      let _ = sfe_eq_struct(pre_val_obj, fields_after, false, tolerant, tag + "/pre_val/" + tolerant.to_string())
+    }
+  }
+}
+
+test "fast path: Opt(Kind) invalid values across strict/tolerant x skip_none quadrants" {
+  let bad_cases : Array[(String, Int, base_codec::Json)] = [
+    ("str", 1, base_codec::json_int(7)),
+    ("bool", 2, base_codec::json_str("true")),
+    ("f64", 3, base_codec::json_bool(false)),
+    ("i64", 4, base_codec::json_num(1.5)),
+    ("i32", 5, base_codec::json_num(2147483648.0)),
+    ("u64", 6, base_codec::json_num(-1.0)),
+    ("u32", 7, base_codec::json_num(4294967296.0)),
+    ("u16", 8, base_codec::json_num(65536.0)),
+    ("u8", 9, base_codec::json_num(256.0)),
+    ("usize", 10, base_codec::json_num(-1.0)),
+    ("unknown11", 11, base_codec::json_str("x")),
+  ]
+  for bc in bad_cases {
+    let (label, k, bad_v) = bc
+    for skip_none in [false, true] {
+      let fields = [
+        sh_field("a", SchTy::Kind(1), false, false),
+        sh_field("opt", SchTy::Opt(SchTy::Kind(k)), false, skip_none),
+        sh_field("z", SchTy::Kind(2), false, false),
+      ]
+      let obj = base_codec::json_obj([
+        ("a", base_codec::json_str("hi")),
+        ("opt", bad_v),
+        ("z", base_codec::json_bool(true)),
+      ])
+      // strict: fails with status 2
+      let _ = sfe_eq_struct(obj, fields, false, false, label + "/strict/" + skip_none.to_string())
+      // tolerant: omits if skip_none=true, replaces with Null if skip_none=false
+      let r_tol = sfe_eq_struct(obj, fields, false, true, label + "/tol/" + skip_none.to_string())
+      if skip_none {
+        sfe_must(base_codec::json_get(r_tol, "opt") is None, label + ": tolerant skip_none=true must omit")
+      } else {
+        sfe_must(base_codec::json_get(r_tol, "opt") is Some(base_codec::Json::Null), label + ": tolerant skip_none=false must write Null")
+      }
+      // valid Null in Opt(Kind(k)), including k=11
+      let null_obj = base_codec::json_obj([
+        ("a", base_codec::json_str("hi")),
+        ("opt", base_codec::Json::Null),
+        ("z", base_codec::json_bool(true)),
+      ])
+      for tolerant in [false, true] {
+        let r_null = sfe_eq_struct(null_obj, fields, false, tolerant, label + "/null/" + tolerant.to_string() + "/" + skip_none.to_string())
+        if !skip_none {
+          sfe_must(physical_equal(r_null, null_obj), label + ": Opt null with skip_none=false must reuse object")
+        }
+      }
+    }
+  }
+  // Strict mode error precedence: invalid Opt(Kind) and missing required field.
+  let prec_fields = [
+    sh_field("bad", SchTy::Opt(SchTy::Kind(5)), false, false),
+    sh_field("req", SchTy::Kind(1), false, false),
+    sh_field("tail", SchTy::Opt(SchTy::Kind(1)), false, false),
+  ]
+  let prec_obj = base_codec::json_obj([
+    ("bad", base_codec::json_str("nope")),
+    ("tail", base_codec::json_int(9)),
+  ])
+  let _ = sfe_eq_struct(prec_obj, prec_fields, false, false, "precedence strict")
+  let _ = sfe_eq_struct(prec_obj, prec_fields, false, true, "precedence tolerant")
+  // Verify Prim("unknown") maps to kind 11 and never matches non-null values.
+  let unk_fields = [
+    sh_field("u", SchTy::Prim("no_such_prim"), false, false),
+  ]
+  for v in [base_codec::json_str(""), base_codec::json_int(0), base_codec::json_bool(false), base_codec::Json::Null, base_codec::json_arr([]), base_codec::json_obj([])] {
+    let o = base_codec::json_obj([("u", v)])
+    let _ = sfe_eq_struct(o, unk_fields, false, false, "unknown_prim_strict")
+    let _ = sfe_eq_struct(o, unk_fields, false, true, "unknown_prim_tol")
+  }
+}
+
+test "fast path: sh_int_fits matches sh_kind_fits bit-for-bit across all integer bounds and specials" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let ninf = -1.0 / 0.0
+  let neg0 = -0.0
+  let nums : Array[Double] = [
+    nan, inf, ninf, neg0, 0.0, 1.0, -1.0, 0.5, -0.5, 1.25,
+    255.0, 256.0, 65535.0, 65536.0,
+    4294967295.0, 4294967296.0,
+    -2147483648.0, -2147483649.0, 2147483647.0, 2147483648.0,
+    -9223372036854775808.0, -9223372036854775808.0 * 2.0,
+    9223372036854775808.0, 9223372036854775808.0 * 2.0,
+    18446744073709551616.0, 18446744073709551616.0 * 2.0,
+  ]
+  for k in 0..<12 {
+    for num in nums {
+      let want = sh_kind_fits(base_codec::json_num(num), k)
+      let got = if k == 3 { true } else { sh_int_fits(num, k) }
+      if k >= 3 {
+        sfe_must(got == want, "k=" + k.to_string() + " num=" + num.to_string() + ": " + got.to_string() + " != " + want.to_string())
+      } else {
+        sfe_must(!sh_int_fits(num, k), "sh_int_fits must reject non-int kind " + k.to_string())
+      }
+      // Exercise the struct ordered fast path directly too.
+      let fields = [sh_field("n", SchTy::Kind(k), false, false)]
+      let obj = base_codec::json_obj([("n", base_codec::json_num(num))])
+      let ctx = ShCtx::{ tolerant: false, status: 0 }
+      let r = sh_walk_struct_of(obj, [("n", base_codec::json_num(num))], fields, false, ctx)
+      let ok = ctx.status == 0
+      let expect_ok = k == 0 || want
+      sfe_must(ok == expect_ok, "struct k=" + k.to_string() + " num=" + num.to_string())
+      if ok {
+        sfe_must(physical_equal(r, obj), "struct reuse k=" + k.to_string())
+      }
+    }
+  }
+}
+
+test "fast path: Vec(Kind 0..11) and Vec(Ref) cover reuse, unordered fallback, non-obj, open words, tagged, missing id" {
+  let valid_by_kind : Array[base_codec::Json] = [
+    base_codec::json_arr([base_codec::Json::Null, base_codec::json_int(1), base_codec::json_str("x")]),
+    base_codec::json_arr([base_codec::json_str("a"), base_codec::json_str("b")]),
+    base_codec::json_arr([base_codec::json_bool(true), base_codec::json_bool(false)]),
+    base_codec::json_arr([base_codec::json_num(1.5), base_codec::json_int(-2)]),
+    base_codec::json_arr([base_codec::json_num(-9223372036854775808.0), base_codec::json_num(9223372036854775808.0)]),
+    base_codec::json_arr([base_codec::json_num(-2147483648.0), base_codec::json_num(2147483647.0)]),
+    base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(18446744073709551616.0)]),
+    base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(4294967295.0)]),
+    base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(65535.0)]),
+    base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(255.0)]),
+    base_codec::json_arr([base_codec::json_num(0.0), base_codec::json_num(18446744073709551616.0)]),
+  ]
+  for k in 0..<11 {
+    let v = valid_by_kind[k]
+    for tolerant in [false, true] {
+      let r = sfe_eq_walk(v, SchTy::Vec(SchTy::Kind(k)), tolerant, "vec valid k=" + k.to_string())
+      sfe_must(physical_equal(r, v), "vec valid must reuse v for k=" + k.to_string())
+    }
+  }
+  // Empty vec reuse
+  let empty = base_codec::json_arr([])
+  sfe_must(physical_equal(sfe_eq_walk(empty, SchTy::Vec(SchTy::Kind(11)), false, "vec empty k11"), empty), "empty vec reuse")
+  // Invalid elements and k=11
+  let mixed = base_codec::json_arr([base_codec::json_int(1), base_codec::json_str("bad"), base_codec::json_int(255)])
+  for tolerant in [false, true] {
+    let _ = sfe_eq_walk(mixed, SchTy::Vec(SchTy::Kind(9)), tolerant, "vec u8 mixed")
+    let _ = sfe_eq_walk(mixed, SchTy::Vec(SchTy::Kind(11)), tolerant, "vec k11")
+    let _ = sfe_eq_walk(mixed, SchTy::Vec(SchTy::Prim("bogus")), tolerant, "vec bogus")
+  }
+  // Vec(Ref(Struct)) using real shape `RuntimeModels` (fields: runtime [open Word], models [Vec<String>])
+  let rm_id = sh_name_id("RuntimeModels")
+  let ok_ordered = base_codec::json_obj([
+    ("runtime", base_codec::json_str("claude")),
+    ("models", base_codec::json_arr([base_codec::json_str("m1")])),
+  ])
+  let ok_unordered = base_codec::json_obj([
+    ("models", base_codec::json_arr([base_codec::json_str("m2")])),
+    ("runtime", base_codec::json_str("codex")),
+  ])
+  let ok_ordered_2 = base_codec::json_obj([
+    ("runtime", base_codec::json_str("agy")),
+    ("models", base_codec::json_arr([base_codec::json_str("m3")])),
+  ])
+  let unknown_word = base_codec::json_obj([
+    ("runtime", base_codec::json_str("nova-unknown")),
+    ("models", base_codec::json_arr([])),
+  ])
+  let bad_field = base_codec::json_obj([
+    ("runtime", base_codec::json_str("claude")),
+    ("models", base_codec::json_int(9)),
+  ])
+  let non_obj = base_codec::json_str("not-an-obj")
+  let vec_all_ok = base_codec::json_arr([ok_ordered, ok_ordered_2])
+  let vec_mixed_order = base_codec::json_arr([ok_ordered, ok_unordered, ok_ordered_2])
+  let vec_with_unknown = base_codec::json_arr([ok_ordered, unknown_word, ok_ordered_2])
+  let vec_with_bad = base_codec::json_arr([ok_ordered, bad_field, non_obj, ok_ordered_2])
+  let vec_non_obj = base_codec::json_arr([non_obj, ok_ordered])
+  let rm_vec = SchTy::Vec(SchTy::Ref(rm_id))
+  for tolerant in [false, true] {
+    let r_all = sfe_eq_walk(vec_all_ok, rm_vec, tolerant, "vec_ref all_ok")
+    sfe_must(physical_equal(r_all, vec_all_ok), "vec_ref all_ok must reuse array")
+    let r_mo = sfe_eq_walk(vec_mixed_order, rm_vec, tolerant, "vec_ref mixed_order")
+    match r_mo {
+      base_codec::Json::Arr(xs) => {
+        sfe_must(physical_equal(xs[0], ok_ordered), "vec_ref reuses ordered item 0")
+        sfe_must(physical_equal(xs[2], ok_ordered_2), "vec_ref reuses ordered item 2 after status=3 fallback")
+      }
+      _ => panic("expected arr")
+    }
+    let _ = sfe_eq_walk(vec_with_unknown, rm_vec, tolerant, "vec_ref unknown")
+    let _ = sfe_eq_walk(vec_with_bad, rm_vec, tolerant, "vec_ref bad")
+    let _ = sfe_eq_walk(vec_non_obj, rm_vec, tolerant, "vec_ref non_obj")
+  }
+  // Vec(Ref(Words)), Vec(Ref(Tagged)), Vec(Ref(nonexistent_id))
+  let words_v = base_codec::json_arr([base_codec::json_str("claude"), base_codec::json_str("nova-unknown")])
+  let tagged_v = base_codec::json_arr([
+    base_codec::json_obj([("kind", base_codec::json_str("thought")), ("content", base_codec::json_obj([]))]),
+    base_codec::json_str("bad"),
+  ])
+  for tolerant in [false, true] {
+    let _ = sfe_eq_walk(words_v, SchTy::Vec(SchTy::Ref(sh_name_id("RuntimeKind"))), tolerant, "vec_ref words")
+    let _ = sfe_eq_walk(tagged_v, SchTy::Vec(SchTy::Ref(sh_name_id("HistoryRow"))), tolerant, "vec_ref tagged")
+    let _ = sfe_eq_walk(words_v, SchTy::Vec(SchTy::Ref(2147483647)), tolerant, "vec_ref missing id")
+  }
+}
+
+test "fast path: Map(Kind 0..11) and Map(Ref) cover sorted reuse, unsorted, duplicates, bad values" {
+  let valid_vals : Array[base_codec::Json] = [
+    base_codec::Json::Null,
+    base_codec::json_str("s"),
+    base_codec::json_bool(true),
+    base_codec::json_num(1.5),
+    base_codec::json_num(-9223372036854775808.0),
+    base_codec::json_num(2147483647.0),
+    base_codec::json_num(18446744073709551616.0),
+    base_codec::json_num(4294967295.0),
+    base_codec::json_num(65535.0),
+    base_codec::json_num(255.0),
+    base_codec::json_num(18446744073709551616.0),
+  ]
+  for k in 0..<11 {
+    let sorted = base_codec::json_obj([("a", valid_vals[k]), ("b", valid_vals[k]), ("c", valid_vals[k])])
+    for tolerant in [false, true] {
+      let r = sfe_eq_walk(sorted, SchTy::Map(SchTy::Kind(k)), tolerant, "map sorted k=" + k.to_string())
+      sfe_must(physical_equal(r, sorted), "map sorted valid must reuse obj for k=" + k.to_string())
+    }
+  }
+  // Unsorted, duplicate (last wins at first slot), bad elements, and k=11
+  let unsorted = base_codec::json_obj([("b", base_codec::json_int(1)), ("a", base_codec::json_int(2))])
+  let dup = base_codec::json_obj([("a", base_codec::json_int(1)), ("b", base_codec::json_int(2)), ("a", base_codec::json_int(3))])
+  let dup_bad_first = base_codec::json_obj([("a", base_codec::json_str("bad")), ("b", base_codec::json_int(2)), ("a", base_codec::json_int(3))])
+  let dup_bad_second = base_codec::json_obj([("a", base_codec::json_int(1)), ("b", base_codec::json_int(2)), ("a", base_codec::json_str("bad"))])
+  let map_bad = base_codec::json_obj([("a", base_codec::json_int(1)), ("b", base_codec::json_str("bad")), ("c", base_codec::json_int(255))])
+  for tolerant in [false, true] {
+    let _ = sfe_eq_walk(unsorted, SchTy::Map(SchTy::Kind(9)), tolerant, "map unsorted")
+    let _ = sfe_eq_walk(dup, SchTy::Map(SchTy::Kind(9)), tolerant, "map dup")
+    let _ = sfe_eq_walk(dup_bad_first, SchTy::Map(SchTy::Kind(9)), tolerant, "map dup_bad_first")
+    let _ = sfe_eq_walk(dup_bad_second, SchTy::Map(SchTy::Kind(9)), tolerant, "map dup_bad_second")
+    let _ = sfe_eq_walk(map_bad, SchTy::Map(SchTy::Kind(9)), tolerant, "map bad")
+    let _ = sfe_eq_walk(map_bad, SchTy::Map(SchTy::Kind(11)), tolerant, "map k11")
+    let _ = sfe_eq_walk(map_bad, SchTy::Map(SchTy::Prim("bogus")), tolerant, "map bogus")
+  }
+  // Map(Ref(Struct)) with sorted reuse, duplicate unchanged (status=4), duplicate changed, unordered fallback, non-obj
+  let rm_map = SchTy::Map(SchTy::Ref(sh_name_id("RuntimeModels")))
+  let rm1 = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("models", base_codec::json_arr([base_codec::json_str("a")]))])
+  let rm2 = base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("models", base_codec::json_arr([]))])
+  let rm_unord = base_codec::json_obj([("models", base_codec::json_arr([])), ("runtime", base_codec::json_str("agy"))])
+  let rm_bad = base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("models", base_codec::json_int(5))])
+  let m_sorted = base_codec::json_obj([("a", rm1), ("b", rm2)])
+  let m_dup_same = base_codec::json_obj([("a", rm1), ("b", rm2), ("a", rm2)])
+  let m_dup_unord = base_codec::json_obj([("a", rm1), ("b", rm_unord), ("a", rm_unord)])
+  let m_mixed = base_codec::json_obj([("a", rm1), ("b", rm_unord), ("c", rm_bad), ("d", base_codec::json_str("bad"))])
+  for tolerant in [false, true] {
+    let r_s = sfe_eq_walk(m_sorted, rm_map, tolerant, "map_ref sorted")
+    sfe_must(physical_equal(r_s, m_sorted), "map_ref sorted must reuse obj")
+    let _ = sfe_eq_walk(m_dup_same, rm_map, tolerant, "map_ref dup_same")
+    let _ = sfe_eq_walk(m_dup_unord, rm_map, tolerant, "map_ref dup_unord")
+    let _ = sfe_eq_walk(m_mixed, rm_map, tolerant, "map_ref mixed")
+  }
+  // Map(Ref(Words)), Map(Ref(Tagged)), Map(Ref(missing))
+  let mw = base_codec::json_obj([("a", base_codec::json_str("claude")), ("b", base_codec::json_str("nova-unknown"))])
+  let mt = base_codec::json_obj([("a", base_codec::json_obj([("kind", base_codec::json_str("thought")), ("content", base_codec::json_obj([]))]))])
+  for tolerant in [false, true] {
+    let _ = sfe_eq_walk(mw, SchTy::Map(SchTy::Ref(sh_name_id("RuntimeKind"))), tolerant, "map_ref words")
+    let _ = sfe_eq_walk(mt, SchTy::Map(SchTy::Ref(sh_name_id("HistoryRow"))), tolerant, "map_ref tagged")
+    let _ = sfe_eq_walk(mw, SchTy::Map(SchTy::Ref(2147483647)), tolerant, "map_ref missing")
+  }
+  // Direct sh_find_idx checks
+  sfe_must(sh_find_idx(sh_name_id("RuntimeModels"), "RuntimeModels") >= 0, "sh_find_idx hit")
+  sfe_must(sh_find_idx(sh_name_id("RuntimeModels"), "") >= 0, "sh_find_idx empty name hit")
+  sfe_must(sh_find_idx(sh_name_id("RuntimeModels"), "WrongName") == -1, "sh_find_idx wrong name")
+  sfe_must(sh_find_idx(2147483647, "") == -1, "sh_find_idx miss")
+}

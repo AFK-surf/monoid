@@ -91,3 +91,167 @@ fn sh_walk_map_reusing(
     None => v
   }
 }
+
+/// Walks a map whose value type is already resolved to a `Shape::Struct(fields, all_default)`,
+/// avoiding per-entry `sh_find` lookups and `sh_walk` dispatch.
+fn sh_walk_map_ref(
+  v : base_codec::Json,
+  fs : Array[(String, base_codec::Json)],
+  fields : Array[SchField],
+  all_default : Bool,
+  ctx : ShCtx,
+) -> base_codec::Json {
+  let n = fs.length()
+  let mut out : Option[Array[(String, base_codec::Json)]] = None
+  for i in 0..<n {
+    let mut y = base_codec::Json::Null
+    match fs[i].1 {
+      base_codec::Json::Obj(ifs) => {
+        y = sh_walk_struct_ordered(ifs, fields, all_default, ctx)
+        if ctx.status == 4 {
+          ctx.status = 0
+          match out {
+            Some(o) => base_codec::json_obj_set(o, fs[i].0, fs[i].1)
+            None =>
+            if sh_key_before(fs, fs[i].0, i) {
+              let o = sh_fields_upto(fs, i, n)
+              base_codec::json_obj_set(o, fs[i].0, fs[i].1)
+              out = Some(o)
+            }
+          }
+          continue
+        }
+        if ctx.status == 3 {
+          ctx.status = 0
+          y = sh_walk_struct_any(ifs, fields, all_default, ctx)
+        }
+      }
+      _ => y = sh_wrong(ctx)
+    }
+    if ctx.status != 0 {
+      if ctx.status == 2 && !ctx.tolerant {
+        return base_codec::Json::Null
+      }
+      ctx.status = 0
+      if out is None {
+        out = Some(sh_fields_upto(fs, i, n))
+      }
+      continue
+    }
+    match out {
+      Some(o) => base_codec::json_obj_set(o, fs[i].0, y)
+      None =>
+      if !physical_equal(y, fs[i].1) || sh_key_before(fs, fs[i].0, i) {
+        let o = sh_fields_upto(fs, i, n)
+        base_codec::json_obj_set(o, fs[i].0, y)
+        out = Some(o)
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_obj(o)
+    None => v
+  }
+}
+
+/// A map's values: a value of an unknown word (or a wrong one, where tolerated) is left out, a wrong one otherwise makes
+/// the map wrong; a key again puts its value where the key first was. The map itself where each value walks to itself
+/// and no key comes again.
+fn sh_walk_map(v : base_codec::Json, inner : SchTy, ctx : ShCtx) -> base_codec::Json {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return sh_wrong(ctx)
+  }
+  let n = fs.length()
+  if n == 0 {
+    return v
+  }
+  let k = sh_prim_kind(inner)
+  if k >= 0 && k <= 10 && sh_map_all_prim_sorted(fs, k) {
+    return v
+  }
+  match inner {
+    SchTy::Ref(id) => {
+      let idx = sh_find_idx(id, "")
+      if idx >= 0 {
+        match SH_SHAPES[idx] {
+          Shape::Struct(fields, all_default) => return sh_walk_map_ref(v, fs, fields, all_default, ctx)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let mut out : Option[Array[(String, base_codec::Json)]] = None
+  for i in 0..<n {
+    let y = sh_walk(fs[i].1, inner, ctx)
+    if ctx.status != 0 {
+      if ctx.status == 2 && !ctx.tolerant {
+        return base_codec::Json::Null
+      }
+      ctx.status = 0
+      if out is None {
+        out = Some(sh_fields_upto(fs, i, n))
+      }
+      continue
+    }
+    match out {
+      Some(o) => base_codec::json_obj_set(o, fs[i].0, y)
+      None =>
+      if !physical_equal(y, fs[i].1) || sh_key_before(fs, fs[i].0, i) {
+        // (the keys before `i` each once and each walked to itself: as `json_obj_set` would have put them)
+        let o = sh_fields_upto(fs, i, n)
+        base_codec::json_obj_set(o, fs[i].0, y)
+        out = Some(o)
+      }
+    }
+  }
+  match out {
+    Some(o) => base_codec::json_obj(o)
+    None => v
+  }
+}
+
+/// Whether key `k` is one of `fs`'s first `upto`.
+fn sh_key_before(fs : Array[(String, base_codec::Json)], k : String, upto : Int) -> Bool {
+  for j in 0..<upto {
+    if fs[j].0 == k {
+      return true
+    }
+  }
+  false
+}
+
+/// An object's first `upto` fields as they were, with room for `n`.
+fn sh_fields_upto(fs : Array[(String, base_codec::Json)], upto : Int, n : Int) -> Array[(String, base_codec::Json)] {
+  let o : Array[(String, base_codec::Json)] = Array::with_capacity(n)
+  for q in 0..<upto {
+    o.push(fs[q])
+  }
+  o
+}
+
+/// Returns true iff `fs` has strictly ascending keys and every value fits primitive kind `k` (`0..=10`).
+fn sh_map_all_prim_sorted(fs : Array[(String, base_codec::Json)], k : Int) -> Bool {
+  let n = fs.length()
+  for i in 1..<n {
+    if fs[i].0 <= fs[i - 1].0 {
+      return false
+    }
+  }
+  if k == 0 {
+    return true
+  }
+  for i in 0..<n {
+    let ok = match fs[i].1 {
+      base_codec::Json::Str(_) => k == 1
+      base_codec::Json::Bool(_) => k == 2
+      base_codec::Json::Num(num, _) => if k == 3 { true } else { sh_int_fits(num, k) }
+      _ => false
+    }
+    if !ok {
+      return false
+    }
+  }
+  true
+}
