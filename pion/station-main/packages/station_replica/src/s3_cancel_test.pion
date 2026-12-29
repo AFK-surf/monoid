@@ -39,7 +39,7 @@ test "s3 cancelled request and pace sleep return Cancelled while transport failu
     Err(S3ErrorKind::Offline) => ()
     _ => panic("expected Offline on real transport failure")
   }
-  let payload = Bytes::new(pace_slice * 5 + 7)
+  let payload = Bytes::new(65536 * 5 + 7)
   let pace = Pace::new()
   let pace_client = S3Client::new(
     target,
@@ -48,7 +48,9 @@ test "s3 cancelled request and pace sleep return Cancelled while transport failu
       Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
     },
     pace=Some(S3Pace::{
-      take_wait: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Double { pace.take_wait_ms(n, c, at, r) },
+      wait_prior: fn(c : Double, at : Double, r : Array[RttSample]) -> Double { pace.wait_prior_ms(c, at, r) },
+      reserve: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Result[PaceTicket, S3ErrorKind] { Ok(pace.reserve(n, c, at, r)) },
+      wait_ticket: fn(t : PaceTicket, c : Double, at : Double, r : Array[RttSample]) -> Double { pace.wait_ticket_ms(t, c, at, r) },
       rate: fn() -> Double { 1000000.0 },
       now_ms: fn() -> Double { 0.0 },
       rtts: fn() -> Array[RttSample] { [] },
