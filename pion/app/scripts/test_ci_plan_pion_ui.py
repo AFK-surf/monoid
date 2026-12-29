@@ -6866,9 +6866,10 @@ class PlanLaneGatesTest(unittest.TestCase):
         self.assertNotIn("fetch-webview2", prewarm_script)
         self.assertNotIn("win_native_tests", prewarm_script)
         self.assertNotIn("zstd", prewarm_script)
+        self.assertIn('--max-mb "${PION_PACK_MAX_MB:-400}"', prewarm_script)
         for job, cold_job, arch, cap in (
-            ("pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "400"),
-            ("pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "400"),
+            ("pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "1024"),
+            ("pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "1024"),
         ):
             cold = blocks[cold_job]
             self.assertIn(f'PION_CACHE_MAX_MB: "{cap}"', cold)
