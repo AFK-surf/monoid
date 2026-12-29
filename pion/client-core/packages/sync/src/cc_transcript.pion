@@ -1028,7 +1028,10 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
 fn ClientCore::transcript_put_db_checked(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int], soon : Bool = false, anew : Option[Int64] = None) -> sql::SqlResult[Bool] {
   self.ensure_search_chat_observer()
   let cached = log_index_key(st, base_codec::json_stringify(base_codec::json_str(key)), false)
-  let before = self.db.write_generation()
+  let write_db = self.db
+  let before = write_db.write_generation()
+  let pre_tr = store::DbGuard::new(["transcript"], require_trusted=false)
+  let pre_tr_ok = pre_tr.settle(write_db) != store::DbSettle::Unusable
   let before_tr = self.station_searches.transcript_table_gen.gen
   let said = [false]
   let fresh : Array[Int] = []
@@ -1036,8 +1039,8 @@ fn ClientCore::transcript_put_db_checked(self : ClientCore, st : String, key : S
   let deferred = if soon {
     Some((Some(self.rt.now() + TRANSCRIPT_FLUSH_MS.to_int64()), transcript_commit_timer(self.rt)))
   } else { None }
-  match store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key, said), added=fresh, cut=cut, soon=deferred, anew~) {
-    sql::SqlResult::Ok(_) if !self.db.is_read_only() => {
+  match store::transcript_put(write_db, st, key, items, cut_after, slack=self.transcript_slack(st, key, said), added=fresh, cut=cut, soon=deferred, anew~) {
+    sql::SqlResult::Ok(_) if !write_db.is_read_only() && !write_db.is_closed() && physical_equal(write_db, self.db) => {
       let moved = fresh.length() - (if cut.length() > 0 { cut[0] } else { 0 })
       if moved != 0 {
         self.transcripts.grown.set(tk(st, key), self.transcript_grown(st, key) + moved)
@@ -1048,7 +1051,9 @@ fn ClientCore::transcript_put_db_checked(self : ClientCore, st : String, key : S
       } else {
         let added : Array[Int] = []
         for item in items { added.push(item.0) }
-        self.log_indices.committed(cached, before, self.db.write_generation(), added, cut_after)
+        let after_g = store::DbGuard::new(["transcript"], require_trusted=false)
+        let ok_g = pre_tr_ok && after_g.settle(write_db) != store::DbSettle::Unusable
+        self.log_indices.committed(write_db, self.db, cached, before, write_db.write_generation(), added, cut_after, tbl_before=if ok_g { pre_tr.gen_at(0) } else { -1L }, tbl_after=if ok_g { after_g.gen_at(0) } else { -1L })
       }
       let past = if anew.is_some() { Some(-1) } else { cut_after }
       let after_tr = self.station_searches.transcript_table_gen.gen

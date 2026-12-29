@@ -29,9 +29,14 @@ fn history_commit_timer(rt : effect::Runtime) -> ((() -> Unit) -> (() -> Unit)) 
 fn ClientCore::history_sync_losses(self : ClientCore) -> Unit {
   self.folders_sync_soon_losses()
   let h = self.history
-  let losses = self.db.soon_rollback_count()
-  if h.soon_losses_db_id != self.db.id {
-    h.soon_losses_db_id = self.db.id
+  let db = self.db
+  let losses = db.soon_rollback_count()
+  let same_db = match h.soon_losses_db {
+    Some(held) => physical_equal(held, db)
+    None => false
+  }
+  if !same_db {
+    h.soon_losses_db = Some(db)
     h.soon_losses = losses
     return
   }
@@ -90,13 +95,15 @@ fn ClientCore::delete_workspace_pref_soon(self : ClientCore, ws : String, key : 
 /// if any entry reconciled a user-authored local outbox item.
 fn ClientCore::history_in_tx[T](self : ClientCore, f : (sql::Burst) -> sql::SqlResult[T]) -> sql::SqlResult[T] {
   self.history_sync_losses()
+  let db0 = self.db
   let deadline = Some(self.rt.now() + HISTORY_FLUSH_MS.to_int64())
-  match self.db.in_soon_tx(history_commit_timer(self.rt), f, deadline_ms=deadline) {
+  match db0.in_soon_tx(history_commit_timer(self.rt), f, deadline_ms=deadline) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(out) => {
+      if !physical_equal(db0, self.db) { return sql::SqlResult::Ok(out) }
       if self.local_outbox.has_staged_pending() {
         self.flush_heard_deferred_all(write_if_idle=false)
-        match self.db.flush_soon() {
+        match db0.flush_soon() {
           sql::SqlResult::Err(e) => {
             self.sync_soon_losses_all()
             return sql::SqlResult::Err(e)
@@ -126,53 +133,390 @@ fn entry_span_drop_stations(spans : Map[String, Option[(Int, Int, Int)]], statio
   }
 }
 
+fn HistoryState::entry_span_matches(self : HistoryState, db : sql::Sql) -> Bool {
+  match self.entry_span_db {
+    Some(held) => physical_equal(held, db)
+    None => false
+  }
+}
+
+fn HistoryState::clear_entry_spans(self : HistoryState) -> Unit {
+  self.entry_spans.clear()
+  self.entry_span_db = None
+  self.entry_span_guard.clear()
+}
+
+fn HistoryState::clear_entry_span_and_suffixes(self : HistoryState) -> Unit {
+  self.clear_entry_spans()
+  self.entry_upserts = None
+  self.suffixes.clear()
+  self.active_suffixes.clear()
+}
+
+fn HistoryState::thread_last_matches(self : HistoryState, db : sql::Sql) -> Bool {
+  match self.thread_last_db {
+    Some(held) => physical_equal(held, db)
+    None => false
+  }
+}
+
+fn HistoryState::clear_thread_lasts(self : HistoryState) -> Unit {
+  self.thread_lasts.clear()
+  self.thread_last_db = None
+  self.thread_last_held = 0
+}
+
+fn HistoryState::clear_history_caches(self : HistoryState) -> Unit {
+  self.clear_entry_span_and_suffixes()
+  self.clear_thread_lasts()
+  self.soon_losses_db = None
+  self.soon_losses = 0L
+}
+
+fn sql_usable(db : sql::Sql) -> Bool {
+  !db.is_closed() && !db.is_read_only()
+}
+
+fn entry_write_delta_ok(before : Int64, after : Int64, expected_writes : Int, removed_count : Int) -> Bool {
+  if after < before || expected_writes < 0 || removed_count < 0 { return false }
+  after - before == (expected_writes + removed_count).to_int64()
+}
+
+fn pre_snap_ok(cur_db : sql::Sql, pre : Option[(sql::Sql, store::DbGuard, Bool)]) -> Bool {
+  match pre {
+    None => true
+    Some((db0, g, pre_ro)) => physical_equal(db0, cur_db) && !cur_db.is_closed() && (if g.is_valid() { g.is_current(cur_db) } else { pre_ro && cur_db.is_read_only() })
+  }
+}
+
+fn ClientCore::invalidate_entry_proofs(self : ClientCore) -> Unit {
+  self.history.clear_entry_span_and_suffixes()
+  self.chat_page_reads.entry_runs.clear()
+  self.log_indices.clear()
+}
+
+fn ClientCore::entry_write_handle_ok(self : ClientCore, db0 : sql::Sql, ev : StationEvents) -> Bool {
+  physical_equal(db0, self.db) && physical_equal(db0, ev.db) && sql_usable(db0)
+}
+
+fn ClientCore::entry_write_guard(self : ClientCore) -> (sql::Sql, store::DbGuard) {
+  let db0 = self.db
+  let g = store::DbGuard::new(["entry"], require_trusted=false)
+  let _ = g.settle(db0)
+  (db0, g)
+}
+
+fn ClientCore::entry_write_committed(
+  self : ClientCore,
+  ev : StationEvents,
+  db0 : sql::Sql,
+  pre : store::DbGuard,
+  st : String,
+  threads : Array[Int],
+  committed : Array[(Int, Array[base_codec::Json])],
+  writes : Int = -1,
+) -> Option[Int64] {
+  if !self.entry_write_handle_ok(db0, ev) || !pre.same_epoch(db0) {
+    self.invalidate_entry_proofs()
+    return None
+  }
+  let after = store::DbGuard::new(["entry"], require_trusted=false)
+  if after.settle(db0) == store::DbSettle::Unusable || !after.is_valid() {
+    self.invalidate_entry_proofs()
+    return None
+  }
+  let before_gen = pre.gen_at(0)
+  let after_gen = after.gen_at(0)
+  let mut expected = writes
+  if expected < 0 {
+    expected = 0
+    for item in committed { expected += item.1.length() }
+  }
+  if !entry_write_delta_ok(before_gen, after_gen, expected, 0) {
+    self.invalidate_entry_proofs()
+    return None
+  }
+  ev.with_entry_write(db0, db0.soon_rollback_count(), expected, 0, fn() -> Unit {
+    (ev.on_entries_committed)(before_gen, after_gen, threads)
+  })
+  self.entry_span_committed(st, before_gen, after_gen, committed, writes=expected, after_guard=Some(after))
+  Some(after_gen)
+}
+
+fn ClientCore::handle_entry_numbers(
+  self : ClientCore,
+  db : sql::Sql,
+  station : String,
+  events : StationEvents,
+  reads : ChatPagesState,
+  history : HistoryState,
+  before : Int64,
+  after : Int64,
+  numbers : Array[(Int, Int)],
+  removed : Array[Int],
+) -> Unit {
+  let (wdb, pre_losses, ctx_delta, has_ctx) = match events.entry_write_ctx {
+    Some((w, l, d)) => (w, l, d, true)
+    None => (db, -1L, -1, false)
+  }
+  if !physical_equal(wdb, self.db) || !physical_equal(wdb, events.db) || !physical_equal(wdb, db) || !sql_usable(wdb) {
+    self.invalidate_entry_proofs()
+    return
+  }
+  if pre_losses >= 0L && wdb.soon_rollback_count() != pre_losses {
+    self.invalidate_entry_proofs()
+    return
+  }
+  let expected = if events.last_entry_write_stmts >= 0 { events.last_entry_write_stmts } else { numbers.length() }
+  if !entry_write_delta_ok(before, after, expected, removed.length()) || (ctx_delta >= 0 && after - before != ctx_delta.to_int64()) {
+    self.invalidate_entry_proofs()
+    return
+  }
+  let mut after_g_opt : Option[store::DbGuard] = None
+  if has_ctx {
+    let after_g = store::DbGuard::new(["entry"], require_trusted=false)
+    if after_g.settle(wdb) == store::DbSettle::Unusable || after_g.gen_at(0) != after {
+      self.invalidate_entry_proofs()
+      return
+    }
+    after_g_opt = Some(after_g)
+  }
+  // A thread's entries deleted whole break the chain of upserts each suffix stands on (`suffix_valid`).
+  if removed.length() == 0 {
+    history.entry_suffix_committed(wdb, station, before, after, numbers, after_guard=after_g_opt)
+  } else {
+    history.entry_upserts = None
+  }
+  history.entry_span_committed_pairs(wdb, station, before, after, numbers, removed=removed, writes=expected)
+  if reads.entry_runs.length() == 0 || after <= before { return }
+  // A thread deleted whole holds no run, whatever was put of it in the same burst.
+  for th in removed { reads.entry_runs.remove(station + "\u{1}" + th.to_string()) }
+  // Only ordered runs carry over. on_entries_committed covers deletes and unnumbered writes.
+  for pair in numbers {
+    let key = station + "\u{1}" + pair.0.to_string()
+    match reads.entry_runs.get(key) {
+      Some(c) if c.usable(wdb) && c.through < 2147483647 && pair.1 == c.through + 1 && (c.entry_guard.carry(wdb, 0, before, after) || c.entry_guard.gen_at(0) == after) => {
+        c.through = pair.1
+        match c.span {
+          Some((n, lo, _)) => c.span = Some((n + 1, if n == 0 { pair.1 } else { lo }, pair.1))
+          None => ()
+        }
+      }
+      Some(_) => reads.entry_runs.remove(key)
+      None => ()
+    }
+  }
+}
+
+fn ClientCore::handle_entries_committed(
+  self : ClientCore,
+  db : sql::Sql,
+  station : String,
+  events : StationEvents,
+  reads : ChatPagesState,
+  before : Int64,
+  after : Int64,
+  threads : Array[Int],
+) -> Unit {
+  let (wdb, pre_losses, ctx_delta) = match events.entry_write_ctx {
+    Some((w, l, d)) => (w, l, d)
+    None => (db, -1L, -1)
+  }
+  if !physical_equal(wdb, self.db) || !physical_equal(wdb, events.db) || !physical_equal(wdb, db) || !sql_usable(wdb) {
+    self.invalidate_entry_proofs()
+    return
+  }
+  if pre_losses >= 0L && wdb.soon_rollback_count() != pre_losses {
+    self.invalidate_entry_proofs()
+    return
+  }
+  if ctx_delta >= 0 {
+    let after_g = store::DbGuard::new(["entry"], require_trusted=false)
+    if after_g.settle(wdb) == store::DbSettle::Unusable || after_g.gen_at(0) != after || !entry_write_delta_ok(before, after, ctx_delta, 0) {
+      self.invalidate_entry_proofs()
+      return
+    }
+  }
+  if after > before && threads.length() > 0 { store::entry_answer_gen_written(wdb, before, after, station, threads) }
+  if after == before || reads.entry_runs.length() == 0 { return }
+  for th in threads {
+    let key = station + "\u{1}" + th.to_string()
+    match reads.entry_runs.get(key) {
+      Some(c) if after > before && c.usable(wdb) && c.entry_guard.gen_at(0) == after => ()
+      _ => reads.entry_runs.remove(key)
+    }
+  }
+  for key in reads.entry_runs.keys() {
+    match reads.entry_runs.get(key) {
+      Some(c) if c.usable(wdb) && c.entry_guard.carry(wdb, 0, before, after) => ()
+      _ => ()
+    }
+  }
+}
+
+enum WarmSpan {
+  Miss
+  Failed
+  Hit(store::EntryFillSummary, sql::Sql, store::DbGuard, Bool)
+}
+
+/// Build an `EntryFillSummary` from a cached `entry_spans` entry plus `thread_position_read`, retaining an
+/// independent `["entry", "thread"]` snapshot through any downstream SQL and dispatch.
+fn ClientCore::history_entries_summary_warm(self : ClientCore, st : String, id : Int) -> WarmSpan {
+  let span_opt = match self.entry_span_cached(st, id) {
+    Some(s) => s
+    None => return WarmSpan::Miss
+  }
+  let db0 = self.db
+  let pre = store::DbGuard::new(["entry", "thread"], require_trusted=false)
+  let pre_ok = pre.settle(db0) != store::DbSettle::Unusable
+  let pre_ro = db0.is_read_only()
+  let (last, cloud_evicted) = match self.thread_position_read(st, id) {
+    Some(v) => v
+    None => return WarmSpan::Failed
+  }
+  if !physical_equal(db0, self.db) || db0.is_closed() { return WarmSpan::Failed }
+  if pre_ok {
+    if !pre.is_current(self.db) { return WarmSpan::Failed }
+  } else if !(pre_ro && self.db.is_read_only()) {
+    return WarmSpan::Failed
+  }
+  let sum = match span_opt {
+    None => store::EntryFillSummary::{ id, last, cnt: 0, min_n: 0, max_n: 0, cloud_evicted }
+    Some((lo, hi, cnt)) => store::EntryFillSummary::{ id, last, cnt, min_n: lo, max_n: hi, cloud_evicted }
+  }
+  WarmSpan::Hit(sum, db0, pre, pre_ro)
+}
+
+fn ClientCore::history_entries_load_one_guarded(self : ClientCore, st : String, id : Int) -> Option[(store::EntryFillSummary, sql::Sql, store::DbGuard, Bool)] {
+  let db0 = self.db
+  let pre = store::DbGuard::new(["entry", "thread"], require_trusted=false)
+  let pre_ok = pre.settle(db0) != store::DbSettle::Unusable
+  let pre_ro = db0.is_read_only()
+  match store::history_entries_batch(db0, st, [id]) {
+    sql::SqlResult::Ok(sums) if sums.length() > 0 => {
+      let s = sums[0]
+      if !physical_equal(db0, self.db) || db0.is_closed() {
+        return None
+      }
+      if pre_ok {
+        if !pre.is_current(self.db) { return None }
+        self.entry_span_put(st, id, pre.gen_at(0), if s.cnt == 0 { None } else { Some((s.min_n, s.max_n, s.cnt)) })
+        return Some((s, db0, pre, pre_ro))
+      }
+      if pre_ro && self.db.is_read_only() { Some((s, db0, pre, pre_ro)) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn ClientCore::history_entries_load_one(self : ClientCore, st : String, id : Int) -> Option[store::EntryFillSummary] {
+  match self.history_entries_load_one_guarded(st, id) {
+    Some((s, _, _, _)) => Some(s)
+    None => None
+  }
+}
+
+/// Gate background `HistoryRead::Entries` enqueue/dequeue so archived (`cloudEvicted`) or unreadable threads never dispatch.
+fn ClientCore::history_entry_dispatch_allowed(self : ClientCore, st : String, read : HistoryRead) -> Bool {
+  match read {
+    HistoryRead::Entries(id, _) => !self.db.is_closed() && (match self.thread_position_read(st, id) {
+      Some((_, false)) => true
+      _ => false
+    })
+    _ => true
+  }
+}
+
+/// Tri-state behind check: `Some(false)` for known caught-up or `cloudEvicted`, `Some(true)` for behind,
+/// and `None` when position or entry maximum could not be verified.
+fn ClientCore::history_thread_behind_opt(self : ClientCore, st : String, id : Int) -> Option[Bool] {
+  let db0 = self.db
+  let pre = store::DbGuard::new(["entry", "thread"], require_trusted=false)
+  let pre_ok = pre.settle(db0) != store::DbSettle::Unusable
+  let pre_ro = db0.is_read_only()
+  let last = match self.thread_position_read(st, id) {
+    Some((last, false)) => last
+    Some((_, true)) => return Some(false)
+    None => return None
+  }
+  let top = match self.entry_span_cached(st, id) {
+    Some(Some((_, hi, _))) => hi
+    Some(None) => 0
+    None => match store::log_max_n(db0, "entry", st, id) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(_) => return None
+    }
+  }
+  if !pre_snap_ok(self.db, Some((db0, pre, pre_ro))) { return None }
+  if pre_ok && !pre.is_valid() { return None }
+  Some(last > top)
+}
+
 /// One station's `thread.last` positions as last read, each with whether its chat is let go to the cloud archive
-/// (`store::HISTORY_CLOUD_EVICTED`, of its `json`: a row written lets go of both), under the `thread` generation they were
-/// last brought up to.
+/// (`store::HISTORY_CLOUD_EVICTED`, of its `json`: a row written lets go of both), guarded by the `thread` table's
+/// physical handle, rollback epoch, and generation.
 struct ThreadLasts {
-  mut gen : Int64
+  guard_ : store::DbGuard
   lasts : Map[Int, (Int, Bool)]
 }
 
 /// A station's positions brought up to the table's generation. Where every write since is accounted for on its thread
 /// list's watch (`store::thread_since`: each `thread_run` names the station and row it wrote), only the rows written
 /// are let go of, so another station's writes cost none; any other write, a `ROLLBACK` or no watch lets go of the
-/// station's all. A read-only handle holds none: another program may write the file under it.
+/// station's all. A read-only or closed handle holds none: another program may write the file under it.
 fn ClientCore::thread_lasts_of(self : ClientCore, st : String) -> Option[ThreadLasts] {
-  if self.db.is_read_only() { return None }
+  let db = self.db
+  if db.is_closed() || db.is_read_only() {
+    self.history.clear_thread_lasts()
+    return None
+  }
   let h = self.history
-  let gen = self.db.table_generation("thread")
-  if h.thread_last_db_id != self.db.id || h.thread_lasts.length() == 0 {
+  if !h.thread_last_matches(db) || h.thread_lasts.length() == 0 {
     h.thread_lasts.clear()
     h.thread_last_held = 0
-    h.thread_last_db_id = self.db.id
+    h.thread_last_db = Some(db)
   }
   let t = match h.thread_lasts.get(st) {
     Some(t) => t
     None => {
-      let t = ThreadLasts::{ gen, lasts: Map::new() }
+      let guard_ = store::DbGuard::new(["thread"], require_trusted=false)
+      if guard_.settle(db) == store::DbSettle::Unusable {
+        h.clear_thread_lasts()
+        return None
+      }
+      let t = ThreadLasts::{ guard_, lasts: Map::new() }
       h.thread_lasts.set(st, t)
       return Some(t)
     }
   }
-  if t.gen == gen { return Some(t) }
-  match store::thread_since(self.db, st, t.gen) {
-    Some(w) => {
-      for ids in [w.rows.keys(), w.water.keys()] {
-        for id in ids {
-          if t.lasts.contains(id) {
-            t.lasts.remove(id)
-            h.thread_last_held -= 1
+  if t.guard_.is_current(db) { return Some(t) }
+  let prev_gen = t.guard_.gen_at(0)
+  if t.guard_.same_epoch(db) {
+    match store::thread_since(db, st, prev_gen) {
+      Some(w) => {
+        for ids in [w.rows.keys(), w.water.keys()] {
+          for id in ids {
+            if t.lasts.contains(id) {
+              t.lasts.remove(id)
+              h.thread_last_held -= 1
+            }
           }
         }
       }
+      None => {
+        h.thread_last_held -= t.lasts.length()
+        t.lasts.clear()
+      }
     }
-    None => {
-      h.thread_last_held -= t.lasts.length()
-      t.lasts.clear()
-    }
+  } else {
+    h.thread_last_held -= t.lasts.length()
+    t.lasts.clear()
   }
-  t.gen = gen
+  if t.guard_.settle(db) == store::DbSettle::Unusable {
+    h.clear_thread_lasts()
+    return None
+  }
   Some(t)
 }
 
@@ -180,9 +524,17 @@ fn ClientCore::thread_lasts_of(self : ClientCore, st : String) -> Option[ThreadL
 /// forgets the writes it recorded, a `release` the watch): what was written since is let go of alone, never the
 /// station's all as a later read past the moved watch would. Nothing is held of a station not yet read.
 fn ClientCore::sync_thread_lasts_if_present(self : ClientCore, st : String) -> Unit {
-  if self.db.is_read_only() || self.db.is_closed() { return }
+  let db = self.db
+  if db.is_read_only() || db.is_closed() {
+    self.history.clear_thread_lasts()
+    return
+  }
   let h = self.history
-  if h.thread_last_db_id != self.db.id || !h.thread_lasts.contains(st) { return }
+  if !h.thread_last_matches(db) {
+    h.clear_thread_lasts()
+    return
+  }
+  if !h.thread_lasts.contains(st) { return }
   let _ = self.thread_lasts_of(st)
 }
 
@@ -191,8 +543,10 @@ fn ClientCore::sync_thread_lasts_if_present(self : ClientCore, st : String) -> U
 /// `COALESCE(t.last, 0)` reads it and its `cloudEvicted` as `store::HISTORY_CLOUD_EVICTED` does (JSON `true` alone). Only
 /// rows the list wrote, or found as written, and no write since names (`delta.fresh` of a list whose watch finished).
 fn ClientCore::seed_thread_lasts_from_rows(self : ClientCore, st : String, thread_gen : Int64, rows : Array[base_codec::Json]) -> Unit {
-  if self.db.is_read_only() || self.db.is_closed() || rows.length() == 0 { return }
-  if self.db.table_generation("thread") != thread_gen { return }
+  let db = self.db
+  if db.is_read_only() || db.is_closed() || rows.length() == 0 { return }
+  let cur = store::DbGuard::new(["thread"], require_trusted=false)
+  if cur.settle(db) == store::DbSettle::Unusable || cur.gen_at(0) != thread_gen { return }
   for row in rows {
     let id = match thread_row_id(row) { Some(id) => id; None => continue }
     let last = match j_opt_u64(row, "last") {
@@ -241,7 +595,7 @@ fn ClientCore::thread_position_cached(self : ClientCore, st : String, id : Int) 
 /// Hold a position read under `thread_gen`, only while that generation is still the table's.
 fn ClientCore::thread_last_put(self : ClientCore, st : String, id : Int, thread_gen : Int64, last : Int, evicted : Bool) -> Unit {
   let t = match self.thread_lasts_of(st) { Some(t) => t; None => return }
-  if thread_gen != t.gen { return }
+  if thread_gen != t.guard_.gen_at(0) { return }
   let h = self.history
   if !t.lasts.contains(id) {
     // Reset once per full cache, as `entry_span_put` does.
@@ -271,13 +625,23 @@ fn ClientCore::thread_position_read(self : ClientCore, st : String, id : Int) ->
     Some(p) => return Some(p)
     None => ()
   }
-  let gen = self.db.table_generation("thread")
-  let read = store::history_thread_position_read(self.db, st, id)
-  match read {
-    Some(p) if self.db.table_generation("thread") == gen => self.thread_last_put(st, id, gen, p.0, p.1)
-    _ => ()
+  let db0 = self.db
+  let pre = store::DbGuard::new(["thread"], require_trusted=false)
+  let pre_ok = pre.settle(db0) != store::DbSettle::Unusable
+  let pre_ro = db0.is_read_only()
+  let read = store::history_thread_position_read(db0, st, id)
+  if !physical_equal(db0, self.db) || db0.is_closed() {
+    return None
   }
-  read
+  if pre_ok {
+    if !pre.is_current(self.db) { return None }
+    match read {
+      Some(p) => self.thread_last_put(st, id, pre.gen_at(0), p.0, p.1)
+      None => ()
+    }
+    return read
+  }
+  if pre_ro && self.db.is_read_only() { read } else { None }
 }
 
 /// `store::history_raise_last` (`raiseLast`) where what is held of it says it may move it: one held at `n` or past it
@@ -306,6 +670,7 @@ fn ClientCore::history_raise_last_in_burst(self : ClientCore, b : sql::Burst, st
 }
 
 fn ClientCore::thread_last_raise(self : ClientCore, st : String, id : Int, n : Int, raise : () -> Unit) -> Unit {
+  let db0 = self.db
   let t = match self.thread_lasts_of(st) {
     Some(t) => t
     None => {
@@ -318,10 +683,25 @@ fn ClientCore::thread_last_raise(self : ClientCore, st : String, id : Int, n : I
     Some((cur, _)) if cur > 0 && cur >= n => return
     _ => ()
   }
-  let before = t.gen
+  let before = t.guard_.gen_at(0)
+  let pre = t.guard_.copy()
   raise()
-  let after = self.db.table_generation("thread")
-  if after != before + 1L || !store::thread_covered(self.db, st, before) { return }
+  if !physical_equal(db0, self.db) || !self.history.thread_last_matches(db0) {
+    return
+  }
+  match self.history.thread_lasts.get(st) {
+    Some(live) if physical_equal(live, t) => ()
+    _ => return
+  }
+  let after = before + 1L
+  if !pre.same_epoch(self.db) {
+    self.history.thread_last_held -= t.lasts.length()
+    t.lasts.clear()
+    t.guard_.clear()
+    return
+  }
+  if !pre.matches_gens(self.db, [after]) || !store::thread_covered(self.db, st, before) { return }
+  if !t.guard_.advance(self.db, [before], [after]) { return }
   // (a raise writes `last` alone: whether it is let go to the cloud archive, of its `json`, stands)
   match held {
     Some((cur, evicted)) if cur > 0 => t.lasts.set(id, (if n > cur { n } else { cur }, evicted))
@@ -331,16 +711,25 @@ fn ClientCore::thread_last_raise(self : ClientCore, st : String, id : Int, n : I
     }
     None => ()
   }
-  t.gen = after
 }
 
-fn ClientCore::sync_entry_spans(self : ClientCore) -> Unit {
+fn ClientCore::sync_entry_spans(self : ClientCore) -> Bool {
   let h = self.history
-  let gen = self.db.table_generation("entry")
-  if h.entry_span_db_id != self.db.id || h.entry_span_gen != gen {
-    h.entry_spans.clear()
-    h.entry_span_db_id = self.db.id
-    h.entry_span_gen = gen
+  let db = self.db
+  if !h.entry_span_matches(db) {
+    h.clear_entry_spans()
+  }
+  match h.entry_span_guard.settle(db) {
+    store::DbSettle::Kept => true
+    store::DbSettle::Reset => {
+      h.entry_spans.clear()
+      h.entry_span_db = Some(db)
+      true
+    }
+    store::DbSettle::Unusable => {
+      h.clear_entry_spans()
+      false
+    }
   }
 }
 
@@ -351,8 +740,8 @@ fn ClientCore::entry_span_put(
   entry_gen : Int64,
   span : Option[(Int, Int, Int)],
 ) -> Unit {
-  self.sync_entry_spans()
-  if entry_gen != self.history.entry_span_gen { return }
+  if !self.sync_entry_spans() { return }
+  if entry_gen != self.history.entry_span_guard.gen_at(0) { return }
   let k = entry_span_key(st, id)
   let kept = self.history.entry_spans
   // Reset once per full cache. A sequential sweep must not scan the map on every eviction.
@@ -364,12 +753,12 @@ fn ClientCore::entry_span_put(
 
 /// None means a cache miss. Some(None) means the thread has no entries.
 fn ClientCore::entry_span_cached(self : ClientCore, st : String, id : Int) -> Option[Option[(Int, Int, Int)]] {
-  self.sync_entry_spans()
+  if !self.sync_entry_spans() { return None }
   match self.history.entry_spans.get(entry_span_key(st, id)) {
     Some(span) => return Some(span)
     None => ()
   }
-  match self.log_indices.get(log_index_key(st, id.to_string(), true), self.db.write_generation()) {
+  match self.log_indices.get(self.db, log_index_key(st, id.to_string(), true), self.db.write_generation()) {
     Some(idx) if idx.from == -1 => {
       let n = idx.numbers.length()
       if n == 0 { return Some(None) }
@@ -393,15 +782,24 @@ fn ClientCore::entry_span_committed(
   after_gen : Int64,
   committed : Array[(Int, Array[base_codec::Json])],
   writes : Int = -1,
+  after_guard : Option[store::DbGuard] = None,
 ) -> Unit {
-  if self.db.is_read_only() { return }
-  self.entry_suffix_committed(st, before_gen, after_gen, committed)
-  if self.history.entry_spans.length() == 0 { return }
+  if self.db.is_closed() || self.db.is_read_only() {
+    self.invalidate_entry_proofs()
+    return
+  }
   let pairs : Array[(Int, Int)] = []
   for item in committed {
     for e in item.1 { pairs.push((item.0, j_int(e, "n"))) }
   }
-  self.history.entry_span_committed_pairs(self.db, st, before_gen, after_gen, pairs, writes~)
+  let expected = if writes >= 0 { writes } else { pairs.length() }
+  if !entry_write_delta_ok(before_gen, after_gen, expected, 0) {
+    self.invalidate_entry_proofs()
+    return
+  }
+  self.entry_suffix_committed(st, before_gen, after_gen, committed, after_guard~)
+  if self.history.entry_spans.length() == 0 { return }
+  self.history.entry_span_committed_pairs(self.db, st, before_gen, after_gen, pairs, writes=expected)
 }
 
 /// Each INSERT OR REPLACE advances the generation once, as does each `DELETE FROM entry` of one thread whole
@@ -418,10 +816,14 @@ fn HistoryState::entry_span_committed_pairs(
 ) -> Unit {
   let expected = if writes >= 0 { writes } else { pairs.length() }
   let kept = self.entry_spans
-  if db.is_read_only() || kept.length() == 0 { return }
-  if self.entry_span_db_id != db.id || self.entry_span_gen != before_gen ||
-  after_gen != db.table_generation("entry") || after_gen - before_gen != (expected + removed.length()).to_int64() {
-    kept.clear()
+  if db.is_closed() || db.is_read_only() {
+    self.clear_entry_span_and_suffixes()
+    return
+  }
+  if kept.length() == 0 { return }
+  if !self.entry_span_matches(db) || !entry_write_delta_ok(before_gen, after_gen, expected, removed.length()) ||
+  !self.entry_span_guard.advance(db, [before_gen], [after_gen]) {
+    self.clear_entry_span_and_suffixes()
     return
   }
   let gone : Map[Int, Bool] = Map::new()
@@ -505,5 +907,4 @@ fn HistoryState::entry_span_committed_pairs(
       kept.set(k, Some((low, high, held)))
     }
   }
-  self.entry_span_gen = after_gen
 }

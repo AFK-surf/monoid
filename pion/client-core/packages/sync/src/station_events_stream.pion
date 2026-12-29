@@ -80,7 +80,11 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let retold_marks : Array[SharedMarkChange] = []
   // (what is held of the shared rows, or let go of as this burst's writes stand over it: done once it commits, in order)
   let shared_ops : Array[BurstSharedOp] = []
-  let before_entry = self.db.table_generation("entry")
+  let write_db = self.db
+  let write_losses = write_db.soon_rollback_count()
+  let pre_entry = store::DbGuard::new(["entry"], require_trusted=false)
+  let _ = pre_entry.settle(write_db)
+  let before_entry = pre_entry.gen_at(0)
   let replaced : Array[(Int, Int)] = []
   let entry_writes = [0]
   let pending_events : Array[CoreEvent] = []
@@ -455,8 +459,12 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       }
       for change in letter_changes { change.publish(self) }
       self.note_sse_burst_written(burst_wrote[0])
-      let after_entry = self.db.table_generation("entry")
-      if before_entry != after_entry {
+      let after_g = store::DbGuard::new(["entry"], require_trusted=false)
+      let after_entry = if after_g.settle(write_db) != store::DbSettle::Unusable { after_g.gen_at(0) } else { -1L }
+      if before_entry != after_entry || !physical_equal(write_db, self.db) || write_db.soon_rollback_count() != write_losses {
+        if !physical_equal(write_db, self.db) || write_db.soon_rollback_count() != write_losses || after_entry < 0L {
+          if self.log_indices is Some(cache) { cache.clear() }
+        }
         let threads = removed_peek_threads.copy()
         let numbers : Array[(Int, Int)] = []
         for pair in replaced {
@@ -472,8 +480,10 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
             _ => ()
           }
         }
-        if numbers.length() > 0 || removed_peek_threads.length() > 0 { self.notify_entry_numbers(before_entry, after_entry, numbers, removed_peek_threads, entry_writes[0]) }
-        if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
+        self.with_entry_write(write_db, write_losses, entry_writes[0], removed_peek_threads.length(), fn() -> Unit {
+          if numbers.length() > 0 || removed_peek_threads.length() > 0 { self.notify_entry_numbers(before_entry, after_entry, numbers, removed_peek_threads, entry_writes[0]) }
+          if threads.length() > 0 { (self.on_entries_committed)(before_entry, after_entry, threads) }
+        })
       }
       self.burst_committed()
       if eligible_md_threads.length() > 0 || removed_peek_threads.length() > 0 {

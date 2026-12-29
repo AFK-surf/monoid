@@ -449,7 +449,7 @@ test "history_threads_last_batch SQL error during history_idle_on fails closed a
   hrb_must(!link.probing && !link.rest_owed, "resumed after the error")
 }
 
-test "entry_span_committed does not advance cached span when database is read-only" {
+test "entry_span_committed does not advance or populate cached span when database is read-only" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let st = FileStation::new()
@@ -460,28 +460,21 @@ test "entry_span_committed does not advance cached span when database is read-on
     "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 77, 1, 5, 0, 0, 1000, 1000, 'chat', 's1', '{}')",
     params=[base_codec::json_str(station)],
   )
-  // Switch to read-only mode before seeding so `set_read_only` does not invalidate `table_generation` mid-test.
-  core.db.set_read_only(true)
+  // Seed while writable, then verify read-only refuses cache reuse and writeback.
   let _ = core.history_entries_read(station, 77)
-  let seeded_empty = match core.entry_span_cached(station, 77) {
-    Some(None) => true
-    _ => false
-  }
-  hrb_must(seeded_empty, "seeded empty span")
+  hrb_must(core.entry_span_cached(station, 77) == Some(None), "seeded empty span while writable")
 
+  core.db.set_read_only(true)
   let before_gen = core.db.table_generation("entry")
   let fake_entry = base_codec::json_obj([("thread", base_codec::json_int(77)), ("n", base_codec::json_int(1)), ("text", base_codec::json_str("x"))])
   core.entry_span_committed(station, before_gen, before_gen + 1L, [(77, [fake_entry])])
 
-  let still_empty = match core.entry_span_cached(station, 77) {
-    Some(None) => true
-    _ => false
-  }
-  hrb_must(still_empty, "read-only DB must leave cached empty span untouched")
-  match core.history.entry_spans.get(entry_span_key(station, 77)) {
-    Some(span) => hrb_must(core.history.entry_span_gen == before_gen && span.is_none(), "entry_gen and span unchanged on read-only DB")
-    None => hrb_must(false, "cached slot must remain present")
-  }
+  hrb_must(core.entry_span_cached(station, 77).is_none(), "read-only DB bypasses entry_span_cached")
+  hrb_must(core.history.entry_spans.length() == 0 && !core.history.entry_span_guard.is_valid(), "read-only DB clears entry_spans and guard")
+  let _ = core.history_entries_read(station, 77)
+  hrb_must(core.history.entry_spans.length() == 0 && core.entry_span_cached(station, 77).is_none(), "read-only history_entries_read does not populate entry_spans")
+  core.stop()
+  sh.dispose()
 }
 
 test "legacy pre-batch history_each resumes rest via per-GET when workspace leaves view and returns" {

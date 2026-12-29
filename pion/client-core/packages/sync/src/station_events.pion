@@ -659,6 +659,7 @@ pub struct StationEvents {
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
   mut last_entry_write_stmts : Int
+  mut entry_write_ctx : Option[(sql::Sql, Int64, Int)]
   mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)], Array[Int]) -> Unit
   mut on_entries_committed : (Int64, Int64, Array[Int]) -> Unit
   // (its thread, its number, the entry it edits: 0 for no edit, `None` where the writer does not know)
@@ -810,6 +811,7 @@ pub fn StationEvents::new(
   StationEvents::{
     kept_docs: StationSearches::new(fn() -> Unit { }),
     last_entry_write_stmts: -1,
+    entry_write_ctx: None,
     on_entry_numbers: fn(_, _, _, _) -> Unit {},
     on_entries_committed: fn(_, _, _) -> Unit {},
     on_entry_written: fn(_ : Int, _ : Int, _ : Option[Int]) -> Unit { },
@@ -1281,6 +1283,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
   self.on_entry_numbers = fn(_, _, _, _) -> Unit {}
+  self.entry_write_ctx = None
   self.on_revision_due = fn(_) {}
   self.on_entries_committed = fn(_, _, _) -> Unit {}
   self.on_entry_written = fn(_ : Int, _ : Int, _ : Option[Int]) -> Unit { }
