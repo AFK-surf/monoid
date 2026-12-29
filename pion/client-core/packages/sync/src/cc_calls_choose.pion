@@ -673,24 +673,27 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   let agg = if automatic && preview { self.choose_auto_options(scope_ws, station, allow_any=true, allow_bound=true) } else { None }
   let (options, r, raw_choice) = match agg {
     Some(a) => (a.options, a.resolve_choice(lang), Some(a.choice))
-    None => match self.choose_on_station_for(station, of_name) {
-      Ok((local, resolved)) => {
-        let pool = if automatic && !preview { self.choose_auto_pool_active(scope_ws, station) } else { None }
-        match pool {
-          Some(rows) => {
-            let choice = self.choose_auto_effective_choice(scope_ws, rows)
-            (local, present::resolve_choice(local, choice, lang), Some(choice))
-          }
-          None => {
-            let raw = match self.choose_bound(scope_ws) {
-              Some((_, Some(pm), _)) if of_name == "new" => Some(pm)
-              _ => match self.choose_choice_of(station, of_name) { Ok(c) => Some(c); Err(_) => None }
+    None => {
+      let _ = read_ov()
+      match self.choose_on_station_for(station, of_name) {
+        Ok((local, resolved)) => {
+          let pool = if automatic && !preview { self.choose_auto_pool_active(scope_ws, station) } else { None }
+          match pool {
+            Some(rows) => {
+              let choice = self.choose_auto_effective_choice(scope_ws, rows)
+              (local, present::resolve_choice(local, choice, lang), Some(choice))
             }
-            (local, resolved, raw)
+            None => {
+              let raw = match self.choose_bound(scope_ws) {
+                Some((_, Some(pm), _)) if of_name == "new" => Some(pm)
+                _ => match self.choose_choice_of(station, of_name) { Ok(c) => Some(c); Err(_) => None }
+              }
+              (local, resolved, raw)
+            }
           }
         }
+        Err(e) => return Err(invalid_params(e))
       }
-      Err(e) => return Err(invalid_params(e))
     }
   }
   let mut runtime = r.runtime

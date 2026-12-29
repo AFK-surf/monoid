@@ -1233,16 +1233,25 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       self.new_chat_read_once_k(fn(deliver : (ChooseCreatePlan) -> Unit) -> Unit {
         if self.choose_assert_create_station(station, of_name, placed) is Err(e) { deliver(ChooseCreatePlan::Fail(e)); return }
         if placed is Some(p) {
-          deliver(match self.choose_create_plan(station, of_name, p.carry) { Ok((a, m)) => ChooseCreatePlan::Ready(a, m); Err(e) => ChooseCreatePlan::Fail(e) })
+          deliver(match self.choose_create_plan(station, of_name, p.carry) {
+            Ok((a, m)) => ChooseCreatePlan::Ready(a, m)
+            Err(e) => ChooseCreatePlan::Fail(e)
+          })
           return
         }
         if of_name == "new" && present::cj_true(params, "place") && self.choose_auto_mode(choose_scope_of(station)) {
-          deliver(match self.choose_create_async_plan(station, of_name, key, project=project, folder=folder, cwd=cwd) { Ok((a, k, pa)) => ChooseCreatePlan::AsyncPlace(a, k, pa); Err(e) => ChooseCreatePlan::Fail(e) })
+          deliver(match self.choose_create_async_plan(station, of_name, key, project=project, folder=folder, cwd=cwd) {
+            Ok((a, k, pa)) => ChooseCreatePlan::AsyncPlace(a, k, pa)
+            Err(e) => ChooseCreatePlan::Fail(e)
+          })
           return
         }
         self.choose_place_here(station, key, of_name, fn(here : Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit {
           deliver(match here {
-            Ok(at) => match self.choose_create_plan(station, of_name, match at { Some(p) => p.carry; None => None }) { Ok((a, m)) => ChooseCreatePlan::Ready(a, m); Err(e) => ChooseCreatePlan::Fail(e) }
+            Ok(at) => match self.choose_create_plan(station, of_name, match at { Some(p) => p.carry; None => None }) {
+              Ok((a, m)) => ChooseCreatePlan::Ready(a, m)
+              Err(e) => ChooseCreatePlan::Fail(e)
+            }
             Err(e) => ChooseCreatePlan::Fail(e)
           })
         })

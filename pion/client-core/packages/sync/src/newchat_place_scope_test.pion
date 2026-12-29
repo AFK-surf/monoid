@@ -5,6 +5,86 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "present"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+struct NcpMeter {
+  statements : Array[String]
+  mut fail_once : String
+  mut fail_addr : String
+  mut fails : Int
+}
+
+fn NcpMeter::count(self : NcpMeter, query : String, from : Int = 0) -> Int {
+  let mut n = 0
+  for i in from..<self.statements.length() {
+    if self.statements[i] == query { n += 1 }
+  }
+  n
+}
+
+fn ncp_ov(id : String, model : String) -> String {
+  "{\"viewer\":{\"via\":\"mesh\"},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"autoChats\":{\"enabled\":true,\"canEdit\":false}," +
+  "\"profiles\":[{\"id\":\"" + id + "\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"}," +
+  "\"home\":\"/h\",\"homeExists\":true,\"models\":[\"" + model + "\"],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\"," +
+  "\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":990000}}]," +
+  "\"connects\":[],\"logins\":[],\"slackTeams\":[],\"slackUsers\":[],\"processes\":[],\"schedulingEnforced\":true}"
+}
+
+fn ncp_real_open(acct : String, specs : Array[(String, String)], shown_idx : Int = 0) -> (effect::Runtime, ClientCore, NcpMeter, Array[ChStation], sqlite_shell::SqliteShell) {
+  let rt = effect::Runtime::new()
+  let meter = NcpMeter::{ statements: [], fail_once: "", fail_addr: "", fails: 0 }
+  let base = sqlite_shell::SqliteShell::new(rt)
+  let guarded = shell::Shell::stood_in(rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let stmt = j_str(args, "sql")
+      if stmt != "" {
+        meter.statements.push(stmt)
+        if stmt == meter.fail_once && (meter.fail_addr == "" || base_codec::json_stringify(args).contains(meter.fail_addr)) {
+          meter.fail_once = ""
+          meter.fail_addr = ""
+          meter.fails += 1
+          return shell::AskResult::Err(shell::ShellError::{ message: "injected sql failure" })
+        }
+      }
+      base.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { base.sh.random(n) },
+  )
+  seed_empty_account(base, acct)
+  let h = match store::open_account_db(guarded, acct) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("newchat_place_scope_test: open: " + e.message)
+  }
+  let sts : Array[ChStation] = []
+  let roster : Array[base_codec::Json] = []
+  for spec in specs {
+    sts.push(ChStation::new())
+    roster.push(base_codec::json_obj([("id", base_codec::json_str(spec.0)), ("name", base_codec::json_str(spec.0))]))
+  }
+  let first_addr = OPS_WS + "/" + specs[shown_idx].0
+  let core = ClientCore::new(OPS_WS, first_addr, rt, h.db, sts[shown_idx].transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let me = mt_make_me("u-alice", "lin@example.com", [(OPS_WS, "Core", "owner")])
+  ncp_must(core.commit_cloud_me(me, req_seq=1L) is Ok(true), "commit me")
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("Core")),
+    ("role", base_codec::json_str("owner")), ("stations", base_codec::json_arr(roster)),
+  ])
+  ncp_must(store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "upsert workspace")
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.set_online(true)
+  for i in 0..<specs.length() {
+    let addr = OPS_WS + "/" + specs[i].0
+    core.attach_station_transport(addr, sts[i].transport(), workspace=OPS_WS)
+    ce_send(core, addr, "overview", specs[i].1)
+  }
+  (rt, core, meter, sts, base)
+}
 
 fn ncp_must(cond : Bool, msg : String) -> Unit {
   if !cond { panic("newchat_place_scope_test: " + msg) }
@@ -15,6 +95,32 @@ fn ncp_reset_cold(core : ClientCore) -> Unit {
   core.overview_cache.reset_counters()
 }
 
+fn ncp_assert_scopes_clear(core : ClientCore, label : String) -> Unit {
+  ncp_must(core.overview_cache.scope_depth == 0, label + " overview scope_depth leaked")
+  ncp_must(core.station_searches.workspace_docs_held == 0, label + " workspace_docs_held leaked")
+}
+
+fn ncp_only_reply(core : ClientCore, id : Int, label : String) -> base_codec::Json {
+  let evs = core.drain_pending_wire_events()
+  let mut hits = 0
+  let mut found : Option[base_codec::Json] = None
+  for ev in evs {
+    match base_codec::json_parse(ev.0) {
+      base_codec::JsonParseResult::Ok(j) =>
+      match base_codec::json_get(j, "id") {
+        Some(base_codec::Json::Num(n, _)) if n.to_int() == id => {
+          hits += 1
+          found = Some(j)
+        }
+        _ => ()
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+  }
+  ncp_must(hits == 1, label + " reply count=" + hits.to_string() + " want 1")
+  match found { Some(j) => j; None => panic(label + " missing reply") }
+}
+
 test "newChat.place and newChat.create build station rows once per synchronous planning call" {
   // 1) Async newChat.place on multi-station auto workspace
   let rt1 = effect::Runtime::new()
@@ -23,11 +129,13 @@ test "newChat.place and newChat.create build station rows once per synchronous p
   ncp_must(ch_call(core1, 1, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p1\"}").is_none(), "async newChat.place queued")
   let rm1 = core1.overview_cache.station_rows_made
   ncp_must(rm1 == 3, "newChat.place station_rows_made=" + rm1.to_string() + " want 3")
-  ncp_must(core1.overview_cache.scope_depth == 0, "newChat.place scope_depth leaked")
+  ncp_assert_scopes_clear(core1, "newChat.place(pending)")
   let _ = rt1.run_ready()
   oak1.answer("POST", "/scheduling/place", 200, CP_OFF)
   let _ = rt1.run_ready()
-  ncp_must(cp_at(ch_later(core1, 1)) == ch_st("st3"), "newChat.place resolves to st3")
+  let r1 = ncp_only_reply(core1, 1, "newChat.place")
+  ncp_must(cp_at(r1) == ch_st("st3"), "newChat.place resolves to st3")
+  ncp_assert_scopes_clear(core1, "newChat.place(done)")
 
   // 2) Sync fallback newChat.place (route == Some(false))
   let rt2 = effect::Runtime::new()
@@ -38,7 +146,7 @@ test "newChat.place and newChat.create build station rows once per synchronous p
   let rm2 = core2.overview_cache.station_rows_made
   ncp_must(ch_s(sync_place, "station") == ch_st("st3"), "sync newChat.place resolves to st3")
   ncp_must(rm2 == 3, "sync newChat.place station_rows_made=" + rm2.to_string() + " want 3")
-  ncp_must(core2.overview_cache.scope_depth == 0, "sync newChat.place scope_depth leaked")
+  ncp_assert_scopes_clear(core2, "sync newChat.place")
 
   // 3) newChat.create with place=true (async planning segment; offline skips synchronous dispatch)
   let rt3 = effect::Runtime::new()
@@ -49,7 +157,7 @@ test "newChat.place and newChat.create build station rows once per synchronous p
   let rm3 = core3.overview_cache.station_rows_made
   ncp_must(ch_s(created_async, "station") == ch_st("st3"), "newChat.create(place=true) returns ok")
   ncp_must(rm3 == 3, "newChat.create(place=true,offline) station_rows_made=" + rm3.to_string() + " want 3")
-  ncp_must(core3.overview_cache.scope_depth == 0, "newChat.create(place=true) scope_depth leaked")
+  ncp_assert_scopes_clear(core3, "newChat.create(place=true,offline)")
 
   // 3b) newChat.create with place=true online: 1 pass in plan (3) + 1 pass in place_pending_chat (3) after DB write
   let rt3b = effect::Runtime::new()
@@ -59,7 +167,7 @@ test "newChat.place and newChat.create build station rows once per synchronous p
   let rm3b = core3b.overview_cache.station_rows_made
   ncp_must(ch_s(created_online, "station") == ch_st("st3"), "newChat.create(place=true,online) returns ok")
   ncp_must(rm3b == 6, "newChat.create(place=true,online) station_rows_made=" + rm3b.to_string() + " want 6")
-  ncp_must(core3b.overview_cache.scope_depth == 0, "newChat.create(place=true,online) scope_depth leaked")
+  ncp_assert_scopes_clear(core3b, "newChat.create(place=true,online)")
 
   // 4) newChat.create with place=false (choose_place_here async segment)
   let rt4 = effect::Runtime::new()
@@ -68,11 +176,12 @@ test "newChat.place and newChat.create build station rows once per synchronous p
   ncp_must(ch_call(core4, 4, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:c2\"}").is_none(), "newChat.create(place=false) queued")
   let rm4 = core4.overview_cache.station_rows_made
   ncp_must(rm4 == 3, "newChat.create(place=false) station_rows_made=" + rm4.to_string() + " want 3")
-  ncp_must(core4.overview_cache.scope_depth == 0, "newChat.create(place=false) scope_depth leaked")
+  ncp_assert_scopes_clear(core4, "newChat.create(place=false,pending)")
   let _ = rt4.run_ready()
   oak4.answer("POST", "/scheduling/place", 200, CP_OFF)
   let _ = rt4.run_ready()
-  ncp_must(ch_text(ch_later(core4, 4), ["ok", "station"]) == ch_st("st3"), "newChat.create(place=false) succeeds")
+  ncp_must(ch_text(ncp_only_reply(core4, 4, "newChat.create(place=false)"), ["ok", "station"]) == ch_st("st3"), "newChat.create(place=false) succeeds")
+  ncp_assert_scopes_clear(core4, "newChat.create(place=false,done)")
 
   // 5) newChat.create with pre-placed placement (policy=false and policy=true): 1 pass in plan (3) + 1 in choose_used after write (3)
   for policy in [false, true] {
@@ -85,39 +194,138 @@ test "newChat.place and newChat.create build station rows once per synchronous p
     let rm5 = core5.overview_cache.station_rows_made
     ncp_must(ch_s(made, "station") == ch_st("st3"), "pre-placed create ok")
     ncp_must(rm5 == 6, "pre-placed policy=" + policy.to_string() + " station_rows_made=" + rm5.to_string() + " want 6")
-    ncp_must(core5.overview_cache.scope_depth == 0, "pre-placed scope_depth leaked")
+    ncp_assert_scopes_clear(core5, "pre-placed")
   }
 }
 
 test "real SQLite: newChat.place, newChat.create(place=true), and agg preview parse zero full overviews" {
   let (core, dbs, _) = ns_open(3)
+  ncp_must(core.db.verified_tables.contains("station_part"), "real sqlite has station_part")
   core.choose_put("ws:" + OPS_WS + ":preset", None)
   let st = pcs_address(1)
   ce_unwarm(core)
   ncp_reset_cold(core)
+  let s0 = dbs.ran.length()
   let preview = match core.choose_ask_on(st, "new", None, preview=true) {
     Ok(a) => a
     Err(e) => panic("real sqlite preview failed: " + e.message)
   }
   ncp_must(present::cj_text(preview, "model").is_some(), "preview resolved model")
   ncp_must(core.overview_cache.overviews_read == 0, "agg preview overviews_read=" + core.overview_cache.overviews_read.to_string() + " want 0")
+  ncp_must(spki_count_station_doc_reads(dbs.ran, s0) == 0, "agg preview whole overview SQL=" + spki_count_station_doc_reads(dbs.ran, s0).to_string() + " want 0")
 
   // Run newChat.place cold on real SQLite (ns_open sets schedulingEnforced=true so it sends /scheduling/place async).
   ncp_reset_cold(core)
-  let _ = ch_call(core, 1, "newChat.place", "{\"scope\":\"" + OPS_WS + "\",\"station\":\"" + st + "\",\"key\":\"new:rs1\"}")
+  let s1 = dbs.ran.length()
+  ncp_must(ch_call(core, 1, "newChat.place", "{\"scope\":\"" + OPS_WS + "\",\"station\":\"" + st + "\",\"key\":\"new:rs1\"}").is_none(), "real sqlite place queued")
   ncp_must(core.overview_cache.station_rows_made == 3, "real sqlite place station_rows_made=" + core.overview_cache.station_rows_made.to_string() + " want 3")
   ncp_must(core.overview_cache.overviews_read == 0, "real sqlite place overviews_read=" + core.overview_cache.overviews_read.to_string() + " want 0")
-  ncp_must(core.overview_cache.scope_depth == 0, "real sqlite place scope_depth leaked")
+  ncp_must(spki_count_station_doc_reads(dbs.ran, s1) == 0, "real sqlite place whole overview SQL=" + spki_count_station_doc_reads(dbs.ran, s1).to_string() + " want 0")
+  ncp_must(pcs_asked(dbs, s1, dbs.ran.length(), store::sql_workspace_one()) <= 1, "real sqlite place workspace SQL <= 1")
+  ncp_assert_scopes_clear(core, "real sqlite place")
 
   // Run newChat.create(place=true) cold on real SQLite.
   core.local_outbox.online = false
   ncp_reset_cold(core)
+  let s2 = dbs.ran.length()
   let created = ch_ok(core, 2, "newChat.create", "{\"station\":\"" + st + "\",\"key\":\"new:rs2\",\"place\":true}")
   ncp_must(ch_s(created, "station") == st, "real sqlite create(place=true) ok")
   ncp_must(core.overview_cache.station_rows_made == 3, "real sqlite create station_rows_made=" + core.overview_cache.station_rows_made.to_string() + " want 3")
   ncp_must(core.overview_cache.overviews_read == 0, "real sqlite create overviews_read=" + core.overview_cache.overviews_read.to_string() + " want 0")
-  ncp_must(core.overview_cache.scope_depth == 0, "real sqlite create scope_depth leaked")
+  ncp_must(spki_count_station_doc_reads(dbs.ran, s2) == 0, "real sqlite create whole overview SQL=" + spki_count_station_doc_reads(dbs.ran, s2).to_string() + " want 0")
+  ncp_must(pcs_asked(dbs, s2, dbs.ran.length(), store::sql_workspace_one()) <= 1, "real sqlite create workspace SQL <= 1")
+  ncp_assert_scopes_clear(core, "real sqlite create")
   dbs.dispose()
+}
+
+test "real SQLite P1-1: transient sql_workspace_one failure inside read scope never caches Waiting" {
+  let ov = ncp_ov("p1", "claude-opus-5-5")
+  let (rt, core, meter, sts, base) = ncp_real_open("ncp-p1-1", [("st1", ov), ("st2", ov)], shown_idx=1)
+  let addr = OPS_WS + "/st2"
+  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  core.station_searches.workspace_docs.clear()
+  ncp_reset_cold(core)
+  core.db.invalidate_caches()
+  meter.fail_once = store::sql_workspace_one()
+  meter.fail_addr = ""
+  let made = ch_ok(core, 10, "newChat.create", "{\"station\":\"" + addr + "\",\"key\":\"new:p1-1\",\"place\":true}")
+  let _ = rt.run_ready()
+  ncp_must(ch_s(made, "station") == addr, "p1-1 create ok")
+  ncp_must(meter.fails == 1, "p1-1 injected failure fired once, got " + meter.fails.to_string())
+  ncp_must(core.choose_kept(OPS_WS) == present::AUTO_STATION, "p1-1 preserved AUTO_STATION, got " + core.choose_kept(OPS_WS))
+  match core.local_outbox.pending_of("new:p1-1") {
+    Some(op) => ncp_must(op.place_ask.is_some(), "p1-1 persisted place_ask")
+    None => panic("p1-1 missing pending op")
+  }
+  ncp_must(sts[1].count("POST", "/scheduling/place") == 1, "p1-1 scheduled once, got " + sts[1].count("POST", "/scheduling/place").to_string())
+  ncp_assert_scopes_clear(core, "p1-1")
+  base.dispose()
+}
+
+test "real SQLite P1-2: transient model head failure falls back to whole overview and local path reads whole once" {
+  let ov_a = ncp_ov("pa", "claude-sonnet-5-5")
+  let ov_b = ncp_ov("pb", "claude-opus-5-5")
+  let (rt, core, meter, sts, base) = ncp_real_open("ncp-p1-2-two", [("st1", ov_a), ("st2", ov_b)], shown_idx=1)
+  let addr_a = OPS_WS + "/st1"
+  let addr_b = OPS_WS + "/st2"
+  core.choose_keep_station(OPS_WS, present::AUTO_STATION)
+  core.choose_put(choose_auto_choice_key(OPS_WS), Some(dk_parse("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}")))
+  core.local_outbox.online = false
+  // Keep st1's model overview cached while st2 stays cold so st2 hits STATION_MODEL_HEAD_ONE_SQL (not batch).
+  ce_unwarm(core)
+  ncp_reset_cold(core)
+  let _ = core.choose_model_overview(addr_a)
+  core.overview_cache.model_overviews.remove(addr_b)
+  core.overview_cache.model.remove(addr_b)
+  core.overview_cache.full.remove(addr_b)
+  core.overview_cache.kept.remove(addr_b)
+  meter.fail_once = store::STATION_MODEL_HEAD_ONE_SQL
+  meter.fail_addr = addr_b
+  let place_ev = ch_call(core, 21, "newChat.place", "{\"scope\":\"" + OPS_WS + "\",\"station\":\"" + addr_b + "\",\"key\":\"new:p1-2p\"}")
+  ncp_must(place_ev.is_none(), "p1-2 place queued, got " + match place_ev { Some(e) => base_codec::json_stringify(e); None => "none" })
+  let _ = rt.run_ready()
+  ncp_must(meter.fails == 1, "p1-2 place injected HEAD_ONE failure fired, got " + meter.fails.to_string())
+  let place_body = cp_last_body(sts[1], "POST", "/scheduling/place")
+  ncp_must(place_body.contains("\"model\":\"claude-opus-5-5\""), "p1-2 place kept model Y: " + place_body)
+  ncp_assert_scopes_clear(core, "p1-2 place")
+
+  // Repeat for newChat.create(place=true) snapshot.
+  core.overview_cache.model_overviews.remove(addr_b)
+  core.overview_cache.model.remove(addr_b)
+  core.overview_cache.full.remove(addr_b)
+  core.overview_cache.kept.remove(addr_b)
+  meter.fail_once = store::STATION_MODEL_HEAD_ONE_SQL
+  meter.fail_addr = addr_b
+  let _ = ch_ok(core, 22, "newChat.create", "{\"station\":\"" + addr_b + "\",\"key\":\"new:p1-2c\",\"place\":true}")
+  ncp_must(meter.fails == 2, "p1-2 create injected HEAD_ONE failure fired, got " + meter.fails.to_string())
+  match core.local_outbox.pending_of("new:p1-2c") {
+    Some(op) => match op.place_ask {
+      Some(pa) => ncp_must(base_codec::json_stringify(pa).contains("\"model\":\"claude-opus-5-5\""), "p1-2 snapshot kept model Y: " + base_codec::json_stringify(pa))
+      None => panic("p1-2 missing place_ask")
+    }
+    None => panic("p1-2 missing pending op")
+  }
+  ncp_assert_scopes_clear(core, "p1-2 create")
+  base.dispose()
+
+  // Single-station local path (board draft / agg == None): reads whole overview first, zero HEAD_ONE/OVERVIEW_SQL.
+  let (_, core_l, meter_l, _, base_l) = ncp_real_open("ncp-p1-2-local", [("st1", ov_b)], shown_idx=0)
+  let addr_l = OPS_WS + "/st1"
+  ce_unwarm(core_l)
+  ncp_reset_cold(core_l)
+  let s_l = meter_l.statements.length()
+  meter_l.fail_once = store::STATION_MODEL_HEAD_ONE_SQL
+  meter_l.fail_addr = addr_l
+  let local_ask = match core_l.choose_ask_on(addr_l, "board:d1", None) {
+    Ok(a) => a
+    Err(e) => panic("p1-2 local failed: " + e.message)
+  }
+  ncp_must(present::cj_text(local_ask, "model") == Some("claude-opus-5-5"), "p1-2 local resolved model")
+  ncp_must(meter_l.count(store::STATION_MODEL_HEAD_ONE_SQL, from=s_l) == 0, "p1-2 local HEAD_ONE_SQL == 0")
+  ncp_must(meter_l.count(store::STATION_MODEL_OVERVIEW_SQL, from=s_l) == 0, "p1-2 local OVERVIEW_SQL == 0")
+  ncp_must(core_l.overview_cache.overviews_read == 1, "p1-2 local overviews_read == 1, got " + core_l.overview_cache.overviews_read.to_string())
+  ncp_must(meter_l.fails == 0, "p1-2 local never hit HEAD_ONE_SQL failure")
+  base_l.dispose()
 }
 
 test "choose_ask_on reads full overview lazily for missing, ultrafast, and agyFileInput branches" {
@@ -144,7 +352,7 @@ test "choose_ask_on reads full overview lazily for missing, ultrafast, and agyFi
   }
   ncp_must(core_u.overview_cache.overviews_read >= 1, "ultrafast branch must read overview lazily")
 
-  // 3) agyFileInput (non-auto / carry forces agg.is_none()) triggers lazy overview read and reflects station capability
+  // 3) agyFileInput supported and unsupported (carry forces agg.is_none())
   let rt_a = effect::Runtime::new()
   let core_a = ch_core(rt_a, ChStation::new())
   ch_overview(core_a, "st1", "{\"features\":[\"sessionAgyFileInput\"],\"profiles\":[{\"id\":\"pa\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"check\":{\"state\":\"ok\"}}]}")
@@ -156,37 +364,60 @@ test "choose_ask_on reads full overview lazily for missing, ultrafast, and agyFi
   }
   ncp_must(present::cj_bool(agy_ask, "agyFileInput") == Some(true), "agyFileInput preserved: " + base_codec::json_stringify(agy_ask))
   ncp_must(core_a.overview_cache.overviews_read >= 1, "agyFileInput branch must read overview lazily")
+
+  let rt_an = effect::Runtime::new()
+  let core_an = ch_core(rt_an, ChStation::new())
+  ch_overview(core_an, "st1", "{\"features\":[],\"profiles\":[{\"id\":\"pa\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"check\":{\"state\":\"ok\"}}]}")
+  ncp_reset_cold(core_an)
+  let agy_no = match core_an.choose_ask_on(ch_st("st1"), "new", Some(agy_carry)) {
+    Ok(a) => a
+    Err(e) => panic("agy unsupported ask failed: " + e.message)
+  }
+  ncp_must(present::cj_get(agy_no, "agyFileInput").is_none(), "agyFileInput omitted when unsupported: " + base_codec::json_stringify(agy_no))
+  ncp_must(core_an.overview_cache.overviews_read >= 1, "agyFileInput unsupported branch must read overview lazily")
+}
+
+fn ncp_fill_memo(memo : StationRowsMemo, ws : String, addr : String, db_id : Int, gen : Int64) -> Unit {
+  let row_db = StationRowDb::{ fit: Some(true), row: None, software: None }
+  memo.rows.set(ws + "\u{1}" + addr, StationRowMade::{
+    whole: "", version: 1L, info: "", link: "", host: base_codec::Json::Null, host_unreadable: false,
+    way: base_codec::Json::Null, safe: base_codec::Json::Null, legacy: false, home: None, clock: "",
+    silent_unreadable: false, silent: false, db: row_db, row: base_codec::Json::Null,
+  })
+  memo.homes.set(ws, ("", Map::new()))
+  memo.fits_checked.set(addr, true)
+  memo.kept_by_ws.set(ws, 1)
+  memo.choose_row_parts.set(addr, (1L, None))
+  memo.chat_parts.set(addr, base_codec::Json::Null)
+  memo.chat_parts_absent.set(addr, true)
+  memo.last_seen_kept.set(addr, Some(2.0))
+  memo.last_seen_db_id = db_id
+  memo.last_seen_gen = gen
+}
+
+fn ncp_assert_memo_empty(memo : StationRowsMemo, label : String) -> Unit {
+  ncp_must(
+    memo.rows.length() == 0 &&
+    memo.homes.length() == 0 &&
+    memo.fits_checked.length() == 0 &&
+    memo.kept_by_ws.length() == 0 &&
+    memo.choose_row_parts.length() == 0 &&
+    memo.chat_parts.length() == 0 &&
+    memo.chat_parts_absent.length() == 0 &&
+    memo.last_seen_kept.length() == 0 &&
+    memo.last_seen_db_id == -1 &&
+    memo.last_seen_gen == -1L,
+    label + " clears all 8 StationRowsMemo maps and 2 stamps",
+  )
 }
 
 test "StationRowsMemo::clear empties all memo maps and resets db/gen stamps in clear_entries and drop_stations" {
   let cache = OverviewCache::new()
-  cache.station_rows.fits_checked.set("ws/a", true)
-  cache.station_rows.choose_row_parts.set("ws/a", (1L, None))
-  cache.station_rows.chat_parts.set("ws/a", base_codec::Json::Null)
-  cache.station_rows.chat_parts_absent.set("ws/a", true)
-  cache.station_rows.last_seen_kept.set("ws/a", Some(2.0))
-  cache.station_rows.last_seen_db_id = 7
-  cache.station_rows.last_seen_gen = 99L
+  ncp_fill_memo(cache.station_rows, "ws", "ws/a", 7, 99L)
   cache.clear_entries()
-  ncp_must(
-    cache.station_rows.fits_checked.length() == 0 &&
-    cache.station_rows.choose_row_parts.length() == 0 &&
-    cache.station_rows.chat_parts.length() == 0 &&
-    cache.station_rows.chat_parts_absent.length() == 0 &&
-    cache.station_rows.last_seen_kept.length() == 0 &&
-    cache.station_rows.last_seen_db_id == -1 &&
-    cache.station_rows.last_seen_gen == -1L,
-    "clear_entries clears StationRowsMemo",
-  )
+  ncp_assert_memo_empty(cache.station_rows, "clear_entries")
 
-  cache.station_rows.fits_checked.set("ws/b", true)
-  cache.station_rows.last_seen_db_id = 3
-  cache.station_rows.last_seen_gen = 42L
+  ncp_fill_memo(cache.station_rows, "ws", "ws/b", 3, 42L)
   cache.drop_stations(fn(st : String) -> Bool { st == "ws/b" })
-  ncp_must(
-    cache.station_rows.fits_checked.length() == 0 &&
-    cache.station_rows.last_seen_db_id == -1 &&
-    cache.station_rows.last_seen_gen == -1L,
-    "drop_stations clears StationRowsMemo",
-  )
+  ncp_assert_memo_empty(cache.station_rows, "drop_stations")
 }
