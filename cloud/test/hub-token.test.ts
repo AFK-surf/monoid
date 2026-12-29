@@ -398,3 +398,125 @@ test("Contract B: enterprise Hub JWT TTL (1800s), mixed personal continuity (432
     await h.close();
   }
 });
+
+test("mode=all gates out ordinary personal workspaces while admitting enterprise, admin-created, and allowlisted workspaces", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const admin = h.as(aliceTokens, "admin");
+    const alice = h.as(aliceTokens);
+    const bobTokens = await h.login("bob");
+    const bob = h.as(bobTokens);
+    const carolTokens = await h.login("carol");
+    const carol = h.as(carolTokens);
+
+    const hubUrl = "wss://hub.example.test/v1/hub/ws";
+    assert.equal((await admin("POST", "/v1/admin/hub", { url: "https://hub.example.test", mode: "all" })).status, 200);
+
+    // 1. Ordinary personal workspace (bob, non-admin, no limits, no org, hub_enabled=null).
+    const bobWs = ((await json(bob("POST", "/v1/workspaces", { name: "Bob Personal" }))) as { id: string }).id;
+    const bobEnr = (await json(bob("POST", `/v1/workspaces/${bobWs}/enrollments`, { name: "bob-st" }))) as { token: string };
+    const bobSt = await enrollStation(h, bobEnr.token);
+
+    // 2. Admin-created workspace (alice is platform admin, invites bob).
+    const adminWs = ((await json(alice("POST", "/v1/workspaces", { name: "Admin Team" }))) as { id: string }).id;
+    assert.equal((await alice("POST", `/v1/workspaces/${adminWs}/members`, { emails: ["bob@example.test"], role: "member" })).status, 200);
+
+    // 3. Enterprise workspace (non-admin carol owns it, admin sets max_members + max_stations).
+    const entWs = ((await json(carol("POST", "/v1/workspaces", { name: "Carol Enterprise" }))) as { id: string }).id;
+    assert.equal((await admin("POST", `/v1/admin/workspaces/${entWs}/limits`, { members: 20, stations: 10 })).status, 200);
+    const entEnr = (await json(carol("POST", `/v1/workspaces/${entWs}/enrollments`, { name: "ent-st" }))) as { token: string };
+    const entSt = await enrollStation(h, entEnr.token);
+
+    const pkSha = "d".repeat(64);
+    const bobMeAll = (await json(bob("GET", "/v1/me"))) as { workspaces: Array<{ id: string; hub_url?: string }> };
+    assert.equal(bobMeAll.workspaces.find((w) => w.id === bobWs)?.hub_url, undefined);
+    assert.equal(bobMeAll.workspaces.find((w) => w.id === adminWs)?.hub_url, hubUrl);
+    assert.equal((await bob("POST", "/v1/hub/token", { pk_sha256: pkSha, workspace: bobWs })).status, 403);
+    assert.equal((await signStationPost(h, bobSt, "/v1/stations/hub/token", "stillfail-station-hub-token-v1", { pk_sha256: pkSha })).status, 403);
+
+    // Bob's workspace view omits hub_url too, while admin-created and enterprise workspaces include it.
+    assert.equal(((await json(bob("GET", `/v1/workspaces/${bobWs}`))) as { hub_url?: string }).hub_url, undefined);
+    const carolMeAll = (await json(carol("GET", "/v1/me"))) as { workspaces: Array<{ id: string; hub_url?: string }> };
+    assert.equal(carolMeAll.workspaces.find((w) => w.id === entWs)?.hub_url, hubUrl);
+    assert.equal((await carol("POST", "/v1/hub/token", { pk_sha256: pkSha, workspace: entWs })).status, 200);
+    assert.equal((await signStationPost(h, entSt, "/v1/stations/hub/token", "stillfail-station-hub-token-v1", { pk_sha256: pkSha })).status, 200);
+
+    // Bob's combined /v1/hub/token returns only adminWs (not bobWs).
+    const bobTok = (await json(bob("POST", "/v1/hub/token", { pk_sha256: pkSha }))) as { workspaces: string[] };
+    assert.deepEqual(bobTok.workspaces, [adminWs]);
+
+    // Explicitly allowlisting bob's personal workspace unlocks Hub in both mode=all and mode=allowlist.
+    assert.equal((await admin("POST", `/v1/admin/workspaces/${bobWs}/hub`, { enabled: true })).status, 200);
+    const bobMeAllowed = (await json(bob("GET", "/v1/me"))) as { workspaces: Array<{ id: string; hub_url?: string }> };
+    assert.equal(bobMeAllowed.workspaces.find((w) => w.id === bobWs)?.hub_url, hubUrl);
+    assert.equal((await bob("POST", "/v1/hub/token", { pk_sha256: pkSha, workspace: bobWs })).status, 200);
+    assert.equal((await signStationPost(h, bobSt, "/v1/stations/hub/token", "stillfail-station-hub-token-v1", { pk_sha256: pkSha })).status, 200);
+
+    // Switching to allowlist keeps bobWs enabled while gating out adminWs/entWs without explicit hub_enabled=1.
+    assert.equal((await admin("POST", "/v1/admin/hub", { mode: "allowlist" })).status, 200);
+    const bobMeAllowlist = (await json(bob("GET", "/v1/me"))) as { workspaces: Array<{ id: string; hub_url?: string }> };
+    assert.equal(bobMeAllowlist.workspaces.find((w) => w.id === bobWs)?.hub_url, hubUrl);
+    assert.equal(bobMeAllowlist.workspaces.find((w) => w.id === adminWs)?.hub_url, undefined);
+    const carolMeAllowlist = (await json(carol("GET", "/v1/me"))) as { workspaces: Array<{ id: string; hub_url?: string }> };
+    assert.equal(carolMeAllowlist.workspaces.find((w) => w.id === entWs)?.hub_url, undefined);
+  } finally {
+    await h.close();
+  }
+});
+
+test("mode=all preserves Hub for managed stations after hub_enabled is cleared, and adminSetLimits refreshes Hub live", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const admin = h.as(aliceTokens, "admin");
+    const bobTokens = await h.login("bob");
+    const bob = h.as(bobTokens);
+    const hubUrl = "wss://hub.example.test/v1/hub/ws";
+    const pkSha = "e".repeat(64);
+    assert.equal((await admin("POST", "/v1/admin/hub", { url: "https://hub.example.test", mode: "all" })).status, 200);
+
+    const bobWs = ((await json(bob("POST", "/v1/workspaces", { name: "Bob Managed" }))) as { id: string }).id;
+    const enr = (await json(bob("POST", `/v1/workspaces/${bobWs}/enrollments`, { name: "m-st" }))) as { token: string };
+    const st = await enrollStation(h, enr.token);
+    const dir = await h.object("DIRECTORY", "primary");
+
+    // Simulate a personal workspace that already holds a managed station with hub_enabled cleared.
+    await dir.sqlRun("UPDATE workspaces SET hub_enabled = NULL WHERE id = ?", bobWs);
+    await dir.sqlRun(
+      "INSERT INTO managed_stations (id, workspace, provider, name, size, station, created_by, created_at) VALUES (?, ?, 'l4es', 'Serverless test', 'standard', ?, ?, ?)",
+      "m1",
+      bobWs,
+      st.id,
+      "bob",
+      Math.floor(Date.now() / 1000),
+    );
+    const bobMeManaged = (await json(bob("GET", "/v1/me"))) as { workspaces: Array<{ id: string; hub_url?: string }> };
+    assert.equal(bobMeManaged.workspaces.find((w) => w.id === bobWs)?.hub_url, hubUrl);
+    assert.equal((await bob("POST", "/v1/hub/token", { pk_sha256: pkSha, workspace: bobWs })).status, 200);
+    assert.equal((await signStationPost(h, st, "/v1/stations/hub/token", "stillfail-station-hub-token-v1", { pk_sha256: pkSha })).status, 200);
+
+    const hubUrlOf = async (wsId: string) =>
+      ((await json(bob("GET", "/v1/me"))) as { workspaces: Array<{ id: string; hub_url?: string }> }).workspaces.find((w) => w.id === wsId)?.hub_url;
+
+    // Turning mode to allowlist still respects the explicit allowlist gate.
+    assert.equal((await admin("POST", "/v1/admin/hub", { mode: "allowlist" })).status, 200);
+    assert.equal(await hubUrlOf(bobWs), undefined);
+
+    // Switching back to all, deleting the managed station drops Hub until enterprise limits are set (and drops again on reset).
+    assert.equal((await admin("POST", "/v1/admin/hub", { mode: "all" })).status, 200);
+    await dir.sqlRun("DELETE FROM managed_stations WHERE id = 'm1'");
+    assert.equal(await hubUrlOf(bobWs), undefined);
+
+    const entWs = ((await json(bob("POST", "/v1/workspaces", { name: "Bob Toggle Limits" }))) as { id: string }).id;
+    assert.equal(await hubUrlOf(entWs), undefined);
+    assert.equal((await admin("POST", `/v1/admin/workspaces/${entWs}/limits`, { members: 10, stations: 5 })).status, 200);
+    assert.equal(await hubUrlOf(entWs), hubUrl);
+    assert.equal((await bob("POST", "/v1/hub/token", { pk_sha256: pkSha, workspace: entWs })).status, 200);
+    assert.equal((await admin("POST", `/v1/admin/workspaces/${entWs}/limits`, { reset: true })).status, 200);
+    assert.equal(await hubUrlOf(entWs), undefined);
+    assert.equal((await bob("POST", "/v1/hub/token", { pk_sha256: pkSha, workspace: entWs })).status, 403);
+  } finally {
+    await h.close();
+  }
+});

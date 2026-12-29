@@ -57,6 +57,8 @@ function makeUnitHarness() {
       spies.left.push({ station, home });
     },
     hubUrlFor: () => undefined,
+    hubUrlForWorkspace: () => undefined,
+    hubUrlsForWorkspaces: () => new Map(),
     lockHead: () => null,
     locked: () => false,
     lockMembers: () => null,

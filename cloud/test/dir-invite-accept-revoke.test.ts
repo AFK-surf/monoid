@@ -149,6 +149,8 @@ test("DirectoryMembers acceptInvitation and acceptById enqueue Hub kicks, revoke
   const host = {
     meshRelays: () => [],
     hubUrlFor: () => undefined,
+    hubUrlForWorkspace: () => undefined,
+    hubUrlsForWorkspaces: () => new Map(),
     lockHead: () => null,
     locked: () => false,
     lockMembers: () => null,

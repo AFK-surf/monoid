@@ -82,7 +82,7 @@ const RE_USER_BLOCK = /^\/v1\/admin\/users\/[A-Za-z0-9_-]{1,128}\/block$/;
 const RE_WS_PROVISION_KEYS = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/provision-keys$/;
 const RE_WS_PROVISION = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/(limits|added\/remove|enrollments|provision-keys)$/;
 const RE_WS_PROVISION_REVOKE = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/provision-keys\/[A-Za-z0-9_-]{1,64}\/revoke$/;
-const RE_WS_ADMIN = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/(owners|delete|hub|ui-config)$/;
+const RE_WS_ADMIN = /^\/v1\/admin\/workspaces\/[A-Za-z0-9_-]{1,64}\/(owners|delete|hub|l4es|ui-config)$/;
 const RE_KEYS_REVOKE = /^\/v1\/admin\/keys\/[A-Za-z0-9_-]{1,64}\/revoke$/;
 const RE_ACCOUNTS_SUB = /^\/v1\/admin\/accounts\/[^/]+$/;
 /** One user's page (its sub, or `email:<address>` URL-encoded: an email given rights, up to 64@190 characters each
@@ -240,6 +240,7 @@ export function adminRouteTemplate(path: string): string {
   if (RE_WS_ADMIN.test(path)) {
     if (path.endsWith("/owners")) return "/v1/admin/workspaces/:id/owners";
     if (path.endsWith("/delete")) return "/v1/admin/workspaces/:id/delete";
+    if (path.endsWith("/l4es")) return "/v1/admin/workspaces/:id/l4es";
     if (path.endsWith("/ui-config")) return "/v1/admin/workspaces/:id/ui-config";
     return "/v1/admin/workspaces/:id/hub";
   }
