@@ -489,7 +489,12 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(true))]))
     }
     present::ChooseOf::ConnectNew(form) => {
-      let kept = if form == "preset-auto" { auto_clean_choice(next) } else { next }
+      let preset_next = if present::agy_file_opt(draft).is_none() && present::agy_file_opt(value).is_none() {
+        present::cj_without(next, "agyFileInput")
+      } else {
+        next
+      }
+      let kept = if form == "preset-auto" { auto_clean_choice(preset_next) } else { preset_next }
       self.choose.adding.set(choose_adding_key(station, form), kept)
       // (said here: a dialog holds what was saved by this answer, the topic comes after it)
       ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(true)), ("value", kept)]))

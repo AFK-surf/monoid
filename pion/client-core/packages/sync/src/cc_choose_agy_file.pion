@@ -4,6 +4,7 @@ import "base_codec"
 import "present"
 import "sql"
 import "store"
+import "views"
 
 struct SavedAgyTarget {
   expected_runtime : Option[String]
@@ -11,11 +12,12 @@ struct SavedAgyTarget {
   base_runtime : Option[String]
   base_agy_file : Option[Bool]
   chained : Bool
+  seen_expected : Bool
 }
 
 fn ClientCore::session_row_agy_fields(self : ClientCore, station : String, skey : String) -> Option[(Option[String], Option[Bool])] {
-  match store::get_chat_by_session_any(self.db, station, skey) {
-    sql::SqlResult::Ok(Some(rec)) => match base_codec::json_parse(rec.json) {
+  match views::chat_record_for_session_any(self.db, station, skey) {
+    Some(rec) => match base_codec::json_parse(rec.json) {
       base_codec::JsonParseResult::Ok(j) => {
         let agents = present::cj_arr(j, "agents")
         if agents.length() > 0 {
@@ -25,11 +27,15 @@ fn ClientCore::session_row_agy_fields(self : ClientCore, station : String, skey 
             }
           }
         }
-        Some((cj_string(j, "runtime"), present::agy_file_opt(j)))
+        if cj_string(j, "session") == Some(skey) || rec.id == skey {
+          Some((cj_string(j, "runtime"), present::agy_file_opt(j)))
+        } else {
+          None
+        }
       }
       base_codec::JsonParseResult::Err(_) => None
     }
-    _ => None
+    None => None
   }
 }
 
@@ -55,7 +61,7 @@ fn ClientCore::choose_record_saved_agy(self : ClientCore, station : String, skey
     }
   }
   let chained = self.choose.saving.get(key).unwrap_or(0) > 0
-  self.choose.saved_agy.set(key, SavedAgyTarget::{ expected_runtime, expected_agy_file, base_runtime: base.0, base_agy_file: base.1, chained })
+  self.choose.saved_agy.set(key, SavedAgyTarget::{ expected_runtime, expected_agy_file, base_runtime: base.0, base_agy_file: base.1, chained, seen_expected: false })
 }
 
 fn ClientCore::choose_prune_saved_agy_for(self : ClientCore, station : String, skey : String, at_settle : Bool = false) -> Unit {
@@ -64,14 +70,25 @@ fn ClientCore::choose_prune_saved_agy_for(self : ClientCore, station : String, s
     Some(x) => x
     None => return
   }
-  if self.choose.saving.get(key).unwrap_or(0) > 0 {
+  let saving = self.choose.saving.get(key).unwrap_or(0)
+  if saving > 0 {
+    if !sa.chained && !sa.seen_expected {
+      let (db_rt, db_agy) = self.session_row_agy_fields(station, skey).unwrap_or((None, None))
+      if db_rt == sa.expected_runtime && db_agy == sa.expected_agy_file {
+        self.choose.saved_agy.set(key, SavedAgyTarget::{ expected_runtime: sa.expected_runtime, expected_agy_file: sa.expected_agy_file, base_runtime: sa.base_runtime, base_agy_file: sa.base_agy_file, chained: sa.chained, seen_expected: true })
+      }
+    }
+    return
+  }
+  if sa.seen_expected {
+    self.choose.saved_agy.remove(key)
     return
   }
   let (db_rt, db_agy) = self.session_row_agy_fields(station, skey).unwrap_or((None, None))
   if (db_rt == sa.expected_runtime && db_agy == sa.expected_agy_file) || (!sa.chained && (db_rt != sa.base_runtime || db_agy != sa.base_agy_file)) {
     self.choose.saved_agy.remove(key)
   } else if at_settle && sa.chained {
-    self.choose.saved_agy.set(key, SavedAgyTarget::{ expected_runtime: sa.expected_runtime, expected_agy_file: sa.expected_agy_file, base_runtime: db_rt, base_agy_file: db_agy, chained: false })
+    self.choose.saved_agy.set(key, SavedAgyTarget::{ expected_runtime: sa.expected_runtime, expected_agy_file: sa.expected_agy_file, base_runtime: db_rt, base_agy_file: db_agy, chained: false, seen_expected: false })
   }
 }
 
@@ -171,6 +188,7 @@ fn ClientCore::panel_agy_file_state(
   on_name : String,
   can_context : Bool,
   is_new : Bool,
+  is_preset : Bool,
   bound_model : Bool,
   draft : base_codec::Json,
   value : base_codec::Json,
@@ -197,7 +215,7 @@ fn ClientCore::panel_agy_file_state(
     _ => ws_agy_file
   }
   let new_agy_file = panel_new_agy_file(is_new, can_context, bound_model, self.choose.next.get(scope_ws), device_agy_file)
-  let fallback = if is_new { device_agy_file } else { ws_agy_file }
+  let fallback = if is_new || is_preset { device_agy_file } else { ws_agy_file }
   let resolved = resolve_panel_agy_file_input(available, draft, value, new_agy_file, fallback)
   (available, device_agy_file, new_agy_file, resolved, fallback)
 }

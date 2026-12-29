@@ -623,6 +623,22 @@ test "pick: session agyFileInput roundtrip, non-agy skips agy_file_only, kept ne
     }
   }
   ch_must(agy_usual_text.contains(i18n::tr("zh", "core-logic.choose.agy_file_input")), "AGY row usualText reflects workspace agyFileInput=true while on Claude: " + agy_usual_text)
+
+  // 14) Preset without explicit agyFileInput inherits device default in panel and saving effort only does not solidify it
+  let st_pr = ChStation::new()
+  let core_pr = ch_core(rt, st_pr)
+  ch_overview(core_pr, "st1", #|{"features":["sessionAgyFileInput"],"accountSubsets":true,"profiles":[{"id":"g1","name":"Gem","runtimes":["agy"],"models":["gemini-4-neon"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon"],"modelEfforts":{"agy":{"gemini-4-neon":["low","medium","high"]}}}}]}
+  )
+  let _ = ch_ok(core_pr, 1, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"agyFileInput\":false}")
+  let _ = ch_ok(core_pr, 2, "pick.defaultAgyFileInput", "{\"agyFileInput\":true}")
+  let stp = ch_st("st1")
+  core_pr.choose.adding.set(choose_adding_key(stp, "preset"), pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"medium\"}"))
+  let pv_pr = ch_pick(core_pr, 3, stp, "connect-new:preset")
+  ch_must(ch_text(pv_pr, ["draft", "agyFileInput"]) == "true", "unset AGY preset inherits device default in draft: " + base_codec::json_stringify(pv_pr))
+  let _ = ch_ok(core_pr, 4, "pick.set", "{\"station\":\"" + stp + "\",\"of\":\"connect-new:preset\",\"effort\":\"high\"}")
+  let saved_pr = ch_call(core_pr, 5, "pick.save", "{\"station\":\"" + stp + "\",\"of\":\"connect-new:preset\"}").unwrap_or(base_codec::Json::Null)
+  let val_pr = ch_at(saved_pr, ["ok", "value"])
+  ch_must(ch_text(saved_pr, ["ok", "saved"]) == "true" && ch_s(val_pr, "effort") == "high" && present::agy_file_opt(val_pr).is_none(), "saving effort only does not solidify agyFileInput on preset: " + base_codec::json_stringify(saved_pr))
 }
 
 test "pick.like: a configuration starred under the name its model had is unstarred by the row it is shown as, once however many were kept" {

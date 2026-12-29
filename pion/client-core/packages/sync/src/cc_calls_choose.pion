@@ -866,7 +866,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   }
   let offers_agy_file = match agg {
     Some(a) => a.offers(chosen_model, "agy", "agyFileInput", lang)
-    None => store::station_has_agy_file_input(ov)
+    None => overview.is_none() || store::station_has_agy_file_input(ov)
   }
   if runtime == Some("agy") && offers_agy_file {
     ask.push(("agyFileInput", base_codec::json_bool(agy_file_input.unwrap_or(self.device_agy_file_input(scope_ws)))))

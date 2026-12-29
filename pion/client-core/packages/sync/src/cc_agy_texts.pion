@@ -268,9 +268,8 @@ fn ClientCore::agy_kept_whole_k(self : ClientCore, id : String, k : (Option[Byte
 // ── a message to such a chat (`views/calls.ts`) ──
 
 /// `#agyTarget`: whether a message to this chat goes as a file its agent reads.
-/// Pending chat: checks `ask.agyFileInput`, then the preset's `model.agyFileInput`, then `device_agy_file_input`
-/// (which falls back to `self.agy_file_input(ws)` when unset).
-/// Existing chat/session: prefers just-saved `self.choose.saved_next` for each relevant session key, then checks
+/// Pending chat: checks `ask.agyFileInput`, then the preset's `model.agyFileInput`, then `self.agy_file_input(ws)`.
+/// Existing chat/session: prefers just-saved `self.choose.saved_agy` for each relevant session key, then checks
 /// each `runtime == "agy"` row/agent; an explicit `agyFileInput: Bool(b)` wins, otherwise falls back to
 /// `self.agy_file_input(ws)` (any enabled agy target returns `true`).
 fn ClientCore::agy_target(
@@ -288,7 +287,6 @@ fn ClientCore::agy_target(
         Some(op) => match op.ask { Some(a) => a; None => base_codec::json_null() }
         None => base_codec::json_null()
       }
-      let device_default = self.device_agy_file_input(choose_scope_of(station))
       let ask_rt = match base_codec::json_get(ask, "runtime") {
         Some(base_codec::Json::Str(r)) if r.length() > 0 => Some(r)
         _ => None
@@ -316,14 +314,14 @@ fn ClientCore::agy_target(
               }
               return match present::agy_file_opt(ask) {
                 Some(b) => b
-                None => present::agy_file_opt(present::cj_at(listed[i], "model")).unwrap_or(device_default)
+                None => present::agy_file_opt(present::cj_at(listed[i], "model")).unwrap_or(ws_default)
               }
             }
           }
         }
         _ => ()
       }
-      if ask_rt == Some("agy") { return device_default }
+      if ask_rt == Some("agy") { return ws_default }
       return false
     }
     None => ()

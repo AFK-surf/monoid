@@ -266,3 +266,72 @@ test "agy_target respects explicit session agyFileInput over workspace setting a
   core.choose.saved_agy.remove(choose_pick_key(st, "session:chat:a-old"))
   core.stop()
 }
+
+test "saved_agy multi-agent row cleanup, seen_expected, and chained saves" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let station = ChStation::new()
+  let (core, st) = shp_setup(rt, s, "shp-agy-multi", station)
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("station_events") }
+  let r_multi = fn(sec_json : String) -> base_codec::Json {
+    match base_codec::json_parse("{\"id\":\"p-main\",\"session\":\"chat:primary\",\"thread\":30,\"title\":\"Multi\",\"runtime\":\"claude\",\"agents\":[{\"key\":\"chat:primary\",\"runtime\":\"claude\"}," + sec_json + "]}") {
+      Ok(j) => j
+      _ => panic("r_multi")
+    }
+  }
+  ch_must(ev.apply_snapshot(base_codec::json_arr([r_multi("{\"key\":\"chat:secondary\",\"runtime\":\"agy\",\"agyFileInput\":false}")])) is sql::SqlResult::Ok(_), "seed multi")
+  let _ = rt.run_ready()
+
+  // Non-primary agent lookup works via views::chat_record_for_session_any + agents[]
+  let sec_key = choose_pick_key(st, "session:chat:secondary")
+  ch_must(core.session_row_agy_fields(st, "chat:secondary") == Some((Some("agy"), Some(false))), "secondary agent fields read")
+  ch_must(core.session_row_agy_fields(st, "chat:missing").is_none(), "missing agent returns None")
+
+  // Real row-write path (ev.apply_snapshot -> cc_station_hooks -> choose_prune_saved_agy_rows) prunes secondary saved_agy
+  core.choose_record_saved_agy(st, "chat:secondary", pk_json("{\"agyFileInput\":true}"), pk_json("{\"runtime\":\"agy\",\"agyFileInput\":true}"))
+  ch_must(core.choose.saved_agy.contains(sec_key), "secondary saved_agy recorded")
+  ch_must(core.agy_target(st, Some(30), Some("chat:secondary")), "saved_agy true overrides secondary false")
+  ch_must(ev.apply_snapshot(base_codec::json_arr([r_multi("{\"key\":\"chat:secondary\",\"runtime\":\"agy\",\"agyFileInput\":true}")])) is sql::SqlResult::Ok(_), "row matches expected")
+  let _ = rt.run_ready()
+  ch_must(!core.choose.saved_agy.contains(sec_key), "secondary saved_agy pruned by real row-write path")
+
+  // Row switches secondary agent to claude -> agy_target returns false
+  ch_must(ev.apply_snapshot(base_codec::json_arr([r_multi("{\"key\":\"chat:secondary\",\"runtime\":\"claude\"}")])) is sql::SqlResult::Ok(_), "row switches secondary to claude")
+  let _ = rt.run_ready()
+  ch_must(!core.agy_target(st, Some(30), Some("chat:secondary")), "agy_target false after secondary switched to claude")
+
+  // seen_expected: expected row arrives while saving==1, then row reverts to base before settle -> settle still prunes
+  ch_must(ev.apply_snapshot(base_codec::json_arr([r_multi("{\"key\":\"chat:secondary\",\"runtime\":\"agy\",\"agyFileInput\":false}")])) is sql::SqlResult::Ok(_), "reset secondary false")
+  let _ = rt.run_ready()
+  core.choose_record_saved_agy(st, "chat:secondary", pk_json("{\"agyFileInput\":true}"), pk_json("{\"runtime\":\"agy\",\"agyFileInput\":true}"))
+  core.choose.saving.set(sec_key, 1)
+  ch_must(ev.apply_snapshot(base_codec::json_arr([r_multi("{\"key\":\"chat:secondary\",\"runtime\":\"agy\",\"agyFileInput\":true}")])) is sql::SqlResult::Ok(_), "expected row during saving")
+  let _ = rt.run_ready()
+  ch_must(core.choose.saved_agy.get(sec_key) is Some(sa) && sa.seen_expected, "seen_expected marked while saving==1")
+  ch_must(ev.apply_snapshot(base_codec::json_arr([r_multi("{\"key\":\"chat:secondary\",\"runtime\":\"agy\",\"agyFileInput\":false}")])) is sql::SqlResult::Ok(_), "reverted row before settle")
+  let _ = rt.run_ready()
+  ch_must(core.choose.saved_agy.contains(sec_key), "still held until settle while saving==1")
+  core.choose_settled(st, "session:chat:secondary")
+  ch_must(!core.choose.saved_agy.contains(sec_key), "settle removes saved_agy after seen_expected")
+
+  // Chained saves (saving==2): 1st SSE row does not drop 2nd save; 2nd settle transitions to unchained, 2nd row prunes
+  ch_must(ev.apply_snapshot(base_codec::json_arr([r_multi("{\"key\":\"chat:secondary\",\"runtime\":\"agy\",\"agyFileInput\":true}")])) is sql::SqlResult::Ok(_), "reset secondary true")
+  let _ = rt.run_ready()
+  core.choose_record_saved_agy(st, "chat:secondary", pk_json("{\"agyFileInput\":false}"), pk_json("{\"runtime\":\"agy\",\"agyFileInput\":false}"))
+  core.choose.saving.set(sec_key, 1)
+  core.choose_record_saved_agy(st, "chat:secondary", pk_json("{\"agyFileInput\":true}"), pk_json("{\"runtime\":\"agy\",\"agyFileInput\":true}"))
+  core.choose.saving.set(sec_key, 2)
+  ch_must(core.choose.saved_agy.get(sec_key) is Some(sa2) && sa2.chained, "second save marked chained")
+  ch_must(ev.apply_snapshot(base_codec::json_arr([r_multi("{\"key\":\"chat:secondary\",\"runtime\":\"agy\",\"agyFileInput\":false}")])) is sql::SqlResult::Ok(_), "first SSE row arrives during saving==2")
+  let _ = rt.run_ready()
+  ch_must(core.choose.saved_agy.contains(sec_key), "1st SSE row does not drop chained 2nd save")
+  ch_must(core.agy_target(st, Some(30), Some("chat:secondary")), "2nd save true still overrides 1st row false")
+  core.choose_settled(st, "session:chat:secondary")
+  ch_must(core.choose.saved_agy.contains(sec_key), "1st settle keeps chained 2nd save")
+  core.choose_settled(st, "session:chat:secondary")
+  ch_must(core.choose.saved_agy.get(sec_key) is Some(sa3) && !sa3.chained && sa3.base_agy_file == Some(false), "2nd settle unchains against current row")
+  ch_must(ev.apply_snapshot(base_codec::json_arr([r_multi("{\"key\":\"chat:secondary\",\"runtime\":\"agy\",\"agyFileInput\":true}")])) is sql::SqlResult::Ok(_), "second SSE row arrives")
+  let _ = rt.run_ready()
+  ch_must(!core.choose.saved_agy.contains(sec_key), "2nd SSE row prunes saved_agy")
+  core.stop()
+}
