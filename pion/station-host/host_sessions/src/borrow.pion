@@ -36,6 +36,7 @@ struct Borrowing {
   // The loans asked again under a running app-server and not lent anew (`Ok("")` in `lent`: it goes on with its own).
   unlent : Map[String,Bool]
   lent_at : Map[String,Int64]
+  slot_err_lent : Map[String,Bool]
   // Codex logins of this station's the share actor asked to have renewed by the Codex running on each.
   renewals : Channel[String]
   // A host without a status snapshot sends an empty string.
@@ -79,7 +80,7 @@ struct Borrowing {
 let SLOT_CAPPED_TTL_MS : Int64 = 30000L
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),topping:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_waited:Map::new(),lent_given:Map::new(),unlent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_confirmed:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new(),warm_waiters:Map::new()}
+  let b = Borrowing::{share:share,replies:host_mesh::ReplyQueue::new(64),asked:Map::new(),topping:Map::new(),next:0L,lent:Map::new(),lent_expiry:Map::new(),lent_waited:Map::new(),lent_given:Map::new(),unlent:Map::new(),lent_at:Map::new(),slot_err_lent:Map::new(),renewals:Channel::new(16),statuses:host_runtime::BoundedChan::new(64),pending_status:None,profile_door:None,publish_placed:false,share_events:host_upkeep::ShareEventQueue::new(),copilot_asking:Map::new(),slot_asking:Map::new(),slot_ready:Map::new(),slot_held:Map::new(),slot_confirmed:Map::new(),slot_capped:Map::new(),adopting:[],kept_places:Map::new(),handing:Map::new(),logins:Map::new(),login_gens:Map::new(),parked:[],unread:Map::new(),warm_waiters:Map::new()}
   match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,MESH_WAKE)); let _ = sh.send(host_upkeep::ShareMsg::Statuses(b.statuses)); let _ = sh.send(host_upkeep::ShareMsg::Events(b.share_events)) }; None => () }
   b
 }
@@ -364,7 +365,7 @@ fn Borrowing::take_login(self : Borrowing, w : World, owner : TurnOwner, profile
 fn Borrowing::take(self : Borrowing, owner : TurnOwner, profile : String, runtime : String, ws : String, borrowed : Bool) -> Result[Option[String],String] {
   let key = lend_key(profile,ws)
   if runtime == "codex" && owner.accounts.contains(profile) {
-    let _ = self.lent.remove(key); let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
+    let _ = self.lent.remove(key); let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key); let _ = self.slot_err_lent.remove(key)
     return Ok(None)
   }
   match self.lent.get(key) {
@@ -373,14 +374,14 @@ fn Borrowing::take(self : Borrowing, owner : TurnOwner, profile : String, runtim
         Ok(token) => {
           let _ = self.lent.remove(key)
           self.lent_given.set(key,(token,self.lent_expiry.get(key).unwrap_or(0L)))
-          let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
+          let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key); let _ = self.slot_err_lent.remove(key)
           Ok(if token == "" { None } else { Some(token) })
         }
         Err(e) => {
           // Keep transient not-lent answers until LENT_KEPT_MS, retry due, or host recovery clears them so
           // sibling waiters sharing (profile, ws) consume the failure instead of triggering another 30s lend.
           if !is_transient_borrow_not_lent_error(e) {
-            let _ = self.lent.remove(key); let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key)
+            let _ = self.lent.remove(key); let _ = self.lent_expiry.remove(key); let _ = self.lent_at.remove(key); let _ = self.slot_err_lent.remove(key)
           }
           Err(e)
         }
@@ -414,6 +415,7 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
             Err(e) => Err(e)
           })
           self.lent_at.set(key,now)
+          let _ = self.slot_err_lent.remove(key)
           any = true
         }
         None => ()
@@ -428,12 +430,14 @@ fn Borrowing::drain(self : Borrowing, w : World) -> Bool {
         done_copilot.push(key)
         self.lent.set(key, match res { Ok(_) => Ok(""); Err(e) => Err(e) })
         self.lent_at.set(key, now)
+        let _ = self.slot_err_lent.remove(key)
         any = true
       }
       Ok(None) => {
         done_copilot.push(key)
         self.lent.set(key, Err("station stopping"))
         self.lent_at.set(key, now)
+        let _ = self.slot_err_lent.remove(key)
         any = true
       }
       Err(_) => ()
@@ -459,6 +463,20 @@ fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {
               any = true
             } else {
               let _ = self.slot_capped.remove(sess)
+              if slot_reply_is_confirmed(raw) {
+                let cleared : Array[String] = []
+                let prefix = prof + "\n"
+                for k in self.slot_err_lent.keys() {
+                  if k.starts_with(prefix) && self.lent.get(k) is Some(Err(_)) { cleared.push(k) }
+                }
+                for k in cleared {
+                  let _ = self.lent.remove(k)
+                  let _ = self.lent_expiry.remove(k)
+                  let _ = self.lent_at.remove(k)
+                  let _ = self.lent_waited.remove(k)
+                  let _ = self.slot_err_lent.remove(k)
+                }
+              }
               self.slot_ready.set(sess, (prof, Ok(raw)))
               any = true
             }
@@ -467,13 +485,14 @@ fn Borrowing::drain_slots(self : Borrowing, now : Int64) -> Bool {
             let stale : Array[String] = []
             let prefix = prof + "\n"
             for k in self.lent.keys() {
-              if k.starts_with(prefix) { stale.push(k) }
+              if k.starts_with(prefix) && self.lent[k] is Ok(_) { stale.push(k) }
             }
             for k in stale {
-              let _ = self.lent.remove(k)
+              self.lent.set(k, Err(e))
               let _ = self.lent_expiry.remove(k)
-              let _ = self.lent_at.remove(k)
               let _ = self.lent_waited.remove(k)
+              self.lent_at.set(k, now)
+              self.slot_err_lent.set(k, true)
             }
             self.slot_ready.set(sess, (prof, Err(e)))
             any = true

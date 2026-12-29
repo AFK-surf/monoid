@@ -1357,7 +1357,8 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     let slot_wait = owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=ws, model=text_column(srow, "model"))
     skip_warm_agy = warm_agy_reusable && (slot_wait || owner.borrow.has_confirmed_slot(key, profile))
     let slot_capped = owner.borrow.is_slot_capped(clock_now_ms(w), key, profile)
-    if !fail_on_plan_err && !skip_warm_agy && !slot_capped && (!slot_wait || borrows_login(profile_entry_json(w, owner.data, profile))) {
+    let slot_refused = owner.borrow.slot_ready.get(key) is Some((p, Err(_))) && p == profile
+    if !fail_on_plan_err && !skip_warm_agy && !slot_capped && !slot_refused && (!slot_wait || borrows_login(profile_entry_json(w, owner.data, profile))) {
       // (while waiting on a slot, start `share.lend` concurrently without calling `park_for_loan` so FIFO stays intact)
       if owner.borrow.waits(w, owner, profile, rt, ws, local=false) && !slot_wait && park_for_loan(owner, profile, ws, key, "", park_work) {
         return Ok(ResumeTurnOutcome::Waiting)

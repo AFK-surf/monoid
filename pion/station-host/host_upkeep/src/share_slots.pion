@@ -20,6 +20,7 @@ struct PendingSlotClaim {
   session : String
   deadline : Int64
   started_seq : Int64
+  lend_gen : Int
   mut replied : Bool
   reply : host_runtime::WaitChan[Result[String, String]]
 }
@@ -708,6 +709,7 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
     deadline: now + SLOT_CLAIM_WAIT_MS,
     closed: closed,
     started_seq: self.slots.host_reach_seq,
+    lend_gen: self.lending.gens.get(share_id).unwrap_or(0),
     replied: false,
     reply: reply,
   })
@@ -819,6 +821,24 @@ fn Sharing::settle_slot_claim(self : Sharing, now : Int64, p : PendingSlotClaim,
   }
 }
 
+fn Sharing::withdraw_borrowed_login(self : Sharing, w : Option[World], profile_id : String, host : String, share_id : String) -> Unit {
+  match borrowed_of(w, self.data, profile_id) {
+    Some((prof, h, s)) if h == host && s == share_id => {
+      let home = home_of(self.data, prof)
+      let clean = unlent(home)
+      if clean != !self.state.unclean.contains(share_id) {
+        if clean { let _ = self.state.unclean.remove(share_id) } else { self.state.unclean.set(share_id, true) }
+        match self.state.save(w, self.data) { Err(err) => sh_log(w, "share: " + err); Ok(_) => () }
+      }
+    }
+    _ => ()
+  }
+  match self.state.borrowed.get(share_id) {
+    Some(had) => { base_codec::json_obj_set(had, "stale", base_codec::json_bool(true)); self.bump(share_id) }
+    None => self.bump_lend(share_id)
+  }
+}
+
 fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, refused~ : Bool = false) -> Unit {
   match self.slots.pending_claims.get(tok) {
     Some(x) => { let _ = self.note_host_reply_seq(x.host, result, unreached, refused, x.started_seq) }
@@ -835,6 +855,29 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
   let late = p.replied
   match result {
     Ok(_) => ()
+    Err(e) if !unreached && (e == NOT_FOR_IT || e == HOST_DISABLED) => {
+      let _ = self.checked.remove(p.share_id)
+      if self.lend_stands(p.share_id, p.host, p.lend_gen) {
+        self.withdraw_borrowed_login(w, p.profile_id, p.host, p.share_id)
+      }
+      self.pass(w)
+      if !late {
+        let _ = p.reply.send(Err(e))
+        self.wake_sessions()
+      }
+    }
+    Err(e) if p.closed => {
+      if !unreached && e.contains("unknown share request") {
+        self.slots.unsupported_hosts.set(p.host, true)
+      } else if !unreached && e == NOT_SHARED {
+        let _ = self.checked.remove(p.share_id)
+        if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.bump_lend(p.share_id) }
+        self.pass(w)
+      } else if !unreached && (refused || e == NOT_THERE || e.contains("being moved to another pool machine")) {
+        if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.bump_lend(p.share_id) }
+      }
+      if !late { let _ = p.reply.send(Err(e)); self.wake_sessions() }
+    }
     Err(e) if !unreached && e.contains("unknown share request") => {
       self.slots.unsupported_hosts.set(p.host, true)
       if !late {
@@ -842,9 +885,9 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
         self.wake_sessions()
       }
     }
-    Err(e) if !unreached && (e == NOT_FOR_IT || e == HOST_DISABLED || e == NOT_SHARED) => {
+    Err(e) if !unreached && e == NOT_SHARED => {
       let _ = self.checked.remove(p.share_id)
-      self.bump_lend(p.share_id)
+      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.bump_lend(p.share_id) }
       self.pass(w)
       if !late {
         let _ = p.reply.send(Err(e))
@@ -852,14 +895,11 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
       }
     }
     Err(e) if !unreached && (refused || e == NOT_THERE || e.contains("being moved to another pool machine")) => {
-      self.bump_lend(p.share_id)
+      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.bump_lend(p.share_id) }
       if !late {
         let _ = p.reply.send(Err(e))
         self.wake_sessions()
       }
-    }
-    Err(e) if p.closed => {
-      if !late { let _ = p.reply.send(Err(e)); self.wake_sessions() }
     }
     Err(_) => {
       if !late {

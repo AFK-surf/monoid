@@ -494,3 +494,98 @@ test "slot timeout kept: partial agy_lent_here write failure still blocks late o
   }
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
+
+test "slot withdrawal ordering: 8 concurrent permutations clean disk/stale/kept and stale-gen claim spares reopened login" (w : World) {
+  station_sys::set_world(w)
+  for why in [HOST_DISABLED, NOT_FOR_IT] {
+    for early in [false, true] {
+      for slot_first in [false, true] {
+        let t0 = sh_now(None)
+        let due = t0 + SLOT_CLAIM_WAIT_MS
+        let (root, home, s) = stkt_setup("r4-ord-withdraw", "agy")
+        stkt_write_agy_token(home, "synthetic-old", due + 3600000L)
+        let slot : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+        s.claim_borrowed_slot(t0, "p1", "s1", false, slot, ws="w1")
+        let claim = stkt_pop_reply(s.plane)
+        let q = host_mesh::ReplyQueue::new(4)
+        s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q, token: 33L, wake: 0L })
+        let lend = stkt_pop_reply(s.plane)
+        if early {
+          s.slots_due(None, due)
+          debug_assert(slot.try_recv() is Ok(Some(Ok(_))) && match q.try_recv() { Ok(Some(r)) => r.result is Ok(_); _ => false } && stkt_already_replied(s, lend.token), "released once")
+        }
+        if slot_first {
+          claim.tell_refused(why)
+          s.handle_heard(None, stkt_pop_heard(s))
+        }
+        lend.tell_refused(why)
+        s.handle_heard(None, stkt_pop_heard(s))
+        if !slot_first {
+          claim.tell_refused(why)
+          s.handle_heard(None, stkt_pop_heard(s))
+        }
+        if !early {
+          debug_assert(slot.try_recv() is Ok(Some(Err(_))) && q.try_recv() is Ok(Some(_)), "both replies settled")
+        }
+        debug_assert(q.try_recv().is_err() && slot.try_recv().is_err(), "no duplicate replies")
+        debug_assert(stkt_read_agy_token(home).is_none(), "token evicted on " + why + " slot_first=" + slot_first.to_string() + " early=" + early.to_string())
+        debug_assert(jtrue(base_codec::json_obj(s.state.borrowed["sh-1"]), "stale"), "share marked stale")
+        let p = match borrowed_of(None, s.data, "p1") { Some((p, _, _)) => p; None => panic("profile missing") }
+        debug_assert(!(s.try_kept_lend(None, p, "p1", "sh-1", false, due + 1L, "disconnect") is Some(Ok(_))), "try_kept_lend refused after withdrawal")
+        let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+      }
+    }
+  }
+
+  // Late slotClaim from an older lend generation must NOT evict a reopened share's new token, set stale, or bump lend_gen.
+  for why in [HOST_DISABLED, NOT_FOR_IT, NOT_SHARED, NOT_THERE] {
+    let t0 = sh_now(None)
+    let (root, home, s) = stkt_setup("r4-stale-gen", "agy")
+    let slot : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    s.claim_borrowed_slot(t0, "p1", "s1", false, slot, ws="w1")
+    let claim = stkt_pop_reply(s.plane)
+    // Share is withdrawn/reopened: bump lend generation and install a fresh token.
+    s.bump_lend("sh-1")
+    let gen_reopened = s.lending.gens.get("sh-1").unwrap_or(0)
+    stkt_write_agy_token(home, "tok-reopened", t0 + 3600000L)
+    base_codec::json_obj_set(s.state.borrowed["sh-1"], "stale", base_codec::json_bool(false))
+    claim.tell_refused(why)
+    s.handle_heard(None, stkt_pop_heard(s))
+    debug_assert(slot.try_recv() == Ok(Some(Err(why))), why + ": caller still gets refusal")
+    debug_assert(s.lending.gens.get("sh-1").unwrap_or(0) == gen_reopened, why + ": old-gen claim must not bump lend_gen")
+    match stkt_read_agy_token(home) {
+      Some(txt) => debug_assert(txt.contains("tok-reopened"), why + ": old-gen claim must not evict reopened token")
+      None => panic(why + ": reopened token was deleted by old-gen claim")
+    }
+    debug_assert(!jtrue(base_codec::json_obj(s.state.borrowed["sh-1"]), "stale"), why + ": old-gen claim must not mark reopened share stale")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+}
+
+test "slot legacy policy order: closed allowlist returns Err on first and second unknown share request; open returns SLOT_LEGACY" (w : World) {
+  station_sys::set_world(w)
+  for closed in [false, true] {
+    let t0 = sh_now(None)
+    let (root, _, s) = stkt_setup("r4-legacy-pol", "agy")
+    let extra = if closed { "\"modelPolicy\":\"allowlist\",\"models\":[\"gemini-4-neon\"]," } else { "" }
+    let cfg = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"agy\",\"home\":\"homes/p1\"," + extra + "\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"host\":\"st-peer\",\"borrowed\":true,\"workspaces\":[\"w1\"]}}]}"
+    debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384), "write cfg")
+    let slot1 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    s.claim_borrowed_slot(t0, "p1", "s1", false, slot1, ws="w1")
+    let req1 = stkt_pop_reply(s.plane)
+    debug_assert(s.slots.pending_claims[req1.token].closed == closed, "closed flag matches config")
+    req1.tell_refused("unknown share request share.slotClaim")
+    s.handle_heard(None, stkt_pop_heard(s))
+    let first = match slot1.try_recv() { Ok(Some(v)) => v; _ => panic("missing first reply") }
+    debug_assert(s.slots.unsupported_hosts.contains("st-peer"), "unsupported_hosts recorded on first legacy reply")
+    let slot2 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    s.claim_borrowed_slot(t0 + 1L, "p1", "s2", false, slot2, ws="w1")
+    let second = match slot2.try_recv() { Ok(Some(v)) => v; _ => panic("missing second reply") }
+    if closed {
+      debug_assert(first.is_err() && second.is_err(), "closed allowlist must return Err on both first and second legacy replies")
+    } else {
+      debug_assert(first == Ok(SLOT_LEGACY) && second == Ok(SLOT_LEGACY), "open policy returns SLOT_LEGACY on both replies")
+    }
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+}
