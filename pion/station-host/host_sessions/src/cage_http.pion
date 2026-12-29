@@ -11,6 +11,7 @@ import "station_sys"
 // so OAuth refresh/check/quota/reset traffic enters the account's cgroup and eBPF egress cage
 // with fail-closed semantics (never downgrading to explicit `Proxy(...)` or direct egress).
 
+let CAGE_HTTP_STDIN_MAX : Int = 32 * 1024 * 1024
 let CAGE_HTTP_TIMEOUT_MIN : Int = 1
 let CAGE_HTTP_TIMEOUT_MAX : Int = 300000
 let CAGE_HTTP_TIMEOUT_DEFAULT : Int = 30000
@@ -18,6 +19,7 @@ let CAGE_HTTP_MOST_MIN : Int = 1
 let CAGE_HTTP_MOST_MAX : Int = 67108864
 let CAGE_HTTP_STDERR_MAX : Int = 16384
 let CAGE_HTTP_STDOUT_OVERHEAD : Int = 4 * 1024 * 1024
+let CAGE_HTTP_STDOUT_CAP_MAX : Int = 134217728
 
 let CAGE_HTTP_KEEP_ENV_KEYS : Array[String] = [
   "PATH",
@@ -39,6 +41,11 @@ fn cage_http_clamp_most(most : Int) -> Int {
   else if most < CAGE_HTTP_MOST_MIN { CAGE_HTTP_MOST_MIN }
   else if most > CAGE_HTTP_MOST_MAX { CAGE_HTTP_MOST_MAX }
   else { most }
+}
+
+fn cage_http_stdout_cap(most : Int) -> Int {
+  let cap64 = most.to_int64() * 2L + CAGE_HTTP_STDOUT_OVERHEAD.to_int64()
+  if cap64 > CAGE_HTTP_STDOUT_CAP_MAX.to_int64() { CAGE_HTTP_STDOUT_CAP_MAX } else { cap64.to_int() }
 }
 
 fn cage_http_encode_req(
@@ -158,33 +165,23 @@ fn cage_http_run_spawn(
   req_json : String,
   timeout_ms : Int,
   most : Int,
+  grace_ms~ : Int = 5000,
 ) -> Result[(Int, String, String), String] {
   if host_runtime::cancelled(stop) {
     return Err("HTTP request cancelled")
   }
+  let req_bytes = req_json.to_bytes()
+  if req_bytes.length() > CAGE_HTTP_STDIN_MAX {
+    return Err("cage HTTP request exceeds 32 MiB limit")
+  }
+  let eff_grace = if grace_ms < 0 { 0 } else { grace_ms }
+  let deadline_ms = clock_monotonic_us() / 1000L + (timeout_ms + eff_grace).to_int64()
   let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, clear_env: true }
   let child = match proc::child_spawn(w, move argv, move opts) {
     Ok(c) => c
     Err(e) => return Err("cage HTTP spawn failed: " + e.to_string())
   }
-  let req_bytes = req_json.to_bytes()
-  match proc::child_write_stdin(w, child, req_bytes) {
-    Ok(n) if n == req_bytes.length() => ()
-    Ok(_) => {
-      let _ = proc::child_kill_tree(w, child)
-      let _ = proc::child_wait(w, child)
-      proc::child_close(w, child)
-      return Err("cage HTTP helper short stdin write")
-    }
-    Err(e) => {
-      let _ = proc::child_kill_tree(w, child)
-      let _ = proc::child_wait(w, child)
-      proc::child_close(w, child)
-      return Err("cage HTTP helper stdin write failed: " + e.to_string())
-    }
-  }
-  proc::child_close_stdin(w, child)
-  let stdout_cap = most + CAGE_HTTP_STDOUT_OVERHEAD
+  let stdout_cap = cage_http_stdout_cap(most)
   let stdout_buf : Array[Byte] = []
   let stderr_buf : Array[Byte] = []
   let mut stdout_eof = false
@@ -192,62 +189,136 @@ fn cage_http_run_spawn(
   let mut overflow = false
   let mut cancelled = false
   let mut timed_out = false
-  let deadline_ms = clock_monotonic_us() / 1000L + (timeout_ms + 5000).to_int64()
-  while !stdout_eof {
-    if host_runtime::cancelled(stop) {
-      cancelled = true
-      break
-    }
-    let now_ms = clock_monotonic_us() / 1000L
-    if now_ms >= deadline_ms {
-      timed_out = true
-      break
-    }
-    let rem = deadline_ms - now_ms
-    let step = if rem < 50L { if rem <= 0L { 1 } else { rem.to_int() } } else { 50 }
-    match proc::child_read_stdout_timeout(w, child, 65536, step) {
-      Ok(Data(bs)) if bs.length() > 0 => {
-        if !cage_http_append_bytes(stdout_buf, bs, stdout_cap) {
-          overflow = true
+  let mut read_err : Option[String] = None
+  let mut exit_status : Option[Result[proc::ExitStatus, String]] = None
+  let write_done : Channel[Result[Unit, String]] = Channel::new(1)
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "cage_http_stdin", fn(_s : Scope) -> Unit {
+      let bs = req_json.to_bytes()
+      let wr = match proc::child_write_stdin(w, child, bs) {
+        Ok(n) if n == bs.length() => Ok(())
+        Ok(_) => Err("cage HTTP helper short stdin write")
+        Err(e) => Err("cage HTTP helper stdin write failed: " + e.to_string())
+      }
+      proc::child_close_stdin(w, child)
+      let _ = write_done.send(wr)
+    }) })
+    while !stdout_eof {
+      if host_runtime::cancelled(stop) {
+        cancelled = true
+        break
+      }
+      let now_ms = clock_monotonic_us() / 1000L
+      if now_ms >= deadline_ms {
+        timed_out = true
+        break
+      }
+      let rem = deadline_ms - now_ms
+      let step = if rem < 50L { if rem <= 0L { 1 } else { rem.to_int() } } else { 50 }
+      match proc::child_read_stdout_timeout(w, child, 65536, step) {
+        Ok(Data(bs)) if bs.length() > 0 => {
+          if !cage_http_append_bytes(stdout_buf, bs, stdout_cap) {
+            overflow = true
+            break
+          }
+        }
+        Ok(Data(_)) | Ok(Timeout) => ()
+        Ok(Eof) => stdout_eof = true
+        Err(e) => {
+          read_err = Some("cage HTTP helper stdout read failed: " + e.to_string())
           break
         }
       }
-      Ok(Data(_)) | Ok(Timeout) => ()
-      _ => stdout_eof = true
-    }
-    if !stderr_eof {
-      match proc::child_read_stderr_timeout(w, child, 4096, 0) {
-        Ok(Data(bs)) if bs.length() > 0 => {
-          let _ = cage_http_append_bytes(stderr_buf, bs, CAGE_HTTP_STDERR_MAX)
+      if !stderr_eof {
+        match proc::child_read_stderr_timeout(w, child, 4096, 0) {
+          Ok(Data(bs)) if bs.length() > 0 => {
+            let _ = cage_http_append_bytes(stderr_buf, bs, CAGE_HTTP_STDERR_MAX)
+          }
+          Ok(Data(_)) | Ok(Timeout) => ()
+          _ => stderr_eof = true
         }
-        Ok(Data(_)) | Ok(Timeout) => ()
-        _ => stderr_eof = true
       }
     }
-  }
-  if cancelled || timed_out || overflow {
-    let _ = proc::child_kill_tree(w, child)
-    let _ = proc::child_wait(w, child)
-    proc::child_close(w, child)
-    if cancelled { return Err("HTTP request cancelled") }
-    if overflow { return Err("cage HTTP helper response exceeded size limit") }
-    return Err("cage HTTP request timed out")
-  }
-  // Drain any remaining stderr briefly before waiting so the child cannot block on a full pipe.
-  while !stderr_eof && clock_monotonic_us() / 1000L < deadline_ms {
-    match proc::child_read_stderr_timeout(w, child, 4096, 10) {
-      Ok(Data(bs)) if bs.length() > 0 => {
-        let _ = cage_http_append_bytes(stderr_buf, bs, CAGE_HTTP_STDERR_MAX)
+    if cancelled || timed_out || overflow || read_err.is_some() {
+      proc::child_close_stdin(w, child)
+      let _ = proc::child_kill_tree(w, child)
+    } else {
+      // Wait for process exit within the unified deadline while draining stderr.
+      while exit_status.is_none() {
+        match proc::child_try_wait(w, child) {
+          Ok(Some(st)) => {
+            exit_status = Some(Ok(st))
+            break
+          }
+          Ok(None) => ()
+          Err(e) => {
+            exit_status = Some(Err(e.to_string()))
+            break
+          }
+        }
+        if host_runtime::cancelled(stop) {
+          cancelled = true
+          proc::child_close_stdin(w, child)
+          let _ = proc::child_kill_tree(w, child)
+          break
+        }
+        let now_ms = clock_monotonic_us() / 1000L
+        if now_ms >= deadline_ms {
+          timed_out = true
+          proc::child_close_stdin(w, child)
+          let _ = proc::child_kill_tree(w, child)
+          break
+        }
+        let rem = deadline_ms - now_ms
+        let step = if rem < 20L { if rem <= 0L { 1 } else { rem.to_int() } } else { 20 }
+        if !stderr_eof {
+          match proc::child_read_stderr_timeout(w, child, 4096, step) {
+            Ok(Data(bs)) if bs.length() > 0 => {
+              let _ = cage_http_append_bytes(stderr_buf, bs, CAGE_HTTP_STDERR_MAX)
+            }
+            Ok(Data(_)) | Ok(Timeout) => ()
+            _ => stderr_eof = true
+          }
+        } else {
+          sleep_ms(w, step)
+        }
       }
-      Ok(Data(_)) => ()
-      _ => stderr_eof = true
+      // Drain any remaining buffered stderr quickly after exit.
+      while !stderr_eof && clock_monotonic_us() / 1000L < deadline_ms {
+        match proc::child_read_stderr_timeout(w, child, 4096, 0) {
+          Ok(Data(bs)) if bs.length() > 0 => {
+            let _ = cage_http_append_bytes(stderr_buf, bs, CAGE_HTTP_STDERR_MAX)
+          }
+          _ => stderr_eof = true
+        }
+      }
+    }
+  })
+  write_done.close()
+  let write_res = write_done.recv().unwrap_or(Ok(()))
+  let status : Result[proc::ExitStatus, String] = match exit_status {
+    Some(st) => st
+    None => match proc::child_wait(w, child) {
+      Ok(st) => Ok(st)
+      Err(e) => Err(e.to_string())
     }
   }
-  let status = proc::child_wait(w, child)
   proc::child_close(w, child)
+  if cancelled { return Err("HTTP request cancelled") }
+  if overflow { return Err("cage HTTP helper response exceeded size limit") }
+  match read_err {
+    Some(e) => return Err(e)
+    None => ()
+  }
+  if timed_out { return Err("cage HTTP request timed out") }
   let err_tail = cage_http_bytes_to_string(stderr_buf).trim()
   match status {
-    Ok(Exited(0)) => cage_http_parse_resp(cage_http_bytes_to_string(stdout_buf))
+    Ok(Exited(0)) => {
+      match write_res {
+        Err(e) => return Err(e)
+        Ok(_) => cage_http_parse_resp(cage_http_bytes_to_string(stdout_buf))
+      }
+    }
     Ok(Exited(code)) => {
       if err_tail != "" {
         Err("cage HTTP helper exited with code " + code.to_string() + ": " + err_tail)
@@ -256,7 +327,7 @@ fn cage_http_run_spawn(
       }
     }
     Ok(Signaled(sig)) => Err("cage HTTP helper terminated by signal " + sig.to_string())
-    Err(e) => Err("cage HTTP helper wait failed: " + e.to_string())
+    Err(e) => Err("cage HTTP helper wait failed: " + e)
   }
 }
 
@@ -314,6 +385,7 @@ fn profile_http_request_with(
   proxy_url~ : Option[String] = None,
   most~ : Int = 16 * 1024 * 1024,
   os_name~ : String = "",
+  now_ms~ : Int64 = -1L,
   check_socket~ : Option[(String) -> Result[Unit, String]] = None,
   self_exe~ : Option[String] = None,
   cage_runner~ : Option[(World, host_runtime::CancelToken, String, String, String, String, String, Array[(String, String)], String, Int, Int) -> Result[(Int, String, String), String]] = None,
@@ -341,9 +413,27 @@ fn profile_http_request_with(
       Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
       _ => None
     }
-    let route = host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
+    let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
+    let (route, ls_res) = host_upkeep::pool_egress_resolve_for(
+      Some(w),
+      data,
+      profile_id,
+      share_id=share_id,
+      pool_borrowed=pool_borrowed,
+      now_ms=now_ms,
+      os_name=effective_os,
+    )
     match route {
       host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+      host_upkeep::PoolEgressRoute::EgressCage(launch_key, sock) => {
+        if effective_os != "linux" {
+          return Err("launch_socket egress requires Linux")
+        }
+        return match cage_runner {
+          Some(run) => run(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most)
+          None => cage_http_request(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most, check_socket=check_socket, self_exe=self_exe)
+        }
+      }
       _ => ()
     }
     let url_matches_pool = match route {
@@ -351,9 +441,8 @@ fn profile_http_request_with(
       host_upkeep::PoolEgressRoute::EgressBind(_, _, hosts) => host_upkeep::pool_egress_url_matches_hosts(url, hosts)
       _ => true
     }
-    let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
     if effective_os == "linux" && url_matches_pool {
-      match host_upkeep::pool_egress_launch_socket_for(Some(w), data, profile_id, share_id=share_id)? {
+      match ls_res? {
         Some((launch_key, sock)) => {
           return match cage_runner {
             Some(run) => run(w, stop, data, sock, launch_key, method, url, headers, body, timeout_ms, most)
@@ -396,6 +485,7 @@ fn profile_http_request_with(
         }
       }
       host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+      host_upkeep::PoolEgressRoute::EgressCage(_, _) => return Err("launch_socket egress requires Linux")
       host_upkeep::PoolEgressRoute::EgressCgroup(_) => return Err(host_upkeep::egress_cgroup_refusal(data))
       host_upkeep::PoolEgressRoute::EgressDefault => ()
     }

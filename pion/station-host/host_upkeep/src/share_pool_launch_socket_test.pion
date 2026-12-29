@@ -70,6 +70,10 @@ test "pool_is_launch_socket and account_egress launch_socket validation, pool_me
 
   let bad_lkey_cfg = "{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"account_egress\":{\"prof-mv\":{\"source_ip\":\"198.51.100.10\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"bad key!\"}}}"
   debug_assert(parse_pool_config(bad_lkey_cfg).is_err(), "invalid launch_key rejected")
+  let at_lkey_cfg = "{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"account_egress\":{\"prof-mv\":{\"source_ip\":\"198.51.100.10\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"user@example.com\"}}}"
+  debug_assert(parse_pool_config(at_lkey_cfg).is_err(), "@ in launch_key rejected")
+  let plus_lkey_cfg = "{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"account_egress\":{\"prof-mv\":{\"source_ip\":\"198.51.100.10\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"slot+1\"}}}"
+  debug_assert(parse_pool_config(plus_lkey_cfg).is_err(), "+ in launch_key rejected")
 
   // pool_meet drops mismatched launch_key and keeps matching launch_key.
   let b_lk = scg_json("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"hosts\":[],\"told\":{},\"owed\":{},\"heard\":{},\"records\":{},\"local\":[],\"owned\":{},\"paused\":false,\"applied_profile_ops\":[],\"account_egress\":{\"same\":{\"source_ip\":\"198.51.100.10\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"mv-aaa\"},\"diff\":{\"source_ip\":\"198.51.100.10\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"mv-aaa\"}}}")
@@ -115,17 +119,58 @@ test "pool_is_launch_socket and account_egress launch_socket validation, pool_me
     _ => panic("override should be pruned once account_egress has launch_socket")
   }
 
-  // Launch-socket-only override (proxy_url == "") works too and returns EgressDefault on Linux.
-  pool_login_egress_override_set(dir, "prof-cage-only", "", launch_socket=Some(sock), launch_key=Some("lg-0011223344556677"))
-  match pool_egress_launch_socket_for(Some(w), dir, "prof-cage-only", now_ms=2000L) {
-    Ok(Some((k, s))) => debug_assert(k == "lg-0011223344556677" && s == sock, "cage-only override launch_socket returned")
-    _ => panic("expected Some for cage-only override")
+  // Independent rotation to a third slot WITHOUT launch_socket must NOT prune a launch_socket override early.
+  let third_url = "http://u:p@10.77.1.3:12360"
+  pool_login_egress_override_set(dir, "prof-rot", ov_url, timezone=Some("Asia/Tokyo"), launch_socket=Some(sock), launch_key=Some("lg-rot0001"))
+  pool_login_egress_override_mark_done(dir, "prof-rot", now_ms=1300L)
+  let rot_no_ls = base_codec::json_obj([
+    ("prof-rot", base_codec::json_obj([("proxy_url", base_codec::json_str(third_url)), ("timezone", base_codec::json_str("America/Chicago"))])),
+  ])
+  pool_login_egress_override_prune_synced(dir, rot_no_ls, now_ms=1350L)
+  match pool_egress_launch_socket_for(Some(w), dir, "prof-rot", now_ms=1350L) {
+    Ok(Some((k, s))) => debug_assert(k == "lg-rot0001" && s == sock, "independent rotation without launch_socket must not prune cage override")
+    _ => panic("independent rotation without launch_socket pruned cage override early")
   }
+  let rot_with_ls = base_codec::json_obj([
+    ("prof-rot", base_codec::json_obj([("proxy_url", base_codec::json_str(third_url)), ("launch_socket", base_codec::json_str(sock))])),
+  ])
+  pool_login_egress_override_prune_synced(dir, rot_with_ls, now_ms=1360L)
+  match pool_egress_launch_socket_for(Some(w), dir, "prof-rot", now_ms=1360L) {
+    Ok(None) => ()
+    _ => panic("independent rotation with launch_socket should prune cage override")
+  }
+
+  // Launch-socket-only override (proxy_url == "") returns EgressCage on Linux, EgressRefused on non-Linux,
+  // and fails closed in non-cage callers like account_egress_via; TTL expiry atomically flips both route and ls.
+  pool_login_egress_override_set(dir, "prof-cage-only", "", launch_socket=Some(sock), launch_key=Some("lg-0011223344556677"))
   if station_sys::os_name() == "linux" {
-    match pool_egress_for(Some(w), dir, "prof-cage-only", now_ms=2000L) {
-      PoolEgressRoute::EgressDefault => ()
-      _ => panic("expected EgressDefault for cage-only override on linux")
-    }
+    debug_assert(account_egress_via(w, dir, "prof-cage-only", "https://api.example.com/v1").is_err(), "account_egress_via must fail closed on EgressCage")
+  }
+  pool_login_egress_override_mark_done(dir, "prof-cage-only", now_ms=2000L)
+  let (r_before, ls_before) = pool_egress_resolve_for(Some(w), dir, "prof-cage-only", now_ms=2000L + POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS - 1L, os_name="linux")
+  match r_before {
+    PoolEgressRoute::EgressCage(k, s) => debug_assert(k == "lg-0011223344556677" && s == sock, "EgressCage before TTL")
+    _ => panic("expected EgressCage before TTL on linux")
+  }
+  match ls_before {
+    Ok(Some((k, s))) => debug_assert(k == "lg-0011223344556677" && s == sock, "ls Some before TTL")
+    _ => panic("expected Some ls before TTL")
+  }
+  let (r_darwin, ls_darwin) = pool_egress_resolve_for(Some(w), dir, "prof-cage-only", now_ms=2000L, os_name="darwin")
+  match r_darwin {
+    PoolEgressRoute::EgressRefused(_) => ()
+    _ => panic("expected EgressRefused on non-linux for cage-only override")
+  }
+  debug_assert(ls_darwin.is_err(), "non-linux cage-only override ls_res must be Err")
+  // At TTL boundary, both route and launch_socket transition atomically to pool.json state.
+  let (r_after, ls_after) = pool_egress_resolve_for(Some(w), dir, "prof-cage-only", now_ms=2000L + POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS, os_name="linux")
+  match r_after {
+    PoolEgressRoute::EgressDefault => ()
+    _ => panic("expected EgressDefault after TTL expiry")
+  }
+  match ls_after {
+    Ok(None) => ()
+    _ => panic("expected Ok(None) ls after TTL expiry")
   }
   pool_login_egress_override_clear_all(dir)
 

@@ -1310,6 +1310,22 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin,
 }
 
 fn ProfileLogins::save_settled_profile(self : ProfileLogins, w : World, p : ProfileLogin, profile_id : String, dest : String, made : base_codec::Json, notify_share : Bool) -> Unit {
+  // Install temporary login egress override BEFORE persisting config.json so concurrent readers
+  // never observe the new profile without its egress binding; roll back on config write failure.
+  let ov_url = self.login_egress_proxy_url.get(p.id)
+  let ov_ls = self.login_launch_socket.get(p.id)
+  let ov_lk = self.login_launch_key.get(p.id)
+  let has_ov = ov_url.is_some() || (ov_ls.is_some() && ov_lk.is_some())
+  if has_ov {
+    host_upkeep::pool_login_egress_override_set(
+      self.data,
+      profile_id,
+      ov_url.unwrap_or(""),
+      timezone=self.login_egress_timezone.get(p.id),
+      launch_socket=ov_ls,
+      launch_key=ov_lk,
+    )
+  }
   let saved = host_upkeep::update_config(w, self.data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let next : Array[base_codec::Json] = []
     match base_codec::json_get(base_codec::json_obj(cfg), "profiles") {
@@ -1323,25 +1339,13 @@ fn ProfileLogins::save_settled_profile(self : ProfileLogins, w : World, p : Prof
   match saved {
     Ok(_) => {
       p.created = Some(profile_id)
-      let ov_url = self.login_egress_proxy_url.get(p.id)
-      let ov_ls = self.login_launch_socket.get(p.id)
-      let ov_lk = self.login_launch_key.get(p.id)
-      if ov_url.is_some() || (ov_ls.is_some() && ov_lk.is_some()) {
-        host_upkeep::pool_login_egress_override_set(
-          self.data,
-          profile_id,
-          ov_url.unwrap_or(""),
-          timezone=self.login_egress_timezone.get(p.id),
-          launch_socket=ov_ls,
-          launch_key=ov_lk,
-        )
-      }
       self.clear_login_egress(p.id)
       if notify_share {
         match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(profile_id)) }; None => () }
       }
     }
     Err(e) => {
+      if has_ov { host_upkeep::pool_login_egress_override_clear(self.data, profile_id) }
       self.clear_login_egress(p.id)
       let _ = (station_jobs::sys_fs().remove_dir_all)(dest)
       p.create_error = Some(e)

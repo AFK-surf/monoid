@@ -198,6 +198,7 @@ pub fn account_egress_via(w : World, data : String, id : String, url : String) -
       return Ok((1, pool_egress_ensure_bind_proxy(source_ip, hosts)?))
     }
     PoolEgressRoute::EgressCgroup(_) => return Err(egress_cgroup_refusal(data))
+    PoolEgressRoute::EgressCage(_, _) => return Err("egress requires Linux launch_socket cage")
     PoolEgressRoute::EgressRefused(why) => return Err(why)
     PoolEgressRoute::EgressDefault => ()
   }

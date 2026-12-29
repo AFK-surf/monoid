@@ -149,6 +149,7 @@ pub fn agy_renew(
       PoolEgressRoute::EgressProxy(upstream_url, hosts) => Some(pool_egress_ensure_upstream_proxy(upstream_url, hosts)?)
       PoolEgressRoute::EgressBind(source_ip, _, hosts) => Some(pool_egress_ensure_bind_proxy(source_ip, hosts)?)
       PoolEgressRoute::EgressCgroup(_) => { in_cgroup = true; None }
+      PoolEgressRoute::EgressCage(_, _) => return Err("egress requires Linux launch_socket cage")
     }
   } else { None }
   let own_proxy = profile_proxy_at(data, profile_id)

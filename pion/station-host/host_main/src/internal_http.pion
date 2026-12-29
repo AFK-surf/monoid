@@ -39,6 +39,23 @@ fn internal_http_parse_int_range(v : Option[base_codec::Json], fallback : Int, m
   }
 }
 
+fn is_http_token_char(c : Int) -> Bool {
+  (c >= 48 && c <= 57) ||
+  (c >= 65 && c <= 90) ||
+  (c >= 97 && c <= 122) ||
+  c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 || c == 42 ||
+  c == 43 || c == 45 || c == 46 || c == 94 || c == 95 || c == 96 || c == 124 || c == 126
+}
+
+fn is_http_token(s : String, max_len : Int) -> Bool {
+  let n = s.length()
+  if n == 0 || n > max_len { return false }
+  for i in 0..<n {
+    if !is_http_token_char(s.code_unit_at(i)) { return false }
+  }
+  true
+}
+
 fn parse_internal_http_req(raw : String) -> Result[InternalHttpReq, String] {
   let doc = match base_codec::json_parse(raw) {
     Ok(Obj(f)) => base_codec::json_obj(f)
@@ -48,7 +65,7 @@ fn parse_internal_http_req(raw : String) -> Result[InternalHttpReq, String] {
   let method = match base_codec::json_get(doc, "method") {
     Some(Str(s)) => {
       let m = s.trim()
-      if m == "" || m.contains("\r") || m.contains("\n") || m.contains(" ") {
+      if !is_http_token(m, 32) {
         return Err("invalid HTTP method")
       }
       m
@@ -56,7 +73,7 @@ fn parse_internal_http_req(raw : String) -> Result[InternalHttpReq, String] {
     _ => return Err("method is required")
   }
   let url = match base_codec::json_get(doc, "url") {
-    Some(Str(s)) if (s.starts_with("http://") || s.starts_with("https://")) && !s.contains("\r") && !s.contains("\n") => s
+    Some(Str(s)) if (s.starts_with("http://") || s.starts_with("https://")) && !s.contains("\r") && !s.contains("\n") && !s.contains("\u{0}") => s
     _ => return Err("url must start with http:// or https://")
   }
   let headers : Array[(String, String)] = []
@@ -68,7 +85,7 @@ fn parse_internal_http_req(raw : String) -> Result[InternalHttpReq, String] {
           Arr(pair) if pair.length() == 2 => {
             match (pair[0], pair[1]) {
               (Str(k), Str(v)) => {
-                if k == "" || k.contains("\r") || k.contains("\n") || k.contains("\u{0}") || v.contains("\r") || v.contains("\n") || v.contains("\u{0}") {
+                if !is_http_token(k, 256) || v.contains("\r") || v.contains("\n") || v.contains("\u{0}") {
                   return Err("invalid HTTP header")
                 }
                 headers.push((k, v))

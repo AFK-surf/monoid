@@ -313,18 +313,22 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
   )
   debug_assert(bad_json_res.is_err(), "invalid JSON must fail closed")
 
-  // 5. Cancellation kills helper tree promptly
+  // 5. Event-driven cancellation kills helper tree promptly (zero wall-clock sleeps)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "tcp_listen for cancel sync")
+  let port = tcp_local_port(w, lfd)
   let stop = host_runtime::CancelToken::new()
   let mut cancel_res : Result[(Int, String, String), String] = Ok((0, "", ""))
   scope(w, fn(s) {
     spawn(s, fn() -> Unit {
-      sleep_ms(w, 60)
+      let cfd = tcp_accept(w, lfd)
+      if cfd >= 0 { let _ = tcp_close(w, cfd) }
       host_runtime::cancel(stop)
     })
     cancel_res = cage_http_run_spawn(
       w,
       stop,
-      ["/bin/sh", "-c", "sleep 30"],
+      ["python3", "-c", "import socket,sys,time; s=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); s.close(); time.sleep(30)", port.to_string()],
       dir,
       env_set,
       "{}",
@@ -332,10 +336,78 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
       65536,
     )
   })
+  let _ = tcp_close(w, lfd)
   match cancel_res {
     Ok(_) => panic("cancelled helper must return Err")
     Err(e) => debug_assert(e.contains("cancelled"), "expected cancelled error: " + e)
   }
+
+  // 6. Large stdin (>128 KiB) when child never reads stdin: cancel breaks stdin write deadlock promptly
+  let lfd_big = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd_big >= 0, "tcp_listen for big stdin")
+  let port_big = tcp_local_port(w, lfd_big)
+  let big_sb = StringBuilder::new()
+  big_sb.write_string("{\"pad\":\"")
+  for _ in 0..<262144 { big_sb.write_string("a") }
+  big_sb.write_string("\"}")
+  let big_req = big_sb.to_string()
+  let stop_big = host_runtime::CancelToken::new()
+  let mut big_res : Result[(Int, String, String), String] = Ok((0, "", ""))
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let cfd = tcp_accept(w, lfd_big)
+      if cfd >= 0 { let _ = tcp_close(w, cfd) }
+      host_runtime::cancel(stop_big)
+    })
+    big_res = cage_http_run_spawn(
+      w,
+      stop_big,
+      ["python3", "-c", "import socket,sys,time; s=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); s.close(); time.sleep(30)", port_big.to_string()],
+      dir,
+      env_set,
+      big_req,
+      10000,
+      65536,
+    )
+  })
+  let _ = tcp_close(w, lfd_big)
+  match big_res {
+    Ok(_) => panic("cancelled large-stdin helper must return Err")
+    Err(e) => debug_assert(e.contains("cancelled"), "expected cancelled error on large stdin: " + e)
+  }
+
+  // 7. Child closes stdout immediately but stays alive: event-driven cancel kills tree without hanging in child_wait
+  let lfd_eof = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd_eof >= 0, "tcp_listen for stdout-closed hang")
+  let port_eof = tcp_local_port(w, lfd_eof)
+  let stop_eof = host_runtime::CancelToken::new()
+  let mut eof_res : Result[(Int, String, String), String] = Ok((0, "", ""))
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let cfd = tcp_accept(w, lfd_eof)
+      if cfd >= 0 { let _ = tcp_close(w, cfd) }
+      host_runtime::cancel(stop_eof)
+    })
+    eof_res = cage_http_run_spawn(
+      w,
+      stop_eof,
+      ["python3", "-c", "import os,socket,sys,time; os.close(1); s=socket.create_connection(('127.0.0.1',int(sys.argv[1]))); s.close(); time.sleep(30)", port_eof.to_string()],
+      dir,
+      env_set,
+      "{}",
+      10000,
+      65536,
+    )
+  })
+  let _ = tcp_close(w, lfd_eof)
+  match eof_res {
+    Ok(_) => panic("stdout-closed hanging helper must return Err on cancel")
+    Err(e) => debug_assert(e.contains("cancelled"), "expected cancelled error on stdout-closed hang: " + e)
+  }
+
+  // 8. stdout_cap allows JSON-escaped expansion up to 2x most + overhead (capped at 128 MiB)
+  debug_assert(cage_http_stdout_cap(16 * 1024 * 1024) == 36 * 1024 * 1024, "2x most + 4MiB overhead")
+  debug_assert(cage_http_stdout_cap(64 * 1024 * 1024) == CAGE_HTTP_STDOUT_CAP_MAX, "capped at 128 MiB")
 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

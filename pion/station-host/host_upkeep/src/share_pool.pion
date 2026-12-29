@@ -27,6 +27,7 @@ pub enum PoolEgressRoute {
   EgressProxy(String, Array[String])
   EgressBind(String, Option[String], Array[String])
   EgressCgroup(String)
+  EgressCage(String, String)
   EgressRefused(String)
 }
 
@@ -151,7 +152,7 @@ pub fn pool_login_egress_override_set(
 ) -> Unit {
   if data == "" || profile_id == "" { return }
   let (ls_opt, lk_opt) : (Option[String], Option[String]) = match (launch_socket, launch_key) {
-    (Some(sock), Some(lkey)) if pool_is_launch_socket(sock) && pl_is_id(lkey, true) && lkey.length() <= 128 => (Some(sock), Some(lkey))
+    (Some(sock), Some(lkey)) if pool_is_launch_socket(sock) && pl_is_id(lkey, false) => (Some(sock), Some(lkey))
     _ => (None, None)
   }
   let valid_proxy = pool_is_proxy_url(proxy_url)
@@ -294,9 +295,9 @@ fn pool_login_egress_override_prune_synced(data : String, account_egress : base_
           } else {
             false
           }
-          let independent_rotation = entry.proxy_url != "" && current_url != "" && current_url != entry.prev_config_url && current_url != entry.proxy_url
-          let url_ok = if entry.proxy_url != "" { current_url == entry.proxy_url } else { is_obj }
           let ls_ok = if entry.launch_socket.is_some() { current_has_ls } else { true }
+          let independent_rotation = entry.proxy_url != "" && current_url != "" && current_url != entry.prev_config_url && current_url != entry.proxy_url && ls_ok
+          let url_ok = if entry.proxy_url != "" { current_url == entry.proxy_url } else { is_obj }
           let synced = url_ok && current_tz == entry.timezone && ls_ok
           if synced || independent_rotation || ts - entry.finished_at_ms >= POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS {
             drop.push(pid)
@@ -491,29 +492,65 @@ fn pool_egress_entry_route(egress_map : base_codec::Json, k : String) -> Option[
   }
 }
 
-/// Resolves outbound `proxy_url` or `source_ip` (and optional `dns_server` and `hosts` filter) binding for a profile.
-/// Checks `POOL_LOGIN_EGRESS_OVERRIDE` first (active login/re-login takes priority over possibly stale `account_egress`),
-/// then prefers the live in-memory `Sharing.pool` snapshot (preserving `pool_meet` recovery state after write failures),
-/// falling back to `<data>/share/pool.json` when unregistered, failing closed (`EgressRefused`) if `pool.json` exists
-/// on disk but is unreadable or corrupted, or if a configured `proxy_url` is invalid.
-pub fn pool_egress_for(
+fn pool_egress_entry_launch_socket(entry : base_codec::Json, k : String) -> Result[Option[(String, String)], String] {
+  match base_codec::json_get(entry, "launch_socket") {
+    Some(Null) | None => {
+      match base_codec::json_get(entry, "launch_key") {
+        Some(Null) | None => Ok(None)
+        Some(_) => Err("account_egress." + k + ": launch_key requires launch_socket")
+      }
+    }
+    Some(Str(sock)) if pool_is_launch_socket(sock) => {
+      match base_codec::json_get(entry, "launch_key") {
+        Some(Null) | None => Ok(Some((k, sock)))
+        Some(Str(lkey)) if pl_is_id(lkey, false) => Ok(Some((lkey, sock)))
+        Some(_) => Err("account_egress." + k + ": invalid launch_key")
+      }
+    }
+    Some(_) => Err("account_egress." + k + ": invalid launch_socket")
+  }
+}
+
+/// Atomically resolves both the outbound `PoolEgressRoute` and optional Linux `(launch_key, launch_socket)`
+/// from a single timestamp (`now_ms`), single `POOL_LOGIN_EGRESS_OVERRIDE` lookup, and single `POOL_EGRESS_LIVE` /
+/// `pool.json` snapshot read so callers never observe cross-TTL or cross-config skew.
+pub fn pool_egress_resolve_for(
   w : Option[World],
   data : String,
   profile_id : String,
   share_id~ : String = "",
   pool_borrowed~ : Option[Bool] = None,
   now_ms~ : Int64 = -1L,
-) -> PoolEgressRoute {
-  if data == "" || (profile_id == "" && share_id == "") { return PoolEgressRoute::EgressDefault }
+  os_name~ : String = "",
+) -> (PoolEgressRoute, Result[Option[(String, String)], String]) {
+  if data == "" || (profile_id == "" && share_id == "") {
+    return (PoolEgressRoute::EgressDefault, Ok(None))
+  }
   let now = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
+  let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
   let keys : Array[String] = []
   if profile_id != "" { keys.push(profile_id) }
   if share_id != "" && share_id != profile_id { keys.push(share_id) }
   for k in keys {
     match pool_login_egress_override_full(data, k, now) {
-      Some((u, _, _, _)) if pool_is_proxy_url(u) => return PoolEgressRoute::EgressProxy(u, [])
-      Some(("", _, Some(_), Some(_))) if station_sys::os_name() == "linux" => return PoolEgressRoute::EgressDefault
-      Some(_) => return PoolEgressRoute::EgressRefused("invalid login egress override proxy_url for " + k)
+      Some((u, _, ls_opt, lk_opt)) if pool_is_proxy_url(u) => {
+        let ls_res : Result[Option[(String, String)], String] = match (ls_opt, lk_opt) {
+          (Some(sock), Some(lkey)) => Ok(Some((lkey, sock)))
+          _ => Ok(None)
+        }
+        return (PoolEgressRoute::EgressProxy(u, []), ls_res)
+      }
+      Some(("", _, Some(sock), Some(lkey))) => {
+        if effective_os == "linux" {
+          return (PoolEgressRoute::EgressCage(lkey, sock), Ok(Some((lkey, sock))))
+        }
+        let msg = "launch_socket egress override is only supported on Linux for " + k
+        return (PoolEgressRoute::EgressRefused(msg), Err(msg))
+      }
+      Some(_) => {
+        let msg = "invalid login egress override proxy_url for " + k
+        return (PoolEgressRoute::EgressRefused(msg), Err(msg))
+      }
       None => ()
     }
   }
@@ -523,23 +560,50 @@ pub fn pool_egress_for(
       Ok(Obj(f)) => {
         let obj = base_codec::json_obj(f)
         let corrupt = jstr(obj, "corrupt_reason")
-        if corrupt != "" { return PoolEgressRoute::EgressRefused(corrupt) }
+        if corrupt != "" { return (PoolEgressRoute::EgressRefused(corrupt), Err(corrupt)) }
         obj
       }
-      _ => return PoolEgressRoute::EgressRefused("in-memory pool egress snapshot is invalid; refusing outbound request")
+      _ => {
+        let msg = "in-memory pool egress snapshot is invalid; refusing outbound request"
+        return (PoolEgressRoute::EgressRefused(msg), Err(msg))
+      }
     }
     None => match sh_read_json(w, data + "/share/pool.json") {
       Ok(Obj(f)) => base_codec::json_obj(f)
-      Ok(_) => return PoolEgressRoute::EgressRefused("pool.json is invalid (expected JSON object); refusing outbound request")
-      Err(e) => return PoolEgressRoute::EgressRefused("pool.json is unreadable or corrupted: " + e)
+      Ok(_) => {
+        let msg = "pool.json is invalid (expected JSON object); refusing outbound request"
+        return (PoolEgressRoute::EgressRefused(msg), Err(msg))
+      }
+      Err(e) => {
+        let msg = "pool.json is unreadable or corrupted: " + e
+        return (PoolEgressRoute::EgressRefused(msg), Err(msg))
+      }
     }
   }
   let role = jstr(pool, "role")
   let strict = jtrue(pool, "egress_strict")
   let egress_map = jget(pool, "account_egress")
   for k in keys {
-    if let Some(route) = pool_egress_entry_route(egress_map, k) {
-      return route
+    match base_codec::json_get(egress_map, k) {
+      Some(Obj(_)) => {
+        let entry = jget(egress_map, k)
+        let ls_res = pool_egress_entry_launch_socket(entry, k)
+        if let Some(route) = pool_egress_entry_route(egress_map, k) {
+          return (route, ls_res)
+        }
+        match ls_res {
+          Err(e) => return (PoolEgressRoute::EgressRefused(e), Err(e))
+          Ok(Some((lkey, sock))) => {
+            if effective_os == "linux" {
+              return (PoolEgressRoute::EgressCage(lkey, sock), Ok(Some((lkey, sock))))
+            }
+            let msg = "account_egress." + k + ": launch_socket is only supported on Linux"
+            return (PoolEgressRoute::EgressRefused(msg), Err(msg))
+          }
+          Ok(None) => ()
+        }
+      }
+      _ => ()
     }
   }
   if strict {
@@ -560,7 +624,10 @@ pub fn pool_egress_for(
                 }
               }
               Ok(None) => ()
-              Err(e) => return PoolEgressRoute::EgressRefused("egress_strict: cannot verify profile " + profile_id + " in config.json: " + e)
+              Err(e) => {
+                let msg = "egress_strict: cannot verify profile " + profile_id + " in config.json: " + e
+                return (PoolEgressRoute::EgressRefused(msg), Err(msg))
+              }
             }
           }
           b
@@ -583,27 +650,61 @@ pub fn pool_egress_for(
                 borrowed
               }
               Ok(None) => share_id != "" || profile_id.starts_with("pool-sh-")
-              Err(e) => return PoolEgressRoute::EgressRefused("egress_strict: cannot verify profile " + profile_id + " in config.json: " + e)
+              Err(e) => {
+                let msg = "egress_strict: cannot verify profile " + profile_id + " in config.json: " + e
+                return (PoolEgressRoute::EgressRefused(msg), Err(msg))
+              }
             }
           }
         }
       }
       if !is_borrowed {
-        return PoolEgressRoute::EgressDefault
+        return (PoolEgressRoute::EgressDefault, Ok(None))
       }
       if disk_share_id != "" && !keys.contains(disk_share_id) {
-        if let Some(route) = pool_egress_entry_route(egress_map, disk_share_id) {
-          return route
+        match base_codec::json_get(egress_map, disk_share_id) {
+          Some(Obj(_)) => {
+            let entry = jget(egress_map, disk_share_id)
+            let ls_res = pool_egress_entry_launch_socket(entry, disk_share_id)
+            if let Some(route) = pool_egress_entry_route(egress_map, disk_share_id) {
+              return (route, ls_res)
+            }
+            match ls_res {
+              Err(e) => return (PoolEgressRoute::EgressRefused(e), Err(e))
+              Ok(Some((lkey, sock))) => {
+                if effective_os == "linux" {
+                  return (PoolEgressRoute::EgressCage(lkey, sock), Ok(Some((lkey, sock))))
+                }
+                let msg = "account_egress." + disk_share_id + ": launch_socket is only supported on Linux"
+                return (PoolEgressRoute::EgressRefused(msg), Err(msg))
+              }
+              Ok(None) => ()
+            }
+          }
+          _ => ()
         }
       }
       if !share_id_mismatch && effective_share_id != "" && pool_is_share(effective_share_id) && pool_egress_unbound_shares_of(pool).contains(effective_share_id) {
-        return PoolEgressRoute::EgressDefault
+        return (PoolEgressRoute::EgressDefault, Ok(None))
       }
     }
     let label = if profile_id != "" { profile_id } else { share_id }
-    return PoolEgressRoute::EgressRefused("egress_strict: pool profile " + label + " has no egress proxy_url or source_ip configured")
+    let msg = "egress_strict: pool profile " + label + " has no egress proxy_url or source_ip configured"
+    return (PoolEgressRoute::EgressRefused(msg), Ok(None))
   }
-  PoolEgressRoute::EgressDefault
+  (PoolEgressRoute::EgressDefault, Ok(None))
+}
+
+/// Resolves outbound `proxy_url` or `source_ip` (and optional `dns_server` and `hosts` filter) binding for a profile.
+pub fn pool_egress_for(
+  w : Option[World],
+  data : String,
+  profile_id : String,
+  share_id~ : String = "",
+  pool_borrowed~ : Option[Bool] = None,
+  now_ms~ : Int64 = -1L,
+) -> PoolEgressRoute {
+  pool_egress_resolve_for(w, data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed, now_ms=now_ms).0
 }
 
 /// Resolves the optional Linux `cgroup_path` configured in `account_egress` for a profile.
@@ -660,9 +761,8 @@ pub fn pool_egress_cgroup_for(
   Ok(None)
 }
 
-/// Resolves the optional Linux `launch_socket` configured in `account_egress` for a profile, returning `(matched_key, socket_path)`.
-/// Returns `Ok(None)` while a temporary login egress override is active (or when no `launch_socket` is set),
-/// and `Err(...)` fail-closed if `pool.json` is unreadable/corrupted or `launch_socket` is invalid.
+/// Resolves the optional Linux `launch_socket` configured in `account_egress` (or active login override)
+/// for a profile, returning `(launch_key, socket_path)`.
 pub fn pool_egress_launch_socket_for(
   w : Option[World],
   data : String,
@@ -670,61 +770,7 @@ pub fn pool_egress_launch_socket_for(
   share_id~ : String = "",
   now_ms~ : Int64 = -1L,
 ) -> Result[Option[(String, String)], String] {
-  if data == "" || (profile_id == "" && share_id == "") { return Ok(None) }
-  let now = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
-  let keys : Array[String] = []
-  if profile_id != "" { keys.push(profile_id) }
-  if share_id != "" && share_id != profile_id { keys.push(share_id) }
-  for k in keys {
-    match pool_login_egress_override_full(data, k, now) {
-      Some((_, _, Some(sock), Some(lkey))) => return Ok(Some((lkey, sock)))
-      Some(_) => return Ok(None)
-      None => ()
-    }
-  }
-  let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
-  let pool = match live {
-    Some(raw) => match base_codec::json_parse(raw) {
-      Ok(Obj(f)) => {
-        let obj = base_codec::json_obj(f)
-        let corrupt = jstr(obj, "corrupt_reason")
-        if corrupt != "" { return Err(corrupt) }
-        obj
-      }
-      _ => return Err("in-memory pool egress snapshot is invalid; refusing outbound request")
-    }
-    None => match sh_read_json(w, data + "/share/pool.json") {
-      Ok(Obj(f)) => base_codec::json_obj(f)
-      Ok(_) => return Err("pool.json is invalid (expected JSON object); refusing outbound request")
-      Err(e) => return Err("pool.json is unreadable or corrupted: " + e)
-    }
-  }
-  let egress_map = jget(pool, "account_egress")
-  for k in keys {
-    match base_codec::json_get(egress_map, k) {
-      Some(Obj(_)) => {
-        let entry = jget(egress_map, k)
-        match base_codec::json_get(entry, "launch_socket") {
-          Some(Null) | None => {
-            match base_codec::json_get(entry, "launch_key") {
-              Some(Null) | None => ()
-              Some(_) => return Err("account_egress." + k + ": launch_key requires launch_socket")
-            }
-          }
-          Some(Str(sock)) if pool_is_launch_socket(sock) => {
-            match base_codec::json_get(entry, "launch_key") {
-              Some(Null) | None => return Ok(Some((k, sock)))
-              Some(Str(lkey)) if pl_is_id(lkey, true) && lkey.length() <= 128 => return Ok(Some((lkey, sock)))
-              Some(_) => return Err("account_egress." + k + ": invalid launch_key")
-            }
-          }
-          Some(_) => return Err("account_egress." + k + ": invalid launch_socket")
-        }
-      }
-      _ => ()
-    }
-  }
-  Ok(None)
+  pool_egress_resolve_for(w, data, profile_id, share_id=share_id, now_ms=now_ms).1
 }
 
 /// Resolves the optional IANA `timezone` configured in `account_egress` for a profile.
@@ -1228,7 +1274,7 @@ fn parse_pool_egress_entry(raw : base_codec::Json, what : String) -> Result[base
   }
   match jget(raw, "launch_key") {
     Null => ()
-    Str(k) if pl_is_id(k, true) && k.length() <= 128 => {
+    Str(k) if pl_is_id(k, false) => {
       if !has_launch_socket {
         return Err(what + ": launch_key requires launch_socket")
       }
