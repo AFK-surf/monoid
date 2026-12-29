@@ -311,7 +311,7 @@ test "s3_wave10a_same_gen: skipped_attachments breakdown and stepped phase/scope
   s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(test_head(3L, [b0, b1], p_files)))]), stamps=next_stamps)
   scope(w, fn(s) -> Unit {
     let exports = lpv_make_exports(s, p_paths)
-    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), step_head, rig.target, state2, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(rig.bucket.send(rig.target.bucket)), on_log=Some(fn(l) { step_logs.push(l) }), step_ms=0L)
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), step_head, rig.target, state2, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(rig.bucket.send(rig.target.bucket)), on_log=Some(fn(l) { step_logs.push(l) }), step_ms=0L, step_yield_min_commits=1)
     exports.close()
   })
   let mut saw_step = false
