@@ -183,6 +183,8 @@ fn report_hang_summary(s : ui::HangSummary) -> Unit {
   report_memory_runaway_live()
   let peak_ms = max_hang_ms.v
   max_hang_ms.v = 0.0
+  let peak_cause = max_hang_cause.v
+  max_hang_cause.v = ""
   let decode_ms = hang_window_ms(core::decode_fg_ms_total(), hang_decode_start_ms)
   let bus_decode_ms = hang_window_ms(core::bus_decode_fg_ms_total(), hang_bus_decode_start_ms)
   // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
@@ -192,7 +194,7 @@ fn report_hang_summary(s : ui::HangSummary) -> Unit {
   // (counted whether sent or not, so which windows are sampled never hangs on what they hold or on reporting)
   let drag_sampled = hang_drag_window_sampled(s)
   if (hang_summary_should_send(s) || drag_sampled) && reporting_allowed() {
-    core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), bus_decode_ms=Some(bus_decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal(), mem_mb=hang_summary_mem_mb(), drag_fx=drag_fx))
+    core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, peak_cause=peak_cause, decode_ms=Some(decode_ms), bus_decode_ms=Some(bus_decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v, system=hang_summary_system(), moved_top=moved_top, moved_max=moved_max, sampled=drag_sampled, thermal=hang_summary_thermal(), mem_mb=hang_summary_mem_mb(), drag_fx=drag_fx))
   }
 }
 
@@ -242,7 +244,7 @@ fn hang_summary_drag_fx_params(attrs : collections::OrderedMap[String, codec::Js
 }
 
 ///|
-fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, bus_decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false, thermal : Int = 0, mem_mb : Double = -1.0, drag_fx : Option[core::DragFxWorst] = Option::None) -> codec::Json {
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, peak_cause : String = "", decode_ms : Option[Double] = Option::None, bus_decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0), system : (Int, Int) = (0, 0), moved_top : String = "", moved_max : Int = 0, sampled : Bool = false, thermal : Int = 0, mem_mb : Double = -1.0, drag_fx : Option[core::DragFxWorst] = Option::None) -> codec::Json {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
@@ -280,6 +282,9 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   }
   if peak_ms >= 0.0 && peak_ms <= hang_outlier_ms {
     attrs.set("max_ms", codec::Json::Number(dmath::round_half_up(peak_ms), Option::None))
+    if peak_cause != "" {
+      attrs.set("max_cause", codec::Json::String(peak_cause))
+    }
   }
   if s.gpu.worst_ms >= 0.0 && s.gpu.worst_ms <= hang_outlier_ms {
     attrs.set("gpu_max_ms", codec::Json::Number(dmath::round_half_up(s.gpu.worst_ms), Option::None))
@@ -908,6 +913,15 @@ fn safe_hang_summary(h : ui::Hang) -> String {
 }
 
 ///|
+fn hang_cause_name(h : ui::Hang) -> String {
+  if h.contributors.is_empty() {
+    hang_trigger_name(h.trigger)
+  } else {
+    hang_done_name(h.contributors[0].what)
+  }
+}
+
+///|
 fn safe_hang_summary_with_count(h : ui::Hang, counted : Bool) -> String {
   let page = if h.page == "" { "unknown" } else { h.page }
   let layout = if h.arranged == "" { "" } else { " layout=\{h.arranged}" }
@@ -918,11 +932,7 @@ fn safe_hang_summary_with_count(h : ui::Hang, counted : Bool) -> String {
       passes = f.passes
     }
   }
-  let cause = if h.contributors.is_empty() {
-    hang_trigger_name(h.trigger)
-  } else {
-    hang_done_name(h.contributors[0].what)
-  }
+  let cause = hang_cause_name(h)
   let hidden = if counted { "" } else { " hidden=1" }
   "page=\{page}\{layout} stall_ms=\{stall_ms} passes=\{passes} cause=\{cause}\{hidden}"
 }
@@ -963,6 +973,7 @@ fn listen_for_hangs() -> Unit {
     hang_keep_local(h)
     if raises_hang_peak(h.stall_ms, counted, max_hang_ms.v) {
       max_hang_ms.v = h.stall_ms
+      max_hang_cause.v = hang_cause_name(h)
     }
     if hang_error_message(h, counted, reporting_allowed) is Some(message) {
       core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_hang")), ("message", codec::Json::String(message))])))
@@ -1309,6 +1320,7 @@ fn reports_start() -> Unit {
   }
   sfbase::on_list_query_pref.v = Some(fn(q) { host_tell("set_last_list_query", q, "", 0, 0) |> ignore })
   max_hang_ms.v = 0.0
+  max_hang_cause.v = ""
   core::set_decode_foreground(fn() { !hostapi::frame_hidden() && sfbase::any_window_in_front() })
   hang_decode_start_ms.v = core::decode_fg_ms_total()
   hang_bus_decode_start_ms.v = core::bus_decode_fg_ms_total()
