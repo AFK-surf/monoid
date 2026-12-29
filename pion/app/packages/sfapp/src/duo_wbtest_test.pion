@@ -2902,7 +2902,36 @@ test "flipping nav_able mid-drag or mid-double-tap on sidebar edge does not over
   }
   t.dispose()
 
-  // 2) Mid-double-tap (.Twice) across a nav_able flip must not reset the opposite rail to 240.
+  // 2) Positive control: normal double-tap on the actual seam (ex + 2) without a nav_able flip resets width to 240.
+  for start_able in [false, true] {
+    new_run()
+    let src = sffixture::fixture("chat")
+    open_fixture_over("chat", src)
+    let saved = collections::ordered_map_from_array([("\nside", codec::Json::String("214")), ("\ntabs", codec::Json::String("273"))])
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(saved))])), sfbase::answer_unread)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=start_able, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2911@stillfail")
+    t.run_for(ui::move_most_ms)
+    let (ex, _, _, _) = t.get(.Separator, label="调整侧边栏宽度").rect
+    let x = ex + 2.0
+    t.press_at(x, 300.0)
+    t.release(x, 300.0)
+    t.draw()
+    if !(t.query(.Separator, label="调整侧边栏宽度") is Some(_)) {
+      panic("divider unmounted after first seam tap in positive control")
+    }
+    t.press_at(x, 300.0)
+    t.release(x, 300.0)
+    t.run_for(ui::move_most_ms)
+    let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+    let key = if start_able { "\ntabs" } else { "\nside" }
+    let cur = settings::text(settings::field(prefs, "sidebars"), key)
+    if cur != "240" {
+      panic("normal seam double-tap did not reset " + key + " to 240: got " + cur)
+    }
+    t.dispose()
+  }
+
+  // 3) Mid-double-tap (.Twice) on the actual seam across a nav_able flip must not reset either rail to 240.
   for tc in [(false, 1000.0 / 60.0), (true, 1000.0 / 60.0), (false, 1000.0 / 120.0), (true, 1000.0 / 120.0)] {
     let (start_able, period) = tc
     new_run()
@@ -2910,19 +2939,25 @@ test "flipping nav_able mid-drag or mid-double-tap on sidebar edge does not over
     open_fixture_over("chat", src)
     let saved = collections::ordered_map_from_array([("\nside", codec::Json::String("214")), ("\ntabs", codec::Json::String("273"))])
     (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(saved))])), sfbase::answer_unread)
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=start_able, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2913@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=start_able, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2942@stillfail")
     t.set_frame_period(period)
     t.run_for(ui::move_most_ms)
-    let (ex, _, ew, _) = t.get(.Separator, label="调整侧边栏宽度").rect
-    let x = ex + ew / 2.0
+    let (ex, _, _, _) = t.get(.Separator, label="调整侧边栏宽度").rect
+    let x = ex + 2.0
     t.press_at(x, 300.0)
     t.release(x, 300.0)
     t.draw()
+    if !(t.query(.Separator, label="调整侧边栏宽度") is Some(_)) {
+      panic("divider unmounted after first seam tap")
+    }
     t.press_at(x, 300.0)
     t.set_nav_able(!start_able)
     t.resize(670.0, 951.0)
     t.draw()
     t.draw()
+    if !(t.query(.Separator, label="调整侧边栏宽度") is Some(_)) {
+      panic("divider unmounted across nav_able flip")
+    }
     t.release(x, 300.0)
     t.run_for(ui::move_most_ms)
     let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
@@ -2937,34 +2972,65 @@ test "flipping nav_able mid-drag or mid-double-tap on sidebar edge does not over
 
 ///|
 test "flipping nav_able mid-way through Page to Side expand settles smoothly without reversal (60/120 fps)" {
+  let first_sidebar_glyph_x = fn(t : ui::Tester, max_x : Double) -> Option[Double] {
+    let mut best : Option[Double] = Option::None
+    for g in t.glyphs_seen() {
+      if g.1 >= 120.0 && g.3 <= 220.0 && g.0 >= 0.0 && g.0 < max_x {
+        best = match best {
+          Some(b) if b <= g.0 => Some(b)
+          _ => Some(g.0)
+        }
+      }
+    }
+    best
+  }
   for tc in [
-    (false, 1000.0 / 60.0, 100.0, "214", "298"),
-    (false, 1000.0 / 120.0, 100.0, "214", "298"),
-    (true, 1000.0 / 60.0, 100.0, "214", "298"),
-    (true, 1000.0 / 120.0, 100.0, "214", "298"),
-    (false, 1000.0 / 60.0, 167.0, "240", "240"),
-    (false, 1000.0 / 120.0, 167.0, "240", "240"),
+    (false, 1000.0 / 60.0, 100.0, "214", "298", false),
+    (false, 1000.0 / 120.0, 100.0, "214", "298", false),
+    (true, 1000.0 / 60.0, 100.0, "214", "298", false),
+    (true, 1000.0 / 120.0, 100.0, "214", "298", false),
+    (false, 1000.0 / 60.0, 167.0, "214", "298", true),
+    (false, 1000.0 / 120.0, 167.0, "214", "298", true),
+    (true, 1000.0 / 60.0, 167.0, "214", "298", true),
+    (true, 1000.0 / 120.0, 167.0, "214", "298", true),
+    (false, 1000.0 / 60.0, 167.0, "240", "240", true),
+    (false, 1000.0 / 120.0, 167.0, "240", "240", true),
   ] {
-    let (start_able, period, flip_ms, side_s, tabs_s) = tc
+    let (start_able, period, flip_ms, side_s, tabs_s, same_size) = tc
     new_run()
     let src = sffixture::fixture("chat")
     open_fixture_over("chat", src)
     let saved = collections::ordered_map_from_array([("\nside", codec::Json::String(side_s)), ("\ntabs", codec::Json::String(tabs_s))])
     (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(saved))])), sfbase::answer_unread)
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=start_able, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2954@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=start_able, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2998@stillfail")
     t.set_frame_period(period)
     t.run_for(ui::move_most_ms)
     sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
     t.run_for(ui::move_most_ms)
     sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
-    t.run_for(flip_ms)
+    t.run_for(flip_ms - period)
+    let prev_x = t.get(.Separator, label="调整侧边栏宽度").rect.0
+    let prev_glyph = first_sidebar_glyph_x(t, prev_x)
+    t.draw()
     let before_x = t.get(.Separator, label="调整侧边栏宽度").rect.0
+    let before_glyph = first_sidebar_glyph_x(t, before_x)
     t.set_nav_able(!start_able)
-    t.resize(670.0, 951.0)
+    if same_size {
+      t.post(hostapi::system_channel, "{\"bars\":{\"left\":0,\"top\":20,\"right\":0,\"bottom\":84}}")
+    } else {
+      t.resize(670.0, 951.0)
+    }
     t.draw()
     let after_x = t.get(.Separator, label="调整侧边栏宽度").rect.0
-    if (after_x - before_x).abs() > 35.0 {
-      panic("mid-expand nav_able flip jumped handle (start_able=" + start_able.to_string() + " flip_ms=" + flip_ms.to_string() + " side=" + side_s + " tabs=" + tabs_s + "): before=" + before_x.to_string() + " after=" + after_x.to_string())
+    let step_before = before_x - prev_x
+    let step_after = after_x - before_x
+    if (step_after - step_before).abs() > 15.0 {
+      panic("mid-expand nav_able flip broke handle continuity (start_able=" + start_able.to_string() + " flip_ms=" + flip_ms.to_string() + " side=" + side_s + " tabs=" + tabs_s + "): step_before=" + step_before.to_string() + " step_after=" + step_after.to_string())
+    }
+    match (prev_glyph, before_glyph, first_sidebar_glyph_x(t, after_x)) {
+      (Some(pg), Some(bg), Some(ag)) if ((ag - bg) - (bg - pg)).abs() > 15.0 =>
+      panic("mid-expand nav_able flip broke sidebar glyph continuity (start_able=" + start_able.to_string() + " flip_ms=" + flip_ms.to_string() + " side=" + side_s + " tabs=" + tabs_s + "): prev=" + pg.to_string() + " before=" + bg.to_string() + " after=" + ag.to_string())
+      _ => ()
     }
     t.run_for(ui::move_most_ms)
     if sf::native_on() != !start_able {
@@ -3023,28 +3089,38 @@ test "same-size nav_able false -> true recovery from Reading and SignedOut enter
 
 ///|
 test "floating-bar repaint observing nav_able=false clears displayed native bar on Frame 1 and converges" {
-  for period in [1000.0 / 60.0, 1000.0 / 120.0] {
-    new_run()
-    let src = sffixture::fixture("chat")
-    open_fixture_over("chat", src)
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=true, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3030@stillfail")
-    t.set_frame_period(period)
-    t.run_for(ui::move_most_ms)
-    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
-    t.run_for(ui::move_most_ms)
-    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
-    t.run_for(100.0)
-    // Flip nav_able to false without resizing or changing system bars; floating-bar repaint must clear and converge.
-    t.set_nav_able(false)
-    hostapi::request_frame()
-    t.check_looks(false)
-    t.draw()
-    if !t.nav_said().contains("\"groups\":[]") {
-      panic("expected floating-bar repaint to clear native bar on Frame 1, got: " + t.nav_said())
+  for mode in ["expand", "collapse", "rest"] {
+    for period in [1000.0 / 60.0, 1000.0 / 120.0] {
+      new_run()
+      let src = sffixture::fixture("chat")
+      open_fixture_over("chat", src)
+      let saved = collections::ordered_map_from_array([("\nside", codec::Json::String("214")), ("\ntabs", codec::Json::String("298"))])
+      (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(saved))])), sfbase::answer_unread)
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=true, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3075@stillfail")
+      t.set_frame_period(period)
+      t.run_for(ui::move_most_ms)
+      if mode == "expand" {
+        sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+        t.run_for(ui::move_most_ms)
+        sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+        t.run_for(100.0)
+      } else if mode == "collapse" {
+        sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+        t.run_for(100.0)
+      }
+      // Flip nav_able to false without resizing or changing system bars; floating-bar repaint must clear and converge.
+      t.set_nav_able(false)
+      hostapi::request_frame()
+      t.check_looks(false)
+      t.draw()
+      if !t.nav_said().contains("\"groups\":[]") {
+        panic("expected floating-bar repaint (" + mode + ") to clear native bar on Frame 1, got: " + t.nav_said())
+      }
+      if sf::native_able() || sf::native_on() {
+        panic("expected native_able/on false after floating-bar disable convergence (" + mode + ")")
+      }
+      t.run_for(ui::move_most_ms)
+      t.dispose()
     }
-    if sf::native_able() || sf::native_on() {
-      panic("expected native_able/on false after floating-bar disable convergence")
-    }
-    t.dispose()
   }
 }

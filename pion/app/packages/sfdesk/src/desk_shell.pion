@@ -220,9 +220,13 @@ fn fold_goes_new() -> FoldGoes {
 fn tape_goes_new() -> TapeGoes {
   TapeGoes::{
     way: motion::Way::new(1.0),
+    rail_way: motion::Way::new(1.0),
     x: FixedArray::make(2, 0.0),
     page: FixedArray::make(2, 0.0),
     col: FixedArray::make(2, 0.0),
+    bar_in: FixedArray::make(2, 0.0),
+    bar_gap: FixedArray::make(2, 0.0),
+    rail: FixedArray::make(2, 0.0),
     behind: FixedArray::make(6, 0.0),
     rest: signals::signal(true, same=fn(a, b) { a == b }),
     end_due: fn() { },
@@ -266,11 +270,15 @@ fn fold_goes_put(from : FoldGoes) -> Unit {
 ///|
 fn tape_goes_put(from : TapeGoes) -> Unit {
   // (every field: the literal names them all, so a field added to TapeGoes fails to build here till it is put too)
-  let all = TapeGoes::{ way: from.way, x: from.x, page: from.page, col: from.col, behind: from.behind, rest: from.rest, end_due: from.end_due, last_side: from.last_side, said: from.said, pull_x0: from.pull_x0, node: from.node, parts: from.parts, panel_of: from.panel_of, shown_side_of: from.shown_side_of, room_of: from.room_of, ready: from.ready, most: from.most }
+  let all = TapeGoes::{ way: from.way, rail_way: from.rail_way, x: from.x, page: from.page, col: from.col, bar_in: from.bar_in, bar_gap: from.bar_gap, rail: from.rail, behind: from.behind, rest: from.rest, end_due: from.end_due, last_side: from.last_side, said: from.said, pull_x0: from.pull_x0, node: from.node, parts: from.parts, panel_of: from.panel_of, shown_side_of: from.shown_side_of, room_of: from.room_of, ready: from.ready, most: from.most }
   tape_goes.way = all.way
+  tape_goes.rail_way = all.rail_way
   tape_goes.x = all.x
   tape_goes.page = all.page
   tape_goes.col = all.col
+  tape_goes.bar_in = all.bar_in
+  tape_goes.bar_gap = all.bar_gap
+  tape_goes.rail = all.rail
   tape_goes.behind = all.behind
   tape_goes.rest = all.rest
   tape_goes.end_due = all.end_due
