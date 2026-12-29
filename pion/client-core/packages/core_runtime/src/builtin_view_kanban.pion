@@ -1,0 +1,32 @@
+// `pion/plugin_sdk/examples/view_kanban` (built-in chat-list kanban board) as the pinned toolchain builds it
+// (`pion/plugin_sdk/scripts/examples.sh`: its `view_kanban.wasm`, as `builtin_view_kanban.wasm` beside this file) and
+// its committed `manifest.json`: the built-in `views.chat_list` plugin carried by this app (builtin_view.pion).
+// `pion/plugin_sdk/scripts/check-app-fixture.py` holds both to the example byte for byte.
+
+/// Its `manifest.json`.
+pub let view_kanban_manifest : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.kanban",
+#|  "version": "0.1.0",
+#|  "name": "Kanban board",
+#|  "summary": "Built-in chat-list kanban board grouped by status, station, person, or tag.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.chat_list": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "25677de6711eed7a886289f64c782b3166796efb09c4d3a303f17e165a1853ed", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "views": [    { "slot": "chat_list", "id": "board", "title": "看板", "icon": "boxes" }]
+#|  },
+#|  "capabilities": {
+#|    "workspaceRead": ["chats.meta", "stations.meta", "members.public"],
+#|    "uiActions": ["chat.open", "chat.archive", "chat.new", "chat.set_tags"]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+#|}
+
+let view_kanban_wasm_data : ImmBytes = include_bytes("builtin_view_kanban.wasm")
+
+/// Its module.
+pub fn view_kanban_wasm() -> Bytes {
+  view_kanban_wasm_data.to_bytes()
+}

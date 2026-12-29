@@ -1,0 +1,110 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.kanban",
+#|  "version": "0.1.0",
+#|  "name": "Kanban board",
+#|  "summary": "Built-in chat-list kanban board grouped by status, station, person, or tag.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.chat_list": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "views": [{ "slot": "chat_list", "id": "board", "title": "看板", "icon": "boxes" }]
+#|  },
+#|  "capabilities": {
+#|    "workspaceRead": ["chats.meta", "stations.meta", "members.public"],
+#|    "uiActions": ["chat.open", "chat.archive", "chat.new", "chat.set_tags"]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn h() -> harness::Harness {
+  harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+}
+
+fn sample_req(state : proto::Json) -> proto::Json {
+  proto::obj([
+    ("rev", proto::ji(1L)),
+    ("state", state),
+    (
+      "stations",
+      proto::Json::Arr([
+        proto::obj([("id", proto::js("st-mac")), ("name", proto::js("Mac Studio"))]),
+        proto::obj([("id", proto::js("st-nas")), ("name", proto::js("Home NAS"))]),
+      ]),
+    ),
+    (
+      "people",
+      proto::Json::Arr([
+        proto::obj([("id", proto::js("u1")), ("name", proto::js("Alice"))]),
+        proto::obj([("id", proto::js("u2")), ("name", proto::js("Bob"))]),
+      ]),
+    ),
+    ("tags", proto::Json::Arr([proto::js("urgent"), proto::js("frontend")])),
+    (
+      "chats",
+      proto::Json::Arr([
+        proto::obj([("k", proto::js("st-mac/c1")), ("st", proto::js("need_human")), ("s", proto::ji(0L)), ("p", proto::Json::Arr([proto::ji(0L)])), ("t", proto::Json::Arr([proto::ji(0L)]))]),
+        proto::obj([("k", proto::js("st-nas/c2")), ("st", proto::js("working")), ("s", proto::ji(1L)), ("p", proto::Json::Arr([proto::ji(0L), proto::ji(1L)])), ("t", proto::Json::Arr([proto::ji(0L), proto::ji(1L)]))]),
+        proto::obj([("k", proto::js("st-mac/c3")), ("st", proto::js("done")), ("s", proto::ji(0L)), ("p", proto::Json::Arr([])), ("t", proto::Json::Arr([]))]),
+      ]),
+    ),
+    (
+      "page",
+      proto::obj([("total", proto::ji(10L)), ("hasMore", proto::Json::Bool(true)), ("nextCursor", proto::js("cur_3"))]),
+    ),
+  ])
+}
+
+test "view_kanban: state, station, person, and tag grouping + empty column toggle" {
+  let hh = h()
+  ck(hh.call(proto::OP_UI_INIT, sample_req(proto::obj([]))).is_done(), "init ok")
+  let t_full = proto::json_text(hh.ui_trees[0])
+  ck(t_full.contains("\"type\":\"lanes\"") && t_full.contains("\"id\":\"need_human\"") && t_full.contains("\"id\":\"waiting\"") && t_full.contains("st-mac/c1"), "all 5 state columns shown when showEmpty=true")
+
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(GROUP_BY, proto::js("state")), (SHOW_EMPTY, proto::Json::Bool(false))]))).is_done(), "compact state ok")
+  let t_compact = proto::json_text(hh.ui_trees[1])
+  ck(t_compact.contains("\"id\":\"need_human\"") && !t_compact.contains("\"id\":\"waiting\""), "empty waiting column hidden when showEmpty=false")
+
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(GROUP_BY, proto::js("station"))]))).is_done(), "station ok")
+  let t_st = proto::json_text(hh.ui_trees[2])
+  ck(t_st.contains("Mac Studio") && t_st.contains("Home NAS"), "station columns rendered")
+
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(GROUP_BY, proto::js("person"))]))).is_done(), "person ok")
+  let t_pe = proto::json_text(hh.ui_trees[3])
+  ck(t_pe.contains("Alice") && t_pe.contains("Bob") && t_pe.contains("未分配"), "person columns + unassigned rendered")
+
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(GROUP_BY, proto::js("tag"))]))).is_done(), "tag ok")
+  let t_tg = proto::json_text(hh.ui_trees[4])
+  ck(t_tg.contains("urgent") && t_tg.contains("frontend") && t_tg.contains("无标签"), "tag columns + untagged rendered")
+  ck(hh.violations.length() == 0, "no policy violations")
+}
+
+test "view_kanban: events emit ui_patch, ui_query, and ui_action without violations" {
+  let hh = h()
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("group_station"))]))])).is_done(), "group_station")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("toggle_empty")), ("state", proto::obj([(SHOW_EMPTY, proto::Json::Bool(true))]))]))])).is_done(), "toggle_empty")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("toggle_scope")), ("state", proto::obj([(SCOPE, proto::js("all"))]))]))])).is_done(), "toggle_scope")
+  ck(hh.ui_queries.length() == 1 && proto::jstr_or(hh.ui_queries[0], "scope", "") == "mine", "toggle_scope emits mine ui_query")
+
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("toggle_unread")), ("state", proto::obj([(UNREAD_ONLY, proto::Json::Bool(false))]))]))])).is_done(), "toggle_unread")
+  ck(hh.ui_queries.length() == 2 && proto::jbool(hh.ui_queries[1], "unread") == Some(true), "toggle_unread emits unread ui_query")
+
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("load_more")), ("state", proto::obj([(NEXT_CURSOR, proto::js("cur_3"))]))]))])).is_done(), "load_more")
+  ck(hh.ui_queries.length() == 3 && proto::jstr_or(hh.ui_queries[2], "cursor", "") == "cur_3", "load_more emits cursor query")
+
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("new_chat"))]))])).is_done(), "new_chat")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("open_chat")), ("key", proto::js("st-mac/c1")), ("value", proto::Json::Bool(true))]))])).is_done(), "open_chat")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("archive_chat")), ("key", proto::js("st-mac/c1")), ("value", proto::Json::Bool(true))]))])).is_done(), "archive_chat")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("set_tags")), ("key", proto::js("st-mac/c1")), ("value", proto::obj([("add", proto::Json::Arr([proto::js("urgent")]))]))]))])).is_done(), "set_tags")
+  ck(hh.violations.length() == 0, "no policy violations")
+}
