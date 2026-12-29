@@ -1,0 +1,442 @@
+// Real-SQLite tests for chunked batch flushing in `store::flush_thread_json`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+let TJF_SINGLE_SQL : String = "UPDATE thread SET json = ? WHERE station = ? AND id = ?"
+
+fn tjf_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("thread_json_batch_flush_test sql error: " + e.message)
+  }
+}
+
+fn tjf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("thread_json_batch_flush_test failed: " + msg)
+  }
+}
+
+fn tjf_open(name : String) -> (SqliteShell, sql::Sql) {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  sh.seed_empty_account(name)
+  let db = tjf_ok(store::open_account_db(sh.sh, name)).db
+  (sh, db)
+}
+
+fn tjf_schedule(_go : () -> Unit) -> () -> Unit {
+  fn() -> Unit {}
+}
+
+fn tjf_is_chat(surface : String) -> Bool {
+  surface == "chat"
+}
+
+fn tjf_seed_thread(db : sql::Sql, st : String, id : Int, surface : String, json : String) -> Unit {
+  let _ = tjf_ok(db.run_typed(
+    "INSERT INTO thread (station, id, listed, last, sort_at, created_at, surface, json) VALUES (?, ?, 1, NULL, ?, ?, ?, ?)",
+    params=[
+      sql::SqlParam::Text(st),
+      sql::SqlParam::Int(id),
+      sql::SqlParam::Int(id),
+      sql::SqlParam::Int(id),
+      sql::SqlParam::Text(surface),
+      sql::SqlParam::Text(json),
+    ],
+  ))
+}
+
+fn tjf_seed_digest(db : sql::Sql, st : String, id : Int, digest : String) -> Unit {
+  let _ = tjf_ok(db.run_typed(
+    "INSERT OR REPLACE INTO thread_digest (station, id, digest) VALUES (?, ?, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Int(id), sql::SqlParam::Text(digest)],
+  ))
+}
+
+fn tjf_seed_session_member(db : sql::Sql, st : String, key : String, tid : Int) -> Unit {
+  let _ = tjf_ok(db.run_typed(
+    "INSERT INTO session (station, key, listed, ord, summary, detail) VALUES (?, ?, 1, 0, '{}', NULL)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(key)],
+  ))
+  let _ = tjf_ok(db.run_typed(
+    "INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Text("{\"threadIds\":[]}")],
+  ))
+  let _ = tjf_ok(db.run_typed(
+    "INSERT INTO thread_member (station, session, thread) VALUES (?, ?, ?)",
+    params=[sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int(tid)],
+  ))
+}
+
+fn tjf_read_json(db : sql::Sql, st : String, id : Int) -> String {
+  let rows = tjf_ok(db.all(
+    "SELECT json FROM thread WHERE station = ? AND id = ?",
+    params=[base_codec::json_str(st), base_codec::json_int(id)],
+  ))
+  tjf_must(rows.length() == 1, "missing thread row " + st + ":" + id.to_string())
+  sql::col_text(rows[0], 0)
+}
+
+fn tjf_count(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Int {
+  let rows = tjf_ok(db.all(q, params~))
+  tjf_must(rows.length() == 1, "expected 1 count row")
+  sql::col_int(rows[0], 0)
+}
+
+fn tjf_thread_updates(sh : SqliteShell, start : Int) -> Array[(Int, String)] {
+  let out : Array[(Int, String)] = []
+  let batch_sql = store::sql_thread_batch_set_json()
+  for i in start..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q == TJF_SINGLE_SQL || q == batch_sql {
+      out.push((i, q))
+    }
+  }
+  out
+}
+
+fn tjf_parse_batch_payload(sh : SqliteShell, idx : Int) -> Array[(String, Int, String)] {
+  tjf_must(idx < sh.ran_params.length() && sh.ran_params[idx].length() == 1, "batch payload param count")
+  let raw = match sh.ran_params[idx][0] {
+    base_codec::Json::Str(s) => s
+    _ => panic("thread_json_batch_flush_test: expected string batch payload")
+  }
+  let arr = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("thread_json_batch_flush_test: expected JSON array batch payload")
+  }
+  let out : Array[(String, Int, String)] = []
+  for item in arr {
+    match item {
+      base_codec::Json::Arr(cols) => {
+        if cols.length() != 3 { panic("thread_json_batch_flush_test: expected 3-tuple row in batch payload") }
+        let st = match cols[0] {
+          base_codec::Json::Str(s) => s
+          _ => panic("thread_json_batch_flush_test: expected string station")
+        }
+        let id = match cols[1] {
+          base_codec::Json::Num(n, _) => n.to_int()
+          _ => panic("thread_json_batch_flush_test: expected int id")
+        }
+        let js = match cols[2] {
+          base_codec::Json::Str(s) => s
+          _ => panic("thread_json_batch_flush_test: expected string json")
+        }
+        out.push((st, id, js))
+      }
+      _ => panic("thread_json_batch_flush_test: expected 3-tuple row in batch payload")
+    }
+  }
+  out
+}
+
+fn tjf_probe_sql_count(sh : SqliteShell, db : sql::Sql, st : String, key : String) -> (store::ElsewhereProbe, Int) {
+  let from = sh.ran.length()
+  let probes = store::elsewhere_probes_many(db, st, [key], true, tjf_is_chat)
+  let count = sh.ran.length() - from
+  match probes.get(key) {
+    Some(p) => (p, count)
+    None => panic("thread_json_batch_flush_test: missing probe " + st + ":" + key)
+  }
+}
+
+test "thread batch set json query plan materializes u and searches primary key" {
+  let (sh, db) = tjf_open("tjf-plan")
+  tjf_seed_thread(db, "ws/a", 1, "chat", "{\"id\":1}")
+  tjf_seed_thread(db, "ws/b", 2, "chat", "{\"id\":2}")
+  let payload = "[[\"ws/a\",1,\"{\\\"id\\\":1,\\\"v\\\":2}\"],[\"ws/b\",2,\"{\\\"id\\\":2,\\\"v\\\":2}\"]]"
+  let mut materialized = false
+  let mut searched = false
+  let details : Array[String] = []
+  for row in tjf_ok(db.all("EXPLAIN QUERY PLAN " + store::sql_thread_batch_set_json(), params=[base_codec::json_str(payload)])) {
+    let d = sql::col_text(row, 3)
+    details.push(d)
+    tjf_must(!d.contains("SCAN thread"), "batch update must not scan thread: " + d)
+    if d.contains("MATERIALIZE u") { materialized = true }
+    if d.contains("SEARCH thread USING ") && d.contains("station=?") && d.contains("id=?") {
+      searched = true
+    }
+  }
+  let joined = details.join(" | ")
+  tjf_must(materialized, "batch update must materialize u: " + joined)
+  tjf_must(searched, "batch update must search thread by (station, id) primary key: " + joined)
+  db.close()
+  sh.dispose()
+}
+
+test "thread json flush uses single-row fast path for 1 row and 1 batch across 2 stations with watch and cache preserved" {
+  let (sh, db) = tjf_open("tjf-batch")
+  // Seed 5 rows on ws/a (1..5), 5 rows on ws/b (11..15), plus 1 untouched row on ws/c.
+  for i in 1..=5 {
+    tjf_seed_thread(db, "ws/a", i, "chat", "{\"id\":" + i.to_string() + ",\"letters\":0}")
+    tjf_seed_digest(db, "ws/a", i, "dig-a-" + i.to_string())
+  }
+  for i in 11..=15 {
+    tjf_seed_thread(db, "ws/b", i, "chat", "{\"id\":" + i.to_string() + ",\"letters\":0}")
+    tjf_seed_digest(db, "ws/b", i, "dig-b-" + i.to_string())
+  }
+  tjf_seed_thread(db, "ws/c", 99, "chat", "{\"id\":99,\"kept\":true}")
+  tjf_seed_digest(db, "ws/c", 99, "dig-c-99")
+
+  // Part 1: 1-row fast path.
+  let start_one = sh.ran.length()
+  let _ = tjf_ok(db.in_soon_tx(tjf_schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_thread_json_soon(b, "ws/a", 1, "{\"id\":1,\"letters\":1}")
+  }))
+  tjf_must(tjf_thread_updates(sh, start_one).length() == 0, "no SQL UPDATE before flush")
+  tjf_ok(db.flush_soon())
+  let one_upds = tjf_thread_updates(sh, start_one)
+  tjf_must(one_upds.length() == 1 && one_upds[0].1 == TJF_SINGLE_SQL, "1 row uses single-row fast path")
+  tjf_must(tjf_read_json(db, "ws/a", 1) == "{\"id\":1,\"letters\":1}", "1-row fast path persisted")
+  tjf_must(tjf_count(db, "SELECT count(*) FROM thread_digest WHERE station='ws/a' AND id=1") == 0, "1-row digest cleared")
+
+  // Re-seed digests for ws/a:1..5 and ws/b:11..15 to verify staging DELETE and commit trigger.
+  for i in 1..=5 { tjf_seed_digest(db, "ws/a", i, "dig-a2-" + i.to_string()) }
+  for i in 11..=15 { tjf_seed_digest(db, "ws/b", i, "dig-b2-" + i.to_string()) }
+  tjf_seed_session_member(db, "ws/a", "ka", 1)
+  tjf_seed_session_member(db, "ws/b", "kb", 11)
+  let (pa0, _) = tjf_probe_sql_count(sh, db, "ws/a", "ka")
+  let (pb0, _) = tjf_probe_sql_count(sh, db, "ws/b", "kb")
+  tjf_must(pa0.has_detail && !pa0.heard && pb0.has_detail && !pb0.heard, "initial probes warmed")
+
+  let watch_a = match store::watch_thread_list(db, "ws/a") { Some(w) => w; None => panic("watch_a") }
+  let watch_b = match store::watch_thread_list(db, "ws/b") { Some(w) => w; None => panic("watch_b") }
+  let since_a = db.table_generation("thread")
+  let since_b = since_a
+
+  let start_ten = sh.ran.length()
+  let _ = tjf_ok(db.in_soon_tx(tjf_schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    for i in 1..=5 {
+      let _ = tjf_ok(store::put_thread_json_soon(b, "ws/a", i, "{\"id\":" + i.to_string() + ",\"surface\":\"chat\",\"letters\":10}"))
+    }
+    for i in 11..=15 {
+      let _ = tjf_ok(store::put_thread_json_soon(b, "ws/b", i, "{\"id\":" + i.to_string() + ",\"surface\":\"chat\",\"letters\":20}"))
+    }
+    sql::SqlResult::Ok(10)
+  }))
+  // Immediate DELETE FROM thread_digest already ran during staging.
+  tjf_must(tjf_count(db, "SELECT count(*) FROM thread_digest WHERE station IN ('ws/a','ws/b')") == 0, "digests cleared during staging")
+  tjf_must(tjf_count(db, "SELECT count(*) FROM thread_digest WHERE station='ws/c' AND id=99") == 1, "unrelated digest kept")
+  // Re-insert one digest inside the open soon_tx before flush to prove the batch UPDATE itself fires thread_digest_drop_upd.
+  let _ = tjf_ok(db.in_soon_tx(tjf_schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run_typed(
+      "INSERT OR REPLACE INTO thread_digest (station, id, digest) VALUES (?, ?, ?)",
+      params=[sql::SqlParam::Text("ws/b"), sql::SqlParam::Int(13), sql::SqlParam::Text("reseeded-before-flush")],
+    )
+  }))
+  tjf_must(tjf_count(db, "SELECT count(*) FROM thread_digest WHERE station='ws/b' AND id=13") == 1, "digest reseeded before flush")
+  // Re-warm probes and thread_surface_gen before flush_thread_json.
+  let (pa_pre, _) = tjf_probe_sql_count(sh, db, "ws/a", "ka")
+  let (pb_pre, _) = tjf_probe_sql_count(sh, db, "ws/b", "kb")
+  tjf_must(pa_pre.has_detail && pb_pre.has_detail, "re-warmed before flush")
+  let surf_a_pre = store::thread_surface_gen_sync(db, "ws/a", 1)
+  let surf_b_pre = store::thread_surface_gen_sync(db, "ws/b", 11)
+  tjf_must(tjf_thread_updates(sh, start_ten).length() == 0, "no SQL UPDATE before batch flush")
+
+  tjf_ok(db.flush_soon())
+  let ten_upds = tjf_thread_updates(sh, start_ten)
+  tjf_must(ten_upds.length() == 1 && ten_upds[0].1 == store::sql_thread_batch_set_json(), "10 rows across 2 stations use exactly 1 batch UPDATE")
+  let payload_rows = tjf_parse_batch_payload(sh, ten_upds[0].0)
+  tjf_must(payload_rows.length() == 10, "batch payload carries exactly 10 rows")
+  let expected : Array[(String, Int, String)] = []
+  for i in 1..=5 { expected.push(("ws/a", i, "{\"id\":" + i.to_string() + ",\"surface\":\"chat\",\"letters\":10}")) }
+  for i in 11..=15 { expected.push(("ws/b", i, "{\"id\":" + i.to_string() + ",\"surface\":\"chat\",\"letters\":20}")) }
+  for pair in expected {
+    let mut hits = 0
+    for got in payload_rows {
+      if got.0 == pair.0 && got.1 == pair.1 && got.2 == pair.2 { hits += 1 }
+    }
+    tjf_must(hits == 1, "missing exact payload entry for " + pair.0 + ":" + pair.1.to_string())
+    tjf_must(tjf_read_json(db, pair.0, pair.1) == pair.2, "readback mismatch for " + pair.0 + ":" + pair.1.to_string())
+  }
+  tjf_must(tjf_read_json(db, "ws/c", 99) == "{\"id\":99,\"kept\":true}", "untouched row unchanged")
+  tjf_must(tjf_count(db, "SELECT count(*) FROM thread_digest WHERE station='ws/b' AND id=13") == 0, "batch UPDATE trigger cleared reseeded digest")
+  tjf_must(tjf_count(db, "SELECT count(*) FROM thread_digest WHERE station='ws/c' AND id=99") == 1, "unrelated digest still present")
+
+  // ThreadWatch coverage and exact staged row sets survive for both stations.
+  tjf_must(store::thread_covered(db, "ws/a", since_a), "ws/a watch remains covered after multi-station batch flush")
+  tjf_must(store::thread_covered(db, "ws/b", since_b), "ws/b watch remains covered after multi-station batch flush")
+  let wa = match store::thread_since(db, "ws/a", since_a) { Some(w) => w; None => panic("thread_since ws/a") }
+  let wb = match store::thread_since(db, "ws/b", since_b) { Some(w) => w; None => panic("thread_since ws/b") }
+  tjf_must(wa.rows.length() == 5 && wb.rows.length() == 5, "exact 5 watched rows per station")
+  for i in 1..=5 { tjf_must(wa.rows.contains(i), "ws/a watch records thread " + i.to_string()) }
+  for i in 11..=15 { tjf_must(wb.rows.contains(i), "ws/b watch records thread " + i.to_string()) }
+  watch_a.release()
+  watch_b.release()
+
+  // thread_surface_gen and CACHE_ELSEWHERE_THREAD are preserved across batch flush.
+  tjf_must(store::thread_surface_gen_sync(db, "ws/a", 1) == surf_a_pre, "ws/a thread_surface_gen preserved")
+  tjf_must(store::thread_surface_gen_sync(db, "ws/b", 11) == surf_b_pre, "ws/b thread_surface_gen preserved")
+  let (pa_post, sql_a) = tjf_probe_sql_count(sh, db, "ws/a", "ka")
+  let (pb_post, sql_b) = tjf_probe_sql_count(sh, db, "ws/b", "kb")
+  tjf_must(pa_post.has_detail && sql_a == 0, "ws/a elsewhere cache stays 0 SQL after batch flush")
+  tjf_must(pb_post.has_detail && sql_b == 0, "ws/b elsewhere cache stays 0 SQL after batch flush")
+  tjf_must(!db.row_caches.contains("thread_json_pending"), "THREAD_PENDING removed after successful flush")
+
+  db.close()
+  sh.dispose()
+}
+
+test "thread json batch flush round-trips quotes, backslashes, control chars, and UTF-8" {
+  let (sh, db) = tjf_open("tjf-special")
+  let st_a = "ws/\"q\"\\line\n\t'café"
+  let st_b = "ws/日本語\r\u{001f}🚀"
+  let js_a = "{\"text\":\"a\\\"b\\\\c\\nd\\te\\r\\u0001\\u001f'café 日本語 🚀\"}"
+  let js_b = "{\"raw\":\"line1\nline2\t\\\"quoted\\\"\\\\slash\r\u{0001}\u{001f}中文\"}"
+  tjf_seed_thread(db, st_a, 1, "chat", "{\"id\":1}")
+  tjf_seed_thread(db, st_b, 2, "chat", "{\"id\":2}")
+  let start = sh.ran.length()
+  let _ = tjf_ok(db.in_soon_tx(tjf_schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = tjf_ok(store::put_thread_json_soon(b, st_a, 1, js_a))
+    store::put_thread_json_soon(b, st_b, 2, js_b)
+  }))
+  tjf_ok(db.flush_soon())
+  let upds = tjf_thread_updates(sh, start)
+  tjf_must(upds.length() == 1 && upds[0].1 == store::sql_thread_batch_set_json(), "2 special-char rows batched")
+  tjf_must(tjf_read_json(db, st_a, 1) == js_a, "st_a special json round-trip exact")
+  tjf_must(tjf_read_json(db, st_b, 2) == js_b, "st_b special json round-trip exact")
+  db.close()
+  sh.dispose()
+}
+
+test "thread json batch flush splits 205 rows as 200+5 and 201 rows as 200+1 single-row fast path" {
+  let (sh, db) = tjf_open("tjf-chunks")
+  let step = sql::chunk_most()
+  let n205 = step + 5
+  let n201 = step + 1
+  let _ = tjf_ok(db.exec("BEGIN IMMEDIATE"))
+  for i in 0..<n205 {
+    tjf_seed_thread(db, "ws/a", i, "chat", "{\"id\":" + i.to_string() + ",\"v\":0}")
+  }
+  let _ = tjf_ok(db.exec("COMMIT"))
+
+  // 205 rows -> 2 batch statements (200 + 5).
+  let start205 = sh.ran.length()
+  let _ = tjf_ok(db.in_soon_tx(tjf_schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    for i in 0..<n205 {
+      let _ = tjf_ok(store::put_thread_json_soon(b, "ws/a", i, "{\"id\":" + i.to_string() + ",\"v\":1}"))
+    }
+    sql::SqlResult::Ok(n205)
+  }))
+  tjf_ok(db.flush_soon())
+  let u205 = tjf_thread_updates(sh, start205)
+  tjf_must(u205.length() == 2, "205 rows emit exactly 2 statements")
+  tjf_must(u205[0].1 == store::sql_thread_batch_set_json() && u205[1].1 == store::sql_thread_batch_set_json(), "both 205 chunks use batch SQL")
+  tjf_must(tjf_parse_batch_payload(sh, u205[0].0).length() == step, "first chunk has 200 rows")
+  tjf_must(tjf_parse_batch_payload(sh, u205[1].0).length() == 5, "second chunk has 5 rows")
+  let got205 = tjf_ok(db.all("SELECT id, json FROM thread WHERE station = 'ws/a' ORDER BY id"))
+  tjf_must(got205.length() == n205, "205 rows stored")
+  for i in 0..<n205 {
+    let want = "{\"id\":" + i.to_string() + ",\"v\":1}"
+    tjf_must(sql::col_int(got205[i], 0) == i && sql::col_text(got205[i], 1) == want, "205 readback mismatch at " + i.to_string())
+  }
+
+  // 201 rows -> 1 batch statement (200) + 1 single-row fast path (1).
+  let start201 = sh.ran.length()
+  let _ = tjf_ok(db.in_soon_tx(tjf_schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    for i in 0..<n201 {
+      let _ = tjf_ok(store::put_thread_json_soon(b, "ws/a", i, "{\"id\":" + i.to_string() + ",\"v\":2}"))
+    }
+    sql::SqlResult::Ok(n201)
+  }))
+  tjf_ok(db.flush_soon())
+  let u201 = tjf_thread_updates(sh, start201)
+  tjf_must(u201.length() == 2, "201 rows emit exactly 2 statements")
+  tjf_must(u201[0].1 == store::sql_thread_batch_set_json(), "first 201 chunk uses batch SQL")
+  tjf_must(u201[1].1 == TJF_SINGLE_SQL, "tail 1 row uses single-row fast path")
+  tjf_must(tjf_parse_batch_payload(sh, u201[0].0).length() == step, "first 201 chunk has 200 rows")
+  let got201 = tjf_ok(db.all("SELECT id, json FROM thread WHERE station = 'ws/a' ORDER BY id"))
+  tjf_must(got201.length() == n205, "total row count stays 205")
+  for i in 0..<n205 {
+    let want_v = if i < n201 { "2" } else { "1" }
+    let want = "{\"id\":" + i.to_string() + ",\"v\":" + want_v + "}"
+    tjf_must(sql::col_int(got201[i], 0) == i && sql::col_text(got201[i], 1) == want, "201 readback mismatch at " + i.to_string())
+  }
+  db.close()
+  sh.dispose()
+}
+
+test "thread json batch flush failure keeps THREAD_PENDING uncleared and rolls back atomically" {
+  // Case A: PRAGMA query_only = ON fails the batch update via thread_settle_soon.
+  let (sh1, db1) = tjf_open("tjf-fail-ro")
+  tjf_seed_thread(db1, "ws/a", 1, "chat", "{\"id\":1,\"old\":true}")
+  tjf_seed_thread(db1, "ws/a", 2, "chat", "{\"id\":2,\"old\":true}")
+  tjf_seed_digest(db1, "ws/a", 1, "d1")
+  tjf_seed_digest(db1, "ws/a", 2, "d2")
+  let _ = tjf_ok(db1.in_soon_tx(tjf_schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = tjf_ok(store::put_thread_json_soon(b, "ws/a", 1, "{\"id\":1,\"old\":false}"))
+    store::put_thread_json_soon(b, "ws/a", 2, "{\"id\":2,\"old\":false}")
+  }))
+  guard sh1.db_of(db1.id) is Some(raw1) else { panic("missing raw handle") }
+  match raw1.exec("PRAGMA query_only = ON") {
+    Ok(_) => ()
+    Err(e) => panic("query_only pragma failed: " + e.message)
+  }
+  let losses1 = db1.soon_rollback_count()
+  let res1 = store::thread_settle_soon(db1)
+  tjf_must(res1 is sql::SqlResult::Err(_), "query_only thread_settle_soon must return Err")
+  tjf_must(db1.row_caches.contains("thread_json_pending"), "flush_thread_json must not remove THREAD_PENDING on Err")
+  tjf_must(!db1.has_soon_open() && db1.soon_rollback_count() == losses1 + 1L, "rollback_soon ran once")
+  tjf_must(!store::thread_json_is_pending(db1, "ws/a", 1), "pending_map drops stale cache once soon_open is false")
+  tjf_must(tjf_read_json(db1, "ws/a", 1) == "{\"id\":1,\"old\":true}", "row 1 intact after query_only rollback")
+  tjf_must(tjf_read_json(db1, "ws/a", 2) == "{\"id\":2,\"old\":true}", "row 2 intact after query_only rollback")
+  tjf_must(tjf_count(db1, "SELECT count(*) FROM thread_digest WHERE station='ws/a'") == 2, "digests restored on rollback")
+  let _ = raw1.exec("PRAGMA query_only = OFF")
+  db1.close()
+  sh1.dispose()
+
+  // Case B: injected sql.run failure on flush_soon rolls back cleanly without clearing THREAD_PENDING inside flush_thread_json.
+  let (sh2, db2) = tjf_open("tjf-fail-refuse")
+  tjf_seed_thread(db2, "ws/a", 1, "chat", "{\"id\":1,\"old\":true}")
+  tjf_seed_thread(db2, "ws/a", 2, "chat", "{\"id\":2,\"old\":true}")
+  let _ = tjf_ok(db2.in_soon_tx(tjf_schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = tjf_ok(store::put_thread_json_soon(b, "ws/a", 1, "{\"id\":1,\"new\":true}"))
+    store::put_thread_json_soon(b, "ws/a", 2, "{\"id\":2,\"new\":true}")
+  }))
+  sh2.refuse.set("sql.run", "injected run failure")
+  let losses2 = db2.soon_rollback_count()
+  let res2 = db2.flush_soon()
+  sh2.refuse.remove("sql.run")
+  tjf_must(res2 is sql::SqlResult::Err(_), "injected sql.run failure must return Err")
+  tjf_must(db2.row_caches.contains("thread_json_pending"), "flush_thread_json keeps THREAD_PENDING on sql.run Err")
+  tjf_must(!db2.has_soon_open() && db2.soon_rollback_count() == losses2 + 1L, "flush_soon rolled back once")
+  tjf_must(tjf_read_json(db2, "ws/a", 1) == "{\"id\":1,\"old\":true}", "row 1 intact after sql.run refusal")
+  tjf_must(tjf_read_json(db2, "ws/a", 2) == "{\"id\":2,\"old\":true}", "row 2 intact after sql.run refusal")
+  db2.close()
+  sh2.dispose()
+
+  // Case C: 205 rows where chunk 1 (200 rows) succeeds and chunk 2 (5 rows) aborts -> full atomic rollback.
+  let (sh3, db3) = tjf_open("tjf-fail-chunk2")
+  let n205 = sql::chunk_most() + 5
+  let _ = tjf_ok(db3.exec("BEGIN IMMEDIATE"))
+  for i in 0..<n205 {
+    tjf_seed_thread(db3, "ws/a", i, "chat", "{\"id\":" + i.to_string() + ",\"old\":true}")
+  }
+  let _ = tjf_ok(db3.exec("COMMIT"))
+  // Pending keys sort lexicographically ("ws/a\0" + id.to_string()), so id 99 is the last key (chunk 2).
+  let _ = tjf_ok(db3.exec("CREATE TEMP TRIGGER tjf_boom BEFORE UPDATE ON thread WHEN NEW.id = 99 BEGIN SELECT RAISE(ABORT, 'chunk2 boom'); END"))
+  let start3 = sh3.ran.length()
+  let _ = tjf_ok(db3.in_soon_tx(tjf_schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    for i in 0..<n205 {
+      let _ = tjf_ok(store::put_thread_json_soon(b, "ws/a", i, "{\"id\":" + i.to_string() + ",\"old\":false}"))
+    }
+    sql::SqlResult::Ok(n205)
+  }))
+  let losses3 = db3.soon_rollback_count()
+  let res3 = store::thread_settle_soon(db3)
+  tjf_must(res3 is sql::SqlResult::Err(_), "chunk 2 abort must return Err")
+  tjf_must(tjf_thread_updates(sh3, start3).length() == 2, "chunk 1 ran and chunk 2 failed")
+  tjf_must(db3.row_caches.contains("thread_json_pending"), "THREAD_PENDING not removed on chunk 2 Err")
+  tjf_must(!db3.has_soon_open() && db3.soon_rollback_count() == losses3 + 1L, "chunk 2 failure rolled back batch")
+  let rows3 = tjf_ok(db3.all("SELECT id, json FROM thread WHERE station = 'ws/a' ORDER BY id"))
+  tjf_must(rows3.length() == n205, "all 205 rows present after rollback")
+  for i in 0..<n205 {
+    let want = "{\"id\":" + i.to_string() + ",\"old\":true}"
+    tjf_must(sql::col_int(rows3[i], 0) == i && sql::col_text(rows3[i], 1) == want, "chunk 1 row not rolled back at " + i.to_string())
+  }
+  db3.close()
+  sh3.dispose()
+}
