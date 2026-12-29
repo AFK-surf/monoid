@@ -1,0 +1,74 @@
+import "base_codec"
+
+// Connector events the hub sent while no handler had room (`MAX_EXCHANGES`, or a full service queue). They wait here in
+// the order of the mailbox, unacknowledged. To close the link for each would make the hub send its whole backlog again,
+// and lose what else is under way on it. They stand in `HubRuntime.inbound` as events never handed on (`retry_at` set,
+// `waiting` their bytes), so what is dropped, joined or counted there is so for them too.
+
+// The most events, and bytes of them, that wait. Past either the link is closed and the hub sends the rest again.
+let HUB_WAITING_MOST : Int = 1024
+
+let HUB_WAITING_BYTES : Int = 16777216
+
+struct HubInboundLoad {
+  running : Int
+  waiting : Int
+  bytes : Int
+}
+
+fn Plane::hub_inbound_load(self : Plane) -> HubInboundLoad {
+  let mut waiting = 0
+  let mut bytes = 0
+  let tokens = self.hub.inbound.keys()
+  for token in tokens {
+    match self.hub.inbound.get(token) {
+      Some(work) if work.waiting > 0 => { waiting += 1; bytes += work.waiting }
+      _ => ()
+    }
+  }
+  HubInboundLoad::{ running: tokens.length() - waiting, waiting, bytes }
+}
+
+fn Plane::hub_peer_wait(self : Plane, work : HubPeerWork, now : Int64, secs : Int64) -> Unit {
+  let size = match work.event { Some(event) => base_codec::json_stringify(event).length(); None => return }
+  let load = self.hub_inbound_load()
+  if load.waiting >= HUB_WAITING_MOST || load.bytes + size > HUB_WAITING_BYTES {
+    // Never acknowledged nor known as handled: the hub sends it again from the durable cursor.
+    self.hub_peer_transient(work, "too many Hub connector events wait", secs)
+    self.hub_disconnect(now, secs, "too many Hub connector events wait")
+    return
+  }
+  work.waiting = size
+  work.retry_at = now
+  self.hub.inbound.set(hub_inbox_token_next(), work)
+}
+
+// Hands on what waits, the oldest first, while there is room. The plane's round after each answer comes here.
+fn Plane::hub_waiting_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  let load = self.hub_inbound_load()
+  if load.waiting == 0 { return }
+  let mut room = MAX_EXCHANGES - load.running
+  while room > 0 {
+    let mut first : Option[(Int64, HubPeerWork)] = None
+    for token in self.hub.inbound.keys() {
+      match self.hub.inbound.get(token) {
+        Some(work) if work.waiting > 0 => match first {
+          Some((_, before)) if before.seq <= work.seq => ()
+          _ => first = Some((token, work))
+        }
+        _ => ()
+      }
+    }
+    let (token, work) = match first { Some(f) => f; None => return }
+    let event = match work.event { Some(e) => e; None => return }
+    let _ = self.hub.inbound.remove(token)
+    work.waiting = 0
+    work.retry_at = 0L
+    work.deadline = now + HANDLE_MS
+    if self.hub_connectors_in(work.ws, secs) { self.hub_peer_dispatch(work, "connect.event", event, now, secs) }
+    else { self.hub_peer_transient(work, "Hub connector access ended", secs) }
+    // (its service's queue is still full)
+    if work.waiting > 0 { return }
+    room -= 1
+  }
+}
