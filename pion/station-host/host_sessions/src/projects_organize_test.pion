@@ -5,6 +5,7 @@ import "station_sys"
 import "host_shim"
 import "host_mesh"
 import "host_http"
+import "host_runtime"
 
 // The one-step tidy (projects_organize.pion, projects_batch.pion), twin of `station/test/arc-organize.test.ts`: a
 // model's plan kept only as far as it names what it was given, the same vectors as Node's; many chats classified in
@@ -288,4 +289,169 @@ test "a folder plan's helper candidates: api first, CLI runtimes interleaved, De
   debug_assert(!qwen_body.contains("\"thinking\"") && qwen_body.contains("\"max_tokens\":8192"), qwen_body)
   db.close()
   lrm_rm_dir(data)
+}
+
+fn organize_decision_status(db : sql_db::Db, dir : String, p : base_codec::Json, provider : String, models : Array[String]) -> Unit {
+  let first = if models.length() > 0 { Some(models[0]) } else { None }
+  let cap = capability_json("ready", "", "", first, Some(provider), models, decision_fingerprint_fs(dir, p))
+  let check = base_codec::json_obj([("state", base_codec::json_str("ok")), ("decision", cap)])
+  let quota = "{\"state\":\"ok\",\"windows\":[]}"
+  jno_must_run(db, "INSERT OR REPLACE INTO profile_status(profile,check_json,quota_json) VALUES(?,?,?)", [
+    prop(p, "id"),
+    base_codec::json_str(base_codec::json_stringify(check)),
+    base_codec::json_str(quota),
+  ])
+}
+
+fn organize_jev_entry(id : String, extra : String) -> String {
+  wire_profile(id, "env", ",\"env\":{\"JEV_API_KEY\":\"fake-" + id + "\",\"TYPESAFE_BASE_URL\":\"https://example.invalid/v1/\"}" + extra)
+}
+
+fn organize_ollama_entry(id : String, endpoint : String, extra : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"runtimes\":[\"dsh\"],\"access\":{\"kind\":\"api-provider\",\"provider\":\"ollama\",\"endpoint\":\"" + endpoint + "\"}" + extra + "}"
+}
+
+fn organize_completion(profile : String, model : String) -> Completion {
+  Completion::{ endpoint: "http://127.0.0.1:11434/v1/chat/completions", key: "", model, headers: [], profile }
+}
+
+test "a folder plan's decision models: skips jev, orders and deduplicates chat_logprobs, unblocks second profile" (w : World) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  let dir = sched_scratch("organize-decision-models")
+  let p_jev = organize_jev_entry("p-jev", "")
+  let p_chat1 = organize_ollama_entry("p-chat1", "http://127.0.0.1:11434/v1", "")
+  let p_chat2 = organize_ollama_entry("p-chat2", "http://127.0.0.1:11435/v1", "")
+  // Duplicate entry for p-chat1 with the same endpoint should be deduplicated.
+  let p_chat1_dup = organize_ollama_entry("p-chat1", "http://127.0.0.1:11434/v1", "")
+  let cfg = wire_cfg([p_jev, p_chat1, p_chat2, p_chat1_dup].join(","), "")
+  let now = fn() -> Int64 { 1000L }
+  // p-jev has priority-0 jev-latest AND priority-3 shared-mini (as jev).
+  // p-chat1 has priority-3 shared-mini (as chat_logprobs, listed AFTER p-jev) AND priority-3 gpt-6-mini.
+  // p-chat2 has priority-1 qwen-flash AND priority-3 shared-mini (as chat_logprobs).
+  organize_decision_status(db, dir, sched_j(p_jev), "jev", ["jev-latest", "shared-mini"])
+  organize_decision_status(db, dir, sched_j(p_chat1), "chat_logprobs", ["shared-mini", "gpt-6-mini"])
+  organize_decision_status(db, dir, sched_j(p_chat2), "chat_logprobs", ["qwen-flash", "shared-mini"])
+  let mut status_reads = 0
+  let mut per_profile_reads = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM profile_status") {
+      status_reads += 1
+      if sql.contains("WHERE") { per_profile_reads += 1 }
+    }
+  }))
+  let got = organize_decision_completions_in(db, dir, cfg, Some(Some("w1")), Some("w1"), now)
+  db.set_query_observer(None)
+  debug_assert(status_reads == 1 && per_profile_reads == 0, "single batch profile_status read")
+  let labels : Array[String] = []
+  for c in got { labels.push(c.profile + ":" + c.model + "@" + c.endpoint) }
+  // qwen-flash (priority 1) -> gpt-6-mini (priority 3, "gpt-6-mini" < "shared-mini") -> shared-mini (priority 3, p-jev skipped, p-chat1 unblocked and deduped, then p-chat2).
+  let want = [
+    "p-chat2:qwen-flash@http://127.0.0.1:11435/v1/chat/completions",
+    "p-chat1:gpt-6-mini@http://127.0.0.1:11434/v1/chat/completions",
+    "p-chat1:shared-mini@http://127.0.0.1:11434/v1/chat/completions",
+    "p-chat2:shared-mini@http://127.0.0.1:11435/v1/chat/completions",
+  ]
+  debug_assert(labels == want, "got: " + labels.join(",") + " want: " + want.join(","))
+  db.close()
+}
+
+test "a folder plan's decision models: only jev configured returns empty list" (w : World) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  let dir = sched_scratch("organize-decision-jev-only")
+  let p_jev = organize_jev_entry("p-jev", "")
+  let cfg = wire_cfg(p_jev, "")
+  let now = fn() -> Int64 { 1000L }
+  organize_decision_status(db, dir, sched_j(p_jev), "jev", ["jev-latest"])
+  let got = organize_decision_completions_in(db, dir, cfg, Some(Some("w1")), Some("w1"), now)
+  debug_assert(got.length() == 0, "jev-only returns empty list")
+  db.close()
+}
+
+test "a folder plan's decision fallback: retries next profile, skips failed profile, caps attempts, reserves time" {
+  let input = organize_input()
+  let stop = host_runtime::CancelToken::new()
+  // 1) First completion fails with skip=true -> second on same profile skipped -> third returns invalid plan -> fourth succeeds.
+  let list = [
+    organize_completion("p1", "qwen-flash"),
+    organize_completion("p1", "gpt-6-mini"),
+    organize_completion("p2", "qwen-flash"),
+    organize_completion("p3", "gpt-6-mini"),
+  ]
+  let calls : Array[String] = []
+  let logs : Array[String] = []
+  let now_cell : Array[Int64] = [1000L]
+  let res = organize_try_completions(
+    list,
+    input,
+    true,
+    1000L + ORGANIZE_TIMEOUT_US,
+    stop,
+    fn() -> Int64 { now_cell[0] },
+    fn(c : Completion, until_us : Int64) -> Result[String, Attempt] {
+      calls.push(c.profile + ":" + c.model)
+      debug_assert(until_us <= 1000L + ORGANIZE_TIMEOUT_US - ORGANIZE_COMPLETION_US, "reserves candidate budget")
+      if c.profile == "p1" {
+        Err(attempt_elsewhere("api", "boom"))
+      } else if c.profile == "p2" {
+        Ok("not json at all")
+      } else {
+        Ok("{\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"}]}")
+      }
+    },
+    fn(msg : String) -> Unit { logs.push(msg) },
+  )
+  debug_assert(calls == ["p1:qwen-flash", "p2:qwen-flash", "p3:gpt-6-mini"], "calls: " + calls.join(","))
+  debug_assert(logs.length() == 2, "logged failure and invalid plan")
+  match res {
+    Some(plan) => debug_assert(organize_plan_json(plan) == "{\"newFolders\":[],\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"}]}", organize_plan_json(plan))
+    None => panic("expected fallback completion plan")
+  }
+
+  // 2) Attempt count capped at ORGANIZE_ATTEMPTS (5).
+  let many = [
+    organize_completion("a1", "m"),
+    organize_completion("a2", "m"),
+    organize_completion("a3", "m"),
+    organize_completion("a4", "m"),
+    organize_completion("a5", "m"),
+    organize_completion("a6", "m"),
+  ]
+  let mut count = 0
+  let none_capped = organize_try_completions(
+    many,
+    input,
+    false,
+    1000L + ORGANIZE_TIMEOUT_US,
+    stop,
+    fn() -> Int64 { 1000L },
+    fn(_c : Completion, _until_us : Int64) -> Result[String, Attempt] {
+      count += 1
+      Err(attempt_timeout())
+    },
+    fn(_msg : String) -> Unit {},
+  )
+  debug_assert(none_capped.is_none() && count == ORGANIZE_ATTEMPTS, "attempt cap: " + count.to_string())
+
+  // 3) Stops before consuming candidate reserve when has_candidates=true.
+  let two = [organize_completion("r1", "m1"), organize_completion("r2", "m2")]
+  let clock_cell : Array[Int64] = [0L]
+  let mut reserved_calls = 0
+  let none_reserved = organize_try_completions(
+    two,
+    input,
+    true,
+    ORGANIZE_TIMEOUT_US,
+    stop,
+    fn() -> Int64 { clock_cell[0] },
+    fn(_c : Completion, until_us : Int64) -> Result[String, Attempt] {
+      reserved_calls += 1
+      debug_assert(until_us == ORGANIZE_COMPLETION_US, "first capped at ORGANIZE_COMPLETION_US")
+      clock_cell[0] = ORGANIZE_TIMEOUT_US - ORGANIZE_COMPLETION_US
+      Err(attempt_timeout())
+    },
+    fn(_msg : String) -> Unit {},
+  )
+  debug_assert(none_reserved.is_none() && reserved_calls == 1, "reserved candidate time: " + reserved_calls.to_string())
 }
