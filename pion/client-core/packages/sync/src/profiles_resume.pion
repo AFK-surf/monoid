@@ -61,10 +61,12 @@ struct PrPartial {
   memo : present::WorkspaceProfilesMemo
 }
 
-/// The machines' logins said so far, of one minute's words.
+/// Rows said so far, of one minute, offset and language.
 struct PrSaid {
   stamp : String
   minute : Int64
+  offset_min : Int
+  lang : String
   rows : Array[base_codec::Json]
   mut next : Int
 }
@@ -101,7 +103,7 @@ fn pr_partial_room[T](m : Map[String, T], key : String) -> Unit {
 
 /// Workspace `ws`'s lists of every station's part, part made, let go of; who waits for one begins it again.
 fn ProfilesResume::forget(self : ProfilesResume, ws : String) -> Unit {
-  for name in ["profiles", "profilesOverview"] {
+  for name in ["profiles", "profilesOverview", "profiles:pw", "profiles:rows"] {
     self.rows.remove(pr_list_key(name, ws))
     self.said.remove(pr_list_key(name, ws))
   }
@@ -217,29 +219,35 @@ pub fn ClientCore::profiles_let_go_all(self : ClientCore) -> Unit {
   self.profile_parts.clear_cursor()
 }
 
-/// The machines' logins of `n` stations as list `name` of `ws` says them (`say`: a station's, none where it offers
-/// none), a slice of stations a turn: none where it gave way.
-fn ClientCore::profiles_logins_said(self : ClientCore, name : String, ws : String, stamp : String, n : Int, say : (Int) -> Option[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+/// `n` items of `name` for `ws` in slices (`say` skips `None`), yielding while `profiles_yield_now` is set.
+/// `hold` keeps finished rows until a later slice clears them with `drop`.
+fn ClientCore::profiles_said(self : ClientCore, name : String, ws : String, stamp : String, n : Int, say : (Int) -> Option[base_codec::Json], hold : Bool = false, drop : String = "") -> Option[Array[base_codec::Json]] {
+  let y = self.profiles_yield_now.is_some()
+  let said = self.profiles_resume.said
   let key = pr_list_key(name, ws)
-  // (their times are of the minute they are said in: a part of another minute's is said again)
-  let minute = self.rt.now() / 60000L
-  let s = match self.profiles_resume.said.get(key) {
-    Some(s) if s.stamp == stamp && s.minute == minute => s
-    _ => PrSaid::{ stamp, minute, rows: [], next: 0 }
-  }
-  self.profiles_resume.said.remove(key)
-  while s.next < n {
-    match say(s.next) {
-      Some(row) => s.rows.push(row)
-      None => ()
+  let (m, off, lang) = (self.choose_now() / 60000L, self.utc_offset_min, self.lang)
+  let hit = if y {
+    match said.get(key) {
+      Some(s) => if s.stamp == stamp && s.minute == m && s.offset_min == off && s.lang == lang { Some(s) } else { None }
+      None => None
     }
+  } else { None }
+  if y { said.remove(key) }
+  let s = match hit { Some(s) => s; None => PrSaid::{ stamp, minute: m, offset_min: off, lang, rows: [], next: 0 } }
+  while s.next < n {
+    match say(s.next) { Some(r) => s.rows.push(r); None => () }
     s.next += 1
-    if s.next % PROFILES_SLICE == 0 && s.next < n && self.profiles_give_way_after() {
-      pr_partial_room(self.profiles_resume.said, key)
-      self.profiles_resume.said.set(key, s)
+    if y && s.next % PROFILES_SLICE == 0 && s.next < n && self.profiles_give_way_after() {
+      pr_partial_room(said, key)
+      said.set(key, s)
       self.profiles_gave_way(stamp, true)
       return None
     }
   }
+  if y && hold {
+    pr_partial_room(said, key)
+    said.set(key, s)
+  }
+  if y && drop.length() > 0 { said.remove(pr_list_key(drop, ws)) }
   Some(s.rows)
 }

@@ -1,0 +1,287 @@
+// Shaping in `pw_profiles_whole` and `evaluate_profiles_topic` yields every slice even when cached rows are warm,
+// never repeats already-shaped prefixes, holds finished rows only while `machineLogins` yields, invalidates on
+// minute/offset/lang/stamp change, clears on let-go/workspace/account reset, and leaves `said` untouched for `rows`.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+
+let PSHR_STATIONS : Int = 17
+
+fn pshr_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("profiles shape resume: " + what) }
+}
+
+fn pshr_profile(i : Int, j : Int, now : Int64, rich : Bool) -> base_codec::Json {
+  let id = "psr-" + i.to_string() + "-" + j.to_string()
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str("Acct " + i.to_string() + "-" + j.to_string())),
+    ("runtime", base_codec::json_str("claude")),
+    ("email", base_codec::json_str("u" + i.to_string() + "-" + j.to_string() + "@example.com")),
+    ("enabled", base_codec::json_bool(true)),
+    ("serves", base_codec::json_bool(true)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ]
+  if rich {
+    fs.push(("check", base_codec::json_obj([
+      ("state", base_codec::json_str("ok")),
+      ("checkedAt", base_codec::json_int64(now - 30000L)),
+      ("reauthAt", base_codec::json_int64(now + 7200000L)),
+    ])))
+    fs.push(("quota", base_codec::json_obj([
+      ("state", base_codec::json_str("ok")),
+      ("checkedAt", base_codec::json_int64(now - 30000L)),
+      ("last", base_codec::json_obj([
+        ("checkedAt", base_codec::json_int64(now - 60000L)),
+        ("windows", base_codec::json_arr([
+          base_codec::json_obj([
+            ("label", base_codec::json_str("5h")),
+            ("usedPercent", base_codec::json_int(100)),
+            ("resetsAt", base_codec::json_int64(now + 3600000L)),
+          ]),
+        ])),
+      ])),
+      ("windows", base_codec::json_arr([
+        base_codec::json_obj([
+          ("label", base_codec::json_str("5h")),
+          ("usedPercent", base_codec::json_int(100)),
+          ("resetsAt", base_codec::json_int64(now + 3600000L)),
+        ]),
+        base_codec::json_obj([
+          ("label", base_codec::json_str("7d")),
+          ("usedPercent", base_codec::json_int(18)),
+          ("resetsAt", base_codec::json_int64(now + 86400000L)),
+        ]),
+      ])),
+    ])))
+  }
+  base_codec::json_obj(fs)
+}
+
+fn pshr_overview(i : Int, now : Int64, round : Int) -> String {
+  let ps : Array[base_codec::Json] = []
+  for j in 0..<5 {
+    // Mix rich (quota windows + last + reauthAt) and bare rows (fast path).
+    ps.push(pshr_profile(i, j, now, j != 4 || round > 0))
+  }
+  let login = base_codec::json_obj([
+    ("id", base_codec::json_str("ml" + i.to_string())),
+    ("loggedIn", base_codec::json_bool(true)),
+    ("runtime", base_codec::json_str("codex")),
+    ("email", base_codec::json_str("own" + i.to_string() + "@example.com")),
+    ("plan", base_codec::json_str("plus")),
+    ("quota", base_codec::json_obj([
+      ("state", base_codec::json_str("ok")),
+      ("checkedAt", base_codec::json_num((now - 30000L).to_double())),
+      ("windows", base_codec::json_arr([])),
+    ])),
+  ])
+  match base_codec::json_parse(pcs_overview(ps, round)) {
+    base_codec::JsonParseResult::Ok(o) => base_codec::json_stringify(present::cj_with(o, "machineLogins", base_codec::json_arr([login])))
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+}
+
+fn pshr_open(rt : effect::Runtime, kept : Bool) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let (core, s) = pcs_open(rt, PSHR_STATIONS)
+  let now = rt.now()
+  for i in 1..<(PSHR_STATIONS + 1) {
+    let _ = pcb_ok(core.db.run(
+      "UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'",
+      params=[base_codec::json_str(pshr_overview(i, now, 0)), base_codec::json_str(pcs_address(i))],
+    ))
+  }
+  if kept {
+    core.pc_station_written(OPS_WS)
+    pcs_turns(rt)
+    pshr_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "kept whole")
+  } else {
+    let _ = pcb_ok(core.db.run("DELETE FROM pc_view_gen WHERE ws = ?", params=[base_codec::json_str(OPS_WS)]))
+  }
+  core.set_viewer("alice@example.com", role="owner")
+  core.pc.forget_lists()
+  core.pc.forget_parsed_all()
+  core.clear_profile_rows_memos()
+  (core, s)
+}
+
+fn pshr_msg(id : Int) -> String {
+  "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"" + OPS_WS + "\"}}"
+}
+
+fn pshr_win_msg(id : Int, rows : Int) -> String {
+  "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"" + OPS_WS + "\",\"rows\":" + rows.to_string() + "}}"
+}
+
+fn pshr_answer(core : ClientCore, id : Int, as_id : Int) -> String {
+  let text = match core.handle_wire(pshr_msg(id)) {
+    Some((t, _)) => t
+    None => panic("profiles shape resume: no answer")
+  }
+  pshr_must(!core.take_profiles_yielded(), "non-yielding call must not yield")
+  let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+  text.replace("\"id\":" + id.to_string() + ",", "\"id\":" + as_id.to_string() + ",")
+}
+
+fn pshr_turn(core : ClientCore, id : Int, resumed : Bool) -> Option[String] {
+  core.set_profiles_yield(Some(fn() { true }), resumed=resumed)
+  let r = core.handle_wire(pshr_msg(id))
+  core.set_profiles_yield(None)
+  let gave = core.take_profiles_yielded()
+  match r {
+    Some((t, _)) => { pshr_must(!gave, "answered and gave way"); Some(t) }
+    None => { pshr_must(gave, "neither answered nor gave way"); None }
+  }
+}
+
+test "profiles shape resume: warm cache yields per slice without restarting and matches byte-for-byte" {
+  for kept in [true, false] {
+    let tag = if kept { "kept" } else { "parts" }
+    let row_name = if kept { "profiles:pw" } else { "profiles:rows" }
+    let row_key = pr_list_key(row_name, OPS_WS)
+    let rt = effect::Runtime::new()
+    let (core, _) = pshr_open(rt, kept)
+    // Pre-warm shaped cache (`whole.shaped` or `kept.shaped_rows`).
+    let want = pshr_answer(core, 5, 6)
+    pshr_must(want.contains("own5@example.com") && want.contains("reauthText") && want.contains("refills"), tag + ": rich fixture")
+    if kept {
+      pshr_must(core.pc.whole.contains(OPS_WS), "kept: whole cached")
+    } else {
+      pshr_must(core.profile_rows_memo.contains(OPS_WS), "parts: memo cached")
+    }
+    let mut prev_next = 0
+    let mut turns = 0
+    let mut saw_held_done = false
+    let mut got = ""
+    while turns < 40 {
+      match pshr_turn(core, 6, turns > 0) {
+        Some(t) => { got = t; break }
+        None => ()
+      }
+      turns += 1
+      match core.profiles_resume.said.get(row_key) {
+        Some(s) => {
+          pshr_must(s.next >= prev_next, tag + ": row cursor must not go backward")
+          if s.next > prev_next && s.next < 85 {
+            pshr_must(s.next == prev_next + PROFILES_SLICE, tag + ": advances one slice per turn")
+          }
+          if s.next == 85 { saw_held_done = true }
+          prev_next = s.next
+        }
+        None => pshr_must(false, tag + ": expected row progress held in said")
+      }
+    }
+    // 85 rows => yields at 16, 32, 48, 64, 80 (5 turns); 17 logins => yields at 16 (1 turn); finishes turn 7.
+    pshr_must(turns == 6, tag + ": warm yielded turns=" + turns.to_string())
+    pshr_must(saw_held_done, tag + ": held finished rows while logins yielded")
+    pshr_must(got == want, tag + ": byte-for-byte parity with non-yielding")
+    pshr_must(core.profiles_resume.said.length() == 0 && core.profiles_resume.waiting.length() == 0, tag + ": nothing left held")
+    core.stop()
+  }
+}
+
+test "profiles shape resume: cleanup clears profiles:pw and profiles:rows" {
+  for kept in [true, false] {
+    let row_name = if kept { "profiles:pw" } else { "profiles:rows" }
+    let row_key = pr_list_key(row_name, OPS_WS)
+    for how in ["let go", "workspace", "account"] {
+      let rt = effect::Runtime::new()
+      let (core, _) = pshr_open(rt, kept)
+      let _ = pshr_answer(core, 5, 6)
+      pshr_must(pshr_turn(core, 6, false) is None, how + ": yields on warm cache")
+      pshr_must(core.profiles_resume.said.contains(row_key), how + ": row progress held")
+      match how {
+        "let go" => core.profiles_let_go(6L)
+        "workspace" => core.forget_profile_rows_workspace(OPS_WS, drop_parts=true)
+        _ => core.clear_account_scoped_runtime_state()
+      }
+      pshr_must(!core.profiles_resume.said.contains(row_key) && core.profiles_resume.said.length() == 0, how + ": said cleared")
+      core.stop()
+    }
+  }
+}
+
+test "profiles shape resume: minute, offset, lang, and stamp changes discard held rows" {
+  for kept in [true, false] {
+    let tag = if kept { "kept" } else { "parts" }
+    let row_key = pr_list_key(if kept { "profiles:pw" } else { "profiles:rows" }, OPS_WS)
+    for kind in ["minute", "offset", "lang", "stamp"] {
+      let rt = effect::Runtime::new()
+      let (core, _) = pshr_open(rt, kept)
+      let _ = pshr_answer(core, 5, 6)
+      // Pause at next=16.
+      pshr_must(pshr_turn(core, 6, false) is None, tag + "/" + kind + ": paused at 16")
+      match core.profiles_resume.said.get(row_key) {
+        Some(s) => pshr_must(s.next == 16, tag + "/" + kind + ": next=16")
+        None => panic("missing said")
+      }
+      match kind {
+        "minute" => { let next = rt.now() + 60000L; core.choose.wall_now.read = Some(fn() -> Int64 { next }) }
+        "offset" => core.utc_offset_min = 480
+        "lang" => core.lang = "zh"
+        _ => {
+          let _ = pcb_ok(core.db.run(
+            "UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'",
+            params=[base_codec::json_str(pshr_overview(1, rt.now(), 1)), base_codec::json_str(pcs_address(1))],
+          ))
+          if kept {
+            core.pc_station_written(OPS_WS)
+            pcs_turns(rt)
+          }
+        }
+      }
+      // Next turn must restart from 0 (either yielding at 16 with new stamp/clock or rebuilding).
+      let mut got = ""
+      let mut turns = 0
+      while turns < 80 {
+        match pshr_turn(core, 6, turns > 0) {
+          Some(t) => { got = t; break }
+          None => ()
+        }
+        turns += 1
+      }
+      let _ = core.handle_wire("{\"id\":6,\"unsubscribe\":true}")
+      let want = pshr_answer(core, 9, 6)
+      pshr_must(got == want, tag + "/" + kind + ": matches fresh answer after invalidation")
+      pshr_must(core.profiles_resume.said.length() == 0, tag + "/" + kind + ": nothing left held")
+      core.stop()
+    }
+  }
+}
+
+test "profiles shape resume: rows window query does not pollute said and matches full prefix" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pshr_open(rt, false)
+  let full = pshr_answer(core, 5, 6)
+  // Pause a non-window subscription first.
+  pshr_must(pshr_turn(core, 6, false) is None, "non-window paused")
+  let row_key = pr_list_key("profiles:rows", OPS_WS)
+  let before_next = match core.profiles_resume.said.get(row_key) { Some(s) => s.next; None => panic("missing row_key") }
+  // Run a non-yielding window query (`rows: 10`): must not touch `profiles:rows`.
+  let win_text = match core.handle_wire(pshr_win_msg(8, 10)) {
+    Some((t, _)) => t
+    None => panic("no window answer")
+  }
+  pshr_must(match core.profiles_resume.said.get(row_key) { Some(s) => s.next == before_next; None => false }, "window query must not disturb paused said")
+  // Verify window items match the first 10 items of the full answer.
+  let full_items = match base_codec::json_parse(full) {
+    base_codec::JsonParseResult::Ok(j) => present::cj_arr(present::cj_at(j, "value"), "items")
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let win_items = match base_codec::json_parse(win_text) {
+    base_codec::JsonParseResult::Ok(j) => present::cj_arr(present::cj_at(j, "value"), "items")
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  pshr_must(win_items.length() == 10, "window returned 10 items")
+  for i in 0..<10 {
+    pshr_must(base_codec::json_eq(win_items[i], full_items[i]), "window item " + i.to_string())
+  }
+  core.profiles_let_go(6L)
+  // On a clean core, window query leaves `said` empty.
+  let _ = core.handle_wire(pshr_win_msg(9, 10))
+  pshr_must(core.profiles_resume.said.length() == 0, "clean window query leaves said empty")
+  core.stop()
+}

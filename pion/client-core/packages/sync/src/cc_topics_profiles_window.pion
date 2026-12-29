@@ -677,30 +677,15 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
     None => return None
   }
   let clock = self.station_clock()
-  let items : Array[base_codec::Json] = []
-  let mut looks = 0
-  let mut fresh = 0
-  for x in whole.items {
-    // (each row shaped is held by the list: one gone on with shapes none of them again)
-    if fresh >= PROFILES_SLICE {
-      fresh = 0
-      if self.profiles_give_way_after() {
-        self.profiles_gave_way(whole.stamp, true)
-        return None
-      }
-    }
-    let before = whole.shaped.get(x.0)
-    let row = pw_shaped(x.0, x.1, clock, whole.shaped)
-    if !(before is Some(b) && physical_equal(b.1, row)) { fresh += 1 }
-    if !present::cj_none(row) {
-      if present::cj_true(row, "look") {
-        looks += 1
-      }
-      items.push(row)
-    }
-  }
   let offers = whole.offers
-  let logins = match self.profiles_logins_said("profiles", ws, whole.stamp, offers.length(), fn(i : Int) -> Option[base_codec::Json] { self.pw_offer_said(offers[i]) }) {
+  let items = match self.profiles_said("profiles:pw", ws, whole.stamp, whole.items.length(), fn(i) {
+    let x = whole.items[i]
+    let r = pw_shaped(x.0, x.1, clock, whole.shaped)
+    if present::cj_none(r) { None } else { Some(r) }
+  }, hold=offers.length() > 0) { Some(xs) => xs; None => return None }
+  let mut looks = 0
+  for r in items { if present::cj_true(r, "look") { looks += 1 } }
+  let logins = match self.profiles_said("profiles", ws, whole.stamp, offers.length(), fn(i) { self.pw_offer_said(offers[i]) }, drop="profiles:pw") {
     Some(xs) => xs
     None => return None
   }
