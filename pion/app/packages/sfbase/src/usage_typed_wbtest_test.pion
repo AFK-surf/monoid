@@ -13,7 +13,7 @@ test "usage said as JSON is read whole, a part it does not say as none" {
 }
 
 test "two views alike are one another's only where they are one" {
-  let made = fn() { core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false }, []) }
+  let made = fn() { core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false, has_offline: None }, []) }
   let v = made()
   if !opt_usage_same(Some(v), Some(v)) || opt_usage_same(Some(v), Some(made())) || opt_usage_same(Some(v), Option::None) || !opt_usage_same(Option::None, Option::None) { panic("which is the same") }
 }
@@ -27,7 +27,7 @@ test "a year said as JSON is read whole, and none is read of a part of one" {
 
 test "usage kept as it was last said is read once nothing else finds it, and let go of with it" {
   let head = codec::Json::String("view 7")
-  let view = core_bus::TypedView::Usage(core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false }, []))
+  let view = core_bus::TypedView::Usage(core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: false, text: Option::None, failing: core_bus::Rows::of([]), empty: false, has_offline: None }, []))
   let was = chats_typed_lookup.v
   let last = last_said.v
   last_said.v = []

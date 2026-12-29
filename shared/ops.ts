@@ -252,5 +252,9 @@ export const PARAMS: Record<string, string> = {
   "account.removePicture": "",
   "account.referral": "",
   "account.claimReferral": "code:string",
+  "account.billing": "",
+  "account.billingCheckout": "plan:string interval:string return_url?:string expected_env?:string expected_amount_cents?:number expected_currency?:string expected_attempt_id?:string",
+  "account.billingPortal": "return_url?:string",
+  "account.billingSync": "session_id?:string cancel?:boolean attempt_id?:string",
   "auth.identityToken": "audience:string nonce:string",
 };

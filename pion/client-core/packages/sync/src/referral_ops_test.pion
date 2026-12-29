@@ -129,3 +129,108 @@ test "a claim through the core sends the code as the account and answers as the 
   let refused = answered("3")
   rf_must(refused.contains("\"error\":") && refused.contains("\"code\":\"referral_ineligible\""), "refusal answered: " + refused)
 }
+
+test "an account's billing status, checkout, portal and sync map to the cloud endpoints" {
+  let status = rf_request("account.billing", "{\"account\":\"a\"}")
+  rf_must(status.contains("\"target\":{\"cloud\":\"a\"}") && status.contains("\"method\":\"GET\"") && status.contains("\"path\":\"/v1/billing/status\""), "billing status: " + status)
+  rf_must(rf_body("account.billing", "{\"account\":\"a\"}") == "null", "billing status carries no body")
+
+  let checkout = rf_request("account.billingCheckout", "{\"account\":\"a\",\"plan\":\"pro\",\"interval\":\"year\",\"return_url\":\"https://app.example.com/ok\",\"expected_env\":\"test\",\"expected_amount_cents\":14400,\"expected_currency\":\"usd\",\"expected_attempt_id\":\"att_1\",\"extra\":\"ignored\"}")
+  rf_must(checkout.contains("\"target\":{\"cloud\":\"a\"}") && checkout.contains("\"method\":\"POST\"") && checkout.contains("\"path\":\"/v1/billing/checkout\""), "billing checkout: " + checkout)
+  rf_must(rf_body("account.billingCheckout", "{\"account\":\"a\",\"plan\":\"pro\",\"interval\":\"year\",\"return_url\":\"https://app.example.com/ok\",\"expected_env\":\"test\",\"expected_amount_cents\":14400,\"expected_currency\":\"usd\",\"expected_attempt_id\":\"att_1\",\"extra\":\"ignored\"}") == "{\"plan\":\"pro\",\"interval\":\"year\",\"return_url\":\"https://app.example.com/ok\",\"expected_env\":\"test\",\"expected_amount_cents\":14400,\"expected_currency\":\"usd\",\"expected_attempt_id\":\"att_1\"}", "checkout picks plan, interval, return_url and expected_* fields")
+
+  let portal = rf_request("account.billingPortal", "{\"account\":\"a\",\"return_url\":\"https://app.example.com/back\",\"extra\":\"ignored\"}")
+  rf_must(portal.contains("\"target\":{\"cloud\":\"a\"}") && portal.contains("\"method\":\"POST\"") && portal.contains("\"path\":\"/v1/billing/portal\""), "billing portal: " + portal)
+  rf_must(rf_body("account.billingPortal", "{\"account\":\"a\",\"return_url\":\"https://app.example.com/back\",\"extra\":\"ignored\"}") == "{\"return_url\":\"https://app.example.com/back\"}", "portal picks return_url")
+
+  let sync = rf_request("account.billingSync", "{\"account\":\"a\",\"session_id\":\"cs_test_123\",\"cancel\":true,\"attempt_id\":\"att_2\",\"extra\":\"ignored\"}")
+  rf_must(sync.contains("\"target\":{\"cloud\":\"a\"}") && sync.contains("\"method\":\"POST\"") && sync.contains("\"path\":\"/v1/billing/sync\""), "billing sync: " + sync)
+  rf_must(rf_body("account.billingSync", "{\"account\":\"a\",\"session_id\":\"cs_test_123\",\"cancel\":true,\"attempt_id\":\"att_2\",\"extra\":\"ignored\"}") == "{\"session_id\":\"cs_test_123\",\"cancel\":true,\"attempt_id\":\"att_2\"}", "sync picks session_id, cancel and attempt_id")
+}
+
+test "billing sync rereads me while billing reads and session creation do not" {
+  let none = fn(_ : String) -> String { "" }
+  let answer = base_codec::json_obj([("ok", base_codec::Json::Bool(true))])
+  rf_must(cloud_op_rereads("s1", "POST", "/v1/billing/sync", answer, none).me, "billing sync rereads me")
+  rf_must(!cloud_op_rereads("s1", "GET", "/v1/billing/status", answer, none).me, "billing status does not reread me")
+  rf_must(!cloud_op_rereads("s1", "POST", "/v1/billing/checkout", answer, none).me, "billing checkout does not reread me")
+  rf_must(!cloud_op_rereads("s1", "POST", "/v1/billing/portal", answer, none).me, "billing portal does not reread me")
+}
+
+test "billing cloud error codes are said in the person's words" {
+  let codes = ["active_subscription", "already_subscribed", "billing_not_configured", "checkout_in_progress", "billing_env_changed", "stripe_error", "account_deleting"]
+  for code in codes {
+    let e = cloud_error("zh", "https://stillfail.test", code)
+    rf_must(e.code == code && e.message != code && e.message != "" && !e.message.starts_with("core-misc."), code + " in words: " + e.message)
+  }
+}
+
+test "billing calls through the core send expected payloads and surface already_subscribed and active_subscription" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "acct-billing") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let core = ClientCore::new("", "", rt, db, core_offline_transport(), fn() -> Unit {})
+  core.auth_store.register_account(views::StoredAccount::{ sub: "s1", email: "lin@example.com", name: "Lin", picture: "", access: "tok", refresh: "ref", access_expires: 9999999999L })
+  core.set_viewer("lin@example.com", sub="s1")
+  let _ = store::put_account_doc(core.db, "me", "{\"user\":{\"sub\":\"s1\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"picture\":\"\"},\"workspaces\":[],\"invitations\":[]}")
+  let sent : Array[(String, String, String, Bool)] = []
+  let refuse_code : Array[String] = [""]
+  core.set_cloud_op_executor(fn(sub : String, method : String, path : String, body : Option[base_codec::Json], after_write : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    let b = match body { Some(j) => base_codec::json_stringify(j); None => "null" }
+    sent.push((sub + " " + method, path, b, after_write))
+    if refuse_code[0] != "" {
+      k(Err(cloud_error("zh", "https://stillfail.test", refuse_code[0])))
+      return
+    }
+    if path == "/v1/billing/status" || path == "/v1/billing/sync" {
+      k(Ok(rf_params("{\"enabled\":true,\"test_mode\":true,\"plan\":\"free\",\"limits\":{\"workspaces\":2,\"members\":2,\"stations\":3,\"rigs\":3},\"subscription\":null,\"can_manage\":false,\"offers\":[]}")))
+      return
+    }
+    if path == "/v1/billing/checkout" {
+      k(Ok(rf_params("{\"url\":\"https://checkout.stripe.test/s1\",\"session_id\":\"cs_1\"}")))
+      return
+    }
+    if path == "/v1/billing/portal" {
+      k(Ok(rf_params("{\"url\":\"https://billing.stripe.test/p1\"}")))
+      return
+    }
+    k(Err(cloud_error("zh", "https://stillfail.test", "active_subscription")))
+  })
+  let answered = fn(id : String) -> String {
+    let evs = core.drain_pending_wire_events()
+    let mut out = ""
+    for ev in evs {
+      if ev.0.contains("\"id\":" + id + ",") {
+        out = ev.0
+      }
+    }
+    out
+  }
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"account.billing\",\"params\":{\"account\":\"s1\"}}")
+  let st = answered("1")
+  rf_must(st.contains("\"ok\":") && st.contains("\"enabled\":true"), "billing status ok: " + st)
+  let _ = core.handle_wire("{\"id\":2,\"call\":\"account.billingCheckout\",\"params\":{\"account\":\"s1\",\"plan\":\"pro\",\"interval\":\"month\"}}")
+  let co = answered("2")
+  rf_must(co.contains("\"session_id\":\"cs_1\""), "billing checkout ok: " + co)
+  let _ = core.handle_wire("{\"id\":3,\"call\":\"account.billingPortal\",\"params\":{\"account\":\"s1\"}}")
+  let po = answered("3")
+  rf_must(po.contains("billing.stripe.test/p1"), "billing portal ok: " + po)
+  let _ = core.handle_wire("{\"id\":4,\"call\":\"account.billingSync\",\"params\":{\"account\":\"s1\",\"session_id\":\"cs_1\"}}")
+  let sy = answered("4")
+  rf_must(sy.contains("\"plan\":\"free\""), "billing sync ok: " + sy)
+  rf_must(sent.length() == 4 && sent[0].1 == "/v1/billing/status" && sent[1].1 == "/v1/billing/checkout" && sent[2].1 == "/v1/billing/portal" && sent[3].1 == "/v1/billing/sync", "all four billing paths dispatched")
+  rf_must(sent[1].2 == "{\"plan\":\"pro\",\"interval\":\"month\"}" && sent[1].3 && sent[2].3 && sent[3].3, "billing writes marked as writes")
+  refuse_code[0] = "already_subscribed"
+  let _ = core.handle_wire("{\"id\":5,\"call\":\"account.billingCheckout\",\"params\":{\"account\":\"s1\",\"plan\":\"pro\",\"interval\":\"month\"}}")
+  let already = answered("5")
+  let already_msg = cloud_error("zh", "https://stillfail.test", "already_subscribed").message
+  rf_must(already.contains("\"error\":") && already.contains("\"code\":\"already_subscribed\"") && already.contains(already_msg), "already_subscribed refusal answered: " + already)
+  refuse_code[0] = "active_subscription"
+  let _ = core.handle_wire("{\"id\":6,\"call\":\"account.billingCheckout\",\"params\":{\"account\":\"s1\",\"plan\":\"pro\",\"interval\":\"month\"}}")
+  let refused = answered("6")
+  let active_msg = cloud_error("zh", "https://stillfail.test", "active_subscription").message
+  rf_must(refused.contains("\"error\":") && refused.contains("\"code\":\"active_subscription\"") && refused.contains(active_msg), "active_subscription refusal answered: " + refused)
+}

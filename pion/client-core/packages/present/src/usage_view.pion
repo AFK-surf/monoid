@@ -88,6 +88,7 @@ pub fn usage_view(
   let mut partial = false
   let mut details_preparing = false
   let mut has_auto_owner = false
+  let mut has_offline = false
   let waiting : Array[String] = []
   let failing : Array[(String, String, String)] = []
   let notes : Array[String] = []
@@ -251,6 +252,7 @@ pub fn usage_view(
       _ => ()
     }
     if !s.online {
+      has_offline = true
       let held = uv_held_offline(s).is_some()
       notes.push(if held {
         i18n::tr(lang, "core-views.usage.note.offline_held", [("name", s.name)])
@@ -270,6 +272,7 @@ pub fn usage_view(
       UsageRead::Refused(status, msg) => {
         partial = true
         if status != 404 {
+          has_offline = true
           failing.push((s.address, s.name, msg))
         }
         notes.push(if status == 404 {
@@ -1379,7 +1382,7 @@ pub fn usage_view(
   core_bus::TypedUsageView::{
     split,
     only,
-    wait: Some(uv_wait(waiting, failing, empty, lang)),
+    wait: Some(uv_wait(waiting, failing, empty, lang, has_offline=has_offline)),
     empty,
     tiles: core_bus::Rows::of(tiles),
     versus: i18n::tr(lang, "core-views.usage.tile.versus", [("n", days.to_string())]),

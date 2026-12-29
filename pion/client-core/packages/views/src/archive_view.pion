@@ -1111,6 +1111,7 @@ pub fn project_archive(
     wait: core_bus::TypedUsageWait::{
       reading: waiting.length() > 0, text: wait_text, failing: core_bus::Rows::of(failed),
       empty: waiting.length() == 0 && failing.length() == 0 && total == 0,
+      has_offline: if failing.length() > 0 { Some(true) } else { None },
     },
     note, total, more: shown_n < total,
     projects: archive_filters_shown(projects), unclassified: projects.length() > 0 && unclassified > 0,

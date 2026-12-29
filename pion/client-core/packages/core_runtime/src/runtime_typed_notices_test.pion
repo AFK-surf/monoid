@@ -15,7 +15,7 @@ fn rtn_archive(title : String) -> core_bus::TypedView {
   }
   core_bus::TypedView::Archive(core_bus::TypedArchiveView::{
     days: core_bus::Rows::of([core_bus::TypedArchiveDay::{ label: "today", items: core_bus::Rows::of([item]) }]), errors: core_bus::Rows::of([]),
-    wait: core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false }, note: None, total: 1, more: false, projects: None, unclassified: false, tags: None, more_filters: false,
+    wait: core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false, has_offline: None }, note: None, total: 1, more: false, projects: None, unclassified: false, tags: None, more_filters: false,
     filters_version: None, subchats_hidden: 0,
   })
 }

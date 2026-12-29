@@ -60,7 +60,7 @@ enum CoalescedSlots {
 /// and the workspace and project edits shown at once by their own engine. None for what is no write there.
 fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
   match name {
-    "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.decide" | "adb.grant" | "adb.pair" |
+    "account.billingCheckout" | "account.billingPortal" | "account.billingSync" | "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.decide" | "adb.grant" | "adb.pair" |
     "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" | "adb.personalRestart" |
     "adb.revoke" | "agentEnv.form.save" |
     "agentEnv.set" | "auth.begin" | "auth.cancel" | "auth.complete" | "auth.deleteAccount" |

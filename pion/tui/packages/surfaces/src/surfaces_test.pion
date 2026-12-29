@@ -934,7 +934,7 @@ test "fleet and usage snapshots include live projection fields" {
 test "the usage page draws what the core says of a week, all of it" {
   say(tui_words::Lang::En)
   let week = core_bus::TypedUsageView::{
-    ..core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false }, []),
+    ..core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: false, text: None, failing: core_bus::Rows::of([]), empty: false, has_offline: None }, []),
     period: "Last 7 days", top: 20.0, basis: "Provider API prices",
     daily: core_bus::Rows::of([core_bus::TypedUsageDay::{ day: "Dec 02", label: "12/2", cost: 14.1, cost_text: "$14.10", calls: None, calls_text: None, name: "12/2", tick: "12/2", shares: core_bus::Rows::of([1.0]), parts_text: core_bus::Rows::of(["$14.10"]) }]),
     tiles: core_bus::Rows::of([core_bus::TypedUsageTile::{ label: "API cost", value: "$30.40", change: Some("12% higher"), sub: Some("3 active days") }]),

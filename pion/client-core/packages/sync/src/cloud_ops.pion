@@ -88,6 +88,13 @@ fn cloud_error_key(code : String) -> Option[String] {
     "referral_already_claimed" => Some("core-misc.cloud.referral_already_claimed")
     "referral_cycle" => Some("core-misc.cloud.referral_cycle")
     "referral_ineligible" => Some("core-misc.cloud.referral_ineligible")
+    "active_subscription" => Some("core-misc.cloud.active_subscription")
+    "already_subscribed" => Some("core-misc.cloud.already_subscribed")
+    "billing_not_configured" => Some("core-misc.cloud.billing_not_configured")
+    "checkout_in_progress" => Some("core-misc.cloud.checkout_in_progress")
+    "billing_env_changed" => Some("core-misc.cloud.billing_env_changed")
+    "stripe_error" => Some("core-misc.cloud.stripe_error")
+    "account_deleting" => Some("core-misc.cloud.account_deleting")
     "not_beta" => Some("core-misc.cloud.not_beta")
     "org_iam_managed_member" => Some("core-misc.cloud.org_iam_managed_member")
     "org_guests_disabled" => Some("core-misc.cloud.org_guests_disabled")
@@ -552,6 +559,7 @@ pub fn cloud_op_rereads(
   declined ||
   at == "/v1/me" ||
   at.starts_with("/v1/me/") ||
+  at == "/v1/billing/sync" ||
   (method == "DELETE" && in_ws && (p.length() == 3 || (p.length() == 5 && p[3] == "members" && decode_segment(p[4]) == sub)))
   let workspaces : Array[String] = []
   let mut took : Option[(String, base_codec::Json)] = None
