@@ -344,6 +344,7 @@ test "kept_profiles_cursor: unrelated write, partial update, BEGIN ROLLBACK, and
   pic_must(got5a == want5 && !got5a.contains("RolledBackSoonLeak") && tr5.kp_sql == 1, "in_soon_tx rollback invalidated cursor with zero leak")
 
   pic_exec(db5, "DELETE FROM profile_item; DELETE FROM profile_row")
+  tr5.clear()
   let memo5b = ProfilePartsMemo::new()
   let y5b = [false]
   let rb5b = db5.in_soon_tx(schedule, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -354,6 +355,7 @@ test "kept_profiles_cursor: unrelated write, partial update, BEGIN ROLLBACK, and
       yield_now=Some(fn() { tr5.sp_slots >= 32 }), yielded=Some(y5b),
     ))
     pic_must(y5b[0] && memo5b.cursor.is_some(), "in_soon_tx yielded inside deferred batch")
+    pic_must(tr5.pi_write_rows == 32, "in_soon_tx flushed 32 profile_item rows before yield: " + tr5.pi_write_rows.to_string())
     sql::SqlResult::Err(shell::ShellError::{ message: "rollback soon in-batch" })
   })
   pic_must(rb5b is sql::SqlResult::Err(_) && !db5.has_soon_open(), "in_soon_tx rolled back in-batch")

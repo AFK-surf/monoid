@@ -211,8 +211,8 @@
 //
 // 27. No production source under `packages/` (`*_test.pion` and the test drivers in `GATE_DRIVERS` aside) compares the
 //    result of `json_stringify(...)` (with optional `base_codec::` prefix) with `==` or `!=` on either side: held to
-//    `R27_JSON_STRINGIFY_EQ_MOST` exactly (more fails, and fewer or none fails until its entry falls or goes). Use the
-//    avoids full-string serialization: use `base_codec::json_stringify_equal` or
+//    `R27_JSON_STRINGIFY_EQ_MOST` exactly (more fails, and fewer or none fails until its entry falls or goes). To
+//    avoid full-string serialization, use `base_codec::json_stringify_equal` or
 //    `base_codec::json_matches_canonical` instead.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
@@ -3302,8 +3302,8 @@ function checkTableGeneration(files, read, most = R23_TABLE_GEN_MOST) {
 const UNGUARDED_UPSERTS = new Map();
 
 /// Rule 27: `json_stringify(...)` calls (with optional `base_codec::` prefix) adjacent to `==` or `!=`.
-const R27_JSON_STRINGIFY_CALL = /(?<![A-Za-z0-9_])(?:base_codec\s*::\s*)?json_stringify\s*\(/g;
-const R27_GROUP_KEYWORDS = new Set(["if", "else", "return", "match", "while", "in"]);
+const R27_JSON_STRINGIFY_CALL = /(?<![A-Za-z0-9_])(?:base_codec\s*::\s*)?json_stringify[ \t\r]*\(/g;
+const R27_GROUP_KEYWORDS = new Set(["if", "else", "guard", "return", "match", "while", "in"]);
 
 /// Rule 27: strip comments, raw lines, char literals, and string body characters while preserving `"` quotes and
 /// `\{` / `}` interpolation boundaries so `"p\{json_stringify(x)}" == raw` stays bounded inside `{...}` while
@@ -3315,7 +3315,6 @@ function r27Strip(text) {
     for (let j = from; j < to; j++) out.push(text[j] === "\n" ? "\n" : " ");
   };
   let i = 0;
-  let lineStart = true;
   if (text.startsWith("#!") && !text.startsWith("#![")) {
     const end = text.indexOf("\n");
     const stop = end < 0 ? n : end;
@@ -3323,8 +3322,8 @@ function r27Strip(text) {
     i = stop;
   }
   const interpDepths = [];
-  const readString = () => {
-    out.push('"');
+  const readString = (openCh) => {
+    out.push(openCh);
     i++;
     while (i < n) {
       const ch = text[i];
@@ -3339,6 +3338,11 @@ function r27Strip(text) {
         return;
       }
       if (ch === "\\" && i + 1 < n) {
+        if (text[i + 1] === "\n") {
+          out.push(" ", "\n");
+          i += 2;
+          return;
+        }
         if (text[i + 1] === "{") {
           out.push(" ", "{");
           i += 2;
@@ -3363,33 +3367,43 @@ function r27Strip(text) {
       i = stop;
       continue;
     }
-    if (lineStart && (ch === " " || ch === "\t")) {
-      out.push(ch);
-      i++;
-      continue;
-    }
-    if (lineStart && ch === "#" && nx === "|") {
+    if (ch === "#" && nx === "|") {
       const end = text.indexOf("\n", i);
       const stop = end < 0 ? n : end;
-      blankRange(i, stop);
+      out.push("#", "|");
+      blankRange(i + 2, stop);
       i = stop;
-      lineStart = false;
       continue;
     }
     if (ch === '"') {
-      readString();
-      lineStart = false;
+      readString('"');
       continue;
     }
-    if (ch === "'" || (ch === "b" && nx === "'")) {
-      const start = i;
-      i += ch === "b" ? 2 : 1;
-      while (i < n && text[i] !== "'" && text[i] !== "\n") {
-        i += text[i] === "\\" && i + 1 < n ? 2 : 1;
+    if (ch === "'" || (ch === "b" && nx === "'" && !/[A-Za-z0-9_]/.test(text[i - 1] ?? ""))) {
+      if (ch === "b") {
+        out.push("b", "'");
+        i += 2;
+      } else {
+        out.push("'");
+        i++;
       }
-      if (i < n && text[i] === "'") i++;
-      blankRange(start, i);
-      lineStart = false;
+      const bodyStart = i;
+      while (i < n && text[i] !== "'" && text[i] !== "\n") {
+        if (text[i] === "\\" && i + 1 < n) {
+          if (text[i + 1] === "\n") {
+            i++;
+            break;
+          }
+          i += 2;
+          continue;
+        }
+        i++;
+      }
+      blankRange(bodyStart, i);
+      if (i < n && text[i] === "'") {
+        out.push("'");
+        i++;
+      }
       continue;
     }
     if (interpDepths.length > 0) {
@@ -3397,7 +3411,6 @@ function r27Strip(text) {
         interpDepths[interpDepths.length - 1]++;
         out.push("{");
         i++;
-        lineStart = false;
         continue;
       }
       if (ch === "}") {
@@ -3405,18 +3418,14 @@ function r27Strip(text) {
           interpDepths[interpDepths.length - 1]--;
           out.push("}");
           i++;
-          lineStart = false;
           continue;
         }
         interpDepths.pop();
-        out.push("}");
-        readString();
-        lineStart = false;
+        readString("}");
         continue;
       }
     }
     out.push(ch);
-    lineStart = ch === "\n";
     i++;
   }
   return out.join("");
@@ -3464,9 +3473,17 @@ function jsonStringifyEqCalls(text) {
       let bl = gl - 1;
       while (bl >= 0 && /\s/.test(code[bl])) bl--;
       if (bl >= 0 && /[A-Za-z0-9_\]\)]/.test(code[bl])) {
+        const sameLineBefore = !code.slice(bl + 1, gl).includes("\n");
         let ws = bl;
         while (ws >= 0 && /[A-Za-z0-9_]/.test(code[ws])) ws--;
-        if (!R27_GROUP_KEYWORDS.has(code.slice(ws + 1, bl + 1))) break;
+        const word = code.slice(ws + 1, bl + 1);
+        if (sameLineBefore) {
+          if (!R27_GROUP_KEYWORDS.has(word)) break;
+        } else if (/^[A-Z]/.test(word)) {
+          let pre = ws;
+          while (pre >= 0 && /\s/.test(code[pre])) pre--;
+          if (pre >= 0 && code[pre] === ".") break;
+        }
       }
       exprStart = gl;
       exprEnd = gr + 1;
@@ -3479,8 +3496,24 @@ function jsonStringifyEqCalls(text) {
       && (l < 2 || (code[l - 2] !== "=" && code[l - 2] !== "!"));
     const rightOp = r + 1 < n && (code.slice(r, r + 2) === "==" || code.slice(r, r + 2) === "!=")
       && (r + 2 >= n || code[r + 2] !== "=");
+    const sameLineRight = !code.slice(exprEnd, r).includes("\n");
+    let dotRight = false;
+    if (code[r] === ".") {
+      if (sameLineRight) {
+        dotRight = true;
+      } else {
+        let nr = r + 1;
+        while (nr < n && /\s/.test(code[nr])) nr++;
+        dotRight = nr < n && /[a-z0-9_]/.test(code[nr]);
+      }
+    }
     const contLeft = l >= 0 && (/[.+\-*/%]/.test(code[l]) || (code[l] === ":" && l >= 1 && code[l - 1] === ":"));
-    const contRight = r < n && (/[.\[(+\-*/%]/.test(code[r]) || (code[r] === ":" && r + 1 < n && code[r + 1] === ":"));
+    const contRight = r < n && (
+      dotRight ||
+      /[+*/%]/.test(code[r]) ||
+      (sameLineRight && /[([\-]/.test(code[r])) ||
+      (code[r] === ":" && r + 1 < n && code[r + 1] === ":")
+    );
     if ((leftOp && !contRight) || (rightOp && !contLeft)) {
       out.push(code.slice(0, start).split("\n").length);
     }
@@ -4749,6 +4782,40 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkJsonStringifyEq(files, read).length === 0, "rule 27: the sources as they stand pass");
     const probe = "packages/sync/src/cc_reply_suggest.pion";
     assert(checkJsonStringifyEq(files, (rel) => rel === probe ? read(rel) + "\nlet _ = base_codec::json_stringify(f(x)) != \"x\"\n" : read(rel)).length === 1, "rule 27: one added json_stringify equality fails");
+    // Lexical edge cases: inline `#|`, interpolation `}` quote scoping, and cross-line `(`, `[`, `-`.
+    assert(jsonStringifyEqCalls('let r = #|json_stringify(a) == b').length === 0, "rule 27: inline raw #| is stripped");
+    const inlineRawInterp = 'let r = #|"\\{\nfn f() {\n  let x = json_stringify(a) == b\n}';
+    assert(!r27Strip(inlineRawInterp).includes('"'), "rule 27: inline raw #| does not leak quote or interpolation state");
+    assert(jsonStringifyEqCalls(inlineRawInterp).join() === "3", "rule 27: code after inline raw #| with quote and \\{ is scanned");
+    assert(!r27Strip('fn f() { let x = 1 }\n').includes('"'), "rule 27: normal block } does not emit quote");
+    const escapedNewline = 'let s = "a\\\nlet x = json_stringify(a) == b';
+    assert(jsonStringifyEqCalls(escapedNewline).join() === "2", "rule 27: escaped newline terminates string literal");
+    const nestedInterp = 'let s = "a\\{match x { A => 1; _ => 2 }}";\nfn g() { let y = json_stringify(a) == b }';
+    assert(r27Strip(nestedInterp).length === nestedInterp.length && r27Strip(nestedInterp) === 'let s = "  {match x { A => 1; _ => 2 }}";\nfn g() { let y = json_stringify(a) == b }', "rule 27: nested interpolation keeps exact length without extra quote");
+    assert(r27Strip(nestedInterp).endsWith("}"), "rule 27: block } after closed interpolation does not emit quote");
+    assert(jsonStringifyEqCalls(nestedInterp).join() === "2", "rule 27: equality after closed interpolation is caught");
+    const ci = '"a\\{x}b\\{y}c"';
+    assert(r27Strip(ci).length === ci.length && r27Strip(ci) === '"  {x}  {y} "', "rule 27: consecutive interpolations keep exact length without extra quotes");
+    const identB = 'let x = "a\\{foo_b\'{\'}"';
+    assert(r27Strip(identB).length === identB.length && r27Strip(identB) === 'let x = "  {foo_b\' \'}"', "rule 27: ident_b char-like token retains foo_b and length");
+    assert(jsonStringifyEqCalls(identB + '\nlet y = json_stringify(a) == b').join() === "2", "rule 27: ident_b char-like token does not corrupt interpolation");
+    assert(jsonStringifyEqCalls('let s = raw + #|b\nbase_codec::json_stringify(j) == s').join() === "2", "rule 27: inline raw #| operand keeps + boundary across newline");
+    assert(jsonStringifyEqCalls('let _ = raw == #|b\nbase_codec::json_stringify(j)').length === 0, "rule 27: inline raw #| operand keeps == boundary across newline");
+    assert(jsonStringifyEqCalls('let _ = raw == \'a\'\nbase_codec::json_stringify(j)').length === 0, "rule 27: char literal operand keeps == boundary across newline");
+    assert(jsonStringifyEqCalls('let c = \'\\\nlet x = json_stringify(a) == b').join() === "2", "rule 27: char literal escaped newline ends on line 1");
+    assert(jsonStringifyEqCalls('let s = raw\n(base_codec::json_stringify(j)) == s').join() === "2", "rule 27: previous-line identifier does not block outer paren unwrapping");
+    assert(jsonStringifyEqCalls('let ok = raw == base_codec::json_stringify(j)\n.Some(ok)').join() === "1", "rule 27: next-line uppercase enum variant .Some does not suppress equality");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify\n(x)').length === 0, "rule 27: newline before ( is not a json_stringify call");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n(foo())').join() === "1", "rule 27: next-line ( does not suppress equality");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n[1, 2]').join() === "1", "rule 27: next-line [ does not suppress equality");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n-1').join() === "1", "rule 27: next-line unary - does not suppress equality");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x) // comment\n(foo())').join() === "1", "rule 27: next-line ( after comment does not suppress equality");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n.length()').length === 0, "rule 27: cross-line method chain still continues");
+    assert(jsonStringifyEqCalls('0 == base_codec::json_stringify(j)\n. length()').length === 0, "rule 27: cross-line dot with space before method still continues");
+    assert(jsonStringifyEqCalls('0 == base_codec::json_stringify(j)\n. // comment\nlength()').length === 0, "rule 27: cross-line dot with comment before method still continues");
+    assert(jsonStringifyEqCalls('.Some\n(base_codec::json_stringify(j)) == expected').length === 0, "rule 27: leading-dot variant with next-line arg keeps parens");
+    assert(jsonStringifyEqCalls('guard (base_codec::json_stringify(j)) == raw else { return false }').join() === "1", "rule 27: guard unwraps outer grouping parens");
+    assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n+ "1"').length === 0, "rule 27: cross-line + still continues");
   }
   console.log("check-structure self-test: ok");
 }

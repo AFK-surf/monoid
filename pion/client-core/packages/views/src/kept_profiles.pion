@@ -451,10 +451,7 @@ fn flush_yield(
   if memo is Some(m) {
     for a in out.keys() {
       if out.get(a) is Some(r) && r.digests.length() > 0 {
-        match m.rows.get(a) {
-          Some((was, was_items, was_ds)) if was == "" && physical_equal(was_items, r.items) && physical_equal(was_ds, r.digests) => ()
-          _ => m.rows.set(a, ("", r.items, r.digests))
-        }
+        m.rows.set(a, ("", r.items, r.digests))
       }
     }
     for a in stations.keys() {
@@ -514,10 +511,7 @@ fn items_made(
       let held_addrs : Array[String] = []
       let cold_addrs : Array[String] = []
       let held_set : Map[String, Bool] = Map::new()
-      let seen_addr : Map[String, Bool] = Map::new()
       for a in addresses {
-        if seen_addr.contains(a) { continue }
-        seen_addr.set(a, true)
         let is_held = match memo {
           Some(m) => match m.rows.get(a) { Some((_, _, ds)) if ds.length() > 0 => true; _ => false }
           None => false
@@ -758,7 +752,7 @@ fn kept_stations_for_profiles(
         sql::SqlResult::Ok(rs) => rs
       }
       ProfilesYieldCursor::{
-        mk, ws, is_ro, briefed, ranged, slim, write_gen: db.write_generation(), phase: 0,
+        mk, ws, briefed, ranged, slim, write_gen: db.write_generation(), phase: 0,
         rows, legacy: [], cold_profiles: Map::new(), whole: Map::new(),
         itemized: Map::new(), rows_texts: Map::new(), allowed_snap: None, im: None,
       }

@@ -8,7 +8,10 @@ import "sqlite_ffi"
 fn qpsg_plan_detail(db : sql::Sql, query : String, params : Array[sql::SqlParam]) -> String {
   let out = [""]
   let _ = cor_ok(db.query_each(query, params, fn(row : sql::SqlRow) -> Bool {
-    out[0] = out[0] + row.col_text(3) + "\n"
+    let detail = row.col_text(3)
+    if detail.length() > 0 {
+      out[0] = out[0] + detail + "\n"
+    }
     true
   }))
   out[0]
@@ -30,7 +33,10 @@ fn qpsg_raw_plan_detail(db : sqlite_ffi::Db, query : String, bind_one : Bool) ->
   while true {
     let rc = stmt.step()
     if rc == sqlite_ffi::SQLITE_ROW {
-      out = out + stmt.column_text(3) + "\n"
+      let detail = stmt.column_text(3)
+      if detail.length() > 0 {
+        out = out + detail + "\n"
+      }
     } else if rc == sqlite_ffi::SQLITE_DONE {
       break
     } else {

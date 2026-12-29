@@ -170,6 +170,15 @@ pub fn MarksMemo::summary_inbox_items(
     fail_index,
     has_chat_fail,
   }
+  if fail_station_count == 0 {
+    for k in dismiss_keys {
+      if k.starts_with("chat:") { probe.chat_only(idx, k) }
+    }
+    for k in snooze_keys {
+      if k.starts_with("chat:") { probe.chat_only(idx, k) }
+    }
+    return out
+  }
   for k in dismiss_keys {
     probe.key(idx, k, true)
   }
