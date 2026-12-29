@@ -58,12 +58,6 @@ fn InboxNotices::rouses(self : InboxNotices, key : String) -> Bool {
   false
 }
 
-// Whether turn `turn` of `key`, not over yet, was handed any, or one was written into it.
-fn InboxNotices::had_by(self : InboxNotices, key : String, turn : String) -> Bool {
-  for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && k.turn == turn { return true } }
-  false
-}
-
 // Later than `key` was last stopped: `at` by the clock, where that is.
 fn InboxNotices::since_stop(self : InboxNotices, key : String, at : Int64) -> Int64 {
   match self.stops.get(key) { Some(s) if at <= s.at => s.at + 1L; _ => at }
