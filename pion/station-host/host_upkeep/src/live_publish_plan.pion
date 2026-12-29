@@ -320,6 +320,7 @@ fn live_build_plan(
       can_seed_step=(legacy.length() == 0 && !init.cat.replayed),
       seed_existing=seed_existing, seed_reused_absent=reused_absent,
       seed_init_pages=init_pages, init_mod_seq=init.mod_seq,
+      has_reused_present=(existing.length() > 0 || step_present.length() > 0),
     )
   }) {
     Ok(s) => s

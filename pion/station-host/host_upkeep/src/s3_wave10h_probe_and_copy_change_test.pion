@@ -472,14 +472,21 @@ test "s3_wave10l2: hot-append live_stale never poisons vp.step with unverified r
   let mut bump_on_log_put = false
   let mut bumped = false
   let mut cas_puts = 0
+  let mut cas_heads = 0
+  let mut big_h_source_reads = 0
   let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(srig.target.bucket, url)
     if method == "PUT" && key.contains("/objects/cas/") { cas_puts += 1 }
+    if (method == "HEAD" || method == "GET") && key.contains("/objects/cas/") { cas_heads += 1 }
     if bump_on_log_put && !bumped && method == "PUT" && key.contains("/objects/log/") {
       bumped = true
       live_ok(catalog_sql(station_store::mark_retire_old_gens_in_tx(srig.db, "w1", 345678L, invalidate_only=true)))
     }
     base_send(method, url, headers, body)
+  }
+  let tracked_sources = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    for h in hs { if h == big_h { big_h_source_reads += 1 } }
+    lpv_sources(paths)(hs)
   }
   let level = lpu_level(srig.target, send)
 
@@ -505,9 +512,12 @@ test "s3_wave10l2: hot-append live_stale never poisons vp.step with unverified r
   // 3) Hot-append sync with prior receipt: local delete watermark advances on log PUT -> Err(live_stale).
   //    Unverified receipt-assumed A must NEVER be seeded into vp.step.present.
   let prior_r = receipts[receipts.length() - 1]
+  cas_puts = 0
+  cas_heads = 0
+  big_h_source_reads = 0
   bump_on_log_put = true
   match live_sync_with(
-    srig.db, srig.root, level, h2, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    srig.db, srig.root, level, h2, srig.stamp(), w8h_backup_fn(srig.target), tracked_sources,
     fn(_) {}, fn(_) {}, Some(prior_r), fn(_) {},
     verified_packs=Some(vp), now_mono_ms=fn() { 1500L },
   ) {
@@ -515,6 +525,8 @@ test "s3_wave10l2: hot-append live_stale never poisons vp.step with unverified r
     Ok(_) => panic("expected live_stale on hot-append log PUT watermark bump")
   }
   bump_on_log_put = false
+  debug_assert(cas_puts == 0 && cas_heads == 0 && big_h_source_reads == 0,
+    "step 3 must stay on hot-append fast path (puts=" + cas_puts.to_string() + " heads=" + cas_heads.to_string() + " src=" + big_h_source_reads.to_string() + ")")
   debug_assert(bumped && !vp.step.present.contains(cas_stored) && !vp.step.present.contains(big_h) && vp.step.pin == "",
     "hot-append live_stale must not poison vp.step with unverified receipt CAS attachment (pin=" + vp.step.pin + ")")
 
@@ -532,6 +544,149 @@ test "s3_wave10l2: hot-append live_stale never poisons vp.step with unverified r
   debug_assert(cas_puts > 0 && objs.contains(cas_path2), "retry must re-upload missing CAS object (cas_puts=" + cas_puts.to_string() + ")")
   let got = live_ok(view2.read(held2, "", big_h)).unwrap_or(Bytes::new(0))
   debug_assert(crypto::sha256_hex(got) == big_h, "restored bytes must match original attachment hash")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  // Verify live_post_head_finish never promotes receipt-assumed unverified hash into proven.
+  let cat_p = srig.open()
+  let view_p = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat_p))
+  let inv_p = LiveInventory::{ present: Map::new(), broken: Map::new() }
+  inv_p.present.set("h-rcpt", true)
+  inv_p.present.set("h-ver", true)
+  let existing_p : Map[String, Bool] = Map::new()
+  existing_p.set("h-rcpt", true)
+  existing_p.set("h-ver", true)
+  let v_cas_p : Map[String, String] = Map::new()
+  v_cas_p.set("h-ver", "p")
+  let plan_p = LivePlan::{
+    ..coa_empty_plan(cat_p, view_p, srig.target),
+    receipt_assumed: true,
+    existing: existing_p,
+    verified_cas: v_cas_p,
+    inv: inv_p,
+  }
+  let stager_p = live_ok(LiveStagedPass::new(view_p))
+  let proven_p : Map[String, Bool] = Map::new()
+  live_post_head_finish(
+    false, None, [], srig.target, "w1", ORIGIN, 0, true, plan_p, inv_p, cat_p,
+    false, false, false, Map::new(), stager_p, proven_p, fn(_) {}, fn(_) {},
+    false, LiveCarry::new(), 0, fn() { 3000L },
+  )
+  debug_assert(!proven_p.contains("h-rcpt") && proven_p.contains("h-ver"),
+    "live_post_head_finish must exclude receipt-assumed hash from proven")
+  srig.close()
+}
+
+test "s3_wave10l2: shared pack 404 on hit:partial forces cold replan and repairs both members" (w : World) {
+  station_sys::set_world(w)
+  let srig = W8hRig::new("w10l2-shared-pack-p1")
+  lpv_write_config(srig)
+  let b0 = srig.write_batch(1L, 1L, "w10l2-sp-b0", 128)
+  let b1 = srig.write_batch(2L, 2L, "w10l2-sp-b1", 128)
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  let a_h = lpv_add_file(srig, "w10l2-sp-a", 512, files, paths, hashes)
+  let a_route = catalog_route("c:" + a_h).slice(0, 2)
+  let mut b_h = ""
+  for i in 0..<64 {
+    let bytes = w8h_bytes("w10l2-sp-b-" + i.to_string(), 512)
+    let cand = crypto::sha256_hex(bytes)
+    if cand != a_h && catalog_route("c:" + cand).slice(0, 2) != a_route {
+      let p = srig.root + "/" + cand
+      debug_assert(station_sys::write_file_atomic(p, bytes), "write b")
+      files.set(cand, bytes.length().to_int64())
+      paths.set(cand, p)
+      hashes.push(cand)
+      b_h = cand
+      break
+    }
+  }
+  debug_assert(b_h != "", "picked B in a different route prefix from A")
+  let h1 = test_head(1L, [b0], files.copy())
+  let h2 = test_head(2L, [b0, b1], files.copy())
+
+  let vp = LiveVerifiedPacks::new()
+  let base_send = srig.bucket.send(srig.target.bucket)
+  let mut bump_on_log_put = false
+  let mut bumped = false
+  let mut bundle_puts = 0
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(srig.target.bucket, url)
+    if method == "PUT" && key.contains("/objects/bundle/") { bundle_puts += 1 }
+    if bump_on_log_put && !bumped && method == "PUT" && key.contains("/objects/log/") {
+      bumped = true
+      live_ok(catalog_sql(station_store::mark_retire_old_gens_in_tx(srig.db, "w1", 456789L, invalidate_only=true)))
+    }
+    base_send(method, url, headers, body)
+  }
+  let level = lpu_level(srig.target, send)
+
+  // 1) Initial sync packs A and B into one shared bundle pack P.
+  debug_assert(lpv_ok(live_sync_with(
+    srig.db, srig.root, level, h1, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    fn(_) {}, fn(_) {}, None, fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L },
+  )) == 0, "seed h1 with shared pack")
+  let (_, held1) = srig.held()
+  let a_stored = held1.meta[a_h].stored_sha256
+  let b_stored = held1.meta[b_h].stored_sha256
+  let cat_split = srig.open()
+  let orig = live_ok(cat_split.page(""))
+  match cat_split.pages.get("") { Some(id) => cat_split.retired.set(cat_split.path(id), true); None => () }
+  cat_split.remove_page("")
+  cat_split.loaded.clear()
+  let a_rows : Map[String, String] = Map::new()
+  let b_rows : Map[String, String] = Map::new()
+  for k in orig.keys() {
+    if catalog_family(k) == "A" { a_rows.set(k, orig[k]) } else { b_rows.set(k, orig[k]) }
+  }
+  if a_rows.length() > 0 { lcs_split_b_rows(cat_split, "A", a_rows) }
+  w10c_split_b_hetero(cat_split, b_rows)
+  cat_split.root_dirty = true
+  live_ok(cat_split.commit([], 1700000000000L))
+  let cat_check = srig.open()
+  let a_loc = live_ok(cat_check.get("b:s:" + a_stored)).unwrap_or("")
+  let b_loc = live_ok(cat_check.get("b:s:" + b_stored)).unwrap_or("")
+  let pack_hash = live_ok(live_bundle_pack(a_loc))
+  debug_assert(a_loc == b_loc && cat_check.bucket("b:s:" + a_stored) != cat_check.bucket("b:s:" + b_stored),
+    "A and B share pack P across distinct b: leaves")
+  let pack_path = cat_check.base + "/objects/bundle/" + pack_hash + ".enc"
+  let objs = srig.bucket.objects_in(srig.target.bucket)
+  debug_assert(objs.contains(pack_path), "shared pack P exists")
+
+  // 2) Cold scan verifies P and populates vp.step, then log PUT triggers non-replay live_stale (retaining vp.step).
+  bump_on_log_put = true
+  match live_sync_with(
+    srig.db, srig.root, level, h2, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    fn(_) {}, fn(_) {}, None, fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1500L },
+  ) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "expected live_stale, got " + f.reason + ": " + f.why)
+    Ok(_) => panic("expected live_stale on log PUT")
+  }
+  bump_on_log_put = false
+  debug_assert(vp.step.pin != "" && vp.step.present.contains(a_stored) && vp.step.present.contains(b_stored),
+    "vp.step retained both A and B after non-replay live_stale")
+
+  // 3) Delete pack P and rotate ONLY B's b: leaf (A's leaf unchanged, no sweep, no replay).
+  let _ = objs.remove(pack_path)
+  let b_bucket = cat_check.bucket("b:s:" + b_stored)
+  let _ = w10f_commit_marker_in_bucket(srig.target, base_send, cat_check, b_bucket, "w10l2-rot-b", 1700000006000L)
+
+  // 4) Retry hits hit:partial, detects P 404 on B, forces cold replan (PlanRetry(true)), repairs BOTH A and B.
+  bundle_puts = 0
+  let ss = S3StepStats::new()
+  debug_assert(lpv_ok(live_sync_with(
+    srig.db, srig.root, level, h2, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    fn(_) {}, fn(_) {}, None, fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 2000L }, step_stats=Some(ss),
+  )) == 0, "retry repairs shared pack")
+  debug_assert(ss.commit_retries >= 1 && bundle_puts >= 1,
+    "expected cold replan and bundle re-upload (retries=" + ss.commit_retries.to_string() + " puts=" + bundle_puts.to_string() + ")")
+  let (view2, held2) = srig.held()
+  let got_a = live_ok(view2.read(held2, "", a_h)).unwrap_or(Bytes::new(0))
+  let got_b = live_ok(view2.read(held2, "", b_h)).unwrap_or(Bytes::new(0))
+  debug_assert(crypto::sha256_hex(got_a) == a_h && crypto::sha256_hex(got_b) == b_h,
+    "both A and B must restore with exact original bytes")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   srig.close()
 }

@@ -269,27 +269,40 @@ test "s3_wave10g: mid-loop allow_inv_yield caches only verified pack and fails c
   let init2 = w10f_init(level, cat2)
   let ss2 = S3StepStats::new()
   track_step2 = true
-  let plan2 = match live_ok(live_build_plan(
+  match live_ok(live_build_plan(
     level, head, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
     None, "", Map::new(), 0, init2, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2000L },
     step_stats=Some(ss2), allow_inv_yield=true,
   )) {
-    Planned(p) => p
-    PlanRetry(_) => panic("step 2 unexpected PlanRetry")
+    PlanRetry(true) => ()
+    other => panic("step 2 expected PlanRetry(true) fail-closed on missing pack, got " + (match other { Planned(_) => "Planned"; PlanRetry(false) => "PlanRetry(false)"; PlanRetry(true) => "PlanRetry(true)" }))
   }
   let expected_reused = cas_files.length() + first_hs.length()
   debug_assert(ss2.step_reuse == "hit", "step 2 expected hit, got " + ss2.step_reuse)
   debug_assert(ss2.step_reused == expected_reused, "step 2 expected step_reused=" + expected_reused.to_string() + ", got " + ss2.step_reused.to_string())
   debug_assert(ss2.step_reread == second_hs.length(), "step 2 expected step_reread=" + second_hs.length().to_string() + ", got " + ss2.step_reread.to_string())
-  debug_assert(plan2.inv.present.contains(first_hs[0]) && plan2.inv.present.contains(cas_h), "pack 1 and CAS reused")
-  for h in second_hs {
-    debug_assert(plan2.inv.broken.contains(h) && !plan2.inv.present.contains(h), "deleted unverified pack 2 must be detected as broken")
-  }
   let first_gets = if first_is_p1 { p1_gets } else { p2_gets }
   let second_gets = if first_is_p1 { p2_gets } else { p1_gets }
   debug_assert(first_gets == 0 && abs_gets == 0 && second_gets >= 1,
     "expected 0 GETs for pack 1/absent and >=1 GET for pack 2, got first=" + first_gets.to_string() +
     " abs=" + abs_gets.to_string() + " second=" + second_gets.to_string())
+  // Cold replan (PlanRetry(true) clears vp) detects deleted pack 2 as broken while keeping pack 1 and CAS present.
+  vp.clear()
+  let cat2r = w10d_open_pinned(level.client, pin_box)
+  cat2r.loaded_limit = LIVE_LOADED_LIMIT
+  cat2r.ensure_warm_loaded_capacity()
+  let plan2 = match live_ok(live_build_plan(
+    level, head, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, w10f_init(level, cat2r), LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2000L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("cold replan unexpected PlanRetry")
+  }
+  debug_assert(plan2.inv.present.contains(first_hs[0]) && plan2.inv.present.contains(cas_h), "pack 1 and CAS verified on cold replan")
+  for h in second_hs {
+    debug_assert(plan2.inv.broken.contains(h) && !plan2.inv.present.contains(h), "deleted unverified pack 2 must be detected as broken")
+  }
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
 }
@@ -440,19 +453,32 @@ test "s3_wave10g: hit:partial handles small bundle compaction and live_step_pres
   let init1 = w10f_init(level, cat1)
   let ss2 = S3StepStats::new()
   track_step2 = true
-  let plan1 = match live_ok(live_build_plan(
+  match live_ok(live_build_plan(
     level, head, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
     None, "", Map::new(), 0, init1, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2000L },
     step_stats=Some(ss2), allow_inv_yield=false,
   )) {
-    Planned(p) => p
-    PlanRetry(_) => panic("step 2 unexpected PlanRetry")
+    PlanRetry(true) => ()
+    other => panic("step 2 expected PlanRetry(true) fail-closed on missing compacted pack, got " + (match other { Planned(_) => "Planned"; PlanRetry(false) => "PlanRetry(false)"; PlanRetry(true) => "PlanRetry(true)" }))
   }
   debug_assert(ss2.step_reuse == "hit:partial", "expected hit:partial, got " + ss2.step_reuse)
   debug_assert(ss2.step_reread >= 1 && ss2.step_reused >= 1,
     "expected step_reread>=1 and step_reused>=1, got reread=" + ss2.step_reread.to_string() + " reused=" + ss2.step_reused.to_string())
   debug_assert(s1_gets >= 1 && s2_gets == 0, "expected b_s1 reread and 0 GETs on b_s2, got s1=" + s1_gets.to_string() + " s2=" + s2_gets.to_string())
-  debug_assert(plan1.inv.broken.contains(s1) && plan1.inv.present.contains(s2), "broken s1 detected while s2 reused")
+  // Cold replan (PlanRetry(true) clears vp) confirms broken s1 and intact s2.
+  vp.clear()
+  let cat1r = w10d_open_pinned(level.client, pin_box)
+  cat1r.loaded_limit = LIVE_LOADED_LIMIT
+  cat1r.ensure_warm_loaded_capacity()
+  let plan1 = match live_ok(live_build_plan(
+    level, head, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, w10f_init(level, cat1r), LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2000L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("cold replan unexpected PlanRetry")
+  }
+  debug_assert(plan1.inv.broken.contains(s1) && plan1.inv.present.contains(s2), "broken s1 detected and s2 verified on cold replan")
   let logs : Array[String] = []
   s3_log_stepped(fn(line) { logs.push(line) }, target.id, 1, 50L, stats=Some(ss2))
   debug_assert(logs.length() == 1 && logs[0].contains(" step_reuse=hit:partial step_reused=" + ss2.step_reused.to_string() + " step_reread=" + ss2.step_reread.to_string()),

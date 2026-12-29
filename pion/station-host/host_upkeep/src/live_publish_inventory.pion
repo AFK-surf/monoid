@@ -238,7 +238,7 @@ fn live_inventory_verified(
   step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
   can_seed_step : Bool = false, seed_existing : Map[String, Bool] = Map::new(),
   seed_reused_absent : Array[String] = [], seed_init_pages : Map[String, String] = Map::new(),
-  init_mod_seq : Int = -1,
+  init_mod_seq : Int = -1, has_reused_present : Bool = false,
 ) -> Result[LiveInvState, String] {
   let saved_limit = snap.cat.loaded_limit
   snap.cat.loaded_limit = LIVE_INVENTORY_LOADED_LIMIT
@@ -259,7 +259,7 @@ fn live_inventory_verified(
     step_stats=step_stats, allow_inv_yield=allow_inv_yield,
     can_seed_step=can_seed_step, seed_existing=seed_existing,
     seed_reused_absent=seed_reused_absent, seed_init_pages=seed_init_pages,
-    init_mod_seq=init_mod_seq,
+    init_mod_seq=init_mod_seq, has_reused_present=has_reused_present,
   )
   snap.cat.loaded_limit = saved_limit
   snap.cat.ensure_warm_loaded_capacity()
@@ -272,7 +272,7 @@ fn live_inventory_verified_inner(
   step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
   can_seed_step : Bool = false, seed_existing : Map[String, Bool] = Map::new(),
   seed_reused_absent : Array[String] = [], seed_init_pages : Map[String, String] = Map::new(),
-  init_mod_seq : Int = -1,
+  init_mod_seq : Int = -1, has_reused_present : Bool = false,
 ) -> Result[LiveInvState, String] {
   let st = LiveInvState::new()
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
@@ -376,6 +376,10 @@ fn live_inventory_verified_inner(
     }
   }
   distinct_packs.clear(); packs.clear(); raw_loc_groups.clear()
+  if (has_reused_present || seed_existing.length() > 0) &&
+  (st.confirmed_broken_locators.length() > 0 || st.confirmed_broken_paths.length() > 0) {
+    return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL)
+  }
   let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
   let inv_yield_at_ms = now_mono_ms() + yield_ms
   for locator in groups.keys() {
@@ -401,6 +405,10 @@ fn live_inventory_verified_inner(
         if snap.has_changed() { snap.refresh()? }
         for hash in hashes { live_recheck_entry(snap, hash, st, verified_packs=verified_packs)? }
         last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+        if (has_reused_present || seed_existing.length() > 0) &&
+        (st.confirmed_broken_locators.length() > 0 || st.confirmed_broken_paths.length() > 0) {
+          return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL)
+        }
       }
       Err(e) => return Err(e)
     }
