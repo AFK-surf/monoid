@@ -92,12 +92,11 @@ test "handoff_keeper: how a move that a restart cut short stands is told by whos
     ("routing", ["c"], done, began, "went: abort"),
     ("routing", ["c", "c"], done, ok, "aborted: abort"),
     ("routing", ["c"], done, offline, "left: abort"),
-    // (no switch was asked for yet: that station's word will do as well)
+    // (no switch was asked for yet: a new keeper of theirs may have them there all the same)
     ("preparing", ["a", "a"], done, offline, "aborted"),
     ("preparing", ["b", "b"], done, offline, "went"),
-    ("preparing", ["?"], done, ok, "aborted: abort"),
-    ("preparing", ["a", "?"], done, began, "went: abort"),
-    ("preparing", ["?"], done, offline, "left: abort"),
+    ("preparing", ["c"], done, ok, "aborted: abort"),
+    ("preparing", ["?"], done, ok, "left"),
     // (its session is let go of here: it only goes forward)
     ("activating", ["?"], done, ok, "completed: activate"),
     ("activating", ["a"], done, ok, "completed: activate"),
@@ -315,8 +314,9 @@ test "handoff_keeper: a move that a restart cut short is settled by who keeps it
 
 test "handoff_keeper: a move of threads that the other station did not answer is called off at once, and nothing of it is taken there any more" (w : World) {
   station_sys::set_world(w)
-  // (nor what is no answer. So it is where its record here cannot say that its threads go: none of them does)
-  for how in ["no answer", "no session", "not kept"] {
+  // (nor what is no answer. So it is where its record here cannot say that its threads go: none of them does. "no keeper": theirs is silent
+  // since, and st2 lets go as it is asked)
+  for how in ["no answer", "no keeper", "no session", "not kept"] {
     let m = hg_move("off")
     let record = handoff_out_path(m.dir, "s-1")
     let owner = hs_owner(m.dir)
@@ -330,17 +330,17 @@ test "handoff_keeper: a move of threads that the other station did not answer is
         if field(req, "method") != HANDOFF_PREPARE { return there }
         asked.push(req)
         match how {
-          "no answer" => Err("peer request timed out; execution may have happened")
+          "no answer" | "no keeper" => Err("peer request timed out; execution may have happened")
           "no session" => Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
           _ => { debug_assert(station_sys::unlink(record) && station_sys::mkdir_p(record + "/in-the-way"), "it cannot be written"); there }
         }
       },
       fn(_, _, _, _, _) { panic("no thread goes") },
-      read_fn=Some(m.routes().read),
+      read_fn=Some(fn(ch : String, ts : String) -> Result[String, String] { if how == "no keeper" && asked.length() > 0 { Err("no answer") } else { (m.routes().read)(ch, ts) } }),
     )
     if how == "not kept" { let _ = (station_jobs::sys_fs().remove_dir_all)(record) }
     let what = how + ", " + out.error
-    debug_assert(hg_has(m.st2.db) == "ws1: nothing" && asked.length() == 1, what + ": it came there: " + hg_has(m.st2.db))
+    debug_assert(hg_has(m.st2.db) == (if how == "no keeper" { "none: nothing" } else { "ws1: nothing" }) && asked.length() == 1, what + ": it came there: " + hg_has(m.st2.db))
     // (no turn begins here with what waits)
     host_runtime::cancel(owner.stop)
     scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, m.store.db, owner, m.dir, None, out) })
@@ -364,15 +364,16 @@ test "handoff_keeper: a move of threads that the other station did not answer is
 
 test "handoff_keeper: a move whose first step was not answered is held till its threads are said to be this station's, and goes on if they are not" (w : World) {
   station_sys::set_world(w)
-  // (whose they are said to be then, what comes of the move once there is a keeper to ask again, and what each station has. This station and
-  // their keeper lost the network together: a person may give the connect to another one, which hears who has its threads from st2 alone)
+  // (who is heard then, whose they are said to be later, what comes of the move, and what each station has. This station and their keeper lost
+  // the network together: a person may give the connect to another one, which hears who has its threads from st2 alone)
   for row in [
-    ("no answer", "st1", "aborted, then called off; ws1: 2", "none: nothing"),
-    ("no answer", "st2", "went, then completed; handed:ws1: nothing", "ws1: 1 2"),
-    ("st2", "st2", "went, then completed; handed:ws1: nothing", "ws1: 1 2"),
+    ("nobody", "st1", "aborted, then called off; ws1: 2", "none: nothing"),
+    ("nobody", "st2", "went, then completed; handed:ws1: nothing", "ws1: 1 2"),
+    ("their keeper", "st2", "went, then completed; handed:ws1: nothing", "ws1: 1 2"),
+    ("st2, which began", "st2", "went, then completed; handed:ws1: nothing", "ws1: 1 2"),
   ] {
-    let (at_once, whose, here, there) = row
-    let what = at_once + ", then " + whose
+    let (heard, whose, here, there) = row
+    let what = heard + ", then " + whose
     let m = hg_move("unsaid")
     let owner = hs_owner(m.dir)
     let engine = r2_test_engine(m.dir, owner.events)
@@ -381,19 +382,27 @@ test "handoff_keeper: a move whose first step was not answered is held till its 
     let out = execute_cross_station_handoff_with(
       m.job(w, owner),
       fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        if lost { return if heard == "st2, which began" { Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("active", base_codec::json_bool(true))])) } else { Err("station is offline") } }
         let said = m.asked(w, req)
         if field(req, "method") != HANDOFF_PREPARE { return said }
         lost = true
         Err("peer request timed out; execution may have happened")
       },
       fn(_, _, _, _, _) { panic("no thread goes") },
-      read_fn=Some(fn(ch : String, ts : String) -> Result[String, String] { if !lost { (m.routes().read)(ch, ts) } else if at_once == "st2" { Ok(at_once) } else { Err(at_once) } }),
+      read_fn=Some(fn(ch : String, ts : String) -> Result[String, String] { if !lost { (m.routes().read)(ch, ts) } else if heard == "their keeper" { Ok("st2") } else { Err("no answer") } }),
     )
     // (no turn begins here with what waits)
     host_runtime::cancel(owner.stop)
     scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, m.store.db, owner, m.dir, None, out) })
     debug_assert(hk_next_job(owner) is None && moving_here(owner, "s-1") && owner.failover.handoff_recover_next_mono > 0L, what + ": held, and looked at again: " + out.error)
-    debug_assert(hg_has(m.store.db) == "ws1: 2" && hg_has(m.st2.db) == "ws1: nothing", what + ": here " + hg_has(m.store.db) + "; there " + hg_has(m.st2.db))
+    // (st2 answers again before their keeper does)
+    let silent = HandoffRoutes::{ ..m.routes(), read: fn(_ : String, _ : String) -> Result[String, String] { Err("no answer") } }
+    let early = csh_found(handoff_recover_outgoing_core(
+      "st1", ImmArray::from_array([base_codec::json_stringify(m.rec())]),
+      fn(_ : base_codec::Json) -> Result[HandoffRoutes, String] { Ok(silent) },
+      fn(_ : String, _ : String, req : base_codec::Json) -> Result[base_codec::Json, String] { m.asked(w, req) },
+    ))
+    debug_assert(early == "1 left" && hg_has(m.store.db) == "ws1: 2" && hg_has(m.st2.db) == "ws1: nothing", what + ": " + early + "; here " + hg_has(m.store.db) + "; there " + hg_has(m.st2.db))
     if whose == "st2" {
       // (what was staged there begins)
       for ts in ["om_1", "om_2"] { m.at.set(ts, "st2") }

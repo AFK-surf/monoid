@@ -615,11 +615,15 @@ fn execute_cross_station_handoff_with(
       Err(e) => {
         last_err = e
         // (what was asked may have come there all the same: no other station is asked, and the chat goes on here once its threads are said to
-        // be this station's still. A new keeper of theirs may have heard who has them from that station alone)
+        // be this station's still. Their keeper said it as this move began: where it is silent since, that station's word will do, asked once)
         let cancelled = host_runtime::cancelled(job.stop)
         if cancelled || may_have_run_handoff_error(e) {
           let err = "handoff to " + to_id + (if cancelled { " cancelled: " } else { " uncertain: " }) + e
-          let ours = handoff_threads_stand(job.here, to_id, threads_json, routes) is HandoffStand::Here
+          let ours = match handoff_threads_stand(job.here, to_id, threads_json, routes) {
+            Here => true
+            Untold if !cancelled => ask_fn(to_id, handoff_abort_request(job.ws, handoff_id, "")) is Ok(said) && !(prop(said, "active") is Bool(true))
+            _ => false
+          }
           return if ours { called_off(err, "target_unreachable", to_id) } else { fail_why(err, true, "target_unreachable") }
         }
         if is_handoff_transport_unreachable(e) { contact_failed = contact_failed + 1 }

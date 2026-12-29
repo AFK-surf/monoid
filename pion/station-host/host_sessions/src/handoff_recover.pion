@@ -155,8 +155,9 @@ fn handoff_recover_threads(
     return match handoff_threads_stand(here, to, threads, routes) {
       There => HandoffFound::Went
       Here => HandoffFound::Aborted
-      Untold if field(rec, "state") != "preparing" => HandoffFound::Left
-      Elsewhere | Untold => match ask_fn(field(rec, "workspace"), to, handoff_abort_request(field(rec, "workspace"), field(rec, "handoffId"), "")) {
+      // (a new keeper of theirs may have heard who has them from that station alone, which keeps what it has till theirs answers)
+      Untold => HandoffFound::Left
+      Elsewhere => match ask_fn(field(rec, "workspace"), to, handoff_abort_request(field(rec, "workspace"), field(rec, "handoffId"), "")) {
         Ok(said) => if prop(said, "active") is Bool(true) { HandoffFound::Went } else { HandoffFound::Aborted }
         Err(_) => HandoffFound::Left
       }
