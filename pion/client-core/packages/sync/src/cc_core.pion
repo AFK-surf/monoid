@@ -636,6 +636,7 @@ pub struct ClientCore {
   spent_us : Map[String, Int64]
   /// Cumulative per-part statements asked of the account's database (`spent_end`), beside `spent_us`.
   spent_sql : Map[String, Int64]
+  spent_extra : Map[String, Int64]
   /// The Markdown's µs within the parts of a chat's projection (`spent_end`).
   mut md_in_parts_us : Int64
   /// Each station's overview parts as read last, by station and part, their text and what it parses to
@@ -1112,6 +1113,7 @@ pub fn ClientCore::new(
     job_chats_memo: JobChatsMemo::new(),
     spent_us: Map::new(),
     spent_sql: Map::new(),
+    spent_extra: Map::new(),
     md_in_parts_us: 0L,
     overview_parts: Map::new(),
     overview_parts_order: [],
