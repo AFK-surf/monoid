@@ -546,37 +546,99 @@ fn smd_parse_markdown_link(s : String, raw : Bytes, at : Int, style : SlackInlin
     return None
   }
   let mut u = close_bracket + 2
-  let mut parens = 0
-  let mut close_paren = -1
-  while u < n {
-    let c = raw[u].to_int() & 0xFF
-    if c == 92 {
-      u = u + 2
-      continue
-    }
-    if c == 40 {
-      parens = parens + 1
-    } else if c == 41 {
-      if parens == 0 {
-        close_paren = u
-        break
-      }
-      parens = parens - 1
-    } else if is_ascii_ws(c) {
-      break
-    }
+  while u < n && is_ascii_ws(raw[u].to_int() & 0xFF) {
     u = u + 1
   }
-  if close_paren < 0 {
+  if u >= n {
     return None
   }
-  let mut url = station_common::trim_ascii(station_common::slice_bytes_str((s).to_bytes(), close_bracket + 2, close_paren))
-  if station_common::str_has_prefix(url, "<") && station_common::str_has_suffix(url, ">") && url.to_bytes().length() >= 2 {
-    url = station_common::slice_bytes_str((url).to_bytes(), 1, url.to_bytes().length() - 1)
+  let url_start = if (raw[u].to_int() & 0xFF) == 60 { u + 1 } else { u }
+  let mut url_end = -1
+  if (raw[u].to_int() & 0xFF) == 60 {
+    u = u + 1
+    while u < n {
+      let c = raw[u].to_int() & 0xFF
+      if c == 92 && u + 1 < n {
+        u = u + 2
+        continue
+      }
+      if c == 62 {
+        url_end = u
+        u = u + 1
+        break
+      }
+      if c == 60 || c == 10 || c == 13 {
+        return None
+      }
+      u = u + 1
+    }
+    if url_end < 0 {
+      return None
+    }
+  } else {
+    let mut parens = 0
+    while u < n {
+      let c = raw[u].to_int() & 0xFF
+      if c == 92 && u + 1 < n {
+        u = u + 2
+        continue
+      }
+      if c == 40 {
+        parens = parens + 1
+      } else if c == 41 {
+        if parens == 0 {
+          break
+        }
+        parens = parens - 1
+      } else if is_ascii_ws(c) {
+        break
+      }
+      u = u + 1
+    }
+    if parens != 0 || u <= url_start {
+      return None
+    }
+    url_end = u
   }
-  if !smd_is_allowed_url(url) {
+  let after_url = u
+  while u < n && is_ascii_ws(raw[u].to_int() & 0xFF) {
+    u = u + 1
+  }
+  if u < n && u > after_url {
+    let q = raw[u].to_int() & 0xFF
+    if q == 34 || q == 39 || q == 40 {
+      let close_q = if q == 40 { 41 } else { q }
+      u = u + 1
+      let mut closed = false
+      while u < n {
+        let c = raw[u].to_int() & 0xFF
+        if c == 92 && u + 1 < n {
+          u = u + 2
+          continue
+        }
+        if c == close_q {
+          u = u + 1
+          closed = true
+          break
+        }
+        if q == 40 && c == 40 {
+          return None
+        }
+        u = u + 1
+      }
+      if !closed {
+        return None
+      }
+      while u < n && is_ascii_ws(raw[u].to_int() & 0xFF) {
+        u = u + 1
+      }
+    }
+  }
+  if u >= n || (raw[u].to_int() & 0xFF) != 41 {
     return None
   }
+  let close_paren = u
+  let mut url = station_common::slice_bytes_str(raw, url_start, url_end)
   // Slack's rich text takes a URL, so undo Markdown escapes of ASCII punctuation.
   if station_common::str_contains(url, "\\") {
     let bytes = url.to_bytes()
@@ -593,6 +655,9 @@ fn smd_parse_markdown_link(s : String, raw : Bytes, at : Int, style : SlackInlin
       pos = pos + 1
     }
     url = dest.to_string()
+  }
+  if !smd_is_allowed_url(url) {
+    return None
   }
   let mut label = station_common::slice_bytes_str((s).to_bytes(), at + 1, close_bracket)
   let mut lbold = style.bold
@@ -626,6 +691,106 @@ fn smd_parse_markdown_link(s : String, raw : Bytes, at : Int, style : SlackInlin
     fields.push(("text", base_codec::json_str(label)))
   }
   Some((smd_with_style_fields(fields, lst), close_paren + 1))
+}
+
+fn smd_match_ascii_ci(raw : Bytes, at : Int, lower_prefix : Bytes) -> Bool {
+  let plen = lower_prefix.length()
+  if at + plen > raw.length() {
+    return false
+  }
+  for k in 0..<plen {
+    let mut b = raw[at + k].to_int() & 0xFF
+    if b >= 65 && b <= 90 {
+      b = b + 32
+    }
+    if b != (lower_prefix[k].to_int() & 0xFF) {
+      return false
+    }
+  }
+  true
+}
+
+fn smd_bare_url_scheme_len(raw : Bytes, at : Int) -> Int {
+  if smd_match_ascii_ci(raw, at, "https://".to_bytes()) {
+    return 8
+  }
+  if smd_match_ascii_ci(raw, at, "http://".to_bytes()) {
+    return 7
+  }
+  if smd_match_ascii_ci(raw, at, "slack://".to_bytes()) {
+    return 8
+  }
+  0
+}
+
+fn smd_has_unmatched_close(raw : Bytes, start : Int, end : Int, open_b : Int, close_b : Int) -> Bool {
+  let mut opens = 0
+  let mut closes = 0
+  for k in start..<end {
+    let b = raw[k].to_int() & 0xFF
+    if b == open_b {
+      opens = opens + 1
+    } else if b == close_b {
+      closes = closes + 1
+    }
+  }
+  closes > opens
+}
+
+fn smd_parse_bare_url(raw : Bytes, at : Int, style : SlackInlineStyle) -> Option[(base_codec::Json, Int)] {
+  if at > 0 {
+    let prev = raw[at - 1].to_int() & 0xFF
+    if station_common::is_ascii_alnum(prev) || prev == 95 {
+      return None
+    }
+  }
+  let scheme_len = smd_bare_url_scheme_len(raw, at)
+  if scheme_len == 0 {
+    return None
+  }
+  let n = raw.length()
+  let host_start = at + scheme_len
+  if host_start >= n {
+    return None
+  }
+  let mut end = host_start
+  while end < n {
+    let b = raw[end].to_int() & 0xFF
+    if b <= 32 || b >= 127 || b == 60 || b == 62 || b == 34 || b == 96 {
+      break
+    }
+    end = end + 1
+  }
+  while end > host_start {
+    let last = raw[end - 1].to_int() & 0xFF
+    if last == 46 || last == 44 || last == 58 || last == 59 || last == 33 || last == 63 || last == 39 || last == 42 || last == 126 || last == 95 {
+      end = end - 1
+    } else if last == 41 && smd_has_unmatched_close(raw, at, end, 40, 41) {
+      end = end - 1
+    } else if last == 93 && smd_has_unmatched_close(raw, at, end, 91, 93) {
+      end = end - 1
+    } else if last == 125 && smd_has_unmatched_close(raw, at, end, 123, 125) {
+      end = end - 1
+    } else {
+      break
+    }
+  }
+  if end <= host_start {
+    return None
+  }
+  let first_host = raw[host_start].to_int() & 0xFF
+  if first_host == 47 || first_host == 63 || first_host == 35 || first_host == 41 || first_host == 93 || first_host == 125 {
+    return None
+  }
+  let url = station_common::slice_bytes_str(raw, at, end)
+  if !smd_is_allowed_url(url) {
+    return None
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("type", base_codec::json_str("link")),
+    ("url", base_codec::json_str(url)),
+  ]
+  Some((smd_with_style_fields(fields, style), end))
 }
 
 fn smd_find_closing_delim(raw : Bytes, from : Int, ch : Int, dlen : Int, word_boundary : Bool) -> Int {
@@ -726,6 +891,17 @@ fn smd_parse_inline_into(s : String, style : SlackInlineStyle, elems : Array[Sla
 
     if c == 91 {
       match smd_parse_markdown_link(s, raw, i, style) {
+        Some((node, next)) => {
+          smd_push_node(elems, node)
+          i = next
+          continue
+        }
+        None => ()
+      }
+    }
+
+    if c == 104 || c == 72 || c == 115 || c == 83 {
+      match smd_parse_bare_url(raw, i, style) {
         Some((node, next)) => {
           smd_push_node(elems, node)
           i = next

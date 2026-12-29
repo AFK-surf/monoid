@@ -3,8 +3,8 @@ import "sfbase"
 import "sfreplay"
 import "ui"
 
-// 33-settings-appearance (e2e/traces/settings-appearance.trace): settings from Home's gear; 外观 → 浅色, then 深色: the
-// app drawn so at once, and the core keeps it on the device (prefs.set appearance, light then dark).
+// 33-settings-appearance (e2e/traces/settings-appearance.trace): settings from Home's gear; 外观 → 默认, then 深色: the
+// app drawn so at once, and the core keeps it on the device (prefs.set commaTheme, default then dark under Comma look).
 
 ///|
 test "33-settings-appearance" {
@@ -16,13 +16,13 @@ test "33-settings-appearance" {
     f.tap("icon:settings", loc="src/sfreplay/flows/settings_appearance_test.mbt:9:5-9:27@stillfail")
     f.run_for(ui::move_most_ms)
     f.see("=设置", loc="src/sfreplay/flows/settings_appearance_test.mbt:11:5-11:17@stillfail")
-    // (此设备's rows under the fold: what the page holds scrolled to them, the wheel over the window's middle)
-    f.wheel(800.0)
+    // (此设备's rows are already on screen at the top of 个人 after vault moved into 跟随账号; keep scroll gentle so 外观 stays in view)
+    f.wheel(200.0)
     f.see("外观", loc="src/sfreplay/flows/settings_appearance_test.mbt:14:5-14:16@stillfail")
     f.tap("外观", loc="src/sfreplay/flows/settings_appearance_test.mbt:15:5-15:16@stillfail")
     f.run_for(ui::move_most_ms)
     f.see("跟随系统", loc="src/sfreplay/flows/settings_appearance_test.mbt:17:5-17:18@stillfail")
-    f.tap("=浅色", loc="src/sfreplay/flows/settings_appearance_test.mbt:18:5-18:17@stillfail")
+    f.tap("=默认", top=true, loc="src/sfreplay/flows/settings_appearance_test.mbt:18:5-18:17@stillfail")
     f.check(!sf::theme().dark, "the theme light before 深色")
     f.tap("=深色", loc="src/sfreplay/flows/settings_appearance_test.mbt:20:5-20:17@stillfail")
     f.check(sf::theme().dark, "the theme dark after 深色")

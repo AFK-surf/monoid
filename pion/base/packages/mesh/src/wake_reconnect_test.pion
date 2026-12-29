@@ -12,7 +12,9 @@ fn wrc_must(cond : Bool, msg : String) -> Unit {
 }
 
 /// Every `iroh.networkChange` the client's shell is told, as `<endpoint> <reconnectRelays>`, over whatever shell the
-/// client had (the blackholed relay's status kept).
+/// client had (the blackholed relay's status kept), with beside each reconnect one more, `<endpoint> spares` where it
+/// leaves the relays dialled since the wake alone and `<endpoint> all` where it does not, and `<endpoint> noted` for each
+/// `iroh.noteWake`.
 fn wrc_tap(net : SimNet) -> Array[String] {
   let changes : Array[String] = []
   let under = net.shells[0]
@@ -20,7 +22,17 @@ fn wrc_tap(net : SimNet) -> Array[String] {
     net.rt,
     fn(id, op, args, bytes) {
       if op == "iroh.networkChange" {
-        changes.push(sim_handle_id(args).to_string() + " " + json_get_bool(args, "reconnectRelays").unwrap_or(false).to_string())
+        let ep = sim_handle_id(args).to_string()
+        let reconnect = json_get_bool(args, "reconnectRelays").unwrap_or(false)
+        let spares = json_get_bool(args, "spareSinceWake").unwrap_or(false)
+        changes.push(ep + " " + reconnect.to_string())
+        if reconnect {
+          changes.push(ep + (if spares { " spares" } else { " all" }))
+        }
+        wrc_must(reconnect || !spares, "only a reconnect spares")
+      }
+      if op == "iroh.noteWake" {
+        changes.push(sim_handle_id(args).to_string() + " noted")
       }
       net.call(0, id, op, args, bytes)
     },
@@ -31,7 +43,11 @@ fn wrc_tap(net : SimNet) -> Array[String] {
 }
 
 fn wrc_count(changes : Array[String], from : Int, ep : String, reconnect : Bool) -> Int {
-  let want = ep + " " + reconnect.to_string()
+  wrc_said(changes, from, ep, reconnect.to_string())
+}
+
+fn wrc_said(changes : Array[String], from : Int, ep : String, what : String) -> Int {
+  let want = ep + " " + what
   let mut n = 0
   for i in from..<changes.length() {
     if changes[i] == want {
@@ -96,6 +112,7 @@ test "wake reconnect: a same-network 60s wake whose links stay unanswered dials 
   wrc_must(wrc_count(changes, from, main_ep, true) == 1, "reconnected exactly once for two links: " + wrc_count(changes, from, main_ep, true).to_string())
   net.rt.advance(wake_hedge_dial_ms + 500)
   wrc_must(wrc_count(changes, from, main_ep, true) == 1, "still once")
+  wrc_must(wrc_said(changes, from, main_ep, "spares") == 1, "an unanswered link leaves the relays dialled since the wake")
   match client.current(peer) {
     Some(cur) => wrc_must(cur.uid != old.uid && opt_str_is(cur.via(), sim_r2), "switched onto r2")
     None => panic("wake reconnect: no link after the race")
@@ -105,6 +122,7 @@ test "wake reconnect: a same-network 60s wake whose links stay unanswered dials 
   client.wake(away_ms=600000L)
   net.rt.advance(probe_ms + wake_hedge_dial_ms + 500)
   wrc_must(wrc_count(changes, from2, main_ep, true) == 1, "a reconnecting wake's races reconnect no more")
+  wrc_must(wrc_said(changes, from2, main_ep, "all") == 1, "back after 10 min all relays are dialled again")
   woke_close(net, client, server)
 }
 
@@ -121,12 +139,43 @@ test "wake reconnect: a short wake whose check times out reconnects the relays" 
   r1.down = true
   let from = changes.length()
   client.wake(away_ms=5000L, checks=true)
-  wrc_must(changes.length() == from, "nothing told before the check answers")
+  wrc_must(
+    changes.length() == from + 1 && wrc_said(changes, from, main_ep, "noted") == 1,
+    "the wake noted at once, nothing else told before the check answers",
+  )
   net.rt.advance(woken_answer_max_ms + 100)
   wrc_must(wrc_count(changes, from, main_ep, true) == 1 && wrc_count(changes, from, main_ep, false) == 0, "told once, relays reconnected")
+  wrc_must(wrc_said(changes, from, main_ep, "spares") == 1, "those dialled since the wake left alone")
   wrc_must(client.racing.length() == 1, "raced")
   wrc_must(client.woke.reconnected_since("", client.woke.seq("")), "the wake marked reconnected")
   net.rt.advance(probe_ms + connect_timeout_ms + onto_max_ms)
+  woke_close(net, client, server)
+}
+
+test "wake reconnect: a network change, a retry and a long time away have every relay dialled again" {
+  let net = SimNet::new()
+  b6_blackhole_ready(net)
+  let changes = wrc_tap(net)
+  let _ = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let main_ep = pw_ep(client.endpoint)
+  let _ = woke_link(net, client, server.device_id())
+  net.rt.advance(tick_ms * 2 + 200)
+  let wakes : Array[(String, () -> Unit)] = [
+    ("network", fn() -> Unit { client.wake(network=true) }),
+    ("retry", fn() -> Unit { client.wake(retry=true) }),
+    ("long", fn() -> Unit { client.wake(away_ms=600000L) }),
+  ]
+  for w in wakes {
+    let from = changes.length()
+    (w.1)()
+    net.rt.advance(probe_ms + wake_hedge_dial_ms + 500)
+    wrc_must(
+      wrc_said(changes, from, main_ep, "all") == 1 && wrc_said(changes, from, main_ep, "spares") == 0,
+      w.0 + ": all relays dialled again, once",
+    )
+    net.rt.advance(connect_timeout_ms + onto_max_ms)
+  }
   woke_close(net, client, server)
 }
 

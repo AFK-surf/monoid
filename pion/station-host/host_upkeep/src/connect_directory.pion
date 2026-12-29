@@ -39,16 +39,20 @@ fn strs_of(j : base_codec::Json) -> Array[String] {
 }
 
 // A claim as Node's `ConnectClaim` serializes it, its hash made.
-fn claim_made(id : String, origin : String, ws : String, kind : String, print : String, name : String, image : String, team : String, mode : String, allowlist : Array[String], holder : String, epoch : Int64, removed : Bool) -> base_codec::Json {
+fn claim_made(id : String, origin : String, ws : String, kind : String, print : String, name : String, image : String, team : String, mode : String, allowlist : Array[String], holder : String, epoch : Int64, removed : Bool, shared : Bool = false) -> base_codec::Json {
   let stations : Array[base_codec::Json] = []
   for s in allowlist { stations.push(base_codec::json_str(s)) }
-  base_codec::json_obj([
+  let fields : Array[(String,base_codec::Json)] = [
     ("known",base_codec::json_obj([("id",base_codec::json_str(id)),("origin",base_codec::json_str(origin))])),
     ("workspace",base_codec::json_str(ws)),("kind",base_codec::json_str(kind)),("fingerprint",text_or_null(print)),
     ("name",base_codec::json_str(name)),("botImage",text_or_null(image)),("team",text_or_null(team)),("mode",base_codec::json_str(mode)),
     ("allowlist",base_codec::json_arr(stations)),("holder",base_codec::json_str(holder)),("epoch",base_codec::json_int64(epoch)),
-    ("removed",base_codec::json_bool(removed)),("claimHash",base_codec::json_str(claim_hash(ws,id,origin,holder,epoch,print,removed)))
-  ])
+    ("removed",base_codec::json_bool(removed)),("claimHash",base_codec::json_str(claim_hash(ws,id,origin,holder,epoch,print,removed))),
+  ]
+  if kind == "feishu" && shared {
+    fields.push(("shared",base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fields)
 }
 
 // A claim another station sent or the file kept, checked whole, its hash made again (one that does not match is none).
@@ -62,7 +66,8 @@ pub fn claim_in(v : base_codec::Json) -> Option[base_codec::Json] {
   let name = match base_codec::json_get(v,"name") { Some(Str(s)) => if s.length() > 200 { s.slice(0,200) } else { s }; _ => id }
   let kind = if jstr(v,"kind") != "" { jstr(v,"kind") } else { "slack" }
   let mode = if jstr(v,"mode") == "single-session" { "single-session" } else { "multi-session" }
-  let c = claim_made(id,origin,ws,kind,print,name,jstr(v,"botImage"),jstr(v,"team"),mode,strs_of(jget(v,"allowlist")),holder,epoch,removed)
+  let shared = kind == "feishu" && jtrue(v,"shared")
+  let c = claim_made(id,origin,ws,kind,print,name,jstr(v,"botImage"),jstr(v,"team"),mode,strs_of(jget(v,"allowlist")),holder,epoch,removed,shared=shared)
   if jstr(c,"claimHash") == jstr(v,"claimHash") { Some(c) } else { None }
 }
 
@@ -519,11 +524,15 @@ pub fn directory_view(w : World, data : String, ws : String, here : String) -> b
     let (id,origin) = (jstr(jget(c,"known"),"id"),jstr(jget(c,"known"),"origin"))
     // (a connect plugin's claim is no connect a person adds or moves: plugin_connect_claim)
     if origin == "plugin" { continue }
-    out.push(base_codec::json_obj([
+    let view_fields : Array[(String,base_codec::Json)] = [
       ("id",base_codec::json_str(id)),("origin",base_codec::json_str(origin)),("local",base_codec::json_str(if origin == here { id } else { id + "@" + origin })),
       ("kind",jget(c,"kind")),("name",jget(c,"name")),("botImage",jget(c,"botImage")),("team",jget(c,"team")),("mode",jget(c,"mode")),
-      ("allowlist",jget(c,"allowlist")),("holder",jget(c,"holder")),("epoch",jget(c,"epoch"))
-    ]))
+      ("allowlist",jget(c,"allowlist")),("holder",jget(c,"holder")),("epoch",jget(c,"epoch")),
+    ]
+    if jstr(c,"kind") == "feishu" && jtrue(c,"shared") {
+      view_fields.push(("shared",base_codec::json_bool(true)))
+    }
+    out.push(base_codec::json_obj(view_fields))
   }
   base_codec::json_arr(out)
 }
@@ -543,7 +552,9 @@ pub fn claim_of_entry(e : base_codec::Json, id : String, origin : String, ws : S
   let name = if jstr(e,"name") != "" { jstr(e,"name") } else if jstr(own,"botName") != "" { jstr(own,"botName") } else { id }
   let team = if jstr(jget(own,"team"),"name") != "" { jstr(jget(own,"team"),"name") } else { jstr(jget(own,"tenant"),"name") }
   let mode = if jstr(e,"mode") == "single-session" { "single-session" } else { "multi-session" }
-  claim_made(id,origin,ws,kind,fingerprint_of(e),name,jstr(own,"botImage"),team,mode,stations,holder,epoch,false)
+  let enabled = !(jget(e,"enabled") is Bool(false))
+  let shared = enabled && kind == "feishu" && jtrue(own,"shared")
+  claim_made(id,origin,ws,kind,fingerprint_of(e),name,jstr(own,"botImage"),team,mode,stations,holder,epoch,false,shared=shared)
 }
 
 // A station's id from a bare one or a `<workspace>/<station>` address (workspace.ts `bareStationId`).
@@ -555,14 +566,15 @@ fn bare_station(s : String) -> String {
 }
 
 fn same_claim(a : base_codec::Json, b : base_codec::Json) -> Bool {
-  let keys = ["holder","removed","fingerprint","kind","name","botImage","team","mode","allowlist"]
+  let keys = ["holder","removed","fingerprint","kind","name","botImage","team","mode","allowlist","shared"]
   for k in keys { if base_codec::json_stringify(jget(a,k)) != base_codec::json_stringify(jget(b,k)) { return false } }
   true
 }
 
 fn with_holder(c : base_codec::Json, holder : String, epoch : Int64, removed : Bool) -> base_codec::Json {
   let known = jget(c,"known")
-  claim_made(jstr(known,"id"),jstr(known,"origin"),jstr(c,"workspace"),jstr(c,"kind"),jstr(c,"fingerprint"),jstr(c,"name"),jstr(c,"botImage"),jstr(c,"team"),jstr(c,"mode"),strs_of(jget(c,"allowlist")),holder,epoch,removed)
+  let shared = !removed && jstr(c,"kind") == "feishu" && jtrue(c,"shared")
+  claim_made(jstr(known,"id"),jstr(known,"origin"),jstr(c,"workspace"),jstr(c,"kind"),jstr(c,"fingerprint"),jstr(c,"name"),jstr(c,"botImage"),jstr(c,"team"),jstr(c,"mode"),strs_of(jget(c,"allowlist")),holder,epoch,removed,shared=shared)
 }
 
 // What the directory brought in line with config.json did (workspace.ts `refreshDirectory`): the claims that won (to be

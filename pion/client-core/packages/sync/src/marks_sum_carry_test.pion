@@ -114,7 +114,8 @@ test "marks counts kept in memory: a told write rereads its station alone; untol
   let at = s.ran.length()
   let out = cms_project(db, m)
   let to = s.ran.length()
-  msc_must(pcs_asked(s, at, to, views::MARKS_POINTS) == 0 && pcs_asked(s, at, to, views::MARKS_ONE) == 1 && pcs_asked(s, at, to, views::MARKS_MANY) == 0, "station 1 alone")
+  msc_must(pcs_asked(s, at, to, views::MARKS_POINTS_ROW) == 0 && pcs_asked(s, at, to, views::MARKS_POINTS_MISS) == 0 &&
+    pcs_asked(s, at, to, views::MARKS_POINTS) == 0 && pcs_asked(s, at, to, views::MARKS_ONE) == 1 && pcs_asked(s, at, to, views::MARKS_MANY) == 0, "station 1 alone")
   msc_must(out == msc_cold(db), "told write: same as cold")
   // (a read of no one station, a bare write and a lost commit: every station read again)
   let untold : Array[(String, (ClientCore) -> Unit)] = [
@@ -129,7 +130,7 @@ test "marks counts kept in memory: a told write rereads its station alone; untol
     (u.1)(core)
     let at = s.ran.length()
     let out = cms_project(db, m)
-    msc_must(pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == 1, u.0 + ": other stations read again")
+    msc_must(pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS_ROW) == 1, u.0 + ": other stations read again")
     let cold = msc_cold(db)
     msc_must(out == cold, u.0 + ": same as cold\nkept: " + out + "\ncold: " + cold)
   }
@@ -155,7 +156,7 @@ test "marks counts kept in memory: a told write rereads its station alone; untol
   msc_must(db.soon_rollback_count() == losses + 1L, "lost pending writes")
   let at = s.ran.length()
   let out = cms_project(db, m)
-  msc_must(pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS) == 1, "lost commit: other stations read again")
+  msc_must(pcs_asked(s, at, s.ran.length(), views::MARKS_POINTS_ROW) == 1, "lost commit: other stations read again")
   msc_must(out == msc_cold(db), "lost commit: same as cold")
   let w = s.ran.length()
   msc_must(held.flush_marks_rows(db) is sql::SqlResult::Ok(0) && pcs_asked(s, w, s.ran.length(), "INSERT INTO chat_marks_sum") == 0, "held let go of")

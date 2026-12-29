@@ -911,7 +911,7 @@ test "runtime_http_sse: Local::Install, disable, quarantine flush, and Local::Cl
   let cache = BlobCache::new()
   let signals = SignalStore::new()
   let store = store_of(w, d)
-  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: sub_of(1), email: "lin@example.com", name: "Lin", role: "owner", workspace: WS, device: "d1", home: true, lock_base: None, lock_proof: None }
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: sub_of(1), email: "lin@example.com", name: "Lin", role: "owner", workspace: WS, device: "d1", home: true, lock_base: None, lock_proof: None }
   let mk_ask = fn(method : String, path : String) {
     host_mesh::MemberAsk::new(viewer, method, path, "{}", "", 1L, plane)
   }

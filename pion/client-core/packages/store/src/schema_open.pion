@@ -188,7 +188,14 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
           None => ()
           Some(stmt) => {
             names.set(name, true)
-            if stmt != "" || name == CHAT_COUNTS_REMAKE { station_triggers.set(name, stmt) }
+            if stmt != "" || name == CHAT_COUNTS_REMAKE {
+              station_triggers.set(name, stmt)
+            } else if typ == "index" && ascii_lower_eq(tbl_name, "chat") {
+              let lower = ascii_lower_preserve(name)
+              if lower == "chat_running" || lower == "chat_desk" {
+                station_triggers.set(lower, "present")
+              }
+            }
           }
         }
       }
@@ -512,9 +519,16 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   db.verified_tables.set(CHAT_FOLDERS_TASK, station_triggers.get(CHAT_FOLDERS_KEY) == Some("1"))
   let _ = drop_workspace_counts(db, station_triggers)
+  let was_ro = db.is_read_only()
+  let mut legacy_ro = false
   match ensure_chat_tag_from(db, true, station_triggers.get(CHAT_MADE_KEY), Some(station_triggers)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
+    sql::SqlResult::Ok(_) => if !was_ro && db.is_read_only() {
+      // Keep `db` writable through the remaining post-checks so any missing required object still
+      // fails with `readonly`, then re-apply read-only before returning.
+      legacy_ro = true
+      db.set_read_only(false)
+    }
   }
   let _ = counted_open(db, station_triggers, true, whole, fill, "SELECT 1 FROM chat WHERE station >= '' LIMIT 1")
   let _ = tag_counts_open(db, station_triggers, true)
@@ -536,15 +550,26 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   // (`chat_session_order` as an earlier open made it, beside `chat_session` of the same keys: retired synchronously
   // only when `chat_session` is already current and not deferred in `indexes_later`, so no zero-index gap occurs)
   if names.contains("chat_session_order") && !db.indexes_later.contains("chat_session") {
-    let owned = match db.all("SELECT 1 FROM main.sqlite_master WHERE type = 'index' AND tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE = 'chat_session_order' LIMIT 1") {
-      sql::SqlResult::Ok(rows) => rows.length() > 0
-      sql::SqlResult::Err(_) => false
-    }
-    if owned {
-      match db.exec(sql_drop_chat_session_order()) {
+    match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+      match b.begin() {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => names.remove("chat_session_order")
+        sql::SqlResult::Ok(_) => ()
       }
+      match b.all("SELECT 1 FROM main.sqlite_master WHERE type = 'index' AND tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE = 'chat_session_order' LIMIT 1") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => if rows.length() > 0 {
+          match b.exec(sql_drop_chat_session_order()) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+          }
+        } else {
+          sql::SqlResult::Ok(false)
+        }
+      }
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(true) => names.remove("chat_session_order")
+      sql::SqlResult::Ok(false) => ()
     }
   }
   if missing(["said_station_at", "said_at"]) && table_is_empty(db, "SELECT 1 FROM said WHERE station >= '' LIMIT 1") {
@@ -601,12 +626,14 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
     true
   }
   if tables && current(SCHEMA_LOG_TRIGGERS) && (!names.contains("md_kept") || current(SCHEMA_TREE_TRIGGERS)) {
+    if legacy_ro { db.set_read_only(true) }
     return sql::SqlResult::Ok(())
   }
   match ensure_log_bytes(db, tables_present=Some(tables)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
+  if legacy_ro { db.set_read_only(true) }
   sql::SqlResult::Ok(())
 }
 

@@ -29,6 +29,12 @@ W=$T
 mkdir "$T/bin" "$T/count"
 printf '#!/bin/bash\necho "$*" >> "$S/calls"\nexit 1\n' > "$T/count/gh"
 chmod +x "$T/count/gh"
+cat > "$T/bin/stillfail-job" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" > "$S/report"
+[ ! -f "$S/reject" ]
+EOF
+chmod +x "$T/bin/stillfail-job"
 # What gh says is $S/<look>.<what> (else $S/all.<what>), exiting with $S/<look>.<what>.code (else 0), on stderr
 # $S/<look>.<what>.err; nothing there fails as GitHub out of reach does. A look begins with its GraphQL query (one a
 # look), the REST calls after it in the same look (each written in $S/rest); the failed checks' annotations
@@ -368,6 +374,20 @@ ci 0 "all passed"; said "all passed" $'All passed: pass 2; runs: pipeline'
 fresh; put all graphql "$RED"; put all notes '{"data":{"nodes":[{"id":"CR_build","annotations":{"nodes":[{"annotationLevel":"FAILURE","title":"t.test","message":"expected 1"}]}}]}}'
 ci 1 "a failed check"; said "a failed check" $'Failed:\nbuild\thttps://github.test/o/r/runs/build\n    t.test: expected 1'
 not_said "a failed check" $'test\thttps'
+[ ! -f "$S/report" ] || fail "plain CI wait reported to the station"
+fresh; put all graphql "$RED"
+ends 0 "watch reports red CI" "$D/ci-wait.sh" --watch 5 o/r
+said "watch reports red CI" $'Failed:\nbuild\thttps://github.test/o/r/runs/build'
+[[ $(<"$S/report") == "report --outcome changed o/r PR #5: failed or cancelled checks: 1" ]] || fail "missing failed check report"
+fresh; put all graphql "$GREEN"
+ends 0 "watch reports green CI" "$D/ci-wait.sh" --watch 5 o/r
+[[ $(<"$S/report") == "report --outcome ok "* ]] || fail "missing pass report"
+fresh; put all graphql "$RED"; : > "$S/reject"
+ends 2 "station refused report" "$D/ci-wait.sh" --watch 5 o/r
+said "station refused report" "Could not report"
+fresh
+ends 2 "watch cannot read GitHub" "$D/ci-wait.sh" --watch 5 o/r
+[ ! -f "$S/report" ] || fail "watch reported an unreadable result"
 fresh; put 1 graphql "$PENDING"; put 2 graphql "$(pr bbb build:COMPLETED:SUCCESS)"
 ci 3 "a new commit"; said "a new commit" "The PR got a new commit bbb (was aaa)"
 # (read by REST where GraphQL fails: gh pr checks' buckets, gh run list's runs)
@@ -406,6 +426,9 @@ done
 rest() { # <look|all> <checks> <checks' exit code> [runs, else RUNNING]
   put "$1" sha aaa; put "$1" cross false; put "$1" checks "$2" "$3"; put "$1" runs "${4:-$RUNNING}"
 }
+fresh; rest all '[]' 0 '[{"name":"pipeline","status":"completed","conclusion":"action_required","url":"u"}]'
+ends 0 "watch needs approval" "$D/ci-wait.sh" --watch 5 o/r
+[[ $(<"$S/report") == *"workflow results: action_required" ]] || fail "missing action_required report"
 fresh; put all sha aaa; put all cross true; put all checks '[]'; put all runs '' 1
 ci 2 "a fork's runs unread"; not_said "a fork's runs unread" "comes from a fork"
 fresh; put all sha aaa; put all cross '' 1; put all checks '[]'; put all runs '[]'

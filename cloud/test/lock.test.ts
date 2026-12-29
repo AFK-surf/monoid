@@ -156,7 +156,7 @@ test("a device asking again within the hour, saying nothing new, is not written 
     const devices = async () => ((await (await alice("GET", `/v1/workspaces/${ws}/devices`)).json()) as any).devices as any[];
 
     // An account deleted takes its devices with it, and what was remembered of them: signed up again and back in the
-    // workspace in the same second, the same device is kept again.
+    // workspace a second later (none is given a credential in the same one), the same device is kept again.
     const join = async () => {
       const bob = h.as(await h.login("bob"));
       await alice("POST", `/v1/workspaces/${ws}/invitations`, { role: "member", email: "bob@example.test" });
@@ -170,6 +170,7 @@ test("a device asking again within the hour, saying nothing new, is not written 
     assert.deepEqual(await bobs(), [device]);
     assert.equal((await bob("DELETE", "/v1/me")).status, 200);
     assert.deepEqual(await bobs(), []);
+    await later(1);
     await join();
     assert.deepEqual(await bobs(), [device], "kept again, not taken as remembered");
 

@@ -1,0 +1,783 @@
+// Wave 10J-7 regression tests (zero sleep):
+// Non-contended prewrite PUT/GET failures in `seal_batch`, `delete_batch`, and `compact`
+// must fail fast without entering the catalog write lock (0 lock entries, 0 locked PUTs),
+// clean up all uploaded `/idx/` and staged objects (zero orphans), and allow a clean retry
+// to succeed. Contended prewrite PUT 500s must still retry unlocked and preserve concurrent writes.
+import "station_replica"
+import "station_sys"
+
+fn w10j7_http_500() -> Result[station_replica::S3HttpResponse, String] {
+  Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "boom".to_bytes() })
+}
+
+fn w10j7_http_503() -> Result[station_replica::S3HttpResponse, String] {
+  Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "busy".to_bytes() })
+}
+
+fn w10j7_must[T](res : Result[T, String], label : String) -> T {
+  match res {
+    Ok(v) => v
+    Err(e) => panic("w10j7 " + label + ": " + e)
+  }
+}
+
+fn w10j7_isolate_key(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+  key : String,
+  row_val : String,
+) -> String {
+  debug_assert(!catalog_root_key(key), "w10j7_isolate_key requires a leaf key: " + key)
+  let cat = w10j7_must(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN), "iso open")
+  let route = catalog_route(key)
+  let mut parent = cat.bucket(key)
+  let digits = "0123456789abcdef"
+  let mut cur_rows = w10j7_must(cat.page(parent), "iso page " + parent)
+  cat.remove_page(parent)
+  let _ = cat.loaded.remove(parent)
+  let _ = cat.dirty.remove(parent)
+  let mut clash = false
+  for depth in (parent.length() + 1)..<6 {
+    let sub = route.slice(0, depth)
+    let mut next_rows : Map[String, String] = Map::new()
+    clash = false
+    for j in 0..<16 {
+      let sp = parent + digits.slice(j, j + 1)
+      let m : Map[String, String] = Map::new()
+      for ek in cur_rows.keys() {
+        if ek != key && catalog_route(ek).slice(0, depth) == sp { m.set(ek, cur_rows[ek]) }
+      }
+      if sp == sub {
+        if m.length() > 0 { clash = true; next_rows = m; continue }
+        m.set(key, row_val)
+      }
+      if m.length() == 0 { continue }
+      let wire = w10j7_must(catalog_pack_page(catalog_encode("P1", m)), "iso encode " + sp)
+      cat.set_page(sp, w10j7_must(cat.write_page("P1", wire), "iso write " + sp))
+    }
+    parent = sub
+    if !clash { break }
+    cur_rows = next_rows
+  }
+  debug_assert(!clash, "w10j7_isolate_key failed to isolate " + key)
+  cat.root_dirty = true
+  w10j7_must(cat.commit([], rig.now_ref[0]), "iso commit")
+  let fresh = w10j7_must(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN), "iso reopen")
+  fresh.path(fresh.pages[parent])
+}
+
+fn w10j7_find_free_sub(
+  cat : Catalog, key : String, avoid_sub : Map[String, Bool],
+  busy_sub : Map[String, Bool], checked : Map[String, Bool],
+) -> Bool {
+  let r = catalog_route(key)
+  let parent = r.slice(0, 2)
+  if !cat.pages.contains(parent) { return false }
+  let sub = r.slice(0, 3)
+  if avoid_sub.contains(sub) { return false }
+  if !checked.contains(parent) {
+    checked.set(parent, true)
+    let rows = w10j7_must(cat.page(parent), "pick page " + parent)
+    for ek in rows.keys() { busy_sub.set(catalog_route(ek).slice(0, 3), true) }
+  }
+  !busy_sub.contains(sub)
+}
+
+fn w10j7_seed_isolated_u_page(
+  rig : CaRig, t : station_replica::NormalizedS3Target,
+  archive_id : String, avoid_keys : Array[String] = [],
+) -> (String, String) {
+  let cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let avoid_sub : Map[String, Bool] = Map::new()
+  for ak in avoid_keys { avoid_sub.set(catalog_route(ak).slice(0, 3), true) }
+  let busy_sub : Map[String, Bool] = Map::new()
+  let checked : Map[String, Bool] = Map::new()
+  let mut old_sha = ""
+  let mut u_key = ""
+  for i in 0..<256 {
+    let cand = crypto::sha256_hex(("w10j7-u-iso-" + i.to_string()).to_bytes())
+    let k = "u:" + archive_id + ":" + cand
+    if w10j7_find_free_sub(cat, k, avoid_sub, busy_sub, checked) {
+      old_sha = cand; u_key = k; break
+    }
+  }
+  debug_assert(u_key != "", "found isolated u: sub-prefix")
+  cat.release_caches()
+  (old_sha, w10j7_isolate_key(rig, t, u_key, "1"))
+}
+
+fn w10j7_is_c1(cat_key : Bytes, body : Bytes) -> Bool {
+  let ctx = station_replica::Sfb1Context::{ ws: "ws", origin: CA_ORIGIN, logical_path: "catalog/C1" }
+  station_replica::sfb1_open(cat_key, ctx, body).is_ok()
+}
+
+fn w10j7_assert_no_extra_keys(
+  objs : Map[String, Bytes],
+  baseline : Map[String, Bool],
+  check_objects : Bool,
+  label : String,
+) -> Unit {
+  for k in objs.keys() {
+    if baseline.contains(k) { continue }
+    let bad_idx = w8b_is_idx_enc(k)
+    let bad_obj = check_objects && (
+      k.contains("/objects/cas/") || k.contains("/objects/bundle/") || k.contains("/objects/chat/")
+    )
+    debug_assert(!bad_idx && !bad_obj, label + ": orphan leaked: " + k)
+  }
+}
+
+fn w10j7_assert_absent(objs : Map[String, Bytes], keys : Array[String], label : String) -> Unit {
+  for k in keys {
+    debug_assert(!objs.contains(k), label + ": uploaded object leaked: " + k)
+  }
+}
+
+fn w10j7_idx_put_hit(
+  fail_mode : String, cat_key : Bytes, body : Bytes, key : String,
+  p1_puts : Array[Int], pw_leaves : Array[String],
+) -> Bool {
+  let is_c1 = w10j7_is_c1(cat_key, body)
+  if fail_mode == "root" && is_c1 { return true }
+  if fail_mode == "leaf" && !is_c1 {
+    p1_puts[0] += 1
+    if p1_puts[0] == 3 { return true }
+  }
+  if !is_c1 { pw_leaves.push(key) }
+  false
+}
+
+fn w10j7_run_seal_nc(fail_mode : String) -> Unit {
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, restores, _) = w7a_seed_multi_leaf(rig, t)
+  let cat_key = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).key
+  let baseline = rhp_snapshot_keys(rig.bucket.objects)
+  let base = rig.bucket.send("kept")
+  let p1_puts = [0]
+  let mut saw_bundle_put = false
+  let mut injected = false
+  let mut fail_key = ""
+  let mut fail_hits = 0
+  let mut was_locked = false
+  let mut lock_entries = 0
+  let mut locked_puts = 0
+  let pw_leaves : Array[String] = []
+  let staged_objs : Array[String] = []
+  let cloud = sbu_custom_cloud(rig, fn(method, url, h, body) {
+    let key = sbu_key_from_url("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if injected {
+      if locked && !was_locked { lock_entries += 1 }
+      if locked && method == "PUT" { locked_puts += 1 }
+      was_locked = locked
+    }
+    if !locked && method == "PUT" && (key.contains("/objects/cas/") || key.contains("/objects/bundle/") || key.contains("/objects/chat/")) {
+      staged_objs.push(key)
+      if key.contains("/objects/bundle/") { saw_bundle_put = true }
+    }
+    if injected && !locked && key == fail_key {
+      if (fail_mode == "prefetch" && method == "GET") || (fail_mode != "prefetch" && method == "PUT") {
+        fail_hits += 1
+        return w10j7_http_500()
+      }
+    }
+    if !injected && !locked {
+      if fail_mode == "prefetch" && saw_bundle_put && method == "GET" && key.contains("/idx/") {
+        injected = true; fail_key = key; fail_hits += 1; return w10j7_http_500()
+      }
+      if fail_mode != "prefetch" && method == "PUT" && w8b_is_idx_enc(key) &&
+      w10j7_idx_put_hit(fail_mode, cat_key, body, key, p1_puts, pw_leaves) {
+        injected = true; fail_key = key; fail_hits += 1; return w10j7_http_500()
+      }
+    }
+    base(method, url, h, body)
+  })
+  let label = "seal-nc-" + fail_mode
+  let res = cloud.seal_batch_taking(rig.db, t, "ws", anchors)
+  debug_assert(res.is_err() && injected && fail_hits >= 1,
+    label + ": expected Err after injected 500, inj=" + injected.to_string() + " hits=" + fail_hits.to_string())
+  debug_assert(lock_entries == 0 && locked_puts == 0,
+    label + ": must not enter write lock, entries=" + lock_entries.to_string() + " locked_puts=" + locked_puts.to_string())
+  if fail_mode == "leaf" {
+    debug_assert(pw_leaves.length() == 2, label + ": expected 2 prior P1 leaves, got " + pw_leaves.length().to_string())
+  } else if fail_mode == "root" {
+    debug_assert(pw_leaves.length() >= 3, label + ": expected >=3 prior P1 leaves, got " + pw_leaves.length().to_string())
+  }
+  debug_assert(staged_objs.length() >= 1, label + ": expected staged objects recorded")
+  w10j7_assert_absent(rig.bucket.objects, pw_leaves, label + " pw_leaves")
+  w10j7_assert_absent(rig.bucket.objects, staged_objs, label + " staged")
+  w10j7_assert_no_extra_keys(rig.bucket.objects, baseline, true, label)
+
+  let mut retry_locked_idx_puts = 0
+  let cloud_retry = sbu_custom_cloud(rig, fn(method, url, h, body) {
+    let key = sbu_key_from_url("kept", url)
+    if catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      retry_locked_idx_puts += 1
+    }
+    base(method, url, h, body)
+  })
+  let (rs, took) = live_ok(cloud_retry.seal_batch_taking(rig.db, t, "ws", anchors))
+  debug_assert(rs.length() == 12 && took == 12, label + ": retry must seal all 12")
+  debug_assert(retry_locked_idx_puts == 0, label + ": retry write_puts must be 0, got " + retry_locked_idx_puts.to_string())
+  for item in restores { sbu_verify_restore(rig, item.0, item.1, 2) }
+  debug_assert(catalog_write_locks_held() == 0, label + ": no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+fn w10j7_run_delete_nc(fail_mode : String) -> Unit {
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let (r, queued) = w8d_seed_multi_bucket_delete(rig, t, ["B0", "B1", "B2"], "w10j7-del-nc-" + fail_mode)
+  let cat_key = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).key
+  let baseline = rhp_snapshot_keys(rig.bucket.objects)
+  let base = rig.bucket.send("kept")
+  let p1_puts = [0]
+  let mut injected = false
+  let mut fail_key = ""
+  let mut fail_hits = 0
+  let mut was_locked = false
+  let mut lock_entries = 0
+  let mut locked_puts = 0
+  let pw_leaves : Array[String] = []
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if injected {
+      if locked && !was_locked { lock_entries += 1 }
+      if locked && method == "PUT" { locked_puts += 1 }
+      was_locked = locked
+    }
+    if injected && !locked && method == "PUT" && key == fail_key { fail_hits += 1; return w10j7_http_500() }
+    if !injected && !locked && method == "PUT" && w8b_is_idx_enc(key) &&
+    w10j7_idx_put_hit(fail_mode, cat_key, body, key, p1_puts, pw_leaves) {
+      injected = true; fail_key = key; fail_hits += 1; return w10j7_http_500()
+    }
+    base(method, url, h, body)
+  }, fn() {})
+  let label = "delete-nc-" + fail_mode
+  let res = cloud.delete_batch(rig.db, queued, Map::new(), try_only=false)
+  debug_assert(res.is_err() && injected && fail_hits >= 1,
+    label + ": expected Err after injected 500, inj=" + injected.to_string() + " hits=" + fail_hits.to_string())
+  debug_assert(lock_entries == 0 && locked_puts == 0,
+    label + ": must not enter write lock, entries=" + lock_entries.to_string() + " locked_puts=" + locked_puts.to_string())
+  if fail_mode == "leaf" {
+    debug_assert(pw_leaves.length() == 2, label + ": expected 2 prior P1 leaves, got " + pw_leaves.length().to_string())
+  } else {
+    debug_assert(pw_leaves.length() >= 3, label + ": expected >=3 prior P1 leaves, got " + pw_leaves.length().to_string())
+  }
+  w10j7_assert_absent(rig.bucket.objects, pw_leaves, label + " pw_leaves")
+  w10j7_assert_no_extra_keys(rig.bucket.objects, baseline, false, label)
+  let prior = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(prior.get(r.manifest_key)).is_some(), label + ": manifest intact after fail")
+
+  live_ok(rig.cloud().delete_batch(rig.db, queued, Map::new(), try_only=false))
+  let after = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(after.get(r.manifest_key)).is_none(), label + ": retry must delete manifest")
+  debug_assert(catalog_write_locks_held() == 0, label + ": no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+fn w10j7_run_compact_nc(fail_mode : String) -> Unit {
+  let rig = CaRig::new()
+  let (t, _, _, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let orphans = w8d_seed_aged_orphans(rig, t, ["B0", "B1", "B2"], "w10j7-cmp-nc-" + fail_mode)
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let cat_key = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).key
+  let baseline = rhp_snapshot_keys(rig.bucket.objects)
+  let base = rig.bucket.send("kept")
+  let p1_puts = [0]
+  let mut injected = false
+  let mut fail_key = ""
+  let mut fail_hits = 0
+  let mut was_locked = false
+  let mut lock_entries = 0
+  let mut locked_puts = 0
+  let pw_leaves : Array[String] = []
+  let pw_bundles : Array[String] = []
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if injected {
+      if locked && !was_locked { lock_entries += 1 }
+      if locked && method == "PUT" { locked_puts += 1 }
+      was_locked = locked
+    }
+    if !locked && method == "PUT" && key.contains("/objects/bundle/") { pw_bundles.push(key) }
+    if injected && !locked && method == "PUT" && key == fail_key { fail_hits += 1; return w10j7_http_500() }
+    if !injected && !locked && method == "PUT" && w8b_is_idx_enc(key) &&
+    w10j7_idx_put_hit(fail_mode, cat_key, body, key, p1_puts, pw_leaves) {
+      injected = true; fail_key = key; fail_hits += 1; return w10j7_http_500()
+    }
+    base(method, url, h, body)
+  }, fn() {})
+  let label = "compact-nc-" + fail_mode
+  let res = cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws")
+  debug_assert(res.is_err() && injected && fail_hits >= 1,
+    label + ": expected Err after injected 500, inj=" + injected.to_string() + " hits=" + fail_hits.to_string())
+  debug_assert(lock_entries == 0 && locked_puts == 0,
+    label + ": must not enter write lock, entries=" + lock_entries.to_string() + " locked_puts=" + locked_puts.to_string())
+  debug_assert(pw_bundles.length() >= 1, label + ": expected >=1 staged compact bundle")
+  if fail_mode == "leaf" {
+    debug_assert(pw_leaves.length() == 2, label + ": expected 2 prior P1 leaves, got " + pw_leaves.length().to_string())
+  } else {
+    debug_assert(pw_leaves.length() >= 3, label + ": expected >=3 prior P1 leaves, got " + pw_leaves.length().to_string())
+  }
+  w10j7_assert_absent(rig.bucket.objects, pw_leaves, label + " pw_leaves")
+  w10j7_assert_absent(rig.bucket.objects, pw_bundles, label + " pw_bundles")
+  w10j7_assert_no_extra_keys(rig.bucket.objects, baseline, true, label)
+  debug_assert(rig.bucket.objects.contains(old_pack), label + ": old_pack intact after fail")
+
+  live_ok(rig.cloud().compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(!rig.bucket.objects.contains(old_pack), label + ": retry must retire old_pack")
+  for op in orphans { debug_assert(!rig.bucket.objects.contains(op), label + ": retry must retire orphan") }
+  debug_assert(catalog_write_locks_held() == 0, label + ": no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+fn w10j7_run_compact_nc_p12(fail_mode : String) -> Unit {
+  let rig = CaRig::new()
+  let (t, _, _, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let orphans = w8d_seed_aged_orphans(rig, t, ["B0", "B1", "B2"], "w10j7-cmp-p12-" + fail_mode)
+  let mut target_key = ""
+  if fail_mode == "pack-get" {
+    target_key = old_pack
+  } else if fail_mode == "prewrite-get" {
+    let c0 = w10j7_must(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN), "cmp avoid cat")
+    let avoid : Array[String] = []
+    for dp in w10j7_must(c0.entries("d:"), "cmp avoid d:") {
+      let fs = dp.1.split(" ")
+      let loc = dp.1.slice(fs[0].length() + 3, dp.1.length())
+      let pack = w10j7_must(c0.open_pack(loc), "cmp avoid pack")
+      for e in pack.dir.entries {
+        avoid.push(catalog_logical(e.hash, e.stored)); avoid.push("c:" + e.hash)
+      }
+    }
+    debug_assert(avoid.length() >= 1, "cmp avoid non-empty")
+    c0.release_caches()
+    let r1 = ca_receipt(rig, "s1")
+    let (old_sha, u_path) = w10j7_seed_isolated_u_page(rig, t, r1.archive_id, avoid_keys=avoid)
+    cb_run(rig.db, "UPDATE cloud_archives SET manifest_sha256='" + old_sha + "' WHERE archive_id='" + r1.archive_id + "'")
+    target_key = u_path
+  }
+  let baseline = rhp_snapshot_keys(rig.bucket.objects)
+  let base = rig.bucket.send("kept")
+  let mut fail_hits = 0
+  let mut was_locked = false
+  let mut lock_entries = 0
+  let mut locked_puts = 0
+  let pw_bundles : Array[String] = []
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if fail_hits > 0 {
+      if locked && !was_locked { lock_entries += 1 }
+      if locked && method == "PUT" { locked_puts += 1 }
+      was_locked = locked
+    }
+    if !locked && method == "PUT" && key.contains("/objects/bundle/") {
+      if fail_mode == "bundle-put" {
+        fail_hits += 1
+        return w10j7_http_500()
+      }
+      pw_bundles.push(key)
+    }
+    if !locked && method == "GET" && target_key != "" && key == target_key {
+      fail_hits += 1
+      return w10j7_http_503()
+    }
+    base(method, url, h, body)
+  }, fn() {})
+  let label = "compact-nc-" + fail_mode
+  let want = if fail_mode == "bundle-put" { "S3 500" } else { "S3 503" }
+  let res = cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws")
+  let err = match res { Err(e) => e; Ok(_) => "" }
+  debug_assert(err.contains(want) && fail_hits >= 1,
+    label + ": expected " + want + ", got '" + err + "' hits=" + fail_hits.to_string())
+  debug_assert(lock_entries == 0 && locked_puts == 0,
+    label + ": must not enter write lock, entries=" + lock_entries.to_string() + " puts=" + locked_puts.to_string())
+  if fail_mode == "prewrite-get" {
+    debug_assert(pw_bundles.length() >= 1, label + ": expected staged compact bundles")
+  }
+  w10j7_assert_absent(rig.bucket.objects, pw_bundles, label + " pw_bundles")
+  w10j7_assert_no_extra_keys(rig.bucket.objects, baseline, true, label)
+  debug_assert(rig.bucket.objects.contains(old_pack), label + ": old_pack intact")
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  live_ok(rig.cloud().compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(!rig.bucket.objects.contains(old_pack), label + ": retry retires old_pack")
+  for op in orphans { debug_assert(!rig.bucket.objects.contains(op), label + ": retry retires orphan") }
+  debug_assert(catalog_write_locks_held() == 0, label + ": no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+fn w10j7_run_delete_503(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+  queued : Array[station_store::CloudDeleteItem],
+  target_key : String,
+  manifest_key : String,
+  check_cat : Bool,
+  label : String,
+) -> Unit {
+  let baseline = rhp_snapshot_keys(rig.bucket.objects)
+  let mod_seq0 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let base = rig.bucket.send("kept")
+  let mut fail_hits = 0
+  let mut was_locked = false
+  let mut lock_entries = 0
+  let mut locked_puts = 0
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && !was_locked { lock_entries += 1 }
+    if locked && method == "PUT" { locked_puts += 1 }
+    was_locked = locked
+    if !locked && method == "GET" && key == target_key { fail_hits += 1; return w10j7_http_503() }
+    base(method, url, h, body)
+  }, fn() {})
+  let res = cloud.delete_batch(rig.db, queued, Map::new(), try_only=false)
+  let err = match res { Err(e) => e; Ok(_) => "" }
+  debug_assert(catalog_mod_seq(t, "ws", CA_ORIGIN) == mod_seq0, label + ": mod_seq unchanged")
+  debug_assert(err.contains("S3 503") && fail_hits >= 1, label + ": expected S3 503, got '" + err + "' hits=" + fail_hits.to_string())
+  debug_assert(lock_entries == 0 && locked_puts == 0, label + ": lock entries=" + lock_entries.to_string() + " puts=" + locked_puts.to_string())
+  w10j7_assert_no_extra_keys(rig.bucket.objects, baseline, false, label)
+  if check_cat {
+    let prior = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+    debug_assert(live_ok(prior.get(manifest_key)).is_some(), label + ": manifest intact")
+  } else {
+    debug_assert(rig.bucket.objects.contains(manifest_key), label + ": legacy manifest intact")
+  }
+  live_ok(rig.cloud().delete_batch(rig.db, queued, Map::new(), try_only=false))
+  if check_cat {
+    let after = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+    debug_assert(live_ok(after.get(manifest_key)).is_none(), label + ": retry deletes manifest")
+  } else {
+    debug_assert(!rig.bucket.objects.contains(manifest_key), label + ": retry deletes legacy manifest")
+  }
+  debug_assert(catalog_write_locks_held() == 0, label + ": no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+fn w10j7_run_delete_nc_prewrite_get() -> Unit {
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let (r, queued0) = w8d_seed_multi_bucket_delete(rig, t, ["B0", "B1", "B2"], "w10j7-del-nc-preget")
+  let (old_sha, u_path) = w10j7_seed_isolated_u_page(rig, t, r.archive_id)
+  cb_run(rig.db, "UPDATE cloud_archives SET manifest_sha256='" + old_sha + "' WHERE archive_id='" + r.archive_id + "'")
+  let queued : Array[station_store::CloudDeleteItem] = []
+  for item in queued0 {
+    let sha = if item.archive_id == r.archive_id { old_sha } else { item.manifest_sha256 }
+    queued.push(station_store::CloudDeleteItem::{ ..item, manifest_sha256: sha })
+  }
+  w10j7_run_delete_503(rig, t, queued, u_path, r.manifest_key, true, "delete-nc-prewrite-get")
+}
+
+test "wave10j7: non-contended seal_batch prewrite failures skip write lock" (w : World) {
+  station_sys::set_world(w)
+  w10j7_run_seal_nc("leaf")
+  w10j7_run_seal_nc("root")
+  w10j7_run_seal_nc("prefetch")
+}
+
+test "wave10j7: non-contended delete_batch prewrite PUT failures skip write lock" (w : World) {
+  station_sys::set_world(w)
+  w10j7_run_delete_nc("leaf")
+  w10j7_run_delete_nc("root")
+}
+
+test "wave10j7: non-contended compact prewrite PUT failures skip write lock" (w : World) {
+  station_sys::set_world(w)
+  w10j7_run_compact_nc("leaf")
+  w10j7_run_compact_nc("root")
+}
+
+test "wave10j7: non-contended compact bundle PUT 500 skips write lock" (w : World) {
+  station_sys::set_world(w)
+  w10j7_run_compact_nc_p12("bundle-put")
+}
+
+test "wave10j7: non-contended compact old pack GET 503 skips write lock" (w : World) {
+  station_sys::set_world(w)
+  w10j7_run_compact_nc_p12("pack-get")
+}
+
+test "wave10j7: non-contended compact prewrite GET 503 skips write lock" (w : World) {
+  station_sys::set_world(w)
+  w10j7_run_compact_nc_p12("prewrite-get")
+}
+
+fn w10j7_run_legacy_delete_nc(mode : String) -> Unit {
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
+  let cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let busy_sub : Map[String, Bool] = Map::new()
+  let checked : Map[String, Bool] = Map::new()
+  let mut chosen : Option[station_store::CloudReceipt] = None
+  let mut target_key = ""
+  for i in 0..<256 {
+    let name = "w10j7-leg-" + mode + "-" + i.to_string()
+    let r = old_fixture(rig, cat, name, [])
+    let xk = "x:" + r.archive_id
+    let uk = "u:" + r.archive_id + ":" + r.manifest_sha256
+    let ok = if mode == "x" {
+      w10j7_find_free_sub(cat, xk, Map::new(), busy_sub, checked)
+    } else {
+      let x_avoid : Map[String, Bool] = Map::new()
+      x_avoid.set(catalog_route(xk).slice(0, 3), true)
+      w10j7_find_free_sub(cat, uk, x_avoid, busy_sub, checked)
+    }
+    if ok {
+      chosen = Some(r)
+      if mode == "x" {
+        let want_sub = catalog_route(xk).slice(0, 3)
+        let mut sib = ""
+        for j in 0..<65536 {
+          let sid = crypto::sha256_hex(("w10j7-xsib-" + j.to_string()).to_bytes()).slice(0, 32)
+          if sid != r.archive_id && catalog_route("x:" + sid).slice(0, 3) == want_sub { sib = "x:" + sid; break }
+        }
+        debug_assert(sib != "", "found sibling x: in " + want_sub)
+        target_key = w10j7_isolate_key(rig, t, sib, r.manifest_sha256)
+      } else {
+        target_key = w10j7_isolate_key(rig, t, uk, "1")
+      }
+      break
+    }
+    let _ = rig.bucket.objects.remove(r.manifest_key)
+    let _ = rig.bucket.objects.remove(station_replica::cloud_chat_key(cat.base, r.archive_id))
+  }
+  cat.release_caches()
+  let r = match chosen { Some(v) => v; None => panic("w10j7 found isolated legacy " + mode) }
+  old_enqueue(rig, r)
+  let queued = live_ok(catalog_sql(station_store::cloud_delete_queue_list(rig.db)))
+  w10j7_run_delete_503(rig, t, queued, target_key, r.manifest_key, false, "legacy-delete-nc-" + mode)
+}
+
+test "wave10j7: non-contended delete_batch prewrite GET 503 skips write lock" (w : World) {
+  station_sys::set_world(w)
+  w10j7_run_delete_nc_prewrite_get()
+}
+
+test "wave10j7: non-contended legacy delete_batch x:/u: GET 503 skips write lock" (w : World) {
+  station_sys::set_world(w)
+  w10j7_run_legacy_delete_nc("x")
+  w10j7_run_legacy_delete_nc("u")
+}
+
+fn w10j7_side_mut(
+  rig : CaRig, t : station_replica::NormalizedS3Target, tag : String, op : String,
+) -> (Array[(String, String)], String) {
+  let mut markers : Array[(String, String)] = []
+  let mut root = ""
+  let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+    markers = w8d_mutate_buckets(side, ["B0"], tag, rig.now_ref[0])
+    let fresh = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+    root = match fresh.state { Some(s) => s.root.unwrap_or(""); None => "" }
+    Ok(())
+  }, try_only=true, op=op)
+  debug_assert(r.is_ok(), op + " ok")
+  (markers, root)
+}
+
+test "wave10j7: contended prewrite PUT 500 still retries unlocked across seal, delete, and compact" (w : World) {
+  station_sys::set_world(w)
+  // 1) seal_batch contended PUT 500.
+  let rig_s = CaRig::new()
+  let t_s = rig_s.cloud().targets(true)[0]
+  let (anchors_s, restores_s, _) = w7a_seed_multi_leaf(rig_s, t_s)
+  let base_s = rig_s.bucket.send("kept")
+  let mut s_inj = false
+  let mut s_fail_key = ""
+  let mut s_idx_seen = 0
+  let mut s_side = false
+  let mut s_inj_root = ""
+  let mut s_r1_lock = false
+  let mut s_r2 = false
+  let mut s_r1_leaf_gets = 0
+  let mut s_r1_idx_puts = 0
+  let mut s_r2_idx_puts = 0
+  let s_r1_pw_puts : Array[String] = []
+  let s_pw_puts : Array[String] = []
+  let mut s_markers : Array[(String, String)] = []
+  let cloud_s = sbu_custom_cloud(rig_s, fn(method, url, h, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !s_side && s_r1_lock && !s_r2 && catalog_write_locks_held() == 0 { s_r2 = true }
+    if !s_side && s_inj && !s_r2 && catalog_write_locks_held() == 0 && method == "PUT" && key == s_fail_key {
+      return w10j7_http_500()
+    }
+    if !s_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      if !s_inj {
+        s_idx_seen += 1
+        if s_idx_seen == 3 {
+          s_inj = true
+          s_fail_key = key
+          s_side = true
+          let (ms, rt) = w10j7_side_mut(rig_s, t_s, "w10j7-seal-race", "w10j7_seal_mut")
+          s_markers = ms; s_inj_root = rt
+          s_side = false
+          return w10j7_http_500()
+        }
+        s_r1_pw_puts.push(key)
+      }
+      s_pw_puts.push(key)
+    }
+    if !s_side && s_inj && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !s_r2 {
+        s_r1_lock = true
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != s_inj_root { s_r1_leaf_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { s_r1_idx_puts += 1 }
+      } else if method == "PUT" && w8b_is_idx_enc(key) {
+        s_r2_idx_puts += 1
+      }
+    }
+    base_s(method, url, h, body)
+  })
+  let (rs_s, took_s) = live_ok(cloud_s.seal_batch_taking(rig_s.db, t_s, "ws", anchors_s))
+  debug_assert(s_inj && s_r2 && rs_s.length() == 12 && took_s == 12, "seal contended 500 retried")
+  debug_assert(s_r1_leaf_gets == 0 && s_r1_idx_puts == 0 && s_r2_idx_puts == 0,
+    "seal r1 leaf=" + s_r1_leaf_gets.to_string() + " put=" + s_r1_idx_puts.to_string() + " r2=" + s_r2_idx_puts.to_string())
+  let vs = live_ok(rig_s.cloud().catalog(rig_s.db, t_s, "ws", CA_ORIGIN))
+  for pair in s_markers { debug_assert(live_ok(vs.get(pair.0)) == Some(pair.1), "seal B0 preserved") }
+  w8d_assert_no_orphan_idx(vs, rig_s.bucket.objects, s_pw_puts, "w10j7 seal")
+  hf4_assert_r1_cleaned(vs, rig_s.bucket.objects, s_r1_pw_puts, "w10j7 seal")
+  for item in restores_s { sbu_verify_restore(rig_s, item.0, item.1, 2) }
+  rig_s.db.close()
+  ca_cleanup(rig_s.root)
+
+  // 2) delete_batch contended PUT 500.
+  let rig_d = CaRig::new()
+  let (t_d, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_d, false, false)
+  let (r_d, queued_d) = w8d_seed_multi_bucket_delete(rig_d, t_d, ["B0", "B1"], "w10j7-del-race")
+  let base_d = rig_d.bucket.send("kept")
+  let mut d_inj = false
+  let mut d_fail_key = ""
+  let mut d_idx_seen = 0
+  let mut d_side = false
+  let mut d_inj_root = ""
+  let mut d_r1_lock = false
+  let mut d_r2 = false
+  let mut d_r1_leaf_gets = 0
+  let mut d_r1_idx_puts = 0
+  let mut d_r2_idx_puts = 0
+  let d_r1_pw_puts : Array[String] = []
+  let d_pw_puts : Array[String] = []
+  let mut d_markers : Array[(String, String)] = []
+  let cloud_d = esu_cloud_with_hooks(rig_d, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if !d_side && d_r1_lock && !d_r2 && catalog_write_locks_held() == 0 { d_r2 = true }
+    if !d_side && d_inj && !d_r2 && catalog_write_locks_held() == 0 && method == "PUT" && key == d_fail_key {
+      return w10j7_http_500()
+    }
+    if !d_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      if !d_inj {
+        d_idx_seen += 1
+        if d_idx_seen == 3 {
+          d_inj = true
+          d_fail_key = key
+          d_side = true
+          let (ms, rt) = w10j7_side_mut(rig_d, t_d, "w10j7-del-mut", "w10j7_del_mut")
+          d_markers = ms; d_inj_root = rt
+          d_side = false
+          return w10j7_http_500()
+        }
+        d_r1_pw_puts.push(key)
+      }
+      d_pw_puts.push(key)
+    }
+    if !d_side && d_inj && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !d_r2 {
+        d_r1_lock = true
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != d_inj_root { d_r1_leaf_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { d_r1_idx_puts += 1 }
+      } else if method == "PUT" && w8b_is_idx_enc(key) {
+        d_r2_idx_puts += 1
+      }
+    }
+    base_d(method, url, h, body)
+  }, fn() {})
+  live_ok(cloud_d.delete_batch(rig_d.db, queued_d, Map::new(), try_only=false))
+  debug_assert(d_inj && d_r2 && d_r1_leaf_gets == 0 && d_r1_idx_puts == 0 && d_r2_idx_puts == 0,
+    "delete r1 leaf=" + d_r1_leaf_gets.to_string() + " put=" + d_r1_idx_puts.to_string() + " r2=" + d_r2_idx_puts.to_string())
+  let vd = live_ok(rig_d.cloud().catalog(rig_d.db, t_d, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vd.get(r_d.manifest_key)).is_none(), "delete manifest removed")
+  for pair in d_markers { debug_assert(live_ok(vd.get(pair.0)) == Some(pair.1), "delete B0 preserved") }
+  w8d_assert_no_orphan_idx(vd, rig_d.bucket.objects, d_pw_puts, "w10j7 delete")
+  hf4_assert_r1_cleaned(vd, rig_d.bucket.objects, d_r1_pw_puts, "w10j7 delete")
+  rig_d.db.close()
+  ca_cleanup(rig_d.root)
+
+  // 3) compact contended PUT 500.
+  let rig_c = CaRig::new()
+  let (t_c, _, _, _, old_pack_c, _, _) = dcu_seed_split_fixture(rig_c, true, false)
+  let orphans_c = w8d_seed_aged_orphans(rig_c, t_c, ["B0", "B1"], "w10j7-cmp-race")
+  cb_run(rig_c.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let base_c = rig_c.bucket.send("kept")
+  let mut c_inj = false
+  let mut c_fail_key = ""
+  let mut c_idx_seen = 0
+  let mut c_side = false
+  let mut c_inj_root = ""
+  let mut c_r1_lock = false
+  let mut c_r2 = false
+  let mut c_r1_leaf_gets = 0
+  let mut c_r1_idx_puts = 0
+  let mut c_r2_idx_puts = 0
+  let c_r1_pw_puts : Array[String] = []
+  let c_pw_puts : Array[String] = []
+  let c_r1_bundles : Array[String] = []
+  let mut c_markers : Array[(String, String)] = []
+  let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if !c_side && c_r1_lock && !c_r2 && catalog_write_locks_held() == 0 { c_r2 = true }
+    if !c_side && c_inj && !c_r2 && catalog_write_locks_held() == 0 && method == "PUT" && key == c_fail_key {
+      return w10j7_http_500()
+    }
+    if !c_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if !c_r2 && key.contains("/objects/bundle/") { c_r1_bundles.push(key) }
+      if w8b_is_idx_enc(key) {
+        if !c_inj {
+          c_idx_seen += 1
+          if c_idx_seen == 3 {
+            c_inj = true
+            c_fail_key = key
+            c_side = true
+            let (ms, rt) = w10j7_side_mut(rig_c, t_c, "w10j7-cmp-mut", "w10j7_cmp_mut")
+            c_markers = ms; c_inj_root = rt
+            c_side = false
+            return w10j7_http_500()
+          }
+          c_r1_pw_puts.push(key)
+        }
+        c_pw_puts.push(key)
+      }
+    }
+    if !c_side && c_inj && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !c_r2 {
+        c_r1_lock = true
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != c_inj_root { c_r1_leaf_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { c_r1_idx_puts += 1 }
+      } else if method == "PUT" && w8b_is_idx_enc(key) {
+        c_r2_idx_puts += 1
+      }
+    }
+    base_c(method, url, h, body)
+  }, fn() {})
+  live_ok(cloud_c.compact(rig_c.db, rig_c.now_ref[0], false, workspace="ws"))
+  debug_assert(c_inj && c_r2 && c_r1_leaf_gets == 0 && c_r1_idx_puts == 0 && c_r2_idx_puts == 0,
+    "compact r1 leaf=" + c_r1_leaf_gets.to_string() + " put=" + c_r1_idx_puts.to_string() + " r2=" + c_r2_idx_puts.to_string())
+  let vc = live_ok(rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN))
+  for pair in c_markers { debug_assert(live_ok(vc.get(pair.0)) == Some(pair.1), "compact B0 preserved") }
+  for op in orphans_c { debug_assert(!rig_c.bucket.objects.contains(op), "orphan retired") }
+  debug_assert(!rig_c.bucket.objects.contains(old_pack_c), "old pack retired")
+  for b in c_r1_bundles { debug_assert(!rig_c.bucket.objects.contains(b), "r1 stale bundle cleaned") }
+  w8d_assert_no_orphan_idx(vc, rig_c.bucket.objects, c_pw_puts, "w10j7 compact")
+  hf4_assert_r1_cleaned(vc, rig_c.bucket.objects, c_r1_pw_puts, "w10j7 compact")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+}

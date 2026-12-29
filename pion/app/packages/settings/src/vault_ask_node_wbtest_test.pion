@@ -148,6 +148,9 @@ test "FB-211: vault.approve returning vault_no_key switches card to NoKey with a
   let core = Core::{
     ..base,
     push: fn(r) { pushed.push(r) },
+    open_vault_ask: fn(ask_ws, req, is_setup, save_shared) {
+      pushed.push(vault_route_for_ask_value(vaults_of(base, ask_ws), req, is_setup, save_shared))
+    },
     call: fn(method, _, done) {
       if method == "vault.approve" {
         done(Err(obj([("code", str("vault_no_key")), ("message", str("no key here"))])))
@@ -236,6 +239,12 @@ test "FB-211: Comma secret_save login in intrinsic-width container does not blow
   }
   let faults = t.audit()
   if faults != [] { panic("intrinsic-width audit: " + faults.join("; ")) }
+  if !(vault_route_for_ask_value(Option::None, "r-timeout", true, false) is Route::WsVault) {
+    panic("cold-read timeout on SetUp must fall back to Route::WsVault")
+  }
+  if !(vault_route_for_ask_value(Option::None, "r-timeout", false, false) is Route::Vault) {
+    panic("cold-read timeout on non-setup personal NoKey must fall back to Route::Vault")
+  }
   sf::set_comma_look(false)
   sf::set_language(Option::None)
 }

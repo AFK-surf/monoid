@@ -21,8 +21,11 @@ let HANDED_UNREAD_DDL : String = "CREATE TABLE IF NOT EXISTS handed_unread (sess
 // notices given with that are let go of: its process has them, and what is handed over would say them again.
 fn unread_left(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let q = run.queue
-  // (of a runtime whose reads the next station does not hear, all is taken for read)
-  if !q.apart { q.read = q.seq }
+  // (of a runtime whose reads the next station does not hear, all is taken for read, now)
+  if !q.apart {
+    for b in q.written { if !q.was_read(b.seq) { q.heard_read() } }
+    q.read = q.seq
+  }
   // (one it read that the store refuses to note is in flight as well: its runner says to the next station that it was read)
   let mut done = commit_read_steers(db, owner, key, run, at)
   for b in q.written {

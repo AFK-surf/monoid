@@ -120,8 +120,20 @@ fn read_own(path : String, most : Int) -> Result[Option[Bytes], String] {
 /// Reads an owned file as an immutable snapshot and verifies its SHA-256 against `expected_hash`
 /// before exposing any bytes (`verified-file.ts` `openVerifiedFile`). Returns `Err("hash mismatch: ...")`
 /// with 0 bytes on mismatch; subsequent in-place mutations on disk cannot affect the returned snapshot.
-fn read_verified_own(path : String, expected_hash : String, most : Int) -> Result[Option[Bytes], String] {
-  match read_own(path, most)? {
+fn read_verified_own(
+  path : String,
+  expected_hash : String,
+  most : Int,
+  data : String = "",
+  stop : Option[host_runtime::CancelToken] = None,
+  stopped : Option[() -> Bool] = None,
+) -> Result[Option[Bytes], String] {
+  let found = match read_own(path, most)? {
+    Some(b) => Some(b)
+    None if data != "" => read_own_cold_archive(data, path, most, stop=stop, stopped=stopped)?
+    None => None
+  }
+  match found {
     None => Ok(None)
     Some(bytes) => {
       if crypto::sha256_hex(bytes) != expected_hash {

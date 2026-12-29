@@ -25,6 +25,8 @@ pub struct HandoverFile {
   pub owed_ends : Array[base_codec::Json]
   /// The station that stops keeps its notices in the store (station-host's notices_kept.pion).
   pub notices_kept : Bool
+  /// When a person stopped each chat, where the store had not taken it (station-host's notices_rest.pion).
+  pub chat_stops : Array[base_codec::Json]
 }
 
 pub fn encode_handover_json(file : HandoverFile) -> String {
@@ -39,6 +41,7 @@ pub fn encode_handover_json(file : HandoverFile) -> String {
     fields.push(("owedEnds", base_codec::json_arr(file.owed_ends)))
   }
   if file.notices_kept { fields.push(("noticesKept", base_codec::json_bool(true))) }
+  if file.chat_stops.length() > 0 { fields.push(("chatStops", base_codec::json_arr(file.chat_stops))) }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
@@ -60,8 +63,12 @@ pub fn decode_handover_json(raw : String) -> Result[HandoverFile, String] {
             Some(base_codec::Json::Arr(oe)) => oe
             _ => []
           }
+          let chat_stops : Array[base_codec::Json] = match base_codec::json_get(j, "chatStops") {
+            Some(base_codec::Json::Arr(cs)) => cs
+            _ => []
+          }
           match base_codec::json_get(j, "sessions") {
-            Some(base_codec::Json::Arr(items)) => Ok(HandoverFile::{ sessions: items, kept_sends: kept_sends, account_leases: account_leases, owed_ends: owed_ends, notices_kept: base_codec::json_get(j, "noticesKept") is Some(base_codec::Json::Bool(true)) })
+            Some(base_codec::Json::Arr(items)) => Ok(HandoverFile::{ sessions: items, kept_sends: kept_sends, account_leases: account_leases, owed_ends: owed_ends, notices_kept: base_codec::json_get(j, "noticesKept") is Some(base_codec::Json::Bool(true)), chat_stops })
             Some(_) => Err("invalid handover.json: sessions must be an array")
             None => Err("invalid handover.json: missing sessions array")
           }

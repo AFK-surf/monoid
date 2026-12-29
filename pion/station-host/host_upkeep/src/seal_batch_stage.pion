@@ -751,13 +751,37 @@ fn seal_run_stage(
   }
   match stager.prefetch_commit_leaves(arch) {
     Ok(_) => ()
-    Err(e) if e == "Archive cancelled" || arch.is_stopping() => return Err(e)
-    Err(_) => stager.prewrite_aborted = true
+    Err(e) if prewrite_is_cancel(arch, e) => {
+      stager.cat_snapshot.release_caches()
+      return Err(e)
+    }
+    Err(e) if e == SEAL_RETRY_SENTINEL => {
+      stager.cat_snapshot.release_caches()
+      return Err(SEAL_RETRY_SENTINEL)
+    }
+    Err(e) => {
+      if catalog_mod_seq(t, ws, arch.cfg.origin) == stager.snapshot_mod_seq {
+        stager.cat_snapshot.release_caches()
+        return Err(e)
+      }
+      stager.prewrite_aborted = true
+    }
   }
-  match stager.prewrite_dirty_leaves(arch, carry) {
-    Ok(_) => ()
-    Err(e) if prewrite_is_cancel(arch, e) => return Err(e)
-    Err(_) => stager.prewrite_aborted = true
+  if !stager.prewrite_aborted {
+    match stager.prewrite_dirty_leaves(arch, carry) {
+      Ok(_) => ()
+      Err(e) if prewrite_is_cancel(arch, e) => {
+        stager.cat_snapshot.release_caches()
+        return Err(e)
+      }
+      Err(e) => {
+        if catalog_mod_seq(t, ws, arch.cfg.origin) == stager.snapshot_mod_seq {
+          stager.cat_snapshot.release_caches()
+          return Err(e)
+        }
+        stager.prewrite_aborted = true
+      }
+    }
   }
   Ok(stager)
 }

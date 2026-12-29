@@ -1849,6 +1849,12 @@ fn resolve_feishu_post_connect_id(
         bots.push((c.id, c.bind_profile, c.bind_runtime, field(c.bind_json, "model")))
       }
     }
+    for s in shared_feishu_connects(data, want_ws, home_ws) {
+      if !seen.contains(s.id) {
+        seen.set(s.id, true)
+        bots.push((s.id, s.bind_profile, s.bind_runtime, s.bind_model))
+      }
+    }
     if bots.length() == 0 {
       return Err(OWN_FEISHU_REFUSAL)
     }

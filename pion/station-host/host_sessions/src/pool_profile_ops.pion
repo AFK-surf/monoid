@@ -148,10 +148,10 @@ fn ProfileDoor::apply_pool_profile_ops(
       self.login_cooldown.clear(pid)
       match (w_opt, db_opt, owner_opt) {
         (Some(w), Some(db), Some(owner)) => {
-          if is_local_claude_setup_token(w, self.data, next_prof) {
-            let _ = self.token_quota(w, db, owner, pid, false, None)
-          } else {
-            let _ = self.submit_quota(pid, next_prof, None)
+          match local_claude_setup_token_state_at(self.data, next_prof, clock_now_ms(w)) {
+            StSetup => { let _ = self.token_quota(w, db, owner, pid, false, None) }
+            StCredError => ()
+            StNotSetup => { let _ = self.submit_quota(pid, next_prof, None, db=Some(db)) }
           }
           let (prev_check, _) = status_of(db, pid)
           let _ = self.submit_check_any(pid, base_codec::json_stringify(next_prof), false, "", prev_check_opt_json(prev_check), from="pool_profile_ops:re_enable")

@@ -44,14 +44,43 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
       _ => sf::t("web-pages.stations.move.title")
     }
   }
-  // (the station it goes to, as chosen on this device; what moves of it to there, its modules closed)
-  let to = fn() { settings::move_target(core, address) }
+  // (the station it goes to, as chosen on this device, else the last move target the core reports; never writes prefs.moveTo)
+  let chosen_to = fn() { settings::move_target(core, address) }
+  let empty_view = fn() {
+    if chosen_to() == "" {
+      sfbase::station_move_of(settings::move_of(core, address, "", "").value)
+    } else {
+      Option::None
+    }
+  }
+  let to = fn() {
+    let c = chosen_to()
+    if c != "" {
+      c
+    } else {
+      collections::opt_map(empty_view(), fn(v) { v.to }).unwrap_or("")
+    }
+  }
   let base = fn() { settings::move_of(core, address, to(), "") }
-  let view = fn() { sfbase::station_move_of(base().value) }
+  let view = fn() {
+    match sfbase::station_move_of(base().value) {
+      Some(v) => Some(v)
+      Option::None => empty_view()
+    }
+  }
   let targets = fn() { move_targets_of(view()) }
-  let chosen = fn() {
+  let can_move_to = fn() {
     let t = to()
     t != "" && move_target_named(targets(), t) is Some(_)
+  }
+  let has_move_state = fn() {
+    match view() {
+      Some(v) => v.active || v.moving is Some(_) || v.note != "" || v.modules.items.length() > 0
+      Option::None => false
+    }
+  }
+  let show_body = fn() {
+    can_move_to() || (to() != "" && has_move_state())
   }
   let modules = fn() { match view() { Some(v) => v.modules.items; None => ImmArray::new() } }
   // (the module open: the one pressed open, else the first that opens by itself; "" none)
@@ -117,7 +146,7 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
       _ => ()
     }
     let out = ["to"]
-    if !chosen() {
+    if !show_body() {
       return out
     }
     if view() is Some(x) {
@@ -179,7 +208,7 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
   }
   // its ⋯: 全部迁移 and 全部迁回, each asked once, naming the station and how many
   let actions = fn(a : view::View) {
-    a.show(fn() { chosen() && view() is Some(x) && x.all_back is Some(_) }, fn(m) {
+    a.show(fn() { show_body() && view() is Some(x) && x.all_back is Some(_) }, fn(m) {
       sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, fn(at) {
         let v = signals::untracked(view)
         sf::menu(station_move_menu(v, fn(back) { station_move_all_confirm(core, address, v, back) }), from=.Node(at), along=.End)
@@ -211,7 +240,7 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
         }
       }, loc="src/sfpages/station_move_node.pion@stillfail")
       "to" =>
-      station_move_to_node(b, core, address, to, targets, fn() { if chosen() { view() } else { Option::None } }, fn() {
+      station_move_to_node(b, core, address, to, targets, fn() { if show_body() { view() } else { Option::None } }, fn() {
         match signals::untracked(s) {
           Some(_) => station_remove_ask(core, signals::untracked(here), signals::untracked(s))
           Option::None => ()
@@ -276,6 +305,17 @@ fn move_target_can(x : core_bus::TypedMoveTarget) -> Bool {
 }
 
 ///|
+/// The station `id` of `ts` whether or not the things may go to it now.
+fn move_target_in(ts : ImmArray[core_bus::TypedMoveTarget], id : String) -> Option[core_bus::TypedMoveTarget] {
+  for x in ts {
+    if x.station == id {
+      return Some(x)
+    }
+  }
+  Option::None
+}
+
+///|
 /// The station `id` of `ts` the things may go to, None where there is none or it may not.
 fn move_target_named(ts : ImmArray[core_bus::TypedMoveTarget], id : String) -> Option[core_bus::TypedMoveTarget] {
   for x in ts {
@@ -293,18 +333,30 @@ fn move_target_named(ts : ImmArray[core_bus::TypedMoveTarget], id : String) -> O
 /// chosen (`v`, what the core says of it then): 全部迁移, asked once; with all of it there, 移出 workspace (`remove`, the
 /// station's own); none while a turn runs, nor the chevron or the choice.
 fn station_move_to_node(b : view::View, core : settings::Core, address : String, to : () -> String, targets : () -> ImmArray[core_bus::TypedMoveTarget], v : () -> Option[core_bus::TypedStationMoveView], remove : () -> Unit) -> Unit {
+  let show_target = fn() { v() is Some(_) }
+  let can_move_to = fn() { move_target_named(targets(), to()) is Some(_) }
   let name = fn() {
-    match move_target_named(targets(), to()) {
-      Some(x) => x.name
-      Option::None => sf::t("web-pages.stations.move.choose")
+    let t = to()
+    let view_name = collections::opt_map(v(), fn(x) { x.to_name }).unwrap_or("")
+    match move_target_in(targets(), t) {
+      Some(x) => if x.name != "" { x.name } else if view_name != "" { view_name } else { t }
+      Option::None => if view_name != "" { view_name } else if t != "" { t } else { sf::t("web-pages.stations.move.choose") }
+    }
+  }
+  let why_note = fn() {
+    if !show_target() {
+      ""
+    } else {
+      match move_target_in(targets(), to()) {
+        Some(x) => x.why
+        Option::None => ""
+      }
     }
   }
   // (what the action at its end is now: none, 全部迁移, 移出 workspace)
   let main = fn() {
-    if v() is Some(x) && x.all_there {
-      "remove"
-    } else if v() is Some(x) && x.all_move is Some(_) {
-      "all"
+    if v() is Some(x) && can_move_to() {
+      if x.all_there { "remove" } else if x.all_move is Some(_) { "all" } else { "" }
     } else {
       ""
     }
@@ -332,7 +384,16 @@ fn station_move_to_node(b : view::View, core : settings::Core, address : String,
           sf::pick("", all, signals::untracked(to), fn(id) { settings::move_target_set(core, address, id) }, from=.Node(at), along=.End)
         }
       }, fn(s) {
-        s.value(fn() { if targets().length() == 0 { sf::t("web-pages.stations.move.none") } else { name() } })
+        s.note(why_note)
+        s.value(fn() {
+          if show_target() {
+            name()
+          } else if targets().length() == 0 {
+            sf::t("web-pages.stations.move.none")
+          } else {
+            sf::t("web-pages.stations.move.choose")
+          }
+        })
         s.tail(fn(e) { station_move_chevron(e, fn() { "chevron-right" }) }, shown=fn() { targets().length() > 0 && !(v() is Some(x) && x.moving is Some(_)) })
         if acts {
           s.control(fn(c : view::View) {

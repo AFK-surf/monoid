@@ -317,7 +317,11 @@ fn write_bloom_batch_once(
   removed_paths : Array[String],
   now_ms : Int64,
 ) -> Result[Int, sql_db::SqlError] {
-  let db = sql_db::Db::create_isolated(db_path, wait_ms=1000)?
+  let db = if is_real_file_path(db_path) && sql_db::file_stat_of(db_path).is_some() {
+    sql_db::Db::attach_isolated(db_path, wait_ms=1000)?
+  } else {
+    sql_db::Db::create_isolated(db_path, wait_ms=1000)?
+  }
   match db.set_journal_wal() {
     Ok(_) => ()
     Err(e) => { db.close(); return Err(e) }

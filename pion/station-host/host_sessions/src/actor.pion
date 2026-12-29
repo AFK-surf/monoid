@@ -25,23 +25,21 @@ fn prepare_adopt_stop_intents(
   now~ : Int64 = 0L,
   language~ : Option[host_upkeep::Words] = None,
 ) -> (Map[String, String], Bool, Bool, Bool) {
-  let merged_stop_requested : Map[String, String] = Map::new()
-  for sk in handed_stop.keys() {
-    merged_stop_requested.set(sk, handed_stop[sk])
-  }
+  let (merged_stop_requested, under_way, stops_read) = stops_asked(db, handed_stop, log_err)
+  let (auto_resume_cut_off, crash_resume) = (auto_resume_cut_off && stops_read, crash_resume && stops_read)
   match db.has_schema("table", "hub_inbox_actions") {
     Ok(false) => (merged_stop_requested, auto_resume_cut_off, crash_resume, true)
     Ok(true) => match station_store::hub_inbox_load_pending_actions(db) {
       Ok(acts) => {
         // Pass 1: always collect every pending `stop_turn` intent so a later DB failure
         // in cleanup/starting recovery can never drop a surviving runner stop request.
+        let mut all_ok = true
         for act in acts {
           if act.action == "stop_turn" && act.target_id != "" {
-            merged_stop_requested.set(act.session_key, act.target_id)
+            stop_of_hub(merged_stop_requested, under_way, act.session_key, act.target_id)
           }
         }
         // Pass 2: settle cleanup/starting orphan rows without early return.
-        let mut all_ok = true
         for act in acts {
           if act.action == "retry" && act.status == "cleanup" && act.result_turn_id != "" {
             if let Err(e) = settle_unstarted_resume_cleanup_tx(
@@ -222,8 +220,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   match open_station_said(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices will not be said in their threads: " + e.message) }
   let schedule = JobSchedule::new(Some(engine.hooks))
   let pending_move_stops : Array[PendingMoveStop] = []
+  // (handover runners are adopted on startup and released once finished)
+  let (handed, said) = claim_handover_file(data + "/run")
+  match said { Some(x) => io_eprintln(w, x); None => () }
   let notices = InboxNotices::new()
-  match notices.keep_in(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
+  notices.defer_optional_ddl = true
+  match notices.keep_in(db, stops=handed.chat_stops) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
+  engine.owed.notices = Some(notices)
   schedule.notices = Some(notices)
   let fence_probe = JobFenceProbeTask::new()
   let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
@@ -255,9 +258,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.events.on_rows = rows_sink_with_garden(comma_sink(comma_bridge), garden_rows_sink(garden_chat))
   let store_watch = StoreWatch::new(db)
   match (plane, connects) { (Some(p), Some(c)) => p.busy_terminals(c.open_terminals); _ => () }
-  // (handover runners are adopted on startup and released once finished)
-  let (handed, said) = claim_handover_file(data + "/run")
-  match said { Some(x) => io_eprintln(w, x); None => () }
   let site_instructions = launch_site_instructions(fn(name : String) -> Option[String] { env_get(w, name) })
   if host_runtime::cancelled(stop) {
     let _ = db.stop_off()
@@ -505,6 +505,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let account_emails = AccountEmails::new()
     if !host_runtime::cancelled(stop) { account_emails.take_seen(db, data) }
     let _ = db.stop_off()
+    notices.defer_optional_ddl = false
+    if !host_runtime::cancelled(stop) { notices.ensure_meta_index(db, wait_ms=0) }
     host_upkeep::sessions_threads().begin()
     scope(w,fn(s : Scope) -> Unit {
       let link_starts : Array[host_link::RoomLine] = []
@@ -938,6 +940,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let live = ActorLive::new()
       let live_pools = [waits, grants, decisions, connect_pool, comma_rpc_pool, cmft_mcp_pool, cmft_mcp_call_pool, hooks_pool, suggests]
       let mut seen_console_only = is_console_only_mode(owner.borrow.share)
+      let mut written_ids_prune_cursor : Option[String] = None
+      let mut written_ids_prune_left = true
+      let mut written_ids_prune_errs = 0
       starting.say(w)
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
@@ -988,11 +993,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         watch.at_sub(SUB_DELIVER_PENDING)
         if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
+        // (first: what an agent had as its turn ended is looked at with that end in the store)
+        settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
         owed_look(remoting, db, owner)
         if tell_moved_calls(w, db, owner) { remoting.notified = true }
         for item in kept_ends_due(owner, owner.mono_ms()) { settle_ended(s, item.0, item.1, item.2, item.3) }
         if settle_owed_acks(Some(w), db, owner, owner.mono_ms()) { remoting.notified = true }
         if notices.save_delay(owner.mono_ms()) == 0L { notices.save_kept(due=true) }
+        if notices.stops_delay(owner.mono_ms()) == 0L { notices.save_stops(due=true) }
         if look_asked() {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -1013,7 +1021,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             None => ()
           }
         }
-        settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
         if serving {
           for rkey in owner.cmft.take_reopen() { cmft_reopen(owner, rkey) }
           if cmft_freed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
@@ -1065,7 +1072,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let _ = profiles.round(w,db,owner,now_tick,remoting.events.followed(),phase~)
         watch.at_sub(SUB_PROFILES_PUBLISH)
         let team_moved = owner.failover.team_moved_taken()
-        if profiles.take_round_wrote_status() || team_moved { remoting.events.overviews.asked(overview_now()) }
+        let spent_moved = owner.failover.spent_moved_taken()
+        if profiles.take_round_wrote_status() || team_moved || spent_moved { remoting.events.overviews.asked(overview_now()) }
         if remoting.events.take_overview_due(overview_now()) { publish() }
         watch.at_sub(SUB_PROFILES_KIMI)
         profiles.kimi_renew_round(w,now_tick)
@@ -1253,6 +1261,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // timer: a retry with a backoff (notices_kept.pion)
         let notices_ms = notices.save_delay(owner.mono_ms())
         if notices_ms >= 0L && (wait_ms < 0L || notices_ms < wait_ms) { wait_ms = notices_ms }
+        // timer: a retry with a backoff (notices_rest.pion)
+        let stops_ms = notices.stops_delay(owner.mono_ms())
+        if stops_ms >= 0L && (wait_ms < 0L || stops_ms < wait_ms) { wait_ms = stops_ms }
         // timer: a retry with a backoff (owed_acks.pion)
         let owed_acks_ms = owner.failover.owed_acks.delay(owner.mono_ms())
         if owed_acks_ms >= 0L && (wait_ms < 0L || owed_acks_ms < wait_ms) { wait_ms = owed_acks_ms }
@@ -1274,6 +1285,22 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // (a deadline: the earliest kept send's end, those past it swept from the store a few at a time)
         let once_ms = owner.once.sweep(db, clock_now_ms(w))
         if once_ms >= 0L && (wait_ms < 0L || once_ms < wait_ms) { wait_ms = once_ms }
+        if serving && written_ids_prune_left && !owner.leaving() {
+          match written_ids_prune_stale(db, owner, written_ids_prune_cursor) {
+            Ok(Some(next)) => {
+              written_ids_prune_cursor = Some(next)
+              written_ids_prune_errs = 0
+            }
+            Ok(None) => {
+              written_ids_prune_left = false
+              written_ids_prune_errs = 0
+            }
+            Err(_) => {
+              written_ids_prune_errs += 1
+              if written_ids_prune_errs >= 3 { written_ids_prune_left = false }
+            }
+          }
+        }
         watch.at_phase(PHASE_TIMERS_CALLS)
         // (a deadline: a call that keeps a new message from the agent goes to the background, message_first.pion)
         let held_ms = move_held_calls(w, owner, owner.mono_ms())
@@ -1352,7 +1379,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         let said_ts_wait = sayer.pending_said_ts.next_delay_ms(owner.mono_ms())
         if said_ts_wait >= 0L && (wait_ms < 0L || said_ts_wait < wait_ms) { wait_ms = said_ts_wait }
-        if look_asked() || owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() {
+        if look_asked() || owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() || (serving && written_ids_prune_left && written_ids_prune_errs == 0 && !owner.leaving()) {
           wait_ms = 0L
         }
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
@@ -2248,7 +2275,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 link_profiled(w,db,owner,profiles,remoting,done)
                 drain_link_starts(s)
                 if limit_answered(owner, done) { let _ = profiles.flush_status_writes(db, owner.mono_ms()) }
-                if changed {
+                if changed || profiles.take_round_wrote_status() {
                   match done {
                     Checked(_,_,_,_,_,_,_) | QuotaChecked(_,_,_,_,_) | HostSaid(_,_,_,_,_,_) | Probed(_,_,_,_,_,_) | OutsideRestrictedVerified(_,_,_,_) => remoting.events.overviews.accounts_changed_or_bg(overview_now(), profiles.tokens.last_done_urgent)
                     _ => publish()
@@ -2917,7 +2944,7 @@ fn actor_handle_ended_with(
     // chat's, told as it was archived)
     let goes_on = owner.switching.get(key) == Some(turn) || (match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false })
     let told = if is_compact || goes_on || session_archived(db, key) { None } else { Some(stopped_opener_state(db, key, turn)) }
-    match (owner.opener, told) { (Some(_), Some((state, words))) => engine.owed.tells(turn, state, words, now_ms); _ => () }
+    match (owner.opener, told) { (Some(_), Some((state, words))) => engine.owed.tells(key, turn, state, words, now_ms); _ => () }
     on_stopping(s_opt, run)
     match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false

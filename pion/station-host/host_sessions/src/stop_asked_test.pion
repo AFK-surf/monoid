@@ -1,0 +1,245 @@
+// A person's stop of a turn under way, kept in its row till that turn has ended (stop_asked.pion): the station that starts after this one
+// was lost ends it as stopped, tells its chat so once, and never goes on with it. What the station stops for itself, and a stop the turn
+// came before, keep none.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let SA_OTHER : String = "chat:c2"
+
+// A station with the turn `t1` of its chat under way in the chat's thread, and `t2` of another chat.
+fn sa_station(w : World, name : String) -> (SessionEngine, sql_db::Db, TurnOwner) {
+  station_sys::set_world(w)
+  let (engine, db, owner, _) = co_station("stop-asked-" + name.replace(" ", "-"), CO_LIMIT_8, 1)
+  co_put(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,runtime_session_id) VALUES(?1,'ember',?1,'codex','p','/w','t2',0,0,1,'rs-9')", [base_codec::json_str(SA_OTHER)])
+  co_put(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(6,'chat','CHAT','100.000002',0,?1)", [base_codec::json_str(SA_OTHER)])
+  co_put(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(6,?1,'ember',0)", [base_codec::json_str(SA_OTHER)])
+  co_put(db, "INSERT INTO turns(id,session_key,kind,thread,started_at) VALUES('t2',?1,'input',6,100)", [base_codec::json_str(SA_OTHER)])
+  co_put(db, "UPDATE turns SET thread=5 WHERE id='t1'", [])
+  co_put(db, "UPDATE sessions SET running=1", [])
+  (engine, db, owner)
+}
+
+// How the turn stands in the store.
+fn sa_stands(db : sql_db::Db, turn : String) -> String {
+  match db.first("SELECT IFNULL(outcome,'under way')||'|'||IFNULL(detail,'-') AS v FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
+    Ok(Some(r)) => text_column(r, "v")
+    _ => panic("no turn " + turn)
+  }
+}
+
+// How often the chats were told that something was stopped.
+fn sa_told(db : sql_db::Db) -> Int64 {
+  match db.first("SELECT COUNT(*) AS n FROM entries WHERE notice LIKE '%station.notice.stopped%'", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
+}
+
+// The person's stop from the app.
+fn sa_stops(db : sql_db::Db, owner : TurnOwner) -> Bool {
+  stop_session_at(db, owner, CO_KEY, waiting_jobs(owner.data), 1500L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok()
+}
+
+// Their `-stop` in the chat's thread, `then` the last thing written with it.
+fn sa_says_stop(db : sql_db::Db, owner : TurnOwner, then~ : () -> Result[Unit, sql_db::SqlError] = fn() -> Result[Unit, sql_db::SqlError] { Ok(()) }) -> Bool {
+  co_put(db, "INSERT OR IGNORE INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(5,9,'message','person','lin@example.com','-stop',1500)", [])
+  co_put(db, "INSERT OR IGNORE INTO deliveries(thread,n,session) VALUES(5,9,?1)", [base_codec::json_str(CO_KEY)])
+  take_thread_command(db, CO_KEY, 5L, 9L, 1500L, owner=Some(owner), with_it=Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = stop_in_store(t, owner, CO_KEY, 5L, 9L, 1500L)?
+    then()
+  }))
+}
+
+// The station after one that is gone starts on what that one left: what is done with the turns it had under way. `fails`: what its log says.
+fn sa_starts(w : World, engine : SessionEngine, db : sql_db::Db, dir : String, resumes~ : Bool = true, crash~ : Bool = false, handed~ : Map[String, String] = Map::new(), fails~ : Array[String] = []) -> Array[String] {
+  let next = wt_test_owner(dir)
+  next.failover.owed = engine.owed
+  let went : Array[String] = []
+  let log = fn(why : String) -> Unit { fails.push(why) }
+  let (stops, resumes, crash, _) = prepare_adopt_stop_intents(db, handed, resumes, crash, log)
+  finish_unadopted_stop_requested_with(None, engine, db, next, stops, 3000L, log)
+  adopt_cut_off_turns_with_bare(
+    w, engine, db, next, Map::new(), resumes, 3000L,
+    fn(_ : String, turn : String, _ : Int64) -> Unit { went.push("resumed " + turn) },
+    fn(key : String, turn : String) -> Unit { went.push("ended " + turn); cac_check(end_cut_off_in_db(db, key, turn, 3000L) is Ok(true), "cut off") },
+    log,
+    crash_resume=crash,
+  )
+  went
+}
+
+// A stop of the turn `turn` of the chat that was asked for through the hub, at `at`, whose row there does not say yet that it is done.
+fn sa_hub_stops(db : sql_db::Db, turn : String, at : Int64) -> Unit {
+  cac_check(station_store::hub_inbox_ensure(db).is_ok(), "the hub's inbox")
+  let from = station_store::HubInboxScope::{ hub_id: "hub", station_id: "st", workspace_id: "W1", seq: at, msg_id: "stop-" + turn }
+  let put = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { station_store::hub_inbox_put_action_tx(t, from, "stop_turn", CO_KEY, 5L, 1L, at, target_id=turn) })
+  cac_check(put is Ok(true), "a stop through the hub")
+}
+
+test "a person's stop of a turn under way is in its row before they are answered, with the wait and the ask it ends" (w : World) {
+  for from in ["the app", "its thread"] { for says in ["nothing", "that it waits", "that it asks for a new conversation"] {
+    let at = from + ", said " + says + ": "
+    let (engine, db, owner) = sa_station(w, "kept " + from + " " + says)
+    match says {
+      "that it waits" => cac_check(!co_waits(w, db, owner, 60, "build 42").contains("isError"), at + "said")
+      "nothing" => ()
+      _ => cac_check(!co_asks(w, db, owner).contains("isError") && co_leaves(db, owner), at + "said")
+    }
+    let run = owner.active[CO_KEY]
+    if from == "the app" {
+      cac_check(sa_stops(db, owner) && host_runtime::cancelled(run.stop), at + "told to stop")
+    } else {
+      let stood = co_stands(db)
+      cac_check(!sa_says_stop(db, owner, then=fn() -> Result[Unit, sql_db::SqlError] { Err(sql_db::sql_error(13, "disk full")) }), at + "not taken")
+      cac_check(sa_stands(db, "t1") == "under way|-" && co_stands(db) == stood, at + "nor any of it kept: " + sa_stands(db, "t1") + ", " + co_stands(db))
+      cac_check(sa_says_stop(db, owner), at + "taken")
+    }
+    cac_check(sa_stands(db, "t1") == "under way|" + STOPPED_DETAIL && !co_leaves(db, owner), at + "kept: " + sa_stands(db, "t1") + ", " + co_stands(db))
+    cac_check(sa_stands(db, "t2") == "under way|-", at + "of no other turn")
+    engine.close()
+  } }
+}
+
+test "a stop that the store does not take stops the turn all the same" (w : World) {
+  let (engine, db, owner) = sa_station(w, "not taken")
+  co_put(db, "CREATE TRIGGER sa_full BEFORE UPDATE ON turns BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+  let run = owner.active[CO_KEY]
+  cac_check(sa_stops(db, owner) && host_runtime::cancelled(run.stop) && owner.stopping.get(CO_KEY) == Some("t1"), "told to stop")
+  cac_check(sa_stands(db, "t1") == "under way|-", "not kept: " + sa_stands(db, "t1"))
+  engine.close()
+}
+
+test "no stop is kept of a compaction, with nothing under way, or where the station stops a turn for itself" (w : World) {
+  let kept = fn(name : String, stops : (sql_db::Db, TurnOwner) -> Unit) -> Unit {
+    let (engine, db, owner) = sa_station(w, "none " + name)
+    let stood = sa_stands(db, "t1")
+    stops(db, owner)
+    cac_check(sa_stands(db, "t1") == stood, name + ": " + sa_stands(db, "t1"))
+    engine.close()
+  }
+  kept("a compaction", fn(db, owner) {
+    owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], compact: true })
+    cac_check(sa_stops(db, owner), "stopped")
+  })
+  kept("nothing under way", fn(db, owner) { let _ = owner.active.remove(CO_KEY); cac_check(sa_stops(db, owner), "stopped") })
+  kept("archived", fn(db, owner) { stop_turn_as_archived(db, owner, CO_KEY, by_person=true); cac_check(owner.stopping.get(CO_KEY) == Some("t1"), "stopped") })
+  kept("another model now", fn(db, owner) { cac_check(stop_for_switch_now(db, owner, CO_KEY), "stopped") })
+  kept("a new conversation now", fn(db, owner) { cac_check(stop_for_afresh(db, owner, CO_KEY), "stopped") })
+
+  // (over in the store, and not heard of yet)
+  let (engine, db, owner) = sa_station(w, "none over")
+  co_put(db, "UPDATE turns SET ended_at=1400,outcome='completed' WHERE id='t1'", [])
+  cac_check(sa_stops(db, owner) && sa_stands(db, "t1") == "completed|-", "one that is over: " + sa_stands(db, "t1"))
+  engine.close()
+}
+
+test "a turn that a person stopped before the station was lost ends as stopped, told once, and never goes on" (w : World) {
+  for start in ["resumes", "after a crash", "as it was"] {
+    let (resumes, crash) = (start == "resumes", start == "after a crash")
+    let (engine, db, owner) = sa_station(w, "lost " + start)
+    cac_check(sa_stops(db, owner), "stopped")
+    let went = sa_starts(w, engine, db, owner.data, resumes~, crash~)
+    cac_check(went == [(if resumes || crash { "resumed" } else { "ended" }) + " t2"], start + ", the other one alone: " + went.join(", "))
+    cac_check(sa_stands(db, "t1") == "aborted|" + STOPPED_DETAIL && sa_told(db) == 1L, start + ": " + sa_stands(db, "t1") + ", told " + sa_told(db).to_string())
+    let again = sa_starts(w, engine, db, owner.data, resumes~, crash~)
+    // (the other one waits yet to go on, where it does by itself)
+    cac_check(again.length() == (if resumes || crash { 1 } else { 0 }) && !again.contains("resumed t1") && sa_told(db) == 1L, start + ", once more: " + again.join(", ") + ", told " + sa_told(db).to_string())
+    engine.close()
+  }
+}
+
+test "a stop asked for through the hub is of the turn it names: done and not said so there, it is of no turn since, nor in the place of its stop" (w : World) {
+  for stopped in ["in the app", "in its thread", "through the hub", "not at all"] { for named in ["one that is over", "one that is over, said last", "another chat's"] { for start in ["resumes", "after a crash"] {
+    let at = stopped + ", " + named + ", " + start + ": "
+    let (engine, db, owner) = sa_station(w, "hub " + at.replace(",", "").replace(":", "").replace("'", ""))
+    co_put(db, "INSERT INTO turns(id,session_key,kind,thread,started_at,ended_at,outcome,detail) VALUES('t0',?1,'input',5,50,90,'aborted',?2)", [base_codec::json_str(CO_KEY), base_codec::json_str(STOPPED_DETAIL)])
+    sa_hub_stops(db, if named == "another chat's" { "t2" } else { "t0" }, if named == "one that is over" { 80L } else { 1600L })
+    match stopped {
+      "in the app" => cac_check(sa_stops(db, owner), at + "stopped")
+      "in its thread" => cac_check(sa_says_stop(db, owner), at + "stopped")
+      "through the hub" => sa_hub_stops(db, "t1", 1500L)
+      _ => ()
+    }
+    let went = sa_starts(w, engine, db, owner.data, resumes=start == "resumes", crash=start == "after a crash")
+    let stops = stopped != "not at all"
+    cac_check(went.contains("resumed t2") && went.contains("resumed t1") == !stops && went.length() == (if stops { 1 } else { 2 }), at + went.join(", "))
+    cac_check(stops == (sa_stands(db, "t1") == "aborted|" + STOPPED_DETAIL) && sa_told(db) == (if stops { 1L } else { 0L }), at + sa_stands(db, "t1") + ", told " + sa_told(db).to_string())
+    cac_check(sa_stands(db, "t0") == "aborted|" + STOPPED_DETAIL, at + "the one before as it was: " + sa_stands(db, "t0"))
+    engine.close()
+  } } }
+}
+
+test "a read that fails once the stops are known, as the station starts, holds back no turn but the one it was about" (w : World) {
+  // (the turn that the stop through the hub names: one that is gone, with another one stopped in the app, or the one under way)
+  for named in ["t0", "t1"] { for start in ["resumes", "after a crash"] {
+    let at = named + ", " + start + ": "
+    let (engine, db, owner) = sa_station(w, "hub then " + named + " " + start)
+    sa_hub_stops(db, named, 80L)
+    if named == "t0" { cac_check(sa_stops(db, owner), at + "stopped") }
+    let failed = co_fails_after(db, "SELECT hub_id, station_id")
+    let went = sa_starts(w, engine, db, owner.data, resumes=start == "resumes", crash=start == "after a crash")
+    db.set_query_observer(None)
+    cac_check(failed.length() == 1 && went == ["resumed t2"], at + went.join(", ") + ", not read: " + failed.join(", "))
+    settle_owed_ends(None, engine, db, owner, 4000L, all=true)
+    cac_check(sa_stands(db, "t1") == "aborted|" + STOPPED_DETAIL, at + sa_stands(db, "t1"))
+    engine.close()
+  } }
+}
+
+test "with the stops people asked for not read, nothing that was cut off goes on by itself" (w : World) {
+  let (engine, db, owner) = sa_station(w, "not read")
+  let handed : Map[String, String] = Map::new()
+  handed.set(SA_OTHER, "t2")
+  let said : Array[String] = []
+  cac_check(sa_stops(db, owner), "stopped")
+  let read = prepare_adopt_stop_intents(db, handed, true, true, fn(why : String) -> Unit { said.push(why) })
+  cac_check(read.0.get(CO_KEY) == Some("t1") && read.0.get(SA_OTHER) == Some("t2") && read.1 && read.2 && said.length() == 0, "read: this one, and the one handed over so")
+  co_put(db, "ALTER TABLE turns RENAME COLUMN detail TO away", [])
+  let not_read = prepare_adopt_stop_intents(db, handed, true, true, fn(why : String) -> Unit { said.push(why) })
+  cac_check(not_read.0.length() == 1 && not_read.0.get(SA_OTHER) == Some("t2") && !not_read.1 && !not_read.2 && said.length() == 1, "not read: the one handed over so alone, " + said.join(", "))
+  engine.close()
+}
+
+test "a stopped turn whose end the store does not take as the station starts is owed that end, never taken for one cut off" (w : World) {
+  for how in ["not written", "not read"] {
+    let (engine, db, owner) = sa_station(w, "owed " + how)
+    cac_check(sa_stops(db, owner), "stopped")
+    if how == "not written" {
+      co_put(db, "CREATE TRIGGER sa_full BEFORE UPDATE OF ended_at ON turns WHEN NEW.id='t1' BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+    } else {
+      // (the first read of it is made, and the next one, of whether it is under way yet, is not)
+      co_put(db, "ALTER TABLE turns RENAME COLUMN session_key TO away", [])
+    }
+    let fails : Array[String] = []
+    let next = wt_test_owner(owner.data)
+    next.failover.owed = engine.owed
+    let stops : Map[String, String] = Map::new()
+    stops.set(CO_KEY, "t1")
+    finish_unadopted_stop_requested_with(None, engine, db, next, stops, 3000L, fn(why : String) -> Unit { fails.push(why) })
+    cac_check(fails.length() == 1 && engine.owed.by.get(CO_KEY) is Some(o) && o.turn == "t1" && o.status == "aborted", how + ": owed, " + fails.join(", "))
+    if how == "not read" { co_put(db, "ALTER TABLE turns RENAME COLUMN away TO session_key", []) }
+    let went = sa_starts(w, engine, db, owner.data, fails~)
+    cac_check(went == ["resumed t2"] && sa_stands(db, "t1") == "under way|" + STOPPED_DETAIL, how + ": left alone, " + went.join(", ") + ", " + sa_stands(db, "t1"))
+    if how == "not written" { co_put(db, "DROP TRIGGER sa_full", []) }
+    settle_owed_ends(None, engine, db, next, 4000L, all=true)
+    cac_check(sa_stands(db, "t1") == "aborted|" + STOPPED_DETAIL && engine.owed.by.length() == 0, how + ": written, " + sa_stands(db, "t1"))
+    engine.close()
+  }
+}
+
+test "a turn that was over before its stop came to it ends as it did, whether the store has that end or not" (w : World) {
+  for owed in [false, true] {
+    let (engine, db, owner) = sa_station(w, "over " + owed.to_string())
+    cac_check(sa_stops(db, owner), "stopped")
+    if owed {
+      engine.owed.owe_quiet(CO_KEY, "t1", "completed", base_codec::json_null(), 2000L, declared=base_codec::json_str("all_done"))
+    } else {
+      cac_check(engine.end_turn("t1", "completed", base_codec::json_null(), base_codec::json_str("all_done"), base_codec::json_null(), stop_key=Some(CO_KEY)).is_ok(), "over")
+    }
+    let went = sa_starts(w, engine, db, owner.data)
+    settle_owed_ends(None, engine, db, owner, 4000L, all=true)
+    cac_check(went == ["resumed t2"] && sa_stands(db, "t1") == "completed|-" && sa_told(db) == 0L, "owed " + owed.to_string() + ": " + went.join(", ") + ", " + sa_stands(db, "t1") + ", told " + sa_told(db).to_string())
+    engine.close()
+  }
+}

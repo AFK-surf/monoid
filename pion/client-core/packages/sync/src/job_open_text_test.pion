@@ -470,3 +470,110 @@ test "open jobs keep their order through their steps, as the list in memory does
   t.sh.dispose()
   let _ = db
 }
+
+fn Jot::count_sql(self : Jot, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<self.sh.ran.length() { if self.sh.ran[i].contains(needle) { n += 1 } }
+  n
+}
+
+test "apply_jobs_at_cut batches job_slot_left and skips unchanged UPDATE job" {
+  let t = jot_new("jot-batch-cut")
+  let db = t.core.db
+  let st = t.core.station
+  let _ = t.detail("k", "a", [])
+  let list_jobs : Array[String] = []
+  for i in 0..<16 {
+    let id = "j" + i.to_string()
+    t.say("job", jot_job(id, "k", "running", 1))
+    // Make items 0..7 have shifted ord (new position), items 8..15 stay at same_row with exact ord and json
+    let ord = (i + 1).to_double()
+    let raw = jot_job(id, "k", "running", if i == 2 { 2 } else { 1 })
+    if i >= 8 {
+      mt_run(db, "UPDATE job SET ord=?1 WHERE station=?2 AND id=?3", params=[base_codec::json_num(ord), base_codec::json_str(st), base_codec::json_str(id)])
+    } else {
+      mt_run(db, "UPDATE job SET ord=?1 WHERE station=?2 AND id=?3", params=[base_codec::json_num(ord + 100.0), base_codec::json_str(st), base_codec::json_str(id)])
+    }
+    list_jobs.push(raw)
+  }
+  // Duplicate SJ_LEFT slot for j2 at higher ord=999; batch query must keep least ord.
+  let j2_first_ord = t.one("SELECT min(ord) FROM session_job WHERE station='" + st + "' AND key='k' AND jid='\"j2\"'")
+  mt_run(db, "INSERT INTO session_job (station, key, ord, jid, json) VALUES (?1, 'k', 999, '\"j2\"', ?2)", params=[base_codec::json_str(st), base_codec::json_str(jot_job("j2", "k", "running", 1) + " ")])
+  // Stale session_job_meta on j5 to verify old-app repair still fires through batch path.
+  mt_run(db, "UPDATE session_job_meta SET is_service=-1 WHERE station=?1 AND key='k' AND jid='\"j5\"'", params=[base_codec::json_str(st)])
+  t.core.events.invalidate_authoritative_jobs(bump_gen=false)
+  t.told.clear()
+  let at = t.sh.ran.length()
+  let _ = jot_ok(t.core.events.apply_jobs(jot_parse("[" + list_jobs.join(",") + "]")))
+  let point_lookups = t.count_sql(at, "SELECT sj.ord FROM session_job sj INDEXED BY session_job_jid WHERE sj.station=?1 AND sj.key=?2 AND sj.jid=?3")
+  let batch_lookups = t.count_sql(at, "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2)")
+  let noop_updates = t.count_sql(at, "UPDATE job SET json = ?3 WHERE station = ?1 AND id = ?2 AND json IS NOT ?3")
+  jot_must(point_lookups == 0, "expected 0 point job_slot_left queries, got " + point_lookups.to_string())
+  jot_must(batch_lookups == 1, "expected 1 batch job_slots_left_batch query, got " + batch_lookups.to_string())
+  jot_must(noop_updates == 0, "expected 0 unchanged UPDATE job statements, got " + noop_updates.to_string())
+  jot_must(t.told.contains("k"), "expected on_job_detail for k")
+  jot_must(t.cols("j5") == "0live1000", "expected stale session_job_meta repaired for j5, got " + t.cols("j5"))
+  jot_must(t.one("SELECT count(*) FROM session_job_meta WHERE station='" + st + "' AND key='k' AND ord=" + j2_first_ord + " AND jid='\"j2\"' AND is_service=0") == "1", "expected j2 first slot kept")
+  jot_must(t.one("SELECT json FROM job WHERE station='" + st + "' AND id='j2'") == jot_job("j2", "k", "running", 2), "j2 updated in job table")
+  jot_must(t.core.events.authoritative_jobs_snapshot().length() == 16, "all 16 jobs in memory")
+  // P1-1: was_shown == true with odd unchanged and even changed must preserve exact input order.
+  let mixed_jobs : Array[String] = []
+  let want_ids : Array[String] = []
+  for i in 0..<16 {
+    let id = "j" + i.to_string()
+    want_ids.push(id)
+    let run_n = if i % 2 == 0 { 3 } else if i == 2 { 2 } else { 1 }
+    mixed_jobs.push(jot_job(id, "k", "running", run_n))
+  }
+  let at_mix = t.sh.ran.length()
+  let _ = jot_ok(t.core.events.apply_jobs(jot_parse("[" + mixed_jobs.join(",") + "]")))
+  jot_must(t.count_sql(at_mix, "SELECT sj.ord FROM session_job sj INDEXED BY session_job_jid WHERE sj.station=?1 AND sj.key=?2 AND sj.jid=?3") == 0, "mixed: expected 0 point lookups")
+  jot_must(t.count_sql(at_mix, "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2)") == 1, "mixed: expected 1 batch lookup")
+  let got_ids : Array[String] = []
+  for j in t.core.events.authoritative_jobs_snapshot() { got_ids.push(j_str(j, "id")) }
+  jot_must(got_ids.join(",") == want_ids.join(","), "mixed order preserved: " + got_ids.join(",") + " vs " + want_ids.join(","))
+  t.sh.dispose()
+}
+
+test "apply_jobs_snapshot batches job_slot_left for 8 open jobs and skips batch for 0 or 1 candidate" {
+  let t = jot_new("jot-batch-snap")
+  let db = t.core.db
+  let _ = t.detail("k", "a", [])
+  let jobs : Array[String] = []
+  for i in 0..<8 {
+    let id = "s" + i.to_string()
+    t.say("job", jot_job(id, "k", "running", 1))
+    jobs.push(jot_job(id, "k", "running", 2))
+  }
+  t.told.clear()
+  let at = t.sh.ran.length()
+  let _ = jot_ok(t.core.events.apply_snapshot(jot_parse("{\"jobs\":[" + jobs.join(",") + "]}")))
+  jot_must(t.count_sql(at, "SELECT sj.ord FROM session_job sj INDEXED BY session_job_jid WHERE sj.station=?1 AND sj.key=?2 AND sj.jid=?3") == 0, "snapshot expected 0 point lookups")
+  jot_must(t.count_sql(at, "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2)") == 1, "snapshot expected 1 batch lookup")
+  jot_must(t.told.contains("k"), "snapshot expected on_job_detail")
+  // 0 candidates: no batch lookup
+  let at0 = t.sh.ran.length()
+  let _ = jot_ok(t.core.events.apply_snapshot(jot_parse("{\"jobs\":[]}")))
+  jot_must(t.count_sql(at0, "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2)") == 0, "0 candidates must skip batch")
+  // 1 candidate: no batch lookup
+  let at1 = t.sh.ran.length()
+  let _ = jot_ok(t.core.events.apply_snapshot(jot_parse("{\"jobs\":[" + jot_job("s0", "k", "running", 3) + "]}")))
+  jot_must(t.count_sql(at1, "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2)") == 0, "1 candidate must skip batch")
+  jot_must(t.one("SELECT json FROM job WHERE station='" + t.core.station + "' AND id='s0'") == jot_job("s0", "k", "running", 3), "s0 updated")
+  // P1-2: duplicate jid [s0(v4), s0(v3)] over held s0(v3) must finish at s0(v3), not stale s0(v4).
+  let _ = jot_ok(t.core.events.apply_snapshot(jot_parse("{\"jobs\":[" + jot_job("s0", "k", "running", 4) + "," + jot_job("s0", "k", "running", 3) + "]}")))
+  jot_must(t.one("SELECT json FROM job WHERE station='" + t.core.station + "' AND id='s0'") == jot_job("s0", "k", "running", 3), "duplicate jid must revert to s0(v3)")
+  // P1-2b: [s0(v3), s0(v4), s1(v3), s2(v3)] where s0(v3) matches held (skipped from slot_pairs)
+  // while s1/s2 trigger batched left_slots must still fall back to point lookup for s0(v4).
+  mt_run(db, "UPDATE session_job_meta SET is_service=-1 WHERE station=?1 AND key='k' AND jid='\"s0\"'", params=[base_codec::json_str(t.core.station)])
+  t.told.clear()
+  let at_dup = t.sh.ran.length()
+  let _ = jot_ok(t.core.events.apply_snapshot(jot_parse("{\"jobs\":[" + jot_job("s0", "k", "running", 3) + "," + jot_job("s0", "k", "running", 4) + "," + jot_job("s1", "k", "running", 3) + "," + jot_job("s2", "k", "running", 3) + "]}")))
+  jot_must(t.count_sql(at_dup, "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2)") == 1, "dup+batch: expected 1 batch lookup for s1/s2")
+  jot_must(t.count_sql(at_dup, "SELECT sj.ord FROM session_job sj INDEXED BY session_job_jid WHERE sj.station=?1 AND sj.key=?2 AND sj.jid=?3") == 1, "dup+batch: expected 1 fallback point lookup for s0(v4)")
+  jot_must(t.told.contains("k"), "dup+batch: expected on_job_detail for s0(v4)")
+  jot_must(t.cols("s0") == "0live1000", "dup+batch: expected session_job_meta repaired for s0, got " + t.cols("s0"))
+  // Direct check: batch helper returns empty map on empty pairs and handles >256 dedup
+  jot_must(jot_ok(store::job_slots_left_batch(db, t.core.station, [])).length() == 0, "empty batch returns empty map")
+  t.sh.dispose()
+}

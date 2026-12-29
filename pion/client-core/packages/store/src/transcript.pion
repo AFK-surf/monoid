@@ -203,13 +203,10 @@ pub fn transcript_put(
         }
       }
       let held : Map[Int, String] = Map::new()
-      match b.query_each("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i", tr_range_params(st, key, lo, hi), fn(row : sql::SqlRow) -> Bool {
+      if b.query_each("SELECT i, json FROM transcript WHERE station = ? AND session = ? AND i >= ? AND i <= ? ORDER BY i", tr_range_params(st, key, lo, hi), fn(row : sql::SqlRow) -> Bool {
         held.set(row.col_int(0), row.col_text(1))
         true
-      }) {
-        sql::SqlResult::Ok(_) => ()
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      }
+      }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       // What differs from what is held, in the order given: written in rows of `TR_PUT_CHUNKS` at a time, so 200 items
       // are 5 statements, not 200. SQLite writes a statement's rows left to right, each a delete and an insert as
       // one statement each did (the `log_bytes` triggers fire as they did, and a number given twice ends as its last).
@@ -273,11 +270,7 @@ pub fn transcript_put(
       None => ()
     }
     match slack {
-      Some(f) =>
-      match f(b, written, past) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
+      Some(f) => if f(b, written, past) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       None => ()
     }
     sql::SqlResult::Ok(changed)
@@ -405,50 +398,46 @@ fn thread_with_marks(v : base_codec::Json, marks : Array[Option[Int64]]) -> base
   base_codec::json_obj(out)
 }
 
-/// `detail`: a session's detail as the `session` topic says it: its summary as its list has it now, its threads.
-pub fn session_detail(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
-  let raw = match session_detail_raw(db, st, key) {
-    Some(d) => d
-    None => return None
-  }
+fn session_detail_fields(fs : Array[(String, base_codec::Json)], summary : Option[base_codec::Json]) -> (Array[(String, base_codec::Json)], Array[base_codec::Json]) {
   let fields : Array[(String, base_codec::Json)] = []
   let mut ids : Array[base_codec::Json] = []
-  let summary = session_summary(db, st, key)
   let mut put_session = false
-  let mut put_threads = false
-  match raw {
-    base_codec::Json::Obj(fs) => {
-      for f in fs {
-        if f.0 == "threadIds" {
-          match f.1 { base_codec::Json::Arr(xs) => ids = xs; _ => () }
-          continue
-        }
-        if f.0 == "session" {
-          match summary {
-            Some(s) => fields.push(("session", s))
-            None => fields.push(f)
-          }
-          put_session = true
-          continue
-        }
-        if f.0 == "threads" {
-          put_threads = true
-          continue
-        }
-        fields.push(f)
-      }
+  for f in fs {
+    if f.0 == "threadIds" {
+      match f.1 { base_codec::Json::Arr(xs) => ids = xs; _ => () }
+    } else if f.0 == "session" {
+      fields.push(("session", summary.unwrap_or(f.1)))
+      put_session = true
+    } else if f.0 != "threads" {
+      fields.push(f)
     }
-    _ => return None
   }
   if !put_session {
-    match summary {
-      Some(s) => fields.push(("session", s))
-      None => ()
-    }
+    match summary { Some(s) => fields.push(("session", s)); None => () }
   }
-  let _ = put_threads
+  (fields, ids)
+}
+
+/// `detail`: a session's detail as the `session` topic says it: its summary as its list has it now, its threads.
+pub fn session_detail(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
+  let fs = match session_detail_raw(db, st, key) {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => return None
+  }
+  let (fields, ids) = session_detail_fields(fs, session_summary(db, st, key))
   fields.push(("threads", base_codec::json_arr(session_detail_threads(db, st, key, ids))))
   Some(base_codec::json_obj(fields))
+}
+
+fn unique_keys(keys : Array[String]) -> Array[String] {
+  let asked : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if seen.contains(k) { continue }
+    seen.set(k, true)
+    asked.push(k)
+  }
+  asked
 }
 
 /// `session_detail` of many sessions of `st` at once, by key: the same detail each, in at most three statements
@@ -456,24 +445,15 @@ pub fn session_detail(db : sql::Sql, st : String, key : String) -> Option[base_c
 /// alone as `session_detail` reads it. A key not kept, or whose detail is not an object, is not in it.
 pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, base_codec::Json] {
   let out : Map[String, base_codec::Json] = Map::new()
-  let asked : Array[base_codec::Json] = []
-  let seen : Map[String, Bool] = Map::new()
-  for k in keys {
-    if seen.contains(k) { continue }
-    seen.set(k, true)
-    asked.push(base_codec::json_str(k))
-  }
+  let asked = unique_keys(keys)
   if asked.length() == 0 {
     return out
   }
   if asked.length() == 1 {
-    match session_detail(db, st, keys[0]) {
-      Some(d) => out.set(keys[0], d)
-      None => ()
-    }
+    if session_detail(db, st, keys[0]) is Some(d) { out.set(keys[0], d) }
     return out
   }
-  let keys_param = sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(asked)))
+  let keys_param = json_array_param(asked)
   let split = has_session_detail_jobs(db)
   let q = if split {
     jobs_sql(db, DETAIL_MANY_JOBS)
@@ -493,34 +473,7 @@ pub fn session_details_many(db : sql::Sql, st : String, keys : Array[String]) ->
       Some(base_codec::Json::Obj(fs)) => fs
       _ => return true
     }
-    let summary = parsed_opt(session_volatile_in(vol, st, key, r.col_opt_text(2)))
-    let fields : Array[(String, base_codec::Json)] = []
-    let mut ids : Array[base_codec::Json] = []
-    let mut put_session = false
-    for f in raw {
-      if f.0 == "threadIds" {
-        match f.1 { base_codec::Json::Arr(xs) => ids = xs; _ => () }
-        continue
-      }
-      if f.0 == "session" {
-        match summary {
-          Some(s) => fields.push(("session", s))
-          None => fields.push(f)
-        }
-        put_session = true
-        continue
-      }
-      if f.0 == "threads" {
-        continue
-      }
-      fields.push(f)
-    }
-    if !put_session {
-      match summary {
-        Some(s) => fields.push(("session", s))
-        None => ()
-      }
-    }
+    let (fields, ids) = session_detail_fields(raw, parsed_opt(session_volatile_in(vol, st, key, r.col_opt_text(2))))
     let named : Array[Int] = []
     for id in ids {
       match id {
@@ -793,27 +746,18 @@ fn thread_place_after(a : (Int64, Int64, Int64), b : (Int64, Int64, Int64)) -> B
 /// `session_listed_summary` of many sessions of `st` at once, by key, in one statement (one alone as that reads it).
 pub fn session_listed_summaries_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, base_codec::Json] {
   let out : Map[String, base_codec::Json] = Map::new()
-  let asked : Array[base_codec::Json] = []
-  let seen : Map[String, Bool] = Map::new()
-  for k in keys {
-    if seen.contains(k) { continue }
-    seen.set(k, true)
-    asked.push(base_codec::json_str(k))
-  }
+  let asked = unique_keys(keys)
   if asked.length() == 0 {
     return out
   }
   if asked.length() == 1 {
-    match session_listed_summary(db, st, keys[0]) {
-      Some(v) => out.set(keys[0], v)
-      None => ()
-    }
+    if session_listed_summary(db, st, keys[0]) is Some(v) { out.set(keys[0], v) }
     return out
   }
   let vol = session_volatile_map(db)
   let _ = db.query_each(
     "SELECT s.key, s.summary FROM json_each(?1) AS k CROSS JOIN session AS s WHERE s.station = ?2 AND s.key = k.value AND s.listed = 1",
-    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(asked))), sql::SqlParam::Text(st)],
+    [json_array_param(asked), sql::SqlParam::Text(st)],
     fn(r : sql::SqlRow) -> Bool {
       let key = r.col_text(0)
       match parsed_opt(session_volatile_in(vol, st, key, r.col_opt_text(1))) {
@@ -824,6 +768,14 @@ pub fn session_listed_summaries_many(db : sql::Sql, st : String, keys : Array[St
     },
   )
   out
+}
+
+fn session_detail_save(b : sql::Burst, st : String, key : String, json : String, legacy : Bool, fields : Array[(String, base_codec::Json)]) -> sql::SqlResult[Unit] {
+  if b.run_typed("INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET detail = excluded.detail WHERE session_detail.detail IS NOT excluded.detail", params=jobs_params(st, key, json)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if legacy {
+    if b.run_typed("UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL", params=tr_params_typed(st, key)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  session_detail_meta_put(b, st, key, json, fields=Some(fields))
 }
 
 /// `setDetail`: a session's detail as its station answered it, its threads kept by their ids. Whether it changed.
@@ -881,26 +833,10 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
     let jg = jobs_generation(db)
     let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Bool, Int64)] {
       if row.is_none() {
-        match b.run_typed("INSERT INTO session (station, key, listed, ord) VALUES (?, ?, 0, 0)", params=tr_params_typed(st, key)) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
+        if b.run_typed("INSERT INTO session (station, key, listed, ord) VALUES (?, ?, 0, 0)", params=tr_params_typed(st, key)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       }
       if replace {
-        match b.run_typed("INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET detail = excluded.detail WHERE session_detail.detail IS NOT excluded.detail", params=jobs_params(st, key, json)) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
-        if legacy {
-          match b.run_typed("UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL", params=tr_params_typed(st, key)) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            _ => ()
-          }
-        }
-        match session_detail_meta_put(b, st, key, json, fields=Some(fields)) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
+        if session_detail_save(b, st, key, json, legacy, fields) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       }
       match jobs {
         Some(text) => write_jobs(b, st, key, text, slots && !replace)
@@ -1232,10 +1168,7 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
   if rows.length() == 0 && gone.length() == 0 && have.length() > 0 {
     return sql::SqlResult::Ok(())
   }
-  match b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')", params=[st_j]) {
-    sql::SqlResult::Ok(_) => ()
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
+  if b.run("INSERT OR IGNORE INTO list(station, list) VALUES (?, 'sessions')", params=[st_j]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   if track_owners && any_owner_changed && last_before_sess is Some(last_before) {
     // `keys` is in strict ascending `ord` order (from strictly increasing `ranks` or deduplicated ascending `i`),
     // every row absent from `last_at` was unlisted above, and every row in `keys` holds canonical `json_stringify(s)`.
@@ -1380,24 +1313,7 @@ fn detail_jobs_patched(
     return sql::SqlResult::Ok(false)
   }
   if has_sd {
-    match b.run_typed("INSERT INTO session_detail (station, key, detail) VALUES (?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET detail = excluded.detail WHERE session_detail.detail IS NOT excluded.detail", params=[
-      sql::SqlParam::Text(st),
-      sql::SqlParam::Text(key),
-      sql::SqlParam::Text(json),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-    if has_legacy {
-      match b.run_typed("UPDATE session SET detail = NULL WHERE station = ? AND key = ? AND detail IS NOT NULL", params=tr_params_typed(st, key)) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-    }
-    match session_detail_meta_put(b, st, key, json, fields=Some(out)) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
+    if session_detail_save(b, st, key, json, has_legacy, out) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     // (this session's cards and jobs let go of alone, the others' kept: its statements moved no other session's)
     preserve_projections(b.db, st, key, sess_gen, detail_gen, jobs_gen, if has_legacy { 1L } else { 0L }, 1L, 0L)
     session_detail_no_jobs_on_write(b.db, sess_gen, detail_gen, if has_legacy { 1L } else { 0L }, st, key)

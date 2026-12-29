@@ -276,10 +276,10 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "chat_state",
-      "Record how this turn ends without posting another message (End every turn, in your instructions): all_done, need_human (about points to your visible question unless a card is pending: need alone is not shown in the chat) or waiting (only work you started that brings you back by itself, with nothing else left to do meanwhile; waiting on a person is need_human).",
+      "Record how this turn ends without posting another message (End every turn, in your instructions): all_done, need_human (about points to your visible question unless a card is pending: need alone is not shown in the chat) or waiting (only work you started that brings you back by itself, with nothing else left to do meanwhile; waiting on a person is need_human). Or afresh, only if a station notice asks: go on in a new conversation.",
       s_obj(
         [
-          ("kind", s_str_enum(["all_done", "need_human", "waiting"], "")),
+          ("kind", s_str_enum(["all_done", "need_human", "waiting", "afresh"], "")),
           ("need", s_str("For need_human (required): as chat_post's need.")),
           ("about", s_str("The ts of the message in your conversation the state is about (all_done: the result's; need_human: the one visibly asking what is still needed, required unless a card is pending; waiting: the one saying what you started).")),
           ("done", s_str("For all_done (required): as chat_post's done.")),

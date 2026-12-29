@@ -1123,7 +1123,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           None => return None
         }
       }
-      "chat_state" => match post_state_async(w,stop,waits,db,owner,session,id,coerced,done) {
+      "chat_state" => match chat_state_called(w,stop,waits,db,owner,session,id,coerced,done) {
         Some(res) => res
         None => return None
       }

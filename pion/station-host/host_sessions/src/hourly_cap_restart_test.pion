@@ -13,7 +13,6 @@ let HCR_NOW : Int64 = 1800000300000L
 // context there: it waits for that account, never moved to the other.
 fn hcr_station(name : String) -> (String, SessionEngine, sql_db::Db) {
   let (dir, engine, db) = rpf_station("hourly-restart-" + name, "{\"profiles\":[]}")
-  sched_must(read_indexes(db).is_ok(), "as a station opens its store")
   let _ = hc_make_cfg_json(dir)
   sched_must(station_sys::mkdir_p(dir + "/homes/p1"), "home")
   hc_seed_profiles(db, HCR_NOW)

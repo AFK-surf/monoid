@@ -60,65 +60,671 @@ fn clear_account_ui_secrets() -> Unit {
 // moved to 00_init_order.pion: init_vault
 
 ///|
-/// 密钥 (VaultSettings, VaultScreen) made once as nodes in node `v` (page_node, as vault_items_node is): as the core's
-/// `vaults` says where the viewer stands, what has to come first (vault_first_keys), else the library (its blocks by
-/// their keys: vault_library_keys), each block bound to what it shows.
+/// 当前账号所属的全部 Workspace（`(id, name)`），严格按账号隔离（优先匹配 `sub`，仅 `here.sub == ""` 时退回 `email`），
+/// 保持 `workspaces` 返回的稳定顺序，未返回或夹具为空时回退为 `[(here.workspace, here.name)]`。
+pub fn personal_vault_workspaces(core : settings::Core, here : settings::Here) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  match sfbase::workspaces_view_of((core.topic)("workspaces", collections::ordered_map_new()).get().value) {
+    Some(wv) => {
+      for a in wv.accounts.items {
+        let same_account = if here.sub != "" {
+          a.account.sub == here.sub
+        } else if here.email != "" {
+          a.account.email == here.email
+        } else {
+          false
+        }
+        if same_account {
+          for w in a.workspaces.items {
+            if w.id != "" && sfbase::workspace_feature_allowed(w.id, "vault") && !collections::ordered_map_contains_mapkey(seen, w.id) {
+              seen.set(w.id, true)
+              out.push((w.id, w.name))
+            }
+          }
+          break
+        }
+      }
+    }
+    Option::None => ()
+  }
+  if out.is_empty() && here.workspace != "" && sfbase::workspace_feature_allowed(here.workspace, "vault") {
+    out.push((here.workspace, here.name))
+  }
+  out
+}
+
+fn ordered_ws_list(here : settings::Here, ws_list : Array[(String, String)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for pair in ws_list {
+    if pair.0 == here.workspace && !collections::ordered_map_contains_mapkey(seen, pair.0) {
+      seen.set(pair.0, true)
+      out.push(pair)
+    }
+  }
+  for pair in ws_list {
+    if !collections::ordered_map_contains_mapkey(seen, pair.0) {
+      seen.set(pair.0, true)
+      out.push(pair)
+    }
+  }
+  out
+}
+
+fn is_active_gate_key(k : String) -> Bool {
+  k == "words" || k == "vault-resetting" || k == "vault-orphaned" || k == "tofu-confirm" || k == "vault-locked" || k == "confirm-signer" || k == "lock-waiting" || k == "not-signer"
+}
+
+///|
+/// 个人密钥库条目（绑定所属 Workspace 与名称，供跨 Workspace 聚合视图读写）。
+struct VaultEntry {
+  ws : String
+  ws_name : String
+  row : codec::Json
+  plain : Bool
+}
+
+///|
+impl Eq for VaultEntry {
+  fn equal(a : VaultEntry, b : VaultEntry) -> Bool {
+    a.ws == b.ws && a.ws_name == b.ws_name && a.plain == b.plain && a.row == b.row
+  }
+}
+
+///|
+fn vault_entry_key(e : VaultEntry) -> String {
+  e.ws + "\u{0}" + settings::text(Some(e.row), "id")
+}
+
+///|
+fn vault_ws_read(core : settings::Core, ws : String) -> settings::Read {
+  (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get()
+}
+
+///|
+fn vault_here_for(base : settings::Here, ws : String, ws_name : String) -> settings::Here {
+  settings::Here::{ ..base, workspace: ws, name: if ws_name != "" { ws_name } else { base.name } }
+}
+
+///|
+/// 跨 Workspace 聚合快照：对每个 Workspace 只读一次 `vault_shown(vaults)` 并保留 error，
+/// 使 `items` 计数变化等无关增量在快照边界处被 `same=` 拦下，不触发下游节点绑定重跑。
+struct VaultSnap {
+  entries : Array[VaultEntry]
+  reads : Array[(String, settings::Read)]
+}
+
+///|
+impl Eq for VaultSnap {
+  fn equal(a : VaultSnap, b : VaultSnap) -> Bool {
+    vault_snap_same(a, b)
+  }
+}
+
+///|
+fn vault_snap_same(a : VaultSnap, b : VaultSnap) -> Bool {
+  if a.entries != b.entries || a.reads.length() != b.reads.length() {
+    return false
+  }
+  for i, pa in a.reads {
+    let pb = b.reads[i]
+    if pa.0 != pb.0 || pa.1.value != pb.1.value || pa.1.error != pb.1.error {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn vault_snap_read(snap : VaultSnap, ws : String) -> settings::Read {
+  for p in snap.reads {
+    if p.0 == ws {
+      return p.1
+    }
+  }
+  settings::Read::{ value: Option::None, error: Option::None, version: 0 }
+}
+
+///|
+fn vault_snap_of(core : settings::Core, ws_list : Array[(String, String)]) -> VaultSnap {
+  let entries : Array[VaultEntry] = []
+  let reads : Array[(String, settings::Read)] = []
+  for pair in ws_list {
+    let (w_id, w_name) = pair
+    let r = vault_ws_read(core, w_id)
+    let shown = vault_shown(r.value)
+    reads.push((w_id, settings::Read::{ value: shown, error: r.error, version: 0 }))
+    let plain = settings::flag(shown, "plain")
+    for row in settings::items(shown, "vaults") {
+      if !vault_is_workspace(Some(row)) {
+        entries.push(VaultEntry::{ ws: w_id, ws_name: w_name, row: row, plain: plain })
+      }
+    }
+  }
+  VaultSnap::{ entries, reads }
+}
+
+///|
+/// 0 个个人库时选定用于展示开启/恢复流程的目标 Workspace：
+/// 1) 有未确认恢复词 `recovery_words[ws]`；
+/// 2) 有待处理恢复/孤儿/重置/TOFU/锁定等活跃前置态；
+/// 3) 有尚未返回 (`value is None && error is None`) 的 workspace 时先等待（避免在跨区加载瞬间闪现“开启”）；
+/// 4) 否则优先 `here.workspace`，其次首个 workspace。
+fn personal_pick_target_ws_with(read_of : (String) -> settings::Read, here : settings::Here, ws_list : Array[(String, String)]) -> (String, String) {
+  settings::recovery_words_turned.get() |> ignore
+  for pair in ws_list {
+    if collections::ordered_map_get_mapkey(settings::recovery_words, pair.0) is Some(_) {
+      return pair
+    }
+  }
+  for pair in ws_list {
+    let v = read_of(pair.0).value
+    if vault_has_pending_recovery(v) {
+      return pair
+    }
+    let st = settings::text(v, "state")
+    if st == "orphaned" || st == "resetting" || settings::field(v, "tofuCandidate") is Some(_) || (v is Some(_) && !settings::flag(v, "plain") && !settings::flag(v, "canSign") && !settings::flag(v, "locked")) {
+      return pair
+    }
+  }
+  for pair in ws_list {
+    let r = read_of(pair.0)
+    if r.value is Option::None && r.error is Option::None {
+      return pair
+    }
+  }
+  match collections::arr_iter(ws_list).find_first(fn(p) { p.0 == here.workspace }) {
+    Some(p) => p
+    Option::None => collections::arr_get(ws_list, 0).unwrap_or((here.workspace, here.name))
+  }
+}
+
+///|
+fn vault_entry_label(e : VaultEntry, many : Bool) -> String {
+  let v_name = settings::text(Some(e.row), "name")
+  if many && e.ws_name != "" && v_name != "" {
+    v_name + " · " + e.ws_name
+  } else if many && e.ws_name != "" {
+    e.ws_name
+  } else {
+    v_name
+  }
+}
+
+///|
+struct PersonalVaultGate {
+  ws_list : signals::Computed[Array[(String, String)]]
+  ordered_ws : signals::Computed[Array[(String, String)]]
+  snap : signals::Computed[VaultSnap]
+  entries : signals::Computed[Array[VaultEntry]]
+  target_pair : signals::Computed[(String, String)]
+  gate : signals::Computed[Option[(String, String, Array[String])]]
+}
+
+///|
+fn collect_active_gates(ordered : Array[(String, String)], read_shown : (String) -> settings::Read, include_named~ : Bool) -> Array[String] {
+  let active : Array[String] = []
+  let mut locked_seen = false
+  let mut tofu_seen = false
+  for pair in ordered {
+    let w_id = pair.0
+    if collections::ordered_map_get_mapkey(settings::recovery_words, w_id) is Some(_) {
+      active.push("p-words/" + w_id)
+    } else {
+      match vault_first_keys(w_id, read_shown(w_id).value, include_discover=false, personal_only=true) {
+        Some(first) =>
+        if collections::arr_iter(first).any(is_active_gate_key) {
+          for fk in first {
+            if fk == "pending-recovery" {
+              active.push("p-pending-recovery/" + w_id)
+            } else if fk == "vault-locked" {
+              if !locked_seen {
+                locked_seen = true
+                active.push("p-acct-locked")
+              }
+            } else if fk == "tofu-confirm" {
+              if !tofu_seen {
+                tofu_seen = true
+                active.push("p-acct-tofu")
+              }
+            } else if is_active_gate_key(fk) {
+              active.push("p-gate/" + w_id + "/" + fk)
+            } else if include_named && fk.starts_with("named/") {
+              active.push("named/" + w_id + "/" + utf16::exact_view(fk, start=6))
+            }
+          }
+        }
+        Option::None => ()
+      }
+    }
+  }
+  active
+}
+
+///|
+fn personal_vault_gate(core : settings::Core, here : () -> settings::Here) -> PersonalVaultGate {
+  let ws_list = signals::computed(fn(_) { personal_vault_workspaces(core, here()) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
+  let ordered_ws = signals::computed(fn(_) { ordered_ws_list(here(), ws_list.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
+  let snap = signals::computed(fn(_) { vault_snap_of(core, ws_list.get()) }, same=vault_snap_same, loc="src/sfpages/vault.pion@stillfail")
+  let read_shown = fn(w_id : String) { vault_snap_read(snap.get(), w_id) }
+  let entries = signals::computed(fn(_) { snap.get().entries }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
+  let target_pair = signals::computed(fn(_) { personal_pick_target_ws_with(read_shown, here(), ordered_ws.get()) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
+  let gate = signals::computed(fn(_) {
+    settings::recovery_words_turned.get() |> ignore
+    let all_ws = ordered_ws.get()
+    let personal = entries.get()
+    let (tw, tn) = target_pair.get()
+    let any_waiting = collections::arr_iter(all_ws).any(fn(p) {
+      let r = read_shown(p.0)
+      r.value is Option::None && r.error is Option::None
+    })
+    let all_responded_ro = !all_ws.is_empty() && collections::arr_iter(all_ws).all(fn(p) {
+      let r = read_shown(p.0)
+      if r.value is Option::None && r.error is Option::None {
+        true
+      } else {
+        r.value is Some(_) && !settings::flag(r.value, "plain") && !settings::flag(r.value, "available")
+      }
+    })
+    if any_waiting && all_responded_ro {
+      return Some((tw, tn, ["waiting"]))
+    }
+    let all_ro = !all_ws.is_empty() && collections::arr_iter(all_ws).all(fn(p) {
+      let ov = read_shown(p.0).value
+      ov is Some(_) && !settings::flag(ov, "plain") && !settings::flag(ov, "available")
+    })
+    if all_ro {
+      let out : Array[String] = ["read-only"]
+      for p in all_ws {
+        for e in personal {
+          if e.ws == p.0 {
+            let vid = settings::text(Some(e.row), "id")
+            if all_ws.length() > 1 {
+              out.push("named/" + e.ws + "/" + vid)
+            } else {
+              out.push("named/" + vid)
+            }
+          }
+        }
+      }
+      return Some((tw, tn, out))
+    }
+    if personal.is_empty() {
+      if all_ws.length() <= 1 {
+        return collections::opt_map(vault_first_keys(tw, read_shown(tw).value, include_discover=false, personal_only=true), fn(first) { (tw, tn, first) })
+      }
+      let active = collect_active_gates(all_ws, read_shown, include_named=false)
+      if !active.is_empty() {
+        return Some((tw, tn, active))
+      }
+      let all_off = !all_ws.is_empty() && collections::arr_iter(all_ws).all(fn(p) {
+        let r = read_shown(p.0)
+        if r.value is Option::None && r.error is Option::None {
+          true
+        } else {
+          match vault_first_keys(p.0, r.value, include_discover=false, personal_only=true) {
+            Some(first) => collections::arr_iter(first).all(fn(fk) { fk == "off" || fk == "pending-recovery" })
+            Option::None => false
+          }
+        }
+      })
+      if all_off {
+        return collections::opt_map(vault_first_keys(tw, read_shown(tw).value, include_discover=false, personal_only=true), fn(first) { (tw, tn, first) })
+      }
+      return Option::None
+    }
+    let has_usable = collections::arr_iter(personal).any(fn(e) {
+      let ov = read_shown(e.ws).value
+      e.plain || (settings::flag(ov, "available") && vault_first_keys(e.ws, ov, include_discover=false, personal_only=true) is Option::None)
+    })
+    if has_usable {
+      return Option::None
+    }
+    if all_ws.length() <= 1 {
+      let ow = personal[0].ws
+      let on = personal[0].ws_name
+      return collections::opt_map(vault_first_keys(ow, read_shown(ow).value, include_discover=false, personal_only=true), fn(first) { (ow, on, first) })
+    }
+    let active = collect_active_gates(all_ws, read_shown, include_named=true)
+    if !active.is_empty() {
+      Some((tw, tn, active))
+    } else {
+      Option::None
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
+  PersonalVaultGate::{ ws_list, ordered_ws, snap, entries, target_pair, gate }
+}
+
+///|
+fn vault_gate_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, target_here : () -> settings::Here, target_view : () -> settings::Read, named_by : signals::KeyedList[String, codec::Json], ordered_ws : () -> Array[(String, String)], read_shown : (String) -> settings::Read, ws_name_of : (String) -> String, entry_by_id : (String, String) -> Option[VaultEntry], many_ws : () -> Bool, key : String, shown : (view::View, settings::Core, Option[codec::Json]) -> Unit) -> Bool {
+  if key == "p-acct-locked" {
+    let rep_pair = fn() -> (String, String) {
+      for p in ordered_ws() {
+        match vault_first_keys(p.0, read_shown(p.0).value, include_discover=false, personal_only=true) {
+          Some(first) if collections::arr_iter(first).any(fn(fk) { fk == "vault-locked" }) => return p
+          _ => ()
+        }
+      }
+      let th = target_here()
+      (th.workspace, th.name)
+    }
+    let ow_here = fn() {
+      let p = rep_pair()
+      vault_here_for(here(), p.0, p.1)
+    }
+    let ow_view = fn() { read_shown(rep_pair().0) }
+    let locked_targets = fn() -> Array[(String, String)] {
+      let out : Array[(String, String)] = []
+      for p in ordered_ws() {
+        match vault_first_keys(p.0, read_shown(p.0).value, include_discover=false, personal_only=true) {
+          Some(first) if collections::arr_iter(first).any(fn(fk) { fk == "vault-locked" }) => out.push(p)
+          _ => ()
+        }
+      }
+      out
+    }
+    let recover_targets = fn() -> Array[(String, String)] {
+      let locked = locked_targets()
+      let known : Array[(String, String)] = []
+      for p in locked {
+        let ov = read_shown(p.0).value
+        let has_personal = collections::arr_iter(settings::items(ov, "vaults")).any(fn(r) { !vault_is_workspace(Some(r)) })
+        if has_personal || settings::flag(ov, "hasRecovery") || settings::text(ov, "state") == "orphaned" {
+          known.push(p)
+        }
+      }
+      if !known.is_empty() { known } else { locked }
+    }
+    let reset_ws_names = fn() -> Array[String] {
+      collections::arr_filter(collections::arr_map(ordered_ws(), fn(p) { if p.1 != "" { p.1 } else { p.0 } }), fn(n) { n != "" })
+    }
+    vault_locked_node(
+      b,
+      core,
+      ow_here,
+      ow_view,
+      many_ws=many_ws(),
+      recover_targets=recover_targets,
+      target_here=fn(w, n) { vault_here_for(here(), w, n) },
+      target_view=fn(w) { read_shown(w).value },
+      reset_ws_names=reset_ws_names,
+    )
+    return true
+  }
+  if key == "p-acct-tofu" {
+    let rep_pair = fn() -> (String, String) {
+      for p in ordered_ws() {
+        match vault_first_keys(p.0, read_shown(p.0).value, include_discover=false, personal_only=true) {
+          Some(first) if collections::arr_iter(first).any(fn(fk) { fk == "tofu-confirm" }) => return p
+          _ => ()
+        }
+      }
+      let th = target_here()
+      (th.workspace, th.name)
+    }
+    let ow_here = fn() {
+      let p = rep_pair()
+      vault_here_for(here(), p.0, p.1)
+    }
+    let ow_view = fn() { read_shown(rep_pair().0) }
+    vault_tofu_confirm_node(b, core, ow_here, ow_view)
+    return true
+  }
+  if key.starts_with("p-words/") {
+    let ow = utf16::exact_view(key, start=8)
+    if many_ws() && ws_name_of(ow) != "" {
+      sf::section_heading_node(b, fn() { ws_name_of(ow) }, loc="src/sfpages/vault.pion@stillfail")
+    }
+    vault_words_node(b, core, fn() { ow })
+    return true
+  }
+  if key.starts_with("p-pending-recovery/") {
+    let ow = utf16::exact_view(key, start=19)
+    if many_ws() && ws_name_of(ow) != "" {
+      sf::section_heading_node(b, fn() { ws_name_of(ow) }, loc="src/sfpages/vault.pion@stillfail")
+    }
+    vault_pending_recovery_node(b, core, fn() { ow }, fn() { read_shown(ow).value })
+    return true
+  }
+  if key.starts_with("p-gate/") {
+    let rest = utf16::exact_view(key, start=7)
+    match utf16::find(rest, "/") {
+      Some(i) => {
+        let ow = utf16::substr(rest, start=0, end=i)
+        let kind = utf16::substr(rest, start=i + 1, end=utf16::len(rest))
+        if many_ws() && ws_name_of(ow) != "" {
+          sf::section_heading_node(b, fn() { ws_name_of(ow) }, loc="src/sfpages/vault.pion@stillfail")
+        }
+        let ow_here = fn() { vault_here_for(here(), ow, ws_name_of(ow)) }
+        let ow_view = fn() { read_shown(ow) }
+        vault_first_node(b, core, ow_here, ow_view, named_by, kind, shown, many_ws=many_ws()) |> ignore
+        return true
+      }
+      Option::None => return false
+    }
+  }
+  if key.starts_with("named/") {
+    let rest = utf16::exact_view(key, start=6)
+    match utf16::find(rest, "/") {
+      Some(i) => {
+        let ow = utf16::substr(rest, start=0, end=i)
+        let vid = utf16::substr(rest, start=i + 1, end=utf16::len(rest))
+        let row_fn = fn() { collections::opt_map(entry_by_id(ow, vid), fn(e) { e.row }) }
+        vault_named_node(b, core, fn() { ow }, row_fn, title_override=fn() {
+          match entry_by_id(ow, vid) {
+            Some(e) => vault_entry_label(e, many_ws())
+            Option::None => ""
+          }
+        })
+        return true
+      }
+      Option::None => ()
+    }
+  }
+  if key == "off" && many_ws() && target_here().name != "" {
+    sf::section_heading_node(b, fn() { target_here().name }, loc="src/sfpages/vault.pion@stillfail")
+  }
+  vault_first_node(b, core, target_here, target_view, named_by, key, shown, many_ws=many_ws())
+}
+
+///|
+/// 个人设置 › 密钥（`Route::Vault`）：跨当前账号全部 Workspace 聚合个人密钥库（不含 Workspace 共享库、
+/// 待批准请求、发现/创建共享库、拒绝 station 与当前授权）。所有写操作严格发往各个人库所属的真实 `ws`。
 pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
   sfbase::clear_vault_secrets.v = clear_vault_ui_secrets
-  let ws = fn() { here().workspace }
-  let view = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
+  let pvg = personal_vault_gate(core, here)
+  let ws_list = pvg.ws_list
+  let ordered_ws = pvg.ordered_ws
+  let snap = pvg.snap
+  let read_shown = fn(w_id : String) { vault_snap_read(snap.get(), w_id) }
+  let entries = pvg.entries
+  let target_pair = pvg.target_pair
+  let gate = pvg.gate
+  let gate_pair = fn() {
+    match gate.get() {
+      Some((gw, gn, _)) => (gw, gn)
+      Option::None => target_pair.get()
+    }
+  }
+  let target_ws = fn() { gate_pair().0 }
+  let target_ws_name = fn() { gate_pair().1 }
+  let target_here = fn() { vault_here_for(here(), target_ws(), target_ws_name()) }
+  let target_view = fn() { read_shown(target_ws()) }
+  let many_ws = fn() { ws_list.get().length() > 1 }
   let pw_view = fn() {
     if ui::platform() == 4 || !(sfbase::passwords_plugin_enabled.v)() {
       None
     } else {
-      (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value
+      (core.topic)("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value
     }
   }
-  // (what the library's blocks show of it: each vault but how many items it keeps, which changes with every one added
-  // and none of them shows; worked out once for each change of it, read by all that shows it)
-  let shown = signals::computed(fn(_) { vault_shown(view().value) }, loc="src/sfpages/vault.pion@stillfail")
-  // (its blocks' keys, worked out once for each change of what it reads: what holds the page's list reads them alone)
   let keys = signals::computed(fn(_) {
-    match vault_first_keys(ws(), view().value, include_discover=true) {
-      // (a password manager of the person's own is offered whether or not the vault here is set up: it is another
-      // place to keep secrets, and before 开启 the one they may already have; not while the page is still read, nor
-      // over the recovery words just made)
-      Some(keys) => {
-        let out = collections::arr_concat(keys, [])
-        if settings::flag(pw_view(), "enabled") && !out.contains("waiting") && !out.contains("words") && !out.contains("read-only") {
+    settings::recovery_words_turned.get() |> ignore
+    let all_ws = ordered_ws.get()
+    let personal = entries.get()
+    let out : Array[String] = []
+    match gate.get() {
+      Some((_, _, first)) => {
+        out.extend(first)
+        if settings::flag(pw_view(), "enabled") && !collections::arr_iter(out).any(fn(k) { k == "waiting" || k == "words" || k.starts_with("p-words/") || k == "read-only" }) {
           out.push("external-providers")
         }
-        out
+        return out
       }
-      Option::None => {
-        let library = vault_library_keys(shown.get())
-        let out = if settings::flag(view().value, "setUp") && settings::suggest_second_device(here().sub, settings::number(view().value, "ownDeviceCount").to_int()) {
-          collections::arr_concat(["second-device"], library)
-        } else { library }
-        if settings::flag(pw_view(), "enabled") {
-          out.push("external-providers")
-        }
-        out
+      Option::None => ()
+    }
+    // 先放尚未确认的恢复词
+    for pair in all_ws {
+      if collections::ordered_map_get_mapkey(settings::recovery_words, pair.0) is Some(_) {
+        out.push("p-words/" + pair.0)
       }
     }
-  }, loc="src/sfpages/vault.pion@stillfail")
-  // (its vaults kept by id once, as the library shows them and as the core says them: a block reads its own vault
-  // by its key, told only as that one changes: View::keyed_by)
-  let vaults_by = v.keyed_by(fn() { settings::items(shown.get(), "vaults") }, vault_id)
-  let named_by = vault_named_by(v, view)
+    if !personal.is_empty() {
+      let primary = match collections::arr_iter(personal).find_first(fn(e) { e.ws == here().workspace }) {
+        Some(e) => e
+        Option::None => personal[0]
+      }
+      let primary_v = read_shown(primary.ws).value
+      if settings::flag(primary_v, "setUp") && settings::suggest_second_device(here().sub, settings::number(primary_v, "ownDeviceCount").to_int()) {
+        out.push("second-device")
+      }
+    }
+    let pending_seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    let gated_ws : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    let mut locked_seen = false
+    let mut tofu_seen = false
+    for pair in all_ws {
+      let ow = pair.0
+      let ov = read_shown(ow).value
+      let o_plain = settings::flag(ov, "plain")
+      let has_ws_personal = collections::arr_iter(personal).any(fn(e) { e.ws == ow })
+      let has_ws_pending = vault_has_pending_recovery(ov) || settings::text(ov, "state") == "orphaned" || settings::text(ov, "state") == "resetting" || settings::flag(ov, "canRevertReset") || settings::flag(ov, "recoveryLost")
+      if collections::ordered_map_get_mapkey(settings::recovery_words, ow) is Option::None {
+        match vault_first_keys(ow, ov, include_discover=false, personal_only=true) {
+          Some(first) => {
+            for fk in first {
+              if fk == "pending-recovery" {
+                if !collections::ordered_map_contains_mapkey(pending_seen, ow) {
+                  pending_seen.set(ow, true)
+                  out.push("p-pending-recovery/" + ow)
+                }
+              } else if fk == "vault-locked" {
+                gated_ws.set(ow, true)
+                if !locked_seen {
+                  locked_seen = true
+                  out.push("p-acct-locked")
+                }
+              } else if fk == "tofu-confirm" {
+                gated_ws.set(ow, true)
+                if !tofu_seen {
+                  tofu_seen = true
+                  out.push("p-acct-tofu")
+                }
+              } else if is_active_gate_key(fk) {
+                if (fk == "not-signer" || fk == "confirm-signer" || fk == "lock-waiting") && !has_ws_personal && !has_ws_pending {
+                  ()
+                } else {
+                  gated_ws.set(ow, true)
+                  out.push("p-gate/" + ow + "/" + fk)
+                }
+              } else if fk.starts_with("named/") {
+                out.push("named/" + ow + "/" + utf16::exact_view(fk, start=6))
+              }
+            }
+          }
+          Option::None => ()
+        }
+      }
+      if !o_plain && (settings::text(ov, "state") == "partial" || !settings::items(ov, "legacyStations").is_empty() || !settings::items(ov, "blockedStations").is_empty()) {
+        out.push("p-partial/" + ow)
+      }
+      if !o_plain && settings::flag(ov, "canRevertReset") {
+        out.push("p-reset-alert/" + ow)
+      }
+      if !o_plain && vault_has_pending_recovery(ov) && !collections::ordered_map_contains_mapkey(pending_seen, ow) {
+        pending_seen.set(ow, true)
+        out.push("p-pending-recovery/" + ow)
+      }
+      if !o_plain && settings::flag(ov, "recoveryLost") {
+        out.push("p-recovery-lost/" + ow)
+      }
+    }
+    if personal.is_empty() {
+      let (tw, _) = target_pair.get()
+      let tv = read_shown(tw).value
+      if !settings::flag(tv, "plain") {
+        out.push("p-none/" + tw)
+      }
+    } else {
+      for e in personal {
+        let vid = settings::text(Some(e.row), "id")
+        if !e.plain && !settings::flag(Some(e.row), "keyed") && !collections::ordered_map_contains_mapkey(gated_ws, e.ws) {
+          out.push("p-no-key/" + e.ws + "/" + vid)
+        }
+      }
+      for e in personal {
+        let vid = settings::text(Some(e.row), "id")
+        if settings::text(Some(e.row), "waits") != "" {
+          out.push("p-waits/" + e.ws + "/" + vid)
+        }
+      }
+    }
+    out.push("p-all")
+    out.push("p-kept")
+    for pair in all_ws {
+      let ow = pair.0
+      let ov = read_shown(ow).value
+      let o_plain = settings::flag(ov, "plain")
+      if !o_plain && !settings::flag(ov, "canRevertReset") && settings::number(ov, "archivedVaultCount") > 0.0 {
+        out.push("p-archived/" + ow)
+      }
+      if !o_plain && settings::flag(ov, "canRecoverReplaced") {
+        out.push("p-recover/" + ow)
+      }
+    }
+    if !personal.is_empty() && collections::arr_iter(personal).any(fn(e) { !e.plain && vault_can_manage(Some(e.row)) }) {
+      out.push("p-delete")
+    }
+    if settings::flag(pw_view(), "enabled") {
+      out.push("external-providers")
+    }
+    out
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
+  let named_by = vault_named_by(v, target_view, personal_only=true)
+  let ws_name_of = fn(w_id : String) -> String {
+    match collections::arr_iter(ws_list.get()).find_first(fn(p) { p.0 == w_id }) {
+      Some(p) => p.1
+      Option::None => ""
+    }
+  }
+  let entry_by_id = fn(w_id : String, vid : String) -> Option[VaultEntry] {
+    collections::arr_iter(entries.get()).find_first(fn(e) { e.ws == w_id && settings::text(Some(e.row), "id") == vid })
+  }
+  let row_of_entry = fn(w_id : String, vid : String) -> () -> Option[codec::Json] {
+    fn() { collections::opt_map(entry_by_id(w_id, vid), fn(e) { e.row }) }
+  }
   sf::page_node(v, fn() { sf::t("web-pages.vault.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, lead=fn() { sf::t("web-pages.vault.lead") }, fn() {
-    // (the vault decides of the person's own lock: its stations read while it shows)
-    lock_live(core, ws())
+    for pair in ws_list.get() {
+      lock_live(core, pair.0)
+    }
     keys.get()
   }, fn(b, key) {
     if key == "second-device" {
       settings::second_device_node(b, core, fn() { here().sub })
       return
     }
-    if vault_first_node(b, core, here, view, named_by, key, fn(s, quiet, sample) {
-      let sample_by = s.keyed_by(fn() { settings::items(sample, "vaults") }, vault_id)
-      s.each(fn() { vault_library_keys(sample) }, fn(k) { k }, fn(sb, k) {
-        vault_library_block(sb, quiet, here, fn() { sample }, sample_by, k.untracked())
+    if vault_gate_block_node(b, core, here, target_here, target_view, named_by, fn() { ordered_ws.get() }, read_shown, ws_name_of, entry_by_id, many_ws, key, fn(s, quiet, sample) {
+      let sample_personal = collections::arr_filter(settings::items(sample, "vaults"), fn(x) { !vault_is_workspace(Some(x)) })
+      let sample_entries = collections::arr_map(sample_personal, fn(x) { VaultEntry::{ ws: target_ws(), ws_name: target_ws_name(), row: x, plain: false } })
+      s.each(fn() { ["p-all", "p-kept"] }, fn(k) { k }, fn(sb, k) {
+        if k.untracked() == "p-all" {
+          sf::group_node(sb, fn(g) {
+            sf::link_row_node(g, fn() { sf::t("web-pages.vault.all") }, fn() { }, loc="src/sfpages/vault.pion@stillfail")
+          }, loc="src/sfpages/vault.pion@stillfail")
+        } else {
+          vault_personal_kept_node(sb, quiet, here, fn() { sample_entries }, fn() { [target_pair.get()] }, fn(_) { settings::Read::{ value: sample, error: Option::None, version: 0 } })
+        }
       }, loc="src/sfpages/vault.pion@stillfail")
     }) {
       return
@@ -131,8 +737,267 @@ pub fn vault_node(v : view::View, core : settings::Core, here : () -> settings::
       }, loc="src/sfpages/vault.pion@stillfail")
       return
     }
-    vault_library_block(b, core, here, fn() { shown.get() }, vaults_by, key)
+    match key {
+      "p-all" =>
+      sf::group_node(b, fn(g) {
+        sf::link_row_node(g, fn() { sf::t("web-pages.vault.all") }, fn() { (core.push)(.VaultItems) }, loc="src/sfpages/vault.pion@stillfail")
+      }, loc="src/sfpages/vault.pion@stillfail")
+      "p-kept" =>
+      vault_personal_kept_node(b, core, here, fn() { entries.get() }, fn() { ws_list.get() }, read_shown)
+      "p-delete" =>
+      sf::group_node(b, fn(g) {
+        let manageable = fn() { collections::arr_filter(entries.get(), fn(e) { !e.plain && vault_can_manage(Some(e.row)) }) }
+        g.each(fn() { collections::arr_map(manageable(), vault_entry_key) }, fn(k) { k }, fn(row, ek) {
+          let k = ek.untracked()
+          let parts = k.split("\u{0}")
+          let ew = collections::arr_get(parts, 0).unwrap_or("")
+          let vid = collections::arr_get(parts, 1).unwrap_or("")
+          let ev = fn() { entry_by_id(ew, vid) }
+          vault_delete_row_node(row, core, fn() { ew }, fn() { collections::opt_map(ev(), fn(e) { e.row }) }, fn() { manageable().length() > 1 }, label_override=fn() {
+            match ev() {
+              Some(e) => vault_entry_label(e, manageable().length() > 1)
+              Option::None => ""
+            }
+          })
+        }, loc="src/sfpages/vault.pion@stillfail")
+      }, loc="src/sfpages/vault.pion@stillfail")
+      k if k.starts_with("p-none/") => {
+        let ow = utf16::exact_view(k, start=7)
+        let oh = fn() { vault_here_for(here(), ow, ws_name_of(ow)) }
+        let ov = fn() { read_shown(ow).value }
+        if many_ws() && ws_name_of(ow) != "" {
+          sf::section_heading_node(b, fn() { ws_name_of(ow) }, loc="src/sfpages/vault.pion@stillfail")
+        }
+        sf::page_card_node(b, footed=true, fn(c) {
+          sf::card_lines_node(c, fn() { sf::t("web-pages.vault.none") }, loc="src/sfpages/vault.pion@stillfail")
+          sf::card_foot_node(c, fn(f) {
+            sf::button_node(f, fn() { sf::t("web-pages.vault.setUp") }, fn() {
+              let v_now = signals::untracked(ov)
+              vault_setup_confirm(core, signals::untracked(oh), v_now, create_only=settings::flag(v_now, "hasRecovery") && settings::text(v_now, "setupPending") != "resume")
+            }, tone=.Primary, busy=fn() { settings::is_doing(core, ["vault.create", "vault.setup"], [("workspace", ow)]) }, card_words=true, loc="src/sfpages/vault.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/vault.pion@stillfail")
+        }, loc="src/sfpages/vault.pion@stillfail")
+      }
+      k if k.starts_with("p-partial/") => {
+        let ow = utf16::exact_view(k, start=10)
+        if many_ws() && ws_name_of(ow) != "" {
+          sf::section_heading_node(b, fn() { ws_name_of(ow) }, loc="src/sfpages/vault.pion@stillfail")
+        }
+        vault_partial_node(b, fn() { read_shown(ow).value })
+      }
+      k if k.starts_with("p-reset-alert/") => {
+        let ow = utf16::exact_view(k, start=14)
+        if many_ws() && ws_name_of(ow) != "" {
+          sf::section_heading_node(b, fn() { ws_name_of(ow) }, loc="src/sfpages/vault.pion@stillfail")
+        }
+        vault_reset_alert_node(b, core, fn() { vault_here_for(here(), ow, ws_name_of(ow)) }, fn() { read_shown(ow).value })
+      }
+      k if k.starts_with("p-recovery-lost/") => {
+        let ow = utf16::exact_view(k, start=16)
+        if many_ws() && ws_name_of(ow) != "" {
+          sf::section_heading_node(b, fn() { ws_name_of(ow) }, loc="src/sfpages/vault.pion@stillfail")
+        }
+        sf::page_card_node(b, fn(c) { sf::card_lines_node(c, fn() { sf::t("web-pages.vault.recoveryLost") }, loc="src/sfpages/vault.pion@stillfail") }, loc="src/sfpages/vault.pion@stillfail")
+      }
+      k if k.starts_with("p-archived/") => {
+        let ow = utf16::exact_view(k, start=11)
+        if many_ws() && ws_name_of(ow) != "" {
+          sf::section_heading_node(b, fn() { ws_name_of(ow) }, loc="src/sfpages/vault.pion@stillfail")
+        }
+        vault_archived_node(b, fn() { read_shown(ow).value })
+      }
+      k if k.starts_with("p-recover/") => {
+        let ow = utf16::exact_view(k, start=10)
+        if many_ws() && ws_name_of(ow) != "" {
+          sf::section_heading_node(b, fn() { ws_name_of(ow) }, loc="src/sfpages/vault.pion@stillfail")
+        }
+        sf::group_node(b, fn(g) {
+          sf::link_row_node(g, fn() { sf::t("web-pages.vault.recoverReplaced.title") }, fn() { vault_recover_dialog(core, ow, ws_name=if many_ws() { ws_name_of(ow) } else { "" }) }, value=fn() { sf::t("web-pages.vault.recoverReplaced.recover") }, loc="src/sfpages/vault.pion@stillfail")
+        }, loc="src/sfpages/vault.pion@stillfail")
+      }
+      k if k.starts_with("p-no-key/") => {
+        let rest = utf16::exact_view(k, start=9)
+        match utf16::find(rest, "/") {
+          Some(i) => {
+            let ow = utf16::substr(rest, start=0, end=i)
+            let vid = utf16::substr(rest, start=i + 1, end=utf16::len(rest))
+            vault_no_key_node(b, core, fn() { ow }, row_of_entry(ow, vid), ws_name=fn() { if many_ws() { ws_name_of(ow) } else { "" } })
+          }
+          Option::None => ()
+        }
+      }
+      k if k.starts_with("p-waits/") => {
+        let rest = utf16::exact_view(k, start=8)
+        match utf16::find(rest, "/") {
+          Some(i) => {
+            let ow = utf16::substr(rest, start=0, end=i)
+            let vid = utf16::substr(rest, start=i + 1, end=utf16::len(rest))
+            vault_waits_node(b, row_of_entry(ow, vid))
+          }
+          Option::None => ()
+        }
+      }
+      _ => ()
+    }
   })
+}
+
+///|
+/// 个人密钥库的保存态与设备卡片：聚合全部个人库（仅 1 个时简洁如常，多个时逐行标出存放的 Workspace 名）；
+/// “立即锁定”锁定所有当前已打开的个人库。
+fn vault_personal_kept_node(b : view::View, core : settings::Core, here : () -> settings::Here, entries : () -> Array[VaultEntry], ws_list : () -> Array[(String, String)], read_shown : (String) -> settings::Read) -> Unit {
+  let plain_all = fn() {
+    let list = entries()
+    if list.is_empty() {
+      let (tw, _) = personal_pick_target_ws_with(read_shown, here(), ws_list())
+      settings::flag(read_shown(tw).value, "plain")
+    } else {
+      collections::arr_iter(list).all(fn(e) { e.plain })
+    }
+  }
+  let any_open = fn() {
+    collections::arr_iter(entries()).any(fn(e) { !e.plain && settings::flag(Some(e.row), "open") })
+  }
+  let how = fn() {
+    if plain_all() {
+      0
+    } else if any_open() {
+      1
+    } else {
+      2
+    }
+  }
+  let owner_ws_pairs = fn() -> Array[(String, String)] {
+    let out : Array[(String, String)] = []
+    let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    for e in entries() {
+      if !collections::ordered_map_contains_mapkey(seen, e.ws) {
+        seen.set(e.ws, true)
+        out.push((e.ws, e.ws_name))
+      }
+    }
+    if out.is_empty() {
+      out.push(personal_pick_target_ws_with(read_shown, here(), ws_list()))
+    }
+    out
+  }
+  sf::group_node(b, fn(g) {
+    g.pick(how, fn(p, h) {
+      match h {
+        0 =>
+        vault_do_row_node(p, fn() { sf::t("web-pages.vault.lib.plain") }, fn() { sf::t("web-pages.vault.lib.plainWhy") }, fn() {
+          sf::t("web-pages.vault.lib.turnOn")
+        }, fn() { false }, lacks=true, fn() {
+          let pairs = signals::untracked(owner_ws_pairs)
+          let primary_ow = match collections::arr_iter(pairs).find_first(fn(pair) { pair.0 == signals::untracked(here).workspace }) {
+            Some(pair) => pair.0
+            Option::None => pairs[0].0
+          }
+          (core.open_security)(primary_ow)
+        })
+        1 =>
+        vault_do_row_node(p, fn() { sf::t("web-pages.vault.lib.sealed") }, fn() { sf::t("web-pages.vault.opened") }, fn() {
+          sf::t("web-pages.vault.lockNow")
+        }, fn() { false }, fn() {
+          let undo = (sfbase::mask_vault_all.v)()
+          clear_vault_ui_secrets("", "")
+          let mut lock_ws = ""
+          for e in signals::untracked(entries) {
+            if !e.plain && settings::flag(Some(e.row), "open") {
+              lock_ws = e.ws
+              break
+            }
+          }
+          if lock_ws != "" {
+            settings::vault_act(core, lock_ws, "lock", [], sf::t("web-pages.vault.lockNow"), failed=fn(_) { undo() })
+          }
+        })
+        _ =>
+        sf::link_row_node(p, fn() { sf::t("web-pages.vault.lib.sealed") }, fn() { }, note=fn() { sf::t("web-pages.vault.lib.sealedWhy") }, goes=false, loc="src/sfpages/vault.pion@stillfail")
+      }
+    }, loc="src/sfpages/vault.pion@stillfail")
+    // 明文迁移（按仍含明文条目的个人 Workspace 逐行显示）
+    g.each(fn() {
+      collections::arr_filter(owner_ws_pairs(), fn(pair) {
+        let ov = read_shown(pair.0).value
+        !settings::flag(ov, "plain") && settings::number(ov, "plainLeft").to_int() > 0
+      })
+    }, fn(pair) { pair.0 }, fn(m, pair_sig) {
+      let ow = pair_sig.untracked().0
+      let w_name = pair_sig.untracked().1
+      let many_ws = fn() { owner_ws_pairs().length() > 1 }
+      vault_do_row_node(m, fn() {
+        let n = settings::number(read_shown(ow).value, "plainLeft").to_int()
+        let base = sf::t("web-pages.vault.migrate.title", args=[("n", n.to_string())])
+        if many_ws() && w_name != "" { base + " · " + w_name } else { base }
+      }, fn() { sf::t("android-settings.vault.migrate.body") }, fn() { sf::t("web-pages.vault.migrate.go") }, fn() { settings::is_doing(core, ["vault.migrate"], [("workspace", ow)]) }, lacks=true, fn() {
+        settings::act(core, sf::t("web-pages.vault.migrate.what"), "vault.migrate", settings::obj([("workspace", settings::str(ow))]), done=sf::t("android-settings.vault.migrate.done"))
+      })
+    }, loc="src/sfpages/vault.pion@stillfail")
+    let mine_list = fn() { collections::arr_filter(entries(), fn(e) { settings::flag(Some(e.row), "mine") }) }
+    g.each(fn() { collections::arr_map(mine_list(), vault_entry_key) }, fn(k) { k }, fn(l, ek) {
+      let k = ek.untracked()
+      let parts = k.split("\u{0}")
+      let ow = collections::arr_get(parts, 0).unwrap_or("")
+      let vid = collections::arr_get(parts, 1).unwrap_or("")
+      let ev = fn() { collections::arr_iter(entries()).find_first(fn(e) { e.ws == ow && settings::text(Some(e.row), "id") == vid }) }
+      vault_lasts_row_node(l, core, fn() { ow }, fn() { collections::opt_map(ev(), fn(e) { e.row }) }, label_prefix=fn() {
+        if mine_list().length() > 1 {
+          match ev() {
+            Some(e) => if e.ws_name != "" { e.ws_name } else { settings::text(Some(e.row), "name") }
+            Option::None => ""
+          }
+        } else {
+          ""
+        }
+      })
+    }, loc="src/sfpages/vault.pion@stillfail")
+    let non_plain = fn() { collections::arr_filter(entries(), fn(e) { !e.plain }) }
+    g.each(fn() { collections::arr_map(non_plain(), vault_entry_key) }, fn(k) { k }, fn(row, ek) {
+      let k = ek.untracked()
+      let parts = k.split("\u{0}")
+      let ow = collections::arr_get(parts, 0).unwrap_or("")
+      let vid = collections::arr_get(parts, 1).unwrap_or("")
+      let ev = fn() { collections::arr_iter(entries()).find_first(fn(e) { e.ws == ow && settings::text(Some(e.row), "id") == vid }) }
+      let owner_here = fn() {
+        let name = match ev() { Some(e) => e.ws_name, Option::None => "" }
+        vault_here_for(here(), ow, name)
+      }
+      vault_devices_row_node(row, core, owner_here, fn() { collections::opt_map(ev(), fn(e) { e.row }) }, fn() {
+        non_plain().length() > 1
+      }, title_override=fn() {
+        match ev() {
+          Some(e) => vault_entry_label(e, non_plain().length() > 1)
+          Option::None => ""
+        }
+      })
+    }, loc="src/sfpages/vault.pion@stillfail")
+    let lock_code = fn() {
+      let pairs = owner_ws_pairs()
+      let primary_ow = match collections::arr_iter(pairs).find_first(fn(p) { p.0 == here().workspace }) {
+        Some(p) => p.0
+        Option::None => pairs[0].0
+      }
+      let ov = read_shown(primary_ow).value
+      if settings::flag(ov, "plain") { "" } else { settings::text(ov, "thisLockCode") }
+    }
+    g.show(fn() { lock_code() != "" }, fn(lc) {
+      sf::link_row_node(lc, fn() { sf::t("web-pages.vault.lockCodeTitle") }, fn() {
+        let code = signals::untracked(lock_code)
+        if code != "" {
+          ui::clipboard_set_then(code, fn(ok : Bool) {
+            if ok {
+              ui::haptic(.KeyboardTap)
+              (core.say)(sf::t("web-pages.vault.lockCodeCopied"))
+            } else {
+              (core.say)(sf::t("common.copyFailed"))
+            }
+          })
+        }
+      }, note=fn() { sf::t("web-pages.vault.lockCodeNote") }, value=lock_code, chevron=false, loc="src/sfpages/vault.pion@stillfail")
+    }, loc="src/sfpages/vault.pion@stillfail")
+  }, loc="src/sfpages/vault.pion@stillfail")
 }
 
 ///|
@@ -228,171 +1093,6 @@ fn vault_pending_recovery_node(b : view::View, core : settings::Core, ws : () ->
       |> ignore
     }, loc="src/sfpages/vault.pion@stillfail")
   }, loc="src/sfpages/vault.pion@stillfail")
-}
-
-fn vault_library_keys(v : Option[codec::Json]) -> Array[String] {
-  let plain = settings::flag(v, "plain")
-  let vaults = settings::items(v, "vaults")
-  let out : Array[String] = []
-  if !plain && (settings::text(v, "state") == "partial" || !settings::items(v, "legacyStations").is_empty() || !settings::items(v, "blockedStations").is_empty()) {
-    out.push("partial")
-  }
-  if !plain && settings::flag(v, "canRevertReset") {
-    out.push("reset-alert")
-  }
-  if !plain && vault_has_pending_recovery(v) {
-    out.push("pending-recovery")
-  }
-  if !plain && settings::flag(v, "recoveryLost") {
-    out.push("recovery-lost")
-  }
-  if settings::items(v, "requests").length() > 0 {
-    out.push("requests")
-  }
-  if !plain && vaults.length() == 0 {
-    out.push("none")
-  }
-  // this device holding no key to one of them: how to get one
-  for row in vaults {
-    if !plain && !settings::flag(Some(row), "keyed") {
-      out.push("no-key/" + settings::text(Some(row), "id"))
-    }
-  }
-  // one waiting to be keyed anew: on which station, and that it is read meanwhile, not changed
-  for row in vaults {
-    if settings::text(Some(row), "waits") != "" {
-      out.push("waits/" + settings::text(Some(row), "id"))
-    }
-  }
-  // what it keeps (the profiles' accounts, the vaults' secrets), a page of its own on a card of its own; then workspace
-  // vault creation or settings; then how personal secrets are kept, on another
-  out.push("all")
-  if !plain && settings::flag(v, "canCreateWorkspace") {
-    out.push("workspace-create")
-  }
-  for row in vaults {
-    if !plain && vault_is_workspace(Some(row)) {
-      out.push("workspace-vault/" + settings::text(Some(row), "id"))
-    }
-  }
-  if !plain {
-    for row in settings::items(v, "availableWorkspaceVaults") {
-      let id = settings::text(Some(row), "id")
-      if id != "" {
-        out.push("discover/" + id)
-      }
-    }
-  }
-  out.push("kept")
-  if !plain && !settings::flag(v, "canRevertReset") && settings::number(v, "archivedVaultCount") > 0.0 {
-    out.push("archived-vaults")
-  }
-  if !plain && settings::flag(v, "canRecoverReplaced") {
-    out.push("recover-replaced")
-  }
-  // deleting a manageable vault, in red at the page's foot, asked first (what goes with it said)
-  if !plain && collections::arr_iter(vaults).any(fn(x) { vault_can_manage(Some(x)) }) {
-    out.push("delete")
-  }
-  // the stations that refused the library: not in security mode, or too old for it
-  for i, _ in settings::items(v, "refused") {
-    out.push("refused/" + i.to_string())
-  }
-  out
-}
-
-///|
-/// The library's block `key` (vault_library_keys') in `b`, as `v` (the core's `vaults`) says it now.
-fn vault_library_block(b : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[codec::Json], vaults : signals::KeyedList[String, codec::Json], key : String) -> Unit {
-  let ws = fn() { here().workspace }
-  let vault_of = fn(id : String) { fn() { vaults.get(id) } }
-  match key {
-    "partial" => vault_partial_node(b, v)
-    "reset-alert" => vault_reset_alert_node(b, core, here, v)
-    "archived-vaults" => vault_archived_node(b, v)
-    "pending-recovery" => vault_pending_recovery_node(b, core, ws, v)
-    "recovery-lost" => sf::page_card_node(b, fn(k) { sf::card_lines_node(k, fn() { sf::t("web-pages.vault.recoveryLost") }, loc="src/sfpages/vault.pion@stillfail") }, loc="src/sfpages/vault.pion@stillfail")
-    "recover-replaced" =>
-    sf::group_node(b, fn(g) {
-      sf::link_row_node(g, fn() { sf::t("web-pages.vault.recoverReplaced.title") }, fn() { vault_recover_dialog(core, signals::untracked(ws)) }, value=fn() { sf::t("web-pages.vault.recoverReplaced.recover") }, loc="src/sfpages/vault.pion@stillfail")
-    }, loc="src/sfpages/vault.pion@stillfail")
-    "requests" => {
-      let requests = fn() { settings::items(v(), "requests") }
-      // (how many beside its title: sec_section's, 待批准 · 1 narrow, the accent's count beside it wide)
-      sf::count_section_node(b, fn() { sf::t("web-pages.vault.requests") }, fn() { requests().length() }, fn(s) {
-        s.box(fn(l) {
-          sf::style_node(l, fn() { vt_requests() }, loc="src/sfpages/vault.pion@stillfail")
-          // (by id once: each card reads its own request, told only as that one changes)
-          let by_id = l.keyed_by(requests, fn(r) { settings::text(Some(r), "id") })
-          l.each(fn() { by_id.keys() }, fn(id) { id }, fn(card, id) {
-            let id = id.untracked()
-            let row = fn() { by_id.get(id) }
-            vault_request_node(card, core, here, v, row)
-          }, loc="src/sfpages/vault.pion@stillfail")
-        }, loc="src/sfpages/vault.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/vault.pion@stillfail")
-    }
-    "none" =>
-    sf::page_card_node(b, footed=true, fn(k) {
-      sf::card_lines_node(k, fn() { sf::t("web-pages.vault.none") }, loc="src/sfpages/vault.pion@stillfail")
-      sf::card_foot_node(k, fn(f) {
-        sf::button_node(f, fn() { sf::t("web-pages.vault.setUp") }, fn() {
-          let v_now = signals::untracked(v)
-          let h_now = signals::untracked(here)
-          vault_setup_confirm(core, h_now, v_now, create_only=settings::flag(v_now, "hasRecovery") && settings::text(v_now, "setupPending") != "resume")
-        }, tone=.Primary, busy=fn() { settings::is_doing(core, ["vault.create", "vault.setup"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/vault.pion@stillfail")
-    }, loc="src/sfpages/vault.pion@stillfail")
-    "all" =>
-    // what it keeps (the profiles' accounts, the vaults' secrets), a page of its own
-    sf::group_node(b, fn(g) {
-      sf::link_row_node(g, fn() { sf::t("web-pages.vault.all") }, fn() { (core.push)(.VaultItems) }, loc="src/sfpages/vault.pion@stillfail")
-      // (the grants held now, how many beside it: 当前授权, by secret)
-      let grants = vault_grants_of(core, ws)
-      sf::link_row_node(g, fn() { sf::t("web-pages.vault.grants.title") }, fn() { (core.push)(.VaultGrants) }, value=fn() { settings::text(grants(), "countText") }, loc="src/sfpages/vault.pion@stillfail")
-    }, loc="src/sfpages/vault.pion@stillfail")
-    "workspace-create" =>
-    sf::page_card_node(b, footed=true, fn(k) {
-      sf::card_lines_node(k, fn() { sf::t("web-pages.vault.workspaceVault") }, note=fn() { sf::t("web-pages.vault.workspaceCreateNote") }, loc="src/sfpages/vault.pion@stillfail")
-      sf::card_foot_node(k, fn(f) {
-        sf::button_node(f, fn() { sf::t("web-pages.vault.workspaceCreate") }, fn() {
-          vault_workspace_create_confirm(core, signals::untracked(here), signals::untracked(v))
-        }, tone=.Primary, busy=fn() { settings::is_doing(core, ["vault.create"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/vault.pion@stillfail")
-    }, loc="src/sfpages/vault.pion@stillfail")
-    "kept" => vault_kept_node(b, core, here, v)
-    "delete" =>
-    sf::group_node(b, fn(g) {
-      let manageable = fn() { collections::arr_filter(settings::items(v(), "vaults"), fn(x) { vault_can_manage(Some(x)) }) }
-      g.each(fn() { collections::arr_map(manageable(), fn(r) { settings::text(Some(r), "id") }) }, fn(id) { id }, fn(row, id) {
-        vault_delete_row_node(row, core, ws, vault_of(id.untracked()), fn() { manageable().length() > 1 })
-      }, loc="src/sfpages/vault.pion@stillfail")
-    }, loc="src/sfpages/vault.pion@stillfail")
-    k if k.starts_with("workspace-vault/") => vault_workspace_node(b, core, here, vault_of(utf16::exact_view(k, start=16)))
-    k if k.starts_with("discover/") => {
-      let id = utf16::exact_view(k, start=9)
-      vault_discover_node(b, core, ws, id, fn() {
-        collections::arr_iter(settings::items(v(), "availableWorkspaceVaults")).find_first(fn(r) { settings::text(Some(r), "id") == id })
-      })
-    }
-    k if k.starts_with("no-key/") => vault_no_key_node(b, core, ws, vault_of(utf16::exact_view(k, start=7)))
-    k if k.starts_with("waits/") => vault_waits_node(b, vault_of(utf16::exact_view(k, start=6)))
-    k if k.starts_with("refused/") => {
-      let at = utf16::exact_view(k, start=8)
-      sf::page_note_node(b, fn() {
-        let rv = collections::opt_map(collections::arr_iter(collections::arr_mapi(settings::items(v(), "refused"), fn(i, r) { (i.to_string(), r) })).find_first(fn(x) { x.0 == at }), fn(x) { x.1 })
-        let name = match settings::text(rv, "name") {
-          "" => settings::text(rv, "station")
-          n => n
-        }
-        sf::t(if settings::text(rv, "code") == "vault_needs_lock" { "android-settings.vault.refusedLock" } else { "android-settings.vault.refusedOld" }, args=[("name", name)])
-      }, loc="src/sfpages/vault.pion@stillfail")
-    }
-    _ => ()
-  }
 }
 
 ///|
@@ -543,9 +1243,32 @@ fn vault_request_asked(rv : Option[codec::Json]) -> settings::Asked {
 ///|
 /// A request waiting on the viewer (`row`, as the core lists it now) in `card`: its card, as in its chat (the settings'
 /// vault_request_node), and a way to its chat after its buttons where it has one.
-fn vault_request_node(card : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[codec::Json], row : () -> Option[codec::Json]) -> Unit {
+fn vault_request_node(card : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[codec::Json], row : () -> Option[codec::Json], personal_setup? : Bool, on_ws_vault? : Bool) -> Unit {
+  let personal_setup = match personal_setup { Some(x) => x, None => true }
+  let on_ws_vault = match on_ws_vault { Some(x) => x, None => false }
   let ws = fn() { here().workspace }
   let asked = signals::computed(fn(_) { vault_request_asked(row()) }, loc="src/sfpages/vault.pion@stillfail")
+  let on_set_up : Option[() -> Unit] = if personal_setup {
+    Some(fn() { vault_setup_confirm(core, signals::untracked(here), signals::untracked(v), create_only=false) })
+  } else if on_ws_vault {
+    Some(fn() {
+      let v_now = signals::untracked(v)
+      let req_vid = settings::text(signals::untracked(row), "vault")
+      let is_ws_req = if req_vid == "" {
+        settings::has(v_now, "setUp") && !settings::flag(v_now, "setUp")
+      } else {
+        vault_is_workspace(collections::arr_iter(settings::items(v_now, "vaults")).find_first(fn(x) { settings::text(Some(x), "id") == req_vid })) ||
+        collections::arr_iter(settings::items(v_now, "availableWorkspaceVaults")).any(fn(x) { settings::text(Some(x), "id") == req_vid })
+      }
+      if is_ws_req {
+        vault_setup_confirm(core, signals::untracked(here), v_now, create_only=false)
+      } else {
+        (core.push)(.Vault)
+      }
+    })
+  } else {
+    Option::None
+  }
   settings::vault_request_node(card, core, ws, fn() { settings::text(row(), "id") }, fn() { asked.get() }, extra=fn(f) {
     f.show(fn() { settings::text(row(), "station") != "" }, fn(s) {
       sf::button_node(s, fn() { sf::t("web-pages.vault.openChat") }, fn() {
@@ -554,85 +1277,7 @@ fn vault_request_node(card : view::View, core : settings::Core, here : () -> set
       }, tone=.Ghost, card_words=true, loc="src/sfpages/vault.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/vault.pion@stillfail")
-  }, extra_shown=fn() { settings::text(row(), "station") != "" }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() }, on_set_up=fn() {
-    vault_setup_confirm(core, signals::untracked(here), signals::untracked(v), create_only=false)
-  })
-}
-
-///|
-/// How the library keeps its secrets (vault_kept's), a row each on one list card in `b`, as `v`
-/// says it now: encrypted,
-/// or in plain text on the station (the way to security mode at its end), unlocked here a while (locked again at once
-/// from its end); those still in plain text from before (encrypted from its end); the longest an approval of the
-/// viewer's secrets lasts where a secret says none (its choices, each with what it means, through the presenters); the
-/// devices holding each vault's key (given to new ones from its end). A row that does something does it pressed,
-/// saying what at its end (vault_do_row_node); what is not as it should be said in amber.
-fn vault_kept_node(b : view::View, core : settings::Core, here : () -> settings::Here, v : () -> Option[codec::Json]) -> Unit {
-  let ws = fn() { here().workspace }
-  let plain = fn() { settings::flag(v(), "plain") }
-  let vaults = fn() { settings::items(v(), "vaults") }
-  // (which of its rows show, as `v` says now: plain; or sealed, opened, those left in plain text)
-  let how = fn() {
-    if plain() {
-      0
-    } else if collections::arr_iter(vaults()).any(fn(x) { settings::flag(Some(x), "open") }) {
-      1
-    } else {
-      2
-    }
-  }
-  sf::group_node(b, fn(g) {
-    g.pick(how, fn(p, h) {
-      match h {
-        0 =>
-        vault_do_row_node(p, fn() { sf::t("web-pages.vault.lib.plain") }, fn() { sf::t("web-pages.vault.lib.plainWhy") }, fn() {
-          sf::t("web-pages.vault.lib.turnOn")
-        }, fn() { false }, lacks=true, fn() { (core.push)(.Security) })
-        1 =>
-        vault_do_row_node(p, fn() { sf::t("web-pages.vault.lib.sealed") }, fn() { sf::t("web-pages.vault.opened") }, fn() {
-          sf::t("web-pages.vault.lockNow")
-        }, fn() { false }, fn() {
-          let undo = (sfbase::mask_vault_all.v)()
-          clear_vault_ui_secrets("", "")
-          settings::vault_act(core, signals::untracked(ws), "lock", [], sf::t("web-pages.vault.lockNow"), failed=fn(_) { undo() })
-        })
-        _ =>
-        sf::link_row_node(p, fn() { sf::t("web-pages.vault.lib.sealed") }, fn() { }, note=fn() { sf::t("web-pages.vault.lib.sealedWhy") }, goes=false, loc="src/sfpages/vault.pion@stillfail")
-      }
-    }, loc="src/sfpages/vault.pion@stillfail")
-    g.show(fn() { !plain() && settings::number(v(), "plainLeft").to_int() > 0 }, fn(m) {
-      vault_do_row_node(m, fn() { sf::t("web-pages.vault.migrate.title", args=[("n", settings::number(v(), "plainLeft").to_int().to_string())]) }, fn() { sf::t("android-settings.vault.migrate.body") }, fn() { sf::t("web-pages.vault.migrate.go") }, fn() { settings::is_doing(core, ["vault.migrate"], [("workspace", ws())]) }, lacks=true, fn() {
-        settings::act(core, sf::t("web-pages.vault.migrate.what"), "vault.migrate", settings::obj([("workspace", settings::str(signals::untracked(ws)))]), done=sf::t("android-settings.vault.migrate.done"))
-      })
-    }, loc="src/sfpages/vault.pion@stillfail")
-    let personal = fn() { collections::arr_filter(vaults(), fn(x) { !vault_is_workspace(Some(x)) }) }
-    let mine = fn() { collections::arr_iter(personal()).find_first(fn(r) { settings::flag(Some(r), "mine") }) }
-    g.show(fn() { mine() is Some(_) }, fn(l) { vault_lasts_row_node(l, core, ws, mine) }, loc="src/sfpages/vault.pion@stillfail")
-    // (by id once: each device's row reads its own vault, told only as that one changes)
-    let by_id = g.keyed_by(personal, fn(r) { settings::text(Some(r), "id") })
-    g.each(fn() { if plain() { [] } else { by_id.keys() } }, fn(id) { id }, fn(row, id) {
-      let id = id.untracked()
-      vault_devices_row_node(row, core, here, fn() { by_id.get(id) }, fn() {
-        personal().length() > 1
-      })
-    }, loc="src/sfpages/vault.pion@stillfail")
-    g.show(fn() { !plain() && settings::text(v(), "thisLockCode") != "" }, fn(lc) {
-      sf::link_row_node(lc, fn() { sf::t("web-pages.vault.lockCodeTitle") }, fn() {
-        let code = settings::text(signals::untracked(v), "thisLockCode")
-        if code != "" {
-          // (said copied only where the system took it, else that it could not be)
-          ui::clipboard_set_then(code, fn(ok : Bool) {
-            if ok {
-              ui::haptic(.KeyboardTap)
-              (core.say)(sf::t("web-pages.vault.lockCodeCopied"))
-            } else {
-              (core.say)(sf::t("common.copyFailed"))
-            }
-          })
-        }
-      }, note=fn() { sf::t("web-pages.vault.lockCodeNote") }, value=fn() { settings::text(v(), "thisLockCode") }, chevron=false, loc="src/sfpages/vault.pion@stillfail")
-    }, loc="src/sfpages/vault.pion@stillfail")
-  }, loc="src/sfpages/vault.pion@stillfail")
+  }, extra_shown=fn() { settings::text(row(), "station") != "" }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() }, on_set_up?=on_set_up, on_ws_vault=on_ws_vault)
 }
 
 ///|
@@ -648,7 +1293,8 @@ fn vault_do_row_node(g : view::View, title : () -> String, note : () -> String, 
 ///|
 /// The longest a grant of the viewer's secrets lasts where a secret says none (Lasts, DefaultLasts), their own vault
 /// `mine` as it is now, in `g`: the one now under it; pressed, the library's choices beside it, each with what it means.
-fn vault_lasts_row_node(g : view::View, core : settings::Core, ws : () -> String, mine : () -> Option[codec::Json]) -> Unit {
+fn vault_lasts_row_node(g : view::View, core : settings::Core, ws : () -> String, mine : () -> Option[codec::Json], label_prefix? : () -> String) -> Unit {
+  let label_prefix = match label_prefix { Some(f) => f, None => fn() { "" } }
   let id = fn() { settings::text(mine(), "id") }
   let now = fn() {
     match collections::arr_search(settings::vault_scopes, settings::text(mine(), "lasts")) {
@@ -668,7 +1314,11 @@ fn vault_lasts_row_node(g : view::View, core : settings::Core, ws : () -> String
       }, from=.Node(row))
     }
   }, busy=fn() { settings::is_doing(core, ["vault.setLasts"], on()) }, lost=failed_there(fn() { settings::failed_of(core, ["vault.setLasts"], on()) }), fn(s) {
-    s.note(fn() { sf::t("web-pages.vault.lasts." + now()) })
+    s.note(fn() {
+      let prefix = label_prefix()
+      let base = sf::t("web-pages.vault.lasts." + now())
+      if prefix != "" { prefix + " · " + base } else { base }
+    })
     s.chevron()
   }, loc="src/sfpages/vault.pion@stillfail")
 }
@@ -676,9 +1326,19 @@ fn vault_lasts_row_node(g : view::View, core : settings::Core, ws : () -> String
 ///|
 /// The devices holding a vault's key (`rv`, as it is now; its name where there are more than one, `many`) in `row`:
 /// opens the per-device authorization dialog (`vault_devices_dialog`) instead of blindly authorizing all pending devices.
-fn vault_devices_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, rv : () -> Option[codec::Json], many : () -> Bool) -> Unit {
+fn vault_devices_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, rv : () -> Option[codec::Json], many : () -> Bool, title_override? : () -> String) -> Unit {
+  let title_override = match title_override { Some(f) => f, None => fn() { "" } }
   let id = fn() { settings::text(rv(), "id") }
-  let title = fn() { if many() { settings::text(rv(), "name") } else { sf::t("android-settings.vault.devices") } }
+  let title = fn() {
+    let custom = title_override()
+    if custom != "" {
+      custom
+    } else if many() {
+      settings::text(rv(), "name")
+    } else {
+      sf::t("android-settings.vault.devices")
+    }
+  }
   let missing = fn() { sfbase::count(rv(), "missing") }
   row.pick(fn() { missing() > 0 }, fn(p, has_missing) {
     sf::link_row_node(p, title, fn() { vault_devices_dialog(core, signals::untracked(here), signals::untracked(id)) }, note=fn() {
@@ -694,11 +1354,14 @@ fn vault_devices_row_node(row : view::View, core : settings::Core, here : () -> 
 ///|
 /// Deleting a vault of the viewer's own (`rv`, as it is now; its name after where there are more than one, `many`) in
 /// `row`, in red: asked first, saying what goes with it.
-fn vault_delete_row_node(row : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json], many : () -> Bool) -> Unit {
+fn vault_delete_row_node(row : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json], many : () -> Bool, label_override? : () -> String) -> Unit {
+  let label_override = match label_override { Some(f) => f, None => fn() { "" } }
   let on = fn() { [("workspace", ws()), ("vault", settings::text(rv(), "id"))] }
   sf::link_row_node(row, fn() {
     if many() {
-      sf::t("web-pages.vault.deleteNamed", args=[("name", settings::text(rv(), "name"))])
+      let custom = label_override()
+      let named = if custom != "" { custom } else { settings::text(rv(), "name") }
+      sf::t("web-pages.vault.deleteNamed", args=[("name", named)])
     } else {
       sf::t("web-pages.vault.deleteVault")
     }
@@ -768,7 +1431,8 @@ fn vault_ask_send(core : settings::Core, ws : String, vid : String, to : Option[
 /// how to get one; 申请授权 (`vault.ask`: sends a standalone signed `KeyAsk` for this vault — for shared workspace
 /// vaults with multiple keyed managers, lets the person pick their own other devices or one specific admin so only
 /// the chosen approver is notified) and the recovery words typed where they can give it one.
-fn vault_no_key_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json]) -> Unit {
+fn vault_no_key_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json], ws_name? : () -> String) -> Unit {
+  let ws_name = match ws_name { Some(x) => x, Option::None => fn() { "" } }
   let this_code = fn() { settings::text((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "thisDeviceCode") }
   let note = fn() {
     let v = rv()
@@ -889,7 +1553,7 @@ fn vault_no_key_node(b : view::View, core : settings::Core, ws : () -> String, r
           |> ignore
         }, loc="src/sfpages/vault.pion@stillfail")
         f.show(fn() { settings::flag(rv(), "recoverable") }, fn(r) {
-          sf::button_node(r, fn() { sf::t("android-settings.vault.recover") }, fn() { vault_recover_dialog(core, signals::untracked(ws)) }, tone=.Ghost, loc="src/sfpages/vault.pion@stillfail")
+          sf::button_node(r, fn() { sf::t("android-settings.vault.recover") }, fn() { vault_recover_dialog(core, signals::untracked(ws), ws_name=signals::untracked(ws_name)) }, tone=.Ghost, loc="src/sfpages/vault.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/vault.pion@stillfail")
       }, loc="src/sfpages/vault.pion@stillfail")
@@ -1179,10 +1843,25 @@ fn vault_run_reset(core : settings::Core, ws : String) -> Unit {
 }
 
 ///|
-/// iOS 27 concentric confirmation dialog for `vault.reset`: fixed short title, 4 single-line facts
-/// (workspace, device, archived previous vault, shared vaults), and a warning only when another trusted device was active recently.
-pub fn vault_reset_dialog(core : settings::Core, here : settings::Here, v : Option[codec::Json]) -> Unit {
-  let facts : Array[(String, String)] = vault_confirm_facts(here, v)
+/// iOS 27 concentric confirmation dialog for `vault.reset`: fixed short title, single-line facts
+/// (workspace — or affected scope and new vault location when multiple workspaces share the account —
+/// device, archived previous vault, shared vaults), and a warning only when another trusted device was active recently.
+pub fn vault_reset_dialog(core : settings::Core, here : settings::Here, v : Option[codec::Json], ws_names? : Array[String]) -> Unit {
+  let names = match ws_names { Some(x) => x, Option::None => [] }
+  let facts : Array[(String, String)] = []
+  if names.length() > 1 {
+    facts.push((sf::t("web-main.projects.scope"), names.join(", ")))
+    let target_name = if here.name != "" { here.name } else { here.workspace }
+    if target_name != "" {
+      facts.push((sf::t("common.confirmFact.workspace"), target_name))
+    }
+    let dev = settings::text(v, "thisDeviceText")
+    if dev != "" {
+      facts.push((sf::t("common.confirmFact.device"), dev))
+    }
+  } else {
+    facts.extend(vault_confirm_facts(here, v))
+  }
   facts.push((sf::t("web-pages.vault.resetDialogArchive"), sf::t("web-pages.vault.resetDialogArchiveVal")))
   facts.push((sf::t("web-pages.vault.resetDialogShared"), sf::t("web-pages.vault.resetDialogSharedVal")))
   let recent = settings::flag(v, "oldDeviceRecent")
@@ -1300,7 +1979,8 @@ fn vault_archived_node(b : view::View, v : () -> Option[codec::Json]) -> Unit {
 ///|
 /// Path 3 — Orphaned personal vault (`state == "orphaned"`): mirrors `vault_locked_node` layout with
 /// reverse-wrapping recovery footer (`Approve` + conditional `Use recovery key`) and `.Ghost` reset below the card.
-fn vault_orphaned_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
+fn vault_orphaned_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read, many_ws? : Bool) -> Unit {
+  let many_ws = match many_ws { Some(x) => x, Option::None => false }
   let ws = fn() { here().workspace }
   let adb = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
   // (this account's alone: another signed in here may be asking for its own)
@@ -1347,7 +2027,7 @@ fn vault_orphaned_node(b : view::View, core : settings::Core, here : () -> setti
       |> ignore
       f.show(can_recover, fn(r) {
         sf::button_node(r, recover_label, fn() {
-          vault_recover_dialog(core, signals::untracked(ws))
+          vault_recover_dialog(core, signals::untracked(ws), ws_name=if many_ws { signals::untracked(here).name } else { "" })
         }, tone=.Plain, busy=doing_recover, disabled=any_doing, card_words=true, loc="src/sfpages/vault.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/vault.pion@stillfail")
@@ -1503,34 +2183,58 @@ fn vault_sample_items() -> Array[core_bus::TypedVaultItem] {
 // moved to 00_init_order.pion: vt_words_row_gap
 
 ///|
-/// 全部密钥 (VaultItems) made once as nodes in node `v` (page_node, as vault_node is): what the library keeps
-/// (vault_all_node), 添加 at its head while it is there to be used; what has to come first, as on 密钥.
+/// 个人设置 › 全部密钥（`Route::VaultItems`）：跨当前账号全部 Workspace 聚合个人密钥（不含 Workspace 共享库
+/// 与 Profile 账号）；仅 1 个个人库时行展示简洁如常，多个个人库时副标标明存放的 Workspace 名。
 pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
-  let ws = fn() { here().workspace }
-  let view = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
-  // (what comes before the library, worked out once for each change of the vaults and told on only as it changes: a
-  // vault's own row changed (an item more in it) runs none of what reads it)
-  let first = signals::computed(fn(_) { vault_first_keys(ws(), view().value) }, loc="src/sfpages/vault.pion@stillfail")
-  // (its vaults kept by id once, for the names a web page shows: each its own vault, View::keyed_by)
-  let named_by = vault_named_by(v, view)
-  let usable = fn() { first.get() is Option::None }
-  let all = vault_all_of(core, ws, fn() { view().value })
-  // (its blocks worked out once for each change of what they are of, told on only as one comes, goes or moves: a
-  // secret used changes none)
+  let pvg = personal_vault_gate(core, here)
+  let ws_list = pvg.ws_list
+  let snap = pvg.snap
+  let read_shown = fn(w_id : String) { vault_snap_read(snap.get(), w_id) }
+  let entries = pvg.entries
+  let target_pair = pvg.target_pair
+  let gate = pvg.gate
+  let gate_pair = fn() {
+    match gate.get() {
+      Some((gw, gn, _)) => (gw, gn)
+      Option::None => target_pair.get()
+    }
+  }
+  let target_ws = fn() { gate_pair().0 }
+  let target_ws_name = fn() { gate_pair().1 }
+  let target_here = fn() { vault_here_for(here(), target_ws(), target_ws_name()) }
+  let target_view = fn() { read_shown(target_ws()) }
+  let many_ws = fn() { ws_list.get().length() > 1 }
+  let ws_name_of = fn(w_id : String) -> String {
+    match collections::arr_iter(ws_list.get()).find_first(fn(p) { p.0 == w_id }) {
+      Some(p) => p.1
+      Option::None => ""
+    }
+  }
+  let entry_by_id = fn(w_id : String, vid : String) -> Option[VaultEntry] {
+    collections::arr_iter(entries.get()).find_first(fn(e) { e.ws == w_id && settings::text(Some(e.row), "id") == vid })
+  }
+  let named_by = vault_named_by(v, target_view, personal_only=true)
+  let usable = fn() { gate.get() is Option::None }
+  let can_add = fn() {
+    usable() && (collections::arr_iter(entries.get()).any(fn(e) { e.plain || settings::flag(Some(e.row), "keyed") }) || collections::arr_iter(ws_list.get()).any(fn(p) { settings::flag(read_shown(p.0).value, "plain") }))
+  }
+  let include_accounts = fn() { false }
+  let all = vault_all_of(core, fn() { here().workspace }, fn() { entries.get() }, include_accounts=include_accounts)
   let blocks = signals::computed(fn(_) {
-    match first.get() {
-      Option::Some(keys) => keys
+    match gate.get() {
+      Option::Some((_, _, keys)) => keys
       Option::None => vault_all_keys(all)
     }
-  }, loc="src/sfpages/vault.pion@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
+  let open_item = fn(entry_ws : String, vid : String, item_id : String) {
+    (core.push)(.VaultItem(entry_ws, vid, item_id))
+  }
   let make_actions = fn(a : view::View) {
-    a.show(usable, fn(k) {
+    a.show(can_add, fn(k) {
       let add = fn() {
-        vault_add(core, signals::untracked(here), from=.Node(k))
+        vault_add_personal(core, signals::untracked(here), signals::untracked(fn() { ws_list.get() }), from=.Node(k))
       }
       sf::page_action_node(k, "plus", fn() { sf::t("web-pages.vault.add") }, add, loc="src/sfpages/vault.pion@stillfail") |> ignore
-      // (a fixture's mode's 添加, from this one, at the moment the page is made: laid out by then, so it stands beside
-      // it as when it is pressed)
       if fx_vault_add_up.v {
         fx_vault_add_up.v = false
         k.laid_before_causes()
@@ -1546,15 +2250,18 @@ pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> sett
     Some(_) => Option::None
     Option::None => Some(make_actions)
   }, fn() {
-    lock_live(core, ws())
+    for pair in ws_list.get() {
+      lock_live(core, pair.0)
+    }
     blocks.get()
   }, fn(b, key) {
-    if vault_first_node(b, core, here, view, named_by, key, fn(s, quiet, sample) {
-      vault_all_node(s, quiet, ws, fn() { sample }, tips)
+    if vault_gate_block_node(b, core, here, target_here, target_view, named_by, fn() { pvg.ordered_ws.get() }, read_shown, ws_name_of, entry_by_id, many_ws, key, fn(s, quiet, sample) {
+      let sample_entries = collections::arr_map(settings::items(sample, "vaults"), fn(x) { VaultEntry::{ ws: target_ws(), ws_name: target_ws_name(), row: x, plain: false } })
+      vault_all_node(s, quiet, fn() { target_ws() }, fn() { sample_entries }, tips, include_accounts=include_accounts, open_item=open_item)
     }) {
       return
     }
-    vault_all_block(b, core, ws, all, key)
+    vault_all_block(b, core, all, key, open_item=open_item)
   })
 }
 
@@ -1567,8 +2274,16 @@ pub fn vault_items_node(v : view::View, core : settings::Core, here : () -> sett
 /// signing for another reason than its not being trusted (the core's `stateText`), this device verified once by a press
 /// ("confirm-signer": its `confirmText`) or the members still syncing ("lock-waiting"). None where the library is there
 /// to be used (in plain text on the station, or locked, signed and set up here).
-fn vault_first_keys(ws : String, v : Option[codec::Json], include_discover? : Bool) -> Option[Array[String]] {
+fn vault_first_keys(ws : String, v : Option[codec::Json], include_discover? : Bool, personal_only? : Bool) -> Option[Array[String]] {
   let include_discover = match include_discover { Some(x) => x, None => false }
+  let personal_only = match personal_only { Some(x) => x, None => false }
+  let scoped_vaults = fn(x : Option[codec::Json]) {
+    if personal_only {
+      collections::arr_filter(settings::items(x, "vaults"), fn(r) { !vault_is_workspace(Some(r)) })
+    } else {
+      settings::items(x, "vaults")
+    }
+  }
 
   // (the words as they are now: read, so that what reads this follows them as they come or go)
   settings::recovery_words_turned.get() |> ignore
@@ -1581,21 +2296,15 @@ fn vault_first_keys(ws : String, v : Option[codec::Json], include_discover? : Bo
     Some(_) if settings::flag(v, "plain") => Option::None
     Some(_) if settings::text(v, "state") == "resetting" => Some(with_pending(["vault-resetting"]))
     Some(_) if settings::text(v, "state") == "orphaned" && settings::flag(v, "tombstoneOnly") => Some(with_pending(["off"]))
-    Some(_) if settings::text(v, "state") == "orphaned" => Some(with_pending(collections::arr_concat(["vault-orphaned"], collections::arr_map(settings::items(v, "vaults"), fn(r) { "named/" + settings::text(Some(r), "id") }))))
-    Some(_) if !settings::flag(v, "available") => Some(collections::arr_concat(["read-only"], collections::arr_map(settings::items(v, "vaults"), fn(r) { "named/" + settings::text(Some(r), "id") })))
+    Some(_) if settings::text(v, "state") == "orphaned" => Some(with_pending(collections::arr_concat(["vault-orphaned"], collections::arr_map(scoped_vaults(v), fn(r) { "named/" + settings::text(Some(r), "id") }))))
+    Some(_) if !settings::flag(v, "available") => Some(collections::arr_concat(["read-only"], collections::arr_map(scoped_vaults(v), fn(r) { "named/" + settings::text(Some(r), "id") })))
     Some(_) if !settings::flag(v, "canSign") && settings::text(v, "confirmText") != "" => Some(with_pending(["confirm-signer"]))
     Some(_) if !settings::flag(v, "canSign") && settings::text(v, "stateText") != "" => Some(with_pending(["lock-waiting"]))
     Some(_) if !settings::flag(v, "canSign") && !settings::flag(v, "locked") && settings::field(v, "tofuCandidate") is Some(_) => Some(with_pending(["tofu-confirm"]))
-    Some(_) if !settings::flag(v, "canSign") && !settings::flag(v, "locked") && settings::text(v, "lockedReason") == "unverified_new_root" => Some(with_pending(collections::arr_concat(["vault-locked"], collections::arr_map(settings::items(v, "vaults"), fn(r) { "named/" + settings::text(Some(r), "id") }))))
+    Some(_) if !settings::flag(v, "canSign") && !settings::flag(v, "locked") && settings::text(v, "lockedReason") == "unverified_new_root" => Some(with_pending(collections::arr_concat(["vault-locked"], collections::arr_map(scoped_vaults(v), fn(r) { "named/" + settings::text(Some(r), "id") }))))
     Some(_) if !settings::flag(v, "canSign") && !settings::flag(v, "locked") => Some(with_pending(["vault-locked"]))
     Some(_) if !settings::flag(v, "canSign") => Some(with_pending(["not-signer"]))
-    // (not set up here — or only silently prepared a recovery-less BoxCert for a pending workspace join — while the
-    // person has no vaults yet: keep showing 开启 so applying to join never flips the personal section into 暂无密钥 /
-    // 全部密钥 / 已加密; on 密钥, discoverable workspace vaults appear below 开启 so unjoined members can apply or cancel)
-    // (not set up here — or only silently prepared a recovery-less BoxCert for a pending workspace join — while the
-    // person has no vaults yet: keep showing 开启 so applying to join never flips the personal section into 暂无密钥 /
-    // 全部密钥 / 已加密; on 密钥, discoverable workspace vaults appear below 开启 so unjoined members can apply or cancel)
-    Some(_) if (!settings::flag(v, "setUp") || (settings::has(v, "hasRecovery") && !settings::flag(v, "hasRecovery"))) && settings::items(v, "vaults").is_empty() => {
+    Some(_) if (!settings::flag(v, "setUp") || (settings::has(v, "hasRecovery") && !settings::flag(v, "hasRecovery"))) && scoped_vaults(v).is_empty() => {
       let out = with_pending(["off"])
       if include_discover {
         for row in settings::items(v, "availableWorkspaceVaults") {
@@ -1615,7 +2324,9 @@ fn vault_first_keys(ws : String, v : Option[codec::Json], include_discover? : Bo
 /// The block `key` of what comes before the library (vault_first_keys) in node `b`, as `view` (the core's `vaults`)
 /// says it now; while it is waited for, what the page holds (`shown`: its blocks for a library's view, by a core that
 /// answers nothing) of a made-up library, in its bones. False where `key` is none of those.
-fn vault_first_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read, named : signals::KeyedList[String, codec::Json], key : String, shown : (view::View, settings::Core, Option[codec::Json]) -> Unit) -> Bool {
+fn vault_first_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read, named : signals::KeyedList[String, codec::Json], key : String, shown : (view::View, settings::Core, Option[codec::Json]) -> Unit, many_ws? : Bool, reset_ws_names? : () -> Array[String]) -> Bool {
+  let many_ws = match many_ws { Some(x) => x, None => false }
+  let reset_ws_names = match reset_ws_names { Some(x) => x, Option::None => fn() { [] } }
   let ws = fn() { here().workspace }
   match key {
     "words" => vault_words_node(b, core, ws)
@@ -1628,16 +2339,16 @@ fn vault_first_node(b : view::View, core : settings::Core, here : () -> settings
       }
     }, loc="src/sfpages/vault.pion@stillfail")
     "read-only" => sf::page_note_node(b, fn() { sf::t("android-settings.vault.readOnly") }, loc="src/sfpages/vault.pion@stillfail")
-    "not-signer" => vault_gate_node(b, core, "web-pages.vault.notSigner", "web-pages.vault.notSignerWhy")
+    "not-signer" => vault_gate_node(b, core, ws, "web-pages.vault.notSigner", "web-pages.vault.notSignerWhy")
     "tofu-confirm" => vault_tofu_confirm_node(b, core, here, view)
-    "vault-orphaned" => vault_orphaned_node(b, core, here, view)
+    "vault-orphaned" => vault_orphaned_node(b, core, here, view, many_ws=many_ws)
     "vault-resetting" => vault_resetting_node(b, core, here, view)
-    "vault-locked" => vault_locked_node(b, core, here, view)
+    "vault-locked" => vault_locked_node(b, core, here, view, many_ws=many_ws, reset_ws_names=reset_ws_names)
     "confirm-signer" => vault_confirm_node(b, core, ws, view)
     // (what it waits for, in the core's words, nothing to press: it comes by itself)
     "lock-waiting" =>
     sf::page_card_node(b, fn(k) { sf::card_lines_node(k, fn() { "" }, words=fn() { settings::text(view().value, "stateText") }, loc="src/sfpages/vault.pion@stillfail") }, loc="src/sfpages/vault.pion@stillfail")
-    "off" => vault_off_node(b, core, here, view)
+    "off" => vault_off_node(b, core, here, view, many_ws=many_ws)
     k if k.starts_with("named/") => {
       let id = utf16::exact_view(k, start=6)
       vault_named_node(b, core, ws, fn() { named.get(id) })
@@ -1653,7 +2364,12 @@ fn vault_first_node(b : view::View, core : settings::Core, here : () -> settings
 /// 2. Primary: "在其他设备上批准" (starts pairing and shows 6-digit code input inline; notes an online device is needed).
 /// 3. Secondary (always visible): "输入恢复密钥解锁" (opens 24-word recovery sheet; verifies locally before Cloud write).
 /// 4. Quiet bottom link: "旧设备和恢复密钥都丢了？重置密钥库" (explicit confirmation that old ciphertexts cannot be recovered).
-fn vault_locked_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
+fn vault_locked_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read, many_ws? : Bool, recover_targets? : () -> Array[(String, String)], target_here? : (String, String) -> settings::Here, target_view? : (String) -> Option[codec::Json], reset_ws_names? : () -> Array[String]) -> Unit {
+  let many_ws = match many_ws { Some(x) => x, None => false }
+  let recover_targets = match recover_targets { Some(x) => x, Option::None => fn() { [] } }
+  let target_here = match target_here { Some(x) => x, Option::None => fn(w, n) { vault_here_for(signals::untracked(here), w, n) } }
+  let target_view = match target_view { Some(x) => x, Option::None => fn(_) { signals::untracked(view).value } }
+  let reset_ws_names = match reset_ws_names { Some(x) => x, Option::None => fn() { [] } }
   let ws = fn() { here().workspace }
   let adb = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
   // (this account's alone: another signed in here may be asking for its own)
@@ -1664,8 +2380,22 @@ fn vault_locked_node(b : view::View, core : settings::Core, here : () -> setting
   let approve_label = fn() { sf::t("web-pages.vault.approveOnOtherDevice") }
   let recover_label = fn() { sf::t("web-pages.vault.unlockWithRecovery") }
   let reset_label = fn() { sf::t("web-pages.vault.resetLostLink") }
-  let doing_recover = fn() { settings::is_doing(core, ["vault.recover"], [("workspace", ws())]) }
-  let doing_reset = fn() { settings::is_doing(core, ["vault.reset"], [("workspace", ws())]) }
+  let doing_recover = fn() {
+    let targets = recover_targets()
+    if targets.is_empty() {
+      settings::is_doing(core, ["vault.recover"], [("workspace", ws())])
+    } else {
+      collections::arr_iter(targets).any(fn(p) { settings::is_doing(core, ["vault.recover"], [("workspace", p.0)]) })
+    }
+  }
+  let doing_reset = fn() {
+    let targets = recover_targets()
+    if targets.is_empty() {
+      settings::is_doing(core, ["vault.reset"], [("workspace", ws())])
+    } else {
+      collections::arr_iter(targets).any(fn(p) { settings::is_doing(core, ["vault.reset"], [("workspace", p.0)]) })
+    }
+  }
   let any_doing = fn() { doing_join() || doing_recover() || doing_reset() }
   sf::page_card_node(b, footed=true, fn(k) {
     k.show(fn() { notice.get() != "" }, fn(w) {
@@ -1684,17 +2414,48 @@ fn vault_locked_node(b : view::View, core : settings::Core, here : () -> setting
         settings::act(core, signals::untracked(approve_label), "adb.personalJoin", settings::obj([("sub", settings::str(signals::untracked(sub)))]))
       }, tone=.Primary, busy=doing_join, disabled=any_doing, card_words=true, loc="src/sfpages/vault.pion@stillfail")
       |> ignore
-      sf::button_node(f, recover_label, fn() {
-        vault_recover_dialog(core, signals::untracked(ws))
-      }, tone=.Plain, busy=doing_recover, disabled=any_doing, card_words=true, loc="src/sfpages/vault.pion@stillfail")
-      |> ignore
+      let recover_btn : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      recover_btn.v = Some(sf::button_node(f, recover_label, fn() {
+        let targets = signals::untracked(recover_targets)
+        if targets.length() > 1 {
+          guard recover_btn.v is Some(btn) else { return }
+          let choices = collections::arr_map(targets, fn(p) { sf::choice(p.0, if p.1 != "" { p.1 } else { p.0 }) })
+          sf::pick(sf::t("android-settings.vault.recover"), choices, "", fn(picked_ws) {
+            match collections::arr_iter(targets).find_first(fn(p) { p.0 == picked_ws }) {
+              Some(p) => vault_recover_dialog(core, p.0, ws_name=p.1)
+              Option::None => ()
+            }
+          }, from=.Node(btn), search=targets.length() > 6)
+        } else if targets.length() == 1 {
+          let p = targets[0]
+          vault_recover_dialog(core, p.0, ws_name=if many_ws { p.1 } else { "" })
+        } else {
+          vault_recover_dialog(core, signals::untracked(ws), ws_name=if many_ws { signals::untracked(here).name } else { "" })
+        }
+      }, tone=.Plain, busy=doing_recover, disabled=any_doing, card_words=true, loc="src/sfpages/vault.pion@stillfail"),)
     }, loc="src/sfpages/vault.pion@stillfail")
   }, loc="src/sfpages/vault.pion@stillfail")
   vault_join_node(b, core, mine, doing_join)
-  sf::button_node(b, reset_label, fn() {
-    vault_reset_dialog(core, signals::untracked(here), signals::untracked(view).value)
-  }, tone=.Ghost, busy=doing_reset, disabled=any_doing, card_words=true, loc="src/sfpages/vault.pion@stillfail")
-  |> ignore
+  let reset_btn : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  reset_btn.v = Some(sf::button_node(b, reset_label, fn() {
+    let targets = signals::untracked(recover_targets)
+    let names = signals::untracked(reset_ws_names)
+    if targets.length() > 1 {
+      guard reset_btn.v is Some(btn) else { return }
+      let choices = collections::arr_map(targets, fn(p) { sf::choice(p.0, if p.1 != "" { p.1 } else { p.0 }) })
+      sf::pick(sf::t("web-pages.vault.resetDialogTitle"), choices, "", fn(picked_ws) {
+        match collections::arr_iter(targets).find_first(fn(p) { p.0 == picked_ws }) {
+          Some(p) => vault_reset_dialog(core, target_here(p.0, p.1), target_view(p.0), ws_names=names)
+          Option::None => ()
+        }
+      }, from=.Node(btn), search=targets.length() > 6)
+    } else if targets.length() == 1 {
+      let p = targets[0]
+      vault_reset_dialog(core, target_here(p.0, p.1), target_view(p.0), ws_names=names)
+    } else {
+      vault_reset_dialog(core, signals::untracked(here), signals::untracked(view).value, ws_names=names)
+    }
+  }, tone=.Ghost, busy=doing_reset, disabled=any_doing, card_words=true, loc="src/sfpages/vault.pion@stillfail"),)
 }
 
 ///|
@@ -1725,11 +2486,11 @@ fn vault_join_node(b : view::View, core : settings::Core, mine : () -> Option[co
 ///|
 /// What the vault waits for before anything else (Gate, ToSecurity): said on a card (`title`, `why`: their words'
 /// keys), with the way there at its foot.
-fn vault_gate_node(b : view::View, core : settings::Core, title : String, why : String) -> Unit {
+fn vault_gate_node(b : view::View, core : settings::Core, ws : () -> String, title : String, why : String) -> Unit {
   sf::page_card_node(b, footed=true, fn(k) {
     sf::card_lines_node(k, fn() { sf::t(title) }, note=fn() { sf::t(why) }, loc="src/sfpages/vault.pion@stillfail")
     sf::card_foot_node(k, fn(f) {
-      sf::button_node(f, fn() { sf::t("web-pages.vault.toSecurity") }, fn() { (core.push)(.Security) }, tone=.Primary, card_words=true, loc="src/sfpages/vault.pion@stillfail")
+      sf::button_node(f, fn() { sf::t("web-pages.vault.toSecurity") }, fn() { (core.open_security)(signals::untracked(ws)) }, tone=.Primary, card_words=true, loc="src/sfpages/vault.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/vault.pion@stillfail")
   }, loc="src/sfpages/vault.pion@stillfail")
@@ -1815,7 +2576,8 @@ fn vault_tofu_confirm_node(b : view::View, core : settings::Core, here : () -> s
 ///|
 /// Not set up on this device yet (Off): what it is, what agents do with it and how it is opened, a line each; 开启
 /// (confirmed first, then `vault.setup`) at its foot.
-fn vault_off_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
+fn vault_off_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read, many_ws? : Bool) -> Unit {
+  let many_ws = match many_ws { Some(x) => x, None => false }
   let ws = fn() { here().workspace }
   sf::page_card_node(b, footed=true, fn(k) {
     sf::card_lines_node(k, fn() { sf::t("android-settings.vault.offTitle") }, words=fn() { sf::t("android-settings.vault.offWhat") }, note=fn() {
@@ -1825,7 +2587,7 @@ fn vault_off_node(b : view::View, core : settings::Core, here : () -> settings::
       sf::button_node(f, fn() { sf::t("android-settings.vault.turnOn") }, fn() { vault_setup_confirm(core, signals::untracked(here), signals::untracked(view).value, create_only=false) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["vault.setup", "vault.reset"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.pion@stillfail")
       |> ignore
       f.show(fn() { !settings::flag(view().value, "plain") && settings::flag(view().value, "canRecoverReplaced") }, fn(r) {
-        sf::button_node(r, fn() { sf::t("web-pages.vault.recoverReplaced.recover") }, fn() { vault_recover_dialog(core, signals::untracked(ws)) }, tone=.Ghost, busy=fn() { settings::is_doing(core, ["vault.recover"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.pion@stillfail")
+        sf::button_node(r, fn() { sf::t("web-pages.vault.recoverReplaced.recover") }, fn() { vault_recover_dialog(core, signals::untracked(ws), ws_name=if many_ws { signals::untracked(here).name } else { "" }) }, tone=.Ghost, busy=fn() { settings::is_doing(core, ["vault.recover"], [("workspace", ws())]) }, card_words=true, loc="src/sfpages/vault.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/vault.pion@stillfail")
     }, loc="src/sfpages/vault.pion@stillfail")
@@ -1936,8 +2698,8 @@ fn vault_reset() -> Unit {
 /// them, what is said of them, whether it is keyed). Of its vault only what the row shows: a change of the vault's
 /// own row (how many it holds, an item added) changes no secret's row.
 enum VaultRow {
-  Secret(String, String, core_bus::TypedVaultItem, Bool, Bool)
-  Hidden(String, String, Bool)
+  Secret(String, String, String, core_bus::TypedVaultItem, Bool, Bool)
+  Hidden(String, String, String, Bool)
 }
 
 ///|
@@ -1945,46 +2707,32 @@ enum VaultRow {
 impl Eq for VaultRow {
   fn equal(a : VaultRow, b : VaultRow) -> Bool {
     match (a, b) {
-      (Secret(v, n, i, m, k), Secret(v2, n2, i2, m2, k2)) =>
-      v == v2 && n == n2 && m == m2 && k == k2 && i == i2
-      (Hidden(i, w, k), Hidden(i2, w2, k2)) => i == i2 && w == w2 && k == k2
+      (Secret(w, v, n, i, m, k), Secret(w2, v2, n2, i2, m2, k2)) =>
+      w == w2 && v == v2 && n == n2 && m == m2 && k == k2 && i == i2
+      (Hidden(w, i, t, k), Hidden(w2, i2, t2, k2)) => w == w2 && i == i2 && t == t2 && k == k2
       _ => false
     }
   }
 }
 
 ///|
-/// 全部密钥 (LibraryItems), as a password manager's list (the user, 2026-10-26: a section a kind of one row each was
-/// 「信息密度极低，找也找不到有意义的东西」), in node `b`, as the library's view (`view`) and each vault's items say them
-/// now: a field to find one by any of its words; then every one on one list card, a row each: its mark (a secret's
-/// kind), its name, and under it its kind and what is worth knowing of it (a secret's way to an agent and its last use,
-/// the core's lineText), each leading to its page: each vault's secrets (a vault this device has no key to, the names
-/// it is told, going nowhere), locked, a row of those it does not name; then the profiles' accounts on a card of their
-/// own, folded under a row naming them (they are the profiles' pages' first: the user, 2026-10-26, 「订阅一般在
-/// profiles 看过了」), open where what is looked for is among them.
-fn vault_all_node(b : view::View, core : settings::Core, ws : () -> String, view : () -> Option[codec::Json], tips : Option[sf::TipLayer]) -> Unit {
+fn vault_all_node(b : view::View, core : settings::Core, ws : () -> String, entries : () -> Array[VaultEntry], tips : Option[sf::TipLayer], include_accounts~ : () -> Bool, open_item~ : (String, String, String) -> Unit) -> Unit {
   ignore(tips)
-  let all = vault_all_of(core, ws, view)
+  let all = vault_all_of(core, ws, entries, include_accounts=include_accounts)
   b.box(fn(col) {
     vault_find_node(col)
-    // (each secret by its vault and id: kept in a stable container so typing reuses surviving rows with no leave lag)
     col.show(at_once=true, fn() { all.rows.get().length() > 0 }, fn(s) {
       sf::group_node(s, fn(g) {
-        g.each(fn() { all.rows.get() }, fn(r) { r.0 }, at_once=true, fn(row, r) { vault_row_node(row, core, ws, fn() { r.get().1 }) }, loc="src/sfpages/vault.pion@stillfail")
+        g.each(fn() { all.rows.get() }, fn(r) { r.0 }, at_once=true, fn(row, r) { vault_row_node(row, core, fn() { r.get().1 }, open_item) }, loc="src/sfpages/vault.pion@stillfail")
       }, loc="src/sfpages/vault.pion@stillfail")
     }, loc="src/sfpages/vault.pion@stillfail")
-    // the accounts, folded under a row naming them (open where what is looked for is among them)
     col.show(at_once=true, fn() { all.accounts.get().length() > 0 }, fn(s) { vault_accounts_node(s, core, all) }, loc="src/sfpages/vault.pion@stillfail")
-    col.pick(at_once=true, fn() { vault_all_said(all) }, fn(p, what) { vault_all_said_node(p, core, ws, what) }, loc="src/sfpages/vault.pion@stillfail")
+    col.pick(at_once=true, fn() { vault_all_said(all) }, fn(p, what) { vault_all_said_node(p, core, what) }, loc="src/sfpages/vault.pion@stillfail")
   }, loc="src/sfpages/vault.pion@stillfail")
   |> ignore
 }
 
 ///|
-/// What 全部密钥 lists, each worked out once for each change of what it reads (the library's view, each vault's
-/// secrets, the profiles' accounts, what is looked for), read by all that shows it: its rows, each with its key, and
-/// where each is among them; how many of them are named secrets; the accounts; how many the profiles keep in all;
-/// whether a vault's secrets are still read.
 struct VaultAll {
   rows : signals::Computed[Array[(String, VaultRow)]]
   at : signals::Computed[collections::OrderedMap[String, Int]]
@@ -1995,61 +2743,66 @@ struct VaultAll {
 }
 
 ///|
-/// 全部密钥's lists (VaultAll) as the library's view (`view`) and each vault's items say them now.
-fn vault_all_of(core : settings::Core, ws : () -> String, view : () -> Option[codec::Json]) -> VaultAll {
+fn vault_all_of(core : settings::Core, ws : () -> String, entries : () -> Array[VaultEntry], include_accounts~ : () -> Bool) -> VaultAll {
   let find = fn() { utf16::to_lower(utf16::trim(vault_find.text(), chars=" ")) }
   let shows = fn(words : Array[String]) {
     let f = find()
     f == "" || collections::arr_iter(words).any(fn(w) { utf16::to_lower(w).contains(f) })
   }
-  // (a row's line: what is said of it, those words that are not empty, a dot between)
   let said = fn(words : Array[String]) { collections::arr_filter(words, fn(w) { w != "" }).join(" · ") }
-  let vaults = fn() { settings::items(view(), "vaults") }
-  let topic_of = fn(rv : Option[codec::Json]) { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv, "id")))]; collections::ordered_map_from_array(pairs) })).get() }
-  // (each worked out once for each change of what it reads, read by all that shows it: the card's rows, whether there
-  // are any, what is said in their place)
-  let reading = signals::computed(fn(_) { let mut a = false; for r in vaults() { if topic_of(Some(r)).value is None { a = true; break } }; a }, loc="src/sfpages/vault.pion@stillfail")
-  // each vault's secrets, by name (the core's order); those it does not name, a row
+  let topic_of = fn(e : VaultEntry) {
+    (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(e.ws)), ("vault", settings::str(settings::text(Some(e.row), "id")))]; collections::ordered_map_from_array(pairs) })).get()
+  }
+  let reading = signals::computed(fn(_) {
+    let mut a = false
+    for e in entries() {
+      if topic_of(e).value is None { a = true; break }
+    }
+    a
+  }, loc="src/sfpages/vault.pion@stillfail")
   let rows = signals::computed(fn(_) {
-    let plain = settings::flag(view(), "plain")
-    let many = vaults().length() > 1
+    let list = entries()
+    let many = list.length() > 1
     let out : Array[(String, VaultRow)] = []
     let unnamed : Array[(String, VaultRow)] = []
-    for row in vaults() {
-      let rv = Some(row)
-      let listed = topic_of(rv).value
+    for e in list {
+      let rv = Some(e.row)
+      let vid = settings::text(rv, "id")
+      let listed = topic_of(e).value
       if listed is None {
         continue
       }
-      let list = sfbase::vault_items_of(listed)
-      let keyed = plain || settings::flag(rv, "keyed")
+      let items = sfbase::vault_items_of(listed)
+      let keyed = e.plain || settings::flag(rv, "keyed")
+      let label = vault_entry_label(e, many && !include_accounts())
       let hidden : Array[core_bus::TypedVaultItem] = []
-      for it in list {
+      for it in items {
         if it.name is None {
           hidden.push(it)
-        } else if shows([it.name.unwrap_or(""), it.kind_text, it.line_text, it.how_text]) {
-          out.push(("it/" + settings::text(rv, "id") + "/" + it.id, VaultRow::Secret(settings::text(rv, "id"), settings::text(rv, "name"), it, many, keyed)))
+        } else if shows([it.name.unwrap_or(""), it.kind_text, it.line_text, it.how_text, if many { label } else { "" }]) {
+          out.push(("it/" + e.ws + "/" + vid + "/" + it.id, VaultRow::Secret(e.ws, vid, label, it, many, keyed)))
         }
       }
       if hidden.length() > 0 {
-        unnamed.push(("hidden/" + settings::text(rv, "id"), VaultRow::Hidden(hidden[0].id, sf::t("web-pages.vault.hidden", args=[("n", hidden.length().to_string())]), keyed)))
+        unnamed.push(("hidden/" + e.ws + "/" + vid, VaultRow::Hidden(e.ws, hidden[0].id, sf::t("web-pages.vault.hidden", args=[("n", hidden.length().to_string())]), keyed)))
       }
     }
     collections::arr_concat(out, unnamed)
   }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
-  // (the secrets found by their names: not found, whatever a vault does not name)
-  let named = signals::computed(fn(_) { collections::arr_iter(rows.get()).filter(fn(r) { r.1 is Secret(_, _, _, _, _) }).count() }, loc="src/sfpages/vault.pion@stillfail")
-  // (the profiles' accounts in their groups, as the profiles list them)
-  let groups = signals::computed(fn(_) { settings::profile_groups(settings::items((core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "items")) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
-  // the profiles' accounts, as the profiles list them: each its key, its title, what is said under it, its trouble, its
-  // group, where it goes
+  let named = signals::computed(fn(_) { collections::arr_iter(rows.get()).filter(fn(r) { r.1 is Secret(_, _, _, _, _, _) }).count() }, loc="src/sfpages/vault.pion@stillfail")
+  let groups = signals::computed(fn(_) {
+    if !include_accounts() {
+      []
+    } else {
+      settings::profile_groups(settings::items((core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "items"))
+    }
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
   let accounts = signals::computed(fn(_) {
     let out : Array[(String, String, String, String, String, settings::Route)] = []
     for g in groups.get() {
       for e in g.1 {
         let ev = Some(e)
         let p = settings::field(ev, "profile")
-        // (a subscription by its account, a key by its name: the core's)
         let title = if settings::text(ev, "title") == "" { settings::text(p, "name") } else { settings::text(ev, "title") }
         if shows([title, g.0, settings::text(ev, "where")]) {
           out.push((settings::text(ev, "key"), title, said([g.0, settings::text(ev, "where")]), if settings::text(p, "checkTone") == "red" { settings::text(p, "checkText") } else { "" }, settings::text(ev, "group"), .Profile(settings::text(ev, "station"), settings::text(p, "id"))))
@@ -2125,15 +2878,13 @@ fn vault_all_said(all : VaultAll) -> Int {
 
 ///|
 /// What 全部密钥 says under its rows (vault_all_said's `what`), in `p`.
-fn vault_all_said_node(p : view::View, core : settings::Core, ws : () -> String, what : Int) -> Unit {
+fn vault_all_said_node(p : view::View, core : settings::Core, what : Int) -> Unit {
   match what {
-    // (a vault's secrets still read: rows' shapes under what is shown)
-    // (a vault's secrets still read: rows' shapes under what is shown)
     1 =>
     sf::waiting_node(p, fn(w) {
       sf::group_node(w, fn(g) {
         for x in vault_sample_items() {
-          vault_row_node(g, core.quiet(), ws, fn() { VaultRow::Secret("", "", x, false, true) })
+          vault_row_node(g, core.quiet(), fn() { VaultRow::Secret("", "", "", x, false, true) }, fn(_, _, _) { })
         }
       }, loc="src/sfpages/vault.pion@stillfail")
     }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.reading"), failing: [] } }, loc="src/sfpages/vault.pion@stillfail")
@@ -2190,12 +2941,12 @@ fn vault_block_own(key : String) -> String {
 ///|
 /// 全部密钥's block `key` (vault_all_keys') in `b`: a row of its list card, the piece of the card it is where it is
 /// among them now, as it is now (as it was last where its key is gone, while it goes).
-fn vault_all_block(b : view::View, core : settings::Core, ws : () -> String, all : VaultAll, key : String) -> Unit {
+fn vault_all_block(b : view::View, core : settings::Core, all : VaultAll, key : String, open_item~ : (String, String, String) -> Unit) -> Unit {
   let key = vault_block_own(key)
   match key {
     "find" => vault_find_node(b)
     "accounts" => vault_accounts_node(b, core, all)
-    "said" => b.pick(fn() { vault_all_said(all) }, fn(p, what) { vault_all_said_node(p, core, ws, what) }, loc="src/sfpages/vault.pion@stillfail")
+    "said" => b.pick(fn() { vault_all_said(all) }, fn(p, what) { vault_all_said_node(p, core, what) }, loc="src/sfpages/vault.pion@stillfail")
     _ => {
       // (which piece of the card it is and its row, worked out once for each change of the list and told on only as
       // they change: a secret used, or one added, runs the bindings of the rows it changes, never every row's; as last,
@@ -2224,23 +2975,18 @@ fn vault_all_block(b : view::View, core : settings::Core, ws : () -> String, all
       // (as tall as its block, its piece of the card in it as tall: card_piece_node)
       b.grow(.Is(1.0), loc="src/sfpages/vault.pion@stillfail") |> ignore
       sf::card_piece_node(b, fn() { piece.get() }, wide_group=true, fn(card) {
-        vault_row_node(card, core, ws, fn() { row.get() })
+        vault_row_node(card, core, fn() { row.get() }, open_item)
       }, loc="src/sfpages/vault.pion@stillfail")
     }
   }
 }
 
 ///|
-/// A row of 全部密钥 (`r`, as it is now) on its card: a secret (its kind's mark, its name, its kind, its vault where
-/// there are more than one, how an agent gets it, when and where it was last used: the core's; pressed, its page where
-/// it can be opened here), or those of a vault it does not name (its words where the names are; unlocked by opening one
-/// of them, turning meanwhile, the vault's key kept a while, every name shown; one this device has no key to, said
-/// alone).
-fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r : () -> VaultRow) -> Unit {
+fn vault_row_node(row : view::View, core : settings::Core, r : () -> VaultRow, open_item : (String, String, String) -> Unit) -> Unit {
   let how_now = fn() {
     match r() {
-      VaultRow::Secret(_, _, _, _, keyed) => if keyed { 0 } else { 1 }
-      VaultRow::Hidden(_, _, keyed) => if keyed { 2 } else { 3 }
+      VaultRow::Secret(_, _, _, _, _, keyed) => if keyed { 0 } else { 1 }
+      VaultRow::Hidden(_, _, _, keyed) => if keyed { 2 } else { 3 }
     }
   }
   row.pick(how_now, fn(p, how) {
@@ -2248,21 +2994,21 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
       0 | 1 => {
         let parts = fn() {
           match r() {
-            VaultRow::Secret(vault, vault_name, i, many, _) => (vault, vault_name, i, many)
-            _ => ("", "", sfbase::vault_empty_item(), false)
+            VaultRow::Secret(entry_ws, vault, vault_label, i, many, _) => (entry_ws, vault, vault_label, i, many)
+            _ => ("", "", "", sfbase::vault_empty_item(), false)
           }
         }
         let keyed = how == 0
-        sf::link_row_node(p, fn() { parts().2.name.unwrap_or("") }, fn() {
-          let (vault, _, iv, _) = signals::untracked(parts)
-          (core.push)(.VaultItem(vault, iv.id))
+        sf::link_row_node(p, fn() { parts().3.name.unwrap_or("") }, fn() {
+          let (entry_ws, vault, _, iv, _) = signals::untracked(parts)
+          open_item(entry_ws, vault, iv.id)
         }, note=fn() {
-          let (_, vault_name, iv, many) = parts()
+          let (_, _, vault_label, iv, many) = parts()
 
-          collections::arr_filter([iv.kind_text, if many { vault_name } else { "" }, if keyed { iv.line_text } else { iv.agent_text }], fn(w) { w != "" })
+          collections::arr_filter([iv.kind_text, if many { vault_label } else { "" }, if keyed { iv.line_text } else { iv.agent_text }], fn(w) { w != "" })
           .join(" · ")
         }, lead=.LeadMade(fn(l) {
-          l.pick(fn() { settings::kind_icon(parts().2.kind) }, fn(m, icon) {
+          l.pick(fn() { settings::kind_icon(parts().3.kind) }, fn(m, icon) {
             sf::icon_node(m, icon, vt_glyph, .By(fn() { sf::theme().p.text }), loc="src/sfpages/vault.pion@stillfail") |> ignore
           }, loc="src/sfpages/vault.pion@stillfail")
         }), goes=keyed, loc="src/sfpages/vault.pion@stillfail")
@@ -2270,7 +3016,7 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
       _ => {
         let words = fn() {
           match r() {
-            VaultRow::Hidden(_, w, _) => w
+            VaultRow::Hidden(_, _, w, _) => w
             _ => ""
           }
         }
@@ -2284,11 +3030,11 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
         } else {
           sf::link_row_node(p, words, fn() {
             match signals::untracked(r) {
-              VaultRow::Hidden(first, _, _) =>
-              settings::act(core, sf::t("web-pages.vault.unlockWhat"), "vault.open", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("item", settings::str(first))]))
+              VaultRow::Hidden(entry_ws, first, _, _) =>
+              settings::act(core, sf::t("web-pages.vault.unlockWhat"), "vault.open", settings::obj([("workspace", settings::str(entry_ws)), ("item", settings::str(first))]))
               _ => ()
             }
-          }, value=fn() { sf::t("web-pages.vault.unlock") }, value_lit=true, chevron=false, busy=fn() { r() is VaultRow::Hidden(first, _, _) && settings::is_doing(core, ["vault.open"], [("workspace", ws()), ("item", first)]) }, lead=lead, loc="src/sfpages/vault.pion@stillfail")
+          }, value=fn() { sf::t("web-pages.vault.unlock") }, value_lit=true, chevron=false, busy=fn() { r() is VaultRow::Hidden(entry_ws, first, _, _) && settings::is_doing(core, ["vault.open"], [("workspace", entry_ws), ("item", first)]) }, lead=lead, loc="src/sfpages/vault.pion@stillfail")
         }
       }
     }
@@ -2308,11 +3054,12 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
 /// device has no key to (how to get one is 密钥's: vault_no_key_node); each item's name (locked, that it is), how agents
 /// may ask for it under it, a green dot at its end where agents are told of it; while they are read the first time,
 /// rows of made-up ones in their bones.
-fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json]) -> Unit {
+fn vault_named_node(b : view::View, core : settings::Core, ws : () -> String, rv : () -> Option[codec::Json], title_override? : () -> String) -> Unit {
+  let title = match title_override { Some(f) => f, None => fn() { settings::text(rv(), "name") } }
   let topic = fn() { (core.topic)("vaultItems", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws())), ("vault", settings::str(settings::text(rv(), "id")))]; collections::ordered_map_from_array(pairs) })).get() }
   let items = signals::computed(fn(_) { sfbase::vault_items_of(topic().value) }, same=fn(a, b) { a == b }, loc="src/sfpages/vault.pion@stillfail")
   let list = fn() { items.get() }
-  sf::section_node(b, fn() { settings::text(rv(), "name") }, fn(s) {
+  sf::section_node(b, title, fn(s) {
     s.pick(fn() {
       if list().length() > 0 {
         0
@@ -2375,11 +3122,20 @@ fn vault_id(r : codec::Json) -> String {
 ///|
 /// The vaults a web page names (one that keeps no keys: `available` false), kept by id once, each its own vault
 /// (View::keyed_by); none where keys are kept, so a vault's own change there runs nothing of these.
-fn vault_named_by(v : view::View, view : () -> settings::Read) -> signals::KeyedList[String, codec::Json] {
+fn vault_named_by(v : view::View, view : () -> settings::Read, personal_only? : Bool, workspace_only? : Bool) -> signals::KeyedList[String, codec::Json] {
+  let personal_only = match personal_only { Some(x) => x, None => false }
+  let workspace_only = match workspace_only { Some(x) => x, None => false }
   let named = signals::computed(fn(_) {
     let x = view().value
     if x is Some(_) && (!settings::flag(x, "available") || settings::text(x, "lockedReason") == "unverified_new_root" || (settings::text(x, "state") == "orphaned" && !settings::flag(x, "tombstoneOnly"))) {
-      settings::items(x, "vaults")
+      let rows = settings::items(x, "vaults")
+      if personal_only {
+        collections::arr_filter(rows, fn(r) { !vault_is_workspace(Some(r)) })
+      } else if workspace_only {
+        collections::arr_filter(rows, fn(r) { vault_is_workspace(Some(r)) })
+      } else {
+        rows
+      }
     } else {
       []
     }

@@ -26,7 +26,7 @@ fn overloaded_wait(
   if !overloaded_said_in(db, owner, key, run.turn) {
     net_tell(w_opt, db, owner, key, run.turn, now_ms, notice="station.notice.overloaded")
   }
-  let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.overloaded")), base_codec::json_bool(false)])
+  waits_to_retry(db, key, run.turn, net_words(w_opt, owner.data, "station.wait.overloaded"))
   owner.release_slot(key)
   let tag = if error_msg != "" { "overloaded: " + error_msg } else { "overloaded: server_overloaded" }
   let _ = schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs, unread_detail(owner, key, run, tag))

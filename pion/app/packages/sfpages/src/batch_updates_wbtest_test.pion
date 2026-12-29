@@ -339,3 +339,25 @@ test "batch staging reads no Said rows at the foot or away" {
     sfbase::reset()
   }
 }
+
+///|
+test "batch updates publish rows reset and day_lines in one flush and report changed" {
+  let rows : signals::KeyedList[String, sfbase::ChatItem] = signals::keyed_list(same=fn(a, b) { physical_equal(a, b) })
+  let day_lines : signals::Signal[Array[String]] = signals::signal(["h0"])
+  let a = hover_group("a", 1).items[0]
+  let b = hover_group("b", 1).items[0]
+  let map = collections::ordered_map_from_array([("a", a), ("b", b)])
+  sidebar_publish(rows, ["a", "b"], map, day_lines, ["h0"])
+  let runs = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    rows.keys() |> ignore
+    day_lines.get() |> ignore
+    runs.v += 1
+  }, loc="src/sfpages/batch_updates_wbtest_test.pion@stillfail")
+  if runs.v != 1 { panic("expected 1 initial run, got \{runs.v}") }
+  let changed = sidebar_publish_changed(rows, ["b", "a"], map, day_lines, ["h1"])
+  if !changed || runs.v != 2 { panic("expected reset+day_lines in 1 flush (changed=\{changed}, runs=\{runs.v})") }
+  let same = sidebar_publish_changed(rows, ["b", "a"], map, day_lines, ["h1"])
+  stop()
+  if same || runs.v != 2 { panic("expected unchanged publish to return false with 0 flushes (same=\{same}, runs=\{runs.v})") }
+}

@@ -245,7 +245,7 @@ fn MeshStationTransport::dial_attempt_k(
   let presented_fresh_box : Array[Bool] = [false]
   m.link_k(
     self.config.peer_id,
-    self.cred_source(m, presented_epoch_box, presented_fresh_box),
+    self.cred_source(m, presented_epoch_box, presented_fresh_box, for_renewal=false),
     fn(lex : effect::Exit[mesh::Link]) -> Unit {
       match lex {
         effect::Exit::Interrupted => done(effect::Exit::Interrupted)
@@ -312,6 +312,7 @@ fn MeshStationTransport::dial_attempt_k(
     theirs=self.theirs,
     off=self.off,
     said=said,
+    renew_credentials=Some(self.cred_source(m, presented_epoch_box, presented_fresh_box, for_renewal=true)),
   )
 }
 
@@ -353,6 +354,7 @@ fn MeshStationTransport::cred_source(
   m : mesh::Mesh,
   presented : Array[Int64],
   presented_fresh : Array[Bool],
+  for_renewal : Bool = false,
 ) -> (String, Bool, (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
   let ws = self.config.workspace
   let dev_kind = self.config.device_kind
@@ -360,26 +362,43 @@ fn MeshStationTransport::cred_source(
   let fallback_entries = self.config.lock_entries
   let get_carry = self.config.get_lock_carry
   let get_cred = self.config.get_credential_k
+  let get_pres = self.config.get_presented_k
   fn(device_id : String, fresh : Bool, ck : (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
     let captured_ep = self.current_cred_epoch()
     if fresh {
       presented_fresh[0] = true
     }
-    get_cred(device_id, fresh, endpoint_claim(m, ws, device_id), fn(cex : effect::Exit[String]) -> Unit {
-      match cex {
-        effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
-        effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
-        effect::Exit::Succeeded(cred) => {
-          presented[0] = captured_ep
-          let carry = match get_carry {
-            Some(fetch_carry) => fetch_carry()
-            None => MeshLockCarry::new(entries=fallback_entries)
-          }
-          let claim = build_lock_claim(m, ws, device_id, kind=dev_kind, label=dev_label, entries=carry.entries, person=carry.person)
-          ck(effect::Exit::Succeeded(mesh::Presented::new(cred, also=[("admitCheck", base_codec::Json::Bool(true)), ("lock", claim)])))
-        }
+    let finish = fn(cred : String, extra_also : Array[(String, base_codec::Json)], renew_in_ms : Int) -> Unit {
+      presented[0] = captured_ep
+      let carry = match get_carry {
+        Some(fetch_carry) => fetch_carry()
+        None => MeshLockCarry::new(entries=fallback_entries)
       }
-    })
+      let claim = build_lock_claim(m, ws, device_id, kind=dev_kind, label=dev_label, entries=carry.entries, person=carry.person)
+      let also : Array[(String, base_codec::Json)] = [("admitCheck", base_codec::Json::Bool(true)), ("lock", claim)]
+      for item in extra_also {
+        also.push(item)
+      }
+      ck(effect::Exit::Succeeded(mesh::Presented::new(cred, also=also, renew_in_ms=renew_in_ms)))
+    }
+    match get_pres {
+      Some(fetch_pres) =>
+      fetch_pres(device_id, fresh, endpoint_claim(m, ws, device_id), for_renewal, fn(pex : effect::Exit[mesh::Presented]) -> Unit {
+        match pex {
+          effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(pres) => finish(pres.credential, pres.also, pres.renew_in_ms)
+        }
+      })
+      None =>
+      get_cred(device_id, fresh, endpoint_claim(m, ws, device_id), fn(cex : effect::Exit[String]) -> Unit {
+        match cex {
+          effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(cred) => finish(cred, [], 0)
+        }
+      })
+    }
   }
 }
 

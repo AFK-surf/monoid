@@ -25,10 +25,26 @@ enum StopLookbackCase {
   StoppedAgain
 }
 
-fn suite_stop_lookback(w : World) -> Unit {
-  for case in [StopLookbackCase::Stop, StopLookbackCase::Update, StopLookbackCase::AskedToStop, StopLookbackCase::StopsUnreadable, StopLookbackCase::OwedEnd, StopLookbackCase::ClockSet, StopLookbackCase::LeftToPerson, StopLookbackCase::StoppedAgain] {
+fn run_stop_lookback_cases(w : World, cases : Array[StopLookbackCase]) -> Unit {
+  for case in cases {
     scope(w, fn(s : Scope) -> Unit { stop_lookback_case(w, s, case) })
   }
+}
+
+fn suite_stop_lookback_core(w : World) -> Unit {
+  run_stop_lookback_cases(w, [StopLookbackCase::Stop, StopLookbackCase::Update])
+}
+
+fn suite_stop_lookback_stops(w : World) -> Unit {
+  run_stop_lookback_cases(w, [StopLookbackCase::AskedToStop, StopLookbackCase::StopsUnreadable])
+}
+
+fn suite_stop_lookback_owed_clock(w : World) -> Unit {
+  run_stop_lookback_cases(w, [StopLookbackCase::OwedEnd, StopLookbackCase::ClockSet])
+}
+
+fn suite_stop_lookback_person_again(w : World) -> Unit {
+  run_stop_lookback_cases(w, [StopLookbackCase::LeftToPerson, StopLookbackCase::StoppedAgain])
 }
 
 fn stop_lookback_case(w : World, s : Scope, case : StopLookbackCase) -> Unit {

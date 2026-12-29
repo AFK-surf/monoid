@@ -1,4 +1,6 @@
 import "collections"
+import "dmath"
+import "hostapi"
 import "motion"
 import "paint"
 import "signals"
@@ -236,19 +238,51 @@ pub fn icon_at_work_node(holds : view::View, icon : view::View, side : Double, i
 }
 
 ///|
+/// When what is done to `v` now was done, by its own time: now, where it says none (0, as of a press a program made).
+pub fn done_at(v : view::View) -> Double {
+  let at = v.cause_at()
+  if at > 0.0 { at } else { hostapi::now() }
+}
+
+///|
 /// Button `b`, at work while `busy` and taking nothing then, a press on it its own still: a row it stands in that is
-/// pressed too is not pressed for it. Read out as it says it is, at work as one that does nothing now. `disabled`: what
-/// else keeps it from being pressed. The node.
+/// pressed too is not pressed for it. Read out as it says it is, at work as one that does nothing now; a hand on it then,
+/// none of its (hand_since_rest_node). `disabled`: what else keeps it from being pressed. The node.
 fn press_kept_node(b : view::View, disabled : () -> Bool, busy : () -> Bool) -> view::View {
-  // (told as its first work begins: one never at work, as nearly every one is, has no more to follow for it)
-  let told = signals::ref_new(false)
-  b.reacts(busy, at_start=signals::untracked(busy), fn(on) {
-    if on && !told.v {
-      told.v = true
-      b.says_over(fn(s) { if busy() { view::Said::{ ..s, disabled: Some(true) } } else { s } }, loc="src/controls/waiting.pion@ui") |> ignore
-    }
+  hand_since_rest_node(b, busy, begins=fn() {
+    b.says_over(fn(s) { if busy() { view::Said::{ ..s, disabled: Some(true) } } else { s } }, loc="src/controls/waiting.pion@ui") |> ignore
   })
   b.presses(.By(fn() { busy() || !disabled() }))
+}
+
+///|
+/// What is pressed, `b`, at work while `busy`: from its work's beginning till a frame has drawn it at rest again, no hand
+/// but one on it before presses it, nor one that went down before that frame after it, however late it is let go or heard:
+/// what `b` does by then (重启更新, 下载 done) is not what was pressed. `begins`: done as its first work begins. One never
+/// at work, as nearly every one is, has no more to follow for it.
+fn hand_since_rest_node(b : view::View, busy : () -> Bool, begins? : () -> Unit) -> Unit {
+  let told = signals::ref_new(false)
+  // (whether it is at work; since when a frame has drawn it at rest, never from its work's beginning till one has; whether
+  // the hand on it is none of its)
+  let (works, rests, early) = (signals::ref_new(false), signals::ref_new(0.0), signals::ref_new(false))
+  let let_go = fn() { if early.v && !works.v { b.tree.hold_lost_in(b.at) } }
+  b.reacts(busy, at_start=signals::untracked(busy), fn(on) {
+    works.v = on
+    if !on {
+      ui::after_drawn_frame(fn() { if !works.v { rests.v = hostapi::now() } })
+      let_go()
+      return
+    }
+    rests.v = dmath::inf()
+    if !told.v {
+      told.v = true
+      if begins is Some(f) { f() }
+      b.reacts(fn() { b.pressed() }, at_start=false, fn(held) {
+        early.v = held && done_at(b) < rests.v
+        let_go()
+      })
+    }
+  })
 }
 
 ///|

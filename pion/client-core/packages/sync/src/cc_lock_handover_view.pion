@@ -246,7 +246,14 @@ fn ClientCore::return_standing(self : ClientCore, ws : String) -> ReturnStanding
   let present : Map[String, Bool] = Map::new()
   let names : Map[String, String] = Map::new()
   let online : Map[String, Bool] = Map::new()
-  let db_stations = try_list_workspace_stations(self.db, ws)
+  let db_stations = if ws.length() == 0 {
+    None
+  } else {
+    match self.workspace_kept(ws) {
+      sql::SqlResult::Ok(k) => k.stations_list(ws)
+      sql::SqlResult::Err(_) => None
+    }
+  }
   match db_stations {
     Some(xs) => {
       for st in xs {

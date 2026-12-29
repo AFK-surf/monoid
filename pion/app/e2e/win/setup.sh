@@ -112,8 +112,12 @@ if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
   mv "$(cygpath -u "$menu")/$NAME.lnk" "$legacy"
   legacy_hash=$(sha256sum "$legacy" | cut -d' ' -f1)
 fi
-"$SETUP" /S --updated "/D=$(w "$INTO")" > "$OUT/update.log" 2>&1
+# The running app is in releases\current. Its updater can pass that path to setup as the destination.
+mkdir -p "$INTO/releases/current" || exit 1
+"$SETUP" /S --updated "/D=$(w "$INTO")/ReLeAsEs\\CuRrEnT/" > "$OUT/update.log" 2>&1
 check "put in again over what was there (it exited 0)" '[ $? = 0 ] && [ -f "$INTO/$EXE.exe" ]'
+check "an update from the running slot keeps the release and uninstall entry at the install root" \
+  '[ -d "$SLOT" ] && [ ! -e "$INTO/releases/current/releases" ] && [ "$(entry InstallLocation)" = "$(w "$INTO")" ]'
 check "what the one before had and this does not, gone, and missing ghostty-vt.dll repaired" '[ ! -f "$INTO/left-from-before.dll" ] && [ -f "$SLOT/ghostty-vt.dll" ]'
 if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
   current="$(cygpath -u "$menu")/$NAME.lnk"

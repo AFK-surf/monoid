@@ -2490,7 +2490,20 @@ test("only the still.fail static job overlays the four files from the read-only 
     }
   }
   const uploads = steps.filter(s => s.uses?.startsWith("actions/upload-artifact@"));
-  assert.deepEqual(uploads.map(s => s.with?.path), ["${{ runner.temp }}/web-split"]);
+  assert.deepEqual(uploads.map(s => s.with?.path), [
+    "${{ runner.temp }}/web-split",
+    "${{ runner.temp }}/.profiles-*.placeholders",
+  ]);
+  assert.equal(uploads[0]!.if, undefined);
+  assert.equal(uploads[1]!.if, "failure()");
+  assert.equal(uploads[1]!["continue-on-error"], true);
+  assert.equal(uploads[1]!.with?.["include-hidden-files"], true);
+  assert.equal(uploads[1]!.with?.["if-no-files-found"], "ignore");
+  assert.equal(uploads[1]!.with?.["retention-days"], 3);
+  assert.equal(
+    jobs.static!.steps!.filter(s => s.uses?.startsWith("actions/download-artifact@") && s.with?.name === uploads[1]!.with?.name).length,
+    0,
+  );
   const downloads = jobs.static!.steps!.filter(s => s.uses?.startsWith("actions/download-artifact@") && s.with?.name === uploads[0]!.with?.name);
   assert.equal(downloads.length, 1);
   assert.equal(downloads[0]!.if, "needs.web-split.result == 'success'");
@@ -4259,7 +4272,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
   assert.match(prewarmScript, /if \[ "\$rc" -ne 0 \] && \[ "\$rc" -ne 124 \]; then[\s\S]*?exit 1/);
   assert.match(prewarmScript, /taskkill \/\/F/);
   assert.match(prewarmScript, /-newer "\$RUNNER_TEMP\/cas-build-start"/);
-  assert.match(prewarmScript, /cache pack-ci --drop-ssa --drop-testbin --drop-bin "\$\{used_since\[@\]\}"/);
+  assert.match(prewarmScript, /cache pack-ci --drop-ssa --drop-testbin --drop-bin "\$\{used_since\[@\]\}"[\s\S]*?--max-mb "\$\{PION_PACK_MAX_MB:-400\}"/);
   assert.match(prewarmScript, /if \[ "\$rc" -eq 0 \]; then\s+used_since=\(--used-since "\$JOB_START_EPOCH"\)/);
   assert.doesNotMatch(prewarmScript, /check-native-host\.sh|fetch-webview2|win_native_tests|zstd/);
 
@@ -4271,8 +4284,8 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
 
   const gate = jobBlock(pionUi, "pion-ui-gate");
   for (const [hostJob, coldJob, arch, cap, gateEnv] of [
-    ["pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "400", "RES_HOST_WIN_COLD_CAS"],
-    ["pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "400", "RES_HOST_WIN_ARM64_COLD_CAS"],
+    ["pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "1024", "RES_HOST_WIN_COLD_CAS"],
+    ["pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "1024", "RES_HOST_WIN_ARM64_COLD_CAS"],
   ] as const) {
     const cold = jobBlock(pionUi, coldJob);
     assert.match(cold, /timeout-minutes:\s*3\b/, coldJob);

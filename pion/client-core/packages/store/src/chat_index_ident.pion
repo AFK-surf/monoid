@@ -258,3 +258,306 @@ fn chat_index_target_table(name : String, stmt : String) -> Option[String] {
   }
   None
 }
+
+fn is_sql_keyword_lower(lower : String) -> Bool {
+  match lower {
+    "null" | "true" | "false" | "is" | "not" | "and" | "or" | "in" | "where" |
+    "case" | "when" | "then" | "else" | "end" | "cast" | "as" | "collate" |
+    "asc" | "desc" | "like" | "glob" | "between" | "escape" | "exists" |
+    "select" | "from" | "on" | "create" | "unique" | "index" | "if" | "table" |
+    "main" | "temp" | "default" | "current_time" | "current_date" |
+    "current_timestamp" | "nulls" | "first" | "last" | "filter" | "over" |
+    "regexp" | "match" | "isnull" | "notnull" | "distinct" | "all" | "by" |
+    "order" | "group" | "having" | "limit" | "offset" | "union" | "except" |
+    "intersect" | "values" | "into" | "set" | "update" | "delete" | "insert" |
+    "drop" | "alter" | "with" | "recursive" | "integer" | "real" | "text" |
+    "blob" | "numeric" | "coalesce" | "json_valid" | "json_type" |
+    "json_extract" | "lower" | "upper" | "substr" | "length" | "typeof" |
+    "ifnull" | "nullif" => true
+    _ => false
+  }
+}
+
+fn is_simple_ascii_ident(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() == 0 { return false }
+  let c0 = b[0].to_int()
+  if !((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 == 95) { return false }
+  for i in 1..<b.length() {
+    let c = b[i].to_int()
+    if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+      return false
+    }
+  }
+  true
+}
+
+fn skip_sql_ws_comments_checked(b : Bytes, start : Int) -> Option[Int] {
+  let n = b.length()
+  let mut i = start
+  while i < n {
+    let c = b[i].to_int()
+    if is_sql_ws(c) {
+      i += 1
+    } else if c == 45 && i + 1 < n && b[i + 1].to_int() == 45 {
+      i += 2
+      while i < n && b[i].to_int() != 10 { i += 1 }
+    } else if c == 47 && i + 1 < n && b[i + 1].to_int() == 42 {
+      i += 2
+      let mut closed = false
+      while i + 1 < n {
+        if b[i].to_int() == 42 && b[i + 1].to_int() == 47 {
+          i += 2
+          closed = true
+          break
+        }
+        i += 1
+      }
+      if !closed { return None }
+    } else {
+      break
+    }
+  }
+  Some(i)
+}
+
+/// Normalize the body (`(<cols>) [WHERE <pred>]`) of a non-UNIQUE `CREATE INDEX` DDL
+/// statement for strict read-only compatibility checks. Preserves single-quoted literals
+/// verbatim, ASCII-lowercases keywords and identifiers, unquotes simple ASCII identifiers,
+/// strips comments and redundant spacing around `(`, `)`, `,`, and removes a trailing `;`.
+/// Returns `None` for `UNIQUE`, malformed DDL, unclosed literals/comments, or extra tokens after `;`.
+pub fn normalize_ro_index_spec(ddl : String) -> Option[String] {
+  let b = ddl.to_bytes()
+  let n = b.length()
+  let (w1, _, p1) = sql_word_at(b, 0)
+  if w1 != "create" { return None }
+  let (w2, _, p2) = sql_word_at(b, p1)
+  if w2 != "index" { return None }
+  let (w3, _, p3) = sql_word_at(b, p2)
+  let name_from = if w3 == "if" {
+    let (w4, _, p4) = sql_word_at(b, p3)
+    let (w5, _, p5) = sql_word_at(b, p4)
+    if w4 != "not" || w5 != "exists" { return None }
+    p5
+  } else {
+    p2
+  }
+  let idx_start = match skip_sql_ws_comments_checked(b, name_from) { Some(v) => v; None => return None }
+  let (idx_first, idx_after1) = read_sql_ident(b, idx_start)
+  if idx_after1 == idx_start { return None }
+  let idx_sep = match skip_sql_ws_comments_checked(b, idx_after1) { Some(v) => v; None => return None }
+  let after_idx = if idx_sep < n && b[idx_sep].to_int() == 46 {
+    if !ascii_lower_eq(idx_first, "main") { return None }
+    let s2 = match skip_sql_ws_comments_checked(b, idx_sep + 1) { Some(v) => v; None => return None }
+    let (_, a2) = read_sql_ident(b, s2)
+    if a2 == s2 { return None }
+    a2
+  } else {
+    idx_after1
+  }
+  let (w_on, _, p_on) = sql_word_at(b, after_idx)
+  if w_on != "on" { return None }
+  let tbl_start = match skip_sql_ws_comments_checked(b, p_on) { Some(v) => v; None => return None }
+  let (tbl_first, tbl_after1) = read_sql_ident(b, tbl_start)
+  if tbl_after1 == tbl_start { return None }
+  let tbl_sep = match skip_sql_ws_comments_checked(b, tbl_after1) { Some(v) => v; None => return None }
+  let after_tbl = if tbl_sep < n && b[tbl_sep].to_int() == 46 {
+    if !ascii_lower_eq(tbl_first, "main") { return None }
+    let s2 = match skip_sql_ws_comments_checked(b, tbl_sep + 1) { Some(v) => v; None => return None }
+    let (_, a2) = read_sql_ident(b, s2)
+    if a2 == s2 { return None }
+    a2
+  } else {
+    tbl_after1
+  }
+  let mut i = match skip_sql_ws_comments_checked(b, after_tbl) { Some(v) => v; None => return None }
+  if i >= n || b[i].to_int() != 40 { return None }
+
+  let sb = StringBuilder::new()
+  // Token kinds: 0=none, 1=word/ident/number, 2=single-quoted literal, 3=close-paren, 4=punct.
+  let mut prev_kind = 0
+  let mut last_byte = 0
+  let mut pending_space = false
+  let mut paren_depth = 0
+  let mut saw_semi = false
+  while i < n {
+    let next_i = match skip_sql_ws_comments_checked(b, i) { Some(v) => v; None => return None }
+    if next_i != i {
+      pending_space = true
+      i = next_i
+      if i >= n { break }
+    }
+    let c = b[i].to_int()
+    if c == 59 {
+      saw_semi = true
+      i += 1
+      break
+    }
+    if c == 39 {
+      // Single-quoted literal: preserve verbatim, reject unclosed.
+      let mut j = i + 1
+      let mut closed = false
+      while j < n {
+        if b[j].to_int() == 39 {
+          if j + 1 < n && b[j + 1].to_int() == 39 {
+            j += 2
+          } else {
+            j += 1
+            closed = true
+            break
+          }
+        } else {
+          j += 1
+        }
+      }
+      if !closed { return None }
+      if prev_kind == 1 || prev_kind == 2 || prev_kind == 3 { sb.write_byte(b' ') }
+      for k in i..<j { sb.write_byte(b[k]) }
+      prev_kind = 2
+      last_byte = 39
+      pending_space = false
+      i = j
+    } else if c == 34 || c == 96 || c == 91 {
+      let close = if c == 91 { 93 } else { c }
+      let doubled = c != 91
+      let val_sb = StringBuilder::new()
+      let mut j = i + 1
+      let mut closed = false
+      while j < n {
+        let ch = b[j].to_int()
+        if ch == close {
+          if doubled && j + 1 < n && b[j + 1].to_int() == close {
+            val_sb.write_byte(b[j])
+            j += 2
+          } else {
+            j += 1
+            closed = true
+            break
+          }
+        } else {
+          val_sb.write_byte(b[j])
+          j += 1
+        }
+      }
+      if !closed { return None }
+      let ident = val_sb.to_string()
+      let lower = ascii_lower_preserve(ident)
+      let next_is_lparen = match skip_sql_ws_comments_checked(b, j) {
+        Some(p) => p < n && b[p].to_int() == 40
+        None => return None
+      }
+      if prev_kind == 1 || prev_kind == 2 || prev_kind == 3 { sb.write_byte(b' ') }
+      if is_simple_ascii_ident(ident) && !is_sql_keyword_lower(lower) && !next_is_lparen {
+        sb.write_string(lower)
+      } else {
+        sb.write_string(quote_sql_ident(ident))
+      }
+      prev_kind = 1
+      last_byte = 34
+      pending_space = false
+      i = j
+    } else if is_sql_ident_byte(c) {
+      let mut j = i
+      while j < n && is_sql_ident_byte(b[j].to_int()) { j += 1 }
+      if prev_kind == 1 || prev_kind == 2 || prev_kind == 3 { sb.write_byte(b' ') }
+      for k in i..<j {
+        let ch = b[k].to_int()
+        sb.write_byte(if ch >= 65 && ch <= 90 { (ch + 32).to_byte() } else { b[k] })
+      }
+      prev_kind = 1
+      last_byte = b[j - 1].to_int()
+      pending_space = false
+      i = j
+    } else {
+      if c == 40 {
+        paren_depth += 1
+        sb.write_byte(b[i])
+        prev_kind = 4
+        last_byte = 40
+      } else if c == 41 {
+        paren_depth -= 1
+        if paren_depth < 0 { return None }
+        sb.write_byte(b[i])
+        prev_kind = 3
+        last_byte = 41
+      } else {
+        if pending_space && ((last_byte == 45 && c == 45) || (last_byte == 47 && c == 42)) {
+          sb.write_byte(b' ')
+        }
+        sb.write_byte(b[i])
+        prev_kind = 4
+        last_byte = c
+      }
+      pending_space = false
+      i += 1
+    }
+  }
+  if saw_semi {
+    let tail = match skip_sql_ws_comments_checked(b, i) { Some(v) => v; None => return None }
+    if tail != n { return None }
+  }
+  if paren_depth != 0 { return None }
+  Some(sb.to_string())
+}
+
+fn build_ro_index_canonical_specs(extra : Array[(String, String)]) -> Map[String, String] {
+  let m : Map[String, String] = Map::new()
+  for c in chat_indexes() {
+    match normalize_ro_index_spec(c.2) {
+      Some(spec) => m.set(ascii_lower_preserve(c.0), spec)
+      None => ()
+    }
+  }
+  for pair in extra {
+    match normalize_ro_index_spec(pair.1) {
+      Some(spec) => m.set(ascii_lower_preserve(pair.0), spec)
+      None => ()
+    }
+  }
+  m
+}
+
+fn is_ro_plain_col_list(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() == 0 { return false }
+  let mut col_start = true
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c == 44 {
+      if col_start { return false }
+      col_start = true
+    } else if col_start {
+      if !((c >= 97 && c <= 122) || c == 95) { return false }
+      col_start = false
+    } else if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95) {
+      return false
+    }
+  }
+  !col_start
+}
+
+fn ro_chat_session_legacy_ok(spec : String) -> Bool {
+  if spec == "(station,session)" || spec == "(station,session,archived)" { return true }
+  let prefix = "(station,session,archived,"
+  if !spec.starts_with(prefix) || !spec.ends_with(")") { return false }
+  is_ro_plain_col_list(spec.slice(prefix.length(), spec.length() - 1))
+}
+
+/// Strictly validate an index DDL from `main.sqlite_master` on read-only handles.
+/// Requires exact normalized match against `RO_INDEX_CANONICAL_SPEC`, except for explicit
+/// safe historical forms without extra `WHERE` filters or `COLLATE` overrides.
+pub fn ro_index_ddl_compatible(name_lower : String, ddl : String) -> Bool {
+  let spec = match normalize_ro_index_spec(ddl) {
+    Some(s) => s
+    None => return false
+  }
+  match RO_INDEX_CANONICAL_SPEC.get(name_lower) {
+    Some(expected) if spec == expected => return true
+    _ => ()
+  }
+  match name_lower {
+    "chat_session" => ro_chat_session_legacy_ok(spec)
+    "chat_thread" => spec == "(station,thread) where thread is not null"
+    _ => false
+  }
+}

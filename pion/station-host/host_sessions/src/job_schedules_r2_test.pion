@@ -26,8 +26,10 @@ test "r2 p1-1: suspend and resume keep indexed SEARCH plans under stale ANALYZE"
   occ_run(db, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES('ord0','s-ord','ord0','','/tmp','tok-ord0','exited',1,0,'/tmp/o.log',0)")
   occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) VALUES('or0','ord0','notify',1,'ok')")
   occ_run(db, "ANALYZE")
-  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) SELECT 'ord'||i,'s-ord','ord'||i,'','/tmp','tok-o'||i,'exited',1,0,'/tmp/o.log',0 FROM n")
-  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'or'||i,'ord'||i,'notify',1,'ok' FROM n")
+  jsz_unknown_rows(db, [
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) SELECT 'ord'||i,'s-ord','ord'||i,'','/tmp','tok-o'||i,'exited',1,0,'/tmp/o.log',0 FROM n",
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'or'||i,'ord'||i,'notify',1,'ok' FROM n",
+  ])
 
   let target = "s-stale"
   jsz_seed_session(db, target, Some("ws-1"))
@@ -82,8 +84,10 @@ test "r2 p1-1: suspend and resume keep indexed SEARCH plans under stale ANALYZE"
   }
   let steps_2k = run_pass()
   // Double ordinary rows to 4,000 and verify all 4 statements stay O(1) in table size (no scan growth).
-  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(2001) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) SELECT 'ord'||i,'s-ord','ord'||i,'','/tmp','tok-o'||i,'exited',1,0,'/tmp/o.log',0 FROM n")
-  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(2001) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'or'||i,'ord'||i,'notify',1,'ok' FROM n")
+  jsz_unknown_rows(db, [
+    "WITH RECURSIVE n(i) AS (VALUES(2001) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) SELECT 'ord'||i,'s-ord','ord'||i,'','/tmp','tok-o'||i,'exited',1,0,'/tmp/o.log',0 FROM n",
+    "WITH RECURSIVE n(i) AS (VALUES(2001) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'or'||i,'ord'||i,'notify',1,'ok' FROM n",
+  ])
   for i in 0..<20 {
     occ_run(db, "UPDATE job_runs SET outcome='running', ended_at=NULL WHERE id='sr_" + i.to_string() + "'")
   }
@@ -381,6 +385,7 @@ test "r2 p2-2: spoofed same-name indexes are rejected and job_runs_unbound uses 
   // Spoofed indexes fail DDL verification.
   let db_sp = restart_db()
   occ_run(db_sp, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
+  occ_run(db_sp, "DROP INDEX job_runs_schedule_unbound")
   occ_run(db_sp, "DROP INDEX job_runs_unbound")
   occ_run(db_sp, "DROP INDEX job_runs_by_job")
   occ_run(db_sp, "CREATE INDEX jobs_schedule_by_session ON jobs (session_key)")
@@ -401,6 +406,7 @@ test "r2 p2-2: spoofed same-name indexes are rejected and job_runs_unbound uses 
   // Genuine job_runs_unbound with 1 schedule + 5 running/unbound wakes BEFORE ANALYZE, then 4,000 ordinary rows.
   // Verifies CASE guard prevents SQLite 3.54.1 STAT4+QPSG BLOOM FILTER ON j.
   let db_u = restart_db()
+  occ_run(db_u, "DROP INDEX job_runs_schedule_unbound")
   occ_run(db_u, "ALTER TABLE jobs ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0")
   occ_run(db_u, "INSERT INTO jobs(id,state,kind,command,session_key) VALUES('schu','running','schedule','','s-u')")
   for i in 1..<6 {

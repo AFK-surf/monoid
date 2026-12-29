@@ -351,7 +351,7 @@ fn level_s3(
   published : (Int64) -> Unit,
   retire_older_gens : Bool = false,
   published_partial : Option[(Int64) -> Unit] = None,
-  on_oversized : (String) -> Unit = fn(_) {},
+  on_oversized : (String) -> Unit = fn(_) {}, on_cold_unreadable : (String) -> Unit = fn(_) {},
 ) -> Result[Int, S3Failure] {
   let head = station_replica::Head::{..input,files:input.attachments(true)}
   let selected = input.attachments(level.client.target.include_attachments)
@@ -410,8 +410,9 @@ fn level_s3(
     }
     let found = match paths.get(hash) {
       Some(path) => {
-        let (v, miss_r) = s3_try_read_chunk(path, hash)?
+        let (v, miss_r) = s3_try_read_chunk(path, hash, data=data, stop=Some(level.stop))?
         if v is None && !is_chunk && miss_r == "oversized" { on_oversized(hash) }
+        else if v is None && !is_chunk && miss_r == "cold_unreadable" { on_cold_unreadable(hash) }
         v
       }
       None => None

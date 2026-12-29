@@ -66,3 +66,51 @@ test "a connect plugin's first claim leader: the least hash of the stations seen
   debug_assert(plugin_connect_leader("w1","acme.race",["A","B","C"]) == "B" && plugin_connect_leader("w1","acme.race",["C","B","A"]) == "B", "B leads A, B and C")
   debug_assert(plugin_connect_leader("w1","acme.race",["A","C"]) == "A" && plugin_connect_leader("w1","acme.race",["C",""]) == "C" && plugin_connect_leader("w1","acme.race",[]) == "", "the least of those seen, none of none")
 }
+
+test "feishu.shared propagates through directory claims, same_claim, with_holder, and directory_view without changing claimHash" (w : World) {
+  station_sys::set_world(w)
+  let e_priv = base_codec::json_obj([
+    ("id", base_codec::json_str("fs1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("mode", base_codec::json_str("multi-session")),
+    ("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_1")), ("appSecret", base_codec::json_str("sec_1"))])),
+  ])
+  let e_pub = base_codec::json_obj([
+    ("id", base_codec::json_str("fs1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("mode", base_codec::json_str("multi-session")),
+    ("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_1")), ("appSecret", base_codec::json_str("sec_1")), ("shared", base_codec::json_bool(true))])),
+  ])
+  let c_priv = claim_of_entry(e_priv, "fs1", "A", "w1", "A", 1L)
+  let c_pub = claim_of_entry(e_pub, "fs1", "A", "w1", "A", 1L)
+  let e_disabled = base_codec::json_obj([
+    ("id", base_codec::json_str("fs1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("enabled", base_codec::json_bool(false)),
+    ("mode", base_codec::json_str("multi-session")),
+    ("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_1")), ("appSecret", base_codec::json_str("sec_1")), ("shared", base_codec::json_bool(true))])),
+  ])
+  let c_disabled = claim_of_entry(e_disabled, "fs1", "A", "w1", "A", 1L)
+  debug_assert(base_codec::json_get(c_priv, "shared").is_none(), "false omits shared key")
+  debug_assert(base_codec::json_get(c_disabled, "shared").is_none(), "enabled:false omits shared key")
+  debug_assert(!same_claim(c_pub, c_disabled), "disabling shared connect changes same_claim")
+  debug_assert(jtrue(c_pub, "shared"), "true writes shared:true")
+  debug_assert(jstr(c_priv, "claimHash") == jstr(c_pub, "claimHash"), "claimHash stays unchanged for compatibility with older stations")
+  debug_assert(!same_claim(c_priv, c_pub), "toggling shared changes same_claim so epoch advances")
+  match claim_in(c_pub) {
+    Some(parsed) => debug_assert(jtrue(parsed, "shared"), "claim_in preserves shared:true")
+    None => panic("claim_in must accept shared claim")
+  }
+  let moved = with_holder(c_pub, "B", 2L, false)
+  debug_assert(jtrue(moved, "shared"), "with_holder preserves shared when not removed")
+  let removed = with_holder(c_pub, "B", 3L, true)
+  debug_assert(base_codec::json_get(removed, "shared").is_none(), "with_holder clears shared when removed")
+  let dir = station_sys::tmpdir() + "/sf-dir-shared-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  debug_assert(directory_merge(w, dir, [c_pub]).is_ok(), "merge shared claim")
+  let view = directory_view(w, dir, "w1", "B")
+  match view {
+    Arr(items) if items.length() == 1 => debug_assert(jtrue(items[0], "shared"), "directory_view includes shared:true")
+    _ => panic("expected 1 directory_view item")
+  }
+}

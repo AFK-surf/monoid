@@ -1,5 +1,5 @@
 // Round 10 regression tests:
-// 1. Persistent `station_notices.held_turn` across `notices_kept=true` handover and cold restart.
+// 1. What was told before a retry was called off rests across a `notices_kept=true` handover and a cold restart.
 // 2. Same-millisecond new child letter after `cancel_retry` wakes immediately without pulling back put-aside M1.
 // 3. Same-millisecond deferred `-clear` + M2 behind a failing prefix (with and without letters) are stamped and never loop.
 // 4. Single-query transient DB read failure fails closed, preserves `failed_input`/`waiting`, arms `look_again`, and recovers cleanly.
@@ -49,7 +49,7 @@ fn r10_setup_rl_cancel(
   now
 }
 
-test "retry_wait_r10 1: persistent station_notices.held_turn survives notices_kept handover and cold restart" (w : World) {
+test "retry_wait_r10 1: a notice from before cancel_retry rests across notices_kept handover and cold restart" (w : World) {
   let now : Int64 = 1_800_000_000_000L
   for mode in ["handover", "cold"] {
     let clock = ActorClock::new(now, 10_000L)
@@ -60,8 +60,7 @@ test "retry_wait_r10 1: persistent station_notices.held_turn survives notices_ke
       let (dir, engine, db, owner) = rq_make_station(w, "r10-notice-" + mode, r10_cfg(), clock, launches)
       let key = "chat:r10-notice"
       let ended = r10_setup_rl_cancel(w, s, engine, db, owner, dir, clock, told, key)
-      let held_col = text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM station_notices WHERE session='" + key + "' AND turn IS NULL"), "ht")
-      debug_assert(held_col != "", mode + ": station_notices.held_turn must be persisted")
+      debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS n FROM notices_rest WHERE session='" + key + "' AND over=''"), "n") == 1L, mode + ": when it was called off must be persisted")
       let snap = handed_notices([handed_snapshot_for_test(key, owner)])
       let next_base = wt_test_owner(dir)
       let next = TurnOwner::{ ..next_base, port: 39997, hooks: owner.hooks }
@@ -83,19 +82,16 @@ fn handed_snapshot_for_test(key : String, owner : TurnOwner) -> base_codec::Json
   let texts : Array[base_codec::Json] = []
   let runs : Array[base_codec::Json] = []
   let ats : Array[base_codec::Json] = []
-  let helds : Array[base_codec::Json] = []
   for n in owner.notices.pending.get(key).unwrap_or([]) {
     texts.push(base_codec::json_str(n.text))
     runs.push(base_codec::json_str(n.run_said()))
     ats.push(sql_db::int64_to_json(n.at))
-    helds.push(base_codec::json_str(n.held_turn))
   }
   base_codec::json_obj([
     ("key", base_codec::json_str(key)),
     ("notices", base_codec::json_arr(texts)),
     ("noticeRuns", base_codec::json_arr(runs)),
     ("noticeAts", base_codec::json_arr(ats)),
-    ("noticeHeld", base_codec::json_arr(helds)),
   ])
 }
 
@@ -244,7 +240,7 @@ test "retry_wait_r10 4: single-query transient DB read error fails closed and re
           saw_err[0] = true
           renamed[0] = false
           restored[0] = true
-          let _ = db.exec("ALTER TABLE turns_away RENAME TO turns")
+          let _ = db.exec("DROP VIEW temp.turns")
         } else if armed[0] && !renamed[0] && !restored[0] && (sql.contains("FROM deliveries") || sql.contains("FROM turns")) {
           if sql.contains("FROM turns WHERE session_key") {
             // Query already ran once; arm for the next one only if not yet hit.
@@ -252,26 +248,26 @@ test "retry_wait_r10 4: single-query transient DB read error fails closed and re
           }
           armed[0] = false
           renamed[0] = true
-          let _ = db.exec("ALTER TABLE turns RENAME TO turns_away")
+          let _ = db.exec("CREATE TEMP VIEW turns AS SELECT * FROM away")
         }
       }))
       if case_ == "active" || case_ == "hydrate" {
         db.set_query_observer(None)
-        let _ = db.exec("ALTER TABLE turns RENAME TO turns_away")
+        let _ = db.exec("CREATE TEMP VIEW turns AS SELECT * FROM away")
         renamed[0] = true
         db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
           if renamed[0] && rows == -1 && sql.contains("FROM turns") {
             saw_err[0] = true
             renamed[0] = false
             restored[0] = true
-            let _ = db.exec("ALTER TABLE turns_away RENAME TO turns")
+            let _ = db.exec("DROP VIEW temp.turns")
           }
         }))
       }
       let _ = deliver_pending(w, s, engine, db, owner)
       db.set_query_observer(None)
       if renamed[0] {
-        let _ = db.exec("ALTER TABLE turns_away RENAME TO turns")
+        let _ = db.exec("DROP VIEW temp.turns")
       }
       if case_ == "active" || case_ == "hydrate" {
         debug_assert(saw_err[0], tag + ": transient turns error must have fired")
@@ -613,11 +609,10 @@ test "retry_wait_r10 9: startup write lock skipping held columns reconciles lazi
       rwnp_ok_status(db, "p1", 100L, reset)
       rwnp_add_person(db, key, 1L, 1L, "m1", "M1", now)
 
-      // Drop all 4 held-ownership columns to emulate a pre-PR store, then hold BEGIN IMMEDIATE during startup reconcile.
+      // Drop all 3 held-ownership columns to emulate a pre-PR store, then hold BEGIN IMMEDIATE during startup reconcile.
       jno_must_run(db, "ALTER TABLE deliveries DROP COLUMN held_turn", [])
       jno_must_run(db, "ALTER TABLE turns DROP COLUMN held_stamped", [])
       jno_must_run(db, "ALTER TABLE letter_deliveries DROP COLUMN held_turn", [])
-      jno_must_run(db, "ALTER TABLE station_notices DROP COLUMN held_turn", [])
       let lock = match sql_db::Db::attach(db_path, wait_ms=0) {
         Ok(d) => d
         Err(e) => panic(tag + ": attach lock: " + e.message)
@@ -629,7 +624,6 @@ test "retry_wait_r10 9: startup write lock skipping held columns reconciles lazi
       debug_assert(db.has_column("deliveries", "held_turn") is Ok(false), tag + ": d.held_turn still missing under lock")
       debug_assert(db.has_column("turns", "held_stamped") is Ok(false), tag + ": t.held_stamped still missing under lock")
       debug_assert(db.has_column("letter_deliveries", "held_turn") is Ok(false), tag + ": ld.held_turn still missing under lock")
-      debug_assert(db.has_column("station_notices", "held_turn") is Ok(false), tag + ": sn.held_turn still missing under lock")
       let _ = lock.exec("ROLLBACK")
       lock.close()
       let _ = db.set_busy_timeout_ms(5000)
@@ -651,7 +645,6 @@ test "retry_wait_r10 9: startup write lock skipping held columns reconciles lazi
       debug_assert(db.has_column("deliveries", "held_turn") is Ok(true), tag + ": d.held_turn reconciled before write")
       debug_assert(db.has_column("turns", "held_stamped") is Ok(true), tag + ": t.held_stamped reconciled before write")
       debug_assert(db.has_column("letter_deliveries", "held_turn") is Ok(true), tag + ": ld.held_turn reconciled before write")
-      debug_assert(db.has_column("station_notices", "held_turn") is Ok(true), tag + ": sn.held_turn reconciled before write")
       if phase == "failure" {
         let next_base = wt_test_owner(dir)
         let next = TurnOwner::{ ..next_base, port: 39991, hooks: owner.hooks }

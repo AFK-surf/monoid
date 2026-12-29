@@ -238,17 +238,26 @@ fn opener_remote_check(note : OpenerNotice, hops : Int) -> Option[String] {
 // apart from it).
 fn Remoting::tell_opener(self : Remoting, turn : String, child : String, state : String, words : String) -> Unit {
   let id = job_runs::opener_owed_id(turn,state)
-  let kept = self.db.tx(fn(t : sql_db::Db) -> Result[(String,Option[(String,Int)]),sql_db::SqlError] {
-    let on = job_runs::RunsDb::of(t)
-    let _ = job_runs::opener_owe(on,child,job_runs::opener_owed_json(id,state,words,remote_now()))?
+  let known = fn(db : sql_db::Db) -> Result[(String,Option[(String,Int)]),sql_db::SqlError] {
+    let on = job_runs::RunsDb::of(db)
     let parent = job_runs::opener_owed_leader(on,child)?
     Ok((parent,job_runs::opener_owed_stage(on,parent,child,id)?))
-  })
+  }
+  let mut kept = known(self.db)
+  if kept is Ok((parent,None)) && parent != "" {
+    let owed = job_runs::opener_owed_json(id,state,words,self.notices.leader_told(child,(self.now_fn)()))
+    kept = self.db.tx(fn(t : sql_db::Db) -> Result[(String,Option[(String,Int)]),sql_db::SqlError] {
+      let _ = job_runs::opener_owe(job_runs::RunsDb::of(t),child,owed)?
+      known(t)
+    })
+  }
   match kept {
     Ok((parent,Some(("owed",_)))) => { self.send_owed(parent,child); return }
     // (told already)
     Ok((_,Some(_))) => return
     Ok((_,None)) => ()
+    // (told as the store takes the end that keeps it, owed_ends.pion `owed_end_told`: told now too, it would be told twice)
+    Err(_) if self.owed.keeps_yet(child,id) => return
     Err(e) => io_eprintln(self.world(),"what the leader of " + child + " is told is kept in memory alone: " + e.message)
   }
   // (a store that could not keep it: told once, from memory)

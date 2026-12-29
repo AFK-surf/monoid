@@ -25,12 +25,16 @@ struct SlotHeld {
   cols : (Int, String, Int64)
 }
 
+fn slot_jid(id : String) -> String {
+  base_codec::json_stringify(base_codec::json_str(id))
+}
+
 // Only a job whose id is a string (a number's would be the same key in `job`) that JSON writes as it is (the row is
 // found by the slot's `jid` with its quotes off), and whose `chat` is not in its text (a station's list writes the row
 // without it).
 fn sj_leaves(job : base_codec::Json) -> Bool {
   match base_codec::json_get(job, "id") {
-    Some(base_codec::Json::Str(id)) => base_codec::json_stringify(base_codec::json_str(id)) == "\"" + id + "\"" && base_codec::json_get(job, "chat").is_none()
+    Some(base_codec::Json::Str(id)) => slot_jid(id) == "\"" + id + "\"" && base_codec::json_get(job, "chat").is_none()
     _ => false
   }
 }
@@ -63,7 +67,38 @@ fn slot_text_put(b : sql::Burst, st : String, key : String, ord : Int64, job : b
 fn job_slot_left(db : sql::Sql, st : String, key : String, id : String) -> sql::SqlResult[Option[Int64]] {
   if !has_session_detail_jobs(db) || !has_session_job(db) { return sql::SqlResult::Ok(None) }
   row_typed(db, "SELECT sj.ord" + JOB_SLOT_BY_ID + " AND substr(sj.json,-1)=' ' ORDER BY sj.ord LIMIT 1",
-    jobs_params(st, key, base_codec::json_stringify(base_codec::json_str(id))), fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) })
+    jobs_params(st, key, slot_jid(id)), fn(r : sql::SqlRow) -> Int64 { r.col_int64(0) })
+}
+
+/// Left slots of `(session, id)` pairs in `session_job`, keeping the least `ord` per pair (0 SQL when empty or missing).
+/// Map keys are `session + "\u{0}" + slot_jid(id)`.
+pub fn job_slots_left_batch(db : sql::Sql, station : String, pairs : Array[(String, String)]) -> sql::SqlResult[Map[String, Int64]] {
+  let out : Map[String, Int64] = Map::new()
+  if pairs.length() == 0 || !has_session_detail_jobs(db) || !has_session_job(db) { return sql::SqlResult::Ok(out) }
+  let seen : Map[String, Bool] = Map::new()
+  let uniq : Array[(String, String)] = []
+  for p in pairs {
+    let jid = slot_jid(p.1)
+    let mk = p.0 + "\u{0}" + jid
+    if !seen.contains(mk) { seen.set(mk, true); uniq.push((p.0, jid)) }
+  }
+  let q = "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2) AS k CROSS JOIN session_job sj INDEXED BY session_job_jid WHERE sj.station = ?1 AND sj.key = json_extract(k.value, '$[0]') AND sj.jid = json_extract(k.value, '$[1]') AND substr(sj.json, -1) = ' '"
+  let mut i = 0
+  while i < uniq.length() {
+    let batch = Array::with_capacity(256)
+    while i < uniq.length() && batch.length() < 256 {
+      batch.push(base_codec::json_arr([base_codec::json_str(uniq[i].0), base_codec::json_str(uniq[i].1)]))
+      i += 1
+    }
+    if db.query_each(q, [sql::SqlParam::Text(station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(batch)))], fn(r : sql::SqlRow) -> Bool {
+      let mk = r.col_text(0) + "\u{0}" + r.col_text(1)
+      let ord = r.col_int64(2)
+      let take = match out.get(mk) { Some(prev) => ord < prev; None => true }
+      if take { out.set(mk, ord) }
+      true
+    }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  sql::SqlResult::Ok(out)
 }
 
 // Slot of job `id` in session `key` written whole as `text` again, where it leaves its text to the job's row.
@@ -144,16 +179,22 @@ pub fn job_put_in_burst(
   }
   let g = JobGens::of(b.db)
   let put = match in_place {
-    Some(h) if h.ord == ord && h.chat == chat => table_watch_step(b.db, "job", JOB_PRUNE_WATCH_KEY, fn() -> sql::SqlResult[Int] {
-      b.run_typed(sql_job_open_text(), params=[
-        sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text),
-      ])
-    })
-    Some(_) => table_watch_step(b.db, "job", JOB_PRUNE_WATCH_KEY, fn() -> sql::SqlResult[Int] {
-      b.run_typed(sql_job_open_put(), params=[
-        sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text), sql::SqlParam::Double(ord), opt_text(chat),
-      ])
-    })
+    Some(h) => {
+      if h.ord == ord && h.chat == chat {
+        if h.json == text { return sql::SqlResult::Ok(()) }
+        table_watch_step(b.db, "job", JOB_PRUNE_WATCH_KEY, fn() -> sql::SqlResult[Int] {
+          b.run_typed(sql_job_open_text(), params=[
+            sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text),
+          ])
+        })
+      } else {
+        table_watch_step(b.db, "job", JOB_PRUNE_WATCH_KEY, fn() -> sql::SqlResult[Int] {
+          b.run_typed(sql_job_open_put(), params=[
+            sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text), sql::SqlParam::Double(ord), opt_text(chat),
+          ])
+        })
+      }
+    }
     None => table_watch_step(b.db, "job", JOB_PRUNE_WATCH_KEY, only_if_zero=true, fn() -> sql::SqlResult[Int] {
       b.run_typed(sql_job_upsert(), params=[
         sql::SqlParam::Text(station), sql::SqlParam::Text(id), opt_text(session), sql::SqlParam::Int(if open { 1 } else { 0 }),
@@ -183,11 +224,20 @@ pub fn job_put_listed_in_burst(
   chat : Option[String],
   text : String,
   held : Option[JobRowHeld],
+  left_slots~ : Option[Map[String, Int64]] = None,
 ) -> sql::SqlResult[Bool] {
   let moved = match (held, session) {
-    (Some(h), Some(key)) if h.open && h.session == session => match job_slot_left(b.db, station, key, id) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(at) => match at { Some(n) => Some((key, n, h.json != text)); None => None }
+    (Some(h), Some(key)) => {
+      if h.open && h.session == session {
+        let at = match left_slots {
+          Some(m) => m.get(key + "\u{0}" + slot_jid(id))
+          None => match job_slot_left(b.db, station, key, id) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(v) => v
+          }
+        }
+        match at { Some(n) => Some((key, n, h.json != text)); None => None }
+      } else { None }
     }
     _ => None
   }

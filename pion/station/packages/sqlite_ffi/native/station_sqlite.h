@@ -19,6 +19,8 @@ extern "C" {
 
 int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino);
 int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
+int32_t stq_file_stamp_handle(int64_t db, const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
+int32_t stq_sync_main(int64_t db);
 int32_t stq_disable_memstatus(void);
 int32_t stq_has_search_match(void);
 int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms);

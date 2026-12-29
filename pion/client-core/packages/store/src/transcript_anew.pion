@@ -17,6 +17,17 @@ let TRANSCRIPT_ANEW_DRAIN : String = "transcript-anew-drain"
 /// The most items of a transcript deleted in one chunk while replacing it whole (`transcript_anew_drop_chunk`).
 pub let TRANSCRIPT_ANEW_CHUNK : Int = 256
 
+/// The wall-clock budget for one cooperative `transcript_anew` drain step (half of a 16ms frame).
+pub let TRANSCRIPT_ANEW_STEP_MS : Int64 = 8L
+
+/// Consecutive zero-step `by="yield"` deferrals before one unbudgeted single-row step prevents starvation.
+pub let TRANSCRIPT_ANEW_YIELD_STARVE : Int = 8
+
+/// Budget for one cooperative `transcript_anew` drain step: native gives way to waiting foreground work.
+pub fn transcript_anew_budget(web : Bool) -> sql::Budget {
+  sql::budget(steps=Some(MAINT_STEP_STEPS), ms=Some(TRANSCRIPT_ANEW_STEP_MS), give_way=!web)
+}
+
 let SQL_TRANSCRIPT_MARK_EVICTED : String = "INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1 WHERE log_use.evicted IS NOT 1"
 
 let SQL_TRANSCRIPT_CLEAR_EVICTED : String = "UPDATE log_use SET evicted = 0 WHERE kind = 'transcript' AND station = ? AND id = ? AND evicted = 1"
@@ -46,6 +57,48 @@ pub fn transcript_anew_needs_drain(
   }
 }
 
+fn transcript_anew_drop_chunk_in(
+  d : sql::Sql,
+  st : String,
+  key : String,
+  at : Int64,
+  cap : Int,
+) -> sql::SqlResult[(Int, Bool)] {
+  let p = tr_params_typed(st, key)
+  match d.run_typed(SQL_TRANSCRIPT_MARK_EVICTED, params=p) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if at > 0L {
+    match d.run_typed(SQL_TRANSCRIPT_MARK_ANEW_DRAIN, params=[p[0], p[1], sql::SqlParam::Int64(at)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  let deleted = match d.run_typed(SQL_TRANSCRIPT_DROP_CHUNK, params=[p[0], p[1], sql::SqlParam::Int(cap)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => n
+  }
+  if deleted == 0 {
+    return sql::SqlResult::Ok((0, false))
+  }
+  if deleted < cap {
+    return sql::SqlResult::Ok((deleted, false))
+  }
+  let mut more = false
+  match d.query_each(
+    "SELECT 1 FROM transcript WHERE station = ? AND session = ? LIMIT 1",
+    p,
+    fn(_r : sql::SqlRow) -> Bool {
+      more = true
+      false
+    },
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((deleted, more))
+  }
+}
+
 /// Delete at most `limit` lowest-numbered items of a transcript in one short transaction, marking `log_use.evicted = 1`
 /// and persisting `TRANSCRIPT_ANEW_DRAIN` (`opened = max(opened, at)`) first so a partial drain is never mistaken for a
 /// complete transcript across a crash, reopen, or `transcript_room_opened`. Uses a native SQLite subquery so arbitrary
@@ -58,41 +111,48 @@ pub fn transcript_anew_drop_chunk(
   limit : Int = TRANSCRIPT_ANEW_CHUNK,
 ) -> sql::SqlResult[(Int, Bool)] {
   let cap = if limit < 1 { 1 } else { limit }
-  let p = tr_params_typed(st, key)
   sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Int, Bool)] {
-    match b.run_typed(SQL_TRANSCRIPT_MARK_EVICTED, params=p) {
+    match b.begin() {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
-    if at > 0L {
-      match b.run_typed(SQL_TRANSCRIPT_MARK_ANEW_DRAIN, params=[p[0], p[1], sql::SqlParam::Int64(at)]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    transcript_anew_drop_chunk_in(b.db, st, key, at, cap)
+  })
+}
+
+/// Delete at most `limit` lowest-numbered items of a transcript in one budgeted step (`within_step`), marking
+/// `log_use.evicted = 1` and persisting `TRANSCRIPT_ANEW_DRAIN` first. Like `sql::Sql::within_step`, callers must invoke
+/// this on a top-level turn with no active `in_soon_tx`, savepoint, or outer transaction. When `b` is `None`
+/// (anti-livelock or anti-starvation single-row fallback), checks `read_only` and flushes pending `soon` writes before
+/// running unbudgeted via `maint_within`. When `b` is `Some(_)`, `within_step` performs those checks and `maint_within`
+/// falls back to `None` on `MAINT_NO_BUDGETS`.
+pub fn transcript_anew_drop_chunk_step(
+  db : sql::Sql,
+  b : Option[sql::Budget],
+  st : String,
+  key : String,
+  at : Int64,
+  limit : Int = TRANSCRIPT_ANEW_CHUNK,
+) -> sql::Within[(Int, Bool)] {
+  let cap = if limit < 1 { 1 } else { limit }
+  match b {
+    None => {
+      if db.is_read_only() {
+        return sql::Within::Refused("read_only")
+      }
+      match db.flush_soon() {
+        sql::SqlResult::Err(e) => return sql::Within::Failed(e)
         sql::SqlResult::Ok(_) => ()
       }
+      maint_within(db, None, fn(d : sql::Sql) -> sql::SqlResult[(Int, Bool)] {
+        transcript_anew_drop_chunk_in(d, st, key, at, cap)
+      })
     }
-    let deleted = match b.run_typed(SQL_TRANSCRIPT_DROP_CHUNK, params=[p[0], p[1], sql::SqlParam::Int(cap)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(n) => n
-    }
-    if deleted == 0 {
-      return sql::SqlResult::Ok((0, false))
-    }
-    if deleted < cap {
-      return sql::SqlResult::Ok((deleted, false))
-    }
-    let mut more = false
-    match b.query_each(
-      "SELECT 1 FROM transcript WHERE station = ? AND session = ? LIMIT 1",
-      p,
-      fn(_r : sql::SqlRow) -> Bool {
-        more = true
-        false
-      },
-    ) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((deleted, more))
-    }
-  })
+    Some(_) =>
+    maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[(Int, Bool)] {
+      transcript_anew_drop_chunk_in(d, st, key, at, cap)
+    })
+  }
 }
 
 /// Pending chunked `transcript_anew` drains persisted in `log_use`, returning `(station, session, target_at)`.

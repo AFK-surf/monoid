@@ -1096,6 +1096,9 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|station.quota.kimiNoWindowsKimi Code 没有返回额度信息Kimi Code 未傳回額度資訊Kimi Code returned no usage limitsKimi Code から利用枠の情報が返されませんでしたKimi Code에서 한도 정보를 반환하지 않았습니다
   #|station.quota.kimiNoneKimi Code 未提供此账号的额度信息Kimi Code 未提供此帳號的額度資訊Kimi Code doesn't report usage limits for this accountKimi Code はこのアカウントの利用枠情報を提供していませんKimi Code는 이 계정의 한도 정보를 제공하지 않습니다
   #|station.quota.kiroUnsupportedKiro 不向 station 提供套餐用量Kiro 不向 station 提供方案用量Kiro doesn't report plan usage to the stationKiro は station へプランの使用量を提供していませんKiro는 station에 요금제 사용량을 제공하지 않습니다
+  #|station.quota.limitHit已触及限额已觸及限額Limit reached上限に達しました한도에 도달함
+  #|station.quota.limitHitFailed已触及限额 · 暂时无法更新已觸及限額 · 暫時無法更新Limit reached · Temporarily unable to update上限に達しました · 一時的に更新できません한도에 도달함 · 일시적으로 업데이트할 수 없음
+  #|station.quota.limitHitRefreshing已触及限额 · 正在刷新已觸及限額 · 正在重新整理Limit reached · Refreshing上限に達しました · 更新中한도에 도달함 · 새로고침 중
   #|station.quota.noCredit没有可用的重置次数沒有可用的重設次數No resets left利用可能なリセット回数がありません남은 초기화 횟수가 없습니다
   #|station.quota.nothingToReset当前没有可重置的额度目前沒有可重設的額度Nothing to reset now現在リセットできる利用枠はありません현재 초기화할 수 있는 한도가 없습니다
   #|station.quota.payAsYouGo按量计费，无额度上限依量計費，無額度上限Pay as you go; no usage limit従量課金・利用枠の上限なし종량제 과금, 사용 한도 없음
@@ -1573,10 +1576,14 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|station.screen.notBrowser这个画面不是浏览器页面這個畫面不是瀏覽器分頁This screen isn't a browser tabこの画面はブラウザのタブではありません이 화면은 브라우저 탭이 아닙니다
   #|station.screen.notClosed该画面不能在这里关闭該畫面不能在這裡關閉This screen can't be closed from hereこの画面はここからは閉じられません이 화면은 여기서 닫을 수 없습니다
   #|station.screen.notDone没有成功，再试一次；还不行就重启这台模拟器沒有成功，再試一次；還不行就重新啟動這台模擬器It didn't work. Try again; if it still doesn't, restart this simulator失敗しました。もう一度お試しください。それでも失敗する場合は、このシミュレータを再起動してください실패했습니다. 다시 시도하세요. 그래도 안 되면 이 시뮬레이터를 다시 시작하세요
+  #|station.screen.notForSimulator这个 App 是真机版：换成模拟器版再装這個 App 是實機版：換成模擬器版再裝Built for real devices: use a simulator build実機用のアプリです。シミュレータ版を使ってください이 앱은 실제 기기용입니다. 시뮬레이터용으로 빌드된 앱을 사용하세요
   #|station.screen.notFound此 station 上已没有该画面此 station 上已沒有該畫面This screen is no longer on this stationこの画面はもうこの station 上にありません이 station에 더 이상 해당 화면이 없습니다
+  #|station.screen.pushNotAllowed通知没发出去，这个 App 可能还没允许通知；打开它允许后再试通知沒有送出，這個 App 可能還沒允許通知；打開它允許後再試The notification wasn't sent. That app may not allow notifications yet. Open it, allow them, then try again通知を送信できませんでした。このアプリで通知がまだ許可されていない可能性があります。アプリを開いて許可してからもう一度お試しください알림을 보내지 못했습니다. 이 앱에서 알림이 아직 허용되지 않았을 수 있습니다. 앱을 열어 허용한 후 다시 시도하세요
+  #|station.screen.pushTooLong通知太长了，删短一些再发通知太長了，縮短一些再傳送That notification is too long. Shorten it, then send it again通知が長すぎます。短くしてからもう一度送信してください알림이 너무 깁니다. 줄여서 다시 보내세요
   #|station.screen.readOnlySleeping只读成员不能唤醒已休眠的页面唯讀成員不能喚醒已休眠的分頁Read-only members can't wake a sleeping tab閲覧専用メンバーはスリープ中のタブを復帰できません읽기 전용 멤버는 절전 상태인 탭을 깨울 수 없습니다
   #|station.screen.toAsk打开画面时，Mac 会弹出授权窗口。打開畫面時，Mac 會彈出授權視窗。It will ask for permission when you open the screen.画面を開くと、Mac に許可ウィンドウが表示されます。화면을 열면 Mac에 권한 요청 창이 표시됩니다.
   #|station.screen.unsupported目前仅支持查看 macOS 和 Windows station 的本机屏幕目前僅支援查看 macOS 和 Windows station 的本機螢幕Only macOS and Windows stations' own screens can be viewed for now現在表示できるのは macOS および Windows station 本体の画面のみです현재는 macOS 및 Windows station의 자체 화면만 볼 수 있습니다
+  #|station.screen.urlNotOpened链接没打开，可能没装对应的 App：装好再试連結沒有打開，可能沒裝對應的 App：裝好再試The link didn't open. There may be no app for it here: install one, then try againリンクを開けませんでした。対応するアプリがない可能性があります。インストールしてからもう一度お試しください링크를 열지 못했습니다. 이 링크를 여는 앱이 없을 수 있습니다. 설치한 후 다시 시도하세요
   #|station.screen.userOnly这是用户自己的浏览器页面，Agent 不能查看或操作這是使用者自己的瀏覽器分頁，Agent 不能查看或操作This is a person's own browser tab; agents cannot view or control itこれはユーザー自身のブラウザタブのため、Agent は閲覧や操作ができません사용자의 개인 브라우저 탭이므로 Agent가 보거나 제어할 수 없습니다
   #|station.screen.viewGone这个连接已经断开了這個連線已經中斷了This connection has already endedこの接続はすでに終了しています이 연결은 이미 종료되었습니다
   #|station.screen.viewNotEndedAgent 的连接不能在这里断开Agent 的連線不能在這裡中斷An agent's connection can't be ended from hereAgent の接続はここからは終了できませんAgent의 연결은 여기서 끊을 수 없습니다

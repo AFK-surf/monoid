@@ -45,6 +45,10 @@ struct SessionRetryState {
   // That try came due and no account took it (`net_waits_account`): whatever model is reached brings it forward as its own
   // account takes it. Kept until it is brought forward, or a turn of it is over.
   mut net_off : Bool
+  // Another chat on its runtime already reached the model and brought this retry forward once (`net_reached`): if its
+  // next try still fails for the network, it keeps its own exponential backoff instead of being woken early by every
+  // turn of theirs.
+  mut net_woken : Bool
   // A person pressed 重试 during its wait (`retry_wait_now`): kept as long as that wait is, let go of with it.
   mut asked_now : Bool
   // Until when a Gemini Team account's limit holds what it was told with no person's word in it (`team_holds_input`).
@@ -65,6 +69,7 @@ fn SessionRetryState::new() -> SessionRetryState {
     net_starts: 0,
     net_wait: None,
     net_off: false,
+    net_woken: false,
     asked_now: false,
     team_hold: None,
     borrow_retries: 0,
@@ -83,6 +88,7 @@ fn SessionRetryState::is_empty(self : SessionRetryState) -> Bool {
   self.net_starts == 0 &&
   self.net_wait.is_none() &&
   !self.net_off &&
+  !self.net_woken &&
   !self.asked_now &&
   self.team_hold.is_none() &&
   self.borrow_retries == 0 &&
@@ -311,6 +317,7 @@ fn SessionRetries::forget_net(self : SessionRetries, key : String) -> Unit {
       s.net_starts = 0
       s.net_wait = None
       s.net_off = false
+      s.net_woken = false
       s.asked_now = false
       s.team_hold = None
       self.prune(key)

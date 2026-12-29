@@ -912,14 +912,19 @@ fn sh_walk_struct_reusing(
               found[j] = Some(walked.get(fields[j].name).unwrap_or(base_codec::Json::Null))
               continue
             }
-            let inner_ty = match fields[j].ty {
-              SchTy::Vec(inner) => Some(inner)
-              SchTy::Opt(SchTy::Vec(inner)) => Some(inner)
-              _ => None
-            }
-            match (inner_ty, x, px, walked.get(fields[j].name)) {
-              (Some(inner), base_codec::Json::Arr(xs), base_codec::Json::Arr(pxs), Some(base_codec::Json::Arr(wxs))) if pxs.length() == wxs.length() =>
-              sh_walk_vec_reusing(x, xs, inner, pxs, wxs, ctx)
+            match fields[j].ty {
+              SchTy::Vec(inner) | SchTy::Opt(SchTy::Vec(inner)) =>
+              match (x, px, walked.get(fields[j].name)) {
+                (base_codec::Json::Arr(xs), base_codec::Json::Arr(pxs), Some(base_codec::Json::Arr(wxs))) if pxs.length() == wxs.length() =>
+                sh_walk_vec_reusing(x, xs, inner, pxs, wxs, ctx)
+                _ => sh_walk(x, fields[j].ty, ctx)
+              }
+              SchTy::Map(inner) | SchTy::Opt(SchTy::Map(inner)) =>
+              match (x, px, walked.get(fields[j].name)) {
+                (base_codec::Json::Obj(mfs), base_codec::Json::Obj(pfs), Some(base_codec::Json::Obj(wfs))) if pfs.length() == wfs.length() =>
+                sh_walk_map_reusing(x, mfs, inner, pfs, wfs, ctx)
+                _ => sh_walk(x, fields[j].ty, ctx)
+              }
               _ => sh_walk(x, fields[j].ty, ctx)
             }
           }

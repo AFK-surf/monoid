@@ -45,6 +45,9 @@ pub fn Mesh::wake(
   let seq = self.woke.bump_seq(target)
   let stagger = batch > 0 && target.length() == 0
   if checks {
+    if self.links.length() > 0 {
+      self.tell_woke()
+    }
     self.adopt_pending_wakes(target, seq)
     let lks = if target.length() > 0 { self.address_keys(target) } else { self.wake_order(self.links.keys(), order) }
     if stagger {
@@ -120,7 +123,7 @@ pub fn Mesh::wake(
   let none_open_away = open == 0 && away_ms >= wake_reconnect_away_ms
   let reconnect = network || retry || away_ms >= 600000L || stuck_kept || none_open_away
   let keep_main = retry && !network && away_ms < wake_reconnect_away_ms && target.length() > 0 && self.has_other_main_open(target)
-  self.tell_network_change(why, reconnect=reconnect, target=target, keep_main=keep_main)
+  self.tell_network_change(why, if reconnect { RelayAsk::All } else { RelayAsk::Check }, target=target, keep_main=keep_main)
   if reconnect {
     self.woke.note_reconnected(target, seq)
   }

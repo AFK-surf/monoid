@@ -132,6 +132,11 @@ static int g_mono_real = 0;
 // taking that long a read, so a test holds a slice to what it made, never to the machine's speed.
 static int64_t g_mono_step = 0;
 
+// Extra microseconds elapsed while suspended (`pion_rt_test_set_sleep_us`), added only to `pion_core_continuous_us()`
+// so tests can advance the continuous clock past `pion_core_mono_us()` to simulate device sleep. Zero by default so
+// existing tests that only move `g_mono_us` keep both clocks aligned.
+static int64_t g_sleep_us = 0;
+
 int64_t pion_core_mono_us(void) {
     if (g_mono_real) {
         struct timespec ts;
@@ -141,6 +146,19 @@ int64_t pion_core_mono_us(void) {
     int64_t now = g_mono_us;
     g_mono_us += g_mono_step;
     return now;
+}
+
+int64_t pion_core_continuous_us(void) {
+    if (g_mono_real) {
+        struct timespec ts;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000 + g_sleep_us;
+    }
+    return g_mono_us + g_sleep_us;
+}
+
+void pion_rt_test_set_sleep_us(int64_t us) {
+    g_sleep_us = us;
 }
 
 void pion_rt_test_set_mono_step(int64_t us) {

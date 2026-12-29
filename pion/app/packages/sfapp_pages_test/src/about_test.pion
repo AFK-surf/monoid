@@ -269,6 +269,66 @@ test "the update dialog as tall in every stage of a newer build on every screen,
 }
 
 ///|
+test "the update dialog's 下载 pressed as it is asked for or as the last of it comes, let go or heard of once 重启更新 is in its place: this app is not put down for it; pressed since, or by a key or a screen reader, it is" {
+  for screen in [(1280.0, 0), (390.0, 2)] {
+    let (w, platform) = screen
+    for how in ["again before its ring", "let go after", "heard of after", "all of it heard of after", "before a frame", "no frame of it, before the next", "no frame of it, all heard of after", "pressed since", "by a key", "by a screen reader"] {
+      // (`unseen`: asked for, come and ready between two frames)
+      let (tag, unseen) = ("\{w} wide, \{how}", how.starts_with("no frame of it"))
+      let asked : Array[(Result[codec::Json, String]) -> Unit] = []
+      let t = update_dialog_tester(w, platform, asked, lang="zh")
+      let tells = fn(phase : String, percent : Int) { t.tells_update("{\"phase\":\"\{phase}\",\"percent\":\{percent},\"error\":\"\",\"file\":\"stillfail-3.zip\",\"away\":\{platform == 2}}") }
+      let answer = fn() { (asked[asked.length() - 1])(Ok(collections::opt_unwrap(sfbase::update.available.get()))) }
+      let (kx, ky, kw, kh) = t.get(.Button, label="下载").rect
+      let put = fn(kind : Int, at : Double) { t.touch_at(kind, kx + kw / 2.0, ky + kh / 2.0, at) }
+      put(0, t.time())
+      t.advance(40.0)
+      put(2, t.time())
+      if asked.length() != 1 { panic("\{tag}: 下载 pressed, asked \{asked.length()} times") }
+      if how == "again before its ring" { put(0, t.time()) }
+      if !unseen { t.draw() }
+      answer()
+      tells("downloading", 99)
+      if !unseen {
+        t.draw()
+        t.run_for(ui::move_most_ms)
+        if !t.get(.Button, label="下载").disabled { panic("\{tag}: coming, 下载 takes a press") }
+      }
+      let at = t.time()
+      if how == "let go after" || how.starts_with("by ") { put(0, at) }
+      t.advance(80.0)
+      tells("ready", -1)
+      if how == "before a frame" || how == "no frame of it, before the next" { put(0, t.time()) }
+      t.advance(8.0)
+      t.draw()
+      let (rx, ry, rw, rh) = t.get(.Button, label="重启更新").rect
+      let far = collections::arr_fold([rx - kx, ry - ky, rw - kw, rh - kh], 0.0, fn(most, d) { if d.abs() > most { d.abs() } else { most } })
+      // (`unseen`: still coming back from the first press, which made it smaller)
+      if far > (if unseen { 1.0 } else { 0.0 }) { panic("\{tag}: 重启更新 \{far} from where 下载 was") }
+      t.advance(8.0)
+      if how.ends_with("heard of after") { put(0, at) }
+      if how == "pressed since" { put(0, t.time()) }
+      if how == "by a key" {
+        t.act(.Button, .Focus, label="重启更新")
+        t.enter()
+      }
+      if how == "by a screen reader" { t.act(.Button, .Activate, label="重启更新") }
+      t.advance(40.0)
+      put(2, if how.contains("all") { at + 55.0 } else { t.time() })
+      t.draw()
+      if asked.length() > 1 {
+        answer()
+        t.draw()
+      }
+      let puts = collections::arr_filter(t.update_asked(), fn(a) { a == "apply" }).length()
+      if puts != (if how == "pressed since" || how.starts_with("by ") { 1 } else { 0 }) { panic("\{tag}: put in place \{puts} times: " + t.update_asked().join("|")) }
+      sfbase::update_reset()
+    }
+  }
+  sf::set_language(Option::None)
+}
+
+///|
 test "the update dialog asked again while it is open stays the one: no second over it" {
   for s in update_screens {
     let (w, platform) = s

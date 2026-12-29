@@ -195,7 +195,7 @@ test "ways: relays turned off while the endpoint binds are taken out once it is 
 
 test "ways: a refused change keeps no copy of the cloud's word" {
   let p = wr_plane(wr_cloud(",\"ways\":{\"relays\":[\"" + WR_OWN + "\"],\"off\":[]}"))
-  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "ada", email: "ada@example.com", name: "Ada", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "ada", email: "ada@example.com", name: "Ada", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   let (bad, _) = p.ways_route(viewer, "POST", "{\"relays\":[\"" + WR_OWN + "\",7]}", 1000L, WR_SECS, 1000L)
   debug_assert(bad == 400 && p.ways.record("w1").is_none(), "a malformed list refused, nothing kept")
   let (bad2, _) = p.ways_route(viewer, "POST", "{\"way\":\"nowhere\"}", 1000L, WR_SECS, 1000L)
@@ -317,7 +317,7 @@ test "ways: a local change arriving while ways.put is in flight is not stamped s
 test "the members' queue refuses a member's request busy once as many wait untaken as it holds, never waits" {
   let q = MemberQueue::new()
   let inbox = PlaneInbox::new()
-  let v = Viewer::{ managed_by_org: false, org_mode: "", sub: "lin", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
+  let v = Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "lin", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
   for i in 0..<MEMBER_QUEUED_MOST {
     debug_assert(!q.full(), "room while under the most")
     debug_assert(q.put(MemberNote::Asked(MemberAsk::new(v, "GET", "/events", "{}", "", i.to_int64(), inbox))), "put asked without waiting")

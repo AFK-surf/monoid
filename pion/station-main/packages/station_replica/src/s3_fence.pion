@@ -204,19 +204,31 @@ fn S3Fence::probe_conditions(self : S3Fence) -> Result[Unit, S3ErrorKind] {
   let first = tag("0")
   let alternate = tag("1")
   let body = first.to_bytes()
-  // Check the marker before any writes. A target can ignore even the first precondition.
-  let (etag, changed) = match (sink.get_versioned)(key, 4096) {
-    Err(NotFound) => ((sink.put_conditional)(key, body, None)?, alternate)
-    Err(e) => return Err(e)
-    Ok(obj) => {
-      let marker = obj.body.to_string()
-      if marker != first && marker != alternate { return Err(S3ErrorKind::ProtocolError("Unexpected S3 probe marker")) }
-      (strong_tag(obj.etag)?, if marker == first { alternate } else { first })
+  for attempt in 0..<4 {
+    // Check the marker before any writes. A target can ignore even the first precondition.
+    let (etag, changed) = match (sink.get_versioned)(key, 4096) {
+      Err(NotFound) => match (sink.put_conditional)(key, body, None) {
+        Ok(tag) => (tag, alternate)
+        Err(e) if is_s3_conflict(e) && attempt < 3 => continue
+        Err(e) => return Err(e)
+      }
+      Err(e) => return Err(e)
+      Ok(obj) => {
+        let marker = obj.body.to_string()
+        if marker != first && marker != alternate { return Err(S3ErrorKind::ProtocolError("Unexpected S3 probe marker")) }
+        (strong_tag(obj.etag)?, if marker == first { alternate } else { first })
+      }
+    }
+    match verify_conditions_with(sink.put_conditional, key, body, changed.to_bytes(), etag) {
+      Ok(_) => {
+        sink.conditions_checked.set(self.binding, true)
+        return Ok(())
+      }
+      Err(e) if is_s3_conflict(e) && attempt < 3 => continue
+      Err(e) => return Err(e)
     }
   }
-  let _ = verify_conditions_with(sink.put_conditional, key, body, changed.to_bytes(), etag)?
-  sink.conditions_checked.set(self.binding, true)
-  Ok(())
+  Err(S3ErrorKind::HttpError(412, "Precondition Failed"))
 }
 
 fn S3Client::verify_conditions(self : S3Client, key : String, body : Bytes, changed : Bytes, etag : String) -> Result[String, S3ErrorKind] {

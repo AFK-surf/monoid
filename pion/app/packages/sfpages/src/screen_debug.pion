@@ -109,11 +109,13 @@ fn screen_content_node(fill : view::View, pg : ScreenPage, pair? : () -> Bool) -
       |> ignore
       // (a row of its own: with the buttons there is no room for all of them on a narrow page)
       n.show(at_once=true, fn() { s.driving_now() && settings::flag(s.state_now(), "poses") }, fn(bar) {
-        sf::style_node(bar, fn() { debug_tools_bar() }, loc="src/sfpages/screen_debug.pion@stillfail")
+        sf::style_node(bar, fn() { debug_poses_bar() }, loc="src/sfpages/screen_debug.pion@stillfail")
+        sfbase::toast_keeps_off(bar)
         debug_poses_node(bar, pg, icons=false)
       }, loc="src/sfpages/screen_debug.pion@stillfail")
       n.box(fn(bar) {
         sf::style_node(bar, fn() { debug_tools_bar() }, loc="src/sfpages/screen_debug.pion@stillfail")
+        sfbase::toast_keeps_off(bar)
         debug_tools_node(bar, pg)
       }, loc="src/sfpages/screen_debug.pion@stillfail")
       |> ignore
@@ -191,6 +193,7 @@ fn debug_row_node(parent : view::View, pg : ScreenPage, column : Bool) -> Unit {
   let d = u.logs
   parent.box(fn(bar) {
     sf::style_node(bar, fn() { if column { debug_tools_column() } else { debug_tools_bar() } }, loc="src/sfpages/screen_debug.pion@stillfail")
+    if !column { sfbase::toast_keeps_off(bar) }
     bar.show(at_once=true, fn() { s.driving_now() }, fn(k) {
       k.row(.Is(!column), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
       debug_device_keys_node(k, pg, beside=true)

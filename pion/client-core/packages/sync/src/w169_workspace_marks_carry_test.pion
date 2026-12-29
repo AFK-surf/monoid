@@ -191,6 +191,7 @@ test "w169 undo preserves other stations' summary snapshots and kept items" {
   let at = s.ran.length()
   let warm = w169_summary(c)
   ikb_must(ikb_count(s, at, views::MARKS_ONE) == 1 && ikb_count(s, at, views::MARKS_MANY) == 0 &&
+    ikb_count(s, at, views::MARKS_POINTS_ROW) == 0 && ikb_count(s, at, views::MARKS_POINTS_MISS) == 0 &&
     ikb_count(s, at, views::MARKS_POINTS) == 0 && ikb_count(s, at, views::sql_marks_kept_by_sessions()) == 0, "one station only")
   c.workspace_marks.clear()
   c.inbox_memo.kept.clear()

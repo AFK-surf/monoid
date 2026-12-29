@@ -168,7 +168,7 @@ test "scheduling_policy cache: the table renamed, dropped or without its text is
   spc_keep(db, "w1", one)
   let _ = spc_say(db, "w1")
   let _ = spc_say(db, "w-none")
-  sched_must(db.exec("ALTER TABLE scheduling_policy RENAME TO scheduling_policy_gone").is_ok(), "renamed")
+  sched_must(db.exec("CREATE TEMP VIEW scheduling_policy AS SELECT * FROM away").is_ok(), "renamed")
   sched_must(sched_policy_read(db, "w1") is Err(_) && sched_policy_read(db, "w-none") is Err(_), "renamed: an error, not what was kept")
   sched_must(sched_in_force(db, "w1") == false, "renamed: in force says nothing")
   // (the query observer is told statements that ran: one that failed is seen by nothing kept)
@@ -177,7 +177,7 @@ test "scheduling_policy cache: the table renamed, dropped or without its text is
   // What stands for a judgment is what was last read (sched_policy_standing's own rule), the pick's too.
   sched_must(sched_policy_standing(db, "w1") is Ok(p) && p.same(one), "standing: what was last read")
   sched_must(sched_route_policy(db, "w1") is Ok(Some(_)), "a pick keeps what it read")
-  sched_must(db.exec("ALTER TABLE scheduling_policy_gone RENAME TO scheduling_policy").is_ok(), "back")
+  sched_must(db.exec("DROP VIEW temp.scheduling_policy").is_ok(), "back")
   sched_must(spc_say(db, "w1") == one.mark() + "|" + one.mark() + "|true|rules=2|2", "back at once: " + spc_say(db, "w1"))
   sched_must(spc_say(db, "w-none") == "0:|0:|false|none|0", "none back at once")
   sched_must(db.exec("DROP TABLE scheduling_policy").is_ok(), "dropped")

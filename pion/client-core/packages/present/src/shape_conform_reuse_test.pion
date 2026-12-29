@@ -242,3 +242,82 @@ test "capped pages retain every overlapping shaped item even with both edges edi
     if hits != expected || base_codec::json_stringify(got) != base_codec::json_stringify(as_shaped("PrefsView", next, tolerant=true)) { panic("capped hits " + hits.to_string()) }
   }
 }
+
+test "as_shaped_struct_reuse reuses unchanged sorted Map entries across update, insert, delete, and falls back on unsorted, duplicate, dropped, or strict errors" {
+  let tab = fn(active : String, extra : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("active", base_codec::json_str(active)),
+      ("at", base_codec::json_int(1790000000)),
+      ("extra", base_codec::json_str(extra)),
+      ("tabs", base_codec::json_arr([base_codec::json_str("messages"), base_codec::json_str("files")])),
+    ])
+  }
+  let ks = ["k0", "k1", "k2", "k3", "k4"]
+  let orig : Array[(String, base_codec::Json)] = []
+  for k in ks { orig.push((k, tab("messages", k))) }
+  let base = scr_with(scr_view(), "chatTabs", Some(base_codec::json_obj(orig)))
+  let shaped = as_shaped("PrefsView", base, tolerant=true)
+  let shaped_map = match base_codec::json_get(shaped, "chatTabs") {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => panic("chatTabs missing")
+  }
+  if shaped_map.length() != 5 { panic("expected 5 chatTabs entries") }
+
+  // 1. Update middle entry
+  let upd_fs : Array[(String, base_codec::Json)] = []
+  for f in orig {
+    upd_fs.push(if f.0 == "k2" { ("k2", tab("files", "k2")) } else { f })
+  }
+  let got_upd = scr_same_after(base, shaped, scr_with(base, "chatTabs", Some(base_codec::json_obj(upd_fs))), "map update")
+  match base_codec::json_get(got_upd, "chatTabs") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in [0, 1, 3, 4] {
+        if !physical_equal(fs[i].1, shaped_map[i].1) { panic("map update did not reuse " + i.to_string()) }
+      }
+    }
+    _ => panic("updated chatTabs missing")
+  }
+
+  // 2. Insert entry in the middle (shifts suffix by delta = -1)
+  let ins_fs : Array[(String, base_codec::Json)] = [orig[0], orig[1], ("k1b", tab("messages", "k1b")), orig[2], orig[3], orig[4]]
+  let got_ins = scr_same_after(base, shaped, scr_with(base, "chatTabs", Some(base_codec::json_obj(ins_fs))), "map insert")
+  match base_codec::json_get(got_ins, "chatTabs") {
+    Some(base_codec::Json::Obj(fs)) => {
+      if fs.length() != 6 || !physical_equal(fs[0].1, shaped_map[0].1) || !physical_equal(fs[3].1, shaped_map[2].1) || !physical_equal(fs[5].1, shaped_map[4].1) {
+        panic("map insert did not reuse neighbors")
+      }
+    }
+    _ => panic("inserted chatTabs missing")
+  }
+
+  // 3. Delete entry in the middle (shifts suffix by delta = +1)
+  let del_fs : Array[(String, base_codec::Json)] = [orig[0], orig[1], orig[3], orig[4]]
+  let got_del = scr_same_after(base, shaped, scr_with(base, "chatTabs", Some(base_codec::json_obj(del_fs))), "map delete")
+  match base_codec::json_get(got_del, "chatTabs") {
+    Some(base_codec::Json::Obj(fs)) => {
+      if fs.length() != 4 || !physical_equal(fs[0].1, shaped_map[0].1) || !physical_equal(fs[2].1, shaped_map[3].1) {
+        panic("map delete did not reuse surviving entries")
+      }
+    }
+    _ => panic("deleted chatTabs missing")
+  }
+
+  // 4. Unsorted and duplicate keys fall back to exact as_shaped parity
+  let uns_fs : Array[(String, base_codec::Json)] = [orig[1], orig[0], orig[2], orig[3], orig[4]]
+  let _ = scr_same_after(base, shaped, scr_with(base, "chatTabs", Some(base_codec::json_obj(uns_fs))), "map unsorted")
+  let dup_fs : Array[(String, base_codec::Json)] = [orig[0], orig[1], ("k0", tab("files", "dup"))]
+  let _ = scr_same_after(base, shaped, scr_with(base, "chatTabs", Some(base_codec::json_obj(dup_fs))), "map duplicate")
+
+  // 5. Prior map had dropped invalid entry (pfs.length() != wfs.length()) -> safe fallback
+  let bad_prev_fs : Array[(String, base_codec::Json)] = [orig[0], ("k1", base_codec::json_int(99)), orig[2]]
+  let bad_prev = scr_with(base, "chatTabs", Some(base_codec::json_obj(bad_prev_fs)))
+  let _ = scr_same_after(bad_prev, as_shaped("PrefsView", bad_prev, tolerant=true), scr_with(base, "chatTabs", Some(base_codec::json_obj(upd_fs))), "map dropped fallback")
+
+  // 6. Strict mode rejects invalid map entry identically to as_shaped
+  let invalid_next = scr_with(base, "chatTabs", Some(base_codec::json_obj([orig[0], ("k1", base_codec::json_int(7)), orig[2]])))
+  let want_strict = as_shaped("PrefsView", invalid_next, tolerant=false)
+  let got_strict = as_shaped_struct_reuse("PrefsView", invalid_next, base, as_shaped("PrefsView", base, tolerant=false), tolerant=false)
+  if !(want_strict is base_codec::Json::Null) || !(got_strict is base_codec::Json::Null) {
+    panic("strict mode must reject invalid map entry")
+  }
+}

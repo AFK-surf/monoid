@@ -38,7 +38,7 @@ if [ -n "${PION_TOKEN:-}" ]; then
   auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
   git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
 fi
-if [ "$toolchain_hit" != "true" ] && [ ! -x "$prefix/bin/pionc" ]; then
+if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$prefix"; then
   pion_src="$RUNNER_TEMP/pion-src"
   mkdir -p "$pion_src"
   git -C "$pion_src" init -q
@@ -52,6 +52,10 @@ if [ "$toolchain_hit" != "true" ] && [ ! -x "$prefix/bin/pionc" ]; then
   # shellcheck disable=SC2086
   sh pion/app/scripts/ci_build_pion_toolchain.sh "$pion_src" "$prefix" $seed_flag
   rm -rf "$pion_src"
+  if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$prefix"; then
+    echo "ci-setup-pionc.sh: toolchain at $prefix is incomplete after install" >&2
+    exit 1
+  fi
 fi
 if [ "$export_rt_dir" -eq 1 ]; then
   echo "PIONC=$prefix/bin/pionc" >> "$GITHUB_ENV"

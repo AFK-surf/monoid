@@ -40,7 +40,7 @@ fn ClientCore::evaluate_lock_topic(self : ClientCore, id : Int64, topic : protoc
   let sm = self.safe_mode_view_for(req_ws)
   // (with this device's try to be approved face to face, where it waits there: `cc_lock_pair.pion`)
   // (and what it says of the two products' apps and handover station upgrades: `cc_lock_brands.pion`, `cc_lock_handover_view.pion`)
-  let v = self.upgrade_in_lock_view(req_ws, self.brands_in_lock_view(req_ws, self.pair_in_lock_view(req_ws, sm.to_json())))
+  let v = self.brands_in_lock_view(req_ws, self.upgrade_in_lock_view(req_ws, self.pair_in_lock_view(req_ws, sm.to_json())))
   return Some(protocol::CoreEvent::Value(id, lock_view_shaped(self.adopt_in_lock_view(req_ws, v)), None))
 }
 
@@ -51,7 +51,26 @@ fn lock_view_shaped(v : base_codec::Json) -> base_codec::Json {
   // (this device's short code beside its base key, what a person compares: `lockView`'s `me.code`)
   let with_code = match base_codec::json_get(v, "me") {
     Some(me) => match base_codec::json_get(me, "device") {
-      Some(base_codec::Json::Str(base)) if base.length() > 0 => present::cj_with(v, "me", present::cj_with(me, "code", base_codec::json_str(lock_short_code(base))))
+      Some(base_codec::Json::Str(base)) if base.length() > 0 => {
+        let code = base_codec::json_str(lock_short_code(base))
+        match me {
+          base_codec::Json::Obj(mfs) => {
+            let nfs : Array[(String, base_codec::Json)] = Array::with_capacity(mfs.length() + 1)
+            let mut placed = false
+            for f in mfs {
+              if f.0 == "code" { continue }
+              nfs.push(f)
+              if f.0 == "device" {
+                nfs.push(("code", code))
+                placed = true
+              }
+            }
+            if !placed { nfs.push(("code", code)) }
+            present::cj_with(v, "me", base_codec::json_obj(nfs))
+          }
+          _ => v
+        }
+      }
       _ => v
     }
     None => v

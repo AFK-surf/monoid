@@ -458,12 +458,14 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
   let first = run.opening
   run.opening = false
   let had_read_back = owner.read_back.contains(key)
+  // (a turn begun since a person stopped the chat: notices_rest.pion)
+  if !run.compact { owner.notices.rest_over(key, turn=run.turn) }
   match run.pending {
     Some(pending) => {
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
       let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
-      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id)?
+      let left = match commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,said_upto=run.queue.read_seq) { Ok(n) => n; Err(e) => { read_not_taken(db, key, run); return Err(e) } }
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
       let cmft_frames : Array[CmftFrameToken] = []
@@ -480,9 +482,10 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
 }
 
 // After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
-// running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
+// running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy,
+// or the turn has yet to be told to ask for a new conversation (`tell_to_ask`).
 fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
-  run.can_send_batch() && has_pending_delivery(db, key, notices=Some(owner.notices))
+  run.can_send_batch() && (run.queue.ask_due || has_pending_delivery(db, key, notices=Some(owner.notices)))
 }
 
 // Handles `Request::Written(key, turn)`: commits opening turns immediately, or pairs mid-turn steers with
@@ -523,9 +526,10 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         r.clear_direct_read()
         return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
+      let asked = r.unread && turn_asks(db, key, turn) is Ok(true)
       if !r.opening && r.unread && r.has_steer_written() {
         if !again && !r.queue.untold { r.queue.read_seq = None }
-        match acknowledge(db, owner, key, r, at_ms) { Err(e) => { read_not_taken(db, key, r); return Err(e) }; Ok(_) => () }
+        acknowledge(db, owner, key, r, at_ms)?
         r.clear_steer_written()
         borrow_forget(owner, key)
         clear_failed_input(owner, key)
@@ -533,10 +537,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         background_told(owner, key, turn)
       }
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
-      if r.unread {
-        r.clear_unread()
-        undeclare_read(db, owner, key, r)
-      }
+      if r.unread { r.clear_unread(); undeclare_read(db, owner, key, r, asked~) }
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)
@@ -563,18 +564,17 @@ fn handle_turn_steer_rejected(db : sql_db::Db, owner : TurnOwner, key : String, 
 }
 
 // What was handed to session `key` taken as delivered in one transaction; what it has yet to take after it, counted in
-// that transaction, where messages or letters were taken (store.ts `markDelivered`), else none.
-// The job runs whose notices were handed in are bound to the turn `turn` took them (settled as it ends: job_runs).
-// `after`: the notices through that one were not handed in with it. `read` false: its process has yet to read them, so
-// what is owed of them stays owed (opener_owed.pion). `name`: what it was written under, "" not known.
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "") -> Result[Option[Int64],sql_db::SqlError] {
-  let now = sql_db::int64_to_json(at)
-  let k = base_codec::json_str(key)
+// that transaction, where messages or letters were taken (store.ts `markDelivered`), else none. The job runs whose notices
+// were handed in are bound to the turn `turn` took them (settled as it ends: job_runs). `after`: the notices through that
+// one were not handed in with it. `read` false: its process has yet to read them, so what is owed of them stays owed
+// (opener_owed.pion). `name`: what it was written under, "" not known. `said_upto`: as `SteerQueue::read_seq`.
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "", said_upto~ : Option[Int64] = None) -> Result[Option[Int64],sql_db::SqlError] {
+  let (now, k) = (sql_db::int64_to_json(at), base_codec::json_str(key))
   let held = notices.snapshot_through(key,pending.notices_upto,after~)
   let notes = if read { held } else { [] }
   let owes = owes_through(notes)
   let rows = kept_rows(notes)
-  let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0
+  let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 || (read && turn_asks(db,key,turn)?)
   let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
     let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
@@ -589,6 +589,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
+    if read { ask_read_over(t, key, turn, said_upto)? }
     for o in owes { o.taken(t, turn, name, at)? }
     if rows.length() > 0 { kept_given_in_tx(t, rows, turn, name, at)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
@@ -596,6 +597,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
       station_store::mark_moved_note_told(t, key, at)?
       station_store::mark_left_files_told(t, key, at)?
     }
+    notices.stop_row_with(t, key)
     if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
@@ -839,6 +841,8 @@ fn inbox_batches(
           None => sp_db.first("SELECT s.* FROM sessions s WHERE s.key=? AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)])?
         }
         match row {
+          // (none of them begins a turn by itself: notices_rest.pion)
+          Some(_) if !active.contains(key) && !notices.rouses(key) => ()
           Some(s) => {
             let b = InputBatch::{session:s,deliveries:[],person_marks:[],delivery_held_turns:Map::new(),messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],behind:[],unresolved_remote_users:[],has_deferred_human:false,deferred_marks:[]}
             b.add_notices(fresh)
@@ -1272,6 +1276,13 @@ fn deliver_pending_with(
           Err(err) => fails(err)
         }
       }
+    }
+  }
+  // (last, so that what people said goes first: a turn that was given some of it now is told once it read that. Not by a look
+  // that may have left some of it unseen, a step or one held up: a whole one follows)
+  if step.is_none() && !owner.failover.look_again.held_up() {
+    for key in owner.active.keys() {
+      match only_keys { Some(ks) if !ks.contains(key) => (); _ => { let _ = tell_to_ask(db, owner, key, owner.active[key], now_ms) } }
     }
   }
   if failed.length() > 0 { Err(failed[0]) } else { Ok(()) }

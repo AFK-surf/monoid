@@ -39,13 +39,19 @@ fn TurnOwner::active_put(self : TurnOwner, key : String, run : Running) -> Unit 
   // (at work it waits for no room on its account: what it waits for after this turn has a place of its own)
   let _ = self.failover.cap_queue.remove(key)
   // (nor is what a restart cut off of it a person's to take up any more, once a turn of it began)
-  if run.turn != "" && !run.compact { let _ = self.interrupted.remove(key) }
+  if run.turn != "" && !run.compact {
+    let _ = self.interrupted.remove(key)
+    // (one that has its prompt already: notices_rest.pion)
+    if !run.opening { self.notices.rest_over(key, turn=run.turn) }
+  }
+  self.notices.ends(key, if self.stopping.get(key) == Some(run.turn) { run.turn } else { "" })
   self.procs_moved()
 }
 
 fn TurnOwner::active_drop(self : TurnOwner, key : String) -> Unit {
   keep_held(self, key)
   let _ = self.active.remove(key)
+  self.notices.ends(key, "")
   self.procs_moved()
 }
 

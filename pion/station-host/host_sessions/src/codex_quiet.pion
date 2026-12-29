@@ -5,8 +5,9 @@ import "station_drivers"
 // Words that wait for a model gone silent. As a person says more, Codex stops its model's answer and asks again with it,
 // but only once the model service began that answer (`response.created`), and then it waits for its end. On a connection
 // that went dead neither comes, and Codex waits 300 s for it. So a turn that took words and hears nothing for
-// `CODEX_QUIET_MS` is interrupted there and begun again at once with them, which opens a new connection. All within the
-// station's turn: its work goes on, and only its model is told, by a line of the station's.
+// `CODEX_QUIET_MS` is interrupted there and begun again at once with them, over a new connection where the one before is
+// dead. A model that only thinks for that long is asked again too: Codex tells the two apart no more than the station.
+// All within the station's turn: its work goes on, and only its model is told, by a line of the station's.
 // - Codex drops what it took and did not read as it is interrupted, so the new start gives that, in its order. It is read
 //   once Codex echoes that start. Till then its names stand with the runner (codex_marks.pion), and a turn that ends first,
 //   or a station that goes, leaves it to the next one, as ever.
@@ -16,9 +17,11 @@ import "station_drivers"
 //   background do end with it, which its model is told. The processes they began do not.
 // - `CODEX_QUIET_TRIES` times until something of its work is heard again, each after twice as long: a slow service is let
 //   answer, and one that is gone is left to the limits of codex_patience.pion.
-// - Of what the station before wrote only the name is known here, so that is waited for as before.
+// - Of what the station before wrote only the name is known here, so that is waited for as before. So is what Codex would refuse
+//   as one text, though it took each alone (`CODEX_TEXT_MOST` characters, counted in bytes here).
 let CODEX_QUIET_MS : Int64 = 12000L
 let CODEX_QUIET_TRIES : Int = 3
+let CODEX_TEXT_MOST : Int = 1048576
 
 struct CodexQuiet {
   // The request that started its turn there, until that is echoed (-1: it was).
@@ -68,7 +71,7 @@ fn codex_unread(state : CodexState, turn : ThreadTurn) -> Option[Array[(Int,Stri
   let ids : Array[Int] = []
   for id in state.pending.keys() {
     match state.pending[id] {
-      Accepted(t, text, _) if t.request.input.turn == turn.request.input.turn => { if text == codex_text_named(text) { return None }; ids.push(id) }
+      Accepted(t, text, _) if t.request.input.turn == turn.request.input.turn => { if codex_name_alone(text) { return None }; ids.push(id) }
       Started(t) | Steer(t, _, _, _) if t.request.input.turn == turn.request.input.turn => return None
       _ => ()
     }
@@ -77,6 +80,13 @@ fn codex_unread(state : CodexState, turn : ThreadTurn) -> Option[Array[(Int,Stri
   let out : Array[(Int,String,Int)] = []
   for id in ids { if let Some(Accepted(_, text, seq)) = state.pending.get(id) { out.push((id, text, seq)) } }
   Some(out)
+}
+
+// What a new start gives its model: a line of the station's, then `words`.
+fn codex_words_anew(words : Array[(Int,String,Int)]) -> String {
+  let said = [station_drivers::MODEL_ASKED_ANEW]
+  for one in words { said.push(one.1) }
+  said.join("\n\n")
 }
 
 // Looked at once a loop. True where the turn was begun again here, or ended.
@@ -93,7 +103,7 @@ fn codex_ask_anew(write : (String) -> Result[Unit,String], state : CodexState, r
   if unread.length() == 0 || q.start >= 0 { q.since = -1L; return Ok(false) }
   if q.since < 0L { q.since = clock.at }
   let heard = if turn.wait.heard > q.since { turn.wait.heard } else { q.since }
-  if q.tries >= CODEX_QUIET_TRIES || !codex_on_model(turn) || !clock.over(heard, CODEX_QUIET_MS * (1 << q.tries).to_int64()) { return Ok(false) }
+  if q.tries >= CODEX_QUIET_TRIES || !codex_on_model(turn) || !clock.over(heard, CODEX_QUIET_MS * (1 << q.tries).to_int64()) || codex_words_anew(unread).length() > CODEX_TEXT_MOST { return Ok(false) }
   on_log("WARN agents::codex: words wait for a silent model, asked anew profile=" + state.profile + " thread=" + turn.thread_id + " turnId=" + turn.turn_id + " unread=" + unread.length().to_string() + " waitedMs=" + (clock.at - q.since).to_string() + " silentMs=" + (clock.at - turn.wait.heard).to_string() + " triesBefore=" + q.tries.to_string())
   q.asked = clock.at
   codex_interrupt(write, state, turn, on_log~, now_ms~)?
@@ -124,9 +134,7 @@ fn codex_begin_anew(write : (String) -> Result[Unit,String], state : CodexState,
   // (what a crash reads again begins after the end just heard, or that would end the turn there)
   run.from.set(turn.request.input.key, codex_from_now(run))
   w.prompted(state.waits.clock.at)
-  let said = [station_drivers::MODEL_ASKED_ANEW]
-  for one in q.words { said.push(one.1) }
-  codex_start(write, state, turn, said.join("\n\n"))?
+  codex_start(write, state, turn, codex_words_anew(q.words))?
   Ok(true)
 }
 

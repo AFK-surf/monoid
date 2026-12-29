@@ -56,7 +56,7 @@ class Site:
         for rel, data in files.items():
             if rel.startswith("site/") and rel != "site/_headers":
                 path, encoding = web.address(rel.removeprefix("site/"))
-                headers = dict(web.PAGE_HEADERS) if path in ("/", "/join") else {}
+                headers = dict(web.PAGE_HEADERS) if web.is_page(rel) else {}
                 if encoding != "identity":
                     headers["content-encoding"] = encoding
                 self.answers[web.SITE + path, encoding] = (200, headers, data)
@@ -170,6 +170,19 @@ class WebDeployTests(unittest.TestCase):
         self.until_right(bundle, site.get)
         site.answers[web.SITE + "/join", "br"][1][CSP] = web.PREVIOUS_CSP
         self.refused(lambda: self.until_right(bundle, site.get), "/join has " + CSP)
+
+    def test_another_page_is_asked_for_without_its_ending_and_has_the_same_headers(self):
+        bundle = pack(self.root, {**DIST, "pair.html": DIST[JS], "pair.html.br": DIST[JS_BR]})
+        site = Site(bundle.files)
+        self.until_right(bundle, site.get)
+        self.assertIn(web.SITE + "/pair", site.asked)
+        self.assertNotIn(web.SITE + "/pair.html", site.asked)
+        for encoding in ("identity", "br"):
+            with self.subTest(encoding=encoding):
+                headers = site.answers[web.SITE + "/pair", encoding][1]
+                headers[CSP] = web.PREVIOUS_CSP
+                self.refused(lambda: self.until_right(bundle, site.get), "/pair has " + CSP)
+                headers[CSP] = web.PAGE_HEADERS[CSP]
 
     def test_a_bundle_that_changed_after_it_was_packed_is_refused(self):
         def changed(change, said):

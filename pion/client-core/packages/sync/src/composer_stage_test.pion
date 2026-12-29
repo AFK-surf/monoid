@@ -344,12 +344,12 @@ test "B1a another station's drive file: one its own station refuses is the file'
   // a file of two parts let go of after the first: the second never read
   add(2, "r3", 4194304 + 3)
   let _ = rt.run_ready()
-  cg_must(st2.count("GET", "/drive/read?root=home&path=b.txt&offset=0&length=4194304") == 1, "the first part")
+  cg_must(st2.count("GET", "/drive/read?root=home&path=b.txt&offset=0&length=" + UPLOAD_PART_INITIAL.to_string()) == 1, "the first part")
   let _ = cg_call(core, "{\"id\":3,\"call\":\"composer.remove\",\"params\":{\"key\":\"" + key + "\",\"id\":\"r3\"}}")
-  let big = Bytes::new(4194304)
+  let big = Bytes::new(UPLOAD_PART_INITIAL)
   st2.answer_bytes("GET", "/drive/read", 200, big)
   let _ = rt.run_ready()
-  cg_must(st2.count("GET", "/drive/read?root=home&path=b.txt&offset=4194304") == 0 && st.count("POST", "/uploads") == 0, "nothing more read or sent")
+  cg_must(st2.count("GET", "/drive/read?root=home&path=b.txt&offset=" + UPLOAD_PART_INITIAL.to_string()) == 0 && st.count("POST", "/uploads") == 0, "nothing more read or sent")
 }
 
 fn AgStation::answer_bytes(self : AgStation, method : String, prefix : String, status : Int, body : Bytes) -> Unit {

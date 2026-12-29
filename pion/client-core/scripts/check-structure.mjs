@@ -248,7 +248,7 @@ const BOUNDED_VIEW_REFUSED = [
   "workspace_profiles", "choose_overview", "overview_raw_cached", "overview_held", "station_overview_read", "get_station_doc",
   "station_view_part", "overview_part", "station_infos", "page_stations", "profile_station_parts",
   // (an account's members whole, a share's whole list, a station's or a share's profiles whole)
-  "pc_all_members", "pc_allowed_of", "pc_profiles_of_station", "pc_profiles_of_share", "pc_profiles_hosted_by",
+  "pc_all_members", "pc_allowed_of", "pc_profiles_of_station", "pc_profiles_of_stations", "pc_profiles_of_share", "pc_profiles_hosted_by",
 ];
 
 /// The bounded reads the scale gate holds (rule 6), each a topic the app must ask.
@@ -391,7 +391,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/ops.pion": 13,
   "packages/store/src/prefs.pion": 5,
   "packages/store/src/profile_pace.pion": 2,
-  "packages/store/src/row_cache.pion": 17,
+  "packages/store/src/row_cache.pion": 16,
   "packages/store/src/session_agent_reads.pion": 2,
   "packages/store/src/station_doc_vals.pion": 3,
   "packages/store/src/station_link_previews.pion": 1,
@@ -452,7 +452,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/station_chat_slice.pion": 2,
   "packages/sync/src/station_events_burst.pion": 7,
   "packages/sync/src/station_events_heard.pion": 4,
-  "packages/sync/src/station_events_snapshot.pion": 16,
+  "packages/sync/src/station_events_snapshot.pion": 12,
   "packages/sync/src/station_events_sse.pion": 2,
   "packages/sync/src/station_events_stream.pion": 2,
   "packages/sync/src/station_marks_whole.pion": 1,

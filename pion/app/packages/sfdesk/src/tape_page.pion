@@ -663,6 +663,16 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::vault_items_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
     })
+    .Setting(.WsVault) =>
+    made("ws-vault", fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::ws_vault_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+    })
+    .Setting(.WsVaultItems) =>
+    made("ws-vault-items", fn(p, core, here, _stint, told, acts) {
+      context_node(p)
+      sfpages::ws_vault_items_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
+    })
     .Setting(.VaultGrants) =>
     made("vault-grants", fn(p, core, here, _stint, told, _acts) {
       context_node(p)
@@ -728,10 +738,14 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::vault_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
     })
-    // (by its vault and item: another's another page)
-    // (by its vault and item: another's another page)
-    .Setting(.VaultItem(vault, item)) =>
-    made("vault-item/" + vault + "/" + item, fn(p, core, here, stint, told, _acts) {
+    // (by its workspace, vault and item: another's another page)
+    .Setting(.VaultItem(target_ws, vault, item)) =>
+    made("vault-item/" + target_ws + "/" + vault + "/" + item, fn(p, core, here, stint, told, _acts) {
+      context_node(p)
+      sfpages::vault_item_node(p, core, here, vault, item, target_ws=target_ws, on_back=core.pop, frame=fn() { tape_made_frame }, active=fn() { sfbase::app.nav.top_stay().1 == stint() }, stay=fn() { sfbase::app.nav.top_stay().1 }, said=told, width=width, tips=tips)
+    })
+    .Setting(.WsVaultItem(vault, item)) =>
+    made("ws-vault-item/" + vault + "/" + item, fn(p, core, here, stint, told, _acts) {
       context_node(p)
       sfpages::vault_item_node(p, core, here, vault, item, on_back=core.pop, frame=fn() { tape_made_frame }, active=fn() { sfbase::app.nav.top_stay().1 == stint() }, stay=fn() { sfbase::app.nav.top_stay().1 }, said=told, width=width, tips=tips)
     })

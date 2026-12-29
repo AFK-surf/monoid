@@ -7,7 +7,8 @@ let KEPT_ASK_THREADS : Int = 20
 
 // A turn its background work woke that ends waiting again, with nobody heard in it, while what the turn before asked of
 // a person still stands (sessions_actors `asked_now_k`, mb-actor.ts `keepAsk`): it ends needing that person as before,
-// about the same message, and its own wait still runs. The wait's seconds where so.
+// about the same message, and its own wait still runs. The wait's seconds where so. Not one that asked for a new
+// conversation, where it goes on with what it asked people too.
 fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Option[Int64] {
   let _ = owner.failover.turn_ends.kept_waits.remove(key)
   if run.queue.said || run.unread { return None }
@@ -16,7 +17,7 @@ fn keep_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> 
   let turns = match db.all("SELECT * FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 2", [k]) { Ok(rs) => rs; Err(_) => return None }
   if turns.length() < 2 || text_column(turns[0], "id") != run.turn { return None }
   let (turn, before) = (turns[0], turns[1])
-  if text_column(turn, "kind") != "job" || text_column(turn, "declared") != "waiting" { return None }
+  if text_column(turn, "kind") != "job" || text_column(turn, "declared") != "waiting" || asks_for(turn) != "" { return None }
   if text_column(before, "declared") != "need_help" { return None }
   let ended = sql_db::row_val(before, "ended_at")
   if !(ended is Num(_, _)) { return None }

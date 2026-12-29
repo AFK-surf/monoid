@@ -217,13 +217,6 @@ fn LinkRoom::is_wake(self : LinkRoom, text : String) -> Bool {
   host_link::is_wake(self.lang, text, self.task)
 }
 
-/// A wake of the room, waiting for its agent as any station notice does. One waiting already is that one: a station
-/// started anew hands it on, and its room rings again.
-fn link_wake(db : sql_db::Db, owner : TurnOwner, room : LinkRoom, text : String, now_ms : Int64) -> Bool {
-  if note_waits(owner, room.session, text) { return false }
-  match owner.notices.push(db, room.session, text, now_ms, kept=false) { Ok(pushed) => pushed; Err(_) => false }
-}
-
 /// The room's wakes not taken yet are let go of, and given back: nothing wakes its agent for a room it is out of, or
 /// one that stands still.
 fn link_unwake(owner : TurnOwner, room : LinkRoom) -> Array[String] {
@@ -359,7 +352,8 @@ fn link_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, session 
     }
     Status(s) => { room.status = Some(s); told_link(owner, room); false }
     NeverEntered => { if room.out().is_none() && !delete(room) { link_out(owner, room, "expired", now_ms) }; false }
-    Wake(text) => room.out().is_none() && link_wake(db, owner, room, text, now_ms)
+    // (one waiting already is that one: a station started anew hands it on, and its room rings again)
+    Wake(text) => room.out().is_none() && wake_with(db, owner, room.session, text, now_ms)
     _ => false
   }
 }
@@ -426,9 +420,11 @@ fn link_turn_owes(db : sql_db::Db, owner : TurnOwner, key : String, turn : Strin
     }
   }
   let col = fn(name : String) -> base_codec::Json { sql_db::row_val(before, name) }
+  // (a new conversation it asked for is that turn's own to ask)
+  let need = if text_column(before, "declared") == "waiting" && needs_afresh(before) { base_codec::json_null() } else { col("need") }
   db.run_outflow_session(
     "UPDATE turns SET declared=?3,need=?4,about_thread=?5,about_n=?6,about_ts=?7,wait_seconds=?8,wait_for=?9,wait_watch=?10 WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NULL",
-    [id, k, col("declared"), col("need"), col("about_thread"), col("about_n"), col("about_ts"), left, col("wait_for"), col("wait_watch")],
+    [id, k, col("declared"), need, col("about_thread"), col("about_n"), col("about_ts"), left, col("wait_for"), col("wait_watch")],
     key,
   ) is Err(_)
 }

@@ -1,0 +1,84 @@
+import "base_codec"
+import "core_bus"
+import "views"
+
+test "fb293 pr2: TypedQuota & TypedProfileQuota decode old and new limitHitAt payloads" {
+  let old_json = match base_codec::json_parse("{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":78,\"mark\":\"5H\",\"left\":22,\"level\":\"amber\"}],\"checkedAt\":1700000000000}") {
+    Ok(j) => j
+    Err(e) => panic("parse old: " + e.to_string())
+  }
+  let q_old = match core_bus::tp_quota_of(Some(old_json)) {
+    Some(q) => q
+    None => panic("expected TypedQuota for old payload")
+  }
+  if q_old.limit_hit_at.is_some() || q_old.limit_refresh_state.is_some() || q_old.limit_scope.is_some() {
+    panic("old payload must decode limit fields as None")
+  }
+
+  let new_json = match base_codec::json_parse("{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"已触及限额 · 正在刷新\",\"checkedAt\":1700000000000,\"limitHitAt\":1700000720000,\"limitRefreshState\":\"refreshing\",\"limitScope\":\"gemini\",\"last\":{\"ago\":\"12 分钟前\",\"windows\":[{\"label\":\"5 小时\",\"mark\":\"5H\",\"left\":22,\"level\":\"old\"}]}}") {
+    Ok(j) => j
+    Err(e) => panic("parse new: " + e.to_string())
+  }
+  let q_new = match core_bus::tp_quota_of(Some(new_json)) {
+    Some(q) => q
+    None => panic("expected TypedQuota for new payload")
+  }
+  if q_new.limit_hit_at != Some(1700000720000L) {
+    panic("limit_hit_at mismatch")
+  }
+  if q_new.limit_refresh_state != Some("refreshing") {
+    panic("limit_refresh_state mismatch")
+  }
+  if q_new.limit_scope != Some("gemini") {
+    panic("limit_scope mismatch")
+  }
+  let pq = core_bus::profile_quota_of_quota(q_new)
+  if pq.limit_hit_at != Some(1700000720000L) || pq.limit_refresh_state != Some("refreshing") || pq.limit_scope != Some("gemini") {
+    panic("profile_quota_of_quota must forward limit fields")
+  }
+}
+
+test "fb293 pr2: present_profile suppresses unavailable trouble on limitHitAt and wp_row_quota/conform_profile_row preserve limit fields" {
+  let raw_profile = match base_codec::json_parse("{\"id\":\"cc1\",\"name\":\"Claude Main\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"detail\":\"可用\",\"checkedAt\":1700000000000},\"quota\":{\"state\":\"unavailable\",\"windows\":[],\"detail\":\"已触及限额 · 正在刷新\",\"checkedAt\":1700000000000,\"limitHitAt\":1700000720000,\"limitRefreshState\":\"refreshing\",\"last\":{\"checkedAt\":1700000000000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":78,\"mark\":\"5H\",\"left\":22,\"level\":\"old\"}]}}}") {
+    Ok(j) => j
+    Err(e) => panic("parse profile: " + e.to_string())
+  }
+  let presented = present_profile(raw_profile, "zh")
+  match base_codec::json_get(presented, "trouble") {
+    Some(base_codec::Json::Null) | None => ()
+    _ => panic("limit-hit unavailable quota must not emit misleading unavailable trouble banner")
+  }
+  let row_q = wp_row_quota(cj_at(presented, "quota"), PresentClock::{ now: 1700000720000L, offset_min: 0, lang: "zh", origin: "" })
+  if cj_string(row_q, "limitRefreshState") != Some("refreshing") {
+    panic("wp_row_quota must preserve limitRefreshState")
+  }
+  if pp_opt_i64(row_q, "limitHitAt") != Some(1700000720000L) {
+    panic("wp_row_quota must preserve limitHitAt")
+  }
+  let conformed = views::conform_profile_row(presented, lang="zh", times=true)
+  let cq = cj_at(conformed, "quota")
+  if cj_string(cq, "limitRefreshState") != Some("refreshing") {
+    panic("conform_profile_row must preserve limitRefreshState")
+  }
+  if pp_opt_i64(cq, "limitHitAt") != Some(1700000720000L) {
+    panic("conform_profile_row must preserve limitHitAt")
+  }
+
+  // Single-group Agy limit-hit (`state == "ok"` + `limitScope == "gemini"` + `last`):
+  // `wp_row_quota` + `quota_row_last_said` must still populate `last.ago` for the greyed limited group.
+  let agy_scoped = match base_codec::json_parse("{\"state\":\"ok\",\"windows\":[{\"label\":\"3P\",\"usedPercent\":20,\"mark\":\"3P\",\"left\":80,\"level\":\"green\",\"resetsAt\":1700010000000}],\"checkedAt\":1700000000000,\"limitHitAt\":1700000720000,\"limitRefreshState\":\"stale\",\"limitScope\":\"gemini\",\"last\":{\"checkedAt\":1700000000000,\"windows\":[{\"label\":\"Gemini\",\"usedPercent\":78,\"mark\":\"G\",\"left\":22,\"level\":\"old\",\"resetsAt\":1700010000000}]}}") {
+    Ok(j) => j
+    Err(e) => panic("parse agy_scoped: " + e.to_string())
+  }
+  let clk = PresentClock::{ now: 1700000720000L, offset_min: 0, lang: "zh", origin: "" }
+  let scoped_row = wp_row_quota(agy_scoped, clk)
+  let sig : Array[String] = []
+  let scoped_said = quota_row_last_said(scoped_row, clk, sig)
+  if cj_string(scoped_said, "state") != Some("ok") || cj_string(scoped_said, "limitScope") != Some("gemini") {
+    panic("scoped limit-hit must keep state=ok and limitScope=gemini")
+  }
+  let scoped_ago = cj_string(cj_at(scoped_said, "last"), "ago").unwrap_or("")
+  if scoped_ago == "" {
+    panic("scoped limit-hit (state=ok) must still populate last.ago via quota_row_last_said")
+  }
+}

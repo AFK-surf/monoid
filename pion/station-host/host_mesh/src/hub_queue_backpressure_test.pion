@@ -312,7 +312,7 @@ test "hub_queue_backpressure: MemberQueue isolates Asked capacity at 256 and rat
   debug_assert(MEMBER_QUEUED_MOST == 256, "MEMBER_QUEUED_MOST raised to 256")
   let q = MemberQueue::new()
   let inbox = PlaneInbox::new()
-  let v = Viewer::{ managed_by_org: false, org_mode: "", sub: "lin", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
+  let v = Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "lin", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
 
   // 300 mixed Gone/Ready/Told housekeeping notes never fill Asked capacity.
   for i in 0..<100 {

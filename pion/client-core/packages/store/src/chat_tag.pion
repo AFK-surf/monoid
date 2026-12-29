@@ -989,8 +989,8 @@ fn sql_chat_schema_had(triggers : Array[(String, String)]) -> String {
   // Read definitions only for indexes checked below. For the others only presence matters. One kept as this core makes
   // it (`chat_schema_match_defs`) is read as 'match'; one made otherwise (older spacing, `CHAT_MADE` 5) as it is kept.
   "SELECT name, CASE WHEN type <> 'index' OR name IN ('" + CHAT_INDEXES_READ.join("','") + "') THEN CASE WHEN sql IN (" +
-  sql_marks(chat_schema_match_defs(triggers).length()) + ") THEN 'match' ELSE sql END END, tbl_name, type FROM main.sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND name IN ('" +
-  names.join("','") + "')) OR (type = 'table' AND name = 'chat_counts') UNION ALL SELECT key, value, '', 'meta' FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
+  sql_marks(chat_schema_match_defs(triggers).length()) + ") THEN 'match' ELSE sql END END, tbl_name, type FROM main.sqlite_master WHERE (type = 'trigger' AND tbl_name = 'chat' AND name IN ('" + trigger_names.join("','") + "')) OR (type = 'index' AND (name IN ('" +
+  names.join("','") + "') OR (tbl_name = 'chat' COLLATE NOCASE AND name COLLATE NOCASE IN ('chat_running', 'chat_desk')))) OR (type = 'table' AND name = 'chat_counts') UNION ALL SELECT key, value, '', 'meta' FROM meta WHERE key = '" + CHAT_COUNTS_REMAKE + "'"
 }
 
 /// The indexes whose statements `ensure_chat_tag` reads.
@@ -1115,9 +1115,14 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
             let tbl = sql::col_text(rows[i], 2)
             let typ = sql::col_text(rows[i], 3)
             if typ == "index" {
+              let n_lower = ascii_lower_preserve(n)
               match chat_schema_index_owner(n) {
                 Some(owner) if !ascii_lower_eq(tbl, owner) => continue
                 _ => ()
+              }
+              if (n_lower == "chat_running" || n_lower == "chat_desk") && ascii_lower_eq(tbl, "chat") {
+                had.set(n_lower, v)
+                continue
               }
             }
             had.set(n, v)
@@ -1183,10 +1188,9 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       tags_changed = true
     }
   }
-  let mut idx_ok = !pin_folder_old && wide.length() == 0 && !proj_active_old && !tag_active_old && !unmade_old && !named_old && !session_old && !thread_old && !summary_old && !archive_old && !tag_archive_old
-  for name in chat_indexes_checked() { if had.get(name).is_none() { idx_ok = false } }
-  for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false } }
-  for name in CHAT_INDEXES_RETIRED { if had.get(name).is_some() { idx_ok = false } }
+  let mut all_checked_present = true
+  for name in chat_indexes_checked() { if had.get(name).is_none() { all_checked_present = false } }
+  let mut idx_ok = !pin_folder_old && wide.length() == 0 && !proj_active_old && !tag_active_old && !unmade_old && !named_old && !session_old && !thread_old && !summary_old && !archive_old && !tag_archive_old && all_checked_present
   let read_chat_made = fn() -> Option[String] {
     match chat_made_meta {
       Some(v) => Some(v)
@@ -1197,9 +1201,14 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
       }
     }
   }
+  let chat_made_now = read_chat_made()
+  let core_current = !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && chat_made_now == Some(CHAT_MADE)
+  for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false } }
+  for name in CHAT_INDEXES_RETIRED { if had.get(name).is_some() { idx_ok = false } }
+  let only_legacy_retire = later && core_current && !idx_ok
   // (its triggers there, `chat_agent` is: both are made in one transaction)
   let mut pending = had.contains(CHAT_COUNTS_REMAKE)
-  if !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && read_chat_made() == Some(CHAT_MADE) {
+  if !counts_changed && missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok && chat_made_now == Some(CHAT_MADE) {
     match db.all("SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => if rows.length() == 0 {
@@ -1224,6 +1233,11 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
   let mut ready = false
   let mut folders_ready = false
   let result = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[ChatTagMade] {
+    // Acquire `BEGIN IMMEDIATE` before any `b.all(...)` ownership re-check so concurrent DDL cannot swap indexes mid-check.
+    match b.begin() {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
     for i in 0..<missing.length() {
       match b.exec("ALTER TABLE chat ADD COLUMN " + missing[i]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1422,6 +1436,10 @@ fn ensure_chat_tag_from(db : sql::Sql, later : Bool, chat_made_meta : Option[Str
     sql::SqlResult::Ok(ChatTagMade::{ added: missing.length(), derived: derived, triggers: remake.length(), refilled: refill })
   })
   match result {
+    sql::SqlResult::Err(e) if only_legacy_retire && ascii_lower_preserve(e.message).contains("readonly") => {
+      db.set_read_only(true)
+      return sql::SqlResult::Ok(ChatTagMade::{ added: 0, derived: 0, triggers: 0, refilled: false })
+    }
     sql::SqlResult::Ok(_) => {
       if ready { db.verified_tables.set("chat_creator", true) }
       db.verified_tables.set(CHAT_FOLDERS_TASK, folders_ready)

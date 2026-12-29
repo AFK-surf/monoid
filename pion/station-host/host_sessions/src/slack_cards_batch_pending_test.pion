@@ -141,13 +141,13 @@ test "slack-cards-batch-pending: a pending_cards read that fails keeps every car
   debug_assert(shown.open.length() == 3, "3 cards followed")
 
   debug_assert(db.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(102,1,'alice',2)", []).is_ok(), "close 102.1")
-  debug_assert(db.exec("ALTER TABLE pending_cards RENAME TO pending_cards_hidden").is_ok(), "hide pending_cards")
+  debug_assert(db.exec("CREATE TEMP VIEW pending_cards AS SELECT * FROM away").is_ok(), "hide pending_cards")
   shown.look_with_limit(None, db, "/tmp", pool, answered, transport_seq=1L, now_ms=10L)
   debug_assert(shown.open.length() == 3, "a failed read ends no card")
   debug_assert(!answered.has("102.1") && pool.held.load() == 0, "a failed read changes no card")
   debug_assert(shown.dv_deferred && shown.seen_transport_seq == -1L, "a failed read is looked at again")
 
-  debug_assert(db.exec("ALTER TABLE pending_cards_hidden RENAME TO pending_cards").is_ok(), "restore pending_cards")
+  debug_assert(db.exec("DROP VIEW temp.pending_cards").is_ok(), "restore pending_cards")
   shown.look_with_limit(None, db, "/tmp", pool, answered, transport_seq=1L, now_ms=20L)
   debug_assert(shown.open.length() == 2, "the next look ends the closed card alone, got " + shown.open.length().to_string())
   debug_assert(answered.has("102.1") && !answered.has("101.1") && !answered.has("103.1"), "102.1 ended, 101.1 and 103.1 wait")

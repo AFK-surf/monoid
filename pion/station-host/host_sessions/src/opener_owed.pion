@@ -242,8 +242,11 @@ fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn
   Ok(())
 }
 
-// Whether leader `parent` here is owed anything still.
-fn leader_owed(db : sql_db::Db, parent : String) -> Result[Bool,sql_db::SqlError] { Ok(job_runs::opener_owed_to(job_runs::RunsDb::of(db),parent)?.length() > 0) }
+// Whether leader `parent` here is owed anything still that begins a turn there by itself.
+fn leader_owed(db : sql_db::Db, notices : InboxNotices, parent : String) -> Result[Bool,sql_db::SqlError] {
+  for r in job_runs::opener_owed_to(job_runs::RunsDb::of(db),parent)? { if !notices.rests(parent,owed_at(r.1)) { return Ok(true) } }
+  Ok(false)
+}
 
 fn owed_read_by(w : Option[World], db : sql_db::Db, owner : TurnOwner, parent : String, turn : String, how : UnreadTurn) -> Unit {
   let gone = how is UnreadGone(_)

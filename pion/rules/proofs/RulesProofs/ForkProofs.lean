@@ -3,9 +3,9 @@ Complete Lean 4 proofs for `pion/rules/packages/fork` (`Fork/Funs.lean`),
 matching and strengthening `rules/src/fork/fork.mbtp` (42 lines) and the
 proof theorems in `rules/src/fork/fork.mbt`.
 -/
-import Fork.Funs
+import Models.Fork
 import RulesProofs.Common
-open Aeneas Aeneas.Std Result Pion WP
+open Aeneas Aeneas.Std Result Pion «WP»
 
 namespace RulesProofs.ForkP
 

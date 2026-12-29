@@ -1,5 +1,5 @@
 // Independent sidecar 3-byte UTF-8 inverted index engine for session transcript history search
-// (`<data>/search-index/history-v1-<gen>.db`).
+// (`<data>/search-index/history-v2-<gen>.db`).
 //
 // Design & invariants:
 // - Completely isolated from `stillfail.db` (never touches its schema, triggers, or rows) and from
@@ -9,20 +9,34 @@
 // - Indexes only searchable `history_text(Entry)` emitted by the injected `parse_line` (skipping
 //   non-searchable JSONL noise while advancing `total_entries` and `ReadState` accurately), using
 //   package-local `search_sidecar.pion` 3-byte UTF-8 gram extraction and `0x01`/`0x02` salted-CRC32
-//   chunked posting codec (`SIDECAR_CHUNK_SHIFT = 12`, 4096 bids/chunk, 517 B bitmap).
+//   chunked posting codec (`HISTORY_CHUNK_SHIFT = 9`, 512 bids/chunk, 69 B bitmap).
 // - Two-layer LSM layout: fresh blocks write `(gram, bid)` directly into `active_postings` via
 //   batched pure INSERTs; once `next_bid` crosses into a new chunk, completed chunks
-//   (`chunk <= (next_bid - 1) >> 12 - 1`) are sealed into compressed `postings(gram, chunk, data)`
+//   (`chunk <= (next_bid - 1) >> 9 - 1`) are sealed into compressed `postings(gram, chunk, data)`
 //   blobs and deleted from `active_postings` with strict row-count and XOR parity.
 // - Plain `.jsonl` files are indexed strictly up to the last complete `\n` byte boundary
 //   (`indexed_size`); `head_crc` and `tail_crc` hold IEEE CRC32 over the leading and trailing
 //   `HISTORY_ANCHOR_BYTES` windows and `prefix_crc` holds IEEE CRC32 over `[0, indexed_size)`.
-//   Exact matches require a non-zero `ino` and a stable 2-second timestamp window. On append-only
-//   growth, strict default mode (`trust_append_only = false`) streams full `prefix_crc` verification
-//   on the write path (`index_plain_file`) across arbitrary file sizes with cancellation/deadline
-//   polling, while the read path (`classify_file_against_sidecar_counted`) keeps the 4 MiB cap;
-//   `trust_append_only = true` verifies the 4 KiB
-//   head/tail anchors and indexes only `[indexed_size, live_size)`. Truncation, rewrite, `ino`
+//   Exact matches require a non-zero `ino` and a stable 2-second timestamp window; under
+//   `trust_append_only = true`, an unstable (`< 2s`) plain `.jsonl` exact metadata match still
+//   succeeds as `Exact` after verifying the 8 KiB head/tail anchors and confirming the file only
+//   stayed the same or grew (strict mode and `.zst` return `Stale`). On append-only growth, strict
+//   default mode (`trust_append_only = false`) streams full `prefix_crc` verification on the write
+//   path (`index_plain_file`) across arbitrary file sizes with cancellation/deadline polling, and
+//   the read path (`classify_file_against_sidecar_counted`) uses an 8 KiB anchor fast-reject
+//   followed by streaming full `prefix_crc` verification for `>4 MiB` appends;
+//   `trust_append_only = true` verifies the 4 KiB head/tail anchors, allows entering indexing for
+//   unstable active plain files `>= 4 MiB` (or delta `>= 4 MiB`), commits already-built blocks on
+//   concurrent append-only growth with `observed_size = live_meta.size` and `trust_level = 1`
+//   after re-verifying source path identity and 8 KiB anchors (plus the previous boundary anchors
+//   on delta updates), and tolerates append-only growth in read Phase 1/2 snapshot checks. On Linux
+//   btrfs reboots where `st_dev` drifts with unchanged `ino`, `index_plain_file` verifies full
+//   `prefix_crc` (plus 4 KiB anchors when `>4 MiB`) and `index_zst_file` verifies the seek table
+//   before refreshing `files.dev` in place with zero dead blocks (exact-ignore-dev refresh stays
+//   strict on metadata snapshots; append-on-drift accepts append-only growth when
+//   `trust_append_only = true`); `.seal` treats a matching POSIX `ino` with a different `dev` as
+//   `SameFidCorrupt` so it can be replaced and old generations cleaned up.
+//   Truncation, rewrite, `ino`
 //   change, runtime change, or integrity mismatch allocates a new `fid`, rebuilds from byte 0,
 //   and removes the old `files`/`blocks` rows while updating `files_*`/`blocks_*` counts and XOR
 //   digests. Surviving block IDs are checked when sealing chunks so dead `bid`s from rebuilt or
@@ -32,9 +46,12 @@
 //   `files.indexed_size`, the compressed file size in `files.head_crc`, and the seek-table IEEE CRC32
 //   in `files.tail_crc` (`prefix_crc = 0`). Archived files are matched strictly (no append-only
 //   delta) and EOF bytes without `\n` are discarded to match production `lines=true` semantics.
-// - Zero false negatives: blocks from lines > `HISTORY_MAX_SINGLE_LINE_BYTES` (4 MiB) or exceeding
+// - Zero false negatives: blocks from lines whose extracted searchable text exceeds
+//   `HISTORY_MAX_SINGLE_LINE_BYTES` (4 MiB) or whose unique 3-grams exceed
 //   `HISTORY_MAX_GRAMS_PER_BLOCK` (16384) are recorded with `unindexed = 1` and unconditionally
-//   unioned into candidate spans. Every write commit bumps monotonic `commit_gen` (covered by
+//   unioned into candidate spans (large raw lines with small searchable text, such as base64 image
+//   attachments, still index normally under the 16384 unique-gram bound). Every write commit bumps
+//   monotonic `commit_gen` (covered by
 //   `meta_crc` and `files`), queries verify `meta_crc` and salted CRC32 of every touched posting
 //   blob, and any detected corruption marks the opaque handle and sidecar path suspect across
 //   writer, reader, and seal helpers. Integrity verification runs `PRAGMA integrity_check`
@@ -50,7 +67,23 @@ import "js_json"
 import "sql_db"
 import "transcript_io"
 
-pub let HISTORY_SIDECAR_FORMAT_VERSION : String = "1"
+pub let HISTORY_SIDECAR_FORMAT_VERSION : String = "2"
+
+pub let HISTORY_CHUNK_SHIFT : Int = 9
+
+pub let HISTORY_CHUNK_MASK : Int64 = 511L
+
+pub let HISTORY_LIST_MAX : Int = 48
+
+pub let HISTORY_BITMAP_PAYLOAD_BYTES : Int = 65
+
+pub let HISTORY_BITMAP_BYTES : Int = 69
+
+let HISTORY_WRITER_CACHE_KIB : Int = 32768
+
+let HISTORY_WRITER_JOURNAL_SIZE_LIMIT : Int64 = 67108864L
+
+let HISTORY_PENDING_SHRINK_BYTES : Int = 262144
 
 pub let HISTORY_PARSER_TAG : String = "timeline_of_v1"
 
@@ -78,7 +111,7 @@ pub let HISTORY_MAX_READ_STATE_BYTES : Int = 16384
 
 pub let HISTORY_SIDECAR_MAX_BID : Int64 = 2147483647L
 
-let HISTORY_SIDECAR_MAX_CHUNK : Int64 = HISTORY_SIDECAR_MAX_BID >> SIDECAR_CHUNK_SHIFT
+let HISTORY_SIDECAR_MAX_CHUNK : Int64 = HISTORY_SIDECAR_MAX_BID >> HISTORY_CHUNK_SHIFT
 
 let HISTORY_SIDECAR_MAX_GRAM : Int64 = 0xFFFFFFL
 
@@ -86,9 +119,13 @@ let HISTORY_STREAM_READ_BYTES : Int = 262144
 
 let HISTORY_MAX_PARSE_LINE_BYTES : Int64 = 33554432L
 
-let HISTORY_STAGE_FLUSH_POSTINGS : Int = 250000
+let HISTORY_COLD_STAGE_FLUSH_POSTINGS : Int = 100000
 
-let HISTORY_STAGE_FLUSH_BLOCKS : Int = 1024
+let HISTORY_COLD_STAGE_FLUSH_BLOCKS : Int = 256
+
+let HISTORY_DELTA_MAX_POSTINGS : Int = 250000
+
+let HISTORY_DELTA_MAX_BLOCKS : Int = 1024
 
 let HISTORY_STAGE_FLUSH_RS_BYTES : Int = 262144
 
@@ -100,15 +137,15 @@ let HISTORY_ZST_MAX_SEEK_TABLE : Int64 = 1048576L
 
 let HISTORY_ZST_MAX_FRAMES : Int = 4096
 
-let HISTORY_META_CRC_DOMAIN : String = "history-sidecar-meta-v1"
+let HISTORY_META_CRC_DOMAIN : String = "history-sidecar-meta-v2"
 
 // Process-wide registry marking file identities (`file:<dev>:<ino>`) suspect across hardlink/symlink aliases.
 let HISTORY_SUSPECT_FIDS : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 
-// Bounded in-process registry of recent `(commit_gen, meta_crc)` pairs written by this process's
-// own `HistorySidecarWriter` handles (at most 64 file_ids, 8 commits each) so persistent readers
-// can accept trusted in-process advances without rescanning.
-let HISTORY_TRUSTED_COMMITS : Mutex[Map[String, Array[(Int64, String)]]] = Mutex::new(Map::new())
+// Bounded in-process registry of recent `(commit_gen, meta_crc, w0, w1, w2, w3)` entries written
+// or verified by this process's own handles (at most 64 file_ids, 8 commits each), bound to the
+// 256-bit `file_stamp` vector so an unrecorded edit by another connection cannot bypass verification.
+let HISTORY_TRUSTED_COMMITS : Mutex[Map[String, Array[(Int64, String, Int64, Int64, Int64, Int64)]]] = Mutex::new(Map::new())
 
 let HISTORY_TRUSTED_MAX_FIDS : Int = 64
 
@@ -210,7 +247,12 @@ fn history_clear_fid_suspect(fid : String) -> Unit {
   })
 }
 
-fn history_record_trusted_commit(fid : String, commit_gen : Int64, meta_crc : String) -> Unit {
+fn history_record_trusted_commit(
+  fid : String,
+  commit_gen : Int64,
+  meta_crc : String,
+  stamp : (Int64, Int64, Int64, Int64),
+) -> Unit {
   if fid == "" || meta_crc == "" || commit_gen < 0L { return }
   HISTORY_TRUSTED_COMMITS.with_lock(fn(m) {
     let list = match m.get(fid) {
@@ -223,13 +265,13 @@ fn history_record_trusted_commit(fid : String, commit_gen : Int64, meta_crc : St
         []
       }
     }
-    let next : Array[(Int64, String)] = []
+    let next : Array[(Int64, String, Int64, Int64, Int64, Int64)] = []
     for item in list {
       if item.0 != commit_gen {
         next.push(item)
       }
     }
-    next.push((commit_gen, meta_crc))
+    next.push((commit_gen, meta_crc, stamp.0, stamp.1, stamp.2, stamp.3))
     while next.length() > HISTORY_TRUSTED_PER_FID {
       let _ = next.remove(0)
     }
@@ -237,13 +279,19 @@ fn history_record_trusted_commit(fid : String, commit_gen : Int64, meta_crc : St
   })
 }
 
-fn history_is_trusted_commit(fid : String, commit_gen : Int64, meta_crc : String) -> Bool {
+fn history_is_trusted_commit(
+  fid : String,
+  commit_gen : Int64,
+  meta_crc : String,
+  stamp : (Int64, Int64, Int64, Int64),
+) -> Bool {
   if fid == "" || meta_crc == "" || commit_gen < 0L { return false }
   HISTORY_TRUSTED_COMMITS.with_lock(fn(m) {
     match m.get(fid) {
       Some(xs) => {
         for item in xs {
-          if item.0 == commit_gen && item.1 == meta_crc {
+          if item.0 == commit_gen && item.1 == meta_crc &&
+          item.2 == stamp.0 && item.3 == stamp.1 && item.4 == stamp.2 && item.5 == stamp.3 {
             return true
           }
         }
@@ -391,6 +439,87 @@ fn history_check_schema_ownership(db : sql_db::Db) -> Result[(Bool, Bool, Bool),
     }
   }
   Ok((false, has_meta, has_other))
+}
+
+/// Verifies a non-empty database contains EVERY expected history sidecar table (5) and index (4)
+/// with exact normalized DDL and zero unknown objects. Returns `Ok(false)` for empty DBs and
+/// `Err("foreign_database")` for any foreign, partial, or modified schema.
+fn history_check_schema_exact_objects(db : sql_db::Db) -> Result[Bool, String] {
+  match db.schema_is_empty() {
+    Ok(true) => return Ok(false)
+    Ok(false) => ()
+    Err(e) => return Err(e.message)
+  }
+  let stmts = match db.schema_statements() {
+    Ok(xs) => xs
+    Err(e) => return Err(e.message)
+  }
+  if stmts.length() != 9 {
+    return Err("foreign_database")
+  }
+  let seen : Map[String, Bool] = Map::new()
+  for st in stmts {
+    let ty = st.0
+    let name = st.1
+    let sql = st.2
+    match history_expected_ddl_for(ty, name) {
+      Some(expected) => {
+        if history_norm_ddl(sql) != expected {
+          return Err("foreign_database")
+        }
+        seen.set(ty + ":" + name, true)
+      }
+      None => return Err("foreign_database")
+    }
+  }
+  for key in [
+    "table:meta",
+    "table:files",
+    "table:blocks",
+    "table:postings",
+    "table:active_postings",
+    "index:files_live_path",
+    "index:files_path",
+    "index:blocks_fid",
+    "index:blocks_unindexed",
+  ] {
+    if !seen.contains(key) {
+      return Err("foreign_database")
+    }
+  }
+  Ok(true)
+}
+
+/// Verifies a non-empty database contains EVERY expected history sidecar table (5) and index (4)
+/// with exact normalized DDL, zero unknown objects, and a matching `meta.format_version`
+/// (`"2"` normally, or `"1"` only when `allow_v1=true`). Returns `Ok(false)` for empty DBs and
+/// `Err("foreign_database")` for any foreign, partial, or mismatched-version database.
+fn history_check_complete_schema(db : sql_db::Db, allow_v1~ : Bool = false) -> Result[Bool, String] {
+  match history_check_schema_exact_objects(db)? {
+    false => return Ok(false)
+    true => ()
+  }
+  let mut fv_opt : Option[String] = None
+  let mut fv_count = 0
+  match db.each_row_args(
+    "SELECT value FROM meta WHERE key = 'format_version'",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      fv_count = fv_count + 1
+      fv_opt = cur.opt_str(0)
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e.message)
+  }
+  if fv_count != 1 {
+    return Err("foreign_database")
+  }
+  let want = if allow_v1 { "1" } else { HISTORY_SIDECAR_FORMAT_VERSION }
+  match fv_opt {
+    Some(fv) if fv == want => Ok(true)
+    _ => Err("foreign_database")
+  }
 }
 
 fn copy_words(words : Array[String]) -> Array[String] {
@@ -596,8 +725,236 @@ fn history_sealed_limit_for_next_bid(next_bid : Int64) -> Int64 {
   if last_bid <= 0L {
     -1L
   } else {
-    (last_bid >> SIDECAR_CHUNK_SHIFT) - 1L
+    (last_bid >> HISTORY_CHUNK_SHIFT) - 1L
   }
+}
+
+/// Encode strictly sorted unique local IDs (each in `0..511`) as `0x01` (<= 48) or `0x02` (65B),
+/// appending the 4-byte LE salted CRC32 trailer covering `(gram, chunk, tag, payload)`.
+/// Returns `(encoded_blob, crc32)`.
+fn history_posting_encode(gram : Int, chunk : Int64, sorted_unique : Array[Int]) -> (Bytes, Int64) {
+  let n = sorted_unique.length()
+  if n > HISTORY_LIST_MAX {
+    let buf = Bytes::new(HISTORY_BITMAP_BYTES)
+    buf[0] = SIDECAR_BITMAP_TAG as Byte
+    for i in 0..<n {
+      let loc = sorted_unique[i]
+      if loc >= 0 && loc <= 511 {
+        let byte_idx = 1 + (loc >> 3)
+        let bit = 1 << (loc & 7)
+        buf[byte_idx] = ((buf[byte_idx].to_int() & 0xFF) | bit) as Byte
+      }
+    }
+    let crc = posting_salted_crc32(gram, chunk, buf, HISTORY_BITMAP_PAYLOAD_BYTES)
+    write_u32_le(buf, HISTORY_BITMAP_PAYLOAD_BYTES, crc)
+    return (buf, crc)
+  }
+  let raw : Array[Byte] = [SIDECAR_LIST_TAG as Byte]
+  let mut prev = 0
+  for i in 0..<n {
+    let v = sorted_unique[i]
+    let delta = if i == 0 { v } else { v - prev }
+    push_varint(raw, delta)
+    prev = v
+  }
+  let payload_len = raw.length()
+  let out = Bytes::new(payload_len + SIDECAR_CRC_BYTES)
+  for i in 0..<payload_len {
+    out[i] = raw[i]
+  }
+  let crc = posting_salted_crc32(gram, chunk, out, payload_len)
+  write_u32_le(out, payload_len, crc)
+  (out, crc)
+}
+
+/// Verify tag, length, and salted CRC32 trailer of an encoded history posting BLOB.
+/// Returns `Ok((payload_len, crc32))` or `Err("corrupt_posting")`.
+fn history_posting_verify_crc(gram : Int, chunk : Int64, data : Bytes) -> Result[(Int, Int64), String] {
+  let len = data.length()
+  if len < 1 + 1 + SIDECAR_CRC_BYTES {
+    return Err("corrupt_posting")
+  }
+  let tag = data[0].to_int() & 0xFF
+  if tag == SIDECAR_BITMAP_TAG {
+    if len != HISTORY_BITMAP_BYTES {
+      return Err("corrupt_posting")
+    }
+  } else if tag != SIDECAR_LIST_TAG {
+    return Err("corrupt_posting")
+  }
+  let payload_len = len - SIDECAR_CRC_BYTES
+  let stored = read_u32_le(data, payload_len)
+  let calc = posting_salted_crc32(gram, chunk, data, payload_len)
+  if stored != calc {
+    return Err("corrupt_posting")
+  }
+  Ok((payload_len, stored))
+}
+
+/// Single-pass strict validator/decoder for sealed history postings (CRC32 + canonical minimal
+/// varints + bounded list `1..=HISTORY_LIST_MAX` + local ids in `0..511` + non-empty bitmap +
+/// no global `bid == 0`). When `collect` is `false`, validates without allocating an output list.
+fn history_posting_parse(
+  gram : Int,
+  chunk : Int64,
+  data : Bytes,
+  collect : Bool,
+) -> Result[(Int64, Option[Array[Int]]), String] {
+  let (payload_len, crc) = history_posting_verify_crc(gram, chunk, data)?
+  let tag = data[0].to_int() & 0xFF
+  if tag == SIDECAR_LIST_TAG {
+    if payload_len < 2 {
+      return Err("corrupt_posting")
+    }
+    let out : Array[Int] = []
+    let mut pos = 1
+    let mut prev = 0
+    let mut count = 0
+    let mut first = true
+    while pos < payload_len {
+      let mut v = 0
+      let mut shift = 0
+      let mut vlen = 0
+      let mut done = false
+      while pos < payload_len {
+        let b = data[pos].to_int() & 0xFF
+        pos = pos + 1
+        vlen = vlen + 1
+        if vlen > 2 || (vlen == 2 && b == 0) {
+          return Err("corrupt_posting")
+        }
+        v = v | ((b & 0x7F) << shift)
+        if (b & 0x80) == 0 {
+          done = true
+          break
+        }
+        shift = shift + 7
+      }
+      if !done || (!first && v <= 0) {
+        return Err("corrupt_posting")
+      }
+      let cur = if first { v } else { prev + v }
+      if cur < 0 || cur > 511 || (first && chunk == 0L && cur == 0) {
+        return Err("corrupt_posting")
+      }
+      count = count + 1
+      if count > HISTORY_LIST_MAX {
+        return Err("corrupt_posting")
+      }
+      if collect {
+        out.push(cur)
+      }
+      prev = cur
+      first = false
+    }
+    if count == 0 {
+      return Err("corrupt_posting")
+    }
+    return Ok((crc, if collect { Some(out) } else { None }))
+  }
+  if chunk == 0L && ((data[1].to_int() & 0xFF) & 1) != 0 {
+    return Err("corrupt_posting")
+  }
+  let mut any = 0
+  for i in 1..<HISTORY_BITMAP_PAYLOAD_BYTES {
+    any = any | (data[i].to_int() & 0xFF)
+  }
+  if any == 0 {
+    return Err("corrupt_posting")
+  }
+  Ok((crc, None))
+}
+
+fn history_posting_verify_full(gram : Int, chunk : Int64, data : Bytes) -> Result[Int64, String] {
+  let (crc, _) = history_posting_parse(gram, chunk, data, false)?
+  Ok(crc)
+}
+
+fn history_posting_decode(gram : Int, chunk : Int64, data : Bytes) -> Result[ChunkPosting, String] {
+  match history_posting_parse(gram, chunk, data, true)? {
+    (_, Some(xs)) => Ok(ChunkPosting::List(xs))
+    (_, None) => Ok(ChunkPosting::Bitmap(data))
+  }
+}
+
+fn history_intersect_bitmap_bitmap(a : Bytes, b : Bytes) -> Option[Bytes] {
+  let out = Bytes::new(HISTORY_BITMAP_PAYLOAD_BYTES)
+  out[0] = SIDECAR_BITMAP_TAG as Byte
+  let mut any = 0
+  for i in 1..<HISTORY_BITMAP_PAYLOAD_BYTES {
+    let v = (a[i].to_int() & 0xFF) & (b[i].to_int() & 0xFF)
+    out[i] = v as Byte
+    any = any | v
+  }
+  if any == 0 {
+    None
+  } else {
+    Some(out)
+  }
+}
+
+fn history_posting_intersect(a : ChunkPosting, b : ChunkPosting) -> Option[ChunkPosting] {
+  match (a, b) {
+    (ChunkPosting::List(la), ChunkPosting::List(lb)) => {
+      let xs = intersect_list_list(la, lb)
+      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
+    }
+    (ChunkPosting::List(la), ChunkPosting::Bitmap(bb)) => {
+      let xs = intersect_list_bitmap(la, bb)
+      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
+    }
+    (ChunkPosting::Bitmap(ba), ChunkPosting::List(lb)) => {
+      let xs = intersect_list_bitmap(lb, ba)
+      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
+    }
+    (ChunkPosting::Bitmap(ba), ChunkPosting::Bitmap(bb)) => {
+      match history_intersect_bitmap_bitmap(ba, bb) {
+        Some(bm) => Some(ChunkPosting::Bitmap(bm))
+        None => None
+      }
+    }
+  }
+}
+
+fn history_posting_append_bids(chunk : Int64, p : ChunkPosting, out : Array[Int64]) -> Bool {
+  let base = chunk << HISTORY_CHUNK_SHIFT
+  match p {
+    ChunkPosting::List(xs) => {
+      for i in 0..<xs.length() {
+        let loc = xs[i]
+        if loc < 0 || loc > 511 {
+          return false
+        }
+        let bid = base | loc.to_int64()
+        if bid < 1L || bid > HISTORY_SIDECAR_MAX_BID {
+          return false
+        }
+        out.push(bid)
+      }
+    }
+    ChunkPosting::Bitmap(bmp) => {
+      if bmp.length() < HISTORY_BITMAP_PAYLOAD_BYTES {
+        return false
+      }
+      for byte_off in 0..<(HISTORY_BITMAP_PAYLOAD_BYTES - 1) {
+        let mut word = bmp[1 + byte_off].to_int() & 0xFF
+        if word != 0 {
+          let bit_base = base | (byte_off << 3).to_int64()
+          for bit in 0..<8 {
+            if (word & 1) != 0 {
+              let bid = bit_base | bit.to_int64()
+              if bid < 1L || bid > HISTORY_SIDECAR_MAX_BID {
+                return false
+              }
+              out.push(bid)
+            }
+            word = word >> 1
+          }
+        }
+      }
+    }
+  }
+  true
 }
 
 fn history_str_hash64(seed : Int64, s : String) -> Int64 {
@@ -982,6 +1339,11 @@ struct HistorySidecarCore {
 pub struct HistorySidecarWriter {
   priv core : HistorySidecarCore
   priv main_db_path : String
+  priv mut sync_off : Bool
+  priv mut used_sync_off : Bool
+  priv in_session_staged_fids : Map[Int64, Bool]
+  priv mut last_committed_while_growing : Bool
+  priv mut last_delta_partial_cap : Bool
 }
 
 /// Read-only handle for an independent `history_sidecar` SQLite database.
@@ -1023,17 +1385,28 @@ fn HistorySidecarCore::clear_suspect(self : HistorySidecarCore) -> Unit {
   }
 }
 
+/// Marks a history sidecar `fid` suspect in memory and unlinks `.seal` only when the
+/// path still resolves to `fid` and `.seal` is owned by `fid` or same-fid corrupt.
+pub fn mark_history_sidecar_suspect(db_path : String, fid : String) -> Unit {
+  if fid == "" { return }
+  history_clear_trusted_commits(fid)
+  history_clear_inproc_seal(fid)
+  history_mark_fid_suspect(fid)
+  if is_real_file_path(db_path) && sql_db::file_id_of(db_path) == Some(fid) {
+    match inspect_history_seal_owner(db_path, fid) {
+      HistorySealOwner::Owned(_, _, _) | HistorySealOwner::SameFidCorrupt => {
+        let _ = sql_db::unlink_file(sidecar_seal_path_for_db(db_path))
+      }
+      HistorySealOwner::Foreign | HistorySealOwner::Missing => ()
+    }
+  }
+}
+
 fn HistorySidecarCore::invalidate(self : HistorySidecarCore) -> Unit {
   self.suspect = true
   self.clear_verified()
   if is_real_file_path(self.db_path) && self.file_id != "" {
-    history_clear_trusted_commits(self.file_id)
-    history_clear_inproc_seal(self.file_id)
-    history_mark_fid_suspect(self.file_id)
-    // Only mark the path suspect if it still resolves to this handle's file_id.
-    if sql_db::file_id_of(self.db_path) == Some(self.file_id) {
-      mark_sidecar_suspect(self.db_path, self.file_id)
-    }
+    mark_history_sidecar_suspect(self.db_path, self.file_id)
   }
 }
 
@@ -1041,12 +1414,108 @@ fn HistorySidecarCore::ensure_seal_unlinked(self : HistorySidecarCore) -> Result
   if self.seal_unlinked || !is_real_file_path(self.db_path) {
     return Ok(())
   }
+  if self.file_id != "" && sql_db::file_id_of(self.db_path) != Some(self.file_id) {
+    return Err("sidecar_file_replaced")
+  }
+  if self.file_id != "" {
+    match inspect_history_seal_owner(self.db_path, self.file_id) {
+      HistorySealOwner::Foreign => return Err("foreign_seal")
+      HistorySealOwner::Missing => {
+        history_clear_inproc_seal(self.file_id)
+        self.seal_unlinked = true
+        return Ok(())
+      }
+      HistorySealOwner::Owned(_, _, _) | HistorySealOwner::SameFidCorrupt => ()
+    }
+  }
+  if self.verified_dv >= 0L && self.verified_commit_gen >= 0L && self.verified_meta_crc != "" {
+    self.record_trusted_commit_if_stable(Some(self.verified_dv), self.verified_commit_gen, self.verified_meta_crc)
+  }
   history_clear_inproc_seal(self.file_id)
   if !sql_db::unlink_file(sidecar_seal_path_for_db(self.db_path)) {
     return Err("seal_unlink_failed")
   }
   self.seal_unlinked = true
   Ok(())
+}
+
+fn HistorySidecarCore::file_identity_matches(self : HistorySidecarCore) -> Bool {
+  is_real_file_path(self.db_path) &&
+  self.file_id != "" &&
+  self.db.opened_file_id() == Some(self.file_id) &&
+  sql_db::file_id_of(self.db_path) == Some(self.file_id)
+}
+
+fn HistorySidecarCore::trusted_commit_stamp(self : HistorySidecarCore) -> Option[(Int64, Int64, Int64, Int64)] {
+  if self.closed || !is_real_file_path(self.db_path) || !self.file_identity_matches() {
+    return None
+  }
+  match self.db.file_stamp_bound() {
+    Some(s) => Some(s)
+    None => {
+      // A freshly opened WAL-mode DB with an empty/absent `-wal` has `szPage == 0` in `-shm`
+      // until the first write tx, so `file_stamp_bound()` returns `None`. Bind an empty-WAL
+      // mode-3 stamp (disjoint from C modes 1 and 2) to `(file_id, empty_wal, size, mtime_ns, ctime)`.
+      if !history_wal_absent_or_empty(self.db_path) {
+        return None
+      }
+      let (live_fid, db_sz, db_mt) = match sql_db::file_stat_of(self.db_path) {
+        Some(s) if s.0 == self.file_id => s
+        _ => return None
+      }
+      let _ = live_fid
+      let (ct_ms, ct_ns) = match history_file_ctime_of(self.db_path) {
+        Ok(c) => c
+        Err(_) => return None
+      }
+      let w0 = (3L << 32) | (ct_ns.to_int64() & 0xFFFFFFFFL)
+      Some((w0, db_sz, db_mt, ct_ms))
+    }
+  }
+}
+
+fn HistorySidecarCore::record_trusted_commit_if_stable(
+  self : HistorySidecarCore,
+  pre_dv_opt : Option[Int64],
+  cgen : Int64,
+  crc : String,
+) -> Unit {
+  if self.closed || self.is_suspect() || !self.file_identity_matches() {
+    return
+  }
+  let pre_st = match self.trusted_commit_stamp() {
+    Some(s) => s
+    None => return
+  }
+  let check_live = fn() -> Result[Bool, String] {
+    match pre_dv_opt {
+      Some(expected_dv) => {
+        let dv = match self.db.data_version() { Ok(v) => v; Err(e) => return Err(e.message) }
+        if dv != expected_dv {
+          return Ok(false)
+        }
+      }
+      None => ()
+    }
+    let raw_meta = meta_get_all(self.db)?
+    let meta = parse_history_meta(raw_meta)?
+    let live_crc = compute_history_meta_crc(meta).to_string()
+    Ok(meta.commit_gen == cgen && live_crc == crc)
+  }
+  let ok = if self.db.autocommit() {
+    match self.db.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, check_live) {
+      Ok(b) => b
+      Err(_) => false
+    }
+  } else {
+    match check_live() {
+      Ok(b) => b
+      Err(_) => false
+    }
+  }
+  if ok && self.file_identity_matches() && self.trusted_commit_stamp() == Some(pre_st) {
+    history_record_trusted_commit(self.file_id, cgen, crc, pre_st)
+  }
 }
 
 fn HistorySidecarCore::record_verified_vals(
@@ -1071,6 +1540,9 @@ fn HistorySidecarCore::check_usable(self : HistorySidecarCore) -> Result[Unit, S
   }
   if self.is_suspect() {
     return Err("sidecar_corrupt")
+  }
+  if is_real_file_path(self.db_path) && self.file_id != "" && sql_db::file_id_of(self.db_path) != Some(self.file_id) {
+    return Err("sidecar_file_replaced")
   }
   match check_db_clean_guard(self.db, "sidecar_in_tx", "sidecar_active_cursor", "sidecar_handle_exposed") {
     Some(r) => Err(r)
@@ -1149,6 +1621,12 @@ fn history_verify_integrity_inner(
     Err("format_version_changed") => return Ok(HistoryVerifyOutcome::Incompatible("format_version_changed"))
     Err("parser_tag_changed") => return Ok(HistoryVerifyOutcome::Incompatible("parser_tag_changed"))
     Err(r) => return Ok(HistoryVerifyOutcome::Corrupt(r))
+  }
+  if check_cancel() { return Err("cancelled") }
+  match history_check_schema_exact_objects(db) {
+    Ok(true) => ()
+    Ok(false) | Err("foreign_database") => return Ok(HistoryVerifyOutcome::Corrupt("corrupt_schema"))
+    Err(e) => return classify_sql_err(e)
   }
   if check_cancel() { return Err("cancelled") }
   // Full `PRAGMA integrity_check` verifies all table B-trees and every secondary/partial index
@@ -1302,8 +1780,8 @@ fn history_verify_integrity_inner(
         p_bad = true
         return false
       }
-      match posting_verify_crc(g, ch, cur.blob(2)) {
-        Ok((_, crc)) => {
+      match history_posting_verify_full(g, ch, cur.blob(2)) {
+        Ok(crc) => {
           p_cnt = p_cnt + 1L
           p_xor = p_xor ^ posting_row_hash64(g, ch, crc)
           true
@@ -1337,7 +1815,7 @@ fn history_verify_integrity_inner(
       if ap_bad { return false }
       let g = match read_history_gram(cur, 0) { Some(v) => v; None => { ap_bad = true; return false } }
       let bid = match cur.strict_i64(1) { Some(v) => v; None => { ap_bad = true; return false } }
-      let ch = bid >> SIDECAR_CHUNK_SHIFT
+      let ch = bid >> HISTORY_CHUNK_SHIFT
       if bid < 1L || bid >= meta.next_bid || ch <= meta.sealed_max_chunk || ch > HISTORY_SIDECAR_MAX_CHUNK {
         ap_bad = true
         return false
@@ -1371,10 +1849,17 @@ fn HistorySidecarCore::verify_and_record_in_snapshot_outcome(
   is_cancelled~ : Option[() -> Bool] = None,
 ) -> Result[HistoryVerifyOutcome, String] {
   self.check_usable()?;
+  let is_real = is_real_file_path(self.db_path)
+  let pre_st = if is_real { self.trusted_commit_stamp() } else { None }
+  let mut post_st : Option[(Int64, Int64, Int64, Int64)] = None
   let res = self.db.read_snapshot_err(
     fn(e : sql_db::SqlError) -> String { e.message },
     fn() -> Result[HistoryVerifyOutcome, String] {
-      history_verify_integrity_inner(self.db, is_cancelled=is_cancelled)
+      let out = history_verify_integrity_inner(self.db, is_cancelled=is_cancelled)?
+      if out is HistoryVerifyOutcome::Verified(_, _, _, _, _) && is_real && self.file_identity_matches() {
+        post_st = self.trusted_commit_stamp()
+      }
+      Ok(out)
     },
   )
   match res {
@@ -1382,7 +1867,13 @@ fn HistorySidecarCore::verify_and_record_in_snapshot_outcome(
       self.initialized = true
       self.clear_suspect()
       self.record_verified_vals(dv, tc, cgen, crc)
-      history_record_trusted_commit(self.file_id, cgen, crc)
+      match (pre_st, post_st) {
+        (Some(s1), Some(s2)) if s1 == s2 && self.file_identity_matches() => {
+          history_record_trusted_commit(self.file_id, cgen, crc, s1)
+        }
+        (None, Some(_)) => self.record_trusted_commit_if_stable(Some(dv), cgen, crc)
+        _ => ()
+      }
       Ok(HistoryVerifyOutcome::Verified(dv, tc, cgen, crc, ready))
     }
     Ok(HistoryVerifyOutcome::Incompatible(r)) => Ok(HistoryVerifyOutcome::Incompatible(r))
@@ -1455,77 +1946,131 @@ fn HistorySidecarCore::run_verified_read[T](
   allow_full_verify~ : Bool = true,
   wall_ms~ : Int64 = 0L,
 ) -> Result[T, String] {
-  self.check_usable()?;
-  match history_check_stop(now_ms, deadline_ms, is_cancelled) {
-    Some(r) => return Err(r)
-    None => ()
-  }
-  let snap_res = self.read_snapshot_with_budget(
-    now_ms, deadline_ms,
-    fn() -> Result[T, String] {
-      match history_check_stop(now_ms, deadline_ms, is_cancelled) {
-        Some(r) => return Err(r)
-        None => ()
-      }
-      let dv = match self.db.data_version() {
-        Ok(v) => v
-        Err(e) => return Err(if history_is_sqlite_corrupt_msg(e.message) { "corrupt_sqlite:" + e.message } else { "sidecar_error:" + e.message })
-      }
-      let tc = self.db.total_changes()
-      let raw_meta = match meta_get_all(self.db) {
-        Ok(m) => m
-        Err(e) => return Err(if history_is_sqlite_corrupt_msg(e) { "corrupt_sqlite:" + e } else { "sidecar_error:" + e })
-      }
-      let meta = parse_history_meta(raw_meta)?
-      let crc = compute_history_meta_crc(meta).to_string()
-      if self.verified_dv >= 0L &&
-      dv == self.verified_dv &&
-      tc == self.verified_tc &&
-      meta.commit_gen == self.verified_commit_gen &&
-      crc == self.verified_meta_crc {
-        return f(meta)
-      }
-      if self.verified_dv < 0L || (meta.commit_gen == self.verified_commit_gen && crc == self.verified_meta_crc) {
-        // Benign `write_seal()` / `wal_checkpoint_truncate()` (or first open of a sealed DB)
-        // validates `.seal` inside this held snapshot before falling back to full scan.
-        if self.seal_matches_in_held_snapshot(meta, crc, wall_ms) {
+  let is_real = is_real_file_path(self.db_path)
+  let mut snap_try = 0
+  while snap_try < 3 {
+    self.check_usable()?;
+    match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+      Some(r) => return Err(r)
+      None => ()
+    }
+    let pre_st = if is_real { self.trusted_commit_stamp() } else { None }
+    let mut retry_stamp_race = false
+    let mut bridge_trusted : Option[(Int64, Int64, String)] = None
+    let snap_res = self.read_snapshot_with_budget(
+      now_ms, deadline_ms,
+      fn() -> Result[T, String] {
+        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+          Some(r) => return Err(r)
+          None => ()
+        }
+        let dv = match self.db.data_version() {
+          Ok(v) => v
+          Err(e) => return Err(if history_is_sqlite_corrupt_msg(e.message) { "corrupt_sqlite:" + e.message } else { "sidecar_error:" + e.message })
+        }
+        let tc = self.db.total_changes()
+        let raw_meta = match meta_get_all(self.db) {
+          Ok(m) => m
+          Err(e) => return Err(if history_is_sqlite_corrupt_msg(e) { "corrupt_sqlite:" + e } else { "sidecar_error:" + e })
+        }
+        let meta = parse_history_meta(raw_meta)?
+        let crc = compute_history_meta_crc(meta).to_string()
+        if self.verified_dv >= 0L &&
+        dv == self.verified_dv &&
+        tc == self.verified_tc &&
+        meta.commit_gen == self.verified_commit_gen &&
+        crc == self.verified_meta_crc {
+          return f(meta)
+        }
+        if self.verified_dv < 0L || (meta.commit_gen == self.verified_commit_gen && crc == self.verified_meta_crc) {
+          // Benign `write_seal()` / `wal_checkpoint_truncate()` (or first open of a sealed DB)
+          // validates `.seal` inside this held snapshot before falling back to full scan.
+          if self.seal_matches_in_held_snapshot(meta, crc, wall_ms) {
+            self.initialized = true
+            self.record_verified_vals(dv, tc, meta.commit_gen, crc)
+            if is_real && self.file_identity_matches() {
+              match (pre_st, self.trusted_commit_stamp()) {
+                (Some(s1), Some(s2)) if s1 == s2 => {
+                  history_record_trusted_commit(self.file_id, meta.commit_gen, crc, s1)
+                }
+                (None, Some(_)) => bridge_trusted = Some((dv, meta.commit_gen, crc))
+                _ => ()
+              }
+            }
+            return f(meta)
+          }
+        }
+        if is_real && !self.file_identity_matches() {
+          return Err("sidecar_file_replaced")
+        }
+        let post_st = if is_real { self.trusted_commit_stamp() } else { None }
+        let gen_ok = self.verified_dv < 0L ||
+        meta.commit_gen > self.verified_commit_gen ||
+        (meta.commit_gen == self.verified_commit_gen && crc == self.verified_meta_crc)
+        let id_ok = !self.is_suspect() && self.file_identity_matches()
+        let trusted_ok = id_ok &&
+        gen_ok &&
+        match (pre_st, post_st) {
+          (Some(s1), Some(s2)) => s1 == s2 && history_is_trusted_commit(self.file_id, meta.commit_gen, crc, s1)
+          _ => false
+        }
+        if trusted_ok {
           self.initialized = true
           self.record_verified_vals(dv, tc, meta.commit_gen, crc)
           return f(meta)
         }
-      }
-      if !self.is_suspect() &&
-      (self.verified_dv < 0L || meta.commit_gen > self.verified_commit_gen) &&
-      history_is_trusted_commit(self.file_id, meta.commit_gen, crc) {
-        self.initialized = true
-        self.record_verified_vals(dv, tc, meta.commit_gen, crc)
-        return f(meta)
-      }
-      if !allow_full_verify {
-        return Err("not_verified")
-      }
-      match history_verify_integrity_inner(self.db, is_cancelled=is_cancelled)? {
-        HistoryVerifyOutcome::Verified(vdv, vtc, vcgen, vcrc, _) => {
-          self.initialized = true
-          self.clear_suspect()
-          self.record_verified_vals(vdv, vtc, vcgen, vcrc)
-          history_record_trusted_commit(self.file_id, vcgen, vcrc)
-          f(meta)
+        if !allow_full_verify {
+          if snap_try < 2 && id_ok && gen_ok {
+            match (pre_st, post_st) {
+              (Some(s1), Some(s2)) if s1 != s2 => {
+                retry_stamp_race = true
+              }
+              _ => ()
+            }
+          }
+          return Err("not_verified")
         }
-        HistoryVerifyOutcome::Incompatible(r) => Err(r)
-        HistoryVerifyOutcome::Corrupt(_) => Err("sidecar_corrupt")
+        match history_verify_integrity_inner(self.db, is_cancelled=is_cancelled)? {
+          HistoryVerifyOutcome::Verified(vdv, vtc, vcgen, vcrc, _) => {
+            let verify_post_st = if is_real && self.file_identity_matches() { self.trusted_commit_stamp() } else { None }
+            self.initialized = true
+            self.clear_suspect()
+            self.record_verified_vals(vdv, vtc, vcgen, vcrc)
+            match (pre_st, verify_post_st) {
+              (Some(s1), Some(s2)) if s1 == s2 && self.file_identity_matches() => {
+                history_record_trusted_commit(self.file_id, vcgen, vcrc, s1)
+              }
+              (None, Some(_)) => bridge_trusted = Some((vdv, vcgen, vcrc))
+              _ => ()
+            }
+            f(meta)
+          }
+          HistoryVerifyOutcome::Incompatible(r) => Err(r)
+          HistoryVerifyOutcome::Corrupt(_) => Err("sidecar_corrupt")
+        }
+      },
+    )
+    if retry_stamp_race {
+      snap_try = snap_try + 1
+      continue
+    }
+    match snap_res {
+      Ok(v) => {
+        match bridge_trusted {
+          Some((bdv, bcgen, bcrc)) => self.record_trusted_commit_if_stable(Some(bdv), bcgen, bcrc)
+          None => ()
+        }
+        return Ok(v)
       }
-    },
-  )
-  match snap_res {
-    Ok(v) => Ok(v)
-    Err(r) => {
-      if history_is_corrupt_err(r) || history_is_sqlite_corrupt_msg(r) {
-        self.invalidate()
+      Err(r) => {
+        if history_is_corrupt_err(r) || history_is_sqlite_corrupt_msg(r) {
+          self.invalidate()
+        }
+        return Err(r)
       }
-      Err(r)
     }
   }
+  Err("not_verified")
 }
 
 fn HistorySidecarCore::meta_snapshot(self : HistorySidecarCore) -> Result[HistorySidecarMetaSnapshot, String] {
@@ -1548,43 +2093,170 @@ fn HistorySidecarCore::meta_snapshot(self : HistorySidecarCore) -> Result[Histor
   })
 }
 
-fn history_mtime_ns_is_stable(mtime_ns : Int64, wall_ms : Int64) -> Bool {
+pub fn history_mtime_ns_is_stable(mtime_ns : Int64, wall_ms : Int64) -> Bool {
   mtime_ns > 0L && wall_ms - (mtime_ns / 1000000L) >= PREFILTER_RACY_WINDOW_MS
 }
 
-/// Parses `.seal` strictly, returning `(file_size, mtime_ns, meta_crc)` when well-formed and bound to `cur_fid`.
-fn parse_history_seal_file(db_path : String, cur_fid : String) -> Option[(Int64, Int64, String)] {
-  if !is_real_file_path(db_path) || cur_fid == "" { return None }
+/// Checks whether a source transcript path satisfies the same `mtime + ctime` stability window
+/// used by `index_file` (returning `Ok(false)` when still inside the 2s racy window).
+pub fn history_file_time_is_stable(path : String, wall_ms : Int64) -> Result[Bool, String] {
+  let w = match host_shim::world() {
+    Some(x) => x
+    None => return Err("no_world")
+  }
+  let m = match fs::stat(w, path) {
+    Ok(x) => x
+    Err(e) => return Err(e.message)
+  }
+  if m.kind != fs::FileKind::File {
+    return Err("not_regular_file")
+  }
+  if m.ino == 0L || m.mtime_ms <= 0L {
+    return Err("invalid_file_stamp")
+  }
+  let stable = wall_ms - m.mtime_ms >= PREFILTER_RACY_WINDOW_MS &&
+  (m.ctime_ms <= 0L || wall_ms - m.ctime_ms >= PREFILTER_RACY_WINDOW_MS)
+  Ok(stable)
+}
+
+/// Pure file/stat check confirming a published history sidecar has a valid `.seal` bound to
+/// `cur_fid` AND matching an in-process verified seal record, is not suspect, and has an
+/// absent/empty WAL — with zero SQLite open (avoids `no_ckpt_on_close` poisoning `wal_dms_lost`).
+/// Cold starts and unfamiliar/tampered `.seal` files deliberately fall through to real verification.
+pub fn history_sidecar_seal_valid_for_file(db_path : String, cur_fid : String, wall_ms~ : Int64 = 0L) -> Bool {
+  let _ = wall_ms
+  if !is_real_file_path(db_path) || cur_fid == "" {
+    return false
+  }
+  if is_history_sidecar_suspect(db_path, cur_fid) || !history_wal_absent_or_empty(db_path) {
+    return false
+  }
+  let (expected_sz, expected_mt, s_crc) = match parse_history_seal_file(db_path, cur_fid) {
+    Some(v) => v
+    None => return false
+  }
+  if !history_is_inproc_seal(cur_fid, expected_sz, expected_mt, s_crc) {
+    return false
+  }
+  match sql_db::file_stat_of(db_path) {
+    Some((live_fid, live_sz, live_mt)) => live_fid == cur_fid && live_sz == expected_sz && live_mt == expected_mt
+    None => false
+  }
+}
+
+pub enum HistorySealOwner {
+  Missing
+  Owned(Int64, Int64, String)
+  SameFidCorrupt
+  Foreign
+}
+
+fn history_is_ascii_digits(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  for i in 0..<s.length() {
+    let cu = s.code_unit_at(i)
+    if cu < 48 || cu > 57 { return false }
+  }
+  true
+}
+
+fn history_parse_posix_file_id(s : String) -> Option[(String, String)] {
+  let parts : Array[String] = []
+  for p in s.split(":") {
+    parts.push(p)
+  }
+  if parts.length() != 3 || parts[0] != "file" {
+    return None
+  }
+  let dev = parts[1]
+  let ino = parts[2]
+  if !history_is_ascii_digits(dev) || !history_is_ascii_digits(ino) {
+    return None
+  }
+  let mut ino_nonzero = false
+  for i in 0..<ino.length() {
+    if ino.code_unit_at(i) != 48 { ino_nonzero = true; break }
+  }
+  if !ino_nonzero { return None }
+  Some((dev, ino))
+}
+
+fn history_file_id_same_ino_diff_dev(a : String, b : String) -> Bool {
+  match (history_parse_posix_file_id(a), history_parse_posix_file_id(b)) {
+    (Some((dev_a, ino_a)), Some((dev_b, ino_b))) => ino_a == ino_b && dev_a != dev_b
+    _ => false
+  }
+}
+
+/// Inspects `<db_path>.seal` strictly, rejecting duplicate `file_id=` (and other duplicate keys).
+/// Distinguishes `Missing`, valid `Owned(file_size, mtime_ns, meta_crc)`, `SameFidCorrupt`
+/// (same `file_id`, or same POSIX `ino` with drifted `dev`, safe to rewrite/unlink), and
+/// `Foreign` (explicit mismatch, duplicate `file_id`, or unreadable file -- never overwrite or unlink).
+pub fn inspect_history_seal_owner(db_path : String, expected_fid : String) -> HistorySealOwner {
+  if !is_real_file_path(db_path) || expected_fid == "" { return HistorySealOwner::Foreign }
   let seal_path = sidecar_seal_path_for_db(db_path)
+  if history_path_is_missing(seal_path) {
+    return HistorySealOwner::Missing
+  }
   let raw = match sql_db::read_small_file(seal_path, 512) {
     Some(s) => s
-    None => return None
+    None => return HistorySealOwner::Foreign
   }
   let mut ver = ""
+  let mut ver_n = 0
   let mut s_fid = ""
+  let mut fid_n = 0
   let mut s_size : Option[Int64] = None
+  let mut sz_n = 0
   let mut s_mtime : Option[Int64] = None
+  let mut mt_n = 0
   let mut s_crc = ""
+  let mut crc_n = 0
+  let mut bad_line = false
   for line in raw.split("\n") {
     let t = line.trim()
     if t == "" { continue }
     if t.starts_with("v=") {
+      ver_n = ver_n + 1
       ver = t.slice(2, t.length())
     } else if t.starts_with("file_id=") {
+      fid_n = fid_n + 1
       s_fid = t.slice(8, t.length())
     } else if t.starts_with("file_size=") {
+      sz_n = sz_n + 1
       s_size = parse_seal_u64_line(t.slice(10, t.length()))
     } else if t.starts_with("mtime_ns=") {
+      mt_n = mt_n + 1
       s_mtime = parse_seal_u64_line(t.slice(9, t.length()))
     } else if t.starts_with("meta_crc=") {
+      crc_n = crc_n + 1
       s_crc = t.slice(9, t.length())
     } else {
-      return None
+      bad_line = true
     }
   }
-  if ver != "1" || s_fid == "" || s_fid != cur_fid || s_crc == "" { return None }
+  if fid_n != 1 || s_fid == "" {
+    return HistorySealOwner::Foreign
+  }
+  if s_fid != expected_fid {
+    if history_file_id_same_ino_diff_dev(s_fid, expected_fid) {
+      return HistorySealOwner::SameFidCorrupt
+    }
+    return HistorySealOwner::Foreign
+  }
+  if bad_line || ver_n != 1 || ver != "1" || sz_n != 1 || mt_n != 1 || crc_n != 1 || s_crc == "" {
+    return HistorySealOwner::SameFidCorrupt
+  }
   match (s_size, s_mtime) {
-    (Some(sz), Some(mt)) if sz >= 0L && mt > 0L => Some((sz, mt, s_crc))
+    (Some(sz), Some(mt)) if sz >= 0L && mt > 0L => HistorySealOwner::Owned(sz, mt, s_crc)
+    _ => HistorySealOwner::SameFidCorrupt
+  }
+}
+
+/// Parses `.seal` strictly, returning `(file_size, mtime_ns, meta_crc)` when well-formed and bound to `cur_fid`.
+fn parse_history_seal_file(db_path : String, cur_fid : String) -> Option[(Int64, Int64, String)] {
+  match inspect_history_seal_owner(db_path, cur_fid) {
+    HistorySealOwner::Owned(sz, mt, crc) => Some((sz, mt, crc))
     _ => None
   }
 }
@@ -1614,8 +2286,8 @@ fn HistorySidecarCore::seal_matches_in_held_snapshot(
     Some((live_fid, live_sz, live_mt)) if live_fid == self.file_id && live_sz == expected_sz && live_mt == expected_mt => ()
     _ => return false
   }
-  match history_check_schema_ownership(self.db) {
-    Ok((false, true, _)) => ()
+  match history_check_schema_exact_objects(self.db) {
+    Ok(true) => ()
     _ => return false
   }
   let post_fresh_ok = history_mtime_ns_is_stable(expected_mt, eff_wall) ||
@@ -1624,7 +2296,10 @@ fn HistorySidecarCore::seal_matches_in_held_snapshot(
     return false
   }
   match sql_db::file_stat_of(self.db_path) {
-    Some((post_fid, post_sz, post_mt)) if post_fid == self.file_id && post_sz == expected_sz && post_mt == expected_mt => true
+    Some((post_fid, post_sz, post_mt)) if post_fid == self.file_id && post_sz == expected_sz && post_mt == expected_mt => {
+      history_record_inproc_seal(self.file_id, expected_sz, expected_mt, s_crc)
+      true
+    }
     _ => false
   }
 }
@@ -1646,6 +2321,8 @@ fn HistorySidecarCore::try_verify_seal_in_snapshot(self : HistorySidecarCore, wa
     Some((live_fid, live_sz, live_mt)) if live_fid == self.file_id && live_sz == expected_sz && live_mt == expected_mt => ()
     _ => return false
   }
+  let pre_st = self.trusted_commit_stamp()
+  let mut post_st : Option[(Int64, Int64, Int64, Int64)] = None
   let cap = self.db.read_snapshot_err(
     fn(e : sql_db::SqlError) -> String { e.message },
     fn() -> Result[Option[(Int64, Int64, Int64, String)], String] {
@@ -1660,6 +2337,9 @@ fn HistorySidecarCore::try_verify_seal_in_snapshot(self : HistorySidecarCore, wa
       if crc != s_crc || !self.seal_matches_in_held_snapshot(meta, crc, eff_wall) {
         return Ok(None)
       }
+      if self.file_identity_matches() {
+        post_st = self.trusted_commit_stamp()
+      }
       Ok(Some((dv, tc, meta.commit_gen, crc)))
     },
   )
@@ -1667,6 +2347,13 @@ fn HistorySidecarCore::try_verify_seal_in_snapshot(self : HistorySidecarCore, wa
     Ok(Some((dv, tc, cgen, crc))) => {
       self.initialized = true
       self.record_verified_vals(dv, tc, cgen, crc)
+      match (pre_st, post_st) {
+        (Some(s1), Some(s2)) if s1 == s2 && self.file_identity_matches() => {
+          history_record_trusted_commit(self.file_id, cgen, crc, s1)
+        }
+        (None, Some(_)) => self.record_trusted_commit_if_stable(Some(dv), cgen, crc)
+        _ => ()
+      }
       true
     }
     _ => false
@@ -1696,8 +2383,8 @@ pub fn try_verify_history_sidecar_seal(db_path : String, cur_fid : String, wall_
       match r.read_snapshot_err(
         fn(e : sql_db::SqlError) -> String { e.message },
         fn() -> Result[Bool, String] {
-          match history_check_schema_ownership(r) {
-            Ok((false, true, _)) => ()
+          match history_check_schema_exact_objects(r) {
+            Ok(true) => ()
             _ => return Ok(false)
           }
           match meta_get_all(r) {
@@ -1730,6 +2417,415 @@ pub fn try_verify_history_sidecar_seal(db_path : String, cur_fid : String, wall_
   ok
 }
 
+pub struct HistoryProbeSnapshot {
+  pub owned : Bool
+  pub wal_present : Bool
+  pub wal_fid : Option[String]
+  pub wal_size : Int64
+  pub wal_mtime_ns : Int64
+  pub wal_ctime_ms : Int64
+  pub wal_ctime_nsec : Int
+  pub shm_fid : Option[String]
+  pub db_size : Int64
+  pub db_mtime_ns : Int64
+  pub db_ctime_ms : Int64
+  pub db_ctime_nsec : Int
+  pub db_stamp : Option[(Int64, Int64, Int64, Int64)]
+}
+
+/// Reads `(ctime_ms, ctime_nsec)` of a regular non-symlink file via `fs::lstat`.
+pub fn history_file_ctime_of(path : String) -> Result[(Int64, Int), String] {
+  let w = match host_shim::world() {
+    Some(x) => x
+    None => return Err("no_world")
+  }
+  let m = match fs::lstat(w, path) {
+    Ok(x) => x
+    Err(e) => return Err(e.message)
+  }
+  if m.kind != fs::FileKind::File {
+    return Err("not_regular_file")
+  }
+  Ok((m.ctime_ms, m.ctime_nsec))
+}
+
+fn history_stat_side_wal(wal_p : String) -> Result[(Bool, Option[String], Int64, Int64, Int64, Int), String] {
+  if history_path_is_missing(wal_p) {
+    return Ok((false, None, 0L, 0L, 0L, 0))
+  }
+  history_check_path_not_symlink(wal_p, false)?;
+  let (cm, cn) = history_file_ctime_of(wal_p)?;
+  match sql_db::file_stat_of(wal_p) {
+    Some(s) if s.0 != "" => Ok((true, Some(s.0), s.1, s.2, cm, cn))
+    _ => Err("wal_stat_failed")
+  }
+}
+
+fn history_stat_side_shm(shm_p : String) -> Result[Option[String], String] {
+  if history_path_is_missing(shm_p) {
+    return Ok(None)
+  }
+  history_check_path_not_symlink(shm_p, false)?;
+  match sql_db::file_id_of(shm_p) {
+    Some(id) if id != "" => Ok(Some(id))
+    _ => Err("shm_stat_failed")
+  }
+}
+
+fn history_wal_meta_eq(
+  a : (Bool, Option[String], Int64, Int64, Int64, Int),
+  b : (Bool, Option[String], Int64, Int64, Int64, Int),
+) -> Bool {
+  a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3 && a.4 == b.4 && a.5 == b.5
+}
+
+fn history_wal_meta_core_eq(
+  a : (Bool, Option[String], Int64, Int64, Int64, Int),
+  b : (Bool, Option[String], Int64, Int64, Int64, Int),
+) -> Bool {
+  a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3
+}
+
+/// Probes an existing regular non-symlink database in `query_only + no_ckpt_on_close` mode
+/// and binds the schema ownership check atomically to the DB/WAL/SHM metadata (including WAL
+/// `ctime`) and handle-bound 256-bit stamp inside the read snapshot, during `before_close`,
+/// and again before `db.close()`. Never checkpoints WAL or modifies the file.
+pub fn probe_history_sidecar_ownership_snapshot(
+  path : String,
+  wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS,
+  allow_v1~ : Bool = false,
+  on_schema_checked~ : Option[() -> Unit] = None,
+  before_close~ : Option[(HistoryProbeSnapshot) -> Bool] = None,
+) -> Result[HistoryProbeSnapshot, String] {
+  if is_uri_path(path) {
+    return Err("uri_path_unsupported")
+  }
+  history_check_path_not_symlink(path, false)?;
+  let pre_db = match sql_db::file_stat_of(path) {
+    Some(s) if s.0 != "" => s
+    _ => return Ok(HistoryProbeSnapshot::{
+      owned: false,
+      wal_present: false,
+      wal_fid: None,
+      wal_size: 0L,
+      wal_mtime_ns: 0L,
+      wal_ctime_ms: 0L,
+      wal_ctime_nsec: 0,
+      shm_fid: None,
+      db_size: 0L,
+      db_mtime_ns: 0L,
+      db_ctime_ms: 0L,
+      db_ctime_nsec: 0,
+      db_stamp: None,
+    })
+  }
+  let pre_db_ctime = history_file_ctime_of(path)?
+  let wal_p = path + "-wal"
+  let shm_p = path + "-shm"
+  let pre_wal = history_stat_side_wal(wal_p)?
+  let db = match sql_db::Db::attach_isolated(path, wait_ms) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  if !db.set_no_ckpt_on_close(true) {
+    let _ = db.close()
+    return Err("set_no_ckpt_failed")
+  }
+  match db.set_query_only(true) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = db.close()
+      return Err(e.message)
+    }
+  }
+  if db.opened_file_id() != Some(pre_db.0) || sql_db::file_id_of(path) != Some(pre_db.0) {
+    let _ = db.close()
+    return Err("sidecar_file_replaced")
+  }
+  // Read-only warmup so a cold WAL without `-shm` recovers and maps `-shm` before `stamp_before`.
+  let _ = db.schema_is_empty()
+  if db.opened_file_id() != Some(pre_db.0) {
+    let _ = db.close()
+    return Err("sidecar_file_replaced")
+  }
+  let warm_wal = match history_stat_side_wal(wal_p) {
+    Ok(w) => w
+    Err(e) => {
+      let _ = db.close()
+      return Err(e)
+    }
+  }
+  let warm_db = sql_db::file_stat_of(path)
+  let warm_db_ct = history_file_ctime_of(path)
+  if (pre_wal.0 && !history_wal_meta_core_eq(pre_wal, warm_wal)) ||
+  match warm_db {
+    Some(d) => d.0 != pre_db.0 || d.1 != pre_db.1 || d.2 != pre_db.2
+    None => true
+  } ||
+  match warm_db_ct {
+    Ok(c) => c != pre_db_ctime
+    Err(_) => true
+  } {
+    let _ = db.close()
+    return Err("sidecar_wal_changed")
+  }
+  let mut snap_wal = (false, None, 0L, 0L, 0L, 0)
+  let mut snap_shm : Option[String] = None
+  let mut snap_stamp : Option[(Int64, Int64, Int64, Int64)] = None
+  let res = db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Bool, String] {
+      let stamp_before = db.file_stamp_bound()
+      let wal_before = history_stat_side_wal(wal_p)?
+      if (pre_wal.0 && !history_wal_meta_core_eq(pre_wal, wal_before)) ||
+      (warm_wal.0 && !history_wal_meta_eq(warm_wal, wal_before)) {
+        return Err("sidecar_wal_changed")
+      }
+      let owned_res = history_check_complete_schema(db, allow_v1=allow_v1)
+      match on_schema_checked {
+        Some(f) => f()
+        None => ()
+      }
+      let stamp_after = db.file_stamp_bound()
+      let wal_after = history_stat_side_wal(wal_p)?
+      let shm_after = history_stat_side_shm(shm_p)?
+      let db_after = match sql_db::file_stat_of(path) {
+        Some(s) if s.0 != "" => s
+        _ => return Err("sidecar_wal_changed")
+      }
+      let db_ct_after = match history_file_ctime_of(path) {
+        Ok(c) => c
+        Err(_) => return Err("sidecar_wal_changed")
+      }
+      if (pre_wal.0 && !history_wal_meta_core_eq(pre_wal, wal_after)) ||
+      (warm_wal.0 && !history_wal_meta_eq(warm_wal, wal_after)) ||
+      !history_wal_meta_eq(wal_before, wal_after) ||
+      db_after.0 != pre_db.0 ||
+      db_after.1 != pre_db.1 ||
+      db_after.2 != pre_db.2 ||
+      db_ct_after != pre_db_ctime {
+        return Err("sidecar_wal_changed")
+      }
+      match stamp_before {
+        Some(sb) => if stamp_after != Some(sb) {
+          return Err("sidecar_wal_changed")
+        }
+        // A `-wal` shorter than SQLite's 32-byte WAL header cannot hold any frame; larger files without a stamp fail closed.
+        None => if stamp_after.is_some() || wal_after.2 >= 32L {
+          return Err("sidecar_wal_changed")
+        }
+      }
+      snap_wal = wal_after
+      snap_shm = shm_after
+      snap_stamp = stamp_after
+      owned_res
+    },
+  )
+  let verify_live = fn() -> Bool {
+    let post_stamp = db.file_stamp_bound()
+    let post_wal = history_stat_side_wal(wal_p)
+    let post_shm = history_stat_side_shm(shm_p)
+    let post_db = sql_db::file_stat_of(path)
+    let post_db_ct = history_file_ctime_of(path)
+    let ok_wal = match post_wal {
+      Ok(w) => history_wal_meta_eq(w, snap_wal)
+      Err(_) => false
+    }
+    let ok_shm = match post_shm {
+      Ok(s) => s == snap_shm
+      Err(_) => false
+    }
+    let ok_db = match post_db {
+      Some(d) => d.0 == pre_db.0 && d.1 == pre_db.1 && d.2 == pre_db.2
+      None => false
+    }
+    let ok_db_ct = match post_db_ct {
+      Ok(c) => c == pre_db_ctime
+      Err(_) => false
+    }
+    post_stamp == snap_stamp && ok_wal && ok_shm && ok_db && ok_db_ct
+  }
+  let mut side_err : Option[String] = None
+  let mut snap_out : Option[HistoryProbeSnapshot] = None
+  match res {
+    Ok(b) => {
+      if !verify_live() {
+        side_err = Some("sidecar_wal_changed")
+      } else {
+        let snap = HistoryProbeSnapshot::{
+          owned: b,
+          wal_present: snap_wal.0,
+          wal_fid: snap_wal.1,
+          wal_size: snap_wal.2,
+          wal_mtime_ns: snap_wal.3,
+          wal_ctime_ms: snap_wal.4,
+          wal_ctime_nsec: snap_wal.5,
+          shm_fid: snap_shm,
+          db_size: pre_db.1,
+          db_mtime_ns: pre_db.2,
+          db_ctime_ms: pre_db_ctime.0,
+          db_ctime_nsec: pre_db_ctime.1,
+          db_stamp: snap_stamp,
+        }
+        snap_out = Some(snap)
+        match before_close {
+          Some(cb) => if !cb(snap) {
+            side_err = Some("sidecar_probe_rejected")
+          } else if !verify_live() {
+            side_err = Some("sidecar_wal_changed")
+          }
+          None => ()
+        }
+      }
+    }
+    Err("foreign_database") => {
+      if !verify_live() {
+        side_err = Some("sidecar_wal_changed")
+      } else {
+        let snap = HistoryProbeSnapshot::{
+          owned: false,
+          wal_present: snap_wal.0,
+          wal_fid: snap_wal.1,
+          wal_size: snap_wal.2,
+          wal_mtime_ns: snap_wal.3,
+          wal_ctime_ms: snap_wal.4,
+          wal_ctime_nsec: snap_wal.5,
+          shm_fid: snap_shm,
+          db_size: pre_db.1,
+          db_mtime_ns: pre_db.2,
+          db_ctime_ms: pre_db_ctime.0,
+          db_ctime_nsec: pre_db_ctime.1,
+          db_stamp: snap_stamp,
+        }
+        snap_out = Some(snap)
+        match before_close {
+          Some(cb) => if !cb(snap) {
+            side_err = Some("sidecar_probe_rejected")
+          } else if !verify_live() {
+            side_err = Some("sidecar_wal_changed")
+          }
+          None => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  let _ = db.close()
+  match side_err {
+    Some(e) => return Err(e)
+    None => ()
+  }
+  match (snap_out, res) {
+    (Some(snap), _) => Ok(snap)
+    (None, Err(e)) => Err(e)
+    (None, Ok(_)) => Err("sidecar_wal_changed")
+  }
+}
+
+/// Thin wrapper over `probe_history_sidecar_ownership_snapshot`.
+pub fn probe_history_sidecar_ownership(
+  path : String,
+  wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS,
+  allow_v1~ : Bool = false,
+) -> Result[Bool, String] {
+  match probe_history_sidecar_ownership_snapshot(path, wait_ms=wait_ms, allow_v1=allow_v1) {
+    Ok(snap) => Ok(snap.owned)
+    Err(e) => Err(e)
+  }
+}
+
+fn history_is_busy_msg(msg : String) -> Bool {
+  msg.contains("SQLITE_BUSY") ||
+  msg.contains("database is locked") ||
+  msg.contains("database table is locked") ||
+  msg.contains("busy")
+}
+
+/// Probes an unpublished compaction candidate generation (`g > cur_g`) without
+/// checkpointing WAL or modifying the file. Returns `Ok(true)` only for a regular
+/// non-symlink file with no `.seal`, exact complete v2 schema, valid `meta_crc`, and
+/// matching `format_version` and `parser_tag`. Note that `meta.ready` flips `true` on
+/// the first committed file (`commit_history_blocks_batch_tx`), whereas `.seal` is
+/// only written when the full scan finishes (`keep_unpublished`), so `.seal` absence
+/// distinguishes an in-progress compaction gen from a rolled-back published gen.
+/// Only SQLite busy/locked errors return `Err(e)`.
+pub fn probe_history_sidecar_resumable(
+  path : String,
+  wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS,
+) -> Result[Bool, String] {
+  if is_uri_path(path) {
+    return Ok(false)
+  }
+  match history_check_path_not_symlink(path, false) {
+    Ok(()) => ()
+    Err(_) => return Ok(false)
+  }
+  let pre_fid = match sql_db::file_stat_of(path) {
+    Some(s) if s.0 != "" => s.0
+    _ => return Ok(false)
+  }
+  match inspect_history_seal_owner(path, pre_fid) {
+    HistorySealOwner::Missing => ()
+    _ => return Ok(false)
+  }
+  let db = match sql_db::Db::attach_isolated(path, wait_ms) {
+    Ok(d) => d
+    Err(e) => {
+      if e.code == 5 || e.code == 6 || history_is_busy_msg(e.message) {
+        return Err(e.message)
+      }
+      return Ok(false)
+    }
+  }
+  if !db.set_no_ckpt_on_close(true) {
+    let _ = db.close()
+    return Ok(false)
+  }
+  match db.set_query_only(true) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = db.close()
+      if e.code == 5 || e.code == 6 || history_is_busy_msg(e.message) {
+        return Err(e.message)
+      }
+      return Ok(false)
+    }
+  }
+  if db.opened_file_id() != Some(pre_fid) ||
+  sql_db::file_id_of(path) != Some(pre_fid) ||
+  !(inspect_history_seal_owner(path, pre_fid) is HistorySealOwner::Missing) {
+    let _ = db.close()
+    return Ok(false)
+  }
+  let res = db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String {
+      if e.code == 5 || e.code == 6 || history_is_busy_msg(e.message) {
+        "SQLITE_BUSY:" + e.message
+      } else {
+        e.message
+      }
+    },
+    fn() -> Result[Bool, String] {
+      match history_check_complete_schema(db, allow_v1=false)? {
+        true => ()
+        false => return Ok(false)
+      }
+      let raw = meta_get_all(db)?
+      let meta = parse_history_meta(raw)?
+      Ok(meta.format_version == HISTORY_SIDECAR_FORMAT_VERSION && meta.parser_tag == HISTORY_PARSER_TAG)
+    },
+  )
+  let still_match = db.opened_file_id() == Some(pre_fid) &&
+  sql_db::file_id_of(path) == Some(pre_fid) &&
+  inspect_history_seal_owner(path, pre_fid) is HistorySealOwner::Missing
+  let _ = db.close()
+  match res {
+    Ok(b) => Ok(b && still_match)
+    Err(e) if history_is_busy_msg(e) => Err(e)
+    Err(_) => Ok(false)
+  }
+}
+
 pub fn HistorySidecarWriter::open(
   path : String,
   main_db_path : String,
@@ -1759,67 +2855,23 @@ pub fn HistorySidecarWriter::open(
         if main_fid_opt == Some(pre_fid) {
           return Err("sidecar_same_as_main")
         }
-        // Probe existing file in read-only query_only mode (without checkpointing WAL on close)
-        // BEFORE deleting `.seal`, changing WAL, or marking suspect.
-        let probe = match sql_db::Db::attach_isolated(path, wait_ms) {
-          Ok(d) => d
-          Err(e) => return Err(e.message)
-        }
-        let _ = probe.set_no_ckpt_on_close(true)
-        match probe.set_query_only(true) {
-          Ok(_) => ()
-          Err(e) => {
-            let _ = probe.close()
-            return Err(e.message)
-          }
-        }
-        let pfid = match probe.opened_file_id() {
-          Some(id) if id != "" => id
-          _ => {
-            let _ = probe.close()
-            return Err("sidecar_file_id_missing")
-          }
-        }
-        if pfid != pre_fid || main_fid_opt == Some(pfid) {
-          let _ = probe.close()
-          return Err(if main_fid_opt == Some(pfid) { "sidecar_same_as_main" } else { "sidecar_file_replaced" })
-        }
-        // Check DDL ownership BEFORE suspect check so foreign DBs always return `foreign_database` cleanly
-        // and empty (truncated/recreated) DBs clear stale suspect flags for clean rebuild.
-        let wl = probe.read_snapshot_err(
-          fn(e : sql_db::SqlError) -> String { e.message },
-          fn() -> Result[(Bool, Bool, Bool), String] { history_check_schema_ownership(probe) },
-        )
-        let _ = probe.close()
-        match wl {
-          Err("foreign_database") => return Err("foreign_database")
-          Err(e) => return Err(e)
-          Ok((true, false, false)) => {
-            clear_sidecar_suspect(path)
-            history_clear_fid_suspect(pfid)
-            history_clear_trusted_commits(pfid)
-            history_clear_inproc_seal(pfid)
-          }
-          Ok((false, false, true)) => {
-            history_mark_fid_suspect(pfid)
-            if sql_db::file_id_of(path) == Some(pfid) {
-              mark_sidecar_suspect(path, pfid)
-            }
-            return Err("sidecar_corrupt")
-          }
-          Ok(_) => {
-            if is_sidecar_suspect(path, pfid) || history_is_fid_suspect(pfid) {
-              return Err("sidecar_corrupt")
-            }
-          }
-        }
       }
       None => ()
     }
   }
-  let db = match sql_db::Db::create_isolated(path, wait_ms) {
-    Ok(d) => d
-    Err(e) => return Err(e.message)
+  // Reopen existing real files directly via `attach_isolated` so neither `file_stamp_forget`
+  // nor a throwaway `no_ckpt_on_close` probe close poisons `wal_dms_lost`. DDL ownership is
+  // verified in `query_only` + `no_ckpt_on_close` mode before unlinking `.seal` or touching WAL.
+  let db = if is_real && pre_fid_opt.is_some() {
+    match sql_db::Db::attach_isolated(path, wait_ms) {
+      Ok(d) => d
+      Err(e) => return Err(e.message)
+    }
+  } else {
+    match sql_db::Db::create_isolated(path, wait_ms) {
+      Ok(d) => d
+      Err(e) => return Err(e.message)
+    }
   }
   if is_uri_path(db.path()) {
     let _ = db.close()
@@ -1827,7 +2879,10 @@ pub fn HistorySidecarWriter::open(
   }
   let mut opened_fid = ""
   if is_real {
-    let _ = db.set_no_ckpt_on_close(true)
+    if !db.set_no_ckpt_on_close(true) {
+      let _ = db.close()
+      return Err("set_no_ckpt_failed")
+    }
     opened_fid = match db.opened_file_id() {
       Some(id) if id != "" => id
       _ => {
@@ -1856,10 +2911,28 @@ pub fn HistorySidecarWriter::open(
     }
     let wl2 = db.read_snapshot_err(
       fn(e : sql_db::SqlError) -> String { e.message },
-      fn() -> Result[(Bool, Bool, Bool), String] { history_check_schema_ownership(db) },
+      fn() -> Result[Bool, String] {
+        match db.schema_is_empty() {
+          Ok(true) => Ok(true)
+          Ok(false) => history_check_complete_schema(db, allow_v1=false)
+          Err(e) => Err(e.message)
+        }
+      },
     )
     match wl2 {
-      Err("foreign_database") => {
+      Err("foreign_database") | Ok(false) => {
+        let partial_non_meta = match db.read_snapshot_err(
+          fn(e : sql_db::SqlError) -> String { e.message },
+          fn() -> Result[(Bool, Bool, Bool), String] { history_check_schema_ownership(db) },
+        ) {
+          Ok((false, false, true)) => true
+          _ => false
+        }
+        if partial_non_meta {
+          mark_history_sidecar_suspect(path, opened_fid)
+          let _ = db.close()
+          return Err("sidecar_corrupt")
+        }
         let _ = db.close()
         return Err("foreign_database")
       }
@@ -1867,22 +2940,19 @@ pub fn HistorySidecarWriter::open(
         let _ = db.close()
         return Err(e)
       }
-      Ok((true, false, false)) => {
-        clear_sidecar_suspect(path)
-        history_clear_fid_suspect(opened_fid)
-        history_clear_trusted_commits(opened_fid)
-        history_clear_inproc_seal(opened_fid)
-      }
-      Ok((false, false, true)) => {
-        history_mark_fid_suspect(opened_fid)
-        if sql_db::file_id_of(path) == Some(opened_fid) {
-          mark_sidecar_suspect(path, opened_fid)
-        }
-        let _ = db.close()
-        return Err("sidecar_corrupt")
-      }
-      Ok(_) => {
-        if is_sidecar_suspect(path, opened_fid) || history_is_fid_suspect(opened_fid) {
+      Ok(true) => {
+        let is_empty = db.read_snapshot_err(
+          fn(e : sql_db::SqlError) -> String { e.message },
+          fn() -> Result[Bool, String] {
+            match db.schema_is_empty() { Ok(b) => Ok(b); Err(e) => Err(e.message) }
+          },
+        ).unwrap_or(false)
+        if is_empty {
+          clear_sidecar_suspect(path)
+          history_clear_fid_suspect(opened_fid)
+          history_clear_trusted_commits(opened_fid)
+          history_clear_inproc_seal(opened_fid)
+        } else if is_sidecar_suspect(path, opened_fid) || history_is_fid_suspect(opened_fid) {
           let _ = db.close()
           return Err("sidecar_corrupt")
         }
@@ -1895,26 +2965,50 @@ pub fn HistorySidecarWriter::open(
         return Err(e.message)
       }
     }
-    let _ = db.set_no_ckpt_on_close(false)
+    if !db.set_no_ckpt_on_close(false) {
+      let _ = db.close()
+      return Err("set_no_ckpt_failed")
+    }
   }
   match apply_sidecar_pragmas(db, true) {
-    Ok(_) => Ok(HistorySidecarWriter::{
-      core: HistorySidecarCore::{
-        db,
-        db_path: path,
-        file_id: opened_fid,
-        closed: false,
-        suspect: false,
-        initialized: false,
-        seal_unlinked: false,
-        verified_dv: -1L,
-        verified_tc: -1L,
-        verified_commit_gen: -1L,
-        verified_meta_crc: "",
-        parser_tag: HISTORY_PARSER_TAG,
-      },
-      main_db_path,
-    })
+    Ok(_) => {
+      match db.set_cache_size_kib(HISTORY_WRITER_CACHE_KIB) {
+        Ok(_) => ()
+        Err(e) => {
+          let _ = db.close()
+          return Err(e.message)
+        }
+      }
+      match db.set_journal_size_limit(HISTORY_WRITER_JOURNAL_SIZE_LIMIT) {
+        Ok(_) => ()
+        Err(e) => {
+          let _ = db.close()
+          return Err(e.message)
+        }
+      }
+      Ok(HistorySidecarWriter::{
+        core: HistorySidecarCore::{
+          db,
+          db_path: path,
+          file_id: opened_fid,
+          closed: false,
+          suspect: false,
+          initialized: false,
+          seal_unlinked: false,
+          verified_dv: -1L,
+          verified_tc: -1L,
+          verified_commit_gen: -1L,
+          verified_meta_crc: "",
+          parser_tag: HISTORY_PARSER_TAG,
+        },
+        main_db_path,
+        sync_off: false,
+        used_sync_off: false,
+        in_session_staged_fids: Map::new(),
+        last_committed_while_growing: false,
+        last_delta_partial_cap: false,
+      })
+    }
     Err(e) => {
       let _ = db.close()
       Err(e)
@@ -1922,7 +3016,126 @@ pub fn HistorySidecarWriter::open(
   }
 }
 
+pub fn HistorySidecarWriter::file_id(self : HistorySidecarWriter) -> String {
+  self.core.file_id
+}
+
+pub fn HistorySidecarWriter::set_synchronous_off(self : HistorySidecarWriter) -> Result[Unit, String] {
+  self.core.check_usable()?;
+  match self.core.db.set_synchronous_off() {
+    Ok(_) => {
+      self.sync_off = true
+      self.used_sync_off = true
+      Ok(())
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn HistorySidecarWriter::set_synchronous_normal(self : HistorySidecarWriter) -> Result[Unit, String] {
+  self.core.check_usable()?;
+  match self.core.db.set_synchronous_normal() {
+    Ok(_) => {
+      self.sync_off = false
+      Ok(())
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn HistorySidecarWriter::is_sync_off(self : HistorySidecarWriter) -> Bool {
+  self.sync_off
+}
+
+pub fn HistorySidecarWriter::used_sync_off(self : HistorySidecarWriter) -> Bool {
+  self.used_sync_off
+}
+
+pub fn HistorySidecarWriter::has_in_session_staged(self : HistorySidecarWriter) -> Bool {
+  self.in_session_staged_fids.length() > 0
+}
+
+pub fn HistorySidecarWriter::last_committed_while_growing(self : HistorySidecarWriter) -> Bool {
+  self.last_committed_while_growing
+}
+
+pub fn HistorySidecarWriter::last_delta_partial_cap(self : HistorySidecarWriter) -> Bool {
+  self.last_delta_partial_cap
+}
+
+fn HistorySidecarWriter::cleanup_in_session_staged(
+  self : HistorySidecarWriter,
+  staged_fid : Int64,
+  expected_commit_gen : Int64,
+) -> Unit {
+  if staged_fid > 0L {
+    cleanup_staged_file_tx(self.core, staged_fid, expected_commit_gen)
+    let _ = self.in_session_staged_fids.remove(staged_fid)
+  }
+}
+
+fn classify_history_seal_checkpoint(rc : Int, log : Int, ckpt : Int, post_seal : Bool) -> Result[Unit, String] {
+  if rc == 0 && log >= 0 && ckpt >= 0 && log == ckpt {
+    return Ok(())
+  }
+  if rc == 0 && log < 0 && ckpt < 0 {
+    return Ok(())
+  }
+  if post_seal {
+    if rc == 5 || rc == 6 {
+      return Ok(())
+    }
+    if rc == 0 && ((log < 0) != (ckpt < 0)) {
+      return Err("post_seal_checkpoint_not_wal")
+    }
+    return Err("post_seal_checkpoint_failed:" + rc.to_string())
+  }
+  if rc == 5 || rc == 6 || (rc == 0 && log >= 0 && ckpt >= 0 && log != ckpt) {
+    return Err("seal_checkpoint_busy")
+  }
+  if rc == 0 && ((log < 0) != (ckpt < 0)) {
+    return Err("seal_checkpoint_not_wal")
+  }
+  Err("seal_checkpoint_failed:" + rc.to_string())
+}
+
+fn HistorySidecarWriter::record_verified_trusted_commit(self : HistorySidecarWriter) -> Unit {
+  if self.core.verified_dv >= 0L && self.core.verified_commit_gen >= 0L && self.core.verified_meta_crc != "" {
+    self.core.record_trusted_commit_if_stable(
+      Some(self.core.verified_dv),
+      self.core.verified_commit_gen,
+      self.core.verified_meta_crc,
+    )
+  }
+}
+
+pub fn HistorySidecarWriter::wal_checkpoint_truncate_checked(self : HistorySidecarWriter) -> Result[Unit, String] {
+  self.core.check_usable()?;
+  let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
+  let res = classify_history_seal_checkpoint(rc, log, ckpt, false)
+  match res {
+    Ok(()) | Err("seal_checkpoint_busy") => self.record_verified_trusted_commit()
+    Err(_) => ()
+  }
+  res
+}
+
+fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, sealed_any : Bool) -> Result[Unit, String] {
+  if !sealed_any || !self.sync_off {
+    return Ok(())
+  }
+  let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
+  let res = classify_history_seal_checkpoint(rc, log, ckpt, true)
+  if res.is_ok() {
+    self.record_verified_trusted_commit()
+  }
+  res
+}
+
 pub fn HistorySidecarWriter::close(self : HistorySidecarWriter) -> Unit {
+  self.in_session_staged_fids.clear()
+  self.last_committed_while_growing = false
+  self.last_delta_partial_cap = false
   self.core.close()
 }
 
@@ -1966,21 +3179,52 @@ pub fn HistorySidecarWriter::has_valid_seal(self : HistorySidecarWriter, wall_ms
   }
 }
 
-pub fn HistorySidecarWriter::write_seal(self : HistorySidecarWriter, wall_ms~ : Int64 = 0L) -> Result[Unit, String] {
+pub fn HistorySidecarWriter::write_seal(
+  self : HistorySidecarWriter,
+  wall_ms~ : Int64 = 0L,
+  force_sync_fsync~ : Bool = false,
+) -> Result[Unit, String] {
+  if !self.core.closed && is_real_file_path(self.core.db_path) && self.core.file_id != "" &&
+  sql_db::file_id_of(self.core.db_path) != Some(self.core.file_id) {
+    return Err("seal_file_changed")
+  }
   self.core.check_usable()?;
   if !is_real_file_path(self.core.db_path) || self.core.file_id == "" {
     return Err("seal_invalid_args")
   }
-  let (cp_busy, _, _) = self.core.db.wal_checkpoint_truncate()
-  if cp_busy != 0 {
-    return Err("seal_checkpoint_busy")
+  let need_sync_fsync = self.sync_off || self.used_sync_off || force_sync_fsync
+  if need_sync_fsync {
+    self.set_synchronous_normal()?;
+  }
+  // Ensure pager is attached to WAL before a single checkpoint+truncate pass.
+  let _ = self.core.db.schema_is_empty()
+  if sql_db::file_id_of(self.core.db_path) != Some(self.core.file_id) {
+    return Err("seal_file_changed")
+  }
+  match inspect_history_seal_owner(self.core.db_path, self.core.file_id) {
+    HistorySealOwner::Foreign => return Err("foreign_seal")
+    _ => ()
+  }
+  self.wal_checkpoint_truncate_checked()?;
+  if need_sync_fsync {
+    if sql_db::file_id_of(self.core.db_path) != Some(self.core.file_id) {
+      return Err("seal_file_changed")
+    }
+    if !self.core.db.sync_main() {
+      return Err("db_fsync_failed")
+    }
+    self.used_sync_off = false
+  }
+  if sql_db::file_id_of(self.core.db_path) != Some(self.core.file_id) {
+    return Err("seal_file_changed")
   }
   if !history_wal_absent_or_empty(self.core.db_path) {
     return Err("seal_wal_not_empty")
   }
   let pre_stat = match sql_db::file_stat_of(self.core.db_path) {
     Some(s) if s.0 == self.core.file_id => s
-    _ => return Err("seal_stat_mismatch")
+    Some(_) => return Err("seal_file_changed")
+    None => return Err("seal_stat_mismatch")
   }
   let mut fast_crc = ""
   let mut fast_ready = false
@@ -2026,6 +3270,9 @@ pub fn HistorySidecarWriter::write_seal(self : HistorySidecarWriter, wall_ms~ : 
     return Err("seal_not_ready")
   }
   let _ = wall_ms
+  if sql_db::file_id_of(self.core.db_path) != Some(self.core.file_id) {
+    return Err("seal_file_changed")
+  }
   if !history_wal_absent_or_empty(self.core.db_path) {
     return Err("seal_wal_not_empty")
   }
@@ -2033,15 +3280,29 @@ pub fn HistorySidecarWriter::write_seal(self : HistorySidecarWriter, wall_ms~ : 
     Some(s) if s.0 == pre_stat.0 && s.1 == pre_stat.1 && s.2 == pre_stat.2 => ()
     _ => return Err("seal_file_changed")
   }
+  match inspect_history_seal_owner(self.core.db_path, self.core.file_id) {
+    HistorySealOwner::Foreign => return Err("foreign_seal")
+    _ => ()
+  }
   write_sidecar_seal(self.core.db_path, self.core.file_id, crc)?;
   match sql_db::file_stat_of(self.core.db_path) {
     Some(s) if s.0 == pre_stat.0 && s.1 == pre_stat.1 && s.2 == pre_stat.2 && history_wal_absent_or_empty(self.core.db_path) => {
       self.core.seal_unlinked = false
       history_record_inproc_seal(self.core.file_id, pre_stat.1, pre_stat.2, crc)
+      if self.core.verified_dv >= 0L {
+        self.core.record_trusted_commit_if_stable(Some(self.core.verified_dv), self.core.verified_commit_gen, crc)
+      }
       Ok(())
     }
     _ => {
-      let _ = sql_db::unlink_file(sidecar_seal_path_for_db(self.core.db_path))
+      if sql_db::file_id_of(self.core.db_path) == Some(self.core.file_id) {
+        match inspect_history_seal_owner(self.core.db_path, self.core.file_id) {
+          HistorySealOwner::Owned(_, _, _) | HistorySealOwner::SameFidCorrupt => {
+            let _ = sql_db::unlink_file(sidecar_seal_path_for_db(self.core.db_path))
+          }
+          HistorySealOwner::Missing | HistorySealOwner::Foreign => ()
+        }
+      }
       history_clear_inproc_seal(self.core.file_id)
       Err("seal_file_changed")
     }
@@ -2348,16 +3609,39 @@ fn db_get_live_file_rec_by_path(db : sql_db::Db, path : String) -> Result[Option
   }
 }
 
-fn meta_matches_exact_file(m : fs::Metadata, rec : HistorySidecarFileRec) -> Bool {
+fn db_get_latest_staged_file_rec_by_path(db : sql_db::Db, path : String) -> Result[Option[HistorySidecarFileRec], String] {
+  let mut out : Option[HistorySidecarFileRec] = None
+  let mut bad = false
+  match db.each_row_args(
+    "SELECT fid, path, runtime, is_zst, dev, ino, indexed_size, observed_size, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, head_crc, tail_crc, prefix_crc, total_entries, end_read_state, trust_level, status, commit_gen, updated_at FROM files WHERE path = ?1 AND status = 1 ORDER BY fid DESC LIMIT 1",
+    [sql_db::SqlArg::Str(path)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      if out.is_none() && !bad {
+        match read_file_rec_cursor(cur) {
+          Some(r) if r.status == 1 => out = Some(r)
+          _ => bad = true
+        }
+      }
+    },
+  ) {
+    Ok(_) => if bad { Err("corrupt_file_row") } else { Ok(out) }
+    Err(e) => Err(e.message)
+  }
+}
+
+fn meta_matches_exact_file_ignore_dev(m : fs::Metadata, rec : HistorySidecarFileRec) -> Bool {
   m.kind == fs::FileKind::File &&
   m.ino != 0L &&
-  m.dev == rec.dev &&
   m.ino == rec.ino &&
   m.mtime_ms == rec.mtime_ms &&
   m.mtime_nsec == rec.mtime_nsec &&
   m.ctime_ms == rec.ctime_ms &&
   m.ctime_nsec == rec.ctime_nsec &&
   (if rec.is_zst { m.size == rec.head_crc && m.size == rec.observed_size } else { m.size == rec.observed_size })
+}
+
+fn meta_matches_exact_file(m : fs::Metadata, rec : HistorySidecarFileRec) -> Bool {
+  m.dev == rec.dev && meta_matches_exact_file_ignore_dev(m, rec)
 }
 
 fn meta_mtime_not_before(m : fs::Metadata, rec : HistorySidecarFileRec) -> Bool {
@@ -2374,6 +3658,23 @@ fn meta_to_stamp(m : fs::Metadata, is_zst : Bool) -> HistFileStamp {
     ctime_ms: m.ctime_ms,
     ctime_nsec: m.ctime_nsec,
   }
+}
+
+fn meta_mtime_not_before_meta(a : fs::Metadata, b : fs::Metadata) -> Bool {
+  a.mtime_ms > b.mtime_ms || (a.mtime_ms == b.mtime_ms && a.mtime_nsec >= b.mtime_nsec)
+}
+
+fn meta_appended_snapshot(post : fs::Metadata, base : fs::Metadata) -> Bool {
+  post.kind == fs::FileKind::File &&
+  post.ino != 0L &&
+  post.dev == base.dev &&
+  post.ino == base.ino &&
+  post.size > base.size &&
+  meta_mtime_not_before_meta(post, base)
+}
+
+fn meta_same_or_appended(post : fs::Metadata, base : fs::Metadata) -> Bool {
+  meta_same_snapshot(post, base) || meta_appended_snapshot(post, base)
 }
 
 fn meta_same_snapshot(a : fs::Metadata, b : fs::Metadata) -> Bool {
@@ -2493,24 +3794,37 @@ fn classify_file_against_sidecar_counted(
   file_rec : HistorySidecarFileRec,
   trust_append_only : Bool,
   wall_ms : Int64,
-) -> (HistoryFileMatch, Int64) {
+  now_ms~ : Option[() -> Int64] = None,
+  deadline_ms~ : Int64 = 0L,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[(HistoryFileMatch, Int64), String] {
   let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
   if file_rec.status != 0 || live_meta.kind != fs::FileKind::File || live_meta.ino == 0L || live_meta.dev != file_rec.dev || live_meta.ino != file_rec.ino {
-    return (HistoryFileMatch::Stale, 0L)
+    return Ok((HistoryFileMatch::Stale, 0L))
   }
   if !trust_append_only && file_rec.trust_level != 0 {
-    return (HistoryFileMatch::Stale, 0L)
+    return Ok((HistoryFileMatch::Stale, 0L))
   }
   let live_stamp = meta_to_stamp(live_meta, file_rec.is_zst)
   if meta_matches_exact_file(live_meta, file_rec) {
-    return if hist_stamp_is_stable(live_stamp, eff_wall) {
-      (HistoryFileMatch::Exact, 0L)
-    } else {
-      (HistoryFileMatch::Stale, 0L)
+    if hist_stamp_is_stable(live_stamp, eff_wall) {
+      return Ok((HistoryFileMatch::Exact, 0L))
     }
+    if trust_append_only && !file_rec.is_zst && file_rec.indexed_size > 0L {
+      return match verify_plain_anchors(w, f, file_rec.indexed_size, file_rec.head_crc, file_rec.tail_crc) {
+        Ok((_, _, rb)) => {
+          match fs::file_metadata(w, f) {
+            Ok(post) if meta_same_or_appended(post, live_meta) => Ok((HistoryFileMatch::Exact, rb))
+            _ => Ok((HistoryFileMatch::Stale, rb))
+          }
+        }
+        Err(_) => Ok((HistoryFileMatch::Stale, 0L))
+      }
+    }
+    return Ok((HistoryFileMatch::Stale, 0L))
   }
   if file_rec.is_zst {
-    return (HistoryFileMatch::Stale, 0L)
+    return Ok((HistoryFileMatch::Stale, 0L))
   }
   if live_meta.size > file_rec.indexed_size && file_rec.indexed_size > 0L && meta_mtime_not_before(live_meta, file_rec) {
     let read_res : Result[Int64, String] = if trust_append_only {
@@ -2519,34 +3833,46 @@ fn classify_file_against_sidecar_counted(
         Err(e) => Err(e)
       }
     } else {
+      let mut anchor_rb = 0L
       if file_rec.indexed_size > HISTORY_MAX_PREFIX_VERIFY_BYTES {
-        return (HistoryFileMatch::Stale, 0L)
+        match verify_plain_anchors(w, f, file_rec.indexed_size, file_rec.head_crc, file_rec.tail_crc) {
+          Ok((_, _, arb)) => anchor_rb = arb
+          Err("anchor_head_mismatch") => return Ok((HistoryFileMatch::Stale, HISTORY_ANCHOR_BYTES.to_int64()))
+          Err("anchor_tail_mismatch") => return Ok((HistoryFileMatch::Stale, (HISTORY_ANCHOR_BYTES * 2).to_int64()))
+          Err(_) => return Ok((HistoryFileMatch::Stale, 0L))
+        }
       }
-      match verify_plain_full_prefix_crc(w, f, file_rec.indexed_size, file_rec.head_crc, file_rec.tail_crc, file_rec.prefix_crc) {
-        Ok((_, rb)) => Ok(rb)
+      match verify_plain_full_prefix_crc(
+        w, f, file_rec.indexed_size, file_rec.head_crc, file_rec.tail_crc, file_rec.prefix_crc,
+        is_cancelled=is_cancelled, now_ms=now_ms, deadline_ms=deadline_ms,
+      ) {
+        Ok((_, rb)) => Ok(anchor_rb + rb)
+        Err(e) if e == "deadline_exceeded" || e == "cancelled" => return Err(e)
         Err(e) => Err(e)
       }
     }
     match read_res {
       Ok(rb) => {
         match fs::file_metadata(w, f) {
-          Ok(post) if meta_same_snapshot(post, live_meta) => {
-            (HistoryFileMatch::Appended(file_rec.indexed_size, file_rec.total_entries, file_rec.end_read_state), rb)
+          Ok(post) if (if trust_append_only { meta_same_or_appended(post, live_meta) } else { meta_same_snapshot(post, live_meta) }) => {
+            Ok((HistoryFileMatch::Appended(file_rec.indexed_size, file_rec.total_entries, file_rec.end_read_state), rb))
           }
-          _ => (HistoryFileMatch::Stale, rb)
+          _ => Ok((HistoryFileMatch::Stale, rb))
         }
       }
-      Err(_) => (HistoryFileMatch::Stale, 0L)
+      Err(_) => Ok((HistoryFileMatch::Stale, 0L))
     }
   } else {
-    (HistoryFileMatch::Stale, 0L)
+    Ok((HistoryFileMatch::Stale, 0L))
   }
 }
 
 /// Validates a live open file handle against an indexed `HistorySidecarFileRec`.
-/// Exact matches require a stable 2-second timestamp window and non-zero `ino`.
-/// Appended plain `.jsonl` growth verifies the full `[0..indexed_size)` prefix CRC32 (up to 4 MiB)
-/// unless `trust_append_only = true`, in which case it checks the 4 KiB head/tail anchors.
+/// Exact matches require a stable 2-second timestamp window and non-zero `ino`, except that
+/// `trust_append_only = true` also accepts unstable (`< 2s`) plain `.jsonl` exact matches after
+/// verifying 8 KiB head/tail anchors and confirming the file stayed the same or grew.
+/// Appended plain `.jsonl` growth verifies the full `[0..indexed_size)` prefix CRC32 (with an
+/// 8 KiB head/tail anchor fast-reject when `indexed_size > 4 MiB`) unless `trust_append_only = true`.
 fn classify_file_against_sidecar(
   w : World,
   f : fs::File,
@@ -2555,7 +3881,10 @@ fn classify_file_against_sidecar(
   trust_append_only : Bool,
   wall_ms : Int64,
 ) -> HistoryFileMatch {
-  classify_file_against_sidecar_counted(w, f, live_meta, file_rec, trust_append_only, wall_ms).0
+  match classify_file_against_sidecar_counted(w, f, live_meta, file_rec, trust_append_only, wall_ms) {
+    Ok((m, _)) => m
+    Err(_) => HistoryFileMatch::Stale
+  }
 }
 
 // ── Rolling anchor & incremental prefix CRC32 (zero per-line heap allocations) ──
@@ -2633,6 +3962,39 @@ fn RollingAnchor::feed(self : RollingAnchor, src : Bytes, off : Int, len : Int) 
   self.total_len = self.total_len + len.to_int64()
 }
 
+fn RollingAnchor::clone(self : RollingAnchor) -> RollingAnchor {
+  let hb = Bytes::new(HISTORY_ANCHOR_BYTES)
+  self.head_buf.blit_to(hb, 0, 0, HISTORY_ANCHOR_BYTES)
+  let tr = Bytes::new(HISTORY_ANCHOR_BYTES)
+  self.tail_ring.blit_to(tr, 0, 0, HISTORY_ANCHOR_BYTES)
+  RollingAnchor::{
+    total_len: self.total_len,
+    prefix_crc_state: self.prefix_crc_state,
+    head_buf: hb,
+    head_filled: self.head_filled,
+    tail_ring: tr,
+    tail_pos: self.tail_pos,
+    tail_filled: self.tail_filled,
+  }
+}
+
+fn RollingAnchor::feed_array(self : RollingAnchor, arr : Array[Byte]) -> Unit {
+  let n = arr.length()
+  if n == 0 { return }
+  let cap = if n < 65536 { n } else { 65536 }
+  let scratch = Bytes::new(cap)
+  let mut pos = 0
+  while pos < n {
+    let rem = n - pos
+    let take = if rem < cap { rem } else { cap }
+    for j in 0..<take {
+      scratch[j] = arr[pos + j]
+    }
+    self.feed(scratch, 0, take)
+    pos = pos + take
+  }
+}
+
 fn RollingAnchor::crcs(self : RollingAnchor) -> (Int64, Int64, Int64) {
   let hc = crc32_bytes_range(self.head_buf, 0, self.head_filled)
   let tc = if self.tail_filled < HISTORY_ANCHOR_BYTES {
@@ -2674,11 +4036,33 @@ fn build_active_posting_insert_sql(n : Int) -> String {
   sb.to_string()
 }
 
+fn history_active_posting_batch_size(rem : Int) -> Int {
+  if rem >= 256 {
+    256
+  } else if rem >= 128 {
+    128
+  } else if rem >= 64 {
+    64
+  } else if rem >= 32 {
+    32
+  } else if rem >= 16 {
+    16
+  } else if rem >= 8 {
+    8
+  } else if rem >= 4 {
+    4
+  } else if rem >= 2 {
+    2
+  } else {
+    1
+  }
+}
+
 fn flush_active_posting_rows(tx : sql_db::Db, rows : Array[ActivePostingRow]) -> Result[Unit, TxAbort] {
   let total = rows.length()
   let mut pos = 0
   while pos < total {
-    let take = posting_write_batch_size(total - pos)
+    let take = history_active_posting_batch_size(total - pos)
     let args : Array[sql_db::SqlArg] = []
     for j in 0..<take {
       let r = rows[pos + j]
@@ -2707,9 +4091,9 @@ fn seal_history_chunks_tx(
   if new_sealed <= old_sealed {
     return Ok((p_cnt_in, p_xor_in, ap_cnt_in, ap_xor_in))
   }
-  let raw_min = (old_sealed + 1L) << SIDECAR_CHUNK_SHIFT
+  let raw_min = (old_sealed + 1L) << HISTORY_CHUNK_SHIFT
   let min_seal_bid = if raw_min < 1L { 1L } else { raw_min }
-  let max_seal_bid = ((new_sealed + 1L) << SIDECAR_CHUNK_SHIFT) - 1L
+  let max_seal_bid = ((new_sealed + 1L) << HISTORY_CHUNK_SHIFT) - 1L
   // Load surviving block IDs in the sealed range so tombstoned `bid`s from rebuilt/deleted files never enter `postings`.
   let live_bids : Map[Int64, Bool] = Map::new()
   let mut live_err : Option[TxAbort] = None
@@ -2742,7 +4126,7 @@ fn seal_history_chunks_tx(
     if seal_err.is_some() || cur_locs.length() == 0 {
       return
     }
-    let (blob, crc) = posting_encode(cur_gram, cur_chunk, cur_locs)
+    let (blob, crc) = history_posting_encode(cur_gram, cur_chunk, cur_locs)
     p_rows.push(PostingWriteRow::{ gram: cur_gram.to_int64(), chunk: cur_chunk, data: blob })
     p_cnt = p_cnt + 1L
     p_xor = p_xor ^ posting_row_hash64(cur_gram, cur_chunk, crc)
@@ -2768,8 +4152,8 @@ fn seal_history_chunks_tx(
         Some(v) if v >= 1L && v <= max_seal_bid => v
         _ => { seal_err = Some(TxAbort::Rebuild("corrupt_active_posting")); return }
       }
-      let ch = bid >> SIDECAR_CHUNK_SHIFT
-      let loc = (bid & SIDECAR_CHUNK_MASK).to_int()
+      let ch = bid >> HISTORY_CHUNK_SHIFT
+      let loc = (bid & HISTORY_CHUNK_MASK).to_int()
       if ch <= old_sealed || ch > new_sealed {
         seal_err = Some(TxAbort::Rebuild("seal_chunk_out_of_range"))
         return
@@ -2970,7 +4354,7 @@ struct HistoryBlockPacker {
   uses_rs : Bool
   mut cur_idx : Int64
   state : ReadState
-  entries_buf : Array[Entry]
+  mut entries_buf : Array[Entry]
   mut open : Bool
   mut blk_off : Int64
   mut blk_end : Int64
@@ -3044,11 +4428,15 @@ fn HistoryBlockPacker::flush_open(self : HistoryBlockPacker) -> Unit {
   self.blk_grams.clear()
 }
 
-fn HistoryBlockPacker::needs_stage_flush(self : HistoryBlockPacker) -> Bool {
-  self.staged_blocks.length() > 0 &&
-  (self.staged_postings >= HISTORY_STAGE_FLUSH_POSTINGS ||
-    self.staged_blocks.length() >= HISTORY_STAGE_FLUSH_BLOCKS ||
-    self.staged_rs_bytes >= HISTORY_STAGE_FLUSH_RS_BYTES)
+fn HistoryBlockPacker::needs_stage_flush(self : HistoryBlockPacker, is_delta : Bool) -> Bool {
+  if self.staged_blocks.length() == 0 {
+    return false
+  }
+  let max_postings = if is_delta { HISTORY_DELTA_MAX_POSTINGS } else { HISTORY_COLD_STAGE_FLUSH_POSTINGS }
+  let max_blocks = if is_delta { HISTORY_DELTA_MAX_BLOCKS } else { HISTORY_COLD_STAGE_FLUSH_BLOCKS }
+  self.staged_postings >= max_postings ||
+  self.staged_blocks.length() >= max_blocks ||
+  self.staged_rs_bytes >= HISTORY_STAGE_FLUSH_RS_BYTES
 }
 
 fn HistoryBlockPacker::feed_line(
@@ -3089,19 +4477,27 @@ fn HistoryBlockPacker::feed_line(
       (self.parse_line)(self.runtime, record, self.state, self.entries_buf)?
       let n_entries = self.entries_buf.length()
       let hts : Array[String] = []
+      let mut total_ht_bytes = 0L
       for ei in 0..<n_entries {
         match history_text(self.entries_buf[ei]) {
-          Some(ht) => hts.push(ht)
+          Some(ht) => {
+            total_ht_bytes = total_ht_bytes + ht.to_bytes().length().to_int64()
+            hts.push(ht)
+          }
           None => ()
         }
       }
-      self.entries_buf.clear()
+      if line_raw_len > HISTORY_BLOCK_MAX_RAW_BYTES {
+        self.entries_buf = []
+      } else {
+        self.entries_buf.clear()
+      }
       self.cur_idx = self.cur_idx + n_entries.to_int64()
       if hts.length() == 0 {
         return Ok(())
       }
       let is_oversized_single = line_raw_len > HISTORY_BLOCK_MAX_RAW_BYTES
-      let exceeds_gram_line_cap = line_raw_len > HISTORY_MAX_SINGLE_LINE_BYTES
+      let exceeds_gram_line_cap = total_ht_bytes > HISTORY_MAX_SINGLE_LINE_BYTES
       if is_oversized_single {
         self.flush_open()
         let line_rs = if self.uses_rs && pre_pairs.length() > 0 {
@@ -3153,7 +4549,11 @@ fn HistoryBlockPacker::feed_line(
       self.blk_end = line_end_off
       self.blk_end_entry = self.cur_idx
       self.blk_searchable = self.blk_searchable + hts.length()
-      if !self.blk_unindexed {
+      if exceeds_gram_line_cap {
+        self.blk_unindexed = true
+        self.blk_seen.clear()
+        self.blk_grams.clear()
+      } else if !self.blk_unindexed {
         for ht in hts {
           if !add_grams_bounded(ht, self.blk_seen, self.blk_grams, 0, HISTORY_MAX_GRAMS_PER_BLOCK) {
             self.blk_unindexed = true
@@ -3169,6 +4569,83 @@ fn HistoryBlockPacker::feed_line(
       Ok(())
     }
     Err(_) => Ok(())
+  }
+}
+
+fn HistoryBlockPacker::feed_oversized_compacted(
+  self : HistoryBlockPacker,
+  line_off : Int64,
+  full_len : Int64,
+  res : OversizedLineResult,
+) -> Result[Unit, String] {
+  if full_len <= 0L {
+    return Ok(())
+  }
+  match res {
+    OversizedLineResult::Ambiguous(reason) => Err(reason)
+    OversizedLineResult::InvalidJson => Ok(())
+    OversizedLineResult::Compacted(compacted) => {
+      let skel = compacted.skeleton
+      if self.skip_noise_lines && can_skip_record_str_range(self.runtime, skel, 0, skel.length()) {
+        return Ok(())
+      }
+      let record = match js_json::parse(skel) {
+        Ok(r) => r
+        Err(_) => return Err("line_exceeds_parse_limit")
+      }
+      let all_truncated_ignored = classify_oversized_record(self.runtime, compacted, record)?
+      self.flush_open()
+      let line_start_idx = self.cur_idx
+      let pre_pairs : Array[(String, Int)] = if self.uses_rs && self.state.inner.length() > 0 {
+        self.state.pairs()
+      } else {
+        []
+      }
+      (self.parse_line)(self.runtime, record, self.state, self.entries_buf)?
+      let n_entries = self.entries_buf.length()
+      let hts : Array[String] = []
+      let mut total_ht_bytes = 0L
+      for ei in 0..<n_entries {
+        match history_text(self.entries_buf[ei]) {
+          Some(ht) => {
+            total_ht_bytes = total_ht_bytes + ht.to_bytes().length().to_int64()
+            hts.push(ht)
+          }
+          None => ()
+        }
+      }
+      self.entries_buf = []
+      self.cur_idx = self.cur_idx + n_entries.to_int64()
+      if hts.length() == 0 {
+        return Ok(())
+      }
+      let line_rs = if self.uses_rs && pre_pairs.length() > 0 {
+        encode_pairs_bounded(pre_pairs)?
+      } else {
+        ""
+      }
+      let force_unindexed = !all_truncated_ignored || total_ht_bytes > HISTORY_MAX_SINGLE_LINE_BYTES
+      self.open = true
+      self.blk_off = line_off
+      self.blk_end = line_off + full_len
+      self.blk_start_entry = line_start_idx
+      self.blk_end_entry = self.cur_idx
+      self.blk_rs = line_rs
+      self.blk_searchable = hts.length()
+      self.blk_unindexed = force_unindexed
+      if !force_unindexed {
+        for ht in hts {
+          if !add_grams_bounded(ht, self.blk_seen, self.blk_grams, 0, HISTORY_MAX_GRAMS_PER_BLOCK) {
+            self.blk_unindexed = true
+            self.blk_seen.clear()
+            self.blk_grams.clear()
+            break
+          }
+        }
+      }
+      self.flush_open()
+      Ok(())
+    }
   }
 }
 
@@ -3235,7 +4712,7 @@ fn HistorySidecarWriter::ensure_initialized(
           let crc = compute_history_meta_crc(meta).to_string()
           self.core.initialized = true
           self.core.record_verified_vals(dv, tc, meta.commit_gen, crc)
-          history_record_trusted_commit(self.core.file_id, meta.commit_gen, crc)
+          self.core.record_trusted_commit_if_stable(Some(dv), meta.commit_gen, crc)
           return Ok(meta)
         }
         match self.core.verify_and_record_in_snapshot()? {
@@ -3334,12 +4811,12 @@ fn commit_history_blocks_batch_tx(
   is_first_batch : Bool,
   is_delta_update : Bool,
   mark_ready : Bool,
-) -> Result[(Int64, Int, Int64), String] {
+) -> Result[(Int64, Int, Int64, Bool, Bool), String] {
   let mut attempt = 0
   while attempt < 2 {
     core.check_usable()?;
     let tx_res = core.db.tx_err(
-      fn(tx : sql_db::Db) -> Result[(Int64, Int, Int64, Int64, Int64, String), TxAbort] {
+      fn(tx : sql_db::Db) -> Result[(Int64, Int, Int64, Bool, Bool, Int64, Int64, String), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
           Ok(m) => m
           Err(e) => return Err(TxAbort::Err(e))
@@ -3485,7 +4962,7 @@ fn commit_history_blocks_batch_tx(
               ap_rows.push(ActivePostingRow::{ gram: g.to_int64(), bid })
               ap_cnt = ap_cnt + 1L
               ap_xor = ap_xor ^ history_active_posting_hash64(g, bid)
-              if ap_rows.length() >= 64 {
+              if ap_rows.length() >= 256 {
                 flush_active_posting_rows(tx, ap_rows)?;
               }
             }
@@ -3541,7 +5018,7 @@ fn commit_history_blocks_batch_tx(
             }
             let post_tc = tx.total_changes()
             let post_crc = compute_history_meta_crc(next_meta).to_string()
-            Ok((assigned_fid, blocks_added, next_commit_gen, post_dv, post_tc, post_crc))
+            Ok((assigned_fid, blocks_added, next_commit_gen, new_sealed > old_sealed, seal_limit > new_sealed, post_dv, post_tc, post_crc))
           }
           Err(e) => Err(TxAbort::Err(e)),
         }
@@ -3549,10 +5026,10 @@ fn commit_history_blocks_batch_tx(
       tx_abort_sql,
     )
     match tx_res {
-      Ok((afid, added, cgen, pdv, ptc, pcrc)) => {
+      Ok((afid, added, cgen, sealed_any, has_more, pdv, ptc, pcrc)) => {
         core.record_verified_vals(pdv, ptc, cgen, pcrc)
-        history_record_trusted_commit(core.file_id, cgen, pcrc)
-        return Ok((afid, added, cgen))
+        core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
+        return Ok((afid, added, cgen, sealed_any, has_more))
       }
       Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
         match core.verify_and_record_in_snapshot()? {
@@ -3639,11 +5116,102 @@ fn cleanup_staged_file_tx(
   match res {
     Ok((gen, dv, tc, crc)) => {
       core.record_verified_vals(dv, tc, gen, crc)
-      history_record_trusted_commit(core.file_id, gen, crc)
+      core.record_trusted_commit_if_stable(Some(dv), gen, crc)
     }
     Err(TxAbort::Rebuild(_)) => core.invalidate()
     _ => ()
   }
+}
+
+fn HistorySidecarWriter::catch_up_sealed_chunks(
+  self : HistorySidecarWriter,
+  max_tx~ : Int = 8,
+) -> Result[Unit, String] {
+  let mut steps = 0
+  while steps < max_tx {
+    self.core.check_usable()?;
+    let tx_res = self.core.db.tx_err(
+      fn(tx : sql_db::Db) -> Result[(Bool, Bool, Int64, Int64, Int64, String), TxAbort] {
+        let raw_cur = match meta_get_all(tx) {
+          Ok(m) => m
+          Err(e) => return Err(TxAbort::Err(e))
+        }
+        let cur_meta = match parse_history_meta(raw_cur) {
+          Ok(m) => m
+          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+          Err(r) => return Err(TxAbort::Rebuild(r))
+        }
+        check_tx_verified_state(tx, self.core, cur_meta)?;
+        let old_sealed = cur_meta.sealed_max_chunk
+        let seal_limit = history_sealed_limit_for_next_bid(cur_meta.next_bid)
+        if seal_limit <= old_sealed {
+          let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+          return Ok((false, false, cur_meta.commit_gen, dv, tx.total_changes(), compute_history_meta_crc(cur_meta).to_string()))
+        }
+        match self.core.ensure_seal_unlinked() {
+          Ok(()) => ()
+          Err(e) => return Err(TxAbort::Err(e))
+        }
+        let new_sealed = if seal_limit > old_sealed + HISTORY_MAX_SEAL_CHUNKS_PER_TX {
+          old_sealed + HISTORY_MAX_SEAL_CHUNKS_PER_TX
+        } else {
+          seal_limit
+        }
+        let (np_cnt, np_xor, nap_cnt, nap_xor) = seal_history_chunks_tx(
+          tx,
+          old_sealed,
+          new_sealed,
+          cur_meta.postings_count,
+          cur_meta.postings_xor,
+          cur_meta.active_postings_count,
+          cur_meta.active_postings_xor,
+        )?;
+        let next_commit_gen = cur_meta.commit_gen + 1L
+        let next_meta = HistorySidecarMeta::{
+          ..cur_meta,
+          commit_gen: next_commit_gen,
+          sealed_max_chunk: new_sealed,
+          postings_count: np_cnt,
+          postings_xor: np_xor,
+          active_postings_count: nap_cnt,
+          active_postings_xor: nap_xor,
+        }
+        match write_history_meta_all(tx, next_meta) {
+          Ok(()) => {
+            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            Ok((true, seal_limit > new_sealed, next_commit_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string()))
+          }
+          Err(e) => Err(TxAbort::Err(e)),
+        }
+      },
+      tx_abort_sql,
+    )
+    match tx_res {
+      Ok((sealed_any, has_more, cgen, pdv, ptc, pcrc)) => {
+        if sealed_any {
+          self.core.record_verified_vals(pdv, ptc, cgen, pcrc)
+          self.core.record_trusted_commit_if_stable(Some(pdv), cgen, pcrc)
+          self.maybe_ckpt_after_seal(true)?;
+        }
+        if !has_more { return Ok(()) }
+        steps = steps + 1
+      }
+      Err(TxAbort::Conflict("dv_changed")) => {
+        match self.core.verify_and_record_in_snapshot()? {
+          true => steps = steps + 1
+          false => return Err("sidecar_corrupt")
+        }
+      }
+      Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+      Err(TxAbort::Rebuild(r)) => {
+        self.core.invalidate()
+        return Err("rebuild:" + r)
+      }
+      Err(TxAbort::Err(e)) => return Err(e)
+    }
+  }
+  Ok(())
 }
 
 /// Removes all abandoned `status = 1` staged file rows and their blocks (e.g. left by a crashed writer).
@@ -3725,7 +5293,8 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(self : HistorySidecarWriter)
     match tx_res {
       Ok((removed, gen, dv, tc, crc)) => {
         self.core.record_verified_vals(dv, tc, gen, crc)
-        history_record_trusted_commit(self.core.file_id, gen, crc)
+        self.core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+        self.in_session_staged_fids.clear()
         return Ok(removed)
       }
       Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
@@ -3815,8 +5384,109 @@ fn delete_stale_file_tx(
     match tx_res {
       Ok((gen, dv, tc, crc)) => {
         core.record_verified_vals(dv, tc, gen, crc)
-        history_record_trusted_commit(core.file_id, gen, crc)
+        core.record_trusted_commit_if_stable(Some(dv), gen, crc)
         return Ok(())
+      }
+      Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
+        match core.verify_and_record_in_snapshot()? {
+          true => {
+            attempt = attempt + 1
+            continue
+          }
+          false => return Err("sidecar_corrupt")
+        }
+      }
+      Err(TxAbort::Conflict(r)) => return Err("conflict:" + r)
+      Err(TxAbort::Rebuild(r)) => {
+        core.invalidate()
+        return Err("rebuild:" + r)
+      }
+      Err(TxAbort::Err(e)) => return Err(e)
+    }
+  }
+  Err("conflict:dv_changed")
+}
+
+fn refresh_file_dev_tx(
+  core : HistorySidecarCore,
+  path : String,
+  expected_opt : Option[HistorySidecarFileRec],
+  new_dev : Int64,
+  now_ms : Int64,
+) -> Result[Int64, String] {
+  let mut attempt = 0
+  while attempt < 2 {
+    core.check_usable()?;
+    let tx_res = core.db.tx_err(
+      fn(tx : sql_db::Db) -> Result[(Int64, Int64, Int64, Int64, String), TxAbort] {
+        let raw_cur = match meta_get_all(tx) {
+          Ok(m) => m
+          Err(e) => return Err(TxAbort::Err(e))
+        }
+        let cur_meta = match parse_history_meta(raw_cur) {
+          Ok(m) => m
+          Err("format_version_changed") => return Err(TxAbort::Err("format_version_changed"))
+          Err("parser_tag_changed") => return Err(TxAbort::Err("parser_tag_changed"))
+          Err(r) => return Err(TxAbort::Rebuild(r))
+        }
+        check_tx_verified_state(tx, core, cur_meta)?;
+        let old_opt = match db_get_live_file_rec_by_path(tx, path) {
+          Ok(v) => v
+          Err(e) => return Err(TxAbort::Err(e))
+        }
+        let old_rec = match (expected_opt, old_opt) {
+          (Some(exp), Some(cur)) if cur.fid == exp.fid && cur.commit_gen == exp.commit_gen => cur
+          _ => return Err(TxAbort::Conflict("stale_file_changed"))
+        }
+        if old_rec.dev == new_dev {
+          let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+          return Ok((old_rec.fid, cur_meta.commit_gen, dv, tx.total_changes(), compute_history_meta_crc(cur_meta).to_string()))
+        }
+        match core.ensure_seal_unlinked() {
+          Ok(()) => ()
+          Err(e) => return Err(TxAbort::Err(e))
+        }
+        let next_gen = cur_meta.commit_gen + 1L
+        let new_rec = HistorySidecarFileRec::{
+          ..old_rec,
+          dev: new_dev,
+          commit_gen: next_gen,
+          updated_at: now_ms,
+        }
+        let next_files_xor = cur_meta.files_xor ^ history_file_hash64(old_rec) ^ history_file_hash64(new_rec)
+        match tx.run_args(
+          "UPDATE files SET dev = ?1, commit_gen = ?2, updated_at = ?3 WHERE fid = ?4",
+          [
+            sql_db::SqlArg::I64(new_dev),
+            sql_db::SqlArg::I64(next_gen),
+            sql_db::SqlArg::I64(now_ms),
+            sql_db::SqlArg::I64(old_rec.fid),
+          ],
+        ) {
+          Ok(1) => ()
+          Ok(_) => return Err(TxAbort::Rebuild("corrupt_file_row"))
+          Err(e) => return Err(TxAbort::Err(e.message))
+        }
+        let next_meta = HistorySidecarMeta::{
+          ..cur_meta,
+          commit_gen: next_gen,
+          files_xor: next_files_xor,
+        }
+        match write_history_meta_all(tx, next_meta) {
+          Ok(()) => {
+            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            Ok((old_rec.fid, next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string()))
+          }
+          Err(e) => Err(TxAbort::Err(e)),
+        }
+      },
+      tx_abort_sql,
+    )
+    match tx_res {
+      Ok((fid, gen, dv, tc, crc)) => {
+        core.record_verified_vals(dv, tc, gen, crc)
+        core.record_trusted_commit_if_stable(Some(dv), gen, crc)
+        return Ok(fid)
       }
       Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
         match core.verify_and_record_in_snapshot()? {
@@ -4021,6 +5691,8 @@ fn HistorySidecarWriter::index_file_inner(
   clock_now_ms : Option[() -> Int64],
   deadline_ms : Int64,
 ) -> Result[HistoryIndexFileOutcome, String] {
+  self.last_committed_while_growing = false
+  self.last_delta_partial_cap = false
   let meta = self.ensure_initialized()?;
   if parser_tag != meta.parser_tag || parser_tag != self.core.parser_tag {
     return Err("parser_tag_changed")
@@ -4032,13 +5704,21 @@ fn HistorySidecarWriter::index_file_inner(
       None => return Err("no_world")
     }
   }
-  // Load existing live CAS baseline BEFORE opening the source transcript file.
-  let existing_opt = self.core.run_verified_read(None, 0L, None, fn(_m : HistorySidecarMeta) -> Result[Option[HistorySidecarFileRec], String] {
-    db_get_live_file_rec_by_path(self.core.db, path)
+  // Load existing live CAS baseline and latest staged row in the same verified snapshot BEFORE opening the source file.
+  let (existing_opt, staged_opt) = self.core.run_verified_read(None, 0L, None, fn(_m : HistorySidecarMeta) -> Result[(Option[HistorySidecarFileRec], Option[HistorySidecarFileRec]), String] {
+    let ex = db_get_live_file_rec_by_path(self.core.db, path)?
+    let st = db_get_latest_staged_file_rec_by_path(self.core.db, path)?
+    Ok((ex, st))
   })?
   let (f, live_meta, is_zst) = match open_transcript_file_with(w, path, fs::open_read)? {
     Some(v) => v
     None => {
+      match staged_opt {
+        Some(srec) if self.in_session_staged_fids.contains(srec.fid) => {
+          self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+        }
+        _ => ()
+      }
       if existing_opt.is_some() {
         delete_stale_file_tx(self.core, path, existing_opt)?
         return Ok(HistoryIndexFileOutcome::Deleted)
@@ -4049,6 +5729,12 @@ fn HistorySidecarWriter::index_file_inner(
   let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
 
   if is_zst {
+    match staged_opt {
+      Some(srec) if self.in_session_staged_fids.contains(srec.fid) => {
+        self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+      }
+      _ => ()
+    }
     let outcome = self.index_zst_file(
       w, f, live_meta, path, runtime, existing_opt, parse_line, zstd_unpack, now_ms, skip_noise_lines, eff_wall, force_rebuild, is_cancelled, clock_now_ms, deadline_ms,
     )
@@ -4057,7 +5743,7 @@ fn HistorySidecarWriter::index_file_inner(
   }
 
   let outcome = self.index_plain_file(
-    w, f, live_meta, path, runtime, existing_opt, parse_line, now_ms, skip_noise_lines, trust_append_only, eff_wall, force_rebuild, is_cancelled, clock_now_ms, deadline_ms,
+    w, f, live_meta, path, runtime, existing_opt, staged_opt, parse_line, now_ms, skip_noise_lines, trust_append_only, eff_wall, force_rebuild, is_cancelled, clock_now_ms, deadline_ms,
   )
   let _ = fs::close(w, f)
   outcome
@@ -4071,6 +5757,7 @@ fn HistorySidecarWriter::index_plain_file(
   path : String,
   runtime : String,
   existing_opt : Option[HistorySidecarFileRec],
+  staged_opt : Option[HistorySidecarFileRec],
   parse_line : (String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String],
   now_ms : Int64,
   skip_noise_lines : Bool,
@@ -4090,17 +5777,45 @@ fn HistorySidecarWriter::index_plain_file(
   if live_meta.ino == 0L || live_meta.mtime_ms <= 0L {
     return Err("invalid_file_stamp")
   }
+  let has_in_session_staged_for_path = match staged_opt {
+    Some(srec) => self.in_session_staged_fids.contains(srec.fid)
+    None => false
+  }
+  let mut was_unstable_entry = false
   if !time_stable {
-    return Ok(HistoryIndexFileOutcome::SkippedRacy)
+    let allow_unstable_large = if trust_append_only && live_meta.size >= HISTORY_MAX_PREFIX_VERIFY_BYTES {
+      if force_rebuild || has_in_session_staged_for_path {
+        true
+      } else {
+        match existing_opt {
+          Some(rec) if rec.dev == live_meta.dev && rec.ino == live_meta.ino && rec.status == 0 => {
+            live_meta.size - rec.indexed_size >= HISTORY_MAX_PREFIX_VERIFY_BYTES
+          }
+          _ => true
+        }
+      }
+    } else {
+      false
+    }
+    if !allow_unstable_large {
+      return Ok(HistoryIndexFileOutcome::SkippedRacy)
+    }
+    was_unstable_entry = true
   }
   if live_meta.size == 0L {
     verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false)?;
+    match staged_opt {
+      Some(srec) if self.in_session_staged_fids.contains(srec.fid) => {
+        self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+      }
+      _ => ()
+    }
     if existing_opt.is_some() {
       delete_stale_file_tx(self.core, path, existing_opt)?
     }
     return Ok(HistoryIndexFileOutcome::SkippedEmpty)
   }
-  if !hist_stamp_is_stable(live_stamp, eff_wall) {
+  if !was_unstable_entry && !hist_stamp_is_stable(live_stamp, eff_wall) {
     return Ok(HistoryIndexFileOutcome::SkippedRacy)
   }
 
@@ -4119,33 +5834,101 @@ fn HistorySidecarWriter::index_plain_file(
     match existing_opt {
       Some(rec) => {
         let trust_ok = trust_append_only || rec.trust_level == 0
-        if trust_ok && rec.runtime == runtime && !rec.is_zst && rec.dev == live_meta.dev && rec.ino == live_meta.ino && rec.status == 0 {
-          if meta_matches_exact_file(live_meta, rec) {
-            return Ok(HistoryIndexFileOutcome::UpToDate)
-          }
-          if live_meta.size > rec.indexed_size && rec.indexed_size > 0L && meta_mtime_not_before(live_meta, rec) {
-            if trust_append_only {
-              match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
-                Ok((hb, tb, _)) => {
-                  match fs::file_metadata(w, f) {
-                    Ok(post_a) if meta_same_snapshot(post_a, live_meta) => {
-                      match decode_read_state(rec.end_read_state) {
-                        Ok(st) => {
-                          is_delta = true
-                          start_off = rec.indexed_size
-                          start_entries = rec.total_entries
-                          start_state = st
-                          anchor = RollingAnchor::with_prefix(hb, tb, rec.indexed_size, rec.prefix_crc)
+        if trust_ok && rec.runtime == runtime && !rec.is_zst && rec.ino == live_meta.ino && rec.status == 0 {
+          if rec.dev == live_meta.dev {
+            if meta_matches_exact_file(live_meta, rec) {
+              return Ok(HistoryIndexFileOutcome::UpToDate)
+            }
+            if live_meta.size > rec.indexed_size && rec.indexed_size > 0L && meta_mtime_not_before(live_meta, rec) {
+              if trust_append_only {
+                match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+                  Ok((hb, tb, _)) => {
+                    match fs::file_metadata(w, f) {
+                      Ok(post_a) if meta_same_or_appended(post_a, live_meta) => {
+                        match decode_read_state(rec.end_read_state) {
+                          Ok(st) => {
+                            is_delta = true
+                            start_off = rec.indexed_size
+                            start_entries = rec.total_entries
+                            start_state = st
+                            anchor = RollingAnchor::with_prefix(hb, tb, rec.indexed_size, rec.prefix_crc)
+                          }
+                          Err(_) => is_rebuild = true
                         }
-                        Err(_) => is_rebuild = true
                       }
+                      _ => return Err("file_changed_during_index")
                     }
-                    _ => return Err("file_changed_during_index")
                   }
+                  Err(_) => is_rebuild = true
                 }
-                Err(_) => is_rebuild = true
+              } else {
+                match verify_plain_full_prefix_crc(
+                  w, f, rec.indexed_size, rec.head_crc, rec.tail_crc, rec.prefix_crc,
+                  is_cancelled=is_cancelled,
+                  now_ms=clock_now_ms,
+                  deadline_ms=deadline_ms,
+                ) {
+                  Ok((ra, _)) => {
+                    match fs::file_metadata(w, f) {
+                      Ok(post_p) if meta_same_snapshot(post_p, live_meta) => {
+                        match decode_read_state(rec.end_read_state) {
+                          Ok(st) => {
+                            is_delta = true
+                            start_off = rec.indexed_size
+                            start_entries = rec.total_entries
+                            start_state = st
+                            anchor = ra
+                          }
+                          Err(_) => is_rebuild = true
+                        }
+                      }
+                      _ => return Err("file_changed_during_index")
+                    }
+                  }
+                  Err("prefix_crc_mismatch") => is_rebuild = true
+                  Err(e) => return Err(e)
+                }
               }
             } else {
+              is_rebuild = true
+            }
+          } else if meta_matches_exact_file_ignore_dev(live_meta, rec) {
+            if rec.indexed_size > HISTORY_MAX_PREFIX_VERIFY_BYTES {
+              match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+                Ok(_) => ()
+                Err("anchor_head_mismatch") | Err("anchor_tail_mismatch") => is_rebuild = true
+                Err(e) => return Err(e)
+              }
+            }
+            if !is_rebuild {
+              match verify_plain_full_prefix_crc(
+                w, f, rec.indexed_size, rec.head_crc, rec.tail_crc, rec.prefix_crc,
+                is_cancelled=is_cancelled,
+                now_ms=clock_now_ms,
+                deadline_ms=deadline_ms,
+              ) {
+                Ok(_) => {
+                  match fs::file_metadata(w, f) {
+                    Ok(post_d) if meta_same_snapshot(post_d, live_meta) => ()
+                    _ => return Err("file_changed_during_index")
+                  }
+                  verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false)?;
+                  let fid = refresh_file_dev_tx(self.core, path, existing_opt, live_meta.dev, now_ms)?;
+                  return Ok(HistoryIndexFileOutcome::IndexedDelta(fid, 0, rec.indexed_size))
+                }
+                Err("prefix_crc_mismatch") => is_rebuild = true
+                Err(e) => return Err(e)
+              }
+            }
+          } else if live_meta.size > rec.indexed_size && rec.indexed_size > 0L && meta_mtime_not_before(live_meta, rec) {
+            if rec.indexed_size > HISTORY_MAX_PREFIX_VERIFY_BYTES {
+              match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+                Ok(_) => ()
+                Err("anchor_head_mismatch") | Err("anchor_tail_mismatch") => is_rebuild = true
+                Err(e) => return Err(e)
+              }
+            }
+            if !is_rebuild {
               match verify_plain_full_prefix_crc(
                 w, f, rec.indexed_size, rec.head_crc, rec.tail_crc, rec.prefix_crc,
                 is_cancelled=is_cancelled,
@@ -4154,7 +5937,7 @@ fn HistorySidecarWriter::index_plain_file(
               ) {
                 Ok((ra, _)) => {
                   match fs::file_metadata(w, f) {
-                    Ok(post_p) if meta_same_snapshot(post_p, live_meta) => {
+                    Ok(post_p) if (if trust_append_only { meta_same_or_appended(post_p, live_meta) } else { meta_same_snapshot(post_p, live_meta) }) => {
                       match decode_read_state(rec.end_read_state) {
                         Ok(st) => {
                           is_delta = true
@@ -4188,245 +5971,498 @@ fn HistorySidecarWriter::index_plain_file(
   let mut cur_fid = 0L
   let mut prev_commit_gen = 0L
   let mut first_batch = true
+  let mut resumed_staged = false
+  if !is_delta {
+    match staged_opt {
+      Some(srec) if self.in_session_staged_fids.contains(srec.fid) => {
+        let mut can_resume = false
+        if srec.runtime == runtime && !srec.is_zst &&
+        srec.dev == live_meta.dev && srec.ino == live_meta.ino &&
+        live_meta.size >= srec.indexed_size && srec.indexed_size > 0L {
+          match decode_read_state(srec.end_read_state) {
+            Ok(decoded_state) => {
+              if trust_append_only {
+                let trust_meta_ok = meta_matches_exact_file(live_meta, srec) ||
+                (live_meta.size > srec.observed_size && meta_mtime_not_before(live_meta, srec))
+                if trust_meta_ok {
+                  match verify_plain_anchors(w, f, srec.indexed_size, srec.head_crc, srec.tail_crc) {
+                    Ok((hb, tb, _)) => {
+                      match fs::file_metadata(w, f) {
+                        Ok(post_a) if meta_same_or_appended(post_a, live_meta) => {
+                          cur_fid = srec.fid
+                          prev_commit_gen = srec.commit_gen
+                          first_batch = false
+                          start_off = srec.indexed_size
+                          start_entries = srec.total_entries
+                          start_state = decoded_state
+                          anchor = RollingAnchor::with_prefix(hb, tb, srec.indexed_size, srec.prefix_crc)
+                          resumed_staged = true
+                          can_resume = true
+                        }
+                        _ => ()
+                      }
+                    }
+                    Err(_) => ()
+                  }
+                }
+              } else {
+                match verify_plain_full_prefix_crc(
+                  w, f, srec.indexed_size, srec.head_crc, srec.tail_crc, srec.prefix_crc,
+                  is_cancelled=is_cancelled,
+                  now_ms=clock_now_ms,
+                  deadline_ms=deadline_ms,
+                ) {
+                  Ok((ra, _)) => {
+                    match fs::file_metadata(w, f) {
+                      Ok(post_a) if meta_same_snapshot(post_a, live_meta) => {
+                        cur_fid = srec.fid
+                        prev_commit_gen = srec.commit_gen
+                        first_batch = false
+                        start_off = srec.indexed_size
+                        start_entries = srec.total_entries
+                        start_state = decoded_state
+                        anchor = ra
+                        resumed_staged = true
+                        can_resume = true
+                      }
+                      _ => ()
+                    }
+                  }
+                  Err(e) if e == "cancelled" || e == "deadline_exceeded" => return Err(e)
+                  Err(_) => ()
+                }
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        if !can_resume {
+          self.cleanup_in_session_staged(srec.fid, srec.commit_gen)
+        }
+      }
+      _ => ()
+    }
+  }
   let mut total_blocks_added = 0
   let mut indexed_size = start_off
-  let mut saw_complete_line = false
+  let mut saw_complete_line = resumed_staged
   let mut packer = HistoryBlockPacker::new(runtime, parse_line, start_entries, start_state, skip_noise_lines)
 
-  // At most 2 passes: if an append delta exceeds single-batch stage limits, abort delta and run a staged full rebuild.
-  let mut pass = 0
-  let mut restarted_from_delta = false
-  while pass < 2 {
-    if pass == 1 {
-      is_delta = false
-      is_rebuild = true
-      start_off = 0L
-      start_entries = 0L
-      start_state = ReadState::new()
-      anchor = RollingAnchor::new()
-      cur_fid = 0L
-      prev_commit_gen = 0L
-      first_batch = true
-      total_blocks_added = 0
-      indexed_size = 0L
-      saw_complete_line = false
-      packer = HistoryBlockPacker::new(runtime, parse_line, 0L, ReadState::new(), skip_noise_lines)
-    } else if is_delta {
-      cur_fid = match existing_opt { Some(r) => r.fid; None => 0L }
-    }
-    let pending : Array[Byte] = []
-    let mut pending_off = start_off
-    let mut read_pos = start_off
-    restarted_from_delta = false
+  if is_delta {
+    cur_fid = match existing_opt { Some(r) => r.fid; None => 0L }
+  }
+  let mut delta_partial_cap = false
+  let mut pending : Array[Byte] = []
+  let mut pending_off = start_off
+  let mut read_pos = start_off
+  let mut oversized : Option[OversizedLineCompactor] = None
+  let mut oversized_len = 0L
+  let mut saved_anchor : Option[RollingAnchor] = None
 
-    while read_pos < scan_end {
-      match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
-        Some(stop_err) => {
-          if !first_batch && cur_fid > 0L {
-            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-          }
-          return Err(stop_err)
-        }
-        None => ()
+  while read_pos < scan_end {
+    match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
+      Some(stop_err) => {
+        // Preserve already-committed in-session staged batches on preemption/deadline so the next call resumes.
+        return Err(stop_err)
       }
-      let rem = scan_end - read_pos
-      let take = if rem < HISTORY_STREAM_READ_BYTES.to_int64() { rem.to_int() } else { HISTORY_STREAM_READ_BYTES }
-      let chunk = match read_slice_exact(w, f, read_pos, take) {
-        Ok(c) => c
-        Err(e) => {
-          if !first_batch && cur_fid > 0L {
-            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-          }
-          return Err(e)
+      None => ()
+    }
+    let rem = scan_end - read_pos
+    let take = if rem < HISTORY_STREAM_READ_BYTES.to_int64() { rem.to_int() } else { HISTORY_STREAM_READ_BYTES }
+    let chunk = match read_slice_exact(w, f, read_pos, take) {
+      Ok(c) => c
+      Err(e) => {
+        if !first_batch && cur_fid > 0L {
+          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
         }
+        return Err(e)
       }
-      let mut line_start = 0
-      for i in 0..<take {
-        if chunk[i] == (0x0A as Byte) {
-          saw_complete_line = true
-          let full_len = pending.length() + (i - line_start + 1)
-          if full_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
-            if !first_batch && cur_fid > 0L {
-              cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+    }
+    let mut line_start = 0
+    for i in 0..<take {
+      if chunk[i] == (0x0A as Byte) {
+        saw_complete_line = true
+        let seg_full = i - line_start + 1
+        let mut full_len64 = 0L
+        match oversized {
+          Some(comp) => {
+            anchor.feed(chunk, line_start, seg_full)
+            if i > line_start {
+              comp.feed(chunk, line_start, i - line_start)
             }
-            return Err("line_exceeds_parse_limit")
+            full_len64 = oversized_len + seg_full.to_int64()
+            let res = comp.finish()
+            oversized = None
+            oversized_len = 0L
+            saved_anchor = None
+            match packer.feed_oversized_compacted(pending_off, full_len64, res) {
+              Ok(()) => ()
+              Err(e) => {
+                if !first_batch && cur_fid > 0L {
+                  self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                }
+                return Err(e)
+              }
+            }
           }
-          let line_bytes = if pending.length() == 0 {
-            if line_start == 0 && i + 1 == take {
-              chunk
+          None => {
+            full_len64 = pending.length().to_int64() + seg_full.to_int64()
+            if full_len64 > HISTORY_MAX_PARSE_LINE_BYTES {
+              let comp = OversizedLineCompactor::new()
+              if pending.length() > 0 {
+                anchor.feed_array(pending)
+                comp.feed_array(pending)
+                pending = []
+              }
+              anchor.feed(chunk, line_start, seg_full)
+              if i > line_start {
+                comp.feed(chunk, line_start, i - line_start)
+              }
+              let res = comp.finish()
+              match packer.feed_oversized_compacted(pending_off, full_len64, res) {
+                Ok(()) => ()
+                Err(e) => {
+                  if !first_batch && cur_fid > 0L {
+                    self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                  }
+                  return Err(e)
+                }
+              }
             } else {
-              let sub = Bytes::new(i - line_start + 1)
-              chunk.blit_to(sub, line_start, 0, i - line_start + 1)
-              sub
+              let full_len = full_len64.to_int()
+              let line_bytes = if pending.length() == 0 {
+                if line_start == 0 && i + 1 == take {
+                  chunk
+                } else {
+                  let sub = Bytes::new(seg_full)
+                  chunk.blit_to(sub, line_start, 0, seg_full)
+                  sub
+                }
+              } else {
+                let merged = concat_byte_slices(pending, chunk, line_start, seg_full)
+                if pending.length() > HISTORY_PENDING_SHRINK_BYTES {
+                  pending = []
+                } else {
+                  pending.clear()
+                }
+                merged
+              }
+              anchor.feed(line_bytes, 0, line_bytes.length())
+              let body_len = trim_cr_len(line_bytes, line_bytes.length() - 1)
+              match packer.feed_line(pending_off, line_bytes, body_len, full_len) {
+                Ok(()) => ()
+                Err(e) => {
+                  if !first_batch && cur_fid > 0L {
+                    self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                  }
+                  return Err(e)
+                }
+              }
             }
-          } else {
-            let merged = concat_byte_slices(pending, chunk, line_start, i - line_start + 1)
-            pending.clear()
-            merged
           }
-          anchor.feed(line_bytes, 0, line_bytes.length())
-          let body_len = trim_cr_len(line_bytes, line_bytes.length() - 1)
-          match packer.feed_line(pending_off, line_bytes, body_len, full_len) {
-            Ok(()) => ()
+        }
+        pending_off = pending_off + full_len64
+        indexed_size = pending_off
+        line_start = i + 1
+        if packer.needs_stage_flush(is_delta) {
+          if is_delta {
+            if indexed_size < scan_end {
+              delta_partial_cap = true
+            }
+            break
+          }
+          // Close any open block so committed blocks cover [0..indexed_size) without gaps on resume.
+          packer.flush_open()
+          let (hc, tc, pc) = anchor.crcs()
+          let end_rs = match encode_read_state_bounded(packer.state) {
+            Ok(s) => s
             Err(e) => {
               if !first_batch && cur_fid > 0L {
-                cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
               }
               return Err(e)
             }
           }
-          pending_off = pending_off + full_len.to_int64()
-          indexed_size = pending_off
-          line_start = i + 1
-          if packer.needs_stage_flush() {
-            if is_delta {
-              restarted_from_delta = true
-              break
-            }
-            let (hc, tc, pc) = anchor.crcs()
-            let end_rs = match encode_read_state_bounded(packer.state) {
-              Ok(s) => s
-              Err(e) => {
-                if !first_batch && cur_fid > 0L {
-                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-                }
-                return Err(e)
-              }
-            }
-            let stage_rec = HistorySidecarFileRec::{
-              fid: cur_fid,
-              path,
-              runtime,
-              is_zst: false,
-              dev: live_meta.dev,
-              ino: live_meta.ino,
-              indexed_size,
-              observed_size: live_meta.size,
-              mtime_ms: live_meta.mtime_ms,
-              mtime_nsec: live_meta.mtime_nsec,
-              ctime_ms: live_meta.ctime_ms,
-              ctime_nsec: live_meta.ctime_nsec,
-              head_crc: hc,
-              tail_crc: tc,
-              prefix_crc: pc,
-              total_entries: packer.cur_idx,
-              end_read_state: end_rs,
-              trust_level: 0,
-              status: 1,
-              commit_gen: 0L,
-              updated_at: now_ms,
-            }
-            match commit_history_blocks_batch_tx(
-              self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false,
-            ) {
-              Ok((afid, added, cgen)) => {
-                cur_fid = afid
-                prev_commit_gen = cgen
-                first_batch = false
-                total_blocks_added = total_blocks_added + added
-                packer.staged_blocks.clear()
-                packer.staged_postings = 0
-                packer.staged_rs_bytes = 0
-              }
-              Err(e) => {
-                if !first_batch && cur_fid > 0L {
-                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-                }
-                return Err(e)
-              }
-            }
-          }
-        }
-      }
-      if restarted_from_delta {
-        break
-      }
-      if line_start < take {
-        if pending.length() == 0 {
-          pending_off = read_pos + line_start.to_int64()
-        }
-        if pending.length().to_int64() + (take - line_start).to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
-          if !first_batch && cur_fid > 0L {
-            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-          }
-          return Err("line_exceeds_parse_limit")
-        }
-        for j in line_start..<take {
-          pending.push(chunk[j])
-        }
-      }
-      read_pos = read_pos + take.to_int64()
-    }
-    if restarted_from_delta {
-      pass = pass + 1
-      continue
-    }
-    break
-  }
-
-  let post_meta = match fs::file_metadata(w, f) {
-    Ok(m) => m
-    Err(_) => {
-      if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-      }
-      return Err("file_stat_failed")
-    }
-  }
-  if !meta_same_snapshot(post_meta, live_meta) {
-    if !first_batch && cur_fid > 0L {
-      cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-    }
-    return Err("file_changed_during_index")
-  }
-  match verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false) {
-    Ok(()) => ()
-    Err(e) => {
-      if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-      }
-      return Err(e)
-    }
-  }
-
-  if !saw_complete_line {
-    if is_delta {
-      match existing_opt {
-        Some(rec) if live_meta.size > rec.observed_size => {
-          let obs_rec = HistorySidecarFileRec::{
-            ..rec,
+          let stage_rec = HistorySidecarFileRec::{
+            fid: cur_fid,
+            path,
+            runtime,
+            is_zst: false,
+            dev: live_meta.dev,
+            ino: live_meta.ino,
+            indexed_size,
             observed_size: live_meta.size,
             mtime_ms: live_meta.mtime_ms,
             mtime_nsec: live_meta.mtime_nsec,
             ctime_ms: live_meta.ctime_ms,
             ctime_nsec: live_meta.ctime_nsec,
-            trust_level: if trust_append_only { 1 } else { rec.trust_level },
+            head_crc: hc,
+            tail_crc: tc,
+            prefix_crc: pc,
+            total_entries: packer.cur_idx,
+            end_read_state: end_rs,
+            trust_level: 0,
+            status: 1,
+            commit_gen: 0L,
             updated_at: now_ms,
           }
-          let _ = commit_history_blocks_batch_tx(self.core, existing_opt, 0L, obs_rec, [], true, true, true)?
+          match commit_history_blocks_batch_tx(
+            self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false,
+          ) {
+            Ok((afid, added, cgen, sealed_any, has_more)) => {
+              cur_fid = afid
+              prev_commit_gen = cgen
+              first_batch = false
+              self.in_session_staged_fids.set(cur_fid, true)
+              total_blocks_added = total_blocks_added + added
+              packer.staged_blocks.clear()
+              packer.staged_postings = 0
+              packer.staged_rs_bytes = 0
+              match self.maybe_ckpt_after_seal(sealed_any) {
+                Ok(()) => ()
+                Err(e) => {
+                  self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                  return Err(e)
+                }
+              }
+              if has_more {
+                match self.catch_up_sealed_chunks() {
+                  Ok(()) => ()
+                  Err(e) => {
+                    self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                    return Err(e)
+                  }
+                }
+              }
+            }
+            Err(e) => {
+              if !first_batch && cur_fid > 0L {
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+              }
+              return Err(e)
+            }
+          }
         }
-        _ => ()
       }
-      return Ok(HistoryIndexFileOutcome::UpToDate)
     }
-    if existing_opt.is_some() && first_batch {
-      delete_stale_file_tx(self.core, path, existing_opt)?
+    if delta_partial_cap {
+      break
     }
-    return Ok(HistoryIndexFileOutcome::SkippedEmpty)
+    if line_start < take {
+      let rem_len = take - line_start
+      match oversized {
+        Some(comp) => {
+          anchor.feed(chunk, line_start, rem_len)
+          comp.feed(chunk, line_start, rem_len)
+          oversized_len = oversized_len + rem_len.to_int64()
+          if oversized_len > HISTORY_MAX_OVERSIZED_LINE_BYTES {
+            if !first_batch && cur_fid > 0L {
+              self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+            }
+            return Err("line_exceeds_parse_limit")
+          }
+        }
+        None => {
+          if pending.length() == 0 {
+            pending_off = read_pos + line_start.to_int64()
+          }
+          if pending.length().to_int64() + rem_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
+            saved_anchor = Some(anchor.clone())
+            let comp = OversizedLineCompactor::new()
+            let prev_len = pending.length().to_int64()
+            if pending.length() > 0 {
+              anchor.feed_array(pending)
+              comp.feed_array(pending)
+              pending = []
+            }
+            anchor.feed(chunk, line_start, rem_len)
+            comp.feed(chunk, line_start, rem_len)
+            oversized_len = prev_len + rem_len.to_int64()
+            if oversized_len > HISTORY_MAX_OVERSIZED_LINE_BYTES {
+              if !first_batch && cur_fid > 0L {
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+              }
+              return Err("line_exceeds_parse_limit")
+            }
+            oversized = Some(comp)
+          } else {
+            for j in line_start..<take {
+              pending.push(chunk[j])
+            }
+          }
+        }
+      }
+    }
+    read_pos = read_pos + take.to_int64()
+  }
+  // Drop any trailing bytes without `\n` at EOF and restore `anchor` to `indexed_size`.
+  if oversized.is_some() {
+    match saved_anchor {
+      Some(sa) => anchor = sa
+      None => ()
+    }
+    oversized = None
+    oversized_len = 0L
+    saved_anchor = None
+  }
+  pending = []
+
+  let post_meta = match fs::file_metadata(w, f) {
+    Ok(m) => m
+    Err(_) => {
+      if !first_batch && cur_fid > 0L {
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+      }
+      return Err("file_stat_failed")
+    }
+  }
+  let post_same = meta_same_snapshot(post_meta, live_meta)
+  let committed_while_growing = if !post_same {
+    if trust_append_only && meta_appended_snapshot(post_meta, live_meta) && saw_complete_line && (indexed_size > start_off || resumed_staged) {
+      true
+    } else {
+      if !first_batch && cur_fid > 0L {
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+      }
+      return Err("file_changed_during_index")
+    }
+  } else {
+    false
   }
 
-  packer.flush_open()
-  let (head_crc, tail_crc, prefix_crc) = anchor.crcs()
+  let mut head_crc = 0L
+  let mut tail_crc = 0L
+  let mut prefix_crc = 0L
+  if committed_while_growing || delta_partial_cap {
+    packer.flush_open()
+    let crcs = anchor.crcs()
+    head_crc = crcs.0
+    tail_crc = crcs.1
+    prefix_crc = crcs.2
+    match verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false) {
+      Ok(()) => ()
+      Err(_) => {
+        if !first_batch && cur_fid > 0L {
+          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+        }
+        return Err("file_changed_during_index")
+      }
+    }
+    match verify_plain_anchors(w, f, indexed_size, head_crc, tail_crc) {
+      Ok(_) => ()
+      Err(_) => {
+        if !first_batch && cur_fid > 0L {
+          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+        }
+        return Err("file_changed_during_index")
+      }
+    }
+    if is_delta {
+      match existing_opt {
+        Some(rec) => {
+          match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+            Ok(_) => ()
+            Err(_) => {
+              if !first_batch && cur_fid > 0L {
+                self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+              }
+              return Err("file_changed_during_index")
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  } else {
+    match verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, false) {
+      Ok(()) => ()
+      Err(e) => {
+        if !first_batch && cur_fid > 0L {
+          self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+        }
+        return Err(e)
+      }
+    }
+
+    if !saw_complete_line {
+      if is_delta {
+        match existing_opt {
+          Some(rec) if live_meta.size > rec.observed_size || live_meta.dev != rec.dev => {
+            let dev_changed = live_meta.dev != rec.dev
+            let obs_rec = HistorySidecarFileRec::{
+              ..rec,
+              dev: live_meta.dev,
+              observed_size: live_meta.size,
+              mtime_ms: live_meta.mtime_ms,
+              mtime_nsec: live_meta.mtime_nsec,
+              ctime_ms: live_meta.ctime_ms,
+              ctime_nsec: live_meta.ctime_nsec,
+              trust_level: if trust_append_only { 1 } else { rec.trust_level },
+              updated_at: now_ms,
+            }
+            let _ = commit_history_blocks_batch_tx(self.core, existing_opt, 0L, obs_rec, [], true, true, true)?
+            match staged_opt {
+              Some(srec) => { let _ = self.in_session_staged_fids.remove(srec.fid) }
+              None => ()
+            }
+            if dev_changed {
+              return Ok(HistoryIndexFileOutcome::IndexedDelta(rec.fid, 0, rec.indexed_size))
+            }
+          }
+          _ => ()
+        }
+        return Ok(HistoryIndexFileOutcome::UpToDate)
+      }
+      if existing_opt.is_some() && first_batch {
+        delete_stale_file_tx(self.core, path, existing_opt)?
+      }
+      return Ok(HistoryIndexFileOutcome::SkippedEmpty)
+    }
+
+    packer.flush_open()
+    let crcs = anchor.crcs()
+    head_crc = crcs.0
+    tail_crc = crcs.1
+    prefix_crc = crcs.2
+    if was_unstable_entry {
+      match verify_plain_anchors(w, f, indexed_size, head_crc, tail_crc) {
+        Ok(_) => ()
+        Err(_) => {
+          if !first_batch && cur_fid > 0L {
+            self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+          }
+          return Err("file_changed_during_index")
+        }
+      }
+      if is_delta {
+        match existing_opt {
+          Some(rec) => {
+            match verify_plain_anchors(w, f, rec.indexed_size, rec.head_crc, rec.tail_crc) {
+              Ok(_) => ()
+              Err(_) => {
+                if !first_batch && cur_fid > 0L {
+                  self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
+                }
+                return Err("file_changed_during_index")
+              }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  }
   let end_rs = match encode_read_state_bounded(packer.state) {
     Ok(s) => s
     Err(e) => {
       if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       return Err(e)
     }
   }
-  let new_trust = if is_delta && trust_append_only { 1 } else { 0 }
+  let new_trust = if trust_append_only && (is_delta || committed_while_growing || was_unstable_entry || resumed_staged) { 1 } else { 0 }
+  let final_observed_size = if delta_partial_cap { indexed_size } else { live_meta.size }
   let final_rec = HistorySidecarFileRec::{
     fid: cur_fid,
     path,
@@ -4435,7 +6471,7 @@ fn HistorySidecarWriter::index_plain_file(
     dev: live_meta.dev,
     ino: live_meta.ino,
     indexed_size,
-    observed_size: live_meta.size,
+    observed_size: final_observed_size,
     mtime_ms: live_meta.mtime_ms,
     mtime_nsec: live_meta.mtime_nsec,
     ctime_ms: live_meta.ctime_ms,
@@ -4452,9 +6488,7 @@ fn HistorySidecarWriter::index_plain_file(
   }
   match history_check_stop(clock_now_ms, deadline_ms, is_cancelled) {
     Some(stop_err) => {
-      if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-      }
+      // Preserve already-committed in-session staged batches on preemption/deadline so the next call resumes.
       return Err(stop_err)
     }
     None => ()
@@ -4462,7 +6496,23 @@ fn HistorySidecarWriter::index_plain_file(
   match commit_history_blocks_batch_tx(
     self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, is_delta, true,
   ) {
-    Ok((afid, added, _)) => {
+    Ok((afid, added, _, sealed_any, has_more)) => {
+      let _ = self.in_session_staged_fids.remove(afid)
+      if cur_fid > 0L && cur_fid != afid {
+        let _ = self.in_session_staged_fids.remove(cur_fid)
+      }
+      match staged_opt {
+        Some(srec) => { let _ = self.in_session_staged_fids.remove(srec.fid) }
+        None => ()
+      }
+      if committed_while_growing {
+        self.last_committed_while_growing = true
+      }
+      if delta_partial_cap {
+        self.last_delta_partial_cap = true
+      }
+      self.maybe_ckpt_after_seal(sealed_any)?;
+      if has_more { self.catch_up_sealed_chunks()? }
       total_blocks_added = total_blocks_added + added
       if is_delta {
         Ok(HistoryIndexFileOutcome::IndexedDelta(afid, total_blocks_added, indexed_size))
@@ -4474,7 +6524,7 @@ fn HistorySidecarWriter::index_plain_file(
     }
     Err(e) => {
       if !first_batch && cur_fid > 0L {
-        cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        self.cleanup_in_session_staged(cur_fid, prev_commit_gen)
       }
       Err(e)
     }
@@ -4528,7 +6578,7 @@ fn HistorySidecarWriter::index_zst_file(
     match existing_opt {
       Some(rec) => {
         if rec.runtime == runtime && rec.is_zst && rec.status == 0 &&
-        meta_matches_exact_file(live_meta, rec) &&
+        meta_matches_exact_file_ignore_dev(live_meta, rec) &&
         rec.indexed_size == uncomp_total && rec.tail_crc == table_crc {
           let post_meta = match fs::file_metadata(w, f) {
             Ok(m) => m
@@ -4537,7 +6587,12 @@ fn HistorySidecarWriter::index_zst_file(
           if !meta_same_snapshot(post_meta, live_meta) {
             return Err("file_changed_during_index")
           }
-          return Ok(HistoryIndexFileOutcome::UpToDate)
+          if live_meta.dev == rec.dev {
+            return Ok(HistoryIndexFileOutcome::UpToDate)
+          }
+          verify_source_path_identity(w, path, live_meta.dev, live_meta.ino, true)?;
+          let fid = refresh_file_dev_tx(self.core, path, existing_opt, live_meta.dev, now_ms)?;
+          return Ok(HistoryIndexFileOutcome::IndexedDelta(fid, 0, rec.indexed_size))
         }
         is_rebuild = true
       }
@@ -4546,8 +6601,10 @@ fn HistorySidecarWriter::index_zst_file(
   }
 
   let packer = HistoryBlockPacker::new(runtime, parse_line, 0L, ReadState::new(), skip_noise_lines)
-  let pending : Array[Byte] = []
+  let mut pending : Array[Byte] = []
   let mut pending_off = 0L
+  let mut oversized : Option[OversizedLineCompactor] = None
+  let mut oversized_len = 0L
   let mut cur_fid = 0L
   let mut prev_commit_gen = 0L
   let mut first_batch = true
@@ -4576,39 +6633,83 @@ fn HistorySidecarWriter::index_zst_file(
     let mut line_start = 0
     for i in 0..<dlen {
       if dec[i] == (0x0A as Byte) {
-        let full_len = pending.length() + (i - line_start + 1)
-        if full_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
-          if !first_batch && cur_fid > 0L {
-            cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
-          }
-          return Err("line_exceeds_parse_limit")
-        }
-        let line_bytes = if pending.length() == 0 {
-          if line_start == 0 && i + 1 == dlen {
-            dec
-          } else {
-            let sub = Bytes::new(i - line_start + 1)
-            dec.blit_to(sub, line_start, 0, i - line_start + 1)
-            sub
-          }
-        } else {
-          let merged = concat_byte_slices(pending, dec, line_start, i - line_start + 1)
-          pending.clear()
-          merged
-        }
-        let body_len = trim_cr_len(line_bytes, line_bytes.length() - 1)
-        match packer.feed_line(pending_off, line_bytes, body_len, full_len) {
-          Ok(()) => ()
-          Err(e) => {
-            if !first_batch && cur_fid > 0L {
-              cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+        let seg_full = i - line_start + 1
+        let mut full_len64 = 0L
+        match oversized {
+          Some(comp) => {
+            if i > line_start {
+              comp.feed(dec, line_start, i - line_start)
             }
-            return Err(e)
+            full_len64 = oversized_len + seg_full.to_int64()
+            let res = comp.finish()
+            oversized = None
+            oversized_len = 0L
+            match packer.feed_oversized_compacted(pending_off, full_len64, res) {
+              Ok(()) => ()
+              Err(e) => {
+                if !first_batch && cur_fid > 0L {
+                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                }
+                return Err(e)
+              }
+            }
+          }
+          None => {
+            full_len64 = pending.length().to_int64() + seg_full.to_int64()
+            if full_len64 > HISTORY_MAX_PARSE_LINE_BYTES {
+              let comp = OversizedLineCompactor::new()
+              if pending.length() > 0 {
+                comp.feed_array(pending)
+                pending = []
+              }
+              if i > line_start {
+                comp.feed(dec, line_start, i - line_start)
+              }
+              let res = comp.finish()
+              match packer.feed_oversized_compacted(pending_off, full_len64, res) {
+                Ok(()) => ()
+                Err(e) => {
+                  if !first_batch && cur_fid > 0L {
+                    cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                  }
+                  return Err(e)
+                }
+              }
+            } else {
+              let full_len = full_len64.to_int()
+              let line_bytes = if pending.length() == 0 {
+                if line_start == 0 && i + 1 == dlen {
+                  dec
+                } else {
+                  let sub = Bytes::new(seg_full)
+                  dec.blit_to(sub, line_start, 0, seg_full)
+                  sub
+                }
+              } else {
+                let merged = concat_byte_slices(pending, dec, line_start, seg_full)
+                if pending.length() > HISTORY_PENDING_SHRINK_BYTES {
+                  pending = []
+                } else {
+                  pending.clear()
+                }
+                merged
+              }
+              let body_len = trim_cr_len(line_bytes, line_bytes.length() - 1)
+              match packer.feed_line(pending_off, line_bytes, body_len, full_len) {
+                Ok(()) => ()
+                Err(e) => {
+                  if !first_batch && cur_fid > 0L {
+                    cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                  }
+                  return Err(e)
+                }
+              }
+            }
           }
         }
-        pending_off = pending_off + full_len.to_int64()
+        pending_off = pending_off + full_len64
         line_start = i + 1
-        if packer.needs_stage_flush() {
+        if packer.needs_stage_flush(false) {
           let end_rs = match encode_read_state_bounded(packer.state) {
             Ok(s) => s
             Err(e) => {
@@ -4644,7 +6745,7 @@ fn HistorySidecarWriter::index_zst_file(
           match commit_history_blocks_batch_tx(
             self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false,
           ) {
-            Ok((afid, added, cgen)) => {
+            Ok((afid, added, cgen, sealed_any, has_more)) => {
               cur_fid = afid
               prev_commit_gen = cgen
               first_batch = false
@@ -4652,6 +6753,22 @@ fn HistorySidecarWriter::index_zst_file(
               packer.staged_blocks.clear()
               packer.staged_postings = 0
               packer.staged_rs_bytes = 0
+              match self.maybe_ckpt_after_seal(sealed_any) {
+                Ok(()) => ()
+                Err(e) => {
+                  cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                  return Err(e)
+                }
+              }
+              if has_more {
+                match self.catch_up_sealed_chunks() {
+                  Ok(()) => ()
+                  Err(e) => {
+                    cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+                    return Err(e)
+                  }
+                }
+              }
             }
             Err(e) => {
               if !first_batch && cur_fid > 0L {
@@ -4664,22 +6781,51 @@ fn HistorySidecarWriter::index_zst_file(
       }
     }
     if line_start < dlen {
-      if pending.length() == 0 {
-        pending_off = fr.from + line_start.to_int64()
-      }
-      if pending.length().to_int64() + (dlen - line_start).to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
-        if !first_batch && cur_fid > 0L {
-          cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+      let rem_len = dlen - line_start
+      match oversized {
+        Some(comp) => {
+          comp.feed(dec, line_start, rem_len)
+          oversized_len = oversized_len + rem_len.to_int64()
+          if oversized_len > HISTORY_MAX_OVERSIZED_LINE_BYTES {
+            if !first_batch && cur_fid > 0L {
+              cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+            }
+            return Err("line_exceeds_parse_limit")
+          }
         }
-        return Err("line_exceeds_parse_limit")
-      }
-      for j in line_start..<dlen {
-        pending.push(dec[j])
+        None => {
+          if pending.length() == 0 {
+            pending_off = fr.from + line_start.to_int64()
+          }
+          if pending.length().to_int64() + rem_len.to_int64() > HISTORY_MAX_PARSE_LINE_BYTES {
+            let comp = OversizedLineCompactor::new()
+            let prev_len = pending.length().to_int64()
+            if pending.length() > 0 {
+              comp.feed_array(pending)
+              pending = []
+            }
+            comp.feed(dec, line_start, rem_len)
+            oversized_len = prev_len + rem_len.to_int64()
+            if oversized_len > HISTORY_MAX_OVERSIZED_LINE_BYTES {
+              if !first_batch && cur_fid > 0L {
+                cleanup_staged_file_tx(self.core, cur_fid, prev_commit_gen)
+              }
+              return Err("line_exceeds_parse_limit")
+            }
+            oversized = Some(comp)
+          } else {
+            for j in line_start..<dlen {
+              pending.push(dec[j])
+            }
+          }
+        }
       }
     }
   }
   // Drop any trailing bytes without `\n` at EOF to match production `lines=true` semantics.
-  pending.clear()
+  pending = []
+  oversized = None
+  oversized_len = 0L
   let post_meta = match fs::file_metadata(w, f) {
     Ok(m) => m
     Err(_) => {
@@ -4755,7 +6901,9 @@ fn HistorySidecarWriter::index_zst_file(
   match commit_history_blocks_batch_tx(
     self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, false, true,
   ) {
-    Ok((afid, added, _)) => {
+    Ok((afid, added, _, sealed_any, has_more)) => {
+      self.maybe_ckpt_after_seal(sealed_any)?;
+      if has_more { self.catch_up_sealed_chunks()? }
       total_blocks_added = total_blocks_added + added
       if is_rebuild {
         Ok(HistoryIndexFileOutcome::Rebuilt(afid, total_blocks_added, uncomp_total))
@@ -4799,12 +6947,12 @@ fn load_active_chunk_map(
         Some(v) => v
         None => { bad = Some("corrupt_active_posting"); return false }
       }
-      let ch = bid >> SIDECAR_CHUNK_SHIFT
+      let ch = bid >> HISTORY_CHUNK_SHIFT
       if bid < 1L || bid >= next_bid || ch <= sealed_max_chunk || ch > HISTORY_SIDECAR_MAX_CHUNK {
         bad = Some("corrupt_active_posting")
         return false
       }
-      let loc = (bid & SIDECAR_CHUNK_MASK).to_int()
+      let loc = (bid & HISTORY_CHUNK_MASK).to_int()
       match out.get(ch) {
         Some(xs) => xs.push(loc)
         None => out.set(ch, [loc])
@@ -4828,8 +6976,8 @@ fn load_active_chunk_locs(
   max_bid_filter : Int64,
   sql_q : Array[Int],
 ) -> Result[Array[Int], String] {
-  let raw_lo = chunk << SIDECAR_CHUNK_SHIFT
-  let raw_hi = raw_lo | SIDECAR_CHUNK_MASK
+  let raw_lo = chunk << HISTORY_CHUNK_SHIFT
+  let raw_hi = raw_lo | HISTORY_CHUNK_MASK
   let lo = if min_bid_filter > raw_lo { min_bid_filter } else { raw_lo }
   let hi = if max_bid_filter >= 0L && max_bid_filter < raw_hi { max_bid_filter } else { raw_hi }
   let out : Array[Int] = []
@@ -4846,12 +6994,12 @@ fn load_active_chunk_locs(
         Some(v) => v
         None => { bad = Some("corrupt_active_posting"); return false }
       }
-      let ch = bid >> SIDECAR_CHUNK_SHIFT
+      let ch = bid >> HISTORY_CHUNK_SHIFT
       if bid < 1L || bid >= next_bid || ch != chunk || ch <= sealed_max_chunk {
         bad = Some("corrupt_active_posting")
         return false
       }
-      out.push((bid & SIDECAR_CHUNK_MASK).to_int())
+      out.push((bid & HISTORY_CHUNK_MASK).to_int())
       true
     },
   ) {
@@ -4968,8 +7116,8 @@ fn query_history_sidecar_in_snapshot(
       if !found_range {
         return Ok(empty_hits())
       }
-      min_req_chunk = min_req_bid >> SIDECAR_CHUNK_SHIFT
-      max_req_chunk = max_req_bid >> SIDECAR_CHUNK_SHIFT
+      min_req_chunk = min_req_bid >> HISTORY_CHUNK_SHIFT
+      max_req_chunk = max_req_bid >> HISTORY_CHUNK_SHIFT
     }
     None => ()
   }
@@ -4987,7 +7135,7 @@ fn query_history_sidecar_in_snapshot(
   let surviving_bids : Array[Int64] = []
   let mut used_grams = 0
   let need_sealed = meta.postings_count > 0L && sealed_hi >= sealed_lo && sealed_hi >= 0L
-  let need_active = meta.active_postings_count > 0L && (!filter_by_req || max_req_bid >= ((meta.sealed_max_chunk + 1L) << SIDECAR_CHUNK_SHIFT))
+  let need_active = meta.active_postings_count > 0L && (!filter_by_req || max_req_bid >= ((meta.sealed_max_chunk + 1L) << HISTORY_CHUNK_SHIFT))
 
   if need_sealed || need_active {
     let q_marks : Array[String] = []
@@ -5072,7 +7220,7 @@ fn query_history_sidecar_in_snapshot(
                 Some(v) if v >= 0L && v <= meta.sealed_max_chunk => v
                 _ => { corrupt = Some("corrupt_posting"); return false }
               }
-              match posting_decode(g0, ch, cur.blob(1)) {
+              match history_posting_decode(g0, ch, cur.blob(1)) {
                 Ok(p) => {
                   active.set(ch, p)
                   active_keys.push(ch)
@@ -5125,9 +7273,9 @@ fn query_history_sidecar_in_snapshot(
                   "SELECT data FROM postings WHERE gram = ?1 AND chunk = ?2",
                   [sql_db::SqlArg::I64(g.to_int64()), sql_db::SqlArg::I64(ch)],
                   fn(cur : sql_db::RowCursor) -> Bool {
-                    match posting_decode(g, ch, cur.blob(0)) {
+                    match history_posting_decode(g, ch, cur.blob(0)) {
                       Ok(p2) => {
-                        match posting_intersect(prev_p, p2) {
+                        match history_posting_intersect(prev_p, p2) {
                           Some(inter) => {
                             next_active.set(ch, inter)
                             next_keys.push(ch)
@@ -5147,7 +7295,7 @@ fn query_history_sidecar_in_snapshot(
               } else {
                 let locs = load_active_chunk_locs(sidecar_db, g, ch, meta.sealed_max_chunk, meta.next_bid, min_req_bid, max_req_bid, sql_q)?
                 if locs.length() > 0 {
-                  match posting_intersect(prev_p, ChunkPosting::List(locs)) {
+                  match history_posting_intersect(prev_p, ChunkPosting::List(locs)) {
                     Some(inter) => {
                       next_active.set(ch, inter)
                       next_keys.push(ch)
@@ -5180,9 +7328,9 @@ fn query_history_sidecar_in_snapshot(
                   }
                   match active.get(ch) {
                     Some(prev_p) => {
-                      match posting_decode(g, ch, cur.blob(1)) {
+                      match history_posting_decode(g, ch, cur.blob(1)) {
                         Ok(p2) => {
-                          match posting_intersect(prev_p, p2) {
+                          match history_posting_intersect(prev_p, p2) {
                             Some(inter) => {
                               next_active.set(ch, inter)
                               next_keys.push(ch)
@@ -5208,7 +7356,7 @@ fn query_history_sidecar_in_snapshot(
               for ch in amap.keys() {
                 match (amap.get(ch), active.get(ch)) {
                   (Some(locs), Some(prev_p)) => {
-                    match posting_intersect(prev_p, ChunkPosting::List(locs)) {
+                    match history_posting_intersect(prev_p, ChunkPosting::List(locs)) {
                       Some(inter) => {
                         next_active.set(ch, inter)
                         next_keys.push(ch)
@@ -5234,7 +7382,7 @@ fn query_history_sidecar_in_snapshot(
             Some(p) => {
               if filter_by_req && (ch == min_req_chunk || ch == max_req_chunk) {
                 let tmp : Array[Int64] = []
-                if !posting_append_bids(ch, p, tmp) {
+                if !history_posting_append_bids(ch, p, tmp) {
                   return Err("corrupt_posting")
                 }
                 for bid in tmp {
@@ -5246,7 +7394,7 @@ fn query_history_sidecar_in_snapshot(
                   }
                 }
               } else {
-                if !posting_append_bids(ch, p, surviving_bids) {
+                if !history_posting_append_bids(ch, p, surviving_bids) {
                   return Err("corrupt_posting")
                 }
                 if surviving_bids.length().to_int64() > raw_bid_cap {
@@ -5728,6 +7876,7 @@ fn scan_plain_tail_hits(
   now_ms : Option[() -> Int64],
   deadline_ms : Int64,
   is_cancelled : Option[() -> Bool],
+  trust_append_only~ : Bool = false,
 ) -> Result[(Array[HistStep], Int64, Int64), String] {
   if start_state.inner.length() > HISTORY_MAX_READ_STATE_KEYS {
     return Err("read_state_too_large")
@@ -5739,7 +7888,7 @@ fn scan_plain_tail_hits(
   let entry_idx = [start_entry]
   let latest : Array[HistStep] = []
   let oldest = [0]
-  let pending : Array[Byte] = []
+  let mut pending : Array[Byte] = []
   let mut complete_bytes = 0L
   let feed_complete_piece = fn(piece : Bytes) -> Result[Unit, String] {
     complete_bytes = complete_bytes + piece.length().to_int64()
@@ -5797,7 +7946,11 @@ fn scan_plain_tail_hits(
           return Err("line_exceeds_parse_limit")
         }
         let first_piece = concat_byte_slices(pending, chunk, 0, first_len)
-        pending.clear()
+        if pending.length() > HISTORY_PENDING_SHRINK_BYTES {
+          pending = []
+        } else {
+          pending.clear()
+        }
         feed_complete_piece(first_piece)?;
         rem_start = first_len
       }
@@ -5832,7 +7985,7 @@ fn scan_plain_tail_hits(
   // Drop any trailing bytes without `\n` at EOF to match production `lines=true` semantics.
   pending.clear()
   match fs::file_metadata(w, f) {
-    Ok(post) if meta_same_snapshot(post, live_meta) => {
+    Ok(post) if (if trust_append_only { meta_same_or_appended(post, live_meta) } else { meta_same_snapshot(post, live_meta) }) => {
       let rev : Array[HistStep] = []
       let n = latest.length()
       for k in 0..<n {
@@ -6042,7 +8195,17 @@ fn HistorySidecarCore::collect_session_inner(
             fb_reason = "file_not_indexed"
           }
           Some(rec) => {
-            let (fm, cls_bytes) = classify_file_against_sidecar_counted(w, f, meta, rec, trust_append_only, eff_wall)
+            let (fm, cls_bytes) = match classify_file_against_sidecar_counted(
+              w, f, meta, rec, trust_append_only, eff_wall,
+              now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=is_cancelled,
+            ) {
+              Ok(pair) => pair
+              Err(r) => {
+                let _ = fs::close(w, f)
+                enqueue_history_sidecar_path(fpath, runtime=rt)
+                return HistorySidecarCollectResult::Fallback(r)
+              }
+            }
             let _ = fs::close(w, f)
             source_bytes_read = source_bytes_read + cls_bytes
             match fm {
@@ -6102,8 +8265,28 @@ fn HistorySidecarCore::collect_session_inner(
     }
   }
 
-  let (stepper, driver) = make_local_collect_stepper(words, timeline_of, true, now_ms, deadline_ms)
-  let (eligible_pats, eligible_flags, _) = compile_collect_prefilter(true, words)
+  let mut stepper_opt : Option[(HistoriesStepper, HistDriver)] = None
+  let mut prefilter_opt : Option[(Array[AsciiCiPattern], Array[Int])] = None
+  let ensure_collect_ctx = fn() -> (HistoriesStepper, HistDriver, Array[AsciiCiPattern], Array[Int]) {
+    let (st, dr) = match stepper_opt {
+      Some(x) => x
+      None => {
+        let x = make_local_collect_stepper(words, timeline_of, true, now_ms, deadline_ms)
+        stepper_opt = Some(x)
+        x
+      }
+    }
+    let (ep, ef) = match prefilter_opt {
+      Some(x) => x
+      None => {
+        let (pats, flags, _) = compile_collect_prefilter(true, words)
+        let x = (pats, flags)
+        prefilter_opt = Some(x)
+        x
+      }
+    }
+    (st, dr, ep, ef)
+  }
   let fast_stack : Array[Int] = []
   let out : Array[Entry] = []
   let rev_hits : Array[HistStep] = []
@@ -6178,6 +8361,7 @@ fn HistorySidecarCore::collect_session_inner(
           pi = pi - 1
           continue
         }
+        let (stepper, driver, eligible_pats, eligible_flags) = ensure_collect_ctx()
         let (fpath, rt) = paths[pi]
         let is_zst = saved_is_zst[pi]
         let base_idx = base_idxs[pi]
@@ -6200,7 +8384,7 @@ fn HistorySidecarCore::collect_session_inner(
           Err(e) => return HistorySidecarCollectResult::Fallback("open_error:" + e.message)
         }
         match fs::file_metadata(w, f) {
-          Ok(reopened) if meta_same_snapshot(reopened, saved_meta) => ()
+          Ok(reopened) if (if trust_append_only && !is_zst { meta_same_or_appended(reopened, saved_meta) } else { meta_same_snapshot(reopened, saved_meta) }) => ()
           _ => {
             let _ = fs::close(w, f)
             return HistorySidecarCollectResult::Fallback("file_changed")
@@ -6210,7 +8394,7 @@ fn HistorySidecarCore::collect_session_inner(
         // Active appended tail is chronologically newest — scan it before indexed blocks.
         match matches[pi] {
           HistoryFileMatch::Appended(idx_sz, total_ent, end_rs) => {
-            if saved_meta.size - idx_sz > 65536L {
+            if saved_meta.size - idx_sz > 65536L || idx_sz > HISTORY_MAX_PREFIX_VERIFY_BYTES {
               enqueue_history_sidecar_path(fpath, runtime=rt)
             }
             let tail_st = match decode_read_state(end_rs) {
@@ -6226,6 +8410,7 @@ fn HistorySidecarCore::collect_session_inner(
             match scan_plain_tail_hits(
               w, f, saved_meta, idx_sz, base_idx + total_ent.to_int(), tail_st, rt, room,
               stepper, driver, eligible_pats, eligible_flags, fast_stack, out, now_ms, deadline_ms, is_cancelled,
+              trust_append_only=trust_append_only,
             ) {
               Ok((tail_hits, tb, complete_tb)) => {
                 tail_bytes_read = tail_bytes_read + tb
@@ -6298,12 +8483,245 @@ fn HistorySidecarCore::collect_session_inner(
                   stopped_early = true
                   break
                 }
-                let rlen = blk.byte_len.to_int()
-                if blk.byte_off < 0L || blk.byte_len <= 0L || blk.byte_len > HISTORY_MAX_PARSE_LINE_BYTES ||
+                if blk.byte_off < 0L || blk.byte_len <= 0L || blk.byte_len > HISTORY_MAX_OVERSIZED_LINE_BYTES ||
                 blk.byte_off > rec.indexed_size || blk.byte_len > rec.indexed_size - blk.byte_off {
                   let _ = fs::close(w, f)
                   return HistorySidecarCollectResult::Fallback("corrupt_block_bounds")
                 }
+                if blk.byte_len > HISTORY_MAX_PARSE_LINE_BYTES {
+                  let comp = OversizedLineCompactor::new()
+                  let blk_end = blk.byte_off + blk.byte_len
+                  match frames_opt {
+                    Some(frames) => {
+                      let unpack_fn = match zstd_unpack {
+                        Some(u) => u
+                        None => {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("zstd_unpack_required")
+                        }
+                      }
+                      let fi = find_packed_frame(frames, blk.byte_off)
+                      let fi_end = find_packed_frame(frames, blk_end - 1L)
+                      let mut cur_fi = fi
+                      while cur_fi <= fi_end {
+                        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                          Some(r) => {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback(r)
+                          }
+                          None => ()
+                        }
+                        let cfr = frames[cur_fi]
+                        if cur_fi != cache_fi {
+                          cache_fi = -1
+                          cache_bytes = Bytes::new(0)
+                          match load_packed_frame(w, f, zst_stamp, cfr, unpack_fn) {
+                            Some(dec) => {
+                              cache_fi = cur_fi
+                              cache_bytes = dec
+                              zst_frames_decoded = zst_frames_decoded + 1
+                              source_bytes_read = source_bytes_read + cfr.packed
+                              zst_decompressed_bytes = zst_decompressed_bytes + dec.length().to_int64()
+                            }
+                            None => {
+                              let _ = fs::close(w, f)
+                              return HistorySidecarCollectResult::Fallback("zst_frame_decode_failed")
+                            }
+                          }
+                        }
+                        let seg_start = if blk.byte_off > cfr.from { blk.byte_off } else { cfr.from }
+                        let seg_end = if blk_end < cfr.from + cfr.size { blk_end } else { cfr.from + cfr.size }
+                        let src_off = (seg_start - cfr.from).to_int()
+                        let take_len = (seg_end - seg_start).to_int()
+                        if src_off < 0 || take_len <= 0 || src_off + take_len > cache_bytes.length() {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("zst_stitch_bounds")
+                        }
+                        let is_last = seg_end == blk_end
+                        let body_len = if is_last { take_len - 1 } else { take_len }
+                        if is_last && cache_bytes[src_off + take_len - 1] != (0x0A as Byte) {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("corrupt_block_bounds")
+                        }
+                        for j in 0..<body_len {
+                          if cache_bytes[src_off + j] == (0x0A as Byte) {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback("corrupt_block_bounds")
+                          }
+                        }
+                        if body_len > 0 {
+                          comp.feed(cache_bytes, src_off, body_len)
+                        }
+                        cur_fi = cur_fi + 1
+                      }
+                    }
+                    None => {
+                      let mut pos = blk.byte_off
+                      while pos < blk_end {
+                        match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                          Some(r) => {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback(r)
+                          }
+                          None => ()
+                        }
+                        let rem = blk_end - pos
+                        let take = if rem < HISTORY_STREAM_READ_BYTES.to_int64() { rem.to_int() } else { HISTORY_STREAM_READ_BYTES }
+                        let chunk = match read_slice_exact(w, f, pos, take) {
+                          Ok(b) => b
+                          Err(e) => {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback(e)
+                          }
+                        }
+                        source_bytes_read = source_bytes_read + take.to_int64()
+                        let is_last = pos + take.to_int64() == blk_end
+                        let body_len = if is_last { take - 1 } else { take }
+                        if is_last && chunk[take - 1] != (0x0A as Byte) {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("corrupt_block_bounds")
+                        }
+                        for j in 0..<body_len {
+                          if chunk[j] == (0x0A as Byte) {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback("corrupt_block_bounds")
+                          }
+                        }
+                        if body_len > 0 {
+                          comp.feed(chunk, 0, body_len)
+                        }
+                        pos = pos + take.to_int64()
+                      }
+                      match fs::file_metadata(w, f) {
+                        Ok(post) if (if trust_append_only { meta_same_or_appended(post, saved_meta) } else { meta_same_snapshot(post, saved_meta) }) => ()
+                        _ => {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("file_changed")
+                        }
+                      }
+                    }
+                  }
+                  match comp.finish() {
+                    OversizedLineResult::Ambiguous(reason) => {
+                      let _ = fs::close(w, f)
+                      return HistorySidecarCollectResult::Fallback(reason)
+                    }
+                    OversizedLineResult::InvalidJson => {
+                      logical_bytes_scanned = logical_bytes_scanned + blk.byte_len
+                      blocks_read = blocks_read + 1
+                      if blk.entry_count != 0L {
+                        enqueue_history_sidecar_path(fpath, runtime=rt, force_rebuild=true)
+                        let _ = fs::close(w, f)
+                        return HistorySidecarCollectResult::Fallback("block_entry_count_mismatch")
+                      }
+                      continue
+                    }
+                    OversizedLineResult::Compacted(compacted) => {
+                      let record = match js_json::parse(compacted.skeleton) {
+                        Ok(r) => r
+                        Err(_) => {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback("line_exceeds_parse_limit")
+                        }
+                      }
+                      match classify_oversized_record(rt, compacted, record) {
+                        Err(e) => {
+                          let _ = fs::close(w, f)
+                          return HistorySidecarCollectResult::Fallback(e)
+                        }
+                        Ok(true) => {
+                          // All truncated fields are unread by `timeline_of`: evaluate exact match on <4 MiB skeleton.
+                          logical_bytes_scanned = logical_bytes_scanned + blk.byte_len
+                          blocks_read = blocks_read + 1
+                          let blk_state = match decode_read_state(blk.read_state) {
+                            Ok(s) => s
+                            Err(e) => {
+                              let _ = fs::close(w, f)
+                              return HistorySidecarCollectResult::Fallback(e)
+                            }
+                          }
+                          match (driver.parse_line)(rt, record, blk_state, out) {
+                            Ok(_) => ()
+                            Err(e) => {
+                              while out.length() > 0 { let _ = out.pop() }
+                              let _ = fs::close(w, f)
+                              return HistorySidecarCollectResult::Fallback(e)
+                            }
+                          }
+                          let mut cur_idx = base_idx + blk.start_entry.to_int()
+                          let want = room - rev_hits.length()
+                          let blk_ring : Array[HistStep] = []
+                          let blk_oldest = [0]
+                          let cancelled_now = match is_cancelled { Some(cf) => cf(); None => false }
+                          for ei in 0..<out.length() {
+                            if !stepper.keep_with(driver, cancelled_now) {
+                              while out.length() > 0 { let _ = out.pop() }
+                              let _ = fs::close(w, f)
+                              return HistorySidecarCollectResult::Fallback(match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+                                Some(r) => r
+                                None => if stepper.expired { "deadline_exceeded" } else { "cancelled" }
+                              })
+                            }
+                            let e = out[ei]
+                            match history_text(e) {
+                              Some(ht) => if has(ht, words) {
+                                let at_ms = match e.at {
+                                  Some(a) => date_parse(a)
+                                  None => None
+                                }
+                                let raw_ex = match e.text_units {
+                                  Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, words) } else { excerpt_units(ht, words) }
+                                  None => excerpt_units(ht, words)
+                                }
+                                if want > 0 {
+                                  let item = HistStep::{
+                                    index: cur_idx,
+                                    entry: e.kind,
+                                    tool: e.tool,
+                                    at: at_ms,
+                                    text_units: raw_ex,
+                                  }
+                                  if blk_ring.length() < want {
+                                    blk_ring.push(item)
+                                  } else {
+                                    blk_ring[blk_oldest[0]] = item
+                                    blk_oldest[0] = (blk_oldest[0] + 1) % want
+                                  }
+                                }
+                              }
+                              None => ()
+                            }
+                            cur_idx = cur_idx + 1
+                          }
+                          while out.length() > 0 { let _ = out.pop() }
+                          if cur_idx != base_idx + blk.start_entry.to_int() + blk.entry_count.to_int() {
+                            enqueue_history_sidecar_path(fpath, runtime=rt, force_rebuild=true)
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback("block_entry_count_mismatch")
+                          }
+                          let n_blk = blk_ring.length()
+                          for k in 0..<n_blk {
+                            if rev_hits.length() >= room { break }
+                            let idx = if n_blk < want { n_blk - 1 - k } else { (blk_oldest[0] + want - 1 - k) % want }
+                            rev_hits.push(blk_ring[idx])
+                          }
+                          if rev_hits.length() >= room {
+                            stopped_early = true
+                            break
+                          }
+                          continue
+                        }
+                        Ok(false) => {
+                          if blk.byte_len > HISTORY_READ_OVERSIZED_BLOCK_CAP {
+                            let _ = fs::close(w, f)
+                            return HistorySidecarCollectResult::Fallback("oversized_block_read_cap")
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                let rlen = blk.byte_len.to_int()
                 let mut scan_bytes = Bytes::new(0)
                 let mut scan_off = 0
                 match frames_opt {
@@ -6394,7 +8812,7 @@ fn HistorySidecarCore::collect_session_inner(
                     }
                     source_bytes_read = source_bytes_read + blk.byte_len
                     match fs::file_metadata(w, f) {
-                      Ok(post) if meta_same_snapshot(post, saved_meta) => ()
+                      Ok(post) if (if trust_append_only { meta_same_or_appended(post, saved_meta) } else { meta_same_snapshot(post, saved_meta) }) => ()
                       _ => {
                         let _ = fs::close(w, f)
                         return HistorySidecarCollectResult::Fallback("file_changed")

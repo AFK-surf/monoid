@@ -12,7 +12,23 @@ fn hub_life(frame : base_codec::Json) -> HubLife {
   }
   let at = match base_codec::json_get(frame, "at") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
   let mode = if j_str(frame, "mode") == "serverless" { "serverless" } else { "resident" }
-  HubLife::{ status, mode, at }
+  HubLife::{ status, mode, at, why: if status is WakeFailed { hub_wake_failed_why(frame) } else { "" } }
+}
+
+/// Why a station's last wake failed, of its life record in a `client.life` (`value`: the Hub's `code` and `error`,
+/// `monoid_hub/streams.gleam` `Life`): `code: error`, either alone where the other is not said, "" where neither is.
+fn hub_wake_failed_why(frame : base_codec::Json) -> String {
+  let value = match base_codec::json_get(frame, "value") { Some(v) => v; None => return "" }
+  let (code, error) = (j_str(value, "code"), j_str(value, "error"))
+  if code != "" && error != "" { code + ": " + error } else { code + error }
+}
+
+/// `heard` of a roster, which says no why: with the why this link heard of the same failed wake (a `client.life`'s).
+fn SharedHubLink::life_with_why(self : SharedHubLink, key : String, heard : HubLife) -> HubLife {
+  match self.life.get(key) {
+    Some(old) if heard.status is WakeFailed && old.status is WakeFailed && heard.why == "" && old.at == heard.at => HubLife::{ ..heard, why: old.why }
+    _ => heard
+  }
 }
 
 fn SharedHubLink::life_at(self : SharedHubLink, key : String) -> Int64 {
@@ -32,6 +48,38 @@ fn SharedHubLink::is_sleeping(self : SharedHubLink, key : String) -> Bool {
 
 fn SharedHubLink::is_online(self : SharedHubLink, key : String) -> Bool {
   match self.life.get(key) { Some(life) => life.status is Online; None => false }
+}
+
+/// How the Hub keeps station `station` of `workspace` while it can be woken (`is_sleeping`): `sleeping` (it said so as
+/// it went), `wake_failed` (its last wake failed, with why where the Hub said) or `offline` (a serverless one gone
+/// without a word). None for a station that is up, a resident one, or one no Hub of this pool carries.
+pub fn HubClientPool::station_asleep(self : HubClientPool, workspace : String, station : String) -> Option[(String, String)] {
+  let link = match self.routes.get(workspace) {
+    Some(url) => match self.links.get(url) { Some(l) => l; None => return None }
+    None => return None
+  }
+  let key = workspace + "/" + station
+  if !link.is_sleeping(key) { return None }
+  match link.life.get(key) {
+    Some(life) => match life.status {
+      Sleeping => Some(("sleeping", ""))
+      WakeFailed => Some(("wake_failed", life.why))
+      _ => Some(("offline", ""))
+    }
+    None => None
+  }
+}
+
+/// Whether the Hub says serverless station `station` of `workspace` is up.
+fn HubClientPool::serverless_online(self : HubClientPool, workspace : String, station : String) -> Bool {
+  let link = match self.routes.get(workspace) {
+    Some(url) => match self.links.get(url) { Some(l) => l; None => return false }
+    None => return false
+  }
+  match link.life.get(workspace + "/" + station) {
+    Some(life) => life.status is Online && life.mode == "serverless"
+    None => false
+  }
 }
 
 pub fn HubClientPool::station_sleeping(self : HubClientPool, workspace : String, station : String) -> Bool {

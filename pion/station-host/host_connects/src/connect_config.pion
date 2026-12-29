@@ -27,6 +27,7 @@ pub struct LiveConnectConfig {
   pub feishu_domain : String
   pub feishu_threads : Bool
   pub feishu_direct_threads : Bool
+  pub feishu_shared : Bool
   pub feishu_bot_open_id : String
   pub comma_server : String
   pub comma_token : String
@@ -276,6 +277,7 @@ pub fn connects_of_config(cfg : base_codec::Json, include_empty_id : Bool = fals
       },
       feishu_threads: j_bool(feishu, "threads", false),
       feishu_direct_threads: j_bool(feishu, "directThreads", false),
+      feishu_shared: j_bool(feishu, "shared", false),
       feishu_bot_open_id: j_str(feishu, "botOpenId").trim(),
       comma_server: j_str(comma, "server").trim(),
       comma_token: j_str(comma, "token").trim(),
@@ -396,6 +398,17 @@ pub fn apply_connect_config_patch(
         match base_codec::json_get(patch_obj, "directThreads") {
           Some(Bool(b)) => base_codec::json_obj_set(next_f, "directThreads", base_codec::json_bool(b))
           _ => ()
+        }
+        match base_codec::json_get(patch_obj, "shared") {
+          Some(Bool(true)) => base_codec::json_obj_set(next_f, "shared", base_codec::json_bool(true))
+          Some(Bool(false)) => {
+            let kept_f : Array[(String, base_codec::Json)] = []
+            for pair in next_f { if pair.0 != "shared" { kept_f.push(pair) } }
+            next_f.clear()
+            for pair in kept_f { next_f.push(pair) }
+          }
+          Some(_) => return Err("feishu.shared must be a boolean")
+          None => ()
         }
         match base_codec::json_get(patch_obj, "tenant") {
           Some(Obj(tfs)) => {
@@ -897,13 +910,17 @@ pub fn build_connects_overview(
       let f_img = j_str(f_raw, "botImage").trim()
       if f_img != "" { fields.push(("botImage", base_codec::json_str(f_img))) }
       let f_domain = if http::ascii_lower(cfg.feishu_domain.trim()) == "lark" { "lark" } else { "feishu" }
-      fields.push(("feishu", base_codec::json_obj([
+      let f_fields : Array[(String, base_codec::Json)] = [
         ("appId", base_codec::json_str(cfg.feishu_app_id)),
         ("appSecret", base_codec::json_str(mask_feishu_secret(cfg.feishu_app_secret))),
         ("domain", base_codec::json_str(f_domain)),
         ("threads", base_codec::json_bool(cfg.feishu_threads)),
         ("directThreads", base_codec::json_bool(cfg.feishu_direct_threads)),
-      ])))
+      ]
+      if cfg.feishu_shared {
+        f_fields.push(("shared", base_codec::json_bool(true)))
+      }
+      fields.push(("feishu", base_codec::json_obj(f_fields)))
     }
     if cfg.kind == "group" {
       let grelays : Array[base_codec::Json] = []

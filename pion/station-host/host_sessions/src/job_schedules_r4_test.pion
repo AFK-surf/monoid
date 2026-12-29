@@ -19,8 +19,10 @@ test "r4 p1: expire_job_checks and job_check_note_in_tx avoid full scans under s
   occ_run(db, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES('ord0','s-ord','ord0','','/tmp','tok-ord0','exited',1,0,'/tmp/o.log',0)")
   occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) VALUES('or0','ord0','notify',1,'ok')")
   occ_run(db, "ANALYZE")
-  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) SELECT 'ord'||i,'s-ord','ord'||i,'','/tmp','tok-o'||i,'exited',1,0,'/tmp/o.log',0 FROM n")
-  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'or'||i,'ord'||i,'notify',1,'ok' FROM n")
+  jsz_unknown_rows(db, [
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) SELECT 'ord'||i,'s-ord','ord'||i,'','/tmp','tok-o'||i,'exited',1,0,'/tmp/o.log',0 FROM n",
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) SELECT 'or'||i,'ord'||i,'notify',1,'ok' FROM n",
+  ])
 
   for i in 0..<64 {
     let id = "exp_" + i.to_string()
@@ -80,8 +82,10 @@ test "r4 p2-1: wake_grace_sql uses job_checks PK under stale ANALYZE and ignores
   occ_run(db, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES('gc0','s-gc','gc0','','/tmp','tok-gc0','exited',1,0,'/tmp/g.log',0)")
   occ_run(db, "INSERT INTO job_checks(job_id,failures,deadline) VALUES('gc0',0,NULL)")
   occ_run(db, "ANALYZE")
-  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) SELECT 'gc'||i,'s-gc','gc'||i,'','/tmp','tok-gc'||i,'exited',1,0,'/tmp/g.log',0 FROM n")
-  occ_run(db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO job_checks(job_id,failures,deadline) SELECT 'gc'||i,0,NULL FROM n")
+  jsz_unknown_rows(db, [
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) SELECT 'gc'||i,'s-gc','gc'||i,'','/tmp','tok-gc'||i,'exited',1,0,'/tmp/g.log',0 FROM n",
+    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000) INSERT INTO job_checks(job_id,failures,deadline) SELECT 'gc'||i,0,NULL FROM n",
+  ])
 
   jsz_seed_session(db, "s-grace-r4", Some("ws-1"))
   jsz_seed_sched(db, "j_gr_ok", "s-grace-r4", spec, None)

@@ -152,7 +152,7 @@ test "fair share: nothing read where no workspace is held to one, and a store th
   let (db, owner) = summary_station("fair-share-unread", summary_cfg())
   sched_must(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','local','all',?1,'claude','acct-a','','w1','s1',1,1)", [base_codec::json_str(FS_LIN)]) is Ok(_), "chat")
   owner.active.set("s1", r2_make_run("acct-a", "t-s1", []))
-  sched_must(db.run("ALTER TABLE sessions RENAME TO sessions_gone", []) is Ok(_), "the chats' table gone")
+  sched_must(db.run("CREATE TEMP VIEW sessions AS SELECT * FROM away", []) is Ok(_), "the chats' table gone")
   sched_must(account_summaries_text(None, db, owner, 1800000000000L) is Some(_), "no fair share: the chats are not read")
   sched_must(sched_policy_merge(db, "w1", SchedPolicy::{ ..sched_kept(fs_policy("0.5")), epoch: 3L }) is Ok((_, true)), "kept")
   sched_must(account_summaries_text(None, db, owner, 1800000000000L) is None, "unread: nothing told, what was said stands")

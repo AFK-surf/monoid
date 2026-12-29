@@ -1,0 +1,581 @@
+// Wave 10K integration tests for cold-archived `<room>/workspace.tar.zst` attachment reads:
+// - real SQLite `Exporter::sources` precedence (hot > chunks > cold, rejecting external/symlink/missing)
+// - production `pack_workspace_body` + `read_verified_own(..., data=data)` + `cas_attachment_load` (`trust_kept`)
+// - end-to-end `live_publish` -> S3 -> `live_restore` byte-for-byte verification with `missing == 0`
+// - corrupt cold archive isolation in `live_publish`, `level_s3`, and `level_place_with` (transcript chunks still fail closed)
+// - symlinked `data_dir`, stale reading temp cleanup, deterministic unfreeze race, stop cancellation, and bounded caches.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "crypto"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_replica"
+import "station_sys"
+
+fn w10k_png_bytes(extra_len : Int) -> Bytes {
+  let hdr = cc_png_bytes()
+  let noise = cc_random_bytes(extra_len)
+  let out = Bytes::new(hdr.length() + noise.length())
+  for i in 0..<hdr.length() { out[i] = hdr[i] }
+  for i in 0..<noise.length() { out[hdr.length() + i] = noise[i] }
+  out
+}
+
+fn w10k_has_reading_temp(room : String) -> Bool {
+  for name in station_sys::read_dir(room).unwrap_or([]) {
+    if name.starts_with("workspace.tar.zst.reading-") { return true }
+  }
+  false
+}
+
+fn w10k_assert_lock_free(room : String, label : String) -> Unit {
+  match station_sys::flock_try_nofollow(room + "/archive.lock", true) {
+    Acquired(h) => { let _ = h.unlock() }
+    _ => panic("archive.lock leaked: " + label)
+  }
+}
+
+fn w10k_insert_file_row(rep : String, path : String, size : Int, hash : String) -> Unit {
+  rw46_write(
+    rep,
+    "INSERT OR REPLACE INTO files(path, size, mtime, hash) VALUES(?1, ?2, ?3, ?4)",
+    [base_codec::json_str(path), base_codec::json_int(size), base_codec::json_int(1700000000), base_codec::json_str(hash)],
+  )
+}
+
+fn w10k_sources_map(exp : builders_replica::Exporter, hashes : Array[String]) -> Map[String, String] {
+  let jv = match exp.sources(hashes) {
+    Ok(v) => v
+    Err(e) => panic("exp.sources: " + e)
+  }
+  let out : Map[String, String] = Map::new()
+  match jv {
+    js_json::JValue::Obj(entries) => {
+      for e in entries {
+        match e.1 {
+          js_json::JValue::Str(s) => out.set(builders_replica::units_text(e.0), builders_replica::units_text(s))
+          _ => ()
+        }
+      }
+    }
+    _ => panic("exp.sources expected object")
+  }
+  out
+}
+
+test "s3 wave10k: Exporter::sources hot/chunk/cold precedence and rejections" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = cc_tmp("w10k-src")
+  let data = root + "/data"
+  let db_path = data + "/stillfail.db"
+  let rep = data + "/replica"
+  debug_assert(station_sys::mkdir_p(data) && host_native::acquire_shell(data), "acquire_shell")
+  let db = rw3_open_db(db_path)
+  let exp = rw20_exporter(builders_core::ShellClient::new(), db_path, rep, data)
+
+  let room = data + "/sessions/chat/c-src"
+  let ws = room + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws + "/uploads") && station_sys::mkdir_p(ws + "/sub/dir"), "mkdir ws")
+  let a_bytes = w10k_png_bytes(512)
+  let b_bytes = cc_random_bytes(700)
+  let hot_bytes = cc_random_bytes(300)
+  let chunk_bytes = cc_random_bytes(400)
+  let h_a = crypto::sha256_hex(a_bytes)
+  let h_b = crypto::sha256_hex(b_bytes)
+  let h_hot = crypto::sha256_hex(hot_bytes)
+  let h_chunk = crypto::sha256_hex(chunk_bytes)
+  let p_a = ws + "/uploads/a.png"
+  let p_b = ws + "/sub/dir/b.txt"
+  let p_hot_cold = room + "/workspace/a_hot_cold.bin"
+  let p_hot_live = ws + "/z_hot_live.bin"
+  let p_chunk_cold = ws + "/uploads/chunk.bin"
+  cc_write_bytes(p_a, a_bytes)
+  cc_write_bytes(p_b, b_bytes)
+  cc_write_bytes(p_hot_cold, hot_bytes)
+  cc_write_bytes(p_chunk_cold, chunk_bytes)
+
+  let tok = host_runtime::CancelToken::new()
+  debug_assert(cc_pack_production(tok, data, ws, room).is_ok(), "pack workspace")
+  debug_assert(stat(room + "/workspace.tar.zst").kind == 2, "archive created")
+
+  cc_write_bytes(p_hot_live, hot_bytes)
+  let chunk_path = rep + "/chunks/" + h_chunk
+  cc_write_bytes(chunk_path, chunk_bytes)
+
+  let room_no = data + "/sessions/chat/c-no"
+  let p_no = room_no + "/workspace/uploads/none.png"
+  let h_no = crypto::sha256_hex("none".to_bytes())
+  debug_assert(station_sys::mkdir_p(room_no), "mkdir room_no")
+
+  let ext_room = root + "/other"
+  let p_ext = ext_room + "/workspace/a.png"
+  let h_ext = crypto::sha256_hex("ext".to_bytes())
+  cc_write_bytes(ext_room + "/workspace.tar.zst", "fake".to_bytes())
+
+  let room_sym = data + "/sessions/chat/c-sym"
+  let p_sym = room_sym + "/workspace/uploads/s.png"
+  let h_sym = crypto::sha256_hex("sym".to_bytes())
+  debug_assert(station_sys::mkdir_p(room_sym), "mkdir room_sym")
+  debug_assert(station_sys::symlink(room + "/workspace.tar.zst", room_sym + "/workspace.tar.zst"), "symlink archive")
+
+  w10k_insert_file_row(rep, p_a, a_bytes.length(), h_a)
+  w10k_insert_file_row(rep, p_b, b_bytes.length(), h_b)
+  w10k_insert_file_row(rep, p_hot_cold, hot_bytes.length(), h_hot)
+  w10k_insert_file_row(rep, p_hot_live, hot_bytes.length(), h_hot)
+  w10k_insert_file_row(rep, p_chunk_cold, chunk_bytes.length(), h_chunk)
+  w10k_insert_file_row(rep, p_no, 4, h_no)
+  w10k_insert_file_row(rep, p_ext, 3, h_ext)
+  w10k_insert_file_row(rep, p_sym, 3, h_sym)
+
+  let got = w10k_sources_map(exp, [h_a, h_b, h_hot, h_chunk, h_no, h_ext, h_sym])
+  debug_assert(got.get(h_a) == Some(p_a), "cold nested uploads/a.png resolved")
+  debug_assert(got.get(h_b) == Some(p_b), "cold deep sub/dir/b.txt resolved")
+  debug_assert(got.get(h_hot) == Some(p_hot_live), "hot file takes priority over cold archive")
+  debug_assert(got.get(h_chunk) == Some(chunk_path), "chunks/<h> takes priority over cold archive")
+  debug_assert(got.get(h_no).is_none(), "missing archive returns none")
+  debug_assert(got.get(h_ext).is_none(), "external path rejected")
+  debug_assert(got.get(h_sym).is_none(), "symlink archive rejected")
+
+  exp.close()
+  db.close()
+  host_native::release_shell()
+  cold_test_rm_rf(root)
+}
+
+test "s3 wave10k: read_verified_own and end-to-end live_publish recover cold attachments with missing=0" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = cc_tmp("w10k-e2e")
+  let data = root + "/data"
+  let db_path = data + "/stillfail.db"
+  let rep = data + "/replica"
+  let logs = data + "/replica/own/w1/" + GEN + "/log"
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs + "/" + S3_BATCH, "log".to_bytes()), "batch")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db = rw3_open_db(db_path)
+  let exp = rw20_exporter(builders_core::ShellClient::new(), db_path, rep, data)
+
+  let room = data + "/sessions/chat/c-e2e"
+  let ws = room + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws + "/uploads") && station_sys::mkdir_p(ws + "/sub/dir"), "mkdir ws")
+  let big_bytes = cc_random_bytes(600000)
+  let png_bytes = w10k_png_bytes(4096)
+  let nested_bytes = cc_random_bytes(2048)
+  let p_big = ws + "/uploads/big.bin"
+  let p_png = ws + "/uploads/shot.png"
+  let p_nested = ws + "/sub/dir/nested.bin"
+  cc_write_bytes(p_big, big_bytes)
+  cc_write_bytes(p_png, png_bytes)
+  cc_write_bytes(p_nested, nested_bytes)
+
+  let h_big = crypto::sha256_hex(big_bytes)
+  let h_png = crypto::sha256_hex(png_bytes)
+  let h_nested = crypto::sha256_hex(nested_bytes)
+  w10k_insert_file_row(rep, p_big, big_bytes.length(), h_big)
+  w10k_insert_file_row(rep, p_png, png_bytes.length(), h_png)
+  w10k_insert_file_row(rep, p_nested, nested_bytes.length(), h_nested)
+
+  let tok = host_runtime::CancelToken::new()
+  debug_assert(cc_pack_production(tok, data, ws, room).is_ok(), "pack workspace")
+  debug_assert(stat(p_big).kind == 0 && stat(p_png).kind == 0 && stat(p_nested).kind == 0 && stat(room + "/workspace.tar.zst").kind == 2, "workspace files replaced by archive")
+
+  // Stale temp file in room is cleaned automatically on the next cold read.
+  let stale_temp = room + "/workspace.tar.zst.reading-stale"
+  cc_write_bytes(stale_temp, "stale".to_bytes())
+  debug_assert(read_verified_own(p_big, h_big, PLACE_MOST, data=data) == Ok(Some(big_bytes)), "cold big bytes")
+  debug_assert(stat(stale_temp).kind == 0, "stale reading temp cleaned automatically")
+  debug_assert(read_verified_own(p_png, h_png, PLACE_MOST, data=data) == Ok(Some(png_bytes)), "cold png bytes")
+  debug_assert(read_verified_own(p_nested, h_nested, PLACE_MOST, data=data) == Ok(Some(nested_bytes)), "cold nested bytes")
+  debug_assert(!w10k_has_reading_temp(room), "no leftover temp after direct reads")
+  w10k_assert_lock_free(room, "after direct reads")
+
+  // cas_attachment_load with trust_kept=true skips re-reading cold archive even when lock held and cancelled.
+  let raw_meta = station_replica::FileMeta::{
+    orig_sha256: h_png, orig_size: png_bytes.length().to_int64(),
+    stored_sha256: h_png, stored_size: png_bytes.length().to_int64(), codec: "raw",
+  }
+  debug_assert(cas_attachment_load(p_png, raw_meta, None, fn() { Ok(()) }, data=data)() == Ok(png_bytes), "cas_attachment_load cold raw")
+  let held = match station_sys::flock_try_nofollow(room + "/archive.lock", true) {
+    Acquired(h) => h
+    _ => panic("acquire lock for trust_kept")
+  }
+  let stopped = host_runtime::CancelToken::new()
+  host_runtime::cancel(stopped)
+  debug_assert(cas_attachment_load(p_png, raw_meta, Some(png_bytes), fn() { Ok(()) }, data=data, stop=Some(stopped), trust_kept=true)() == Ok(png_bytes), "trust_kept avoids second cold read")
+  debug_assert(cas_attachment_load(p_png, raw_meta, Some(png_bytes), fn() { Ok(()) }, data=data, stop=Some(stopped), trust_kept=false)() == Err(S3_STOPPED), "untrusted kept still verifies")
+  let _ = held.unlock()
+
+  // End-to-end live_publish using real Exporter::sources.
+  let bucket = CaBucket::new()
+  let target = test_s3_target()
+  let level = lpu_level(target, bucket.send(target.bucket))
+  let files : Map[String, Int64] = Map::new()
+  files.set(h_big, big_bytes.length().to_int64())
+  files.set(h_png, png_bytes.length().to_int64())
+  files.set(h_nested, nested_bytes.length().to_int64())
+  let head = lps_head(2L, files, Map::new())
+  let got = live_publish(
+    level, data, head,
+    fn() { Ok(lpu_open(level.client)) },
+    fn(hashes) { Ok(w10k_sources_map(exp, hashes)) },
+    fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () },
+  )
+  let got_s = match got { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(got == Ok(0), "live_publish must report missing=0, got " + got_s)
+  debug_assert(!w10k_has_reading_temp(room), "no leftover temp after live_publish")
+  w10k_assert_lock_free(room, "after live_publish")
+  lpu_verify_all(level.client, head)
+
+  exp.close()
+  db.close()
+  host_native::release_shell()
+  cold_test_rm_rf(root)
+}
+
+test "s3 wave10k: cold read negative cases, lock cancellation, deterministic unfreeze race, and caches" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = cc_tmp("w10k-neg")
+  let data = root + "/data"
+  let room = data + "/sessions/chat/c-neg"
+  let ws = room + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws + "/uploads") && host_native::acquire_shell(data), "acquire_shell")
+  let ok_bytes = cc_random_bytes(1024)
+  let big_bytes = cc_random_bytes(4096)
+  let h_ok = crypto::sha256_hex(ok_bytes)
+  let h_big = crypto::sha256_hex(big_bytes)
+  let p_ok = ws + "/uploads/ok.bin"
+  let p_big = ws + "/uploads/big.bin"
+  cc_write_bytes(p_ok, ok_bytes)
+  cc_write_bytes(p_big, big_bytes)
+
+  let tok = host_runtime::CancelToken::new()
+  debug_assert(cc_pack_production(tok, data, ws, room).is_ok(), "pack workspace")
+
+  // 1. External path beside fake archive returns Ok(None).
+  let ext = root + "/outside"
+  cc_write_bytes(ext + "/workspace.tar.zst", "fake".to_bytes())
+  debug_assert(read_verified_own(ext + "/workspace/a.png", h_ok, PLACE_MOST, data=data) == Ok(None), "external path rejected")
+
+  // 2. Hash mismatch returns Err("hash mismatch: ..."), cleans temp, releases lock.
+  let wrong_hash = "0000000000000000000000000000000000000000000000000000000000000000"
+  match read_verified_own(p_ok, wrong_hash, PLACE_MOST, data=data) {
+    Err(e) => debug_assert(e.starts_with("hash mismatch:"), "expected hash mismatch, got " + e)
+    Ok(_) => panic("expected hash mismatch error")
+  }
+  debug_assert(!w10k_has_reading_temp(room), "temp cleaned after hash mismatch")
+  w10k_assert_lock_free(room, "after hash mismatch")
+
+  // 3. Missing member returns Ok(None), caches miss, and invalidates when archive signature changes.
+  let p_miss = ws + "/uploads/missing.bin"
+  debug_assert(read_verified_own(p_miss, h_ok, PLACE_MOST, data=data) == Ok(None), "missing member")
+  debug_assert(!w10k_has_reading_temp(room), "no temp on missing member")
+  w10k_assert_lock_free(room, "after missing member")
+  let held_miss = match station_sys::flock_try_nofollow(room + "/archive.lock", true) {
+    Acquired(h) => h
+    _ => panic("acquire lock for negative cache")
+  }
+  let mut miss_cb = 0
+  let cached_miss = read_verified_own(p_miss, h_ok, PLACE_MOST, data=data, stopped=Some(fn() -> Bool { miss_cb += 1; false }))
+  debug_assert(cached_miss == Ok(None) && miss_cb == 1, "negative cache hit bypassed lock, cb=" + miss_cb.to_string())
+  let _ = held_miss.unlock()
+
+  // 4. Size exceeding `most` returns Err("too large"), cleans temp, releases lock.
+  debug_assert(read_verified_own(p_big, h_big, 100, data=data) == Err("too large"), "oversized member")
+  debug_assert(!w10k_has_reading_temp(room), "temp cleaned after too large")
+  w10k_assert_lock_free(room, "after too large")
+
+  // 5. Lock held + cancelled stop token / stopped callback returns Err(S3_STOPPED) immediately.
+  let lock_path = room + "/archive.lock"
+  let held = match station_sys::flock_try_nofollow(lock_path, true) {
+    Acquired(h) => h
+    _ => panic("acquire archive.lock")
+  }
+  let cancelled = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled)
+  let t0 = clock_monotonic_us()
+  debug_assert(read_verified_own(p_ok, h_ok, PLACE_MOST, data=data, stop=Some(cancelled)) == Err(S3_STOPPED), "cancelled stop returns S3_STOPPED")
+  debug_assert(read_verified_own(p_ok, h_ok, PLACE_MOST, data=data, stopped=Some(fn() { true })) == Err(S3_STOPPED), "stopped callback returns S3_STOPPED")
+  match s3_try_read_chunk(p_ok, h_ok, data=data, stop=Some(cancelled)) {
+    Err(e) => debug_assert(e.why == S3_STOPPED, "s3_try_read_chunk maps S3_STOPPED, got " + e.why)
+    Ok(_) => panic("s3_try_read_chunk must fail on S3_STOPPED")
+  }
+  debug_assert(clock_monotonic_us() - t0 < 5000000L, "cancelled cold read must not block")
+
+  // 6. Hot file present while archive.lock is held bypasses lock completely.
+  let p_hot = ws + "/uploads/hot.bin"
+  let hot_bytes = cc_random_bytes(256)
+  let h_hot = crypto::sha256_hex(hot_bytes)
+  cc_write_bytes(p_hot, hot_bytes)
+  debug_assert(read_verified_own(p_hot, h_hot, PLACE_MOST, data=data) == Ok(Some(hot_bytes)), "hot file bypasses archive.lock")
+
+  // 7. Fast path: missing archive while lock is held returns Ok(None) without blocking.
+  let room_no = data + "/sessions/chat/c-no-arch"
+  debug_assert(station_sys::mkdir_p(room_no), "mkdir room_no")
+  let held_no = match station_sys::flock_try_nofollow(room_no + "/archive.lock", true) {
+    Acquired(h) => h
+    _ => panic("acquire room_no lock")
+  }
+  debug_assert(read_verified_own(room_no + "/workspace/uploads/x.bin", h_ok, PLACE_MOST, data=data) == Ok(None), "missing archive fast path")
+  let _ = held_no.unlock()
+
+  // 8. Deterministic single-threaded unfreeze race (no thread, no sleep).
+  let mut race_cb = 0
+  let mut unfroze = false
+  let race_res = read_verified_own(p_ok, h_ok, PLACE_MOST, data=data, stopped=Some(fn() -> Bool {
+    race_cb += 1
+    if race_cb == 2 && !unfroze {
+      unfroze = true
+      // Production unfreeze order: write hot file -> unlink archive -> unlock archive.lock.
+      cc_write_bytes(p_ok, ok_bytes)
+      let _ = station_sys::unlink(room + "/workspace.tar.zst")
+      let _ = held.unlock()
+    }
+    false
+  }))
+  debug_assert(unfroze && race_res == Ok(Some(ok_bytes)), "unfreeze race returns hot bytes")
+  w10k_assert_lock_free(room, "after unfreeze race")
+
+  // 9. Corrupt archive cache hit bypasses lock and invalidates when archive signature changes.
+  let room_cache = data + "/sessions/chat/c-cache"
+  let ws_cache = room_cache + "/workspace"
+  let p_cache = ws_cache + "/uploads/item.bin"
+  let item_bytes = cc_random_bytes(512)
+  let h_item = crypto::sha256_hex(item_bytes)
+  debug_assert(station_sys::mkdir_p(ws_cache + "/uploads"), "mkdir room_cache")
+  cc_write_bytes(room_cache + "/workspace.tar.zst", "not-a-valid-tar-zst".to_bytes())
+  match read_verified_own(p_cache, h_item, PLACE_MOST, data=data) {
+    Err(e) => debug_assert(e.starts_with(COLD_ARCHIVE_UNREADABLE_PREFIX), "corrupt prefix, got " + e)
+    Ok(_) => panic("expected corrupt cold archive error")
+  }
+  let held_c = match station_sys::flock_try_nofollow(room_cache + "/archive.lock", true) {
+    Acquired(h) => h
+    _ => panic("acquire lock for corrupt cache")
+  }
+  let mut corrupt_cb = 0
+  match read_verified_own(p_cache, h_item, PLACE_MOST, data=data, stopped=Some(fn() -> Bool { corrupt_cb += 1; false })) {
+    Err(e) => debug_assert(e.starts_with(COLD_ARCHIVE_UNREADABLE_PREFIX) && corrupt_cb == 1, "corrupt cache hit bypassed lock, cb=" + corrupt_cb.to_string())
+    Ok(_) => panic("expected cached corrupt error")
+  }
+  let _ = held_c.unlock()
+  // Replace corrupt archive with a valid one containing item.bin (different size/sig -> cache invalidates).
+  let _ = station_sys::unlink(room_cache + "/workspace.tar.zst")
+  cc_write_bytes(p_cache, item_bytes)
+  debug_assert(cc_pack_production(tok, data, ws_cache, room_cache).is_ok(), "repack valid room_cache")
+  debug_assert(read_verified_own(p_cache, h_item, PLACE_MOST, data=data) == Ok(Some(item_bytes)), "cache invalidated after archive sig changed")
+
+  // 10. Symlink archive fails closed.
+  let room_sym = data + "/sessions/chat/c-sym-arch"
+  debug_assert(station_sys::mkdir_p(room_sym), "mkdir room_sym")
+  debug_assert(station_sys::symlink(p_ok, room_sym + "/workspace.tar.zst"), "symlink archive")
+  debug_assert(read_verified_own(room_sym + "/workspace/uploads/ok.bin", h_ok, PLACE_MOST, data=data) == Err("a link in a copy's path"), "symlink archive error")
+
+  host_native::release_shell()
+  cold_test_rm_rf(root)
+}
+
+test "s3 wave10k: corrupt cold archives isolated for attachments, fail-closed for chunks, and symlink data_dir" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = cc_tmp("w10k-iso")
+  let data = root + "/data"
+  let db_path = data + "/stillfail.db"
+  let rep = data + "/replica"
+  let logs = data + "/replica/own/w1/" + GEN + "/log"
+  debug_assert(station_sys::mkdir_p(logs) && station_sys::write_file_atomic(logs + "/" + S3_BATCH, "log".to_bytes()), "batch")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db = rw3_open_db(db_path)
+  let exp = rw20_exporter(builders_core::ShellClient::new(), db_path, rep, data)
+
+  let ok_bytes = cc_random_bytes(1024)
+  let bad_bytes = cc_random_bytes(900)
+  let chunk_bytes = cc_random_bytes(800)
+  let h_ok = crypto::sha256_hex(ok_bytes)
+  let h_bad = crypto::sha256_hex(bad_bytes)
+  let h_chunk = crypto::sha256_hex(chunk_bytes)
+  let h_over = crypto::sha256_hex("w10k-oversized-placeholder".to_bytes())
+
+  let room_ok = data + "/sessions/chat/c-ok"
+  let ws_ok = room_ok + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws_ok + "/uploads"), "mkdir ws_ok")
+  let p_ok = ws_ok + "/uploads/ok.bin"
+  cc_write_bytes(p_ok, ok_bytes)
+  let tok = host_runtime::CancelToken::new()
+  debug_assert(cc_pack_production(tok, data, ws_ok, room_ok).is_ok(), "pack ok room")
+
+  let room_bad = data + "/sessions/chat/c-bad"
+  let p_bad = room_bad + "/workspace/uploads/bad.bin"
+  let p_over = room_bad + "/workspace/uploads/over.bin"
+  debug_assert(station_sys::mkdir_p(room_bad), "mkdir room_bad")
+  cc_write_bytes(room_bad + "/workspace.tar.zst", "corrupt-archive-payload".to_bytes())
+
+  let p_chunk = rep + "/chunks/" + h_chunk
+  cc_write_bytes(p_chunk, chunk_bytes)
+
+  w10k_insert_file_row(rep, p_ok, ok_bytes.length(), h_ok)
+  w10k_insert_file_row(rep, p_bad, bad_bytes.length(), h_bad)
+  w10k_insert_file_row(rep, p_over, PLACE_MOST + 1, h_over)
+
+  // 1. Corrupt cold archive attachment + healthy attachment + healthy transcript chunk via live_publish.
+  let bucket = CaBucket::new()
+  let target = test_s3_target()
+  let level = lpu_level(target, bucket.send(target.bucket))
+  let files : Map[String, Int64] = Map::new()
+  files.set(h_ok, ok_bytes.length().to_int64())
+  files.set(h_bad, bad_bytes.length().to_int64())
+  let chunks : Map[String, Int64] = Map::new()
+  chunks.set(h_chunk, chunk_bytes.length().to_int64())
+  let head = lps_head(2L, files, chunks)
+  let cold_logs : Array[String] = []
+  let pub_res = live_publish(
+    level, data, head,
+    fn() { Ok(lpu_open(level.client)) },
+    fn(hashes) {
+      let m = w10k_sources_map(exp, hashes)
+      for h in hashes { if h == h_chunk { m.set(h, p_chunk) } }
+      Ok(m)
+    },
+    fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () },
+    on_cold_unreadable=fn(h) { cold_logs.push(s3_cold_unreadable_attachment_line(target.id, h)) },
+  )
+  debug_assert(pub_res == Ok(1), "live_publish isolates corrupt cold attachment as missing=1")
+  debug_assert(cold_logs.length() == 1 && cold_logs[0].contains("hash=" + s3_hash8(h_bad)) && cold_logs[0].contains("reason=cold_unreadable"), "cold_unreadable logged once")
+  let (view, held_head) = live_ok(live_restore(level.client, "w1", ORIGIN, GEN))
+  debug_assert(!held_head.head.partial && live_ok(view.read(held_head, "", h_ok)) == Some(ok_bytes), "healthy attachment uploaded")
+  debug_assert(live_ok(view.read(held_head, "", h_chunk)) == Some(chunk_bytes), "transcript chunk uploaded")
+
+  // Legacy level_s3 also isolates corrupt cold attachment and logs on_cold_unreadable.
+  let leg_bucket = CaBucket::new()
+  let leg_level = lpu_level(target, leg_bucket.send(target.bucket))
+  let leg_known = S3Holding::{ meta: Map::new(), files: Map::new(), batches: Map::new(), heads: Map::new(), capped: false, head: None }
+  let leg_logs : Array[String] = []
+  let leg_res = level_s3(leg_level, data, head, leg_known, fn(hashes) {
+    let m = w10k_sources_map(exp, hashes)
+    for h in hashes { if h == h_chunk { m.set(h, p_chunk) } }
+    Ok(m)
+  }, fn(_) { () }, on_cold_unreadable=fn(h) { leg_logs.push(h) })
+  debug_assert(match leg_res { Ok(1) => true; _ => false } && leg_logs == [h_bad], "level_s3 isolates corrupt cold attachment")
+
+  // 2. level_place_with: corrupt archive + oversized >256 MiB attachment + healthy attachment + healthy chunk.
+  let p_files : Map[String, Int64] = Map::new()
+  p_files.set(h_ok, ok_bytes.length().to_int64())
+  p_files.set(h_bad, bad_bytes.length().to_int64())
+  p_files.set(h_over, PLACE_MOST.to_int64() + 1L)
+  let p_head = station_replica::Head::{ ..test_head(2L, [S3_BATCH], p_files), transcript_files: Some(chunks) }
+  let keeper = root + "/keeper"
+  let roots : Map[String, String] = Map::new()
+  roots.set(OTHER, kept_root(keeper))
+  let online : Map[String, Bool] = Map::new()
+  online.set(OTHER, true)
+  let inner = rsc_mesh_ask(roots, online, [0])
+  let place_res = level_place_with(
+    data, "w1", p_head, None,
+    fn(hashes) {
+      let m = w10k_sources_map(exp, hashes)
+      for h in hashes { if h == h_chunk { m.set(h, p_chunk) } }
+      Ok(m)
+    },
+    fn(_ : Known, _ : Int) -> Unit { () },
+    fn(r, b) { inner("w1", OTHER, r, b) },
+    fn(h) { Ok(h.transcript_files) },
+    include_transcripts=true,
+  )
+  match place_res {
+    Ok(Level(_, missing, _)) => debug_assert(missing == 2, "level_place_with missing=2 (corrupt+oversized), got " + missing.to_string())
+    Ok(Behind) => panic("level_place_with unexpected Behind")
+    Err(e) => panic("level_place_with failed: " + e.why)
+  }
+  debug_assert(is_file_under(kept_root(keeper), "w1/" + ORIGIN + "/files/" + h_ok), "keeper holds healthy attachment")
+  debug_assert(is_file_under(kept_root(keeper), "w1/" + ORIGIN + "/files/" + h_chunk), "keeper holds healthy chunk")
+
+  // 3. Transcript chunk whose only source is a corrupt cold archive still hard-errors everywhere.
+  let bad_chunks : Map[String, Int64] = Map::new()
+  bad_chunks.set(h_bad, bad_bytes.length().to_int64())
+  let bad_chunk_head = lps_head(3L, Map::new(), bad_chunks)
+  let bc_bucket = CaBucket::new()
+  let bc_level = lpu_level(target, bc_bucket.send(target.bucket))
+  debug_assert(live_publish(
+    bc_level, data, bad_chunk_head,
+    fn() { Ok(lpu_open(bc_level.client)) },
+    fn(_hashes) { let m : Map[String, String] = Map::new(); m.set(h_bad, p_bad); Ok(m) },
+    fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () },
+  ).is_err(), "live_publish must fail closed on corrupt cold transcript chunk")
+  let bc_place_head = station_replica::Head::{ ..test_head(3L, [S3_BATCH], Map::new()), transcript_files: Some(bad_chunks) }
+  debug_assert(level_place_with(
+    data, "w1", bc_place_head, None,
+    fn(_hashes) { let m : Map[String, String] = Map::new(); m.set(h_bad, p_bad); Ok(m) },
+    fn(_ : Known, _ : Int) -> Unit { () },
+    fn(r, b) { inner("w1", OTHER, r, b) },
+    fn(h) { Ok(h.transcript_files) },
+    include_transcripts=true,
+  ).is_err(), "level_place_with must fail closed on corrupt cold transcript chunk")
+
+  let bc_leg_bucket = CaBucket::new()
+  let bc_leg_level = lpu_level(target, bc_leg_bucket.send(target.bucket))
+  let bc_leg_known = S3Holding::{ meta: Map::new(), files: Map::new(), batches: Map::new(), heads: Map::new(), capped: false, head: None }
+  debug_assert(level_s3(bc_leg_level, data, bad_chunk_head, bc_leg_known, fn(_hashes) {
+    let m : Map[String, String] = Map::new(); m.set(h_bad, p_bad); Ok(m)
+  }, fn(_) { () }).is_err(), "level_s3 must fail closed on corrupt cold transcript chunk")
+
+  // 4. Symlinked data_dir works in Exporter::sources and read_verified_own; symlinked sessions/ stays rejected.
+  let link_data = root + "/link-data"
+  debug_assert(station_sys::symlink(data, link_data, is_dir=true), "symlink data dir")
+  let exp_link = rw20_exporter(builders_core::ShellClient::new(), db_path, rep, link_data)
+  let link_p_ok = link_data + "/sessions/chat/c-ok/workspace/uploads/ok.bin"
+  let h_link_only = crypto::sha256_hex("link-data-only".to_bytes())
+  w10k_insert_file_row(rep, link_p_ok, ok_bytes.length(), h_link_only)
+  let link_src = w10k_sources_map(exp_link, [h_link_only])
+  debug_assert(link_src.get(h_link_only) == Some(link_p_ok), "Exporter::sources resolves via symlink data_dir")
+  debug_assert(read_verified_own(link_p_ok, h_ok, PLACE_MOST, data=link_data) == Ok(Some(ok_bytes)), "read_verified_own resolves via symlink data_dir")
+  debug_assert(read_verified_own(p_ok, h_ok, PLACE_MOST, data=link_data) == Ok(Some(ok_bytes)), "read_verified_own aligns real path under symlink data_dir")
+  exp_link.close()
+
+  let sym_data = root + "/sym-data"
+  debug_assert(station_sys::mkdir_p(sym_data), "mkdir sym_data")
+  debug_assert(station_sys::symlink(data + "/sessions", sym_data + "/sessions", is_dir=true), "symlink sessions")
+  let sym_p_ok = sym_data + "/sessions/chat/c-ok/workspace/uploads/ok.bin"
+  let exp_sym = rw20_exporter(builders_core::ShellClient::new(), db_path, rep, sym_data)
+  let h_sym_sess = crypto::sha256_hex("sym-sess-only".to_bytes())
+  w10k_insert_file_row(rep, sym_data + "/sessions/chat/c-ok/workspace/uploads/sym_only.bin", 13, h_sym_sess)
+  debug_assert(w10k_sources_map(exp_sym, [h_sym_sess]).get(h_sym_sess).is_none(), "Exporter::sources rejects symlink sessions/")
+  debug_assert(read_verified_own(sym_p_ok, h_ok, PLACE_MOST, data=data) == Ok(None), "wrong data root returns Ok(None)")
+  debug_assert(read_verified_own(sym_p_ok, h_ok, PLACE_MOST, data=sym_data) == Err("a link in a copy's path"), "symlink sessions/ returns link error")
+  exp_sym.close()
+
+  // 5. level.stop cancelled while archive.lock is held propagates S3_STOPPED cleanly through live_publish.
+  let held_ok = match station_sys::flock_try_nofollow(room_ok + "/archive.lock", true) {
+    Acquired(h) => h
+    _ => panic("acquire room_ok archive.lock")
+  }
+  let stop_bucket = CaBucket::new()
+  let stop_level = lpu_level(target, stop_bucket.send(target.bucket))
+  let stop_files : Map[String, Int64] = Map::new()
+  stop_files.set(h_ok, ok_bytes.length().to_int64())
+  let stop_head = lps_head(4L, stop_files, Map::new())
+  let stop_res = live_publish(
+    stop_level, data, stop_head,
+    fn() { Ok(lpu_open(stop_level.client)) },
+    fn(_hashes) {
+      host_runtime::cancel(stop_level.stop)
+      let m : Map[String, String] = Map::new()
+      m.set(h_ok, p_ok)
+      Ok(m)
+    },
+    fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () },
+  )
+  let _ = held_ok.unlock()
+  debug_assert(stop_res == Err(S3_STOPPED), "live_publish propagates S3_STOPPED from locked cold read")
+
+  exp.close()
+  db.close()
+  host_native::release_shell()
+  let _ = station_sys::unlink(link_data)
+  let _ = station_sys::unlink(sym_data + "/sessions")
+  cold_test_rm_rf(root)
+}

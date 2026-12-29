@@ -18,8 +18,10 @@ import "sync"
 
 extern "C" fn mb_core_emit(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Int
 extern "C" fn pion_core_wall_now_ms() -> Int64
-/// A monotonic clock in µs (`core_runtime_bridge.c`): what the core times of its own work by (`sync` `timed_part`).
+/// A monotonic clock in µs (`core_runtime_bridge.c`): pauses while suspended, for what the core times of its own work (`sync` `timed_part`).
 extern "C" fn pion_core_mono_us() -> Int64
+/// A continuous monotonic clock in µs (`core_runtime_bridge.c`): keeps ticking while suspended, for credential age and TTL renewal.
+extern "C" fn pion_core_continuous_us() -> Int64
 extern "C" fn pion_core_thread_cpu_us() -> Int64
 extern "C" fn pion_core_thread_csw() -> Int64
 extern "C" fn pion_core_thread_faults() -> Int64

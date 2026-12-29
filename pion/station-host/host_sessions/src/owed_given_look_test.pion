@@ -17,7 +17,7 @@ fn ogl_owed(w : World, tag : String) -> (String, sql_db::Db, TurnOwner) {
   jno_must_run(db, "DELETE FROM written_steers", [])
   jno_must_run(db, "UPDATE turns SET ended_at=2300,outcome='completed',declared='waiting',wait_seconds=30 WHERE id='t'", [])
   debug_assert(db.set_busy_timeout_ms(0).is_ok())
-  owner.failover.owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, given, unread: no_input() })
+  owner.failover.owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, given, unread: no_input(), read_seq: 0L })
   owner.inbox_changed = false
   (dir, db, owner)
 }
@@ -33,11 +33,11 @@ test "owed given: each note made wakes the inbox, whoever made it and though the
   owe_locked(db, fn() -> Unit { settle_owed_ends(None, engine, db, owner, 0L) })
   debug_assert(owed.given_said.length() == 0, "said once, due or not")
   // (the store shut between the two)
-  owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t2", at: 2200L, given: PendingInput::{ ..no_input(), moved: true }, unread: no_input() })
+  owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t2", at: 2200L, given: PendingInput::{ ..no_input(), moved: true }, unread: no_input(), read_seq: 0L })
   let other = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("open") }
   let asked = [0]
   db.set_query_observer(Some(fn(sql : String, _ : Array[base_codec::Json], _ : Int, _ : Int) {
-    if sql.contains("FROM turns WHERE id") { asked[0] += 1; if asked[0] == 2 { debug_assert(other.exec("BEGIN IMMEDIATE").is_ok(), "shut") } }
+    if sql.starts_with("SELECT 1 FROM turns WHERE id") { asked[0] += 1; if asked[0] == 2 { debug_assert(other.exec("BEGIN IMMEDIATE").is_ok(), "shut") } }
   }))
   debug_assert(!settle_owed_given(db, owner, owed, 4000L) && asked[0] == 2, "the second refused")
   db.set_query_observer(None)

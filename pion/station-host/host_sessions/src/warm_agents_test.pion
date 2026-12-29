@@ -359,7 +359,7 @@ test "snapshot tools 优先于 env STILLFAIL_PEER_HTTP: a turn's tools are lost 
   debug_assert(!tools_moved(snap(""), None, here) && !tools_moved("not json", Some([]), here), "told nowhere: not lost")
 }
 
-test "evict_idle_runner cancels idle warm runner without dropping pending notices" (w : World) {
+test "evict_idle ends the idle process and drops none of the notices that wait" (w : World) {
   station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-evict-idle-runner-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
@@ -407,9 +407,9 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
     leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1),
     idle_at: 1000L, holding_background: false, no_local_tools: false, lease: None,
   })
-  evict_idle_runner(owner, skey)
-  debug_assert(host_runtime::cancelled(wstop), "evict_idle_runner must cancel idle warm runner")
-  debug_assert(owner.notices.pending.contains(skey), "evict_idle_runner must preserve pending notices")
+  evict_idle(owner, skey)
+  debug_assert(host_runtime::cancelled(wstop), "the idle process is ended")
+  debug_assert(owner.notices.pending.contains(skey), "what waits goes on waiting")
   let _ = db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

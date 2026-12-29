@@ -91,6 +91,31 @@ if [ "${#PINNED_SHA}" -ne 40 ]; then
 fi
 
 REQUIRED_FILES="bin/pionc bin/qbe lib/libpionrt.a share/pion/runtime/pion_rt.c share/pion/runtime/pion_rt.h"
+SIMD_COMPANIONS="share/pion/runtime/pion_simd_strip.c share/pion/runtime/pion_simd_f32.c share/pion/runtime/pion_simd_bytes.c share/pion/runtime/pion_simd_crc32.c share/pion/runtime/pion_simd_crc32c.c"
+OPTIONAL_SIMD_FILES="lib/libpionrt_simd.a share/pion/runtime/pion_simd.c $SIMD_COMPANIONS"
+
+is_regular_nonempty() {
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]
+}
+
+sum_lookup() {
+  sl_sums="$1"
+  sl_target="$2"
+  awk -v target="$sl_target" '
+    BEGIN { count = 0; bad = 0 }
+    $2 == target {
+      count++
+      if (NF != 2 || length($1) != 64 || $1 !~ /^[0-9a-f]+$/) {
+        bad = 1
+      }
+      val = $1
+    }
+    END {
+      if (count > 1 || bad) exit 1
+      if (count == 1) print val
+    }
+  ' "$sl_sums"
+}
 
 canon_dir() {
   CDPATH= cd -- "$1" 2>/dev/null && pwd -P
@@ -116,7 +141,10 @@ verify_sums() {
   [ -s "$sums" ] || return 1
   for req in $REQUIRED_FILES; do
     [ -f "$dir/$req" ] || return 1
-    want="$(awk -v target="$req" '$2 == target { print $1; exit }' "$sums")"
+    if ! want="$(sum_lookup "$sums" "$req")"; then
+      echo "ensure-pionc.sh: duplicate or malformed checksum entry for $req in $sums" >&2
+      return 1
+    fi
     if [ "${#want}" -ne 64 ]; then
       echo "ensure-pionc.sh: missing or malformed checksum entry for $req in $sums" >&2
       return 1
@@ -127,6 +155,37 @@ verify_sums() {
       return 1
     fi
   done
+  has_any_simd=0
+  for opt in $OPTIONAL_SIMD_FILES; do
+    if ! want="$(sum_lookup "$sums" "$opt")"; then
+      echo "ensure-pionc.sh: duplicate or malformed checksum entry for $opt in $sums" >&2
+      return 1
+    fi
+    if [ -n "$want" ] || [ -e "$dir/$opt" ] || [ -L "$dir/$opt" ]; then
+      has_any_simd=1
+      if ! is_regular_nonempty "$dir/$opt"; then
+        echo "ensure-pionc.sh: invalid SIMD artifact $dir/$opt" >&2
+        return 1
+      fi
+      if [ "${#want}" -ne 64 ]; then
+        echo "ensure-pionc.sh: missing or malformed checksum entry for $opt in $sums" >&2
+        return 1
+      fi
+      got="$(sha256_file "$dir/$opt")"
+      if [ "$got" != "$want" ]; then
+        echo "ensure-pionc.sh: checksum mismatch for $dir/$opt (got $got, expected $want)" >&2
+        return 1
+      fi
+    fi
+  done
+  if [ "$has_any_simd" -eq 1 ]; then
+    for req_simd in lib/libpionrt_simd.a share/pion/runtime/pion_simd.c; do
+      if ! is_regular_nonempty "$dir/$req_simd"; then
+        echo "ensure-pionc.sh: incomplete SIMD runtime group (missing $dir/$req_simd)" >&2
+        return 1
+      fi
+    done
+  fi
   return 0
 }
 
@@ -141,6 +200,16 @@ write_sums() {
       return 1
     fi
     printf '%s  %s\n' "$(sha256_file "$dir/$rel")" "$rel" >> "$tmp"
+  done
+  for rel in $OPTIONAL_SIMD_FILES; do
+    if [ -e "$dir/$rel" ] || [ -L "$dir/$rel" ]; then
+      if ! is_regular_nonempty "$dir/$rel"; then
+        rm -f "$tmp"
+        echo "ensure-pionc.sh: invalid SIMD artifact $dir/$rel" >&2
+        return 1
+      fi
+      printf '%s  %s\n' "$(sha256_file "$dir/$rel")" "$rel" >> "$tmp"
+    fi
   done
   mv -f "$tmp" "$dir/SHA256SUMS"
 }
@@ -396,6 +465,17 @@ try_prebuilt() {
   for req in $REQUIRED_FILES; do
     [ -f "$STAGE_DIR/$req" ] || return 1
   done
+  pb_has_simd=0
+  for opt in $OPTIONAL_SIMD_FILES; do
+    if [ -e "$STAGE_DIR/$opt" ] || [ -L "$STAGE_DIR/$opt" ]; then
+      pb_has_simd=1
+      is_regular_nonempty "$STAGE_DIR/$opt" || return 1
+    fi
+  done
+  if [ "$pb_has_simd" -eq 1 ]; then
+    is_regular_nonempty "$STAGE_DIR/lib/libpionrt_simd.a" || return 1
+    is_regular_nonempty "$STAGE_DIR/share/pion/runtime/pion_simd.c" || return 1
+  fi
   [ -x "$STAGE_DIR/bin/pionc" ] && [ -x "$STAGE_DIR/bin/qbe" ] || return 1
   "$STAGE_DIR/bin/pionc" --version >/dev/null 2>&1 || return 1
   return 0

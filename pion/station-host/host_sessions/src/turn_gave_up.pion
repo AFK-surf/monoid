@@ -273,6 +273,10 @@ fn complete_turn_after_settle(
     }
     Ok(_) => true
   }
+  let is_gone = match error { Some(e) => agent_gone(e, fail_kind); None => false }
+  if finish_ok && !is_gone && !owner.failover.held_runners.contains(key) {
+    let _ = written_ids_end(db, key, turn)
+  }
   match error {
     Some(e) => match agent_gone_kept(db, owner, key, turn, e, fail_kind, now_mono_ms) { Ok(_) => (); Err(err) => match w_opt { Some(w) => io_eprintln(w, "how the agent of turn " + turn + " went not kept: " + err.message); None => () } }
     None => ()

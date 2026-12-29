@@ -9,6 +9,7 @@ import "host_shim"
 import "station_drivers"
 import "station_jobs"
 import "station_ops"
+import "station_sessions"
 import "station_sys"
 
 let AGY_SKILL_WRAP : Int = 64
@@ -192,7 +193,19 @@ fn agy_in_shared(dir : String, shared : Option[String]) -> Bool {
   }
 }
 
+fn confirm_removed_dir_all(path : String) -> Result[Unit, String] {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(path)
+  match station_sys::lstat_raw_err(path) {
+    Err(code) if is_not_found_errno(code) => Ok(())
+    _ => Err("remove stale agy skill failed: " + path)
+  }
+}
+
 fn agy_skills(cwd : String, skills_dir : Option[String]) -> (Int, Array[String]) {
+  agy_skills_strict(cwd, skills_dir).unwrap_or((0, []))
+}
+
+fn agy_skills_strict(cwd : String, skills_dir : Option[String]) -> Result[(Int, Array[String]), String] {
   let sources : Map[String, String] = Map::new()
   let dot_agents = cwd + "/.agents/skills"
   for name in station_sys::read_dir(dot_agents).unwrap_or([]) {
@@ -218,8 +231,10 @@ fn agy_skills(cwd : String, skills_dir : Option[String]) -> (Int, Array[String])
       Some((dir, skill_md)) => {
         match station_sys::read_file_strict(skill_md) {
           Ok(raw) => {
+            let text = raw.to_string()
+            if station_sessions::skill_text_excludes_runtime(text, "agy") { continue }
             found.set(name, (dir, skill_md))
-            let bytes = agy_skill_bytes(raw.to_string(), root + "/" + name + "/SKILL.md")
+            let bytes = agy_skill_bytes(text, root + "/" + name + "/SKILL.md")
             sizes.push((name, bytes, !agy_in_shared(dir, shared)))
           }
           Err(_) => ()
@@ -229,12 +244,13 @@ fn agy_skills(cwd : String, skills_dir : Option[String]) -> (Int, Array[String])
     }
   }
   let (kept, left) = agy_skills_fitted(sizes)
-  for old in station_sys::read_dir(root).unwrap_or([]) {
+  let existing_root = read_dir_fail_closed(root)?
+  for old in existing_root {
     if !kept.contains(old) {
-      let _ = (station_jobs::sys_fs().remove_dir_all)(root + "/" + old)
+      confirm_removed_dir_all(root + "/" + old)?
     }
   }
-  if kept.length() == 0 { return (0, left) }
+  if kept.length() == 0 { return Ok((0, left)) }
   let _ = station_sys::mkdir_p(root)
   let mut materialized = 0
   for name in kept.keys() {
@@ -268,14 +284,18 @@ fn agy_skills(cwd : String, skills_dir : Option[String]) -> (Int, Array[String])
     }
     materialized = materialized + 1
   }
-  (materialized, left)
+  Ok((materialized, left))
 }
 
 fn refresh_agy_skill_links(cwd : String, skills_dir : Option[String]) -> Unit {
-  if cwd == "" { return }
+  let _ = refresh_agy_skill_links_strict(cwd, skills_dir)
+}
+
+fn refresh_agy_skill_links_strict(cwd : String, skills_dir : Option[String]) -> Result[Unit, String] {
+  if cwd == "" { return Ok(()) }
   let root = cwd + "/.agent/skills"
-  let names = station_sys::read_dir(root).unwrap_or([])
-  if names.length() == 0 { return }
+  let names = read_dir_fail_closed(root)?
+  if names.length() == 0 { return Ok(()) }
   let bases : Array[String] = [cwd + "/.agents/skills"]
   match skills_dir {
     Some(sd) if sd != "" => bases.push(sd)
@@ -299,8 +319,16 @@ fn refresh_agy_skill_links(cwd : String, skills_dir : Option[String]) -> Unit {
       }
     }
     match resolved {
-      None => { let _ = (station_jobs::sys_fs().remove_dir_all)(target) }
-      Some(skill_md) => { let _ = replace_agy_skill_link(skill_md, target + "/SKILL.md") }
+      None => confirm_removed_dir_all(target)?
+      Some(skill_md) => {
+        match read_file_head(skill_md, station_sessions::SKILL_HEAD_MAX_BYTES.to_int64()) {
+          Ok(head) if !station_sessions::skill_text_excludes_runtime(head.to_string(), "agy") => {
+            let _ = replace_agy_skill_link(skill_md, target + "/SKILL.md")
+          }
+          _ => confirm_removed_dir_all(target)?
+        }
+      }
     }
   }
+  Ok(())
 }

@@ -23,6 +23,10 @@ struct AnewDrain {
   had_session : Bool
   fence : (Int64, Int64)
   running_token : Option[Int64]
+  mut chunk : Int
+  mut force_one : Bool
+  mut fast_ok : Int
+  mut yield_streak : Int
   k : (Result[Int, protocol::CoreError]) -> Unit
 }
 
@@ -597,9 +601,68 @@ fn ClientCore::transcript_anew_drain_step(self : ClientCore, d : AnewDrain) -> U
     return
   }
   let tkey = tk(d.st, d.key)
-  let (deleted, more) = match store::transcript_anew_drop_chunk(self.db, d.st, d.key, d.at) {
-    sql::SqlResult::Ok(res) => res
-    sql::SqlResult::Err(e) => {
+  let was_forced = d.force_one
+  let step_limit = if was_forced { 1 } else { d.chunk }
+  let budget : Option[sql::Budget] = if was_forced {
+    None
+  } else {
+    Some(store::transcript_anew_budget(self.maint_web()))
+  }
+  let step_start_us = self.spent_now_us()
+  let (deleted, more) = match store::transcript_anew_drop_chunk_step(self.db, budget, d.st, d.key, d.at, limit=step_limit) {
+    sql::Within::Done(res) => {
+      d.force_one = false
+      d.yield_streak = 0
+      res
+    }
+    sql::Within::Out(info) => {
+      let out_by = match base_codec::json_get(info, "by") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let out_steps = match base_codec::json_get(info, "steps") {
+        Some(base_codec::Json::Num(v, _)) => v.to_int64()
+        _ => 0L
+      }
+      if out_by == "yield" && out_steps == 0L {
+        // Zero-step yield before BEGIN is foreground contention, not row cost: keep chunk size intact.
+        d.fast_ok = 0
+        d.yield_streak += 1
+        if d.yield_streak >= store::TRANSCRIPT_ANEW_YIELD_STARVE {
+          d.yield_streak = 0
+          d.force_one = true
+        }
+      } else {
+        d.fast_ok = 0
+        d.yield_streak = 0
+        if d.chunk > 1 {
+          d.chunk = d.chunk / 2
+        } else {
+          d.force_one = true
+        }
+      }
+      self.fork_after_message("transcript-anew-drain:" + d.st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        self.transcript_anew_drain_step(d)
+        fk(effect::Exit::Succeeded(()))
+      })
+      return
+    }
+    sql::Within::Refused(why) => {
+      self.transcript_anew_invalidate_caches(d.st, d.key)
+      self.transcripts.room.evicted.remove(tkey)
+      self.transcripts.room.evicted_checked.remove(tkey)
+      let err = if why == "read_only" {
+        terr("storage", "read_only")
+      } else {
+        terr("storage", "refused:" + why)
+      }
+      if !d.filter {
+        self.transcript_failed(d.st, d.key, err, d.nothing)
+      }
+      (d.k)(Err(err))
+      return
+    }
+    sql::Within::Failed(e) => {
       self.transcript_anew_invalidate_caches(d.st, d.key)
       self.transcripts.room.evicted.remove(tkey)
       self.transcripts.room.evicted_checked.remove(tkey)
@@ -610,6 +673,24 @@ fn ClientCore::transcript_anew_drain_step(self : ClientCore, d : AnewDrain) -> U
       (d.k)(Err(err))
       return
     }
+  }
+  let elapsed_us = self.spent_now_us() - step_start_us
+  if was_forced || !(more && deleted >= d.chunk) {
+    d.fast_ok = 0
+  } else if elapsed_us >= store::TRANSCRIPT_ANEW_STEP_MS * 2000L {
+    d.fast_ok = 0
+    if d.chunk > 1 {
+      d.chunk = d.chunk / 2
+    }
+  } else if d.chunk < store::TRANSCRIPT_ANEW_CHUNK && elapsed_us <= store::TRANSCRIPT_ANEW_STEP_MS * 500L {
+    d.fast_ok += 1
+    if d.fast_ok >= store::MAINT_GROW_AFTER {
+      d.fast_ok = 0
+      let grown = d.chunk * 2
+      d.chunk = if grown > store::TRANSCRIPT_ANEW_CHUNK { store::TRANSCRIPT_ANEW_CHUNK } else { grown }
+    }
+  } else {
+    d.fast_ok = 0
   }
   if more && deleted == 0 {
     self.transcript_anew_invalidate_caches(d.st, d.key)
@@ -663,7 +744,23 @@ fn ClientCore::transcript_apply_answer(
     match store::transcript_anew_needs_drain(self.db, st, key) {
       sql::SqlResult::Ok(true) => {
         let had_session = store::session_known(self.db, st, key)
-        self.transcript_anew_drain_step(AnewDrain::{ st, key, at, items, body, filter, nothing, had_session, fence, running_token, k })
+        self.transcript_anew_drain_step(AnewDrain::{
+          st,
+          key,
+          at,
+          items,
+          body,
+          filter,
+          nothing,
+          had_session,
+          fence,
+          running_token,
+          chunk: store::TRANSCRIPT_ANEW_CHUNK,
+          force_one: false,
+          fast_ok: 0,
+          yield_streak: 0,
+          k,
+        })
         return
       }
       sql::SqlResult::Ok(false) => ()

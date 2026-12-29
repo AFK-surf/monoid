@@ -132,7 +132,7 @@ test "picked: a held file past what is kept whole goes up by range, each part re
   // part 1 at the station; nothing past it read
   let parts = cp_parts(st)
   cp_must(parts.length() == 1 && parts[0].contains("&offset=0") && parts[0].contains("&size=" + size.to_string()), "part 1 sent: " + parts.join(" | "))
-  cp_must(held.reads.length() == 2 && held.reads[0] == (0L, 65536L) && held.reads[1] == (0L, part.to_int64()), "header probe + part 1 read")
+  cp_must(held.reads.length() == 2 && held.reads[0] == (0L, 65536L) && held.reads[1] == (0L, UPLOAD_PART_INITIAL.to_int64()), "header probe + part 1 read")
   for r in held.reads {
     cp_must(r.1 < size.to_int64(), "its tail not read while part 1 is at the station")
   }
@@ -143,7 +143,8 @@ test "picked: a held file past what is kept whole goes up by range, each part re
   while true {
     let (_, body) = st.waiting("POST", "/uploads/parts?")
     cp_must(body.length() > 0, "a part waits")
-    let next = have + part
+    let step = if sent == 1 { UPLOAD_PART_INITIAL } else { part }
+    let next = have + step
     if sent == 3 {
       st.answer("POST", "/uploads/parts?", 200, "{\"file\":{\"path\":\"/up/v1.mov\",\"size\":" + size.to_string() + "}}")
       let _ = rt.run_ready()

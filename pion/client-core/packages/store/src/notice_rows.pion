@@ -57,8 +57,15 @@ pub fn notice_items_made(db : sql::Sql) -> sql::SqlResult[Bool] {
 
 /// `ws`'s notices as kept, the oldest first: its rows, then the document from before. `Err` where any of it cannot be
 /// read or is not of its shape, which is never taken as none.
-pub fn notice_items_kept(db : sql::Sql, ws : String) -> sql::SqlResult[Array[base_codec::Json]] {
+pub fn notice_items_kept(
+  db : sql::Sql,
+  ws : String,
+  held~ : Option[Array[NoticesHeld]] = None,
+) -> sql::SqlResult[Array[base_codec::Json]] {
   let out : Array[base_codec::Json] = []
+  let ids : Map[String, (Int64, Bool)] = Map::new()
+  let mut last = -1L
+  let mut valid_held = held.is_some()
   match notice_items_made(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(false) => ()
@@ -68,15 +75,28 @@ pub fn notice_items_kept(db : sql::Sql, ws : String) -> sql::SqlResult[Array[bas
       sql::SqlResult::Ok(rows) => {
         let placed : Array[(Int64, base_codec::Json)] = []
         for r in rows {
-          match base_codec::json_parse(sql::col_text(r, 2)) {
-            base_codec::JsonParseResult::Ok(j) if ntr_whole(j) => {
-              let n = sql::col_int64(r, 1)
-              let mut at = placed.length()
-              while at > 0 && placed[at - 1].0 > n { at -= 1 }
-              placed.insert(at, (n, j))
-            }
+          let j = match base_codec::json_parse(sql::col_text(r, 2)) {
+            base_codec::JsonParseResult::Ok(x) => x
             _ => return ntr_bad("a row")
           }
+          let (id, named) = match ntr_id_named(j) {
+            Some(pair) => pair
+            None => return ntr_bad("a row")
+          }
+          let n = sql::col_int64(r, 1)
+          if valid_held {
+            if n < 0L || sql::col_int64(r, 0) != n % NOTICE_SLOTS {
+              valid_held = false
+            } else {
+              ids.set(id, (n, named))
+              if n > last { last = n }
+            }
+          }
+          let mut at = placed.length()
+          while at > 0 && placed[at - 1].0 > n {
+            at -= 1
+          }
+          placed.insert(at, (n, j))
         }
         for p in placed { out.push(p.1) }
       }
@@ -89,12 +109,15 @@ pub fn notice_items_kept(db : sql::Sql, ws : String) -> sql::SqlResult[Array[bas
     match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
         for x in xs {
-          if !ntr_whole(x) { return ntr_bad("the former document") }
+          if ntr_id_named(x).is_none() { return ntr_bad("the former document") }
           out.push(x)
         }
       }
       _ => return ntr_bad("the former document")
     }
+  }
+  if valid_held {
+    if let Some(h) = held { h.push(NoticesHeld::{ ids, last }) }
   }
   sql::SqlResult::Ok(out)
 }
@@ -107,16 +130,21 @@ fn ntr_bad(what : String) -> sql::SqlResult[Array[base_codec::Json]] {
   sql::SqlResult::Err(ntr_not_of_shape(what))
 }
 
-fn ntr_whole(j : base_codec::Json) -> Bool {
-  let word = fn(k : String) -> Bool {
-    match base_codec::json_get(j, k) { Some(base_codec::Json::Str(s)) => s.length() > 0; _ => false }
+fn ntr_id_named(j : base_codec::Json) -> Option[(String, Bool)] {
+  let word = fn(k : String) -> String {
+    match base_codec::json_get(j, k) { Some(base_codec::Json::Str(s)) => s; _ => "" }
   }
-  word("id") && word("kind")
+  let id = word("id")
+  if id.length() > 0 && word("kind").length() > 0 {
+    Some((id, word("stationName").length() > 0))
+  } else {
+    None
+  }
 }
 
-fn ntr_placed(slot : Int64, n : Int64, json : String) -> Option[base_codec::Json] {
+fn ntr_placed(slot : Int64, n : Int64, json : String) -> Option[(String, Bool)] {
   if n < 0L || slot != n % NOTICE_SLOTS { return None }
-  match base_codec::json_parse(json) { base_codec::JsonParseResult::Ok(j) if ntr_whole(j) => Some(j); _ => None }
+  match base_codec::json_parse(json) { base_codec::JsonParseResult::Ok(j) => ntr_id_named(j); _ => None }
 }
 
 /// Whether a row read of another database (an account's made again) is one this table holds.
@@ -135,12 +163,11 @@ pub fn notice_items_held(db : sql::Sql, ws : String, made : Bool) -> sql::SqlRes
       sql::SqlResult::Ok(rows) => {
         for r in rows {
           let n = sql::col_int64(r, 1)
-          let j = match ntr_placed(sql::col_int64(r, 0), n, sql::col_text(r, 2)) {
-            Some(x) => x
+          let (id, named) = match ntr_placed(sql::col_int64(r, 0), n, sql::col_text(r, 2)) {
+            Some(pair) => pair
             None => return sql::SqlResult::Err(ntr_not_of_shape("a row"))
           }
-          let word = fn(k : String) -> String { match base_codec::json_get(j, k) { Some(base_codec::Json::Str(s)) => s; _ => "" } }
-          ids.set(word("id"), (n, word("stationName").length() > 0))
+          ids.set(id, (n, named))
           if n > last { last = n }
         }
       }

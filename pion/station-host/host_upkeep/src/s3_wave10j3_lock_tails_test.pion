@@ -1,0 +1,486 @@
+// Wave 10J-3 regression tests (zero sleep):
+// 1. `delete_batch` 0-dirty-page reuses `DeletePreparedMark` (`prewritten_root == None`).
+// 2. `delete_batch` 0-dirty-page enforces all fail-closed guards (receipt, v1 head, base_pin).
+// 3-5. Non-contended `live_publish` prewrite PUT failures (dirty leaf, root, head) reject
+//      entering the write lock (0 lock entries, 0 locked PUTs, orphans cleaned, catalog intact).
+// 6. Contended `live_publish` prewrite dirty-leaf PUT failure still retries unlocked to `Ok(0)`.
+
+import "base_codec"
+import "crypto"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn w10j3_http_500() -> Result[station_replica::S3HttpResponse, String] {
+  Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "boom".to_bytes() })
+}
+
+fn w10j3_split_a_pages(
+  cloud : CloudArchive,
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+) -> (Int, Int) {
+  let cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let hex = "0123456789abcdef"
+  let a_buckets : Map[String, Map[String, String]] = Map::new()
+  let b_rows : Map[String, String] = Map::new()
+  for i in 0..<16 {
+    a_buckets.set("A" + hex.slice(i, i + 1), Map::new())
+  }
+  let all_pages = cat.pages.keys()
+  for p in all_pages {
+    let rows = live_ok(cat.page(p))
+    for k in rows.keys() {
+      if catalog_family(k) == "A" {
+        let ap = catalog_route(k).slice(0, 2)
+        a_buckets[ap].set(k, rows[k])
+      } else {
+        b_rows.set(k, rows[k])
+      }
+    }
+    cat.remove_page(p)
+  }
+  let mut non_empty_a = 0
+  for i in 0..<16 {
+    let p = "A" + hex.slice(i, i + 1)
+    if a_buckets[p].length() > 0 { non_empty_a += 1 }
+    let wire = live_ok(catalog_pack_page(catalog_encode("P1", a_buckets[p])))
+    cat.set_page(p, live_ok(cat.write_page("P1", wire)))
+  }
+  let b_wire = live_ok(catalog_pack_page(catalog_encode("P1", b_rows)))
+  cat.set_page("B", live_ok(cat.write_page("P1", b_wire)))
+  cat.root_dirty = true
+  live_ok(cat.commit([], rig.now_ref[0]))
+  (16, non_empty_a)
+}
+
+fn w10j3_seed_multipage_a_rig(
+  rig : CaRig,
+) -> (station_replica::NormalizedS3Target, Array[String], Int, Int) {
+  let db = rig.db
+  let aids : Array[String] = []
+  for i in 1..<9 {
+    let sk = "s" + i.to_string()
+    let (tr, p, _) = rig.add_archived(sk, i.to_int64(), 1000L, "rt-" + i.to_string())
+    ca_round_must(station_sys::write_file_mode(tr, ("{\"type\":\"user\",\"text\":\"" + sk + "\"}\n").to_bytes()), "tr " + sk)
+    ca_round_must(station_sys::write_file_mode(p, ("w10j3-attach-" + sk).to_bytes()), "att " + sk)
+  }
+  let now = 1000L + 2L * CLOUD_DAY_MS
+  rig.now_ref[0] = now
+  let cloud = rig.cloud()
+  let t = cloud.targets(true)[0]
+  ca_round_must(live_ok(cloud.upkeep(db, now)).sealed == 8, "sealed 8 sessions")
+  for i in 1..<9 {
+    aids.push(ca_receipt(rig, "s" + i.to_string()).archive_id)
+  }
+  let (total_a, non_empty_a) = w10j3_split_a_pages(cloud, rig, t)
+  debug_assert(total_a == 16 && non_empty_a >= 2, "expected multi-page A* leaves, non_empty=" + non_empty_a.to_string())
+  (t, aids, total_a, non_empty_a)
+}
+
+fn w10j3_enqueue_absent_withdraw(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+  absent_id : String,
+  session_key : String,
+) -> Array[station_store::CloudDeleteItem] {
+  let now = rig.now_ref[0]
+  let sha = crypto::sha256_hex(("absent-" + absent_id).to_bytes())
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    rig.db, t.id, "ws", CA_ORIGIN, session_key, absent_id, "a:" + absent_id,
+    sha, "", "[]", now, target_scope=delete_target_scope(t),
+  )))
+  cb_run(
+    rig.db,
+    "UPDATE cloud_delete_queue SET session_key='" + session_key + "', session_created_at=1 " +
+    "WHERE id=(SELECT MAX(id) FROM cloud_delete_queue)",
+  )
+  cs_queue(rig)
+}
+
+fn w10j3_fence_tags(cat : Catalog) -> Array[String] {
+  let tags : Array[String] = []
+  let _ = live_ok(catalog_s3(cat.fence.read(None, fn(rows) {
+    for row in rows {
+      tags.push(row.session_tag + "|" + row.deleted_at.to_string() + "|" + row.archive_id.unwrap_or(""))
+    }
+    Ok(())
+  })))
+  tags.sort()
+  tags
+}
+
+test "wave10j3: delete_batch 0-dirty-page reuses DeletePreparedMark and drains cleanly" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, aids, _, _) = w10j3_seed_multipage_a_rig(rig)
+  let absent_id = "0123456789abcdef0123456789abcdef"
+  let jobs = w10j3_enqueue_absent_withdraw(rig, t, absent_id, "absent-s1")
+  let (root0, _) = dbpr_root_and_fence(rig, t)
+  let bucket_init = rig.bucket.objects.copy()
+
+  let cloud = rig.cloud()
+  let warm = live_ok(dcu_warm_delete_batch(cloud, rig.db, t, "ws", CA_ORIGIN, jobs, catalog_mod_seq(t, "ws", CA_ORIGIN)))
+  debug_assert(warm.prewritten_root.is_none(), "0-dirty-page must have prewritten_root == None")
+  debug_assert(warm.prepared.is_some(), "0-dirty-page must capture DeletePreparedMark")
+  dbpr_cleanup_warm(cloud, rig, t, warm)
+
+  let base_send = rig.bucket.send("kept")
+  let mut locked_a_gets = 0
+  let mut locked_idx_puts = 0
+  let cat_pre = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let a_page_ids : Map[String, Bool] = Map::new()
+  for p in cat_pre.pages.keys() {
+    if p.starts_with("A") { a_page_ids.set(cat_pre.pages[p], true) }
+  }
+  debug_assert(a_page_ids.length() == 16, "16 A* leaf ids tracked")
+  let cloud_hot = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if method == "GET" && key.contains("/idx/") && a_page_ids.contains(dcu_idx_id(key)) {
+        locked_a_gets += 1
+      }
+      if method == "PUT" && w8b_is_idx_enc(key) {
+        locked_idx_puts += 1
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let stats = dbpr_new_stats()
+  live_ok(cloud_hot.delete_batch(rig.db, jobs, Map::new(), stats_out=Some(stats)))
+  debug_assert(stats.reuse_pw && stats.mark_detail.contains("reuse_pw=1"), "must reuse prepared mark: " + stats.mark_detail)
+  debug_assert(stats.mark_scan_a_ms == 0L, "mark_scan_a_ms must be 0: " + stats.mark_detail)
+  debug_assert(stats.leaf_gets == 0 && locked_a_gets == 0 && locked_idx_puts == 0,
+    "0 locked a: leaf GET / idx PUT: leaf=" + stats.leaf_gets.to_string() +
+    " a_get=" + locked_a_gets.to_string() + " idx_put=" + locked_idx_puts.to_string())
+
+  let after = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let (root1, _) = dbpr_root_and_fence(rig, t)
+  debug_assert(root1 == root0, "0-dirty-page commit must keep C1 root unchanged")
+  for aid in aids { debug_assert(live_ok(after.get("a:" + aid)).is_some(), "existing archive preserved: " + aid) }
+  let expect_tag = live_ok(catalog_s3(after.fence.session_tag("absent-s1", 1L)))
+  let hot_tags = w10j3_fence_tags(after)
+  debug_assert(hot_tags.contains(expect_tag + "|" + rig.now_ref[0].to_string() + "|" + absent_id),
+    "tombstone persisted in fence")
+  let h_snap = dbpr_snapshot_logical(after, bucket_init, rig.bucket.objects)
+
+  // Drain a second absent withdraw job through drain_delete_queue before cold rollback.
+  cb_run(rig.db, "DELETE FROM cloud_delete_queue")
+  let absent_id2 = "fedcba9876543210fedcba9876543210"
+  let _ = w10j3_enqueue_absent_withdraw(rig, t, absent_id2, "absent-s2")
+  debug_assert(live_ok(cloud_hot.drain_delete_queue(rig.db)) == 1, "drain_delete_queue must drain 1")
+  debug_assert(cs_queue(rig).length() == 0, "delete queue must be empty")
+  let after2 = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let expect_tag2 = live_ok(catalog_s3(after2.fence.session_tag("absent-s2", 1L)))
+  debug_assert(w10j3_fence_tags(after2).contains(expect_tag2 + "|" + rig.now_ref[0].to_string() + "|" + absent_id2),
+    "second tombstone persisted in fence")
+  // Verify exact cold equivalence of the first 0-dirty-page delete_batch commit.
+  dbpr_assert_cold_eq(rig, t, jobs, bucket_init, h_snap, "w10j3-0dirty")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave10j3: delete_batch 0-dirty-page enforces fail-closed guards" (w : World) {
+  station_sys::set_world(w)
+  // Unit checks directly against dcu_select_prepared_mark with needs_root == false.
+  let rig_u = CaRig::new()
+  let (t_u, aids_u, _, _) = w10j3_seed_multipage_a_rig(rig_u)
+  let jobs_u = w10j3_enqueue_absent_withdraw(rig_u, t_u, "00000000000000000000000000000001", "absent-guard-u")
+  let cloud_u = rig_u.cloud()
+  let warm_u = live_ok(dcu_warm_delete_batch(cloud_u, rig_u.db, t_u, "ws", CA_ORIGIN, jobs_u, catalog_mod_seq(t_u, "ws", CA_ORIGIN)))
+  debug_assert(warm_u.prewritten_root.is_none() && warm_u.prepared.is_some(), "unit guard: 0-dirty prepared captured")
+  let cat_u0 = live_ok(cloud_u.catalog(rig_u.db, t_u, "ws", CA_ORIGIN))
+  let failed_u : Map[Int64, String] = Map::new()
+  let texts_u : Map[String, String] = Map::new()
+  let ready_u = live_ok(cat_u0.ready_deletes(jobs_u, failed_u, texts_u))
+  let empty_pw : Map[String, PrewrittenLeaf] = Map::new()
+  let ms_u = ArchiveMarkStats::new()
+  // Baseline: untampered arguments with needs_root == false must be accepted.
+  debug_assert(live_ok(dcu_select_prepared_mark(rig_u.db, cat_u0, false, false, warm_u.prepared, ready_u, failed_u, empty_pw, None, fn() { rig_u.now_ref[0] }, ms_u)).is_some(), "unit guard baseline: untampered 0-dirty mark accepted")
+  // (1) Receipt tamper with contended=false must return None.
+  let orig_sha_u = ca_receipt(rig_u, "s1").manifest_sha256
+  cb_run(rig_u.db, "UPDATE cloud_archives SET manifest_sha256='" + crypto::sha256_hex("unit-bad".to_bytes()) + "' WHERE archive_id='" + aids_u[0] + "'")
+  debug_assert(live_ok(dcu_select_prepared_mark(rig_u.db, cat_u0, false, false, warm_u.prepared, ready_u, failed_u, empty_pw, None, fn() { rig_u.now_ref[0] }, ms_u)).is_none(), "unit guard: receipt mismatch rejected")
+  cb_run(rig_u.db, "UPDATE cloud_archives SET manifest_sha256='" + orig_sha_u + "' WHERE archive_id='" + aids_u[0] + "'")
+  // (2) Injected v1 head with contended=false must return None.
+  let v1_u = dcu_put_legacy_head(cat_u0, "lgy-00001030", Some("v1-unit".to_bytes()))
+  debug_assert(live_ok(dcu_select_prepared_mark(rig_u.db, cat_u0, false, false, warm_u.prepared, ready_u, failed_u, empty_pw, None, fn() { rig_u.now_ref[0] }, ms_u)).is_none(), "unit guard: v1 head rejected")
+  let _ = rig_u.bucket.objects.remove(v1_u)
+  // (3) Advanced base_pin with contended=false must return None.
+  let _ = w8d_mutate_buckets(cat_u0, ["B0"], "w10j3-unit-pin", rig_u.now_ref[0])
+  let cat_u1 = live_ok(cloud_u.catalog(rig_u.db, t_u, "ws", CA_ORIGIN))
+  debug_assert(live_ok(dcu_select_prepared_mark(rig_u.db, cat_u1, false, false, warm_u.prepared, ready_u, failed_u, empty_pw, None, fn() { rig_u.now_ref[0] }, ms_u)).is_none(), "unit guard: advanced base_pin rejected")
+  dbpr_cleanup_warm(cloud_u, rig_u, t_u, warm_u)
+  rig_u.db.close()
+  ca_cleanup(rig_u.root)
+
+  // Part A: receipt changed between Phase 1 and Phase 2 falls back fail-closed.
+  let rig_a = CaRig::new()
+  let (t_a, aids_a, _, _) = w10j3_seed_multipage_a_rig(rig_a)
+  let jobs_a = w10j3_enqueue_absent_withdraw(rig_a, t_a, "11111111111111111111111111111111", "absent-guard-a")
+  let (root_a0, fence_a0) = dbpr_root_and_fence(rig_a, t_a)
+  let base_a = rig_a.bucket.send("kept")
+  let mut inj_a = false
+  let cloud_a = esu_cloud_with_hooks(rig_a, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !inj_a && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      inj_a = true
+      let bad_sha = crypto::sha256_hex("tampered-0dirty-receipt".to_bytes())
+      cb_run(rig_a.db, "UPDATE cloud_archives SET manifest_sha256='" + bad_sha + "' WHERE archive_id='" + aids_a[0] + "'")
+    }
+    base_a(method, url, headers, body)
+  }, fn() {})
+  let stats_a = dbpr_new_stats()
+  let res_a = cloud_a.delete_batch(rig_a.db, jobs_a, Map::new(), stats_out=Some(stats_a))
+  debug_assert(inj_a && res_a == Err(catalog_bad), "guard A: must fail closed with catalog_bad")
+  debug_assert(!stats_a.reuse_pw && stats_a.mark_detail.contains("reuse_pw=0"), "guard A: reuse_pw=0: " + stats_a.mark_detail)
+  let (root_a1, fence_a1) = dbpr_root_and_fence(rig_a, t_a)
+  debug_assert(root_a1 == root_a0 && fence_a1 == fence_a0, "guard A: fence/root untouched")
+  rig_a.db.close()
+  ca_cleanup(rig_a.root)
+
+  // Part B: new v1 live head injected between Phase 1 and Phase 2 forces reuse_pw=0 fallback.
+  let rig_b = CaRig::new()
+  let (t_b, _, _, _) = w10j3_seed_multipage_a_rig(rig_b)
+  let jobs_b = w10j3_enqueue_absent_withdraw(rig_b, t_b, "22222222222222222222222222222222", "absent-guard-b")
+  let side_b = live_ok(rig_b.cloud().catalog(rig_b.db, t_b, "ws", CA_ORIGIN))
+  let base_b = rig_b.bucket.send("kept")
+  let mut in_side_b = false
+  let mut inj_b = false
+  let mut v1_file_b = ""
+  let cloud_b = esu_cloud_with_hooks(rig_b, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side_b && !inj_b && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      inj_b = true
+      in_side_b = true
+      v1_file_b = dcu_put_legacy_head(side_b, "lgy-00001031", Some("v1-0dirty-keep".to_bytes()))
+      in_side_b = false
+    }
+    base_b(method, url, headers, body)
+  }, fn() {})
+  let stats_b = dbpr_new_stats()
+  live_ok(cloud_b.delete_batch(rig_b.db, jobs_b, Map::new(), stats_out=Some(stats_b)))
+  debug_assert(inj_b && !stats_b.reuse_pw && stats_b.mark_detail.contains("reuse_pw=0"),
+    "guard B: v1 head must force reuse_pw=0: " + stats_b.mark_detail)
+  debug_assert(v1_file_b != "" && rig_b.bucket.objects.contains(v1_file_b), "guard B: v1 file preserved")
+  rig_b.db.close()
+  ca_cleanup(rig_b.root)
+
+  // Part C: same-process side commit advances mod_seq so `contended` rejects reuse in delete_batch;
+  // the base_pin check itself with contended=false is covered by the unit assertion above.
+  let rig_c = CaRig::new()
+  let (t_c, _, _, _) = w10j3_seed_multipage_a_rig(rig_c)
+  let jobs_c = w10j3_enqueue_absent_withdraw(rig_c, t_c, "33333333333333333333333333333333", "absent-guard-c")
+  let base_c = rig_c.bucket.send("kept")
+  let mut in_side_c = false
+  let mut inj_c = false
+  let mut markers_c : Array[(String, String)] = []
+  let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side_c && !inj_c && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      inj_c = true
+      in_side_c = true
+      markers_c = cmcp_side_mutate_b0(rig_c, t_c, "w10j3-0dirty-pin")
+      in_side_c = false
+    }
+    base_c(method, url, headers, body)
+  }, fn() {})
+  let stats_c = dbpr_new_stats()
+  live_ok(cloud_c.delete_batch(rig_c.db, jobs_c, Map::new(), stats_out=Some(stats_c)))
+  debug_assert(inj_c && !stats_c.reuse_pw && stats_c.mark_detail.contains("reuse_pw=0"),
+    "guard C: advanced base_pin must force reuse_pw=0: " + stats_c.mark_detail)
+  let vc = live_ok(rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN))
+  for pair in markers_c { debug_assert(live_ok(vc.get(pair.0)) == Some(pair.1), "guard C: concurrent marker preserved") }
+  let tag_c = live_ok(catalog_s3(vc.fence.session_tag("absent-guard-c", 1L)))
+  debug_assert(w10j3_fence_tags(vc).contains(tag_c + "|" + rig_c.now_ref[0].to_string() + "|33333333333333333333333333333333"),
+    "guard C: tombstone persisted after fallback")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+}
+
+fn w10j3_run_noncontended_put_fail(tag : String, fail_mode : String) -> Unit {
+  let rig = LpuRig::new(tag)
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let baseline = rhp_snapshot_keys(rig.bucket.objects_in(rig.target.bucket))
+  let (next_files, _) = w8b_bucket_chunks(rig, tag + "-next", 1)
+  let next_head = w8b_make_head(2L, next_files, [S3_BATCH])
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let mut idx_puts = 0
+  let mut injected = false
+  let mut fail_key = ""
+  let mut fail_hits = 0
+  let mut lock_entries_after = 0
+  let mut locked_puts_after = 0
+  let mut leaf_puts_after = 0
+  let mut was_locked = false
+  let mut pw_head = ""
+  let pw_leaves : Array[String] = []
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if injected {
+      if locked && !was_locked { lock_entries_after += 1 }
+      if locked && method == "PUT" { locked_puts_after += 1 }
+      if !locked && method == "PUT" && w8b_is_idx_enc(key) && key != fail_key { leaf_puts_after += 1 }
+      was_locked = locked
+    }
+    if injected && !locked && method == "PUT" && key == fail_key {
+      fail_hits += 1
+      return w10j3_http_500()
+    }
+    if injected && fail_mode == "head_outage" && (method == "GET" || method == "PUT") {
+      return w10j3_http_500()
+    }
+    if !injected && !locked && method == "PUT" {
+      if key.contains("/objects/head/") {
+        if fail_mode == "head" || fail_mode == "head_outage" {
+          injected = true
+          fail_key = key
+          fail_hits += 1
+          return w10j3_http_500()
+        }
+        pw_head = key
+      } else if w8b_is_idx_enc(key) {
+        idx_puts += 1
+        if (fail_mode == "leaf2" && idx_puts == 2) || (fail_mode == "root" && idx_puts == 17) {
+          injected = true
+          fail_key = key
+          fail_hits += 1
+          return w10j3_http_500()
+        }
+        pw_leaves.push(key)
+      }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let res = live_publish(
+    level, rig.root, next_head, fn() { Ok(lpu_open(level.client)) },
+    fn(hashes) {
+      let found : Map[String, String] = Map::new()
+      for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+      Ok(found)
+    },
+    fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () },
+  )
+  debug_assert(res.is_err() && injected && fail_hits >= 4,
+    fail_mode + ": expected Err after exhausted 500 retries, hits=" + fail_hits.to_string())
+  debug_assert(lock_entries_after == 0, fail_mode + ": write lock entries must be 0, got " + lock_entries_after.to_string())
+  debug_assert(locked_puts_after == 0, fail_mode + ": locked PUTs must be 0, got " + locked_puts_after.to_string())
+  if fail_mode == "head" || fail_mode == "head_outage" {
+    debug_assert(leaf_puts_after == 0, fail_mode + ": expected 0 leaf PUTs after head fail, got " + leaf_puts_after.to_string())
+  } else {
+    debug_assert(pw_head != "", fail_mode + ": expected unlocked head PUT recorded")
+    let objs = rig.bucket.objects_in(rig.target.bucket)
+    debug_assert(!objs.contains(pw_head), fail_mode + ": unlocked head leaked: " + pw_head)
+    let want_leaves = if fail_mode == "leaf2" { 1 } else { 16 }
+    debug_assert(pw_leaves.length() == want_leaves, fail_mode + ": expected " + want_leaves.to_string() + " pw leaves, got " + pw_leaves.length().to_string())
+    for lk in pw_leaves { debug_assert(!objs.contains(lk), fail_mode + ": pw leaf leaked: " + lk) }
+  }
+  let plain_client = lpu_level(rig.target, base_send).client
+  let (_, prior) = live_ok(live_restore(plain_client, "w1", ORIGIN, GEN))
+  debug_assert(prior.head.to == 1L, fail_mode + ": prior head.to must stay 1")
+  rhp_assert_no_idx_head_orphans(lpu_open(plain_client), rig.bucket.objects_in(rig.target.bucket), fail_mode, baseline=baseline)
+  debug_assert(catalog_write_locks_held() == 0, fail_mode + ": no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "wave10j3: non-contended live_publish prewrite PUT failures skip write lock" (w : World) {
+  station_sys::set_world(w)
+  w10j3_run_noncontended_put_fail("w10j3-nc-leaf2", "leaf2")
+  w10j3_run_noncontended_put_fail("w10j3-nc-root", "root")
+  w10j3_run_noncontended_put_fail("w10j3-nc-head", "head")
+  w10j3_run_noncontended_put_fail("w10j3-nc-head-outage", "head_outage")
+}
+
+test "wave10j3: contended live_publish prewrite dirty-leaf PUT 500 still retries unlocked" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j3-contended-leaf500")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let log2 = hf4_batch(2)
+  debug_assert(station_sys::write_file_atomic(rig.root + "/replica/own/w1/" + GEN + "/log/" + log2, "log".to_bytes()), "log2")
+  let (new_files, _) = w8b_bucket_chunks(rig, "w10j3-c", 1)
+  let big_files = rig.parts("w10j3-big", 1, small=false)
+  for h in big_files.keys() { new_files.set(h, big_files[h]) }
+  let next_head = w8b_make_head(2L, new_files, [S3_BATCH, log2])
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let mut injected = false
+  let mut fail_key = ""
+  let mut fail_hits = 0
+  let mut r1_idx_seen = 0
+  let mut injected_root = ""
+  let mut r1_lock = false
+  let mut in_r2 = false
+  let mut r1_leaf_gets = 0
+  let mut r1_head_gets = 0
+  let mut r1_idx_puts = 0
+  let mut r2_idx_puts = 0
+  let r1_pw_puts : Array[String] = []
+  let all_pw_puts : Array[String] = []
+  let mut markers : Array[(String, String)] = []
+  let mut last_cat : Option[Catalog] = None
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if r1_lock && !in_r2 && catalog_write_locks_held() == 0 { in_r2 = true }
+    if injected && !in_r2 && catalog_write_locks_held() == 0 && method == "PUT" && key == fail_key {
+      fail_hits += 1
+      return w10j3_http_500()
+    }
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      if !injected {
+        r1_idx_seen += 1
+        if r1_idx_seen == 3 {
+          injected = true
+          fail_key = key
+          fail_hits += 1
+          let other = lpu_open(plain_client)
+          markers = w8d_mutate_buckets(other, ["B0"], "w10j3-live-race", 1700000000001L)
+          let fresh = lpu_open(plain_client)
+          injected_root = match fresh.state { Some(s) => s.root.unwrap_or(""); None => "" }
+          return w10j3_http_500()
+        }
+        r1_pw_puts.push(key)
+      }
+      all_pw_puts.push(key)
+    }
+    if injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !in_r2 {
+        r1_lock = true
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != injected_root { r1_leaf_gets += 1 }
+        if method == "GET" && key.contains("/objects/head/") { r1_head_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r1_idx_puts += 1 }
+      } else if method == "PUT" && w8b_is_idx_enc(key) {
+        r2_idx_puts += 1
+      }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let got = live_publish(
+    level, rig.root, next_head, fn() { let c = lpu_open(level.client); last_cat = Some(c); Ok(c) },
+    fn(hashes) {
+      let found : Map[String, String] = Map::new()
+      for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+      Ok(found)
+    },
+    fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () },
+  )
+  debug_assert(got == Ok(0) && injected && fail_hits >= 4 && in_r2,
+    "contended leaf 500 must retry and succeed, hits=" + fail_hits.to_string())
+  debug_assert(r1_leaf_gets == 0 && r1_head_gets == 0 && r1_idx_puts == 0,
+    "r1 must bail with 0 locked work, leaf=" + r1_leaf_gets.to_string() +
+    " head=" + r1_head_gets.to_string() + " put=" + r1_idx_puts.to_string())
+  debug_assert(r2_idx_puts == 0, "r2 must do 0 locked idx PUTs, got " + r2_idx_puts.to_string())
+  let cat = match last_cat { Some(c) => c; None => panic("no cat") }
+  debug_assert(cat.last_stats.pw_hit == cat.last_stats.dirty_pages && cat.last_stats.pw_miss == 0, "r2 adopted all prewritten leaves")
+  lpu_verify_all(level.client, next_head)
+  let vcat = lpu_open(plain_client)
+  for pair in markers { debug_assert(live_ok(vcat.get(pair.0)) == Some(pair.1), "B0 marker preserved") }
+  w8d_assert_no_orphan_idx(vcat, rig.bucket.objects_in(rig.target.bucket), all_pw_puts, "w10j3-contended")
+  hf4_assert_r1_cleaned(vcat, rig.bucket.objects_in(rig.target.bucket), r1_pw_puts, "w10j3-contended")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}

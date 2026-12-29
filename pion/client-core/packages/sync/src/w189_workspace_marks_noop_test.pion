@@ -96,7 +96,7 @@ fn w189_marks_sql_counts(sh : sqlite_shell::SqliteShell, from : Int) -> (Int, In
     pcs_asked(sh, from, to, views::MARKS_MANY),
     pcs_asked(sh, from, to, views::MARKS_ONE),
     pcs_asked(sh, from, to, W189_MARKS_SUMS),
-    pcs_asked(sh, from, to, views::MARKS_POINTS),
+    pcs_asked(sh, from, to, views::MARKS_POINTS) + pcs_asked(sh, from, to, views::MARKS_POINTS_ROW) + pcs_asked(sh, from, to, views::MARKS_POINTS_MISS),
   )
 }
 

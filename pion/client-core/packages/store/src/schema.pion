@@ -72,7 +72,7 @@ fn build_account_migrations(whole : Bool) -> Array[String] {
     "CREATE INDEX IF NOT EXISTS thread_listed ON thread (station, listed, sort_at DESC, created_at DESC, id DESC);\n" +
     "CREATE INDEX IF NOT EXISTS thread_first ON thread (station, first_member);\n" +
     "CREATE TABLE IF NOT EXISTS thread_member (station TEXT NOT NULL, session TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (station, session, thread));\n" +
-    "CREATE INDEX IF NOT EXISTS thread_member_thread ON thread_member (station, thread);\n" +
+    THREAD_MEMBER_THREAD_INDEX + ";\n" +
     "CREATE TABLE IF NOT EXISTS entry (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID;\n" +
     "CREATE TABLE IF NOT EXISTS transcript (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, session, i)) WITHOUT ROWID;\n" +
     "CREATE TABLE IF NOT EXISTS job (\n" +
@@ -89,6 +89,8 @@ fn build_account_migrations(whole : Bool) -> Array[String] {
     "CREATE TABLE IF NOT EXISTS workspace_pref (workspace TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (workspace, key));",
   ]
 }
+
+let THREAD_MEMBER_THREAD_INDEX : String = "CREATE INDEX IF NOT EXISTS thread_member_thread ON thread_member (station, thread)"
 
 fn said_kind(e : String) -> String {
   "json_extract(" + e + ".json, '$.kind')"
@@ -957,6 +959,16 @@ pub fn open_account_db(
 
 let EMPTY_WRITABLE_SCHEMA : String = "SELECT 1 FROM pragma_query_only WHERE query_only = 0 AND NOT EXISTS (SELECT 1 FROM sqlite_master)"
 
+let RO_INDEX_CANONICAL_SPEC : Map[String, String] = build_ro_index_canonical_specs([
+  ("entry_edit", sql_entry_edit_index()),
+  ("entry_things", ENTRY_THINGS),
+  ("thread_member_thread", THREAD_MEMBER_THREAD_INDEX),
+  (THREAD_UNREAD_NAME, THREAD_UNREAD),
+  (THREAD_LISTED_ID_NAME, THREAD_LISTED_ID),
+  (SESSION_LISTED_KEY_NAME, SESSION_LISTED_KEY),
+  (SESSION_CONNECT_ACTIVE, CONNECT_INDEX),
+])
+
 fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : Option[(Int, base_codec::Json) -> SlackRead], created : Bool) -> sql::SqlResult[AccountDbHandle] {
   let writable = match migrate_from(db, found, true) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -970,6 +982,9 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
   let writable = writable && !db.is_read_only()
   if !writable {
     db.set_read_only(true)
+    db.verified_tables.clear()
+    db.indexes_later.clear()
+    db.tasks_later.clear()
     match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_tag_counts','chat_tag_counts_put','chat_tag_counts_set','chat_tag_counts_drop','chat_tag_counts_fill','chat_tag_counts_fill_put','chat_tag_counts_fill_set','chat_tag_counts_fill_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_REMAKE)]) {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()
@@ -978,29 +993,44 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
       }
       _ => ()
     }
-    // (edits and personal-folder reads go without `entry_edit`, `chat_pin_folder` or `chat_unmade` where a read-only database lacks or reshaped them;
-    // probed before `chat_counts` so an absent, wrong-table, or legacy `chat_unmade` skips the `INDEXED BY chat_unmade` probe below)
-    match db.all("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' AND name IN ('entry_edit','chat_pin_folder','chat_unmade')") {
+    // Read all `main` indexes once (defending against `TEMP` shadowing, wrong-table indexes, and incompatible DDL).
+    // Checked before `chat_counts` so an absent, wrong-table, or legacy `chat_unmade` skips `INDEXED BY chat_unmade`.
+    match db.all("SELECT name, tbl_name, sql FROM main.sqlite_master WHERE type = 'index'") {
       sql::SqlResult::Ok(rows) => {
-        let defs : Map[String, (String, String)] = Map::new()
-        for r in rows { defs.set(sql::col_text(r, 0), (sql::col_text(r, 1), sql::col_text(r, 2))) }
-        match defs.get("entry_edit") {
-          Some((tbl, ddl)) if tbl == "entry" && sql_entry_edit_current(ddl) => ()
+        let idx_defs : Map[String, (String, String)] = Map::new()
+        for r in rows {
+          idx_defs.set(ascii_lower_preserve(sql::col_text(r, 0)), (ascii_lower_preserve(sql::col_text(r, 1)), sql::col_text(r, 2)))
+        }
+        for idx in CHAT_INDEX_OWNER_MAP.keys() {
+          let owner = CHAT_INDEX_OWNER_MAP.get(idx).unwrap_or("")
+          let ok = match idx_defs.get(idx) {
+            Some((tbl, ddl)) if tbl == owner && ro_index_ddl_compatible(idx, ddl) => true
+            _ => false
+          }
+          if !ok { db.indexes_later.set(idx, true) }
+        }
+        match idx_defs.get("entry_edit") {
+          Some((tbl, ddl)) if tbl == "entry" && ro_index_ddl_compatible("entry_edit", ddl) => ()
           _ => db.indexes_later.set("entry_edit", true)
         }
-        match defs.get("chat_pin_folder") {
-          Some((tbl, ddl)) if tbl == "chat" && chat_index_current("chat_pin_folder", ddl) => ()
-          _ => db.indexes_later.set("chat_pin_folder", true)
+        match idx_defs.get("entry_things") {
+          Some((tbl, ddl)) if tbl == "entry" && ro_index_ddl_compatible("entry_things", ddl) => db.verified_tables.set(ENTRY_THINGS_SEEN, true)
+          _ => ()
         }
-        match defs.get("chat_unmade") {
-          Some((tbl, ddl)) if tbl == "chat" && chat_index_current("chat_unmade", ddl) => ()
-          _ => db.indexes_later.set("chat_unmade", true)
+        match idx_defs.get("thread_member_thread") {
+          Some((tbl, ddl)) if tbl == "thread_member" && ro_index_ddl_compatible("thread_member_thread", ddl) => ()
+          _ => db.indexes_later.set("thread_member_thread", true)
+        }
+        // (`thread_unread` and `chat_recent` both seen made and compatible: without `chat_recent`, `FIRST_FOUND` fails)
+        match idx_defs.get(THREAD_UNREAD_NAME) {
+          Some((tbl, ddl)) if tbl == "thread" && !db.indexes_later.contains("chat_recent") && ro_index_ddl_compatible(THREAD_UNREAD_NAME, ddl) => thread_unread_seen(db)
+          _ => ()
         }
       }
       _ => {
-        for idx in ["entry_edit", "chat_pin_folder", "chat_unmade"] {
-          db.indexes_later.set(idx, true)
-        }
+        for idx in CHAT_INDEX_OWNER_MAP.keys() { db.indexes_later.set(idx, true) }
+        db.indexes_later.set("entry_edit", true)
+        db.indexes_later.set("thread_member_thread", true)
       }
     }
     if !db.indexes_later.contains("chat_unmade") {
@@ -1013,10 +1043,6 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
         }
         _ => ()
       }
-    }
-    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_things'") {
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
-      _ => ()
     }
     match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_THING_FILL_KEY)]) {
       sql::SqlResult::Ok(rows) => {
@@ -1053,65 +1079,35 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
       }
       _ => ()
     }
-    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'") {
-      sql::SqlResult::Ok(rows) if rows.length() == 0 => db.indexes_later.set("chat_recent", true)
-      _ => ()
-    }
-    // (an older core's database has none of these till it is opened to write)
-    match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('chat_at_work','chat_listed_id')") {
-      sql::SqlResult::Ok(rows) => {
-        let has : Map[String, Bool] = Map::new()
-        for r in rows { has.set(sql::col_text(r, 0), true) }
-        for idx in ["chat_at_work", "chat_listed_id"] {
-          if !has.contains(idx) { db.indexes_later.set(idx, true) }
-        }
-      }
-      _ => ()
-    }
-    // (a thread's members read by `thread_member_thread` (`THREAD_MEMBERS`) go without it where a newer core's database lacks it)
-    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'thread_member_thread'") {
-      sql::SqlResult::Ok(rows) if rows.length() > 0 => ()
-      _ => db.indexes_later.set("thread_member_thread", true)
-    }
-    match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('chat_archive_top','chat_station_archive_top','chat_station_archive_project_top','chat_tag_archive_top')") {
-      sql::SqlResult::Ok(rows) => {
-        let has : Map[String, Bool] = Map::new()
-        for r in rows { has.set(sql::col_text(r, 0), true) }
-        for idx in ["chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top"] {
-          if !has.contains(idx) { db.indexes_later.set(idx, true) }
-        }
-      }
-      _ => {
-        for idx in ["chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top"] {
-          db.indexes_later.set(idx, true)
-        }
-      }
-    }
-    // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
-    match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
-      sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }
-      sql::SqlResult::Err(_) => ()
-    }
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_detail'") {
       sql::SqlResult::Ok(rows) => db.verified_tables.set("session_detail", rows.length() > 0)
       sql::SqlResult::Err(_) => ()
     }
+    let connect_names : Map[String, Bool] = Map::new()
     match db.all(CONNECT_SCHEMA, params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME), base_codec::json_str(SESSION_CONNECT_ACTIVE)]) {
       sql::SqlResult::Ok(rows) => {
         for r in rows {
-          let idx_name = sql::col_text(r, 0)
-          names.set(idx_name, true)
-          if idx_name == "chat_marks" && sql::col_text(r, 1) == "match" { db.verified_tables.set(idx_name, true) }
-          if idx_name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
-          if idx_name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
+          let obj_name = sql::col_text(r, 0)
+          let obj_lower = ascii_lower_preserve(obj_name)
+          let obj_sql = sql::col_text(r, 1)
+          if obj_lower == "chat_marks" || obj_lower == THREAD_LISTED_ID_NAME || obj_lower == SESSION_LISTED_KEY_NAME || obj_lower == SESSION_CONNECT_ACTIVE {
+            if ro_index_ddl_compatible(obj_lower, obj_sql) {
+              connect_names.set(obj_lower, true)
+              if obj_lower == "chat_marks" && !db.indexes_later.contains("chat_marks") { db.verified_tables.set("chat_marks", true) }
+              if obj_lower == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
+              if obj_lower == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
+            }
+          } else {
+            connect_names.set(obj_name, true)
+          }
         }
-        if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) }
-        if names.contains(SESSION_CONNECT_ACTIVE) {
+        if marks_row_ready(connect_names) { db.verified_tables.set(CHAT_MARKS_ROW, true) }
+        if connect_names.contains(SESSION_CONNECT_ACTIVE) {
           db.verified_tables.set(SESSION_CONNECT_ACTIVE, true)
-        } else if names.contains("session_connect_active_row") && !names.contains("session_connect_active_fill") && names.contains("session_connect_active_put") && names.contains("session_connect_active_set") && names.contains("session_connect_active_drop") {
+        } else if connect_names.contains("session_connect_active_row") && !connect_names.contains("session_connect_active_fill") && connect_names.contains("session_connect_active_put") && connect_names.contains("session_connect_active_set") && connect_names.contains("session_connect_active_drop") {
           db.verified_tables.set("session_connect_active_row", true)
         }
-        if connect_running_ready(names) {
+        if connect_running_ready(connect_names) {
           db.verified_tables.set("session_connect_running", true)
         }
       }

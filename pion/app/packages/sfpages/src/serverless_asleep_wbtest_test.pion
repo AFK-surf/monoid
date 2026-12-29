@@ -1,0 +1,174 @@
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sf"
+import "sfbase"
+import "ui"
+
+// A serverless station that is not up, on its page (station_node.pion station_asleep_mode): the Hub keeps it asleep,
+// which is no fault (said asleep, 唤醒 offered, no red words and no connection diagnostics); a person's ask to wake it
+// is under way (said waking); or it failed to wake, by that ask or as the Hub says, which is a fault (said so in red,
+// with the Hub's reason, its diagnostics kept and 重试 offered). One the Hub lost without a word, and any station that
+// is not serverless, are said as before. Its link answers `station_sleeping` in every one of these.
+
+let asleep_away : String = "无法连接：可能已离线，或受中继、防火墙影响"
+
+///|
+/// Maple's page (st2, a serverless station of the workspace's) over fixture `mode`, `w` wide: what it calls kept in
+/// `calls`, the core's `doing` as `doing` says where given, its `stationDiag` as `diag` makes it of the fixture's.
+fn asleep_station(mode : String, w : Double, platform : Int, calls : Array[(String, codec::Json)], doing? : codec::Json, diag? : (codec::Json) -> codec::Json, address? : String) -> ui::Tester {
+  let address = address.unwrap_or("ws1/st2")
+  let t = setting_tester(.Station(address), w, platform=platform, mode=mode, h=2400.0, ready=fn() { settings::station_parts.put(address, "overview") }, over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (base.call)(name, params, done)
+      },
+      topic_read: fn(name, params) {
+        let tp = base.topic(name, params).get().snapshot()
+        match (name, doing, diag, tp.value) {
+          ("doing", Some(d), _, _) => sfbase::Topic::{ ..tp, value: Some(d) }
+          ("stationDiag", _, Some(f), Some(v)) => sfbase::Topic::{ ..tp, value: Some(f(v)) }
+          _ => tp
+        }
+      },
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+/// `diag` with `asleep` as `how` says it ("" none said, as a station no Hub keeps, or a core from before).
+fn asleep_diag_as(diag : codec::Json, how : String) -> codec::Json {
+  match diag {
+    codec::Json::Object(fields) => {
+      let next = fields.copy()
+      next.remove("asleepWhy")
+      if how == "" { next.remove("asleep") } else { let _ = next.set("asleep", codec::Json::String(how)) }
+      codec::Json::Object(next)
+    }
+    other => other
+  }
+}
+
+///|
+/// The `client.wake` calls among `calls`.
+fn asleep_wakes(calls : Array[(String, codec::Json)]) -> Array[codec::Json] {
+  collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == "client.wake" }), fn(c) { c.1 })
+}
+
+///|
+test "a serverless station the Hub keeps asleep is said asleep: no fault, no connection diagnostics, and 唤醒 wakes it" {
+  for case in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = asleep_station("settings-station-serverless-asleep", w, platform, calls)
+    if !(t.find("休眠中") is Some(_)) { panic("not said asleep: " + at) }
+    if !(t.find("这台无服务器 Station 正在休眠") is Some(_)) { panic("no word of what asleep is: " + at) }
+    if !(t.find("它空闲时会自动休眠，有新消息或任务时自动唤醒。也可以现在唤醒它。") is Some(_)) { panic("not said that it wakes as needed: " + at) }
+    for fault in [asleep_away, "连接诊断", "station_sleeping", "已连续失败 12 次 · 下次重试 15:52:10（每 10 分钟）", "本机已连上中继 · 中继无法连上 Maple"] {
+      if t.find(fault) is Some(_) { panic("said as a fault (\{fault}): " + at) }
+    }
+    if !(t.query(.Button, label="重试") is Option::None) { panic("its try still called 重试: " + at) }
+    if !(t.audit() == []) { panic("audit: " + at) }
+    if !(t.squeeze_faults() == []) { panic("squeeze: " + at) }
+    t.click(.Button, label="唤醒")
+    t.run_for(ui::move_most_ms)
+    let wakes = asleep_wakes(calls)
+    if wakes.length() != 1 || settings::text(Some(wakes[0]), "asleep") != "ws1/st2" { panic("唤醒 did not ask that station woken: " + at) }
+    sf::set_language(Some("en"))
+    t.run_for(ui::move_most_ms)
+    if !(t.find("Asleep") is Some(_) && t.find("This serverless station is asleep") is Some(_)) { panic("not said in English: " + at) }
+    if !(t.audit() == [] && t.squeeze_faults() == []) { panic("English audit: " + at) }
+    sf::set_language(Option::None)
+  }
+}
+
+///|
+test "a serverless station being woken is said waking, its 唤醒 at work, with no fault" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = asleep_station("settings-station-serverless-waking", 390.0, 2, calls)
+  if !(t.find("正在唤醒") is Some(_)) { panic("not said waking") }
+  if !(t.find("正在唤醒这台无服务器 Station") is Some(_)) { panic("no word of the wake under way") }
+  for fault in [asleep_away, "连接诊断", "station_sleeping", "休眠中"] {
+    if t.find(fault) is Some(_) { panic("said \{fault} while it is woken") }
+  }
+  if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit") }
+}
+
+///|
+test "a serverless station up again, its link yet to be made, stays said waking and never as a fault, whoever woke it" {
+  let failed = settings::obj([("doing", codec::Json::Array([settings::obj([("call", settings::str("client.wake")), ("stage", settings::str("failed")), ("error", settings::str("无法唤醒这台站。")), ("params", settings::obj([("asleep", settings::str("ws1/st2"))]))])]))])
+  let idle = settings::obj([("doing", codec::Json::Array([]))])
+  for case in [(390.0, 2, idle), (1280.0, 0, idle), (390.0, 2, failed)] {
+    let (w, platform, doing) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = asleep_station("settings-station-serverless-asleep", w, platform, calls, doing=doing, diag=fn(d) { asleep_diag_as(d, "woken") })
+    if !(t.find("正在唤醒") is Some(_) && t.find("正在唤醒这台无服务器 Station") is Some(_)) { panic("not said waking: " + at) }
+    for fault in [asleep_away, "连接诊断", "station_sleeping", "休眠中", "无法唤醒这台站。"] {
+      if t.find(fault) is Some(_) { panic("said \{fault} as its link is made: " + at) }
+    }
+    if !(t.query(.Button, label="重试") is Option::None) { panic("offered 重试: " + at) }
+    if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit: " + at) }
+  }
+}
+
+///|
+test "a serverless station the Hub says failed to wake is said so in red, with the Hub's reason, its diagnostics and 重试" {
+  for case in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = asleep_station("settings-station-serverless-wakefailed", w, platform, calls)
+    if !(t.find("唤醒失败：这台无服务器 Station 没有上线。可以重试；仍然失败请让工作区管理员到 L4ES 检查它的沙箱。") is Some(_)) { panic("not said failed to wake: " + at) }
+    if !(t.find("失败原因：station_not_connecting: L4ES sandbox state running (rev 7, data retained)") is Some(_)) { panic("the Hub's reason not said: " + at) }
+    if !(t.find("连接诊断") is Some(_) && t.find("station_sleeping") is Some(_)) { panic("its diagnostics not kept: " + at) }
+    if t.find("休眠中") is Some(_) || t.find("这台无服务器 Station 正在休眠") is Some(_) { panic("a station that does not wake said asleep: " + at) }
+    if t.find(asleep_away) is Some(_) { panic("still said it may be offline: " + at) }
+    if !(t.audit() == []) { panic("audit: " + at) }
+    if !(t.squeeze_faults() == []) { panic("squeeze: " + at) }
+    t.click(.Button, label="重试")
+    t.run_for(ui::move_most_ms)
+    let wakes = asleep_wakes(calls)
+    if wakes.length() != 1 || settings::text(Some(wakes[0]), "asleep") != "ws1/st2" { panic("重试 did not ask it woken: " + at) }
+  }
+}
+
+///|
+test "a person's ask to wake a serverless station that failed is said in the core's words, over a Hub that says asleep" {
+  let calls : Array[(String, codec::Json)] = []
+  let why = "无法唤醒这台站。请重试，或让工作区管理员检查这台站。"
+  let failed = settings::obj([("doing", codec::Json::Array([settings::obj([("call", settings::str("client.wake")), ("stage", settings::str("failed")), ("error", settings::str(why)), ("params", settings::obj([("asleep", settings::str("ws1/st2"))]))])]))])
+  let t = asleep_station("settings-station-serverless-asleep", 390.0, 2, calls, doing=failed)
+  if !(t.find(why) is Some(_)) { panic("why the wake failed not said") }
+  if !(t.find("连接诊断") is Some(_)) { panic("its diagnostics not shown") }
+  if t.find("休眠中") is Some(_) { panic("said asleep a moment after it failed to wake") }
+  if !(t.query(.Button, label="重试") is Some(_)) { panic("no 重试") }
+}
+
+///|
+test "a serverless station the Hub lost without a word, or says nothing of, is said away as before" {
+  for how in ["offline", ""] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = asleep_station("settings-station-serverless-asleep", 390.0, 2, calls, diag=fn(d) { asleep_diag_as(d, how) })
+    if !(t.find(asleep_away) is Some(_)) { panic("no longer said away (\{how})") }
+    if !(t.find("连接诊断") is Some(_) && t.find("station_sleeping") is Some(_)) { panic("its diagnostics gone (\{how})") }
+    if t.find("休眠中") is Some(_) { panic("said asleep on no word of the Hub's (\{how})") }
+    if !(t.query(.Button, label="重试") is Some(_)) { panic("no 重试 (\{how})") }
+  }
+}
+
+///|
+test "a station that is not serverless is said away as before, whatever its diagnostics say of sleeping" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = asleep_station("settings-station-away-overview", 390.0, 2, calls, diag=fn(d) { asleep_diag_as(d, "sleeping") }, address="ws1/st1")
+  if !(t.find(asleep_away) is Some(_)) { panic("no longer said away") }
+  if !(t.find("连接诊断") is Some(_) && t.find("本机已连上中继 · 中继无法连上 Willow") is Some(_)) { panic("its diagnostics gone") }
+  if t.find("休眠中") is Some(_) { panic("a resident station said asleep") }
+  if !(t.query(.Button, label="重试") is Some(_)) { panic("no 重试") }
+}

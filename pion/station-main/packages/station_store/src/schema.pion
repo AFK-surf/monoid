@@ -712,17 +712,15 @@ pub fn add_letters_table(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
 }
 
 /// Pure read-only fast path returning `Ok(true)` when all retry-wait ownership columns exist
-/// (`deliveries.held_turn`, `turns.held_stamped`, and when their tables exist,
-/// `letter_deliveries.held_turn` and `station_notices.held_turn`). Only writes when a column
+/// (`deliveries.held_turn`, `turns.held_stamped`, and when its table exists,
+/// `letter_deliveries.held_turn`). Only writes when a column
 /// is missing (for instance after a startup write lock skipped reconciliation).
 pub fn ensure_held_columns(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
   let has_d = db.has_column("deliveries", "held_turn")?
   let has_t = db.has_column("turns", "held_stamped")?
   let has_lt = db.has_schema("table", "letter_deliveries")?
   let has_l = if has_lt { db.has_column("letter_deliveries", "held_turn")? } else { true }
-  let has_nt = db.has_schema("table", "station_notices")?
-  let has_n = if has_nt { db.has_column("station_notices", "held_turn")? } else { true }
-  if has_d && has_t && has_l && has_n {
+  if has_d && has_t && has_l {
     return Ok(true)
   }
   if !has_d || !has_t {
@@ -739,25 +737,10 @@ pub fn ensure_held_columns(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
       Err(e) => return Err(e)
     }
   }
-  if has_nt && !has_n {
-    match with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      if t.has_column("station_notices", "held_turn")? { return Ok(()) }
-      match t.exec("ALTER TABLE station_notices ADD COLUMN held_turn TEXT") {
-        Ok(_) => Ok(())
-        Err(e) if e.message.contains("duplicate column name") => Ok(())
-        Err(e) => Err(e)
-      }
-    }) {
-      Ok(_) => ()
-      Err(e) if sql_db::is_busy(e) => ()
-      Err(e) => return Err(e)
-    }
-  }
   let d2 = db.has_column("deliveries", "held_turn")?
   let t2 = db.has_column("turns", "held_stamped")?
   let l2 = if db.has_schema("table", "letter_deliveries")? { db.has_column("letter_deliveries", "held_turn")? } else { true }
-  let n2 = if db.has_schema("table", "station_notices")? { db.has_column("station_notices", "held_turn")? } else { true }
-  Ok(d2 && t2 && l2 && n2)
+  Ok(d2 && t2 && l2)
 }
 
 // Intentional divergence from Node `schema.ts:1655`: Pion seeds `thread_state` via `GROUP BY thread`

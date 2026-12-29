@@ -274,7 +274,10 @@ fn Mesh::dial_pinned_k(
   let finish = fn(ex : effect::Exit[Link]) -> Unit {
     self.dialing -= 1
     match ex {
-      effect::Exit::Succeeded(link) => k(effect::Exit::Succeeded(link))
+      effect::Exit::Succeeded(link) => {
+        self.release_pinned()
+        k(effect::Exit::Succeeded(link))
+      }
       effect::Exit::Interrupted => {
         self.release_pinned()
         if self.dialing == 0 { self.schedule_hot_sync() }
@@ -400,15 +403,19 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
 }
 
 fn Mesh::release_pinned(self : Mesh) -> Unit {
-  if self.dialing != 0 {
+  if self.dialing != 0 || self.pinned.length() == 0 {
     return
   }
   let used : Map[String, Bool] = Map::new()
+  let seen : Map[Int, Bool] = Map::new()
   let note = fn(link : Link) -> Unit {
     match link.pin {
       Some(p) =>
-      if link.usable() {
-        used.set(p, true)
+      if self.pinned.contains(p) && !used.contains(p) && !seen.contains(link.uid) {
+        seen.set(link.uid, true)
+        if !link.close_sent && !link.released_idle && link.ended().is_none() {
+          used.set(p, true)
+        }
       }
       None => ()
     }
@@ -437,6 +444,21 @@ fn Mesh::release_pinned(self : Mesh) -> Unit {
   }
   for i in 0..<self.retiring.length() {
     note(self.retiring[i])
+  }
+  // Keep pinned endpoints alive across the dial-to-adoption handoff and race grace period.
+  for i in 0..<self.live.length() {
+    note(self.live[i])
+  }
+  let rks = self.racing.keys()
+  for i in 0..<rks.length() {
+    match self.racing.get(rks[i]) {
+      Some(race) =>
+      match race.next {
+        Some(next) => note(next)
+        None => ()
+      }
+      None => ()
+    }
   }
   let pks = self.pinned.keys()
   for i in 0..<pks.length() {
@@ -739,8 +761,19 @@ fn Mesh::dial_all_cap_k(
 ) -> Unit {
   let left = run.deadline - self.now_ms()
   let cap = if left > 0L { left.to_int() } else { 0 }
+  let produced : Array[Option[Link]] = [None]
   effect::race_first_k(
-    dial,
+    fn(dk : (effect::Exit[Link]) -> Unit) -> Unit {
+      dial(fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(link) => {
+            produced[0] = Some(link)
+            dk(effect::Exit::Succeeded(link))
+          }
+          other => dk(other)
+        }
+      })
+    },
     fn(rk : (effect::Exit[Link]) -> Unit) -> Unit {
       effect::race_first_k(
         fn(ak : (effect::Exit[Unit]) -> Unit) -> Unit { run.extra_abort.wait_k(ak) },
@@ -754,7 +787,25 @@ fn Mesh::dial_all_cap_k(
         },
       )
     },
-    k,
+    fn(ex : effect::Exit[Link]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(link) => {
+          produced[0] = None
+          k(effect::Exit::Succeeded(link))
+        }
+        other => {
+          match produced[0] {
+            Some(l) => {
+              produced[0] = None
+              l.close()
+              self.release_pinned()
+            }
+            None => ()
+          }
+          k(other)
+        }
+      }
+    },
   )
 }
 

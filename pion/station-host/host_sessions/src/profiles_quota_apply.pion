@@ -404,9 +404,19 @@ fn ProfileDoor::apply_quota_checked(
   random~ : () -> Double = fn() -> Double { crypto_rand_unit() },
   outdated~ : Bool = false,
 ) -> (Bool, base_codec::Json, Option[String]) {
+  self.tokens.remove_active_quota_req(ticket)
+  if self.tokens.quota_in_flight.get(id) == Some(ticket) {
+    let _ = self.tokens.quota_in_flight.remove(id)
+  }
   let (prev_check, stored) = self.status_of_with_pending(db, id)
   if outdated || !self.quota_answer_current(id, ticket, login_gen) {
     return (false, stored.unwrap_or(base_codec::json_null()), None)
+  }
+  if !self.tokens.account_unconfirmed.contains(id) {
+    let prev_acc = match prev_check { Some(c) => field(c, "account").trim(); None => "" }
+    if prev_acc != "" {
+      self.tokens.cache_profile_account_key(id, prev_acc)
+    }
   }
   if stands && stored_is_restricted_blocked(stored) {
     return (false, stored.unwrap_or(base_codec::json_null()), None)

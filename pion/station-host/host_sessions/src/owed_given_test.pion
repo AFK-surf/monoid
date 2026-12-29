@@ -134,7 +134,7 @@ test "owed given: a chat still owed a note is given nothing, whatever waits for 
   choice.set("thread", base_codec::json_int(1))
   choice.set("n", base_codec::json_int(1))
   let owed = owner.failover.owed
-  owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, unread: no_input(), given: PendingInput::{ ..no_input(), choices: [choice], widgets: [("/w/a.mbui", "picked blue")], moved: true } })
+  owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, read_seq: 0L, unread: no_input(), given: PendingInput::{ ..no_input(), choices: [choice], widgets: [("/w/a.mbui", "picked blue")], moved: true } })
   let started : Array[String] = []
   // (refused as the look begins, the store free by the time the look goes on)
   let other = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("open") }
@@ -163,7 +163,7 @@ test "owed given: a note refused for good is let go of, and nothing owed is hand
   owed.owe_given(given_unnoted(owner, WS_KEY, run, 2200L))
   debug_assert(owed.hand_on().length() == 0, "nothing of a turn whose acks are not owed")
   let pending = run.queue.written[0].pending
-  owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, given: pending, unread: no_input() })
+  owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, given: pending, unread: no_input(), read_seq: 0L })
   ea_unnoted(db, false, fn() -> Unit { debug_assert(settle_owed_given(db, owner, owed, 4000L), "not tried for ever") })
   debug_assert(owed.given.length() == 0 && owed.delay(4000L) == -1L && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, "let go of")
   ws_close(dir, db)
@@ -218,13 +218,13 @@ test "owed given: what is owed of one turn twice is owed together, each thing on
   choice.set("thread", base_codec::json_int(1))
   choice.set("n", base_codec::json_int(3))
   let owed = OwedEnds::new()
-  let owe = fn(at : Int64, given : PendingInput, unread : PendingInput) -> Unit { owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at, given, unread }) }
-  owe(3000L, PendingInput::{ ..no_input(), widgets: [("/w/a", "x")], moved: true }, PendingInput::{ ..no_input(), deliveries: [mark(1, false), mark(2, false)], choices: [choice] })
-  owe(2000L, PendingInput::{ ..no_input(), deliveries: [mark(1, false), mark(1, true)], choices: [choice], widgets: [("/w/a", "x"), ("/w/a", "y")] }, PendingInput::{ ..no_input(), deliveries: [mark(2, false)] })
-  // (what was read is not made unread by a later word)
-  owe(2500L, no_input(), PendingInput::{ ..no_input(), deliveries: [mark(1, false)] })
+  let owe = fn(at : Int64, read_seq : Int64, given : PendingInput, unread : PendingInput) -> Unit { owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at, given, unread, read_seq }) }
+  owe(3000L, 0L, PendingInput::{ ..no_input(), widgets: [("/w/a", "x")], moved: true }, PendingInput::{ ..no_input(), deliveries: [mark(1, false), mark(2, false)], choices: [choice] })
+  owe(2000L, 2L, PendingInput::{ ..no_input(), deliveries: [mark(1, false), mark(1, true)], choices: [choice], widgets: [("/w/a", "x"), ("/w/a", "y")] }, PendingInput::{ ..no_input(), deliveries: [mark(2, false)] })
+  // (what was read is not made unread by a later word, nor is it read any earlier)
+  owe(2500L, 0L, no_input(), PendingInput::{ ..no_input(), deliveries: [mark(1, false)] })
   let g = owed.given["t"]
-  debug_assert(owed.given.length() == 1 && g.at == 3000L && g.given.moved, "one, at the latest")
+  debug_assert(owed.given.length() == 1 && g.at == 3000L && g.given.moved && g.read_seq == 2L, "one, at the latest")
   debug_assert(g.given.deliveries.length() == 2 && g.given.choices.length() == 1 && g.given.widgets.length() == 2, "given")
   debug_assert(g.unread.deliveries.length() == 1 && base_codec::json_stringify(g.unread.deliveries[0].n) == "2" && g.unread.choices.length() == 0, "unread")
 }

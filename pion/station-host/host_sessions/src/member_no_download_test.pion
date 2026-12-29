@@ -1,0 +1,203 @@
+import "base_codec" as b
+import "host_http"
+import "host_mesh"
+import "sql_db"
+import "station_sys"
+
+fn nd_viewer(no_download : Bool, role : String = "owner") -> host_mesh::Viewer {
+  host_mesh::Viewer::{ ..pft_viewer(role, "ws1"), no_download: no_download }
+}
+
+fn nd_assert_403(r : Option[host_http::Reply], label : String) -> Unit {
+  match r {
+    Some(rep) => {
+      debug_assert(rep.status == 403, label + " status=" + rep.status.to_string())
+      debug_assert(rep.body == host_mesh::NO_DOWNLOAD_BODY, label + " body=" + rep.body)
+    }
+    None => panic(label + " was not blocked")
+  }
+}
+
+test "no_download_denied_path blocks all file, preview, drive transfer, and bypass routes while allowing normal chat and metadata" {
+  // A. Session files, uploads, previews, exports, copies (except GET /copies/settings), board files, logs
+  let denied = [
+    ("GET", "/sessions/k1/files?name=a.png"),
+    ("GET", "/sessions/k1/files/a.png"),
+    ("GET", "/sessions/k1/parts?name=a.bin&offset=0&length=10"),
+    ("GET", "/sessions/k1/open?path=a.txt"),
+    ("GET", "/sessions/k1/peek?path=img.png"),
+    ("GET", "/sessions/k1/poster?name=v.mp4"),
+    ("GET", "/sessions/k1/transcript"),
+    ("GET", "/sessions/k1/export"),
+    ("GET", "/sessions/k1/logs"),
+    ("GET", "/files/a.txt"),
+    ("POST", "/uploads?name=a.txt"),
+    ("POST", "/uploads/parts?id=1&name=a.txt"),
+    ("GET", "/parts?name=a.bin"),
+    ("GET", "/open?path=a.txt"),
+    ("GET", "/peek?path=a.txt"),
+    ("GET", "/poster?name=v.mp4"),
+    ("GET", "/copies/history"),
+    ("PUT", "/copies/settings"),
+    ("POST", "/copies/restore"),
+    ("POST", "/copies/handoff"),
+    ("POST", "/copies/s3/test"),
+    ("POST", "/copies/s3/sync"),
+    ("POST", "/copies/compact"),
+    ("GET", "/board/files?name=a.png"),
+    ("POST", "/board/files"),
+    ("POST", "/board/stage"),
+    ("GET", "/board/b1/files/a.png"),
+    ("GET", "/jobs/j1/log"),
+    ("GET", "/rigs/r1/log"),
+    // B. Drive reads, zips, staging, grants, transfers, writes
+    ("GET", "/drive/read?path=a.txt"),
+    ("POST", "/drive/zip"),
+    ("POST", "/drive/stage"),
+    ("POST", "/drive/grant"),
+    ("POST", "/drive/transfers"),
+    ("GET", "/drive/transfers"),
+    ("POST", "/drive/transfers/t1/cancel"),
+    ("POST", "/drive/transfers/t1/retry"),
+    ("PUT", "/drive/upload"),
+    ("GET", "/drive/watch"),
+    // C. High-risk bypass channels: terminals, screens, preview/ports, device file/ADB pull
+    ("GET", "/terminals"),
+    ("POST", "/terminals/t1/end"),
+    ("GET", "/screens"),
+    ("POST", "/screens/browser"),
+    ("POST", "/screens/s1/screenshot"),
+    ("GET", "/screen/desktop"),
+    ("PUT", "/screen-service"),
+    ("GET", "/preview/3000/index.html"),
+    ("GET", "/ports/3000"),
+    ("GET", "/devices/adb"),
+    ("GET", "/devices/d1/files"),
+    ("POST", "/devices/d1/adb"),
+  ]
+  for item in denied {
+    debug_assert(no_download_denied_path(item.0, item.1), "expected denied: " + item.0 + " " + item.1)
+  }
+
+  // Allowed: normal chats, sessions, threads, Drive list metadata, GET /copies/settings, GET /devices
+  let allowed = [
+    ("GET", "/chats"),
+    ("GET", "/sessions"),
+    ("GET", "/sessions/k1"),
+    ("GET", "/sessions/k1/timeline"),
+    ("GET", "/threads"),
+    ("GET", "/threads/1/entries"),
+    ("POST", "/threads/1/messages"),
+    ("GET", "/inbox-state"),
+    ("GET", "/folders"),
+    ("GET", "/status"),
+    ("POST", "/changed/chats"),
+    ("GET", "/copies/settings"),
+    ("GET", "/drive"),
+    ("GET", "/drive/folders"),
+    ("GET", "/drive/list"),
+    ("GET", "/drive/stat"),
+    ("GET", "/devices"),
+    ("GET", "/board/drafts"),
+  ]
+  for item in allowed {
+    debug_assert(!no_download_denied_path(item.0, item.1), "expected allowed: " + item.0 + " " + item.1)
+  }
+}
+
+test "member_refused and POST /batch hard-block no_download=true and preserve zero regression for no_download=false" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("no-download-gate")
+  let db = events_db(data)
+  let inbox = host_mesh::PlaneInbox::new()
+  let v_nd = nd_viewer(true)
+  let v_ok = nd_viewer(false)
+
+  // Single requests through member_refused
+  for req in [
+    ("GET", "/sessions/home/files?name=a.png"),
+    ("GET", "/sessions/home/parts?name=a.png"),
+    ("GET", "/sessions/home/open?path=a.txt"),
+    ("GET", "/sessions/home/peek?path=a.png"),
+    ("GET", "/sessions/home/poster?name=v.mp4"),
+    ("GET", "/sessions/home/transcript"),
+    ("POST", "/uploads?name=a.txt"),
+    ("GET", "/drive/read?path=a.txt"),
+    ("POST", "/drive/zip"),
+    ("POST", "/drive/stage"),
+    ("POST", "/drive/grant"),
+    ("POST", "/drive/transfers"),
+    ("GET", "/terminals"),
+    ("GET", "/screens"),
+    ("GET", "/preview/3000/"),
+    ("GET", "/ports/3000"),
+    ("GET", "/copies/history"),
+    ("GET", "/board/files?name=a.png"),
+  ] {
+    let ask_nd = host_mesh::MemberAsk::new(v_nd, req.0, req.1, "{}", "{}", 1L, inbox)
+    nd_assert_403(member_refused(w, data, db, ask_nd), req.0 + " " + req.1)
+    let ask_ok = host_mesh::MemberAsk::new(v_ok, req.0, req.1, "{}", "{}", 2L, inbox)
+    debug_assert(member_refused(w, data, db, ask_ok).is_none(), "no_download=false passes member_refused: " + req.0 + " " + req.1)
+  }
+
+  // Normal chat, Drive list metadata, GET /copies/settings, GET /devices pass member_refused with no_download=true
+  for req in [
+    ("GET", "/sessions"),
+    ("GET", "/threads/1/entries"),
+    ("POST", "/threads/1/messages"),
+    ("GET", "/folders"),
+    ("GET", "/status"),
+    ("GET", "/drive"),
+    ("GET", "/drive/folders"),
+    ("GET", "/drive/list"),
+    ("GET", "/drive/stat"),
+    ("GET", "/copies/settings"),
+    ("GET", "/devices"),
+  ] {
+    let ask_nd = host_mesh::MemberAsk::new(v_nd, req.0, req.1, "{}", "{}", 3L, inbox)
+    debug_assert(member_refused(w, data, db, ask_nd).is_none(), "allowed under no_download=true: " + req.0 + " " + req.1)
+  }
+
+  // Defense-in-depth: terminal_member_dispatch
+  nd_assert_403(terminal_member_dispatch(None, v_nd, "GET", "/terminals"), "terminal_member_dispatch GET /terminals")
+  match terminal_member_dispatch(None, v_ok, "GET", "/terminals") {
+    Some(r) => debug_assert(r.status == 200, "terminal_member_dispatch allowed when no_download=false")
+    None => panic("expected reply from terminal_member_dispatch")
+  }
+
+  // POST /batch rejects denied sub-paths per line while preserving allowed chat paths in the same batch.
+  let batches : Map[Int64, MemberBatch] = Map::new()
+  let names : Map[String, String] = Map::new()
+  let handed : Array[LaneJob] = []
+  let collect_hand = fn(job : LaneJob) -> Unit { handed.push(job) }
+  let mixed_gets = "{\"gets\":[\"/threads/1/entries\",\"/sessions/home/files?name=secret.txt\",\"/drive/read?path=a.txt\"]}"
+  let batch_mixed = host_mesh::MemberAsk::new(v_nd, "POST", "/batch", "{}", mixed_gets, 10L, inbox)
+  debug_assert(batch_open_at(batches, data, names, batch_mixed, collect_hand).is_none(), "mixed batch_open_at does not fail whole batch")
+  debug_assert(handed.length() == 1, "mixed batch handed to read lane")
+
+  // Non-streaming whole-batch path (`BatchWhole::read` -> `batch_line_at`): allowed item 200, denied items 403.
+  let whole_rep = match handed[0] {
+    LaneJob::Whole(bw) => bw.read(pool_read_conn(db), 1000L, fn() -> String { "moved" }, None)
+    _ => panic("expected LaneJob::Whole for non-streaming mixed batch")
+  }
+  debug_assert(whole_rep.status == 200, "mixed BatchWhole wrapper status=200")
+  let answers = match b::json_parse(whole_rep.body) {
+    Ok(j) => match b::json_get(j, "answers") { Some(Arr(a)) => a; _ => panic("missing answers array") }
+    Err(_) => panic("invalid BatchWhole JSON: " + whole_rep.body)
+  }
+  debug_assert(answers.length() == 3, "mixed BatchWhole returned all 3 answers")
+  let status_of = fn(item : b::Json) -> Int {
+    match b::json_get(item, "status") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+  }
+  debug_assert(status_of(answers[0]) == 200, "allowed /threads/1/entries succeeds with 200 in mixed batch")
+  debug_assert(status_of(answers[1]) == 403 && b::json_stringify(b::json_get(answers[1], "body").unwrap_or(b::json_null())) == host_mesh::NO_DOWNLOAD_BODY, "denied /sessions/home/files returns 403 download_disabled in mixed batch")
+  debug_assert(status_of(answers[2]) == 403 && b::json_stringify(b::json_get(answers[2], "body").unwrap_or(b::json_null())) == host_mesh::NO_DOWNLOAD_BODY, "denied /drive/read returns 403 download_disabled in mixed batch")
+
+  // Streaming per-line path (`batch_line_at`): allowed line 200, denied /peek line 403.
+  let line_ok = batch_line_at(pool_read_conn(db), data, names, batch_mixed, host_runtime::CancelToken::new(), "/threads/1/entries", 1000L, fn() -> String { "moved" })
+  debug_assert(line_ok.contains("\"status\":200"), "batch_line_at allows /threads/1/entries: " + line_ok)
+  let line_denied = batch_line_at(pool_read_conn(db), data, names, batch_mixed, host_runtime::CancelToken::new(), "/sessions/home/peek?path=a.png", 1000L, fn() -> String { "moved" })
+  debug_assert(line_denied.contains("\"status\":403") && line_denied.contains("download_disabled") && line_denied.contains("org.downloadDisabled"), "batch_line_at denies /peek: " + line_denied)
+
+  db.close()
+}

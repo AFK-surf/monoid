@@ -3,7 +3,9 @@
 // device → relays → the station, two hops), how it was last reached, its retries and the routes tried, and the whole
 // as text to copy. What this device does not know is left out, never made up: without the mesh's own record of a
 // peer (`PeerDiag`: its relays, addresses and dial attempts) the chain's middle node is the relays as one and no route
-// is listed; without its link's record (`LinkDiag`) no retry is said.
+// is listed; without its link's record (`LinkDiag`) no retry is said. A serverless station the Hub keeps while it is
+// not up is said as the Hub keeps it (`asleep`: asleep, its last wake failed and why, or gone without a word), which
+// its link alone does not tell apart: each is answered `station_sleeping`. Its page words it (`station_node.pion`).
 
 import "core_bus"
 import "i18n"
@@ -58,6 +60,10 @@ pub struct StationDiagInput {
   /// How it was last reached (`StationNet` `path`) and its round trip in words.
   pub net : Option[(String, Option[String])]
   pub cloud_down : Bool
+  /// How the Hub keeps it while it is not up (`HubClientPool::station_asleep`): `sleeping`, `wake_failed` or
+  /// `offline`, and why its last wake failed where the Hub said; or `woken`, up again with its link yet to be made.
+  /// None for a station no Hub keeps so.
+  pub asleep : Option[(String, String)]
   pub now_ms : Int64
   pub utc_offset_min : Int
   pub brand : String
@@ -429,6 +435,10 @@ pub fn project_station_diag(input : StationDiagInput) -> core_bus::TypedStationD
     Some(t) => lines.push("Detail: " + t)
     None => ()
   }
+  match input.asleep {
+    Some((how, why)) => lines.push("Hub: " + how + (if why != "" { " (" + why + ")" } else { "" }))
+    None => ()
+  }
   if ways.length() > 0 {
     lines.push(if ways_kind == Some("relays") { "Local relays:" } else { "Routes:" })
     for w in ways {
@@ -447,5 +457,7 @@ pub fn project_station_diag(input : StationDiagInput) -> core_bus::TypedStationD
     ways_kind,
     ways: core_bus::Rows::of(ways),
     copy_text: lines.join("\n"),
+    asleep: match input.asleep { Some((how, _)) => Some(how); None => None },
+    asleep_why: match input.asleep { Some((_, why)) if why != "" => Some(why); _ => None },
   }
 }
