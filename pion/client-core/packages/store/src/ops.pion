@@ -999,38 +999,46 @@ pub fn preload_workspace_prefs_many(db : sql::Sql, by_workspace : Map[String, Ar
       return preload_one_pref_group(db, gen, ws, group, group.keys())
     }
   }
-  let inbox_gen = inbox_preload_gen(db)
-  let heard_gen = heard_preload_gen(db)
+  let inbox_ready = db.verified_tables.contains(INBOX_ITEM_TABLE)
+  let heard_ready = db.verified_tables.contains(STATION_HEARD_TABLE)
+  let inbox_wss : Array[String] = []
+  let heard_fields : Array[(String, base_codec::Json)] = []
+  let mut heard_count = 0
+  let mut cur_heard_ws : String = ""
+  let mut cur_heard_keys : Array[base_codec::Json] = []
   let mut i = 0
   while i < pairs.length() {
-    let mut inbox = false
-    let mut heard = false
     let fields : Array[(String, base_codec::Json)] = []
     let end = if i + 512 < pairs.length() { i + 512 } else { pairs.length() }
     while i < end {
       let ws = pairs[i].0
       let keys : Array[base_codec::Json] = []
+      let mut ws_inbox = false
+      if cur_heard_keys.length() > 0 && cur_heard_ws != ws {
+        heard_fields.push((cur_heard_ws, base_codec::json_arr(cur_heard_keys)))
+        cur_heard_keys = []
+      }
       while i < end && pairs[i].0 == ws {
-        keys.push(base_codec::json_str(pairs[i].1))
-        inbox = inbox || inbox_preload_wanted(db, [pairs[i].1])
-        heard = heard || heard_preload_wanted(db, [pairs[i].1])
+        let k = pairs[i].1
+        keys.push(base_codec::json_str(k))
+        if inbox_ready && k == INBOX_FORMER_PREF {
+          ws_inbox = true
+        }
+        if heard_ready && k.starts_with("heard:") {
+          cur_heard_ws = ws
+          cur_heard_keys.push(base_codec::json_str(k.slice(6, k.length())))
+          heard_count += 1
+        }
         i += 1
       }
       fields.push((ws, base_codec::json_arr(keys)))
+      if ws_inbox {
+        inbox_wss.push(ws)
+      }
     }
     let payload = base_codec::json_stringify(base_codec::json_obj(fields))
-    let stmt = match (inbox, heard) {
-      (false, false) => sql_pref_many_workspaces()
-      (true, false) => PREF_MANY_WORKSPACES_WITH_INBOX
-      (false, true) => PREF_MANY_WORKSPACES_WITH_HEARD
-      (true, true) => PREF_MANY_WORKSPACES_WITH_INBOX_HEARD
-    }
-    match db.query_each(stmt, [sql::SqlParam::Text(payload)], fn(r : sql::SqlRow) -> Bool {
-      if inbox && r.col_text(1) == INBOX_ITEM_TABLE {
-        inbox_preload_put(db, inbox_gen, r.col_text(0), r.col_text(2))
-      } else if heard && r.col_text(1) == STATION_HEARD_TABLE {
-        heard_preload_put(db, heard_gen, r.col_text(0), r.col_text(2))
-      } else if let Some(group) = entries.get(r.col_text(0)) {
+    match db.query_each(sql_pref_many_workspaces(), [sql::SqlParam::Text(payload)], fn(r : sql::SqlRow) -> Bool {
+      if let Some(group) = entries.get(r.col_text(0)) {
         group.set(r.col_text(1), Some(r.col_text(2)))
       }
       true
@@ -1038,6 +1046,49 @@ pub fn preload_workspace_prefs_many(db : sql::Sql, by_workspace : Map[String, Ar
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
+  }
+  if cur_heard_keys.length() > 0 {
+    heard_fields.push((cur_heard_ws, base_codec::json_arr(cur_heard_keys)))
+  }
+  if gen != pref_table_gen(db) || db.is_closed() || !row_cache_trusted(db) {
+    return sql::SqlResult::Ok(())
+  }
+  let mut inbox_gen : Int64 = -1L
+  let inbox_rows : Array[(String, String)] = if inbox_wss.length() > 0 && db.verified_tables.contains(INBOX_ITEM_TABLE) {
+    inbox_gen = inbox_preload_gen(db)
+    let buf : Array[(String, String)] = Array::with_capacity(inbox_wss.length())
+    match db.query_each(INBOX_ITEMS_OF_WORKSPACES, [json_array_typed(inbox_wss)], fn(r : sql::SqlRow) -> Bool {
+      buf.push((r.col_text(0), r.col_text(1)))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => buf
+    }
+  } else {
+    []
+  }
+  let mut heard_gen : Int64 = -1L
+  let heard_rows : Array[(String, String, String)] = if heard_fields.length() > 0 && db.verified_tables.contains(STATION_HEARD_TABLE) {
+    heard_gen = heard_preload_gen(db)
+    let heard_payload = base_codec::json_stringify(base_codec::json_obj(heard_fields))
+    let buf : Array[(String, String, String)] = Array::with_capacity(heard_count)
+    match db.query_each(STATION_HEARD_OF_WORKSPACES, [sql::SqlParam::Text(heard_payload)], fn(r : sql::SqlRow) -> Bool {
+      buf.push((r.col_text(0), r.col_text(1), r.col_text(2)))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => buf
+    }
+  } else {
+    []
+  }
+  if inbox_rows.length() > 0 {
+    for row in inbox_rows {
+      inbox_preload_put(db, inbox_gen, row.0, row.1)
+    }
+  }
+  if heard_rows.length() > 0 {
+    heard_preload_put_rows(db, heard_gen, heard_rows)
   }
   row_cache_keep_pref_many(db, gen, entries)
   sql::SqlResult::Ok(())
