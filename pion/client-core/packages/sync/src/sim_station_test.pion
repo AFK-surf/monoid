@@ -3091,19 +3091,42 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     }
   } else if stmt_id == queries.q_station_inventory_sql || stmt.starts_with("WITH RECURSIVE station_inventory_") {
     let prefix = p_str(p, 0)
+    let full = stmt_id == queries.q_station_inventory_sql
     let addresses : Map[String, Bool] = Map::new()
-    for key in self.station_docs.keys() {
-      match self.station_docs.get(key) { Some(doc) => addresses.set(doc.0, true); None => () }
+    if full || stmt.contains("station_inventory_station(") {
+      for key in self.station_docs.keys() {
+        match self.station_docs.get(key) { Some(doc) => addresses.set(doc.0, true); None => () }
+      }
     }
-    for key in self.chats.keys() {
-      match self.chats.get(key) { Some(chat) => addresses.set(chat.station, true); None => () }
+    if full || stmt.contains("station_inventory_chat(") {
+      for key in self.chats.keys() {
+        match self.chats.get(key) { Some(chat) => addresses.set(chat.station, true); None => () }
+      }
     }
-    for st in self.lists.keys() { addresses.set(st, true) }
-    for keys in [self.threads.keys(), self.sessions.keys(), self.jobs.keys(), self.outbox_rows.keys(),
-      self.pending_rows.keys(), self.changing_rows.keys(), self.drafts.keys()] {
-      for key in keys {
-        let at = key.index_of(":")
-        if at > 0 { addresses.set(key.slice(0, at), true) }
+    if full || stmt.contains("station_inventory_list(") {
+      for st in self.lists.keys() { addresses.set(st, true) }
+    }
+    if full || stmt.contains("station_inventory_first(") {
+      for key in self.first_rows.keys() {
+        match self.first_rows.get(key) { Some(row) => addresses.set(row.0, true); None => () }
+      }
+    }
+    // `SimAccountDb` stores no `slack_app` rows; keep the name matched if a subset query includes it.
+    let keyed = [
+      ("station_inventory_thread(", self.threads.keys()),
+      ("station_inventory_session(", self.sessions.keys()),
+      ("station_inventory_job(", self.jobs.keys()),
+      ("station_inventory_outbox(", self.outbox_rows.keys()),
+      ("station_inventory_pending(", self.pending_rows.keys()),
+      ("station_inventory_changing(", self.changing_rows.keys()),
+      ("station_inventory_draft(", self.drafts.keys()),
+    ]
+    for pair in keyed {
+      if full || stmt.contains(pair.0) {
+        for key in pair.1 {
+          let at = key.index_of(":")
+          if at > 0 { addresses.set(key.slice(0, at), true) }
+        }
       }
     }
     for st in addresses.keys() {

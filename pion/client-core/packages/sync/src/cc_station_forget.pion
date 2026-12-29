@@ -6,6 +6,7 @@ import "protocol"
 import "sql"
 import "store"
 
+let SERVER_STATION_TABLES : Array[String] = ["station", "list", "chat", "session", "thread", "job", "slack_app"]
 let STATION_INVENTORY_TABLES : Array[String] = ["station", "list", "chat", "session", "thread", "job", "slack_app", "outbox", "pending", "first", "changing", "draft"]
 
 /// The station inventory in `db/account.ts`. Seek past each distinct address in the workspace's key range,
@@ -37,15 +38,26 @@ let LOCAL_STATION_TABLES : Array[String] = ["draft", "outbox", "pending", "first
 struct InventoryClean {
   db : sql::Sql
   guard_ : store::DbGuard
+  server_guard : store::DbGuard
   wanted : Map[String, Bool]
 }
 
-fn inventory_clean_capture(db : sql::Sql, wanted : Map[String, Bool]) -> Option[InventoryClean] {
+fn inventory_clean_capture(
+  db : sql::Sql,
+  wanted : Map[String, Bool],
+  reuse_server : Option[store::DbGuard] = None,
+) -> Option[InventoryClean] {
   let guard_ = store::DbGuard::new(LOCAL_STATION_TABLES, require_trusted=false)
-  match guard_.settle(db) {
-    store::DbSettle::Kept | store::DbSettle::Reset => Some(InventoryClean::{ db, guard_, wanted })
-    store::DbSettle::Unusable => None
+  if guard_.settle(db) is store::DbSettle::Unusable { return None }
+  let server_guard = match reuse_server {
+    Some(sg) => sg
+    None => {
+      let sg = store::DbGuard::new(SERVER_STATION_TABLES, require_trusted=false)
+      if sg.settle(db) is store::DbSettle::Unusable { return None }
+      sg
+    }
   }
+  Some(InventoryClean::{ db, guard_, server_guard, wanted })
 }
 
 /// Whether `was` still holds for this database: the same handle, no deferred rollback since, and none of the tables
@@ -63,7 +75,7 @@ fn ClientCore::cloud_stations_gone(
   ws : CloudWorkspace,
   previous : base_codec::Json,
   was_clean : Option[InventoryClean] = None,
-  clean : Array[Map[String, Bool]] = [],
+  clean : Array[(Map[String, Bool], Option[store::DbGuard])] = [],
 ) -> sql::SqlResult[Array[String]] {
   if self.db.is_read_only() { return sql::SqlResult::Ok([]) }
   let raw = match base_codec::json_get(ws.raw, "stations") {
@@ -97,16 +109,21 @@ fn ClientCore::cloud_stations_gone(
   let mut inv_tables = STATION_INVENTORY_TABLES
   if let Some(c) = was_clean {
     if physical_equal(c.db, self.db) {
-      if let Some(dirty) = c.guard_.dirty_tables(self.db) {
-        // (every kept row was of `c.wanted`, and a station linked outside it since let it go: what left it is all that goes)
-        for st in c.wanted.keys() {
-          if wanted.get(st).is_none() { gone.set(st, true) }
+      match (c.guard_.dirty_tables(self.db), c.server_guard.dirty_tables(self.db)) {
+        (Some(local_dirty), Some(server_dirty)) => {
+          // (every kept row was of `c.wanted`, and a station linked outside it since let it go: what left it is all that goes)
+          for st in c.wanted.keys() {
+            if wanted.get(st).is_none() { gone.set(st, true) }
+          }
+          if local_dirty.length() == 0 {
+            if self.links_only_of(prefix, wanted) { clean.push((wanted, Some(c.server_guard))) }
+            return sql::SqlResult::Ok(gone.keys())
+          }
+          let inv = server_dirty
+          for t in local_dirty { inv.push(t) }
+          inv_tables = inv
         }
-        if dirty.length() == 0 {
-          if self.links_only_of(prefix, wanted) { clean.push(wanted) }
-          return sql::SqlResult::Ok(gone.keys())
-        }
-        inv_tables = dirty
+        _ => ()
       }
     }
   }
@@ -118,7 +135,7 @@ fn ClientCore::cloud_stations_gone(
     let st = sql::col_text(row, 0)
     if st.starts_with(prefix) && wanted.get(st).is_none() { gone.set(st, true) }
   }
-  if self.links_only_of(prefix, wanted) { clean.push(wanted) }
+  if self.links_only_of(prefix, wanted) { clean.push((wanted, None)) }
   sql::SqlResult::Ok(gone.keys())
 }
 

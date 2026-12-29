@@ -54,8 +54,22 @@ fn cidl_draft(db : sql::Sql, ws : String, st : String) -> Unit {
   }
 }
 
-fn cidl_count(db : sql::Sql, table : String, addr : String) -> Int {
-  match db.all("SELECT count(*) FROM " + table + " WHERE station = ?", params=[base_codec::json_str(addr)]) {
+fn cidl_slack_app(db : sql::Sql, ws : String, st : String) -> Unit {
+  match db.run("INSERT INTO slack_app (station, connect, json, confirmed) VALUES (?, 'c-1', '{}', 1)", params=[base_codec::json_str(ws + "/" + st)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("cloud_inventory_dirty_local_test: slack_app: " + e.message)
+  }
+}
+
+fn cidl_station_doc(db : sql::Sql, ws : String, st : String) -> Unit {
+  match db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', '{}', 1)", params=[base_codec::json_str(ws + "/" + st)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("cloud_inventory_dirty_local_test: station: " + e.message)
+  }
+}
+
+fn cidl_count(db : sql::Sql, table : String, col : String, addr : String) -> Int {
+  match db.all("SELECT count(*) FROM " + table + " WHERE " + col + " = ?", params=[base_codec::json_str(addr)]) {
     sql::SqlResult::Ok(rows) => sql::col_int(rows[0], 0)
     sql::SqlResult::Err(e) => panic("cloud_inventory_dirty_local_test: count " + table + ": " + e.message)
   }
@@ -91,9 +105,9 @@ test "cloud inventory dirty local: draft write scans only draft while removing d
   for skipped in ["station_inventory_chat", "station_inventory_session", "station_inventory_thread", "station_inventory_job", "station_inventory_pending"] {
     cidl_must(!q.contains(skipped), "must skip " + skipped)
   }
-  cidl_must(cidl_count(db, "draft", ws + "/stx") == 0, "out-of-roster draft purged")
-  cidl_must(cidl_count(db, "chat", ws + "/st2") == 0, "departed roster station chat purged")
-  cidl_must(cidl_count(db, "chat", ws + "/st0") == 1 && cidl_count(db, "chat", ws + "/st1") == 1, "remaining chats kept")
+  cidl_must(cidl_count(db, "draft", "station", ws + "/stx") == 0, "out-of-roster draft purged")
+  cidl_must(cidl_count(db, "chat", "station", ws + "/st2") == 0, "departed roster station chat purged")
+  cidl_must(cidl_count(db, "chat", "station", ws + "/st0") == 1 && cidl_count(db, "chat", "station", ws + "/st1") == 1, "remaining chats kept")
 
   core.stop()
   db.close()
@@ -115,7 +129,7 @@ test "cloud inventory dirty local: in-roster draft write scans only draft and re
   cidl_must(sqls.length() == 1, "expected 1 inventory sql, got " + sqls.length().to_string())
   cidl_must(sqls[0].contains("station_inventory_draft"), "must scan draft")
   cidl_must(!sqls[0].contains("station_inventory_chat"), "must skip chat")
-  cidl_must(cidl_count(db, "draft", ws + "/st1") == 1, "in-roster draft kept")
+  cidl_must(cidl_count(db, "draft", "station", ws + "/st1") == 1, "in-roster draft kept")
   cidl_must(core.ws_inventory_clean.get(ws).is_some(), "clean recaptured")
 
   // Next commit with no further local writes runs 0 inventory SQLs.
@@ -146,7 +160,115 @@ test "cloud inventory dirty local: deferred rollback falls back to full 12-table
   let sqls = cidl_inventory_sqls(sh, at)
   cidl_must(sqls.length() == 1, "expected 1 inventory sql, got " + sqls.length().to_string())
   let q = sqls[0]
-  cidl_must(q.contains("station_inventory_chat") && q.contains("station_inventory_draft"), "rollback must run full 12-table scan")
+  for tbl in STATION_INVENTORY_TABLES {
+    cidl_must(q.contains("station_inventory_" + tbl + "("), "rollback must scan " + tbl)
+  }
+
+  core.stop()
+  db.close()
+  sh.dispose()
+}
+
+test "cloud inventory dirty local: quiet commit preserves dirty server_guard until local write unions them" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = cidl_open(rt, "cidl-4")
+  let ws = cidl_ws()
+  let core = cidl_core(rt, db, ws)
+  cidl_commit(core, ws, ["st0"], 10L)
+  cidl_must(core.ws_inventory_clean.get(ws).is_some(), "clean after initial commit")
+
+  // Late writes to server tables slack_app and station for removed station stB.
+  cidl_slack_app(db, ws, "stB")
+  cidl_station_doc(db, ws, "stB")
+
+  // Intermediate quiet commit must run 0 inventory SQLs AND must not refresh server_guard.
+  let at_quiet = sh.ran.length()
+  cidl_commit(core, ws, ["st0"], 11L)
+  cidl_must(cidl_inventory_sqls(sh, at_quiet).length() == 0, "quiet commit runs 0 inventory sqls")
+  let ic_mid = match core.ws_inventory_clean.get(ws) {
+    Some(ic) => ic
+    None => panic("cloud_inventory_dirty_local_test: missing ic after quiet commit")
+  }
+  match ic_mid.server_guard.dirty_tables(db) {
+    Some(ds) => cidl_must(ds.contains("slack_app") && ds.contains("station"), "quiet commit kept dirty server_guard")
+    None => panic("cloud_inventory_dirty_local_test: server_guard became unusable")
+  }
+
+  // Subsequent draft write for st0 must scan union {draft, slack_app, station}, purge stB, keep st0 draft.
+  cidl_draft(db, ws, "st0")
+  let at_union = sh.ran.length()
+  cidl_commit(core, ws, ["st0"], 12L)
+  let sqls = cidl_inventory_sqls(sh, at_union)
+  cidl_must(sqls.length() == 1, "expected 1 union inventory sql, got " + sqls.length().to_string())
+  let q = sqls[0]
+  for must_tbl in ["draft", "slack_app", "station"] {
+    cidl_must(q.contains("station_inventory_" + must_tbl + "("), "union must scan " + must_tbl)
+  }
+  for skip_tbl in ["chat", "session", "thread", "job", "list", "pending"] {
+    cidl_must(!q.contains("station_inventory_" + skip_tbl + "("), "union must skip " + skip_tbl)
+  }
+  cidl_must(cidl_count(db, "slack_app", "station", ws + "/stB") == 0, "stB slack_app purged")
+  cidl_must(cidl_count(db, "station", "address", ws + "/stB") == 0, "stB station purged")
+  cidl_must(cidl_count(db, "draft", "station", ws + "/st0") == 1, "st0 draft kept")
+
+  // Next commit runs 0 inventory SQLs.
+  let at_after = sh.ran.length()
+  cidl_commit(core, ws, ["st0"], 13L)
+  cidl_must(cidl_inventory_sqls(sh, at_after).length() == 0, "0 inventory sqls after union scan")
+
+  core.stop()
+  db.close()
+  sh.dispose()
+}
+
+test "cloud inventory dirty local: empty previous still reports departed stations from was_clean.wanted" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = cidl_open(rt, "cidl-5")
+  let ws = cidl_ws()
+  let core = cidl_core(rt, db, ws)
+  cidl_chat(db, ws, "st0")
+  cidl_chat(db, ws, "st2")
+  cidl_commit(core, ws, ["st0", "st2"], 10L)
+  let ic = core.ws_inventory_clean.get(ws)
+  cidl_must(ic.is_some(), "clean captured")
+
+  // Dirty draft only, and pass empty `previous` so only `c.wanted \ wanted` can name st2.
+  cidl_draft(db, ws, "st0")
+  let ws_next = mt_make_ws(ws, "W", "owner", ["st0"], sub="u-lin")
+  let burst = sql::Burst::new(db)
+  let gone = match core.cloud_stations_gone(burst, ws_next, base_codec::json_arr([]), was_clean=ic) {
+    sql::SqlResult::Ok(gs) => gs
+    sql::SqlResult::Err(e) => panic("cloud_inventory_dirty_local_test: cloud_stations_gone: " + e.message)
+  }
+  cidl_must(gone.contains(ws + "/st2"), "st2 reported gone from c.wanted minus wanted")
+  cidl_must(!gone.contains(ws + "/st0"), "st0 kept")
+
+  core.stop()
+  db.close()
+  sh.dispose()
+}
+
+test "cloud inventory dirty local: db.exec global generation bump degrades to full 12-table scan" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = cidl_open(rt, "cidl-6")
+  let ws = cidl_ws()
+  let core = cidl_core(rt, db, ws)
+  cidl_commit(core, ws, ["st0"], 10L)
+  cidl_must(core.ws_inventory_clean.get(ws).is_some(), "clean after initial commit")
+
+  let sql_raw = "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('" + ws + "/stexec', 'c-exec', 0, 0, 's-exec', '{\"id\":\"c-exec\"}')"
+  match db.exec(sql_raw) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("cloud_inventory_dirty_local_test: exec: " + e.message)
+  }
+  let at = sh.ran.length()
+  cidl_commit(core, ws, ["st0"], 11L)
+  let sqls = cidl_inventory_sqls(sh, at)
+  cidl_must(sqls.length() == 1, "expected 1 inventory sql after db.exec, got " + sqls.length().to_string())
+  for tbl in STATION_INVENTORY_TABLES {
+    cidl_must(sqls[0].contains("station_inventory_" + tbl + "("), "db.exec must scan " + tbl)
+  }
+  cidl_must(cidl_count(db, "chat", "station", ws + "/stexec") == 0, "stexec chat purged")
 
   core.stop()
   db.close()
