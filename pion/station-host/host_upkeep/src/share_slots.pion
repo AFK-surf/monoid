@@ -12,6 +12,12 @@ let SLOT_CLAIM_WAIT_MS : Int64 = 3000L
 let SLOT_RENEW_PUT_OFF_MS : Int64 = 30000L
 // A station asleep, not told a share's counts, is asked again no sooner than this while nothing is heard from it.
 let SLOT_ASLEEP_AGAIN_MS : Int64 = 300000L
+// How long after the hub link came back a host is asked what its accounts have (`slots_rejoined`), and how far past
+// that at most, by this station's id. A hub that lost its stations together has each back within one and a half of
+// the longest wait between a link's tries (30 s, hub_link.pion `hub_retry_delay`): a host asked sooner may not be
+// there yet, and the holders of an account's copies do not all ask its host at once.
+let SLOT_REJOIN_SETTLE_MS : Int64 = 60000L
+let SLOT_REJOIN_SPREAD_MS : Int64 = 60000L
 
 struct PendingSlotClaim {
   closed : Bool
@@ -91,6 +97,10 @@ pub struct SlotBook {
   mut host_reach_seq : Int64
   host_last_reached : Map[String, Int64]
   ask_reach_seq : Map[Int64, (String, Int64)]
+  // The hub's welcomes this process as last read (share_slots_told.pion `slots_rejoined`).
+  mut hub_welcomes : Int
+  // The hosts to ask what their accounts have, the hub link having come back, and when (`slots_rejoined`).
+  rejoin_hosts : Map[String, Int64]
   // The Team accounts' limits (share_team_limits.pion).
   mut team : TeamLimits
 }
@@ -115,6 +125,8 @@ fn SlotBook::new() -> SlotBook {
     host_reach_seq: 0L,
     host_last_reached: Map::new(),
     ask_reach_seq: Map::new(),
+    hub_welcomes: 0,
+    rejoin_hosts: Map::new(),
     team: TeamLimits::new(),
   }
 }
@@ -159,6 +171,11 @@ fn SlotBook::delay(self : SlotBook, now : Int64) -> Int64 {
     let p = self.pending_claims[tok]
     if p.replied { continue }
     let left = if p.deadline > now { p.deadline - now } else { 0L }
+    if best < 0L || left < best { best = left }
+  }
+  for host in self.rejoin_hosts.keys() {
+    let at = self.rejoin_hosts[host]
+    let left = if at > now { at - now } else { 0L }
     if best < 0L || left < best { best = left }
   }
   best
@@ -605,8 +622,9 @@ fn Sharing::note_host_slot_epoch(self : Sharing, host : String, epoch : String) 
 
 // `empty`: a host holding none of this station's slots (a pool, for each workspace) is told so too; else only what a
 // turn here holds keeps its lease, and nothing is said where none does.
-fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String, empty~ : Bool = false) -> Unit {
+fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String, empty~ : Bool = false, rejoined~ : Bool = false) -> Unit {
   if self.slots.unsupported_hosts.contains(host) { return }
+  let heard = fn() -> Asked { if rejoined { SlotRejoined(host) } else { SlotRenewed(host) } }
   // Each a session, share, workspace and whether it is only kept.
   let named : Array[(String, String, String, Bool)] = []
   for session in self.slots.borrowed_held.keys() {
@@ -642,14 +660,14 @@ fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String, empty~ 
     for pick_as in by.keys() {
       let (host_ws, list) = by[pick_as]
       if !empty && list.active.length() == 0 { continue }
-      self.ask(host, Some(host_ws), self.pool_decorate_request(list.request(), pick_as), SlotRenewed(host))
+      self.ask(host, Some(host_ws), self.pool_decorate_request(list.request(), pick_as), heard())
     }
     return
   }
   let list = RenewList::new()
   for one in named { list.add(one.1, one.0, one.3) }
   if !empty && list.active.length() == 0 { return }
-  self.ask(host, None, list.request(), SlotRenewed(host))
+  self.ask(host, None, list.request(), heard())
 }
 
 // Internal reply to the sessions actor. Only explicit lack of slot support allows
@@ -929,6 +947,20 @@ fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
     }
     if self.slots.borrowed_held.length() == 0 { self.slots.next_renew_at = -1L }
     for host in hosts.keys() { if !self.slots.renew_hosts.contains(host) { self.slots.renew_hosts.set(host, 0L) } }
+  }
+  // The hub link came back: each host of a copy here is asked once what its accounts have (`slots_rejoined`), not
+  // while a claim of it is under way either (as below), put off by SLOT_RENEW_PUT_OFF_MS then.
+  self.slots_rejoined(now)
+  for host in self.slots.rejoin_hosts.keys() {
+    if self.slots.rejoin_hosts[host] > now { continue }
+    let mut asking = false
+    for tok in self.slots.pending_claims.keys() {
+      let c = self.slots.pending_claims[tok]
+      if c.host == host && !c.replied { asking = true; break }
+    }
+    if asking { self.slots.rejoin_hosts.set(host, now + SLOT_RENEW_PUT_OFF_MS); continue }
+    let _ = self.slots.rejoin_hosts.remove(host)
+    self.renew_borrowed_slots_for_host(host, empty=true, rejoined=true)
   }
   // Never while a claim is under way: the host may have granted it, and one from before, reading no `kept`, would let go
   // of a slot this renewal does not name as held. Put off for SLOT_RENEW_PUT_OFF_MS, the slots turns hold are renewed

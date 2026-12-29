@@ -1,5 +1,5 @@
 // Which stations a hosted share's slot counts are told to (station/src/share/index.ts `answeredSlots`,
-// `clearHostedSlotsForShare`).
+// `clearHostedSlotsForShare`), and the hosts asked theirs again once the hub link came back (`slots_rejoined`).
 
 // What `peer` was answered of share `id`'s slots, kept as the sig its next change is weighed against.
 fn SlotBook::answered(self : SlotBook, id : String, peer : String, sig : String) -> Unit {
@@ -39,5 +39,27 @@ fn Sharing::clear_hosted_slots_for_share(self : Sharing, now : Int64, id : Strin
     idx.count_remote(self.slots, now)
     for ak in affected { self.broadcast_slots_for_account(idx, ak, "", now~) }
     self.wake_slot_freed()
+  }
+}
+
+// The hub link came back (host_mesh `hub_came_back`): a `share.slots` a host told while it was away was not heard (the
+// hub keeps none for a station it can wake), and nothing else says a slot opened there, so a copy last heard full
+// stays passed over before any claim asks its host. Each host a copy here is of is told once what is held here
+// (`share.slotRenew`, as any renewal) and answers what its accounts have. What was last heard stands until it
+// answers: no account is taken for open on this station's word alone.
+// It is asked SLOT_REJOIN_SETTLE_MS and this station's share of SLOT_REJOIN_SPREAD_MS after the link came back, and
+// after the last time where it came back again before that: once, however often the link was lost meanwhile. A host
+// that does not answer is not asked again for it, and is not put down as away (`answered`, `SlotRejoined`).
+fn Sharing::slots_rejoined(self : Sharing, now : Int64) -> Unit {
+  let welcomes = self.plane.hub_welcomes()
+  let back = host_mesh::hub_came_back(self.slots.hub_welcomes, welcomes)
+  if welcomes > self.slots.hub_welcomes { self.slots.hub_welcomes = welcomes }
+  if !back { return }
+  let at = now + SLOT_REJOIN_SETTLE_MS + host_mesh::hub_rejoin_spread_ms(self.rosters.station, SLOT_REJOIN_SPREAD_MS)
+  for p in config_profiles_disk(self.data) {
+    // (the copies a claim asks a host for: `claim_borrowed_slot`)
+    if !borrowed_profile(p) || !(subscription(p) || jstr(p, "modelPolicy") == "allowlist") { continue }
+    let host = jstr(jget(p, "share"), "host")
+    if host != "" { self.slots.rejoin_hosts.set(host, at) } // timer: burst debouncing
   }
 }

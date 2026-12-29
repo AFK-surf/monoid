@@ -161,6 +161,8 @@ enum Asked {
   SlotPushed(String,String)
   SlotClaimed(Int64)
   SlotRenewed(String)
+  // A host asked what its accounts have, the hub link having come back (share_slots_told.pion `slots_rejoined`).
+  SlotRejoined(String)
   SlotReleased
   QuotaResetSent(String,String)
   // A skill told to a station: the share, the station, its version.
@@ -969,26 +971,15 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
     SlotPushed(tkey,sig) => { self.slots.pushed(sh_now(w),tkey,sig,result,unreached); return }
     SlotRenewed(host) => {
       let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
-      match result {
-        Ok(a) => {
-          let got = a.json()
-          let epoch = jstr(got,"slotEpoch")
-          if epoch != "" { self.slots.host_epoch.set(host,epoch) }
-          let mut any_opened = false
-          match jget(got,"slots") {
-            Obj(entries) => {
-              for kv in entries {
-                if self.slots.apply_borrowed_snapshot(kv.0,jget(kv.1,"otherActive"),jget(kv.1,"cap")) { any_opened = true }
-                self.sync_borrowed_view(kv.0)
-              }
-            }
-            _ => ()
-          }
-          if any_opened { self.wake_slot_freed() }
-        }
-        Err(e) if e.contains("unknown share request") => self.slots.unsupported_hosts.set(host,true)
-        Err(_) => ()
-      }
+      self.slots_renewed(host, result)
+      return
+    }
+    // A host not reached is not put down as away on this ask: its own link to the hub may not be back yet, or it
+    // sleeps, and its copies would be passed over with no ask of it left to say that it is there. What was last heard
+    // of it stands.
+    SlotRejoined(host) => {
+      if result.is_ok() || refused { let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached) }
+      self.slots_renewed(host, result)
       return
     }
     SlotClaimed(tok) => { self.slot_claim_answered(w,tok,result,unreached,refused=refused); return }
@@ -1089,6 +1080,30 @@ fn Sharing::fetch_failed(self : Sharing, w : Option[World], id : String, host : 
   }
   self.pending = true
   sh_log(w,"share: a share could not be had from its host: " + id + " " + host + ": " + e)
+}
+
+// A host's answer to a renewal (`share.slotRenew`): what its accounts have, taken in.
+fn Sharing::slots_renewed(self : Sharing, host : String, result : Result[host_mesh::PeerAnswer,String]) -> Unit {
+  match result {
+    Ok(a) => {
+      let got = a.json()
+      let epoch = jstr(got,"slotEpoch")
+      if epoch != "" { self.slots.host_epoch.set(host,epoch) }
+      let mut any_opened = false
+      match jget(got,"slots") {
+        Obj(entries) => {
+          for kv in entries {
+            if self.slots.apply_borrowed_snapshot(kv.0,jget(kv.1,"otherActive"),jget(kv.1,"cap")) { any_opened = true }
+            self.sync_borrowed_view(kv.0)
+          }
+        }
+        _ => ()
+      }
+      if any_opened { self.wake_slot_freed() }
+    }
+    Err(e) if e.contains("unknown share request") => self.slots.unsupported_hosts.set(host,true)
+    Err(_) => ()
+  }
 }
 
 // Per-peer backoff for outbound share notices (`Tell`, `SkillTold`, `MovedTold`, `AutoTold`), matching `pool_retry_at`:

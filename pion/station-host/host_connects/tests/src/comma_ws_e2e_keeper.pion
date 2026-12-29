@@ -316,9 +316,101 @@ fn test_comma_keyed_workers(w : World) -> Result[Unit, String] {
   }
 }
 
+// One whole build of workspace `ws` served as the plane would: its roster (this station and `a`), then station `a`'s
+// usage and its chats `threads`, each asked whole (no keys). Err: what else was asked, or nothing in time.
+fn rejoin_serve_build(w : World, plane : host_mesh::PlaneInbox, ws : String, threads : Array[Int]) -> Result[Unit, String] {
+  let at = clock_now_ms(w)
+  let chats : Array[String] = []
+  for t in threads {
+    chats.push("{\"thread\":" + t.to_string() + ",\"surface\":\"stillfail\",\"title\":\"Rejoin chat " + t.to_string() + "\",\"state\":\"working\",\"creator\":{\"ref\":\"ann@x\",\"email\":\"ann@x\"},\"createdAt\":" + at.to_string() + ",\"lastActiveAt\":" + at.to_string() + ",\"archived\":false,\"agents\":[]}")
+  }
+  let mut usage = false
+  let mut read = false
+  while !usage || !read {
+    match plane.input.recv_timeout(3000L) {
+      Ok(Some(host_mesh::PlaneMessage::Roster(Some(space), reply))) if space == ws => {
+        reply.tell(Ok(host_mesh::PeerAnswer::{ result: "{\"current\":true,\"stations\":[{\"id\":\"st-e2e\"},{\"id\":\"a\"}]}", raw: None }))
+      }
+      Ok(Some(host_mesh::PlaneMessage::Ask(Some(space), id, body, _, _, reply))) if space == ws && id == "a" => {
+        if body.contains("\"threads\"") || body.contains("\"sessions\"") {
+          reply.tell(Err("asked by key"))
+          return Err("a whole build asked station a by key: " + body)
+        }
+        if body.contains("outflowUsage") {
+          usage = true
+          reply.tell(Ok(host_mesh::PeerAnswer::{ result: "null", raw: Some("{\"rows\":[]}") }))
+        } else if body.contains("outflowChats") {
+          read = true
+          reply.tell(Ok(host_mesh::PeerAnswer::{ result: "null", raw: Some("{\"chats\":[" + w6_join(chats) + "]}") }))
+        } else {
+          reply.tell(Err("unexpected"))
+          return Err("unexpected ask of station a: " + body)
+        }
+      }
+      Ok(Some(_)) => return Err("unexpected plane message during a whole build")
+      Ok(None) => return Err("the plane closed during a whole build")
+      Err(_) => return Err("no whole build")
+    }
+  }
+  Ok(())
+}
+
+// A chat of another station moved while this station's hub link was away, and nothing told it (the hub keeps no
+// `comma.changed` for a station it can wake). Once the link is back, the keeper reads every station whole again at
+// once, not at its hour: the chat is in the Task index. The process's first welcome reads nothing.
+fn test_comma_rejoin_builds(w : World, base : String) -> Result[Unit, String] {
+  let data = base + "/comma-rejoin"
+  let ws = "home"
+  e2e_write_cloud(data, ws)
+  let db = w6_init_store(data)?
+  db.close()
+  let plane = host_mesh::PlaneInbox::new()
+  let bridge = host_connects::CommaBridge::new()
+  let _ = bridge.index_kept.fetch_add(1)
+  let mut problem = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let keeper = bridge.clone()
+    // (no settle and no spacing: the test waits on no clock, comma_rejoin_test.pion holds the real ones)
+    spawn(s, fn() -> Unit { host_sessions::run_comma_indexes(w, s, data, keeper, Some(plane), rejoin=Some((0L, 0L))) })
+    let welcome = fn() -> Unit {
+      // (as the plane at a welcome and the sessions actor at the roster change after it)
+      plane.hub_welcomed()
+      bridge.hub_welcomed(plane.hub_welcomes())
+    }
+    let step = fn(what : String, r : Result[Unit, String]) -> Unit { match r { Err(e) if problem == "" => problem = what + ": " + e; _ => () } }
+    let got : Channel[Int64] = Channel::new(1)
+    let _ = bridge.index_in.send(host_connects::CommaIndexAsk::Follow(ws, "task.index", got, AtomicInt::new(0)))
+    if !(got.recv_timeout(2000L) is Ok(Some(_))) { problem = "the index was not followed" }
+    if problem == "" { step("the first build", rejoin_serve_build(w, plane, ws, [1])) }
+    // The link's first welcome, then station a's chat 2 moves unheard, and the link comes back.
+    if problem == "" { welcome(); welcome(); step("after the link came back", rejoin_serve_build(w, plane, ws, [1, 2])) }
+    // (the one builder begins the next build only once that one wrote: a third welcome's roster ask says it did)
+    if problem == "" {
+      welcome()
+      match plane.input.recv_timeout(3000L) {
+        Ok(Some(host_mesh::PlaneMessage::Roster(_, reply))) => reply.tell(Err("test done"))
+        _ => problem = "no build after the link came back again"
+      }
+    }
+    plane.stop(0L)
+    bridge.index_in.close()
+  })
+  if problem != "" { return Err("comma-rejoin: " + problem) }
+  let idb = match sql_db::Db::attach(w6_index_path(data, ws), wait_ms=5000) { Ok(d) => d; Err(e) => return Err("comma-rejoin: " + e.message) }
+  let rows = match idb.first("SELECT count(*) AS n FROM task_index WHERE removed = 0 AND json LIKE '%Rejoin chat 2%'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => -1 }
+    _ => -1
+  }
+  idb.close()
+  if rows != 1 { return Err("comma-rejoin: the chat that moved while the link was away is not in the Task index: " + rows.to_string()) }
+  io_println(w, "Comma: a chat moved unheard while the hub link was away is read once it is back")
+  Ok(())
+}
+
 // 3. comma-stats-build-bounded.test.ts:157-188: live IndexKeeper build waits under BEGIN IMMEDIATE lock, stops on close, resumes to done=1.
 fn test_w6_comma_stats_keeper_lock(w : World, base : String) -> Result[Unit, String] {
   test_comma_cancel_builds(w, base)?
+  test_comma_rejoin_builds(w, base)?
   let dir = base + "/w6-keeper-lock"
   let _ = station_sys::mkdir_p(dir + "/mesh")
   let _ = station_sys::mkdir_p(dir + "/comma-indexes")
