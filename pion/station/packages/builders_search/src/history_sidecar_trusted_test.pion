@@ -1,0 +1,116 @@
+// Pure-Pion unit tests for `history_sidecar.pion` trusted-commit multi-stamp retention,
+// active write-transaction tracking, commit-gate coordination, and writer memory/WAL caps.
+
+fn hsct_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_sidecar_trusted_test: " + msg)
+  }
+}
+
+test "history_sidecar_trusted: writer cache and WAL passive checkpoint constants" {
+  hsct_expect(HISTORY_WRITER_CACHE_KIB == 8192, "writer cache is 8 MiB")
+  hsct_expect(HISTORY_WAL_PASSIVE_CKPT_BYTES == 33554432L, "passive ckpt threshold is 32 MiB")
+  hsct_expect(HISTORY_TRUSTED_PER_FID == 16, "trusted commit cap per fid is 16")
+}
+
+test "history_sidecar_trusted: same commit_gen coexists across mode-3, mode-2, and post-ckpt stamps" {
+  let fid = "file:999001:123456"
+  history_clear_trusted_commits(fid)
+  let s_mode3 = ((3L << 32) | 11L, 4096L, 100L, 100L)
+  let s_mode2_a = ((2L << 32) | 1L, (4L << 32) | 10L, 222L, 333L)
+  let s_mode2_b = ((2L << 32) | 2L, 10L, 444L, 555L)
+
+  history_record_trusted_commit(fid, 7L, "crc_a", s_mode3)
+  history_record_trusted_commit(fid, 7L, "crc_a", s_mode2_a)
+  history_record_trusted_commit(fid, 7L, "crc_a", s_mode2_b)
+  // Duplicate exact 6-tuple does not evict siblings.
+  history_record_trusted_commit(fid, 7L, "crc_a", s_mode3)
+
+  hsct_expect(history_is_trusted_commit(fid, 7L, "crc_a", s_mode3), "mode-3 retained")
+  hsct_expect(history_is_trusted_commit(fid, 7L, "crc_a", s_mode2_a), "mode-2 pre-ckpt retained")
+  hsct_expect(history_is_trusted_commit(fid, 7L, "crc_a", s_mode2_b), "mode-2 post-ckpt retained")
+  hsct_expect(!history_is_trusted_commit(fid, 7L, "crc_b", s_mode3), "mismatched crc rejected")
+  hsct_expect(!history_is_trusted_commit(fid, 8L, "crc_a", s_mode3), "mismatched gen rejected")
+
+  // Filling up to HISTORY_TRUSTED_PER_FID retains the latest 16 distinct 6-tuples and evicts oldest.
+  history_clear_trusted_commits(fid)
+  for i in 0..<(HISTORY_TRUSTED_PER_FID + 3) {
+    let st = ((2L << 32) | i.to_int64(), 1L, 1L, i.to_int64())
+    history_record_trusted_commit(fid, 9L, "crc_cap", st)
+  }
+  let evicted0 = ((2L << 32) | 0L, 1L, 1L, 0L)
+  let evicted2 = ((2L << 32) | 2L, 1L, 1L, 2L)
+  let kept3 = ((2L << 32) | 3L, 1L, 1L, 3L)
+  let kept_last = ((2L << 32) | (HISTORY_TRUSTED_PER_FID + 2).to_int64(), 1L, 1L, (HISTORY_TRUSTED_PER_FID + 2).to_int64())
+  hsct_expect(!history_is_trusted_commit(fid, 9L, "crc_cap", evicted0), "oldest entry 0 evicted")
+  hsct_expect(!history_is_trusted_commit(fid, 9L, "crc_cap", evicted2), "oldest entry 2 evicted")
+  hsct_expect(history_is_trusted_commit(fid, 9L, "crc_cap", kept3), "entry 3 retained")
+  hsct_expect(history_is_trusted_commit(fid, 9L, "crc_cap", kept_last), "newest entry retained")
+  history_clear_trusted_commits(fid)
+}
+
+test "history_sidecar_trusted: active write tx counter nests and removes key at zero" {
+  let fid = "file:999002:654321"
+  hsct_expect(!history_has_active_write_tx(fid), "initially inactive")
+  hsct_expect(history_active_write_tx_enter(fid), "enter 1")
+  hsct_expect(history_has_active_write_tx(fid), "active after enter 1")
+  hsct_expect(history_active_write_tx_enter(fid), "enter 2")
+  hsct_expect(history_has_active_write_tx(fid), "active after enter 2")
+  history_active_write_tx_exit(fid)
+  hsct_expect(history_has_active_write_tx(fid), "still active after first exit")
+  history_active_write_tx_exit(fid)
+  hsct_expect(!history_has_active_write_tx(fid), "inactive after second exit")
+  let still_present = HISTORY_ACTIVE_WRITE_TXS.with_lock(fn(m) { m.contains(fid) })
+  hsct_expect(!still_present, "map key removed when count hits zero")
+  // Extra exit on absent key is a safe no-op.
+  history_active_write_tx_exit(fid)
+  hsct_expect(!history_has_active_write_tx(fid), "stays inactive")
+}
+
+test "history_sidecar_trusted: active write tx map honors capacity bound" {
+  let fids : Array[String] = []
+  let mut entered_all = true
+  for i in 0..<HISTORY_ACTIVE_WRITE_TXS_MAX {
+    let f = "file:999003:" + i.to_string()
+    fids.push(f)
+    if !history_active_write_tx_enter(f) {
+      entered_all = false
+    }
+  }
+  hsct_expect(entered_all, "entered up to cap")
+  let overflow = "file:999003:overflow"
+  hsct_expect(!history_active_write_tx_enter(overflow), "overflow rejected without evicting active")
+  hsct_expect(!history_has_active_write_tx(overflow), "overflow not marked active")
+  for f in fids {
+    hsct_expect(history_has_active_write_tx(f), "active entry preserved")
+    history_active_write_tx_exit(f)
+  }
+  let left = HISTORY_ACTIVE_WRITE_TXS.with_lock(fn(m) { m.length() })
+  hsct_expect(left == 0, "all cap entries cleared on exit")
+}
+
+test "history_sidecar_trusted: commit gate tracks seq, in_commit, and unblocks concurrent waiter" {
+  let fid = "file:999004:777"
+  let g = match history_commit_gate_for(fid) {
+    Some(x) => x
+    None => panic("expected commit gate")
+  }
+  let seq0 = g.seq.load()
+  let mut saw_in_commit = false
+  let res = history_with_commit_gate(fid, fn() -> Int {
+    saw_in_commit = g.in_commit.load() == 1
+    42
+  })
+  hsct_expect(res == 42 && saw_in_commit, "in_commit == 1 inside gate")
+  hsct_expect(g.in_commit.load() == 0, "in_commit reset after gate")
+  hsct_expect(g.seq.load() == seq0 + 1, "seq bumped on release")
+  history_commit_gate_barrier(fid)
+  hsct_expect(g.in_commit.load() == 0, "barrier returned cleanly")
+}
+
+test "history_sidecar_trusted: mode-2 zero-frame detection" {
+  hsct_expect(history_is_mode2_zero_frame_stamp(((2L << 32) | 10L, 2039L, 111L, 222L)), "mode-2 mxFrame==0")
+  hsct_expect(!history_is_mode2_zero_frame_stamp(((2L << 32) | 10L, (1L << 32) | 2039L, 111L, 222L)), "mode-2 mxFrame==1")
+  hsct_expect(!history_is_mode2_zero_frame_stamp(((3L << 32) | 10L, 4096L, 111L, 222L)), "mode-3 excluded")
+  hsct_expect(!history_is_mode2_zero_frame_stamp(((1L << 32) | 10L, 4096L, 111L, 222L)), "mode-1 excluded")
+}
