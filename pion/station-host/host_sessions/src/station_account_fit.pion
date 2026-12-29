@@ -121,7 +121,13 @@ fn summary_bucket_full(bucket : base_codec::Json) -> Bool {
 /// said to (`marFast: true`), so on none of a station from before. When `strict_mar_standard` is set (automatic new
 /// chat placement), explicit MAR Standard likewise requires an explicit boolean `marFast` (`true` or `false`) so
 /// legacy stations that reject named MAR speeds are excluded while modern `.16`/API (`false`) and `.17` (`true`) match.
-fn summary_speed_refused(bucket : base_codec::Json, runtime : String, speed : String, strict_mar_standard~ : Bool = false) -> Bool {
+fn summary_speed_refused(bucket : base_codec::Json, runtime : String, speed : String, strict_mar_standard~ : Bool = false, model~ : String = "") -> Bool {
+  if speed == "ultrafast" {
+    if field(bucket, "runtime") != "codex" { return true }
+    let uf = string_items(prop(bucket, "ultrafastModels"))
+    if model != "" { return !summary_names_model("codex", uf, model) }
+    return uf.length() == 0
+  }
   if runtime != "mar" { return false }
   if speed == "fast" {
     return !(field(bucket, "runtime") == "mar" && prop(bucket, "marFast") is Bool(true))
@@ -139,7 +145,7 @@ fn station_account_fit(described : base_codec::Json, runtime : String, model : S
     // (a summary that is no list says nothing a chat can be placed by: no match, as the policy's projection reads it)
     Some(Obj(_)) | Some(Str(_)) | Some(Num(_, _)) | Some(Bool(_)) => return StationAccountFit::NoMatch
     // (one that says no accounts says none that runs MAR's Fast, or explicit MAR Standard when strict)
-    _ if summary_speed_refused(base_codec::json_null(), runtime, speed, strict_mar_standard~) => return StationAccountFit::NoMatch
+    _ if summary_speed_refused(base_codec::json_null(), runtime, speed, strict_mar_standard~, model~) => return StationAccountFit::NoMatch
     _ => {
       match base_codec::json_get(described, "runtimes") {
         Some(Arr(rts)) if runtime != "" => {
@@ -154,7 +160,7 @@ fn station_account_fit(described : base_codec::Json, runtime : String, model : S
   }
   let mut best = StationAccountFit::NoMatch
   for b in buckets {
-    if !is_obj(b) || summary_bucket_empty(b) || !summary_bucket_runs(b, runtime, model) || summary_model_refused(b, model) || summary_speed_refused(b, runtime, speed, strict_mar_standard~) { continue }
+    if !is_obj(b) || summary_bucket_empty(b) || !summary_bucket_runs(b, runtime, model) || summary_model_refused(b, model) || summary_speed_refused(b, runtime, speed, strict_mar_standard~, model~) { continue }
     if summary_bucket_open(b) {
       if best is NoMatch { best = StationAccountFit::CircuitOpen }
     } else if summary_bucket_full(b) {

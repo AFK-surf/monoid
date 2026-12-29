@@ -318,7 +318,7 @@ fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : 
     }
     Ok("kept") => Ok(None)
     Ok(why) => Err(why)
-    Err(e) => Err(e.message)
+    Err(e) => Err("transient: " + e.message)
   }
 }
 

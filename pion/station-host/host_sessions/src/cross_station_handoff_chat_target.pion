@@ -270,7 +270,7 @@ fn handoff_handle_chat_prepare(
     match (if kept.is_ok() { kept } else { admit(bound, speed) }) {
       Err(e) if bound.length() > 0 => {
         let waits = if field(request, "reason") == "manual" {
-          handoff_kept_waits(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed, own, bound)
+          handoff_kept_waits(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed, own, bound, only_paid=subscription_only)
         } else { None }
         match waits { Some(p) => Ok((rt_in, p)); None => Err(handoff_kept_refusal(e)) }
       }

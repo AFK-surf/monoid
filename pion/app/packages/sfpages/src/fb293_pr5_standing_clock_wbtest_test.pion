@@ -40,6 +40,10 @@ test "fb293_pr5: Gap 5 — standing clock separates retryAt and resetAt and neve
   let w_after_retry = standing_clock_words(s_both.clock, retry_5m + 1000.0)
   pr5_st_must(!w_after_retry.contains("重试") && w_after_retry.contains("恢复"), "expired retryAt must retain resetAt: " + w_after_retry)
 
+  // 3b) retryAt > resetAt (e.g. refills in 2m, retries in 8m) MUST still show BOTH clocks
+  let w_retry_later = standing_clock_words(.RetriesAndRefills(now + 480000.0, now + 120000.0), now)
+  pr5_st_must(w_retry_later.contains("重试") && w_retry_later.contains(" · ") && w_retry_later.contains("恢复"), "retryAt > resetAt must preserve both clocks: " + w_retry_later)
+
   // 4) resetAt only -> Refills
   let s_reset_only = standing_of(Some(msg), Some(pr5_sw(reset_at=Some(reset_2h.to_int64()))), nt_view())
   pr5_st_must(s_reset_only.clock == .Refills(reset_2h), "reset-only must use Refills")

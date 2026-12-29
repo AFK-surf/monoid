@@ -89,5 +89,56 @@ test "fb293_pr5: Gap 5 — late quota refill syncs resetAt into switchStation wh
   }
   let sw_j = present::cj_at(present::cj_at(frame, "value"), "switchStation")
   pr5_cc_must(present::cj_num(sw_j, "resetAt") == Some(reset_ts.to_double()), "late quota must populate switchStation.resetAt: " + page)
+  pr5_cc_must(cj_string(sw_j, "resetAtSource") == Some("quota"), "late quota must set resetAtSource=quota: " + page)
   pr5_cc_must(present::cj_num(sw_j, "retryAt") == Some(retry_ts.to_double()), "switchStation.retryAt must be preserved: " + page)
+}
+
+test "fb293_pr5: c2 Fix 5B — stuck_refills_at excludes metered accounts for subscription sessions, preserves upstream resetAt, replaces expired resetAt" {
+  // (a) Subscription session must NOT pick an earlier reset from a local metered account.
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  sim_db.user_version = Some(store::schema_version())
+  let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, false, "[]")
+  let sub_reset = SWS_LATER + 7200000L
+  let api_reset = SWS_LATER + 300000L
+  let own_sub = "{\"id\":\"p-sub\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"billedPerUse\":false,\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":" + sub_reset.to_string() + "}]}}"
+  let other_api = "{\"id\":\"p-api\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"billedPerUse\":true,\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":" + api_reset.to_string() + "}]}}"
+  let _ = store::upsert_station_doc(core.db, OPS_WS + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\",\"features\":[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"rateLimitActions\"],\"profiles\":[" + own_sub + "," + other_api + "]}", confirmed=Some(1000L))
+  sws_seed_notice(sim_db, "k-sub-refill", "station.notice.rateLimit")
+  sws_seed_chat(core, DL_ST, "k-sub-refill", sws_stuck("k-sub-refill", ",\"profile\":\"p-sub\"", about=",\"retryAt\":" + (SWS_LATER + 60000L).to_string() + SWS_ABOUT))
+  let page_a = lt_page(core, 62, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-sub-refill\"}")
+  let frame_a = match base_codec::json_parse(page_a) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(e) => panic(e) }
+  let sw_a = present::cj_at(present::cj_at(frame_a, "value"), "switchStation")
+  pr5_cc_must(present::cj_num(sw_a, "resetAt") == Some(sub_reset.to_double()), "subscription refill must ignore earlier metered reset: " + page_a)
+
+  // (b) Authoritative upstream resetAt (2h) must NOT be overwritten by earlier local quota (5m).
+  let rt2 = effect::Runtime::new()
+  let sim_db2 = SimAccountDb::new(rt2)
+  sim_db2.user_version = Some(store::schema_version())
+  let core2 = sws_core_with_peer(rt2, FileStation::new(), sim_db2, OPS_WS, false, "[]")
+  let upstream_2h = SWS_LATER + 7200000L
+  let local_5m = SWS_LATER + 300000L
+  let _ = store::upsert_station_doc(core2.db, OPS_WS + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\",\"features\":[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"rateLimitActions\"],\"profiles\":[" + sws_account("p1", [(100, local_5m)]) + "]}", confirmed=Some(1000L))
+  sws_seed_notice(sim_db2, "k-up", "station.notice.rateLimit")
+  sws_seed_chat(core2, DL_ST, "k-up", sws_stuck("k-up", ",\"profile\":\"p1\"", about=",\"resetAt\":" + upstream_2h.to_string() + ",\"resetAtSource\":\"upstream\"" + SWS_ABOUT))
+  let page_b = lt_page(core2, 63, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-up\"}")
+  let frame_b = match base_codec::json_parse(page_b) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(e) => panic(e) }
+  let sw_b = present::cj_at(present::cj_at(frame_b, "value"), "switchStation")
+  pr5_cc_must(present::cj_num(sw_b, "resetAt") == Some(upstream_2h.to_double()) && cj_string(sw_b, "resetAtSource") == Some("upstream"), "upstream resetAt must not be overwritten by local quota: " + page_b)
+
+  // (c) Expired old resetAt (<= now) MUST be replaced by newly arrived later quota with resetAtSource="quota".
+  let rt3 = effect::Runtime::new()
+  rt3.advance(5000)
+  let sim_db3 = SimAccountDb::new(rt3)
+  sim_db3.user_version = Some(store::schema_version())
+  let core3 = sws_core_with_peer(rt3, FileStation::new(), sim_db3, OPS_WS, false, "[]")
+  let expired_ts = 100L
+  let fresh_reset = SWS_LATER + 3600000L
+  let _ = store::upsert_station_doc(core3.db, OPS_WS + "/st1", "overview", "{\"id\":\"st1\",\"name\":\"Willow\",\"features\":[\"terminal\",\"projects\",\"folders\",\"stationMove\",\"scheduling\",\"rateLimitActions\"],\"profiles\":[" + sws_account("p1", [(100, fresh_reset)]) + "]}", confirmed=Some(1000L))
+  sws_seed_notice(sim_db3, "k-exp", "station.notice.rateLimit")
+  sws_seed_chat(core3, DL_ST, "k-exp", sws_stuck("k-exp", ",\"profile\":\"p1\"", about=",\"resetAt\":" + expired_ts.to_string() + ",\"resetAtSource\":\"upstream\"" + SWS_ABOUT))
+  let page_c = lt_page(core3, 64, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-exp\"}")
+  let frame_c = match base_codec::json_parse(page_c) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(e) => panic(e) }
+  let sw_c = present::cj_at(present::cj_at(frame_c, "value"), "switchStation")
+  pr5_cc_must(present::cj_num(sw_c, "resetAt") == Some(fresh_reset.to_double()) && cj_string(sw_c, "resetAtSource") == Some("quota"), "expired resetAt must be replaced by fresh quota with source=quota: " + page_c)
 }

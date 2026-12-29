@@ -160,7 +160,7 @@ fn standing_clock_words(clock : StandingClock, now : Double) -> String {
     .RetriesAndRefills(retry_at, reset_at) => {
       if retry_at > now && reset_at > now {
         let same_min = retry_at - now >= 60000.0 && ((retry_at - now) / 60000.0).ceil().to_int() == ((reset_at - now) / 60000.0).ceil().to_int()
-        if retry_at >= reset_at || same_min {
+        if retry_at == reset_at || same_min {
           standing_clock_words(.Refills(reset_at), now)
         } else {
           standing_clock_words(.Retries(retry_at), now) + " · " + standing_clock_words(.Refills(reset_at), now)

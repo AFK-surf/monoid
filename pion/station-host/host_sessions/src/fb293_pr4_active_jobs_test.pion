@@ -357,6 +357,7 @@ test "fb293_pr4: move precheck rejects exhausted target and old target before to
   let ok_desc = base_codec::json_obj([
     ("sessionChatHandoff", base_codec::json_bool(true)),
     (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    (HANDOFF_MOVE_POST_GUARDS_FLAG, base_codec::json_bool(true)),
     ("scheduling", base_codec::json_obj([
       ("accountSummary", base_codec::json_arr([
         base_codec::json_obj([

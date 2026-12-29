@@ -89,7 +89,15 @@ fn switch_load_session_auto_map(db : sql_db::Db) -> Map[String, Bool] {
   out
 }
 
-fn switch_parse_expected_active_jobs(body : base_codec::Json) -> Option[(Int, Int)] {
+pub struct ExpectedActiveJobs {
+  pub total : Int
+  pub running_jobs : Int
+  pub port_services : Int
+  pub running_schedules : Int
+  pub paused_schedules : Int
+}
+
+fn switch_parse_expected_active_jobs(body : base_codec::Json) -> Option[ExpectedActiveJobs] {
   match base_codec::json_get(body, "expectedActiveJobs") {
     Some(Obj(_)) => {
       let aj = prop(body, "expectedActiveJobs")
@@ -97,12 +105,43 @@ fn switch_parse_expected_active_jobs(body : base_codec::Json) -> Option[(Int, In
         base_codec::json_get(aj, "total"),
         base_codec::json_get(aj, "runningJobs"),
         base_codec::json_get(aj, "portServices"),
+        base_codec::json_get(aj, "runningSchedules"),
+        base_codec::json_get(aj, "pausedSchedules"),
       ) {
-        (Some(Num(t, _)), Some(Num(rj, _)), Some(Num(ps, _))) => Some((t.to_int(), rj.to_int() + ps.to_int()))
+        (Some(Num(t, _)), Some(Num(rj, _)), Some(Num(ps, _)), Some(Num(rs, _)), Some(Num(psc, _))) =>
+        Some(ExpectedActiveJobs::{ total: t.to_int(), running_jobs: rj.to_int(), port_services: ps.to_int(), running_schedules: rs.to_int(), paused_schedules: psc.to_int() })
         _ => None
       }
     }
     _ => None
+  }
+}
+
+fn active_jobs_drifted(sum : ActiveJobsSummary, exp : ExpectedActiveJobs) -> Bool {
+  let live_cmds = sum.running_jobs + sum.port_services
+  let exp_cmds = exp.running_jobs + exp.port_services
+  live_cmds > exp_cmds ||
+  sum.total() > exp.total ||
+  sum.running_jobs > exp.running_jobs ||
+  sum.port_services > exp.port_services ||
+  sum.running_schedules > exp.running_schedules ||
+  sum.paused_schedules > exp.paused_schedules
+}
+
+fn handoff_move_pre202_drift_reply(data : String, key : String, expected : Option[ExpectedActiveJobs]) -> Option[host_http::Reply] {
+  match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => {
+      let res = session_active_jobs_summary(db, key)
+      db.close()
+      match res {
+        Ok(sum) => match expected {
+          Some(exp) => if active_jobs_drifted(sum, exp) { Some(handoff_active_jobs_409("active background jobs changed before migration", "station.refused.chat.activeJobsChanged", sum)) } else { None }
+          None => if sum.has_any() { Some(handoff_active_jobs_409("active background jobs changed before migration", "station.refused.chat.activeJobsChanged", sum)) } else { None }
+        }
+        Err(e) => Some(said(500, e))
+      }
+    }
+    Err(e) => Some(said(500, "failed to open station db: " + e.message))
   }
 }
 
@@ -212,16 +251,16 @@ fn handle_member_handoff(
   }
   if active_jobs == "move" {
     let expected_active_jobs = switch_parse_expected_active_jobs(body)
-    if let Some((exp_total, exp_cmds)) = expected_active_jobs {
-      match session_active_jobs_summary(db, key, jobs=jobs) {
-        Ok(sum) => {
-          let live_cmds = sum.running_jobs + sum.port_services
-          if (live_cmds > 0 && exp_cmds == 0) || sum.total() > exp_total {
-            return handoff_active_jobs_409("active background jobs changed before migration", "station.refused.chat.activeJobsChanged", sum)
-          }
+    match session_active_jobs_summary(db, key, jobs=jobs) {
+      Ok(sum) => match expected_active_jobs {
+        Some(exp) => if active_jobs_drifted(sum, exp) {
+          return handoff_active_jobs_409("active background jobs changed before migration", "station.refused.chat.activeJobsChanged", sum)
         }
-        Err(e) => return said(500, e)
+        None => if sum.has_any() {
+          return handoff_active_jobs_409("active background jobs changed before migration", "station.refused.chat.activeJobsChanged", sum)
+        }
       }
+      Err(e) => return said(500, e)
     }
     return handle_member_handoff_move(w, db, owner, ask, key, to, unlock_auto, resume_unanswered, jobs=jobs, subscription_only~, expected_active_jobs~)
   }

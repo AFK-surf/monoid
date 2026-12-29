@@ -486,7 +486,16 @@ enum ScheduleStartErr {
 }
 
 fn is_transient_schedule_start_err(e : String) -> Bool {
-  e.contains("stopping") || e.contains("busy") || e.contains("locked")
+  e.starts_with("transient:") || e.contains("handing off") || e.contains("stopping") || e.contains("busy") || e.contains("locked") || e.contains("SQLITE_BUSY")
+}
+
+fn classify_move_job_start_reply(res : Result[base_codec::Json, host_upkeep::PeerFail]) -> Result[base_codec::Json, ScheduleStartErr] {
+  match res {
+    Ok(ans) => Ok(ans)
+    Err(host_upkeep::PeerFail::Refused(e)) =>
+    if is_transient_schedule_start_err(e) { Err(ScheduleStartErr::Retryable(e)) } else { Err(ScheduleStartErr::Rejected(e)) }
+    Err(host_upkeep::PeerFail::Unreached(e)) => Err(ScheduleStartErr::Retryable(e))
+  }
 }
 
 /// Post-move job disposition (`restart_plain_jobs == false`):
@@ -734,6 +743,10 @@ fn peer_handoff_move_post_at(
         key,
         true,
       )?
+      let sess_j = handoff_row_to_json(srow)
+      if admitted_rt == "mar" || (base_codec::string_in(FAST_RUNTIMES, admitted_rt) && handoff_explicit_off(sess_j)) {
+        match handoff_prepare_flags(t, key, admitted_rt, sess_j, speed, copy_tui=false) { Ok(_) => (); Err(e) => return Err(reject(e)) }
+      }
     }
     for src in values(prop(ask, "leftJobSources")) {
       let st = field(src, "station").trim()

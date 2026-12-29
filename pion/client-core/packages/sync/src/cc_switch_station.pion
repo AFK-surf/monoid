@@ -156,8 +156,10 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_
     None => cj_string(row, "model").unwrap_or("")
   }
   let mut at : Option[Double] = None
+  let mut own_is_billed = false
   for p in profiles {
     if cj_string(p, "id") == Some(own) {
+      own_is_billed = account_rules::profile_is_billed_per_use(p)
       at = account_rules::quota_refill_at(present::profile_quota(p), model, now_ms)
     }
   }
@@ -172,7 +174,7 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_
   }
   for p in profiles {
     let id = cj_string(p, "id").unwrap_or("")
-    if id == own || (kept.length() > 0 && !kept.contains(id)) || account_rules::profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
+    if id == own || (!own_is_billed && account_rules::profile_is_billed_per_use(p)) || (kept.length() > 0 && !kept.contains(id)) || account_rules::profile_runs_rank(p, runtime, model, ws=choose_scope_of(station)) != Some(0) {
       continue
     }
     match (account_rules::quota_refill_at(present::profile_quota(p), model, now_ms), at) {
@@ -185,12 +187,16 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_
 
 /// The chat page `out`, the notice the agent `session` is stuck at saying when its quota is given again
 /// (`TypedNoticeStanding.at`) and syncing late quota refill time to `out.switch_station.reset_at`.
-fn with_refill_at(out : core_bus::TypedChatView, session : String, at : Int64) -> core_bus::TypedChatView {
+fn with_refill_at(out : core_bus::TypedChatView, session : String, at : Int64, now_ms : Int64) -> core_bus::TypedChatView {
   let mut sw_changed = false
   let next_sw = match out.switch_station {
-    Some(sw) if sw.session == session && (sw.reset_at is None || sw.reset_at.unwrap_or(0L) > at) => {
+    Some(sw) if sw.session == session && (
+      sw.reset_at is None ||
+      sw.reset_at.unwrap_or(0L) <= now_ms ||
+      (sw.reset_at.unwrap_or(0L) > at && sw.reset_at_source != Some("upstream"))
+    ) => {
       sw_changed = true
-      Some(core_bus::TypedChatSwitchStation::{ ..sw, reset_at: Some(at) })
+      Some(core_bus::TypedChatSwitchStation::{ ..sw, reset_at: Some(at), reset_at_source: Some("quota") })
     }
     other => other
   }

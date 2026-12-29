@@ -13,6 +13,7 @@ import "station_store"
 import "station_sys"
 
 let HANDOFF_MOVE_POST_METHOD : String = "session.handoff.movePost"
+let HANDOFF_MOVE_POST_GUARDS_FLAG : String = "handoffMovePostGuards"
 
 pub struct HandoffMoveSpec {
   pub to : String
@@ -25,7 +26,7 @@ pub struct HandoffMoveSpec {
   pub unlock_auto : Bool
   pub resume_unanswered : Bool
   pub subscription_only : Bool
-  pub expected_active_jobs : Option[(Int, Int)]
+  pub expected_active_jobs : Option[ExpectedActiveJobs]
   pub restart_plain_jobs : Bool
   pub skip_accounts : Bool
 }
@@ -45,18 +46,13 @@ struct HandoffMovePrecheckJob {
   model : String
   speed : String
   subscription_only : Bool
-  expected_active_jobs : Option[(Int, Int)]
+  expected_active_jobs : Option[ExpectedActiveJobs]
   unlock_auto : Bool
   resume_unanswered : Bool
 }
 
-/// Generates a unique negative non-zero `Int64` reservation token so it never collides with
-/// positive `owner.failover.handoff_next_token` values and is known BEFORE sending `CheckHandoffMoveReady`.
 fn new_handoff_move_reserve_token() -> Int64 {
-  let raw = match station_sys::random_hex(7) {
-    Ok(h) => h
-    Err(_) => ""
-  }
+  let raw = match station_sys::random_hex(7) { Ok(h) => h; Err(_) => "" }
   let mut acc = 0L
   for i in 0..<raw.length() {
     let c = raw[i].to_int()
@@ -120,6 +116,9 @@ fn handoff_move_precheck_with(
   let desc = ask_fn(to, build_connect_describe_request(ws))?
   if !(prop(desc, "sessionChatHandoff") is Bool(true)) || !(prop(desc, HANDOFF_CHAT_ACTIVE_JOBS_FLAG) is Bool(true)) {
     return Err("target station " + to + " does not support active-jobs migration (" + HANDOFF_CHAT_ACTIVE_JOBS_FLAG + ")")
+  }
+  if !(prop(desc, HANDOFF_MOVE_POST_GUARDS_FLAG) is Bool(true)) {
+    return Err("target station " + to + " needs an update for active-jobs migration (" + HANDOFF_MOVE_POST_GUARDS_FLAG + ")")
   }
   let cap = peer_summary_capacity(desc, runtime, optional(model), subscription_only=subscription_only, speed=speed)
   if cap != "usable" {
@@ -196,6 +195,10 @@ fn HandoffMovePrecheckJob::run(self : HandoffMovePrecheckJob) -> Unit {
     }
     Ok(_) => ()
   }
+  if let Some(rep) = handoff_move_pre202_drift_reply(self.data, self.key, self.expected_active_jobs) {
+    self.ask.answer(rep.status, "application/json", rep.body)
+    return
+  }
   let to_name = match station_of(self.plane, self.ws, self.to) {
     Some((_, n)) if n != "" => n
     _ => self.to
@@ -248,7 +251,7 @@ fn handle_member_handoff_move(
   resume_unanswered : Bool,
   jobs~ : Option[station_jobs::JobManager] = None,
   subscription_only~ : Bool = true,
-  expected_active_jobs~ : Option[(Int, Int)] = None,
+  expected_active_jobs~ : Option[ExpectedActiveJobs] = None,
 ) -> host_http::Reply {
   let _ = jobs
   if to == "" {
@@ -459,17 +462,12 @@ fn run_handoff_move_post_and_jobs(
     clock_now_ms(w),
     false,
     fn(carried : base_codec::Json) -> Result[base_codec::Json, ScheduleStartErr] {
-      match ask_peer(lang, plane, ws, to, base_codec::json_obj([
+      classify_move_job_start_reply(ask_peer(lang, plane, ws, to, base_codec::json_obj([
         ("method", base_codec::json_str("move.job.start")),
         ("workspace", base_codec::json_str(ws)),
         ("fromData", base_codec::json_str(data)),
         ("job", restoring(with_handoff_move_id(carried, handover_id))),
-      ])) {
-        Ok(ans) => Ok(ans)
-        Err(host_upkeep::PeerFail::Refused(e)) =>
-        if is_transient_schedule_start_err(e) { Err(ScheduleStartErr::Retryable(e)) } else { Err(ScheduleStartErr::Rejected(e)) }
-        Err(host_upkeep::PeerFail::Unreached(e)) => Err(ScheduleStartErr::Retryable(e))
-      }
+      ])))
     },
     send_notice,
     read_tail,
@@ -679,8 +677,9 @@ fn MoveHandle::run_handoff_move(
     },
     deadline_ok=fn() -> Bool { clock_monotonic_us() / 1000L < stop_deadline },
     on_snapshot=fn(all_scheds : Array[base_codec::Json], all_plains : Array[base_codec::Json]) -> Result[Unit, String] {
-      if let Some((exp_total, exp_cmds)) = spec.expected_active_jobs {
-        if (all_plains.length() > 0 && exp_cmds == 0) || (all_scheds.length() + all_plains.length() > exp_total) {
+      if let Some(exp) = spec.expected_active_jobs {
+        let exp_cmds = exp.running_jobs + exp.port_services
+        if all_plains.length() > exp_cmds || (all_scheds.length() + all_plains.length() > exp.total) {
           return Err("active background jobs changed before migration")
         }
       }

@@ -81,6 +81,7 @@ test "fb293_pr5: Gap 1 & Gap 2 — subscription_only, unknown accountSummary rej
         Ok(base_codec::json_obj([
           ("sessionChatHandoff", base_codec::json_bool(true)),
           (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+          (HANDOFF_MOVE_POST_GUARDS_FLAG, base_codec::json_bool(true)),
         ]))
       } else {
         Ok(base_codec::json_obj([("on", base_codec::json_bool(true))]))
@@ -98,6 +99,7 @@ test "fb293_pr5: Gap 1 & Gap 2 — subscription_only, unknown accountSummary rej
   let metered_desc = base_codec::json_obj([
     ("sessionChatHandoff", base_codec::json_bool(true)),
     (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    (HANDOFF_MOVE_POST_GUARDS_FLAG, base_codec::json_bool(true)),
     ("scheduling", base_codec::json_obj([
       ("accountSummary", base_codec::json_arr([
         base_codec::json_obj([
@@ -161,6 +163,7 @@ test "fb293_pr5: Gap 1 & Gap 2 — subscription_only, unknown accountSummary rej
   let xr_desc = base_codec::json_obj([
     ("sessionChatHandoff", base_codec::json_bool(true)),
     (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    (HANDOFF_MOVE_POST_GUARDS_FLAG, base_codec::json_bool(true)),
     ("scheduling", base_codec::json_obj([
       ("accountSummary", base_codec::json_arr([
         base_codec::json_obj([
@@ -351,6 +354,120 @@ test "fb293_pr5: Gap 4 — 409 returns live activeJobs and expectedActiveJobs dr
     Ok(Some(r)) => pr5_must(text_column(r, "state") == "running", "live running command must NOT be stopped on drift 409")
     _ => pr5_must(false, "missing j-cmd-live")
   }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr5: c2 edge cases — kept_waits billing, mixed-version movePost flag, ultrafast, explicit fast=0, transient classify, and 5-dim drift" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr5-c2-edges")
+  let db = csh_chat_db(dir)
+  let owner = csh_chat_owner(dir)
+  let key = "chat:c-pr5-c2"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+
+  // 1A) handoff_kept_waits honors only_paid=true (rejects metered-only kept account) vs only_paid=false.
+  let api_cfg = base_codec::json_obj([("profiles", base_codec::json_arr([pr5_metered_profile(dir, "prof-api", "claude", "claude-sonnet-4-6")]))])
+  let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, quota_json) VALUES('prof-api','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  pr5_must(
+    handoff_kept_waits(Some(w), db, owner, api_cfg, Some("ws-1"), 2000L, "claude", Some("claude-sonnet-4-6"), "ws-1", "", "prof-api", ["prof-api"], only_paid=true).is_none(),
+    "handoff_kept_waits with only_paid=true must refuse metered-only kept account",
+  )
+  pr5_must(
+    handoff_kept_waits(Some(w), db, owner, api_cfg, Some("ws-1"), 2000L, "claude", Some("claude-sonnet-4-6"), "ws-1", "", "prof-api", ["prof-api"], only_paid=false).is_some(),
+    "handoff_kept_waits with only_paid=false must allow metered kept account",
+  )
+
+  // 1B) Mixed-version target declaring HANDOFF_CHAT_ACTIVE_JOBS_FLAG without HANDOFF_MOVE_POST_GUARDS_FLAG is refused before stopping jobs.
+  let old_pr4_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("billing", base_codec::json_str("subscription")), ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")]))]),
+      ])),
+    ])),
+  ])
+  let r_old_pr4 = handoff_move_precheck_with("ws-1", "st-b", "claude", "claude-sonnet-4-6", "", fn(_to, req) {
+    if field(req, "method") == CONNECT_DESCRIBE_METHOD { Ok(old_pr4_desc) } else { Ok(base_codec::json_obj([("on", base_codec::json_bool(true))])) }
+  }, subscription_only=true)
+  pr5_must(match r_old_pr4 { Err(e) => e.contains(HANDOFF_MOVE_POST_GUARDS_FLAG); Ok(_) => false }, "precheck must reject mixed-version peer missing handoffMovePostGuards")
+
+  // 2A) speed="ultrafast" rejects Codex->Claude in both precheck and movePost, and accepts Codex with ultrafastModels.
+  let claude_xr_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    (HANDOFF_MOVE_POST_GUARDS_FLAG, base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("billing", base_codec::json_str("subscription")), ("models", base_codec::json_arr([base_codec::json_str("gpt-5.4")]))]),
+      ])),
+    ])),
+  ])
+  pr5_must(
+    handoff_move_precheck_with("ws-1", "st-b", "codex", "gpt-5.4", "ultrafast", fn(_to, req) {
+      if field(req, "method") == CONNECT_DESCRIBE_METHOD { Ok(claude_xr_desc) } else { Ok(base_codec::json_obj([("on", base_codec::json_bool(true))])) }
+    }, subscription_only=true).is_err(),
+    "ultrafast precheck must reject Codex->Claude",
+  )
+  let codex_uf_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    (HANDOFF_MOVE_POST_GUARDS_FLAG, base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("codex")),
+          ("billing", base_codec::json_str("subscription")),
+          ("models", base_codec::json_arr([base_codec::json_str("gpt-5.4")])),
+          ("ultrafastModels", base_codec::json_arr([base_codec::json_str("gpt-5.4")])),
+        ]),
+      ])),
+    ])),
+  ])
+  pr5_must(
+    handoff_move_precheck_with("ws-1", "st-b", "codex", "gpt-5.4", "ultrafast", fn(_to, req) {
+      if field(req, "method") == CONNECT_DESCRIBE_METHOD { Ok(codex_uf_desc) } else { Ok(base_codec::json_obj([("on", base_codec::json_bool(true))])) }
+    }, subscription_only=true).is_ok(),
+    "ultrafast precheck must accept Codex bucket declaring ultrafastModels",
+  )
+
+  // 2B) Cross-runtime movePost preserves explicit fast=0 / speed="standard".
+  let key_fast0 = "chat:c-pr5-fast0"
+  let _ = pr4_seed_session(db, dir, key_fast0, "ws-1")
+  let _ = db.run("UPDATE sessions SET runtime = 'codex', model = 'gpt-5.4', fast = 0, speed = 'standard' WHERE key = ?1", [base_codec::json_str(key_fast0)])
+  pr5_write_profiles_config(dir, [pr5_sub_profile(dir, "prof-cl", "claude", "gpt-5.4")])
+  fo_set_status(db, "prof-cl", ccpp_check_ok(3000L, "[\"gpt-5.4\"]", "prof-cl"), ccpp_quota_ok(3000L, 0, 0))
+  match peer_handoff_move_post_at(None, db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key_fast0)), ("moveId", base_codec::json_str("mv-fast0")), ("subscriptionOnly", base_codec::json_bool(true))]), 3000L) {
+    Ok(_) => ()
+    Err(e) => pr5_must(false, "cross-runtime fast=0 movePost failed: " + e.message)
+  }
+  match db.first("SELECT runtime, fast FROM sessions WHERE key = ?1", [base_codec::json_str(key_fast0)]) {
+    Ok(Some(r)) => pr5_must(text_column(r, "runtime") == "claude" && !(sql_db::row_val(r, "fast") is Null) && int_column(r, "fast") == 0L, "cross-runtime movePost must preserve explicit fast=0")
+    _ => pr5_must(false, "missing fast=0 session row")
+  }
+
+  // 3) classify_move_job_start_reply maps transient refusals & unreached to Retryable, business refusal to Rejected.
+  pr5_must(classify_move_job_start_reply(Err(host_upkeep::PeerFail::Refused("transient: database is locked"))) is Err(ScheduleStartErr::Retryable(_)), "transient: DB error -> Retryable")
+  pr5_must(classify_move_job_start_reply(Err(host_upkeep::PeerFail::Refused("session is currently handing off to another station"))) is Err(ScheduleStartErr::Retryable(_)), "handing off -> Retryable")
+  pr5_must(classify_move_job_start_reply(Err(host_upkeep::PeerFail::Unreached("station offline"))) is Err(ScheduleStartErr::Retryable(_)), "Unreached -> Retryable")
+  pr5_must(classify_move_job_start_reply(Err(host_upkeep::PeerFail::Refused("invalid cron"))) is Err(ScheduleStartErr::Rejected(_)), "business refusal -> Rejected")
+
+  // 4) 5-dim drift: 1 cmd + 1 sched -> 2 cmds + 0 sched (same total=2) MUST reject 409; missing/malformed expectedActiveJobs on move MUST reject 409.
+  let key_d = "chat:c-pr5-drift2"
+  let _ = pr4_seed_session(db, dir, key_d, "ws-1")
+  fb293_seed_job(db, "j-cmd-1", key_d, "running", None, None)
+  fb293_seed_job(db, "j-cmd-2", key_d, "running", None, None)
+  let plane = host_mesh::PlaneInbox::new()
+  let ask_same_total = sw_member_ask(plane, 511L, "ws-1", "POST", "/sessions/" + key_d + "/handoff", body="{\"to\":\"st-b\",\"activeJobs\":\"move\",\"expectedActiveJobs\":{\"total\":2,\"runningJobs\":1,\"portServices\":0,\"runningSchedules\":1,\"pausedSchedules\":0}}")
+  let rep_same_total = handle_member_handoff(w, db, owner, ask_same_total, key_d)
+  pr5_must(rep_same_total.status == 409 && rep_same_total.body.contains("station.refused.chat.activeJobsChanged"), "same-total 1cmd+1sched->2cmd drift must return 409 activeJobsChanged: " + rep_same_total.body)
+  let ask_no_exp = sw_member_ask(plane, 512L, "ws-1", "POST", "/sessions/" + key_d + "/handoff", body="{\"to\":\"st-b\",\"activeJobs\":\"move\"}")
+  let rep_no_exp = handle_member_handoff(w, db, owner, ask_no_exp, key_d)
+  pr5_must(rep_no_exp.status == 409 && rep_no_exp.body.contains("station.refused.chat.activeJobsChanged"), "move without expectedActiveJobs when jobs exist must return 409 activeJobsChanged: " + rep_no_exp.body)
+  let pre202 = handoff_move_pre202_drift_reply(dir, key_d, Some(ExpectedActiveJobs::{ total: 2, running_jobs: 1, port_services: 0, running_schedules: 1, paused_schedules: 0 }))
+  pr5_must(match pre202 { Some(r) => r.status == 409 && r.body.contains("station.refused.chat.activeJobsChanged"); None => false }, "pre-202 drift recheck must return 409 activeJobsChanged")
+
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
