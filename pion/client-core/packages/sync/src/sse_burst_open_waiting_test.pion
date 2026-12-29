@@ -713,3 +713,125 @@ test "sse_burst_open_waiting [11]: in-slice lock callback invalidation or stop s
   sbw_must(ev_b.stopped, "stream must remain stopped")
   sbw_must(ev_b.last_event_id == Some("abcdef.8"), "cursor stayed at abcdef.8 after stop")
 }
+
+test "sse_burst_open_waiting [12]: tail lock reset_state keeps paused_for_admission false and first-packet lock revoke skips host=1 handover" {
+  // 12a: tail lock (.8) with page_wait returning false + queued .9: callback revokes admission and resets state (bumps epoch)
+  let rt_a = effect::Runtime::new()
+  let tracker_a = AuthGenTracker::new()
+  tracker_a.ensure_workspace("ws")
+  let admitted_a : Array[Bool] = [true]
+  let lock_seen_a : Array[Int] = [0]
+  let chunk_a : Array[Option[(Bytes) -> Unit]] = [None]
+  let done_a : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev_a, _db_a) = sbw_make_ev(rt_a, "sbw-12a", fn() -> Bool { false }, [], [0], chunk_a, done_a, tracker=Some(tracker_a))
+  ev_a.set_admitted_gate(fn() -> Bool { admitted_a[0] })
+  ev_a.woke.is_page_waiting = Some(fn() -> Bool { false })
+  ev_a.set_hooks(
+    fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn() {},
+    fn(_p) {
+      lock_seen_a[0] += 1
+      admitted_a[0] = false
+      ev_a.reset_state(clear_disk=false)
+    },
+  )
+  ev_a.start(rt_a)
+  let _ = rt_a.run_ready()
+  sbw_chunk(chunk_a)("id: abcdef.7\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":7,\"kind\":\"msg\",\"text\":\"seed\"}]}\n\n".to_bytes())
+  let _ = rt_a.run_ready()
+  let burst_a = (
+    "id: abcdef.8\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":\"h8\"}\n\n" +
+    "id: abcdef.9\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":\"h9\"}\n\n"
+  ).to_bytes()
+  sbw_chunk(chunk_a)(burst_a)
+  let _ = rt_a.run_ready()
+  rt_a.advance(1)
+  let _ = rt_a.run_ready()
+  sbw_must(lock_seen_a[0] == 1, "12a: queued .9 must not dispatch after tail lock .8 reset_state, got " + lock_seen_a[0].to_string())
+  sbw_must(!ev_a.is_paused_for_admission(), "12a: paused_for_admission must stay false after reset_state inside tail lock")
+  ev_a.stop()
+  let _ = rt_a.run_ready()
+
+  // 12b: first packet containing only id'd lock (.8) with wants_host=true; callback revokes admission without bumping epoch
+  let rt_b = effect::Runtime::new()
+  let tracker_b = AuthGenTracker::new()
+  tracker_b.ensure_workspace("ws")
+  let admitted_b : Array[Bool] = [true]
+  let lock_seen_b : Array[Int] = [0]
+  let paths_b : Array[String] = []
+  let chunk_b : Array[Option[(Bytes) -> Unit]] = [None]
+  let done_b : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev_b, _db_b) = sbw_make_ev(rt_b, "sbw-12b", fn() -> Bool { false }, [], [0], chunk_b, done_b, tracker=Some(tracker_b), paths=paths_b)
+  ev_b.set_admitted_gate(fn() -> Bool { admitted_b[0] })
+  ev_b.set_hooks(
+    fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn() {},
+    fn(_p) {
+      lock_seen_b[0] += 1
+      admitted_b[0] = false
+    },
+  )
+  ev_b.start(rt_b)
+  let _ = rt_b.run_ready()
+  ev_b.set_wants_host(rt_b, true)
+  sbw_chunk(chunk_b)("id: abcdef.8\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":\"h8\"}\n\n".to_bytes())
+  let _ = rt_b.run_ready()
+  rt_b.advance(1000)
+  let _ = rt_b.run_ready()
+  sbw_must(lock_seen_b[0] == 1, "12b: first-packet lock .8 dispatched once, got " + lock_seen_b[0].to_string())
+  sbw_must(!ev_b.handoff.first_done, "12b: first_done must stay false when lock callback revoked admission")
+  sbw_must(paths_b.length() == 1, "12b: must only open 1 /events stream (no host=1 handover), got " + paths_b.join(","))
+  sbw_must(ev_b.is_paused_for_admission(), "12b: stream paused for admission without bumping epoch")
+  ev_b.stop()
+  let _ = rt_b.run_ready()
+}
+
+test "sse_burst_open_waiting [13]: pre-slice !can_go() after page_wait reset_state skips next slice and keeps paused_for_admission false" {
+  let rt = effect::Runtime::new()
+  let tracker = AuthGenTracker::new()
+  tracker.ensure_workspace("ws")
+  let admitted : Array[Bool] = [true]
+  let entry_writes : Array[Int] = [0]
+  let lock_seen : Array[Int] = [0]
+  let page_wait_calls : Array[Int] = [0]
+  let chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let done_box : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev, _db) = sbw_make_ev(rt, "sbw-13", fn() -> Bool { false }, [], [0], chunk_box, done_box, tracker=Some(tracker), entry_writes=entry_writes)
+  ev.set_admitted_gate(fn() -> Bool { admitted[0] })
+  ev.set_hooks(
+    fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn() {},
+    fn(_p) { lock_seen[0] += 1 },
+  )
+  ev.woke.is_page_waiting = Some(fn() -> Bool {
+    page_wait_calls[0] += 1
+    if page_wait_calls[0] == 1 {
+      admitted[0] = false
+      ev.reset_state(clear_disk=false)
+    }
+    false
+  })
+  ev.start(rt)
+  let _ = rt.run_ready()
+  sbw_chunk(chunk_box)("id: abcdef.7\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":7,\"kind\":\"msg\",\"text\":\"seed\"}]}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  entry_writes[0] = 0
+  let burst = (
+    "id: abcdef.8\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":8,\"kind\":\"msg\",\"text\":\"s1\"}]}\n\n" +
+    "id: abcdef.9\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":9,\"kind\":\"msg\",\"text\":\"s2\"}]}\n\n" +
+    "id: abcdef.10\nevent: lock\ndata: {\"workspace\":\"ws\",\"head\":\"h10\"}\n\n"
+  ).to_bytes()
+  sbw_chunk(chunk_box)(burst)
+  let _ = rt.run_ready()
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sbw_must(page_wait_calls[0] == 1, "page_wait called once between slice 1 and slice 2, got " + page_wait_calls[0].to_string())
+  sbw_must(entry_writes[0] == 1, "slice 1 (.8) wrote once, slice 2 (.9) must not write, got " + entry_writes[0].to_string())
+  sbw_must(lock_seen[0] == 0, "queued lock (.10) must not dispatch after pre-slice !can_go(), got " + lock_seen[0].to_string())
+  sbw_must(!ev.is_paused_for_admission(), "paused_for_admission must stay false after reset_state inside page_wait")
+  ev.stop()
+  let _ = rt.run_ready()
+}

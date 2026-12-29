@@ -1147,7 +1147,7 @@ fn StationEvents::process_sse_chunk_with_cap_parsed(
     }
   }
   match flush_segment() {
-    Ok(_) => Ok(!need_reconnect)
+    Ok(_) => Ok(!need_reconnect && allowed())
     Err(e) => Err(e)
   }
 }
@@ -1269,8 +1269,8 @@ fn StationEvents::drain_sse_burst_k(
       }
       let take = slice.length()
       pending_head[0] = start + take
-      if !self.source_live(expected_uid) {
-        finish(on_abort)
+      if !can_go() {
+        finish_abort()
         return
       }
       match self.sse_applied(slice, stream_cap, expected_uid, can_continue=Some(can_go)) {

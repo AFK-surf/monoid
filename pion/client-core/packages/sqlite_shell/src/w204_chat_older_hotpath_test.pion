@@ -391,24 +391,60 @@ test "w204: sql_chat_linked_meta_bounded CTE plan, boundary 64/65, empty ?1, ste
       base_codec::json_str(p1), base_codec::json_str("[[\"ws/a\",\"x\"]]"),
     ]), "eqp " + p1)
     let lines : Array[String] = []
-    for r in rows { lines.push(sql::col_text(r, 3)) }
+    let mut saw_uncorr_scalar = false
+    for r in rows {
+      let detail = sql::col_text(r, 3)
+      lines.push(detail)
+      if detail.starts_with("SCALAR SUBQUERY ") { saw_uncorr_scalar = true }
+    }
     let plan = lines.join(" | ")
     w204_must(plan.contains("MATERIALIZE st"), "materialize st for " + p1 + ": " + plan)
     w204_must(!plan.contains("AUTOMATIC") && !plan.contains("TEMP B-TREE"), "no auto/temp btree for " + p1 + ": " + plan)
     w204_must(plan.contains("SEARCH s USING COVERING INDEX chat_linked_meta_id (station=?)"), "covering index for " + p1 + ": " + plan)
     w204_must(plan.contains("SEARCH m USING PRIMARY KEY (station=?)"), "whole PK search for " + p1 + ": " + plan)
     w204_must(plan.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "key PK search for " + p1 + ": " + plan)
+    w204_must(saw_uncorr_scalar, "branch 3 uses uncorrelated SCALAR SUBQUERY for " + p1 + ": " + plan)
   }
 
   for i in 0..<150 { w204_meta_put_padded(db, "ws/big", "big-" + i.to_string(), 1000L + i.to_int64()) }
   for i in 0..<20 { w204_meta_put(db, "ws/small", "small-" + i.to_string(), i % 3 != 0, 2000L + i.to_int64(), i % 2) }
   for i in 0..<64 { w204_meta_put(db, "ws/edge64", "e64-" + i.to_string(), true, 3000L, 0) }
   for i in 0..<65 { w204_meta_put(db, "ws/edge65", "e65-" + i.to_string(), true, 4000L, 0) }
+  w204_meta_put(db, "ws/other", "o-1", true, 5000L, 0)
+  // Distinct booleans + non-null thread verify linked_meta_row(r, off) column order on both off=2 and off=3.
+  let _ = w204_ok(db.run(
+    "INSERT OR REPLACE INTO chat_linked_meta (station, req_id, found, archived, id, title, thread, archived_mark, json, fetched_at, provisional) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    params=[
+      base_codec::json_str("ws/other"), base_codec::json_str("o-cols-a"),
+      base_codec::json_int(1), base_codec::json_int(0), base_codec::json_str("id-a"),
+      base_codec::json_str("TA"), base_codec::json_int(42), base_codec::json_int(1),
+      base_codec::json_str("{\"k\":1}"), base_codec::json_int64(5555L), base_codec::json_int(0),
+    ],
+  ), "cols a")
+  let _ = w204_ok(db.run(
+    "INSERT OR REPLACE INTO chat_linked_meta (station, req_id, found, archived, id, title, thread, archived_mark, json, fetched_at, provisional) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    params=[
+      base_codec::json_str("ws/other"), base_codec::json_str("o-cols-b"),
+      base_codec::json_int(0), base_codec::json_int(1), base_codec::json_str("id-b"),
+      base_codec::json_str("TB"), base_codec::json_int(7), base_codec::json_int(0),
+      base_codec::json_str("{\"k\":2}"), base_codec::json_int64(6666L), base_codec::json_int(1),
+    ],
+  ), "cols b")
+  let cols_many = w204_ok(store::read_linked_meta_many(db, [("ws/other", "o-cols-a"), ("ws/other", "o-cols-b")]), "cols many")
+  let cols_b2 = w204_ok(store::read_linked_meta_bounded(db, ["ws/other"], [("ws/other", "o-cols-a"), ("ws/other", "o-cols-b")]), "cols b2")
+  let cols_b3 = w204_ok(store::read_linked_meta_bounded(db, [], [("ws/other", "o-cols-a"), ("ws/other", "o-cols-b")]), "cols b3")
+  let exp_a = "1|0|id-a|TA|42|1|{\"k\":1}|5555|0"
+  let exp_b = "0|1|id-b|TB|7|0|{\"k\":2}|6666|1"
+  let d = store::ChatLinkedMeta::none_at(0L)
+  w204_must(w204_meta_str(cols_many.get("ws/other\u{1}o-cols-a").unwrap_or(d)) == exp_a && w204_meta_str(cols_many.get("ws/other\u{1}o-cols-b").unwrap_or(d)) == exp_b, "many col order")
+  w204_must(w204_meta_str(cols_b2.targets.get("ws/other\u{1}o-cols-a").unwrap_or(d)) == exp_a && w204_meta_str(cols_b2.targets.get("ws/other\u{1}o-cols-b").unwrap_or(d)) == exp_b, "bounded b2 backfill col order")
+  w204_must(w204_meta_str(cols_b3.targets.get("ws/other\u{1}o-cols-a").unwrap_or(d)) == exp_a && w204_meta_str(cols_b3.targets.get("ws/other\u{1}o-cols-b").unwrap_or(d)) == exp_b, "bounded b3 col order")
 
   let stations = ["ws/big", "ws/small", "ws/edge64", "ws/edge65", "ws/empty", "ws/big"]
   let targets = [
     ("ws/big", "big-7"), ("ws/big", "nope"), ("ws/edge65", "e65-64"),
-    ("ws/small", "small-5"), ("ws/edge64", "e64-0"), ("ws/empty", "none"),
+    ("ws/small", "small-5"), ("ws/small", "small-5"), ("ws/edge64", "e64-0"),
+    ("ws/empty", "none"), ("ws/other", "o-1"), ("ws/other", "missing"),
   ]
   let got = w204_ok(store::read_linked_meta_bounded(db, stations, targets), "bounded read")
   w204_must(match got.stations.get("ws/big") { Some(None) => true; _ => false }, "big is None")
@@ -416,12 +452,34 @@ test "w204: sql_chat_linked_meta_bounded CTE plan, boundary 64/65, empty ?1, ste
   w204_must(match got.stations.get("ws/edge64") { Some(Some(of)) => of.length() == 64; _ => false }, "edge64 is whole 64")
   w204_must(match got.stations.get("ws/small") { Some(Some(of)) => of.length() == 20; _ => false }, "small is whole 20")
   w204_must(match got.stations.get("ws/empty") { Some(Some(of)) => of.length() == 0; _ => false }, "empty is whole 0")
+  w204_must(!got.stations.contains("ws/other"), "other not in stations")
   w204_must(got.targets.contains("ws/big\u{1}big-7") && got.targets.contains("ws/edge65\u{1}e65-64"), "branch 3 keeps big station targets")
-  w204_must(got.targets.contains("ws/small\u{1}small-5") && got.targets.contains("ws/edge64\u{1}e64-0"), "branch 3 returns explicit targets without automatic CTE index")
+  w204_must(got.targets.contains("ws/other\u{1}o-1") && !got.targets.contains("ws/other\u{1}missing"), "branch 3 keeps target outside stations")
+  w204_must(got.targets.contains("ws/small\u{1}small-5") && got.targets.contains("ws/edge64\u{1}e64-0"), "small and edge64 explicit targets present")
+  w204_must(!got.targets.contains("ws/empty\u{1}none"), "absent target in empty station stays absent")
 
   let ref_norm = w204_legacy_bounded_read(db, stations, targets)
   let got_norm = w204_ser_bounded(stations, got)
   w204_must(got_norm == ref_norm, "parity vs legacy 3-branch SQL:\n" + got_norm + "\nvs\n" + ref_norm)
+
+  // Branch 3 skips over=0 stations already read whole by branch 2: VM steps strictly less than separate whole + key reads.
+  let small_targets : Array[(String, String)] = []
+  for i in 0..<20 { small_targets.push(("ws/small", "small-" + i.to_string())) }
+  let _ = w204_steps(db)
+  let combined = w204_ok(store::read_linked_meta_bounded(db, ["ws/small"], small_targets), "small combined")
+  let combined_steps = w204_steps(db)
+  let _ = w204_ok(store::read_linked_meta_bounded(db, ["ws/small"], []), "small whole only")
+  let whole_steps = w204_steps(db)
+  let small_many = w204_ok(store::read_linked_meta_many(db, small_targets), "small many only")
+  let many_only_steps = w204_steps(db)
+  w204_must(combined.targets.length() == small_many.length() && small_many.length() == 20, "small combined backfilled all 20 targets")
+  for k in small_many.keys() {
+    match (combined.targets.get(k), small_many.get(k)) {
+      (Some(a), Some(b)) => w204_must(w204_meta_str(a) == w204_meta_str(b), "small backfill parity " + k)
+      _ => panic("w204: small backfill missing key " + k)
+    }
+  }
+  w204_must(combined_steps < whole_steps + many_only_steps, "combined steps (" + combined_steps.to_string() + ") < whole (" + whole_steps.to_string() + ") + many (" + many_only_steps.to_string() + ")")
 
   // Empty stations: read_linked_meta_many matches read_linked_meta_bounded([], targets) with fewer VM steps.
   let _ = w204_steps(db)
@@ -454,6 +512,52 @@ test "w204: sql_chat_linked_meta_bounded CTE plan, boundary 64/65, empty ?1, ste
   let _ = w204_ok(db.exec("ROLLBACK"), "rollback")
   let after_rb = w204_ok(store::read_linked_meta_many(db, [("ws/big", "big-7")]), "after rb read")
   w204_must(after_rb.contains("ws/big\u{1}big-7"), "restored after rollback")
+
+  w204_wal_close(s, db, dir, path)
+}
+
+test "w204: sql_chat_linked_meta_bounded multi-station 32 vs 64 linear VM steps and parity" (world : World) {
+  let (s, db, dir, path) = w204_wal_open("w204-lm-lin")
+  let _ = w204_ok(store::ensure_chat_linked_meta(db), "ensure meta")
+  let _ = w204_ok(db.exec("BEGIN"), "begin seed")
+  for i in 0..<64 {
+    let big_st = "ws/lin-big-" + i.to_string()
+    for r in 0..<65 {
+      w204_meta_put(db, big_st, "r-" + r.to_string(), true, 1000L + r.to_int64(), 0)
+    }
+    w204_meta_put(db, "ws/lin-sm-" + i.to_string(), "r-0", true, 2000L + i.to_int64(), 0)
+  }
+  let _ = w204_ok(db.exec("COMMIT"), "commit seed")
+
+  let measure = fn(prefix : String, n : Int) -> (Int64, Int64) {
+    let sts : Array[String] = []
+    let tgts : Array[(String, String)] = []
+    for i in 0..<n {
+      let st = prefix + i.to_string()
+      sts.push(st)
+      tgts.push((st, "r-0"))
+    }
+    let _ = w204_steps(db)
+    let got = w204_ok(store::read_linked_meta_bounded(db, sts, tgts), "bounded " + prefix + n.to_string())
+    let new_steps = w204_steps(db)
+    let got_norm = w204_ser_bounded(sts, got)
+    let _ = w204_steps(db)
+    let ref_norm = w204_legacy_bounded_read(db, sts, tgts)
+    let leg_steps = w204_steps(db)
+    w204_must(got_norm == ref_norm, "parity " + prefix + n.to_string())
+    (new_steps, leg_steps)
+  }
+
+  let (big32_new, big32_leg) = measure("ws/lin-big-", 32)
+  let (big64_new, big64_leg) = measure("ws/lin-big-", 64)
+  let (sm32_new, sm32_leg) = measure("ws/lin-sm-", 32)
+  let (sm64_new, sm64_leg) = measure("ws/lin-sm-", 64)
+  io_println(world, "w204-lm-lin big32: new=" + big32_new.to_string() + " legacy=" + big32_leg.to_string())
+  io_println(world, "w204-lm-lin big64: new=" + big64_new.to_string() + " legacy=" + big64_leg.to_string())
+  io_println(world, "w204-lm-lin sm32:  new=" + sm32_new.to_string() + " legacy=" + sm32_leg.to_string())
+  io_println(world, "w204-lm-lin sm64:  new=" + sm64_new.to_string() + " legacy=" + sm64_leg.to_string())
+  w204_must(big64_new * 10L < big32_new * 23L, "big 64/32 steps must be linear (<2.3x): " + big64_new.to_string() + " vs " + big32_new.to_string())
+  w204_must(sm64_new * 10L < sm32_new * 23L, "small 64/32 steps must be linear (<2.3x): " + sm64_new.to_string() + " vs " + sm32_new.to_string())
 
   w204_wal_close(s, db, dir, path)
 }
