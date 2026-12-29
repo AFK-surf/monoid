@@ -39,7 +39,10 @@ test "F-26: failed_turn_notice_payload maps structured failure reasons and prese
     ("denied: 403 forbidden", "station.notice.denied", "403 forbidden"),
     ("network: ECONNRESET", "station.notice.network", "ECONNRESET"),
     ("context: prompt is too long", "station.notice.context", "prompt is too long"),
-    ("exited: code 137", "station.notice.exited", "code 137"),
+    ("exited: code 1", "station.notice.exited", "code 1"),
+    ("exited: code 137", "station.notice.exitedKilled", "code 137"),
+    ("exited: code 126", "station.notice.exitedLaunch", "code 126"),
+    ("exited: launch-socket: control socket disconnected", "station.notice.exitedCage", "launch-socket: control socket disconnected"),
     ("overloaded: 529 upstream busy", "station.notice.overloaded", "529 upstream busy"),
   ] {
     let (raw, key, body) = pair
@@ -280,7 +283,7 @@ test "F-26: child exit, socket disconnect, and cancel are distinguished and exit
   debug_assert(finish_turn_core(engine, db, "s-ex", "t-exited", Some(msg_exit), 3001L, fail_kind=fk_exit[0], words=Some(words)).is_ok(), "finish exited")
   let r_ex = ma_row(db, "SELECT e.profile, e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-exited'")
   let j_ex = match base_codec::json_parse(text_column(r_ex, "notice")) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(field(j_ex, "key") == "station.notice.exited", "persisted station.notice.exited, got " + field(j_ex, "key"))
+  debug_assert(field(j_ex, "key") == "station.notice.exitedKilled", "persisted station.notice.exitedKilled, got " + field(j_ex, "key"))
   debug_assert(sql_db::row_val(r_ex, "profile") is Null, "exited does not attach profile")
 
   // 2) Socket disconnect (Closed) -> TurnFailKind::Other + "agent disconnected before the turn ended"
@@ -435,7 +438,7 @@ test "F-26: dual-account actor_handle_ended_with does not misclassify Exited/Con
   debug_assert(owner.failover.model_unsupported.length() == 0, "Claude Exited must not mark model_unsupported")
   debug_assert(text_column(ma_row(db, "SELECT profile FROM sessions WHERE key='s-cc-exit'"), "profile") == "cc1", "Claude Exited stays on cc1")
   let j_cc_exit = match base_codec::json_parse(text_column(ma_row(db, "SELECT e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-cc-exit'"), "notice")) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(field(j_cc_exit, "key") == "station.notice.exited", "Claude Exited persisted station.notice.exited")
+  debug_assert(field(j_cc_exit, "key") == "station.notice.exitedKilled", "Claude Exited persisted station.notice.exitedKilled")
 
   // 3) Codex app-server abnormal exit via codex_actor_cleanup propagates TurnFailKind::Exited and does not switch cx1 -> cx2
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
@@ -458,7 +461,7 @@ test "F-26: dual-account actor_handle_ended_with does not misclassify Exited/Con
   debug_assert(!switched_cx_exit, "Codex Exited must not failover/switch")
   debug_assert(owner.failover.model_unsupported.length() == 0, "Codex Exited must not mark model_unsupported")
   let j_cx_exit = match base_codec::json_parse(text_column(ma_row(db, "SELECT e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='t-cx-exit'"), "notice")) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(field(j_cx_exit, "key") == "station.notice.exited", "Codex Exited persisted station.notice.exited")
+  debug_assert(field(j_cx_exit, "key") == "station.notice.exitedKilled", "Codex Exited persisted station.notice.exitedKilled")
 
   // 4) Claude api_retry 403 Forbidden -> TurnFailKind::Refused -> stays on cc1, persists station.notice.refused + profile
   fo_seed_session(db, "s-cc-ref", "claude", "cc1", 0, "NULL", "opus")

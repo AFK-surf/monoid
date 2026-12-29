@@ -651,9 +651,11 @@ test "session retries: mechanical guard covers every SessionRetryState field and
     "silent_retries",
     "silent_waiting",
     "net_retries",
+    "exited_retries",
   ]
   let ephemeral_fields = [
     "net_starts",
+    "exited_exhausted",
     "net_wait",
     "net_off",
     "net_woken",

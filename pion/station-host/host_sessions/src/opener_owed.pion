@@ -205,7 +205,7 @@ fn owed_reader_cut(detail : String) -> Bool {
   if colon < 0 { return false }
   let said = detail.slice(colon + 2,detail.length())
   let words = if said.ends_with(WORDS_UNREAD) { said.slice(0,said.length() - WORDS_UNREAD.length()) } else { said }
-  let kind = match detail.slice(0,colon) { "exited" => TurnFailKind::Exited; "network" if words == CODEX_LINK_LOST => TurnFailKind::Network; _ => TurnFailKind::Other }
+  let kind = match detail.slice(0,colon) { "exited" | "exited_retry" => TurnFailKind::Exited; "network" if words == CODEX_LINK_LOST => TurnFailKind::Network; _ => TurnFailKind::Other }
   agent_gone(words,kind)
 }
 

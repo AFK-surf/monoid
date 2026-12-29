@@ -11,7 +11,7 @@ import "station_sys"
 fn unheard_link(w : World) -> RunnerSocket {
   let opened : Result[host_runtime::Reactor[RunnerSource],String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
   let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
-  RunnerSocket::{pid:0,exit_handle:-1,fd:-1,reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",run:"",written:[],read:[],broke:None}
+  RunnerSocket::{pid:0,exit_handle:-1,fd:-1,reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",run:"",written:[],read:[],broke:None,exited:false}
 }
 
 test "unheard: a runner that stopped keeping its agent's output is told by its error frame" (w : World) {
@@ -80,4 +80,18 @@ test "unheard: a turn that said it was done ends as it said" (w : World) {
   engine.close()
   st.close()
   jno_rm_dir(owner.data)
+}
+
+test "runner_socket: exit frame marks exited and prevents reuse" (w : World) {
+  let link = unheard_link(w)
+  debug_assert(!link.exited && link.broke.is_none(), "fresh link is not exited")
+  let frame = "{\"op\":\"exit\",\"code\":0}"
+  debug_assert(link.frame(w, frame.to_bytes()).is_ok(), "exit frame parsed")
+  debug_assert(link.exited && link.broke.is_none(), "exit frame sets exited without broke")
+  let leave = host_runtime::CancelToken::new()
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(!followed_let_go(leave, stop, true, link.broke.is_some() || link.exited), "exited runner is not kept without leave")
+  host_runtime::cancel(leave)
+  debug_assert(followed_let_go(leave, stop, true, link.broke.is_some() || link.exited), "leave still hands runner off")
+  link.reactor.close(w)
 }

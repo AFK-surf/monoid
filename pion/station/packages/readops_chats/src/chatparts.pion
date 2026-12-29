@@ -387,7 +387,7 @@ pub fn start_left_failed(process : String, last_turn : base_codec::Json) -> Bool
 fn tried_again_by_itself(last_turn : base_codec::Json) -> Bool {
   let said = fn(k : String) -> String { match readops_core::json_val_or_null(last_turn, k) { base_codec::Json::Str(v) => v; _ => "" } }
   let why = said("detail")
-  said("outcome") == "failed" && said("declared") == "waiting" && (why.starts_with("network:") || why.starts_with("overloaded") || why.starts_with("borrow_not_lent:"))
+  said("outcome") == "failed" && said("declared") == "waiting" && (why.starts_with("network:") || why.starts_with("overloaded") || why.starts_with("borrow_not_lent:") || why.starts_with("exited_retry:"))
 }
 
 /// `store.ts` `lastTurn` (from `chatmarks.mbt:34-42`): a session's latest turn with its id.

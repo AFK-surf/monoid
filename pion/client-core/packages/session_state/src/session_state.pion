@@ -161,7 +161,7 @@ fn is_tried_again_by_itself(s : RawSession) -> Bool {
     None => return false
   }
   let why = j_str(turn, "detail")
-  j_str(turn, "outcome") == "failed" && opt_str_is_cv(session_ending(s), "waiting") && (why.starts_with("network:") || why.starts_with("overloaded") || why.starts_with("borrow_not_lent:"))
+  j_str(turn, "outcome") == "failed" && opt_str_is_cv(session_ending(s), "waiting") && (why.starts_with("network:") || why.starts_with("overloaded") || why.starts_with("borrow_not_lent:") || why.starts_with("exited_retry:"))
 }
 
 fn opt_str_is_cv(o : Option[String], s : String) -> Bool {

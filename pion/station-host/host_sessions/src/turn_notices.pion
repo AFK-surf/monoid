@@ -100,7 +100,7 @@ fn words_or_station(words : Option[host_upkeep::Words]) -> host_upkeep::Words {
 
 // A failed turn's notice: its text and code, from what failed said (`msg`, as the turn's error keeps it: a bare
 // kind or one followed by ":" and the runtime's words) and how the turn failed (`kind`).
-fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] = None, kind~ : TurnFailKind = TurnFailKind::Other, profile~ : Option[String] = None) -> (String, station_store::EntryNotice) {
+fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] = None, kind~ : TurnFailKind = TurnFailKind::Other, profile~ : Option[String] = None, exited_exhausted~ : Bool = false) -> (String, station_store::EntryNotice) {
   let w = words_or_station(words)
   if let TurnFailKind::RuntimeMissing(rt) = kind {
     let label = missing_runtime_label(rt, rt)
@@ -183,7 +183,11 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     return pick("station.notice.context", [], if trimmed == "context" { "" } else { after("context:") }, false)
   }
   if (match kind { TurnFailKind::Exited => true; _ => false }) || trimmed == "exited" || trimmed.starts_with("exited:") {
-    return pick("station.notice.exited", [], if trimmed == "exited" { "" } else { after("exited:") }, false)
+    let said = if trimmed == "exited" { "" } else { after("exited:") }
+    return pick(exited_notice_key(said, exhausted=exited_exhausted), [], said, false)
+  }
+  if is_launch_socket_unavailable_error(trimmed) {
+    return pick(exited_notice_key(trimmed, exhausted=exited_exhausted), [], trimmed, false)
   }
   if (match kind { TurnFailKind::ModelUnsupported => true; _ => false }) || trimmed.starts_with("model_unsupported:") || trimmed.contains("model is not supported") {
     let said = if trimmed.starts_with("model_unsupported:") { after("model_unsupported:") } else { trimmed }
@@ -200,7 +204,7 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
       station_drivers::FailureReason::Overloaded => return pick("station.notice.overloaded", [], trimmed, false)
       station_drivers::FailureReason::Network if !trimmed.starts_with("API Error") => return pick("station.notice.network", [], trimmed, false)
       station_drivers::FailureReason::Context => return pick("station.notice.context", [], trimmed, false)
-      station_drivers::FailureReason::Exited => return pick("station.notice.exited", [], trimmed, false)
+      station_drivers::FailureReason::Exited => return pick(exited_notice_key(trimmed, exhausted=exited_exhausted), [], trimmed, false)
       station_drivers::FailureReason::RateLimit => match model_limit_of(trimmed) {
         Some(model) => return pick("station.notice.modelLimit", [("model", model)], trimmed, false)
         None => return pick("station.notice.rateLimit", [], trimmed, false)

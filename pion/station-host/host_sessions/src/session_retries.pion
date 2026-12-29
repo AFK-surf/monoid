@@ -23,6 +23,7 @@ enum RetryCountKind {
   NetRetries
   SilentRetries
   NetStarts
+  ExitedRetries
   BorrowRetries
   BorrowStarts
   BorrowAutoResumes
@@ -38,6 +39,8 @@ struct SessionRetryState {
   mut silent_retries : Int
   mut silent_waiting : Bool
   mut net_starts : Int
+  mut exited_retries : Int
+  mut exited_exhausted : Bool
   // Its last turn or start did not reach its model, or was ended for silence, and is tried again by the chat's one timer
   // (`owner.waiting`): the runtime whose model reached again brings that try forward, "" where none does (one has already,
   // or the turn was silent). Kept while that try is made, until a turn reaches its model.
@@ -67,6 +70,8 @@ fn SessionRetryState::new() -> SessionRetryState {
     silent_retries: 0,
     silent_waiting: false,
     net_starts: 0,
+    exited_retries: 0,
+    exited_exhausted: false,
     net_wait: None,
     net_off: false,
     net_woken: false,
@@ -86,6 +91,8 @@ fn SessionRetryState::is_empty(self : SessionRetryState) -> Bool {
   self.silent_retries == 0 &&
   !self.silent_waiting &&
   self.net_starts == 0 &&
+  self.exited_retries == 0 &&
+  !self.exited_exhausted &&
   self.net_wait.is_none() &&
   !self.net_off &&
   !self.net_woken &&
@@ -103,6 +110,7 @@ struct RetryHandoverSnapshot {
   silent_retries : Map[String, Int]
   silent_waiting : Map[String, Bool]
   net_retries : Map[String, Int]
+  exited_retries : Map[String, Int]
   mid_waiting : Map[String, (Int64, Int64, Int64)]
 }
 
@@ -150,6 +158,7 @@ fn SessionRetries::count_of(self : SessionRetries, kind : RetryCountKind, key : 
       RetryCountKind::NetRetries => s.net_retries
       RetryCountKind::SilentRetries => s.silent_retries
       RetryCountKind::NetStarts => s.net_starts
+      RetryCountKind::ExitedRetries => s.exited_retries
       RetryCountKind::BorrowRetries => s.borrow_retries
       RetryCountKind::BorrowStarts => s.borrow_starts
       RetryCountKind::BorrowAutoResumes => s.borrow_auto_resumes
@@ -166,6 +175,7 @@ fn SessionRetries::set_count(self : SessionRetries, kind : RetryCountKind, key :
           RetryCountKind::NetRetries => s.net_retries = 0
           RetryCountKind::SilentRetries => s.silent_retries = 0
           RetryCountKind::NetStarts => s.net_starts = 0
+          RetryCountKind::ExitedRetries => s.exited_retries = 0
           RetryCountKind::BorrowRetries => s.borrow_retries = 0
           RetryCountKind::BorrowStarts => s.borrow_starts = 0
           RetryCountKind::BorrowAutoResumes => s.borrow_auto_resumes = 0
@@ -180,6 +190,7 @@ fn SessionRetries::set_count(self : SessionRetries, kind : RetryCountKind, key :
     RetryCountKind::NetRetries => s.net_retries = value
     RetryCountKind::SilentRetries => s.silent_retries = value
     RetryCountKind::NetStarts => s.net_starts = value
+    RetryCountKind::ExitedRetries => s.exited_retries = value
     RetryCountKind::BorrowRetries => s.borrow_retries = value
     RetryCountKind::BorrowStarts => s.borrow_starts = value
     RetryCountKind::BorrowAutoResumes => s.borrow_auto_resumes = value
@@ -221,6 +232,31 @@ fn SessionRetries::set_net_wait(self : SessionRetries, key : String, runtime : O
   s.net_wait = runtime
   s.net_off = false
   self.prune(key)
+}
+
+fn SessionRetries::set_exited_exhausted(self : SessionRetries, key : String, exhausted : Bool) -> Unit {
+  if !exhausted {
+    match self.sessions.get(key) {
+      Some(s) => {
+        s.exited_exhausted = false
+        self.prune(key)
+      }
+      None => ()
+    }
+    return
+  }
+  self.entry_or_new(key).exited_exhausted = true
+}
+
+fn SessionRetries::take_exited_exhausted(self : SessionRetries, key : String) -> Bool {
+  match self.sessions.get(key) {
+    Some(s) if s.exited_exhausted => {
+      s.exited_exhausted = false
+      self.prune(key)
+      true
+    }
+    _ => false
+  }
 }
 
 fn SessionRetries::set_team_hold(self : SessionRetries, key : String, until_mono_ms : Option[Int64]) -> Unit {
@@ -315,6 +351,8 @@ fn SessionRetries::forget_net(self : SessionRetries, key : String) -> Unit {
       s.silent_retries = 0
       s.silent_waiting = false
       s.net_starts = 0
+      s.exited_retries = 0
+      s.exited_exhausted = false
       s.net_wait = None
       s.net_off = false
       s.net_woken = false
@@ -337,14 +375,16 @@ fn SessionRetries::handover_snapshot(self : SessionRetries, now_mono_ms : Int64)
   let silent_retries : Map[String, Int] = Map::new()
   let silent_waiting : Map[String, Bool] = Map::new()
   let net_retries : Map[String, Int] = Map::new()
+  let exited_retries : Map[String, Int] = Map::new()
   for key in self.sessions.keys() {
     let s = self.sessions[key]
     if s.silent_retries > 0 { silent_retries.set(key, s.silent_retries) }
     if s.silent_waiting { silent_waiting.set(key, true) }
     if s.net_retries > 0 { net_retries.set(key, s.net_retries) }
+    if s.exited_retries > 0 { exited_retries.set(key, s.exited_retries) }
   }
   let mid_waiting = self.mid_waits.snapshot(now_mono_ms)
-  RetryHandoverSnapshot::{ silent_retries, silent_waiting, net_retries, mid_waiting }
+  RetryHandoverSnapshot::{ silent_retries, silent_waiting, net_retries, exited_retries, mid_waiting }
 }
 
 // Terminal session cleanup on `TurnOwner.retries` (including `mid_waits`).

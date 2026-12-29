@@ -252,6 +252,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   // (each written into this turn: said again where the turn is, in a new conversation)
   let agy_steered : Array[String] = []
   let agy_pending_read : Array[Bool] = [false]
+  let launch_socket_err = LaunchSocketErrCapture::new()
   let mut asked_stop = -1L
   if prompt == "" && p.warm.aborting {
     let elapsed = if p.warm.asked_stop_wall_ms > 0L {
@@ -362,7 +363,11 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           let (ls, _) = p.scanner.push(bytes)
           ls
         }
-        ErrorStream(_) | Idle => continue
+        ErrorStream(bytes) => {
+          launch_socket_err.push(bytes)
+          continue
+        }
+        Idle => continue
         Exited(detail) => {
           if spec.runtime is Agy && o.stage < 4 {
             match acp_agy_unopened(w, run) { Some(msg) => return Err(msg); None => () }
@@ -375,7 +380,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           }
           if asked_stop >= 0L || host_runtime::cancelled(stop) { return Err("agent stopped") }
           if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Exited }
-          return Err(if detail != "" { ACP_EXITED + " (" + detail + ")" } else { ACP_EXITED })
+          let why = append_launch_socket_err(detail, launch_socket_err.finish())
+          return Err(if why != "" { ACP_EXITED + " (" + why + ")" } else { ACP_EXITED })
         }
         Closed => {
           if spec.runtime is Agy && o.stage < 4 {
