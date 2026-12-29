@@ -140,12 +140,12 @@ test "refused accounts: a chat handed on is never given the same Team account ag
   // A restart keeps it; a turn that completes ends it, for the next start too.
   let again = wt_test_owner(c.dir)
   again.failover.handoff_here = "station-c"
-  handoff_load_prepared_on_start(c.dir, again)
+  handoff_load_prepared_on_start(c.store.db, c.dir, again)
   debug_assert(c.next(again, key, ["mei"], later) == "", "kept across a restart")
   debug_assert(c.next(again, key, ["mei"], HR_NOW + REFUSED_MOST_MS + 1L) == "mine", "no longer than that")
   refused_over(again, key)
   let third = wt_test_owner(c.dir)
-  handoff_load_prepared_on_start(c.dir, third)
+  handoff_load_prepared_on_start(c.store.db, c.dir, third)
   debug_assert(c.next(again, key, ["mei"], later) == "mine" && third.failover.handoff_refused.length() == 0, "over with the chain")
   for st in [a, old, b, c, d] { st.end() }
 }
@@ -235,11 +235,9 @@ test "refused accounts: what is said anew comes first and once, within the most 
   let once = match base_codec::json_parse(a.carry("s-1", "rate_limit", HR_NOW)) { Ok(j) => values(j); Err(e) => panic(e) }
   debug_assert(once.length() == 1, "said once, got " + once.length().to_string())
   // A handoff let go before it took effect leaves none of it.
-  handoff_cleanup_prepared(a.store.db, a.owner, a.dir, "s-1", "")
-  debug_assert(!a.owner.failover.handoff_refused.contains("s-1"), "a connect's chat")
+  debug_assert(handoff_cleanup_prepared(a.store.db, a.owner, a.dir, "s-1", "") && !a.owner.failover.handoff_refused.contains("s-1"), "a connect's chat")
   refused_keep(a.owner, "s-2", first, HR_NOW)
-  handoff_chat_cleanup_prepared(a.store.db, a.owner, a.dir, "s-2", base_codec::json_obj([("workspace", base_codec::json_str("ws-1"))]))
-  debug_assert(!a.owner.failover.handoff_refused.contains("s-2"), "a native chat")
+  debug_assert(handoff_chat_cleanup_prepared(a.store.db, a.owner, a.dir, "s-2", base_codec::json_obj([("workspace", base_codec::json_str("ws-1"))])) && !a.owner.failover.handoff_refused.contains("s-2"), "a native chat")
   a.end()
 }
 
@@ -260,5 +258,191 @@ test "refused accounts: a policy's view of this station keeps an account whose o
   }
   debug_assert(circuit("gemini-4-neon") == "open", "out for the refused group, got " + circuit("gemini-4-neon"))
   debug_assert(circuit("claude-sonnet-4-6") != "open", "in for the other group")
+  a.end()
+}
+
+/// What a move says of account `id`, whose limit of model group `group` refused the chat.
+fn hrf_told(id : String, group~ : String = "gemini") -> String { base_codec::json_stringify(refused_json([RefusedAccount::{ ids: [id], group, until: 1000L + REFUSED_MOST_MS, told: 1000L }], 1000L)) }
+
+/// Who refused the chat, as `owner` has it.
+fn hrf_has(owner : TurnOwner) -> String {
+  let names : Array[String] = []
+  for r in refused_for(owner, LR_KEY, 10000L) { names.push(r.ids.join("+")) }
+  names.join(" ")
+}
+
+/// Does `f` while `db` cannot say how any one move stands there, though it says what is staged.
+fn hrf_unread(db : sql_db::Db, f : () -> Unit) -> Unit {
+  let away = [
+    "ALTER TABLE handed_in RENAME TO away",
+    "CREATE TABLE handed_in(session, state, record, said)",
+    "INSERT INTO handed_in(state, said) VALUES('over', 'none')",
+    "ALTER TABLE handed_in ADD COLUMN handoff AS (json_extract(said, '$'))",
+  ]
+  for sql in away { jno_must_run(db, sql, []) }
+  debug_assert(station_store::handed_in(db, "h-1").is_err() && station_store::handed_in_all_staged(db).is_ok(), "what it can say")
+  f()
+  for sql in ["DROP TABLE handed_in", "ALTER TABLE away RENAME TO handed_in"] { jno_must_run(db, sql, []) }
+}
+
+/// The station at `dir` starts again as `owner`, its store `db` as it is or `unread`, as `hrf_unread` says.
+fn hrf_loads(db : sql_db::Db, dir : String, owner : TurnOwner, unread~ : Bool = false) -> Unit {
+  let loads = fn() -> Unit { handoff_load_prepared_on_start(db, dir, owner) }
+  if unread { hrf_unread(db, loads) } else { loads() }
+}
+
+fn hrf_starts(at : LrStation, unread~ : Bool = false) -> TurnOwner {
+  let owner = csh_chat_owner(at.dir)
+  hrf_loads(at.db, at.dir, owner, unread~)
+  owner
+}
+
+test "refused accounts: who refused a chat before it came is told by its file till that is over, from before the chat began here" (w : World) {
+  station_sys::set_world(w)
+  // ("not written": it ends before it can write that the chat began. "not read": its file cannot be read just as it begins, and could be
+  // written over. "from before": a station from before had it staged there, or had begun it. "over": told so before it began, or this
+  // station started again since. "given up": the chat never began there)
+  for how in ["as it was", "not written", "not read", "from before", "from before, begun", "over", "over, started again", "from before, over", "given up"] {
+    let a = lr_first("refused-kept")
+    let b = lr_station("refused-kept", "station-b")
+    let path = handoff_in_path(b.dir, LR_KEY)
+    let told = fn(at : LrStation, want : String, when : String) -> Unit {
+      let now = [hrf_has(at.owner), hrf_has(hrf_starts(at)), hrf_has(hrf_starts(at, unread=true))]
+      debug_assert(now == [want, want, want], how + ", " + when + ": " + now.join("|"))
+    }
+    let out = lr_ask(w, a, [b], 1000L, reason="rate_limit", refused=hrf_told("one"))
+    debug_assert(out.ok, how + ": staged: " + out.error)
+    told(b, "one", "staged")
+    let said = match hrc_commits(a, b, out) { Ok(v) => v; Err(e) => panic(e) }
+    let list = prop(handoff_read_json(path).unwrap_or(base_codec::json_null()), "refused")
+    let past = fn(record : Option[base_codec::Json]) -> Unit {
+      hn_from_before(b, record=with_key(record.unwrap_or(base_codec::json_null()), "refused", list))
+      let _ = handoff_sweep_stale_files(b.db, b.owner, b.dir, 2000L)
+      debug_assert(hn_stands(b, out.handoff_id) != "unknown", how + ": taken in")
+      told(b, "one", "taken in")
+    }
+    if how.starts_with("from before") && !how.ends_with("begun") {
+      past(handoff_staged_chat(b.db, LR_KEY).unwrap_or(None))
+      // (that version goes on by what is there, should this station go back)
+      let file = match handoff_read_json(path) { Some(m) => m; None => panic("no file") }
+      debug_assert(field(file, "state") == "prepared" && field(file, "handoffId") == out.handoff_id, how + ": " + base_codec::json_stringify(file))
+    }
+    if how.contains("over") { refused_over(b.owner, LR_KEY) }
+    let b = if how.ends_with("started again") { LrStation::{ ..b, owner: hrf_starts(b) } } else { b }
+    if how == "given up" {
+      jno_must_run(b.db, "CREATE TRIGGER no_way BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'no way'); END", [])
+      let refused = handoff_handle_abort(b.db, b.owner, b.dir, "station-a", "ws-1", handoff_abort_request("ws-1", out.handoff_id, LR_KEY))
+      debug_assert(refused.is_err() && hn_stands(b, out.handoff_id) == "staged", how + ": not let go of yet")
+      told(b, "one", "not let go of yet")
+      jno_must_run(b.db, "DROP TRIGGER no_way", [])
+      debug_assert(hco_let_go(b, out.handoff_id) && handoff_record(path) is Ok(None), how + ": and its file")
+      told(b, "", "let go of")
+      for s in [a, b] { s.db.close() }
+      continue
+    }
+    if how == "not written" { debug_assert(station_sys::chmod(handoff_dir(b.dir), 320), "its directory") }
+    if how == "not read" { debug_assert(station_sys::chmod(path, 0), "its file") }
+    debug_assert(hrc_told(w, b, out.handoff_id, said).is_ok(), how + ": begun")
+    debug_assert(station_sys::chmod(handoff_dir(b.dir), 448) && station_sys::chmod(path, 384), "its directory")
+    told(b, if how.contains("over") { "" } else { "one" }, "begun")
+    if how.ends_with("begun") { past(handoff_read_json(path)) }
+    refused_over(b.owner, LR_KEY)
+    told(b, "", "over")
+    for s in [a, b] { s.db.close() }
+  }
+}
+
+test "refused accounts: who refused a chat is told of the move that has it here now, whatever a move before told" (w : World) {
+  station_sys::set_world(w)
+  // (it was there before, refused by "one" then. "well": the model group that such an account runs again before the chat began. It is
+  // "gemini" that refused it before, and "3p" now)
+  for list in ["two", ""] { for unread in [false, true] { for well in ["", "gemini", "3p"] {
+    let now = "told of '" + list + "'" + (if unread { ", the store not read" } else { "" }) + ", well: '" + well + "'"
+    let a = lr_first("refused-last")
+    let b = lr_station("refused-last", "station-b")
+    let c = lr_station("refused-last", "station-c")
+    let out = lr_ask(w, a, [b], 1000L, reason="rate_limit", refused=hrf_told("one"))
+    let said = match hrc_commits(a, b, out) { Ok(v) => v; Err(e) => panic(e) }
+    debug_assert(hrc_told(w, b, out.handoff_id, said).is_ok() && hrf_has(hrf_starts(b)) == "one", now + ": there")
+    lr_move(w, b, c, 2000L)
+    let back = lr_ask(w, c, [b], 3000L, refused=if list == "" { "" } else { hrf_told(list, group="3p") })
+    let said = match hrc_commits(c, b, back) { Ok(v) => v; Err(e) => panic(e) }
+    let b = LrStation::{ ..b, owner: hrf_starts(b, unread~) }
+    debug_assert(hrf_has(b.owner) == list, now + ": as it starts: " + hrf_has(b.owner))
+    if well != "" { refused_well(b.owner, well) }
+    debug_assert(handoff_handle_chat_activate(Some(w), b.db, b.owner, b.dir, "station-c", "ws-1", handoff_chat_activate_request("ws-1", back.handoff_id, LR_KEY, said)).is_ok(), now + ": begun")
+    let want = if well == "3p" { "" } else { list }
+    debug_assert(hrf_has(b.owner) == want && hrf_has(hrf_starts(b)) == want, now + ": begun: " + hrf_has(b.owner) + ", at the next start: " + hrf_has(hrf_starts(b)))
+    for s in [a, b, c] { s.db.close() }
+  } } }
+}
+
+test "refused accounts: a move that came to nothing here keeps the chat off no account, whatever became of its file" (w : World) {
+  station_sys::set_world(w)
+  let a = hr_station("station-a", [("team", "lin@example.com", 10, "", "")])
+  let key = "chat:c-1"
+  a.refuse(key, "team", HR_TEAM, HR_NOW)
+  let carry = a.carry(key, "rate_limit", HR_NOW)
+  // ("not staged": the store finds that it cannot only as it commits, and its last station calls it off here too or not. "not written": its
+  // file cannot be, and its last station asks once more before it calls it off. "called off": its file could not go then. The chat comes with
+  // its files after that, and this station starts again, "not read": its store unable to say at first that the move is over)
+  for how in ["staged", "not staged", "not staged, called off", "not written", "called off", "called off, not read"] {
+    let b = hr_station("station-b", [("mine", "lin@example.com", 10, "", ""), ("mei", "mei@example.com", 60, "", "")])
+    let db = b.store.db
+    let files = fn(mode : Int) -> Unit { debug_assert(station_sys::mkdir_p(handoff_dir(b.dir)) && station_sys::chmod(handoff_dir(b.dir), mode), "its directory") }
+    if how.starts_with("not staged") {
+      let late = "CREATE TABLE late_of(id INTEGER PRIMARY KEY); CREATE TABLE late(id INTEGER REFERENCES late_of(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER no_way AFTER INSERT ON sessions BEGIN INSERT INTO late VALUES(1); END"
+      debug_assert(db.exec("PRAGMA foreign_keys = ON").is_ok() && db.exec(late).is_ok(), "a store that cannot commit it")
+    }
+    let ask = base_codec::json_obj([
+      ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("h-1")), ("reason", base_codec::json_str("rate_limit")),
+      ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a")), ("session", base_codec::json_str(key))])),
+      ("session", base_codec::json_obj([("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("agy")), ("model", base_codec::json_str(HR_MODEL))])),
+      ("thread", base_codec::json_obj([("surface", base_codec::json_str("chat")), ("channel", base_codec::json_str("CHAT")), ("thread_ts", base_codec::json_str("t-1"))])),
+      (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
+    ])
+    let cloud = base_codec::json_obj([("origin", base_codec::json_str("https://app.example.test")), ("station", base_codec::json_str("station-b"))])
+    let asked = fn() -> Result[base_codec::Json, String] {
+      handoff_handle_chat_prepare(None, db, b.owner, b.dir, cloud, "station-b", "station-b", "station-a", "ws-1", refused_said(ask, carry), HR_NOW)
+    }
+    if how == "not written" { files(320) }
+    let took = asked()
+    let path = handoff_in_path(b.dir, key)
+    let staged = how == "staged" || how.starts_with("called off")
+    debug_assert(took.is_ok() == staged && (handoff_record(path) is Ok(None)) == !staged, how + ": its file tells of it once it is staged: " + (match took { Ok(_) => "taken"; Err(e) => e }))
+    let stands = fn() -> String { match station_store::handed_in(db, "h-1") { Ok(Some(h)) => h.state; _ => "unknown" } }
+    if how == "not written" {
+      files(448)
+      debug_assert(stands() == "staged" && asked().is_err() && b.owner.failover.handoff_prepared.contains(key), how + ": it is refused as long as it is there: " + stands())
+      debug_assert(handoff_handle_abort(db, b.owner, b.dir, "station-a", "ws-1", handoff_abort_request("ws-1", "h-1", key)).is_ok(), how + ": called off")
+      debug_assert(stands() == "over" && !b.owner.failover.handoff_prepared.contains(key) && !b.owner.failover.handoff_refused.contains(key), how + ": nor is any of it here: " + stands())
+    }
+    if how.contains("called off") {
+      files(if staged { 320 } else { 448 })
+      debug_assert(handoff_handle_abort(db, b.owner, b.dir, "station-a", "ws-1", handoff_abort_request("ws-1", "h-1", key)).is_ok(), "called off")
+      files(448)
+      debug_assert((handoff_record(path) is Ok(None)) == !staged, how + ": its file stayed")
+    }
+    if how != "staged" {
+      debug_assert(db.exec("DROP TRIGGER IF EXISTS no_way").is_ok() && fo_session_profile(db, key) == "", how + ": nothing of the chat is here")
+      fo_seed_session(db, key, "agy", "mei", 0, "NULL", HR_MODEL)
+    }
+    jno_must_run(db, "UPDATE sessions SET ws='ws-1' WHERE key=?1", [base_codec::json_str(key)])
+    let again = wt_test_owner(b.dir)
+    again.failover.handoff_here = "station-b"
+    let unread = how.ends_with("not read")
+    hrf_loads(db, b.dir, again, unread~)
+    let looks = fn() -> Unit { again.failover.handoff_sweep_next_mono = 0L; let _ = handoff_sweep_stale_files(db, again, b.dir, HR_NOW + 60000L) }
+    if unread {
+      hrf_unread(db, looks)
+      debug_assert(again.failover.handoff_refused.contains(key) && again.failover.handoff_sweep_next_mono > 0L && !(handoff_record(path) is Ok(None)), how + ": taken at its word, and looked at again")
+      looks()
+    }
+    let next = b.next(again, key, ["mei"], HR_NOW + 60000L)
+    debug_assert(next == (if how == "staged" { "" } else { "mine" }), how + ": what it may go on with: '" + next + "'")
+    looks()
+    debug_assert((handoff_record(path) is Ok(None)) == (how != "staged"), how + ": and its file goes unless the chat came by it")
+    b.end()
+  }
   a.end()
 }

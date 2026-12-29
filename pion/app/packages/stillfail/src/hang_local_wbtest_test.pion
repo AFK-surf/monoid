@@ -364,6 +364,111 @@ test "only hangs counted in the foreground summary set its peak" {
 }
 
 ///|
+test "max_cause tracks the largest counted hang, ignores hidden/smaller/outlier hangs, and resets on report_hang_summary" {
+  let prev_ms = max_hang_ms.v
+  let prev_cause = max_hang_cause.v
+  max_hang_ms.v = 0.0
+  max_hang_cause.v = ""
+  let now = signals::ref_new(100.0)
+  let label_sig : signals::Signal[String] = signals::signal("init")
+  ui::set_work_clock(Some(fn() { now.v }))
+  let channel = "stillfail_hang_cause_peak"
+  ui::on_message_said(channel, fn(msg, _) {
+    if msg == "hidden" {
+      now.v += 140.0
+      return true
+    }
+    false
+  })
+  ui::on_message(channel, fn(msg, _) {
+    if msg == "visible_70" {
+      now.v += 70.0
+    } else if msg == "visible_40" {
+      now.v += 40.0
+    } else if msg == "outlier" {
+      now.v += 60_001.0
+    }
+  })
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) {
+        b.words(view::Live::By(fn() {
+          let s = label_sig.get()
+          if s == "heavy_120" {
+            now.v += 120.0
+          }
+          s
+        }))
+        |> ignore
+      })
+      |> ignore
+    },
+    begun=fn() { listen_for_hangs() },
+  )
+  t.app_state(false, false)
+  ui::outside_post(channel, "hidden")
+  t.advance(1.0)
+  let after_hidden = (max_hang_ms.v, max_hang_cause.v)
+  t.app_state(true, true)
+  t.post(channel, "visible_70")
+  t.frame()
+  let after_70 = (max_hang_ms.v, max_hang_cause.v)
+  t.post(channel, "visible_40")
+  t.frame()
+  let after_40 = (max_hang_ms.v, max_hang_cause.v)
+  t.post(channel, "outlier")
+  t.frame()
+  let after_outlier = (max_hang_ms.v, max_hang_cause.v)
+  label_sig.set("heavy_120")
+  t.frame()
+  let after_120 = (max_hang_ms.v, max_hang_cause.v)
+  let quiet = sealed_summary(0, 0.0, [])
+  report_hang_summary(quiet)
+  let after_reset = (max_hang_ms.v, max_hang_cause.v)
+  ui::hangs_told_with_count(Option::None)
+  ui::on_message_said(channel, fn(_, _) { false })
+  ui::on_message(channel, fn(_, _) { () })
+  ui::set_work_clock(Option::None)
+  t.dispose()
+  max_hang_ms.v = prev_ms
+  max_hang_cause.v = prev_cause
+
+  if after_hidden.0 != 0.0 || after_hidden.1 != "" {
+    panic("hidden hang must not set peak/cause: \{after_hidden.0} / \{after_hidden.1}")
+  }
+  if after_70.0 != 70.0 || after_70.1 == "" {
+    panic("visible 70ms hang must set peak/cause: \{after_70.0} / \{after_70.1}")
+  }
+  if after_40.0 != 70.0 || after_40.1 != after_70.1 {
+    panic("smaller hang must not overwrite peak/cause: \{after_40.0} / \{after_40.1}")
+  }
+  if after_outlier.0 != 70.0 || after_outlier.1 != after_70.1 {
+    panic("outlier hang > 60s must not overwrite peak/cause: \{after_outlier.0} / \{after_outlier.1}")
+  }
+  if after_120.0 != 120.0 || after_120.1 != "frame" {
+    panic("larger frame hang must overwrite peak/cause to frame: \{after_120.0} / \{after_120.1}")
+  }
+  if after_reset.0 != 0.0 || after_reset.1 != "" {
+    panic("report_hang_summary must reset peak/cause: \{after_reset.0} / \{after_reset.1}")
+  }
+  let with_cause = attrs_of(hang_summary_metric_params(quiet, 120.0, peak_cause="frame"))
+  if collections::ordered_map_get_mapkey(with_cause, "max_cause") != Some(codec::Json::String("frame")) {
+    panic("expected max_cause=frame in attrs")
+  }
+  let empty_cause = attrs_of(hang_summary_metric_params(quiet, 120.0))
+  if collections::ordered_map_get_mapkey(empty_cause, "max_cause") is Some(_) {
+    panic("empty peak_cause must be omitted")
+  }
+  let outlier_cause = attrs_of(hang_summary_metric_params(quiet, 60_001.0, peak_cause="frame"))
+  if collections::ordered_map_get_mapkey(outlier_cause, "max_cause") is Some(_) {
+    panic("max_cause for outlier peak_ms must be omitted")
+  }
+  if hang_cause_name(local_hang(.LateFrame, 100.0, 100.0)) != "late_frame" {
+    panic("expected trigger fallback late_frame")
+  }
+}
+
+///|
 test "hang_summary_metric_params emits real invar worst_frame 4-bucket telemetry" {
   // Produce a real invar HangSummary with worst_frame populated via Tester::tree + work clock + hide.
   let now_ms : signals::Ref[Double] = signals::ref_new(100.0)

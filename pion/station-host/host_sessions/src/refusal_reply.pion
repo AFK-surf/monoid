@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_mesh"
 import "host_upkeep"
 import "station_ops"
 
@@ -18,6 +19,11 @@ fn coded(status : Int, text : String, key : String, args~ : Array[(String, base_
 fn coded_body(text : String, key : String, args~ : Array[(String, base_codec::Json)] = []) -> String {
   station_ops::refusal_body(text, Some(station_ops::notice_code(key, args=args)))
 }
+
+/// What a chat on its way from one station to another says to a write, till it is where it goes: asked again then.
+let CHAT_MOVING_WORDS : String = "This chat is moving to another station. Try again when the move is complete."
+
+fn chat_moving() -> host_http::Reply { coded(409, CHAT_MOVING_WORDS, host_mesh::CHAT_MOVING_CODE) }
 
 /// A refusal in the station's words for the asker (`words.tr`), coded with the same key and arguments.
 fn said_coded(words : host_upkeep::Words, status : Int, key : String, args~ : Array[(String, String)] = []) -> host_http::Reply {

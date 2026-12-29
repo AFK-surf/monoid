@@ -294,6 +294,9 @@ test("a change to pipeline.yml that reaches no job leaves what the other files t
     const [alone, beside] = await Promise.all([[path], [path, FILE]].map((changed) => plan(changed, range, queue)));
     assert.deepEqual(on(beside!), on(alone!), path);
     for (const flag of expected) assert.ok(on(beside!).includes(flag), `${path}: ${flag}`);
+    if (path === "cloud/test/install-windows.test.ts") {
+      assert.equal(beside!.station_windows_test, "true", `${path}: station_windows_test`);
+    }
   }
 });
 

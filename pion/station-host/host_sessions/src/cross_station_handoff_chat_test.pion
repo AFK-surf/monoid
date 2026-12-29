@@ -26,6 +26,8 @@ fn csh_chat_db(dir : String) -> sql_db::Db {
   debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install schema")
   let _ = db.exec(
     "CREATE TABLE IF NOT EXISTS letters (thread INTEGER NOT NULL, n INTEGER NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, attachments TEXT, at INTEGER NOT NULL, letter TEXT NOT NULL, PRIMARY KEY (thread, n));" +
+    "CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session));" +
+    "CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;" +
     "CREATE TABLE IF NOT EXISTS entry_proposals (thread INTEGER NOT NULL, n INTEGER NOT NULL, proposal TEXT NOT NULL, PRIMARY KEY (thread, n));",
   )
   db
@@ -204,7 +206,7 @@ test "cross_station_handoff_chat: E2E native chat handoff preserves key, LONG_CH
   db_b.close()
 }
 
-test "cross_station_handoff_chat: moving_here blocks concurrent writes and mayHaveRun aborts B without trying C" (w : World) {
+test "cross_station_handoff_chat: moving_here blocks concurrent writes, and where B may have taken it C is not tried" (w : World) {
   station_sys::set_world(w)
   let dir_a = csh_chat_dir("fence-a")
   csh_write_config(dir_a, true)
@@ -222,8 +224,8 @@ test "cross_station_handoff_chat: moving_here blocks concurrent writes and mayHa
   debug_assert(handoff_check_native_chat_eligibility(db_a, owner_a, dir_a, key, "ws-1").is_err(), "eligibility rejects moving session")
   let _ = owner_a.failover.handoff_in_flight.remove(key)
 
-  // Fence 5: `mayHaveRun` timeout on B must abort B and NEVER try C!
-  let mut aborted_b = false
+  // Fence 5: `mayHaveRun` timeout on B must NEVER try C, nor wait for B to let go of it: the actor calls it off.
+  let mut asked_b = 0
   let mut tried_c = false
   let job = csh_chat_make_job(dir_a, db_a, key, tid_a, [("station-b", "B"), ("station-c", "C")], 20000L)
   let outcome = execute_native_chat_handoff_with(job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -232,6 +234,7 @@ test "cross_station_handoff_chat: moving_here blocks concurrent writes and mayHa
       return Ok(base_codec::json_obj([
         ("sessionHandoff", base_codec::json_bool(true)),
         ("sessionChatHandoff", base_codec::json_bool(true)),
+        (HANDOFF_CHAT_NAMED_FLAG, base_codec::json_bool(true)),
         ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
           base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true)), ("maxSessions", base_codec::json_int(4)), ("activeSessions", base_codec::json_int(0))]),
         ]))])),
@@ -239,12 +242,13 @@ test "cross_station_handoff_chat: moving_here blocks concurrent writes and mayHa
     }
     if dest == "station-c" && m == HANDOFF_CHAT_PREPARE { tried_c = true }
     if dest == "station-b" && m == HANDOFF_CHAT_PREPARE { return Err("stream reset mid-response") }
-    if dest == "station-b" && m == HANDOFF_ABORT { aborted_b = true; return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
+    if dest == "station-b" { asked_b += 1 }
     Err("unexpected")
   })
   debug_assert(!outcome.ok, "uncertain prepare must fail")
-  debug_assert(aborted_b, "must send abort to B on mayHaveRun")
-  debug_assert(!tried_c, "must NOT blindly try station C after mayHaveRun on B")
+  debug_assert(asked_b == 0 && !tried_c, "must NOT blindly try station C after mayHaveRun on B")
+  let rec = match handoff_read_json(handoff_out_path(dir_a, key)) { Some(r) => r; None => panic("its record says where it may be") }
+  debug_assert(handoff_move_of(db_a, owner_a, rec) is Ok(None) && handoff_read_json(handoff_out_path(dir_a, key)).is_none(), "called off")
   db_a.close()
 }
 
@@ -319,7 +323,7 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   debug_assert(ws_told == "coming:ws-1", "on its way back still: " + ws_told)
   // (nor does a start that finds that hand-over let go of what it waits by)
   owner_a.waiting.set(key, WaitingTimer::{ due_mono_ms: 30_000L, seconds: 30L })
-  debug_assert(handoff_finalize_recovered_chat_in_actor(db_a, owner_a, None, "ws-1", key, 35001L) is Ok(false) && owner_a.waiting.contains(key), "on its way back: it waits on")
+  debug_assert(handoff_finalize_recovered_chat_in_actor(db_a, owner_a, None, "ws-1", "ws-1", key, 35001L) is Ok(false) && owner_a.waiting.contains(key), "on its way back: it waits on")
   let _ = owner_a.waiting.remove(key)
   let abort_req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-back-1")), ("session", base_codec::json_str(key))])
   debug_assert(handoff_handle_abort(db_a, owner_a, dir_a, "station-b", "ws-1", abort_req).is_ok(), "bounce-back abort ok")
@@ -335,19 +339,20 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   db_b.close()
 }
 
-test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitted->abort) and chat.status oracle" (w : World) {
+test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitted->called off by the actor) and chat.status oracle" (w : World) {
   station_sys::set_world(w)
   let dir_a = csh_chat_dir("rec-a")
   let db_a = csh_chat_db(dir_a)
   let tid_a = csh_chat_seed_native(db_a, dir_a, "chat:c-committed", "ws-1", 2)
   let _ = csh_chat_seed_native(db_a, dir_a, "chat:c-uncommitted", "ws-1", 2)
+  hrc_record(dir_a, "chat:c-committed", "h-c")
   let _ = handoff_chat_commit_source_db(db_a, dir_a, "h-c", "chat:c-committed", "station-b", tid_a, 99L, 2L, 40000L)
   // Oracle `session.handoff.chat.status` returns committed vs not_committed.
-  let st_yes = match handoff_handle_chat_status(db_a, dir_a, "ws-1", "station-b", "ws-1", base_codec::json_obj([("session", base_codec::json_str("chat:c-committed")), ("handoffId", base_codec::json_str("h-c"))]), 40001L) {
+  let st_yes = match handoff_handle_chat_status(db_a, dir_a, "station-b", base_codec::json_obj([("session", base_codec::json_str("chat:c-committed")), ("handoffId", base_codec::json_str("h-c"))]), 40001L) {
     Ok(j) => field(j, "status")
     Err(e) => panic(e)
   }
-  let st_no = match handoff_handle_chat_status(db_a, dir_a, "ws-1", "station-b", "ws-1", base_codec::json_obj([("session", base_codec::json_str("chat:c-uncommitted")), ("handoffId", base_codec::json_str("h-u"))]), 40001L) {
+  let st_no = match handoff_handle_chat_status(db_a, dir_a, "station-b", base_codec::json_obj([("session", base_codec::json_str("chat:c-uncommitted")), ("handoffId", base_codec::json_str("h-u"))]), 40001L) {
     Ok(j) => field(j, "status")
     Err(e) => panic(e)
   }
@@ -362,11 +367,12 @@ test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitt
   let _ = handoff_write_json(handoff_out_path(dir_a, "chat:c-uncommitted"), base_codec::json_obj([
     ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-u")), ("session", base_codec::json_str("chat:c-uncommitted")),
     ("workspace", base_codec::json_str("ws-1")), ("to", base_codec::json_str("station-b")), ("state", base_codec::json_str("preparing")),
+    (HANDOFF_CHAT_NAMED_FLAG, base_codec::json_bool(true)),
   ]))
   let mut sent_activate = false
   let mut sent_abort = false
-  let (completed, aborted, remaining) = handoff_recover_outgoing_core(
-    dir_a, "station-a", ImmArray::from_array([]),
+  let found = csh_recover(
+    db_a, csh_chat_owner(dir_a),
     fn(_ws, _cid, _ch, _tts) { Ok("") },
     fn(_ws, _cid, _ch, _tts, _st, _exp) { Ok(()) },
     fn(_ws, _to, req) {
@@ -376,10 +382,9 @@ test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitt
       else { Err("unexpected " + m) }
     },
   )
-  debug_assert(sent_activate && sent_abort, "recovery must activate committed & abort uncommitted")
-  debug_assert(completed.length() == 1 && completed[0] == "chat:c-committed", "completed list matches")
-  debug_assert(aborted.length() == 1 && aborted[0] == "chat:c-uncommitted", "aborted list matches")
-  debug_assert(remaining == 0, "no remaining out files")
+  debug_assert(sent_activate && !sent_abort, "recovery activates the committed, and asks nothing of the other")
+  debug_assert(csh_found(found) == "completed chat:c-committed h-c", csh_found(found))
+  debug_assert(handoff_read_json(handoff_out_path(dir_a, "chat:c-uncommitted")).is_none(), "called off by the actor")
   db_a.close()
 }
 
@@ -692,19 +697,26 @@ test "cross_station_handoff_chat: another station's agent fetches a file of a ha
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
 }
 
+/// The chat that record `meta` names is staged as it says, in the store `db`.
+fn csh_chat_keep_staged(db : sql_db::Db, meta : base_codec::Json) -> Unit {
+  let kept = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    station_store::handed_in_keep(t, field(meta, "handoffId"), field(meta, "session"), station_store::HANDED_STAGED, record=meta)
+  })
+  debug_assert(kept.is_ok(), "kept as staged")
+}
+
 test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared deadline and backs off on busy verify" (w : World) {
   station_sys::set_world(w)
   let dir = csh_chat_dir("p2-sweep")
   let db = csh_chat_db(dir)
   let owner = csh_chat_owner(dir)
-  let _ = csh_chat_seed_native(db, dir, "chat:c-future", "ws-1", 1)
-  let _ = csh_chat_seed_native(db, dir, "chat:c-expired", "ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:c-future", "coming:ws-1", 1)
+  let _ = csh_chat_seed_native(db, dir, "chat:c-expired", "coming:ws-1", 1)
   // 1. Only future `prepared` session: sweep must re-arm `handoff_sweep_next_mono > 0L` (not leave it 0L!).
-  owner.failover.handoff_prepared.set("chat:c-future", true)
-  let _ = handoff_write_json(handoff_in_path(dir, "chat:c-future"), base_codec::json_obj([
-    ("kind", base_codec::json_str("chat")), ("session", base_codec::json_str("chat:c-future")),
+  owner.failover.handoff_prepared.set("chat:c-future", owner.mono_ms() + HANDOFF_PREPARED_TTL_MS)
+  csh_chat_keep_staged(db, base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-future")), ("session", base_codec::json_str("chat:c-future")),
     ("workspace", base_codec::json_str("ws-1")), ("state", base_codec::json_str("prepared")),
-    ("expiresAt", sql_db::int64_to_json(50000L)),
     ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a"))])),
   ]))
   owner.failover.handoff_sweep_next_mono = 0L
@@ -712,11 +724,10 @@ test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared de
   debug_assert(owner.failover.handoff_sweep_next_mono > 0L, "sweep must re-arm for future prepared session")
 
   // 2. Expired `prepared` session when pool unavailable (`handoff_submit_verify_prepared` returns false) -> backoff!
-  owner.failover.handoff_prepared.set("chat:c-expired", true)
-  let _ = handoff_write_json(handoff_in_path(dir, "chat:c-expired"), base_codec::json_obj([
-    ("kind", base_codec::json_str("chat")), ("session", base_codec::json_str("chat:c-expired")),
+  owner.failover.handoff_prepared.set("chat:c-expired", owner.mono_ms())
+  csh_chat_keep_staged(db, base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-expired")), ("session", base_codec::json_str("chat:c-expired")),
     ("workspace", base_codec::json_str("ws-1")), ("state", base_codec::json_str("prepared")),
-    ("expiresAt", sql_db::int64_to_json(5000L)),
     ("origin", base_codec::json_obj([("station", base_codec::json_str("station-a"))])),
   ]))
   owner.failover.handoff_sweep_next_mono = 0L
@@ -726,7 +737,7 @@ test "cross_station_handoff_chat: Phase 1 P2 sweep re-arms to future prepared de
   db.close()
 }
 
-test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commit, and chat.rows refreshes expiresAt" (w : World) {
+test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commit, and what each page brings is good for its whole time again" (w : World) {
   station_sys::set_world(w)
   let dir_a = csh_chat_dir("r1-p0-a")
   let dir_b = csh_chat_dir("r1-p0-b")
@@ -744,7 +755,7 @@ test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commi
     ("session", base_codec::json_str(key)), ("workspace", base_codec::json_str("ws-1")),
     ("to", base_codec::json_str("station-b")), ("state", base_codec::json_str("staging")),
   ]))
-  let st_pend = match handoff_handle_chat_status(db_a, dir_a, "ws-1", "station-b", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("handoffId", base_codec::json_str("hid-p0-1"))]), 10000L) {
+  let st_pend = match handoff_handle_chat_status(db_a, dir_a, "station-b", base_codec::json_obj([("session", base_codec::json_str(key)), ("handoffId", base_codec::json_str("hid-p0-1"))]), 10000L) {
     Ok(j) => field(j, "status")
     Err(e) => panic(e)
   }
@@ -752,7 +763,7 @@ test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commi
   // 2. When no active staging exists -> `chat.status` writes `abandoned-*.json` and returns `"not_committed"`,
   //    and subsequent `handoff_chat_commit_source_db` MUST reject with `"handoff was already abandoned"`.
   let _ = station_sys::unlink(handoff_out_path(dir_a, key))
-  let st_ab = match handoff_handle_chat_status(db_a, dir_a, "ws-1", "station-b", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("handoffId", base_codec::json_str("hid-p0-1"))]), 11000L) {
+  let st_ab = match handoff_handle_chat_status(db_a, dir_a, "station-b", base_codec::json_obj([("session", base_codec::json_str(key)), ("handoffId", base_codec::json_str("hid-p0-1"))]), 11000L) {
     Ok(j) => field(j, "status")
     Err(e) => panic(e)
   }
@@ -761,7 +772,7 @@ test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commi
     Err(e) => debug_assert(e.contains("abandoned"), "commit after abandoned must fail with abandoned: " + e)
     Ok(_) => panic("commit must be refused after abandoned")
   }
-  // 3. `handoff_handle_chat_rows` refreshes `expiresAt` on B.
+  // 3. `handoff_handle_chat_rows` gives what is staged on B its whole time anew.
   let cloud_b = base_codec::json_obj([("station", base_codec::json_str("station-b")), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
   let prep = base_codec::json_obj([
     ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-ttl")),
@@ -777,12 +788,11 @@ test "cross_station_handoff_chat: R1 P0-1 pending status, abandoned blocks commi
     ("session", base_codec::json_str(key)), ("page", base_codec::json_str("p-1")),
     ("tables", base_codec::json_arr([base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([]))])])),
   ])
+  owner_b.failover.handoff_prepared.set(key, owner_b.mono_ms())
+  debug_assert(handoff_lease_over(owner_b, key), "its time is over")
+  let asked = owner_b.mono_ms()
   debug_assert(handoff_handle_chat_rows(db_b, owner_b, dir_b, "station-a", "ws-1", rows_req, 50000L).is_ok(), "rows ok")
-  let exp_after = match handoff_read_json(handoff_in_path(dir_b, key)) {
-    Some(m) => handoff_json_i64(m, "expiresAt", 0L)
-    None => 0L
-  }
-  debug_assert(exp_after == 50000L + HANDOFF_PREPARED_TTL_MS, "chat.rows must refresh expiresAt")
+  debug_assert(owner_b.failover.handoff_prepared.get(key).unwrap_or(0L) >= asked + HANDOFF_PREPARED_TTL_MS, "chat.rows must give it its whole time anew")
   db_a.close()
   db_b.close()
 }
@@ -810,8 +820,8 @@ test "cross_station_handoff_chat: R1 P1-1 late activate preserves B->C handed_ov
   let _ = db_b.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','m1','person','lin@example.com','hi',1001)", [sql_db::int64_to_json(tid_b)])
   let _ = db_b.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,2,'message','m2','agent','agent','reply',1002)", [sql_db::int64_to_json(tid_b)])
   // Simulate B self-activating (`state: "active"`, `activatedByOrigin: false`), telling moved_notes, then re-handing to C (`handed_over`).
-  let meta0 = match handoff_read_json(handoff_in_path(dir_b, key)) { Some(m) => m; None => panic("missing meta") }
-  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta0, [], []).is_ok(), "self-activate db ok")
+  let meta0 = match handoff_staged_chat(db_b, key) { Ok(Some(m)) => m; _ => panic("missing meta") }
+  debug_assert(handoff_chat_activate_db(db_b, key, tid_b, "ws-1", meta0, base_codec::json_null()).is_ok(), "self-activate db ok")
   // The home workspace is said by its id, as every session made here says it: a NULL one matched none of theirs.
   let ws_typed = match db_b.first("SELECT typeof(ws) AS t, ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "t") + ":" + text_column(r, "ws"); _ => "" }
   debug_assert(ws_typed == "text:ws-1", "activated into the home workspace by its id, got " + ws_typed)
@@ -819,7 +829,6 @@ test "cross_station_handoff_chat: R1 P1-1 late activate preserves B->C handed_ov
   let del_cnt = match db_b.first("SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [base_codec::json_str(key)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
   debug_assert(del_cnt == 0L, "P2-1: answered person message must not be replayed")
   let _ = db_b.run("UPDATE moved_notes SET told_at=20000 WHERE session=?1", [base_codec::json_str(key)])
-  let _ = handoff_write_json(handoff_in_path(dir_b, key), with_key(meta0, "state", base_codec::json_str("active")))
   let _ = db_b.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES(?1,'station-c','ws-1',?2,77,25000)", [base_codec::json_str(key), sql_db::int64_to_json(tid_b)])
   let _ = db_b.run("UPDATE sessions SET ws='handed:ws-1' WHERE key=?1", [base_codec::json_str(key)])
   // Late activate from A must NOT delete B->C `handed_over`, must NOT reset `moved_notes.told_at`, and must return `woke: false`.
@@ -952,7 +961,7 @@ test "p4c: handoff_chat_cleanup_prepared uses indexed letter_deliveries, pins, a
   let owner = csh_chat_owner(dir)
   let key_a = "chat:c-p4c-a"
   let key_b = "chat:c-p4c-b"
-  let tid_a = csh_chat_seed_native(db, dir, key_a, "ws-1", 2)
+  let tid_a = csh_chat_seed_native(db, dir, key_a, "coming:ws-1", 2)
   let tid_b = csh_chat_seed_native(db, dir, key_b, "ws-1", 1)
   let seed = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     // >= 512 rows in letter_deliveries, pins, reads, hidden_chats, shown_chats, muted_chats, thread_mentions, kept_chats, dismissed.
@@ -998,11 +1007,13 @@ test "p4c: handoff_chat_cleanup_prepared uses indexed letter_deliveries, pins, a
   }))
   let meta = base_codec::json_obj([
     ("handoffId", base_codec::json_str("hid-p4c-1")),
+    ("session", base_codec::json_str(key_a)),
     ("workspace", base_codec::json_str("ws-1")),
     ("thread", sql_db::int64_to_json(tid_a)),
     ("wasHanded", base_codec::json_bool(false)),
   ])
-  handoff_chat_cleanup_prepared(db, owner, dir, key_a, meta)
+  csh_chat_keep_staged(db, meta)
+  debug_assert(handoff_chat_cleanup_prepared(db, owner, dir, key_a, meta), "let go of")
   db.set_query_observer(None)
   debug_assert(bad_sqls.length() == 0, "handoff cleanup must never run full-table-scan DELETE: " + bad_sqls.join("; "))
 

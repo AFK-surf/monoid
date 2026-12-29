@@ -542,7 +542,8 @@ fn connect_post_commit_in_tx(
         }
         let letter_atts = match posted_attachments { Some(a) => base_codec::json_str(a); None => base_codec::json_null() }
         let letter_tid_j = sql_db::int64_to_json(letter_tid)
-        let in_n = append_letter(
+        let told = out_letter_rows.unwrap_or([])
+        let _ = append_letter(
           t,
           letter_tid_j,
           job.session,
@@ -553,8 +554,8 @@ fn connect_post_commit_in_tx(
           attachments=letter_atts,
           link=from_link,
           ts=posted_ts,
+          told~,
         )?
-        match out_letter_rows { Some(rows) => letter_change_in_tx(t, letter_tid_j, in_n, rows)?; None => () }
         match sender_home {
           Some(sr) => {
             let their_title = if members.length() > 0 {
@@ -564,8 +565,7 @@ fn connect_post_commit_in_tx(
             }
             let own_tid_j = sql_db::row_val(sr, "id")
             let their_link = if members.length() > 0 { heads.link(t, their_title)? } else { "" }
-            let out_n = append_letter(t, own_tid_j, job.session, heads.went(text_column(sr, "surface"), their_title, their_link, job.text), "out", their_title, now, attachments=letter_atts, link=their_link, ts=posted_ts)?
-            match out_letter_rows { Some(rows) => letter_change_in_tx(t, own_tid_j, out_n, rows)?; None => () }
+            let _ = append_letter(t, own_tid_j, job.session, heads.went(text_column(sr, "surface"), their_title, their_link, job.text), "out", their_title, now, attachments=letter_atts, link=their_link, ts=posted_ts, told~)?
           }
           None => ()
         }

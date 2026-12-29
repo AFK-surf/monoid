@@ -239,7 +239,7 @@ test "s3_wave10a_same_gen: verified_packs retained on transient errors and evict
       let ev_client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
       let ev_cat = live_ok(Catalog::open(ev_client, "w1", ORIGIN, Some(live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target))))))
       let ev_view = live_ok(LiveView::new(ev_client, "w1", ORIGIN, ev_cat))
-      let ev_snap = LiveSnapshot::{ cat: ev_cat, view: ev_view, mod_seq: 0, level: S3Level::{ ..rig.level, client: ev_client }, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(ev_cat) } }
+      let ev_snap = LiveSnapshot::{ cat: ev_cat, view: ev_view, mod_seq: 0, level: S3Level::{ ..rig.level, client: ev_client }, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(ev_cat) }, open_plan: None }
       let ask_hs = if err_mode == "missing_entry" { [h_other] } else { [h_miss] }
       let ev_res = live_verify_pack_cached(ev_snap, loc0, ask_hs, LiveInvState::new(), Some(vp_ev), sw, fn() { 300L })
       let ev_err = match ev_res { Err(e) => e; Ok(_) => panic(err_mode + " must return Err") }

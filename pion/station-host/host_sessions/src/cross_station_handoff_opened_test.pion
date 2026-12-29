@@ -3,6 +3,7 @@
 // on the station it left (L == A), the one it came to (L == B), a third (L -> A -> B) or after more hops (L -> A -> B -> C).
 import "base_codec"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 let CSO_ORIGIN : String = "https://still.fail"
@@ -47,6 +48,7 @@ fn cso_describe(opened : Bool) -> base_codec::Json {
     ("sessionHandoff", base_codec::json_bool(true)),
     ("sessionChatHandoff", base_codec::json_bool(true)),
     (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(opened)),
+    (HANDOFF_CHAT_NAMED_FLAG, base_codec::json_bool(true)),
     ("threadMentions", base_codec::json_bool(true)),
     ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
       base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true)), ("maxSessions", base_codec::json_int(4)), ("activeSessions", base_codec::json_int(0))]),
@@ -255,8 +257,9 @@ test "handoff opened: L -> A -> B and L -> A -> B -> C, the opener's station hea
     Some((ps, link, _)) => debug_assert(ps == "station-l" && link == cso_link("station-c", key), "C keeps L as its leader at C's link")
     None => panic("C lost the opener's row")
   }
-  // With no chain kept (its file gone, or a move's), C still says A (began on) and B (came from).
+  // With no chain kept (its record gone, or a move's), C still says A (began on) and B (came from).
   let _ = station_sys::unlink(handoff_in_path(dir_c, key))
+  jno_must_run(db_c, "DELETE FROM handed_in", [])
   debug_assert(opener_came_from(db_c, dir_c, "station-c", key) == ["station-a", "station-b"], "C began on A and came from B")
   let cloud_l = cso_cloud("station-l")
   // Another row of the same chat (one handed elsewhere before) does not hide the one naming A.
@@ -301,9 +304,9 @@ test "handoff opened: L == B, the chat comes to its opener's station and its ope
   // Staged, not yet B's: its row naming A stays, so A's notices are still taken.
   debug_assert(cso_row(db_b, "station-a", key).is_some(), "B keeps its row naming A while staged")
   // A staging given up leaves B as it was.
-  match handoff_read_json(handoff_in_path(dir_b, key)) {
-    Some(meta) => handoff_chat_cleanup_prepared(db_b, csh_chat_owner(dir_b), dir_b, key, meta)
-    None => panic("no staging meta")
+  match handoff_staged_chat(db_b, key) {
+    Ok(Some(meta)) => debug_assert(handoff_chat_cleanup_prepared(db_b, csh_chat_owner(dir_b), dir_b, key, meta), "let go of")
+    _ => panic("no staging meta")
   }
   debug_assert(cso_row(db_b, "", key).is_none(), "abort takes the staged row out")
   debug_assert(cso_row(db_b, "station-a", key).is_some(), "abort keeps B's row naming A")
@@ -419,12 +422,12 @@ fn cso_count(db : sql_db::Db, sql : String) -> Int64 {
   match db.first(sql, []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
 }
 
-/// The target's sessions, threads and opened_chats rows, and whether it kept a staging of `key` or `hid` on disk.
+/// The target's sessions, threads and opened_chats rows, and whether it kept a staging of `key` or anything of `hid`.
 fn cso_target_state(db : sql_db::Db, dir : String, key : String, hid : String) -> (Int64, Int64, Int64, Bool) {
   (
     cso_count(db, "SELECT COUNT(*) AS c FROM sessions"), cso_count(db, "SELECT COUNT(*) AS c FROM threads"),
     cso_count(db, "SELECT COUNT(*) AS c FROM opened_chats"),
-    handoff_read_json(handoff_in_path(dir, key)) is Some(_) || handoff_read_json(handoff_id_path(dir, hid)) is Some(_),
+    !(handoff_staged_record(db, dir, key) is Ok(None)) || !(station_store::handed_in(db, hid) is Ok(None)),
   )
 }
 

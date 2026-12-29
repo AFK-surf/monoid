@@ -508,6 +508,7 @@ fn live_commit_pass(
     }
     let mut prev_set : Map[String, Bool] = Map::new()
     if contended {
+      if allow_contended_retry { return Ok(if round_swept { Retry(true) } else { RetryKeepPacks }) }
       seg_kind = 0
       let rr = live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats, allow_contended_retry=allow_contended_retry)
       t_seg = live_cs_lap(commit_stats, 0, t_seg); seg_kind = -1

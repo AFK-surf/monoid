@@ -9,9 +9,7 @@ import "host_runtime"
 import "host_upkeep"
 import "host_vault"
 
-// MCP calls of the agents' door that block (an answer another actor gives later, a station looked up, a grant's
-// command) are done here, off the sessions actor, by a fixed set of threads. Past what a pool holds a call is
-// refused at once, never queued without end and never a thread of its own.
+// Blocking agent MCP calls run on fixed worker threads off the sessions actor; excess calls are refused immediately.
 
 // workspace_limit, skill_read: the station named looked up first.
 struct StationTool {
@@ -536,9 +534,7 @@ fn WaitPool::idle_ms(self : WaitPool) -> Int64 {
   self.lazy.with_lock(fn(st) { st.idle_exit_ms })
 }
 
-// Arms capacity-release wakeup after deferring work, then re-checks `has_room()`: if a worker freed a slot in the
-// window between `submit` failing and arming `wake_on_free`, immediately wakes the actor so no wakeup is ever lost.
-// Returns true if an immediate wakeup was triggered because room became available.
+// Arms capacity-release wakeup and re-checks `has_room()` so no wakeup is lost between `submit` and arming.
 fn WaitPool::arm_wake_on_free(self : WaitPool) -> Bool {
   self.wake_on_free.with_lock(fn(f) { f.armed = true })
   if self.has_room() {
@@ -578,6 +574,8 @@ fn WaitPool::run_worker(
   devices : Option[host_devices::DevicesService],
   lazy_exit : Bool,
   idle_exit_ms : Int64,
+  search_now_ms~ : () -> Int64 = host_shim::now_ms,
+  search_idle_ms~ : Int64 = host_upkeep::SEARCH_READ_CONN_IDLE_CLOSE_MS,
 ) -> Unit {
   let queue = self.queue
   let held = self.held
@@ -596,8 +594,8 @@ fn WaitPool::run_worker(
   let inbox = move queue
   // (this thread's own compiled schedule plugins: a compiled module never leaves the thread that made it)
   let sched_cache = host_plugins::CompiledSchedCache::new()
-  // (this thread's own 16 MiB search read connection: closed on idle timeout or worker exit)
-  let search_conn = host_upkeep::SearchReadConn::new(opened=fn(d : sql_db::Db) -> Bool { index_stop_hold(reads, d) })
+  // (this thread's own 16 MiB search read connection: closed when idle past `search_idle_ms`, on timeout, or on exit)
+  let search_conn = host_upkeep::SearchReadConn::new(opened=fn(d : sql_db::Db) -> Bool { index_stop_hold(reads, d) }, now_ms=search_now_ms)
   while true {
     let next_job = match inbox.recv_timeout(idle_exit_ms) {
       Ok(v) => v
@@ -785,6 +783,7 @@ fn WaitPool::run_worker(
       Some(RemoteJobsEnds(job)) => job.run()
       Some(AccountLeaseFetch(job)) => job.run(w)
     } })
+    let _ = search_conn.close_if_idle(idle_ms=search_idle_ms)
     lazy.with_lock(fn(st) { st.in_flight = st.in_flight - 1 })
     let _ = held.fetch_add(-1)
     if take_wake_flag(wake_on_free) { wake() }

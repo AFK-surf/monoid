@@ -247,6 +247,9 @@ struct CloudArchive {
   mut thread : String
   /// Images stored encoded anew, as stations before did (`cas_pack`): set by tests of reading those.
   mut recode : Bool
+  /// Cancel-aware backoff sleep for idempotent S3 retries outside catalog write locks (`worker_archive` wires
+  /// `s3_pace_sleep`). `None` (default in unit tests) keeps `retry_max=0` to avoid 0ms spin-retry loops.
+  mut retry_sleep : Option[(Int) -> Bool]
 }
 
 fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVER_MOST) -> CloudArchive {
@@ -273,6 +276,7 @@ fn CloudArchive::new(cfg : CloudArchiveConfig, recover_most : Int = CLOUD_RECOVE
     threads: None,
     thread: "",
     recode: false,
+    retry_sleep: None,
   }
 }
 
@@ -320,7 +324,19 @@ fn CloudArchive::client_of(self : CloudArchive, t : station_replica::NormalizedS
     }
     None => ()
   }
-  let c = station_replica::S3Client::new(t,self.cfg.now,self.cfg.send,pace=(self.cfg.pace)(),abort_send=self.cfg.abort_send,retry_max=0,can_retry=Some(fn() -> Bool { catalog_write_locks_held() == 0 }))
+  let stopping = self.stopping
+  let cfg_is_stopping = self.cfg.is_stopping
+  let retry_max = if self.retry_sleep.is_some() { station_replica::S3_IDEMPOTENT_RETRIES } else { 0 }
+  let c = station_replica::S3Client::new(
+    t,
+    self.cfg.now,
+    self.cfg.send,
+    pace=(self.cfg.pace)(),
+    abort_send=self.cfg.abort_send,
+    retry_max=retry_max,
+    retry_sleep=self.retry_sleep,
+    can_retry=Some(fn() -> Bool { catalog_write_locks_held() == 0 && stopping.load() == 0 && !cfg_is_stopping() }),
+  )
   self.clients.set(t.id,c)
   c
 }

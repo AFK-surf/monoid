@@ -198,19 +198,19 @@ test "r2 p1-3: finalize trigger error keeps out file and returns 202; target ref
   js_must(text_column(js_row(db, "j_trig"), "state") == "running" && int_column(js_row(db, "j_trig"), "next_run_at") == t0 + 3600000L, "source schedule rolled back")
 
   // Recovery path also retains out-*.json on Err and succeeds once trigger is removed.
-  let rec_ret = handoff_recover_chat_out_record(
-    dir,
-    out_f,
-    out_rec,
-    fn(_k : String, _to : String) -> Result[Bool, String] { Ok(true) },
+  let found = csh_recover(
+    db,
+    owner,
+    fn(_ws : String, _cid : String, _ch : String, _tts : String) -> Result[String, String] { Err("a chat has no route") },
+    fn(_ws : String, _cid : String, _ch : String, _tts : String, _to : String, _was : String) -> Result[Unit, String] { Err("a chat has no route") },
     fn(_ws : String, _to : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     },
   )
-  js_must(rec_ret == 1 && handoff_read_json(out_f).is_some(), "recovery keeps out-*.json until actor finalize commits")
+  js_must(csh_found(found) == "completed " + key + " h-err" && handoff_read_json(out_f).is_some(), "recovery keeps out-*.json until actor finalize commits")
   remoting.notices.look = false
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([key]), ImmArray::from_array([]), 0, remoting=Some(remoting))
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([(key, "h-err")]), ImmArray::from_array([]), 0, remoting=Some(remoting))
   })
   js_must(!remoting.notices.look, "actor recovery failure must not emit moved event")
   js_must(handoff_read_json(out_f).is_some(), "actor recovery failure retains out-*.json")
@@ -219,7 +219,7 @@ test "r2 p1-3: finalize trigger error keeps out file and returns 202; target ref
 
   occ_run(db, "DROP TRIGGER trig_abort_outcome")
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([key]), ImmArray::from_array([]), 0, remoting=Some(remoting))
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([(key, "h-err")]), ImmArray::from_array([]), 0, remoting=Some(remoting))
   })
   js_must(handoff_read_json(out_f).is_none(), "actor recovery unlinks out-*.json after commit")
   js_must(!owner.failover.handoff_in_flight.contains(key), "in_flight cleared after recovery commit")
@@ -235,14 +235,18 @@ test "r2 p1-3: finalize trigger error keeps out file and returns 202; target ref
     jsz_seed_session(db, pair.0, pair.1, archived_at=pair.2)
     jsz_seed_handed(db, pair.0, "station-a", "ws-1")
     jsz_seed_sched(db, "jt_" + pair.0, pair.0, spec, None)
-    match handoff_chat_activate_db(db, pair.0, tid, "ws-1", meta, [], [], now_ms=t0 + 100L) {
+    let staged = with_key(with_key(meta, "session", base_codec::json_str(pair.0)), "handoffId", base_codec::json_str("h-" + pair.0))
+    csh_chat_keep_staged(db, staged)
+    match handoff_chat_activate_db(db, pair.0, tid, "ws-1", staged, base_codec::json_null(), now_ms=t0 + 100L) {
       Ok(_) => panic("target activate must refuse non-live session " + pair.0)
       Err(_) => ()
     }
     js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM handed_over WHERE session = '" + pair.0 + "'") == 1L, pair.0 + " handed_over untouched")
     js_must(sql_db::row_val(js_row(db, "jt_" + pair.0), "next_run_at") is Null, pair.0 + " schedule not resumed")
   }
-  match handoff_chat_activate_db(db, "t-missing", tid, "ws-1", meta, [], [], now_ms=t0 + 100L) {
+  let missing = with_key(with_key(meta, "session", base_codec::json_str("t-missing")), "handoffId", base_codec::json_str("h-t-missing"))
+  csh_chat_keep_staged(db, missing)
+  match handoff_chat_activate_db(db, "t-missing", tid, "ws-1", missing, base_codec::json_null(), now_ms=t0 + 100L) {
     Ok(_) => panic("target activate must refuse missing session")
     Err(_) => ()
   }
@@ -268,11 +272,12 @@ test "r2 p1-4: expired unfired once exits on return and frees the 20-job quota" 
   jsz_seed_sched(db, "j_once_exp", key, job_runs::schedule_json(once_exp), None)
   js_must(da_ok(chat_jobs_full(db, key), "full before"), "20 jobs fills quota")
   let meta = base_codec::json_obj([
-    ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-q")),
+    ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-q")), ("session", base_codec::json_str(key)),
     ("workspace", base_codec::json_str("ws-1")), ("thread", sql_db::int64_to_json(tid)),
     ("state", base_codec::json_str("prepared")), ("note", base_codec::json_str("")), ("reason", base_codec::json_str("manual")),
   ])
-  let (cleared, changed) = match handoff_chat_activate_db(db, key, tid, "ws-1", meta, [], [], now_ms=t0 + 1000L, w_opt=Some(w)) {
+  csh_chat_keep_staged(db, meta)
+  let (cleared, changed) = match handoff_chat_activate_db(db, key, tid, "ws-1", meta, base_codec::json_null(), now_ms=t0 + 1000L, w_opt=Some(w)) {
     Ok(v) => v
     Err(e) => panic(e)
   }

@@ -1609,6 +1609,7 @@ jobs:
             /cloud/src/i18n.ts
             /cloud/src/install*.ts
             /cloud/src/release-names.ts
+            /cloud/test/install-windows.test.ts
             /package.json
             /pion/rules/js/
             /pion/station-host/tests/e2e/member-door.ts
@@ -1758,6 +1759,9 @@ jobs:
       - name: Agents' runners and jobs' command on Windows on ARM64
         if: needs.plan.outputs.station_win_arm64_tests == 'true'
         run: cd station && node ../scripts/native.ts run runner pion-reader cli -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/job-cli.test.ts
+      - name: Installer real-binary WAL and zero-Node upgrade on Windows on ARM64
+        if: needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true'
+        run: STILLFAIL_TEST_PION_BIN="$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-station-pion.exe")" STILLFAIL_TEST_PION_ARCH=arm64 node --test --test-name-pattern='TurnsRun reads active WAL|zero-Node Windows real-PE' cloud/test/install-windows.test.ts
 
   # And the installer's PowerShell there: the machine it takes, its fallback to x64's release, the programs it keeps.
   station-win-arm64-installer:

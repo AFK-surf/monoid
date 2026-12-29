@@ -278,8 +278,12 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
   let lang = cx.lang
   match memo {
     Some(m) => {
-      hf_prefetch_memo_deps(m, cx, md_preload, prefetch_chat_titles)
-      match m.take_page(held, from, cx, log) { Some(page) => return page; None => () }
+      let sig = history_signature(cx)
+      let sig_same = base_codec::json_eq(sig, m.signature)
+      if sig_same {
+        hf_prefetch_memo_deps(m, md_preload, prefetch_chat_titles)
+      }
+      match m.take_page(held, from, cx, log, sig, sig_same) { Some(page) => return page; None => () }
     }
     None => ()
   }

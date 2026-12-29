@@ -18,7 +18,6 @@ fn lr_station(tag : String, id : String) -> LrStation {
   csh_write_config(dir, true)
   let db = csh_chat_db(dir)
   csh_chat_seed_profile_ok(db)
-  let _ = db.exec("CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session)); CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;")
   LrStation::{ id, dir, db, owner: csh_chat_owner(dir) }
 }
 
@@ -55,13 +54,14 @@ fn lr_stage(w : World, from : LrStation, to : LrStation, now : Int64, old~ : Boo
 }
 
 /// Asks the stations of `among`, the first first, to take the chat of `from`; a person asks one alone. `resume`: and to go on
-/// there with what was said last, if nobody answered it.
-fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, old~ : Bool = false, reason~ : String = "manual", resume~ : Bool = false) -> NativeChatHandoffOutcome {
+/// there with what was said last, if nobody answered it. `refused`: and told who refused it (`refused_carry`). `before`: the
+/// station that knows no move by its name yet.
+fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, old~ : Bool = false, reason~ : String = "manual", resume~ : Bool = false, refused~ : String = "", before~ : String = "") -> NativeChatHandoffOutcome {
   let tid = match from.db.first("SELECT id FROM threads WHERE home=?1", [base_codec::json_str(LR_KEY)]) { Ok(Some(r)) => int_column(r, "id"); _ => panic("no thread") }
   let cands : Array[(String, String)] = []
   for s in among { cands.push((s.id, s.id)) }
   let made = csh_chat_make_job(from.dir, from.db, LR_KEY, tid, cands, now)
-  let job = NativeChatHandoffJob::{ ..made, here: from.id, here_name: from.id, reason, explicit_to: if reason == "manual" { among[0].id } else { "" }, resume_unanswered: resume }
+  let job = NativeChatHandoffJob::{ ..made, here: from.id, here_name: from.id, reason, explicit_to: if reason == "manual" { among[0].id } else { "" }, resume_unanswered: resume, refused }
   execute_native_chat_handoff_with(job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
     let mut to = among[0]
     for s in among { if s.id == dest { to = s } }
@@ -69,7 +69,8 @@ fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, ol
     let m = field(req, "method")
     if m == CONNECT_DESCRIBE_METHOD {
       return Ok(base_codec::json_obj([
-        ("sessionHandoff", base_codec::json_bool(true)), ("sessionChatHandoff", base_codec::json_bool(true)), (HANDOFF_CHAT_LETTERS_FLAG, base_codec::json_bool(true)),
+        ("sessionHandoff", base_codec::json_bool(true)), ("sessionChatHandoff", base_codec::json_bool(true)), (HANDOFF_CHAT_LETTERS_FLAG, base_codec::json_bool(true)), (REFUSED_FLAG, base_codec::json_bool(true)),
+        (HANDOFF_CHAT_NAMED_FLAG, base_codec::json_bool(to.id != before)),
         ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
           base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true))]),
         ]))])),
@@ -80,6 +81,7 @@ fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, ol
       return handoff_handle_chat_prepare(Some(w), to.db, to.owner, to.dir, cloud, to.id, to.id, from.id, "ws-1", req, now)
     }
     if m == HANDOFF_CHAT_ROWS { return handoff_handle_chat_rows(to.db, to.owner, to.dir, from.id, "ws-1", req, now) }
+    if m == HANDOFF_ABORT { return handoff_handle_abort(to.db, to.owner, to.dir, from.id, "ws-1", req) }
     Err("unexpected " + m)
   })
 }

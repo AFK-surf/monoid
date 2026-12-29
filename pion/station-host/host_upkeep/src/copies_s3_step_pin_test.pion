@@ -156,6 +156,7 @@ test "4 consecutive stepped yields keep one pin scope with zero gap and unpin on
   let handle = rw3_make_handle(rig.root)
   let s3 = handle.s3
   let state = s3_keeping_new(s3.retry_gate, "w1", target, "id-w9f-4x", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  state.committed_since_boot = true // Steady-state post-boot stepped pin retention across 4 yields.
   let slot = "w1\n" + target.id
   let raw_send = rig.bucket.send(target.bucket)
   let _ = live_ok(Catalog::open(station_replica::S3Client::new(target, fn() { 1700000000000L }, raw_send), "w1", ORIGIN, Some(live_ok(catalog_access(rig.db, target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(target))))))
@@ -325,10 +326,12 @@ test "S3Backup::run releases retained stepped pins on slot removal, config chang
     let rig = W8hRig::new("w9f-run-" + mode)
     let srcs : Map[String, String] = Map::new()
     let c1 = wsp_make_chunk(rig.root, "w9f-run-c1-" + mode, srcs)
-    let b0 = rig.write_batch(1L, 1L, "rn-b0-" + mode, 128)
-    let b1 = rig.write_batch(2L, 2L, "rn-b1-" + mode, 128)
-    let h0 = station_replica::Head::{ ..test_head(1L, [b0, b1], Map::new()), transcript_files: Some(wsp_tf([c1])) }
-    let h1 = station_replica::Head::{ ..test_head(2L, [b0, b1], Map::new()), transcript_files: Some(wsp_tf([c1])) }
+    let b_seed = rig.write_batch(1L, 1L, "rn-seed-" + mode, 128)
+    let b0 = rig.write_batch(2L, 2L, "rn-b0-" + mode, 128)
+    let b1 = rig.write_batch(3L, 3L, "rn-b1-" + mode, 128)
+    let h_seed = station_replica::Head::{ ..test_head(1L, [b_seed], Map::new()), transcript_files: None }
+    let h0 = station_replica::Head::{ ..test_head(2L, [b_seed, b0, b1], Map::new()), transcript_files: Some(wsp_tf([c1])) }
+    let h1 = station_replica::Head::{ ..test_head(3L, [b_seed, b0, b1], Map::new()), transcript_files: Some(wsp_tf([c1])) }
     let lfd = tcp_listen(w, "127.0.0.1", 0)
     debug_assert(lfd >= 0, "listen tcp")
     let port = tcp_local_port(w, lfd)
@@ -375,6 +378,7 @@ test "S3Backup::run releases retained stepped pins on slot removal, config chang
     let h1_raw = base_codec::json_stringify(station_replica::head_to_json(h1))
     let stamps_raw = base_codec::json_stringify(stamps)
     let stop_srv = AtomicInt::new(0)
+    let seeded = AtomicInt::new(0)
     let pushed = AtomicInt::new(0)
     let unpin_seen : Channel[String] = Channel::new(4)
     let unpin_snapshot : Channel[String] = Channel::new(4)
@@ -433,7 +437,7 @@ test "S3Backup::run releases retained stepped pins on slot removal, config chang
           let headers : Map[String, String] = Map::new()
           for pair in req.1 { headers.set(pair.0, pair.1) }
           let clean = ca_unquote(target_path.split("?")[0])
-          if method == "PUT" && clean.contains("/objects/log/") && pushed.fetch_add(1) == 0 {
+          if seeded.load() == 1 && method == "PUT" && clean.contains("/objects/log/") && pushed.fetch_add(1) == 0 {
             if mode == "remove_slot" {
               debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg_empty_raw.to_bytes()), "write empty config")
             } else if mode == "config_change" {
@@ -452,6 +456,14 @@ test "S3Backup::run releases retained stepped pins on slot removal, config chang
       spawn(s, fn() -> Unit {
         s3.run(w, root, root, exports, fn(_) {}, traces=Some(trace_ch), step_ms=0L, step_staged=16777216L)
       })
+      // Warm up past cold-start first commit so h0 exercises steady-state stepped pin release.
+      s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h_seed))]), urgent=true, stamps=stamps)
+      match trace_ch.recv_timeout(5000L) {
+        Ok(Some(_)) => ()
+        _ => panic(mode + ": timed out waiting for warm-up commit trace")
+      }
+      head_puts.store(0)
+      seeded.store(1)
       s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h0))]), urgent=true, stamps=stamps)
       if is_close {
         match pin_seen.recv_timeout(5000L) {

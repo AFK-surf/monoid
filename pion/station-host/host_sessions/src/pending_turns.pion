@@ -475,7 +475,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       }
       match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
     }
-    None => ()
+    None => if first && !run.compact { moved_note_taken(db, key, run.prompt, at) }
   }
   let _ = owner.read_back.remove(key)
   Ok(())
@@ -1231,12 +1231,7 @@ fn deliver_pending_with(
     if let Some(r) = running {
       for b in r.queue.written { if b.pending.moved { sent_moved = true } }
     }
-    let moved = if sent_moved { "" } else {
-      let here = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
-      // (and what it left where it was: moved_rooms.pion)
-      let left = station_store::say_left_files(db, key, now_ms).unwrap_or("")
-      if here == "" || left == "" { here + left } else { here + "\n" + left }
-    }
+    let moved = if sent_moved { "" } else { untold_of_move(db, key, now_ms) }
     let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
     let prompt = user_line(notes_prefix + tags_prefix + moved_prefix + after_moved)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest, deferred_marks: batch.deferred_marks }

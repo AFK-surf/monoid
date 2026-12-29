@@ -61,6 +61,7 @@ fn ClientCore::set_chat_watch_sources(self : ClientCore, topic : protocol::Topic
   for key in old_keys {
     if old_st != st || !keys.contains(key) {
       self.transcript_room_opened(old_st, key, false)
+      self.transcript_unwatched_cleanup(old_st, key)
     }
   }
   if old_st.length() > 0 && old_st != st {

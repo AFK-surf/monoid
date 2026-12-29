@@ -77,7 +77,7 @@ fn w10c_make_snap(level : S3Level, open_cat : () -> Catalog) -> LiveSnapshot {
   let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
   LiveSnapshot::{
     cat: cat, view: view, mod_seq: catalog_mod_seq(level.client.target, "w1", ORIGIN),
-    level: level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(open_cat()) },
+    level: level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(open_cat()) }, open_plan: None,
   }
 }
 

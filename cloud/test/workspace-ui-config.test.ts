@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseUiConfig, uiConfigForRole, uiConfigOf, validateUiConfigPatch, viewTold, type AlikeView } from "../src/directory/types.ts";
+import { parseUiConfig, uiConfigForRole, uiConfigOf, validateOrgUiPatch, validateUiConfigPatch, viewTold, type AlikeView } from "../src/directory/types.ts";
+import { CLIENT_FEATURE_KEYS, ORG_MANAGED_FEATURES } from "../src/types.ts";
 import { harness } from "./harness.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
@@ -66,6 +67,14 @@ test("ui_config: chats_mine_only holds members only, never owners and admins", (
   assert.deepEqual(viewTold(off, on, true), {}, "a manager is told nothing of it turned on");
   assert.deepEqual(viewTold(on, off, true), {}, "nor of it turned off");
   assert.deepEqual(viewTold(on, { ...on, name: "V" } as AlikeView, true), { set: { name: "V" } });
+});
+
+test("ui_config: an org's workspace shows what runs and manages it to its owners and admins by default, and to no one once turned off", () => {
+  assert.equal(uiConfigForRole(null, true, true), null, "a manager sets up the first account and station with nothing opened before");
+  assert.deepEqual(uiConfigForRole(null, false, true), { chats_mine_only: true, hidden: CLIENT_FEATURE_KEYS.filter((k) => (ORG_MANAGED_FEATURES as readonly string[]).includes(k)) });
+  const { next } = validateOrgUiPatch({ features: { profiles: "off", stations: "managers" } }, null);
+  assert.deepEqual(next, { features: { profiles: "off" } }, "off is kept apart from the default");
+  assert.deepEqual(uiConfigForRole(next, true, true), { hidden: ["profiles"] });
 });
 
 test("ui_config: the operator turns a workspace's switch on and off; its members are told at once, other workspaces say nothing of it", async () => {

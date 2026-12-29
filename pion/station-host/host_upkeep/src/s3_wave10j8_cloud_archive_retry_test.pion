@@ -1,0 +1,333 @@
+// Wave 10J-8 regression tests:
+// `CloudArchive::client_of` (and `sink_of` for ByoS3) enables bounded idempotent retries
+// (`S3_IDEMPOTENT_RETRIES`) outside catalog write locks when `retry_sleep` is wired
+// (`worker_archive` wires `s3_pace_sleep`), aborts immediately on `stop` / cancellation,
+// keeps `retry_max=0` inside `with_catalog_write_lock`, and keeps `retry_max=0` when
+// `retry_sleep` is `None` (default in unit tests).
+
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn w10j8_resp(status : Int, body : String = "") -> Result[station_replica::S3HttpResponse, String] {
+  Ok(station_replica::S3HttpResponse::{ status: status, headers: Map::new(), body: body.to_bytes() })
+}
+
+fn w10j8_loopback_target(base : station_replica::NormalizedS3Target, port : Int) -> station_replica::NormalizedS3Target {
+  station_replica::NormalizedS3Target::{
+    ..base,
+    ws: "w1",
+    kind: "s3",
+    endpoint: "http://127.0.0.1:" + port.to_string(),
+    bucket: "kept",
+    prefix: "p",
+    force_path_style: true,
+  }
+}
+
+fn w10j8_stop_server(w : World, port : Int) -> Unit {
+  let _ = s3_send(
+    w,
+    host_runtime::CancelToken::new(),
+    "GET",
+    "http://127.0.0.1:" + port.to_string() + "/__w10j8_stop",
+    Map::new(),
+    Bytes::new(0),
+  )
+}
+
+test "w10j8: CloudArchive::client_of retries unlocked transient 503 and inherits in sink_of when retry_sleep is set" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let target = station_replica::NormalizedS3Target::{ ..rig.cloud().targets(true)[0], ws: "w1" }
+  let mut calls = 0
+  let mut fail_first = 0
+  let send_fn = fn(m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    calls += 1
+    if calls <= fail_first {
+      return w10j8_resp(503)
+    }
+    w10j8_resp(200, if m == "PUT" { "" } else { "ok" })
+  }
+
+  // Default (retry_sleep == None): stays retry_max=0 (no 0ms spin-retry loop).
+  let default_cloud = ca_archive(CloudArchiveConfig::{ ..rig.cloud().cfg, send: send_fn })
+  calls = 0
+  fail_first = 1
+  match default_cloud.client_of(target).object_request("GET", "p/k", Map::new(), Bytes::new(0)) {
+    Err(station_replica::S3ErrorKind::HttpError(503, _)) => ()
+    _ => panic("default CloudArchive must return 503 without retrying")
+  }
+  debug_assert(calls == 1, "default CloudArchive retry_sleep=None must execute once, got " + calls.to_string())
+
+  // With retry_sleep wired: retries transient 503 up to S3_IDEMPOTENT_RETRIES times with backoff.
+  let sleeps : Array[Int] = []
+  let retry_cloud = ca_archive(CloudArchiveConfig::{ ..rig.cloud().cfg, send: send_fn })
+  retry_cloud.retry_sleep = Some(fn(ms : Int) -> Bool {
+    sleeps.push(ms)
+    true
+  })
+
+  calls = 0
+  fail_first = 2
+  let get_res = retry_cloud.client_of(target).object_request("GET", "p/k", Map::new(), Bytes::new(0))
+  debug_assert(match get_res { Ok(b) => b.to_string() == "ok"; Err(_) => false }, "unlocked GET should recover after 2 transient 503s")
+  debug_assert(calls == 3, "unlocked GET expected 3 attempts, got " + calls.to_string())
+  debug_assert(sleeps.length() == 2 && sleeps[0] == 100 && sleeps[1] == 250, "unlocked GET backoff mismatch")
+
+  // Unconditional PUT (prewrite path) retries transient 503 and succeeds.
+  calls = 0
+  fail_first = 1
+  sleeps.clear()
+  let put_res = retry_cloud.client_of(target).object_request("PUT", "p/idx/leaf", Map::new(), "payload".to_bytes())
+  debug_assert(put_res.is_ok(), "unlocked PUT should recover after 1 transient 503")
+  debug_assert(calls == 2 && sleeps.length() == 1 && sleeps[0] == 100, "unlocked PUT retry mismatch")
+
+  // Exhausting retries stops at 1 + S3_IDEMPOTENT_RETRIES attempts.
+  calls = 0
+  fail_first = 10
+  sleeps.clear()
+  match retry_cloud.client_of(target).object_request("GET", "p/k", Map::new(), Bytes::new(0)) {
+    Err(station_replica::S3ErrorKind::HttpError(503, _)) => ()
+    _ => panic("exhausted GET must return 503")
+  }
+  debug_assert(calls == 1 + station_replica::S3_IDEMPOTENT_RETRIES, "expected 1 + S3_IDEMPOTENT_RETRIES attempts, got " + calls.to_string())
+  debug_assert(sleeps.length() == station_replica::S3_IDEMPOTENT_RETRIES && sleeps[2] == 600, "expected 3 backoff sleeps")
+
+  // sink_of(ByoS3) reuses client_of and inherits unlocked retry behavior.
+  let sink = match retry_cloud.sink_of(target) { Ok(s) => s; Err(e) => panic(e) }
+  calls = 0
+  fail_first = 1
+  sleeps.clear()
+  let sink_put = (sink.put_immutable)("p/obj", "abc".to_bytes())
+  debug_assert(sink_put.is_ok() && calls == 2 && sleeps.length() == 1, "sink_of put_immutable should retry 503 once")
+  calls = 0
+  fail_first = 1
+  sleeps.clear()
+  let sink_list = (sink.list_prefix)("p/", "", None)
+  debug_assert(sink_list.is_ok() && calls == 2 && sleeps.length() == 1, "sink_of list_prefix should retry 503 once")
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "w10j8: CloudArchive::client_of aborts retry immediately on stop or cancelled retry_sleep" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let target = station_replica::NormalizedS3Target::{ ..rig.cloud().targets(true)[0], ws: "w1" }
+  let mut calls = 0
+  let mut sleep_calls = 0
+
+  // 1. retry_sleep returning false (cancelled during backoff) aborts immediately with Cancelled.
+  let cancel_sleep_cloud = ca_archive(CloudArchiveConfig::{
+    ..rig.cloud().cfg,
+    send: fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      calls += 1
+      w10j8_resp(503)
+    },
+  })
+  cancel_sleep_cloud.retry_sleep = Some(fn(_ms : Int) -> Bool {
+    sleep_calls += 1
+    false
+  })
+  match cancel_sleep_cloud.client_of(target).object_request("GET", "p/k", Map::new(), Bytes::new(0)) {
+    Err(station_replica::S3ErrorKind::Cancelled) => ()
+    _ => panic("cancelled retry_sleep must return Cancelled")
+  }
+  debug_assert(calls == 1 && sleep_calls == 1, "cancelled retry_sleep must stop after 1 attempt")
+
+  // 2. archive.stop() causes can_retry() to return false (0 sleeps, 1 attempt).
+  calls = 0
+  sleep_calls = 0
+  let stopped_cloud = ca_archive(CloudArchiveConfig::{
+    ..rig.cloud().cfg,
+    send: fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      calls += 1
+      w10j8_resp(503)
+    },
+  })
+  stopped_cloud.retry_sleep = Some(fn(_ms : Int) -> Bool {
+    sleep_calls += 1
+    true
+  })
+  stopped_cloud.stop()
+  match stopped_cloud.client_of(target).object_request("GET", "p/k", Map::new(), Bytes::new(0)) {
+    Err(station_replica::S3ErrorKind::HttpError(503, _)) => ()
+    _ => panic("stopped archive must not retry 503")
+  }
+  debug_assert(calls == 1 && sleep_calls == 0, "stopped archive must skip retry_sleep entirely")
+
+  // 3. cfg.is_stopping flipping true during the request prevents entering retry_sleep.
+  calls = 0
+  sleep_calls = 0
+  let mut stopping = false
+  let flip_cloud = ca_archive(CloudArchiveConfig::{
+    ..rig.cloud().cfg,
+    is_stopping: fn() -> Bool { stopping },
+    send: fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      calls += 1
+      stopping = true
+      w10j8_resp(503)
+    },
+  })
+  flip_cloud.retry_sleep = Some(fn(_ms : Int) -> Bool {
+    sleep_calls += 1
+    true
+  })
+  match flip_cloud.client_of(target).object_request("GET", "p/k", Map::new(), Bytes::new(0)) {
+    Err(station_replica::S3ErrorKind::HttpError(503, _)) => ()
+    _ => panic("mid-request stop must not retry 503")
+  }
+  debug_assert(calls == 1 && sleep_calls == 0, "mid-request stop must skip retry_sleep entirely")
+
+  // 4. worker_archive retry_sleep interrupts promptly on cancel (both pre-cancelled and mid-backoff).
+  let stop = host_runtime::CancelToken::new()
+  let root = rig.root
+  let started : Channel[Unit] = Channel::new(1)
+  let done : Channel[(Bool, Int64)] = Channel::new(1)
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let archive = worker_archive(w, root, CA_ORIGIN, stop, fn(_ : String) -> Unit {}, false)
+      let rsleep = match archive.retry_sleep { Some(f) => f; None => { let _ = started.send(()); panic("worker_archive must wire retry_sleep") } }
+      let t0 = clock_monotonic_us() / 1000L
+      let _ = started.send(())
+      let ok = rsleep(600)
+      let elapsed = clock_monotonic_us() / 1000L - t0
+      let _ = done.send((ok, elapsed))
+    })
+    let _ = started.recv()
+    host_runtime::cancel(stop)
+  })
+  let (mid_ok, mid_elapsed_ms) = match done.recv() { Some(v) => v; None => panic("retry_sleep thread exited without reply") }
+  debug_assert(!mid_ok && mid_elapsed_ms < 300L, "worker_archive retry_sleep must interrupt on cancel, elapsed_ms=" + mid_elapsed_ms.to_string())
+  let archive_pre = worker_archive(w, root, CA_ORIGIN, stop, fn(_ : String) -> Unit {}, false)
+  let rsleep_pre = match archive_pre.retry_sleep { Some(f) => f; None => panic("worker_archive must wire retry_sleep") }
+  let t1 = clock_monotonic_us() / 1000L
+  let pre_ok = rsleep_pre(600)
+  let pre_elapsed_ms = clock_monotonic_us() / 1000L - t1
+  debug_assert(!pre_ok && pre_elapsed_ms < 50L, "pre-cancelled retry_sleep must return false immediately, elapsed_ms=" + pre_elapsed_ms.to_string())
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "w10j8: CloudArchive::client_of and sink_of never retry inside with_catalog_write_lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let target = station_replica::NormalizedS3Target::{ ..rig.cloud().targets(true)[0], ws: "w1" }
+  let mut calls = 0
+  let mut sleep_calls = 0
+  let mut mode = "503"
+  let cloud = ca_archive(CloudArchiveConfig::{
+    ..rig.cloud().cfg,
+    send: fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      calls += 1
+      if mode == "503" {
+        if calls == 1 { w10j8_resp(503) } else { w10j8_resp(200, "ok") }
+      } else {
+        Err("connection reset")
+      }
+    },
+  })
+  cloud.retry_sleep = Some(fn(_ms : Int) -> Bool {
+    sleep_calls += 1
+    true
+  })
+  let cli = cloud.client_of(target)
+  let sink = match cloud.sink_of(target) { Ok(s) => s; Err(e) => panic(e) }
+
+  let _ = live_ok(with_catalog_write_lock(target, "w1", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    debug_assert(catalog_write_locks_held() > 0, "write lock held")
+    calls = 0; sleep_calls = 0; mode = "503"
+    let _ = cli.object_request("GET", "p/k", Map::new(), Bytes::new(0))
+    debug_assert(calls == 1 && sleep_calls == 0, "locked GET 503 must not retry, got " + calls.to_string())
+
+    calls = 0; sleep_calls = 0; mode = "net"
+    let _ = cli.object_request("GET", "p/k", Map::new(), Bytes::new(0))
+    debug_assert(calls == 1 && sleep_calls == 0, "locked GET net error must not retry, got " + calls.to_string())
+
+    calls = 0; sleep_calls = 0; mode = "503"
+    let _ = cli.object_request("PUT", "p/idx/leaf", Map::new(), "payload".to_bytes())
+    debug_assert(calls == 1 && sleep_calls == 0, "locked PUT 503 must not retry, got " + calls.to_string())
+
+    calls = 0; sleep_calls = 0; mode = "503"
+    let _ = (sink.put_immutable)("p/obj", "abc".to_bytes())
+    debug_assert(calls == 1 && sleep_calls == 0, "locked sink put_immutable 503 must not retry, got " + calls.to_string())
+
+    calls = 0; sleep_calls = 0; mode = "503"
+    let _ = (sink.list_prefix)("p/", "", None)
+    debug_assert(calls == 1 && sleep_calls == 0, "locked sink list_prefix 503 must not retry, got " + calls.to_string())
+    Ok(())
+  }))
+  debug_assert(catalog_write_locks_held() == 0, "write lock released")
+
+  // Once unlocked, retries resume.
+  calls = 0; sleep_calls = 0; mode = "503"
+  let unlocked = cli.object_request("GET", "p/k", Map::new(), Bytes::new(0))
+  debug_assert(unlocked.is_ok() && calls == 2 && sleep_calls == 1, "unlocked GET retries after lock release")
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "w10j8: worker_archive retries unlocked 503 over loopback HTTP and stays zero-retry under write lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let port = tcp_local_port(w, lfd)
+  let target = w10j8_loopback_target(rig.cloud().targets(true)[0], port)
+  let stop = host_runtime::CancelToken::new()
+  let archive = worker_archive(w, rig.root, CA_ORIGIN, stop, fn(_ : String) -> Unit {}, false)
+  let stop_srv = AtomicInt::new(0)
+  let reqs = AtomicInt::new(0)
+  let mut phase1_res : Result[Bytes, station_replica::S3ErrorKind] = Err(station_replica::S3ErrorKind::Offline)
+  let mut phase1_reqs = 0
+  let mut phase2_res : Result[Bytes, station_replica::S3ErrorKind] = Ok(Bytes::new(0))
+  let mut phase2_reqs = 0
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      while true {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        let raw = tcp_read(w, cfd, 4096)
+        if stop_srv.load() != 0 || raw.contains("/__w10j8_stop") {
+          let _ = tcp_write(w, cfd, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+          let _ = tcp_close(w, cfd)
+          break
+        }
+        let n = reqs.fetch_add(1) + 1
+        let resp = if n == 1 || n == 3 {
+          "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        } else {
+          "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+        }
+        let _ = tcp_write(w, cfd, resp)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    let cli = archive.client_of(target)
+    phase1_res = cli.object_request("GET", "p/k", Map::new(), Bytes::new(0))
+    phase1_reqs = reqs.load()
+
+    reqs.store(2)
+    let _ = live_ok(with_catalog_write_lock(target, "w1", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      phase2_res = cli.object_request("GET", "p/k2", Map::new(), Bytes::new(0))
+      phase2_reqs = reqs.load() - 2
+      Ok(())
+    }))
+
+    stop_srv.store(1)
+    w10j8_stop_server(w, port)
+  })
+  let _ = tcp_close(w, lfd)
+
+  debug_assert(match phase1_res { Ok(b) => b.to_string() == "ok"; Err(_) => false }, "worker_archive unlocked GET must retry 503 and succeed")
+  debug_assert(phase1_reqs == 2, "worker_archive unlocked GET expected 2 HTTP requests, got " + phase1_reqs.to_string())
+  debug_assert(match phase2_res { Err(station_replica::S3ErrorKind::HttpError(503, _)) => true; _ => false }, "worker_archive locked GET must return 503")
+  debug_assert(phase2_reqs == 1, "worker_archive locked GET must execute once, got " + phase2_reqs.to_string())
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

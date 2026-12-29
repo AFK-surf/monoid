@@ -212,10 +212,13 @@ fn cap_goes_on_now(db : sql_db::Db, owner : TurnOwner, key : String, pause : Opt
   }
 }
 
-// Whether a person let the chat `key` be since its turn `turn` began.
-fn cut_off_let_be_since(db : sql_db::Db, key : String, turn : String) -> Result[Bool, sql_db::SqlError] {
-  Ok(db.first("SELECT 1 FROM cut_off_let_be l JOIN turns t ON t.id=l.turn WHERE l.session=?1 AND (t.started_at,t.rowid)>=(SELECT started_at,rowid FROM turns WHERE id=?2)", [base_codec::json_str(key), base_codec::json_str(turn)])?.is_some())
+// When a person let the chat `key` be, where one did since its turn `turn` began.
+fn cut_off_let_be_at(db : sql_db::Db, key : String, turn : String) -> Result[Option[Int64], sql_db::SqlError] {
+  let row = db.first("SELECT l.at FROM cut_off_let_be l JOIN turns t ON t.id=l.turn WHERE l.session=?1 AND (t.started_at,t.rowid)>=(SELECT started_at,rowid FROM turns WHERE id=?2)", [base_codec::json_str(key), base_codec::json_str(turn)])?
+  Ok(match row { Some(r) => Some(int_column(r, "at")); None => None })
 }
+
+fn cut_off_let_be_since(db : sql_db::Db, key : String, turn : String) -> Result[Bool, sql_db::SqlError] { Ok(cut_off_let_be_at(db, key, turn)?.is_some()) }
 
 // Whether the turn of `key` before the pause it stands by was cut off and nobody took it up or let it be: offered to a
 // person as with no pause after it (cut_off_kept.pion `cut_off_kept`).

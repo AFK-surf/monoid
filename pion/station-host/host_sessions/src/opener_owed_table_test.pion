@@ -21,6 +21,22 @@ fn ob_staged(from : OoStation, to : OoStation) -> station_store::HandoverImportS
   state
 }
 
+// `key` is on its way to `at` by a move without its files.
+fn ob_coming(at : OoStation, key : String) -> Unit {
+  at.chat(key)
+  jno_must_run(at.db, "UPDATE sessions SET ws='coming:" + OO_WS + "' WHERE key=?1", [base_codec::json_str(key)])
+}
+
+// What the store of `at` keeps of `key` as it is staged there by a move without its files from `from`.
+fn ob_kept(at : OoStation, key : String, from : String) -> base_codec::Json {
+  let meta = base_codec::json_obj([
+    ("handoffId", base_codec::json_str("h-" + key)), ("session", base_codec::json_str(key)), ("workspace", base_codec::json_str(OO_WS)),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str(from))])),
+  ])
+  csh_chat_keep_staged(at.db, meta)
+  meta
+}
+
 fn ob_given_up(at : OoStation, state : station_store::HandoverImportState) -> Unit {
   debug_assert(at.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, state) }).is_ok(), "given up")
 }
@@ -126,12 +142,12 @@ test "opener_owed: a chat's own hand-over given up leaves what was taken meanwhi
   for before in [true, false] {
     let (c, a, g) = on_three(w)
     if !before { jno_must_run(a.db, "DELETE FROM opened_chats", []) }
-    a.chat("c")
+    ob_coming(a, "c")
     let row = match c.db.first("SELECT * FROM opened_chats WHERE child='c'", []) { Ok(Some(r)) => handoff_row_to_json(r); _ => panic("no row") }
     debug_assert(a.db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] { handoff_chat_put_opened(t, "c", row, c.name, a.name, "") }).is_ok(), "comes")
     debug_assert(oo_carry(c, a) == 1 && c.owes() == "" && a.owes() == "c:t1:all_done", "taken: " + c.owes() + a.owes())
-    let meta = base_codec::json_obj([("workspace", base_codec::json_str(OO_WS)), ("origin", base_codec::json_obj([("station", base_codec::json_str(c.name))]))])
-    handoff_chat_cleanup_prepared(a.db, a.owner, a.data, "c", meta)
+    let meta = ob_kept(a, "c", c.name)
+    debug_assert(handoff_chat_cleanup_prepared(a.db, a.owner, a.data, "c", meta), "given up")
     a.looks()
     debug_assert(a.owes() == "c:t1:all_done" && a.heard("p").length() == 1, before.to_string() + ", still: " + a.owes() + a.heard("p").join("|"))
     a.turn_reads("p1")
@@ -148,8 +164,9 @@ test "opener_owed: a chat back at a station that owes an end of it still, given 
   debug_assert(c.remote.opener_asks.get("p\nc") is Some(k) && k.tries == 1, "answered")
   let row = match c.db.first("SELECT * FROM opened_chats WHERE child='c'", []) { Ok(Some(r)) => handoff_row_to_json(r); _ => panic("no row") }
   debug_assert(c.db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] { handoff_chat_put_opened(t, "c", row, g.name, c.name, "") }).is_ok(), "comes")
-  let meta = base_codec::json_obj([("workspace", base_codec::json_str(OO_WS)), ("origin", base_codec::json_obj([("station", base_codec::json_str(g.name))]))])
-  handoff_chat_cleanup_prepared(c.db, c.owner, c.data, "c", meta)
+  let meta = ob_kept(c, "c", g.name)
+  jno_must_run(c.db, "UPDATE sessions SET ws='coming:" + OO_WS + "' WHERE key='c'", [])
+  debug_assert(handoff_chat_cleanup_prepared(c.db, c.owner, c.data, "c", meta), "given up")
   c.looks()
   debug_assert(oo_carry(c, a) == 1 && c.owes() == "" && a.heard("p").length() == 1, "told: " + c.owes() + a.heard("p").join("|"))
   a.turn_reads("p1")
@@ -190,8 +207,8 @@ test "opener_owed: a leader's own hand-over given up leaves what it is owed ther
   jno_must_run(g.db, "UPDATE opened_chats SET parent_station='' WHERE child_station=''", [])
   g.ends("c", "t1")
   debug_assert(g.owes() == "c:t1:all_done" && g.heard("p").length() == 0, "not here yet: " + g.owes())
-  let meta = base_codec::json_obj([("workspace", base_codec::json_str(OO_WS)), ("origin", base_codec::json_obj([("station", base_codec::json_str(a.name))]))])
-  handoff_chat_cleanup_prepared(g.db, g.owner, g.data, "p", meta)
+  let meta = ob_kept(g, "p", a.name)
+  debug_assert(handoff_chat_cleanup_prepared(g.db, g.owner, g.data, "p", meta), "given up")
   jno_must_run(a.db, "UPDATE opened_chats SET child_station=?1", [base_codec::json_str(g.name)])
   g.looks()
   debug_assert(oo_carry(g, a) == 1 && g.owes() == "" && a.heard("p").length() == 1, "told there: " + g.owes() + a.heard("p").join("|"))

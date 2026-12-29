@@ -17,7 +17,7 @@
   account pick reads none.
 - Prefer another healthy subscription for the same model when a new chat would take the last free slot on a busy
   account. For a chat with context, including a local import, wait on its account when only concurrency blocks it.
-  Only an explicit choice may switch it, since this starts a new model session even though chat history stays available.
+  Only an explicit choice may switch it: that starts a new model session.
 - An account's circuit (`circuit_breaker.pion`) is one with its `spent` mark: whatever takes an account out of use for a
   while opens it, and nothing keeps a second count of the same failures. It changes only as it is asked or told, at the
   actor's clock, never by a timer of its own, and fails open: a probe that is not under way, or is for too long, holds
@@ -146,6 +146,7 @@
 - A person's move of one chat is light by default (`files: "without"`, `Go` `light`): the hand-over's own zero-file
   turn; no `files` is full, for older apps. What it cannot carry is refused with the full move
   offered, never made one. One asked back goes as it came (`came_light`), whole if unsure. Auto-move
-  caps and other moves never refuse it (`move_queue.pion`); a stop naming one stops no other.
+  caps and other moves never refuse it (`move_queue.pion`); a stop naming one stops no other. One that ends with no
+  `handed_over` row is called off here at once, answered or not (`handoff_call_off.pion`).
 - Name every thread started in the sessions actor's scope (`host_upkeep::sessions_thread`), by what it is, never whom
   it serves. Why: a stop that hung on one said only `scope_join`.

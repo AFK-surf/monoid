@@ -7,13 +7,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 // @ts-expect-error: the profiler is plain JavaScript
-import { calibratedIds, coldIds, hits, inspect, samples, smallBranches, summarize, takeTrial } from "../pion/app/scripts/profile-web-binary.mjs";
+import { calibratedIds, coldIds, hits, inspect, samples, smallBranches, branchScan, staticClosures, summarize, takeTrial } from "../pion/app/scripts/profile-web-binary.mjs";
 // @ts-expect-error: the profiler is plain JavaScript
 import { heldFixture, prepareVisit } from "../pion/app/scripts/profile-web-fixture.mjs";
 // @ts-expect-error: the profiler is plain JavaScript
-import { holdList, holdLogin, loginOpening, loginReady, observeReconnect, observeWasm, readProfile, replies } from "../pion/app/scripts/profile-web-probe.mjs";
+import { holdChat, holdList, holdLogin, loginOpening, loginReady, observeReconnect, observeWasm, readProfile, replies } from "../pion/app/scripts/profile-web-probe.mjs";
 // @ts-expect-error: the profiler is plain JavaScript
-import { bundle, checkTraffic, publish, serve, settleProfile } from "../pion/app/scripts/profile-web-split.mjs";
+import { bundle, checkTraffic, publish, serve, settleProfile, snapshot } from "../pion/app/scripts/profile-web-split.mjs";
 
 test("only stripped, optimized release input can supply a profile", () => {
   // A valid module with one empty function. Pin the count to the code section.
@@ -106,6 +106,10 @@ test("coverage is the exact union per module, with both list timings counted onc
     login: { hits: 1, added: 0 }, list: { hits: 2, added: 2 }, migrate: { hits: 1, added: 1 },
     chat: { hits: 2, added: 1 }, merged: 4, count: 5,
   });
+  // A repeated visit adds to the union, not to the counts of the five visits.
+  const repeated = summarize([...input, profile(4)], profile(0, 1, 2, 3, 4), 5);
+  assert.deepEqual([repeated.merged, repeated.chat], [5, { hits: 2, added: 1 }]);
+  assert.throws(() => summarize([...input, profile(4)], result, 5), /union/);
   assert.throws(() => hits(result, 6), /entries/);
   assert.throws(() => hits(profile(), 5), /Empty/);
   assert.throws(() => summarize(input.slice(1), result, 5), /Missing visit/);
@@ -219,9 +223,94 @@ test("an outlined closure wrapper with a folded closure tag keeps its table slot
   assert.deepEqual(added(allocator, 15846), [3]);
 });
 
+test("a closure whose header is written by a helper keeps the slot its caller stores", () => {
+  const helper = "(param $0 i64)(param $1 i32)(result i64)(i64.store(i32.wrap_i64(local.get $0))(i64.const 0))" +
+    "(i64.store offset=8(i32.wrap_i64(local.get $0))(i64.or(i64.shl(i64.extend_i32_u(local.get $1))(i64.const 32))(i64.const 1)))" +
+    "(i64.add(local.get $0)(i64.const 24))";
+  const site = (tag: number, slot: number) =>
+    `(i64.store(i32.wrap_i64(local.tee $6(call $1(local.get $6)(i32.const ${tag}))))(i64.const ${slot}))`;
+  const calls = site(196614, 10) + site(196613, 11) + site(196614, 12) + site(196614, 13) +
+    "(i64.store offset=8(i32.wrap_i64(local.get $6))(i64.const 11))" +
+    // Here no store takes the address, and the constant after it is no slot.
+    "(i64.add(call $1(local.get $6)(i32.const 196614))(i64.const 11))";
+  function added(helperBody: string) {
+    const wat = "(elem $0 (i32.const 10) $2 $3 $fimport$0 $4)" +
+      [calls, helperBody, "", "", ""].map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+    return smallBranches(wat, new Set([0, 1]), [2000, 38, 334, 334, 1537]);
+  }
+  assert.deepEqual(added(helper.replace("(i64.const 32)", "(i64.const 8)")), []);
+  assert.deepEqual(added(helper), [2]);
+});
+
+test("a function handed to a helper that keeps it in a closure is hot, through short forwarders too", () => {
+  // $1 captures its last i64 parameter, $2 forwards one to $1 and $3 only stores a value.
+  const captures = "(param $0 i64)(param $1 i64)(result i64)" +
+    "(i64.store(i32.wrap_i64(local.tee $2(call $9(i32.const 16)(i32.const 6)(i64.const 0))))(i64.const 99))" +
+    "(i64.store offset=8(i32.wrap_i64(local.get $2))(local.get $1))";
+  const forwards = "(param $0 i32)(param $1 i64)(param $2 i64)(call $1(local.get $1)(local.get $2))";
+  const stores = "(param $0 i64)(param $1 i64)(i64.store(i32.wrap_i64(local.get $0))(local.get $1))";
+  const calls = "(call $1(i64.const 11)(i64.const 10))(call $2(i32.const 1)(i64.const 11)(i64.const 12))" +
+    "(call $3(local.get $0)(i64.const 13))(call $1(local.get $0)(i64.const 14))";
+  function added(tag: number) {
+    const wat = "(elem $0 (i32.const 10) $4 $5 $6 $7 $8)" +
+      [calls, captures.replace("(i32.const 6)", `(i32.const ${tag})`), forwards, stores, "", "", "", "", "", ""]
+        .map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+    return smallBranches(wat, new Set([0, 1, 2, 3, 9]), [2000, 67, 20, 20, 67, 67, 67, 67, 1537, 200]);
+  }
+  assert.deepEqual(added(5), []);
+  assert.deepEqual(added(6), [4, 6]);
+});
+
+test("a function that a visit ran keeps the small closures it makes, an added one only the tiny ones", () => {
+  const allocate = (tag: number, slot: number) =>
+    `(i64.store(i32.wrap_i64(local.tee $2(call $1(i32.const 48)(i32.const ${tag})(i64.const -63))))(i64.const ${slot}))`;
+  // The address can also be worked out from the allocation, whose size can be a local.
+  const inlined = "(i64.store(i32.wrap_i64(i64.add(call $1(local.get $3)(i32.const 6)(i64.const 0))(i64.const 24)))(i64.const 17))";
+  const plain = "(i64.store(i32.wrap_i64(local.get $2))(i64.const 11))(i64.store offset=8(i32.wrap_i64(local.get $2))(i64.const 11))";
+  const ran = allocate(6, 10) + allocate(5, 11) + allocate(6, 12) + inlined + plain + "(i64.const 13)";
+  // $2 is hot only because $0 allocates it. Of the closures it allocates, $7 is tiny.
+  const bodies = [ran, "", allocate(6, 13) + allocate(6, 15) + "(call $6)", "", "", "", "", "", "", ""];
+  const wat = "(elem $0 (i32.const 10) $2 $3 $4 $5 $8 $7 $8 $9)" +
+    bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+  const scan = branchScan(wat, [2000, 200, 334, 334, 513, 129, 334, 128, 334, 512]);
+  assert.deepEqual(scan(new Set([0, 1])), [2, 6, 7, 9]);
+  // The calibration adds $2 to the functions a visit ran. The same scan then takes its small closures too.
+  assert.deepEqual(scan(new Set([0, 1, 2])), [5, 6, 7, 9]);
+});
+
+test("a closure in the data segments belongs to the code that holds its address", () => {
+  const word = (low: number, high: number) => [low, high].map(v => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32LE(v);
+    return [...bytes].map(b => "\\" + b.toString(16).padStart(2, "0")).join("");
+  }).join("");
+  const closure = (tag: number, slot: number) => word(1, tag) + word(0, 0) + word(slot, 0);
+  // The segment starts 4 bytes before an aligned address. The last closure has lost its zeros.
+  const segment = "\\22\\\\\\n(" + closure(0x30006, 11) + closure(0x30005, 12) + closure(0x80030006, 13) +
+    word(1, 0x30006) + word(0, 0) + "\\0e";
+  const data = `(data $0 (i32.const 1004) "${segment}")(data $1 (i32.const 2000) "text")`;
+  assert.deepEqual([...staticClosures(data)], [[1024, 11], [1072, 13], [1096, 14]]);
+  const bodies = ["(call $6(i64.const 1024)(i64.const 1048)(i64.const 1072)(i32.const 1096)(i64.const 2000))", "", "", "", "", "", ""];
+  const wat = "(elem $0 (i32.const 10) $1 $2 $3 $4 $5)" + data +
+    bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+  assert.deepEqual(smallBranches(wat, new Set([0]), [2000, 200, 200, 200, 513, 200, 200]), [2, 5, 6]);
+});
+
+// Name each slot as a constant, as the code of an app does.
+const slots = (first: number, last: number) =>
+  Array.from({ length: last - first + 1 }, (_, i) => `(global $g${i} i64 (i64.const ${first + i}))`).join("");
+
+test("a tiny table entry that nothing refers to is hot with its callees, and never adds one", () => {
+  const bodies = ["(call $1)", "", "(call $1)", "(call $1)(call $8)", "(call $1)", "(call $1)", "(call $1)", "(return_call $8)", ""];
+  // Code holds slot 13 and the data slot 14. A longer entry waits for a sample.
+  const wat = "(elem $0 (i32.const 9) $fimport$0 $2 $3 $4 $5 $6 $7)" + slots(13, 13) + '(data $0 (i32.const 1024) "\\00\\00\\00\\00\\0e")' +
+    bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+  assert.deepEqual(smallBranches(wat, new Set([0]), [2000, 300, 64, 30, 65, 30, 30, 30, 300]), [1, 2]);
+});
+
 test("short table leaves are extra roots", () => {
   const bodies = ["", "(i64.const 200)", "(call $0)", "(call_indirect (type $0))", "(call_ref $0)", "", ""];
-  const wat = "(elem $0 (i32.const 2) $1 $2 $3 $4 $5 $1)" +
+  const wat = "(elem $0 (i32.const 2) $1 $2 $3 $4 $5 $1)" + slots(2, 7) +
     bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
   assert.deepEqual(smallBranches(wat, new Set([0]), [100, 64, 5, 16, 5, 65, 5]), [1]);
 });
@@ -230,7 +319,7 @@ test("a short table bridge must make just one call, directly to a host import", 
   const call = "(call $fimport$12(f64.reinterpret_i64(local.get $1)))";
   const bodies = ["", call, call + call, call + "(call $0)", "(call_indirect (type $0))" + call,
     "(call_ref $0)" + call, call, "(return_call $0)", call];
-  const wat = "(elem $0 (i32.const 3) $1 $2 $3 $4 $5 $6 $7)" +
+  const wat = "(elem $0 (i32.const 3) $1 $2 $3 $4 $5 $6 $7)" + slots(3, 9) +
     bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
   assert.deepEqual(smallBranches(wat, new Set([0]), [100, 64, 30, 30, 30, 30, 65, 10, 12]), [1]);
 });
@@ -265,8 +354,10 @@ test("taking the trial inputs removes both symbol maps and all trial binaries", 
 
 test("cold counters use the matching primary allocator and imported memory only after a link", async () => {
   const memory = {}, runtime = {};
+  let finish = () => {};
+  const loading = new Promise<void>(resolve => { finish = resolve; });
   const host = {
-    btoa, WebAssembly: { instantiate: async (exports: object, _imports: object) => ({ exports }) },
+    btoa, performance, WebAssembly: { Suspending: class { call; constructor(call: () => Promise<void>) { this.call = call; } }, instantiate: async (exports: object, _imports: object) => ({ exports }) },
     read(exports: { memory: object }, rt: object) {
       assert.equal(exports.memory, memory);
       assert.equal(rt, runtime);
@@ -274,13 +365,36 @@ test("cold counters use the matching primary allocator and imported memory only 
     },
   };
   const take = runInNewContext(`(${observeWasm})("calibrate", read); takeProfile`, host) as () => string | null;
+  const marker = new host.WebAssembly.Suspending(() => loading);
   const primary = { memory, __indirect_function_table: { get() { return () => {}; } } };
-  await host.WebAssembly.instantiate(primary, { "deferred.deferred": { 1: {} }, pion_rt: runtime });
+  await host.WebAssembly.instantiate(primary, { "deferred.deferred": { 1: marker }, pion_rt: runtime });
   assert.equal(take(), null);
+  const cold = marker.call();
+  assert.equal(take(), undefined);
   const writer = { __write_profile() {} };
   await assert.rejects(host.WebAssembly.instantiate(writer, { primary: {} }), /cold module/);
   await host.WebAssembly.instantiate(writer, { primary });
+  assert.equal(take(), undefined);
+  finish();
+  await cold;
   assert.deepEqual(Buffer.from(take()!, "base64"), profile(0));
+});
+
+test("a cold call in flight as the profile is read finishes first, and one that never does fails", async () => {
+  // Each host gives its next answer, then keeps the last one.
+  const host = (...answers: unknown[]) => ({ evaluate: async () => answers.length > 1 ? answers.shift() : answers[0] });
+  async function run(web: unknown[], core: unknown[], requests: string[]) {
+    let time = 0;
+    const delay = async (ms: number) => { time += ms; };
+    const reports = await snapshot([host(...web), host(...core)], requests, { now: () => time, delay, limit: 1000 });
+    return { reports, time };
+  }
+  assert.deepEqual(await run([null], ["core"], []), { reports: [null, "core"], time: 0 });
+  // The page has made the call, or the server has its request. Then 250 ms pass after the return.
+  assert.deepEqual(await run([undefined, undefined, "early", "web"], ["core"], []), { reports: ["web", "core"], time: 750 });
+  assert.deepEqual(await run(["web"], [null, "early", "core"], ["core.cold.wasm"]), { reports: ["web", "core"], time: 500 });
+  await assert.rejects(run([undefined], [null], []), /cold call in stillfail_web did not finish in 1 s/);
+  await assert.rejects(run([null], [null], ["core.cold.wasm"]), /cold call in core did not finish in 1 s/);
 });
 
 test("the profile includes two frames and the next 250 ms before reading counters", async () => {
@@ -586,6 +700,29 @@ test("a slow list holds the workspace, list and blank new chat across the deadli
   send(messages[2]);
   assert.equal(received.at(-1), messages[2]);
   assert.equal(received.length, 6);
+});
+
+test("a slow chat holds only the chat's replies past its wait, then forwards each once", () => {
+  const worker = new EventTarget(), received: unknown[] = [], seen = {};
+  const pending = new Map(["chats", "chat", "chatJobs"].map((topic, id) => [id, { topic }]));
+  let now = 40;
+  const release = runInNewContext(`(${holdChat})(worker, seen, pending)`, {
+    MessageEvent, worker, seen, pending, performance: { now: () => now },
+  });
+  worker.addEventListener("message", e => { assert(e instanceof MessageEvent); received.push(e.data); });
+  assert.throws(release, /Missed/);
+  const messages = [0, 1, 2, 1].map(id => ({ id, value: {} }));
+  const send = (m: unknown) => worker.dispatchEvent(new MessageEvent("message", { data: m }));
+  messages.forEach(send);
+  assert.deepEqual(received, [messages[0], messages[2]]);
+  now += 400;
+  assert.throws(release, /Missed/);
+  now++;
+  release();
+  assert.deepEqual(received, [messages[0], messages[2], messages[1], messages[3]]);
+  assert.throws(release, /Missed/);
+  send(messages[1]);
+  assert.equal(received.length, 5);
 });
 
 test("the offline server cannot serve chat history or an early cold module", async t => {

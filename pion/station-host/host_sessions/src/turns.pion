@@ -561,6 +561,8 @@ fn Running::try_steer(self : Running, line : String, now_ms : Int64) -> Bool { s
 fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = [], begins~ : Option[PendingInput] = None) -> Result[Unit,String] {
   let profile_id = text_column(row,"profile")
   disarm_waiting(owner, key)
+  // (what is given in a turn says it already: deliver_pending)
+  let given = if compact || begins.is_some() { given } else { with_moved_note(db, key, given, owner.wall_ms(w)) }
   // (a conversation begun anew after its context was cleared or its runtime/profile changed is told so first: session_context.pion)
   let (afresh_note, resume_id, plan_row, noted) = build_turn_prompt(db, owner, row, key, given, compact, turn=turn)
   // (every turn's prompt said with when it is handed, once: actor.ts `prepareTurn` `timed`; `/compact` is a command)

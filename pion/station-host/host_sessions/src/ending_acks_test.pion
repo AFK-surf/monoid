@@ -144,11 +144,11 @@ fn ea_stop_waits(engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> 
   let waits = [0, 0]
   let on = [db, own]
   for i in 0..<2 {
-    debug_assert(on[i].set_busy_timeout_ms(400).is_ok())
-    on[i].set_timing_hook(Some(fn(_ : String, _ : String, ms : Int64, _ : Int, failed : Option[String]) -> Unit { if failed.is_some() && ms >= 300L { waits[i] = waits[i] + 1 } }))
+    debug_assert(on[i].set_busy_timeout_ms(100).is_ok())
+    on[i].set_timing_hook(Some(fn(_ : String, _ : String, ms : Int64, _ : Int, failed : Option[String]) -> Unit { if failed.is_some() && ms >= 70L { waits[i] = waits[i] + 1 } }))
   }
   let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
-  for d in on { d.set_timing_hook(None); debug_assert(d.first("PRAGMA busy_timeout", []) is Ok(Some(r)) && int_column(r, "timeout") == 400L, "waits as before after it") }
+  for d in on { d.set_timing_hook(None); debug_assert(d.first("PRAGMA busy_timeout", []) is Ok(Some(r)) && int_column(r, "timeout") == 100L, "waits as before after it") }
   (waits[0], waits[1])
 }
 

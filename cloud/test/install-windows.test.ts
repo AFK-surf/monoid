@@ -1632,6 +1632,283 @@ TurnsRun`,
   }
 });
 
+test("zero-Node Windows real-PE and real-Pion two-hop upgrade from 0.1.19411 layout", {
+  skip: process.platform !== "win32"
+    ? "not Windows"
+    : !powershell
+      ? "no PowerShell"
+      : !process.env.STILLFAIL_TEST_PION_BIN && "STILLFAIL_TEST_PION_BIN not set",
+}, async (t) => {
+  const realPionBin = process.env.STILLFAIL_TEST_PION_BIN!;
+  assert.ok(existsSync(realPionBin), `STILLFAIL_TEST_PION_BIN does not exist: ${realPionBin}`);
+  const expectedNodeMachine = process.arch === "arm64" ? 0xaa64 : process.arch === "x64" ? 0x8664 : 0;
+  assert.ok(expectedNodeMachine !== 0, `unexpected Windows arch: ${process.arch}`);
+  const pionArchEnv = process.env.STILLFAIL_TEST_PION_ARCH;
+  const expectedPionMachine = pionArchEnv === undefined || pionArchEnv === ""
+    ? expectedNodeMachine
+    : pionArchEnv === "arm64"
+      ? 0xaa64
+      : pionArchEnv === "x64"
+        ? 0x8664
+        : 0;
+  assert.ok(expectedPionMachine !== 0, `unexpected STILLFAIL_TEST_PION_ARCH: ${pionArchEnv}`);
+
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  const peMachineFn = /^function PeMachine\(\[string\]\$path\) \{[\s\S]*?^\}/m.exec(script)?.[0];
+  const turnsFn = /^function TurnsRun \{.*?^\}/ms.exec(script)?.[0];
+  const nodeFrom = script.indexOf("$nodeDir = $null\n");
+  const nodeTo = nodeFrom >= 0 ? script.indexOf("\n}\n", nodeFrom) : -1;
+  const nodeBlock = nodeFrom >= 0 && nodeTo > nodeFrom ? script.slice(nodeFrom, nodeTo + 3) : "";
+  const cleanupFn = /^function CleanupOld \{[\s\S]*?^\}/m.exec(script)?.[0];
+  assert.ok(peMachineFn, "real PeMachine function extracted");
+  assert.ok(peMachineFn.includes("0x00004550"), "real PeMachine checks PE signature");
+  assert.ok(turnsFn, "real TurnsRun function extracted");
+  assert.ok(nodeBlock.includes("PeMachine $prevNode"), "real node-preservation block uses PeMachine");
+  assert.ok(nodeBlock.includes("} elseif (-not (Test-Path -LiteralPath (Join-Path $new 'node\\node.exe'))) {"), "real zero-Node branch extracted");
+  assert.ok(cleanupFn, "real CleanupOld function extracted");
+
+  const dir = mkdtempSync(join(tmpdir(), "zero-node-real-pe-"));
+  const decoy = join(dir, "decoy");
+  mkdirSync(join(decoy, "app"), { recursive: true });
+  writeFileSync(join(decoy, "app", "sentinel"), "untouched");
+
+  let writer1: DatabaseSync | undefined;
+  let writer2: DatabaseSync | undefined;
+  const openWalDb = (dataDir: string): { db: DatabaseSync; dbPath: string } => {
+    mkdirSync(dataDir, { recursive: true });
+    const dbPath = join(dataDir, "stillfail.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+    db.exec("CREATE TABLE sessions (running INTEGER, archived_at INTEGER);");
+    db.prepare("INSERT INTO sessions VALUES (1, NULL), (1, NULL), (0, NULL), (1, 5)").run();
+    assert.ok(existsSync(dbPath + "-wal") && statSync(dbPath + "-wal").size > 0, `committed rows must stay in WAL: ${dbPath}`);
+    return { db, dbPath };
+  };
+  const copyPionRelease = (releaseDir: string, build: string) => {
+    const stationDir = join(releaseDir, "station");
+    mkdirSync(stationDir, { recursive: true });
+    cpSync(realPionBin, join(stationDir, "stillfail-station-pion.exe"));
+    const binDir = dirname(realPionBin);
+    for (const entry of readdirSync(binDir)) {
+      if (entry.toLowerCase().endsWith(".dll")) cpSync(join(binDir, entry), join(stationDir, entry));
+    }
+    writeFileSync(join(releaseDir, "BUILD"), `${build}\n`);
+    assert.ok(!existsSync(join(releaseDir, "NODE_VERSION")), "zero-Node release must not carry NODE_VERSION");
+    assert.ok(!existsSync(join(releaseDir, "node")), "zero-Node release must not carry node/");
+  };
+
+  type StepResult = {
+    wantMachine: number;
+    cacheMachine: number;
+    pionMachine: number;
+    turns: string;
+    appTurns: string;
+    hadNewNode: boolean;
+    nodeDir: string;
+    dlCount: number;
+    downloaded: boolean;
+    build: string;
+    hasNodeVersion: boolean;
+    hasAppNodeDir: boolean;
+    hasAppNode: boolean;
+    hasDataNode: boolean;
+    appNodeMachine: number;
+    appNodeVer: string;
+    appNodeVerCode: number;
+    cacheExists: boolean;
+  };
+  const runStep = async (opts: {
+    appDir: string;
+    dataDir: string;
+    newDir: string;
+    tmpDir: string;
+    askedFile: string;
+    wantFromAppNode: boolean;
+    checkInstalledTurns?: boolean;
+  }): Promise<StepResult> => {
+    const cacheDir = join(opts.dataDir, "node", "v24.22.1");
+    const cmd = `$ErrorActionPreference = 'Stop'
+function Fail([string]$t) { throw $t }
+function Say([string]$t) { }
+$dl = @{ count = 0 }
+function Download { $dl.count++; Add-Content -LiteralPath $asked -Value ($args -join ' ') }
+${peMachineFn}
+${turnsFn}
+${cleanupFn}
+$old = {}
+$origin = 'https://ember.test'
+$app = '${q(opts.appDir)}'
+$data = '${q(opts.dataDir)}'
+$new = '${q(opts.newDir)}'
+$tmp = '${q(opts.tmpDir)}'
+$asked = '${q(opts.askedFile)}'
+New-Item -ItemType Directory -Force $tmp | Out-Null
+$pionExe = Join-Path $new 'station\\stillfail-station-pion.exe'
+$pionMachine = PeMachine $pionExe
+$wantMachine = ${opts.wantFromAppNode ? "PeMachine (Join-Path $app 'node\\node.exe')" : "$pionMachine"}
+$cacheExe = '${q(join(cacheDir, "node.exe"))}'
+$cacheMachine = if (Test-Path -LiteralPath $cacheExe) { PeMachine $cacheExe } else { 0 }
+$turns = [string](TurnsRun)
+${nodeBlock}
+$hadNewNode = Test-Path -LiteralPath (Join-Path $new 'node\\node.exe')
+$keptDir = if ($nodeDir) { $nodeDir } else { '' }
+if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
+Move-Item -LiteralPath $new -Destination $app
+CleanupOld
+$appTurns = ''
+${opts.checkInstalledTurns ? "$new = Join-Path $tmp 'missing-new'; $appTurns = [string](TurnsRun)" : ""}
+$appNodeDir = Join-Path $app 'node'
+$appNode = Join-Path $appNodeDir 'node.exe'
+$hasAppNode = Test-Path -LiteralPath $appNode
+$appNodeMachine = if ($hasAppNode) { PeMachine $appNode } else { 0 }
+$appNodeVer = ''
+$appNodeVerCode = -1
+if ($hasAppNode) {
+  $verLines = @(& $appNode -v)
+  $appNodeVerCode = $LASTEXITCODE
+  $appNodeVer = ($verLines -join "\`n").Trim()
+}
+@{
+  wantMachine = $wantMachine
+  cacheMachine = $cacheMachine
+  pionMachine = $pionMachine
+  turns = $turns
+  appTurns = $appTurns
+  hadNewNode = $hadNewNode
+  nodeDir = $keptDir
+  dlCount = $dl.count
+  downloaded = (Test-Path -LiteralPath $asked)
+  build = (Get-Content -Raw -LiteralPath (Join-Path $app 'BUILD')).Trim()
+  hasNodeVersion = (Test-Path -LiteralPath (Join-Path $app 'NODE_VERSION'))
+  hasAppNodeDir = (Test-Path -LiteralPath $appNodeDir)
+  hasAppNode = $hasAppNode
+  hasDataNode = (Test-Path -LiteralPath (Join-Path $data 'node'))
+  appNodeMachine = $appNodeMachine
+  appNodeVer = $appNodeVer
+  appNodeVerCode = $appNodeVerCode
+  cacheExists = (Test-Path -LiteralPath '${q(cacheDir)}')
+} | ConvertTo-Json -Compress`;
+    const ran = await runSharedPs(powershell!, { command: cmd }, { envOverrides: { STILLFAIL_DATA: decoy }, timeout: 120_000 });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    return JSON.parse(ran.stdout.trim()) as StepResult;
+  };
+
+  try {
+    // Scenario 1: 0.1.19411 layout (BUILD=19411, NODE_VERSION=24.22.1, real node.exe PE) -> 19661 -> 19664.
+    const c1 = join(dir, "legacy-chained");
+    const c1App = join(c1, "app");
+    const c1Data = join(c1, "data");
+    const c1Cache = join(c1Data, "node", "v24.22.1");
+    mkdirSync(join(c1App, "node"), { recursive: true });
+    mkdirSync(c1Cache, { recursive: true });
+    cpSync(process.execPath, join(c1App, "node", "node.exe"));
+    cpSync(process.execPath, join(c1Cache, "node.exe"));
+    writeFileSync(join(c1App, "BUILD"), "19411\n");
+    writeFileSync(join(c1App, "NODE_VERSION"), "24.22.1\n");
+    const wal1 = openWalDb(c1Data);
+    writer1 = wal1.db;
+
+    const c1New1 = join(c1, "new-19661");
+    copyPionRelease(c1New1, "19661");
+    const hop1 = await runStep({
+      appDir: c1App,
+      dataDir: c1Data,
+      newDir: c1New1,
+      tmpDir: join(c1, "tmp-1"),
+      askedFile: join(c1, "asked-1"),
+      wantFromAppNode: true,
+    });
+    t.diagnostic(`hop1 nodeArch=${process.arch} pionArch=${pionArchEnv || process.arch} wantMachine=0x${hop1.wantMachine.toString(16)} pionMachine=0x${hop1.pionMachine.toString(16)} nodeVer=${hop1.appNodeVer} turns=${hop1.turns}`);
+    assert.equal(hop1.wantMachine, expectedNodeMachine);
+    assert.equal(hop1.cacheMachine, expectedNodeMachine);
+    assert.equal(hop1.pionMachine, expectedPionMachine);
+    assert.equal(hop1.turns, "2");
+    writer1.exec("BEGIN IMMEDIATE; ROLLBACK;");
+    assert.equal(hop1.hadNewNode, true);
+    assert.equal(hop1.nodeDir, c1Cache);
+    assert.equal(hop1.dlCount, 0);
+    assert.equal(hop1.downloaded, false);
+    assert.equal(hop1.build, "19661");
+    assert.equal(hop1.hasNodeVersion, false);
+    assert.equal(hop1.hasAppNode, true);
+    assert.equal(hop1.appNodeMachine, expectedNodeMachine);
+    assert.equal(hop1.appNodeVerCode, 0);
+    assert.match(hop1.appNodeVer, /^v\d+\./);
+    assert.equal(hop1.appNodeVer, process.version);
+    assert.equal(hop1.cacheExists, true);
+
+    const c1New2 = join(c1, "new-19664");
+    copyPionRelease(c1New2, "19664");
+    const hop2 = await runStep({
+      appDir: c1App,
+      dataDir: c1Data,
+      newDir: c1New2,
+      tmpDir: join(c1, "tmp-2"),
+      askedFile: join(c1, "asked-2"),
+      wantFromAppNode: true,
+    });
+    t.diagnostic(`hop2 nodeArch=${process.arch} pionArch=${pionArchEnv || process.arch} wantMachine=0x${hop2.wantMachine.toString(16)} pionMachine=0x${hop2.pionMachine.toString(16)} nodeVer=${hop2.appNodeVer} turns=${hop2.turns}`);
+    assert.equal(hop2.wantMachine, expectedNodeMachine);
+    assert.equal(hop2.pionMachine, expectedPionMachine);
+    assert.equal(hop2.turns, "2");
+    writer1.exec("BEGIN IMMEDIATE; ROLLBACK;");
+    assert.ok(existsSync(wal1.dbPath + "-wal") && statSync(wal1.dbPath + "-wal").size > 0, "c1 WAL remains intact");
+    assert.equal(hop2.hadNewNode, true);
+    assert.equal(hop2.nodeDir, "");
+    assert.equal(hop2.dlCount, 0);
+    assert.equal(hop2.downloaded, false);
+    assert.equal(hop2.build, "19664");
+    assert.equal(hop2.hasNodeVersion, false);
+    assert.equal(hop2.hasAppNode, true);
+    assert.equal(hop2.appNodeMachine, expectedNodeMachine);
+    assert.equal(hop2.appNodeVerCode, 0);
+    assert.match(hop2.appNodeVer, /^v\d+\./);
+    assert.equal(hop2.appNodeVer, process.version);
+    assert.equal(hop2.cacheExists, false);
+    assert.equal(hop2.hasDataNode, true);
+
+    // Scenario 2: fresh zero-Node install on blank $app/$data (with active WAL stillfail.db).
+    const c2 = join(dir, "fresh-zero-node");
+    const c2App = join(c2, "app");
+    const c2Data = join(c2, "data");
+    mkdirSync(c2App, { recursive: true });
+    const wal2 = openWalDb(c2Data);
+    writer2 = wal2.db;
+    const c2New = join(c2, "new-19664");
+    copyPionRelease(c2New, "19664");
+    const fresh = await runStep({
+      appDir: c2App,
+      dataDir: c2Data,
+      newDir: c2New,
+      tmpDir: join(c2, "tmp"),
+      askedFile: join(c2, "asked"),
+      wantFromAppNode: false,
+      checkInstalledTurns: true,
+    });
+    t.diagnostic(`fresh nodeArch=${process.arch} pionArch=${pionArchEnv || process.arch} wantMachine=0x${fresh.wantMachine.toString(16)} pionMachine=0x${fresh.pionMachine.toString(16)} turns=${fresh.turns} appTurns=${fresh.appTurns}`);
+    assert.equal(fresh.wantMachine, expectedPionMachine);
+    assert.equal(fresh.pionMachine, expectedPionMachine);
+    assert.equal(fresh.turns, "2");
+    assert.equal(fresh.appTurns, "2");
+    writer2.exec("BEGIN IMMEDIATE; ROLLBACK;");
+    assert.ok(existsSync(wal2.dbPath + "-wal") && statSync(wal2.dbPath + "-wal").size > 0, "c2 WAL remains intact");
+    assert.equal(fresh.hadNewNode, false);
+    assert.equal(fresh.nodeDir, "");
+    assert.equal(fresh.dlCount, 0);
+    assert.equal(fresh.downloaded, false);
+    assert.equal(fresh.build, "19664");
+    assert.equal(fresh.hasNodeVersion, false);
+    assert.equal(fresh.hasAppNodeDir, false);
+    assert.equal(fresh.hasAppNode, false);
+    assert.equal(fresh.hasDataNode, false);
+    assert.equal(readFileSync(join(decoy, "app", "sentinel"), "utf8"), "untouched");
+  } finally {
+    try { writer1?.close(); } catch {}
+    try { writer2?.close(); } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a Windows station updating itself installs only the release its signed words name, by that release's own installer", { skip: !powershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-signed-"));
   const { createHash } = await import("node:crypto");

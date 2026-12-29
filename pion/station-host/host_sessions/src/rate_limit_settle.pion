@@ -87,6 +87,14 @@ fn encode_rate_limit_detail(base : String, meta : Option[RateLimitFailureMeta], 
   if unread { with_meta + WORDS_UNREAD } else { with_meta }
 }
 
+/// `detail` (`encode_rate_limit_detail`) for the station its chat goes to: when there is something left again here, and why the
+/// chat was not handed on till now, is said of this station alone. That nothing tries it again by itself stays said.
+fn rate_limit_detail_elsewhere(detail : String) -> String {
+  if detail_sf_meta_json(detail) is None { return detail }
+  let no_retry = detail_has_no_retry_meta(detail)
+  encode_rate_limit_detail(detail.slice(0, detail.index_of(RATE_LIMIT_META_PREFIX)), Some(RateLimitFailureMeta::{ ..RateLimitFailureMeta::empty(), no_retry }), unread=detail.ends_with(WORDS_UNREAD))
+}
+
 fn take_handoff_unread(owner : TurnOwner, key : String, token : Int64) -> Bool {
   match owner.failover.handoff_unread.get(key) {
     Some((tok, unread)) if tok == token => {

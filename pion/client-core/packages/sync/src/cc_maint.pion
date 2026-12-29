@@ -36,7 +36,7 @@ pub enum MaintJob {
   SharedMarks
   ChatOpened
   OpenedLayout
-  LetterLayout
+  LetterLayout(Bool)
   SessionDetailMeta
   SessionJobCols
   MdCopy
@@ -60,7 +60,7 @@ pub enum MaintJob {
 /// at its least waits out its backoff), and how often in a row it was out of its budget at its least (`stuck_outs`).
 pub struct MaintTask {
   name : String
-  job : MaintJob
+  mut job : MaintJob
   prune : store::JobPruneState
   mut begun : Bool
   least : Int64
@@ -74,7 +74,7 @@ let MAINT_WAL_BACKPRESSURE_DELAY_MS : Int64 = 200L
 
 fn ClientCore::maint_wal_backpressured(self : ClientCore, job : MaintJob) -> Bool {
   match job {
-    MaintJob::LetterLayout | MaintJob::OpenedLayout | MaintJob::Trim | MaintJob::Prune | MaintJob::Keep | MaintJob::MdCopy | MaintJob::EntryPerson => true
+    MaintJob::LetterLayout(_) | MaintJob::OpenedLayout | MaintJob::Trim | MaintJob::Prune | MaintJob::Keep | MaintJob::MdCopy | MaintJob::EntryPerson => true
     MaintJob::ChatFind => !self.station_searches.find_owed
     _ => false
   }
@@ -312,7 +312,7 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
     self.maint_add(maint_task("opened.layout", MaintJob::OpenedLayout))
   }
   if db.tasks_later.contains("letter.layout") {
-    self.maint_add(maint_task("letter.layout", MaintJob::LetterLayout))
+    self.maint_add(maint_task("letter.layout", MaintJob::LetterLayout(store::letter_layout_only_index_drop(db))))
   }
   if store::maint_session_detail_meta_pending(db) {
     self.maint_add(maint_task("session.detailMeta", MaintJob::SessionDetailMeta))
@@ -735,20 +735,18 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       match (t.job, quiet) {
         // A downgrade-recreated `letter_n` on an already-rowid `letter` drops in one uninterruptible OP_Destroy, so
         // defer it until the app is hidden and idle.
-        (MaintJob::LetterLayout, Some(q)) if !q.hidden && store::letter_layout_only_index_drop(self.db) => {
+        (MaintJob::LetterLayout(true), Some(q)) if !q.hidden || now - q.since < store::MAINT_IDLE_HIDDEN_MS => {
+          if q.hidden {
+            let when = q.since + store::MAINT_IDLE_HIDDEN_MS
+            at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
+          }
           skip.set(t.name, true)
-          continue
-        }
-        (MaintJob::LetterLayout, Some(q)) if q.hidden && now - q.since < store::MAINT_IDLE_HIDDEN_MS && store::letter_layout_only_index_drop(self.db) => {
-          let when = q.since + store::MAINT_IDLE_HIDDEN_MS
-          skip.set(t.name, true)
-          at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
           continue
         }
         // room.trim commits incremental_vacuum pages (WAL draining runs on the WAL worker and quiet PASSIVE checkpoint).
         // jobs.prune can scan the entire job table (NOT INDEXED). opened.layout and letter.layout change two tables'
         // names in one step, each reading the whole schema. Non-owed chat.find waits for the same foreground quiet.
-        (job, Some(q)) if (job is MaintJob::Trim || job is MaintJob::Prune || job is MaintJob::OpenedLayout || job is MaintJob::LetterLayout || (job is MaintJob::ChatFind && !self.station_searches.find_owed)) && !q.hidden && now - q.since < store::MAINT_IDLE_MS => {
+        (job, Some(q)) if (job is MaintJob::Trim || job is MaintJob::Prune || job is MaintJob::OpenedLayout || job is MaintJob::LetterLayout(_) || (job is MaintJob::ChatFind && !self.station_searches.find_owed)) && !q.hidden && now - q.since < store::MAINT_IDLE_MS => {
           let when = q.since + store::MAINT_IDLE_MS
           skip.set(t.name, true)
           at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
@@ -1028,7 +1026,11 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
     }
     MaintJob::ChatOpened => opened_split_step(self.db, b, n)
     MaintJob::OpenedLayout => store::maint_opened_layout(db, b, n)
-    MaintJob::LetterLayout => store::maint_letter_layout(db, b, n)
+    MaintJob::LetterLayout(_) => {
+      let s = store::maint_letter_layout(db, b, n)
+      if s is store::MaintStepped::More(true) { t.job = MaintJob::LetterLayout(store::letter_layout_only_index_drop(db)) }
+      s
+    }
     MaintJob::SessionDetailMeta => store::maint_session_detail_meta(db, b, n)
     MaintJob::SessionJobCols => store::maint_session_job_cols(db, b, n)
     MaintJob::SharedReword => self.shared_reword_step(b, n)

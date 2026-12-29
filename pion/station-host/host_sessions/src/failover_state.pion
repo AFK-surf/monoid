@@ -183,7 +183,7 @@ struct FailoverState {
   handoff_stages : Map[String, HandoffStage]
   handoff_cancels : Map[String, (Int64, host_runtime::CancelToken)]
   handoff_active_jobs : Map[String, Bool]
-  handoff_prepared : Map[String, Bool]
+  handoff_prepared : Map[String, Int64]
   handoff_verify_in_flight : Map[String, Bool]
   handoff_skip_preturn : Map[String, String]
   handoff_failed_at : Map[String, Int64]
@@ -210,8 +210,8 @@ struct FailoverState {
   mut handoff_recover_running : Bool
   mut handoff_recover_next_mono : Int64
   mut handoff_recover_backoff_ms : Int64
-  mut handoff_recover_gen : Int64
-  mut handoff_recover_started_gen : Int64
+  // Since when, by this process's own time, each `id-*` and `abandoned-*` record is known to be there.
+  handoff_names_seen : Map[String, Int64]
   mut handoff_sweep_next_mono : Int64
   mut handoff_sweep_backoff_ms : Int64
   // session_key -> turn launch waiting for Windows startup runner discovery (`RunnerPending`).
@@ -364,8 +364,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_recover_running: false,
     handoff_recover_next_mono: 0L,
     handoff_recover_backoff_ms: 0L,
-    handoff_recover_gen: 0L,
-    handoff_recover_started_gen: 0L,
+    handoff_names_seen: Map::new(),
     handoff_sweep_next_mono: 0L,
     handoff_sweep_backoff_ms: 0L,
     account_leases: AccountLeases::new(),

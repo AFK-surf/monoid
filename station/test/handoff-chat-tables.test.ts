@@ -27,17 +27,18 @@ function pionList(source: string, name: string): string[] {
   return [...m[1]!.matchAll(/"([^"]+)"/g)].map((x) => x[1]!);
 }
 
-/// Made at the target from the hand-over's prepare and activate requests, not carried as rows.
-const CHAT_MADE = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over", "session_stations"];
+/// Made at the target from the hand-over's prepare and activate requests, not carried as rows. Of its turns, only the one it
+/// stands by, and whether its person let that be (host_sessions handoff_stands_by.pion).
+const CHAT_MADE = ["threads", "sessions", "thread_sessions", "moved_notes", "handed_over", "session_stations", "turns", "cut_off_let_be"];
 
-/// A chat's own, not carried by a native handoff: what its runtime, turns and spending were on the station it leaves
+/// A chat's own, not carried by a native handoff: what its runtime and spending were on the station it leaves
 /// (the target begins it afresh and counts its own), files and marks of that station's disk, shares and cards answered
 /// there, the hand-over's own bookkeeping. Each is a choice: carrying one is adding it to HANDOFF_CHAT_ROW_TABLES.
 const CHAT_LEFT = [
-  "card_choices", "chat_shares", "cut_off_let_be", "deferred_files", "runtime_sessions",
-  "session_read_back", "turns", "usage", "usage_files", "session_usage", "widget_states", "user_folders",
+  "card_choices", "chat_shares", "deferred_files", "runtime_sessions",
+  "session_read_back", "usage", "usage_files", "session_usage", "widget_states", "user_folders",
   "transcript_lengths", "session_compactions", "comma_task_participants", "cap_admitted", "session_awake_deadlines",
-  "attachment_changes", "evicted_attachments", "downloaded_files", "moved_in_sessions", "handover_in", "kept_sends",
+  "attachment_changes", "evicted_attachments", "downloaded_files", "moved_in_sessions", "handover_in", "handed_in", "kept_sends",
   "card_outcomes",
   // (asks waiting on this station, by its cards, and what a turn there was given)
   "folder_organize_proposals", "job_asks", "pending_handed", "plugin_asks", "signin_asks",
@@ -107,6 +108,7 @@ const MADE_LATER: Record<string, string> = {
   archive_last_meta: "pion/station/packages/builders_stateful/src/archive_last.pion",
   cloud_evict_drain: "pion/station-main/packages/station_store/src/cloud_evict_drain.pion",
   copy_deletions: "pion/station-main/packages/station_store/src/core_ddl.pion",
+  handed_in: "pion/station-main/packages/station_store/src/handed_in.pion",
   kept_writes: "pion/station-main/packages/station_store/src/core_ddl.pion",
   reply_suggest_prefs: "pion/station-main/packages/station_store/src/core_ddl.pion",
   usage_compaction_backfill: "pion/station-main/packages/station_store/src/usage_compactions.pion",

@@ -1,0 +1,69 @@
+// What a chat stands by as it moves without its files. All but one of its turns stay where they were, as the files do they
+// tell of. That one goes along: its buttons, what it waits for and the list of the person it needs go by it.
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+
+/// How a turn ended that its chat's move cut off.
+let TURN_HANDED_OFF : String = "other: handed_off"
+
+/// The most of it that is carried: the chat goes without what is longer (an endless error), as from a station from before.
+let HANDOFF_STANDS_BYTES : Int = 65536
+
+/// Whether what a person, or another chat's agent, said last to chat ?1 in its thread ?2 is done with: a turn of the chat ended as
+/// it should, with a state (one without owes it still: nudge.pion), after that was given to it. The chat itself may say nothing of it.
+let HANDOFF_DONE_WITH : String = "SELECT 1 FROM (SELECT ended_at FROM turns WHERE session_key=?1 AND outcome='completed' AND declared IS NOT NULL AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1) WHERE ended_at>(SELECT MAX(at) FROM (" +
+"SELECT COALESCE(d.delivered_at,e.at) AS at FROM (SELECT n,at FROM entries WHERE thread=?2 AND kind='message' AND author_kind='person' ORDER BY n DESC LIMIT 1) e LEFT JOIN deliveries d ON d.thread=?2 AND d.n=e.n AND d.session=?1 UNION ALL " +
+"SELECT COALESCE(d.delivered_at,l.at) FROM (SELECT n,at FROM letters WHERE thread=?2 AND CASE WHEN json_valid(letter) THEN json_extract(letter,'$.way') END='in' ORDER BY n DESC LIMIT 1) l LEFT JOIN letter_deliveries d ON d.thread=?2 AND d.n=l.n AND d.session=?1))"
+
+/// What chat `key` stands by as it goes (`HANDOFF_DELTAS`): the turn, by its thread `thread` alone, when its person let that be,
+/// the words it goes on with by itself, but for a wait, which the turn says, and whether what was said to it last is done with.
+/// `cut`: the turn that the move cuts off at `now_ms`, for `reason`. Asked before the chat is anybody else's. Null: nothing.
+fn handoff_stands_by(db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, cut : String, reason : String, now_ms : Int64) -> Result[base_codec::Json, String] {
+  let none = base_codec::json_null()
+  let row = match ix(before_pause(db, key))? { Some(r) => r; None => return Ok(none) }
+  let id = text_column(row, "id")
+  let mut turn = without_key(without_key(handoff_row_to_json(row), "thread"), "about_thread")
+  if int_column(row, "about_thread") != thread { turn = without_key(without_key(turn, "about_n"), "about_ts") }
+  let detail = text_column(row, "detail")
+  if detail != "" { turn = with_key(turn, "detail", base_codec::json_str(rate_limit_detail_elsewhere(detail))) }
+  let goes_on = if id == cut {
+    // (as `end_or_owe` writes it here once the chat went)
+    for kv in [("ended_at", sql_db::int64_to_json(now_ms)), ("outcome", base_codec::json_str("aborted")), ("detail", base_codec::json_str(TURN_HANDED_OFF)), ("declared", none), ("wait_seconds", none)] { turn = with_key(turn, kv.0, kv.1) }
+    if reason == "auth" { station_drivers::GO_ON_AFTER_FAILOVER } else { station_drivers::GO_ON_AFTER_SPENT }
+  } else {
+    match ix(goes_on_in_store(db, owner, key))? {
+      Some((ResumeWake(_, words, _, _, _), _)) => if words == "" { cut_off_words(db, owner, key) } else { words }
+      _ => ""
+    }
+  }
+  let let_be = match ix(cut_off_let_be_at(db, key, id))? { Some(at) => sql_db::int64_to_json(at); None => none }
+  let done = ix(db.first(HANDOFF_DONE_WITH, [base_codec::json_str(key), sql_db::int64_to_json(thread)]))?.is_some()
+  let said = base_codec::json_obj([("turn", turn), ("letBe", let_be), ("goesOn", base_codec::json_str(goes_on)), ("doneWith", base_codec::json_bool(done))])
+  Ok(if base_codec::json_stringify(said).to_bytes().length() > HANDOFF_STANDS_BYTES { none } else { said })
+}
+
+/// Puts what chat `key` stood by where it was (`said`) here, in its thread `thread`: the last of its turns here, begun before
+/// `since`, when it came. One without an end, and one that this station cannot keep, is left out.
+fn handoff_stands_by_here(t : sql_db::Db, key : String, thread : Int64, said : base_codec::Json, since : Int64) -> Result[Unit, String] {
+  let turn = prop(said, "turn")
+  let (id, began) = (field(turn, "id"), handoff_json_i64(turn, "started_at", 0L))
+  if id == "" || began <= 0L || handoff_json_i64(turn, "ended_at", 0L) <= 0L { return Ok(()) }
+  let (k, tid) = (base_codec::json_str(key), sql_db::int64_to_json(thread))
+  let row : Map[String, base_codec::Json] = Map::new()
+  for kv in json_fields(turn) { row.set(kv.0, kv.1) }
+  row.set("session_key", k)
+  row.set("thread", tid)
+  if row.contains("about_n") { row.set("about_thread", tid) }
+  let newest = match ix(t.first("SELECT MAX(started_at) AS at FROM turns WHERE session_key=?1 AND id!=?2", [k, base_codec::json_str(id)]))? { Some(r) => int_column(r, "at"); None => 0L }
+  let came = if began < since { began } else { since - 1L }
+  row.set("started_at", sql_db::int64_to_json(if came > newest { came } else { newest + 1L }))
+  if ix(station_store::update_row_tolerant(t, "turns", ["id", "session_key"], row))? == 0 {
+    let _ = ix(station_store::insert_row_tolerant(t, "turns", row, or_ignore=true, outflow_thread=Some(tid)))?
+  }
+  if prop(said, "letBe") is Num(_, _) {
+    let _ = ix(t.run("INSERT OR REPLACE INTO cut_off_let_be(session,turn,at) VALUES(?1,?2,?3)", [k, base_codec::json_str(id), prop(said, "letBe")]))?
+  }
+  Ok(())
+}

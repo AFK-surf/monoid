@@ -42,7 +42,7 @@ fn handle_connect_route_cas_or_read_db(
   }
   match expected_opt {
     Some(expected) => {
-      let cas_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+      let cas_res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
         let cur = match t.first(
           "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
           [base_codec::json_str(local), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
@@ -58,7 +58,7 @@ fn handle_connect_route_cas_or_read_db(
           return Err("thread route conflict: expected " + expected + ", owned by " + cur)
         }
         route_connect_thread_db(t, here, local, channel, thread_ts, station_opt)
-      }, fn(e : sql_db::SqlError) -> String { e.message })
+      })
       cas_res?
     }
     None => route_connect_thread_db(db, here, local, channel, thread_ts, station_opt)?
@@ -146,8 +146,8 @@ fn check_thread_owner_ro(
           for r in rows {
             let sk = text_column(r, "session")
             if sk == "" { continue }
-            match handoff_read_json(handoff_in_path(data, sk)) {
-              Some(doc) if field(doc, "state") == "active" => return Err("thread routed to another station (" + here + ")")
+            match handoff_came_by(db, data, sk) {
+              Ok(Some(doc)) if field(doc, "state") == "active" => return Err("thread routed to another station (" + here + ")")
               _ => ()
             }
           }

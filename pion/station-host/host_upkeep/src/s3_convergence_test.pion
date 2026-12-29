@@ -576,6 +576,7 @@ test "P1-1: step_yield_window_ms caps total yield duration so cold chunks cannot
   let s3 = handle.s3
   let slot = "w1\ntest"
   let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-p11", clock_now_ms(w), 0L)
+  state.committed_since_boot = true // Steady-state post-boot step_yield_window_ms behavior.
   let batches : Array[String] = []
   for i in 0..<5 { batches.push(rig.write_batch((i + 1).to_int64(), (i + 1).to_int64(), "p11-b" + i.to_string(), 128)) }
   let cold_bytes = w8h_bytes("p11-cold", 1024)

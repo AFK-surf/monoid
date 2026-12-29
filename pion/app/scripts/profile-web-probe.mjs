@@ -40,7 +40,7 @@ export function observeWasm(mode, readProfile) {
   const status = globalThis.splitStatus = { attempts: [], resumes: 0, links: 0, slots: 0 };
   const slots = new WeakMap();
   let indices, primary, runtime;
-  if (mode === "replay") {
+  if (mode === "replay" || mode === "calibrate") {
     WebAssembly.Suspending = new Proxy(WebAssembly.Suspending, {
       construct(Target, [callback]) {
         const marker = new Target(function (...args) {
@@ -48,7 +48,7 @@ export function observeWasm(mode, readProfile) {
           status.firstDemandAt ??= performance.timeOrigin + performance.now();
           status.attempts.push(slots.get(marker));
           // Also leave a trace before starting fetch, even if the host exits.
-          if (status.attempts.length === 1) console.debug("First deferred call " +
+          if (mode === "replay" && status.attempts.length === 1) console.debug("First deferred call " +
             (typeof document === "undefined" ? "core" : "web") + " " + status.attempts[0]);
           return callback(...args).then(value => { status.resumes++; return value; });
         });
@@ -91,6 +91,8 @@ export function observeWasm(mode, readProfile) {
     };
   }
   globalThis.takeProfile = () => {
+    // A cold call that is not back yet has no counters to read. Its caller waits.
+    if (status.attempts.length > status.resumes) return undefined;
     if (mode === "calibrate" && primary && !status.links) return null;
     if (!take) throw Error("No instrumented instance");
     const bytes = take();
@@ -259,7 +261,27 @@ export function holdList(worker, seen, pending) {
   };
 }
 
-export function observePage(sample, data, replies, loginOpening, loginReady, holdLogin, holdList) {
+// A chat that takes more than 400 ms to come shows made-up messages (sf::later_ms).
+// Hold its real replies until they are on the screen.
+export function holdChat(worker, seen, pending) {
+  const queue = [];
+  function hold(event) {
+    if (pending.get(event.data?.id)?.topic !== "chat") return;
+    event.stopImmediatePropagation();
+    queue.push(event.data);
+    seen.chatHeldAt ??= performance.now();
+  }
+  worker.addEventListener("message", hold);
+  return () => {
+    if (seen.chatReleasedAt != null || seen.chatHeldAt == null ||
+        performance.now() - seen.chatHeldAt <= 400) throw Error("Missed slow chat");
+    seen.chatReleasedAt = performance.now();
+    worker.removeEventListener("message", hold);
+    for (const data of queue) worker.dispatchEvent(new MessageEvent("message", { data }));
+  };
+}
+
+export function observePage(sample, data, replies, loginOpening, loginReady, holdLogin, holdList, holdChat) {
   const scene = sample.split("-")[0];
   const { seen, sent, received, titles, pending } = replies(data, scene);
   globalThis.checkpoint = seen;
@@ -281,6 +303,7 @@ export function observePage(sample, data, replies, loginOpening, loginReady, hol
       if (seen.worker) seen.error = "Second core worker";
       seen.worker = true;
       if (sample === "list-slow") globalThis.releaseList = holdList(this, seen, pending);
+      if (sample === "chat-slow") globalThis.releaseChat = holdChat(this, seen, pending);
       // After the signed-out checkpoint, change a local preference and read
       // it back through a fresh subscription. This invokes the real worker.
       if (scene === "login" || scene === "migrate" || scene === "chat") {

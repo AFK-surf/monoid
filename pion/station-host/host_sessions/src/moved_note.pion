@@ -1,0 +1,32 @@
+// What an agent is told of its chat having come here from another station: once, with the first turn that takes it, whether
+// something is given to it in that turn or the station begins it by itself (a wait that is over, a turn that goes on).
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+/// What `key` is still to be told of its move, and of what it left where it was (moved_rooms.pion). "": nothing.
+fn untold_of_move(db : sql_db::Db, key : String, now_ms : Int64) -> String {
+  let here = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
+  let left = station_store::say_left_files(db, key, now_ms).unwrap_or("")
+  if here == "" || left == "" { here + left } else { here + "\n" + left }
+}
+
+/// `prompt`, which the station begins a turn of `key` with by itself, with that said. One begun again has it already.
+fn with_moved_note(db : sql_db::Db, key : String, prompt : String, now_ms : Int64) -> String {
+  let note = untold_of_move(db, key, now_ms)
+  if note == "" || says_note(prompt, note) { prompt } else { noted_prompt(prompt, note) }
+}
+
+/// A turn of `key` that the station began took `prompt`: its agent was told what that says.
+fn moved_note_taken(db : sql_db::Db, key : String, prompt : String, at : Int64) -> Unit {
+  let note = untold_of_move(db, key, at)
+  if note == "" || !says_note(prompt, note) { return }
+  let _ = station_store::mark_moved_note_told(db, key, at)
+  let _ = station_store::mark_left_files_told(db, key, at)
+}
+
+// (a prompt is a line of JSON, the note in it as that writes it)
+fn says_note(prompt : String, note : String) -> Bool {
+  let line = base_codec::json_stringify(base_codec::json_str(note))
+  prompt.contains(line.slice(1, line.length() - 1))
+}

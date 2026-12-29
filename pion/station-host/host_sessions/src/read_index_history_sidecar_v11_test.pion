@@ -1,0 +1,593 @@
+// Regression tests for verified-read continuity during active sidecar writes,
+// external tamper fail-closed behavior, disabled wal_autocheckpoint, and
+// explicit non-blocking PASSIVE checkpoint at the 32 MiB WAL threshold.
+// Zero sleeps and zero production test hooks; uses channels, atomics, and real SQLite state.
+
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn rhsv11_u16_le(b : Bytes, off : Int) -> Int {
+  b[off].to_int() | (b[off + 1].to_int() << 8)
+}
+
+fn rhsv11_u32_le(b : Bytes, off : Int) -> Int64 {
+  b[off].to_int().to_int64() |
+  (b[off + 1].to_int().to_int64() << 8L) |
+  (b[off + 2].to_int().to_int64() << 16L) |
+  (b[off + 3].to_int().to_int64() << 24L)
+}
+
+fn rhsv11_wal_size(db_path : String) -> Int64 {
+  match sql_db::file_stat_of(db_path + "-wal") {
+    Some(s) => s.1
+    None => 0L
+  }
+}
+
+// Returns `(exists, is_init, sz_page, mx_frame, n_backfill)` from SQLite's `-shm` WAL-index header.
+// Layout: WalIndexHdr copy 0 at 0..47 (isInit=12, szPage=14..15, mxFrame=16..19),
+// copy 1 at 48..95, WalCkptInfo.nBackfill (u32 LE) at 96..99.
+fn rhsv11_shm_header(db_path : String) -> (Bool, Int, Int, Int64, Int64) {
+  let raw = match station_sys::read_file_strict_capped(db_path + "-shm", 262144L) {
+    Ok(b) => b
+    Err(_) => return (false, 0, 0, 0L, 0L)
+  }
+  if raw.length() < 100 {
+    return (false, 0, 0, 0L, 0L)
+  }
+  (true, raw[12].to_int(), rhsv11_u16_le(raw, 14), rhsv11_u32_le(raw, 16), rhsv11_u32_le(raw, 96))
+}
+
+let RHSV11_ALPHA : String = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+fn rhsv11_tok5(seed : Int) -> String {
+  let mut x = seed * 1103515245 + 12345
+  let mut s = ""
+  for _ in 0..<5 {
+    x = x * 1664525 + 1013904223
+    let idx = ((x >> 16) & 0x7FFF) % 36
+    s = s + RHSV11_ALPHA.slice(idx, idx + 1)
+  }
+  s
+}
+
+// Writes `blocks` * 32 JSONL entries with `tokens_per_line` pseudo-random 5-char tokens per line.
+// Each block stays well below HISTORY_MAX_GRAMS_PER_BLOCK (16384) so unindexed == 0 while
+// generating thousands of distinct `(gram, bid)` rows per block in `active_postings`.
+fn rhsv11_write_dense_jsonl(
+  w : World,
+  path : String,
+  file_seed : Int,
+  blocks : Int,
+  tokens_per_line : Int,
+  needle : String,
+) -> Unit {
+  let opts = fs::OpenOptions::{ ..fs::open_options(), read: false, write: true, create: true, truncate: true }
+  let f = match fs::open(w, path, opts) {
+    Ok(x) => x
+    Err(e) => panic("open " + path + ": " + e.message)
+  }
+  let sb = StringBuilder::new()
+  for b in 0..<blocks {
+    for e in 0..<32 {
+      sb.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"")
+      if b == 0 && e == 0 && needle != "" {
+        sb.write_string(needle)
+        sb.write_string(" ")
+      }
+      let base = (file_seed * 1000003) + b * 4099 + e * 97
+      for t in 0..<tokens_per_line {
+        sb.write_string(rhsv11_tok5(base + t * 31))
+        if t + 1 < tokens_per_line {
+          sb.write_string(" ")
+        }
+      }
+      sb.write_string("\"}]}}\n")
+    }
+    if (b & 15) == 15 || b + 1 == blocks {
+      match fs::write_all(w, f, sb.to_string().to_bytes()) {
+        Ok(()) => ()
+        Err(e) => panic("write_all " + path + ": " + e.message)
+      }
+      sb.reset()
+    }
+  }
+  let _ = fs::close(w, f)
+}
+
+fn rhsv11_probe_stamp_none(db_path : String) -> Bool {
+  let p = match sql_db::Db::attach_isolated(db_path, wait_ms=200) {
+    Ok(d) => d
+    Err(e) => panic("probe attach failed: " + e.message)
+  }
+  let is_none = p.file_stamp_bound().is_none()
+  p.close()
+  is_none
+}
+
+fn rhsv11_read_once(hp : String, rd_cached : builders_search::HistorySidecarReader, tok : String, wall : Int64) -> Result[Unit, String] {
+  let rd = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => return Err("open_fast:" + e)
+  }
+  let q_new = match rd.query([tok], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => {
+      if h.candidate_blocks() >= 1 { Ok(()) } else { Err("open_fast:miss") }
+    }
+    Ok(_) => Err("open_fast:non_hit")
+    Err(e) => Err("query_new:" + e)
+  }
+  rd.close()
+  if q_new.is_err() {
+    return q_new
+  }
+  match rd_cached.query([tok], allow_full_verify=false, wall_ms=wall) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => {
+      if h.candidate_blocks() >= 1 { Ok(()) } else { Err("cached:miss") }
+    }
+    Ok(_) => Err("cached:non_hit")
+    Err(e) => Err("query_cached:" + e)
+  }
+}
+
+test "history_sidecar_v11: uncommitted wal spill on sealed db serves concurrent readers with zero not_verified" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v11-win1")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+
+  let seed_line = rhs_make_line("2026-10-18T08:00:00Z", "seed alpha V11_WIN1_SEED")
+  let f_seed = dir + "/seed.jsonl"
+  rhs_write(f_seed, seed_line)
+  let f_pre = dir + "/pre510.jsonl"
+  rhsv11_write_dense_jsonl(w, f_pre, 11, 510, 16, "V11_WIN1_PRE")
+  let f_trigger = dir + "/trigger.jsonl"
+  rhsv11_write_dense_jsonl(w, f_trigger, 12, 2, 16, "V11_WIN1_BIG_NEEDLE")
+
+  // Seed 511 blocks (`f_seed`=1 + `f_pre`=510) with sync_off for speed, then seal and close.
+  // Chunk 0 (bids 1..512) is not yet sealed, so `active_postings` holds ~800k rows.
+  let wr0 = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(wr0.set_synchronous_off().is_ok(), "set_synchronous_off for seed")
+  match wr0.index_file(f_seed, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    _ => panic("seed index failed")
+  }
+  match wr0.index_file(f_pre, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => {
+      debug_assert(blks == 510, "expected 510 pre blocks, got " + blks.to_string())
+    }
+    _ => panic("pre510 index failed")
+  }
+  let pre_snap = match wr0.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(pre_snap.sealed_max_chunk < 0L, "chunk 0 must remain unsealed before trigger")
+  debug_assert(wr0.write_seal(wall_ms=wall).is_ok(), "write_seal failed")
+  wr0.close()
+
+  // Confirm freshly sealed DB has empty/absent -wal and file_stamp_bound() == None.
+  debug_assert(rhsv11_wal_size(hp) == 0L, "expected empty -wal after seal+close")
+  debug_assert(rhsv11_probe_stamp_none(hp), "expected file_stamp_bound() == None on sealed DB")
+
+  // Reopen writer (sync_off=false) and index 2 blocks to push chunk 0 over 512 bids:
+  // `seal_history_chunks_tx` merges `postings` and deletes ~800k `active_postings` rows in a
+  // single tx, overflowing the 8 MiB cache into `-wal` while `szPage == 0 && mxFrame == 0`.
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  let fv0 = builders_search::history_sidecar_full_verify_count()
+
+  let ready_ch : Channel[Bool] = Channel::new(1)
+  let done_ch : Channel[Bool] = Channel::new(1)
+  let writer_done = AtomicInt::new(0)
+  let ok_reads = AtomicInt::new(0)
+  let not_verified_cnt = AtomicInt::new(0)
+  let other_err_cnt = AtomicInt::new(0)
+  let saw_spill = AtomicInt::new(0)
+  let err_box : Mutex[Array[String]] = Mutex::new([])
+  let push_err = fn(msg : String) -> Unit {
+    if msg.contains("not_verified") {
+      let _ = not_verified_cnt.fetch_add(1)
+    } else {
+      let _ = other_err_cnt.fetch_add(1)
+    }
+    err_box.with_lock(fn(a) {
+      if a.length() < 4 { a.push(msg) }
+    })
+  }
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let rd_cached = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) {
+        Ok(x) => x
+        Err(e) => {
+          push_err("init_open_fast:" + e)
+          let _ = ready_ch.send(true)
+          let _ = done_ch.send(true)
+          return
+        }
+      }
+      match rhsv11_read_once(hp, rd_cached, "v11_win1_seed", wall) {
+        Ok(()) => { let _ = ok_reads.fetch_add(1) }
+        Err(e) => push_err(e)
+      }
+      let _ = ready_ch.send(true)
+      while writer_done.load() == 0 {
+        let wal_sz = rhsv11_wal_size(hp)
+        let (shm_ok, is_init, sz_page, mx_frame, _) = rhsv11_shm_header(hp)
+        if wal_sz > 1048576L && (!shm_ok || is_init == 0 || sz_page == 0 || mx_frame == 0L) {
+          let _ = saw_spill.fetch_add(1)
+        }
+        match rhsv11_read_once(hp, rd_cached, "v11_win1_seed", wall) {
+          Ok(()) => { let _ = ok_reads.fetch_add(1) }
+          Err(e) => push_err(e)
+        }
+      }
+      rd_cached.close()
+      let _ = done_ch.send(true)
+    })
+    debug_assert(ready_ch.recv_timeout(5000L) is Ok(Some(true)), "reader ready")
+    match wr.index_file(f_trigger, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => {
+        debug_assert(blks == 2, "expected 2 trigger blocks, got " + blks.to_string())
+      }
+      Ok(_) => panic("expected IndexedFull for f_trigger")
+      Err(e) => panic("index_file f_trigger failed: " + e)
+    }
+    writer_done.store(1)
+    debug_assert(done_ch.recv_timeout(30000L) is Ok(Some(true)), "reader finished")
+  })
+
+  let errs = err_box.with_lock(fn(a) { a.copy() })
+  let err_msg = if errs.length() > 0 { errs[0] } else { "" }
+  let wal_after = rhsv11_wal_size(hp)
+  let (so_a, ii_a, sp_a, mx_a, _) = rhsv11_shm_header(hp)
+  let post_snap = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(post_snap.sealed_max_chunk >= 0L, "chunk 0 must be sealed after trigger")
+  debug_assert(sql_db::file_stat_of(dir + "/history-v2-1.seal").is_none(), ".seal unlinked during write")
+  debug_assert(wal_after > 4194304L, "expected -wal > 4 MiB after chunk 0 seal, got " + wal_after.to_string())
+  // Non-blocking PASSIVE checkpoint may leave nBackfill == 0 while a concurrent frame-0 reader is open;
+  // deterministic PASSIVE -> nBackfill > 0 is verified in Test 3 after readers exit.
+  debug_assert(saw_spill.load() > 0, "expected reader to observe uncommitted -wal > 1 MiB with szPage==0/mxFrame==0; wal_after=" + wal_after.to_string() + " ok=" + ok_reads.load().to_string() + " shm=" + so_a.to_string() + "," + ii_a.to_string() + "," + sp_a.to_string() + "," + mx_a.to_string())
+  debug_assert(not_verified_cnt.load() == 0, "expected 0 not_verified during uncommitted spill + commit, got " + not_verified_cnt.load().to_string() + " first=" + err_msg)
+  debug_assert(other_err_cnt.load() == 0, "expected 0 reader errors, got " + other_err_cnt.load().to_string() + " first=" + err_msg)
+  debug_assert(ok_reads.load() >= 2, "expected concurrent reads >= 2")
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv0, "zero full integrity checks")
+
+  let rd_post = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("post-write open_fast failed: " + e)
+  }
+  match rhsv11_read_once(hp, rd_post, "v11_win1_big_needle", wall) {
+    Ok(()) => ()
+    Err(e) => panic("post-write needle read failed: " + e)
+  }
+
+  rd_post.close()
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v11: window 1 external tamper stays strictly fail-closed" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v11-tamper")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let main_p = dir + "/stillfail.db"
+  let hp_src = dir + "/history-v2-1.db"
+  let f_seed = dir + "/seed.jsonl"
+  rhs_write(f_seed, rhs_make_line("2026-10-18T08:00:00Z", "tamper seed V11_TMP_SEED"))
+
+  let wr0 = match builders_search::HistorySidecarWriter::open(hp_src, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  match wr0.index_file(f_seed, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    _ => panic("seed index failed")
+  }
+  let meta_crc = match wr0.meta_snapshot() { Ok(s) => s.meta_crc; Err(e) => panic(e) }
+  debug_assert(wr0.write_seal(wall_ms=wall).is_ok(), "write_seal src")
+  wr0.close()
+
+  // Case (a): mode-3 trusted, NO active writer, external bytes written into -wal -> Err("not_verified").
+  let hp_a = dir + "/history-v2-2.db"
+  rhsv9_copy_file(w, hp_src, hp_a)
+  let seal_a = rhsv9_write_seal_for_copy(w, hp_a, meta_crc)
+  let rd_a = match builders_search::HistorySidecarReader::open_fast(hp_a, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rd_a.close()
+  debug_assert(sql_db::unlink_file(seal_a), "unlink seal_a")
+  debug_assert(rhsv11_probe_stamp_none(hp_a), "case a stamp is None")
+  rhs_write(hp_a + "-wal", "external_untrusted_wal_bytes_0123456789")
+  match builders_search::HistorySidecarReader::open_fast(hp_a, wall_ms=wall) {
+    Err("not_verified") => ()
+    Ok(r) => { r.close(); panic("case a: external raw -wal bytes must fail closed") }
+    Err(e) => panic("case a: expected not_verified, got " + e)
+  }
+
+  // Case (b): mode-3 trusted, NO active writer, external connection spills uncommitted pages to -wal
+  // with szPage == 0 -> Err("not_verified").
+  let hp_b = dir + "/history-v2-3.db"
+  rhsv9_copy_file(w, hp_src, hp_b)
+  let seal_b = rhsv9_write_seal_for_copy(w, hp_b, meta_crc)
+  let rd_b = match builders_search::HistorySidecarReader::open_fast(hp_b, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rd_b.close()
+  debug_assert(sql_db::unlink_file(seal_b), "unlink seal_b")
+  let ext_b = match sql_db::Db::attach_isolated(hp_b, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(ext_b.set_cache_size_kib(16).is_ok(), "small cache on ext_b")
+  debug_assert(ext_b.exec("BEGIN IMMEDIATE").is_ok(), "begin immediate ext_b")
+  let pad = StringBuilder::new()
+  for _ in 0..<2000 { pad.write_string("x") }
+  let pad_s = pad.to_string()
+  for i in 0..<80 {
+    let sql = "INSERT INTO files(path, runtime, is_zst, dev, ino, indexed_size, observed_size, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, head_crc, tail_crc, prefix_crc, total_entries, end_read_state, trust_level, status, commit_gen, updated_at) " +
+    "VALUES('" + dir + "/ext_" + i.to_string() + "_" + pad_s + "', 'claude', 0, 1, " + (1000 + i).to_string() + ", 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, '{}', 0, 0, 1, 1)"
+    debug_assert(ext_b.exec(sql).is_ok(), "ext_b insert " + i.to_string())
+  }
+  debug_assert(rhsv11_wal_size(hp_b) > 0L, "ext_b uncommitted tx must spill to -wal")
+  debug_assert(ext_b.file_stamp_bound().is_none(), "ext_b uncommitted -wal keeps file_stamp_bound == None")
+  match builders_search::HistorySidecarReader::open_fast(hp_b, wall_ms=wall) {
+    Err("not_verified") => ()
+    Ok(r) => { r.close(); panic("case b: external uncommitted -wal spill must fail closed") }
+    Err(e) => panic("case b: expected not_verified, got " + e)
+  }
+  let _ = ext_b.exec("ROLLBACK")
+  ext_b.close()
+
+  // Case (c1): mode-3 trusted, external connection COMMITS to -wal (shifting -shm to mode-2,
+  // clock-independent while ext_c remains open) -> Err("not_verified").
+  let hp_c = dir + "/history-v2-4.db"
+  rhsv9_copy_file(w, hp_src, hp_c)
+  let seal_c = rhsv9_write_seal_for_copy(w, hp_c, meta_crc)
+  let rd_c = match builders_search::HistorySidecarReader::open_fast(hp_c, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rd_c.close()
+  debug_assert(sql_db::unlink_file(seal_c), "unlink seal_c")
+  let ext_c = match sql_db::Db::attach_isolated(hp_c, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(ext_c.exec("UPDATE files SET updated_at = updated_at + 1 WHERE status = 0").is_ok(), "ext_c commit")
+  debug_assert(ext_c.file_stamp_bound().is_some(), "ext_c commit creates mode-2 stamp")
+  match builders_search::HistorySidecarReader::open_fast(hp_c, wall_ms=wall) {
+    Err("not_verified") => ()
+    Ok(r) => { r.close(); panic("case c1: external mode-2 -wal commit must fail closed") }
+    Err(e) => panic("case c1: expected not_verified, got " + e)
+  }
+  // Case (c2): after ext_c closes and checkpoints back into the main DB, shifting past
+  // the filesystem timestamp tick (HFS+ 1s / ext4 4ms) must still fail closed.
+  ext_c.close()
+  debug_assert(fs::set_times(w, hp_c, wall + 2000L, wall + 2000L).is_ok(), "shift mtime on hp_c after ext_c close")
+  match builders_search::HistorySidecarReader::open_fast(hp_c, wall_ms=wall) {
+    Err("not_verified") => ()
+    Ok(r) => { r.close(); panic("case c2: post-close checkpointed external commit must fail closed") }
+    Err(e) => panic("case c2: expected not_verified, got " + e)
+  }
+
+  // Case (d1): mode-3 trusted, direct .db byte mutation + mtime shift -> Err("not_verified") or Err("sidecar_corrupt").
+  // (Shifting mtime avoids false-passes when two writes fall inside the same Linux 4 ms coarse tick.)
+  let hp_d = dir + "/history-v2-5.db"
+  rhsv9_copy_file(w, hp_src, hp_d)
+  let seal_d = rhsv9_write_seal_for_copy(w, hp_d, meta_crc)
+  let rd_d = match builders_search::HistorySidecarReader::open_fast(hp_d, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rd_d.close()
+  debug_assert(sql_db::unlink_file(seal_d), "unlink seal_d")
+  let db_bytes = match fs::read_file(w, hp_d) { Ok(b) => b; Err(e) => panic(e.message) }
+  let mutated = Bytes::new(db_bytes.length())
+  db_bytes.blit_to(mutated, 0, 0, db_bytes.length())
+  mutated[db_bytes.length() - 1] = ((mutated[db_bytes.length() - 1].to_int() ^ 0x55) as Byte)
+  match fs::write_file(w, hp_d, mutated) { Ok(()) => (); Err(e) => panic(e.message) }
+  debug_assert(fs::set_times(w, hp_d, wall + 2000L, wall + 2000L).is_ok(), "shift mtime on hp_d")
+  match builders_search::HistorySidecarReader::open_fast(hp_d, wall_ms=wall) {
+    Err("not_verified") | Err("sidecar_corrupt") => ()
+    Ok(r) => { r.close(); panic("case d1: direct .db mutation + mtime shift must fail closed") }
+    Err(e) => panic("case d1: expected not_verified/sidecar_corrupt, got " + e)
+  }
+
+  // Case (d2): mode-3 trusted, direct .db size mutation (append bytes, clock-independent) -> fail closed.
+  let hp_d2 = dir + "/history-v2-5b.db"
+  rhsv9_copy_file(w, hp_src, hp_d2)
+  let seal_d2 = rhsv9_write_seal_for_copy(w, hp_d2, meta_crc)
+  let rd_d2 = match builders_search::HistorySidecarReader::open_fast(hp_d2, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rd_d2.close()
+  debug_assert(sql_db::unlink_file(seal_d2), "unlink seal_d2")
+  let grown = Bytes::new(db_bytes.length() + 16)
+  db_bytes.blit_to(grown, 0, 0, db_bytes.length())
+  match fs::write_file(w, hp_d2, grown) { Ok(()) => (); Err(e) => panic(e.message) }
+  match builders_search::HistorySidecarReader::open_fast(hp_d2, wall_ms=wall) {
+    Err("not_verified") | Err("sidecar_corrupt") => ()
+    Ok(r) => { r.close(); panic("case d2: direct .db size mutation must fail closed") }
+    Err(e) => panic("case d2: expected not_verified/sidecar_corrupt, got " + e)
+  }
+
+  // Case (e): external walRestartHdr() (mode-2, isInit=1, szPage=4096, mxFrame=0) with NO active
+  // in-process write tx -> Err("not_verified").
+  let hp_e = dir + "/history-v2-6.db"
+  rhsv9_copy_file(w, hp_src, hp_e)
+  let seal_e = rhsv9_write_seal_for_copy(w, hp_e, meta_crc)
+  let rd_e = match builders_search::HistorySidecarReader::open_fast(hp_e, wall_ms=wall) { Ok(x) => x; Err(e) => panic(e) }
+  rd_e.close()
+  debug_assert(sql_db::unlink_file(seal_e), "unlink seal_e")
+  let ext_e = match sql_db::Db::attach_isolated(hp_e, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(ext_e.set_cache_size_kib(16).is_ok(), "small cache on ext_e")
+  debug_assert(ext_e.exec("UPDATE files SET updated_at = updated_at + 1 WHERE status = 0").is_ok(), "ext_e seed commit")
+  let (e_rc, e_log, e_ckpt) = ext_e.wal_checkpoint_passive()
+  debug_assert(e_rc == 0 && e_log > 0 && e_ckpt == e_log, "ext_e passive ckpt reached mxFrame")
+  debug_assert(ext_e.exec("BEGIN IMMEDIATE").is_ok(), "begin immediate ext_e")
+  for i in 0..<80 {
+    let sql = "INSERT INTO files(path, runtime, is_zst, dev, ino, indexed_size, observed_size, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec, head_crc, tail_crc, prefix_crc, total_entries, end_read_state, trust_level, status, commit_gen, updated_at) " +
+    "VALUES('" + dir + "/ext_r_" + i.to_string() + "_" + pad_s + "', 'claude', 0, 1, " + (2000 + i).to_string() + ", 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, '{}', 0, 0, 1, 1)"
+    debug_assert(ext_e.exec(sql).is_ok(), "ext_e insert " + i.to_string())
+  }
+  let (e_shm_ok, e_init, e_szp, e_mx, _) = rhsv11_shm_header(hp_e)
+  debug_assert(e_shm_ok && e_init == 1 && e_szp == 4096 && e_mx == 0L && rhsv11_wal_size(hp_e) > 0L, "ext_e triggered walRestartHdr (mode-2 mxFrame=0)")
+  match builders_search::HistorySidecarReader::open_fast(hp_e, wall_ms=wall) {
+    Err("not_verified") => ()
+    Ok(r) => { r.close(); panic("case e: external walRestartHdr must fail closed") }
+    Err(e) => panic("case e: expected not_verified, got " + e)
+  }
+  let _ = ext_e.exec("ROLLBACK")
+  ext_e.close()
+
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v11: wal >= 32 MiB triggers passive checkpoint without seal and keeps zero not_verified" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v11-wal32")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+
+  let f_seed = dir + "/seed.jsonl"
+  rhs_write(f_seed, rhs_make_line("2026-10-18T08:00:00Z", "wal32 seed V11_W32_SEED"))
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  match wr.index_file(f_seed, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    _ => panic("seed failed")
+  }
+  debug_assert(wr.write_seal(wall_ms=wall).is_ok(), "write_seal")
+  let fv0 = builders_search::history_sidecar_full_verify_count()
+
+  // Keep total blocks < 512 (3 * 80 = 240 + 1 seed = 241) so `sealed_any == false` throughout,
+  // isolating the explicit `-wal >= 32 MiB` PASSIVE checkpoint trigger.
+  let f1 = dir + "/w1.jsonl"
+  let f2 = dir + "/w2.jsonl"
+  let f3 = dir + "/w3.jsonl"
+  rhsv11_write_dense_jsonl(w, f1, 21, 80, 36, "V11_W32_F1")
+  rhsv11_write_dense_jsonl(w, f2, 22, 80, 36, "V11_W32_F2")
+  rhsv11_write_dense_jsonl(w, f3, 23, 80, 36, "V11_W32_F3")
+
+  let ready_ch : Channel[Bool] = Channel::new(1)
+  let done_ch : Channel[Bool] = Channel::new(1)
+  let writer_done = AtomicInt::new(0)
+  let ok_reads = AtomicInt::new(0)
+  let not_verified_cnt = AtomicInt::new(0)
+  let other_err_cnt = AtomicInt::new(0)
+  let err_box : Mutex[Array[String]] = Mutex::new([])
+  let phase = AtomicInt::new(0)
+  let nv_by_phase : Mutex[Array[Int]] = Mutex::new([0, 0, 0, 0])
+  let ok_by_phase : Mutex[Array[Int]] = Mutex::new([0, 0, 0, 0])
+  let push_err = fn(msg : String) -> Unit {
+    let p = phase.load()
+    if msg.contains("not_verified") {
+      let _ = not_verified_cnt.fetch_add(1)
+      nv_by_phase.with_lock(fn(a) { a[p] = a[p] + 1 })
+    } else {
+      let _ = other_err_cnt.fetch_add(1)
+    }
+    err_box.with_lock(fn(a) {
+      if a.length() < 4 { a.push("p=" + p.to_string() + ":" + msg) }
+    })
+  }
+
+  let mut wal_after_f1 = 0L
+  let mut backfill_after_f1 = 0L
+  let mut wal_final = 0L
+  let mut backfill_final = 0L
+  let files = [f1, f2, f3]
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let rd_cached = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) {
+        Ok(x) => x
+        Err(e) => {
+          push_err("init_open_fast:" + e)
+          let _ = ready_ch.send(true)
+          let _ = done_ch.send(true)
+          return
+        }
+      }
+      match rhsv11_read_once(hp, rd_cached, "v11_w32_seed", wall) {
+        Ok(()) => { let _ = ok_reads.fetch_add(1) }
+        Err(e) => push_err(e)
+      }
+      let _ = ready_ch.send(true)
+      while writer_done.load() == 0 {
+        let p = phase.load()
+        match rhsv11_read_once(hp, rd_cached, "v11_w32_seed", wall) {
+          Ok(()) => {
+            let _ = ok_reads.fetch_add(1)
+            ok_by_phase.with_lock(fn(a) { a[p] = a[p] + 1 })
+          }
+          Err(e) => push_err(e)
+        }
+      }
+      rd_cached.close()
+      let _ = done_ch.send(true)
+    })
+    debug_assert(ready_ch.recv_timeout(5000L) is Ok(Some(true)), "reader ready")
+    for i in 0..<files.length() {
+      phase.store(i + 1)
+      match wr.index_file(files[i], "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+        Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+        Ok(_) => panic("expected IndexedFull for w" + (i + 1).to_string())
+        Err(e) => panic("index_file w" + (i + 1).to_string() + " failed: " + e)
+      }
+      if i == 0 {
+        wal_after_f1 = rhsv11_wal_size(hp)
+        let (_, _, _, _, bf1) = rhsv11_shm_header(hp)
+        backfill_after_f1 = bf1
+      }
+    }
+    wal_final = rhsv11_wal_size(hp)
+    let (_, _, _, _, bf_end) = rhsv11_shm_header(hp)
+    backfill_final = bf_end
+    writer_done.store(1)
+    debug_assert(done_ch.recv_timeout(30000L) is Ok(Some(true)), "reader finished")
+  })
+  // A concurrent frame-0 reader may legitimately hold non-blocking PASSIVE at nBackfill == 0.
+  // With all readers closed, index one small file f4 (total blocks still < 512, -wal >= 32 MiB)
+  // to deterministically verify the explicit PASSIVE checkpoint advances nBackfill > 0.
+  debug_assert(wal_final >= 33554432L, "expected final -wal >= 32 MiB, got " + wal_final.to_string())
+  if backfill_final == 0L {
+    let f4 = dir + "/w4.jsonl"
+    rhs_write(f4, rhs_make_line("2026-10-18T08:00:00Z", "wal32 f4 V11_W32_F4"))
+    match wr.index_file(f4, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+      Ok(_) => panic("expected IndexedFull for w4")
+      Err(e) => panic("index_file w4 failed: " + e)
+    }
+    wal_final = rhsv11_wal_size(hp)
+    let (_, _, _, _, bf_post) = rhsv11_shm_header(hp)
+    backfill_final = bf_post
+  }
+  let nvp = nv_by_phase.with_lock(fn(a) { a.copy() })
+  let okp = ok_by_phase.with_lock(fn(a) { a.copy() })
+  let phase_diag = "nv=" + nvp[1].to_string() + "/" + nvp[2].to_string() + "/" + nvp[3].to_string() +
+  " ok=" + okp[1].to_string() + "/" + okp[2].to_string() + "/" + okp[3].to_string()
+
+  let errs = err_box.with_lock(fn(a) { a.copy() })
+  let err_msg = if errs.length() > 0 { errs[0] } else { "" }
+  let snap = match wr.meta_snapshot() { Ok(x) => x; Err(e) => panic(e) }
+  debug_assert(snap.sealed_max_chunk < 0L, "expected sealed_any == false (<512 blocks)")
+  debug_assert(wal_after_f1 > 4194304L && wal_after_f1 < 33554432L, "expected 4 MiB < f1 wal < 32 MiB, got " + wal_after_f1.to_string())
+  debug_assert(backfill_after_f1 == 0L, "expected nBackfill == 0 after f1 (wal_autocheckpoint=0), got " + backfill_after_f1.to_string())
+  debug_assert(wal_final >= 33554432L, "expected final -wal >= 32 MiB, got " + wal_final.to_string())
+  debug_assert(backfill_final > 0L, "expected passive checkpoint nBackfill > 0 at -wal >= 32 MiB, got " + backfill_final.to_string())
+  debug_assert(not_verified_cnt.load() == 0, "expected 0 not_verified, got " + not_verified_cnt.load().to_string() + " " + phase_diag + " first=" + err_msg)
+  debug_assert(other_err_cnt.load() == 0, "expected 0 reader errors, got " + other_err_cnt.load().to_string() + " first=" + err_msg)
+  debug_assert(ok_reads.load() >= 2, "expected concurrent reads >= 2")
+
+  // Post-passive-ckpt and post-truncate reads must all succeed with 0 full integrity checks.
+  let rd_post = match builders_search::HistorySidecarReader::open_fast(hp, wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("post-passive-ckpt open_fast failed: " + e)
+  }
+  match rhsv11_read_once(hp, rd_post, "v11_w32_f3", wall) {
+    Ok(()) => ()
+    Err(e) => panic("post-passive-ckpt read failed: " + e)
+  }
+  debug_assert(wr.write_seal(wall_ms=wall).is_ok(), "write_seal truncate")
+  debug_assert(sql_db::unlink_file(dir + "/history-v2-1.seal"), "unlink final seal")
+  match rhsv11_read_once(hp, rd_post, "v11_w32_f2", wall) {
+    Ok(()) => ()
+    Err(e) => panic("post-truncate read failed: " + e)
+  }
+  debug_assert(builders_search::history_sidecar_full_verify_count() == fv0, "zero full integrity checks")
+
+  rd_post.close()
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

@@ -55,7 +55,7 @@ fn hu_heard(owner : TurnOwner, told : Array[String]) -> TurnOwner {
 
 // `owner` stops at 2200, its turn left to its runner: whether that is handed over. `stopping`: the turn of a Codex asked
 // to stop, which its app-server has yet to hear. What its store did not take is handed over with it.
-fn hu_stops(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, runtime : String, stopping~ : Bool = false, key~ : String = WS_KEY, turn~ : String = "t") -> Bool {
+fn hu_stops(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, runtime : String, stopping~ : Bool = false, key~ : String = WS_KEY, turn~ : String = "t", reuse~ : Option[SessionEngine] = None) -> Bool {
   let runners = station_drivers::runners_dir(dir, "/")
   debug_assert(station_sys::mkdir_p(runners), "mkdir")
   let id = if runtime == "codex" {
@@ -72,18 +72,19 @@ fn hu_stops(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, runtime
     slot.id
   }
   orp_seed_runner(runners, id, host_shim::pid())
-  let engine = owe_no_wait(r2_test_engine(dir, owner.events))
+  let owns_engine = reuse.is_none()
+  let engine = match reuse { Some(e) => owe_no_wait(e); None => owe_no_wait(r2_test_engine(dir, owner.events)) }
   owner.failover.owed = engine.owed
   let (handed, told) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2200L }, wait_ms=0L)
   let at = TurnOwner::{ ..owner, hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(2200L, 0L)), runner_launches: None, suppress_host_daemons: false }) }
   let written = hand_over(w, dir, db, at, handed, told, owed_ends=engine.owed.hand_on(), handing_over=true)
-  engine.close()
+  if owns_engine { engine.close() }
   written
 }
 
 // The same, and what the next process finds in the file it wrote.
-fn hu_over(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, runtime : String, stopping~ : Bool = false) -> ClaimedHandover {
-  debug_assert(hu_stops(w, dir, db, owner, runtime, stopping~), "written for the next")
+fn hu_over(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, runtime : String, stopping~ : Bool = false, reuse~ : Option[SessionEngine] = None) -> ClaimedHandover {
+  debug_assert(hu_stops(w, dir, db, owner, runtime, stopping~, reuse~), "written for the next")
   hu_claimed(dir)
 }
 

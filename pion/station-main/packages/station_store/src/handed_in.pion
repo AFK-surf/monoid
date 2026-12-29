@@ -1,0 +1,108 @@
+// The moves by which chats come here from another station without their files (host_sessions
+// cross_station_handoff_chat_target.pion), each by its hand-over's name. How one stands, and what its last station said of it, is
+// written in the transaction that writes the chat's own rows: neither is ever here without the other. The last one that a chat
+// began here by says where the chat came from as well, till the chat is deleted (`handed_in_last`). Once the chat went on from here,
+// its last station has no more to say of it here, and how it ran before it came is of the past (`handed_in_left_sql`). A move
+// without the files settles that as it commits, with what goes along. One with them may be taken back yet, and takes along what
+// comes meanwhile: that is settled as the chat's row says that it is handed on.
+// Whatever the row says, the store itself sees to it here (`HANDED_IN_FOLLOWS`): a station from before, should this one go back to it
+// for a while, begins the chats that are staged, lets go of them and deletes them, and knows nothing of this table.
+// That a move began or was called off is kept for good: a word of it may come after any time, the chat moved on or deleted by then.
+import "base_codec"
+import "sql_db"
+
+let HANDED_IN_DDL : String = "CREATE TABLE IF NOT EXISTS handed_in (handoff TEXT PRIMARY KEY, session TEXT NOT NULL, state TEXT NOT NULL, record TEXT) WITHOUT ROWID"
+let HANDED_IN_SAID_DDL : String = "CREATE INDEX IF NOT EXISTS handed_in_said ON handed_in(state, session) WHERE record IS NOT NULL"
+
+/// The chat's rows are here, and it is its last station's still.
+pub let HANDED_STAGED : String = "staged"
+/// It goes on here, and its last station has more to say of it.
+pub let HANDED_BEGAN : String = "began"
+/// It went on here with all that its last station had to say, or went on from here since.
+pub let HANDED_WHOLE : String = "whole"
+/// It was called off before it began.
+pub let HANDED_OVER : String = "over"
+
+pub struct HandedIn {
+  pub handoff : String
+  pub session : String
+  pub state : String
+  // What its last station said of it: for as long as there is more to come, and that of the last one that the chat began here by.
+  pub record : base_codec::Json
+}
+
+// What ends for chat `of` (its key, as the statement names it) once it went on from here: there is no more to come of the hand-over
+// that it began here by, and where its agent ran last is the next station's to know.
+fn handed_in_left_sql(of : String) -> String {
+  "UPDATE handed_in SET state='whole', record=json_remove(record, '$.lastRan') WHERE session=" + of + " AND state IN ('began','whole') AND record IS NOT NULL"
+}
+
+// What becomes of a chat's moves as its row (`sessions`) changes: it began here, in place of the one that brought it before; it is the
+// next station's, or its last one's again; or it is gone. What was staged of it is over then, or began.
+let HANDED_IN_FOLLOWS : ImmArray[String] = [
+  "CREATE TRIGGER IF NOT EXISTS handed_in_here AFTER UPDATE OF ws ON sessions WHEN OLD.ws LIKE 'coming:%' AND COALESCE(NEW.ws,'') NOT LIKE 'coming:%' AND COALESCE(NEW.ws,'') NOT LIKE 'handed:%' AND EXISTS (SELECT 1 FROM handed_in WHERE session=NEW.key AND state='staged' AND record IS NOT NULL) BEGIN UPDATE handed_in SET record=NULL WHERE session=NEW.key AND state='whole' AND record IS NOT NULL; UPDATE handed_in SET state='began', record=json_set(record, '$.state', 'active') WHERE session=NEW.key AND state='staged' AND record IS NOT NULL; END",
+  "CREATE TRIGGER IF NOT EXISTS handed_in_left AFTER UPDATE OF ws ON sessions WHEN NEW.ws LIKE 'handed:%' BEGIN UPDATE handed_in SET state='over', record=NULL WHERE session=NEW.key AND state='staged' AND record IS NOT NULL; __LEFT__; END",
+  "CREATE TRIGGER IF NOT EXISTS handed_in_gone AFTER DELETE ON sessions BEGIN UPDATE handed_in SET state=CASE state WHEN 'staged' THEN 'over' ELSE 'whole' END, record=NULL WHERE session=OLD.key AND state IN ('staged','began','whole') AND record IS NOT NULL; END",
+]
+
+fn handed_in_where(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Result[Array[HandedIn], sql_db::SqlError] {
+  let found : Array[HandedIn] = []
+  if !db.has_schema("table", "handed_in")? { return Ok(found) }
+  for r in db.all("SELECT handoff, session, state, record FROM handed_in WHERE " + sql, args)? {
+    let record = match base_codec::json_parse(row_str(r, "record")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    found.push(HandedIn::{ handoff: row_str(r, "handoff"), session: row_str(r, "session"), state: row_str(r, "state"), record })
+  }
+  Ok(found)
+}
+
+/// How hand-over `handoff` stands here. None: nothing of it came.
+pub fn handed_in(db : sql_db::Db, handoff : String) -> Result[Option[HandedIn], sql_db::SqlError] {
+  let found = handed_in_where(db, "handoff=?1", [base_codec::json_str(handoff)])?
+  Ok(if found.length() > 0 { Some(found[0]) } else { None })
+}
+
+/// The hand-over that has chat `session` staged here, if one has.
+pub fn handed_in_staged(db : sql_db::Db, session : String) -> Result[Option[HandedIn], sql_db::SqlError] {
+  let found = handed_in_where(db, "session=?1 AND state='staged' AND record IS NOT NULL LIMIT 1", [base_codec::json_str(session)])?
+  Ok(if found.length() > 0 { Some(found[0]) } else { None })
+}
+
+/// The last hand-over that chat `session` began here by. None: none did, or the chat was deleted since.
+pub fn handed_in_last(db : sql_db::Db, session : String) -> Result[Option[HandedIn], sql_db::SqlError] {
+  let found = handed_in_where(db, "session=?1 AND state IN ('began','whole') AND record IS NOT NULL LIMIT 1", [base_codec::json_str(session)])?
+  Ok(if found.length() > 0 { Some(found[0]) } else { None })
+}
+
+/// All that is staged here.
+pub fn handed_in_all_staged(db : sql_db::Db) -> Result[Array[HandedIn], sql_db::SqlError] { handed_in_where(db, "state='staged' AND record IS NOT NULL", []) }
+
+/// Keeps that hand-over `handoff` of chat `session` is `state` now, in the transaction that makes it so.
+pub fn handed_in_keep(t : sql_db::Db, handoff : String, session : String, state : String, record~ : base_codec::Json = base_codec::json_null()) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_schema("table", "handed_in")? {
+    t.exec(HANDED_IN_DDL)?
+    t.exec(HANDED_IN_SAID_DDL)?
+    for ddl in HANDED_IN_FOLLOWS { t.exec(ddl.replace("__LEFT__", handed_in_left_sql("NEW.key")))? }
+  }
+  let _ = t.run(
+    "INSERT INTO handed_in(handoff,session,state,record) VALUES(?1,?2,?3,?4) ON CONFLICT(handoff) DO UPDATE SET state=excluded.state, record=excluded.record",
+    [
+      base_codec::json_str(handoff), base_codec::json_str(session), base_codec::json_str(state),
+      if record is Null { record } else { base_codec::json_str(base_codec::json_stringify(record)) },
+    ],
+  )?
+  Ok(())
+}
+
+/// Chat `session` went on from here, with what this station has of it by now.
+pub fn handed_in_left(t : sql_db::Db, session : String) -> Result[Unit, sql_db::SqlError] {
+  if t.has_schema("table", "handed_in")? { let _ = t.run(handed_in_left_sql("?1"), [base_codec::json_str(session)])? }
+  Ok(())
+}
+
+/// Chat `session` begins here by hand-over `handoff`, in the transaction that has it so: `record` says from now on where it came
+/// from. `whole`: there is no more to come of it.
+pub fn handed_in_brings(t : sql_db::Db, handoff : String, session : String, whole : Bool, record : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+  handed_in_keep(t, handoff, session, if whole { HANDED_WHOLE } else { HANDED_BEGAN }, record~)?
+  let _ = t.run("UPDATE handed_in SET record=NULL WHERE session=?1 AND state='whole' AND handoff!=?2 AND record IS NOT NULL", [base_codec::json_str(session), base_codec::json_str(handoff)])?
+  Ok(())
+}

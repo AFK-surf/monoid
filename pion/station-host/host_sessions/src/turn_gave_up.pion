@@ -21,7 +21,9 @@ struct TurnEnds {
   // Last, whether it came before the station was told to stop: such a turn is over, and holds up no stop.
   stop_kept : Map[String, (String, Option[String], TurnFailKind, Bool)]
   // The `-stop` yet to be done that the last turn ended as stopped for, its chat told so with that end, by session, until it
-  // is done: it says nothing more then (own_start.pion `stop_yet_to_do`).
+  // is done: it says nothing more then (own_start.pion `stop_yet_to_do`). Or what a person stopped whose chat was told of that
+  // before it ends: it says nothing more of it either, but of a later stop it does (`stop_taken`). That is a compaction asked
+  // for before such a `-stop`, or a turn on its way to another station (handoff_subscription.pion `moving_stop_told`).
   stops_told : Map[String, String]
   // The run its runner said it is of the last turn told to have failed, by session, until its end is taken in
   // (stop_lookback.pion).
@@ -59,6 +61,19 @@ struct PendingConnectSettle {
 
 fn TurnEnds::new() -> TurnEnds {
   TurnEnds::{ gave_up: Map::new(), overload_said: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), stops_told: Map::new(), failed_on: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new(), no_mcp_turns: Map::new(), no_mcp_answers: Map::new(), pending_connect_settle: Map::new() }
+}
+
+// A person's stop of `key` was taken, by whichever way it came: `told` names what it stops where its chat was told so already,
+// None where that is told as it ends, whatever was said of a stop before it.
+fn TurnEnds::stop_taken(self : TurnEnds, key : String, told : Option[String]) -> Unit {
+  match told { Some(turn) => self.stops_told.set(key, turn); None => { let _ = self.stops_told.remove(key) } }
+}
+
+// Whether the chat of `turn` was told already of the stop that ends it (`stops_told`): asked once.
+fn TurnEnds::take_stop_told(self : TurnEnds, key : String, turn : String) -> Bool {
+  if self.stops_told.get(key) != Some(turn) { return false }
+  let _ = self.stops_told.remove(key)
+  true
 }
 
 fn note_runtime_mode(owner : TurnOwner, key : String, turn : String, has_mcp : Bool) -> Unit {

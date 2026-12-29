@@ -32,11 +32,12 @@ test "r3 p1-1: target activation preserves next-hop handed_over and archived row
     jsz_seed_handed(db, c.0, "station-c", "ws-1")
     jsz_seed_sched(db, "j_" + c.0, c.0, spec, None)
     let meta = base_codec::json_obj([
-      ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-" + c.0)),
+      ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-" + c.0)), ("session", base_codec::json_str(c.0)),
       ("workspace", base_codec::json_str("ws-1")), ("thread", sql_db::int64_to_json(tid)),
       ("state", base_codec::json_str("prepared")), ("note", base_codec::json_str("")), ("reason", base_codec::json_str("manual")),
     ])
-    match handoff_chat_activate_db(db, c.0, tid, "ws-1", meta, [], [], now_ms=t0 + 100L, w_opt=Some(w)) {
+    csh_chat_keep_staged(db, meta)
+    match handoff_chat_activate_db(db, c.0, tid, "ws-1", meta, base_codec::json_null(), now_ms=t0 + 100L, w_opt=Some(w)) {
       Ok(_) => panic("must reject " + c.0)
       Err(_) => ()
     }
@@ -44,20 +45,26 @@ test "r3 p1-1: target activation preserves next-hop handed_over and archived row
     js_must(sql_db::row_val(js_row(db, "j_" + c.0), "next_run_at") is Null, c.0 + " schedule not resumed")
   }
 
-  // True Live session with matching ws and no handed_over replays idempotently without touching schedules.
+  // True Live session with matching ws and no handed_over replays idempotently without touching schedules: one that began at a
+  // station from before, whose file does not say so.
   let live_key = "r3-live-replay"
   let live_tid = csh_chat_seed_native(db, dir, live_key, "ws-1", 0)
   jsz_seed_sched(db, "j_live_replay", live_key, spec, None)
   let live_meta = base_codec::json_obj([
-    ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-live")),
+    ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-live")), ("session", base_codec::json_str(live_key)),
     ("workspace", base_codec::json_str("ws-1")), ("thread", sql_db::int64_to_json(live_tid)),
+    ("origin", base_codec::json_obj([("station", base_codec::json_str("station-b"))])),
     ("state", base_codec::json_str("prepared")), ("note", base_codec::json_str("")), ("reason", base_codec::json_str("manual")),
   ])
-  match handoff_chat_activate_db(db, live_key, live_tid, "ws-1", live_meta, [], [], now_ms=t0 + 200L, w_opt=Some(w)) {
-    Ok((cleared, changed)) => js_must(!cleared && changed.length() == 0, "live replay skips handed_over delete and schedule resume")
-    Err(e) => panic("live replay failed: " + e)
+  js_must(handoff_write_json(handoff_in_path(dir, live_key), live_meta), "record of the live one")
+  let asked = with_key(handoff_chat_activate_request("ws-1", "h-live", live_key, base_codec::json_null()), "deltaEntries", base_codec::json_arr([]))
+  for at in [t0 + 200L, t0 + 300L] {
+    match handoff_handle_chat_activate(Some(w), db, csh_chat_owner(dir), dir, "station-b", "ws-1", asked, now_ms=at) {
+      Ok(v) => js_must(prop(v, "clearedMoved") is Bool(false) && prop(v, "woke") is Bool(false), "live replay skips handed_over delete and schedule resume")
+      Err(e) => panic("live replay failed: " + e)
+    }
+    js_must(sql_db::row_val(js_row(db, "j_live_replay"), "next_run_at") is Null, "live replay leaves next_run_at untouched")
   }
-  js_must(sql_db::row_val(js_row(db, "j_live_replay"), "next_run_at") is Null, "live replay leaves next_run_at untouched")
   db.close()
   occ_rm(dir)
 }
@@ -78,8 +85,7 @@ test "r3 p1-2: recover callback keeps newer backoff and preserves state on nativ
   let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let remoting = open_remoting(w, eng, dir, dir, 0, db, jobs, owner.notices, Some(plane), box_m, admin, None)
 
-  // Recover snapshot started with gen=0; active key K fails and arms backoff before empty recover finishes.
-  owner.failover.handoff_recover_started_gen = owner.failover.handoff_recover_gen
+  // A recovery is under way; active key K fails and arms backoff before empty recover finishes.
   owner.failover.handoff_recover_next_mono = 0L
   handoff_schedule_recover_backoff(owner, 1000L)
   let armed = owner.failover.handoff_recover_next_mono
@@ -90,23 +96,22 @@ test "r3 p1-2: recover callback keeps newer backoff and preserves state on nativ
   js_must(owner.failover.handoff_recover_next_mono == armed, "empty recover must not wipe newer backoff")
 
   // Subsequent clean recover round with no new backoff clears both fields.
-  owner.failover.handoff_recover_started_gen = owner.failover.handoff_recover_gen
   owner.failover.handoff_recover_next_mono = 0L
   scope(w, fn(s : Scope) -> Unit {
     handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([]), ImmArray::from_array([]), 0, remoting=Some(remoting))
   })
   js_must(owner.failover.handoff_recover_next_mono == 0L && owner.failover.handoff_recover_backoff_ms == 0L, "clean recover clears backoff")
 
-  // Native-chat classification DB error must NOT fall through to connect-retire or remove out-*.json / in_flight.
+  // A store that cannot say whether the chat went must NOT fall through to connect-retire or remove out-*.json / in_flight.
   let key = "chat:r3-kind-err"
   let _ = csh_chat_seed_native(db, dir, key, "ws-1", 0)
   let out_f = handoff_out_path(dir, key)
   let _ = handoff_write_json(out_f, base_codec::json_obj([("kind", base_codec::json_str("chat")), ("session", base_codec::json_str(key))]))
   owner.failover.handoff_in_flight.set(key, 55L)
-  occ_run(db, "CREATE TEMP VIEW threads AS SELECT * FROM away")
+  for table in ["threads", "handed_over"] { occ_run(db, "CREATE TEMP VIEW " + table + " AS SELECT * FROM away") }
   js_must(handoff_session_is_native_chat(db, key) is Err(_), "missing threads returns Err")
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([key]), ImmArray::from_array([]), 0, remoting=Some(remoting))
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([(key, "")]), ImmArray::from_array([]), 0, remoting=Some(remoting))
   })
   js_must(handoff_read_json(out_f).is_some(), "out-*.json retained on kind check Err")
   js_must(owner.failover.handoff_in_flight.contains(key), "in_flight retained on kind check Err")
@@ -116,7 +121,7 @@ test "r3 p1-2: recover callback keeps newer backoff and preserves state on nativ
     _ => panic("missing session")
   }
   js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM thread_sessions WHERE session='" + key + "' AND left_at IS NOT NULL") == 0L, "must not mark thread_sessions left_at on kind check Err")
-  occ_run(db, "DROP VIEW temp.threads")
+  for table in ["threads", "handed_over"] { occ_run(db, "DROP VIEW temp." + table) }
   eng.close()
   db.close()
   occ_rm(dir)

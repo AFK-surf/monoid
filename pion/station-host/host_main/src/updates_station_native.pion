@@ -73,6 +73,14 @@ fn systemd_unit_owns_data(text : String, data : String) -> Bool {
   false
 }
 
+fn pending_fallback_file_name(run : String) -> String {
+  if run != "" && is_all_ascii_digits(run) {
+    "/run/update.fallback." + run + ".json"
+  } else {
+    PENDING_FALLBACK_FILE
+  }
+}
+
 fn write_pending_fallback(data : String, fb : PendingFallback) -> Bool {
   let pairs : Array[base_codec::Json] = []
   for kv in fb.given {
@@ -85,11 +93,10 @@ fn write_pending_fallback(data : String, fb : PendingFallback) -> Bool {
     ("at", base_codec::json_int64(fb.at)),
     ("run", base_codec::json_str(fb.run)),
   ])
-  station_sys::write_file_atomic(data + PENDING_FALLBACK_FILE, base_codec::json_stringify(j).to_bytes())
+  station_sys::write_file_atomic(data + pending_fallback_file_name(fb.run), base_codec::json_stringify(j).to_bytes())
 }
 
-fn read_pending_fallback(w : World, data : String) -> Option[PendingFallback] {
-  let text = match fs_read(w, data + PENDING_FALLBACK_FILE) { Ok(t) => t; Err(_) => return None }
+fn parse_pending_fallback_text(text : String) -> Option[PendingFallback] {
   let j = match base_codec::json_parse(text) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
   let script = match base_codec::json_get(j, "script") { Some(Str(s)) if s != "" => s; _ => return None }
   let version = match base_codec::json_get(j, "version") { Some(Str(v)) => v; _ => return None }
@@ -113,8 +120,119 @@ fn read_pending_fallback(w : World, data : String) -> Option[PendingFallback] {
   Some(PendingFallback::{ script: script, given: given.to_imm(), version: version, at: at, run: run })
 }
 
-fn clear_pending_fallback(w : World, data : String) -> Unit {
-  let _ = fs_remove(w, data + PENDING_FALLBACK_FILE)
+fn pending_fallback_candidates(data : String, run : String) -> Array[(String, Bool)] {
+  let out : Array[(String, Bool)] = []
+  if run != "" && is_all_ascii_digits(run) {
+    out.push((data + pending_fallback_file_name(run), false))
+  }
+  out.push((data + PENDING_FALLBACK_FILE, true))
+  out
+}
+
+fn read_pending_fallback(w : World, data : String, run~ : String = "") -> Option[PendingFallback] {
+  for cand in pending_fallback_candidates(data, run) {
+    let text = match fs_read(w, cand.0) { Ok(t) => t; Err(_) => continue }
+    match parse_pending_fallback_text(text) {
+      Some(fb) if fb.run == run => return Some(fb)
+      _ => ()
+    }
+  }
+  None
+}
+
+fn is_regular_file_nofollow(path : String) -> Bool {
+  match station_sys::lstat_raw(path) {
+    Some(raw) => raw.starts_with("file|")
+    None => false
+  }
+}
+
+fn claim_pending_fallback(w : World, data : String, run : String) -> Option[PendingFallback] {
+  for cand in pending_fallback_candidates(data, run) {
+    let path = cand.0
+    let is_shared = cand.1
+    if !is_regular_file_nofollow(path) { continue }
+    let peek_text = match fs_read(w, path) { Ok(t) => t; Err(_) => continue }
+    match parse_pending_fallback_text(peek_text) {
+      Some(fb) if fb.run == run => ()
+      _ => continue
+    }
+    let claim_path = path + ".claim-" + random_hex8()
+    if !station_sys::rename(path, claim_path) { continue }
+    if !is_regular_file_nofollow(claim_path) {
+      let _ = fs_remove(w, claim_path)
+      continue
+    }
+    let claimed_text = match fs_read(w, claim_path) {
+      Ok(t) => t
+      Err(_) => {
+        if is_shared {
+          if !station_sys::rename_excl(claim_path, path) && is_regular_file_nofollow(path) {
+            let _ = fs_remove(w, claim_path)
+          }
+        } else {
+          let _ = fs_remove(w, claim_path)
+        }
+        continue
+      }
+    }
+    match parse_pending_fallback_text(claimed_text) {
+      Some(fb) if fb.run == run => {
+        let _ = fs_remove(w, claim_path)
+        return Some(fb)
+      }
+      _ => {
+        if is_shared {
+          if !station_sys::rename_excl(claim_path, path) && is_regular_file_nofollow(path) {
+            let _ = fs_remove(w, claim_path)
+          }
+        } else {
+          let _ = fs_remove(w, claim_path)
+        }
+      }
+    }
+  }
+  None
+}
+
+fn clear_pending_fallback(w : World, data : String, run~ : String = "") -> Unit {
+  if run != "" && is_all_ascii_digits(run) {
+    let _ = fs_remove(w, data + pending_fallback_file_name(run))
+  }
+  let legacy = data + PENDING_FALLBACK_FILE
+  match fs_read(w, legacy) {
+    Ok(text) => match parse_pending_fallback_text(text) {
+      Some(fb) if fb.run == run => { let _ = fs_remove(w, legacy) }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+}
+
+fn clear_update_started_if_run(w : World, started_path : String, run : String) -> Unit {
+  match fs_read(w, started_path) {
+    Ok(text) if run != "" && text.contains("\"run\":\"" + run + "\"") => {
+      let _ = fs_remove(w, started_path)
+    }
+    _ => ()
+  }
+}
+
+fn clear_update_started_and_step_if_run(w : World, dir : String, run : String) -> Unit {
+  let started_path = dir + "/update.started"
+  let step_path = dir + "/update.step"
+  if run == "" {
+    let _ = fs_remove(w, started_path)
+    let _ = fs_remove(w, step_path)
+    return
+  }
+  match fs_read(w, started_path) {
+    Ok(text) if text.contains("\"run\":\"" + run + "\"") => {
+      let _ = fs_remove(w, started_path)
+      let _ = fs_remove(w, step_path)
+    }
+    _ => ()
+  }
 }
 
 fn is_ascii_ws(c : Int) -> Bool {
@@ -488,13 +606,6 @@ fn try_start_native_updater_result_with(
   let log_path = nodepath::join(sep, [run_dir, "update.log"])
   let args = native_apply_args(data, app, nav.archive, nav.sha256, nav.channel, run, log_path)
   let (env_set, env_unset) = native_apply_env(data, given)
-  if !spawn_fn(copy_bin, args, env_set, env_unset, log_path) {
-    let _ = fs_remove(w, started_path)
-    let _ = fs_remove(w, copy_bin)
-    return Err("spawn_failed")
-  }
-  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version)), ("via", base_codec::json_str("native"))])
-  let st = StartedUpdate::{ version: version, from: from, at: at }
   let fb = PendingFallback::{
     script: script,
     given: given.to_imm(),
@@ -502,6 +613,18 @@ fn try_start_native_updater_result_with(
     at: at,
     run: run,
   }
+  if !write_pending_fallback(data, fb) {
+    clear_update_started_if_run(w, started_path, run)
+    return Err("fallback_write_failed")
+  }
+  if !spawn_fn(copy_bin, args, env_set, env_unset, log_path) {
+    clear_pending_fallback(w, data, run=run)
+    clear_update_started_if_run(w, started_path, run)
+    let _ = fs_remove(w, copy_bin)
+    return Err("spawn_failed")
+  }
+  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version)), ("via", base_codec::json_str("native"))])
+  let st = StartedUpdate::{ version: version, from: from, at: at }
   Ok((st, fb))
 }
 

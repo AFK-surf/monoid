@@ -38,6 +38,14 @@ fn h202_make_pool() -> WaitPool {
   WaitPool::new(1, 0)
 }
 
+/// What move `handoff_id` of chat `key` to station `maple` keeps of itself.
+fn h202_record(key : String, handoff_id : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(key)),
+    ("workspace", base_codec::json_str("ws-1")), ("to", base_codec::json_str("maple")),
+  ])
+}
+
 test "handoff 202: MemberHandoff replies 202 and keeps activating stage until ActivateDone ok=true; no double reply" (w : World) {
   station_sys::set_world(w)
   let dir = sw_dir("h202-reply")
@@ -70,12 +78,13 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
   let ask = sw_member_ask(plane, 501L, "ws-1", "POST", "/sessions/chat%3Am202/handoff")
   let outcome_m = NativeChatHandoffOutcome::{
     token: 11L, key: "chat:m202", ws: "ws-1", home_ws: "ws-1", reason: "manual",
-    ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
+    ok: true, to: "maple", to_name: "Maple",
     thread_a: tid_m, thread_b: 91L, target_link: "https://still.fail/o/ws-1/maple/chat:m202", handoff_id: "h-m202",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::MemberHandoff(ask)), subscription_only: false,
   }
+  hrc_record(dir, "chat:m202", "h-m202")
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, outcome_m)
   })
@@ -102,6 +111,7 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
   // Later ActivateDone ok=true clears stage and must NOT emit another reply.
   handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 11L)
   debug_assert(srt_waits_left(owner, "chat:m202") == 0, "ActivateDone ok=true lets go of all its chat waits by")
+  debug_assert(!owner.failover.handoff_in_flight.contains("chat:m202") && handoff_read_json(handoff_out_path(dir, "chat:m202")).is_none(), "ActivateDone ok=true: the move is over here")
   debug_assert(owner.failover.handoff_stages.get("chat:m202").is_none(), "ActivateDone ok=true clears actor stage")
   debug_assert(read_handoff_stage_for(dir, "chat:m202").is_none(), "ActivateDone ok=true clears read-lane stage")
   h202_assert_no_reply(plane, 501L)
@@ -111,18 +121,27 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
   owner.failover.handoff_in_flight.set("chat:m202", 12L)
   srt_waits(db, owner, "chat:m202")
   owner.inbox_changed = false
+  let told : Array[String] = []
+  owner.told = Some(fn(rows : Array[base_codec::Json]) -> Unit { for row in rows { told.push(base_codec::json_stringify(row)) } })
   handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 12L)
+  owner.told = None
   debug_assert(srt_waits_left(owner, "chat:m202") == 4 && owner.inbox_changed, "here again: what its chat waits by stays, and what came while it was held for that is looked at")
+  debug_assert(fb260_told_has(told, comma_session_row("chat:m202")), "and the lists are told, though no stage of that move is left")
+  // (one that began here again before that was answered is held for it no more: only the job that asked is over)
+  owner.failover.handoff_active_jobs.set("chat:m202", true)
+  handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 13L)
+  debug_assert(srt_waits_left(owner, "chat:m202") == 4 && !owner.failover.handoff_active_jobs.contains("chat:m202"), "answered late: what its chat waits by stays, and nothing is at a move of it")
   // (nor where the hand-over that took it away is found only later, as it is taken up again: it keeps what it was given here.
   // Gone, it keeps nothing)
   for gone in [false, true] {
+    debug_assert(handoff_write_json(handoff_out_path(dir, "chat:m202"), h202_record("chat:m202", "h-m202")), "its record")
     srt_waits(db, owner, "chat:m202")
     debug_assert(owner.notices.push(db, "chat:m202", "a job ended", 10L) is Ok(true), "told")
     if gone {
       jno_must_run(db, "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:m202','maple','ws-1',?1,91,1)", [sql_db::int64_to_json(tid_m)])
     }
     scope(w, fn(s : Scope) -> Unit {
-      handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["chat:m202"]), ImmArray::from_array([]), 0, remoting=Some(remoting))
+      handle_cross_station_handoff_recovered(w, s, eng, db, owner, [("chat:m202", "h-m202")], [], 0, remoting=Some(remoting))
     })
     debug_assert(srt_waits_left(owner, "chat:m202") == (if gone { 0 } else { 4 }) && owner.notices.pending.contains("chat:m202") != gone, "found later, gone " + gone.to_string() + ": " + srt_waits_left(owner, "chat:m202").to_string() + " left")
   }
@@ -165,12 +184,13 @@ test "handoff 202: ManualMove waits when pool+plane present, falls back to 202 a
   owner.failover.handoff_active_jobs.set("chat:h202-wait", true)
   let outcome_wait = NativeChatHandoffOutcome::{
     token: 22L, key: "chat:h202-wait", ws: "ws-1", home_ws: "ws-1", reason: "manual",
-    ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
+    ok: true, to: "maple", to_name: "Maple",
     thread_a: tid_w, thread_b: 92L, target_link: "https://still.fail/t", handoff_id: "h-h202-wait",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::ManualMove(pend_wait)), subscription_only: false,
   }
+  hrc_record(dir, "chat:h202-wait", "h-h202-wait")
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, outcome_wait)
   })
@@ -210,12 +230,13 @@ test "handoff 202: ManualMove waits when pool+plane present, falls back to 202 a
   owner.failover.handoff_active_jobs.set("chat:h202-fb", true)
   let outcome_fb = NativeChatHandoffOutcome::{
     token: 24L, key: "chat:h202-fb", ws: "ws-1", home_ws: "ws-1", reason: "manual",
-    ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
+    ok: true, to: "maple", to_name: "Maple",
     thread_a: tid_fb, thread_b: 93L, target_link: "", handoff_id: "h-h202-fb",
     exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
     fail_kind: TurnFailKind::Other, pending_reply: Some(HandoffReply::ManualMove(pend_fb)), subscription_only: false,
   }
+  hrc_record(dir, "chat:h202-fb", "h-h202-fb")
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, outcome_fb)
   })
@@ -253,11 +274,14 @@ test "handoff recovery clears stage on completed and aborted while skipping acti
     let (k, tok) = item
     owner.failover.handoff_in_flight.set(k, tok)
     handle_native_chat_handoff_stage(owner, k, tok, HandoffStage::{ stage: "activating", done: 1, total: 1, to_name: "Maple" })
+    debug_assert(handoff_write_json(handoff_out_path(dir, k), h202_record(k, "h-" + k)), "record of " + k)
   }
   owner.failover.handoff_active_jobs.set("chat:rec-act", true)
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ["chat:rec-ok", "chat:rec-act"], ["chat:rec-ab"], 0)
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, [("chat:rec-ok", "h-chat:rec-ok"), ("chat:rec-act", "h-chat:rec-act")], [("chat:rec-ab", "h-chat:rec-ab")], 0)
   })
+  let kept = fn(k : String) -> Bool { handoff_read_json(handoff_out_path(dir, k)).is_some() }
+  debug_assert(!kept("chat:rec-ok") && !kept("chat:rec-ab") && kept("chat:rec-act"), "the record of each settled goes, and no other")
   debug_assert(owner.failover.handoff_stages.get("chat:rec-ok").is_none() && read_handoff_stage_for(dir, "chat:rec-ok").is_none(), "completed clears stage")
   debug_assert(owner.failover.handoff_stages.get("chat:rec-ab").is_none() && read_handoff_stage_for(dir, "chat:rec-ab").is_none(), "aborted clears stage")
   debug_assert(owner.failover.handoff_stages.get("chat:rec-act").is_some() && read_handoff_stage_for(dir, "chat:rec-act").is_some(), "active job stage preserved")
@@ -338,7 +362,7 @@ test "handoff stage: lifecycle, stale token ignored, failure clears, and execute
 
   // Matching failure clears stage immediately
   let eng_a = r2_test_engine(dir_a, owner_a.events)
-  let fail_out = NativeChatHandoffOutcome::{ ..outcome, token: 100L, ok: false, retain_in_flight: false, error: "aborted" }
+  let fail_out = NativeChatHandoffOutcome::{ ..outcome, token: 100L, ok: false, error: "aborted" }
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng_a, db_a, owner_a, dir_a, None, fail_out)
   })

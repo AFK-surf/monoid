@@ -21,3 +21,19 @@
 #undef SYS_getrandom
 
 #include "static.c"
+
+// Android Cloud Trace caught core.held turns stalling in D-state on lock_mm_and_find_vma.
+// mimalloc 2.1.7 defaults to purge_delay=10ms and arena_purge_mult=10 (100ms for arenas).
+// Keep purge_decommits=1 (MADV_DONTNEED) because MADV_FREE leaves pages in RSS and misleads lmkd.
+// Set purge_delay=500 and arena_purge_mult=2 (1000ms for arenas, instead of 5000ms).
+// Active bursts avoid refaults. Idle memory returns to the OS after about 1 to 2.5s.
+//
+// arena.c extends purge_expire by delay/10 (100ms) on each segment free.
+// That keeps bursts warm and explains why idle reclaim can take past 1.2s after many frees.
+// mi_option_set writes INITIALIZED into options[] without TLS or CRT calls.
+// It wins whether it runs before or after _mi_process_init.
+// Clang -O3 folds it into options[], and static keeps it out of dynamic exports.
+static __attribute__((constructor, used)) void stillfail_mimalloc_android_init(void) {
+  mi_option_set(mi_option_purge_delay, 500);
+  mi_option_set(mi_option_arena_purge_mult, 2);
+}

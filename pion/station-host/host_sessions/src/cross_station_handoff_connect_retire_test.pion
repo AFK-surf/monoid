@@ -133,11 +133,12 @@ test "cross_station_handoff_connect_retire: done and recovery retire the source;
   })
   chr_assert_retired(db, dir, owner, told, "s-done", tid, "done")
 
-  // 3) Recovery after a crash (no threads named): the same retirement.
+  // 3) Recovery after a crash: the same retirement.
   told.clear()
   let tid_r = chr_seed_live(db, owner, "s-rec", "om_rec")
+  chr_must(handoff_write_json(handoff_out_path(dir, "s-rec"), csh_went("s-rec", "ho-rec", "handoff:x:2", "om_rec", [])), "its record")
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, engine, db, owner, ImmArray::from_array(["s-rec"]), ImmArray::from_array([]), 0)
+    handle_cross_station_handoff_recovered(w, s, engine, db, owner, [("s-rec", "ho-rec")], [], 0)
   })
   chr_assert_retired(db, dir, owner, told, "s-rec", tid_r, "recovered")
 

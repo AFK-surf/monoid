@@ -588,24 +588,13 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   if locale.length() > 0 {
     self.device_locale = locale
   }
-  let cur_prefs_opt = match self.current_prefs_doc() {
-    sql::SqlResult::Ok(j) => Some(j)
-    sql::SqlResult::Err(_) => None
-  }
-  let eff_lang = match cur_prefs_opt {
-    Some(cur_prefs) => match proto_str(cur_prefs, "language") {
-      Some(l) => store::from_locale_lang(l)
-      None => if locale.length() > 0 {
-        store::from_locale_lang(locale)
-      } else {
-        self.lang
-      }
-    }
-    None => if locale.length() > 0 {
-      store::from_locale_lang(locale)
-    } else {
-      self.lang
-    }
+  let read = self.prefs_read_now()
+  let eff_lang = match (match read {
+    sql::SqlResult::Ok((p, _)) => proto_str(p, "language")
+    _ => None
+  }) {
+    Some(l) => store::from_locale_lang(l)
+    None => if locale.length() > 0 { store::from_locale_lang(locale) } else { self.lang }
   }
   // (what the device says as it starts: its rows worded after the first views, never at once)
   self.set_row_language(eff_lang, reword=false)
@@ -645,20 +634,19 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     told_fields.push(("client", base_codec::json_str(client_name)))
   }
   let told_obj = base_codec::json_obj(told_fields)
-  match cur_prefs_opt {
-    Some(cur_prefs) => {
-      let next_prefs = j_set_field(
-        j_set_field(cur_prefs, "device", told_obj),
+  match read {
+    sql::SqlResult::Ok((cur, _)) => {
+      let next = j_set_field(
+        j_set_field(cur, "device", told_obj),
         "lang",
         base_codec::json_str(eff_lang),
       )
       self.pending_device_meta = None
-      match self.commit_prefs_doc(next_prefs) {
-        Ok(_) => ()
-        Err(_) => { self.pending_device_meta = Some((told_obj, eff_lang)) }
+      if self.commit_prefs_doc(next, defer_commit=true, existing_db_prefs=prefs_read_of_db(read)) is Err(_) {
+        self.pending_device_meta = Some((told_obj, eff_lang))
       }
     }
-    None => { self.pending_device_meta = Some((told_obj, eff_lang)) }
+    _ => { self.pending_device_meta = Some((told_obj, eff_lang)) }
   }
   // (an app of its own names itself: its builds are not the product's beta feed, `brand.setOwnApp`; and the changelog
   // takes what the device is, `hooks.device`)
@@ -672,7 +660,6 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   }
   self.device_touch("prefs")
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-  self.router.handle(req)
 }
 
 /// `notify.permission`.

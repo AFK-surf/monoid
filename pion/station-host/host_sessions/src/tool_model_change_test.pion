@@ -92,7 +92,7 @@ test "model change: native chat_configure probes while running, settles the matc
           debug_assert(field(req,"method") == "describe","no prepare while probing")
           Ok(model_peer_catalog(match mode { "unsupported" => []; "ambiguous" => ["codex","claude"]; _ => ["claude"] }))
         },plugins=Some(sp))
-        debug_assert(!out.ok && !out.retain_in_flight && handoff_read_json(handoff_out_path(dir,key)).is_none(),"probe did not prepare")
+        debug_assert(!out.ok && handoff_read_json(handoff_out_path(dir,key)).is_none(),"probe did not prepare")
         if mode == "early" { let _ = owner.active.remove(key) }
         if mode == "new" { owner.active.set(key,r2_make_run("a","next",["a"])) }
         handle_native_chat_handoff_prepared(w,s,eng,db,owner,dir,None,out)

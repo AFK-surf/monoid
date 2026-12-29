@@ -1,0 +1,102 @@
+// A chat moved without its files is the other station's only once this one wrote so (`handed_over`,
+// cross_station_handoff_chat_commit.pion), and that row names the move it went by: it is all the other asks for before it
+// takes the chat. So a move that ends with none is called off here at once, whatever the other station answers or whether
+// it answers at all: the chat goes on. What the other was given is no one's then: it is asked once to let go of it. One
+// that did not hear that asks here by itself (`session.handoff.chat.status`), and names what it still has to the next
+// move of the chat, which lets go of it first.
+// A station from before lets go of the chat itself, by whichever move that came there since. So it is asked till it says that it did, and
+// the chat, which goes on here all the same, goes nowhere till then (`handoff_owed_back`).
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+/// Chat ?1 is station ?2's by hand-over ?3 ("": by any). A row from before names none, and stands for whichever is asked for.
+let HANDOFF_WENT : String = "SELECT 1 FROM handed_over WHERE session=?1 AND station=?2 AND (?3='' OR COALESCE(handoff,?3)=?3)"
+
+fn handoff_went(db : sql_db::Db, key : String, to : String, handoff_id : String) -> Result[Bool, String] {
+  match db.first(HANDOFF_WENT + " LIMIT 1", [base_codec::json_str(key), base_codec::json_str(to), base_codec::json_str(handoff_id)]) {
+    Ok(row) => Ok(row.is_some())
+    Err(e) => Err(e.message)
+  }
+}
+
+/// The name of one hand-over of session `key`, no two alike: each answer, clean-up and commit says which one it is about.
+fn handoff_new_id(here : String, key : String, token : Int64, now_ms : Int64) -> String {
+  handoff_hash([here, key, token.to_string(), now_ms.to_string(), station_sys::random_hex(16).unwrap_or("")].join("\u{0000}"))
+}
+
+/// Keeps that hand-over `handoff_id` of a chat here is over: this station, its origin, commits it no more.
+fn handoff_keep_abandoned(data : String, handoff_id : String, session : String, now_ms : Int64) -> Result[Unit, String] {
+  let kept = handoff_write_json(handoff_abandoned_path(data, handoff_id), base_codec::json_obj([
+    ("handoffId", base_codec::json_str(handoff_id)),
+    ("session", base_codec::json_str(session)),
+    ("at", sql_db::int64_to_json(now_ms)),
+  ]))
+  if kept { Ok(()) } else { Err("that the handoff is over could not be written") }
+}
+
+fn handoff_is_abandoned(data : String, handoff_id : String) -> Result[Bool, String] {
+  Ok(handoff_record(handoff_abandoned_path(data, handoff_id))?.is_some())
+}
+
+/// What `to` was given for hand-over `handoff_id`, asked back: once, and nobody waits for the answer.
+pub struct HandoffAbortJob {
+  pub ws : String
+  pub to : String
+  pub handoff_id : String
+  pub session : String
+  pub stop : host_runtime::CancelToken
+  pub plane : host_mesh::PlaneInbox
+}
+
+fn HandoffAbortJob::run(self : HandoffAbortJob) -> Unit {
+  let _ = self.plane.ask_cancel_reply(self.stop, Some(self.ws), self.to, handoff_abort_request(self.ws, self.handoff_id, self.session), None)
+}
+
+/// (`once`: no other hand-over is ever given that name, so the station asked may keep that it is over, or answer for that one alone)
+fn handoff_abort_request(ws : String, handoff_id : String, session : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_ABORT)),
+    ("workspace", base_codec::json_str(ws)),
+    ("handoffId", base_codec::json_str(handoff_id)),
+    ("session", base_codec::json_str(session)),
+    ("once", base_codec::json_bool(true)),
+  ])
+}
+
+/// Whether chat `session` went by hand-over `handoff_id`, and by no other: asked of its last station.
+fn handoff_chat_status_request(ws : String, handoff_id : String, session : String) -> base_codec::Json {
+  with_key(handoff_abort_request(ws, handoff_id, session), "method", base_codec::json_str(HANDOFF_CHAT_STATUS))
+}
+
+/// Whether the target of the move that record `rec` says, called off, is one from before (`HANDOFF_CHAT_NAMED_FLAG`), which has to say
+/// that it let go. For a day: it may never be back.
+fn handoff_owed_back(owner : TurnOwner, rec : base_codec::Json) -> Bool {
+  if prop(rec, HANDOFF_CHAT_NAMED_FLAG) is Bool(true) { return false }
+  match (station_jobs::sys_fs().lstat)(handoff_out_path(owner.data, field(rec, "session"))) {
+    Some(st) => owner.wall_ms_opt(None) - st.mtime_ms < HANDOFF_ID_STALE_MS
+    None => true
+  }
+}
+
+/// Whether chat `key` goes nowhere yet, as its last move is still owed back: the record of that stays till it is not.
+fn handoff_waits_back(owner : TurnOwner, key : String) -> Result[Bool, String] {
+  Ok(match handoff_record(handoff_out_path(owner.data, key))? { Some(rec) => handoff_owed_back(owner, rec); None => false })
+}
+
+/// Calls hand-over `handoff_id` of chat `key` to `to` off, which did not commit ("": nothing of it was given yet).
+fn handoff_call_off(owner : TurnOwner, key : String, ws : String, to : String, handoff_id : String) -> Unit {
+  let given = to != "" && handoff_id != ""
+  if given && !(handoff_waits_back(owner, key) is Ok(false)) { handoff_schedule_recover_backoff(owner, owner.mono_ms()); return }
+  let _ = station_sys::unlink(handoff_out_path(owner.data, key))
+  if !given { return }
+  match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
+    (Some(pool), Some(plane)) => {
+      let _ = pool.submit(Job::HandoffWork(HandoffPoolJob::AbortChat(HandoffAbortJob::{ ws, to, handoff_id, session: key, stop: owner.stop, plane })))
+    }
+    _ => ()
+  }
+}

@@ -749,15 +749,15 @@ fn start_delete_local_session_at(
   if let Some(item) = replay {
     if item.key != key || !replay_current(db, item) { return Err(said(409, "The session or backup settings changed. Retry backup replay.")) }
   }
+  // (on its way here, it is its last station's still, which counts on what this one was given)
+  let orig_ws = match handoff_ws_of(db, key) {
+    Ok(Some(at)) if at.starts_with("coming:") => return Err(chat_moving())
+    Ok(Some(at)) if at != "" => Some(at)
+    Ok(_) => None
+    Err(e) => return Err(delete_session_reply(Err(e)))
+  }
   if let Some(c) = copies {
     if !c.begin_deletion() { return Err(delete_during_shutdown()) }
-  }
-  let orig_ws = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => {
-      let s = text_column(r, "ws")
-      if s != "" { Some(s) } else { None }
-    }
-    _ => None
   }
   // (its plugin asks withdrawn with their cards first, as an archive's are: none left holding the quotas for a day)
   match host_plugins::withdraw_asks(db,owner.data,key,now) { Ok(settled) => plugin_asks_settled(owner.box,settled); Err(_) => () }

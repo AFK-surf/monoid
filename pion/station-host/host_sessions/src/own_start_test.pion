@@ -46,7 +46,7 @@ fn os_round(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner
   let _ = deliver_pending(w, s, engine, db, owner)
   hcr_counted(w, s, engine, db, owner, clock, 9)
   let _ = crash_resumes_tick(s, owner, fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid) })
-  if owner.rooms.take_pending_thread_command() is Some((key, cmd, thread, n)) { run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key, cmd, thread, n) }
+  if owner.rooms.take_pending_thread_command() is Some((key, _, _, _)) { run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key) }
 }
 
 // Its rounds for as long as what is not read now is asked for again, twice.
@@ -234,9 +234,9 @@ fn os_alone(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner
     if owner.inbox_changed { let _ = deliver_pending(w, s, engine, db, owner) }
     hcr_counted(w, s, engine, db, owner, clock, 9)
     let starts = crash_resumes_tick(s, owner, fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid) })
-    if owner.rooms.take_pending_thread_command() is Some((key, cmd, thread, n)) {
+    if owner.rooms.take_pending_thread_command() is Some((key, _, _, _)) {
       commands += 1
-      run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key, cmd, thread, n)
+      run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key)
     }
     if owner.inbox_changed || owner.rooms.has_pending_thread_commands() { continue }
     let due = waiting_delay_ms(owner, clock.now_mono())

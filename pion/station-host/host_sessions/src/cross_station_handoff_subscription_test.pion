@@ -86,8 +86,9 @@ fn hs_preturn(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : S
   preturn_prepare_turn(w_opt, db, owner, row, key, text_column(row, "runtime"), text_column(row, "profile"), false, now)
 }
 
-// A peer's `describe`: `billing` of its one bucket ("" none said), `modern` saying `sessionSubscriptionHandoff`.
-fn hs_desc(billing : String, modern~ : Bool = true, zone~ : String = "", open~ : Bool = false) -> base_codec::Json {
+// A peer's `describe`: `billing` of its one bucket ("" none said), `modern` saying `sessionSubscriptionHandoff`, `named` that it
+// knows a chat's move by its name.
+fn hs_desc(billing : String, modern~ : Bool = true, zone~ : String = "", open~ : Bool = false, named~ : Bool = true) -> base_codec::Json {
   let bucket : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true)), ("usableCount", base_codec::json_int(1))]
   if billing != "" { bucket.push(("billing", base_codec::json_str(billing))) }
   if open { bucket.push(("circuit", base_codec::json_str("open"))) }
@@ -103,6 +104,7 @@ fn hs_desc(billing : String, modern~ : Bool = true, zone~ : String = "", open~ :
     ("scheduling", base_codec::json_obj(sched)),
   ]
   if modern { fs.push(("sessionSubscriptionHandoff", base_codec::json_bool(true))) }
+  if named { fs.push((HANDOFF_CHAT_NAMED_FLAG, base_codec::json_bool(true))) }
   base_codec::json_obj(fs)
 }
 
@@ -298,7 +300,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
   let tok_nat = owner.failover.handoff_in_flight.get("s-nat").unwrap_or(-1L)
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
-      deferred:false, resolved_runtime:"", choice: None, token: tok_nat, key: "s-nat", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_nat, key: "s-nat", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no usable subscription account on target station", failure_reason: "", turn: "t-nat", error_msg: "rate_limit",
       fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
@@ -340,7 +342,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
   debug_assert(!owner.failover.handoff_rate_limit_runs.contains("s-stop") && owner.failover.handoff_stopped_tokens.get("s-stop") == Some(tok_stop), "held turn let go, its handoff marked stopped")
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
-      deferred:false, resolved_runtime:"", choice: None, token: tok_stop, key: "s-stop", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_stop, key: "s-stop", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: false,
       to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
       error: "no eligible peer station available for handoff", failure_reason: "", turn: "t-stop", error_msg: "rate_limit",
       fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
@@ -583,7 +585,7 @@ test "handoff subscription: a stopped native chat turn whose staging went throug
   let jobs = waiting_jobs(dir)
   let no_start = fn(_row : Map[String, base_codec::Json], _turn : String, _prompt : String, _tried : Array[String]) -> Result[Unit, String] { Err("not started") }
 
-  // Native chat: nothing committed, the turn ended as stopped, the target's staging left to the recovery to abort.
+  // Native chat: nothing committed, the turn ended as stopped, the chat here at once whatever became of the target.
   fo_seed_session(db, "s-nok", "claude", "a", 0, "NULL", "opus")
   ss_keep_auto(db, "s-nok")
   hs_turn(eng, db, "s-nok", "t-nok", "a")
@@ -593,7 +595,7 @@ test "handoff subscription: a stopped native chat turn whose staging went throug
   debug_assert(stop_session_at(db, owner, "s-nok", jobs, now + 3L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stop")
   scope(w, fn(s : Scope) -> Unit {
     handle_native_chat_handoff_prepared(w, s, eng, db, owner, dir, None, NativeChatHandoffOutcome::{
-      deferred:false, resolved_runtime:"", choice: None, token: tok_n, key: "s-nok", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: true, retain_in_flight: false,
+      deferred:false, resolved_runtime:"", choice: None, token: tok_n, key: "s-nok", ws: "ws1", home_ws: "ws1", reason: "rate_limit", ok: true,
       to: "station-b", to_name: "B", thread_a: 1L, thread_b: 7L, target_link: "l", handoff_id: "ho-nok", exported_max_n: 1L, exported_max_letter_n: 0L,
       error: "", failure_reason: "", turn: "t-nok", error_msg: "rate_limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
     })
@@ -601,7 +603,7 @@ test "handoff subscription: a stopped native chat turn whose staging went throug
   let handed = match db.first("SELECT COUNT(*) AS c FROM handed_over WHERE session='s-nok'", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
   debug_assert(handed == 0L, "nothing committed for a stopped turn")
   debug_assert(hs_turn_end(db, "t-nok") == ("aborted", "other: stopped"), "native turn ended as stopped: " + hs_turn_end(db, "t-nok").1)
-  debug_assert(owner.failover.handoff_in_flight.contains("s-nok"), "kept in flight for the recovery to abort the target's staging")
+  debug_assert(!owner.failover.handoff_in_flight.contains("s-nok"), "held for nothing more")
   eng.close()
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

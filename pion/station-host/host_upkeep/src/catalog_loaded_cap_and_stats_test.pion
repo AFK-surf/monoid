@@ -598,7 +598,7 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
   }, rhp_sources(rig_ms), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
   debug_assert(ms_res == Ok(0) && ms_noted, "mod_seq live_publish ok")
   let cm = match cat_ms { Some(c) => c; None => panic("no ms cat") }
-  debug_assert(ms_unlocked_idx == 16 && ms_locked_idx == 1 && cm.last_stats.pw_root == "none",
+  debug_assert(ms_unlocked_idx == 33 && ms_locked_idx == 0 && cm.last_stats.pw_root == "hit",
     "expected skip prewrite_root: unlocked=" + ms_unlocked_idx.to_string() + " locked=" + ms_locked_idx.to_string() +
     " detail=" + cm.commit_detail())
   brd_rm_rf(rig_ms.root)

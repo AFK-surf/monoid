@@ -1292,11 +1292,16 @@ test "live timeline cache skips SQLite and activity rescans on streaming updates
   tr_must(core.transcripts.timelines.length() <= 32, "timelines cache stays bounded to 32")
   tr_must(core.transcripts.timelines.get(tk(tr_st(), "k1")).is_some(), "recently read k1 survives LRU eviction")
   tr_must(core.transcripts.timelines.get(tk(tr_st(), "k2")).is_none(), "untouched k2 is evicted first")
-  // 6) Unsubscribing last viewer of k1 drops its cached timeline
+  // 6) Unsubscribing last viewer of k1 clears firsts/olders while retaining bounded cached timeline
   let _ = tr_wire(core, "{\"id\":71,\"unsubscribe\":true}")
   let _ = tr_wire(core, "{\"id\":72,\"unsubscribe\":true}")
   let _ = rt.run_ready()
-  tr_must(core.transcripts.timelines.get(tk(tr_st(), "k1")).is_none(), "hiding last topic drops cached timeline")
+  tr_must(core.transcripts.firsts.get(tk(tr_st(), "k1")).is_none(), "hiding last topic clears firsts")
+  tr_must(core.transcripts.olders.get(tk(tr_st(), "k1")).is_none(), "hiding last topic clears olders")
+  match core.transcripts.timelines.get(tk(tr_st(), "k1")) {
+    Some(kept) => tr_must(kept.end - kept.from <= TRANSCRIPT_PAGE, "retained timeline exceeded TRANSCRIPT_PAGE")
+    None => tr_must(false, "hiding last topic must retain bounded cached timeline")
+  }
   let _ = sim
   core.stop()
 }

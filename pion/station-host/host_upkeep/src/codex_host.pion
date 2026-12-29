@@ -67,15 +67,88 @@ pub fn codex_features_wants_host(output : String) -> Bool {
   false
 }
 
+fn codex_host_name(os : String) -> String {
+  if os == "win32" { CODEX_CODE_MODE_HOST + ".exe" } else { CODEX_CODE_MODE_HOST }
+}
+
+fn codex_host_is_usable(path : String, os : String) -> Bool {
+  match station_sys::stat_raw_err(path) {
+    Ok(raw) if raw.starts_with("file|") && (os == "win32" || station_sys::is_executable(path)) => true
+    _ => false
+  }
+}
+
+fn codex_parent_of(path : String, os : String) -> String {
+  let backslash = os == "win32"
+  let mut i = path.length() - 1
+  while i > 0 && path.code_unit_at(i) != 47 && (!backslash || path.code_unit_at(i) != 92) { i = i - 1 }
+  if i <= 0 { "/" } else { path.slice(0, i) }
+}
+
+fn codex_component(path : String, os : String) -> String {
+  let backslash = os == "win32"
+  let mut i = path.length()
+  while i > 0 && path.code_unit_at(i - 1) != 47 && (!backslash || path.code_unit_at(i - 1) != 92) { i = i - 1 }
+  path.slice(i, path.length())
+}
+
+// ChatGPT's bundled Codex keeps its main executable in CodexCLI.app, while the code mode host lives in the
+// sibling bin directory of codex-cli. Derive that root from parent directory components so an unrelated parent
+// package cannot supply a host for this Codex.
+fn codex_bundled_root(binary : String, os : String) -> Option[String] {
+  let executable_dir = codex_parent_of(binary, os)
+  let executable_dir_name = codex_component(executable_dir, os)
+  let root = if executable_dir_name == "bin" || executable_dir_name == "codex-resources" {
+    codex_parent_of(executable_dir, os)
+  } else if executable_dir_name == "MacOS" {
+    let contents = codex_parent_of(executable_dir, os)
+    if codex_component(contents, os) != "Contents" { return None }
+    let app = codex_parent_of(contents, os)
+    if codex_component(app, os) != "CodexCLI.app" { return None }
+    codex_parent_of(app, os)
+  } else {
+    return None
+  }
+  match station_sys::stat_raw_err(root + "/codex-package.json") {
+    Ok(raw) if raw.starts_with("file|") => ()
+    _ => return None
+  }
+  match station_sys::stat_raw_err(root + "/bin") {
+    Ok(raw) if raw.starts_with("dir|") => Some(root)
+    _ => None
+  }
+}
+
+// Codex chooses the first existing regular file. A non-executable first candidate must not fall through to the next.
+fn codex_host_candidate(binary : String, os : String) -> String {
+  let sibling = parent_of(binary) + "/" + codex_host_name(os)
+  match codex_bundled_root(binary, os) {
+    Some(root) => {
+      for relative in ["codex-resources", "bin"] {
+        let candidate = root + "/" + relative + "/" + codex_host_name(os)
+        match station_sys::stat_raw_err(candidate) {
+          Ok(raw) if raw.starts_with("file|") => return candidate
+          _ => ()
+        }
+      }
+      sibling
+    }
+    None => sibling
+  }
+}
+
+/// The executable used by Codex code mode, where the bundled ChatGPT layout puts it beside the app bundle.
+pub fn codex_host_path(binary : String, os : String) -> Option[String] {
+  let candidate = codex_host_candidate(binary, os)
+  if codex_host_is_usable(candidate, os) { Some(candidate) } else { None }
+}
+
 /// Where Codex at `real` misses its code mode host; None where it has it, does not use it, or cannot be told
 /// (`features`: what its `features list` says, asked only where the program is not there).
 pub fn codex_missing_host_with(real : String, os : String, features : () -> Result[String, String]) -> Option[String] {
   let binary = match codex_binary_path(real) { Some(b) => b; None => return None }
-  let helper = parent_of(binary) + "/" + (if os == "win32" { CODEX_CODE_MODE_HOST + ".exe" } else { CODEX_CODE_MODE_HOST })
-  match station_sys::stat_raw_err(helper) {
-    Ok(raw) if raw.starts_with("file|") && (os == "win32" || station_sys::is_executable(helper)) => return None
-    _ => ()
-  }
+  let helper = codex_host_candidate(binary, os)
+  if codex_host_is_usable(helper, os) { return None }
   match features() {
     Ok(out) if codex_features_wants_host(out) => Some(helper)
     _ => None

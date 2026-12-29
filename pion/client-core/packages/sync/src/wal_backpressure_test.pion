@@ -213,7 +213,7 @@ test "WAL backpressure keeps letter.layout interleaved with foreground writes un
   }
   core.maint.pending = []
   core.maint.begun = true
-  core.maint_add(maint_task("letter.layout", MaintJob::LetterLayout))
+  core.maint_add(maint_task("letter.layout", MaintJob::LetterLayout(false)))
   let q = maint_quiet_of(rt.now(), true, false)
   let body = Bytes::new(3500)
   let mut peak_wal = 0L
@@ -221,7 +221,7 @@ test "WAL backpressure keeps letter.layout interleaved with foreground writes un
   while round < 40 {
     let now = rt.now() + store::MAINT_IDLE_MS + round.to_int64() * 250L
     if core.maint.pending.length() == 0 {
-      core.maint_add(maint_task("letter.layout", MaintJob::LetterLayout))
+      core.maint_add(maint_task("letter.layout", MaintJob::LetterLayout(false)))
     }
     // Foreground write batch pushing owed frames past the backpressure threshold every few rounds.
     let _ = core.db.exec("BEGIN IMMEDIATE")

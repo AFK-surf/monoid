@@ -952,7 +952,7 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
     core_table(
       "handed_over",
       "CREATE TABLE IF NOT EXISTS handed_over (" +
-      "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL, vault_owners TEXT" +
+      "  session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL, vault_owners TEXT, handoff TEXT" +
       ");",
     ),
   )

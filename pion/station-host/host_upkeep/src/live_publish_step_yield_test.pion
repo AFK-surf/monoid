@@ -259,6 +259,7 @@ test "S3Backup::sync yields cleanly on stager.logs_left and reuses retained_logs
   let handle = rw3_make_handle(rig.root)
   let s3 = handle.s3
   let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w8h2-yield", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  state.committed_since_boot = true
   state.local_change_head = "prev-head"
   state.local_change_tries = 2
   state.local_change_streak = 4
@@ -585,6 +586,7 @@ test "S3Backup::sync yields past S3_STEP_YIELD_LIMIT while making upload progres
   let handle = rw3_make_handle(rig.root)
   let s3 = handle.s3
   let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w8h2-cap", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  state.committed_since_boot = true // Steady-state post-boot progress yields past S3_STEP_YIELD_LIMIT.
   let batches : Array[String] = []
   for i in 0..<7 {
     batches.push(rig.write_batch((i + 1).to_int64(), (i + 1).to_int64(), "cap-" + i.to_string(), 128))

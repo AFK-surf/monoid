@@ -161,8 +161,81 @@ test "parity(codex-repair): native ELF vs shell wrapper detection, npm platform 
   }
   debug_assert(station_sys::chmod(native_helper, 493), "chmod 0755 native companion")
   debug_assert(host_upkeep::codex_missing_host_with(f_native.real, os, active) is None, "native binary with executable companion does not need repair")
+  let windows_helper = dirname_of(f_native.real) + "/codex-code-mode-host.exe"
+  debug_assert(station_sys::write_file_atomic(windows_helper, elf), "write Windows companion")
+  debug_assert(station_sys::chmod(windows_helper, 493), "chmod Windows companion")
+  debug_assert(host_upkeep::codex_host_path(f_native.real, "win32") == Some(windows_helper), "Windows companion path")
+  debug_assert(station_sys::unlink(windows_helper), "remove Windows companion")
+  debug_assert(station_sys::mkdir_p(windows_helper), "mkdir Windows companion")
+  debug_assert(host_upkeep::codex_missing_host_with(f_native.real, "win32", active) == Some(windows_helper), "Windows directory is not a companion")
+  debug_assert(station_sys::rmdir(windows_helper), "rmdir Windows companion")
 
-  // 2. npm launcher resolves platform vendor executable and diagnoses missing vs present companion.
+  // 2. ChatGPT's bundled Codex keeps the host in codex-cli/bin beside CodexCLI.app.
+  let bundle_root = root + "/codex-cli"
+  let bundle_bin = bundle_root + "/CodexCLI.app/Contents/MacOS"
+  let bundle_host = bundle_root + "/bin/codex-code-mode-host"
+  debug_assert(station_sys::mkdir_p(bundle_bin), "mkdir bundled Codex app")
+  debug_assert(station_sys::mkdir_p(dirname_of(bundle_host)), "mkdir bundled Codex bin")
+  debug_assert(station_sys::write_file_atomic(bundle_root + "/codex-package.json", "{}".to_bytes()), "write Codex package marker")
+  let bundle_codex = bundle_bin + "/codex"
+  debug_assert(station_sys::write_file_atomic(bundle_codex, elf), "write bundled Codex")
+  debug_assert(station_sys::chmod(bundle_codex, 493), "chmod bundled Codex")
+  let f_bundle = Found::{ on_path: bundle_codex, real: station_sys::realpath(bundle_codex).unwrap_or(bundle_codex) }
+  debug_assert(host_upkeep::codex_missing_host_with(f_bundle.real, os, active) is Some(_), "bundled Codex missing host needs repair")
+  debug_assert(station_sys::write_file_atomic(bundle_host, elf), "write bundled Codex host")
+  debug_assert(station_sys::chmod(bundle_host, 493), "chmod bundled Codex host")
+  let resources_host = bundle_root + "/codex-resources/codex-code-mode-host"
+  debug_assert(station_sys::mkdir_p(dirname_of(resources_host)), "mkdir bundled Codex resources")
+  debug_assert(station_sys::write_file_atomic(resources_host, elf), "write bundled Codex resources host")
+  debug_assert(station_sys::chmod(resources_host, 420), "chmod bundled Codex resources host")
+  debug_assert(host_upkeep::codex_missing_host_with(f_bundle.real, os, active) == Some(resources_host), "non-executable resources host wins")
+  debug_assert(host_upkeep::codex_host_path(f_bundle.real, os) is None, "non-executable resources host is not usable")
+  debug_assert(station_sys::unlink(resources_host), "remove bundled Codex resources host")
+  debug_assert(host_upkeep::codex_missing_host_with(f_bundle.real, os, active) is None, "bundled Codex host is detected")
+  debug_assert(host_upkeep::codex_host_path(f_bundle.real, os) == Some(bundle_host), "bundled Codex host path")
+
+  let alias_root = root + "/alias-codex"
+  let alias_bin = alias_root + "/CodexCLI.app/Contents/MacOS"
+  let alias_host = alias_root + "/bin/codex-code-mode-host"
+  debug_assert(station_sys::mkdir_p(alias_bin), "mkdir aliased Codex app")
+  debug_assert(station_sys::mkdir_p(dirname_of(alias_host)), "mkdir aliased Codex bin")
+  debug_assert(station_sys::write_file_atomic(alias_root + "/codex-package.json", "{}".to_bytes()), "write aliased package marker")
+  let alias_codex = alias_bin + "/codex-real"
+  debug_assert(station_sys::write_file_atomic(alias_codex, elf), "write aliased Codex")
+  debug_assert(station_sys::chmod(alias_codex, 493), "chmod aliased Codex")
+  debug_assert(station_sys::write_file_atomic(alias_host, elf), "write aliased Codex host")
+  debug_assert(station_sys::chmod(alias_host, 493), "chmod aliased Codex host")
+  let f_alias = Found::{ on_path: alias_codex, real: station_sys::realpath(alias_codex).unwrap_or(alias_codex) }
+  debug_assert(host_upkeep::codex_host_path(f_alias.real, os) == Some(alias_host), "aliased Codex host path")
+
+  // 3. A parent package marker and a different app bundle cannot provide a host for an incomplete install.
+  debug_assert(station_sys::write_file_atomic(root + "/codex-package.json", "{}".to_bytes()), "write parent package marker")
+  let wrong_root = root + "/wrong-app"
+  let wrong_bin = wrong_root + "/OtherCLI.app/Contents/MacOS"
+  debug_assert(station_sys::mkdir_p(wrong_bin), "mkdir unrelated app")
+  let wrong_codex = wrong_bin + "/codex"
+  debug_assert(station_sys::write_file_atomic(wrong_codex, elf), "write unrelated Codex")
+  debug_assert(station_sys::chmod(wrong_codex, 493), "chmod unrelated Codex")
+  let f_wrong = Found::{ on_path: wrong_codex, real: station_sys::realpath(wrong_codex).unwrap_or(wrong_codex) }
+  let wrong_host = dirname_of(f_wrong.real) + "/codex-code-mode-host"
+  debug_assert(host_upkeep::codex_missing_host_with(f_wrong.real, os, active) == Some(wrong_host), "parent host is not used")
+
+  let literal_parent = root + "/odd"
+  let literal_bin = literal_parent + "\\bin"
+  let literal_host = literal_parent + "/bin/codex-code-mode-host"
+  debug_assert(station_sys::mkdir_p(literal_bin), "mkdir literal backslash path")
+  debug_assert(station_sys::mkdir_p(dirname_of(literal_host)), "mkdir literal parent bin")
+  debug_assert(station_sys::write_file_atomic(literal_parent + "/codex-package.json", "{}".to_bytes()), "write literal parent marker")
+  debug_assert(station_sys::write_file_atomic(literal_host, elf), "write literal parent host")
+  debug_assert(station_sys::chmod(literal_host, 493), "chmod literal parent host")
+  let literal_codex = literal_bin + "/codex"
+  debug_assert(station_sys::write_file_atomic(literal_codex, elf), "write literal backslash Codex")
+  debug_assert(station_sys::chmod(literal_codex, 493), "chmod literal backslash Codex")
+  let f_literal = Found::{ on_path: literal_codex, real: station_sys::realpath(literal_codex).unwrap_or(literal_codex) }
+  let literal_missing = dirname_of(f_literal.real) + "/codex-code-mode-host"
+  debug_assert(host_upkeep::codex_missing_host_with(f_literal.real, os, active) == Some(literal_missing), "literal backslash is not a separator")
+
+  // 4. npm launcher resolves platform vendor executable and diagnoses missing vs present companion.
   let target = os + "-" + station_sys::arch_name()
   let triple = match target {
     "linux-x64" => "x86_64-unknown-linux-musl"
@@ -185,8 +258,8 @@ test "parity(codex-repair): native ELF vs shell wrapper detection, npm platform 
     let resolved = host_upkeep::codex_binary_path(f_npm.real)
     let want_bin = station_sys::realpath(vendor_bin)
     debug_assert(resolved == want_bin, "npm launcher resolves platform vendor binary")
-    debug_assert(host_upkeep::codex_missing_host_with(f_npm.real, os, active) is Some(_), "npm launcher missing companion diagnosed by codex_missing_host_with")
     let helper = dirname_of(want_bin.unwrap_or(vendor_bin)) + "/codex-code-mode-host"
+    debug_assert(host_upkeep::codex_missing_host_with(f_npm.real, os, active) == Some(helper), "npm launcher uses its own missing companion")
     debug_assert(station_sys::write_file_atomic(helper, elf), "write companion")
     debug_assert(station_sys::chmod(helper, 493), "chmod 0755 companion")
     debug_assert(host_upkeep::codex_missing_host_with(f_npm.real, os, active) is None, "npm launcher with companion present no longer needs repair")

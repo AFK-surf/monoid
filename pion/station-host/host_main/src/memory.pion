@@ -6,6 +6,7 @@ import "host_sessions"
 import "host_upkeep"
 import "json"
 import "os"
+import "sql_db"
 import "station_sys"
 
 extern "C" fn host_pid_rss(pid : Int) -> Int64
@@ -46,6 +47,7 @@ fn self_memory_cadence_step(
 }
 
 fn trim_exporter_idle(w : World, exporter : ExporterHandle) -> (Int64, Array[json::JsonValue]) {
+  sql_db::release_all_memory()
   trim_process_idle(w)
   if exporter.enabled.load() == 0 {
     return (0L, [])

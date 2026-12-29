@@ -732,7 +732,7 @@ fn session_file_read(
     }
   }
   // Cross-station zero-file handoff fallback: fetch attachment on demand from source station chain on WaitPool.
-  match (handoff_file_source_candidates(owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
+  match (handoff_file_source_candidates(db, owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
     (Some((h_ws, cands)), Some(plane)) => {
       let want_thumb = if kind is Part(_, _, true) { "2" } else if kind is Whole { thumb } else { "" }
       let job = Job::HandoffFileProxy(HandoffFileProxyJob::{

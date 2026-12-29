@@ -165,9 +165,10 @@ fn pending_newest_for(db : sql_db::Db, owner : TurnOwner, key : String, failed~ 
   }
 }
 
-// Whether `key` rests here: nothing of it is under way, queued, held or put off for a stop to end.
+// Whether `key` rests here: nothing of it is under way, queued, held or put off for a stop to end. One on its way to another
+// station does not: what waits for it would begin there.
 fn rests_here(owner : TurnOwner, key : String) -> Bool {
-  if owner.active.contains(key) || peek_suspended_turn(owner, key) is Some(_) || kept_wait_stands(owner, key) || resume_put_off(owner, key) || owner.failover.tools.retry_due.contains(key) { return false }
+  if moving_here(owner, key) || owner.active.contains(key) || peek_suspended_turn(owner, key) is Some(_) || kept_wait_stands(owner, key) || resume_put_off(owner, key) || owner.failover.tools.retry_due.contains(key) { return false }
   let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
   !warming && !owner.failover.cap_queue.is_queued(key) && !owner.rooms.held(key) && !owner.tiers.holds(key)
 }
@@ -290,6 +291,8 @@ fn stop_session_at(
       let _ = owner.failover.tools.cancel_retry(key)
       let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
       owner.stopping.set(key, run.turn)
+      // (a compaction that began after its chat was told of this stop says nothing more of it)
+      owner.failover.turn_ends.stop_taken(key, if run.compact && ended is Some(e) && e.told { Some(run.turn) } else { None })
       host_runtime::cancel(run.stop)
       if owner.failover.deferred_runner_launches.contains(key) || owner.failover.login_starts.contains(key) || owner.failover.login_holds.contains(key) {
         wake()
@@ -298,10 +301,9 @@ fn stop_session_at(
       if again || run.opening { match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () } }
     }
     None => {
-      // (a rate-limited turn held while another station is asked for a subscription: its handoff's end settles it as
-      // stopped, never taken up again here, whatever the store takes of the rest: handoff_subscription.pion)
-      let parked = stop_parked_rate_limit_run(owner, key)
-      if parked { rest() }
+      // (one on its way to another station is stopped whatever the store takes of the rest: handoff_subscription.pion)
+      let moving = stop_moving_turn(owner, key)
+      if moving { rest() }
       // Stop waiting jobs BEFORE clearing the wait so a failed job query/stop can be retried without leaking jobs.
       let waiting = owner.waiting.contains(key) || (match waited {
         Some(any) => any
@@ -325,7 +327,7 @@ fn stop_session_at(
         None => rests && !stopped_wait && (match keeps_failed(db, owner, key) { Ok(b) => b; Err(e) => return Err((500, e.message)) })
       }
       let dropped = if keep_failed_retry { false } else { drop()? }
-      if !parked { rest() }
+      if !moving { rest() }
       if !keep_failed_retry { clear_failed_input(owner, key) }
       let _ = owner.nudging.remove(key)
       owner.failover.tools.reset_restarts(key)
@@ -333,9 +335,10 @@ fn stop_session_at(
       if stopped_wait || stopped_tools_retry || warming {
         match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       }
-      if dropped || stopped_wait || stopped_tools_retry {
-        post_notice()?
-      }
+      let tells = dropped || stopped_wait || stopped_tools_retry
+      let told = if tells { post_notice() } else { Ok(()) }
+      if moving { moving_stop_told(db, owner, key, tells && told is Ok(_)) }
+      told?
       if let Err(e) = left { return Err((500, e)) }
     }
   }
@@ -561,7 +564,7 @@ fn stop_remote_connect_sessions(
     }
     // Apply idempotent in-memory / process cancellations strictly AFTER SQLite commit.
     for eff in effects {
-      let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
+      let (key, stopped_wait, dropped, stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
       owner.notices.forget_calls(key)
       owner.notices.rest(key, now_ms, turn=turn_to_stop(owner, key))
       let _ = stop_put_off_resume(owner, key)
@@ -598,6 +601,7 @@ fn stop_remote_connect_sessions(
               if allowed {
                 let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
                 owner.stopping.set(key, run.turn)
+                owner.failover.turn_ends.stop_taken(key, None)
                 host_runtime::cancel(run.stop)
                 if owner.failover.deferred_runner_launches.contains(key) || owner.failover.login_starts.contains(key) || owner.failover.login_holds.contains(key) {
                   wake()
@@ -606,7 +610,7 @@ fn stop_remote_connect_sessions(
               }
             }
             None => {
-              let _ = stop_parked_rate_limit_run(owner, key)
+              if stop_moving_turn(owner, key) { moving_stop_told(db, owner, key, dropped || stopped_wait || stopped_tools_retry) }
               let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
               if stopped_wait || tools_cancelled || warming {
                 match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }

@@ -627,7 +627,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
     if shown {
       if saved is None && node is None { return Err(why_in(self.lang,"shownAlready",[])) }
       for p in pages { if !AFTER_SHOWN.contains(p.0) { return Err(why_in(self.lang,"shownAlready",[])) } }
-    }
+    } else { none_staged(self.lang,t,keys)? }
     // (a page asked again, its answer lost: not taken twice)
     if page != "" && jstr(note,"page") == page { return Ok(()) }
     let mut state = match (saved,node) {
@@ -712,9 +712,7 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
         Some(row) => match sql_db::row_val(row, "home") { Str(h) => h; _ => "" }
         None => ""
       }
-    } else {
-      ""
-    }
+    } else { "" }
     let stored_ws = if persisted_home != "" {
       if ws == persisted_home { base_codec::json_null() } else { base_codec::json_str(ws) }
     } else if allow_unseeded_null && ws == home {

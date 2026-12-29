@@ -292,6 +292,7 @@ pub fn ClientCore::chat_reads_hidden(self : ClientCore, topic : protocol::Topic)
   let stations : Array[String] = []
   for p in was {
     self.transcript_room_opened(p.0, p.1, false)
+    self.transcript_unwatched_cleanup(p.0, p.1)
     if !stations.contains(p.0) {
       stations.push(p.0)
     }
@@ -338,6 +339,7 @@ fn ClientCore::chat_reads_now(self : ClientCore, ident : String, pairs : Array[(
   for p in was {
     if !pairs.contains(p) {
       self.transcript_room_opened(p.0, p.1, false)
+      self.transcript_unwatched_cleanup(p.0, p.1)
       if !stations.contains(p.0) {
         stations.push(p.0)
       }

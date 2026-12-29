@@ -212,7 +212,7 @@ fn s3_retained_logs_after_sync(
 // the target as it is set now goes on where it was, turned from the wall clock it is kept by to the monotonic one the
 // worker waits by (at once where it is due).
 fn s3_keeping_new(gate : RetryGate, ws : String, target : station_replica::NormalizedS3Target, identity : String, wall_ms : Int64, mono_ms : Int64) -> S3Keeping {
-  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,zero_progress_yields:0,step_window_start_mono_ms:-1L,hard_evicts_seen:0,landed_chunks:Map::new(),landed_gen:"",pin_ticket:S3PinTicket::NotSent,retained_logs:Map::new(),retained_logs_needs_verify:false,verified_packs:LiveVerifiedPacks::new(),conditions_checked:Map::new()}
+  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,zero_progress_yields:0,step_window_start_mono_ms:-1L,committed_since_boot:false,hard_evicts_seen:0,landed_chunks:Map::new(),landed_gen:"",pin_ticket:S3PinTicket::NotSent,retained_logs:Map::new(),retained_logs_needs_verify:false,verified_packs:LiveVerifiedPacks::new(),conditions_checked:Map::new()}
   match gate.get(ws + "\ns3:" + target.id, s3_retry_fingerprint(target), wall_ms) {
     Some((tries, next)) => {
       let left = next - wall_ms

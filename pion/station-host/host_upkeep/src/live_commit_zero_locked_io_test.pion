@@ -265,7 +265,7 @@ test "zero locked io: direct hot rollback invalidates carry and defers delete; c
       fn() { Ok(lpu_open(level.client)) }, plan_c, stager_c, carry_c, Map::new(), fn(f) { f() },
       prewrite=Some(pw_c), allow_contended_retry=true)
   }, op="zlio_cnt_cas"))
-  match out_c { Retry(false) => (); _ => panic("contended uncached CAS prior must defer with Retry(false)") }
+  match out_c { RetryKeepPacks => (); _ => panic("contended allow_contended_retry must bail with RetryKeepPacks") }
   debug_assert(carry_c.cas.contains(cas_stored), "deferred contended CAS retained in carry")
 
   let stager_b = live_ok(LiveStagedPass::new(view_c))
@@ -295,7 +295,7 @@ test "zero locked io: direct hot rollback invalidates carry and defers delete; c
       fn() { Ok(lpu_open(level.client)) }, plan_c, stager_b, carry_b, Map::new(), fn(f) { f() },
       prewrite=Some(pw_b), allow_contended_retry=true)
   }, op="zlio_cnt_bs"))
-  match out_b { Retry(false) => (); _ => panic("contended uncached b:s: prior must defer with Retry(false)") }
+  match out_b { RetryKeepPacks => (); _ => panic("contended allow_contended_retry must bail with RetryKeepPacks") }
   debug_assert(carry_b.bundles.contains(b_key), "deferred contended bundle retained in carry")
   debug_assert(locked_head == 0 && locked_range_get == 0 && locked_delete == 0,
     "expected 0 locked S3 I/O across contended/rollback paths, got head=" + locked_head.to_string() +
@@ -663,10 +663,22 @@ test "zero locked io: contended leaf page rotation defers cold adopt lookup with
       }, plan, stager, carry, Map::new(), fn(f) { f() },
       prewrite=Some(pw), allow_contended_retry=true)
   }, op="zlio_cnt_cold_leaf"))
-  match out { Retry(false) => (); _ => panic("contended cold c-leaf must defer with Retry(false)") }
+  match out { RetryKeepPacks => (); _ => panic("contended allow_contended_retry must bail with RetryKeepPacks") }
   debug_assert(locked_new_c_get == 0 && locked_head == 0,
     "expected 0 locked GETs on rotated c-leaf and 0 locked HEADs, got idx=" + locked_new_c_get.to_string() + " head=" + locked_head.to_string())
   debug_assert(carry.cas.contains(stored), "deferred CAS retained in carry")
+
+  // Uncontended cold c-leaf still defers with Retry(false) via forbid_remote_leaf_reads.
+  let uc_cat = lpu_open(level.client)
+  let _ = uc_cat.loaded.remove(c_bucket)
+  let uc_view = live_ok(LiveView::new(level.client, "w1", ORIGIN, uc_cat))
+  let uc_plan = coa_empty_plan(uc_cat, uc_view, target)
+  let uc_out = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
+      fn() { Ok(uc_cat) }, uc_plan, stager, carry, Map::new(), fn(f) { f() },
+      prewrite=Some(live_empty_prewrite()), allow_contended_retry=true)
+  }, op="zlio_unc_cold_leaf"))
+  match uc_out { Retry(false) => (); _ => panic("uncontended cold c-leaf must defer with Retry(false)") }
 
   // Next unlocked pass converges cleanly and preserves both the concurrent marker and prior CAS.
   let head = lps_head(2L, files, Map::new())
