@@ -909,7 +909,8 @@ fn handle_cross_station_handoff_done(
       }
       Err(err) => io_eprintln(w, "handoff: not let go of here yet session=" + outcome.key + " err=" + handoff_outcome_log_err(err))
     }
-    if outcome.turn != "" {
+    // (one that a person stopped was over then)
+    if outcome.turn != "" && !(stopped && turn_over(db, outcome.key, outcome.turn)) {
       engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(if stopped { "other: stopped" } else { TURN_HANDED_OFF }), now_ms)
     }
     let asked = match (gone, owner.failover.handoff_pool, owner.failover.handoff_plane) {
@@ -1017,15 +1018,11 @@ fn handle_pre_turn_exhausted_failed(
     Ok(v) => v
     Err(_) => true
   }
-  if stopped {
-    // (a wait over that it was to go on with there, which no turn here is held for: its chat and its leader are told now, but
-    // where that stop let go of something else, or its person has said more since)
-    let told = owner.failover.turn_ends.stops_told.contains(key)
-    owner.failover.turn_ends.stop_taken(key, None)
-    if turn != "" && !told && !has_pending {
-      if post_session_notice(w, db, data, key, "station.notice.stopped") is Err(e) { io_eprintln(w, e.message) }
-      idle_stop_told(owner, key, now_ms)
-    }
+  // (what it waits for is over at the latest now, its chat and its leader told so, where the store did not take that stop then:
+  // no turn is to come that would tell them)
+  if stopped && !has_pending && stop_wait_in_db(db, key, way=true) is Ok(true) {
+    if post_session_notice(w, db, data, key, "station.notice.stopped") is Err(e) { io_eprintln(w, e.message) }
+    idle_stop_told(owner, key, now_ms)
   }
   if retain_in_flight { return }
   if has_pending {

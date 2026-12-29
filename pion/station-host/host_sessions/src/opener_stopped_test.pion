@@ -92,8 +92,9 @@ test "opener stopped: a leader hears once that a person ended what its chat wait
       let what = if how == "archived by an agent" { "/" } else { "stopped/stopped" }
       chat.ends_by(s, how)
       sched_must(chat.leader_heard() == what, at + "at once: " + chat.leader_heard())
-      // (a second press ends nothing more, and that start is over as its folder was looked at)
+      // (a second press ends nothing more, nor does a person who archives it then, and that start is over as its folder was looked at)
       if !how.starts_with("archived") { chat.stops(s, "pressed") }
+      if how == "pressed" || folder && how == "done" { chat.archived(s, "a person") }
       if folder { nn_comes(w, s, engine, db, chat.owner, clock, has) }
       let told = count_occurrences(hcr_told(db), if how.contains("clear") { "station.notice.cleared" } else { "station.notice.stopped" })
       sched_must(told == (if folder || how.starts_with("archived") || how.ends_with("not said") { 0 } else { 1 }), at + "its chat was told " + hcr_told(db))
@@ -156,15 +157,20 @@ test "opener stopped: a compaction that is stopped ends no turn, but its chat's 
   nr_pool_close(pool)
 }
 
-test "opener stopped: a turn stopped for its account's hour is told its leader as one that failed, in the words its chat is told, unless a person stopped it or it had said it was done" (w : World) {
+test "opener stopped: a turn stopped for its account's hour is told its leader as one that failed, in the words its chat is told, unless a person stopped it or it had said it was done; of a chat that an agent archived then it is not" (w : World) {
   let pool = nr_pool_new(w, "led-hour")
-  for c in [("its hour", "", "failed/failed"), ("done, its hour", "", "done/all_done"), ("waits, its hour", "", "failed/failed"), ("its hour", "pressed", "stopped/stopped"), ("its hour", "done", "stopped/stopped")] {
+  for c in [
+    ("its hour", "", "failed/failed"), ("done, its hour", "", "done/all_done"), ("waits, its hour", "", "failed/failed"), ("its hour", "pressed", "stopped/stopped"), ("its hour", "done", "stopped/stopped"),
+    ("its hour", "archived", "stopped/stopped"), ("its hour", "archived by an agent", "/"), ("waits, its hour", "archived by an agent", "/"), ("done, its hour", "archived by an agent", "done/all_done"), ("its hour", "pressed, archived by an agent", "stopped/stopped"),
+  ] {
     let (ends, stop, what) = c
     let at = ends + ", " + stop + ": "
+    let archives = stop.contains("archived")
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
-      let _ = nte_ended(w, s, chat.engine, chat.db, chat.dir, chat.clock, chat.launches, ends, stop, told=fn(owner : TurnOwner) -> Unit {
+      let _ = nte_ended(w, s, chat.engine, chat.db, chat.dir, chat.clock, chat.launches, ends, if archives { "" } else { stop }, told=fn(owner : TurnOwner) -> Unit {
         chat.goes_by(owner)
         chat.led()
+        if archives { scope(w, fn(s : Scope) -> Unit { for how in stop.split(", ") { chat.ends_by(s, how) } }) }
       })
       if what == "failed/failed" {
         owed_look(chat.remote, chat.db, chat.owner)
@@ -179,10 +185,14 @@ test "opener stopped: a turn stopped for its account's hour is told its leader a
 }
 
 test "opener stopped: a leader hears once of a turn that was held and is over: stopped by a person, or failed with what it was held for" (w : World) {
-  // ("its login": held till that was checked, here with a try due for its tools too; "its reply": till that is posted, which its
-  // station's hub stops nothing of)
+  // ("its login": held till that was checked, here with a try due for its tools too; "its reply": till that is posted, which is
+  // called off, and what comes of it then is nothing to this turn)
   let pool = nr_pool_new(w, "led-held")
-  for c in [("its login", "done"), ("its login", "pressed"), ("its login", "from the hub"), ("its login", "archived"), ("its login, its tools", "archived"), ("its login", "archived by an agent"), ("its login", "fails"), ("its reply", "done"), ("its reply", "pressed")] {
+  for c in [
+    ("its login", "done"), ("its login", "pressed"), ("its login", "from the hub"), ("its login", "archived"), ("its login", "archived by an agent"), ("its login", "fails"),
+    ("its login, its tools", "done"), ("its login, its tools", "pressed"), ("its login, its tools", "from the hub"), ("its login, its tools", "archived"),
+    ("its reply", "done"), ("its reply", "pressed"), ("its reply", "from the hub"),
+  ] {
     let (held, how) = c
     let at = held + ", " + how + ": "
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
@@ -191,16 +201,128 @@ test "opener stopped: a leader hears once of a turn that was held and is over: s
       chat.led()
       r2_seed_turn(db, "chat", "t1", "p1", "message", HCR_NOW - 1000L)
       let run = r2_make_run("p1", "t1", ["p1"])
+      let posting = host_runtime::CancelToken::new()
       if held.ends_with("its tools") { owner.failover.tools.retry_due.set("chat", PendingToolsRetry::{ key: "chat", due_ms: clock.now_mono(), thread_id: 1L, trigger_ts: "" }) }
       if held != "its reply" {
         owner.failover.auth_recheck_waiters.set("p1", [SuspendedAuthTurn::{ key: "chat", run, error_msg: "401", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 0L }])
       } else {
-        owner.failover.turn_ends.pending_connect_settle.set("chat", PendingConnectSettle::{ run, cancel: host_runtime::CancelToken::new(), now_ms: clock.now_wall(), now_mono_ms: clock.now_mono(), fail_kind: TurnFailKind::Other, afresh_said: false, afresh_end: "", mid_left: None, gives_again: false })
+        owner.failover.turn_ends.pending_connect_settle.set("chat", PendingConnectSettle::{ run, cancel: posting, now_ms: clock.now_wall(), now_mono_ms: clock.now_mono(), fail_kind: TurnFailKind::Other, afresh_said: false, afresh_end: "", mid_left: None, gives_again: false })
       }
       if how == "fails" { fail_auth_recheck_for_profile(db, owner, "p1", "signed out", clock.now_wall()) } else { chat.ends_by(s, how) }
+      if held == "its reply" {
+        sched_must(host_runtime::cancelled(posting) && !settle_pending_connect_turn(Some(w), Some(s), chat.engine, db, owner, "chat", "t1", Err("not posted"), chat.dir, clock.now_wall(), clock.now_mono()), at + "called off")
+      }
+      // (nor are its tools tried again)
+      nn_alone(chat.w, s, chat.engine, db, owner, clock, chat.dir)
+      sched_must(bpr_launched(chat.launched).length() == 0 && nn_over(db, owner), at + "nothing goes on: " + cr_stands(db, owner))
       if !how.starts_with("archived") { chat.stops(s, "pressed") }
       sched_must(!has_suspended_turn(owner, "chat") && int_column(ot_turn(db, "chat", "t1"), "ended_at") > 0L, at + "over")
       chat.leader_hears(match how { "archived by an agent" => "/"; "fails" => "failed/failed"; _ => "stopped/stopped" }, at)
+    })
+  }
+  nr_pool_close(pool)
+}
+
+test "opener stopped: a leader hears once of a -stop that its chat's turn ended for before that was done, whatever else that lets go of" (w : World) {
+  // (so does its chat. A turn that ends as its agent said is told as that, and then what that stop let go of, if anything.
+  // `compacts`: its context is by then, which its chat alone is told was stopped)
+  let pool = nr_pool_new(w, "led-known")
+  for ends in ["no state", "no model", "its limit", "its hour", "done", "waits"] { for before in ["", "a message", "a letter"] { for stop in ["not come to", "asked for"] { for compacts in [false, true] {
+    // (one that waits is not compacted till that is over)
+    if compacts && ends == "waits" { continue }
+    let at = ends + ", " + before + ", " + stop + (if compacts { ", compacts: " } else { ": " })
+    nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
+      let (engine, db) = (chat.engine, chat.db)
+      let owner = nte_ended(w, s, engine, db, chat.dir, chat.clock, chat.launches, ends, stop, before~, told=fn(owner : TurnOwner) -> Unit {
+        chat.goes_by(owner)
+        chat.led()
+      })
+      if compacts {
+        sched_must(db.exec("UPDATE sessions SET runtime_session_id='old' WHERE key='chat'").is_ok() && compact_chat(w, s, engine, db, owner, "chat").is_ok(), at + "its context")
+      }
+      owner.inbox_changed = true
+      sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), at + "asked for")
+      cr_commands(w, s, engine, db, owner, chat.dir)
+      if compacts { chat.turn_over(s, "stopped") }
+      nn_alone(w, s, engine, db, owner, chat.clock, chat.dir)
+      let idle = ends == "done" && before == ""
+      let what = if ends != "done" { "stopped/stopped" } else if idle { "done/all_done" } else { "done,stopped/stopped" }
+      let told = count_occurrences(hcr_told(db), "station.notice.stopped")
+      sched_must(told == (if idle && !compacts { 0 } else { 1 }), at + "its chat was told " + hcr_told(db))
+      chat.leader_hears(what, at)
+    })
+  } } } }
+  nr_pool_close(pool)
+}
+
+// `chat` goes to another station by itself: its turn t1 held for that, its account at its limit ("rate_limit") or signed out
+// ("auth"), or over, and to go on there ("its wait").
+fn NrChat::goes_elsewhere(self : NrChat, why : String) -> Unit {
+  let owner = self.owner
+  owner.failover.owed = self.engine.owed
+  r2_seed_turn(self.db, "chat", "t1", "p1", "message", self.clock.now_wall() - 1000L)
+  if why == "its wait" { jno_must_run(self.db, "UPDATE turns SET ended_at=started_at+1,outcome='aborted',detail='" + GOES_ELSEWHERE + "' WHERE id='t1'", []) } else {
+    owner.failover.handoff_rate_limit_runs.set("chat", HandoffParkedRun::{ token: 1L, run: r2_make_run("p1", "t1", ["p1"]), leaving_id: "", tried: [], on_start: None })
+  }
+  owner.failover.handoff_in_flight.set("chat", 1L)
+  owner.failover.handoff_active_jobs.set("chat", true)
+  owner.failover.handoff_cancels.set("chat", (1L, host_runtime::CancelToken::new()))
+}
+
+test "opener stopped: a chat that is stopped on its way to another station is over in its station's next process too, and its leader hears of that once" (w : World) {
+  // (`round`: the actor went round once since. "handed": its station stops and hands over what it had. A job run that a held
+  // turn took is over with it. "killed" at once, its chat is told a second time: that it was told is lost, but not that it was
+  // stopped)
+  let pool = nr_pool_new(w, "led-elsewhere")
+  for why in ["rate_limit", "auth", "its wait"] { for how in ["done", "pressed", "from the hub", "archived", "archived by an agent"] { for next in ["here", "handed", "killed"] { for round in [true, false] {
+    // (killed at once, what an archived one's end was to say is lost as any turn's is)
+    let twice = !round && next == "killed" && why != "its wait"
+    if twice && how.starts_with("archived") { continue }
+    let at = why + ", " + how + ", " + next + (if round { ": " } else { ", at once: " })
+    nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
+      let db = chat.db
+      chat.goes_by(chat.owner)
+      chat.led()
+      chat.goes_elsewhere(why)
+      let held = why != "its wait"
+      jno_must_run(db, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES('j1','chat','the build','true','/tmp','tok-j1','exited',1,0,'/tmp/j1.log',0)", [])
+      if held { jno_must_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,summary,trigger_text,turn_id,bound_at) VALUES('r1','j1','notify',1,'running','','','t1',1)", []) }
+      chat.ends_by(s, how)
+      if round { settle_owed_ends(Some(w), chat.engine, db, chat.owner, chat.clock.now_mono()) }
+      if next == "here" { settle_owed_ends(Some(w), chat.engine, db, chat.owner, chat.clock.now_mono()); chat.stays(s, if held { why } else { "pre_turn_exhausted" }, if held { "t1" } else { "" }) } else { chat.restarts(s, next == "handed", fn() -> Unit { }) }
+      nn_alone(w, s, chat.engine, db, chat.owner, chat.clock, chat.dir)
+      let went = bpr_launched(chat.launched)
+      let t1 = ot_turn(db, "chat", "t1")
+      sched_must(went.length() == 0 && text_column(t1, "outcome") == "aborted" && text_column(t1, "detail").starts_with("other: stopped"), at + "over: " + text_column(t1, "outcome") + ", " + text_column(t1, "detail") + ", " + went.join("|"))
+      if held { sched_must(ot_said(db, "SELECT outcome AS said FROM job_runs WHERE id='r1'") == "failed", at + "its job run") }
+      let told = count_occurrences(hcr_told(db), "station.notice.stopped")
+      sched_must(told == (if how.starts_with("archived") { 0 } else if twice { 2 } else { 1 }), at + "its chat was told " + hcr_told(db))
+      let what = if how == "archived by an agent" { "/" } else { "stopped/stopped" }
+      sched_must(chat.leader_heard() == what, at + "its leader heard " + chat.leader_heard())
+    })
+  } } } }
+  nr_pool_close(pool)
+}
+
+test "opener stopped: a turn that is stopped to go on with another model or in a new context was stopped by no person: as an agent archives its chat then, its leader is told nothing" (w : World) {
+  let pool = nr_pool_new(w, "led-goes-on")
+  for c in [("", "/"), ("another model", "/"), ("a new context", "/"), ("a person", "stopped/stopped")] {
+    let (stopped, what) = c
+    nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
+      let (db, owner) = (chat.db, chat.owner)
+      chat.goes_by(owner)
+      chat.led()
+      r2_seed_turn(db, "chat", "t1", "p1", "message", HCR_NOW - 1000L)
+      sched_must(db.exec("UPDATE sessions SET running=1 WHERE key='chat'").is_ok(), "at work")
+      owner.active.set("chat", r2_make_run("p1", "t1", ["p1"]))
+      match stopped {
+        "another model" => sched_must(stop_for_switch_now(db, owner, "chat"), stopped)
+        "a new context" => sched_must(stop_for_afresh(db, owner, "chat"), stopped)
+        "a person" => chat.stops(s, "pressed")
+        _ => ()
+      }
+      chat.archived(s, "an agent")
+      chat.leader_hears(what, stopped + ": ")
     })
   }
   nr_pool_close(pool)

@@ -58,9 +58,16 @@ fn stopped_opener_state(db : sql_db::Db, key : String, turn : String, hour~ : St
   }
 }
 
+// Whether a person stopped `run`, under way in chat `key`, before: not its account's hour (hourly_calls.pion), nor what goes on
+// after it (`stop_quietly`).
+fn stopped_by_person(owner : TurnOwner, key : String, run : Running) -> Bool {
+  let hour = owner.failover.rate_cap_stops.get(key) is Some((turn,_,_,_)) && turn == run.turn
+  owner.stopping.get(key) == Some(run.turn) && !hour && !owner.switching.contains(key) && !owner.clearing.contains(key)
+}
+
 // A person stopped chat `key` with no turn at work, called off its next try, or cleared or archived it: what it waited for, or
 // what waited for it, was let go of, and its leader would wait on. (A turn that was held is told as it ends:
-// `settle_waiting_turn`.)
+// `settle_waiting_turn`, `held_turn_over`.)
 fn idle_stop_told(owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
   match owner.opener { Some(tell) => tell("stop:" + key + ":" + now_ms.to_string(),key,"stopped",""); None => () }
 }
@@ -74,10 +81,10 @@ fn untold_stop_told(owner : TurnOwner, key : String, run : Running, waited : Boo
 // What chat `key` waits for is over as a person archives it (`drain_archived`): what is waited for here, or as its store has it
 // yet, a compaction having let go of it till that is over.
 fn wait_archived_told(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
-  let waits = waits_here(owner,key) || owner.failover.tools.retry_due.contains(key) || is_waiting_in_db(db,key) is Ok(true)
+  let waits = waits_here(owner,key) || owner.failover.tools.retry_due.contains(key) || is_waiting_in_db(db,key,way=on_its_way(owner,key)) is Ok(true)
   let ends = match owner.active.get(key) {
-    // (told by its turn, but one kept for its login or its folder has none)
-    Some(run) => if owner.borrow.compacts(key,run) { waits } else { run.turn == "" }
+    // (told by its turn, but one kept for its login or its folder has none: that was told as a person stopped it, if one did)
+    Some(run) => if owner.borrow.compacts(key,run) { waits } else { run.turn == "" && !stopped_by_person(owner,key,run) }
     None => waits && peek_suspended_turn(owner,key) is None
   }
   if ends { idle_stop_told(owner,key,now_ms) }
@@ -112,7 +119,7 @@ fn session_archived(db : sql_db::Db, key : String) -> Bool {
 fn stop_turn_as_archived(db : sql_db::Db, owner : TurnOwner, key : String, by_person~ : Bool) -> Unit {
   let run = match owner.active.get(key) { Some(r) => r; None => return }
   if run.turn == "" { return }
-  let stopped = owner.stopping.get(key) == Some(run.turn) && !owner.switching.contains(key) && !owner.clearing.contains(key)
+  let stopped = stopped_by_person(owner,key,run)
   let _ = owner.switching.remove(key)
   owner.stopping.set(key,run.turn)
   if run.compact { return }

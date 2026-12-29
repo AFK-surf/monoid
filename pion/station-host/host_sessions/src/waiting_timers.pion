@@ -415,14 +415,15 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 // stays a failed one: the station does no more by itself, and its notice offers 重试, which gives the message, put aside
 // till then in the same write (retry_now.pion). `turn`: the turn under way that is stopped too (stop_asked.pion). `let_be`
 // false: the station stops it itself, as it leaves its workspace, and no person let be what it was given (handoff_owed.pion).
-fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = None, turn~ : String = "", let_be~ : Bool = true) -> Result[Bool, sql_db::SqlError] {
+// `way` as for `waits_sql`.
+fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = None, turn~ : String = "", let_be~ : Bool = true, way~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
   // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion. Nor in the new conversation it asked for)
   let ends = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     crash_wait_over(t, key)?
     ask_over(t, key)?
     if let_be { stands_let_be(t, key)? }
     if turn != "" { stop_asked(t, key, turn)? }
-    let ended = t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held.is_some() { "failed" } else { "aborted" })], key)? > 0
+    let ended = t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + waits_sql(way), [base_codec::json_str(key), base_codec::json_str(if held.is_some() { "failed" } else { "aborted" })], key)? > 0
     if ended && held is Some(owner) {
       let (ended_at, target_id) = match standing_turn(t, key)? {
         Some(last) => (int_column(last, "ended_at"), text_column(last, "id"))
@@ -506,7 +507,7 @@ fn waits_let_go(owner : TurnOwner, key : String) -> Bool {
 fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false, ended~ : Option[Bool] = None, turn~ : String = "", let_be~ : Bool = true) -> Result[Bool, (Int, String)] {
   let any = match ended {
     Some(any) => any
-    None => match stop_wait_in_db(db, key, held=if held { Some(owner) } else { None }, turn~, let_be~) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
+    None => match stop_wait_in_db(db, key, held=if held { Some(owner) } else { None }, turn~, let_be~, way=on_its_way(owner, key)) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
   }
   if any { wait_stopped(owner, key, held~) }
   Ok(waits_let_go(owner, key) || any)
