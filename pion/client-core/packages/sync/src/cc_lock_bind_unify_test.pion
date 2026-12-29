@@ -1,0 +1,675 @@
+// Focused regression matrix for `cc_lock_bind.pion` deduplication:
+// - `lock_bind_entry` / `lock_bind_folded` refusal paths
+// - `bind_person` unlisted live app device rejection at entry and sign-time TOCTOU
+// - `keep_to_person` pre-check short-circuit (0 cloud reads when aligned, skips sign-key scan on removal hit)
+// - `keep_to_person_step_k` sequential remove -> put ordering, `keep_skip` vs ordinary error vs `keep_interrupted`
+//   dedup/retry matrix (including `epoch` and `bound_busy`), and trailing `read_lock_of_k` gated on `did_any`.
+
+import "base_codec"
+import "form"
+import "lock"
+import "protocol"
+import "store"
+
+struct LbuFixture {
+  rt : effect::Runtime
+  k : LwKeys
+  st : LwStation
+  core : ClientCore
+  ph : PlHost
+  a1_id : String
+  a1_key : String
+  root : String
+  pg : form::Json
+  g : form::Json
+  rm_phone : form::Json
+}
+
+fn lbu_new(name : String, bind_ws : Bool) -> LbuFixture {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, name, k, Some(k.a1_sign), st, named_station=false)
+  let _ = store::upsert_workspace(
+    core.db,
+    LW_WS,
+    "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[]}",
+  )
+  let a1_id = lw_pub_hex(k.a1_base)
+  let a1_key = ed25519_key_id(k.a1_sign)
+  let ph = PlHost::new(k.a1_sign)
+  ph.id = Some(a1_key)
+  core.set_personal_host(ph.host())
+  let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("device", form::Json::Obj([
+      ("id", lw_s(a1_id)),
+      ("key", lw_s(a1_key)),
+      ("label", lw_s("A1")),
+      ("sign_key", lw_s(a1_key)),
+    ])),
+  ]))
+  let root = lw_hash(pg)
+  let g = lw_genesis(k, LW_WS, named_station=false)
+  let rm_phone = r3_rm_genesis_phone(k, LW_WS, g)
+  let ws_chain : Array[form::Json] = [g, rm_phone]
+  if bind_ws {
+    ws_chain.push(lw_entry(k.a1_sign, LW_WS, 2, Some(lw_hash(rm_phone)), 1.0, "person", form::Json::Obj([
+      ("sub", lw_s("u-alice")),
+      ("person", lw_s(root)),
+    ])))
+  }
+  match core.apply_lock_chain(ws_chain, lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply_lock_chain: " + e)
+  }
+  LbuFixture::{ rt, k, st, core, ph, a1_id, a1_key, root, pg, g, rm_phone }
+}
+
+fn lbu_cleanup(fx : LbuFixture) -> Unit {
+  fx.core.lock_writes.cloud_exec = None
+  fx.core.lock_writes.personal_host = None
+  fx.st.held.clear()
+  fx.core.stop()
+  fx.core.db.close()
+}
+
+fn lbu_posted_entry(raw_body : String) -> form::Json {
+  let entries = lw_posted_entries(raw_body)
+  lw_must(entries.length() == 1, "expected exactly 1 posted lock entry, got " + entries.length().to_string())
+  entries[0]
+}
+
+fn lbu_count_station_lock_gets(st : LwStation) -> Int {
+  let mut n = 0
+  for i in 0..<st.seen.length() {
+    if st.seen[i].starts_with("GET /lock?after=") {
+      n += 1
+    }
+  }
+  n
+}
+
+test "cc_lock_bind_unify: lock_bind_entry and lock_bind_folded refusal matrix" {
+  let fx = lbu_new("lbu-entry-matrix", false)
+  let c = fx.core
+  lw_must(c.load_person_lock_json(lw_codec([fx.pg]), "u-alice"), "pin personal chain")
+  let noop_exec = fn(_sub : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
+  }
+
+  // Missing cloud_exec rejects.
+  lw_must(c.lock_bind_entry(LW_WS, false).is_none(), "cloud_exec=None must reject")
+  c.set_cloud_lock_exec(noop_exec)
+
+  // Baseline unbound workspace succeeds for want_bound=false, rejects for want_bound=true.
+  lw_must(c.lock_bind_entry(LW_WS, false).is_some(), "unbound ready workspace must pass want_bound=false")
+  lw_must(c.lock_bind_entry(LW_WS, true).is_none(), "unbound workspace must reject want_bound=true")
+
+  // Empty ws and unreadable ws reject.
+  lw_must(c.lock_bind_entry("", false).is_none(), "empty ws must reject")
+  c.membership.revoked.set(LW_WS, true)
+  lw_must(c.lock_bind_entry(LW_WS, false).is_none(), "unreadable ws must reject")
+  c.membership.revoked.remove(LW_WS)
+
+  // bound_busy rejects.
+  c.bound_enter("u-alice")
+  lw_must(c.lock_bind_entry(LW_WS, false).is_none(), "bound_busy must reject")
+  c.bound_leave("u-alice")
+  lw_must(c.lock_bind_entry(LW_WS, false).is_some(), "after bound_leave entry passes again")
+
+  // Non-member personal standing rejects.
+  let other_key = ed25519_key_id(lw_seed(199))
+  fx.ph.id = Some(other_key)
+  lw_must(c.personal_standing() != "member", "expected non-member standing")
+  lw_must(c.lock_bind_folded(LW_WS, "u-alice", fx.a1_id, fx.a1_key, false).is_none(), "non-member standing must reject")
+  fx.ph.id = Some(fx.a1_key)
+
+  // Non-local signer rejects.
+  lw_must(c.lock_bind_folded(LW_WS, "u-alice", fx.a1_id, other_key, false).is_none(), "wrong signer must reject")
+  lw_must(c.lock_bind_folded(LW_WS, "u-alice", fx.a1_id, fx.a1_key, false).is_some(), "local signer must pass")
+
+  // Bound workspace flips want_bound acceptance.
+  let bind_e = lw_entry(fx.k.a1_sign, LW_WS, 2, Some(lw_hash(fx.rm_phone)), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(fx.root)),
+  ]))
+  match c.apply_lock_chain([fx.g, fx.rm_phone, bind_e], lw_hash(fx.g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply bind: " + e)
+  }
+  lw_must(c.lock_bind_entry(LW_WS, false).is_none(), "already-bound workspace must reject want_bound=false")
+  lw_must(c.lock_bind_entry(LW_WS, true).is_some(), "already-bound workspace must pass want_bound=true")
+
+  // Moved workspace rejects.
+  let moved_e = lw_entry(fx.k.a1_sign, LW_WS, 3, Some(lw_hash(bind_e)), 2.0, "moved", form::Json::Obj([
+    ("root", lw_s(fx.root)),
+  ]))
+  match c.apply_lock_chain([fx.g, fx.rm_phone, bind_e, moved_e], lw_hash(fx.g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply moved: " + e)
+  }
+  lw_must(c.lock_bind_folded(LW_WS, "u-alice", fx.a1_id, fx.a1_key, true).is_none(), "moved lock must reject")
+
+  // Disabled workspace lock rejects.
+  let fx2 = lbu_new("lbu-entry-disabled", false)
+  lw_must(fx2.core.load_person_lock_json(lw_codec([fx2.pg]), "u-alice"), "pin personal chain 2")
+  let bind2 = lw_entry(fx2.k.a1_sign, LW_WS, 2, Some(lw_hash(fx2.rm_phone)), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(fx2.root)),
+  ]))
+  let off_e = lw_entry(fx2.k.a1_sign, LW_WS, 3, Some(lw_hash(bind2)), 2.0, "disable", form::Json::Obj([]))
+  match fx2.core.apply_lock_chain([fx2.g, fx2.rm_phone, bind2, off_e], lw_hash(fx2.g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply off: " + e)
+  }
+  lw_must(fx2.core.lock_bind_folded(LW_WS, "u-alice", fx2.a1_id, fx2.a1_key, true).is_none(), "disabled lock must reject")
+
+  lbu_cleanup(fx2)
+  lbu_cleanup(fx)
+}
+
+test "cc_lock_bind_unify: bind_person rejects unlisted live app device at entry and sign-time TOCTOU" {
+  let fx = lbu_new("lbu-bind-unlisted", false)
+  let c = fx.core
+  lw_must(c.load_person_lock_json(lw_codec([fx.pg]), "u-alice"), "pin personal chain")
+  let cloud_posts : Array[String] = []
+  c.set_cloud_lock_exec(fn(_sub : String, m : String, _p : String, body : Option[base_codec::Json], _may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "POST" {
+      cloud_posts.push(match body { Some(j) => base_codec::json_stringify(j); None => "" })
+    }
+    k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
+  })
+
+  let other_id = lw_pub_hex(lw_seed(301))
+  let other_entry = lw_entry(fx.k.a1_sign, LW_WS, 2, Some(lw_hash(fx.rm_phone)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(other_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Unlisted")),
+  ]))
+
+  // Sign-time TOCTOU: queue bind_person behind in_lock_turn, add unlisted device before lock_append_k signs.
+  let holder : Array[() -> Unit] = [fn() -> Unit {}]
+  c.in_lock_turn(LW_WS, fn(release : () -> Unit) -> Unit { holder[0] = release })
+  c.bind_person(LW_WS)
+  let _ = fx.rt.run_ready()
+  lw_must(c.lock_writes.binding.length() == 1, "binding dedup key must be held while queued")
+  match c.apply_lock_chain([fx.g, fx.rm_phone, other_entry], lw_hash(fx.g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply unlisted device: " + e)
+  }
+  (holder[0])()
+  holder[0] = fn() -> Unit {}
+  let _ = fx.rt.run_ready()
+  lw_must(cloud_posts.length() == 0, "TOCTOU unlisted app device must block bind POST")
+  lw_must(c.lock_writes.binding.length() == 0, "binding dedup key must be cleared after abort")
+
+  // Entry pre-check: now unlisted device is already on workspace lock, bind_person exits immediately.
+  c.bind_person(LW_WS)
+  let _ = fx.rt.run_ready()
+  lw_must(cloud_posts.length() == 0, "entry pre-check must block bind POST for unlisted device")
+  lw_must(c.lock_writes.binding.length() == 0, "entry pre-check must not hold binding dedup key")
+
+  lbu_cleanup(fx)
+}
+
+test "cc_lock_bind_unify: keep_to_person pre-check short-circuits when aligned and skips sign-key scan on removal" {
+  let fx = lbu_new("lbu-keep-precheck", true)
+  let c = fx.core
+  lw_must(c.load_person_lock_json(lw_codec([fx.pg]), "u-alice"), "pin aligned personal chain")
+  let gets : Array[Int] = [0]
+  let posts : Array[String] = []
+  c.set_cloud_lock_exec(fn(_sub : String, m : String, _p : String, body : Option[base_codec::Json], _may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "GET" {
+      gets[0] += 1
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([fx.pg]))]), retry_after_ms: None }))
+    } else {
+      posts.push(match body { Some(j) => base_codec::json_stringify(j); None => "" })
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
+    }
+  })
+
+  // Aligned: 0 cloud GETs and 0 POSTs.
+  c.keep_to_person(LW_WS)
+  let _ = fx.rt.run_ready()
+  lw_must(gets[0] == 0 && posts.length() == 0, "aligned keep_to_person must issue 0 cloud reads/writes")
+  lbu_cleanup(fx)
+
+  // Build fresh unbound workspace with BOTH a removable device (gone_id) and a device needing sign_key (put_id).
+  let fx_sc = lbu_new("lbu-keep-shortcircuit", false)
+  let c_sc = fx_sc.core
+  let gone_id = lw_pub_hex(lw_seed(311))
+  let gone_pkey = ed25519_key_id(lw_seed(312))
+  let put_id = lw_pub_hex(lw_seed(313))
+  let put_pkey = ed25519_key_id(lw_seed(314))
+  let put_sk = ed25519_key_id(lw_seed(315))
+  let p1 = lw_entry(fx_sc.k.a1_sign, "person:u-alice", 1, Some(fx_sc.root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("key", lw_s(gone_pkey)),
+    ("label", lw_s("Gone")),
+  ]))
+  let p2 = lw_entry(fx_sc.k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1)), 2.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(gone_pkey)),
+  ]))
+  let p3 = lw_entry(fx_sc.k.a1_sign, "person:u-alice", 3, Some(lw_hash(p2)), 3.0, "device", form::Json::Obj([
+    ("id", lw_s(put_id)),
+    ("key", lw_s(put_pkey)),
+    ("label", lw_s("Put")),
+    ("sign_key", lw_s(put_sk)),
+  ]))
+  let plog = [fx_sc.pg, p1, p2, p3]
+  lw_must(c_sc.load_person_lock_json(lw_codec(plog), "u-alice"), "pin personal chain with gone and put")
+  let d_gone = lw_entry(fx_sc.k.a1_sign, LW_WS, 2, Some(lw_hash(fx_sc.rm_phone)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Gone")),
+  ]))
+  let bind_e = lw_entry(fx_sc.k.a1_sign, LW_WS, 3, Some(lw_hash(d_gone)), 2.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(fx_sc.root)),
+  ]))
+  let ws_entries = [fx_sc.g, fx_sc.rm_phone, d_gone, bind_e]
+  match c_sc.apply_lock_chain(ws_entries, lw_hash(fx_sc.g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply ws chain: " + e)
+  }
+  let f = match lock::fold(ws_entries, Some(c_sc.pair_now_secs()), c_sc.verified_lock_crypto()) {
+    Ok(s) => s
+    Err(_) => panic("fold failed")
+  }
+
+  // Short-circuit check: first_only=true returns gone hit and does NOT populate to_put.
+  let (pre_gone, pre_put) = c_sc.keep_candidates(LW_WS, "u-alice", fx_sc.a1_id, fx_sc.root, f, ws_entries, plog, c_sc.pair_now_secs(), true)
+  lw_must(pre_gone.length() == 1 && pre_gone[0] == gone_id && pre_put.length() == 0,
+    "first_only=true must short-circuit after removable device without scanning sign keys")
+
+  // Full check: first_only=false returns both gone and to_put.
+  let (full_gone, full_put) = c_sc.keep_candidates(LW_WS, "u-alice", fx_sc.a1_id, fx_sc.root, f, ws_entries, plog, c_sc.pair_now_secs(), false)
+  lw_must(full_gone.length() == 1 && full_gone[0] == gone_id && full_put.length() == 1 && full_put[0] == put_id,
+    "first_only=false must collect both removable and put candidates")
+
+  lbu_cleanup(fx_sc)
+}
+
+test "cc_lock_bind_unify: keep_to_person runs remove then put sequentially and reads lock after did_any=true" {
+  let fx = lbu_new("lbu-keep-seq", false)
+  let c = fx.core
+  let gone_id = lw_pub_hex(lw_seed(321))
+  let gone_pkey = ed25519_key_id(lw_seed(322))
+  let put_id = lw_pub_hex(lw_seed(323))
+  let put_pkey = ed25519_key_id(lw_seed(324))
+  let put_sk = ed25519_key_id(lw_seed(325))
+  let p1 = lw_entry(fx.k.a1_sign, "person:u-alice", 1, Some(fx.root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("key", lw_s(gone_pkey)),
+    ("label", lw_s("Gone")),
+  ]))
+  let p2 = lw_entry(fx.k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1)), 2.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(gone_pkey)),
+  ]))
+  let p3 = lw_entry(fx.k.a1_sign, "person:u-alice", 3, Some(lw_hash(p2)), 3.0, "device", form::Json::Obj([
+    ("id", lw_s(put_id)),
+    ("key", lw_s(put_pkey)),
+    ("label", lw_s("Put")),
+    ("sign_key", lw_s(put_sk)),
+  ]))
+  let plog = [fx.pg, p1, p2, p3]
+  lw_must(c.load_person_lock_json(lw_codec(plog), "u-alice"), "pin personal chain")
+  let d_gone = lw_entry(fx.k.a1_sign, LW_WS, 2, Some(lw_hash(fx.rm_phone)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Gone")),
+  ]))
+  let bind_e = lw_entry(fx.k.a1_sign, LW_WS, 3, Some(lw_hash(d_gone)), 2.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(fx.root)),
+  ]))
+  match c.apply_lock_chain_for_workspace(LW_WS, [fx.g, fx.rm_phone, d_gone, bind_e], lw_hash(fx.g), cloud_only=true) {
+    Ok(_) => ()
+    Err(e) => panic("apply ws chain: " + e)
+  }
+  c.lock_writes.cloud_only.set(LW_WS, true)
+
+  let gets : Array[Int] = [0]
+  let posts : Array[String] = []
+  c.set_cloud_lock_exec(fn(_sub : String, m : String, _p : String, body : Option[base_codec::Json], _may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "GET" {
+      gets[0] += 1
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec(plog))]), retry_after_ms: None }))
+    } else {
+      posts.push(match body { Some(j) => base_codec::json_stringify(j); None => "" })
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
+    }
+  })
+  // Add a station roster entry so we can verify trailing `read_lock_of_k` runs when did_any=true.
+  let _ = store::upsert_workspace(
+    c.db,
+    LW_WS,
+    "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S\"}]}",
+  )
+
+  let lock_gets_before = lbu_count_station_lock_gets(fx.st)
+  c.keep_to_person(LW_WS)
+  let _ = fx.rt.run_ready()
+
+  lw_must(gets[0] == 1, "expected exactly 1 personal refresh GET, got " + gets[0].to_string())
+  lw_must(posts.length() == 2, "expected exactly 2 POSTs (remove then put), got " + posts.length().to_string())
+  let e0 = lbu_posted_entry(posts[0])
+  let b0 = form::json_field(Some(e0), "body")
+  lw_must(form_str(e0, "kind") == Some("device.remove") && bind_form_str(form::json_field(b0, "id")) == Some(gone_id),
+    "first POST must be device.remove for gone_id")
+  let e1 = lbu_posted_entry(posts[1])
+  let b1 = form::json_field(Some(e1), "body")
+  lw_must(form_str(e1, "kind") == Some("device") &&
+    bind_form_str(form::json_field(b1, "id")) == Some(put_id) &&
+    bind_form_str(form::json_field(b1, "sub")) == Some("u-alice") &&
+    bind_form_str(form::json_field(b1, "kind")) == Some("app") &&
+    bind_form_str(form::json_field(b1, "label")) == Some("Put") &&
+    bind_form_str(form::json_field(b1, "sign_key")) == Some(put_sk),
+    "second POST must put exact device body for put_id")
+  lw_must(lbu_count_station_lock_gets(fx.st) == lock_gets_before + 1,
+    "did_any=true must trigger exactly 1 trailing read_lock_of_k")
+
+  lbu_cleanup(fx)
+}
+
+test "cc_lock_bind_unify: keep_skip keeps dedup key, ordinary error clears it, keep_interrupted respects epoch and bound_busy" {
+  // Case A: keep_skip keeps dedup key and triggers no trailing read_lock_of_k (did_any=false).
+  let fx_a = lbu_new("lbu-keep-skip", false)
+  let c_a = fx_a.core
+  let gone_id = lw_pub_hex(lw_seed(331))
+  let gone_pkey = ed25519_key_id(lw_seed(332))
+  let p1 = lw_entry(fx_a.k.a1_sign, "person:u-alice", 1, Some(fx_a.root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("key", lw_s(gone_pkey)),
+    ("label", lw_s("Gone")),
+  ]))
+  let p2 = lw_entry(fx_a.k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1)), 2.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(gone_pkey)),
+  ]))
+  let gone_pkey2 = ed25519_key_id(lw_seed(333))
+  let p3_readd = lw_entry(fx_a.k.a1_sign, "person:u-alice", 3, Some(lw_hash(p2)), 3.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("key", lw_s(gone_pkey2)),
+    ("label", lw_s("Gone")),
+  ]))
+  let d_gone = lw_entry(fx_a.k.a1_sign, LW_WS, 2, Some(lw_hash(fx_a.rm_phone)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Gone")),
+  ]))
+  let bind_a = lw_entry(fx_a.k.a1_sign, LW_WS, 3, Some(lw_hash(d_gone)), 2.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(fx_a.root)),
+  ]))
+  match c_a.apply_lock_chain_for_workspace(LW_WS, [fx_a.g, fx_a.rm_phone, d_gone, bind_a], lw_hash(fx_a.g), cloud_only=true) {
+    Ok(_) => ()
+    Err(e) => panic("apply ws a: " + e)
+  }
+  c_a.lock_writes.cloud_only.set(LW_WS, true)
+  lw_must(c_a.load_person_lock_json(lw_codec([fx_a.pg, p1, p2]), "u-alice"), "pin a")
+  let posts_a : Array[String] = []
+  c_a.set_cloud_lock_exec(fn(_sub : String, m : String, _p : String, body : Option[base_codec::Json], _may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "GET" {
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([fx_a.pg, p1, p2, p3_readd]))]), retry_after_ms: None }))
+    } else {
+      posts_a.push(match body { Some(j) => base_codec::json_stringify(j); None => "" })
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
+    }
+  })
+  let _ = store::upsert_workspace(
+    c_a.db,
+    LW_WS,
+    "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S\"}]}",
+  )
+  let head_a = match c_a.held_lock_of(LW_WS) { Some((_, h, _, _)) => h; None => panic("head a") }
+  let key_a = LW_WS + "/" + head_a + "/3"
+  let holder_a : Array[() -> Unit] = [fn() -> Unit {}]
+  c_a.in_lock_turn(LW_WS, fn(release : () -> Unit) -> Unit { holder_a[0] = release })
+  c_a.lock_writes.keeping.set(key_a, true)
+  c_a.keep_to_person_step_k(c_a.lock_fence(LW_WS, "u-alice"), LW_WS, "u-alice", fx_a.root, key_a, c_a.account_epoch, [gone_id], [], false, 0, false)
+  let _ = fx_a.rt.run_ready()
+  // Re-add gone_id before lock_append_k signs -> keep_remove_valid returns keep_skip.
+  lw_must(c_a.load_person_lock_json(lw_codec([fx_a.pg, p1, p2, p3_readd]), "u-alice"), "re-add gone_id")
+  lw_must(c_a.personal_live_base_ids("u-alice").get(gone_id).is_some(), "gone_id must be live after re-add")
+  (holder_a[0])()
+  holder_a[0] = fn() -> Unit {}
+  let _ = fx_a.rt.run_ready()
+  lw_must(posts_a.length() == 0, "keep_skip must not POST")
+  lw_must(c_a.lock_writes.keeping.get(key_a).is_some(), "keep_skip must preserve keeping dedup key")
+  lw_must(lbu_count_station_lock_gets(fx_a.st) == 0, "did_any=false must not trigger trailing read_lock_of_k")
+  lbu_cleanup(fx_a)
+
+  // Case B: ordinary POST error clears dedup key and triggers no trailing read_lock_of_k.
+  let fx_b = lbu_new("lbu-keep-err", false)
+  let c_b = fx_b.core
+  let p1_b = lw_entry(fx_b.k.a1_sign, "person:u-alice", 1, Some(fx_b.root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("key", lw_s(gone_pkey)),
+    ("label", lw_s("Gone")),
+  ]))
+  let p2_b = lw_entry(fx_b.k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1_b)), 2.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(gone_pkey)),
+  ]))
+  let d_gone_b = lw_entry(fx_b.k.a1_sign, LW_WS, 2, Some(lw_hash(fx_b.rm_phone)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Gone")),
+  ]))
+  let bind_b = lw_entry(fx_b.k.a1_sign, LW_WS, 3, Some(lw_hash(d_gone_b)), 2.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(fx_b.root)),
+  ]))
+  match c_b.apply_lock_chain_for_workspace(LW_WS, [fx_b.g, fx_b.rm_phone, d_gone_b, bind_b], lw_hash(fx_b.g), cloud_only=true) {
+    Ok(_) => ()
+    Err(e) => panic("apply ws b: " + e)
+  }
+  c_b.lock_writes.cloud_only.set(LW_WS, true)
+  lw_must(c_b.load_person_lock_json(lw_codec([fx_b.pg, p1_b, p2_b]), "u-alice"), "pin b")
+  let gets_b : Array[Int] = [0]
+  c_b.set_cloud_lock_exec(fn(_sub : String, m : String, p : String, _b : Option[base_codec::Json], _may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "GET" {
+      if p.starts_with(PERSONAL_LOCK_PATH) {
+        gets_b[0] += 1
+      }
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([fx_b.pg, p1_b, p2_b]))]), retry_after_ms: None }))
+    } else {
+      k_cb(Ok(CloudReply::{ status: 500, body: base_codec::json_obj([("error", base_codec::json_str("boom"))]), retry_after_ms: None }))
+    }
+  })
+  let _ = store::upsert_workspace(
+    c_b.db,
+    LW_WS,
+    "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"S\"}]}",
+  )
+  let head_b = match c_b.held_lock_of(LW_WS) { Some((_, h, _, _)) => h; None => panic("head b") }
+  let key_b = LW_WS + "/" + head_b + "/3"
+  c_b.keep_to_person(LW_WS)
+  let _ = fx_b.rt.run_ready()
+  lw_must(gets_b[0] == 1, "ordinary error must not re-trigger keep_to_person")
+  lw_must(c_b.lock_writes.keeping.get(key_b).is_none(), "ordinary error must clear keeping dedup key")
+  lw_must(lbu_count_station_lock_gets(fx_b.st) == 0, "ordinary error with did_any=false must not read lock from station")
+  lbu_cleanup(fx_b)
+
+  // Case C: keep_interrupted clears dedup key and does NOT re-trigger while bound_busy is still true.
+  let fx_c = lbu_new("lbu-keep-int-busy", false)
+  let c_c = fx_c.core
+  let p1_c = lw_entry(fx_c.k.a1_sign, "person:u-alice", 1, Some(fx_c.root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("key", lw_s(gone_pkey)),
+    ("label", lw_s("Gone")),
+  ]))
+  let p2_c = lw_entry(fx_c.k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1_c)), 2.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(gone_pkey)),
+  ]))
+  let d_gone_c = lw_entry(fx_c.k.a1_sign, LW_WS, 2, Some(lw_hash(fx_c.rm_phone)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Gone")),
+  ]))
+  let bind_c = lw_entry(fx_c.k.a1_sign, LW_WS, 3, Some(lw_hash(d_gone_c)), 2.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(fx_c.root)),
+  ]))
+  match c_c.apply_lock_chain([fx_c.g, fx_c.rm_phone, d_gone_c, bind_c], lw_hash(fx_c.g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply ws c: " + e)
+  }
+  lw_must(c_c.load_person_lock_json(lw_codec([fx_c.pg, p1_c, p2_c]), "u-alice"), "pin c")
+  let gets_c : Array[Int] = [0]
+  c_c.set_cloud_lock_exec(fn(_sub : String, m : String, p : String, _b : Option[base_codec::Json], _may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "GET" && p.starts_with(PERSONAL_LOCK_PATH) {
+      gets_c[0] += 1
+    }
+    k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([fx_c.pg, p1_c, p2_c]))]), retry_after_ms: None }))
+  })
+  let head_c = match c_c.held_lock_of(LW_WS) { Some((_, h, _, _)) => h; None => panic("head c") }
+  let key_c = LW_WS + "/" + head_c + "/3"
+  let holder_c : Array[() -> Unit] = [fn() -> Unit {}]
+  c_c.in_lock_turn(LW_WS, fn(release : () -> Unit) -> Unit { holder_c[0] = release })
+  c_c.lock_writes.keeping.set(key_c, true)
+  c_c.keep_to_person_step_k(c_c.lock_fence(LW_WS, "u-alice"), LW_WS, "u-alice", fx_c.root, key_c, c_c.account_epoch, [gone_id], [], false, 0, false)
+  let _ = fx_c.rt.run_ready()
+  c_c.bound_enter("u-alice")
+  (holder_c[0])()
+  holder_c[0] = fn() -> Unit {}
+  let _ = fx_c.rt.run_ready()
+  lw_must(c_c.lock_writes.keeping.get(key_c).is_none(), "keep_interrupted must clear keeping key in same epoch")
+  lw_must(gets_c[0] == 0, "keep_interrupted while bound_busy must not immediately re-trigger keep_to_person")
+  lbu_cleanup(fx_c)
+
+  // Case D: stale account_epoch on keep_interrupted (via extra_may_send) leaves keeping key untouched and does not re-trigger.
+  let fx_d = lbu_new("lbu-keep-int-epoch", false)
+  let c_d = fx_d.core
+  let p1_d = lw_entry(fx_d.k.a1_sign, "person:u-alice", 1, Some(fx_d.root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("key", lw_s(gone_pkey)),
+    ("label", lw_s("Gone")),
+  ]))
+  let p2_d = lw_entry(fx_d.k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1_d)), 2.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(gone_pkey)),
+  ]))
+  let d_gone_d = lw_entry(fx_d.k.a1_sign, LW_WS, 2, Some(lw_hash(fx_d.rm_phone)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(gone_id)),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Gone")),
+  ]))
+  let bind_d = lw_entry(fx_d.k.a1_sign, LW_WS, 3, Some(lw_hash(d_gone_d)), 2.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(fx_d.root)),
+  ]))
+  match c_d.apply_lock_chain([fx_d.g, fx_d.rm_phone, d_gone_d, bind_d], lw_hash(fx_d.g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply ws d: " + e)
+  }
+  lw_must(c_d.load_person_lock_json(lw_codec([fx_d.pg, p1_d, p2_d]), "u-alice"), "pin d")
+  let gets_d : Array[Int] = [0]
+  let deferred_d : Array[Option[(() -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit)]] = [None]
+  c_d.set_cloud_lock_exec(fn(_sub : String, m : String, p : String, _b : Option[base_codec::Json], may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "GET" {
+      if p.starts_with(PERSONAL_LOCK_PATH) {
+        gets_d[0] += 1
+      }
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", lw_codec([fx_d.pg, p1_d, p2_d]))]), retry_after_ms: None }))
+    } else {
+      deferred_d[0] = Some((may, k_cb))
+    }
+  })
+  let head_d = match c_d.held_lock_of(LW_WS) { Some((_, h, _, _)) => h; None => panic("head d") }
+  let key_d = LW_WS + "/" + head_d + "/3"
+  let stale_epoch = c_d.account_epoch
+  c_d.keep_to_person(LW_WS)
+  let _ = fx_d.rt.run_ready()
+  lw_must(deferred_d[0].is_some() && gets_d[0] == 1, "case D must defer initial remove POST")
+  // Bump epoch while POST is deferred so extra_may_send returns false -> keep_interrupted on stale epoch.
+  c_d.account_epoch = stale_epoch + 1L
+  match deferred_d[0] {
+    Some((may, k_cb)) => {
+      lw_must(!may(), "extra_may_send must reject stale epoch")
+      k_cb(Err(protocol::CoreError::{ code: "cloud_aborted", message: "aborted" }))
+    }
+    None => panic("expected deferred POST")
+  }
+  deferred_d[0] = None
+  let _ = fx_d.rt.run_ready()
+  lw_must(c_d.lock_writes.keeping.get(key_d).is_some(), "stale epoch on keep_interrupted must not clear keeping key")
+  lw_must(gets_d[0] == 1, "stale epoch on keep_interrupted must not re-trigger keep_to_person")
+  lbu_cleanup(fx_d)
+
+  // Case E: same epoch and !bound_busy on keep_interrupted (via extra_may_send on key rotation A -> B)
+  // clears keeping key and immediately re-triggers keep_to_person, committing only rotated key B.
+  let fx_e = lbu_new("lbu-keep-int-retry", false)
+  let c_e = fx_e.core
+  let put_e_id = lw_pub_hex(lw_seed(341))
+  let put_e_pkey = ed25519_key_id(lw_seed(342))
+  let key_e_a = ed25519_key_id(fx_e.k.a2_sign)
+  let key_e_b = ed25519_key_id(fx_e.k.b_sign)
+  let p1_e = lw_entry(fx_e.k.a1_sign, "person:u-alice", 1, Some(fx_e.root), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(put_e_id)),
+    ("key", lw_s(put_e_pkey)),
+    ("label", lw_s("PutE")),
+    ("sign_key", lw_s(key_e_a)),
+  ]))
+  let p2_e = lw_entry(fx_e.k.a1_sign, "person:u-alice", 2, Some(lw_hash(p1_e)), 2.0, "device", form::Json::Obj([
+    ("id", lw_s(put_e_id)),
+    ("key", lw_s(put_e_pkey)),
+    ("label", lw_s("PutE")),
+    ("sign_key", lw_s(key_e_b)),
+  ]))
+  let bind_e = lw_entry(fx_e.k.a1_sign, LW_WS, 2, Some(lw_hash(fx_e.rm_phone)), 1.0, "person", form::Json::Obj([
+    ("sub", lw_s("u-alice")),
+    ("person", lw_s(fx_e.root)),
+  ]))
+  match c_e.apply_lock_chain([fx_e.g, fx_e.rm_phone, bind_e], lw_hash(fx_e.g)) {
+    Ok(_) => ()
+    Err(e) => panic("apply ws e: " + e)
+  }
+  lw_must(c_e.load_person_lock_json(lw_codec([fx_e.pg, p1_e]), "u-alice"), "pin e")
+  let gets_e : Array[Int] = [0]
+  let posts_e : Array[String] = []
+  let cloud_plog_e : Array[base_codec::Json] = [lw_codec([fx_e.pg, p1_e])]
+  let deferred_e : Array[Option[(() -> Bool, (Result[CloudReply, protocol::CoreError]) -> Unit)]] = [None]
+  let defer_once_e : Array[Bool] = [true]
+  c_e.set_cloud_lock_exec(fn(_sub : String, m : String, p : String, body : Option[base_codec::Json], may : () -> Bool, k_cb : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    if m == "GET" {
+      if p.starts_with(PERSONAL_LOCK_PATH) {
+        gets_e[0] += 1
+      }
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", cloud_plog_e[0])]), retry_after_ms: None }))
+    } else if defer_once_e[0] {
+      defer_once_e[0] = false
+      deferred_e[0] = Some((may, k_cb))
+    } else {
+      posts_e.push(match body { Some(j) => base_codec::json_stringify(j); None => "" })
+      k_cb(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
+    }
+  })
+  c_e.keep_to_person(LW_WS)
+  let _ = fx_e.rt.run_ready()
+  lw_must(deferred_e[0].is_some() && gets_e[0] == 1, "case E must defer first put POST")
+  // Rotate personal sign_key A -> B while POST is deferred so extra_may_send returns false -> keep_interrupted.
+  cloud_plog_e[0] = lw_codec([fx_e.pg, p1_e, p2_e])
+  lw_must(c_e.load_person_lock_json(cloud_plog_e[0], "u-alice"), "rotate e A->B")
+  let may_e = match deferred_e[0] { Some((m_fn, _)) => m_fn; None => panic("missing deferred E") }
+  let cb_e = match deferred_e[0] { Some((_, c_fn)) => c_fn; None => panic("missing deferred E cb") }
+  deferred_e[0] = None
+  lw_must(!may_e(), "extra_may_send must reject stale key A after rotation")
+  cb_e(Err(protocol::CoreError::{ code: "cloud_aborted", message: "aborted" }))
+  let _ = fx_e.rt.run_ready()
+  lw_must(gets_e[0] == 2, "keep_interrupted with same epoch and !bound_busy must re-trigger keep_to_person")
+  lw_must(posts_e.length() == 1, "retried keep_to_person must commit rotated key B once")
+  let e_retry = lbu_posted_entry(posts_e[0])
+  let b_retry = form::json_field(Some(e_retry), "body")
+  lw_must(form_str(e_retry, "kind") == Some("device") &&
+    bind_form_str(form::json_field(b_retry, "id")) == Some(put_e_id) &&
+    bind_form_str(form::json_field(b_retry, "sign_key")) == Some(key_e_b),
+    "retried POST must put device with rotated key B")
+  lbu_cleanup(fx_e)
+}
