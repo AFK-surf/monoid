@@ -391,8 +391,16 @@ pub async fn bind_endpoint(
     Ok((ep, relay_state))
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+fn sorted_direct_addrs(addr: &iroh::EndpointAddr) -> Vec<SocketAddr> {
+    let mut addrs: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
+    addrs.sort_unstable();
+    addrs.dedup();
+    addrs
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct DirectRefreshCoalescer {
+    last_direct_addrs: Vec<SocketAddr>,
     in_flight: bool,
     pending: bool,
     addr_changed_while_in_flight: bool,
@@ -406,10 +414,28 @@ enum RefreshCompletion {
 }
 
 impl DirectRefreshCoalescer {
-    /// Schedules a refresh triggered by `addr_watcher.updated()`.
-    /// Marks any in-flight snapshot stale so a newly added virtual bridge is never published
-    /// against an older interface table before a fresh capture runs.
-    fn on_addr_update(&mut self) -> bool {
+    fn new(initial_direct_addrs: Vec<SocketAddr>) -> Self {
+        Self {
+            last_direct_addrs: initial_direct_addrs,
+            in_flight: false,
+            pending: false,
+            addr_changed_while_in_flight: false,
+        }
+    }
+
+    fn last_direct_addrs(&self) -> &[SocketAddr] {
+        &self.last_direct_addrs
+    }
+
+    /// Observes a sorted, deduplicated direct-address set from `addr_watcher`.
+    /// Ignores relay-only `EndpointAddr` updates whose direct IP/port candidates did not change.
+    /// When direct candidates change while a capture is in flight, marks that snapshot stale so a
+    /// newly added virtual bridge is never published against an older interface table.
+    fn on_observed_addrs(&mut self, next_direct_addrs: Vec<SocketAddr>) -> bool {
+        if next_direct_addrs == self.last_direct_addrs {
+            return false;
+        }
+        self.last_direct_addrs = next_direct_addrs;
         if self.in_flight {
             self.pending = true;
             self.addr_changed_while_in_flight = true;
@@ -423,7 +449,7 @@ impl DirectRefreshCoalescer {
     }
 
     /// Schedules a periodic (`trim_tick`) or startup-retry refresh without invalidating
-    /// an in-flight snapshot whose address set has not changed.
+    /// an in-flight snapshot whose direct address set has not changed.
     fn on_periodic_tick(&mut self) -> bool {
         if self.in_flight {
             self.pending = true;
@@ -463,7 +489,8 @@ pub(crate) async fn serve(
     shutdown: watch::Receiver<ShutdownMode>,
     direct_addrs_sync: DirectAddrsSyncState,
 ) -> ShutdownMode {
-    let addr_watcher = endpoint.watch_addr();
+    let mut addr_watcher = endpoint.watch_addr();
+    let _ = addr_watcher.get();
     serve_with_watcher(
         endpoint,
         relay_state,
@@ -518,7 +545,8 @@ pub(crate) async fn serve_with_watcher(
         allow_loopback: relay_state.disabled,
     };
     let mut addr_watcher_open = true;
-    let mut refresh_coalescer = DirectRefreshCoalescer::default();
+    let mut refresh_coalescer =
+        DirectRefreshCoalescer::new(sorted_direct_addrs(addr_watcher.peek()));
     let mut direct_refresh: Option<tokio::task::JoinHandle<crate::direct::LocalInterfaceSnapshot>> =
         if initial_refresh_needed && refresh_coalescer.on_periodic_tick() {
             Some(tokio::spawn(crate::direct::capture_interface_snapshot()))
@@ -535,8 +563,8 @@ pub(crate) async fn serve_with_watcher(
             }
             addr_res = addr_watcher.updated(), if addr_watcher_open => {
                 match addr_res {
-                    Ok(_) => {
-                        if refresh_coalescer.on_addr_update() {
+                    Ok(next_addr) => {
+                        if refresh_coalescer.on_observed_addrs(sorted_direct_addrs(&next_addr)) {
                             direct_refresh =
                                 Some(tokio::spawn(crate::direct::capture_interface_snapshot()));
                         }
@@ -555,7 +583,8 @@ pub(crate) async fn serve_with_watcher(
                 direct_refresh = None;
                 let snapshot = refresh_res.unwrap_or_default();
                 if addr_watcher_open && addr_watcher.update() {
-                    let _ = refresh_coalescer.on_addr_update();
+                    let _ = refresh_coalescer
+                        .on_observed_addrs(sorted_direct_addrs(addr_watcher.peek()));
                 }
                 match refresh_coalescer.on_complete() {
                     RefreshCompletion::SkipStaleAndRestart => {
@@ -563,13 +592,15 @@ pub(crate) async fn serve_with_watcher(
                             Some(tokio::spawn(crate::direct::capture_interface_snapshot()));
                     }
                     completion => {
-                        let raw: Vec<SocketAddr> = if addr_watcher_open {
-                            addr_watcher.peek().ip_addrs().copied().collect()
+                        let fallback_raw;
+                        let raw: &[SocketAddr] = if addr_watcher_open {
+                            refresh_coalescer.last_direct_addrs()
                         } else {
-                            endpoint.addr().ip_addrs().copied().collect()
+                            fallback_raw = endpoint.addr().ip_addrs().copied().collect::<Vec<_>>();
+                            &fallback_raw
                         };
                         let next_direct = crate::direct::select_published_direct_addrs(
-                            &raw,
+                            raw,
                             &snapshot,
                             direct_policy,
                         );
@@ -1404,13 +1435,17 @@ mod tests {
     }
 
     #[test]
-    fn direct_refresh_coalescer_skips_stale_snapshot_on_addr_update_but_publishes_periodic_tick() {
+    fn direct_refresh_coalescer_skips_stale_snapshot_on_addr_update_but_ignores_relay_churn() {
         use crate::direct::{
             DirectDialPolicy, LocalInterfaceAddr, LocalInterfaceInfo, LocalInterfaceSnapshot,
             select_published_direct_addrs,
         };
+        use iroh::{EndpointAddr, TransportAddr};
 
-        let mut c = DirectRefreshCoalescer::default();
+        let en0: SocketAddr = "192.168.1.126:64580".parse().unwrap();
+        let docker2: SocketAddr = "172.18.0.1:64580".parse().unwrap();
+        let id = SecretKey::from_bytes(&[0x42u8; 32]).public();
+        let mut c = DirectRefreshCoalescer::new(vec![en0]);
 
         // 1. Pure periodic tick while idle publishes and returns to idle.
         assert!(c.on_periodic_tick());
@@ -1422,11 +1457,39 @@ mod tests {
         assert_eq!(c.on_complete(), RefreshCompletion::PublishAndRestart);
         assert_eq!(c.on_complete(), RefreshCompletion::PublishAndIdle);
 
-        // 3. Concurrent addr_watcher update (e.g. new docker2 bridge during trim_tick) suppresses
+        // 3. Relay-only EndpointAddr updates (home_relay churn) neither spawn refreshes nor
+        //    invalidate an in-flight capture.
+        let relay_a: RelayUrl = "https://relay-a.example.test/".parse().unwrap();
+        let relay_b: RelayUrl = "https://relay-b.example.test/".parse().unwrap();
+        for i in 0..128 {
+            let relay = if i % 2 == 0 {
+                relay_a.clone()
+            } else {
+                relay_b.clone()
+            };
+            let ep_addr =
+                EndpointAddr::from_parts(id, [TransportAddr::Relay(relay), TransportAddr::Ip(en0)]);
+            assert!(
+                !c.on_observed_addrs(sorted_direct_addrs(&ep_addr)),
+                "relay-only update must not trigger a capture when idle"
+            );
+        }
+        assert!(c.on_periodic_tick());
+        for i in 0..128 {
+            let relay = if i % 2 == 0 {
+                relay_a.clone()
+            } else {
+                relay_b.clone()
+            };
+            let ep_addr =
+                EndpointAddr::from_parts(id, [TransportAddr::Relay(relay), TransportAddr::Ip(en0)]);
+            assert!(!c.on_observed_addrs(sorted_direct_addrs(&ep_addr)));
+        }
+        assert_eq!(c.on_complete(), RefreshCompletion::PublishAndIdle);
+
+        // 4. Concurrent direct-IP change (e.g. new docker2 bridge during trim_tick) suppresses
         //    publishing against the stale snapshot and restarts once for a fresh capture.
         let prod = DirectDialPolicy::default();
-        let en0: SocketAddr = "192.168.1.126:64580".parse().unwrap();
-        let docker2: SocketAddr = "172.18.0.1:64580".parse().unwrap();
         let stale_snap = LocalInterfaceSnapshot {
             default_route_interface: Some("en0".into()),
             interfaces: vec![LocalInterfaceInfo {
@@ -1462,9 +1525,25 @@ mod tests {
         assert_eq!(published_history, vec![vec![en0]]);
 
         // trim_tick begins capturing stale_snap; docker2 appears mid-capture via addr_watcher.
+        let ep_with_docker = EndpointAddr::from_parts(
+            id,
+            [
+                TransportAddr::Relay(relay_a),
+                TransportAddr::Ip(en0),
+                TransportAddr::Ip(docker2),
+            ],
+        );
+        let ep_with_docker_relay_b = EndpointAddr::from_parts(
+            id,
+            [
+                TransportAddr::Relay(relay_b),
+                TransportAddr::Ip(en0),
+                TransportAddr::Ip(docker2),
+            ],
+        );
         assert!(c.on_periodic_tick());
-        assert!(!c.on_addr_update());
-        assert!(!c.on_addr_update());
+        assert!(!c.on_observed_addrs(sorted_direct_addrs(&ep_with_docker)));
+        assert!(!c.on_observed_addrs(sorted_direct_addrs(&ep_with_docker_relay_b)));
         assert!(!c.on_periodic_tick());
         assert_eq!(c.on_complete(), RefreshCompletion::SkipStaleAndRestart);
         // Skipping stale_snap prevents docker2 from briefly leaking as an unowned IP.
@@ -1472,7 +1551,7 @@ mod tests {
 
         // Fresh capture finishes with docker2 known -> docker2 filtered, no spurious write.
         assert_eq!(c.on_complete(), RefreshCompletion::PublishAndIdle);
-        let next = select_published_direct_addrs(&[en0, docker2], &fresh_snap, prod);
+        let next = select_published_direct_addrs(c.last_direct_addrs(), &fresh_snap, prod);
         assert_eq!(next, vec![en0]);
         let wrote = sync.maybe_sync(next, t0 + Duration::from_secs(1), |addrs| {
             published_history.push(addrs.to_vec());

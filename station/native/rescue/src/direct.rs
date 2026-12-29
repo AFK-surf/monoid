@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub const MAX_DIRECT_CANDIDATES: usize = 4;
@@ -676,6 +677,16 @@ pub(crate) const INTERFACE_CAPTURE_TIMEOUT: Duration = Duration::from_secs(2);
 /// cannot delay entering `mesh::serve` and accepting emergency recovery connections.
 pub(crate) const STARTUP_INTERFACE_CAPTURE_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// Process-wide single-flight gate ensuring at most one OS interface/route-table blocking read is
+/// active at a time even if repeated startup/refresh timeouts fire while an OS syscall is wedged.
+static INTERFACE_CAPTURE_GATE: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+
+fn interface_capture_gate() -> Arc<tokio::sync::Semaphore> {
+    INTERFACE_CAPTURE_GATE
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(1)))
+        .clone()
+}
+
 #[cfg(not(target_os = "windows"))]
 struct CancelOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
 
@@ -690,6 +701,7 @@ impl Drop for CancelOnDrop {
 
 #[cfg(not(target_os = "windows"))]
 async fn run_blocking_capture_with_timeout<F, Fut>(
+    gate: Arc<tokio::sync::Semaphore>,
     timeout: Duration,
     make_fut: F,
 ) -> Option<LocalInterfaceSnapshot>
@@ -697,41 +709,75 @@ where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: std::future::Future<Output = LocalInterfaceSnapshot> + 'static,
 {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let Ok(Ok(permit)) = tokio::time::timeout_at(deadline, gate.acquire_owned()).await else {
+        return None;
+    };
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        drop(permit);
+        return None;
+    }
     let handle = tokio::runtime::Handle::current();
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
     let join = tokio::task::spawn_blocking(move || {
+        // Hold the single-flight permit until the OS capture closure actually exits.
+        let _permit = permit;
         handle.block_on(async move {
             tokio::select! {
                 biased;
                 _ = cancel_rx => None,
-                res = tokio::time::timeout(timeout, make_fut()) => res.ok(),
+                res = tokio::time::timeout(remaining, make_fut()) => res.ok(),
             }
         })
     });
     let _cancel = CancelOnDrop(Some(cancel_tx));
-    match tokio::time::timeout(timeout, join).await {
+    match tokio::time::timeout_at(deadline, join).await {
         Ok(Ok(snap)) => snap,
         _ => None,
     }
 }
 
+#[cfg(target_os = "windows")]
+async fn run_windows_capture_with_timeout(
+    gate: Arc<tokio::sync::Semaphore>,
+    timeout: Duration,
+) -> Option<LocalInterfaceSnapshot> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let Ok(Ok(permit)) = tokio::time::timeout_at(deadline, gate.acquire_owned()).await else {
+        return None;
+    };
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        drop(permit);
+        return None;
+    }
+    // `vendor/netwatch` offloads Windows enumeration onto `spawn_blocking`; keep the single-flight
+    // permit alive inside a detached task until `State::new()` returns so wedged calls never stack.
+    let join = tokio::spawn(async move {
+        let _permit = permit;
+        LocalInterfaceSnapshot::from_netwatch(&netwatch::interfaces::State::new().await)
+    });
+    match tokio::time::timeout_at(deadline, join).await {
+        Ok(Ok(snap)) => Some(snap),
+        _ => None,
+    }
+}
+
 /// Captures local OS interfaces without blocking Tokio worker threads, returning `None` if
-/// enumeration exceeds `timeout` so callers can fall back to raw validated addresses.
+/// enumeration exceeds `timeout` (or a previous wedged capture is still in flight) so callers can
+/// fall back to raw validated addresses without accumulating blocking threads.
 pub(crate) async fn capture_interface_snapshot_with_timeout(
     timeout: Duration,
 ) -> Option<LocalInterfaceSnapshot> {
+    let gate = interface_capture_gate();
     #[cfg(target_os = "windows")]
     {
-        // `vendor/netwatch` already offloads Windows enumeration onto `spawn_blocking`.
-        tokio::time::timeout(timeout, async {
-            LocalInterfaceSnapshot::from_netwatch(&netwatch::interfaces::State::new().await)
-        })
-        .await
-        .ok()
+        run_windows_capture_with_timeout(gate, timeout).await
     }
     #[cfg(not(target_os = "windows"))]
     {
-        run_blocking_capture_with_timeout(timeout, || async {
+        run_blocking_capture_with_timeout(gate, timeout, || async {
             LocalInterfaceSnapshot::from_netwatch(&netwatch::interfaces::State::new().await)
         })
         .await
@@ -761,7 +807,6 @@ mod tests {
     use std::fs;
     use std::net::UdpSocket;
     use std::path::PathBuf;
-    use std::sync::Arc;
     use tokio::sync::watch;
 
     fn temp_data(tag: &str) -> PathBuf {
@@ -1900,9 +1945,12 @@ mod tests {
     async fn slow_or_wedged_interface_capture_times_out_and_falls_back_to_raw_addrs() {
         use std::sync::{Condvar, Mutex};
 
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+
         // 1. Hung async netlink stream is bounded and cancels cleanly inside `handle.block_on`.
         let t0 = std::time::Instant::now();
         let timed_out = run_blocking_capture_with_timeout(
+            gate.clone(),
             Duration::from_millis(40),
             std::future::pending::<LocalInterfaceSnapshot>,
         )
@@ -1926,26 +1974,30 @@ mod tests {
         );
 
         // 2. Wedged synchronous syscall inside `spawn_blocking` still bounds the caller.
-        let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let gate_worker = gate.clone();
+        let stall = Arc::new((Mutex::new(false), Condvar::new()));
+        let stall_worker = stall.clone();
         let t1 = std::time::Instant::now();
-        let wedged = run_blocking_capture_with_timeout(Duration::from_millis(40), move || {
-            let (lock, cvar) = &*gate_worker;
-            let mut released = lock.lock().unwrap();
-            while !*released {
-                let (guard, timeout_res) =
-                    cvar.wait_timeout(released, Duration::from_secs(2)).unwrap();
-                released = guard;
-                if timeout_res.timed_out() {
-                    break;
+        let wedged = run_blocking_capture_with_timeout(
+            Arc::new(tokio::sync::Semaphore::new(1)),
+            Duration::from_millis(40),
+            move || {
+                let (lock, cvar) = &*stall_worker;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    let (guard, timeout_res) =
+                        cvar.wait_timeout(released, Duration::from_secs(2)).unwrap();
+                    released = guard;
+                    if timeout_res.timed_out() {
+                        break;
+                    }
                 }
-            }
-            async { LocalInterfaceSnapshot::default() }
-        })
+                async { LocalInterfaceSnapshot::default() }
+            },
+        )
         .await;
         let elapsed = t1.elapsed();
         {
-            let (lock, cvar) = &*gate;
+            let (lock, cvar) = &*stall;
             *lock.lock().unwrap() = true;
             cvar.notify_all();
         }
@@ -1968,6 +2020,7 @@ mod tests {
             }
         }
         let task = tokio::spawn(run_blocking_capture_with_timeout(
+            Arc::new(tokio::sync::Semaphore::new(1)),
             Duration::from_secs(30),
             move || async move {
                 let _sig = DropSignal(Some(dropped_tx));
@@ -1990,6 +2043,125 @@ mod tests {
             "abort cancellation took too long: {:?}",
             t2.elapsed()
         );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn single_flight_capture_gate_prevents_blocking_thread_accumulation_and_resumes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Condvar, Mutex};
+
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let stall = Arc::new((Mutex::new(false), Condvar::new()));
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(AtomicUsize::new(0));
+
+        let record_entry = |active: &AtomicUsize, max_active: &AtomicUsize, started: &AtomicUsize| {
+            started.fetch_add(1, Ordering::SeqCst);
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            max_active.fetch_max(now, Ordering::SeqCst);
+        };
+
+        // 1. First capture wedges synchronously past timeout while holding the single-flight permit.
+        let stall1 = stall.clone();
+        let active1 = active.clone();
+        let max1 = max_active.clone();
+        let started1 = started.clone();
+        let res1 = run_blocking_capture_with_timeout(
+            gate.clone(),
+            Duration::from_millis(30),
+            move || {
+                record_entry(&active1, &max1, &started1);
+                let (lock, cvar) = &*stall1;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    let (guard, timeout_res) =
+                        cvar.wait_timeout(released, Duration::from_secs(5)).unwrap();
+                    released = guard;
+                    if timeout_res.timed_out() {
+                        break;
+                    }
+                }
+                active1.fetch_sub(1, Ordering::SeqCst);
+                async { LocalInterfaceSnapshot::default() }
+            },
+        )
+        .await;
+        assert_eq!(res1, None);
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        assert_eq!(active.load(Ordering::SeqCst), 1);
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
+
+        // 2. Repeated sequential and concurrent timed-out retries must NOT spawn extra OS reads.
+        for _ in 0..3 {
+            let active_i = active.clone();
+            let max_i = max_active.clone();
+            let started_i = started.clone();
+            let res = run_blocking_capture_with_timeout(
+                gate.clone(),
+                Duration::from_millis(20),
+                move || {
+                    record_entry(&active_i, &max_i, &started_i);
+                    active_i.fetch_sub(1, Ordering::SeqCst);
+                    async { LocalInterfaceSnapshot::default() }
+                },
+            )
+            .await;
+            assert_eq!(res, None);
+        }
+        let (c1, c2) = tokio::join!(
+            run_blocking_capture_with_timeout(gate.clone(), Duration::from_millis(20), {
+                let active_i = active.clone();
+                let max_i = max_active.clone();
+                let started_i = started.clone();
+                move || {
+                    record_entry(&active_i, &max_i, &started_i);
+                    active_i.fetch_sub(1, Ordering::SeqCst);
+                    async { LocalInterfaceSnapshot::default() }
+                }
+            }),
+            run_blocking_capture_with_timeout(gate.clone(), Duration::from_millis(20), {
+                let active_i = active.clone();
+                let max_i = max_active.clone();
+                let started_i = started.clone();
+                move || {
+                    record_entry(&active_i, &max_i, &started_i);
+                    active_i.fetch_sub(1, Ordering::SeqCst);
+                    async { LocalInterfaceSnapshot::default() }
+                }
+            })
+        );
+        assert_eq!(c1, None);
+        assert_eq!(c2, None);
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "retries while wedged must not spawn additional blocking OS reads"
+        );
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
+
+        // 3. Once the stall clears, the permit releases and subsequent refreshes succeed.
+        {
+            let (lock, cvar) = &*stall;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let active_ok = active.clone();
+        let max_ok = max_active.clone();
+        let started_ok = started.clone();
+        let resumed =
+            run_blocking_capture_with_timeout(gate.clone(), Duration::from_secs(1), move || {
+                record_entry(&active_ok, &max_ok, &started_ok);
+                active_ok.fetch_sub(1, Ordering::SeqCst);
+                async { snap(Some("en0"), vec![iface("en0", &["192.168.1.126"])]) }
+            })
+            .await;
+        let resumed = resumed.expect("refresh must resume once the OS stall clears");
+        assert_eq!(resumed.default_route_interface.as_deref(), Some("en0"));
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
     }
 
     #[test]
