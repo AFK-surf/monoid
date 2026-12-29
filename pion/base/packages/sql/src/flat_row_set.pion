@@ -1,0 +1,402 @@
+// Program-agnostic flat row set backed by three primitive buffers (no RC children),
+// so dropping or clearing a partition of any size takes O(1) frees without an element-drop loop.
+//
+// Each entry occupies 6 ints in `meta`: [k_off, k_len, a_off, a_len, b_off, b_len].
+// - Tombstone: `k_len == -1`
+// - Optional value `None`: `len == -1` (`Some("")` uses `len == 0`)
+// `buckets` is a power-of-two open-addressing table storing entry indices, `-1` (empty), or `-2` (tombstone).
+
+let FLAT_META_STRIDE : Int = 6
+let FLAT_SLOT_EMPTY : Int = -1
+let FLAT_SLOT_TOMB : Int = -2
+let FLAT_MIN_BUCKETS : Int = 16
+let FLAT_COMPACT_MIN_ENTRIES : Int = 64
+let FLAT_COMPACT_MIN_BYTES : Int = 8192
+
+pub struct FlatRowSet {
+  mut text : Bytes
+  mut text_used : Int
+  mut meta : Array[Int]
+  mut buckets : Array[Int]
+  mut count : Int
+  mut live : Int
+  mut used_slots : Int
+  mut live_bytes : Int
+}
+
+fn flat_hash_bytes(bs : Bytes) -> Int64 {
+  let mut h : Int64 = 2166136261L
+  for i in 0..<bs.length() {
+    h = ((h ^ (bs[i].to_int() & 0xFF).to_int64()) * 16777619L) & 0xFFFFFFFFL
+  }
+  h
+}
+
+fn flat_hash_slice(text : Bytes, off : Int, len : Int) -> Int64 {
+  let mut h : Int64 = 2166136261L
+  for i in 0..<len {
+    h = ((h ^ (text[off + i].to_int() & 0xFF).to_int64()) * 16777619L) & 0xFFFFFFFFL
+  }
+  h
+}
+
+fn flat_eq_bytes(text : Bytes, off : Int, len : Int, bs : Bytes) -> Bool {
+  if len != bs.length() { return false }
+  for i in 0..<len {
+    if text[off + i] != bs[i] { return false }
+  }
+  true
+}
+
+fn flat_opt_eq_slice(text : Bytes, off : Int, len : Int, value : Option[String]) -> Bool {
+  match value {
+    None => len < 0
+    Some(s) =>
+    if len < 0 || s.length() != len {
+      false
+    } else {
+      flat_eq_bytes(text, off, len, s.to_bytes())
+    }
+  }
+}
+
+fn flat_decode_str(text : Bytes, off : Int, len : Int) -> String {
+  if len <= 0 { return "" }
+  text.view(off, off + len).to_string()
+}
+
+fn flat_decode_opt(text : Bytes, off : Int, len : Int) -> Option[String] {
+  if len < 0 { None } else { Some(flat_decode_str(text, off, len)) }
+}
+
+fn flat_pos_len(len : Int) -> Int {
+  if len > 0 { len } else { 0 }
+}
+
+fn flat_target_buckets(live : Int) -> Int {
+  let mut cap = FLAT_MIN_BUCKETS
+  while live * 10 >= cap * 7 {
+    cap = cap * 2
+  }
+  cap
+}
+
+pub fn FlatRowSet::new() -> FlatRowSet {
+  FlatRowSet::{
+    text: Bytes::new(0),
+    text_used: 0,
+    meta: [],
+    buckets: [],
+    count: 0,
+    live: 0,
+    used_slots: 0,
+    live_bytes: 0,
+  }
+}
+
+pub fn FlatRowSet::len(self : FlatRowSet) -> Int {
+  self.live
+}
+
+pub fn FlatRowSet::entry_count(self : FlatRowSet) -> Int {
+  self.count
+}
+
+pub fn FlatRowSet::text_len(self : FlatRowSet) -> Int {
+  self.text_used
+}
+
+pub fn FlatRowSet::live_bytes_len(self : FlatRowSet) -> Int {
+  self.live_bytes
+}
+
+pub fn FlatRowSet::bucket_count(self : FlatRowSet) -> Int {
+  self.buckets.length()
+}
+
+fn FlatRowSet::ensure_text_cap(self : FlatRowSet, extra : Int) -> Unit {
+  let need = self.text_used + extra
+  let cur = self.text.length()
+  if need <= cur { return }
+  let mut ncap = if cur == 0 { 256 } else { cur * 2 }
+  while ncap < need {
+    ncap = ncap * 2
+  }
+  let nb = Bytes::new(ncap)
+  if self.text_used > 0 {
+    self.text.blit_to(nb, 0, 0, self.text_used)
+  }
+  self.text = nb
+}
+
+fn FlatRowSet::append_str(self : FlatRowSet, s : String) -> (Int, Int) {
+  let len = s.length()
+  if len == 0 { return (0, 0) }
+  self.ensure_text_cap(len)
+  let off = self.text_used
+  self.text.copy_from_string(off, s, 0, len)
+  self.text_used = off + len
+  (off, len)
+}
+
+fn FlatRowSet::append_opt(self : FlatRowSet, value : Option[String]) -> (Int, Int) {
+  match value {
+    None => (0, -1)
+    Some(s) => self.append_str(s)
+  }
+}
+
+fn FlatRowSet::rehash(self : FlatRowSet, cap : Int) -> Unit {
+  let nb : Array[Int] = []
+  for _ in 0..<cap {
+    nb.push(FLAT_SLOT_EMPTY)
+  }
+  let mask = (cap - 1).to_int64()
+  let mut used = 0
+  for idx in 0..<self.count {
+    let base = idx * FLAT_META_STRIDE
+    let k_len = self.meta[base + 1]
+    if k_len >= 0 {
+      let k_off = self.meta[base]
+      let mut slot = (flat_hash_slice(self.text, k_off, k_len) & mask).to_int()
+      while nb[slot] != FLAT_SLOT_EMPTY {
+        slot = (slot + 1) & (cap - 1)
+      }
+      nb[slot] = idx
+      used += 1
+    }
+  }
+  self.buckets = nb
+  self.used_slots = used
+}
+
+fn FlatRowSet::probe(self : FlatRowSet, key_bs : Bytes, hash : Int64) -> (Int, Int, Int) {
+  let cap = self.buckets.length()
+  if cap == 0 { return (-1, -1, -1) }
+  let mask = cap - 1
+  let mut slot = (hash & mask.to_int64()).to_int()
+  let mut first_tomb = -1
+  for _ in 0..<cap {
+    let v = self.buckets[slot]
+    if v == FLAT_SLOT_EMPTY {
+      return (-1, -1, if first_tomb >= 0 { first_tomb } else { slot })
+    }
+    if v == FLAT_SLOT_TOMB {
+      if first_tomb < 0 { first_tomb = slot }
+    } else {
+      let base = v * FLAT_META_STRIDE
+      let k_off = self.meta[base]
+      let k_len = self.meta[base + 1]
+      if k_len >= 0 && flat_eq_bytes(self.text, k_off, k_len, key_bs) {
+        return (v, slot, slot)
+      }
+    }
+    slot = (slot + 1) & mask
+  }
+  (-1, -1, first_tomb)
+}
+
+fn FlatRowSet::find_insert_slot(self : FlatRowSet, hash : Int64) -> Int {
+  let cap = self.buckets.length()
+  let mask = cap - 1
+  let mut slot = (hash & mask.to_int64()).to_int()
+  for _ in 0..<cap {
+    let v = self.buckets[slot]
+    if v == FLAT_SLOT_EMPTY || v == FLAT_SLOT_TOMB { return slot }
+    slot = (slot + 1) & mask
+  }
+  -1
+}
+
+fn FlatRowSet::compact(self : FlatRowSet) -> Unit {
+  if self.live == 0 {
+    self.text = Bytes::new(0)
+    self.text_used = 0
+    self.meta = []
+    self.buckets = []
+    self.count = 0
+    self.used_slots = 0
+    self.live_bytes = 0
+    return
+  }
+  let nt = Bytes::new(self.live_bytes)
+  let nm : Array[Int] = []
+  let mut kept = 0
+  let mut pos = 0
+  for idx in 0..<self.count {
+    let base = idx * FLAT_META_STRIDE
+    let k_len = self.meta[base + 1]
+    if k_len >= 0 {
+      let k_off = self.meta[base]
+      let nk_off = if k_len > 0 {
+        let p = pos
+        self.text.blit_to(nt, k_off, p, k_len)
+        pos += k_len
+        p
+      } else {
+        0
+      }
+
+      let a_off = self.meta[base + 2]
+      let a_len = self.meta[base + 3]
+      let na_off = if a_len > 0 {
+        let p = pos
+        self.text.blit_to(nt, a_off, p, a_len)
+        pos += a_len
+        p
+      } else {
+        0
+      }
+
+      let b_off = self.meta[base + 4]
+      let b_len = self.meta[base + 5]
+      let nb_off = if b_len > 0 {
+        let p = pos
+        self.text.blit_to(nt, b_off, p, b_len)
+        pos += b_len
+        p
+      } else {
+        0
+      }
+
+      nm.push(nk_off)
+      nm.push(k_len)
+      nm.push(na_off)
+      nm.push(a_len)
+      nm.push(nb_off)
+      nm.push(b_len)
+      kept += 1
+    }
+  }
+  self.text = nt
+  self.text_used = pos
+  self.meta = nm
+  self.count = kept
+  self.live = kept
+  self.live_bytes = pos
+  self.rehash(flat_target_buckets(kept))
+}
+
+fn FlatRowSet::maybe_compact(self : FlatRowSet) -> Unit {
+  if self.live == 0 ||
+  (self.count > FLAT_COMPACT_MIN_ENTRIES && self.live * 2 < self.count) ||
+  (self.text_used > FLAT_COMPACT_MIN_BYTES && self.live_bytes * 2 < self.text_used) {
+    self.compact()
+  }
+}
+
+pub fn FlatRowSet::put_new(self : FlatRowSet, key : String, a : Option[String], b : Option[String]) -> Bool {
+  let key_bs = key.to_bytes()
+  let hash = flat_hash_bytes(key_bs)
+  if self.buckets.length() == 0 {
+    self.rehash(FLAT_MIN_BUCKETS)
+  }
+  let (existing, _, raw_slot) = self.probe(key_bs, hash)
+  if existing >= 0 { return false }
+  let mut ins_slot = raw_slot
+  if ins_slot < 0 || (self.buckets[ins_slot] == FLAT_SLOT_EMPTY && (self.used_slots + 1) * 10 >= self.buckets.length() * 7) {
+    let cap = self.buckets.length()
+    let next_cap = if self.live * 10 >= cap * 3 { cap * 2 } else { cap }
+    self.rehash(next_cap)
+    ins_slot = self.find_insert_slot(hash)
+  }
+  let (k_off, k_len) = self.append_str(key)
+  let (a_off, a_len) = self.append_opt(a)
+  let (b_off, b_len) = self.append_opt(b)
+  let idx = self.count
+  self.meta.push(k_off)
+  self.meta.push(k_len)
+  self.meta.push(a_off)
+  self.meta.push(a_len)
+  self.meta.push(b_off)
+  self.meta.push(b_len)
+  if self.buckets[ins_slot] == FLAT_SLOT_EMPTY {
+    self.used_slots += 1
+  }
+  self.buckets[ins_slot] = idx
+  self.count += 1
+  self.live += 1
+  self.live_bytes += k_len + flat_pos_len(a_len) + flat_pos_len(b_len)
+  true
+}
+
+pub fn FlatRowSet::update_values(self : FlatRowSet, key : String, a : Option[String], b : Option[String]) -> Option[Bool] {
+  let key_bs = key.to_bytes()
+  let hash = flat_hash_bytes(key_bs)
+  let (idx, _, _) = self.probe(key_bs, hash)
+  if idx < 0 { return None }
+  let base = idx * FLAT_META_STRIDE
+  let old_a_off = self.meta[base + 2]
+  let old_a_len = self.meta[base + 3]
+  let old_b_off = self.meta[base + 4]
+  let old_b_len = self.meta[base + 5]
+  let a_same = flat_opt_eq_slice(self.text, old_a_off, old_a_len, a)
+  let b_same = flat_opt_eq_slice(self.text, old_b_off, old_b_len, b)
+  if a_same && b_same { return Some(false) }
+  if !a_same {
+    let (na_off, na_len) = self.append_opt(a)
+    self.meta[base + 2] = na_off
+    self.meta[base + 3] = na_len
+    self.live_bytes = self.live_bytes - flat_pos_len(old_a_len) + flat_pos_len(na_len)
+  }
+  if !b_same {
+    let (nb_off, nb_len) = self.append_opt(b)
+    self.meta[base + 4] = nb_off
+    self.meta[base + 5] = nb_len
+    self.live_bytes = self.live_bytes - flat_pos_len(old_b_len) + flat_pos_len(nb_len)
+  }
+  self.maybe_compact()
+  Some(true)
+}
+
+pub fn FlatRowSet::remove(self : FlatRowSet, key : String) -> Bool {
+  let key_bs = key.to_bytes()
+  let hash = flat_hash_bytes(key_bs)
+  let (idx, slot, _) = self.probe(key_bs, hash)
+  if idx < 0 { return false }
+  let base = idx * FLAT_META_STRIDE
+  let k_len = self.meta[base + 1]
+  let a_len = self.meta[base + 3]
+  let b_len = self.meta[base + 5]
+  self.meta[base + 1] = -1
+  self.buckets[slot] = FLAT_SLOT_TOMB
+  self.live -= 1
+  self.live_bytes -= k_len + flat_pos_len(a_len) + flat_pos_len(b_len)
+  self.maybe_compact()
+  true
+}
+
+pub fn FlatRowSet::for_each_rev(
+  self : FlatRowSet,
+  f : (String, Option[String], Option[String]) -> Unit,
+) -> Unit {
+  let mut idx = self.count
+  while idx > 0 {
+    idx -= 1
+    let base = idx * FLAT_META_STRIDE
+    let k_len = self.meta[base + 1]
+    if k_len >= 0 {
+      let k = flat_decode_str(self.text, self.meta[base], k_len)
+      let a = flat_decode_opt(self.text, self.meta[base + 2], self.meta[base + 3])
+      let b = flat_decode_opt(self.text, self.meta[base + 4], self.meta[base + 5])
+      f(k, a, b)
+    }
+  }
+}
+
+pub fn FlatRowSet::for_each_values_rev(
+  self : FlatRowSet,
+  f : (Option[String], Option[String]) -> Unit,
+) -> Unit {
+  let mut idx = self.count
+  while idx > 0 {
+    idx -= 1
+    let base = idx * FLAT_META_STRIDE
+    let k_len = self.meta[base + 1]
+    if k_len >= 0 {
+      let a = flat_decode_opt(self.text, self.meta[base + 2], self.meta[base + 3])
+      let b = flat_decode_opt(self.text, self.meta[base + 4], self.meta[base + 5])
+      f(a, b)
+    }
+  }
+}
