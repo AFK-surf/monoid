@@ -1714,9 +1714,9 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
       Some(diag.unwrap_or(codec::Json::Null))
     }
     // (the workspace as a member sees it, where its plugins are shown so: plugins_fixture.pion)
-    "workspace" => fix_org_workspace(fixture_plugins_workspace(f.mode, value))
+    "workspace" => fix_org_workspace(f.mode, fixture_plugins_workspace(f.mode, value))
     // (an org's workspace holds no lock: the cloud refuses one, org_managed_no_lock)
-    "lock" => fix_org_lock(params, value)
+    "lock" => fix_org_lock(f.mode, params, value)
     _ => value
   }
   // (chat-plugin-unchecked: its station's plugins could not be read)
@@ -3264,6 +3264,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
       }
       // a plugin's view's sign-in (plugins_fixture.pion)
       if fix_view_signin_call(if fix_builtin_asked(params) { fix_github_plugin } else { f.mode }, name, done) {
+        return
+      }
+      // a device its organization keeps out asked for, and asked again (device_fixture.pion)
+      if fix_device_call(f, name, params, done) {
         return
       }
       // chat-plugin's ask read and answered (plugin_fixture.pion)

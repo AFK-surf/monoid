@@ -100,7 +100,7 @@ pub fn viewer_stage_node(n : view::View, src : Source, vw : Viewer, width : () -
       StageReads(markdown, _) =>
       match vw.bytes.untracked() {
         Some(b) => {
-          let file = sf::blob_file(b, vw.file.name, vw.file.size, mime=vw.mime, save=fn() { vw.save_tree() })
+          let file = sf::blob_file(b, vw.file.name, vw.file.size, mime=vw.mime, save=fn() { vw.save_tree() }, saves=!signals::untracked(fn() { vw.view_only() }))
           // (a Markdown file's words marked, its notes beside the reader where it is wide enough, the reader narrowed
           // for them; else at its foot: viewer_md_marks.mbt)
           let notes = markdown
@@ -141,7 +141,7 @@ pub fn viewer_stage_node(n : view::View, src : Source, vw : Viewer, width : () -
             Some(fn() { vw.set_source(true) })
           } else {
             Option::None
-          }, share=if shares_out() {
+          }, share=if shares_out() && !signals::untracked(fn() { vw.view_only() }) {
             Some(fn() { vw.ask_share() })
           } else {
             Option::None

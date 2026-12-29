@@ -1,0 +1,311 @@
+// Whether this device may enter an organization's workspace, as the cloud last answered its ask for a member credential
+// (`POST /v1/workspaces/:id/credential`): refused by the organization's device policy (`device_blocked` on the
+// workspace's row of `workspaces`), or let in to read alone (`no_download`). Said by the answer alone, never guessed:
+// a failure of any other kind (no network, too many asks, a server's) moves nothing.
+//
+// What stands is kept with the workspace (its `deviceAccess` pref, written only while there is something to say), so a
+// restart, or a device with no network, covers what is cached here as it was covered before. Only the workspaces of an
+// organization are looked at: one of none reads and writes nothing for this.
+//
+// The cloud pushes nothing to a device as its request is decided: the ask is made again as a person presses, as the
+// app comes back or the network changes, and as `/v1/events` opens again (`core_runtime`'s `device_access.pion`).
+
+import "base_codec"
+import "core_bus"
+import "protocol"
+import "sql"
+import "store"
+
+let DEVICE_ACCESS_PREF : String = "deviceAccess"
+
+/// What the cloud answered an ask for a member credential, of this device.
+#derive(Eq)
+pub enum DeviceAccessSaid {
+  /// Let in; whether to read alone, nothing downloaded.
+  Allowed(Bool)
+  /// Refused by the organization's device policy: its code, the device's key as it was asked for and that key's kind.
+  Refused(String, String, String)
+}
+
+/// What a word of the cloud's changed here.
+#derive(Eq)
+pub enum DeviceAccessMoved {
+  Same
+  /// Refused now, let in before.
+  Blocked
+  /// Let in now, refused before.
+  Opened
+  /// Another refusal, or only whether files may be downloaded.
+  Changed
+}
+
+#derive(Eq)
+struct DeviceAccessKept {
+  code : String
+  device_key : String
+  key_kind : String
+  no_download : Bool
+}
+
+fn device_access_none() -> DeviceAccessKept {
+  DeviceAccessKept::{ code: "", device_key: "", key_kind: "", no_download: false }
+}
+
+/// The account's: what stands of each workspace looked at so far, and how the runtime asks the cloud again.
+pub struct DeviceAccess {
+  /// Whether what is shown moved since the runtime last said `workspaces` again (with the renames': `cc_ws_renames.pion`).
+  mut touched : Bool
+  held : Map[String, DeviceAccessKept]
+  /// How often each workspace's device was asked about again, so a page reads its requests again after each.
+  checks : Map[String, Int]
+  mut ask : Option[(String, (Result[Unit, protocol::CoreError]) -> Unit) -> Unit]
+}
+
+pub fn DeviceAccess::new() -> DeviceAccess {
+  DeviceAccess::{ touched: false, held: Map::new(), checks: Map::new(), ask: None }
+}
+
+/// The account let go of: nothing of it held, the runtime's way to ask kept.
+fn DeviceAccess::clear(self : DeviceAccess) -> Unit {
+  self.held.clear()
+  self.checks.clear()
+}
+
+fn DeviceAccess::drop_workspace(self : DeviceAccess, ws : String) -> Unit {
+  self.held.remove(ws)
+  self.checks.remove(ws)
+}
+
+/// The code of a refusal by an organization's device policy, of what a failed ask for a credential says
+/// (`<code> (403)`, `parse_cloud_error`); none for any other failure.
+pub fn device_refusal_code(message : String) -> Option[String] {
+  let code = if message.ends_with(" (403)") { message.slice(0, message.length() - 6) } else { return None }
+  match code {
+    "device_not_approved" | "device_off_network_blocked" | "device_revoked" | "device_exception_expired" => Some(code)
+    _ => None
+  }
+}
+
+/// Why an ask for a credential failed, in the person's words: the cloud's own where it said a code there are words for,
+/// else the network's or the host's.
+pub fn credential_failure(lang : String, origin : String, message : String) -> protocol::CoreError {
+  let code = match message.index_of(" (") {
+    i if i > 0 => message.slice(0, i)
+    _ => match message.index_of(":") { i if i > 0 => message.slice(0, i); _ => message }
+  }
+  if code == "signed_out" || code == "unauthorized" { return signed_out_error(lang) }
+  // (this device's credential was asked for a moment ago: the same words as too many asks)
+  if code == "credential_cooldown" { return cloud_error(lang, origin, "rate_limited") }
+  if cloud_error_key(code).is_some() { cloud_error(lang, origin, code) } else { host_failure(lang, message, what="cloud") }
+}
+
+/// The key a refused ask was judged by, and its kind: the device's base key where the ask proved it, else its endpoint.
+pub fn device_key_asked(device : String, said : Option[DeviceSaid]) -> (String, String) {
+  match said {
+    Some(s) if s.base.length() > 0 && s.proof.length() > 0 => (s.base, "base")
+    _ => (device, "endpoint")
+  }
+}
+
+fn device_access_of(raw : String, sub : String) -> DeviceAccessKept {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) if j_str(j, "sub") == sub => {
+      DeviceAccessKept::{
+        code: j_str(j, "code"),
+        device_key: j_str(j, "device_key"),
+        key_kind: j_str(j, "key_kind"),
+        no_download: j_bool(j, "no_download"),
+      }
+    }
+    _ => device_access_none()
+  }
+}
+
+/// What stands of workspace `ws` for the account mounted, read of what is kept once a run.
+fn ClientCore::device_access_now(self : ClientCore, ws : String) -> DeviceAccessKept {
+  match self.device_access.held.get(ws) {
+    Some(k) => return k
+    None => ()
+  }
+  let kept = match store::get_workspace_pref(self.db, ws, DEVICE_ACCESS_PREF) {
+    sql::SqlResult::Ok(Some(raw)) => device_access_of(raw, self.membership.effective_sub())
+    sql::SqlResult::Ok(None) => device_access_none()
+    // (not read: nothing held of it, so the next look reads again)
+    sql::SqlResult::Err(_) => return device_access_none()
+  }
+  self.device_access.held.set(ws, kept)
+  kept
+}
+
+fn ClientCore::device_access_put(self : ClientCore, ws : String, next : DeviceAccessKept) -> Unit {
+  self.device_access.held.set(ws, next)
+  let _ = if next == device_access_none() {
+    self.delete_workspace_pref_soon(ws, DEVICE_ACCESS_PREF)
+  } else {
+    let fields : Array[(String, base_codec::Json)] = [("sub", base_codec::json_str(self.membership.effective_sub()))]
+    if next.code.length() > 0 {
+      fields.push(("code", base_codec::json_str(next.code)))
+      fields.push(("device_key", base_codec::json_str(next.device_key)))
+      fields.push(("key_kind", base_codec::json_str(next.key_kind)))
+    }
+    if next.no_download {
+      fields.push(("no_download", base_codec::json_bool(true)))
+    }
+    self.put_workspace_pref_soon(ws, DEVICE_ACCESS_PREF, base_codec::json_stringify(base_codec::json_obj(fields)))
+  }
+}
+
+/// The pages that show a workspace's row told again.
+fn ClientCore::device_access_told(self : ClientCore) -> Unit {
+  self.device_access.touched = true
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "workspaces" })
+}
+
+/// What the cloud answered an ask for workspace `ws`'s credential, taken as what stands; what it moved.
+pub fn ClientCore::device_access_said(self : ClientCore, ws : String, said : DeviceAccessSaid) -> DeviceAccessMoved {
+  if ws.length() == 0 || self.db.is_closed() || !self.can_read_workspace(ws) {
+    return DeviceAccessMoved::Same
+  }
+  let was = self.device_access_now(ws)
+  let next = match said {
+    DeviceAccessSaid::Allowed(no_download) => DeviceAccessKept::{ ..device_access_none(), no_download }
+    // (whether it may download is said by a credential alone: what was said of one before stands beside the refusal)
+    DeviceAccessSaid::Refused(code, device_key, key_kind) => DeviceAccessKept::{ code, device_key, key_kind, no_download: was.no_download }
+  }
+  if next == was {
+    return DeviceAccessMoved::Same
+  }
+  self.device_access_put(ws, next)
+  self.device_access_told()
+  if was.code.length() == 0 && next.code.length() > 0 {
+    DeviceAccessMoved::Blocked
+  } else if was.code.length() > 0 && next.code.length() == 0 {
+    DeviceAccessMoved::Opened
+  } else {
+    DeviceAccessMoved::Changed
+  }
+}
+
+/// Whether the organization's device policy keeps this device out of workspace `ws`.
+pub fn ClientCore::device_blocked_in(self : ClientCore, ws : String) -> Bool {
+  match self.device_access.held.get(ws) {
+    Some(k) => k.code.length() > 0
+    None => false
+  }
+}
+
+/// The workspaces this device is kept out of, of those looked at.
+pub fn ClientCore::device_blocked_workspaces(self : ClientCore) -> Array[String] {
+  let out : Array[String] = []
+  for ws in self.device_access.held.keys() {
+    if self.device_blocked_in(ws) { out.push(ws) }
+  }
+  out
+}
+
+/// The `workspaces` topic's value with what the cloud last said of this device in each workspace of an organization.
+fn ClientCore::ws_device_access_list(self : ClientCore, value : core_bus::TypedWorkspacesView) -> core_bus::TypedWorkspacesView {
+  let sub = self.membership.effective_sub()
+  let mut moved = false
+  let entries : Array[core_bus::TypedWorkspaceAccount] = []
+  for entry in value.accounts.items {
+    if entry.account.sub != sub { entries.push(entry); continue }
+    let wss : Array[core_bus::TypedWorkspaceSummary] = []
+    let mut any = false
+    for w in entry.workspaces.items {
+      if w.org.is_none() && !self.device_access.held.contains(w.id) { wss.push(w); continue }
+      let now = self.device_access_now(w.id)
+      if now == device_access_none() { wss.push(w); continue }
+      any = true
+      let device_blocked = if now.code.length() == 0 { None } else {
+        Some(core_bus::TypedDeviceBlocked::{
+          code: now.code,
+          org: match w.org { Some(o) => o.id; None => "" },
+          device_key: now.device_key,
+          key_kind: now.key_kind,
+          checks: self.device_access.checks.get(w.id).unwrap_or(0),
+        })
+      }
+      wss.push(core_bus::TypedWorkspaceSummary::{ ..w, device_blocked, no_download: if now.no_download { Some(true) } else { None } })
+    }
+    if any { moved = true }
+    entries.push(if any { core_bus::TypedWorkspaceAccount::{ ..entry, workspaces: core_bus::Rows::of(wss) } } else { entry })
+  }
+  if moved { core_bus::TypedWorkspacesView::{ accounts: core_bus::Rows::of(entries) } } else { value }
+}
+
+/// How the runtime asks the cloud for a workspace's credential anew, as this device.
+pub fn ClientCore::set_device_access_ask(self : ClientCore, ask : Option[(String, (Result[Unit, protocol::CoreError]) -> Unit) -> Unit]) -> Unit {
+  self.device_access.ask = ask
+}
+
+/// Asks the cloud again whether this device may enter workspace `ws`; `k` once with what stands then, or why it was not
+/// answered. A page showing the refusal reads its requests again after it.
+pub fn ClientCore::device_access_check(self : ClientCore, ws : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  let epoch = self.account_epoch
+  match self.device_access.ask {
+    Some(ask) if self.can_read_workspace(ws) => ask(ws, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      if self.account_epoch == epoch && self.device_blocked_in(ws) {
+        self.device_access.checks.set(ws, self.device_access.checks.get(ws).unwrap_or(0) + 1)
+        self.device_access_told()
+      }
+      k(r)
+    })
+    _ => k(Err(cloud_error(self.lang, self.cloud_origin, "workspace_not_found")))
+  }
+}
+
+fn is_device_access_call(name : String) -> Bool {
+  name == "workspace.deviceCheck" || name == "org.device_request.create" || name == "org.device_request.mine"
+}
+
+/// `workspace.deviceCheck {workspace}` (`{blocked}` once the cloud answered), and an organization's device requests of
+/// this account: `org.device_request.create {workspace, reason, duration_hours}` and `org.device_request.mine
+/// {workspace}`. The organization, this device's key as it was refused, its kind and its name are the core's to say
+/// where the caller names none.
+fn ClientCore::call_device_access(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let ws = j_str(params, "workspace")
+  if name == "workspace.deviceCheck" {
+    if ws.length() == 0 {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "missing workspace" }))
+    }
+    let epoch = self.account_epoch
+    self.device_access_check(ws, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      if self.account_epoch != epoch {
+        self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+        return
+      }
+      self.reply_later(match r {
+        Ok(_) => protocol::CoreEvent::Ok(id, base_codec::json_obj([("blocked", base_codec::json_bool(self.device_blocked_in(ws)))]), None)
+        Err(e) => protocol::CoreEvent::Err(id, e)
+      })
+    })
+    return None
+  }
+  let filled = self.device_request_params(ws, params)
+  match ops_request(name, filled) {
+    OpResult::Ok(req) => self.call_cloud_op(id, name, req, j_str(filled, "account"))
+    OpResult::Invalid(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: e }))
+    OpResult::Unknown => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unknown_call", message: name }))
+  }
+}
+
+/// `params` with `key` said as `value` where the caller named none and there is one to say.
+fn filled_in(params : base_codec::Json, key : String, value : String) -> base_codec::Json {
+  if value.length() > 0 && j_str(params, key).length() == 0 { j_set_field(params, key, base_codec::json_str(value)) } else { params }
+}
+
+fn ClientCore::device_request_params(self : ClientCore, ws : String, params : base_codec::Json) -> base_codec::Json {
+  let mut out = filled_in(params, "account", self.membership.effective_sub())
+  if ws.length() > 0 && self.can_read_workspace(ws) {
+    let kept = self.device_access_now(ws)
+    let org = match self.lock_workspace_view(ws) {
+      Some(v) => j_str(base_codec::json_get(v, "org").unwrap_or(base_codec::json_null()), "id")
+      None => ""
+    }
+    out = filled_in(out, "org", org)
+    out = filled_in(out, "device_key", kept.device_key)
+    out = filled_in(out, "key_kind", kept.key_kind)
+  }
+  filled_in(filled_in(out, "kind", self.device_kind), "label", self.lock_device_name())
+}

@@ -381,6 +381,13 @@ fn attention_heard(mark : Option[codec::Json]) -> Bool {
 }
 
 ///|
+/// Whether workspace `ws`'s `mark` counts in what is said of every workspace together (the bell, 待处理): heard of, and
+/// not one whose org keeps this device out, whose chats are named nowhere meanwhile.
+fn attention_counts(ws : String, mark : Option[codec::Json]) -> Bool {
+  attention_heard(mark) && !sfbase::workspace_device_out(ws)
+}
+
+///|
 /// How many 待处理 lists that want the viewer to act (gone wrong, or waiting on them: the core's `actionCount`, never
 /// the unread), of every workspace heard of: what the bell's number says, 99+ past 99. While 待处理 is open, reads the
 /// full items topic already subscribed and deducts rows let go/answered here (`attention.gone`) so the badge drops at once.
@@ -392,9 +399,9 @@ pub fn bell_count(src : sfbase::Source) -> Int {
   let it = collections::ordered_map_iter_lazy(by)
   while true {
     match (it.next)() {
-      Some((_, mark)) => {
+      Some((ws, mark)) => {
         let m = Some(mark)
-        if attention_heard(m) {
+        if attention_counts(ws, m) {
           if open {
             for i in settings::items(m, "items") {
               let kind = settings::text(Some(i), "kind")
@@ -451,7 +458,7 @@ pub fn bell_tone(src : sfbase::Source, w : sfbase::Workspace) -> String {
         let it = collections::ordered_map_iter_lazy(by)
         while true {
           match (it.next)() {
-            Some((_, mark)) if attention_heard(Some(mark)) => {
+            Some((ws, mark)) if attention_counts(ws, Some(mark)) => {
               let u = match attention_mark_tone(Some(mark)) {
                 "alert" => 0
                 "wait" => 1
@@ -596,6 +603,8 @@ fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool, o
           Some(_) => ()
           Option::None => if !attention_heard(collections::ordered_map_get_mapkey(by, ws)) { continue }
         }
+        // (its org keeps this device out: its chats are named nowhere)
+        if sfbase::workspace_device_out(ws) { continue }
         let list = collections::arr_filter(settings::items(collections::ordered_map_get_mapkey(by, ws), "items"), fn(i) { !shown || !attention.gone.contains(attention_key(i)) })
         if list.length() > 0 {
           groups.push((ws, settings::text(collections::ordered_map_get_mapkey(by, ws), "workspaceName"), list))
@@ -650,8 +659,8 @@ fn attention_any(src : sfbase::Source) -> Bool {
     let it = collections::ordered_map_iter_lazy(by)
     while true {
       match (it.next)() {
-        Some((_, mark)) => {
-          if attention_heard(Some(mark)) && attention_mark_count(Some(mark)) > 0 {
+        Some((ws, mark)) => {
+          if attention_counts(ws, Some(mark)) && attention_mark_count(Some(mark)) > 0 {
             return true
           }
         }
@@ -665,8 +674,8 @@ fn attention_any(src : sfbase::Source) -> Bool {
   let it = collections::ordered_map_iter_lazy(by)
   while true {
     match (it.next)() {
-      Some((_, mark)) => {
-        if !attention_heard(Some(mark)) {
+      Some((ws, mark)) => {
+        if !attention_counts(ws, Some(mark)) {
           continue
         }
         for i in settings::items(Some(mark), "items") {

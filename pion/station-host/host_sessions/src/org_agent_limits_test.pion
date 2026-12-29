@@ -3,7 +3,7 @@
 // - link / thread / key addressing, cross-station, search kinds, unrecognized starter
 // - leader/sub-chat allowance, multi-workspace isolation (one enabled, one normal)
 // - `own_feishu` blocking explicit `args.connect` (local/peer/Hub), first-enabled fallback,
-//   and `resolve_feishu_post_connect_id`, while preserving bound thread & starter-owned bots
+//   and `resolve_feishu_post_connect_id`, a connect its starter made included, while preserving bound threads
 //   and keeping normal workspaces untouched.
 
 import "base_codec"
@@ -269,8 +269,8 @@ test "org agent_limits own_feishu: blocks explicit args.connect (local/peer/Hub)
   // Native session in ws_normal (no agent_limits)
   oal_seed_chat(db, "s_norm_alice", "t4", "ws_normal", "alice@example.com", "sub-alice", "alice@example.com", "CHAT", "4", "Norm Alice")
 
-  // 1. Explicit args.connect pointing to Bob's bot, unowned bot, peer bot, or Hub bot -> REFUSED!
-  for cid in ["fs_bob", "fs_unowned", "fs_peer@st_b", "fs_hub"] {
+  // 1. Explicit args.connect pointing to Bob's bot, one Alice made herself, unowned bot, peer bot, or Hub bot -> REFUSED!
+  for cid in ["fs_bob", "fs_alice", "fs_unowned", "fs_peer@st_b", "fs_hub"] {
     let args = base_codec::json_obj([("connect", base_codec::json_str(cid))])
     match resolve_api_connect(db, None, dir, "s_alice", args, false, "chat", "claude", "ws_org", "ws_org") {
       Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "explicit connect " + cid + " refused: " + e)
@@ -284,10 +284,10 @@ test "org agent_limits own_feishu: blocks explicit args.connect (local/peer/Hub)
     Ok(t) => panic("expected refusal for unbound anon, got " + t.id)
   }
 
-  // 3. Unbound s_alice with no connect arg -> picks Alice's own bot fs_alice (NOT fs_bob)!
+  // 3. Unbound s_alice with no connect arg -> the connect she made gives her nothing: REFUSED!
   match resolve_api_connect(db, None, dir, "s_alice", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
-    Ok(t) => debug_assert(t.id == "fs_alice", "alice gets own bot fs_alice, got " + t.id)
-    Err(e) => panic("expected alice own bot: " + e)
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "starter's unshared connect refused: " + e)
+    Ok(t) => panic("expected refusal for the starter's unshared connect, got " + t.id)
   }
 
   // 4. Bound Feishu thread s_bound -> allowed on fs_bob!
@@ -297,20 +297,26 @@ test "org agent_limits own_feishu: blocks explicit args.connect (local/peer/Hub)
   }
 
   // 5. chat_post to=oc_... (`resolve_feishu_post_connect_id`):
-  //    - s_anon refused (no joined thread, no owned bot)
-  //    - s_alice picks fs_alice (never fs_bob)
+  //    - s_anon refused (no joined thread)
+  //    - s_alice refused too, though she made fs_alice
   //    - s_bound allowed on fs_bob
   match resolve_feishu_post_connect_id(db, dir, "s_anon", "chat", "p1", "claude", "m1", "ws_org", "ws_org") {
     Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "chat_post anon refused: " + e)
     Ok(cid) => panic("expected chat_post refusal for anon, got " + cid)
   }
   match resolve_feishu_post_connect_id(db, dir, "s_alice", "chat", "p1", "claude", "m1", "ws_org", "ws_org") {
-    Ok(cid) => debug_assert(cid == "fs_alice", "chat_post alice picks fs_alice, got " + cid)
-    Err(e) => panic("expected chat_post alice own bot: " + e)
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "chat_post starter's unshared connect refused: " + e)
+    Ok(cid) => panic("expected chat_post refusal for the starter's unshared connect, got " + cid)
   }
   match resolve_feishu_post_connect_id(db, dir, "s_bound", "fs_bob", "p1", "claude", "m1", "ws_org", "ws_org") {
     Ok(cid) => debug_assert(cid == "fs_bob", "chat_post bound thread keeps fs_bob, got " + cid)
     Err(e) => panic("expected chat_post bound thread allowed: " + e)
+  }
+
+  // 5b. The chat of one of Alice's own bots reaches that one and no other she made.
+  match resolve_api_connect(db, None, dir, "s_bound", base_codec::json_obj([("connect", base_codec::json_str("fs_alice"))]), false, "fs_bob", "claude", "ws_org", "ws_org") {
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "bound chat refused its starter's other bot: " + e)
+    Ok(t) => panic("expected refusal for the starter's other bot, got " + t.id)
   }
 
   // 6. Normal workspace ws_normal on the SAME station keeps legacy behavior (picks fs_norm even though owned by bob).
@@ -507,10 +513,18 @@ test "org agent_limits own_feishu shared: local/remote shared connects, 0/1/2 un
     Ok(cid) => debug_assert(cid == "fs_shared_gpt", "chat_post 1 shared selects fs_shared_gpt, got " + cid)
     Err(e) => panic("expected chat_post 1 shared select: " + e)
   }
-  // Starter with own connect (s_alice) still prefers her own connect over shared in resolve_api_connect.
+  // s_alice, who made fs_alice, gets the shared one as anyone does, and fs_alice only once it is shared.
   match resolve_api_connect(db, None, dir, "s_alice", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
-    Ok(t) => debug_assert(t.id == "fs_alice", "starter own connect takes precedence over shared, got " + t.id)
-    Err(e) => panic("expected starter own connect: " + e)
+    Ok(t) => debug_assert(t.id == "fs_shared_gpt", "the shared connect, never the starter's own, got " + t.id)
+    Err(e) => panic("expected the shared connect for the starter: " + e)
+  }
+  match resolve_feishu_post_connect_id(db, dir, "s_alice", "chat", "p1", "claude", "m1", "ws_org", "ws_org") {
+    Ok(cid) => debug_assert(cid == "fs_shared_gpt", "chat_post picks the shared connect for the starter, got " + cid)
+    Err(e) => panic("expected chat_post shared connect for the starter: " + e)
+  }
+  match resolve_api_connect(db, None, dir, "s_alice", base_codec::json_obj([("connect", base_codec::json_str("fs_alice"))]), false, "chat", "claude", "ws_org", "ws_org") {
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "starter's unshared connect refused beside a shared one: " + e)
+    Ok(t) => panic("expected refusal for the starter's unshared connect, got " + t.id)
   }
 
   // Case C: 2 shared connects (local `fs_shared_gpt` + remote `fs_shared_claude@st_b`) ->
@@ -570,6 +584,17 @@ test "org agent_limits own_feishu shared: local/remote shared connects, 0/1/2 un
   match resolve_feishu_post_connect_id(db, dir, "s_anon", "chat", "p1", "claude", "m1", "ws_org", "ws_org") {
     Ok(cid) => debug_assert(cid == "fs_shared_claude@st_b", "chat_post 1 remote shared selected: " + cid)
     Err(e) => panic("expected chat_post 1 remote shared: " + e)
+  }
+
+  // Case D2: the starter's own connect once an admin shares it -> allowed, as anyone's.
+  write_cfg(
+    "{\"id\":\"fs_alice\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"createdBy\":{\"id\":\"alice@example.com\"},\"feishu\":{\"appId\":\"a2\",\"appSecret\":\"s2\",\"shared\":true}}",
+  )
+  for sess in ["s_alice", "s_anon"] {
+    match resolve_api_connect(db, None, dir, sess, base_codec::json_obj([("connect", base_codec::json_str("fs_alice"))]), false, "chat", "claude", "ws_org", "ws_org") {
+      Ok(t) => debug_assert(t.id == "fs_alice", "shared starter connect allowed for " + sess + ": " + t.id)
+      Err(e) => panic("expected shared starter connect allowed for " + sess + ": " + e)
+    }
   }
 
   // Case E: normal workspace ws_normal (own_feishu == false) stays completely unchanged.
@@ -718,7 +743,7 @@ test "org agent_limits own_feishu shared: cross-station sync round-trip, Hub/pee
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "org agent_limits own_feishu shared: e2e directory refresh/merge, hub align, moved order, handoff_run, and starter coexistence" (w : World) {
+test "org agent_limits own_feishu shared: e2e directory refresh/merge, hub align, moved order, handoff_run, and a starter's own connect" (w : World) {
   station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-oal-e2e-" + station_sys::random_hex(6).unwrap_or("0")
   let dir_a = root + "/a"
@@ -876,30 +901,26 @@ test "org agent_limits own_feishu shared: e2e directory refresh/merge, hub align
     Err(e) => panic("resolve_handoff_connect_host failed: " + e)
   }
 
-  // 5. Starter-owned local connect + same-ID remote/Hub coexistence: resolve_api_connect & resolve_feishu_post_connect_id stay consistent.
+  // 5. A connect the starter made here + same-ID remote/Hub coexistence: resolve_api_connect & resolve_feishu_post_connect_id stay consistent.
   oal_write(
     dir_a + "/config.json",
     "{\"connects\":[{\"id\":\"fs_own_dual\",\"kind\":\"feishu\",\"workspace\":\"ws_org\",\"enabled\":true,\"createdBy\":{\"id\":\"lin@example.com\"},\"feishu\":{\"appId\":\"cli_od\",\"appSecret\":\"sec_od\"}}]}",
   )
-  // 5.0 Before any remote record exists: starter truly owns local fs_own_dual across unbound API, explicit API, and proactive post.
-  debug_assert(starter_owned_feishu_connects(db, dir_a, "s_lin", "ws_org", "ws_org").length() == 1, "starter_owned finds local createdBy connect before remote record")
-  debug_assert(feishu_connect_owned_by_starter(db, dir_a, "s_lin", "fs_own_dual", "ws_org", "ws_org"), "feishu_connect_owned_by_starter true before remote record")
+  // 5.0 Before any remote record exists: refused across unbound API, explicit API, and proactive post.
   match resolve_api_connect(db, Some(plane), dir_a, "s_lin", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
-    Ok(t) => debug_assert(t.id == "fs_own_dual" && t.station == "", "unbound api picks local starter connect before remote: " + t.id + "@" + t.station)
-    Err(e) => panic("expected local starter connect before remote: " + e)
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "unbound api refuses the starter's local connect: " + e)
+    Ok(t) => panic("expected refusal for the starter's local connect, got " + t.id + "@" + t.station)
   }
   match resolve_api_connect(db, Some(plane), dir_a, "s_lin", base_codec::json_obj([("connect", base_codec::json_str("fs_own_dual"))]), false, "chat", "claude", "ws_org", "ws_org") {
-    Ok(t) => debug_assert(t.id == "fs_own_dual" && t.station == "", "explicit api picks local starter connect before remote: " + t.id + "@" + t.station)
-    Err(e) => panic("expected explicit local starter connect before remote: " + e)
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "explicit api refuses the starter's local connect: " + e)
+    Ok(t) => panic("expected explicit refusal for the starter's local connect, got " + t.id + "@" + t.station)
   }
   match resolve_feishu_post_connect_id(db, dir_a, "s_lin", "", "", "claude", "", "ws_org", "ws_org") {
-    Ok(id) => debug_assert(id == "fs_own_dual", "post picks local starter connect before remote: " + id)
-    Err(e) => panic("expected post local starter connect before remote: " + e)
+    Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "post refuses the starter's local connect: " + e)
+    Ok(id) => panic("expected post refusal for the starter's local connect, got " + id)
   }
   // 5a. Hub hosts fs_own_dual without shared -> unbound API, explicit API, and proactive post ALL refuse (no local hijack).
   debug_assert(remote_connect_learn(dir_a, "fs_own_dual", station_mesh::HUB_PEER, base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws_org"))]), wire_id="fs_own_dual").is_ok(), "learn Hub fs_own_dual")
-  debug_assert(starter_owned_feishu_connects(db, dir_a, "s_lin", "ws_org", "ws_org").length() == 0, "starter_owned skips remote/Hub-hosted connect")
-  debug_assert(!feishu_connect_owned_by_starter(db, dir_a, "s_lin", "fs_own_dual", "ws_org", "ws_org"), "feishu_connect_owned_by_starter false when Hub-hosted")
   match resolve_api_connect(db, Some(plane), dir_a, "s_lin", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
     Err(e) => debug_assert(e == OWN_FEISHU_REFUSAL, "unbound api refuses Hub-shadowed starter connect: " + e)
     Ok(t) => panic("expected refusal for Hub-shadowed starter connect, got " + t.id + "@" + t.station)
@@ -914,7 +935,6 @@ test "org agent_limits own_feishu shared: e2e directory refresh/merge, hub align
   }
   // 5b. Peer st_b hosts fs_own_dual with shared:true -> unbound API, explicit API, and proactive post ALL route consistently to st_b.
   debug_assert(remote_connect_learn(dir_a, "fs_own_dual", "st_b", base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws_org")), ("shared", base_codec::json_bool(true))])).is_ok(), "learn peer st_b fs_own_dual shared")
-  debug_assert(!feishu_connect_owned_by_starter(db, dir_a, "s_lin", "fs_own_dual", "ws_org", "ws_org"), "feishu_connect_owned_by_starter false when peer-hosted")
   match resolve_api_connect(db, Some(plane), dir_a, "s_lin", base_codec::json_obj([]), false, "chat", "claude", "ws_org", "ws_org") {
     Ok(t) => debug_assert(t.id == "fs_own_dual" && t.station == "st_b", "unbound api routes starter-coexisting peer shared to st_b, got " + t.id + "@" + t.station)
     Err(e) => panic("expected unbound api to route to st_b: " + e)

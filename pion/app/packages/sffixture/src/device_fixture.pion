@@ -1,0 +1,139 @@
+import "codec"
+import "collections"
+import "settings"
+import "signals"
+
+// An organization that keeps this device out of its workspace, or lets it in to read alone, in the made-up core: `ws1`
+// an organization's in the modes named below, and what the cloud answers as the page over it asks. Made-up people and
+// reasons alone.
+//
+// - device-off-network: outside the company's network; asked again it still is
+// - device-request, device-expired, device-revoked: nothing asked yet, the days of one over, one taken back: the form
+// - device-rejected: the last one asked for turned down, the form under it
+// - device-pending: one waiting on an administrator; asked again it still waits
+// - chat-view-only: let in to read, nothing downloaded; its first chat open
+
+///|
+let fix_device_key : String = "dk-lin-laptop"
+
+///|
+/// This device's requests of `ws1`'s organization, asked for since the fixture was made last.
+// monoid-process-global: a fixture's switch, let go of as a fixture is made (fix_device_reset).
+let fix_device_asked : signals::Ref[Array[codec::Json]] = signals::ref_new([])
+
+///|
+/// Whether the organization let this device in meanwhile (a test's): asked again, it is.
+// monoid-process-global: a fixture's switch, let go of as a fixture is made (fix_device_reset).
+let fix_device_let_in : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// How often the page asked again, as the core counts it.
+// monoid-process-global: a fixture's switch, let go of as a fixture is made (fix_device_reset).
+let fix_device_checks : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// Whether the organization lets this device read alone in any mode (a test's, over a page chat-view-only has none of).
+// monoid-process-global: a fixture's switch, let go of as a fixture is made (fix_device_reset).
+let fix_device_reads : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+pub fn fix_device_reset() -> Unit {
+  fix_device_reads.v = false
+  fix_device_asked.v = []
+  fix_device_let_in.v = false
+  fix_device_checks.v = 0
+}
+
+///|
+pub fn fix_device_let_in_said(on : Bool) -> Unit {
+  fix_device_let_in.v = on
+}
+
+///|
+pub fn fix_device_reads_said(on : Bool) -> Unit {
+  fix_device_reads.v = on
+}
+
+///|
+/// The cloud's code in `mode`; "" where the device is let in.
+fn fix_device_code(mode : String) -> String {
+  if fix_device_let_in.v { return "" }
+  match mode {
+    "device-off-network" => "device_off_network_blocked"
+    "device-request" | "device-rejected" | "device-pending" => "device_not_approved"
+    "device-expired" => "device_exception_expired"
+    "device-revoked" => "device_revoked"
+    _ => ""
+  }
+}
+
+///|
+/// Whether `ws1` is an organization's in `mode` for what it says of this device.
+fn fix_device_of_org(mode : String) -> Bool {
+  fix_device_reads.v || mode == "chat-view-only" || mode.starts_with("device-")
+}
+
+///|
+/// Workspace `w` of `mode` with what its organization says of this device: nothing in every other mode.
+fn fix_device_into(w : collections::OrderedMap[String, codec::Json], mode : String) -> Unit {
+  if !fix_device_of_org(mode) { return }
+  if settings::text(Some(codec::Json::Object(w)), "id") != "ws1" { return }
+  w.set("name", settings::str("Acme Robotics"))
+  w.set("org", settings::obj([
+    ("id", settings::str("org-acme")), ("name", settings::str("Acme Robotics")), ("allow_guests", codec::Json::False), ("allow_byod_station", codec::Json::False), ("allow_external_xshare", codec::Json::False),
+  ]))
+  if mode == "chat-view-only" || fix_device_reads.v {
+    w.set("no_download", codec::Json::True)
+    return
+  }
+  let code = fix_device_code(mode)
+  if code != "" {
+    w.set("device_blocked", settings::obj([
+      ("code", settings::str(code)), ("org", settings::str("org-acme")), ("device_key", settings::str(fix_device_key)), ("key_kind", settings::str("base")),
+      ("checks", codec::Json::Number(fix_device_checks.v.to_double(), Option::None)),
+    ]))
+  }
+}
+
+///|
+fn fix_device_request(status : String, reason : String, hours : Double, at : Double) -> codec::Json {
+  settings::obj([
+    ("id", settings::str("dr_" + status)), ("org", settings::str("org-acme")), ("email", settings::str("lin@example.com")), ("device_key", settings::str(fix_device_key)), ("key_kind", settings::str("base")),
+    ("reason", settings::str(reason)), ("requested_duration_hours", codec::Json::Number(hours, Option::None)), ("status", settings::str(status)), ("created_at", codec::Json::Number(at, Option::None)),
+  ])
+}
+
+///|
+/// What the cloud says to the page's asks in `mode`, a moment later, or None for any other call.
+fn fix_device_call(f : Fixture, name : String, params : codec::Json, done : (Result[codec::Json, codec::Json]) -> Unit) -> Bool {
+  match name {
+    "org.device_request.mine" => {
+      let before = match f.mode {
+        "device-pending" => [fix_device_request("pending", "出差期间用自己的笔记本查看上线进度，回公司后不再需要。", 168.0, 1.0)]
+        "device-rejected" => [fix_device_request("rejected", "想用自己的平板看消息", 720.0, 1.0)]
+        _ => []
+      }
+      let all = settings::obj([("devices", codec::Json::Array([])), ("requests", codec::Json::Array(collections::arr_concat(before, fix_device_asked.v)))])
+      fix_later(120.0, fn() { done(Ok(all)) })
+      true
+    }
+    "org.device_request.create" => {
+      let p = Some(params)
+      let made = fix_device_request("pending", settings::text(p, "reason"), settings::number(p, "duration_hours"), 2.0 + fix_device_asked.v.length().to_double())
+      fix_later(600.0, fn() {
+        fix_device_asked.v = collections::arr_concat(fix_device_asked.v, [made])
+        done(Ok(made))
+      })
+      true
+    }
+    "workspace.deviceCheck" => {
+      fix_later(800.0, fn() {
+        fix_device_checks.v += 1
+        f.changed()
+        done(Ok(settings::obj([("blocked", if fix_device_code(f.mode) != "" { codec::Json::True } else { codec::Json::False })])))
+      })
+      true
+    }
+    _ => false
+  }
+}

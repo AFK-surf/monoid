@@ -17,13 +17,18 @@ struct WrnCloud {
 
 fn wrn_core(rt : effect::Runtime, cloud : WrnCloud) -> ClientCore {
   let core = ch_core(rt, ChStation::new())
+  wrn_wire(core, cloud)
+  core
+}
+
+/// `core`'s account signed in, what it asks the cloud held in `cloud`.
+fn wrn_wire(core : ClientCore, cloud : WrnCloud) -> Unit {
   core.auth_store.register_account(views::StoredAccount::{ sub: "u-alice", email: "lin@example.com", name: "Lin", picture: "", access: "acc-1", refresh: "ref-1", access_expires: 0L })
   core.set_cloud_op_executor(fn(_sub, method_name, path, body, _after, _may, k) {
     cloud.asked.push((method_name, path, match body { Some(b) => base_codec::json_stringify(b); None => "" }))
     cloud.done.push(k)
   })
   core.set_on_workspace_refresh_k(fn(ws, k) { cloud.reads.push((ws, k)) })
-  core
 }
 
 fn wrn_rename(core : ClientCore, id : Int, fields : String) -> Option[base_codec::Json] {

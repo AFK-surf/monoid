@@ -1,0 +1,204 @@
+// An organization's device policy (`cc_device_access.pion`): the cloud's four refusals of a member credential told from
+// every other failure and shown on the workspace's row, its key and kind those the ask was made with; `no_download`
+// passed on; both kept across a restart and let go of as the cloud lets the device in; a workspace of no organization
+// never looked at; the device requests' paths, bodies and answers; the ask made again only as it is asked for.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
+
+let DV_CODES : Array[String] = ["device_not_approved", "device_off_network_blocked", "device_revoked", "device_exception_expired"]
+
+fn dv_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("device access: " + what)
+  }
+}
+
+fn dv_said(said : DeviceAccessSaid) -> String {
+  match said {
+    DeviceAccessSaid::Allowed(no_download) => "allowed " + no_download.to_string()
+    DeviceAccessSaid::Refused(code, key, kind) => code + " " + key + " " + kind
+  }
+}
+
+/// A Cloud client's one ask for a credential, `said` of the device, answered `status` and `body`: what it told of the
+/// device, and what its caller got.
+fn dv_ask(status : Int, body : String, said : Option[DeviceSaid]) -> (Array[String], String) {
+  let rt = effect::Runtime::new()
+  let kept = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(kept.sh, "device-access") { sql::SqlResult::Ok(d) => d; _ => panic("database open") }
+  let requests : Array[(Int64, String, base_codec::Json)] = []
+  let cloud = CloudSync::new(ops_shell(rt, requests), db, "https://cloud.example", token="access", bound_sub="u-alice", bound_session="session")
+  let told : Array[String] = []
+  cloud.set_on_device_access(Some(fn(ws : String, s : DeviceAccessSaid) -> Unit { told.push(ws + " " + dv_said(s)) }))
+  let out : Array[String] = []
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cloud.fetch_member_credential_k(CH_WS, "endpoint-1", 1000L, fn(result : effect::Exit[MemberCredential]) -> Unit {
+      out.push(match result {
+        effect::Exit::Succeeded(cred) => cred.credential
+        effect::Exit::Failed(error) => effect_error_text(error)
+        _ => "interrupted"
+      })
+      k(effect::Exit::Succeeded(()))
+    }, fresh=true, said=said)
+  })
+  let _ = rt.run_ready()
+  dv_must(requests.length() == 1, "one ask out")
+  http_answer(cloud.sh, requests[0].0, status, body)
+  let _ = rt.run_ready()
+  dv_must(out.length() == 1 && requests.length() == 1, "answered once, never asked again by itself: " + requests.length().to_string())
+  cloud.stop()
+  (told, out[0])
+}
+
+fn dv_proved() -> DeviceSaid {
+  DeviceSaid::{ base: "base-1", proof: "sig", kind: "app", label: "Maple" }
+}
+
+test "device access: each of the four refusals is told, by the base key the ask proved, else by its endpoint" {
+  for code in DV_CODES {
+    let (told, got) = dv_ask(403, "{\"error\":\"" + code + "\"}", Some(dv_proved()))
+    dv_must(told == [CH_WS + " " + code + " base-1 base"], code + ": " + told.join(" | "))
+    dv_must(got.contains(code), "its caller refused as before: " + got)
+    let (told, _) = dv_ask(403, "{\"error\":\"" + code + "\"}", None)
+    dv_must(told == [CH_WS + " " + code + " endpoint-1 endpoint"], code + " without a proof: " + told.join(" | "))
+  }
+}
+
+test "device access: no other failure says anything of the device" {
+  for c in [(403, "forbidden"), (403, "org_suspended"), (404, "not_found"), (429, "rate_limited"), (503, "credential_cooldown"), (500, "device_revoked")] {
+    let (told, _) = dv_ask(c.0, "{\"error\":\"" + c.1 + "\"}", Some(dv_proved()))
+    dv_must(told.length() == 0, c.1 + " (" + c.0.to_string() + ") told " + told.join(" | "))
+  }
+}
+
+test "device access: a credential says whether files may be downloaded" {
+  let base = "{\"credential\":\"c1\",\"issued_at\":1000,\"expires_at\":300000,\"relay_url\":\"https://relay.example.com\""
+  let (told, got) = dv_ask(200, base + ",\"no_download\":true}", Some(dv_proved()))
+  dv_must(told == [CH_WS + " allowed true"] && got == "c1", told.join(" | "))
+  let (told, _) = dv_ask(200, base + "}", Some(dv_proved()))
+  dv_must(told == [CH_WS + " allowed false"], told.join(" | "))
+}
+
+/// A core holding `CH_WS`, an organization's where `org`.
+fn dv_core(rt : effect::Runtime, backing : SimAccountDb, org : Bool = true) -> ClientCore {
+  let core = ch_core(rt, ChStation::new(), backing=Some(backing))
+  if org {
+    let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"member\",\"org\":{\"id\":\"org-acme\",\"name\":\"Acme Robotics\"},\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)])
+    core.memberships_workspace_committed(CH_WS)
+  }
+  core
+}
+
+fn dv_row(core : ClientCore) -> core_bus::TypedWorkspaceSummary {
+  match core.own_workspaces_value() {
+    Some(v) => {
+      for e in v.accounts.items {
+        for w in e.workspaces.items {
+          if w.id == CH_WS { return w }
+        }
+      }
+      panic("the workspace is not listed")
+    }
+    None => panic("no workspaces")
+  }
+}
+
+/// What the row says of the device: its code, organization, key, kind and count, and whether it may only read.
+fn dv_shown(core : ClientCore) -> String {
+  let w = dv_row(core)
+  let blocked = match w.device_blocked {
+    Some(b) => [b.code, b.org, b.device_key, b.key_kind, b.checks.to_string()].join(" ")
+    None => "in"
+  }
+  blocked + (if w.no_download == Some(true) { " read-only" } else { "" })
+}
+
+test "device access: a refusal stands on the workspace's row, across a restart, till the cloud lets the device in" {
+  let rt = effect::Runtime::new()
+  let backing = SimAccountDb::new(rt)
+  let core = dv_core(rt, backing)
+  dv_must(dv_shown(core) == "in" && !core.device_blocked_in(CH_WS), "nothing said yet: " + dv_shown(core))
+  dv_must(core.device_access_said(CH_WS, DeviceAccessSaid::Refused("device_not_approved", "base-1", "base")) == DeviceAccessMoved::Blocked, "kept out")
+  dv_must(dv_shown(core) == "device_not_approved org-acme base-1 base 0", dv_shown(core))
+  dv_must(core.device_access_said(CH_WS, DeviceAccessSaid::Refused("device_not_approved", "base-1", "base")) == DeviceAccessMoved::Same, "said again")
+  dv_must(core.device_access_said(CH_WS, DeviceAccessSaid::Refused("device_revoked", "base-1", "base")) == DeviceAccessMoved::Changed, "another refusal")
+  let _ = rt.run_ready()
+  let again = dv_core(rt, backing)
+  dv_must(dv_shown(again) == "device_revoked org-acme base-1 base 0" && again.device_blocked_workspaces() == [CH_WS], "after a restart: " + dv_shown(again))
+  dv_must(again.device_access_said(CH_WS, DeviceAccessSaid::Allowed(true)) == DeviceAccessMoved::Opened, "let in")
+  dv_must(dv_shown(again) == "in read-only", dv_shown(again))
+  dv_must(again.device_access_said(CH_WS, DeviceAccessSaid::Allowed(false)) == DeviceAccessMoved::Changed && dv_shown(again) == "in", "downloads allowed: " + dv_shown(again))
+  let _ = rt.run_ready()
+  dv_must(backing.prefs.get(CH_WS + ":deviceAccess").is_none(), "nothing kept where there is nothing to say")
+}
+
+test "device access: a workspace of no organization reads and keeps nothing for it" {
+  let rt = effect::Runtime::new()
+  let backing = SimAccountDb::new(rt)
+  let core = dv_core(rt, backing, org=false)
+  dv_must(dv_shown(core) == "in" && core.device_access.held.length() == 0, "not looked at")
+  dv_must(core.device_access_said(CH_WS, DeviceAccessSaid::Allowed(false)) == DeviceAccessMoved::Same, "a credential as ever moves nothing")
+  let _ = rt.run_ready()
+  dv_must(backing.prefs.get(CH_WS + ":deviceAccess").is_none() && core.device_blocked_workspaces().length() == 0, "nothing kept")
+}
+
+test "device access: asked again as a person presses, each ask counted while it is still kept out" {
+  let rt = effect::Runtime::new()
+  let core = dv_core(rt, SimAccountDb::new(rt))
+  let _ = core.device_access_said(CH_WS, DeviceAccessSaid::Refused("device_off_network_blocked", "base-1", "base"))
+  let asks : Array[(Result[Unit, protocol::CoreError]) -> Unit] = []
+  core.set_device_access_ask(Some(fn(_ws : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit { asks.push(k) }))
+  let _ = rt.run_ready()
+  dv_must(asks.length() == 0, "nothing asked by itself")
+  dv_must(ch_call(core, 1, "workspace.deviceCheck", "{\"workspace\":\"" + CH_WS + "\"}").is_none() && asks.length() == 1, "asked once")
+  (asks[0])(Ok(()))
+  let _ = rt.run_ready()
+  let said = ops_frames(core)
+  dv_must(said.length() >= 1 && base_codec::json_stringify(said[said.length() - 1]).contains("\"blocked\":true"), "still kept out")
+  dv_must(dv_shown(core) == "device_off_network_blocked org-acme base-1 base 1", dv_shown(core))
+  let _ = ch_call(core, 2, "workspace.deviceCheck", "{\"workspace\":\"" + CH_WS + "\"}")
+  let _ = core.device_access_said(CH_WS, DeviceAccessSaid::Allowed(false))
+  (asks[1])(Ok(()))
+  let _ = rt.run_ready()
+  dv_must(dv_shown(core) == "in", "let in on the company's network: " + dv_shown(core))
+}
+
+test "device access: a device is asked for by the key it was refused by, and the person's requests read" {
+  let rt = effect::Runtime::new()
+  let cloud = WrnCloud::{ asked: [], done: [], reads: [] }
+  let core = dv_core(rt, SimAccountDb::new(rt))
+  wrn_wire(core, cloud)
+  let _ = core.device_access_said(CH_WS, DeviceAccessSaid::Refused("device_not_approved", "base-1", "base"))
+  dv_must(ch_call(core, 1, "org.device_request.create", "{\"workspace\":\"" + CH_WS + "\",\"reason\":\"on the road\",\"duration_hours\":168}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  dv_must(cloud.asked.length() == 1 && cloud.asked[0].0 == "POST" && cloud.asked[0].1 == "/v1/orgs/org-acme/devices/requests", "the request's path")
+  let body = match base_codec::json_parse(cloud.asked[0].2) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("the body") }
+  dv_must(j_str(body, "device_key") == "base-1" && j_str(body, "key_kind") == "base" && j_str(body, "reason") == "on the road" && j_str(body, "kind") == "app" && cloud.asked[0].2.contains("\"duration_hours\":168"), cloud.asked[0].2)
+  dv_must(!cloud.asked[0].2.contains("no_download") && !cloud.asked[0].2.contains("workspace") && !cloud.asked[0].2.contains("account"), "nothing but what the cloud takes: " + cloud.asked[0].2)
+  (cloud.done[0])(Err(protocol::CoreError::{ code: "device_request_already_pending", message: "" }))
+  let _ = rt.run_ready()
+  let frames = ops_frames(core)
+  dv_must(frames.length() >= 1 && base_codec::json_stringify(frames[frames.length() - 1]).contains("device_request_already_pending"), "one waiting already is said by its code")
+  let _ = ch_call(core, 2, "org.device_request.mine", "{\"workspace\":\"" + CH_WS + "\"}")
+  let _ = rt.run_ready()
+  dv_must(cloud.asked.length() == 2 && cloud.asked[1] == ("GET", "/v1/orgs/org-acme/devices/mine", ""), "the person's requests")
+  let mine = "{\"devices\":[],\"devices_truncated\":false,\"requests\":[{\"id\":\"dr_1\",\"device_key\":\"base-1\",\"reason\":\"on the road\",\"requested_duration_hours\":168,\"status\":\"pending\",\"created_at\":1000}],\"requests_truncated\":false}"
+  (cloud.done[1])(Ok(match base_codec::json_parse(mine) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("mine") }))
+  let _ = rt.run_ready()
+  let frames = ops_frames(core)
+  dv_must(frames.length() >= 1 && base_codec::json_stringify(frames[frames.length() - 1]).contains("\"requested_duration_hours\":168"), "answered as the cloud said them")
+}
+
+test "device access: every refusal and a request's errors have words of their own" {
+  for code in ["device_not_approved", "device_off_network_blocked", "device_revoked", "device_exception_expired", "device_request_already_pending", "reason_required", "reason_too_long"] {
+    for lang in ["zh", "en"] {
+      let e = cloud_error(lang, "https://cloud.example", code)
+      dv_must(e.code == code && e.message.length() > 0 && e.message != code, lang + " " + code + ": " + e.message)
+    }
+  }
+}

@@ -731,6 +731,12 @@ let real_size_change_known : collections::OrderedMap[String, (Int, Int, Int, Int
 ("wide settings-stations-folders profiles/quota", (0, 0, 0, 0, 0, 0)),
 ("wide settings-stations-folders stationNet/sample", (0, 0, 13, 1, 0, 0)),
 ("wide settings-stations-folders vaults/item", (0, 0, 0, 0, 0, 0)),
+("wide device-expired longJobs/job", (0, 0, 0, 0, 0, 0)),
+("wide device-off-network longJobs/job", (0, 0, 0, 0, 0, 0)),
+("wide device-pending longJobs/job", (0, 0, 0, 0, 0, 0)),
+("wide device-rejected longJobs/job", (0, 0, 0, 0, 0, 0)),
+("wide device-request longJobs/job", (0, 0, 0, 0, 0, 0)),
+("wide device-revoked longJobs/job", (0, 0, 0, 0, 0, 0)),
 ])
 
 // origin: real_size_known_test.mbt:138:1:54:73
@@ -903,6 +909,18 @@ let real_size_known : collections::OrderedMap[String, (Int, Int, Int)] = collect
 ("wide place-stations-folders-40", (1017, 787, 126)),
 (// Budget-raise: the settings list beside it stands closer and says more, so more of its rows are in the first frame.
   "wide settings-stations-folders", (846, 632, 73)),
+("phone device-expired", (119, 67, 11)),
+("phone device-off-network", (128, 75, 5)),
+("phone device-pending", (119, 67, 7)),
+("phone device-rejected", (119, 67, 12)),
+("phone device-request", (119, 67, 11)),
+("phone device-revoked", (119, 67, 11)),
+("wide device-expired", (290, 160, 11)),
+("wide device-off-network", (299, 168, 5)),
+("wide device-pending", (290, 160, 7)),
+("wide device-rejected", (290, 160, 12)),
+("wide device-request", (290, 160, 11)),
+("wide device-revoked", (290, 160, 11)),
 ])
 
 // origin: real_size_new_chat_send_test.mbt:12:1:38:38
@@ -933,7 +951,7 @@ let real_size_chat_ways : Array[String] = ["chat compact", "live", "chatJobs com
 let real_size_chat_modes : Array[String] = ["chat", "chat-working", "chat-job", "chat-agent", "chat-jobs"]
 
 // origin: real_size_test.mbt:84:1:49:49
-let real_size_over_chat_modes : Array[String] = ["chat-handoff", "chat-handoff-pick", "chat-handoff-confirm", "chat-handoff-busy", "chat-handoff-refused", "chat-switch-station"]
+let real_size_over_chat_modes : Array[String] = ["chat-handoff", "chat-handoff-pick", "chat-handoff-confirm", "chat-handoff-busy", "chat-handoff-refused", "chat-switch-station", "chat-view-only"]
 
 // origin: real_size_test.mbt:153:1:36:36
 let real_size_change_floor : Int = 8

@@ -270,6 +270,7 @@ fn build_overview_fields(
           match c {
             Obj(fs) => {
               if !connect_shown_more(db, fs, entry, batch=batch) { connects_ok = false }
+              if ws_own_feishu_enabled(cloud, at) { feishu_shared_said(fs) }
               base_codec::json_obj_set(fs, "autoModels", base_codec::json_arr(auto_models.get(at).unwrap_or([])))
               base_codec::json_obj_set(fs, "defaultVisibility", base_codec::json_str(visibility))
               built.push(base_codec::json_obj(fs))

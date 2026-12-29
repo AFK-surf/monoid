@@ -127,6 +127,7 @@ pub fn drive_viewer_file(src : Source, at : DriveAt) -> sf::ViewerFile {
       let (mtime, size) = listed.unwrap_or((0.0, 0.0))
       download_start_drive(src, at.station, root, at.path, name, size, mtime)
     },
+    saves: !signals::untracked(fn() { view_only_at(at.station) }),
     facts: sf::no_facts,
   }
 }
@@ -184,7 +185,7 @@ pub fn drive_reader_node(parent : view::View, src : Source, at : DriveAt, back :
   parent.reacts(fn() { dv_entries(src, at.station, at.root.unwrap_or(""), dv_parent(at.path)) is Some(_) }, fn(_) { }) |> ignore
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
-  let on_share = if shares_out() {
+  let on_share = if shares_out() && file.saves {
     Some(fn() { download_start_drive(src, at.station, at.root.unwrap_or(""), at.path, file.name, file.size, file.mtime, purpose="share", mime=file.mime) })
   } else {
     Option::None
@@ -234,7 +235,7 @@ pub fn drive_player_node(parent : view::View, src : Source, at : DriveAt, back :
     sf::dmax(0.0, parent.window_w() - left - right)
   }
   let width = fn() { sf::player_stage_w(avail_w()) }
-  let on_share = if shares_out() {
+  let on_share = if shares_out() && file.saves {
     Some(fn() { download_start_drive(src, at.station, root, at.path, file.name, file.size, file.mtime, purpose="share", mime=file.mime) })
   } else {
     Option::None
@@ -297,7 +298,9 @@ fn drive_player_native(n : view::View, at : DriveAt, file : sf::ViewerFile, m : 
     if on_share is Some(f) {
       sf::native_over_act("share", sf::t("android-misc.drive.share"), "share", f)
     }
-    sf::native_over_act("download", sf::t("web-main.preview.download"), "download", fn() { (file.save)() })
+    if file.saves {
+      sf::native_over_act("download", sf::t("web-main.preview.download"), "download", fn() { (file.save)() })
+    }
   })
   |> ignore
 }

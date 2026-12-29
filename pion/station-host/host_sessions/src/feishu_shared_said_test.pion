@@ -1,0 +1,25 @@
+// What a Feishu connect's row says of being shared (`feishu_shared_said`), which an app offers its switch by: said off
+// too where the workspace's organization keeps each conversation to its own Feishu, and nothing added anywhere else.
+
+import "base_codec"
+
+fn fss_row(kind : String, own : Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)] {
+  [("id", base_codec::json_str("c1")), ("kind", base_codec::json_str(kind)), (kind, base_codec::json_obj(own))]
+}
+
+fn fss_said(row : Array[(String, base_codec::Json)]) -> String {
+  base_codec::json_stringify(prop(prop(base_codec::json_obj(row), "feishu"), "shared"))
+}
+
+test "feishu shared: off is said where nothing was, what an admin set stands, another platform's connect has none" {
+  let plain = fss_row("feishu", [("appId", base_codec::json_str("cli_1"))])
+  feishu_shared_said(plain)
+  debug_assert(fss_said(plain) == "false" && prop(prop(base_codec::json_obj(plain), "feishu"), "appId") is Str(_), "off, the rest kept: " + fss_said(plain))
+  let on = fss_row("feishu", [("shared", base_codec::json_bool(true))])
+  feishu_shared_said(on)
+  debug_assert(fss_said(on) == "true", "on stands: " + fss_said(on))
+  let slack = fss_row("slack", [("team", base_codec::json_str("T1"))])
+  let before = base_codec::json_stringify(base_codec::json_obj(slack))
+  feishu_shared_said(slack)
+  debug_assert(base_codec::json_stringify(base_codec::json_obj(slack)) == before, "a Slack connect untouched")
+}

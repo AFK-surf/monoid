@@ -1953,7 +1953,9 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
             pn.watch_focus(tool_node(r, fn() { ToolSaid::{ icon: "copy", label: t("web-main.preview.copyVideo"), on: false, disabled: false } }, bar_ink, corner, copy, tip=tips, loc="src/controls/player_node.pion@ui"))
           }, loc="src/controls/player_node.pion@ui")
         }
-        pn.watch_focus(tool_node(row, fn() { ToolSaid::{ icon: "download", label: t("web-main.preview.download"), on: false, disabled: false } }, bar_ink, corner, fn() { (file.save)() }, tip=tips, loc="src/controls/player_node.pion@ui"))
+        if file.saves {
+          pn.watch_focus(tool_node(row, fn() { ToolSaid::{ icon: "download", label: t("web-main.preview.download"), on: false, disabled: false } }, bar_ink, corner, fn() { (file.save)() }, tip=tips, loc="src/controls/player_node.pion@ui"))
+        }
         // (none where the window's own buttons are the app's: 移回主窗口 is among them, window_keys_node's `dock`)
         match back_to_main {
           Some(f) =>
@@ -2683,6 +2685,10 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
           // right: standalone liquid glass button (下载) or a capsule with 选集 or 复制视频 beside 下载
           row.box(fn(pill) {
             glass_pill(pill)
+            // (nothing in it, no pill)
+            if !file.saves && on_share is None {
+              pill.laid_nowhere(.By(fn() { !pn.pl.many() && !(copy_video is Some(_) && picture()) }), loc="src/controls/player_node.pion@ui") |> ignore
+            }
             pill.show(at_once=true, fn() { pn.pl.many() }, fn(k) {
               k.row(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
               media_key_node(k, fn() { "list" }, fn() { t("web-pages.drive.player.list") }, live, ink, fn() { pn.list_open(true) }, side=phone_key_side, faint=false, ripples=true, lit=fn() { pn.listing.get() }, focus_pn=pn, loc="src/controls/player_node.pion@ui")
@@ -2697,9 +2703,11 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
               media_key_node(pill, fn() { "share" }, fn() { t("android-misc.drive.share") }, live, ink, f, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
               |> ignore
             }
-            // 下载, as every file opened has it
-            media_key_node(pill, fn() { "download" }, fn() { t("web-main.preview.download") }, live, ink, fn() { (file.save)() }, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
-            |> ignore
+            // 下载, as every file opened has it but one only read here (`saves`)
+            if file.saves {
+              media_key_node(pill, fn() { "download" }, fn() { t("web-main.preview.download") }, live, ink, fn() { (file.save)() }, side=phone_key_side, faint=false, ripples=true, focus_pn=pn, loc="src/controls/player_node.pion@ui")
+              |> ignore
+            }
           }, loc="src/controls/player_node.pion@ui")
           |> ignore
         }, loc="src/controls/player_node.pion@ui")
