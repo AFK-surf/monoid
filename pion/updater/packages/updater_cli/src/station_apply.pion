@@ -21,8 +21,8 @@ let PIPE_WRITE_TIMEOUT_MS : Int64 = 5000L
 // Bump STATION_APPLY_REV on ANY behavior change in pion/updater so stations refresh run/stillfail-apply;
 // bump STATION_APPLY_ABI whenever the lock/swap/handoff protocol changes (also triggers pass-2 relay).
 pub let STATION_APPLY_ABI : Int = 4
-pub let STATION_APPLY_REV : Int = 2
-let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=4;rev=2;"
+pub let STATION_APPLY_REV : Int = 3
+let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=4;rev=3;"
 let PENDING_FALLBACK_FILE : String = "update.fallback.json"
 let PENDING_FALLBACK_WAIT_MS : Int64 = 2000L
 let PENDING_FALLBACK_POLL_MS : Int64 = 50L
@@ -2226,7 +2226,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   if updater_sys::exists(join_path(opts.app, "OVERRIDE")) {
     return fallback_exit(opts, run_dir, preflight_stage_root, Some(lk), "app/OVERRIDE appeared under lock")
   }
-  let rec = match check_handoff_ready(run_dir, opts.data, opts.app, is_win) {
+  let mut rec = match check_handoff_ready(run_dir, opts.data, opts.app, is_win) {
     Ok(r) => r
     Err(why) => return fallback_exit(opts, run_dir, preflight_stage_root, Some(lk), why + " (under lock)")
   }
@@ -2688,6 +2688,13 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     }
   }
 
+  // Re-read station.json right before swapping so a launcher restart during extraction never leaves
+  // handoff signaling a stale PID.
+  match check_handoff_ready(run_dir, opts.data, opts.app, is_win) {
+    Ok(fresh) => rec = fresh
+    Err(why) => return fallback_exit(opts, run_dir, stage_root, Some(lk), why + " (before swap)")
+  }
+
   // 9. Atomic directory swap.
   let post_swap_fp = app_fingerprint(staged)
   let t_swap0 = updater_sys::mono_ms()
@@ -2813,6 +2820,9 @@ fn cmd_station_apply(args : Array[String]) -> Int {
         remove_run_fallback_records(run_dir, opts.run_id, is_win)
         cleanup_stage_if_owned(opts.data, stage_root)
         cleanup_handed_archive_dir(opts.archive)
+        if old_path.length() > 0 {
+          let _ = updater_sys::rm_rf(old_path)
+        }
         if opts.write_exit {
           write_update_exit(run_dir, opts.run_id, 0)
         }

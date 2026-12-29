@@ -254,7 +254,7 @@ fn install_self_heal(w : World, s : State, script : String, envs : Array[String]
   let run_hidden = win_native_path(dir + "stillfail-run-w.exe")
   let update_ps1 = win_native_path(dir + "update.ps1")
   let reg_ps1 = win_native_path(dir + "update.register.ps1")
-  if !put(dir + "install.ps1", text) || !put(update_ps1, win_self_heal_update_ps1(run_dir, envs, task)) { return false }
+  if !put(dir + "install.ps1", text) || !put(update_ps1, win_self_heal_update_ps1(run_dir, with_self_heal_env(envs), task)) { return false }
   if !put(reg_ps1, win_self_heal_register_ps1(app_hidden, run_hidden, update_ps1, run_dir, task, admin)) {
     forget(reg_ps1)
     return false

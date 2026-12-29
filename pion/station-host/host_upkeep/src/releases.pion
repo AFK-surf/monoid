@@ -289,6 +289,7 @@ fn launch_back(w : World, data : String, plan : BackPlan, archive : String, toke
   let current = "0.1." + plan.current.to_string()
   let at = clock_now_ms(w)
   let started = upkeep_routes_wire::UpdateStarted::{at:at,from:current,run:at.to_string()}.to_json()
+  opts.env_set.set("STILLFAIL_BACKGROUND_UPDATE", "1")
   opts.env_set.set("STILLFAIL_UPDATE_RUN", at.to_string())
   let held = hold_auto(w,data,current)?
   // The background supervisor owns fd 9 through the last status write.
