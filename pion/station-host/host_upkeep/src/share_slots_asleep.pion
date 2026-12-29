@@ -6,7 +6,8 @@ import "host_mesh"
 // `HUB_UNKEPT_TELL_METHODS`), so a push to a station asleep is answered `host_mesh::PEER_ASLEEP` and tells nothing.
 // Such a station stays not told (no `last_told`), but is not asked again at every change of the counts. It is told:
 // - by the answer to its own claim, renewal or copy (`SlotBook::answered`), which says the counts as they stand;
-// - once this station hears any `share.*` request of it (`Sharing::slots_heard_from`): it is awake;
+// - once this station hears any `share.*` request of it (`Sharing::slots_heard_from`): it is awake. That is also what
+//   tells it a Team account's limits, which the answer to a renewal or a copy does not say;
 // - else by the first change of the counts SLOT_ASLEEP_AGAIN_MS after it was last asked (no timer: a station of which
 //   nothing is heard and whose counts do not change is asked nothing).
 // What a station was not told never lets it in past a cap: a turn on a shared account claims a slot of this station
@@ -16,12 +17,13 @@ import "host_mesh"
 
 // A push answered. Not taken: forgotten as told, so that it is told again; of a station asleep, not at every change.
 // (An answer to an older push than the last is of counts no longer said: it changes nothing.)
-fn SlotBook::pushed(self : SlotBook, now : Int64, tkey : String, sig : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
+// (Asleep is the hub's word, of a station not reached: the same text in a station's own answer is any other failure.)
+fn SlotBook::pushed(self : SlotBook, now : Int64, tkey : String, sig : String, result : Result[host_mesh::PeerAnswer, String], unreached : Bool) -> Unit {
   // (it took a push: awake, whatever an older push was answered)
   let why = match result { Ok(_) => { let _ = self.asleep.remove(tkey); return }; Err(e) => e }
   if self.last_told.get(tkey) != Some(sig) { return }
   let _ = self.last_told.remove(tkey)
-  if why == host_mesh::PEER_ASLEEP { self.asleep.set(tkey, now + SLOT_ASLEEP_AGAIN_MS) }
+  if unreached && why == host_mesh::PEER_ASLEEP { self.asleep.set(tkey, now + SLOT_ASLEEP_AGAIN_MS) }
 }
 
 // Whether the station of `tkey` is asleep and not to be asked yet. Past that, it is asked again as any station not told.

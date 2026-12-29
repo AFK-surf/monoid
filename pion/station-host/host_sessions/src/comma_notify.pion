@@ -406,7 +406,7 @@ fn index_notice(w : World, p : host_mesh::PlaneInbox, notice : IndexNotice, curr
             if i >= 0 && i < took.length() {
               match r.result {
                 Ok(_) => took[i] = true
-                Err(e) => if e == host_mesh::PEER_ASLEEP { targets[i].asleep = true }
+                Err(e) => if r.unreached && e == host_mesh::PEER_ASLEEP { targets[i].asleep = true }
               }
             }
           }
