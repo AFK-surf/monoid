@@ -88,7 +88,7 @@ fn thread_command_id(id : String) -> Bool {
 // refuses with it.
 fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, owner~ : Option[TurnOwner] = None, with_it~ : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None) -> Bool {
   let k = base_codec::json_str(key)
-  let taken = db.tx(fn(t : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
+  let taken = db.tx(fn(t : sql_db::Db) -> Result[Option[LeftToTake], sql_db::SqlError] {
     let clear_held = delivery_clear_held_sql(t, "deliveries")?
     let c = t.run_thread_entry(
       "UPDATE deliveries SET delivered_at=?1" + clear_held + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",
@@ -97,7 +97,7 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
     )?
     if c != 1 { return Ok(None) }
     if let Some(write) = with_it { write(t)? }
-    Ok(Some(station_store::count_pending_in_tx(t, key)?))
+    Ok(Some(left_to_take(t, key)?))
   })
   match taken {
     Ok(Some(left)) => {

@@ -140,7 +140,7 @@ fn settle_owed_given(db : sql_db::Db, owner : TurnOwner, owed : OwedEnds, now_mo
   for turn in owed.given.keys() {
     let g = owed.given[turn]
     let log = fn(why : String) -> Unit { owed.given_said.push("what turn " + turn + " of " + g.key + " was given is not noted" + why) }
-    let noted = station_store::try_now_db(db, fn() -> Result[Option[Int64], sql_db::SqlError] {
+    let noted = station_store::try_now_db(db, fn() -> Result[Option[LeftToTake], sql_db::SqlError] {
       // (of a turn over by now, its end written or owed, it is given again: kept then, nothing would let go of it)
       let over = match owed.by.get(g.key) { Some(o) => o.turn == turn; None => false }
       if !over && db.first("SELECT 1 FROM turns WHERE id=?1 AND ended_at IS NULL", [base_codec::json_str(turn)])?.is_some() { written_steers_keep(db, g.key, turn, g.unread)? }

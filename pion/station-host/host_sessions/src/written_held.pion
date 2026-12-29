@@ -241,7 +241,7 @@ fn written_held_ended(db : sql_db::Db, owner : TurnOwner, key : String, id : Str
       Ok(_) => {
         owner.left_drop(id)
         // (what waits again, or no longer does, by its file)
-        if h.look.is_some() { match station_store::count_pending_in_tx(db, key) { Ok(n) => told_session_pending(owner, key, n); Err(_) => () } }
+        if h.look.is_some() { match left_to_take(db, key) { Ok(left) => told_session_pending(owner, key, left); Err(_) => () } }
         return true
       }
       Err(e) => log_err("messages held not given back: " + e.message)

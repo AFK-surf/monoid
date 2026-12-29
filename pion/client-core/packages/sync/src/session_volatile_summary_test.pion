@@ -57,7 +57,7 @@ test "session volatile comparison fails open on ambiguous rows and durable chang
   for old in ["[]", "null", "{}", "{\"key\":\"k\",\"key\":\"k\"}", "{\"key\":\"k\",\"title\":null}"] {
     ssp_must(summary_volatile_diff(old, live) is VolatileDiff::Durable(_), old)
   }
-  for field in ["pending", "title", "workMs", "lastTurn", "model", "turns", "process", "lastActiveAt"] {
+  for field in ["pending", "waits", "title", "workMs", "lastTurn", "model", "turns", "process", "lastActiveAt"] {
     let changed = j_set_field(live, field, base_codec::Json::Null)
     ssp_must(summary_volatile_diff("{\"key\":\"k\"}", changed) is VolatileDiff::Durable(_), field)
   }
@@ -509,6 +509,12 @@ test "session summary_diff classifies durable reasons, folds unknown keys to oth
   // VolatileOnly returns VolatileOnly (not Durable).
   let vol_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":2,\"usage\":2}")
   ssp_must(running_summary_diff(old_run, vs_row(base_codec::json_stringify(vol_j)), moved_sum, false, vol_j) is VolatileDiff::VolatileOnly(_, false), "volatile only")
+  // Which messages wait moves with how many: volatile while running, and the card's readers are told.
+  let waits_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":1,\"usage\":1,\"waits\":{\"7\":[3]}}")
+  ssp_must(running_summary_diff(old_run, vs_row(base_codec::json_stringify(waits_j)), moved_sum, false, waits_j) is VolatileDiff::VolatileOnly(_, true), "waits come")
+  ssp_must(running_summary_diff(vs_row(base_codec::json_stringify(waits_j)), old_run, moved_sum, false, same_run) is VolatileDiff::VolatileOnly(_, true), "waits go")
+  let waits_idle = cue_json("{\"key\":\"k\",\"process\":\"idle\",\"transcriptLength\":1,\"usage\":1,\"waits\":{}}")
+  ssp_must(vs_durable_reason(running_summary_diff(old_idle, vs_row(base_codec::json_stringify(waits_idle), process=Some("idle")), moved_sum, false, waits_idle)) == "idle:waits", "idle:waits")
   // Non-d0742af4: moved != ["summary"] or listed changed -> Durable("").
   ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(work_j)), ["turns", "summary"], false, work_j)) == "", "multi-col moved")
   ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(work_j), listed=0), moved_sum, false, work_j)) == "", "listed changed")
@@ -541,5 +547,13 @@ test "session summary_diff classifies durable reasons, folds unknown keys to oth
   let s_real = base_codec::json_stringify(j_set_field(j_set_field(j_set_field(vs_summary("running", 4, 9), "turns", base_codec::json_int(5)), "workMs", base_codec::json_int(123)), "pending", base_codec::json_int(1)))
   vs_apply(c, sh, ssp_session(s_real), 0)
   ssp_must(store::take_session_summary_diffs(c.db) == "", "S3 pending -> real station summary writes nothing")
+  // (with which messages wait: in the station's order, so its next summary is the same bytes)
+  let s_of = fn(waits : String) -> String { s_real.replace("\"pending\":1", "\"pending\":1,\"waits\":" + waits) }
+  for waits in ["{}", "{\"7\":[3]}"] {
+    vs_apply(c, sh, wire::Event::{ name: "session-pending", id: None, data: "{\"key\":\"k\",\"pending\":1,\"waits\":" + waits + "}" }, 0)
+    ssp_must(store::session_volatile_get(c.db, TS_ST, "k") == Some(s_of(waits)), "as the station's own summary: " + store::session_volatile_get(c.db, TS_ST, "k").unwrap_or("none"))
+    vs_apply(c, sh, ssp_session(s_of(waits)), 0)
+  }
+  ssp_must(store::take_session_summary_diffs(c.db) == "", "which messages wait, moved and said again, writes nothing")
   sh.dispose()
 }

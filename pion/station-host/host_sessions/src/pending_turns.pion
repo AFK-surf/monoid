@@ -568,14 +568,14 @@ fn handle_turn_steer_rejected(db : sql_db::Db, owner : TurnOwner, key : String, 
 // were handed in are bound to the turn `turn` took them (settled as it ends: job_runs). `after`: the notices through that
 // one were not handed in with it. `read` false: its process has yet to read them, so what is owed of them stays owed
 // (opener_owed.pion). `name`: what it was written under, "" not known. `said_upto`: as `SteerQueue::read_seq`.
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "", said_upto~ : Option[Int64] = None) -> Result[Option[Int64],sql_db::SqlError] {
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "", said_upto~ : Option[Int64] = None) -> Result[Option[LeftToTake],sql_db::SqlError] {
   let (now, k) = (sql_db::int64_to_json(at), base_codec::json_str(key))
   let held = notices.snapshot_through(key,pending.notices_upto,after~)
   let notes = if read { held } else { [] }
   let owes = owes_through(notes)
   let rows = kept_rows(notes)
   let writes = pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 || (read && turn_asks(db,key,turn)?)
-  let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
+  let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[LeftToTake],sql_db::SqlError] {
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
     let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
     for item in pending.deliveries {
@@ -598,7 +598,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
       station_store::mark_left_files_told(t, key, at)?
     }
     notices.stop_row_with(t, key)
-    if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
+    if pending.deliveries.length() > 0 { Ok(Some(left_to_take(t, key)?)) } else { Ok(None) }
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
   job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db),notices.runs_through(key,pending.notices_upto,after~),turn,at)?

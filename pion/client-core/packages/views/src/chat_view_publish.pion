@@ -328,22 +328,11 @@ pub fn PublishProjectStepper::new(
     }
   }
   let read_cursor = match thread_rec { Some(tr) => match tr.read { Some(r) => r; None => 0 }; None => 0 }
-  let waiting_seqs : Map[Int, Bool] = Map::new()
-  let mut waiting_count = 0
-  for a in chat_agents_raw {
-    let waiting = j_opt_int(a.as_json(), "pending").unwrap_or(0)
-    if waiting > waiting_count { waiting_count = waiting }
-  }
-  let mut pos = raw_entries.length()
-  while waiting_count > 0 && pos > 0 {
-    pos -= 1
-    let (seq, raw) = raw_entries[pos]
-    if j_str(raw, "kind") != "message" || j_str(raw, "authorKind") != "person" || entry_deletes.get(seq).is_some() { continue }
-    match base_codec::json_get(raw, "letter") { Some(base_codec::Json::Obj(_)) => continue; _ => () }
-    match edit_overlays.get(seq) { Some(ov) if ov.deleted => continue; _ => () }
-    waiting_seqs.set(seq, true)
-    waiting_count -= 1
-  }
+  let waiting_seqs = messages_waiting(chat_agents_raw, thread, raw_entries, fn(seq : Int, raw : base_codec::Json) -> Bool {
+    if j_str(raw, "kind") != "message" || j_str(raw, "authorKind") != "person" || entry_deletes.get(seq).is_some() { return false }
+    if base_codec::json_get(raw, "letter") is Some(base_codec::Json::Obj(_)) { return false }
+    match edit_overlays.get(seq) { Some(ov) => !ov.deleted; None => true }
+  })
   let eff_archived_bool = match chat_row_ov.archive_override {
     Some(ab) => ab
     None => archived_row || json_is_archived(chat_doc) || match thread_rec {
@@ -494,7 +483,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
     None => delivered
   }
   let created_at = fields.at
-  let waiting = fields.waiting || self.waiting_seqs.contains(n)
+  let waiting = fields.waiting || (author_kind == "person" && self.waiting_seqs.contains(n))
   let raw_atts = match fields.attachments { base_codec::Json::Arr(xs) => xs; _ => [] }
   let local_agent = author_kind == "agent" && sent.is_none() && fields.card.is_none() &&
   raw_atts.length() == 0 && !self.entry_edits.contains(n) && !self.edit_overlays.contains(n)
