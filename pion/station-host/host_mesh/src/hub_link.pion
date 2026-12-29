@@ -74,8 +74,8 @@ struct HubRuntime {
   mut reconfigure_by : Int64
   mut retry : Int64
   mut backoff : Int64
-  // More messages came than may wait (`hub_waiting.pion`): the link is opened again once those that wait are handed on.
-  mut replay_due : Bool
+  // More messages came than may wait (`hub_waiting.pion`): the link is opened again by then, 0 while none did.
+  mut replay_by : Int64
   // When the hub welcomed this connection, 0 while it has not.
   mut welcomed_at : Int64
   mut outbox : Array[HubOut]
@@ -137,7 +137,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
   HubRuntime::{
     fs, data, config_path: path, env_url, env_mode, wake_handle_file, wake_handle_env, sbx_workspace, sbx_sandbox, on_sleep, sleep_committed: false, dscp, dscp_refused, settings: None, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
     cursor_path: "", cursor_station_id: "", hello_sent_seq: 0L, machine: station_mesh::HubLinkMachine::new(cursor), key: None, token: None, handle: None, drop_warn_at: -1L, drop_suppressed: 0, opening: 0L, stale_open: false,
-    reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L, replay_due: false, welcomed_at: 0L,
+    reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L, replay_by: 0L, welcomed_at: 0L,
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,

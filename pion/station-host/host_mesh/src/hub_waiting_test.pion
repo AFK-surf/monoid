@@ -284,3 +284,32 @@ test "a message of a station let go of while it waited is refused" (w : World) {
   debug_assert(hw_taken(mail).length() == 0 && p.hub_inbound_load().waiting == 0, "given to no handler")
   debug_assert(p.hub.machine.inbox.acked == (MAX_EXCHANGES + 1).to_int64(), "refused for good, and acknowledged")
 }
+
+test "messages past what may wait come again though others keep coming, or one that waits is never handed on" (w : World) {
+  station_sys::set_world(w)
+  let most = MAX_EXCHANGES + HUB_WAITING_MOST
+  for stuck in [false, true] {
+    let (p, _, mail) = hw_mail_plane("/hub-wait-mail-late")
+    if stuck {
+      for i in 0..<PEER_QUEUED_MOST {
+        let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+        debug_assert(dispatch_peer_request(p.net.sinks, "connect.event", move req) is DispatchPeer::Queued, "fill queue")
+      }
+    }
+    // The first waits for good where `stuck`; the last is past what may wait.
+    if stuck { hw_event(p, 1, 10L) } else { hw_message(p, 1, 10L) }
+    let last = if stuck { most + 2 } else { most + 1 }
+    for seq in 2..=last { hw_message(p, seq, 10L) }
+    let mut next = last + 1
+    let mut now = 10L
+    while p.hub.handle.is_some() && now < 10L * HANDLE_MS {
+      now += HANDLE_MS / 40L
+      let batch = hw_taken(mail)
+      hw_answer(p, batch)
+      if !stuck { for _ in batch { hw_message(p, next, now); next += 1 } }
+      p.hub_peer_tick(now, 1L)
+    }
+    debug_assert(p.hub.handle.is_none(), "opened again, stuck: " + stuck.to_string())
+    debug_assert(now >= HANDLE_MS && now <= 2L * HANDLE_MS, "those that wait are given time first, got " + now.to_string())
+  }
+}

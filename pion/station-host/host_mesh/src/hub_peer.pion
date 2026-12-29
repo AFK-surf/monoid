@@ -367,7 +367,7 @@ fn Plane::hub_peer_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
 
 fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -> Unit {
   let h = self.hub
-  h.replay_due = false
+  h.replay_by = 0L
   for id in h.asks.keys() {
     let ask = match h.asks.get(id) { Some(a) => a; None => continue }
     let _ = h.asks.remove(id)

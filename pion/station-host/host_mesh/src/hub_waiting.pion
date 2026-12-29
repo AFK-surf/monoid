@@ -8,12 +8,15 @@ import "station_mesh"
 // with no handler (`retry_at` set, `waiting` their bytes), so what is dropped, joined or counted there is so for them too.
 
 // The most messages, and bytes of them, that wait. Past either the hub sends the rest again on a new link: opened at once
-// for a connector event, which must not be passed by a later one, else once those that wait are handed on.
+// for a connector event, else once those that wait are handed on, or after `HUB_REPLAY_MS` if some still wait: others may
+// keep coming, and a service may stay full.
 let HUB_WAITING_MOST : Int = 1024
 
 let HUB_WAITING_BYTES : Int = 16777216
 
-// How long after a handler said it had no room a message is handed on again.
+let HUB_REPLAY_MS : Int64 = HANDLE_MS
+
+// How long after a handler said it had no room a message is handed on again. Later ones pass it meanwhile.
 let HUB_NO_ROOM_MS : Int64 = 1000L
 
 struct HubInboundLoad {
@@ -75,7 +78,8 @@ fn Plane::hub_peer_wait(self : Plane, work : HubPeerWork, now : Int64, secs : In
   if load.waiting >= HUB_WAITING_MOST || load.bytes + size > HUB_WAITING_BYTES {
     // Never acknowledged nor known as handled: the hub sends it again from the durable cursor.
     self.hub_peer_transient(work, "too many Hub messages wait", secs)
-    if work.is_event() { self.hub_disconnect(now, secs, "too many Hub connector events wait") } else { self.hub.replay_due = true }
+    if work.is_event() { self.hub_disconnect(now, secs, "too many Hub connector events wait") }
+    else if self.hub.replay_by == 0L { self.hub.replay_by = now + HUB_REPLAY_MS }
     return
   }
   work.waiting = size
@@ -92,10 +96,11 @@ fn Plane::hub_peer_no_room(self : Plane, work : HubPeerWork, why : String, now :
 // Hands on what waits, the oldest first, while there is room. The plane's round after each answer comes here.
 fn Plane::hub_waiting_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   let load = self.hub_inbound_load()
-  if load.waiting == 0 {
-    if self.hub.replay_due { self.hub_disconnect(now, secs, "more Hub messages came than could wait") }
+  if self.hub.replay_by != 0L && (load.waiting == 0 || now >= self.hub.replay_by) {
+    self.hub_disconnect(now, secs, "more Hub messages came than could wait")
     return
   }
+  if load.waiting == 0 { return }
   let mut room = MAX_EXCHANGES - load.running
   let known : Map[String, Int] = Map::new()
   let full : Map[Int, Bool] = Map::new()
