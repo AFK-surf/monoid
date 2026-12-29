@@ -1135,7 +1135,7 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
           Some(h) => match h[7] {
             base_codec::Json::Str(old_raw) =>
             match base_codec::json_parse(old_raw) {
-              base_codec::JsonParseResult::Ok(old) if base_codec::json_stringify(old) == old_raw =>
+              base_codec::JsonParseResult::Ok(old) if base_codec::json_matches_canonical(old, old_raw) =>
               match (session_owner_from_json(old), session_owner_from_json(row_summaries[j])) {
                 (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1
                 _ => false

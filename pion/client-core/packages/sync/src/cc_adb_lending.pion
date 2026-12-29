@@ -55,7 +55,7 @@ fn ClientCore::adb_manual_share(self : ClientCore, st : String, params : base_co
   // (the same station offered anew: its time and its tunnels go on; another: both begin anew)
   let (until, tunnels) = match self.adb.manual_offer {
     Some(offer) if offer.station == st && self.adb_offer_valid(offer) => {
-      if base_codec::json_stringify(offer.ports) == base_codec::json_stringify(ports) { return Ok(()) }
+      if base_codec::json_stringify_equal(offer.ports, ports) { return Ok(()) }
       (offer.until, Some(offer.tunnels))
     }
     _ => (self.rt.now() + minutes.to_int64() * 60000L, None)
@@ -133,7 +133,6 @@ fn ClientCore::adb_reconcile_lends(self : ClientCore, wanted : Array[String]) ->
     }
   }
   if ports is Some(p) {
-    let shape = base_codec::json_stringify(p)
     for st in wanted {
       match self.adb.manual_offer {
         Some(o) if o.station == st => continue
@@ -141,7 +140,7 @@ fn ClientCore::adb_reconcile_lends(self : ClientCore, wanted : Array[String]) ->
       }
       // (its ports changed: offered anew, its tunnels kept, `#share` of the same station)
       let tunnels = match self.adb.grant_offers.get(st) {
-        Some(o) if base_codec::json_stringify(o.ports) == shape => continue
+        Some(o) if base_codec::json_stringify_equal(o.ports, p) => continue
         Some(o) => Some(o.tunnels)
         None => None
       }
