@@ -534,8 +534,7 @@ fn live_publish(
   on_oversized : (String) -> Unit = fn(_) {}, published_partial : Option[(Int64) -> Unit] = None,
   on_cold_unreadable : (String) -> Unit = fn(_) {},
   allow_inv_yield : Bool = true,
-  open_plan : Option[() -> Result[LiveInit,String]] = None,
-  on_step_progress : () -> Unit = fn() {},
+  open_plan : Option[() -> Result[LiveInit,String]] = None, on_step_progress : () -> Unit = fn() {}, on_retry : (String, Int, Int64) -> Unit = fn(_, _, _) {},
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -560,7 +559,7 @@ fn live_publish(
   let mut z_defer_once = false
   // (each pass but the last sends something, or is the one that publishes the chats alone)
   while true {
-    pass += 1
+    pass += 1; let pass_t0 = now_mono_ms()
     if let Some(ss) = step_stats { ss.remaining_known = false; ss.remaining_chunks = 0; ss.remaining_bytes = 0L }
     // Phase 1A: unlocked remote open (fence.read + C1 GET), then short pure-local lock verification.
     let t_plan0 = clock_monotonic_us() / 1000L
@@ -582,7 +581,7 @@ fn live_publish(
         if let Some(ss) = step_stats { ss.commit_retries += 1 }
         retries += 1
         if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
-        pass -= 1
+        on_retry("plan_retry", retries, now_mono_ms() - pass_t0); pass -= 1
         None
       }
       Planned(plan) => {
@@ -632,7 +631,7 @@ fn live_publish(
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
                 retries += 1
                 if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
-                pass -= 1
+                on_retry("legacy_retry", retries, now_mono_ms() - pass_t0); pass -= 1
                 continue
               }
               Err(e) => {
@@ -651,7 +650,7 @@ fn live_publish(
             Err(e) if e == LIVE_PRECHECK_RETRY => {
               note_commit(); retries += 1
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
-              pass -= 1; continue
+              on_retry("precheck_retry", retries, now_mono_ms() - pass_t0); pass -= 1; continue
             }
             Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
           }
@@ -663,7 +662,7 @@ fn live_publish(
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
-              pass -= 1
+              on_retry("upload_retry", retries, now_mono_ms() - pass_t0); pass -= 1
               continue
             }
             Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
@@ -704,15 +703,15 @@ fn live_publish(
           }
           match ok_outcome {
             Committed(d) => {
-              if let Some(ss) = step_stats { ss.commit_count += 1 }
+              if let Some(ss) = step_stats { ss.commit_count += 1 }; cloud_archive_note_live_commit()
               retries = 0; z_defer_once = false
               carry.clear()
               if let Some(rl) = retained_logs { rl.clear() }
               if let Err(e) = del_res { return Err(live_clear_step_on_err(verified_packs, e)) }
               Some(d)
             }
-            Stepped => {
-              if let Some(ss) = step_stats { ss.commit_count += 1 }
+            Stepped(committed) => {
+              if let Some(ss) = step_stats { ss.commit_count += 1 }; if committed { cloud_archive_note_live_commit() }
               retries = 0; z_defer_once = false
               let retained_complete = match retained_logs {
                 Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
@@ -733,7 +732,7 @@ fn live_publish(
               let is_z_defer = !z_defer_once && retries == LIVE_MAX_COMMIT_RETRIES && match ok_outcome { Retry(false) => true; _ => false } && carry.verify_paths.length() > vp_before
               if is_z_defer { z_defer_once = true; carry.swept = true } else { retries += 1 }
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
-              pass -= 1
+              on_retry(if is_z_defer { "z_defer" } else if pre_allow && pre_swept { "pre_swept" } else if pre_allow && pre_mod { "pre_mod" } else { "lock_retry" }, retries, now_mono_ms() - pass_t0); pass -= 1
               None
             }
           }

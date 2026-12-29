@@ -137,7 +137,7 @@ test "s3_wave10j10: Stepped non-partial head runs post-head bookkeeping unlocked
       post_commit_out=Some(post_commit),
     )
   }, op="w10j10_step_old"))
-  match out { Stepped => (); _ => panic("expected Stepped") }
+  match out { Stepped(_) => (); _ => panic("expected Stepped") }
   debug_assert(d_landed == 0 && d_released == 0 && proven.length() == 0, "post-head deferred until unlock")
   debug_assert(carry.cas.length() == cas_before, "carry.cas untouched inside lock")
   for f in post_commit { f() }
@@ -200,7 +200,7 @@ test "s3_wave10j10: Stepped files_left runs unlocked and performs full carry.cle
       post_commit_out=Some(post_commit),
     )
   }, op="w10j10_files_left"))
-  match out { Stepped => (); _ => panic("expected Stepped") }
+  match out { Stepped(_) => (); _ => panic("expected Stepped") }
   debug_assert(carry.cas.length() >= 1 && carry.logs.length() >= 1 && carry.verify_paths.length() >= 1, "carry intact before deferred run")
   for f in post_commit { f() }
   debug_assert(proven.length() > 0 && vp2.step.pin != "", "proven and vp.step populated")

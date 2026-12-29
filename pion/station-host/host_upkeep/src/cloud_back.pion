@@ -70,7 +70,7 @@ pub fn cloud_attachment_ask(key : String, name : String, cancel : host_runtime::
     wake
   })
   match wake {
-    Some(c) => if taken { let _ = c.send(true) } else { return Err("the cloud archive is busy: try again") }
+    Some(c) => if taken { let _ = c.try_send(true) } else { return Err("the cloud archive is busy: try again") }
     None => return Err("this conversation is in its cloud archive, which this station does not read now")
   }
   while true {
@@ -100,7 +100,7 @@ fn cloud_archive_kick(now : Int64) -> Unit {
     wake
   })
   match wake {
-    Some(c) => { let _ = c.send(true) }
+    Some(c) => { let _ = c.try_send(true) }
     None => ()
   }
 }
@@ -164,7 +164,7 @@ pub fn cloud_back_ask(threads : Array[Int64], sessions : Array[String], whole : 
     wake
   })
   match wake {
-    Some(c) => if taken { let _ = c.send(true) } else { return Err("the cloud archive is busy: try again") }
+    Some(c) => if taken { let _ = c.try_send(true) } else { return Err("the cloud archive is busy: try again") }
     None => return Err("this conversation is in its cloud archive, which this station does not read now")
   }
   while true {
@@ -441,20 +441,20 @@ fn run_cloud_back_on(
   // This first compaction pass also checks for deletions left across a restart.
   wake_manual_compaction()
   let mut startup = true
+  let boot_mono_ms = clock_monotonic_us() / 1000L; let last_probe_ms = [-1L]; let last_kick_ts = [-1L]
   while !host_runtime::cancelled(stop) {
     if drain_cloud_asks(w, stop, data, origin, archive) { continue }
     if run_manual_compaction(w, archive, startup) { startup = false; continue }
-    let kick_now = CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) {
-      let kick_now = if kicks.length() > 0 { Some(kicks[0]) } else { None }
-      kicks.clear()
-      kick_now
-    })
+    let kick_now = match CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) { if kicks.length() > 0 { Some(kicks[0]) } else { None } }) {
+      Some(kts) if cloud_archive_can_pop_kick(data, boot_mono_ms, clock_monotonic_us() / 1000L, clock_now_ms(w), kts, last_probe_ms, last_kick_ts, fn() { (archive.cfg.disk_low)() }, fn() { cloud_archive_has_writable_live_target(w, data) }) => CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) { let k = if kicks.length() > 0 { Some(kicks[0]) } else { None }; kicks.clear(); k })
+      _ => None
+    }
     match kick_now {
-      Some(now) => {
+      Some(_) => {
         match archive.open_store() {
           Ok(db) => {
             // (round after round while each moves something, this thread's asks answered between them)
-            match archive.during("upkeep", fn() { archive.drain(db, now, fn() -> Unit { let _ = drain_cloud_asks(w, stop, data, origin, archive) },
+            match archive.during("upkeep", fn() { archive.drain(db, clock_now_ms(w), fn() -> Unit { let _ = drain_cloud_asks(w, stop, data, origin, archive) },
               on_round=fn(_) { note_cloud_round(w, data, clock_now_ms(w)) }) }) {
               Ok(_) => ()
               Err(_) if host_runtime::cancelled(stop) => ()

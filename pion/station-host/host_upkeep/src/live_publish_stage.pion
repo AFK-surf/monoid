@@ -460,7 +460,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
 
 enum LiveCommitOutcome {
   Committed(LivePass)
-  Stepped
+  Stepped(Bool)
   Retry(Bool)
   RetryKeepPacks
 }
@@ -551,7 +551,7 @@ fn live_commit_pass(
         }
       }
       if let Some(vp) = verified_packs { vp.step.clear() }
-      return Ok(Stepped)
+      return Ok(Stepped(false))
     }
     let now_ms = cat.client.catalog_time()
     let adopted_new : Map[String, Bool] = Map::new()
@@ -651,7 +651,7 @@ fn live_commit_pass(
         }
         let sweep_skip = obj_swept || cat.replayed
         live_run_or_defer(post_commit_out, fn() { live_post_head_finish(did_pub, verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, sweep_skip, plan, inv, cat, contended, obj_swept, true, tf, stager, proven, on_landed, on_released, true, carry, 1, now_mono_ms) })
-        return Ok(Stepped)
+        return Ok(Stepped(did_pub))
       }
       _ => ()
     }
@@ -769,7 +769,7 @@ fn live_commit_pass(
     cat.unpublished = None
     let sweep_skip = obj_swept || cat.replayed; let keep_step = stager.files_left || plan.partial || stager.stepped
     live_run_or_defer(post_commit_out, fn() { live_post_head_finish(true, verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, sweep_skip, plan, inv, cat, contended, obj_swept, keep_step, tf, stager, proven, on_landed, on_released, keep_step || wire_partial, carry, if stager.files_left { 2 } else { 0 }, now_mono_ms) })
-    if stager.files_left { return Ok(Stepped) }
+    if stager.files_left { return Ok(Stepped(true)) }
     Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial }))
   }()
   if !head_started { live_cs_settle_exit(commit_stats, seg_kind, t_enter, t_seg, sweep_acc) }
