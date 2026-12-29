@@ -37,6 +37,8 @@ export const PROVISION_KEY_PREFIX = "sfpk_";
 const PROVISION_KEYS_MAX = 20;
 /** How often using a key is noted (`last_used_at`): a console enrolling many machines writes the row once a while. */
 const PROVISION_USED_EVERY_S = 300;
+/** Max emails per `IN (...)` batch, keeping `workspace` + batch + `LIMITS.pushPerUser` within DO SQLite's 100-bind cap. */
+const IN_BATCH = 96;
 /** A key's columns as ProvisionKeyView names them. */
 const PROVISION_COLUMNS = "k.id, k.workspace, k.name, k.prefix, k.created_by, k.created_at, k.expires_at, k.last_used_at, k.revoked_at";
 
@@ -867,13 +869,32 @@ export class DirectoryStations {
     if (dueGen !== undefined && this.#db.stationScheduleEpoch(station, dueGen) === null) return null;
     const registration = pushRegistration;
     const devices: Record<string, PushRegistration[]> = {};
-    if (emails.length > 0) this.#db.lowerEmails();
-    for (const email of new Set(emails.map((e) => e.toLowerCase()))) {
-      devices[email] = this.#db.rows(
-        `SELECT ${PUSH_COLUMNS} FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
-         WHERE u.email_lower = ? ORDER BY p.id DESC LIMIT ?`,
-        workspace, email, LIMITS.pushPerUser,
-      ).map(registration);
+    const loadByEmails = (targets: string[], out: Record<string, PushRegistration[]>, extraWhere = ""): void => {
+      for (const email of targets) out[email] = [];
+      for (let i = 0; i < targets.length; i += IN_BATCH) {
+        const batch = targets.slice(i, i + IN_BATCH);
+        const marks = batch.map(() => "?").join(", ");
+        for (const r of this.#db.rows(
+          `SELECT ${PUSH_RESULT_COLUMNS}, email_lower
+           FROM (
+             SELECT ${PUSH_COLUMNS}, u.email_lower AS email_lower,
+                    ROW_NUMBER() OVER (PARTITION BY u.email_lower ORDER BY p.id DESC) AS rn
+             FROM users u
+             CROSS JOIN members m ON m.sub = u.sub AND m.workspace = ?
+             CROSS JOIN push p ON p.sub = u.sub
+             WHERE u.email_lower IN (${marks})${extraWhere}
+           )
+           WHERE rn <= ?
+           ORDER BY email_lower, rn`,
+          workspace, ...batch, LIMITS.pushPerUser,
+        )) {
+          out[r.email_lower as string]!.push(registration(r));
+        }
+      }
+    };
+    if (emails.length > 0) {
+      this.#db.lowerEmails();
+      loadByEmails([...new Set(emails.map((e) => e.toLowerCase()))], devices);
     }
     const managers = includeManagers
       ? this.#db.rows(
@@ -923,14 +944,10 @@ export class DirectoryStations {
     const isSuperseded = (d: PushRegistration) => !!d.sub && appProduct(d) === STILLFAIL.id && movedKeys.has(`${d.kind} ${d.sub}`);
     const normalDevices: Record<string, PushRegistration[]> = {};
     if (movedKeys.size > 0) {
-      for (const [email, list] of Object.entries(devices)) {
-        if (!list.some(isSuperseded)) continue;
-        normalDevices[email] = this.#db.rows(
-          `SELECT ${PUSH_COLUMNS} FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
-           WHERE u.email_lower = ? AND ${SQL_NOT_SUPERSEDED} ORDER BY p.id DESC LIMIT ?`,
-          workspace, email, LIMITS.pushPerUser,
-        ).map(registration);
-      }
+      const supersededEmails = Object.entries(devices)
+        .filter(([, list]) => list.some(isSuperseded))
+        .map(([email]) => email);
+      loadByEmails(supersededEmails, normalDevices, ` AND ${SQL_NOT_SUPERSEDED}`);
     }
     const normalManagers = managers && movedKeys.size > 0 && managers.some(isSuperseded)
       ? this.#db.rows(
@@ -1045,6 +1062,7 @@ export function provisionKeyNote(made: { id: string; prefix: string; name: strin
 
 /** The columns of `push` a registration is made of (`pushRegistration`), as `p`. */
 export const PUSH_COLUMNS = "p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app, p.sub, p.sid, p.product";
+const PUSH_RESULT_COLUMNS = PUSH_COLUMNS.replace(/\bp\./g, "");
 
 /** Active (unrevoked, unexpired) provisioning keys for a workspace, newest first. */
 export function activeProvisionKeys(db: DirectoryDb, workspace: string): ProvisionKeyView[] {
