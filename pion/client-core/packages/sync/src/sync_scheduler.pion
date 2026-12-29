@@ -253,6 +253,113 @@ fn SyncScheduler::notify_resource_confirmed(
   }
 }
 
+struct ReadLinkMark {
+  mut link_uid : Int
+  mut admitted : Int64
+  mut account : Int64
+}
+
+fn ReadLinkMark::new() -> ReadLinkMark { ReadLinkMark::{ link_uid: 0, admitted: 0L, account: 0L } }
+
+fn ReadLinkMark::capture(self : ReadLinkMark, sched : SyncScheduler) -> Unit {
+  let (suid, sadm) = sched.serving_link_identity()
+  self.link_uid = suid
+  self.admitted = sadm
+  self.account = sched.current_account_epoch()
+}
+
+fn SyncScheduler::commit_mark_err(self : SyncScheduler, enqueue_epoch : Int64, enqueue_cred_epoch : Int64, mark : ReadLinkMark) -> Option[String] {
+  self.commit_epoch_err(enqueue_epoch, enqueue_cred_epoch, mark.link_uid, mark.admitted, mark.account)
+}
+
+fn SyncScheduler::notify_mark_confirmed(self : SyncScheduler, resource : String, cap_gen : Int64, mark : ReadLinkMark) -> Unit {
+  self.notify_resource_confirmed(resource, cap_gen, mark.link_uid, mark.admitted, mark.account)
+}
+
+fn SyncScheduler::run_guarded_k[I, T](
+  self : SyncScheduler,
+  key : String,
+  enqueue_epoch : Int64,
+  do_io : (Option[(AuthGenTracker, WorkspaceCapability)], (effect::Exit[I]) -> Unit) -> Unit,
+  apply : (Int64, I) -> Result[T, String],
+  done : (effect::Exit[T]) -> Unit,
+  on_exhausted : () -> Unit = fn() -> Unit {},
+) -> Unit {
+  match self.auth {
+    Some(tracker) =>
+    guarded_read_k(
+      tracker, self.workspace,
+      fn(cap : WorkspaceCapability, io_done : (effect::Exit[I]) -> Unit) -> Unit { do_io(Some((tracker, cap)), io_done) },
+      fn(cap : WorkspaceCapability, raw : I) -> Result[T, String] { apply(cap.auth_gen.to_int64(), raw) },
+      done,
+      on_exhausted_stale=Some(fn() -> Unit {
+        on_exhausted()
+        if self.transport_epoch == enqueue_epoch { self.pending_refresh.set(key, true) }
+      }),
+    )
+    None =>
+    do_io(None, fn(ex : effect::Exit[I]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+        effect::Exit::Succeeded(raw) => match apply(self.current_auth_gen(), raw) {
+          Ok(v) => done(effect::Exit::Succeeded(v))
+          Err(msg) => done(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+        }
+      }
+    })
+  }
+}
+
+fn SyncScheduler::run_guarded_async_k[I, T](
+  self : SyncScheduler,
+  key : String,
+  enqueue_epoch : Int64,
+  do_io : (Option[(AuthGenTracker, WorkspaceCapability)], (effect::Exit[I]) -> Unit) -> Unit,
+  apply_async : (Int64, I) -> Unit,
+  done : (effect::Exit[T]) -> Unit,
+) -> Unit {
+  self.run_guarded_k(
+    key, enqueue_epoch, do_io,
+    fn(cap_gen : Int64, raw : I) -> Result[(Int64, I), String] { Ok((cap_gen, raw)) },
+    fn(ex : effect::Exit[(Int64, I)]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(pair) => apply_async(pair.0, pair.1)
+        effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+        effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+      }
+    },
+  )
+}
+
+fn SyncScheduler::take_auth_stale_retry[T](self : SyncScheduler, key : String, enqueue_epoch : Int64, ex : effect::Exit[T]) -> Bool {
+  let retry = match ex {
+    effect::Exit::Failed(effect::EffectError::Custom("auth_stale")) =>
+    self.pending_refresh.get(key).is_some() && self.transport_epoch == enqueue_epoch
+    _ => false
+  }
+  self.pending_refresh.remove(key)
+  retry
+}
+
+fn SyncScheduler::apply_thread_entries_reply(
+  self : SyncScheduler, key : String, order_label : String, thread : Int, cut : Int64,
+  enqueue_epoch : Int64, enqueue_cred_epoch : Int64, mark : ReadLinkMark, cap_gen : Int64, j : base_codec::Json,
+) -> Result[Int, String] {
+  if let Some(msg) = self.commit_mark_err(enqueue_epoch, enqueue_cred_epoch, mark) { return Err(msg) }
+  if !is_valid_thread_entries_payload(j, thread) { return Err("malformed_thread_entries") }
+  match self.events.apply_thread_entries(thread, j, cut=cut) {
+    sql::SqlResult::Err(e) => Err(e.to_string())
+    sql::SqlResult::Ok(n) => {
+      self.pending_refresh.remove(key)
+      self.completed_order.push(order_label)
+      // Confirm ONLY `chat:<station>/<thread>` — NEVER confirms `chatJobs:<station>/<thread>`!
+      self.notify_mark_confirmed("chat:" + self.station + "/" + thread.to_string(), cap_gen, mark)
+      Ok(n)
+    }
+  }
+}
+
 pub fn SyncScheduler::transport_epoch(self : SyncScheduler) -> Int64 {
   self.transport_epoch
 }
@@ -684,9 +791,7 @@ pub fn SyncScheduler::fetch_marks_k(
           on_attempt_done(ex)
           return
         }
-        let start_link_uid_box : Array[Int] = [0]
-        let start_admitted_box : Array[Int64] = [0L]
-        let start_acct_box : Array[Int64] = [0L]
+        let mark = ReadLinkMark::new()
         // (the `shared_mark` guard a `304`'s replay is exactly what is kept at: `marks_replay`)
         let marks_epoch : Array[Option[Int]] = [None]
         let replay_guard_box : Array[Option[SharedMarkGuard]] = [None]
@@ -697,10 +802,7 @@ pub fn SyncScheduler::fetch_marks_k(
             fk(ex)
             return
           }
-          let (suid, sadm) = self.serving_link_identity()
-          start_link_uid_box[0] = suid
-          start_admitted_box[0] = sadm
-          start_acct_box[0] = self.current_account_epoch()
+          mark.capture(self)
           self.events.marks_reads.remove(ticket[0])
           self.events.next_marks_read += 1L
           ticket[0] = self.events.next_marks_read
@@ -799,7 +901,7 @@ pub fn SyncScheduler::fetch_marks_k(
         }
         let fail = fn(msg : String) -> Unit { on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom(msg))) }
         let apply_reply = fn(cap_gen : Int64, j : base_codec::Json) -> Unit {
-          if let Some(msg) = self.commit_epoch_err(enqueue_epoch, enqueue_cred_epoch, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
+          if let Some(msg) = self.commit_mark_err(enqueue_epoch, enqueue_cred_epoch, mark) {
             return fail(msg)
           }
           if !self.shared_fence_compatible(fence[0]) {
@@ -820,7 +922,7 @@ pub fn SyncScheduler::fetch_marks_k(
             sql::SqlResult::Err(e) => fail(e.to_string())
             sql::SqlResult::Ok(affected) => {
               if is_whole && staged && handoff.length() == 0 && !self.events.shared_refetch {
-                self.notify_resource_confirmed("chats:" + self.station, self.current_auth_gen(), start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
+                self.notify_mark_confirmed("chats:" + self.station, self.current_auth_gen(), mark)
               }
               self.completed_order.push("marks")
               if handoff.length() == 0 { self.pending_refresh.remove(key); return on_attempt_done(effect::Exit::Succeeded(affected)) }
@@ -829,7 +931,7 @@ pub fn SyncScheduler::fetch_marks_k(
               ev.shared_list_read_gen = slice_read_gen; ev.shared_list_read = true
               self.start_shared_slice(SharedDeltaSlice::{
                 rows: h.rows, raw_rows: h.raw_rows, gone: h.gone, viewer: h.viewer, key, cap_gen, epoch: enqueue_epoch, cred: enqueue_cred_epoch,
-                link: start_link_uid_box[0], admitted: start_admitted_box[0], account: start_acct_box[0], fence: fence[0], source_fence: h.source_fence,
+                link: mark.link_uid, admitted: mark.admitted, account: mark.account, fence: fence[0], source_fence: h.source_fence,
                 read_gen: slice_read_gen, dirty: h.dirty, tag: h.tag, wm: h.wm, archive: h.archive, losses: ev.db.soon_rollback_count(),
                 touched: Map::new(), affected: [], count: 0, replayed: false, listing: h.listing, marks_handoff: true, yield_before_first: true,
                 done: fn(ex : effect::Exit[Int]) -> Unit {
@@ -849,57 +951,24 @@ pub fn SyncScheduler::fetch_marks_k(
             }
           }
         }
-        match self.auth {
-          Some(tracker) => {
-            guarded_read_k(
-              tracker,
-              self.workspace,
-              fn(_cap : WorkspaceCapability, io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                do_fetch_io(io_done)
-              },
-              fn(cap : WorkspaceCapability, j : base_codec::Json) -> Result[(Int64, base_codec::Json), String] { Ok((cap.auth_gen.to_int64(), j)) },
-              fn(ex : effect::Exit[(Int64, base_codec::Json)]) -> Unit {
-                match ex {
-                  effect::Exit::Succeeded(pair) => apply_reply(pair.0, pair.1)
-                  effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
-                }
-              },
-              on_exhausted_stale=Some(fn() -> Unit {
-                if self.transport_epoch == enqueue_epoch {
-                  self.pending_refresh.set(key, true)
-                }
-              }),
-            )
-          }
-          None =>
-          do_fetch_io(fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-            match ex {
-              effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
-              effect::Exit::Succeeded(j) => apply_reply(self.current_auth_gen(), j)
-            }
-          })
-        }
+        self.run_guarded_async_k(
+          key,
+          enqueue_epoch,
+          fn(_guard : Option[(AuthGenTracker, WorkspaceCapability)], io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+            do_fetch_io(io_done)
+          },
+          apply_reply,
+          on_attempt_done,
+        )
       }
       cred_attempt(run_attempt, initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })
     },
     fn(ex : effect::Exit[Array[String]]) -> Unit {
-      match ex {
-        effect::Exit::Failed(effect::EffectError::Custom("auth_stale")) => {
-          if self.pending_refresh.get(key).is_some() && self.transport_epoch == enqueue_epoch {
-            self.pending_refresh.remove(key)
-            self.fetch_marks_k(priority, k, sessions=sessions, threads=threads, allow_cred_retry=allow_cred_retry)
-            return
-          }
-          self.pending_refresh.remove(key)
-          k(ex)
-        }
-        other => {
-          self.pending_refresh.remove(key)
-          k(other)
-        }
+      if self.take_auth_stale_retry(key, enqueue_epoch, ex) {
+        self.fetch_marks_k(priority, k, sessions=sessions, threads=threads, allow_cred_retry=allow_cred_retry)
+        return
       }
+      k(ex)
     },
   )
 }
@@ -941,9 +1010,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           on_attempt_done(ex)
           return
         }
-        let start_link_uid_box : Array[Int] = [0]
-        let start_admitted_box : Array[Int64] = [0L]
-        let start_acct_box : Array[Int64] = [0L]
+        let mark = ReadLinkMark::new()
         let archive_epoch : Array[Option[Int]] = [None]
         let is_delta_reply : Array[Bool] = [false]
         let delta_raw_box : Array[Option[(String, Array[RawSharedRow])]] = [None]
@@ -984,10 +1051,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
             fk(ex)
             return
           }
-          let (suid, sadm) = self.serving_link_identity()
-          start_link_uid_box[0] = suid
-          start_admitted_box[0] = sadm
-          start_acct_box[0] = self.current_account_epoch()
+          mark.capture(self)
           fence[0] = self.shared_read_fence()
           self.events.cancel_shared_slice()
           // The fresh response supersedes any staged answer and events told before this request began.
@@ -1304,7 +1368,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           }
         }
         let apply_json = fn(cap_gen : Int64, j : base_codec::Json) -> Result[Int, String] {
-          if let Some(msg) = self.commit_epoch_err(enqueue_epoch, enqueue_cred_epoch, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0]) {
+          if let Some(msg) = self.commit_mark_err(enqueue_epoch, enqueue_cred_epoch, mark) {
             return Err(msg)
           }
           if !self.shared_fence_compatible(fence[0]) {
@@ -1323,7 +1387,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                 self.pending_refresh.remove(key)
                 self.completed_order.push("snapshot")
                 if !self.events.has_staged_shared() {
-                  self.notify_resource_confirmed("chats:" + self.station, cap_gen, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
+                  self.notify_mark_confirmed("chats:" + self.station, cap_gen, mark)
                 }
                 Ok(n)
               }
@@ -1339,7 +1403,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                 self.completed_order.push("snapshot")
                 // Confirm ONLY `chats:<station>` — NEVER confirms `chatJobs:<station>/<thread>`!
                 if self.events.staged_shared.is_none() {
-                  self.notify_resource_confirmed("chats:" + self.station, cap_gen, start_link_uid_box[0], start_admitted_box[0], start_acct_box[0])
+                  self.notify_mark_confirmed("chats:" + self.station, cap_gen, mark)
                 }
                 Ok(n)
               }
@@ -1366,8 +1430,8 @@ pub fn SyncScheduler::fetch_snapshot_k(
               let cover = self.events.shared_read_cover(start_shared_dirty_box[0], heard_box[0])
               self.start_shared_slice(SharedDeltaSlice::{
                 rows, raw_rows: delta_raw_box[0], gone, viewer, key, cap_gen,
-                epoch: enqueue_epoch, cred: enqueue_cred_epoch, link: start_link_uid_box[0],
-                admitted: start_admitted_box[0], account: start_acct_box[0], fence: fence[0], source_fence: fence[0],
+                epoch: enqueue_epoch, cred: enqueue_cred_epoch, link: mark.link_uid,
+                admitted: mark.admitted, account: mark.account, fence: fence[0], source_fence: fence[0],
                 read_gen: read_gen[0], dirty: self.events.woke.shared_dirty_gen, tag: if cover.keep_tag { shared_tag_box[0] } else { None },
                 wm: cover.wm,
                 archive: archive_epoch[0], losses: self.events.db.soon_rollback_count(),
@@ -1383,74 +1447,43 @@ pub fn SyncScheduler::fetch_snapshot_k(
             Err(msg) => on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom(msg)))
           }
         }
-        match self.auth {
-          Some(tracker) =>
-          guarded_read_k(
-            tracker,
-            self.workspace,
-            fn(cap : WorkspaceCapability, io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-              self.after_live_slice_k(io_done, fn() -> Unit {
-                // (what was read under, looked at again after the wait: nothing asked under an authorization gone)
-                if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch, check_stopped=true) {
-                  io_done(ex)
-                  return
-                }
-                if !cap.is_valid(tracker) {
-                  if self.transport_epoch == enqueue_epoch {
-                    self.pending_refresh.set(key, true)
+        self.run_guarded_async_k(
+          key,
+          enqueue_epoch,
+          fn(cap_guard : Option[(AuthGenTracker, WorkspaceCapability)], io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+            self.after_live_slice_k(io_done, fn() -> Unit {
+              match cap_guard {
+                Some((tracker, cap)) => {
+                  // (what was read under, looked at again after the wait: nothing asked under an authorization gone)
+                  if let Some(ex) = self.epoch_exit_err(enqueue_epoch, enqueue_cred_epoch, check_stopped=true) {
+                    io_done(ex)
+                    return
                   }
-                  io_done(effect::Exit::Failed(effect::EffectError::Custom("auth_stale")))
-                  return
+                  if !cap.is_valid(tracker) {
+                    if self.transport_epoch == enqueue_epoch {
+                      self.pending_refresh.set(key, true)
+                    }
+                    io_done(effect::Exit::Failed(effect::EffectError::Custom("auth_stale")))
+                    return
+                  }
                 }
-                do_fetch_io(io_done)
-              })
-            },
-            fn(cap : WorkspaceCapability, j : base_codec::Json) -> Result[(Int64, base_codec::Json), String] {
-              Ok((cap.auth_gen.to_int64(), j))
-            },
-            fn(ex : effect::Exit[(Int64, base_codec::Json)]) -> Unit {
-              match ex {
-                effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
-                effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
-                effect::Exit::Succeeded(pair) => apply_reply(pair.0, pair.1)
+                None => ()
               }
-            },
-            on_exhausted_stale=Some(fn() -> Unit {
-              if self.transport_epoch == enqueue_epoch {
-                self.pending_refresh.set(key, true)
-              }
-            }),
-          )
-          None => {
-            let io_done = fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-              match ex {
-                effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
-                effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
-                effect::Exit::Succeeded(j) => apply_reply(self.current_auth_gen(), j)
-              }
-            }
-            self.after_live_slice_k(io_done, fn() -> Unit { do_fetch_io(io_done) })
-          }
-        }
+              do_fetch_io(io_done)
+            })
+          },
+          apply_reply,
+          on_attempt_done,
+        )
       }
       cred_attempt(run_attempt, initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })
     },
     fn(ex : effect::Exit[Int]) -> Unit {
-      match ex {
-        effect::Exit::Failed(effect::EffectError::Custom("auth_stale")) => {
-          if self.pending_refresh.get(key).is_some() && self.transport_epoch == enqueue_epoch {
-            self.pending_refresh.remove(key)
-            self.fetch_snapshot_k(priority, k, allow_cred_retry=allow_cred_retry)
-            return
-          }
-          self.pending_refresh.remove(key)
-          k(ex)
-        }
-        other => {
-          self.pending_refresh.remove(key)
-          k(other)
-        }
+      if self.take_auth_stale_retry(key, enqueue_epoch, ex) {
+        self.fetch_snapshot_k(priority, k, allow_cred_retry=allow_cred_retry)
+        return
       }
+      k(ex)
     },
   )
 }
