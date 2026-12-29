@@ -1,0 +1,225 @@
+// Deferred `client.device` prefs writes and cached `MaintJob::LetterLayout(Bool)` index-drop checks on real SQLite
+// (`sqlite_shell`).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn cdd_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("client_device_and_letter_layout_test: " + msg) }
+}
+
+fn cdd_disk_prefs(r : FstRig) -> String {
+  let other = prb_open(r.s, r.name)
+  let raw = match store::get_account_doc(other, "prefs") {
+    sql::SqlResult::Ok(Some(s)) => s
+    sql::SqlResult::Ok(None) => "{}"
+    sql::SqlResult::Err(e) => panic("client_device_and_letter_layout_test: disk read: " + e.message)
+  }
+  other.close()
+  raw
+}
+
+fn cdd_master_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains("sqlite_master") { n += 1 }
+  }
+  n
+}
+
+fn cdd_letter_master_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    if q.contains("sqlite_master") && q.contains("letter_n") { n += 1 }
+  }
+  n
+}
+
+test "client.device: defers prefs commit, avoids duplicate account_doc SELECT, emits staleBuild, and stays durable" {
+  let r = psr_rig("cdd-hot")
+  r.rt.advance(1800000000)
+  let core = r.core
+  let old_built = r.rt.now() - views::STALE_BUILD_MS - 10000L
+  let _ = core.take_device_touched()
+
+  // Cold cache (same language so `set_row_language` does not push `prefs`): reads `account_doc` once before write
+  // (never twice from `commit_prefs_doc`), plus `prefs_write_doc`'s `prefs:overlay` check inside the burst.
+  core.db.invalidate_caches()
+  let from = r.s.ran.length()
+  let commits_before = core.db.soon_commit_count()
+  let ans = psr_wire(
+    core,
+    "{\"id\":20,\"call\":\"client.device\",\"params\":{\"app\":\"desktop\",\"build\":\"0.1.9000\",\"locale\":\"zh-CN\",\"builtAt\":" +
+    old_built.to_string() +
+    "}}",
+  )
+  cdd_must(ans.contains("\"ok\""), "cold client.device ok: " + ans)
+  cdd_must(core.db.has_soon_open(), "deferred batch opened")
+  cdd_must(fst_commits(r.s, from, false) == 0 && core.db.soon_commit_count() == commits_before, "no sync COMMIT")
+  let mut pre_write_acct = 0
+  let mut saw_write = false
+  let mut cold_acct = 0
+  let cold_all : Array[String] = []
+  for i in from..<r.s.ran.length() {
+    let q = r.s.ran[i]
+    cold_all.push(q)
+    if q.starts_with("INSERT INTO account_doc") { saw_write = true }
+    if (q.starts_with("SELECT") || q.starts_with("WITH")) && q.contains("account_doc") {
+      cold_acct += 1
+      if !saw_write { pre_write_acct += 1 }
+    }
+  }
+  cdd_must(pre_write_acct == 1, "cold reads account_doc once before write, got " + pre_write_acct.to_string() + ": " + cold_all.join(" || "))
+  cdd_must(cold_acct <= 2, "cold account_doc reads <= 2 (prefs + prefs:overlay), got " + cold_acct.to_string() + ": " + cold_all.join(" || "))
+  cdd_must(core.take_device_touched().contains("prefs"), "prefs touched for staleBuild")
+  let refreshed = core.refresh_topic_wire("prefs")
+  cdd_must(refreshed.length() > 0 && refreshed[0].0.contains("\"staleBuild\"") && refreshed[0].0.contains("true"), "staleBuild emitted")
+
+  // Flush persists the deferred write to disk.
+  fst_ok(core.db.flush_soon(), "flush cold client.device")
+  cdd_must(!core.db.has_soon_open() && core.db.soon_commit_count() == commits_before + 1L, "one commit on flush")
+  let disk1 = cdd_disk_prefs(r)
+  cdd_must(disk1.contains("\"app\":\"desktop\"") && disk1.contains("\"lang\":\"zh\""), "persisted device and lang: " + disk1)
+
+  // Warm cache: zero `account_doc` SELECTs and zero sync COMMITs.
+  let from2 = r.s.ran.length()
+  let commits2 = core.db.soon_commit_count()
+  let ans2 = psr_wire(core, "{\"id\":21,\"call\":\"client.device\",\"params\":{\"app\":\"web\",\"build\":\"0.1.9001\"}}")
+  cdd_must(ans2.contains("\"ok\""), "warm client.device ok: " + ans2)
+  cdd_must(core.db.has_soon_open(), "warm deferred batch opened")
+  cdd_must(fst_commits(r.s, from2, false) == 0 && core.db.soon_commit_count() == commits2, "warm no sync COMMIT")
+  cdd_must(psr_reads_of(r, from2, "account_doc") == 0, "warm reads account_doc 0 times, got " + psr_reads_of(r, from2, "account_doc").to_string())
+  fst_ok(core.db.flush_soon(), "flush warm client.device")
+  let disk2 = cdd_disk_prefs(r)
+  cdd_must(disk2.contains("\"app\":\"web\"") && disk2.contains("0.1.9001"), "updated device persisted: " + disk2)
+
+  // Language switch: still deferred and durable after flush.
+  let from3 = r.s.ran.length()
+  let commits3 = core.db.soon_commit_count()
+  let ans3 = psr_wire(core, "{\"id\":22,\"call\":\"client.device\",\"params\":{\"app\":\"desktop\",\"build\":\"0.1.9002\",\"locale\":\"ja-JP\"}}")
+  cdd_must(ans3.contains("\"ok\""), "ja client.device ok: " + ans3)
+  cdd_must(core.db.has_soon_open() && fst_commits(r.s, from3, false) == 0 && core.db.soon_commit_count() == commits3, "ja no sync COMMIT")
+  fst_ok(core.db.flush_soon(), "flush ja client.device")
+  let disk3 = cdd_disk_prefs(r)
+  cdd_must(disk3.contains("\"app\":\"desktop\"") && disk3.contains("\"lang\":\"ja\""), "ja lang persisted: " + disk3)
+  r.s.dispose()
+}
+
+test "client.device: pending_device_meta survives refused prefs write and flushes on recovery" {
+  let r = psr_rig("cdd-pend")
+  let core = r.core
+  core.set_on_prefs_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Err("device prefs refused") })
+  let from = r.s.ran.length()
+  let ans = psr_wire(core, "{\"id\":30,\"call\":\"client.device\",\"params\":{\"app\":\"ios\",\"build\":\"1.2.3\",\"locale\":\"zh-CN\"}}")
+  cdd_must(ans.contains("\"ok\""), "client.device still ok when on_prefs_saved refuses: " + ans)
+  cdd_must(core.pending_device_meta is Some(_), "pending_device_meta retained")
+  cdd_must(!core.db.has_soon_open() && fst_commits(r.s, from, false) == 0, "no batch opened when refused")
+  cdd_must(!cdd_disk_prefs(r).contains("\"app\":\"ios\""), "refused device meta not written")
+
+  core.set_on_prefs_saved(fn(_ : base_codec::Json) -> Result[Unit, String] { Ok(()) })
+  let _ = core.take_device_touched()
+  core.flush_pending_device_meta()
+  cdd_must(core.pending_device_meta is None, "pending_device_meta cleared after flush")
+  cdd_must(core.take_device_touched().contains("prefs"), "prefs touched on recovery")
+  fst_ok(core.db.flush_soon(), "flush recovered prefs")
+  let disk = cdd_disk_prefs(r)
+  cdd_must(disk.contains("\"app\":\"ios\"") && disk.contains("\"lang\":\"zh\""), "recovered device meta persisted: " + disk)
+  r.s.dispose()
+}
+
+test "letter.layout: cached only-index-drop skips 20 foreground turns without rescanning sqlite_master, then drops when hidden idle" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("llc-fg")
+  let mut db = css_real_db(sh, "llc-fg")
+  let model : Map[String, String] = Map::new()
+  for i in 1..<5 { ll_put(db, model, "ws/a", 1, i, 120, "k" + i.to_string()) }
+  mt_exec(db, LL_OLD_INDEX)
+  db.close()
+
+  db = css_real_db(sh, "llc-fg")
+  let core = ClientCore::new("ws", "ws/a", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let from_open = sh.ran.length()
+  core.maint_open()
+  core.maint_only("letter.layout")
+  core.maint_begin()
+  cdd_must(cdd_letter_master_reads(sh, from_open) == 1, "one letter_n sqlite_master check at maint_open")
+
+  let now = rt.now()
+  let from_turns = sh.ran.length()
+  for i in 0..<20 {
+    let wait = core.maint_turn(now + store::MAINT_IDLE_MS + i.to_int64() * 1000L, Some(maint_quiet_of(now, false, false)), false)
+    cdd_must(wait is None, "foreground turn " + i.to_string() + " skips")
+  }
+  cdd_must(cdd_master_reads(sh, from_turns) == 0, "0 sqlite_master reads across 20 foreground turns, got " + cdd_master_reads(sh, from_turns).to_string())
+  cdd_must(cdd_letter_master_reads(sh, from_open) == 1, "total letter_n sqlite_master reads <= 1 across open + 20 foreground turns")
+  cdd_must(ll_has_obj(db, "index", "letter_n"), "letter_n retained while foreground shown")
+
+  // Negative control: hidden shorter than MAINT_IDLE_HIDDEN_MS waits without rescanning sqlite_master.
+  let from_hid = sh.ran.length()
+  cdd_must(core.maint_turn(now, Some(maint_quiet_of(now, true, false)), false) == Some(store::MAINT_IDLE_HIDDEN_MS), "waits for hidden idle")
+  cdd_must(cdd_master_reads(sh, from_hid) == 0, "hidden wait does not rescan sqlite_master")
+  cdd_must(ll_has_obj(db, "index", "letter_n"), "letter_n retained before hidden idle")
+
+  // Hidden for MAINT_IDLE_HIDDEN_MS executes and drops letter_n.
+  let _ = core.maint_turn(now + store::MAINT_IDLE_HIDDEN_MS, Some(maint_quiet_of(now, true, false)), false)
+  cdd_must(!db.tasks_later.contains("letter.layout"), "task cleared after hidden idle drop")
+  cdd_must(!ll_has_obj(db, "index", "letter_n"), "letter_n dropped after hidden idle")
+  ll_same(db, model, "rows intact after cached drop")
+  db.close()
+  sh.dispose()
+}
+
+test "letter.layout: More(true) refreshes cached flag to LetterLayout(true) when downgrade recreated letter_n during drain" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("llc-refresh")
+  let mut db = css_real_db(sh, "llc-refresh")
+  ll_older(db)
+  let model : Map[String, String] = Map::new()
+  for i in 1..<4 { ll_put(db, model, "ws/a", 2, i, 200, "r" + i.to_string()) }
+  db.close()
+
+  db = css_real_db(sh, "llc-refresh")
+  let core = ClientCore::new("ws", "ws/a", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.maint_open()
+  core.maint_only("letter.layout")
+  core.maint_begin()
+  let now = rt.now()
+  let hidden_ok = Some(maint_quiet_of(now, true, false))
+  // Step in hidden idle until `letter_was` exists (swapped).
+  let mut guard_n = 0
+  while !ll_has_obj(db, "table", "letter_was") {
+    let _ = core.maint_turn(now + store::MAINT_IDLE_HIDDEN_MS + guard_n.to_int64() * 1000L, hidden_ok, false)
+    guard_n += 1
+    cdd_must(guard_n < 40, "swapped to letter_was")
+  }
+  // Move `letter_n` onto the new rowid `letter` before `letter_was` drains so dropping `letter_was` returns `More(true)`.
+  mt_exec(db, "DROP INDEX letter_n")
+  mt_exec(db, LL_OLD_INDEX)
+  cdd_must(mt_rows(db, "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'letter_n' AND tbl_name = 'letter'").length() == 1, "letter_n on new letter")
+  // Drain `letter_was` completely; `maint_step` gets `More(true)` and refreshes the cached flag to `true`.
+  guard_n = 0
+  while ll_has_obj(db, "table", "letter_was") {
+    let _ = core.maint_turn(now + store::MAINT_IDLE_HIDDEN_MS + guard_n.to_int64() * 1000L, hidden_ok, false)
+    guard_n += 1
+    cdd_must(guard_n < 40, "drained letter_was")
+  }
+  cdd_must(db.tasks_later.contains("letter.layout"), "letter.layout stays scheduled for letter_n drop")
+  let from_fg = sh.ran.length()
+  for i in 0..<10 {
+    cdd_must(core.maint_turn(now + store::MAINT_IDLE_MS + i.to_int64() * 1000L, Some(maint_quiet_of(now, false, false)), false) is None, "refreshed flag defers in foreground " + i.to_string())
+  }
+  cdd_must(cdd_master_reads(sh, from_fg) == 0, "refreshed flag causes 0 sqlite_master scans in foreground")
+  cdd_must(ll_has_obj(db, "index", "letter_n"), "letter_n still present while foreground shown")
+  let _ = core.maint_turn(now + store::MAINT_IDLE_HIDDEN_MS + 100000L, hidden_ok, false)
+  cdd_must(!db.tasks_later.contains("letter.layout") && !ll_has_obj(db, "index", "letter_n"), "letter_n dropped once hidden idle")
+  ll_same(db, model, "rows intact after refresh path")
+  db.close()
+  sh.dispose()
+}
