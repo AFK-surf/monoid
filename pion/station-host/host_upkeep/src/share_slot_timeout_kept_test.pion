@@ -798,16 +798,119 @@ test "slotClaim NOT_THERE scoped by (share_id, ws): w0 refusal (including late a
       let _ = remove_tree_under_root(station_sys::tmpdir(), hr)
     }
   }
-  // Fresh affirmative slotClaim grant on (share_id, ws) clears that workspace's old watermark.
-  let (rc, _, sc) = stkt_setup("r5ws-clear", "agy")
-  let rr : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
-  sc.lending.min_ok_tok.set("sh-1\nw0", 5L)
+  // Fresh or delayed affirmative slotClaim grant keeps monotonic min_ok_tok intact:
+  // an older w0 lend stays blocked (no rollback of newer w1 login), while a newer w0 lend succeeds.
+  let (rc, hc, sc) = stkt_setup("r6ws-keep", "agy")
+  let cfg_c = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"agy\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"host\":\"st-peer\",\"borrowed\":true,\"workspaces\":[\"w0\",\"w1\"]}}]}"
+  debug_assert(station_sys::write_file_atomic(rc + "/config.json", cfg_c.to_bytes(), mode=384), "r6ws-keep cfg")
+  sc.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-b\",\"home\":\"w0\",\"workspaces\":[{\"workspace\":\"w0\",\"stations\":[\"st-peer\",\"st-b\"]},{\"workspace\":\"w1\",\"stations\":[\"st-peer\",\"st-b\"]}]}"))
+  let tc = sh_now(None)
+  let qc = host_mesh::ReplyQueue::new(4)
+  sc.borrow_lend(None, "p1", "w0", "", host_mesh::Reply::{ queue: qc, token: 80L, wake: 0L })
+  let old_w0 = stkt_pop_reply(sc.plane)
+  let rc_ref : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  sc.claim_borrowed_slot(tc, "p1", "refuse-w0", false, rc_ref, ws="w0")
+  let rep_ref = stkt_pop_reply(sc.plane)
+  rep_ref.tell_refused(NOT_THERE)
+  sc.handle_heard(None, stkt_pop_heard(sc))
+  debug_assert(rc_ref.try_recv() == Ok(Some(Err(NOT_THERE))), "w0 refused")
+  let cut_w0 = sc.lending.min_ok_tok.get("sh-1\nw0").unwrap_or(0L)
+  debug_assert(cut_w0 > 0L, "w0 cutoff recorded")
+  // Newer w1 login succeeds and lands on disk.
+  sc.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: qc, token: 81L, wake: 0L })
+  let rep_w1 = stkt_pop_reply(sc.plane)
+  rep_w1.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("example-w1-current", tc + 7200000L), tc + 7200000L), None)))
+  sc.handle_heard(None, stkt_pop_heard(sc))
+  debug_assert(match qc.try_recv() { Ok(Some(r)) => r.token == 81L && r.result.is_ok(); _ => false }, "w1 newer login succeeded")
   sc.lending.min_ok_tok.set("sh-1\nw1", 9L)
-  sc.claim_borrowed_slot(sh_now(None), "p1", "reopen", false, rr, ws="w0")
+  // Reopen / delayed w0 affirmative grant must NOT remove min_ok_tok.
+  let rr : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  sc.claim_borrowed_slot(tc + 10L, "p1", "reopen", false, rr, ws="w0")
   let rep_c = stkt_pop_reply(sc.plane)
   rep_c.tell(Ok(host_mesh::PeerAnswer::of(share_json("{\"ok\":true}"), None)))
   sc.handle_heard(None, stkt_pop_heard(sc))
   debug_assert(rr.try_recv() == Ok(Some(Ok("{\"ok\":true}"))), "reopen w0 granted")
-  debug_assert(sc.lending.min_ok_tok.get("sh-1\nw0").unwrap_or(0L) == 0L && sc.lending.min_ok_tok.get("sh-1\nw1").unwrap_or(0L) == 9L, "grant clears only granted ws watermark")
+  debug_assert(sc.lending.min_ok_tok.get("sh-1\nw0").unwrap_or(0L) == cut_w0 && sc.lending.min_ok_tok.get("sh-1\nw1").unwrap_or(0L) == 9L, "grant preserves monotonic min_ok_tok")
+  // Late pre-refusal w0 lend Ok is still blocked and does not roll back w1 token.
+  old_w0.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("example-w0-stale", tc + 3500000L), tc + 3500000L), None)))
+  sc.handle_heard(None, stkt_pop_heard(sc))
+  debug_assert(match qc.try_recv() { Ok(Some(r)) => r.token == 80L && r.result is Err(_); _ => false }, "stale w0 still blocked after reopen grant")
+  debug_assert(stkt_read_agy_token(hc).unwrap_or("").contains("example-w1-current"), "w1 login not rolled back by stale w0")
+  // A newly sent w0 lend has ask_tok > cut_w0 and succeeds normally.
+  sc.borrow_lend(None, "p1", "w0", "", host_mesh::Reply::{ queue: qc, token: 82L, wake: 0L })
+  let new_w0 = stkt_pop_reply(sc.plane)
+  new_w0.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("example-w0-fresh", tc + 9000000L), tc + 9000000L), None)))
+  sc.handle_heard(None, stkt_pop_heard(sc))
+  debug_assert(match qc.try_recv() { Ok(Some(r)) => r.token == 82L && r.result.is_ok(); _ => false }, "fresh w0 lend succeeds with cutoff retained")
+  debug_assert(stkt_read_agy_token(hc).unwrap_or("").contains("example-w0-fresh"), "fresh w0 token written")
   let _ = remove_tree_under_root(station_sys::tmpdir(), rc)
+}
+
+test "release_kept_lends_for_timeout matches ws, lend_gen, and min_ok_tok barrier" (w : World) {
+  station_sys::set_world(w)
+  // 1. Cross-workspace: w0 slot timeout must not early-release in-flight w1 lend (approved or NOT_THERE refused).
+  for refuse_w1 in [false, true] {
+    let tag = "crossws-" + refuse_w1.to_string()
+    let (root, home, s) = stkt_setup("r6to-" + tag, "agy")
+    let b_cfg = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"agy\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"host\":\"st-peer\",\"borrowed\":true,\"workspaces\":[\"w0\",\"w1\"]}}]}"
+    debug_assert(station_sys::write_file_atomic(root + "/config.json", b_cfg.to_bytes(), mode=384), tag + ": cfg")
+    s.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-b\",\"home\":\"w0\",\"workspaces\":[{\"workspace\":\"w0\",\"stations\":[\"st-peer\",\"st-b\"]},{\"workspace\":\"w1\",\"stations\":[\"st-peer\",\"st-b\"]}]}"))
+    let t0 = sh_now(None)
+    stkt_write_agy_token(home, "example-kept", t0 + 800000L)
+    let s0 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    s.claim_borrowed_slot(t0, "p1", "s0", false, s0, ws="w0")
+    let _ = stkt_pop_reply(s.plane)
+    let q1 = host_mesh::ReplyQueue::new(4)
+    s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q1, token: 91L, wake: 0L })
+    let rep_w1 = stkt_pop_reply(s.plane)
+    s.slots_due(None, t0 + SLOT_CLAIM_WAIT_MS)
+    debug_assert(s0.try_recv() is Ok(Some(Ok(_))), tag + ": w0 slot timed out open")
+    debug_assert(q1.try_recv().is_err(), tag + ": w0 timeout must not early-release w1 lend")
+    if refuse_w1 {
+      rep_w1.tell_refused(NOT_THERE)
+      s.handle_heard(None, stkt_pop_heard(s))
+      debug_assert(match q1.try_recv() { Ok(Some(r)) => r.token == 91L && r.result is Err(_); _ => false }, tag + ": w1 receives real refusal")
+    } else {
+      rep_w1.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("example-w1-new", t0 + 7200000L), t0 + 7200000L), None)))
+      s.handle_heard(None, stkt_pop_heard(s))
+      debug_assert(match q1.try_recv() { Ok(Some(r)) => r.token == 91L && r.result.is_ok(); _ => false }, tag + ": w1 receives real Ok")
+      debug_assert(stkt_read_agy_token(home).unwrap_or("").contains("example-w1-new"), tag + ": w1 token written")
+    }
+    debug_assert(q1.try_recv().is_err(), tag + ": single reply")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+  // 2. Same-workspace bump_lend (gen mismatch) and min_ok_tok barrier block early kept reply.
+  for mode in ["generation", "barrier"] {
+    let (root, home, s) = stkt_setup("r6guard-" + mode, "agy")
+    let t0 = sh_now(None)
+    stkt_write_agy_token(home, "example-kept", t0 + 1800000L)
+    let ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    let q = host_mesh::ReplyQueue::new(4)
+    s.claim_borrowed_slot(t0, "p1", "a", false, ch, ws="w1")
+    let _ = stkt_pop_reply(s.plane)
+    if mode == "generation" { s.bump_lend("sh-1") }
+    s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q, token: 99L, wake: 0L })
+    let loan = stkt_pop_reply(s.plane)
+    let tok = s.next
+    if mode == "barrier" {
+      let ch2 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+      s.claim_borrowed_slot(t0 + 1L, "p1", "b", false, ch2, ws="w1")
+      let c2 = stkt_pop_reply(s.plane)
+      c2.tell_refused(NOT_THERE)
+      s.handle_heard(None, stkt_pop_heard(s))
+      debug_assert(ch2.try_recv() == Ok(Some(Err(NOT_THERE))) && s.lending.min_ok_tok.get("sh-1\nw1").unwrap_or(0L) >= tok, "barrier set")
+    }
+    s.slots_due(None, t0 + SLOT_CLAIM_WAIT_MS)
+    debug_assert(ch.try_recv() is Ok(Some(Ok(_))), mode + ": slot timed out open")
+    debug_assert(q.try_recv().is_err(), mode + ": must NOT early-release across gen mismatch or min_ok_tok barrier")
+    loan.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("example-next", t0 + 3600000L), t0 + 3600000L), None)))
+    s.handle_heard(None, stkt_pop_heard(s))
+    if mode == "barrier" {
+      debug_assert(match q.try_recv() { Ok(Some(r)) => r.token == 99L && r.result is Err(_); _ => false }, "barrier blocks late Ok")
+    } else {
+      debug_assert(match q.try_recv() { Ok(Some(r)) => r.token == 99L && r.result.is_ok(); _ => false }, "newer gen loan delivers its own Ok")
+      debug_assert(stkt_read_agy_token(home).unwrap_or("").contains("example-next"), "newer gen token written")
+    }
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
 }

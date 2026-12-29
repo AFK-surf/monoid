@@ -547,6 +547,13 @@ fn Sharing::invalidate_inflight_lend_ok(self : Sharing, share_id : String, ws~ :
   if self.next > cur { self.lending.min_ok_tok.set(key, self.next) }
 }
 
+fn Sharing::lend_ok_blocked_by_min_tok(self : Sharing, share : String, lend_ws : String, ask_tok : Int64) -> Bool {
+  let share_min = self.lending.min_ok_tok.get(share).unwrap_or(0L)
+  let ws_min = if lend_ws != "" { self.lending.min_ok_tok.get(share + "\n" + lend_ws).unwrap_or(0L) } else { 0L }
+  let min_ok = if ws_min > share_min { ws_min } else { share_min }
+  min_ok > 0L && ask_tok <= min_ok
+}
+
 // The workspace a lend is asked in ("": none fits): `ws` where it is named, else the first of this station's
 // workspaces, its home one first, that the copy serves and its host is in.
 fn lend_workspace(ws : String, rosters : Rosters, serves : Array[String], theirs : Array[String]) -> String {
@@ -565,10 +572,7 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
   let now = sh_now(w)
   match result {
     Ok(a) => {
-      let share_min = self.lending.min_ok_tok.get(share).unwrap_or(0L)
-      let ws_min = if lend_ws != "" { self.lending.min_ok_tok.get(share + "\n" + lend_ws).unwrap_or(0L) } else { 0L }
-      let min_ok = if ws_min > share_min { ws_min } else { share_min }
-      if min_ok > 0L && ask_tok <= min_ok {
+      if self.lend_ok_blocked_by_min_tok(share, lend_ws, ask_tok) {
         if !already_replied { to.tell(Err(self.not_lent(w))) }
         return
       }

@@ -820,7 +820,6 @@ fn Sharing::settle_slot_claim(self : Sharing, now : Int64, p : PendingSlotClaim,
       self.ask(p.host, None, req, SlotReleased)
     }
   } else {
-    if p.ws != "" { let _ = self.lending.min_ok_tok.remove(p.share_id + "\n" + p.ws) }
     self.slots.borrowed_held.set(p.session, HeldSlot::{ host: p.host, as_ws: p.as_ws, share_id: p.share_id, profile_id: p.profile_id, kept_until: 0L })
     if self.slots.next_renew_at < 0L { self.slots.next_renew_at = now + SLOT_RENEW_MS }
     if !late {
@@ -964,11 +963,12 @@ fn Sharing::release_borrowed_slot(self : Sharing, session : String) -> Unit {
 // in-flight `LendUp` immediately via `try_kept_lend` so the caller does not wait another full RPC timeout.
 // The RPC remains tracked with `already_replied = true` so late `Ok` still refreshes disk tokens and late
 // `Withdrawn` still cleans up without double-replying `to`.
-fn Sharing::release_kept_lends_for_timeout(self : Sharing, w : Option[World], host : String, share_id : String, claim_started_at : Int64, now : Int64) -> Unit {
+fn Sharing::release_kept_lends_for_timeout(self : Sharing, w : Option[World], p : PendingSlotClaim, now : Int64) -> Unit {
+  let claim_started_at = p.deadline - SLOT_CLAIM_WAIT_MS
   for ask_tok in self.asks.keys() {
     match self.asks[ask_tok] {
-      LendUp(id, l_host, l_share, gen, rejected, to, false, lend_closed, lend_started_at, lend_ws) if l_host == host && l_share == share_id => {
-        if !self.lend_stands(l_share, l_host, gen) || rejected || lend_closed || lend_started_at > claim_started_at + 500L { continue }
+      LendUp(id, l_host, l_share, gen, rejected, to, false, lend_closed, lend_started_at, lend_ws) if l_host == p.host && l_share == p.share_id && lend_ws == p.ws && gen == p.lend_gen => {
+        if !self.lend_stands(l_share, l_host, gen) || self.lend_ok_blocked_by_min_tok(l_share, lend_ws, ask_tok) || rejected || lend_closed || lend_started_at > claim_started_at + 500L { continue }
         let prof = match borrowed_of(w, self.data, id) {
           Some((pr, h, s)) if h == l_host && s == l_share => pr
           _ => continue
@@ -1008,7 +1008,7 @@ fn Sharing::slots_due(self : Sharing, w : Option[World], now : Int64) -> Unit {
       if self.slots.next_renew_at < 0L { self.slots.next_renew_at = now + SLOT_RENEW_MS }
       let _ = p.reply.send(Ok("{\"ok\":true,\"fallback\":true}"))
       self.wake_sessions()
-      self.release_kept_lends_for_timeout(w, p.host, p.share_id, p.deadline - SLOT_CLAIM_WAIT_MS, now)
+      self.release_kept_lends_for_timeout(w, p, now)
     }
   }
   if self.slots.next_renew_at >= 0L && self.slots.next_renew_at <= now && self.slots.borrowed_held.length() > 0 {
