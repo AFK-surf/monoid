@@ -352,13 +352,17 @@ static void stopped_sentinel(void) {
     printf("stillfail_station_win_test: FAIL: stop did not write empty stopped sentinel\n");
   }
   // Stale non-empty sentinel is truncated to empty on stop.
-  if (local_stopped_path(data, stopped_dir, MAX_PATH * 2)) {
-    f = CreateFileW(stopped_dir, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f != INVALID_HANDLE_VALUE) {
-      WriteFile(f, "stale", 5, &wrote, NULL);
-      CloseHandle(f);
-    }
+  wrote = 0;
+  f = local_stopped_path(data, stopped_dir, MAX_PATH * 2)
+          ? CreateFileW(stopped_dir, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
+          : INVALID_HANDLE_VALUE;
+  if (f == INVALID_HANDLE_VALUE || !WriteFile(f, "stale", 5, &wrote, NULL) || wrote != 5) {
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: could not write stale stopped sentinel\n");
+    return;
   }
+  CloseHandle(f);
   acted("stop", data, cmd);
   if (!sentinel_is_empty(data)) {
     bad = 1;
