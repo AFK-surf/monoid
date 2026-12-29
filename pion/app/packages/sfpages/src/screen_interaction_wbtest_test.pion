@@ -2,8 +2,10 @@ import "codec"
 import "collections"
 import "dmath"
 import "halt"
+import "hostapi"
 import "settings"
 import "sf"
+import "signals"
 import "ui"
 
 // How a hand drives a station's screen beyond a tap (screen_stage.mbt, screen_bars_node.mbt, screen.mbt): the
@@ -2419,4 +2421,178 @@ test "dual-window input deck preserves surviving window key geometry after other
     r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
     screen_done(r.t)
   }
+}
+
+///|
+test "主舞台触控板长按 host_clock stall 跨 400ms 与 850ms: +851/+900/+1500ms 位移抬指打开右键菜单再左击，frame-first 等待欠账触摸事件，+600ms 仅左键拖拽，原地抬指仅右键，400..850ms 失控零输出，Moved 唤醒保留速度基准" {
+  // Stall past both screen_hold_ms (400) and screen_menu_hold_ms (850) with no intermediate frames;
+  // wake at +851/+900/+1500ms with Up +14px (> screen_slop): all must emit right click -> move(0) -> left click
+  // with zero left drag, delta matching 14 * pad_fine_gain in the slow-gain floor, and identical final left-click x
+  // across wake durations (g.last_at pace is checked directly by the Moved-wake subcase below).
+  let mut click_ref_x : Option[Double] = Option::None
+  for wake_ms in [851.0, 900.0, 1500.0] {
+    let r = pad_rig(hold_menu=true)
+    let u = r.ui()
+    r.t.host_clock(true)
+    let (sx, sy) = r.at(0.5, 0.5)
+    let start = u.pad.at()
+    let from = r.inputs().length()
+    let t0 = r.t.time()
+    r.t.touch_raw(0, 141, sx, sy, t0)
+    r.t.touch_raw(2, 141, sx + 14.0, sy, t0 + wake_ms)
+    r.t.draw()
+    let ps = r.pointer_since(from)
+    let seq = collections::arr_map(ps, fn(p) { (p.0, p.1) })
+    let want = [("down", btn_secondary), ("up", btn_secondary), ("move", 0), ("down", btn_primary), ("up", btn_primary)]
+    if seq != want {
+      panic("stage host_clock +\{wake_ms}ms drag seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+    }
+    let mx = ps[2].2
+    let lx = ps[3].2
+    let shown = u.shown_at(t0 + wake_ms)
+    let delta_px = (lx - start.0) * shown.w
+    let want_px = 14.0 * pad_fine_gain
+    if (mx - lx).abs() >= 1.0e-9 || (delta_px - want_px).abs() >= 1.0e-6 {
+      panic("stage host_clock +\{wake_ms}ms wake drift: mx=\{mx} lx=\{lx} delta_px=\{delta_px} want=\{want_px}")
+    }
+    match click_ref_x {
+      Option::None => click_ref_x = Some(lx)
+      Some(rx) => if (lx - rx).abs() >= 1.0e-9 { panic("stage host_clock +\{wake_ms}ms click x drifted: \{lx} vs \{rx}") }
+    }
+    if u.grab.untracked().0 { panic("stage host_clock +\{wake_ms}ms grab still lifted") }
+    r.t.run_for(wake_ms + grab_out_ms + 50.0)
+    if u.grab_live { panic("stage host_clock +\{wake_ms}ms grab_live still on") }
+    screen_done(r.t)
+  }
+
+  // Frame-first wake while the host still owes delayed touch events (touch_hold_wait > 0):
+  // hold=true must leave menu_off waiting on frame_at(t0 + 900) so the queued Up @ +500ms (+14px) left-drags only.
+  // (every=true fails this subcase by opening the context menu early during the +900ms frame.)
+  let r = pad_rig(hold_menu=true)
+  let u = r.ui()
+  let prev_hold_wait = hostapi::host().touch_hold_wait
+  let owes = signals::ref_new(0.0)
+  hostapi::host().touch_hold_wait = fn() { owes.v }
+  r.t.host_clock(true)
+  let (sx, sy) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 161, sx, sy, t0)
+  owes.v = 60.0
+  r.t.frame_at(t0 + 900.0)
+  let early_seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+  let early_mode = u.gesture.mode
+  if !early_seq.is_empty() || early_mode != 5 {
+    hostapi::host().touch_hold_wait = prev_hold_wait
+    panic("stage frame-first hold_wait opened menu early: mode=\{early_mode} seq=" + collections::arr_map(early_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  r.t.touch_raw(2, 161, sx + 14.0, sy, t0 + 500.0)
+  owes.v = 0.0
+  r.t.draw()
+  hostapi::host().touch_hold_wait = prev_hold_wait
+  let wait_seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+  if wait_seq != [("down", btn_primary), ("move", btn_primary), ("up", btn_primary)] {
+    panic("stage frame-first hold_wait wake seq mismatch: " + collections::arr_map(wait_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  if u.grab.untracked().0 { panic("stage frame-first hold_wait grab still lifted") }
+  r.t.run_for(grab_out_ms + 50.0)
+  if u.grab_live { panic("stage frame-first hold_wait grab_live still on") }
+  screen_done(r.t)
+
+  // Intermediate stall window (+600ms, between 400ms and 850ms): wake with Up +14px must left-drag only, never open menu.
+  let r = pad_rig(hold_menu=true)
+  let u = r.ui()
+  r.t.host_clock(true)
+  let (sx, sy) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 151, sx, sy, t0)
+  r.t.touch_raw(2, 151, sx + 14.0, sy, t0 + 600.0)
+  r.t.draw()
+  let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+  if seq != [("down", btn_primary), ("move", btn_primary), ("up", btn_primary)] {
+    panic("stage host_clock +600ms seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  if u.grab.untracked().0 { panic("stage host_clock +600ms grab still lifted") }
+  r.t.run_for(600.0 + grab_out_ms + 50.0)
+  if u.grab_live { panic("stage host_clock +600ms grab_live still on") }
+  screen_done(r.t)
+
+  // Same stall past 850ms, wake with stationary Up (0 px): right-click only, no extra left click.
+  let r = pad_rig(hold_menu=true)
+  let u = r.ui()
+  r.t.host_clock(true)
+  let (sx, sy) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 142, sx, sy, t0)
+  r.t.touch_raw(2, 142, sx, sy, t0 + 900.0)
+  r.t.draw()
+  let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+  if seq != [("down", btn_secondary), ("up", btn_secondary)] {
+    panic("stage host_clock +900ms still seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  if u.grab.untracked().0 { panic("stage host_clock +900ms still grab lifted") }
+  r.t.run_for(900.0 + grab_out_ms + 50.0)
+  if u.grab_live { panic("stage host_clock +900ms still grab_live still on") }
+  screen_done(r.t)
+
+  // Control-loss guard in the armed 400..850ms menu_off window: menu_off is armed and grab ring is lifted,
+  // then control=false lowers grab and waking at +900ms emits zero pointer events.
+  let r = pad_rig(hold_menu=true)
+  let u = r.ui()
+  r.t.host_clock(true)
+  let (sx, sy) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 152, sx, sy, t0)
+  r.t.run_for(screen_hold_ms + 50.0)
+  if u.gesture.mode != 5 || !u.grab.untracked().0 || !u.grab_live {
+    panic("stage host_clock control-loss setup not in armed menu_wait: mode=\{u.gesture.mode} grab=\{u.grab.untracked().0} live=\{u.grab_live}")
+  }
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  if u.grab.untracked().0 { panic("stage host_clock control-loss did not lower grab immediately") }
+  r.t.touch_raw(2, 152, sx + 14.0, sy, t0 + 900.0)
+  r.t.draw()
+  let seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+  if !seq.is_empty() {
+    panic("stage host_clock control-loss emitted input: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  if u.grab.untracked().0 { panic("stage host_clock control-loss grab still lifted") }
+  r.t.run_for(grab_out_ms + 50.0)
+  if u.grab_live { panic("stage host_clock control-loss grab_live still on") }
+  screen_done(r.t)
+
+  // Moved-wake + pre-slop g.last_at pace check: jitter within slop at +200ms, stall to +900ms with +14px Moved.
+  let r = pad_rig(hold_menu=true)
+  let u = r.ui()
+  r.t.host_clock(true)
+  let (sx, sy) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 171, sx, sy, t0)
+  r.t.touch_raw(1, 171, sx + 3.0, sy + 4.0, t0 + 200.0)
+  r.t.touch_raw(1, 171, sx + 17.0, sy + 4.0, t0 + 900.0)
+  r.t.draw()
+  let move_seq = collections::arr_map(r.pointer_since(from), fn(p) { (p.0, p.1) })
+  if move_seq != [("down", btn_secondary), ("up", btn_secondary), ("move", 0)] {
+    panic("stage host_clock moved-wake seq mismatch: " + collections::arr_map(move_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  let want_speed = 14.0 / (900.0 - 200.0)
+  match u.gesture.speed {
+    Some(sp) if (sp - want_speed).abs() < 1.0e-6 => ()
+    Some(sp) => panic("stage host_clock moved-wake speed drifted: \{sp} vs \{want_speed}")
+    Option::None => panic("stage host_clock moved-wake speed missing")
+  }
+  let from2 = r.inputs().length()
+  r.t.touch_raw(2, 171, sx + 17.0, sy + 4.0, t0 + 916.0)
+  r.t.draw()
+  let up_seq = collections::arr_map(r.pointer_since(from2), fn(p) { (p.0, p.1) })
+  if up_seq != [("down", btn_primary), ("up", btn_primary)] {
+    panic("stage host_clock moved-wake up seq mismatch: " + collections::arr_map(up_seq, fn(p) { p.0 + " " + p.1.to_string() }).join(","))
+  }
+  if u.grab.untracked().0 { panic("stage host_clock moved-wake grab still lifted") }
+  r.t.run_for(916.0 + grab_out_ms + 50.0)
+  if u.grab_live { panic("stage host_clock moved-wake grab_live still on") }
+  screen_done(r.t)
 }
