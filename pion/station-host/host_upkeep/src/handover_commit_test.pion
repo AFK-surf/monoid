@@ -68,22 +68,25 @@ test "handover recovery rechecks the route if a chat returns during the old held
 }
 
 // Read the connection's own pragma at the writes that change ownership, and at its next write.
-test "handover recovery syncs both ownership commits and restores normal on the sender" (w : World) {
+test "handover recovery syncs each page taken in and both ownership commits, past the drive's cache, and restores normal on the sender" (w : World) {
   host_shim::set_world(w)
   let (a, b) = htr_stations("commit-sync")
-  let samples = "CREATE TABLE samples(step TEXT, level INTEGER); "
+  let samples = "CREATE TABLE samples(step TEXT, level TEXT); "
+  let level = "synchronous||'/'||fullfsync FROM pragma_synchronous, pragma_fullfsync; END"
   hsa_sql(a, samples +
-    "CREATE TRIGGER sample_gone AFTER INSERT ON handed_over BEGIN INSERT INTO samples SELECT 'gone', synchronous FROM pragma_synchronous; END; " +
-    "CREATE TRIGGER sample_after AFTER UPDATE OF ws ON sessions WHEN NEW.ws LIKE 'handed:%' BEGIN INSERT INTO samples SELECT 'after', synchronous FROM pragma_synchronous; END")
+    "CREATE TRIGGER sample_gone AFTER INSERT ON handed_over BEGIN INSERT INTO samples SELECT 'gone', " + level + "; " +
+    "CREATE TRIGGER sample_after AFTER UPDATE OF ws ON sessions WHEN NEW.ws LIKE 'handed:%' BEGIN INSERT INTO samples SELECT 'after', " + level)
   hsa_sql(b, samples +
-    "CREATE TRIGGER sample_show AFTER UPDATE OF ws ON sessions WHEN OLD.ws LIKE 'coming:%' BEGIN INSERT INTO samples SELECT 'show', synchronous FROM pragma_synchronous; END")
+    "CREATE TRIGGER sample_page AFTER INSERT ON sessions BEGIN INSERT INTO samples SELECT 'page', " + level + "; " +
+    "CREATE TRIGGER sample_late AFTER INSERT ON entries BEGIN INSERT INTO samples SELECT 'page', " + level + "; " +
+    "CREATE TRIGGER sample_show AFTER UPDATE OF ws ON sessions WHEN OLD.ws LIKE 'coming:%' BEGIN INSERT INTO samples SELECT 'show', " + level)
   let _ = htr_move(w, a, b, "h-sync")
-  let gone = hsa_one(a, "SELECT level AS v FROM samples WHERE step='gone'")
-  let after = hsa_one(a, "SELECT level AS v FROM samples WHERE step='after'")
-  let show = hsa_one(b, "SELECT level AS v FROM samples WHERE step='show'")
+  let at = fn(dir : String, step : String) -> String { hsa_one(dir, "SELECT group_concat(level,' ') AS v FROM (SELECT DISTINCT level FROM samples WHERE step='" + step + "')") }
+  let (gone, after, page, show) = (at(a, "gone"), at(a, "after"), at(b, "page"), at(b, "show"))
   hpt_cleanup(a)
   hpt_cleanup(b)
-  hsa_check(gone == "2" && show == "2" && after == "1", "synchronous gone=" + gone + " show=" + show + " after=" + after)
+  let synced = "\"2/1\""
+  hsa_check(gone == synced && page == synced && show == synced && after == "\"1/0\"", "synchronous gone=" + gone + " page=" + page + " show=" + show + " after=" + after)
 }
 
 test "handover recovery keeps late pages usable if saving done fails after shown" (w : World) {

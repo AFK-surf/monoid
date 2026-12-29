@@ -13,7 +13,7 @@
 // its way, so a run counts on from the last call that an agent made here, and from all that is noted of its turn.
 //
 // `turns.posted` says by thread which call was the last one there that its agent posted with, and says so of the whole turn only where
-// it is `begun` and `over` too: this station began and ended it. A station from before notes none of the three.
+// it is `begun` and `over` too: this station began and ended it. A station from before notes none of the three. (`names`: name_untitled.pion.)
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -107,7 +107,9 @@ fn posted_in_tx(t : sql_db::Db, turn : String, tid : Int64, asked : Int64) -> Re
 /// That `turn` begins, or is `over`, in the write `t` that begins or ends it here.
 fn turn_marked_in_tx(t : sql_db::Db, turn : String, over : Bool) -> Result[Unit, sql_db::SqlError] {
   if !t.has_column("turns", "posted")? { station_store::ensure_turn_seq_columns(t)? }
-  posted_says(t, turn, if over { "over" } else { "begun" }, 0L)
+  posted_says(t, turn, if over { "over" } else { "begun" }, 0L)?
+  if !over { let _ = t.run("UPDATE turns SET posted=json_set(posted,'$.names',0) WHERE id=?1 AND kind='title'", [base_codec::json_str(turn)])? }
+  Ok(())
 }
 
 fn posted_says(t : sql_db::Db, turn : String, what : String, n : Int64) -> Result[Unit, sql_db::SqlError] {

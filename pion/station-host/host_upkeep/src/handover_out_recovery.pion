@@ -117,11 +117,13 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
           }
         }
         Some(false) => {
-          // (that station holds none of it: it goes on here, said gone nowhere)
-          match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+          // (that station holds none of it: it goes on here, said gone nowhere. On the disk before the file says so: by that the other
+          // station is owed a drop alone, and a power cut must not bring back that the chat went)
+          let take_back = fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
             for k in o.keys { let _ = t.run("DELETE FROM handed_over WHERE session=?1 AND station=?2",[base_codec::json_str(k),base_codec::json_str(o.to)])? }
             Ok(())
-          }) {
+          }
+          match (match db.set_synchronous_full(drive=true) { Ok(_) => db.tx(take_back); Err(e) => Err(e) }) {
             Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(restarted_midway(o))),("dropOwed",base_codec::json_bool(true))]); (hooks.changed)(o.keys); settled() }
             Err(e) => { io_eprintln(w,"handover: " + id + " not taken back yet: " + e.message) }
           }

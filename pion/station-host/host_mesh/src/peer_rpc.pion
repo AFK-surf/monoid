@@ -381,13 +381,19 @@ fn Sink::match_score(self : Sink, method : String) -> Int {
 }
 
 fn select_sink(sinks : Array[Sink], method : String) -> Option[Sink] {
-  let mut best : Option[Sink] = None
+  let at = sink_index(sinks, method)
+  if at < 0 { None } else { Some(sinks[at]) }
+}
+
+// Which of `sinks` takes `method`, -1 when none does.
+fn sink_index(sinks : Array[Sink], method : String) -> Int {
+  let mut best = -1
   let mut best_score = -1
-  for s in sinks {
-    let sc = s.match_score(method)
+  for i in 0..<sinks.length() {
+    let sc = sinks[i].match_score(method)
     if sc > best_score {
       best_score = sc
-      best = Some(s)
+      best = i
     }
   }
   best

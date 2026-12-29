@@ -413,13 +413,14 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
 // resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, by whom, so its turn
 // stays a failed one: the station does no more by itself, and its notice offers 重试, which gives the message, put aside
-// till then in the same write (retry_now.pion). `turn`: the turn under way that is stopped too (stop_asked.pion).
-fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = None, turn~ : String = "") -> Result[Bool, sql_db::SqlError] {
+// till then in the same write (retry_now.pion). `turn`: the turn under way that is stopped too (stop_asked.pion). `let_be`
+// false: the station stops it itself, as it leaves its workspace, and no person let be what it was given (handoff_owed.pion).
+fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = None, turn~ : String = "", let_be~ : Bool = true) -> Result[Bool, sql_db::SqlError] {
   // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion. Nor in the new conversation it asked for)
   let ends = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     crash_wait_over(t, key)?
     ask_over(t, key)?
-    stands_let_be(t, key)?
+    if let_be { stands_let_be(t, key)? }
     if turn != "" { stop_asked(t, key, turn)? }
     let ended = t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held.is_some() { "failed" } else { "aborted" })], key)? > 0
     if ended && held is Some(owner) {
@@ -502,11 +503,11 @@ fn waits_let_go(owner : TurnOwner, key : String) -> Bool {
 // What `key` waits for stopped (`stop_wait_in_db`), and let go of here once that is written: one the store does not take is
 // said to who asked, all as it was, or the next process would go on with it. `anyway`: where nobody can ask again, it is
 // let go of here all the same. `ended`: it is written already, with what asked for it, and whether there was any then.
-// `turn` as for `stop_wait_in_db`. Whether there was any.
-fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false, ended~ : Option[Bool] = None, turn~ : String = "") -> Result[Bool, (Int, String)] {
+// `turn` and `let_be` as for `stop_wait_in_db`. Whether there was any.
+fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false, ended~ : Option[Bool] = None, turn~ : String = "", let_be~ : Bool = true) -> Result[Bool, (Int, String)] {
   let any = match ended {
     Some(any) => any
-    None => match stop_wait_in_db(db, key, held=if held { Some(owner) } else { None }, turn~) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
+    None => match stop_wait_in_db(db, key, held=if held { Some(owner) } else { None }, turn~, let_be~) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
   }
   if any { wait_stopped(owner, key, held~) }
   Ok(waits_let_go(owner, key) || any)
@@ -518,7 +519,7 @@ fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Arr
   if rig_only {
     let keys : Array[String] = []
     for k in owner.waiting.keys() { keys.push(k) }
-    for k in keys { let _ = stop_waiting_session(db, owner, k) }
+    for k in keys { let _ = stop_waits(db, owner, k, anyway=true, let_be=false) }
     return
   }
   if due_ws.length() == 0 || owner.waiting.length() == 0 { return }
@@ -535,7 +536,7 @@ fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Arr
     }
     if due_set.contains(ws) { drop.push(key) }
   }
-  for key in drop { let _ = stop_waiting_session(db, owner, key) }
+  for key in drop { let _ = stop_waits(db, owner, key, anyway=true, let_be=false) }
 }
 
 // Arms the waiting timer for `key` if `turn` ended with `declared = 'waiting'` and eligible `outcome`
