@@ -350,6 +350,17 @@ fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, te
   Ok(())
 }
 
+// What another chat's agent posted to a person in their Feishu chat `thread` (connects_post_state.pion) is kept as a letter
+// there and given to nobody: `session`, its agent, gets it as the person writes there, whose words may answer it
+// (store.ts `deliverUndeliveredIncomingLetters`: among the newest 20), the oldest first.
+fn give_notes_in_tx(t : sql_db::Db, thread : Int64, session : String, now : Int64) -> Result[Unit,sql_db::SqlError] {
+  if !t.has_schema("table","letters")? { return Ok(()) }
+  for note in t.all("SELECT n FROM (SELECT thread,n FROM letters WHERE thread=?1 AND json_extract(letter,'$.way')='in' ORDER BY n DESC LIMIT 20) l WHERE NOT EXISTS (SELECT 1 FROM letter_deliveries d WHERE d.thread=l.thread AND d.n=l.n) ORDER BY n",[sql_db::int64_to_json(thread)])? {
+    let _ = station_store::deliver_letter_in_tx(t,thread,row_id(note,"n")?,session,now)?
+  }
+  Ok(())
+}
+
 fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "", on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, data~ : String = "") -> base_codec::Json {
   if is_external_plugin_session(db,sender) { return text_result(PLUGIN_EXTERNAL_REFUSAL,true) }
   match letter_here(db,sender,request.to,request.text,clock_now_ms(w),base_codec::json_null(),caller_ws=caller_ws,target_ws=target_ws,home_ws=home_ws,on_rows~,data~) {

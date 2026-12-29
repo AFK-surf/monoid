@@ -750,6 +750,7 @@ fn handle_connect_inbound_in_db(
         at: now,
       }
       let deliver_targets : Array[String] = if record_only { [] } else { [target_key] }
+      if !record_only && ev.kind == "feishu" { give_notes_in_tx(t, tid, target_key, now)? }
       for k in deliver_targets { delivered.push(k) }
       let (entry_n, late_files_json) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
         Some((existing_n, _)) => {
