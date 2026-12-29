@@ -1,0 +1,303 @@
+// Zero-allocation canonical JSON equivalence and wire-matching primitives.
+// Both helpers strictly match `write_json` and `json_write_string_to` in `json.pion`.
+
+fn json_hex_lower_code(v : Int) -> Int {
+  if v < 10 { 48 + v } else { 87 + v }
+}
+
+fn match_byte_at(raw : String, raw_len : Int, pos : Int, b : Int) -> Int {
+  if pos < raw_len && raw.code_unit_at(pos) == b { pos + 1 } else { -1 }
+}
+
+fn match_ascii_at(raw : String, raw_len : Int, pos : Int, lit : String) -> Int {
+  let n = lit.length()
+  if raw_len - pos < n {
+    return -1
+  }
+  for i in 0..<n {
+    if raw.code_unit_at(pos + i) != lit.code_unit_at(i) {
+      return -1
+    }
+  }
+  pos + n
+}
+
+/// Keep the magnitude negative so Int64 minimum fits without overflow.
+fn match_int64_digits_at(raw : String, raw_len : Int, pos : Int, v : Int64) -> Int {
+  let q = v / 10L
+  let p = if q != 0L { match_int64_digits_at(raw, raw_len, pos, q) } else { pos }
+  if p < 0 {
+    return -1
+  }
+  match_byte_at(raw, raw_len, p, 48 - (v - q * 10L).to_int())
+}
+
+fn match_int64_at(raw : String, raw_len : Int, pos : Int, v : Int64) -> Int {
+  let p = if v < 0L { match_byte_at(raw, raw_len, pos, 45) } else { pos }
+  if p < 0 {
+    return -1
+  }
+  match_int64_digits_at(raw, raw_len, p, if v > 0L { -v } else { v })
+}
+
+fn match_num_canon_at(raw : String, raw_len : Int, pos : Int, n : Double) -> Int {
+  if is_nan_or_inf(n) {
+    match_ascii_at(raw, raw_len, pos, "null")
+  } else if n == 0.0 {
+    match_byte_at(raw, raw_len, pos, 48)
+  } else if n >= JSON_SAFE_INT_MIN_F64 && n <= JSON_SAFE_INT_MAX_F64 && n.to_int64().to_double() == n {
+    match_int64_at(raw, raw_len, pos, n.to_int64())
+  } else {
+    match_ascii_at(raw, raw_len, pos, n.to_string())
+  }
+}
+
+fn num_canon_matches(n : Double, raw : String) -> Bool {
+  let len = raw.length()
+  match_num_canon_at(raw, len, 0, n) == len
+}
+
+fn match_json_string_at(raw : String, raw_len : Int, pos : Int, s : String) -> Int {
+  if pos >= raw_len || raw.code_unit_at(pos) != 34 {
+    return -1
+  }
+  let mut p = pos + 1
+  let n = s.length()
+  // Every byte in `s` writes at least one byte, plus the closing quote.
+  if raw_len - p <= n {
+    return -1
+  }
+  let mut i = 0
+  while i < n {
+    let b = s.code_unit_at(i)
+    if b >= 0x20 && b != 34 && b != 92 {
+      if raw_len - p <= n - i || raw.code_unit_at(p) != b {
+        return -1
+      }
+      p += 1
+      i += 1
+      while i < n {
+        let c = s.code_unit_at(i)
+        if c < 0x20 || c == 34 || c == 92 {
+          break
+        }
+        if raw.code_unit_at(p) != c {
+          return -1
+        }
+        p += 1
+        i += 1
+      }
+      continue
+    }
+    if b == 34 {
+      if raw_len - p < 2 || raw.code_unit_at(p) != 92 || raw.code_unit_at(p + 1) != 34 {
+        return -1
+      }
+      p += 2
+    } else if b == 92 {
+      if raw_len - p < 2 || raw.code_unit_at(p) != 92 || raw.code_unit_at(p + 1) != 92 {
+        return -1
+      }
+      p += 2
+    } else if b == 8 {
+      if raw_len - p < 2 || raw.code_unit_at(p) != 92 || raw.code_unit_at(p + 1) != 98 {
+        return -1
+      }
+      p += 2
+    } else if b == 12 {
+      if raw_len - p < 2 || raw.code_unit_at(p) != 92 || raw.code_unit_at(p + 1) != 102 {
+        return -1
+      }
+      p += 2
+    } else if b == 10 {
+      if raw_len - p < 2 || raw.code_unit_at(p) != 92 || raw.code_unit_at(p + 1) != 110 {
+        return -1
+      }
+      p += 2
+    } else if b == 13 {
+      if raw_len - p < 2 || raw.code_unit_at(p) != 92 || raw.code_unit_at(p + 1) != 114 {
+        return -1
+      }
+      p += 2
+    } else if b == 9 {
+      if raw_len - p < 2 || raw.code_unit_at(p) != 92 || raw.code_unit_at(p + 1) != 116 {
+        return -1
+      }
+      p += 2
+    } else {
+      if raw_len - p < 6
+      || raw.code_unit_at(p) != 92
+      || raw.code_unit_at(p + 1) != 117
+      || raw.code_unit_at(p + 2) != 48
+      || raw.code_unit_at(p + 3) != 48
+      || raw.code_unit_at(p + 4) != json_hex_lower_code((b >> 4) & 0xF)
+      || raw.code_unit_at(p + 5) != json_hex_lower_code(b & 0xF) {
+        return -1
+      }
+      p += 6
+    }
+    i += 1
+  }
+  if p >= raw_len || raw.code_unit_at(p) != 34 {
+    return -1
+  }
+  p + 1
+}
+
+fn match_json_at(raw : String, raw_len : Int, pos : Int, j : Json) -> Int {
+  match j {
+    Json::Null => match_ascii_at(raw, raw_len, pos, "null")
+    Json::Bool(b) => match_ascii_at(raw, raw_len, pos, if b { "true" } else { "false" })
+    Json::Num(n, repr) =>
+    if repr.length() > 0 {
+      match_ascii_at(raw, raw_len, pos, repr)
+    } else {
+      match_num_canon_at(raw, raw_len, pos, n)
+    }
+    Json::Str(s) => match_json_string_at(raw, raw_len, pos, s)
+    Json::Arr(items) => {
+      let mut p = match_byte_at(raw, raw_len, pos, 91)
+      if p < 0 {
+        return -1
+      }
+      let len = items.length()
+      for i in 0..<len {
+        if i > 0 {
+          p = match_byte_at(raw, raw_len, p, 44)
+          if p < 0 {
+            return -1
+          }
+        }
+        p = match_json_at(raw, raw_len, p, items[i])
+        if p < 0 {
+          return -1
+        }
+      }
+      match_byte_at(raw, raw_len, p, 93)
+    }
+    Json::Obj(fields) => {
+      let mut p = match_byte_at(raw, raw_len, pos, 123)
+      if p < 0 {
+        return -1
+      }
+      let len = fields.length()
+      for i in 0..<len {
+        if i > 0 {
+          p = match_byte_at(raw, raw_len, p, 44)
+          if p < 0 {
+            return -1
+          }
+        }
+        p = match_json_string_at(raw, raw_len, p, fields[i].0)
+        if p < 0 {
+          return -1
+        }
+        p = match_byte_at(raw, raw_len, p, 58)
+        if p < 0 {
+          return -1
+        }
+        p = match_json_at(raw, raw_len, p, fields[i].1)
+        if p < 0 {
+          return -1
+        }
+      }
+      match_byte_at(raw, raw_len, p, 125)
+    }
+  }
+}
+
+/// Strictly satisfies `json_matches_canonical(j, raw) == (json_stringify(j) == raw)`.
+/// Reads `raw` bytes in place with zero whole-string copies and zero builder allocation.
+pub fn json_matches_canonical(j : Json, raw : String) -> Bool {
+  let n = raw.length()
+  match_json_at(raw, n, 0, j) == n
+}
+
+/// Strictly satisfies `json_stringify_equal(a, b) == (json_stringify(a) == json_stringify(b))`.
+/// Preserves object key order and avoids builder allocation and per-field tuple destructuring.
+pub fn json_stringify_equal(a : Json, b : Json) -> Bool {
+  if physical_equal(a, b) {
+    return true
+  }
+  match a {
+    Json::Null =>
+    match b {
+      Json::Null => true
+      Json::Num(nb, rb) =>
+      if rb.length() > 0 {
+        rb == "null"
+      } else {
+        is_nan_or_inf(nb)
+      }
+      _ => false
+    }
+    Json::Bool(ba) =>
+    match b {
+      Json::Bool(bb) => ba == bb
+      Json::Num(_, rb) if rb.length() > 0 => rb == (if ba { "true" } else { "false" })
+      _ => false
+    }
+    Json::Num(na, ra) =>
+    if ra.length() > 0 {
+      match b {
+        Json::Num(_, rb) if rb.length() > 0 => ra == rb
+        _ => json_matches_canonical(b, ra)
+      }
+    } else {
+      match b {
+        Json::Num(nb, rb) =>
+        if rb.length() > 0 {
+          num_canon_matches(na, rb)
+        } else if is_nan_or_inf(na) {
+          is_nan_or_inf(nb)
+        } else if is_nan_or_inf(nb) {
+          false
+        } else {
+          na == nb
+        }
+        Json::Null => is_nan_or_inf(na)
+        _ => false
+      }
+    }
+    Json::Str(sa) =>
+    match b {
+      Json::Str(sb) => sa == sb
+      Json::Num(_, rb) if rb.length() > 0 => json_matches_canonical(a, rb)
+      _ => false
+    }
+    Json::Arr(xs) =>
+    match b {
+      Json::Arr(ys) => {
+        let len = xs.length()
+        if len != ys.length() {
+          return false
+        }
+        for i in 0..<len {
+          if !json_stringify_equal(xs[i], ys[i]) {
+            return false
+          }
+        }
+        true
+      }
+      Json::Num(_, rb) if rb.length() > 0 => json_matches_canonical(a, rb)
+      _ => false
+    }
+    Json::Obj(xs) =>
+    match b {
+      Json::Obj(ys) => {
+        let len = xs.length()
+        if len != ys.length() {
+          return false
+        }
+        for i in 0..<len {
+          if xs[i].0 != ys[i].0 || !json_stringify_equal(xs[i].1, ys[i].1) {
+            return false
+          }
+        }
+        true
+      }
+      Json::Num(_, rb) if rb.length() > 0 => json_matches_canonical(a, rb)
+      _ => false
+    }
+  }
+}

@@ -52,7 +52,7 @@ fn summary_volatile_diff_inner(old_json : String, incoming : base_codec::Json, r
   }
   let old_run = summary_is_running(old, old_process)
   let (pfx, vol) = if require_old_running && !old_run { ("start:", false) } else { (tag, can_volatile) }
-  if base_codec::json_stringify(old) != old_json { return VolatileDiff::Durable(pfx + "raw_diff") }
+  if !base_codec::json_matches_canonical(old, old_json) { return VolatileDiff::Durable(pfx + "raw_diff") }
   match (old, incoming) {
     (base_codec::Json::Obj(before), base_codec::Json::Obj(after)) => {
       let remaining : Map[String, base_codec::Json] = Map::new()
@@ -70,7 +70,7 @@ fn summary_volatile_diff_inner(old_json : String, incoming : base_codec::Json, r
         let (k, v) = item
         if seen.contains(k) { return VolatileDiff::Durable(pfx + "dup_key") }
         seen.set(k, true)
-        let same = match remaining.get(k) { Some(prev) => base_codec::json_stringify(prev) == base_codec::json_stringify(v); None => false }
+        let same = match remaining.get(k) { Some(prev) => base_codec::json_stringify_equal(prev, v); None => false }
         if !same {
           if k == "lastTurn" { needs_touch = true }
           if !summary_field_volatile(k, run_vol) { only_vol = false }
@@ -163,7 +163,7 @@ fn summary_owners_unchanged(existing : Option[HotSessionRow], listed : Int, ord 
     Some(r) if r.listed == 1 && listed == 1 && r.ord == ord =>
     match base_codec::json_parse(r.summary) {
       // SQLite may resolve duplicate or escaped keys differently.
-      base_codec::JsonParseResult::Ok(old) if base_codec::json_stringify(old) == r.summary =>
+      base_codec::JsonParseResult::Ok(old) if base_codec::json_matches_canonical(old, r.summary) =>
       match (store::session_owner_from_json(old), store::session_owner_from_json(summary)) {
         (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1
         _ => false

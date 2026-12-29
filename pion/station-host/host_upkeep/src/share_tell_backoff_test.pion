@@ -1,0 +1,159 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+fn tb_rosters_json(peers : Array[String]) -> base_codec::Json {
+  let st_arr : Array[base_codec::Json] = [base_codec::json_str("st-pool")]
+  for p in peers { st_arr.push(base_codec::json_str(p)) }
+  base_codec::json_obj([
+    ("current", base_codec::json_bool(true)),
+    ("station", base_codec::json_str("st-pool")),
+    ("home", base_codec::json_str("pool-ws")),
+    ("workspaces", base_codec::json_arr([
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("pool-ws")),
+        ("stations", base_codec::json_arr(st_arr)),
+      ]),
+    ])),
+  ])
+}
+
+fn tb_write_config(root : String) -> Unit {
+  let cfg = "{\"profiles\":[{\"id\":\"p-a\",\"runtime\":\"codex\",\"share\":{\"id\":\"sh-a\",\"allow\":\"all\",\"workspaces\":[\"pool-ws\"]}},{\"id\":\"p-b\",\"runtime\":\"codex\",\"share\":{\"id\":\"sh-b\",\"allow\":\"all\",\"workspaces\":[\"pool-ws\"]}}]}"
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir share")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
+}
+
+fn tb_reply(tok : Int64, res : Result[host_mesh::PeerAnswer, String], unreached : Bool) -> host_mesh::PeerReply {
+  host_mesh::PeerReply::{ token: tok, result: res, unreached: unreached, stopped: false, stopping: false, no_bytes: false, refused: false }
+}
+
+fn tb_heard_ok() -> Result[host_mesh::PeerAnswer, String] {
+  Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("heard", base_codec::json_bool(true))]), None))
+}
+
+fn tb_start_pass(s : Sharing, peers : Array[String]) -> Unit {
+  s.pass(None)
+  let mut roster_tok = -1L
+  for tok in s.asks.keys() {
+    match s.asks.get(tok) {
+      Some(ToldRosters) => { roster_tok = tok; break }
+      _ => ()
+    }
+  }
+  debug_assert(roster_tok > 0L, "pass asked rosters")
+  s.handle_heard(None, tb_reply(roster_tok, Ok(host_mesh::PeerAnswer::of(tb_rosters_json(peers), None)), false))
+}
+
+fn tb_tell_tokens_for(s : Sharing, peer : String) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for tok in s.asks.keys() {
+    match s.asks.get(tok) {
+      Some(Tell(_, p, _)) if p == peer => out.push(tok)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn tb_auto_tokens_for(s : Sharing, peer : String) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for tok in s.asks.keys() {
+    match s.asks.get(tok) {
+      Some(AutoTold(p)) if p == peer => out.push(tok)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn tb_drain_other_asks(s : Sharing) -> Unit {
+  let ok = tb_heard_ok()
+  for tok in s.asks.keys() {
+    s.handle_heard(None, tb_reply(tok, ok, false))
+  }
+}
+
+test "share tell backoff: offline peer backs off across unrelated passes, doubles on expiry, and wakes on reach" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-tb-" + clock_monotonic_us().to_string()
+  tb_write_config(root)
+  let s = sp_sharing(root)
+  s.passing = false
+  s.retry_ms = SHARE_TELL_RETRY_MS
+
+  // Pass 1: two shares told to both st-off and st-on. st-on succeeds; st-off fails all tells in one pass.
+  tb_start_pass(s, ["st-off", "st-on"])
+  let off_toks = tb_tell_tokens_for(s, "st-off")
+  let on_toks = tb_tell_tokens_for(s, "st-on")
+  let off_auto = tb_auto_tokens_for(s, "st-off")
+  debug_assert(off_toks.length() == 2 && on_toks.length() == 2, "pass 1 tells both shares to both peers")
+  for tok in on_toks { s.handle_heard(None, tb_reply(tok, tb_heard_ok(), false)) }
+  let t0 = sh_now(None)
+  for tok in off_toks {
+    s.handle_heard(None, tb_reply(tok, Err("the other station did not answer: its connection timed out"), true))
+  }
+  for tok in off_auto {
+    s.handle_heard(None, tb_reply(tok, Err("the other station did not answer: its connection timed out"), true))
+  }
+  tb_drain_other_asks(s)
+  debug_assert(!s.passing, "pass 1 done")
+  // Multiple share failures in the same pass must NOT multiply the peer's backoff beyond one SHARE_TELL_RETRY_MS step.
+  debug_assert(s.retry_at >= t0 + SHARE_TELL_RETRY_MS - 1000L && s.retry_at <= t0 + SHARE_TELL_RETRY_MS + 2000L, "first failure arms retry_at to SHARE_TELL_RETRY_MS")
+  match s.tell_retry.get("st-off") {
+    Some((_, next_delay)) => debug_assert(next_delay == SHARE_TELL_RETRY_MS * 2L, "next delay doubles once to 2x")
+    None => debug_assert(false, "st-off recorded in tell_retry")
+  }
+
+  // Pass 2: unrelated pass triggered immediately (e.g. roster churn / StatusUpdated / Changed):
+  // st-off must NOT be re-told before its backoff expires, while retry_at stays armed for st-off.
+  tb_start_pass(s, ["st-off", "st-on"])
+  debug_assert(tb_tell_tokens_for(s, "st-off").length() == 0, "offline peer not re-told before backoff expires")
+  debug_assert(tb_auto_tokens_for(s, "st-off").length() == 0, "offline peer autoChats not re-told before backoff expires")
+  tb_drain_other_asks(s)
+  debug_assert(!s.passing, "pass 2 done")
+  debug_assert(s.retry_at >= t0 + SHARE_TELL_RETRY_MS - 1000L, "pass 2 keeps retry_at armed for deferred st-off")
+
+  // Pass 3: once backoff expires, st-off is retried; failing again doubles backoff to 2 * SHARE_TELL_RETRY_MS (capped at SHARE_RETRY_MAX_MS).
+  s.tell_retry.set("st-off", (sh_now(None) - 1L, SHARE_TELL_RETRY_MS * 2L))
+  tb_start_pass(s, ["st-off", "st-on"])
+  let off_retry = tb_tell_tokens_for(s, "st-off")
+  let off_auto2 = tb_auto_tokens_for(s, "st-off")
+  debug_assert(off_retry.length() == 2, "expired peer is retried")
+  let t1 = sh_now(None)
+  for tok in off_retry { s.handle_heard(None, tb_reply(tok, Err("still offline"), true)) }
+  for tok in off_auto2 { s.handle_heard(None, tb_reply(tok, Err("still offline"), true)) }
+  tb_drain_other_asks(s)
+  debug_assert(s.retry_at >= t1 + SHARE_TELL_RETRY_MS * 2L - 1000L && s.retry_at <= t1 + SHARE_TELL_RETRY_MS * 2L + 2000L, "second failure backs off to 2 * SHARE_TELL_RETRY_MS")
+
+  // Pass 4: when st-off is heard from inbound (`Sharing::serve`), its backoff clears immediately and triggers a pass.
+  let req = host_mesh::PeerRequest::local(
+    "pool-ws",
+    "st-off",
+    "{\"method\":\"share.copilotInvalidate\",\"id\":\"none\"}",
+    host_mesh::PlaneInbox::new(),
+  )
+  s.serve(None, req)
+  debug_assert(!s.tell_retry.contains("st-off"), "inbound reach clears tell_retry immediately")
+  debug_assert(s.passing, "inbound reach from backed-off peer immediately starts a pass")
+  // Complete the triggered pass: st-off is told right away and succeeds.
+  let mut roster_tok = -1L
+  for tok in s.asks.keys() {
+    match s.asks.get(tok) { Some(ToldRosters) => { roster_tok = tok; break }; _ => () }
+  }
+  debug_assert(roster_tok > 0L, "woken pass asks rosters")
+  s.handle_heard(None, tb_reply(roster_tok, Ok(host_mesh::PeerAnswer::of(tb_rosters_json(["st-off", "st-on"]), None)), false))
+  let off_woken = tb_tell_tokens_for(s, "st-off")
+  debug_assert(off_woken.length() == 2, "woken pass tells st-off both shares immediately")
+  tb_drain_other_asks(s)
+  debug_assert(!s.passing && s.retry_at < 0L && !s.tell_retry.contains("st-off"), "after st-off answers, no retry remains")
+
+  // Roster removal prunes stale tell_retry entries.
+  s.note_tell_failed("st-gone", sh_now(None))
+  debug_assert(s.tell_retry.contains("st-gone"), "st-gone recorded")
+  tb_start_pass(s, ["st-off", "st-on"])
+  tb_drain_other_asks(s)
+  debug_assert(!s.tell_retry.contains("st-gone"), "peer removed from roster is pruned from tell_retry")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}

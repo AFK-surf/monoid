@@ -375,9 +375,8 @@ fn UpkeepRoutes::dispatch(
         }
       }
       let hist_sidecar_pending = hist_t_needs_build || acq_hist_needs_build || builders_search::history_sidecar_urgent_pending() > 0
-      let hist_pf_pending = q_obs.hist_stats.is_some() && builders_search::history_filter_work_pending()
-      if t_needs_build || acq_needs_build || jobs_t_needs_build || acq_jobs_needs_build || hist_sidecar_pending || hist_pf_pending {
-        let _ = try_enqueue_search_index(db, false, false, sidecar_pending=(t_needs_build || acq_needs_build), jobs_sidecar_pending=(jobs_t_needs_build || acq_jobs_needs_build), history_sidecar_pending=hist_sidecar_pending, history_prefilter_pending=hist_pf_pending, now_ms=host_shim::now_ms())
+      if t_needs_build || acq_needs_build || jobs_t_needs_build || acq_jobs_needs_build || hist_sidecar_pending {
+        let _ = try_enqueue_search_index(db, false, false, sidecar_pending=(t_needs_build || acq_needs_build), jobs_sidecar_pending=(jobs_t_needs_build || acq_jobs_needs_build), history_sidecar_pending=hist_sidecar_pending, now_ms=host_shim::now_ms())
       }
       Ok(res.to_json())
     }

@@ -320,12 +320,12 @@ fn moved_of(state : ShareState) -> Array[(String,base_codec::Json)] {
 }
 
 // The stations a share that moved told where it went, as each is reached (index.ts `heard`'s loop over `moved`).
-fn Sharing::tell_moved(self : Sharing) -> Unit {
+fn Sharing::tell_moved(self : Sharing, now : Int64) -> Unit {
   for kv in moved_of(self.state) {
     let (id,m) = kv
     let to = jstr(m,"to")
     for peer in json_strings(jget(m,"tell")) {
-      if peer == to || !self.rosters.of.contains(peer) { continue }
+      if peer == to || !self.rosters.of.contains(peer) || !self.tell_peer_due(peer, now) { continue }
       self.outstanding += 1
       self.ask(peer,None,base_codec::json_obj([("method",base_codec::json_str("share.changed")),("id",base_codec::json_str(id)),("host",base_codec::json_str(to))]),MovedTold(id,peer))
     }

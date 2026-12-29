@@ -2387,7 +2387,7 @@ fn HistorySidecarCore::meta_snapshot(self : HistorySidecarCore) -> Result[Histor
 }
 
 pub fn history_mtime_ns_is_stable(mtime_ns : Int64, wall_ms : Int64) -> Bool {
-  mtime_ns > 0L && wall_ms - (mtime_ns / 1000000L) >= PREFILTER_RACY_WINDOW_MS
+  mtime_ns > 0L && wall_ms - (mtime_ns / 1000000L) >= HISTORY_RACY_WINDOW_MS
 }
 
 /// Checks whether a source transcript path satisfies the same `mtime + ctime` stability window
@@ -2407,8 +2407,8 @@ pub fn history_file_time_is_stable(path : String, wall_ms : Int64) -> Result[Boo
   if m.ino == 0L || m.mtime_ms <= 0L {
     return Err("invalid_file_stamp")
   }
-  let stable = wall_ms - m.mtime_ms >= PREFILTER_RACY_WINDOW_MS &&
-  (m.ctime_ms <= 0L || wall_ms - m.ctime_ms >= PREFILTER_RACY_WINDOW_MS)
+  let stable = wall_ms - m.mtime_ms >= HISTORY_RACY_WINDOW_MS &&
+  (m.ctime_ms <= 0L || wall_ms - m.ctime_ms >= HISTORY_RACY_WINDOW_MS)
   Ok(stable)
 }
 
@@ -6119,8 +6119,8 @@ fn HistorySidecarWriter::index_plain_file(
 ) -> Result[HistoryIndexFileOutcome, String] {
   let live_stamp = meta_to_stamp(live_meta, false)
   let time_stable = live_meta.mtime_ms > 0L &&
-  eff_wall - live_meta.mtime_ms >= PREFILTER_RACY_WINDOW_MS &&
-  (live_meta.ctime_ms <= 0L || eff_wall - live_meta.ctime_ms >= PREFILTER_RACY_WINDOW_MS)
+  eff_wall - live_meta.mtime_ms >= HISTORY_RACY_WINDOW_MS &&
+  (live_meta.ctime_ms <= 0L || eff_wall - live_meta.ctime_ms >= HISTORY_RACY_WINDOW_MS)
   // Separate permanently invalid metadata (`ino == 0` / `mtime <= 0`) from `< 2s` active files.
   // Handle stable 0-byte files explicitly since `hist_stamp_is_stable` rejects `size == 0`.
   if live_meta.ino == 0L || live_meta.mtime_ms <= 0L {
@@ -8120,7 +8120,6 @@ fn make_local_collect_stepper(
     text_open: fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] { Ok(None) },
     text_next: fn(_id : base_codec::Json) -> Result[Option[String], String] { Ok(None) },
     text_close: fn(_id : base_codec::Json) -> Unit {},
-    text_stat: None,
     wall_ms: None,
     zstd_unpack: None,
     hist_sidecar_query: None,
@@ -8629,7 +8628,7 @@ fn HistorySidecarCore::collect_session_inner(
     let (ep, ef) = match prefilter_opt {
       Some(x) => x
       None => {
-        let (pats, flags, _) = compile_collect_prefilter(true, words)
+        let (pats, flags) = compile_collect_prefilter(true, words)
         let x = (pats, flags)
         prefilter_opt = Some(x)
         x

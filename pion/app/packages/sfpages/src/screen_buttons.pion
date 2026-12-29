@@ -38,6 +38,7 @@ fn screen_lock_wanted(s : ScreenSess, u : ScreenUi) -> Bool {
 fn MouseDrive::locked_now(self : MouseDrive) -> Bool {
   if self.locked && !hostapi::pointer_locked() {
     self.locked = false
+    self.lock_stage = 0
   }
   self.locked
 }
@@ -45,7 +46,7 @@ fn MouseDrive::locked_now(self : MouseDrive) -> Bool {
 ///|
 /// A button going down on the picture while an app there holds the screen's pointer: the window holds this device's
 /// (a person's press, as a browser's page takes it on one), what it moved before let go of.
-fn screen_lock_take(s : ScreenSess, u : ScreenUi) -> Unit {
+fn screen_lock_take(s : ScreenSess, u : ScreenUi, stage_id : Int) -> Unit {
   let m = u.mouse
   if m.locked_now() || !screen_lock_wanted(s, u) {
     return
@@ -53,6 +54,7 @@ fn screen_lock_take(s : ScreenSess, u : ScreenUi) -> Unit {
   hostapi::set_pointer_lock(true)
   m.locked = hostapi::pointer_locked()
   if m.locked {
+    m.lock_stage = stage_id
     hostapi::pointer_delta_take() |> ignore
   }
 }
@@ -61,6 +63,7 @@ fn screen_lock_take(s : ScreenSess, u : ScreenUi) -> Unit {
 /// The pointer held for the screen let go of (the app there holds it no more, the view no longer driven, the stage
 /// gone, or the person's keys: screen_lock_keys), the system's pointer seen again.
 fn screen_lock_give(m : MouseDrive) -> Unit {
+  m.lock_stage = 0
   if m.locked {
     m.locked = false
     hostapi::set_pointer_lock(false)
@@ -112,11 +115,31 @@ fn pointer_held(kind : String, m : MouseDrive, at : (Double, Double), buttons : 
 }
 
 ///|
+fn button_stage_of(m : MouseDrive, bit : Int) -> Int {
+  if bit == 2 {
+    m.secondary_stage
+  } else if bit == 4 {
+    m.middle_stage
+  } else {
+    0
+  }
+}
+
+///|
+fn set_button_stage(m : MouseDrive, bit : Int, stage_id : Int) -> Unit {
+  if bit == 2 {
+    m.secondary_stage = stage_id
+  } else if bit == 4 {
+    m.middle_stage = stage_id
+  }
+}
+
+///|
 /// The mouse's secondary or middle button on the stage (`b`, each from down to up with the moves between): down where
 /// it is (Ctrl-click is the system's own right click: no ⌃ round it), held beside the primary or alone, moved held
 /// (past the picture's edge, at its edge) and up, each with the buttons held after it, the keys held as the first went
 /// down round all of them. Only while driving it; it gives it the keyboard as a press does.
-fn screen_mouse_buttons(_stage : view::View, pg : ScreenPage, b : view::Buttons) -> Unit {
+fn screen_mouse_buttons(stage : view::View, pg : ScreenPage, b : view::Buttons, my_stage : Int) -> Unit {
   let s = pg.s
   let u = pg.u
   let m = u.mouse
@@ -138,31 +161,34 @@ fn screen_mouse_buttons(_stage : view::View, pg : ScreenPage, b : view::Buttons)
         Some(k) => ui::key_catcher_focus_set(k, true)
         Option::None => ()
       }
-      if m.held() == 0 {
+      if m.held() == 0 && m.mods == 0 {
         let raw = mods_of_held(ui::mods_held()) &
         (if b.button == 2 { mod_ctrl.lnot() } else { (0).lnot() })
         m.mods = screen_remap_mods(s, raw)
         mods_round(send, m.mods, "down")
       }
-      screen_lock_take(s, u)
+      screen_lock_take(s, u, my_stage)
       if !m.locked_now() {
         m.at = Some(at)
       }
       m.extra = m.extra | bit
+      set_button_stage(m, bit, my_stage)
       send(pointer_held("down", m, at, m.held()))
       m.over.set(true)
+      m.over_stage = my_stage
     }
     .ButtonMoved =>
     // (the primary held too: its drag sends the moves, these buttons with them)
-    if m.extra != 0 && !m.sent_down {
+    if m.extra != 0 && !m.sent_down && (m.secondary_stage == my_stage || m.middle_stage == my_stage) {
       match screen_frame_at(b.x, b.y, shown, true) {
         Some(at) => m.move_to(s, at, m.held())
         Option::None => ()
       }
     }
     .ButtonUp => {
-      guard bit != 0 && (m.extra & bit) != 0 else { return }
+      guard bit != 0 && (m.extra & bit) != 0 && button_stage_of(m, bit) == my_stage else { return }
       m.extra = m.extra & bit.lnot()
+      set_button_stage(m, bit, 0)
       let at = match screen_frame_at(b.x, b.y, shown, true) {
         Some(at) => at
         Option::None => m.at.unwrap_or((0.5, 0.5))
@@ -171,28 +197,114 @@ fn screen_mouse_buttons(_stage : view::View, pg : ScreenPage, b : view::Buttons)
         m.at = Some(at)
       }
       send(pointer_held("up", m, at, m.held()))
-      if m.held() == 0 {
-        mods_round(send, m.mods, "up")
+      if m.held() == 0 && m.mods != 0 {
+        let mods = m.mods
+        m.mods = 0
+        mods_round(send, mods, "up")
+      }
+      let keep = if s.driving() { mouse_held_stage(m) } else { 0 }
+      if keep != 0 {
+        if m.over_stage == my_stage || m.over_stage == 0 {
+          m.over_stage = keep
+        }
+      } else if m.over_stage == my_stage || m.over_stage == 0 {
+        let on_pic = signals::untracked(fn() { stage.pointer_within() }) &&
+        screen_frame_at(b.x, b.y, shown, false) is Some(_)
+        if !on_pic {
+          m.over.set(false)
+          m.over_stage = 0
+        }
       }
     }
   }
 }
 
 ///|
-/// The secondary and middle buttons sent down let go of (driving stopped, the stage gone): each sent up, the keys round
-/// them after the last.
-fn screen_buttons_let_go(s : ScreenSess, m : MouseDrive) -> Unit {
-  guard m.extra != 0 else { return }
+/// The stage owning a currently held mouse button (primary preferred over secondary/middle),
+/// optionally skipping `except`; `0` if none.
+fn mouse_held_stage(m : MouseDrive, except? : Int) -> Int {
+  let except = match except { Some(v) => v, None => 0 }
+  if m.sent_down && m.primary_stage != 0 && m.primary_stage != except {
+    m.primary_stage
+  } else if (m.extra & 2) != 0 && m.secondary_stage != 0 && m.secondary_stage != except {
+    m.secondary_stage
+  } else if (m.extra & 4) != 0 && m.middle_stage != 0 && m.middle_stage != except {
+    m.middle_stage
+  } else {
+    0
+  }
+}
+
+///|
+/// Any mouse buttons sent down let go of (driving stopped, the stage gone): each sent up, the keys round them after the last.
+/// When `owner` is `Some(me)`, releases only state owned by departing stage `me`.
+fn screen_buttons_let_go(s : ScreenSess, m : MouseDrive, owner? : Option[Int]) -> Unit {
+  let owner = match owner { Some(v) => v, None => Option::None }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   let at = m.at.unwrap_or((0.5, 0.5))
-  for bit in [2, 4] {
-    if (m.extra & bit) != 0 {
-      m.extra = m.extra & bit.lnot()
-      send(pointer_held("up", m, at, m.held()))
+  match owner {
+    Option::None => {
+      m.down = false
+      m.down_stage = 0
+      m.over.set(false)
+      m.over_stage = 0
+      if m.sent_down {
+        m.sent_down = false
+        m.primary_stage = 0
+        send(pointer_held("up", m, at, m.held()))
+      }
+      for bit in [2, 4] {
+        if (m.extra & bit) != 0 {
+          m.extra = m.extra & bit.lnot()
+          set_button_stage(m, bit, 0)
+          send(pointer_held("up", m, at, m.held()))
+        }
+      }
+      if m.mods != 0 {
+        let mods = m.mods
+        m.mods = 0
+        mods_round(send, mods, "up")
+      }
     }
-  }
-  if m.held() == 0 {
-    mods_round(send, m.mods, "up")
+    Some(me) => {
+      if m.down && (m.down_stage == me || m.down_stage == 0) {
+        m.down = false
+        m.down_stage = 0
+      }
+      let mut dropped = false
+      if m.sent_down && m.primary_stage == me {
+        m.sent_down = false
+        m.primary_stage = 0
+        dropped = true
+        send(pointer_held("up", m, at, m.held()))
+      }
+      if (m.extra & 2) != 0 && m.secondary_stage == me {
+        m.extra = m.extra & (2).lnot()
+        m.secondary_stage = 0
+        dropped = true
+        send(pointer_held("up", m, at, m.held()))
+      }
+      if (m.extra & 4) != 0 && m.middle_stage == me {
+        m.extra = m.extra & (4).lnot()
+        m.middle_stage = 0
+        dropped = true
+        send(pointer_held("up", m, at, m.held()))
+      }
+      if m.over_stage == me {
+        let keep = mouse_held_stage(m)
+        if keep != 0 {
+          m.over_stage = keep
+        } else {
+          m.over.set(false)
+          m.over_stage = 0
+        }
+      }
+      if dropped && m.held() == 0 && m.mods != 0 {
+        let mods = m.mods
+        m.mods = 0
+        mods_round(send, mods, "up")
+      }
+    }
   }
 }
 

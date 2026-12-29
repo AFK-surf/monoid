@@ -45,14 +45,6 @@ struct MentionsState {
   mut left : ImmArray[WordMatcher]
   mut tail : Array[Int]
   mut in_file : Bool
-  mut prefilter_skips : Int
-  /// Text read of a packed transcript with a small filter: at 1 MiB, one better served by a block filter. -1: any other.
-  mut packed_bytes : Int64
-  /// Set once Level 2 direct collection falls back on this session so subsequent paths skip retrying it.
-  mut direct_collect_failed : Bool
-  /// Set once Entry 1 defers to Pass-1 (or finds no usable 4-grams, `dcNoGrams`) on this session so
-  /// subsequent paths skip re-evaluating Entry 1 while keeping `direct_collect_failed == false` for Entry 2 after Pass-1 matches.
-  mut entry1_deferred : Bool
 }
 
 enum HistPhase {
@@ -73,8 +65,7 @@ pub enum HistStepResult {
 /// Zero-PII numeric breakdown of mutually exclusive `HistoriesStepper` stages and work counts.
 /// `files`, `bytes`, and `open_read_ms` cover the first-pass `step_mentions_with` scan; `bytes`
 /// counts decoded UTF-8 text byte length (not compressed on-disk size).
-/// `prefilter_misses` is the sum of the four `prefilter_miss_*`, why no filter spared a file: none for it, one of the file
-/// as it was (or written to just now), one saying its words may be there, one not asked to its end for want of time.
+/// Legacy `prefilter_*` and `dc_*` fields are kept at `0` for `histStats` JSON compatibility.
 pub struct HistStats {
   pub init_ms : Int64
   pub enum_ms : Int64
@@ -164,22 +155,9 @@ pub struct HistoriesStepper {
   mut sessions_inspected : Int
   mut files : Int
   mut bytes : Int64
-  mut prefilter_skips : Int
-  mut prefilter_miss_none : Int
-  mut prefilter_miss_changed : Int
-  mut prefilter_miss_maybe_small : Int
-  mut prefilter_miss_maybe_block : Int
-  mut prefilter_miss_budget : Int
-  block_filters : BlockFilterBudget
   mut fast_counted_lines : Int
   mut collect_bytes : Int64
   mut collect_fallback_lines : Int
-  mut dc_handled : Int
-  mut dc_defer : Int
-  mut dc_fallback_zst : Int
-  mut dc_fallback_hdr : Int
-  mut dc_fallback_other : Int
-  mut dc_no_grams : Int
   hist_sidecar_reader : Option[HistorySidecarReader]
   hist_sidecar_world : Option[World]
   mut hist_sidecar_queried : Bool
@@ -247,22 +225,9 @@ pub fn HistoriesStepper::new(
     sessions_inspected: 0,
     files: 0,
     bytes: 0L,
-    prefilter_skips: 0,
-    prefilter_miss_none: 0,
-    prefilter_miss_changed: 0,
-    prefilter_miss_maybe_small: 0,
-    prefilter_miss_maybe_block: 0,
-    prefilter_miss_budget: 0,
-    block_filters: BlockFilterBudget::new(),
     fast_counted_lines: 0,
     collect_bytes: 0L,
     collect_fallback_lines: 0,
-    dc_handled: 0,
-    dc_defer: 0,
-    dc_fallback_zst: 0,
-    dc_fallback_hdr: 0,
-    dc_fallback_other: 0,
-    dc_no_grams: 0,
     hist_sidecar_reader: history_sidecar_reader,
     hist_sidecar_world: world,
     hist_sidecar_queried: false,
@@ -300,23 +265,23 @@ pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
     total_sessions: self.total_sessions,
     files: self.files,
     bytes: self.bytes,
-    prefilter_skips: self.prefilter_skips,
-    prefilter_misses: self.prefilter_miss_none + self.prefilter_miss_changed + self.prefilter_miss_maybe_small + self.prefilter_miss_maybe_block + self.prefilter_miss_budget,
-    prefilter_miss_none: self.prefilter_miss_none,
-    prefilter_miss_changed: self.prefilter_miss_changed,
-    prefilter_miss_maybe: self.prefilter_miss_maybe_small + self.prefilter_miss_maybe_block,
-    prefilter_miss_maybe_small: self.prefilter_miss_maybe_small,
-    prefilter_miss_maybe_block: self.prefilter_miss_maybe_block,
-    prefilter_miss_budget: self.prefilter_miss_budget,
+    prefilter_skips: 0,
+    prefilter_misses: 0,
+    prefilter_miss_none: 0,
+    prefilter_miss_changed: 0,
+    prefilter_miss_maybe: 0,
+    prefilter_miss_maybe_small: 0,
+    prefilter_miss_maybe_block: 0,
+    prefilter_miss_budget: 0,
     collect_bytes: self.collect_bytes,
     collect_fast_lines: self.fast_counted_lines,
     collect_fallback_lines: self.collect_fallback_lines,
-    dc_handled: self.dc_handled,
-    dc_defer: self.dc_defer,
-    dc_fallback_zst: self.dc_fallback_zst,
-    dc_fallback_hdr: self.dc_fallback_hdr,
-    dc_fallback_other: self.dc_fallback_other,
-    dc_no_grams: self.dc_no_grams,
+    dc_handled: 0,
+    dc_defer: 0,
+    dc_fallback_zst: 0,
+    dc_fallback_hdr: 0,
+    dc_fallback_other: 0,
+    dc_no_grams: 0,
     hs_handled: self.hs_handled,
     hs_skipped: self.hs_skipped,
     hs_fallback: self.hs_fallback,
@@ -345,7 +310,6 @@ struct HistDriver {
   text_open : (String, Bool) -> Result[Option[base_codec::Json], String]
   text_next : (base_codec::Json) -> Result[Option[String], String]
   text_close : (base_codec::Json) -> Unit
-  text_stat : Option[(String) -> Option[HistFileStamp]]
   wall_ms : Option[() -> Int64]
   zstd_unpack : Option[(Bytes, Int64) -> Result[Bytes, String]]
   hist_sidecar_query : Option[(Array[String], () -> Int64, Int64, Bool) -> Result[HistorySidecarLookup, String]]
@@ -714,7 +678,7 @@ fn HistoriesStepper::collect_session_entries_with(
   let latest : Array[HistStep] = []
   let oldest = [0]
   let entry_idx = [0]
-  let (eligible_pats, eligible_flags, _) = compile_collect_prefilter(driver.standard_parse_line, self.words)
+  let (eligible_pats, eligible_flags) = compile_collect_prefilter(driver.standard_parse_line, self.words)
   let fast_stack : Array[Int] = []
   for pi in 0..<paths.length() {
     let (fpath, runtime) = paths[pi]
@@ -828,43 +792,10 @@ fn HistoriesStepper::try_history_sidecar_session_with(
     Some(wf) => wf()
     None => 0L
   }
-  let (eligible_pats, eligible_flags, _) = compile_collect_prefilter(driver.standard_parse_line, self.words)
+  let (eligible_pats, eligible_flags) = compile_collect_prefilter(driver.standard_parse_line, self.words)
   let fast_stack : Array[Int] = []
   let out : Array[Entry] = []
-  let fb_file = fn(fpath : String, runtime : String, base_idx : Int, want_room : Int, is_last_file : Bool) -> Result[(Int64, Array[HistStep]), String] {
-    if is_last_file {
-      let left : Array[WordMatcher] = []
-      for wi in 0..<self.words.length() {
-        left.push(make_word_matcher(self.words[wi]))
-      }
-      let tmp_ms = MentionsState::{
-        key: key,
-        session: session,
-        paths: [(fpath, runtime)],
-        path_idx: 0,
-        left: left.take_imm(),
-        tail: [],
-        in_file: false,
-        prefilter_skips: 0,
-        packed_bytes: -1L,
-        direct_collect_failed: false,
-        entry1_deferred: false,
-      }
-      let (f_ans, from_blk, b_plan, b_res) = self.ask_filters_v2_with(driver, tmp_ms, fpath, runtime)
-      match f_ans {
-        FilterAnswer::Absent if paths.length() == 1 => {
-          self.prefilter_skips = self.prefilter_skips + 1
-          return Ok((0L, []))
-        }
-        FilterAnswer::Absent | FilterAnswer::Maybe if from_blk => {
-          match self.try_hbf_reverse_collect_single_file(driver, fpath, runtime, base_idx, want_room, b_plan, b_res, is_cancelled) {
-            Some(hs) => return Ok((0L, hs))
-            None => ()
-          }
-        }
-        _ => ()
-      }
-    }
+  let fb_file = fn(fpath : String, runtime : String, base_idx : Int, want_room : Int, _is_last_file : Bool) -> Result[(Int64, Array[HistStep]), String] {
     let state = ReadState::new()
     let entry_idx = [base_idx]
     let latest : Array[HistStep] = []
@@ -1059,65 +990,8 @@ fn HistoriesStepper::step_files_with(
     left: [],
     tail: [],
     in_file: false,
-    prefilter_skips: 0,
-    packed_bytes: -1L,
-    direct_collect_failed: false,
-    entry1_deferred: false,
   }
   self.step_mentions_with(driver, sess_idx, ms, is_cancelled)
-}
-
-/// Asks whichever filter `path` should have: by its size, the block filter's or the small one's; of a packed one, whose
-/// text's length its size does not say, the block filter's and then the small one's. With no filter that could answer,
-/// neither a stat nor a lock is spent. Filters are never made here: that is the background's.
-/// Returns `(answer, from_block)` where `from_block` is true when `answer` came from a `.hbf` block filter.
-fn HistoriesStepper::ask_filters_v2_with(
-  self : HistoriesStepper,
-  driver : HistDriver,
-  ms : MentionsState,
-  path : String,
-  runtime : String,
-) -> (FilterAnswer, Bool, Option[BlockFilterPlan], Option[BlockFilterAskResult]) {
-  if !hist_prefilter_has_entries() && !block_filter_has(path) {
-    return (FilterAnswer::Missing, false, None, None)
-  }
-  let (stat_fn, wall_fn) = match (driver.text_stat, driver.wall_ms) {
-    (Some(s), Some(w)) => (s, w)
-    _ => return (FilterAnswer::Missing, false, None, None)
-  }
-  let stat_t0 = (driver.now_us)()
-  let stamp = stat_fn(path)
-  self.open_read_us = add_elapsed_us(self.open_read_us, stat_t0, (driver.now_us)())
-  let st = match stamp {
-    Some(st) => st
-    None => return (FilterAnswer::Missing, false, None, None)
-  }
-  let wall = wall_fn()
-  if !hist_stamp_is_stable(st, wall) {
-    return (FilterAnswer::Changed, false, None, None)
-  }
-  if !st.is_zst && st.size < BLOCK_FILTER_MIN_TEXT {
-    return (small_filter_ask(path, st, ms.left), false, None, None)
-  }
-  let scan_us = self.open_read_us + self.match_us + self.collect_us
-  let read_bytes = self.bytes + self.collect_bytes
-  let allow_l1 = ms.paths.length() == 1
-  let (plan, res) = self.block_filters.ask_v2(
-    path, st, runtime, self.words, ms.left, scan_us, read_bytes, wall, driver.now_us, allow_level1_absent=allow_l1,
-  )
-  if !st.is_zst {
-    return (res.answer, true, Some(plan), Some(res))
-  }
-  match res.answer {
-    FilterAnswer::Missing | FilterAnswer::Changed => {
-      let small = small_filter_ask(path, st, ms.left)
-      if small is FilterAnswer::Maybe {
-        ms.packed_bytes = 0L
-      }
-      if small is FilterAnswer::Missing { (res.answer, true, Some(plan), Some(res)) } else { (small, false, None, None) }
-    }
-    _ => (res.answer, true, Some(plan), Some(res))
-  }
 }
 
 fn HistoriesStepper::step_mentions_with(
@@ -1138,79 +1012,13 @@ fn HistoriesStepper::step_mentions_with(
       if !self.keep_with(driver, is_cancelled) {
         return self.partial_result_with(driver, ms.key)
       }
-      let (fpath, rt) = ms.paths[ms.path_idx]
+      let (fpath, _rt) = ms.paths[ms.path_idx]
       let left : Array[WordMatcher] = []
       for wi in 0..<self.words.length() {
         left.push(make_word_matcher(self.words[wi]))
       }
       ms.left = left.take_imm()
       ms.tail = []
-      ms.packed_bytes = -1L
-      let (filter_ans, filter_from_block, block_plan, block_res) = self.ask_filters_v2_with(driver, ms, fpath, rt)
-      match filter_ans {
-        FilterAnswer::Absent => {
-          // Definitively absent. Skip open/read/decompress while preserving keep/visibility checks.
-          self.prefilter_skips = self.prefilter_skips + 1
-          if !self.keep_with(driver, is_cancelled) {
-            return self.partial_result_with(driver, ms.key)
-          }
-          match self.check_visible_timed_with(driver, ms.key) {
-            Ok(_) => ()
-            Err(e) => return self.fail_with(driver, e)
-          }
-          ms.path_idx = ms.path_idx + 1
-          ms.prefilter_skips = ms.prefilter_skips + 1
-          if ms.prefilter_skips >= PREFILTER_SKIP_YIELD_EVERY {
-            ms.prefilter_skips = 0
-            self.phase = HistPhase::InMentions(sess_idx, ms)
-            return HistStepResult::Yielded
-          }
-          continue
-        }
-        FilterAnswer::Maybe => {
-          if filter_from_block {
-            self.prefilter_miss_maybe_block = self.prefilter_miss_maybe_block + 1
-          } else {
-            self.prefilter_miss_maybe_small = self.prefilter_miss_maybe_small + 1
-          }
-        }
-        FilterAnswer::OutOfTime => self.prefilter_miss_budget = self.prefilter_miss_budget + 1
-        FilterAnswer::Changed => {
-          self.prefilter_miss_changed = self.prefilter_miss_changed + 1
-          hist_prefilter_enqueue_warm(fpath, runtime=rt)
-        }
-        FilterAnswer::Missing => {
-          self.prefilter_miss_none = self.prefilter_miss_none + 1
-          hist_prefilter_enqueue_warm(fpath, runtime=rt)
-        }
-      }
-      ms.prefilter_skips = 0
-      // Level 2 entry 1: bypass Pass-1 only when a 4-gram filter query returned `Maybe` (never `OutOfTime`,
-      // so cold-LRU searches still pay budget via fast BMH Pass-1, and never short <4-byte queries).
-      let plan_has_grams = match block_plan {
-        Some(p) => p.h.length() > 0
-        None => false
-      }
-      if !ms.direct_collect_failed && !ms.entry1_deferred && filter_from_block && (filter_ans is FilterAnswer::Maybe) {
-        if plan_has_grams {
-          match self.try_direct_reverse_collect_with(driver, ms.key, ms.session, ms.paths, ms.path_idx, block_plan, block_res, is_cancelled) {
-            DirectCollectOutcome::Handled(Some(res)) => return res
-            DirectCollectOutcome::Handled(None) => {
-              if self.found.length() >= self.want {
-                return self.finish_group_with(driver, self.found.length() > self.offset + self.limit, 0)
-              }
-              self.phase = HistPhase::SessionLoop(sess_idx + 1)
-              return self.step_with(driver, is_cancelled)
-            }
-            DirectCollectOutcome::Fallback => ms.direct_collect_failed = true
-            // Keep `direct_collect_failed` false so Entry 2 can still early-stop if Pass-1 matches.
-            DirectCollectOutcome::DeferToPass1 => ms.entry1_deferred = true
-          }
-        } else {
-          self.dc_no_grams = self.dc_no_grams + 1
-          ms.entry1_deferred = true
-        }
-      }
       // Open file for chunked reading (`lines: false`)
       self.files = self.files + 1
       let open_t0 = (driver.now_us)()
@@ -1250,13 +1058,6 @@ fn HistoriesStepper::step_mentions_with(
     match next_res {
       Ok(Some(text)) => {
         self.bytes = self.bytes + text.length().to_int64()
-        if ms.packed_bytes >= 0L {
-          ms.packed_bytes = ms.packed_bytes + text.length().to_int64()
-          if ms.packed_bytes >= BLOCK_FILTER_MIN_TEXT {
-            ms.packed_bytes = -1L
-            hist_prefilter_enqueue_warm(ms.paths[ms.path_idx].0, runtime=ms.paths[ms.path_idx].1)
-          }
-        }
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, ms.key)
         }
@@ -1301,21 +1102,6 @@ fn HistoriesStepper::step_mentions_with(
           match self.check_visible_timed_with(driver, ms.key) {
             Ok(_) => ()
             Err(e) => return self.fail_with(driver, e)
-          }
-          // Level 2 entry 2: after Pass-1 matched (e.g. cold-LRU OutOfTime or short <4-byte words),
-          // try direct reverse chunk early-stop collection before falling back to linear forward Pass-2.
-          if !ms.direct_collect_failed {
-            match self.try_direct_reverse_collect_with(driver, ms.key, ms.session, ms.paths, ms.path_idx, None, None, is_cancelled, already_counted=true) {
-              DirectCollectOutcome::Handled(Some(res)) => return res
-              DirectCollectOutcome::Handled(None) => {
-                if self.found.length() >= self.want {
-                  return self.finish_group_with(driver, self.found.length() > self.offset + self.limit, 0)
-                }
-                self.phase = HistPhase::SessionLoop(sess_idx + 1)
-                return self.step_with(driver, is_cancelled)
-              }
-              DirectCollectOutcome::Fallback | DirectCollectOutcome::DeferToPass1 => ms.direct_collect_failed = true
-            }
           }
           // Collect entries from all paths of this session
           match self.collect_session_entries_with(driver, ms.key, ms.session, ms.paths, is_cancelled) {
@@ -1896,14 +1682,6 @@ pub fn hist_step_prod(
     text_close: fn(hid : base_codec::Json) -> Unit {
       hist_close_text_id(hid, client)
     },
-    text_stat: Some(fn(fpath : String) -> Option[HistFileStamp] {
-      match host_shim::text_stat_stamp_local(fpath) {
-        Some(Some((is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec))) => {
-          Some(HistFileStamp::{ is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec })
-        }
-        _ => None
-      }
-    }),
     wall_ms: Some(fn() -> Int64 {
       match wall_override {
         Some(f) => f()

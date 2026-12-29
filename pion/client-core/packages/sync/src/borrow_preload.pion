@@ -317,6 +317,7 @@ fn ClientCore::choose_borrow_overview_lazy(
   stations : Array[present::ChooseStation],
   st : String,
   preloaded : Array[Bool],
+  edited : Option[Map[String, Bool]],
 ) -> base_codec::Json {
   if !preloaded[0] {
     self.sync_borrow_cache()
@@ -326,5 +327,5 @@ fn ClientCore::choose_borrow_overview_lazy(
       self.preload_borrow_lazy(here, stations)
     }
   }
-  self.choose_borrow_overview(st)
+  self.choose_borrow_overview_with(st, edited)
 }

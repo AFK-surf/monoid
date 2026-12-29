@@ -711,6 +711,7 @@ fn comma_router_say_in_db(
       }
       None => ()
     }
+    if targets.length() == 0 { return Err(reject(NO_AGENT_WORDS)) }
     let msg = station_store::NewMessage::{
       thread: tid, ts: None, author_kind: "person", author: author,
       agent_identity: None, text: Some(text), attachments: None, quotes: None,

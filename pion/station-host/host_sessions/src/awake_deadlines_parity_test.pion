@@ -561,8 +561,6 @@ test "awake deadlines parity: awake_check_needs_hold branches, awake_any_running
       )
     }
     debug_assert(!ad_meta_complete(bdb, "session_awake_wait_meta"), "awake starts incomplete")
-    // The files queued for a filter are the process's: ones another test left would keep the builder at work.
-    builders_search::clear_history_prefilter_warm_queue()
     let builder = ReadIndexBuilder::new(bpath, host_runtime::CancelToken::new(), handover_open=true)
     builder.enqueue_keys(startup_preenqueue_keys())
     let mut guard_steps = 0
