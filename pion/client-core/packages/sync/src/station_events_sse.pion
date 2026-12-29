@@ -425,7 +425,7 @@ fn StationEvents::apply_sse_job(
   // (in place in its session's detail first, as `onJob` puts it, held over or not: as a list carries it, `job_listed`;
   // where that is just what the job's open row holds after, the detail reads it there)
   let listed = job_listed(payload)
-  match store::session_detail_job_in_burst(b, self.station, sess, listed, open_row=open && base_codec::json_stringify(listed) == raw) {
+  match store::session_detail_job_in_burst(b, self.station, sess, listed, open_row=open && base_codec::json_matches_canonical(listed, raw)) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
     sql::SqlResult::Ok(false) => ()

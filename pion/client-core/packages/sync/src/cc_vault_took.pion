@@ -274,7 +274,7 @@ fn ClientCore::vault_keep_took(self : ClientCore, ws : String) -> Unit {
         let s = form_to_codec(vault_core::took_slice(l, codec_to_form(v), root))
         let had = base_codec::json_get(base_codec::json_obj(keep), epoch)
         let same = match had {
-          Some(x) => base_codec::json_stringify(x) == base_codec::json_stringify(s)
+          Some(x) => base_codec::json_stringify_equal(x, s)
           None => false
         }
         if !same {
@@ -287,9 +287,8 @@ fn ClientCore::vault_keep_took(self : ClientCore, ws : String) -> Unit {
       next.push((id, base_codec::json_obj(keep)))
     }
   }
-  let text = base_codec::json_stringify(base_codec::json_obj([("took", base_codec::json_obj(next))]))
-  let had = base_codec::json_stringify(base_codec::json_obj([("took", base_codec::json_obj(was))]))
-  if text != had && (next.length() > 0 || was.length() > 0) {
+  if (next.length() > 0 || was.length() > 0) && !base_codec::json_stringify_equal(base_codec::json_obj(next), base_codec::json_obj(was)) {
+    let text = base_codec::json_stringify(base_codec::json_obj([("took", base_codec::json_obj(next))]))
     let _ = store::put_workspace_pref(self.db, ws, "vaultTook", text)
   }
   // (an ask of one approver that fell back to all is let go of once its vault is deleted or keyed here, #9990)
