@@ -1,0 +1,78 @@
+import "base_codec"
+import "station_sys"
+
+fn single_station_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) }
+}
+
+test "connect_single_station: use the last part of each id and prefer a nonempty list" {
+  for id in ["st-b", "ws-1/st-b", " a/b/st-b "] {
+    let cfg = single_station_json("{\"connects\":[{\"id\":\"bot\",\"station\":\"" + id + "\"}]}")
+    let entry = connects_of_config(cfg)[0]
+    debug_assert(entry.starts_on == Some("st-b") && entry.starts_on_stations == Some(["st-b"]), id)
+  }
+  let cfg = single_station_json("{\"connects\":[" +
+    "{\"id\":\"list\",\"station\":\"old\",\"stations\":[\"a/b/st-b\",\"st-c\",\"ws-1/st-b\"]}," +
+    "{\"id\":\"empty\",\"station\":\"st-b\",\"stations\":[\" \",\"ws-1/\",null]}," +
+    "{\"id\":\"auto\",\"autoStation\":true,\"station\":\"st-b\",\"stations\":[\"st-c\"]}]}")
+  let entries = connects_of_config(cfg)
+  debug_assert(entries[0].starts_on == Some("st-b") && entries[0].starts_on_stations == Some(["st-b", "st-c"]), "list order and deduplication")
+  debug_assert(entries[1].starts_on_stations == Some(["st-b"]), "empty after normalization")
+  debug_assert(entries[2].starts_on_auto && entries[2].starts_on.is_none() && entries[2].starts_on_stations.is_none(), "auto overrides both fields")
+}
+
+test "connect_single_station: the overview shows the saved station and the full list" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("single-station")
+  let cfg = "{\"connects\":[{\"id\":\"bot\",\"station\":\"st-b\"}]}"
+  if !station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()) { panic("write config") }
+  let handle = cpf_make_handle(dir, [])
+  let items = build_connects_overview(w, dir, handle, Map::new())
+  handle.browser.stop()
+  handle.browser.release(w)
+  let _ = station_sys::unlink(dir + "/config.json")
+  let _ = station_sys::rmdir(dir)
+  let shown = cpf_find_by_id(items, "bot")
+  debug_assert(j_str(shown, "startsOn") == "st-b", "startsOn")
+  debug_assert(str_list(shown, "startsOnStations") == ["st-b"], "startsOnStations")
+}
+
+fn single_station_patch(
+  text : String,
+  entry~ : base_codec::Json = single_station_json("{\"id\":\"bot\",\"station\":\"old\",\"stations\":[\"old\",\"other\"],\"autoStation\":true}"),
+) -> base_codec::Json {
+  let fields = [("connects", base_codec::json_arr([entry]))]
+  match apply_connect_config_patch(fields, "bot", single_station_json(text)) {
+    Ok(true) => ()
+    _ => panic("patch failed: " + text)
+  }
+  match base_codec::json_obj_get(fields, "connects") { Some(Arr(xs)) => xs[0]; _ => panic("missing connects") }
+}
+
+test "connect_single_station: a patch replaces the old list or updates its first station" {
+  let one = single_station_patch("{\"station\":\" a/b/st-b \"}")
+  debug_assert(j_str(one, "station") == "st-b" && base_codec::json_get(one, "stations").is_none(), "station replaces stations")
+  debug_assert(base_codec::json_get(one, "autoStation") is Some(Bool(false)), "one station disables auto")
+  let listed = single_station_patch("{\"stations\":[\"ws-1/st-c\"]}", entry=one)
+  debug_assert(j_str(listed, "station") == "st-c" && str_list(listed, "stations") == ["st-c"], "one listed station keeps both fields")
+  let many = single_station_patch("{\"stations\":[\"a/b/st-c\",\"st-b\",\"st-c\"],\"station\":\"ignored\"}")
+  debug_assert(j_str(many, "station") == "st-c" && str_list(many, "stations") == ["st-c", "st-b"], "first listed station")
+  debug_assert(base_codec::json_get(many, "autoStation") is Some(Bool(false)), "list disables auto")
+}
+
+test "connect_single_station: clearing a route or selecting auto removes the previous station" {
+  for patch in ["{\"stations\":[]}", "{\"stations\":null}", "{\"stations\":[\"ws/\"]}", "{\"station\":null}", "{\"station\":\"  \"}"] {
+    let item = single_station_patch(patch)
+    debug_assert(base_codec::json_get(item, "station").is_none(), patch)
+    debug_assert(base_codec::json_get(item, "stations") is Some(Arr(xs)) && xs.length() == 0, patch)
+    debug_assert(base_codec::json_get(item, "autoStation") is Some(Bool(false)), patch)
+    let entry = connects_of_config(base_codec::json_obj([("connects", base_codec::json_arr([item]))]))[0]
+    debug_assert(entry.starts_on.is_none() && entry.starts_on_stations.is_none(), "cleared route stays clear")
+  }
+  let saved = single_station_json("{\"id\":\"bot\",\"station\":\"old\"}")
+  let auto = single_station_patch("{\"autoStation\":true,\"stations\":[\"st-c\"],\"station\":\"st-b\"}", entry=saved)
+  debug_assert(base_codec::json_get(auto, "autoStation") is Some(Bool(true)), "auto wins")
+  debug_assert(base_codec::json_get(auto, "stations") is Some(Null) && base_codec::json_get(auto, "station").is_none(), "auto clears both fields")
+  let off = single_station_patch("{\"autoStation\":false}", entry=auto)
+  debug_assert(!j_bool(off, "autoStation", true) && base_codec::json_get(off, "station").is_none(), "switching auto off keeps the old route clear")
+}

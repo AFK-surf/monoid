@@ -75,12 +75,9 @@ fn normalize_owner_email(raw : String) -> String {
 fn normalize_station_list(raw : Array[String]) -> Array[String] {
   let out : Array[String] = []
   for item in raw {
-    let t = item.trim()
-    if t == "" { continue }
-    let slash = t.index_of("/")
-    let name = if slash >= 0 { t.slice(slash + 1, t.length()).trim() } else { t }
-    if name == "" { continue }
-    if !out.contains(name) { out.push(name) }
+    let parts = item.trim().split("/")
+    let name = parts[parts.length() - 1].trim()
+    if name != "" && !out.contains(name) { out.push(name) }
   }
   out
 }
@@ -232,16 +229,11 @@ pub fn connects_of_config(cfg : base_codec::Json, include_empty_id : Bool = fals
     }
     let created_by = match base_codec::json_get(item, "createdBy") { Some(v) => v; None => base_codec::json_null() }
     let auto_st = j_bool(item, "autoStation", false)
-    let raw_sts : Array[String] = []
-    match base_codec::json_get(item, "stations") {
-      Some(Arr(xs)) => {
-        for x in xs {
-          match x { Str(s) => raw_sts.push(s); _ => () }
-        }
-      }
-      _ => ()
-    }
-    let norm = normalize_station_list(raw_sts)
+    // put_connect_entry stores a single destination under `station` alone.
+    let listed = normalize_station_list(str_list(item, "stations"))
+    let norm = if listed.length() == 0 && !auto_st {
+      normalize_station_list([j_str(item, "station").trim()])
+    } else { listed }
     let (starts_on, starts_on_stations) = if auto_st || norm.length() == 0 {
       (None, None)
     } else {
@@ -330,6 +322,36 @@ pub fn read_connects_config_path(data : String, include_empty_id : Bool = false)
 
 pub fn read_connects_config(_w : World, data : String, include_empty_id : Bool = false) -> Array[LiveConnectConfig] {
   read_connects_config_path(data, include_empty_id=include_empty_id)
+}
+
+// Replace both spellings together so clearing a list cannot bring back its old first station.
+fn patch_connect_stations(fields : Array[(String, base_codec::Json)], patch : base_codec::Json) -> base_codec::Json {
+  let auto = j_bool(patch, "autoStation", false)
+  let (norm, single) = if auto {
+    ([], false)
+  } else {
+    match (base_codec::json_get(patch, "stations"), base_codec::json_get(patch, "station")) {
+      (Some(Arr(_)), _) => (normalize_station_list(str_list(patch, "stations")), false)
+      (None, Some(Str(s))) => (normalize_station_list([s]), true)
+      (Some(Null), _) | (None, Some(Null)) => ([], false)
+      _ => {
+        if base_codec::json_get(patch, "autoStation") is Some(Bool(false)) {
+          base_codec::json_obj_set(fields, "autoStation", base_codec::json_bool(false))
+        }
+        return base_codec::json_obj(fields)
+      }
+    }
+  }
+  let next : Array[(String, base_codec::Json)] = []
+  for pair in fields {
+    if pair.0 != "station" && pair.0 != "stations" && pair.0 != "autoStation" { next.push(pair) }
+  }
+  next.push(("autoStation", base_codec::json_bool(auto)))
+  if norm.length() > 0 { next.push(("station", base_codec::json_str(norm[0]))) }
+  if !single || norm.length() == 0 {
+    next.push(("stations", if auto { base_codec::json_null() } else { strs(norm) }))
+  }
+  base_codec::json_obj(next)
 }
 
 // Pure config patch transform for `host_upkeep::update_config` (no direct config.json I/O here).
@@ -655,39 +677,7 @@ pub fn apply_connect_config_patch(
       }
       _ => ()
     }
-    let has_auto = match base_codec::json_get(patch, "autoStation") {
-      Some(Bool(true)) => {
-        base_codec::json_obj_set(fs, "autoStation", base_codec::json_bool(true))
-        base_codec::json_obj_set(fs, "stations", base_codec::json_null())
-        true
-      }
-      Some(Bool(false)) => {
-        base_codec::json_obj_set(fs, "autoStation", base_codec::json_bool(false))
-        false
-      }
-      _ => false
-    }
-    if !has_auto {
-      match base_codec::json_get(patch, "stations") {
-        Some(Arr(xs)) => {
-          let raw : Array[String] = []
-          for x in xs {
-            match x { Str(s) => raw.push(s); _ => () }
-          }
-          let norm = normalize_station_list(raw)
-          let jarr : Array[base_codec::Json] = []
-          for s in norm { jarr.push(base_codec::json_str(s)) }
-          base_codec::json_obj_set(fs, "stations", base_codec::json_arr(jarr))
-          base_codec::json_obj_set(fs, "autoStation", base_codec::json_bool(false))
-        }
-        Some(Null) => {
-          base_codec::json_obj_set(fs, "stations", base_codec::json_arr([]))
-          base_codec::json_obj_set(fs, "autoStation", base_codec::json_bool(false))
-        }
-        _ => ()
-      }
-    }
-    next_connects.push(base_codec::json_obj(fs))
+    next_connects.push(patch_connect_stations(fs, patch))
   }
   if !found { return Err("unknown connect: " + connect_id) }
   base_codec::json_obj_set(cfg_fields, "connects", base_codec::json_arr(next_connects))
