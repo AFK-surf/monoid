@@ -146,15 +146,32 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
           Option::None => ""
         }
       }
-      l.box(fn(box) {
-        box.grow(.Is(1.0), loc="src/sfapp/home_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/home_node.pion@stillfail") |> ignore
-        box.padding(.By(fn() { (0.0, (frame.under)(), 0.0, (frame.foot)()) }), loc="src/sfapp/home_node.pion@stillfail") |> ignore
+      let bound_view : Array[Option[sfbase::PluginView]] = [Option::None]
+      let sync_layout = fn() {
+        match bound_view[0] {
+          Some(pv) => {
+            let cw = sf::dmax(0.0, l.window_w() - 24.0).to_int()
+            let ch = sf::dmax(0.0, l.window_h() - (frame.under)() - (frame.foot)()).to_int()
+            if pv.host_layout_w.untracked() != cw { pv.host_layout_w.set(cw) }
+            if pv.host_layout_h.untracked() != ch { pv.host_layout_h.set(ch) }
+          }
+          Option::None => ()
+        }
+      }
+      l.owns(fn() { bound_view[0] = Option::None }) |> ignore
+      l.reacts(fn() { (l.window_w(), l.window_h(), (frame.under)(), (frame.foot)()) }, fn(_) { sync_layout() }, at_start=false)
+      l.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+        sc.padding(.By(fn() { (12.0, (frame.under)() + 8.0, 12.0, (frame.foot)() + 8.0) }), loc="src/sfapp/home_node.pion@stillfail") |> ignore
         sfbase::plugin_view_node(
-          box,
+          sc,
           src,
           ws_id,
           pid,
           vid,
+          on_view=fn(pv) {
+            bound_view[0] = Some(pv)
+            sync_layout()
+          },
           on_fallback=fn() {
             let ws = signals::untracked(ws_id)
             if ws != "" {
@@ -164,7 +181,7 @@ fn home_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, stint : 
           on_chat_open=fn(r, _beside) { sfbase::open_chat(r) },
           on_new_chat=fn() { sfbase::open_page(.NewChat) },
         )
-      }, loc="src/sfapp/home_node.pion@stillfail")
+      })
       |> ignore
     } else {
       sfpages::chats_lists_node(l, src, workspace, frame, tips, stint, keep_rows=fn() {
@@ -357,14 +374,59 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
         |> ignore
         sfpages::filter_dot_bind(f, narrowed, filter_dot_x, bell_dot_at)
       }, loc="src/sfapp/home_node.pion@stillfail")
-      // 列表 | 看板, its own key beside the filter: 看板 on the list, 列表 on the board or a chat-list plugin view;
-      // 看板 the last to leave where the bar has not the room (after the releases and the search key: catching up and
-      // transfers beside it on a narrow phone), 列表 never (the way back to the list)
-      pill.show(fn() { (sfbase::board_feature.get() || sfbase::chat_list_plugin_now(src) is Some(_)) && keyed() }, fn(m) {
+      // 列表 | 看板 | chat_list 插件视图切换器：仅内置看板可用时保持一键切回；存在可用 `views.chat_list` 插件时
+      // （独立于 `board_feature`），弹出原生菜单列出原生列表、看板（如开启）及各 `views.chat_list` 插件并通过
+      // `set_chat_view` 持久化选择。
+      let chat_list_plugins = fn() {
+        match workspace() {
+          Some(w) => sfbase::plugin_chat_lists(src, w.id)
+          Option::None => []
+        }
+      }
+      let board_avail = fn() {
+        sfbase::board_feature.get() &&
+        collections::opt_map(workspace(), fn(w) { sfbase::workspace_feature_allowed(w.id, "board") }).unwrap_or(false)
+      }
+      pill.show(fn() { (board_avail() || !chat_list_plugins().is_empty() || sfbase::chat_list_plugin_now(src) is Some(_)) && keyed() }, fn(m) {
         let in_alt = fn() { sfbase::board_on_now(src) || sfbase::chat_list_plugin_now(src) is Some(_) }
         m.drops(.By(fn() { if in_alt() { 0 } else { 3 } }), loc="src/sfapp/home_node.pion@stillfail") |> ignore
         // (one key, its icon and words following the mode: nothing made again as it turns)
-        sf::round_key_node(m, "view-columns", fn() { if in_alt() { sf::t("web-main.board.list") } else { sf::t("web-main.board.board") } }, fn() { sfbase::board_set(src, !signals::untracked(in_alt)) }, icon_size=sf::nav_icon_size(touch_size=20.0), icon_now=fn() { if in_alt() { "list" } else { "view-columns" } }, loc="src/sfapp/home_node.pion@stillfail")
+        sf::round_key_node(m, "view-columns", fn() {
+          if in_alt() { sf::t("web-main.board.list") } else { sf::t("web-main.board.board") }
+        }, fn() {
+          guard signals::untracked(workspace) is Some(w) else { return }
+          let plugins = signals::untracked(chat_list_plugins)
+          let has_board = signals::untracked(board_avail)
+          let cur = sfbase::chat_view_of(src, w.id)
+          if plugins.is_empty() && !(sfbase::plugin_place_of(cur) is Some(_)) {
+            sfbase::board_set(src, cur != "board")
+            return
+          }
+          let items : Array[Option[sf::MenuItem]] = [
+            Some(sf::menu_item_of(sf::t("web-main.board.list"), icon="list", checked=cur == "", fn() { sfbase::set_chat_view(src, w.id, "") })),
+          ]
+          if has_board {
+            items.push(Some(sf::menu_item_of(sf::t("web-main.board.board"), icon="view-columns", checked=cur == "board", fn() { sfbase::set_chat_view(src, w.id, "board") })))
+          }
+          if !plugins.is_empty() {
+            items.push(Option::None)
+            for p in plugins {
+              let place = p.0
+              let label = p.1
+              let icon = p.2
+              items.push(Some(sf::menu_item_of(label, icon=icon, checked=cur == place, fn() { sfbase::set_chat_view(src, w.id, place) })))
+            }
+          }
+          sf::menu(items, from=.Node(m), along=.Start)
+        }, icon_size=sf::nav_icon_size(touch_size=20.0), icon_now=fn() {
+          if in_alt() {
+            "list"
+          } else if !board_avail() && !chat_list_plugins().is_empty() {
+            "boxes"
+          } else {
+            "view-columns"
+          }
+        }, loc="src/sfapp/home_node.pion@stillfail")
       }, loc="src/sfapp/home_node.pion@stillfail")
       // catching up beside them (laid nowhere while it is not there): it and transfers stay, the workspace's name giving
       // way to them; the stations' releases the first to leave where the bar has not the room (their dialog in 设置 as

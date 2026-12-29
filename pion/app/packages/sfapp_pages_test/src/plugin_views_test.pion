@@ -1646,3 +1646,153 @@ test "plugin views: re-entering a Stopped chat_list does not pre-bind callbacks 
   }
   sfbase::plugin_views_clear()
 }
+
+///|
+test "plugin views: Home switcher selects chat_list plugin independent of board_feature, persists, and returns to list" {
+  let saved : Array[String] = []
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    call: fn(name, params, cb) {
+      if name == "prefs.set" {
+        saved.push(params.stringify())
+        cb(Ok(codec::Json::Null))
+      } else {
+        (base.call)(name, params, cb)
+      }
+    },
+  }
+  sfapp::new_run()
+  sfbase::board_reset()
+  sfbase::plugin_views_clear()
+  let prev_board = sfbase::board_feature.untracked()
+  sfbase::board_feature.set(false)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // Switcher button must appear on Home even when board_feature is false because a chat_list plugin is ready.
+  t.click(.Button, label="看板")
+  t.run_for(ui::move_most_ms)
+  if t.find("状态分栏") is Option::None {
+    sfbase::board_feature.set(prev_board)
+    panic("Home switcher menu did not list chat_list plugin: " + pvw_said(t))
+  }
+  pvw_tap(t, "状态分栏")
+  t.run_for(ui::move_most_ms)
+  let place = "plugin:" + pvw_chat_list_plugin + "/status_board"
+  if sfbase::chat_view_of(src, "ws1") != place {
+    sfbase::board_feature.set(prev_board)
+    panic("Home switcher did not activate plugin view: " + sfbase::chat_view_of(src, "ws1"))
+  }
+  if saved.is_empty() || !saved[0].contains(place) {
+    sfbase::board_feature.set(prev_board)
+    panic("Home switcher did not persist via prefs.set: " + saved.join(";"))
+  }
+  if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+    sfbase::board_feature.set(prev_board)
+    panic("Home-mounted chat_list plugin not Live: " + pvw_said(t))
+  }
+  // Reopen switcher from active plugin view and return to native list.
+  t.click(.Button, label="列表")
+  t.run_for(ui::move_most_ms)
+  pvw_tap(t, "列表")
+  t.run_for(ui::move_most_ms)
+  if sfbase::chat_view_of(src, "ws1") != "" {
+    sfbase::board_feature.set(prev_board)
+    panic("Home switcher did not return to native list: " + sfbase::chat_view_of(src, "ws1"))
+  }
+  sfbase::board_feature.set(prev_board)
+  sfbase::board_reset()
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: Home gates non-chat_list plugin slots while registry loads and rejects sidebar_applet/main_page" {
+  let module_calls : Array[String] = []
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let prefs_with_sidebar = match codec::parse_json("{\"boardViews\":{\"ws1\":\"plugin:monoid.example.view-counter/counter\"}}") {
+    Ok(j) => j
+    Err(_) => panic("bad prefs json")
+  }
+  let sidebar_detail = match codec::parse_json("{\"id\":\"monoid.example.view-counter\",\"enabled\":true,\"state\":\"ready\",\"views\":[\"counter\"],\"mainPages\":[],\"chatListViews\":[]}") {
+    Ok(j) => j
+    Err(_) => panic("bad sidebar json")
+  }
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" {
+        sfbase::Topic::{ value: Some(prefs_with_sidebar), error: Option::None, version: 1 }
+      } else if name == "plugins" {
+        // Simulate incomplete registry page still in flight.
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else if name == "plugin" {
+        sfbase::Topic::{ value: Some(sidebar_detail), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    read_bytes: fn(name, params, done) {
+      if name == "plugin.module" {
+        module_calls.push(params.stringify())
+      }
+      (base.read_bytes)(name, params, done)
+    },
+  }
+  sfapp::new_run()
+  sfbase::board_reset()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  // Persisted raw preference is preserved while chat_view_of stays gated to "" and never instantiates sidebar_applet.
+  if sfbase::chat_view_raw(src, "ws1") != "plugin:monoid.example.view-counter/counter" {
+    panic("raw persisted preference must remain intact")
+  }
+  if sfbase::chat_view_of(src, "ws1") != "" {
+    panic("sidebar_applet must not pass chat_view_of gate: " + sfbase::chat_view_of(src, "ws1"))
+  }
+  if !module_calls.is_empty() {
+    panic("non-chat_list plugin must never instantiate on Home: " + module_calls.join(","))
+  }
+  sfbase::board_reset()
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: Home-mounted chat_list plugin scrolls cleanly at 320x568" {
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let place = "plugin:" + pvw_chat_list_plugin + "/status_board"
+  let prefs_with_plugin = match codec::parse_json("{\"boardViews\":{\"ws1\":\"" + place + "\"}}") {
+    Ok(j) => j
+    Err(_) => panic("bad prefs json")
+  }
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" {
+        sfbase::Topic::{ value: Some(prefs_with_plugin), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  sfapp::new_run()
+  sfbase::board_reset()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=320.0, h=568.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+    panic("Home-mounted 320x568 chat_list not Live: " + pvw_said(t))
+  }
+  // Switch to Calendar (tall 7-day stacked list at 320x568) and verify vertical scroll container works.
+  pvw_tap(t, "日历")
+  t.run_for(ui::move_most_ms)
+  let scrolled = t.scroll_all_to_end()
+  if scrolled <= 0 {
+    panic("expected Home-mounted chat_list plugin to scroll on 320x568, got scroll_all_to_end=" + scrolled.to_string())
+  }
+  sfbase::board_reset()
+  sfbase::plugin_views_clear()
+}

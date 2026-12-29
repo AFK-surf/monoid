@@ -584,18 +584,27 @@ test "plugin view: an answer told again as too large goes on from the step it ca
   pvt_must(c.steps > 3L && c.steps < 30L, "steps counted twice: " + c.steps.to_string())
 }
 
-test "set_chat_view ignores stale prefs.set failure after a newer selection" {
+test "set_chat_view rolls back to last confirmed preference across stale and double-reject failures" {
   board_reset()
   let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let src = made_source(call=fn(_name, _params, cb) { pending.push(cb) })
+  // Case 1: "" -> "board" -> "plugin:..." with both prefs.set failing (oldest first) rolls back to "" (unconfirmed "board" is not kept).
   set_chat_view(src, "ws-seq", "board")
-  set_chat_view(src, "ws-seq", "plugin:demo/view")
+  set_chat_view(src, "ws-seq", "plugin:acme.demo/view")
   let cb1 = collections::arr_remove(pending, 0)
   cb1(Err(codec::Json::Null))
-  pvt_must(chat_view_raw(src, "ws-seq") == "plugin:demo/view", "stale Err must not clobber newer set_chat_view")
+  pvt_must(chat_view_raw(src, "ws-seq") == "plugin:acme.demo/view", "stale Err must not clobber newer set_chat_view")
   let cb2 = collections::arr_remove(pending, 0)
   cb2(Err(codec::Json::Null))
-  pvt_must(chat_view_raw(src, "ws-seq") == "board", "latest Err rolls back to prior selection")
+  pvt_must(chat_view_raw(src, "ws-seq") == "", "double Err rolls back to last confirmed value (empty), not unconfirmed board")
+  // Case 2: confirm "board", then fail "plugin:..." -> rolls back to confirmed "board".
+  set_chat_view(src, "ws-seq", "board")
+  let cb3 = collections::arr_remove(pending, 0)
+  cb3(Ok(codec::Json::Null))
+  set_chat_view(src, "ws-seq", "plugin:acme.demo/view")
+  let cb4 = collections::arr_remove(pending, 0)
+  cb4(Err(codec::Json::Null))
+  pvt_must(chat_view_raw(src, "ws-seq") == "board", "Err after confirmed board rolls back to board")
   board_reset()
 }
 

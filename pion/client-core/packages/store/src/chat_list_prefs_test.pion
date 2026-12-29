@@ -7,8 +7,8 @@ test "prefs: boardViews accepts board, chat_list plugin views, and rejects malfo
   if !is_chat_list_plugin_view("plugin:a.b_c-1/v_2") {
     panic("valid plugin id with dots, dashes, underscores should be accepted")
   }
-  // Max valid length: "plugin:" (7) + 63-char plugin_id + "/" (1) + 64-char view_id = 135 bytes.
-  let max_pid = "a" + "12345678901234567890123456789012345678901234567890123456789012"
+  // Max valid length: "plugin:" (7) + 63-char dotted plugin_id + "/" (1) + 64-char view_id = 135 bytes.
+  let max_pid = "a." + "1234567890123456789012345678901234567890123456789012345678901"
   let max_vid = "v" + "123456789012345678901234567890123456789012345678901234567890123"
   if !is_chat_list_plugin_view("plugin:" + max_pid + "/" + max_vid) {
     panic("135-byte max plugin:<63>/<64> view should be accepted")
@@ -19,7 +19,13 @@ test "prefs: boardViews accepts board, chat_list plugin views, and rejects malfo
   if is_chat_list_plugin_view("plugin:" + max_pid + "/" + max_vid + "x") {
     panic("65-char view_id should be rejected")
   }
-  for bad in ["board", "", "plugin:", "plugin:/v", "plugin:a/", "plugin:a/b/c", "plugin:a/Upper", "plugin:a/1bad", "plugin:BAD/ok"] {
+  for bad in [
+    "board", "", "plugin:", "plugin:/v", "plugin:a/", "plugin:a.b/",
+    "plugin:a.b/c/d", "plugin:a.b/Upper", "plugin:a.b/1bad", "plugin:BAD.id/ok",
+    "plugin:./ok", "plugin:../ok", "plugin:demo/ok", "plugin:-bad.id/ok",
+    "plugin:bad-.id/ok", "plugin:bad.-id/ok", "plugin:bad.id-/ok",
+    "plugin:bad..id/ok", "plugin:.bad.id/ok", "plugin:bad.id./ok",
+  ] {
     if is_chat_list_plugin_view(bad) {
       panic("expected invalid chat_list plugin view: " + bad)
     }

@@ -137,14 +137,18 @@ struct BoardHere {
 // kept across runs: put back by board_reset as a run starts
 // moved to 00_init_order.pion: board_written
 
-// monoid-process-global: per-workspace write sequence for `set_chat_view` so a late rejected `prefs.set` never clobbers a newer view selection.
+// monoid-process-global: per-workspace write sequence and last confirmed value for `set_chat_view` so late or double-rejected `prefs.set` calls roll back to the last confirmed preference rather than an unconfirmed optimistic value.
 let board_views_seq : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+let board_views_confirmed : collections::OrderedMap[String, String] = collections::ordered_map_new()
+let board_views_confirmed_seq : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 ///|
 /// As at the start: nothing chosen here, nothing open or started.
 pub fn board_reset() -> Unit {
   board_views_here.clear()
   board_views_seq.clear()
+  board_views_confirmed.clear()
+  board_views_confirmed_seq.clear()
   board_groups_here.clear()
   board_empty_here.clear()
   board_drafts_here.clear()
@@ -248,6 +252,9 @@ pub fn chat_view_raw(src : Source, ws : String) -> String {
 ///|
 /// The chat-list view chosen for workspace `ws` on this device (`""` for the default list, `"board"` for the built-in
 /// board, or `"plugin:<id>/<view>"` for a `views.chat_list` plugin view), kept in the prefs' `boardViews`.
+/// Fail-closed while loading: a persisted `"plugin:<id>/<view>"` stays intact in `chat_view_raw` while the registry
+/// loads, but Home does not mount it until the target is confirmed enabled, `ready`, and listed in `chatListViews`
+/// (with an explicit negative single-plugin topic overriding any stale list page).
 pub fn chat_view_of(src : Source, ws : String) -> String {
   let chosen = chat_view_raw(src, ws)
   if chosen == "board" {
@@ -257,22 +264,25 @@ pub fn chat_view_of(src : Source, ws : String) -> String {
       return ""
     }
     let station = plugin_views_station(src, ws)
-    if station != "" {
-      if collections::arr_iter(plugin_chat_lists(src, ws)).any(fn(it) { it.0 == chosen }) {
-        return chosen
-      }
-      // Also check the single-plugin topic by ID so plugins beyond page 0 stay reachable while pages load,
-      // and require `vid` to be a `chatListViews` entry specifically (never a sidebar applet or main page).
-      let (pname, pparams) = plugin_ask(ws, station, pid)
-      match src.topic(pname, pparams).get().value {
-        Some(pv) if plugin_is_chat_list_view(Some(pv), vid) => return chosen
-        _ => ()
-      }
-      if plugin_chat_lists_complete(src, ws, station) {
-        return ""
-      }
+    if station == "" {
+      return ""
     }
-    chosen
+    // Check single-plugin detail first: an explicit negative result (disabled, non-ready, error, or a non-chat_list
+    // slot such as `sidebar_applet`/`main_page`) immediately overrides any stale registry list entry.
+    let (pname, pparams) = plugin_ask(ws, station, pid)
+    let ptopic = src.topic(pname, pparams).get()
+    if ptopic.error is Some(_) {
+      return ""
+    }
+    match ptopic.value {
+      Some(pv) => return if plugin_is_chat_list_view(Some(pv), vid) { chosen } else { "" }
+      Option::None => ()
+    }
+    // While the single-plugin topic is still in flight, mount only once the registry list confirms `chatListViews`.
+    if collections::arr_iter(plugin_chat_lists(src, ws)).any(fn(it) { it.0 == chosen }) {
+      return chosen
+    }
+    ""
   } else {
     ""
   }
@@ -281,7 +291,6 @@ pub fn chat_view_of(src : Source, ws : String) -> String {
 ///|
 /// Sets workspace `ws`'s chat-list view on this device (`""` for list, `"board"` for board, or `"plugin:<id>/<view>"`).
 pub fn set_chat_view(src : Source, ws : String, view : String) -> Unit {
-  let prev = collections::ordered_map_get_mapkey(board_views_here, ws)
   let stored = if view == "board" || plugin_place_of(view) is Some(_) { view } else { "" }
   let seq = collections::ordered_map_get_mapkey(board_views_seq, ws).unwrap_or(0) + 1
   board_views_seq.set(ws, seq)
@@ -295,14 +304,24 @@ pub fn set_chat_view(src : Source, ws : String, view : String) -> Unit {
       ]),
     ),
     fn(res) {
-      if res is Err(_) {
-        // Only roll back if no newer `set_chat_view` for `ws` superseded this request.
-        if collections::ordered_map_get_mapkey(board_views_seq, ws) == Some(seq) {
-          match prev {
-            Some(p) => board_views_here.set(ws, p)
-            Option::None => board_views_here.remove(ws)
+      match res {
+        Ok(_) => {
+          let prev_ok = collections::ordered_map_get_mapkey(board_views_confirmed_seq, ws).unwrap_or(0)
+          if seq >= prev_ok {
+            board_views_confirmed_seq.set(ws, seq)
+            board_views_confirmed.set(ws, stored)
           }
-          board_rev.set(board_rev.untracked() + 1)
+        }
+        Err(_) => {
+          // Only roll back if no newer `set_chat_view` for `ws` superseded this request, and always restore the last
+          // confirmed value (or fall back to the core's `prefs` topic if nothing was confirmed yet).
+          if collections::ordered_map_get_mapkey(board_views_seq, ws) == Some(seq) {
+            match collections::ordered_map_get_mapkey(board_views_confirmed, ws) {
+              Some(confirmed) => board_views_here.set(ws, confirmed)
+              Option::None => board_views_here.remove(ws)
+            }
+            board_rev.set(board_rev.untracked() + 1)
+          }
         }
       }
     },
