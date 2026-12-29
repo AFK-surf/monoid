@@ -85,7 +85,7 @@ and directory watching, Screens enumeration, and member PTY Terminals.
 - Browser-mode vault grants install state only in the approved chat and sites. `<data>/browser/contexts.json` keeps grants and proxies.
   On restart the vault rechecks each kept grant before browser access. Expiry may write back refreshed state only to the
   original item under its original authority. Revocation, failed cleanup, and ambiguous state suppress writeback.
-- Screen views share one control registry with the desktop MCP tools. Read-only views never inject input. A view releases its held pointer buttons and keys before leaving or changing to watch only.
+- Screen views share one control registry with the desktop MCP tools. Read-only views never inject input. A view releases its held pointer buttons, keys, and simulator hardware buttons before leaving or changing to watch only.
 - A desktop clipboard is watched only while its member drives. Private clips use frame 9 only with `privateClip`.
   Ending or giving up control discards any queued clip. The system audio queue holds at most one packet per view.
 - The macOS permissions overview reads a cache. The Helper's authenticated watch refreshes the cache when the Helper comes back or reports a grant change. A request for an older overview refreshes on that thread and tells members through their existing overview stream.

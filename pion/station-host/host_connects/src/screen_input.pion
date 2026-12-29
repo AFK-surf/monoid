@@ -25,10 +25,12 @@ struct ScreenInput {
   mut press : Option[ScreenPress]
   held : Map[String,HeldKey]
   held_order : Array[String]
+  held_buttons : Map[Int64,(Int,Int)]
+  held_buttons_order : Array[Int64]
   browser_pads : Map[Int,Bool]
 }
 
-fn ScreenInput::new() -> ScreenInput { ScreenInput::{buttons:0,x:0.0,y:0.0,wheel_x:0.0,wheel_y:0.0,relative:false,press:None,held:Map::new(),held_order:[],browser_pads:Map::new()} }
+fn ScreenInput::new() -> ScreenInput { ScreenInput::{buttons:0,x:0.0,y:0.0,wheel_x:0.0,wheel_y:0.0,relative:false,press:None,held:Map::new(),held_order:[],held_buttons:Map::new(),held_buttons_order:[],browser_pads:Map::new()} }
 
 fn member_num(v : base_codec::Json, key : String) -> Option[Double] {
   match base_codec::json_get(v,key) {
@@ -194,7 +196,27 @@ fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String, 
       let helper = base_codec::json_obj([input_word("op","text"),input_word("text",text)])
       pipe.send(helper,helper,base_codec::json_obj([input_word("t","text"),input_word("text",text)]))
     }
-    "pose" | "button" | "device" if pipe.screen.starts_with("simulator:") || pipe.screen.starts_with("android:") => pipe.send(base_codec::json_null(),base_codec::json_null(),doc)
+    "button" if pipe.screen.starts_with("simulator:") => {
+      if let Some((page,usage,down)) = simulator_button_fields(doc) {
+        let key = (page.to_int64() << 16) | usage.to_int64()
+        if down {
+          if !self.held_buttons.contains(key) {
+            if self.held_buttons.length() >= 64 { return Ok(()) }
+            self.held_buttons_order.push(key)
+            self.held_buttons.set(key,(page,usage))
+          }
+        } else if self.held_buttons.contains(key) {
+          let _ = self.held_buttons.remove(key)
+          let remaining : Array[Int64] = []
+          for held in self.held_buttons_order { if held != key { remaining.push(held) } }
+          self.held_buttons_order.clear()
+          for held in remaining { self.held_buttons_order.push(held) }
+        }
+      }
+      pipe.send(base_codec::json_null(),base_codec::json_null(),doc)
+    }
+    "pose" | "device" if pipe.screen.starts_with("simulator:") => pipe.send(base_codec::json_null(),base_codec::json_null(),doc)
+    "pose" | "button" | "device" if pipe.screen.starts_with("android:") => pipe.send(base_codec::json_null(),base_codec::json_null(),doc)
     "gamepad" | "gamepadMode" => {
       if pipe.desktop is Some(desktop) && desktop.pads is Some(pads) { pads.input(doc,desktop.write)? }
       if pipe.screen.starts_with("browser:") && !pipe.farview && of("t") == "gamepad" {
@@ -240,7 +262,22 @@ fn ScreenInput::release_buttons(self : ScreenInput, pipe : ScreenCapture) -> Uni
   self.relative = false
 }
 
-/// ScreenHub's handoff releases keys with their original wire fields, then pointer buttons.
+fn ScreenInput::release_held_buttons(self : ScreenInput, pipe : ScreenCapture) -> Unit {
+  for key in self.held_buttons_order {
+    if let Some((page,usage)) = self.held_buttons.get(key) {
+      let _ = self.held_buttons.remove(key)
+      let _ = pipe.send(
+        base_codec::json_null(),
+        base_codec::json_null(),
+        base_codec::json_obj([input_word("t","button"),input_int("page",page),input_int("usage",usage),("down",base_codec::json_bool(false))]),
+      )
+    }
+  }
+  self.held_buttons.clear()
+  self.held_buttons_order.clear()
+}
+
+/// ScreenHub's handoff releases keys with their original wire fields, then pointer buttons, then held hardware buttons.
 fn ScreenInput::release(self : ScreenInput, pipe : ScreenCapture) -> Unit {
   for code in self.held_order {
     if let Some(key) = self.held.get(code) {
@@ -250,6 +287,7 @@ fn ScreenInput::release(self : ScreenInput, pipe : ScreenCapture) -> Unit {
   }
   self.held_order.clear()
   self.release_buttons(pipe)
+  self.release_held_buttons(pipe)
   for slot in self.browser_pads.keys() { let _ = self.browser_pad(pipe,released_pad(slot)) }
 }
 

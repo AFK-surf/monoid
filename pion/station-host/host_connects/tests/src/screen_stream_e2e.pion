@@ -27,12 +27,12 @@ fn ss_j_bool(v : base_codec::Json, key : String) -> Option[Bool] {
   }
 }
 
-fn run_screen_stream_case(
+fn run_screen_stream_case_with_watch_snapshot(
   w : World,
   screen : String,
   frames : String,
   watch_first : Bool,
-) -> Result[(Array[base_codec::Json], Array[base_codec::Json]), String] {
+) -> Result[(Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json]), String] {
   let (fd, peer) = host_runtime::socketpair(true)?
   let stop = host_runtime::CancelToken::new()
   let reactor : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, stop)?
@@ -55,11 +55,15 @@ fn run_screen_stream_case(
   let view = views.join(screen, reader, true, false, 1L)
   let macs : Array[base_codec::Json] = []
   let portals : Array[base_codec::Json] = []
+  let watch_portals : Array[base_codec::Json] = []
   let pipe = host_connects::ScreenCapture::from_backend(
     screen,
     "fixture",
     fn(_first : Bool, _force : Bool) -> Result[Option[host_connects::ScreenVideo], String] {
       let op = if watch_first && view.control.load() == 1 { "watch" } else { "end" }
+      if watch_first && op == "end" {
+        for p in portals { watch_portals.push(p) }
+      }
       let _ = views.change_view(screen, view.id, op, "")
       Ok(None)
     },
@@ -83,6 +87,16 @@ fn run_screen_stream_case(
   tcp_close(w, fd)
   tcp_close(w, peer)
   result?
+  Ok((macs, portals, watch_portals))
+}
+
+fn run_screen_stream_case(
+  w : World,
+  screen : String,
+  frames : String,
+  watch_first : Bool,
+) -> Result[(Array[base_codec::Json], Array[base_codec::Json]), String] {
+  let (macs, portals, _) = run_screen_stream_case_with_watch_snapshot(w, screen, frames, watch_first)?
   Ok((macs, portals))
 }
 
@@ -183,6 +197,42 @@ fn test_screen_stream_release_parity(w : World) -> Result[Unit, String] {
   ss_j_str(s_portals[1], "kind") != "up" ||
   ss_j_int(s_portals[1], "mods") != 2 {
     return Err("simulator close expected KeyC up with mods=2, got " + base_codec::json_stringify(s_portals[1]))
+  }
+
+  // (4b) Simulator hardware button release on both watch-only handoff (before stream exit) and direct stream close.
+  let sim_btn_down = "{\"t\":\"button\",\"page\":12,\"usage\":233,\"down\":true}"
+  let (_, sb_watch, sb_before_end) = run_screen_stream_case_with_watch_snapshot(
+    w,
+    "simulator:test-udid",
+    host_connects::screen_packet(16, sim_btn_down),
+    true,
+  )?
+  if sb_before_end.length() != 2 ||
+  ss_j_str(sb_before_end[1], "t") != "button" ||
+  ss_j_int(sb_before_end[1], "page") != 12 ||
+  ss_j_int(sb_before_end[1], "usage") != 233 ||
+  ss_j_bool(sb_before_end[1], "down") != Some(false) {
+    return Err("simulator watch-only handoff did not release button before end: count=" + sb_before_end.length().to_string())
+  }
+  if sb_watch.length() != 2 ||
+  ss_j_str(sb_watch[1], "t") != "button" ||
+  ss_j_int(sb_watch[1], "page") != 12 ||
+  ss_j_int(sb_watch[1], "usage") != 233 ||
+  ss_j_bool(sb_watch[1], "down") != Some(false) {
+    return Err("simulator watch-only button release after end mismatch: count=" + sb_watch.length().to_string())
+  }
+  let (_, sb_close) = run_screen_stream_case(
+    w,
+    "simulator:test-udid",
+    host_connects::screen_packet(16, sim_btn_down),
+    false,
+  )?
+  if sb_close.length() != 2 ||
+  ss_j_str(sb_close[1], "t") != "button" ||
+  ss_j_int(sb_close[1], "page") != 12 ||
+  ss_j_int(sb_close[1], "usage") != 233 ||
+  ss_j_bool(sb_close[1], "down") != Some(false) {
+    return Err("simulator close button release mismatch: count=" + sb_close.length().to_string())
   }
 
   // (5) Live peer EOF on desktop socketpair (`screen_frames_loop` -> `link.eof` -> `screen_exit_release`):

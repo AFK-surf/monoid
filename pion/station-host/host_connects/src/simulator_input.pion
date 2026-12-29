@@ -35,11 +35,10 @@ fn SimulatorInput::convert(self : SimulatorInput, event : base_codec::Json) -> A
     "text" => [base_codec::json_obj([input_word("op","paste"),input_word("text",tab_string(event,"text"))])]
     "pose" => [base_codec::json_obj([input_word("op","pose"),input_word("name",tab_string(event,"name"))])]
     "button" => {
-      let page = station_common::json_int_field(event,"page").unwrap_or(0)
-      let usage = station_common::json_int_field(event,"usage").unwrap_or(0)
-      if page < 1 || page > 65535 || usage < 1 || usage > 65535 { return [] }
-      [base_codec::json_obj([input_word("op","hid"),input_int("page",page),input_int("usage",usage),
-        ("down",base_codec::json_bool(base_codec::json_get(event,"down") is Some(Bool(true))))])]
+      match simulator_button_fields(event) {
+        Some((page,usage,down)) => [base_codec::json_obj([input_word("op","hid"),input_int("page",page),input_int("usage",usage),("down",base_codec::json_bool(down))])]
+        None => []
+      }
     }
     "device" => {
       let name = tab_string(event,"name")
@@ -49,6 +48,13 @@ fn SimulatorInput::convert(self : SimulatorInput, event : base_codec::Json) -> A
     }
     _ => []
   }
+}
+
+fn simulator_button_fields(event : base_codec::Json) -> Option[(Int,Int,Bool)] {
+  let page = station_common::json_int_field(event,"page").unwrap_or(0)
+  let usage = station_common::json_int_field(event,"usage").unwrap_or(0)
+  if page < 1 || page > 65535 || usage < 1 || usage > 65535 { return None }
+  Some((page,usage,base_codec::json_get(event,"down") is Some(Bool(true))))
 }
 
 fn simulator_button(name : String) -> base_codec::Json { base_codec::json_obj([input_word("op","button"),input_word("name",name)]) }
