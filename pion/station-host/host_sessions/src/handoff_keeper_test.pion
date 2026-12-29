@@ -97,17 +97,9 @@ test "handoff_keeper: how a move that a restart cut short stands is told by whos
     ("preparing", ["b", "b"], done, offline, "went"),
     ("preparing", ["c"], done, ok, "aborted: abort"),
     ("preparing", ["?"], done, ok, "left"),
-    // (its session is let go of here: it only goes forward)
+    // (its session is let go of here: it only goes forward. Where its threads went on from there is handoff_heir_test.pion's)
     ("activating", ["?"], done, ok, "completed: activate"),
-    ("activating", ["a"], done, ok, "completed: activate"),
     ("activating", ["b"], done, offline, "left: activate"),
-    // (it began there, and went on since: that station has no such hand-over any more)
-    ("activating", ["c"], done, Err("handoff metadata mismatch"), "completed: activate"),
-    ("activating", ["b", "c"], done, Err("unknown handoff session"), "completed: activate"),
-    ("activating", ["c"], done, offline, "left: activate"),
-    ("activating", ["b"], done, Err("unknown handoff session"), "left: activate"),
-    ("activating", ["b"], done, Err("handoff metadata mismatch"), "left: activate"),
-    ("activating", ["?"], done, Err("unknown handoff session"), "left: activate"),
     ("routing", [], done, ok, "aborted"),
   ] {
     let (state, at, back, answer, want) = row
@@ -129,7 +121,7 @@ test "handoff_keeper: how a move that a restart cut short stands is told by whos
       },
       fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] { did.push(if field(req, "method") == HANDOFF_ABORT { "abort" } else { "activate" }); answer },
     )
-    let got = match found { Completed => "completed"; Aborted => "aborted"; Went => "went"; Left => "left" } + (if did.length() == 0 { "" } else { ": " + did.join(", ") })
+    let got = match found { Completed => "completed"; Aborted => "aborted"; Went => "went"; Back(_) => "back"; Left => "left" } + (if did.length() == 0 { "" } else { ": " + did.join(", ") })
     debug_assert(got == want, state + " " + at.join(",") + ", wanted " + want + ", got " + got)
   }
 }
@@ -294,7 +286,7 @@ test "handoff_keeper: a move that a restart cut short is settled by who keeps it
       plane: match owner.failover.handoff_plane { Some(p) => p; None => panic("no plane") }, box: owner.box,
     })
     match owner.box.try_recv() {
-      Ok(Some(Request::CrossStationHandoffRecovered(completed, aborted, went, remaining))) => csh_found(HandoffsRecovered::{ completed: completed.to_array(), aborted: aborted.to_array(), went: went.to_array(), remaining })
+      Ok(Some(Request::CrossStationHandoffRecovered(completed, aborted, went, back, remaining))) => csh_found(HandoffsRecovered::{ completed: completed.to_array(), aborted: aborted.to_array(), went: went.to_array(), back: back.to_array(), remaining })
       _ => "nothing told"
     }
   }
@@ -497,7 +489,7 @@ test "handoff_keeper: a move whose last switch was not answered goes on, or is t
     if !out.ok { host_runtime::cancel(owner.stop) }
     scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, m.store.db, owner, m.dir, None, out) })
     let came = match hk_next_job(owner) {
-      Some(HandoffPoolJob::Activate(j)) => { debug_assert(m.asked(w, handoff_threads_request(sched_j(j.record))).is_ok(), "told"); "goes on" }
+      Some(HandoffPoolJob::Activate(j)) => { debug_assert(m.asked(w, handoff_threads_requests(sched_j(j.record))[0]).is_ok(), "told"); "goes on" }
       Some(_) => "another job"
       None => if moving_here(owner, "s-1") { "held" } else { m.looks(w, engine, owner) }
     }
@@ -694,7 +686,7 @@ test "handoff_keeper: a chat that began by its routes alone moves on once its la
   debug_assert(began > 0L && moves(began) == "session is already moving" && moves(began + HANDOFF_OWED_MS - 1L) == "session is already moving", "as it began: " + moves(began))
   // (nor does a clock that was set back hold it for longer)
   debug_assert(moves(began + HANDOFF_OWED_MS) == "moves" && moves(began - 1L) == "session is already moving" && moves(began - HANDOFF_OWED_MS) == "moves", "it had its time: " + moves(began + HANDOFF_OWED_MS) + ", " + moves(began - 1L))
-  debug_assert(m.asked(w, handoff_threads_request(sched_j(out.record))).is_ok() && moves(began) == "moves", "it said it: " + moves(began))
+  debug_assert(m.asked(w, handoff_threads_requests(sched_j(out.record))[0]).is_ok() && moves(began) == "moves", "it said it: " + moves(began))
   engine.close()
   m.end()
 }

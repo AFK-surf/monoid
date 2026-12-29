@@ -35,7 +35,7 @@ fn HgMove::end(self : HgMove) -> Unit {
 /// What st2 answers to `req` of st1.
 fn HgMove::asked(self : HgMove, w : World, req : base_codec::Json) -> Result[base_codec::Json, String] {
   let what = field(req, "method")
-  if what == "describe" { return Ok(hs_desc("prepaid")) }
+  if what == "describe" { return Ok(with_key(hs_desc("prepaid"), HANDOFF_PARTS_FLAG, base_codec::json_bool(true))) }
   if what == HANDOFF_ABORT { return handoff_handle_abort(self.st2.db, self.owner2, self.there, "st1", "ws1", req) }
   if what == HANDOFF_ACTIVATE { return handoff_handle_activate(self.st2.db, self.owner2, self.there, "st1", "ws1", req, 9000L) }
   handoff_handle_prepare(Some(w), self.st2.db, self.owner2, self.there, parity_cloud("ws1", "st2"), "st2", "Station 2", "st1", "ws1", req, 9000L)
@@ -56,7 +56,7 @@ fn HgMove::done(self : HgMove, w : World, engine : SessionEngine, owner : TurnOw
   scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, self.store.db, owner, self.dir, None, out) })
   let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
   match model_pool_take(pool) {
-    Some(Job::HandoffWork(HandoffPoolJob::Activate(j))) => match base_codec::json_parse(j.record) { Ok(rec) => Some(handoff_threads_request(rec)); Err(_) => panic("its record") }
+    Some(Job::HandoffWork(HandoffPoolJob::Activate(j))) => match base_codec::json_parse(j.record) { Ok(rec) => Some(handoff_threads_requests(rec)[0]); Err(_) => panic("its record") }
     _ => None
   }
 }

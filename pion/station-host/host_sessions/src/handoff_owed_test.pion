@@ -489,18 +489,32 @@ test "handoff_owed: a post that a platform is to take goes with the number of th
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "handoff_owed: all of it goes, or as much of the newest as one request takes" (w : World) {
+test "handoff_owed: all of it goes, in its order, as many together as one request takes" (w : World) {
   station_sys::set_world(w)
   let (dir, store) = ho_store("much")
   let numbers : Array[String] = []
   for n in 1..<121 { ho_said(store.db, 1, n, n.to_string(), 1000L); numbers.push(n.to_string()) }
   debug_assert(ho_owed(store.db) == numbers.join(" "), "all of them: " + ho_owed(store.db))
+  // (each by the numbers of the first and the last of it)
+  let parts = fn() -> String {
+    let out : Array[String] = []
+    let asks = handoff_threads_requests(base_codec::json_obj([("triggeringMessages", base_codec::json_arr(match handoff_owed(store.db, "s-1") { Ok(list) => list; Err(e) => panic(e) }))]))
+    for i in 0..<asks.length() {
+      let its = values(prop(asks[i], "triggeringMessages"))
+      debug_assert((prop(asks[i], "more") is Bool(true)) == (i + 1 < asks.length()), "all but the last say that there is more")
+      debug_assert(its.length() == 1 || base_codec::json_stringify(base_codec::json_arr(its)).to_bytes().length() <= HANDOFF_CHAT_DELTA_MAX_BYTES, "as much as one takes")
+      out.push(if its.length() == 0 { "nothing" } else { field(its[0], "ts") + ".." + field(its[its.length() - 1], "ts") })
+    }
+    out.join(" ")
+  }
+  debug_assert(parts() == "m-1..m-120", "in one: " + parts())
   jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(50000)) WHERE n>1170", [])
-  let last = match handoff_owed(store.db, "s-1") { Ok(list) => list; Err(e) => panic(e) }
-  let size = base_codec::json_stringify(base_codec::json_arr(last)).to_bytes().length()
-  debug_assert(last.length() == 2 && field(last[0], "ts") == "m-119" && field(last[1], "ts") == "m-120" && size <= HANDOFF_CHAT_DELTA_MAX_BYTES, "the newest: " + last.length().to_string() + ", " + size.to_string())
-  jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(150000)) WHERE n=1200", [])
-  debug_assert(match handoff_owed(store.db, "s-1") { Ok(list) => list.length() == 1; Err(_) => false }, "the newest one always")
+  debug_assert(parts() == "m-1..m-119 m-120..m-120", "in two: " + parts())
+  // (one that is more than that goes alone)
+  jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(150000)) WHERE n=1190", [])
+  debug_assert(parts() == "m-1..m-118 m-119..m-119 m-120..m-120", "in three: " + parts())
+  jno_must_run(store.db, "DELETE FROM deliveries", [])
+  debug_assert(parts() == "nothing", "that nothing is owed is told too: " + parts())
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

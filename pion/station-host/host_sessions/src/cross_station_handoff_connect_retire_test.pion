@@ -313,6 +313,7 @@ test "cross_station_handoff_connect_retire: a hop back delivers a message an ear
   ])
   chr_must(handoff_handle_activate(db, owner, dir, "station-a", "ws-1", act, now + 10L).is_ok(), "activate")
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND ts='m-back'", [sql_db::int64_to_json(tid)]) == 1L, "the kept message is not kept twice")
+  chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='edit'", [sql_db::int64_to_json(tid)]) == 0L, "it reads as it did")
   chr_must(chr_int(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND thread=?2 AND n=7 AND delivered_at IS NULL", [base_codec::json_str(sb), sql_db::int64_to_json(tid)]) == 1L, "the new session still takes it")
 
   // 2) An automatic name lands as the thread's `auto_title`, its explicit name empty.

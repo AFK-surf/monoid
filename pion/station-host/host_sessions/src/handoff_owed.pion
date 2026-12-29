@@ -108,12 +108,10 @@ fn handoff_owed(db : sql_db::Db, key : String, waiting_only~ : Bool = false) -> 
   handoff_messages(db, owed)
 }
 
-/// The messages `rows` as their last edits say them, in their order: as many of the newest as one request takes.
+/// The messages `rows` as their last edits say them, in their order.
 fn handoff_messages(db : sql_db::Db, rows : Array[Map[String, base_codec::Json]]) -> Result[Array[base_codec::Json], String] {
-  let newest_first : Array[base_codec::Json] = []
-  let mut bytes = 0
-  for back in 0..<rows.length() {
-    let r = rows[rows.length() - 1 - back]
+  let msgs : Array[base_codec::Json] = []
+  for r in rows {
     let edit = ix(last_edit(db, sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")))?
     let text = match edit { Some(e) => text_column(e, "text"); None => text_column(r, "text") }
     let files = match edit { Some(e) if !(sql_db::row_val(e, "attachments") is Null) => text_column(e, "attachments"); _ => text_column(r, "attachments") }
@@ -122,13 +120,77 @@ fn handoff_messages(db : sql_db::Db, rows : Array[Map[String, base_codec::Json]]
       ("author", base_codec::json_str(text_column(r, "author"))), ("authorKind", base_codec::json_str("person")), ("text", base_codec::json_str(text)),
     ])
     if files != "" { said = with_key(said, "attachments", base_codec::json_str(files)) }
-    bytes += base_codec::json_stringify(said).to_bytes().length() + 1
-    if newest_first.length() > 0 && bytes > HANDOFF_CHAT_DELTA_MAX_BYTES { break }
-    newest_first.push(said)
+    msgs.push(said)
   }
-  let said : Array[base_codec::Json] = []
-  for back in 0..<newest_first.length() { said.push(newest_first[newest_first.length() - 1 - back]) }
-  Ok(said)
+  Ok(msgs)
+}
+
+/// That a station takes what is owed in more than one request (`connect.describe` says it). One from before begins with the first of them,
+/// and takes no other.
+let HANDOFF_PARTS_FLAG : String = "sessionHandoffParts"
+
+/// `msgs` in their order, as many together as one request takes.
+fn handoff_parts(msgs : Array[base_codec::Json]) -> Array[Array[base_codec::Json]] {
+  let parts : Array[Array[base_codec::Json]] = [[]]
+  let mut bytes = 0
+  for m in msgs {
+    let size = base_codec::json_stringify(m).to_bytes().length() + 1
+    if bytes > 0 && bytes + size > HANDOFF_CHAT_DELTA_MAX_BYTES { parts.push([]); bytes = 0 }
+    parts[parts.length() - 1].push(m)
+    bytes += size
+  }
+  parts
+}
+
+/// What `rec`, the record of a move of threads, has to be told once they went, a request each: all but the last say that there is `more`.
+fn handoff_threads_requests(rec : base_codec::Json) -> Array[base_codec::Json] {
+  let parts = handoff_parts(values(prop(rec, "triggeringMessages")))
+  let asks : Array[base_codec::Json] = []
+  for i in 0..<parts.length() {
+    let ask = base_codec::json_obj([
+      ("method", base_codec::json_str(HANDOFF_ACTIVATE)), ("workspace", prop(rec, "workspace")),
+      ("handoffId", prop(rec, "handoffId")), ("session", base_codec::json_str(field(rec, "targetSession"))),
+      ("triggeringMessages", base_codec::json_arr(parts[i])),
+    ])
+    asks.push(if i + 1 < parts.length() { with_key(ask, "more", base_codec::json_bool(true)) } else { ask })
+  }
+  asks
+}
+
+/// Tells that to a station, which `ask` asks. An error: it did not take all of it, and is told all of it again (it takes each message once).
+fn handoff_threads_tell(rec : base_codec::Json, ask : (base_codec::Json) -> Result[base_codec::Json, String]) -> Result[Unit, String] {
+  let asks = handoff_threads_requests(rec)
+  if asks.length() > 1 && !(prop(ask(build_connect_describe_request(field(rec, "workspace")))?, HANDOFF_PARTS_FLAG) is Bool(true)) {
+    return Err("that station is of a version that cannot take all that is owed")
+  }
+  for one in asks { let _ = ask(one)? }
+  Ok(())
+}
+
+/// Who has here what was owed to session `named`: that one itself, or the session that the threads of `msgs` went on to from it, with which of
+/// the ones before it (`chain`) `named` is, the next after one of station `peer`. Of each the record that it came by: null for one that came
+/// with its files. None: nobody here. An error: not told yet, as that session did not begin here.
+fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, named : String, msgs : Array[base_codec::Json]) -> Result[Option[(String, base_codec::Json, Option[Int])], String] {
+  if named == "" { return Ok(None) }
+  if handoff_ws_of(db, named)? == Some(ws) { return Ok(Some((named, handoff_record(handoff_in_path(data, named))?.unwrap_or(base_codec::json_null()), None))) }
+  let looked : Array[String] = []
+  for m in msgs {
+    let at = field(m, "channel") + "\u{0000}" + field(m, "threadTs")
+    if looked.contains(at) { continue }
+    looked.push(at)
+    let here = "SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread=t.id AND m.left_at IS NULL JOIN sessions s ON s.key=m.session AND s.ws=?3 WHERE t.channel=?1 AND t.thread_ts=?2"
+    for r in ix(db.all(here, [prop(m, "channel"), prop(m, "threadTs"), base_codec::json_str(ws)]))? {
+      let key = text_column(r, "session")
+      let rec = match handoff_record(handoff_in_path(data, key))? { Some(rec) => rec; None => continue }
+      let hops = values(prop(rec, "chain"))
+      for i in 1..<hops.length() {
+        if field(hops[i], "session") != named || field(hops[i - 1], "station") != peer { continue }
+        if field(rec, "state") != "active" { return Err("the session that its threads went on to did not begin here yet") }
+        return Ok(Some((key, rec, Some(i))))
+      }
+    }
+  }
+  Ok(None)
 }
 
 /// The threads that `rec` moves are their target's: from here on their move only goes forward. All that is owed is kept in its

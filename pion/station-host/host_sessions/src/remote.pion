@@ -27,6 +27,16 @@ fn served_remote_methods() -> Array[String] {
   for method in PEER_CHAT_WRITES { methods.push(method) }
   methods
 }
+// What this station says of itself to the others, who go by it in what they ask of it (`describe`).
+fn remote_described() -> base_codec::Json {
+  base_codec::json_obj([
+    ("tasks",base_codec::json_bool(true)),("files",base_codec::json_bool(true)),("sync",base_codec::json_int(1)),
+    ("sessions",base_codec::json_bool(true)),("messages",base_codec::json_bool(true)),("reads",base_codec::json_bool(true)),("chats",base_codec::json_bool(true)),
+    ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
+    ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
+    ("connectRouteCas",base_codec::json_bool(true)),("sessionHandoff",base_codec::json_bool(true)),(HANDOFF_PARTS_FLAG,base_codec::json_bool(true)),("sessionChatHandoff",base_codec::json_bool(true)),(HANDOFF_CHAT_OPENED_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_LETTERS_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_MODEL_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_NAMED_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_ACTIVE_JOBS_FLAG,base_codec::json_bool(true)),(HANDOFF_MOVE_POST_GUARDS_FLAG,base_codec::json_bool(true)),("threadMentions",base_codec::json_bool(true)),("sessionSubscriptionHandoff",base_codec::json_bool(true)),(HANDOFF_MAR_SPEED_FLAG,base_codec::json_bool(true)),(REFUSED_FLAG,base_codec::json_bool(true)),
+  ])
+}
 // The system event telling this actor the mesh queued a request or an answer for it.
 let MESH_WAKE : Int64 = 2L
 // Event ids of the processes of tasks run here.
@@ -315,14 +325,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
         let ch : Channel[(String, String, String, Channel[Result[Unit, String]])] = Channel::new(16)
         let gate = host_mesh::SpoolGate::for_rig_check(ch)
         r.spool_check = Some(ch)
-        let described = base_codec::json_obj([
-          ("tasks",base_codec::json_bool(true)),("files",base_codec::json_bool(true)),("sync",base_codec::json_int(1)),
-          ("sessions",base_codec::json_bool(true)),("messages",base_codec::json_bool(true)),("reads",base_codec::json_bool(true)),("chats",base_codec::json_bool(true)),
-          ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
-          ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
-          ("connectRouteCas",base_codec::json_bool(true)),("sessionHandoff",base_codec::json_bool(true)),("sessionChatHandoff",base_codec::json_bool(true)),(HANDOFF_CHAT_OPENED_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_LETTERS_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_MODEL_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_NAMED_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_ACTIVE_JOBS_FLAG,base_codec::json_bool(true)),(HANDOFF_MOVE_POST_GUARDS_FLAG,base_codec::json_bool(true)),("threadMentions",base_codec::json_bool(true)),("sessionSubscriptionHandoff",base_codec::json_bool(true)),(HANDOFF_MAR_SPEED_FLAG,base_codec::json_bool(true)),(REFUSED_FLAG,base_codec::json_bool(true)),
-        ])
-        let _ = p.serve(served_remote_methods(),described,r.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
+        let _ = p.serve(served_remote_methods(),remote_described(),r.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
         let _ = p.members(r.members_in, MESH_WAKE)
         r.sched_watch()
       }
@@ -359,14 +362,7 @@ fn Remoting::start(self : Remoting, s : Scope) -> Unit {
           Some(ww) => {
             let (ch, gate) = spawn_rig_spool_checker(ww, s, self.data, self.devices)
             self.spool_check = Some(ch)
-            let described = base_codec::json_obj([
-              ("tasks",base_codec::json_bool(true)),("files",base_codec::json_bool(true)),("sync",base_codec::json_int(1)),
-              ("sessions",base_codec::json_bool(true)),("messages",base_codec::json_bool(true)),("reads",base_codec::json_bool(true)),("chats",base_codec::json_bool(true)),
-              ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
-              ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
-              ("connectRouteCas",base_codec::json_bool(true)),("sessionHandoff",base_codec::json_bool(true)),("sessionChatHandoff",base_codec::json_bool(true)),(HANDOFF_CHAT_OPENED_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_LETTERS_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_MODEL_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_NAMED_FLAG,base_codec::json_bool(true)),(HANDOFF_CHAT_ACTIVE_JOBS_FLAG,base_codec::json_bool(true)),(HANDOFF_MOVE_POST_GUARDS_FLAG,base_codec::json_bool(true)),("threadMentions",base_codec::json_bool(true)),("sessionSubscriptionHandoff",base_codec::json_bool(true)),(HANDOFF_MAR_SPEED_FLAG,base_codec::json_bool(true)),(REFUSED_FLAG,base_codec::json_bool(true)),
-            ])
-            let _ = p.serve(served_remote_methods(),described,self.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
+            let _ = p.serve(served_remote_methods(),remote_described(),self.peer_in,MESH_WAKE,spooled=["file.put","sync.put","session.put","connect.call"],spool_dir="remote/spool",gate=Some(gate))
             let _ = p.members(self.members_in,MESH_WAKE)
           }
           None => ()
