@@ -7,14 +7,15 @@ import "readops_core"
 import "readops_local"
 import "sql_db"
 
-fn read_stop_reason(reads : Option[IndexStop], cancel : Option[host_runtime::CancelToken]) -> Option[String] {
+fn read_stop_reason(reads : Option[IndexStop], cancel : Option[host_runtime::CancelToken], gone~ : Option[() -> Bool] = None) -> Option[String] {
   if index_stop_said(reads) { Some(READ_STOPPED) }
   else if match cancel { Some(c) => host_runtime::cancelled(c); None => false } { Some("request cancelled") }
+  else if match gone { Some(g) => g(); None => false } { Some("request cancelled") }
   else { None }
 }
 
-fn read_peer_thread(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, reference : String, tool : String, args : base_codec::Json, reads~ : Option[IndexStop] = None, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,sql_db::SqlError] {
-  if tool == "session_history" { return peer_execution_history(db,data,cloud,ws,reference,args,reads~,cancel~) }
+fn read_peer_thread(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, reference : String, tool : String, args : base_codec::Json, reads~ : Option[IndexStop] = None, cancel~ : Option[host_runtime::CancelToken] = None, gone~ : Option[() -> Bool] = None) -> Result[base_codec::Json,sql_db::SqlError] {
+  if tool == "session_history" { return peer_execution_history(db,data,cloud,ws,reference,args,reads~,cancel~,gone~) }
   if tool != "chat_read" { return Err(reject("cannot read with "+tool)) }
   read_thread_row(db,cloud,ws,peer_thread(db,cloud,ws,reference,include_handed=true)?,reference,args,include_handed=true,data~)
 }
@@ -65,8 +66,8 @@ fn history_index(value : base_codec::Json) -> Int64 {
   if n != n || n <= 0.0 { 0L } else if n >= LAST_HISTORY_ENTRY.to_double() { LAST_HISTORY_ENTRY } else { n.to_int64() }
 }
 
-fn peer_execution_history(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, reference : String, args : base_codec::Json, reads~ : Option[IndexStop] = None, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,sql_db::SqlError] {
-  match read_stop_reason(reads, cancel) { Some(reason) => return Err(reject(reason)); None => () }
+fn peer_execution_history(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, reference : String, args : base_codec::Json, reads~ : Option[IndexStop] = None, cancel~ : Option[host_runtime::CancelToken] = None, gone~ : Option[() -> Bool] = None) -> Result[base_codec::Json,sql_db::SqlError] {
+  match read_stop_reason(reads, cancel, gone~) { Some(reason) => return Err(reject(reason)); None => () }
   let home = field(cloud,"workspace")
   let url = reference.split("?")
   let params = if url.length() > 1 { http::query_params(url[1].split("#")[0]) } else { Map::new() }
@@ -124,16 +125,16 @@ fn peer_execution_history(db : sql_db::Db, data : String, cloud : base_codec::Js
   let query = base_codec::json_obj([("args",base_codec::json_obj([
     ("key",target),("before",base_codec::json_str(before.to_string())),("limit",base_codec::json_str(limit.to_string())),
   ]))])
-  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(stopped=fn() -> Bool { read_stop_reason(reads, cancel).is_some() }, stops_sync=true),"/")
-  match read_stop_reason(reads, cancel) { Some(reason) => return Err(reject(reason)); None => () }
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(stopped=fn() -> Bool { read_stop_reason(reads, cancel, gone~).is_some() }, stops_sync=true),"/")
+  match read_stop_reason(reads, cancel, gone~) { Some(reason) => return Err(reject(reason)); None => () }
   let page = match readops_local::timeline(db,state,data,query) {
     Ok(p) => p
     Err(e) => {
-      match read_stop_reason(reads, cancel) { Some(reason) => return Err(reject(reason)); None => () }
+      match read_stop_reason(reads, cancel, gone~) { Some(reason) => return Err(reject(reason)); None => () }
       return Err(reject(readops_core::read_error_message(e)))
     }
   }
-  match read_stop_reason(reads, cancel) { Some(reason) => return Err(reject(reason)); None => () }
+  match read_stop_reason(reads, cancel, gone~) { Some(reason) => return Err(reject(reason)); None => () }
   Ok(peer_text(history_page_text(key,row,page,before,max_chars)))
 }
 

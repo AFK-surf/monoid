@@ -951,18 +951,87 @@ test "tool-waits-stop: unseekable zstd stream, request cancel token, catalog gua
   }
   let su_mid_cancel = host_runtime::CancelToken::new()
   let mut su_fired = false
+  let mut su_sql_count = 0
   db_req.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-    if rows >= 0 && !su_fired {
-      su_fired = true
-      host_runtime::cancel(su_mid_cancel)
+    if rows >= 0 {
+      su_sql_count += 1
+      if !su_fired {
+        su_fired = true
+        host_runtime::cancel(su_mid_cancel)
+      }
     }
   }))
   match session_usage_on(db_req, dir, "s1", Some(free_reads), cancel=Some(su_mid_cancel)) {
     Err(e) => debug_assert(e == "request cancelled", "session_usage_on cancel err: " + e)
     Ok(v) => panic("session_usage_on must cancel, got: " + v)
   }
-  debug_assert(su_fired && !free_reads.said(), "session_usage_on cancel left shared IndexStop live")
+  debug_assert(su_fired && su_sql_count == 1 && !free_reads.said(), "session_usage_on must stop issuing SQL after cancel: count=" + su_sql_count.to_string())
+
+  // 2b. P1(R2): PeerRequest::cancel() (gone) stops read_peer_thread/peer_execution_history & unseekable zstd even when IndexStop and CancelToken are live.
+  let live_stop = host_runtime::CancelToken::new()
+  let plane_gone = host_mesh::PlaneInbox::new()
+  let ask_rt = host_mesh::PeerRequest::local("ws1", "st-b", "{\"method\":\"session.read\",\"tool\":\"session_history\",\"args\":{\"chat\":\"s1\"}}", plane_gone)
+  let mut ask_fired = false
+  let s1_mark = builders_search::marks_dir("/", dir) + "/" + transcript_io::sha1_utf8_hex(dir + "/transcripts/claude/p1/sess1.jsonl") + ".json"
+  db_req.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    if rows >= 0 && !ask_fired && sql.contains("runtime_session_id") {
+      ask_fired = true
+      ask_rt.cancel()
+    }
+  }))
+  match read_peer_thread(db_req, dir, cloud, "ws1", "s1", "session_history", base_codec::json_obj([]), reads=Some(free_reads), cancel=Some(live_stop), gone=Some(fn() -> Bool { ask_rt.is_cancelled() })) {
+    Err(e) => debug_assert(e.message == "request cancelled", "read_peer_thread gone err: " + e.message)
+    Ok(v) => panic("read_peer_thread must stop on ask.cancel(), got: " + field(v, "text"))
+  }
+  debug_assert(ask_fired && !free_reads.said() && !host_runtime::cancelled(live_stop), "gone cancel left IndexStop and CancelToken live")
+  debug_assert(station_sys::stat_raw(s1_mark).is_none(), "gone cancel must not write mark file")
   db_req.close()
+
+  let ask_pre = host_mesh::PeerRequest::local("ws1", "st-b", "{\"method\":\"session.read\",\"tool\":\"session_history\",\"args\":{\"chat\":\"s1\"}}", plane_gone)
+  ask_pre.cancel()
+  PeerRead::{
+    ask: ask_pre, data: dir, assets: "", stop: live_stop, plane: None, poster_flight: PosterFlight::new(),
+  }.run(w, PeerForwards::new(), reads=Some(free_reads))
+  debug_assert(!free_reads.said() && !host_runtime::cancelled(live_stop), "PeerRead ask.cancel() leaves station stop live")
+  match plane_gone.input.try_recv() {
+    Ok(Some(_)) => panic("pre-cancelled PeerRead must exit without running")
+    _ => ()
+  }
+
+  let ask_z = host_mesh::PeerRequest::local("ws1", "st-b", "{}", plane_gone)
+  let mut ask_z_pushes = 0
+  let mut ask_z_closes = 0
+  let c_ask_z = builders_core::ShellClient::new(
+    routed=Some(fn(op : String, _args : String, _payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
+      if op == "zstd.open" { return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{\"id\":25}", bytes: None }) }
+      if op == "zstd.push" {
+        ask_z_pushes += 1
+        ask_z.cancel()
+        return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{\"whole\":false,\"more\":false}", bytes: Some(line1.to_bytes()) })
+      }
+      if op == "zstd.close" {
+        ask_z_closes += 1
+        return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{}", bytes: None })
+      }
+      Err(builders_core::shell_error("unexpected " + op))
+    }),
+    stopped=fn() -> Bool { read_stop_reason(Some(free_reads), Some(live_stop), gone=Some(fn() -> Bool { ask_z.is_cancelled() })).is_some() },
+    stops_sync=true,
+  )
+  let cache_ask_z = builders_search::TranscriptCache::new()
+  match builders_search::chain_of(cache_ask_z, c_ask_z, "/", [(uz_logical, "claude")], Some(mdir_uz)) {
+    Err(e) => debug_assert(e == "station stopping", "ask.cancel zstd chain_of err: " + e)
+    Ok(_) => panic("ask.cancel zstd chain_of must stop after 1st push")
+  }
+  debug_assert(ask_z_pushes == 1 && ask_z_closes == 1 && station_sys::stat_raw(uz_mark).is_none(), "ask.cancel zstd counts/no mark")
+
+  // 2c. P2(R2): 0-byte .zst file returns Err (never Ok(Some(empty))).
+  let empty_zst = uz_dir + "/empty.jsonl.zst"
+  debug_assert(station_sys::write_file_atomic(empty_zst, Bytes::new(0)), "write empty zst")
+  match transcript_io::unpack_zstd_stream(builders_core::ShellClient::new(), empty_zst) {
+    Err(e) => debug_assert(e == "a put-away transcript frame ended early", "empty zst err: " + e)
+    Ok(_) => panic("0-byte .zst must return Err")
+  }
 
   // load_catalog_into_reader_state skips read/parse when cancelled.
   let cat = "{\"models\":{\"custom-catalog-model\":{\"cost\":{\"input\":5.0,\"output\":20.0,\"cacheRead\":0.5}}}}"

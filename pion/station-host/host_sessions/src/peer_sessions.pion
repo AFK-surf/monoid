@@ -422,7 +422,7 @@ fn PeerRead::run(
     "session.read" => {
       let args = prop(request,"args")
       let name = field(args,"chat").trim()
-      if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args,reads~,cancel=Some(self.stop)) }
+      if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args,reads~,cancel=Some(self.stop),gone=Some(fn() -> Bool { self.ask.is_cancelled() })) }
     }
     "session.file" => {
       let ans = peer_file(db,self.data,cloud,ws,request)
@@ -448,7 +448,7 @@ fn PeerRead::run(
   db.close()
   reply_peer(self.ask,match op {
     _ if index_stop_said(reads) => Err(READ_STOPPED)
-    _ if host_runtime::cancelled(self.stop) => Err("request cancelled")
+    _ if host_runtime::cancelled(self.stop) || self.ask.is_cancelled() => Err("request cancelled")
     Ok(v) => Ok(v)
     Err(e) => Err(e.message)
   })

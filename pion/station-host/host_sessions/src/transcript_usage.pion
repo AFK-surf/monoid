@@ -8,7 +8,6 @@ import "host_shim"
 import "readops_core"
 import "readops_local"
 import "sql_db"
-import "station_jobs"
 import "station_store"
 
 // The counter runs one asynchronous shell call at a time. Sessions remains the
@@ -515,15 +514,7 @@ fn save_count_with_price(
 fn load_catalog_into_reader_state(state : readops_core::ReaderState, data : String) -> Unit {
   if data == "" || state.client.going_sync().is_err() { return }
   let path = data + "/model-catalog.json"
-  let size_ok = match station_sys::stat_raw(path) {
-    Some(raw) => match station_jobs::parse_lstat_str(raw) {
-      Some(st) => st.size >= 0L && st.size <= 16777216L
-      None => false
-    }
-    None => false
-  }
-  if !size_ok || state.client.going_sync().is_err() { return }
-  match station_sys::read_file_strict(path) {
+  match station_sys::read_file_strict_capped(path, 16777216L) {
     Ok(raw) => {
       if state.client.going_sync().is_err() { return }
       match base_codec::json_parse(raw.to_string()) {

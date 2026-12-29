@@ -387,9 +387,8 @@ pub fn unpack_zstd_stream(
       return Ok(None)
     }
   }
-  if size == 0.to_int64() {
-    client.going()?
-    return Ok(Some(Bytes::new(0)))
+  if size <= 0.to_int64() {
+    return Err("a put-away transcript frame ended early")
   }
   let pieces : Array[Bytes] = []
   let mut total = 0
@@ -403,6 +402,9 @@ pub fn unpack_zstd_stream(
     false,
     fn(chunk : Bytes) -> Result[Bool, String] {
       client.going()?
+      if total > 201326592 - chunk.length() {
+        return Err("Oversized zstd transcript")
+      }
       pieces.push(chunk)
       total = total + chunk.length()
       Ok(true)
@@ -414,9 +416,11 @@ pub fn unpack_zstd_stream(
       let raw = Bytes::new(total)
       let mut at = 0
       for p in pieces {
+        client.going()?
         p.blit_to(raw, 0, at, p.length())
         at = at + p.length()
       }
+      client.going()?
       Ok(Some(raw))
     }
     Ok(false) => Err("a put-away transcript frame ended early")
