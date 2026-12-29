@@ -1,6 +1,7 @@
 import "base_codec"
 import "sql_db"
 import "station_drivers"
+import "station_store"
 import "station_sys"
 
 // What the station goes on with by itself as a turn ends, beside a `-stop` of its chat that is yet to be done
@@ -194,21 +195,40 @@ test "own start, at a turn's end: a compaction asked for before that -stop begin
   station_sys::set_world(w)
   let pool = cr_pool_new("at-end-compact")
   // (as the turn before it ended ("no model"), or as the compaction does where that one ended as it said ("done"). "a
-  // notice" told after it was stopped, unless it is stopped again, begins what follows: notices_rest.pion. It ends by
-  // itself, or as the station stops: with what it settles, or with what is left after that)
-  for ends in ["no model", "done"] { for stop in ["not come to", "asked for"] { for told in ["", "a notice", "a notice, stopped again"] { for by in ["itself", "the station", "the station, last"] {
+  // notice" told after it was stopped, unless it is stopped again, begins what follows: notices_rest.pion. It is stopped again
+  // from the pages, in its thread or in the one a Monoid Hub has, or ("first") so before that -stop is done, which is let go of
+  // then. It ends by itself, or as the station stops: with what it settles, or with what is left after that)
+  for ends in ["no model", "done"] { for stop in ["not come to", "asked for"] { for told in ["", "a notice", "a notice, pressed", "a notice, said", "a notice, from the hub", "pressed first", "from the hub first"] { for by in ["itself", "the station", "the station, last"] {
     let at = ends + ", " + stop + ", " + told + ", " + by + ": "
     let (dir, engine, db) = cr_pool_use(pool, true)
     let clock = ActorClock::new(HCR_NOW, 100L)
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       rwnp_add_person(db, "chat", 1L, 6L, "6.1", "-compact", 20L)
       let owner = nte_ended(w, s, engine, db, dir, clock, launches, ends, stop)
+      let again = told != "" && told != "a notice"
+      let stopped = fn(s : Scope) -> Unit {
+        if told.contains("pressed") { sched_must(stop_session(w, db, owner, "chat", waiting_jobs(dir)).is_ok(), at + "pressed") }
+        if told.contains("hub") {
+          let inbox = station_store::HubInboxScope::{ hub_id: "hub", station_id: "station-rpf", workspace_id: "W1", seq: 1L, msg_id: at }
+          sched_must(stop_remote_connect_sessions(db, owner, waiting_jobs(dir), "ember", "CHAT", "chat.1", "W1", clock.now_wall(), fn(_ : String) -> Result[Unit, (Int, String)] { panic("said in the write") }, hub_inbox_key=Some(inbox)).is_ok(), at + "from the hub")
+        }
+        if told.ends_with("said") {
+          rwnp_add_person(db, "chat", 1L, 20L, "20.1", "-stop", 40L)
+          sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), at + "asked for")
+          cr_commands(w, s, engine, db, owner, dir)
+        }
+      }
+      let first = told.ends_with("first")
+      if first {
+        run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), "chat")
+        sched_must(owner.active.contains("chat") && !owner.stopping.contains("chat") && has_pending_delivery(db, "chat"), at + "begun, that -stop yet to be done")
+        stopped(s)
+      }
       nn_alone(w, s, engine, db, owner, clock, dir, ms=10000L)
       let run = match owner.active.get("chat") { Some(r) if r.compact => r; _ => panic(at + "no compaction: " + cr_stands(db, owner)) }
       sched_must(bpr_launched(launched).length() == 1 && owner.stopping.get("chat") == Some(run.turn), at + "stopped: " + cr_stands(db, owner))
-      if told != "" { rwnp_add_notice(db, owner, "chat", "the build", clock.now_wall()) }
-      let again = told.ends_with("again")
-      if again { sched_must(stop_session(w, db, owner, "chat", waiting_jobs(dir)).is_ok(), at + "stopped again") }
+      if told.starts_with("a notice") { rwnp_add_notice(db, owner, "chat", "the build", clock.now_wall()) }
+      if again && !first { stopped(s) }
       if by == "itself" {
         let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "chat", run.turn, None, dir, clock.now_wall(), clock.now_mono(), on_stopping=fn(s : Option[Scope], run : Running) -> Unit {
           sched_must(finish_stopped(w, engine, db, dir, "chat", run.turn, say=!owner.failover.turn_ends.take_stop_told("chat", run.turn)).is_ok(), "stopped")

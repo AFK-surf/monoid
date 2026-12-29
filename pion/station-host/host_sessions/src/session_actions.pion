@@ -291,9 +291,8 @@ fn stop_session_at(
       let _ = owner.failover.tools.cancel_retry(key)
       let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
       owner.stopping.set(key, run.turn)
-      // (a compaction that began after its chat was told of this stop says nothing more of it, but of a later one it does)
-      let _ = owner.failover.turn_ends.take_stop_told(key, run.turn)
-      if run.compact && ended is Some(e) && e.told { owner.failover.turn_ends.stops_told.set(key, run.turn) }
+      // (a compaction that began after its chat was told of this stop says nothing more of it)
+      owner.failover.turn_ends.stop_taken(key, if run.compact && ended is Some(e) && e.told { Some(run.turn) } else { None })
       host_runtime::cancel(run.stop)
       if owner.failover.deferred_runner_launches.contains(key) || owner.failover.login_starts.contains(key) || owner.failover.login_holds.contains(key) {
         wake()
@@ -336,10 +335,10 @@ fn stop_session_at(
       if stopped_wait || stopped_tools_retry || warming {
         match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       }
-      if dropped || stopped_wait || stopped_tools_retry {
-        post_notice()?
-        if moving { moving_stop_told(db, owner, key) }
-      }
+      let tells = dropped || stopped_wait || stopped_tools_retry
+      let told = if tells { post_notice() } else { Ok(()) }
+      if moving { moving_stop_told(db, owner, key, tells && told is Ok(_)) }
+      told?
       if let Err(e) = left { return Err((500, e)) }
     }
   }
@@ -602,6 +601,7 @@ fn stop_remote_connect_sessions(
               if allowed {
                 let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
                 owner.stopping.set(key, run.turn)
+                owner.failover.turn_ends.stop_taken(key, None)
                 host_runtime::cancel(run.stop)
                 if owner.failover.deferred_runner_launches.contains(key) || owner.failover.login_starts.contains(key) || owner.failover.login_holds.contains(key) {
                   wake()
@@ -610,7 +610,7 @@ fn stop_remote_connect_sessions(
               }
             }
             None => {
-              if stop_moving_turn(owner, key) && (dropped || stopped_wait || stopped_tools_retry) { moving_stop_told(db, owner, key) }
+              if stop_moving_turn(owner, key) { moving_stop_told(db, owner, key, dropped || stopped_wait || stopped_tools_retry) }
               let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
               if stopped_wait || tools_cancelled || warming {
                 match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }

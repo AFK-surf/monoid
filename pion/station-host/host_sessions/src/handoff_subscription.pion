@@ -310,10 +310,14 @@ fn stop_moving_turn(owner : TurnOwner, key : String) -> Bool {
   }
 }
 
-/// `key`, stopped on its way to another station (`stop_moving_turn`), was told so: its turn, which ends as that does, says
-/// nothing more of it (`TurnEnds::stops_told`).
-fn moving_stop_told(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
-  if standing_turn(db, key) is Ok(Some(last)) && sql_db::row_val(last, "ended_at") is Null { owner.failover.turn_ends.stops_told.set(key, text_column(last, "id")) }
+/// `key` was stopped on its way to another station (`stop_moving_turn`), its chat told so at once (`told`) or not: its turn,
+/// which ends as that does, tells of this stop only where it was not (`TurnEnds::stop_taken`).
+fn moving_stop_told(db : sql_db::Db, owner : TurnOwner, key : String, told : Bool) -> Unit {
+  let turn = match standing_turn(db, key) {
+    Ok(Some(last)) if told && sql_db::row_val(last, "ended_at") is Null => Some(text_column(last, "id"))
+    _ => None
+  }
+  owner.failover.turn_ends.stop_taken(key, turn)
 }
 
 /// Whether a person stopped the turn held for handoff `token` of session `key`, the mark taken out.
