@@ -1530,7 +1530,7 @@ function PutBack([string]$why) {
 }
 
 function Test-AutoHealUserStopped {
-  return [bool]($runId -and $forceRestart -and (Test-Path -LiteralPath (Join-Path $data 'stopped')))
+  return [bool]($runId -and (Test-Path -LiteralPath (Join-Path $data 'stopped')))
 }
 
 function RollbackRestart([string]$why) {
@@ -1585,9 +1585,11 @@ function RollbackRestart([string]$why) {
       }
     }
     if (Test-AutoHealUserStopped) {
-      if ($rbUsedTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
+      if ($rbUsedTask) {
+        Disable-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+        Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+      }
       if ($rbProc -and -not $rbProc.HasExited) { Stop-Process -Id $rbProc.Id -Force -ErrorAction SilentlyContinue }
-      & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
       Say ('Station was stopped by user (' + (Join-Path $data 'stopped') + '); stopped newly started service.')
       $tells.end = 'done'
       exit 0
@@ -1752,8 +1754,8 @@ try {
   KeepApart $task
   # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
   Remove-Item (Join-Path $data 'uninstalled') -ErrorAction SilentlyContinue
-  if (-not ($runId -and $forceRestart)) {
-    Remove-Item (Join-Path $data 'stopped') -ErrorAction SilentlyContinue
+  if (-not $runId) {
+    Remove-Item -LiteralPath (Join-Path $data 'stopped') -ErrorAction SilentlyContinue
   }
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if (-not $binApart -and -not (($userPath -split ';') -contains $bin)) {
@@ -1822,9 +1824,11 @@ if (-not $handed) {
     }
   }
   if (Test-AutoHealUserStopped) {
-    if ($usedTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
+    if ($usedTask) {
+      Disable-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+      Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+    }
     if ($startedProc -and -not $startedProc.HasExited) { Stop-Process -Id $startedProc.Id -Force -ErrorAction SilentlyContinue }
-    & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Say ('Station was stopped by user (' + (Join-Path $data 'stopped') + '); stopped newly started service.')
     $tells.end = 'done'
     exit 0

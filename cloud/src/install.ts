@@ -1989,7 +1989,7 @@ stop_pid() {
   for _ in 1 2 3; do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
 }
 auto_heal_user_stopped() {
-  [ -n "$run_id" ] && [ -n "$force_restart" ] && [ -f "$data/stopped" ]
+  [ -n "$run_id" ] && [ -f "$data/stopped" ]
 }
 rollback_restart() {
   rb_why="$1"
@@ -2031,6 +2031,10 @@ rollback_restart() {
     if use_launchd; then
       if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
         put_plist "$tmp/service.old" "$plist" || rb_start_ok=""
+        if auto_heal_user_stopped; then
+          echo "Station was stopped by user ($data/stopped); restored previous release and skipping restart."
+          exit 0
+        fi
         launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
         rb_boot=""
         rb_mode=launchd
@@ -2090,8 +2094,13 @@ rollback_restart() {
     fi
     if auto_heal_user_stopped; then
       case "$rb_mode" in
-        launchd) launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true ;;
-        systemd) systemctl --user stop "$unit" 2>/dev/null || true ;;
+        launchd)
+          launchctl disable "gui/$(id -u)/$label" 2>/dev/null || true
+          launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+          ;;
+        systemd)
+          systemctl --user disable --now "$unit" 2>/dev/null || systemctl --user stop "$unit" 2>/dev/null || true
+          ;;
         nohup) [ -n "$rb_pid" ] && stop_pid "$rb_pid" ;;
       esac
       echo "Station was stopped by user ($data/stopped); stopped newly started service."
@@ -2177,7 +2186,7 @@ mkdir -p "$HOME/.local/bin" || rollback_restart "failed to create bin directory"
 ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "failed to link command"
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
-if [ -z "$run_id" ] || [ -z "$force_restart" ]; then
+if [ -z "$run_id" ]; then
   rm -f "$data/stopped"
 fi
 
@@ -2234,6 +2243,10 @@ elif use_launchd; then
   service_written=yes
   started=""
   # (stopped from the app, the service is disabled: enabled, or bootstrap would load it and never start it)
+  if auto_heal_user_stopped; then
+    echo "Station was stopped by user ($data/stopped); skipping restart."
+    exit 0
+  fi
   launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
   for _ in 1 2 3 4 5; do
     launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && { started=yes; break; }
@@ -2249,6 +2262,7 @@ elif use_launchd; then
     fi
   fi
   if auto_heal_user_stopped; then
+    launchctl disable "gui/$(id -u)/$label" 2>/dev/null || true
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     echo "Station was stopped by user ($data/stopped); stopped newly started service."
     exit 0
@@ -2264,6 +2278,10 @@ else
       rollback_restart "failed to write systemd unit"
     fi
     service_written=yes
+    if auto_heal_user_stopped; then
+      echo "Station was stopped by user ($data/stopped); skipping restart."
+      exit 0
+    fi
     if ! { systemctl --user daemon-reload && systemctl --user enable "$unit" >/dev/null 2>&1 && systemctl --user restart "$unit"; }; then
       rollback_restart "systemctl restart"
     fi
@@ -2274,7 +2292,7 @@ else
       fi
     fi
     if auto_heal_user_stopped; then
-      systemctl --user stop "$unit" 2>/dev/null || true
+      systemctl --user disable --now "$unit" 2>/dev/null || systemctl --user stop "$unit" 2>/dev/null || true
       echo "Station was stopped by user ($data/stopped); stopped newly started service."
       exit 0
     fi
