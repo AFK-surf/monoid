@@ -812,6 +812,8 @@ function planLabel(plan: string): string | null {
       return t("core-views.admin.plan.admin");
     case "beta":
       return t("core-views.admin.plan.beta");
+    case "pro":
+      return t("core-views.admin.plan.pro");
     case "standard":
       return t("core-views.admin.plan.standard");
     case "free":

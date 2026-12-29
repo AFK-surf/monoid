@@ -1,5 +1,6 @@
 import { isAdmin } from "../admin";
 import { nowSeconds } from "../auth";
+import { parseStripeConfig } from "../stripe";
 import type { BillingEnv } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LIST, fail, type AccountCaps } from "./types";
@@ -14,22 +15,41 @@ export type BillingStatus =
   | "unpaid"
   | "paused";
 
-/** Subscription statuses that grant Pro entitlements and block account deletion. */
+/** Subscription statuses that grant Pro entitlements (when plan='pro' in effective env) and block account deletion. */
 export const ACTIVE_BILLING_STATUSES = ["active", "trialing", "past_due"] as const;
 const ACTIVE_SQL = "'active', 'trialing', 'past_due'";
+const TERMINAL_BILLING_STATUSES = new Set(["canceled", "incomplete_expired"]);
 const EVENT_RETENTION_SEC = 30 * 24 * 60 * 60;
 
 export interface BillingSubscriptionView {
   env: BillingEnv;
   subscription_id: string;
-  plan: "pro";
-  interval: "month" | "year";
+  plan: "pro" | "unknown";
+  interval: "month" | "year" | "unknown";
   status: string;
   current_period_end: number | null;
   cancel_at: number | null;
   cancel_at_period_end: boolean;
   ended_at: number | null;
   updated_at: number;
+}
+
+export interface PendingCheckoutView {
+  sub: string;
+  env: BillingEnv;
+  interval: "month" | "year";
+  session_id: string;
+  url: string;
+  created_at: number;
+  expires_at: number;
+}
+
+export interface BillingDeleteContext {
+  sub: string;
+  userEnv: BillingEnv | null;
+  effectiveEnv: BillingEnv;
+  customers: Array<{ env: BillingEnv; customerId: string }>;
+  pending: Array<{ env: BillingEnv; sessionId: string; interval: "month" | "year"; expiresAt: number }>;
 }
 
 export interface StripeSyncInput {
@@ -63,6 +83,11 @@ export function isActiveBillingStatus(status: string): boolean {
   return (ACTIVE_BILLING_STATUSES as readonly string[]).includes(status);
 }
 
+/** Configured default Stripe environment, falling back to `"live"` when `STRIPE_CONFIG` is unset. */
+export function defaultBillingEnv(env: Pick<import("../env").Env, "STRIPE_CONFIG">): BillingEnv {
+  return parseStripeConfig(env)?.default_env ?? "live";
+}
+
 /** Directory storage and entitlement logic for Stripe billing. */
 export class DirectoryBilling {
   #db: DirectoryDb;
@@ -73,33 +98,84 @@ export class DirectoryBilling {
     this.#host = host;
   }
 
-  /** Whether `sub` has an active subscription (in `env`, or across any env when omitted). */
+  /** Effective billing environment for `sub` (`users.billing_env ?? default_env`). */
+  effectiveEnv(sub: string): BillingEnv {
+    return this.userBillingEnv(sub) ?? defaultBillingEnv(this.#db.env);
+  }
+
+  /**
+   * Whether `sub` holds an active **Pro** entitlement in `env` (defaults to the user's effective env).
+   * Strict env isolation: a `test` subscription never grants Pro once the user switches back to `live`.
+   */
   hasActiveSubscription(sub: string, env?: BillingEnv): boolean {
+    const target = env ?? this.effectiveEnv(sub);
+    return Boolean(
+      this.#db.one(
+        `SELECT 1 AS x FROM billing_subscriptions
+         WHERE sub = ? AND env = ? AND plan = 'pro' AND status IN (${ACTIVE_SQL})
+         LIMIT 1`,
+        sub,
+        target,
+      ),
+    );
+  }
+
+  /**
+   * Whether `sub` has an active billing commitment that must block account deletion or duplicate checkout.
+   * Includes `plan = 'unknown'` so active charges never become orphaned.
+   * When `env` is omitted, checks `(bs.env = 'live' OR bs.env = effectiveEnv)`.
+   */
+  hasBlockingSubscription(sub: string, env?: BillingEnv): boolean {
     if (env) {
       return Boolean(
         this.#db.one(
-          `SELECT 1 AS x FROM billing_subscriptions WHERE sub = ? AND env = ? AND status IN (${ACTIVE_SQL}) LIMIT 1`,
+          `SELECT 1 AS x FROM billing_subscriptions
+           WHERE sub = ? AND env = ? AND status IN (${ACTIVE_SQL})
+           LIMIT 1`,
           sub,
           env,
         ),
       );
     }
+    const target = this.effectiveEnv(sub);
     return Boolean(
       this.#db.one(
-        `SELECT 1 AS x FROM billing_subscriptions WHERE sub = ? AND status IN (${ACTIVE_SQL}) LIMIT 1`,
+        `SELECT 1 AS x FROM billing_subscriptions
+         WHERE sub = ? AND (env = 'live' OR env = ?) AND status IN (${ACTIVE_SQL})
+         LIMIT 1`,
         sub,
+        target,
       ),
     );
   }
 
-  /** Batch-returns subs (of `subs`, or all when null) holding an active subscription. Single query (no N+1). */
+  /**
+   * Batch-returns subs (of `subs`, or all when null) holding an active Pro subscription
+   * in their own effective env (`COALESCE(users.billing_env, default_env)`). Single query (no N+1).
+   */
   activeSubscriptionSubs(subs: readonly string[] | null = null): Set<string> {
     if (subs !== null && subs.length === 0) return new Set();
+    const defEnv = defaultBillingEnv(this.#db.env);
     const rows =
       subs === null
-        ? this.#db.rows(`SELECT DISTINCT sub FROM billing_subscriptions WHERE status IN (${ACTIVE_SQL})`)
+        ? this.#db.rows(
+            `SELECT DISTINCT bs.sub
+             FROM billing_subscriptions bs
+             JOIN users u ON u.sub = bs.sub
+             WHERE bs.plan = 'pro'
+               AND bs.status IN (${ACTIVE_SQL})
+               AND bs.env = COALESCE(u.billing_env, ?)`,
+            defEnv,
+          )
         : this.#db.rows(
-            `SELECT DISTINCT sub FROM billing_subscriptions WHERE status IN (${ACTIVE_SQL}) AND sub IN (SELECT value FROM json_each(?))`,
+            `SELECT DISTINCT bs.sub
+             FROM billing_subscriptions bs
+             JOIN users u ON u.sub = bs.sub
+             WHERE bs.plan = 'pro'
+               AND bs.status IN (${ACTIVE_SQL})
+               AND bs.env = COALESCE(u.billing_env, ?)
+               AND bs.sub IN (SELECT value FROM json_each(?))`,
+            defEnv,
             JSON.stringify(subs),
           );
     return new Set(rows.map((r) => r.sub as string));
@@ -150,6 +226,113 @@ export class DirectoryBilling {
     });
   }
 
+  /** Non-expired pending checkout session for `(sub, env)`, or `null`. */
+  pendingCheckout(sub: string, env: BillingEnv): PendingCheckoutView | null {
+    const now = nowSeconds();
+    const row = this.#db.one(
+      `SELECT sub, env, interval, session_id, url, created_at, expires_at
+       FROM billing_pending_checkouts
+       WHERE sub = ? AND env = ? AND expires_at > ?`,
+      sub,
+      env,
+      now,
+    );
+    if (!row) return null;
+    return {
+      sub: row.sub as string,
+      env: row.env as BillingEnv,
+      interval: row.interval === "year" ? "year" : "month",
+      session_id: row.session_id as string,
+      url: row.url as string,
+      created_at: row.created_at as number,
+      expires_at: row.expires_at as number,
+    };
+  }
+
+  /** Records or replaces the active pending checkout session for `(sub, env)`. */
+  setPendingCheckout(
+    sub: string,
+    env: BillingEnv,
+    pending: { interval: "month" | "year"; sessionId: string; url: string; expiresAt: number },
+  ): void {
+    const now = nowSeconds();
+    this.#db.run(
+      `INSERT INTO billing_pending_checkouts (sub, env, interval, session_id, url, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (sub, env) DO UPDATE SET
+         interval = excluded.interval,
+         session_id = excluded.session_id,
+         url = excluded.url,
+         created_at = excluded.created_at,
+         expires_at = excluded.expires_at`,
+      sub,
+      env,
+      pending.interval,
+      pending.sessionId,
+      pending.url,
+      now,
+      pending.expiresAt,
+    );
+  }
+
+  /** Clears a pending checkout for `(sub, env)` (optionally matching `sessionId`). */
+  clearPendingCheckout(sub: string, env: BillingEnv, sessionId?: string): void {
+    if (sessionId) {
+      this.#db.run(
+        "DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ? AND session_id = ?",
+        sub,
+        env,
+        sessionId,
+      );
+      return;
+    }
+    this.#db.run("DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ?", sub, env);
+  }
+
+  /** Customers and non-expired pending checkouts relevant to deletion protection (`live` + effective env). */
+  deleteContext(sub: string): BillingDeleteContext {
+    const userEnv = this.userBillingEnv(sub);
+    const eff = userEnv ?? defaultBillingEnv(this.#db.env);
+    const envs: BillingEnv[] = eff === "live" ? ["live"] : ["live", eff];
+    const envJson = JSON.stringify(envs);
+    const now = nowSeconds();
+    const customers = this.#db
+      .rows(
+        `SELECT env, customer_id FROM billing_customers
+         WHERE sub = ? AND env IN (SELECT value FROM json_each(?))`,
+        sub,
+        envJson,
+      )
+      .map((r) => ({ env: r.env as BillingEnv, customerId: r.customer_id as string }));
+    const pending = this.#db
+      .rows(
+        `SELECT env, session_id, interval, expires_at FROM billing_pending_checkouts
+         WHERE sub = ? AND expires_at > ? AND env IN (SELECT value FROM json_each(?))`,
+        sub,
+        now,
+        envJson,
+      )
+      .map((r) => ({
+        env: r.env as BillingEnv,
+        sessionId: r.session_id as string,
+        interval: (r.interval === "year" ? "year" : "month") as "month" | "year",
+        expiresAt: r.expires_at as number,
+      }));
+    return { sub, userEnv, effectiveEnv: eff, customers, pending };
+  }
+
+  /** Resolves all matching `users.sub` rows for an AFK ID deletion check and returns their billing contexts. */
+  afkDeleteTargets(externalOrDirectSub: string): BillingDeleteContext[] {
+    const rows = this.#db.rows(
+      `SELECT sub FROM users WHERE sub = ?
+       UNION
+       SELECT user_sub AS sub FROM federated_identities WHERE external_sub = ?`,
+      externalOrDirectSub,
+      externalOrDirectSub,
+    );
+    return rows.map((r) => this.deleteContext(r.sub as string));
+  }
+
   /** Subscription, customer presence, and effective caps for `GET /v1/billing/status`. */
   statusData(sub: string, email: string, env: BillingEnv | null): {
     caps: AccountCaps;
@@ -161,36 +344,24 @@ export class DirectoryBilling {
     const admin = isAdmin(this.#db.env, email, sub);
     const caps = this.#host.accountCaps(sub, admin);
     const userEnv = this.userBillingEnv(sub);
+    const target = env ?? userEnv ?? defaultBillingEnv(this.#db.env);
     const hasCustomer = env ? this.customer(sub, env) !== null : false;
-    const activeInEnv = env ? this.hasActiveSubscription(sub, env) : false;
-    let row: Record<string, SqlStorageValue> | undefined;
-    if (env) {
-      row =
-        this.#db.one(
-          `SELECT env, subscription_id, plan, interval, status, current_period_end, cancel_at, cancel_at_period_end, ended_at, updated_at
-           FROM billing_subscriptions
-           WHERE sub = ? AND env = ?
-           ORDER BY (CASE WHEN status IN (${ACTIVE_SQL}) THEN 0 ELSE 1 END), updated_at DESC
-           LIMIT 1`,
-          sub,
-          env,
-        );
-    } else {
-      row = this.#db.one(
-        `SELECT env, subscription_id, plan, interval, status, current_period_end, cancel_at, cancel_at_period_end, ended_at, updated_at
-         FROM billing_subscriptions
-         WHERE sub = ? AND status IN (${ACTIVE_SQL})
-         ORDER BY updated_at DESC
-         LIMIT 1`,
-        sub,
-      );
-    }
+    const activeInEnv = env ? this.hasBlockingSubscription(sub, env) : false;
+    const row = this.#db.one(
+      `SELECT env, subscription_id, plan, interval, status, current_period_end, cancel_at, cancel_at_period_end, ended_at, updated_at
+       FROM billing_subscriptions
+       WHERE sub = ? AND env = ?
+       ORDER BY (CASE WHEN status IN (${ACTIVE_SQL}) THEN 0 ELSE 1 END), updated_at DESC
+       LIMIT 1`,
+      sub,
+      target,
+    );
     const subscription: BillingSubscriptionView | null = row
       ? {
           env: row.env as BillingEnv,
           subscription_id: row.subscription_id as string,
-          plan: "pro",
-          interval: row.interval === "year" ? "year" : "month",
+          plan: row.plan === "pro" ? "pro" : "unknown",
+          interval: row.interval === "year" ? "year" : row.interval === "month" ? "month" : "unknown",
           status: row.status as string,
           current_period_end: typeof row.current_period_end === "number" ? row.current_period_end : null,
           cancel_at: typeof row.cancel_at === "number" ? row.cancel_at : null,
@@ -203,8 +374,9 @@ export class DirectoryBilling {
   }
 
   /**
-   * Atomically records webhook event idempotency, resolves owning `sub` (fail-closed),
-   * upserts authoritative Stripe subscription state, prunes events older than 30 days,
+   * Atomically records webhook event idempotency (when applied or permanently ignored), resolves owning `sub`
+   * (fail-closed), prevents terminal state regressions, stores unknown prices as `plan = 'unknown'`
+   * (revoking Pro while preserving real active billing status), prunes events older than 30 days,
    * and notifies the user's connected devices (`LIST`).
    */
   applyStripeSync(input: StripeSyncInput): StripeSyncResult {
@@ -260,46 +432,53 @@ export class DirectoryBilling {
       }
 
       if (!sub) {
-        recordEvent();
+        // Do not burn event_id so redelivery can succeed after customer mapping is repaired.
+        console.warn("stripe: customer_unmapped", { env: input.env, eventId: input.eventId, subscriptionId: input.subscriptionId });
         return { ok: true, ignored: true, reason: "customer_unmapped" };
       }
 
       const existing = this.#db.one(
-        "SELECT sub, plan, interval, ended_at FROM billing_subscriptions WHERE env = ? AND subscription_id = ?",
+        "SELECT sub, plan, interval, status, ended_at FROM billing_subscriptions WHERE env = ? AND subscription_id = ?",
         input.env,
         input.subscriptionId,
       );
       if (existing && existing.sub !== sub) {
-        recordEvent();
+        // Do not burn event_id so redelivery can succeed after ownership conflict is resolved.
+        console.warn("stripe: subscription_owner_mismatch", { env: input.env, eventId: input.eventId, subscriptionId: input.subscriptionId });
         return { ok: true, ignored: true, reason: "subscription_owner_mismatch" };
       }
 
+      // Stripe terminal states (canceled, incomplete_expired) are irreversible; ignore stale non-terminal overwrites.
+      if (
+        existing &&
+        TERMINAL_BILLING_STATUSES.has(String(existing.status)) &&
+        !TERMINAL_BILLING_STATUSES.has(input.status)
+      ) {
+        recordEvent();
+        return { ok: true, ignored: true, reason: "terminal_state" };
+      }
+
       const isActive = isActiveBillingStatus(input.status);
-      if (input.plan === null || input.interval === null) {
-        // Unknown price: fail-closed (never grant Pro). If an existing subscription ended, still mark its terminal state.
-        if (existing && !isActive) {
-          const endedAt = input.endedAt ?? (typeof existing.ended_at === "number" ? existing.ended_at : now);
-          this.#db.run(
-            `UPDATE billing_subscriptions
-             SET status = ?, current_period_end = ?, cancel_at = ?, cancel_at_period_end = ?, ended_at = ?, updated_at = ?
-             WHERE env = ? AND subscription_id = ?`,
-            input.status,
-            input.currentPeriodEnd,
-            input.cancelAt,
-            input.cancelAtPeriodEnd ? 1 : 0,
-            endedAt,
-            now,
-            input.env,
-            input.subscriptionId,
-          );
-          recordEvent();
-          return { ok: true, sub };
-        }
+      const isKnownPrice = input.plan !== null && input.interval !== null;
+      if (!isKnownPrice && !existing && !isActive) {
         recordEvent();
         return { ok: true, ignored: true, reason: "unknown_price" };
       }
 
-      const endedAt = input.endedAt ?? (isActive ? null : now);
+      const storedPlan = isKnownPrice ? input.plan! : "unknown";
+      const storedInterval = isKnownPrice
+        ? input.interval!
+        : existing && (existing.interval === "month" || existing.interval === "year")
+          ? existing.interval
+          : "unknown";
+      const endedAt =
+        input.endedAt ??
+        (isActive
+          ? null
+          : existing && typeof existing.ended_at === "number"
+            ? existing.ended_at
+            : now);
+
       this.#db.run(
         `INSERT INTO billing_subscriptions
           (env, subscription_id, sub, customer_id, plan, interval, status, current_period_end, cancel_at, cancel_at_period_end, ended_at, updated_at)
@@ -318,8 +497,8 @@ export class DirectoryBilling {
         input.subscriptionId,
         sub,
         input.customerId,
-        input.plan,
-        input.interval,
+        storedPlan,
+        storedInterval,
         input.status,
         input.currentPeriodEnd,
         input.cancelAt,
@@ -327,6 +506,9 @@ export class DirectoryBilling {
         endedAt,
         now,
       );
+      if (isActive) {
+        this.#db.run("DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ?", sub, input.env);
+      }
       recordEvent();
       return { ok: true, sub };
     });
@@ -340,24 +522,32 @@ export class DirectoryBilling {
 
   /** Removes a user's billing rows inside the `deleteAccount` transaction (only after active check passes). */
   deleteUserBillingTx(sub: string): void {
+    this.#db.run("DELETE FROM billing_pending_checkouts WHERE sub = ?", sub);
     this.#db.run("DELETE FROM billing_subscriptions WHERE sub = ?", sub);
     this.#db.run("DELETE FROM billing_customers WHERE sub = ?", sub);
   }
 
   /**
    * AFK ID pre-delete hook (`POST /v1/internal/afk/can-delete`):
-   * resolves both direct `users.sub` and `federated_identities.external_sub`.
+   * blocks deletion for any active/trialing/past_due subscription in `live` or the user's effective env
+   * (regardless of `plan`, covering both `pro` and `unknown`).
+   * Resolves both direct `users.sub` and `federated_identities.external_sub`.
    */
   afkCanDelete(externalOrDirectSub: string): boolean {
+    const defEnv = defaultBillingEnv(this.#db.env);
     const row = this.#db.one(
-      `SELECT 1 AS x FROM billing_subscriptions
-       WHERE status IN (${ACTIVE_SQL})
-         AND sub IN (
+      `SELECT 1 AS x
+       FROM billing_subscriptions bs
+       JOIN users u ON u.sub = bs.sub
+       WHERE bs.status IN (${ACTIVE_SQL})
+         AND (bs.env = 'live' OR bs.env = COALESCE(u.billing_env, ?))
+         AND u.sub IN (
            SELECT sub FROM users WHERE sub = ?
            UNION
            SELECT user_sub AS sub FROM federated_identities WHERE external_sub = ?
          )
        LIMIT 1`,
+      defEnv,
       externalOrDirectSub,
       externalOrDirectSub,
     );

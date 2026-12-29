@@ -1067,12 +1067,25 @@ type StripeMockSub = {
   metadata: Record<string, string>;
 };
 
+type StripeMockSession = {
+  id: string;
+  url: string;
+  customer: string;
+  subscription: string | null;
+  client_reference_id: string | null;
+  price_id: string;
+  success_url: string;
+  cancel_url: string;
+  status: "open" | "complete" | "expired";
+  expires_at: number;
+};
+
 type StripeEnvStore = {
   secret_key: string;
   webhook_secret: string;
   prices: { pro_monthly: string; pro_yearly: string };
   customers: Map<string, { id: string; email: string; name: string; metadata: Record<string, string> }>;
-  sessions: Map<string, { id: string; url: string; customer: string; subscription: string | null; client_reference_id: string | null; price_id: string; success_url: string; cancel_url: string }>;
+  sessions: Map<string, StripeMockSession>;
   subscriptions: Map<string, StripeMockSub>;
   nextSeq: number;
 };
@@ -1083,6 +1096,7 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test"; envs?: ("live" |
   const stores = new Map<"live" | "test", StripeEnvStore>();
   const configEnvs: Record<string, unknown> = {};
   const requests: { env: "live" | "test"; method: string; path: string; stripeVersion: string | null }[] = [];
+  let failAll = false;
 
   for (const env of enabledEnvs) {
     const store: StripeEnvStore = {
@@ -1122,14 +1136,24 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test"; envs?: ("live" |
     },
   });
 
-  const signWebhook = async (env: "live" | "test", payload: string, timestampSec = now()) => {
+  const signWebhook = async (
+    env: "live" | "test",
+    payload: string | Uint8Array,
+    timestampSec = now(),
+    extraV1: string[] = [],
+  ) => {
     const store = stores.get(env);
     if (!store) throw new Error(`stripe mock env not enabled: ${env}`);
     const enc = new TextEncoder();
+    const prefix = enc.encode(`${timestampSec}.`);
+    const bodyBytes = typeof payload === "string" ? enc.encode(payload) : payload;
+    const message = new Uint8Array(prefix.byteLength + bodyBytes.byteLength);
+    message.set(prefix, 0);
+    message.set(bodyBytes, prefix.byteLength);
     const key = await crypto.subtle.importKey("raw", enc.encode(store.webhook_secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(`${timestampSec}.${payload}`)));
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, message));
     const hex = [...sig].map((b) => b.toString(16).padStart(2, "0")).join("");
-    return `t=${timestampSec},v1=${hex}`;
+    return [`t=${timestampSec}`, ...extraV1.map((s) => `v1=${s}`), `v1=${hex}`].join(",");
   };
 
   const handle = async (request: Request): Promise<Response> => {
@@ -1139,6 +1163,7 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test"; envs?: ("live" |
     const [env, store] = match;
     const url = new URL(request.url);
     requests.push({ env, method: request.method, path: url.pathname, stripeVersion: request.headers.get("stripe-version") });
+    if (failAll) return MFResponse.json({ error: { message: "stripe_down" } }, { status: 500 }) as unknown as Response;
 
     if (request.method === "POST" && url.pathname === "/v1/customers") {
       const form = new URLSearchParams(await request.text());
@@ -1152,7 +1177,7 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test"; envs?: ("live" |
       const id = `cs_${env}_${store.nextSeq++}`;
       const customer = form.get("customer") ?? "";
       const price_id = form.get("line_items[0][price]") ?? "";
-      const session = {
+      const session: StripeMockSession = {
         id,
         url: `https://checkout.stripe.example/pay/${id}`,
         customer,
@@ -1161,9 +1186,29 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test"; envs?: ("live" |
         price_id,
         success_url: form.get("success_url") ?? "",
         cancel_url: form.get("cancel_url") ?? "",
+        status: "open",
+        expires_at: now() + 86400,
       };
       store.sessions.set(id, session);
-      return MFResponse.json({ id: session.id, url: session.url, customer: session.customer, subscription: session.subscription, client_reference_id: session.client_reference_id }) as unknown as Response;
+      return MFResponse.json({
+        id: session.id,
+        url: session.url,
+        customer: session.customer,
+        subscription: session.subscription,
+        client_reference_id: session.client_reference_id,
+        status: session.status,
+        expires_at: session.expires_at,
+      }) as unknown as Response;
+    }
+    const csExpireMatch = /^\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(url.pathname);
+    if (request.method === "POST" && csExpireMatch) {
+      const session = store.sessions.get(decodeURIComponent(csExpireMatch[1]!));
+      if (!session) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      if (session.status !== "open") {
+        return MFResponse.json({ error: { message: `cannot expire session in status ${session.status}` } }, { status: 400 }) as unknown as Response;
+      }
+      session.status = "expired";
+      return MFResponse.json(session) as unknown as Response;
     }
     const csMatch = /^\/v1\/checkout\/sessions\/([^/]+)$/.exec(url.pathname);
     if (request.method === "GET" && csMatch) {
@@ -1178,8 +1223,17 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test"; envs?: ("live" |
     }
     if (request.method === "GET" && url.pathname === "/v1/subscriptions") {
       const customer = url.searchParams.get("customer") ?? "";
-      const data = [...store.subscriptions.values()].filter((s) => s.customer === customer).map(subToJson);
-      return MFResponse.json({ object: "list", data }) as unknown as Response;
+      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? "20") || 20));
+      const startingAfter = url.searchParams.get("starting_after");
+      const all = [...store.subscriptions.values()].filter((s) => s.customer === customer);
+      let startIdx = 0;
+      if (startingAfter) {
+        const idx = all.findIndex((s) => s.id === startingAfter);
+        if (idx >= 0) startIdx = idx + 1;
+      }
+      const slice = all.slice(startIdx, startIdx + limit);
+      const has_more = startIdx + limit < all.length;
+      return MFResponse.json({ object: "list", data: slice.map(subToJson), has_more }) as unknown as Response;
     }
     const subMatch = /^\/v1\/subscriptions\/([^/]+)$/.exec(url.pathname);
     if (request.method === "GET" && subMatch) {
@@ -1213,10 +1267,14 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test"; envs?: ("live" |
       };
       store.subscriptions.set(id, sub);
       session.subscription = id;
+      session.status = "complete";
       return sub;
     },
     setSubscription(env: "live" | "test", sub: StripeMockSub) {
       stores.get(env)!.subscriptions.set(sub.id, sub);
+    },
+    setFail(next: boolean) {
+      failAll = next;
     },
   };
 }

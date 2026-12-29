@@ -350,6 +350,7 @@ export interface DirectoryHost {
   standard(sub: string): boolean;
   accountCaps(sub: string, admin: boolean): AccountCaps;
   hasActiveSubscription(sub: string): boolean;
+  hasBlockingSubscription(sub: string): boolean;
   activeSubscriptionSubs(subs?: readonly string[] | null): Set<string>;
   deleteUserBillingTx(sub: string): void;
   activateReferral(invitee: string, station: string): string[];

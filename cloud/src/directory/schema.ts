@@ -89,6 +89,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE TABLE IF NOT EXISTS billing_customers (sub TEXT NOT NULL, env TEXT NOT NULL, customer_id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (sub, env), UNIQUE (env, customer_id));
       CREATE TABLE IF NOT EXISTS billing_subscriptions (env TEXT NOT NULL, subscription_id TEXT NOT NULL, sub TEXT NOT NULL, customer_id TEXT NOT NULL, plan TEXT NOT NULL, interval TEXT NOT NULL, status TEXT NOT NULL, current_period_end INTEGER, cancel_at INTEGER, cancel_at_period_end INTEGER NOT NULL DEFAULT 0, ended_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (env, subscription_id));
       CREATE INDEX IF NOT EXISTS billing_subscriptions_by_sub ON billing_subscriptions (sub, status);
+      CREATE TABLE IF NOT EXISTS billing_pending_checkouts (sub TEXT NOT NULL, env TEXT NOT NULL, interval TEXT NOT NULL, session_id TEXT NOT NULL, url TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (sub, env));
       CREATE TABLE IF NOT EXISTS billing_stripe_events (env TEXT NOT NULL, event_id TEXT NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY (env, event_id));
       CREATE INDEX IF NOT EXISTS billing_stripe_events_by_received ON billing_stripe_events (received_at);
     `);

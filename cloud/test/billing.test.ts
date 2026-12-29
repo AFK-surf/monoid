@@ -18,8 +18,9 @@ async function createWorkspace(who: As, name: string) {
   return ((await res.json()) as { id: string }).id;
 }
 
-async function enrollStation(h: Harness, who: As, workspace: string) {
-  const issued = await who("POST", `/v1/workspaces/${workspace}/enrollments`, { name: "box" });
+async function enrollStation(h: Harness, who: As, workspace: string, rig = false) {
+  const path = rig ? `/v1/workspaces/${workspace}/rigs/enrollments` : `/v1/workspaces/${workspace}/enrollments`;
+  const issued = await who("POST", path, { name: rig ? "rig" : "box" });
   if (!issued.ok) return errOf(issued);
   const token = ((await issued.json()) as { token: string }).token;
   const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
@@ -34,7 +35,7 @@ async function enrollStation(h: Harness, who: As, workspace: string) {
   const res = await h.fetch("/v1/stations/enroll", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ token, station, signature, version: "0.5.0" }),
+    body: JSON.stringify({ token, station, signature, version: "0.5.0", ...(rig ? { rig: true } : {}) }),
   });
   return res.ok ? res.status : errOf(res);
 }
@@ -241,7 +242,7 @@ test("out-of-order webhook uses authoritative API state, deduplicates events, re
     });
     assert.deepEqual(await dup.json(), { ok: true, duplicate: true });
 
-    // Unknown price fails closed.
+    // Unknown price revokes Pro (effective plan free) while retaining active billing status to block deletion.
     const carolTokens = await h.login("carol");
     const carol = h.as(carolTokens);
     const carolCheckout = (await (await carol("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
@@ -251,8 +252,12 @@ test("out-of-order webhook uses authoritative API state, deduplicates events, re
       type: "checkout.session.completed",
       data: { object: { id: carolCheckout.session_id, subscription: unknownSub.id } },
     });
-    assert.deepEqual(await unkRes.json(), { ok: true, ignored: true, reason: "unknown_price" });
-    assert.equal(((await (await carol("GET", "/v1/billing/status")).json()) as any).plan, "free");
+    assert.deepEqual(await unkRes.json(), { ok: true, sub: carolTokens.subject });
+    const carolStatus = (await (await carol("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(carolStatus.plan, "free");
+    assert.equal(carolStatus.subscription.plan, "unknown");
+    assert.equal(carolStatus.subscription.status, "active");
+    assert.deepEqual(await errOf(await carol("DELETE", "/v1/me")), [409, "active_subscription"]);
   } finally {
     await h.close();
   }
@@ -414,11 +419,23 @@ test("dual-env isolation and admin billing-env scope enforcement", async () => {
     assert.equal(h.stripe!.stores.get("live")!.customers.size, 0);
     assert.equal(h.stripe!.stores.get("test")!.customers.size, 1);
 
-    // Clear override back to default live env.
+    // Clear override back to default live env: test subscription no longer grants Pro or blocks deletion.
     assert.equal((await admin("POST", `/v1/admin/users/${bobTokens.subject}/billing-env`, { env: null })).status, 200);
     const liveStatus = (await (await bob("GET", "/v1/billing/status")).json()) as any;
     assert.equal(liveStatus.test_mode, false);
     assert.equal(liveStatus.can_manage, false);
+    assert.equal(liveStatus.plan, "free");
+    assert.deepEqual(await (await bob("DELETE", "/v1/me")).json(), { deleted: true });
+
+    // Real live subscription still blocks deletion even if admin switches user to test env.
+    const daveTokens = await h.login("dave");
+    const dave = h.as(daveTokens);
+    const daveCheckout = (await (await dave("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    h.stripe!.completeCheckout("live", daveCheckout.session_id);
+    await dave("POST", "/v1/billing/sync", { session_id: daveCheckout.session_id });
+    assert.equal((await admin("POST", `/v1/admin/users/${daveTokens.subject}/billing-env`, { env: "test" })).status, 200);
+    assert.equal(((await (await dave("GET", "/v1/billing/status")).json()) as any).plan, "free");
+    assert.deepEqual(await errOf(await dave("DELETE", "/v1/me")), [409, "active_subscription"]);
   } finally {
     await h.close();
   }
@@ -439,6 +456,240 @@ test("rejects open redirects, invalid plans, portal without customer, and duplic
     await bob("POST", "/v1/billing/sync", { session_id: checkout.session_id });
 
     assert.deepEqual(await errOf(await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "year" })), [409, "already_subscribed"]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("pending checkout reuses same interval, expires old on interval switch, and blocks delete races", async () => {
+  const token = "afk-delete-race-token-1234567890";
+  const h = await harness({ stripe: true, afkCanDeleteToken: token });
+  try {
+    const canDelete = (sub: string) =>
+      h.fetch("/v1/internal/afk/can-delete", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sub }),
+      });
+
+    const bobTokens = await h.login("bob");
+    const bob = h.as(bobTokens);
+    const first = (await (await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const second = (await (await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    assert.equal(second.session_id, first.session_id, "same interval reuses open checkout session");
+    assert.equal(h.stripe!.stores.get("live")!.sessions.size, 1);
+
+    // Switching interval expires the old open session and creates a new one.
+    const switched = (await (await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "year" })).json()) as any;
+    assert.notEqual(switched.session_id, first.session_id);
+    assert.equal(h.stripe!.stores.get("live")!.sessions.get(first.session_id)!.status, "expired");
+    assert.equal(h.stripe!.stores.get("live")!.sessions.get(switched.session_id)!.status, "open");
+
+    // While checkout is still open, afk/can-delete fails closed.
+    assert.deepEqual(await (await canDelete(bobTokens.subject)).json(), {
+      allowed: false,
+      billing_portal_url: `${h.origin}/?settings=account`,
+    });
+
+    // If paid in Stripe before webhook arrives, checkout returns 409 and both delete paths block.
+    h.stripe!.completeCheckout("live", switched.session_id);
+    assert.deepEqual(await errOf(await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "year" })), [409, "already_subscribed"]);
+    assert.deepEqual(await errOf(await bob("DELETE", "/v1/me")), [409, "active_subscription"]);
+    assert.deepEqual(await (await canDelete(bobTokens.subject)).json(), {
+      allowed: false,
+      billing_portal_url: `${h.origin}/?settings=account`,
+    });
+
+    // Separate user: open (unpaid) checkout is expired on DELETE /v1/me and account is deleted cleanly.
+    const carolTokens = await h.login("carol");
+    const carol = h.as(carolTokens);
+    const carolCheckout = (await (await carol("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    assert.deepEqual(await (await carol("DELETE", "/v1/me")).json(), { deleted: true });
+    assert.equal(h.stripe!.stores.get("live")!.sessions.get(carolCheckout.session_id)!.status, "expired");
+
+    // Fail-closed when Stripe is unreachable during delete or can-delete check.
+    const daveTokens = await h.login("dave");
+    const dave = h.as(daveTokens);
+    const daveCheckout = (await (await dave("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    h.stripe!.completeCheckout("live", daveCheckout.session_id);
+    h.stripe!.setFail(true);
+    assert.deepEqual(await errOf(await dave("DELETE", "/v1/me")), [502, "stripe_error"]);
+    assert.deepEqual(await (await canDelete(daveTokens.subject)).json(), {
+      allowed: false,
+      billing_portal_url: `${h.origin}/?settings=account`,
+    });
+    h.stripe!.setFail(false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("terminal state anti-regression, unknown price downgrade, multi-v1 signature, raw bytes BOM, and unmapped event retry", async () => {
+  const h = await harness({ stripe: true });
+  try {
+    const bobTokens = await h.login("bob");
+    const bob = h.as(bobTokens);
+    const checkout = (await (await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const sub = h.stripe!.completeCheckout("live", checkout.session_id, { status: "trialing" });
+
+    // Multi-v1 header: one invalid v1 + one valid v1 succeeds, and `trialing` grants pro.
+    const payload = JSON.stringify({ id: "evt_multi_v1", type: "checkout.session.completed", data: { object: { id: checkout.session_id, subscription: sub.id } } });
+    const multiSig = await h.stripe!.signWebhook("live", payload, h.now(), ["aa".repeat(32)]);
+    const multiRes = await sendWebhook(h, "live", JSON.parse(payload), multiSig);
+    assert.equal(multiRes.status, 200);
+    assert.equal(((await (await bob("GET", "/v1/billing/status")).json()) as any).plan, "pro");
+
+    // Raw bytes signature verification preserves UTF-8 BOM bytes for HMAC (ignoreBOM: false strips BOM only after verification).
+    const bomEvent = JSON.stringify({ id: "evt_bom_ok", type: "customer.subscription.updated", data: { object: { id: sub.id } } });
+    const bomPayload = new TextEncoder().encode(`\uFEFF${bomEvent}`);
+    const bomSig = await h.stripe!.signWebhook("live", bomPayload, h.now());
+    const bomRes = await h.fetch("/v1/billing/webhook/live", {
+      method: "POST",
+      headers: { "content-type": "application/json", "stripe-signature": bomSig },
+      body: bomPayload,
+    });
+    assert.equal(bomRes.status, 200);
+    assert.deepEqual(await bomRes.json(), { ok: true, sub: bobTokens.subject });
+
+    // Price changing to unknown immediately revokes Pro while keeping active billing status and blocking deletion.
+    h.stripe!.setSubscription("live", { ...sub, status: "active", price_id: "price_unknown_changed" });
+    await sendWebhook(h, "live", { id: "evt_price_unk", type: "customer.subscription.updated", data: { object: { id: sub.id } } });
+    const downgraded = (await (await bob("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(downgraded.plan, "free");
+    assert.equal(downgraded.subscription.plan, "unknown");
+    assert.equal(downgraded.subscription.status, "active");
+    assert.deepEqual(await errOf(await bob("DELETE", "/v1/me")), [409, "active_subscription"]);
+
+    // Terminal state `canceled` cannot be reverted to `active` by a stale sync.
+    const dir = (await h.object("DIRECTORY", "primary")) as {
+      billingApplyStripeSync(input: Record<string, unknown>): Promise<Record<string, unknown>>;
+    };
+    await dir.billingApplyStripeSync({
+      env: "live",
+      eventId: "evt_term_cancel",
+      subscriptionId: sub.id,
+      customerId: sub.customer,
+      metadataSub: bobTokens.subject,
+      plan: "pro",
+      interval: "month",
+      status: "canceled",
+      currentPeriodEnd: h.now(),
+      cancelAt: null,
+      cancelAtPeriodEnd: false,
+      endedAt: h.now(),
+    });
+    const revert = await dir.billingApplyStripeSync({
+      env: "live",
+      eventId: "evt_term_stale",
+      subscriptionId: sub.id,
+      customerId: sub.customer,
+      metadataSub: bobTokens.subject,
+      plan: "pro",
+      interval: "month",
+      status: "active",
+      currentPeriodEnd: h.now() + 86400,
+      cancelAt: null,
+      cancelAtPeriodEnd: false,
+      endedAt: null,
+    });
+    assert.deepEqual(
+      { ok: revert.ok, ignored: revert.ignored, reason: revert.reason },
+      { ok: true, ignored: true, reason: "terminal_state" },
+    );
+    const finalStatus = (await (await bob("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(finalStatus.plan, "free");
+    assert.equal(finalStatus.subscription.status, "canceled");
+
+    // Unmapped customer does not burn event_id: succeeds on redelivery after mapping exists.
+    const eveTokens = await h.login("eve");
+    const eve = h.as(eveTokens);
+    const orphanCus = "cus_live_orphan_999";
+    const orphanSub = {
+      id: "sub_live_orphan_999",
+      customer: orphanCus,
+      status: "active",
+      price_id: "price_live_pro_month",
+      current_period_end: h.now() + 30 * 86400,
+      cancel_at: null,
+      cancel_at_period_end: false,
+      ended_at: null,
+      metadata: {},
+    };
+    h.stripe!.setSubscription("live", orphanSub);
+    const firstDelivery = await sendWebhook(h, "live", {
+      id: "evt_unmapped_retry",
+      type: "customer.subscription.created",
+      data: { object: { id: orphanSub.id } },
+    });
+    assert.deepEqual(await firstDelivery.json(), { ok: true, ignored: true, reason: "customer_unmapped" });
+    await (dir as any).billingSetCustomer(eveTokens.subject, "live", orphanCus);
+    const retryDelivery = await sendWebhook(h, "live", {
+      id: "evt_unmapped_retry",
+      type: "customer.subscription.created",
+      data: { object: { id: orphanSub.id } },
+    });
+    assert.deepEqual(await retryDelivery.json(), { ok: true, sub: eveTokens.subject });
+    assert.equal(((await (await eve("GET", "/v1/billing/status")).json()) as any).plan, "pro");
+  } finally {
+    await h.close();
+  }
+});
+
+test("rig cap 31st rejected, sync checks client_reference_id, referral rejects pro, and subscription list paginates past 20", async () => {
+  const h = await harness({ stripe: true });
+  try {
+    const bobTokens = await h.login("bob");
+    const bob = h.as(bobTokens);
+    const carolTokens = await h.login("carol");
+    const carol = h.as(carolTokens);
+
+    const checkout = (await (await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const customerId = h.stripe!.stores.get("live")!.sessions.get(checkout.session_id)!.customer;
+
+    // Seed 24 canceled subscriptions before 1 active subscription so pagination must advance past page 1 (limit=20).
+    for (let i = 1; i <= 24; i++) {
+      h.stripe!.setSubscription("live", {
+        id: `sub_hist_${String(i).padStart(2, "0")}`,
+        customer: customerId,
+        status: "canceled",
+        price_id: "price_live_pro_month",
+        current_period_end: h.now() - i * 86400,
+        cancel_at: null,
+        cancel_at_period_end: false,
+        ended_at: h.now() - i * 86400,
+        metadata: { monoid_sub: bobTokens.subject },
+      });
+    }
+    h.stripe!.completeCheckout("live", checkout.session_id);
+    const synced = (await (await bob("POST", "/v1/billing/sync", {})).json()) as any;
+    assert.equal(synced.plan, "pro", "paginated sync finds active subscription past 20 canceled rows");
+
+    // 31st rig rejected with too_many_rigs.
+    const ws = (await createWorkspace(bob, "RigsWs")) as string;
+    const directory = (await h.object("DIRECTORY", "primary")) as { fillRigs(workspace: string, n: number): Promise<void> };
+    await directory.fillRigs(ws, PLANS.pro.rigs - 1);
+    assert.equal(await enrollStation(h, bob, ws, true), 200, "30th rig allowed on pro");
+    assert.deepEqual(await enrollStation(h, bob, ws, true), [429, "too_many_rigs"]);
+
+    // Pro account cannot claim a free referral code.
+    const refCode = ((await (await carol("GET", "/v1/me/referral")).json()) as { code: string }).code;
+    assert.deepEqual(await errOf(await bob("POST", "/v1/me/referral/claim", { code: refCode })), [403, "referral_ineligible"]);
+
+    // /v1/billing/sync rejects mismatched client_reference_id even when customer matches.
+    const badSessId = "cs_live_wrong_ref";
+    h.stripe!.stores.get("live")!.sessions.set(badSessId, {
+      id: badSessId,
+      url: "https://checkout.stripe.example/pay/bad",
+      customer: customerId,
+      subscription: null,
+      client_reference_id: carolTokens.subject,
+      price_id: "price_live_pro_month",
+      success_url: `${h.origin}/?billing=success`,
+      cancel_url: `${h.origin}/?billing=canceled`,
+      status: "complete",
+      expires_at: h.now() + 86400,
+    });
+    assert.deepEqual(await errOf(await bob("POST", "/v1/billing/sync", { session_id: badSessId })), [403, "forbidden"]);
   } finally {
     await h.close();
   }

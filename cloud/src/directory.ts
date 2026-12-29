@@ -29,7 +29,7 @@ import type { Listed, Relays, relays } from "./relays";
 import { CLASSIC_SWITCH_IDS, type AccountEvent, type AdminAuditEntry, type AdminFeedback, type AdminHubConfig, type AdminKeyScope, type AdminKeyView, type AdminLocksInventory, type AdminPending, type AdminUser, type AdminWorkspace, type BillingEnv, type ClassicPrefs, type ClassicSwitchId, type DeviceView, type FeedbackStatus, type HubPublicKeyEntry, type InviteCodeView, type LockHead, type LockRequestView, type MeView, type PendingInvitation, type ProvisionKeyView, type Role, type StationEvent, type WorkspaceFeedback, type WorkspaceSummary, type WorkspaceUiPolicy, type WorkspaceView } from "./types";
 import { DirectoryAdmin, type AdminCreatedWorkspace, type AdminCreateWorkspaceInput } from "./directory/admin";
 import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } from "./directory/admin-pages";
-import { DirectoryBilling, type BillingSubscriptionView, type StripeSyncInput, type StripeSyncResult } from "./directory/billing";
+import { DirectoryBilling, type BillingDeleteContext, type BillingSubscriptionView, type PendingCheckoutView, type StripeSyncInput, type StripeSyncResult } from "./directory/billing";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
 import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
@@ -129,6 +129,7 @@ export class CoreDirectory extends DurableObject<Env> {
       standard: (sub) => this.#workspaces.standard(sub),
       accountCaps: (sub, admin) => this.#workspaces.accountCaps(sub, admin),
       hasActiveSubscription: (sub) => this.#billing.hasActiveSubscription(sub),
+      hasBlockingSubscription: (sub) => this.#billing.hasBlockingSubscription(sub),
       activeSubscriptionSubs: (subs) => this.#billing.activeSubscriptionSubs(subs),
       deleteUserBillingTx: (sub) => this.#billing.deleteUserBillingTx(sub),
       activateReferral: (invitee, station) => this.#referrals.activate(invitee, station),
@@ -849,6 +850,34 @@ export class CoreDirectory extends DurableObject<Env> {
 
   hasActiveSubscription(sub: string, env?: BillingEnv): boolean {
     return this.#billing.hasActiveSubscription(sub, env);
+  }
+
+  hasBlockingSubscription(sub: string, env?: BillingEnv): boolean {
+    return this.#billing.hasBlockingSubscription(sub, env);
+  }
+
+  billingPendingCheckout(sub: string, env: BillingEnv): PendingCheckoutView | null {
+    return this.#billing.pendingCheckout(sub, env);
+  }
+
+  billingSetPendingCheckout(
+    sub: string,
+    env: BillingEnv,
+    pending: { interval: "month" | "year"; sessionId: string; url: string; expiresAt: number },
+  ): void {
+    this.#billing.setPendingCheckout(sub, env, pending);
+  }
+
+  billingClearPendingCheckout(sub: string, env: BillingEnv, sessionId?: string): void {
+    this.#billing.clearPendingCheckout(sub, env, sessionId);
+  }
+
+  billingDeleteContext(sub: string): BillingDeleteContext {
+    return this.#billing.deleteContext(sub);
+  }
+
+  afkDeleteTargets(sub: string): BillingDeleteContext[] {
+    return this.#billing.afkDeleteTargets(sub);
   }
 
   billingUserEnv(sub: string): BillingEnv | null {

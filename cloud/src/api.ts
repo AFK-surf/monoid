@@ -49,6 +49,7 @@ import {
   createCheckoutSession,
   createCustomer,
   createPortalSession,
+  expireCheckoutSession,
   extractSubscriptionId,
   getCheckoutSession,
   getSubscription,
@@ -59,8 +60,11 @@ import {
   validateReturnUrl,
   verifyStripeSignature,
   withCheckoutQuery,
+  type StripeConfig,
   type StripeEnvConfig,
+  type StripeSubscription,
 } from "./stripe";
+import type { BillingDeleteContext } from "./directory/billing";
 import type { BillingEnv } from "./types";
 
 /** Directory errors travel over RPC as their code; this gives each its status. */
@@ -349,12 +353,12 @@ const LOCK_BODY = 256 * 1024;
 const PERSONAL_LOCK_BODY = 2 * 1024 * 1024;
 const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
 
-async function readWebhookBody(request: Request, maxBytes: number): Promise<string | Response> {
+async function readWebhookBody(request: Request, maxBytes: number): Promise<Uint8Array | Response> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(declared) && declared > maxBytes) {
     return reply({ error: "body_too_large" }, 413);
   }
-  if (!request.body) return "";
+  if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -374,21 +378,19 @@ async function readWebhookBody(request: Request, maxBytes: number): Promise<stri
     combined.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(combined);
-  } catch {
-    return reply({ error: "invalid_request" }, 400);
-  }
+  return combined;
 }
 
-async function syncStripeSub(
+type SyncTaskResult = Awaited<ReturnType<Directory["billingApplyStripeSync"]>>;
+const syncQueues = new Map<string, { tail: Promise<unknown> }>();
+
+async function applyStripeSubscriptionObject(
   dir: DurableObjectStub<Directory>,
   envName: BillingEnv,
   envCfg: StripeEnvConfig,
-  subscriptionId: string,
+  sub: StripeSubscription,
   eventId: string | null,
-) {
-  const sub = await getSubscription(envCfg, subscriptionId);
+): Promise<SyncTaskResult> {
   const mapped = priceToPlan(envCfg, sub.price_id);
   return dir.billingApplyStripeSync({
     env: envName,
@@ -404,6 +406,102 @@ async function syncStripeSub(
     cancelAtPeriodEnd: sub.cancel_at_period_end,
     endedAt: sub.ended_at,
   });
+}
+
+function serializeSub<T>(envName: BillingEnv, subscriptionId: string, fn: () => Promise<T>): Promise<T> {
+  const key = `${envName}:${subscriptionId}`;
+  const prev = syncQueues.get(key)?.tail ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  const entry = { tail: run };
+  syncQueues.set(key, entry);
+  const cleanup = () => {
+    if (syncQueues.get(key) === entry) syncQueues.delete(key);
+  };
+  run.then(cleanup, cleanup);
+  return run;
+}
+
+function syncStripeSub(
+  dir: DurableObjectStub<Directory>,
+  envName: BillingEnv,
+  envCfg: StripeEnvConfig,
+  subscriptionId: string,
+  eventId: string | null,
+): Promise<SyncTaskResult> {
+  return serializeSub(envName, subscriptionId, async () => {
+    const sub = await getSubscription(envCfg, subscriptionId);
+    return applyStripeSubscriptionObject(dir, envName, envCfg, sub, eventId);
+  });
+}
+
+async function syncCustomerSubs(
+  dir: DurableObjectStub<Directory>,
+  envName: BillingEnv,
+  envCfg: StripeEnvConfig,
+  customerId: string,
+): Promise<void> {
+  const subs = await listCustomerSubscriptions(envCfg, customerId);
+  for (const item of subs) {
+    const contended = syncQueues.has(`${envName}:${item.id}`);
+    await serializeSub(envName, item.id, async () => {
+      const latest = contended ? await getSubscription(envCfg, item.id) : item;
+      await applyStripeSubscriptionObject(dir, envName, envCfg, latest, null);
+    });
+  }
+}
+
+async function verifyBillingBeforeDelete(
+  dir: DurableObjectStub<Directory>,
+  config: StripeConfig | null,
+  ctx: BillingDeleteContext,
+  mode: "delete" | "check",
+): Promise<{ blocked: boolean }> {
+  if (!config || (ctx.pending.length === 0 && ctx.customers.length === 0)) {
+    return { blocked: false };
+  }
+  for (const pending of ctx.pending) {
+    const envCfg = config.envs[pending.env];
+    if (!envCfg) {
+      if (mode === "delete") throw new StripeApiError(502, "stripe_env_missing");
+      return { blocked: true };
+    }
+    const session = await getCheckoutSession(envCfg, pending.sessionId);
+    if (session.status === "complete") {
+      if (session.subscription) {
+        await syncStripeSub(dir, pending.env, envCfg, session.subscription, null);
+      }
+      await dir.billingClearPendingCheckout(ctx.sub, pending.env, pending.sessionId);
+    } else if (session.status === "expired") {
+      await dir.billingClearPendingCheckout(ctx.sub, pending.env, pending.sessionId);
+    } else if (mode === "delete") {
+      try {
+        await expireCheckoutSession(envCfg, pending.sessionId);
+      } catch (error) {
+        if (!(error instanceof StripeApiError)) throw error;
+        const refreshed = await getCheckoutSession(envCfg, pending.sessionId);
+        if (refreshed.status === "complete") {
+          if (refreshed.subscription) {
+            await syncStripeSub(dir, pending.env, envCfg, refreshed.subscription, null);
+          }
+          await dir.billingClearPendingCheckout(ctx.sub, pending.env, pending.sessionId);
+          continue;
+        }
+        if (refreshed.status !== "expired") throw error;
+      }
+      await dir.billingClearPendingCheckout(ctx.sub, pending.env, pending.sessionId);
+    } else {
+      return { blocked: true };
+    }
+  }
+  for (const customer of ctx.customers) {
+    const envCfg = config.envs[customer.env];
+    if (!envCfg) {
+      if (mode === "delete") throw new StripeApiError(502, "stripe_env_missing");
+      return { blocked: true };
+    }
+    await syncCustomerSubs(dir, customer.env, envCfg, customer.customerId);
+  }
+  return { blocked: false };
 }
 
 async function billingStatusResponse(
@@ -454,7 +552,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (!ok) return reply({ error: "invalid_signature" }, 400);
     let event: { id?: unknown; type?: unknown; data?: { object?: unknown } };
     try {
-      const parsed = JSON.parse(rawBody);
+      const textBody = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(rawBody);
+      const parsed = JSON.parse(textBody);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return reply({ error: "invalid_request" }, 400);
       event = parsed as typeof event;
     } catch {
@@ -487,10 +586,25 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const targetSub = typeof input.sub === "string" ? input.sub.trim() : "";
     if (!targetSub) return reply({ error: "invalid_request" }, 400);
     return directory(async () => {
+      const portalUrl = `${env.PUBLIC_ORIGIN}/?settings=account`;
+      const dir = env.DIRECTORY.getByName("primary");
+      const config = parseStripeConfig(env);
+      if (config) {
+        const targets = await readDirectory(env, (d) => d.afkDeleteTargets(targetSub));
+        for (const ctx of targets) {
+          try {
+            const checked = await verifyBillingBeforeDelete(dir, config, ctx, "check");
+            if (checked.blocked) return { allowed: false, billing_portal_url: portalUrl };
+          } catch (error) {
+            if (error instanceof StripeApiError) return { allowed: false, billing_portal_url: portalUrl };
+            throw error;
+          }
+        }
+      }
       const allowed = await readDirectory(env, (d) => d.afkCanDelete(targetSub));
       return allowed
         ? { allowed: true }
-        : { allowed: false, billing_portal_url: `${env.PUBLIC_ORIGIN}/?settings=account` };
+        : { allowed: false, billing_portal_url: portalUrl };
     });
   }
 
@@ -944,7 +1058,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     return directory(async () => {
       const plan = input.plan;
       const interval = input.interval;
-      if (plan !== "pro" || (interval !== "month" && interval !== "year")) fail(400, "invalid_plan");
+      if (plan !== "pro" || (interval !== "month" && interval !== "year")) return fail(400, "invalid_plan");
       const returnUrl = validateReturnUrl(env, input.return_url);
       if (!returnUrl) return fail(400, "invalid_return_url");
       const config = parseStripeConfig(env);
@@ -952,7 +1066,41 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const userEnv = await readDirectory(env, (d) => d.billingUserEnv(sub));
       const resolved = resolveStripeEnv(config, userEnv);
       if (!resolved) return fail(503, "billing_not_configured");
-      if (await readDirectory(env, (d) => d.hasActiveSubscription(sub, resolved.env))) return fail(409, "already_subscribed");
+      if (await readDirectory(env, (d) => d.hasBlockingSubscription(sub, resolved.env))) return fail(409, "already_subscribed");
+      const pending = await readDirectory(env, (d) => d.billingPendingCheckout(sub, resolved.env));
+      if (pending) {
+        const existingSession = await getCheckoutSession(resolved.cfg, pending.session_id);
+        if (existingSession.status === "complete") {
+          if (existingSession.subscription) {
+            await syncStripeSub(dir, resolved.env, resolved.cfg, existingSession.subscription, null);
+          }
+          await dir.billingClearPendingCheckout(sub, resolved.env, pending.session_id);
+          if (await readDirectory(env, (d) => d.hasBlockingSubscription(sub, resolved.env))) {
+            return fail(409, "already_subscribed");
+          }
+        } else if (existingSession.status === "open") {
+          if (pending.interval === interval) {
+            return { url: existingSession.url ?? pending.url, session_id: existingSession.id };
+          }
+          try {
+            await expireCheckoutSession(resolved.cfg, pending.session_id);
+          } catch (error) {
+            if (!(error instanceof StripeApiError)) throw error;
+            const refreshed = await getCheckoutSession(resolved.cfg, pending.session_id);
+            if (refreshed.status === "complete") {
+              if (refreshed.subscription) {
+                await syncStripeSub(dir, resolved.env, resolved.cfg, refreshed.subscription, null);
+              }
+              await dir.billingClearPendingCheckout(sub, resolved.env, pending.session_id);
+              return fail(409, "already_subscribed");
+            }
+            if (refreshed.status !== "expired") throw error;
+          }
+          await dir.billingClearPendingCheckout(sub, resolved.env, pending.session_id);
+        } else {
+          await dir.billingClearPendingCheckout(sub, resolved.env, pending.session_id);
+        }
+      }
       let customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
       if (!customerId) {
         const info = (await readDirectory(env, (d) => d.billingUserInfo(sub))) ?? { email: claims.email, name: claims.name ?? "" };
@@ -977,6 +1125,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         idempotencyKey,
       });
       if (!session.url) throw new StripeApiError(502, "stripe_missing_checkout_url");
+      const now = nowSeconds();
+      const expiresAt = typeof session.expires_at === "number" && session.expires_at > now ? session.expires_at : now + 86400;
+      await dir.billingSetPendingCheckout(sub, resolved.env, {
+        interval,
+        sessionId: session.id,
+        url: session.url,
+        expiresAt,
+      });
       return { url: session.url, session_id: session.id };
     });
   }
@@ -1007,29 +1163,16 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       if (sessionId) {
         if (!customerId) return fail(404, "no_billing_customer");
         const session = await getCheckoutSession(resolved.cfg, sessionId);
-        if (session.customer !== customerId) fail(403, "forbidden");
+        if (session.customer !== customerId) return fail(403, "forbidden");
+        if (session.client_reference_id && session.client_reference_id !== sub) return fail(403, "forbidden");
         if (session.subscription) {
           await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
         }
-      } else if (customerId) {
-        const subs = await listCustomerSubscriptions(resolved.cfg, customerId);
-        for (const item of subs) {
-          const mapped = priceToPlan(resolved.cfg, item.price_id);
-          await dir.billingApplyStripeSync({
-            env: resolved.env,
-            eventId: null,
-            subscriptionId: item.id,
-            customerId: item.customer,
-            metadataSub: item.metadata_sub,
-            plan: mapped?.plan ?? null,
-            interval: mapped?.interval ?? null,
-            status: item.status,
-            currentPeriodEnd: item.current_period_end,
-            cancelAt: item.cancel_at,
-            cancelAtPeriodEnd: item.cancel_at_period_end,
-            endedAt: item.ended_at,
-          });
+        if (session.status === "complete" || session.status === "expired") {
+          await dir.billingClearPendingCheckout(sub, resolved.env, session.id);
         }
+      } else if (customerId) {
+        await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
       }
       return billingStatusResponse(env, sub, claims.email, resolved);
     });
@@ -1037,6 +1180,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // Deleting the account: the Directory first (it may refuse: 409 sole_owner), then its sessions, and revoke any linked Sign in with Apple tokens.
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
+      const config = parseStripeConfig(env);
+      if (config) {
+        const billingCtx = await readDirectory(env, (d) => d.billingDeleteContext(sub));
+        await verifyBillingBeforeDelete(dir, config, billingCtx, "delete");
+      }
       const { appleTokens } = await dir.deleteAccount(sub);
       await env.ACCOUNTS.getByName(sub).erase();
       // (the workspaces it was alone in went with it, and their L4ES tokens to give back; the minute cron retries)

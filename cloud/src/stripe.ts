@@ -41,6 +41,8 @@ export interface StripeCheckoutSession {
   customer: string | null;
   subscription: string | null;
   client_reference_id: string | null;
+  status: string | null;
+  expires_at: number | null;
 }
 
 export interface StripePortalSession {
@@ -196,9 +198,11 @@ export function withCheckoutQuery(returnUrl: string, params: string): string {
 
 export class StripeApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly httpStatus: number | null;
+  constructor(status: number, message: string, httpStatus: number | null = null) {
     super(message);
     this.status = status;
+    this.httpStatus = httpStatus;
   }
 }
 
@@ -257,7 +261,7 @@ async function stripeRequest(
   }
   const text = await readBoundedText(response, MAX_STRIPE_RESPONSE_BYTES);
   if (!response.ok) {
-    throw new StripeApiError(502, `stripe_http_${response.status}`);
+    throw new StripeApiError(502, `stripe_http_${response.status}`, response.status);
   }
   let parsed: unknown;
   try {
@@ -335,6 +339,20 @@ export async function createCustomer(
   return { id };
 }
 
+function parseCheckoutSession(data: Record<string, unknown>): StripeCheckoutSession {
+  const id = asId(data.id);
+  if (!id) throw new StripeApiError(502, "stripe_invalid_session");
+  return {
+    id,
+    url: typeof data.url === "string" ? data.url : null,
+    customer: asId(data.customer),
+    subscription: asId(data.subscription),
+    client_reference_id: typeof data.client_reference_id === "string" ? data.client_reference_id : null,
+    status: typeof data.status === "string" ? data.status : null,
+    expires_at: asEpoch(data.expires_at),
+  };
+}
+
 export async function createCheckoutSession(
   envCfg: StripeEnvConfig,
   params: {
@@ -357,15 +375,15 @@ export async function createCheckoutSession(
   form.set("success_url", params.successUrl);
   form.set("cancel_url", params.cancelUrl);
   const data = await stripeRequest(envCfg, "POST", "/v1/checkout/sessions", form, params.idempotencyKey);
-  const id = asId(data.id);
-  if (!id) throw new StripeApiError(502, "stripe_invalid_session");
-  return {
-    id,
-    url: typeof data.url === "string" ? data.url : null,
-    customer: asId(data.customer),
-    subscription: asId(data.subscription),
-    client_reference_id: typeof data.client_reference_id === "string" ? data.client_reference_id : null,
-  };
+  return parseCheckoutSession(data);
+}
+
+export async function expireCheckoutSession(
+  envCfg: StripeEnvConfig,
+  sessionId: string,
+): Promise<StripeCheckoutSession> {
+  const data = await stripeRequest(envCfg, "POST", `/v1/checkout/sessions/${encodeURIComponent(sessionId)}/expire`);
+  return parseCheckoutSession(data);
 }
 
 export async function createPortalSession(
@@ -389,24 +407,27 @@ export async function getSubscription(envCfg: StripeEnvConfig, subscriptionId: s
 
 export async function getCheckoutSession(envCfg: StripeEnvConfig, sessionId: string): Promise<StripeCheckoutSession> {
   const data = await stripeRequest(envCfg, "GET", `/v1/checkout/sessions/${encodeURIComponent(sessionId)}`);
-  const id = asId(data.id);
-  if (!id) throw new StripeApiError(502, "stripe_invalid_session");
-  return {
-    id,
-    url: typeof data.url === "string" ? data.url : null,
-    customer: asId(data.customer),
-    subscription: asId(data.subscription),
-    client_reference_id: typeof data.client_reference_id === "string" ? data.client_reference_id : null,
-  };
+  return parseCheckoutSession(data);
 }
 
+const SUBSCRIPTION_LIST_MAX_PAGES = 5;
+
 export async function listCustomerSubscriptions(envCfg: StripeEnvConfig, customerId: string): Promise<StripeSubscription[]> {
-  const query = new URLSearchParams({ customer: customerId, status: "all", limit: "20" });
-  const data = await stripeRequest(envCfg, "GET", `/v1/subscriptions?${query.toString()}`);
-  if (!Array.isArray(data.data)) throw new StripeApiError(502, "stripe_invalid_subscription_list");
-  return data.data
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && !Array.isArray(entry)))
-    .map(parseSubscription);
+  const results: StripeSubscription[] = [];
+  let startingAfter: string | null = null;
+  for (let page = 0; page < SUBSCRIPTION_LIST_MAX_PAGES; page++) {
+    const query = new URLSearchParams({ customer: customerId, status: "all", limit: "20" });
+    if (startingAfter) query.set("starting_after", startingAfter);
+    const data = await stripeRequest(envCfg, "GET", `/v1/subscriptions?${query.toString()}`);
+    if (!Array.isArray(data.data)) throw new StripeApiError(502, "stripe_invalid_subscription_list");
+    const items = data.data
+      .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object" && !Array.isArray(entry)))
+      .map(parseSubscription);
+    results.push(...items);
+    if (data.has_more !== true || items.length === 0) break;
+    startingAfter = items[items.length - 1]!.id;
+  }
+  return results;
 }
 
 /** Extracts the relevant subscription ID from a supported Stripe webhook event. */
@@ -472,7 +493,7 @@ export async function constantTimeSecretEqual(a: string, b: string): Promise<boo
  * checking `±300s` timestamp tolerance against `nowSec` and comparing all `v1` signatures in constant time.
  */
 export async function verifyStripeSignature(
-  rawBody: string,
+  rawBody: Uint8Array | string,
   sigHeader: string | null,
   webhookSecret: string,
   nowSec: number,
@@ -505,9 +526,12 @@ export async function verifyStripeSignature(
     false,
     ["sign"],
   );
-  const signed = new Uint8Array(
-    await crypto.subtle.sign("HMAC", key, encoder.encode(`${timestamp}.${rawBody}`)),
-  );
+  const prefix = encoder.encode(`${timestamp}.`);
+  const bodyBytes = typeof rawBody === "string" ? encoder.encode(rawBody) : rawBody;
+  const message = new Uint8Array(prefix.byteLength + bodyBytes.byteLength);
+  message.set(prefix, 0);
+  message.set(bodyBytes, prefix.byteLength);
+  const signed = new Uint8Array(await crypto.subtle.sign("HMAC", key, message));
   let matched = false;
   for (const candidate of v1Signatures) {
     if (constantTimeEqual(signed, candidate)) matched = true;
