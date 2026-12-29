@@ -218,6 +218,7 @@ static void sf_station_door_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
   if (reply && door[0]) reply(reply_ctx, door, strlen(door));
 }
 // launchctl with these arguments: nil when it did, else what it said last.
+#ifndef SF_STATION_APPLE_TEST
 static NSString *local_launchctl(NSArray<NSString *> *args) {
   NSTask *t = [NSTask new];
   t.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
@@ -234,6 +235,9 @@ static NSString *local_launchctl(NSArray<NSString *> *args) {
   s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   return s.length ? s : [NSString stringWithFormat:@"launchctl %d", t.terminationStatus];
 }
+#else
+static NSString *local_launchctl(NSArray<NSString *> *args);
+#endif
 // The person's login shell's PATH and proxy variables, read once (as still.fail's desktop app reads them: station.ts
 // ofShell): an app opened from the Finder or the Dock has neither, and the station the installer sets up runs with the
 // PATH it is installed from (where the agents are found: nvm's Node, Homebrew's). A shell that does not answer in 5 s
@@ -497,12 +501,27 @@ static NSString *local_uninstall(NSString *data, station_target t) {
   return nil;
 }
 
+// Remember a person's stop (<data>/stopped) so background auto-update self-heal leaves the station stopped until
+// they start, restart, or open it again. Only written when <data> exists as a directory (as `uninstalled`).
+static void local_stopped_write(NSString *data) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  BOOL isDir = NO;
+  if ([fm fileExistsAtPath:data isDirectory:&isDir] && isDir) {
+    [fm createFileAtPath:[data stringByAppendingPathComponent:@"stopped"] contents:[NSData data] attributes:nil];
+  }
+}
+
+static void local_stopped_clear(NSString *data) {
+  [NSFileManager.defaultManager removeItemAtPath:[data stringByAppendingPathComponent:@"stopped"] error:nil];
+}
+
 // The service started (or, `again`, restarted): nil when it did, else why not.
 static NSString *local_service_start(NSString *data, NSString *service, BOOL again) {
   NSString *domain = [NSString stringWithFormat:@"gui/%d", getuid()];
   NSString *service_target = [NSString stringWithFormat:@"%@/%@", domain, service];
-  // started again: no longer taken away, and enabled (stopped here, it was disabled)
+  // started again: no longer taken away or stopped, and enabled (stopped here, it was disabled)
   [NSFileManager.defaultManager removeItemAtPath:[data stringByAppendingPathComponent:@"uninstalled"] error:nil];
+  local_stopped_clear(data);
   local_launchctl(@[ @"enable", service_target ]);
   if (!local_launchctl(again ? @[ @"kickstart", @"-k", service_target ] : @[ @"kickstart", service_target ])) return nil;
   // not loaded (stopped here, or never since login): loaded, which starts it (RunAtLoad)
@@ -522,6 +541,7 @@ static NSString *local_open(NSString *data, NSString *service) {
   const char *dir = data.fileSystemRepresentation;
   NSString *version = nil;
   station_own_watch(dir, local_own_changed);
+  local_stopped_clear(data);
   pid_t up = local_pid(data, &version);
   if (up != 0 && station_own_door_or_end(dir, 5000, up) >= 0) return nil;
   if (service) {
@@ -661,6 +681,7 @@ static void sf_station_act(NSString *a) {
       NSString *service_target = [NSString stringWithFormat:@"%@/%@", domain, service];
       if ([a isEqualToString:@"stop"]) {
         // for good: disabled, launchd starts it at no next login (RunAtLoad) until it is started from here again
+        local_stopped_write(data);
         local_launchctl(@[ @"disable", service_target ]);
         failed = local_launchctl(@[ @"bootout", service_target ]);
         // (not loaded, nothing running: stopped already)
@@ -671,6 +692,7 @@ static void sf_station_act(NSString *a) {
     } else if (pid != 0) {
       // started by hand (`stillfail start`): only stopped from here, it has nothing to start it again
       if ([a isEqualToString:@"stop"]) {
+        local_stopped_write(data);
         if (kill(pid, SIGTERM) != 0) failed = [NSString stringWithUTF8String:strerror(errno)];
       } else {
         failed = @"byHand";

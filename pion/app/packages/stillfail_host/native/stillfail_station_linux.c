@@ -516,6 +516,23 @@ static const char *local_uninstall_sh =
     "rm -rf \"$1/app\" \"$1/app.old\" \"$1/app.failed\" \"$1/app.before-replace\" \"$1/bundled\" \"$1/node\" \"$1/helper\" \"$1/run\" \"$1/stillfail.pid\" || exit 1\n"
     "[ ! -d \"$1\" ] || : > \"$1/uninstalled\"\n";
 
+// Remember a person's stop (<data>/stopped) so background auto-update self-heal leaves the station stopped until
+// they start, restart, or open it again. Only written when <data> exists as a directory (as `uninstalled`).
+static void local_stopped_write(const char *data) {
+  if (!data || !*data || !g_file_test(data, G_FILE_TEST_IS_DIR)) return;
+  char *path = g_build_filename(data, "stopped", NULL);
+  FILE *f = g_fopen(path, "wb");
+  if (f) fclose(f);
+  g_free(path);
+}
+
+static void local_stopped_clear(const char *data) {
+  if (!data || !*data) return;
+  char *path = g_build_filename(data, "stopped", NULL);
+  g_unlink(path);
+  g_free(path);
+}
+
 static void sf_station_act_utf8(const char *arg, size_t arg_len) {
   if (getenv("STILLFAIL_ISOLATED_STATION")) return;
   station_target t = local_target();
@@ -568,6 +585,7 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
     argv[8] = g_strdup(t.id);
     local_begin(a, argv, NULL, data);
   } else if (!strcmp(a, "open")) {
+    local_stopped_clear(data);
     char **argv = NULL;
     if (local_service_of(t.linux_unit)) {
       argv = g_new0(char *, 6);
@@ -578,11 +596,14 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
   } else if (!strcmp(a, "start") || !strcmp(a, "stop") || !strcmp(a, "restart")) {
     if (local_service_of(t.linux_unit)) {
       // for good: stopped, it is disabled (no start at the next login); started, enabled again and no longer said
-      // taken away
+      // taken away or stopped
       if (strcmp(a, "stop")) {
         char *gone = g_build_filename(data, "uninstalled", NULL);
         g_unlink(gone);
         g_free(gone);
+        local_stopped_clear(data);
+      } else {
+        local_stopped_write(data);
       }
       char **argv = g_new0(char *, 7);
       argv[0] = g_strdup("sh"), argv[1] = g_strdup("-c");
@@ -597,6 +618,7 @@ static void sf_station_act_utf8(const char *arg, size_t arg_len) {
       jv_free(&run);
       // started by hand: only stopped from here, it has nothing to start it again
       if (!strcmp(a, "stop") && local_alive(pid)) {
+        local_stopped_write(data);
         char **argv = g_new0(char *, 3);
         argv[0] = g_strdup("kill"), argv[1] = g_strdup_printf("%d", (int)pid);
         local_begin_job(a, argv, NULL, data, 0, 0, (pid_t)pid, NULL);

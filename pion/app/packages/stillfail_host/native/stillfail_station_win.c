@@ -1113,6 +1113,28 @@ static WCHAR *own_open(const WCHAR *data) {
   return _wcsdup(own_running() ? L"slow" : L"ended");
 }
 
+// Remember a person's stop (<data>\stopped) so background auto-update self-heal leaves the station stopped until
+// they start, restart, or open it again. Only written when <data> exists as a directory (as `uninstalled`).
+static void local_stopped_write(const WCHAR *data) {
+  if (!data || !*data) return;
+  DWORD attrs = GetFileAttributesW(data);
+  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) return;
+  WCHAR path[MAX_PATH * 2];
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\stopped", data);
+  path[MAX_PATH * 2 - 1] = 0;
+  HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+}
+
+static void local_stopped_clear(const WCHAR *data) {
+  if (!data || !*data) return;
+  WCHAR path[MAX_PATH * 2];
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\stopped", data);
+  path[MAX_PATH * 2 - 1] = 0;
+  DeleteFileW(path);
+}
+
 // start, stop or restart: by the installer's task where it has one (the Task Scheduler asked here, on the act's own
 // thread, never the window's), else a station started by hand only stopped; its command put in `j`, NULL, or why not.
 static WCHAR *local_decide(local_job *j) {
@@ -1128,6 +1150,7 @@ static WCHAR *local_decide(local_job *j) {
   j->data = _wcsdup(data);
   if (open) {
     own_watch(data);
+    local_stopped_clear(data);
     // whichever there is made to run: up, let be; stopped, its task run; none, the app's own (own_open)
     _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
     jv up = local_json(path);
@@ -1143,11 +1166,12 @@ static WCHAR *local_decide(local_job *j) {
   }
   if (task) {
     // for good: stopped, the task is disabled (not run at the next sign-in) and ended, one not running stopped already;
-    // started or restarted, it is enabled again and the station no longer said taken away (schtasks's own, cmd only to
-    // put them in a row)
+    // started or restarted, it is enabled again and the station no longer said taken away or stopped (schtasks's own,
+    // cmd only to put them in a row)
     if (!stop) {
       _snwprintf(path, MAX_PATH * 2, L"%ls\\uninstalled", data);
       DeleteFileW(path);
+      local_stopped_clear(data);
     }
     j->command = (WCHAR *)calloc(512, sizeof(WCHAR));
     const WCHAR *t = task_name;
@@ -1198,6 +1222,7 @@ static WCHAR *local_join(local_job *j) {
 // person who stops it all that works for it. Started again, its agents go on: their runners are no children of it.
 static WCHAR *local_act(local_job *j) {
   int stop = !strcmp(j->verb, "stop");
+  if (stop) local_stopped_write(j->data);
   if (!strcmp(j->verb, "restart")) {
     local_held launcher = local_launcher(j->data);
     if (launcher.h) local_end_held(&launcher, 1);

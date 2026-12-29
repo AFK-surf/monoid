@@ -246,6 +246,55 @@ static void stopped(void) {
   ended("a runner that has another's pid", other.hProcess, 0);
   ended("a program that has a runner's pid", plain.hProcess, 0);
   over(&other), over(&plain), over(&another);
+  local_stopped_clear(data);
+}
+
+static int sentinel_is_empty(const WCHAR *data) {
+  WCHAR path[MAX_PATH * 2];
+  _snwprintf(path, MAX_PATH * 2, L"%ls\\stopped", data);
+  path[MAX_PATH * 2 - 1] = 0;
+  HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL, NULL);
+  LARGE_INTEGER size;
+  int ok = h != INVALID_HANDLE_VALUE && GetFileSizeEx(h, &size) && size.QuadPart == 0;
+  if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+  return ok;
+}
+
+// Stopping writes an empty <data>\stopped sentinel before running the stop command (or ending the launcher), only when
+// <data> exists as a directory; clearing deletes it and tolerates a missing file.
+static void stopped_sentinel(void) {
+  WCHAR data[MAX_PATH], missing[MAX_PATH], file_path[MAX_PATH], cmd[MAX_PATH * 3];
+  profile();
+  _snwprintf(missing, MAX_PATH, L"%ls\\.missing", home);
+  local_stopped_write(missing);
+  if (GetFileAttributesW(missing) != INVALID_FILE_ATTRIBUTES) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: stopped sentinel created missing data dir\n");
+  }
+  local_stopped_clear(missing);
+
+  _snwprintf(file_path, MAX_PATH, L"%ls\\.file", home);
+  HANDLE f = CreateFileW(file_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+  local_stopped_write(file_path);
+  DeleteFileW(file_path);
+
+  dir(L".monoid\\run");
+  _snwprintf(data, MAX_PATH, L"%ls\\.monoid", home);
+  // Prove the sentinel exists on disk before the stop command runs.
+  _snwprintf(cmd, MAX_PATH * 3, L"cmd.exe /c if not exist \"%ls\\stopped\" exit 9", data);
+  acted("stop", data, cmd);
+  if (!sentinel_is_empty(data)) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: stop did not write empty stopped sentinel\n");
+  }
+  local_stopped_clear(data);
+  if (local_has(data, L"stopped")) {
+    bad = 1;
+    printf("stillfail_station_win_test: FAIL: local_stopped_clear did not remove stopped sentinel\n");
+  }
+  local_stopped_clear(data);
 }
 
 // one with no door any more as it is first watched (it was closing as the app opened): its end is told
@@ -317,6 +366,7 @@ int main(int argc, char **argv) {
   is("both installed", L".monoid", L"monoid station");
 
   stopped();
+  stopped_sentinel();
   closing();
 
   gone(root);
