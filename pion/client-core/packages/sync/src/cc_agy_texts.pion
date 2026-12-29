@@ -1,5 +1,5 @@
-// An Antigravity chat's messages sent as a file it reads (experimental `agyFileInput`, a workspace's setting:
-// `cc_workspace_settings.pion`), 1:1 with `client/core-ts/src/agy-file-input.ts` (`AgyFileTexts`) and
+// An Antigravity chat's messages sent as a file it reads (per-session `agyFileInput` when set, falling back to
+// device default for new chats or workspace setting `cc_workspace_settings.pion` for older unset chats), 1:1 with `client/core-ts/src/agy-file-input.ts` (`AgyFileTexts`) and
 // `client/core-ts/src/views/calls.ts` (`#agyTarget`, `#asFile`): a message to such a chat goes up as a pasted text's
 // file (`local_outbox_upload.pion`), the words kept here by the path its station keeps that file at, so every page shows
 // them in its place (`views::agy_words_of`), read once of the device or the station where they are not here
@@ -268,9 +268,11 @@ fn ClientCore::agy_kept_whole_k(self : ClientCore, id : String, k : (Option[Byte
 // ── a message to such a chat (`views/calls.ts`) ──
 
 /// `#agyTarget`: whether a message to this chat goes as a file its agent reads.
-/// Pending chat: if `agy`, checks `ask.agyFileInput`, then the preset's `model.agyFileInput`, then workspace setting.
-/// Existing chat/session: checks each `runtime == "agy"` row/agent; an explicit `agyFileInput: Bool(b)` wins,
-/// otherwise falls back to `self.agy_file_input(ws)` (any enabled agy target returns `true`).
+/// Pending chat: checks `ask.agyFileInput`, then the preset's `model.agyFileInput`, then `device_agy_file_input`
+/// (which falls back to `self.agy_file_input(ws)` when unset).
+/// Existing chat/session: prefers just-saved `self.choose.saved_next` for each relevant session key, then checks
+/// each `runtime == "agy"` row/agent; an explicit `agyFileInput: Bool(b)` wins, otherwise falls back to
+/// `self.agy_file_input(ws)` (any enabled agy target returns `true`).
 fn ClientCore::agy_target(
   self : ClientCore,
   station : String,
@@ -392,17 +394,43 @@ fn ClientCore::agy_target(
     }
     None => ()
   }
-  let runs_agy_file = fn(row : base_codec::Json) -> Bool {
-    if cj_string(row, "runtime") == Some("agy") && present::agy_file_opt(row).unwrap_or(ws_default) {
-      return true
-    }
-    let agents = present::cj_arr(row, "agents")
-    for i in 0..<agents.length() {
-      if cj_string(agents[i], "runtime") == Some("agy") && present::agy_file_opt(agents[i]).unwrap_or(ws_default) {
-        return true
+  let saved_agy_file = fn(sess_key : String) -> Option[Bool] {
+    if sess_key.length() == 0 { return None }
+    match self.choose.saved_next.get(choose_pick_key(station, "session:" + sess_key)) {
+      Some(sn) => match cj_string(sn, "runtime") {
+        Some("agy") => Some(present::agy_file_opt(sn).unwrap_or(ws_default))
+        Some(_) => Some(false)
+        None => present::agy_file_opt(sn)
       }
+      None => None
     }
-    false
+  }
+  let runs_agy_file = fn(row : base_codec::Json) -> Bool {
+    let agents = present::cj_arr(row, "agents")
+    if agents.length() > 0 {
+      for i in 0..<agents.length() {
+        let ak = cj_string(agents[i], "key").unwrap_or("")
+        match saved_agy_file(ak) {
+          Some(true) => return true
+          Some(false) => ()
+          None => if cj_string(agents[i], "runtime") == Some("agy") && present::agy_file_opt(agents[i]).unwrap_or(ws_default) {
+            return true
+          }
+        }
+      }
+      return false
+    }
+    let row_key = cj_string(row, "session").unwrap_or(cj_string(row, "id").unwrap_or(""))
+    match saved_agy_file(row_key) {
+      Some(true) => true
+      Some(false) => false
+      None => cj_string(row, "runtime") == Some("agy") && present::agy_file_opt(row).unwrap_or(ws_default)
+    }
+  }
+  match session {
+    Some(s) if s.length() > 0 && !s.starts_with(PENDING_PREFIX) =>
+    if saved_agy_file(s) == Some(true) { return true }
+    _ => ()
   }
   for i in 0..<rows.length() {
     if runs_agy_file(rows[i]) {
@@ -411,7 +439,13 @@ fn ClientCore::agy_target(
   }
   // (the sessions its thread names, as their own rows say them)
   for i in 0..<keys.length() {
+    if saved_agy_file(keys[i]) == Some(true) {
+      return true
+    }
     if checked_sessions.contains(keys[i]) {
+      continue
+    }
+    if saved_agy_file(keys[i]) == Some(false) {
       continue
     }
     match store::get_chat_by_session_any(self.db, station, keys[i]) {

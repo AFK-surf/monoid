@@ -217,8 +217,8 @@ test "agy_target respects explicit session agyFileInput over workspace setting a
   let station = ChStation::new()
   let (core, st) = shp_setup(rt, s, "shp-agy-flag", station)
   let ev = match core.station_events(st) { Some(e) => e; None => panic("station_events") }
-  let r_off = match base_codec::json_parse("{\"id\":\"a-off\",\"session\":\"chat:a-off\",\"thread\":20,\"title\":\"Off\",\"runtime\":\"agy\",\"agyFileInput\":false,\"agents\":[{\"key\":\"chat:a-off\",\"runtime\":\"agy\",\"agyFileInput\":false}]}") { Ok(j) => j; _ => panic("r_off") }
-  let r_on = match base_codec::json_parse("{\"id\":\"a-on\",\"session\":\"chat:a-on\",\"thread\":21,\"title\":\"On\",\"runtime\":\"agy\",\"agyFileInput\":true,\"agents\":[{\"key\":\"chat:a-on\",\"runtime\":\"agy\",\"agyFileInput\":true}]}") { Ok(j) => j; _ => panic("r_on") }
+  let r_off = match base_codec::json_parse("{\"id\":\"a-off\",\"session\":\"chat:a-off\",\"thread\":20,\"title\":\"Off\",\"runtime\":\"agy\",\"agents\":[{\"key\":\"chat:a-off\",\"runtime\":\"agy\",\"agyFileInput\":false}]}") { Ok(j) => j; _ => panic("r_off") }
+  let r_on = match base_codec::json_parse("{\"id\":\"a-on\",\"session\":\"chat:a-on\",\"thread\":21,\"title\":\"On\",\"runtime\":\"agy\",\"agents\":[{\"key\":\"chat:a-on\",\"runtime\":\"agy\",\"agyFileInput\":true}]}") { Ok(j) => j; _ => panic("r_on") }
   let r_old = match base_codec::json_parse("{\"id\":\"a-old\",\"session\":\"chat:a-old\",\"thread\":22,\"title\":\"Old\",\"runtime\":\"agy\",\"agents\":[{\"key\":\"chat:a-old\",\"runtime\":\"agy\"}]}") { Ok(j) => j; _ => panic("r_old") }
   ch_must(ev.apply_snapshot(base_codec::json_arr([r_off, r_on, r_old])) is sql::SqlResult::Ok(_), "snapshot")
   let _ = rt.run_ready()
@@ -233,5 +233,14 @@ test "agy_target respects explicit session agyFileInput over workspace setting a
   ch_must(!core.agy_target(st, Some(20), Some("chat:a-off")), "explicit false stays false")
   ch_must(core.agy_target(st, Some(21), Some("chat:a-on")), "explicit true beats ws false")
   ch_must(!core.agy_target(st, Some(22), Some("chat:a-old")), "omitted falls back to ws false")
+  // saved_next takes effect immediately before the station pushes the updated chat row
+  core.choose.saved_next.set(choose_pick_key(st, "session:chat:a-off"), pk_json("{\"runtime\":\"agy\",\"agyFileInput\":true}"))
+  ch_must(core.agy_target(st, Some(20), Some("chat:a-off")), "saved_next true overrides stale row false")
+  core.choose.saved_next.set(choose_pick_key(st, "session:chat:a-on"), pk_json("{\"runtime\":\"agy\",\"agyFileInput\":false}"))
+  ch_must(!core.agy_target(st, Some(21), Some("chat:a-on")), "saved_next false overrides stale row true")
+  core.choose.saved_next.set(choose_pick_key(st, "session:chat:a-on"), pk_json("{\"runtime\":\"claude\"}"))
+  ch_must(!core.agy_target(st, Some(21), Some("chat:a-on")), "saved_next runtime switch off agy overrides stale row")
+  core.choose.saved_next.remove(choose_pick_key(st, "session:chat:a-off"))
+  core.choose.saved_next.remove(choose_pick_key(st, "session:chat:a-on"))
   core.stop()
 }

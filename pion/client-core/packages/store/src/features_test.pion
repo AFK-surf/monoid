@@ -63,6 +63,9 @@ test "features: stationHasCapability of an overview's features" {
   ft_must(station_acts_on_rate_limit(ft_parse("{\"features\":[\"authActions\",\"rateLimitActions\"]}")), "rateLimitActions listed")
   ft_must(!station_acts_on_rate_limit(ft_parse("{\"features\":[\"authActions\"]}")), "rateLimitActions absent")
   ft_must(!station_acts_on_rate_limit(base_codec::Json::Null), "rateLimitActions null")
+  ft_must(station_has_agy_file_input(ft_parse("{\"features\":[\"sessionAgyFileInput\"]}")), "sessionAgyFileInput listed")
+  ft_must(!station_has_agy_file_input(ft_parse("{\"features\":[\"rateLimitActions\"]}")), "sessionAgyFileInput absent")
+  ft_must(!station_has_agy_file_input(base_codec::Json::Null), "sessionAgyFileInput null")
 }
 
 test "prefs.set: experimental takes only the registry's ids as booleans, false lets one go, graduated ones are not kept on" {

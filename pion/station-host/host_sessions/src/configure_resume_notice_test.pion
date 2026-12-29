@@ -603,3 +603,32 @@ test "cfgreg: parse_open_local_options falls back to bound preset model.agyFileI
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "cfgreg: handoff_row_to_json maps agy_file_input to agyFileInput and apply_handoff_target preserves or clears on switch" {
+  let row_on : Map[String, base_codec::Json] = Map::new()
+  row_on.set("runtime", base_codec::json_str("agy"))
+  row_on.set("model", base_codec::json_str("gemini-4-neon"))
+  row_on.set("agy_file_input", base_codec::json_int(1))
+  let j_on = handoff_row_to_json(row_on)
+  debug_assert(prop(j_on, "agyFileInput") is Bool(true), "handoff maps 1 -> true")
+  let kept_on = apply_handoff_target(j_on, Some(base_codec::json_obj([("model", base_codec::json_str("gemini-4-neon"))])))
+  debug_assert(prop(kept_on, "agyFileInput") is Bool(true), "same runtime keeps true")
+  let off_rt = apply_handoff_target(j_on, Some(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5"))])))
+  debug_assert(prop(off_rt, "agyFileInput") is Null, "switching off agy clears agyFileInput")
+
+  let row_off : Map[String, base_codec::Json] = Map::new()
+  row_off.set("runtime", base_codec::json_str("agy"))
+  row_off.set("model", base_codec::json_str("gemini-4-neon"))
+  row_off.set("agy_file_input", base_codec::json_int(0))
+  let j_off = handoff_row_to_json(row_off)
+  debug_assert(prop(j_off, "agyFileInput") is Bool(false), "handoff maps 0 -> false")
+  let kept_off = apply_handoff_target(j_off, Some(base_codec::json_obj([("effort", base_codec::json_str("high"))])))
+  debug_assert(prop(kept_off, "agyFileInput") is Bool(false), "same runtime keeps false")
+
+  let row_null : Map[String, base_codec::Json] = Map::new()
+  row_null.set("runtime", base_codec::json_str("agy"))
+  row_null.set("model", base_codec::json_str("gemini-4-neon"))
+  row_null.set("agy_file_input", base_codec::json_null())
+  let j_null = handoff_row_to_json(row_null)
+  debug_assert(prop(j_null, "agyFileInput") is Null, "handoff maps NULL -> null")
+}

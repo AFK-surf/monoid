@@ -456,15 +456,14 @@ fn handoff_prepare_flags(t : sql_db::Db, key : String, rt : String, sess : base_
     set
   }
   let fast = settings_flag(handoff_flag(kept))
+  let agy_file_input = if rt == "agy" { settings_flag(prop(sess,"agyFileInput")) } else { base_codec::json_null() }
   if copy_tui {
     let tui = if rt == "claude" { settings_flag(prop(sess,"tui")) } else { base_codec::json_null() }
-    let agy_file_input = if rt == "agy" { settings_flag(prop(sess,"agyFileInput")) } else { base_codec::json_null() }
     match t.run("UPDATE sessions SET fast=?1,tui=?2,agy_file_input=?3 WHERE key=?4",[fast,tui,agy_file_input,base_codec::json_str(key)]) {
       Ok(_) => Ok(())
       Err(e) => Err(e.message)
     }
   } else {
-    let agy_file_input = if rt == "agy" { settings_flag(prop(sess,"agyFileInput")) } else { base_codec::json_null() }
     let sql = if rt == "agy" && base_codec::json_get(sess,"agyFileInput").is_some() {
       t.run("UPDATE sessions SET fast=?1,agy_file_input=?2 WHERE key=?3",[fast,agy_file_input,base_codec::json_str(key)])
     } else {

@@ -1166,7 +1166,7 @@ pub fn same_combo(a : base_codec::Json, b : base_codec::Json) -> Bool {
   }
   let sa = if fast_runtime(cj_string(a, "runtime")) { chosen_speed(a) } else { None }
   let sb = if fast_runtime(cj_string(b, "runtime")) { chosen_speed(b) } else { None }
-  sa == sb && cj_true(a, "tui") == cj_true(b, "tui") && agy_file_opt(a) == agy_file_opt(b) && context_of(cj_get(a, "context")) == context_of(cj_get(b, "context"))
+  sa == sb && cj_true(a, "tui") == cj_true(b, "tui") && agy_file_opt(a).unwrap_or(false) == agy_file_opt(b).unwrap_or(false) && context_of(cj_get(a, "context")) == context_of(cj_get(b, "context"))
 }
 
 /// `recordCombo`: a combination used here, once more; at most 64, the most recent first.
@@ -1405,7 +1405,7 @@ pub fn frequent_combos(
       None => None
     }
     let cur_value = base_codec::json_obj([("speed", cj_opt_str(current.speed)), ("fast", cj_opt_bool(current.fast))])
-    let selected = !speed_unavailable && current.entry.is_some() && cur_model == Some(m) && current.runtime == Some(runtime) && current.effort == effort && chosen_speed(cur_value) == chosen_speed(v) && current.tui == cj_true(v, "tui") && (runtime != "agy" || current.agy_file_input == agy_file_opt(v)) && current.context == context
+    let selected = !speed_unavailable && current.entry.is_some() && cur_model == Some(m) && current.runtime == Some(runtime) && current.effort == effort && chosen_speed(cur_value) == chosen_speed(v) && current.tui == cj_true(v, "tui") && (runtime != "agy" || current.agy_file_input.unwrap_or(false) == agy_file_opt(v).unwrap_or(false)) && current.context == context
     let fields : Array[(String, base_codec::Json)] = [
       ("model", base_codec::json_str(m)),
       ("runtime", base_codec::json_str(runtime)),

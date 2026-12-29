@@ -33,6 +33,7 @@ pub struct TypedPresetsView {
 
 /// How a preset runs its chats' model.
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedPresetModel {
   pub model : String
   pub runtime : Option[String]

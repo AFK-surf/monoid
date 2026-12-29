@@ -61,6 +61,21 @@ test "archive session_json distinguishes agy_file_input true, false, and null" {
   r_null.set("key", base_codec::json_str("s-null"))
   r_null.set("agy_file_input", base_codec::json_null())
   assert(base_codec::json_get(session_json(r_null), "agyFileInput").is_none())
+
+  // shared.pion agents[] output helper matches archive.pion semantics
+  let v_on : Array[(String, base_codec::Json)] = []
+  push_agent_agy_file(v_on, r_on)
+  assert(v_on.length() == 1 && v_on[0].0 == "agyFileInput" && base_codec::json_eq(v_on[0].1, base_codec::json_bool(true)))
+  let v_off : Array[(String, base_codec::Json)] = []
+  push_agent_agy_file(v_off, r_off)
+  assert(v_off.length() == 1 && v_off[0].0 == "agyFileInput" && base_codec::json_eq(v_off[0].1, base_codec::json_bool(false)))
+  let v_null : Array[(String, base_codec::Json)] = []
+  push_agent_agy_file(v_null, r_null)
+  assert(v_null.length() == 0)
+  let r_missing : Map[String, base_codec::Json] = Map::new()
+  let v_missing : Array[(String, base_codec::Json)] = []
+  push_agent_agy_file(v_missing, r_missing)
+  assert(v_missing.length() == 0)
 }
 
 test "chatparts latest_turn and is_integer_json" {

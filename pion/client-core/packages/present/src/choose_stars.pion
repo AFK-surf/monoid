@@ -8,7 +8,7 @@ let combo_star_head : String = "combo:"
 /// The key a configuration is starred under: its model, then what it runs with, none of which holds a `|`.
 pub fn combo_star_key(v : base_codec::Json) -> String {
   let or_none = fn(x : Option[String]) -> String { match x { Some(s) => s; None => "" } }
-  let agy_flag = match cj_bool(v, "agyFileInput") { Some(true) => "agy1"; Some(false) => "agy0"; None => "" }
+  let agy_flag = if cj_true(v, "agyFileInput") { "agy1" } else { "" }
   combo_star_head + mn_join([
     or_none(cj_text(v, "model")),
     or_none(cj_text(v, "runtime")),

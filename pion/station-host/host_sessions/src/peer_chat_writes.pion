@@ -63,10 +63,7 @@ fn set_created_chat_options(db : sql_db::Db, key : String, runtime : String, ask
   let agy_file_val = if runtime == "agy" {
     match prop(model,"agyFileInput") {
       Bool(b) => base_codec::json_int(if b { 1 } else { 0 })
-      _ => match prop(ask,"agyFileInput") {
-        Bool(b) => base_codec::json_int(if b { 1 } else { 0 })
-        _ => base_codec::json_null()
-      }
+      _ => base_codec::json_null()
     }
   } else {
     base_codec::json_null()

@@ -27,7 +27,7 @@ pub fn set_bound_agy_file(fields : Array[(String, base_codec::Json)], pm : base_
 }
 
 pub fn agy_file_combo_key(v : base_codec::Json) -> String {
-  match cj_bool(v, "agyFileInput") { Some(true) => "a1"; Some(false) => "a0"; None => "au" }
+  if cj_true(v, "agyFileInput") { "a1" } else { "a0" }
 }
 
 pub fn push_agy_file_label(parts : Array[String], v : base_codec::Json, lang : String) -> Unit {

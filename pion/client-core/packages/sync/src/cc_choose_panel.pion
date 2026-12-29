@@ -457,19 +457,15 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   if elsewhere_fast.is_none() && present::fast_runtime(Some(on_name)) && selected_offers("fast") { fast_available = true }
   let offers_tui = can_context
   let claude_mode_available = offers_tui && on_name == "claude" && (agg.is_none() || auto_offers(mid, on_name, "tui"))
-  let agy_file_input_available = can_context && on_name == "agy"
   let device_tui = offers_tui && (self.choose_record("defaultTui") is Some(base_codec::Json::Bool(true)))
-  let ws_agy_file = self.agy_file_input(scope_ws)
-  let device_agy_file = match self.choose_record("defaultAgyFileInput") { Some(base_codec::Json::Bool(b)) => b; _ => ws_agy_file }
   let bound_model = match self.choose_bound(scope_ws) { Some((_, Some(_), _)) => true; _ => false }
   let new_tui : Option[Bool] = if is_new && offers_tui && !bound_model {
     match self.choose.next.get(scope_ws) { Some(p) => Some(p.tui.unwrap_or(device_tui)); None => Some(device_tui) }
   } else { None }
-  let new_agy_file = panel_new_agy_file(is_new, can_context, bound_model, self.choose.next.get(scope_ws), device_agy_file)
+  let (agy_file_input_available, device_agy_file, new_agy_file, agy_file_input, agy_fallback) = self.panel_agy_file_state(scope_ws, overview, agg, mid, on_name, can_context, is_new, bound_model, draft, value, lang)
   let tui = claude_mode_available && (if present::cj_in(draft, "tui") {
     present::cj_true(draft, "tui")
   } else { match new_tui { Some(t) => t; None => present::cj_true(value, "tui") } })
-  let agy_file_input = resolve_panel_agy_file_input(agy_file_input_available, draft, value, new_agy_file, ws_agy_file)
   let ultrafast_offered_for = fn(candidates : Array[base_codec::Json], id : String) -> Bool {
     auto_offers(Some(id), "codex", "ultrafast") || ov_ix.uf_offered_for(candidates, id, asked, multi)
   }
@@ -533,7 +529,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       if (lost && (f == "fast" || f == "speed")) || (std_norm && f == "speed") { continue }
       if same_acct && (f == "profile" || f == "profiles") { continue }
       if f == "agyFileInput" {
-        if agy_file_input_available && agy_file_input != present::agy_file_opt(value).unwrap_or(ws_agy_file) { changed = true }
+        if agy_file_input_available && agy_file_input != present::agy_file_opt(value).unwrap_or(agy_fallback) { changed = true }
         continue
       }
       if !present::cj_eq(present::cj_at(next, f), present::cj_at(value, f)) {

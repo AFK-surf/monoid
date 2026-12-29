@@ -22,7 +22,7 @@ test "the workspace, at each width and with either hand: its name, what is on fo
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find("星火工作室") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:10: " + at) }
     if !(t.find("lin@example.com") is Option::None) { panic("its people are 成员's: " + at) }
-    if !(t.find("Antigravity 消息走文件读取") is Some(_)) { panic("what is on for everyone: " + at) }
+    if !(t.find("工作区插件") is Some(_)) { panic("what is on for everyone: " + at) }
     if sf::presenting() { panic("assertion failed at workspace_page_wbtest.mbt:12: " + at) }
   }
 }

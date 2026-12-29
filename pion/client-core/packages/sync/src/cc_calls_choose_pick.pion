@@ -144,7 +144,7 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
         if present::cj_text(shown, f) is Some(x) { d = present::cj_with(d, f, base_codec::json_str(x)) }
       }
       // (what else it was set to run with is the other station's account's)
-      for f in ["fast", "speed", "tui", "context"] { d = present::cj_without(d, f) }
+      for f in ["fast", "speed", "tui", "agyFileInput", "context"] { d = present::cj_without(d, f) }
       self.choose.drafts.set(key, d)
       if at == station { self.choose.elsewhere.remove(key) } else { self.choose.elsewhere.set(key, at) }
     }
@@ -545,8 +545,16 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
           if present::cj_true(v, "claudeModeAvailable") && (over || present::cj_true(next, "tui") != present::cj_true(previous, "tui")) {
             p.push(("tui", base_codec::json_bool(present::cj_true(next, "tui"))))
           }
-          if present::cj_true(v, "agyFileInputAvailable") && (over || present::agy_file_opt(next) != present::agy_file_opt(previous)) {
-            p.push(("agyFileInput", base_codec::json_bool(present::cj_true(next, "agyFileInput"))))
+          if present::cj_true(v, "agyFileInputAvailable") {
+            let agy_prev = present::agy_file_opt(previous)
+            let agy_next = present::agy_file_opt(next)
+            let agy_changed = match agy_prev {
+              Some(_) => over || agy_next != agy_prev
+              None => present::cj_in(draft, "agyFileInput") || agy_next != Some(self.agy_file_input(choose_scope_of(station)))
+            }
+            if agy_changed {
+              p.push(("agyFileInput", base_codec::json_bool(present::cj_true(next, "agyFileInput"))))
+            }
           }
           if present::cj_true(v, "fastAvailable") || (present::cj_text(next, "runtime") == Some("mar") && present::cj_bool(next, "fast") == Some(false)) {
             p.push(("fast", present::cj_at(next, "fast")))

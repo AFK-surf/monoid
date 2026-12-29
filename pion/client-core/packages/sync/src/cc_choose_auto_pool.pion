@@ -622,10 +622,11 @@ fn AutoSource::offers(
   allowed : Option[Array[String]] = None,
 ) -> Bool {
   if context is Some(c) && !present::option_takes_context(o, rt, c) { return false }
-  if allowed.is_none() && (capability == "combo" || capability == "installed" || capability == "tui") {
+  if allowed.is_none() && (capability == "combo" || capability == "installed" || capability == "tui" || capability == "agyFileInput") {
     if effort is Some(e) && !json_strs(present::cj_at(o, "efforts"), rt).contains(e) { return false }
     if capability == "installed" { return present::runtime_installed(self.raw, Some(rt)) }
     if capability == "tui" { return rt == "claude" }
+    if capability == "agyFileInput" { return rt == "agy" && store::station_has_agy_file_input(self.raw) }
     return true
   }
   if allowed.is_none() && !present::cj_true(o, "acpDefault") && self.caps is Some(caps) {
@@ -678,6 +679,7 @@ fn AutoSource::offers(
   }
   if capability == "installed" { return present::runtime_installed(self.raw, Some(rt)) }
   if capability == "tui" { return rt == "claude" }
+  if capability == "agyFileInput" { return rt == "agy" && store::station_has_agy_file_input(self.raw) }
   for account in accounts {
     let id = row_text(account, "id")
     if capability == "plan" && self.ix.runs_fast(rt, id) { return true }

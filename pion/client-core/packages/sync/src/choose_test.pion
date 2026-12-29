@@ -435,7 +435,7 @@ test "pick: agyFileInputAvailable, defaultAgyFileInput, and explicit false vs wo
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
-  ch_overview(core, "st1", #|{"accountSubsets":true,"profiles":[{"id":"g1","name":"Gem","runtimes":["agy"],"models":["gemini-4-neon"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon"],"modelEfforts":{"agy":{"gemini-4-neon":["low","medium","high"]}}}},{"id":"c1","name":"CC","runtimes":["claude"],"models":["claude-opus-5-5"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["claude-opus-5-5"]}}]}
+  ch_overview(core, "st1", #|{"features":["sessionAgyFileInput"],"accountSubsets":true,"profiles":[{"id":"g1","name":"Gem","runtimes":["agy"],"models":["gemini-4-neon"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon"],"modelEfforts":{"agy":{"gemini-4-neon":["low","medium","high"]}}}},{"id":"c1","name":"CC","runtimes":["claude"],"models":["claude-opus-5-5"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["claude-opus-5-5"]}}]}
   )
   let saved_docs : Array[String] = []
   core.set_on_device_choice_saved(fn(doc : base_codec::Json) -> Result[Unit, String] {
@@ -476,7 +476,7 @@ test "pick: session agyFileInput roundtrip, non-agy skips agy_file_only, kept ne
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
-  ch_overview(core, "st1", #|{"accountSubsets":true,"profiles":[{"id":"g1","name":"Gem","runtimes":["agy"],"models":["gemini-4-neon"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon"],"modelEfforts":{"agy":{"gemini-4-neon":["low","medium","high"]}}}},{"id":"c1","name":"CC","runtimes":["claude"],"models":["claude-opus-5-5"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["claude-opus-5-5"]}}]}
+  ch_overview(core, "st1", #|{"features":["sessionAgyFileInput"],"accountSubsets":true,"profiles":[{"id":"g1","name":"Gem","runtimes":["agy"],"models":["gemini-4-neon"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon"],"modelEfforts":{"agy":{"gemini-4-neon":["low","medium","high"]}}}},{"id":"c1","name":"CC","runtimes":["claude"],"models":["claude-opus-5-5"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["claude-opus-5-5"]}}]}
   )
   let st = ch_st("st1")
   // 1) Existing AGY session with explicit false overrides workspace=true
@@ -547,6 +547,33 @@ test "pick: session agyFileInput roundtrip, non-agy skips agy_file_only, kept ne
   core.choose_keep_usual(CH_WS, pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\",\"agyFileInput\":false}"))
   let saved_usual = core.choose_record("ws:" + CH_WS + ":usual:gemini-4-neon").unwrap_or(base_codec::Json::Null)
   ch_must(present::agy_file_opt(saved_usual) == Some(false), "choose_keep_usual keeps explicit false: " + base_codec::json_stringify(saved_usual))
+
+  // 7) Old AGY session with NULL agyFileInput: changing only effort must NOT solidify agyFileInput
+  sc_put_chat(core, st, "s-null", 4.0, "s-null", #|{"id":"s-null","session":"s-null","thread":13,"agents":[{"key":"s-null","runtime":"agy","model":"gemini-4-neon"}]}
+  )
+  let _ = store::session_detail_put(core.db, st, "s-null", pk_json(#|{"session":{"key":"s-null","runtime":"agy","model":"gemini-4-neon","profile":"g1"}}
+  ))
+  let _ = ch_call(core, 12, "pick.save", "{\"station\":\"" + st + "\",\"of\":\"session:s-null\",\"effort\":\"high\"}")
+  let _ = rt.run_ready()
+  let null_body = st1.body_of("POST", "/sessions/s-null/settings")
+  ch_must(!null_body.contains("agyFileInput"), "effort-only change must not solidify NULL agyFileInput: " + null_body)
+  st1.answer("POST", "/sessions/s-null/settings", 200, "{}")
+  let _ = rt.run_ready()
+
+  // 8) Combo/star normalization treats None and explicit false identically
+  ch_must(present::same_combo(pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\"}"), pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\",\"agyFileInput\":false}")), "same_combo normalizes None == false")
+  ch_must(present::agy_file_combo_key(pk_json("{}")) == present::agy_file_combo_key(pk_json("{\"agyFileInput\":false}")), "agy_file_combo_key normalizes None == false")
+  ch_must(present::combo_star_key(pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\"}")) == present::combo_star_key(pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\",\"agyFileInput\":false}")), "combo_star_key normalizes None == false")
+  ch_must(present::combo_star_key(pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\",\"agyFileInput\":true}")) != present::combo_star_key(pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\",\"agyFileInput\":false}")), "combo_star_key distinguishes true vs false")
+
+  // 9) Older station lacking sessionAgyFileInput hides the toggle
+  let st_old = ChStation::new()
+  let core_old = ch_core(rt, st_old)
+  ch_overview(core_old, "st1", #|{"accountSubsets":true,"profiles":[{"id":"g1","name":"Gem","runtimes":["agy"],"models":["gemini-4-neon"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon"],"modelEfforts":{"agy":{"gemini-4-neon":["low","medium","high"]}}}}]}
+  )
+  let _ = ch_ok(core_old, 1, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"model\":\"gemini-4-neon\"}")
+  let old_pick = ch_pick(core_old, 2, ch_st("st1"), "new")
+  ch_must(ch_s(old_pick, "agyFileInputAvailable") != "true", "old station hides agyFileInputAvailable: " + base_codec::json_stringify(old_pick))
 }
 
 test "pick.like: a configuration starred under the name its model had is unstarred by the row it is shown as, once however many were kept" {

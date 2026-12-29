@@ -565,7 +565,7 @@ fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool 
   let draft = settings::field(v, "draft")
   let acp = settings::text(draft, "runtime") == "acp" && settings::text(draft, "profile") != ""
   let mode_only = settings::flag(v, "claudeModeAvailable") && settings::flag(draft, "tui") != settings::flag(value, "tui")
-  let agy_file_only = settings::flag(v, "agyFileInputAvailable") && settings::flag(draft, "agyFileInput") != settings::flag(value, "agyFileInput")
+  let agy_file_only = settings::flag(v, "agyFileInputAvailable") && (settings::field(draft, "agyFileInput") is Some(codec::Json::True) || settings::field(draft, "agyFileInput") is Some(codec::Json::False))
   let clear_mar_fast = settings::text(value, "runtime") == "mar" &&
   settings::text(draft, "runtime") == "mar" &&
   settings::text(draft, "model") != "" &&
