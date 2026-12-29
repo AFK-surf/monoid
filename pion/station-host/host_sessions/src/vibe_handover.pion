@@ -214,6 +214,22 @@ fn Running::vibe_write_of(self : Running, id : Int64) -> String {
   match self.pending { Some(p) if id > q.notices_after && id <= p.notices_upto => q.id; _ => "" }
 }
 
+// What leader `parent` is owed each of `handed` by that names one, by its name there. One owed no more, for as many came after
+// it (`more`), is in memory alone as it was there: nothing is written of it. None: the store does not say now.
+fn owed_handed(db : sql_db::Db, parent : String, handed : Array[HandedNotice]) -> Option[Map[String, OwedToOpener]] {
+  let out : Map[String, OwedToOpener] = Map::new()
+  for x in handed {
+    if !x.run.starts_with(OWED_RUN) { continue }
+    out.set(x.run, OwedToOpener::{ child: "", parent, owed: job_runs::opener_owed_json(x.run.slice(OWED_RUN.length(), x.run.length()), "", "", x.at) })
+  }
+  if out.is_empty() { return Some(out) }
+  for r in (match job_runs::opener_owed_to(job_runs::RunsDb::of(db), parent) { Ok(rows) => rows; Err(_) => return None }) {
+    let o = OwedToOpener::{ child: r.0, parent, owed: r.1 }
+    out.set(OWED_RUN + o.id(), o)
+  }
+  Some(out)
+}
+
 // Of what the process before had told session `key` (`handed`), those that Vibe has by a write it has yet to read
 // (`restore_vibe_queue`) wait for that here as they did there: what comes of the write, read, refused or cut off, comes of
 // them, and one let go of meanwhile is told no more. Answers the others. A process numbers its notices for itself, a write
@@ -224,15 +240,17 @@ fn vibe_notices_again(db : sql_db::Db, owner : TurnOwner, key : String, handed :
   let unread : Map[String, Bool] = Map::new()
   for b in q.written { unread.set(b.id, true) }
   if run.pending.is_some() { unread.set(q.id, true) }
-  let by_write : Map[String, Array[InboxNotice]] = Map::new()
+  let theirs : Array[HandedNotice] = []
   let rest : Array[HandedNotice] = []
-  for x in handed {
-    match if x.write != "" && unread.contains(x.write) { notices.unread_again(db, key, x, run.turn, at) } else { None } {
-      Some(n) => notes_of(by_write, x.write).push(n)
-      None => rest.push(x)
-    }
+  for x in handed { (if x.write != "" && unread.contains(x.write) { theirs } else { rest }).push(x) }
+  if theirs.length() == 0 { return rest }
+  let owed = owed_handed(db, key, theirs)
+  let by_write : Map[String, Array[InboxNotice]] = Map::new()
+  for x in theirs {
+    // (told as the store says that it is owed, once it does)
+    if owed.is_none() && x.run.starts_with(OWED_RUN) { rest.push(x); continue }
+    notes_of(by_write, x.write).push(notices.unread_again(key, x, owed.unwrap_or(Map::new()).get(x.run), run.turn, at))
   }
-  if by_write.length() == 0 { return rest }
   let all : Array[InboxNotice] = []
   let numbered = fn(notes : Array[InboxNotice]) -> Unit { for n in notes { notices.serial += 1L; n.id = notices.serial; all.push(n) } }
   let with_its = fn(p : PendingInput, name : String) -> PendingInput {

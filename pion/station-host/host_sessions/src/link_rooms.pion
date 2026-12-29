@@ -225,13 +225,16 @@ fn link_unwake(owner : TurnOwner, room : LinkRoom) -> Array[String] {
 
 /// The notices of `session` not taken yet that `is_wake` names, let go of and given back.
 fn unwake(owner : TurnOwner, session : String, is_wake : (String) -> Bool) -> Array[String] {
+  let notices = owner.notices
   let dropped : Array[InboxNotice] = []
   let texts : Array[String] = []
-  for note in owner.notices.pending.get(session).unwrap_or([]) { if is_wake(note.text) { dropped.push(note); texts.push(note.text) } }
+  // (one a station before handed on is in the store too, and there alone where that was killed since)
+  for waits in [notices.pending.get(session).unwrap_or([]), notices.unread_given(session)] {
+    for note in waits { if is_wake(note.text) { dropped.push(note); texts.push(note.text) } }
+  }
   if dropped.length() == 0 { return texts }
-  notes_less(owner.notices.pending, session, dropped)
-  // (one a station before handed on is in the store too)
-  owner.notices.drop_notes(dropped)
+  for of in [notices.pending, notices.given] { notes_less(of, session, dropped) }
+  notices.drop_notes(dropped)
   texts
 }
 
