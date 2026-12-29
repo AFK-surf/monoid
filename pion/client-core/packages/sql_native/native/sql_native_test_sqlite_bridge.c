@@ -92,9 +92,24 @@ void sql_native_test_disarm_progress(void) {
 }
 
 static int g_test_fail_qpsg = 0;
+static int64_t g_test_qpsg_fail_hits = 0;
+static int64_t g_test_close_calls = 0;
 
 void sql_native_test_fail_qpsg(int mode) {
     __atomic_store_n(&g_test_fail_qpsg, mode, __ATOMIC_RELEASE);
+}
+
+void sql_native_test_reset_qpsg_counters(void) {
+    __atomic_store_n(&g_test_qpsg_fail_hits, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_test_close_calls, 0, __ATOMIC_RELEASE);
+}
+
+int64_t sql_native_test_qpsg_fail_hits(void) {
+    return __atomic_load_n(&g_test_qpsg_fail_hits, __ATOMIC_ACQUIRE);
+}
+
+int64_t sql_native_test_close_calls(void) {
+    return __atomic_load_n(&g_test_close_calls, __ATOMIC_ACQUIRE);
 }
 
 int sf_sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) {
@@ -102,14 +117,29 @@ int sf_sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char
     if (rc == SQLITE_OK && db != NULL && *db != NULL) {
         int mode = __atomic_load_n(&g_test_fail_qpsg, __ATOMIC_ACQUIRE);
         int out = 0;
-        int qrc = mode == 1 ? SQLITE_ERROR : sqlite3_db_config(*db, SQLITE_DBCONFIG_ENABLE_QPSG, 1, &out);
-        if (mode == 2) out = 0;
+        int qrc;
+        if (mode == 1) {
+            out = 1;
+            qrc = SQLITE_ERROR;
+            __atomic_add_fetch(&g_test_qpsg_fail_hits, 1, __ATOMIC_ACQ_REL);
+        } else {
+            qrc = sqlite3_db_config(*db, SQLITE_DBCONFIG_ENABLE_QPSG, 1, &out);
+            if (mode == 2 && qrc == SQLITE_OK) {
+                out = 0;
+                __atomic_add_fetch(&g_test_qpsg_fail_hits, 1, __ATOMIC_ACQ_REL);
+            }
+        }
         if (qrc != SQLITE_OK) return qrc;
         if (out != 1) return SQLITE_ERROR;
     }
     return rc;
 }
-int sf_sqlite3_close_v2(sqlite3 *db) { return sqlite3_close_v2(db); }
+int sf_sqlite3_close_v2(sqlite3 *db) {
+    if (db != NULL) {
+        __atomic_add_fetch(&g_test_close_calls, 1, __ATOMIC_ACQ_REL);
+    }
+    return sqlite3_close_v2(db);
+}
 int sf_sqlite3_busy_timeout(sqlite3 *db, int ms) { return sqlite3_busy_timeout(db, ms); }
 int sf_sqlite3_exec(sqlite3 *db, const char *sql, int (*callback)(void *, int, char **, char **), void *arg, char **errmsg) { return sqlite3_exec(db, sql, callback, arg, errmsg); }
 const char *sf_sqlite3_errmsg(sqlite3 *db) { return sqlite3_errmsg(db); }

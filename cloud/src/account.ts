@@ -65,7 +65,7 @@ type Session = {
 export type Handover = { approvedBy: string; issue: number };
 /** Whose a refresh credential is (`confirmRefresh`): its session, its account, and whether that has all its sessions. */
 export type Confirmed = { sid: string; identity: Identity; full: boolean };
-type AccountData = Identity & { blocked: boolean; sessions: Session[]; ended?: Ended[] };
+type AccountData = Identity & { blocked: boolean; sessions: Session[]; ended?: Ended[]; instanceId?: string };
 /** What `live` says of an access token: its session is live, over its requests a minute, or not let in where it asks. */
 export type Live = boolean | "limited" | "not_beta";
 /**
@@ -606,30 +606,80 @@ export class Account extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const now = nowSeconds();
       const existing = this.data();
-      if (!existing) {
-        const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
-        if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
+      if ((existing && existing.sub !== identity.sub) || !validId(id) || name.length > 80) return denied();
+      const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
+      if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
+      const existingStale = Boolean(
+        existing && (
+          profile === null
+          || (existing.instanceId !== undefined && profile.instanceId !== undefined && existing.instanceId !== profile.instanceId)
+        ),
+      );
+      if (handover && (!existing || existingStale)) return denied();
+      const handoverExpectedInstanceId = handover ? (existing!.instanceId ?? profile?.instanceId) : undefined;
+      let data = existing ?? { ...identity, blocked: false, sessions: [] };
+      let wipedExisting = false;
+      const wipeOldInstance = async (oldSessions: readonly Session[], sub: string) => {
+        const oldSids = oldSessions.map((s) => s.id);
+        this.#betaTold++;
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        this.#lastSeenAt = null;
+        this.#active.clear();
+        this.#toldMeanwhile = [];
+        this.#quotas.clear();
+        this.#presenceMinute = { minute: -1, count: 0 };
+        this.#liveSockets();
+        if (oldSids.length > 0) {
+          await this.env.DIRECTORY.getByName("primary").revokeSessions(sub, oldSids);
+        }
+      };
+      if (!handover && existingStale) {
+        await wipeOldInstance(existing!.sessions, existing!.sub);
+        data = { ...identity, blocked: false, sessions: [] };
+        wipedExisting = true;
       }
-      const data = existing ?? { ...identity, blocked: false, sessions: [] };
-      if (data.sub !== identity.sub || !validId(id) || name.length > 80) return denied();
-      if (data.blocked) return reply({ error: "account_blocked" }, 403);
-      await this.prune(data);
-      // (before the sessions are counted: the one asked for again may be the last there is room for)
-      if (handover) {
-        const again = await this.handedOver(data, id, handover);
-        if (again) return again;
+      if (!wipedExisting) {
+        if (data.blocked) return reply({ error: "account_blocked" }, 403);
+        await this.prune(data);
+        // (before the sessions are counted: the one asked for again may be the last there is room for)
+        if (handover) {
+          const again = await this.handedOver(data, id, handover);
+          if (again) return again;
+        }
+        if (shared)
+          for (const old of [...data.sessions].sort((a, b) => a.created - b.created).slice(0, Math.max(0, data.sessions.length - LIMITS.sessions + 1)))
+            await this.revoke(data, old.id, "removed");
+        // (not charged to the account's requests a minute: what its other devices ask must not keep the person from
+        // signing in a new one; sign-in has its own limits, login.ts's by address and the sessions an account may have)
+        // (a code of its own, not `limited`: waiting makes no room, only signing out a device does)
+        if (data.sessions.length >= LIMITS.sessions) return reply({ error: "too_many_sessions" }, 429);
       }
-      if (shared)
-        for (const old of [...data.sessions].sort((a, b) => a.created - b.created).slice(0, Math.max(0, data.sessions.length - LIMITS.sessions + 1)))
-          await this.revoke(data, old.id, "removed");
-      // (not charged to the account's requests a minute: what its other devices ask must not keep the person from
-      // signing in a new one; sign-in has its own limits, login.ts's by address and the sessions an account may have)
-      // (a code of its own, not `limited`: waiting makes no room, only signing out a device does)
-      if (data.sessions.length >= LIMITS.sessions) return reply({ error: "too_many_sessions" }, 429);
-      data.email = identity.email;
-      data.name = identity.name || data.name;
-      data.picture = identity.picture || data.picture;
-      await this.env.DIRECTORY.getByName("primary").upsertUser({ ...identity, name: data.name, picture: data.picture }, proof);
+      let upsert: { created: boolean; instanceId: string };
+      try {
+        upsert = await this.env.DIRECTORY.getByName("primary").upsertUser(identity, proof, handoverExpectedInstanceId);
+      } catch (error) {
+        if (handover && error instanceof Error && error.message === "unauthorized") return denied();
+        throw error;
+      }
+      const dirInstanceId = upsert?.instanceId;
+      const stale = Boolean(
+        !wipedExisting
+        && existing
+        && (
+          upsert?.created === true
+          || (existing.instanceId !== undefined && dirInstanceId !== undefined && existing.instanceId !== dirInstanceId)
+        ),
+      );
+      if (stale) {
+        await wipeOldInstance(data.sessions, existing!.sub);
+        data = { ...identity, blocked: false, sessions: [], instanceId: dirInstanceId ?? crypto.randomUUID() };
+      } else {
+        data.email = identity.email;
+        data.name = identity.name || data.name;
+        data.picture = identity.picture || data.picture;
+        if (!data.instanceId && dirInstanceId) data.instanceId = dirInstanceId;
+      }
       const session: Session = {
         id,
         name,
@@ -813,11 +863,28 @@ export class Account extends DurableObject<Env> {
     });
   }
 
-  /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. */
-  async erase(): Promise<void> {
+  /** Returns this account instance's ID if `sid` is currently present (binding legacy accounts to `users.instance_id`), or `null`. */
+  async instanceIdForSession(sid: string): Promise<string | null> {
     return this.ctx.blockConcurrencyWhile(async () => {
-      this.#betaTold++;
       const data = this.data();
+      if (!data || !data.sessions.some((s) => s.id === sid)) return null;
+      if (!data.instanceId) {
+        const dirId = await this.env.DIRECTORY.getByName("primary").userInstanceId(data.sub);
+        data.instanceId = dirId ?? `deleted:${crypto.randomUUID()}`;
+        this.save(data);
+      }
+      return data.instanceId;
+    });
+  }
+
+  /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. When `expectedInstanceId` is provided, no-ops if this DO holds a different/absent account instance so a stale retry never wipes a recreated account. */
+  async erase(expectedInstanceId?: string): Promise<void> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const data = this.data();
+      if (expectedInstanceId !== undefined && (!data || data.instanceId !== expectedInstanceId)) {
+        return;
+      }
+      this.#betaTold++;
       if (data) await this.revoke(data, undefined, "removed");
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
@@ -888,10 +955,15 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Read-only status and profile for scoped identity assertions (never creates an account or session). */
-  identityStatus(): { blocked: boolean; name: string; picture: string } | null {
+  identityStatus(): { blocked: boolean; name: string; picture: string; instanceId?: string } | null {
     const data = this.data();
     if (!data) return null;
-    return { blocked: data.blocked, name: data.name ?? "", picture: data.picture ?? "" };
+    return {
+      blocked: data.blocked,
+      name: data.name ?? "",
+      picture: data.picture ?? "",
+      ...(data.instanceId ? { instanceId: data.instanceId } : {}),
+    };
   }
 
   /** Whether an access token's session is still live, not charged to the account's requests a minute: for what has

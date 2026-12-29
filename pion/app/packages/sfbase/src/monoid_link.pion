@@ -154,9 +154,10 @@ pub fn monoid_link_given(text : String) -> String {
   monoid_link_join_of(text).unwrap_or(text)
 }
 
-/// `url` as the log may say it: without what is after its `#`, which holds a key in a link that lets someone in.
+/// `url` as the log may say it: without its query string or fragment, which may hold secrets or session ids.
 fn link_logged(url : String) -> String {
-  match url.index_of("#") { n if n >= 0 => url.slice(0, n), _ => url }
+  let no_hash = match url.index_of("#") { n if n >= 0 => url.slice(0, n), _ => url }
+  match no_hash.index_of("?") { n if n >= 0 => no_hash.slice(0, n), _ => no_hash }
 }
 
 /// How a mount of the plugin takes back. Both say the same of it: `can_go_back` what `back` would answer.

@@ -1219,36 +1219,43 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       let key = field("key")
       // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: cc_choose_place.pion)
       let placed = if of_name == "new" && key.length() > 0 { self.choose_placed_taken(key, station, self.auth.workspace_auth_gen(choose_scope_of(station))) } else { None }
-      match self.choose_assert_create_station(station, of_name, placed) {
-        Ok(_) => ()
-        Err(e) => return err(e)
-      }
-      let project = cj_string(params, "project")
-      let folder = cj_string(params, "folder")
-      let cwd = cj_string(params, "cwd")
-      if of_name == "new" && present::cj_true(params, "place") && placed.is_none() && self.choose_auto_mode(choose_scope_of(station)) {
-        return Some(self.choose_create_async_place(id, station, of_name, key, project=project, folder=folder, cwd=cwd))
-      }
-      let made = fn(at : Option[ChoosePlacement]) -> protocol::CoreEvent {
-        let carry = match at { Some(p) => p.carry; None => None }
-        match self.choose_create(station, of_name, carry) {
-          Ok(ask) => self.choose_create_made(id, station, of_name, key, ask, project=project, folder=folder, cwd=cwd)
-          Err(e) => protocol::CoreEvent::Err(id, e)
-        }
-      }
-      if placed.is_some() {
-        return Some(made(placed))
-      }
-      // (answered at once where the scheduler is not asked)
+      let (project, folder, cwd) = (cj_string(params, "project"), cj_string(params, "folder"), cj_string(params, "cwd"))
       let now : Array[protocol::CoreEvent] = []
       let later = [false]
-      self.choose_place_here(station, key, of_name, fn(here : Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit {
-        let ev = match here {
-          Ok(at) => made(at)
-          Err(e) => protocol::CoreEvent::Err(id, e)
+      let emit = fn(plan : ChooseCreatePlan) -> Unit {
+        let ev = match plan {
+          ChooseCreatePlan::AsyncPlace(a, k, pa) => self.choose_create_async_commit(id, station, key, a, k, pa)
+          ChooseCreatePlan::Ready(a, m) => self.choose_create_made(id, station, of_name, key, self.choose_create_finish(station, of_name, a, m), project=project, folder=folder, cwd=cwd)
+          ChooseCreatePlan::Fail(e) => protocol::CoreEvent::Err(id, e)
         }
         if later[0] { self.reply_later(ev) } else { now.push(ev) }
-      })
+      }
+      self.new_chat_read_once_k(fn(deliver : (ChooseCreatePlan) -> Unit) -> Unit {
+        if self.choose_assert_create_station(station, of_name, placed) is Err(e) { deliver(ChooseCreatePlan::Fail(e)); return }
+        if placed is Some(p) {
+          deliver(match self.choose_create_plan(station, of_name, p.carry) {
+            Ok((a, m)) => ChooseCreatePlan::Ready(a, m)
+            Err(e) => ChooseCreatePlan::Fail(e)
+          })
+          return
+        }
+        if of_name == "new" && present::cj_true(params, "place") && self.choose_auto_mode(choose_scope_of(station)) {
+          deliver(match self.choose_create_async_plan(station, of_name, key, project=project, folder=folder, cwd=cwd) {
+            Ok((a, k, pa)) => ChooseCreatePlan::AsyncPlace(a, k, pa)
+            Err(e) => ChooseCreatePlan::Fail(e)
+          })
+          return
+        }
+        self.choose_place_here(station, key, of_name, fn(here : Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit {
+          deliver(match here {
+            Ok(at) => match self.choose_create_plan(station, of_name, match at { Some(p) => p.carry; None => None }) {
+              Ok((a, m)) => ChooseCreatePlan::Ready(a, m)
+              Err(e) => ChooseCreatePlan::Fail(e)
+            }
+            Err(e) => ChooseCreatePlan::Fail(e)
+          })
+        })
+      }, emit)
       later[0] = true
       if now.length() > 0 { Some(now[0]) } else { None }
     }
@@ -1409,53 +1416,6 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       }
     }
   }
-}
-
-fn ClientCore::choose_create_async_place(
-  self : ClientCore,
-  id : Int64,
-  station : String,
-  of_name : String,
-  key : String,
-  project~ : Option[String] = None,
-  folder~ : Option[String] = None,
-  cwd~ : Option[String] = None,
-) -> protocol::CoreEvent {
-  let ws = choose_scope_of(station)
-  let preview = match self.choose_ask_on(station, of_name, None, preview=true) {
-    Ok(a) => a
-    Err(e) => return protocol::CoreEvent::Err(id, e)
-  }
-  let auto_flag = !(present::cj_get(preview, "presetCopy").is_some() && present::cj_get(preview, "stations").is_none())
-  let tentative_ask = match self.choose_finalize_ask(ws, preview, project=project, folder=folder, cwd=cwd, auto_station=auto_flag) {
-    Ok(a) => a
-    Err(e) => return protocol::CoreEvent::Err(id, e)
-  }
-  match self.write_refused(station) {
-    Some(e) => return protocol::CoreEvent::Err(id, e)
-    None => ()
-  }
-  let picked = self.choose_picked_json(ws)
-  let made_key = if key.length() > 0 { key } else { self.pending_key_made() }
-  let pa = self.place_pending_snapshot(ws, station, of_name, made_key, "", preview, picked, project=project, folder=folder, cwd=cwd)
-  match self.local_outbox.ask_new_chat(self.rt, made_key, tentative_ask, self.rt.now(), station, place_ask=Some(pa), dispatch=false) {
-    Ok(_) => ()
-    Err(e) => return protocol::CoreEvent::Err(id, invalid_params(e))
-  }
-  self.choose_used(station, tentative_ask, Some(key), record_auto_recent=false)
-  if self.local_outbox.online {
-    match self.local_outbox.pending_of(made_key) {
-      Some(op) => self.local_outbox.dispatch_pending_chat(self.rt, op)
-      None => ()
-    }
-  }
-  protocol::CoreEvent::Ok(id, base_codec::json_obj([
-    ("station", base_codec::json_str(station)),
-    ("key", base_codec::json_str(made_key)),
-    ("runtime", present::cj_at(tentative_ask, "runtime")),
-    ("model", present::cj_at(tentative_ask, "model")),
-    ("effort", present::cj_at(tentative_ask, "effort")),
-  ]), None)
 }
 
 /// `newChat.create` once its station stands (cc_choose_place.pion): asked of `station` with `ask` by `key` (the topic's

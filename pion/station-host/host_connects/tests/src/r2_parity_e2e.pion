@@ -275,6 +275,13 @@ fn test_cold_shutdown_live_actor_e2e(w : World, base : String) -> Result[Unit, S
     if h_hd2.recv_timeout(5000L) != Ok(Some(true)) {
       err_d = Some("HoldStopped chat:hd2 failed"); host_runtime::cancel(stop_d); return
     }
+    // (what the mover's thread waits for before a chat that came with its files is shown)
+    let let_go : Channel[Bool] = Channel::new(1)
+    let _ = req_d.try_send(host_sessions::Request::StagedLetGo(let_go))
+    host_sessions::wake()
+    if let_go.recv_timeout(5000L) != Ok(Some(true)) {
+      err_d = Some("StagedLetGo failed"); host_runtime::cancel(stop_d); return
+    }
     // Queue Release + ReleaseStopped WITHOUT wake(), then immediately cancel(stop_d) so the actor exits
     // its main loop and drains both messages inside real `settle_for_handover`.
     let _ = req_d.try_send(host_sessions::Request::Release("chat:hd1"))

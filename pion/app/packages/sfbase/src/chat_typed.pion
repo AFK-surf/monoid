@@ -862,8 +862,8 @@ pub struct ChatSaid {
   pub ending : String
   /// Whether it has a card.
   pub has_card : Bool
-  /// notice_group_foldable_raw's.
-  pub notice_foldable : Bool
+  /// notice_fold_kind_raw's (0 none, 1 plain fact, 2 openedChat).
+  pub notice_fold_kind : Int
   /// How many notices it stands for (its notice's `count` where 2 or more, else 1).
   pub notice_count : Int
   /// The last seq its notice folds (its notice's `lastSeq`, else `seq`).
@@ -891,7 +891,7 @@ pub fn chat_said_of_json(j : codec::Json) -> ChatSaid {
     by_agent: settings::text(settings::field(s, "by"), "agent"),
     ending: settings::text(s, "ending"),
     has_card: settings::field(s, "card") is Some(codec::Json::Object(_)),
-    notice_foldable: notice_group_foldable_raw(j),
+    notice_fold_kind: notice_fold_kind_raw(j),
     notice_count: match opt_number(notice, "count") {
       Some(n) if n >= 2.0 => n.to_int()
       _ => 1
@@ -922,7 +922,7 @@ pub fn chat_said_of_typed(m : core_bus::TypedChatMessage) -> ChatSaid {
     by_agent: m.by.agent.unwrap_or(""),
     ending: m.ending.unwrap_or(""),
     has_card: m.card.is_some(),
-    notice_foldable: core_bus::chat_msg_notice_foldable(m),
+    notice_fold_kind: core_bus::chat_msg_notice_fold_kind(m),
     notice_count: match m.notice {
       Some(n) => match n.count { Some(c) if c >= 2L => c.to_int(); _ => 1 }
       Option::None => 1
@@ -954,10 +954,10 @@ pub fn chat_said_of_message(m : Message) -> ChatSaid {
     by_agent: m.by.agent.unwrap_or(""),
     ending: m.ending,
     has_card: m.card is Some(_),
-    notice_foldable: false,
+    notice_fold_kind: notice_fold_kind(m),
     notice_count: m.notice_count,
     notice_last_seq: m.notice_last_seq,
-    notice_failed: false,
+    notice_failed: m.notice_failed,
     notice_stands_of: notice_stands_of(m),
   }
 }

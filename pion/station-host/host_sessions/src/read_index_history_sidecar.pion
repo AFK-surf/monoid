@@ -271,7 +271,7 @@ fn ReadIndexBuilder::step_history_sidecar(
     state.empty_main_tc = -1L
     state.logged_backoff_until = 0L
     state.consecutive_rebuilds = 0
-    state.backoff_until_ms = 0L; state.legacy_v1_cleaned_fid = ""
+    state.backoff_until_ms = 0L; state.legacy_v1_cleaned_fid = ""; state.logged_cfg_err_sig = ""
   }
   let now = now_ms()
   if state.backoff_until_ms > now {
@@ -313,34 +313,52 @@ fn ReadIndexBuilder::step_history_sidecar(
     }
     _ => ()
   }
-  // Even when the urgent queue is empty, detect missing/suspect/unverified published generation or new sessions after empty scan.
-  if state.scan_done && state.writer.is_none() && !(state.active_is_new && state.active_gen > 0L) {
+  // Detect missing/suspect/unverified published generation at startup (once) and when scan completes.
+  let is_startup_seal_check = !state.scan_initialized && !state.startup_seal_checked
+  if (state.scan_done || is_startup_seal_check) && state.writer.is_none() && !(state.active_is_new && state.active_gen > 0L) {
     match history_current_v2_or_zero(data) {
       Err(_) => return Ok(true)
       Ok(0L) => {
-        let db_changed = match main_db_opt {
-          Some(d) => match d.data_version() {
-            Ok(dv) => state.empty_main_dv < 0L || dv != state.empty_main_dv || d.total_changes() != state.empty_main_tc
-            Err(_) => false
+        if is_startup_seal_check { state.startup_seal_checked = true } else {
+          let db_changed = match main_db_opt {
+            Some(d) => match d.data_version() {
+              Ok(dv) => state.empty_main_dv < 0L || dv != state.empty_main_dv || d.total_changes() != state.empty_main_tc
+              Err(_) => false
+            }
+            None => false
           }
-          None => false
-        }
-        if db_changed || builders_search::history_sidecar_urgent_pending() > 0 {
-          state.reset_scan()
+          if db_changed || builders_search::history_sidecar_urgent_pending() > 0 { state.reset_scan() }
         }
       }
       Ok(g) => {
         let gpath = builders_search::history_sidecar_db_path(data, g)
         let gfid = sql_db::file_id_of(gpath).unwrap_or("")
-        if state.force_new_gen || gfid == "" || builders_search::is_history_sidecar_suspect(gpath, gfid) {
+        if is_startup_seal_check && (state.force_new_gen || !(choose_resumable_history_compaction_gen(builders_search::history_sidecar_dir(data), g) is Ok(None))) {
+          state.startup_seal_checked = true
+        } else if state.force_new_gen || gfid == "" || builders_search::is_history_sidecar_suspect(gpath, gfid) {
           emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "sidecar_corrupt", g, 0, 0, 0, 0, 0, 0L, 0L)
           let _ = state.schedule_rotation(data, now, false)
+          if is_startup_seal_check && state.backoff_until_ms <= now { state.startup_seal_checked = true }
           return Ok(false)
-        }
-        if !builders_search::history_sidecar_seal_valid_for_file(gpath, gfid, wall_ms=read_wall()) {
+        } else if !builders_search::history_sidecar_seal_valid_for_file(gpath, gfid, wall_ms=read_wall()) {
           if builders_search::inspect_history_seal_owner(gpath, gfid) is builders_search::HistorySealOwner::Foreign {
             emit_history_sidecar_build_log(w_opt, log_fn, "rotated", "foreign_seal", g, 0, 0, 0, 0, 0, 0L, 0L)
-            let _ = state.schedule_rotation(data, now, false); return Ok(false)
+            let _ = state.schedule_rotation(data, now, false)
+            if is_startup_seal_check && state.backoff_until_ms <= now { state.startup_seal_checked = true }
+            return Ok(false)
+          }
+          if is_startup_seal_check {
+            let t0 = read_now_us()
+            match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
+              Some(_) => {
+                if !state.opened_had_seal && !state.need_prune_on_open {
+                  let d = read_now_us() - t0
+                  emit_history_sidecar_build_log(w_opt, log_fn, "verified", "startup_unsealed", g, 0, 0, 0, 0, 0, 0L, if d > 0L { d / 1000L } else { 0L })
+                }
+                state.startup_seal_checked = true; return Ok(false)
+              }
+              None => { if state.backoff_until_ms <= now { state.startup_seal_checked = true }; return Ok(state.backoff_until_ms > now) }
+            }
           }
           state.open_reader_count = state.open_reader_count + 1
           match builders_search::HistorySidecarReader::open_fast(gpath, wall_ms=read_wall()) {
@@ -367,7 +385,7 @@ fn ReadIndexBuilder::step_history_sidecar(
               }
             }
           }
-        }
+        } else if is_startup_seal_check { state.startup_seal_checked = true }
       }
     }
   }
@@ -433,8 +451,22 @@ fn ReadIndexBuilder::step_history_sidecar(
           state.scan_seen_paths.clear()
           state.scan_initialized = true
           if !state.scan_profiles_loaded {
-            state.scan_profiles = load_history_scan_profiles(data)
+            let (profiles, cfg_err) = load_history_scan_profiles(data)
+            state.scan_profiles = profiles
             state.scan_profiles_loaded = true
+            match cfg_err {
+              Some(code) => {
+                let sig = match sql_db::file_stat_of(data + "/config.json") {
+                  Some(s) => code + "|" + s.1.to_string() + "|" + s.2.to_string()
+                  None => code
+                }
+                if sig != state.logged_cfg_err_sig {
+                  state.logged_cfg_err_sig = sig
+                  emit_history_sidecar_build_log(w_opt, log_fn, "error", code, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
+                }
+              }
+              None => { state.logged_cfg_err_sig = "" }
+            }
           }
           if state.scan_finder.is_none() {
             state.scan_finder = Some(make_history_scan_finder())
@@ -495,6 +527,10 @@ fn ReadIndexBuilder::step_history_sidecar(
           if is_busy_msg(e) {
             state.scan_sess_idx = state.scan_sess_idx - 1
             return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))
+          }
+          if !state.logged_scan_err {
+            state.logged_scan_err = true
+            emit_history_sidecar_build_log(w_opt, log_fn, "error", "scan_read_error", state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
           }
         }
       }

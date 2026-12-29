@@ -4,7 +4,7 @@ import "protocol"
 /// What a week cost, one tile of it and the total, still being read where `partial`.
 fn rtu_view(cost : String, partial : Bool) -> core_bus::TypedView {
   core_bus::TypedView::Usage(core_bus::TypedUsageView::{
-    ..core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: partial, text: None, failing: core_bus::Rows::of([]), empty: false }, []),
+    ..core_bus::TypedUsageView::prices_alone(core_bus::TypedUsageWait::{ reading: partial, text: None, failing: core_bus::Rows::of([]), empty: false, has_offline: None }, []),
     tiles: core_bus::Rows::of([core_bus::TypedUsageTile::{ label: "Cost", value: cost, change: None, sub: None }]),
     partial,
   })

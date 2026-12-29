@@ -382,6 +382,8 @@ pub struct FileSearchStats {
   pub cached_incomplete : Bool
   pub spot_ms : Int64
   pub spot_deadline_hit : Bool
+  pub hit_visit_cap : Bool
+  pub cut : Bool
 }
 
 pub fn FileSearchStats::empty() -> FileSearchStats {
@@ -394,6 +396,8 @@ pub fn FileSearchStats::empty() -> FileSearchStats {
     cached_incomplete: false,
     spot_ms: 0L,
     spot_deadline_hit: false,
+    hit_visit_cap: false,
+    cut: false,
   }
 }
 
@@ -1029,6 +1033,8 @@ fn file_search_query(
         cached_incomplete: cached_inc,
         spot_ms: 0L,
         spot_deadline_hit: false,
+        hit_visit_cap: false,
+        cut: false,
       },
     )
   }
@@ -1052,10 +1058,10 @@ fn file_search_query(
   let (res, should_cache, incomplete, stats) = if (!writer && pinned.length() == 0) || (writer && home == "") {
     (None, false, false, FileSearchStats::empty())
   } else if !state.acquire_slot(turn_id, stop, turn_tok, slot_deadline, now) {
-    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false })
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true })
   } else if until_ms.is_some() && walk_left() <= 0L {
     state.release_slot()
-    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false })
+    (None, false, true, FileSearchStats::{ visited: 0, max_depth: 0, read_bytes: 0L, complete: false, from_cache: false, cached_incomplete: false, spot_ms: 0L, spot_deadline_hit: false, hit_visit_cap: false, cut: true })
   } else {
     let inner = fn() -> (Option[base_codec::Json], Bool, Bool, FileSearchStats) {
       let listable = file_search_make_listable(home, protect, norm_protect, pinned, personal_on, writer)
@@ -1082,12 +1088,13 @@ fn file_search_query(
           used_spot = true
           searched = true
           let st0 = clock_monotonic_us()
-          let (sp, sl, sto) = file_search_run_spot_runner(runner, world, home, protect, pinned, words, writer, helper, eff_tok, combined_cancelled, time_ok, in_time, ask_ms)
+          let (sp, sl, sc, sto) = file_search_run_spot_runner(runner, world, home, protect, pinned, words, writer, helper, eff_tok, combined_cancelled, time_ok, in_time, ask_ms)
           let sms = (clock_monotonic_us() - st0) / 1000L
           spot_ms = if sms < 0L { 0L } else { sms }
           spot_timed_out = sto
-          spot_end_timed_out = !sl && until_ms.is_some() && walk_left() <= 0L
-          if sl { left = true; cut = true }
+          spot_end_timed_out = !sc && until_ms.is_some() && walk_left() <= 0L
+          if sl { left = true }
+          if sc { cut = true }
           for p in sp { raw_paths.push(p) }
         }
         None => match spotlight {
@@ -1172,6 +1179,8 @@ fn file_search_query(
             cached_incomplete: false,
             spot_ms: if used_spot { spot_ms } else { 0L },
             spot_deadline_hit: false,
+            hit_visit_cap,
+            cut,
           },
         )
       } else {
@@ -1191,6 +1200,8 @@ fn file_search_query(
             cached_incomplete: false,
             spot_ms: if used_spot { spot_ms } else { 0L },
             spot_deadline_hit: used_spot && (spot_timed_out || spot_end_timed_out),
+            hit_visit_cap,
+            cut,
           },
         )
       }

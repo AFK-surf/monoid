@@ -253,6 +253,10 @@ test "Windows self-heal quotes environment values and rejects invalid names" {
   debug_assert(!ps.contains("whoami") && !ps.contains("PATH") && !ps.contains("MISSING"), "invalid names")
   debug_assert(ps.contains("$run = 'C:\\O''Neil'") && ps.contains("'install.ps1'") && ps.contains("'update.exit'"), "installer")
   debug_assert(ps.contains("Unregister-ScheduledTask -TaskName 'O''Neil update'"), "cleanup")
+  let sh_envs = with_self_heal_env(["STILLFAIL_SELF_HEAL=0", "STILLFAIL_DATA=/d"])
+  debug_assert(sh_envs == ["STILLFAIL_SELF_HEAL=1", "STILLFAIL_DATA=/d"], "with_self_heal_env forces 1")
+  let sh_ps = win_self_heal_update_ps1("C:\\run", sh_envs, "Work update")
+  debug_assert(sh_ps.contains("$env:STILLFAIL_SELF_HEAL = '1'\r\n"), "Windows self-heal emits STILLFAIL_SELF_HEAL=1")
 }
 
 test "Windows self-heal registers the copied wrapper at the configured run level" {

@@ -166,6 +166,9 @@ test "archive policy: with one that cannot be read the station's patrol packs no
   let (base, data) = apt_store(w, "archive-no-policy", "{\"archivedWorkspaceDays\":\"1\",\"workspaceBackups\":{\"s3\":{\"ws1\":[" + target + "]}}}")
   // (archives are written to a workspace's own target, by a station in it)
   debug_assert(station_sys::mkdir_p(data + "/mesh") && station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"station\":\"st-1\",\"workspace\":\"ws1\"}".to_bytes(), 384), "cloud")
+  // (a station's cloud rounds wait for the first live backup to such a target, but not for ever, and not with a disk nearly
+  // full: this one has waited long enough, whatever the disk of the machine that runs the test)
+  debug_assert(station_sys::write_file_atomic(data + "/cloud-archive-wait.ms", "1".to_bytes()), "waited")
   // what only the cloud archive's own round removes
   let left = data + "/replica/cloud-chat-left"
   debug_assert(station_sys::mkdir_p(data + "/replica") && station_sys::write_file_atomic(left, "x".to_bytes()), "left over")

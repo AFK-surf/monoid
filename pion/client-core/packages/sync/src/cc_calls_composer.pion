@@ -152,32 +152,26 @@ fn ClientCore::evaluate_draft_topic_view(self : ClientCore, id : Int64, topic : 
   }
 }
 
-/// `draft.get`.
-fn ClientCore::call_draft_get(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  // 1:1 with `client/core-ts/src/core/calls.ts:901-913`: accepts `{ key }` OR `{ station, chat }`.
+/// Resolve and authorize the `(station, chat)` target of `draft.get` / `draft.put`
+/// (1:1 with `client/core-ts/src/core/calls.ts:901-921`: accepts `{ key }` OR `{ station, chat }`).
+fn ClientCore::resolve_draft_target(self : ClientCore, id : Int64, params : base_codec::Json) -> Result[(String, String), protocol::CoreEvent] {
   let key_param = proto_str(params, "key")
   let (raw_st, chat) = match key_param {
     Some(k) => match draft_at_key(k) {
       Some(pair) => pair
-      None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "invalid draft key" }))
+      None => return Err(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "invalid draft key" }))
     }
     None => {
-      let s = match proto_str(params, "station") {
-        Some(v) => if v.length() > 0 { v } else { "" }
-        None => ""
-      }
-      let c = match proto_str(params, "chat") {
-        Some(v) => if v.length() > 0 { v } else { "" }
-        None => ""
-      }
+      let s = proto_str(params, "station").unwrap_or("")
+      let c = proto_str(params, "chat").unwrap_or("")
       if s.length() == 0 || c.length() == 0 {
-        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing key or station+chat" }))
+        return Err(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing key or station+chat" }))
       }
       (s, c)
     }
   }
   if !self.can_read_draft_target(key_param, raw_st, chat) {
-    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+    return Err(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   let target_st = if chat == "new" || (chat.starts_with("board:") && !raw_st.contains("/")) {
     raw_st
@@ -187,55 +181,30 @@ fn ClientCore::call_draft_get(self : ClientCore, req : protocol::CoreRequest, id
     if chat.starts_with("new:") {
       match self.resolve_pending_station(base, chat) {
         Some(s) => s
-        None => return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+        None => return Err(protocol::CoreEvent::Err(id, self.gate_err()))
       }
     } else { base }
   }
-  return match self.composers.try_read_draft(target_st, chat) {
+  Ok((target_st, chat))
+}
+
+/// `draft.get`.
+fn ClientCore::call_draft_get(self : ClientCore, _req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let (target_st, chat) = match self.resolve_draft_target(id, params) {
+    Ok(pair) => pair
+    Err(ev) => return Some(ev)
+  }
+  match self.composers.try_read_draft(target_st, chat) {
     Some(d) => Some(protocol::CoreEvent::Ok(id, d, None))
     None => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "draft read failed" }))
   }
-  self.router.handle(req)
 }
 
 /// `draft.put`.
-fn ClientCore::call_draft_put(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  // 1:1 with `client/core-ts/src/core/calls.ts:901-921`: accepts `{ key }` OR `{ station, chat }`.
-  let key_param = proto_str(params, "key")
-  let (raw_st, chat) = match key_param {
-    Some(k) => match draft_at_key(k) {
-      Some(pair) => pair
-      None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "invalid draft key" }))
-    }
-    None => {
-      let s = match proto_str(params, "station") {
-        Some(v) => if v.length() > 0 { v } else { "" }
-        None => ""
-      }
-      let c = match proto_str(params, "chat") {
-        Some(v) => if v.length() > 0 { v } else { "" }
-        None => ""
-      }
-      if s.length() == 0 || c.length() == 0 {
-        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing key or station+chat" }))
-      }
-      (s, c)
-    }
-  }
-  if !self.can_read_draft_target(key_param, raw_st, chat) {
-    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
-  }
-  let target_st = if chat == "new" || (chat.starts_with("board:") && !raw_st.contains("/")) {
-    raw_st
-  } else {
-    let canon = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
-    let base = if canon.length() > 0 { canon } else { raw_st }
-    if chat.starts_with("new:") {
-      match self.resolve_pending_station(base, chat) {
-        Some(s) => s
-        None => return Some(protocol::CoreEvent::Err(id, self.gate_err()))
-      }
-    } else { base }
+fn ClientCore::call_draft_put(self : ClientCore, _req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let (target_st, chat) = match self.resolve_draft_target(id, params) {
+    Ok(pair) => pair
+    Err(ev) => return Some(ev)
   }
   let (draft_val, defer) = match base_codec::json_get(params, "value") {
     Some(v) => (v, None)
@@ -246,11 +215,10 @@ fn ClientCore::call_draft_put(self : ClientCore, req : protocol::CoreRequest, id
   match self.composers.put_draft(target_st, chat, draft_val, defer=defer) {
     Some(put) => {
       self.composer_release(was)
-      return Some(protocol::CoreEvent::Ok(id, put, None))
+      Some(protocol::CoreEvent::Ok(id, put, None))
     }
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "draft read failed" }))
+    None => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "draft read failed" }))
   }
-  self.router.handle(req)
 }
 
 /// `markdown`.

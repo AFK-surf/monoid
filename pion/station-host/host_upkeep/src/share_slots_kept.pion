@@ -86,7 +86,7 @@ fn Sharing::load_slots(self : Sharing, now : Int64) -> Unit {
     let n = idx.remote.get(account).unwrap_or(0)
     if n == 0 { continue }
     for pair in idx.shares_by_ak[account] {
-      let cap = profile_cap(self.slots, pair.1, idx.account_cap.get(account).unwrap_or(None))
+      let cap = idx.cap_for(self.slots, pair.1, account)
       self.view_set(pair.0, Some(n.to_string() + ":" + cap.unwrap_or(0).to_string()))
     }
   }

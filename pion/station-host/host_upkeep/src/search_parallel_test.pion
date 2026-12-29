@@ -538,7 +538,7 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
                 } else {
                   let _ = host_runtime::wait_for_done(w, gate_open, ask.stop)
                 }
-                let _ = ask.reply.send((ImmArray::from_array([res_path]), false, false))
+                let _ = ask.reply.send(SpotOutcome::{ paths: ImmArray::from_array([res_path]), left: false, cut: false, timed_out: false })
               })
             }
             None => ()
@@ -602,7 +602,7 @@ test "p2b parallel: Spotlight 3x mdfind and Helper run 4-way concurrently in det
           } else {
             let _ = host_runtime::wait_for_done(w, ro_open, ask.stop)
           }
-          let _ = ask.reply.send((ImmArray::from_array([f_open]), false, false))
+          let _ = ask.reply.send(SpotOutcome::{ paths: ImmArray::from_array([f_open]), left: false, cut: false, timed_out: false })
         }
         None => ()
       }
@@ -803,7 +803,7 @@ fn sp_helper_mock_spot(
     } else {
       f_said
     }
-    let _ = ask.reply.send((ImmArray::from_array([res_path]), false, false))
+    let _ = ask.reply.send(SpotOutcome::{ paths: ImmArray::from_array([res_path]), left: false, cut: false, timed_out: false })
   }
   if reverse_reply {
     // Reply apps -> said -> name so deterministic merge order is proven independent of arrival order.
@@ -1043,7 +1043,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
     spawn(s, fn() -> Unit {
       for _ in 0..<3 {
         match ask_ch.recv() {
-          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), ask.limit == 100, ask.limit == 100)) }
+          Some(ask) => { let _ = ask.reply.send(SpotOutcome::{ paths: ImmArray::from_array([r1]), left: ask.limit == 100, cut: ask.limit == 100, timed_out: ask.limit == 100 }) }
           None => ()
         }
       }
@@ -1071,7 +1071,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
     spawn(s, fn() -> Unit {
       for _ in 0..<3 {
         match ser_ch.recv() {
-          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), ask.limit == 50, ask.limit == 50)) }
+          Some(ask) => { let _ = ask.reply.send(SpotOutcome::{ paths: ImmArray::from_array([r1]), left: ask.limit == 50, cut: ask.limit == 50, timed_out: ask.limit == 50 }) }
           None => ()
         }
       }
@@ -1093,7 +1093,7 @@ test "p2b r3: P2-2 timed-out/partial results never populate GLOBAL_FILE_SEARCH c
     spawn(s, fn() -> Unit {
       for _ in 0..<3 {
         match ok_ch.recv() {
-          Some(ask) => { let _ = ask.reply.send((ImmArray::from_array([r1]), false, false)) }
+          Some(ask) => { let _ = ask.reply.send(SpotOutcome::{ paths: ImmArray::from_array([r1]), left: false, cut: false, timed_out: false }) }
           None => ()
         }
       }

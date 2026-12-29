@@ -85,6 +85,8 @@ jobs:
           AFK_OIDC_JSON: ${{ secrets.AFK_OIDC_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
+          STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}
+          AFK_CAN_DELETE_TOKEN: ${{ secrets.AFK_CAN_DELETE_TOKEN }}
           # Once still.fail's accounts moved into monoid's cloud (the variable CLOUD_MOVED on: workflows/move-cloud.yml),
           # its API forwards there (cloud/src/guests.ts).
           FORWARD_TO: ${{ vars.CLOUD_MOVED == 'on' && 'https://app.monoid.build' || '' }}
@@ -141,6 +143,8 @@ jobs:
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
+          STRIPE_CONFIG_JSON: ${{ secrets.STRIPE_CONFIG_JSON }}
+          AFK_CAN_DELETE_TOKEN: ${{ secrets.AFK_CAN_DELETE_TOKEN }}
         run: |
           ref="${ENTERPRISE_REF:-main}"
           if [ "$DRY_RUN" = true ]; then

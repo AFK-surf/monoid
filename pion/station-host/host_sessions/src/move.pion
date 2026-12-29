@@ -398,6 +398,8 @@ pub fn MoveHandle::start(w : World, s : Scope, loose : Scope, data : String, pla
               }
               Err(why) => Err(why)
             }
+          } else if method == "handover.show" && !staged_let_go(box) {
+            Err("what another move staged here of its threads is not let go of yet")
           } else { ins.answer(w,req,keep_sends=ks,move_on=mon,console_only=console_only) }
           // (the gate as the hand-over now stands, before its asker hears: a begin's files come only after its answer, and
           // a begin lets go of older ones of its chats)
@@ -984,7 +986,7 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
     fn(k : String) -> Result[Array[String], (String, Array[String])] { keep_jobs_for_chat(w,data,box,k) },
     fn(kept : Array[String]) -> Unit { restore_kept_jobs_for_chat(data,box,kept) },
     fn(o : host_upkeep::HandOut, connects_to_carry : Array[base_codec::Json]) -> Result[Unit,String] {
-      let ha = Some(self.hold_all_for_move(box, lang, wait_turn))
+      let ha = Some(self.hold_all_to_hand(data, plane, box, lang, ws, to, wait_turn))
       host_upkeep::hand_over(w,o,hooks_for(data,box),fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
         if field(req,"method") != "handover.begin" || connects_to_carry.length() == 0 { return ask_chat(lang,plane,ws,to,req,bytes) }
         let answer = ask_station(lang,plane,ws,to,with_key(req,"described",base_codec::json_arr(connects_to_carry)),bytes)?

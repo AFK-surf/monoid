@@ -271,10 +271,7 @@ fn OverviewReadings::note_write(self : OverviewReadings, db_id : Int, mode : Str
   self.writes.set(k, self.writes.get(k).unwrap_or(0) + 1)
 }
 pub fn OverviewReadings::take_writes(self : OverviewReadings) -> String {
-  if self.writes.length() == 0 { return "" }
-  let xs : Array[(String, Int)] = []; for k in self.writes.keys() { xs.push((k, self.writes.get(k).unwrap_or(0))) }; self.writes.clear()
-  for i in 1..<xs.length() { let mut j = i; while j > 0 && (xs[j].1 > xs[j - 1].1 || (xs[j].1 == xs[j - 1].1 && xs[j].0 < xs[j - 1].0)) { let t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; j -= 1 } }
-  let out : Array[String] = []; for i in 0..<(if xs.length() < 6 { xs.length() } else { 6 }) { out.push(xs[i].0 + "=" + xs[i].1.to_string()) }; out.join(",")
+  drain_overview_counts(self.writes, 6)
 }
 pub fn ClientCore::take_overview_writes(self : ClientCore) -> String { self.overview_readings.take_writes() }
 
@@ -290,15 +287,14 @@ fn OverviewReadings::note_write_build(
   self.build_writes.set(k, (cur.0 + 1, cur.1 + slots, cur.2 + full))
 }
 
-/// Each build says overview writes, profile rows changed and full profile writes, in that order.
-pub fn OverviewReadings::take_write_builds(self : OverviewReadings) -> String {
-  if self.build_writes.length() == 0 { return "" }
+fn drain_overview_write_builds(m : Map[String, (Int, Int, Int)]) -> String {
+  if m.length() == 0 { return "" }
   let xs : Array[(String, Int, Int, Int)] = []
-  for k in self.build_writes.keys() {
-    let v = self.build_writes.get(k).unwrap_or((0, 0, 0))
+  for k in m.keys() {
+    let v = m.get(k).unwrap_or((0, 0, 0))
     xs.push((k, v.0, v.1, v.2))
   }
-  self.build_writes.clear()
+  m.clear()
   for i in 1..<xs.length() {
     let mut j = i
     while j > 0 && (xs[j].2 > xs[j - 1].2 ||
@@ -312,6 +308,11 @@ pub fn OverviewReadings::take_write_builds(self : OverviewReadings) -> String {
     out.push(xs[i].0 + "=" + xs[i].1.to_string() + "/" + xs[i].2.to_string() + "/" + xs[i].3.to_string())
   }
   out.join(",")
+}
+
+/// Each build says overview writes, profile rows changed and full profile writes, in that order.
+pub fn OverviewReadings::take_write_builds(self : OverviewReadings) -> String {
+  drain_overview_write_builds(self.build_writes)
 }
 
 pub fn ClientCore::take_overview_write_builds(self : ClientCore) -> String {
@@ -706,21 +707,7 @@ fn OverviewReadings::note_profile_diff(
 
 /// Top-8 anonymized profile diff buckets since the last take (`k1=n1,k2=n2,...`).
 pub fn OverviewReadings::take_profile_diffs(self : OverviewReadings) -> String {
-  if self.profile_diffs.length() == 0 { return "" }
-  let xs : Array[(String, Int)] = []
-  for k in self.profile_diffs.keys() { xs.push((k, self.profile_diffs.get(k).unwrap_or(0))) }
-  self.profile_diffs.clear()
-  for i in 1..<xs.length() {
-    let mut j = i
-    while j > 0 && (xs[j].1 > xs[j - 1].1 || (xs[j].1 == xs[j - 1].1 && xs[j].0 < xs[j - 1].0)) {
-      let t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; j -= 1
-    }
-  }
-  let out : Array[String] = []
-  for i in 0..<(if xs.length() < 8 { xs.length() } else { 8 }) {
-    out.push(xs[i].0 + "=" + xs[i].1.to_string())
-  }
-  out.join(",")
+  drain_overview_counts(self.profile_diffs, 8)
 }
 
 pub fn ClientCore::take_overview_profile_diffs(self : ClientCore) -> String {
@@ -743,23 +730,11 @@ fn cap_bucket_32(contains : Bool, len : Int, has_other : Bool, bucket : String) 
   if contains || len < 31 || (len == 31 && has_other) { bucket } else { "other" }
 }
 
-/// Drain and merge `overview.writes` across unique active cores (32-bucket `"other"` cap, Top-6).
-pub fn take_overview_writes_all(cores : Array[ClientCore]) -> String {
-  if cores.length() == 0 { return "" }
-  let uniq = dedup_cores(cores)
-  if uniq.length() == 1 { return uniq[0].take_overview_writes() }
-  let merged : Map[String, Int] = Map::new()
-  for c in uniq {
-    let m = c.overview_readings.writes
-    for k in m.keys() {
-      let bk = cap_bucket_32(merged.contains(k), merged.length(), merged.contains("other"), k)
-      merged.set(bk, merged.get(bk).unwrap_or(0) + m.get(k).unwrap_or(0))
-    }
-    m.clear()
-  }
-  if merged.length() == 0 { return "" }
+fn drain_overview_counts(m : Map[String, Int], limit : Int) -> String {
+  if m.length() == 0 { return "" }
   let xs : Array[(String, Int)] = []
-  for k in merged.keys() { xs.push((k, merged.get(k).unwrap_or(0))) }
+  for k in m.keys() { xs.push((k, m.get(k).unwrap_or(0))) }
+  m.clear()
   for i in 1..<xs.length() {
     let mut j = i
     while j > 0 && (xs[j].1 > xs[j - 1].1 || (xs[j].1 == xs[j - 1].1 && xs[j].0 < xs[j - 1].0)) {
@@ -767,17 +742,38 @@ pub fn take_overview_writes_all(cores : Array[ClientCore]) -> String {
     }
   }
   let out : Array[String] = []
-  for i in 0..<(if xs.length() < 6 { xs.length() } else { 6 }) {
+  for i in 0..<(if xs.length() < limit { xs.length() } else { limit }) {
     out.push(xs[i].0 + "=" + xs[i].1.to_string())
   }
   out.join(",")
+}
+
+fn take_overview_counts_all(cores : Array[ClientCore], pick : (OverviewReadings) -> Map[String, Int], limit : Int) -> String {
+  if cores.length() == 0 { return "" }
+  let uniq = dedup_cores(cores)
+  if uniq.length() == 1 { return drain_overview_counts(pick(uniq[0].overview_readings), limit) }
+  let merged : Map[String, Int] = Map::new()
+  for c in uniq {
+    let m = pick(c.overview_readings)
+    for k in m.keys() {
+      let bk = cap_bucket_32(merged.contains(k), merged.length(), merged.contains("other"), k)
+      merged.set(bk, merged.get(bk).unwrap_or(0) + m.get(k).unwrap_or(0))
+    }
+    m.clear()
+  }
+  drain_overview_counts(merged, limit)
+}
+
+/// Drain and merge `overview.writes` across unique active cores (32-bucket `"other"` cap, Top-6).
+pub fn take_overview_writes_all(cores : Array[ClientCore]) -> String {
+  take_overview_counts_all(cores, fn(r : OverviewReadings) -> Map[String, Int] { r.writes }, 6)
 }
 
 /// Drain and merge `overview.build_writes` across unique active cores (32-bucket `"other"` cap, Top-6).
 pub fn take_overview_write_builds_all(cores : Array[ClientCore]) -> String {
   if cores.length() == 0 { return "" }
   let uniq = dedup_cores(cores)
-  if uniq.length() == 1 { return uniq[0].take_overview_write_builds() }
+  if uniq.length() == 1 { return drain_overview_write_builds(uniq[0].overview_readings.build_writes) }
   let merged : Map[String, (Int, Int, Int)] = Map::new()
   for c in uniq {
     let m = c.overview_readings.build_writes
@@ -789,55 +785,12 @@ pub fn take_overview_write_builds_all(cores : Array[ClientCore]) -> String {
     }
     m.clear()
   }
-  if merged.length() == 0 { return "" }
-  let xs : Array[(String, Int, Int, Int)] = []
-  for k in merged.keys() {
-    let v = merged.get(k).unwrap_or((0, 0, 0))
-    xs.push((k, v.0, v.1, v.2))
-  }
-  for i in 1..<xs.length() {
-    let mut j = i
-    while j > 0 && (xs[j].2 > xs[j - 1].2 ||
-      (xs[j].2 == xs[j - 1].2 && xs[j].1 > xs[j - 1].1) ||
-      (xs[j].2 == xs[j - 1].2 && xs[j].1 == xs[j - 1].1 && xs[j].0 < xs[j - 1].0)) {
-      let t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; j -= 1
-    }
-  }
-  let out : Array[String] = []
-  for i in 0..<(if xs.length() < 6 { xs.length() } else { 6 }) {
-    out.push(xs[i].0 + "=" + xs[i].1.to_string() + "/" + xs[i].2.to_string() + "/" + xs[i].3.to_string())
-  }
-  out.join(",")
+  drain_overview_write_builds(merged)
 }
 
 /// Drain and merge `overview.profile_diffs` across unique active cores (32-bucket `"other"` cap, Top-8).
 pub fn take_overview_profile_diffs_all(cores : Array[ClientCore]) -> String {
-  if cores.length() == 0 { return "" }
-  let uniq = dedup_cores(cores)
-  if uniq.length() == 1 { return uniq[0].take_overview_profile_diffs() }
-  let merged : Map[String, Int] = Map::new()
-  for c in uniq {
-    let m = c.overview_readings.profile_diffs
-    for k in m.keys() {
-      let bk = cap_bucket_32(merged.contains(k), merged.length(), merged.contains("other"), k)
-      merged.set(bk, merged.get(bk).unwrap_or(0) + m.get(k).unwrap_or(0))
-    }
-    m.clear()
-  }
-  if merged.length() == 0 { return "" }
-  let xs : Array[(String, Int)] = []
-  for k in merged.keys() { xs.push((k, merged.get(k).unwrap_or(0))) }
-  for i in 1..<xs.length() {
-    let mut j = i
-    while j > 0 && (xs[j].1 > xs[j - 1].1 || (xs[j].1 == xs[j - 1].1 && xs[j].0 < xs[j - 1].0)) {
-      let t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; j -= 1
-    }
-  }
-  let out : Array[String] = []
-  for i in 0..<(if xs.length() < 8 { xs.length() } else { 8 }) {
-    out.push(xs[i].0 + "=" + xs[i].1.to_string())
-  }
-  out.join(",")
+  take_overview_counts_all(cores, fn(r : OverviewReadings) -> Map[String, Int] { r.profile_diffs }, 8)
 }
 
 /// What is held of the stations `owns` says let go of (a workspace let go of, a station gone).

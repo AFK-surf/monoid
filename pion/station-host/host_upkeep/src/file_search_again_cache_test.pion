@@ -389,7 +389,7 @@ test "file search cache: search summary emits zero-PII fileStats for file search
           match ask_ch.recv() {
             Some(ask) => {
               let _ = spot_calls.fetch_add(1)
-              let _ = ask.reply.send((ImmArray::from_array([note_path]), false, false))
+              let _ = ask.reply.send(SpotOutcome::{ paths: ImmArray::from_array([note_path]), left: false, cut: false, timed_out: false })
             }
             None => break
           }
@@ -427,7 +427,7 @@ test "file search cache: search summary emits zero-PII fileStats for file search
       "fileStats must contain zero PII: " + cold_str,
     )
     match cold_fs {
-      Obj(kvs) => debug_assert(kvs.length() == 8, "fileStats must have exactly 8 keys: " + cold_str)
+      Obj(kvs) => debug_assert(kvs.length() == 10, "fileStats must have exactly 10 keys: " + cold_str)
       _ => panic("fileStats must be JSON object")
     }
     if is_macos {
@@ -443,6 +443,8 @@ test "file search cache: search summary emits zero-PII fileStats for file search
       debug_assert(num_of(cold_fs, "spotMs") == 0L, "Linux spotMs == 0: " + cold_str)
     }
     debug_assert(base_codec::json_get(cold_fs, "spotDeadlineHit") is Some(Bool(false)), "spotDeadlineHit=false: " + cold_str)
+    debug_assert(base_codec::json_get(cold_fs, "hitVisitCap") is Some(Bool(false)), "hitVisitCap=false: " + cold_str)
+    debug_assert(base_codec::json_get(cold_fs, "cut") is Some(Bool(false)), "cut=false: " + cold_str)
     debug_assert(base_codec::json_get(cold_fs, "complete") is Some(Bool(true)), "complete=true: " + cold_str)
     debug_assert(base_codec::json_get(cold_fs, "fromCache") is Some(Bool(false)), "fromCache=false: " + cold_str)
     debug_assert(base_codec::json_get(cold_fs, "cachedIncomplete") is Some(Bool(false)), "cachedIncomplete=false: " + cold_str)
@@ -476,12 +478,14 @@ test "file search cache: search summary emits zero-PII fileStats for file search
     let again_fs = match again_fs_opt { Some(v) => v; None => panic("missing fileStats in again search summary") }
     let again_str = base_codec::json_stringify(again_fs)
     match again_fs {
-      Obj(kvs) => debug_assert(kvs.length() == 8, "cached fileStats must have exactly 8 keys: " + again_str)
+      Obj(kvs) => debug_assert(kvs.length() == 10, "cached fileStats must have exactly 10 keys: " + again_str)
       _ => panic("cached fileStats must be JSON object")
     }
     debug_assert(num_of(again_fs, "visited") == 0L && num_of(again_fs, "maxDepth") == 0L && num_of(again_fs, "readBytes") == 0L, "cached hit stats zeroed: " + again_str)
     debug_assert(num_of(again_fs, "spotMs") == 0L, "cached spotMs == 0: " + again_str)
     debug_assert(base_codec::json_get(again_fs, "spotDeadlineHit") is Some(Bool(false)), "cached spotDeadlineHit=false: " + again_str)
+    debug_assert(base_codec::json_get(again_fs, "hitVisitCap") is Some(Bool(false)), "cached hitVisitCap=false: " + again_str)
+    debug_assert(base_codec::json_get(again_fs, "cut") is Some(Bool(false)), "cached cut=false: " + again_str)
     debug_assert(base_codec::json_get(again_fs, "fromCache") is Some(Bool(true)), "fromCache=true: " + again_str)
     debug_assert(base_codec::json_get(again_fs, "complete") is Some(Bool(true)), "complete=true: " + again_str)
     debug_assert(base_codec::json_get(again_fs, "cachedIncomplete") is Some(Bool(false)), "cachedIncomplete=false: " + again_str)
@@ -554,4 +558,108 @@ test "file search cache: prunes expired entries, bounds found and asked maps, an
   let bw_len = bw_state.found.with_lock(fn(m) { m.length() })
   debug_assert(!bw_hit, "backwards clock jump must miss cache")
   debug_assert(bw_len == 0, "future-dated entry pruned on backwards clock jump, got " + bw_len.to_string())
+}
+
+test "file search parallel: expired deadline, slot exhaustion with remaining deadline, helper_left, and hitVisitCap" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let home = fs_tmp("fsp-r2-home")
+  let dir = w48_tmp("fsp-r2-data")
+  let _ = fs_mkfile(home + "/plan.txt", "hello")
+  let viewer = UpkeepViewer::{
+    workspace: "W",
+    home: true,
+    scopes: ImmArray::from_array(["write"]),
+    email: "lin@example.com",
+    lang: "en",
+    manage: false,
+  }
+
+  // 1) Expired deadline on preflight (no dir / expired before walk) => complete=false, cut=true.
+  let state_exp = FileSearchState::new()
+  let gate_exp : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre_exp = file_search_preflight_with(
+    w, dir, viewer, ImmArray::from_array(["plan"]), 10, stop, 999L, None, false, gate_exp,
+    state=state_exp, clock=Some(FileSearchClock::new(1000L)), home_override=Some(""), use_spot_override=Some(false),
+  )
+  let _ = gate_exp.recv()
+  let (_, _, st_exp) = file_search_finish_preflight(pre_exp, [], false, stop, 999L, fn() -> Int64 { 1000L }, state=state_exp)
+  debug_assert(!st_exp.complete && st_exp.cut && !st_exp.hit_visit_cap, "expired deadline preflight must report complete=false, cut=true")
+
+  // 2) Slot exhausted while total deadline still has 20s left => complete=false, cut=true.
+  let state_slot = FileSearchState::new()
+  let (s1, t_s1) = state_slot.begin_typing(None, "hold1")
+  let (s2, t_s2) = state_slot.begin_typing(None, "hold2")
+  debug_assert(state_slot.try_acquire_or_enqueue(s1, stop, t_s1).is_none(), "hold slot 1")
+  debug_assert(state_slot.try_acquire_or_enqueue(s2, stop, t_s2).is_none(), "hold slot 2")
+  let clk_slot = FileSearchClock::new(1000L)
+  let gate_slot : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let done_ch : Channel[Bool] = Channel::new(1)
+  let mut pre_slot_opt : Option[FileSearchPreflight] = None
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // Deterministically wait until acquire_slot enqueues the waiter before advancing clock past
+      // slot_deadline (4000L) while remaining well under total deadline (21000L).
+      while true {
+        let queued = state_slot.slots.with_lock(fn(sl) { sl.queue.length() > 0 })
+        if queued {
+          clk_slot.set(4500L)
+          break
+        }
+        match done_ch.recv_timeout(1L) {
+          Ok(Some(_)) | Ok(None) => break
+          Err(_) => ()
+        }
+      }
+    })
+    let pre = file_search_preflight_with(
+      w, dir, viewer, ImmArray::from_array(["plan"]), 10, stop, 21000L, None, false, gate_slot,
+      state=state_slot, clock=Some(clk_slot), home_override=Some(home), use_spot_override=Some(false),
+    )
+    let _ = done_ch.send(true)
+    let _ = gate_slot.recv()
+    pre_slot_opt = Some(pre)
+  })
+  state_slot.release_slot()
+  state_slot.release_slot()
+  state_slot.end_typing(s1)
+  state_slot.end_typing(s2)
+  let pre_slot = match pre_slot_opt { Some(p) => p; None => panic("missing slot preflight") }
+  let (_, _, st_slot) = file_search_finish_preflight(pre_slot, [], false, stop, 21000L, fn() -> Int64 { clk_slot.get() }, state=state_slot)
+  debug_assert(!st_slot.complete && st_slot.cut && !st_slot.hit_visit_cap, "slot exhaustion with deadline remaining must report complete=false, cut=true")
+
+  // 3) helper_left=true => complete=false, cut=true; and hit_visit_cap=true passes through and serializes in fileStats.
+  let state_hl = FileSearchState::new()
+  let norm_p = file_search_normalize_protect(protected_search_dirs_from(dir, None))
+  let asker = FileSearchAsker::{ workspace: "W", home: true, scopes: ["write"], typist: None, again: false }
+  let key = file_search_cache_key(["plan"], asker, true, 10, false, [], norm_p)
+  let (tid_hl, tok_hl) = state_hl.begin_typing(None, "plan")
+  let pre_hl = FileSearchPreflight::{
+    cached: None, cached_hit: false, cached_incomplete: false, searched: true,
+    typing_held: true, turn_id: tid_hl, turn_tok: tok_hl, key, t_now: 1000L,
+    home, writer: true, pinned: ImmArray::from_array([]),
+    protect: ImmArray::from_array(protected_search_dirs_from(dir, None)),
+    norm_protect: ImmArray::from_array(norm_p), personal_on: false,
+    words: ImmArray::from_array(["plan"]), limit: 10,
+    raw_paths: ImmArray::from_array([]), left: false, cut: false,
+    visited: 10, max_depth: 1, read_bytes: 5L, hit_visit_cap: true,
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false,
+  }
+  let (_, _, st_hl) = file_search_finish_preflight(pre_hl, [], true, stop, 5000L, fn() -> Int64 { 1000L }, state=state_hl)
+  debug_assert(!st_hl.complete && st_hl.cut && st_hl.hit_visit_cap, "helper_left=true must set complete=false, cut=true, and pass through hit_visit_cap=true")
+  let hl_fields = search_summary_fields("member", false, "file", ["plan"], clock_monotonic_us(), 0L, "miss", false, true, 0, file_stats=Some(st_hl))
+  match shs_field(hl_fields, "fileStats") {
+    Some(Obj(kvs)) => {
+      debug_assert(kvs.length() == 10, "hitVisitCap fileStats must have 10 keys")
+      let fs_obj = base_codec::json_obj(kvs)
+      debug_assert(base_codec::json_get(fs_obj, "hitVisitCap") is Some(Bool(true)), "fileStats.hitVisitCap=true")
+      debug_assert(base_codec::json_get(fs_obj, "cut") is Some(Bool(true)), "fileStats.cut=true")
+      debug_assert(base_codec::json_get(fs_obj, "complete") is Some(Bool(false)), "fileStats.complete=false")
+    }
+    _ => panic("missing fileStats for hitVisitCap")
+  }
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
 }

@@ -35,6 +35,8 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
     } else if sub.starts_with("oi-") {
       // (a self-hosted cloud's own sign-in, OIDC: cloud auth.ts names its accounts `oi-…`, never Google's)
       sf::t("web-pages.settings.account.sso")
+    } else if sub.starts_with("usr_") || sub.starts_with("afk-") {
+      sf::t("web-pages.settings.account.afk")
     } else {
       sf::t("web-pages.settings.account.google")
     }
@@ -83,9 +85,37 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
       settings::answer_process.v = was
     })
   }
+  let billing : signals::Signal[(String, Int, Option[codec::Json])] = signals::signal(("", 0, Option::None))
+  let billing_delete_fresh : signals::Ref[(String, Bool)] = signals::ref_new(("", false))
   let delete = fn() {
     let h = signals::untracked(here)
-    sf::confirm(sf::t("web-pages.settings.account.delete"), sf::t("web-pages.settings.account.deleteConfirmBody"), sf::t("web-pages.settings.account.deleteAction"), danger=true, facts=[(sf::t("common.confirmFact.account"), h.email)], fn() {
+    let (bsub, bstate, bdata) = billing.untracked()
+    let is_fresh = billing_delete_fresh.v == (h.sub, true)
+    let body_key = if bsub == h.sub && bstate == 2 {
+      "web-pages.settings.account.deleteConfirmBody"
+    } else if bsub != h.sub || !is_fresh || bstate != 1 {
+      "web-pages.settings.account.deleteConfirmBodyMaybeSub"
+    } else {
+      let any_sub_nt = settings::flag(bdata, "has_any_non_terminal_subscription")
+      let sub_now = settings::field(bdata, "subscription")
+      let cur_nt = match sub_now {
+        Some(codec::Json::Object(_)) => billing_sub_non_terminal(settings::text(sub_now, "status"))
+        _ => false
+      }
+      let any_nt = settings::flag(bdata, "has_any_non_terminal")
+      let has_pending_co = match settings::field(bdata, "pending_checkout") {
+        Some(codec::Json::Object(_)) => true
+        _ => false
+      }
+      if any_sub_nt || cur_nt {
+        "web-pages.settings.account.deleteConfirmBodyWithSub"
+      } else if has_pending_co || any_nt {
+        "web-pages.settings.account.deleteConfirmBodyMaybeSub"
+      } else {
+        "web-pages.settings.account.deleteConfirmBody"
+      }
+    }
+    sf::confirm(sf::t("web-pages.settings.account.delete"), sf::t(body_key), sf::t("web-pages.settings.account.deleteAction"), danger=true, facts=[(sf::t("common.confirmFact.account"), h.email)], fn() {
       let read_again = (sfbase::mask_global.v)()
       (core.home)()
       // Deleting one account can leave the others signed in after this window closes.
@@ -103,13 +133,168 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
   // that failed) is no block shown, nothing said in red; an ask again that failed for a while (the network, the
   // cloud's trouble) keeps the answer shown
   let referral : signals::Signal[(String, Int, Option[codec::Json])] = signals::signal(("", 0, Option::None))
+  let billing_pending : signals::Signal[Option[(String, String)]] = signals::signal(Option::None)
   let referral_seq : signals::Ref[Int] = signals::ref_new(0)
+  let billing_seq : signals::Ref[Int] = signals::ref_new(0)
+  let billing_syncing : signals::Ref[String] = signals::ref_new("")
+  let billing_sync_sid : signals::Ref[String] = signals::ref_new("")
+  let billing_gen_obs : signals::Ref[Option[(String, Bool, String, Bool)]] = signals::ref_new(Option::None)
+  let billing_synced_stint : signals::Ref[(String, Int)] = signals::ref_new(("", -1))
+  let billing_link_tried : signals::Ref[(String, String, Array[String])] = signals::ref_new(("", "", []))
+  let page_gone : signals::Ref[Bool] = signals::ref_new(false)
+  v.owns(fn() {
+    page_gone.v = true
+    match sfbase::billing_link_pending.untracked() {
+      Some(("portal", "")) => sfbase::billing_link_pending.set(Option::None)
+      _ => ()
+    }
+  }) |> ignore
+  let can_open_billing = fn(sub : String) -> Bool {
+    !page_gone.v && !v.leaving_now() && signals::untracked(here).sub == sub
+  }
+  let is_ios = ui::platform() == 1
+  let note_billing_gen = fn(sub : String, got : codec::Json, from_sync : Bool) {
+    let cur = (sub, settings::flag(Some(got), "enabled"), settings::text(Some(got), "plan"), billing_can_upgrade(Some(got)))
+    let changed = match billing_gen_obs.v {
+      Option::None => from_sync
+      Some(prev) => prev != cur
+    }
+    billing_gen_obs.v = Some(cur)
+    if changed {
+      sfbase::billing_generation.set(sfbase::billing_generation.untracked() + 1)
+    }
+  }
+  let on_checkout_started = fn(sub : String) {
+    billing_syncing.v = ""
+    billing_sync_sid.v = ""
+    billing_delete_fresh.v = (sub, false)
+    billing_seq.v += 1
+  }
+  let read_billing = fn(sub : String) {
+    billing_syncing.v = ""
+    billing_sync_sid.v = ""
+    billing_delete_fresh.v = (sub, false)
+    billing_seq.v += 1
+    let mine = billing_seq.v
+    (core.call)("account.billing", settings::obj([("account", settings::str(sub))]), fn(r) {
+      guard billing_seq.v == mine && billing.untracked().0 == sub else { return }
+      match r {
+        Ok(got) if settings::text(Some(got), "plan") != "" => {
+          billing_delete_fresh.v = (sub, true)
+          billing.set((sub, 1, Some(got)))
+          note_billing_gen(sub, got, false)
+        }
+        Err(e) if billing.untracked().1 == 1 && !referral_unknown(e) => ()
+        Err(e) if referral_unknown(e) => billing.set((sub, 2, Option::None))
+        _ => billing.set((sub, 3, Option::None))
+      }
+    })
+  }
+  let sync_billing = fn(sub : String, session_id : String, cancel : Bool, report_err : Bool, link_kind : String, attempt_id : String) {
+    if is_ios {
+      read_billing(sub)
+      return
+    }
+    billing_delete_fresh.v = (sub, false)
+    billing_seq.v += 1
+    let mine = billing_seq.v
+    billing_syncing.v = sub
+    billing_sync_sid.v = session_id
+    let pairs : Array[(String, codec::Json)] = [("account", settings::str(sub))]
+    if session_id != "" {
+      pairs.push(("session_id", settings::str(session_id)))
+    }
+    if cancel {
+      pairs.push(("cancel", codec::Json::True))
+    }
+    if attempt_id != "" {
+      pairs.push(("attempt_id", settings::str(attempt_id)))
+    }
+    (core.call)("account.billingSync", settings::obj(pairs), fn(r) {
+      if billing_seq.v == mine && billing_syncing.v == sub {
+        billing_syncing.v = ""
+        billing_sync_sid.v = ""
+      }
+      guard billing_seq.v == mine && billing.untracked().0 == sub else { return }
+      match r {
+        Ok(got) if settings::text(Some(got), "plan") != "" => {
+          billing_delete_fresh.v = (sub, true)
+          billing.set((sub, 1, Some(got)))
+          note_billing_gen(sub, got, !cancel)
+          if session_id != "" {
+            match sfbase::billing_link_pending.untracked() {
+              Some((pk, ps)) if ps == session_id && (link_kind == "" || pk == link_kind) => sfbase::billing_link_pending.set(Option::None)
+              _ => ()
+            }
+          }
+        }
+        Err(e) => {
+          let code = settings::text(Some(e), "code")
+          let cross_account = session_id != "" && (code == "forbidden" || code == "not_found" || code == "no_billing_customer" || code == "billing_not_configured")
+          if report_err && can_open_billing(sub) {
+            if cross_account {
+              (core.say)(sf::t("web-pages.settings.account.billing.wrongAccount"))
+            } else {
+              let msg = settings::text(Some(e), "message")
+              (core.say)(if msg != "" && msg != code { msg } else { sf::t("web-pages.settings.account.billing.syncFailed") })
+            }
+          }
+          read_billing(sub)
+        }
+        _ => {
+          if report_err && can_open_billing(sub) {
+            (core.say)(sf::t("web-pages.settings.account.billing.syncFailed"))
+          }
+          read_billing(sub)
+        }
+      }
+    })
+  }
+  // Consume `/account?billing=...&session_id=...` deep-link returns before the stint read so the sync isn't preempted.
+  // On iOS (`ui::platform() == 1`), strictly read-only: clear the link and call `read_billing` only (never `account.billingSync`).
+  v.reacts(fn() { (here().sub, sfbase::billing_link_pending.get()) }, fn(got) {
+    let (sub, pending) = got
+    if sub == "" { return }
+    match pending {
+      Option::None => ()
+      Some((kind, sid)) => {
+        if is_ios || kind == "cancel" {
+          sfbase::billing_link_pending.set(Option::None)
+          if billing.untracked().0 != sub {
+            billing.set((sub, 0, Option::None))
+            billing_delete_fresh.v = (sub, false)
+          }
+          billing_synced_stint.v = (sub, signals::untracked(stint))
+          read_billing(sub)
+        } else if kind == "success" || kind == "portal" || sid != "" {
+          let prev = billing_link_tried.v
+          let tried = if prev.0 == kind && prev.1 == sid { prev.2 } else { [] }
+          if collections::arr_any(tried, fn(s) { s == sub }) { return }
+          tried.push(sub)
+          billing_link_tried.v = (kind, sid, tried)
+          if billing.untracked().0 != sub {
+            billing.set((sub, 0, Option::None))
+            billing_delete_fresh.v = (sub, false)
+          }
+          billing_synced_stint.v = (sub, signals::untracked(stint))
+          if !(billing_syncing.v == sub && billing_sync_sid.v == sid) {
+            sync_billing(sub, sid, false, true, kind, "")
+          }
+        }
+      }
+    }
+  })
   v.reacts(fn() { (here().sub, stint()) }, fn(asked) {
     let sub = asked.0
     referral_seq.v += 1
     let mine = referral_seq.v
     if referral.untracked().0 != sub {
       referral.set((sub, 0, Option::None))
+    }
+    if billing.untracked().0 != sub {
+      billing.set((sub, 0, Option::None))
+      billing_delete_fresh.v = (sub, false)
+      billing_synced_stint.v = ("", -1)
     }
     (core.call)("account.referral", settings::obj([("account", settings::str(sub))]), fn(r) {
       guard referral_seq.v == mine && referral.untracked().0 == sub else { return }
@@ -119,10 +304,38 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
         _ => referral.set((sub, 2, Option::None))
       }
     })
+    match billing_pending.untracked() {
+      Some((psub, sid)) if psub == sub => {
+        billing_pending.set(Option::None)
+        if !(billing_syncing.v == sub && billing_sync_sid.v == sid) {
+          sync_billing(sub, sid, false, false, "", "")
+        }
+      }
+      _ if billing_syncing.v == sub || billing_synced_stint.v == asked => ()
+      _ => {
+        read_billing(sub)
+      }
+    }
   })
+  // After returning from an external Checkout or Portal browser session, sync billing status for that account.
+  v.reacts(fn() { ui::window_focused_id() >= 0 }, fn(focused) {
+    guard focused else { return }
+    let sub = signals::untracked(here).sub
+    match billing_pending.untracked() {
+      Some((psub, sid)) if psub == sub => {
+        billing_pending.set(Option::None)
+        if !(billing_syncing.v == sub && billing_sync_sid.v == sid) {
+          sync_billing(sub, sid, false, false, "", "")
+        }
+      }
+      _ => ()
+    }
+  }, at_start=false)
   let blocks = fn() {
     let shown : Array[String] = ["accounts"]
-    if referral.get().1 != 2 {
+    let bill_now = billing.get()
+    let bill_hidden = bill_now.1 == 2 || bill_now.1 == 3 || (bill_now.1 == 1 && !settings::flag(bill_now.2, "enabled") && !(settings::field(bill_now.2, "subscription") is Some(codec::Json::Object(_))))
+    if referral.get().1 != 2 || !bill_hidden {
       shown.push("referral")
     }
     // (kept by the workspaces' stations: none to keep it where none is in view)
@@ -171,12 +384,58 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
           sf::row_lead_mark_node(l, "plus", loc="src/sfpages/account.pion@stillfail")
         }), loc="src/sfpages/account.pion@stillfail")
       }, loc="src/sfpages/account.pion@stillfail")
-      // inviting friends: what a referral gives (the standard plan's limits, as the cloud says them), how many counted
-      // and where it stands, the account's link to copy
-      "referral" =>
-      sf::section_node(b, fn() { sf::t("web-pages.settings.account.referral.title") }, note=fn() { sf::t("web-pages.settings.account.referral.lead") }, fn(sec) {
-        referral_node(sec, core, fn() { referral.get().2 })
-      }, loc="src/sfpages/account.pion@stillfail")
+      // plan, subscription and referrals integrated on one card (no duplicate plan cards)
+      "referral" => {
+        let is_ios = ui::platform() == 1
+        let billing_enabled = fn() {
+          billing.get().1 == 1 && settings::flag(billing.get().2, "enabled")
+        }
+        let sub_non_terminal_sec = fn() {
+          let f = settings::field(billing.get().2, "subscription")
+          match f {
+            Some(codec::Json::Object(_)) => billing_sub_non_terminal(settings::text(f, "status"))
+            _ => false
+          }
+        }
+        let sub_entitled_sec = fn() {
+          let f = settings::field(billing.get().2, "subscription")
+          match f {
+            Some(codec::Json::Object(_)) => billing_sub_entitled(settings::text(f, "status"))
+            _ => false
+          }
+        }
+        let sec_title = fn() {
+          if billing_enabled() || sub_non_terminal_sec() || (billing.get().1 == 1 && referral.get().1 == 2) {
+            sf::t(if is_ios { "web-pages.settings.account.billing.titleIos" } else { "web-pages.settings.account.billing.title" })
+          } else {
+            sf::t("web-pages.settings.account.referral.title")
+          }
+        }
+        let sec_note = fn() {
+          let bp = settings::text(billing.get().2, "plan")
+          if referral.get().1 != 1 || sub_entitled_sec() || bp == "pro" || bp == "team" || bp == "enterprise" {
+            ""
+          } else {
+            sf::t("web-pages.settings.account.referral.lead")
+          }
+        }
+        let on_checkout_opened = fn(sub : String, session_id : String) {
+          billing_pending.set(Some((sub, session_id)))
+        }
+        let on_portal_opened = fn(sub : String) {
+          billing_pending.set(Some((sub, "")))
+        }
+        let on_discard_checkout = fn(sub : String, attempt_id : String) {
+          if attempt_id == "" {
+            read_billing(sub)
+          } else {
+            sync_billing(sub, "", true, true, "", attempt_id)
+          }
+        }
+        sf::section_node(b, sec_title, note=sec_note, fn(sec) {
+          plan_section_node(sec, core, here, fn() { referral.get().2 }, fn() { billing.get().2 }, on_checkout_started, on_checkout_opened, on_portal_opened, read_billing, on_discard_checkout, can_open_billing)
+        }, loc="src/sfpages/account.pion@stillfail")
+      }
       // the Git identity the person commits as in every workspace of theirs
       "git" => git_personal_node(b, core, here)
       "workspaces" => {
@@ -272,17 +531,74 @@ fn own_face_node(parent : view::View, core : settings::Core, sub : () -> String,
 // moved to 00_init_order.pion: own_face_badge_side
 
 ///|
-/// The account's referrals (`got`, `account.referral`'s answer; None while it is read) in node `parent`, on a card:
-/// on the free plan how many of three steps counted, its own claim among them (with what three bring, and those signed up without a station yet); its
-/// plan with what it allows (at the standard plan or above, the referral limit reached; on the test channel's, its
-/// thanks); its link, copied by 复制.
-/// While it is read, its rows in their bones.
-fn referral_node(parent : view::View, core : settings::Core, got : () -> Option[codec::Json]) -> Unit {
-  parent.pick(fn() { got() is Some(_) }, fn(p, answered) {
+/// Matches the cloud ACTIVE_STATUSES set: subscriptions that currently grant Pro entitlements.
+fn billing_sub_entitled(status : String) -> Bool {
+  status == "active" || status == "trialing" || status == "past_due"
+}
+
+///|
+/// Non-terminal subscriptions: block opening a duplicate Checkout until resolved or ended.
+fn billing_sub_non_terminal(status : String) -> Bool {
+  status == "active" || status == "trialing" || status == "past_due" ||
+  status == "incomplete" || status == "unpaid" || status == "paused"
+}
+
+///|
+/// Whether the account is eligible to open the upgrade plan dialog (free/standard, billing enabled, no non-terminal subscription).
+fn billing_can_upgrade_plan(bill : Option[codec::Json]) -> Bool {
+  if !settings::flag(bill, "enabled") { return false }
+  let plan = settings::text(bill, "plan")
+  if plan != "free" && plan != "standard" { return false }
+  let sub_obj = match settings::field(bill, "subscription") {
+    Some(codec::Json::Object(_)) => settings::field(bill, "subscription")
+    _ => Option::None
+  }
+  !(sub_obj is Some(_) && billing_sub_non_terminal(settings::text(sub_obj, "status")))
+}
+
+///|
+/// Shared upgrade hint eligibility for Usage page: eligible for upgrade and no open pending checkout.
+fn billing_can_upgrade(bill : Option[codec::Json]) -> Bool {
+  if !billing_can_upgrade_plan(bill) { return false }
+  match settings::field(bill, "pending_checkout") {
+    Some(codec::Json::Object(_)) => false
+    _ => true
+  }
+}
+
+///|
+/// Allows external billing URLs only when they use HTTPS with a non-empty host and no whitespace/control chars.
+fn billing_https_url(u : String) -> Bool {
+  if !u.starts_with("https://") { return false }
+  let n = utf16::len(u)
+  if n <= 8 { return false }
+  let mut host_len = 0
+  let mut in_host = true
+  for i = 8; i < n; i = i + 1 {
+    let ch = utf16::code_unit_at(u, i).to_int()
+    if ch <= 0x20 || ch == 0x7f {
+      return false
+    }
+    if in_host {
+      if ch == 47 || ch == 63 || ch == 35 {
+        in_host = false
+      } else {
+        host_len += 1
+      }
+    }
+  }
+  host_len > 0
+}
+
+///|
+/// The account's plan, subscription and referrals (`ref_got`, `bill_got`; both None while read) in node `parent`,
+/// on a single card. On iOS (`ui::platform() == 1`), strictly read-only with no upgrade/manage controls or payment links.
+fn plan_section_node(parent : view::View, core : settings::Core, here : () -> settings::Here, ref_got : () -> Option[codec::Json], bill_got : () -> Option[codec::Json], on_checkout_started : (String) -> Unit, on_checkout_opened : (String, String) -> Unit, on_portal_opened : (String) -> Unit, on_refresh : (String) -> Unit, on_discard_checkout : (String, String) -> Unit, can_open : (String) -> Bool) -> Unit {
+  parent.pick(fn() { ref_got() is Some(_) || bill_got() is Some(_) }, fn(p, answered) {
     if answered {
-      referral_rows_node(p, core, got)
+      plan_rows_node(p, core, here, ref_got, bill_got, on_checkout_started, on_checkout_opened, on_portal_opened, on_refresh, on_discard_checkout, can_open)
     } else {
-      sf::waiting_node(p, fn(s) { referral_rows_node(s, core.quiet(), fn() { Some(referral_sample()) }) }, note=fn() {
+      sf::waiting_node(p, fn(s) { plan_rows_node(s, core.quiet(), here, fn() { Some(referral_sample()) }, fn() { Option::None }, on_checkout_started, fn(_s, _id) { }, fn(_s) { }, on_refresh, on_discard_checkout, can_open) }, note=fn() {
         sf::WaitNote::{ reading: true, text: sf::t("common.reading"), failing: [] }
       }, loc="src/sfpages/account.pion@stillfail")
     }
@@ -290,26 +606,77 @@ fn referral_node(parent : view::View, core : settings::Core, got : () -> Option[
 }
 
 ///|
-/// referral_node's card of what `got` says.
-fn referral_rows_node(parent : view::View, core : settings::Core, got : () -> Option[codec::Json]) -> Unit {
-  let n = fn(key : String) { settings::number(got(), key).to_int() }
+/// plan_section_node's card of what `ref_got` and `bill_got` say.
+fn plan_rows_node(parent : view::View, core : settings::Core, here : () -> settings::Here, ref_got : () -> Option[codec::Json], bill_got : () -> Option[codec::Json], on_checkout_started : (String) -> Unit, on_checkout_opened : (String, String) -> Unit, on_portal_opened : (String) -> Unit, on_refresh : (String) -> Unit, on_discard_checkout : (String, String) -> Unit, can_open : (String) -> Bool) -> Unit {
+  let is_ios = ui::platform() == 1
+  let managing = signals::signal(false)
+  let resuming_co = signals::signal(false)
+  let has_ref = fn() { ref_got() is Some(_) }
+  let bill = fn() { bill_got() }
+  let sub_obj = fn() {
+    let f = settings::field(bill(), "subscription")
+    match f {
+      Some(codec::Json::Object(_)) => f
+      _ => Option::None
+    }
+  }
+  let has_sub = fn() { sub_obj() is Some(_) }
+  let billing_enabled = fn() { settings::flag(bill(), "enabled") }
+  let n = fn(key : String) { settings::number(ref_got(), key).to_int() }
   // (the steps the cloud counted, referrals.ts referralSteps: each referral that counted a step of both sides, none
   // while the admin turned the account's standard plan off; a cloud from before says none, counted here as it does)
   let steps = fn() {
-    let made = match settings::field(got(), "steps") {
+    let made = match settings::field(ref_got(), "steps") {
       Some(codec::Json::Number(v, _)) => v.to_int()
-      _ => n("activated") + (if settings::flag(got(), "claimed_activated") { 1 } else { 0 })
+      _ => n("activated") + (if settings::flag(ref_got(), "claimed_activated") { 1 } else { 0 })
     }
     if made < referral_steps { made } else { referral_steps }
   }
-  let plan = fn() { settings::text(got(), "plan") }
-  let url = fn() { settings::text(got(), "url") }
+  let plan = fn() {
+    let bp = settings::text(bill(), "plan")
+    if bp != "" { bp } else { settings::text(ref_got(), "plan") }
+  }
+  let url = fn() { settings::text(ref_got(), "url") }
+  let sub_status = fn() { settings::text(sub_obj(), "status") }
+  let sub_entitled = fn() { has_sub() && billing_sub_entitled(sub_status()) }
+  let sub_non_terminal = fn() { has_sub() && billing_sub_non_terminal(sub_status()) }
+  let sub_cancel_end = fn() {
+    let st = sub_status()
+    (st == "active" || st == "trialing") &&
+    (settings::flag(sub_obj(), "cancel_at_period_end") || settings::number(sub_obj(), "cancel_at") > 0.0)
+  }
+  let pending_co = fn() {
+    let f = settings::field(bill(), "pending_checkout")
+    match f {
+      Some(codec::Json::Object(_)) => f
+      _ => Option::None
+    }
+  }
+  let show_plan_manage = fn() {
+    !is_ios && billing_enabled() && sub_non_terminal() && !(sub_status() == "incomplete" && pending_co() is Some(_))
+  }
+  let show_plan_upgrade = fn() {
+    !is_ios && billing_can_upgrade_plan(bill())
+  }
+  let show_sub_manage = fn() {
+    !is_ios && billing_enabled() && !sub_non_terminal() && settings::flag(bill(), "can_manage")
+  }
+  let show_pending_checkout = fn() {
+    !is_ios && billing_enabled() && pending_co() is Some(_) && (!sub_non_terminal() || sub_status() == "incomplete") && plan() != "pro" && plan() != "team"
+  }
+  let pending_co_busy = fn() {
+    resuming_co.get() || settings::is_doing(core, ["account.billingCheckout", "account.billingSync"], [("account", here().sub)])
+  }
+  let manage_busy = fn() {
+    managing.get() || settings::is_doing(core, ["account.billingPortal"], [("account", here().sub)])
+  }
   sf::group_node(parent, fn(g) {
-    g.show(fn() { plan() == "free" }, fn(r) {
+    // 1. Referral progress (hidden on non-free plans and whenever a subscription grants Pro entitlements)
+    g.show(fn() { has_ref() && plan() == "free" && !sub_entitled() }, fn(r) {
       sf::link_row_node(r, fn() { sf::t("web-pages.settings.account.referral.progress") }, fn() { }, value=fn() {
         sf::t("web-pages.settings.account.referral.count", args=[("n", steps().to_string()), ("total", referral_steps.to_string())])
       }, note=fn() {
-        let cap = referral_limits(settings::field(got(), "cap"))
+        let cap = referral_limits(settings::field(ref_got(), "cap"))
         if n("pending") > 0 {
           sf::t("web-pages.settings.account.referral.goalPending", args=collections::arr_concat([("pending", n("pending").to_string())], cap))
         } else {
@@ -317,34 +684,584 @@ fn referral_rows_node(parent : view::View, core : settings::Core, got : () -> Op
         }
       }, goes=false, chevron=false, loc="src/sfpages/account.pion@stillfail")
     }, loc="src/sfpages/account.pion@stillfail")
-    sf::link_row_node(g, fn() { sf::t("web-pages.settings.account.referral.plan") }, fn() { }, value=fn() {
-      sf::t(
-        match plan() {
-          "free" => "core-views.admin.plan.free"
-          "admin" => "core-views.admin.plan.admin"
-          "beta" => "core-views.admin.plan.beta"
-          _ => "core-views.admin.plan.standard"
-        },
-      )
-    }, note=fn() {
-      let limits = referral_limits(settings::field(got(), "limits"))
-      sf::t(
-        match plan() {
-          "free" => "web-pages.settings.account.referral.limits"
-          "admin" => "web-pages.settings.account.referral.adminLimits"
-          "beta" => "web-pages.settings.account.referral.betaLimits"
-          _ => "web-pages.settings.account.referral.capped"
-        },
-        args=limits,
-      )
-    }, goes=false, chevron=false, loc="src/sfpages/account.pion@stillfail")
-    sf::link_row_node(g, fn() { sf::t("web-pages.settings.account.referral.link") }, fn() { }, note=url, goes=false, control=fn(e) {
-      sf::row_end_button_node(e, fn() { sf::t("common.copy") }, fn() {
-        ui::clipboard_set_then(signals::untracked(url), fn(ok : Bool) { (core.say)(sf::t(if ok { "web-pages.settings.account.referral.copied" } else { "common.copyFailed" })) })
-      }, disabled=fn() { url() == "" }, loc="src/sfpages/account.pion@stillfail")
+    // 2. Plan & limits (non-iOS Upgrade when not actively subscribed on Free/Standard, Manage when actively subscribed)
+    let plan_control = fn(e : view::View) {
+      e.pick(fn() {
+        if is_ios { 0 } else if show_plan_manage() { 1 } else if show_plan_upgrade() { 2 } else { 0 }
+      }, fn(at, kind) {
+        match kind {
+          1 =>
+          sf::row_end_button_node(at, fn() { sf::t("web-pages.settings.account.billing.manage") }, fn() {
+            open_billing_portal(core, signals::untracked(here).sub, managing, on_portal_opened, can_open)
+          }, busy=manage_busy, disabled=manage_busy, in_turn=fn() { [sf::t("web-pages.settings.account.billing.manage")] }, loc="src/sfpages/account.pion@stillfail")
+          |> ignore
+          2 =>
+          sf::row_end_button_node(at, fn() { sf::t("web-pages.settings.account.billing.upgrade") }, fn() {
+            billing_upgrade_panel(core, signals::untracked(here).sub, signals::untracked(bill), .Unanchored, on_checkout_started, on_checkout_opened, on_refresh, can_open)
+          }, in_turn=fn() { [sf::t("web-pages.settings.account.billing.upgrade")] }, loc="src/sfpages/account.pion@stillfail")
+          |> ignore
+          _ => ()
+        }
+      }, loc="src/sfpages/account.pion@stillfail")
+    }
+    let plan_row = fn(r : view::View, with_control : Bool) {
+      let plan_val = fn() {
+        billing_plan_label(plan())
+      }
+      let plan_note = fn() {
+        let raw_limits = match settings::field(bill(), "limits") {
+          Some(l) => Some(l)
+          Option::None => settings::field(ref_got(), "limits")
+        }
+        let limits = referral_limits(raw_limits)
+        let key = if !has_ref() || plan() == "pro" || plan() == "team" || plan() == "enterprise" || sub_entitled() {
+          "web-pages.settings.account.referral.limits"
+        } else {
+          match plan() {
+            "free" => "web-pages.settings.account.referral.limits"
+            "admin" => "web-pages.settings.account.referral.adminLimits"
+            "beta" => "web-pages.settings.account.referral.betaLimits"
+            _ => "web-pages.settings.account.referral.capped"
+          }
+        }
+        sf::t(key, args=limits)
+      }
+      if with_control {
+        sf::link_row_node(r, fn() { sf::t("web-pages.settings.account.referral.plan") }, fn() { }, value=plan_val, note=plan_note, goes=false, chevron=false, control=plan_control, loc="src/sfpages/account.pion@stillfail")
+      } else {
+        sf::link_row_node(r, fn() { sf::t("web-pages.settings.account.referral.plan") }, fn() { }, value=plan_val, note=plan_note, goes=false, chevron=false, loc="src/sfpages/account.pion@stillfail")
+      }
+    }
+    if is_ios {
+      plan_row(g, false)
+    } else {
+      g.pick(fn() { show_plan_manage() || show_plan_upgrade() }, fn(r, has_ctrl) {
+        plan_row(r, has_ctrl)
+      }, loc="src/sfpages/account.pion@stillfail")
+    }
+    // 3. Subscription status & dates (when a subscription object is present)
+    let sub_control = fn(e : view::View) {
+      sf::row_end_button_node(e, fn() { sf::t("web-pages.settings.account.billing.manage") }, fn() {
+        open_billing_portal(core, signals::untracked(here).sub, managing, on_portal_opened, can_open)
+      }, busy=manage_busy, disabled=manage_busy, in_turn=fn() { [sf::t("web-pages.settings.account.billing.manage")] }, loc="src/sfpages/account.pion@stillfail")
       |> ignore
+    }
+    let sub_row = fn(r : view::View, with_control : Bool) {
+      let value = fn() {
+        match sub_status() {
+          "past_due" => sf::t("web-pages.settings.account.billing.statusPastDue")
+          "incomplete" => sf::t("web-pages.settings.account.billing.statusIncomplete")
+          "incomplete_expired" => sf::t("web-pages.settings.account.billing.statusExpired")
+          "unpaid" => sf::t("web-pages.settings.account.billing.statusUnpaid")
+          "paused" => sf::t("web-pages.settings.account.billing.statusPaused")
+          "canceled" => sf::t("web-pages.settings.account.billing.statusCanceled")
+          "trialing" => sf::t(if sub_cancel_end() { "web-pages.settings.account.billing.statusCanceling" } else { "web-pages.settings.account.billing.statusTrialing" })
+          "active" => sf::t(if sub_cancel_end() { "web-pages.settings.account.billing.statusCanceling" } else { "web-pages.settings.account.billing.statusActive" })
+          _ => sf::t("web-pages.settings.account.billing.statusUnknown")
+        }
+      }
+      let note = fn() {
+        let s = sub_obj()
+        let st = settings::text(s, "status")
+        if st == "past_due" {
+          return sf::t(if is_ios { "web-pages.settings.account.billing.pastDueNoteIos" } else { "web-pages.settings.account.billing.pastDueNote" })
+        }
+        if st == "incomplete" {
+          return sf::t(if is_ios || pending_co() is Some(_) { "web-pages.settings.account.billing.incompleteNoteIos" } else { "web-pages.settings.account.billing.incompleteNote" })
+        }
+        if st == "unpaid" {
+          return sf::t(if is_ios { "web-pages.settings.account.billing.unpaidNoteIos" } else { "web-pages.settings.account.billing.unpaidNote" })
+        }
+        if st == "paused" {
+          return sf::t(if is_ios { "web-pages.settings.account.billing.pausedNoteIos" } else { "web-pages.settings.account.billing.pausedNote" })
+        }
+        if st == "active" || st == "trialing" {
+          let iv = match settings::text(s, "interval") {
+            "year" => sf::t("web-pages.settings.account.billing.intervalYear")
+            "month" => sf::t("web-pages.settings.account.billing.intervalMonth")
+            _ => ""
+          }
+          let cancel_at_val = settings::number(s, "cancel_at")
+          let cancel_end = settings::flag(s, "cancel_at_period_end") || cancel_at_val > 0.0
+          let end_sec = if cancel_end {
+            if cancel_at_val > 0.0 { cancel_at_val } else { settings::number(s, "current_period_end") }
+          } else {
+            settings::number(s, "current_period_end")
+          }
+          let date = billing_date(end_sec)
+          return if date == "" {
+            iv
+          } else if cancel_end {
+            if iv != "" {
+              sf::t("web-pages.settings.account.billing.cancelingNote", args=[("interval", iv), ("date", date)])
+            } else {
+              sf::t("web-pages.settings.account.billing.cancelingDate", args=[("date", date)])
+            }
+          } else {
+            if iv != "" {
+              sf::t("web-pages.settings.account.billing.renewsNote", args=[("interval", iv), ("date", date)])
+            } else {
+              sf::t("web-pages.settings.account.billing.renewsDate", args=[("date", date)])
+            }
+          }
+        }
+        if st == "canceled" || st == "incomplete_expired" {
+          let ended = settings::number(s, "ended_at")
+          let ca = settings::number(s, "cancel_at")
+          return billing_date(if ended > 0.0 { ended } else { ca })
+        }
+        ""
+      }
+      let is_bad = fn() {
+        let st = sub_status()
+        st == "past_due" || st == "unpaid"
+      }
+      let is_warn = fn() {
+        let st = sub_status()
+        sub_cancel_end() || st == "incomplete" || st == "paused"
+      }
+      if with_control {
+        sf::link_row_node(r, fn() { sf::t("web-pages.settings.account.billing.subscription") }, fn() { }, value=value, value_bad=is_bad, value_warn=is_warn, note=note, goes=false, chevron=false, control=sub_control, loc="src/sfpages/account.pion@stillfail")
+      } else {
+        sf::link_row_node(r, fn() { sf::t("web-pages.settings.account.billing.subscription") }, fn() { }, value=value, value_bad=is_bad, value_warn=is_warn, note=note, goes=false, chevron=false, loc="src/sfpages/account.pion@stillfail")
+      }
+    }
+    g.show(has_sub, fn(r) {
+      if is_ios {
+        sub_row(r, false)
+      } else {
+        r.pick(show_sub_manage, fn(sr, has_ctrl) {
+          sub_row(sr, has_ctrl)
+        }, loc="src/sfpages/account.pion@stillfail")
+      }
+    }, loc="src/sfpages/account.pion@stillfail")
+    // 3b. Open pending checkout row (non-iOS only, when no non-terminal/Pro subscription is active)
+    g.show(show_pending_checkout, fn(r) {
+      let note = fn() {
+        let pco = pending_co()
+        let p_raw = settings::text(pco, "plan")
+        let p_label = if p_raw == "pro" || p_raw == "team" { billing_plan_label(p_raw) } else { "" }
+        let iv = match settings::text(pco, "interval") {
+          "year" => sf::t("web-pages.settings.account.billing.intervalYear")
+          "month" => sf::t("web-pages.settings.account.billing.intervalMonth")
+          _ => ""
+        }
+        if p_label != "" && iv != "" {
+          sf::t("web-pages.settings.account.billing.pendingCheckoutNotePlan", args=[("plan", p_label), ("interval", iv)])
+        } else if iv != "" {
+          sf::t("web-pages.settings.account.billing.pendingCheckoutNote", args=[("interval", iv)])
+        } else {
+          sf::t("web-pages.settings.account.billing.pendingCheckoutNoteGeneric")
+        }
+      }
+      sf::link_row_node(r, fn() { sf::t("web-pages.settings.account.billing.pendingCheckout") }, fn() { }, note=note, goes=false, chevron=false, control=fn(e) {
+        e.box(fn(row) {
+          sf::style_node(row, fn() { ui::style(row=true, gap=.S2, align=.ACenter) }, loc="src/sfpages/account.pion@stillfail")
+          sf::row_end_button_node(row, fn() { sf::t("web-pages.settings.account.billing.abandonCheckout") }, fn() {
+            let sub = signals::untracked(here).sub
+            let attempt_id = settings::text(signals::untracked(pending_co), "attempt_id")
+            on_discard_checkout(sub, attempt_id)
+          }, busy=pending_co_busy, disabled=pending_co_busy, in_turn=fn() { [sf::t("web-pages.settings.account.billing.abandonCheckout")] }, loc="src/sfpages/account.pion@stillfail")
+          |> ignore
+          sf::row_end_button_node(row, fn() { sf::t("web-pages.settings.account.billing.resumeCheckout") }, fn() {
+            let sub = signals::untracked(here).sub
+            let b = signals::untracked(bill)
+            let pco = signals::untracked(pending_co)
+            let p_plan = settings::text(pco, "plan")
+            let iv = settings::text(pco, "interval")
+            let attempt_id = settings::text(pco, "attempt_id")
+            let valid_plan = p_plan == "pro" || p_plan == "team"
+            let valid_iv = iv == "month" || iv == "year"
+            let offer = if valid_plan && valid_iv { billing_offer_of(b, p_plan, iv) } else { Option::None }
+            if !valid_plan || !valid_iv || attempt_id == "" || offer is Option::None {
+              on_refresh(sub)
+              return
+            }
+            let expected_env = if settings::flag(b, "test_mode") { "test" } else { "live" }
+            let req_pairs : Array[(String, codec::Json)] = [
+              ("account", settings::str(sub)),
+              ("plan", settings::str(p_plan)),
+              ("interval", settings::str(iv)),
+              ("expected_env", settings::str(expected_env)),
+              ("expected_attempt_id", settings::str(attempt_id)),
+            ]
+            match settings::field(offer, "amount_cents") {
+              Some(codec::Json::Number(v, _)) if v > 0.0 => req_pairs.push(("expected_amount_cents", codec::Json::Number(v, Option::None)))
+              _ => ()
+            }
+            let cur = settings::text(offer, "currency")
+            if cur != "" {
+              req_pairs.push(("expected_currency", settings::str(cur)))
+            }
+            on_checkout_started(sub)
+            resuming_co.set(true)
+            (core.call)("account.billingCheckout", settings::obj(req_pairs), fn(res) {
+              resuming_co.set(false)
+              if !can_open(sub) { return }
+              match res {
+                Ok(got) => {
+                  let u = settings::text(Some(got), "url")
+                  if billing_https_url(u) && ui::open_url(u) {
+                    on_checkout_opened(sub, settings::text(Some(got), "session_id"))
+                  } else {
+                    (core.say)(sf::t("web-pages.settings.account.billing.openFailed"))
+                  }
+                }
+                Err(err) => {
+                  let code = settings::text(Some(err), "code")
+                  if code == "billing_env_changed" {
+                    on_refresh(sub)
+                    (core.say)(sf::t("web-pages.settings.account.billing.envChanged"))
+                  } else if code == "billing_not_configured" {
+                    on_refresh(sub)
+                    (core.say)(settings::error_text(err))
+                  } else {
+                    (core.say)(settings::error_text(err))
+                  }
+                }
+              }
+            })
+          }, busy=pending_co_busy, disabled=pending_co_busy, in_turn=fn() { [sf::t("web-pages.settings.account.billing.resumeCheckout")] }, loc="src/sfpages/account.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/account.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/account.pion@stillfail")
+    }, loc="src/sfpages/account.pion@stillfail")
+    // 4. Referral link
+    g.show(has_ref, fn(r) {
+      sf::link_row_node(r, fn() { sf::t("web-pages.settings.account.referral.link") }, fn() { }, note=url, goes=false, control=fn(e) {
+        sf::row_end_button_node(e, fn() { sf::t("common.copy") }, fn() {
+          ui::clipboard_set_then(signals::untracked(url), fn(ok : Bool) { (core.say)(sf::t(if ok { "web-pages.settings.account.referral.copied" } else { "common.copyFailed" })) })
+        }, disabled=fn() { url() == "" }, loc="src/sfpages/account.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/account.pion@stillfail")
     }, loc="src/sfpages/account.pion@stillfail")
   }, loc="src/sfpages/account.pion@stillfail")
+}
+
+///|
+/// Opens the billing portal for `sub` in the system browser (strictly no-op on iOS).
+fn open_billing_portal(core : settings::Core, sub : String, managing : signals::Signal[Bool], on_opened : (String) -> Unit, can_open : (String) -> Bool) -> Unit {
+  if ui::platform() == 1 { return }
+  managing.set(true)
+  (core.call)("account.billingPortal", settings::obj([("account", settings::str(sub))]), fn(r) {
+    managing.set(false)
+    if !can_open(sub) { return }
+    match r {
+      Ok(got) => {
+        let u = settings::text(Some(got), "url")
+        if billing_https_url(u) && ui::open_url(u) {
+          on_opened(sub)
+        } else {
+          (core.say)(sf::t("web-pages.settings.account.billing.openFailed"))
+        }
+      }
+      Err(e) => (core.say)(settings::error_text(e))
+    }
+  })
+}
+
+///|
+/// Localized display label for a billing plan id.
+fn billing_plan_label(plan : String) -> String {
+  sf::t(
+    match plan {
+      "free" => "core-views.admin.plan.free"
+      "pro" => "core-views.admin.plan.pro"
+      "team" => "core-views.admin.plan.team"
+      "enterprise" => "core-views.admin.plan.enterprise"
+      "admin" => "core-views.admin.plan.admin"
+      "beta" => "core-views.admin.plan.beta"
+      _ => "core-views.admin.plan.standard"
+    },
+  )
+}
+
+///|
+/// Reads a valid offer for `plan` ("pro" or "team") and `interval` ("month" or "year") from `billing_data`'s `offers` array.
+fn billing_offer_of(billing_data : Option[codec::Json], plan : String, interval : String) -> Option[codec::Json] {
+  for o in settings::items(billing_data, "offers") {
+    let p = settings::text(Some(o), "plan")
+    let iv = settings::text(Some(o), "interval")
+    let cur = utf16::trim(settings::text(Some(o), "currency"), chars=" \t\r\n")
+    let positive_cents = match settings::field(Some(o), "amount_cents") {
+      Some(codec::Json::Number(v, _)) => v > 0.0 && v.floor() == v
+      _ => false
+    }
+    if p == plan && iv == interval && positive_cents && cur != "" {
+      return Some(o)
+    }
+  }
+  Option::None
+}
+
+///|
+/// Formats an offer's optional `cloud_station` object into a concise line (empty string when absent).
+fn billing_cloud_summary(offer : Option[codec::Json]) -> String {
+  let cs = match settings::field(offer, "cloud_station") {
+    Some(codec::Json::Object(_)) => settings::field(offer, "cloud_station")
+    _ => Option::None
+  }
+  if cs is Option::None { return "" }
+  let included = settings::number(cs, "included").to_int()
+  let vcpus = settings::number(cs, "vcpus").to_int()
+  let ram = settings::number(cs, "ram_gib").to_int()
+  let hours = settings::number(cs, "active_hours_per_month").to_int()
+  let storage = settings::number(cs, "storage_gib").to_int()
+  if included > 0 && vcpus > 0 && ram > 0 && storage > 0 {
+    if hours > 0 {
+      let key = if included == 1 { "web-pages.settings.account.billing.cloudStationFull" } else { "web-pages.settings.account.billing.cloudStationFullMany" }
+      sf::t(key, args=[
+        ("included", included.to_string()),
+        ("vcpus", vcpus.to_string()),
+        ("ram", ram.to_string()),
+        ("hours", hours.to_string()),
+        ("storage", storage.to_string()),
+      ])
+    } else {
+      let key = if included == 1 { "web-pages.settings.account.billing.cloudStationNoHours" } else { "web-pages.settings.account.billing.cloudStationNoHoursMany" }
+      sf::t(key, args=[
+        ("included", included.to_string()),
+        ("vcpus", vcpus.to_string()),
+        ("ram", ram.to_string()),
+        ("storage", storage.to_string()),
+      ])
+    }
+  } else if storage > 0 {
+    sf::t("web-pages.settings.account.billing.cloudStorageOnly", args=[("storage", storage.to_string())])
+  } else {
+    ""
+  }
+}
+
+///|
+/// Formats an offer's annual discount percentage vs 12× its monthly offer (0 when unavailable).
+fn billing_save_pct(billing_data : Option[codec::Json], plan : String) -> Int {
+  let mo = billing_offer_of(billing_data, plan, "month")
+  let yr = billing_offer_of(billing_data, plan, "year")
+  let mc = match settings::field(mo, "amount_cents") { Some(codec::Json::Number(v, _)) => v.to_int(); _ => 0 }
+  let yc = match settings::field(yr, "amount_cents") { Some(codec::Json::Number(v, _)) => v.to_int(); _ => 0 }
+  let mcur = settings::text(mo, "currency")
+  let ycur = settings::text(yr, "currency")
+  if mo is Some(_) && yr is Some(_) && mc > 0 && yc > 0 && yc < mc * 12 && mcur == ycur {
+    ((mc * 12 - yc) * 100 + mc * 6) / (mc * 12)
+  } else {
+    0
+  }
+}
+
+///|
+/// Formats an integer cent amount with its currency symbol.
+fn billing_money(cents : Int, currency : String) -> String {
+  let cur = utf16::to_lower(currency)
+  let whole = cents / 100
+  let rem = cents % 100
+  let amount = if rem == 0 {
+    whole.to_string()
+  } else {
+    let two = if rem < 10 { "0" + rem.to_string() } else { rem.to_string() }
+    "\{whole}.\{two}"
+  }
+  match cur {
+    "usd" | "" => "$" + amount
+    "eur" => "€" + amount
+    "gbp" => "£" + amount
+    "cny" => "¥" + amount
+    _ => utf16::to_upper(cur) + " " + amount
+  }
+}
+
+///|
+/// Formats a Unix timestamp (seconds) as a local calendar date (`YYYY/M/D`).
+fn billing_date(sec : Double) -> String {
+  if sec <= 0.0 { return "" }
+  let ms = sec * 1000.0
+  let day_ms = 86400000.0
+  let local_ms = ms + ui::utc_offset_min(ms).to_double() * 60000.0
+  let days = (local_ms / day_ms).floor()
+  let z = days.to_int() + 719468
+  let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let d = doy - (153 * mp + 2) / 5 + 1
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }
+  let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+  "\{y}/\{m}/\{d}"
+}
+
+///|
+/// Upgrade plan selection dialog supporting Pro and OPC & Teams with dynamic offers (strictly no-op on iOS).
+fn billing_upgrade_panel(core : settings::Core, sub : String, billing_data : Option[codec::Json], from : sf::Anchor, on_checkout_started : (String) -> Unit, on_opened : (String, String) -> Unit, on_refresh : (String) -> Unit, can_open : (String) -> Bool) -> Unit {
+  if ui::platform() == 1 { return }
+  let plan_ids : Array[String] = []
+  for pid in ["pro", "team"] {
+    if billing_offer_of(billing_data, pid, "month") is Some(_) || billing_offer_of(billing_data, pid, "year") is Some(_) {
+      plan_ids.push(pid)
+    }
+  }
+  let has_month = collections::arr_any(plan_ids, fn(pid) { billing_offer_of(billing_data, pid, "month") is Some(_) })
+  let has_year = collections::arr_any(plan_ids, fn(pid) { billing_offer_of(billing_data, pid, "year") is Some(_) })
+  let has_any = plan_ids.length() > 0 && (has_month || has_year)
+  let initial_interval = if has_month { "month" } else if has_year { "year" } else { "" }
+  let initial_plan = match collections::arr_find_first(plan_ids, fn(pid) { billing_offer_of(billing_data, pid, initial_interval) is Some(_) }) {
+    Some(pid) => pid
+    Option::None => if plan_ids.length() > 0 { plan_ids[0] } else { "" }
+  }
+  let test_mode = settings::flag(billing_data, "test_mode")
+  let known_attempt_id = match settings::field(billing_data, "pending_checkout") {
+    Some(codec::Json::Object(_)) => settings::text(settings::field(billing_data, "pending_checkout"), "attempt_id")
+    _ => ""
+  }
+  let picked_interval = signals::signal(initial_interval)
+  let picked_plan = signals::signal(initial_plan)
+  let asking = signals::signal(false)
+  let closed : signals::Ref[Bool] = signals::ref_new(false)
+  let busy = fn() {
+    asking.get() || settings::is_doing(core, ["account.billingCheckout"], [("account", sub)])
+  }
+  let current_offer = fn() {
+    billing_offer_of(billing_data, picked_plan.get(), picked_interval.get())
+  }
+  let foot = fn(f : view::View, close : () -> Unit) {
+    sf::foot_place_node(f, fn() { true }, fn(p) {
+      settings::dialog_leave_node(p, close, busy, tone=.Plain, loc="src/sfpages/account.pion@stillfail")
+    }, loc="src/sfpages/account.pion@stillfail")
+    sf::foot_place_node(f, fn() { true }, fn(p) {
+      sf::button_node(p, fn() { sf::t("web-pages.settings.account.billing.confirm") }, fn() {
+        let interval = picked_interval.untracked()
+        let plan_id = picked_plan.untracked()
+        let offer = billing_offer_of(billing_data, plan_id, interval)
+        if !has_any || interval == "" || plan_id == "" || offer is Option::None { return }
+        let picked_cents = match settings::field(offer, "amount_cents") { Some(codec::Json::Number(v, _)) => v.to_int(); _ => 0 }
+        let picked_cur = settings::text(offer, "currency")
+        let expected_env = if test_mode { "test" } else { "live" }
+        on_checkout_started(sub)
+        asking.set(true)
+        let req_pairs : Array[(String, codec::Json)] = [
+          ("account", settings::str(sub)),
+          ("plan", settings::str(plan_id)),
+          ("interval", settings::str(interval)),
+          ("expected_env", settings::str(expected_env)),
+        ]
+        if picked_cents > 0 {
+          req_pairs.push(("expected_amount_cents", codec::Json::Number(picked_cents.to_double(), Option::None)))
+        }
+        if picked_cur != "" {
+          req_pairs.push(("expected_currency", settings::str(picked_cur)))
+        }
+        if known_attempt_id != "" {
+          req_pairs.push(("expected_attempt_id", settings::str(known_attempt_id)))
+        }
+        (core.call)("account.billingCheckout", settings::obj(req_pairs), fn(r) {
+          asking.set(false)
+          if closed.v || !can_open(sub) { return }
+          match r {
+            Ok(got) => {
+              let u = settings::text(Some(got), "url")
+              if billing_https_url(u) && ui::open_url(u) {
+                on_opened(sub, settings::text(Some(got), "session_id"))
+                close()
+              } else {
+                (core.say)(sf::t("web-pages.settings.account.billing.openFailed"))
+              }
+            }
+            Err(e) => {
+              let code = settings::text(Some(e), "code")
+              if code == "billing_env_changed" {
+                on_refresh(sub)
+                close()
+                (core.say)(sf::t("web-pages.settings.account.billing.envChanged"))
+              } else if code == "billing_not_configured" {
+                on_refresh(sub)
+                close()
+                (core.say)(settings::error_text(e))
+              } else {
+                (core.say)(settings::error_text(e))
+              }
+            }
+          }
+        })
+      }, tone=.Primary, busy=busy, disabled=fn() { busy() || !has_any || current_offer() is Option::None }, in_turn=fn() { [sf::t("web-pages.settings.account.billing.confirm")] }, loc="src/sfpages/account.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/account.pion@stillfail")
+  }
+  let test_note = if test_mode { sf::t("web-pages.settings.account.billing.testMode") } else { "" }
+  let dialog_title = sf::t("web-pages.settings.account.billing.upgradePlanTitle")
+  sf::panel_nodes(dialog_title, from=from, form=true, foot=foot, fn(v, _close) {
+    v.on_leaving(fn() { closed.v = true }) |> ignore
+    v.owns(fn() { closed.v = true }) |> ignore
+    v.box(fn(b) {
+      sf::style_node(b, fn() { ui::style(gap=.S3) }, loc="src/sfpages/account.pion@stillfail")
+      if has_month && has_year {
+        b.box(fn(seg_row) {
+          seg_row.row(.Is(true), loc="src/sfpages/account.pion@stillfail").lies_along(.Is(.Start), loc="src/sfpages/account.pion@stillfail") |> ignore
+          sf::segmented_node(seg_row, fn() {
+            [sf::t("web-pages.settings.account.billing.intervalMonth"), sf::t("web-pages.settings.account.billing.intervalYear")]
+          }, fn() {
+            if picked_interval.get() == "year" { 1 } else { 0 }
+          }, fn(idx) {
+            if busy() { return }
+            let next_iv = if idx == 1 { "year" } else { "month" }
+            picked_interval.set(next_iv)
+            if billing_offer_of(billing_data, picked_plan.untracked(), next_iv) is Option::None {
+              for pid in plan_ids {
+                if billing_offer_of(billing_data, pid, next_iv) is Some(_) {
+                  picked_plan.set(pid)
+                  break
+                }
+              }
+            }
+          }, loc="src/sfpages/account.pion@stillfail")
+        }, loc="src/sfpages/account.pion@stillfail")
+        |> ignore
+      }
+      if has_any {
+        b.pick(fn() { picked_interval.get() }, fn(at, iv : String) {
+          let visible_plans = collections::arr_filter(plan_ids, fn(pid) { billing_offer_of(billing_data, pid, iv) is Some(_) })
+          sf::dialog_group_node(at, fn(grp) {
+            for pid in visible_plans {
+              let offer = billing_offer_of(billing_data, pid, iv)
+              let cents = match settings::field(offer, "amount_cents") { Some(codec::Json::Number(x, _)) => x.to_int(); _ => 0 }
+              let cur = settings::text(offer, "currency")
+              let price_key = if iv == "year" { "web-pages.settings.account.billing.priceYear" } else { "web-pages.settings.account.billing.priceMonth" }
+              let price_label = sf::t(price_key, args=[("price", billing_money(cents, cur))])
+              let save_pct = if iv == "year" { billing_save_pct(billing_data, pid) } else { 0 }
+              let limits_line = match settings::field(offer, "limits") {
+                Some(_) => sf::t("web-pages.settings.account.referral.limits", args=referral_limits(settings::field(offer, "limits")))
+                Option::None => ""
+              }
+              let cloud_line = billing_cloud_summary(offer)
+              let note_text = if limits_line != "" && cloud_line != "" {
+                limits_line + "\n" + cloud_line
+              } else if limits_line != "" {
+                limits_line
+              } else {
+                cloud_line
+              }
+              let row_label = billing_plan_label(pid)
+              if save_pct > 0 {
+                let badge_text = sf::t("web-pages.settings.account.billing.saveBadge", args=[("percent", save_pct.to_string())])
+                sf::choice_row_node(grp, fn() { row_label }, fn() { picked_plan.get() == pid }, note=fn() { note_text }, tag=fn(tg) {
+                  sf::badge_node(tg, fn() { badge_text }, tone=.Accented, loc="src/sfpages/account.pion@stillfail") |> ignore
+                }, trail=fn(tr) {
+                  sf::words_node(tr, fn() { price_label }, fn() { pf_muted }, loc="src/sfpages/account.pion@stillfail") |> ignore
+                }, trail_baseline=true, press=fn() { picked_plan.set(pid) }, disabled=busy, radio=true, loc="src/sfpages/account.pion@stillfail")
+              } else {
+                sf::choice_row_node(grp, fn() { row_label }, fn() { picked_plan.get() == pid }, note=fn() { note_text }, trail=fn(tr) {
+                  sf::words_node(tr, fn() { price_label }, fn() { pf_muted }, loc="src/sfpages/account.pion@stillfail") |> ignore
+                }, trail_baseline=true, press=fn() { picked_plan.set(pid) }, disabled=busy, radio=true, loc="src/sfpages/account.pion@stillfail")
+              }
+            }
+          }, loc="src/sfpages/account.pion@stillfail")
+        }, loc="src/sfpages/account.pion@stillfail")
+      }
+      if test_mode {
+        sf::words_node(b, fn() { test_note }, fn() { pf_muted }, loc="src/sfpages/account.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfpages/account.pion@stillfail")
+  })
 }
 
 ///|

@@ -148,6 +148,8 @@ test "monoid_link_join_of accepts uppercase and mixed-case https schemes and pre
 test "monoid.link invitation keys stay out of link logs and the pending queue" {
   let url = "https://app.monoid.build/join#MadeUpKey%7B"
   ml_acc_must(link_logged(url) == "https://app.monoid.build/join", "a log carries no fragment")
+  let billing_url = "https://app.monoid.build/account?billing=success&session_id=cs_secret_123#frag"
+  ml_acc_must(link_logged(billing_url) == "https://app.monoid.build/account", "a log carries no query string or fragment")
   let t = ui::Tester::new(fn(c) { () }, platform=0)
   let before = link_later.length()
   link_opened_with(url)

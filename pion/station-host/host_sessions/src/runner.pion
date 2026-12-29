@@ -486,7 +486,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
               }
               match auth_failure {
                 Some(msg) => {
-                  if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+                  if fail_kind.length() > 0 { fail_kind[0] = claude_auth_failure_kind(msg) }
                   return Err(msg)
                 }
                 None => ()
@@ -547,12 +547,13 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             false
           }
           if (status == 401 || status == 403) && auth_failure.is_none() && !renewing {
+            let default_err = if status == 401 { "authentication failed" } else { "" }
             let err_text = match prop(frame, "error") {
-              Str(s) => if s.trim() != "" { s } else { "authentication failed" }
-              Null => "authentication failed"
+              Str(s) => if s.trim() != "" { s } else { default_err }
+              Null => default_err
               v => base_codec::json_stringify(v)
             }
-            auth_failure = Some(status.to_string() + " " + err_text)
+            auth_failure = Some(if err_text != "" { status.to_string() + " " + err_text } else { status.to_string() })
             match write(interrupt_request(input.turn)) {
               Ok(_) => ()
               Err(e) => { scanner.flush_ack(consumed); return Err(e) }
@@ -623,7 +624,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             }
             match auth_failure {
               Some(msg) => {
-                if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+                if fail_kind.length() > 0 { fail_kind[0] = claude_auth_failure_kind(msg) }
                 return Err(msg)
               }
               None => ()
@@ -649,7 +650,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             }
             match auth_failure {
               Some(msg) => {
-                if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+                if fail_kind.length() > 0 { fail_kind[0] = claude_auth_failure_kind(msg) }
                 return Err(msg)
               }
               None => ()
@@ -682,7 +683,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         }
         match auth_failure {
           Some(msg) => {
-            if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+            if fail_kind.length() > 0 { fail_kind[0] = claude_auth_failure_kind(msg) }
             return Err(msg)
           }
           None => ()
@@ -710,7 +711,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         }
         match auth_failure {
           Some(msg) => {
-            if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+            if fail_kind.length() > 0 { fail_kind[0] = claude_auth_failure_kind(msg) }
             return Err(msg)
           }
           None => ()
@@ -832,6 +833,15 @@ fn result_failure(frame : base_codec::Json) -> String {
 // Whether `frame` is of a reply, no error in its place.
 fn claude_replies(frame : base_codec::Json, kind : String) -> Bool {
   kind == "stream_event" || (kind == "assistant" && field(frame, "error") == "") || (kind == "result" && !(prop(frame, "is_error") is Bool(true)))
+}
+
+fn claude_auth_failure_kind(msg : String) -> TurnFailKind {
+  match parse_claude::auth_failure_reason(msg) {
+    "refused" => TurnFailKind::Refused
+    "blocked" => TurnFailKind::Blocked
+    "denied" => TurnFailKind::Denied
+    _ => TurnFailKind::Auth
+  }
 }
 
 fn claude_handle_control_and_result(

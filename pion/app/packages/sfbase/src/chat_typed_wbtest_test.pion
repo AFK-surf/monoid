@@ -169,7 +169,7 @@ fn ct_lists(corpus : Array[String]) -> (signals::KeyedList[String, codec::Json],
 ///|
 fn ct_said_same(a : ChatSaid, b : ChatSaid) -> Bool {
   a.seq == b.seq && a.ts == b.ts && a.outgoing == b.outgoing && a.elsewhere == b.elsewhere && a.mine == b.mine && a.system == b.system &&
-  a.said == b.said && a.author_kind == b.author_kind && a.notice_foldable == b.notice_foldable && a.notice_count == b.notice_count &&
+  a.said == b.said && a.author_kind == b.author_kind && a.notice_fold_kind == b.notice_fold_kind && a.notice_count == b.notice_count &&
   a.notice_last_seq == b.notice_last_seq && a.notice_failed == b.notice_failed && a.notice_stands_of == b.notice_stands_of
 }
 
@@ -194,7 +194,7 @@ test "what the list reads of every message handed typed is what it reads of its 
     }
   }
   plugins_feature.set(false)
-  ct_must(by_typed.said("[5,null]") is Some(s) && s.notice_stands_of == "s" && !s.notice_foldable, "whose standing its notice says")
+  ct_must(by_typed.said("[5,null]") is Some(s) && s.notice_stands_of == "s" && s.notice_fold_kind == 0, "whose standing its notice says")
   // (the slices of the agent's tables, lists and quotes: as sf cuts them)
   ct_must(by_typed.slices("[1,null]") > 4, "an agent's sliced words")
   // (none decoded through chat_msg_wire_text; pluginAsk reads pa.ws directly)

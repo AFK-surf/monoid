@@ -13,6 +13,7 @@ import { b64url, nowSeconds } from "../auth";
 import type { AdminPending, AdminUser, AdminWorkspace, InviteCodeView } from "../types";
 import type { DirectoryAdmin } from "./admin";
 import type { DirectoryDb } from "./db";
+import { defaultBillingEnv } from "./billing";
 import { COUNTED } from "./referrals";
 import { emailLowers, workspaceLatestSeen } from "./schema";
 import { FEEDBACK_LISTED, PLANS, fail, type Row } from "./types";
@@ -214,6 +215,8 @@ function workspaceRows(now: number, words: boolean): string {
           WHEN u.sub IS NULL THEN ${Math.min(standard, free)}
           WHEN u.sub IN (SELECT value FROM json_each(?)) THEN ${PLANS.admin.members}
           WHEN COALESCE(u.beta, 0) <> 0 THEN ${PLANS.beta.members}
+          WHEN EXISTS (SELECT 1 FROM billing_subscriptions bs WHERE bs.sub = u.sub AND bs.env = COALESCE(u.billing_env, ?) AND bs.plan = 'team' AND bs.status IN ('active', 'trialing', 'past_due')) THEN ${PLANS.team.members}
+          WHEN EXISTS (SELECT 1 FROM billing_subscriptions bs WHERE bs.sub = u.sub AND bs.env = COALESCE(u.billing_env, ?) AND bs.plan = 'pro' AND bs.status IN ('active', 'trialing', 'past_due')) THEN ${PLANS.pro.members}
           WHEN u.admitted IN ('code', 'granted', 'referral') OR (u.admitted IS NULL AND EXISTS (SELECT 1 FROM members mx WHERE mx.sub = u.sub)) THEN ${standard}
           ELSE MIN(${standard}, ${free} + COALESCE(rf.n, 0)) END AS seats
         ${words ? `,
@@ -323,7 +326,7 @@ export function pendingByMade(where: Query, at: [number, number, number | string
 const MACHINE = "SELECT 1 FROM station_members sm LEFT JOIN stations s ON s.id = sm.station WHERE sm.workspace = w.id AND (sm.rig IS NULL OR sm.rig = 1)";
 
 /** The workspaces' filters said of one workspace (`w`, its creator `u`). */
-function workspaceWhere(filter: string, now: number, admins: string, older: string): Query {
+function workspaceWhere(filter: string, now: number, admins: string, defaultEnv: string | null, older: string): Query {
   const [free, standard] = [PLANS.free.members, PLANS.standard.members];
   const steps = `CASE WHEN u.referral_revoked IS NULL THEN (SELECT COUNT(*) FROM referrals r WHERE r.activated_at IS NOT NULL AND r.inviter_sub = u.sub)
     + (SELECT COUNT(*) FROM referrals r WHERE r.activated_at IS NOT NULL AND r.invitee_sub = u.sub) ELSE 0 END`;
@@ -331,6 +334,8 @@ function workspaceWhere(filter: string, now: number, admins: string, older: stri
     WHEN u.sub IS NULL THEN ${Math.min(standard, free)}
     WHEN u.sub IN (SELECT value FROM json_each(?)) THEN ${PLANS.admin.members}
     WHEN COALESCE(u.beta, 0) <> 0 THEN ${PLANS.beta.members}
+    WHEN EXISTS (SELECT 1 FROM billing_subscriptions bs WHERE bs.sub = u.sub AND bs.env = COALESCE(u.billing_env, ?) AND bs.plan = 'team' AND bs.status IN ('active', 'trialing', 'past_due')) THEN ${PLANS.team.members}
+    WHEN EXISTS (SELECT 1 FROM billing_subscriptions bs WHERE bs.sub = u.sub AND bs.env = COALESCE(u.billing_env, ?) AND bs.plan = 'pro' AND bs.status IN ('active', 'trialing', 'past_due')) THEN ${PLANS.pro.members}
     WHEN u.admitted IN ('code', 'granted', 'referral') OR (u.admitted IS NULL AND EXISTS (SELECT 1 FROM members mx WHERE mx.sub = u.sub)) THEN ${standard}
     ELSE MIN(${standard}, ${free} + ${steps}) END)`;
   const where: Record<string, Query> = {
@@ -339,7 +344,7 @@ function workspaceWhere(filter: string, now: number, admins: string, older: stri
     stale: [`EXISTS (${MACHINE}) AND NOT EXISTS (${MACHINE} AND s.last_seen > 0 AND s.last_seen >= ${now - DAYS(7)})`, []],
     outdated: [`EXISTS (${MACHINE} AND s.version IN (SELECT value FROM json_each(?)))`, [older]],
     invited: [`EXISTS (SELECT 1 FROM invitations i WHERE i.workspace = w.id AND i.expires_at > ${now})`, []],
-    full: [`${seats} >= 0 AND (SELECT COUNT(*) FROM members mm WHERE mm.workspace = w.id) >= ${seats}`, [admins, admins]],
+    full: [`${seats} >= 0 AND (SELECT COUNT(*) FROM members mm WHERE mm.workspace = w.id) >= ${seats}`, [admins, defaultEnv, defaultEnv, admins, defaultEnv, defaultEnv]],
     hub: ["COALESCE(w.hub_enabled, 0) <> 0", []],
   };
   return where[filter]!;
@@ -554,20 +559,20 @@ export class DirectoryAdminPages {
    * indexes: those seen, then those none of whose machines was (the cursor's key: minus when seen or 0, minus when made,
    * its id). Bare ones have no machine seen; stale ones were seen before a week ago, said as the range's upper bound.
    */
-  #workspacesActive(filter: string, from: Key | null, limit: number, now: number, admins: string, older: string): { row: Row; key: Key }[] {
+  #workspacesActive(filter: string, from: Key | null, limit: number, now: number, admins: string, defaultEnv: string | null, older: string): { row: Row; key: Key }[] {
     if (from !== null && (from[0] as number) > 0) return [];
     const out: { row: Row; key: Key }[] = [];
     const seen = from === null || (from[0] as number) < 0;
     const stale = filter === "stale";
     if (seen && filter !== "bare") {
       const at: [number, number, string] | null = from === null ? null : [-(from[0] as number), -(from[1] as number), from[2] as string];
-      const where: Query = stale ? ["1", []] : workspaceWhere(filter, now, admins, older);
+      const where: Query = stale ? ["1", []] : workspaceWhere(filter, now, admins, defaultEnv, older);
       for (const row of this.#query(workspacesByActive(where, 0, stale ? now - DAYS(7) : null, at, limit))) out.push({ row, key: [-(row.latest as number), -(row.created as number), row.t as string] });
       if (out.length >= limit) return out;
     }
     const at: [number, string] | null = seen ? null : [-(from![1] as number), from![2] as string];
     // (none seen: stale where it has a machine at all)
-    const where: Query = stale ? [`EXISTS (${MACHINE})`, []] : workspaceWhere(filter, now, admins, older);
+    const where: Query = stale ? [`EXISTS (${MACHINE})`, []] : workspaceWhere(filter, now, admins, defaultEnv, older);
     for (const row of this.#query(workspacesUnseenByMade(where, at, limit - out.length))) out.push({ row, key: [0, -(row.created as number), row.t as string] });
     return out;
   }
@@ -621,14 +626,15 @@ export class DirectoryAdminPages {
     workspaceLatestSeen(this.#db);
     const { newest, older } = this.#versions();
     const admins = this.#admins();
-    const page = this.#page(WORKSPACES, workspaceRows(now, splitWhitespace(ask.q).length > 0), [admins, older], ask,
+    const defaultEnv = defaultBillingEnv(this.#db.env);
+    const page = this.#page(WORKSPACES, workspaceRows(now, splitWhitespace(ask.q).length > 0), [admins, defaultEnv, defaultEnv, older], ask,
       (r) => searched(`${r.name as string} ${r.t as string} ${r.csub === null ? " " : `${r.cname as string} ${r.cemail as string}`}${(r.mtext as string | null) ?? ""}${(r.stext as string | null) ?? ""}${(r.rtext as string | null) ?? ""}`),
       (r) => (r.name as string).toLowerCase(),
       (r) => [-((r.created as number) > 0 ? (r.created as number) : 0), r.t as string],
       (filter, sort, from, limit) => {
-        if (sort === "active") return this.#workspacesActive(filter, from, limit, now, admins, older);
+        if (sort === "active") return this.#workspacesActive(filter, from, limit, now, admins, defaultEnv, older);
         if (sort !== "created") return null;
-        const rows = this.#query(workspacesByMade(workspaceWhere(filter, now, admins, older), from === null ? null : [-(from[0] as number), from[1] as string], limit));
+        const rows = this.#query(workspacesByMade(workspaceWhere(filter, now, admins, defaultEnv, older), from === null ? null : [-(from[0] as number), from[1] as string], limit));
         return rows.map((row) => ({ row, key: [-(row.created as number), row.t as string] }));
       });
     const ids = page.rows.map((r) => r.t as string);

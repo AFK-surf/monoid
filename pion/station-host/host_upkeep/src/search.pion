@@ -45,6 +45,12 @@ pub fn index_deadline_of(deadline : Int64, now : Int64, wants_files : Bool) -> I
 
 pub struct SearchQueryObs {
   pub deadline_truncated : Bool
+  // `trunc_threads` covers `chat`+`message`; `trunc_memory` covers `memory`+`skill`.
+  pub trunc_threads : Bool
+  pub trunc_jobs : Bool
+  pub trunc_memory : Bool
+  pub trunc_history : Bool
+  pub trunc_file : Bool
   pub more_hits : Bool
   pub msg_ms : Int64
   pub chat_ms : Int64
@@ -62,6 +68,11 @@ pub struct SearchQueryObs {
 pub fn SearchQueryObs::empty() -> SearchQueryObs {
   SearchQueryObs::{
     deadline_truncated: false,
+    trunc_threads: false,
+    trunc_jobs: false,
+    trunc_memory: false,
+    trunc_history: false,
+    trunc_file: false,
     more_hits: false,
     msg_ms: 0L,
     chat_ms: 0L,
@@ -470,6 +481,11 @@ fn search_query_with_meta(
   }
   let final_obs = SearchQueryObs::{
     deadline_truncated: obs.deadline_truncated || file_deadline_truncated,
+    trunc_threads: obs.trunc_threads,
+    trunc_jobs: obs.trunc_jobs,
+    trunc_memory: obs.trunc_memory,
+    trunc_history: obs.trunc_history,
+    trunc_file: file_deadline_truncated,
     more_hits: obs.more_hits || file_more_hits,
     msg_ms: obs.msg_ms,
     chat_ms: obs.chat_ms,
@@ -551,6 +567,8 @@ fn scan_index_val(
   }
   let trunc_threads = query.truncated_threads()
   let trunc_jobs = query.truncated_jobs()
+  let trunc_memory = query.truncated_memory()
+  let trunc_history = query.truncated_history()
   let telem = query.sidecar_telemetry()
   let jobs_telem = query.jobs_sidecar_telemetry()
   let hist_telem = query.history_sidecar_telemetry()
@@ -558,6 +576,11 @@ fn scan_index_val(
   let hist_stats = query.hist_stats()
   let obs = SearchQueryObs::{
     deadline_truncated: query.deadline_truncated(),
+    trunc_threads: trunc_threads,
+    trunc_jobs: trunc_jobs,
+    trunc_memory: trunc_memory,
+    trunc_history: trunc_history,
+    trunc_file: false,
     more_hits: query.more_hits(),
     msg_ms: msg_ms,
     chat_ms: chat_ms,

@@ -32,7 +32,7 @@ test "a usage view said without what a recording from before leaves out, the pri
   let bare = tu_read("{\"split\":\"\",\"empty\":true,\"tiles\":[],\"versus\":\"\",\"period\":\"\",\"series\":[],\"daily\":[],\"many\":false,\"top\":0,\"lists\":[],\"notes\":[],\"basis\":\"\"}")
   guard bare is TypedView::Usage(b) else { panic("usage: bare") }
   if b.wait is Some(_) || b.prices is Some(_) || b.summary is Some(_) || b.partial || b.history_reading || b.has_auto_owner || b.details_preparing { panic("usage: made up") }
-  let wait = TypedUsageWait::{ reading: true, text: Some("a"), failing: Rows::of([]), empty: false }
+  let wait = TypedUsageWait::{ reading: true, text: Some("a"), failing: Rows::of([]), empty: false, has_offline: None }
   let prices = TypedView::Usage(TypedUsageView::prices_alone(wait, [TypedUsagePriceTable::{ station: "a", note: "USD", rows: Rows::of([]) }]))
   if !typed_view_same(tu_read(view_text(prices).1), prices) || typed_view_same(prices, bare) { panic("usage: prices") }
   for other in ["null", "{}", "", "[]", "{\"split\":1}"] {

@@ -174,7 +174,7 @@ fn start_update_with_fallback(w : World, stop : host_runtime::CancelToken, data 
   if host_runtime::cancelled(stop) { return (Err(said("station.updates.couldNotStart", [])), None) }
   log_delta_report(w, delta)
   let handed = delta.env
-  let given : Array[(String, String)] = [("STILLFAIL_DATA", data)]
+  let given : Array[(String, String)] = [("STILLFAIL_DATA", data), ("STILLFAIL_BACKGROUND_UPDATE", "1")]
   for kv in plan.env { given.push(kv) }
   for kv in handed { given.push(kv) }
   match try_start_native_updater(w, stop, data, app, plan.script, given, plan.release.version, at) {
@@ -326,6 +326,7 @@ fn start_installer_legacy(w : World, stop : host_runtime::CancelToken, data : St
     opts.env_unset.push("STILLFAIL_FORCE_RESTART")
   }
   for kv in given { opts.env_set.set(kv.0, kv.1) }
+  opts.env_set.set("STILLFAIL_BACKGROUND_UPDATE", "1")
   if run != "" { opts.env_set.set("STILLFAIL_UPDATE_RUN", run) }
   let shell = host_upkeep::installer_leftovers_shell() + "( sh \"$1\"; s=$?; " + host_upkeep::installer_end_shell("$3") + " ) > \"$2/update.log\" 2>&1 < /dev/null &"
   let ok = match proc::child_spawn(w, ["/bin/sh", "-c", shell, "sh", copy, run_dir, run], opts) {

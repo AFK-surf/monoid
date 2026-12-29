@@ -141,7 +141,7 @@ fn Sharing::serve_one(self : Sharing, w : Option[World], req : host_mesh::PeerRe
       let quota = match self.state.hosted.get(id) { Some(h) => base_codec::json_obj_get(h,"quotaRevision").unwrap_or(base_codec::json_int(0)); None => base_codec::json_int(0) }
       let idx = self.build_slot_index(include_pool=false)
       let ak = self.slots.account_key(self.data, p)
-      let cap = profile_cap(self.slots, p, idx.account_cap.get(ak).unwrap_or(None))
+      let cap = idx.cap_for(self.slots, p, ak)
       idx.count_remote(self.slots, sh_now(w))
       let other_active = idx.other_active(ak, req.peer)
       self.slots.answered(id,req.peer,slot_sig(other_active,cap))

@@ -177,6 +177,9 @@ test "hourly_calls: returning chat waits on original account, new chat spills, m
   owner.failover.cap_queue.force_jump("ret", profile="p1")
   sched_must(cap_decide(Some(w), db, owner, cfg, Some("w1"), ret_row, "ret", "claude", "p1", false, now_ms + 1L) == Some("p1"), "one-shot retry admitted")
   sched_must(cap_admitted(db, "ret") == "", "must not permanently bypass rate cap via cap_admitted")
+  // (a turn begins by that)
+  owner.active_put("ret", Running::{ ..nac_fake_running("p1", "ret", 1L), turn: "t-ret" })
+  owner.active_drop("ret")
   sched_must(cap_decide(Some(w), db, owner, cfg, Some("w1"), ret_row, "ret", "claude", "p1", false, now_ms + 2L).is_none(), "next turn is capped again")
 
   // New non-pinned chat spills to uncapped p3.

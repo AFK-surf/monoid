@@ -2993,4 +2993,99 @@ test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("manual Windows install removes regular non-reparse stopped sentinel while background runId, self-heal, background update, and legacy signed/handed envs preserve it", { skip: !powershell && "no PowerShell" }, async () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  const block = /Remove-Item \(Join-Path \$data 'uninstalled'\) -ErrorAction SilentlyContinue\n(  if \(-not \$runId -and -not \$env:STILLFAIL_SELF_HEAL -and -not \$env:STILLFAIL_BACKGROUND_UPDATE -and -not \$env:STILLFAIL_RELEASE_SHA256 -and -not \$env:STILLFAIL_INSTALLER_HANDED\) \{[\s\S]*?\n  \})/.exec(script)?.[1];
+  assert.ok(block, "Windows stopped cleanup block found");
+  const dir = mkdtempSync(join(tmpdir(), "win-install-stopped-"));
+  const decoy = join(dir, "decoy");
+  mkdirSync(decoy, { recursive: true });
+  writeFileSync(join(decoy, "stopped"), "decoy");
+  try {
+    const manualFile = join(dir, "manual-file");
+    const manualDir = join(dir, "manual-dir");
+    const manualLink = join(dir, "manual-link");
+    const bgFile = join(dir, "bg-file");
+    const healFile = join(dir, "heal-file");
+    const bgEnvFile = join(dir, "bg-env-file");
+    const legacyShaFile = join(dir, "legacy-sha-file");
+    const legacyHandedFile = join(dir, "legacy-handed-file");
+    for (const d of [manualFile, manualDir, manualLink, bgFile, healFile, bgEnvFile, legacyShaFile, legacyHandedFile]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(manualFile, "stopped"), "");
+    mkdirSync(join(manualDir, "stopped"));
+    const target = join(dir, "target.txt");
+    writeFileSync(target, "keep");
+    let linkMade = false;
+    try {
+      symlinkSync(target, join(manualLink, "stopped"));
+      linkMade = true;
+    } catch {
+      linkMade = false;
+    }
+    writeFileSync(join(bgFile, "stopped"), "");
+    writeFileSync(join(healFile, "stopped"), "");
+    writeFileSync(join(bgEnvFile, "stopped"), "");
+    writeFileSync(join(legacyShaFile, "stopped"), "");
+    writeFileSync(join(legacyHandedFile, "stopped"), "");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          loadCmdlets,
+          "Remove-Item -LiteralPath 'Env:STILLFAIL_SELF_HEAL' -ErrorAction SilentlyContinue",
+          "Remove-Item -LiteralPath 'Env:STILLFAIL_BACKGROUND_UPDATE' -ErrorAction SilentlyContinue",
+          "Remove-Item -LiteralPath 'Env:STILLFAIL_RELEASE_SHA256' -ErrorAction SilentlyContinue",
+          "Remove-Item -LiteralPath 'Env:STILLFAIL_INSTALLER_HANDED' -ErrorAction SilentlyContinue",
+          `$data = '${q(manualFile)}'; $runId = ''`,
+          block,
+          `$data = '${q(manualDir)}'; $runId = ''`,
+          block,
+          ...(linkMade ? [`$data = '${q(manualLink)}'; $runId = ''`, block] : []),
+          `$data = '${q(bgFile)}'; $runId = '12345'`,
+          block,
+          `$data = '${q(healFile)}'; $runId = ''; $env:STILLFAIL_SELF_HEAL = '1'`,
+          block,
+          `Remove-Item -LiteralPath 'Env:STILLFAIL_SELF_HEAL' -ErrorAction SilentlyContinue`,
+          `$data = '${q(bgEnvFile)}'; $runId = ''; $env:STILLFAIL_BACKGROUND_UPDATE = '1'`,
+          block,
+          `Remove-Item -LiteralPath 'Env:STILLFAIL_BACKGROUND_UPDATE' -ErrorAction SilentlyContinue`,
+          `$data = '${q(legacyShaFile)}'; $runId = ''; $env:STILLFAIL_RELEASE_SHA256 = '${"a".repeat(64)}'`,
+          block,
+          `Remove-Item -LiteralPath 'Env:STILLFAIL_RELEASE_SHA256' -ErrorAction SilentlyContinue`,
+          `$data = '${q(legacyHandedFile)}'; $runId = ''; $env:STILLFAIL_INSTALLER_HANDED = '1'`,
+          block,
+          "Write-Output 'STOPPED_OK'",
+        ].join("\n") +
+        "\n",
+    );
+    const env: Record<string, string> = { STILLFAIL_DATA: decoy };
+    for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
+      if (process.env[k]) env[k] = process.env[k]!;
+    }
+    const res = await runPs(
+      powershell!,
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
+      { env: env as unknown as NodeJS.ProcessEnv, timeout: 60_000 },
+    );
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /STOPPED_OK/);
+    assert.equal(existsSync(join(manualFile, "stopped")), false, "manual install removes regular stopped");
+    assert.equal(statSync(join(manualDir, "stopped")).isDirectory(), true, "manual install preserves stopped directory");
+    if (linkMade) {
+      assert.equal(existsSync(join(manualLink, "stopped")), true, "manual install preserves stopped symlink");
+      assert.equal(readFileSync(target, "utf8"), "keep", "manual install preserves symlink target");
+    }
+    assert.equal(existsSync(join(bgFile, "stopped")), true, "background update preserves stopped");
+    assert.equal(existsSync(join(healFile, "stopped")), true, "self-heal install preserves stopped");
+    assert.equal(existsSync(join(bgEnvFile, "stopped")), true, "STILLFAIL_BACKGROUND_UPDATE=1 preserves stopped");
+    assert.equal(existsSync(join(legacyShaFile, "stopped")), true, "legacy STILLFAIL_RELEASE_SHA256 preserves stopped");
+    assert.equal(existsSync(join(legacyHandedFile, "stopped")), true, "legacy STILLFAIL_INSTALLER_HANDED=1 preserves stopped");
+    assert.equal(readFileSync(join(decoy, "stopped"), "utf8"), "decoy", "decoy STILLFAIL_DATA untouched");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 });

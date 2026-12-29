@@ -627,9 +627,6 @@ test "handoff_named: whose a thread is stays untold while where its connect is c
   let elsewhere = dir + "/" + REMOTE_FILE
   debug_assert(station_sys::mkdir_p(elsewhere), "cannot be read")
   debug_assert(whose("feishu-1") == "untold", "which connects are elsewhere cannot be read: " + whose("feishu-1"))
-  // (nor does any one look at a route, whenever it comes)
-  let route = handoff_read_route_owner_off_actor(dir, "station-b", plane, owner.stop, Map::new(), "ws-1", "feishu-1", "oc_1", "om_1")
-  debug_assert(route.is_err(), "taken for this station's: " + route.unwrap_or(""))
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

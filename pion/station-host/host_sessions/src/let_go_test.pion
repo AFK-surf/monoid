@@ -251,6 +251,99 @@ test "let go: a message paused for the calls of its account's hour goes by itsel
   bpr_pool_close(pool)
 }
 
+test "let go: more said lets a message past the calls of its account's hour, that one turn alone, whenever its place is lent" (w : World) {
+  // ("at hand": its login and its place are lent already; "asked": each is asked of the lender first. Meanwhile its person has its
+  // context compacted ("compacted"), puts the chat on another account at its limit too ("moved"), or stops it ("stopped"))
+  for how in ["at hand", "asked", "compacted", "moved", "stopped"] {
+    bpr_run(w, "let-go-past-" + how, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let waits = fn(times : Int, what : String) -> Unit {
+        debug_assert(owner.failover.cap_queue.rate_cap_kind("s1") == Some("rate_cap") && lg_told(db) == times && bpr_launched(told).length() == 0, how + ": " + what + ": waits for the hour, told " + lg_told(db).to_string())
+      }
+      let says = fn(s : Scope, n : Int, text : String) -> Unit {
+        clock.advance(1000L)
+        hs_say(db, n, text)
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), how + ": heard: " + text)
+      }
+      if how == "moved" { rn_other_account(db, owner) }
+      lg_spent(w, db, owner)
+      lg_says(w, s, engine, db, owner)
+      waits(1, "said")
+      if how == "at hand" { br_ready(owner) }
+      says(s, 31, "go on now")
+      match how {
+        "compacted" => {
+          br_ready(owner)
+          debug_assert(compact_chat(w, s, engine, db, owner, "s1").is_ok() && bpr_launched(told).length() == 1, how + ": at work on it")
+          let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", owner.active["s1"].turn, None, owner.data, owner.wall_ms(w), owner.mono_ms())
+        }
+        "moved" => rn_moved_to_other(w, s, engine, db, owner)
+        "stopped" => wait_let_go(owner, "s1")
+        _ => ()
+      }
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), how + ": looked at")
+      if how == "moved" || how == "stopped" {
+        waits(if how == "moved" { 2 } else { 1 }, how)
+        return
+      }
+      for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+      lg_given(w, db, owner, told, how)
+      debug_assert(cap_admitted(db, "s1") == "" && lg_told(db) == 1, how + ": told no more, and not let in for good")
+      // (that turn over, the next message waits as the first did)
+      let _ = actor_handle_ended_with(None, None, engine, db, owner, "s1", owner.active["s1"].turn, None, owner.data, owner.wall_ms(w), owner.mono_ms())
+      says(s, 41, "and this")
+      waits(2, "after")
+    })
+  }
+}
+
+test "let go: what a person says first goes past the calls of its account's hour, where the chat waited for those by itself" (w : World) {
+  // (its notice said that a reply does: a person's, not what a bot said before it, in all but "here". "started": the station started
+  // since; "taken back": the reply is, its place not lent yet, and what the chat waited with goes on by itself)
+  let pool = bpr_pool_new(w, "let-go-itself", ["s1"])
+  for what in ["network", "agent"] { for how in ["here", "started", "taken back"] {
+    bpr_pool_run(pool, fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let before = br_clock_owner(base, clock)
+      let at = what + ", " + how
+      jno_must_run(db, "UPDATE threads SET title='Named'", [])
+      jno_must_run(db, "UPDATE turns SET outcome='failed',about_thread=1,about_n=1 WHERE id='t-s1'", [])
+      rk_waits(db, before, what)
+      lg_spent(w, db, before)
+      clock.advance(30000L)
+      fire_due_waiting(w, s, engine, db, before, clock.now_mono())
+      debug_assert(before.failover.cap_queue.rate_cap_kind("s1") == Some("rate_cap") && lg_told(db) == 1 && bpr_launched(told).length() == 0, at + ": queued as it came due")
+      clock.advance(1000L)
+      let owner = if how == "started" { rk_next(before, clock) } else { before }
+      if how == "started" {
+        restore_waiting_timers(db, owner, Map::new(), clock.now_wall(), clock.now_mono())
+        lg_calls(w, db, owner, 12)
+      }
+      if how != "here" {
+        hs_say(db, 30, "an alert")
+        jno_must_run(db, "UPDATE entries SET from_bot=1 WHERE n=30", [])
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": a bot heard")
+        for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+        debug_assert(owner.failover.cap_queue.rate_cap_kind("s1") == Some("rate_cap") && bpr_launched(told).length() == 0, at + ": it waits with the rest")
+      }
+      hs_say(db, 31, "hi, go on now")
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": heard")
+      if how == "taken back" {
+        jno_must_run(db, "UPDATE deliveries SET delivered_at=40", [])
+        lg_hour(w, s, engine, db, owner, clock)
+        let sent = bpr_launched(told)
+        debug_assert(sent.length() == 1 && !sent[0].contains("hi, go on now") && lg_told(db) == 1, at + ": goes on, once: " + sent.join("|"))
+        return
+      }
+      for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+      lg_given(w, db, owner, told, at)
+      debug_assert(lg_told(db) == 1, at + ": told no more")
+    })
+  } }
+  bpr_pool_close(pool)
+}
+
 test "let go: what waits by itself for the calls of its account's hour is taken up again as what waits for room there is" (w : World) {
   // ("compacted": while another chat's turn has every inbox looked at; "unwritten": pressed, its turn not taken by the store;
   // "starting": its station still at what waited as it started. "message": one held for its account's allowance, its try due)
