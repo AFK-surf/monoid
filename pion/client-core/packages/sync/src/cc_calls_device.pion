@@ -49,23 +49,54 @@ fn ClientCore::prefs_workspace_ownership(self : ClientCore, ws : String) -> Pref
   }
 }
 
+struct PrefsReadGuard {
+  db : sql::Sql
+  guard_ : store::DbGuard
+}
+
+fn prefs_read_guard_matches(g : PrefsReadGuard, db : sql::Sql) -> Bool {
+  physical_equal(g.db, db) && g.guard_.is_current(db)
+}
+
+fn prefs_read_guard(db : sql::Sql) -> Option[PrefsReadGuard] {
+  let guard_ = store::DbGuard::new(["account_doc"], require_trusted=false)
+  match guard_.settle(db) {
+    store::DbSettle::Kept | store::DbSettle::Reset => Some(PrefsReadGuard::{ db, guard_ })
+    store::DbSettle::Unusable => None
+  }
+}
+
 /// Persist `next_prefs` to host `device/prefs` FIRST (fail-closed before mutating SQLite or in-memory override),
 /// then mirror into SQLite only when ownership and prior account workspace are readable (never clobbering or
 /// polluting SQLite on transient read errors, while keeping `prefs_override` authoritative in memory).
 /// `existing_db_prefs`: what the caller read of SQLite's prefs this turn (`store::get_device_prefs`, no override
-/// held) and the `account_doc` generation it read at, taken for SQLite's prefs as nothing has written the table since.
+/// held) and the `account_doc` guard it captured, taken for SQLite's prefs as the same writable handle still holds
+/// with no rollback or table write since.
 fn ClientCore::commit_prefs_doc(
   self : ClientCore,
   next_prefs : base_codec::Json,
   ws_explicit : Bool = false,
   defer_commit : Bool = false,
-  existing_db_prefs : Option[(base_codec::Json, Int64)] = None,
+  existing_db_prefs : Option[(base_codec::Json, PrefsReadGuard)] = None,
 ) -> Result[base_codec::Json, String] {
+  let mut cached_db = existing_db_prefs
   // (before anything is written, the device's record first of all)
   let read_db = fn() -> sql::SqlResult[base_codec::Json] {
-    match existing_db_prefs {
-      Some((j, read_gen)) if read_gen == self.db.table_generation("account_doc") => sql::SqlResult::Ok(j)
-      _ => store::get_device_prefs(self.db)
+    match cached_db {
+      Some((j, g)) if prefs_read_guard_matches(g, self.db) => sql::SqlResult::Ok(j)
+      _ => match store::get_device_prefs(self.db) {
+        sql::SqlResult::Ok(j) => {
+          cached_db = match prefs_read_guard(self.db) {
+            Some(g) => Some((j, g))
+            None => None
+          }
+          sql::SqlResult::Ok(j)
+        }
+        sql::SqlResult::Err(e) => {
+          cached_db = None
+          sql::SqlResult::Err(e)
+        }
+      }
     }
   }
   let unsettled = if self.reports_unsettled() { Some(read_db()) } else { None }
@@ -109,7 +140,7 @@ fn ClientCore::commit_prefs_doc(
     self.prefs_override = Some(next_prefs)
     return Ok(next_prefs)
   }
-  let cur_db = match unsettled { Some(own) => own; None => read_db() }
+  let cur_db = read_db()
   let existing_ws = match cur_db {
     sql::SqlResult::Ok(cur) => match base_codec::json_get(cur, "workspace") {
       Some(base_codec::Json::Str(s)) => s
@@ -226,17 +257,17 @@ fn ClientCore::patch_prefs_doc(
   }
 }
 
-/// `current_prefs_doc`, and where SQLite was read for it (no override held), the `account_doc` generation it was read at.
-fn ClientCore::prefs_read_now(self : ClientCore) -> sql::SqlResult[(base_codec::Json, Option[Int64])] {
+/// `current_prefs_doc`, and where SQLite was read for it (no override held), the `account_doc` guard it captured.
+fn ClientCore::prefs_read_now(self : ClientCore) -> sql::SqlResult[(base_codec::Json, Option[PrefsReadGuard])] {
   let from_db = self.prefs_override.is_none()
   match self.current_prefs_doc() {
-    sql::SqlResult::Ok(j) => sql::SqlResult::Ok((j, if from_db { Some(self.db.table_generation("account_doc")) } else { None }))
+    sql::SqlResult::Ok(j) => sql::SqlResult::Ok((j, if from_db { prefs_read_guard(self.db) } else { None }))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
 
 /// What `prefs_read_now` read of SQLite, for `commit_prefs_doc`'s `existing_db_prefs`.
-fn prefs_read_of_db(read : sql::SqlResult[(base_codec::Json, Option[Int64])]) -> Option[(base_codec::Json, Int64)] {
+fn prefs_read_of_db(read : sql::SqlResult[(base_codec::Json, Option[PrefsReadGuard])]) -> Option[(base_codec::Json, PrefsReadGuard)] {
   match read {
     sql::SqlResult::Ok((j, Some(g))) => Some((j, g))
     _ => None

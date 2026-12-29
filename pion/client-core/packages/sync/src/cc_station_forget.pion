@@ -4,6 +4,7 @@ import "base_codec"
 import "present"
 import "protocol"
 import "sql"
+import "store"
 
 /// The station inventory in `db/account.ts`. Seek past each distinct address in the workspace's key range,
 /// so an unchanged roster costs one indexed lookup per station and table, even with many held chat rows.
@@ -30,28 +31,23 @@ let LOCAL_STATION_TABLES : Array[String] = ["draft", "outbox", "pending", "first
 
 /// What a workspace's kept rows were last found of (`ClientCore.ws_inventory_clean`).
 struct InventoryClean {
-  db_id : Int
+  db : sql::Sql
+  guard_ : store::DbGuard
   wanted : Map[String, Bool]
-  local_gens : Array[Int64]
 }
 
-fn local_station_gens(db : sql::Sql) -> Array[Int64] {
-  let out : Array[Int64] = []
-  for t in LOCAL_STATION_TABLES {
-    out.push(db.table_generation(t))
+fn inventory_clean_capture(db : sql::Sql, wanted : Map[String, Bool]) -> Option[InventoryClean] {
+  let guard_ = store::DbGuard::new(LOCAL_STATION_TABLES, require_trusted=false)
+  match guard_.settle(db) {
+    store::DbSettle::Kept | store::DbSettle::Reset => Some(InventoryClean::{ db, guard_, wanted })
+    store::DbSettle::Unusable => None
   }
-  out
 }
 
-/// Whether `was` still holds for this database: the same, and none of the tables this device writes of a station of
-/// its own written since.
+/// Whether `was` still holds for this database: the same handle, no deferred rollback since, and none of the tables
+/// this device writes of a station of its own written since.
 fn ClientCore::inventory_still_clean(self : ClientCore, was : InventoryClean) -> Bool {
-  if was.db_id != self.db.id { return false }
-  let now = local_station_gens(self.db)
-  for i in 0..<now.length() {
-    if now[i] != was.local_gens[i] { return false }
-  }
-  true
+  physical_equal(was.db, self.db) && was.guard_.is_current(self.db)
 }
 
 /// `was_clean`: the roster every kept row of the workspace was last found of, in which database (`ws_inventory_clean`):

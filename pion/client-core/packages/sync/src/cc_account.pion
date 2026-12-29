@@ -156,6 +156,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.peek_db = None
   self.peek_readers.guard_.clear()
   self.peek_readers.reset_routes()
+  self.ws_inventory_clean.clear()
   self.station_searches.clear()
   // (the workspaces' records as read last, and the stations' overview parts kept parsed, are the account's)
   self.station_searches.workspace_docs.clear()

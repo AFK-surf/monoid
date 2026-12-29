@@ -208,10 +208,28 @@ fn replaces_json(kind : String, stmt : String) -> Bool {
   if stmt.contains("DO UPDATE") { stmt.contains("excluded.json") } else { stmt.contains("json") }
 }
 
+fn thread_gen_now(db : sql::Sql) -> Int64 {
+  db.table_generation("thread")
+}
+
 fn run_thread_sql(b : sql::Burst, statement : String, params : Array[base_codec::Json]) -> (Int64, sql::SqlResult[Int]) {
-  let before = b.db.table_generation("thread")
+  let before = thread_gen_now(b.db)
   let result = b.run(statement, params=params)
   (before, result)
+}
+
+fn thread_db_run_typed(
+  db : sql::Sql,
+  st : String,
+  id : Int,
+  kind : String,
+  statement : String,
+  params : Array[sql::SqlParam],
+) -> sql::SqlResult[Int] {
+  let before = thread_gen_now(db)
+  let result = db.run_typed(statement, params=params)
+  thread_written(db, st, id, kind, before, result)
+  result
 }
 
 pub fn thread_run(
