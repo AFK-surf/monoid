@@ -606,36 +606,21 @@ export class Account extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const now = nowSeconds();
       const existing = this.data();
-      if (!existing) {
-        const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
-        if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
-      }
-      let data = existing ?? { ...identity, blocked: false, sessions: [] };
-      if (data.sub !== identity.sub || !validId(id) || name.length > 80) return denied();
-      if (data.blocked) return reply({ error: "account_blocked" }, 403);
-      await this.prune(data);
-      // (before the sessions are counted: the one asked for again may be the last there is room for)
-      if (handover) {
-        const again = await this.handedOver(data, id, handover);
-        if (again) return again;
-      }
-      if (shared)
-        for (const old of [...data.sessions].sort((a, b) => a.created - b.created).slice(0, Math.max(0, data.sessions.length - LIMITS.sessions + 1)))
-          await this.revoke(data, old.id, "removed");
-      // (not charged to the account's requests a minute: what its other devices ask must not keep the person from
-      // signing in a new one; sign-in has its own limits, login.ts's by address and the sessions an account may have)
-      // (a code of its own, not `limited`: waiting makes no room, only signing out a device does)
-      if (data.sessions.length >= LIMITS.sessions) return reply({ error: "too_many_sessions" }, 429);
-      const upsert = await this.env.DIRECTORY.getByName("primary").upsertUser(identity, proof);
-      const dirInstanceId = upsert?.instanceId;
-      const stale = Boolean(
+      if ((existing && existing.sub !== identity.sub) || !validId(id) || name.length > 80) return denied();
+      const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
+      if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
+      const existingStale = Boolean(
         existing && (
-          upsert?.created === true
-          || (existing.instanceId !== undefined && dirInstanceId !== undefined && existing.instanceId !== dirInstanceId)
+          profile === null
+          || (existing.instanceId !== undefined && profile.instanceId !== undefined && existing.instanceId !== profile.instanceId)
         ),
       );
-      if (stale) {
-        const oldSids = data.sessions.map((s) => s.id);
+      if (handover && (!existing || existingStale)) return denied();
+      const handoverExpectedInstanceId = handover ? (existing!.instanceId ?? profile?.instanceId) : undefined;
+      let data = existing ?? { ...identity, blocked: false, sessions: [] };
+      let wipedExisting = false;
+      const wipeOldInstance = async (oldSessions: readonly Session[], sub: string) => {
+        const oldSids = oldSessions.map((s) => s.id);
         this.#betaTold++;
         await this.ctx.storage.deleteAlarm();
         await this.ctx.storage.deleteAll();
@@ -646,8 +631,48 @@ export class Account extends DurableObject<Env> {
         this.#presenceMinute = { minute: -1, count: 0 };
         this.#liveSockets();
         if (oldSids.length > 0) {
-          await this.env.DIRECTORY.getByName("primary").revokeSessions(existing!.sub, oldSids);
+          await this.env.DIRECTORY.getByName("primary").revokeSessions(sub, oldSids);
         }
+      };
+      if (!handover && existingStale) {
+        await wipeOldInstance(existing!.sessions, existing!.sub);
+        data = { ...identity, blocked: false, sessions: [] };
+        wipedExisting = true;
+      }
+      if (!wipedExisting) {
+        if (data.blocked) return reply({ error: "account_blocked" }, 403);
+        await this.prune(data);
+        // (before the sessions are counted: the one asked for again may be the last there is room for)
+        if (handover) {
+          const again = await this.handedOver(data, id, handover);
+          if (again) return again;
+        }
+        if (shared)
+          for (const old of [...data.sessions].sort((a, b) => a.created - b.created).slice(0, Math.max(0, data.sessions.length - LIMITS.sessions + 1)))
+            await this.revoke(data, old.id, "removed");
+        // (not charged to the account's requests a minute: what its other devices ask must not keep the person from
+        // signing in a new one; sign-in has its own limits, login.ts's by address and the sessions an account may have)
+        // (a code of its own, not `limited`: waiting makes no room, only signing out a device does)
+        if (data.sessions.length >= LIMITS.sessions) return reply({ error: "too_many_sessions" }, 429);
+      }
+      let upsert: { created: boolean; instanceId: string };
+      try {
+        upsert = await this.env.DIRECTORY.getByName("primary").upsertUser(identity, proof, handoverExpectedInstanceId);
+      } catch (error) {
+        if (handover && error instanceof Error && error.message === "unauthorized") return denied();
+        throw error;
+      }
+      const dirInstanceId = upsert?.instanceId;
+      const stale = Boolean(
+        !wipedExisting
+        && existing
+        && (
+          upsert?.created === true
+          || (existing.instanceId !== undefined && dirInstanceId !== undefined && existing.instanceId !== dirInstanceId)
+        ),
+      );
+      if (stale) {
+        await wipeOldInstance(data.sessions, existing!.sub);
         data = { ...identity, blocked: false, sessions: [], instanceId: dirInstanceId ?? crypto.randomUUID() };
       } else {
         data.email = identity.email;

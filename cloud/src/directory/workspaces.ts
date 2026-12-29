@@ -355,27 +355,35 @@ export class DirectoryWorkspaces {
     );
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof): { created: boolean; instanceId: string } {
-    const old = this.#db.one("SELECT email, name, picture, instance_id FROM users WHERE sub = ?", identity.sub);
-    const nextName = identity.name || ((old?.name as string | undefined) ?? "");
-    const nextPicture = identity.picture || ((old?.picture as string | undefined) ?? "");
-    const nextInstanceId = crypto.randomUUID();
-    this.#db.run(
-      `INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen, instance_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (sub) DO UPDATE SET
-         email = excluded.email,
-         email_lower = excluded.email_lower,
-         name = CASE WHEN excluded.name != '' THEN excluded.name ELSE users.name END,
-         picture = CASE WHEN excluded.picture != '' THEN excluded.picture ELSE users.picture END,
-         last_seen = excluded.last_seen,
-         instance_id = COALESCE(NULLIF(users.instance_id, ''), excluded.instance_id)`,
-      identity.sub, identity.email, identity.email.toLowerCase(), identity.name, identity.picture, nowSeconds(), nowSeconds(), nextInstanceId,
-    );
-    const instanceId = typeof old?.instance_id === "string" && old.instance_id.length > 0 ? old.instance_id : nextInstanceId;
-    const validProof = proof === "code" || proof === "google_workspace" ? proof : undefined;
-    this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof);
-    this.#joinAdded(identity.sub, identity.email);
-    this.#takePending(identity.sub, identity.email);
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string): { created: boolean; instanceId: string } {
+    const tx = this.#db.ctx.storage.transactionSync(() => {
+      const old = this.#db.one("SELECT email, name, picture, instance_id FROM users WHERE sub = ?", identity.sub);
+      if (expectedInstanceId !== undefined) {
+        const currentInstanceId = typeof old?.instance_id === "string" && old.instance_id.length > 0 ? old.instance_id : undefined;
+        if (!old || currentInstanceId !== expectedInstanceId) fail(401, "unauthorized");
+      }
+      const nextName = identity.name || ((old?.name as string | undefined) ?? "");
+      const nextPicture = identity.picture || ((old?.picture as string | undefined) ?? "");
+      const nextInstanceId = crypto.randomUUID();
+      this.#db.run(
+        `INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen, instance_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (sub) DO UPDATE SET
+           email = excluded.email,
+           email_lower = excluded.email_lower,
+           name = CASE WHEN excluded.name != '' THEN excluded.name ELSE users.name END,
+           picture = CASE WHEN excluded.picture != '' THEN excluded.picture ELSE users.picture END,
+           last_seen = excluded.last_seen,
+           instance_id = COALESCE(NULLIF(users.instance_id, ''), excluded.instance_id)`,
+        identity.sub, identity.email, identity.email.toLowerCase(), identity.name, identity.picture, nowSeconds(), nowSeconds(), nextInstanceId,
+      );
+      const instanceId = typeof old?.instance_id === "string" && old.instance_id.length > 0 ? old.instance_id : nextInstanceId;
+      const validProof = proof === "code" || proof === "google_workspace" ? proof : undefined;
+      this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof);
+      this.#joinAdded(identity.sub, identity.email);
+      this.#takePending(identity.sub, identity.email);
+      return { old, nextName, nextPicture, instanceId };
+    });
+    const { old, nextName, nextPicture, instanceId } = tx;
     if (!old || old.email !== identity.email || old.name !== nextName || old.picture !== nextPicture) this.#host.adminChanged("users");
     if (!old || (old.email === identity.email && old.name === nextName && old.picture === nextPicture)) return { created: !old, instanceId };
     // Members lists show them; invitations they sent show their name; a new email has other invitations.

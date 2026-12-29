@@ -2399,3 +2399,81 @@ test("R6 review fixes: users.instance_id single source of truth across ensureIde
     await h.close();
   }
 });
+
+test("R7 review fixes: handover rejected across instances and full 16 sessions on stale instance never block new login", async () => {
+  const h = await harness({ stripe: true });
+  try {
+    const dir = (await h.object("DIRECTORY", "primary")) as any;
+
+    // 1. Handover cross-instance rejection (both initial claim and duplicate claim):
+    //    approve handover on old instance, delete user + recreate via ensureIdentityUser without erasing DO,
+    //    then handover create() returns 401 and leaves new users row untouched.
+    const hTokens = await h.login("r7-handover");
+    const hSub = hTokens.subject;
+    const hApproverSid = (JSON.parse(Buffer.from(hTokens.access_token.split(".")[1]!, "base64url").toString("utf8")) as { sid: string }).sid;
+    const hAcc = (await h.object("ACCOUNTS", hSub)) as {
+      create(identity: { sub: string; email: string; name: string; picture: string }, id: string, name: string, shared?: boolean, proof?: string, handover?: { approvedBy: string; issue: number }): Promise<Response>;
+      instanceIdForSession(sid: string): Promise<string | null>;
+    };
+    const oldInstanceId = await hAcc.instanceIdForSession(hApproverSid);
+    assert.ok(oldInstanceId);
+    const hIdentity = { sub: hSub, email: "r7-handover@example.test", name: "Old Name", picture: "" };
+    const claimSid = "01ARZ3NDEKTSV4RRFFQ69G5F0A";
+    const firstClaim = await hAcc.create(hIdentity, claimSid, "Tablet", false, undefined, { approvedBy: hApproverSid, issue: 1 });
+    assert.equal(firstClaim.status, 200);
+
+    // Delete user in Directory and recreate with new instance_id (without erasing old Account DO).
+    await dir.deleteAccount(hSub);
+    await dir.ensureIdentityUser({ sub: hSub, email: "r7-handover@example.test", name: "Fresh Name", picture: "" }, { matchEmail: false });
+    const freshProfile = await dir.identityProfile(hSub);
+    assert.ok(freshProfile?.instanceId);
+    assert.notEqual(freshProfile.instanceId, oldInstanceId);
+
+    // Direct upsertUser with stale expectedInstanceId fails 401 unauthorized without mutating new row.
+    const staleUpsert = await dir.billingCallOutcome("upsertUser", [hIdentity, undefined, oldInstanceId]);
+    assert.deepEqual(
+      { ok: staleUpsert.ok, status: staleUpsert.status, error: staleUpsert.error },
+      { ok: false, status: 401, error: "unauthorized" },
+    );
+    assert.equal((await dir.identityProfile(hSub))?.name, "Fresh Name");
+
+    // Duplicate handover retry (issue: 2) on stale Account DO must be rejected 401.
+    const dupHandover = await hAcc.create(hIdentity, claimSid, "Tablet", false, undefined, { approvedBy: hApproverSid, issue: 2 });
+    assert.equal(dupHandover.status, 401);
+    // Fresh handover claim (new sid) on stale Account DO must also be rejected 401.
+    const newHandover = await hAcc.create(hIdentity, "01ARZ3NDEKTSV4RRFFQ69G5F0B", "Laptop", false, undefined, { approvedBy: hApproverSid, issue: 1 });
+    assert.equal(newHandover.status, 401);
+    assert.equal((await dir.identityProfile(hSub))?.name, "Fresh Name", "rejected stale handover must not overwrite new users row");
+
+    // Also test handover when Directory row is deleted (profile === null) before recreate.
+    await dir.deleteAccount(hSub);
+    const deletedHandover = await hAcc.create(hIdentity, "01ARZ3NDEKTSV4RRFFQ69G5F0C", "Phone2", false, undefined, { approvedBy: hApproverSid, issue: 1 });
+    assert.equal(deletedHandover.status, 401);
+
+    // 2. Full 16 sessions on stale old instance must NOT block fresh login (200, not 429);
+    //    while 16 sessions on the same live instance still return 429 too_many_sessions.
+    const mTokens = await h.login("r7-max");
+    const mSub = mTokens.subject;
+    const mIdentity = { sub: mSub, email: "r7-max@example.test", name: "Max", picture: "" };
+    const mAcc = (await h.object("ACCOUNTS", mSub)) as {
+      create(identity: { sub: string; email: string; name: string; picture: string }, id: string, name: string): Promise<Response>;
+    };
+    const mFirst = h.as(mTokens);
+    for (let i = 1; i < 16; i++) {
+      const sid = `01ARZ3NDEKTSV4RRFFQ69G5M${String(i).padStart(2, "0")}`;
+      const res = await mAcc.create(mIdentity, sid, `Device ${i}`);
+      assert.equal(res.status, 200, `expected session #${i + 1} to succeed`);
+    }
+    const seventeenth = await mAcc.create(mIdentity, "01ARZ3NDEKTSV4RRFFQ69G5M99", "Device 17");
+    assert.deepEqual(await errOf(seventeenth), [429, "too_many_sessions"]);
+
+    // Delete in Directory without erasing Account DO; fresh login must clear stale 16 sessions and succeed with 200.
+    await dir.deleteAccount(mSub);
+    const freshMax = await h.login("r7-max");
+    assert.equal(freshMax.subject, mSub);
+    assert.equal((await h.as(freshMax)("GET", "/v1/me")).status, 200);
+    assert.equal((await mFirst("GET", "/v1/auth/session")).status, 401, "old session from full stale instance must be invalidated");
+  } finally {
+    await h.close();
+  }
+});
