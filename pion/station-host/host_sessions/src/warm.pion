@@ -112,7 +112,9 @@ fn trim_warm_runners_at(owner : TurnOwner, now : Int64) -> (Int64, Int) {
   let idle : Array[WarmRunner] = []
   for key in owner.warm.keys() {
     let r = owner.warm[key]
-    if r.idle_at >= 0L && !r.holding_background && !host_runtime::cancelled(r.stop) { idle.push(r) }
+    // Also skip runners with recorded `going_tasks`: an adopted runner starts with `holding_background=false` until
+    // its driver reports `WarmBackground(true)` on a later actor turn (`settle_background` -> `trim_warm`).
+    if r.idle_at >= 0L && !r.holding_background && !owner.failover.going_tasks.contains(key) && !host_runtime::cancelled(r.stop) { idle.push(r) }
   }
   // (oldest first: few, one per session)
   for i in 1..<idle.length() {
@@ -146,7 +148,7 @@ fn evict_all_idle(w : World, owner : TurnOwner) -> Int {
   let mut evicted = 0
   for key in owner.warm.keys() {
     let r = owner.warm[key]
-    if r.idle_at >= 0L && !r.holding_background && !host_runtime::cancelled(r.stop) {
+    if r.idle_at >= 0L && !r.holding_background && !owner.failover.going_tasks.contains(key) && !host_runtime::cancelled(r.stop) {
       host_runtime::cancel(r.stop)
       evicted = evicted + 1
     }
