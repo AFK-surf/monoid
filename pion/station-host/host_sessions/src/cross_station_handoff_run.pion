@@ -1020,7 +1020,7 @@ fn handle_pre_turn_exhausted_failed(
   }
   // (what it waits for is over at the latest now, its chat and its leader told so, where the store did not take that stop then:
   // no turn is to come that would tell them)
-  if stopped && !has_pending && stop_wait_in_db(db, key, way=true) is Ok(true) {
+  if stopped && !has_pending && (stop_wait_in_db(db, key, way=true) is Ok(true) || owner.failover.owed.wait_stopped(key, way=true)) {
     if post_session_notice(w, db, data, key, "station.notice.stopped") is Err(e) { io_eprintln(w, e.message) }
     idle_stop_told(owner, key, now_ms)
   }

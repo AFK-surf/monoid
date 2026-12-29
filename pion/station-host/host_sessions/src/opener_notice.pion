@@ -58,11 +58,16 @@ fn stopped_opener_state(db : sql_db::Db, key : String, turn : String, hour~ : St
   }
 }
 
-// Whether a person stopped `run`, under way in chat `key`, before: not its account's hour (hourly_calls.pion), nor what goes on
-// after it (`stop_quietly`).
+// Whether a person stopped `run`, under way in chat `key`, before, or cleared what it was about as it waited: not its account's
+// hour (hourly_calls.pion), nor what goes on after it.
 fn stopped_by_person(owner : TurnOwner, key : String, run : Running) -> Bool {
   let hour = owner.failover.rate_cap_stops.get(key) is Some((turn,_,_,_)) && turn == run.turn
-  owner.stopping.get(key) == Some(run.turn) && !hour && !owner.switching.contains(key) && !owner.clearing.contains(key)
+  owner.stopping.get(key) == Some(run.turn) && !hour && !stopped_to_go_on(owner,key,run.turn)
+}
+
+// Whether turn `turn` of chat `key` was stopped to go on with another model or in a new context (`stop_quietly`).
+fn stopped_to_go_on(owner : TurnOwner, key : String, turn : String) -> Bool {
+  owner.switching.get(key) == Some(turn) || (owner.clearing.get(key) is Some((t,true)) && t == turn)
 }
 
 // A person stopped chat `key` with no turn at work, called off its next try, or cleared or archived it: what it waited for, or
@@ -81,7 +86,8 @@ fn untold_stop_told(owner : TurnOwner, key : String, run : Running, waited : Boo
 // What chat `key` waits for is over as a person archives it (`drain_archived`): what is waited for here, or as its store has it
 // yet, a compaction having let go of it till that is over.
 fn wait_archived_told(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
-  let waits = waits_here(owner,key) || owner.failover.tools.retry_due.contains(key) || is_waiting_in_db(db,key,way=on_its_way(owner,key)) is Ok(true)
+  let way = on_its_way(owner,key)
+  let waits = waits_here(owner,key,way~) || owner.failover.tools.retry_due.contains(key) || is_waiting_in_db(db,key,way~) is Ok(true)
   let ends = match owner.active.get(key) {
     // (told by its turn, but one kept for its login or its folder has none: that was told as a person stopped it, if one did)
     Some(run) => if owner.borrow.compacts(key,run) { waits } else { run.turn == "" && !stopped_by_person(owner,key,run) }

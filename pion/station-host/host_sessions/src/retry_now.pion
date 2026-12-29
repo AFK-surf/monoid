@@ -276,13 +276,13 @@ fn own_try_over(owner : TurnOwner, key : String) -> Unit {
 // All `key` waits for let go of, its place with its account's lender too (a turn under way keeps its own): it is stopped,
 // put away, deleted, gone from here or to another account. Who asks it ends the turn that says it waits (`wait_stopped`), where
 // that is this station's to write. A message that waited beside it may have waited for just what is let go of, which would
-// wake it no more: it is looked at anew.
-fn wait_let_go(owner : TurnOwner, key : String) -> Unit {
+// wake it no more: it is looked at anew. `way` as for `waits_sql`: a stop's alone, one that has gone stopped nowhere.
+fn wait_let_go(owner : TurnOwner, key : String, way~ : Bool = false) -> Unit {
   let _ = owner.failover.turn_ends.kept_waits.remove(key)
   // (nothing goes on by itself here any more, whatever the store says yet: own_start.pion)
   let _ = owner.failover.looked_after.remove(key)
   // (nor does it wait once the end of its turn is written, where that is owed yet)
-  let _ = owner.failover.owed.wait_stopped(key)
+  let _ = owner.failover.owed.wait_stopped(key, way~)
   own_try_over(owner, key)
   let _ = owner.failover.cap_queue.remove(key)
   let _ = owner.failover.cap_queue.jumped_turns.remove(key)
@@ -361,8 +361,8 @@ fn begins_by_itself(owner : TurnOwner, key : String) -> Bool {
   owner.waiting.contains(key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) || owner.failover.cap_queue.get(key).is_some() || resume_kept(owner, key)
 }
 
-// Whether `key` waits for something here, whether the store says so, does not say so yet, or never will.
-fn waits_here(owner : TurnOwner, key : String) -> Bool { begins_by_itself(owner, key) || owner.failover.owed.ends_waiting(key) }
+// Whether `key` waits for something here, whether the store says so, does not say so yet, or never will. `way` as for `waits_sql`.
+fn waits_here(owner : TurnOwner, key : String, way~ : Bool = false) -> Bool { begins_by_itself(owner, key) || owner.failover.owed.ends_waiting(key, way~) }
 
 // What `key` waits for, taken up from the store as a start does (`restore_waiting_timers`), to the same deadline: it came
 // here, or its context was compacted, which ends no turn. Asked of one that left too: none for one handed on, archived or

@@ -492,10 +492,10 @@ fn intent_is_locked(intent : QueuedAutoTurn) -> Bool {
   }
 }
 
-// All `key` waits for let go of here, a restart's resume put off too. Whether there was any.
-fn waits_let_go(owner : TurnOwner, key : String) -> Bool {
-  let any = waits_here(owner, key)
-  wait_let_go(owner, key)
+// All `key` waits for let go of here, a restart's resume put off too. Whether there was any. `way` as for `waits_sql`.
+fn waits_let_go(owner : TurnOwner, key : String, way~ : Bool = false) -> Bool {
+  let any = waits_here(owner, key, way~)
+  wait_let_go(owner, key, way~)
   let _ = stop_put_off_resume(owner, key)
   any
 }
@@ -505,12 +505,13 @@ fn waits_let_go(owner : TurnOwner, key : String) -> Bool {
 // let go of here all the same. `ended`: it is written already, with what asked for it, and whether there was any then.
 // `turn` and `let_be` as for `stop_wait_in_db`. Whether there was any.
 fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false, ended~ : Option[Bool] = None, turn~ : String = "", let_be~ : Bool = true) -> Result[Bool, (Int, String)] {
+  let way = on_its_way(owner, key)
   let any = match ended {
     Some(any) => any
-    None => match stop_wait_in_db(db, key, held=if held { Some(owner) } else { None }, turn~, let_be~, way=on_its_way(owner, key)) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
+    None => match stop_wait_in_db(db, key, held=if held { Some(owner) } else { None }, turn~, let_be~, way~) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
   }
   if any { wait_stopped(owner, key, held~) }
-  Ok(waits_let_go(owner, key) || any)
+  Ok(waits_let_go(owner, key, way~) || any)
 }
 
 fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false) -> Bool { stop_waits(db, owner, key, held~, anyway=true) is Ok(true) }

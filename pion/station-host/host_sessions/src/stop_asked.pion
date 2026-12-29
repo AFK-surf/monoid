@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "sql_db"
+import "station_store"
 
 let STOPPED_DETAIL : String = "other: stopped"
 
@@ -17,6 +18,20 @@ fn turn_to_stop(owner : TurnOwner, key : String) -> String {
 fn stop_asked(t : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_db::SqlError] {
   let _ = t.run("UPDATE turns SET detail=?3 WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key), base_codec::json_str(STOPPED_DETAIL)])?
   Ok(())
+}
+
+/// That the chat of `key` is told that it stopped, in the write `t` that says so: its turn that was asked to stop, and is not over yet, says
+/// that too (`stopped` in `turns.posted`, turn_order.pion). The station may be gone before that turn's end is written.
+fn stop_said_in_tx(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_column("turns", "posted")? { station_store::ensure_turn_seq_columns(t)? }
+  let sql = "UPDATE turns SET posted=json_set(COALESCE(posted,'{}'),'$.stopped',0) WHERE session_key=?1 AND ended_at IS NULL AND detail=?2"
+  let _ = t.run(sql, [base_codec::json_str(key), base_codec::json_str(STOPPED_DETAIL)])?
+  Ok(())
+}
+
+/// Whether its chat was told so of the turn `turn` before.
+fn stop_was_said(db : sql_db::Db, turn : String) -> Bool {
+  db.first("SELECT 1 FROM turns WHERE id=?1 AND json_extract(posted,'$.stopped') IS NOT NULL", [base_codec::json_str(turn)]) is Ok(Some(_))
 }
 
 /// As the station starts: the turn a person stopped, by session, of those handed over so (`handed`) and those kept so. With them the

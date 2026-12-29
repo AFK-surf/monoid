@@ -2988,8 +2988,7 @@ fn actor_handle_ended_with(
     clear_no_mcp_runtime_turn(owner, key, turn)
     // (its opener told, read before its end lets its state go; not of one that goes on at once, nor of an archived
     // chat's, told as it was archived)
-    let goes_on = owner.switching.get(key) == Some(turn) || (match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false })
-    let told = if is_compact || goes_on || session_archived(db, key) { None } else { Some(stopped_opener_state(db, key, turn, hour=rate_cap_stop_words(w_opt, owner, key))) }
+    let told = if is_compact || stopped_to_go_on(owner, key, turn) || session_archived(db, key) { None } else { Some(stopped_opener_state(db, key, turn, hour=rate_cap_stop_words(w_opt, owner, key))) }
     match (owner.opener, told) { (Some(_), Some((state, words))) => engine.owed.tells(key, turn, state, words, now_ms); _ => () }
     on_stopping(s_opt, run)
     match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }

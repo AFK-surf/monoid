@@ -269,21 +269,22 @@ fn NrChat::goes_elsewhere(self : NrChat, why : String) -> Unit {
   owner.failover.handoff_cancels.set("chat", (1L, host_runtime::CancelToken::new()))
 }
 
-test "opener stopped: a chat that is stopped on its way to another station is over in its station's next process too, and its leader hears of that once" (w : World) {
+test "opener stopped: a chat that is stopped on its way to another station is over in its station's next process too, and hears of that once, as its leader does" (w : World) {
   // (`round`: the actor went round once since. "handed": its station stops and hands over what it had. A job run that a held
-  // turn took is over with it. "killed" at once, its chat is told a second time: that it was told is lost, but not that it was
-  // stopped)
+  // turn took is over with it. `beside`: a message waits too, which that stop lets go of)
   let pool = nr_pool_new(w, "led-elsewhere")
-  for why in ["rate_limit", "auth", "its wait"] { for how in ["done", "pressed", "from the hub", "archived", "archived by an agent"] { for next in ["here", "handed", "killed"] { for round in [true, false] {
+  for why in ["rate_limit", "auth", "its wait"] { for how in ["done", "pressed", "from the hub", "archived", "archived by an agent"] { for next in ["here", "handed", "killed"] { for round in [true, false] { for beside in [false, true] {
     // (killed at once, what an archived one's end was to say is lost as any turn's is)
-    let twice = !round && next == "killed" && why != "its wait"
-    if twice && how.starts_with("archived") { continue }
-    let at = why + ", " + how + ", " + next + (if round { ": " } else { ", at once: " })
+    if !round && next == "killed" && why != "its wait" && how.starts_with("archived") { continue }
+    if beside && (round || next == "here" || how.starts_with("archived")) { continue }
+    let at = why + ", " + how + ", " + next + (if round { "" } else { ", at once" }) + (if beside { ", a message beside it: " } else { ": " })
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       let db = chat.db
       chat.goes_by(chat.owner)
       chat.led()
       chat.goes_elsewhere(why)
+      // (said before a stop that is said in the thread too: `hcr_says`)
+      if beside { rwnp_add_person(db, "chat", 1L, 8L, "8.1", "and this, please", 20L) }
       let held = why != "its wait"
       jno_must_run(db, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES('j1','chat','the build','true','/tmp','tok-j1','exited',1,0,'/tmp/j1.log',0)", [])
       if held { jno_must_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,summary,trigger_text,turn_id,bound_at) VALUES('r1','j1','notify',1,'running','','','t1',1)", []) }
@@ -296,11 +297,11 @@ test "opener stopped: a chat that is stopped on its way to another station is ov
       sched_must(went.length() == 0 && text_column(t1, "outcome") == "aborted" && text_column(t1, "detail").starts_with("other: stopped"), at + "over: " + text_column(t1, "outcome") + ", " + text_column(t1, "detail") + ", " + went.join("|"))
       if held { sched_must(ot_said(db, "SELECT outcome AS said FROM job_runs WHERE id='r1'") == "failed", at + "its job run") }
       let told = count_occurrences(hcr_told(db), "station.notice.stopped")
-      sched_must(told == (if how.starts_with("archived") { 0 } else if twice { 2 } else { 1 }), at + "its chat was told " + hcr_told(db))
+      sched_must(told == (if how.starts_with("archived") { 0 } else { 1 }), at + "its chat was told " + hcr_told(db))
       let what = if how == "archived by an agent" { "/" } else { "stopped/stopped" }
       sched_must(chat.leader_heard() == what, at + "its leader heard " + chat.leader_heard())
     })
-  } } } }
+  } } } } }
   nr_pool_close(pool)
 }
 
@@ -328,9 +329,9 @@ test "opener stopped: a turn that is stopped to go on with another model or in a
   nr_pool_close(pool)
 }
 
-test "opener stopped: a clear that ends a turn which waits is told its leader as that turn's end alone" (w : World) {
+test "opener stopped: a clear that ends a turn which waits is told its leader as that turn's end alone, though the chat be archived before it is over" (w : World) {
   let pool = nr_pool_new(w, "led-cleared")
-  for how in ["cleared", "clear said", "cleared, then stopped", "stopped, then cleared"] {
+  for how in ["cleared", "clear said", "cleared, then stopped", "stopped, then cleared"] { for then in ["", "archived", "archived by an agent"] {
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       sched_must(chat.db.exec("UPDATE sessions SET runtime_session_id='old' WHERE key='chat'").is_ok(), "its context")
       let _ = nte_ended(w, s, chat.engine, chat.db, chat.dir, chat.clock, chat.launches, "waits", "", told=fn(owner : TurnOwner) -> Unit {
@@ -340,10 +341,11 @@ test "opener stopped: a clear that ends a turn which waits is told its leader as
         if how.starts_with("stopped") { stop() }
         chat.clears(how == "clear said")
         if how.ends_with("stopped") { stop() }
+        if then != "" { scope(w, fn(s : Scope) -> Unit { chat.ends_by(s, then) }) }
       })
-      chat.leader_hears("stopped/stopped", how + ": ")
+      chat.leader_hears("stopped/stopped", how + ", " + then + ": ")
     })
-  }
+  } }
   nr_pool_close(pool)
 }
 

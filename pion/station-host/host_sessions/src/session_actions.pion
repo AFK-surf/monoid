@@ -45,6 +45,7 @@ fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words
   for a in args { values.push((a.0,base_codec::json_str(a.1))) }
   let code = station_ops::notice_code(words_key,args=values,failed=failed)
   let _ = station_says_in_tx(db,key,thread,text,at,notice=Some(station_store::EntryNotice::coded(code)))?
+  if words_key == "station.notice.stopped" { stop_said_in_tx(db,key)? }
   Ok(true)
 }
 
@@ -519,8 +520,8 @@ fn stop_remote_connect_sessions(
           }
           None => {
             // (as `stop_session_at` and `stop_waits`)
-            let held = held_on_its_way(t, owner, key)?
-            let stopped_wait = stop_wait_in_db(t, key, turn=held, way=on_its_way(owner, key))? || waits_here(owner, key)
+            let (held, way) = (held_on_its_way(t, owner, key)?, on_its_way(owner, key))
+            let stopped_wait = stop_wait_in_db(t, key, turn=held, way~)? || waits_here(owner, key, way~)
             let stopped_tools_retry = !is_active && owner.failover.tools.retry_due.contains(key)
             let keep_failed_retry = !stopped_wait && rests_here(owner, key) && keeps_failed(t, owner, key)?
             let (dropped, left) = if keep_failed_retry { (false, None) } else { drop_pending_in_tx(t, key, now_ms)? }
@@ -598,7 +599,7 @@ fn stop_remote_connect_sessions(
         }
         None => {
           goes_on_no_more(owner, key)
-          wait_let_go(owner, key)
+          wait_let_go(owner, key, way=on_its_way(owner, key))
           // (as `wait_stopped` does)
           if stopped_wait { cancel_in_flight_handoff(owner, key) }
           if !keep_failed_retry { clear_failed_input(owner, key) }
