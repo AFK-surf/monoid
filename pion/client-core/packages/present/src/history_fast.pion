@@ -226,15 +226,10 @@ fn hf_render_prepped_msg(
 /// when `opened_meta` or `md_store.read` was evicted while titles/trees remain unchanged.
 fn hf_prefetch_memo_deps(
   m : HistoryMemo,
-  cx : HistoryContext,
   md_preload : Option[(Array[String]) -> Unit],
   prefetch_chat_titles : Option[(Array[String]) -> Unit],
 ) -> Unit {
   if m.items.length() == 0 || (md_preload.is_none() && prefetch_chat_titles.is_none()) {
-    return
-  }
-  // If the signature moved, `take_page` clears `m.items` immediately afterwards.
-  if !base_codec::json_eq(history_signature(cx), m.signature) {
     return
   }
   let links : Array[String] = []

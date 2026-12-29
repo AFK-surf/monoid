@@ -1194,7 +1194,16 @@ fn ClientCore::transcripts_hidden(self : ClientCore, topic : protocol::Topic) ->
       let tkey = tk(st, key)
       self.transcripts.firsts.remove(tkey)
       self.transcripts.olders.remove(tkey)
-      self.transcripts.timelines.remove(tkey)
+      let tr_gen = self.station_searches.transcript_table_gen.gen
+      match self.transcripts.timelines.get(tkey) {
+        Some(cached) if cached.db_id != self.db.id || cached.tr_gen != tr_gen => {
+          self.transcripts.timelines.remove(tkey)
+        }
+        Some(cached) if cached.end - cached.from > TRANSCRIPT_PAGE => {
+          self.transcripts.timelines.set(tkey, slice_live_timeline(cached, cached.end - TRANSCRIPT_PAGE, cached.used))
+        }
+        _ => ()
+      }
       self.clear_anew_for(st, key, Ok(0))
     }
     self.transcript_wants_again(st)
