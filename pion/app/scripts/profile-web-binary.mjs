@@ -12,9 +12,10 @@ export const samples = ["login", "migrate", "list", "list-slow", "chat"];
 // replies fall between frames, so one visit misses some that the next one needs.
 // Repeat those two visits beside the main ones, each time in a new browser.
 // A chat whose messages come late also shows made-up ones first, which one visit
-// in twelve does by chance. The slow visit always does.
+// in twelve does by chance. The slow visit always does. It comes first, because the
+// app opens a chat that it knows at once, with no blank New chat before it.
 export const repeats = ["repeat-1", "repeat-2"];
-export const repeated = [["login"], ["migrate", "chat", "chat-slow"]];
+export const repeated = [["login"], ["migrate", "chat-slow", "chat"]];
 const visitFiles = (dir, suffix) => [...samples, ...repeats.flatMap(r => repeated.flat().map(s => join(r, s)))]
   .map(visit => ({ visit, file: join(dir, visit + suffix) }));
 export const digest = data => createHash("sha256").update(data).digest("hex");
@@ -182,6 +183,8 @@ export function staticClosures(wat) {
   for (const { start, bytes } of dataSegments(wat)) {
     for (let pos = -start & 7; pos + 24 <= bytes.length; pos += 8) {
       if (bytes.readUInt32LE(pos) !== 1 || !closureTag(bytes.readUInt32LE(pos + 4)) || bytes.readBigUInt64LE(pos + 8)) continue;
+      // A slot is a 32-bit table index in a 64-bit word.
+      if (bytes.readUInt32LE(pos + 20)) continue;
       closures.set(start + pos + 16, bytes.readUInt32LE(pos + 16));
     }
   }
@@ -335,7 +338,8 @@ export function branchScan(wat, sizes) {
       if (!made.has(id)) made.set(id, closureSlots(text, shared));
       const maxClosureBytes = measured.has(id) ? maxRanClosureBytes : maxAddedClosureBytes;
       for (const slot of made.get(id)) {
-        if (sizes[table[slot]] <= maxClosureBytes) hot.add(table[slot]);
+        const target = table[slot];
+        if (target !== undefined && sizes[target] <= maxClosureBytes) hot.add(target);
       }
       for (const call of text.matchAll(/\(call \$(\d+)\b/g)) {
         const target = Number(call[1]);

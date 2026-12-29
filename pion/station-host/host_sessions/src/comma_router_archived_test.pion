@@ -1,0 +1,119 @@
+// A Comma Router's write to a chat that is out of the lists (lifecycle.ts `say`'s `checkChat`): one archived by hand is
+// refused, asked by this station's own connect or by another station's, in the words a member's message is, and nothing
+// of it is kept, since nothing brings its agents back. What needs none of them (a key answered before, a card closed
+// without a word) is answered as ever, and a chat that the station archived by itself comes back with the message.
+
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let CRA_REFUSED : String = "This chat was archived manually and can't receive messages. Restore it from the archive first."
+
+// The write of `text` under `key` to chat `chat` as the store takes it: its number, or why not.
+fn cra_write(db : sql_db::Db, data : String, chat : Int64, key : String, text : String, card~ : Option[Int64] = None) -> String {
+  match comma_router_say_in_db(db, data, "ws1", chat, "cm", "st1/cm", text, "cm:" + key, "Lin", card.is_some(), card, "lin@example.com", 1000L) {
+    Ok((n, _, once)) => {
+      match once { Some(id) => debug_assert(comma_router_complete_once(db, id, key).is_ok(), "answered"); None => () }
+      n.to_string()
+    }
+    Err(e) => e
+  }
+}
+
+// How many rows the store keeps of messages and of the Router's writes.
+fn cra_rows(db : sql_db::Db) -> Array[Int] {
+  let out : Array[Int] = []
+  for table in ["entries", "deliveries", "comma_router_once", "comma_router_once_targets", "comma_router_connects", "comma_task_participants"] {
+    out.push(br_count(db, "SELECT COUNT(*) AS n FROM " + table))
+  }
+  out
+}
+
+test "a Router's write to a chat archived by hand is refused by both routes, nothing kept" (w : World) {
+  host_shim::set_world(w)
+  let h = DsHarness::open("comma-router-archived")
+  let st = h.b
+  let owner = wt_test_owner(st.data)
+  ds_write(st.data + "/config.json", "{\"language\":\"en\",\"connects\":[{\"id\":\"cm\",\"kind\":\"comma\",\"enabled\":true,\"comma\":{\"server\":\"https://a.example\",\"token\":\"fake\"}}]}")
+  let now = clock_now_ms(w)
+  let str = fn(s : String) -> base_codec::Json { base_codec::json_str(s) }
+  let none = base_codec::json_null()
+  let (key, chat) = da_ok(st.db.tx(fn(t : sql_db::Db) -> Result[(String, Int64), sql_db::SqlError] {
+    new_chat(w, t, st.data, "a chat", str("lin@example.com"), str("claude"), str("cc"), none, none, str("ws1"), now)
+  }), "chat")
+  debug_assert(cra_write(st.db, st.data, chat, "before", "taken") == "1", "a shown chat takes it")
+  let _ = da_ok(archive_chat_at(st.db, st.remoting.jobs, owner, None, key, now), "archived by hand")
+  let kept = cra_rows(st.db)
+  // The write as this station's own connect asks it, then as the connect of station A does.
+  let own = fn(once : String) -> String {
+    let answer : Array[String] = []
+    scope(w, fn(s : Scope) -> Unit {
+      let reply : Channel[Result[String, String]] = Channel::new(1)
+      let kind = host_connects::CommaRpcKind::RouterSay("ws1", chat.to_string(), "please check", once, "Lin", false, None, "lin@example.com")
+      handle_comma_rpc(w, s, st.engine, st.db, st.data, owner, st.remoting, host_connects::CommaInboundRpc::{ connect_id: "cm", kind: kind, reply: reply })
+      answer.push(match reply.recv() { Some(Ok(v)) => v; Some(Err(e)) => e; None => "no answer" })
+    })
+    answer[0]
+  }
+  let peer = fn(once : String) -> String {
+    let say = [("thread", sql_db::int64_to_json(chat)), ("text", str("please check")), ("key", str("cm:" + once)), ("requester", str("Lin")), ("connect", str("cm"))]
+    let body = base_codec::json_stringify(base_codec::json_obj([("method", str("comma.say")), ("workspace", str("ws1")), ("say", base_codec::json_obj(say))]))
+    let waits = WaitPool::new(1, 1)
+    while st.plane.input.try_recv() is Ok(Some(_)) {}
+    scope(w, fn(s : Scope) -> Unit { st.remoting.serve(w, s, st.engine, owner, waits, waits, host_mesh::PeerRequest::local("ws1", "station-A", body, st.plane)) })
+    match st.plane.recv_next(0L) { Ok(Some(Answered(_, Ok(a), _))) => a.result; Ok(Some(Answered(_, Err(e), _))) => e; _ => "no answer" }
+  }
+  for r in [("own", own), ("peer", peer)] {
+    let (route, ask) = r
+    let said = ask("after")
+    debug_assert(said == CRA_REFUSED, route + ": " + said)
+    let said = ask("before")
+    debug_assert(said == "{\"seq\":1}", route + ": a key answered before the archive: " + said)
+    debug_assert(cra_rows(st.db) == kept, route + ": nothing kept")
+  }
+  // Shown again, it takes the write that it refused.
+  debug_assert(show_again_at(st.db, owner, st.remoting.events, key, now).is_ok(), "restored")
+  debug_assert(cra_write(st.db, st.data, chat, "after", "please check") == "2", "the refused key is taken")
+  h.close()
+}
+
+test "a Router's write goes by who archived the chat, and by whether any of its agents is still shown" (w : World) {
+  station_sys::set_world(w)
+  let root = scratch("comma-router-archived")
+  debug_assert(station_sys::mkdir_p(root + "/mesh"), "mesh dir")
+  ds_write(root + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"st1\"}")
+  ds_write(root + "/config.json", "{\"language\":\"en\"}")
+  // The chat's own agent ("" none, a platform's thread), who archived `a`, then `b` ("" nobody), and the agents given
+  // the message ("" refused).
+  let hand = station_store::MANUAL
+  let auto = station_store::AUTO
+  let cases = [
+    ("a", "", "", "a,b"), ("a", "", hand, "a"), ("a", hand, "", ""), ("a", hand, auto, ""), ("a", auto, hand, ""), ("a", auto, auto, "a,b"),
+    ("", hand, "", "b"), ("", hand, hand, ""), ("", hand, auto, ""), ("", auto, auto, "a,b"),
+  ]
+  for r in cases {
+    let (home, a_by, b_by, given) = r
+    let tag = "home '" + home + "', a '" + a_by + "', b '" + b_by + "'"
+    let db = da_store()
+    let _ = da_ok(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'b','ember',2)", []), "b takes part")
+    let _ = da_ok(db.run("UPDATE threads SET home=NULLIF(?1,'') WHERE id=1", [base_codec::json_str(home)]), "home")
+    for one in [("a", a_by), ("b", b_by)] {
+      if one.1 != "" { let _ = da_ok(station_store::archive_session(db, one.0, 100L, by=one.1), "archived") }
+    }
+    let said = cra_write(db, root, 1L, tag, "please check")
+    debug_assert(said == (if given == "" { CRA_REFUSED } else { "1" }), tag + ": " + said)
+    let to = match db.first("SELECT COALESCE(group_concat(session),'') AS to_ FROM (SELECT session FROM deliveries WHERE thread=1 ORDER BY session)", []) { Ok(Some(r)) => text_column(r, "to_"); _ => panic(tag) }
+    debug_assert(to == given, tag + " given to " + to)
+    // A card is closed without a word wherever the chat is: no agent is woken by it.
+    let card = "{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Go on\",\"action\":\"reply\"},{\"label\":\"Leave it\",\"action\":\"close\"}]}"
+    let _ = da_ok(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,card,at) VALUES(1,10,'message','agent','a','Go on?',?1,300)", [base_codec::json_str(card)]), "card")
+    let closed = cra_write(db, root, 1L, tag + " card", "Leave it", card=Some(10L))
+    debug_assert(closed == "10", tag + ": its card: " + closed)
+    db.close()
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

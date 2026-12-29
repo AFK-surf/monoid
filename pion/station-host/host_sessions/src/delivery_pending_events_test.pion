@@ -4,21 +4,43 @@ import "station_sys"
 // written, a stop letting go of what waited, a thread's command taken; a message given to sessions changes each of
 // them (store.ts `deliver`); and a summary read while its messages were taken is never told after them (events.ts
 // `taken`). Without it a device showed a message waiting for its agent the whole turn the agent was answering it.
+// Beside how many, it says which messages (`waits`): how many counts other agents' letters too, and by that alone a
+// device showed a message as waiting for as long as a letter did.
 import "base_codec"
 import "host_native"
 import "host_runtime"
+import "readops_core"
 import "sql_db"
+import "station_store"
 
 fn dpe_owner(tmp : String, seen : Array[String]) -> TurnOwner {
   wt_test_owner(tmp, told=Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { seen.push(base_codec::json_stringify(r)) } }))
 }
 
-fn dpe_pending(key : String, n : Int) -> String {
-  "{\"type\":\"session\",\"key\":\"" + key + "\",\"pending\":" + n.to_string() + "}"
+// What is told of `key` with `n` to take, `waits` which of them are messages ("" with none to take).
+fn dpe_pending(key : String, n : Int, waits~ : String = "", running~ : Bool = false) -> String {
+  let which = if waits == "" { "" } else { ",\"waits\":" + waits }
+  "{\"type\":\"session\",\"key\":\"" + key + "\",\"pending\":" + n.to_string() + which + (if running { ",\"running\":true}" } else { "}" })
 }
 
-fn dpe_running_pending(key : String, n : Int) -> String {
-  "{\"type\":\"session\",\"key\":\"" + key + "\",\"pending\":" + n.to_string() + ",\"running\":true}"
+// Messages `ns` of thread `tid`, as told.
+fn dpe_waits(tid : Int64, ns : String) -> String { "{\"" + tid.to_string() + "\":[" + ns + "]}" }
+
+// Another agent's letter `n` in thread `tid`, waiting for `key`.
+fn dpe_letter(db : sql_db::Db, key : String, tid : Int64, n : Int64) -> Unit {
+  let row = [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str("l" + n.to_string())]
+  tc_must(db.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,?2,?3,'agent','chat:other','a word',1500,'{\"way\":\"in\",\"title\":\"x\"}')", row) is Ok(1), "letter")
+  tc_must(station_store::deliver_letter_in_tx(db, tid, n, key, 1500L) is Ok(true), "letter given")
+}
+
+// A second chat that `key` takes part in.
+fn dpe_other_chat(db : sql_db::Db, key : String) -> Int64 {
+  let other = match db.first("INSERT INTO threads(surface,channel,thread_ts,created_by,created_at) VALUES('chat','CHAT','2.1','lin@example.com',1000) RETURNING id", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    _ => panic("thread")
+  }
+  tc_must(station_store::join_thread(db, other, key, "chat", 1000L).is_ok(), "join")
+  other
 }
 
 fn dpe_run(tid : Int64, ns : Array[Int]) -> Running {
@@ -37,16 +59,88 @@ test "a turn's input written tells what its session has yet to take: one more wa
   let owner = dpe_owner(tmp, seen)
   owner.active.set(key, dpe_run(tid, [1]))
   tc_must(handle_turn_written(db, owner, key, "t1", 2000L).is_ok(), "written")
-  tc_must(seen == [dpe_running_pending(key, 1)], "the first taken, the second waiting: " + seen.join(" "))
+  tc_must(seen == [dpe_pending(key, 1, waits=dpe_waits(tid, "2"), running=true)], "the first taken, the second waiting: " + seen.join(" "))
   tc_must(tc_delivered(db, key, 1) && !tc_delivered(db, key, 2), "only the first delivered")
   seen.clear()
   owner.active.set(key, dpe_run(tid, [2]))
   tc_must(handle_turn_written(db, owner, key, "t1", 2100L).is_ok(), "written again")
-  tc_must(seen == [dpe_running_pending(key, 0)], "none left: " + seen.join(" "))
+  tc_must(seen == [dpe_pending(key, 0, running=true)], "none left: " + seen.join(" "))
   // Written again with nothing pending: nothing taken, nothing told.
   seen.clear()
   tc_must(handle_turn_written(db, owner, key, "t1", 2200L).is_ok(), "written once more")
   tc_must(seen.length() == 0, "nothing told: " + seen.join(" "))
+  db.close()
+}
+
+test "what is told as waiting names each message, in the order they came, and no letter" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first", "second", "third"])
+  dpe_letter(db, key, tid, 1L)
+  let other = dpe_other_chat(db, key)
+  // (it was given these two the other way round)
+  tc_say(db, key, other, 2, "in its other chat, later")
+  tc_say(db, key, other, 1, "in its other chat")
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  let take = fn(thread : Int64, ns : Array[Int]) -> String {
+    seen.clear()
+    owner.active.set(key, dpe_run(thread, ns))
+    tc_must(handle_turn_written(db, owner, key, "t1", 2000L).is_ok(), "written")
+    seen.join(" ")
+  }
+  // (the second alone was taken: the first and the third wait, not the newest two)
+  let (here, there) = (tid.to_string(), other.to_string())
+  let mut told = take(tid, [2])
+  tc_must(told == dpe_pending(key, 5, waits="{\"" + here + "\":[1,3],\"" + there + "\":[1,2]}", running=true), "the second taken: " + told)
+  told = take(tid, [1, 3])
+  tc_must(told == dpe_pending(key, 3, waits=dpe_waits(other, "1,2"), running=true), "all of its chat taken: " + told)
+  // The letter alone is left: something waits, no message does.
+  told = take(other, [1, 2])
+  tc_must(told == dpe_pending(key, 1, waits="{}", running=true), "only a letter waits: " + told)
+  tc_must(db.run("UPDATE letter_deliveries SET delivered_at=2100", []) is Ok(1), "read")
+  tc_must(left_to_take(db, key) is Ok(left) && left.count == 0L && left.waits is None, "nothing waits")
+  db.close()
+}
+
+test "a store that cannot say which messages wait still says how many, and takes them" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first", "second"])
+  // (an index the read asks for by name)
+  tc_must(db.exec("DROP INDEX deliveries_pending").is_ok(), "no index")
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  owner.active.set(key, dpe_run(tid, [1]))
+  tc_must(handle_turn_written(db, owner, key, "t1", 2000L).is_ok(), "written")
+  tc_must(tc_delivered(db, key, 1) && seen == [dpe_pending(key, 1, running=true)], "taken, and told how many: " + seen.join(" "))
+  db.close()
+}
+
+test "of more messages waiting than are named, only how many is told: a part of them would say the rest was taken" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first", "second"])
+  let other = dpe_other_chat(db, key)
+  let most = readops_core::WAITS_MOST
+  let ns : Array[String] = []
+  for i in 1..<most { tc_say(db, key, other, i, "later"); ns.push(i.to_string()) }
+  // (letters are no part of what is named)
+  dpe_letter(db, key, tid, 1L)
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  let take = fn(n : Int) -> String {
+    seen.clear()
+    owner.active.set(key, dpe_run(tid, [n]))
+    tc_must(handle_turn_written(db, owner, key, "t1", 2000L).is_ok(), "written")
+    seen.join(" ")
+  }
+  let all = "{\"" + tid.to_string() + "\":[2],\"" + other.to_string() + "\":[" + ns.join(",") + "]}"
+  let mut told = take(1)
+  tc_must(told == dpe_pending(key, most + 1, waits=all, running=true), "as many as are named, in two chats: " + told)
+  tc_say(db, key, tid, 3, "third")
+  tc_say(db, key, tid, 4, "fourth")
+  told = take(3)
+  tc_must(told == dpe_pending(key, most + 2, running=true), "one more: none is named: " + told)
+  told = take(4)
+  tc_must(told == dpe_pending(key, most + 1, waits=all, running=true), "named again: " + told)
   db.close()
 }
 
@@ -65,6 +159,58 @@ test "a stop letting go of what waited tells that nothing is left to take" (w : 
   db.close()
 }
 
+test "a stop that lets go of what came before it names what came after" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first", "second", "third"])
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  tc_must(drop_pending(db, key, 3000L, upto=thread_command_bound(db, tid, 1L), owner=Some(owner)) is Ok(true), "let go")
+  tc_must(tc_delivered(db, key, 1) && seen == [dpe_pending(key, 2, waits=dpe_waits(tid, "2,3"))], "what came after it still waits: " + seen.join(" "))
+  db.close()
+}
+
+test "what a failed turn gives back, and what a process never read, is named as waiting again" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first", "second"])
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  let run = dpe_run(tid, [1])
+  let given = match run.pending { Some(p) => p; None => panic("input") }
+  owner.active.set(key, run)
+  tc_must(handle_turn_written(db, owner, key, "t1", 2000L).is_ok(), "written")
+  seen.clear()
+  let batch = CommittedInputBatch::{ pending: given, at: 2000L, notices: [], bound_runs: [], cmft_frames: [], had_read_back: false, initial: true }
+  tc_must(requeue_committed_batches(db, owner, key, "t1", [batch]) is Ok((1, 0, 0, 0)), "given back")
+  let both = dpe_pending(key, 2, waits=dpe_waits(tid, "1,2"))
+  tc_must(seen == [both], "both wait again: " + seen.join(" "))
+  seen.clear()
+  owner.active.remove(key)
+  written_hold(owner, key, "r", None, look=Some(WrittenLook::{ turn: "t1", home: "", sid: "", cwd: "", names: [] }))
+  tc_must(written_held_ended(db, owner, key, "r", true, Map::new(), fn(why : String) -> Unit { panic(why) }), "its process over")
+  tc_must(seen == [both], "what it held waits: " + seen.join(" "))
+  db.close()
+}
+
+test "what a process gone left waiting is told of one moment, how many and which" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first"])
+  let other = match sql_db::Db::attach(tmp + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  written_hold(owner, key, "r", None, look=Some(WrittenLook::{ turn: "t1", home: "", sid: "", cwd: "", names: [] }))
+  // A message comes on another of the station's connections, between how many wait and which.
+  let came = [false]
+  db.set_query_observer(Some(fn(sql : String, _ : Array[base_codec::Json], _ : Int, _ : Int) -> Unit {
+    if !came[0] && sql.contains("COUNT(*) FROM deliveries") { came[0] = true; tc_say(other, key, tid, 2, "second") }
+  }))
+  tc_must(written_held_ended(db, owner, key, "r", true, Map::new(), fn(why : String) -> Unit { panic(why) }), "its process over")
+  db.set_query_observer(None)
+  tc_must(came[0] && seen == [dpe_pending(key, 1, waits=dpe_waits(tid, "1"))], "as they were counted: " + seen.join(" "))
+  tc_must(left_to_take(db, key) is Ok(left) && left.count == 2L, "the second waits too")
+  other.close()
+  db.close()
+}
+
 test "a thread's command taken tells what its session has yet to take after it" (w : World) {
   station_sys::set_world(w)
   let (tmp, db, key, tid) = tc_chat(["-compact", "after it"])
@@ -73,7 +219,7 @@ test "a thread's command taken tells what its session has yet to take after it" 
   let acts : Array[Int] = []
   thread_command_asked_bare(w, db, key, tid, 1L, 2000L, fn() -> Unit { acts.push(1) }, fn() -> Unit { () }, owner=Some(owner))
   tc_must(acts.length() == 1 && tc_delivered(db, key, 1), "taken and done")
-  tc_must(seen == [dpe_pending(key, 1)], "the message after it still waits: " + seen.join(" "))
+  tc_must(seen == [dpe_pending(key, 1, waits=dpe_waits(tid, "2"))], "the message after it still waits: " + seen.join(" "))
   // Asked again: taken before, nothing told.
   seen.clear()
   thread_command_asked_bare(w, db, key, tid, 1L, 2100L, fn() -> Unit { acts.push(1) }, fn() -> Unit { () }, owner=Some(owner))

@@ -287,10 +287,10 @@ test("a closure in the data segments belongs to the code that holds its address"
   const closure = (tag: number, slot: number) => word(1, tag) + word(0, 0) + word(slot, 0);
   // The segment starts 4 bytes before an aligned address. The last closure has lost its zeros.
   const segment = "\\22\\\\\\n(" + closure(0x30006, 11) + closure(0x30005, 12) + closure(0x80030006, 13) +
-    word(1, 0x30006) + word(0, 0) + "\\0e";
+    closure(0x30006, 15).slice(0, -12) + "\\01\\00\\00\\00" + word(1, 0x30006) + word(0, 0) + "\\0e";
   const data = `(data $0 (i32.const 1004) "${segment}")(data $1 (i32.const 2000) "text")`;
-  assert.deepEqual([...staticClosures(data)], [[1024, 11], [1072, 13], [1096, 14]]);
-  const bodies = ["(call $6(i64.const 1024)(i64.const 1048)(i64.const 1072)(i32.const 1096)(i64.const 2000))", "", "", "", "", "", ""];
+  assert.deepEqual([...staticClosures(data)], [[1024, 11], [1072, 13], [1120, 14]]);
+  const bodies = ["(call $6(i64.const 1024)(i64.const 1048)(i64.const 1072)(i32.const 1120)(i64.const 2000))", "", "", "", "", "", ""];
   const wat = "(elem $0 (i32.const 10) $1 $2 $3 $4 $5)" + data +
     bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
   assert.deepEqual(smallBranches(wat, new Set([0]), [2000, 200, 200, 200, 513, 200, 200]), [2, 5, 6]);
@@ -702,27 +702,36 @@ test("a slow list holds the workspace, list and blank new chat across the deadli
   assert.equal(received.length, 6);
 });
 
-test("a slow chat holds only the chat's replies past its wait, then forwards each once", () => {
+test("a slow chat holds its address, then its messages with the new chat's reply, then its draft, and forwards each once", () => {
   const worker = new EventTarget(), received: unknown[] = [], seen = {};
-  const pending = new Map(["chats", "chat", "chatJobs"].map((topic, id) => [id, { topic }]));
+  const pending = new Map(["chats", "link", "chat", "newChat", "composer"].map((topic, id) => [id, { topic }]));
   let now = 40;
   const release = runInNewContext(`(${holdChat})(worker, seen, pending)`, {
     MessageEvent, worker, seen, pending, performance: { now: () => now },
   });
   worker.addEventListener("message", e => { assert(e instanceof MessageEvent); received.push(e.data); });
-  assert.throws(release, /Missed/);
-  const messages = [0, 1, 2, 1].map(id => ({ id, value: {} }));
+  const [list, link, chat, fresh, draft] = [0, 1, 2, 3, 4].map(id => ({ id, value: {} }));
   const send = (m: unknown) => worker.dispatchEvent(new MessageEvent("message", { data: m }));
-  messages.forEach(send);
-  assert.deepEqual(received, [messages[0], messages[2]]);
+  assert.throws(() => release("link"), /Missed slow link/);
+  [list, fresh, link].forEach(send);
+  assert.deepEqual(received, [list]);
   now += 400;
-  assert.throws(release, /Missed/);
+  assert.throws(() => release("link"), /Missed slow link/);
   now++;
-  release();
-  assert.deepEqual(received, [messages[0], messages[2], messages[1], messages[3]]);
-  assert.throws(release, /Missed/);
-  send(messages[1]);
-  assert.equal(received.length, 5);
+  release("link");
+  assert.deepEqual(received, [list, link]);
+  assert.throws(() => release("link"), /Missed slow link/);
+  // The reply for the new chat does not count as the chat's.
+  assert.throws(() => release("chat"), /Missed slow chat/);
+  [chat, draft, chat].forEach(send);
+  now += 401;
+  release("chat");
+  assert.deepEqual(received, [list, link, fresh, chat, chat]);
+  assert.throws(() => release("chat"), /Missed slow chat/);
+  release("composer");
+  assert.deepEqual(received.slice(5), [draft]);
+  [chat, draft].forEach(send);
+  assert.equal(received.length, 8);
 });
 
 test("the offline server cannot serve chat history or an early cold module", async t => {

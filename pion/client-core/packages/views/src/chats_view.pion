@@ -980,6 +980,10 @@ pub fn project_chats(
   list.clear_told()
   store::kept_for_language(db, lang)
   let mut need = read_rows
+  // Settle `mine_by_st` before reading `chat.json` payloads so rows already parsed for expanded folders seed the cache
+  // (0 extra SQL when a folder is later folded), guarded by `is_current(db)` on write.
+  let mine_cands = if read_rows.length() > 0 && trusted && pick is Some(_) && known_losses == db.soon_rollback_count() { filed_mine_cands(filed) } else { Map::new() }
+  let mine_seed_ok = mine_cands.length() > 0 && memo.filed.settle_mine(db)
   if read_rows.length() > 0 && db.verified_tables.contains("chat_row") {
     let overlaid_ids = resolve_overlaid_kept_ids(db, read_rows, changing_id_map, changing_th_map)
     match memo.reading(db, fn() { kept_listed_payloads(db, read_rows, listed_prefixes, overlaid_ids) }) {
@@ -1085,7 +1089,16 @@ pub fn project_chats(
           None => match parsed.get(memo_key(wr.station, wr.id)) { Some(j) => j; None => parse_json_or_null(raw_json_str) }
         }
         // (let go of with its row: every record at once, as the list ends, is a stretch nothing can stop in)
-        parsed.remove(memo_key(wr.station, wr.id))
+        let dk = memo_key(wr.station, wr.id)
+        parsed.remove(dk)
+        if mine_seed_ok && held is None && fresh_rows.contains(dk) && by_source.contains(dk) && raw is base_codec::Json::Obj(_) {
+          match mine_cands.get(dk) {
+            Some((st, id, rid)) => if memo.filed.mine_by_st.is_current(db) {
+              let _ = memo.filed.put_mine(st, id, rid, !(base_codec::json_get(raw, "mine") is Some(base_codec::Json::Bool(true))))
+            }
+            None => ()
+          }
+        }
         let session = match held { Some(p) => p.session; None => j_opt_str(raw, "session").unwrap_or(wr.id) }
         if moved_set.get(wr.station + "\u{01}" + session).is_some() {
           continue

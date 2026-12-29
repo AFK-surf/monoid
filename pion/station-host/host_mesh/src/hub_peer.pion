@@ -53,6 +53,8 @@ struct HubPeerWork {
   mut retry_at : Int64
   mut deadline : Int64
   mut coalesced : Array[(Int64, String)]
+  // The bytes of an event no handler had room for yet (`hub_waiting.pion`), else 0.
+  mut waiting : Int
 }
 
 fn Plane::hub_below_capacity(self : Plane, peer : String, method : String, background : Bool = false) -> Bool {
@@ -326,6 +328,7 @@ fn Plane::hub_peer_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
   for token in h.inbound.keys() {
     let work = match h.inbound.get(token) { Some(w) => w; None => continue }
+    if work.waiting > 0 { continue }
     if now >= work.deadline {
       if work.seq > 0L {
         // Detach only the reply waiter; the executing worker keeps its immutable `PeerRequest.hub_inbox_scope`.
@@ -358,6 +361,7 @@ fn Plane::hub_peer_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
       }
     }
   }
+  self.hub_waiting_tick(now, secs)
 }
 
 fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -> Unit {
@@ -370,11 +374,11 @@ fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -
     else { self.hub_fallback(ask, now, secs, why, false, sent=true) }
   }
   // Keep only in-flight inbox workers already handed to a handler (seq > 0 && retry_at == 0) for deduplication.
-  // Drop ordinary ask.in (seq == 0) and Busy-deferred connector events (retry_at > 0, never handed to a handler)
+  // Drop ordinary ask.in (seq == 0) and deferred or waiting connector events (retry_at > 0, never handed to a handler)
   // so hub_peer_tick never expires/replies/ACKs an undelivered event while disconnected.
   for token in h.inbound.keys() {
     match h.inbound.get(token) {
-      Some(work) if work.seq == 0L || work.retry_at > 0L => {
+      Some(work) if work.seq == 0L || work.retry_at > 0L || work.waiting > 0 => {
         let _ = h.inbound.remove(token)
         let _ = take_hub_handler_outcome(token)
       }
@@ -785,7 +789,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
                 }
                 if !seen_waiter { pending.coalesced.push((seq, msg_id)) }
                 let work_dup = HubPeerWork::{ id, hub_id: cur_hub, station_id: cur_station, ws, from, seq, msg_id, conn_gen: self.hub.machine.conn_gen,
-                  event: None, retries: 0, retry_at: 0L, deadline: now + HANDLE_MS, coalesced: [] }
+                  event: None, retries: 0, retry_at: 0L, deadline: now + HANDLE_MS, coalesced: [], waiting: 0 }
                 self.hub_peer_transient(work_dup, "coalesced onto in-flight delivery", secs)
               }
               return
@@ -840,7 +844,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
   } else { packet }
   let work = HubPeerWork::{ id, hub_id: self.hub.hub_effective_id(), station_id: self.client.key.id, ws, from, seq, msg_id, conn_gen: self.hub.machine.conn_gen,
     event: if event { Some(request) } else { None },
-    retries: 0, retry_at: 0L, deadline: now + HANDLE_MS, coalesced: [] }
+    retries: 0, retry_at: 0L, deadline: now + HANDLE_MS, coalesced: [], waiting: 0 }
   let method = hub_text(request, "method")
   let connector = from == station_mesh::HUB_PEER && self.hub_connectors_in(ws, secs) &&
   (event || (!inbox && method == "connect.list" && hub_text(request, "workspace") == ws))
@@ -876,14 +880,12 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
     Some(result) => { self.hub_peer_reply(work, hub_peer_value(result), secs); return }
     None => ()
   }
-  if self.hub.inbound.length() >= MAX_EXCHANGES {
-    if work.event.is_some() {
-      // Never mark an undelivered connector event handled or add its msgId to the dedup table:
-      // reset the Hub link so inbox.lost() leaves it unresolved and Hub replays from the durable ACK cursor.
-      self.hub_peer_transient(work, "Hub connector inbound capacity full", secs)
-      self.hub_disconnect(now, secs, "Hub connector inbound capacity full")
-      return
-    }
+  let load = self.hub_inbound_load()
+  if work.event.is_some() && (load.running >= MAX_EXCHANGES || load.waiting > 0) {
+    self.hub_peer_wait(work, now, secs)
+    return
+  }
+  if load.running >= MAX_EXCHANGES {
     if work.seq > 0L {
       self.hub_peer_transient(work, "the station is busy; try again shortly", secs)
       return
@@ -911,10 +913,7 @@ fn Plane::hub_peer_dispatch(self : Plane, work : HubPeerWork, method : String, r
     Queued => self.hub.inbound.set(token, work)
     Busy => {
       if work.event.is_some() {
-        // Never consume business retry budget or ACK/dedup an event that never entered a handler:
-        // disconnect the Hub link so Hub mailbox replays it cleanly from the durable ACK cursor.
-        self.hub_peer_transient(work, "Hub connector service queue full", secs)
-        self.hub_disconnect(now, secs, "Hub connector service queue full")
+        self.hub_peer_wait(work, now, secs)
       } else if work.seq > 0L {
         self.hub_peer_transient(work, "the station is busy; try again shortly", secs)
       } else {

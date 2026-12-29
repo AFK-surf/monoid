@@ -46,10 +46,10 @@ async function openSnapshot({ sample, data }) {
       const body = db.selectValue("SELECT text FROM slack_said WHERE station = ? AND session = ? ORDER BY i DESC LIMIT 1",
         [data.station, row.agent]);
       const sums = sample === "migrate" ? 0 : db.selectValue("SELECT count(*) FROM chat_marks_sum");
-      if (sample === "chat") {
+      if (sample.startsWith("chat")) {
         // Give this chat a local, unsent draft. Never touch a chat, message
         // or its metadata, or open the chat before the measured navigation.
-        db.exec("INSERT INTO draft(station, chat, json) VALUES (?, ?, ?)", {
+        db.exec("INSERT OR REPLACE INTO draft(station, chat, json) VALUES (?, ?, ?)", {
           bind: [data.station, row.session, JSON.stringify({ id: "held-draft", text: data.draft,
             files: [], quotes: [], contentRev: 1, version: 1 })],
         });

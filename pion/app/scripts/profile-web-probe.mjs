@@ -125,6 +125,7 @@ export function replies(data, scene) {
     if (sub?.topic === "accounts") seen.accountsSent = performance.now();
     if (m?.unsubscribe) pending.delete(m.id);
     if (m?.call === "auth.begin") seen.signIn = true;
+    if (m?.call === "link.parse") pending.set(m.id, { topic: "link" });
     if (m?.call === "composer.text" && m.params.key === key && m.params.text === draft + "z") {
       pending.set(m.id, { topic: "edit" });
     }
@@ -261,22 +262,28 @@ export function holdList(worker, seen, pending) {
   };
 }
 
-// A chat that takes more than 400 ms to come shows made-up messages (sf::later_ms).
-// Hold its real replies until they are on the screen.
+// A chat's address opens in three steps, and each looks different when it is slow.
+// Until link.parse is back, the page shows a blank New chat, whose composer then
+// moves to the chat. With every station offline, a reply for the new chat would
+// take that composer away. Until the chat is back, for more than 400 ms
+// (sf::later_ms), its page shows made-up messages. A draft that comes after the
+// composer is there changes its words. Hold the real replies of each.
 export function holdChat(worker, seen, pending) {
-  const queue = [];
+  const queues = { link: [], chat: [], composer: [] };
   function hold(event) {
-    if (pending.get(event.data?.id)?.topic !== "chat") return;
+    const topic = pending.get(event.data?.id)?.topic;
+    const step = topic === "newChat" ? "chat" : topic;
+    if (!Object.hasOwn(queues, step)) return;
     event.stopImmediatePropagation();
-    queue.push(event.data);
-    seen.chatHeldAt ??= performance.now();
+    queues[step].push(event.data);
+    seen[topic + "HeldAt"] ??= performance.now();
   }
   worker.addEventListener("message", hold);
-  return () => {
-    if (seen.chatReleasedAt != null || seen.chatHeldAt == null ||
-        performance.now() - seen.chatHeldAt <= 400) throw Error("Missed slow chat");
-    seen.chatReleasedAt = performance.now();
-    worker.removeEventListener("message", hold);
+  return step => {
+    if (!queues[step] || !(performance.now() - seen[step + "HeldAt"] > 400)) throw Error("Missed slow " + step);
+    const queue = queues[step];
+    delete queues[step];
+    seen[step + "ReleasedAt"] = performance.now();
     for (const data of queue) worker.dispatchEvent(new MessageEvent("message", { data }));
   };
 }

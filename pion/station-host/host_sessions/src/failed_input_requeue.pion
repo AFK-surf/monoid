@@ -388,7 +388,7 @@ fn requeue_committed_batches(
   // triggers on held metadata cannot roll back delivered_at=NULL).
   let writes = need_db || need_unbind || owes.length() > 0 || rows.length() > 0
   let (requeued_deliveries, requeued_letters, pending_count) = if writes {
-    match db.tx(fn(t : sql_db::Db) -> Result[(Int, Int, Option[Int64]), sql_db::SqlError] {
+    match db.tx(fn(t : sql_db::Db) -> Result[(Int, Int, Option[LeftToTake]), sql_db::SqlError] {
       let mut d_cnt = 0
       let mut l_cnt = 0
       if need_db {
@@ -430,7 +430,7 @@ fn requeue_committed_batches(
       }
       if rows.length() > 0 { kept_back_in_tx(t, rows)? }
       for o in owes { if !o.owed_again(t)? { theirs.set(o.id(), true) } }
-      let left = if d_cnt + l_cnt > 0 { Some(station_store::count_pending_in_tx(t, key)?) } else { None }
+      let left = if d_cnt + l_cnt > 0 { Some(left_to_take(t, key)?) } else { None }
       Ok((d_cnt, l_cnt, left))
     }) {
       Ok(v) => v

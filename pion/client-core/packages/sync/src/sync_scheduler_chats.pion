@@ -170,7 +170,7 @@ fn chat_row_from_session_json(detail : base_codec::Json, fallback_key : String) 
       ("alone", base_codec::json_bool(false)),
     ]))
   }
-  let agent = base_codec::json_obj([
+  let agent : Array[(String, base_codec::Json)] = [
     ("key", base_codec::json_str(id)),
     ("runtime", base_codec::json_str(match j_opt_str(s, "runtime") { Some(r) => r; None => "claude" })),
     ("model", match base_codec::json_get(s, "model") { Some(v) => v; None => base_codec::json_null() }),
@@ -178,12 +178,13 @@ fn chat_row_from_session_json(detail : base_codec::Json, fallback_key : String) 
     ("process", base_codec::json_str(match j_opt_str(s, "process") { Some(p) => p; None => "cold" })),
     ("pending", base_codec::json_int(j_int(s, "pending", fallback=0))),
     ("lastTurn", match base_codec::json_get(s, "lastTurn") { Some(v) => v; None => base_codec::json_null() }),
-  ])
+  ]
+  if let Some(w) = base_codec::json_get(s, "waits") { agent.push(("waits", w)) }
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(id)),
     ("session", base_codec::json_str(id)),
     ("title", base_codec::json_str(title)),
-    ("agents", base_codec::json_arr([agent])),
+    ("agents", base_codec::json_arr([base_codec::json_obj(agent)])),
     ("last", last_j),
     ("unread", base_codec::json_bool(false)),
     ("lastActiveAt", base_codec::json_int64(last_active)),

@@ -75,7 +75,9 @@ between stations, and forwarded ports.
   member of one joined later reads. No credential, enrollment or peer is ever taken for that id.
 - `src/hub_*.pion` keep the station's one hub socket (mesh/hub-client.ts): `hub_peer.pion` asks, tells and the
   state puts (answered by id, `state.put.ok`/`.err`), `hub_fanout.pion` `fanout.ask` (`PlaneInbox::fanout_to`) and a
-  serverless station's `sleep.req` on station_mesh's `HubSleepState`. Frames of another role (`wake.pending`,
+  serverless station's `sleep.req` on station_mesh's `HubSleepState`. A connector event that finds no room
+  waits unacknowledged on the link (`hub_waiting.pion`), never a reason to close it below that file's bounds: the hub
+  would send its backlog again. The reconnect's backoff starts over only after a link that stood, not at its welcome. Frames of another role (`wake.pending`,
   `client.stations`) are never sent by a station.
 - `src/mesh_dir.pion`, `mesh_dir_sync.pion`, `mesh_dir_jobs.pion` are the mesh directory's thread (scope-sync.ts): it
   never touches the endpoint itself, only through the plane (`mesh_plane.pion`: `MeshRosters`, `MeshOp`, `MeshWatch`); an

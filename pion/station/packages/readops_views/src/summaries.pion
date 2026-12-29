@@ -168,6 +168,8 @@ fn summary_session_json(r : Map[String, base_codec::Json]) -> Array[(String, bas
 /// What `summary` and `sessions` read for some sessions at once (sessions.ts `Lists`).
 pub struct Lists {
   pub stats : Map[String, Map[String, base_codec::Json]]
+  /// Which messages wait (`readops_core::waits_of`), of the sessions that have something to take.
+  pub waits : Map[String, base_codec::Json]
   pub bindings : Map[String, Array[base_codec::Json]]
   pub participants : Map[String, Array[base_codec::Json]]
   pub watches : Map[String, base_codec::Json]
@@ -514,6 +516,12 @@ pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_
     Ok(s) => s
     Err(e) => return Err(e)
   }
+  let waiting : Array[String] = []
+  for key in stats.keys() { if readops_core::field(stats[key], "pending") is base_codec::Json::Num(n, _) && n > 0.0 { waiting.push(key) } }
+  let waits = match readops_core::waits_of(db, waiting) {
+    Ok(w) => w
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
   let participants = match participants_of(db, keys) {
     Ok(p) => p
     Err(e) => return Err(e)
@@ -526,6 +534,7 @@ pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_
   let station_auto = station_autos_of(db, keys)
   Ok(Lists::{
     stats: stats,
+    waits: waits,
     bindings: bindings,
     participants: participants,
     watches: watches,
@@ -601,6 +610,10 @@ fn summary_with_row(
   readops_chats::obj_set(v, "turns", stat_field("turns", base_codec::json_num(0.0)))
   readops_chats::obj_set(v, "workMs", stat_field("work_ms", base_codec::json_null()))
   readops_chats::obj_set(v, "pending", stat_field("pending", base_codec::json_num(0.0)))
+  match l.waits.get(key) {
+    Some(w) => readops_chats::obj_set(v, "waits", w)
+    None => ()
+  }
   readops_chats::obj_set(v, "firstText", stat_field("first_text", base_codec::json_null()))
   readops_chats::obj_set(v, "lastTurn", last_turn)
   let creator = match known.creator_at(readops_core::field(row, "created_by"), readops_core::field(row, "created_at"), session=base_codec::json_str(key)) {

@@ -58,19 +58,19 @@ let DROPPED_MOST : Int = 2147483647
 // message is delivered, so one after it was never there to let go). What it has yet to take after it is told to
 // `owner`'s members (`session-pending`), or a device would show its messages waiting for the agent.
 fn drop_pending(db : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None, owner~ : Option[TurnOwner] = None) -> Result[Bool,sql_db::SqlError] {
-  let (dropped, left) = db.tx(fn(t : sql_db::Db) -> Result[(Bool, Option[Int64]), sql_db::SqlError] { drop_pending_in_tx(t, key, at, upto~) })?
+  let (dropped, left) = db.tx(fn(t : sql_db::Db) -> Result[(Bool, Option[LeftToTake]), sql_db::SqlError] { drop_pending_in_tx(t, key, at, upto~) })?
   match owner { Some(o) => if !written_held_waits(db, o, key) { written_unhold(o, key) }; None => () }
   match (owner, left) { (Some(o), Some(n)) => told_session_pending(o, key, n); _ => () }
   Ok(dropped)
 }
 
 // `drop_pending`, in the transaction of what lets go of it, and what it has yet to take then (None: nothing was captured).
-fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None) -> Result[(Bool, Option[Int64]), sql_db::SqlError] {
+fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None) -> Result[(Bool, Option[LeftToTake]), sql_db::SqlError] {
   if t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)])? is None { return Ok((false, None)) }
   let handed = station_store::pending_handed_db(t, key, limit=DROPPED_MOST, upto=upto)?
   let (marked, left) = station_store::mark_handed_delivered_with_pending_db(t, key, handed, at)?
   written_steers_let_go(t, key, upto=upto)?
-  Ok((marked > 0, left))
+  Ok((marked > 0, match left { Some(n) => Some(LeftToTake::of(t, key, n)); None => None }))
 }
 
 fn stop_waiting_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, key : String, now_ms : Int64) -> Result[Array[String], String] {
@@ -422,7 +422,7 @@ fn stop_remote_connect_sessions(
     // record durable `stop_job` / `stop_turn` intents + relay dedup + receipt atomically.
     let action_scope = hub_action_scope_of(hub_inbox_key, hub_relay_key)
     let mut is_dup = false
-    let effects : Array[(String, Bool, Bool, Bool, Option[Int64], Option[String], Bool, Option[(String, Int)])] = []
+    let effects : Array[(String, Bool, Bool, Bool, Option[LeftToTake], Option[String], Bool, Option[(String, Int)])] = []
     let post_jobs : Array[(String, Bool, Bool, Bool, Int)] = []
     let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       is_dup = false
