@@ -272,7 +272,8 @@ test "heard_flush_batch: preload scopes station_heard to requested heard keys" {
   both.set("w2", ["heard:w2/active0", "heard:w2/active1", "heard:w2/missing", "otherPref"])
   let s2 = sh.ran.length()
   hb_ok(store::preload_workspace_prefs_many(db, both), "multi ws preload")
-  hfb_must(hfb_count_contains(sh, s2, HFB_PRELOAD_HEARD) == 1, "multi ws used HEARD_OF_WORKSPACES")
+  hfb_must(hfb_count_contains(sh, s2, HFB_PRELOAD_HEARD) == 0, "multi ws dropped json_group_object")
+  hfb_must(hfb_count_contains(sh, s2, store::sql_pref_many_workspaces()) == 1 && hfb_count_contains(sh, s2, store::STATION_HEARD_OF_WORKSPACES) == 1, "multi ws used split flat STATION_HEARD_OF_WORKSPACES")
 
   let r2 = sh.ran.length()
   hfb_must(store::heard_read(db, "ws", "ws/active0") == Some("ws.a0"), "multi ws active0 value")
